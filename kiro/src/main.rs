@@ -7,6 +7,7 @@ mod arch;
 mod cursor;
 mod panic_screen;
 mod serial;
+mod term;
 
 use core::fmt::Write;
 
@@ -91,7 +92,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
-    let _ = writeln!(log, "jyu: not yet");
+    arch::pic::init();
+    arch::idt::set_handler(arch::pic::IRQ_BASE + arch::pic::KEYBOARD_IRQ, arch::irq::keyboard_stub());
+    let _ = writeln!(log, "keyboard: on (US QWERTY)");
 
     #[cfg(feature = "panic-test")]
     unsafe {
@@ -99,9 +102,18 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         core::arch::asm!("mov rax, qword ptr [0]", out("rax") _, options(nostack));
     }
 
-    let (row, col) = log.0.position();
-    cursor::move_to(row, col);
-    arch::halt()
+    let _ = writeln!(log, "jyu: ready - type help\n");
+    let mut jyu = term::Jyu::new(log.0);
+    jyu.prompt();
+    let mut keys = kiro::keyboard::Decoder::new();
+    loop {
+        while let Some(scancode) = arch::irq::next_scancode() {
+            if let Some(key) = keys.feed(scancode) {
+                jyu.on_key(key);
+            }
+        }
+        arch::irq::wait();
+    }
 }
 
 fn memory_map(boot_info: u64) -> &'static [MemRegion] {

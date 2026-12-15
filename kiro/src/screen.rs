@@ -46,6 +46,19 @@ impl<'a> Screen<'a> {
         (self.row, self.col)
     }
 
+    /// Moves where the next character goes (clamped to the screen).
+    pub fn set_position(&mut self, row: usize, col: usize) {
+        self.row = row.min(HEIGHT - 1);
+        self.col = col.min(WIDTH);
+    }
+
+    /// Blanks the current row from the current column to its end.
+    pub fn clear_to_end_of_row(&mut self) {
+        for c in self.col.min(WIDTH)..WIDTH {
+            self.put(self.row * WIDTH + c, b' ');
+        }
+    }
+
     fn write_byte(&mut self, b: u8) {
         if self.col == WIDTH {
             self.newline();
@@ -182,5 +195,31 @@ mod tests {
         s.clear();
         s.write_str("ab\ncd");
         assert_eq!(s.position(), (1, 2));
+    }
+
+    #[test]
+    fn set_position_then_write() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.set_position(3, 5);
+        s.write_str("x");
+        assert_eq!(ch(&cells, 3, 5), b'x');
+        let mut s = Screen::new(&mut cells);
+        s.set_position(100, 100);
+        assert_eq!(s.position(), (HEIGHT - 1, WIDTH));
+    }
+
+    #[test]
+    fn clear_to_end_of_row_keeps_start() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.write_str("abcdef\nnext");
+        s.set_position(0, 3);
+        s.clear_to_end_of_row();
+        assert_eq!(s.position(), (0, 3));
+        assert_eq!(row_text(&cells, 0), "abc");
+        assert_eq!(row_text(&cells, 1), "next");
     }
 }

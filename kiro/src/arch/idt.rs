@@ -1,4 +1,5 @@
-//! Interrupt descriptor table: CPU exceptions 0-31 go to one Rust handler.
+//! Interrupt descriptor table: CPU exceptions 0-31 go to one Rust handler;
+//! vectors 32-47 are hardware IRQs, set with `set_handler`.
 
 use core::ptr::addr_of;
 
@@ -35,8 +36,10 @@ struct Pointer {
 const CODE_SELECTOR: u16 = 0x08; // 64-bit code segment set up by jiro-boot
 const INTERRUPT_GATE: u8 = 0x8E;
 
-static mut IDT: [Entry; 32] =
-    [Entry { off_lo: 0, selector: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 }; 32];
+const VECTORS: usize = 48;
+
+static mut IDT: [Entry; VECTORS] =
+    [Entry { off_lo: 0, selector: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 }; VECTORS];
 
 extern "C" {
     static kiro_isr_table: [u64; 32];
@@ -84,23 +87,33 @@ pub const NAMES: [&str; 32] = [
     "hypervisor injection", "VMM communication", "security exception", "reserved",
 ];
 
+fn gate(handler: u64) -> Entry {
+    Entry {
+        off_lo: handler as u16,
+        selector: CODE_SELECTOR,
+        ist: 0,
+        attr: INTERRUPT_GATE,
+        off_mid: (handler >> 16) as u16,
+        off_hi: (handler >> 32) as u32,
+        zero: 0,
+    }
+}
+
+/// Routes `vector` (32-47) to the stub at `handler`.
+pub fn set_handler(vector: u8, handler: u64) {
+    assert!((32..VECTORS).contains(&(vector as usize)));
+    unsafe { (*core::ptr::addr_of_mut!(IDT))[vector as usize] = gate(handler) };
+}
+
 pub fn load() {
     unsafe {
         let idt = &mut *core::ptr::addr_of_mut!(IDT);
         let table = &*addr_of!(kiro_isr_table);
         for (entry, &handler) in idt.iter_mut().zip(table.iter()) {
-            *entry = Entry {
-                off_lo: handler as u16,
-                selector: CODE_SELECTOR,
-                ist: 0,
-                attr: INTERRUPT_GATE,
-                off_mid: (handler >> 16) as u16,
-                off_hi: (handler >> 32) as u32,
-                zero: 0,
-            };
+            *entry = gate(handler);
         }
         let ptr = Pointer {
-            limit: (core::mem::size_of::<[Entry; 32]>() - 1) as u16,
+            limit: (core::mem::size_of::<[Entry; VECTORS]>() - 1) as u16,
             base: addr_of!(IDT) as u64,
         };
         core::arch::asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack));

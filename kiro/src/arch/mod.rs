@@ -1,6 +1,8 @@
 //! x86_64 primitives used by kiro.
 
 pub mod idt;
+pub mod irq;
+pub mod pic;
 
 pub unsafe fn outb(port: u16, v: u8) {
     core::arch::asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack));

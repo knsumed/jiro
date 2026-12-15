@@ -3,16 +3,22 @@
 # (COM1) and the VGA text screen of each:
 #  1. build/jiro.img        boots, maps memory, loads the IDT
 #  2. build/jiro-panic.img  reads address 0 and must show the panic screen
+#  3. build/jiro.img again   types keys into jyu (QEMU sendkey) and checks
+#     Tab completion, history (Up) and command output
 set -u
 cd "$(dirname "$0")/.."
 ok=1
 
-# boot IMG NAME: boots IMG, writes build/NAME.serial and build/NAME.vga
+# boot IMG NAME [KEYS...]: boots IMG, types KEYS (QEMU key names, one
+# "sendkey" each), writes build/NAME.serial and build/NAME.vga
 boot() {
-  rm -f "build/$2.serial" "build/$2.vga"
-  { sleep 3; echo "pmemsave 0xb8000 4000 build/$2.vga"; sleep 1; echo "quit"; } |
-    timeout 20 qemu-system-x86_64 -drive format=raw,file="$1" \
-      -display none -serial "file:build/$2.serial" -monitor stdio -no-reboot >/dev/null 2>&1
+  local img=$1 name=$2; shift 2
+  rm -f "build/$name.serial" "build/$name.vga"
+  { sleep 3
+    for k in "$@"; do echo "sendkey $k"; sleep 0.15; done
+    sleep 1; echo "pmemsave 0xb8000 4000 build/$name.vga"; sleep 1; echo "quit"; } |
+    timeout 60 qemu-system-x86_64 -drive format=raw,file="$img" \
+      -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
 # screen_starts NAME TEXT
@@ -36,6 +42,7 @@ serial_has normal "jiro 0.1"
 serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
+serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
 IMG=build/jiro-panic.img KIRO_FEATURES=panic-test tools/build.sh >/dev/null || { echo "FAIL: panic build"; exit 1; }
@@ -44,6 +51,30 @@ screen_starts panic "kiro panic"
 serial_has panic "kiro panic"
 serial_has panic "exception: page fault"
 serial_has panic "cr2:       0x0"
+
+# jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
+# Ctrl+C; Up Up Enter -> help again (history: help, abc).
+tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
+boot build/jiro.img keys \
+  h e l tab ret \
+  a b c ret \
+  h tab tab ctrl-c \
+  up up ret
+serial_has keys "jyu> help"
+serial_has keys "commands: help, clear, about, history"
+serial_has keys "unknown command: abc"
+serial_has keys "help  history"
+serial_has keys "^C"
+n=$(grep -c "^jyu> help$" build/keys.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [keys] Up Up Enter ran help again"
+else echo "FAIL [keys] 'jyu> help' submitted $n times, expected 2"; ok=0; fi
+last=$(python3 -c '
+import sys
+d = open(sys.argv[1], "rb").read()
+rows = ["".join(chr(d[(r*80+c)*2]) for c in range(80)).rstrip() for r in range(25)]
+print([r for r in rows if r][-1])' build/keys.vga 2>/dev/null)
+if [ "$last" = "jyu>" ]; then echo "PASS [keys] screen ends with an empty prompt"
+else echo "FAIL [keys] last screen row is '$last'"; ok=0; fi
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null
