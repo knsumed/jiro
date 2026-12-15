@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod fs;
+pub mod jsh;
 pub mod jyu;
 pub mod keyboard;
 pub mod memory;
