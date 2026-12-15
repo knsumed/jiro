@@ -1,0 +1,21 @@
+[package]
+name = "kiro"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kiro"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kiro"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"

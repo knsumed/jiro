@@ -1,0 +1,149 @@
+//! Text screen writer over an 80x25 cell buffer (VGA text layout:
+//! low byte = character, high byte = color).
+
+pub const WIDTH: usize = 80;
+pub const HEIGHT: usize = 25;
+
+pub struct Screen<'a> {
+    cells: &'a mut [u16],
+    row: usize,
+    col: usize,
+    color: u8,
+}
+
+impl<'a> Screen<'a> {
+    /// Wraps a buffer of exactly `WIDTH * HEIGHT` cells. Color is white on black.
+    pub fn new(cells: &'a mut [u16]) -> Screen<'a> {
+        assert!(cells.len() == WIDTH * HEIGHT);
+        Screen { cells, row: 0, col: 0, color: 0x0F }
+    }
+
+    pub fn clear(&mut self) {
+        for i in 0..WIDTH * HEIGHT {
+            self.put(i, b' ');
+        }
+        self.row = 0;
+        self.col = 0;
+    }
+
+    pub fn write_str(&mut self, s: &str) {
+        for c in s.chars() {
+            match c {
+                '\n' => self.newline(),
+                ' '..='~' => self.write_byte(c as u8),
+                _ => self.write_byte(b'?'),
+            }
+        }
+    }
+
+    fn write_byte(&mut self, b: u8) {
+        if self.col == WIDTH {
+            self.newline();
+        }
+        self.put(self.row * WIDTH + self.col, b);
+        self.col += 1;
+    }
+
+    fn newline(&mut self) {
+        self.col = 0;
+        if self.row + 1 < HEIGHT {
+            self.row += 1;
+        } else {
+            self.scroll();
+        }
+    }
+
+    fn scroll(&mut self) {
+        for i in 0..WIDTH * (HEIGHT - 1) {
+            let v = self.get(i + WIDTH);
+            self.set(i, v);
+        }
+        for i in WIDTH * (HEIGHT - 1)..WIDTH * HEIGHT {
+            self.put(i, b' ');
+        }
+    }
+
+    fn put(&mut self, i: usize, b: u8) {
+        self.set(i, (self.color as u16) << 8 | b as u16);
+    }
+
+    // Volatile access: on bare metal the buffer is the VGA memory at 0xB8000.
+    fn get(&self, i: usize) -> u16 {
+        unsafe { self.cells.as_ptr().add(i).read_volatile() }
+    }
+
+    fn set(&mut self, i: usize, v: u16) {
+        unsafe { self.cells.as_mut_ptr().add(i).write_volatile(v) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ch(cells: &[u16], row: usize, col: usize) -> u8 {
+        (cells[row * WIDTH + col] & 0xFF) as u8
+    }
+
+    fn row_text(cells: &[u16], row: usize) -> String {
+        (0..WIDTH).map(|c| ch(cells, row, c) as char).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn writes_jiro_at_top_left() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.write_str("jiro");
+        for (i, b) in b"jiro".iter().enumerate() {
+            assert_eq!(cells[i] & 0xFF, *b as u16);
+            assert_eq!(cells[i] >> 8, 0x0F);
+        }
+    }
+
+    #[test]
+    fn newline_moves_to_next_row() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.write_str("a\nb");
+        assert_eq!(ch(&cells, 0, 0), b'a');
+        assert_eq!(ch(&cells, 1, 0), b'b');
+    }
+
+    #[test]
+    fn wraps_long_lines() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        let line: String = "x".repeat(WIDTH) + "y";
+        s.write_str(&line);
+        assert_eq!(ch(&cells, 0, WIDTH - 1), b'x');
+        assert_eq!(ch(&cells, 1, 0), b'y');
+    }
+
+    #[test]
+    fn scrolls_when_full() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        for i in 1..=HEIGHT + 1 {
+            s.write_str(&format!("line{}", i));
+            if i != HEIGHT + 1 {
+                s.write_str("\n");
+            }
+        }
+        assert_eq!(row_text(&cells, 0), "line2");
+        assert_eq!(row_text(&cells, HEIGHT - 1), format!("line{}", HEIGHT + 1));
+    }
+
+    #[test]
+    fn non_ascii_is_replaced() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.write_str("é");
+        assert_eq!(ch(&cells, 0, 0), b'?');
+        assert_eq!(ch(&cells, 0, 1), b' ');
+    }
+}
