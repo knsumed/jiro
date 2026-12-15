@@ -3,106 +3,120 @@
 <head>
 <meta charset="utf-8">
 <title>jiro 0.1 — desktop mockup</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
 <style>
-body{margin:0;background:#0f1116}
-a{color:#c9d3ff}a:hover{color:#ffffff}
-button{font:inherit;cursor:pointer}
-.dk{position:relative;display:flex;flex-direction:column;align-items:center;gap:6px}
-.dk .tile{transition:transform .15s ease,background .15s ease}
-.dk:hover .tile{transform:translateY(-3px);background:#353b4a}
-.dk .tip{opacity:0;transition:opacity .12s ease;pointer-events:none}
-.dk:hover .tip,.dk .tip.on{opacity:1}
+body{margin:0;background:#0d1b26}
+a{color:#93cee9}a:hover{color:#ffffff}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.tb{transition:background .12s ease}
+.tb:hover{background:rgba(255,255,255,0.08)}
+.row:hover{background:rgba(255,255,255,0.06)}
+.wb:hover{background:rgba(255,255,255,0.10)}
+.term div{white-space:pre}
 @keyframes blink{50%{opacity:0}}
 .cur{animation:blink 1.1s steps(1) infinite}
-.term div{white-space:pre}
+input::placeholder{color:#8b939b}
 </style>
 </head>
 <body>
-<div style="width: 1440px; height: 900px; position: relative; overflow: hidden; font-family: Inter, system-ui, sans-serif; color: #e8eaf0; background: linear-gradient(160deg, #222839 0%, #161922 55%, #0f1116 100%)">
+<div style="width: 1440px; height: 900px; position: relative; overflow: hidden; font-family: 'Noto Sans', 'Segoe UI', Inter, system-ui, -apple-system, sans-serif; font-size: 13px; color: #eff0f1; background: linear-gradient(135deg, #0f2333 0%, #143247 45%, #0d1b26 100%)">
 
-<div aria-hidden="true" style="position: absolute; left: -180px; top: 430px; width: 760px; height: 760px; border-radius: 50%; background: #7c9cff; opacity: 0.10"></div>
-<div aria-hidden="true" style="position: absolute; right: -140px; top: -160px; width: 560px; height: 560px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.07)"></div>
-<div aria-hidden="true" style="position: absolute; right: 160px; bottom: -200px; width: 420px; height: 420px; border-radius: 50%; background: #ffffff; opacity: 0.03"></div>
+<div aria-hidden="true" style="position: absolute; inset: 0; background: #3daee9; opacity: 0.16; clip-path: polygon(38% 100%, 100% 22%, 100% 100%)"></div>
+<div aria-hidden="true" style="position: absolute; inset: 0; background: #1abc9c; opacity: 0.10; clip-path: polygon(62% 100%, 100% 52%, 100% 100%)"></div>
+<div aria-hidden="true" style="position: absolute; inset: 0; background: #3daee9; opacity: 0.08; clip-path: polygon(0 0, 46% 0, 0 58%)"></div>
+<div aria-hidden="true" style="position: absolute; inset: 0; background: #ffffff; opacity: 0.03; clip-path: polygon(20% 100%, 74% 30%, 80% 36%, 32% 100%)"></div>
 
-<header style="position: absolute; left: 0; top: 0; right: 0; height: 32px; box-sizing: border-box; padding: 0 10px; display: flex; align-items: center; justify-content: space-between; background: rgba(10,11,15,0.78); font-size: 13px">
-<button type="button" style="height: 24px; padding: 0 12px; border: 0; border-radius: 12px; background: transparent; color: #f2f4f8; font-weight: 600; letter-spacing: 0.02em; display: flex; align-items: center; gap: 8px">
-<span aria-hidden="true" style="width: 8px; height: 8px; border-radius: 50%; background: #7c9cff"></span>jiro</button>
-<div style="position: absolute; left: 50%; transform: translateX(-50%); font-weight: 500; color: #f2f4f8">Tue 15 Dec&#160;&#160;14:32</div>
-<div style="height: 24px; padding: 0 12px; border-radius: 12px; display: flex; align-items: center; gap: 14px; color: #e8eaf0">
-<svg role="img" aria-label="Network: connected" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 8.5a15 15 0 0 1 20 0"></path><path d="M5 12a10 10 0 0 1 14 0"></path><path d="M8.5 15.5a5 5 0 0 1 7 0"></path><circle cx="12" cy="19" r="1.2" fill="currentColor" stroke="none"></circle></svg>
-<svg role="img" aria-label="Volume: 70%" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 6a8.5 8.5 0 0 1 0 12"></path></svg>
-<div style="display: flex; align-items: center; gap: 6px">
-<svg role="img" aria-label="Battery: 82%" width="20" height="16" viewBox="0 0 26 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="19" height="10" rx="2.5"></rect><path d="M23.5 10.5v3"></path><rect x="4.5" y="9.5" width="12" height="5" rx="1" fill="currentColor" stroke="none"></rect></svg>
-<span>82%</span>
+<div style="position: absolute; left: 16px; top: 16px; display: flex; flex-direction: column; gap: 10px">
+<button type="button" class="tb" style="width: 88px; padding: 8px 4px; border: 0; border-radius: 4px; background: transparent; display: flex; flex-direction: column; align-items: center; gap: 6px">
+<svg aria-hidden="true" width="48" height="48" viewBox="0 0 48 48"><path d="M4 12a3 3 0 0 1 3-3h11l4 4h19a3 3 0 0 1 3 3v4H4z" fill="#3daee9" opacity="0.65"></path><rect x="4" y="17" width="40" height="24" rx="3" fill="#3daee9"></rect><path d="M18 31l6-5 6 5v6h-12z" fill="none" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"></path></svg>
+<span style="font-size: 12px; text-shadow: 0 1px 2px rgba(0,0,0,0.8)">home</span>
+</button>
+<button type="button" class="tb" style="width: 88px; padding: 8px 4px; border: 0; border-radius: 4px; background: transparent; display: flex; flex-direction: column; align-items: center; gap: 6px">
+<svg aria-hidden="true" width="48" height="48" viewBox="0 0 48 48"><path d="M4 12a3 3 0 0 1 3-3h11l4 4h19a3 3 0 0 1 3 3v4H4z" fill="#3daee9" opacity="0.65"></path><rect x="4" y="17" width="40" height="24" rx="3" fill="#3daee9"></rect><circle cx="24" cy="29" r="4" fill="none" stroke="#ffffff" stroke-width="2"></circle><path d="M24 21.5v2.5M24 34v2.5M16.5 29h2.5M29 29h2.5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"></path></svg>
+<span style="font-size: 12px; text-shadow: 0 1px 2px rgba(0,0,0,0.8)">system</span>
+</button>
+<button type="button" class="tb" style="width: 88px; padding: 8px 4px; border: 0; border-radius: 4px; background: transparent; display: flex; flex-direction: column; align-items: center; gap: 6px">
+<svg aria-hidden="true" width="48" height="48" viewBox="0 0 48 48"><rect x="5" y="7" width="38" height="34" rx="4" fill="#000000" stroke="#5b6168" stroke-width="1.5"></rect><path d="M13 19l5 5-5 5M22 30h11" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<span style="font-size: 12px; text-shadow: 0 1px 2px rgba(0,0,0,0.8)">jyu</span>
+</button>
 </div>
-</div>
-</header>
 
-<section aria-label="jyu window" style="position: absolute; left: 320px; top: 222px; width: 800px; border-radius: 12px; overflow: hidden; background: #000000; border: 1px solid rgba(255,255,255,0.10); box-shadow: 0 30px 80px rgba(0,0,0,0.55), 0 2px 8px rgba(0,0,0,0.4)">
-<div style="height: 42px; position: relative; display: flex; align-items: center; justify-content: flex-end; padding: 0 12px; background: #17181c; border-bottom: 1px solid rgba(255,255,255,0.06)">
-<div style="position: absolute; left: 0; right: 0; text-align: center; font-size: 13px; font-weight: 600; color: #e8eaf0; pointer-events: none">jyu</div>
-<div style="display: flex; gap: 10px; position: relative">
-<button type="button" aria-label="Minimize" style="width: 24px; height: 24px; border: 0; border-radius: 50%; background: #2a2c33; color: #d6d9e0; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 5h6"></path></svg></button>
-<button type="button" aria-label="Maximize" style="width: 24px; height: 24px; border: 0; border-radius: 50%; background: #2a2c33; color: #d6d9e0; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="6" height="6" rx="1"></rect></svg></button>
-<button type="button" aria-label="Close" style="width: 24px; height: 24px; border: 0; border-radius: 50%; background: #2a2c33; color: #d6d9e0; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 2.5l5 5M7.5 2.5l-5 5"></path></svg></button>
+<section aria-label="jyu window" style="position: absolute; left: 560px; top: 96px; width: 800px; border-radius: 6px; overflow: hidden; background: #000000; border: 1px solid #3a3f46; box-shadow: 0 16px 48px rgba(0,0,0,0.6)">
+<div style="height: 34px; position: relative; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 10px; background: #2a2e33; border-bottom: 1px solid #1b1e21">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16"><rect x="0.5" y="1.5" width="15" height="13" rx="2" fill="#000000" stroke="#6b737b"></rect><path d="M4 6l2.5 2L4 10M8 11h4" fill="none" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+<div style="position: absolute; left: 0; right: 0; text-align: center; font-size: 13px; color: #eff0f1; pointer-events: none">jyu — jsh</div>
+<div style="display: flex; gap: 2px; position: relative">
+<button type="button" aria-label="Minimize" class="wb" style="width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: #dfe2e5; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 4.5L6 8l3.5-3.5"></path></svg></button>
+<button type="button" aria-label="Maximize" class="wb" style="width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: #dfe2e5; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 7.5L6 4l3.5 3.5"></path></svg></button>
+<button type="button" aria-label="Close" class="wb" style="width: 26px; height: 26px; border: 0; border-radius: 4px; background: transparent; color: #dfe2e5; display: flex; align-items: center; justify-content: center; padding: 0"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M3 3l6 6M9 3l-6 6"></path></svg></button>
 </div>
 </div>
-<div class="term" style="box-sizing: border-box; min-height: 340px; padding: 22px 26px 30px; font-family: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 15px; line-height: 26px; color: #ffffff">
-<div style="color: #9a9ea8">jiro 0.1 - kiro</div>
-<div><span style="color: #9a9ea8">jsh&gt; </span>help</div>
+<div class="term" style="box-sizing: border-box; min-height: 340px; padding: 16px 20px 24px; font-family: Hack, 'DejaVu Sans Mono', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace; font-size: 14px; line-height: 24px; color: #ffffff">
+<div style="color: #9aa1a8">jiro 0.1 - kiro</div>
+<div><span style="color: #9aa1a8">jsh&gt; </span>help</div>
 <div>ls  cat  run  help</div>
-<div><span style="color: #9a9ea8">jsh&gt; </span>ls /jiro</div>
+<div><span style="color: #9aa1a8">jsh&gt; </span>ls /jiro</div>
 <div>home  system</div>
-<div><span style="color: #9a9ea8">jsh&gt; </span>run hello.jx</div>
+<div><span style="color: #9aa1a8">jsh&gt; </span>run hello.jx</div>
 <div>Hello jiro</div>
-<div><span style="color: #9a9ea8">jsh&gt; </span><span class="cur" style="display: inline-block; width: 9px; height: 18px; vertical-align: -3px; background: #ffffff"></span></div>
+<div><span style="color: #9aa1a8">jsh&gt; </span><span class="cur" style="display: inline-block; width: 8px; height: 17px; vertical-align: -3px; background: #ffffff"></span></div>
 </div>
 </section>
 
-<nav aria-label="Dock" style="position: absolute; left: 0; right: 0; bottom: 18px; display: flex; justify-content: center">
-<div style="display: flex; align-items: flex-start; gap: 12px; padding: 10px 14px 6px; border-radius: 22px; background: rgba(22,24,31,0.62); border: 1px solid rgba(255,255,255,0.09); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); box-shadow: 0 10px 30px rgba(0,0,0,0.35)">
-
-<div class="dk">
-<span class="tip" style="position: absolute; bottom: 82px; padding: 5px 10px; border-radius: 8px; background: #0b0c10; color: #f2f4f8; font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid rgba(255,255,255,0.08)">files</span>
-<button type="button" aria-label="files" class="tile" style="width: 54px; height: 54px; border-radius: 14px; border: 0; background: #2a2f3b; color: #e8eaf0; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></button>
-<span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: #7c9cff"></span>
+<div role="dialog" aria-label="Application launcher" style="position: absolute; left: 0; bottom: 44px; width: 600px; display: flex; flex-direction: column; background: #24272b; border: 1px solid #3a3f46; border-bottom: 0; border-radius: 6px 6px 0 0; box-shadow: 0 -8px 32px rgba(0,0,0,0.45)">
+<div style="padding: 12px; border-bottom: 1px solid #33373c">
+<label style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 4px; background: #1b1e21; border: 1px solid #3daee9">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#a1a9b1" stroke-width="1.5" stroke-linecap="round"><circle cx="7" cy="7" r="4.5"></circle><path d="M10.5 10.5L14 14"></path></svg>
+<input type="text" aria-label="Search" placeholder="Search…" style="flex: 1; border: 0; outline: 0; background: transparent; font-size: 13px; color: #eff0f1">
+</label>
+</div>
+<div style="display: flex; min-height: 300px">
+<nav aria-label="Categories" style="width: 190px; padding: 8px; box-sizing: border-box; border-right: 1px solid #33373c; display: flex; flex-direction: column; gap: 2px">
+<button type="button" style="height: 36px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 10px; text-align: left; background: rgba(61,174,233,0.22); box-shadow: inset 0 0 0 1px #3daee9"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="M8 1.8l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.6l-3.8 2 .7-4.3-3.1-3 4.3-.6z"></path></svg>Favorites</button>
+<button type="button" class="row" style="height: 36px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 10px; text-align: left; background: transparent"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><rect x="2" y="2" width="5" height="5" rx="1"></rect><rect x="9" y="2" width="5" height="5" rx="1"></rect><rect x="2" y="9" width="5" height="5" rx="1"></rect><rect x="9" y="9" width="5" height="5" rx="1"></rect></svg>All Applications</button>
+<button type="button" class="row" style="height: 36px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 10px; text-align: left; background: transparent"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="8.5" rx="1.5"></rect><path d="M5.5 14h5M8 11v3" stroke-linecap="round"></path></svg>System</button>
+<button type="button" class="row" style="height: 36px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 10px; text-align: left; background: transparent"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5a3.5 3.5 0 0 0-3.3 4.6L2.5 11.3a1.5 1.5 0 0 0 2.2 2.2l4.2-4.2A3.5 3.5 0 0 0 13.5 6l-2 .5-1.5-1.5.5-2z"></path></svg>Utilities</button>
+</nav>
+<ul aria-label="Favorites" style="flex: 1; list-style: none; margin: 0; padding: 8px; display: flex; flex-direction: column; gap: 2px">
+<li><button type="button" class="row" style="width: 100%; height: 52px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 12px; text-align: left; background: transparent"><span style="width: 32px; height: 32px; border-radius: 5px; background: #3daee9; color: #ffffff; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></span><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; color: #eff0f1">files</span><span style="font-size: 12px; color: #a1a9b1">Browse /jiro</span></span></button></li>
+<li><button type="button" class="row" style="width: 100%; height: 52px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 12px; text-align: left; background: transparent"><span style="width: 32px; height: 32px; border-radius: 5px; background: #000000; box-shadow: inset 0 0 0 1px #5b6168; color: #ffffff; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l4 4-4 4M12 16h7"></path></svg></span><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; color: #eff0f1">jyu</span><span style="font-size: 12px; color: #a1a9b1">Terminal</span></span></button></li>
+<li><button type="button" class="row" style="width: 100%; height: 52px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 12px; text-align: left; background: transparent"><span style="width: 32px; height: 32px; border-radius: 5px; background: #3b4046; color: #eff0f1; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13.5 6.5l4 4"></path></svg></span><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; color: #eff0f1">edit</span><span style="font-size: 12px; color: #a1a9b1">Text editor</span></span></button></li>
+<li><button type="button" class="row" style="width: 100%; height: 52px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 12px; text-align: left; background: transparent"><span style="width: 32px; height: 32px; border-radius: 5px; background: #3b4046; color: #eff0f1; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"></path><circle cx="16" cy="7" r="2.5"></circle><circle cx="10" cy="17" r="2.5"></circle></svg></span><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; color: #eff0f1">settings</span><span style="font-size: 12px; color: #a1a9b1">System settings</span></span></button></li>
+<li><button type="button" class="row" style="width: 100%; height: 52px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 12px; text-align: left; background: transparent"><span style="width: 32px; height: 32px; border-radius: 5px; background: #3b4046; color: #eff0f1; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg></span><span style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 13px; color: #eff0f1">browser</span><span style="font-size: 12px; color: #a1a9b1">Web</span></span></button></li>
+</ul>
+</div>
+<div style="height: 52px; box-sizing: border-box; padding: 0 12px; border-top: 1px solid #33373c; display: flex; align-items: center; justify-content: space-between; background: #202327">
+<div style="display: flex; align-items: center; gap: 10px">
+<span aria-hidden="true" style="width: 30px; height: 30px; border-radius: 50%; background: #3b4046; display: flex; align-items: center; justify-content: center; font-weight: 600; color: #eff0f1">u</span>
+<span style="font-size: 13px">user</span>
+</div>
+<div style="display: flex; gap: 4px">
+<button type="button" class="row" style="height: 32px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 6px; background: transparent"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M13 9.5A5.5 5.5 0 0 1 6.5 3a5.5 5.5 0 1 0 6.5 6.5z"></path></svg>Sleep</button>
+<button type="button" class="row" style="height: 32px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 6px; background: transparent"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.6-3.7"></path><path d="M12 1.5v3h-3"></path></svg>Restart</button>
+<button type="button" class="row" style="height: 32px; border: 0; border-radius: 4px; padding: 0 10px; display: flex; align-items: center; gap: 6px; background: transparent"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M8 1.5v6"></path><path d="M4.5 4a5 5 0 1 0 7 0"></path></svg>Shut Down</button>
+</div>
+</div>
 </div>
 
-<div class="dk">
-<span class="tip on" style="position: absolute; bottom: 82px; padding: 5px 10px; border-radius: 8px; background: #0b0c10; color: #f2f4f8; font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid rgba(255,255,255,0.08)">jyu</span>
-<button type="button" aria-label="jyu" class="tile" style="width: 54px; height: 54px; border-radius: 14px; border: 1px solid rgba(255,255,255,0.16); box-sizing: border-box; background: #000000; color: #ffffff; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l4 4-4 4"></path><path d="M12 16h7"></path></svg></button>
-<span aria-hidden="true" style="width: 6px; height: 6px; border-radius: 50%; background: #7c9cff"></span>
+<nav aria-label="Panel" style="position: absolute; left: 0; right: 0; bottom: 0; height: 44px; display: flex; align-items: stretch; background: #1d2024; border-top: 1px solid #30343a">
+<button type="button" aria-label="Application launcher" class="tb" style="width: 48px; border: 0; padding: 0; position: relative; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.12)">
+<svg aria-hidden="true" width="28" height="28" viewBox="0 0 28 28"><rect width="28" height="28" rx="6" fill="#3daee9"></rect><circle cx="16.5" cy="7.5" r="2" fill="#ffffff"></circle><path d="M16.5 12v8a4 4 0 0 1-4 4h-1.5" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round"></path></svg>
+</button>
+<div aria-hidden="true" style="width: 1px; margin: 8px 4px; background: #30343a"></div>
+<button type="button" aria-label="files (open)" class="tb" style="width: 48px; border: 0; padding: 0; position: relative; display: flex; align-items: center; justify-content: center; background: transparent"><span style="width: 28px; height: 28px; border-radius: 5px; background: #3daee9; color: #ffffff; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg></span><span aria-hidden="true" style="position: absolute; left: 14px; right: 14px; bottom: 0; height: 2px; background: #3daee9; opacity: 0.6"></span></button>
+<button type="button" aria-label="jyu (active)" style="width: 48px; border: 0; padding: 0; position: relative; display: flex; align-items: center; justify-content: center; background: rgba(255,255,255,0.10)"><span style="width: 28px; height: 28px; border-radius: 5px; background: #000000; box-shadow: inset 0 0 0 1px #5b6168; color: #ffffff; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l4 4-4 4M12 16h7"></path></svg></span><span aria-hidden="true" style="position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: #3daee9"></span></button>
+<button type="button" aria-label="edit" class="tb" style="width: 48px; border: 0; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><span style="width: 28px; height: 28px; border-radius: 5px; background: #3b4046; color: #eff0f1; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13.5 6.5l4 4"></path></svg></span></button>
+<button type="button" aria-label="browser" class="tb" style="width: 48px; border: 0; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><span style="width: 28px; height: 28px; border-radius: 5px; background: #3b4046; color: #eff0f1; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg></span></button>
+<button type="button" aria-label="settings" class="tb" style="width: 48px; border: 0; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><span style="width: 28px; height: 28px; border-radius: 5px; background: #3b4046; color: #eff0f1; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"></path><circle cx="16" cy="7" r="2.5"></circle><circle cx="10" cy="17" r="2.5"></circle></svg></span></button>
+<div style="flex: 1"></div>
+<div style="display: flex; align-items: center; gap: 2px; padding-right: 6px; color: #dfe2e5">
+<button type="button" aria-label="Show hidden icons" class="tb" style="width: 28px; height: 32px; border: 0; border-radius: 4px; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 10L8 5.5l4.5 4.5"></path></svg></button>
+<button type="button" aria-label="Network: connected" class="tb" style="width: 32px; height: 32px; border: 0; border-radius: 4px; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M2 8.5a15 15 0 0 1 20 0"></path><path d="M5 12a10 10 0 0 1 14 0"></path><path d="M8.5 15.5a5 5 0 0 1 7 0"></path><circle cx="12" cy="19" r="1.2" fill="currentColor" stroke="none"></circle></svg></button>
+<button type="button" aria-label="Volume: 70%" class="tb" style="width: 32px; height: 32px; border: 0; border-radius: 4px; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 6a8.5 8.5 0 0 1 0 12"></path></svg></button>
+<button type="button" aria-label="Battery: 82%" class="tb" style="width: 32px; height: 32px; border: 0; border-radius: 4px; padding: 0; display: flex; align-items: center; justify-content: center; background: transparent"><svg aria-hidden="true" width="20" height="18" viewBox="0 0 26 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="7" width="19" height="10" rx="2.5"></rect><path d="M23.5 10.5v3"></path><rect x="4.5" y="9.5" width="12" height="5" rx="1" fill="currentColor" stroke="none"></rect></svg></button>
+<button type="button" class="tb" style="height: 40px; border: 0; border-radius: 4px; padding: 0 10px; margin-left: 4px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; background: transparent"><span style="font-size: 13px; line-height: 16px; color: #eff0f1">14:32</span><span style="font-size: 11px; line-height: 14px; color: #b9c0c7">Tue 15 Dec</span></button>
 </div>
-
-<div class="dk">
-<span class="tip" style="position: absolute; bottom: 82px; padding: 5px 10px; border-radius: 8px; background: #0b0c10; color: #f2f4f8; font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid rgba(255,255,255,0.08)">edit</span>
-<button type="button" aria-label="edit" class="tile" style="width: 54px; height: 54px; border-radius: 14px; border: 0; background: #2a2f3b; color: #e8eaf0; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4L19 9l-4-4L4 16z"></path><path d="M13.5 6.5l4 4"></path></svg></button>
-<span style="width: 6px; height: 6px"></span>
-</div>
-
-<div class="dk">
-<span class="tip" style="position: absolute; bottom: 82px; padding: 5px 10px; border-radius: 8px; background: #0b0c10; color: #f2f4f8; font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid rgba(255,255,255,0.08)">browser</span>
-<button type="button" aria-label="browser" class="tile" style="width: 54px; height: 54px; border-radius: 14px; border: 0; background: #2a2f3b; color: #e8eaf0; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3c2.5 2.7 3.8 5.7 3.8 9s-1.3 6.3-3.8 9c-2.5-2.7-3.8-5.7-3.8-9S9.5 5.7 12 3z"></path></svg></button>
-<span style="width: 6px; height: 6px"></span>
-</div>
-
-<div class="dk">
-<span class="tip" style="position: absolute; bottom: 82px; padding: 5px 10px; border-radius: 8px; background: #0b0c10; color: #f2f4f8; font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid rgba(255,255,255,0.08)">settings</span>
-<button type="button" aria-label="settings" class="tile" style="width: 54px; height: 54px; border-radius: 14px; border: 0; background: #2a2f3b; color: #e8eaf0; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M4 7h9M19 7h1M4 17h3M13 17h7"></path><circle cx="16" cy="7" r="2.5"></circle><circle cx="10" cy="17" r="2.5"></circle></svg></button>
-<span style="width: 6px; height: 6px"></span>
-</div>
-
-<div aria-hidden="true" style="width: 1px; height: 38px; margin: 8px 2px 0; background: rgba(255,255,255,0.14)"></div>
-
-<div class="dk">
-<span class="tip" style="position: absolute; bottom: 82px; padding: 5px 10px; border-radius: 8px; background: #0b0c10; color: #f2f4f8; font-size: 12px; font-weight: 500; white-space: nowrap; border: 1px solid rgba(255,255,255,0.08)">apps</span>
-<button type="button" aria-label="apps" class="tile" style="width: 54px; height: 54px; border-radius: 14px; border: 0; background: transparent; color: #e8eaf0; display: flex; align-items: center; justify-content: center"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1.2"></rect><rect x="9.75" y="3" width="4.5" height="4.5" rx="1.2"></rect><rect x="16.5" y="3" width="4.5" height="4.5" rx="1.2"></rect><rect x="3" y="9.75" width="4.5" height="4.5" rx="1.2"></rect><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1.2"></rect><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1.2"></rect><rect x="3" y="16.5" width="4.5" height="4.5" rx="1.2"></rect><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1.2"></rect><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1.2"></rect></svg></button>
-<span style="width: 6px; height: 6px"></span>
-</div>
-
-</div>
+<button type="button" aria-label="Show desktop" class="tb" style="width: 8px; border: 0; border-left: 1px solid #3a3f46; padding: 0; background: transparent"></button>
 </nav>
 </div>
 </body>
