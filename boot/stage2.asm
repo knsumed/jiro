@@ -1,0 +1,100 @@
+; jiro-boot stage 2 — loaded at 0x8000.
+; Enables A20, builds page tables (identity map of the first 1 GiB with
+; 2 MiB pages), switches to 64-bit long mode and jumps to kiro at 0x10000.
+bits 16
+org 0x8000
+
+PML4 equ 0x70000
+PDPT equ 0x71000
+PD   equ 0x72000
+KIRO equ 0x10000
+STACK_TOP equ 0x90000
+
+stage2:
+    mov si, msg
+.print:
+    lodsb
+    test al, al
+    jz .printed
+    mov ah, 0x0E
+    int 0x10
+    jmp .print
+.printed:
+    cli
+
+    ; A20 through the fast gate (port 0x92).
+    in al, 0x92
+    or al, 2
+    and al, 0xFE
+    out 0x92, al
+
+    ; Zero 3 pages of page tables at 0x70000 (segment 0x7000).
+    mov ax, 0x7000
+    mov es, ax
+    xor di, di
+    xor eax, eax
+    mov cx, 3 * 4096 / 4
+    rep stosd
+
+    ; PML4[0] -> PDPT, PDPT[0] -> PD (present + writable).
+    mov dword [es:0x0000], PDPT | 3
+    mov dword [es:0x1000], PD | 3
+    ; PD[i] -> i * 2 MiB (present + writable + huge).
+    mov di, 0x2000
+    mov eax, 0x83
+    mov cx, 512
+.pd:
+    mov dword [es:di], eax
+    mov dword [es:di + 4], 0
+    add eax, 0x200000
+    add di, 8
+    loop .pd
+    xor ax, ax
+    mov es, ax
+
+    lgdt [gdt_ptr]
+
+    ; PAE on.
+    mov eax, cr4
+    or eax, 1 << 5
+    mov cr4, eax
+    ; Page tables.
+    mov eax, PML4
+    mov cr3, eax
+    ; EFER.LME on.
+    mov ecx, 0xC0000080
+    rdmsr
+    or eax, 1 << 8
+    wrmsr
+    ; Paging + protection on: enters long mode (compatibility mode).
+    mov eax, cr0
+    or eax, (1 << 31) | 1
+    mov cr0, eax
+
+    jmp 0x08:long_mode
+
+bits 64
+long_mode:
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov ss, ax
+    mov fs, ax
+    mov gs, ax
+    mov rsp, STACK_TOP
+    mov rax, KIRO
+    jmp rax
+
+msg: db "jiro-boot", 13, 10, 0
+
+align 8
+gdt:
+    dq 0                       ; null
+    dq 0x00AF9A000000FFFF      ; 0x08: 64-bit code
+    dq 0x00CF92000000FFFF      ; 0x10: data
+gdt_end:
+gdt_ptr:
+    dw gdt_end - gdt - 1
+    dd gdt
+
+times 2048 - ($ - $$) db 0
