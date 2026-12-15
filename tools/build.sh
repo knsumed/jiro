@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Builds build/jiro.img: stage 1 (512 B) + stage 2 (2 KiB) + kiro (64 KiB max).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p build
+
+nasm -f bin boot/stage1.asm -o build/stage1.bin
+nasm -f bin boot/stage2.asm -o build/stage2.bin
+
+(cd kiro && cargo build --release --target x86_64-unknown-none --quiet)
+objcopy -O binary kiro/target/x86_64-unknown-none/release/kiro build/kiro.bin
+
+KIRO_MAX=65536
+size=$(stat -c %s build/kiro.bin)
+if [ "$size" -gt "$KIRO_MAX" ]; then
+  echo "error: kiro is $size bytes, jiro-boot loads at most $KIRO_MAX" >&2
+  exit 1
+fi
+
+cat build/stage1.bin build/stage2.bin build/kiro.bin > build/jiro.img
+truncate -s $((512 + 2048 + KIRO_MAX)) build/jiro.img
+echo "built build/jiro.img (kiro: $size bytes)"
