@@ -36,6 +36,16 @@ impl<'a> Screen<'a> {
         }
     }
 
+    /// Color for text written from now on (VGA attribute: background << 4 | foreground).
+    pub fn set_color(&mut self, color: u8) {
+        self.color = color;
+    }
+
+    /// Where the next character goes, as (row, column).
+    pub fn position(&self) -> (usize, usize) {
+        (self.row, self.col)
+    }
+
     fn write_byte(&mut self, b: u8) {
         if self.col == WIDTH {
             self.newline();
@@ -74,6 +84,13 @@ impl<'a> Screen<'a> {
 
     fn set(&mut self, i: usize, v: u16) {
         unsafe { self.cells.as_mut_ptr().add(i).write_volatile(v) }
+    }
+}
+
+impl core::fmt::Write for Screen<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        Screen::write_str(self, s);
+        Ok(())
     }
 }
 
@@ -145,5 +162,25 @@ mod tests {
         s.write_str("é");
         assert_eq!(ch(&cells, 0, 0), b'?');
         assert_eq!(ch(&cells, 0, 1), b' ');
+    }
+
+    #[test]
+    fn set_color_applies_to_new_text() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.set_color(0x4F);
+        s.clear();
+        s.write_str("x");
+        assert_eq!(cells[0], 0x4F00 | b'x' as u16);
+        assert_eq!(cells[1] >> 8, 0x4F);
+    }
+
+    #[test]
+    fn position_tracks_cursor() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.write_str("ab\ncd");
+        assert_eq!(s.position(), (1, 2));
     }
 }

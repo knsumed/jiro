@@ -1,16 +1,8 @@
 //! Minimal COM1 output (port 0x3F8), used for logs and boot tests.
 
+use crate::arch::{inb, outb};
+
 const COM1: u16 = 0x3F8;
-
-unsafe fn outb(port: u16, v: u8) {
-    core::arch::asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack));
-}
-
-unsafe fn inb(port: u16) -> u8 {
-    let v: u8;
-    core::arch::asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack));
-    v
-}
 
 pub fn init() {
     unsafe {
@@ -30,5 +22,15 @@ pub fn write_str(s: &str) {
             while inb(COM1 + 5) & 0x20 == 0 {}
             outb(COM1, b);
         }
+    }
+}
+
+/// `core::fmt` sink for the serial port.
+pub struct Serial;
+
+impl core::fmt::Write for Serial {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        write_str(s);
+        Ok(())
     }
 }

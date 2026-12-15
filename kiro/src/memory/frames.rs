@@ -17,9 +17,10 @@ pub struct FrameAllocator {
 }
 
 impl FrameAllocator {
-    /// Builds the allocator from the memory map. Frames below `floor` are never
-    /// handed out. Reserved entries win over usable ones that overlap them.
-    pub fn new(regions: &[MemRegion], floor: u64) -> FrameAllocator {
+    /// Builds the allocator from the memory map. Only frames inside
+    /// `[floor, ceiling)` are handed out. Reserved entries win over usable ones
+    /// that overlap them.
+    pub fn new(regions: &[MemRegion], floor: u64, ceiling: u64) -> FrameAllocator {
         let mut fa = FrameAllocator {
             ranges: [(0, 0); MAX_RANGES],
             count: 0,
@@ -33,7 +34,7 @@ impl FrameAllocator {
             let end_raw = r.base.saturating_add(r.len);
             fa.max_phys = fa.max_phys.max(end_raw);
             let start = align_up(r.base.max(floor));
-            let end = align_down(end_raw);
+            let end = align_down(end_raw.min(ceiling));
             if start < end && fa.count < MAX_RANGES {
                 fa.ranges[fa.count] = (start, end);
                 fa.count += 1;
@@ -128,14 +129,14 @@ mod tests {
 
     #[test]
     fn single_region_counts_pages() {
-        let fa = FrameAllocator::new(&[r(MIB, 16 * PAGE, USABLE)], 0);
+        let fa = FrameAllocator::new(&[r(MIB, 16 * PAGE, USABLE)], 0, u64::MAX);
         assert_eq!(fa.free_count(), 16);
         assert_eq!(fa.max_phys(), MIB + 16 * PAGE);
     }
 
     #[test]
     fn low_memory_reserved() {
-        let mut fa = FrameAllocator::new(&[r(0, 2 * MIB, USABLE)], MIB);
+        let mut fa = FrameAllocator::new(&[r(0, 2 * MIB, USABLE)], MIB, u64::MAX);
         assert_eq!(fa.free_count(), 256);
         while let Some(f) = fa.alloc() {
             assert!(f >= MIB);
@@ -144,7 +145,7 @@ mod tests {
 
     #[test]
     fn unaligned_region_trimmed() {
-        let fa = FrameAllocator::new(&[r(MIB + 1, 3 * PAGE, USABLE)], 0);
+        let fa = FrameAllocator::new(&[r(MIB + 1, 3 * PAGE, USABLE)], 0, u64::MAX);
         // [MIB+1, MIB+3P+1) holds whole pages only at MIB+P and MIB+2P.
         assert_eq!(fa.free_count(), 2);
         let mut fa = fa;
@@ -157,7 +158,7 @@ mod tests {
             r(MIB, 10 * PAGE, USABLE),
             r(MIB + 4 * PAGE, PAGE + 1, 2), // reserves pages 4 and 5
         ];
-        let mut fa = FrameAllocator::new(&regions, 0);
+        let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);
         assert_eq!(fa.free_count(), 8);
         let mut got = Vec::new();
         while let Some(f) = fa.alloc() {
@@ -170,7 +171,7 @@ mod tests {
 
     #[test]
     fn exhaustion_returns_none() {
-        let mut fa = FrameAllocator::new(&[r(MIB, 2 * PAGE, USABLE)], 0);
+        let mut fa = FrameAllocator::new(&[r(MIB, 2 * PAGE, USABLE)], 0, u64::MAX);
         assert!(fa.alloc().is_some());
         assert!(fa.alloc().is_some());
         assert_eq!(fa.alloc(), None);
@@ -186,7 +187,7 @@ mod tests {
             r(MIB, 4 * PAGE, USABLE),
             r(2 * MIB + 4 * PAGE, 8 * PAGE, USABLE),
         ];
-        let mut fa = FrameAllocator::new(&regions, 0);
+        let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);
         let mut got = Vec::new();
         while let Some(f) = fa.alloc() {
             assert_eq!(f % PAGE, 0);
@@ -195,5 +196,16 @@ mod tests {
         }
         assert_eq!(got.len(), 4 + 12);
         assert!(got.windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn ceiling_excludes_high_memory() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 2 * MIB, USABLE)], 0, 2 * MIB);
+        assert_eq!(fa.free_count(), 256);
+        // max_phys still reports all RAM; only allocation is limited.
+        assert_eq!(fa.max_phys(), 3 * MIB);
+        while let Some(f) = fa.alloc() {
+            assert!(f < 2 * MIB);
+        }
     }
 }

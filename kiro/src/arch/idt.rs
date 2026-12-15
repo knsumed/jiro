@@ -1,0 +1,108 @@
+//! Interrupt descriptor table: CPU exceptions 0-31 go to one Rust handler.
+
+use core::ptr::addr_of;
+
+/// What the stubs push, lowest address first, followed by what the CPU pushed.
+#[repr(C)]
+pub struct ExceptionFrame {
+    pub vector: u64,
+    pub error: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+#[repr(C, packed)]
+#[derive(Clone, Copy)]
+struct Entry {
+    off_lo: u16,
+    selector: u16,
+    ist: u8,
+    attr: u8,
+    off_mid: u16,
+    off_hi: u32,
+    zero: u32,
+}
+
+#[repr(C, packed)]
+struct Pointer {
+    limit: u16,
+    base: u64,
+}
+
+const CODE_SELECTOR: u16 = 0x08; // 64-bit code segment set up by jiro-boot
+const INTERRUPT_GATE: u8 = 0x8E;
+
+static mut IDT: [Entry; 32] =
+    [Entry { off_lo: 0, selector: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 }; 32];
+
+extern "C" {
+    static kiro_isr_table: [u64; 32];
+}
+
+// Each stub pushes a dummy error code when the CPU does not, then its vector
+// number, and jumps to the common path, which calls `kiro_exception(frame)`.
+core::arch::global_asm!(
+    ".irp n, 0,1,2,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31",
+    "kiro_isr_\\n:",
+    "  push 0",
+    "  push \\n",
+    "  jmp kiro_isr_common",
+    ".endr",
+    ".irp n, 8,10,11,12,13,14,17,21,29,30",
+    "kiro_isr_\\n:",
+    "  push \\n",
+    "  jmp kiro_isr_common",
+    ".endr",
+    "kiro_isr_common:",
+    "  mov rdi, rsp",
+    "  and rsp, -16",
+    "  call kiro_exception",
+    "1: cli",
+    "  hlt",
+    "  jmp 1b",
+    ".section .rodata",
+    ".balign 8",
+    ".global kiro_isr_table",
+    "kiro_isr_table:",
+    ".irp n, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31",
+    "  .quad kiro_isr_\\n",
+    ".endr",
+    ".text",
+);
+
+pub const NAMES: [&str; 32] = [
+    "divide error", "debug", "non-maskable interrupt", "breakpoint",
+    "overflow", "bound range exceeded", "invalid opcode", "device not available",
+    "double fault", "coprocessor segment overrun", "invalid TSS", "segment not present",
+    "stack-segment fault", "general protection fault", "page fault", "reserved",
+    "x87 floating-point error", "alignment check", "machine check", "SIMD floating-point error",
+    "virtualization error", "control protection error", "reserved", "reserved",
+    "reserved", "reserved", "reserved", "reserved",
+    "hypervisor injection", "VMM communication", "security exception", "reserved",
+];
+
+pub fn load() {
+    unsafe {
+        let idt = &mut *core::ptr::addr_of_mut!(IDT);
+        let table = &*addr_of!(kiro_isr_table);
+        for (entry, &handler) in idt.iter_mut().zip(table.iter()) {
+            *entry = Entry {
+                off_lo: handler as u16,
+                selector: CODE_SELECTOR,
+                ist: 0,
+                attr: INTERRUPT_GATE,
+                off_mid: (handler >> 16) as u16,
+                off_hi: (handler >> 32) as u32,
+                zero: 0,
+            };
+        }
+        let ptr = Pointer {
+            limit: (core::mem::size_of::<[Entry; 32]>() - 1) as u16,
+            base: addr_of!(IDT) as u64,
+        };
+        core::arch::asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack));
+    }
+}

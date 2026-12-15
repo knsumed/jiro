@@ -1,0 +1,31 @@
+//! x86_64 primitives used by kiro.
+
+pub mod idt;
+
+pub unsafe fn outb(port: u16, v: u8) {
+    core::arch::asm!("out dx, al", in("dx") port, in("al") v, options(nomem, nostack));
+}
+
+pub unsafe fn inb(port: u16) -> u8 {
+    let v: u8;
+    core::arch::asm!("in al, dx", out("al") v, in("dx") port, options(nomem, nostack));
+    v
+}
+
+/// Address that caused the last page fault.
+pub fn cr2() -> u64 {
+    let v: u64;
+    unsafe { core::arch::asm!("mov {}, cr2", out(reg) v, options(nomem, nostack)) };
+    v
+}
+
+/// Switches to the page tables whose top level is at physical `root`.
+pub unsafe fn load_cr3(root: u64) {
+    core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack));
+}
+
+pub fn halt() -> ! {
+    loop {
+        unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
+    }
+}

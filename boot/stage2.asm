@@ -9,6 +9,7 @@ PDPT equ 0x71000
 PD   equ 0x72000
 KIRO equ 0x10000
 STACK_TOP equ 0x90000
+BOOT_INFO equ 0x5000
 
 stage2:
     mov si, msg
@@ -20,6 +21,28 @@ stage2:
     int 0x10
     jmp .print
 .printed:
+    ; BIOS memory map (E820) -> boot info at 0x5000 for kiro:
+    ; [0] magic "JIRO", [4] entry count, [8] entries of 24 bytes (max 64).
+    mov dword [BOOT_INFO], 0x4A49524F
+    mov dword [BOOT_INFO + 4], 0
+    mov di, BOOT_INFO + 8
+    xor ebx, ebx
+.e820:
+    mov eax, 0xE820
+    mov edx, 0x534D4150         ; "SMAP"
+    mov ecx, 24
+    mov dword [es:di + 20], 1   ; default attrs: entry valid
+    int 0x15
+    jc .e820_done
+    cmp eax, 0x534D4150
+    jne .e820_done
+    inc dword [BOOT_INFO + 4]
+    add di, 24
+    cmp dword [BOOT_INFO + 4], 64
+    jae .e820_done
+    test ebx, ebx
+    jnz .e820
+.e820_done:
     cli
 
     ; A20 through the fast gate (port 0x92).
@@ -82,6 +105,7 @@ long_mode:
     mov fs, ax
     mov gs, ax
     mov rsp, STACK_TOP
+    mov rdi, BOOT_INFO          ; first argument of kiro's _start
     mov rax, KIRO
     jmp rax
 

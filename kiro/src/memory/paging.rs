@@ -110,7 +110,7 @@ mod tests {
     fn setup(frames: u64) -> (FakeMem, FrameAllocator, PageTables) {
         let mut mem = FakeMem(HashMap::new());
         let regions = [MemRegion { base: 0x100000, len: frames * PAGE, kind: USABLE, attrs: 0 }];
-        let mut fa = FrameAllocator::new(&regions, 0);
+        let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);
         let pt = PageTables::new(&mut mem, &mut fa).unwrap();
         (mem, fa, pt)
     }
