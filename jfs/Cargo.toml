@@ -1,0 +1,15 @@
+[package]
+name = "jfs"
+version = "0.1.0"
+edition = "2021"
+description = "jfs: the jiro file system (text superblock and file table, whole-sector extents)"
+
+[features]
+std = []
+
+[[bin]]
+name = "mkjfs"
+required-features = ["std"]
+
+[profile.release]
+panic = "abort"
