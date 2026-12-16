@@ -1,0 +1,475 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>jiro 0.1 — taskbar mockup</title>
+<style>
+:root{--accent:#e8331c}
+body{margin:0;background:#0a0a0a}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.dm{-webkit-mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px);mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px)}
+.ln:hover{background:#1c1c1c}
+.mono{font-family:'DejaVu Sans Mono',Consolas,'Liberation Mono',ui-monospace,Menlo,monospace;font-size:13px;color:#d9d9d9}
+.screen{width:1440px;height:900px;position:relative;overflow:hidden;background:linear-gradient(180deg,#1b1b1b 0%,#111111 55%,#0a0a0a 100%)}
+.fold{width:1440px;height:40px;box-sizing:border-box;padding:0 28px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #333333;border-bottom:1px solid #333333;background:#0d0d0d;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.lab{font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.ver{position:absolute;right:28px;text-align:right;font-size:18px;line-height:24px;color:#6a6a6a}
+.acc{background:var(--accent)}
+
+/* ---- taskbar: 36 px in all, its 1-px line included ---- */
+.tb{position:absolute;z-index:5;box-sizing:border-box;display:flex;align-items:stretch;background:#0d0d0d;border:0 solid #8a8a8a}
+.tb.bottom{left:0;right:0;bottom:0;height:36px;border-top-width:1px}
+.tb.top{left:0;right:0;top:0;height:36px;border-bottom-width:1px}
+.tb.left{left:0;top:0;bottom:0;width:36px;border-right-width:1px;flex-direction:column}
+/* jiro menu button: 88 wide with the label, 44 without */
+.jb{position:relative;flex:none;box-sizing:border-box;padding:0 0 0 10px;border:0;border-right:1px solid #8a8a8a;background:transparent;display:flex;align-items:center;gap:8px;color:#ffffff}
+.jb span{font-size:13px}
+.jb.nolabel{padding:0;justify-content:center}
+.jb.open{background:#1e1e1e}
+.jb .jl{position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--accent)}
+.left .jb{height:40px;padding:0;justify-content:center;border-right:0;border-bottom:1px solid #8a8a8a}
+/* pinned launchers, icon only: 36 x 35, 2 apart, 6 from the jiro button */
+.lg{display:flex;gap:2px;padding:0 6px}
+.lg.mid{position:absolute;left:50%;top:0;bottom:0;transform:translateX(-50%)}
+.left .lg{flex-direction:column;padding:6px 0}
+.lc{position:relative;flex:none;width:36px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#a8a8a8}
+.left .lc{width:auto;height:36px}
+.lc:hover,.lc.hv{background:#1c1c1c}
+.lc.run{color:#d9d9d9}
+.lc.act{background:#1e1e1e;color:#ffffff}
+/* running: 12 x 2 grey line 2 px above the screen edge; focused: 20 x 2 accent */
+.lc .ind{position:absolute;left:50%;bottom:2px;width:12px;height:2px;margin-left:-6px;background:#8a8a8a}
+.lc.act .ind{width:20px;margin-left:-10px;background:var(--accent)}
+.top .lc .ind{bottom:auto;top:2px}
+.left .lc .ind{left:2px;top:50%;bottom:auto;width:2px;height:12px;margin:-6px 0 0}
+.left .lc.act .ind{height:20px;margin-top:-10px}
+/* widgets */
+.tray{flex:none;width:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border-left:1px solid #333333}
+.tv{width:28px;height:26px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#d9d9d9}
+.left .tray{width:auto;height:36px;border-left:0;border-top:1px solid #333333}
+.ck{flex:none;width:104px;box-sizing:border-box;padding:0 12px;border:0;border-left:1px solid #333333;background:transparent;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;color:#e6e6e6}
+.ck .t{font-size:13px;line-height:15px}
+.ck .d{font-size:10px;line-height:13px;color:#8a8a8a}
+.left .ck{width:auto;padding:7px 0;border-left:0;border-top:1px solid #333333;align-items:center}
+.sd{flex:none;width:10px;padding:0;border:0;border-left:1px solid #8a8a8a;background:transparent}
+.left .sd{width:auto;height:10px;border-left:0;border-top:1px solid #8a8a8a}
+/* edit mode: accent line, hatched bar, launchers outlined */
+.tb.edit{border-color:var(--accent);background:repeating-linear-gradient(135deg,#0d0d0d 0 5px,#151515 5px 6px)}
+.tb.edit .lc{outline:1px dashed #5a5a5a;outline-offset:-3px}
+/* auto-hide: 2-px line on the edge */
+.ah{position:absolute;z-index:5;left:0;right:0;bottom:0;height:2px;background:#8a8a8a}
+
+/* ---- context menu: 208 wide, rows 28, header 24 ---- */
+.cm{position:absolute;z-index:7;width:208px;box-sizing:border-box;padding:4px 0;border:1px solid #8a8a8a;background:#0d0d0d;box-shadow:6px -6px 0 rgba(0,0,0,0.5)}
+.cm .hd{height:24px;padding:0 12px;display:flex;align-items:center;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.mi{width:100%;height:28px;border:0;padding:0 12px;display:flex;align-items:center;gap:10px;background:transparent;color:#e6e6e6;text-align:left}
+.mi svg{flex:none;color:#8a8a8a}
+.mi:hover,.mi.on{background:#d9d9d9;color:#000000}
+.mi:hover svg,.mi.on svg{color:#000000}
+.mi .k{margin-left:auto;font-size:11px;color:#5a5a5a}
+.cm .sep{height:1px;margin:4px 0;background:#333333}
+
+/* ---- edit box: 600 wide, docked on the taskbar, centred ---- */
+.eb{position:absolute;z-index:6;width:600px;box-sizing:border-box;border:1px solid #8a8a8a;background:#0d0d0d;box-shadow:6px -6px 0 rgba(0,0,0,0.5)}
+.eb::before{content:"";position:absolute;left:-1px;right:-1px;top:-1px;height:2px;background:var(--accent)}
+.eb .ehd{height:40px;box-sizing:border-box;padding:0 16px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #333333}
+.eb .ebd{padding:8px 16px}
+.er{display:flex;align-items:center;height:36px}
+.er>.l{width:104px;flex:none;font-size:12px;color:#8a8a8a}
+.eb .efoot{height:48px;box-sizing:border-box;padding:0 16px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #333333;font-size:12px;color:#5a5a5a}
+
+/* controls (as settings.html) */
+.seg{display:flex;border:1px solid #8a8a8a;width:max-content}
+.seg span{width:68px;height:26px;display:flex;align-items:center;justify-content:center;gap:7px;border-left:1px solid #333333;color:#e6e6e6}
+.seg span:first-child{border-left:0}
+.seg span.on{background:#d9d9d9;color:#000000}
+.seg.w span{width:84px}
+.btn{height:28px;padding:0 14px;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;gap:8px;font-size:12px;color:#e6e6e6}
+.btn.go{border-color:var(--accent);color:#ffffff}
+.slider{height:14px;border:1px solid #8a8a8a;background:#000000;position:relative;flex:none}
+.slider i{position:absolute;left:2px;top:2px;bottom:2px;background:var(--accent)}
+.slider b{position:absolute;top:-5px;width:8px;height:22px;box-sizing:border-box;border:1px solid #000000;background:#d9d9d9}
+.rd,.cb{display:flex;align-items:center;gap:8px;color:#e6e6e6;white-space:nowrap}
+.rd i,.cb i{position:relative;width:12px;height:12px;box-sizing:border-box;flex:none;border:1px solid #8a8a8a;background:#000000}
+.rd.on i,.cb.on i{border-color:#d9d9d9}
+.rd.on i::after{content:"";position:absolute;inset:2px;background:var(--accent)}
+.cb i svg{position:absolute;left:1px;top:1px}
+.cb:not(.on){color:#8a8a8a}
+.row{display:flex;align-items:center;gap:10px}
+.hint{font-size:12px;color:#5a5a5a}
+
+/* window */
+.win{position:absolute;border:1px solid #8a8a8a;background:#000000;box-shadow:6px 6px 0 rgba(0,0,0,0.6)}
+.title{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 8px;background:#151515;border-bottom:1px solid #8a8a8a}
+.title .n{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:0.14em;color:#d9d9d9}
+.title .n i{width:6px;height:6px;background:var(--accent)}
+.win.idle .title .n{color:#8a8a8a}
+.win.idle .title .n i{background:#4a4a4a}
+.wbs{display:flex;gap:3px}
+.wb{width:16px;height:16px;padding:0;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center}
+.status{height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-top:1px solid #333333;font-size:11px;color:#8a8a8a}
+.term div{white-space:pre}
+@keyframes blink{50%{opacity:0}}
+.cur{animation:blink 1s steps(1) infinite}
+
+/* jiro menu (as desktop.html) */
+.jm{position:absolute;z-index:6;left:0;bottom:35px;width:400px;border:1px solid #8a8a8a;border-left:0;background:#0d0d0d;box-shadow:6px -6px 0 rgba(0,0,0,0.5)}
+.it{width:100%;height:32px;border:0;padding:0 16px;display:flex;align-items:center;gap:12px;background:transparent;color:#e6e6e6;text-align:left}
+.it .a{width:80px}
+.it .b{color:#8a8a8a}
+.it:hover,.it.on{background:#d9d9d9;color:#000000}
+.it:hover .b,.it.on .b{color:#333333}
+.it .pn{margin-left:auto;color:#5a5a5a}
+.it.on .pn{color:#333333}
+
+/* settings app (as settings.html) */
+.main{display:flex}
+.side{width:208px;flex:none;box-sizing:border-box;padding:16px 0;border-right:1px solid #333333;background:#0d0d0d}
+.side .lab{padding:0 16px 10px}
+.si{width:100%;height:32px;border:0;padding:0 16px;display:flex;align-items:center;gap:12px;background:transparent;color:#e6e6e6;text-align:left}
+.si svg{flex:none}
+.si.on{background:#d9d9d9;color:#000000}
+.si .dot{margin-left:auto;width:6px;height:6px;background:var(--accent)}
+.pane{flex:1;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;padding:20px 28px 0}
+.h{font-size:18px;line-height:26px;color:#ffffff}
+.sub{margin-top:2px;font-size:12px;color:#8a8a8a}
+.sec{display:flex;align-items:flex-start;padding:14px 0;border-top:1px solid #1f1f1f}
+.sec:first-of-type{border-top:0}
+.sec>.l{width:128px;flex:none;padding-top:5px;font-size:12px;color:#8a8a8a}
+.sec>.c{flex:1;min-width:0}
+.foot{margin-top:auto;height:52px;flex:none;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #333333;font-size:12px;color:#5a5a5a}
+.tbl{border:1px solid #8a8a8a}
+.tbl .hd,.tbl .r{display:flex;align-items:center;padding:0 6px 0 12px}
+.tbl .hd{height:26px;border-bottom:1px solid #333333;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.tbl .r{height:30px;border-top:1px solid #1a1a1a;color:#e6e6e6;gap:12px}
+.tbl .r:nth-child(2){border-top:0}
+.tbl .r svg{flex:none}
+.tbl .nm{width:96px}
+.tbl .ds{color:#5a5a5a}
+.tbl .st{display:flex;align-items:center;gap:6px;color:#8a8a8a;font-size:12px}
+.tbl .st i{width:12px;height:2px;background:#8a8a8a}
+.tbl .st.act i{width:20px;background:var(--accent)}
+.mv{display:flex;gap:4px;margin-left:auto}
+.sq{width:22px;height:22px;padding:0;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center;color:#e6e6e6}
+.sq.off{border-color:#333333;color:#333333;cursor:default}
+.sq.off:hover{background:#000000}
+.sq.x{margin-left:6px}
+
+/* other states sheet */
+.below{width:1440px;height:2880px;position:relative;overflow:hidden;background:linear-gradient(180deg,#151515 0%,#0a0a0a 100%)}
+.fr{position:absolute;overflow:hidden;border:1px solid #333333}
+.fr>.screen{position:absolute}
+.cp{position:absolute;display:flex;justify-content:space-between;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.cp span+span{color:#5a5a5a;letter-spacing:0.04em}
+</style>
+</head>
+<body class="mono">
+
+<!-- ============ taskbar.png: the desktop, no icons; pinned launchers ============ -->
+<div id="shot-main"></div>
+
+<div class="fold"><span>&gt;other states</span><span>taskbar.html · 1:1 crops of the 1440x900 screen</span></div>
+
+<!-- ============ taskbar-more.png: other states ============ -->
+<div class="below" id="shot-more" aria-label="taskbar, other states">
+<div class="lab" style="position: absolute; left: 24px; top: 22px">&gt;taskbar · other states</div>
+<div class="lab" style="position: absolute; right: 24px; top: 22px; color: #5a5a5a">accent = var(--accent), #e8331c by default</div>
+</div>
+
+<script>
+var N = 0;
+
+// ---- icons ----------------------------------------------------------
+// apps: the 20x20 paths of tools/make-assets.js (menu-*.a8 at 18 px, stroke 1.3)
+var APP = {
+  jyu: '<rect x="2" y="3.5" width="16" height="13"/><path d="M5 8l3 2-3 2M10 13h5"/>',
+  files: '<path d="M2 5h6l1.5 1.5H18v10H2z"/>',
+  paint: '<path d="M3 17c2.5 0 4-1 4-3.2L15.5 5.3l-1.8-1.8L5.2 12C3 12 3 14.5 3 17z"/><path d="M12.5 4.7l2.8 2.8"/>',
+  edit: '<path d="M3 17h3.5L16 7.5 12.5 4 3 13.5z"/><path d="M11 5.5l3.5 3.5"/>',
+  browser: '<circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z"/>',
+  settings: '<path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><rect x="11" y="4" width="4" height="4"/><rect x="5" y="12" width="4" height="4"/>',
+  app: '<rect x="2" y="3.5" width="16" height="13"/><path d="M2 7.5h16"/>'
+};
+var DESC = {files: 'browse /jiro', jyu: 'jsh sessions', paint: 'draw', edit: 'text editor', browser: 'web', settings: 'system settings'};
+var MENU_APPS = ['files', 'jyu', 'paint', 'edit', 'browser', 'settings'];
+var PINNED = ['jyu', 'files', 'paint', 'edit', 'browser', 'settings'];
+function app(n, size, sw){
+  return '<svg aria-hidden="true" width="' + (size || 18) + '" height="' + (size || 18) + '" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="' + (sw || 1.3) + '">' + (APP[n] || APP.app) + '</svg>';
+}
+// 12x12 menu icons, stroke 1.2
+var SMALL = {
+  open: '<rect x="1.5" y="2" width="9" height="8"/><path d="M1.5 4.5h9"/>',
+  neww: '<rect x="1.5" y="2" width="9" height="8"/><path d="M1.5 4.5h9M6 5.8v3M4.5 7.3h3"/>',
+  pin: '<path d="M4 1.5h4M5 1.5v3.3L3 6.8h6L7 4.8V1.5M6 6.8v3.7"/>',
+  unpin: '<path d="M4 1.5h4M5 1.5v3.3L3 6.8h6L7 4.8V1.5M6 6.8v3.7"/><path d="M1.5 1.5l9 9"/>',
+  close: '<path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/>',
+  edit: '<path d="M2 10h2.5L10 4.5 7.5 2 2 7.5z"/>',
+  desk: '<path d="M1.5 10.5h9"/><path d="M6 1.5v6M3.5 5L6 7.5 8.5 5"/>',
+  up: '<path d="M2.5 7.5L6 4l3.5 3.5"/>',
+  down: '<path d="M2.5 4.5L6 8l3.5-3.5"/>'
+};
+function sm(n, sw){
+  return '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="' + (sw || 1.2) + '">' + SMALL[n] + '</svg>';
+}
+// 16x12 position / alignment pictures
+var POS = {
+  bottom: '<rect x="0.5" y="0.5" width="15" height="11"/><rect x="0.5" y="8.5" width="15" height="3" fill="currentColor"/>',
+  top: '<rect x="0.5" y="0.5" width="15" height="11"/><rect x="0.5" y="0.5" width="15" height="3" fill="currentColor"/>',
+  left: '<rect x="0.5" y="0.5" width="15" height="11"/><rect x="0.5" y="0.5" width="3" height="11" fill="currentColor"/>',
+  right: '<rect x="0.5" y="0.5" width="15" height="11"/><rect x="12.5" y="0.5" width="3" height="11" fill="currentColor"/>',
+  aleft: '<rect x="0.5" y="0.5" width="15" height="11"/><path d="M3 6h2M6 6h2M9 6h2" stroke-width="2"/>',
+  acentre: '<rect x="0.5" y="0.5" width="15" height="11"/><path d="M4 6h2M7 6h2M10 6h2" stroke-width="2"/>'
+};
+function pos(n){
+  return '<svg aria-hidden="true" width="16" height="12" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1">' + POS[n] + '</svg>';
+}
+var CHECK = '<svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8" fill="none" stroke="var(--accent)" stroke-width="1.6"><path d="M1 4.2l2 2L7 1.8"/></svg>';
+var VOL = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6v4h3l4 3V3L5 6z"></path><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.5 3.5a6.5 6.5 0 0 1 0 9"></path></svg>';
+var WB = '<div class="wbs">' +
+  '<button type="button" aria-label="Minimize" class="wb ln"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1 6.5h6" stroke="#d9d9d9" stroke-width="1"></path></svg></button>' +
+  '<button type="button" aria-label="Maximize" class="wb ln"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><rect x="1.5" y="1.5" width="5" height="5" fill="none" stroke="#d9d9d9" stroke-width="1"></rect></svg></button>' +
+  '<button type="button" aria-label="Close" class="wb ln"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="#d9d9d9" stroke-width="1"></path></svg></button></div>';
+
+function logo(size, style){
+  var id = 'lg' + (++N);
+  return '<svg aria-hidden="true" viewBox="230 230 276 276" width="' + size + '" height="' + size + '" style="flex: none; color: #ffffff' + (style ? '; ' + style : '') + '"><defs><mask id="' + id + '"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#' + id + ')"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>';
+}
+
+// ---- wallpaper (same as desktop.html), grain, scanlines ---------------
+function wall(verBottom){
+  return '<svg aria-hidden="true" width="1440" height="900" viewBox="0 0 1440 900" style="position: absolute; inset: 0">' +
+  '<circle cx="1176" cy="140" r="56" style="fill: var(--accent)"></circle>' +
+  '<g fill="none" stroke="#6a6a6a" stroke-width="1.2"><path d="M0 118 Q 700 300 1440 560"></path><path d="M0 640 L 1440 60" stroke="#3a3a3a"></path><path d="M1192 262 Q 650 360 0 330"></path><path d="M1206 296 Q 650 420 0 470"></path><path d="M1328 262 Q 1390 272 1440 262"></path><path d="M1314 296 Q 1380 306 1440 300"></path></g>' +
+  '<g fill="#262626" stroke="#7a7a7a" stroke-width="1"><rect x="1255" y="214" width="9" height="700"></rect><rect x="1188" y="258" width="144" height="7"></rect><rect x="1202" y="292" width="116" height="6"></rect><rect x="1192" y="250" width="5" height="9"></rect><rect x="1324" y="250" width="5" height="9"></rect><rect x="1206" y="285" width="5" height="8"></rect><rect x="1310" y="285" width="5" height="8"></rect></g>' +
+  '<path d="M1230 265 L1259 300 M1290 265 L1260 300" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path></svg>' +
+  logo(300, 'position: absolute; left: 600px; top: 500px; opacity: 0.06') +
+  '<div class="ver dm" style="bottom: ' + verBottom + 'px">&gt;jiro 0.1<br>&gt;kiro</div>';
+}
+function overlays(){
+  var id = 'grain' + (++N);
+  return '<svg aria-hidden="true" width="1440" height="900" style="position: absolute; inset: 0; z-index: 9; pointer-events: none; mix-blend-mode: screen; opacity: 0.12"><filter id="' + id + '"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1440" height="900" filter="url(#' + id + ')"></rect></svg>' +
+  '<div aria-hidden="true" style="position: absolute; inset: 0; z-index: 9; pointer-events: none; background: repeating-linear-gradient(180deg, rgba(0,0,0,0) 0 2px, rgba(0,0,0,0.18) 2px 3px)"></div>';
+}
+
+// ---- the taskbar --------------------------------------------------------
+// o: pos, align, label, volume, clock, desk, open, pinned, run {name: 'run'|'act'}, extra [names], hover, edit
+function taskbar(o){
+  o = Object.assign({pos: 'bottom', align: 'left', label: true, volume: true, clock: true, desk: true, open: false, pinned: PINNED, run: {}, extra: [], hover: null, edit: false}, o);
+  var v = o.pos === 'left' || o.pos === 'right';
+  var lab = o.label && !v;
+  var h = '<nav aria-label="Taskbar" class="tb ' + o.pos + (o.edit ? ' edit' : '') + '">';
+  h += '<button type="button" aria-label="jiro menu" class="jb' + (lab ? '' : ' nolabel') + (o.open ? ' open' : ' ln') + '"' + (v ? '' : ' style="width: ' + (lab ? 88 : 44) + 'px"') + '>' +
+    (o.open ? '<span aria-hidden="true" class="jl"></span>' : '') + logo(24) + (lab ? '<span>jiro</span>' : '') + '</button>';
+  h += '<div class="lg' + (o.align === 'centre' && !v ? ' mid' : '') + '" role="toolbar" aria-label="launchers">';
+  o.pinned.concat(o.extra).forEach(function(n){
+    var st = o.run[n] || (o.extra.indexOf(n) >= 0 ? 'run' : '');
+    h += '<button type="button" class="lc ' + st + (o.hover === n ? ' hv' : ' ln') + '" aria-label="' + n + (st === 'act' ? ' (active)' : st ? ' (running)' : '') + (o.extra.indexOf(n) >= 0 ? ', not pinned' : '') + '">' +
+      app(n) + (st ? '<span aria-hidden="true" class="ind"></span>' : '') + '</button>';
+  });
+  h += '</div><div style="flex: 1"></div>';
+  if (o.volume) h += '<div class="tray"><button type="button" aria-label="Volume: 70%" class="tv ln">' + VOL + '</button></div>';
+  if (o.clock) h += v ? '<button type="button" class="ck ln" aria-label="14:32, 2026-12-16"><span class="t">14</span><span class="t">32</span></button>'
+                      : '<button type="button" class="ck ln"><span class="t">14:32</span><span class="d">2026-12-16</span></button>';
+  if (o.desk) h += '<button type="button" aria-label="Show desktop" class="sd ln"></button>';
+  return h + '</nav>';
+}
+
+// ---- menus ----------------------------------------------------------------
+function cmenu(style, head, rows){
+  var h = '<div role="menu" class="cm" style="' + style + '">' + (head ? '<div class="hd">&gt;' + head + '</div>' : '');
+  rows.forEach(function(r){
+    if (r === '-') { h += '<div class="sep" role="separator"></div>'; return; }
+    h += '<button type="button" role="menuitem" class="mi' + (r[2] ? ' on' : '') + '">' + sm(r[0]) + '<span>' + r[1] + '</span>' + (r[3] ? '<span class="k">' + r[3] + '</span>' : '') + '</button>';
+  });
+  return h + '</div>';
+}
+function jiroMenu(pinned, rowOn, extra){
+  var h = '<div role="dialog" aria-label="jiro menu" class="jm">' +
+  '<div style="height: 64px; padding: 0 16px; display: flex; align-items: center; gap: 14px; border-bottom: 1px solid #8a8a8a">' + logo(40) +
+  '<span class="dm" style="font-size: 28px; line-height: 32px; color: #ffffff; letter-spacing: 0.04em">jiro</span>' +
+  '<span style="margin-left: auto; font-size: 11px; color: #8a8a8a; text-align: right; line-height: 15px">0.1<br>kiro</span></div>' +
+  '<div style="position: relative; padding: 10px 0 6px"><div class="lab" style="padding: 0 16px 6px">&gt;applications</div>';
+  MENU_APPS.forEach(function(n){
+    h += '<button type="button" class="it' + (n === rowOn ? ' on' : ' ln') + '">' + app(n) + '<span class="a">' + n + '</span><span class="b">' + DESC[n] + '</span>' +
+      (pinned.indexOf(n) >= 0 ? '<span class="pn" title="pinned">' + sm('pin', 1.1) + '</span>' : '') + '</button>';
+  });
+  h += (extra || '') + '</div>' +
+  '<div style="padding: 8px 0; border-top: 1px solid #333333"><div class="lab" style="padding: 0 16px 6px">&gt;places</div>' +
+  '<button type="button" class="it ln" style="height: 30px"><span style="width: 18px; color: #8a8a8a">/</span><span>home</span></button>' +
+  '<button type="button" class="it ln" style="height: 30px"><span style="width: 18px; color: #8a8a8a">/</span><span>system</span></button></div>' +
+  '<div style="padding: 12px 16px; border-top: 1px solid #8a8a8a; display: flex; align-items: center; justify-content: space-between"><span style="font-size: 12px; color: #8a8a8a">&gt;user</span><div style="display: flex; gap: 8px">' +
+  '<button type="button" class="btn ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M10 6a4 4 0 1 1-1.2-2.8"></path><path d="M9.5 1v2.5H7"></path></svg>restart</button>' +
+  '<button type="button" class="btn ln" style="border-color: var(--accent)"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="var(--accent)" stroke-width="1.3"><path d="M6 1v4.5"></path><path d="M3.2 3a4 4 0 1 0 5.6 0"></path></svg>shut down</button></div></div></div>';
+  return h;
+}
+
+// ---- windows --------------------------------------------------------------
+function jyuWin(left, top, idle){
+  return '<section aria-label="jyu window" class="win' + (idle ? ' idle' : '') + '" style="left: ' + left + 'px; top: ' + top + 'px; width: 680px">' +
+  '<div class="title"><div class="n"><i aria-hidden="true"></i>jyu — jsh</div>' + WB + '</div>' +
+  '<div class="term" style="box-sizing: border-box; min-height: 330px; padding: 16px 20px 20px; font-size: 14px; line-height: 22px; color: #e6e6e6">' +
+  '<div class="dm" style="font-size: 18px; line-height: 26px; color: #ffffff">&gt;present day</div>' +
+  '<div class="dm" style="font-size: 18px; line-height: 26px; color: #ffffff">&gt;present time</div><div> </div>' +
+  '<div><span style="color: #8f8f8f">jsh&gt; </span>run clock</div>' +
+  '<div><span style="color: #8f8f8f">jsh&gt; </span>ls /jiro</div><div>home/  system/</div>' +
+  '<div><span style="color: #8f8f8f">jsh&gt; </span>cat version.txt</div><div>jiro 0.1</div>' +
+  '<div><span style="color: #8f8f8f">jsh&gt; </span><span class="cur" style="display: inline-block; width: 9px; height: 2px; vertical-align: -2px; background: #ffffff; box-shadow: 0 -1px 0 #ffffff"></span></div></div>' +
+  '<div class="status"><span>kiro · jsh</span><span>80x24</span></div></section>';
+}
+function clockWin(left, top){
+  return '<section aria-label="clock window" class="win idle" style="left: ' + left + 'px; top: ' + top + 'px; width: 260px">' +
+  '<div class="title"><div class="n"><i aria-hidden="true"></i>clock</div>' + WB + '</div>' +
+  '<div style="padding: 18px 20px 20px"><div class="dm" style="font-size: 34px; line-height: 40px; color: #ffffff">14:32</div>' +
+  '<div style="margin-top: 4px; font-size: 12px; color: #8a8a8a">wednesday 2026-12-16</div></div>' +
+  '<div class="status"><span>kiro · clock</span><span>not pinned</span></div></section>';
+}
+
+// ---- edit box -------------------------------------------------------------
+function editBox(style){
+  function seg(items, on, wide){
+    return '<div class="seg' + (wide ? ' w' : '') + '" role="radiogroup">' + items.map(function(it){
+      return '<span role="radio"' + (it[0] === on ? ' class="on" aria-checked="true"' : '') + '>' + pos(it[1]) + it[0] + '</span>';
+    }).join('') + '</div>';
+  }
+  return '<div role="dialog" aria-label="edit taskbar" class="eb" style="' + style + '">' +
+  '<div class="ehd"><span class="dm" style="font-size: 18px; line-height: 26px; color: #ffffff">&gt;edit taskbar</span><span class="hint">drag a launcher to move it</span></div>' +
+  '<div class="ebd">' +
+  '<div class="er"><span class="l">position</span>' + seg([['bottom', 'bottom'], ['top', 'top'], ['left', 'left'], ['right', 'right']], 'bottom', true) + '</div>' +
+  '<div class="er"><span class="l">height</span><span class="hint" style="width: 30px">32</span>' +
+    '<div class="slider" role="slider" aria-valuemin="32" aria-valuemax="64" aria-valuenow="36" style="width: 240px"><i style="width: 30px"></i><b style="left: 28px"></b></div>' +
+    '<span class="hint" style="margin-left: 10px">64</span><span style="margin-left: 18px; color: #e6e6e6">36 px</span></div>' +
+  '<div class="er"><span class="l">visibility</span><div class="row" role="radiogroup" style="gap: 22px">' +
+    '<span class="rd on" role="radio" aria-checked="true"><i></i>always visible</span><span class="rd" role="radio"><i></i>auto-hide</span><span class="rd" role="radio"><i></i>dodge windows</span></div></div>' +
+  '<div class="er"><span class="l">launchers</span>' + seg([['left', 'aleft'], ['centre', 'acentre']], 'left', true) + '</div>' +
+  '<div class="er"><span class="l">widgets</span><div class="row" style="gap: 20px">' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>"jiro" label</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>volume</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>clock</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>show desktop</span></div></div>' +
+  '</div>' +
+  '<div class="efoot"><span>right-click a launcher to unpin it</span><div class="row" style="gap: 8px"><button type="button" class="btn ln">more settings…</button><button type="button" class="btn go ln">done</button></div></div></div>';
+}
+
+// ---- settings window: taskbar page -------------------------------------------
+var SECTIONS = [
+ ['appearance','<circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" stroke="none"/>'],
+ ['taskbar','<rect x="2" y="3.5" width="16" height="13"/><path d="M2 12.5h16M4.5 14.5h2M8.5 14.5h2"/>'],
+ ['display','<rect x="2" y="3.5" width="16" height="11"/><path d="M7 17.5h6M10 14.5v3"/>'],
+ ['sound','<path d="M3 8v4h3l4 3.5v-11L6 8z"/><path d="M13 7.5a3.5 3.5 0 0 1 0 5M15 5a7 7 0 0 1 0 10"/>'],
+ ['bluetooth','<path d="M6 6.5l8 7-4 3.5v-14l4 3.5-8 7"/>'],
+ ['wi-fi','<path d="M2.5 8a11 11 0 0 1 15 0M5 10.8a7.5 7.5 0 0 1 10 0M7.5 13.5a3.8 3.8 0 0 1 5 0"/><rect x="9.3" y="15.5" width="1.4" height="1.4" fill="currentColor" stroke="none"/>'],
+ ['drivers','<rect x="5" y="5" width="10" height="10"/><path d="M8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5"/>'],
+ ['account','<circle cx="10" cy="7" r="3.5"/><path d="M3.5 17.5c0-3.6 2.9-5.5 6.5-5.5s6.5 1.9 6.5 5.5"/>'],
+ ['keyboard & mouse','<rect x="1.5" y="6" width="11.5" height="8"/><path d="M4 9h1M6.5 9h1M9 9h1M4 11.5h6"/><rect x="15" y="6" width="3.5" height="8"/><path d="M15 9h3.5"/>'],
+ ['date & time','<circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/>'],
+ ['power','<path d="M10 2.5v6"/><path d="M6 5a6.5 6.5 0 1 0 8 0"/>'],
+ ['services','<rect x="3" y="3" width="14" height="4"/><rect x="3" y="8" width="14" height="4"/><rect x="3" y="13" width="14" height="4"/><path d="M5.5 5h1M5.5 10h1M5.5 15h1"/>'],
+ ['about','<circle cx="10" cy="10" r="7.5"/><path d="M10 9v5"/><rect x="9.35" y="5.6" width="1.3" height="1.3" fill="currentColor" stroke="none"/>']
+];
+function settingsWin(left, top, run){
+  var side = '<nav class="side" aria-label="sections"><div class="lab">&gt;settings</div>';
+  SECTIONS.forEach(function(s){
+    var on = s[0] === 'taskbar';
+    side += '<button type="button" class="si' + (on ? ' on' : ' ln') + '"' + (on ? ' aria-current="page"' : '') + '><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3">' + s[1] + '</svg><span>' + s[0].replace('&', '&amp;') + '</span>' + (on ? '<span class="dot" aria-hidden="true"></span>' : '') + '</button>';
+  });
+  side += '</nav>';
+  function seg(items, on){
+    return '<div class="seg w" role="radiogroup">' + items.map(function(it){
+      return '<span role="radio"' + (it[0] === on ? ' class="on" aria-checked="true"' : '') + '>' + pos(it[1]) + it[0] + '</span>';
+    }).join('') + '</div>';
+  }
+  var rows = '';
+  PINNED.forEach(function(n, i){
+    var st = run[n];
+    rows += '<div class="r">' + app(n, 16) + '<span class="nm">' + n + '</span><span class="ds" style="width: 150px">' + DESC[n] + '</span>' +
+      (st ? '<span class="st' + (st === 'act' ? ' act' : '') + '"><i></i>' + (st === 'act' ? 'active' : 'running') + '</span>' : '') +
+      '<div class="mv"><button type="button" aria-label="move ' + n + ' up" class="sq' + (i === 0 ? ' off' : ' ln') + '">' + sm('up') + '</button>' +
+      '<button type="button" aria-label="move ' + n + ' down" class="sq' + (i === PINNED.length - 1 ? ' off' : ' ln') + '">' + sm('down') + '</button>' +
+      '<button type="button" aria-label="unpin ' + n + '" class="sq x ln">' + sm('close') + '</button></div></div>';
+  });
+  return '<section class="win" aria-label="settings window" style="left: ' + left + 'px; top: ' + top + 'px; width: 960px">' +
+  '<div class="title"><div class="n"><i aria-hidden="true"></i>settings</div>' + WB + '</div>' +
+  '<div class="main" style="height: 760px">' + side + '<div class="pane">' +
+  '<div class="h dm">&gt;taskbar</div><div class="sub">where it sits and what it shows · or right-click the taskbar, edit taskbar…</div>' +
+  '<div style="margin-top: 10px">' +
+  '<div class="sec"><span class="l">position</span><div class="c">' + seg([['bottom', 'bottom'], ['top', 'top'], ['left', 'left'], ['right', 'right']], 'bottom') + '</div></div>' +
+  '<div class="sec"><span class="l">height</span><div class="c"><div class="row" style="height: 26px">' +
+    '<div class="slider" role="slider" aria-valuemin="32" aria-valuemax="64" aria-valuenow="36" style="width: 300px"><i style="width: 37px"></i><b style="left: 35px"></b></div>' +
+    '<span style="margin-left: 4px; color: #e6e6e6; white-space: nowrap">36 px</span><span class="hint" style="white-space: nowrap">32–64 px</span></div>' +
+    '<div class="hint" style="margin-top: 4px">the width when the taskbar is on the left or right</div></div></div>' +
+  '<div class="sec"><span class="l">visibility</span><div class="c" role="radiogroup" style="display: flex; flex-direction: column; gap: 10px; padding-top: 5px">' +
+    '<span class="rd on" role="radio" aria-checked="true"><i></i><span style="width: 150px">always visible</span><span class="hint">windows stop at the taskbar</span></span>' +
+    '<span class="rd" role="radio"><i></i><span style="width: 150px">auto-hide</span><span class="hint">hidden; slides in when the pointer touches the edge</span></span>' +
+    '<span class="rd" role="radio"><i></i><span style="width: 150px">dodge windows</span><span class="hint">hides only while a window covers it</span></span></div></div>' +
+  '<div class="sec"><span class="l">launchers</span><div class="c">' + seg([['left', 'aleft'], ['centre', 'acentre']], 'left') + '</div></div>' +
+  '<div class="sec"><span class="l">widgets</span><div class="c row" style="gap: 22px; height: 26px">' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>"jiro" label</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>volume</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>clock</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>show desktop</span></div></div>' +
+  '<div class="sec"><span class="l">pinned</span><div class="c">' +
+    '<div class="tbl" role="list" aria-label="pinned launchers"><div class="hd"><span style="width: 124px">app</span><span style="width: 162px">what</span><span>state</span><span style="margin-left: auto; padding-right: 6px">order</span></div>' + rows + '</div>' +
+    '<div class="hint" style="margin-top: 8px">pin more from the jiro menu: right-click an app, pin to taskbar</div></div></div>' +
+  '</div>' +
+  '<div class="foot"><span>changes apply at once</span><button type="button" class="btn ln">reset to default</button></div>' +
+  '</div></div><div class="status"><span>kiro · settings</span><span>taskbar</span></div></section>';
+}
+
+// ---- screens ----------------------------------------------------------------
+function screen(label, inner, verBottom){
+  return '<div class="screen" aria-label="' + label + '">' + wall(verBottom == null ? 54 : verBottom) + inner + overlays() + '</div>';
+}
+var MAIN_RUN = {jyu: 'act', files: 'run'};
+
+// main: launchers, right-click on the files launcher (2nd: x = 88 + 6 + 38 = 132)
+document.getElementById('shot-main').outerHTML = screen('desktop, pinned launchers, right-click on files',
+  clockWin(120, 150) + jyuWin(430, 64) +
+  cmenu('left: 132px; bottom: 35px', 'files', [['neww', 'open new window'], ['unpin', 'unpin from taskbar', true], '-', ['close', 'close', false, '1 window']]) +
+  taskbar({run: MAIN_RUN, extra: ['clock'], hover: 'files'})).replace('<div class="screen"', '<div class="screen" id="shot-main"');
+
+// other states: frames that show part of a full screen at 1:1
+var more = document.getElementById('shot-more');
+function frame(caption, note, x, y, w, h, cropX, cropY, scr){
+  var d = document.createElement('div');
+  var cx = x || 24, cw = x ? w + 2 : w - 46;
+  d.innerHTML = '<div class="cp" style="left: ' + cx + 'px; top: ' + (y - 24) + 'px; width: ' + cw + 'px"><span>' + caption + '</span><span>' + note + '</span></div>' +
+    '<div class="fr" style="left: ' + x + 'px; top: ' + y + 'px; width: ' + w + 'px; height: ' + h + 'px">' + scr.replace('<div class="screen"', '<div class="screen" style="left: ' + (-cropX) + 'px; top: ' + (-cropY) + 'px"') + '</div>';
+  while (d.firstChild) more.appendChild(d.firstChild);
+}
+
+// (e) taskbar on the left edge
+frame('&gt;e. on the left', 'width = height setting', 40, 84, 440, 900, 0, 0,
+  screen('taskbar on the left', jyuWin(120, 64) + taskbar({pos: 'left', run: MAIN_RUN, extra: ['clock']}), 28));
+
+// (a) jiro menu, right-click on an app row
+var ROW_BROWSER = 10 + 23 + 4 * 32; // top of the browser row in the apps block
+frame('&gt;a. jiro menu · right-click an app', 'browser not pinned here', 520, 84, 880, 520, 0, 380,
+  screen('jiro menu with a context menu', taskbar({open: true, pinned: ['jyu', 'files', 'paint', 'edit', 'settings'], run: {jyu: 'run'}}) +
+    jiroMenu(['jyu', 'files', 'paint', 'edit', 'settings'], 'browser',
+      cmenu('left: 300px; top: ' + (ROW_BROWSER + 16) + 'px; box-shadow: 6px 6px 0 rgba(0,0,0,0.6)', 'browser', [['open', 'open'], ['pin', 'pin to taskbar', true]]))));
+
+// (b) right-click on empty taskbar
+frame('&gt;b. right-click on the taskbar', 'empty space, clock or volume', 520, 664, 880, 320, 560, 580,
+  screen('taskbar context menu', jyuWin(430, 64) +
+    cmenu('left: 980px; bottom: 35px', 'taskbar', [['edit', 'edit taskbar…', true], ['desk', 'show desktop']]) +
+    taskbar({run: MAIN_RUN, extra: ['clock']})));
+
+// (c) edit mode
+frame('&gt;c. edit mode', 'box 600 wide, centred, on the taskbar · esc or done to leave', 0, 1048, 1438, 460, 0, 440,
+  screen('edit taskbar', editBox('left: 420px; bottom: 35px') + taskbar({edit: true, run: MAIN_RUN, extra: ['clock']})));
+
+// (d) auto-hide
+frame('&gt;d. auto-hide', '2-px line on the edge; the pointer on it slides the taskbar in · dodge windows: the same, only while a window covers it', 0, 1572, 1438, 140, 0, 760,
+  screen('taskbar hidden', '<div class="ah" aria-label="hidden taskbar"></div>', 28));
+
+// (g) launchers centred, "jiro" label off
+frame('&gt;g. launchers centred · "jiro" label off', 'the jiro button is 44 wide without its label', 0, 1776, 1438, 100, 0, 800,
+  screen('centred launchers', taskbar({align: 'centre', label: false, run: MAIN_RUN, extra: ['clock']})));
+
+// (f) settings app, taskbar page (full screen)
+frame('&gt;f. settings · taskbar', 'the same options, plus the pinned list', 0, 1940, 1438, 900, 0, 0,
+  screen('settings, taskbar', settingsWin(240, 34, {settings: 'act', jyu: 'run'}) + taskbar({run: {settings: 'act', jyu: 'run'}})));
+</script>
+</body>
+</html>
