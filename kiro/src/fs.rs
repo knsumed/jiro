@@ -7,6 +7,7 @@ pub const HOME: &str = "/jiro/home";
 pub const MAX_PATH: usize = 128;
 pub const MAX_DEPTH: usize = 16;
 
+pub const SYSTEM_FOLDER: &str = "/jiro/system";
 pub const PROGRAMS_FOLDER: &str = "/jiro/system/programs";
 pub const SERVICES_FOLDER: &str = "/jiro/system/services";
 pub const LOGS_FOLDER: &str = "/jiro/system/logs";
@@ -99,12 +100,30 @@ pub fn resolve(cwd: &Path, path: &str) -> Result<Path, FsError> {
     Ok(out)
 }
 
+/// Programs may write any file but those under /jiro/system: the system
+/// programs, services and logs are changed from jsh only. `path` is
+/// normalized and absolute.
+pub fn program_may_write(path: &str) -> bool {
+    let rest = path.strip_prefix(SYSTEM_FOLDER);
+    !matches!(rest, Some(r) if r.is_empty() || r.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn home() -> Path {
         Path::from_str(HOME).unwrap()
+    }
+
+    #[test]
+    fn programs_may_not_write_the_system() {
+        assert!(!program_may_write("/jiro/system"));
+        assert!(!program_may_write("/jiro/system/programs/hello.jx"));
+        assert!(!program_may_write("/jiro/system/services/evil.txt"));
+        assert!(program_may_write("/jiro/home/notes.txt"));
+        assert!(program_may_write("/jiro/systems.txt"));
+        assert!(program_may_write("/jiro/system2/x"));
     }
 
     fn ok(cwd: &Path, path: &str) -> String {

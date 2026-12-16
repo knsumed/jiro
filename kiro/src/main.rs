@@ -14,7 +14,7 @@ mod serial;
 mod ac97;
 mod pci;
 mod sound;
-mod svc;
+mod hajime;
 mod term;
 
 use core::fmt::Write;
@@ -129,7 +129,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         core::arch::asm!("mov rax, qword ptr [0]", out("rax") _, options(nostack));
     }
 
-    svc::boot(&mut log);
+    hajime::boot(&mut log);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);
     let mut jyu = term::Jyu::new();
@@ -137,8 +137,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     // Task 0: jsh. It sleeps while it waits for keys, and programs run.
     loop {
         jyu.poll();
-        svc::poll();
-        sched::wait_input(svc::next_due());
+        hajime::poll();
+        sched::wait_input(hajime::next_due());
     }
 }
 

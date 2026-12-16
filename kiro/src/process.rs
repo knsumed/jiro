@@ -18,7 +18,7 @@ use kiro::tasks::Outcome;
 
 use crate::console;
 use crate::sound;
-use crate::svc;
+use crate::hajime;
 use crate::{arch, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
@@ -298,7 +298,7 @@ fn play(mut data: &[u8]) -> u64 {
 
 /// A program's output: to its log if it is a service, else on screen.
 fn output(s: &str) {
-    if !svc::output(s) {
+    if !hajime::output(s) {
         console::program_write(s);
     }
 }
@@ -354,7 +354,7 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_WRITE_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
-            (Some(p), Some(buf)) if a3 <= buf.len() as u64 => {
+            (Some(p), Some(buf)) if a3 <= buf.len() as u64 && fs::program_may_write(p.as_str()) => {
                 if files().write(p.as_str(), &buf[..a3 as usize]) { 0 } else { FAIL }
             }
             _ => FAIL,

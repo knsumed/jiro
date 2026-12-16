@@ -37,7 +37,7 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M7** done: several programs at once. Each program is a task with its own address space and kernel stack; kiro switches between them when one yields, sleeps or waits, and a 10 ms timer gives every program its turn, so a program that loops forever no longer freezes jiro. jsh: `run` waits for the program (Ctrl+C stops it), `go` starts it in the background, `tasks` lists what runs, `stop 3` ends task 3. Programs get `yield`, `sleep`, `time`, `spawn` and `wait`. New programs: `clock`, `spin`, `pair`.
 
-- **M8** done: services, a stupidly simple systemd. A service is one text file in `/jiro/system/services`, named after it. kiro starts the ones marked `start at boot`, restarts a crashed one after 1 s when it says `restart on crash` (and gives up after 5 crashes in a row), and keeps its output in `/jiro/system/logs/<name>.txt` (past 32 KiB it moves to `<name>.old.txt`). jsh: `services`, `start clock`, `stop clock`.
+- **M8** done: services, a stupidly simple systemd. A service is one text file in `/jiro/system/services`, named after it. hajime, the jiro init, starts the ones marked `start at boot`, restarts a crashed one after 1 s when it says `restart on crash` (and gives up after 5 crashes in a row), and keeps its output in `/jiro/system/logs/<name>.txt` (past 32 KiB it moves to `<name>.old.txt`). jsh: `services`, `start clock`, `stop clock`.
 
 - **M9** done: sound. kiro finds the AC'97 sound card on PCI and keeps it playing from the timer; every program that plays gets its own stream, and kiro mixes them (up to 8 at once). Programs call `sound(samples, n)`. New programs: `beep [hz] [ms]`, `tune C E G C5`, `play <file.wav>` (try `run play chime.wav`). jsh: `volume`, `volume 50`. Ctrl+C on a program stops its sound at once.
 
@@ -55,6 +55,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ## Services
 
+**hajime** (始め, "beginning"), the jiro init, runs the services. It lives in kiro (`kiro/src/hajime.rs`) and writes its boot lines as `hajime: clock started at boot (task 1)`.
+
 ```
 # /jiro/system/services/clock.txt
 run clock 3600
@@ -62,7 +64,7 @@ start at boot
 restart on crash
 ```
 
-`run` names the program and its arguments, as you would type them after `run` in jsh; the program comes from `/jiro/system/programs` (or a full path). The two other lines are optional. Blank lines and lines starting with `#` are notes. Each line kiro writes in the log starts with the time since boot: `[12 s] started as task 3`.
+`run` names the program and its arguments, as you would type them after `run` in jsh; the program comes from `/jiro/system/programs` (or a full path). The two other lines are optional. Blank lines and lines starting with `#` are notes. Each line hajime writes in the log starts with the time since boot: `[12 s] started as task 3`.
 
 ## jfs (the jiro file system)
 
@@ -103,7 +105,7 @@ fn main() {
 }
 ```
 
-Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file`, `args`, and for tasks `yield()`, `sleep(ms)`, `time()` (ms since boot), `spawn(program, args)` (the new task's number, or -1) and `wait(task)` (its exit code; -2 if it crashed or was stopped; -1 if there is no such task, or it is not the caller's), and for sound `sound(samples, n)`: plays the first `n` bytes of `samples` (8 bits each, 128 is silence, one channel, 16 000 a second), waiting while kiro already holds half a second of it; -1 if there is no sound card.
+Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file` (-1 under `/jiro/system`, which only jsh changes), `args`, and for tasks `yield()`, `sleep(ms)`, `time()` (ms since boot), `spawn(program, args)` (the new task's number, or -1) and `wait(task)` (its exit code; -2 if it crashed or was stopped; -1 if there is no such task, or it is not the caller's), and for sound `sound(samples, n)`: plays the first `n` bytes of `samples` (8 bits each, 128 is silence, one channel, 16 000 a second), waiting while kiro already holds half a second of it; -1 if there is no sound card.
 
 The compiler is `programs/jlc.jl`, in jiro-lang: `jlc <input.jl> <output.jx>`. In jiro, `run jlc ...`; on the host, `build/jxrun build/jlc3.jx programs/hello.jl hello.jx` (`jxrun` runs a `.jx` on Linux; `tools/build.sh` builds it and compiles every program). The build starts from the seed `bootstrap/jlc.jx` and checks that jlc compiles itself to itself; after changing `jlc.jl`, refresh the seed with `tools/bootstrap.sh`. `jlc/` is stage 0, the first compiler, in Rust: it made the first seed and `tools/test-jl.sh` checks that both stages agree byte for byte.
 

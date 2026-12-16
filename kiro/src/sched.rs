@@ -19,7 +19,7 @@ use kiro::tasks::{Ended, Outcome, State, Table, WaitNow, Wake, JSH, MAX_TASKS};
 use crate::arch::{self, gdt, irq, pit, switch};
 use crate::console::ProgramOut;
 use crate::process::{self, LoadError, Space};
-use crate::svc;
+use crate::hajime;
 
 /// Kernel stack of each task (jsh uses the boot stack).
 const KSTACK_PAGES: u64 = 4;
@@ -241,12 +241,12 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         process::destroy(&space);
     }
     let t = *table().get(slot);
-    if svc::is_service(t.id) {
+    if hajime::is_service(t.id) {
         // What a service started ends with it, so restarts can't pile up.
         stop_below(slot);
     }
     crate::sound::ended(t.id, outcome);
-    let service = svc::ended(t.id, outcome);
+    let service = hajime::ended(t.id, outcome);
     if table().end(slot, outcome) == Ended::Report && !service {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());

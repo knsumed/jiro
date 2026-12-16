@@ -90,7 +90,7 @@ serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
 serial_has normal "disk: 4 MiB, 30 files"
-serial_has normal "services: none started at boot"
+serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
@@ -266,10 +266,10 @@ BOOT_WAIT=2 BOOT_DISK=build/services-disk.img boot build/jiro.img services $(key
   $(keys "services" "tasks" "stop ticker" "stop ticker" "start ticker" "start ticker" "start nope" \
   "cat /jiro/system/logs/crashy.txt" "cat /jiro/system/logs/ticker.txt" "ls /jiro/system/logs" \
   "cat /jiro/system/logs/chatty.txt" "where")
-serial_has services "services: broken: bad file: line 2: not run, start at boot or restart on crash"
-serial_has services "services: can't start missing: run: program not found"
-serial_has services "services: ticker started at boot (task"
-serial_has services "services: chatty started at boot (task"
+serial_has services "hajime: broken: bad file: line 2: not run, start at boot or restart on crash"
+serial_has services "hajime: can't start missing: run: program not found"
+serial_has services "hajime: ticker started at boot (task"
+serial_has services "hajime: chatty started at boot (task"
 serial_has services "spawner          failed (see /jiro/system/logs/spawner.txt)"
 if sed -n '/^jsh> tasks$/,/^jsh> stop ticker$/p' build/services.serial | grep -qE "^ +[0-9]+  [a-z]+ +spin$"
 then echo "FAIL [services] spin left behind by spawner"; ok=0
@@ -338,12 +338,13 @@ build/jxrun build/jlc3.jx tests/hostile/bomb.jl "$hp/bomb.jx"
 build/jxrun build/jlc3.jx tests/hostile/swarm.jl "$hp/swarm.jx"
 for f in flags regs x87; do nasm -f bin -i tests/hostile/ -o "$hp/$f.jx" "tests/hostile/$f.asm"; done
 build/jxrun build/jlc3.jx tests/hostile/hog.jl "$hp/hog.jx"
+build/jxrun build/jlc3.jx tests/hostile/plant.jl "$hp/plant.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "go swarm" "tasks" "stop 1" "tasks" \
   "go x87" "run hello" "run flags" "ls" "run regs" "run bomb" "tasks" \
-  "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "where")
+  "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run plant" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [hostile] a program's direction flag does not reach the kernel"
 else echo "FAIL [hostile] 'flags ok' printed $n times, expected 2"; ok=0; fi
@@ -366,6 +367,10 @@ else echo "FAIL [hostile] $n bomb tasks left"; ok=0; fi
 n=$(grep -c "^hog ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 8 ]; then echo "PASS [hostile] memory comes back after each program"
 else echo "FAIL [hostile] 'hog ok' printed $n times, expected 8"; ok=0; fi
+serial_has hostile "/jiro/system/programs/hello.jx -1"
+serial_has hostile "/jiro/system/services/evil.txt -1"
+serial_has hostile "/jiro/system/x.txt -1"
+serial_has hostile "/jiro/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 

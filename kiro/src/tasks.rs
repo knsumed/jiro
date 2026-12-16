@@ -60,6 +60,10 @@ pub struct Task {
     pub state: State,
     pub id: u32,
     pub parent: usize,
+    /// Id of the task jsh started this one under (its own id if jsh
+    /// started it). Kept when the task is left by its parent, so stopping
+    /// that task stops everything it started.
+    pub group: u32,
     /// Started by `go` (or left by its parent): jsh reports how it ends.
     pub background: bool,
     /// Outcome of the task it waited for.
@@ -70,7 +74,7 @@ pub struct Task {
 
 impl Task {
     const FREE: Task =
-        Task { state: State::Free, id: 0, parent: JSH, background: false, result: None, name: [0; NAME_MAX], name_len: 0 };
+        Task { state: State::Free, id: 0, parent: JSH, group: 0, background: false, result: None, name: [0; NAME_MAX], name_len: 0 };
 
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
@@ -132,7 +136,8 @@ impl Table {
         let id = self.next_id;
         self.next_id += 1;
         let n = name.len().min(NAME_MAX);
-        let mut t = Task { id, parent, background, state: State::Blocked(Wake::default()), ..Task::FREE };
+        let group = if parent == JSH { id } else { self.tasks[parent].group };
+        let mut t = Task { id, parent, group, background, state: State::Blocked(Wake::default()), ..Task::FREE };
         t.name[..n].copy_from_slice(&name.as_bytes()[..n]);
         t.name_len = n;
         self.tasks[slot] = t;
@@ -247,8 +252,11 @@ impl Table {
     }
 
     /// The live tasks started by `slot`, by its children and so on, each
-    /// before its parent. Returns how many were put in `out`.
+    /// before its parent. If jsh started `slot`, this includes those left
+    /// by their parent on the way. Returns how many were put in `out`.
     pub fn descendants(&self, slot: usize, out: &mut [usize; MAX_TASKS]) -> usize {
+        let root = &self.tasks[slot];
+        let group = (slot != JSH && root.group == root.id).then_some(root.id);
         let mut n = 0;
         let mut seen = 0;
         let mut parent = slot;
@@ -256,7 +264,8 @@ impl Table {
             for s in 1..MAX_TASKS {
                 let t = &self.tasks[s];
                 let live = !matches!(t.state, State::Free | State::Ended(_));
-                if live && s != slot && t.parent == parent && n < MAX_TASKS && !out[..n].contains(&s) {
+                let left = parent == slot && t.parent == JSH && Some(t.group) == group;
+                if live && s != slot && (t.parent == parent || left) && n < MAX_TASKS && !out[..n].contains(&s) {
                     out[n] = s;
                     n += 1;
                 }
@@ -396,6 +405,24 @@ mod tests {
         assert_eq!(t.wait(a, 0), WaitNow::NoSuchTask, "jsh");
         assert_eq!(t.wait(a, 99), WaitNow::NoSuchTask);
         assert_eq!(t.get(a).state, State::Ready);
+    }
+
+    #[test]
+    fn what_a_task_left_behind_is_still_below_it() {
+        let mut t = Table::new();
+        let (service, _) = ready(&mut t, JSH, "service", false);
+        let (child, _) = ready(&mut t, service, "child", false);
+        let (grandchild, _) = ready(&mut t, child, "grandchild", false);
+        let (great, _) = ready(&mut t, grandchild, "great", false);
+        let (other, _) = ready(&mut t, JSH, "other", false);
+        t.end(child, Outcome::Exited(0));
+        assert_eq!(t.get(grandchild).parent, JSH);
+        let mut out = [0; MAX_TASKS];
+        let n = t.descendants(service, &mut out);
+        assert_eq!(&out[..n], &[great, grandchild]);
+        assert!(!out[..n].contains(&other));
+        let n = t.descendants(grandchild, &mut out);
+        assert_eq!(&out[..n], &[great]);
     }
 
     #[test]

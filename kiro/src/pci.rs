@@ -39,7 +39,9 @@ impl Device {
     /// The I/O port base in BAR `n`, if it is an I/O BAR.
     pub fn io_bar(&self, n: u8) -> Option<u16> {
         let bar = self.read(0x10 + 4 * n);
-        (bar & 1 == 1).then_some((bar & 0xFFFC) as u16)
+        let base = (bar & 0xFFFC) as u16;
+        // A base of 0 means the firmware gave it no ports.
+        (bar & 1 == 1 && base != 0).then_some(base)
     }
 
     /// Lets the device answer I/O ports and read and write memory itself.

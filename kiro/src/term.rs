@@ -15,7 +15,7 @@ use kiro::tasks::Outcome;
 
 use crate::console::{self, Out};
 use crate::sched::{self, SpawnError, StopError};
-use crate::{arch::irq, cursor, disk, serial, sound, svc};
+use crate::{arch::irq, cursor, disk, serial, sound, hajime};
 
 const PROMPT: &str = "jsh> ";
 /// Keys typed while a program runs, kept for after it.
@@ -184,7 +184,7 @@ impl Jyu {
             Effect::Run(program) => self.start(program, false),
             Effect::Go(program) => self.start(program, true),
             Effect::Tasks => sched::list(&mut Out),
-            Effect::Services => svc::list(&mut Out),
+            Effect::Services => hajime::list(&mut Out),
             Effect::Volume(v) => {
                 if let Some(v) = v {
                     sound::set_volume(v);
@@ -192,8 +192,8 @@ impl Jyu {
                 let card = if sound::present() { "" } else { " (no sound card)" };
                 let _ = writeln!(Out, "volume: {}%{}", sound::volume(), card);
             }
-            Effect::Start(name) => svc::start_command(name, &mut Out),
-            Effect::StopService(name) => svc::stop_command(name, &mut Out),
+            Effect::Start(name) => hajime::start_command(name, &mut Out),
+            Effect::StopService(name) => hajime::stop_command(name, &mut Out),
             Effect::Stop(id) => match sched::stop(id) {
                 Ok(()) => {}
                 Err(StopError::NoSuchTask) => {
@@ -225,10 +225,10 @@ impl Jyu {
     /// kept for after.
     fn wait_for(&mut self, id: u32) {
         let outcome = loop {
-            if let Some(o) = sched::wait_foreground(id, svc::next_due()) {
+            if let Some(o) = sched::wait_foreground(id, hajime::next_due()) {
                 break o;
             }
-            svc::poll();
+            hajime::poll();
             while let Some(scancode) = irq::next_scancode() {
                 match self.keys.feed(scancode) {
                     Some(Key::CtrlC) => {

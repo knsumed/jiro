@@ -11,7 +11,7 @@
 //! ```
 //!
 //! Pure bookkeeping, tested on the host: starting tasks and writing logs is
-//! done by `svc.rs` in the kiro binary.
+//! done by hajime (`hajime.rs`), the jiro init, in the kiro binary.
 
 use core::fmt;
 

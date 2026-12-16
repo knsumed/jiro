@@ -29,8 +29,8 @@ fn streams() -> Option<&'static mut Streams<'static>> {
 
 /// Looks for a sound card. True if there is one, ready to play.
 pub fn init(frames: &mut FrameAllocator) -> bool {
-    let Some(rings) = frames.alloc_contiguous((MAX_STREAMS * RING / 4096) as u64) else { return false };
     let Some(ac97) = Ac97::init(frames) else { return false };
+    let Some(rings) = frames.alloc_contiguous((MAX_STREAMS * RING / 4096) as u64) else { return false };
     let rings: [&'static mut [u8]; MAX_STREAMS] = core::array::from_fn(|i| {
         // SAFETY: frames just taken for the rings, one slice each, for ever.
         unsafe { core::slice::from_raw_parts_mut((rings as usize + i * RING) as *mut u8, RING) }
@@ -58,6 +58,9 @@ pub fn tick() {
 /// or every stream is taken.
 pub fn push(task: u32, data: &[u8]) -> Option<usize> {
     let streams = streams()?;
+    if data.is_empty() {
+        return Some(0);
+    }
     let i = streams.open(task)?;
     Some(streams.push(i, data))
 }

@@ -1,4 +1,4 @@
-//! Running services: starts them (at boot, by `start`, after a crash),
+//! hajime, the jiro init: runs the services. Starts them (at boot, by `start`, after a crash),
 //! keeps their output in /jiro/system/logs, and answers `services` and
 //! `stop <service>`. The bookkeeping is `kiro::services`.
 //!
@@ -124,11 +124,11 @@ pub fn boot(out: &mut impl Write) {
     match files.info(fs::LOGS_FOLDER) {
         Ok(i) if i.kind == jfs::Kind::Folder => {}
         Ok(_) => {
-            let _ = writeln!(out, "services: {} is not a folder: no logs", fs::LOGS_FOLDER);
+            let _ = writeln!(out, "hajime: {} is not a folder: no logs", fs::LOGS_FOLDER);
         }
         Err(_) => {
             if files.make_folder(fs::LOGS_FOLDER).is_err() {
-                let _ = writeln!(out, "services: can't make {}: no logs", fs::LOGS_FOLDER);
+                let _ = writeln!(out, "hajime: can't make {}: no logs", fs::LOGS_FOLDER);
             }
         }
     }
@@ -143,7 +143,7 @@ pub fn boot(out: &mut impl Write) {
         match read(name) {
             Ok(s) if !s.boot => continue,
             Err(e) => {
-                let _ = writeln!(out, "services: {}: {}", name.as_str(), e);
+                let _ = writeln!(out, "hajime: {}: {}", name.as_str(), e);
                 continue;
             }
             Ok(_) => {}
@@ -151,17 +151,17 @@ pub fn boot(out: &mut impl Write) {
         match start(*name, true) {
             Ok(id) => {
                 started += 1;
-                let _ = writeln!(out, "services: {} started at boot (task {})", name.as_str(), id);
+                let _ = writeln!(out, "hajime: {} started at boot (task {})", name.as_str(), id);
             }
             Err(e) => {
-                let _ = writeln!(out, "services: can't start {}: {}", name.as_str(), e);
+                let _ = writeln!(out, "hajime: can't start {}: {}", name.as_str(), e);
                 services().failed_to_start(*name);
                 note(name, format_args!("can't start: {}", e));
             }
         }
     }
     if started == 0 {
-        let _ = writeln!(out, "services: none started at boot");
+        let _ = writeln!(out, "hajime: no service started at boot");
     }
 }
 

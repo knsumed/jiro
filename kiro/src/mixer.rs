@@ -111,7 +111,9 @@ impl<'a> Streams<'a> {
                     self.phase[i] = 0;
                     self.head[i] = (self.head[i] + 1) % self.rings[i].len();
                     self.len[i] -= 1;
-                    if self.len[i] == 0 && self.used[i] == Use::Draining {
+                    // An empty stream is given back, so a task that played
+                    // once and then sleeps does not keep it.
+                    if self.len[i] == 0 {
                         self.used[i] = Use::Free;
                     }
                 }
@@ -153,7 +155,19 @@ mod tests {
         // From +256 towards -256 in three steps, then -256 to the end.
         assert_eq!(mixed(&mut s, 7, 100), vec![256, 256, 86, 86, -85, -85, -256, -256, -256, -256, -256, -256, 0, 0]);
         assert!(!s.playing());
-        assert_eq!(s.find(5), Some(i), "still open: its task may send more");
+        assert_eq!(s.find(5), None, "given back once empty");
+    }
+
+    #[test]
+    fn tasks_that_played_once_do_not_keep_every_stream() {
+        let mut s = streams(16);
+        for task in 0..MAX_STREAMS as u32 {
+            let i = s.open(task).unwrap();
+            s.push(i, &[128]);
+        }
+        assert_eq!(s.open(99), None, "all taken while they play");
+        mixed(&mut s, 3, 100);
+        assert!(s.open(99).is_some(), "free again once played");
     }
 
     #[test]
