@@ -16,7 +16,7 @@ fn firmware_memory_becomes_kiros() {
             Region { base: 0xA0000, len: 0x60000, kind: RESERVED, attrs: 1 },
             Region { base: 0x100000, len: 0x1200000, kind: USABLE, attrs: 1 },
             Region { base: 0x1300000, len: 0x1000, kind: ACPI, attrs: 1 },
-            Region { base: 0x1301000, len: 1024 * 4096, kind: RESERVED, attrs: 1 },
+            Region { base: 0x1301000, len: 1024 * 4096, kind: IMAGE, attrs: 1 },
         ]
     );
 }
@@ -29,6 +29,17 @@ fn a_long_map_keeps_the_usable_memory() {
     assert_eq!(n, MAX_REGIONS);
     assert!(out[..n].iter().all(|r| r.kind == USABLE));
     assert_eq!(out[0].base, 0);
+}
+
+#[test]
+fn a_long_map_keeps_the_image_first() {
+    let mut map: Vec<Descriptor> = (0..200u64).map(|i| d(if i % 2 == 0 { 7 } else { 0 }, i * 0x10000, 16)).collect();
+    map.push(d(JIRO_MEMORY, 0x200_0000, 1024));
+    let mut out = [Region::default(); MAX_REGIONS];
+    let n = regions(&map, &mut out);
+    assert_eq!(n, MAX_REGIONS);
+    assert_eq!(out[0], Region { base: 0x200_0000, len: 1024 * 4096, kind: IMAGE, attrs: 1 });
+    assert!(out[1..n].iter().all(|r| r.kind == USABLE));
 }
 
 #[test]

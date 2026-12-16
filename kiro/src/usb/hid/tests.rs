@@ -64,3 +64,9 @@ fn mouse_reports_become_ps2_packets() {
     // 0xFB: 5 up, which the decoder gives in screen terms.
     assert_eq!(got, Some(Packet { left: true, right: false, middle: false, dx: 5, dy: -5 }));
 }
+
+#[test]
+fn letting_go_of_everything_releases_shift() {
+    // What kiro sends when a keyboard stalls or is unplugged with shift down.
+    assert_eq!(typed(&[[0x02, 0, A, 0, 0, 0, 0, 0], [0; 8], [0, 0, A, 0, 0, 0, 0, 0], [0; 8]]), [Key::Char('A'), Key::Char('a')]);
+}

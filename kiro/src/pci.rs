@@ -36,6 +36,30 @@ impl Device {
         (base != 0).then_some(base)
     }
 
+    /// Memory BAR `n` and its size: all ones are written and read back,
+    /// with memory decoding off, then the BAR is put back.
+    pub fn memory_bar_sized(&self, n: u8) -> Option<(u64, u64)> {
+        let base = self.memory_bar(n)?;
+        let lo_at = 0x10 + 4 * n;
+        let lo = self.read(lo_at);
+        let wide = lo & 0b110 == 0b100;
+        let command = self.read(4) & 0xFFFF;
+        self.write(4, command & !0b10);
+        self.write(lo_at, 0xFFFF_FFFF);
+        let lo_mask = self.read(lo_at) & !0xF;
+        self.write(lo_at, lo);
+        let mut mask = 0xFFFF_FFFF_0000_0000 | lo_mask as u64;
+        if wide {
+            let hi = self.read(lo_at + 4);
+            self.write(lo_at + 4, 0xFFFF_FFFF);
+            mask = (self.read(lo_at + 4) as u64) << 32 | lo_mask as u64;
+            self.write(lo_at + 4, hi);
+        }
+        self.write(4, command);
+        let size = (!mask).wrapping_add(1);
+        (lo_mask != 0 && size != 0).then_some((base, size))
+    }
+
     /// Lets the device answer memory and read and write memory itself.
     pub fn enable_memory_and_dma(&self) {
         let command = self.read(4) & 0xFFFF;

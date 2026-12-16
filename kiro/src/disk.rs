@@ -7,7 +7,7 @@ use core::ptr::addr_of_mut;
 
 use jfs::{Disk, Error, Table, Volume, SECTOR};
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::{overlaps_ram, MemRegion, PAGE};
+use kiro::memory::{inside, MemRegion, IMAGE, PAGE};
 
 use crate::arch::ata::Ata;
 
@@ -163,7 +163,8 @@ pub fn files() -> &'static mut Files {
 
 /// Mounts the image `files` (address, length) from jiro-boot, or else the
 /// ATA disk, or makes a RAM disk with the standard folders. The image must
-/// be below `limit` and outside the usable RAM of `map`.
+/// end below `limit` (where kiro's map ends) and lie inside one region the
+/// map marks as the boot image.
 pub fn mount(
     frames: &mut FrameAllocator,
     files: Option<(u64, u64)>,
@@ -174,7 +175,7 @@ pub fn mount(
         let fits = base != 0
             && base % SECTOR as u64 == 0
             && base.checked_add(len).is_some_and(|end| end <= limit)
-            && !overlaps_ram(map, base, len);
+            && inside(map, IMAGE, base, len);
         let sectors = (len / SECTOR as u64).min(u32::MAX as u64) as u32;
         let (volume, how) = match fits {
             true => match Volume::mount(Drive::Image(Image { base, sectors }), table()) {

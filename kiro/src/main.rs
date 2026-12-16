@@ -91,7 +91,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let mut mem = process::Identity;
     let mut tables = PageTables::new(&mut mem, &mut frames).expect("no frame for page tables");
-    let limit = ((frames.max_phys() + PAGE - 1) & !(PAGE - 1)).min(MAP_LIMIT);
+    let limit = kiro::memory::map_limit(regions, MAP_LIMIT);
     // Page 0 stays unmapped so that null pointer accesses fault.
     let mut page = PAGE;
     while page < limit {
@@ -104,7 +104,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
-    let (files, mounted) = disk::mount(&mut frames, extra.files, regions, MAP_LIMIT);
+    let (files, mounted) = disk::mount(&mut frames, extra.files, regions, limit);
     let memory_only = " - files are kept in memory only";
     let _ = match mounted {
         disk::Mounted::Disk => {
@@ -149,7 +149,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         _ if in_cells => writeln!(log, "screen: none"),
         _ => writeln!(log, "screen: text 80x25"),
     };
-    let _ = match xhci::init(process::frames()) {
+    let _ = match xhci::init(process::frames(), regions) {
         Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice", f.ports, f.keyboards, f.mice),
         None => writeln!(log, "usb: none"),
     };

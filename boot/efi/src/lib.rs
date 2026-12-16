@@ -29,6 +29,8 @@ pub const USABLE: u32 = 1;
 pub const RESERVED: u32 = 2;
 pub const ACPI: u32 = 3;
 pub const NVS: u32 = 4;
+/// The jfs image (kiro/src/memory/mod.rs: IMAGE).
+pub const IMAGE: u32 = 0x4A;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
@@ -54,52 +56,55 @@ pub fn kind_of(uefi: u32) -> u32 {
         1..=4 | 7 => USABLE,
         9 => ACPI,
         10 => NVS,
+        JIRO_MEMORY => IMAGE,
         _ => RESERVED,
     }
 }
 
 /// The map for kiro: neighbours of one kind merged. If more than
-/// `MAX_REGIONS` remain, the reserved ones go first (kiro uses only the
-/// usable ones), then the last usable ones.
+/// `MAX_REGIONS` remain, only the boot image and the usable memory are
+/// kept (kiro uses nothing else), the image first, then as much usable
+/// memory as fits.
 pub fn regions(map: &[Descriptor], out: &mut [Region; MAX_REGIONS]) -> usize {
-    let mut usable_only = false;
-    loop {
-        let mut n = 0;
-        let mut last: Option<Region> = None;
-        let mut overflow = false;
-        for d in map {
-            let kind = kind_of(d.kind);
-            if usable_only && kind != USABLE {
-                continue;
-            }
-            let r = Region { base: d.start, len: d.pages * 4096, kind, attrs: 1 };
-            match last {
-                Some(ref mut l) if l.kind == r.kind && l.base + l.len == r.base => l.len += r.len,
-                Some(l) => {
-                    if n == MAX_REGIONS {
-                        overflow = true;
-                        break;
-                    }
-                    out[n] = l;
-                    n += 1;
-                    last = Some(r);
-                }
-                None => last = Some(r),
-            }
+    let (n, overflow) = merge(map, out, 0, |_| true);
+    if !overflow {
+        return n;
+    }
+    let (n, _) = merge(map, out, 0, |k| k == IMAGE);
+    merge(map, out, n, |k| k == USABLE).0
+}
+
+/// Appends the regions whose kind `keep` accepts to `out` from `n` on,
+/// merged. Returns the new count and whether some did not fit.
+fn merge(map: &[Descriptor], out: &mut [Region; MAX_REGIONS], mut n: usize, keep: impl Fn(u32) -> bool) -> (usize, bool) {
+    let mut last: Option<Region> = None;
+    for d in map {
+        let kind = kind_of(d.kind);
+        if !keep(kind) {
+            continue;
         }
-        if let Some(l) = last {
-            if n < MAX_REGIONS && !overflow {
+        let r = Region { base: d.start, len: d.pages * 4096, kind, attrs: 1 };
+        match last {
+            Some(ref mut l) if l.kind == r.kind && l.base + l.len == r.base => l.len += r.len,
+            Some(l) => {
+                if n == MAX_REGIONS {
+                    return (n, true);
+                }
                 out[n] = l;
                 n += 1;
-            } else {
-                overflow = true;
+                last = Some(r);
             }
+            None => last = Some(r),
         }
-        if !overflow || usable_only {
-            return n;
-        }
-        usable_only = true;
     }
+    if let Some(l) = last {
+        if n == MAX_REGIONS {
+            return (n, true);
+        }
+        out[n] = l;
+        n += 1;
+    }
+    (n, false)
 }
 
 /// True if [LOW_START, LOW_END) is all memory kiro may use, and none of it

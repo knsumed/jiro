@@ -7,8 +7,8 @@
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::PAGE;
-use kiro::usb::hid;
+use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::usb::{self, hid};
 use kiro::usb::ring::{self, Events, Ring, Trb};
 
 use crate::arch::{irq, outb};
@@ -36,6 +36,7 @@ struct Device {
     prev: [u8; 8],
     /// The key held down, and when it next repeats.
     held: Option<(u8, u64)>,
+    in_flight: usb::InFlight,
 }
 
 struct Xhci {
@@ -99,25 +100,43 @@ pub struct Found {
 
 /// Finds the first xHCI controller, sets it up and the keyboards and mice
 /// on its ports. None if there is none or it does not answer.
-pub fn init(frames: &mut FrameAllocator) -> Option<Found> {
+pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     let dev = pci::devices().find(|d| d.class() == (0x0C, 0x03, 0x30))?;
-    let phys = dev.memory_bar(0)?;
+    let (phys, size) = dev.memory_bar_sized(0)?;
+    // The registers kiro uses are in the first 64 KiB; a BAR that is not
+    // a page at least, or that says it is over RAM, is not believed.
+    if size < PAGE || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {
+        return None;
+    }
+    let mapped = size.min(0x10000);
     dev.enable_memory_and_dma();
-    let cap = mmio::map(frames, phys, 0x10000)?;
+    let cap = mmio::map(frames, phys, mapped)?;
     let caplen = rd(cap) & 0xFF;
     let hcs1 = rd(cap + 4);
     let hcs2 = rd(cap + 8);
     let hcc1 = rd(cap + 0x10);
-    let op = cap + caplen as u64;
-    let db = cap + (rd(cap + 0x14) & !3) as u64;
-    let ir = cap + (rd(cap + 0x18) & !0x1F) as u64 + 0x20;
     let ports = hcs1 >> 24;
     let slots = (hcs1 & 0xFF).min(MAX_DEVICES as u32 * 2);
+    let scratch = (hcs2 >> 27) | ((hcs2 >> 21) & 0x1F) << 5;
+    let caps = usb::Caps {
+        caplen,
+        doorbells: (rd(cap + 0x14) & !3) as u64,
+        runtime: (rd(cap + 0x18) & !0x1F) as u64,
+        slots,
+        ports,
+        scratchpad: scratch,
+    };
+    if !usb::caps_fit(caps, mapped) {
+        return None;
+    }
+    let op = cap + caplen as u64;
+    let db = cap + caps.doorbells;
+    let ir = cap + caps.runtime + 0x20;
     let ctx = if hcc1 & 4 != 0 { 64 } else { 32 };
 
     // Take the controller from the firmware, if it says it has it.
     let mut ext = ((hcc1 >> 16) << 2) as u64;
-    while ext != 0 && ext < 0x10000 {
+    while ext != 0 && ext + 8 <= mapped {
         let v = rd(cap + ext);
         if v & 0xFF == 1 {
             wr(cap + ext, v | 1 << 24);
@@ -144,10 +163,9 @@ pub fn init(frames: &mut FrameAllocator) -> Option<Found> {
 
     // Device context array, with the scratchpad the controller wants.
     let dcbaa = page(frames)?;
-    let scratch = (hcs2 >> 27) | ((hcs2 >> 21) & 0x1F) << 5;
     if scratch > 0 {
         let array = page(frames)?;
-        for i in 0..scratch.min(512) as u64 {
+        for i in 0..scratch as u64 {
             unsafe { write_volatile((array + 8 * i) as *mut u64, page(frames)?) };
         }
         unsafe { write_volatile(dcbaa as *mut u64, array) };
@@ -194,7 +212,8 @@ pub fn init(frames: &mut FrameAllocator) -> Option<Found> {
 }
 
 fn queue_report(db: &u64, d: &mut Device) {
-    d.ring.push(Trb::new(ring::TYPE_NORMAL, d.buf, d.len, 1 << 5 | 1 << 2));
+    let at = d.ring.push(Trb::new(ring::TYPE_NORMAL, d.buf, d.len, 1 << 5 | 1 << 2));
+    d.in_flight.queued(at);
     wr(db + 4 * d.slot as u64, d.dci);
 }
 
@@ -366,7 +385,7 @@ impl Xhci {
         }
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
         let len = mps.clamp(3, 64);
-        let d = Device { kind, slot, dci, ring, buf, len, prev: [0; 8], held: None };
+        let d = Device { kind, slot, dci, ring, buf, len, prev: [0; 8], held: None, in_flight: usb::InFlight::default() };
         let free = self.devices.iter_mut().find(|d| d.is_none())?;
         *free = Some(d);
         if kind == Kind::Mouse {
@@ -376,18 +395,43 @@ impl Xhci {
     }
 }
 
+/// Lets go of every key a keyboard had down: their breaks go to the
+/// queue, and nothing repeats.
+fn release(d: &mut Device) {
+    if d.kind == Kind::Keyboard {
+        hid::keys(&d.prev, &[0; 8], &mut irq::push_scancode);
+    }
+    d.prev = [0; 8];
+    d.held = None;
+}
+
 /// From the timer, every tick: the reports that came, and key repeats.
 pub fn tick(now: u64) {
     let Some(x) = (unsafe { (*addr_of_mut!(XHCI)).as_mut() }) else { return };
     let mut any = false;
     while let Some(t) = x.events.next() {
+        if t.kind() == ring::TYPE_PORT_CHANGE {
+            // A device came or went: no key stays held down.
+            for d in x.devices.iter_mut().flatten() {
+                release(d);
+            }
+            any = true;
+            continue;
+        }
         if t.kind() != ring::TYPE_TRANSFER_EVENT {
             continue;
         }
         let Some(d) = x.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {
             continue;
         };
-        if t.code() == 1 || t.code() == 13 {
+        if !d.in_flight.ends(t.param) {
+            continue;
+        }
+        if t.code() != 1 && t.code() != 13 {
+            // Stalled, unplugged or broken: let go of the keys.
+            release(d);
+            any = true;
+        } else {
             let got = d.len.saturating_sub(t.status & 0xFF_FFFF) as usize;
             let report = unsafe { core::slice::from_raw_parts(d.buf as *const u8, got.min(8)) };
             match d.kind {

@@ -12,7 +12,7 @@ use kiro::desktop::{self, fit, H, W};
 use kiro::gfx::{Canvas, Rect};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::paging::{PageTables, WRITABLE};
-use kiro::memory::{overlaps_ram, MemRegion, PAGE};
+use kiro::memory::{device_memory_ok, MemRegion, PAGE};
 
 use crate::arch::{inw, outw};
 use crate::pci::{self, Device};
@@ -60,7 +60,7 @@ fn bga(ram: &[MemRegion]) -> Option<(Device, u64)> {
     let size = (!(dev.read(0x10) & !0xF)).wrapping_add(1) as u64;
     dev.write(0x10, bar);
     dev.write(4, command & 0xFFFF);
-    if phys == 0 || size < bytes || overlaps_ram(ram, phys, bytes) {
+    if phys == 0 || size < bytes || !device_memory_ok(ram, phys, bytes, crate::arch::phys_bits()) {
         return None;
     }
     unsafe { outw(INDEX, 0) };
@@ -85,7 +85,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
         }
     };
     let front = (stride * h * 4) as u64;
-    if front > FB_SPAN || phys % PAGE != 0 || overlaps_ram(ram, phys, front) {
+    if phys == 0 || front > FB_SPAN || phys % PAGE != 0 || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
         return false;
     }
     let pages = ((w * h * 4) as u64).div_ceil(PAGE);

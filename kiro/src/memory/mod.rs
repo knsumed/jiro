@@ -17,6 +17,11 @@ pub struct MemRegion {
 }
 
 pub const USABLE: u32 = 1;
+pub const ACPI: u32 = 3;
+pub const NVS: u32 = 4;
+/// The jfs image jiro-boot for UEFI loaded (its own kind in the map, so
+/// that kiro can tell it from other reserved memory).
+pub const IMAGE: u32 = 0x4A;
 
 pub(crate) fn align_up(x: u64) -> u64 {
     (x + PAGE - 1) & !(PAGE - 1)
@@ -36,6 +41,39 @@ pub fn overlaps_ram(regions: &[MemRegion], base: u64, len: u64) -> bool {
         .any(|r| base < r.base.saturating_add(r.len) && r.base < end)
 }
 
+/// Where kiro's identity map ends: past the last usable RAM and the boot
+/// image, page-aligned, and never past `cap`.
+pub fn map_limit(regions: &[MemRegion], cap: u64) -> u64 {
+    let end = regions
+        .iter()
+        .filter(|r| r.kind == USABLE || r.kind == IMAGE)
+        .map(|r| r.base.saturating_add(r.len))
+        .max()
+        .unwrap_or(0);
+    align_up(end.min(cap)).min(cap)
+}
+
+/// True if [base, base + len) lies wholly inside one region of `kind`.
+pub fn inside(regions: &[MemRegion], kind: u32, base: u64, len: u64) -> bool {
+    let Some(end) = base.checked_add(len) else { return false };
+    regions
+        .iter()
+        .any(|r| r.kind == kind && r.base <= base && r.base.checked_add(r.len).is_some_and(|e| end <= e))
+}
+
+/// True if a device's memory at [base, base + len) can be believed: it
+/// does not wrap, ends below 2^`phys_bits`, and touches none of the RAM in
+/// the map (usable, ACPI tables, ACPI NVS, the boot image).
+pub fn device_memory_ok(regions: &[MemRegion], base: u64, len: u64, phys_bits: u32) -> bool {
+    let Some(end) = base.checked_add(len) else { return false };
+    if phys_bits < 64 && end > 1u64 << phys_bits {
+        return false;
+    }
+    !regions.iter().any(|r| {
+        matches!(r.kind, USABLE | ACPI | NVS | IMAGE) && base < r.base.saturating_add(r.len) && r.base < end
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +88,44 @@ mod tests {
         assert!(!overlaps_ram(&map, 0xF0000, 0x10000));
         assert!(!overlaps_ram(&map, 0xFD00_0000, 0x100_0000));
         assert!(overlaps_ram(&map, u64::MAX - 10, 100) == false);
+    }
+
+    fn r(base: u64, len: u64, kind: u32) -> MemRegion {
+        MemRegion { base, len, kind, attrs: 1 }
+    }
+
+    #[test]
+    fn the_map_reaches_the_image_above_the_ram() {
+        let map = [r(0x100000, 0x1000_0000, USABLE), r(0x2000_0000, 0x40_0000, IMAGE), r(0x3000_0000, 0x1000, 2)];
+        assert_eq!(map_limit(&map, 0x3B00_0000), 0x2040_0000);
+        assert_eq!(map_limit(&map[..1], 0x3B00_0000), 0x1010_0000);
+        assert_eq!(map_limit(&[r(0, 0x8000_0000, USABLE)], 0x3B00_0000), 0x3B00_0000);
+        assert_eq!(map_limit(&[r(0, 0x1234, USABLE)], 0x3B00_0000), 0x2000);
+    }
+
+    #[test]
+    fn the_image_must_be_inside_its_region() {
+        let map = [r(0x100000, 0x1000_0000, USABLE), r(0x2000_0000, 0x40_0000, IMAGE), r(0x2040_0000, 0x1000, NVS)];
+        assert!(inside(&map, IMAGE, 0x2000_0000, 0x40_0000));
+        assert!(inside(&map, IMAGE, 0x2000_1000, 0x1000));
+        assert!(!inside(&map, IMAGE, 0x2000_0000, 0x40_1000));
+        assert!(!inside(&map, IMAGE, 0x3000_0000, 0x1000));
+        assert!(!inside(&map, IMAGE, 0x2040_0000, 0x1000));
+        assert!(!inside(&map, IMAGE, 0x200000, 0x1000));
+        assert!(!inside(&map, IMAGE, u64::MAX - 0x10, 0x100));
+    }
+
+    #[test]
+    fn device_memory_is_not_ram_and_does_not_wrap() {
+        let map = [r(0x100000, 0x1000_0000, USABLE), r(0x1010_0000, 0x10000, ACPI), r(0x1011_0000, 0x10000, NVS), r(0x2000_0000, 0x40_0000, IMAGE), r(0xF000_0000, 0x100_0000, 2)];
+        assert!(device_memory_ok(&map, 0xF000_0000, 0x100_0000, 36));
+        assert!(device_memory_ok(&map, 0x8_0000_0000, 0x100_0000, 40));
+        assert!(!device_memory_ok(&map, 0x8_0000_0000, 0x100_0000, 32));
+        assert!(!device_memory_ok(&map, 0x1010_0000, 0x1000, 36));
+        assert!(!device_memory_ok(&map, 0x1011_0000, 0x1000, 36));
+        assert!(!device_memory_ok(&map, 0x2000_0000, 0x1000, 36));
+        assert!(!device_memory_ok(&map, 0x20_0000, 0x1000, 36));
+        assert!(!device_memory_ok(&map, 0xFFFF_FFFF_FFFF_F000, 0x2000, 64));
+        assert!(!device_memory_ok(&map, 0xFFFF_FFFF_FFFF_F000, 0x1000, 52));
     }
 }

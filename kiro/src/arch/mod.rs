@@ -59,6 +59,15 @@ pub unsafe fn load_cr3(root: u64) {
     core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack));
 }
 
+/// Physical address bits of this CPU (36 if it does not say).
+pub fn phys_bits() -> u32 {
+    let max = core::arch::x86_64::__cpuid(0x8000_0000).eax;
+    if max < 0x8000_0008 {
+        return 36;
+    }
+    (core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF).clamp(32, 52)
+}
+
 pub fn halt() -> ! {
     loop {
         unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
