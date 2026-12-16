@@ -29,6 +29,16 @@ pub unsafe fn inw(port: u16) -> u16 {
     v
 }
 
+pub unsafe fn outl(port: u16, v: u32) {
+    core::arch::asm!("out dx, eax", in("dx") port, in("eax") v, options(nomem, nostack));
+}
+
+pub unsafe fn inl(port: u16) -> u32 {
+    let v: u32;
+    core::arch::asm!("in eax, dx", out("eax") v, in("dx") port, options(nomem, nostack));
+    v
+}
+
 /// Address that caused the last page fault.
 pub fn cr2() -> u64 {
     let v: u64;

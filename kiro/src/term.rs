@@ -15,7 +15,7 @@ use kiro::tasks::Outcome;
 
 use crate::console::{self, Out};
 use crate::sched::{self, SpawnError, StopError};
-use crate::{arch::irq, cursor, disk, serial, svc};
+use crate::{arch::irq, cursor, disk, serial, sound, svc};
 
 const PROMPT: &str = "jsh> ";
 /// Keys typed while a program runs, kept for after it.
@@ -185,6 +185,13 @@ impl Jyu {
             Effect::Go(program) => self.start(program, true),
             Effect::Tasks => sched::list(&mut Out),
             Effect::Services => svc::list(&mut Out),
+            Effect::Volume(v) => {
+                if let Some(v) = v {
+                    sound::set_volume(v);
+                }
+                let card = if sound::present() { "" } else { " (no sound card)" };
+                let _ = writeln!(Out, "volume: {}%{}", sound::volume(), card);
+            }
             Effect::Start(name) => svc::start_command(name, &mut Out),
             Effect::StopService(name) => svc::stop_command(name, &mut Out),
             Effect::Stop(id) => match sched::stop(id) {

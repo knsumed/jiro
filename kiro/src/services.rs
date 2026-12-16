@@ -248,6 +248,15 @@ impl Services {
         Some(i)
     }
 
+    /// True if `started` would find an entry for `name`.
+    pub fn has_room(&self, name: &Name) -> bool {
+        self.find(name).is_some()
+            || self.entries.iter().any(|e| match e {
+                None => true,
+                Some(e) => matches!(e.status, Status::Stopped | Status::Ended(_) | Status::Failed),
+            })
+    }
+
     /// The service whose task has this id.
     pub fn by_task(&self, task: u32) -> Option<usize> {
         self.entries.iter().position(|e| e.is_some_and(|e| e.status == Status::Running(task)))
@@ -455,6 +464,8 @@ mod tests {
         for k in 0..MAX_SERVICES {
             assert!(s.started(name(&format!("s{}", k)), k as u32 + 1, false, 0, true).is_some());
         }
+        assert!(!s.has_room(&name("more")));
+        assert!(s.has_room(&name("s3")), "a known one keeps its entry");
         assert!(s.started(name("more"), 99, false, 0, true).is_none(), "all running");
         s.ended(1, Outcome::Exited(0), 0);
         let i = s.started(name("more"), 99, false, 0, true).unwrap();

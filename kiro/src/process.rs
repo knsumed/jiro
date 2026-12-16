@@ -17,6 +17,7 @@ use kiro::memory::PAGE;
 use kiro::tasks::Outcome;
 
 use crate::console;
+use crate::sound;
 use crate::svc;
 use crate::{arch, disk, sched};
 
@@ -33,6 +34,7 @@ pub const SYS_SLEEP: u64 = 10;
 pub const SYS_TIME: u64 = 11;
 pub const SYS_SPAWN: u64 = 12;
 pub const SYS_WAIT: u64 = 13;
+pub const SYS_SOUND: u64 = 14;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 32 << 20;
@@ -279,6 +281,21 @@ fn spawn(s: &Space, name: u64, args: u64) -> Option<u32> {
     sched::spawn(&program, &s.cwd, false).ok()
 }
 
+/// `sound(b, n)`: queues all of it, waiting while the stream is full.
+fn play(mut data: &[u8]) -> u64 {
+    let total = data.len() as u64;
+    let me = sched::current_id();
+    loop {
+        let Some(n) = sound::push(me, data) else { return FAIL };
+        data = &data[n..];
+        if data.is_empty() {
+            return total;
+        }
+        // About 160 samples play in 10 ms.
+        sched::sleep(10);
+    }
+}
+
 /// A program's output: to its log if it is a service, else on screen.
 fn output(s: &str) {
     if !svc::output(s) {
@@ -343,6 +360,10 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_ARGS => s.args,
+        SYS_SOUND => match user_bytes(s, a1) {
+            Some(buf) if a2 <= buf.len() as u64 => play(&buf[..a2 as usize]),
+            _ => FAIL,
+        },
         SYS_YIELD => {
             sched::yield_now();
             0

@@ -151,6 +151,7 @@ fn switch_to(cur: usize, next: usize) {
 /// the queue.
 pub fn on_tick(from_program: bool) {
     unsafe { TICKS += 1 };
+    crate::sound::tick();
     table().tick(now_ms());
     if from_program {
         schedule();
@@ -240,6 +241,11 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         process::destroy(&space);
     }
     let t = *table().get(slot);
+    if svc::is_service(t.id) {
+        // What a service started ends with it, so restarts can't pile up.
+        stop_below(slot);
+    }
+    crate::sound::ended(t.id, outcome);
     let service = svc::ended(t.id, outcome);
     if table().end(slot, outcome) == Ended::Report && !service {
         let mut out = ProgramOut;
@@ -271,19 +277,25 @@ pub fn stop(id: u32) -> Result<(), StopError> {
     }
     let slot = table().find_live(id).ok_or(StopError::NoSuchTask)?;
     assert!(slot != current());
-    // Its descendants first, each before its parent, so a program that
-    // keeps starting copies of itself can't refill the table.
+    // Its descendants first, so a program that keeps starting copies of
+    // itself can't refill the table.
+    stop_below(slot);
+    let t = *table().get(slot);
+    if !finish(slot, Outcome::Stopped) && t.parent != current() {
+        let _ = writeln!(ProgramOut, "[{}] {} stopped", t.id, t.name());
+    }
+    Ok(())
+}
+
+/// Stops every task `slot` started (and what they started), each before
+/// its parent.
+fn stop_below(slot: usize) {
     let mut below = [0; MAX_TASKS];
     let n = table().descendants(slot, &mut below);
     for &s in &below[..n] {
         assert!(s != current());
         let _ = finish(s, Outcome::Stopped);
     }
-    let t = *table().get(slot);
-    if !finish(slot, Outcome::Stopped) && t.parent != current() {
-        let _ = writeln!(ProgramOut, "[{}] {} stopped", t.id, t.name());
-    }
-    Ok(())
 }
 
 /// Lists the tasks: id, what it is doing, name.

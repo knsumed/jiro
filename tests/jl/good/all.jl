@@ -90,5 +90,8 @@ fn main() {
     }
     show("spawn", spawn("nothing", ""));
     show("wait", wait(42));
+    // No sound card on the host either.
+    let tone: bytes = alloc(4);
+    show("sound", sound(tone, 4));
     print("done\n");
 }

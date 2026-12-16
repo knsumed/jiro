@@ -18,11 +18,19 @@ use crate::sched::{self, SpawnError};
 
 /// Largest service file.
 const FILE_MAX: usize = 1024;
-/// A service's output is written to its log a line at a time.
-const LINE_MAX: usize = 128;
+/// A service's output is kept here and written to its log when this is
+/// full, when the service ends, or a second later: never a disk write per
+/// line, whatever a program prints.
+const LINE_MAX: usize = 512;
+/// The longest a service's output waits before it is written.
+const FLUSH_MS: u64 = 1000;
+/// Most service files seen in the folder.
+const MAX_FILES: usize = 64;
 
 static mut SERVICES: Services = Services::new();
 static mut LINES: [([u8; LINE_MAX], usize); MAX_SERVICES] = [([0; LINE_MAX], 0); MAX_SERVICES];
+/// When the oldest output kept in `LINES` must be written.
+static mut FLUSH_AT: Option<u64> = None;
 
 fn services() -> &'static mut Services {
     unsafe { &mut *addr_of_mut!(SERVICES) }
@@ -35,6 +43,7 @@ fn lines() -> &'static mut [([u8; LINE_MAX], usize); MAX_SERVICES] {
 /// Why a service could not start.
 pub enum StartError {
     NoFile,
+    TooBig,
     NotText,
     Bad(ParseError),
     NoProgram(RunError),
@@ -47,6 +56,7 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StartError::NoFile => write!(f, "no file in {}", fs::SERVICES_FOLDER),
+            StartError::TooBig => write!(f, "its file is longer than {} bytes", FILE_MAX),
             StartError::NotText => f.write_str("its file is not text"),
             StartError::Bad(e) => write!(f, "bad file: {}", e),
             StartError::NoProgram(RunError::NotAProgram) => f.write_str("run: not a program"),
@@ -75,6 +85,10 @@ fn path(folder: &str, name: &str, suffix: &str) -> Option<Path> {
 /// Reads and checks the file of service `name`.
 pub fn read(name: &Name) -> Result<Service, StartError> {
     let p = path(fs::SERVICES_FOLDER, name.as_str(), ".txt").ok_or(StartError::NoFile)?;
+    let size = disk::files().info(p.as_str()).map_err(|_| StartError::NoFile)?.size;
+    if size as usize > FILE_MAX {
+        return Err(StartError::TooBig);
+    }
     let mut buf = [0u8; FILE_MAX];
     let n = disk::files().read(p.as_str(), 0, &mut buf).map_err(|_| StartError::NoFile)?;
     let text = core::str::from_utf8(&buf[..n]).map_err(|_| StartError::NotText)?;
@@ -83,11 +97,17 @@ pub fn read(name: &Name) -> Result<Service, StartError> {
 
 fn start(name: Name, by_hand: bool) -> Result<u32, StartError> {
     let service = read(&name)?;
-    let home = Path::from_str(fs::HOME).unwrap_or(Path::root());
-    let mut program = jsh::find_program(&home, service.program(), disk::files()).map_err(StartError::NoProgram)?;
+    if !services().has_room(&name) {
+        return Err(StartError::TooMany);
+    }
+    // Only from the programs folder (or a full path): a program dropped in
+    // the home folder can't take a service's place.
+    let programs = Path::from_str(fs::PROGRAMS_FOLDER).unwrap_or(Path::root());
+    let mut program = jsh::find_program(&programs, service.program(), disk::files()).map_err(StartError::NoProgram)?;
     if !program.set_args(service.args()) {
         return Err(StartError::ArgsTooLong);
     }
+    let home = Path::from_str(fs::HOME).unwrap_or(Path::root());
     let id = sched::spawn(&program, &home, true).map_err(StartError::Spawn)?;
     let Some(i) = services().started(name, id, service.restart, sched::now_ms(), by_hand) else {
         let _ = sched::stop(id);
@@ -100,9 +120,21 @@ fn start(name: Name, by_hand: bool) -> Result<u32, StartError> {
 
 /// Starts the services marked `start at boot`; reports to `out`.
 pub fn boot(out: &mut impl Write) {
-    let mut names = [("", jfs::Kind::File); 32];
+    let files = disk::files();
+    match files.info(fs::LOGS_FOLDER) {
+        Ok(i) if i.kind == jfs::Kind::Folder => {}
+        Ok(_) => {
+            let _ = writeln!(out, "services: {} is not a folder: no logs", fs::LOGS_FOLDER);
+        }
+        Err(_) => {
+            if files.make_folder(fs::LOGS_FOLDER).is_err() {
+                let _ = writeln!(out, "services: can't make {}: no logs", fs::LOGS_FOLDER);
+            }
+        }
+    }
+    let mut names = [("", jfs::Kind::File); MAX_FILES];
     let n = disk::files().names(fs::SERVICES_FOLDER, &mut names).unwrap_or(0);
-    let mut found = [None; 32];
+    let mut found = [None; MAX_FILES];
     for (slot, (file, _)) in found.iter_mut().zip(names[..n].iter()) {
         *slot = Name::from_file(file);
     }
@@ -117,7 +149,10 @@ pub fn boot(out: &mut impl Write) {
             Ok(_) => {}
         }
         match start(*name, true) {
-            Ok(_) => started += 1,
+            Ok(id) => {
+                started += 1;
+                let _ = writeln!(out, "services: {} started at boot (task {})", name.as_str(), id);
+            }
             Err(e) => {
                 let _ = writeln!(out, "services: can't start {}: {}", name.as_str(), e);
                 services().failed_to_start(*name);
@@ -125,7 +160,9 @@ pub fn boot(out: &mut impl Write) {
             }
         }
     }
-    let _ = writeln!(out, "services: {} started at boot", started);
+    if started == 0 {
+        let _ = writeln!(out, "services: none started at boot");
+    }
 }
 
 /// `start <name>`
@@ -156,9 +193,9 @@ pub fn stop_command(name: Name, out: &mut impl Write) {
 
 /// `services`: every service file and what it is doing.
 pub fn list(out: &mut impl Write) {
-    let mut names = [("", jfs::Kind::File); 32];
+    let mut names = [("", jfs::Kind::File); MAX_FILES];
     let n = disk::files().names(fs::SERVICES_FOLDER, &mut names).unwrap_or(0);
-    let mut found = [None; 32];
+    let mut found = [None; MAX_FILES];
     for (slot, (file, _)) in found.iter_mut().zip(names[..n].iter()) {
         *slot = Name::from_file(file);
     }
@@ -224,6 +261,14 @@ pub fn ended(id: u32, outcome: Outcome) -> bool {
 
 /// Restarts the services whose time has come. Called by jsh's task.
 pub fn poll() {
+    if unsafe { FLUSH_AT }.is_some_and(|t| t <= sched::now_ms()) {
+        unsafe { FLUSH_AT = None };
+        for i in 0..MAX_SERVICES {
+            if let Some(name) = services().name(i) {
+                flush(i, &name);
+            }
+        }
+    }
     while let Some(i) = services().due(sched::now_ms()) {
         let Some(name) = services().name(i) else { continue };
         if let Err(e) = start(name, false) {
@@ -235,7 +280,15 @@ pub fn poll() {
 
 /// When jsh must wake to restart a service.
 pub fn next_due() -> Option<u64> {
-    services().next_due()
+    match (services().next_due(), unsafe { FLUSH_AT }) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// True if the task `id` is a service.
+pub fn is_service(id: u32) -> bool {
+    services().by_task(id).is_some()
 }
 
 /// Output of the running task, if it is a service: kept for its log.
@@ -247,9 +300,13 @@ pub fn output(text: &str) -> bool {
         let (buf, len) = &mut lines()[i];
         buf[*len] = b;
         *len += 1;
-        if b == b'\n' || *len == LINE_MAX {
+        if *len == LINE_MAX {
             flush(i, &name);
         }
+    }
+    if lines()[i].1 > 0 && unsafe { FLUSH_AT }.is_none() {
+        unsafe { FLUSH_AT = Some(sched::now_ms() + FLUSH_MS) };
+        sched::wake_jsh();
     }
     true
 }
@@ -265,6 +322,9 @@ fn flush(i: usize, name: &Name) {
 
 /// A line from kiro in a service's log: `[12 s] started as task 3`.
 fn note(name: &Name, what: fmt::Arguments<'_>) {
+    if let Some(i) = (0..MAX_SERVICES).find(|&i| services().name(i) == Some(*name)) {
+        flush(i, name);
+    }
     let mut line = Line { buf: [0; LINE_MAX], len: 0 };
     let _ = writeln!(line, "[{} s] {}", sched::now_ms() / 1000, what);
     append(name, &line.buf[..line.len]);
@@ -294,9 +354,6 @@ fn append(name: &Name, bytes: &[u8]) {
     else {
         return;
     };
-    if files.info(fs::LOGS_FOLDER).is_err() {
-        let _ = files.make_folder(fs::LOGS_FOLDER);
-    }
     if let Ok(info) = files.info(log.as_str()) {
         if info.size as u64 + bytes.len() as u64 > services::LOG_MAX as u64 {
             let _ = files.delete(old.as_str());

@@ -364,3 +364,14 @@ fn services_start_and_stop() {
     s.vol.write("/jiro/system/services/notes", b"not a service\n").unwrap();
     assert_eq!(s.tab("start no").0, Completion::None, "only .txt files are services, not home files");
 }
+
+#[test]
+fn volume_command() {
+    let mut s = Sh::new();
+    assert_eq!(s.run("volume").0, Effect::Volume(None));
+    assert_eq!(s.run("volume 0").0, Effect::Volume(Some(0)));
+    assert_eq!(s.run("volume 100").0, Effect::Volume(Some(100)));
+    for bad in ["volume 101", "volume -1", "volume loud", "volume 5 6"] {
+        assert_eq!(s.run(bad), (Effect::None, "usage: volume [0-100]\n".into()), "{bad}");
+    }
+}

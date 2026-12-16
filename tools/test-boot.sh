@@ -13,6 +13,8 @@
 #  7. selfhost: jlc compiles a program, then itself, inside jiro
 #  9. tasks: programs at the same time: go, tasks, stop, Ctrl+C, spawn and
 #     wait, and the prompt redrawn under a background program's output
+# 11. sound: beep, two at once, Ctrl+C, volume, tune, play (the recorded
+#     sound is checked by tools/check-sound.py)
 # 10. services: start at boot, start, stop, restart on crash, logs, bad files
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
@@ -30,6 +32,11 @@ boot() {
   local img=$1 name=$2; shift 2
   rm -f "build/$name.serial" "build/$name.vga"
   local drives=(-drive "format=raw,file=$img,index=0")
+  # BOOT_SOUND=FILE.wav: an AC'97 card whose sound is recorded in FILE.
+  if [ -n "${BOOT_SOUND:-}" ]; then
+    rm -f "$BOOT_SOUND"
+    drives+=(-audiodev "wav,id=snd,path=$BOOT_SOUND" -device AC97,audiodev=snd)
+  fi
   case "${BOOT_DISK:-fresh}" in
     none) ;;
     fresh) cp build/jiro-disk.img build/test-disk.img
@@ -82,8 +89,9 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 23 files"
-serial_has normal "services: 0 started at boot"
+serial_has normal "disk: 4 MiB, 30 files"
+serial_has normal "services: none started at boot"
+serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
@@ -247,16 +255,25 @@ printf 'run clock\nfly away\n' > "$sv/broken.txt"
 printf 'run nothing\nstart at boot\n' > "$sv/missing.txt"
 printf 'run chatty\nstart at boot\n' > "$sv/chatty.txt"
 build/jxrun build/jlc3.jx tests/services/chatty.jl build/services-root/jiro/system/programs/chatty.jx
+build/jxrun build/jlc3.jx tests/services/spawner.jl build/services-root/jiro/system/programs/spawner.jx
+printf 'run spawner\nrestart on crash\n' > "$sv/spawner.txt"
+# A program dropped in the home folder must not take the place of a service's.
+cp build/services-root/jiro/system/programs/crash.jx build/services-root/jiro/home/clock.jx
 rm -f build/services-disk.img
 jfs/target/release/mkjfs build/services-disk.img build/services-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=2 BOOT_DISK=build/services-disk.img boot build/jiro.img services $(keys "services" "start crashy") pause6 \
-  $(keys "services" "stop ticker" "stop ticker" "start ticker" "start ticker" "start nope" \
+BOOT_WAIT=2 BOOT_DISK=build/services-disk.img boot build/jiro.img services $(keys "services" "start crashy" "start spawner") pause7 \
+  $(keys "services" "tasks" "stop ticker" "stop ticker" "start ticker" "start ticker" "start nope" \
   "cat /jiro/system/logs/crashy.txt" "cat /jiro/system/logs/ticker.txt" "ls /jiro/system/logs" \
   "cat /jiro/system/logs/chatty.txt" "where")
 serial_has services "services: broken: bad file: line 2: not run, start at boot or restart on crash"
 serial_has services "services: can't start missing: run: program not found"
-serial_has services "services: 2 started at boot"
+serial_has services "services: ticker started at boot (task"
+serial_has services "services: chatty started at boot (task"
+serial_has services "spawner          failed (see /jiro/system/logs/spawner.txt)"
+if sed -n '/^jsh> tasks$/,/^jsh> stop ticker$/p' build/services.serial | grep -qE "^ +[0-9]+  [a-z]+ +spin$"
+then echo "FAIL [services] spin left behind by spawner"; ok=0
+else echo "PASS [services] what a service started ends with it"; fi
 serial_has services "missing          failed (see /jiro/system/logs/missing.txt), at boot"
 serial_has services "chatty           done, at boot"
 logs=$(grep -A1 "^jsh> ls /jiro/system/logs$" build/services.serial | tail -1)
@@ -288,6 +305,31 @@ else echo "PASS [services] services write to their logs only"; fi
 serial_has services "jsh> where"
 screen_has services "jsh>"
 if grep -q "kiro panic" build/services.serial 2>/dev/null; then echo "FAIL [services] unexpected panic"; ok=0; fi
+
+# sound: an AC'97 card; what it plays is recorded and checked.
+rm -rf build/sound-root && cp -r build/root build/sound-root
+python3 -c '
+import math, struct, wave, sys
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 523 * i / 44100)) for i in range(22050))))
+' build/sound-root/jiro/home/c5.wav
+rm -f build/sound-disk.img
+jfs/target/release/mkjfs build/sound-disk.img build/sound-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_SOUND=build/sound.wav BOOT_DISK=build/sound-disk.img boot build/jiro.img sound \
+  $(keys "run beep 440 500") pause1 $(keys "go beep 660 4500" "run beep 880 1000") pause2 \
+  $(keys "run beep 300 5000") pause1 ctrl-c pause1 $(keys "volume 0" "run beep 500 500" "volume 80") pause1 \
+  pause2 $(keys "run tune c e g") pause1 $(keys "run play c5.wav") pause1 $(keys "run play chime.wav") pause1 \
+  $(keys "run play nothing.wav" "volume")
+serial_has sound "sound: AC'97, 48000 Hz"
+serial_has sound "program stopped"
+serial_has sound "volume: 0%"
+serial_has sound "play: file not found"
+serial_has sound "volume: 80%"
+if python3 tools/check-sound.py build/sound.wav 440:400-600 660+880:4000-5000 300:300-3000 \
+     262+330+392:600-900 523:400-600 1319+988:500-1000 > build/sound.check; then cat build/sound.check
+else cat build/sound.check; ok=0; fi
+if grep -q "kiro panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
 
 # hostile: programs that attack the kernel, on their own disk.
 rm -rf build/hostile-root && cp -r build/root build/hostile-root

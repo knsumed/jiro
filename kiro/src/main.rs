@@ -11,6 +11,9 @@ mod panic_screen;
 mod process;
 mod sched;
 mod serial;
+mod ac97;
+mod pci;
+mod sound;
 mod svc;
 mod term;
 
@@ -112,6 +115,11 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
     arch::pic::init();
     sched::init();
+    if sound::init(process::frames()) {
+        let _ = writeln!(log, "sound: AC'97, 48000 Hz");
+    } else {
+        let _ = writeln!(log, "sound: no sound card");
+    }
     let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
     let _ = writeln!(log, "keyboard: on (US QWERTY)");
 

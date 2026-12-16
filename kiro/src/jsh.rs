@@ -10,9 +10,9 @@ use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::services::Name;
 
-pub const COMMANDS: [&str; 20] = [
+pub const COMMANDS: [&str; 21] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
-    "delete", "move", "disk", "clear", "about", "history",
+    "delete", "move", "disk", "volume", "clear", "about", "history",
 ];
 
 /// Longest argument text given to a program.
@@ -69,6 +69,8 @@ pub enum Effect {
     Start(Name),
     /// Stop this service.
     StopService(Name),
+    /// Show the sound volume, or set it (0-100).
+    Volume(Option<u8>),
 }
 
 pub struct Shell {
@@ -94,6 +96,7 @@ const HELP: &str = "commands:
   delete <path>        delete a file or an empty folder
   move <from> <to>     move or rename (into <to> if it is a folder)
   disk                 disk size and use
+  volume [0-100]       show or set the sound volume
   clear                clear the screen
   about                about jiro
   history              commands typed so far
@@ -214,6 +217,12 @@ impl Shell {
             ("move", Some(from), Some(to)) => self.move_(from, to, vol, out),
             ("move", ..) => out.write_str("usage: move <from> <to>\n"),
             ("disk", ..) => self.disk(vol, out),
+            ("volume", None, _) => return Effect::Volume(None),
+            ("volume", Some(v), None) => match v.parse::<u8>() {
+                Ok(v) if v <= 100 => return Effect::Volume(Some(v)),
+                _ => out.write_str("usage: volume [0-100]\n"),
+            },
+            ("volume", ..) => out.write_str("usage: volume [0-100]\n"),
             ("clear", ..) => return Effect::ClearScreen,
             ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
             ("history", ..) => {

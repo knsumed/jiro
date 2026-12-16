@@ -20,4 +20,5 @@ missing -1
 time ok
 spawn -1
 wait -1
+sound -1
 done

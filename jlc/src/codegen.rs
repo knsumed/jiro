@@ -24,6 +24,7 @@ const SYS_SLEEP: i64 = 10;
 const SYS_TIME: i64 = 11;
 const SYS_SPAWN: i64 = 12;
 const SYS_WAIT: i64 = 13;
+const SYS_SOUND: i64 = 14;
 /// Exit code of a program stopped by a bad index.
 pub const OUT_OF_BOUNDS_EXIT: i64 = 101;
 
@@ -318,6 +319,12 @@ impl Gen {
                 self.asm.raw(&POP_RDI);
                 self.sys(SYS_SPAWN);
             }
+            "sound" => {
+                self.args(args, frame);
+                self.asm.raw(&MOV_RSI_RAX);
+                self.asm.raw(&POP_RDI);
+                self.sys(SYS_SOUND);
+            }
             "len" => {
                 self.args(args, frame);
                 self.asm.raw(&LOAD_LEN);
@@ -504,6 +511,9 @@ mod tests {
             include_str!("../../programs/clock.jl"),
             include_str!("../../programs/spin.jl"),
             include_str!("../../programs/pair.jl"),
+            include_str!("../../programs/beep.jl"),
+            include_str!("../../programs/tune.jl"),
+            include_str!("../../programs/play.jl"),
             include_str!("../../tests/hostile/bomb.jl"),
         ] {
             jx::parse(&compile(src).unwrap()).unwrap();
