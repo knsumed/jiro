@@ -48,7 +48,15 @@ impl FrameAllocator {
         }
 
         // 2. Sort and merge, so overlapping usable entries yield each frame once.
-        fa.ranges[..fa.count].sort_unstable_by_key(|r| r.0);
+        // Insertion sort: few ranges, and small code.
+        let ranges = &mut fa.ranges[..fa.count];
+        for i in 1..ranges.len() {
+            let mut j = i;
+            while j > 0 && ranges[j - 1].0 > ranges[j].0 {
+                ranges.swap(j - 1, j);
+                j -= 1;
+            }
+        }
         let mut merged = 0;
         for i in 0..fa.count {
             let (s, e) = fa.ranges[i];

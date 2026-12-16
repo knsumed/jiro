@@ -521,7 +521,15 @@ impl<'t, D: Disk> Volume<'t, D> {
             }
         }
         let ext = &mut ext[..m];
-        ext.sort_unstable();
+        // Insertion sort: at most 256 extents, and much smaller code than
+        // the standard sort (kiro must fit in 64 KiB).
+        for i in 1..ext.len() {
+            let mut j = i;
+            while j > 0 && ext[j - 1] > ext[j] {
+                ext.swap(j - 1, j);
+                j -= 1;
+            }
+        }
         let mut at = DATA_START as u64;
         for &(s, len) in ext.iter() {
             if s as u64 >= at + n as u64 {

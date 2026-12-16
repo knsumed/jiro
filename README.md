@@ -17,10 +17,10 @@ Needs: `nasm`, Rust with the `x86_64-unknown-none` target, `objcopy`, `qemu-syst
 
 ```
 rustup target add x86_64-unknown-none
-tools/build.sh        # -> build/jiro.img
-tools/run-qemu.sh     # boot in a QEMU window (JIRO_CURSES=1 for text mode)
-tools/test-boot.sh    # headless boot tests: boot, panic screen, typing in jyu, a jsh session, programs
-(cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/ and jlc/: cargo test)
+tools/build.sh        # -> build/jiro.img (boot) and build/jiro-disk.img (files)
+tools/run-qemu.sh     # boot in a QEMU window (JIRO_CURSES=1 for text mode); your files: build/my-disk.img
+tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk
+(cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/, jlc/, and jfs/: cargo test --features std)
 ```
 
 ## Status
@@ -31,7 +31,29 @@ tools/test-boot.sh    # headless boot tests: boot, panic screen, typing in jyu, 
 - **M3** done: jsh, the jiro shell — `help`, `ls`, `cat`, `cd`, `where`, `run`, `clear`, `about`, `history` — over a read-only in-memory `/jiro` tree, with Tab completion of commands and paths.
 - **M4** done (**v0.1**): programs. `jlc`, the stage-0 jiro-lang compiler, turns `programs/*.jl` into `.jx` files; the build puts them in `/jiro/system/programs`. `run hello` loads the program into its own pages, runs it in ring 3 with syscalls on `int 0x4a` (print, print_int, exit), and gets back to jsh when it exits. A crashing program is stopped and jiro keeps going.
 
+- **M5** done: jfs, the file system on disk. kiro has its own ATA disk driver; `/jiro` lives on a second virtual disk and survives reboots. New jsh commands: `write`, `add`, `make`, `delete`, `move`, `disk`. Programs are loaded from the disk. With no usable disk, jiro boots on a RAM disk and says so. jiro-boot now loads up to 128 KiB of kiro.
+
 ![programs (M4)](docs/m4-programs.png)
+
+![files on disk (M5)](docs/m5-files.png)
+
+## jfs (the jiro file system)
+
+512-byte sectors. Sector 0 is a text superblock; sectors 1-80 hold the file table, one line per entry, in plain text; file data follows, each file in whole sectors one after another.
+
+```
+jfs 1
+sectors 8192
+table 1 80
+```
+```
+folder /jiro
+folder /jiro/home
+file 81 60 /jiro/home/notes.txt
+file 82 271 /jiro/home/welcome.txt
+```
+
+A write never overwrites live data: the new content goes to free sectors, then the table is rewritten. No journal yet. `jfs/` is shared by kiro and `mkjfs`, the host tool that builds the disk from `root/`. To start your disk again from scratch, delete `build/my-disk.img`.
 
 ## jiro-lang (stage 0)
 

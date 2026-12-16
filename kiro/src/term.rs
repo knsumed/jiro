@@ -4,13 +4,14 @@
 use core::fmt::{self, Write};
 use core::ptr::addr_of_mut;
 
-use kiro::jsh::{Effect, Shell};
+use kiro::jsh::{Effect, Program, Shell};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
 use kiro::keyboard::Key;
 use kiro::screen::Screen;
 
+use crate::disk::Files;
 use crate::process::{self, Outcome};
 use crate::{cursor, serial};
 
@@ -23,6 +24,7 @@ pub struct Jyu {
     shell: Shell,
     editor: LineEditor,
     history: &'static mut History,
+    files: &'static mut Files,
     prompt_row: usize,
     /// Tabs pressed in a row on an ambiguous word (the second one lists matches).
     tabs: u8,
@@ -41,10 +43,12 @@ impl Write for Out<'_, '_> {
 
 impl Jyu {
     /// Takes over `screen`, which already shows the boot log. Call once.
-    pub fn new(screen: Screen<'static>) -> Jyu {
+    pub fn new(screen: Screen<'static>, files: &'static mut Files) -> Jyu {
         // SAFETY: called once; nothing else uses HISTORY.
         let history = unsafe { &mut *addr_of_mut!(HISTORY) };
-        Jyu { screen, shell: Shell::new(), editor: LineEditor::new(), history, prompt_row: 0, tabs: 0 }
+        let mut shell = Shell::new();
+        shell.set_memory_only(files.disk().in_memory());
+        Jyu { screen, shell, editor: LineEditor::new(), history, files, prompt_row: 0, tabs: 0 }
     }
 
     /// Starts a new prompt on the current row.
@@ -118,7 +122,7 @@ impl Jyu {
         before[..n].copy_from_slice(&self.editor.text().as_bytes()[..n]);
         let before = core::str::from_utf8(&before[..n]).unwrap_or("");
         let mut buf = [0u8; MAX_LINE];
-        match self.shell.complete(before, &mut buf) {
+        match self.shell.complete(before, self.files, &mut buf) {
             Completion::Unique(n) | Completion::Prefix(n) => {
                 self.editor.insert_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
                 self.redraw();
@@ -127,7 +131,7 @@ impl Jyu {
                 self.tabs += 1;
                 if self.tabs >= 2 {
                     self.end_input_row();
-                    self.shell.list_matches(before, &mut Out(&mut self.screen));
+                    self.shell.list_matches(before, self.files, &mut Out(&mut self.screen));
                     self.prompt_row = self.screen.position().0;
                     self.redraw();
                 }
@@ -137,19 +141,25 @@ impl Jyu {
     }
 
     fn run(&mut self, line: &str) {
-        let effect = self.shell.run(line, self.history, &mut Out(&mut self.screen));
+        let effect = self.shell.run(line, self.history, self.files, &mut Out(&mut self.screen));
         match effect {
             Effect::None => {}
             Effect::ClearScreen => {
                 self.screen.clear();
                 self.screen.set_position(0, 0);
             }
-            Effect::Run(image) => self.run_program(image),
+            Effect::Run(program) => self.run_program(program),
         }
     }
 
-    fn run_program(&mut self, image: &'static [u8]) {
-        let outcome = process::run(image, &mut Out(&mut self.screen));
+    fn run_program(&mut self, program: Program) {
+        let files = &mut *self.files;
+        let path = program.path;
+        let mut read = |offset: u32, buf: &mut [u8]| {
+            let at = jx::HEADER_SIZE as u32 + offset;
+            files.read(path.as_str(), at, buf).map_or(false, |n| n == buf.len())
+        };
+        let outcome = process::run(program.header, &mut read, &mut Out(&mut self.screen));
         let mut out = Out(&mut self.screen);
         if out.0.position().1 != 0 {
             let _ = out.write_str("\n");
@@ -161,8 +171,8 @@ impl Jyu {
                 writeln!(out, "program crashed: page fault at {:#x} (address {:#x})", rip, cr2)
             }
             Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
-            Outcome::BadProgram(e) => writeln!(out, "run: not a program ({:?})", e),
             Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
+            Outcome::ReadError => writeln!(out, "run: disk error"),
         };
     }
 }

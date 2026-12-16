@@ -1,0 +1,293 @@
+use std::boxed::Box;
+use std::string::String;
+
+use jfs::mem::MemDisk;
+use jfs::{Table, DEFAULT_SECTORS};
+
+use super::*;
+
+/// A volume like the one tools/build.sh makes from root/ (names in order),
+/// with one small program.
+fn volume() -> Volume<'static, MemDisk> {
+    let t = Box::leak(Box::new(Table::new()));
+    let mut v = Volume::format(MemDisk::new(DEFAULT_SECTORS), t).unwrap();
+    v.make_folder("/jiro/home").unwrap();
+    v.write("/jiro/home/notes.txt", include_bytes!("../../../root/jiro/home/notes.txt")).unwrap();
+    v.write("/jiro/home/welcome.txt", include_bytes!("../../../root/jiro/home/welcome.txt")).unwrap();
+    v.make_folder("/jiro/system").unwrap();
+    v.write("/jiro/system/about.txt", include_bytes!("../../../root/jiro/system/about.txt")).unwrap();
+    v.make_folder("/jiro/system/programs").unwrap();
+    let h = jx::Header { entry: 0, image_size: 4, zero_size: 0, stack_size: 0 };
+    let mut hello = h.to_bytes().to_vec();
+    hello.extend_from_slice(&[0x0F, 0x0B, 0x90, 0x90]);
+    v.write("/jiro/system/programs/hello.jx", &hello).unwrap();
+    v.write("/jiro/system/version.txt", include_bytes!("../../../root/jiro/system/version.txt")).unwrap();
+    v
+}
+
+struct Sh {
+    shell: Shell,
+    vol: Volume<'static, MemDisk>,
+    history: Box<History>,
+}
+
+impl Sh {
+    fn new() -> Sh {
+        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()) }
+    }
+
+    fn run(&mut self, line: &str) -> (Effect, String) {
+        let mut out = String::new();
+        let e = self.shell.run(line, &self.history, &mut self.vol, &mut out);
+        (e, out)
+    }
+
+    fn out(&mut self, lines: &[&str]) -> String {
+        lines.iter().map(|l| self.run(l).1).collect()
+    }
+
+    fn tab(&self, before: &str) -> (Completion, String) {
+        let mut buf = [0u8; 80];
+        let c = self.shell.complete(before, &self.vol, &mut buf);
+        let n = match c {
+            Completion::Unique(n) | Completion::Prefix(n) => n,
+            _ => 0,
+        };
+        (c, String::from_utf8(buf[..n].to_vec()).unwrap())
+    }
+}
+
+fn sh(lines: &[&str]) -> String {
+    Sh::new().out(lines)
+}
+
+#[test]
+fn help_lists_commands() {
+    let out = sh(&["help"]);
+    for c in COMMANDS {
+        assert!(out.contains(&format!("  {c}")), "help lacks {c}: {out}");
+    }
+}
+
+#[test]
+fn ls_home() {
+    assert_eq!(sh(&["ls"]), "notes.txt  welcome.txt\n");
+}
+
+#[test]
+fn ls_root_and_folder_marks() {
+    assert_eq!(sh(&["ls /"]), "jiro/\n");
+    assert_eq!(sh(&["ls /jiro"]), "home/  system/\n");
+    assert_eq!(sh(&["ls /jiro/system"]), "about.txt  programs/  version.txt\n");
+    assert_eq!(sh(&["ls notes.txt"]), "notes.txt\n");
+    assert_eq!(sh(&["ls nope"]), "ls: not found: nope\n");
+}
+
+#[test]
+fn cat_file() {
+    assert_eq!(sh(&["cat /jiro/system/version.txt"]), "jiro 0.1\n");
+    assert!(sh(&["cat welcome.txt"]).starts_with("Welcome to jiro 0.1.\n"));
+}
+
+#[test]
+fn cat_errors() {
+    assert_eq!(sh(&["cat"]), "usage: cat <file>\n");
+    assert_eq!(sh(&["cat /jiro"]), "cat: /jiro is a folder\n");
+    assert_eq!(sh(&["cat x.txt"]), "cat: not found: x.txt\n");
+    assert_eq!(sh(&["cat notes.txt/x"]), "cat: not a folder: notes.txt/x\n");
+    assert_eq!(sh(&["cat /jiro/system/programs/hello.jx"]), "cat: /jiro/system/programs/hello.jx is a program\n");
+}
+
+#[test]
+fn cat_long_file_and_no_final_newline() {
+    let mut s = Sh::new();
+    let long: String = (0..300).map(|i| format!("line {i}\n")).collect();
+    s.vol.write("/jiro/home/long.txt", long.as_bytes()).unwrap();
+    assert_eq!(s.run("cat long.txt").1, long);
+    s.vol.write("/jiro/home/bin", &[1, 0, 2]).unwrap();
+    assert_eq!(s.run("cat bin").1, "cat: bin is not text\n");
+    s.vol.write("/jiro/home/x", b"no newline\x01").unwrap();
+    assert_eq!(s.run("cat x").1, "no newline?\n");
+    s.vol.write("/jiro/home/empty", b"").unwrap();
+    assert_eq!(s.run("cat empty").1, "");
+}
+
+#[test]
+fn cd_and_where() {
+    let mut s = Sh::new();
+    let out = s.out(&["where", "cd ..", "where", "cd system", "where", "cd", "where"]);
+    assert_eq!(out, "/jiro/home\n/jiro\n/jiro/system\n/jiro/home\n");
+    assert_eq!(s.shell.cwd(), "/jiro/home");
+}
+
+#[test]
+fn cd_to_file_fails() {
+    let mut s = Sh::new();
+    let out = s.out(&["cd notes.txt", "cd nowhere"]);
+    assert_eq!(out, "cd: not a folder: notes.txt\ncd: not found: nowhere\n");
+    assert_eq!(s.shell.cwd(), "/jiro/home");
+}
+
+#[test]
+fn run_errors() {
+    assert_eq!(sh(&["run"]), "usage: run <program>\n");
+    assert_eq!(sh(&["run nothing-here"]), "run: not found: nothing-here\n");
+    assert_eq!(sh(&["run notes.txt"]), "run: not a program: notes.txt\n");
+    assert_eq!(sh(&["run /jiro"]), "run: /jiro is a folder\n");
+    assert_eq!(sh(&["run /jiro/nothing"]), "run: not found: /jiro/nothing\n");
+}
+
+#[test]
+fn run_finds_programs() {
+    let mut s = Sh::new();
+    let want = Path::from_str("/jiro/system/programs/hello.jx").unwrap();
+    for line in ["run hello", "run hello.jx", "run /jiro/system/programs/hello", "run ../system/programs/hello.jx"] {
+        match s.run(line) {
+            (Effect::Run(p), _) => {
+                assert_eq!(p.path, want, "{line}");
+                assert_eq!(p.header.image_size, 4);
+            }
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+    // A broken program is not run.
+    s.vol.write("/jiro/home/bad.jx", b"JX\x01\x00short").unwrap();
+    assert_eq!(s.run("run bad").1, "run: not a program: bad\n");
+}
+
+#[test]
+fn run_completes_program_names() {
+    let s = Sh::new();
+    assert_eq!(s.tab("run hel"), (Completion::Unique(3), "lo ".into()));
+    assert_eq!(s.tab("cat hel").0, Completion::None);
+}
+
+#[test]
+fn write_then_cat() {
+    assert_eq!(sh(&["write a.txt hello  world", "cat a.txt"]), "hello  world\n");
+    assert_eq!(sh(&["write a.txt one", "write a.txt two", "cat a.txt"]), "two\n");
+}
+
+#[test]
+fn add_appends() {
+    assert_eq!(sh(&["add log.txt one", "add log.txt two", "cat log.txt"]), "one\ntwo\n");
+}
+
+#[test]
+fn make_cd_ls() {
+    assert_eq!(sh(&["make box", "cd box", "ls", "where"]), "(empty)\n/jiro/home/box\n");
+    assert_eq!(sh(&["make box", "make box"]), "make: already exists: box\n");
+    assert_eq!(sh(&["make a/b"]), "make: not found: a/b\n");
+}
+
+#[test]
+fn delete_and_move() {
+    let out = sh(&[
+        "write a.txt hi",
+        "move a.txt b.txt",
+        "cat a.txt",
+        "cat b.txt",
+        "delete b.txt",
+        "cat b.txt",
+        "delete /jiro/home",
+    ]);
+    assert_eq!(
+        out,
+        "cat: not found: a.txt\nhi\ncat: not found: b.txt\ndelete: folder not empty: /jiro/home\n"
+    );
+}
+
+#[test]
+fn move_into_folder_keeps_the_name() {
+    assert_eq!(sh(&["make box", "move notes.txt box", "ls box", "ls"]), "notes.txt\nwelcome.txt  box/\n");
+    assert_eq!(sh(&["make box", "move box box/x"]), "move: can't move a folder into itself\n");
+    assert_eq!(sh(&["move notes.txt welcome.txt"]), "move: already exists: /jiro/home/welcome.txt\n");
+}
+
+#[test]
+fn protected_paths() {
+    assert_eq!(sh(&["delete /jiro"]), "delete: can't change /jiro\n");
+    assert_eq!(sh(&["delete /"]), "delete: can't change /\n");
+    assert_eq!(sh(&["move / x"]), "move: can't change /\n");
+    assert_eq!(sh(&["write /x.txt hi"]), "write: can't change /x.txt\n");
+}
+
+#[test]
+fn bad_names_and_full_disk() {
+    assert_eq!(sh(&["make ."]), "make: already exists: .\n");
+    assert_eq!(sh(&["write .. x"]), "write: .. is a folder\n");
+    let long = "n".repeat(41);
+    assert_eq!(sh(&[&format!("make {long}")]), format!("make: bad name: {long}\n"));
+}
+
+#[test]
+fn disk_line() {
+    let mut s = Sh::new();
+    assert!(s.run("disk").1.starts_with("disk: 4096 KiB, "), "{}", s.run("disk").1);
+    assert!(s.run("disk").1.ends_with(" 5 files, 4 folders\n"), "{}", s.run("disk").1);
+    s.shell.set_memory_only(true);
+    assert!(s.run("disk").1.ends_with("files are kept in memory only\n"));
+}
+
+#[test]
+fn usage_lines() {
+    assert_eq!(sh(&["write"]), "usage: write <file> <text>\n");
+    assert_eq!(sh(&["write a.txt"]), "usage: write <file> <text>\n");
+    assert_eq!(sh(&["add"]), "usage: add <file> <text>\n");
+    assert_eq!(sh(&["make"]), "usage: make <folder>\n");
+    assert_eq!(sh(&["delete"]), "usage: delete <path>\n");
+    assert_eq!(sh(&["move a"]), "usage: move <from> <to>\n");
+}
+
+#[test]
+fn unknown_command() {
+    assert_eq!(sh(&["pwd"]), "unknown command: pwd - type help\n");
+    assert_eq!(sh(&["", "   "]), "");
+}
+
+#[test]
+fn clear_asks_the_screen() {
+    let mut s = Sh::new();
+    assert_eq!(s.run("clear").0, Effect::ClearScreen);
+    assert_eq!(s.run("where").0, Effect::None);
+}
+
+#[test]
+fn extra_spaces_are_ignored() {
+    assert_eq!(sh(&["   ls    /jiro   "]), "home/  system/\n");
+}
+
+#[test]
+fn completes_command() {
+    let s = Sh::new();
+    assert_eq!(s.tab("he"), (Completion::Unique(3), "lp ".into()));
+    assert_eq!(s.tab("h").0, Completion::Ambiguous);
+    assert_eq!(s.tab("zz").0, Completion::None);
+}
+
+#[test]
+fn completes_path() {
+    let s = Sh::new();
+    assert_eq!(s.tab("cat wel"), (Completion::Unique(9), "come.txt ".into()));
+    assert_eq!(s.tab("cat /jiro/system/v"), (Completion::Unique(11), "ersion.txt ".into()));
+    assert_eq!(s.tab("cat /nope/x").0, Completion::None);
+}
+
+#[test]
+fn folder_completes_with_slash() {
+    let s = Sh::new();
+    assert_eq!(s.tab("cd /jiro/sys"), (Completion::Unique(4), "tem/".into()));
+    assert_eq!(s.tab("cd ../h"), (Completion::Unique(4), "ome/".into()));
+}
+
+#[test]
+fn lists_ambiguous_paths() {
+    let s = Sh::new();
+    assert_eq!(s.tab("ls /jiro/").0, Completion::Ambiguous);
+    let mut out = String::new();
+    s.shell.list_matches("ls /jiro/", &s.vol, &mut out);
+    assert_eq!(out, "home/  system/\n");
+    let mut out = String::new();
+    s.shell.list_matches("h", &s.vol, &mut out);
+    assert_eq!(out, "help  history\n");
+}

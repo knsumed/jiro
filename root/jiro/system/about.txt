@@ -1,0 +1,7 @@
+jiro - a from-scratch operating system.
+kernel: kiro (micro-kernel)
+terminal: jyu
+shell: jsh
+file system: jfs
+language: jiro-lang (jl)
+boot loader: jiro-boot

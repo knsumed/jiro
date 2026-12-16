@@ -35,10 +35,16 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 /// Checks a whole program file and returns its header.
 pub fn parse(bytes: &[u8]) -> Result<Header, JxError> {
+    parse_header(bytes, bytes.len())
+}
+
+/// Checks the first bytes of a program file (at least the header) against
+/// the length of the whole file, and returns the header.
+pub fn parse_header(bytes: &[u8], file_len: usize) -> Result<Header, JxError> {
     if bytes.len() < 4 || bytes[..4] != MAGIC {
         return Err(JxError::BadMagic);
     }
-    if bytes.len() < HEADER_SIZE {
+    if bytes.len() < HEADER_SIZE || file_len < HEADER_SIZE {
         return Err(JxError::Truncated);
     }
     let mut h = Header {
@@ -51,7 +57,7 @@ pub fn parse(bytes: &[u8]) -> Result<Header, JxError> {
     if loaded > MAX_IMAGE as u64 || h.stack_size > MAX_STACK {
         return Err(JxError::TooBig);
     }
-    if bytes.len() - HEADER_SIZE < h.image_size as usize {
+    if file_len - HEADER_SIZE < h.image_size as usize {
         return Err(JxError::Truncated);
     }
     if h.entry >= h.image_size {
@@ -78,6 +84,15 @@ impl Header {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn header_checked_against_file_length() {
+        let h = Header { entry: 0, image_size: 100, zero_size: 0, stack_size: 0 };
+        let b = h.to_bytes();
+        assert!(parse_header(&b, HEADER_SIZE + 100).is_ok());
+        assert_eq!(parse_header(&b, HEADER_SIZE + 99), Err(JxError::Truncated));
+        assert_eq!(parse_header(&b[..20], 1000), Err(JxError::Truncated));
+    }
 
     fn program(h: Header, image: &[u8]) -> Vec<u8> {
         let mut v = h.to_bytes().to_vec();

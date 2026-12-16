@@ -5,6 +5,7 @@
 
 mod arch;
 mod cursor;
+mod disk;
 mod panic_screen;
 mod process;
 mod serial;
@@ -84,6 +85,18 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
+    let (files, mounted) = disk::mount(&mut frames);
+    let memory_only = " - files are kept in memory only";
+    let _ = match mounted {
+        disk::Mounted::Disk => {
+            let u = files.usage();
+            writeln!(log, "disk: {} MiB, {} files", u.sectors as u64 * 512 / MIB, u.files)
+        }
+        disk::Mounted::NoDisk => writeln!(log, "disk: none{}", memory_only),
+        disk::Mounted::NotJfs => writeln!(log, "disk: not jfs{}", memory_only),
+        disk::Mounted::BadTable => writeln!(log, "disk: damaged file table{}", memory_only),
+        disk::Mounted::Unreadable => writeln!(log, "disk: read error{}", memory_only),
+    };
     process::init(frames, tables);
     arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
     let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a)");
@@ -98,7 +111,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
 
     let _ = writeln!(log, "jyu: ready - type help\n");
-    let mut jyu = term::Jyu::new(log.0);
+    let mut jyu = term::Jyu::new(log.0, files);
     jyu.prompt();
     let mut keys = kiro::keyboard::Decoder::new();
     loop {

@@ -4,7 +4,6 @@
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
-use jx::JxError;
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::paging::{PageTables, PhysMem, USER, WRITABLE};
 use kiro::memory::PAGE;
@@ -19,8 +18,9 @@ const MAX_PRINT: u64 = 4096;
 pub enum Outcome {
     Exited(i64),
     Crashed { name: &'static str, rip: u64, cr2: u64 },
-    BadProgram(JxError),
     OutOfMemory,
+    /// The program file could not be read.
+    ReadError,
 }
 
 struct Kernel {
@@ -67,13 +67,11 @@ fn pages(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE)
 }
 
-/// Loads and runs `image`; the program's output goes to `out`.
-pub fn run(image: &[u8], out: &mut dyn Write) -> Outcome {
-    let header = match jx::parse(image) {
-        Ok(h) => h,
-        Err(e) => return Outcome::BadProgram(e),
-    };
-    let body = &image[jx::HEADER_SIZE..jx::HEADER_SIZE + header.image_size as usize];
+/// Loads a program and runs it. `read(offset, buf)` fills `buf` with the
+/// image bytes at `offset` (counted after the header) and returns false on
+/// a read error. The program's output goes to `out`.
+pub fn run(header: jx::Header, read: &mut dyn FnMut(u32, &mut [u8]) -> bool, out: &mut dyn Write) -> Outcome {
+    let body_len = header.image_size as u64;
     let image_pages = pages(header.image_size as u64 + header.zero_size as u64).max(1);
     let stack_pages = pages(header.stack_size as u64);
     let stack_bottom = jx::STACK_TOP - stack_pages * PAGE;
@@ -82,15 +80,17 @@ pub fn run(image: &[u8], out: &mut dyn Write) -> Outcome {
     let mut mapped_image = 0;
     let mut mapped_stack = 0;
     let mut ok = true;
+    let mut read_failed = false;
     for i in 0..image_pages {
         let Some(frame) = k.frames.alloc() else { ok = false; break };
-        unsafe {
-            let dst = frame as *mut u8;
-            core::ptr::write_bytes(dst, 0, PAGE as usize);
-            let from = (i * PAGE) as usize;
-            if from < body.len() {
-                let n = (body.len() - from).min(PAGE as usize);
-                core::ptr::copy_nonoverlapping(body[from..].as_ptr(), dst, n);
+        // SAFETY: a fresh frame, identity-mapped, not used by anything else.
+        let page = unsafe { core::slice::from_raw_parts_mut(frame as *mut u8, PAGE as usize) };
+        page.fill(0);
+        let from = i * PAGE;
+        if from < body_len {
+            let n = (body_len - from).min(PAGE) as usize;
+            if !read(from as u32, &mut page[..n]) {
+                read_failed = true;
             }
         }
         if k.tables.map(&mut Identity, &mut k.frames, jx::BASE + i * PAGE, frame, USER | WRITABLE).is_err() {
@@ -99,6 +99,10 @@ pub fn run(image: &[u8], out: &mut dyn Write) -> Outcome {
             break;
         }
         mapped_image += 1;
+        if read_failed {
+            ok = false;
+            break;
+        }
     }
     for j in 0..stack_pages {
         if !ok {
@@ -133,6 +137,8 @@ pub fn run(image: &[u8], out: &mut dyn Write) -> Outcome {
             Some((name, rip, cr2)) => Outcome::Crashed { name, rip, cr2 },
             None => Outcome::Exited(code as i64),
         }
+    } else if read_failed {
+        Outcome::ReadError
     } else {
         Outcome::OutOfMemory
     };

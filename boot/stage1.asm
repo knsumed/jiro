@@ -1,5 +1,5 @@
 ; jiro-boot stage 1 — the 512-byte boot sector.
-; Loads stage 2 (LBA 1-4) to 0x8000 and kiro (LBA 5-132) to 0x10000,
+; Loads stage 2 (LBA 1-4) to 0x8000 and kiro (LBA 5-260, 128 KiB) to 0x10000,
 ; then jumps to stage 2. On a disk error prints "E" and halts.
 bits 16
 org 0x7C00
@@ -19,6 +19,10 @@ start:
     mov si, dap_kiro1
     call read
     mov si, dap_kiro2
+    call read
+    mov si, dap_kiro3
+    call read
+    mov si, dap_kiro4
     call read
 
     mov dl, [boot_drive]
@@ -54,6 +58,12 @@ dap_kiro1:  db 16, 0
 dap_kiro2:  db 16, 0
             dw 64, 0x0000, 0x1800
             dq 69
+dap_kiro3:  db 16, 0
+            dw 64, 0x0000, 0x2000
+            dq 133
+dap_kiro4:  db 16, 0
+            dw 64, 0x0000, 0x2800
+            dq 197
 
 times 510 - ($ - $$) db 0
 dw 0xAA55

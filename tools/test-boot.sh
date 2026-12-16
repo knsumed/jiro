@@ -8,6 +8,10 @@
 #  4. build/jiro.img again   a jsh session: ls, cat, cd, where with Tab on paths
 #  5. build/jiro.img again   runs jiro-lang programs in ring 3 (hello, count,
 #     crash) and checks jsh still works after a crash
+#  6. files: write, add, make, move, cat, disk on the jfs disk; then a second
+#     boot on the same disk still has the file; then a boot with no disk
+# Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
+# disk image (kept between boots) or is "none".
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -17,11 +21,26 @@ ok=1
 boot() {
   local img=$1 name=$2; shift 2
   rm -f "build/$name.serial" "build/$name.vga"
+  local drives=(-drive "format=raw,file=$img,index=0")
+  case "${BOOT_DISK:-fresh}" in
+    none) ;;
+    fresh) cp build/jiro-disk.img build/test-disk.img
+           drives+=(-drive format=raw,file=build/test-disk.img,index=1) ;;
+    *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
+  esac
   { sleep 3
     for k in "$@"; do echo "sendkey $k"; sleep 0.15; done
     sleep 1; echo "pmemsave 0xb8000 4000 build/$name.vga"; sleep 1; echo "quit"; } |
-    timeout 60 qemu-system-x86_64 -drive format=raw,file="$img" \
+    timeout 60 qemu-system-x86_64 "${drives[@]}" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
+}
+
+# keys TEXT...: QEMU key names for each line of TEXT, each followed by Enter
+keys() {
+  python3 -c '
+import sys
+names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus"}
+print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
 # screen_starts NAME TEXT
@@ -46,6 +65,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
+serial_has normal "disk: 4 MiB, 7 files"
 serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
@@ -93,7 +113,7 @@ boot build/jiro.img shell \
   c a t spc v tab ret \
   c d spc dot dot ret \
   l s ret
-serial_has shell "welcome.txt  notes.txt"
+serial_has shell "notes.txt  welcome.txt"
 serial_has shell "jsh> cat welcome.txt"
 serial_has shell "Welcome to jiro 0.1."
 serial_has shell "jsh> cd /jiro/system/"
@@ -124,6 +144,38 @@ if grep -q "kiro panic" build/programs.serial 2>/dev/null; then echo "FAIL [prog
 last=$(last_row programs)
 if [ "$last" = "jsh>" ]; then echo "PASS [programs] screen ends with an empty prompt"
 else echo "FAIL [programs] last screen row is '$last'"; ok=0; fi
+
+# files: changes on the jfs disk, kept across a reboot.
+cp build/jiro-disk.img build/files-disk.img
+# shellcheck disable=SC2046
+BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
+  "write note.txt hello disk" "add note.txt line two" "make box" "move note.txt box" \
+  "cat box/note.txt" "ls" "disk")
+serial_has files "jsh> cat box/note.txt"
+serial_has files "hello disk"
+serial_has files "line two"
+serial_has files "notes.txt  welcome.txt  box/"
+serial_has files "disk: 4096 KiB"
+# shellcheck disable=SC2046
+BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
+n=$(grep -c "^hello disk$" build/persist.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [persist] the file is still there after a reboot"
+else echo "FAIL [persist] 'hello disk' printed $n times, expected 1"; ok=0; fi
+if grep -q "^folder /jiro/home/box$" <(tr -d '\0' < build/files-disk.img); then echo "PASS [persist] the table on disk is text"
+else echo "FAIL [persist] no 'folder /jiro/home/box' line in the table"; ok=0; fi
+
+# nodisk: no data disk -> a RAM disk, and jsh still works.
+# shellcheck disable=SC2046
+BOOT_DISK=none boot build/jiro.img nodisk $(keys "ls /jiro" "write x.txt hi" "cat x.txt" "disk")
+serial_has nodisk "disk: none - files are kept in memory only"
+serial_has nodisk "home/  system/"
+serial_has nodisk "files are kept in memory only"
+n=$(grep -c "^hi$" build/nodisk.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [nodisk] write and cat work in memory"
+else echo "FAIL [nodisk] 'hi' printed $n times, expected 1"; ok=0; fi
+for f in files persist nodisk; do
+  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

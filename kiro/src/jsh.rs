@@ -1,46 +1,113 @@
-//! jsh — the jiro shell. Plain-word commands over the jiro file tree.
+//! jsh — the jiro shell. Plain-word commands over the jiro file system (jfs).
 //! Output goes to any `core::fmt::Write`; the screen side lives in jyu.
 
 use core::fmt::Write;
 
-use crate::fs::{self, FsError, Kind, Path};
+use jfs::{Disk, Error, Kind, Volume};
+
+use crate::fs::{self, FsError, Path};
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 
-pub const COMMANDS: [&str; 9] = ["help", "ls", "cat", "cd", "where", "run", "clear", "about", "history"];
+pub const COMMANDS: [&str; 15] = [
+    "help", "ls", "cat", "cd", "where", "run", "write", "add", "make", "delete", "move", "disk", "clear", "about",
+    "history",
+];
+
+/// A program found by `run`: where it is and its checked header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Program {
+    pub path: Path,
+    pub header: jx::Header,
+}
 
 /// What the screen side must do after a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
     ClearScreen,
-    /// Run this `.jx` program.
-    Run(&'static [u8]),
+    Run(Program),
 }
 
 pub struct Shell {
     cwd: Path,
+    memory_only: bool,
 }
 
 const HELP: &str = "commands:
-  help            this list
-  ls [path]       names in a folder (folders end with /)
-  cat <file>      show a file
-  cd [path]       change folder (no path: /jiro/home)
-  where           show the current folder
-  run <program>   run a program (also looks in /jiro/system/programs)
-  clear           clear the screen
-  about           about jiro
-  history         commands typed so far
+  help                 this list
+  ls [path]            names in a folder (folders end with /)
+  cat <file>           show a file
+  cd [path]            change folder (no path: /jiro/home)
+  where                show the current folder
+  run <program>        run a program (also looks in /jiro/system/programs)
+  write <file> <text>  make the file hold this line
+  add <file> <text>    add a line at the end of the file
+  make <folder>        make a folder
+  delete <path>        delete a file or an empty folder
+  move <from> <to>     move or rename (into <to> if it is a folder)
+  disk                 disk size and use
+  clear                clear the screen
+  about                about jiro
+  history              commands typed so far
 ";
 
 /// Most names offered by one completion.
 const MAX_MATCHES: usize = 32;
 
+/// A small text buffer (for paths and lines built by jsh).
+struct Text {
+    buf: [u8; 2 * fs::MAX_PATH],
+    len: usize,
+}
+
+impl Text {
+    fn new() -> Text {
+        Text { buf: [0; 2 * fs::MAX_PATH], len: 0 }
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
+    }
+}
+
+impl Write for Text {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        if end > self.buf.len() {
+            return Err(core::fmt::Error);
+        }
+        self.buf[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+/// What is left of a line after its first `skip` words, inner spaces kept.
+fn rest_after(line: &str, skip: usize) -> &str {
+    let mut rest = line.trim_start();
+    for _ in 0..skip {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        rest = rest[end..].trim_start();
+    }
+    rest
+}
+
+impl Default for Shell {
+    fn default() -> Self {
+        Shell::new()
+    }
+}
+
 impl Shell {
     /// A shell in `/jiro/home`.
     pub fn new() -> Shell {
-        Shell { cwd: Path::from_str(fs::HOME).unwrap_or(Path::root()) }
+        Shell { cwd: Path::from_str(fs::HOME).unwrap_or(Path::root()), memory_only: false }
+    }
+
+    /// Tells `disk` that files are lost at power off.
+    pub fn set_memory_only(&mut self, yes: bool) {
+        self.memory_only = yes;
     }
 
     pub fn cwd(&self) -> &str {
@@ -48,149 +115,257 @@ impl Shell {
     }
 
     /// Runs one command line.
-    pub fn run(&mut self, line: &str, history: &History, out: &mut impl Write) -> Effect {
+    pub fn run<D: Disk>(
+        &mut self,
+        line: &str,
+        history: &History,
+        vol: &mut Volume<'_, D>,
+        out: &mut impl Write,
+    ) -> Effect {
         let mut words = line.split_whitespace();
         let Some(cmd) = words.next() else { return Effect::None };
         let arg = words.next();
-        let _ = match cmd {
-            "help" => out.write_str(HELP),
-            "ls" => self.ls(arg.unwrap_or("."), out),
-            "cat" => match arg {
-                None => out.write_str("usage: cat <file>\n"),
-                Some(p) => self.cat(p, out),
+        let arg2 = words.next();
+        let _ = match (cmd, arg, arg2) {
+            ("help", ..) => out.write_str(HELP),
+            ("ls", ..) => self.ls(arg.unwrap_or("."), vol, out),
+            ("cat", None, _) => out.write_str("usage: cat <file>\n"),
+            ("cat", Some(p), _) => self.cat(p, vol, out),
+            ("cd", ..) => self.cd(arg.unwrap_or(fs::HOME), vol, out),
+            ("where", ..) => writeln!(out, "{}", self.cwd()),
+            ("run", None, _) => out.write_str("usage: run <program>\n"),
+            ("run", Some(p), _) => match self.find_program(p, vol) {
+                Ok(program) => return Effect::Run(program),
+                Err(RunError::Fs(e)) => fail(out, "run", e, p),
+                Err(RunError::NotAProgram) => writeln!(out, "run: not a program: {}", p),
             },
-            "cd" => self.cd(arg.unwrap_or(fs::HOME), out),
-            "where" => writeln!(out, "{}", self.cwd()),
-            "run" => match arg {
-                None => out.write_str("usage: run <program>\n"),
-                Some(p) => match self.find_program(p) {
-                    Ok(bytes) => return Effect::Run(bytes),
-                    Err(RunError::Fs(e)) => error(out, "run", e, p),
-                    Err(RunError::Folder) => writeln!(out, "run: {} is a folder", p),
-                    Err(RunError::NotAProgram) => writeln!(out, "run: not a program: {}", p),
-                },
-            },
-            "clear" => return Effect::ClearScreen,
-            "about" => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell\n"),
-            "history" => {
+            ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest_after(line, 2), vol, out),
+            ("write", ..) => out.write_str("usage: write <file> <text>\n"),
+            ("add", ..) => out.write_str("usage: add <file> <text>\n"),
+            ("make", None, _) => out.write_str("usage: make <folder>\n"),
+            ("make", Some(p), _) => self.change("make", p, out, |path| vol.make_folder(path)),
+            ("delete", None, _) => out.write_str("usage: delete <path>\n"),
+            ("delete", Some(p), _) => self.change("delete", p, out, |path| vol.delete(path)),
+            ("move", Some(from), Some(to)) => self.move_(from, to, vol, out),
+            ("move", ..) => out.write_str("usage: move <from> <to>\n"),
+            ("disk", ..) => self.disk(vol, out),
+            ("clear", ..) => return Effect::ClearScreen,
+            ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
+            ("history", ..) => {
                 for i in 0..history.len() {
                     let _ = writeln!(out, "{:>4}  {}", i + 1, history.get(i).unwrap_or(""));
                 }
                 Ok(())
             }
-            other => writeln!(out, "unknown command: {} - type help", other),
+            (other, ..) => writeln!(out, "unknown command: {} - type help", other),
         };
         Effect::None
     }
 
-    fn ls(&self, path: &str, out: &mut impl Write) -> core::fmt::Result {
-        let (_, entry) = match fs::resolve(&self.cwd, path) {
-            Ok(r) => r,
-            Err(e) => return error(out, "ls", e, path),
+    fn path(&self, p: &str) -> Result<Path, Error> {
+        fs::resolve(&self.cwd, p).map_err(|FsError::TooLong| Error::TooLong)
+    }
+
+    fn ls<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let path = match self.path(p) {
+            Ok(path) => path,
+            Err(e) => return fail(out, "ls", e, p),
         };
-        match entry.kind {
-            Kind::File(_) => writeln!(out, "{}", entry.name),
-            Kind::Folder(children) if children.is_empty() => out.write_str("(empty)\n"),
-            Kind::Folder(children) => {
-                for (i, c) in children.iter().enumerate() {
-                    let sep = if i == 0 { "" } else { "  " };
-                    write!(out, "{}{}{}", sep, c.name, if c.is_folder() { "/" } else { "" })?;
-                }
-                out.write_str("\n")
+        match vol.info(path.as_str()) {
+            Err(e) => fail(out, "ls", e, p),
+            Ok(info) if info.kind == Kind::File => writeln!(out, "{}", jfs::name(path.as_str())),
+            Ok(_) => {
+                let mut first = true;
+                let _ = vol.list(path.as_str(), |name, kind| {
+                    let sep = if first { "" } else { "  " };
+                    let _ = write!(out, "{}{}{}", sep, name, if kind == Kind::Folder { "/" } else { "" });
+                    first = false;
+                });
+                out.write_str(if first { "(empty)\n" } else { "\n" })
             }
         }
     }
 
-    fn cat(&self, path: &str, out: &mut impl Write) -> core::fmt::Result {
-        match fs::resolve(&self.cwd, path) {
-            Ok((_, entry)) => match entry.kind {
-                Kind::File(bytes) if bytes.starts_with(b"JX") => writeln!(out, "cat: {} is a program", path),
-                Kind::File(bytes) => match core::str::from_utf8(bytes) {
-                    Ok(text) => {
-                        out.write_str(text)?;
-                        if !text.ends_with('\n') {
-                            out.write_str("\n")?;
-                        }
-                        Ok(())
-                    }
-                    Err(_) => writeln!(out, "cat: {} is not text", path),
-                },
-                Kind::Folder(_) => writeln!(out, "cat: {} is a folder", path),
-            },
-            Err(e) => error(out, "cat", e, path),
+    fn cat<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let path = match self.path(p) {
+            Ok(path) => path,
+            Err(e) => return fail(out, "cat", e, p),
+        };
+        let mut chunk = [0u8; 512];
+        let mut offset = 0u32;
+        let mut last = b'\n';
+        loop {
+            let n = match vol.read(path.as_str(), offset, &mut chunk) {
+                Ok(n) => n,
+                Err(e) => return fail(out, "cat", e, p),
+            };
+            if offset == 0 && chunk[..n].starts_with(b"JX\x01") {
+                return writeln!(out, "cat: {} is a program", p);
+            }
+            if offset == 0 && chunk[..n].contains(&0) {
+                return writeln!(out, "cat: {} is not text", p);
+            }
+            if n == 0 {
+                break;
+            }
+            for b in chunk[..n].iter_mut() {
+                if !(*b == b'\n' || *b == b'\t' || (0x20..0x7F).contains(b)) {
+                    *b = b'?';
+                }
+            }
+            out.write_str(core::str::from_utf8(&chunk[..n]).unwrap_or(""))?;
+            last = chunk[n - 1];
+            offset += n as u32;
         }
+        if last != b'\n' {
+            out.write_str("\n")?;
+        }
+        Ok(())
     }
 
-    fn cd(&mut self, path: &str, out: &mut impl Write) -> core::fmt::Result {
-        match fs::resolve(&self.cwd, path) {
-            Ok((p, entry)) if entry.is_folder() => {
-                self.cwd = p;
+    fn cd<D: Disk>(&mut self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let path = match self.path(p) {
+            Ok(path) => path,
+            Err(e) => return fail(out, "cd", e, p),
+        };
+        match vol.info(path.as_str()) {
+            Ok(info) if info.kind == Kind::Folder => {
+                self.cwd = path;
                 Ok(())
             }
-            Ok(_) => error(out, "cd", FsError::NotAFolder, path),
-            Err(e) => error(out, "cd", e, path),
+            Ok(_) => fail(out, "cd", Error::NotAFolder, p),
+            Err(e) => fail(out, "cd", e, p),
         }
     }
 
-    /// Finds a program: `path` as given, then with `.jx`, then the same in
-    /// /jiro/system/programs (for a plain name).
-    fn find_program(&self, path: &str) -> Result<&'static [u8], RunError> {
-        let mut buf = [0u8; fs::MAX_PATH];
-        let mut tries: [Option<&str>; 4] = [Some(path), None, None, None];
-        let mut used = 0;
-        // Build "<path>.jx", "<programs>/<path>", "<programs>/<path>.jx" in one buffer.
-        let mut add = |parts: &[&str], used: &mut usize| -> Option<&str> {
-            let start = *used;
-            for p in parts {
-                let end = *used + p.len();
-                if end > buf.len() {
-                    return None;
-                }
-                buf[*used..end].copy_from_slice(p.as_bytes());
-                *used = end;
-            }
-            // SAFETY: only whole UTF-8 strings were copied.
-            Some(unsafe { core::str::from_utf8_unchecked(&*core::ptr::slice_from_raw_parts(buf.as_ptr().add(start), *used - start)) })
-        };
-        tries[1] = add(&[path, ".jx"], &mut used);
-        if !path.contains('/') {
-            tries[2] = add(&[fs::PROGRAMS_FOLDER, "/", path], &mut used);
-            tries[3] = add(&[fs::PROGRAMS_FOLDER, "/", path, ".jx"], &mut used);
+    fn write<D: Disk>(
+        &self,
+        cmd: &str,
+        p: &str,
+        text: &str,
+        vol: &mut Volume<'_, D>,
+        out: &mut impl Write,
+    ) -> core::fmt::Result {
+        let mut line = Text::new();
+        if writeln!(line, "{}", text).is_err() {
+            return writeln!(out, "{}: line too long", cmd);
         }
+        self.change(cmd, p, out, |path| {
+            if cmd == "add" {
+                vol.append(path, line.as_str().as_bytes())
+            } else {
+                vol.write(path, line.as_str().as_bytes())
+            }
+        })
+    }
+
+    /// Resolves `p` and applies `f` to it, reporting any error.
+    fn change(
+        &self,
+        cmd: &str,
+        p: &str,
+        out: &mut impl Write,
+        f: impl FnOnce(&str) -> Result<(), Error>,
+    ) -> core::fmt::Result {
+        match self.path(p).and_then(|path| f(path.as_str())) {
+            Ok(()) => Ok(()),
+            Err(e) => fail(out, cmd, e, p),
+        }
+    }
+
+    fn move_<D: Disk>(&self, from: &str, to: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let (src, mut dst) = match (self.path(from), self.path(to)) {
+            (Ok(s), Ok(d)) => (s, d),
+            (Err(e), _) => return fail(out, "move", e, from),
+            (_, Err(e)) => return fail(out, "move", e, to),
+        };
+        // Into a folder: keep the name.
+        if dst != src && matches!(vol.info(dst.as_str()), Ok(i) if i.kind == Kind::Folder) {
+            let mut t = Text::new();
+            let sep = if dst.as_str() == "/" { "" } else { "/" };
+            let joined = write!(t, "{}{}{}", dst.as_str(), sep, jfs::name(src.as_str())).is_ok();
+            match Path::from_str(t.as_str()) {
+                Some(p) if joined => dst = p,
+                _ => return fail(out, "move", Error::TooLong, to),
+            }
+        }
+        match vol.rename(src.as_str(), dst.as_str()) {
+            Ok(()) => Ok(()),
+            Err(Error::Exists) => fail(out, "move", Error::Exists, dst.as_str()),
+            Err(e @ (Error::BadName | Error::TooLong)) => fail(out, "move", e, to),
+            Err(e) => fail(out, "move", e, from),
+        }
+    }
+
+    fn disk<D: Disk>(&self, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let u = vol.usage();
+        writeln!(
+            out,
+            "disk: {} KiB, {} KiB used, {} files, {} folders",
+            u.sectors / 2,
+            u.used.div_ceil(2),
+            u.files,
+            u.folders
+        )?;
+        if self.memory_only {
+            out.write_str("files are kept in memory only\n")?;
+        }
+        Ok(())
+    }
+
+    /// Finds a program: `p` as given, then with `.jx`, then the same in
+    /// /jiro/system/programs (for a plain name).
+    fn find_program<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>) -> Result<Program, RunError> {
         let mut first_error = None;
-        for t in tries.iter().flatten() {
-            match fs::resolve(&self.cwd, t) {
-                Ok((_, entry)) => {
-                    return match entry.kind {
-                        Kind::Folder(_) => Err(RunError::Folder),
-                        Kind::File(bytes) if jx::parse(bytes).is_ok() => Ok(bytes),
-                        Kind::File(_) => Err(RunError::NotAProgram),
-                    }
+        for k in 0..4 {
+            let mut t = Text::new();
+            let built = match k {
+                0 => t.write_str(p),
+                1 => write!(t, "{}.jx", p),
+                2 if !p.contains('/') => write!(t, "{}/{}", fs::PROGRAMS_FOLDER, p),
+                3 if !p.contains('/') => write!(t, "{}/{}.jx", fs::PROGRAMS_FOLDER, p),
+                _ => continue,
+            };
+            if built.is_err() {
+                continue;
+            }
+            let path = self.path(t.as_str()).map_err(RunError::Fs)?;
+            match vol.info(path.as_str()) {
+                Ok(info) if info.kind == Kind::Folder => return Err(RunError::Fs(Error::IsAFolder)),
+                Ok(info) => {
+                    let mut head = [0u8; jx::HEADER_SIZE];
+                    let n = vol.read(path.as_str(), 0, &mut head).map_err(RunError::Fs)?;
+                    return match jx::parse_header(&head[..n], info.size as usize) {
+                        Ok(header) => Ok(Program { path, header }),
+                        Err(_) => Err(RunError::NotAProgram),
+                    };
                 }
-                Err(e) => {
+                Err(e @ (Error::NotFound | Error::NotAFolder)) => {
                     first_error.get_or_insert(e);
                 }
+                Err(e) => return Err(RunError::Fs(e)),
             }
         }
-        Err(RunError::Fs(first_error.unwrap_or(FsError::NotFound)))
+        Err(RunError::Fs(first_error.unwrap_or(Error::NotFound)))
     }
 
     /// Tab: completes the word before the cursor (a command, or a path).
-    pub fn complete(&self, before_cursor: &str, out: &mut [u8]) -> Completion {
-        let mut names: [&str; MAX_MATCHES] = [""; MAX_MATCHES];
-        let Some((prefix, n, folder_of)) = self.candidates(before_cursor, &mut names) else {
+    pub fn complete<D: Disk>(&self, before_cursor: &str, vol: &Volume<'_, D>, out: &mut [u8]) -> Completion {
+        let mut found = [("", false); MAX_MATCHES];
+        let Some((prefix, n)) = self.candidates(before_cursor, vol, &mut found) else {
             return Completion::None;
         };
+        let mut names = [""; MAX_MATCHES];
+        for (slot, (name, _)) in names.iter_mut().zip(found[..n].iter()) {
+            *slot = name;
+        }
         let result = complete(prefix, &names[..n], out);
         if let Completion::Unique(len) = result {
             // A folder completes with '/' so the next name can follow.
             let rest = core::str::from_utf8(&out[..len - 1]).unwrap_or("");
-            // The completed name is `prefix` followed by `rest`.
-            let is_folder = folder_of.map_or(false, |dir| {
-                dir.children().iter().any(|e| {
-                    e.is_folder() && e.name.starts_with(prefix) && &e.name[prefix.len()..] == rest
-                })
-            });
+            let is_folder = found[..n]
+                .iter()
+                .any(|(name, folder)| *folder && name.starts_with(prefix) && &name[prefix.len()..] == rest);
             if is_folder {
                 out[len - 1] = b'/';
             }
@@ -199,238 +374,82 @@ impl Shell {
     }
 
     /// Second Tab: writes every match for the word before the cursor, then a newline.
-    pub fn list_matches(&self, before_cursor: &str, out: &mut impl Write) {
-        let mut names: [&str; MAX_MATCHES] = [""; MAX_MATCHES];
-        let Some((prefix, n, folder_of)) = self.candidates(before_cursor, &mut names) else {
+    pub fn list_matches<D: Disk>(&self, before_cursor: &str, vol: &Volume<'_, D>, out: &mut impl Write) {
+        let mut found = [("", false); MAX_MATCHES];
+        let Some((prefix, n)) = self.candidates(before_cursor, vol, &mut found) else {
             return;
         };
         let mut first = true;
-        for name in names[..n].iter().filter(|c| c.starts_with(prefix)) {
-            let slash = folder_of
-                .map_or(false, |d| d.children().iter().any(|e| e.name == *name && e.is_folder()));
-            let _ = write!(out, "{}{}{}", if first { "" } else { "  " }, name, if slash { "/" } else { "" });
+        for (name, folder) in found[..n].iter().filter(|(c, _)| c.starts_with(prefix)) {
+            let _ = write!(out, "{}{}{}", if first { "" } else { "  " }, name, if *folder { "/" } else { "" });
             first = false;
         }
         let _ = out.write_str("\n");
     }
 
-    /// The word being completed, its candidate names, and the folder they
-    /// come from (`None` for command names).
-    fn candidates<'a>(
+    /// The word being completed, and its candidates (name, is a folder).
+    fn candidates<'a, 'v, D: Disk>(
         &self,
         before_cursor: &'a str,
-        names: &mut [&'static str; MAX_MATCHES],
-    ) -> Option<(&'a str, usize, Option<&'static fs::Entry>)> {
+        vol: &'v Volume<'_, D>,
+        found: &mut [(&'v str, bool); MAX_MATCHES],
+    ) -> Option<(&'a str, usize)> {
         let word_start = before_cursor.rfind(' ').map_or(0, |i| i + 1);
         let word = &before_cursor[word_start..];
         if before_cursor[..word_start].trim().is_empty() {
-            for (slot, c) in names.iter_mut().zip(COMMANDS.iter()) {
-                *slot = c;
+            for (slot, c) in found.iter_mut().zip(COMMANDS.iter()) {
+                *slot = (c, false);
             }
-            return Some((word, COMMANDS.len(), None));
+            return Some((word, COMMANDS.len()));
         }
         let (dir, prefix) = match word.rfind('/') {
             Some(i) => (&word[..=i], &word[i + 1..]),
             None => (".", word),
         };
-        let (_, folder) = fs::resolve(&self.cwd, dir).ok()?;
-        if !folder.is_folder() {
-            return None;
-        }
-        let mut n = 0;
-        for e in folder.children().iter().take(MAX_MATCHES) {
-            names[n] = e.name;
-            n += 1;
+        let folder = fs::resolve(&self.cwd, dir).ok()?;
+        let mut names = [("", Kind::File); MAX_MATCHES];
+        let mut n = vol.names(folder.as_str(), &mut names).ok()?;
+        for (slot, (name, kind)) in found.iter_mut().zip(names[..n].iter()) {
+            *slot = (name, *kind == Kind::Folder);
         }
         // "run <name>" also completes the programs in /jiro/system/programs.
         if before_cursor[..word_start].trim() == "run" && dir == "." {
-            if let Ok((_, programs)) = fs::resolve(&fs::Path::root(), fs::PROGRAMS_FOLDER) {
-                for p in programs.children() {
-                    let name = p.name.strip_suffix(".jx").unwrap_or(p.name);
-                    if n < MAX_MATCHES && !names[..n].contains(&name) {
-                        names[n] = name;
-                        n += 1;
-                    }
+            let mut programs = [("", Kind::File); MAX_MATCHES];
+            let m = vol.names(fs::PROGRAMS_FOLDER, &mut programs).unwrap_or(0);
+            for (p, _) in programs[..m].iter() {
+                let name = p.strip_suffix(".jx").unwrap_or(p);
+                if n < MAX_MATCHES && !found[..n].iter().any(|(f, _)| *f == name) {
+                    found[n] = (name, false);
+                    n += 1;
                 }
             }
         }
-        Some((prefix, n, Some(folder)))
+        Some((prefix, n))
     }
 }
 
 enum RunError {
-    Fs(FsError),
-    Folder,
+    Fs(Error),
     NotAProgram,
 }
 
-fn error(out: &mut impl Write, cmd: &str, e: FsError, path: &str) -> core::fmt::Result {
+fn fail(out: &mut impl Write, cmd: &str, e: Error, path: &str) -> core::fmt::Result {
     let what = match e {
-        FsError::NotFound => "not found",
-        FsError::NotAFolder => "not a folder",
-        FsError::TooLong => "path too long",
+        Error::NotFound => "not found",
+        Error::NotAFolder => "not a folder",
+        Error::IsAFolder => return writeln!(out, "{}: {} is a folder", cmd, path),
+        Error::Exists => "already exists",
+        Error::BadName => "bad name",
+        Error::TooLong => "path too long",
+        Error::NotEmpty => "folder not empty",
+        Error::Protected => return writeln!(out, "{}: can't change {}", cmd, path),
+        Error::DiskFull => return writeln!(out, "{}: disk full", cmd),
+        Error::TableFull => return writeln!(out, "{}: too many files", cmd),
+        Error::IntoItself => return writeln!(out, "{}: can't move a folder into itself", cmd),
+        Error::Io | Error::NotJfs | Error::BadTable => return writeln!(out, "{}: disk error", cmd),
     };
     writeln!(out, "{}: {}: {}", cmd, what, path)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn sh(cmds: &[&str]) -> (Shell, String) {
-        let mut s = Shell::new();
-        let h = Box::new(History::new());
-        let mut out = String::new();
-        for c in cmds {
-            s.run(c, &h, &mut out);
-        }
-        (s, out)
-    }
-
-    fn tab(s: &Shell, before: &str) -> (Completion, String) {
-        let mut buf = [0u8; 80];
-        let c = s.complete(before, &mut buf);
-        let n = match c {
-            Completion::Unique(n) | Completion::Prefix(n) => n,
-            _ => 0,
-        };
-        (c, String::from_utf8(buf[..n].to_vec()).unwrap())
-    }
-
-    #[test]
-    fn help_lists_commands() {
-        let (_, out) = sh(&["help"]);
-        for c in COMMANDS {
-            assert!(out.contains(&format!("  {c}")), "help lacks {c}: {out}");
-        }
-    }
-
-    #[test]
-    fn ls_home() {
-        assert_eq!(sh(&["ls"]).1, "welcome.txt  notes.txt\n");
-    }
-
-    #[test]
-    fn ls_root_and_folder_marks() {
-        assert_eq!(sh(&["ls /"]).1, "jiro/\n");
-        assert_eq!(sh(&["ls /jiro"]).1, "home/  system/\n");
-        assert_eq!(sh(&["ls /jiro/system"]).1, "about.txt  version.txt  programs/\n");
-        assert_eq!(sh(&["ls notes.txt"]).1, "notes.txt\n");
-        assert_eq!(sh(&["ls nope"]).1, "ls: not found: nope\n");
-    }
-
-    #[test]
-    fn cat_file() {
-        assert_eq!(sh(&["cat /jiro/system/version.txt"]).1, "jiro 0.1\n");
-        assert!(sh(&["cat welcome.txt"]).1.starts_with("Welcome to jiro 0.1.\n"));
-    }
-
-    #[test]
-    fn cat_errors() {
-        assert_eq!(sh(&["cat"]).1, "usage: cat <file>\n");
-        assert_eq!(sh(&["cat /jiro"]).1, "cat: /jiro is a folder\n");
-        assert_eq!(sh(&["cat x.txt"]).1, "cat: not found: x.txt\n");
-        assert_eq!(sh(&["cat notes.txt/x"]).1, "cat: not a folder: notes.txt/x\n");
-    }
-
-    #[test]
-    fn cd_and_where() {
-        let (s, out) = sh(&["where", "cd ..", "where", "cd system", "where", "cd", "where"]);
-        assert_eq!(out, "/jiro/home\n/jiro\n/jiro/system\n/jiro/home\n");
-        assert_eq!(s.cwd(), "/jiro/home");
-    }
-
-    #[test]
-    fn cd_to_file_fails() {
-        let (s, out) = sh(&["cd notes.txt", "cd nowhere"]);
-        assert_eq!(out, "cd: not a folder: notes.txt\ncd: not found: nowhere\n");
-        assert_eq!(s.cwd(), "/jiro/home");
-    }
-
-    #[test]
-    fn run_errors() {
-        assert_eq!(sh(&["run"]).1, "usage: run <program>\n");
-        assert_eq!(sh(&["run nothing-here"]).1, "run: not found: nothing-here\n");
-        assert_eq!(sh(&["run notes.txt"]).1, "run: not a program: notes.txt\n");
-        assert_eq!(sh(&["run /jiro"]).1, "run: /jiro is a folder\n");
-        assert_eq!(sh(&["run /jiro/nothing"]).1, "run: not found: /jiro/nothing\n");
-    }
-
-    #[test]
-    fn run_completes_program_names() {
-        let s = Shell::new();
-        let mut out = [0u8; 32];
-        assert_eq!(s.complete("run hel", &mut out), Completion::Unique(3));
-        assert_eq!(&out[..3], b"lo ");
-        // Not for other commands.
-        assert_eq!(s.complete("cat hel", &mut out), Completion::None);
-    }
-
-    #[test]
-    fn run_finds_programs_by_name() {
-        // Every program the build put in the tree runs by its plain name.
-        let (_, programs) = fs::resolve(&fs::Path::root(), fs::PROGRAMS_FOLDER).unwrap();
-        for p in programs.children() {
-            let name = p.name.trim_end_matches(".jx");
-            let mut s = Shell::new();
-            let h = Box::new(History::new());
-            let mut out = String::new();
-            assert!(matches!(s.run(&format!("run {name}"), &h, &mut out), Effect::Run(_)), "{name}: {out}");
-        }
-    }
-
-    #[test]
-    fn unknown_command() {
-        assert_eq!(sh(&["pwd"]).1, "unknown command: pwd - type help\n");
-        assert_eq!(sh(&["", "   "]).1, "");
-    }
-
-    #[test]
-    fn clear_asks_the_screen() {
-        let mut s = Shell::new();
-        let h = Box::new(History::new());
-        let mut out = String::new();
-        assert_eq!(s.run("clear", &h, &mut out), Effect::ClearScreen);
-        assert_eq!(s.run("where", &h, &mut out), Effect::None);
-    }
-
-    #[test]
-    fn extra_spaces_are_ignored() {
-        assert_eq!(sh(&["   ls    /jiro   "]).1, "home/  system/\n");
-    }
-
-    #[test]
-    fn completes_command() {
-        let s = Shell::new();
-        assert_eq!(tab(&s, "he"), (Completion::Unique(3), "lp ".into()));
-        assert_eq!(tab(&s, "h").0, Completion::Ambiguous);
-        assert_eq!(tab(&s, "zz").0, Completion::None);
-    }
-
-    #[test]
-    fn completes_path() {
-        let s = Shell::new();
-        assert_eq!(tab(&s, "cat wel"), (Completion::Unique(9), "come.txt ".into()));
-        assert_eq!(tab(&s, "cat /jiro/system/v"), (Completion::Unique(11), "ersion.txt ".into()));
-        assert_eq!(tab(&s, "cat /nope/x").0, Completion::None);
-    }
-
-    #[test]
-    fn folder_completes_with_slash() {
-        let s = Shell::new();
-        assert_eq!(tab(&s, "cd /jiro/sys"), (Completion::Unique(4), "tem/".into()));
-        assert_eq!(tab(&s, "cd ../h"), (Completion::Unique(4), "ome/".into()));
-    }
-
-    #[test]
-    fn lists_ambiguous_paths() {
-        let s = Shell::new();
-        assert_eq!(tab(&s, "ls /jiro/").0, Completion::Ambiguous);
-        let mut out = String::new();
-        s.list_matches("ls /jiro/", &mut out);
-        assert_eq!(out, "home/  system/\n");
-        let mut out = String::new();
-        s.list_matches("h", &mut out);
-        assert_eq!(out, "help  history\n");
-    }
-}
+mod tests;
