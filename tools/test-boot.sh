@@ -135,7 +135,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 30 files"
+serial_has normal "disk: 4 MiB, 32 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
@@ -157,12 +157,21 @@ pixel panic-gfx 330 205 ffffff
 
 # graphics: the desktop (QEMU std VGA). The jyu window is at 300,57, its
 # close button at 945..961,62..78; the menu (448 high) starts at y=316.
+# Then a program's window (winbad), and paint from the menu: its window
+# content is at 193,148 (320x240), its close button at 493..509,127..143.
+rm -rf build/graphics-root && cp -r build/root build/graphics-root
+build/jxrun build/jlc3.jx tests/graphics/winbad.jl build/graphics-root/jiro/system/programs/winbad.jx
+rm -f build/graphics-disk.img
+jfs/target/release/mkjfs build/graphics-disk.img build/graphics-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img graphics shot:g-start $(keys "ls") \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img graphics shot:g-start $(keys "ls") \
   $(mouse 40,780 click shot:g-menu 900,300 click shot:g-closed-menu \
     500,70 down 350,170 up pause1 shot:g-moved \
     803,170 click shot:g-gone 60,230 dclick shot:g-back \
-    40,780 click 60,657 click pause1 shot:g-home)
+    40,780 click 60,657 click pause1 shot:g-home \
+    $(keys "run winbad") pause1 \
+    40,780 click 100,494 click pause3 353,268 click 360,268 down 380,280 up pause1 shot:g-paint \
+    501,135 click pause1 shot:g-paint-closed)
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
 serial_has graphics "chime.wav  notes.txt  welcome.txt"
@@ -181,6 +190,17 @@ pixel g-gone 150 157 8a8a8a not
 pixel g-back 300 57 8a8a8a
 pixel g-back 400 300 000000
 serial_has graphics "jsh> cd /jiro/home"
+for line in "draw-before -1" "too-small -1" "too-wide -1" "negative -1" "ok 0" "second -1" \
+  "short -1" "full 0" "event 0" "winbad done"; do
+  serial_has graphics "$line"
+done
+serial_has graphics "jsh> go paint"
+pixel g-paint 353 268 000000
+pixel g-paint 370 274 000000
+pixel g-paint 400 200 ffffff
+pixel g-paint 192 122 8a8a8a
+serial_has graphics "paint done"
+pixel g-paint-closed 400 200 ffffff not
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;

@@ -355,6 +355,19 @@ impl<'a> Canvas<'a> {
         x
     }
 
+    /// `px` (`w` x `h` pixels, row after row) with its top-left at `x, y`.
+    pub fn image(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[Color]) {
+        if w <= 0 || h <= 0 || px.len() < (w * h) as usize {
+            return;
+        }
+        let r = Rect::new(x, y, w, h).intersect(self.clip);
+        for py in r.y..r.bottom() {
+            let from = ((py - y) * w + (r.x - x)) as usize;
+            let at = (py * self.w + r.x) as usize;
+            self.px[at..at + r.w as usize].copy_from_slice(&px[from..from + r.w as usize]);
+        }
+    }
+
     /// Copies `r` of `src` (same size as this canvas) to the same place.
     pub fn copy_from(&mut self, src: &Canvas, r: Rect) {
         let r = r.intersect(self.clip).intersect(src.bounds());

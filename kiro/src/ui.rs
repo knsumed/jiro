@@ -2,21 +2,28 @@
 //! are drawn in the jyu window; the mouse moves the pointer; the taskbar
 //! shows the clock and the volume.
 //!
-//! Runs in jsh's task only (`poll`, from both of jsh's waiting loops), so
-//! the statics below are never used by two tasks at once. Without a
-//! framebuffer everything here does nothing and jyu stays in VGA text.
+//! Programs can have one window each (`window`, `draw`, `event`): kiro
+//! keeps a copy of its pixels and a queue of its events.
+//!
+//! Runs in jsh's task (`poll`, from both of jsh's waiting loops) and in
+//! programs' syscalls; kiro code is never interrupted by another task, so
+//! the statics below are never used by two at once, and nothing here draws
+//! on the screen except `poll`. Without a framebuffer everything here does
+//! nothing and jyu stays in VGA text.
 
 use core::ptr::addr_of_mut;
 
 use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use kiro::desktop::{self, Action, Desktop, Item, Kind, Owner, Window};
 use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
+use kiro::keyboard::Key;
 use kiro::memory::frames::FrameAllocator;
+use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 use crate::arch::{irq, outb, outw, ps2mouse};
-use crate::{fb, rtc, sched, sound};
+use crate::{fb, process, rtc, sched, sound};
 
 /// Redraws at most this often (pointer moves are drawn at once).
 const FRAME_MS: u64 = 33;
@@ -28,6 +35,63 @@ const STATUS_H: i32 = 21;
 const JYU_W: i32 = WIDTH as i32 * CELL_W + 2 * PAD_X;
 const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
 const PROMPT: &[u8] = b"jsh> ";
+/// Program windows: at most this many, this large.
+const MAX_APPS: usize = 6;
+pub const APP_MIN: i64 = 16;
+pub const APP_MAX_W: i64 = 640;
+pub const APP_MAX_H: i64 = 480;
+const EVENTS: usize = 32;
+/// Events, as `event()` returns them.
+const EV_KEY: u64 = 1 << 32;
+const EV_CLICK: u64 = 2 << 32;
+const EV_CLOSE: u64 = 3 << 32;
+const EV_DRAG: u64 = 4 << 32;
+
+/// A program's window.
+struct App {
+    task: u32,
+    /// `None` once the user closed it.
+    win: Option<u32>,
+    w: i32,
+    h: i32,
+    /// w * h pixels in frames of their own (physical = virtual).
+    pixels: u64,
+    pages: u64,
+    events: [u64; EVENTS],
+    head: usize,
+    len: usize,
+}
+
+impl App {
+    fn pixels(&self) -> &'static mut [Color] {
+        // SAFETY: frames taken for this app until `free`.
+        unsafe { core::slice::from_raw_parts_mut(self.pixels as *mut Color, (self.w * self.h) as usize) }
+    }
+
+    fn push(&mut self, e: u64) {
+        if self.len < EVENTS {
+            self.events[(self.head + self.len) % EVENTS] = e;
+            self.len += 1;
+        }
+    }
+
+    fn pop(&mut self) -> u64 {
+        if self.len == 0 {
+            return 0;
+        }
+        let e = self.events[self.head];
+        self.head = (self.head + 1) % EVENTS;
+        self.len -= 1;
+        e
+    }
+
+    fn free(&self) {
+        let frames = process::frames();
+        for k in 0..self.pages {
+            frames.free(self.pixels + k * PAGE);
+        }
+    }
+}
 
 /// VGA colours, a little softer.
 const PALETTE: [Color; 16] = [
@@ -48,6 +112,7 @@ struct Ui {
     time: [u8; 5],
     date: [u8; 10],
     volume: u8,
+    apps: [Option<App>; MAX_APPS],
     /// Keys for jsh, from the menu and the icons ("cd /jiro/home\nls\n").
     typed: [u8; 64],
     typed_len: usize,
@@ -94,6 +159,7 @@ pub fn init(frames: &mut FrameAllocator, text: &Screen) -> (bool, bool) {
         time: now.time(),
         date: now.date(),
         volume: sound::volume(),
+        apps: [const { None }; MAX_APPS],
         typed: [0; 64],
         typed_len: 0,
         typed_at: 0,
@@ -250,9 +316,13 @@ fn render(ui: &mut Ui, r: Rect) {
     };
     let assets = &ui.assets;
     let focused = ui.desktop.focused();
+    let apps = &ui.apps;
     draw::draw(&mut back, &ui.desktop, assets, &status, &mut |w, c| {
         if Some(w.id) == ui.jyu {
             jyu_content(c, w, assets, focused == Some(w.id));
+        } else if let Some(app) = apps.iter().flatten().find(|a| a.win == Some(w.id)) {
+            let r = w.content();
+            c.image(r.x, r.y, app.w, app.h, app.pixels());
         }
     });
 }
@@ -298,11 +368,21 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
 
 fn act(ui: &mut Ui, action: Action) {
     match action {
-        Action::None | Action::Click { .. } => {}
+        Action::None => {}
+        Action::Click { id, x, y } | Action::DragTo { id, x, y } => {
+            let kind = if matches!(action, Action::Click { .. }) { EV_CLICK } else { EV_DRAG };
+            if let Some(app) = app_of_window(ui, id) {
+                app.push(kind | (x as u64) << 16 | y as u64);
+            }
+        }
         Action::Close(id) => {
             ui.desktop.remove(id);
             if Some(id) == ui.jyu {
                 ui.jyu = None;
+            }
+            if let Some(app) = app_of_window(ui, id) {
+                app.win = None;
+                app.push(EV_CLOSE);
             }
         }
         Action::Open(Item::Jyu) => open_jyu(ui),
@@ -340,4 +420,106 @@ fn open_jyu(ui: &mut Ui) {
             unsafe { (*addr_of_mut!(SHOWN)).fill(0) };
         }
     }
+}
+
+fn app_of_window(ui: &mut Ui, id: u32) -> Option<&mut App> {
+    ui.apps.iter_mut().flatten().find(|a| a.win == Some(id))
+}
+
+fn app_of_task(task: u32) -> Option<&'static mut App> {
+    ui()?.apps.iter_mut().flatten().find(|a| a.task == task)
+}
+
+/// Syscall `window(w, h, title)` from task `task`. False with no graphics
+/// screen, a second window, a size out of range, or no room.
+pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
+    let Some(ui) = ui() else { return false };
+    if app_of_task(task).is_some()
+        || !(APP_MIN..=APP_MAX_W).contains(&w)
+        || !(APP_MIN..=APP_MAX_H).contains(&h)
+    {
+        return false;
+    }
+    let Some(slot) = ui.apps.iter().position(|a| a.is_none()) else { return false };
+    let pages = (w * h * 4) as u64;
+    let pages = pages.div_ceil(PAGE);
+    let Some(pixels) = process::frames().alloc_contiguous(pages) else { return false };
+    let kind = if title == "paint" { Kind::Paint } else { Kind::App };
+    let Some(win) = ui.desktop.add(Owner::Task(task), kind, title, w as i32, h as i32) else {
+        let frames = process::frames();
+        for k in 0..pages {
+            frames.free(pixels + k * PAGE);
+        }
+        return false;
+    };
+    let app = App { task, win: Some(win), w: w as i32, h: h as i32, pixels, pages, events: [0; EVENTS], head: 0, len: 0 };
+    app.pixels().fill(0);
+    ui.apps[slot] = Some(app);
+    sched::wake_jsh();
+    true
+}
+
+/// Syscall `draw(pixels)`: the window's new content, w * h pixels of 4
+/// bytes (blue, green, red, unused), row after row.
+pub fn draw_window(task: u32, data: &[u8]) -> bool {
+    let Some(app) = app_of_task(task) else { return false };
+    let Some(win) = app.win else { return false };
+    let px = app.pixels();
+    if data.len() < px.len() * 4 {
+        return false;
+    }
+    for (p, b) in px.iter_mut().zip(data.chunks_exact(4)) {
+        *p = u32::from_le_bytes([b[0], b[1], b[2], 0]);
+    }
+    let r = Rect::new(0, 0, app.w, app.h);
+    if let Some(ui) = ui() {
+        ui.desktop.content_changed(win, r);
+    }
+    sched::wake_jsh();
+    true
+}
+
+/// Syscall `event()`: the next event of `task`'s window; 0 if none.
+pub fn next_event(task: u32) -> u64 {
+    app_of_task(task).map_or(0, |a| a.pop())
+}
+
+/// Task `task` ended: its window goes.
+pub fn task_ended(task: u32) {
+    let Some(ui) = ui() else { return };
+    for slot in ui.apps.iter_mut() {
+        if matches!(slot, Some(a) if a.task == task) {
+            let app = slot.take().unwrap();
+            if let Some(win) = app.win {
+                ui.desktop.remove(win);
+            }
+            app.free();
+            sched::wake_jsh();
+        }
+    }
+}
+
+/// A key typed while a program's window has the focus goes to it. True if
+/// it did.
+pub fn key(k: Key) -> bool {
+    let Some(ui) = ui() else { return false };
+    let Some(id) = ui.desktop.focused() else { return false };
+    let Some(app) = app_of_window(ui, id) else { return false };
+    let code = match k {
+        Key::Char(c) => c as u64,
+        Key::Enter => 10,
+        Key::Backspace => 8,
+        Key::Tab => 9,
+        Key::CtrlC => 3,
+        Key::Delete => 127,
+        Key::Up => 0x100,
+        Key::Down => 0x101,
+        Key::Left => 0x102,
+        Key::Right => 0x103,
+        Key::Home => 0x104,
+        Key::End => 0x105,
+        Key::CtrlL => 12,
+    };
+    app.push(EV_KEY | code);
+    true
 }

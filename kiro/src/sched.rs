@@ -246,6 +246,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         stop_below(slot);
     }
     crate::sound::ended(t.id, outcome);
+    crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
     if table().end(slot, outcome) == Ended::Report && !service {
         let mut out = ProgramOut;

@@ -115,6 +115,20 @@ fn a_click_in_the_content_is_in_content_coordinates() {
 }
 
 #[test]
+fn moving_with_the_button_down_keeps_clicking() {
+    let (mut d, _, b) = two();
+    let c = d.get(b).unwrap().content();
+    assert_eq!(d.pointer(c.x + 3, c.y + 7, true, 0), Action::Click { id: b, x: 3, y: 7 });
+    assert_eq!(d.pointer(c.x + 4, c.y + 9, true, 0), Action::DragTo { id: b, x: 4, y: 9 });
+    assert_eq!(d.pointer(c.x - 20, c.y + 9, true, 0), Action::None, "outside the content");
+    assert_eq!(d.pointer(c.x + 5, c.y + 9, false, 0), Action::None, "released");
+    assert_eq!(d.pointer(c.x + 6, c.y + 9, false, 0), Action::None);
+    // A press outside does not draw when moved inside.
+    d.pointer(5, 5, true, 0);
+    assert_eq!(d.pointer(c.x + 6, c.y + 9, true, 0), Action::None);
+}
+
+#[test]
 fn the_jiro_button_toggles_the_menu() {
     let (mut d, _, _) = two();
     let (x, y) = centre(jiro_button());

@@ -17,7 +17,7 @@ use kiro::memory::PAGE;
 use kiro::tasks::Outcome;
 
 use crate::console;
-use crate::sound;
+use crate::{sound, ui};
 use crate::hajime;
 use crate::{arch, disk, sched};
 
@@ -35,6 +35,9 @@ pub const SYS_TIME: u64 = 11;
 pub const SYS_SPAWN: u64 = 12;
 pub const SYS_WAIT: u64 = 13;
 pub const SYS_SOUND: u64 = 14;
+pub const SYS_WINDOW: u64 = 15;
+pub const SYS_DRAW: u64 = 16;
+pub const SYS_EVENT: u64 = 17;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 32 << 20;
@@ -364,6 +367,15 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             Some(buf) if a2 <= buf.len() as u64 => play(&buf[..a2 as usize]),
             _ => FAIL,
         },
+        SYS_WINDOW => match user_text(s, a3) {
+            Some(title) if ui::open_window(sched::current_id(), a1 as i64, a2 as i64, title) => 0,
+            _ => FAIL,
+        },
+        SYS_DRAW => match user_bytes(s, a1) {
+            Some(buf) if ui::draw_window(sched::current_id(), buf) => 0,
+            _ => FAIL,
+        },
+        SYS_EVENT => ui::next_event(sched::current_id()),
         SYS_YIELD => {
             sched::yield_now();
             0

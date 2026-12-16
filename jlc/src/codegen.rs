@@ -25,6 +25,9 @@ const SYS_TIME: i64 = 11;
 const SYS_SPAWN: i64 = 12;
 const SYS_WAIT: i64 = 13;
 const SYS_SOUND: i64 = 14;
+const SYS_WINDOW: i64 = 15;
+const SYS_DRAW: i64 = 16;
+const SYS_EVENT: i64 = 17;
 /// Exit code of a program stopped by a bad index.
 pub const OUT_OF_BOUNDS_EXIT: i64 = 101;
 
@@ -299,11 +302,12 @@ impl Gen {
                 self.asm.text_args();
                 self.sys(SYS_PRINT);
             }
-            "print_int" | "exit" | "alloc" | "file_size" | "sleep" | "wait" => {
+            "print_int" | "exit" | "alloc" | "file_size" | "sleep" | "wait" | "draw" => {
                 self.args(args, frame);
                 self.asm.mov_rdi_rax();
                 self.sys(match name {
                     "exit" => SYS_EXIT,
+                    "draw" => SYS_DRAW,
                     "print_int" => SYS_PRINT_INT,
                     "alloc" => SYS_ALLOC,
                     "sleep" => SYS_SLEEP,
@@ -312,6 +316,14 @@ impl Gen {
                 });
             }
             "yield" => self.sys(SYS_YIELD),
+            "event" => self.sys(SYS_EVENT),
+            "window" => {
+                self.args(args, frame);
+                self.asm.raw(&MOV_RDX_RAX);
+                self.asm.raw(&POP_RSI);
+                self.asm.raw(&POP_RDI);
+                self.sys(SYS_WINDOW);
+            }
             "time" => self.sys(SYS_TIME),
             "spawn" => {
                 self.args(args, frame);
@@ -514,6 +526,7 @@ mod tests {
             include_str!("../../programs/beep.jl"),
             include_str!("../../programs/tune.jl"),
             include_str!("../../programs/play.jl"),
+            include_str!("../../programs/paint.jl"),
             include_str!("../../tests/hostile/bomb.jl"),
         ] {
             jx::parse(&compile(src).unwrap()).unwrap();

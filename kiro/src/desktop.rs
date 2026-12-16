@@ -228,6 +228,8 @@ pub enum Action {
     None,
     /// A left click in a window's content, at content coordinates.
     Click { id: u32, x: i32, y: i32 },
+    /// A move while the button that clicked there stays down (drawing).
+    DragTo { id: u32, x: i32, y: i32 },
     /// The close button: the owner decides (`remove` takes the window away).
     Close(u32),
     Open(Item),
@@ -253,6 +255,8 @@ pub struct Desktop {
     pub selected_icon: Option<usize>,
     last_icon_click: Option<(usize, u64)>,
     drag: Option<Drag>,
+    /// The window whose content the left button went down in.
+    held: Option<u32>,
     left: bool,
     pub pointer: (i32, i32),
     damage: Rect,
@@ -276,6 +280,7 @@ impl Desktop {
             selected_icon: None,
             last_icon_click: None,
             drag: None,
+            held: None,
             left: false,
             pointer: (W / 2, H / 2),
             damage: Rect::EMPTY,
@@ -332,6 +337,9 @@ impl Desktop {
         self.count -= 1;
         if matches!(self.drag, Some(d) if d.id == id) {
             self.drag = None;
+        }
+        if self.held == Some(id) {
+            self.held = None;
         }
     }
 
@@ -445,7 +453,16 @@ impl Desktop {
                 self.hover = hover;
             }
         }
+        if !left {
+            self.held = None;
+        }
         if !pressed {
+            if let Some(w) = self.held.and_then(|id| self.get(id)).filter(|w| !w.minimized) {
+                let c = w.content();
+                if c.contains(x, y) {
+                    return Action::DragTo { id: w.id, x: x - c.x, y: y - c.y };
+                }
+            }
             return Action::None;
         }
         self.press(x, y, now)
@@ -492,6 +509,7 @@ impl Desktop {
             }
             let c = w.content();
             if c.contains(x, y) {
+                self.held = Some(w.id);
                 return Action::Click { id: w.id, x: x - c.x, y: y - c.y };
             }
             return Action::None;

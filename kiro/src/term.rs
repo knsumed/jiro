@@ -71,6 +71,7 @@ impl Jyu {
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
                 match self.keys.feed(scancode) {
+                    Some(k) if ui::key(k) => continue,
                     Some(k) => k,
                     None => continue,
                 }
@@ -237,6 +238,7 @@ impl Jyu {
                     Some(Key::CtrlC) => {
                         let _ = sched::stop(id);
                     }
+                    Some(k) if ui::key(k) => {}
                     Some(k) if self.pending_len < MAX_PENDING => {
                         self.pending[self.pending_len] = k;
                         self.pending_len += 1;

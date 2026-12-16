@@ -846,7 +846,7 @@ fn add_local(name: int, ty: int, mutable: bool, disp: int) {
 // Built-ins: 1 print, 2 print_int, 3 exit, 4 len, 5 alloc, 6 get_int,
 // 7 set_int, 8 print_bytes, 9 to_text, 10 file_size, 11 read_file,
 // 12 write_file, 13 args, 14 yield, 15 sleep, 16 time, 17 spawn, 18 wait,
-// 19 sound;
+// 19 sound, 20 window, 21 draw, 22 event;
 // 0 for another name.
 fn builtin(t: int) -> int {
     if tok_is(t, "print") { return 1; }
@@ -868,6 +868,9 @@ fn builtin(t: int) -> int {
     if tok_is(t, "spawn") { return 17; }
     if tok_is(t, "wait") { return 18; }
     if tok_is(t, "sound") { return 19; }
+    if tok_is(t, "window") { return 20; }
+    if tok_is(t, "draw") { return 21; }
+    if tok_is(t, "event") { return 22; }
     return 0;
 }
 
@@ -878,7 +881,8 @@ fn builtin_params(b: int) -> text {
     if b == 17 { return "33"; }
     if b == 6 || b == 19 { return "41"; }
     if b == 7 || b == 8 { return "411"; }
-    if b == 9 { return "4"; }
+    if b == 9 || b == 21 { return "4"; }
+    if b == 20 { return "113"; }
     if b == 11 { return "34"; }
     if b == 12 { return "341"; }
     return "";
@@ -1254,6 +1258,14 @@ fn builtin_code(b: int) {
     } else if b == 19 {
         ex("48 89 C6 5F");
         sys(14);
+    } else if b == 20 {
+        ex("48 89 C2 5E 5F");
+        sys(15);
+    } else if b == 21 {
+        ex("48 89 C7");
+        sys(16);
+    } else if b == 22 {
+        sys(17);
     } else if b == 11 {
         ex("48 89 C6 5F");
         sys(6);

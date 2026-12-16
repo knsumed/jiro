@@ -93,5 +93,9 @@ fn main() {
     // No sound card on the host either.
     let tone: bytes = alloc(4);
     show("sound", sound(tone, 4));
+    // Nor a desktop.
+    show("window", window(64, 64, "x"));
+    show("draw", draw(tone));
+    show("event", event());
     print("done\n");
 }

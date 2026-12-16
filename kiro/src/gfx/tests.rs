@@ -218,6 +218,19 @@ fn frame_and_shadow() {
 }
 
 #[test]
+fn images_clip() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 4, 4);
+    let img: Vec<Color> = (0..9).collect();
+    c.image(2, 2, 3, 3, &img);
+    assert_eq!((c.get(2, 2), c.get(3, 2), c.get(2, 3), c.get(3, 3)), (0, 1, 3, 4));
+    c.image(-1, -1, 3, 3, &img);
+    assert_eq!(c.get(0, 0), 4);
+    c.image(0, 0, 3, 3, &img[..5]);
+    assert_eq!(c.get(0, 0), 4, "too few pixels: nothing drawn");
+}
+
+#[test]
 fn copy_between_canvases() {
     let mut a = Vec::new();
     let mut b = Vec::new();
