@@ -110,8 +110,12 @@ impl Jpeg {
             return Err(Error::Damaged);
         }
         check_size(w as u32, h as u32)?;
-        for (i, c) in self.comps[..n].iter_mut().enumerate() {
+        for i in 0..n {
             let d = s.get(6 + 3 * i..9 + 3 * i).ok_or(Error::Damaged)?;
+            if self.comps[..i].iter().any(|c| c.id == d[0]) {
+                return Err(Error::Damaged);
+            }
+            let c = &mut self.comps[i];
             let (h, v) = (d[1] as usize >> 4, d[1] as usize & 15);
             if !(1..=2).contains(&h) || !(1..=2).contains(&v) {
                 return Err(Error::Unsupported("this JPEG sampling is not supported"));
@@ -167,6 +171,9 @@ impl Jpeg {
         for i in 0..self.n {
             let d = s.get(1 + 2 * i..3 + 2 * i).ok_or(Error::Damaged)?;
             let k = self.comps[..self.n].iter().position(|c| c.id == d[0]).ok_or(Error::Damaged)?;
+            if self.scan[..i].contains(&k) {
+                return Err(Error::Damaged);
+            }
             let c = &mut self.comps[k];
             (c.td, c.ta) = (d[1] as usize >> 4, d[1] as usize & 15);
             if c.td > 3 || c.ta > 3 {
@@ -230,7 +237,7 @@ pub fn info(b: &[u8]) -> Result<Info, Error> {
 pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Error> {
     let (mut j, at) = Jpeg::read(b)?;
     j.layout();
-    let mut bits = Bits { data: b, at, buf: 0, cnt: 0 };
+    let mut bits = Bits { data: b, at, buf: 0, cnt: 0, padded: 0 };
     let (mw, mh) = (8 * j.hmax, 8 * j.vmax);
     let mut todo = j.restart;
     for rows in out.chunks_mut(j.w * mh) {
@@ -301,13 +308,19 @@ fn ycc(y: i32, cb: i32, cr: i32) -> Color {
 }
 
 /// The bits of the scan, top bit first, with stuffed zero bytes dropped.
-/// A marker reads as zero bits; the end of the file is damage.
+/// A marker reads as a few zero bits, then as damage; so does the end of
+/// the file.
 struct Bits<'a> {
     data: &'a [u8],
     at: usize,
     buf: u32,
     cnt: u32,
+    /// zero bytes made up at markers so far
+    padded: u32,
 }
+
+/// Zero bytes a scan may read past its end before it is damaged.
+const MAX_PADDING: u32 = 4;
 
 impl Bits<'_> {
     fn bit(&mut self) -> Result<u32, Error> {
@@ -319,8 +332,11 @@ impl Bits<'_> {
             } else if self.data.get(self.at + 1) == Some(&0) {
                 self.at += 2;
                 0xFF
-            } else {
+            } else if self.padded < MAX_PADDING {
+                self.padded += 1;
                 0
+            } else {
+                return Err(Error::Damaged);
             };
             self.cnt = 8;
         }

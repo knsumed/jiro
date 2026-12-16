@@ -226,3 +226,56 @@ fn cover_shrinks_by_averaging() {
     assert_eq!(dst, [0; 4]);
     cover(&src, 2, 2, &mut dst, 0, 5);
 }
+
+#[test]
+fn decoding_takes_at_most_its_share_of_memory() {
+    let small = Info { format: Format::Png, w: 1280, h: 800, scratch: 1280 * 800 * 4 };
+    assert_eq!(super::memory(&small, 32 * 1024, 120 << 20), Ok(()));
+    assert_eq!(super::memory(&small, 32 * 1024, 14 << 20), Err(Error::NoRoom), "half of what is free at most");
+    let huge = Info { format: Format::Bmp, w: 8192, h: 4096, scratch: 0 };
+    assert_eq!(super::memory(&huge, 54, u64::MAX), Err(Error::TooBig), "64 MiB at most");
+}
+
+/// A baseline JPEG of `w`x`h` with 1x1 sampling, given SOS component ids
+/// and scan bytes. Every Huffman code is one bit: DC 0 -> size 0, AC 0 -> end of block.
+fn jpeg(w: u16, h: u16, sos_ids: [u8; 3], scan: &[u8]) -> Vec<u8> {
+    let mut b = vec![0xFF, 0xD8];
+    b.extend([0xFF, 0xDB, 0, 67, 0]);
+    b.extend([1u8; 64]);
+    b.extend([0xFF, 0xC0, 0, 17, 8]);
+    b.extend(h.to_be_bytes());
+    b.extend(w.to_be_bytes());
+    b.extend([3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    for tc in [0x00u8, 0x10] {
+        b.extend([0xFF, 0xC4, 0, 20, tc, 1]);
+        b.extend([0u8; 15]);
+        b.push(0);
+    }
+    b.extend([0xFF, 0xDA, 0, 12, 3]);
+    for id in sos_ids {
+        b.extend([id, 0x00]);
+    }
+    b.extend([0, 63, 0]);
+    b.extend(scan);
+    b.extend([0xFF, 0xD9]);
+    b
+}
+
+#[test]
+fn a_tiny_jpeg_decodes() {
+    // 3 blocks of two zero bits each, padded with ones.
+    let (_, px) = decoded(&jpeg(8, 8, [1, 2, 3], &[0b0000_0011])).unwrap();
+    assert!(px.iter().all(|&p| p == 0x808080), "{:06x}", px[0]);
+}
+
+#[test]
+fn a_jpeg_scan_cut_short_is_damaged() {
+    let b = jpeg(2048, 2048, [1, 2, 3], &[]);
+    assert_eq!(decoded(&b).map(|_| ()), Err(Error::Damaged));
+}
+
+#[test]
+fn a_jpeg_scan_naming_a_component_twice_is_damaged() {
+    let b = jpeg(8, 8, [1, 1, 1], &[0b0000_0011]);
+    assert_eq!(decoded(&b).map(|_| ()), Err(Error::Damaged));
+}

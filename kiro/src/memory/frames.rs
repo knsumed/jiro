@@ -125,9 +125,12 @@ impl FrameAllocator {
 
     /// `n` frames in a row (for kernel stacks), from memory never handed out
     /// before. The end of a range too short for them is given back frame by
-    /// frame.
+    /// frame. When no range can hold them, nothing is taken.
     pub fn alloc_contiguous(&mut self, n: u64) -> Option<u64> {
         let size = n.checked_mul(PAGE)?;
+        if !self.fits(size) {
+            return None;
+        }
         while self.cur < self.count {
             let end = self.ranges[self.cur].1;
             if end - self.next >= size {
@@ -146,6 +149,29 @@ impl FrameAllocator {
             }
         }
         None
+    }
+
+    /// Whether `size` bytes in a row are left in one range.
+    fn fits(&self, size: u64) -> bool {
+        self.cur < self.count
+            && (self.ranges[self.cur].1 - self.next >= size
+                || self.ranges[self.cur + 1..self.count].iter().any(|&(s, e)| e - s >= size))
+    }
+
+    /// Gives back `n` frames from `alloc_contiguous`. When they were the
+    /// last ones taken, the range gets them back whole for the next run;
+    /// otherwise they go back one by one.
+    pub fn free_contiguous(&mut self, at: u64, n: u64) {
+        let last = self.cur < self.count
+            && at >= self.ranges[self.cur].0
+            && n.checked_mul(PAGE).and_then(|size| at.checked_add(size)) == Some(self.next);
+        if last {
+            self.next = at;
+            return;
+        }
+        for k in 0..n {
+            self.free(at + k * PAGE);
+        }
     }
 
     /// Gives a frame back; it is handed out again before any new one.
@@ -331,6 +357,29 @@ mod tests {
         assert_eq!(fa.alloc_contiguous(4), Some(4 * MIB + 4 * PAGE));
         assert_eq!(fa.alloc_contiguous(1), None);
         assert_eq!(fa.free_count(), 3);
+    }
+
+    #[test]
+    fn a_request_too_big_takes_nothing() {
+        let regions = [r(MIB, 3 * PAGE, USABLE), r(4 * MIB, 8 * PAGE, USABLE)];
+        let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);
+        assert_eq!(fa.alloc_contiguous(9), None);
+        assert_eq!(fa.free_count(), 11);
+        assert_eq!(fa.alloc_contiguous(3), Some(MIB), "the first range is still whole");
+        assert_eq!(fa.alloc_contiguous(8), Some(4 * MIB));
+    }
+
+    #[test]
+    fn the_last_run_given_back_is_handed_out_again() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 64 * PAGE, USABLE)], 0, u64::MAX);
+        let a = fa.alloc_contiguous(4).unwrap();
+        let b = fa.alloc_contiguous(16).unwrap();
+        fa.free_contiguous(b, 16);
+        assert_eq!(fa.free_count(), 60);
+        assert_eq!(fa.alloc_contiguous(32), Some(b), "the run went back to the range");
+        fa.free_contiguous(a, 4);
+        assert_eq!(fa.free_count(), 32, "a run that is not the last goes to the free list");
+        assert_eq!(fa.alloc(), Some(a + 3 * PAGE));
     }
 
     #[test]

@@ -313,7 +313,29 @@ serial_has settings2 "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
 pixel_near set-again 100 560 de7a48
 pixel_near set-again 1200 100 271d35
 pixel set-again 310 69 3a7bd5
-for s in settings settings2; do
+# settings-huge: a picture far too big for memory (a 54-byte BMP header
+# saying 8192x4096) as the wallpaper at boot, with 128 MiB of memory: it is
+# refused and jiro starts. Then the two pictures, taken in turn many times,
+# do not use up the memory.
+rm -rf build/huge-root && cp -r build/graphics-root build/huge-root
+python3 - build/huge-root/jiro/home/pictures/huge.bmp <<'PY'
+import struct, sys
+h = b"BM" + struct.pack("<IHHI", 54, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 8192, 4096, 1, 24, 0, 0, 0, 0, 0, 0)
+open(sys.argv[1], "wb").write(h)
+PY
+printf 'accent e8331c\nwallpaper /jiro/home/pictures/huge.bmp\n' > build/huge-root/jiro/system/appearance.txt
+rm -f build/huge-disk.img
+jfs/target/release/mkjfs build/huge-disk.img build/huge-root >/dev/null
+turns=""
+for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,376 click pause1 931,376 click pause1"; done
+# shellcheck disable=SC2046,SC2086
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/huge-disk.img boot build/jiro.img settings-huge \
+  $(mouse 302,782 click pause1 $turns)
+serial_has settings-huge "wallpaper: /jiro/home/pictures/huge.bmp: the picture is too big"
+serial_has settings-huge "jyu: ready"
+serial_has settings-huge "wallpaper: /jiro/home/pictures/dots.png (320x200)"
+serial_has settings-huge "settings: accent e8331c, wallpaper /jiro/home/pictures/dusk.jpg"
+for s in settings settings2 settings-huge; do
   if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 

@@ -133,6 +133,23 @@ fn average(src: &[Color], sw: usize, x0: usize, x1: usize, y0: usize, y1: usize)
     c(sum[0]) << 16 | c(sum[1]) << 8 | c(sum[2])
 }
 
+/// The most memory one picture may take while it is decoded: the file,
+/// the scratch and the full-size pixels.
+pub const MAX_MEMORY: u64 = 64 * 1024 * 1024;
+
+/// Whether decoding the picture of `info`, from a file of `file` bytes,
+/// fits: `MAX_MEMORY` at most, and half of the `free` bytes at most.
+pub fn memory(info: &Info, file: u64, free: u64) -> Result<(), Error> {
+    let need = file + info.scratch as u64 + info.w as u64 * info.h as u64 * 4;
+    if need > MAX_MEMORY {
+        Err(Error::TooBig)
+    } else if need > free / 2 {
+        Err(Error::NoRoom)
+    } else {
+        Ok(())
+    }
+}
+
 /// Refuses empty pictures and ones larger than the limits.
 fn check_size(w: u32, h: u32) -> Result<(), Error> {
     if w == 0 || h == 0 {

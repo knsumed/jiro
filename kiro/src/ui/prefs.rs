@@ -382,11 +382,10 @@ impl Frames {
 }
 
 impl Drop for Frames {
+    /// Given back in the reverse order of taking, the frames go back to
+    /// their range whole, so the next picture can have them again.
     fn drop(&mut self) {
-        let frames = process::frames();
-        for k in 0..self.pages {
-            frames.free(self.at + k * PAGE);
-        }
+        process::frames().free_contiguous(self.at, self.pages);
     }
 }
 
@@ -397,29 +396,38 @@ fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
     if size == 0 || size > PICTURE_FILE_MAX {
         return Err("the picture file is too big (24 MiB at most)");
     }
-    let file = Frames::take(size as u64).ok_or("not enough memory for the picture")?;
-    let bytes = file.bytes(size as usize);
-    let got = files.read(path, 0, bytes).map_err(|_| "the picture could not be read")?;
-    let bytes = &bytes[..got];
-    let info = image::info(bytes).map_err(|e| e.message())?;
-    let px = info.w as u64 * info.h as u64;
-    let scratch = Frames::take(info.scratch as u64).ok_or("not enough memory for the picture")?;
-    let full = Frames::take(px * 4).ok_or("not enough memory for the picture")?;
-    let out = full.colours(px as usize);
-    image::decode(bytes, scratch.bytes(info.scratch), out).map_err(|e| e.message())?;
-    drop(scratch);
-    drop(file);
-    // The screen-sized copy, kept while it is the wallpaper.
+    let no_room = "not enough memory for the picture";
+    // The screen-sized copy, kept while it is the wallpaper: taken first, as
+    // it stays, so what is given back below is the last taken.
     let (sw, sh) = (kiro::desktop::w() as u32, kiro::desktop::h() as u32);
     let n = sw as u64 * sh as u64;
     let screen = match ui.prefs.picture {
         Some((at, pages)) => Frames { at, pages },
-        None => Frames::take(n * 4).ok_or("not enough memory for the picture")?,
+        None => {
+            let s = Frames::take(n * 4).ok_or(no_room)?;
+            ui.prefs.picture = Some((s.at, s.pages));
+            s
+        }
     };
+    let screen = core::mem::ManuallyDrop::new(screen);
+    if size as u64 > process::frames().free_count() * PAGE / 2 {
+        return Err(no_room);
+    }
+    // Dropped in reverse order: full, scratch, file.
+    let file = Frames::take(size as u64).ok_or(no_room)?;
+    let bytes = file.bytes(size as usize);
+    let got = files.read(path, 0, bytes).map_err(|_| "the picture could not be read")?;
+    let bytes = &bytes[..got];
+    let info = image::info(bytes).map_err(|e| e.message())?;
+    let free = process::frames().free_count() * PAGE;
+    image::memory(&info, size as u64, free).map_err(|e| e.message())?;
+    let px = info.w as u64 * info.h as u64;
+    let scratch = Frames::take(info.scratch as u64).ok_or(no_room)?;
+    let full = Frames::take(px * 4).ok_or(no_room)?;
+    let out = full.colours(px as usize);
+    image::decode(bytes, scratch.bytes(info.scratch), out).map_err(|e| e.message())?;
     image::cover(out, info.w, info.h, screen.colours(n as usize), sw, sh);
-    ui.prefs.picture = Some((screen.at, screen.pages));
     ui.assets.picture = Some(screen.colours(n as usize));
-    core::mem::forget(screen);
     let mut log = crate::serial::Serial;
     let _ = writeln!(log, "wallpaper: {} ({}x{})", path, info.w, info.h);
     Ok(())
