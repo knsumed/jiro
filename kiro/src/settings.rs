@@ -69,7 +69,7 @@ pub const SECTIONS: [(Section, &str, &str); 13] = [
 pub const MAX_PICTURES: usize = 6;
 pub const NAME_MAX: usize = 40;
 pub const MAX_SERVICES: usize = 8;
-pub const MAX_DRIVERS: usize = 9;
+pub const MAX_DRIVERS: usize = 10;
 
 /// A short name kept by value (a file or a service).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

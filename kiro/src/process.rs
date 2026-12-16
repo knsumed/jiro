@@ -14,10 +14,11 @@ use kiro::jsh::{self, Program};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::paging::{PageTables, PhysMem, PRESENT, USER, WRITABLE};
 use kiro::memory::PAGE;
+use kiro::net::Error as NetError;
 use kiro::tasks::Outcome;
 
 use crate::console;
-use crate::{sound, ui};
+use crate::{netdev, sound, ui};
 use crate::hajime;
 use crate::{arch, disk, sched};
 
@@ -38,6 +39,12 @@ pub const SYS_SOUND: u64 = 14;
 pub const SYS_WINDOW: u64 = 15;
 pub const SYS_DRAW: u64 = 16;
 pub const SYS_EVENT: u64 = 17;
+pub const SYS_CONNECT: u64 = 18;
+pub const SYS_SEND: u64 = 19;
+pub const SYS_RECEIVE: u64 = 20;
+pub const SYS_CLOSE: u64 = 21;
+pub const SYS_PING: u64 = 22;
+pub const SYS_NET_STATUS: u64 = 23;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 32 << 20;
@@ -315,6 +322,11 @@ impl core::fmt::Write for Output {
     }
 }
 
+/// A network result for a program: the value, or the error's negative code.
+fn net_result(r: Result<u64, NetError>) -> u64 {
+    r.unwrap_or_else(|e| e.code() as u64)
+}
+
 #[no_mangle]
 extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     let Some(s) = sched::current_space() else { return FAIL };
@@ -378,6 +390,27 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_EVENT => ui::next_event(sched::current_id()),
+        SYS_CONNECT => net_result(match user_text(s, a1) {
+            Some(host) => netdev::connect(sched::current_id(), host, a2),
+            None => Err(NetError::BadArgument),
+        }),
+        SYS_SEND => net_result(match user_bytes(s, a2) {
+            Some(buf) if a3 <= buf.len() as u64 => netdev::send(sched::current_id(), a1, &buf[..a3 as usize]),
+            _ => Err(NetError::BadArgument),
+        }),
+        SYS_RECEIVE => net_result(match user_bytes(s, a2) {
+            Some(buf) => netdev::receive(sched::current_id(), a1, buf),
+            None => Err(NetError::BadArgument),
+        }),
+        SYS_CLOSE => {
+            netdev::close(sched::current_id(), a1);
+            0
+        }
+        SYS_PING => net_result(match user_text(s, a1) {
+            Some(host) => netdev::ping(host),
+            None => Err(NetError::BadArgument),
+        }),
+        SYS_NET_STATUS => netdev::status() as u64,
         SYS_YIELD => {
             sched::yield_now();
             0

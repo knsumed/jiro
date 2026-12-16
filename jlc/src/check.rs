@@ -7,7 +7,7 @@ use crate::Error;
 
 /// Built-in functions: name, parameter types, return type. `len` takes a
 /// text or bytes value; it is checked on its own.
-pub const BUILTINS: [(&str, &[Type], Type); 22] = [
+pub const BUILTINS: [(&str, &[Type], Type); 28] = [
     ("print", &[Type::Text], Type::Unit),
     ("print_int", &[Type::Int], Type::Unit),
     ("exit", &[Type::Int], Type::Unit),
@@ -30,6 +30,12 @@ pub const BUILTINS: [(&str, &[Type], Type); 22] = [
     ("window", &[Type::Int, Type::Int, Type::Text], Type::Int),
     ("draw", &[Type::Bytes], Type::Int),
     ("event", &[], Type::Int),
+    ("connect", &[Type::Text, Type::Int], Type::Int),
+    ("send", &[Type::Int, Type::Bytes, Type::Int], Type::Int),
+    ("receive", &[Type::Int, Type::Bytes], Type::Int),
+    ("close", &[Type::Int], Type::Unit),
+    ("ping", &[Type::Text], Type::Int),
+    ("net_status", &[], Type::Int),
 ];
 
 struct Signature {

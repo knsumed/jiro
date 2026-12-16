@@ -22,6 +22,8 @@ mod ui;
 mod mmio;
 mod xhci;
 mod rng;
+mod e1000;
+mod netdev;
 
 use core::fmt::Write;
 
@@ -193,6 +195,13 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice", f.ports, f.keyboards, f.mice),
         None => writeln!(log, "usb: none"),
     };
+    let net = netdev::init(process::frames(), regions);
+    let _ = match net {
+        Some([a, b, c, d, e, f]) => {
+            writeln!(log, "network: e1000, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", a, b, c, d, e, f)
+        }
+        None => writeln!(log, "network: none"),
+    };
     let user = match &account {
         Some(Ok(a)) => kiro::settings::Name::new(a.name()),
         _ => kiro::settings::Name::EMPTY,
@@ -205,6 +214,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         usb_mice: usb.as_ref().map_or(0, |f| f.mice as u32),
         ata: matches!(mounted, disk::Mounted::Disk | disk::Mounted::Partition),
         sound: has_sound,
+        network: net.is_some(),
         disk: match mounted {
             disk::Mounted::Disk => "ata0",
             disk::Mounted::Partition => "ata0, partition 2",

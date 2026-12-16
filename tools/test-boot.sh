@@ -88,7 +88,7 @@ boot() {
 keys() {
   python3 -c '
 import sys
-names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus"}
+names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon"}
 print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
@@ -173,7 +173,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 36 files"
+serial_has normal "disk: 4 MiB, 40 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
@@ -349,7 +349,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 36 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 40 files (changes are lost at power off)"
 serial_has uefi "chime.wav  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -363,7 +363,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 36 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 40 files (changes are lost at power off)"
   serial_has "iso-$how" "chime.wav  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -716,7 +716,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 4 MiB, 39 files (partition 2)"
+serial_has partition "disk: 4 MiB, 43 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -748,7 +748,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "38 files (partition 2)"
+serial_has installed "42 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
@@ -771,6 +771,37 @@ serial_has install-small "region: fr UTC"
 pixel install-small 912 478 333333
 if grep -q "installer: starting" build/install-small.serial; then echo "FAIL [install-small] it started"; ok=0
 else echo "PASS [install-small] nothing starts"; fi
+
+# net: the e1000 card on QEMU's user network (jiro 10.0.2.15, the host
+# 10.0.2.2, its name server 10.0.2.3), and a web server on the host.
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
+web=$!
+sleep 1
+# shellcheck disable=SC2046
+BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img net $(keys "net" "run ping 10.0.2.2" \
+  "run get http://10.0.2.2:$port/hello.txt" "run get http://10.0.2.2:$port/hello.txt got.txt" "cat got.txt" \
+  "run get http://10.0.2.2:$port/missing.txt" "run get http://nothing.invalid/" "run get https://example.com/" \
+  "run get http://10.0.2.2:1/")
+kill "$web" 2>/dev/null
+serial_has net "network: e1000, 52:54:00:12:34:56"
+serial_has net "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
+serial_has net "address: 10.0.2.15"
+serial_has net "answer from 10.0.2.2 in "
+serial_has net "4 of 4 answered"
+serial_has net "hello from the host"
+serial_has net "this came over tcp"
+serial_has net "39 bytes saved in got.txt"
+serial_has net "get: HTTP/1.0 404 File not found"
+serial_has net "get: name not found"
+serial_has net "get: https is not supported yet"
+serial_has net "get: connection refused"
+if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
+# nonet: no card at all.
+BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
+serial_has nonet "network: none"
+serial_has nonet "network: no card"
+serial_has nonet "ping: no network"
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

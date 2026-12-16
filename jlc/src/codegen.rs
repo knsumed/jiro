@@ -28,6 +28,12 @@ const SYS_SOUND: i64 = 14;
 const SYS_WINDOW: i64 = 15;
 const SYS_DRAW: i64 = 16;
 const SYS_EVENT: i64 = 17;
+const SYS_CONNECT: i64 = 18;
+const SYS_SEND: i64 = 19;
+const SYS_RECEIVE: i64 = 20;
+const SYS_CLOSE: i64 = 21;
+const SYS_PING: i64 = 22;
+const SYS_NET_STATUS: i64 = 23;
 /// Exit code of a program stopped by a bad index.
 pub const OUT_OF_BOUNDS_EXIT: i64 = 101;
 
@@ -302,7 +308,7 @@ impl Gen {
                 self.asm.text_args();
                 self.sys(SYS_PRINT);
             }
-            "print_int" | "exit" | "alloc" | "file_size" | "sleep" | "wait" | "draw" => {
+            "print_int" | "exit" | "alloc" | "file_size" | "sleep" | "wait" | "draw" | "close" | "ping" => {
                 self.args(args, frame);
                 self.asm.mov_rdi_rax();
                 self.sys(match name {
@@ -312,11 +318,27 @@ impl Gen {
                     "alloc" => SYS_ALLOC,
                     "sleep" => SYS_SLEEP,
                     "wait" => SYS_WAIT,
+                    "close" => SYS_CLOSE,
+                    "ping" => SYS_PING,
                     _ => SYS_FILE_SIZE,
                 });
             }
             "yield" => self.sys(SYS_YIELD),
             "event" => self.sys(SYS_EVENT),
+            "net_status" => self.sys(SYS_NET_STATUS),
+            "connect" | "receive" => {
+                self.args(args, frame);
+                self.asm.raw(&MOV_RSI_RAX);
+                self.asm.raw(&POP_RDI);
+                self.sys(if name == "connect" { SYS_CONNECT } else { SYS_RECEIVE });
+            }
+            "send" => {
+                self.args(args, frame);
+                self.asm.raw(&MOV_RDX_RAX);
+                self.asm.raw(&POP_RSI);
+                self.asm.raw(&POP_RDI);
+                self.sys(SYS_SEND);
+            }
             "window" => {
                 self.args(args, frame);
                 self.asm.raw(&MOV_RDX_RAX);

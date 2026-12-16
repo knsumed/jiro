@@ -154,6 +154,7 @@ pub fn on_tick(from_program: bool) {
     unsafe { TICKS += 1 };
     crate::sound::tick();
     crate::xhci::tick(now_ms());
+    crate::netdev::poll();
     table().tick(now_ms());
     if from_program {
         schedule();
@@ -261,6 +262,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         stop_below(slot);
     }
     crate::sound::ended(t.id, outcome);
+    crate::netdev::ended(t.id);
     crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
     if table().end(slot, outcome) == Ended::Report && !service {

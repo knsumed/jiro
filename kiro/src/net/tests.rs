@@ -1,0 +1,997 @@
+use super::wire::{self, Arp, Route, TcpHead, ACK, FIN, PSH, RST, SYN};
+use super::*;
+use std::alloc::{alloc_zeroed, Layout};
+
+const MAC: Mac = [0x52, 0x54, 0, 0x12, 0x34, 0x56];
+const GW_MAC: Mac = [0x52, 0x55, 10, 0, 2, 2];
+const DNS_MAC: Mac = [0x52, 0x55, 10, 0, 2, 3];
+const HOST_MAC: Mac = [0x52, 0x55, 10, 0, 2, 9];
+const IP: Ip = [10, 0, 2, 15];
+const GW: Ip = [10, 0, 2, 2];
+const DNS: Ip = [10, 0, 2, 3];
+const HOST: Ip = [10, 0, 2, 9];
+const COOKIE: [u8; 4] = [99, 130, 83, 99];
+
+/// A stack on the heap. It is built in place on zeroed memory, as the
+/// kernel does: `Box::new(Stack::new(..))` would build it on the test
+/// thread's stack first.
+fn stack() -> Box<Stack> {
+    unsafe {
+        let p = alloc_zeroed(Layout::new::<Stack>()) as *mut Stack;
+        assert!(!p.is_null());
+        Stack::init_in_place(p, MAC, 42);
+        Box::from_raw(p)
+    }
+}
+
+/// Every frame the stack wants to send at `now`.
+fn drain(s: &mut Stack, now: u64) -> Vec<Vec<u8>> {
+    let mut out = [0u8; FRAME];
+    let mut v = Vec::new();
+    while let Some(n) = s.transmit(now, &mut out) {
+        assert!((60..=FRAME).contains(&n));
+        v.push(out[..n].to_vec());
+        assert!(v.len() < 200, "transmit never ends");
+    }
+    v
+}
+
+/// What a frame the stack sent says.
+#[derive(Debug, Clone, PartialEq)]
+enum Out {
+    Arp(Mac, Arp),
+    Udp { dst_mac: Mac, src: Ip, dst: Ip, sport: u16, dport: u16, data: Vec<u8> },
+    Tcp(TcpHead, Vec<u8>),
+    Icmp { dst_mac: Mac, dst: Ip, data: Vec<u8> },
+    Other,
+}
+
+fn parse(f: &[u8]) -> Out {
+    let e = wire::eth(f).unwrap();
+    assert_eq!(e.src, MAC);
+    if e.kind == wire::ETH_ARP {
+        return Out::Arp(e.dst, wire::arp(e.data).unwrap());
+    }
+    let ip = wire::ipv4(e.data).expect("good IP header");
+    match ip.proto {
+        wire::UDP => {
+            let u = wire::udp(&ip).expect("good UDP checksum");
+            Out::Udp { dst_mac: e.dst, src: ip.src, dst: ip.dst, sport: u.sport, dport: u.dport, data: u.data.to_vec() }
+        }
+        wire::TCP => {
+            assert_eq!(e.dst, GW_MAC);
+            let t = wire::tcp(&ip).expect("good TCP checksum");
+            Out::Tcp(t.h, t.data.to_vec())
+        }
+        wire::ICMP => {
+            assert_eq!(wire::fold(wire::sum(0, ip.data)), 0, "good ICMP checksum");
+            Out::Icmp { dst_mac: e.dst, dst: ip.dst, data: ip.data.to_vec() }
+        }
+        _ => Out::Other,
+    }
+}
+
+fn sent(s: &mut Stack, now: u64) -> Vec<Out> {
+    drain(s, now).iter().map(|f| parse(f)).collect()
+}
+
+fn udp_frame(src_mac: Mac, src: Ip, sport: u16, dst: Ip, dport: u16, data: &[u8]) -> Vec<u8> {
+    let mut f = vec![0u8; FRAME];
+    f[wire::UDP_DATA..wire::UDP_DATA + data.len()].copy_from_slice(data);
+    let dst_mac = if dst == [255; 4] { wire::BROADCAST } else { MAC };
+    let n = wire::put_udp(&mut f, &Route { src_mac, dst_mac, src, dst }, sport, dport, data.len());
+    f.truncate(n);
+    f
+}
+
+fn arp_frame(op: u16, sha: Mac, spa: Ip, tpa: Ip) -> Vec<u8> {
+    let mut f = vec![0u8; 60];
+    let (dst, tha) = if op == 1 { (wire::BROADCAST, [0; 6]) } else { (MAC, MAC) };
+    wire::put_arp(&mut f, dst, sha, &Arp { op, sha, spa, tha, tpa });
+    f
+}
+
+// DHCP
+
+fn dhcp_msg(xid: u32, kind: u8) -> Vec<u8> {
+    let mut m = vec![0u8; 240];
+    m[..4].copy_from_slice(&[2, 1, 6, 0]);
+    m[4..8].copy_from_slice(&xid.to_be_bytes());
+    m[16..20].copy_from_slice(&IP);
+    m[28..34].copy_from_slice(&MAC);
+    m[236..240].copy_from_slice(&COOKIE);
+    m.extend([53, 1, kind, 54, 4, 10, 0, 2, 2, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2]);
+    m.extend([6, 4, 10, 0, 2, 3, 51, 4, 0, 1, 0x51, 0x80, 255]);
+    udp_frame(GW_MAC, GW, 67, [255; 4], 68, &m)
+}
+
+/// The DHCP message type and xid of a frame the stack sent.
+fn dhcp_sent(o: &Out) -> (u8, u32, Vec<u8>) {
+    let Out::Udp { dst_mac, src, dst, sport, dport, data } = o else { panic!("not UDP: {o:?}") };
+    assert_eq!((*dst_mac, *src, *dst, *sport, *dport), (wire::BROADCAST, [0; 4], [255; 4], 68, 67));
+    assert_eq!(&data[..3], &[1, 1, 6]);
+    assert_eq!(&data[10..12], &[0x80, 0], "broadcast flag");
+    assert_eq!(&data[28..34], &MAC);
+    let o = dhcp::options(&data[240..]).unwrap();
+    (o.kind, u32::from_be_bytes(data[4..8].try_into().unwrap()), data.clone())
+}
+
+/// A stack DHCP has configured, that does not know anyone's MAC yet.
+fn bound_no_arp() -> Box<Stack> {
+    let mut s = stack();
+    let out = sent(&mut s, 0);
+    let (_, xid, _) = dhcp_sent(&out[0]);
+    s.receive(&dhcp_msg(xid, 2), 5);
+    sent(&mut s, 5);
+    s.receive(&dhcp_msg(xid, 5), 10);
+    assert!(s.config().is_some());
+    s
+}
+
+/// A configured stack that knows the gateway's and the name server's MACs.
+fn bound() -> Box<Stack> {
+    let mut s = bound_no_arp();
+    s.receive(&arp_frame(2, GW_MAC, GW, IP), 10);
+    s.receive(&arp_frame(2, DNS_MAC, DNS, IP), 10);
+    assert!(drain(&mut s, 10).is_empty());
+    s
+}
+
+#[test]
+fn dhcp_gets_an_address() {
+    let mut s = stack();
+    assert_eq!(s.config(), None);
+    let out = sent(&mut s, 0);
+    assert_eq!(out.len(), 1);
+    let (kind, xid, _) = dhcp_sent(&out[0]);
+    assert_eq!(kind, 1);
+    assert!(sent(&mut s, 1999).is_empty());
+    let again = sent(&mut s, 2000);
+    assert_eq!(again.len(), 1);
+    assert_eq!(dhcp_sent(&again[0]).0, 1);
+    // An offer for someone else is ignored.
+    s.receive(&dhcp_msg(xid ^ 1, 2), 2100);
+    assert!(sent(&mut s, 2100).is_empty());
+    s.receive(&dhcp_msg(xid, 2), 2200);
+    let out = sent(&mut s, 2200);
+    assert_eq!(out.len(), 1);
+    let (kind, rxid, m) = dhcp_sent(&out[0]);
+    assert_eq!((kind, rxid), (3, xid));
+    let opts = &m[240..];
+    assert!(opts.windows(6).any(|w| w == [50, 4, 10, 0, 2, 15]), "requested address");
+    assert!(opts.windows(6).any(|w| w == [54, 4, 10, 0, 2, 2]), "server id");
+    s.receive(&dhcp_msg(xid, 5), 2300);
+    assert_eq!(s.config(), Some(Config { ip: IP, mask: [255, 255, 255, 0], gateway: GW, dns: DNS }));
+    assert!(sent(&mut s, 10_000).is_empty());
+}
+
+#[test]
+fn dhcp_options_past_the_end_are_dropped() {
+    assert!(dhcp::options(&[53, 1, 2, 1, 9, 255, 255]).is_none());
+    assert!(dhcp::options(&[53]).is_none());
+    assert_eq!(dhcp::options(&[0, 0, 53, 1, 5]).unwrap().kind, 5);
+    let mut s = stack();
+    let (_, xid, _) = dhcp_sent(&sent(&mut s, 0)[0]);
+    let mut f = dhcp_msg(xid, 2);
+    let n = f.len();
+    f[n - 1] = 40; // the end option becomes one that runs past the end
+    let f = udp_frame(GW_MAC, GW, 67, [255; 4], 68, &f[wire::UDP_DATA..]);
+    s.receive(&f, 10);
+    assert!(sent(&mut s, 10).is_empty());
+}
+
+// ARP
+
+#[test]
+fn arp_answers_and_resolves() {
+    let mut s = bound_no_arp();
+    s.receive(&arp_frame(1, HOST_MAC, HOST, IP), 20);
+    let out = sent(&mut s, 20);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0], Out::Arp(HOST_MAC, Arp { op: 2, sha: MAC, spa: IP, tha: HOST_MAC, tpa: HOST }));
+    // Not for us: no answer.
+    s.receive(&arp_frame(1, HOST_MAC, HOST, [10, 0, 2, 99]), 20);
+    assert!(sent(&mut s, 20).is_empty());
+
+    // A packet to a host off the subnet waits for the gateway's MAC.
+    s.ping([8, 8, 8, 8], 100).unwrap();
+    let out = sent(&mut s, 100);
+    assert_eq!(out, vec![Out::Arp(wire::BROADCAST, Arp { op: 1, sha: MAC, spa: IP, tha: [0; 6], tpa: GW })]);
+    assert!(sent(&mut s, 600).is_empty(), "one request a second");
+    assert_eq!(sent(&mut s, 1100).len(), 1);
+    s.receive(&arp_frame(2, GW_MAC, GW, IP), 1200);
+    let out = sent(&mut s, 1200);
+    assert_eq!(out.len(), 1);
+    let Out::Icmp { dst_mac, dst, .. } = &out[0] else { panic!("{out:?}") };
+    assert_eq!((*dst_mac, *dst), (GW_MAC, [8, 8, 8, 8]));
+}
+
+// ICMP
+
+fn echo(kind: u8, id: u16, seq: u16, dst: Ip, data: &[u8]) -> Vec<u8> {
+    let mut f = vec![0u8; FRAME];
+    let at = wire::L4_AT;
+    f[at] = kind;
+    f[at + 4..at + 6].copy_from_slice(&id.to_be_bytes());
+    f[at + 6..at + 8].copy_from_slice(&seq.to_be_bytes());
+    f[at + 8..at + 8 + data.len()].copy_from_slice(data);
+    let dst_mac = if dst == [255; 4] { wire::BROADCAST } else { MAC };
+    let n = wire::put_icmp(&mut f, &Route { src_mac: GW_MAC, dst_mac, src: GW, dst }, 8 + data.len());
+    f.truncate(n);
+    f
+}
+
+#[test]
+fn ping_round_trip() {
+    let mut s = bound();
+    let slot = s.ping(GW, 100).unwrap();
+    let out = sent(&mut s, 100);
+    assert_eq!(out.len(), 1);
+    let Out::Icmp { dst, data, .. } = &out[0] else { panic!() };
+    assert_eq!((*dst, data[0]), (GW, 8));
+    let id = u16::from_be_bytes([data[4], data[5]]);
+    let seq = u16::from_be_bytes([data[6], data[7]]);
+    assert_eq!(s.ping_poll(slot, 120), Poll::Pending);
+    s.receive(&echo(0, id, seq.wrapping_add(1), IP, &data[8..]), 125);
+    assert_eq!(s.ping_poll(slot, 125), Poll::Pending, "wrong sequence number");
+    s.receive(&echo(0, id, seq, IP, &data[8..]), 130);
+    assert_eq!(s.ping_poll(slot, 140), Poll::Ready(Ok(30)));
+    assert_eq!(s.ping_poll(slot, 140), Poll::Ready(Err(Error::BadArgument)), "slot freed");
+
+    let slot = s.ping(GW, 1000).unwrap();
+    assert_eq!(sent(&mut s, 1000).len(), 1);
+    assert!(sent(&mut s, 2500).is_empty());
+    assert_eq!(s.ping_poll(slot, 2999), Poll::Pending);
+    assert_eq!(s.ping_poll(slot, 3000), Poll::Ready(Err(Error::TimedOut)));
+}
+
+#[test]
+fn pings_to_us_are_answered_once() {
+    let mut s = bound();
+    s.receive(&echo(8, 7, 9, IP, b"hello there"), 5);
+    let out = sent(&mut s, 5);
+    assert_eq!(out.len(), 1);
+    let Out::Icmp { dst_mac, dst, data } = &out[0] else { panic!() };
+    assert_eq!((*dst_mac, *dst, data[0]), (GW_MAC, GW, 0));
+    assert_eq!(&data[4..8], &[0, 7, 0, 9]);
+    assert_eq!(&data[8..], b"hello there");
+    s.receive(&echo(8, 7, 9, [255; 4], b"smurf"), 6);
+    assert!(sent(&mut s, 6).is_empty(), "no answer to a broadcast ping");
+}
+
+#[test]
+fn bad_arguments_and_no_network() {
+    let mut s = stack();
+    assert_eq!(s.ping(GW, 0), Err(Error::NoNetwork));
+    assert_eq!(s.connect(GW, 80, 0), Err(Error::NoNetwork));
+    assert_eq!(s.lookup("example.com", 0), Err(Error::NoNetwork));
+    let mut s = bound();
+    assert_eq!(s.ping([255; 4], 0), Err(Error::BadArgument));
+    assert_eq!(s.ping([10, 0, 2, 255], 0), Err(Error::BadArgument));
+    assert_eq!(s.connect(GW, 0, 0), Err(Error::BadArgument));
+    assert_eq!(s.connect([0; 4], 80, 0), Err(Error::BadArgument));
+    for name in ["", ".", "a..b", "bad name", "-ok-but-#"] {
+        assert_eq!(s.lookup(name, 0), Err(Error::BadArgument), "{name:?}");
+    }
+    assert_eq!(s.lookup(&"a".repeat(64), 0), Err(Error::BadArgument));
+    assert_eq!(s.lookup(&["abc"; 64].join("."), 0), Err(Error::BadArgument));
+    assert_eq!(s.lookup_poll(9, 0), Poll::Ready(Err(Error::BadArgument)));
+    assert_eq!(s.ping_poll(0, 0), Poll::Ready(Err(Error::BadArgument)));
+    assert_eq!(s.recv(Socket(3), &mut [0; 4], 0), Poll::Ready(Err(Error::BadArgument)));
+    assert_eq!(s.send(Socket(200), b"x", 0), Err(Error::BadArgument));
+}
+
+#[test]
+fn error_codes_and_messages() {
+    let all = [
+        Error::NoNetwork,
+        Error::NotFound,
+        Error::Refused,
+        Error::TimedOut,
+        Error::Closed,
+        Error::BadArgument,
+        Error::Busy,
+    ];
+    for (i, e) in all.iter().enumerate() {
+        assert_eq!(e.code(), -(i as i64) - 1);
+    }
+    assert_eq!(Error::NotFound.message(), "name not found");
+    assert_eq!(Error::TimedOut.message(), "timed out");
+}
+
+#[test]
+fn parse_ip_reads_dotted_addresses() {
+    assert_eq!(Stack::parse_ip("10.0.2.2"), Some([10, 0, 2, 2]));
+    assert_eq!(Stack::parse_ip("255.255.255.255"), Some([255; 4]));
+    for bad in ["", "10.0.2", "10.0.2.2.1", "256.0.0.1", "1.2.3.-4", "1..2.3", "a.b.c.d", "1.2.3.4 ", "1000.1.1.1"] {
+        assert_eq!(Stack::parse_ip(bad), None, "{bad:?}");
+    }
+}
+
+// DNS
+
+fn name(s: &str) -> Vec<u8> {
+    let mut v = Vec::new();
+    for l in s.split('.') {
+        v.push(l.len() as u8);
+        v.extend(l.as_bytes());
+    }
+    v.push(0);
+    v
+}
+
+/// Starts a lookup and returns its slot, the query's id and source port.
+fn ask(s: &mut Stack, host: &str, now: u64) -> (u8, u16, u16, Vec<u8>) {
+    let slot = s.lookup(host, now).unwrap();
+    let out = sent(s, now);
+    assert_eq!(out.len(), 1);
+    let Out::Udp { dst_mac, dst, sport, dport, data, .. } = &out[0] else { panic!("{out:?}") };
+    assert_eq!((*dst_mac, *dst, *dport), (DNS_MAC, DNS, 53));
+    assert_eq!(&data[2..6], &[1, 0, 0, 1], "recursion desired, one question");
+    assert_eq!(&data[12..data.len() - 4], &name(&host.to_ascii_lowercase())[..]);
+    (slot, u16::from_be_bytes([data[0], data[1]]), *sport, data.clone())
+}
+
+/// A reply to `query` with `rcode` and these answer records.
+fn reply(query: &[u8], rcode: u8, answers: usize, records: &[u8]) -> Vec<u8> {
+    let mut m = query.to_vec();
+    m[2] = 0x81;
+    m[3] = 0x80 | rcode;
+    m[6..8].copy_from_slice(&(answers as u16).to_be_bytes());
+    m.extend(records);
+    m
+}
+
+fn record(owner: &[u8], kind: u16, data: &[u8]) -> Vec<u8> {
+    let mut r = owner.to_vec();
+    r.extend(kind.to_be_bytes());
+    r.extend([0, 1, 0, 0, 0x0e, 0x10]);
+    r.extend((data.len() as u16).to_be_bytes());
+    r.extend(data);
+    r
+}
+
+fn answer_to(s: &mut Stack, port: u16, m: &[u8], now: u64) {
+    s.receive(&udp_frame(DNS_MAC, DNS, 53, IP, port, m), now);
+}
+
+#[test]
+fn dns_a_record() {
+    let mut s = bound();
+    let (slot, id, port, q) = ask(&mut s, "Example.COM", 100);
+    assert_eq!(s.lookup_poll(slot, 150), Poll::Pending);
+    let mut wrong = reply(&q, 0, 1, &record(&[0xc0, 12], 1, &[1, 2, 3, 4]));
+    wrong[..2].copy_from_slice(&id.wrapping_add(1).to_be_bytes());
+    answer_to(&mut s, port, &wrong, 150);
+    assert_eq!(s.lookup_poll(slot, 150), Poll::Pending, "wrong id");
+    answer_to(&mut s, port, &reply(&q, 0, 1, &record(&[0xc0, 12], 1, &[93, 184, 216, 34])), 160);
+    assert_eq!(s.lookup_poll(slot, 170), Poll::Ready(Ok([93, 184, 216, 34])));
+    // A dotted address needs no lookup.
+    let slot = s.lookup("10.0.2.2", 200).unwrap();
+    assert!(sent(&mut s, 200).is_empty());
+    assert_eq!(s.lookup_poll(slot, 200), Poll::Ready(Ok(GW)));
+}
+
+#[test]
+fn dns_cname_then_a() {
+    let mut s = bound();
+    let (slot, _, port, q) = ask(&mut s, "www.example.com", 0);
+    // Another name's A (ignored), then the alias's A, then the CNAME from
+    // www.example.com to cdn.example.com: the A's owner points into the
+    // CNAME's data, which comes after it.
+    let other = record(&name("other.org"), 1, &[6, 6, 6, 6]);
+    let alias_at = q.len() + other.len() + 16 + 12;
+    let a = record(&[0xc0, alias_at as u8], 1, &[1, 2, 3, 4]);
+    assert_eq!(a.len(), 16);
+    let cname = record(&[0xc0, 12], 5, &[3, b'c', b'd', b'n', 0xc0, 12 + 4]);
+    let recs = [other, a, cname].concat();
+    answer_to(&mut s, port, &reply(&q, 0, 3, &recs), 10);
+    assert_eq!(s.lookup_poll(slot, 20), Poll::Ready(Ok([1, 2, 3, 4])));
+}
+
+#[test]
+fn dns_name_error_is_not_found() {
+    let mut s = bound();
+    let (slot, _, port, q) = ask(&mut s, "nothing.invalid", 0);
+    answer_to(&mut s, port, &reply(&q, 3, 0, &[]), 10);
+    assert_eq!(s.lookup_poll(slot, 20), Poll::Ready(Err(Error::NotFound)));
+    // No error, but no address either.
+    let (slot, _, port, q) = ask(&mut s, "empty.example", 30);
+    answer_to(&mut s, port, &reply(&q, 0, 1, &record(&[0xc0, 12], 16, b"\x03txt")), 40);
+    assert_eq!(s.lookup_poll(slot, 50), Poll::Ready(Err(Error::NotFound)));
+}
+
+#[test]
+fn dns_pointer_loop_is_not_found() {
+    let mut s = bound();
+    let mut cases: Vec<Box<dyn Fn(usize) -> Vec<u8>>> = Vec::new();
+    // An owner name that points at itself.
+    cases.push(Box::new(|at| record(&[0xc0, at as u8], 1, &[1, 2, 3, 4])));
+    // Two names pointing at each other.
+    cases.push(Box::new(|at| {
+        let mut r = vec![0xc0, at as u8 + 2, 0xc0, at as u8];
+        r.extend(record(&[0xc0, at as u8], 1, &[1, 2, 3, 4]));
+        r
+    }));
+    // A pointer past the end.
+    cases.push(Box::new(|_| record(&[0xc0, 0xff], 1, &[1, 2, 3, 4])));
+    // A label past the end.
+    cases.push(Box::new(|_| vec![40, b'a', b'b']));
+    // Record data past the end.
+    cases.push(Box::new(|_| {
+        let mut r = record(&[0xc0, 12], 1, &[1, 2, 3, 4]);
+        r.truncate(r.len() - 2);
+        r
+    }));
+    // A CNAME that points at itself.
+    cases.push(Box::new(|at| record(&[0xc0, 12], 5, &[0xc0, at as u8 + 12])));
+    for (i, case) in cases.iter().enumerate() {
+        let now = i as u64 * 10;
+        let (slot, _, port, q) = ask(&mut s, "loop.example", now);
+        answer_to(&mut s, port, &reply(&q, 0, 2, &case(q.len())), now + 1);
+        assert_eq!(s.lookup_poll(slot, now + 2), Poll::Ready(Err(Error::NotFound)), "case {i}");
+    }
+}
+
+#[test]
+fn dns_retries_then_times_out() {
+    let mut s = bound();
+    let (slot, _, _, _) = ask(&mut s, "slow.example", 0);
+    assert!(sent(&mut s, 999).is_empty());
+    assert_eq!(sent(&mut s, 1000).len(), 1, "one retry after 1 s");
+    assert!(sent(&mut s, 2500).is_empty());
+    assert_eq!(s.lookup_poll(slot, 2999), Poll::Pending);
+    assert_eq!(s.lookup_poll(slot, 3000), Poll::Ready(Err(Error::TimedOut)));
+}
+
+#[test]
+fn dns_slots_run_out() {
+    let mut s = bound();
+    for i in 0..dns::SLOTS {
+        s.lookup(&format!("h{i}.example"), 0).unwrap();
+    }
+    assert_eq!(s.lookup("more.example", 0), Err(Error::Busy));
+}
+
+// TCP
+
+const PORT: u16 = 8000;
+const PEER_ISN: u32 = 0xffff_fff0; // wraps soon, on purpose
+
+fn seg(lport: u16, seq: u32, ack: u32, flags: u8, window: u16, data: &[u8]) -> Vec<u8> {
+    let h = TcpHead { sport: PORT, dport: lport, seq, ack, flags, window, mss: 0 };
+    seg_head(&h, data)
+}
+
+fn seg_head(h: &TcpHead, data: &[u8]) -> Vec<u8> {
+    let mut f = vec![0u8; FRAME];
+    let at = wire::tcp_data_at(h);
+    f[at..at + data.len()].copy_from_slice(data);
+    let n = wire::put_tcp(&mut f, &Route { src_mac: GW_MAC, dst_mac: MAC, src: GW, dst: IP }, h, data.len());
+    f.truncate(n);
+    f
+}
+
+fn tcp_out(s: &mut Stack, now: u64) -> Vec<(TcpHead, Vec<u8>)> {
+    sent(s, now)
+        .into_iter()
+        .map(|o| match o {
+            Out::Tcp(h, d) => (h, d),
+            o => panic!("not TCP: {o:?}"),
+        })
+        .collect()
+}
+
+/// A connection to the peer: the socket, our port, our next sequence
+/// number and the peer's.
+struct Conn {
+    s: Socket,
+    lport: u16,
+    seq: u32,
+    peer: u32,
+}
+
+fn open(st: &mut Stack, now: u64) -> Conn {
+    let s = st.connect(GW, PORT, now).unwrap();
+    let out = tcp_out(st, now);
+    assert_eq!(out.len(), 1);
+    let syn = out[0].0;
+    assert_eq!((syn.flags, syn.dport, syn.mss, syn.window), (SYN, PORT, 1460, 65535));
+    assert!(syn.sport >= 49152);
+    assert_eq!(st.connected(s, now), Poll::Pending);
+    let synack = TcpHead {
+        sport: PORT,
+        dport: syn.sport,
+        seq: PEER_ISN,
+        ack: syn.seq.wrapping_add(1),
+        flags: SYN | ACK,
+        window: 65535,
+        mss: 1460,
+    };
+    st.receive(&seg_head(&synack, &[]), now + 1);
+    let out = tcp_out(st, now + 1);
+    assert_eq!(out.len(), 1);
+    let ack = out[0].0;
+    assert_eq!((ack.flags, ack.seq, ack.ack), (ACK, syn.seq.wrapping_add(1), PEER_ISN.wrapping_add(1)));
+    assert_eq!(st.connected(s, now + 1), Poll::Ready(Ok(())));
+    Conn { s, lport: syn.sport, seq: ack.seq, peer: ack.ack }
+}
+
+fn recv_all(st: &mut Stack, s: Socket, now: u64) -> Poll<Result<Vec<u8>, Error>> {
+    let mut buf = [0u8; 70_000];
+    match st.recv(s, &mut buf, now) {
+        Poll::Ready(Ok(n)) => Poll::Ready(Ok(buf[..n].to_vec())),
+        Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+        Poll::Pending => Poll::Pending,
+    }
+}
+
+#[test]
+fn tcp_handshake_data_and_close() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    assert_eq!(st.recv(c.s, &mut [0; 8], 2), Poll::Pending);
+    assert_eq!(st.send(c.s, b"GET / HTTP/1.0\r\n\r\n", 2), Ok(18));
+    let out = tcp_out(&mut st, 2);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].0.seq, out[0].0.flags), (c.seq, ACK | PSH));
+    assert_eq!(out[0].1, b"GET / HTTP/1.0\r\n\r\n");
+    let seq = c.seq.wrapping_add(18);
+    // The peer answers in two segments (its sequence numbers wrap), then FIN.
+    st.receive(&seg(c.lport, c.peer, seq, ACK, 65535, b"HTTP/1.0 200 OK\r\n"), 10);
+    st.receive(&seg(c.lport, c.peer.wrapping_add(17), seq, ACK | PSH, 65535, b"hello"), 11);
+    let out = tcp_out(&mut st, 11);
+    assert_eq!(out.len(), 1, "one ACK covers both");
+    assert_eq!(out[0].0.ack, c.peer.wrapping_add(22));
+    assert_eq!(recv_all(&mut st, c.s, 12), Poll::Ready(Ok(b"HTTP/1.0 200 OK\r\nhello".to_vec())));
+    st.receive(&seg(c.lport, c.peer.wrapping_add(22), seq, ACK | FIN, 65535, &[]), 13);
+    let out = tcp_out(&mut st, 13);
+    assert_eq!((out.len(), out[0].0.ack, out[0].0.flags), (1, c.peer.wrapping_add(23), ACK));
+    assert_eq!(recv_all(&mut st, c.s, 14), Poll::Ready(Ok(vec![])), "end of stream");
+    st.close(c.s, 15);
+    let out = tcp_out(&mut st, 15);
+    assert_eq!((out.len(), out[0].0.flags, out[0].0.seq), (1, ACK | FIN, seq));
+    assert_eq!(st.send(c.s, b"x", 15), Err(Error::BadArgument), "closed sockets are gone");
+    st.receive(&seg(c.lport, c.peer.wrapping_add(23), seq.wrapping_add(1), ACK, 65535, &[]), 20);
+    assert!(tcp_out(&mut st, 20).is_empty());
+    // TIME-WAIT is short: the slot is free a second later.
+    tcp_out(&mut st, 1100);
+    assert_eq!(st.connect(GW, PORT, 1100), Ok(c.s));
+}
+
+#[test]
+fn tcp_close_sends_fin_after_data() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    assert_eq!(st.send(c.s, &[7; 3000], 2), Ok(3000));
+    st.close(c.s, 2);
+    let out = tcp_out(&mut st, 2);
+    let sizes: Vec<_> = out.iter().map(|(h, d)| (h.flags & FIN != 0, d.len())).collect();
+    assert_eq!(sizes, vec![(false, 1460), (false, 1460), (false, 80), (true, 0)]);
+    assert_eq!(out[3].0.seq, c.seq.wrapping_add(3000));
+    // The peer never answers: the slot goes after 10 s, with a RST.
+    let mut last = Vec::new();
+    for t in (100..=10_100).step_by(100) {
+        last = tcp_out(&mut st, t);
+        if last.iter().any(|(h, _)| h.flags & RST != 0) {
+            break;
+        }
+    }
+    assert!(last.iter().any(|(h, _)| h.flags & RST != 0));
+    assert_eq!(st.connect(GW, PORT, 10_200), Ok(c.s));
+}
+
+#[test]
+fn tcp_refused_by_rst() {
+    let mut st = bound();
+    let s = st.connect(GW, PORT, 0).unwrap();
+    let syn = tcp_out(&mut st, 0)[0].0;
+    st.receive(&seg(syn.sport, 0, syn.seq.wrapping_add(7), RST | ACK, 0, &[]), 5);
+    assert_eq!(st.connected(s, 5), Poll::Pending, "a RST for another SYN");
+    st.receive(&seg(syn.sport, 0, syn.seq.wrapping_add(1), RST | ACK, 0, &[]), 6);
+    assert_eq!(st.connected(s, 6), Poll::Ready(Err(Error::Refused)));
+    assert!(sent(&mut st, 5000).is_empty());
+    st.close(s, 7);
+    assert_eq!(st.connect(GW, PORT, 8), Ok(s));
+}
+
+#[test]
+fn tcp_connect_times_out() {
+    let mut st = bound();
+    let s = st.connect(GW, PORT, 0).unwrap();
+    let mut syns = Vec::new();
+    for t in (0..=31_000).step_by(250) {
+        for (h, _) in tcp_out(&mut st, t) {
+            assert_eq!(h.flags, SYN);
+            syns.push(t);
+        }
+        if t < 31_000 {
+            assert_eq!(st.connected(s, t), Poll::Pending, "at {t}");
+        }
+    }
+    assert_eq!(syns, vec![0, 1000, 3000, 7000, 15_000, 23_000]);
+    assert_eq!(st.connected(s, 31_000), Poll::Ready(Err(Error::TimedOut)));
+}
+
+#[test]
+fn tcp_connect_waits_for_arp() {
+    let mut st = bound_no_arp();
+    let s = st.connect(GW, PORT, 0).unwrap();
+    let out = sent(&mut st, 0);
+    assert!(matches!(out[..], [Out::Arp(_, Arp { op: 1, tpa: GW, .. })]));
+    st.receive(&arp_frame(2, GW_MAC, GW, IP), 300);
+    let out = tcp_out(&mut st, 300);
+    assert_eq!(out[0].0.flags, SYN);
+    assert_eq!(st.connected(s, 300), Poll::Pending);
+}
+
+#[test]
+fn tcp_retransmits_lost_data() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.send(c.s, b"abc", 10).unwrap();
+    let first = tcp_out(&mut st, 10);
+    assert_eq!(first.len(), 1);
+    assert!(tcp_out(&mut st, 1009).is_empty());
+    let again = tcp_out(&mut st, 1010);
+    assert_eq!(again, first, "the same segment after 1 s");
+    assert!(tcp_out(&mut st, 3009).is_empty());
+    assert_eq!(tcp_out(&mut st, 3010), first, "then after 2 s more");
+    st.receive(&seg(c.lport, c.peer, c.seq.wrapping_add(3), ACK, 65535, &[]), 3100);
+    assert!(tcp_out(&mut st, 20_000).is_empty());
+    assert_eq!(st.connected(c.s, 20_000), Poll::Ready(Ok(())));
+}
+
+#[test]
+fn tcp_gives_up_after_six_tries() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.send(c.s, b"abc", 0).unwrap();
+    let mut sends = 0;
+    for t in (0..40_000).step_by(500) {
+        sends += tcp_out(&mut st, t).iter().filter(|(h, _)| h.flags & RST == 0).count();
+    }
+    assert_eq!(sends, 6);
+    assert_eq!(st.send(c.s, b"x", 40_000), Err(Error::TimedOut));
+    assert_eq!(st.recv(c.s, &mut [0; 4], 40_000), Poll::Ready(Err(Error::TimedOut)));
+}
+
+#[test]
+fn tcp_out_of_order_is_dropped_and_acked_again() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.receive(&seg(c.lport, c.peer.wrapping_add(5), c.seq, ACK, 65535, b"world"), 5);
+    let out = tcp_out(&mut st, 5);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].0.ack, c.peer, "acknowledged again, unchanged");
+    assert_eq!(st.recv(c.s, &mut [0; 16], 5), Poll::Pending);
+    st.receive(&seg(c.lport, c.peer, c.seq, ACK, 65535, b"hello"), 6);
+    assert_eq!(tcp_out(&mut st, 6)[0].0.ack, c.peer.wrapping_add(5));
+    // A resend that overlaps what we have: only the new part is taken.
+    st.receive(&seg(c.lport, c.peer.wrapping_add(3), c.seq, ACK, 65535, b"lo!!"), 7);
+    assert_eq!(tcp_out(&mut st, 7)[0].0.ack, c.peer.wrapping_add(7));
+    assert_eq!(recv_all(&mut st, c.s, 8), Poll::Ready(Ok(b"hello!!".to_vec())));
+    // An old duplicate is acknowledged again too.
+    st.receive(&seg(c.lport, c.peer, c.seq, ACK, 65535, b"hello"), 9);
+    assert_eq!(tcp_out(&mut st, 9)[0].0.ack, c.peer.wrapping_add(7));
+}
+
+#[test]
+fn tcp_window_closes_when_buffer_full() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    let mut seq = c.peer;
+    let mut last = None;
+    for i in 0..46 {
+        st.receive(&seg(c.lport, seq, c.seq, ACK, 65535, &[i as u8; 1460]), 10);
+        for (h, _) in tcp_out(&mut st, 10) {
+            last = Some(h);
+        }
+        seq = seq.wrapping_add(1460);
+    }
+    let h = last.unwrap();
+    assert_eq!((h.ack, h.window), (c.peer.wrapping_add(65536), 0));
+    // Nothing else breaks: data still goes out.
+    st.send(c.s, b"more", 20).unwrap();
+    let out = tcp_out(&mut st, 20);
+    assert_eq!((out.len(), out[0].1.as_slice(), out[0].0.window), (1, &b"more"[..], 0));
+    // Reading opens the window again, and the peer is told.
+    let mut buf = [0u8; 4096];
+    assert_eq!(st.recv(c.s, &mut buf, 30), Poll::Ready(Ok(4096)));
+    let out = tcp_out(&mut st, 30);
+    assert_eq!((out.len(), out[0].0.window), (1, 4096));
+    assert_eq!(buf[0], 0);
+    assert_eq!(buf[1460], 1);
+}
+
+#[test]
+fn tcp_blind_rst_is_ignored() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    for off in [1u32, 100, 70_000, 0x8000_0000] {
+        st.receive(&seg(c.lport, c.peer.wrapping_add(off), c.seq, RST, 0, &[]), 5);
+        st.receive(&seg(c.lport, c.peer.wrapping_sub(off), c.seq, RST | ACK, 0, &[]), 5);
+    }
+    // Data from outside the window is ignored too (and acknowledged again).
+    st.receive(&seg(c.lport, c.peer.wrapping_add(1_000_000), c.seq, ACK, 0, b"junk"), 5);
+    tcp_out(&mut st, 5);
+    assert_eq!(st.connected(c.s, 6), Poll::Ready(Ok(())));
+    assert_eq!(st.send(c.s, b"still here", 6), Ok(10));
+    assert_eq!(tcp_out(&mut st, 6)[0].1, b"still here");
+    assert_eq!(st.recv(c.s, &mut [0; 4], 6), Poll::Pending);
+    st.receive(&seg(c.lport, c.peer, c.seq, RST, 0, &[]), 7);
+    assert_eq!(st.recv(c.s, &mut [0; 4], 8), Poll::Ready(Err(Error::Closed)));
+}
+
+#[test]
+fn tcp_abort_sends_rst_and_frees_the_slot() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.abort(c.s);
+    let out = tcp_out(&mut st, 5);
+    assert_eq!(out.len(), 1);
+    assert_eq!((out[0].0.flags, out[0].0.seq, out[0].0.dport), (RST | ACK, c.seq, PORT));
+    assert_eq!(st.recv(c.s, &mut [0; 4], 5), Poll::Ready(Err(Error::BadArgument)));
+    // Four sockets at most.
+    let socks: Vec<_> = (0..tcp::SOCKETS).map(|_| st.connect(GW, PORT, 10).unwrap()).collect();
+    assert_eq!(st.connect(GW, PORT, 10), Err(Error::Busy));
+    let ports: std::collections::HashSet<_> = tcp_out(&mut st, 10).iter().map(|(h, _)| h.sport).collect();
+    assert_eq!(ports.len(), tcp::SOCKETS, "each its own port");
+    st.abort(socks[2]);
+    assert_eq!(st.connect(GW, PORT, 11), Ok(socks[2]));
+}
+
+// Hostile frames
+
+/// Recomputes the IP header checksum of a frame.
+fn fix_ip(f: &mut [u8]) {
+    let hl = (f[14] & 15) as usize * 4;
+    f[24..26].fill(0);
+    let ck = wire::fold(wire::sum(0, &f[14..14 + hl.min(f.len() - 14)]));
+    f[24..26].copy_from_slice(&ck.to_be_bytes());
+}
+
+/// Recomputes the TCP checksum of a frame with a 20-byte IP header.
+fn fix_tcp(f: &mut [u8]) {
+    let total = u16::from_be_bytes([f[16], f[17]]) as usize;
+    let end = (14 + total).min(f.len());
+    f[50..52].fill(0);
+    let src: Ip = f[26..30].try_into().unwrap();
+    let dst: Ip = f[30..34].try_into().unwrap();
+    let ck = wire::fold(wire::sum(wire::pseudo(src, dst, wire::TCP, end - 34), &f[34..end]));
+    f[50..52].copy_from_slice(&ck.to_be_bytes());
+}
+
+#[test]
+fn short_and_lying_frames_are_dropped() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    let (slot, _, port, q) = ask(&mut st, "lies.example", 0);
+    let good = [
+        echo(8, 1, 1, IP, b"ping"),
+        seg(c.lport, c.peer, c.seq, ACK | PSH, 65535, b"data"),
+        udp_frame(DNS_MAC, DNS, 53, IP, port, &reply(&q, 0, 1, &record(&[0xc0, 12], 1, &[1, 2, 3, 4]))),
+    ];
+    let mut bad = Vec::new();
+    for f in &good {
+        for n in 0..f.len() {
+            bad.push(f[..n].to_vec());
+        }
+        let mut longer = f.clone();
+        longer[17] += 1; // IP total length one more than the frame
+        fix_ip(&mut longer);
+        bad.push(longer);
+        let mut ck = f.clone();
+        ck[24] ^= 1; // bad IP header checksum
+        bad.push(ck);
+        let mut ihl = f.clone();
+        ihl[14] = 0x44; // header length 16
+        fix_ip(&mut ihl);
+        bad.push(ihl);
+        let mut frag = f.clone();
+        frag[20] = 0x20; // more fragments
+        fix_ip(&mut frag);
+        bad.push(frag);
+        let mut last_frag = f.clone();
+        last_frag[21] = 0x10; // an offset
+        fix_ip(&mut last_frag);
+        bad.push(last_frag);
+        let mut l4 = f.clone();
+        let n = l4.len();
+        l4[n - 1] ^= 0x55; // bad TCP/UDP/ICMP checksum
+        bad.push(l4);
+    }
+    // A TCP data offset beyond the segment, with a good checksum.
+    for off in [0u8, 1, 4, 7, 15] {
+        let mut f = good[1].clone();
+        f[46] = off << 4;
+        fix_tcp(&mut f);
+        bad.push(f);
+    }
+    // A UDP length beyond the datagram.
+    let mut f = good[2].clone();
+    f[38..40].copy_from_slice(&2000u16.to_be_bytes());
+    bad.push(f);
+    // A UDP length below the header's.
+    let mut f = good[2].clone();
+    f[38..40].copy_from_slice(&4u16.to_be_bytes());
+    f[40..42].fill(0);
+    bad.push(f);
+    for f in &bad {
+        st.receive(f, 10);
+        assert!(drain(&mut st, 10).is_empty(), "answered {f:?}");
+    }
+    assert_eq!(st.recv(c.s, &mut [0; 8], 10), Poll::Pending);
+    assert_eq!(st.lookup_poll(slot, 10), Poll::Pending);
+    // The good frames still work after all that.
+    for f in &good {
+        st.receive(f, 20);
+    }
+    assert_eq!(st.recv(c.s, &mut [0; 8], 20), Poll::Ready(Ok(4)));
+    assert_eq!(st.lookup_poll(slot, 20), Poll::Ready(Ok([1, 2, 3, 4])));
+    assert_eq!(drain(&mut st, 20).len(), 2, "an echo reply and an ACK");
+}
+
+// Checksums
+
+#[test]
+fn ip_header_checksum_of_a_known_packet() {
+    let mut h = [
+        0x45, 0x00, 0x00, 0x73, 0x00, 0x00, 0x40, 0x00, 0x40, 0x11, 0xb8, 0x61, 0xc0, 0xa8, 0x00, 0x01, 0xc0, 0xa8,
+        0x00, 0xc7,
+    ];
+    assert_eq!(wire::fold(wire::sum(0, &h)), 0);
+    h[10..12].fill(0);
+    assert_eq!(wire::fold(wire::sum(0, &h)), 0xb861);
+    // put_ip writes the same header.
+    let mut f = [0u8; FRAME];
+    let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1], dst: [192, 168, 0, 199] };
+    wire::put_ip(&mut f, &r, wire::UDP, 0x73 - 20);
+    h[10..12].copy_from_slice(&[0xb8, 0x61]);
+    assert_eq!(&f[14..34], &h);
+}
+
+#[test]
+fn udp_and_tcp_checksums_of_known_packets() {
+    // Checksums worked out independently (Python) for these segments.
+    let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1], dst: [192, 168, 0, 199] };
+    let mut f = [0u8; FRAME];
+    f[wire::UDP_DATA..wire::UDP_DATA + 5].copy_from_slice(b"jiro!");
+    wire::put_udp(&mut f, &r, 1024, 53, 5);
+    assert_eq!(&f[40..42], &[0x7b, 0xad]);
+    let h = TcpHead { sport: 49152, dport: 80, seq: 0x0102_0304, ack: 0, flags: SYN, window: 65535, mss: 1460 };
+    let n = wire::put_tcp(&mut f, &r, &h, 0);
+    assert_eq!(n, 58);
+    assert_eq!(&f[50..52], &[0x51, 0xb7]);
+    let e = wire::eth(&f[..n]).unwrap();
+    let t = wire::tcp(&wire::ipv4(e.data).unwrap()).unwrap();
+    assert_eq!(t.h, h);
+}
+
+// Initialisation and fuzzing
+
+#[test]
+fn init_on_zeroed_memory_and_new() {
+    unsafe {
+        let p = alloc_zeroed(Layout::new::<Stack>()) as *mut Stack;
+        (*p).init(MAC, 7);
+        let mut s = Box::from_raw(p);
+        assert_eq!(sent(&mut s, 0).len(), 1, "a discover");
+        s.init(MAC, 8);
+        assert_eq!(sent(&mut s, 0).len(), 1, "a discover again");
+    }
+    let t = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
+        let mut s = Stack::new(MAC, 1);
+        sent(&mut s, 0).len()
+    });
+    assert_eq!(t.unwrap().join().unwrap(), 1);
+}
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n.max(1) as u64) as usize
+    }
+}
+
+#[test]
+fn hostile_frames_never_panic() {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let mut st = bound();
+    let mut c = open(&mut st, 0);
+    let mut now = 10;
+    let (mut slot, _, mut port, mut q) = ask(&mut st, "fuzz.example", now);
+    for i in 0..6000 {
+        now += rng.below(40) as u64;
+        let mut f = match rng.below(7) {
+            0 => {
+                let mut f = vec![0u8; rng.below(1600)];
+                f.iter_mut().for_each(|b| *b = rng.next() as u8);
+                f
+            }
+            1 => arp_frame(1 + rng.below(3) as u16, HOST_MAC, [10, 0, 2, 16 + rng.below(200) as u8], IP),
+            2 | 3 => {
+                // A DNS reply with random bytes in it, and good checksums.
+                let mut m = reply(&q, 0, 2, &record(&[0xc0, 12], 5, &[0xc0, 12]));
+                m.extend(record(&[0xc0, 12], 1, &[1, 2, 3, 4]));
+                for _ in 0..1 + rng.below(4) {
+                    let k = 2 + rng.below(m.len() - 2);
+                    m[k] = rng.next() as u8;
+                }
+                m.truncate(rng.below(m.len() + 1).max(2));
+                udp_frame(DNS_MAC, DNS, 53, IP, port, &m)
+            }
+            4 | 5 => {
+                // A TCP segment with random fields, and a good checksum.
+                let flags = rng.next() as u8 & 0x3f;
+                let near = |r: &mut Rng, x: u32| x.wrapping_add(r.below(200_000) as u32).wrapping_sub(100_000);
+                let (seq, ack) = (near(&mut rng, c.peer), near(&mut rng, c.seq));
+                let data = vec![rng.next() as u8; rng.below(1460)];
+                let mut f = seg(c.lport, seq, ack, flags, rng.next() as u16, &data);
+                if rng.below(4) == 0 {
+                    f[46] = (rng.next() as u8) & 0xf0;
+                    fix_tcp(&mut f);
+                }
+                f
+            }
+            _ => {
+                let mut f = dhcp_msg(rng.next() as u32, 2);
+                let k = rng.below(f.len());
+                f[k] = rng.next() as u8;
+                f
+            }
+        };
+        if rng.below(5) == 0 && !f.is_empty() {
+            let k = rng.below(f.len());
+            f[k] ^= 1 << rng.below(8);
+        }
+        st.receive(&f, now);
+        assert!(drain(&mut st, now).len() < 60, "frame {i}");
+        let mut buf = [0u8; 512];
+        let _ = st.recv(c.s, &mut buf, now);
+        let _ = st.send(c.s, &buf[..rng.below(512)], now);
+        // The ARP flood may have pushed these two out of the cache.
+        st.receive(&arp_frame(2, GW_MAC, GW, IP), now);
+        st.receive(&arp_frame(2, DNS_MAC, DNS, IP), now);
+        if let Poll::Ready(_) = st.lookup_poll(slot, now) {
+            drain(&mut st, now);
+            (slot, _, port, q) = ask(&mut st, "fuzz.example", now);
+        }
+        if let Poll::Ready(Err(_)) = st.connected(c.s, now) {
+            st.close(c.s, now);
+            drain(&mut st, now);
+            c = open(&mut st, now);
+        }
+    }
+}
+
+#[test]
+fn hostile_dhcp_never_panics() {
+    let mut rng = Rng(0x0dd_ba11);
+    let mut st = stack();
+    for i in 0..3000u64 {
+        let out = sent(&mut st, i * 3000);
+        let Some(o) = out.first() else { continue };
+        let (_, xid, _) = dhcp_sent(o);
+        let mut f = dhcp_msg(xid, [2, 5, 6][rng.below(3)]);
+        for _ in 0..1 + rng.below(3) {
+            let k = wire::UDP_DATA + 236 + rng.below(f.len() - wire::UDP_DATA - 236);
+            f[k] = rng.next() as u8;
+        }
+        let cut = wire::UDP_DATA + 236 + rng.below(f.len() - wire::UDP_DATA - 236);
+        let f = udp_frame(GW_MAC, GW, 67, [255; 4], 68, &f[wire::UDP_DATA..cut]);
+        st.receive(&f, i * 3000 + 1);
+        assert!(drain(&mut st, i * 3000 + 1).len() <= 1);
+        if st.config().is_some() {
+            st.init(MAC, i);
+        }
+    }
+}

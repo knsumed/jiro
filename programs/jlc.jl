@@ -846,7 +846,8 @@ fn add_local(name: int, ty: int, mutable: bool, disp: int) {
 // Built-ins: 1 print, 2 print_int, 3 exit, 4 len, 5 alloc, 6 get_int,
 // 7 set_int, 8 print_bytes, 9 to_text, 10 file_size, 11 read_file,
 // 12 write_file, 13 args, 14 yield, 15 sleep, 16 time, 17 spawn, 18 wait,
-// 19 sound, 20 window, 21 draw, 22 event;
+// 19 sound, 20 window, 21 draw, 22 event, 23 connect, 24 send,
+// 25 receive, 26 close, 27 ping, 28 net_status;
 // 0 for another name.
 fn builtin(t: int) -> int {
     if tok_is(t, "print") { return 1; }
@@ -871,13 +872,22 @@ fn builtin(t: int) -> int {
     if tok_is(t, "window") { return 20; }
     if tok_is(t, "draw") { return 21; }
     if tok_is(t, "event") { return 22; }
+    if tok_is(t, "connect") { return 23; }
+    if tok_is(t, "send") { return 24; }
+    if tok_is(t, "receive") { return 25; }
+    if tok_is(t, "close") { return 26; }
+    if tok_is(t, "ping") { return 27; }
+    if tok_is(t, "net_status") { return 28; }
     return 0;
 }
 
 // Parameter types of a built-in, as a text of type numbers.
 fn builtin_params(b: int) -> text {
-    if b == 1 || b == 4 || b == 10 { return "3"; }
-    if b == 2 || b == 3 || b == 5 || b == 15 || b == 18 { return "1"; }
+    if b == 1 || b == 4 || b == 10 || b == 27 { return "3"; }
+    if b == 2 || b == 3 || b == 5 || b == 15 || b == 18 || b == 26 { return "1"; }
+    if b == 23 { return "31"; }
+    if b == 24 { return "141"; }
+    if b == 25 { return "14"; }
     if b == 17 { return "33"; }
     if b == 6 || b == 19 { return "41"; }
     if b == 7 || b == 8 { return "411"; }
@@ -889,7 +899,7 @@ fn builtin_params(b: int) -> text {
 }
 
 fn builtin_ret(b: int) -> int {
-    if b == 1 || b == 2 || b == 3 || b == 7 || b == 8 || b == 14 || b == 15 { return TY_UNIT; }
+    if b == 1 || b == 2 || b == 3 || b == 7 || b == 8 || b == 14 || b == 15 || b == 26 { return TY_UNIT; }
     if b == 5 { return TY_BYTES; }
     if b == 9 || b == 13 { return TY_TEXT; }
     return TY_INT;
@@ -1266,6 +1276,19 @@ fn builtin_code(b: int) {
         sys(16);
     } else if b == 22 {
         sys(17);
+    } else if b == 23 || b == 25 {
+        ex("48 89 C6 5F");
+        if b == 23 { sys(18); }
+        if b == 25 { sys(20); }
+    } else if b == 24 {
+        ex("48 89 C2 5E 5F");
+        sys(19);
+    } else if b == 26 || b == 27 {
+        ex("48 89 C7");
+        if b == 26 { sys(21); }
+        if b == 27 { sys(22); }
+    } else if b == 28 {
+        sys(23);
     } else if b == 11 {
         ex("48 89 C6 5F");
         sys(6);

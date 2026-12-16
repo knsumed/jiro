@@ -429,6 +429,13 @@ fn services_start_and_stop() {
 }
 
 #[test]
+fn net_command() {
+    let mut s = Sh::new();
+    assert_eq!(s.run("net").0, Effect::Net);
+    assert_eq!(s.run("net now"), (Effect::None, "usage: net\n".into()));
+}
+
+#[test]
 fn volume_command() {
     let mut s = Sh::new();
     assert_eq!(s.run("volume").0, Effect::Volume(None));

@@ -51,6 +51,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
   kiro now lives at 1 MiB (it was at 64 KiB, below the 640 KiB of the PC's first memory): jiro-boot loads up to 3 MiB of it, room for the network and tabi.
 
+- **M14** done: the network. kiro drives the Intel e1000 card (QEMU's default, and many PCs) and has its own IPv4 stack: ARP, DHCP, ICMP, UDP, DNS and TCP. jsh: `net` shows the address. New programs: `run ping 10.0.2.2` and `run get http://host[:port]/path [file]` (HTTP only; HTTPS comes with TLS). Programs use the network with `connect`, `send`, `receive`, `close`, `ping` and `net_status`.
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -78,6 +80,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![settings: appearance (M13)](docs/m13-settings.png)
 
 ![your own picture as the wallpaper (M13)](docs/m13-wallpaper.png)
+
+![the network: net, ping and get (M14)](docs/m14-network.png)
 
 ## Services
 

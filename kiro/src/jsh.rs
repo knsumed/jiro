@@ -12,9 +12,9 @@ use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::services::Name;
 
-pub const COMMANDS: [&str; 22] = [
+pub const COMMANDS: [&str; 23] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
-    "delete", "move", "disk", "volume", "clear", "about", "jfetch", "history",
+    "delete", "move", "disk", "volume", "net", "clear", "about", "jfetch", "history",
 ];
 
 /// Longest argument text given to a program.
@@ -73,6 +73,8 @@ pub enum Effect {
     StopService(Name),
     /// Show the sound volume, or set it (0-100).
     Volume(Option<u8>),
+    /// Show the network: the card and the addresses.
+    Net,
     /// Show jfetch: what jsh found, and what kiro knows.
     Jfetch(jfetch::Local),
 }
@@ -101,6 +103,7 @@ const HELP: &str = "commands:
   move <from> <to>     move or rename (into <to> if it is a folder)
   disk                 disk size and use
   volume [0-100]       show or set the sound volume
+  net                  the network card and addresses (run ping, run get)
   clear                clear the screen
   about                about jiro
   jfetch               this jiro at a glance (also neofetch, fastfetch)
@@ -232,6 +235,8 @@ impl Shell {
                 _ => out.write_str("usage: volume [0-100]\n"),
             },
             ("volume", ..) => out.write_str("usage: volume [0-100]\n"),
+            ("net", None, _) => return Effect::Net,
+            ("net", ..) => out.write_str("usage: net\n"),
             ("clear", ..) => return Effect::ClearScreen,
             ("jfetch" | "neofetch" | "fastfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
             ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),

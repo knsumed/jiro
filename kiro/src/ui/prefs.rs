@@ -29,6 +29,7 @@ pub struct Hardware {
     pub usb_mice: u32,
     pub ata: bool,
     pub sound: bool,
+    pub network: bool,
     /// Where the files are: "ata0", "ata0, partition 2", "in memory".
     pub disk: &'static str,
     /// The account's name ("" with none).
@@ -36,7 +37,7 @@ pub struct Hardware {
 }
 
 static mut HARDWARE: Hardware =
-    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, ata: false, sound: false, disk: "in memory", user: Name::EMPTY };
+    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, ata: false, sound: false, network: false, disk: "in memory", user: Name::EMPTY };
 
 /// Called once at boot, when the devices are known.
 pub fn set_hardware(h: Hardware) {
@@ -168,6 +169,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         ("usb", "xHCI", h.usb),
         ("disk", "ATA", h.ata),
         ("sound", "AC'97", h.sound),
+        ("network", "e1000", h.network),
         ("nvidia gpu", "", false),
         ("wi-fi", "", false),
         ("bluetooth", "", false),

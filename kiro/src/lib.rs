@@ -22,6 +22,7 @@ pub mod mbr;
 pub mod memory;
 pub mod mixer;
 pub mod mouse;
+pub mod net;
 pub mod region;
 pub mod screen;
 pub mod services;

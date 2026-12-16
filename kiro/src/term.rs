@@ -260,6 +260,7 @@ impl Jyu {
                 let card = if sound::present() { "" } else { " (no sound card)" };
                 let _ = writeln!(Out, "volume: {}%{}", sound::volume(), card);
             }
+            Effect::Net => net_out(),
             Effect::Jfetch(local) => jfetch_out(&local),
             Effect::Start(name) => hajime::start_command(name, &mut Out),
             Effect::StopService(name) => hajime::stop_command(name, &mut Out),
@@ -384,4 +385,24 @@ impl Paint for Painted {
         };
         console::screen().set_color(attr);
     }
+}
+
+/// `net`: the card, then the addresses from DHCP (or that they are coming).
+fn net_out() {
+    use crate::netdev::{self, IpText};
+    if !netdev::present() {
+        let _ = writeln!(Out, "network: no card (kiro knows the Intel e1000)");
+        return;
+    }
+    let _ = match netdev::config() {
+        Some(c) => writeln!(
+            Out,
+            "network: e1000\naddress: {}\nmask:    {}\ngateway: {}\ndns:     {}",
+            IpText(c.ip),
+            IpText(c.mask),
+            IpText(c.gateway),
+            IpText(c.dns)
+        ),
+        None => writeln!(Out, "network: e1000, waiting for an address (DHCP)"),
+    };
 }
