@@ -5,6 +5,7 @@
 #  2. build/jiro-panic.img  reads address 0 and must show the panic screen
 #  3. build/jiro.img again   types keys into jyu (QEMU sendkey) and checks
 #     Tab completion, history (Up) and command output
+#  4. build/jiro.img again   a jsh session: ls, cat, cd, where with Tab on paths
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -60,21 +61,45 @@ boot build/jiro.img keys \
   a b c ret \
   h tab tab ctrl-c \
   up up ret
-serial_has keys "jyu> help"
-serial_has keys "commands: help, clear, about, history"
-serial_has keys "unknown command: abc"
+serial_has keys "jsh> help"
+serial_has keys "commands:"
+serial_has keys "unknown command: abc - type help"
 serial_has keys "help  history"
 serial_has keys "^C"
-n=$(grep -c "^jyu> help$" build/keys.serial 2>/dev/null)
+n=$(grep -c "^jsh> help$" build/keys.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [keys] Up Up Enter ran help again"
-else echo "FAIL [keys] 'jyu> help' submitted $n times, expected 2"; ok=0; fi
-last=$(python3 -c '
+else echo "FAIL [keys] 'jsh> help' submitted $n times, expected 2"; ok=0; fi
+# last_row NAME: last non-empty row of the VGA dump
+last_row() {
+  python3 -c '
 import sys
 d = open(sys.argv[1], "rb").read()
 rows = ["".join(chr(d[(r*80+c)*2]) for c in range(80)).rstrip() for r in range(25)]
-print([r for r in rows if r][-1])' build/keys.vga 2>/dev/null)
-if [ "$last" = "jyu>" ]; then echo "PASS [keys] screen ends with an empty prompt"
+print([r for r in rows if r][-1])' "build/$1.vga" 2>/dev/null
+}
+last=$(last_row keys)
+if [ "$last" = "jsh>" ]; then echo "PASS [keys] screen ends with an empty prompt"
 else echo "FAIL [keys] last screen row is '$last'"; ok=0; fi
+
+# jsh: "ls"; "cat wel"+Tab; "cd /jiro/sys"+Tab; "where"; "cat v"+Tab; "cd .."; "ls"
+boot build/jiro.img shell \
+  l s ret \
+  c a t spc w e l tab ret \
+  c d spc slash j i r o slash s y s tab ret \
+  w h e r e ret \
+  c a t spc v tab ret \
+  c d spc dot dot ret \
+  l s ret
+serial_has shell "welcome.txt  notes.txt"
+serial_has shell "jsh> cat welcome.txt"
+serial_has shell "Welcome to jiro 0.1."
+serial_has shell "jsh> cd /jiro/system/"
+serial_has shell "/jiro/system"
+serial_has shell "jsh> cat version.txt"
+serial_has shell "home/  system/"
+last=$(last_row shell)
+if [ "$last" = "jsh>" ]; then echo "PASS [shell] screen ends with an empty prompt"
+else echo "FAIL [shell] last screen row is '$last'"; ok=0; fi
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

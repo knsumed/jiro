@@ -1,10 +1,11 @@
-//! jyu on screen: the prompt, the input row, command output and the
-//! built-in commands used until jsh arrives (M3).
+//! jyu on screen: the prompt, the input row and command output. Each line
+//! typed is run by jsh.
 
 use core::fmt::{self, Write};
 use core::ptr::addr_of_mut;
 
-use kiro::jyu::complete::{complete, Completion};
+use kiro::jsh::{Effect, Shell};
+use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
 use kiro::keyboard::Key;
@@ -12,13 +13,13 @@ use kiro::screen::Screen;
 
 use crate::{cursor, serial};
 
-const PROMPT: &str = "jyu> ";
-const BUILTINS: [&str; 4] = ["help", "clear", "about", "history"];
+const PROMPT: &str = "jsh> ";
 
 static mut HISTORY: History = History::new();
 
 pub struct Jyu {
     screen: Screen<'static>,
+    shell: Shell,
     editor: LineEditor,
     history: &'static mut History,
     prompt_row: usize,
@@ -26,10 +27,12 @@ pub struct Jyu {
     tabs: u8,
 }
 
-/// Output goes to the screen and to COM1.
-impl Write for Jyu {
+/// Command output: to the screen and to COM1.
+struct Out<'a, 'b>(&'a mut Screen<'b>);
+
+impl Write for Out<'_, '_> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.screen.write_str(s);
+        self.0.write_str(s);
         serial::write_str(s);
         Ok(())
     }
@@ -40,7 +43,7 @@ impl Jyu {
     pub fn new(screen: Screen<'static>) -> Jyu {
         // SAFETY: called once; nothing else uses HISTORY.
         let history = unsafe { &mut *addr_of_mut!(HISTORY) };
-        Jyu { screen, editor: LineEditor::new(), history, prompt_row: 0, tabs: 0 }
+        Jyu { screen, shell: Shell::new(), editor: LineEditor::new(), history, prompt_row: 0, tabs: 0 }
     }
 
     /// Starts a new prompt on the current row.
@@ -109,16 +112,12 @@ impl Jyu {
     }
 
     fn complete(&mut self) {
-        let before = &self.editor.text()[..self.editor.cursor()];
-        if before.contains(' ') {
-            return; // only the command word is completed until jsh exists
-        }
+        let mut before = [0u8; MAX_LINE];
+        let n = self.editor.cursor();
+        before[..n].copy_from_slice(&self.editor.text().as_bytes()[..n]);
+        let before = core::str::from_utf8(&before[..n]).unwrap_or("");
         let mut buf = [0u8; MAX_LINE];
-        let mut word = [0u8; MAX_LINE];
-        let wn = before.len();
-        word[..wn].copy_from_slice(before.as_bytes());
-        let word = core::str::from_utf8(&word[..wn]).unwrap_or("");
-        match complete(word, &BUILTINS, &mut buf) {
+        match self.shell.complete(before, &mut buf) {
             Completion::Unique(n) | Completion::Prefix(n) => {
                 self.editor.insert_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
                 self.redraw();
@@ -127,12 +126,7 @@ impl Jyu {
                 self.tabs += 1;
                 if self.tabs >= 2 {
                     self.end_input_row();
-                    let mut first = true;
-                    for c in BUILTINS.iter().filter(|c| c.starts_with(word)) {
-                        let _ = write!(self, "{}{}", if first { "" } else { "  " }, c);
-                        first = false;
-                    }
-                    let _ = writeln!(self);
+                    self.shell.list_matches(before, &mut Out(&mut self.screen));
                     self.prompt_row = self.screen.position().0;
                     self.redraw();
                 }
@@ -142,33 +136,10 @@ impl Jyu {
     }
 
     fn run(&mut self, line: &str) {
-        let mut words = line.split(' ').filter(|w| !w.is_empty());
-        let Some(cmd) = words.next() else { return };
-        match cmd {
-            "help" => {
-                let _ = writeln!(self, "commands: help, clear, about, history");
-                let _ = writeln!(self, "keys: Up/Down history, Tab complete, Ctrl+C cancel, Ctrl+L clear");
-            }
-            "clear" => {
-                self.screen.clear();
-                self.screen.set_position(0, 0);
-            }
-            "about" => {
-                let _ = writeln!(self, "jiro 0.1 - kiro micro-kernel, jyu terminal");
-            }
-            "history" => {
-                for i in 0..self.history.len() {
-                    let mut buf = [0u8; MAX_LINE];
-                    let entry = self.history.get(i).unwrap_or("");
-                    let n = entry.len();
-                    buf[..n].copy_from_slice(entry.as_bytes());
-                    let entry = core::str::from_utf8(&buf[..n]).unwrap_or("");
-                    let _ = writeln!(self, "{:>4}  {}", i + 1, entry);
-                }
-            }
-            other => {
-                let _ = writeln!(self, "unknown command: {} (jsh arrives in M3)", other);
-            }
+        let effect = self.shell.run(line, self.history, &mut Out(&mut self.screen));
+        if effect == Effect::ClearScreen {
+            self.screen.clear();
+            self.screen.set_position(0, 0);
         }
     }
 }
