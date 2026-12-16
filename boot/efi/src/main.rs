@@ -162,7 +162,7 @@ impl Loader {
 
     /// Reads all of `path` into new pages of `kind` below `below`.
     fn read(&self, fs: *mut FileSystem, path: &str, kind: u32, below: u64) -> Result<(u64, u64), &'static str> {
-        let f = self.open(fs, path).ok_or("a file is missing")?;
+        let f = self.open(fs, path).ok_or(MISSING)?;
         let mut size = 0u64;
         unsafe {
             ((*f).set_position)(f, u64::MAX);
@@ -244,6 +244,7 @@ impl Loader {
 
 const KIRO_PATH: &str = "\\JIRO\\KIRO.BIN";
 const FILES_PATH: &str = "\\JIRO\\DISK.IMG";
+const MISSING: &str = "a file is missing";
 
 /// Room for the memory map: descriptors of up to 64 bytes.
 const MAP_BYTES: usize = 64 * 512;
@@ -260,8 +261,10 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Ok(_) => return l.fail("KIRO.BIN is larger than 384 KiB"),
         Err(e) => return l.fail(e),
     };
+    // No DISK.IMG: an installed jiro, whose files are on the disk itself.
     let files = match l.read(fs, FILES_PATH, JIRO_MEMORY, MAP_LIMIT) {
         Ok(f) => f,
+        Err(MISSING) => (0, 0),
         Err(e) => return l.fail(e),
     };
     let Some((fb, w, h, stride, format)) = l.screen() else {
@@ -271,9 +274,13 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     l.out.num(w as u64);
     l.out.str("x");
     l.out.num(h as u64);
-    l.out.str(", files ");
-    l.out.num(files.1 / 1024);
-    l.out.str(" KiB\n");
+    if files.1 == 0 {
+        l.out.str(", files: on the disk\n");
+    } else {
+        l.out.str(", files ");
+        l.out.num(files.1 / 1024);
+        l.out.str(" KiB\n");
+    }
     let rsdp = l.rsdp();
 
     // The map, in a buffer taken now: nothing may be allocated between
@@ -352,7 +359,8 @@ unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u6
     core::ptr::copy_nonoverlapping(regions.as_ptr(), info.add(8) as *mut Region, n);
     let x = info.add(0x800);
     (x as *mut u32).write(MAGIC_EXTRA);
-    (x.add(4) as *mut u32).write(1 | 2 | 4);
+    let has_files = if files.1 != 0 { 2 } else { 0 };
+    (x.add(4) as *mut u32).write(1 | has_files | 4);
     (x.add(8) as *mut u64).write(fb.0);
     (x.add(16) as *mut u32).write(fb.1);
     (x.add(20) as *mut u32).write(fb.2);

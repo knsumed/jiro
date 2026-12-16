@@ -112,6 +112,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             let u = files.usage();
             writeln!(log, "disk: {} MiB, {} files", u.sectors as u64 * 512 / MIB, u.files)
         }
+        disk::Mounted::Partition => {
+            let u = files.usage();
+            writeln!(log, "disk: {} MiB, {} files (partition 2)", u.sectors as u64 * 512 / MIB, u.files)
+        }
         disk::Mounted::Image => {
             writeln!(log, "disk: in memory, {} files (changes are lost at power off)", files.usage().files)
         }

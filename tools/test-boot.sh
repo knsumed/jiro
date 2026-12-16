@@ -153,7 +153,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 32 files"
+serial_has normal "disk: 4 MiB, 34 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
@@ -237,7 +237,7 @@ BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img uefi $(keys "ls" "writ
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 32 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 34 files (changes are lost at power off)"
 serial_has uefi "chime.wav  notes.txt  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -251,7 +251,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 32 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 34 files (changes are lost at power off)"
   serial_has "iso-$how" "chime.wav  notes.txt  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -534,6 +534,25 @@ serial_has hostile "/jiro/system/x.txt -1"
 serial_has hostile "/jiro/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
+
+# partition: the disk of an installed jiro, an MBR with the EFI partition
+# and jfs from sector 34816; kiro finds the jfs partition (BIOS boot here).
+python3 -c '
+import struct, sys
+disk = bytearray(64 << 20)
+def entry(kind, start, n):
+    return bytes([0, 0xFE, 0xFF, 0xFF, kind, 0xFE, 0xFF, 0xFF]) + struct.pack("<II", start, n)
+disk[446:478] = entry(0xEF, 2048, 32768) + entry(0x4A, 34816, len(disk) // 512 - 34816)
+disk[510:512] = b"\x55\xaa"
+jfs = open(sys.argv[1], "rb").read()
+disk[34816 * 512:34816 * 512 + len(jfs)] = jfs
+open(sys.argv[2], "wb").write(disk)' build/jiro-disk.img build/part-disk.img
+# shellcheck disable=SC2046
+BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
+BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "cat /jiro/home/p.txt")
+serial_has partition "disk: 4 MiB, 34 files (partition 2)"
+serial_has partition "paint.jx"
+serial_has partition2 "kept"
 
 # login: a disk with an account (pao, password jiro-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys

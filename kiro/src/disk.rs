@@ -53,20 +53,32 @@ impl Image {
 
 pub enum Drive {
     Ata(Ata),
+    /// Part of the ATA disk: `sectors` sectors from `start` (the jfs
+    /// partition of an installed jiro).
+    Part { ata: Ata, start: u32, sectors: u32 },
     Ram(RamDisk),
     Image(Image),
 }
 
 impl Drive {
     pub fn in_memory(&self) -> bool {
-        !matches!(self, Drive::Ata(_))
+        matches!(self, Drive::Ram(_) | Drive::Image(_))
     }
+}
+
+/// The disk sector of partition sector `lba`, if it is inside.
+fn in_part(start: u32, sectors: u32, lba: u32) -> Result<u32, Error> {
+    if lba >= sectors {
+        return Err(Error::Io);
+    }
+    start.checked_add(lba).ok_or(Error::Io)
 }
 
 impl Disk for Drive {
     fn sectors(&self) -> u32 {
         match self {
             Drive::Ata(a) => a.sectors(),
+            Drive::Part { sectors, .. } => *sectors,
             Drive::Ram(_) => RAM_FRAMES as u32 * SECTORS_PER_FRAME,
             Drive::Image(i) => i.sectors,
         }
@@ -75,6 +87,7 @@ impl Disk for Drive {
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         match self {
             Drive::Ata(a) => a.read(lba, buf).map_err(|_| Error::Io),
+            Drive::Part { ata, start, sectors } => ata.read(in_part(*start, *sectors, lba)?, buf).map_err(|_| Error::Io),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
@@ -91,6 +104,7 @@ impl Disk for Drive {
     fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
         match self {
             Drive::Ata(a) => a.write(lba, buf).map_err(|_| Error::Io),
+            Drive::Part { ata, start, sectors } => ata.write(in_part(*start, *sectors, lba)?, buf).map_err(|_| Error::Io),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
@@ -106,7 +120,7 @@ impl Disk for Drive {
 
     fn flush(&mut self) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => a.flush().map_err(|_| Error::Io),
+            Drive::Ata(a) | Drive::Part { ata: a, .. } => a.flush().map_err(|_| Error::Io),
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
         }
     }
@@ -143,6 +157,8 @@ fn table() -> &'static mut Table {
 /// Why the files are in memory, when they are.
 pub enum Mounted {
     Disk,
+    /// The jfs partition of an installed jiro.
+    Partition,
     /// The image from jiro-boot.
     Image,
     /// An image was given but cannot be used (not jfs, or not where kiro
@@ -192,7 +208,15 @@ pub fn mount(
         None => (ram(frames), Mounted::NoDisk),
         Some(ata) => match Volume::mount(Drive::Ata(ata), table()) {
             Ok(v) => (v, Mounted::Disk),
-            Err(Error::NotJfs) => (ram(frames), Mounted::NotJfs),
+            Err(Error::NotJfs) => match partition(ata) {
+                Some(part) => match Volume::mount(part, table()) {
+                    Ok(v) => (v, Mounted::Partition),
+                    Err(Error::NotJfs) => (ram(frames), Mounted::NotJfs),
+                    Err(Error::Io) => (ram(frames), Mounted::Unreadable),
+                    Err(_) => (ram(frames), Mounted::BadTable),
+                },
+                None => (ram(frames), Mounted::NotJfs),
+            },
             Err(Error::Io) => (ram(frames), Mounted::Unreadable),
             Err(_) => (ram(frames), Mounted::BadTable),
         },
@@ -200,6 +224,28 @@ pub fn mount(
     // SAFETY: called once, at boot; VOLUME is never read before this.
     let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
     (slot.write(volume), how)
+}
+
+/// The jfs partition the disk's table names, if it has one.
+fn partition(ata: Ata) -> Option<Drive> {
+    let mut sector0 = [0u8; SECTOR];
+    ata.read(0, &mut sector0).ok()?;
+    let (start, sectors) = kiro::mbr::find_jfs(&sector0, ata.sectors())?;
+    Some(Drive::Part { ata, start, sectors })
+}
+
+static mut TARGET_TABLE: Table = Table::new();
+static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A new, empty jfs on `sectors` sectors of `ata` from `start`: where the
+/// installer puts jiro. Once per boot (it has one table).
+pub fn format_target(ata: Ata, start: u32, sectors: u32) -> Result<Files, Error> {
+    if TARGET_TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        return Err(Error::Io);
+    }
+    // SAFETY: taken once, just above.
+    let t = unsafe { &mut *addr_of_mut!(TARGET_TABLE) };
+    Volume::format(Drive::Part { ata, start, sectors }, t)
 }
 
 fn ram(frames: &mut FrameAllocator) -> Files {

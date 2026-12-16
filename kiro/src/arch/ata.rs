@@ -30,8 +30,11 @@ const FLUSH: u8 = 0xE7;
 const TIMEOUT: u32 = 1_000_000;
 const MAX_LBA28: u32 = 1 << 28;
 
+#[derive(Clone, Copy)]
 pub struct Ata {
     sectors: u32,
+    /// The model, as the disk names itself (IDENTIFY words 27-46).
+    model: [u8; 40],
 }
 
 #[derive(Debug)]
@@ -93,12 +96,24 @@ impl Ata {
             if sectors == 0 {
                 return None;
             }
-            Some(Ata { sectors })
+            // Two characters a word, the first in the high byte.
+            let mut model = [b' '; 40];
+            for (i, w) in words[27..47].iter().enumerate() {
+                let [hi, lo] = w.to_be_bytes();
+                model[2 * i] = if hi.is_ascii_graphic() { hi } else { b' ' };
+                model[2 * i + 1] = if lo.is_ascii_graphic() { lo } else { b' ' };
+            }
+            Some(Ata { sectors, model })
         }
     }
 
     pub fn sectors(&self) -> u32 {
         self.sectors
+    }
+
+    /// "QEMU HARDDISK", spaces trimmed (printable ASCII only).
+    pub fn model(&self) -> &str {
+        core::str::from_utf8(&self.model).unwrap_or("").trim()
     }
 
     fn command(&self, lba: u32, cmd: u8) -> Result<(), IoError> {

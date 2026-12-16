@@ -27,7 +27,6 @@ for src in programs/*.jl; do
   build/jxrun build/jlc3.jx "$src" "build/root/jiro/system/programs/$(basename "$src" .jl).jx"
   cp "$src" build/root/jiro/system/source/
 done
-jfs/target/release/mkjfs build/jiro-disk.img build/root
 
 IMG=${IMG:-build/jiro.img}
 features=()
@@ -46,10 +45,22 @@ cat build/stage1.bin build/stage2.bin build/kiro.bin > "$IMG"
 truncate -s $((512 + 2048 + KIRO_MAX)) "$IMG"
 echo "built $IMG (kiro: $size bytes)"
 
-# jiro-boot for UEFI, and build/esp: the files it reads, as on the jiro.iso
-# volume (EFI/BOOT/BOOTX64.EFI, JIRO/KIRO.BIN, JIRO/DISK.IMG).
+# The files disk, with jiro-boot for UEFI and kiro in /jiro/system/boot (the
+# installer copies them to the disk it installs on). A test kiro
+# (KIRO_FEATURES) leaves the files disk as it is.
 if [ -z "${KIRO_FEATURES:-}" ]; then
   (cd boot/efi && cargo build --release --target x86_64-unknown-uefi --quiet)
+  mkdir -p build/root/jiro/system/boot
+  cp boot/efi/target/x86_64-unknown-uefi/release/jiro-boot-efi.efi build/root/jiro/system/boot/bootx64.efi
+  cp build/kiro.bin build/root/jiro/system/boot/kiro.bin
+  jfs/target/release/mkjfs build/jiro-disk.img build/root
+elif [ ! -f build/jiro-disk.img ]; then
+  jfs/target/release/mkjfs build/jiro-disk.img build/root
+fi
+
+# build/esp: the files jiro-boot for UEFI reads, as on the jiro.iso volume
+# (EFI/BOOT/BOOTX64.EFI, JIRO/KIRO.BIN, JIRO/DISK.IMG).
+if [ -z "${KIRO_FEATURES:-}" ]; then
   rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/JIRO
   cp boot/efi/target/x86_64-unknown-uefi/release/jiro-boot-efi.efi build/esp/EFI/BOOT/BOOTX64.EFI
   cp build/kiro.bin build/esp/JIRO/KIRO.BIN
