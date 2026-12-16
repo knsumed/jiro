@@ -10,8 +10,12 @@
 #     crash) and checks jsh still works after a crash
 #  6. files: write, add, make, move, cat, disk on the jfs disk; then a second
 #     boot on the same disk still has the file; then a boot with no disk
+#  7. selfhost: jlc compiles a program, then itself, inside jiro
+#  8. hostile: programs from tests/hostile that try to hurt the kernel (the
+#     direction flag, registers after a syscall, memory not given back)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
-# disk image (kept between boots) or is "none".
+# disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
+# after the last key (seconds, default 1).
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -30,7 +34,7 @@ boot() {
   esac
   { sleep 3
     for k in "$@"; do echo "sendkey $k"; sleep 0.15; done
-    sleep 1; echo "pmemsave 0xb8000 4000 build/$name.vga"; sleep 1; echo "quit"; } |
+    sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"; sleep 1; echo "quit"; } |
     timeout 60 qemu-system-x86_64 "${drives[@]}" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
@@ -65,7 +69,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 7 files"
+serial_has normal "disk: 4 MiB, 16 files"
 serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
@@ -189,6 +193,39 @@ else echo "FAIL [nodisk] 'hi' printed $n times, expected 1"; ok=0; fi
 for f in files persist nodisk; do
   if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
+
+# selfhost: the compiler on the disk compiles hello, then itself; the copy it
+# makes in jiro is the same file as the one built on the host.
+# shellcheck disable=SC2046
+BOOT_WAIT=20 boot build/jiro.img selfhost $(keys "run jlc /jiro/system/source/hello.jl hi.jx" "run hi" \
+  "run jlc /jiro/system/source/jlc.jl j2.jx" "run same j2.jx /jiro/system/programs/jlc.jx" "ls")
+serial_has selfhost "Hello jiro"
+n=$(grep -c "^same$" build/selfhost.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in jiro is the same as jlc built on the host"
+else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
+serial_has selfhost "notes.txt  welcome.txt  hi.jx  j2.jx"
+if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
+
+# hostile: programs that attack the kernel, on their own disk.
+rm -rf build/hostile-root && cp -r build/root build/hostile-root
+hp=build/hostile-root/jiro/system/programs
+for f in flags regs; do nasm -f bin -i tests/hostile/ -o "$hp/$f.jx" "tests/hostile/$f.asm"; done
+build/jxrun build/jlc3.jx tests/hostile/hog.jl "$hp/hog.jx"
+rm -f build/hostile-disk.img
+jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "run flags" "ls" "run regs" \
+  "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "where")
+n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [hostile] a program's direction flag does not reach the kernel"
+else echo "FAIL [hostile] 'flags ok' printed $n times, expected 2"; ok=0; fi
+serial_has hostile "notes.txt  welcome.txt"
+serial_has hostile "registers kept"
+n=$(grep -c "^hog ok$" build/hostile.serial 2>/dev/null)
+if [ "$n" = 8 ]; then echo "PASS [hostile] memory comes back after each program"
+else echo "FAIL [hostile] 'hog ok' printed $n times, expected 8"; ok=0; fi
+serial_has hostile "jsh> where"
+if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

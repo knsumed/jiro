@@ -13,13 +13,14 @@ Design: see `docs/superpowers/specs/2026-12-15-jiro-design.md`; what comes next:
 
 ## Build and run
 
-Needs: `nasm`, Rust with the `x86_64-unknown-none` target, `objcopy`, `qemu-system-x86_64`.
+Needs: `nasm`, a C compiler (`cc`), Rust with the `x86_64-unknown-none` target, `objcopy`, `qemu-system-x86_64`.
 
 ```
 rustup target add x86_64-unknown-none
 tools/build.sh        # -> build/jiro.img (boot) and build/jiro-disk.img (files)
 tools/run-qemu.sh     # boot in a QEMU window (JIRO_CURSES=1 for text mode); your files: build/my-disk.img
-tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk
+tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, hostile programs
+tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fixpoint, error messages
 (cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/, jlc/, and jfs/: cargo test --features std)
 ```
 
@@ -32,10 +33,13 @@ tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, progr
 - **M4** done (**v0.1**): programs. `jlc`, the stage-0 jiro-lang compiler, turns `programs/*.jl` into `.jx` files; the build puts them in `/jiro/system/programs`. `run hello` loads the program into its own pages, runs it in ring 3 with syscalls on `int 0x4a` (print, print_int, exit), and gets back to jsh when it exits. A crashing program is stopped and jiro keeps going.
 
 - **M5** done: jfs, the file system on disk. kiro has its own ATA disk driver; `/jiro` lives on a second virtual disk and survives reboots. New jsh commands: `write`, `add`, `make`, `delete`, `move`, `disk`. Programs are loaded from the disk. With no usable disk, jiro boots on a RAM disk and says so. jiro-boot now loads up to 128 KiB of kiro.
+- **M6** done: jiro-lang compiles itself. `programs/jlc.jl` is the compiler written in jiro-lang (stage 1); it makes the same bytes as the Rust stage 0 and compiles itself to itself. The build starts from the committed seed `bootstrap/jlc.jx`. Inside jiro: `run jlc /jiro/system/source/hello.jl hi.jx`, then `run hi`. New syscalls for memory, files and program arguments; the language gains `bytes`, indexing, globals, constants and char literals. Security fixes from a review of kiro: the direction flag, registers after a syscall, x87 state, freed memory, and jfs tables that lie.
 
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
+
+![jlc compiling itself inside jiro (M6)](docs/m6-selfhost.png)
 
 ## jfs (the jiro file system)
 
@@ -55,7 +59,7 @@ file 82 271 /jiro/home/welcome.txt
 
 A write never overwrites live data: the new content goes to free sectors, then the table is rewritten. No journal yet. `jfs/` is shared by kiro and `mkjfs`, the host tool that builds the disk from `root/`. To start your disk again from scratch, delete `build/my-disk.img`.
 
-## jiro-lang (stage 0)
+## jiro-lang
 
 ```
 // programs/count.jl
@@ -76,7 +80,9 @@ fn main() {
 }
 ```
 
-Types: `int` (64-bit), `bool`, `text`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`. Built-ins: `print`, `print_int`, `exit`. Compile by hand with `jlc/target/release/jlc programs/hello.jl -o build/programs/hello.jx` (`tools/build.sh` does it for every program). Stage 0 is written in Rust; jiro-lang is meant to compile itself in M6.
+Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file`, `args`.
+
+The compiler is `programs/jlc.jl`, in jiro-lang: `jlc <input.jl> <output.jx>`. In jiro, `run jlc ...`; on the host, `build/jxrun build/jlc3.jx programs/hello.jl hello.jx` (`jxrun` runs a `.jx` on Linux; `tools/build.sh` builds it and compiles every program). The build starts from the seed `bootstrap/jlc.jx` and checks that jlc compiles itself to itself; after changing `jlc.jl`, refresh the seed with `tools/bootstrap.sh`. `jlc/` is stage 0, the first compiler, in Rust: it made the first seed and `tools/test-jl.sh` checks that both stages agree byte for byte.
 
 The `.jx` format: a 32-byte header (magic `JX 01 00`, entry, image size, zeroed size, stack size), then the image, loaded at `0x4000_0000`. See `jx/src/lib.rs`.
 

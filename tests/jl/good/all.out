@@ -1,0 +1,20 @@
+add 7
+ops 40
+neg div -3
+neg rem -2
+fact 2432902008176640000
+plus minus zero
+counter 5
+logic ok
+short ok
+len 4
+char 105
+chars 281
+hi
+slot 123456789
+len bytes 16
+ok
+escapes 8
+args 0
+missing -1
+done

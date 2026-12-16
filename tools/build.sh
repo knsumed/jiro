@@ -9,12 +9,23 @@ mkdir -p build
 nasm -f bin boot/stage1.asm -o build/stage1.bin
 nasm -f bin boot/stage2.asm -o build/stage2.bin
 
-# Data disk: root/ plus programs/*.jl compiled by jlc into /jiro/system/programs.
-(cd jlc && cargo build --release --quiet)
+# Data disk: root/ plus programs/*.jl compiled into /jiro/system/programs and
+# their sources in /jiro/system/source. The compiler is jlc itself (stage 1,
+# programs/jlc.jl), started from the committed seed bootstrap/jlc.jx and run
+# on the host by jxrun: seed -> jlc2 -> jlc3, and jlc2 must equal jlc3.
+cc -O2 -Wall -o build/jxrun tools/jxrun.c
 (cd jfs && cargo build --release --quiet --features std --bin mkjfs)
-rm -rf build/root && cp -r root build/root && mkdir -p build/root/jiro/system/programs
+build/jxrun bootstrap/jlc.jx programs/jlc.jl build/jlc2.jx
+build/jxrun build/jlc2.jx programs/jlc.jl build/jlc3.jx
+if ! cmp -s build/jlc2.jx build/jlc3.jx; then
+  echo "error: jlc does not compile itself to itself (build/jlc2.jx != build/jlc3.jx)" >&2
+  exit 1
+fi
+rm -rf build/root && cp -r root build/root
+mkdir -p build/root/jiro/system/programs build/root/jiro/system/source
 for src in programs/*.jl; do
-  jlc/target/release/jlc "$src" -o "build/root/jiro/system/programs/$(basename "$src" .jl).jx"
+  build/jxrun build/jlc3.jx "$src" "build/root/jiro/system/programs/$(basename "$src" .jl).jx"
+  cp "$src" build/root/jiro/system/source/
 done
 jfs/target/release/mkjfs build/jiro-disk.img build/root
 
