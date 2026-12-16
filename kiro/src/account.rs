@@ -147,6 +147,14 @@ fn hex_into(s: &str, out: &mut [u8]) -> Result<(), Damaged> {
     Ok(())
 }
 
+/// What kiro makes of a missing account file. Every installed jiro has
+/// one (the installer writes it before anything else), so on an installed
+/// disk a missing file is a damaged one: no one gets in. Elsewhere (the USB
+/// stick, a development disk) there is simply no account.
+pub fn when_missing(installed: bool) -> Option<Result<Account, Damaged>> {
+    installed.then_some(Err(Damaged))
+}
+
 /// Reads the file: exactly the five lines, in order (a last newline is
 /// allowed). Anything else is damaged.
 pub fn parse(text: &[u8]) -> Result<Account, Damaged> {

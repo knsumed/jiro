@@ -380,6 +380,11 @@ impl Shell {
                 _ => return fail(out, "move", Error::TooLong, to),
             }
         }
+        // Checked again with the name kept: a folder's file can be the
+        // account file.
+        if fs::is_private(dst.as_str()) || fs::holds_private(dst.as_str()) {
+            return private(out, "move");
+        }
         match vol.rename(src.as_str(), dst.as_str()) {
             Ok(()) => Ok(()),
             Err(Error::Exists) => fail(out, "move", Error::Exists, dst.as_str()),

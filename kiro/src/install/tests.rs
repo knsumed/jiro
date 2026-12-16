@@ -186,3 +186,27 @@ fn the_time_left() {
     assert_eq!(minutes_left(10_000, 50, 100), Some(1));
     assert_eq!(minutes_left(60_000, 25, 100), Some(3));
 }
+
+#[test]
+fn a_stopped_install_never_starts_without_the_account() {
+    let mut src = source();
+    let disk = Shared::disk(mbr::MIN_SECTORS);
+    let mut job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
+    let mut steps = 0;
+    while job.phase() != Phase::Copy {
+        assert_eq!(job.step(&mut src), State::Working);
+        steps += 1;
+        assert!(steps < 10_000);
+    }
+    for _ in 0..6 {
+        job.step(&mut src);
+    }
+    // Power off here: the disk has no table yet, so it does not start as
+    // an installed jiro, and its jfs already has the account.
+    let mut first = [0u8; SECTOR];
+    disk.clone().read(0, &mut first).unwrap();
+    assert_eq!(mbr::find_jfs(&first, mbr::MIN_SECTORS), None);
+    let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+    let a = account::parse(&read_all(&mut v, account::PATH)).unwrap();
+    assert!(account::check(&a, b"jiro-test"));
+}

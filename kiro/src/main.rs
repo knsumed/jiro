@@ -107,6 +107,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
     let (files, mounted) = disk::mount(&mut frames, extra.files, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
+    let installed = matches!(mounted, disk::Mounted::Partition);
     let memory_only = " - files are kept in memory only";
     let _ = match mounted {
         disk::Mounted::Disk => {
@@ -152,7 +153,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     // The account, if this jiro has one: then no one gets past the login
     // without its password.
-    let account = read_account();
+    let account = read_account(installed);
     let gate = match &account {
         Some(a) => {
             let name = a.as_ref().ok().map(|a| a.name());
@@ -215,10 +216,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
 /// The account file: `None` if there is none, `Some(Err)` if it cannot be
 /// read or is damaged (no one gets in then).
-fn read_account() -> Option<Result<kiro::account::Account, kiro::account::Damaged>> {
+fn read_account(installed: bool) -> Option<Result<kiro::account::Account, kiro::account::Damaged>> {
     let mut buf = [0u8; kiro::account::FILE_MAX + 1];
     match disk::files().read(kiro::account::PATH, 0, &mut buf) {
-        Err(jfs::Error::NotFound) => None,
+        Err(jfs::Error::NotFound) => kiro::account::when_missing(installed),
         Ok(n) => Some(kiro::account::parse(&buf[..n])),
         Err(_) => Some(Err(kiro::account::Damaged)),
     }

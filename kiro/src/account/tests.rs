@@ -82,3 +82,9 @@ fn damaged_files_are_refused() {
     let long_name = good.replacen("name pao", &format!("name {}", "a".repeat(300)), 1);
     assert_eq!(parse(long_name.as_bytes()), Err(Damaged));
 }
+
+#[test]
+fn an_installed_jiro_without_its_account_lets_no_one_in() {
+    assert!(matches!(when_missing(true), Some(Err(Damaged))));
+    assert!(when_missing(false).is_none());
+}

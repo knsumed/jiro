@@ -144,7 +144,7 @@ impl Installer {
             focus: Field::Name,
             error,
             progress: (0, 1),
-            phase: Phase::Table,
+            phase: Phase::Esp,
             files: (0, 0),
             left: None,
             failed: None,
@@ -295,6 +295,7 @@ impl Installer {
 
     pub fn click(&mut self, x: i32, y: i32) -> Action {
         if close_button().contains(x, y) && self.can_close() {
+            self.clear_passwords();
             return Action::Close;
         }
         if next_button().contains(x, y) {
@@ -647,14 +648,13 @@ fn draw_install(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
     }
 
     // One line per phase, up to the current one.
-    let log = Rect::new(p.x, ty + CELL_H + 14, p.w, 5 * 19 + 16);
+    let log = Rect::new(p.x, ty + CELL_H + 14, p.w, 4 * 19 + 16);
     c.frame(log, DARK_LINE);
-    let lines: [(Phase, &str); 5] = [
-        (Phase::Table, "partition table"),
+    let lines: [(Phase, &str); 4] = [
         (Phase::Esp, "efi partition"),
-        (Phase::Jfs, "jfs"),
+        (Phase::Jfs, "jfs and the account"),
         (Phase::Copy, "copying files"),
-        (Phase::Account, "account"),
+        (Phase::Table, "partition table"),
     ];
     let mut ly = log.y + 8;
     for (phase, label) in lines {

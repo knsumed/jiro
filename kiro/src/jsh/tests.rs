@@ -237,6 +237,15 @@ fn the_account_file_is_private() {
 }
 
 #[test]
+fn no_account_file_moved_into_place() {
+    let mut sh = Sh::new();
+    sh.run("write /jiro/home/account.txt jiro account 1");
+    assert_eq!(sh.out(&["move /jiro/home/account.txt /jiro/system"]), "move: the account file is private\n");
+    assert_eq!(sh.out(&["cat /jiro/home/account.txt"]), "jiro account 1\n");
+    assert_eq!(sh.out(&["ls /jiro/system"]).contains("account.txt"), false);
+}
+
+#[test]
 fn protected_paths() {
     assert_eq!(sh(&["delete /jiro"]), "delete: can't change /jiro\n");
     assert_eq!(sh(&["delete /"]), "delete: can't change /\n");

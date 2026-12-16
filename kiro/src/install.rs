@@ -1,6 +1,13 @@
-//! Puts jiro on a disk: the partition table (`mbr`), the EFI partition
-//! (`esp`), a new jfs with the files of the running jiro, then the account.
-//! One small piece per `step`, so the installer's screen keeps moving.
+//! Puts jiro on a disk: the EFI partition (`esp`), a new jfs with the
+//! account at once, the files of the running jiro, and last the partition
+//! table (`mbr`). One small piece per `step`, so the installer's screen
+//! keeps moving.
+//!
+//! The order matters: until the table is written the disk does not start
+//! as an installed jiro, and its jfs never lacks the account (a jfs with no
+//! account would start with no password). Files are filled after they are
+//! reserved, so a stopped install can leave old sectors of the disk in one;
+//! only the account's owner sees them.
 //!
 //! The source is the jfs jiro started from (the image on the USB stick);
 //! jiro-boot and kiro come from its `/jiro/system/boot`. The account file
@@ -16,6 +23,7 @@ mod tests;
 
 pub const EFI_PATH: &str = "/jiro/system/boot/bootx64.efi";
 pub const KIRO_PATH: &str = "/jiro/system/boot/kiro.bin";
+const SYSTEM: &str = "/jiro/system";
 /// Bytes of a file copied per step.
 pub const CHUNK: usize = 8192;
 /// Sectors of the EFI partition written per step.
@@ -25,11 +33,11 @@ const MAX_DEPTH: usize = MAX_PATH / 2;
 /// What the job is doing, in order; the installer shows one line each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Phase {
-    Table,
     Esp,
+    /// The jfs and the account.
     Jfs,
     Copy,
-    Account,
+    Table,
     Done,
 }
 
@@ -201,7 +209,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             vol: None,
             account,
             files,
-            phase: Phase::Table,
+            phase: Phase::Esp,
             state: State::Working,
             esp_next: 0,
             esp_end,
@@ -245,12 +253,6 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
 
     fn next<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
         match self.phase {
-            Phase::Table => {
-                let t = mbr::table(self.whole.sectors());
-                self.whole.write(0, &t).map_err(why)?;
-                self.done += 1;
-                self.phase = Phase::Esp;
-            }
             Phase::Esp => {
                 let end = (self.esp_next + ESP_BATCH).min(self.esp_end);
                 for lba in self.esp_next..end {
@@ -275,17 +277,22 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             }
             Phase::Jfs => {
                 let (t, table) = self.target.take().ok_or("cannot write jfs")?;
-                self.vol = Some(Volume::format(t, table).map_err(why)?);
-                self.done += 1;
-                self.phase = Phase::Copy;
-            }
-            Phase::Copy => self.copy(src)?,
-            Phase::Account => {
-                let v = self.vol.as_mut().ok_or("cannot write jfs")?;
+                let mut v = Volume::format(t, table).map_err(why)?;
+                v.make_folder(SYSTEM).map_err(why)?;
                 let mut text = [0u8; account::FILE_MAX];
                 let n = account::write(&self.account, &mut text);
                 v.write(account::PATH, &text[..n]).map_err(why)?;
+                self.vol = Some(v);
+                self.done += 2;
+                self.phase = Phase::Copy;
+            }
+            Phase::Copy => self.copy(src)?,
+            Phase::Table => {
+                let v = self.vol.as_mut().ok_or("cannot write jfs")?;
                 v.disk().flush().map_err(why)?;
+                let t = mbr::table(self.whole.sectors());
+                self.whole.write(0, &t).map_err(why)?;
+                self.whole.flush().map_err(why)?;
                 self.done += 1;
                 self.phase = Phase::Done;
                 self.state = State::Done;
@@ -314,7 +321,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             return Ok(());
         }
         match self.walk.next(src) {
-            None => self.phase = Phase::Account,
+            None => self.phase = Phase::Table,
             Some(Kind::Folder) => {
                 match v.make_folder(self.walk.item()) {
                     Ok(()) | Err(Error::Exists) => {}
