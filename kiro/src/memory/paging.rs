@@ -5,6 +5,8 @@ use super::PAGE;
 
 pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 2;
+/// The page can be used by programs (ring 3).
+pub const USER: u64 = 4;
 
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -60,7 +62,8 @@ impl PageTables {
             } else {
                 let next = fa.alloc().ok_or(MapError::OutOfFrames)?;
                 *mem.table(next) = [0; 512];
-                mem.table(table)[i] = next | PRESENT | WRITABLE;
+                // Intermediate entries allow everything; the page entry decides.
+                mem.table(table)[i] = next | PRESENT | WRITABLE | USER;
                 next
             };
         }
@@ -71,6 +74,42 @@ impl PageTables {
         }
         pt[i] = phys | flags | PRESENT;
         Ok(())
+    }
+
+    /// Removes the mapping of the page at `virt`; returns the frame it used.
+    /// The caller flushes the TLB.
+    pub fn unmap(&mut self, mem: &mut impl PhysMem, virt: u64) -> Option<u64> {
+        let mut table = self.root;
+        for level in (1..=3).rev() {
+            let entry = mem.table(table)[index(virt, level)];
+            if entry & PRESENT == 0 {
+                return None;
+            }
+            table = entry & ADDR_MASK;
+        }
+        let pt = mem.table(table);
+        let i = index(virt, 0);
+        if pt[i] & PRESENT == 0 {
+            return None;
+        }
+        let frame = pt[i] & ADDR_MASK;
+        pt[i] = 0;
+        Some(frame)
+    }
+
+    /// Flags of the entries leading to `virt` (PML4, PDPT, PD) and of the page.
+    pub fn entry_flags(&self, mem: &mut impl PhysMem, virt: u64) -> [u64; 4] {
+        let mut flags = [0; 4];
+        let mut table = self.root;
+        for (n, level) in (0..=3).rev().enumerate() {
+            let entry = mem.table(table)[index(virt, level)];
+            flags[n] = entry & !ADDR_MASK;
+            if entry & PRESENT == 0 {
+                break;
+            }
+            table = entry & ADDR_MASK;
+        }
+        flags
     }
 
     /// Physical address for `virt`, or `None` when it is not mapped.
@@ -159,5 +198,31 @@ mod tests {
         // root uses the only frame; the first map needs three more tables.
         let (mut mem, mut fa, mut pt) = setup(1);
         assert_eq!(pt.map(&mut mem, &mut fa, 0x1000, 0x1000, 0), Err(MapError::OutOfFrames));
+    }
+
+    #[test]
+    fn unmap_returns_frame() {
+        let (mut mem, mut fa, mut pt) = setup(16);
+        pt.map(&mut mem, &mut fa, 0x4000_0000, 0x9000, WRITABLE | USER).unwrap();
+        assert_eq!(pt.unmap(&mut mem, 0x4000_0000), Some(0x9000));
+        assert_eq!(pt.translate(&mut mem, 0x4000_0000), None);
+        assert_eq!(pt.unmap(&mut mem, 0x4000_0000), None);
+        assert_eq!(pt.unmap(&mut mem, 0x7000_0000_0000), None);
+        // the page can be mapped again
+        pt.map(&mut mem, &mut fa, 0x4000_0000, 0xA000, WRITABLE | USER).unwrap();
+        assert_eq!(pt.translate(&mut mem, 0x4000_0000), Some(0xA000));
+    }
+
+    #[test]
+    fn user_flag_on_intermediates() {
+        let (mut mem, mut fa, mut pt) = setup(16);
+        pt.map(&mut mem, &mut fa, 0x1000, 0x1000, WRITABLE).unwrap();
+        pt.map(&mut mem, &mut fa, 0x4000_0000, 0x9000, WRITABLE | USER).unwrap();
+        // Intermediate entries allow user access; the leaf decides.
+        let k = pt.entry_flags(&mut mem, 0x1000);
+        assert!(k[..3].iter().all(|f| f & USER != 0));
+        assert_eq!(k[3] & USER, 0);
+        let u = pt.entry_flags(&mut mem, 0x4000_0000);
+        assert!(u.iter().all(|f| f & USER != 0));
     }
 }

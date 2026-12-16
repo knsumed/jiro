@@ -3,6 +3,8 @@
 use super::{align_down, align_up, MemRegion, PAGE, USABLE};
 
 const MAX_RANGES: usize = 64;
+/// Freed frames kept for reuse; beyond this, freed frames are lost.
+const MAX_FREED: usize = 1024;
 
 /// Hands out 4 KiB physical frames, lowest address first. Frames are never
 /// returned in M1 (no `free` yet).
@@ -14,6 +16,8 @@ pub struct FrameAllocator {
     cur: usize,
     next: u64,
     max_phys: u64,
+    freed: [u64; MAX_FREED],
+    freed_count: usize,
 }
 
 impl FrameAllocator {
@@ -27,6 +31,8 @@ impl FrameAllocator {
             cur: 0,
             next: 0,
             max_phys: 0,
+            freed: [0; MAX_FREED],
+            freed_count: 0,
         };
 
         // 1. Usable entries, clipped to the floor and aligned inward.
@@ -84,6 +90,10 @@ impl FrameAllocator {
 
     /// Next free frame (page-aligned physical address), or `None` when memory is exhausted.
     pub fn alloc(&mut self) -> Option<u64> {
+        if self.freed_count > 0 {
+            self.freed_count -= 1;
+            return Some(self.freed[self.freed_count]);
+        }
         while self.cur < self.count {
             if self.next < self.ranges[self.cur].1 {
                 let f = self.next;
@@ -98,16 +108,25 @@ impl FrameAllocator {
         None
     }
 
+    /// Gives a frame back; it is handed out again before any new one.
+    pub fn free(&mut self, frame: u64) {
+        if self.freed_count < MAX_FREED {
+            self.freed[self.freed_count] = frame;
+            self.freed_count += 1;
+        }
+    }
+
     /// Number of frames still available.
     pub fn free_count(&self) -> u64 {
+        let freed = self.freed_count as u64;
         if self.cur >= self.count {
-            return 0;
+            return freed;
         }
         let mut n = (self.ranges[self.cur].1 - self.next) / PAGE;
         for &(s, e) in &self.ranges[self.cur + 1..self.count] {
             n += (e - s) / PAGE;
         }
-        n
+        n + freed
     }
 
     /// End (exclusive) of the highest usable byte in the memory map.
@@ -207,5 +226,17 @@ mod tests {
         while let Some(f) = fa.alloc() {
             assert!(f < 2 * MIB);
         }
+    }
+
+    #[test]
+    fn freed_frame_is_reused() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 4 * PAGE, USABLE)], 0, u64::MAX);
+        let a = fa.alloc().unwrap();
+        let _b = fa.alloc().unwrap();
+        assert_eq!(fa.free_count(), 2);
+        fa.free(a);
+        assert_eq!(fa.free_count(), 3);
+        assert_eq!(fa.alloc(), Some(a));
+        assert_eq!(fa.free_count(), 2);
     }
 }
