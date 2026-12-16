@@ -115,5 +115,6 @@ pub fn next_scancode() -> Option<u8> {
 /// Sleeps until the next interrupt, then returns with interrupts off again.
 pub fn wait() {
     // `sti` takes effect after `hlt` starts, so no interrupt is missed in between.
-    unsafe { core::arch::asm!("sti; hlt; cli", options(nomem, nostack)) };
+    // Not `nomem`: the handlers change the task table meanwhile.
+    unsafe { core::arch::asm!("sti; hlt; cli", options(nostack)) };
 }

@@ -225,10 +225,10 @@ impl Table {
         }
     }
 
-    /// `slot` waits for the task `id`.
+    /// `slot` waits for the task `id`, one of its own children.
     pub fn wait(&mut self, slot: usize, id: u32) -> WaitNow {
         let Some(target) = self.find(id) else { return WaitNow::NoSuchTask };
-        if target == slot || target == JSH {
+        if target == slot || target == JSH || self.tasks[target].parent != slot {
             return WaitNow::NoSuchTask;
         }
         if let State::Ended(outcome) = self.tasks[target].state {
@@ -237,6 +237,31 @@ impl Table {
         }
         self.block(slot, Wake { task: Some(id), ..Wake::default() });
         WaitNow::Blocked
+    }
+
+    /// The live tasks started by `slot`, by its children and so on, each
+    /// before its parent. Returns how many were put in `out`.
+    pub fn descendants(&self, slot: usize, out: &mut [usize; MAX_TASKS]) -> usize {
+        let mut n = 0;
+        let mut seen = 0;
+        let mut parent = slot;
+        loop {
+            for s in 1..MAX_TASKS {
+                let t = &self.tasks[s];
+                let live = !matches!(t.state, State::Free | State::Ended(_));
+                if live && s != slot && t.parent == parent && n < MAX_TASKS && !out[..n].contains(&s) {
+                    out[n] = s;
+                    n += 1;
+                }
+            }
+            if seen == n {
+                break;
+            }
+            parent = out[seen];
+            seen += 1;
+        }
+        out[..n].reverse();
+        n
     }
 
     /// The outcome a finished `wait` left for `slot`.
@@ -322,16 +347,38 @@ mod tests {
     }
 
     #[test]
-    fn every_waiter_gets_the_outcome() {
+    fn only_the_parent_waits() {
         let mut t = Table::new();
         let (a, _) = ready(&mut t, JSH, "a", false);
         let (b, _) = ready(&mut t, JSH, "b", false);
         let (c, cid) = ready(&mut t, a, "c", false);
-        t.wait(a, cid);
-        t.wait(b, cid);
-        assert_eq!(t.end(c, Outcome::Stopped), Ended::Collected);
-        assert_eq!(t.take_result(a), Some(Outcome::Stopped));
-        assert_eq!(t.take_result(b), Some(Outcome::Stopped));
+        assert_eq!(t.wait(b, cid), WaitNow::NoSuchTask, "not b's child");
+        assert_eq!(t.wait(JSH, cid), WaitNow::NoSuchTask, "not jsh's either");
+        assert_eq!(t.end(c, Outcome::Exited(0)), Ended::Kept);
+        assert_eq!(t.wait(b, cid), WaitNow::NoSuchTask, "b can't take its result");
+        assert_eq!(t.wait(a, cid), WaitNow::Done(Outcome::Exited(0)));
+        assert_eq!(t.get(b).state, State::Ready);
+    }
+
+    #[test]
+    fn descendants_come_before_their_parents() {
+        let mut t = Table::new();
+        let (a, _) = ready(&mut t, JSH, "a", false);
+        let (other, _) = ready(&mut t, JSH, "other", true);
+        let (b, _) = ready(&mut t, a, "b", false);
+        let (c, _) = ready(&mut t, b, "c", false);
+        let (d, _) = ready(&mut t, a, "d", false);
+        let (e, _) = ready(&mut t, d, "e", false);
+        t.end(e, Outcome::Exited(0));
+        let mut out = [0; MAX_TASKS];
+        let n = t.descendants(a, &mut out);
+        let list = &out[..n];
+        assert_eq!(list.len(), 3, "b, c, d; not e (ended) nor other");
+        assert!(!list.contains(&other) && !list.contains(&a) && !list.contains(&e));
+        let at = |s| list.iter().position(|&x| x == s).unwrap();
+        assert!(at(c) < at(b));
+        assert!(at(d) < list.len());
+        assert_eq!(t.descendants(c, &mut out), 0);
     }
 
     #[test]

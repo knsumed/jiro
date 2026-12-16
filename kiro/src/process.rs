@@ -159,7 +159,9 @@ fn heap_alloc(s: &mut Space, n: u64) -> Option<u64> {
 /// Makes a new address space and loads `program` in it, with its arguments
 /// on its heap. `cwd` is its folder.
 pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
-    let (Some(root), Some(pdpt)) = (zeroed_frame(), zeroed_frame()) else {
+    let root = zeroed_frame().ok_or(LoadError::OutOfMemory)?;
+    let Some(pdpt) = zeroed_frame() else {
+        frames().free(root);
         return Err(LoadError::OutOfMemory);
     };
     Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
@@ -287,7 +289,12 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             // SAFETY: checked to lie in the program's mapped pages.
             let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
             let mut buf = [0u8; 128];
-            for chunk in bytes.chunks(buf.len()) {
+            for (i, chunk) in bytes.chunks(buf.len()).enumerate() {
+                // A slow serial line holds the CPU with interrupts off:
+                // let the others run between pieces of a long text.
+                if i > 0 {
+                    sched::yield_now();
+                }
                 for (d, &b) in buf.iter_mut().zip(chunk) {
                     *d = if b == b'\n' || b == b'\t' || (0x20..0x7F).contains(&b) { b } else { b'?' };
                 }

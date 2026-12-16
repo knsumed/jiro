@@ -29,13 +29,26 @@ const MS_PER_TICK: u64 = 1000 / pit::HZ;
 struct Slot {
     /// Saved stack pointer while the task is not running.
     rsp: u64,
-    /// Bottom of its kernel stack; taken on first use and kept for the slot.
+    /// Bottom of its kernel stack, taken at boot and kept for the slot.
     kstack: u64,
     space: Option<Space>,
+    /// Its x87 registers (`fnsave` format) while it is not running, so no
+    /// program can read or upset another's.
+    fpu: [u8; 108],
 }
 
+/// The x87 state right after `fninit`: exceptions masked, registers empty.
+const FPU_CLEAN: [u8; 108] = {
+    let mut a = [0u8; 108];
+    a[0] = 0x7F; // control word 0x037F
+    a[1] = 0x03;
+    a[8] = 0xFF; // tag word: all empty
+    a[9] = 0xFF;
+    a
+};
+
 static mut TABLE: Table = Table::new();
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -71,17 +84,9 @@ pub enum SpawnError {
 pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
     let (slot, id) = table().spawn(current(), program.name(), background).ok_or(SpawnError::TooMany)?;
     let s = &mut slots()[slot];
-    if s.kstack == 0 {
-        match process::frames().alloc_contiguous(KSTACK_PAGES) {
-            Some(base) => s.kstack = base,
-            None => {
-                table().release(slot);
-                return Err(SpawnError::OutOfMemory);
-            }
-        }
-    }
     match process::load(program, cwd) {
         Ok(space) => {
+            s.fpu = FPU_CLEAN;
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
             s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, jx::STACK_TOP) };
             s.space = Some(space);
@@ -123,6 +128,9 @@ fn switch_to(cur: usize, next: usize) {
         gdt::set_rsp0(s[next].kstack + KSTACK_SIZE);
     }
     unsafe {
+        // `fnsave` never waits, so a pending x87 error stays with its task.
+        core::arch::asm!("fnsave [{}]", in(reg) s[cur].fpu.as_mut_ptr(), options(nostack));
+        core::arch::asm!("frstor [{}]", in(reg) s[next].fpu.as_ptr(), options(nostack));
         CURRENT = next;
         switch::switch(&mut s[cur].rsp, s[next].rsp);
     }
@@ -242,13 +250,21 @@ pub enum StopError {
     Jsh,
 }
 
-/// Stops the task `id` (not the running one).
+/// Stops the task `id` (not the running one) and every task it started.
 pub fn stop(id: u32) -> Result<(), StopError> {
     if id == 0 {
         return Err(StopError::Jsh);
     }
     let slot = table().find_live(id).ok_or(StopError::NoSuchTask)?;
     assert!(slot != current());
+    // Its descendants first, each before its parent, so a program that
+    // keeps starting copies of itself can't refill the table.
+    let mut below = [0; MAX_TASKS];
+    let n = table().descendants(slot, &mut below);
+    for &s in &below[..n] {
+        assert!(s != current());
+        let _ = finish(s, Outcome::Stopped);
+    }
     let t = *table().get(slot);
     if !finish(slot, Outcome::Stopped) && t.parent != current() {
         let _ = writeln!(ProgramOut, "[{}] {} stopped", t.id, t.name());
@@ -273,7 +289,12 @@ pub fn list(out: &mut impl Write) {
     }
 }
 
-/// Starts the clock. Call once, after the IDT and the PIC are set up.
+/// Takes every task's kernel stack, then starts the clock. Call once,
+/// after `process::init`, the IDT and the PIC.
 pub fn init() {
+    // All now: later the never-used memory they need may all be handed out.
+    for s in slots().iter_mut().skip(1) {
+        s.kstack = process::frames().alloc_contiguous(KSTACK_PAGES).expect("no memory for task stacks");
+    }
     pit::init();
 }

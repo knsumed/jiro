@@ -237,18 +237,29 @@ if grep -q "kiro panic" build/tasks.serial 2>/dev/null; then echo "FAIL [tasks] 
 rm -rf build/hostile-root && cp -r build/root build/hostile-root
 hp=build/hostile-root/jiro/system/programs
 build/jxrun build/jlc3.jx tests/hostile/bomb.jl "$hp/bomb.jx"
-for f in flags regs; do nasm -f bin -i tests/hostile/ -o "$hp/$f.jx" "tests/hostile/$f.asm"; done
+build/jxrun build/jlc3.jx tests/hostile/swarm.jl "$hp/swarm.jx"
+for f in flags regs x87; do nasm -f bin -i tests/hostile/ -o "$hp/$f.jx" "tests/hostile/$f.asm"; done
 build/jxrun build/jlc3.jx tests/hostile/hog.jl "$hp/hog.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "run flags" "ls" "run regs" "run bomb" "tasks" \
+BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "go swarm" "tasks" "stop 1" "tasks" \
+  "go x87" "run hello" "run flags" "ls" "run regs" "run bomb" "tasks" \
   "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [hostile] a program's direction flag does not reach the kernel"
 else echo "FAIL [hostile] 'flags ok' printed $n times, expected 2"; ok=0; fi
 serial_has hostile "notes.txt  welcome.txt"
 serial_has hostile "registers kept"
+serial_has hostile "x87 kept"
+n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [hostile] no 'x87 done'"; ok=0; fi
+n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
+if [ "$n" -ge 14 ] && [ "$n" -le 15 ]; then echo "PASS [hostile] swarm fills the table ($n)"
+else echo "FAIL [hostile] swarm listed $n times, expected 14 or 15"; ok=0; fi
+if sed -n '/^jsh> stop 1/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
+then echo "FAIL [hostile] swarm copies left after stop"; ok=0
+else echo "PASS [hostile] stop ends every copy of swarm"; fi
 serial_has hostile "bomb: table full at depth 14"
 serial_has hostile "bomb: every copy ended"
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +bomb$" build/hostile.serial 2>/dev/null)
