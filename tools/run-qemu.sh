@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Boots jiro in QEMU. JIRO_CURSES=1 shows the screen in this terminal.
+# Boots jiro in QEMU, on the desktop. JIRO_CURSES=1 shows jyu in this
+# terminal instead (80x25 text, no desktop).
 # Your files live in build/my-disk.img (DISK=... to use another one). It is
 # made once from build/jiro-disk.img; delete it to start again from scratch.
 # Sound goes to this machine's speakers through an AC'97 card; JIRO_AUDIO
@@ -10,7 +11,7 @@ cd "$(dirname "$0")/.."
 DISK=${DISK:-build/my-disk.img}
 if [ ! -e "$DISK" ]; then cp build/jiro-disk.img "$DISK"; fi
 display=()
-if [ "${JIRO_CURSES:-0}" = 1 ]; then display=(-display curses); fi
+if [ "${JIRO_CURSES:-0}" = 1 ]; then display=(-display curses -vga cirrus); fi
 audio=${JIRO_AUDIO:-}
 if [ -z "$audio" ]; then
   # The first driver this QEMU has, in order of preference.

@@ -18,8 +18,8 @@ Needs: `nasm`, a C compiler (`cc`), Rust with the `x86_64-unknown-none` target, 
 ```
 rustup target add x86_64-unknown-none
 tools/build.sh        # -> build/jiro.img (boot) and build/jiro-disk.img (files)
-tools/run-qemu.sh     # boot in a QEMU window (JIRO_CURSES=1 for text mode, JIRO_AUDIO=off for no sound); your files: build/my-disk.img
-tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, services, sound, hostile programs
+tools/run-qemu.sh     # boot in a QEMU window, on the desktop (JIRO_CURSES=1 for jyu in this terminal, JIRO_AUDIO=off for no sound); your files: build/my-disk.img
+tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, services, sound, hostile programs, the desktop
 tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fixpoint, error messages
 (cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/, jlc/, and jfs/: cargo test --features std)
 ```
@@ -41,6 +41,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M9** done: sound. kiro finds the AC'97 sound card on PCI and keeps it playing from the timer; every program that plays gets its own stream, and kiro mixes them (up to 8 at once). Programs call `sound(samples, n)`. New programs: `beep [hz] [ms]`, `tune C E G C5`, `play <file.wav>` (try `run play chime.wav`). jsh: `volume`, `volume 50`. Ctrl+C on a program stops its sound at once.
 
+- **M10** done: the desktop. On the Bochs/QEMU display adapter jiro boots into a 1280x800 desktop: wallpaper, icons, a taskbar with the jiro menu, the clock (from the CMOS) and the volume, and jyu in a window. The PS/2 mouse opens the menu, moves, raises, minimizes and closes windows. Programs open a window of their own with `window`, `draw` and `event`; try `go paint`. With no such adapter (`-vga cirrus`, or a real VGA card), jiro stays in 80x25 text. jiro-boot now loads up to 384 KiB of kiro.
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -52,6 +54,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![services (M8)](docs/m8-services.png)
 
 ![sound (M9)](docs/m9-sound.png)
+
+![the desktop (M10)](docs/m10-desktop.png)
+
+![paint in a window (M10)](docs/m10-paint.png)
 
 ## Services
 
@@ -105,7 +111,7 @@ fn main() {
 }
 ```
 
-Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file` (-1 under `/jiro/system`, which only jsh changes), `args`, and for tasks `yield()`, `sleep(ms)`, `time()` (ms since boot), `spawn(program, args)` (the new task's number, or -1) and `wait(task)` (its exit code; -2 if it crashed or was stopped; -1 if there is no such task, or it is not the caller's), and for sound `sound(samples, n)`: plays the first `n` bytes of `samples` (8 bits each, 128 is silence, one channel, 16 000 a second), waiting while kiro already holds half a second of it; -1 if there is no sound card.
+Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file` (-1 under `/jiro/system`, which only jsh changes), `args`, and for tasks `yield()`, `sleep(ms)`, `time()` (ms since boot), `spawn(program, args)` (the new task's number, or -1) and `wait(task)` (its exit code; -2 if it crashed or was stopped; -1 if there is no such task, or it is not the caller's), and for sound `sound(samples, n)`: plays the first `n` bytes of `samples` (8 bits each, 128 is silence, one channel, 16 000 a second), waiting while kiro already holds half a second of it; -1 if there is no sound card. For windows: `window(w, h, title)` opens the program's one window (16 to 640 wide, 16 to 480 high; 0, or -1 in text mode, for a second window, a bad size, or 6 programs already in windows); `draw(pixels)` fills it from `w*h*4` bytes (blue, green, red, unused for each pixel; -1 if shorter or no window); `event()` never waits and gives 0 when nothing happened, `1*2^32 + key`, `2*2^32 + x*2^16 + y` for a click, `4*2^32 + x*2^16 + y` while dragging with the button down, or `3*2^32` when the window was closed (it is gone then).
 
 The compiler is `programs/jlc.jl`, in jiro-lang: `jlc <input.jl> <output.jx>`. In jiro, `run jlc ...`; on the host, `build/jxrun build/jlc3.jx programs/hello.jl hello.jx` (`jxrun` runs a `.jx` on Linux; `tools/build.sh` builds it and compiles every program). The build starts from the seed `bootstrap/jlc.jx` and checks that jlc compiles itself to itself; after changing `jlc.jl`, refresh the seed with `tools/bootstrap.sh`. `jlc/` is stage 0, the first compiler, in Rust: it made the first seed and `tools/test-jl.sh` checks that both stages agree byte for byte.
 
@@ -113,11 +119,13 @@ The `.jx` format: a 32-byte header (magic `JX 01 00`, entry, image size, zeroed 
 
 ![jiro M1: boot log and panic screen](docs/m1-screens.png)
 
-## Desktop and browser mockups (future)
+## The desktop
 
-The graphical desktop planned for M10: `docs/mockups/desktop.html`.
+The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself (`kiro/src/gfx.rs`, `kiro/src/desktop/`): the font is DejaVu Sans Mono and the icons are the mockup's, both turned into small alpha masks in `kiro/assets` by `tools/make-font.py` and `tools/make-assets.js` (the build uses the committed files). The jiro menu opens jyu, paint, the places in `/jiro`, and has restart and shut down. A double click on a desktop icon opens it.
 
-![jiro desktop mockup](docs/mockups/desktop.png)
+`tools/run-qemu.sh` starts on the desktop (`JIRO_CURSES=1` gives jyu in text in the terminal). `tools/test-boot.sh` drives the mouse through the QEMU monitor and checks pixels of screendumps.
+
+## Web browser mockup (future)
 
 **tabi**, the web browser planned after the network (design: `docs/superpowers/specs/2026-12-16-jiro-browser-design.md`): `docs/mockups/browser.html`.
 
