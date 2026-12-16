@@ -63,6 +63,7 @@ core::arch::global_asm!(
     "  jmp kiro_isr_common",
     ".endr",
     "kiro_isr_common:",
+    "  cld",
     "  mov rdi, rsp",
     "  and rsp, -16",
     "  call kiro_exception",

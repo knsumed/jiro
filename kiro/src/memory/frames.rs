@@ -3,11 +3,12 @@
 use super::{align_down, align_up, MemRegion, PAGE, USABLE};
 
 const MAX_RANGES: usize = 64;
-/// Freed frames kept for reuse; beyond this, freed frames are lost.
-const MAX_FREED: usize = 1024;
+/// End of the free list.
+const NONE: u64 = u64::MAX;
 
-/// Hands out 4 KiB physical frames, lowest address first. Frames are never
-/// returned in M1 (no `free` yet).
+/// Hands out 4 KiB physical frames, lowest address first. Freed frames form a
+/// list kept inside the frames themselves (their first 8 bytes hold the next
+/// one), so any number of them can be given back.
 pub struct FrameAllocator {
     /// Free ranges `[start, end)`, page-aligned, sorted, non-overlapping.
     ranges: [(u64, u64); MAX_RANGES],
@@ -16,7 +17,7 @@ pub struct FrameAllocator {
     cur: usize,
     next: u64,
     max_phys: u64,
-    freed: [u64; MAX_FREED],
+    freed: u64,
     freed_count: usize,
 }
 
@@ -31,7 +32,7 @@ impl FrameAllocator {
             cur: 0,
             next: 0,
             max_phys: 0,
-            freed: [0; MAX_FREED],
+            freed: NONE,
             freed_count: 0,
         };
 
@@ -98,9 +99,11 @@ impl FrameAllocator {
 
     /// Next free frame (page-aligned physical address), or `None` when memory is exhausted.
     pub fn alloc(&mut self) -> Option<u64> {
-        if self.freed_count > 0 {
+        if self.freed != NONE {
+            let f = self.freed;
+            self.freed = link::take(f);
             self.freed_count -= 1;
-            return Some(self.freed[self.freed_count]);
+            return Some(f);
         }
         while self.cur < self.count {
             if self.next < self.ranges[self.cur].1 {
@@ -118,10 +121,9 @@ impl FrameAllocator {
 
     /// Gives a frame back; it is handed out again before any new one.
     pub fn free(&mut self, frame: u64) {
-        if self.freed_count < MAX_FREED {
-            self.freed[self.freed_count] = frame;
-            self.freed_count += 1;
-        }
+        link::set(frame, self.freed);
+        self.freed = frame;
+        self.freed_count += 1;
     }
 
     /// Number of frames still available.
@@ -140,6 +142,39 @@ impl FrameAllocator {
     /// End (exclusive) of the highest usable byte in the memory map.
     pub fn max_phys(&self) -> u64 {
         self.max_phys
+    }
+}
+
+/// The "next" word stored in a free frame. In kiro, frames are identity
+/// mapped; host tests keep the words in a table instead.
+#[cfg(not(test))]
+mod link {
+    pub fn set(frame: u64, next: u64) {
+        unsafe { (frame as *mut u64).write_volatile(next) }
+    }
+    /// Reads the word and leaves the frame zeroed there.
+    pub fn take(frame: u64) -> u64 {
+        unsafe {
+            let next = (frame as *const u64).read_volatile();
+            (frame as *mut u64).write_volatile(0);
+            next
+        }
+    }
+}
+
+#[cfg(test)]
+mod link {
+    extern crate std;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    std::thread_local! {
+        static WORDS: RefCell<BTreeMap<u64, u64>> = RefCell::new(BTreeMap::new());
+    }
+    pub fn set(frame: u64, next: u64) {
+        WORDS.with(|w| w.borrow_mut().insert(frame, next));
+    }
+    pub fn take(frame: u64) -> u64 {
+        WORDS.with(|w| w.borrow_mut().remove(&frame).unwrap())
     }
 }
 
@@ -246,5 +281,24 @@ mod tests {
         assert_eq!(fa.free_count(), 3);
         assert_eq!(fa.alloc(), Some(a));
         assert_eq!(fa.free_count(), 2);
+    }
+
+    #[test]
+    fn thousands_of_freed_frames_all_come_back() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 8192 * PAGE, USABLE)], 0, u64::MAX);
+        let mut got = std::vec::Vec::new();
+        while let Some(f) = fa.alloc() {
+            got.push(f);
+        }
+        assert_eq!(got.len(), 8192);
+        for &f in &got {
+            fa.free(f);
+        }
+        assert_eq!(fa.free_count(), 8192);
+        let mut again = 0;
+        while fa.alloc().is_some() {
+            again += 1;
+        }
+        assert_eq!(again, 8192);
     }
 }

@@ -247,3 +247,29 @@ fn move_into_itself_refused() {
     assert_eq!(v.rename("/jiro/home", "/"), Err(Error::Exists));
     assert!(v.info("/jiro/home").is_ok());
 }
+
+/// Replaces `from` with `to` (same length) in the table of a fresh volume.
+fn patched(v: &Volume<'_, MemDisk>, from: &[u8], to: &[u8]) -> MemDisk {
+    let mut bytes = v.disk.bytes.clone();
+    let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+    bytes[at..at + to.len()].copy_from_slice(to);
+    MemDisk { bytes }
+}
+
+#[test]
+fn empty_file_with_a_start_refused() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.write("/jiro/x", b"").unwrap();
+    // An empty file pointing into the table: appending would write there.
+    let disk = patched(&v, b"file 0 0 /jiro/x\n", b"file 1 0 /jiro/x\n");
+    assert_eq!(Volume::mount(disk, table()).err(), Some(Error::BadTable));
+}
+
+#[test]
+fn shared_sectors_refused() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.write("/jiro/a", b"1").unwrap();
+    v.write("/jiro/b", b"2").unwrap();
+    let disk = patched(&v, b"file 82 1 /jiro/b\n", b"file 81 1 /jiro/b\n");
+    assert_eq!(Volume::mount(disk, table()).err(), Some(Error::BadTable));
+}

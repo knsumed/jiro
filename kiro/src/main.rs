@@ -59,6 +59,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     serial::init();
     arch::gdt::init();
+    arch::user::init();
     arch::idt::load();
 
     let mut log = Log(screen());

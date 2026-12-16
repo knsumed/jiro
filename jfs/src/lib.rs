@@ -249,8 +249,21 @@ impl<'t, D: Disk> Volume<'t, D> {
             if p != ROOT && !matches!(self.t.find(parent(p)).map(|j| all[j].kind), Some(Kind::Folder)) {
                 return Err(Error::BadTable);
             }
+            // An empty file or a folder owns no sectors and says start 0; a
+            // file's sectors lie in the data area and are its alone.
             let secs = e.sectors();
+            if secs == 0 && e.start != 0 {
+                return Err(Error::BadTable);
+            }
             if secs > 0 && (e.start < DATA_START || e.start as u64 + secs as u64 > self.sectors as u64) {
+                return Err(Error::BadTable);
+            }
+            let (s, end) = (e.start as u64, e.start as u64 + secs as u64);
+            let overlaps = all[..i].iter().any(|o| {
+                let os = o.start as u64;
+                secs > 0 && o.sectors() > 0 && s < os + o.sectors() as u64 && os < end
+            });
+            if overlaps {
                 return Err(Error::BadTable);
             }
         }
@@ -325,7 +338,8 @@ impl<'t, D: Disk> Volume<'t, D> {
         let all = self.t.all();
         Usage {
             sectors: self.sectors,
-            used: DATA_START + all.iter().map(|e| e.sectors()).sum::<u32>(),
+            used: (DATA_START as u64 + all.iter().map(|e| e.sectors() as u64).sum::<u64>())
+                .min(self.sectors as u64) as u32,
             files: all.iter().filter(|e| e.kind == Kind::File).count() as u32,
             folders: all.iter().filter(|e| e.kind == Kind::Folder).count() as u32,
         }
@@ -498,7 +512,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// file other than `except`.
     fn is_free(&self, start: u32, n: u32, except: Option<usize>) -> bool {
         let end = start as u64 + n as u64;
-        if end > self.sectors as u64 {
+        if end > self.sectors as u64 || (n > 0 && start < DATA_START) {
             return false;
         }
         self.t.all().iter().enumerate().all(|(k, e)| {
