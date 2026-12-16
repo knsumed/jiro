@@ -1,5 +1,6 @@
-//! The desktop: windows, which is on top, the jiro menu, the taskbar and
-//! the desktop icons, and what a pointer move or click does to them. The
+//! The desktop: windows, which is on top, the jiro menu and the taskbar,
+//! and what a pointer move or click does to them (the desktop itself has
+//! no icons). The
 //! look is docs/mockups/desktop.html; drawing is in `draw`.
 //!
 //! Pure bookkeeping: the caller feeds pointer and time, takes the damaged
@@ -68,7 +69,6 @@ pub const TITLE_H: i32 = 24;
 pub const BUTTON: i32 = 16;
 /// How much of a title bar always stays on screen.
 pub const KEEP_VISIBLE: i32 = 24;
-pub const DOUBLE_CLICK_MS: u64 = 400;
 
 pub const MENU_W: i32 = 400;
 pub const JIRO_BUTTON_W: i32 = 88;
@@ -186,7 +186,6 @@ pub const APPS: [(Item, &str, &str); 6] = [
     (Item::Settings, "settings", "later"),
 ];
 pub const PLACES: [(Item, &str); 2] = [(Item::Home, "home"), (Item::System, "system")];
-pub const ICONS: [(Item, &str); 3] = [(Item::Home, "home"), (Item::System, "system"), (Item::Jyu, "jyu")];
 
 /// The menu's parts, top to bottom.
 pub const MENU_HEADER_H: i32 = 64;
@@ -270,10 +269,6 @@ pub fn volume_rect() -> Rect {
     Rect::new(clock_rect().x - VOLUME_W - 16, h() - TASKBAR_H, VOLUME_W + 16, TASKBAR_H)
 }
 
-pub fn icon_rect(i: usize) -> Rect {
-    Rect::new(18, 18 + i as i32 * 88, 84, 74)
-}
-
 /// Width of a window's taskbar button.
 pub fn task_button_w(title: &str) -> i32 {
     10 + 14 + 8 + title.chars().count().min(TITLE_MAX) as i32 * 8 + 8 + 5 + 10
@@ -308,8 +303,6 @@ pub struct Desktop {
     next_id: u32,
     pub menu_open: bool,
     pub hover: Option<Row>,
-    pub selected_icon: Option<usize>,
-    last_icon_click: Option<(usize, u64)>,
     drag: Option<Drag>,
     /// The window whose content the left button went down in.
     held: Option<u32>,
@@ -333,8 +326,6 @@ impl Desktop {
             next_id: 1,
             menu_open: false,
             hover: None,
-            selected_icon: None,
-            last_icon_click: None,
             drag: None,
             held: None,
             left: false,
@@ -493,7 +484,7 @@ impl Desktop {
 
     /// The pointer is at `x, y` (clamped to the screen) with the left
     /// button `left` (down or up), at `now` ms.
-    pub fn pointer(&mut self, x: i32, y: i32, left: bool, now: u64) -> Action {
+    pub fn pointer(&mut self, x: i32, y: i32, left: bool, _now: u64) -> Action {
         let (x, y) = (x.clamp(0, w() - 1), y.clamp(0, h() - 1));
         self.pointer = (x, y);
         let pressed = left && !self.left;
@@ -537,10 +528,10 @@ impl Desktop {
             }
             return Action::None;
         }
-        self.press(x, y, now)
+        self.press(x, y)
     }
 
-    fn press(&mut self, x: i32, y: i32, now: u64) -> Action {
+    fn press(&mut self, x: i32, y: i32) -> Action {
         if self.menu_open {
             if jiro_button().contains(x, y) {
                 self.set_menu(false);
@@ -565,7 +556,6 @@ impl Desktop {
         }
         let hit = self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().copied();
         if let Some(w) = hit {
-            self.select_icon(None);
             self.raise(w.id);
             let [min, _max, close] = w.buttons();
             if close.contains(x, y) {
@@ -586,31 +576,7 @@ impl Desktop {
             }
             return Action::None;
         }
-        match (0..ICONS.len()).find(|&i| icon_rect(i).contains(x, y)) {
-            Some(i) => {
-                let double = matches!(self.last_icon_click, Some((j, t)) if j == i && now.saturating_sub(t) <= DOUBLE_CLICK_MS);
-                self.select_icon(Some(i));
-                if double {
-                    self.last_icon_click = None;
-                    return Action::Open(ICONS[i].0);
-                }
-                self.last_icon_click = Some((i, now));
-                Action::None
-            }
-            None => {
-                self.select_icon(None);
-                Action::None
-            }
-        }
-    }
-
-    fn select_icon(&mut self, icon: Option<usize>) {
-        if self.selected_icon != icon {
-            for i in [self.selected_icon, icon].into_iter().flatten() {
-                self.damage(icon_rect(i));
-            }
-            self.selected_icon = icon;
-        }
+        Action::None
     }
 
     fn press_taskbar(&mut self, x: i32, y: i32) -> Action {

@@ -188,7 +188,7 @@ jfs/target/release/mkjfs build/graphics-disk.img build/graphics-root >/dev/null
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img graphics shot:g-start $(keys "ls") \
   $(mouse 40,780 click shot:g-menu 900,300 click shot:g-closed-menu \
     500,70 down 350,170 up pause1 shot:g-moved \
-    803,170 click shot:g-gone 60,230 dclick shot:g-back \
+    803,170 click shot:g-gone 40,780 click 100,462 click pause1 shot:g-back \
     $(keys "xyz") 40,780 click 60,657 click pause1 shot:g-home \
     $(keys "run winbad") pause1 \
     40,780 click 100,494 click pause3 353,268 click 360,268 down 380,280 up pause1 shot:g-paint \

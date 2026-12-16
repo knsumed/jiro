@@ -25,9 +25,6 @@ function svg(w, h, vb, stroke, body) {
 }
 
 const assets = {
-  'icon-home': svg(40, 40, '0 0 40 40', 1.5, '<path d="M4 10h12l3 3h17v21H4z"/><path d="M14 27v-6l6-5 6 5v6z"/>'),
-  'icon-system': svg(40, 40, '0 0 40 40', 1.5, '<path d="M4 10h12l3 3h17v21H4z"/><circle cx="20" cy="23" r="4.5"/><path d="M20 15v3M20 28v3M12 23h3M25 23h3"/>'),
-  'icon-jyu': svg(40, 40, '0 0 40 40', 1.5, '<rect x="4" y="7" width="32" height="26"/><path d="M10 15l5 4-5 4M18 25h9"/>'),
   'vol': svg(16, 16, '0 0 16 16', 1.2, '<path d="M2 6v4h3l4 3V3L5 6z"/><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.5 3.5a6.5 6.5 0 0 1 0 9"/>'),
   'vol-off': svg(16, 16, '0 0 16 16', 1.2, '<path d="M2 6v4h3l4 3V3L5 6z"/><path d="M11 6l4 4M15 6l-4 4"/>'),
   'btn-min': svg(8, 8, '0 0 8 8', 1, '<path d="M1 6.5h6"/>'),

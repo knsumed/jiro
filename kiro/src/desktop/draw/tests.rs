@@ -27,7 +27,7 @@ fn full() -> Rect {
 fn the_assets_are_all_there() {
     let a = Assets::load();
     let masks = [&a.logo_24, &a.logo_40, &a.logo_128, &a.volume, &a.volume_off, &a.restart, &a.shutdown];
-    for m in masks.iter().chain(a.icons.iter().collect::<Vec<_>>().iter()) {
+    for m in masks.iter() {
         assert!(m.w > 0 && m.a.iter().any(|&v| v > 200), "an asset is empty");
     }
     for m in a.menu.iter().chain(&a.bar).chain(&a.buttons) {

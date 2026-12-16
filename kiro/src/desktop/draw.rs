@@ -31,7 +31,6 @@ macro_rules! asset {
 /// The font and the icons, from kiro/assets.
 pub struct Assets {
     pub font: Font<'static>,
-    pub icons: [Mask<'static>; 3],
     /// files, jyu, paint, edit, browser, settings (the order of `APPS`).
     pub menu: [Mask<'static>; 6],
     /// jyu, paint, app (the order of `Kind`).
@@ -51,7 +50,6 @@ impl Assets {
     pub fn load() -> Assets {
         Assets {
             font: Font::new(asset!("font")),
-            icons: [asset!("icon-home"), asset!("icon-system"), asset!("icon-jyu")],
             menu: [
                 asset!("menu-files"),
                 asset!("menu-jyu"),
@@ -90,12 +88,6 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         return;
     }
     wallpaper(c, a);
-    for (i, (_, label)) in ICONS.iter().enumerate() {
-        if icon_rect(i).intersect(clip).is_empty() {
-            continue;
-        }
-        desktop_icon(c, a, i, label, d.selected_icon == Some(i));
-    }
     for w in d.windows().filter(|w| !w.minimized) {
         if w.area().intersect(clip).is_empty() {
             continue;
@@ -168,21 +160,6 @@ pub fn wallpaper(c: &mut Canvas, a: &Assets) {
         let wd = line.len() as i32 * CELL_W * 2;
         c.text_2x(right - wd, bottom - (2 - k as i32) * CELL_H * 2, line, 0x6a6a6a, &a.font);
     }
-}
-
-fn desktop_icon(c: &mut Canvas, a: &Assets, i: usize, label: &str, selected: bool) {
-    let r = icon_rect(i);
-    let (ix, iy) = (r.x + (r.w - 40) / 2, r.y + 6);
-    if i == 2 {
-        // jyu: a black screen inside the outline.
-        c.fill(Rect::new(ix + 4, iy + 7, 32, 26), BLACK);
-    }
-    c.mask(ix, iy, &a.icons[i], TEXT, 255);
-    let lw = label.len() as i32 * CELL_W + 8;
-    let lr = Rect::new(r.x + (r.w - lw) / 2, iy + 46, lw, CELL_H);
-    let (bg, fg) = if selected { (HOVER, BLACK) } else { (BG_BOTTOM, TEXT) };
-    c.fill(lr, bg);
-    c.text(lr.x + 4, lr.y, label, fg, &a.font);
 }
 
 fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {

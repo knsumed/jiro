@@ -186,16 +186,12 @@ fn hovering_a_row_marks_it() {
 }
 
 #[test]
-fn a_double_click_on_an_icon_opens_it() {
+fn the_desktop_has_no_icons() {
     let (mut d, _, _) = two();
-    let jyu = ICONS.iter().position(|i| i.0 == Item::Jyu).unwrap();
-    let (x, y) = centre(icon_rect(jyu));
-    assert_eq!(click(&mut d, x, y, 1000), Action::None);
-    assert_eq!(d.selected_icon, Some(jyu));
-    assert_eq!(click(&mut d, x, y, 1300), Action::Open(Item::Jyu));
-    // Too slow: two single clicks.
-    assert_eq!(click(&mut d, x, y, 5000), Action::None);
-    assert_eq!(click(&mut d, x, y, 5600), Action::None);
+    // Where the icons were: clicks and double clicks open nothing.
+    for t in [1000, 1300] {
+        assert_eq!(click(&mut d, 60, 60, t), Action::None);
+    }
 }
 
 #[test]
