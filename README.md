@@ -13,13 +13,13 @@ Design: see `docs/superpowers/specs/2026-12-15-jiro-design.md`; what comes next:
 
 ## Build and run
 
-Needs: `nasm`, a C compiler (`cc`), Rust with the `x86_64-unknown-none` target, `objcopy`, `qemu-system-x86_64`.
+Needs: `nasm`, a C compiler (`cc`), Rust with the `x86_64-unknown-none` and `x86_64-unknown-uefi` targets, `python3`, `objcopy`, `qemu-system-x86_64`.
 
 ```
-rustup target add x86_64-unknown-none
-tools/build.sh        # -> build/jiro.img (boot) and build/jiro-disk.img (files)
+rustup target add x86_64-unknown-none x86_64-unknown-uefi
+tools/build.sh        # -> build/jiro.img (boot), build/jiro-disk.img (files) and build/jiro.iso (UEFI, USB stick, Ventoy)
 tools/run-qemu.sh     # boot in a QEMU window, on the desktop (JIRO_CURSES=1 for jyu in this terminal, JIRO_AUDIO=off for no sound); your files: build/my-disk.img
-tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, services, sound, hostile programs, the desktop
+tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, services, sound, hostile programs, the desktop, UEFI, the ISO, USB
 tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fixpoint, error messages
 (cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/, jlc/, and jfs/: cargo test --features std)
 ```
@@ -43,6 +43,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M10** done: the desktop. On the Bochs/QEMU display adapter jiro boots into a 1280x800 desktop: wallpaper, icons, a taskbar with the jiro menu, the clock (from the CMOS) and the volume, and jyu in a window. The PS/2 mouse opens the menu, moves, raises, minimizes and closes windows. Programs open a window of their own with `window`, `draw` and `event`; try `go paint`. With no such adapter (`-vga cirrus`, or a real VGA card), jiro stays in 80x25 text. jiro-boot now loads up to 384 KiB of kiro.
 
+- **M11** done: jiro on real PCs, from a USB stick or Ventoy. The build also makes `build/jiro.iso`, which boots on UEFI PCs: jiro-boot for UEFI (`boot/efi`, `BOOTX64.EFI`) takes the screen at its own resolution (800x600 to 3840x2400) through GOP, loads the jfs files into RAM and starts kiro as the BIOS jiro-boot does. The desktop fits any screen size. kiro finds an xHCI USB controller and uses USB keyboards and mice, for PCs with no PS/2.
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -58,6 +60,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![the desktop (M10)](docs/m10-desktop.png)
 
 ![paint in a window (M10)](docs/m10-paint.png)
+
+![the desktop at 1920x1080 on UEFI (M11)](docs/m11-uefi-1080p.png)
 
 ## Services
 
@@ -124,6 +128,18 @@ The `.jx` format: a 32-byte header (magic `JX 01 00`, entry, image size, zeroed 
 The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself (`kiro/src/gfx.rs`, `kiro/src/desktop/`): the font is DejaVu Sans Mono and the icons are the mockup's, both turned into small alpha masks in `kiro/assets` by `tools/make-font.py` and `tools/make-assets.js` (the build uses the committed files). The jiro menu opens jyu, paint, the places in `/jiro`, and has restart and shut down. A double click on a desktop icon opens it.
 
 `tools/run-qemu.sh` starts on the desktop (`JIRO_CURSES=1` gives jyu in text in the terminal). `tools/test-boot.sh` drives the mouse through the QEMU monitor and checks pixels of screendumps.
+
+## jiro on a USB stick
+
+`tools/build.sh` makes `build/jiro.iso`. It needs a UEFI PC (nearly all PCs since 2012); it does not boot in legacy BIOS mode.
+
+- **Ventoy:** copy `build/jiro.iso` to the Ventoy stick like any other ISO and pick it in the Ventoy menu.
+- **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
+- **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
+
+The files of `/jiro` are loaded into RAM: what you change is lost at power off (writing to a real disk comes with the installer, M12). What is known to be missing on real PCs: USB hubs (plug the keyboard and mouse into the PC itself; the hub inside some keyboards is not used), NVMe and SATA disks, network, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+
+`tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` session checks the USB keyboard and mouse with the PS/2 controller off.
 
 ## Web browser mockup (future)
 
