@@ -33,8 +33,9 @@ use kiro::screen::{Screen, HEIGHT, WIDTH};
 const VGA: *mut u16 = 0xB8000 as *mut u16;
 const BOOT_MAGIC: u32 = 0x4A49524F; // "JIRO"
 const MAX_REGIONS: usize = 64;
-/// Frames below 1 MiB hold kiro, its stack, the boot tables and VGA.
-const FRAME_FLOOR: u64 = 0x10_0000;
+/// Frames below 5 MiB hold kiro (at 1 MiB, see linker.ld), its first
+/// stack, the boot tables and VGA.
+const FRAME_FLOOR: u64 = 0x50_0000;
 /// kiro maps at most the first 944 MiB of physical memory; above are the
 /// device registers (`mmio`, 16 MiB) and the framebuffer (`fb`, 64 MiB).
 const MAP_LIMIT: u64 = mmio::MMIO_VIRT;

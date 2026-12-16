@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# Builds a jiro boot image: stage 1 (512 B) + stage 2 (2 KiB) + kiro (384 KiB max),
+# Builds a jiro boot image: stage 1 (512 B) + stage 2 (2 KiB) + kiro (3 MiB max),
 # and the jfs data disk build/jiro-disk.img (root/ + the compiled programs).
 #   IMG=build/jiro.img (default)   KIRO_FEATURES=panic-test (optional)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
-
-nasm -f bin boot/stage1.asm -o build/stage1.bin
-nasm -f bin boot/stage2.asm -o build/stage2.bin
 
 # Data disk: root/ plus programs/*.jl compiled into /jiro/system/programs and
 # their sources in /jiro/system/source. The compiler is jlc itself (stage 1,
@@ -34,15 +31,19 @@ if [ -n "${KIRO_FEATURES:-}" ]; then features=(--features "$KIRO_FEATURES"); fi
 (cd kiro && cargo build --release --target x86_64-unknown-none --quiet "${features[@]}")
 objcopy -O binary kiro/target/x86_64-unknown-none/release/kiro build/kiro.bin
 
-KIRO_MAX=393216
+KIRO_MAX=3145728
 size=$(stat -c %s build/kiro.bin)
 if [ "$size" -gt "$KIRO_MAX" ]; then
   echo "error: kiro is $size bytes, jiro-boot loads at most $KIRO_MAX" >&2
   exit 1
 fi
+# Stage 2 reads kiro in reads of 64 sectors: as many as it takes.
+sectors=$(( (size + 32767) / 32768 * 64 ))
+nasm -f bin boot/stage1.asm -o build/stage1.bin
+nasm -f bin -DKIRO_SECTORS=$sectors boot/stage2.asm -o build/stage2.bin
 
 cat build/stage1.bin build/stage2.bin build/kiro.bin > "$IMG"
-truncate -s $((512 + 2048 + KIRO_MAX)) "$IMG"
+truncate -s $((512 + 2048 + sectors * 512)) "$IMG"
 echo "built $IMG (kiro: $size bytes)"
 
 # The files disk, with jiro-boot for UEFI and kiro in /jiro/system/boot (the

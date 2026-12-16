@@ -1,9 +1,9 @@
 //! jiro-boot for UEFI. Reads \JIRO\KIRO.BIN and \JIRO\DISK.IMG from the
 //! volume it was started from (or any volume that has them, as when Ventoy
 //! starts it), keeps the firmware's screen, leaves the firmware, and enters
-//! kiro the way the BIOS jiro-boot does: kiro at 0x10000, the boot info at
+//! kiro the way the BIOS jiro-boot does: kiro at 1 MiB, the boot info at
 //! 0x5000 (plus the block of kiro/src/bootinfo.rs at 0x5800), the first
-//! 1 GiB identity-mapped, the stack top at 0x98000.
+//! 1 GiB identity-mapped, the stack top at 0x80000.
 #![no_std]
 #![no_main]
 
@@ -258,7 +258,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let Some(fs) = l.volume() else { return l.fail("cannot find \\JIRO\\KIRO.BIN on any volume") };
     let kiro = match l.read(fs, KIRO_PATH, 2, MAP_LIMIT) {
         Ok(k) if k.1 <= KIRO_MAX => k,
-        Ok(_) => return l.fail("KIRO.BIN is larger than 384 KiB"),
+        Ok(_) => return l.fail("KIRO.BIN is larger than 3 MiB"),
         Err(e) => return l.fail(e),
     };
     // No DISK.IMG: an installed jiro, whose files are on the disk itself.
@@ -294,7 +294,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         .map_or((0, 0), |li| unsafe { ((*li).image_base as u64, (*li).image_size) });
     let rsp: u64;
     unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp) };
-    let taken = [image_range, (kiro.0, kiro.1), (buf as u64, MAP_BYTES as u64), (rsp - 0x10000, 0x20000)];
+    let taken = [image_range, (kiro.0, kiro.1), files, (buf as u64, MAP_BYTES as u64), (rsp - 0x10000, 0x20000)];
 
     let mut key = 0usize;
     let mut desc_size = 0usize;
@@ -305,8 +305,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         if unsafe { ((*l.bs).get_memory_map)(&mut size, buf, &mut key, &mut desc_size, &mut version) } != SUCCESS {
             return l.fail("cannot read the memory map");
         }
-        if tries == 0 && !low_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
-            return l.fail("the memory below 608 KiB is in use by the firmware");
+        if tries == 0 && !kiro_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
+            return l.fail("the memory kiro needs (below 524 KiB, and 1 to 5 MiB) is in use by the firmware");
         }
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
             break size;
@@ -321,8 +321,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     unsafe { core::arch::asm!("cli") };
     let mut list = [EMPTY; 512];
     let map = descriptors(buf, map_len, desc_size, &mut list);
-    if !low_memory_free(&map, &taken) {
-        serial("jiro-boot: low memory taken after leaving the firmware\n");
+    if !kiro_memory_free(&map, &taken) {
+        serial("jiro-boot: kiro's memory taken after leaving the firmware\n");
         loop {
             unsafe { core::arch::asm!("hlt") };
         }
@@ -375,7 +375,7 @@ unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u6
     core::ptr::copy_nonoverlapping(tables.as_ptr(), TABLES as *mut u64, tables.len());
     core::ptr::copy_nonoverlapping(GDT_ENTRIES.as_ptr(), GDT as *mut u64, GDT_ENTRIES.len());
     // kiro.
-    write_bytes(KIRO as *mut u8, 0, KIRO_MAX as usize);
+    write_bytes(KIRO as *mut u8, 0, (KIRO_END - KIRO) as usize);
     core::ptr::copy_nonoverlapping(kiro.0 as *const u8, KIRO as *mut u8, kiro.1 as usize);
     // The trampoline, in low memory: kiro's tables map only the first GiB.
     let start = core::ptr::addr_of!(trampoline_start) as *const u8;
@@ -419,12 +419,15 @@ core::arch::global_asm!(
     "mov rax, cr4",
     "and rax, ~0x300000",
     "mov cr4, rax",
-    "mov rsp, 0x98000",
-    "mov rdi, 0x5000",
+    "mov rsp, {stack}",
+    "mov rdi, {info}",
     "xor ebp, ebp",
-    "mov rax, 0x10000",
+    "mov rax, {kiro}",
     "jmp rax",
     "trampoline_end:",
+    stack = const STACK_TOP,
+    info = const BOOT_INFO,
+    kiro = const KIRO,
 );
 
 #[panic_handler]

@@ -1,5 +1,5 @@
 //! The parts of jiro-boot for UEFI that are plain computation, tested on
-//! the host: the memory map kiro gets, the check that the low memory kiro
+//! the host: the memory map kiro gets, the check that the memory kiro
 //! lives in is free, and the choice of screen mode.
 #![cfg_attr(not(test), no_std)]
 
@@ -7,18 +7,22 @@
 pub const BOOT_INFO: u64 = 0x5000;
 pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "JIRO"
 pub const MAX_REGIONS: usize = 64;
-/// kiro, loaded and entered here (as by the BIOS stage 2).
-pub const KIRO: u64 = 0x10000;
-pub const KIRO_MAX: u64 = 384 * 1024;
+/// kiro, loaded and entered here (as by the BIOS stage 2). Its code, data
+/// and zeroed data take [KIRO, KIRO_END) (kiro/linker.ld).
+pub const KIRO: u64 = 0x10_0000;
+pub const KIRO_END: u64 = 0x50_0000;
+/// The largest KIRO.BIN.
+pub const KIRO_MAX: u64 = 3 * 1024 * 1024;
 /// Page tables kiro starts with: PML4, PDPT, PD.
 pub const TABLES: u64 = 0x80000;
-pub const STACK_TOP: u64 = 0x98000;
+/// kiro's first stack: down from here.
+pub const STACK_TOP: u64 = 0x80000;
 /// The code that switches to kiro's page tables, and its GDT.
 pub const TRAMPOLINE: u64 = 0x8000;
 pub const GDT: u64 = 0x8F00;
 /// What kiro needs in low memory: [LOW_START, LOW_END).
 pub const LOW_START: u64 = 0x1000;
-pub const LOW_END: u64 = STACK_TOP;
+pub const LOW_END: u64 = TABLES + 0x3000;
 /// kiro maps only the memory below this (kiro/src/mmio.rs).
 pub const MAP_LIMIT: u64 = 0x3B00_0000;
 /// Pages the loader keeps for kiro (the jfs image): reserved for kiro.
@@ -107,11 +111,16 @@ fn merge(map: &[Descriptor], out: &mut [Region; MAX_REGIONS], mut n: usize, keep
     (n, false)
 }
 
-/// True if [LOW_START, LOW_END) is all memory kiro may use, and none of it
-/// is in `taken` (start, length): the loader's own code, stack and buffers.
-pub fn low_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
-    let mut at = LOW_START;
-    while at < LOW_END {
+/// True if [LOW_START, LOW_END) and [KIRO, KIRO_END) are all memory kiro
+/// may use, and none of it is in `taken` (start, length): the loader's own
+/// code, stack and buffers.
+pub fn kiro_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
+    free(map, taken, LOW_START, LOW_END) && free(map, taken, KIRO, KIRO_END)
+}
+
+fn free(map: &[Descriptor], taken: &[(u64, u64)], start: u64, end: u64) -> bool {
+    let mut at = start;
+    while at < end {
         let Some(d) = map.iter().find(|d| d.start <= at && at < d.start + d.pages * 4096) else {
             return false;
         };
@@ -120,7 +129,7 @@ pub fn low_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
         }
         at = d.start + d.pages * 4096;
     }
-    !taken.iter().any(|&(s, len)| s < LOW_END && LOW_START < s.saturating_add(len))
+    !taken.iter().any(|&(s, len)| s < end && start < s.saturating_add(len))
 }
 
 /// A screen mode: width, height, pixel format (0 red first, 1 blue first,

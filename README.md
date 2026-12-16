@@ -49,6 +49,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M13** done: the settings window (`docs/mockups/settings.html`), from the jiro menu, the taskbar's "more" button or a taskbar launcher. Thirteen pages: appearance (accent colour and wallpaper), taskbar, display, sound, bluetooth, wi-fi, drivers, account, keyboard & mouse, date & time, power, services and about. Your own pictures can be the wallpaper: put a PNG, JPEG (baseline) or BMP in `/jiro/home/pictures` and pick it on the appearance page; the choice is kept in `/jiro/system/appearance.txt` (`wallpaper /jiro/home/pictures/dusk.jpg`). The light theme, fonts, other resolutions, wi-fi and bluetooth are shown but come later.
 
+  kiro now lives at 1 MiB (it was at 64 KiB, below the 640 KiB of the PC's first memory): jiro-boot loads up to 3 MiB of it, room for the network and tabi.
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
