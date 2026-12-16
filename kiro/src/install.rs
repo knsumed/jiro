@@ -1,0 +1,357 @@
+//! Puts jiro on a disk: the partition table (`mbr`), the EFI partition
+//! (`esp`), a new jfs with the files of the running jiro, then the account.
+//! One small piece per `step`, so the installer's screen keeps moving.
+//!
+//! The source is the jfs jiro started from (the image on the USB stick);
+//! jiro-boot and kiro come from its `/jiro/system/boot`. The account file
+//! of the source is never copied: the new one is written last.
+
+use jfs::{Disk, Error, Kind, Table, Volume, MAX_PATH, SECTOR};
+
+use crate::account::{self, Account};
+use crate::{esp, mbr};
+
+#[cfg(test)]
+mod tests;
+
+pub const EFI_PATH: &str = "/jiro/system/boot/bootx64.efi";
+pub const KIRO_PATH: &str = "/jiro/system/boot/kiro.bin";
+/// Bytes of a file copied per step.
+pub const CHUNK: usize = 8192;
+/// Sectors of the EFI partition written per step.
+const ESP_BATCH: u32 = 64;
+const MAX_DEPTH: usize = MAX_PATH / 2;
+
+/// What the job is doing, in order; the installer shows one line each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Phase {
+    Table,
+    Esp,
+    Jfs,
+    Copy,
+    Account,
+    Done,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Working,
+    Done,
+    Failed(&'static str),
+}
+
+/// Why a job cannot start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    TooSmall,
+    NoBootFiles,
+    BootFilesTooBig,
+}
+
+/// Goes through the folders of a volume, depth first, in creation order,
+/// keeping only a path and an index per level (the source is not changed
+/// while the job runs).
+struct Walk {
+    folder: [u8; MAX_PATH],
+    folder_len: usize,
+    at: [u16; MAX_DEPTH],
+    depth: usize,
+    item: [u8; MAX_PATH],
+    item_len: usize,
+}
+
+impl Walk {
+    fn new() -> Walk {
+        let mut w = Walk {
+            folder: [0; MAX_PATH],
+            folder_len: jfs::ROOT.len(),
+            at: [0; MAX_DEPTH],
+            depth: 1,
+            item: [0; MAX_PATH],
+            item_len: 0,
+        };
+        w.folder[..jfs::ROOT.len()].copy_from_slice(jfs::ROOT.as_bytes());
+        w
+    }
+
+    fn item(&self) -> &str {
+        core::str::from_utf8(&self.item[..self.item_len]).unwrap_or("")
+    }
+
+    /// The next folder or file (its path in `item`), or `None` at the end.
+    fn next<S: Disk>(&mut self, src: &Volume<S>) -> Option<Kind> {
+        while self.depth > 0 {
+            let folder = core::str::from_utf8(&self.folder[..self.folder_len]).unwrap_or("");
+            let want = self.at[self.depth - 1] as usize;
+            let mut found = None;
+            let mut name = [0u8; jfs::MAX_NAME];
+            let mut n = 0;
+            let _ = src.list(folder, |nm, kind| {
+                if n == want {
+                    let k = nm.len().min(name.len());
+                    name[..k].copy_from_slice(&nm.as_bytes()[..k]);
+                    found = Some((k, kind));
+                }
+                n += 1;
+            });
+            let Some((k, kind)) = found else {
+                // Back to the parent folder.
+                self.depth -= 1;
+                let cut = self.folder[..self.folder_len].iter().rposition(|&b| b == b'/').unwrap_or(0);
+                self.folder_len = cut;
+                continue;
+            };
+            self.at[self.depth - 1] += 1;
+            let len = self.folder_len + 1 + k;
+            if len > MAX_PATH {
+                continue;
+            }
+            self.item[..self.folder_len].copy_from_slice(&self.folder[..self.folder_len]);
+            self.item[self.folder_len] = b'/';
+            self.item[self.folder_len + 1..len].copy_from_slice(&name[..k]);
+            self.item_len = len;
+            if kind == Kind::Folder && self.depth < MAX_DEPTH {
+                self.folder[..len].copy_from_slice(&self.item[..len]);
+                self.folder_len = len;
+                self.at[self.depth] = 0;
+                self.depth += 1;
+            }
+            return Some(kind);
+        }
+        None
+    }
+}
+
+fn skipped(path: &str) -> bool {
+    path == account::PATH
+}
+
+pub struct Job<'t, W: Disk, T: Disk> {
+    whole: W,
+    target: Option<(T, &'t mut Table)>,
+    vol: Option<Volume<'t, T>>,
+    account: Account,
+    files: esp::Files,
+    phase: Phase,
+    state: State,
+    esp_next: u32,
+    esp_end: u32,
+    walk: Walk,
+    /// The file being copied: its size and how much is done.
+    copying: Option<(u32, u32)>,
+    done: u64,
+    total: u64,
+    files_done: u32,
+    files_total: u32,
+    buf: [u8; CHUNK],
+}
+
+fn sectors_of(bytes: u32) -> u64 {
+    (bytes as u64).div_ceil(SECTOR as u64)
+}
+
+fn why(e: Error) -> &'static str {
+    match e {
+        Error::Io => "cannot write the disk",
+        Error::DiskFull => "the disk is full",
+        Error::TableFull => "too many files",
+        _ => "cannot copy the files",
+    }
+}
+
+impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
+    /// A job writing `whole` (the disk) whose jfs partition is `target`
+    /// (from `mbr::JFS_START` to the end), with the files of `src`.
+    pub fn new<S: Disk>(
+        whole: W,
+        target: T,
+        table: &'t mut Table,
+        account: Account,
+        src: &Volume<S>,
+    ) -> Result<Self, Refused> {
+        if whole.sectors() < mbr::MIN_SECTORS {
+            return Err(Refused::TooSmall);
+        }
+        let size = |p| match src.info(p) {
+            Ok(i) if i.kind == Kind::File && i.size > 0 => Ok(i.size),
+            _ => Err(Refused::NoBootFiles),
+        };
+        let files = esp::Files { efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)? };
+        if !files.fit() {
+            return Err(Refused::BootFilesTooBig);
+        }
+        let esp_end = esp::used(&files);
+        // Count what will be copied, for the bar.
+        let (mut total, mut files_total) = (esp_end as u64 + 3, 0);
+        let mut w = Walk::new();
+        while let Some(kind) = w.next(src) {
+            let p = w.item();
+            match kind {
+                Kind::Folder => total += 1,
+                Kind::File if !skipped(p) => {
+                    total += 1 + src.info(p).map(|i| sectors_of(i.size)).unwrap_or(0);
+                    files_total += 1;
+                }
+                Kind::File => {}
+            }
+        }
+        Ok(Job {
+            whole,
+            target: Some((target, table)),
+            vol: None,
+            account,
+            files,
+            phase: Phase::Table,
+            state: State::Working,
+            esp_next: 0,
+            esp_end,
+            walk: Walk::new(),
+            copying: None,
+            done: 0,
+            total,
+            files_done: 0,
+            files_total,
+            buf: [0; CHUNK],
+        })
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.phase
+    }
+
+    /// (done, total), in sectors more or less.
+    pub fn progress(&self) -> (u64, u64) {
+        (self.done.min(self.total), self.total)
+    }
+
+    /// (copied, to copy) files.
+    pub fn files(&self) -> (u32, u32) {
+        (self.files_done, self.files_total)
+    }
+
+    /// Does the next piece. Nothing once done or failed.
+    pub fn step<S: Disk>(&mut self, src: &mut Volume<S>) -> State {
+        if self.state == State::Working {
+            if let Err(e) = self.next(src) {
+                self.state = State::Failed(e);
+            }
+        }
+        self.state
+    }
+
+    fn next<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
+        match self.phase {
+            Phase::Table => {
+                let t = mbr::table(self.whole.sectors());
+                self.whole.write(0, &t).map_err(why)?;
+                self.done += 1;
+                self.phase = Phase::Esp;
+            }
+            Phase::Esp => {
+                let end = (self.esp_next + ESP_BATCH).min(self.esp_end);
+                for lba in self.esp_next..end {
+                    let mut failed = None;
+                    let s = esp::sector(lba, &self.files, &mut |file, offset, out| {
+                        let path = if file == esp::File::Efi { EFI_PATH } else { KIRO_PATH };
+                        if let Err(e) = src.read(path, offset, out) {
+                            failed = Some(e);
+                        }
+                    });
+                    if let Some(e) = failed {
+                        return Err(why(e));
+                    }
+                    self.whole.write(mbr::ESP_START + lba, &s).map_err(why)?;
+                }
+                self.done += (end - self.esp_next) as u64;
+                self.esp_next = end;
+                if end == self.esp_end {
+                    self.whole.flush().map_err(why)?;
+                    self.phase = Phase::Jfs;
+                }
+            }
+            Phase::Jfs => {
+                let (t, table) = self.target.take().ok_or("cannot write jfs")?;
+                self.vol = Some(Volume::format(t, table).map_err(why)?);
+                self.done += 1;
+                self.phase = Phase::Copy;
+            }
+            Phase::Copy => self.copy(src)?,
+            Phase::Account => {
+                let v = self.vol.as_mut().ok_or("cannot write jfs")?;
+                let mut text = [0u8; account::FILE_MAX];
+                let n = account::write(&self.account, &mut text);
+                v.write(account::PATH, &text[..n]).map_err(why)?;
+                v.disk().flush().map_err(why)?;
+                self.done += 1;
+                self.phase = Phase::Done;
+                self.state = State::Done;
+            }
+            Phase::Done => self.state = State::Done,
+        }
+        Ok(())
+    }
+
+    fn copy<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
+        let v = self.vol.as_mut().ok_or("cannot write jfs")?;
+        if let Some((size, at)) = self.copying {
+            let path = self.walk.item();
+            let n = CHUNK.min((size - at) as usize);
+            let got = src.read(path, at, &mut self.buf[..n]).map_err(why)?;
+            if got != n {
+                return Err("cannot copy the files");
+            }
+            v.put(path, at, &self.buf[..n]).map_err(why)?;
+            self.done += sectors_of(n as u32);
+            let at = at + n as u32;
+            self.copying = if at < size { Some((size, at)) } else { None };
+            if self.copying.is_none() {
+                self.files_done += 1;
+            }
+            return Ok(());
+        }
+        match self.walk.next(src) {
+            None => self.phase = Phase::Account,
+            Some(Kind::Folder) => {
+                match v.make_folder(self.walk.item()) {
+                    Ok(()) | Err(Error::Exists) => {}
+                    Err(e) => return Err(why(e)),
+                }
+                self.done += 1;
+            }
+            Some(Kind::File) => {
+                let path = self.walk.item();
+                if skipped(path) {
+                    return Ok(());
+                }
+                let size = src.info(path).map_err(why)?.size;
+                v.reserve(path, size).map_err(why)?;
+                self.done += 1;
+                if size > 0 {
+                    self.copying = Some((size, 0));
+                } else {
+                    self.files_done += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The disk, once the job is over (to restart from it, say).
+    pub fn into_parts(self) -> (W, Option<Volume<'t, T>>) {
+        (self.whole, self.vol)
+    }
+}
+
+/// "about N min left" from the time spent so far, once there is enough
+/// done to tell.
+pub fn minutes_left(elapsed_ms: u64, done: u64, total: u64) -> Option<u64> {
+    if done == 0 || elapsed_ms < 2000 || done >= total {
+        return None;
+    }
+    let left_ms = elapsed_ms.saturating_mul(total - done) / done;
+    Some(left_ms.div_ceil(60_000).max(1))
+}

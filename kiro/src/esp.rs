@@ -62,6 +62,12 @@ impl Files {
     }
 }
 
+/// The sectors of the partition that hold anything (from 0): the rest is
+/// free space, which the installer need not write.
+pub fn used(f: &Files) -> u32 {
+    DATA + (f.layout().end - 2) * CLUSTER
+}
+
 fn entry(out: &mut [u8], name: &[u8; 11], attr: u8, cluster: u32, size: u32) {
     // 2026-12-16 00:00 for every date, as make-iso.py.
     let date: u16 = ((2026 - 1980) << 9) | (12 << 5) | 16;

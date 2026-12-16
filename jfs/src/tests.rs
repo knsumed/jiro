@@ -273,3 +273,22 @@ fn shared_sectors_refused() {
     let disk = patched(&v, b"file 82 1 /jiro/b\n", b"file 81 1 /jiro/b\n");
     assert_eq!(Volume::mount(disk, table()).err(), Some(Error::BadTable));
 }
+
+#[test]
+fn reserve_then_put() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.reserve("/jiro/big", 1000).unwrap();
+    assert!(table_text(&v).contains("file 81 1000 /jiro/big\n"), "{}", table_text(&v));
+    v.put("/jiro/big", 0, &[b'a'; 600]).unwrap();
+    v.put("/jiro/big", 600, &[b'b'; 400]).unwrap();
+    assert_eq!(v.put("/jiro/big", 999, b"xy"), Err(Error::TooLong), "past the end");
+    assert_eq!(v.reserve("/jiro/big", 5), Err(Error::Exists));
+    assert_eq!(v.put("/jiro/none", 0, b"x"), Err(Error::NotFound));
+    assert_eq!(v.put("/jiro", 0, b""), Err(Error::IsAFolder));
+    v.reserve("/jiro/empty", 0).unwrap();
+    let mut v = remount(v);
+    let mut want = vec![b'a'; 600];
+    want.extend([b'b'; 400]);
+    assert_eq!(read_all(&mut v, "/jiro/big"), want);
+    assert_eq!(read_all(&mut v, "/jiro/empty"), b"");
+}

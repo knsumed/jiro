@@ -106,6 +106,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
     let (files, mounted) = disk::mount(&mut frames, extra.files, regions, limit);
+    let from_image = matches!(mounted, disk::Mounted::Image);
     let memory_only = " - files are kept in memory only";
     let _ = match mounted {
         disk::Mounted::Disk => {
@@ -152,10 +153,23 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     // The account, if this jiro has one: then no one gets past the login
     // without its password.
     let account = read_account();
-    let gate = account.map(|a| {
-        let name = a.as_ref().ok().map(|a| a.name());
-        ui::Gate::Login(kiro::login::Login::new(name), a.ok())
-    });
+    let gate = match &account {
+        Some(a) => {
+            let name = a.as_ref().ok().map(|a| a.name());
+            Some(ui::Gate::Login(kiro::login::Login::new(name), a.ok()))
+        }
+        // Started from the USB stick: the installer first.
+        None if from_image => {
+            let ata = arch::ata::Ata::detect();
+            let _ = match ata {
+                Some(a) => writeln!(log, "installer: ata0, {} MiB, {}", a.sectors() / 2048, a.model()),
+                None => writeln!(log, "installer: no disk"),
+            };
+            let target = ata.map(|a| kiro::installer::Target::new(a.sectors(), a.model()));
+            Some(ui::Gate::Installer(kiro::installer::Installer::new(target), ata))
+        }
+        None => None,
+    };
     let in_cells = extra.fb.is_some();
     let graphics = ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0), gate);
     if graphics.0 && !in_cells {

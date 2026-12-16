@@ -237,15 +237,13 @@ fn partition(ata: Ata) -> Option<Drive> {
 static mut TARGET_TABLE: Table = Table::new();
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// A new, empty jfs on `sectors` sectors of `ata` from `start`: where the
-/// installer puts jiro. Once per boot (it has one table).
-pub fn format_target(ata: Ata, start: u32, sectors: u32) -> Result<Files, Error> {
+/// The table of the jfs the installer makes. Once per boot.
+pub fn target_table() -> Option<&'static mut Table> {
     if TARGET_TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
-        return Err(Error::Io);
+        return None;
     }
     // SAFETY: taken once, just above.
-    let t = unsafe { &mut *addr_of_mut!(TARGET_TABLE) };
-    Volume::format(Drive::Part { ata, start, sectors }, t)
+    Some(unsafe { &mut *addr_of_mut!(TARGET_TABLE) })
 }
 
 fn ram(frames: &mut FrameAllocator) -> Files {

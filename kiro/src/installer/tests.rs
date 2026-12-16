@@ -1,0 +1,205 @@
+use super::*;
+use crate::desktop::{set_size, H, W};
+
+fn disk() -> Option<Target> {
+    Some(Target::new(mbr::MIN_SECTORS * 4, "QEMU HARDDISK"))
+}
+
+fn typed(i: &mut Installer, s: &str) -> Action {
+    let mut last = Action::None;
+    for c in s.chars() {
+        last = i.key(match c {
+            '\n' => Key::Enter,
+            '\t' => Key::Tab,
+            c => Key::Char(c),
+        });
+    }
+    last
+}
+
+#[test]
+fn the_steps_in_order() {
+    let mut i = Installer::new(disk());
+    assert_eq!(i.step(), Step::Disk);
+    assert_eq!(i.error(), None);
+    assert_eq!(typed(&mut i, "\n"), Action::None);
+    assert_eq!(i.step(), Step::Account);
+    assert_eq!(typed(&mut i, "pao\tjiro-test\tjiro-test\n"), Action::Start);
+    assert_eq!(i.step(), Step::Install);
+    assert_eq!(i.name(), "pao");
+    assert_eq!(i.password(), b"jiro-test");
+    i.clear_passwords();
+    assert_eq!(i.password(), b"");
+    assert_eq!(typed(&mut i, "x\n"), Action::None, "nothing to type while installing");
+    i.working(5, 10, Phase::Copy, (3, 30), Some(1));
+    assert_eq!(i.percent(), 50);
+    i.finished();
+    assert_eq!(i.step(), Step::Done);
+    assert_eq!(typed(&mut i, "\n"), Action::Restart);
+}
+
+#[test]
+fn no_disk_or_a_small_one_goes_nowhere() {
+    let mut i = Installer::new(None);
+    assert_eq!(i.error(), Some(NO_DISK));
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Disk);
+    let mut i = Installer::new(Some(Target::new(mbr::MIN_SECTORS - 1, "SMALL")));
+    assert_eq!(i.error(), Some(TOO_SMALL));
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Disk);
+    assert!(Installer::new(Some(Target::new(mbr::MIN_SECTORS, "JUST"))).error().is_none());
+}
+
+#[test]
+fn the_account_is_checked() {
+    let mut i = Installer::new(disk());
+    typed(&mut i, "\n");
+    assert_eq!(typed(&mut i, "Pao\tab\tab\n"), Action::None);
+    assert_eq!(i.error(), Some(BAD_NAME));
+    assert_eq!(i.focus(), Field::Name);
+    for _ in 0..3 {
+        i.key(Key::Backspace);
+    }
+    typed(&mut i, "pao");
+    i.key(Key::Tab);
+    i.key(Key::Tab);
+    i.key(Key::CtrlC);
+    assert_eq!(typed(&mut i, "abc\n"), Action::None);
+    assert_eq!(i.error(), Some(DIFFERENT));
+    assert_eq!(i.focus(), Field::Again, "typed again from the start");
+    assert_eq!(typed(&mut i, "ab\n"), Action::Start);
+    assert_eq!(i.error(), None);
+}
+
+#[test]
+fn an_empty_password_is_refused() {
+    let mut i = Installer::new(disk());
+    typed(&mut i, "\npao\n");
+    assert_eq!(i.error(), Some(BAD_PASSWORD));
+    assert_eq!(i.focus(), Field::Password);
+}
+
+#[test]
+fn fields_keep_their_limits() {
+    let mut i = Installer::new(disk());
+    typed(&mut i, "\n");
+    typed(&mut i, &"n".repeat(20));
+    assert_eq!(i.name().len(), MAX_NAME);
+    i.key(Key::Tab);
+    typed(&mut i, &"p".repeat(70));
+    assert_eq!(i.password().len(), MAX_PASSWORD);
+}
+
+#[test]
+fn back_forgets_the_passwords() {
+    set_size(1280, 800);
+    let mut i = Installer::new(disk());
+    typed(&mut i, "\npao\tsecret");
+    let b = back_button();
+    assert_eq!(i.click(b.x + 3, b.y + 3), Action::None);
+    assert_eq!(i.step(), Step::Disk);
+    assert_eq!(i.password(), b"");
+    assert_eq!(i.name(), "pao");
+    set_size(W, H);
+}
+
+#[test]
+fn close_only_when_nothing_is_being_written() {
+    set_size(1280, 800);
+    let x = close_button();
+    let mut i = Installer::new(disk());
+    assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
+    typed(&mut i, "\npao\tab\tab\n");
+    assert_eq!(i.step(), Step::Install);
+    assert_eq!(i.click(x.x + 3, x.y + 3), Action::None, "not in the middle of the install");
+    i.fail("cannot write the disk");
+    assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close, "after a failure");
+    set_size(W, H);
+}
+
+#[test]
+fn clicks_on_next_and_on_fields() {
+    set_size(1280, 800);
+    let mut i = Installer::new(disk());
+    let n = next_button();
+    i.click(n.x + 3, n.y + 3);
+    assert_eq!(i.step(), Step::Account);
+    let f = field(2);
+    i.click(f.x + 3, f.y + 3);
+    assert_eq!(i.focus(), Field::Again);
+    set_size(W, H);
+}
+
+fn screen(w: i32, h: i32, i: &Installer) -> Vec<u32> {
+    set_size(w, h);
+    let mut px = vec![0x123456; (w * h) as usize];
+    let a = Assets::load();
+    let mut c = Canvas::new(&mut px, w as usize, h as usize);
+    draw(&mut c, &a, i);
+    px
+}
+
+#[test]
+fn the_window_is_where_the_mockup_puts_it() {
+    let mut i = Installer::new(disk());
+    for (w, h) in [(1280, 800), (1920, 1080), (1440, 900), (1024, 768)] {
+        for step in 0..4 {
+            match step {
+                1 => {
+                    typed(&mut i, "\npao\tab");
+                }
+                2 => {
+                    typed(&mut i, "\tab\n");
+                    i.working(1, 4, Phase::Copy, (2, 30), Some(2));
+                }
+                3 => i.finished(),
+                _ => i = Installer::new(disk()),
+            }
+            let px = screen(w, h, &i);
+            let win = window();
+            assert_eq!(win.x + win.w / 2, w / 2, "centred at {w}x{h}");
+            assert_eq!(win.y, 170 * h / 900);
+            assert!(win.bottom() + 6 <= h, "fits at {w}x{h}");
+            assert_eq!(px[((win.y + 12) * w + win.x + 10) as usize], accent(), "title square");
+            assert_eq!(px[((win.y + 100) * w + win.x) as usize], LINE, "left border");
+            assert!(!px.contains(&0x123456), "every pixel drawn at {w}x{h}, step {step}");
+        }
+    }
+    set_size(W, H);
+}
+
+#[test]
+fn the_disk_step_warns_in_the_accent() {
+    let i = Installer::new(None);
+    let px = screen(1280, 800, &i);
+    let n = next_button();
+    assert_eq!(px[((n.y + 1) * 1280 + n.x) as usize], DARK_LINE, "next is off without a disk");
+    let i = Installer::new(disk());
+    let px = screen(1280, 800, &i);
+    assert_eq!(px[((n.y + 1) * 1280 + n.x) as usize], accent(), "next is on");
+    set_size(W, H);
+}
+
+#[test]
+fn the_bar_follows_the_job() {
+    let mut i = Installer::new(disk());
+    typed(&mut i, "\npao\tab\tab\n");
+    i.working(1, 2, Phase::Copy, (1, 2), None);
+    let px = screen(1280, 800, &i);
+    let p = pane();
+    // The bar: its inside is accent up to the middle, black after.
+    let row = (0..800).find(|&y| px[(y * 1280 + p.x + 4) as usize] == accent()).expect("a bar");
+    assert_eq!(px[(row * 1280 + p.x + p.w / 4) as usize], accent());
+    assert_eq!(px[(row * 1280 + p.x + p.w * 3 / 4) as usize], BLACK);
+    set_size(W, H);
+}
+
+#[test]
+fn sizes_read_well() {
+    let mut out = [0u8; 16];
+    let n = size_text(mbr::MIN_SECTORS, &mut out);
+    assert_eq!(&out[..n], b"64 MiB");
+    let n = size_text(64 * 1024 * 1024 * 2, &mut out);
+    assert_eq!(&out[..n], b"64 GiB");
+}

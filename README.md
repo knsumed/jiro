@@ -45,6 +45,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M11** done: jiro on real PCs, from a USB stick or Ventoy. The build also makes `build/jiro.iso`, which boots on UEFI PCs: jiro-boot for UEFI (`boot/efi`, `BOOTX64.EFI`) takes the screen at its own resolution (800x600 to 3840x2400) through GOP, loads the jfs files into RAM and starts kiro as the BIOS jiro-boot does. The desktop fits any screen size. kiro finds an xHCI USB controller and uses USB keyboards and mice, for PCs with no PS/2.
 
+- **M12** done: the login screen and the installer. jiro started from its USB stick opens the installer (`docs/mockups/installer.html`): it puts jiro on a disk and makes the one account. An installed jiro asks for the password on the login screen (`docs/mockups/login.html`), or in jyu in text mode, before anything else runs. The red of jiro can be another colour: `accent 3a7bd5` in `/jiro/system/appearance.txt` (the settings program of M13 will choose it).
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -62,6 +64,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![paint in a window (M10)](docs/m10-paint.png)
 
 ![the desktop at 1920x1080 on UEFI (M11)](docs/m11-uefi-1080p.png)
+
+![the installer (M12)](docs/m12-installer.png)
+
+![the login screen (M12)](docs/m12-login.png)
 
 ## Services
 
@@ -137,9 +143,20 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off (writing to a real disk comes with the installer, M12). What is known to be missing on real PCs: USB hubs (plug the keyboard and mouse into the PC itself; the hub inside some keyboards is not used), NVMe and SATA disks, network, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: USB hubs (plug the keyboard and mouse into the PC itself; the hub inside some keyboards is not used), NVMe and SATA disks, network, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` session checks the USB keyboard and mouse with the PS/2 controller off.
+
+## Installing jiro
+
+Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and an ATA (IDE) disk of 64 MiB or more on the primary channel, as slave; SATA (AHCI) and NVMe disks, which most PCs have, come later. It **erases the whole disk**. The × closes the installer and leaves jiro running from the stick.
+
+1. **disk:** the disk jiro goes on.
+2. **account:** a name (a-z, 0-9, `_` and `-`, 16 at most, starting with a letter) and a password (1 to 64 characters), twice.
+3. **install:** an MBR with two partitions: the EFI partition (FAT16, 16 MiB, from sector 2048: jiro-boot and kiro) and jfs (from sector 34816 to the end: every file of the stick, but its account file). Then the account.
+4. **done:** remove the stick and restart.
+
+The installed jiro starts with the login screen. The account lives in `/jiro/system/account.txt`: the name, and the password salted and hashed (PBKDF2-HMAC-SHA256, 200000 rounds; a wrong password then waits 2 seconds). Programs and jsh cannot read, change, move or delete it. If the file is damaged, no one can log in. The disk is not encrypted: anyone who can read it can read your files.
 
 ## Web browser mockup (future)
 

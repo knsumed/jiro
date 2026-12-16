@@ -368,6 +368,32 @@ impl<'t, D: Disk> Volume<'t, D> {
         self.save()
     }
 
+    /// Makes the new file `path`, `size` bytes long, with one table save;
+    /// `put` then fills it. Until it does, the file holds whatever its
+    /// sectors held: for copying a large file whole (the installer).
+    pub fn reserve(&mut self, path: &str, size: u32) -> Result<(), Error> {
+        if self.find_existing(path)?.is_some() {
+            return Err(Error::Exists);
+        }
+        self.check_new(path)?;
+        let start = self.alloc(sectors_for(size), None)?;
+        self.t.push(Entry::new(Kind::File, start, size, path).ok_or(Error::TooLong)?)?;
+        self.save()
+    }
+
+    /// Writes `data` at `offset` of the file `path`, inside its size. The
+    /// table does not change.
+    pub fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), Error> {
+        let e = self.t.entries[self.lookup(path)?];
+        if e.kind == Kind::Folder {
+            return Err(Error::IsAFolder);
+        }
+        if offset as u64 + data.len() as u64 > e.size as u64 {
+            return Err(Error::TooLong);
+        }
+        self.write_at(e.start, offset, data)
+    }
+
     /// Adds `data` at the end of a file (made if missing).
     pub fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
         let Some(i) = self.find_existing(path)? else { return self.write(path, data) };

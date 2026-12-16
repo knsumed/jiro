@@ -98,3 +98,14 @@ fn too_much_does_not_fit() {
     assert!(Files { efi_len: 13_000, kiro_len: 393_216 }.fit());
     assert!(!Files { efi_len: 13_000, kiro_len: 17 << 20 }.fit());
 }
+
+#[test]
+fn past_the_used_sectors_all_is_zero() {
+    let (efi, kiro) = (data(3000, 1), data(70000, 2));
+    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
+    let img = image(&efi, &kiro);
+    let end = used(&f) as usize * SECTOR;
+    assert!(img[end..].iter().all(|&b| b == 0));
+    let last = end - CLUSTER_BYTES as usize;
+    assert!(img[last..end].iter().any(|&b| b != 0), "the last used cluster holds kiro");
+}

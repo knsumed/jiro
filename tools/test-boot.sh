@@ -50,6 +50,8 @@ boot() {
        case $BOOT_EFI in
          fat) drives+=(-drive format=raw,file=fat:rw:build/esp) ;;
          cd) drives+=(-cdrom build/jiro.iso) ;;
+         # disk: build/target.img, where the installer put jiro
+         disk) drives+=(-drive format=raw,file=build/target.img,if=ide,index=1) ;;
          usb) drives+=(-device qemu-xhci -drive if=none,id=stick,format=raw,file=build/jiro.iso
                        -device usb-storage,drive=stick) ;;
        esac ;;
@@ -233,7 +235,9 @@ if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [grap
 # on the firmware's screen, the files in memory, and a change that stays
 # until power off.
 # shellcheck disable=SC2046
-BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img uefi $(keys "ls" "write note.txt hi" "cat note.txt")
+BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img uefi $(mouse 1008,163 click) \
+  $(keys "ls" "write note.txt hi" "cat note.txt")
+serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
@@ -249,7 +253,7 @@ if grep -q "kiro panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] un
 # the UEFI firmware.
 for how in cd usb; do
   # shellcheck disable=SC2046
-  BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(keys "ls")
+  BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
   serial_has "iso-$how" "disk: in memory, 34 files (changes are lost at power off)"
   serial_has "iso-$how" "chime.wav  notes.txt  welcome.txt"
@@ -593,6 +597,47 @@ n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
 else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
 serial_has login-text "jiro login: pao"
+
+# install: jiro.iso (UEFI, as a CD) installs itself on a blank 64 MiB IDE
+# disk: disk, account (pao, jiro-test), install, done. Then that disk
+# boots alone: the login, the files on the disk, and a change that stays.
+rm -f build/target.img && truncate -s 64M build/target.img
+password="j i r o minus t e s t"
+# shellcheck disable=SC2046,SC2086
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
+  boot build/jiro.img install shot:install-disk ret pause1 p a o tab $password tab $password \
+  shot:install-account ret pause3 shot:install-going pause30 shot:install-done
+serial_has install "installer: ata0, 64 MiB, QEMU HARDDISK"
+serial_has install "installer: starting"
+serial_has install "installer: done"
+pixel install-disk 912 478 e8331c
+pixel install-done 912 478 e8331c
+if grep -q "jiro-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
+else echo "PASS [install] the password stays out of the log"; fi
+# shellcheck disable=SC2046
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
+  $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
+serial_has installed "files: on the disk"
+serial_has installed "35 files (partition 2)"
+serial_has installed "login: ok"
+serial_has installed "paint.jx"
+pixel installed-login 640 183 e8331c
+# shellcheck disable=SC2046
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed2 $(keys "jiro-test") pause4 \
+  $(keys "cat /jiro/home/p.txt")
+serial_has installed2 "kept"
+for s in install installed installed2; do
+  if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+
+# install-small: a 32 MiB disk is too small; next stays off.
+rm -f build/small.img && truncate -s 32M build/small.img
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/small.img,if=ide,index=1" \
+  boot build/jiro.img install-small ret pause1 p a o ret
+serial_has install-small "installer: ata0, 32 MiB"
+pixel install-small 912 478 333333
+if grep -q "installer: starting" build/install-small.serial; then echo "FAIL [install-small] it started"; ok=0
+else echo "PASS [install-small] nothing starts"; fi
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

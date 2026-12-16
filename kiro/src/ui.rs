@@ -18,6 +18,8 @@ use kiro::desktop::{self, Action, Desktop, Item, Kind, Owner, Window};
 use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
 use kiro::account::{self, Account};
 use kiro::keyboard::Key;
+use kiro::install::{self, Refused, State};
+use kiro::installer::{self, Installer};
 use kiro::login::{self, Login, Power};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
@@ -25,6 +27,8 @@ use kiro::mouse::Decoder;
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 use crate::arch::{irq, outb, outw, ps2mouse};
+use crate::arch::ata::Ata;
+use crate::disk::{self, Drive};
 use crate::{fb, process, rtc, sched, sound};
 
 /// Redraws at most this often (pointer moves are drawn at once).
@@ -111,7 +115,23 @@ const PALETTE: [Color; 16] = [
 pub enum Gate {
     /// The account (`None`: its file is damaged and no one gets in).
     Login(Login, Option<Account>),
+    /// jiro started from its USB stick: install it on `Ata`, or close
+    /// the installer and use it as it is.
+    Installer(Installer, Option<Ata>),
 }
+
+/// The install, once the account step is done.
+enum Run {
+    None,
+    /// Next poll, once step 3 is on the screen: make the account (slow on
+    /// purpose) and start.
+    Starting,
+    Going(install::Job<'static, Drive, Drive>, u64),
+}
+
+static mut RUN: Run = Run::None;
+/// Job steps per poll: a few hundred KiB, then the screen is drawn.
+const STEPS_PER_POLL: usize = 32;
 
 struct Ui {
     gate: Option<Gate>,
@@ -257,6 +277,9 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
         return other;
     };
     let mut due = ui.next_clock;
+    if !matches!(unsafe { &*addr_of_mut!(RUN) }, Run::None) {
+        due = 0;
+    }
     if !ui.pending.is_empty() {
         due = due.min(ui.last_frame + FRAME_MS);
     }
@@ -295,7 +318,7 @@ pub fn poll() {
             ui.time = t.time();
             ui.date = t.date();
             ui.desktop.damage(desktop::clock_rect());
-            if ui.gate.is_some() {
+            if matches!(ui.gate, Some(Gate::Login(..))) {
                 ui.desktop.damage(login::clock());
             }
         }
@@ -304,6 +327,7 @@ pub fn poll() {
         ui.volume = sound::volume();
         ui.desktop.damage(desktop::volume_rect());
     }
+    install_step(ui);
     cells_changed(ui);
     let damage = ui.desktop.take_damage();
     ui.pending = ui.pending.union(damage);
@@ -366,9 +390,16 @@ fn render(ui: &mut Ui, r: Rect) {
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
     };
-    if let Some(Gate::Login(l, _)) = &ui.gate {
-        login::draw(&mut back, &ui.assets, l, status.time, status.date);
-        return;
+    match &ui.gate {
+        Some(Gate::Login(l, _)) => {
+            login::draw(&mut back, &ui.assets, l, status.time, status.date);
+            return;
+        }
+        Some(Gate::Installer(i, _)) => {
+            installer::draw(&mut back, &ui.assets, i);
+            return;
+        }
+        None => {}
     }
     let assets = &ui.assets;
     let focused = ui.desktop.focused();
@@ -612,18 +643,125 @@ fn gate_key(ui: &mut Ui, k: Key) {
             }
             ui.desktop.damage(login::area());
         }
+        Some(Gate::Installer(i, _)) => {
+            let a = i.key(k);
+            installer_action(ui, a);
+        }
         None => {}
     }
 }
 
 fn gate_click(ui: &mut Ui, x: i32, y: i32) {
-    if let Some(Gate::Login(l, _)) = &ui.gate {
-        match l.click(x, y) {
+    match &mut ui.gate {
+        Some(Gate::Login(l, _)) => match l.click(x, y) {
             Some(Power::Restart) => restart(),
             Some(Power::ShutDown) => shut_down(),
             None => {}
+        },
+        Some(Gate::Installer(i, _)) => {
+            let a = i.click(x, y);
+            installer_action(ui, a);
+        }
+        None => {}
+    }
+}
+
+fn installer_action(ui: &mut Ui, a: installer::Action) {
+    match a {
+        installer::Action::None => {}
+        installer::Action::Close => {
+            crate::serial::write_str("installer: closed\n");
+            open_desktop(ui);
+            return;
+        }
+        installer::Action::Start => {
+            crate::serial::write_str("installer: starting\n");
+            unsafe { *addr_of_mut!(RUN) = Run::Starting };
+        }
+        installer::Action::Restart => {
+            crate::serial::write_str("installer: restart\n");
+            restart();
         }
     }
+    ui.desktop.damage(installer::area());
+}
+
+fn refused(r: Refused) -> &'static str {
+    match r {
+        Refused::TooSmall => "the disk is too small",
+        Refused::NoBootFiles => "the boot files are missing",
+        Refused::BootFilesTooBig => "the boot files are too big",
+    }
+}
+
+/// Moves the install on, once step 3 is drawn.
+fn install_step(ui: &mut Ui) {
+    let Some(Gate::Installer(i, ata)) = &mut ui.gate else { return };
+    // SAFETY: only poll, in jsh's task, uses RUN.
+    let run = unsafe { &mut *addr_of_mut!(RUN) };
+    match run {
+        Run::None => return,
+        Run::Starting => {
+            if !ui.pending.is_empty() {
+                return;
+            }
+            *run = Run::None;
+            let mut salt = [0u8; 16];
+            crate::rng::bytes(&mut salt);
+            let made = account::make(i.name(), i.password(), salt);
+            i.clear_passwords();
+            let started = match (made, *ata, disk::target_table()) {
+                (Ok(account), Some(ata), Some(table)) => {
+                    let n = ata.sectors();
+                    let start = kiro::mbr::JFS_START;
+                    let target = Drive::Part { ata, start, sectors: n.saturating_sub(start) };
+                    install::Job::new(Drive::Ata(ata), target, table, account, disk::files()).map_err(refused)
+                }
+                (Err(_), _, _) => Err("the account is not valid"),
+                _ => Err("no disk"),
+            };
+            match started {
+                Ok(job) => *run = Run::Going(job, sched::now_ms()),
+                Err(why) => {
+                    log_failure(why);
+                    i.fail(why);
+                }
+            }
+        }
+        Run::Going(job, started) => {
+            let src = disk::files();
+            let mut state = State::Working;
+            for _ in 0..STEPS_PER_POLL {
+                state = job.step(src);
+                if state != State::Working {
+                    break;
+                }
+            }
+            let (done, total) = job.progress();
+            let left = install::minutes_left(sched::now_ms().saturating_sub(*started), done, total);
+            i.working(done, total, job.phase(), job.files(), left);
+            match state {
+                State::Working => {}
+                State::Done => {
+                    crate::serial::write_str("installer: done\n");
+                    i.finished();
+                    *run = Run::None;
+                }
+                State::Failed(why) => {
+                    log_failure(why);
+                    i.fail(why);
+                    *run = Run::None;
+                }
+            }
+        }
+    }
+    ui.desktop.damage(installer::area());
+}
+
+fn log_failure(why: &str) {
+    crate::serial::write_str("installer: failed: ");
+    crate::serial::write_str(why);
+    crate::serial::write_str("\n");
 }
 
 /// The gate goes and the whole desktop is drawn.
