@@ -22,6 +22,8 @@ fn volume() -> Volume<'static, MemDisk> {
     hello.extend_from_slice(&[0x0F, 0x0B, 0x90, 0x90]);
     v.write("/jiro/system/programs/hello.jx", &hello).unwrap();
     v.write("/jiro/system/version.txt", include_bytes!("../../../root/jiro/system/version.txt")).unwrap();
+    v.make_folder("/jiro/system/services").unwrap();
+    v.write("/jiro/system/services/clock.txt", b"run clock\n").unwrap();
     v
 }
 
@@ -78,7 +80,7 @@ fn ls_home() {
 fn ls_root_and_folder_marks() {
     assert_eq!(sh(&["ls /"]), "jiro/\n");
     assert_eq!(sh(&["ls /jiro"]), "home/  system/\n");
-    assert_eq!(sh(&["ls /jiro/system"]), "about.txt  programs/  version.txt\n");
+    assert_eq!(sh(&["ls /jiro/system"]), "about.txt  programs/  version.txt  services/\n");
     assert_eq!(sh(&["ls notes.txt"]), "notes.txt\n");
     assert_eq!(sh(&["ls nope"]), "ls: not found: nope\n");
 }
@@ -237,7 +239,7 @@ fn bad_names_and_full_disk() {
 fn disk_line() {
     let mut s = Sh::new();
     assert!(s.run("disk").1.starts_with("disk: 4096 KiB, "), "{}", s.run("disk").1);
-    assert!(s.run("disk").1.ends_with(" 5 files, 4 folders\n"), "{}", s.run("disk").1);
+    assert!(s.run("disk").1.ends_with(" 6 files, 5 folders\n"), "{}", s.run("disk").1);
     s.shell.set_memory_only(true);
     assert!(s.run("disk").1.ends_with("files are kept in memory only\n"));
 }
@@ -318,8 +320,7 @@ fn go_tasks_and_stop() {
     }
     assert_eq!(s.run("tasks").0, Effect::Tasks);
     assert_eq!(s.run("stop 12").0, Effect::Stop(12));
-    assert_eq!(s.run("stop clock"), (Effect::None, "stop: not a task number: clock\n".into()));
-    assert_eq!(s.run("stop"), (Effect::None, "usage: stop <task>\n".into()));
+    assert_eq!(s.run("stop"), (Effect::None, "usage: stop <task|service>\n".into()));
     assert_eq!(s.run("go"), (Effect::None, "usage: go <program>\n".into()));
     assert_eq!(s.run("go nope"), (Effect::None, "go: not found: nope\n".into()));
     assert_eq!(s.tab("go hel"), (Completion::Unique(3), "lo ".into()));
@@ -344,4 +345,22 @@ fn arguments_have_a_limit() {
     assert!(p.set_args(&"x".repeat(MAX_ARGS)));
     assert!(!p.set_args(&"x".repeat(MAX_ARGS + 1)));
     assert_eq!(p.args().len(), MAX_ARGS);
+}
+
+#[test]
+fn services_start_and_stop() {
+    let mut s = Sh::new();
+    let clock = crate::services::Name::new("clock").unwrap();
+    assert_eq!(s.run("services").0, Effect::Services);
+    assert_eq!(s.run("start clock").0, Effect::Start(clock));
+    assert_eq!(s.run("stop clock").0, Effect::StopService(clock));
+    assert_eq!(s.run("stop 4").0, Effect::Stop(4));
+    assert_eq!(s.run("start"), (Effect::None, "usage: start <service>\n".into()));
+    let long = "x".repeat(30);
+    assert_eq!(s.run(&format!("start {long}")), (Effect::None, format!("start: no such service: {long}\n")));
+    assert_eq!(s.run(&format!("stop {long}")), (Effect::None, format!("stop: no such task or service: {long}\n")));
+    assert_eq!(s.tab("start cl"), (Completion::Unique(4), "ock ".into()));
+    assert_eq!(s.tab("stop cl"), (Completion::Unique(4), "ock ".into()));
+    s.vol.write("/jiro/system/services/notes", b"not a service\n").unwrap();
+    assert_eq!(s.tab("start no").0, Completion::None, "only .txt files are services, not home files");
 }

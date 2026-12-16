@@ -178,6 +178,13 @@ impl Table {
         }
     }
 
+    /// Wakes `slot` if it is blocked, whatever it waits for.
+    pub fn wake(&mut self, slot: usize) {
+        if let State::Blocked(_) = self.tasks[slot].state {
+            self.tasks[slot].state = State::Ready;
+        }
+    }
+
     pub fn wake_key(&mut self) {
         self.wake_if(|w| w.key);
     }

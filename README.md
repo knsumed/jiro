@@ -19,7 +19,7 @@ Needs: `nasm`, a C compiler (`cc`), Rust with the `x86_64-unknown-none` target, 
 rustup target add x86_64-unknown-none
 tools/build.sh        # -> build/jiro.img (boot) and build/jiro-disk.img (files)
 tools/run-qemu.sh     # boot in a QEMU window (JIRO_CURSES=1 for text mode); your files: build/my-disk.img
-tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, hostile programs
+tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, services, hostile programs
 tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fixpoint, error messages
 (cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/, jlc/, and jfs/: cargo test --features std)
 ```
@@ -37,6 +37,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M7** done: several programs at once. Each program is a task with its own address space and kernel stack; kiro switches between them when one yields, sleeps or waits, and a 10 ms timer gives every program its turn, so a program that loops forever no longer freezes jiro. jsh: `run` waits for the program (Ctrl+C stops it), `go` starts it in the background, `tasks` lists what runs, `stop 3` ends task 3. Programs get `yield`, `sleep`, `time`, `spawn` and `wait`. New programs: `clock`, `spin`, `pair`.
 
+- **M8** done: services, a stupidly simple systemd. A service is one text file in `/jiro/system/services`, named after it. kiro starts the ones marked `start at boot`, restarts a crashed one after 1 s when it says `restart on crash` (and gives up after 5 crashes in a row), and keeps its output in `/jiro/system/logs/<name>.txt` (past 32 KiB it moves to `<name>.old.txt`). jsh: `services`, `start clock`, `stop clock`.
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -44,6 +46,19 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![jlc compiling itself inside jiro (M6)](docs/m6-selfhost.png)
 
 ![several programs at once (M7)](docs/m7-tasks.png)
+
+![services (M8)](docs/m8-services.png)
+
+## Services
+
+```
+# /jiro/system/services/clock.txt
+run clock 3600
+start at boot
+restart on crash
+```
+
+`run` names the program and its arguments, as you would type them after `run` in jsh. The two other lines are optional. Blank lines and lines starting with `#` are notes. Each line kiro writes in the log starts with the time since boot: `[12 s] started as task 3`.
 
 ## jfs (the jiro file system)
 
@@ -92,8 +107,12 @@ The `.jx` format: a 32-byte header (magic `JX 01 00`, entry, image size, zeroed 
 
 ![jiro M1: boot log and panic screen](docs/m1-screens.png)
 
-## Desktop mockup (future)
+## Desktop and browser mockups (future)
 
-A first look at a possible graphical desktop (not part of v0.1): `docs/mockups/desktop.html`.
+The graphical desktop planned for M10: `docs/mockups/desktop.html`.
 
 ![jiro desktop mockup](docs/mockups/desktop.png)
+
+**tabi**, the web browser planned after the network (design: `docs/superpowers/specs/2026-12-16-jiro-browser-design.md`): `docs/mockups/browser.html`.
+
+![tabi mockup](docs/mockups/browser.png)

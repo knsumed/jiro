@@ -19,6 +19,7 @@ use kiro::tasks::{Ended, Outcome, State, Table, WaitNow, Wake, JSH, MAX_TASKS};
 use crate::arch::{self, gdt, irq, pit, switch};
 use crate::console::ProgramOut;
 use crate::process::{self, LoadError, Space};
+use crate::svc;
 
 /// Kernel stack of each task (jsh uses the boot stack).
 const KSTACK_PAGES: u64 = 4;
@@ -66,6 +67,16 @@ fn current() -> usize {
 
 pub fn now_ms() -> u64 {
     unsafe { TICKS * MS_PER_TICK }
+}
+
+/// The id of the running task (0: jsh).
+pub fn current_id() -> u32 {
+    table().get(current()).id
+}
+
+/// Wakes jsh: it has something to do (a service to restart).
+pub fn wake_jsh() {
+    table().wake(JSH);
 }
 
 /// The running program's memory (`None` in jsh's task).
@@ -180,7 +191,8 @@ pub fn wait(id: u32) -> Option<i64> {
 
 /// jsh waits for its foreground task `id`. Returns its outcome, or `None`
 /// when a key was pressed first (jsh reads it, then waits again).
-pub fn wait_foreground(id: u32) -> Option<Outcome> {
+/// It also wakes at `until` (ms), if given.
+pub fn wait_foreground(id: u32, until: Option<u64>) -> Option<Outcome> {
     if irq::has_scancode() {
         return None;
     }
@@ -188,19 +200,20 @@ pub fn wait_foreground(id: u32) -> Option<Outcome> {
         WaitNow::Done(o) => Some(o),
         WaitNow::NoSuchTask => Some(Outcome::Stopped),
         WaitNow::Blocked => {
-            table().block(JSH, Wake { task: Some(id), key: true, ..Wake::default() });
+            table().block(JSH, Wake { task: Some(id), key: true, until, ..Wake::default() });
             schedule();
             table().take_result(JSH)
         }
     }
 }
 
-/// jsh waits for a key, or for a program to write over its prompt.
-pub fn wait_input() {
-    if irq::has_scancode() {
+/// jsh waits for a key, for a program to write over its prompt, or until
+/// the time `until` (ms), if given.
+pub fn wait_input(until: Option<u64>) {
+    if irq::has_scancode() || until.is_some_and(|t| t <= now_ms()) {
         return;
     }
-    table().block(JSH, Wake { key: true, output: true, ..Wake::default() });
+    table().block(JSH, Wake { key: true, output: true, until, ..Wake::default() });
     schedule();
 }
 
@@ -227,7 +240,8 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         process::destroy(&space);
     }
     let t = *table().get(slot);
-    if table().end(slot, outcome) == Ended::Report {
+    let service = svc::ended(t.id, outcome);
+    if table().end(slot, outcome) == Ended::Report && !service {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());
         let _ = match outcome {

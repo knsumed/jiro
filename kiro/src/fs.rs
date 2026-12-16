@@ -8,6 +8,8 @@ pub const MAX_PATH: usize = 128;
 pub const MAX_DEPTH: usize = 16;
 
 pub const PROGRAMS_FOLDER: &str = "/jiro/system/programs";
+pub const SERVICES_FOLDER: &str = "/jiro/system/services";
+pub const LOGS_FOLDER: &str = "/jiro/system/logs";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FsError {

@@ -13,6 +13,7 @@
 #  7. selfhost: jlc compiles a program, then itself, inside jiro
 #  9. tasks: programs at the same time: go, tasks, stop, Ctrl+C, spawn and
 #     wait, and the prompt redrawn under a background program's output
+# 10. services: start at boot, start, stop, restart on crash, logs, bad files
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
@@ -23,7 +24,8 @@ cd "$(dirname "$0")/.."
 ok=1
 
 # boot IMG NAME [KEYS...]: boots IMG, types KEYS (QEMU key names, one
-# "sendkey" each), writes build/NAME.serial and build/NAME.vga
+# "sendkey" each; "pauseN" waits N seconds), writes build/NAME.serial and
+# build/NAME.vga
 boot() {
   local img=$1 name=$2; shift 2
   rm -f "build/$name.serial" "build/$name.vga"
@@ -35,7 +37,9 @@ boot() {
     *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
   esac
   { sleep 3
-    for k in "$@"; do echo "sendkey $k"; sleep 0.15; done
+    for k in "$@"; do
+      case $k in pause*) sleep "${k#pause}" ;; *) echo "sendkey $k"; sleep 0.15 ;; esac
+    done
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"; sleep 1; echo "quit"; } |
     timeout 60 qemu-system-x86_64 "${drives[@]}" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
@@ -78,7 +82,8 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 22 files"
+serial_has normal "disk: 4 MiB, 23 files"
+serial_has normal "services: 0 started at boot"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
@@ -232,6 +237,57 @@ serial_has tasks "clock: 2 s"
 serial_has tasks "clock done"
 screen_has tasks "jsh> wh"
 if grep -q "kiro panic" build/tasks.serial 2>/dev/null; then echo "FAIL [tasks] unexpected panic"; ok=0; fi
+
+# services: on their own disk.
+rm -rf build/services-root && cp -r build/root build/services-root
+sv=build/services-root/jiro/system/services
+printf 'run clock 30\nstart at boot\n' > "$sv/ticker.txt"
+printf '# crashes at once, again and again\nrun crash\nrestart on crash\n' > "$sv/crashy.txt"
+printf 'run clock\nfly away\n' > "$sv/broken.txt"
+printf 'run nothing\nstart at boot\n' > "$sv/missing.txt"
+printf 'run chatty\nstart at boot\n' > "$sv/chatty.txt"
+build/jxrun build/jlc3.jx tests/services/chatty.jl build/services-root/jiro/system/programs/chatty.jx
+rm -f build/services-disk.img
+jfs/target/release/mkjfs build/services-disk.img build/services-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_WAIT=2 BOOT_DISK=build/services-disk.img boot build/jiro.img services $(keys "services" "start crashy") pause6 \
+  $(keys "services" "stop ticker" "stop ticker" "start ticker" "start ticker" "start nope" \
+  "cat /jiro/system/logs/crashy.txt" "cat /jiro/system/logs/ticker.txt" "ls /jiro/system/logs" \
+  "cat /jiro/system/logs/chatty.txt" "where")
+serial_has services "services: broken: bad file: line 2: not run, start at boot or restart on crash"
+serial_has services "services: can't start missing: run: program not found"
+serial_has services "services: 2 started at boot"
+serial_has services "missing          failed (see /jiro/system/logs/missing.txt), at boot"
+serial_has services "chatty           done, at boot"
+logs=$(grep -A1 "^jsh> ls /jiro/system/logs$" build/services.serial | tail -1)
+if [[ " $logs " == *" chatty.old.txt "* && " $logs " == *" chatty.txt "* ]]
+then echo "PASS [services] a full log moves to chatty.old.txt"
+else echo "FAIL [services] logs: $logs"; ok=0; fi
+serial_has services "chatty: a line long enough to fill a log file quickly, number 599"
+n=$(grep -cE "^ticker +running \(task [0-9]+\), at boot$" build/services.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [services] ticker runs from boot"; else echo "FAIL [services] ticker not running from boot ($n)"; ok=0; fi
+serial_has services "clock            stopped"
+n=$(grep -cE "^crashy started \(task [0-9]+\)$" build/services.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [services] start crashy"; else echo "FAIL [services] start crashy ($n)"; ok=0; fi
+serial_has services "crashy           failed (see /jiro/system/logs/crashy.txt)"
+serial_has services "ticker stopped"
+serial_has services "stop: ticker is not running"
+serial_has services "start: ticker is already running"
+serial_has services "start: nope: no file in /jiro/system/services"
+n=$(grep -c "^about to crash$" build/services.serial 2>/dev/null)
+if [ "$n" = 5 ]; then echo "PASS [services] crashy ran 5 times, its output in its log"
+else echo "FAIL [services] 'about to crash' shown $n times, expected 5 (from the log)"; ok=0; fi
+serial_has services "restarting in 1 s"
+serial_has services "crashed 5 times in a row: not restarted"
+serial_has services "[0 s] started as task"
+serial_has services "clock: 1 s"
+serial_has services "] stopped"
+if sed -n '1,/^jsh> cat/p' build/services.serial | grep -q "clock: 1 s\|about to crash\|^chatty:"
+then echo "FAIL [services] a service wrote on the screen"; ok=0
+else echo "PASS [services] services write to their logs only"; fi
+serial_has services "jsh> where"
+screen_has services "jsh>"
+if grep -q "kiro panic" build/services.serial 2>/dev/null; then echo "FAIL [services] unexpected panic"; ok=0; fi
 
 # hostile: programs that attack the kernel, on their own disk.
 rm -rf build/hostile-root && cp -r build/root build/hostile-root

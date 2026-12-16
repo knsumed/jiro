@@ -8,10 +8,11 @@ use jfs::{Disk, Error, Kind, Volume};
 use crate::fs::{self, FsError, Path};
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
+use crate::services::Name;
 
-pub const COMMANDS: [&str; 18] = [
-    "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "write", "add", "make", "delete", "move", "disk",
-    "clear", "about", "history",
+pub const COMMANDS: [&str; 20] = [
+    "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
+    "delete", "move", "disk", "clear", "about", "history",
 ];
 
 /// Longest argument text given to a program.
@@ -62,6 +63,12 @@ pub enum Effect {
     Tasks,
     /// Stop the task with this id.
     Stop(u32),
+    /// List the services.
+    Services,
+    /// Start this service.
+    Start(Name),
+    /// Stop this service.
+    StopService(Name),
 }
 
 pub struct Shell {
@@ -78,7 +85,9 @@ const HELP: &str = "commands:
   run <program>        run a program and wait for it (Ctrl+C stops it)
   go <program>         start a program and keep typing while it runs
   tasks                programs running now
-  stop <task>          stop a program (its number in tasks)
+  stop <task|service>  stop a program (its number in tasks) or a service
+  services             services and what they are doing
+  start <service>      start a service (files in /jiro/system/services)
   write <file> <text>  make the file hold this line
   add <file> <text>    add a line at the end of the file
   make <folder>        make a folder
@@ -183,10 +192,17 @@ impl Shell {
                 Err(RunError::NotAProgram) => writeln!(out, "{}: not a program: {}", cmd, p),
             },
             ("tasks", ..) => return Effect::Tasks,
-            ("stop", None, _) => out.write_str("usage: stop <task>\n"),
-            ("stop", Some(n), _) => match n.parse::<u32>() {
-                Ok(id) => return Effect::Stop(id),
-                Err(_) => writeln!(out, "stop: not a task number: {}", n),
+            ("stop", None, _) => out.write_str("usage: stop <task|service>\n"),
+            ("stop", Some(n), _) => match (n.parse::<u32>(), Name::new(n)) {
+                (Ok(id), _) => return Effect::Stop(id),
+                (_, Some(name)) => return Effect::StopService(name),
+                _ => writeln!(out, "stop: no such task or service: {}", n),
+            },
+            ("services", ..) => return Effect::Services,
+            ("start", None, _) => out.write_str("usage: start <service>\n"),
+            ("start", Some(n), _) => match Name::new(n) {
+                Some(name) => return Effect::Start(name),
+                None => writeln!(out, "start: no such service: {}", n),
             },
             ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest_after(line, 2), vol, out),
             ("write", ..) => out.write_str("usage: write <file> <text>\n"),
@@ -466,12 +482,21 @@ impl Shell {
         for (slot, (name, kind)) in found.iter_mut().zip(names[..n].iter()) {
             *slot = (name, *kind == Kind::Folder);
         }
-        // "run <name>" also completes the programs in /jiro/system/programs.
-        if matches!(before_cursor[..word_start].trim(), "run" | "go") && dir == "." {
+        // "run <name>" also completes the programs in /jiro/system/programs,
+        // "start <name>" and "stop <name>" the services.
+        let extra = match before_cursor[..word_start].trim() {
+            "run" | "go" => Some((fs::PROGRAMS_FOLDER, ".jx")),
+            "start" | "stop" => Some((fs::SERVICES_FOLDER, ".txt")),
+            _ => None,
+        };
+        if let (Some((folder, suffix)), ".") = (extra, dir) {
+            if suffix == ".txt" {
+                n = 0; // a service is never a file here
+            }
             let mut programs = [("", Kind::File); MAX_MATCHES];
-            let m = vol.names(fs::PROGRAMS_FOLDER, &mut programs).unwrap_or(0);
+            let m = vol.names(folder, &mut programs).unwrap_or(0);
             for (p, _) in programs[..m].iter() {
-                let name = p.strip_suffix(".jx").unwrap_or(p);
+                let Some(name) = p.strip_suffix(suffix) else { continue };
                 if n < MAX_MATCHES && !found[..n].iter().any(|(f, _)| *f == name) {
                     found[n] = (name, false);
                     n += 1;

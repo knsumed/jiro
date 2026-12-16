@@ -16,7 +16,8 @@ use kiro::memory::paging::{PageTables, PhysMem, PRESENT, USER, WRITABLE};
 use kiro::memory::PAGE;
 use kiro::tasks::Outcome;
 
-use crate::console::{self, ProgramOut};
+use crate::console;
+use crate::svc;
 use crate::{arch, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
@@ -278,6 +279,22 @@ fn spawn(s: &Space, name: u64, args: u64) -> Option<u32> {
     sched::spawn(&program, &s.cwd, false).ok()
 }
 
+/// A program's output: to its log if it is a service, else on screen.
+fn output(s: &str) {
+    if !svc::output(s) {
+        console::program_write(s);
+    }
+}
+
+struct Output;
+
+impl core::fmt::Write for Output {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        output(s);
+        Ok(())
+    }
+}
+
 #[no_mangle]
 extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     let Some(s) = sched::current_space() else { return FAIL };
@@ -298,12 +315,12 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 for (d, &b) in buf.iter_mut().zip(chunk) {
                     *d = if b == b'\n' || b == b'\t' || (0x20..0x7F).contains(&b) { b } else { b'?' };
                 }
-                console::program_write(core::str::from_utf8(&buf[..chunk.len()]).unwrap_or(""));
+                output(core::str::from_utf8(&buf[..chunk.len()]).unwrap_or(""));
             }
             0
         }
         SYS_PRINT_INT => {
-            let _ = write!(ProgramOut, "{}", a1 as i64);
+            let _ = write!(Output, "{}", a1 as i64);
             0
         }
         SYS_EXIT => sched::end_current(Outcome::Exited(a1 as i64)),
