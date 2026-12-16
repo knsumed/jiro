@@ -4,6 +4,7 @@
 use core::fmt::{self, Write};
 use core::ptr::addr_of_mut;
 
+use kiro::fs::Path;
 use kiro::jsh::{Effect, Program, Shell};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
@@ -153,13 +154,8 @@ impl Jyu {
     }
 
     fn run_program(&mut self, program: Program) {
-        let files = &mut *self.files;
-        let path = program.path;
-        let mut read = |offset: u32, buf: &mut [u8]| {
-            let at = jx::HEADER_SIZE as u32 + offset;
-            files.read(path.as_str(), at, buf).map_or(false, |n| n == buf.len())
-        };
-        let outcome = process::run(program.header, &mut read, &mut Out(&mut self.screen));
+        let cwd = Path::from_str(self.shell.cwd()).unwrap_or(Path::root());
+        let outcome = process::run(&program, &cwd, &mut *self.files, &mut Out(&mut self.screen));
         let mut out = Out(&mut self.screen);
         if out.0.position().1 != 0 {
             let _ = out.write_str("\n");

@@ -14,11 +14,23 @@ pub const COMMANDS: [&str; 15] = [
     "history",
 ];
 
-/// A program found by `run`: where it is and its checked header.
+/// Longest argument text given to a program.
+pub const MAX_ARGS: usize = 80;
+
+/// A program found by `run`: where it is, its checked header, and its
+/// arguments (what followed its name on the line).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Program {
     pub path: Path,
     pub header: jx::Header,
+    args: [u8; MAX_ARGS],
+    args_len: usize,
+}
+
+impl Program {
+    pub fn args(&self) -> &str {
+        core::str::from_utf8(&self.args[..self.args_len]).unwrap_or("")
+    }
 }
 
 /// What the screen side must do after a command.
@@ -135,7 +147,13 @@ impl Shell {
             ("where", ..) => writeln!(out, "{}", self.cwd()),
             ("run", None, _) => out.write_str("usage: run <program>\n"),
             ("run", Some(p), _) => match self.find_program(p, vol) {
-                Ok(program) => return Effect::Run(program),
+                Ok(mut program) => {
+                    let args = rest_after(line, 2);
+                    let n = args.len().min(MAX_ARGS);
+                    program.args[..n].copy_from_slice(&args.as_bytes()[..n]);
+                    program.args_len = n;
+                    return Effect::Run(program);
+                }
                 Err(RunError::Fs(e)) => fail(out, "run", e, p),
                 Err(RunError::NotAProgram) => writeln!(out, "run: not a program: {}", p),
             },
@@ -336,7 +354,7 @@ impl Shell {
                     let mut head = [0u8; jx::HEADER_SIZE];
                     let n = vol.read(path.as_str(), 0, &mut head).map_err(RunError::Fs)?;
                     return match jx::parse_header(&head[..n], info.size as usize) {
-                        Ok(header) => Ok(Program { path, header }),
+                        Ok(header) => Ok(Program { path, header, args: [0; MAX_ARGS], args_len: 0 }),
                         Err(_) => Err(RunError::NotAProgram),
                     };
                 }

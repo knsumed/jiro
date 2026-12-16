@@ -145,6 +145,19 @@ last=$(last_row programs)
 if [ "$last" = "jsh>" ]; then echo "PASS [programs] screen ends with an empty prompt"
 else echo "FAIL [programs] last screen row is '$last'"; ok=0; fi
 
+# programs with memory, files and arguments (M6 syscalls)
+# shellcheck disable=SC2046
+boot build/jiro.img syscalls $(keys "run bounds" "run same notes.txt /jiro/home/notes.txt" \
+  "run same notes.txt welcome.txt" "run same notes.txt nope" "where")
+serial_has syscalls "index out of bounds"
+serial_has syscalls "program exited with code 101"
+n=$(grep -c "^same$" build/syscalls.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [syscalls] same reads two files given as arguments"
+else echo "FAIL [syscalls] 'same' printed $n times, expected 1"; ok=0; fi
+serial_has syscalls "different at byte 0"
+serial_has syscalls "same: cannot read nope"
+if grep -q "kiro panic" build/syscalls.serial 2>/dev/null; then echo "FAIL [syscalls] unexpected panic"; ok=0; fi
+
 # files: changes on the jfs disk, kept across a reboot.
 cp build/jiro-disk.img build/files-disk.img
 # shellcheck disable=SC2046

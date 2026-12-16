@@ -36,11 +36,12 @@ core::arch::global_asm!(
     "  mov rax, rdi",
     "  ret",
     "",
-    // int 0x4A: rax = number, rdi, rsi = arguments; result in rax.
+    // int 0x4A: rax = number, rdi, rsi, rdx = arguments; result in rax.
     // From ring 3 the CPU leaves rsp at 8 mod 16; one push aligns it.
     ".global kiro_syscall_stub",
     "kiro_syscall_stub:",
     "  push rbx",
+    "  mov rcx, rdx",
     "  mov rdx, rsi",
     "  mov rsi, rdi",
     "  mov rdi, rax",

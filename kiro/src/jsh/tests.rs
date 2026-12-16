@@ -156,6 +156,19 @@ fn run_finds_programs() {
 }
 
 #[test]
+fn run_passes_arguments() {
+    let mut s = Sh::new();
+    match s.run("run hello  a.jl   b.jx ") {
+        (Effect::Run(p), _) => assert_eq!(p.args(), "a.jl   b.jx "),
+        other => panic!("{other:?}"),
+    }
+    match s.run("run hello") {
+        (Effect::Run(p), _) => assert_eq!(p.args(), ""),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn run_completes_program_names() {
     let s = Sh::new();
     assert_eq!(s.tab("run hel"), (Completion::Unique(3), "lo ".into()));

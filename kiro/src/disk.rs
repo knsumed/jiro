@@ -84,6 +84,24 @@ impl Disk for Drive {
 
 pub type Files = Volume<'static, Drive>;
 
+/// What programs may do with files: the jfs volume, through its paths.
+impl crate::process::Files for Files {
+    fn size(&mut self, path: &str) -> Option<u32> {
+        match self.info(path) {
+            Ok(i) if i.kind == jfs::Kind::File => Some(i.size),
+            _ => None,
+        }
+    }
+
+    fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
+        Volume::read(self, path, offset, buf).ok()
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        Volume::write(self, path, data).is_ok()
+    }
+}
+
 static mut TABLE: Table = Table::new();
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
