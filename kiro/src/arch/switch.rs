@@ -1,0 +1,68 @@
+//! Switching between tasks, each on its own kernel stack.
+//!
+//! `kiro_switch` saves the callee-saved registers and the flags on the
+//! current stack, stores the stack pointer, loads another task's and pops
+//! its registers. Everything else a task needs (its other registers, where
+//! it was in ring 3) is already on its own stack: interrupt and syscall
+//! entries push it there.
+
+use super::gdt::{USER_CODE, USER_DATA};
+
+core::arch::global_asm!(
+    ".global kiro_switch",
+    "kiro_switch:", // rdi = where to save rsp, rsi = rsp to load
+    "  pushfq",
+    "  push rbp", "  push rbx", "  push r12", "  push r13", "  push r14", "  push r15",
+    "  mov qword ptr [rdi], rsp",
+    "  mov rsp, rsi",
+    "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop rbx", "  pop rbp",
+    "  popfq",
+    "  ret",
+    "",
+    // A new task's first switch lands here, with rsp on the iretq frame
+    // that starts the program. No kernel value may reach it.
+    ".global kiro_task_start",
+    "kiro_task_start:",
+    "  fninit",
+    "  xor eax, eax", "  xor ebx, ebx", "  xor ecx, ecx", "  xor edx, edx",
+    "  xor esi, esi", "  xor edi, edi", "  xor ebp, ebp",
+    "  xor r8d, r8d", "  xor r9d, r9d", "  xor r10d, r10d", "  xor r11d, r11d",
+    "  xor r12d, r12d", "  xor r13d, r13d", "  xor r14d, r14d", "  xor r15d, r15d",
+    "  iretq",
+);
+
+extern "C" {
+    fn kiro_switch(save: *mut u64, load: u64);
+    fn kiro_task_start();
+}
+
+/// Saves the current task's stack pointer in `*save` and continues on the
+/// stack `load`. Returns when some task switches back to `*save`.
+///
+/// # Safety
+/// `load` must come from `switch` or `first_stack`, and interrupts must be off.
+pub unsafe fn switch(save: *mut u64, load: u64) {
+    kiro_switch(save, load)
+}
+
+/// Prepares the kernel stack (top at `top`, 16-aligned) of a task that has
+/// never run, so that switching to it enters ring 3 at `entry` with the
+/// stack pointer `user_stack`. Returns the stack pointer to switch to.
+///
+/// # Safety
+/// `top` must be the end of at least 128 writable bytes.
+pub unsafe fn first_stack(top: u64, entry: u64, user_stack: u64) -> u64 {
+    let words: [u64; 13] = [
+        0, 0, 0, 0, 0, 0,              // r15 r14 r13 r12 rbx rbp
+        0x2,                           // rflags for kiro_task_start: interrupts off
+        kiro_task_start as *const () as u64,
+        entry,                         // iretq: rip
+        USER_CODE as u64,              //        cs
+        0x202,                         //        rflags: interrupts on
+        user_stack,                    //        rsp
+        USER_DATA as u64,              //        ss
+    ];
+    let rsp = top - 8 * words.len() as u64;
+    core::ptr::copy_nonoverlapping(words.as_ptr(), rsp as *mut u64, words.len());
+    rsp
+}

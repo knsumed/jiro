@@ -304,3 +304,44 @@ fn lists_ambiguous_paths() {
     s.shell.list_matches("h", &s.vol, &mut out);
     assert_eq!(out, "help  history\n");
 }
+
+#[test]
+fn go_tasks_and_stop() {
+    let mut s = Sh::new();
+    match s.run("go hello a b") {
+        (Effect::Go(p), out) => {
+            assert_eq!(p.args(), "a b");
+            assert_eq!(p.name(), "hello");
+            assert_eq!(out, "");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(s.run("tasks").0, Effect::Tasks);
+    assert_eq!(s.run("stop 12").0, Effect::Stop(12));
+    assert_eq!(s.run("stop clock"), (Effect::None, "stop: not a task number: clock\n".into()));
+    assert_eq!(s.run("stop"), (Effect::None, "usage: stop <task>\n".into()));
+    assert_eq!(s.run("go"), (Effect::None, "usage: go <program>\n".into()));
+    assert_eq!(s.run("go nope"), (Effect::None, "go: not found: nope\n".into()));
+    assert_eq!(s.tab("go hel"), (Completion::Unique(3), "lo ".into()));
+}
+
+#[test]
+fn programs_are_found_from_any_folder() {
+    let mut v = volume();
+    let cwd = Path::from_str("/jiro/system").unwrap();
+    let p = find_program(&cwd, "hello", &mut v).ok().unwrap();
+    assert_eq!(p.path.as_str(), "/jiro/system/programs/hello.jx");
+    let p = find_program(&cwd, "programs/hello", &mut v).ok().unwrap();
+    assert_eq!(p.name(), "hello");
+    assert!(matches!(find_program(&cwd, "about.txt", &mut v), Err(RunError::NotAProgram)));
+}
+
+#[test]
+fn arguments_have_a_limit() {
+    let mut s = Sh::new();
+    let (e, _) = s.run("run hello");
+    let Effect::Run(mut p) = e else { panic!() };
+    assert!(p.set_args(&"x".repeat(MAX_ARGS)));
+    assert!(!p.set_args(&"x".repeat(MAX_ARGS + 1)));
+    assert_eq!(p.args().len(), MAX_ARGS);
+}

@@ -4,10 +4,12 @@
 #![no_main]
 
 mod arch;
+mod console;
 mod cursor;
 mod disk;
 mod panic_screen;
 mod process;
+mod sched;
 mod serial;
 mod term;
 
@@ -101,8 +103,15 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     process::init(frames, tables);
     arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
     let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a)");
+    use arch::pic::{IRQ_BASE, KEYBOARD_IRQ, TIMER_IRQ};
+    arch::idt::set_handler(IRQ_BASE + TIMER_IRQ, arch::irq::timer_stub());
+    arch::idt::set_handler(IRQ_BASE + KEYBOARD_IRQ, arch::irq::keyboard_stub());
+    let (spurious_master, spurious_slave) = arch::irq::spurious_stubs();
+    arch::idt::set_handler(IRQ_BASE + 7, spurious_master);
+    arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
     arch::pic::init();
-    arch::idt::set_handler(arch::pic::IRQ_BASE + arch::pic::KEYBOARD_IRQ, arch::irq::keyboard_stub());
+    sched::init();
+    let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
     let _ = writeln!(log, "keyboard: on (US QWERTY)");
 
     #[cfg(feature = "panic-test")]
@@ -112,16 +121,13 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
 
     let _ = writeln!(log, "jyu: ready - type help\n");
-    let mut jyu = term::Jyu::new(log.0, files);
+    console::init(log.0);
+    let mut jyu = term::Jyu::new();
     jyu.prompt();
-    let mut keys = kiro::keyboard::Decoder::new();
+    // Task 0: jsh. It sleeps while it waits for keys, and programs run.
     loop {
-        while let Some(scancode) = arch::irq::next_scancode() {
-            if let Some(key) = keys.feed(scancode) {
-                jyu.on_key(key);
-            }
-        }
-        arch::irq::wait();
+        jyu.poll();
+        sched::wait_input();
     }
 }
 

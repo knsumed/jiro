@@ -19,7 +19,7 @@ Needs: `nasm`, a C compiler (`cc`), Rust with the `x86_64-unknown-none` target, 
 rustup target add x86_64-unknown-none
 tools/build.sh        # -> build/jiro.img (boot) and build/jiro-disk.img (files)
 tools/run-qemu.sh     # boot in a QEMU window (JIRO_CURSES=1 for text mode); your files: build/my-disk.img
-tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, hostile programs
+tools/test-boot.sh    # headless boot tests: boot, panic screen, jyu, jsh, programs, files, reboot, no disk, self-hosting, tasks, hostile programs
 tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fixpoint, error messages
 (cd kiro && cargo test --lib --target x86_64-unknown-linux-gnu)   # host tests (also in jx/, jlc/, and jfs/: cargo test --features std)
 ```
@@ -35,11 +35,15 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 - **M5** done: jfs, the file system on disk. kiro has its own ATA disk driver; `/jiro` lives on a second virtual disk and survives reboots. New jsh commands: `write`, `add`, `make`, `delete`, `move`, `disk`. Programs are loaded from the disk. With no usable disk, jiro boots on a RAM disk and says so. jiro-boot now loads up to 128 KiB of kiro.
 - **M6** done: jiro-lang compiles itself. `programs/jlc.jl` is the compiler written in jiro-lang (stage 1); it makes the same bytes as the Rust stage 0 and compiles itself to itself. The build starts from the committed seed `bootstrap/jlc.jx`. Inside jiro: `run jlc /jiro/system/source/hello.jl hi.jx`, then `run hi`. New syscalls for memory, files and program arguments; the language gains `bytes`, indexing, globals, constants and char literals. Security fixes from a review of kiro: the direction flag, registers after a syscall, x87 state, freed memory, and jfs tables that lie.
 
+- **M7** done: several programs at once. Each program is a task with its own address space and kernel stack; kiro switches between them when one yields, sleeps or waits, and a 10 ms timer gives every program its turn, so a program that loops forever no longer freezes jiro. jsh: `run` waits for the program (Ctrl+C stops it), `go` starts it in the background, `tasks` lists what runs, `stop 3` ends task 3. Programs get `yield`, `sleep`, `time`, `spawn` and `wait`. New programs: `clock`, `spin`, `pair`.
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
 
 ![jlc compiling itself inside jiro (M6)](docs/m6-selfhost.png)
+
+![several programs at once (M7)](docs/m7-tasks.png)
 
 ## jfs (the jiro file system)
 
@@ -80,7 +84,7 @@ fn main() {
 }
 ```
 
-Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file`, `args`.
+Types: `int` (64-bit), `bool`, `text`, `bytes`. Functions, `let` / `let mut`, `if` / `else`, `while`, `return`, arithmetic and comparisons, `&&` / `||` / `!`, `const N: int = 5;`, globals (`var total: int;`), char literals (`'a'`, `'\n'`), indexing (`t[i]` reads a byte, `b[i] = v;` writes one; out of range ends the program with code 101). Built-ins: `print`, `print_int`, `exit`, `len`, `alloc`, `get_int`, `set_int`, `print_bytes`, `to_text`, `file_size`, `read_file`, `write_file`, `args`, and for tasks `yield()`, `sleep(ms)`, `time()` (ms since boot), `spawn(program, args)` (the new task's number, or -1) and `wait(task)` (its exit code; -2 if it crashed or was stopped; -1 if there is no such task).
 
 The compiler is `programs/jlc.jl`, in jiro-lang: `jlc <input.jl> <output.jx>`. In jiro, `run jlc ...`; on the host, `build/jxrun build/jlc3.jx programs/hello.jl hello.jx` (`jxrun` runs a `.jx` on Linux; `tools/build.sh` builds it and compiles every program). The build starts from the seed `bootstrap/jlc.jx` and checks that jlc compiles itself to itself; after changing `jlc.jl`, refresh the seed with `tools/bootstrap.sh`. `jlc/` is stage 0, the first compiler, in Rust: it made the first seed and `tools/test-jl.sh` checks that both stages agree byte for byte.
 

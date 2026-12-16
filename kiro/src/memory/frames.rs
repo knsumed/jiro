@@ -119,6 +119,31 @@ impl FrameAllocator {
         None
     }
 
+    /// `n` frames in a row (for kernel stacks), from memory never handed out
+    /// before. The end of a range too short for them is given back frame by
+    /// frame.
+    pub fn alloc_contiguous(&mut self, n: u64) -> Option<u64> {
+        let size = n.checked_mul(PAGE)?;
+        while self.cur < self.count {
+            let end = self.ranges[self.cur].1;
+            if end - self.next >= size {
+                let f = self.next;
+                self.next += size;
+                return Some(f);
+            }
+            while self.next < end {
+                let f = self.next;
+                self.next += PAGE;
+                self.free(f);
+            }
+            self.cur += 1;
+            if self.cur < self.count {
+                self.next = self.ranges[self.cur].0;
+            }
+        }
+        None
+    }
+
     /// Gives a frame back; it is handed out again before any new one.
     pub fn free(&mut self, frame: u64) {
         link::set(frame, self.freed);
@@ -281,6 +306,17 @@ mod tests {
         assert_eq!(fa.free_count(), 3);
         assert_eq!(fa.alloc(), Some(a));
         assert_eq!(fa.free_count(), 2);
+    }
+
+    #[test]
+    fn contiguous_frames() {
+        let regions = [r(MIB, 3 * PAGE, USABLE), r(4 * MIB, 8 * PAGE, USABLE)];
+        let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);
+        assert_eq!(fa.alloc_contiguous(4), Some(4 * MIB), "the first range is too short");
+        assert_eq!(fa.free_count(), 3 + 4, "its frames are not lost");
+        assert_eq!(fa.alloc_contiguous(4), Some(4 * MIB + 4 * PAGE));
+        assert_eq!(fa.alloc_contiguous(1), None);
+        assert_eq!(fa.free_count(), 3);
     }
 
     #[test]

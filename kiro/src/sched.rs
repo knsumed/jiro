@@ -1,0 +1,279 @@
+//! The scheduler: tasks, their kernel stacks and address spaces, and
+//! switching between them.
+//!
+//! Inside kiro nothing is preempted: a task gives the CPU away only when it
+//! yields, sleeps, waits, or ends (cooperative). A program in ring 3 gets a
+//! 10 ms slice: the timer then moves it to the back of the queue, so a loop
+//! that never calls kiro can't freeze jiro.
+//!
+//! Task 0 is jsh: the boot thread, on the boot stack, with the kernel's page
+//! tables. All of this runs with interrupts off, except while idle.
+
+use core::fmt::Write;
+use core::ptr::addr_of_mut;
+
+use kiro::fs::Path;
+use kiro::jsh::Program;
+use kiro::tasks::{Ended, Outcome, State, Table, WaitNow, Wake, JSH, MAX_TASKS};
+
+use crate::arch::{self, gdt, irq, pit, switch};
+use crate::console::ProgramOut;
+use crate::process::{self, LoadError, Space};
+
+/// Kernel stack of each task (jsh uses the boot stack).
+const KSTACK_PAGES: u64 = 4;
+const KSTACK_SIZE: u64 = KSTACK_PAGES * kiro::memory::PAGE;
+const MS_PER_TICK: u64 = 1000 / pit::HZ;
+
+#[derive(Clone, Copy)]
+struct Slot {
+    /// Saved stack pointer while the task is not running.
+    rsp: u64,
+    /// Bottom of its kernel stack; taken on first use and kept for the slot.
+    kstack: u64,
+    space: Option<Space>,
+}
+
+static mut TABLE: Table = Table::new();
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None }; MAX_TASKS];
+static mut CURRENT: usize = JSH;
+static mut TICKS: u64 = 0;
+
+fn table() -> &'static mut Table {
+    unsafe { &mut *addr_of_mut!(TABLE) }
+}
+
+fn slots() -> &'static mut [Slot; MAX_TASKS] {
+    unsafe { &mut *addr_of_mut!(SLOTS) }
+}
+
+fn current() -> usize {
+    unsafe { CURRENT }
+}
+
+pub fn now_ms() -> u64 {
+    unsafe { TICKS * MS_PER_TICK }
+}
+
+/// The running program's memory (`None` in jsh's task).
+pub fn current_space() -> Option<&'static mut Space> {
+    slots()[current()].space.as_mut()
+}
+
+pub enum SpawnError {
+    TooMany,
+    OutOfMemory,
+    ReadError,
+}
+
+/// Starts `program` in a new task, child of the current one; it runs when
+/// its turn comes. `background`: jsh reports how it ends.
+pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
+    let (slot, id) = table().spawn(current(), program.name(), background).ok_or(SpawnError::TooMany)?;
+    let s = &mut slots()[slot];
+    if s.kstack == 0 {
+        match process::frames().alloc_contiguous(KSTACK_PAGES) {
+            Some(base) => s.kstack = base,
+            None => {
+                table().release(slot);
+                return Err(SpawnError::OutOfMemory);
+            }
+        }
+    }
+    match process::load(program, cwd) {
+        Ok(space) => {
+            // SAFETY: the slot's own kernel stack, unused while the slot was free.
+            s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, jx::STACK_TOP) };
+            s.space = Some(space);
+            table().set_ready(slot);
+            Ok(id)
+        }
+        Err(e) => {
+            table().release(slot);
+            Err(match e {
+                LoadError::OutOfMemory => SpawnError::OutOfMemory,
+                LoadError::ReadError => SpawnError::ReadError,
+            })
+        }
+    }
+}
+
+/// Runs the next ready task (the current one if it is the only one), or
+/// sleeps until an interrupt makes one ready. Interrupts must be off.
+fn schedule() {
+    loop {
+        let cur = current();
+        if let Some(next) = table().next_ready(cur) {
+            if next != cur {
+                switch_to(cur, next);
+            }
+            return;
+        }
+        irq::wait();
+    }
+}
+
+fn switch_to(cur: usize, next: usize) {
+    let s = slots();
+    let root = s[next].space.map_or(process::kernel_root(), |sp| sp.root);
+    if arch::cr3() != root {
+        unsafe { arch::load_cr3(root) };
+    }
+    if next != JSH {
+        gdt::set_rsp0(s[next].kstack + KSTACK_SIZE);
+    }
+    unsafe {
+        CURRENT = next;
+        switch::switch(&mut s[cur].rsp, s[next].rsp);
+    }
+}
+
+/// Timer interrupt. A program interrupted in ring 3 goes to the back of
+/// the queue.
+pub fn on_tick(from_program: bool) {
+    unsafe { TICKS += 1 };
+    table().tick(now_ms());
+    if from_program {
+        schedule();
+    }
+}
+
+pub fn wake_key() {
+    table().wake_key();
+}
+
+pub fn wake_output() {
+    table().wake_output();
+}
+
+pub fn yield_now() {
+    schedule();
+}
+
+pub fn sleep(ms: i64) {
+    let until = now_ms().saturating_add(ms.max(0) as u64);
+    table().block(current(), Wake { until: Some(until), ..Wake::default() });
+    schedule();
+}
+
+/// `wait(id)` from a program: the exit code, -2 if it crashed or was
+/// stopped, `None` if there is no such task.
+pub fn wait(id: u32) -> Option<i64> {
+    let me = current();
+    match table().wait(me, id) {
+        WaitNow::Done(o) => Some(o.code()),
+        WaitNow::NoSuchTask => None,
+        WaitNow::Blocked => {
+            schedule();
+            table().take_result(me).map(|o| o.code())
+        }
+    }
+}
+
+/// jsh waits for its foreground task `id`. Returns its outcome, or `None`
+/// when a key was pressed first (jsh reads it, then waits again).
+pub fn wait_foreground(id: u32) -> Option<Outcome> {
+    if irq::has_scancode() {
+        return None;
+    }
+    match table().wait(JSH, id) {
+        WaitNow::Done(o) => Some(o),
+        WaitNow::NoSuchTask => Some(Outcome::Stopped),
+        WaitNow::Blocked => {
+            table().block(JSH, Wake { task: Some(id), key: true, ..Wake::default() });
+            schedule();
+            table().take_result(JSH)
+        }
+    }
+}
+
+/// jsh waits for a key, or for a program to write over its prompt.
+pub fn wait_input() {
+    if irq::has_scancode() {
+        return;
+    }
+    table().block(JSH, Wake { key: true, output: true, ..Wake::default() });
+    schedule();
+}
+
+/// Ends the running program with `outcome`; never returns.
+pub fn end_current(outcome: Outcome) -> ! {
+    let me = current();
+    assert!(me != JSH, "jsh cannot end");
+    // Its tables are about to be freed: leave them first.
+    unsafe { arch::load_cr3(process::kernel_root()) };
+    let _ = finish(me, outcome);
+    loop {
+        schedule();
+    }
+}
+
+/// Called by the exception handler when a program faults.
+pub fn crashed(name: &'static str, rip: u64, cr2: u64) -> ! {
+    end_current(Outcome::Crashed { name, rip, cr2 })
+}
+
+/// Frees a task's memory and records how it ended. True if jsh reported it.
+fn finish(slot: usize, outcome: Outcome) -> bool {
+    if let Some(space) = slots()[slot].space.take() {
+        process::destroy(&space);
+    }
+    let t = *table().get(slot);
+    if table().end(slot, outcome) == Ended::Report {
+        let mut out = ProgramOut;
+        let _ = write!(out, "[{}] {} ", t.id, t.name());
+        let _ = match outcome {
+            Outcome::Exited(0) => writeln!(out, "done"),
+            Outcome::Exited(code) => writeln!(out, "exited with code {}", code),
+            Outcome::Crashed { name, rip, cr2 } if name == "page fault" => {
+                writeln!(out, "crashed: page fault at {:#x} (address {:#x})", rip, cr2)
+            }
+            Outcome::Crashed { name, rip, .. } => writeln!(out, "crashed: {} at {:#x}", name, rip),
+            Outcome::OutOfMemory => writeln!(out, "ran out of memory"),
+            Outcome::Stopped => writeln!(out, "stopped"),
+        };
+        return true;
+    }
+    false
+}
+
+pub enum StopError {
+    NoSuchTask,
+    Jsh,
+}
+
+/// Stops the task `id` (not the running one).
+pub fn stop(id: u32) -> Result<(), StopError> {
+    if id == 0 {
+        return Err(StopError::Jsh);
+    }
+    let slot = table().find_live(id).ok_or(StopError::NoSuchTask)?;
+    assert!(slot != current());
+    let t = *table().get(slot);
+    if !finish(slot, Outcome::Stopped) && t.parent != current() {
+        let _ = writeln!(ProgramOut, "[{}] {} stopped", t.id, t.name());
+    }
+    Ok(())
+}
+
+/// Lists the tasks: id, what it is doing, name.
+pub fn list(out: &mut impl Write) {
+    let _ = writeln!(out, "task  state     program");
+    for (slot, t) in table().used() {
+        let state = match t.state {
+            _ if slot == current() => "running",
+            State::Ready => "ready",
+            State::Blocked(w) if w.until.is_some() => "sleeping",
+            State::Blocked(w) if w.task.is_some() => "waiting",
+            State::Blocked(_) => "blocked",
+            State::Ended(_) => "ended",
+            State::Free => continue,
+        };
+        let _ = writeln!(out, "{:>4}  {:<8}  {}", t.id, state, t.name());
+    }
+}
+
+/// Starts the clock. Call once, after the IDT and the PIC are set up.
+pub fn init() {
+    pit::init();
+}

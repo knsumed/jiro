@@ -1,0 +1,404 @@
+//! The task table: which programs exist, which can run, who waits for whom.
+//!
+//! Pure bookkeeping, tested on the host. Switching stacks and address spaces
+//! is the scheduler's job (`sched.rs` in the kiro binary).
+//!
+//! Slot 0 is jsh, the kernel's own task; it never ends. A task's id is
+//! never reused, so `wait 3` or `stop 3` can't reach a later program that
+//! happens to get the same slot.
+
+pub const MAX_TASKS: usize = 16;
+/// The slot of jsh.
+pub const JSH: usize = 0;
+pub const NAME_MAX: usize = 32;
+
+/// How a task ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Exited(i64),
+    Crashed { name: &'static str, rip: u64, cr2: u64 },
+    OutOfMemory,
+    Stopped,
+}
+
+impl Outcome {
+    /// What `wait` gives a program: the exit code, or -2 when the task did
+    /// not exit by itself.
+    pub fn code(&self) -> i64 {
+        match self {
+            Outcome::Exited(c) => *c,
+            _ => -2,
+        }
+    }
+}
+
+/// What can wake a blocked task (any of them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wake {
+    /// A key was pressed (jsh only).
+    pub key: bool,
+    /// A program printed something (jsh only: it redraws the prompt).
+    pub output: bool,
+    /// The clock reached this time, in milliseconds.
+    pub until: Option<u64>,
+    /// The task with this id ended.
+    pub task: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Free,
+    /// Can run (the running task is Ready too).
+    Ready,
+    Blocked(Wake),
+    /// Ended, kept until its parent waits for it.
+    Ended(Outcome),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Task {
+    pub state: State,
+    pub id: u32,
+    pub parent: usize,
+    /// Started by `go` (or left by its parent): jsh reports how it ends.
+    pub background: bool,
+    /// Outcome of the task it waited for.
+    pub result: Option<Outcome>,
+    name: [u8; NAME_MAX],
+    name_len: usize,
+}
+
+impl Task {
+    const FREE: Task =
+        Task { state: State::Free, id: 0, parent: JSH, background: false, result: None, name: [0; NAME_MAX], name_len: 0 };
+
+    pub fn name(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
+    }
+}
+
+/// What happened to a task that just ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// Tasks waiting for it got its outcome; its slot is free.
+    Collected,
+    /// Nobody will wait for it: jsh reports it; its slot is free.
+    Report,
+    /// Kept until its parent waits for it (or ends).
+    Kept,
+}
+
+/// The answer to `wait`, right away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitNow {
+    /// It had already ended (its slot is now free).
+    Done(Outcome),
+    /// The caller is now blocked until it ends.
+    Blocked,
+    /// No such task, or the caller itself, or jsh.
+    NoSuchTask,
+}
+
+pub struct Table {
+    tasks: [Task; MAX_TASKS],
+    next_id: u32,
+}
+
+impl Default for Table {
+    fn default() -> Self {
+        Table::new()
+    }
+}
+
+impl Table {
+    pub const fn new() -> Table {
+        let mut tasks = [Task::FREE; MAX_TASKS];
+        tasks[JSH].state = State::Ready;
+        tasks[JSH].name[0] = b'j';
+        tasks[JSH].name[1] = b's';
+        tasks[JSH].name[2] = b'h';
+        tasks[JSH].name_len = 3;
+        Table { tasks, next_id: 1 }
+    }
+
+    pub fn get(&self, slot: usize) -> &Task {
+        &self.tasks[slot]
+    }
+
+    /// Takes a free slot for a new task, not yet ready to run (see
+    /// `set_ready` and `release`).
+    pub fn spawn(&mut self, parent: usize, name: &str, background: bool) -> Option<(usize, u32)> {
+        let slot = (1..MAX_TASKS).find(|&s| self.tasks[s].state == State::Free)?;
+        let id = self.next_id;
+        self.next_id += 1;
+        let n = name.len().min(NAME_MAX);
+        let mut t = Task { id, parent, background, state: State::Blocked(Wake::default()), ..Task::FREE };
+        t.name[..n].copy_from_slice(&name.as_bytes()[..n]);
+        t.name_len = n;
+        self.tasks[slot] = t;
+        Some((slot, id))
+    }
+
+    pub fn set_ready(&mut self, slot: usize) {
+        self.tasks[slot].state = State::Ready;
+    }
+
+    /// Gives back a slot from `spawn` whose program could not be loaded.
+    pub fn release(&mut self, slot: usize) {
+        self.tasks[slot] = Task::FREE;
+    }
+
+    /// The slot holding the task with this id, if it is still there.
+    pub fn find(&self, id: u32) -> Option<usize> {
+        (0..MAX_TASKS).find(|&s| self.tasks[s].state != State::Free && self.tasks[s].id == id)
+    }
+
+    /// A task that can be stopped: not jsh, not already ended.
+    pub fn find_live(&self, id: u32) -> Option<usize> {
+        self.find(id).filter(|&s| s != JSH && !matches!(self.tasks[s].state, State::Ended(_)))
+    }
+
+    /// The next task to run after `after`, in turn; `after` itself last.
+    pub fn next_ready(&self, after: usize) -> Option<usize> {
+        (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| self.tasks[s].state == State::Ready)
+    }
+
+    pub fn block(&mut self, slot: usize, wake: Wake) {
+        self.tasks[slot].state = State::Blocked(wake);
+        self.tasks[slot].result = None;
+    }
+
+    fn wake_if(&mut self, f: impl Fn(&Wake) -> bool) {
+        for t in self.tasks.iter_mut() {
+            if let State::Blocked(w) = t.state {
+                if f(&w) {
+                    t.state = State::Ready;
+                }
+            }
+        }
+    }
+
+    pub fn wake_key(&mut self) {
+        self.wake_if(|w| w.key);
+    }
+
+    pub fn wake_output(&mut self) {
+        self.wake_if(|w| w.output);
+    }
+
+    /// The clock is now at `now` ms: sleepers whose time has come can run.
+    pub fn tick(&mut self, now: u64) {
+        self.wake_if(|w| w.until.is_some_and(|t| t <= now));
+    }
+
+    /// `slot` ended with `outcome`. Its waiters get the outcome; its ended
+    /// children are freed and its running ones become background tasks.
+    pub fn end(&mut self, slot: usize, outcome: Outcome) -> Ended {
+        let id = self.tasks[slot].id;
+        self.tasks[slot].state = State::Ended(outcome);
+        let mut collected = false;
+        for t in self.tasks.iter_mut() {
+            if matches!(t.state, State::Blocked(w) if w.task == Some(id)) {
+                t.state = State::Ready;
+                t.result = Some(outcome);
+                collected = true;
+            }
+        }
+        for s in 1..MAX_TASKS {
+            if s != slot && self.tasks[s].parent == slot && self.tasks[s].state != State::Free {
+                if matches!(self.tasks[s].state, State::Ended(_)) {
+                    self.tasks[s] = Task::FREE;
+                } else {
+                    self.tasks[s].parent = JSH;
+                    self.tasks[s].background = true;
+                }
+            }
+        }
+        if collected {
+            self.tasks[slot] = Task::FREE;
+            Ended::Collected
+        } else if self.tasks[slot].background {
+            self.tasks[slot] = Task::FREE;
+            Ended::Report
+        } else {
+            Ended::Kept
+        }
+    }
+
+    /// `slot` waits for the task `id`.
+    pub fn wait(&mut self, slot: usize, id: u32) -> WaitNow {
+        let Some(target) = self.find(id) else { return WaitNow::NoSuchTask };
+        if target == slot || target == JSH {
+            return WaitNow::NoSuchTask;
+        }
+        if let State::Ended(outcome) = self.tasks[target].state {
+            self.tasks[target] = Task::FREE;
+            return WaitNow::Done(outcome);
+        }
+        self.block(slot, Wake { task: Some(id), ..Wake::default() });
+        WaitNow::Blocked
+    }
+
+    /// The outcome a finished `wait` left for `slot`.
+    pub fn take_result(&mut self, slot: usize) -> Option<Outcome> {
+        self.tasks[slot].result.take()
+    }
+
+    /// Tasks in use, by slot.
+    pub fn used(&self) -> impl Iterator<Item = (usize, &Task)> {
+        self.tasks.iter().enumerate().filter(|(_, t)| t.state != State::Free)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ready(t: &mut Table, parent: usize, name: &str, background: bool) -> (usize, u32) {
+        let (s, id) = t.spawn(parent, name, background).unwrap();
+        t.set_ready(s);
+        (s, id)
+    }
+
+    #[test]
+    fn jsh_is_there_from_the_start() {
+        let t = Table::new();
+        assert_eq!(t.get(JSH).name(), "jsh");
+        assert_eq!(t.get(JSH).id, 0);
+        assert_eq!(t.used().count(), 1);
+    }
+
+    #[test]
+    fn turns_go_round() {
+        let mut t = Table::new();
+        let (a, _) = ready(&mut t, JSH, "a", true);
+        let (b, _) = ready(&mut t, JSH, "b", true);
+        assert_eq!(t.next_ready(JSH), Some(a));
+        assert_eq!(t.next_ready(a), Some(b));
+        assert_eq!(t.next_ready(b), Some(JSH));
+        t.block(JSH, Wake { key: true, ..Wake::default() });
+        assert_eq!(t.next_ready(b), Some(a));
+        t.block(a, Wake { until: Some(50), ..Wake::default() });
+        assert_eq!(t.next_ready(b), Some(b), "the only ready task runs again");
+        t.block(b, Wake { until: Some(90), ..Wake::default() });
+        assert_eq!(t.next_ready(b), None);
+        t.tick(60);
+        assert_eq!(t.next_ready(b), Some(a));
+        t.wake_key();
+        assert_eq!(t.next_ready(a), Some(JSH));
+    }
+
+    #[test]
+    fn a_new_task_waits_until_it_is_loaded() {
+        let mut t = Table::new();
+        let (s, _) = t.spawn(JSH, "x", false).unwrap();
+        assert_eq!(t.next_ready(JSH), Some(JSH));
+        t.release(s);
+        assert_eq!(t.used().count(), 1);
+    }
+
+    #[test]
+    fn wait_before_the_end() {
+        let mut t = Table::new();
+        let (p, _) = ready(&mut t, JSH, "parent", false);
+        let (c, cid) = ready(&mut t, p, "child", false);
+        assert_eq!(t.wait(p, cid), WaitNow::Blocked);
+        assert_eq!(t.next_ready(JSH), Some(c));
+        assert_eq!(t.end(c, Outcome::Exited(7)), Ended::Collected);
+        assert_eq!(t.get(p).state, State::Ready);
+        assert_eq!(t.take_result(p), Some(Outcome::Exited(7)));
+        assert_eq!(t.get(c).state, State::Free);
+    }
+
+    #[test]
+    fn wait_after_the_end() {
+        let mut t = Table::new();
+        let (p, _) = ready(&mut t, JSH, "parent", false);
+        let (c, cid) = ready(&mut t, p, "child", false);
+        assert_eq!(t.end(c, Outcome::Exited(3)), Ended::Kept);
+        assert_eq!(t.wait(p, cid), WaitNow::Done(Outcome::Exited(3)));
+        assert_eq!(t.get(c).state, State::Free);
+        assert_eq!(t.wait(p, cid), WaitNow::NoSuchTask, "collected once only");
+    }
+
+    #[test]
+    fn every_waiter_gets_the_outcome() {
+        let mut t = Table::new();
+        let (a, _) = ready(&mut t, JSH, "a", false);
+        let (b, _) = ready(&mut t, JSH, "b", false);
+        let (c, cid) = ready(&mut t, a, "c", false);
+        t.wait(a, cid);
+        t.wait(b, cid);
+        assert_eq!(t.end(c, Outcome::Stopped), Ended::Collected);
+        assert_eq!(t.take_result(a), Some(Outcome::Stopped));
+        assert_eq!(t.take_result(b), Some(Outcome::Stopped));
+    }
+
+    #[test]
+    fn waiting_for_nothing() {
+        let mut t = Table::new();
+        let (a, aid) = ready(&mut t, JSH, "a", false);
+        assert_eq!(t.wait(a, aid), WaitNow::NoSuchTask, "itself");
+        assert_eq!(t.wait(a, 0), WaitNow::NoSuchTask, "jsh");
+        assert_eq!(t.wait(a, 99), WaitNow::NoSuchTask);
+        assert_eq!(t.get(a).state, State::Ready);
+    }
+
+    #[test]
+    fn children_outlive_their_parent() {
+        let mut t = Table::new();
+        let (p, _) = ready(&mut t, JSH, "p", false);
+        let (live, _) = ready(&mut t, p, "live", false);
+        let (dead, _) = ready(&mut t, p, "dead", false);
+        assert_eq!(t.end(dead, Outcome::Exited(0)), Ended::Kept);
+        t.wait(JSH, t.get(p).id);
+        assert_eq!(t.end(p, Outcome::Exited(0)), Ended::Collected);
+        assert_eq!(t.get(dead).state, State::Free, "an ended child is freed with its parent");
+        assert_eq!(t.get(live).parent, JSH);
+        assert!(t.get(live).background);
+        assert_eq!(t.end(live, Outcome::Exited(1)), Ended::Report, "jsh reports it");
+        assert_eq!(t.used().count(), 1);
+    }
+
+    #[test]
+    fn background_tasks_are_reported() {
+        let mut t = Table::new();
+        let (s, id) = ready(&mut t, JSH, "clock", true);
+        assert_eq!(t.find_live(id), Some(s));
+        assert_eq!(t.end(s, Outcome::Exited(0)), Ended::Report);
+        assert_eq!(t.find(id), None);
+    }
+
+    #[test]
+    fn the_table_fills_up_and_ids_are_not_reused() {
+        let mut t = Table::new();
+        let mut last = 0;
+        for _ in 1..MAX_TASKS {
+            last = ready(&mut t, JSH, "x", true).1;
+        }
+        assert!(t.spawn(JSH, "one more", true).is_none());
+        let s = t.find(last).unwrap();
+        t.end(s, Outcome::Stopped);
+        let (s2, id2) = t.spawn(JSH, "again", true).unwrap();
+        assert_eq!(s2, s);
+        assert!(id2 > last);
+        assert_eq!(t.find(last), None);
+    }
+
+    #[test]
+    fn jsh_and_ended_tasks_cannot_be_stopped() {
+        let mut t = Table::new();
+        assert_eq!(t.find_live(0), None);
+        let (s, id) = ready(&mut t, JSH, "x", false);
+        t.end(s, Outcome::Exited(0));
+        assert_eq!(t.find_live(id), None);
+        assert_eq!(t.find(id), Some(s));
+    }
+
+    #[test]
+    fn long_names_are_cut() {
+        let mut t = Table::new();
+        let (s, _) = t.spawn(JSH, "a_very_long_program_name_that_goes_on_and_on", true).unwrap();
+        assert_eq!(t.get(s).name().len(), NAME_MAX);
+    }
+}

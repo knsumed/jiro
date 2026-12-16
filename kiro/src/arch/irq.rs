@@ -1,4 +1,6 @@
-//! Keyboard interrupt: scancodes go into a small queue read by the main loop.
+//! Hardware interrupts. Keyboard: scancodes go into a small queue read by
+//! jsh's task. Timer: the clock of the scheduler. Spurious IRQs 7 and 15
+//! are ignored.
 
 use core::ptr::addr_of_mut;
 
@@ -24,12 +26,58 @@ core::arch::global_asm!(
     "  iretq",
 );
 
+// The timer stub is the same, and also gives the handler the interrupted
+// frame (rip, cs, ...) so that it knows whether a program was running.
+core::arch::global_asm!(
+    ".global kiro_irq_timer_stub",
+    "kiro_irq_timer_stub:",
+    "  push rax", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
+    "  push r8", "  push r9", "  push r10", "  push r11",
+    "  cld",
+    "  lea rdi, [rsp + 72]",
+    "  call kiro_irq_timer",
+    "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
+    "  iretq",
+    "",
+    // Spurious IRQ 7: no end of interrupt. Spurious IRQ 15: only the master's.
+    ".global kiro_irq_spurious_master",
+    "kiro_irq_spurious_master:",
+    "  iretq",
+    ".global kiro_irq_spurious_slave",
+    "kiro_irq_spurious_slave:",
+    "  push rax",
+    "  mov al, 0x20",
+    "  out 0x20, al",
+    "  pop rax",
+    "  iretq",
+);
+
 extern "C" {
     fn kiro_irq_keyboard_stub();
+    fn kiro_irq_timer_stub();
+    fn kiro_irq_spurious_master();
+    fn kiro_irq_spurious_slave();
 }
 
 pub fn keyboard_stub() -> u64 {
     kiro_irq_keyboard_stub as *const () as u64
+}
+
+pub fn timer_stub() -> u64 {
+    kiro_irq_timer_stub as *const () as u64
+}
+
+pub fn spurious_stubs() -> (u64, u64) {
+    (kiro_irq_spurious_master as *const () as u64, kiro_irq_spurious_slave as *const () as u64)
+}
+
+#[no_mangle]
+extern "C" fn kiro_irq_timer(frame: *const u64) {
+    pic::eoi();
+    // SAFETY: the stub passes the CPU's interrupt frame: rip, then cs.
+    let cs = unsafe { *frame.add(1) };
+    crate::sched::on_tick(cs & 3 == 3);
 }
 
 #[no_mangle]
@@ -44,6 +92,12 @@ extern "C" fn kiro_irq_keyboard() {
         } // queue full: drop the byte
     }
     pic::eoi();
+    crate::sched::wake_key();
+}
+
+/// True when a scancode is waiting. Call with interrupts off.
+pub fn has_scancode() -> bool {
+    unsafe { HEAD != TAIL }
 }
 
 /// Next scancode, if any. Call with interrupts off.

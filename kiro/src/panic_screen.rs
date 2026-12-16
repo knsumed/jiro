@@ -35,7 +35,7 @@ extern "C" fn kiro_exception(frame: &ExceptionFrame) -> ! {
     let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
     if frame.cs & 3 == 3 {
         // A program faulted: end it, keep jiro running.
-        crate::process::crashed(name, frame.rip, arch::cr2());
+        crate::sched::crashed(name, frame.rip, arch::cr2());
     }
     show(|o| {
         writeln!(o, "exception: {}", name)?;

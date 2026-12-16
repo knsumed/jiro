@@ -119,6 +119,13 @@ pub enum Mounted {
     Unreadable,
 }
 
+/// The files of jiro, for jsh and for programs' syscalls. `mount` must have
+/// run. Borrows are short: kiro never switches tasks in the middle of one.
+pub fn files() -> &'static mut Files {
+    // SAFETY: written by `mount` at boot, before any task exists.
+    unsafe { (*addr_of_mut!(VOLUME)).assume_init_mut() }
+}
+
 /// Mounts the ATA disk, or makes a RAM disk with the standard folders.
 pub fn mount(frames: &mut FrameAllocator) -> (&'static mut Files, Mounted) {
     let (volume, how) = match Ata::detect() {

@@ -10,6 +10,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -21,6 +22,7 @@
 
 static uint64_t heap_next = HEAP;
 static uint64_t args_text;
+static int64_t start_ms = -1;
 
 static uint64_t alloc(uint64_t n) {
   uint64_t size = (8 + n + 7) & ~7UL;
@@ -87,6 +89,22 @@ static void on_segv(int sig, siginfo_t *si, void *ctx) {
     break;
   }
   case 8: ret = args_text; break;
+  case 9: break; /* yield: one program, nothing to yield to */
+  case 10: { /* sleep(ms) */
+    int64_t ms = (int64_t)a;
+    struct timespec ts = {0, 0};
+    if (ms > 0) { ts.tv_sec = ms / 1000; ts.tv_nsec = (ms % 1000) * 1000000; }
+    nanosleep(&ts, NULL);
+    break;
+  }
+  case 11: { /* time(): ms since the program started */
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    int64_t now = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    ret = now - start_ms;
+    break;
+  }
+  /* spawn, wait: jxrun runs one program only. */
   default: ret = -1;
   }
   r[REG_RAX] = ret;
@@ -117,6 +135,11 @@ int main(int argc, char **argv) {
 
   size_t total = 0;
   for (int i = 2; i < argc; i++) total += strlen(argv[i]) + 1;
+  {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    start_ms = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+  }
   args_text = alloc(total ? total - 1 : 0);
   char *dst = (char *)args_text + 8;
   for (int i = 2; i < argc; i++) {

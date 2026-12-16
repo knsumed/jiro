@@ -7,3 +7,4 @@ pub mod jyu;
 pub mod keyboard;
 pub mod memory;
 pub mod screen;
+pub mod tasks;

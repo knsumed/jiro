@@ -82,5 +82,13 @@ fn main() {
     show("escapes", len("a\tb\n\\\"\'\0"));
     show("args", len(args()));
     show("missing", file_size("/no/such/file"));
+    // Tasks: on the host (jxrun) spawn and wait give -1.
+    yield();
+    sleep(1);
+    if time() >= 0 {
+        print("time ok\n");
+    }
+    show("spawn", spawn("nothing", ""));
+    show("wait", wait(42));
     print("done\n");
 }

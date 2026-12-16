@@ -11,6 +11,8 @@
 #  6. files: write, add, make, move, cat, disk on the jfs disk; then a second
 #     boot on the same disk still has the file; then a boot with no disk
 #  7. selfhost: jlc compiles a program, then itself, inside jiro
+#  9. tasks: programs at the same time: go, tasks, stop, Ctrl+C, spawn and
+#     wait, and the prompt redrawn under a background program's output
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
@@ -47,6 +49,13 @@ names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus"}
 print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
+# screen_has NAME TEXT: some row of the screen is exactly TEXT
+screen_has() {
+  if python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); rows=[bytes(d[r*160+i] for i in range(0,160,2)).decode("ascii","replace").rstrip() for r in range(25)]; sys.exit(0 if sys.argv[2] in rows else 1)' "build/$1.vga" "$2" 2>/dev/null
+  then echo "PASS [$1] screen has '$2'"
+  else echo "FAIL [$1] screen lacks '$2'"; ok=0; fi
+}
+
 # screen_starts NAME TEXT
 screen_starts() {
   local got
@@ -69,7 +78,8 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 16 files"
+serial_has normal "disk: 4 MiB, 22 files"
+serial_has normal "tasks: on (15 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
@@ -206,21 +216,44 @@ else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
 serial_has selfhost "notes.txt  welcome.txt  hi.jx  j2.jx"
 if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
 
+# tasks: several programs at once.
+# shellcheck disable=SC2046
+BOOT_WAIT=4 boot build/jiro.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 1" "stop 2" "tasks" \
+  "run pair" "run spin") ctrl-c $(keys "go clock 2") w h
+serial_has tasks "Hello jiro"
+n=$(grep -c "ready     spin$" build/tasks.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [tasks] two spins listed while they run, none after stop"
+else echo "FAIL [tasks] 'ready spin' listed $n times, expected 2"; ok=0; fi
+serial_has tasks "[1] spin stopped"
+serial_has tasks "[2] spin stopped"
+serial_has tasks "pair: hello gave 0, count gave 0"
+serial_has tasks "program stopped"
+serial_has tasks "clock: 2 s"
+serial_has tasks "clock done"
+screen_has tasks "jsh> wh"
+if grep -q "kiro panic" build/tasks.serial 2>/dev/null; then echo "FAIL [tasks] unexpected panic"; ok=0; fi
+
 # hostile: programs that attack the kernel, on their own disk.
 rm -rf build/hostile-root && cp -r build/root build/hostile-root
 hp=build/hostile-root/jiro/system/programs
+build/jxrun build/jlc3.jx tests/hostile/bomb.jl "$hp/bomb.jx"
 for f in flags regs; do nasm -f bin -i tests/hostile/ -o "$hp/$f.jx" "tests/hostile/$f.asm"; done
 build/jxrun build/jlc3.jx tests/hostile/hog.jl "$hp/hog.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "run flags" "ls" "run regs" \
+BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "run flags" "ls" "run regs" "run bomb" "tasks" \
   "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [hostile] a program's direction flag does not reach the kernel"
 else echo "FAIL [hostile] 'flags ok' printed $n times, expected 2"; ok=0; fi
 serial_has hostile "notes.txt  welcome.txt"
 serial_has hostile "registers kept"
+serial_has hostile "bomb: table full at depth 14"
+serial_has hostile "bomb: every copy ended"
+n=$(grep -cE "^ +[0-9]+  [a-z]+ +bomb$" build/hostile.serial 2>/dev/null)
+if [ "$n" = 0 ]; then echo "PASS [hostile] no task left behind by bomb"
+else echo "FAIL [hostile] $n bomb tasks left"; ok=0; fi
 n=$(grep -c "^hog ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 8 ]; then echo "PASS [hostile] memory comes back after each program"
 else echo "FAIL [hostile] 'hog ok' printed $n times, expected 8"; ok=0; fi

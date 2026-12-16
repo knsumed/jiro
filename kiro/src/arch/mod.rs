@@ -5,6 +5,8 @@ pub mod gdt;
 pub mod idt;
 pub mod irq;
 pub mod pic;
+pub mod pit;
+pub mod switch;
 pub mod user;
 
 pub unsafe fn outb(port: u16, v: u8) {
@@ -32,6 +34,13 @@ pub fn cr2() -> u64 {
     let v: u64;
     unsafe { core::arch::asm!("mov {}, cr2", out(reg) v, options(nomem, nostack)) };
     v
+}
+
+/// The top-level page table in use.
+pub fn cr3() -> u64 {
+    let v: u64;
+    unsafe { core::arch::asm!("mov {}, cr3", out(reg) v, options(nomem, nostack)) };
+    v & !0xFFF
 }
 
 /// Switches to the page tables whose top level is at physical `root`.

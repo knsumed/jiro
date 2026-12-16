@@ -845,7 +845,8 @@ fn add_local(name: int, ty: int, mutable: bool, disp: int) {
 
 // Built-ins: 1 print, 2 print_int, 3 exit, 4 len, 5 alloc, 6 get_int,
 // 7 set_int, 8 print_bytes, 9 to_text, 10 file_size, 11 read_file,
-// 12 write_file, 13 args; 0 for another name.
+// 12 write_file, 13 args, 14 yield, 15 sleep, 16 time, 17 spawn, 18 wait;
+// 0 for another name.
 fn builtin(t: int) -> int {
     if tok_is(t, "print") { return 1; }
     if tok_is(t, "print_int") { return 2; }
@@ -860,13 +861,19 @@ fn builtin(t: int) -> int {
     if tok_is(t, "read_file") { return 11; }
     if tok_is(t, "write_file") { return 12; }
     if tok_is(t, "args") { return 13; }
+    if tok_is(t, "yield") { return 14; }
+    if tok_is(t, "sleep") { return 15; }
+    if tok_is(t, "time") { return 16; }
+    if tok_is(t, "spawn") { return 17; }
+    if tok_is(t, "wait") { return 18; }
     return 0;
 }
 
 // Parameter types of a built-in, as a text of type numbers.
 fn builtin_params(b: int) -> text {
     if b == 1 || b == 4 || b == 10 { return "3"; }
-    if b == 2 || b == 3 || b == 5 { return "1"; }
+    if b == 2 || b == 3 || b == 5 || b == 15 || b == 18 { return "1"; }
+    if b == 17 { return "33"; }
     if b == 6 { return "41"; }
     if b == 7 || b == 8 { return "411"; }
     if b == 9 { return "4"; }
@@ -876,7 +883,7 @@ fn builtin_params(b: int) -> text {
 }
 
 fn builtin_ret(b: int) -> int {
-    if b == 1 || b == 2 || b == 3 || b == 7 || b == 8 { return TY_UNIT; }
+    if b == 1 || b == 2 || b == 3 || b == 7 || b == 8 || b == 14 || b == 15 { return TY_UNIT; }
     if b == 5 { return TY_BYTES; }
     if b == 9 || b == 13 { return TY_TEXT; }
     return TY_INT;
@@ -1225,14 +1232,23 @@ fn builtin_code(b: int) {
     if b == 1 {
         ex("48 8B 30 48 8D 78 08");
         sys(SYS_PRINT);
-    } else if b == 2 || b == 3 || b == 5 || b == 10 {
+    } else if b == 2 || b == 3 || b == 5 || b == 10 || b == 15 || b == 18 {
         ex("48 89 C7");
         if b == 2 { sys(3); }
         if b == 3 { sys(SYS_EXIT); }
         if b == 5 { sys(4); }
         if b == 10 { sys(5); }
+        if b == 15 { sys(10); }
+        if b == 18 { sys(13); }
     } else if b == 13 {
         sys(8);
+    } else if b == 14 {
+        sys(9);
+    } else if b == 16 {
+        sys(11);
+    } else if b == 17 {
+        ex("48 89 C6 5F");
+        sys(12);
     } else if b == 11 {
         ex("48 89 C6 5F");
         sys(6);

@@ -8,9 +8,10 @@ const SLAVE_CMD: u16 = 0xA0;
 const SLAVE_DATA: u16 = 0xA1;
 
 pub const IRQ_BASE: u8 = 32;
+pub const TIMER_IRQ: u8 = 0;
 pub const KEYBOARD_IRQ: u8 = 1;
 
-/// Remaps both controllers and masks every IRQ except the keyboard.
+/// Remaps both controllers and masks every IRQ except the timer and the keyboard.
 pub fn init() {
     unsafe {
         outb(MASTER_CMD, 0x11); // start init, expect 4 words
@@ -21,7 +22,7 @@ pub fn init() {
         outb(SLAVE_DATA, 2);
         outb(MASTER_DATA, 1); // 8086 mode
         outb(SLAVE_DATA, 1);
-        outb(MASTER_DATA, !(1u8 << KEYBOARD_IRQ));
+        outb(MASTER_DATA, !((1u8 << KEYBOARD_IRQ) | (1u8 << TIMER_IRQ)));
         outb(SLAVE_DATA, 0xFF);
     }
 }

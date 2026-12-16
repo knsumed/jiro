@@ -17,4 +17,7 @@ ok
 escapes 8
 args 0
 missing -1
+time ok
+spawn -1
+wait -1
 done

@@ -1,20 +1,23 @@
-//! Running programs: load a `.jx` into user pages, run it in ring 3, serve
-//! its syscalls, and clean up when it exits or crashes.
+//! Programs' memory and their syscalls.
 //!
-//! A program's memory: its image at `jx::BASE`, its stack below
-//! `jx::STACK_TOP`, and a heap from `HEAP` that `alloc` grows (bump only,
-//! freed all at once when the program ends).
+//! Each program has its own address space. Its PML4 and PDPT are its own;
+//! PDPT[0] is the kernel's (the identity map of the first GiB, pages only
+//! kiro can use). In the 1-2 GiB that follow, it has its image at `jx::BASE`,
+//! its stack below `jx::STACK_TOP`, and a heap from `HEAP` that `alloc`
+//! grows (bump only, freed all at once when the program ends).
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use kiro::fs::{self, Path};
-use kiro::jsh::Program;
+use kiro::jsh::{self, Program};
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::paging::{PageTables, PhysMem, USER, WRITABLE};
+use kiro::memory::paging::{PageTables, PhysMem, PRESENT, USER, WRITABLE};
 use kiro::memory::PAGE;
+use kiro::tasks::Outcome;
 
-use crate::arch::{self, user};
+use crate::console::{self, ProgramOut};
+use crate::{arch, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
 pub const SYS_EXIT: u64 = 2;
@@ -24,18 +27,16 @@ pub const SYS_FILE_SIZE: u64 = 5;
 pub const SYS_READ_FILE: u64 = 6;
 pub const SYS_WRITE_FILE: u64 = 7;
 pub const SYS_ARGS: u64 = 8;
+pub const SYS_YIELD: u64 = 9;
+pub const SYS_SLEEP: u64 = 10;
+pub const SYS_TIME: u64 = 11;
+pub const SYS_SPAWN: u64 = 12;
+pub const SYS_WAIT: u64 = 13;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 32 << 20;
 const FAIL: u64 = u64::MAX; // -1
-
-pub enum Outcome {
-    Exited(i64),
-    Crashed { name: &'static str, rip: u64, cr2: u64 },
-    OutOfMemory,
-    /// The program file could not be read.
-    ReadError,
-}
+const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
 /// What programs may do with files. Paths are normalized and absolute.
 pub trait Files {
@@ -49,7 +50,9 @@ pub trait Files {
 
 struct Kernel {
     frames: FrameAllocator,
-    tables: PageTables,
+    root: u64,
+    /// PDPT[0] of the kernel's tables, shared by every program.
+    shared: u64,
 }
 
 /// Physical memory through the identity map.
@@ -64,8 +67,12 @@ impl PhysMem for Identity {
 
 static mut KERNEL: Option<Kernel> = None;
 
-/// The running program: its memory, where its output goes, its files.
-struct Running {
+/// A program's memory.
+#[derive(Clone, Copy)]
+pub struct Space {
+    /// Its top-level page table.
+    pub root: u64,
+    pub entry: u64,
     image_end: u64,
     stack_bottom: u64,
     /// Next free heap byte, and the end of the mapped heap pages.
@@ -73,274 +80,259 @@ struct Running {
     heap_end: u64,
     args: u64,
     cwd: Path,
-    out: *mut dyn Write,
-    files: *mut dyn Files,
-    crash: Option<(&'static str, u64, u64)>,
-    out_of_memory: bool,
 }
 
-static mut RUNNING: Option<Running> = None;
+pub enum LoadError {
+    OutOfMemory,
+    /// The program file could not be read.
+    ReadError,
+}
 
 /// Hands kiro's memory to the program loader. Call once, after paging is on.
 pub fn init(frames: FrameAllocator, tables: PageTables) {
-    unsafe { *addr_of_mut!(KERNEL) = Some(Kernel { frames, tables }) };
+    let root = tables.root();
+    let pdpt = Identity.table(root)[0] & ADDR_MASK;
+    let shared = Identity.table(pdpt)[0];
+    unsafe { *addr_of_mut!(KERNEL) = Some(Kernel { frames, root, shared }) };
 }
 
 fn kernel() -> &'static mut Kernel {
     unsafe { (*addr_of_mut!(KERNEL)).as_mut().expect("process::init not called") }
 }
 
-fn running() -> Option<&'static mut Running> {
-    unsafe { (*addr_of_mut!(RUNNING)).as_mut() }
+pub fn frames() -> &'static mut FrameAllocator {
+    &mut kernel().frames
 }
 
-fn flush_tlb() {
-    unsafe { arch::load_cr3(kernel().tables.root()) };
+/// The kernel's own page tables (jsh's task uses them).
+pub fn kernel_root() -> u64 {
+    kernel().root
+}
+
+/// jiro's files, as programs see them.
+fn files() -> &'static mut dyn Files {
+    disk::files()
 }
 
 fn pages(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE)
 }
 
-/// Maps one fresh zeroed user page at `virt`.
-fn map_zeroed(virt: u64) -> bool {
-    let k = kernel();
-    let Some(frame) = k.frames.alloc() else { return false };
+fn zeroed_frame() -> Option<u64> {
+    let frame = frames().alloc()?;
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE as usize) };
-    if k.tables.map(&mut Identity, &mut k.frames, virt, frame, USER | WRITABLE).is_err() {
-        k.frames.free(frame);
+    Some(frame)
+}
+
+/// Maps one fresh zeroed user page at `virt` in the space at `root`.
+fn map_zeroed(root: u64, virt: u64) -> bool {
+    let Some(frame) = zeroed_frame() else { return false };
+    let fa = frames();
+    if PageTables::from_root(root).map(&mut Identity, fa, virt, frame, USER | WRITABLE).is_err() {
+        fa.free(frame);
         return false;
     }
     true
 }
 
-fn unmap_range(from: u64, to: u64) {
-    let k = kernel();
-    let mut v = from;
-    while v < to {
-        if let Some(f) = k.tables.unmap(&mut Identity, v) {
-            k.frames.free(f);
-        }
-        v += PAGE;
-    }
-}
-
-/// Bump allocation on the heap: `[len][n zeroed bytes]`, 8-aligned.
-fn heap_alloc(r: &mut Running, n: u64) -> Option<u64> {
+/// Bump allocation on the heap: `[len][n zeroed bytes]`, 8-aligned. The
+/// space must be the one loaded in CR3.
+fn heap_alloc(s: &mut Space, n: u64) -> Option<u64> {
     let size = n.checked_add(8 + 7)? & !7;
-    let end = r.heap_next.checked_add(size)?;
+    let end = s.heap_next.checked_add(size)?;
     if end > HEAP + HEAP_MAX {
         return None;
     }
-    while r.heap_end < end {
-        if !map_zeroed(r.heap_end) {
+    while s.heap_end < end {
+        if !map_zeroed(s.root, s.heap_end) {
             return None;
         }
-        r.heap_end += PAGE;
+        s.heap_end += PAGE;
     }
-    let at = r.heap_next;
-    r.heap_next = end;
-    // SAFETY: just mapped, inside the program's heap.
+    let at = s.heap_next;
+    s.heap_next = end;
+    // SAFETY: just mapped, inside the program's heap, in the loaded space.
     unsafe { *(at as *mut u64) = n };
     Some(at)
 }
 
-/// Loads `program` from `files` and runs it with `cwd` as its folder. Its
-/// output goes to `out`.
-pub fn run(program: &Program, cwd: &Path, files: &mut dyn Files, out: &mut dyn Write) -> Outcome {
+/// Makes a new address space and loads `program` in it, with its arguments
+/// on its heap. `cwd` is its folder.
+pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
+    let (Some(root), Some(pdpt)) = (zeroed_frame(), zeroed_frame()) else {
+        return Err(LoadError::OutOfMemory);
+    };
+    Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
+    Identity.table(pdpt)[0] = kernel().shared;
+
     let header = program.header;
-    let path = program.path.as_str();
-    let body_len = header.image_size as u64;
     let image_pages = pages(header.image_size as u64 + header.zero_size as u64).max(1);
     let stack_pages = pages(header.stack_size as u64);
-    let stack_bottom = jx::STACK_TOP - stack_pages * PAGE;
-
-    let mut mapped_image = 0;
-    let mut mapped_stack = 0;
-    let mut ok = true;
-    let mut read_failed = false;
-    for i in 0..image_pages {
-        let virt = jx::BASE + i * PAGE;
-        if !map_zeroed(virt) {
-            ok = false;
-            break;
+    let mut s = Space {
+        root,
+        entry: jx::BASE + header.entry as u64,
+        image_end: jx::BASE + image_pages * PAGE,
+        stack_bottom: jx::STACK_TOP - stack_pages * PAGE,
+        heap_next: HEAP,
+        heap_end: HEAP,
+        args: 0,
+        cwd: *cwd,
+    };
+    // Fill it through its own addresses.
+    let saved = arch::cr3();
+    unsafe { arch::load_cr3(root) };
+    let filled = fill(&mut s, program);
+    unsafe { arch::load_cr3(saved) };
+    match filled {
+        Ok(()) => Ok(s),
+        Err(e) => {
+            destroy(&s);
+            Err(e)
         }
-        mapped_image += 1;
-        let from = i * PAGE;
+    }
+}
+
+fn fill(s: &mut Space, program: &Program) -> Result<(), LoadError> {
+    let body_len = program.header.image_size as u64;
+    let path = program.path.as_str();
+    let mut virt = jx::BASE;
+    while virt < s.image_end {
+        if !map_zeroed(s.root, virt) {
+            return Err(LoadError::OutOfMemory);
+        }
+        let from = virt - jx::BASE;
         if from < body_len {
             let n = (body_len - from).min(PAGE) as usize;
-            let frame = kernel().tables.translate(&mut Identity, virt).unwrap_or(0);
-            // SAFETY: the frame just mapped for this page, identity-mapped.
-            let page = unsafe { core::slice::from_raw_parts_mut(frame as *mut u8, n) };
-            if files.read(path, jx::HEADER_SIZE as u32 + from as u32, page) != Some(n) {
-                read_failed = true;
-                ok = false;
-                break;
+            // SAFETY: the page just mapped, in the loaded space.
+            let page = unsafe { core::slice::from_raw_parts_mut(virt as *mut u8, n) };
+            if files().read(path, jx::HEADER_SIZE as u32 + from as u32, page) != Some(n) {
+                return Err(LoadError::ReadError);
             }
         }
+        virt += PAGE;
     }
-    for j in 0..stack_pages {
-        if !ok {
-            break;
+    let mut virt = s.stack_bottom;
+    while virt < jx::STACK_TOP {
+        if !map_zeroed(s.root, virt) {
+            return Err(LoadError::OutOfMemory);
         }
-        if !map_zeroed(stack_bottom + j * PAGE) {
-            ok = false;
-            break;
-        }
-        mapped_stack += 1;
+        virt += PAGE;
     }
-
-    // SAFETY: `out` and `files` outlive the run; RUNNING is cleared before returning.
-    let out: *mut (dyn Write + '_) = out;
-    let out: *mut (dyn Write + 'static) = unsafe { core::mem::transmute(out) };
-    let files: *mut (dyn Files + '_) = files;
-    let files: *mut (dyn Files + 'static) = unsafe { core::mem::transmute(files) };
-    unsafe {
-        *addr_of_mut!(RUNNING) = Some(Running {
-            image_end: jx::BASE + image_pages * PAGE,
-            stack_bottom,
-            heap_next: HEAP,
-            heap_end: HEAP,
-            args: 0,
-            cwd: *cwd,
-            out,
-            files,
-            crash: None,
-            out_of_memory: false,
-        });
-    }
-    flush_tlb();
-
-    let outcome = if !ok {
-        if read_failed { Outcome::ReadError } else { Outcome::OutOfMemory }
-    } else {
-        let r = running().expect("just set");
-        let args = program.args();
-        match heap_alloc(r, args.len() as u64) {
-            None => Outcome::OutOfMemory,
-            Some(at) => {
-                // SAFETY: fresh heap block of args.len() bytes after its length.
-                unsafe { core::ptr::copy_nonoverlapping(args.as_ptr(), (at + 8) as *mut u8, args.len()) };
-                r.args = at;
-                let code = user::enter(jx::BASE + header.entry as u64, jx::STACK_TOP);
-                let r = running().expect("still set");
-                match (r.crash, r.out_of_memory) {
-                    (Some((name, rip, cr2)), _) => Outcome::Crashed { name, rip, cr2 },
-                    (None, true) => Outcome::OutOfMemory,
-                    (None, false) => Outcome::Exited(code as i64),
-                }
-            }
-        }
-    };
-
-    let heap_end = running().map_or(HEAP, |r| r.heap_end);
-    unsafe { *addr_of_mut!(RUNNING) = None };
-    unmap_range(jx::BASE, jx::BASE + mapped_image * PAGE);
-    unmap_range(stack_bottom, stack_bottom + mapped_stack * PAGE);
-    unmap_range(HEAP, heap_end);
-    flush_tlb();
-    outcome
+    let args = program.args();
+    let at = heap_alloc(s, args.len() as u64).ok_or(LoadError::OutOfMemory)?;
+    // SAFETY: a fresh heap block of args.len() bytes after its length.
+    unsafe { core::ptr::copy_nonoverlapping(args.as_ptr(), (at + 8) as *mut u8, args.len()) };
+    s.args = at;
+    Ok(())
 }
 
-/// Called by the exception handler when a program faults: ends the program.
-pub fn crashed(name: &'static str, rip: u64, cr2: u64) -> ! {
-    if let Some(r) = running() {
-        r.crash = Some((name, rip, cr2));
-    }
-    user::leave(u64::MAX)
+/// Frees a program's memory and page tables. Its space must not be loaded.
+pub fn destroy(s: &Space) {
+    assert!(arch::cr3() != s.root, "freeing the page tables in use");
+    PageTables::from_root(s.root).destroy_user(&mut Identity, frames());
 }
 
-/// True when `[addr, addr + len)` lies inside the running program's memory.
-fn in_program(addr: u64, len: u64) -> bool {
-    let Some(r) = running() else { return false };
+/// True when `[addr, addr + len)` lies inside the program's memory.
+fn in_program(s: &Space, addr: u64, len: u64) -> bool {
     let Some(end) = addr.checked_add(len) else { return false };
-    (addr >= jx::BASE && end <= r.image_end)
-        || (addr >= r.stack_bottom && end <= jx::STACK_TOP)
-        || (addr >= HEAP && end <= r.heap_end)
+    (addr >= jx::BASE && end <= s.image_end)
+        || (addr >= s.stack_bottom && end <= jx::STACK_TOP)
+        || (addr >= HEAP && end <= s.heap_end)
 }
 
 /// The bytes of a text or bytes value (`[len][bytes]`) in program memory.
-fn user_bytes(addr: u64) -> Option<&'static mut [u8]> {
-    if !in_program(addr, 8) {
+fn user_bytes(s: &Space, addr: u64) -> Option<&'static mut [u8]> {
+    if !in_program(s, addr, 8) {
         return None;
     }
-    // SAFETY: checked to lie in program memory.
+    // SAFETY: checked to lie in program memory (the loaded space).
     let len = unsafe { *(addr as *const u64) };
-    if !in_program(addr + 8, len) {
+    if !in_program(s, addr + 8, len) {
         return None;
     }
     Some(unsafe { core::slice::from_raw_parts_mut((addr + 8) as *mut u8, len as usize) })
 }
 
+fn user_text(s: &Space, addr: u64) -> Option<&'static str> {
+    core::str::from_utf8(user_bytes(s, addr)?).ok()
+}
+
 /// A path given by the program (text), resolved against its folder.
-fn user_path(addr: u64) -> Option<Path> {
-    let text = core::str::from_utf8(user_bytes(addr)?).ok()?;
+fn user_path(s: &Space, addr: u64) -> Option<Path> {
+    let text = user_text(s, addr)?;
     if text.is_empty() {
         return None;
     }
-    fs::resolve(&running()?.cwd, text).ok()
+    fs::resolve(&s.cwd, text).ok()
 }
 
-fn output() -> Option<&'static mut dyn Write> {
-    running().map(|r| unsafe { &mut *r.out })
-}
-
-fn files() -> Option<&'static mut dyn Files> {
-    running().map(|r| unsafe { &mut *r.files })
+/// `spawn(program, args)`: the new task's id.
+fn spawn(s: &Space, name: u64, args: u64) -> Option<u32> {
+    let (name, args) = (user_text(s, name)?, user_text(s, args)?);
+    let mut program = jsh::find_program(&s.cwd, name, disk::files()).ok()?;
+    if !program.set_args(args) {
+        return None;
+    }
+    sched::spawn(&program, &s.cwd, false).ok()
 }
 
 #[no_mangle]
 extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    let Some(s) = sched::current_space() else { return FAIL };
     match number {
         SYS_PRINT => {
-            if a2 > MAX_PRINT || !in_program(a1, a2) {
+            if a2 > MAX_PRINT || !in_program(s, a1, a2) {
                 return FAIL;
             }
             // SAFETY: checked to lie in the program's mapped pages.
             let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
-            if let Some(out) = output() {
-                let mut buf = [0u8; 128];
-                for chunk in bytes.chunks(buf.len()) {
-                    for (d, &b) in buf.iter_mut().zip(chunk) {
-                        *d = if b == b'\n' || b == b'\t' || (0x20..0x7F).contains(&b) { b } else { b'?' };
-                    }
-                    let _ = out.write_str(core::str::from_utf8(&buf[..chunk.len()]).unwrap_or(""));
+            let mut buf = [0u8; 128];
+            for chunk in bytes.chunks(buf.len()) {
+                for (d, &b) in buf.iter_mut().zip(chunk) {
+                    *d = if b == b'\n' || b == b'\t' || (0x20..0x7F).contains(&b) { b } else { b'?' };
                 }
+                console::program_write(core::str::from_utf8(&buf[..chunk.len()]).unwrap_or(""));
             }
             0
         }
         SYS_PRINT_INT => {
-            if let Some(out) = output() {
-                let _ = write!(out, "{}", a1 as i64);
-            }
+            let _ = write!(ProgramOut, "{}", a1 as i64);
             0
         }
-        SYS_EXIT => user::leave(a1),
-        SYS_ALLOC => {
-            let Some(r) = running() else { return FAIL };
-            match heap_alloc(r, a1) {
-                Some(at) => at,
-                None => {
-                    r.out_of_memory = true;
-                    user::leave(FAIL)
-                }
+        SYS_EXIT => sched::end_current(Outcome::Exited(a1 as i64)),
+        SYS_ALLOC => match heap_alloc(s, a1) {
+            Some(at) => at,
+            None => sched::end_current(Outcome::OutOfMemory),
+        },
+        SYS_FILE_SIZE => match user_path(s, a1) {
+            Some(p) => files().size(p.as_str()).map_or(FAIL, |n| n as u64),
+            None => FAIL,
+        },
+        SYS_READ_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
+            (Some(p), Some(buf)) => files().read(p.as_str(), 0, buf).map_or(FAIL, |n| n as u64),
+            _ => FAIL,
+        },
+        SYS_WRITE_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
+            (Some(p), Some(buf)) if a3 <= buf.len() as u64 => {
+                if files().write(p.as_str(), &buf[..a3 as usize]) { 0 } else { FAIL }
             }
+            _ => FAIL,
+        },
+        SYS_ARGS => s.args,
+        SYS_YIELD => {
+            sched::yield_now();
+            0
         }
-        SYS_FILE_SIZE => match (user_path(a1), files()) {
-            (Some(p), Some(f)) => f.size(p.as_str()).map_or(FAIL, |n| n as u64),
-            _ => FAIL,
+        SYS_SLEEP => {
+            sched::sleep(a1 as i64);
+            0
+        }
+        SYS_TIME => sched::now_ms(),
+        SYS_SPAWN => spawn(s, a1, a2).map_or(FAIL, |id| id as u64),
+        SYS_WAIT => match u32::try_from(a1) {
+            Ok(id) => sched::wait(id).map_or(FAIL, |code| code as u64),
+            Err(_) => FAIL,
         },
-        SYS_READ_FILE => match (user_path(a1), user_bytes(a2), files()) {
-            (Some(p), Some(buf), Some(f)) => f.read(p.as_str(), 0, buf).map_or(FAIL, |n| n as u64),
-            _ => FAIL,
-        },
-        SYS_WRITE_FILE => match (user_path(a1), user_bytes(a2), files()) {
-            (Some(p), Some(buf), Some(f)) if a3 <= buf.len() as u64 => {
-                if f.write(p.as_str(), &buf[..a3 as usize]) { 0 } else { FAIL }
-            }
-            _ => FAIL,
-        },
-        SYS_ARGS => running().map_or(FAIL, |r| r.args),
         _ => FAIL,
     }
 }

@@ -57,6 +57,12 @@ struct Pointer {
     base: u64,
 }
 
+/// The stack the CPU switches to when ring 3 is interrupted or calls kiro.
+pub fn set_rsp0(top: u64) {
+    // SAFETY: the TSS is only read by the CPU on a ring change.
+    unsafe { (*addr_of_mut!(TSS)).rsp0 = top };
+}
+
 /// Loads the GDT, reloads the segment registers and the task register.
 pub fn init() {
     unsafe {

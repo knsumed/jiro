@@ -9,9 +9,9 @@ use crate::fs::{self, FsError, Path};
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 
-pub const COMMANDS: [&str; 15] = [
-    "help", "ls", "cat", "cd", "where", "run", "write", "add", "make", "delete", "move", "disk", "clear", "about",
-    "history",
+pub const COMMANDS: [&str; 18] = [
+    "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "write", "add", "make", "delete", "move", "disk",
+    "clear", "about", "history",
 ];
 
 /// Longest argument text given to a program.
@@ -31,6 +31,22 @@ impl Program {
     pub fn args(&self) -> &str {
         core::str::from_utf8(&self.args[..self.args_len]).unwrap_or("")
     }
+
+    /// Sets the arguments; false (and no change) if they are too long.
+    pub fn set_args(&mut self, args: &str) -> bool {
+        if args.len() > MAX_ARGS {
+            return false;
+        }
+        self.args[..args.len()].copy_from_slice(args.as_bytes());
+        self.args_len = args.len();
+        true
+    }
+
+    /// The program's name: its file name without `.jx`.
+    pub fn name(&self) -> &str {
+        let file = jfs::name(self.path.as_str());
+        file.strip_suffix(".jx").unwrap_or(file)
+    }
 }
 
 /// What the screen side must do after a command.
@@ -38,7 +54,14 @@ impl Program {
 pub enum Effect {
     None,
     ClearScreen,
+    /// Run a program and wait for it to end.
     Run(Program),
+    /// Start a program and come back to the prompt at once.
+    Go(Program),
+    /// List the tasks.
+    Tasks,
+    /// Stop the task with this id.
+    Stop(u32),
 }
 
 pub struct Shell {
@@ -52,7 +75,10 @@ const HELP: &str = "commands:
   cat <file>           show a file
   cd [path]            change folder (no path: /jiro/home)
   where                show the current folder
-  run <program>        run a program (also looks in /jiro/system/programs)
+  run <program>        run a program and wait for it (Ctrl+C stops it)
+  go <program>         start a program and keep typing while it runs
+  tasks                programs running now
+  stop <task>          stop a program (its number in tasks)
   write <file> <text>  make the file hold this line
   add <file> <text>    add a line at the end of the file
   make <folder>        make a folder
@@ -145,17 +171,22 @@ impl Shell {
             ("cat", Some(p), _) => self.cat(p, vol, out),
             ("cd", ..) => self.cd(arg.unwrap_or(fs::HOME), vol, out),
             ("where", ..) => writeln!(out, "{}", self.cwd()),
-            ("run", None, _) => out.write_str("usage: run <program>\n"),
-            ("run", Some(p), _) => match self.find_program(p, vol) {
+            ("run" | "go", None, _) => writeln!(out, "usage: {} <program>", cmd),
+            ("run" | "go", Some(p), _) => match find_program(&self.cwd, p, vol) {
                 Ok(mut program) => {
                     let args = rest_after(line, 2);
                     let n = args.len().min(MAX_ARGS);
-                    program.args[..n].copy_from_slice(&args.as_bytes()[..n]);
-                    program.args_len = n;
-                    return Effect::Run(program);
+                    program.set_args(&args[..args.floor_char_boundary(n)]);
+                    return if cmd == "run" { Effect::Run(program) } else { Effect::Go(program) };
                 }
-                Err(RunError::Fs(e)) => fail(out, "run", e, p),
-                Err(RunError::NotAProgram) => writeln!(out, "run: not a program: {}", p),
+                Err(RunError::Fs(e)) => fail(out, cmd, e, p),
+                Err(RunError::NotAProgram) => writeln!(out, "{}: not a program: {}", cmd, p),
+            },
+            ("tasks", ..) => return Effect::Tasks,
+            ("stop", None, _) => out.write_str("usage: stop <task>\n"),
+            ("stop", Some(n), _) => match n.parse::<u32>() {
+                Ok(id) => return Effect::Stop(id),
+                Err(_) => writeln!(out, "stop: not a task number: {}", n),
             },
             ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest_after(line, 2), vol, out),
             ("write", ..) => out.write_str("usage: write <file> <text>\n"),
@@ -330,10 +361,12 @@ impl Shell {
         }
         Ok(())
     }
+}
 
-    /// Finds a program: `p` as given, then with `.jx`, then the same in
-    /// /jiro/system/programs (for a plain name).
-    fn find_program<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>) -> Result<Program, RunError> {
+/// Finds the program `p` from folder `cwd`: the path as given, with `.jx`
+/// added, then the same in /jiro/system/programs. Its header is checked.
+pub fn find_program<D: Disk>(cwd: &Path, p: &str, vol: &mut Volume<'_, D>) -> Result<Program, RunError> {
+    {
         let mut first_error = None;
         for k in 0..4 {
             let mut t = Text::new();
@@ -347,7 +380,7 @@ impl Shell {
             if built.is_err() {
                 continue;
             }
-            let path = self.path(t.as_str()).map_err(RunError::Fs)?;
+            let path = fs::resolve(cwd, t.as_str()).map_err(|FsError::TooLong| RunError::Fs(Error::TooLong))?;
             match vol.info(path.as_str()) {
                 Ok(info) if info.kind == Kind::Folder => return Err(RunError::Fs(Error::IsAFolder)),
                 Ok(info) => {
@@ -366,6 +399,9 @@ impl Shell {
         }
         Err(RunError::Fs(first_error.unwrap_or(Error::NotFound)))
     }
+}
+
+impl Shell {
 
     /// Tab: completes the word before the cursor (a command, or a path).
     pub fn complete<D: Disk>(&self, before_cursor: &str, vol: &Volume<'_, D>, out: &mut [u8]) -> Completion {
@@ -431,7 +467,7 @@ impl Shell {
             *slot = (name, *kind == Kind::Folder);
         }
         // "run <name>" also completes the programs in /jiro/system/programs.
-        if before_cursor[..word_start].trim() == "run" && dir == "." {
+        if matches!(before_cursor[..word_start].trim(), "run" | "go") && dir == "." {
             let mut programs = [("", Kind::File); MAX_MATCHES];
             let m = vol.names(fs::PROGRAMS_FOLDER, &mut programs).unwrap_or(0);
             for (p, _) in programs[..m].iter() {
@@ -446,7 +482,7 @@ impl Shell {
     }
 }
 
-enum RunError {
+pub enum RunError {
     Fs(Error),
     NotAProgram,
 }

@@ -39,6 +39,48 @@ impl PageTables {
         Some(PageTables { root })
     }
 
+    /// The tables whose top level is at `root`.
+    pub fn from_root(root: u64) -> PageTables {
+        PageTables { root }
+    }
+
+    /// Frees a program's address space: every page and table in it, then
+    /// the top level. PML4[0] -> PDPT[0] is the kernel's and is kept.
+    /// These tables must not be loaded.
+    pub fn destroy_user(self, mem: &mut impl PhysMem, fa: &mut FrameAllocator) {
+        for i4 in 0..512 {
+            let e4 = mem.table(self.root)[i4];
+            if e4 & PRESENT == 0 {
+                continue;
+            }
+            let pdpt = e4 & ADDR_MASK;
+            for i3 in 0..512 {
+                let e3 = mem.table(pdpt)[i3];
+                if e3 & PRESENT == 0 || (i4 == 0 && i3 == 0) {
+                    continue;
+                }
+                let pd = e3 & ADDR_MASK;
+                for i2 in 0..512 {
+                    let e2 = mem.table(pd)[i2];
+                    if e2 & PRESENT == 0 {
+                        continue;
+                    }
+                    let pt = e2 & ADDR_MASK;
+                    for i1 in 0..512 {
+                        let e1 = mem.table(pt)[i1];
+                        if e1 & PRESENT != 0 {
+                            fa.free(e1 & ADDR_MASK);
+                        }
+                    }
+                    fa.free(pt);
+                }
+                fa.free(pd);
+            }
+            fa.free(pdpt);
+        }
+        fa.free(self.root);
+    }
+
     /// Maps the 4 KiB page at `virt` to the frame at `phys` with `flags`
     /// (PRESENT is always added).
     pub fn map(
@@ -224,5 +266,35 @@ mod tests {
         assert_eq!(k[3] & USER, 0);
         let u = pt.entry_flags(&mut mem, 0x4000_0000);
         assert!(u.iter().all(|f| f & USER != 0));
+    }
+
+    #[test]
+    fn destroy_user_frees_all_but_the_kernel_part() {
+        let (mut mem, mut fa, mut kernel) = setup(64);
+        kernel.map(&mut mem, &mut fa, 0x20_0000, 0x20_0000, WRITABLE).unwrap();
+        let kpdpt = mem.table(kernel.root())[0] & ADDR_MASK;
+        let shared = mem.table(kpdpt)[0];
+        let before = fa.free_count();
+
+        // A program: its own PML4 and PDPT, PDPT[0] shared with the kernel.
+        let root = fa.alloc().unwrap();
+        let pdpt = fa.alloc().unwrap();
+        *mem.table(root) = [0; 512];
+        *mem.table(pdpt) = [0; 512];
+        mem.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
+        mem.table(pdpt)[0] = shared;
+        let mut user = PageTables::from_root(root);
+        for k in 0..3 {
+            let f = fa.alloc().unwrap();
+            user.map(&mut mem, &mut fa, 0x4000_0000 + k * PAGE, f, USER | WRITABLE).unwrap();
+        }
+        let f = fa.alloc().unwrap();
+        user.map(&mut mem, &mut fa, 0x4200_0000, f, USER | WRITABLE).unwrap();
+        assert_eq!(user.translate(&mut mem, 0x20_0000), Some(0x20_0000), "kernel pages are seen");
+        assert!(fa.free_count() < before);
+
+        user.destroy_user(&mut mem, &mut fa);
+        assert_eq!(fa.free_count(), before, "every frame of the program came back");
+        assert_eq!(kernel.translate(&mut mem, 0x20_0000), Some(0x20_0000), "the kernel's tables are untouched");
     }
 }

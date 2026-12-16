@@ -1,7 +1,8 @@
 //! jyu on screen: the prompt, the input row and command output. Each line
-//! typed is run by jsh.
+//! typed is run by jsh. This is task 0: it waits for keys, and gives the
+//! CPU to programs meanwhile.
 
-use core::fmt::{self, Write};
+use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use kiro::fs::Path;
@@ -9,74 +10,103 @@ use kiro::jsh::{Effect, Program, Shell};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
-use kiro::keyboard::Key;
-use kiro::screen::Screen;
+use kiro::keyboard::{Decoder, Key};
+use kiro::tasks::Outcome;
 
-use crate::disk::Files;
-use crate::process::{self, Outcome};
-use crate::{cursor, serial};
+use crate::console::{self, Out};
+use crate::sched::{self, SpawnError, StopError};
+use crate::{arch::irq, cursor, disk, serial};
 
 const PROMPT: &str = "jsh> ";
+/// Keys typed while a program runs, kept for after it.
+const MAX_PENDING: usize = 64;
 
 static mut HISTORY: History = History::new();
 
 pub struct Jyu {
-    screen: Screen<'static>,
     shell: Shell,
     editor: LineEditor,
     history: &'static mut History,
-    files: &'static mut Files,
+    keys: Decoder,
+    pending: [Key; MAX_PENDING],
+    pending_len: usize,
     prompt_row: usize,
     /// Tabs pressed in a row on an ambiguous word (the second one lists matches).
     tabs: u8,
 }
 
-/// Command output: to the screen and to COM1.
-struct Out<'a, 'b>(&'a mut Screen<'b>);
-
-impl Write for Out<'_, '_> {
-    fn write_str(&mut self, s: &str) -> fmt::Result {
-        self.0.write_str(s);
-        serial::write_str(s);
-        Ok(())
-    }
-}
-
 impl Jyu {
-    /// Takes over `screen`, which already shows the boot log. Call once.
-    pub fn new(screen: Screen<'static>, files: &'static mut Files) -> Jyu {
+    /// Takes over the console, which already shows the boot log. Call once.
+    pub fn new() -> Jyu {
         // SAFETY: called once; nothing else uses HISTORY.
         let history = unsafe { &mut *addr_of_mut!(HISTORY) };
         let mut shell = Shell::new();
-        shell.set_memory_only(files.disk().in_memory());
-        Jyu { screen, shell, editor: LineEditor::new(), history, files, prompt_row: 0, tabs: 0 }
+        shell.set_memory_only(disk::files().disk().in_memory());
+        Jyu {
+            shell,
+            editor: LineEditor::new(),
+            history,
+            keys: Decoder::new(),
+            pending: [Key::Enter; MAX_PENDING],
+            pending_len: 0,
+            prompt_row: 0,
+            tabs: 0,
+        }
+    }
+
+    /// Handles what happened while jsh waited: keys, and programs' output
+    /// over the prompt.
+    pub fn poll(&mut self) {
+        if console::take_redraw() {
+            self.prompt();
+        }
+        loop {
+            let key = if self.pending_len > 0 {
+                let k = self.pending[0];
+                self.pending.copy_within(1..self.pending_len, 0);
+                self.pending_len -= 1;
+                k
+            } else {
+                let Some(scancode) = irq::next_scancode() else { break };
+                match self.keys.feed(scancode) {
+                    Some(k) => k,
+                    None => continue,
+                }
+            };
+            self.on_key(key);
+        }
     }
 
     /// Starts a new prompt on the current row.
     pub fn prompt(&mut self) {
-        let (row, col) = self.screen.position();
+        let screen = console::screen();
+        let (row, col) = screen.position();
         if col != 0 {
-            self.screen.write_str("\n");
+            screen.write_str("\n");
         }
-        self.prompt_row = if col != 0 { self.screen.position().0 } else { row };
+        self.prompt_row = if col != 0 { screen.position().0 } else { row };
         self.redraw();
     }
 
     fn redraw(&mut self) {
-        self.screen.set_position(self.prompt_row, 0);
-        self.screen.write_str(PROMPT);
-        self.screen.write_str(self.editor.text());
-        self.screen.clear_to_end_of_row();
+        let screen = console::screen();
+        screen.set_position(self.prompt_row, 0);
+        screen.write_str(PROMPT);
+        screen.write_str(self.editor.text());
+        screen.clear_to_end_of_row();
         cursor::move_to(self.prompt_row, PROMPT.len() + self.editor.cursor());
+        console::prompt_shown(self.prompt_row);
     }
 
     /// Moves output below the input row.
     fn end_input_row(&mut self) {
-        self.screen.set_position(self.prompt_row, PROMPT.len() + self.editor.text().len());
-        self.screen.write_str("\n");
+        console::prompt_hidden();
+        let screen = console::screen();
+        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.text().len());
+        screen.write_str("\n");
     }
 
-    pub fn on_key(&mut self, key: Key) {
+    fn on_key(&mut self, key: Key) {
         let action = self.editor.handle(key, self.history);
         if action != Action::Complete {
             self.tabs = 0;
@@ -103,13 +133,14 @@ impl Jyu {
             Action::Cancel => {
                 self.end_input_row();
                 serial::write_str("^C\n");
-                self.screen.set_position(self.prompt_row, PROMPT.len() + self.editor.text().len());
-                self.screen.write_str("^C\n");
+                let screen = console::screen();
+                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.text().len());
+                screen.write_str("^C\n");
                 self.editor.clear();
                 self.prompt();
             }
             Action::ClearScreen => {
-                self.screen.clear();
+                console::screen().clear();
                 self.prompt_row = 0;
                 self.redraw();
             }
@@ -123,7 +154,7 @@ impl Jyu {
         before[..n].copy_from_slice(&self.editor.text().as_bytes()[..n]);
         let before = core::str::from_utf8(&before[..n]).unwrap_or("");
         let mut buf = [0u8; MAX_LINE];
-        match self.shell.complete(before, self.files, &mut buf) {
+        match self.shell.complete(before, disk::files(), &mut buf) {
             Completion::Unique(n) | Completion::Prefix(n) => {
                 self.editor.insert_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
                 self.redraw();
@@ -132,8 +163,8 @@ impl Jyu {
                 self.tabs += 1;
                 if self.tabs >= 2 {
                     self.end_input_row();
-                    self.shell.list_matches(before, self.files, &mut Out(&mut self.screen));
-                    self.prompt_row = self.screen.position().0;
+                    self.shell.list_matches(before, disk::files(), &mut Out);
+                    self.prompt_row = console::screen().position().0;
                     self.redraw();
                 }
             }
@@ -142,22 +173,66 @@ impl Jyu {
     }
 
     fn run(&mut self, line: &str) {
-        let effect = self.shell.run(line, self.history, self.files, &mut Out(&mut self.screen));
+        let effect = self.shell.run(line, self.history, disk::files(), &mut Out);
         match effect {
             Effect::None => {}
             Effect::ClearScreen => {
-                self.screen.clear();
-                self.screen.set_position(0, 0);
+                let screen = console::screen();
+                screen.clear();
+                screen.set_position(0, 0);
             }
-            Effect::Run(program) => self.run_program(program),
+            Effect::Run(program) => self.start(program, false),
+            Effect::Go(program) => self.start(program, true),
+            Effect::Tasks => sched::list(&mut Out),
+            Effect::Stop(id) => match sched::stop(id) {
+                Ok(()) => {}
+                Err(StopError::NoSuchTask) => {
+                    let _ = writeln!(Out, "stop: no task {}", id);
+                }
+                Err(StopError::Jsh) => {
+                    let _ = writeln!(Out, "stop: jsh can't be stopped");
+                }
+            },
         }
     }
 
-    fn run_program(&mut self, program: Program) {
+    fn start(&mut self, program: Program, background: bool) {
+        let cmd = if background { "go" } else { "run" };
         let cwd = Path::from_str(self.shell.cwd()).unwrap_or(Path::root());
-        let outcome = process::run(&program, &cwd, &mut *self.files, &mut Out(&mut self.screen));
-        let mut out = Out(&mut self.screen);
-        if out.0.position().1 != 0 {
+        let _ = match sched::spawn(&program, &cwd, background) {
+            Err(SpawnError::TooMany) => writeln!(Out, "{}: too many programs running", cmd),
+            Err(SpawnError::OutOfMemory) => writeln!(Out, "{}: not enough memory", cmd),
+            Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),
+            Ok(id) if background => writeln!(Out, "[{}] {}", id, program.name()),
+            Ok(id) => {
+                self.wait_for(id);
+                Ok(())
+            }
+        };
+    }
+
+    /// Waits for the foreground program. Ctrl+C stops it; other keys are
+    /// kept for after.
+    fn wait_for(&mut self, id: u32) {
+        let outcome = loop {
+            if let Some(o) = sched::wait_foreground(id) {
+                break o;
+            }
+            while let Some(scancode) = irq::next_scancode() {
+                match self.keys.feed(scancode) {
+                    Some(Key::CtrlC) => {
+                        let _ = sched::stop(id);
+                    }
+                    Some(k) if self.pending_len < MAX_PENDING => {
+                        self.pending[self.pending_len] = k;
+                        self.pending_len += 1;
+                    }
+                    _ => {}
+                }
+            }
+        };
+        let mut out = Out;
+        if console::screen().position().1 != 0 {
             let _ = out.write_str("\n");
         }
         let _ = match outcome {
@@ -168,7 +243,7 @@ impl Jyu {
             }
             Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
             Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
-            Outcome::ReadError => writeln!(out, "run: disk error"),
+            Outcome::Stopped => writeln!(out, "program stopped"),
         };
     }
 }
