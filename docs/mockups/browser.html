@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>jiro 0.1 — tabi, the web browser (mockup)</title>
+<!--
+  Mockup of tabi, the jiro web browser, on the jiro desktop.
+  Same visual language as desktop.html. Self-contained: no external fetches.
+  Two states: open as is for the start page, add #results for a search results page.
+  DuckDuckGo is named in plain text only; no DuckDuckGo artwork is drawn.
+-->
+<style>
+body{margin:0;background:#0a0a0a}
+a{color:#d6d6d6}a:hover{color:#ffffff}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.dm{-webkit-mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px);mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px)}
+.ln:hover{background:#1c1c1c}
+.di:hover span{background:#d9d9d9;color:#000000}
+@keyframes blink{50%{opacity:0}}
+.cur{animation:blink 1s steps(1) infinite}
+
+.screen{width:1280px;height:800px;position:relative;overflow:hidden;font-family:'DejaVu Sans Mono',Consolas,'Liberation Mono',ui-monospace,Menlo,monospace;font-size:13px;color:#d9d9d9;background:linear-gradient(180deg,#1b1b1b 0%,#111111 55%,#0a0a0a 100%)}
+
+/* window chrome, as in desktop.html */
+.win{position:absolute;left:112px;top:14px;width:1040px;height:738px;display:flex;flex-direction:column;border:1px solid #8a8a8a;background:#000000;box-shadow:6px 6px 0 rgba(0,0,0,0.6)}
+.title{flex:none;height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 8px;background:#151515;border-bottom:1px solid #8a8a8a}
+.title .name{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:0.14em;color:#d9d9d9}
+.wb{width:16px;height:16px;padding:0;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center}
+
+/* tabs: same as taskbar buttons */
+.tabs{flex:none;height:33px;display:flex;align-items:flex-end;gap:4px;padding:0 6px;background:#0d0d0d;border-bottom:1px solid #8a8a8a}
+.tab{height:26px;width:200px;box-sizing:border-box;padding:0 6px 0 10px;border:1px solid #4a4a4a;border-bottom:0;background:transparent;display:flex;align-items:center;gap:8px;font-size:12px;color:#a8a8a8;white-space:nowrap}
+.tab .t{flex:1;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.tab .x{width:14px;height:14px;display:flex;align-items:center;justify-content:center;color:#8a8a8a}
+.tab.on{position:relative;height:28px;border-color:#d9d9d9;background:#1e1e1e;color:#ffffff;margin-bottom:-1px;height:29px}
+.tab.on::before{content:"";position:absolute;left:-1px;right:-1px;top:-1px;height:2px;background:#e8331c}
+.newtab{width:26px;height:24px;margin-bottom:2px;padding:0;border:1px solid transparent;background:transparent;display:flex;align-items:center;justify-content:center;color:#a8a8a8}
+
+/* tool row */
+.bar{flex:none;height:40px;display:flex;align-items:center;gap:4px;padding:0 8px;background:#151515;border-bottom:1px solid #8a8a8a}
+.nb{width:28px;height:26px;padding:0;border:1px solid #4a4a4a;background:#000000;display:flex;align-items:center;justify-content:center;color:#d9d9d9}
+.nb.off{color:#4a4a4a;border-color:#2a2a2a}
+.addr{flex:1;height:26px;margin:0 6px;display:flex;align-items:center;gap:8px;padding:0 8px;border:1px solid #8a8a8a;background:#000000;font-size:13px;color:#e6e6e6;white-space:nowrap;overflow:hidden}
+.addr .hint{color:#6a6a6a}
+.addr .tag{font-size:11px;padding:1px 6px;border:1px solid #4a4a4a;color:#a8a8a8}
+.shield{height:26px;padding:0 10px 0 8px;border:1px solid #4a4a4a;background:#000000;display:flex;align-items:center;gap:7px;font-size:12px;color:#d9d9d9}
+.shield.open{border-color:#d9d9d9;background:#1e1e1e}
+.shield .n{min-width:14px;text-align:right}
+
+/* page area */
+.page{flex:1;position:relative;overflow:hidden;background:#000000}
+.status{flex:none;height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-top:1px solid #333333;font-size:11px;color:#8a8a8a}
+
+/* start page */
+.start-col{width:640px;margin:0 auto;padding-top:46px}
+.brand{display:flex;align-items:center;justify-content:center;gap:14px}
+.lead{margin:10px 0 26px;text-align:center;font-size:12px;color:#8a8a8a}
+.label{font-size:11px;color:#8a8a8a;letter-spacing:0.1em}
+.engines{display:flex;gap:0;margin:8px 0 10px;border:1px solid #8a8a8a;width:max-content}
+.eng{height:30px;padding:0 14px;border:0;border-right:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;gap:9px;font-size:13px;color:#e6e6e6}
+.eng:last-child{border-right:0}
+.eng .dot{width:8px;height:8px;border:1px solid currentColor;box-sizing:border-box}
+.eng.on{background:#d9d9d9;color:#000000}
+.eng.on .dot{background:#e8331c;border-color:#e8331c}
+.searchbox{display:flex;height:40px;border:1px solid #d9d9d9;background:#000000}
+.searchbox .in{flex:1;display:flex;align-items:center;gap:10px;padding:0 12px;font-size:15px;color:#ffffff}
+.searchbox .go{width:96px;border:0;border-left:1px solid #d9d9d9;background:#1e1e1e;font-size:13px;color:#ffffff;display:flex;align-items:center;justify-content:center;gap:8px}
+.note{margin-top:9px;font-size:11px;line-height:17px;color:#8a8a8a}
+.note b{font-weight:normal;color:#d9d9d9}
+.places{display:flex;gap:10px;margin-top:28px}
+.place{width:120px;height:76px;box-sizing:border-box;padding:10px;border:1px solid #4a4a4a;background:#0d0d0d;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;color:#e6e6e6;font-size:12px;text-align:left}
+.place small{font-size:10px;color:#8a8a8a}
+.place.add{border-style:dashed;color:#8a8a8a}
+.panels{display:flex;gap:10px;margin-top:22px}
+.panel{flex:1;border:1px solid #4a4a4a;background:#0d0d0d}
+.panel h3{margin:0;height:24px;display:flex;align-items:center;gap:8px;padding:0 10px;border-bottom:1px solid #333333;font-size:11px;font-weight:normal;color:#8a8a8a;letter-spacing:0.1em}
+.panel .body{padding:10px;font-size:12px;line-height:19px}
+.row{display:flex;justify-content:space-between}
+.row span:first-child{color:#a8a8a8}
+.meter{height:6px;margin:8px 0 6px;display:flex;border:1px solid #4a4a4a}
+
+/* results page */
+.res{display:flex;gap:34px;padding:14px 32px 0 40px}
+.res-main{width:620px}
+.res-side{width:270px;padding-top:262px}
+.small-search{display:flex;height:32px;border:1px solid #d9d9d9}
+.small-search .in{flex:1;display:flex;align-items:center;gap:10px;padding:0 10px;font-size:14px;color:#ffffff}
+.small-search .go{width:72px;border:0;border-left:1px solid #d9d9d9;background:#1e1e1e;font-size:12px;color:#ffffff}
+.res-meta{margin:10px 0 10px;font-size:11px;color:#8a8a8a}
+.hit{padding:6px 0 7px;border-top:1px solid #1f1f1f}
+.hit .src{display:flex;align-items:center;gap:8px;font-size:11px;color:#8a8a8a}
+.hit .src .k{padding:0 5px;border:1px solid #4a4a4a;color:#a8a8a8}
+.hit .src .k.local{border-color:#e8331c;color:#e6e6e6}
+.hit a{display:inline-block;margin:4px 0 3px;font-size:15px;color:#ffffff;text-decoration:underline;text-decoration-color:#4a4a4a;text-underline-offset:3px}
+.hit p{margin:0;font-size:12px;line-height:18px;color:#a8a8a8}
+.elsewhere{margin-top:6px;padding:10px 12px;border:1px dashed #4a4a4a;font-size:12px;color:#a8a8a8;display:flex;justify-content:space-between;align-items:center}
+.elsewhere button{height:26px;padding:0 10px;border:1px solid #8a8a8a;background:#000000;font-size:12px;color:#e6e6e6}
+
+/* blocker pop-up */
+.pop{position:absolute;right:44px;top:-1px;width:330px;border:1px solid #8a8a8a;background:#0d0d0d;box-shadow:6px 6px 0 rgba(0,0,0,0.6);font-size:12px;z-index:3}
+.pop h4{margin:0;height:30px;display:flex;align-items:center;gap:9px;padding:0 12px;border-bottom:1px solid #8a8a8a;font-weight:normal;font-size:12px;color:#ffffff}
+.pop .sec{padding:10px 12px;border-bottom:1px solid #333333;line-height:19px}
+.pop .sec:last-child{border-bottom:0}
+.toggle{display:inline-flex;border:1px solid #8a8a8a}
+.toggle span{padding:0 8px;line-height:20px;font-size:11px}
+.toggle .on{background:#d9d9d9;color:#000000}
+.pbtn{height:26px;padding:0 10px;border:1px solid #8a8a8a;background:#000000;font-size:12px;color:#e6e6e6}
+
+body.start .only-results{display:none!important}
+body.results .only-start{display:none!important}
+</style>
+</head>
+<body class="start">
+<script>if(location.hash==='#results'){document.body.className='results'}</script>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<mask id="slit"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask>
+<symbol id="logo" viewBox="230 230 276 276"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#slit)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></symbol>
+<symbol id="globe" viewBox="0 0 20 20"><g fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.5"></circle><path d="M2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z"></path></g></symbol>
+<symbol id="shield" viewBox="0 0 16 16"><path d="M8 1.2 L14 3.4 V7.6 C14 11 11.4 13.6 8 14.8 C4.6 13.6 2 11 2 7.6 V3.4 Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"></path></symbol>
+<symbol id="lens" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.8"></circle><path d="M10.4 10.4l4.2 4.2"></path></g></symbol>
+<symbol id="lock" viewBox="0 0 12 12"><g fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="5.5" width="8" height="5.5"></rect><path d="M3.8 5.5V3.8a2.2 2.2 0 0 1 4.4 0v1.7"></path></g></symbol>
+<symbol id="x8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="currentColor" stroke-width="1"></path></symbol>
+</defs>
+</svg>
+
+<div class="screen">
+
+<!-- wallpaper: same scene as desktop.html, fitted to 1280x800 -->
+<svg aria-hidden="true" width="1280" height="800" viewBox="0 0 1280 800" style="position:absolute;inset:0">
+<circle cx="1214" cy="118" r="46" fill="#e8331c"></circle>
+<g fill="none" stroke="#6a6a6a" stroke-width="1.2">
+<path d="M0 105 Q 620 270 1280 500"></path>
+<path d="M0 570 L 1280 52" stroke="#3a3a3a"></path>
+<path d="M1176 233 Q 580 320 0 294"></path>
+<path d="M1186 263 Q 580 375 0 418"></path>
+</g>
+<g fill="#262626" stroke="#7a7a7a" stroke-width="1">
+<rect x="1226" y="190" width="8" height="620"></rect>
+<rect x="1170" y="229" width="122" height="6"></rect>
+<rect x="1182" y="259" width="100" height="5"></rect>
+<rect x="1174" y="222" width="4" height="8"></rect><rect x="1182" y="253" width="4" height="7"></rect><rect x="1272" y="253" width="4" height="7"></rect>
+</g>
+<path d="M1205 235 L1230 266 M1256 235 L1231 266" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path>
+</svg>
+<div class="dm" style="position:absolute;right:20px;bottom:52px;text-align:right;font-size:16px;line-height:22px;color:#6a6a6a">&gt;jiro 0.1<br>&gt;kiro</div>
+
+<!-- desktop icons -->
+<div style="position:absolute;left:12px;top:18px;display:flex;flex-direction:column;gap:12px">
+<button type="button" class="di" style="width:84px;padding:6px 0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#d9d9d9"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10h12l3 3h17v21H4z"></path><path d="M14 27v-6l6-5 6 5v6z"></path></svg><span style="padding:0 4px;font-size:12px;background:#0a0a0a">home</span></button>
+<button type="button" class="di" style="width:84px;padding:6px 0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#d9d9d9"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10h12l3 3h17v21H4z"></path><circle cx="20" cy="23" r="4.5"></circle><path d="M20 15v3M20 28v3M12 23h3M25 23h3"></path></svg><span style="padding:0 4px;font-size:12px;background:#0a0a0a">system</span></button>
+<button type="button" class="di" style="width:84px;padding:6px 0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#d9d9d9"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="7" width="32" height="26" fill="#000000"></rect><path d="M10 15l5 4-5 4M18 25h9"></path></svg><span style="padding:0 4px;font-size:12px;background:#0a0a0a">jyu</span></button>
+<button type="button" class="di" style="width:84px;padding:6px 0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#d9d9d9"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="7" width="32" height="26" fill="#000000"></rect><path d="M4 13h32"></path><circle cx="20" cy="23.5" r="6"></circle><path d="M14 23.5h12M20 17.5c1.6 1.7 2.4 3.7 2.4 6s-.8 4.3-2.4 6c-1.6-1.7-2.4-3.7-2.4-6s.8-4.3 2.4-6z"></path></svg><span style="padding:0 4px;font-size:12px;background:#0a0a0a">tabi</span></button>
+</div>
+
+<!-- the browser window -->
+<section class="win" aria-label="tabi window">
+
+<div class="title">
+<div class="name"><span aria-hidden="true" style="width:6px;height:6px;background:#e8331c"></span><span class="only-start">tabi — start</span><span class="only-results">tabi — virtio-net driver</span></div>
+<div style="display:flex;gap:3px">
+<button type="button" aria-label="Minimize" class="ln wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1 6.5h6" stroke="#d9d9d9" stroke-width="1"></path></svg></button>
+<button type="button" aria-label="Maximize" class="ln wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><rect x="1.5" y="1.5" width="5" height="5" fill="none" stroke="#d9d9d9" stroke-width="1"></rect></svg></button>
+<button type="button" aria-label="Close" class="ln wb"><svg aria-hidden="true" width="8" height="8" style="color:#d9d9d9"><use href="#x8"></use></svg></button>
+</div>
+</div>
+
+<div class="tabs" role="tablist">
+<button type="button" role="tab" aria-selected="true" class="tab on">
+<svg aria-hidden="true" width="14" height="14" style="color:#ffffff;flex:none"><use href="#logo"></use></svg>
+<span class="t only-start">start</span><span class="t only-results">virtio-net driver</span>
+<span class="x" aria-label="Close tab"><svg aria-hidden="true" width="8" height="8"><use href="#x8"></use></svg></span>
+</button>
+<button type="button" role="tab" aria-selected="false" class="tab ln">
+<svg aria-hidden="true" width="14" height="14" style="flex:none"><use href="#globe"></use></svg>
+<span class="t">Bare Bones — OSDev Wiki</span>
+<span class="x" aria-label="Close tab"><svg aria-hidden="true" width="8" height="8"><use href="#x8"></use></svg></span>
+</button>
+<button type="button" role="tab" aria-selected="false" class="tab ln">
+<svg aria-hidden="true" width="14" height="14" style="flex:none" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 2.5h7l3 3v12H5z"></path><path d="M8 9h5M8 12h5"></path></svg>
+<span class="t">/jiro/home/notes.txt</span>
+<span class="x" aria-label="Close tab"><svg aria-hidden="true" width="8" height="8"><use href="#x8"></use></svg></span>
+</button>
+<button type="button" aria-label="New tab" class="newtab ln"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10"><path d="M5 1v8M1 5h8" stroke="currentColor" stroke-width="1.2"></path></svg></button>
+</div>
+
+<div class="bar">
+<button type="button" aria-label="Back" class="nb ln only-start off"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M7.5 2L3.5 6l4 4"></path></svg></button>
+<button type="button" aria-label="Back" class="nb ln only-results"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M7.5 2L3.5 6l4 4"></path></svg></button>
+<button type="button" aria-label="Forward" class="nb off"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 2l4 4-4 4"></path></svg></button>
+<button type="button" aria-label="Load again" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M10 6a4 4 0 1 1-1.2-2.8"></path><path d="M9.5 1v2.5H7"></path></svg></button>
+<button type="button" aria-label="Start page" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1.5 6L6 2l4.5 4M3 5v5h6V5"></path></svg></button>
+
+<div class="addr" role="textbox" aria-label="Address or search">
+<span class="only-start" style="display:flex;align-items:center;gap:8px"><span class="tag">start</span><span class="hint">Search, or type an address</span></span>
+<span class="only-results" style="display:flex;align-items:center;gap:8px"><span class="tag">jiro search</span><span>virtio-net driver</span></span>
+</div>
+
+<button type="button" aria-label="Blocker: nothing blocked on this page" class="shield ln only-start"><svg aria-hidden="true" width="16" height="16" style="color:#d9d9d9"><use href="#shield"></use></svg><span class="n">0</span><span style="color:#8a8a8a">blocked</span></button>
+<button type="button" aria-label="Blocker: nothing blocked on this page" class="shield open only-results"><svg aria-hidden="true" width="16" height="16" style="color:#ffffff"><use href="#shield"></use></svg><span class="n">0</span><span style="color:#8a8a8a">blocked</span></button>
+<button type="button" aria-label="Menu" class="nb ln" style="margin-left:4px"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M1.5 3h9M1.5 6h9M1.5 9h9"></path></svg></button>
+</div>
+
+<div class="page">
+
+<!-- ============ state 1: start page ============ -->
+<div class="start-col only-start">
+<div class="brand">
+<svg aria-hidden="true" width="52" height="52" style="color:#ffffff"><use href="#logo"></use></svg>
+<span class="dm" style="font-size:34px;line-height:40px;color:#ffffff;letter-spacing:0.04em">&gt;tabi</span>
+</div>
+<div class="lead">the jiro web browser</div>
+
+<div class="label">&gt;search with</div>
+<div class="engines" role="radiogroup" aria-label="Search engine">
+<button type="button" role="radio" aria-checked="true" class="eng on"><span class="dot"></span>DuckDuckGo</button>
+<button type="button" role="radio" aria-checked="false" class="eng ln"><span class="dot"></span>jiro search</button>
+</div>
+
+<div class="searchbox">
+<div class="in"><svg aria-hidden="true" width="16" height="16" style="color:#8a8a8a"><use href="#lens"></use></svg><span>how to write a network driver</span><span class="cur" style="display:inline-block;width:9px;height:2px;margin-left:-6px;align-self:center;margin-top:10px;background:#ffffff"></span></div>
+<button type="button" class="go ln">search<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 1.5L6.5 5 3 8.5"></path></svg></button>
+</div>
+<div class="note"><b>DuckDuckGo</b> searches the whole web. You see its results on its own page.<br><b>jiro search</b> looks in the jiro manual, your files, and a small list of sites picked by hand.</div>
+
+<div class="places">
+<button type="button" class="place ln"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M3 3.5h6.5v13H3zM10.5 3.5H17v13h-6.5z"></path></svg><span>manual<br><small>how jiro works</small></span></button>
+<button type="button" class="place ln"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M5 2.5h7l3 3v12H5z"></path><path d="M8 9h5M8 12h5"></path></svg><span>notes<br><small>/jiro/home</small></span></button>
+<button type="button" class="place ln"><svg aria-hidden="true" width="18" height="18"><use href="#globe"></use></svg><span>OSDev Wiki<br><small>wiki.osdev.org</small></span></button>
+<button type="button" class="place ln"><svg aria-hidden="true" width="18" height="18"><use href="#globe"></use></svg><span>Wikipedia<br><small>wikipedia.org</small></span></button>
+<button type="button" class="place add ln"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M10 4v12M4 10h12"></path></svg><span>add a place</span></button>
+</div>
+
+<div class="panels">
+<div class="panel">
+<h3><svg aria-hidden="true" width="12" height="12" style="color:#e8331c"><use href="#shield"></use></svg>&gt;blocked today</h3>
+<div class="body">
+<div style="display:flex;align-items:baseline;gap:10px"><span class="dm" style="font-size:26px;line-height:30px;color:#ffffff">214</span><span style="color:#8a8a8a">on 31 pages</span></div>
+<div class="meter" aria-hidden="true"><span style="width:61%;background:#d9d9d9"></span><span style="width:37%;background:#6a6a6a"></span><span style="width:2%;background:#e8331c"></span></div>
+<div class="row"><span>ads</span><span>131</span></div>
+<div class="row"><span>trackers</span><span>79</span></div>
+<div class="row"><span>pop-ups</span><span>4</span></div>
+</div>
+</div>
+<div class="panel">
+<h3>&gt;blocker rules</h3>
+<div class="body">
+<div class="row"><span>EasyList</span><span>on</span></div>
+<div class="row"><span>EasyPrivacy</span><span>on</span></div>
+<div class="row"><span>your own rules</span><span>3</span></div>
+<div style="margin-top:6px;color:#8a8a8a">Updated 2 days ago.</div>
+<div style="margin-top:2px;color:#8a8a8a">Sites you allowed: 1</div>
+</div>
+</div>
+<div class="panel">
+<h3>&gt;recent</h3>
+<div class="body">
+<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">Bare Bones — OSDev Wiki</div>
+<div style="color:#8a8a8a;margin-bottom:4px">wiki.osdev.org</div>
+<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">jiro manual: files</div>
+<div style="color:#8a8a8a;margin-bottom:4px">jiro:manual/files</div>
+<div style="overflow:hidden;white-space:nowrap;text-overflow:ellipsis">notes.txt</div>
+<div style="color:#8a8a8a">/jiro/home</div>
+</div>
+</div>
+</div>
+</div>
+
+<!-- ============ state 2: jiro search results ============ -->
+<div class="res only-results">
+<div class="res-main">
+<div class="small-search">
+<div class="in"><svg aria-hidden="true" width="14" height="14" style="color:#8a8a8a"><use href="#lens"></use></svg>virtio-net driver</div>
+<button type="button" class="go ln">search</button>
+</div>
+<div class="engines" role="radiogroup" aria-label="Search engine" style="margin:10px 0 0">
+<button type="button" role="radio" aria-checked="false" class="eng ln" style="height:24px;font-size:12px"><span class="dot"></span>DuckDuckGo</button>
+<button type="button" role="radio" aria-checked="true" class="eng on" style="height:24px;font-size:12px"><span class="dot"></span>jiro search</button>
+</div>
+<div class="res-meta">5 results · from the jiro manual and the jiro list of sites · 0.4 s</div>
+
+<div class="hit">
+<div class="src"><span class="k local">manual</span>jiro:manual/network</div>
+<a href="#results">network — what jiro needs before it can go online</a>
+<p>jiro talks to the network card QEMU gives it (virtio-net), then to the internet through IP, TCP and DNS. This page says what works today and what is planned.</p>
+</div>
+<div class="hit">
+<div class="src"><span class="k">web</span>wiki.osdev.org/Virtio</div>
+<a href="#results">Virtio — OSDev Wiki</a>
+<p>How virtio devices are found on the PCI bus, and how a driver hands buffers to the device through its queues.</p>
+</div>
+<div class="hit">
+<div class="src"><span class="k">web</span>docs.oasis-open.org/virtio/virtio/v1.2/</div>
+<a href="#results">Virtual I/O Device (VIRTIO) Version 1.2</a>
+<p>The full virtio specification. The network device has its own chapter: packet layout, queues and features.</p>
+</div>
+<div class="hit">
+<div class="src"><span class="k">web</span>wiki.osdev.org/Intel_8254x</div>
+<a href="#results">Intel 8254x — OSDev Wiki</a>
+<p>The e1000 family of network cards, which QEMU can also offer. A good second driver after virtio-net.</p>
+</div>
+<div class="hit">
+<div class="src"><span class="k local">file</span>/jiro/home/notes.txt</div>
+<a href="#results">notes.txt</a>
+<p>“… read the virtio-net chapter first, then write the receive queue …”</p>
+</div>
+
+<div class="elsewhere">
+<span>Not what you need? Ask the whole web.</span>
+<button type="button" class="ln">search “virtio-net driver” on DuckDuckGo</button>
+</div>
+</div>
+
+<div class="res-side">
+<div class="panel">
+<h3>&gt;about jiro search</h3>
+<div class="body" style="color:#a8a8a8">It looks in three places: the jiro manual, your own files, and a short list of sites picked by hand.<br><br>It is small on purpose. For anything else, use DuckDuckGo.<br><br><span style="color:#8a8a8a">sites in the list: 1 812<br>last updated: 2026-12-14</span></div>
+</div>
+</div>
+</div>
+
+<!-- blocker pop-up (results state) -->
+<div class="pop only-results" role="dialog" aria-label="Blocker">
+<h4><svg aria-hidden="true" width="14" height="14" style="color:#e8331c"><use href="#shield"></use></svg>blocker</h4>
+<div class="sec">
+<div class="row"><span>this page</span><span style="color:#ffffff">nothing to block</span></div>
+<div class="row"><span>today</span><span style="color:#ffffff">214 on 31 pages</span></div>
+<div style="color:#8a8a8a">131 ads · 79 trackers · 4 pop-ups</div>
+</div>
+<div class="sec" style="display:flex;justify-content:space-between;align-items:center">
+<span>block on this site</span>
+<span class="toggle"><span class="on">on</span><span>off</span></span>
+</div>
+<div class="sec">
+<div class="row"><span>rules</span><span>EasyList, EasyPrivacy</span></div>
+<div style="color:#8a8a8a">Updated 2 days ago.</div>
+<div style="display:flex;gap:8px;margin-top:8px">
+<button type="button" class="pbtn ln">see what was blocked</button>
+<button type="button" class="pbtn ln">rules</button>
+</div>
+</div>
+</div>
+
+</div>
+
+<div class="status">
+<span class="only-start">ready · start page, nothing loaded from the internet</span>
+<span class="only-results">done · 5 results · 0 blocked</span>
+<span><span class="only-results">secure connection · </span>100%</span>
+</div>
+
+</section>
+
+<!-- taskbar, as in desktop.html -->
+<nav aria-label="Taskbar" style="position:absolute;left:0;right:0;bottom:0;height:36px;display:flex;align-items:stretch;background:#0d0d0d;border-top:1px solid #8a8a8a">
+<button type="button" aria-label="jiro menu" class="ln" style="position:relative;padding:0 14px 0 10px;border:0;border-right:1px solid #8a8a8a;background:transparent;display:flex;align-items:center;gap:8px;color:#ffffff">
+<svg aria-hidden="true" width="24" height="24" style="color:#ffffff"><use href="#logo"></use></svg>
+<span style="font-size:13px">jiro</span>
+</button>
+<div style="display:flex;align-items:center;gap:4px;padding:0 6px">
+<button type="button" aria-label="files (running)" class="ln" style="height:26px;padding:0 10px;border:1px solid #4a4a4a;background:transparent;display:flex;align-items:center;gap:8px;font-size:12px;color:#d9d9d9"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h6l1.5 1.5H18v10H2z"></path></svg>files</button>
+<button type="button" aria-label="jyu (running)" class="ln" style="height:26px;padding:0 10px;border:1px solid #4a4a4a;background:transparent;display:flex;align-items:center;gap:8px;font-size:12px;color:#d9d9d9"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3.5" width="16" height="13"></rect><path d="M5 8l3 2-3 2M10 13h5"></path></svg>jyu</button>
+<button type="button" aria-label="tabi (active)" style="height:26px;padding:0 10px;border:1px solid #d9d9d9;background:#1e1e1e;display:flex;align-items:center;gap:8px;font-size:12px;color:#ffffff"><svg aria-hidden="true" width="14" height="14"><use href="#globe"></use></svg>tabi<span aria-hidden="true" style="width:5px;height:5px;background:#e8331c"></span></button>
+<button type="button" aria-label="edit" class="ln" style="width:30px;height:26px;padding:0;border:1px solid transparent;background:transparent;display:flex;align-items:center;justify-content:center;color:#a8a8a8"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 17h3.5L16 7.5 12.5 4 3 13.5z"></path></svg></button>
+<button type="button" aria-label="settings" class="ln" style="width:30px;height:26px;padding:0;border:1px solid transparent;background:transparent;display:flex;align-items:center;justify-content:center;color:#a8a8a8"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"></path><rect x="11" y="4" width="4" height="4"></rect><rect x="5" y="12" width="4" height="4"></rect></svg></button>
+</div>
+<div style="flex:1"></div>
+<div style="display:flex;align-items:center;gap:2px;padding:0 8px;border-left:1px solid #333333;color:#d9d9d9">
+<button type="button" aria-label="Connected" class="ln" style="width:28px;height:26px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="4" height="4"></rect><rect x="10.5" y="1.5" width="4" height="4"></rect><rect x="6" y="10.5" width="4" height="4" fill="#e8331c" stroke="#e8331c"></rect><path d="M3.5 5.5v2.5h9V5.5M8 8v2.5"></path></svg></button>
+<button type="button" aria-label="Volume: 70%" class="ln" style="width:28px;height:26px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6v4h3l4 3V3L5 6z"></path><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.5 3.5a6.5 6.5 0 0 1 0 9"></path></svg></button>
+<button type="button" aria-label="Battery: 82%" class="ln" style="width:30px;height:26px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center"><svg aria-hidden="true" width="20" height="12" viewBox="0 0 20 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="0.6" y="0.6" width="16" height="10.8"></rect><path d="M18.5 4v4"></path><rect x="2.5" y="2.5" width="10" height="7" fill="currentColor" stroke="none"></rect></svg></button>
+</div>
+<button type="button" class="ln" style="padding:0 12px;border:0;border-left:1px solid #333333;background:transparent;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;color:#e6e6e6"><span style="font-size:13px;line-height:15px">14:32</span><span style="font-size:10px;line-height:13px;color:#8a8a8a">2026-12-16</span></button>
+<button type="button" aria-label="Show desktop" class="ln" style="width:10px;padding:0;border:0;border-left:1px solid #8a8a8a;background:transparent"></button>
+</nav>
+
+<svg aria-hidden="true" width="1280" height="800" style="position:absolute;inset:0;pointer-events:none;mix-blend-mode:screen;opacity:0.12"><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1280" height="800" filter="url(#grain)"></rect></svg>
+<div aria-hidden="true" style="position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(180deg,rgba(0,0,0,0) 0 2px,rgba(0,0,0,0.18) 2px 3px)"></div>
+</div>
+</body>
+</html>

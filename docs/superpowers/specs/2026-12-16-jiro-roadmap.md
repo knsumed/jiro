@@ -24,7 +24,8 @@ programs under their own license.
    jsh commands: `services`, `start <name>`, `stop <name>`. Each service writes its output to `/jiro/system/logs/<name>.txt`. No unit dependencies, sockets or timers in the first version.
 4. **M9: sound.** An AC'97 or HDA driver, and a small sound server that mixes the streams of programs.
 5. **M10: graphics and mouse.** A framebuffer driver (Bochs/virtio-gpu 2D), PS/2 mouse, a simple drawing API, and then the desktop from `docs/mockups/desktop.html`.
-6. **Later:** PCI and USB, network, Bluetooth, 3D, and the Linux compatibility layer (system calls, ELF, then what Flatpak needs: namespaces, D-Bus, Wayland).
+6. **M11-M14: network and tabi, the web browser.** A network card driver, IP/TCP/DNS, TLS, then **tabi**: its own small HTML/CSS engine, search with DuckDuckGo or jiro search, an ad blocker using EasyList. Design: `2026-12-16-jiro-browser-design.md`; mockup: `docs/mockups/browser.html`.
+7. **Later:** PCI and USB, Bluetooth, 3D, and the Linux compatibility layer (system calls, ELF, then what Flatpak needs: namespaces, D-Bus, Wayland).
 
 Rough size: about 20 000-40 000 lines of kiro for daily use in the terminal,
 and 150 000-300 000 for a desktop on real hardware.
