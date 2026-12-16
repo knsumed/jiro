@@ -20,8 +20,13 @@ fn snapshot() -> [u8; 6] {
     [read(0), read(2), read(4), read(7), read(8), read(9)]
 }
 
-/// Now, as the CMOS clock says (QEMU: UTC).
+/// Now, in the time zone chosen (region.txt).
 pub fn now() -> DateTime {
+    kiro::region::local(kiro::region::zone(), utc())
+}
+
+/// Now, as the CMOS clock says: UTC.
+pub fn utc() -> DateTime {
     // Read until two reads agree, so no update falls in the middle.
     let mut regs = snapshot();
     for _ in 0..4 {

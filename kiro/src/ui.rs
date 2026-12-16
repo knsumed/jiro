@@ -323,14 +323,20 @@ pub fn poll() {
     }
     if now >= ui.next_clock {
         ui.next_clock = now + CLOCK_MS;
-        let t = rtc::now();
+        let utc = rtc::utc();
+        let t = kiro::region::local(kiro::region::zone(), utc);
+        if let Some(Gate::Installer(i, _)) = &mut ui.gate {
+            i.set_time(utc);
+        }
         if t.time() != ui.time || t.date() != ui.date {
             ui.time = t.time();
             ui.date = t.date();
             let r = ui.desktop.clock_rect();
             ui.desktop.damage(r);
-            if matches!(ui.gate, Some(Gate::Login(..))) {
-                ui.desktop.damage(login::clock());
+            match ui.gate {
+                Some(Gate::Login(..)) => ui.desktop.damage(login::clock()),
+                Some(Gate::Installer(..)) => ui.desktop.damage(installer::area()),
+                None => {}
             }
         }
     }
@@ -701,6 +707,15 @@ fn installer_action(ui: &mut Ui, a: installer::Action) {
             crate::serial::write_str("installer: restart\n");
             restart();
         }
+        installer::Action::Region => {
+            if let Some(Gate::Installer(i, _)) = &ui.gate {
+                let r = i.region();
+                kiro::region::apply(&r);
+                use core::fmt::Write as _;
+                let mut log = crate::serial::Serial;
+                let _ = writeln!(log, "region: {} {}", kiro::keymap::name(r.keyboard), r.zone_name());
+            }
+        }
     }
     ui.desktop.damage(installer::area());
 }
@@ -725,6 +740,13 @@ fn install_step(ui: &mut Ui) {
                 return;
             }
             *run = Run::None;
+            // Language, keyboard and time zone: in the files copied over.
+            let mut out = [0u8; kiro::region::FILE_MAX];
+            let n = i.region().write(&mut out);
+            match disk::files().write(kiro::region::PATH, &out[..n]) {
+                Ok(_) => crate::serial::write_str("installer: region saved\n"),
+                Err(_) => crate::serial::write_str("installer: region not saved\n"),
+            }
             let mut salt = [0u8; 16];
             crate::rng::bytes(&mut salt);
             let made = account::make(i.name(), i.password(), salt);

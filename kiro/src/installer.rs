@@ -1,8 +1,11 @@
-//! The installer of docs/mockups/installer.html: four steps (disk, account,
-//! install, done) in one window over the wallpaper. What it shows and what
+//! The installer of docs/mockups/installer.html: five steps (region, disk,
+//! account, install, done) in one window over the wallpaper. What it shows and what
 //! keys and clicks do; kiro's ui runs the `install::Job` and draws it.
 
 use crate::account::{self, MAX_NAME, MAX_PASSWORD};
+use crate::clock::DateTime;
+use crate::keymap::LAYOUTS;
+use crate::region::{self, Region, LANGUAGES, ZONES};
 use crate::desktop::draw::{
     self, accent, Assets, BLACK, DARK_LINE, DIM, GREY, HOVER, LINE, PANEL, TEXT, TEXT_BRIGHT, TITLE_BG, WHITE,
 };
@@ -26,6 +29,8 @@ const FIELD_W: i32 = 300;
 const FIELD_H: i32 = 30;
 const FOOT_H: i32 = 56;
 const DOT_STEP: i32 = 8;
+/// The arrows at both ends of a region row.
+const ARROW_W: i32 = 30;
 
 pub const NO_DISK: &str = "no disk jiro can install on (SATA and NVMe come later)";
 pub const TOO_SMALL: &str = "ata0 is too small (64 MiB or more)";
@@ -35,6 +40,8 @@ pub const DIFFERENT: &str = "passwords differ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
+    /// Language, keyboard and time zone.
+    Region,
     Disk,
     Account,
     Install,
@@ -48,6 +55,16 @@ pub enum Field {
     Again,
 }
 
+/// The region step's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Language,
+    Keyboard,
+    Zone,
+    /// A box to try the keyboard in.
+    Try,
+}
+
 /// What a key or a click asks kiro to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -57,6 +74,8 @@ pub enum Action {
     /// Make the account (`name`, `password`) and start the job.
     Start,
     Restart,
+    /// The keyboard or the time zone changed: use them now.
+    Region,
 }
 
 /// The disk jiro would go on.
@@ -126,6 +145,11 @@ pub struct Installer {
     files: (u32, u32),
     left: Option<u64>,
     failed: Option<&'static str>,
+    region: Region,
+    pick: Pick,
+    tried: Text<32>,
+    /// The CMOS clock, for the time zone's time.
+    utc: Option<DateTime>,
 }
 
 impl Installer {
@@ -136,7 +160,7 @@ impl Installer {
             Some(_) => None,
         };
         Installer {
-            step: Step::Disk,
+            step: Step::Region,
             target,
             name: Text::new(),
             password: Text::new(),
@@ -148,7 +172,45 @@ impl Installer {
             files: (0, 0),
             left: None,
             failed: None,
+            region: Region::new(),
+            pick: Pick::Language,
+            tried: Text::new(),
+            utc: None,
         }
+    }
+
+    pub fn region(&self) -> Region {
+        self.region
+    }
+
+    pub fn pick(&self) -> Pick {
+        self.pick
+    }
+
+    /// What was typed in the keyboard's try box.
+    pub fn tried(&self) -> &str {
+        core::str::from_utf8(self.tried.get()).unwrap_or("")
+    }
+
+    pub fn set_time(&mut self, utc: DateTime) {
+        self.utc = Some(utc);
+    }
+
+    /// The next (`by` 1) or previous (`by` -1) value of a region row.
+    fn turn(&mut self, p: Pick, by: i32) -> Action {
+        let step = |i: usize, n: usize| ((i as i32 + by).rem_euclid(n as i32)) as usize;
+        let r = &mut self.region;
+        match p {
+            Pick::Language => r.language = step(r.language, LANGUAGES.len()),
+            Pick::Keyboard => {
+                let i = LAYOUTS.iter().position(|l| l.0 == r.keyboard).unwrap_or(0);
+                r.keyboard = LAYOUTS[step(i, LAYOUTS.len())].0;
+                self.tried.clear();
+            }
+            Pick::Zone => r.zone = step(r.zone, ZONES.len()),
+            Pick::Try => return Action::None,
+        }
+        Action::Region
     }
 
     pub fn step(&self) -> Step {
@@ -187,6 +249,7 @@ impl Installer {
 
     fn can_go_on(&self) -> bool {
         match self.step {
+            Step::Region => true,
             Step::Disk => self.target.is_some_and(|t| t.big_enough()),
             Step::Account => true,
             Step::Install => false,
@@ -195,7 +258,7 @@ impl Installer {
     }
 
     fn can_go_back(&self) -> bool {
-        self.step == Step::Account
+        matches!(self.step, Step::Disk | Step::Account)
     }
 
     fn can_close(&self) -> bool {
@@ -207,6 +270,10 @@ impl Installer {
             return Action::None;
         }
         match self.step {
+            Step::Region => {
+                self.step = Step::Disk;
+                Action::None
+            }
             Step::Disk => {
                 self.step = Step::Account;
                 self.focus = Field::Name;
@@ -238,15 +305,58 @@ impl Installer {
     }
 
     fn back(&mut self) {
-        if self.can_go_back() {
-            self.step = Step::Disk;
-            self.error = None;
-            self.clear_passwords();
+        match self.step {
+            Step::Disk => self.step = Step::Region,
+            Step::Account => {
+                self.step = Step::Disk;
+                // The disk's own error, if it has one.
+                self.error = match self.target {
+                    None => Some(NO_DISK),
+                    Some(t) if !t.big_enough() => Some(TOO_SMALL),
+                    Some(_) => None,
+                };
+                self.clear_passwords();
+            }
+            _ => {}
         }
     }
 
     pub fn key(&mut self, k: Key) -> Action {
+        const PICKS: [Pick; 4] = [Pick::Language, Pick::Keyboard, Pick::Zone, Pick::Try];
+        let at = PICKS.iter().position(|&p| p == self.pick).unwrap_or(0);
         match (self.step, k) {
+            (Step::Region, Key::Tab | Key::Down) => {
+                self.pick = PICKS[(at + 1) % 4];
+                Action::None
+            }
+            (Step::Region, Key::Up) => {
+                self.pick = PICKS[(at + 3) % 4];
+                Action::None
+            }
+            (Step::Region, Key::Left) => self.turn(self.pick, -1),
+            (Step::Region, Key::Right) => self.turn(self.pick, 1),
+            (Step::Region, Key::Char(c)) if self.pick == Pick::Try => {
+                let mut b = [0u8; 4];
+                for &x in c.encode_utf8(&mut b).as_bytes() {
+                    self.tried.push(x);
+                }
+                // Keep whole characters: a full box starts again.
+                if core::str::from_utf8(self.tried.get()).is_err() {
+                    self.tried.clear();
+                }
+                Action::None
+            }
+            (Step::Region, Key::Backspace) if self.pick == Pick::Try => {
+                let mut n = self.tried.len;
+                while n > 0 {
+                    n -= 1;
+                    if core::str::from_utf8(&self.tried.bytes[..n]).is_ok() {
+                        break;
+                    }
+                }
+                self.tried.len = n;
+                Action::None
+            }
             (Step::Account, Key::Tab | Key::Down) => {
                 self.focus = match self.focus {
                     Field::Name => Field::Password,
@@ -304,6 +414,20 @@ impl Installer {
         if back_button().contains(x, y) {
             self.back();
             return Action::None;
+        }
+        if self.step == Step::Region {
+            for (p, n) in [(Pick::Language, 0), (Pick::Keyboard, 1), (Pick::Zone, 2), (Pick::Try, 3)] {
+                let r = field(n);
+                if r.contains(x, y) {
+                    self.pick = p;
+                    if p != Pick::Try && x < r.x + ARROW_W {
+                        return self.turn(p, -1);
+                    }
+                    if p != Pick::Try && x >= r.right() - ARROW_W {
+                        return self.turn(p, 1);
+                    }
+                }
+            }
         }
         if self.step == Step::Account {
             for (f, r) in [(Field::Name, 0), (Field::Password, 1), (Field::Again, 2)] {
@@ -372,7 +496,8 @@ pub fn back_button() -> Rect {
     Rect::new(n.x - 8 - 60, n.y, 60, 28)
 }
 
-/// The account step's field `n` (name, password, password again).
+/// The account step's field `n` (name, password, password again), and the
+/// region step's rows.
 pub fn field(n: i32) -> Rect {
     let p = pane();
     Rect::new(p.x + LABEL_W, p.y + 58 + n * (FIELD_H + 12), FIELD_W, FIELD_H)
@@ -437,7 +562,7 @@ fn button(c: &mut Canvas, a: &Assets, r: Rect, label: &str, go: bool, on: bool) 
     }
 }
 
-const STEPS: [&str; 4] = ["disk", "account", "install", "done"];
+const STEPS: [&str; 5] = ["region", "disk", "account", "install", "done"];
 
 fn str_of(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("")
@@ -474,9 +599,10 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     for (n, name) in STEPS.iter().enumerate() {
         let r = Rect::new(w.x + 1, top + 42 + n as i32 * 32, STEPS_W - 1, 32);
         let me = match n {
-            0 => Step::Disk,
-            1 => Step::Account,
-            2 => Step::Install,
+            0 => Step::Region,
+            1 => Step::Disk,
+            2 => Step::Account,
+            3 => Step::Install,
             _ => Step::Done,
         };
         let ty = r.y + (32 - CELL_H) / 2;
@@ -498,6 +624,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     // The pane.
     let p = pane();
     let (title, sub) = match i.step {
+        Step::Region => (">region", "language, keyboard and time"),
         Step::Disk => (">disk", "where jiro goes"),
         Step::Account => (">account", "who uses this computer"),
         Step::Install => (">install", "do not turn the computer off"),
@@ -517,6 +644,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     }
     let body = sub_y + CELL_H + 12;
     match i.step {
+        Step::Region => draw_region(c, a, i, p),
         Step::Disk => draw_disk(c, a, i, p, body),
         Step::Account => draw_account(c, a, i, p),
         Step::Install => draw_install(c, a, i, p, body),
@@ -542,7 +670,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     let step = [b'1' + i.step as u8];
     let x = c.text(w.right() - 8 - 8 * CELL_W, ty, "step ", DIM, &a.font);
     let x = c.text(x, ty, str_of(&step), DIM, &a.font);
-    c.text(x, ty, "/4", DIM, &a.font);
+    c.text(x, ty, "/5", DIM, &a.font);
 }
 
 fn error_line(c: &mut Canvas, a: &Assets, x: i32, y: i32, e: &str) {
@@ -579,6 +707,59 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
     match i.error {
         Some(e) => error_line(c, a, p.x, wy, e),
         None => error_line(c, a, p.x, wy, "everything on this disk will be erased"),
+    }
+}
+
+fn draw_region(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
+    let r = &i.region;
+    let rows: [(&str, Pick, &str); 3] = [
+        ("language", Pick::Language, r.language_name()),
+        ("keyboard", Pick::Keyboard, LAYOUTS.iter().find(|l| l.0 == r.keyboard).map_or("", |l| l.2)),
+        ("time zone", Pick::Zone, r.zone_name()),
+    ];
+    for (n, (label, pick, value)) in rows.iter().enumerate() {
+        let f = field(n as i32);
+        c.text(p.x, f.y + (FIELD_H - CELL_H) / 2, label, DIM, &a.font);
+        c.fill(f, BLACK);
+        let on = i.pick == *pick;
+        c.frame(f, if on { TEXT } else { LINE });
+        // The arrows, in boxes of their own.
+        let fg = if on { TEXT_BRIGHT } else { DIM };
+        let (mid, l, rr) = (f.y + f.h / 2, f.x + 12, f.right() - 12);
+        c.fill(Rect::new(f.x + ARROW_W - 1, f.y + 1, 1, f.h - 2), DARK_LINE);
+        c.fill(Rect::new(f.right() - ARROW_W, f.y + 1, 1, f.h - 2), DARK_LINE);
+        c.line(l + 4, mid - 4, l, mid, fg);
+        c.line(l, mid, l + 4, mid + 4, fg);
+        c.line(rr - 4, mid - 4, rr, mid, fg);
+        c.line(rr, mid, rr - 4, mid + 4, fg);
+        let x = f.x + (f.w - value.chars().count() as i32 * CELL_W) / 2;
+        c.text(x, mid - CELL_H / 2, value, if on { WHITE } else { TEXT_BRIGHT }, &a.font);
+    }
+    // The time in the zone chosen.
+    if let Some(utc) = i.utc {
+        let t = region::local(r.zone, utc).time();
+        let f = field(2);
+        c.text(f.right() + 12, f.y + (FIELD_H - CELL_H) / 2, str_of(&t), TEXT, &a.font);
+    }
+    // A box to try the keys in.
+    let f = field(3);
+    c.text(p.x, f.y + (FIELD_H - CELL_H) / 2, "try the keys", DIM, &a.font);
+    c.fill(f, BLACK);
+    let on = i.pick == Pick::Try;
+    c.frame(f, if on { TEXT } else { LINE });
+    let mid = f.y + f.h / 2;
+    let x = c.text(f.x + 10, mid - CELL_H / 2, i.tried(), TEXT_BRIGHT, &a.font);
+    if on {
+        c.fill(Rect::new(x + 1, mid - 8, 9, 16), WHITE);
+    }
+    let y = f.bottom() + 18;
+    let (_, name, spoken) = LANGUAGES[r.language.min(LANGUAGES.len() - 1)];
+    if spoken {
+        c.text(p.x, y, "arrows or clicks change a row; tab goes to the next", DIM, &a.font);
+    } else {
+        let x = c.text(p.x, y, "jiro speaks English for now: ", DIM, &a.font);
+        let x = c.text(x, y, name, TEXT_BRIGHT, &a.font);
+        c.text(x, y, " comes later", DIM, &a.font);
     }
 }
 

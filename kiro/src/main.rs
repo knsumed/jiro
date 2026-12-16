@@ -151,6 +151,11 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             kiro::appearance::set_accent(c);
         }
     }
+    // Language, keyboard and time zone (the installer's first step).
+    let mut text = [0u8; kiro::region::FILE_MAX];
+    if let Ok(n) = disk::files().read(kiro::region::PATH, 0, &mut text) {
+        kiro::region::apply(&kiro::region::Region::parse(&text[..n]));
+    }
     // The account, if this jiro has one: then no one gets past the login
     // without its password.
     let account = read_account(installed);
@@ -188,7 +193,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         None => writeln!(log, "usb: none"),
     };
     let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
-    let _ = writeln!(log, "keyboard: on (US QWERTY)");
+    let layout = kiro::keymap::current();
+    let label = kiro::keymap::LAYOUTS.iter().find(|l| l.0 == layout).map_or("?", |l| l.2);
+    let _ = writeln!(log, "keyboard: on ({})", label);
+    let _ = writeln!(log, "time zone: {}", kiro::region::ZONES[kiro::region::zone()].0);
 
     #[cfg(feature = "panic-test")]
     unsafe {

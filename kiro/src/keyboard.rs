@@ -1,4 +1,7 @@
-//! PS/2 keyboard: scancode set 1 to keys, US QWERTY layout.
+//! PS/2 keyboard: scancode set 1 to keys, in the layout chosen
+//! (`keymap::current`).
+
+use crate::keymap::{self, Level};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -17,28 +20,27 @@ pub enum Key {
     CtrlL,
 }
 
-/// Characters for scancodes 0x00-0x39 without and with Shift (0 = no character).
-const PLAIN: &[u8; 0x3A] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
-const SHIFTED: &[u8; 0x3A] = b"\0\0!@#$%^&*()_+\0\0QWERTYUIOP{}\0\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
-
 const EXTENDED: u8 = 0xE0;
 const RELEASE: u8 = 0x80;
 const LSHIFT: u8 = 0x2A;
 const RSHIFT: u8 = 0x36;
 const CTRL: u8 = 0x1D;
 const CAPS: u8 = 0x3A;
+/// Right Alt, after the E0 prefix: AltGr.
+const ALT: u8 = 0x38;
 
 pub struct Decoder {
     extended: bool,
     shift_left: bool,
     shift_right: bool,
     ctrl: bool,
+    altgr: bool,
     caps: bool,
 }
 
 impl Decoder {
     pub const fn new() -> Decoder {
-        Decoder { extended: false, shift_left: false, shift_right: false, ctrl: false, caps: false }
+        Decoder { extended: false, shift_left: false, shift_right: false, ctrl: false, altgr: false, caps: false }
     }
 
     /// Feeds one byte from the keyboard; returns a key when one was pressed.
@@ -56,13 +58,14 @@ impl Decoder {
             (false, LSHIFT) => self.shift_left = !released,
             (false, RSHIFT) => self.shift_right = !released,
             (_, CTRL) => self.ctrl = !released,
+            (true, ALT) => self.altgr = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
             _ => {}
         }
         if released {
             return None;
         }
-        let modifier = if extended { code == CTRL } else { matches!(code, LSHIFT | RSHIFT | CTRL | CAPS) };
+        let modifier = if extended { matches!(code, CTRL | ALT) } else { matches!(code, LSHIFT | RSHIFT | CTRL | CAPS | ALT) };
         if modifier {
             return None;
         }
@@ -87,22 +90,25 @@ impl Decoder {
             0x1C => return Some(Key::Enter),
             _ => {}
         }
-        let i = code as usize;
-        if i >= PLAIN.len() || PLAIN[i] == 0 {
-            return None;
+        let layout = keymap::current();
+        let plain = keymap::char_of(layout, code, Level::Plain)?;
+        if self.altgr {
+            return keymap::char_of(layout, code, Level::AltGr).map(Key::Char);
         }
-        let plain = PLAIN[i];
         if self.ctrl {
             return match plain {
-                b'c' => Some(Key::CtrlC),
-                b'l' => Some(Key::CtrlL),
+                'c' => Some(Key::CtrlC),
+                'l' => Some(Key::CtrlL),
                 _ => None,
             };
         }
         let shift = self.shift_left || self.shift_right;
         let upper = if plain.is_ascii_alphabetic() { shift != self.caps } else { shift };
-        let c = if upper { SHIFTED[i] } else { plain };
-        Some(Key::Char(c as char))
+        if upper {
+            keymap::char_of(layout, code, Level::Shift).map(Key::Char)
+        } else {
+            Some(Key::Char(plain))
+        }
     }
 }
 
@@ -167,6 +173,18 @@ mod tests {
         assert_eq!(keys, vec![Up, Down, Left, Right, Home, End, Delete]);
         // The byte after a prefix is not read as a plain key.
         assert_eq!(press(&mut d, &[0xE0, 0x1C]), vec![Key::Enter]);
+    }
+
+    #[test]
+    fn other_layouts() {
+        let mut d = Decoder::new();
+        crate::keymap::set_current(crate::keymap::Layout::Fr);
+        // a z (q w on US keys), & then Shift 1, AltGr 0 = @, à, < on the ISO key.
+        let keys = press(&mut d, &[0x10, 0x11, 0x02, LSHIFT, 0x02, LSHIFT | 0x80, 0xE0, 0x38, 0x0B, 0xE0, 0xB8, 0x0B, 0x56]);
+        crate::keymap::set_current(crate::keymap::Layout::Us);
+        assert_eq!(text(&keys), "az&1@à<");
+        // Back to US, and a left Alt types nothing.
+        assert_eq!(text(&press(&mut d, &[0x38, 0x10, 0xB8, 0x10])), "qq");
     }
 
     #[test]

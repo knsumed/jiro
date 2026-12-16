@@ -5,6 +5,14 @@ fn disk() -> Option<Target> {
     Some(Target::new(mbr::MIN_SECTORS * 4, "QEMU HARDDISK"))
 }
 
+/// An installer past its first step (the region).
+fn installer(t: Option<Target>) -> Installer {
+    let mut i = Installer::new(t);
+    assert_eq!(i.step(), Step::Region);
+    assert_eq!(i.key(Key::Enter), Action::None);
+    i
+}
+
 fn typed(i: &mut Installer, s: &str) -> Action {
     let mut last = Action::None;
     for c in s.chars() {
@@ -19,7 +27,7 @@ fn typed(i: &mut Installer, s: &str) -> Action {
 
 #[test]
 fn the_steps_in_order() {
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     assert_eq!(i.step(), Step::Disk);
     assert_eq!(i.error(), None);
     assert_eq!(typed(&mut i, "\n"), Action::None);
@@ -40,20 +48,20 @@ fn the_steps_in_order() {
 
 #[test]
 fn no_disk_or_a_small_one_goes_nowhere() {
-    let mut i = Installer::new(None);
+    let mut i = installer(None);
     assert_eq!(i.error(), Some(NO_DISK));
     typed(&mut i, "\n");
     assert_eq!(i.step(), Step::Disk);
-    let mut i = Installer::new(Some(Target::new(mbr::MIN_SECTORS - 1, "SMALL")));
+    let mut i = installer(Some(Target::new(mbr::MIN_SECTORS - 1, "SMALL")));
     assert_eq!(i.error(), Some(TOO_SMALL));
     typed(&mut i, "\n");
     assert_eq!(i.step(), Step::Disk);
-    assert!(Installer::new(Some(Target::new(mbr::MIN_SECTORS, "JUST"))).error().is_none());
+    assert!(installer(Some(Target::new(mbr::MIN_SECTORS, "JUST"))).error().is_none());
 }
 
 #[test]
 fn the_account_is_checked() {
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     typed(&mut i, "\n");
     assert_eq!(typed(&mut i, "Pao\tab\tab\n"), Action::None);
     assert_eq!(i.error(), Some(BAD_NAME));
@@ -74,7 +82,7 @@ fn the_account_is_checked() {
 
 #[test]
 fn an_empty_password_is_refused() {
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     typed(&mut i, "\npao\n");
     assert_eq!(i.error(), Some(BAD_PASSWORD));
     assert_eq!(i.focus(), Field::Password);
@@ -82,7 +90,7 @@ fn an_empty_password_is_refused() {
 
 #[test]
 fn fields_keep_their_limits() {
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     typed(&mut i, "\n");
     typed(&mut i, &"n".repeat(20));
     assert_eq!(i.name().len(), MAX_NAME);
@@ -94,7 +102,7 @@ fn fields_keep_their_limits() {
 #[test]
 fn back_forgets_the_passwords() {
     set_size(1280, 800);
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     typed(&mut i, "\npao\tsecret");
     let b = back_button();
     assert_eq!(i.click(b.x + 3, b.y + 3), Action::None);
@@ -108,7 +116,7 @@ fn back_forgets_the_passwords() {
 fn close_only_when_nothing_is_being_written() {
     set_size(1280, 800);
     let x = close_button();
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
     typed(&mut i, "\npao\tab\tab\n");
     assert_eq!(i.step(), Step::Install);
@@ -121,7 +129,7 @@ fn close_only_when_nothing_is_being_written() {
 #[test]
 fn clicks_on_next_and_on_fields() {
     set_size(1280, 800);
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     let n = next_button();
     i.click(n.x + 3, n.y + 3);
     assert_eq!(i.step(), Step::Account);
@@ -142,7 +150,7 @@ fn screen(w: i32, h: i32, i: &Installer) -> Vec<u32> {
 
 #[test]
 fn the_window_is_where_the_mockup_puts_it() {
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     for (w, h) in [(1280, 800), (1920, 1080), (1440, 900), (1024, 768)] {
         for step in 0..4 {
             match step {
@@ -154,7 +162,7 @@ fn the_window_is_where_the_mockup_puts_it() {
                     i.working(1, 4, Phase::Copy, (2, 30), Some(2));
                 }
                 3 => i.finished(),
-                _ => i = Installer::new(disk()),
+                _ => i = installer(disk()),
             }
             let px = screen(w, h, &i);
             let win = window();
@@ -171,11 +179,11 @@ fn the_window_is_where_the_mockup_puts_it() {
 
 #[test]
 fn the_disk_step_warns_in_the_accent() {
-    let i = Installer::new(None);
+    let i = installer(None);
     let px = screen(1280, 800, &i);
     let n = next_button();
     assert_eq!(px[((n.y + 1) * 1280 + n.x) as usize], DARK_LINE, "next is off without a disk");
-    let i = Installer::new(disk());
+    let i = installer(disk());
     let px = screen(1280, 800, &i);
     assert_eq!(px[((n.y + 1) * 1280 + n.x) as usize], accent(), "next is on");
     set_size(W, H);
@@ -183,7 +191,7 @@ fn the_disk_step_warns_in_the_accent() {
 
 #[test]
 fn the_bar_follows_the_job() {
-    let mut i = Installer::new(disk());
+    let mut i = installer(disk());
     typed(&mut i, "\npao\tab\tab\n");
     i.working(1, 2, Phase::Copy, (1, 2), None);
     let px = screen(1280, 800, &i);
@@ -202,4 +210,74 @@ fn sizes_read_well() {
     assert_eq!(&out[..n], b"64 MiB");
     let n = size_text(64 * 1024 * 1024 * 2, &mut out);
     assert_eq!(&out[..n], b"64 GiB");
+}
+
+#[test]
+fn the_region_step() {
+    let mut i = Installer::new(disk());
+    assert_eq!(i.step(), Step::Region);
+    assert_eq!(i.region(), Region::new());
+    assert_eq!(i.pick(), Pick::Language);
+    assert_eq!(i.key(Key::Right), Action::Region);
+    assert_eq!(i.region().language, 1);
+    assert_eq!(i.key(Key::Left), Action::Region);
+    assert_eq!(i.key(Key::Left), Action::Region);
+    assert_eq!(i.region().language, LANGUAGES.len() - 1, "round");
+    i.key(Key::Tab);
+    assert_eq!(i.pick(), Pick::Keyboard);
+    i.key(Key::Right);
+    i.key(Key::Right);
+    assert_eq!(i.region().keyboard, crate::keymap::Layout::Fr);
+    i.key(Key::Down);
+    let paris = ZONES.iter().position(|z| z.0 == "Europe/Paris").unwrap();
+    for _ in 0..paris {
+        i.key(Key::Right);
+    }
+    assert_eq!(i.region().zone_name(), "Europe/Paris");
+    i.key(Key::Down);
+    assert_eq!(i.pick(), Pick::Try);
+    typed(&mut i, "aé@");
+    assert_eq!(i.tried(), "aé@");
+    i.key(Key::Backspace);
+    assert_eq!(i.tried(), "aé");
+    i.key(Key::Backspace);
+    assert_eq!(i.tried(), "a");
+    i.key(Key::Up);
+    assert_eq!(i.pick(), Pick::Zone);
+    assert_eq!(typed(&mut i, "\n"), Action::None);
+    assert_eq!(i.step(), Step::Disk);
+    // Back keeps what was chosen.
+    let b = back_button();
+    i.click(b.x + 5, b.y + 5);
+    assert_eq!(i.step(), Step::Region);
+    assert_eq!(i.region().zone_name(), "Europe/Paris");
+}
+
+#[test]
+fn region_rows_by_clicks() {
+    let mut i = Installer::new(disk());
+    let f = field(1);
+    assert_eq!(i.click(f.right() - 5, f.y + 5), Action::Region);
+    assert_eq!(i.pick(), Pick::Keyboard);
+    assert_eq!(i.region().keyboard, crate::keymap::Layout::Uk);
+    assert_eq!(i.click(f.x + 5, f.y + 5), Action::Region);
+    assert_eq!(i.region().keyboard, crate::keymap::Layout::Us);
+    assert_eq!(i.click(f.x + f.w / 2, f.y + 5), Action::None, "the middle only picks the row");
+    let t = field(3);
+    i.click(t.x + 50, t.y + 5);
+    assert_eq!(i.pick(), Pick::Try);
+    assert_eq!(i.key(Key::Right), Action::None);
+}
+
+#[test]
+fn a_full_try_box_starts_again() {
+    let mut i = Installer::new(disk());
+    for _ in 0..3 {
+        i.key(Key::Tab);
+    }
+    for _ in 0..40 {
+        i.key(Key::Char('é'));
+    }
+    assert!(i.tried().chars().all(|c| c == 'é'));
+    assert!(i.tried().len() <= 32);
 }
