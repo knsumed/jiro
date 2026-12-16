@@ -1,0 +1,8 @@
+[package]
+name = "jlc"
+version = "0.1.0"
+edition = "2021"
+description = "jiro-lang compiler, stage 0 (scaffold written in Rust)"
+
+[dependencies]
+jx = { path = "../jx" }
