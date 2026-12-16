@@ -2,8 +2,15 @@
 //! 1280x800 here: the wallpaper is scaled by 8/9, the controls keep their
 //! pixel sizes).
 
+pub mod bar;
+pub mod round;
+
 use super::*;
 use crate::gfx::{Canvas, Color, Font, Mask, CELL_H, CELL_W};
+use round::{Under, ALL};
+
+/// How round windows and the jiro menu are, with rounded corners.
+pub const WINDOW_R: i32 = 8;
 
 pub const BG_TOP: Color = 0x1b1b1b;
 pub const BG_MID: Color = 0x111111;
@@ -88,10 +95,16 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         return;
     }
     wallpaper(c, a);
+    let rounded = d.bar.rounded;
     for w in d.windows().filter(|w| !w.minimized) {
         if w.area().intersect(clip).is_empty() {
             continue;
         }
+        let f = w.frame;
+        // The shadow first: the corners keep what is under them.
+        c.fill_alpha(Rect::new(f.x + 6, f.bottom(), f.w, 6), BLACK, 153);
+        c.fill_alpha(Rect::new(f.right(), f.y + 6, 6, f.h - 6), BLACK, 153);
+        let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
         window(c, a, w, d.focused() == Some(w.id));
         let inner = w.content().intersect(clip);
         if !inner.is_empty() {
@@ -99,12 +112,22 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
             content(w, c);
             c.set_clip(clip);
         }
+        if let Some(u) = under {
+            u.restore(c, [LINE; 4], Some((f.offset(6, 6), 153)));
+        }
     }
     if d.menu_open {
-        menu(c, a, d.hover);
+        menu(c, a, d);
     }
-    if !taskbar().intersect(clip).is_empty() {
-        bar(c, d, a, s);
+    let l = d.layout();
+    if !l.bar.intersect(clip).is_empty() {
+        bar::bar(c, d, a, s, &l);
+    }
+    if d.editing {
+        bar::edit_box(c, d, a);
+    }
+    if let Some(p) = &d.popup {
+        bar::popup(c, d, a, p);
     }
 }
 
@@ -164,8 +187,6 @@ pub fn wallpaper(c: &mut Canvas, a: &Assets) {
 
 fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     let f = w.frame;
-    c.fill_alpha(Rect::new(f.x + 6, f.bottom(), f.w, 6), BLACK, 153);
-    c.fill_alpha(Rect::new(f.right(), f.y + 6, 6, f.h - 6), BLACK, 153);
     c.frame(f, LINE);
     let t = w.title_bar();
     c.fill(t, TITLE_BG);
@@ -183,24 +204,27 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     c.fill(w.content(), BLACK);
 }
 
-fn menu(c: &mut Canvas, a: &Assets, hover: Option<Row>) {
-    let m = menu_rect();
-    // Shadow, 6 px right and up.
-    c.fill_alpha(Rect::new(m.x + 6, m.y - 6, m.w, 6), BLACK, 128);
-    c.fill_alpha(Rect::new(m.right(), m.y, 6, m.h - 6), BLACK, 128);
+fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
+    let hover = d.hover;
+    let menu = d.menu();
+    let m = menu.0;
+    let x0 = m.x;
+    let shade = shadow(c, m, d.bar.edge);
+    let outline = Rect::new(m.x - 1, m.y, m.w + 1, m.h + 1);
+    let under = d.bar.rounded.then(|| Under::save(c, outline, WINDOW_R, ALL));
     c.fill(m, PANEL);
-    c.frame(Rect::new(m.x - 1, m.y, m.w + 1, m.h + 1), LINE);
+    c.frame(outline, LINE);
     // Header.
     let hy = m.y + 1;
-    c.mask(16, hy + 12, &a.logo_40, WHITE, 255);
-    c.text_2x(70, hy + 16, "jiro", WHITE, &a.font);
+    c.mask(x0 + 16, hy + 12, &a.logo_40, WHITE, 255);
+    c.text_2x(x0 + 70, hy + 16, "jiro", WHITE, &a.font);
     c.text(m.right() - 16 - 3 * CELL_W, hy + 14, "0.1", DIM, &a.font);
     c.text(m.right() - 16 - 4 * CELL_W, hy + 30, "kiro", DIM, &a.font);
     c.fill(Rect::new(m.x, hy + MENU_HEADER_H, m.w - 1, 1), LINE);
     // Applications.
-    c.text(16, app_row(0).y - LABEL_H + 2, ">applications", DIM, &a.font);
+    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, ">applications", DIM, &a.font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
-        let r = app_row(i);
+        let r = menu.app_row(i);
         let on = hover == Some(Row::App(i)) && !item.later();
         if on {
             c.fill(r, HOVER);
@@ -210,28 +234,31 @@ fn menu(c: &mut Canvas, a: &Assets, hover: Option<Row>) {
             (false, true) => (GREY, 0x4a4a4a),
             (false, false) => (TEXT_BRIGHT, DIM),
         };
-        c.mask(16, r.y + 7, &a.menu[i], fg, 255);
-        c.text(46, r.y + 8, name, fg, &a.font);
-        c.text(46 + 80 + 12, r.y + 8, note, note_fg, &a.font);
+        c.mask(x0 + 16, r.y + 7, &a.menu[i], fg, 255);
+        c.text(x0 + 46, r.y + 8, name, fg, &a.font);
+        c.text(x0 + 46 + 80 + 12, r.y + 8, note, note_fg, &a.font);
+        if d.bar.is_pinned(*item) {
+            pin_mark(c, r.right() - 24, r.y + 10, if on { DARK_LINE } else { GREY });
+        }
     }
     // Places.
-    let py = place_row(0).y - LABEL_H - 8 - 1;
+    let py = menu.place_row(0).y - LABEL_H - 8 - 1;
     c.fill(Rect::new(m.x, py, m.w - 1, 1), DARK_LINE);
-    c.text(16, place_row(0).y - LABEL_H + 2, ">places", DIM, &a.font);
+    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, ">places", DIM, &a.font);
     for (i, (_, name)) in PLACES.iter().enumerate() {
-        let r = place_row(i);
+        let r = menu.place_row(i);
         let on = hover == Some(Row::Place(i));
         if on {
             c.fill(r, HOVER);
         }
-        c.text(16, r.y + 7, "/", if on { DARK_LINE } else { DIM }, &a.font);
-        c.text(46, r.y + 7, name, if on { BLACK } else { TEXT_BRIGHT }, &a.font);
+        c.text(x0 + 16, r.y + 7, "/", if on { DARK_LINE } else { DIM }, &a.font);
+        c.text(x0 + 46, r.y + 7, name, if on { BLACK } else { TEXT_BRIGHT }, &a.font);
     }
     // Footer.
-    let f = footer();
+    let f = menu.footer();
     c.fill(Rect::new(m.x, f.y, m.w - 1, 1), LINE);
-    c.text(16, f.y + 18, ">user", DIM, &a.font);
-    let [restart, shut] = footer_buttons();
+    c.text(x0 + 16, f.y + 18, ">user", DIM, &a.font);
+    let [restart, shut] = menu.footer_buttons();
     for (r, label, icon, border, row) in [
         (restart, "restart", &a.restart, LINE, Row::Restart),
         (shut, "shut down", &a.shutdown, accent(), Row::ShutDown),
@@ -242,56 +269,35 @@ fn menu(c: &mut Canvas, a: &Assets, hover: Option<Row>) {
         c.mask(r.x + 12, r.y + 8, icon, icon_colour, 255);
         c.text(r.x + 32, r.y + 6, label, TEXT_BRIGHT, &a.font);
     }
+    if let Some(u) = under {
+        u.restore(c, [LINE; 4], shade);
+    }
 }
 
-fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status) {
-    let t = taskbar();
-    c.fill(t, PANEL);
-    c.fill(Rect::new(0, t.y, w(), 1), LINE);
-    // The jiro button.
-    let j = jiro_button();
-    c.fill(Rect::new(j.x, j.y + 1, j.w - 1, j.h - 1), if d.menu_open { 0x2a2a2a } else { BUTTON_BG });
-    c.fill(Rect::new(j.right() - 1, j.y, 1, j.h), LINE);
-    c.fill(Rect::new(j.x, j.y - 1, j.w - 1, 2), accent());
-    c.mask(10, j.y + 6, &a.logo_24, WHITE, 255);
-    c.text(42, j.y + 10, "jiro", WHITE, &a.font);
-    // Windows.
-    let focused = d.focused();
-    for (r, w) in d.task_buttons() {
-        let active = focused == Some(w.id);
-        if active {
-            c.fill(r, BUTTON_BG);
-        }
-        c.frame(r, if active { TEXT } else { 0x4a4a4a });
-        let fg = if active { WHITE } else if w.minimized { DIM } else { TEXT };
-        let icon = match w.kind {
-            Kind::Jyu => &a.bar[0],
-            Kind::Paint => &a.bar[1],
-            Kind::App => &a.bar[2],
-        };
-        let clip = c.clip();
-        c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
-        c.mask(r.x + 10, r.y + 6, icon, fg, 255);
-        let end = c.text(r.x + 32, r.y + 5, w.title.as_str(), fg, &a.font);
-        c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
-        if active {
-            c.fill(Rect::new(end + 8, r.y + 11, 5, 5), accent());
-        }
-        c.set_clip(clip);
-    }
-    // Volume, clock, show desktop.
-    let v = volume_rect();
-    c.fill(Rect::new(v.x, t.y + 1, 1, t.h - 1), DARK_LINE);
-    let icon = if s.volume == 0 { &a.volume_off } else { &a.volume };
-    c.mask(v.x + 8 + 6, t.y + 10, icon, TEXT, 255);
-    let k = clock_rect();
-    c.fill(Rect::new(k.x, t.y + 1, 1, t.h - 1), DARK_LINE);
-    let tw = s.time.len() as i32 * CELL_W;
-    let dw = s.date.len() as i32 * CELL_W;
-    c.text(k.right() - 12 - tw, t.y + 2, s.time, TEXT_BRIGHT, &a.font);
-    c.text(k.right() - 12 - dw, t.y + 18, s.date, DIM, &a.font);
-    let sd = show_desktop_button();
-    c.fill(Rect::new(sd.x, t.y + 1, 1, t.h - 1), LINE);
+/// The shadow of a box that opens from the taskbar: 6 pixels to the right
+/// and away from the taskbar (to the left by a taskbar on the right).
+/// Returns it for `Under::restore`.
+pub fn shadow(c: &mut Canvas, r: Rect, edge: crate::taskbar::Edge) -> Option<(Rect, u8)> {
+    use crate::taskbar::Edge;
+    let (dx, dy) = match edge {
+        Edge::Bottom => (6, -6),
+        Edge::Top | Edge::Left => (6, 6),
+        Edge::Right => (-6, 6),
+    };
+    let s = r.offset(dx, dy);
+    let rows = if dy > 0 { Rect::new(s.x, r.bottom(), s.w, dy) } else { Rect::new(s.x, s.y, s.w, -dy) };
+    let (top, bottom) = (s.y.max(r.y), s.bottom().min(r.bottom()));
+    let x = if dx > 0 { r.right() } else { s.x };
+    c.fill_alpha(rows, BLACK, 128);
+    c.fill_alpha(Rect::new(x, top, dx.abs(), bottom - top), BLACK, 128);
+    Some((s, 128))
+}
+
+/// The small pin by a pinned app in the menu, 8 x 11.
+fn pin_mark(c: &mut Canvas, x: i32, y: i32, colour: Color) {
+    c.fill(Rect::new(x + 2, y, 4, 4), colour);
+    c.fill(Rect::new(x, y + 4, 8, 1), colour);
+    c.fill(Rect::new(x + 3, y + 5, 2, 6), colour);
 }
 
 /// The mouse pointer, 12 x 19: 'X' black, 'o' white, anything else clear.

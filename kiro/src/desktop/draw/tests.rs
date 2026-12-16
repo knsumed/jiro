@@ -1,5 +1,46 @@
 use super::*;
 
+// The default taskbar's parts.
+fn d0() -> Desktop {
+    Desktop::new()
+}
+fn jiro_button() -> Rect {
+    d0().layout().jiro
+}
+#[allow(dead_code)]
+fn taskbar() -> Rect {
+    d0().layout().bar
+}
+#[allow(dead_code)]
+fn show_desktop_button() -> Rect {
+    d0().layout().show_desktop.unwrap()
+}
+#[allow(dead_code)]
+fn clock_rect() -> Rect {
+    d0().clock_rect()
+}
+#[allow(dead_code)]
+fn volume_rect() -> Rect {
+    d0().volume_rect()
+}
+fn menu_rect() -> Rect {
+    d0().menu().0
+}
+fn app_row(i: usize) -> Rect {
+    d0().menu().app_row(i)
+}
+#[allow(dead_code)]
+fn place_row(i: usize) -> Rect {
+    d0().menu().place_row(i)
+}
+#[allow(dead_code)]
+fn footer() -> Rect {
+    d0().menu().footer()
+}
+fn footer_buttons() -> [Rect; 2] {
+    d0().menu().footer_buttons()
+}
+
 fn screen() -> Vec<Color> {
     vec![0x123456; (w() * h()) as usize]
 }
@@ -67,7 +108,7 @@ fn a_window_and_its_content() {
 #[test]
 fn the_menu() {
     let mut d = Desktop::new();
-    d.pointer(10, h() - 10, true, 0);
+    d.pointer(10, h() - 10, true, false, 0);
     assert!(d.menu_open);
     let mut px = screen();
     render(&mut px, &d, full());
@@ -111,10 +152,10 @@ fn preview() {
     let mut d = Desktop::new();
     d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     d.add(Owner::Task(3), Kind::Paint, "paint", 320, 240).unwrap();
-    d.pointer(10, h() - 10, true, 0);
-    d.pointer(10, h() - 10, false, 0);
+    d.pointer(10, h() - 10, true, false, 0);
+    d.pointer(10, h() - 10, false, false, 0);
     let (x, y) = (app_row(1).x + 100, app_row(1).y + 10);
-    d.pointer(x, y, false, 0);
+    d.pointer(x, y, false, false, 0);
     let a = Assets::load();
     let s = Status { time: "14:32", date: "2026-12-16", volume: 80 };
     let mut px = screen();
@@ -151,4 +192,150 @@ fn a_full_hd_desktop_draws() {
     assert_eq!(px[1044 * 1920 + 960], LINE, "taskbar top line");
     assert!(!px.contains(&0x123456), "every pixel drawn");
     set_size(W, H);
+}
+
+mod taskbar_drawing {
+    use super::*;
+    use crate::taskbar::{Edge, Visibility};
+
+    fn with(f: impl Fn(&mut crate::taskbar::Config)) -> Desktop {
+        let mut d = Desktop::new();
+        let mut c = d.bar;
+        f(&mut c);
+        d.set_bar(c);
+        d
+    }
+
+    #[test]
+    fn launchers_and_their_marks() {
+        let mut d = Desktop::new();
+        d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        let mut px = screen();
+        render(&mut px, &d, full());
+        let l = d.layout();
+        let jyu = l.launcher(0);
+        assert_eq!(at(&px, jyu.x + 1, jyu.y + 1), BUTTON_BG, "the active app");
+        let m = l.mark(jyu, true);
+        assert_eq!(at(&px, m.x, m.y), accent());
+        let files = l.launcher(1);
+        assert_eq!(at(&px, files.x + 1, files.y + 1), PANEL);
+        let row: Vec<Color> = (files.y..files.bottom()).flat_map(|y| (files.x..files.right()).map(move |x| (x, y))).map(|(x, y)| at(&px, x, y)).collect();
+        assert!(row.contains(&bar::IDLE), "an idle icon");
+        assert!(!row.contains(&LINE), "no mark: not running");
+    }
+
+    #[test]
+    fn square_corners_by_default() {
+        let mut d = Desktop::new();
+        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        let mut px = screen();
+        render(&mut px, &d, full());
+        let f = d.get(id).unwrap().frame;
+        assert_eq!(at(&px, f.x, f.y), LINE);
+        assert_eq!(at(&px, w() - 1, h() - TASKBAR_H), LINE);
+    }
+
+    #[test]
+    fn rounded_corners() {
+        let mut d = with(|c| c.rounded = true);
+        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        let mut px = screen();
+        render(&mut px, &d, full());
+        let f = d.get(id).unwrap().frame;
+        for (x, y) in [(f.x, f.y), (f.right() - 1, f.y), (f.x, f.bottom() - 1), (f.right() - 1, f.bottom() - 1)] {
+            assert_ne!(at(&px, x, y), LINE, "corner {x},{y} is cut");
+            assert_ne!(at(&px, x, y), 0x00FF00);
+        }
+        assert_eq!(at(&px, f.x + f.w / 2, f.y), LINE, "the straight edge");
+        assert_eq!(at(&px, f.x + f.w / 2, f.bottom() - 1), LINE);
+        // The content's corners are cut too.
+        assert_ne!(at(&px, f.x + 1, f.bottom() - 2), 0x00FF00);
+        // The taskbar's top corners, and the bottom ones on the screen's edge stay.
+        let b = d.layout().bar;
+        assert_ne!(at(&px, 0, b.y), PANEL);
+        assert_ne!(at(&px, 0, b.y), accent());
+        assert_ne!(at(&px, w() - 1, b.y), LINE);
+        assert_eq!(at(&px, w() / 2, b.y), LINE);
+        assert_eq!(at(&px, 40, b.y), accent(), "the accent stays on the line");
+        // The menu.
+        let (bx, by) = (40, b.y + 10);
+        d.pointer(bx, by, true, false, 0);
+        d.pointer(bx, by, false, false, 0);
+        render(&mut px, &d, full());
+        let m = d.menu().0;
+        assert_ne!(at(&px, m.right() - 1, m.y), LINE);
+        assert_eq!(at(&px, m.x + m.w / 2, m.y), LINE);
+    }
+
+    #[test]
+    fn edit_mode_and_its_box() {
+        let mut d = Desktop::new();
+        d.set_editing(true);
+        let mut px = screen();
+        render(&mut px, &d, full());
+        let b = d.layout().bar;
+        assert_eq!(at(&px, 640, b.y), accent(), "the line in the accent");
+        let e = d.edit_box();
+        assert_eq!(at(&px, e.0.x + 100, e.0.y), accent(), "the box's top edge");
+        let bottom = e.edge(0);
+        assert_eq!(at(&px, bottom.x + 2, bottom.y + 2), HOVER, "bottom is chosen");
+        let top = e.edge(1);
+        assert_eq!(at(&px, top.x + 2, top.y + 2), BLACK);
+        assert_eq!(at(&px, e.done().x, e.done().y + 5), accent());
+        assert!(!px.contains(&0x123456));
+    }
+
+    #[test]
+    fn a_right_click_menu() {
+        let mut d = Desktop::new();
+        d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
+        let r = d.layout().launcher(0);
+        let (x, y) = (r.x + 10, r.y + 10);
+        d.pointer(x, y, false, true, 0);
+        d.pointer(x, y, false, false, 0);
+        let p = d.popup.unwrap();
+        let row = p.row(1);
+        d.pointer(row.x + 100, row.y + 10, false, false, 0);
+        let mut px = screen();
+        render(&mut px, &d, full());
+        assert_eq!(at(&px, row.right() - 2, row.y + 1), HOVER);
+        assert_eq!(at(&px, p.rect.x, p.rect.y + 10), LINE);
+        let sep = p.row(2).y - POPUP_SEP + 4;
+        assert_eq!(at(&px, p.rect.x + 50, sep), DARK_LINE);
+    }
+
+    #[test]
+    fn every_edge_size_and_corner_draws() {
+        for edge in [Edge::Bottom, Edge::Top, Edge::Left, Edge::Right] {
+            for size in [32, 47, 64] {
+                for rounded in [false, true] {
+                    let mut d = with(|c| {
+                        c.edge = edge;
+                        c.size = size;
+                        c.rounded = rounded;
+                        c.centred = size == 47;
+                    });
+                    d.add(Owner::Task(3), Kind::App, "clock", 200, 80).unwrap();
+                    d.set_editing(rounded);
+                    let mut px = screen();
+                    render(&mut px, &d, full());
+                    assert!(!px.contains(&0x123456), "{edge:?} {size} {rounded}");
+                    let l = d.layout();
+                    let line = l.line();
+                    let mid = (line.x + line.w / 2, line.y + line.h / 2);
+                    let want = if rounded { accent() } else { LINE };
+                    assert_eq!(at(&px, mid.0, mid.1), want, "{edge:?} {size}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_taskbar_is_a_line() {
+        let d = with(|c| c.visibility = Visibility::AutoHide);
+        let mut px = screen();
+        render(&mut px, &d, full());
+        assert_eq!(at(&px, 640, h() - 1), LINE);
+        assert_ne!(at(&px, 640, h() - 10), PANEL, "the wallpaper");
+    }
 }

@@ -1,0 +1,378 @@
+//! The taskbar, its right-click menus and its edit box, as in
+//! docs/mockups/taskbar.html.
+
+use super::round::{Under, Which, ALL};
+use super::*;
+use crate::taskbar::{
+    Edge, EditBox, Layout, EDGES, EDIT_FOOTER, EDIT_HEADER, VISIBILITIES, VISIBILITY_NAMES, WIDGETS,
+};
+
+pub const BAR_R: i32 = 8;
+pub const POPUP_R: i32 = 6;
+/// A launcher's icon: an app that is not running, running, with the keys.
+pub const IDLE: Color = 0xa8a8a8;
+pub const RUNNING: Color = 0xd9d9d9;
+pub const LAUNCHER_HOVER: Color = 0x1c1c1c;
+const HATCH: Color = 0x181818;
+
+/// The corners of the taskbar that face the screen's middle, and the one
+/// by the jiro button.
+fn bar_corners(edge: Edge) -> (Which, usize) {
+    match edge {
+        Edge::Bottom => ([true, true, false, false], 0),
+        Edge::Top => ([false, false, true, true], 2),
+        Edge::Left => ([false, true, false, true], 1),
+        Edge::Right => ([true, false, true, false], 0),
+    }
+}
+
+pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
+    if !l.shown {
+        c.fill(l.hidden_line(), LINE);
+        return;
+    }
+    let rounded = d.bar.rounded;
+    let (which, jiro_corner) = bar_corners(l.edge);
+    let under = rounded.then(|| Under::save(c, l.bar, BAR_R, which));
+    let line = if d.editing { accent() } else { LINE };
+    c.fill(l.bar, PANEL);
+    if d.editing {
+        hatch(c, l.inner());
+    }
+    c.fill(l.line(), line);
+    jiro_button(c, d, a, l, rounded);
+    launchers(c, d, a, l);
+    widgets(c, a, s, l);
+    if let Some(u) = under {
+        let mut border = [line; 4];
+        border[jiro_corner] = accent();
+        u.restore(c, border, None);
+    }
+}
+
+/// Edit mode: thin diagonal stripes.
+fn hatch(c: &mut Canvas, r: Rect) {
+    let clip = c.clip();
+    c.set_clip(clip.intersect(r));
+    let mut x = r.x - r.h.max(r.w);
+    while x < r.right() {
+        c.line(x, r.bottom(), x + r.h.max(r.w), r.bottom() - r.h.max(r.w), HATCH);
+        x += 8;
+    }
+    c.set_clip(clip);
+}
+
+fn jiro_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: bool) {
+    let j = l.jiro;
+    let line = l.line();
+    let bg = if d.menu_open { 0x2a2a2a } else { BUTTON_BG };
+    // The accent on the taskbar's line, one pixel past it when square.
+    let out = if rounded { 0 } else { 1 };
+    if l.vertical() {
+        c.fill(Rect::new(j.x, j.y, j.w, j.h - 1), bg);
+        c.fill(Rect::new(j.x, j.bottom() - 1, j.w, 1), LINE);
+        let x = if l.edge == Edge::Left { line.x - 1 + out } else { line.x - out };
+        c.fill(Rect::new(x, j.y, 2, j.h - 1), accent());
+        c.mask(j.x + (j.w - 24) / 2, j.y + (j.h - 1 - 24) / 2, &a.logo_24, WHITE, 255);
+        return;
+    }
+    c.fill(Rect::new(j.x, j.y, j.w - 1, j.h), bg);
+    c.fill(Rect::new(j.right() - 1, j.y, 1, j.h), LINE);
+    let y = if l.edge == Edge::Bottom { line.y - out } else { line.y - 1 + out };
+    c.fill(Rect::new(j.x, y, j.w - 1, 2), accent());
+    if d.bar.label {
+        c.mask(j.x + 10, j.y + (j.h - 24) / 2, &a.logo_24, WHITE, 255);
+        c.text(j.x + 42, j.y + (j.h - CELL_H) / 2, "jiro", WHITE, &a.font);
+    } else {
+        c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, WHITE, 255);
+    }
+}
+
+fn launchers(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout) {
+    let focused = d.focused();
+    let pinned = d.bar.pinned().len();
+    for (i, &s) in d.slots().as_slice().iter().enumerate() {
+        let r = l.launcher(i);
+        if r.is_empty() {
+            continue;
+        }
+        let running = d.slot_windows(s).count() > 0;
+        let active = focused.is_some() && d.slot_windows(s).any(|w| Some(w.id) == focused);
+        if d.moving() == Some(i) {
+            c.fill(r, 0x2a2a2a);
+        } else if active {
+            c.fill(r, BUTTON_BG);
+        } else if d.hover_launcher == Some(i) {
+            c.fill(r, LAUNCHER_HOVER);
+        }
+        let fg = if active {
+            WHITE
+        } else if running {
+            RUNNING
+        } else {
+            IDLE
+        };
+        let icon = match s {
+            Slot::App(item) => &a.menu[APPS.iter().position(|p| p.0 == item).unwrap_or(0)],
+            Slot::Window(_) => &a.bar[2],
+        };
+        c.mask(r.x + (r.w - icon.w as i32) / 2, r.y + (r.h - icon.h as i32) / 2, icon, fg, 255);
+        if running {
+            c.fill(l.mark(r, active), if active { accent() } else { LINE });
+        }
+        if d.editing && i < pinned {
+            dashed(c, r.inset(2), DIM);
+        }
+    }
+}
+
+/// A dashed outline: 3 pixels on, 3 off.
+pub fn dashed(c: &mut Canvas, r: Rect, colour: Color) {
+    let mut x = r.x;
+    while x < r.right() {
+        let w = 3.min(r.right() - x);
+        c.fill(Rect::new(x, r.y, w, 1), colour);
+        c.fill(Rect::new(x, r.bottom() - 1, w, 1), colour);
+        x += 6;
+    }
+    let mut y = r.y;
+    while y < r.bottom() {
+        let h = 3.min(r.bottom() - y);
+        c.fill(Rect::new(r.x, y, 1, h), colour);
+        c.fill(Rect::new(r.right() - 1, y, 1, h), colour);
+        y += 6;
+    }
+}
+
+fn widgets(c: &mut Canvas, a: &Assets, s: &Status, l: &Layout) {
+    // The line before each widget.
+    let sep = |c: &mut Canvas, r: Rect, colour: Color| {
+        if l.vertical() {
+            c.fill(Rect::new(r.x, r.y, r.w, 1), colour);
+        } else {
+            c.fill(Rect::new(r.x, r.y, 1, r.h), colour);
+        }
+    };
+    if let Some(v) = l.volume {
+        sep(c, v, DARK_LINE);
+        let icon = if s.volume == 0 { &a.volume_off } else { &a.volume };
+        c.mask(v.x + (v.w - icon.w as i32) / 2, v.y + (v.h - icon.h as i32) / 2, icon, TEXT, 255);
+    }
+    if let Some(k) = l.clock {
+        sep(c, k, DARK_LINE);
+        if l.vertical() {
+            let (hh, mm) = s.time.split_once(':').unwrap_or((s.time, ""));
+            let top = k.y + (k.h - 2 * CELL_H) / 2;
+            for (n, part) in [hh, mm].iter().enumerate() {
+                let x = k.x + (k.w - part.len() as i32 * CELL_W) / 2;
+                c.text(x, top + n as i32 * CELL_H, part, if n == 0 { TEXT_BRIGHT } else { DIM }, &a.font);
+            }
+        } else {
+            let top = k.y + (k.h - 2 * CELL_H) / 2;
+            let tw = s.time.len() as i32 * CELL_W;
+            let dw = s.date.len() as i32 * CELL_W;
+            c.text(k.right() - 12 - tw, top, s.time, TEXT_BRIGHT, &a.font);
+            c.text(k.right() - 12 - dw, top + CELL_H, s.date, DIM, &a.font);
+        }
+    }
+    if let Some(sd) = l.show_desktop {
+        sep(c, sd, LINE);
+    }
+}
+
+fn label(c: Choice) -> &'static str {
+    match c {
+        Choice::Open => "open",
+        Choice::OpenNew => "open new window",
+        Choice::Pin => "pin to taskbar",
+        Choice::Unpin => "unpin from taskbar",
+        Choice::Close => "close",
+        Choice::Edit => "edit taskbar…",
+        Choice::ShowDesktop => "show desktop",
+    }
+}
+
+/// The 12-pixel icon before a right-click menu row.
+fn glyph(c: &mut Canvas, x: i32, y: i32, ch: Choice, fg: Color) {
+    let pin = |c: &mut Canvas| {
+        c.fill(Rect::new(x + 3, y, 6, 5), fg);
+        c.fill(Rect::new(x + 1, y + 5, 10, 1), fg);
+        c.fill(Rect::new(x + 5, y + 6, 2, 6), fg);
+    };
+    match ch {
+        Choice::Open | Choice::OpenNew => {
+            c.frame(Rect::new(x, y + 1, 12, 10), fg);
+            c.fill(Rect::new(x, y + 1, 12, 3), fg);
+        }
+        Choice::Pin => pin(c),
+        Choice::Unpin => {
+            pin(c);
+            c.line(x, y, x + 11, y + 11, fg);
+        }
+        Choice::Close => {
+            c.line(x + 1, y + 1, x + 10, y + 10, fg);
+            c.line(x + 10, y + 1, x + 1, y + 10, fg);
+        }
+        Choice::Edit => {
+            c.line(x + 1, y + 10, x + 9, y + 2, fg);
+            c.line(x + 2, y + 11, x + 10, y + 3, fg);
+            c.fill(Rect::new(x, y + 11, 3, 1), fg);
+        }
+        Choice::ShowDesktop => {
+            c.frame(Rect::new(x, y + 1, 12, 8), fg);
+            c.fill(Rect::new(x + 3, y + 10, 6, 1), fg);
+        }
+    }
+}
+
+/// What a right-click menu's header says.
+fn target_name(d: &Desktop, t: Target) -> &str {
+    match t {
+        Target::Slot(Slot::App(item)) | Target::MenuApp(item) => task_name(item),
+        Target::Slot(Slot::Window(id)) => d.get(id).map_or("window", |w| w.title.as_str()),
+        Target::Bar => "taskbar",
+    }
+}
+
+/// A box drawn over the rest: shadow, border, corners.
+fn panel(c: &mut Canvas, d: &Desktop, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
+    let shade = shadow(c, r, d.bar.edge);
+    let under = d.bar.rounded.then(|| Under::save(c, r, radius, ALL));
+    c.fill(r, PANEL);
+    c.frame(r, LINE);
+    (under, shade)
+}
+
+pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
+    let r = p.rect;
+    let (under, shade) = panel(c, d, r, POPUP_R);
+    let clip = c.clip();
+    c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
+    let mut head = [0u8; 40];
+    let name = target_name(d, p.target);
+    let n = name.len().min(head.len() - 1);
+    head[0] = b'>';
+    head[1..1 + n].copy_from_slice(&name.as_bytes()[..n]);
+    let head = core::str::from_utf8(&head[..1 + n]).unwrap_or(">");
+    c.text(r.x + 12, r.y + POPUP_PAD + 4, head, DIM, &a.font);
+    c.set_clip(clip);
+    if let Some(s) = p.sep {
+        let y = p.row(s).y - POPUP_SEP + 4;
+        c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE);
+    }
+    for (i, &ch) in p.choices().iter().enumerate() {
+        let row = p.row(i);
+        let on = p.hover == Some(i);
+        if on {
+            c.fill(row, HOVER);
+        }
+        let fg = if on { BLACK } else { TEXT };
+        glyph(c, row.x + 11, row.y + 8, ch, if on { BLACK } else { DIM });
+        c.text(row.x + 33, row.y + 6, label(ch), fg, &a.font);
+        if let (Choice::Close, Target::Slot(s)) = (ch, p.target) {
+            let n = d.slot_windows(s).count();
+            let note = if n == 1 { "1 window" } else { "windows" };
+            let mut buf = [0u8; 12];
+            let note = if n > 1 && n < 10 {
+                buf[0] = b'0' + n as u8;
+                buf[1..9].copy_from_slice(b" windows");
+                core::str::from_utf8(&buf[..9]).unwrap_or(note)
+            } else {
+                note
+            };
+            let x = row.right() - 12 - note.len() as i32 * CELL_W;
+            c.text(x, row.y + 6, note, if on { DARK_LINE } else { GREY }, &a.font);
+        }
+    }
+    if let Some(u) = under {
+        u.restore(c, [LINE; 4], shade);
+    }
+}
+
+/// Two or more buttons in a row, one chosen.
+fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+    c.fill(r, if on { HOVER } else { BLACK });
+    c.frame(r, if on { HOVER } else { DARK_LINE });
+    let x = r.x + (r.w - text.len() as i32 * CELL_W) / 2;
+    c.text(x, r.y + (r.h - CELL_H) / 2, text, if on { BLACK } else { TEXT }, &a.font);
+}
+
+fn radio(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+    let (cx, cy) = (r.x + 7, r.y + r.h / 2);
+    c.disc(cx, cy, 7, LINE);
+    c.disc(cx, cy, 6, BLACK);
+    if on {
+        c.disc(cx, cy, 3, accent());
+    }
+    c.text(r.x + 22, r.y + (r.h - CELL_H) / 2, text, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+}
+
+fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+    let b = Rect::new(r.x, r.y + (r.h - 14) / 2, 14, 14);
+    c.fill(b, BLACK);
+    c.frame(b, LINE);
+    if on {
+        c.fill(b.inset(3), accent());
+    }
+    c.text(r.x + 22, r.y + (r.h - CELL_H) / 2, text, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+}
+
+pub const EDIT_ROWS: [&str; 6] = ["position", "height", "visibility", "launchers", "widgets", "corners"];
+
+pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
+    let e: EditBox = d.edit_box();
+    let r = e.0;
+    let cfg = &d.bar;
+    let (under, shade) = panel(c, d, r, BAR_R);
+    c.fill(Rect::new(r.x, r.y, r.w, 2), accent());
+    let hy = r.y + 2 + (EDIT_HEADER - CELL_H) / 2;
+    c.text(r.x + 16, hy, ">edit taskbar", TEXT_BRIGHT, &a.font);
+    let hint = "drag a launcher to move it";
+    c.text(r.right() - 16 - hint.len() as i32 * CELL_W, hy, hint, DIM, &a.font);
+    c.fill(Rect::new(r.x + 1, r.y + 2 + EDIT_HEADER - 1, r.w - 2, 1), DARK_LINE);
+    for (i, name) in EDIT_ROWS.iter().enumerate() {
+        let row = e.row(i as i32);
+        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, name, DIM, &a.font);
+    }
+    for (i, (edge, name)) in EDGES.iter().enumerate() {
+        segment(c, a, e.edge(i), name, cfg.edge == *edge);
+    }
+    // The height slider.
+    let t = e.track();
+    let span = taskbar::MAX_SIZE - taskbar::MIN_SIZE;
+    let kx = t.x + (cfg.size - taskbar::MIN_SIZE) * t.w / span;
+    c.fill(Rect::new(t.x, t.y + 6, t.w, 2), DARK_LINE);
+    c.fill(Rect::new(t.x, t.y + 6, kx - t.x, 2), accent());
+    c.fill(Rect::new(kx - 5, t.y, 10, t.h), TEXT);
+    let mut px = *b"00 px";
+    px[0] = b'0' + (cfg.size / 10) as u8;
+    px[1] = b'0' + (cfg.size % 10) as u8;
+    c.text(t.right() + 14, t.y - 1, core::str::from_utf8(&px).unwrap_or(""), TEXT, &a.font);
+    c.text(t.x - 32, t.y - 1, "32", GREY, &a.font);
+    for (i, (v, _)) in VISIBILITIES.iter().enumerate() {
+        radio(c, a, e.visibility(i), VISIBILITY_NAMES[i], cfg.visibility == *v);
+    }
+    segment(c, a, e.align(0), "left", !cfg.centred);
+    segment(c, a, e.align(1), "centre", cfg.centred);
+    let on = [cfg.label, cfg.volume, cfg.clock, cfg.show_desktop];
+    for (i, (_, name)) in WIDGETS.iter().enumerate() {
+        check(c, a, e.widget(i), name, on[i]);
+    }
+    segment(c, a, e.corners(0), "square", !cfg.rounded);
+    segment(c, a, e.corners(1), "rounded", cfg.rounded);
+    // Footer.
+    let fy = r.bottom() - EDIT_FOOTER;
+    c.fill(Rect::new(r.x + 1, fy, r.w - 2, 1), DARK_LINE);
+    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, "right-click a launcher to unpin it", DIM, &a.font);
+    let more = e.more();
+    c.fill(more, BLACK);
+    c.frame(more, DARK_LINE);
+    c.text(more.x + 6, more.y + 6, "more settings…", GREY, &a.font);
+    let done = e.done();
+    c.fill(done, BLACK);
+    c.frame(done, accent());
+    c.text(done.x + (done.w - 4 * CELL_W) / 2, done.y + 6, "done", TEXT_BRIGHT, &a.font);
+    if let Some(u) = under {
+        u.restore(c, [accent(), accent(), LINE, LINE], shade);
+    }
+}

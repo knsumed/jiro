@@ -23,5 +23,6 @@ pub mod mouse;
 pub mod screen;
 pub mod services;
 pub mod sha256;
+pub mod taskbar;
 pub mod tasks;
 pub mod usb;

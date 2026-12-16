@@ -196,6 +196,11 @@ pub fn init(
         crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
     }
     let mut desktop = Desktop::new();
+    // The taskbar as it was left.
+    let mut saved = [0u8; kiro::taskbar::FILE_MAX];
+    if let Ok(n) = disk::files().read(kiro::taskbar::PATH, 0, &mut saved) {
+        desktop.set_bar(kiro::taskbar::Config::parse(&saved[..n]));
+    }
     let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
     let now = rtc::now();
     let ui = Ui {
@@ -313,7 +318,7 @@ pub fn poll() {
             }
             continue;
         }
-        let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, now);
+        let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, p.right, now);
         act(ui, action);
     }
     if now >= ui.next_clock {
@@ -322,7 +327,8 @@ pub fn poll() {
         if t.time() != ui.time || t.date() != ui.date {
             ui.time = t.time();
             ui.date = t.date();
-            ui.desktop.damage(desktop::clock_rect());
+            let r = ui.desktop.clock_rect();
+            ui.desktop.damage(r);
             if matches!(ui.gate, Some(Gate::Login(..))) {
                 ui.desktop.damage(login::clock());
             }
@@ -330,7 +336,8 @@ pub fn poll() {
     }
     if sound::volume() != ui.volume {
         ui.volume = sound::volume();
-        ui.desktop.damage(desktop::volume_rect());
+        let r = ui.desktop.volume_rect();
+        ui.desktop.damage(r);
     }
     install_step(ui);
     cells_changed(ui);
@@ -491,6 +498,13 @@ fn act(ui: &mut Ui, action: Action) {
             type_for_jsh(ui, "cd /jiro/system\nls\n");
         }
         Action::Open(_) => {}
+        Action::TaskbarChanged => {
+            let mut out = [0u8; kiro::taskbar::FILE_MAX];
+            let n = ui.desktop.bar.write(&mut out);
+            if disk::files().write(kiro::taskbar::PATH, &out[..n]).is_err() {
+                crate::console::program_write("taskbar: settings not saved\n");
+            }
+        }
         Action::Restart => restart(),
         Action::ShutDown => {
             shut_down();

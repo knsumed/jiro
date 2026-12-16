@@ -123,11 +123,17 @@ x, y, out = 640, 400, []
 for a in sys.argv[1:]:
     if "," in a:
         nx, ny = map(int, a.split(","))
-        out.append(f"mon:mouse_move:{nx - x}:{ny - y}")
+        # Long moves go in steps: QEMU loses some of a PS/2 move past 255.
+        steps = max(1, (max(abs(nx - x), abs(ny - y)) + 199) // 200)
+        for k in range(1, steps + 1):
+            sx, sy = x + (nx - x) * k // steps, y + (ny - y) * k // steps
+            px, py = x + (nx - x) * (k - 1) // steps, y + (ny - y) * (k - 1) // steps
+            out.append(f"mon:mouse_move:{sx - px}:{sy - py}")
         x, y = nx, ny
     elif a == "down": out.append("mon:mouse_button:1")
     elif a == "up": out.append("mon:mouse_button:0")
     elif a == "click": out += ["mon:mouse_button:1", "mon:mouse_button:0", "pause1"]
+    elif a == "rclick": out += ["mon:mouse_button:2", "mon:mouse_button:0", "pause1"]
     elif a == "dclick": out += ["mon:mouse_button:1", "mon:mouse_button:0"] * 2 + ["pause1"]
     else: out.append(a)
 print(" ".join(out))' "$@"
@@ -230,6 +236,40 @@ serial_has graphics "late window 0"
 pixel g-late 312 70 e8331c
 serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
+
+# taskbar: unpin paint from its launcher's right-click menu, then the
+# taskbar's own menu, edit mode: rounded corners, the top edge, done. The
+# settings are in /jiro/system/taskbar.txt and stay after a restart.
+cp build/graphics-disk.img build/taskbar-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img taskbar \
+  $(mouse 188,782 rclick shot:tb-popup 250,745 click pause1 shot:tb-unpinned \
+    600,782 rclick 650,718 click pause1 shot:tb-edit 574,690 click 574,504 click pause1 shot:tb-edit-top \
+    898,326 click pause1 shot:tb-top 700,400) $(keys "cat /jiro/system/taskbar.txt")
+pixel tb-popup 175 700 0d0d0d
+pixel tb-popup 170 700 8a8a8a
+pixel tb-unpinned 175 700 0d0d0d not
+pixel tb-edit 640 764 e8331c
+pixel tb-edit 600 450 e8331c
+pixel tb-edit-top 640 35 e8331c
+pixel tb-top 640 10 0d0d0d
+pixel tb-top 640 35 8a8a8a
+pixel tb-top 640 790 0d0d0d not
+pixel tb-top 1279 35 8a8a8a not
+for line in "edge top" "corners rounded" "pinned jyu files edit browser settings"; do
+  serial_has taskbar "$line"
+done
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img taskbar2 shot:tb-again \
+  $(mouse 600,18 rclick 650,78 click 498,96 click pause1 898,740 click 112,782 pause1 rclick 200,709 pause1 shot:tb-round-popup)
+pixel tb-again 640 10 0d0d0d
+pixel tb-again 640 35 8a8a8a
+pixel tb-again 320 93 8a8a8a
+pixel tb-again 300 93 8a8a8a not
+pixel tb-round-popup 640 764 8a8a8a
+pixel tb-round-popup 150 639 8a8a8a
+pixel tb-round-popup 94 639 8a8a8a not
+pixel tb-round-popup 300 709 d9d9d9
 
 # uefi: jiro-boot for UEFI (OVMF) from the files of build/esp: the desktop
 # on the firmware's screen, the files in memory, and a change that stays

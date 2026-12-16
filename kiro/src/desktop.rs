@@ -1,7 +1,7 @@
-//! The desktop: windows, which is on top, the jiro menu and the taskbar,
-//! and what a pointer move or click does to them (the desktop itself has
-//! no icons). The
-//! look is docs/mockups/desktop.html; drawing is in `draw`.
+//! The desktop: windows, which is on top, the jiro menu and the taskbar
+//! (its launchers, right-click menus and edit mode), and what a pointer
+//! move or click does to them (the desktop itself has no icons). The look
+//! is docs/mockups/desktop.html and taskbar.html; drawing is in `draw`.
 //!
 //! Pure bookkeeping: the caller feeds pointer and time, takes the damaged
 //! rectangle and redraws it, and acts on the returned `Action`.
@@ -9,6 +9,7 @@
 pub mod draw;
 
 use crate::gfx::Rect;
+use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
 
 /// The screen size kiro starts with (QEMU's adapter), and the limits.
 pub const W: i32 = 1280;
@@ -61,7 +62,8 @@ pub fn fit(w: u32, h: u32) -> Option<(i32, i32)> {
     }
     Some((w.min(MAX_W) as i32, h.min(MAX_H) as i32))
 }
-pub const TASKBAR_H: i32 = 36;
+/// The taskbar's height when nothing else is chosen.
+pub const TASKBAR_H: i32 = taskbar::DEFAULT_SIZE;
 pub const MAX_WINDOWS: usize = 8;
 pub const TITLE_MAX: usize = 24;
 /// Title bar height, inside the 1-pixel border, and its bottom line.
@@ -71,10 +73,6 @@ pub const BUTTON: i32 = 16;
 pub const KEEP_VISIBLE: i32 = 24;
 
 pub const MENU_W: i32 = 400;
-pub const JIRO_BUTTON_W: i32 = 88;
-pub const SHOW_DESKTOP_W: i32 = 10;
-pub const CLOCK_W: i32 = 104;
-pub const VOLUME_W: i32 = 28;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
@@ -197,10 +195,6 @@ const APPS_H: i32 = 10 + LABEL_H + APPS.len() as i32 * APP_ROW_H + 6;
 const PLACES_H: i32 = 1 + 8 + LABEL_H + PLACES.len() as i32 * PLACE_ROW_H + 8;
 pub const MENU_H: i32 = 1 + MENU_HEADER_H + 1 + APPS_H + PLACES_H + 1 + MENU_FOOTER_H;
 
-pub fn menu_rect() -> Rect {
-    Rect::new(0, h() - TASKBAR_H - MENU_H, MENU_W, MENU_H)
-}
-
 /// Rows of the menu that can be clicked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Row {
@@ -210,68 +204,167 @@ pub enum Row {
     ShutDown,
 }
 
-pub fn app_row(i: usize) -> Rect {
-    let m = menu_rect();
-    Rect::new(m.x, m.y + 1 + MENU_HEADER_H + 1 + 10 + LABEL_H + i as i32 * APP_ROW_H, MENU_W - 1, APP_ROW_H)
-}
+/// The jiro menu, where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Menu(pub Rect);
 
-pub fn place_row(i: usize) -> Rect {
-    let m = menu_rect();
-    let top = m.y + 1 + MENU_HEADER_H + 1 + APPS_H + 1 + 8 + LABEL_H;
-    Rect::new(m.x, top + i as i32 * PLACE_ROW_H, MENU_W - 1, PLACE_ROW_H)
-}
+impl Menu {
+    pub fn app_row(&self, i: usize) -> Rect {
+        let m = self.0;
+        Rect::new(m.x, m.y + 1 + MENU_HEADER_H + 1 + 10 + LABEL_H + i as i32 * APP_ROW_H, MENU_W - 1, APP_ROW_H)
+    }
 
-pub fn footer() -> Rect {
-    let m = menu_rect();
-    Rect::new(m.x, m.bottom() - MENU_FOOTER_H, MENU_W, MENU_FOOTER_H)
-}
+    pub fn place_row(&self, i: usize) -> Rect {
+        let m = self.0;
+        let top = m.y + 1 + MENU_HEADER_H + 1 + APPS_H + 1 + 8 + LABEL_H;
+        Rect::new(m.x, top + i as i32 * PLACE_ROW_H, MENU_W - 1, PLACE_ROW_H)
+    }
 
-/// The two footer buttons: restart, shut down.
-pub fn footer_buttons() -> [Rect; 2] {
-    let f = footer();
-    let y = f.y + 12;
-    let shut = Rect::new(MENU_W - 16 - (12 + 12 + 8 + 9 * 8 + 12), y, 12 + 12 + 8 + 9 * 8 + 12, 28);
-    let restart = Rect::new(shut.x - 8 - (12 + 12 + 8 + 7 * 8 + 12), y, 12 + 12 + 8 + 7 * 8 + 12, 28);
-    [restart, shut]
-}
+    pub fn footer(&self) -> Rect {
+        let m = self.0;
+        Rect::new(m.x, m.bottom() - MENU_FOOTER_H, MENU_W, MENU_FOOTER_H)
+    }
 
-pub fn row_rect(row: Row) -> Rect {
-    match row {
-        Row::App(i) => app_row(i),
-        Row::Place(i) => place_row(i),
-        Row::Restart => footer_buttons()[0],
-        Row::ShutDown => footer_buttons()[1],
+    /// The two footer buttons: restart, shut down.
+    pub fn footer_buttons(&self) -> [Rect; 2] {
+        let f = self.footer();
+        let y = f.y + 12;
+        let shut_w = 12 + 12 + 8 + 9 * 8 + 12;
+        let restart_w = 12 + 12 + 8 + 7 * 8 + 12;
+        let shut = Rect::new(f.x + MENU_W - 16 - shut_w, y, shut_w, 28);
+        let restart = Rect::new(shut.x - 8 - restart_w, y, restart_w, 28);
+        [restart, shut]
+    }
+
+    pub fn row_rect(&self, row: Row) -> Rect {
+        match row {
+            Row::App(i) => self.app_row(i),
+            Row::Place(i) => self.place_row(i),
+            Row::Restart => self.footer_buttons()[0],
+            Row::ShutDown => self.footer_buttons()[1],
+        }
+    }
+
+    pub fn row_at(&self, x: i32, y: i32) -> Option<Row> {
+        let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place));
+        rows.chain([Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
     }
 }
 
-fn menu_row_at(x: i32, y: i32) -> Option<Row> {
-    let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place));
-    rows.chain([Row::Restart, Row::ShutDown]).find(|&r| row_rect(r).contains(x, y))
+/// What a launcher on the taskbar stands for: an app (pinned, or running
+/// and not pinned), or a window of a program that is not an app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Slot {
+    App(Item),
+    Window(u32),
 }
 
-pub fn taskbar() -> Rect {
-    Rect::new(0, h() - TASKBAR_H, w(), TASKBAR_H)
+pub const MAX_SLOTS: usize = taskbar::MAX_PINNED + MAX_WINDOWS;
+
+#[derive(Clone, Copy)]
+pub struct Slots {
+    s: [Slot; MAX_SLOTS],
+    n: usize,
 }
 
-pub fn jiro_button() -> Rect {
-    Rect::new(0, h() - TASKBAR_H, JIRO_BUTTON_W, TASKBAR_H)
+impl Slots {
+    pub fn as_slice(&self) -> &[Slot] {
+        &self.s[..self.n]
+    }
+
+    fn push(&mut self, s: Slot) {
+        if self.n < MAX_SLOTS && !self.as_slice().contains(&s) {
+            self.s[self.n] = s;
+            self.n += 1;
+        }
+    }
 }
 
-pub fn show_desktop_button() -> Rect {
-    Rect::new(w() - SHOW_DESKTOP_W, h() - TASKBAR_H, SHOW_DESKTOP_W, TASKBAR_H)
+/// The app a window belongs to, if it is one.
+pub fn item_of(kind: Kind) -> Option<Item> {
+    match kind {
+        Kind::Jyu => Some(Item::Jyu),
+        Kind::Paint => Some(Item::Paint),
+        Kind::App => None,
+    }
 }
 
-pub fn clock_rect() -> Rect {
-    Rect::new(w() - SHOW_DESKTOP_W - CLOCK_W, h() - TASKBAR_H, CLOCK_W, TASKBAR_H)
+/// What a right-click menu was opened on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Slot(Slot),
+    /// An app in the jiro menu.
+    MenuApp(Item),
+    /// The taskbar, between launchers.
+    Bar,
 }
 
-pub fn volume_rect() -> Rect {
-    Rect::new(clock_rect().x - VOLUME_W - 16, h() - TASKBAR_H, VOLUME_W + 16, TASKBAR_H)
+/// The rows of a right-click menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Open,
+    OpenNew,
+    Pin,
+    Unpin,
+    Close,
+    Edit,
+    ShowDesktop,
 }
 
-/// Width of a window's taskbar button.
-pub fn task_button_w(title: &str) -> i32 {
-    10 + 14 + 8 + title.chars().count().min(TITLE_MAX) as i32 * 8 + 8 + 5 + 10
+pub const POPUP_W: i32 = 208;
+pub const POPUP_HEADER: i32 = 24;
+pub const POPUP_ROW: i32 = 28;
+pub const POPUP_PAD: i32 = 4;
+/// A separator: a line with 4 pixels above and below.
+pub const POPUP_SEP: i32 = 9;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Popup {
+    pub target: Target,
+    pub rect: Rect,
+    choices: [Choice; 4],
+    n: usize,
+    /// The separator goes before this choice.
+    pub sep: Option<usize>,
+    pub hover: Option<usize>,
+}
+
+impl Popup {
+    fn new(target: Target, choices: &[Choice], sep: Option<usize>) -> Popup {
+        let mut c = [Choice::Open; 4];
+        c[..choices.len()].copy_from_slice(choices);
+        let h = POPUP_PAD + POPUP_HEADER + choices.len() as i32 * POPUP_ROW + sep.map_or(0, |_| POPUP_SEP) + POPUP_PAD;
+        Popup { target, rect: Rect::new(0, 0, POPUP_W, h), choices: c, n: choices.len(), sep, hover: None }
+    }
+
+    pub fn choices(&self) -> &[Choice] {
+        &self.choices[..self.n]
+    }
+
+    pub fn row(&self, i: usize) -> Rect {
+        let r = self.rect;
+        let sep = if self.sep.is_some_and(|s| i >= s) { POPUP_SEP } else { 0 };
+        Rect::new(r.x + 1, r.y + POPUP_PAD + POPUP_HEADER + i as i32 * POPUP_ROW + sep, r.w - 2, POPUP_ROW)
+    }
+
+    pub fn row_at(&self, x: i32, y: i32) -> Option<usize> {
+        (0..self.n).find(|&i| self.row(i).contains(x, y))
+    }
+
+    fn area(&self) -> Rect {
+        self.rect.inset(-6)
+    }
+}
+
+/// The launcher being dragged in edit mode.
+#[derive(Clone, Copy)]
+struct Moving {
+    at: usize,
+    moved: bool,
+}
+
+pub fn task_name(item: Item) -> &'static str {
+    taskbar::app_name(item).unwrap_or("?")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,6 +379,8 @@ pub enum Action {
     Open(Item),
     Restart,
     ShutDown,
+    /// The taskbar's settings changed: save them.
+    TaskbarChanged,
 }
 
 #[derive(Clone, Copy)]
@@ -307,8 +402,21 @@ pub struct Desktop {
     /// The window whose content the left button went down in.
     held: Option<u32>,
     left: bool,
+    right: bool,
     pub pointer: (i32, i32),
     damage: Rect,
+    /// The taskbar's settings.
+    pub bar: Config,
+    /// A hiding taskbar the pointer brought out.
+    revealed: bool,
+    pub popup: Option<Popup>,
+    /// The taskbar's edit mode.
+    pub editing: bool,
+    moving: Option<Moving>,
+    /// The height slider is held.
+    sliding: bool,
+    /// The launcher under the pointer.
+    pub hover_launcher: Option<usize>,
 }
 
 impl Default for Desktop {
@@ -329,8 +437,16 @@ impl Desktop {
             drag: None,
             held: None,
             left: false,
+            right: false,
             pointer: (w() / 2, h() / 2),
             damage: Rect::EMPTY,
+            bar: Config::new(),
+            revealed: false,
+            popup: None,
+            editing: false,
+            moving: None,
+            sliding: false,
+            hover_launcher: None,
         }
     }
 
@@ -343,25 +459,113 @@ impl Desktop {
         self.damage = self.damage.union(r.intersect(Rect::new(0, 0, w(), h())));
     }
 
+    /// The whole taskbar, shown or not.
+    fn damage_bar(&mut self) {
+        let b = taskbar::layout(&self.bar, w(), h(), true, 0).bar;
+        // The corners of a rounded jiro button's accent line go past it.
+        self.damage(Rect::new(b.x - 1, b.y - 1, b.w + 2, b.h + 2));
+    }
+
+    /// New taskbar settings: everything moves.
+    pub fn set_bar(&mut self, c: Config) {
+        self.bar = c;
+        for slot in 0..MAX_WINDOWS {
+            if let Some(w) = self.windows[slot] {
+                let frame = self.clamped(w.frame);
+                self.windows[slot].as_mut().unwrap().frame = frame;
+            }
+        }
+        self.hover_launcher = None;
+        self.damage(Rect::new(0, 0, w(), h()));
+    }
+
+    /// The launchers: pinned apps, then running windows that are not.
+    pub fn slots(&self) -> Slots {
+        let mut s = Slots { s: [Slot::Window(0); MAX_SLOTS], n: 0 };
+        for &item in self.bar.pinned() {
+            s.push(Slot::App(item));
+        }
+        for w in self.windows.iter().flatten() {
+            s.push(match item_of(w.kind) {
+                Some(item) => Slot::App(item),
+                None => Slot::Window(w.id),
+            });
+        }
+        s
+    }
+
+    /// The windows a launcher stands for, bottom to top.
+    pub fn slot_windows(&self, s: Slot) -> impl Iterator<Item = &Window> + '_ {
+        self.windows().filter(move |w| match s {
+            Slot::App(item) => item_of(w.kind) == Some(item),
+            Slot::Window(id) => w.id == id,
+        })
+    }
+
+    /// A window covers where the taskbar goes.
+    fn covered(&self) -> bool {
+        let b = taskbar::layout(&self.bar, w(), h(), true, 0).bar;
+        self.windows().any(|w| !w.minimized && !w.frame.intersect(b).is_empty())
+    }
+
+    /// The taskbar shows (rather than a line on the edge).
+    pub fn shown(&self) -> bool {
+        match self.bar.visibility {
+            Visibility::Always => true,
+            _ if self.editing || self.menu_open || self.popup.is_some() || self.revealed => true,
+            Visibility::AutoHide => false,
+            Visibility::Dodge => !self.covered(),
+        }
+    }
+
+    pub fn layout(&self) -> Layout {
+        taskbar::layout(&self.bar, w(), h(), self.shown(), self.slots().n)
+    }
+
+    pub fn menu(&self) -> Menu {
+        Menu(self.layout().menu(MENU_W, MENU_H))
+    }
+
+    pub fn edit_box(&self) -> EditBox {
+        EditBox(self.layout().edit_box())
+    }
+
+    pub fn clock_rect(&self) -> Rect {
+        self.layout().clock.unwrap_or(Rect::EMPTY)
+    }
+
+    pub fn volume_rect(&self) -> Rect {
+        self.layout().volume.unwrap_or(Rect::EMPTY)
+    }
+
+    /// The launcher at `x, y`.
+    fn launcher_at(&self, l: &Layout, x: i32, y: i32) -> Option<usize> {
+        if !l.shown {
+            return None;
+        }
+        (0..self.slots().n).find(|&i| l.launcher(i).contains(x, y))
+    }
+
     /// Opens a window whose content is `w` x `h`. `None` if 8 are open.
     pub fn add(&mut self, owner: Owner, kind: Kind, title: &str, w: i32, h: i32) -> Option<u32> {
         let slot = self.windows.iter().position(|w| w.is_none())?;
         let (fw, fh) = (w + 2, h + TITLE_H + 3);
         let k = self.count as i32;
+        let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
         let (x, y) = match owner {
             Owner::Jyu => (300, 57),
             Owner::Task(_) => (160 + 32 * k, 90 + 32 * k),
         };
-        let frame = Rect::new(x, y, fw, fh);
+        let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
         self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false });
         self.order[self.count] = slot;
         self.count += 1;
-        let frame = self.clamped(slot, frame);
+        let frame = self.clamped(frame);
         self.windows[slot].as_mut().unwrap().frame = frame;
         self.damage(self.windows[slot].unwrap().area());
-        self.damage(taskbar());
+        self.damage_bar();
         Some(id)
     }
 
@@ -387,7 +591,7 @@ impl Desktop {
     pub fn remove(&mut self, id: u32) {
         let Some(slot) = self.slot(id) else { return };
         self.damage(self.windows[slot].unwrap().area());
-        self.damage(taskbar());
+        self.damage_bar();
         self.windows[slot] = None;
         let at = self.order[..self.count].iter().position(|&s| s == slot).unwrap();
         self.order.copy_within(at + 1..self.count, at);
@@ -397,6 +601,10 @@ impl Desktop {
         }
         if self.held == Some(id) {
             self.held = None;
+        }
+        // Its right-click menu goes with it.
+        if matches!(self.popup, Some(p) if p.target == Target::Slot(Slot::Window(id))) {
+            self.set_popup(None);
         }
     }
 
@@ -423,7 +631,7 @@ impl Desktop {
         self.order.copy_within(at + 1..self.count, at);
         self.order[self.count - 1] = slot;
         self.damage(self.windows[slot].unwrap().area());
-        self.damage(taskbar());
+        self.damage_bar();
     }
 
     pub fn minimize(&mut self, id: u32) {
@@ -432,7 +640,14 @@ impl Desktop {
             w.minimized = true;
             let area = w.area();
             self.damage(area);
-            self.damage(taskbar());
+            self.damage_bar();
+        }
+    }
+
+    fn minimize_all(&mut self) {
+        let ids: [Option<u32>; MAX_WINDOWS] = core::array::from_fn(|i| self.windows[i].map(|w| w.id));
+        for id in ids.into_iter().flatten() {
+            self.minimize(id);
         }
     }
 
@@ -447,48 +662,107 @@ impl Desktop {
     }
 
     /// The window frame at `frame`, moved so that enough of its title bar
-    /// stays on screen to grab it again.
-    fn clamped(&self, slot: usize, frame: Rect) -> Rect {
-        let _ = slot;
-        let x = frame.x.clamp(KEEP_VISIBLE - frame.w, w() - KEEP_VISIBLE);
-        let y = frame.y.clamp(0, h() - TASKBAR_H - TITLE_H - 2);
+    /// stays where windows go to grab it again.
+    fn clamped(&self, frame: Rect) -> Rect {
+        let work = taskbar::layout(&self.bar, w(), h(), true, 0).work;
+        let x = frame.x.clamp(work.x + KEEP_VISIBLE - frame.w, work.right() - KEEP_VISIBLE);
+        let y = frame.y.clamp(work.y, (work.bottom() - TITLE_H - 2).max(work.y));
         Rect::new(x, y, frame.w, frame.h)
-    }
-
-    /// The taskbar buttons of the windows, in the order they were opened.
-    /// When they do not all fit before the volume, each gets the same share.
-    pub fn task_buttons(&self) -> impl Iterator<Item = (Rect, &Window)> + '_ {
-        let start = JIRO_BUTTON_W + 6;
-        let room = volume_rect().x - 4 - start;
-        let want: i32 = self.windows.iter().flatten().map(|w| task_button_w(w.title.as_str()) + 4).sum();
-        let n = self.windows.iter().flatten().count().max(1) as i32;
-        let share = if want > room { Some(room / n - 4) } else { None };
-        let mut x = start;
-        self.windows.iter().flatten().map(move |w| {
-            let bw = share.unwrap_or_else(|| task_button_w(w.title.as_str()));
-            let r = Rect::new(x, h() - TASKBAR_H + 5, bw, 26);
-            x += bw + 4;
-            (r, w)
-        })
     }
 
     fn set_menu(&mut self, open: bool) {
         if self.menu_open != open {
             self.menu_open = open;
             self.hover = None;
-            let m = menu_rect();
-            self.damage(Rect::new(m.x, m.y - 6, m.w + 6, m.h + 6));
-            self.damage(jiro_button());
+            let m = self.menu().0;
+            self.damage(m.inset(-7));
+            self.damage_bar();
         }
     }
 
-    /// The pointer is at `x, y` (clamped to the screen) with the left
-    /// button `left` (down or up), at `now` ms.
-    pub fn pointer(&mut self, x: i32, y: i32, left: bool, _now: u64) -> Action {
+    fn set_popup(&mut self, p: Option<Popup>) {
+        if let Some(old) = self.popup {
+            self.damage(old.area());
+        }
+        if let Some(new) = p {
+            self.damage(new.area());
+        }
+        self.popup = p;
+    }
+
+    pub fn set_editing(&mut self, on: bool) {
+        if self.editing != on {
+            self.editing = on;
+            self.moving = None;
+            self.sliding = false;
+            self.set_menu(false);
+            self.set_popup(None);
+            let e = self.edit_box().0;
+            self.damage(e.inset(-6));
+            self.damage_bar();
+        }
+    }
+
+    /// The pointer is at `x, y` (clamped to the screen) with the left and
+    /// right buttons up or down, at `now` ms.
+    pub fn pointer(&mut self, x: i32, y: i32, left: bool, right: bool, _now: u64) -> Action {
         let (x, y) = (x.clamp(0, w() - 1), y.clamp(0, h() - 1));
+        let shown = self.shown();
+        let launchers = self.slots().n;
+        let action = self.pointer_at(x, y, left, right);
+        // A hiding taskbar comes out at its edge and goes when left.
+        if self.bar.visibility != Visibility::Always {
+            let l = taskbar::layout(&self.bar, w(), h(), true, 0);
+            if l.hidden_line().contains(x, y) {
+                self.revealed = true;
+            } else if !l.bar.contains(x, y) {
+                self.revealed = false;
+            }
+        }
+        if self.shown() != shown || self.slots().n != launchers {
+            self.damage_bar();
+        }
+        self.track_hover(x, y);
+        action
+    }
+
+    fn track_hover(&mut self, x: i32, y: i32) {
+        let l = self.layout();
+        let at = self.launcher_at(&l, x, y);
+        if at != self.hover_launcher {
+            for i in [self.hover_launcher, at].into_iter().flatten() {
+                self.damage(l.launcher(i));
+            }
+            self.hover_launcher = at;
+        }
+        if self.menu_open && self.popup.is_none() {
+            let m = self.menu();
+            let hover = m.row_at(x, y);
+            if hover != self.hover {
+                for r in [self.hover, hover].into_iter().flatten() {
+                    self.damage(m.row_rect(r));
+                }
+                self.hover = hover;
+            }
+        }
+        if let Some(mut p) = self.popup {
+            let hover = p.row_at(x, y);
+            if hover != p.hover {
+                for i in [p.hover, hover].into_iter().flatten() {
+                    self.damage(p.row(i));
+                }
+                p.hover = hover;
+                self.popup = Some(p);
+            }
+        }
+    }
+
+    fn pointer_at(&mut self, x: i32, y: i32, left: bool, right: bool) -> Action {
         self.pointer = (x, y);
         let pressed = left && !self.left;
+        let right_pressed = right && !self.right;
         self.left = left;
+        self.right = right;
         if let Some(d) = self.drag {
             if !left {
                 self.drag = None;
@@ -496,7 +770,7 @@ impl Desktop {
             }
             let slot = self.slot(d.id).unwrap();
             let old = self.windows[slot].unwrap().frame;
-            let new = self.clamped(slot, Rect::new(x - d.dx, y - d.dy, old.w, old.h));
+            let new = self.clamped(Rect::new(x - d.dx, y - d.dy, old.w, old.h));
             if new != old {
                 let w = self.windows[slot].as_mut().unwrap();
                 let before = w.area();
@@ -507,14 +781,11 @@ impl Desktop {
             }
             return Action::None;
         }
-        if self.menu_open {
-            let hover = menu_row_at(x, y);
-            if hover != self.hover {
-                for r in [self.hover, hover].into_iter().flatten() {
-                    self.damage(row_rect(r));
-                }
-                self.hover = hover;
-            }
+        if self.editing {
+            return self.edit_pointer(x, y, left, pressed, right_pressed);
+        }
+        if right_pressed {
+            return self.right_press(x, y);
         }
         if !left {
             self.held = None;
@@ -532,13 +803,24 @@ impl Desktop {
     }
 
     fn press(&mut self, x: i32, y: i32) -> Action {
+        if let Some(p) = self.popup {
+            if let Some(i) = p.row_at(x, y) {
+                return self.choose(p, p.choices()[i]);
+            }
+            if !p.rect.contains(x, y) {
+                self.set_popup(None);
+            }
+            return Action::None;
+        }
+        let l = self.layout();
         if self.menu_open {
-            if jiro_button().contains(x, y) {
+            let m = self.menu();
+            if l.shown && l.jiro.contains(x, y) {
                 self.set_menu(false);
                 return Action::None;
             }
-            if menu_rect().contains(x, y) {
-                let action = match menu_row_at(x, y) {
+            if m.0.contains(x, y) {
+                let action = match m.row_at(x, y) {
                     Some(Row::App(i)) if !APPS[i].0.later() => Action::Open(APPS[i].0),
                     Some(Row::Place(i)) => Action::Open(PLACES[i].0),
                     Some(Row::Restart) => Action::Restart,
@@ -551,8 +833,8 @@ impl Desktop {
             self.set_menu(false);
             return Action::None;
         }
-        if taskbar().contains(x, y) {
-            return self.press_taskbar(x, y);
+        if l.shown && l.bar.contains(x, y) {
+            return self.press_taskbar(&l, x, y);
         }
         let hit = self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().copied();
         if let Some(w) = hit {
@@ -579,28 +861,240 @@ impl Desktop {
         Action::None
     }
 
-    fn press_taskbar(&mut self, x: i32, y: i32) -> Action {
-        if jiro_button().contains(x, y) {
+    fn press_taskbar(&mut self, l: &Layout, x: i32, y: i32) -> Action {
+        if l.jiro.contains(x, y) {
             self.set_menu(true);
             return Action::None;
         }
-        if show_desktop_button().contains(x, y) {
-            let ids: [Option<u32>; MAX_WINDOWS] = core::array::from_fn(|i| self.windows[i].map(|w| w.id));
-            for id in ids.into_iter().flatten() {
-                self.minimize(id);
+        if l.show_desktop.is_some_and(|r| r.contains(x, y)) {
+            self.minimize_all();
+            return Action::None;
+        }
+        match self.launcher_at(l, x, y) {
+            Some(i) => self.launch(self.slots().as_slice()[i]),
+            None => Action::None,
+        }
+    }
+
+    /// A launcher's left click: open the app, or show or hide its window.
+    fn launch(&mut self, s: Slot) -> Action {
+        let focused = self.focused();
+        let top = self.slot_windows(s).last().map(|w| w.id);
+        let has_focus = focused.is_some() && self.slot_windows(s).any(|w| Some(w.id) == focused);
+        match (top, s) {
+            (None, Slot::App(item)) if !item.later() => Action::Open(item),
+            (None, _) => Action::None,
+            (Some(_), _) if has_focus => {
+                self.minimize(focused.unwrap());
+                Action::None
+            }
+            (Some(id), _) => {
+                self.raise(id);
+                Action::None
+            }
+        }
+    }
+
+    fn right_press(&mut self, x: i32, y: i32) -> Action {
+        if let Some(p) = self.popup {
+            if !p.rect.contains(x, y) {
+                self.set_popup(None);
             }
             return Action::None;
         }
-        let hit = self.task_buttons().find(|(r, _)| r.contains(x, y)).map(|(_, w)| (w.id, w.minimized));
-        if let Some((id, minimized)) = hit {
-            if !minimized && self.focused() == Some(id) {
-                self.minimize(id);
-            } else {
-                self.raise(id);
+        if self.menu_open {
+            let m = self.menu();
+            if let Some(Row::App(i)) = m.row_at(x, y) {
+                let item = APPS[i].0;
+                let pin = if self.bar.is_pinned(item) { Choice::Unpin } else { Choice::Pin };
+                let mut p = if item.later() {
+                    Popup::new(Target::MenuApp(item), &[pin], None)
+                } else {
+                    Popup::new(Target::MenuApp(item), &[Choice::Open, pin], None)
+                };
+                p.rect = on_screen(Rect::new(x, y, p.rect.w, p.rect.h));
+                self.set_popup(Some(p));
             }
+            return Action::None;
         }
+        let l = self.layout();
+        if !l.shown || !l.bar.contains(x, y) {
+            return Action::None;
+        }
+        let mut p = match self.launcher_at(&l, x, y) {
+            Some(i) => {
+                let s = self.slots().as_slice()[i];
+                let running = self.slot_windows(s).count() > 0;
+                let mut c = [Choice::Open; 3];
+                let mut n = 0;
+                if let Slot::App(item) = s {
+                    if !item.later() {
+                        c[n] = Choice::OpenNew;
+                        n += 1;
+                    }
+                    c[n] = if self.bar.is_pinned(item) { Choice::Unpin } else { Choice::Pin };
+                    n += 1;
+                }
+                let sep = (running && n > 0).then_some(n);
+                if running {
+                    c[n] = Choice::Close;
+                    n += 1;
+                }
+                if n == 0 {
+                    return Action::None;
+                }
+                let mut p = Popup::new(Target::Slot(s), &c[..n], sep);
+                p.rect = l.beside(l.launcher(i), p.rect.w, p.rect.h);
+                p
+            }
+            None => {
+                let mut p = Popup::new(Target::Bar, &[Choice::Edit, Choice::ShowDesktop], None);
+                p.rect = l.beside(Rect::new(x, y, 0, 0), p.rect.w, p.rect.h);
+                p
+            }
+        };
+        p.hover = p.row_at(x, y);
+        self.set_popup(Some(p));
         Action::None
     }
+
+    /// A right-click menu's row was clicked.
+    fn choose(&mut self, p: Popup, c: Choice) -> Action {
+        self.set_popup(None);
+        let item = match p.target {
+            Target::Slot(Slot::App(item)) | Target::MenuApp(item) => Some(item),
+            _ => None,
+        };
+        match (c, item) {
+            (Choice::Open | Choice::OpenNew, Some(item)) => {
+                self.set_menu(false);
+                Action::Open(item)
+            }
+            (Choice::Pin, Some(item)) => {
+                self.bar.pin(item);
+                self.damage_bar();
+                self.damage_menu_row(item);
+                Action::TaskbarChanged
+            }
+            (Choice::Unpin, Some(item)) => {
+                self.bar.unpin(item);
+                self.hover_launcher = None;
+                self.damage_bar();
+                self.damage_menu_row(item);
+                Action::TaskbarChanged
+            }
+            (Choice::Close, _) => match p.target {
+                Target::Slot(s) => match self.slot_windows(s).last() {
+                    Some(w) => Action::Close(w.id),
+                    None => Action::None,
+                },
+                _ => Action::None,
+            },
+            (Choice::Edit, _) => {
+                self.set_editing(true);
+                Action::None
+            }
+            (Choice::ShowDesktop, _) => {
+                self.minimize_all();
+                Action::None
+            }
+            _ => Action::None,
+        }
+    }
+
+    fn damage_menu_row(&mut self, item: Item) {
+        if let Some(i) = APPS.iter().position(|a| a.0 == item) {
+            if self.menu_open {
+                let r = self.menu().app_row(i);
+                self.damage(r);
+            }
+        }
+    }
+
+    /// The pointer in edit mode: the edit box, and dragging launchers.
+    fn edit_pointer(&mut self, x: i32, y: i32, left: bool, pressed: bool, right_pressed: bool) -> Action {
+        let l = self.layout();
+        let pinned = self.bar.pinned().len();
+        if right_pressed {
+            if let Some(i) = self.launcher_at(&l, x, y).filter(|&i| i < pinned) {
+                let item = self.bar.pinned()[i];
+                self.bar.unpin(item);
+                self.damage_bar();
+                return Action::TaskbarChanged;
+            }
+            return Action::None;
+        }
+        if self.sliding {
+            let size = self.edit_box().size_at(x);
+            if size != self.bar.size {
+                let mut c = self.bar;
+                c.size = size;
+                self.set_bar(c);
+            }
+            if !left {
+                self.sliding = false;
+                return Action::TaskbarChanged;
+            }
+            return Action::None;
+        }
+        if let Some(m) = self.moving {
+            if !left {
+                self.moving = None;
+                self.damage_bar();
+                return if m.moved { Action::TaskbarChanged } else { Action::None };
+            }
+            if let Some(to) = self.launcher_at(&l, x, y).filter(|&i| i < pinned && i != m.at) {
+                self.bar.move_pinned(m.at, to);
+                self.moving = Some(Moving { at: to, moved: true });
+                self.damage_bar();
+            }
+            return Action::None;
+        }
+        if !pressed {
+            return Action::None;
+        }
+        let e = self.edit_box();
+        if e.0.contains(x, y) {
+            return match e.control_at(x, y) {
+                Some(Control::Done) => {
+                    self.set_editing(false);
+                    Action::None
+                }
+                Some(Control::More) | None => Action::None,
+                Some(Control::Size) => {
+                    self.sliding = true;
+                    self.edit_pointer(x, y, true, false, false)
+                }
+                Some(c) => {
+                    let mut new = self.bar;
+                    if !new.set(c) {
+                        return Action::None;
+                    }
+                    self.set_bar(new);
+                    Action::TaskbarChanged
+                }
+            };
+        }
+        if l.bar.contains(x, y) {
+            if let Some(i) = self.launcher_at(&l, x, y).filter(|&i| i < pinned) {
+                self.moving = Some(Moving { at: i, moved: false });
+                self.damage_bar();
+            }
+            return Action::None;
+        }
+        self.set_editing(false);
+        Action::None
+    }
+
+    /// The launcher being moved in edit mode.
+    pub fn moving(&self) -> Option<usize> {
+        self.moving.map(|m| m.at)
+    }
+}
+
+/// `r` moved onto the screen.
+fn on_screen(r: Rect) -> Rect {
+    Rect::new(r.x.clamp(0, (w() - r.w).max(0)), r.y.clamp(0, (h() - r.h).max(0)), r.w, r.h)
 }
 
 #[cfg(test)]

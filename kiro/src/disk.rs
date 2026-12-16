@@ -234,16 +234,21 @@ fn partition(ata: Ata) -> Option<Drive> {
     Some(Drive::Part { ata, start, sectors })
 }
 
-static mut TARGET_TABLE: Table = Table::new();
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// The table of the jfs the installer makes. Once per boot.
+/// The table of the jfs the installer makes, in memory taken for it (not
+/// in kiro's image, which has little room). Once per boot.
 pub fn target_table() -> Option<&'static mut Table> {
     if TARGET_TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    // SAFETY: taken once, just above.
-    Some(unsafe { &mut *addr_of_mut!(TARGET_TABLE) })
+    let pages = (core::mem::size_of::<Table>() as u64).div_ceil(PAGE);
+    let at = crate::process::frames().alloc_contiguous(pages)? as *mut Table;
+    // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
+    unsafe {
+        Table::init(at);
+        Some(&mut *at)
+    }
 }
 
 fn ram(frames: &mut FrameAllocator) -> Files {

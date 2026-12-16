@@ -1,14 +1,68 @@
 use super::*;
 
+// The default taskbar's parts.
+fn d0() -> Desktop {
+    Desktop::new()
+}
+fn jiro_button() -> Rect {
+    d0().layout().jiro
+}
+#[allow(dead_code)]
+fn taskbar() -> Rect {
+    d0().layout().bar
+}
+#[allow(dead_code)]
+fn show_desktop_button() -> Rect {
+    d0().layout().show_desktop.unwrap()
+}
+#[allow(dead_code)]
+fn clock_rect() -> Rect {
+    d0().clock_rect()
+}
+#[allow(dead_code)]
+fn volume_rect() -> Rect {
+    d0().volume_rect()
+}
+fn menu_rect() -> Rect {
+    d0().menu().0
+}
+fn app_row(i: usize) -> Rect {
+    d0().menu().app_row(i)
+}
+#[allow(dead_code)]
+fn place_row(i: usize) -> Rect {
+    d0().menu().place_row(i)
+}
+#[allow(dead_code)]
+fn footer() -> Rect {
+    d0().menu().footer()
+}
+fn footer_buttons() -> [Rect; 2] {
+    d0().menu().footer_buttons()
+}
+
 fn click(d: &mut Desktop, x: i32, y: i32, now: u64) -> Action {
-    d.pointer(x, y, false, now);
-    let a = d.pointer(x, y, true, now);
-    d.pointer(x, y, false, now);
+    d.pointer(x, y, false, false, now);
+    let a = d.pointer(x, y, true, false, now);
+    d.pointer(x, y, false, false, now);
     a
 }
 
 fn centre(r: Rect) -> (i32, i32) {
     (r.x + r.w / 2, r.y + r.h / 2)
+}
+
+/// The launcher of window `id`.
+fn launcher_of(d: &Desktop, id: u32) -> Rect {
+    let i = d.slots().as_slice().iter().position(|&s| d.slot_windows(s).any(|w| w.id == id)).unwrap();
+    d.layout().launcher(i)
+}
+
+fn right_click(d: &mut Desktop, x: i32, y: i32) -> Action {
+    d.pointer(x, y, false, false, 0);
+    let a = d.pointer(x, y, false, true, 0);
+    d.pointer(x, y, false, false, 0);
+    a
 }
 
 fn two() -> (Desktop, u32, u32) {
@@ -43,15 +97,15 @@ fn dragging_the_title_bar_moves_the_window() {
     let (mut d, a, _) = two();
     let before = d.get(a).unwrap().frame;
     let (x, y) = (before.x + 200, before.y + 10);
-    d.pointer(x, y, true, 0);
-    d.pointer(x + 50, y + 20, true, 0);
-    d.pointer(x + 100, y + 50, true, 0);
-    d.pointer(x + 100, y + 50, false, 0);
+    d.pointer(x, y, true, false, 0);
+    d.pointer(x + 50, y + 20, true, false, 0);
+    d.pointer(x + 100, y + 50, true, false, 0);
+    d.pointer(x + 100, y + 50, false, false, 0);
     assert_eq!(d.get(a).unwrap().frame, before.offset(100, 50));
     let damage = d.take_damage();
     assert!(damage.intersect(before) == before && damage.intersect(before.offset(100, 50)) == before.offset(100, 50));
     // Released: moving no longer drags.
-    d.pointer(10, 10, false, 0);
+    d.pointer(10, 10, false, false, 0);
     assert_eq!(d.get(a).unwrap().frame, before.offset(100, 50));
 }
 
@@ -59,12 +113,12 @@ fn dragging_the_title_bar_moves_the_window() {
 fn a_dragged_window_keeps_its_title_bar_on_screen() {
     let (mut d, a, _) = two();
     let f = d.get(a).unwrap().frame;
-    d.pointer(f.x + 200, f.y + 10, true, 0);
-    d.pointer(-5000, -5000, true, 0);
+    d.pointer(f.x + 200, f.y + 10, true, false, 0);
+    d.pointer(-5000, -5000, true, false, 0);
     let f = d.get(a).unwrap().frame;
     assert!(f.right() >= KEEP_VISIBLE, "{f:?}");
     assert_eq!(f.y, 0);
-    d.pointer(5000, 5000, true, 0);
+    d.pointer(5000, 5000, true, false, 0);
     let f = d.get(a).unwrap().frame;
     assert!(f.x <= w() - KEEP_VISIBLE);
     assert!(f.y + TITLE_H + 2 <= h() - TASKBAR_H, "the title bar stays above the taskbar: {f:?}");
@@ -89,11 +143,11 @@ fn minimize_and_restore_from_the_taskbar() {
     click(&mut d, x, y, 0);
     assert!(d.get(b).unwrap().minimized);
     assert_eq!(d.focused(), Some(a));
-    let (r, _) = d.task_buttons().find(|(_, w)| w.id == b).unwrap();
+    let r = launcher_of(&d, b);
     click(&mut d, centre(r).0, centre(r).1, 0);
     assert!(!d.get(b).unwrap().minimized);
     assert_eq!(d.focused(), Some(b));
-    // The button of the focused window minimizes it.
+    // The launcher of the focused window minimizes it.
     click(&mut d, centre(r).0, centre(r).1, 0);
     assert!(d.get(b).unwrap().minimized);
 }
@@ -118,14 +172,14 @@ fn a_click_in_the_content_is_in_content_coordinates() {
 fn moving_with_the_button_down_keeps_clicking() {
     let (mut d, _, b) = two();
     let c = d.get(b).unwrap().content();
-    assert_eq!(d.pointer(c.x + 3, c.y + 7, true, 0), Action::Click { id: b, x: 3, y: 7 });
-    assert_eq!(d.pointer(c.x + 4, c.y + 9, true, 0), Action::DragTo { id: b, x: 4, y: 9 });
-    assert_eq!(d.pointer(c.x - 20, c.y + 9, true, 0), Action::None, "outside the content");
-    assert_eq!(d.pointer(c.x + 5, c.y + 9, false, 0), Action::None, "released");
-    assert_eq!(d.pointer(c.x + 6, c.y + 9, false, 0), Action::None);
+    assert_eq!(d.pointer(c.x + 3, c.y + 7, true, false, 0), Action::Click { id: b, x: 3, y: 7 });
+    assert_eq!(d.pointer(c.x + 4, c.y + 9, true, false, 0), Action::DragTo { id: b, x: 4, y: 9 });
+    assert_eq!(d.pointer(c.x - 20, c.y + 9, true, false, 0), Action::None, "outside the content");
+    assert_eq!(d.pointer(c.x + 5, c.y + 9, false, false, 0), Action::None, "released");
+    assert_eq!(d.pointer(c.x + 6, c.y + 9, false, false, 0), Action::None);
     // A press outside does not draw when moved inside.
-    d.pointer(5, 5, true, 0);
-    assert_eq!(d.pointer(c.x + 6, c.y + 9, true, 0), Action::None);
+    d.pointer(5, 5, true, false, 0);
+    assert_eq!(d.pointer(c.x + 6, c.y + 9, true, false, 0), Action::None);
 }
 
 #[test]
@@ -180,7 +234,7 @@ fn hovering_a_row_marks_it() {
     click(&mut d, bx, by, 0);
     d.take_damage();
     let (x, y) = centre(app_row(1));
-    d.pointer(x, y, false, 0);
+    d.pointer(x, y, false, false, 0);
     assert_eq!(d.hover, Some(Row::App(1)));
     assert_eq!(d.take_damage(), app_row(1));
 }
@@ -216,7 +270,7 @@ fn at_most_eight_windows() {
 #[test]
 fn the_pointer_stays_on_screen() {
     let mut d = Desktop::new();
-    d.pointer(-10, 5000, false, 0);
+    d.pointer(-10, 5000, false, false, 0);
     assert_eq!(d.pointer, (0, h() - 1));
 }
 
@@ -233,10 +287,10 @@ fn titles_are_cut_at_a_character() {
 fn removing_the_dragged_window_stops_the_drag() {
     let (mut d, _, b) = two();
     let f = d.get(b).unwrap().frame;
-    d.pointer(f.x + 30, f.y + 10, true, 0);
+    d.pointer(f.x + 30, f.y + 10, true, false, 0);
     d.remove(b);
-    d.pointer(f.x + 60, f.y + 40, true, 0);
-    d.pointer(f.x + 60, f.y + 40, false, 0);
+    d.pointer(f.x + 60, f.y + 40, true, false, 0);
+    d.pointer(f.x + 60, f.y + 40, false, false, 0);
 }
 
 #[test]
@@ -260,15 +314,17 @@ fn a_title_stays_in_its_title_bar() {
 }
 
 #[test]
-fn taskbar_buttons_stop_before_the_volume() {
+fn launchers_stop_before_the_volume() {
     let mut d = Desktop::new();
-    for i in 0..7 {
-        d.add(Owner::Task(i), Kind::App, "a long title for a window!", 120, 50).unwrap();
+    for i in 0..8 {
+        d.add(Owner::Task(i), Kind::App, "a window", 120, 50).unwrap();
     }
+    assert_eq!(d.slots().as_slice().len(), 6 + 8);
+    let l = d.layout();
     let v = volume_rect();
-    for (r, _) in d.task_buttons() {
-        assert!(r.right() <= v.x, "{:?} reaches the volume at {}", r, v.x);
-        assert!(r.w > 20);
+    for i in 0..14 {
+        let r = l.launcher(i);
+        assert!(r.is_empty() || r.right() <= v.x, "{:?} reaches the volume at {}", r, v.x);
     }
 }
 
@@ -290,4 +346,240 @@ fn the_desktop_follows_the_screen() {
     assert_eq!(menu_rect().bottom(), 1044);
     assert_eq!(d.pointer, (960, 540));
     set_size(W, H);
+}
+
+mod taskbar_tests {
+    use super::*;
+    use crate::taskbar::{EditBox, Edge, Visibility};
+
+    fn launcher(d: &Desktop, s: Slot) -> Rect {
+        let i = d.slots().as_slice().iter().position(|&x| x == s).unwrap();
+        d.layout().launcher(i)
+    }
+
+    #[test]
+    fn pinned_launchers_open_their_app() {
+        let mut d = Desktop::new();
+        assert_eq!(
+            d.slots().as_slice(),
+            &[Item::Jyu, Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings].map(Slot::App)
+        );
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Paint)));
+        assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Paint));
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
+        assert_eq!(click(&mut d, x, y, 0), Action::None, "not there yet");
+    }
+
+    #[test]
+    fn a_running_app_is_shown_or_hidden_by_its_launcher() {
+        let (mut d, a, _) = two();
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Jyu)));
+        assert_eq!(click(&mut d, x, y, 0), Action::None);
+        assert_eq!(d.focused(), Some(a), "raised");
+        click(&mut d, x, y, 0);
+        assert!(d.get(a).unwrap().minimized);
+        click(&mut d, x, y, 0);
+        assert_eq!(d.focused(), Some(a));
+    }
+
+    #[test]
+    fn windows_of_other_programs_get_their_own_launchers() {
+        let mut d = Desktop::new();
+        let c = d.add(Owner::Task(9), Kind::App, "clock", 200, 80).unwrap();
+        let j = d.add(Owner::Jyu, Kind::Jyu, "jyu", 200, 80).unwrap();
+        assert_eq!(d.slots().as_slice().len(), 7, "jyu is pinned already");
+        assert_eq!(d.slots().as_slice()[6], Slot::Window(c));
+        d.bar.unpin(Item::Jyu);
+        assert_eq!(d.slots().as_slice()[5..], [Slot::Window(c), Slot::App(Item::Jyu)]);
+        d.remove(j);
+        assert_eq!(d.slots().as_slice().len(), 6, "an app that is not pinned goes when it closes");
+    }
+
+    #[test]
+    fn unpin_from_a_launcher() {
+        let (mut d, a, _) = two();
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Jyu)));
+        right_click(&mut d, x, y);
+        let p = d.popup.unwrap();
+        assert_eq!(p.target, Target::Slot(Slot::App(Item::Jyu)));
+        assert_eq!(p.choices(), &[Choice::OpenNew, Choice::Unpin, Choice::Close]);
+        assert_eq!(p.sep, Some(2));
+        assert_eq!(p.rect.bottom(), d.layout().bar.y, "on the taskbar");
+        assert!(p.row(2).y >= p.row(1).bottom() + POPUP_SEP);
+        let (px, py) = centre(p.row(1));
+        assert_eq!(click(&mut d, px, py, 0), Action::TaskbarChanged);
+        assert!(!d.bar.is_pinned(Item::Jyu));
+        assert!(d.popup.is_none());
+        // Still running: its launcher stays, after the pinned ones.
+        assert_eq!(*d.slots().as_slice().last().unwrap(), Slot::App(Item::Jyu));
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Jyu)));
+        right_click(&mut d, x, y);
+        let p = d.popup.unwrap();
+        assert_eq!(p.choices(), &[Choice::OpenNew, Choice::Pin, Choice::Close]);
+        let (px, py) = centre(p.row(2));
+        assert_eq!(click(&mut d, px, py, 0), Action::Close(a));
+    }
+
+    #[test]
+    fn a_click_outside_closes_a_popup() {
+        let mut d = Desktop::new();
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
+        right_click(&mut d, x, y);
+        assert_eq!(d.popup.unwrap().choices(), &[Choice::Unpin], "nothing to open or close");
+        assert_eq!(click(&mut d, 600, 300, 0), Action::None);
+        assert!(d.popup.is_none());
+        right_click(&mut d, x, y);
+        right_click(&mut d, 600, 300);
+        assert!(d.popup.is_none());
+    }
+
+    #[test]
+    fn pin_from_the_menu() {
+        let mut d = Desktop::new();
+        d.bar.unpin(Item::Paint);
+        let (bx, by) = centre(jiro_button());
+        click(&mut d, bx, by, 0);
+        let paint = APPS.iter().position(|a| a.0 == Item::Paint).unwrap();
+        let (x, y) = centre(d.menu().app_row(paint));
+        right_click(&mut d, x, y);
+        let p = d.popup.unwrap();
+        assert_eq!(p.target, Target::MenuApp(Item::Paint));
+        assert_eq!(p.choices(), &[Choice::Open, Choice::Pin]);
+        let (px, py) = centre(p.row(1));
+        assert_eq!(click(&mut d, px, py, 0), Action::TaskbarChanged);
+        assert!(d.bar.is_pinned(Item::Paint));
+        assert!(d.menu_open, "the menu stays");
+        right_click(&mut d, x, y);
+        let p = d.popup.unwrap();
+        let (px, py) = centre(p.row(0));
+        assert_eq!(click(&mut d, px, py, 0), Action::Open(Item::Paint));
+        assert!(!d.menu_open);
+    }
+
+    #[test]
+    fn the_taskbar_menu_and_edit_mode() {
+        let mut d = Desktop::new();
+        let v = volume_rect();
+        right_click(&mut d, v.x - 30, v.y + 10);
+        let p = d.popup.unwrap();
+        assert_eq!(p.target, Target::Bar);
+        assert_eq!(p.choices(), &[Choice::Edit, Choice::ShowDesktop]);
+        let (px, py) = centre(p.row(0));
+        click(&mut d, px, py, 0);
+        assert!(d.editing);
+        let e: EditBox = d.edit_box();
+        // The taskbar goes to the top: windows move below it.
+        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu", 300, 200).unwrap();
+        let (x, y) = centre(e.edge(1));
+        assert_eq!(click(&mut d, x, y, 0), Action::TaskbarChanged);
+        assert_eq!(d.bar.edge, Edge::Top);
+        assert!(d.get(id).unwrap().frame.y >= d.layout().bar.bottom());
+        assert!(d.editing, "still editing");
+        // The slider.
+        let e = d.edit_box();
+        let t = e.track();
+        d.pointer(t.x + t.w / 2, t.y + 5, false, false, 0);
+        assert_eq!(d.pointer(t.x + t.w / 2, t.y + 5, true, false, 0), Action::None);
+        assert_eq!(d.bar.size, 48);
+        d.pointer(t.right() + 40, t.y + 5, true, false, 0);
+        assert_eq!(d.bar.size, 64);
+        assert_eq!(d.pointer(t.right() + 40, t.y + 5, false, false, 0), Action::TaskbarChanged);
+        // Rounded corners.
+        let e = d.edit_box();
+        let (x, y) = centre(e.corners(1));
+        assert_eq!(click(&mut d, x, y, 0), Action::TaskbarChanged);
+        assert!(d.bar.rounded);
+        let (x, y) = centre(e.done());
+        assert_eq!(click(&mut d, x, y, 0), Action::None);
+        assert!(!d.editing);
+    }
+
+    #[test]
+    fn launchers_move_and_go_in_edit_mode() {
+        let mut d = Desktop::new();
+        d.set_editing(true);
+        let l = d.layout();
+        let (x0, y0) = centre(l.launcher(0));
+        let (x2, _) = centre(l.launcher(2));
+        d.pointer(x0, y0, true, false, 0);
+        d.pointer(x2, y0, true, false, 0);
+        assert_eq!(d.pointer(x2, y0, false, false, 0), Action::TaskbarChanged);
+        assert_eq!(d.bar.pinned()[..3], [Item::Files, Item::Paint, Item::Jyu]);
+        assert_eq!(right_click(&mut d, x0, y0), Action::TaskbarChanged);
+        assert_eq!(d.bar.pinned()[0], Item::Paint);
+        // A click away ends edit mode.
+        click(&mut d, 600, 300, 0);
+        assert!(!d.editing);
+    }
+
+    #[test]
+    fn auto_hide() {
+        let mut d = Desktop::new();
+        let mut c = d.bar;
+        c.visibility = Visibility::AutoHide;
+        d.set_bar(c);
+        d.take_damage();
+        d.pointer(600, 300, false, false, 0);
+        assert!(!d.shown());
+        let (bx, by) = centre(jiro_button());
+        assert_eq!(click(&mut d, bx, by, 0), Action::None);
+        assert!(!d.menu_open, "a hidden taskbar is not clicked");
+        d.pointer(bx, h() - 1, false, false, 0);
+        assert!(d.shown(), "the edge brings it out");
+        assert!(!d.take_damage().is_empty());
+        click(&mut d, bx, by, 0);
+        assert!(d.menu_open);
+        d.pointer(600, 300, false, false, 0);
+        assert!(d.shown(), "the menu keeps it out");
+        click(&mut d, 600, 300, 0);
+        assert!(!d.menu_open && !d.shown());
+        // Windows may use the whole screen.
+        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu", 300, 200).unwrap();
+        let f = d.get(id).unwrap().frame;
+        d.pointer(f.x + 30, f.y + 10, true, false, 0);
+        d.pointer(f.x + 30, h() + 500, true, false, 0);
+        d.pointer(f.x + 30, h() + 500, false, false, 0);
+        assert_eq!(d.get(id).unwrap().frame.y, h() - TITLE_H - 2);
+    }
+
+    #[test]
+    fn dodge_windows() {
+        let mut d = Desktop::new();
+        let mut c = d.bar;
+        c.visibility = Visibility::Dodge;
+        d.set_bar(c);
+        assert!(d.shown());
+        let id = d.add(Owner::Jyu, Kind::Jyu, "jyu", 300, 200).unwrap();
+        assert!(d.shown(), "the window is above it");
+        let f = d.get(id).unwrap().frame;
+        d.pointer(f.x + 30, f.y + 10, true, false, 0);
+        d.pointer(f.x + 30, h() - 100, true, false, 0);
+        d.pointer(f.x + 30, h() - 100, false, false, 0);
+        assert!(!d.shown(), "the window covers it");
+        d.minimize(id);
+        assert!(d.shown());
+    }
+
+    #[test]
+    fn every_edge_works() {
+        for edge in [Edge::Top, Edge::Left, Edge::Right] {
+            let mut d = Desktop::new();
+            let mut c = d.bar;
+            c.edge = edge;
+            d.set_bar(c);
+            let (bx, by) = centre(d.layout().jiro);
+            click(&mut d, bx, by, 0);
+            assert!(d.menu_open, "{edge:?}");
+            let m = d.menu();
+            assert!(m.0.intersect(d.layout().bar).is_empty());
+            let (x, y) = centre(m.app_row(1));
+            assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Jyu), "{edge:?}");
+            let id = d.add(Owner::Jyu, Kind::Jyu, "jyu", 300, 200).unwrap();
+            let f = d.get(id).unwrap().frame;
+            assert!(f.intersect(d.layout().bar).is_empty(), "{edge:?}: {f:?}");
+            let (x, y) = centre(d.layout().launcher(0));
+            click(&mut d, x, y, 0);
+            assert!(d.get(id).unwrap().minimized, "{edge:?}");
+        }
+    }
 }

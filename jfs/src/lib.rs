@@ -146,6 +146,22 @@ impl Table {
         Table { entries: [Entry::EMPTY; MAX_ENTRIES], count: 0 }
     }
 
+    /// Makes an empty table at `t` without one on the stack (a table is
+    /// big: kiro keeps some in memory it allocates).
+    ///
+    /// # Safety
+    /// `t` is valid for writes and aligned for a `Table`.
+    pub unsafe fn init(t: *mut Table) {
+        // SAFETY: the caller's promise; each field is written once.
+        unsafe {
+            let e = core::ptr::addr_of_mut!((*t).entries) as *mut Entry;
+            for i in 0..MAX_ENTRIES {
+                e.add(i).write(Entry::EMPTY);
+            }
+            core::ptr::addr_of_mut!((*t).count).write(0);
+        }
+    }
+
     fn all(&self) -> &[Entry] {
         &self.entries[..self.count]
     }
