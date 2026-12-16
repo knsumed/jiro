@@ -37,6 +37,7 @@ pub const TOO_SMALL: &str = "ata0 is too small (64 MiB or more)";
 pub const BAD_NAME: &str = "name: a-z 0-9 _ -, 16 at most, starting with a letter";
 pub const BAD_PASSWORD: &str = "password: 1 to 64 characters";
 pub const DIFFERENT: &str = "passwords differ";
+pub const NOT_ASCII: &str = "letters a-z, digits and symbols only: that key was not typed";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -373,7 +374,16 @@ impl Installer {
                 };
                 Action::None
             }
-            (Step::Account, Key::Char(c)) if (' '..='~').contains(&c) => {
+            (Step::Account, Key::Char(c)) if !(' '..='~').contains(&c) => {
+                // An é or a ß would be dropped at the login too: say so,
+                // rather than store a shorter password than was typed.
+                self.error = Some(NOT_ASCII);
+                Action::None
+            }
+            (Step::Account, Key::Char(c)) => {
+                if self.error == Some(NOT_ASCII) {
+                    self.error = None;
+                }
                 match self.focus {
                     Field::Name => self.name.push(c as u8),
                     Field::Password => self.password.push(c as u8),

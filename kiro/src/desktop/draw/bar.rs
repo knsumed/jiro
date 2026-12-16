@@ -13,7 +13,7 @@ pub const POPUP_R: i32 = 6;
 pub const IDLE: Color = 0xa8a8a8;
 pub const RUNNING: Color = 0xd9d9d9;
 pub const LAUNCHER_HOVER: Color = 0x1c1c1c;
-const HATCH: Color = 0x181818;
+pub(super) const HATCH: Color = 0x181818;
 
 /// The corners of the taskbar that face the screen's middle, and the one
 /// by the jiro button.
@@ -50,14 +50,27 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     }
 }
 
-/// Edit mode: thin diagonal stripes.
-fn hatch(c: &mut Canvas, r: Rect) {
+/// Edit mode: thin diagonal stripes, every 8 pixels. Stripe `k` is the
+/// pixels with x + y = k; only its piece inside `r` is drawn, so a long
+/// bar costs its area, not its length squared.
+pub(super) fn hatch(c: &mut Canvas, r: Rect) {
+    if r.is_empty() {
+        return;
+    }
     let clip = c.clip();
     c.set_clip(clip.intersect(r));
-    let mut x = r.x - r.h.max(r.w);
-    while x < r.right() {
-        c.line(x, r.bottom(), x + r.h.max(r.w), r.bottom() - r.h.max(r.w), HATCH);
-        x += 8;
+    let (top, bottom) = (r.y, r.bottom() - 1);
+    // The first stripe at or past the rect's top left corner, in step with
+    // the stripes the bar has always had.
+    let phase = r.x + r.bottom() - r.w.max(r.h);
+    let mut k = r.x + top + (phase - r.x - top).rem_euclid(8);
+    while k <= r.right() - 1 + bottom {
+        let x0 = r.x.max(k - bottom);
+        let x1 = (r.right() - 1).min(k - top);
+        if x0 <= x1 {
+            c.line(x0, k - x0, x1, k - x1, HATCH);
+        }
+        k += 8;
     }
     c.set_clip(clip);
 }

@@ -92,15 +92,20 @@ impl Decoder {
         }
         let layout = keymap::current();
         let plain = keymap::char_of(layout, code, Level::Plain)?;
-        if self.altgr {
-            return keymap::char_of(layout, code, Level::AltGr).map(Key::Char);
-        }
+        // Ctrl first: Ctrl+C stops a program even with AltGr down.
         if self.ctrl {
             return match plain {
                 'c' => Some(Key::CtrlC),
                 'l' => Some(Key::CtrlL),
                 _ => None,
             };
+        }
+        if self.altgr {
+            // A key with nothing on AltGr types its own character, as the
+            // US layout's right Alt did.
+            if let Some(c) = keymap::char_of(layout, code, Level::AltGr) {
+                return Some(Key::Char(c));
+            }
         }
         let shift = self.shift_left || self.shift_right;
         let upper = if plain.is_ascii_alphabetic() { shift != self.caps } else { shift };
@@ -194,5 +199,21 @@ mod tests {
         assert_eq!(keys, vec![Key::CtrlC, Key::CtrlL, Key::Char('c')]);
         // Right Ctrl (E0 1D) works too.
         assert_eq!(press(&mut d, &[0xE0, 0x1D, 0x2E, 0xE0, 0x9D]), vec![Key::CtrlC]);
+    }
+
+    #[test]
+    fn ctrl_c_with_altgr_down() {
+        let mut d = Decoder::new();
+        crate::keymap::set_current(crate::keymap::Layout::Fr);
+        let keys = press(&mut d, &[0xE0, 0x38, LCTRL, 0x2E, LCTRL | 0x80, 0xE0, 0xB8]);
+        crate::keymap::set_current(crate::keymap::Layout::Us);
+        assert_eq!(keys, vec![Key::CtrlC]);
+    }
+
+    #[test]
+    fn altgr_on_a_key_with_nothing_there() {
+        let mut d = Decoder::new();
+        // US: right Alt + q types q, as before layouts.
+        assert_eq!(text(&press(&mut d, &[0xE0, 0x38, 0x10, 0xE0, 0xB8])), "q");
     }
 }

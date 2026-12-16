@@ -743,23 +743,32 @@ fn install_step(ui: &mut Ui) {
             // Language, keyboard and time zone: in the files copied over.
             let mut out = [0u8; kiro::region::FILE_MAX];
             let n = i.region().write(&mut out);
-            match disk::files().write(kiro::region::PATH, &out[..n]) {
-                Ok(_) => crate::serial::write_str("installer: region saved\n"),
-                Err(_) => crate::serial::write_str("installer: region not saved\n"),
+            // Without it the installed jiro would start in US QWERTY, and a
+            // password typed in another layout would no longer match.
+            if disk::files().write(kiro::region::PATH, &out[..n]).is_err() {
+                i.clear_passwords();
+                log_failure("the keyboard layout was not saved");
+                i.fail("the keyboard layout was not saved");
+                return;
             }
+            crate::serial::write_str("installer: region saved\n");
             let mut salt = [0u8; 16];
             crate::rng::bytes(&mut salt);
             let made = account::make(i.name(), i.password(), salt);
             i.clear_passwords();
-            let started = match (made, *ata, disk::target_table()) {
-                (Ok(account), Some(ata), Some(table)) => {
-                    let n = ata.sectors();
-                    let start = kiro::mbr::JFS_START;
-                    let target = Drive::Part { ata, start, sectors: n.saturating_sub(start) };
-                    install::Job::new(Drive::Ata(ata), target, table, account, disk::files()).map_err(refused)
-                }
-                (Err(_), _, _) => Err("the account is not valid"),
-                _ => Err("no disk"),
+            let started = match (made, *ata) {
+                // The table's memory is taken only for an install that goes.
+                (Ok(account), Some(ata)) => match disk::target_table() {
+                    Some(table) => {
+                        let n = ata.sectors();
+                        let start = kiro::mbr::JFS_START;
+                        let target = Drive::Part { ata, start, sectors: n.saturating_sub(start) };
+                        install::Job::new(Drive::Ata(ata), target, table, account, disk::files()).map_err(refused)
+                    }
+                    None => Err("no memory for the new disk"),
+                },
+                (Err(_), _) => Err("the account is not valid"),
+                (Ok(_), None) => Err("no disk"),
             };
             match started {
                 Ok(job) => *run = Run::Going(job, sched::now_ms()),

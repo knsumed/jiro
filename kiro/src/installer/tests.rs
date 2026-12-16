@@ -281,3 +281,17 @@ fn a_full_try_box_starts_again() {
     assert!(i.tried().chars().all(|c| c == 'é'));
     assert!(i.tried().len() <= 32);
 }
+
+#[test]
+fn letters_beyond_ascii_are_refused_out_loud() {
+    let mut i = installer(disk());
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Account);
+    i.key(Key::Tab);
+    typed(&mut i, "Mü");
+    assert_eq!(i.error(), Some(NOT_ASCII));
+    assert_eq!(i.password(), b"M");
+    typed(&mut i, "x");
+    assert_eq!(i.error(), None, "the next key clears it");
+    assert_eq!(i.password(), b"Mx");
+}

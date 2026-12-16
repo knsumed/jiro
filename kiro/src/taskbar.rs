@@ -185,7 +185,12 @@ impl Config {
     /// else is left out.
     pub fn parse(text: &[u8]) -> Config {
         let mut c = Config::new();
-        let Ok(text) = core::str::from_utf8(&text[..text.len().min(FILE_MAX)]) else { return c };
+        let text = &text[..text.len().min(FILE_MAX)];
+        // A file cut in the middle of a character keeps what comes before.
+        let text = match core::str::from_utf8(text) {
+            Ok(t) => t,
+            Err(e) => core::str::from_utf8(&text[..e.valid_up_to()]).unwrap_or(""),
+        };
         let mut lines = text.lines();
         if lines.next().map(str::trim) != Some("taskbar 1") {
             return c;

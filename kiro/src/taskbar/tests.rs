@@ -224,3 +224,13 @@ fn the_edit_box_controls() {
     assert_eq!(e.size_at(t.right() + 50), MAX_SIZE);
     assert_eq!(e.size_at(t.x + t.w / 2), 48);
 }
+
+#[test]
+fn a_file_cut_in_a_character_keeps_its_start() {
+    let mut text = b"taskbar 1\nedge top\ncorners rounded\n".to_vec();
+    // é cut by the read's end.
+    text.extend_from_slice(&[0xc3]);
+    let c = Config::parse(&text);
+    assert_eq!(c.edge, Edge::Top);
+    assert!(c.rounded);
+}

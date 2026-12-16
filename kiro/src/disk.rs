@@ -237,13 +237,17 @@ fn partition(ata: Ata) -> Option<Drive> {
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The table of the jfs the installer makes, in memory taken for it (not
-/// in kiro's image, which has little room). Once per boot.
+/// in kiro's image, which has little room). Once per boot: None after
+/// that, or when there is no memory for it (and then it can be tried again).
 pub fn target_table() -> Option<&'static mut Table> {
-    if TARGET_TAKEN.swap(true, core::sync::atomic::Ordering::Relaxed) {
+    use core::sync::atomic::Ordering::Relaxed;
+    // Only jsh's task installs, so load then store races with no one.
+    if TARGET_TAKEN.load(Relaxed) {
         return None;
     }
     let pages = (core::mem::size_of::<Table>() as u64).div_ceil(PAGE);
     let at = crate::process::frames().alloc_contiguous(pages)? as *mut Table;
+    TARGET_TAKEN.store(true, Relaxed);
     // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
     unsafe {
         Table::init(at);

@@ -87,3 +87,12 @@ fn the_file() {
     assert_eq!(Region::parse(b"region 1\nkeyboard dvorak\ntimezone Mars/Base\nlanguage klingon\n"), Region::new());
     assert_eq!(Region::parse(&[0xff; 300]), Region::new());
 }
+
+#[test]
+fn a_file_cut_in_a_character_keeps_its_start() {
+    let mut text = b"region 1\nkeyboard fr\ntimezone Europe/Paris\n".to_vec();
+    text.extend_from_slice(&[0xe2, 0x80]);
+    let r = Region::parse(&text);
+    assert_eq!(r.zone_name(), "Europe/Paris");
+    assert_eq!(r.keyboard, crate::keymap::Layout::Fr);
+}

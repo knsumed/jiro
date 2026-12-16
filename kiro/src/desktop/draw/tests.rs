@@ -339,3 +339,32 @@ mod taskbar_drawing {
         assert_ne!(at(&px, 640, h() - 10), PANEL, "the wallpaper");
     }
 }
+
+/// The old hatch: one long line per stripe, clipped.
+fn long_hatch(c: &mut Canvas, r: Rect) {
+    let clip = c.clip();
+    c.set_clip(clip.intersect(r));
+    let m = r.h.max(r.w);
+    let mut x = r.x - m;
+    while x < r.right() {
+        c.line(x, r.bottom(), x + m, r.bottom() - m, bar::HATCH);
+        x += 8;
+    }
+    c.set_clip(clip);
+}
+
+#[test]
+fn the_hatch_draws_what_the_long_lines_drew() {
+    for r in [Rect::new(3, 700, 300, 36), Rect::new(0, 0, 40, 300), Rect::new(17, 5, 9, 9), Rect::new(5, 5, 1, 1)] {
+        let mut a = vec![0u32; 400 * 800];
+        let mut b = vec![0u32; 400 * 800];
+        bar::hatch(&mut Canvas::new(&mut a, 400, 800), r);
+        long_hatch(&mut Canvas::new(&mut b, 400, 800), r);
+        assert!(a == b, "{r:?}");
+        assert!(r.w < 30 || a.iter().any(|&p| p != 0), "{r:?} has stripes");
+    }
+    // Nothing at all for an empty rect.
+    let mut a = vec![0u32; 16];
+    bar::hatch(&mut Canvas::new(&mut a, 4, 4), Rect::EMPTY);
+    assert!(a.iter().all(|&p| p == 0));
+}
