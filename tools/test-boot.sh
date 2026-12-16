@@ -244,6 +244,17 @@ pixel uefi 300 57 8a8a8a
 pixel uefi 40 763 e8331c
 if grep -q "kiro panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
+# iso-cd, iso-usb: build/jiro.iso as a CD and as a USB stick (xHCI), with
+# the UEFI firmware.
+for how in cd usb; do
+  # shellcheck disable=SC2046
+  BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(keys "ls")
+  serial_has "iso-$how" "jiro-boot (UEFI)"
+  serial_has "iso-$how" "disk: in memory, 32 files (changes are lost at power off)"
+  serial_has "iso-$how" "chime.wav  notes.txt  welcome.txt"
+  pixel "iso-$how" 640 764 8a8a8a
+done
+
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }

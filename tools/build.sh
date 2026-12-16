@@ -54,5 +54,6 @@ if [ -z "${KIRO_FEATURES:-}" ]; then
   cp boot/efi/target/x86_64-unknown-uefi/release/jiro-boot-efi.efi build/esp/EFI/BOOT/BOOTX64.EFI
   cp build/kiro.bin build/esp/JIRO/KIRO.BIN
   cp build/jiro-disk.img build/esp/JIRO/DISK.IMG
-  echo "built build/esp (jiro-boot for UEFI)"
+  python3 tools/make-iso.py build/jiro.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/JIRO/KIRO.BIN build/esp/JIRO/DISK.IMG
+  echo "built build/jiro.iso (UEFI: CD, USB stick, Ventoy)"
 fi

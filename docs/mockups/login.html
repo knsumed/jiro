@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>jiro 0.1 — login mockup</title>
+<style>
+body{margin:0;background:#0a0a0a}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.dm{-webkit-mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px);mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px)}
+.ln:hover{background:#1c1c1c}
+@keyframes blink{50%{opacity:0}}
+.cur{animation:blink 1s steps(1) infinite}
+.screen{width:1440px;height:900px;position:relative;overflow:hidden;font-family:'DejaVu Sans Mono',Consolas,'Liberation Mono',ui-monospace,Menlo,monospace;font-size:13px;color:#d9d9d9;background:linear-gradient(180deg,#1b1b1b 0%,#111111 55%,#0a0a0a 100%)}
+.fold{width:1440px;height:40px;box-sizing:border-box;padding:0 28px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #333333;border-bottom:1px solid #333333;background:#0d0d0d;font-family:'DejaVu Sans Mono',Consolas,'Liberation Mono',ui-monospace,Menlo,monospace;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.ver{position:absolute;right:28px;bottom:28px;text-align:right;font-size:18px;line-height:24px;color:#6a6a6a}
+.lab{font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.blk{display:inline-block;width:9px;height:16px;vertical-align:-3px;background:#ffffff}
+.dots{letter-spacing:0.18em;color:#e6e6e6}
+
+.panel{position:absolute;left:560px;top:206px;width:320px;box-sizing:border-box;padding:30px 32px 24px;border:1px solid #8a8a8a;background:#0d0d0d;box-shadow:6px 6px 0 rgba(0,0,0,0.6);display:flex;flex-direction:column;align-items:center}
+.panel::before{content:"";position:absolute;left:-1px;right:-1px;top:-1px;height:2px;background:#e8331c}
+.who{margin-top:14px;font-size:24px;line-height:30px;color:#ffffff;letter-spacing:0.06em}
+.field{width:100%;margin-top:24px}
+.box{margin-top:6px;height:34px;box-sizing:border-box;padding:0 10px;display:flex;align-items:center;gap:2px;border:1px solid #d9d9d9;background:#000000}
+.hint{width:100%;margin-top:10px;display:flex;justify-content:space-between;font-size:11px;color:#8a8a8a}
+.err{font-size:12px;color:#e8331c;display:flex;align-items:center;gap:8px}
+.acts{position:absolute;left:560px;top:470px;width:320px;display:flex;justify-content:center;gap:28px}
+.tb{height:26px;padding:0 8px;border:0;background:transparent;display:flex;align-items:center;gap:8px;font-size:12px;color:#8a8a8a}
+.tb:hover{color:#e6e6e6}
+.clock{position:absolute;left:28px;bottom:28px}
+.clock .t{font-size:30px;line-height:34px;color:#d9d9d9}
+.clock .d{margin-top:4px;font-size:12px;color:#8a8a8a;letter-spacing:0.04em}
+</style>
+</head>
+<body>
+<div class="screen" aria-label="login">
+<!-- wallpaper: same as desktop.html -->
+<svg aria-hidden="true" width="1440" height="900" viewBox="0 0 1440 900" style="position: absolute; inset: 0">
+<circle cx="1176" cy="140" r="56" fill="#e8331c"></circle>
+<g fill="none" stroke="#6a6a6a" stroke-width="1.2">
+<path d="M0 118 Q 700 300 1440 560"></path>
+<path d="M0 640 L 1440 60" stroke="#3a3a3a"></path>
+<path d="M1192 262 Q 650 360 0 330"></path>
+<path d="M1206 296 Q 650 420 0 470"></path>
+<path d="M1328 262 Q 1390 272 1440 262"></path>
+<path d="M1314 296 Q 1380 306 1440 300"></path>
+</g>
+<g fill="#262626" stroke="#7a7a7a" stroke-width="1">
+<rect x="1255" y="214" width="9" height="700"></rect>
+<rect x="1188" y="258" width="144" height="7"></rect>
+<rect x="1202" y="292" width="116" height="6"></rect>
+<rect x="1192" y="250" width="5" height="9"></rect><rect x="1324" y="250" width="5" height="9"></rect><rect x="1206" y="285" width="5" height="8"></rect><rect x="1310" y="285" width="5" height="8"></rect>
+</g>
+<path d="M1230 265 L1259 300 M1290 265 L1260 300" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path>
+</svg>
+<svg aria-hidden="true" viewBox="230 230 276 276" width="300" height="300" style="position: absolute; left: 600px; top: 500px; color: #ffffff; opacity: 0.06"><defs><mask id="wl1"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#wl1)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+
+<section class="panel" aria-label="log in">
+<svg aria-hidden="true" viewBox="230 230 276 276" width="52" height="52" style="color: #ffffff"><defs><mask id="pl1"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#pl1)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+<div class="who dm">pao</div>
+<div class="field">
+<div class="lab">&gt;password</div>
+<div class="box"><span class="dots">••••••</span><span class="cur blk" style="margin-left: 2px"></span></div>
+</div>
+<div class="hint"><span>enter to log in</span><span>us qwerty</span></div>
+</section>
+
+<div class="acts">
+<button type="button" class="tb"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M10 6a4 4 0 1 1-1.2-2.8"></path><path d="M9.5 1v2.5H7"></path></svg>restart</button>
+<button type="button" class="tb"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#e8331c" stroke-width="1.3"><path d="M6 1v4.5"></path><path d="M3.2 3a4 4 0 1 0 5.6 0"></path></svg>shut down</button>
+</div>
+
+<div class="clock"><div class="t dm">14:32</div><div class="d">wednesday 2026-12-16</div></div>
+<div class="ver dm">&gt;jiro 0.1<br>&gt;kiro</div>
+
+<svg aria-hidden="true" width="1440" height="900" style="position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: 0.12"><filter id="grain1"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1440" height="900" filter="url(#grain1)"></rect></svg>
+<div aria-hidden="true" style="position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(180deg, rgba(0,0,0,0) 0 2px, rgba(0,0,0,0.18) 2px 3px)"></div>
+</div>
+<div class="fold"><span>&gt;state 2: wrong password</span><span>login.html · 1440x900</span></div>
+<div class="screen" aria-label="login, wrong password">
+<!-- wallpaper: same as desktop.html -->
+<svg aria-hidden="true" width="1440" height="900" viewBox="0 0 1440 900" style="position: absolute; inset: 0">
+<circle cx="1176" cy="140" r="56" fill="#e8331c"></circle>
+<g fill="none" stroke="#6a6a6a" stroke-width="1.2">
+<path d="M0 118 Q 700 300 1440 560"></path>
+<path d="M0 640 L 1440 60" stroke="#3a3a3a"></path>
+<path d="M1192 262 Q 650 360 0 330"></path>
+<path d="M1206 296 Q 650 420 0 470"></path>
+<path d="M1328 262 Q 1390 272 1440 262"></path>
+<path d="M1314 296 Q 1380 306 1440 300"></path>
+</g>
+<g fill="#262626" stroke="#7a7a7a" stroke-width="1">
+<rect x="1255" y="214" width="9" height="700"></rect>
+<rect x="1188" y="258" width="144" height="7"></rect>
+<rect x="1202" y="292" width="116" height="6"></rect>
+<rect x="1192" y="250" width="5" height="9"></rect><rect x="1324" y="250" width="5" height="9"></rect><rect x="1206" y="285" width="5" height="8"></rect><rect x="1310" y="285" width="5" height="8"></rect>
+</g>
+<path d="M1230 265 L1259 300 M1290 265 L1260 300" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path>
+</svg>
+<svg aria-hidden="true" viewBox="230 230 276 276" width="300" height="300" style="position: absolute; left: 600px; top: 500px; color: #ffffff; opacity: 0.06"><defs><mask id="wl2"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#wl2)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+
+<section class="panel" aria-label="log in">
+<svg aria-hidden="true" viewBox="230 230 276 276" width="52" height="52" style="color: #ffffff"><defs><mask id="pl2"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#pl2)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+<div class="who dm">pao</div>
+<div class="field">
+<div class="lab">&gt;password</div>
+<div class="box" style="border-color: #e8331c"><span class="cur blk"></span></div>
+</div>
+<div class="hint"><span class="err"><span aria-hidden="true" style="width: 6px; height: 6px; background: #e8331c"></span>wrong password</span><span>try again</span></div>
+</section>
+
+<div class="acts">
+<button type="button" class="tb"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M10 6a4 4 0 1 1-1.2-2.8"></path><path d="M9.5 1v2.5H7"></path></svg>restart</button>
+<button type="button" class="tb"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="#e8331c" stroke-width="1.3"><path d="M6 1v4.5"></path><path d="M3.2 3a4 4 0 1 0 5.6 0"></path></svg>shut down</button>
+</div>
+
+<div class="clock"><div class="t dm">14:32</div><div class="d">wednesday 2026-12-16</div></div>
+<div class="ver dm">&gt;jiro 0.1<br>&gt;kiro</div>
+
+<svg aria-hidden="true" width="1440" height="900" style="position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: 0.12"><filter id="grain2"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1440" height="900" filter="url(#grain2)"></rect></svg>
+<div aria-hidden="true" style="position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(180deg, rgba(0,0,0,0) 0 2px, rgba(0,0,0,0.18) 2px 3px)"></div>
+</div>
+</body>
+</html>
