@@ -5,11 +5,22 @@ use std::collections::HashMap;
 use crate::ast::*;
 use crate::Error;
 
-/// Built-in functions: name, parameter types, return type.
-pub const BUILTINS: [(&str, &[Type], Type); 3] = [
+/// Built-in functions: name, parameter types, return type. `len` takes a
+/// text or bytes value; it is checked on its own.
+pub const BUILTINS: [(&str, &[Type], Type); 13] = [
     ("print", &[Type::Text], Type::Unit),
     ("print_int", &[Type::Int], Type::Unit),
     ("exit", &[Type::Int], Type::Unit),
+    ("len", &[Type::Text], Type::Int),
+    ("alloc", &[Type::Int], Type::Bytes),
+    ("get_int", &[Type::Bytes, Type::Int], Type::Int),
+    ("set_int", &[Type::Bytes, Type::Int, Type::Int], Type::Unit),
+    ("print_bytes", &[Type::Bytes, Type::Int, Type::Int], Type::Unit),
+    ("to_text", &[Type::Bytes], Type::Text),
+    ("file_size", &[Type::Text], Type::Int),
+    ("read_file", &[Type::Text, Type::Bytes], Type::Int),
+    ("write_file", &[Type::Text, Type::Bytes, Type::Int], Type::Int),
+    ("args", &[], Type::Text),
 ];
 
 struct Signature {
@@ -21,6 +32,17 @@ pub fn check(program: &Program) -> Result<(), Error> {
     let mut sigs: HashMap<&str, Signature> = HashMap::new();
     for (name, params, ret) in BUILTINS {
         sigs.insert(name, Signature { params: params.to_vec(), ret });
+    }
+    let mut names: HashMap<&str, Name> = HashMap::new();
+    for c in &program.consts {
+        if names.insert(&c.name, Name::Const).is_some() {
+            return Err(Error::new(c.line, c.column, format!("`{}` is defined twice", c.name)));
+        }
+    }
+    for g in &program.globals {
+        if names.insert(&g.name, Name::Global(g.ty)).is_some() {
+            return Err(Error::new(g.line, g.column, format!("`{}` is defined twice", g.name)));
+        }
     }
     for f in &program.functions {
         if sigs.contains_key(f.name.as_str()) {
@@ -36,7 +58,7 @@ pub fn check(program: &Program) -> Result<(), Error> {
         Some(_) => {}
     }
     for f in &program.functions {
-        let mut c = Checker { sigs: &sigs, scopes: vec![HashMap::new()], ret: f.ret };
+        let mut c = Checker { sigs: &sigs, names: &names, scopes: vec![HashMap::new()], ret: f.ret };
         for (name, ty) in &f.params {
             c.scopes[0].insert(name.clone(), (*ty, false));
         }
@@ -60,16 +82,33 @@ fn always_returns(body: &[Stmt]) -> bool {
     }
 }
 
+/// A top-level name.
+#[derive(Clone, Copy)]
+enum Name {
+    Const,
+    Global(Type),
+}
+
 struct Checker<'a> {
     sigs: &'a HashMap<&'a str, Signature>,
+    names: &'a HashMap<&'a str, Name>,
     /// name -> (type, mutable), innermost scope last
     scopes: Vec<HashMap<String, (Type, bool)>>,
     ret: Type,
 }
 
 impl Checker<'_> {
+    /// (type, can change): locals first, then globals and constants.
     fn lookup(&self, name: &str) -> Option<(Type, bool)> {
-        self.scopes.iter().rev().find_map(|s| s.get(name).copied())
+        self.scopes.iter().rev().find_map(|s| s.get(name).copied()).or_else(|| match self.names.get(name) {
+            Some(Name::Global(t)) => Some((*t, true)),
+            Some(Name::Const) => Some((Type::Int, false)),
+            None => None,
+        })
+    }
+
+    fn is_const(&self, name: &str) -> bool {
+        self.scopes.iter().all(|s| !s.contains_key(name)) && matches!(self.names.get(name), Some(Name::Const))
     }
 
     fn block(&mut self, stmts: &[Stmt]) -> Result<(), Error> {
@@ -89,6 +128,9 @@ impl Checker<'_> {
             }
             Stmt::Assign { name, value, line, column } => match self.lookup(name) {
                 None => return Err(Error::new(*line, *column, format!("unknown name `{name}`"))),
+                Some((_, false)) if self.is_const(name) => {
+                    return Err(Error::new(*line, *column, format!("`{name}` cannot change: it is a constant")))
+                }
                 Some((_, false)) => {
                     return Err(Error::new(
                         *line,
@@ -98,6 +140,21 @@ impl Checker<'_> {
                 }
                 Some((ty, true)) => self.expect(value, ty)?,
             },
+            Stmt::IndexAssign { name, index, value, line, column } => {
+                match self.lookup(name) {
+                    None => return Err(Error::new(*line, *column, format!("unknown name `{name}`"))),
+                    Some((Type::Bytes, _)) => {}
+                    Some((t, _)) => {
+                        return Err(Error::new(
+                            *line,
+                            *column,
+                            format!("only bytes can change: `{name}` is {}", t.name()),
+                        ))
+                    }
+                }
+                self.expect(index, Type::Int)?;
+                self.expect(value, Type::Int)?;
+            }
             Stmt::If { cond, then, otherwise } => {
                 self.expect(cond, Type::Bool)?;
                 self.block(then)?;
@@ -144,6 +201,18 @@ impl Checker<'_> {
                 Some((t, _)) => Ok(t),
                 None => err(format!("unknown name `{n}`")),
             },
+            ExprKind::Call(name, args) if name == "len" && args.len() == 1 => match self.expr(&args[0])? {
+                Type::Text | Type::Bytes => Ok(Type::Int),
+                t => Err(Error::new(args[0].line, args[0].column, format!("expected text or bytes, found {}", t.name()))),
+            },
+            ExprKind::Index(x, i) => {
+                let t = self.expr(x)?;
+                if t != Type::Text && t != Type::Bytes {
+                    return Err(Error::new(x.line, x.column, format!("expected text or bytes, found {}", t.name())));
+                }
+                self.expect(i, Type::Int)?;
+                Ok(Type::Int)
+            }
             ExprKind::Call(name, args) => {
                 let Some(sig) = self.sigs.get(name.as_str()) else {
                     return err(format!("unknown function `{name}`"));
@@ -208,6 +277,17 @@ mod tests {
         c(include_str!("../../programs/hello.jl")).unwrap();
         c(include_str!("../../programs/count.jl")).unwrap();
         c(include_str!("../../programs/crash.jl")).unwrap();
+    }
+
+    #[test]
+    fn bytes_globals_consts() {
+        c("const N: int = -2; var g: bytes; fn main() { g = alloc(4); g[0] = N; let t: text = \"x\"; print_int(t[0] + len(g) + len(t)); }").unwrap();
+        assert_eq!(c("const N: int = 1; fn main() { N = 2; }").unwrap_err(), Error::new(1, 31, "`N` cannot change: it is a constant"));
+        assert_eq!(c("fn main() { let t: text = \"x\"; t[0] = 1; }").unwrap_err(), Error::new(1, 32, "only bytes can change: `t` is text"));
+        assert_eq!(c("fn main() { print_int(len(1)); }").unwrap_err(), Error::new(1, 27, "expected text or bytes, found int"));
+        assert_eq!(c("fn main() { print_int(5[0]); }").unwrap_err(), Error::new(1, 23, "expected text or bytes, found int"));
+        assert_eq!(c("var a: int; var a: bool; fn main() { }").unwrap_err(), Error::new(1, 13, "`a` is defined twice"));
+        assert_eq!(c("fn main() { let b: bytes = alloc(1); let x: bool = b == b; }").unwrap_err().message, "cannot compare bytes values");
     }
 
     #[test]

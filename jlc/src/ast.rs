@@ -5,6 +5,7 @@ pub enum Type {
     Int,
     Bool,
     Text,
+    Bytes,
     Unit,
 }
 
@@ -14,6 +15,7 @@ impl Type {
             Type::Int => "int",
             Type::Bool => "bool",
             Type::Text => "text",
+            Type::Bytes => "bytes",
             Type::Unit => "()",
         }
     }
@@ -58,12 +60,16 @@ pub enum ExprKind {
     Call(String, Vec<Expr>),
     Unary(UnOp, Box<Expr>),
     Binary(BinOp, Box<Expr>, Box<Expr>),
+    /// `x[i]`: one byte of a text or bytes value.
+    Index(Box<Expr>, Box<Expr>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stmt {
     Let { name: String, mutable: bool, ty: Type, value: Expr, line: usize, column: usize },
     Assign { name: String, value: Expr, line: usize, column: usize },
+    /// `name[index] = value;`
+    IndexAssign { name: String, index: Expr, value: Expr, line: usize, column: usize },
     If { cond: Expr, then: Vec<Stmt>, otherwise: Option<Vec<Stmt>> },
     While { cond: Expr, body: Vec<Stmt> },
     Return { value: Option<Expr>, line: usize, column: usize },
@@ -83,4 +89,24 @@ pub struct Function {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Program {
     pub functions: Vec<Function>,
+    /// `const NAME: int = value;`
+    pub consts: Vec<Const>,
+    /// `var name: type;`, in order (their slots after the image).
+    pub globals: Vec<Global>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Const {
+    pub name: String,
+    pub value: i64,
+    pub line: usize,
+    pub column: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Global {
+    pub name: String,
+    pub ty: Type,
+    pub line: usize,
+    pub column: usize,
 }

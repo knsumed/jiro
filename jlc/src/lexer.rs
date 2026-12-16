@@ -8,6 +8,8 @@ pub enum Tok {
     Int(i64),
     Str(String),
     Fn,
+    Const,
+    Var,
     Let,
     Mut,
     If,
@@ -20,6 +22,8 @@ pub enum Tok {
     RParen,
     LBrace,
     RBrace,
+    LBracket,
+    RBracket,
     Comma,
     Colon,
     Semi,
@@ -89,6 +93,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Error> {
             let word: String = chars[start..i].iter().collect();
             let tok = match word.as_str() {
                 "fn" => Tok::Fn,
+                "const" => Tok::Const,
+                "var" => Tok::Var,
                 "let" => Tok::Let,
                 "mut" => Tok::Mut,
                 "if" => Tok::If,
@@ -114,6 +120,23 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Error> {
             push(&mut tokens, Tok::Int(value));
             continue;
         }
+        if c == '\'' {
+            // Char literal: one character or escape, an int.
+            let (value, len) = match (chars.get(i + 1), chars.get(i + 2)) {
+                (Some('\\'), Some(&e)) => match escape(e) {
+                    Some(v) => (v as i64, 2),
+                    None => return Err(Error::new(line, col + 1, "unknown escape in char")),
+                },
+                (Some(&ch), _) if ch != '\'' && ch != '\n' && (ch as u32) < 128 => (ch as i64, 1),
+                _ => return Err(Error::new(tl, tc, "bad char literal")),
+            };
+            if chars.get(i + 1 + len) != Some(&'\'') {
+                return Err(Error::new(tl, tc, "bad char literal"));
+            }
+            adv(len + 2, &mut i, &mut col);
+            push(&mut tokens, Tok::Int(value));
+            continue;
+        }
         if c == '"' {
             adv(1, &mut i, &mut col);
             let mut s = String::new();
@@ -125,12 +148,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Error> {
                         break;
                     }
                     Some('\\') => {
-                        let e = match chars.get(i + 1) {
-                            Some('n') => '\n',
-                            Some('t') => '\t',
-                            Some('\\') => '\\',
-                            Some('"') => '"',
-                            _ => return Err(Error::new(line, col, "unknown escape in string")),
+                        let e = match chars.get(i + 1).copied().and_then(escape) {
+                            Some(e) => e,
+                            None => return Err(Error::new(line, col, "unknown escape in string")),
                         };
                         s.push(e);
                         adv(2, &mut i, &mut col);
@@ -164,6 +184,8 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Error> {
                 '(' => Tok::LParen,
                 ')' => Tok::RParen,
                 '{' => Tok::LBrace,
+                '[' => Tok::LBracket,
+                ']' => Tok::RBracket,
                 '}' => Tok::RBrace,
                 ',' => Tok::Comma,
                 ':' => Tok::Colon,
@@ -188,12 +210,33 @@ pub fn lex(source: &str) -> Result<Vec<Token>, Error> {
     Ok(tokens)
 }
 
+/// The character an escape (the letter after `\`) stands for.
+fn escape(c: char) -> Option<char> {
+    match c {
+        'n' => Some('\n'),
+        't' => Some('\t'),
+        '0' => Some('\0'),
+        '\\' => Some('\\'),
+        '"' => Some('"'),
+        '\'' => Some('\''),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn toks(s: &str) -> Vec<Tok> {
         lex(s).unwrap().into_iter().map(|t| t.tok).collect()
+    }
+
+    #[test]
+    fn char_literals() {
+        assert_eq!(toks("'a' '\\n' '\\'' '\\0'"), vec![Tok::Int(97), Tok::Int(10), Tok::Int(39), Tok::Int(0), Tok::Eof]);
+        assert_eq!(toks("const var [ ]"), vec![Tok::Const, Tok::Var, Tok::LBracket, Tok::RBracket, Tok::Eof]);
+        assert!(lex("'ab'").is_err());
+        assert!(lex("''").is_err());
     }
 
     #[test]

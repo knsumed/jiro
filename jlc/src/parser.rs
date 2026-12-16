@@ -6,11 +6,43 @@ use crate::Error;
 
 pub fn parse(tokens: &[Token]) -> Result<Program, Error> {
     let mut p = Parser { tokens, pos: 0 };
-    let mut functions = Vec::new();
+    let mut program = Program { functions: Vec::new(), consts: Vec::new(), globals: Vec::new() };
     while p.peek() != &Tok::Eof {
-        functions.push(p.function()?);
+        let (line, column) = p.here();
+        match p.peek() {
+            Tok::Const => {
+                p.bump();
+                let name = p.ident()?;
+                p.expect(Tok::Colon)?;
+                let (tl, tc) = p.here();
+                if p.ty()? != Type::Int {
+                    return Err(Error::new(tl, tc, "a constant is an int"));
+                }
+                p.expect(Tok::Assign)?;
+                let negative = p.peek() == &Tok::Minus;
+                if negative {
+                    p.bump();
+                }
+                let value = match p.peek() {
+                    Tok::Int(n) => *n,
+                    _ => return p.error("a number"),
+                };
+                p.bump();
+                p.expect(Tok::Semi)?;
+                program.consts.push(Const { name, value: if negative { -value } else { value }, line, column });
+            }
+            Tok::Var => {
+                p.bump();
+                let name = p.ident()?;
+                p.expect(Tok::Colon)?;
+                let ty = p.ty()?;
+                p.expect(Tok::Semi)?;
+                program.globals.push(Global { name, ty, line, column });
+            }
+            _ => program.functions.push(p.function()?),
+        }
     }
-    Ok(Program { functions })
+    Ok(program)
 }
 
 struct Parser<'a> {
@@ -74,6 +106,7 @@ impl<'a> Parser<'a> {
             "int" => Ok(Type::Int),
             "bool" => Ok(Type::Bool),
             "text" => Ok(Type::Text),
+            "bytes" => Ok(Type::Bytes),
             _ => Err(Error::new(l, c, format!("unknown type `{name}`"))),
         }
     }
@@ -162,6 +195,22 @@ impl<'a> Parser<'a> {
                 let value = if self.peek() == &Tok::Semi { None } else { Some(self.expr()?) };
                 self.expect(Tok::Semi)?;
                 Ok(Stmt::Return { value, line, column })
+            }
+            Tok::Ident(name) if self.tokens[self.pos + 1].tok == Tok::LBracket => {
+                let name = name.clone();
+                let e = self.expr()?;
+                if self.peek() != &Tok::Assign {
+                    self.expect(Tok::Semi)?;
+                    return Ok(Stmt::Expr(e));
+                }
+                self.bump();
+                let index = match e.kind {
+                    ExprKind::Index(base, index) if base.kind == ExprKind::Name(name.clone()) => *index,
+                    _ => return Err(Error::new(line, column, "only `name[index] = value` can change a byte")),
+                };
+                let value = self.expr()?;
+                self.expect(Tok::Semi)?;
+                Ok(Stmt::IndexAssign { name, index, value, line, column })
             }
             Tok::Ident(name) if self.tokens[self.pos + 1].tok == Tok::Assign => {
                 let name = name.clone();
@@ -270,13 +319,25 @@ impl<'a> Parser<'a> {
             }
             _ => return self.error("an expression"),
         };
-        Ok(Expr { kind, line, column })
+        let mut e = Expr { kind, line, column };
+        while self.peek() == &Tok::LBracket {
+            let (line, column) = self.here();
+            self.bump();
+            let index = self.expr()?;
+            self.expect(Tok::RBracket)?;
+            e = Expr { kind: ExprKind::Index(Box::new(e), Box::new(index)), line, column };
+        }
+        Ok(e)
     }
 }
 
 fn symbol(t: &Tok) -> &'static str {
     match t {
         Tok::Fn => "fn",
+        Tok::Const => "const",
+        Tok::Var => "var",
+        Tok::LBracket => "[",
+        Tok::RBracket => "]",
         Tok::Let => "let",
         Tok::Mut => "mut",
         Tok::If => "if",

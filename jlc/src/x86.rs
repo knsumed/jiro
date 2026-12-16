@@ -58,6 +58,31 @@ impl Asm {
     pub fn call(&mut self, l: Label) {
         self.rel32(&[0xE8], l);
     }
+    /// Unsigned `>=`, after `cmp a, b`: jump if a >= b.
+    pub fn jae(&mut self, l: Label) {
+        self.rel32(&[0x0F, 0x83], l);
+    }
+    /// Unsigned `>`.
+    pub fn ja(&mut self, l: Label) {
+        self.rel32(&[0x0F, 0x87], l);
+    }
+    /// Jump if negative (sign flag).
+    pub fn js(&mut self, l: Label) {
+        self.rel32(&[0x0F, 0x88], l);
+    }
+
+    /// Raw bytes, for the fixed sequences of the built-ins.
+    pub fn raw(&mut self, bytes: &[u8]) {
+        self.emit(bytes);
+    }
+
+    /// `mov rcx, imm64`; returns where the immediate is (for relocation).
+    pub fn mov_rcx_imm(&mut self, v: i64) -> usize {
+        self.emit(&[0x48, 0xB9]);
+        let at = self.code.len();
+        self.code.extend_from_slice(&v.to_le_bytes());
+        at
+    }
 
     /// Resolves jumps and calls. Panics on an unbound label (a compiler bug).
     pub fn finish(mut self) -> Vec<u8> {
