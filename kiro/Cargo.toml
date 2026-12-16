@@ -7,6 +7,9 @@ edition = "2021"
 name = "kiro"
 path = "src/lib.rs"
 
+[dependencies]
+jx = { path = "../jx" }
+
 [[bin]]
 name = "kiro"
 path = "src/main.rs"

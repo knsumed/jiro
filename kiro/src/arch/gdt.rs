@@ -1,0 +1,97 @@
+//! kiro's own GDT: kernel and user segments, and the TSS that gives the CPU
+//! a kernel stack when a program (ring 3) is interrupted or calls kiro.
+
+use core::ptr::{addr_of, addr_of_mut};
+
+pub const KERNEL_CODE: u16 = 0x08;
+pub const KERNEL_DATA: u16 = 0x10;
+pub const USER_DATA: u16 = 0x18 | 3;
+pub const USER_CODE: u16 = 0x20 | 3;
+const TSS_SELECTOR: u16 = 0x28;
+
+const RING0_STACK_SIZE: usize = 16 * 1024;
+
+#[repr(C, packed)]
+struct Tss {
+    reserved0: u32,
+    rsp0: u64,
+    rsp1: u64,
+    rsp2: u64,
+    reserved1: u64,
+    ist: [u64; 7],
+    reserved2: u64,
+    reserved3: u16,
+    iomap_base: u16,
+}
+
+#[repr(C, align(16))]
+struct Stack([u8; RING0_STACK_SIZE]);
+
+static mut TSS: Tss = Tss {
+    reserved0: 0,
+    rsp0: 0,
+    rsp1: 0,
+    rsp2: 0,
+    reserved1: 0,
+    ist: [0; 7],
+    reserved2: 0,
+    reserved3: 0,
+    iomap_base: core::mem::size_of::<Tss>() as u16,
+};
+
+static mut RING0_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
+
+static mut GDT: [u64; 7] = [
+    0,
+    0x00AF_9A00_0000_FFFF, // 0x08 kernel code, 64-bit
+    0x00CF_9200_0000_FFFF, // 0x10 kernel data
+    0x00CF_F200_0000_FFFF, // 0x18 user data (DPL 3)
+    0x00AF_FA00_0000_FFFF, // 0x20 user code, 64-bit (DPL 3)
+    0,                     // 0x28 TSS, low half
+    0,                     //      TSS, high half
+];
+
+#[repr(C, packed)]
+struct Pointer {
+    limit: u16,
+    base: u64,
+}
+
+/// Loads the GDT, reloads the segment registers and the task register.
+pub fn init() {
+    unsafe {
+        let stack_top = addr_of!(RING0_STACK) as u64 + RING0_STACK_SIZE as u64;
+        (*addr_of_mut!(TSS)).rsp0 = stack_top;
+
+        let base = addr_of!(TSS) as u64;
+        let limit = (core::mem::size_of::<Tss>() - 1) as u64;
+        let gdt = &mut *addr_of_mut!(GDT);
+        gdt[5] = (limit & 0xFFFF)
+            | ((base & 0xFF_FFFF) << 16)
+            | (0x89 << 40) // present, 64-bit TSS (available)
+            | (((limit >> 16) & 0xF) << 48)
+            | (((base >> 24) & 0xFF) << 56);
+        gdt[6] = base >> 32;
+
+        let ptr = Pointer { limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16, base: addr_of!(GDT) as u64 };
+        core::arch::asm!(
+            "lgdt [{ptr}]",
+            "push {code}",
+            "lea {tmp}, [rip + 2f]",
+            "push {tmp}",
+            "retfq",
+            "2:",
+            "mov {tmp:e}, {data}",
+            "mov ds, {tmp:e}",
+            "mov es, {tmp:e}",
+            "mov ss, {tmp:e}",
+            "mov {tmp:e}, {tss}",
+            "ltr {tmp:x}",
+            ptr = in(reg) &ptr,
+            code = const KERNEL_CODE as u64,
+            data = const KERNEL_DATA as u32,
+            tss = const TSS_SELECTOR as u32,
+            tmp = out(reg) _,
+        );
+    }
+}

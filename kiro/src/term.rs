@@ -11,6 +11,7 @@ use kiro::jyu::line::{Action, LineEditor};
 use kiro::keyboard::Key;
 use kiro::screen::Screen;
 
+use crate::process::{self, Outcome};
 use crate::{cursor, serial};
 
 const PROMPT: &str = "jsh> ";
@@ -137,9 +138,31 @@ impl Jyu {
 
     fn run(&mut self, line: &str) {
         let effect = self.shell.run(line, self.history, &mut Out(&mut self.screen));
-        if effect == Effect::ClearScreen {
-            self.screen.clear();
-            self.screen.set_position(0, 0);
+        match effect {
+            Effect::None => {}
+            Effect::ClearScreen => {
+                self.screen.clear();
+                self.screen.set_position(0, 0);
+            }
+            Effect::Run(image) => self.run_program(image),
         }
+    }
+
+    fn run_program(&mut self, image: &'static [u8]) {
+        let outcome = process::run(image, &mut Out(&mut self.screen));
+        let mut out = Out(&mut self.screen);
+        if out.0.position().1 != 0 {
+            let _ = out.write_str("\n");
+        }
+        let _ = match outcome {
+            Outcome::Exited(0) => Ok(()),
+            Outcome::Exited(code) => writeln!(out, "program exited with code {}", code),
+            Outcome::Crashed { name, rip, cr2 } if name == "page fault" => {
+                writeln!(out, "program crashed: page fault at {:#x} (address {:#x})", rip, cr2)
+            }
+            Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
+            Outcome::BadProgram(e) => writeln!(out, "run: not a program ({:?})", e),
+            Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
+        };
     }
 }

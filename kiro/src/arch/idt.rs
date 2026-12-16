@@ -1,5 +1,6 @@
 //! Interrupt descriptor table: CPU exceptions 0-31 go to one Rust handler;
-//! vectors 32-47 are hardware IRQs, set with `set_handler`.
+//! vectors 32-47 are hardware IRQs, set with `set_handler`; `0x4A` is the
+//! syscall gate that programs may call.
 
 use core::ptr::addr_of;
 
@@ -35,8 +36,10 @@ struct Pointer {
 
 const CODE_SELECTOR: u16 = 0x08; // 64-bit code segment set up by jiro-boot
 const INTERRUPT_GATE: u8 = 0x8E;
+/// Interrupt gate that ring 3 may call with `int`.
+const USER_GATE: u8 = 0xEE;
 
-const VECTORS: usize = 48;
+const VECTORS: usize = 80;
 
 static mut IDT: [Entry; VECTORS] =
     [Entry { off_lo: 0, selector: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 }; VECTORS];
@@ -88,15 +91,25 @@ pub const NAMES: [&str; 32] = [
 ];
 
 fn gate(handler: u64) -> Entry {
+    gate_with(handler, INTERRUPT_GATE)
+}
+
+fn gate_with(handler: u64, attr: u8) -> Entry {
     Entry {
         off_lo: handler as u16,
         selector: CODE_SELECTOR,
         ist: 0,
-        attr: INTERRUPT_GATE,
+        attr,
         off_mid: (handler >> 16) as u16,
         off_hi: (handler >> 32) as u32,
         zero: 0,
     }
+}
+
+/// Routes `vector` (32 and up) to the stub at `handler`; programs may call it.
+pub fn set_user_handler(vector: u8, handler: u64) {
+    assert!((32..VECTORS).contains(&(vector as usize)));
+    unsafe { (*core::ptr::addr_of_mut!(IDT))[vector as usize] = gate_with(handler, USER_GATE) };
 }
 
 /// Routes `vector` (32-47) to the stub at `handler`.

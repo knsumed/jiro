@@ -14,6 +14,8 @@ pub const COMMANDS: [&str; 9] = ["help", "ls", "cat", "cd", "where", "run", "cle
 pub enum Effect {
     None,
     ClearScreen,
+    /// Run this `.jx` program.
+    Run(&'static [u8]),
 }
 
 pub struct Shell {
@@ -26,7 +28,7 @@ const HELP: &str = "commands:
   cat <file>      show a file
   cd [path]       change folder (no path: /jiro/home)
   where           show the current folder
-  run <program>   run a program (arrives in M4)
+  run <program>   run a program (also looks in /jiro/system/programs)
   clear           clear the screen
   about           about jiro
   history         commands typed so far
@@ -61,9 +63,11 @@ impl Shell {
             "where" => writeln!(out, "{}", self.cwd()),
             "run" => match arg {
                 None => out.write_str("usage: run <program>\n"),
-                Some(p) => match fs::resolve(&self.cwd, p) {
-                    Ok(_) => out.write_str("run: programs arrive in M4\n"),
-                    Err(e) => error(out, "run", e, p),
+                Some(p) => match self.find_program(p) {
+                    Ok(bytes) => return Effect::Run(bytes),
+                    Err(RunError::Fs(e)) => error(out, "run", e, p),
+                    Err(RunError::Folder) => writeln!(out, "run: {} is a folder", p),
+                    Err(RunError::NotAProgram) => writeln!(out, "run: not a program: {}", p),
                 },
             },
             "clear" => return Effect::ClearScreen,
@@ -100,13 +104,17 @@ impl Shell {
     fn cat(&self, path: &str, out: &mut impl Write) -> core::fmt::Result {
         match fs::resolve(&self.cwd, path) {
             Ok((_, entry)) => match entry.kind {
-                Kind::File(text) => {
-                    out.write_str(text)?;
-                    if !text.ends_with('\n') {
-                        out.write_str("\n")?;
+                Kind::File(bytes) if bytes.starts_with(b"JX") => writeln!(out, "cat: {} is a program", path),
+                Kind::File(bytes) => match core::str::from_utf8(bytes) {
+                    Ok(text) => {
+                        out.write_str(text)?;
+                        if !text.ends_with('\n') {
+                            out.write_str("\n")?;
+                        }
+                        Ok(())
                     }
-                    Ok(())
-                }
+                    Err(_) => writeln!(out, "cat: {} is not text", path),
+                },
                 Kind::Folder(_) => writeln!(out, "cat: {} is a folder", path),
             },
             Err(e) => error(out, "cat", e, path),
@@ -122,6 +130,49 @@ impl Shell {
             Ok(_) => error(out, "cd", FsError::NotAFolder, path),
             Err(e) => error(out, "cd", e, path),
         }
+    }
+
+    /// Finds a program: `path` as given, then with `.jx`, then the same in
+    /// /jiro/system/programs (for a plain name).
+    fn find_program(&self, path: &str) -> Result<&'static [u8], RunError> {
+        let mut buf = [0u8; fs::MAX_PATH];
+        let mut tries: [Option<&str>; 4] = [Some(path), None, None, None];
+        let mut used = 0;
+        // Build "<path>.jx", "<programs>/<path>", "<programs>/<path>.jx" in one buffer.
+        let mut add = |parts: &[&str], used: &mut usize| -> Option<&str> {
+            let start = *used;
+            for p in parts {
+                let end = *used + p.len();
+                if end > buf.len() {
+                    return None;
+                }
+                buf[*used..end].copy_from_slice(p.as_bytes());
+                *used = end;
+            }
+            // SAFETY: only whole UTF-8 strings were copied.
+            Some(unsafe { core::str::from_utf8_unchecked(&*core::ptr::slice_from_raw_parts(buf.as_ptr().add(start), *used - start)) })
+        };
+        tries[1] = add(&[path, ".jx"], &mut used);
+        if !path.contains('/') {
+            tries[2] = add(&[fs::PROGRAMS_FOLDER, "/", path], &mut used);
+            tries[3] = add(&[fs::PROGRAMS_FOLDER, "/", path, ".jx"], &mut used);
+        }
+        let mut first_error = None;
+        for t in tries.iter().flatten() {
+            match fs::resolve(&self.cwd, t) {
+                Ok((_, entry)) => {
+                    return match entry.kind {
+                        Kind::Folder(_) => Err(RunError::Folder),
+                        Kind::File(bytes) if jx::parse(bytes).is_ok() => Ok(bytes),
+                        Kind::File(_) => Err(RunError::NotAProgram),
+                    }
+                }
+                Err(e) => {
+                    first_error.get_or_insert(e);
+                }
+            }
+        }
+        Err(RunError::Fs(first_error.unwrap_or(FsError::NotFound)))
     }
 
     /// Tab: completes the word before the cursor (a command, or a path).
@@ -191,8 +242,26 @@ impl Shell {
             names[n] = e.name;
             n += 1;
         }
+        // "run <name>" also completes the programs in /jiro/system/programs.
+        if before_cursor[..word_start].trim() == "run" && dir == "." {
+            if let Ok((_, programs)) = fs::resolve(&fs::Path::root(), fs::PROGRAMS_FOLDER) {
+                for p in programs.children() {
+                    let name = p.name.strip_suffix(".jx").unwrap_or(p.name);
+                    if n < MAX_MATCHES && !names[..n].contains(&name) {
+                        names[n] = name;
+                        n += 1;
+                    }
+                }
+            }
+        }
         Some((prefix, n, Some(folder)))
     }
+}
+
+enum RunError {
+    Fs(FsError),
+    Folder,
+    NotAProgram,
 }
 
 fn error(out: &mut impl Write, cmd: &str, e: FsError, path: &str) -> core::fmt::Result {
@@ -246,7 +315,6 @@ mod tests {
         assert_eq!(sh(&["ls /"]).1, "jiro/\n");
         assert_eq!(sh(&["ls /jiro"]).1, "home/  system/\n");
         assert_eq!(sh(&["ls /jiro/system"]).1, "about.txt  version.txt  programs/\n");
-        assert_eq!(sh(&["ls /jiro/system/programs"]).1, "(empty)\n");
         assert_eq!(sh(&["ls notes.txt"]).1, "notes.txt\n");
         assert_eq!(sh(&["ls nope"]).1, "ls: not found: nope\n");
     }
@@ -280,10 +348,35 @@ mod tests {
     }
 
     #[test]
-    fn run_says_m4() {
+    fn run_errors() {
         assert_eq!(sh(&["run"]).1, "usage: run <program>\n");
-        assert_eq!(sh(&["run hello.jx"]).1, "run: not found: hello.jx\n");
-        assert_eq!(sh(&["run notes.txt"]).1, "run: programs arrive in M4\n");
+        assert_eq!(sh(&["run nothing-here"]).1, "run: not found: nothing-here\n");
+        assert_eq!(sh(&["run notes.txt"]).1, "run: not a program: notes.txt\n");
+        assert_eq!(sh(&["run /jiro"]).1, "run: /jiro is a folder\n");
+        assert_eq!(sh(&["run /jiro/nothing"]).1, "run: not found: /jiro/nothing\n");
+    }
+
+    #[test]
+    fn run_completes_program_names() {
+        let s = Shell::new();
+        let mut out = [0u8; 32];
+        assert_eq!(s.complete("run hel", &mut out), Completion::Unique(3));
+        assert_eq!(&out[..3], b"lo ");
+        // Not for other commands.
+        assert_eq!(s.complete("cat hel", &mut out), Completion::None);
+    }
+
+    #[test]
+    fn run_finds_programs_by_name() {
+        // Every program the build put in the tree runs by its plain name.
+        let (_, programs) = fs::resolve(&fs::Path::root(), fs::PROGRAMS_FOLDER).unwrap();
+        for p in programs.children() {
+            let name = p.name.trim_end_matches(".jx");
+            let mut s = Shell::new();
+            let h = Box::new(History::new());
+            let mut out = String::new();
+            assert!(matches!(s.run(&format!("run {name}"), &h, &mut out), Effect::Run(_)), "{name}: {out}");
+        }
     }
 
     #[test]

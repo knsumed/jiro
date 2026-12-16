@@ -6,13 +6,14 @@
 mod arch;
 mod cursor;
 mod panic_screen;
+mod process;
 mod serial;
 mod term;
 
 use core::fmt::Write;
 
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::paging::{PageTables, PhysMem, WRITABLE};
+use kiro::memory::paging::{PageTables, WRITABLE};
 use kiro::memory::{MemRegion, PAGE, USABLE};
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
@@ -29,16 +30,6 @@ pub(crate) fn screen() -> Screen<'static> {
     // SAFETY: 0xB8000 is the VGA text buffer, identity-mapped.
     let cells = unsafe { core::slice::from_raw_parts_mut(VGA, WIDTH * HEIGHT) };
     Screen::new(cells)
-}
-
-/// Physical memory seen through the identity map.
-struct Identity;
-
-impl PhysMem for Identity {
-    fn table(&mut self, frame: u64) -> &mut [u64; 512] {
-        // SAFETY: frames come from the allocator and lie inside the identity map.
-        unsafe { &mut *(frame as *mut [u64; 512]) }
-    }
 }
 
 extern "C" {
@@ -66,6 +57,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         core::ptr::write_bytes(start, 0, end as usize - start as usize);
     }
     serial::init();
+    arch::gdt::init();
     arch::idt::load();
 
     let mut log = Log(screen());
@@ -77,7 +69,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
     let mut frames = FrameAllocator::new(regions, FRAME_FLOOR, MAP_LIMIT);
 
-    let mut mem = Identity;
+    let mut mem = process::Identity;
     let mut tables = PageTables::new(&mut mem, &mut frames).expect("no frame for page tables");
     let limit = ((frames.max_phys() + PAGE - 1) & !(PAGE - 1)).min(MAP_LIMIT);
     // Page 0 stays unmapped so that null pointer accesses fault.
@@ -92,6 +84,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
+    process::init(frames, tables);
+    arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
+    let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a)");
     arch::pic::init();
     arch::idt::set_handler(arch::pic::IRQ_BASE + arch::pic::KEYBOARD_IRQ, arch::irq::keyboard_stub());
     let _ = writeln!(log, "keyboard: on (US QWERTY)");

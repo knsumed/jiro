@@ -6,6 +6,8 @@
 #  3. build/jiro.img again   types keys into jyu (QEMU sendkey) and checks
 #     Tab completion, history (Up) and command output
 #  4. build/jiro.img again   a jsh session: ls, cat, cd, where with Tab on paths
+#  5. build/jiro.img again   runs jiro-lang programs in ring 3 (hello, count,
+#     crash) and checks jsh still works after a crash
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -43,6 +45,7 @@ serial_has normal "jiro 0.1"
 serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
+serial_has normal "programs: on"
 serial_has normal "jyu: ready"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
@@ -100,6 +103,27 @@ serial_has shell "home/  system/"
 last=$(last_row shell)
 if [ "$last" = "jsh>" ]; then echo "PASS [shell] screen ends with an empty prompt"
 else echo "FAIL [shell] last screen row is '$last'"; ok=0; fi
+
+# programs: "run hel"+Tab x2; "run count"; "run crash"; "where"; "run notes.txt"
+boot build/jiro.img programs \
+  r u n spc h e l tab ret \
+  r u n spc h e l l o ret \
+  r u n spc c o u n t ret \
+  r u n spc c r a s h ret \
+  w h e r e ret \
+  r u n spc n o t e s dot t x t ret
+n=$(grep -c "^Hello jiro$" build/programs.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [programs] hello ran twice"
+else echo "FAIL [programs] 'Hello jiro' printed $n times, expected 2"; ok=0; fi
+serial_has programs "1 4 9 16 25"
+serial_has programs "about to crash"
+serial_has programs "program crashed: divide error at 0x4000"
+serial_has programs "/jiro/home"
+serial_has programs "run: not a program: notes.txt"
+if grep -q "kiro panic" build/programs.serial 2>/dev/null; then echo "FAIL [programs] unexpected panic"; ok=0; fi
+last=$(last_row programs)
+if [ "$last" = "jsh>" ]; then echo "PASS [programs] screen ends with an empty prompt"
+else echo "FAIL [programs] last screen row is '$last'"; ok=0; fi
 
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

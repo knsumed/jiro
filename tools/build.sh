@@ -8,6 +8,14 @@ mkdir -p build
 nasm -f bin boot/stage1.asm -o build/stage1.bin
 nasm -f bin boot/stage2.asm -o build/stage2.bin
 
+# Programs: jlc compiles programs/*.jl to build/programs/*.jx; kiro's build
+# script puts every .jx there into /jiro/system/programs.
+(cd jlc && cargo build --release --quiet)
+rm -rf build/programs && mkdir -p build/programs
+for src in programs/*.jl; do
+  jlc/target/release/jlc "$src" -o "build/programs/$(basename "$src" .jl).jx"
+done
+
 IMG=${IMG:-build/jiro.img}
 features=()
 if [ -n "${KIRO_FEATURES:-}" ]; then features=(--features "$KIRO_FEATURES"); fi
