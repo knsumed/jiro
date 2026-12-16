@@ -11,6 +11,7 @@ pub mod fs;
 pub mod gfx;
 pub mod install;
 pub mod installer;
+pub mod jfetch;
 pub mod jsh;
 pub mod jyu;
 pub mod keyboard;

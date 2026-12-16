@@ -4,6 +4,22 @@
 pub const WIDTH: usize = 80;
 pub const HEIGHT: usize = 25;
 
+/// The 16 colours of a cell attribute as jyu draws them on the graphics
+/// screen: the VGA colours, a little softer (index 12 is jiro's red).
+pub const PALETTE: [u32; 16] = [
+    0x000000, 0x2040aa, 0x20aa40, 0x20a0a0, 0xaa2020, 0xaa20aa, 0xaa6020, 0xa8a8a8, 0x6a6a6a, 0x5070ff, 0x60ff60,
+    0x60ffff, 0xe8331c, 0xff60ff, 0xffff60, 0xe6e6e6,
+];
+
+/// The index in the first `n` colours of `PALETTE` nearest to `c`
+/// (0xRRGGBB). On VGA text, backgrounds 8-15 blink: use `n` = 8 for them.
+pub fn nearest(c: u32, n: usize) -> u8 {
+    let part = |v: u32, s: u32| ((v >> s) & 0xFF) as i32;
+    let dist = |p: u32| (0..3).map(|k| (part(c, 8 * k) - part(p, 8 * k)).pow(2)).sum::<i32>();
+    let n = n.clamp(1, PALETTE.len());
+    (0..n).min_by_key(|&i| dist(PALETTE[i])).unwrap_or(0) as u8
+}
+
 pub struct Screen<'a> {
     cells: &'a mut [u16],
     row: usize,
@@ -122,6 +138,15 @@ mod tests {
 
     fn row_text(cells: &[u16], row: usize) -> String {
         (0..WIDTH).map(|c| ch(cells, row, c) as char).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn nearest_colours() {
+        assert_eq!(nearest(0xe8331c, 16), 12, "jiro's red is its own");
+        assert_eq!(nearest(0x3a7bd5, 16), 9, "a blue accent");
+        assert_eq!(nearest(0xe8331c, 8), 4, "red, as a background that does not blink");
+        assert_eq!(nearest(0xffffff, 16), 15);
+        assert_eq!(nearest(0x123456, 0), 0);
     }
 
     #[test]

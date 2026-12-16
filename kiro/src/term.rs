@@ -6,6 +6,7 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use kiro::fs::Path;
+use kiro::jfetch::{self, Facts, Local, Paint, Style};
 use kiro::jsh::{Effect, Program, Shell};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
@@ -13,11 +14,13 @@ use kiro::jyu::line::{Action, LineEditor};
 use kiro::account::{self, Account};
 use kiro::keyboard::{Decoder, Key};
 use kiro::login::Login;
+use kiro::memory::PAGE;
+use kiro::screen::{nearest, PALETTE};
 use kiro::tasks::Outcome;
 
 use crate::console::{self, Out};
 use crate::sched::{self, SpawnError, StopError};
-use crate::{arch::irq, cursor, disk, hajime, serial, sound, ui};
+use crate::{arch, arch::irq, cursor, disk, hajime, process, serial, sound, ui};
 
 const PROMPT: &str = "jsh> ";
 /// Keys typed while a program runs, kept for after it.
@@ -252,6 +255,7 @@ impl Jyu {
                 let card = if sound::present() { "" } else { " (no sound card)" };
                 let _ = writeln!(Out, "volume: {}%{}", sound::volume(), card);
             }
+            Effect::Jfetch(local) => jfetch_out(&local),
             Effect::Start(name) => hajime::start_command(name, &mut Out),
             Effect::StopService(name) => hajime::stop_command(name, &mut Out),
             Effect::Stop(id) => match sched::stop(id) {
@@ -318,5 +322,59 @@ impl Jyu {
             Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
             Outcome::Stopped => writeln!(out, "program stopped"),
         };
+    }
+}
+
+/// jfetch: what jsh found (`local`) with what kiro knows, in colour on
+/// the screen (plain on COM1).
+fn jfetch_out(local: &Local) {
+    let mut cpu = [0u8; 48];
+    let frames = process::frames();
+    let graphics = ui::active();
+    let screen = graphics.then(|| {
+        let (w, h) = kiro::desktop::size();
+        (w as u32, h as u32)
+    });
+    let facts = Facts {
+        user: local.name(),
+        uptime_ms: sched::now_ms(),
+        screen,
+        accent: kiro::appearance::accent(),
+        cpu: arch::cpu_brand(&mut cpu),
+        memory_used: (frames.total_count() - frames.free_count()) * PAGE,
+        memory_total: frames.total_count() * PAGE,
+        disk_used: local.disk_used,
+        disk_total: local.disk_total,
+        disk_in_memory: local.disk_in_memory,
+    };
+    let _ = jfetch::write_painted(&mut Painted { graphics }, &facts);
+}
+
+/// Command output whose colour can change (on the screen only).
+struct Painted {
+    graphics: bool,
+}
+
+impl Write for Painted {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        Out.write_str(s)
+    }
+}
+
+impl Paint for Painted {
+    fn paint(&mut self, s: Style) {
+        // The accent as the nearest of jyu's 16 colours (jiro's red is
+        // one of them). On VGA text, backgrounds 8-15 would blink.
+        let attr = match s {
+            Style::Text => 0x0F,
+            Style::Logo | Style::Key => nearest(kiro::appearance::accent(), PALETTE.len()),
+            Style::Dim => 0x08,
+            Style::Bright => 0x0F,
+            Style::Swatch(i) => {
+                let c = jfetch::SWATCHES[i as usize % jfetch::SWATCHES.len()];
+                nearest(c, if self.graphics { PALETTE.len() } else { 8 }) << 4
+            }
+        };
+        console::screen().set_color(attr);
     }
 }

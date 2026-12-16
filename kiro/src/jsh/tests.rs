@@ -246,6 +246,43 @@ fn no_account_file_moved_into_place() {
 }
 
 #[test]
+fn jfetch_and_its_other_names() {
+    let mut sh = Sh::new();
+    for cmd in ["jfetch", "neofetch", "fastfetch", "jfetch extra words"] {
+        let (e, out) = sh.run(cmd);
+        assert_eq!(out, "", "{cmd}: kiro writes it, not jsh");
+        let Effect::Jfetch(local) = e else { panic!("{cmd}: {e:?}") };
+        assert_eq!(local.name(), None, "no account");
+        let u = sh.vol.usage();
+        assert_eq!(local.disk_total, u.sectors as u64 * 512);
+        assert_eq!(local.disk_used, u.used as u64 * 512);
+        assert!(!local.disk_in_memory);
+    }
+    sh.shell.set_memory_only(true);
+    let (Effect::Jfetch(local), _) = sh.run("jfetch") else { panic!() };
+    assert!(local.disk_in_memory);
+}
+
+#[test]
+fn jfetch_takes_only_the_name_from_the_account_file() {
+    let mut sh = Sh::new();
+    let a = crate::account::make_with("pao", b"secret", [7; 16], crate::account::MIN_ROUNDS).unwrap();
+    let mut file = [0u8; crate::account::FILE_MAX];
+    let n = crate::account::write(&a, &mut file);
+    sh.vol.write(crate::account::PATH, &file[..n]).unwrap();
+    let (Effect::Jfetch(local), out) = sh.run("neofetch") else { panic!() };
+    assert_eq!((local.name(), out.as_str()), (Some("pao"), ""));
+    // Its salt and hash are in no field of what jsh hands on.
+    let shown = format!("{local:?}");
+    assert!(!shown.contains("hash") && !shown.contains("salt"), "{shown}");
+    assert_eq!(sh.run("cat /jiro/system/account.txt").1, "cat: the account file is private\n");
+    // A damaged file: no name.
+    sh.vol.write(crate::account::PATH, b"jiro account 1\nname pao\n").unwrap();
+    let (Effect::Jfetch(local), _) = sh.run("fastfetch") else { panic!() };
+    assert_eq!(local.name(), None);
+}
+
+#[test]
 fn protected_paths() {
     assert_eq!(sh(&["delete /jiro"]), "delete: can't change /jiro\n");
     assert_eq!(sh(&["delete /"]), "delete: can't change /\n");

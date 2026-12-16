@@ -68,6 +68,19 @@ pub fn phys_bits() -> u32 {
     (core::arch::x86_64::__cpuid(0x8000_0008).eax & 0xFF).clamp(32, 52)
 }
 
+/// The CPU's name, as CPUID gives it ("" if it gives none).
+pub fn cpu_brand(out: &mut [u8; 48]) -> &str {
+    use core::arch::x86_64::__cpuid;
+    let mut leaves = [[0u32; 4]; 3];
+    if __cpuid(0x8000_0000).eax >= 0x8000_0004 {
+        for (k, l) in leaves.iter_mut().enumerate() {
+            let r = __cpuid(0x8000_0002 + k as u32);
+            *l = [r.eax, r.ebx, r.ecx, r.edx];
+        }
+    }
+    kiro::jfetch::brand(&leaves, out)
+}
+
 pub fn halt() -> ! {
     loop {
         unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
