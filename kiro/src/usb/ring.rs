@@ -1,0 +1,171 @@
+//! xHCI rings of TRBs (16 bytes: parameter, status, control). A producer
+//! ring (commands, transfers) ends with a link TRB back to its start and
+//! flips its cycle bit each time round; the event ring is read while the
+//! cycle bit of the next TRB is the one expected.
+//!
+//! The rings live in memory the controller reads and writes, so every
+//! access is volatile.
+
+pub const LEN: usize = 256;
+pub const TYPE_NORMAL: u32 = 1;
+pub const TYPE_SETUP: u32 = 2;
+pub const TYPE_DATA: u32 = 3;
+pub const TYPE_STATUS: u32 = 4;
+pub const TYPE_LINK: u32 = 6;
+pub const TYPE_ENABLE_SLOT: u32 = 9;
+pub const TYPE_ADDRESS_DEVICE: u32 = 11;
+pub const TYPE_CONFIGURE_ENDPOINT: u32 = 12;
+pub const TYPE_TRANSFER_EVENT: u32 = 32;
+pub const TYPE_COMMAND_DONE: u32 = 33;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Trb {
+    pub param: u64,
+    pub status: u32,
+    pub control: u32,
+}
+
+impl Trb {
+    pub fn new(kind: u32, param: u64, status: u32, flags: u32) -> Trb {
+        Trb { param, status, control: kind << 10 | flags }
+    }
+
+    pub fn kind(&self) -> u32 {
+        self.control >> 10 & 0x3F
+    }
+
+    /// Completion code of an event.
+    pub fn code(&self) -> u32 {
+        self.status >> 24
+    }
+
+    pub fn slot(&self) -> u32 {
+        self.control >> 24
+    }
+
+    /// Endpoint (device context index) of a transfer event.
+    pub fn endpoint(&self) -> u32 {
+        self.control >> 16 & 0x1F
+    }
+}
+
+/// A ring the driver writes: `base` points at `LEN` TRBs, at physical
+/// address `phys` (the same in kiro's identity map).
+pub struct Ring {
+    base: *mut Trb,
+    phys: u64,
+    index: usize,
+    cycle: bool,
+}
+
+impl Ring {
+    /// # Safety
+    /// `base` holds `LEN` zeroed TRBs for as long as the ring is used.
+    pub unsafe fn new(base: *mut Trb, phys: u64) -> Ring {
+        let link = Trb::new(TYPE_LINK, phys, 0, 1 << 1); // toggle cycle
+        base.add(LEN - 1).write_volatile(link);
+        Ring { base, phys, index: 0, cycle: true }
+    }
+
+    pub fn phys(&self) -> u64 {
+        self.phys
+    }
+
+    /// Writes `trb` (its cycle bit set to the ring's) and returns where.
+    pub fn push(&mut self, mut trb: Trb) -> u64 {
+        trb.control = (trb.control & !1) | self.cycle as u32;
+        let at = self.phys + (self.index * 16) as u64;
+        unsafe { self.base.add(self.index).write_volatile(trb) };
+        self.index += 1;
+        if self.index == LEN - 1 {
+            // Hand the link TRB over, and go round.
+            unsafe {
+                let link = self.base.add(LEN - 1);
+                let mut l = link.read_volatile();
+                l.control = (l.control & !1) | self.cycle as u32;
+                link.write_volatile(l);
+            }
+            self.index = 0;
+            self.cycle = !self.cycle;
+        }
+        at
+    }
+}
+
+/// The event ring: one segment of `LEN` TRBs the controller writes.
+pub struct Events {
+    base: *const Trb,
+    phys: u64,
+    index: usize,
+    cycle: bool,
+}
+
+impl Events {
+    /// # Safety
+    /// `base` holds `LEN` zeroed TRBs for as long as the ring is used.
+    pub unsafe fn new(base: *const Trb, phys: u64) -> Events {
+        Events { base, phys, index: 0, cycle: true }
+    }
+
+    /// The next event, if the controller wrote one.
+    pub fn next(&mut self) -> Option<Trb> {
+        let t = unsafe { self.base.add(self.index).read_volatile() };
+        if (t.control & 1 == 1) != self.cycle {
+            return None;
+        }
+        self.index += 1;
+        if self.index == LEN {
+            self.index = 0;
+            self.cycle = !self.cycle;
+        }
+        Some(t)
+    }
+
+    /// What to write to ERDP: where the driver is, with "busy" cleared.
+    pub fn dequeue(&self) -> u64 {
+        (self.phys + (self.index * 16) as u64) | 1 << 3
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ring_goes_round_with_the_link() {
+        let mut mem = vec![Trb::default(); LEN];
+        let mut r = unsafe { Ring::new(mem.as_mut_ptr(), 0x1000) };
+        for i in 0..LEN - 1 {
+            assert_eq!(r.push(Trb::new(TYPE_NORMAL, i as u64, 0, 0)), 0x1000 + 16 * i as u64);
+        }
+        assert_eq!(mem[LEN - 1].kind(), TYPE_LINK);
+        assert_eq!(mem[LEN - 1].control & 1, 1, "the link is handed over with cycle 1");
+        assert_eq!(mem[LEN - 1].param, 0x1000);
+        assert_eq!(mem[0].control & 1, 1);
+        // Second time round, cycle 0.
+        assert_eq!(r.push(Trb::new(TYPE_NORMAL, 7, 0, 0)), 0x1000);
+        assert_eq!(mem[0].control & 1, 0);
+        assert_eq!(mem[0].param, 7);
+    }
+
+    #[test]
+    fn events_are_read_while_the_cycle_matches() {
+        let mut mem = vec![Trb::default(); LEN];
+        let mut e = unsafe { Events::new(mem.as_ptr(), 0x2000) };
+        assert_eq!(e.next(), None);
+        mem[0] = Trb::new(TYPE_COMMAND_DONE, 0, 1 << 24, 1 | 3 << 24);
+        let t = e.next().unwrap();
+        assert_eq!((t.kind(), t.code(), t.slot()), (TYPE_COMMAND_DONE, 1, 3));
+        assert_eq!(e.next(), None);
+        assert_eq!(e.dequeue(), 0x2010 | 8);
+        for t in mem.iter_mut() {
+            t.control |= 1;
+        }
+        for _ in 1..LEN {
+            assert!(e.next().is_some());
+        }
+        assert_eq!(e.next(), None, "round again: now waits for cycle 0");
+        assert_eq!(e.dequeue(), 0x2000 | 8);
+    }
+}

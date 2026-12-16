@@ -100,31 +100,40 @@ extern "C" fn kiro_irq_timer(frame: *const u64) {
     crate::sched::on_tick(cs & 3 == 3);
 }
 
-#[no_mangle]
-extern "C" fn kiro_irq_keyboard() {
-    // Runs with interrupts off (interrupt gate).
+/// Queues a keyboard byte (set 1 scancode), from the PS/2 interrupt or
+/// from USB. Interrupts must be off. A full queue drops the byte.
+pub fn push_scancode(b: u8) {
     unsafe {
-        let scancode = inb(0x60);
         let next = (TAIL + 1) % QUEUE_SIZE;
         if next != HEAD {
-            (*addr_of_mut!(QUEUE))[TAIL] = scancode;
+            (*addr_of_mut!(QUEUE))[TAIL] = b;
             TAIL = next;
-        } // queue full: drop the byte
+        }
     }
-    pic::eoi();
-    crate::sched::wake_key();
 }
 
-#[no_mangle]
-extern "C" fn kiro_irq_mouse() {
+/// Queues a mouse byte (PS/2 packets), likewise.
+pub fn push_mouse_byte(b: u8) {
     unsafe {
-        let b = inb(0x60);
         let next = (MOUSE_TAIL + 1) % QUEUE_SIZE;
         if next != MOUSE_HEAD {
             (*addr_of_mut!(MOUSE))[MOUSE_TAIL] = b;
             MOUSE_TAIL = next;
         }
     }
+}
+
+#[no_mangle]
+extern "C" fn kiro_irq_keyboard() {
+    // Runs with interrupts off (interrupt gate).
+    push_scancode(unsafe { inb(0x60) });
+    pic::eoi();
+    crate::sched::wake_key();
+}
+
+#[no_mangle]
+extern "C" fn kiro_irq_mouse() {
+    push_mouse_byte(unsafe { inb(0x60) });
     pic::eoi_slave();
     crate::sched::wake_key();
 }

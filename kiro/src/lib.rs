@@ -15,3 +15,4 @@ pub mod mouse;
 pub mod screen;
 pub mod services;
 pub mod tasks;
+pub mod usb;

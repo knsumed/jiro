@@ -153,6 +153,7 @@ fn switch_to(cur: usize, next: usize) {
 pub fn on_tick(from_program: bool) {
     unsafe { TICKS += 1 };
     crate::sound::tick();
+    crate::xhci::tick(now_ms());
     table().tick(now_ms());
     if from_program {
         schedule();

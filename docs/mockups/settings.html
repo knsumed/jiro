@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>jiro 0.1 — settings mockup</title>
+<style>
+body{margin:0;background:#0a0a0a}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.dm{-webkit-mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px);mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px)}
+.ln:hover{background:#1c1c1c}
+.mono{font-family:'DejaVu Sans Mono',Consolas,'Liberation Mono',ui-monospace,Menlo,monospace;font-size:13px;color:#d9d9d9}
+.screen{width:1440px;height:900px;position:relative;overflow:hidden;background:linear-gradient(180deg,#1b1b1b 0%,#111111 55%,#0a0a0a 100%)}
+.fold{width:1440px;height:40px;box-sizing:border-box;padding:0 28px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #333333;border-bottom:1px solid #333333;background:#0d0d0d;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.lab{font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+
+/* desktop icons + taskbar (as desktop.html) */
+.di{width:84px;padding:6px 0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#d9d9d9}
+.di span{padding:0 4px;font-size:12px;background:#0a0a0a}
+.tb{position:absolute;left:0;right:0;bottom:0;height:36px;display:flex;align-items:stretch;background:#0d0d0d;border-top:1px solid #8a8a8a}
+.tbtn{height:26px;padding:0 10px;border:1px solid #4a4a4a;background:transparent;display:flex;align-items:center;gap:8px;font-size:12px;color:#d9d9d9}
+.tbtn.on{border-color:#d9d9d9;background:#1e1e1e;color:#ffffff}
+.tico{width:30px;height:26px;padding:0;border:1px solid transparent;background:transparent;display:flex;align-items:center;justify-content:center;color:#a8a8a8}
+.tray{width:28px;height:26px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center}
+
+/* window */
+.win{position:absolute;border:1px solid #8a8a8a;background:#000000;box-shadow:6px 6px 0 rgba(0,0,0,0.6)}
+.title{height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 8px;background:#151515;border-bottom:1px solid #8a8a8a}
+.title .n{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:0.14em;color:#d9d9d9}
+.wbs{display:flex;gap:3px}
+.wb{width:16px;height:16px;padding:0;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center}
+.status{height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-top:1px solid #333333;font-size:11px;color:#8a8a8a}
+.main{display:flex;height:574px}
+.side{width:208px;flex:none;box-sizing:border-box;padding:16px 0;border-right:1px solid #333333;background:#0d0d0d}
+.side .lab{padding:0 16px 10px}
+.si{width:100%;height:32px;border:0;padding:0 16px;display:flex;align-items:center;gap:12px;background:transparent;color:#e6e6e6;text-align:left}
+.si svg{flex:none}
+.si.on{background:#d9d9d9;color:#000000}
+.si.on:hover{background:#d9d9d9}
+.dot{width:6px;height:6px;background:#e8331c;flex:none}
+.si .dot{margin-left:auto}
+
+/* pane */
+.pane{flex:1;min-width:0;box-sizing:border-box;display:flex;flex-direction:column;padding:20px 28px 0}
+.h{font-size:18px;line-height:26px;color:#ffffff}
+.sub{margin-top:2px;font-size:12px;color:#8a8a8a}
+.sec{display:flex;align-items:flex-start;padding:14px 0;border-top:1px solid #1f1f1f}
+.sec:first-of-type{border-top:0}
+.sec>.l{width:128px;flex:none;padding-top:5px;font-size:12px;color:#8a8a8a}
+.sec>.c{flex:1;min-width:0}
+.cap{margin-top:6px;display:flex;align-items:center;gap:6px;font-size:12px;color:#8a8a8a}
+.cap.on{color:#e6e6e6}
+.th{display:block;border:1px solid #4a4a4a}
+.sel{outline:1px solid #d9d9d9;outline-offset:2px;border-color:#d9d9d9}
+.row{display:flex;align-items:center;gap:10px}
+.sw{width:22px;height:22px;border:0;padding:0}
+.box{border:1px solid #8a8a8a;background:#000000}
+.opt{height:26px;display:flex;align-items:center;padding:0 10px;gap:10px;color:#e6e6e6}
+.opt.on{background:#d9d9d9;color:#000000}
+.opt .t{margin-left:auto;font-size:11px;color:#5a5a5a}
+.opt.on .t{color:#333333}
+.step{width:26px;height:26px;padding:0;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center;color:#e6e6e6}
+.seg{display:flex;border:1px solid #8a8a8a;width:max-content}
+.seg span{width:68px;height:26px;display:flex;align-items:center;justify-content:center;border-left:1px solid #333333;color:#e6e6e6}
+.seg span:first-child{border-left:0}
+.seg span.on{background:#d9d9d9;color:#000000}
+.seg.off{border-color:#333333}
+.seg.off span{color:#4a4a4a}
+.btn{height:28px;padding:0 14px;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;gap:8px;font-size:12px;color:#e6e6e6}
+.btn.go{border-color:#e8331c;color:#ffffff}
+.inp{height:28px;box-sizing:border-box;padding:0 10px;display:flex;align-items:center;gap:10px;border:1px solid #8a8a8a;background:#000000;color:#e6e6e6}
+.inp .cv{margin-left:auto}
+.inp.off{border-color:#333333;color:#4a4a4a}
+.note{padding:10px 12px;border:1px solid #333333;font-size:12px;line-height:18px;color:#8a8a8a}
+.note b{font-weight:normal;color:#e6e6e6}
+.hint{margin-top:6px;font-size:12px;color:#5a5a5a}
+.tg{width:36px;height:18px;box-sizing:border-box;border:1px solid #8a8a8a;background:#000000;position:relative;flex:none}
+.tg i{position:absolute;top:2px;left:2px;width:12px;height:12px;background:#8a8a8a}
+.tg.on{border-color:#d9d9d9}
+.tg.on i{left:auto;right:2px;background:#e8331c}
+.tg.off{border-color:#333333}
+.tg.off i{background:#333333}
+.slider{width:300px;height:14px;border:1px solid #8a8a8a;background:#000000;position:relative;flex:none}
+.slider i{position:absolute;left:2px;top:2px;bottom:2px;background:#e8331c}
+.slider b{position:absolute;top:-5px;width:8px;height:22px;box-sizing:border-box;border:1px solid #000000;background:#d9d9d9}
+.tbl{border:1px solid #8a8a8a}
+.tbl .hd,.tbl .r{display:flex;align-items:center;padding:0 12px}
+.tbl .hd{height:26px;border-bottom:1px solid #333333;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.tbl .r{height:30px;border-top:1px solid #1a1a1a;color:#e6e6e6}
+.tbl .r:nth-child(2){border-top:0}
+.k1{width:168px}.k2{width:220px}
+.st{display:flex;align-items:center;gap:8px}
+.st i{width:6px;height:6px;flex:none}
+.foot{margin-top:auto;height:52px;display:flex;align-items:center;justify-content:space-between;border-top:1px solid #333333;font-size:12px;color:#5a5a5a}
+
+/* sheet */
+.sheet{width:1440px;height:900px;position:relative;overflow:hidden;background:linear-gradient(180deg,#151515 0%,#0a0a0a 100%)}
+.panel{position:absolute;zoom:0.59}
+.panel .pbox{width:760px;height:574px;display:flex;border:1px solid #8a8a8a;background:#000000;box-shadow:6px 6px 0 rgba(0,0,0,0.6)}
+.pcap{position:absolute;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.panel .dm{-webkit-mask-image:none;mask-image:none}
+.kv{display:flex;align-items:center;height:28px}
+.kv .l{width:128px;flex:none;font-size:12px;color:#8a8a8a}
+.kv .v{color:#e6e6e6}
+</style>
+</head>
+<body class="mono">
+
+<!-- shared gradients for the thumbnails -->
+<svg aria-hidden="true" width="0" height="0" style="position: absolute">
+<defs>
+<linearGradient id="wpd" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1b1b"></stop><stop offset="0.55" stop-color="#111111"></stop><stop offset="1" stop-color="#0a0a0a"></stop></linearGradient>
+<linearGradient id="wpl" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f0f0f0"></stop><stop offset="0.55" stop-color="#e4e4e4"></stop><stop offset="1" stop-color="#d8d8d8"></stop></linearGradient>
+</defs>
+</svg>
+
+<!-- ============ settings.png: appearance ============ -->
+<div class="screen" id="shot-main" aria-label="desktop with settings, appearance">
+<!-- wallpaper: same as desktop.html -->
+<svg aria-hidden="true" width="1440" height="900" viewBox="0 0 1440 900" style="position: absolute; inset: 0">
+<circle cx="1176" cy="140" r="56" fill="#e8331c"></circle>
+<g fill="none" stroke="#6a6a6a" stroke-width="1.2">
+<path d="M0 118 Q 700 300 1440 560"></path>
+<path d="M0 640 L 1440 60" stroke="#3a3a3a"></path>
+<path d="M1192 262 Q 650 360 0 330"></path>
+<path d="M1206 296 Q 650 420 0 470"></path>
+<path d="M1328 262 Q 1390 272 1440 262"></path>
+<path d="M1314 296 Q 1380 306 1440 300"></path>
+</g>
+<g fill="#262626" stroke="#7a7a7a" stroke-width="1">
+<rect x="1255" y="214" width="9" height="700"></rect>
+<rect x="1188" y="258" width="144" height="7"></rect>
+<rect x="1202" y="292" width="116" height="6"></rect>
+<rect x="1192" y="250" width="5" height="9"></rect><rect x="1324" y="250" width="5" height="9"></rect><rect x="1206" y="285" width="5" height="8"></rect><rect x="1310" y="285" width="5" height="8"></rect>
+</g>
+<path d="M1230 265 L1259 300 M1290 265 L1260 300" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path>
+</svg>
+<svg aria-hidden="true" viewBox="230 230 276 276" width="300" height="300" style="position: absolute; left: 600px; top: 500px; color: #ffffff; opacity: 0.06"><defs><mask id="wl1"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#wl1)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+<div class="dm" style="position: absolute; right: 28px; bottom: 54px; text-align: right; font-size: 18px; line-height: 24px; color: #6a6a6a">&gt;jiro 0.1<br>&gt;kiro</div>
+
+<div style="position: absolute; left: 18px; top: 18px; display: flex; flex-direction: column; gap: 14px">
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10h12l3 3h17v21H4z"></path><path d="M14 27v-6l6-5 6 5v6z"></path></svg><span>home</span></button>
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10h12l3 3h17v21H4z"></path><circle cx="20" cy="23" r="4.5"></circle><path d="M20 15v3M20 28v3M12 23h3M25 23h3"></path></svg><span>system</span></button>
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="7" width="32" height="26" fill="#000000"></rect><path d="M10 15l5 4-5 4M18 25h9"></path></svg><span>jyu</span></button>
+</div>
+
+<section class="win" aria-label="settings window" style="left: 150px; top: 52px; width: 960px">
+<div class="title">
+<div class="n"><span aria-hidden="true" style="width: 6px; height: 6px; background: #e8331c"></span>settings</div>
+<div class="wbs">
+<button type="button" aria-label="Minimize" class="wb ln"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1 6.5h6" stroke="#d9d9d9" stroke-width="1"></path></svg></button>
+<button type="button" aria-label="Maximize" class="wb ln"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><rect x="1.5" y="1.5" width="5" height="5" fill="none" stroke="#d9d9d9" stroke-width="1"></rect></svg></button>
+<button type="button" aria-label="Close" class="wb ln"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="#d9d9d9" stroke-width="1"></path></svg></button>
+</div>
+</div>
+<div class="main">
+<nav class="side" aria-label="sections" data-sel="appearance"></nav>
+<div class="pane">
+<div class="h dm">&gt;appearance</div>
+<div class="sub">how jiro looks</div>
+<div style="margin-top: 10px">
+
+<div class="sec"><span class="l">theme</span><div class="c row" style="gap: 20px; align-items: flex-start">
+<div><svg class="th sel" data-th="dark" width="168" height="105" viewBox="0 0 1440 900"></svg><div class="cap on"><span class="dot"></span>dark</div></div>
+<div><svg class="th" data-th="light" width="168" height="105" viewBox="0 0 1440 900"></svg><div class="cap">light</div></div>
+</div></div>
+
+<div class="sec"><span class="l">accent colour</span><div class="c row" style="gap: 12px">
+<button type="button" class="sw sel" aria-label="red" style="background: #e8331c"></button>
+<button type="button" class="sw" aria-label="amber" style="background: #e0961c"></button>
+<button type="button" class="sw" aria-label="green" style="background: #4ca65a"></button>
+<button type="button" class="sw" aria-label="teal" style="background: #22a3ad"></button>
+<button type="button" class="sw" aria-label="blue" style="background: #3a7be0"></button>
+<button type="button" class="sw" aria-label="violet" style="background: #9a5ce0"></button>
+<span style="margin-left: 10px; color: #e6e6e6">red</span><span style="color: #5a5a5a">#e8331c</span>
+</div></div>
+
+<div class="sec"><span class="l">font</span><div class="c row" style="align-items: flex-start; gap: 24px">
+<div class="box" role="listbox" aria-label="font" style="width: 280px">
+<div class="opt on" role="option" aria-selected="true">dejavu sans mono<span class="t">default</span></div>
+<div class="opt" role="option">terminus<span class="t">bitmap</span></div>
+<div class="opt" role="option">spleen<span class="t">bitmap</span></div>
+<div class="opt" role="option">vga 8x16<span class="t">bitmap</span></div>
+</div>
+<div>
+<div class="lab" style="margin-bottom: 8px">&gt;size</div>
+<div class="row" style="gap: 0">
+<button type="button" class="step ln" aria-label="smaller"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10"><path d="M2 5h6" stroke="currentColor" stroke-width="1.2"></path></svg></button>
+<div style="width: 66px; height: 26px; box-sizing: border-box; border: 1px solid #8a8a8a; border-left: 0; border-right: 0; display: flex; align-items: center; justify-content: center; color: #e6e6e6">13 px</div>
+<button type="button" class="step ln" aria-label="bigger"><svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10"><path d="M2 5h6M5 2v6" stroke="currentColor" stroke-width="1.2"></path></svg></button>
+</div>
+<div style="margin-top: 14px; color: #e6e6e6">jsh&gt; ls /jiro</div>
+<div style="color: #8a8a8a">home/  system/</div>
+</div>
+</div></div>
+
+<div class="sec"><span class="l">scale</span><div class="c"><div class="seg" role="radiogroup" aria-label="scale"><span class="on">100%</span><span>125%</span><span>150%</span><span>200%</span></div></div></div>
+
+<div class="sec"><span class="l">wallpaper</span><div class="c row" style="gap: 10px; align-items: flex-start">
+<div><svg class="th sel" data-wp="pylon" width="82" height="51" viewBox="0 0 1440 900"></svg><div class="cap on"><span class="dot"></span>pylon</div></div>
+<div><svg class="th" data-wp="sun" width="82" height="51" viewBox="0 0 1440 900"></svg><div class="cap">sun</div></div>
+<div><svg class="th" data-wp="wires" width="82" height="51" viewBox="0 0 1440 900"></svg><div class="cap">wires</div></div>
+<div><svg class="th" data-wp="grid" width="82" height="51" viewBox="0 0 1440 900"></svg><div class="cap">grid</div></div>
+<div><svg class="th" data-wp="gradient" width="82" height="51" viewBox="0 0 1440 900"></svg><div class="cap">gradient</div></div>
+<div><svg class="th" data-wp="solid" width="82" height="51" viewBox="0 0 1440 900"></svg><div class="cap">solid</div></div>
+</div></div>
+
+</div>
+</div>
+</div>
+<div class="status"><span>kiro · settings</span><span>appearance</span></div>
+</section>
+
+<nav aria-label="Taskbar" class="tb">
+<button type="button" aria-label="jiro menu" class="ln" style="padding: 0 14px 0 10px; border: 0; border-right: 1px solid #8a8a8a; background: transparent; display: flex; align-items: center; gap: 8px; color: #ffffff">
+<svg aria-hidden="true" viewBox="230 230 276 276" width="24" height="24" style="color: #ffffff"><defs><mask id="lg1"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#lg1)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+<span style="font-size: 13px">jiro</span>
+</button>
+<div style="display: flex; align-items: center; gap: 4px; padding: 0 6px">
+<button type="button" aria-label="jyu (running)" class="tbtn ln"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="3.5" width="16" height="13"></rect><path d="M5 8l3 2-3 2M10 13h5"></path></svg>jyu</button>
+<button type="button" aria-label="settings (active)" class="tbtn on"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 6h8M15 6h2M3 14h2M9 14h8"></path><rect x="11" y="4" width="4" height="4"></rect><rect x="5" y="12" width="4" height="4"></rect></svg>settings<span aria-hidden="true" style="width: 5px; height: 5px; background: #e8331c"></span></button>
+<button type="button" aria-label="files" class="tico ln"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h6l1.5 1.5H18v10H2z"></path></svg></button>
+<button type="button" aria-label="edit" class="tico ln"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 17h3.5L16 7.5 12.5 4 3 13.5z"></path></svg></button>
+<button type="button" aria-label="browser" class="tico ln"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="10" cy="10" r="7.5"></circle><path d="M2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z"></path></svg></button>
+</div>
+<div style="flex: 1"></div>
+<div style="display: flex; align-items: center; gap: 2px; padding: 0 8px; border-left: 1px solid #333333; color: #d9d9d9">
+<button type="button" aria-label="Volume: 70%" class="tray ln"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6v4h3l4 3V3L5 6z"></path><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.5 3.5a6.5 6.5 0 0 1 0 9"></path></svg></button>
+</div>
+<button type="button" class="ln" style="padding: 0 12px; border: 0; border-left: 1px solid #333333; background: transparent; display: flex; flex-direction: column; align-items: flex-end; justify-content: center; color: #e6e6e6"><span style="font-size: 13px; line-height: 15px">14:32</span><span style="font-size: 10px; line-height: 13px; color: #8a8a8a">2026-12-16</span></button>
+<button type="button" aria-label="Show desktop" class="ln" style="width: 10px; padding: 0; border: 0; border-left: 1px solid #8a8a8a; background: transparent"></button>
+</nav>
+
+<svg aria-hidden="true" width="1440" height="900" style="position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: 0.12"><filter id="grain1"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1440" height="900" filter="url(#grain1)"></rect></svg>
+<div aria-hidden="true" style="position: absolute; inset: 0; pointer-events: none; background: repeating-linear-gradient(180deg, rgba(0,0,0,0) 0 2px, rgba(0,0,0,0.18) 2px 3px)"></div>
+</div>
+
+<div class="fold"><span>&gt;other sections</span><span>settings.html · content area only, scaled</span></div>
+
+<!-- ============ settings-more.png: six sections ============ -->
+<div class="sheet" id="shot-more" aria-label="settings, other sections">
+<div class="lab" style="position: absolute; left: 24px; top: 22px">&gt;settings · other sections</div>
+<div class="lab" style="position: absolute; right: 24px; top: 22px; color: #5a5a5a">window content area, 59%</div>
+
+<!-- display -->
+<div class="panel" style="left: 40.7px; top: 152.5px"><div class="pbox"><div class="pane">
+<div class="h dm">&gt;display</div>
+<div class="sub">screen 0 · uefi gop framebuffer</div>
+<div class="row" style="margin-top: 18px; gap: 24px; align-items: flex-end">
+<div style="padding: 8px; border: 1px solid #8a8a8a; background: #0d0d0d"><svg class="th" data-wp="pylon" width="208" height="130" viewBox="0 0 1440 900" style="border-color: #333333"></svg></div>
+<div style="padding-bottom: 4px">
+<div style="font-size: 18px; color: #ffffff">1920x1080</div>
+<div class="sub">16:9 · 24-bit colour</div>
+<div class="sub">built-in screen</div>
+</div>
+</div>
+<div style="margin-top: 22px">
+<div class="kv"><span class="l">resolution</span><div class="inp" style="width: 220px">1920x1080<svg class="cv" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 3.5l3 3 3-3"></path></svg></div></div>
+<div class="kv" style="margin-top: 12px"><span class="l">refresh rate</span><div class="inp off" style="width: 220px">60 Hz<svg class="cv" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 3.5l3 3 3-3"></path></svg></div></div>
+<div class="hint" style="margin-left: 128px">set by the firmware; needs a display driver</div>
+<div class="kv" style="margin-top: 14px"><span class="l">scale</span><div class="seg"><span class="on">100%</span><span>125%</span><span>150%</span><span>200%</span></div></div>
+</div>
+<div class="foot"><span>a new resolution applies after a restart</span><div class="row" style="gap: 8px"><button type="button" class="btn ln">revert</button><button type="button" class="btn go ln">apply</button></div></div>
+</div></div></div>
+
+<!-- sound -->
+<div class="panel" style="left: 837.3px; top: 152.5px"><div class="pbox"><div class="pane">
+<div class="h dm">&gt;sound</div>
+<div class="sub">what you hear</div>
+<div style="margin-top: 22px">
+<div class="kv"><span class="l">output device</span><div class="inp" style="width: 300px">AC'97<span style="color: #8a8a8a">intel 82801AA</span><svg class="cv" aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 3.5l3 3 3-3"></path></svg></div></div>
+<div class="kv" style="margin-top: 18px"><span class="l">volume</span>
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#8a8a8a" stroke-width="1.2" style="margin-right: 12px"><path d="M2 6v4h3l4 3V3L5 6z"></path></svg>
+<div class="slider" role="slider" aria-valuenow="70"><i style="width: 206px"></i><b style="left: 206px"></b></div><span class="v" style="margin-left: 14px">70%</span></div>
+<div class="kv" style="margin-top: 18px"><span class="l">mute</span><div class="tg"><i></i></div><span style="margin-left: 10px; color: #8a8a8a">off</span></div>
+<div class="kv" style="margin-top: 12px"><span class="l">system sounds</span><div class="tg on"><i></i></div><span style="margin-left: 10px; color: #e6e6e6">on</span></div>
+<div class="kv" style="margin-top: 18px"><span class="l">test</span><button type="button" class="btn ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M3 2v8l7-4z"></path></svg>play test sound</button></div>
+<div class="kv" style="margin-top: 18px"><span class="l">input</span><div class="inp off" style="width: 300px">none</div></div>
+<div class="hint" style="margin-left: 128px">no microphone driver yet</div>
+</div>
+<div class="foot"><span>AC'97 · 48 kHz · 16-bit stereo</span><span>output 1 of 1</span></div>
+</div></div></div>
+
+<!-- bluetooth -->
+<div class="panel" style="left: 1634px; top: 152.5px"><div class="pbox"><div class="pane">
+<div class="h dm">&gt;bluetooth</div>
+<div class="sub">wireless devices nearby</div>
+<div class="kv" style="margin-top: 22px"><span class="l">bluetooth</span><div class="tg off"><i></i></div><span style="margin-left: 10px; color: #4a4a4a">off</span></div>
+<div class="note" style="margin-top: 18px; display: flex; gap: 10px"><span style="color: #e8331c">!</span><span>no adapter driver yet — <b>coming later</b>. kiro does not talk to bluetooth hardware so far.</span></div>
+<div class="tbl" style="margin-top: 18px; border-color: #333333">
+<div class="hd" style="color: #4a4a4a"><span class="k1">device</span><span>state</span></div>
+<div class="r" style="height: 120px; justify-content: center; color: #4a4a4a">
+<svg aria-hidden="true" width="28" height="28" viewBox="0 0 20 20" fill="none" stroke="#333333" stroke-width="1.2"><path d="M6 6.5l8 7-4 3.5v-14l4 3.5-8 7"></path></svg>
+<span style="margin-left: 12px">nothing to show</span></div>
+</div>
+<div class="foot"><span>paired devices will appear here</span><button type="button" class="btn" style="border-color: #333333; color: #4a4a4a; cursor: default">search</button></div>
+</div></div></div>
+
+<!-- wi-fi -->
+<div class="panel" style="left: 40.7px; top: 796.6px"><div class="pbox"><div class="pane">
+<div class="h dm">&gt;wi-fi</div>
+<div class="sub">wireless networks</div>
+<div class="kv" style="margin-top: 22px"><span class="l">wi-fi</span><div class="tg off"><i></i></div><span style="margin-left: 10px; color: #4a4a4a">off</span></div>
+<div class="note" style="margin-top: 18px; display: flex; gap: 10px"><span style="color: #e8331c">!</span><span>no adapter driver yet — <b>coming later</b>. kiro does not talk to wi-fi hardware so far.</span></div>
+<div class="tbl" style="margin-top: 18px; border-color: #333333">
+<div class="hd" style="color: #4a4a4a"><span class="k1">network</span><span class="k2">security</span><span>signal</span></div>
+<div class="r" style="height: 120px; justify-content: center; color: #4a4a4a">
+<svg aria-hidden="true" width="28" height="28" viewBox="0 0 20 20" fill="none" stroke="#333333" stroke-width="1.2"><path d="M2.5 8a11 11 0 0 1 15 0M5 10.8a7.5 7.5 0 0 1 10 0M7.5 13.5a3.8 3.8 0 0 1 5 0"></path><rect x="9.3" y="15.5" width="1.4" height="1.4" fill="#333333" stroke="none"></rect></svg>
+<span style="margin-left: 12px">nothing to show</span></div>
+</div>
+<div class="foot"><span>networks will appear here</span><button type="button" class="btn" style="border-color: #333333; color: #4a4a4a; cursor: default">scan</button></div>
+</div></div></div>
+
+<!-- drivers -->
+<div class="panel" style="left: 837.3px; top: 796.6px"><div class="pbox"><div class="pane">
+<div class="h dm">&gt;drivers</div>
+<div class="sub">how kiro talks to your hardware</div>
+<div class="tbl" style="margin-top: 18px">
+<div class="hd"><span class="k1">device</span><span class="k2">driver</span><span>status</span></div>
+<div class="r"><span class="k1">display</span><span class="k2">GOP framebuffer</span><span class="st"><i style="background: #e8331c"></i>in use</span></div>
+<div class="r"><span class="k1">keyboard</span><span class="k2">PS/2</span><span class="st"><i style="background: #e8331c"></i>in use</span></div>
+<div class="r"><span class="k1">mouse</span><span class="k2">PS/2</span><span class="st"><i style="background: #e8331c"></i>in use</span></div>
+<div class="r"><span class="k1">usb</span><span class="k2">xHCI</span><span class="st"><i style="background: #e8331c"></i>in use</span></div>
+<div class="r"><span class="k1">disk</span><span class="k2">ATA</span><span class="st"><i style="background: #e8331c"></i>in use</span></div>
+<div class="r"><span class="k1">sound</span><span class="k2">AC'97</span><span class="st" style="color: #8a8a8a"><i style="border: 1px solid #8a8a8a; box-sizing: border-box"></i>not found</span></div>
+<div class="r" style="color: #5a5a5a"><span class="k1">nvidia gpu</span><span class="k2">—</span><span class="st"><i style="border: 1px solid #4a4a4a; box-sizing: border-box"></i>planned (linux driver)</span></div>
+<div class="r" style="color: #5a5a5a"><span class="k1">wi-fi</span><span class="k2">—</span><span class="st"><i style="border: 1px solid #4a4a4a; box-sizing: border-box"></i>planned</span></div>
+<div class="r" style="color: #5a5a5a"><span class="k1">bluetooth</span><span class="k2">—</span><span class="st"><i style="border: 1px solid #4a4a4a; box-sizing: border-box"></i>planned</span></div>
+</div>
+<div class="foot"><span>drivers are built into kiro</span><span>5 in use · 3 planned</span></div>
+</div></div></div>
+
+<!-- about -->
+<div class="panel" style="left: 1634px; top: 796.6px"><div class="pbox"><div class="pane">
+<div class="row" style="gap: 22px; margin-top: 6px">
+<svg aria-hidden="true" viewBox="230 230 276 276" width="92" height="92" style="color: #ffffff"><defs><mask id="lg9"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask></defs><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#lg9)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></svg>
+<div>
+<div class="dm" style="font-size: 34px; line-height: 40px; color: #ffffff; letter-spacing: 0.04em">jiro 0.1</div>
+<div class="sub" style="margin-top: 4px">an operating system written from scratch</div>
+</div>
+</div>
+<div style="margin-top: 22px; border-top: 1px solid #333333; padding-top: 12px">
+<div class="kv"><span class="l">kernel</span><span class="v">kiro 0.1 <span style="color: #5a5a5a">· built 2026-12-16</span></span></div>
+<div class="kv"><span class="l">cpu</span><span class="v">qemu virtual cpu <span style="color: #5a5a5a">· x86_64 · 1 core</span></span></div>
+<div class="kv"><span class="l">memory</span><span class="v">512 MiB <span style="color: #5a5a5a">· 42 MiB used</span></span></div>
+<div class="kv"><span class="l">screen</span><span class="v">1920x1080 <span style="color: #5a5a5a">· gop framebuffer</span></span></div>
+<div class="kv"><span class="l">disk</span><span class="v">ata0 · 32 GiB <span style="color: #5a5a5a">· jfs</span></span></div>
+<div class="kv"><span class="l">boot</span><span class="v">uefi</span></div>
+<div class="kv"><span class="l">uptime</span><span class="v">12 min</span></div>
+</div>
+<div class="foot"><span>made with care, line by line</span><button type="button" class="btn ln">copy info</button></div>
+</div></div></div>
+
+<svg aria-hidden="true" width="1440" height="900" style="position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen; opacity: 0.08"><filter id="grain2"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1440" height="900" filter="url(#grain2)"></rect></svg>
+</div>
+
+<script>
+// sidebar sections
+var SECTIONS = [
+ ['appearance','<circle cx="10" cy="10" r="7.5"/><path d="M10 2.5a7.5 7.5 0 0 1 0 15z" fill="currentColor" stroke="none"/>'],
+ ['display','<rect x="2" y="3.5" width="16" height="11"/><path d="M7 17.5h6M10 14.5v3"/>'],
+ ['sound','<path d="M3 8v4h3l4 3.5v-11L6 8z"/><path d="M13 7.5a3.5 3.5 0 0 1 0 5M15 5a7 7 0 0 1 0 10"/>'],
+ ['bluetooth','<path d="M6 6.5l8 7-4 3.5v-14l4 3.5-8 7"/>'],
+ ['wi-fi','<path d="M2.5 8a11 11 0 0 1 15 0M5 10.8a7.5 7.5 0 0 1 10 0M7.5 13.5a3.8 3.8 0 0 1 5 0"/><rect x="9.3" y="15.5" width="1.4" height="1.4" fill="currentColor" stroke="none"/>'],
+ ['drivers','<rect x="5" y="5" width="10" height="10"/><path d="M8 2.5V5M12 2.5V5M8 15v2.5M12 15v2.5M2.5 8H5M2.5 12H5M15 8h2.5M15 12h2.5"/>'],
+ ['account','<circle cx="10" cy="7" r="3.5"/><path d="M3.5 17.5c0-3.6 2.9-5.5 6.5-5.5s6.5 1.9 6.5 5.5"/>'],
+ ['keyboard & mouse','<rect x="1.5" y="6" width="11.5" height="8"/><path d="M4 9h1M6.5 9h1M9 9h1M4 11.5h6"/><rect x="15" y="6" width="3.5" height="8"/><path d="M15 9h3.5"/>'],
+ ['date & time','<circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/>'],
+ ['power','<path d="M10 2.5v6"/><path d="M6 5a6.5 6.5 0 1 0 8 0"/>'],
+ ['services','<rect x="3" y="3" width="14" height="4"/><rect x="3" y="8" width="14" height="4"/><rect x="3" y="13" width="14" height="4"/><path d="M5.5 5h1M5.5 10h1M5.5 15h1"/>'],
+ ['about','<circle cx="10" cy="10" r="7.5"/><path d="M10 9v5"/><rect x="9.35" y="5.6" width="1.3" height="1.3" fill="currentColor" stroke="none"/>']
+];
+document.querySelectorAll('nav.side').forEach(function(nav){
+  var sel = nav.dataset.sel, h = '<div class="lab">&gt;settings</div>';
+  SECTIONS.forEach(function(s){
+    var on = s[0] === sel;
+    h += '<button type="button" class="si' + (on ? ' on' : ' ln') + '"' + (on ? ' aria-current="page"' : '') + '>' +
+      '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3">' + s[1] + '</svg>' +
+      '<span>' + s[0].replace('&','&amp;') + '</span>' + (on ? '<span class="dot" aria-hidden="true"></span>' : '') + '</button>';
+  });
+  nav.innerHTML = h;
+});
+
+// wallpaper thumbnails (viewBox 1440x900, lines kept at 1 px)
+var NS = ' vector-effect="non-scaling-stroke"';
+function wires(c1, c2){
+  return '<g fill="none" stroke="' + c1 + '">' +
+   '<path' + NS + ' d="M0 118 Q 700 300 1440 560"/>' +
+   '<path' + NS + ' d="M0 640 L 1440 60" stroke="' + c2 + '"/>' +
+   '<path' + NS + ' d="M1192 262 Q 650 360 0 330"/>' +
+   '<path' + NS + ' d="M1206 296 Q 650 420 0 470"/>' +
+   '<path' + NS + ' d="M1328 262 Q 1390 272 1440 262"/>' +
+   '<path' + NS + ' d="M1314 296 Q 1380 306 1440 300"/></g>';
+}
+function pylon(fill, stroke){
+  return '<g fill="' + fill + '" stroke="' + stroke + '">' +
+   '<rect' + NS + ' x="1252" y="214" width="15" height="700"/>' +
+   '<rect' + NS + ' x="1188" y="256" width="144" height="11"/>' +
+   '<rect' + NS + ' x="1202" y="290" width="116" height="10"/></g>' +
+   '<path' + NS + ' d="M1230 265 L1259 300 M1290 265 L1260 300" stroke="' + stroke + '" fill="none"/>';
+}
+var SUN = '<circle cx="1176" cy="140" r="56" fill="#e8331c"/>';
+var WP = {
+  pylon: '<rect width="1440" height="900" fill="url(#wpd)"/>' + SUN + wires('#6a6a6a','#3a3a3a') + pylon('#262626','#7a7a7a'),
+  sun: '<rect width="1440" height="900" fill="url(#wpd)"/><circle cx="720" cy="420" r="120" fill="#e8331c"/>',
+  wires: '<rect width="1440" height="900" fill="url(#wpd)"/>' + wires('#6a6a6a','#3a3a3a'),
+  grid: (function(){ var g = '<rect width="1440" height="900" fill="#0a0a0a"/><g stroke="#2a2a2a">';
+    for (var x = 90; x < 1440; x += 90) g += '<path' + NS + ' d="M' + x + ' 0V900"/>';
+    for (var y = 90; y < 900; y += 90) g += '<path' + NS + ' d="M0 ' + y + 'H1440"/>';
+    return g + '</g>'; })(),
+  gradient: '<rect width="1440" height="900" fill="url(#wpd)"/>',
+  solid: '<rect width="1440" height="900" fill="#141414"/>'
+};
+document.querySelectorAll('svg[data-wp]').forEach(function(s){ s.innerHTML = WP[s.dataset.wp]; });
+
+// theme previews: wallpaper + a window + taskbar
+function theme(dark){
+  var bg = dark ? 'url(#wpd)' : 'url(#wpl)';
+  var win = dark ? ['#000000','#8a8a8a','#151515','#6a6a6a'] : ['#ffffff','#5a5a5a','#e6e6e6','#9a9a9a'];
+  var h = '<rect width="1440" height="900" fill="' + bg + '"/>' + SUN +
+    (dark ? wires('#6a6a6a','#3a3a3a') + pylon('#262626','#7a7a7a') : wires('#a6a6a6','#c4c4c4') + pylon('#e8e8e8','#8a8a8a'));
+  h += '<rect' + NS + ' x="300" y="120" width="640" height="460" fill="' + win[0] + '" stroke="' + win[1] + '"/>';
+  h += '<rect' + NS + ' x="300" y="120" width="640" height="56" fill="' + win[2] + '" stroke="' + win[1] + '"/>';
+  h += '<rect x="322" y="140" width="18" height="18" fill="#e8331c"/>';
+  for (var i = 0; i < 5; i++) h += '<rect x="340" y="' + (220 + i * 56) + '" width="' + [360, 220, 420, 160, 300][i] + '" height="22" fill="' + win[3] + '"/>';
+  h += '<rect' + NS + ' x="-10" y="830" width="1460" height="80" fill="' + (dark ? '#0d0d0d' : '#f4f4f4') + '" stroke="' + win[1] + '"/>';
+  h += '<rect x="0" y="826" width="150" height="10" fill="#e8331c"/>';
+  return h;
+}
+document.querySelectorAll('svg[data-th]').forEach(function(s){ s.innerHTML = theme(s.dataset.th === 'dark'); });
+</script>
+</body>
+</html>

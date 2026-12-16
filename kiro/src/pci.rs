@@ -5,16 +5,41 @@ use crate::arch::{inl, outl};
 const ADDRESS: u16 = 0xCF8;
 const DATA: u16 = 0xCFC;
 
-/// A device function on bus 0.
+/// A device function.
 #[derive(Clone, Copy)]
 pub struct Device {
+    bus: u8,
     slot: u8,
     func: u8,
 }
 
 impl Device {
     fn address(&self, offset: u8) -> u32 {
-        0x8000_0000 | (self.slot as u32) << 11 | (self.func as u32) << 8 | (offset as u32 & 0xFC)
+        0x8000_0000 | (self.bus as u32) << 16 | (self.slot as u32) << 11 | (self.func as u32) << 8 | (offset as u32 & 0xFC)
+    }
+
+    /// Class, subclass and programming interface.
+    pub fn class(&self) -> (u8, u8, u8) {
+        let v = self.read(8);
+        ((v >> 24) as u8, (v >> 16) as u8, (v >> 8) as u8)
+    }
+
+    /// The memory address in BAR `n` (with the next BAR for a 64-bit
+    /// one); None for an I/O BAR or an empty one.
+    pub fn memory_bar(&self, n: u8) -> Option<u64> {
+        let lo = self.read(0x10 + 4 * n);
+        if lo & 1 != 0 {
+            return None;
+        }
+        let hi = if lo & 0b110 == 0b100 { self.read(0x14 + 4 * n) as u64 } else { 0 };
+        let base = hi << 32 | (lo & !0xF) as u64;
+        (base != 0).then_some(base)
+    }
+
+    /// Lets the device answer memory and read and write memory itself.
+    pub fn enable_memory_and_dma(&self) {
+        let command = self.read(4) & 0xFFFF;
+        self.write(4, command | 0b110);
     }
 
     pub fn read(&self, offset: u8) -> u32 {
@@ -51,10 +76,12 @@ impl Device {
     }
 }
 
-/// Every device function on bus 0.
+/// Every device function, on every bus.
 pub fn devices() -> impl Iterator<Item = Device> {
-    (0..32u8).flat_map(|slot| (0..8u8).map(move |func| Device { slot, func })).filter(|d| {
-        let first = Device { slot: d.slot, func: 0 };
+    (0..=255u8).flat_map(|bus| (0..32u8).map(move |slot| (bus, slot))).filter(|&(bus, slot)| {
+        Device { bus, slot, func: 0 }.vendor_device().0 != 0xFFFF
+    }).flat_map(|(bus, slot)| (0..8u8).map(move |func| Device { bus, slot, func })).filter(|d| {
+        let first = Device { bus: d.bus, slot: d.slot, func: 0 };
         let present = d.vendor_device().0 != 0xFFFF;
         // Functions above 0 exist only on multi-function devices.
         present && (d.func == 0 || first.read(0x0C) >> 16 & 0x80 != 0)

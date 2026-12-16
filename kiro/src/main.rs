@@ -19,6 +19,8 @@ mod hajime;
 mod term;
 mod rtc;
 mod ui;
+mod mmio;
+mod xhci;
 
 use core::fmt::Write;
 
@@ -32,9 +34,9 @@ const BOOT_MAGIC: u32 = 0x4A49524F; // "JIRO"
 const MAX_REGIONS: usize = 64;
 /// Frames below 1 MiB hold kiro, its stack, the boot tables and VGA.
 const FRAME_FLOOR: u64 = 0x10_0000;
-/// kiro maps at most the first 960 MiB of physical memory; the 64 MiB
-/// above hold the framebuffer (`fb::FB_VIRT`).
-const MAP_LIMIT: u64 = fb::FB_VIRT;
+/// kiro maps at most the first 944 MiB of physical memory; above are the
+/// device registers (`mmio`, 16 MiB) and the framebuffer (`fb`, 64 MiB).
+const MAP_LIMIT: u64 = mmio::MMIO_VIRT;
 const MIB: u64 = 0x10_0000;
 
 pub(crate) fn screen() -> Screen<'static> {
@@ -146,6 +148,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", w, h),
         _ if in_cells => writeln!(log, "screen: none"),
         _ => writeln!(log, "screen: text 80x25"),
+    };
+    let _ = match xhci::init(process::frames()) {
+        Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice", f.ports, f.keyboards, f.mice),
+        None => writeln!(log, "usb: none"),
     };
     let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
     let _ = writeln!(log, "keyboard: on (US QWERTY)");

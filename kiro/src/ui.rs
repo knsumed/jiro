@@ -182,6 +182,13 @@ pub fn init(
     (true, has_mouse)
 }
 
+/// A USB mouse was found: show the pointer even with no PS/2 mouse.
+pub fn mouse_plugged() {
+    if let Some(ui) = ui() {
+        ui.has_mouse = true;
+    }
+}
+
 pub fn active() -> bool {
     ui().is_some() && fb::active()
 }

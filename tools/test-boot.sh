@@ -77,7 +77,8 @@ boot() {
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
-    timeout 90 qemu-system-x86_64 "${drives[@]}" -vga "$vga" \
+    # shellcheck disable=SC2086
+    timeout 90 qemu-system-x86_64 "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
@@ -254,6 +255,14 @@ for how in cd usb; do
   serial_has "iso-$how" "chime.wav  notes.txt  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
+
+# usb: no PS/2 controller at all; keys and the mouse come through xHCI.
+# shellcheck disable=SC2046
+BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse" BOOT_VGA=std \
+  boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
+serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
+serial_has usb "chime.wav  notes.txt  welcome.txt"
+pixel usb-menu 200 319 0d0d0d
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).

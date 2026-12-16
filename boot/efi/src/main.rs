@@ -177,7 +177,7 @@ impl Loader {
         let mut at = below - 1;
         if unsafe { ((*self.bs).allocate_pages)(1, kind, pages, &mut at) } != SUCCESS {
             unsafe { ((*f).close)(f) };
-            return Err("not enough memory below 960 MiB");
+            return Err("not enough memory below 944 MiB");
         }
         let mut done = 0u64;
         while done < size {

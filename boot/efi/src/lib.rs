@@ -19,8 +19,8 @@ pub const GDT: u64 = 0x8F00;
 /// What kiro needs in low memory: [LOW_START, LOW_END).
 pub const LOW_START: u64 = 0x1000;
 pub const LOW_END: u64 = STACK_TOP;
-/// kiro maps only the memory below this.
-pub const MAP_LIMIT: u64 = 0x3C00_0000;
+/// kiro maps only the memory below this (kiro/src/mmio.rs).
+pub const MAP_LIMIT: u64 = 0x3B00_0000;
 /// Pages the loader keeps for kiro (the jfs image): reserved for kiro.
 pub const JIRO_MEMORY: u32 = 0x8000_0001;
 

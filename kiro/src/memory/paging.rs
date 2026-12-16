@@ -7,6 +7,8 @@ pub const PRESENT: u64 = 1;
 pub const WRITABLE: u64 = 2;
 /// The page can be used by programs (ring 3).
 pub const USER: u64 = 4;
+/// Device memory: no caching (write-through and cache-disable).
+pub const NO_CACHE: u64 = 0x18;
 
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
