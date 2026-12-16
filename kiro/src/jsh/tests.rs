@@ -220,6 +220,23 @@ fn move_into_folder_keeps_the_name() {
 }
 
 #[test]
+fn the_account_file_is_private() {
+    let mut sh = Sh::new();
+    sh.run("write /jiro/system/x.txt hi");
+    let p = "/jiro/system/account.txt";
+    assert_eq!(sh.out(&[&format!("write {} hi", p)]), "write: the account file is private\n");
+    assert_eq!(sh.out(&[&format!("add {} hi", p)]), "add: the account file is private\n");
+    assert_eq!(sh.out(&[&format!("cat {}", p)]), "cat: the account file is private\n");
+    assert_eq!(sh.out(&["cd /jiro/system", "cat ../system/./account.txt"]), "cat: the account file is private\n");
+    assert_eq!(sh.out(&[&format!("delete {}", p)]), "delete: the account file is private\n");
+    assert_eq!(sh.out(&[&format!("move {} /jiro/home/a.txt", p)]), "move: the account file is private\n");
+    assert_eq!(sh.out(&[&format!("move /jiro/system/x.txt {}", p)]), "move: the account file is private\n");
+    assert_eq!(sh.out(&["move /jiro/system /jiro/home/s"]), "move: the account file is private\n");
+    assert_eq!(sh.out(&["delete /jiro/system"]), "delete: the account file is private\n");
+    assert_eq!(sh.out(&["cat /jiro/system/x.txt"]), "hi\n");
+}
+
+#[test]
 fn protected_paths() {
     assert_eq!(sh(&["delete /jiro"]), "delete: can't change /jiro\n");
     assert_eq!(sh(&["delete /"]), "delete: can't change /\n");

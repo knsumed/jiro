@@ -133,6 +133,10 @@ impl Write for Text {
     }
 }
 
+fn private(out: &mut impl Write, cmd: &str) -> core::fmt::Result {
+    writeln!(out, "{}: the account file is private", cmd)
+}
+
 /// What is left of a line after its first `skip` words, inner spaces kept.
 fn rest_after(line: &str, skip: usize) -> &str {
     let mut rest = line.trim_start();
@@ -265,6 +269,9 @@ impl Shell {
             Ok(path) => path,
             Err(e) => return fail(out, "cat", e, p),
         };
+        if fs::is_private(path.as_str()) {
+            return private(out, "cat");
+        }
         let mut chunk = [0u8; 512];
         let mut offset = 0u32;
         let mut last = b'\n';
@@ -341,7 +348,14 @@ impl Shell {
         out: &mut impl Write,
         f: impl FnOnce(&str) -> Result<(), Error>,
     ) -> core::fmt::Result {
-        match self.path(p).and_then(|path| f(path.as_str())) {
+        let path = match self.path(p) {
+            Ok(path) => path,
+            Err(e) => return fail(out, cmd, e, p),
+        };
+        if fs::is_private(path.as_str()) || (cmd == "delete" && fs::holds_private(path.as_str())) {
+            return private(out, cmd);
+        }
+        match f(path.as_str()) {
             Ok(()) => Ok(()),
             Err(e) => fail(out, cmd, e, p),
         }
@@ -353,6 +367,9 @@ impl Shell {
             (Err(e), _) => return fail(out, "move", e, from),
             (_, Err(e)) => return fail(out, "move", e, to),
         };
+        if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
+            return private(out, "move");
+        }
         // Into a folder: keep the name.
         if dst != src && matches!(vol.info(dst.as_str()), Ok(i) if i.kind == Kind::Folder) {
             let mut t = Text::new();

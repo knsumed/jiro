@@ -108,12 +108,39 @@ pub fn program_may_write(path: &str) -> bool {
     !matches!(rest, Some(r) if r.is_empty() || r.starts_with('/'))
 }
 
+/// The account file: no program reads or writes it, and jsh does not
+/// show or change it (the installer writes it; settings will change it).
+pub fn is_private(path: &str) -> bool {
+    path == crate::account::PATH
+}
+
+/// True for the folders below /jiro that hold the account file: moving or
+/// deleting them would take it along. (/ and /jiro themselves can never be
+/// changed: jfs refuses.)
+pub fn holds_private(path: &str) -> bool {
+    path.len() > jfs::ROOT.len()
+        && crate::account::PATH.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn home() -> Path {
         Path::from_str(HOME).unwrap()
+    }
+
+    #[test]
+    fn the_account_file_is_private() {
+        assert!(is_private("/jiro/system/account.txt"));
+        assert!(!is_private("/jiro/system/account.txt2"));
+        assert!(!is_private("/jiro/home/account.txt"));
+        assert!(holds_private("/jiro/system"));
+        assert!(!holds_private("/jiro"));
+        assert!(!holds_private("/"));
+        assert!(!holds_private("/jiro/sys"));
+        assert!(!holds_private("/jiro/system/account.txt"));
+        assert!(!holds_private("/jiro/home"));
     }
 
     #[test]

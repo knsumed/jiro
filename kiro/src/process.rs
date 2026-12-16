@@ -349,11 +349,13 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             None => sched::end_current(Outcome::OutOfMemory),
         },
         SYS_FILE_SIZE => match user_path(s, a1) {
-            Some(p) => files().size(p.as_str()).map_or(FAIL, |n| n as u64),
-            None => FAIL,
+            Some(p) if !fs::is_private(p.as_str()) => files().size(p.as_str()).map_or(FAIL, |n| n as u64),
+            _ => FAIL,
         },
         SYS_READ_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
-            (Some(p), Some(buf)) => files().read(p.as_str(), 0, buf).map_or(FAIL, |n| n as u64),
+            (Some(p), Some(buf)) if !fs::is_private(p.as_str()) => {
+                files().read(p.as_str(), 0, buf).map_or(FAIL, |n| n as u64)
+            }
             _ => FAIL,
         },
         SYS_WRITE_FILE => match (user_path(s, a1), user_bytes(s, a2)) {

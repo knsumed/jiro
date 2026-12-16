@@ -1,6 +1,7 @@
 //! kiro — the jiro micro-kernel (M0 scaffold).
 #![cfg_attr(not(test), no_std)]
 
+pub mod account;
 pub mod bootinfo;
 pub mod clock;
 pub mod desktop;
@@ -14,5 +15,6 @@ pub mod mixer;
 pub mod mouse;
 pub mod screen;
 pub mod services;
+pub mod sha256;
 pub mod tasks;
 pub mod usb;

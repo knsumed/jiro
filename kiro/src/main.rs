@@ -21,6 +21,7 @@ mod rtc;
 mod ui;
 mod mmio;
 mod xhci;
+mod rng;
 
 use core::fmt::Write;
 
