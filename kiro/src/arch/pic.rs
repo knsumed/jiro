@@ -1,6 +1,6 @@
 //! 8259 interrupt controllers: hardware IRQs 0-15 become vectors 32-47.
 
-use super::outb;
+use super::{inb, outb};
 
 const MASTER_CMD: u16 = 0x20;
 const MASTER_DATA: u16 = 0x21;
@@ -10,6 +10,7 @@ const SLAVE_DATA: u16 = 0xA1;
 pub const IRQ_BASE: u8 = 32;
 pub const TIMER_IRQ: u8 = 0;
 pub const KEYBOARD_IRQ: u8 = 1;
+pub const MOUSE_IRQ: u8 = 12;
 
 /// Remaps both controllers and masks every IRQ except the timer and the keyboard.
 pub fn init() {
@@ -30,4 +31,24 @@ pub fn init() {
 /// End of interrupt for an IRQ from the master controller.
 pub fn eoi() {
     unsafe { outb(MASTER_CMD, 0x20) };
+}
+
+/// Lets IRQ `irq` through (and the slave's line on the master, for 8-15).
+pub fn unmask(irq: u8) {
+    unsafe {
+        if irq < 8 {
+            outb(MASTER_DATA, inb(MASTER_DATA) & !(1 << irq));
+        } else {
+            outb(MASTER_DATA, inb(MASTER_DATA) & !(1 << 2));
+            outb(SLAVE_DATA, inb(SLAVE_DATA) & !(1 << (irq - 8)));
+        }
+    }
+}
+
+/// End of interrupt for an IRQ from the slave controller (8-15).
+pub fn eoi_slave() {
+    unsafe {
+        outb(SLAVE_CMD, 0x20);
+        outb(MASTER_CMD, 0x20);
+    }
 }

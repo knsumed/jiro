@@ -30,7 +30,7 @@ ok=1
 # build/NAME.vga
 boot() {
   local img=$1 name=$2; shift 2
-  rm -f "build/$name.serial" "build/$name.vga"
+  rm -f "build/$name.serial" "build/$name.vga" "build/$name.ppm"
   local drives=(-drive "format=raw,file=$img,index=0")
   # BOOT_SOUND=FILE.wav: an AC'97 card whose sound is recorded in FILE.
   if [ -n "${BOOT_SOUND:-}" ]; then
@@ -43,12 +43,24 @@ boot() {
            drives+=(-drive format=raw,file=build/test-disk.img,index=1) ;;
     *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
   esac
+  # BOOT_VGA: the display adapter. cirrus (the default) has no BGA, so jiro
+  # stays in text mode and build/NAME.vga holds the screen; std gives the
+  # desktop, saved as build/NAME.ppm.
+  local vga=${BOOT_VGA:-cirrus}
   { sleep 3
     for k in "$@"; do
-      case $k in pause*) sleep "${k#pause}" ;; *) echo "sendkey $k"; sleep 0.15 ;; esac
+      case $k in
+        pause*) sleep "${k#pause}" ;;
+        # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
+        mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
+        shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
+        *) echo "sendkey $k"; sleep 0.15 ;;
+      esac
     done
-    sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"; sleep 1; echo "quit"; } |
-    timeout 60 qemu-system-x86_64 "${drives[@]}" \
+    sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
+    [ "$vga" = std ] && echo "screendump build/$name.ppm"
+    sleep 1; echo "quit"; } |
+    timeout 90 qemu-system-x86_64 "${drives[@]}" -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
@@ -81,6 +93,40 @@ serial_has() {
   else echo "FAIL [$1] serial lacks '$2'"; ok=0; fi
 }
 
+# mouse STEPS...: steps for boot. "X,Y" moves the pointer there (it starts
+# at the middle of the screen, 640,400), "click", "dclick", "down", "up";
+# anything else is passed on.
+mouse() {
+  python3 -c '
+import sys
+x, y, out = 640, 400, []
+for a in sys.argv[1:]:
+    if "," in a:
+        nx, ny = map(int, a.split(","))
+        out.append(f"mon:mouse_move:{nx - x}:{ny - y}")
+        x, y = nx, ny
+    elif a == "down": out.append("mon:mouse_button:1")
+    elif a == "up": out.append("mon:mouse_button:0")
+    elif a == "click": out += ["mon:mouse_button:1", "mon:mouse_button:0", "pause1"]
+    elif a == "dclick": out += ["mon:mouse_button:1", "mon:mouse_button:0"] * 2 + ["pause1"]
+    else: out.append(a)
+print(" ".join(out))' "$@"
+}
+
+# pixel SHOT X Y COLOUR [not]: the pixel of build/SHOT.ppm at X,Y is (or is
+# not) COLOUR (rrggbb)
+pixel() {
+  if python3 -c '
+import sys
+from PIL import Image
+p = Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3])))
+got = "%02x%02x%02x" % p
+want = sys.argv[4]
+sys.exit(0 if (got == want) != (sys.argv[5:] == ["not"]) else 1)' "build/$1.ppm" "$2" "$3" "$4" "${5:-}" 2>/dev/null
+  then echo "PASS [$1] pixel $2,$3 ${5:+not }$4"
+  else echo "FAIL [$1] pixel $2,$3 should ${5:+not }be $4"; ok=0; fi
+}
+
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
 boot build/jiro.img normal
 screen_starts normal "jiro"
@@ -94,6 +140,7 @@ serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
+serial_has normal "screen: text 80x25"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
 IMG=build/jiro-panic.img KIRO_FEATURES=panic-test tools/build.sh >/dev/null || { echo "FAIL: panic build"; exit 1; }
@@ -102,6 +149,39 @@ screen_starts panic "kiro panic"
 serial_has panic "kiro panic"
 serial_has panic "exception: page fault"
 serial_has panic "cr2:       0x0"
+# A panic on the desktop: the same text, white on a red screen.
+BOOT_VGA=std boot build/jiro-panic.img panic-gfx
+serial_has panic-gfx "kiro panic"
+pixel panic-gfx 5 5 aa2020
+pixel panic-gfx 330 205 ffffff
+
+# graphics: the desktop (QEMU std VGA). The jyu window is at 300,57, its
+# close button at 945..961,62..78; the menu (448 high) starts at y=316.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img graphics shot:g-start $(keys "ls") \
+  $(mouse 40,780 click shot:g-menu 900,300 click shot:g-closed-menu \
+    500,70 down 350,170 up pause1 shot:g-moved \
+    803,170 click shot:g-gone 60,230 dclick shot:g-back \
+    40,780 click 60,657 click pause1 shot:g-home)
+serial_has graphics "screen: 1280x800"
+serial_has graphics "mouse: PS/2"
+serial_has graphics "chime.wav  notes.txt  welcome.txt"
+pixel g-start 640 790 0d0d0d
+pixel g-start 640 764 8a8a8a
+pixel g-start 40 763 e8331c
+pixel g-start 300 57 8a8a8a
+pixel g-start 1045 124 e8331c
+pixel g-menu 200 319 0d0d0d
+pixel g-menu 399 500 8a8a8a
+pixel g-closed-menu 200 319 0d0d0d not
+pixel g-moved 150 157 8a8a8a
+pixel g-moved 300 57 8a8a8a not
+pixel g-gone 400 300 000000 not
+pixel g-gone 150 157 8a8a8a not
+pixel g-back 300 57 8a8a8a
+pixel g-back 400 300 000000
+serial_has graphics "jsh> cd /jiro/home"
+if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).

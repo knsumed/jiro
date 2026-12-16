@@ -1,12 +1,16 @@
 //! kiro — the jiro micro-kernel (M0 scaffold).
 #![cfg_attr(not(test), no_std)]
 
+pub mod clock;
+pub mod desktop;
 pub mod fs;
+pub mod gfx;
 pub mod jsh;
 pub mod jyu;
 pub mod keyboard;
 pub mod memory;
 pub mod mixer;
+pub mod mouse;
 pub mod screen;
 pub mod services;
 pub mod tasks;

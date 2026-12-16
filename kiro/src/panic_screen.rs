@@ -1,11 +1,21 @@
-//! The panic screen: white on red, same text on the serial port.
+//! The panic screen: white on red, same text on the serial port. On the
+//! desktop, the same 80x25 text is drawn in the middle of a red screen.
 
 use core::fmt::{self, Write};
+use core::ptr::addr_of_mut;
+
+use kiro::desktop::draw::Assets;
+use kiro::desktop::{H, W};
+use kiro::gfx::{Rect, CELL_H, CELL_W};
+use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 use crate::arch::{self, idt::{ExceptionFrame, NAMES}};
 use crate::{cursor, screen, serial::Serial};
 
 const PANIC_COLOR: u8 = 0x4F;
+const RED: u32 = 0xaa2020;
+/// The panic text when the screen is graphical.
+static mut CELLS: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
 
 /// Writes to the screen and the serial port at once.
 struct Both<'a>(kiro::screen::Screen<'a>);
@@ -18,15 +28,21 @@ impl Write for Both<'_> {
 }
 
 fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
-    let mut s = screen();
+    let graphics = crate::fb::active();
+    // SAFETY: the panic stops everything else; CELLS is used only here.
+    let mut s = if graphics { Screen::new(unsafe { &mut *addr_of_mut!(CELLS) }) } else { screen() };
     s.set_color(PANIC_COLOR);
     s.clear();
     let mut out = Both(s);
     let _ = out.write_str("kiro panic\n\n");
     let _ = body(&mut out);
     let _ = out.write_str("\nThe system is halted.\n");
-    let (row, col) = out.0.position();
-    cursor::move_to(row, col);
+    if graphics {
+        draw_cells();
+    } else {
+        let (row, col) = out.0.position();
+        cursor::move_to(row, col);
+    }
     arch::halt()
 }
 
@@ -55,4 +71,21 @@ pub fn panic_message(info: &core::panic::PanicInfo) -> ! {
         }
         Ok(())
     })
+}
+
+/// Draws CELLS, white on red, on the graphics screen.
+fn draw_cells() {
+    let font = Assets::load().font;
+    let mut c = crate::fb::front();
+    c.fill(Rect::new(0, 0, W, H), RED);
+    let (x0, y0) = ((W - WIDTH as i32 * CELL_W) / 2, (H - HEIGHT as i32 * CELL_H) / 2);
+    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    for (i, &v) in cells.iter().enumerate() {
+        let ch = v as u8;
+        if ch > b' ' && ch < 0x7F {
+            let (row, col) = ((i / WIDTH) as i32, (i % WIDTH) as i32);
+            let mut buf = [0u8; 4];
+            c.text(x0 + col * CELL_W, y0 + row * CELL_H, (ch as char).encode_utf8(&mut buf), 0xffffff, &font);
+        }
+    }
 }

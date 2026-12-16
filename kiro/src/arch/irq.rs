@@ -1,5 +1,5 @@
-//! Hardware interrupts. Keyboard: scancodes go into a small queue read by
-//! jsh's task. Timer: the clock of the scheduler. Spurious IRQs 7 and 15
+//! Hardware interrupts. Keyboard and mouse: their bytes go into small
+//! queues read by jsh's task. Timer: the clock of the scheduler. Spurious IRQs 7 and 15
 //! are ignored.
 
 use core::ptr::addr_of_mut;
@@ -11,6 +11,9 @@ const QUEUE_SIZE: usize = 64;
 static mut QUEUE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
 static mut HEAD: usize = 0; // next byte to read
 static mut TAIL: usize = 0; // next free slot
+static mut MOUSE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
+static mut MOUSE_HEAD: usize = 0;
+static mut MOUSE_TAIL: usize = 0;
 
 // Saves the caller-saved registers, calls the Rust handler, returns with iretq.
 // At entry rsp is 8 mod 16; nine pushes make it 16-byte aligned for the call.
@@ -21,6 +24,18 @@ core::arch::global_asm!(
     "  push r8", "  push r9", "  push r10", "  push r11",
     "  cld", // a program may have set the direction flag
     "  call kiro_irq_keyboard",
+    "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
+    "  iretq",
+);
+
+core::arch::global_asm!(
+    ".global kiro_irq_mouse_stub",
+    "kiro_irq_mouse_stub:",
+    "  push rax", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
+    "  push r8", "  push r9", "  push r10", "  push r11",
+    "  cld",
+    "  call kiro_irq_mouse",
     "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
     "  iretq",
@@ -56,12 +71,17 @@ core::arch::global_asm!(
 extern "C" {
     fn kiro_irq_keyboard_stub();
     fn kiro_irq_timer_stub();
+    fn kiro_irq_mouse_stub();
     fn kiro_irq_spurious_master();
     fn kiro_irq_spurious_slave();
 }
 
 pub fn keyboard_stub() -> u64 {
     kiro_irq_keyboard_stub as *const () as u64
+}
+
+pub fn mouse_stub() -> u64 {
+    kiro_irq_mouse_stub as *const () as u64
 }
 
 pub fn timer_stub() -> u64 {
@@ -95,9 +115,35 @@ extern "C" fn kiro_irq_keyboard() {
     crate::sched::wake_key();
 }
 
-/// True when a scancode is waiting. Call with interrupts off.
-pub fn has_scancode() -> bool {
-    unsafe { HEAD != TAIL }
+#[no_mangle]
+extern "C" fn kiro_irq_mouse() {
+    unsafe {
+        let b = inb(0x60);
+        let next = (MOUSE_TAIL + 1) % QUEUE_SIZE;
+        if next != MOUSE_HEAD {
+            (*addr_of_mut!(MOUSE))[MOUSE_TAIL] = b;
+            MOUSE_TAIL = next;
+        }
+    }
+    pic::eoi_slave();
+    crate::sched::wake_key();
+}
+
+/// Next byte from the mouse, if any. Call with interrupts off.
+pub fn next_mouse_byte() -> Option<u8> {
+    unsafe {
+        if MOUSE_HEAD == MOUSE_TAIL {
+            return None;
+        }
+        let b = (*addr_of_mut!(MOUSE))[MOUSE_HEAD];
+        MOUSE_HEAD = (MOUSE_HEAD + 1) % QUEUE_SIZE;
+        Some(b)
+    }
+}
+
+/// True when a key or mouse byte is waiting. Call with interrupts off.
+pub fn has_input() -> bool {
+    unsafe { HEAD != TAIL || MOUSE_HEAD != MOUSE_TAIL }
 }
 
 /// Next scancode, if any. Call with interrupts off.

@@ -18,6 +18,11 @@ impl<'a> Screen<'a> {
         Screen { cells, row: 0, col: 0, color: 0x0F }
     }
 
+    /// Copies the cells to `out` (same size).
+    pub fn copy_to(&self, out: &mut [u16]) {
+        out.copy_from_slice(self.cells);
+    }
+
     pub fn clear(&mut self) {
         for i in 0..WIDTH * HEIGHT {
             self.put(i, b' ');

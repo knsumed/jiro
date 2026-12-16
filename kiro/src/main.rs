@@ -7,6 +7,7 @@ mod arch;
 mod console;
 mod cursor;
 mod disk;
+mod fb;
 mod panic_screen;
 mod process;
 mod sched;
@@ -16,6 +17,8 @@ mod pci;
 mod sound;
 mod hajime;
 mod term;
+mod rtc;
+mod ui;
 
 use core::fmt::Write;
 
@@ -29,8 +32,9 @@ const BOOT_MAGIC: u32 = 0x4A49524F; // "JIRO"
 const MAX_REGIONS: usize = 64;
 /// Frames below 1 MiB hold kiro, its stack, the boot tables and VGA.
 const FRAME_FLOOR: u64 = 0x10_0000;
-/// M1 maps at most the first 1 GiB of physical memory.
-const MAP_LIMIT: u64 = 0x4000_0000;
+/// kiro maps at most the first 960 MiB of physical memory; the 64 MiB
+/// above hold the framebuffer (`fb::FB_VIRT`).
+const MAP_LIMIT: u64 = fb::FB_VIRT;
 const MIB: u64 = 0x10_0000;
 
 pub(crate) fn screen() -> Screen<'static> {
@@ -110,6 +114,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     use arch::pic::{IRQ_BASE, KEYBOARD_IRQ, TIMER_IRQ};
     arch::idt::set_handler(IRQ_BASE + TIMER_IRQ, arch::irq::timer_stub());
     arch::idt::set_handler(IRQ_BASE + KEYBOARD_IRQ, arch::irq::keyboard_stub());
+    arch::idt::set_handler(IRQ_BASE + arch::pic::MOUSE_IRQ, arch::irq::mouse_stub());
     let (spurious_master, spurious_slave) = arch::irq::spurious_stubs();
     arch::idt::set_handler(IRQ_BASE + 7, spurious_master);
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
@@ -120,6 +125,15 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     } else {
         let _ = writeln!(log, "sound: no sound card");
     }
+    let graphics = ui::init(process::frames(), &log.0);
+    if graphics.0 {
+        log.0 = ui::screen(log.0.position());
+    }
+    let _ = match graphics {
+        (true, true) => writeln!(log, "screen: {}x{}\nmouse: PS/2", kiro::desktop::W, kiro::desktop::H),
+        (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", kiro::desktop::W, kiro::desktop::H),
+        _ => writeln!(log, "screen: text 80x25"),
+    };
     let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
     let _ = writeln!(log, "keyboard: on (US QWERTY)");
 
@@ -136,9 +150,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     jyu.prompt();
     // Task 0: jsh. It sleeps while it waits for keys, and programs run.
     loop {
+        ui::poll();
         jyu.poll();
         hajime::poll();
-        sched::wait_input(hajime::next_due());
+        sched::wait_input(ui::next_due(hajime::next_due()));
     }
 }
 

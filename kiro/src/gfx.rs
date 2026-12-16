@@ -1,0 +1,384 @@
+//! Drawing on a buffer of 32-bit pixels (0x00RRGGBB), one row after the
+//! other. Every call clips to the canvas and to its clip rectangle, so a
+//! shape partly or wholly off the canvas draws what is on it and no more.
+//!
+//! Masks (`.a8` files in kiro/assets) give 8-bit coverage: 0 is clear,
+//! 255 is solid. The font is a mask of 8x16 cells, one glyph under the other.
+
+pub type Color = u32;
+
+pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
+    (r as u32) << 16 | (g as u32) << 8 | b as u32
+}
+
+/// `bg` covered by `fg` at `a`/255.
+pub fn blend(bg: Color, fg: Color, a: u8) -> Color {
+    let a = a as u32;
+    let mix = |shift: u32| {
+        let b = (bg >> shift) & 0xFF;
+        let f = (fg >> shift) & 0xFF;
+        ((b * (255 - a) + f * a + 127) / 255) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rect {
+    pub const EMPTY: Rect = Rect { x: 0, y: 0, w: 0, h: 0 };
+
+    pub const fn new(x: i32, y: i32, w: i32, h: i32) -> Rect {
+        Rect { x, y, w, h }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.w <= 0 || self.h <= 0
+    }
+
+    pub fn right(&self) -> i32 {
+        self.x + self.w
+    }
+
+    pub fn bottom(&self) -> i32 {
+        self.y + self.h
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+
+    pub fn intersect(&self, o: Rect) -> Rect {
+        let x = self.x.max(o.x);
+        let y = self.y.max(o.y);
+        let r = self.right().min(o.right());
+        let b = self.bottom().min(o.bottom());
+        if r <= x || b <= y {
+            Rect::EMPTY
+        } else {
+            Rect::new(x, y, r - x, b - y)
+        }
+    }
+
+    /// The smallest rectangle holding both.
+    pub fn union(&self, o: Rect) -> Rect {
+        if self.is_empty() {
+            return o;
+        }
+        if o.is_empty() {
+            return *self;
+        }
+        let x = self.x.min(o.x);
+        let y = self.y.min(o.y);
+        Rect::new(x, y, self.right().max(o.right()) - x, self.bottom().max(o.bottom()) - y)
+    }
+
+    pub fn offset(&self, dx: i32, dy: i32) -> Rect {
+        Rect::new(self.x + dx, self.y + dy, self.w, self.h)
+    }
+
+    /// Smaller by `n` on every side.
+    pub fn inset(&self, n: i32) -> Rect {
+        Rect::new(self.x + n, self.y + n, self.w - 2 * n, self.h - 2 * n)
+    }
+}
+
+/// 8-bit coverage, `w` x `h`.
+#[derive(Clone, Copy)]
+pub struct Mask<'a> {
+    pub w: usize,
+    pub h: usize,
+    pub a: &'a [u8],
+}
+
+impl<'a> Mask<'a> {
+    pub const EMPTY: Mask<'static> = Mask { w: 0, h: 0, a: &[] };
+
+    /// An `.a8` file: width and height (u16, little-endian), then the
+    /// coverage. A file too short for its size gives an empty mask.
+    pub fn from_a8(bytes: &'a [u8]) -> Mask<'a> {
+        if bytes.len() < 4 {
+            return Mask { w: 0, h: 0, a: &[] };
+        }
+        let w = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+        let h = u16::from_le_bytes([bytes[2], bytes[3]]) as usize;
+        match bytes.get(4..4 + w * h) {
+            Some(a) => Mask { w, h, a },
+            None => Mask { w: 0, h: 0, a: &[] },
+        }
+    }
+
+    /// Rows `y..y + h`.
+    fn rows(&self, y: usize, h: usize) -> Mask<'a> {
+        match self.a.get(y * self.w..(y + h) * self.w) {
+            Some(a) => Mask { w: self.w, h, a },
+            None => Mask { w: 0, h: 0, a: &[] },
+        }
+    }
+}
+
+pub const CELL_W: i32 = 8;
+pub const CELL_H: i32 = 16;
+
+/// The 8x16 font from tools/make-font.py.
+#[derive(Clone, Copy)]
+pub struct Font<'a> {
+    mask: Mask<'a>,
+}
+
+impl<'a> Font<'a> {
+    pub fn new(mask: Mask<'a>) -> Font<'a> {
+        Font { mask }
+    }
+
+    fn glyph(&self, c: char) -> Mask<'a> {
+        let k = match c {
+            ' '..='~' => c as usize - 0x20,
+            '—' => 95,
+            '·' => 96,
+            '…' => 97,
+            _ => 98,
+        };
+        self.mask.rows(k * CELL_H as usize, CELL_H as usize)
+    }
+}
+
+pub struct Canvas<'a> {
+    px: &'a mut [Color],
+    pub w: i32,
+    pub h: i32,
+    clip: Rect,
+}
+
+impl<'a> Canvas<'a> {
+    /// `px` holds at least `w * h` pixels.
+    pub fn new(px: &'a mut [Color], w: usize, h: usize) -> Canvas<'a> {
+        assert!(px.len() >= w * h);
+        let (w, h) = (w as i32, h as i32);
+        Canvas { px, w, h, clip: Rect::new(0, 0, w, h) }
+    }
+
+    pub fn bounds(&self) -> Rect {
+        Rect::new(0, 0, self.w, self.h)
+    }
+
+    /// Drawing only touches `r` from now on.
+    pub fn set_clip(&mut self, r: Rect) {
+        self.clip = r.intersect(self.bounds());
+    }
+
+    pub fn clip(&self) -> Rect {
+        self.clip
+    }
+
+    pub fn pixels(&self) -> &[Color] {
+        &self.px[..(self.w * self.h) as usize]
+    }
+
+    pub fn get(&self, x: i32, y: i32) -> Color {
+        self.px[(y * self.w + x) as usize]
+    }
+
+    fn at(&mut self, x: i32, y: i32) -> &mut Color {
+        &mut self.px[(y * self.w + x) as usize]
+    }
+
+    fn put(&mut self, x: i32, y: i32, c: Color, a: u8) {
+        if a != 0 && self.clip.contains(x, y) {
+            let p = self.at(x, y);
+            *p = if a == 255 { c } else { blend(*p, c, a) };
+        }
+    }
+
+    pub fn fill(&mut self, r: Rect, c: Color) {
+        let r = r.intersect(self.clip);
+        for y in r.y..r.bottom() {
+            let row = (y * self.w) as usize;
+            self.px[row + r.x as usize..row + r.right() as usize].fill(c);
+        }
+    }
+
+    /// `r` covered by `c` at `a`/255 (shadows).
+    pub fn fill_alpha(&mut self, r: Rect, c: Color, a: u8) {
+        let r = r.intersect(self.clip);
+        for y in r.y..r.bottom() {
+            for x in r.x..r.right() {
+                let p = self.at(x, y);
+                *p = blend(*p, c, a);
+            }
+        }
+    }
+
+    /// A 1-pixel outline just inside `r`.
+    pub fn frame(&mut self, r: Rect, c: Color) {
+        self.fill(Rect::new(r.x, r.y, r.w, 1), c);
+        self.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), c);
+        self.fill(Rect::new(r.x, r.y, 1, r.h), c);
+        self.fill(Rect::new(r.right() - 1, r.y, 1, r.h), c);
+    }
+
+    /// A top-to-bottom gradient through `stops` (percent of the height,
+    /// colour), in order.
+    pub fn gradient_v(&mut self, r: Rect, stops: &[(u8, Color)]) {
+        if stops.is_empty() || r.is_empty() {
+            return;
+        }
+        let span = (r.h - 1).max(1);
+        for y in r.y..r.bottom() {
+            let t = (y - r.y) * 100;
+            let c = match stops.iter().position(|s| s.0 as i32 * span >= t) {
+                Some(0) => stops[0].1,
+                None => stops[stops.len() - 1].1,
+                Some(i) => {
+                    let (p0, c0) = stops[i - 1];
+                    let (p1, c1) = stops[i];
+                    let range = ((p1 as i32 - p0 as i32) * span).max(1);
+                    let a = ((t - p0 as i32 * span) * 255 / range).clamp(0, 255);
+                    blend(c0, c1, a as u8)
+                }
+            };
+            self.fill(Rect::new(r.x, y, r.w, 1), c);
+        }
+    }
+
+    /// An antialiased line between two points in 1/256 pixel units.
+    pub fn line_fx(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: Color) {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let steep = dy.abs() > dx.abs();
+        // Walk the long axis one pixel at a time; split each step's
+        // coverage between the two pixels across the short axis.
+        let (a0, b0, a1, b1) = if steep { (y0, x0, y1, x1) } else { (x0, y0, x1, y1) };
+        let (a0, b0, a1, b1) = if a1 < a0 { (a1, b1, a0, b0) } else { (a0, b0, a1, b1) };
+        let len = a1 - a0;
+        let first = a0 >> 8;
+        let last = a1 >> 8;
+        for a in first..=last {
+            let centre = (a << 8) + 128;
+            let b = if len == 0 { b0 } else { b0 + ((b1 - b0) as i64 * (centre - a0) as i64 / len as i64) as i32 };
+            let b = b - 128;
+            let lo = b >> 8;
+            let frac = (b & 255) as u8;
+            let (p, q) = if steep { ((lo, a), (lo + 1, a)) } else { ((a, lo), (a, lo + 1)) };
+            self.put(p.0, p.1, c, 255 - frac);
+            self.put(q.0, q.1, c, frac);
+        }
+    }
+
+    /// An antialiased line between pixel centres.
+    pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: Color) {
+        let f = |v: i32| (v << 8) + 128;
+        self.line_fx(f(x0), f(y0), f(x1), f(y1), c);
+    }
+
+    /// A quadratic curve from `p0` to `p2` pulled towards `p1` (pixels),
+    /// drawn as 32 straight pieces.
+    pub fn quad(&mut self, p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), c: Color) {
+        const N: i64 = 32;
+        let point = |i: i64| {
+            let (u, t) = (N - i, i);
+            let v = |a: i32, b: i32, d: i32| {
+                ((u * u * a as i64 + 2 * u * t * b as i64 + t * t * d as i64) * 256 / (N * N)) as i32 + 128
+            };
+            (v(p0.0, p1.0, p2.0), v(p0.1, p1.1, p2.1))
+        };
+        let mut prev = point(0);
+        for i in 1..=N {
+            let next = point(i);
+            self.line_fx(prev.0, prev.1, next.0, next.1, c);
+            prev = next;
+        }
+    }
+
+    /// A filled circle with a soft edge.
+    pub fn disc(&mut self, cx: i32, cy: i32, r: i32, c: Color) {
+        let area = Rect::new(cx - r - 1, cy - r - 1, 2 * r + 3, 2 * r + 3).intersect(self.clip);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                // Distance from the pixel centre, in 1/256 pixel.
+                let (dx, dy) = ((x - cx) as i64 * 256 + 128, (y - cy) as i64 * 256 + 128);
+                let d = isqrt((dx * dx + dy * dy) as u64) as i64;
+                let cover = (r as i64 * 256 + 128 - d).clamp(0, 255);
+                self.put(x, y, c, cover as u8);
+            }
+        }
+    }
+
+    /// `m` in colour `c` with its top-left at `x, y`, at `opacity`/255.
+    pub fn mask(&mut self, x: i32, y: i32, m: &Mask, c: Color, opacity: u8) {
+        self.mask_scaled(x, y, m, c, opacity, 1, false);
+    }
+
+    /// `m` drawn `scale` times larger. `scanlines`: every third row of the
+    /// result is left out, as in the mockup's large text.
+    fn mask_scaled(&mut self, x: i32, y: i32, m: &Mask, c: Color, opacity: u8, scale: i32, scanlines: bool) {
+        let area = Rect::new(x, y, m.w as i32 * scale, m.h as i32 * scale).intersect(self.clip);
+        for py in area.y..area.bottom() {
+            if scanlines && (py - y) % 3 == 2 {
+                continue;
+            }
+            let row = ((py - y) / scale) as usize * m.w;
+            for px in area.x..area.right() {
+                let a = m.a[row + ((px - x) / scale) as usize] as u32 * opacity as u32 / 255;
+                self.put(px, py, c, a as u8);
+            }
+        }
+    }
+
+    /// `m` twice as large.
+    pub fn mask_2x(&mut self, x: i32, y: i32, m: &Mask, c: Color, opacity: u8) {
+        self.mask_scaled(x, y, m, c, opacity, 2, false);
+    }
+
+    /// `s` with the top-left of its first cell at `x, y`. Returns the x
+    /// after the last character.
+    pub fn text(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        let mut x = x;
+        for ch in s.chars() {
+            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 1, false);
+            x += CELL_W;
+        }
+        x
+    }
+
+    /// `s` twice as large, with scanlines. Returns the x after it.
+    pub fn text_2x(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        let mut x = x;
+        for ch in s.chars() {
+            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, true);
+            x += 2 * CELL_W;
+        }
+        x
+    }
+
+    /// Copies `r` of `src` (same size as this canvas) to the same place.
+    pub fn copy_from(&mut self, src: &Canvas, r: Rect) {
+        let r = r.intersect(self.clip).intersect(src.bounds());
+        for y in r.y..r.bottom() {
+            let at = (y * self.w + r.x) as usize;
+            let from = (y * src.w + r.x) as usize;
+            self.px[at..at + r.w as usize].copy_from_slice(&src.px[from..from + r.w as usize]);
+        }
+    }
+}
+
+/// The integer square root (rounded down).
+pub fn isqrt(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = n;
+    let mut y = (x + 1) / 2;
+    while y < x {
+        x = y;
+        y = (x + n / x) / 2;
+    }
+    x
+}
+
+#[cfg(test)]
+mod tests;

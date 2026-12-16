@@ -4,6 +4,10 @@ use crate::arch::outb;
 use kiro::screen::WIDTH;
 
 pub fn move_to(row: usize, col: usize) {
+    if crate::ui::active() {
+        crate::ui::cursor_at(row, col);
+        return;
+    }
     let pos = (row * WIDTH + col) as u16;
     unsafe {
         outb(0x3D4, 0x0F);

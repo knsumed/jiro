@@ -6,6 +6,7 @@ pub mod idt;
 pub mod irq;
 pub mod pic;
 pub mod pit;
+pub mod ps2mouse;
 pub mod switch;
 pub mod user;
 

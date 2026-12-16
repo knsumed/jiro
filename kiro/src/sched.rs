@@ -194,7 +194,7 @@ pub fn wait(id: u32) -> Option<i64> {
 /// when a key was pressed first (jsh reads it, then waits again).
 /// It also wakes at `until` (ms), if given.
 pub fn wait_foreground(id: u32, until: Option<u64>) -> Option<Outcome> {
-    if irq::has_scancode() {
+    if irq::has_input() {
         return None;
     }
     match table().wait(JSH, id) {
@@ -211,7 +211,7 @@ pub fn wait_foreground(id: u32, until: Option<u64>) -> Option<Outcome> {
 /// jsh waits for a key, for a program to write over its prompt, or until
 /// the time `until` (ms), if given.
 pub fn wait_input(until: Option<u64>) {
-    if irq::has_scancode() || until.is_some_and(|t| t <= now_ms()) {
+    if irq::has_input() || until.is_some_and(|t| t <= now_ms()) {
         return;
     }
     table().block(JSH, Wake { key: true, output: true, until, ..Wake::default() });

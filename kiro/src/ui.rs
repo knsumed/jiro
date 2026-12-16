@@ -1,0 +1,343 @@
+//! The desktop on the graphics screen. jyu's 80x25 cells live in RAM and
+//! are drawn in the jyu window; the mouse moves the pointer; the taskbar
+//! shows the clock and the volume.
+//!
+//! Runs in jsh's task only (`poll`, from both of jsh's waiting loops), so
+//! the statics below are never used by two tasks at once. Without a
+//! framebuffer everything here does nothing and jyu stays in VGA text.
+
+use core::ptr::addr_of_mut;
+
+use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
+use kiro::desktop::{self, Action, Desktop, Item, Kind, Owner, Window};
+use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
+use kiro::memory::frames::FrameAllocator;
+use kiro::mouse::Decoder;
+use kiro::screen::{Screen, HEIGHT, WIDTH};
+
+use crate::arch::{irq, outb, outw, ps2mouse};
+use crate::{fb, rtc, sched, sound};
+
+/// Redraws at most this often (pointer moves are drawn at once).
+const FRAME_MS: u64 = 33;
+const CLOCK_MS: u64 = 1000;
+/// jyu's window content: the cells, with a margin and a status line.
+const PAD_X: i32 = 12;
+const PAD_Y: i32 = 10;
+const STATUS_H: i32 = 21;
+const JYU_W: i32 = WIDTH as i32 * CELL_W + 2 * PAD_X;
+const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
+const PROMPT: &[u8] = b"jsh> ";
+
+/// VGA colours, a little softer.
+const PALETTE: [Color; 16] = [
+    0x000000, 0x2040aa, 0x20aa40, 0x20a0a0, 0xaa2020, 0xaa20aa, 0xaa6020, 0xa8a8a8, 0x6a6a6a, 0x5070ff, 0x60ff60,
+    0x60ffff, 0xe8331c, 0xff60ff, 0xffff60, 0xe6e6e6,
+];
+
+struct Ui {
+    desktop: Desktop,
+    assets: Assets,
+    mouse: Decoder,
+    has_mouse: bool,
+    jyu: Option<u32>,
+    pointer_drawn: Rect,
+    last_frame: u64,
+    pending: Rect,
+    next_clock: u64,
+    time: [u8; 5],
+    date: [u8; 10],
+    volume: u8,
+    /// Keys for jsh, from the menu and the icons ("cd /jiro/home\nls\n").
+    typed: [u8; 64],
+    typed_len: usize,
+    typed_at: usize,
+}
+
+static mut UI: Option<Ui> = None;
+/// jyu's screen cells, and what the window shows of them.
+static mut CELLS: [u16; WIDTH * HEIGHT] = [0x0F20; WIDTH * HEIGHT];
+static mut SHOWN: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
+static mut CURSOR: (usize, usize) = (0, 0);
+static mut CURSOR_SHOWN: (usize, usize) = (usize::MAX, 0);
+
+fn ui() -> Option<&'static mut Ui> {
+    unsafe { (*addr_of_mut!(UI)).as_mut() }
+}
+
+/// Switches to graphics if there is a framebuffer; `text` is the boot log
+/// so far. Returns (graphics on, mouse found). With graphics on, the boot
+/// log goes on in `screen`: the VGA text buffer is gone.
+pub fn init(frames: &mut FrameAllocator, text: &Screen) -> (bool, bool) {
+    // SAFETY: nothing else uses CELLS yet.
+    text.copy_to(unsafe { &mut *addr_of_mut!(CELLS) });
+    if !fb::init(frames) {
+        return (false, false);
+    }
+    let has_mouse = ps2mouse::init();
+    if has_mouse {
+        crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
+    }
+    let mut desktop = Desktop::new();
+    let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
+    let now = rtc::now();
+    let ui = Ui {
+        desktop,
+        assets: Assets::load(),
+        mouse: Decoder::new(),
+        has_mouse,
+        jyu,
+        pointer_drawn: Rect::EMPTY,
+        last_frame: 0,
+        pending: Rect::new(0, 0, desktop::W, desktop::H),
+        next_clock: 0,
+        time: now.time(),
+        date: now.date(),
+        volume: sound::volume(),
+        typed: [0; 64],
+        typed_len: 0,
+        typed_at: 0,
+    };
+    unsafe { *addr_of_mut!(UI) = Some(ui) };
+    (true, has_mouse)
+}
+
+pub fn active() -> bool {
+    ui().is_some() && fb::active()
+}
+
+/// jyu's screen in graphics mode: the RAM cells, with the next character
+/// at `row, col`. Call once.
+pub fn screen((row, col): (usize, usize)) -> Screen<'static> {
+    // SAFETY: called once; the console uses CELLS from now on (and `poll`
+    // reads it, never at the same time).
+    let mut s = Screen::new(unsafe { &mut *addr_of_mut!(CELLS) });
+    s.set_position(row, col);
+    s
+}
+
+/// The cursor moved (graphics mode).
+pub fn cursor_at(row: usize, col: usize) {
+    unsafe { *addr_of_mut!(CURSOR) = (row, col) };
+}
+
+/// A key typed for jsh by the desktop, if any.
+pub fn take_typed() -> Option<u8> {
+    let ui = ui()?;
+    if ui.typed_at == ui.typed_len {
+        return None;
+    }
+    let b = ui.typed[ui.typed_at];
+    ui.typed_at += 1;
+    Some(b)
+}
+
+fn type_for_jsh(ui: &mut Ui, s: &str) {
+    if ui.typed_at == ui.typed_len {
+        ui.typed_at = 0;
+        ui.typed_len = 0;
+    }
+    for &b in s.as_bytes() {
+        if ui.typed_len < ui.typed.len() {
+            ui.typed[ui.typed_len] = b;
+            ui.typed_len += 1;
+        }
+    }
+    sched::wake_key();
+}
+
+/// When `poll` wants to run again, merged with `other`.
+pub fn next_due(other: Option<u64>) -> Option<u64> {
+    let Some(ui) = ui() else {
+        return other;
+    };
+    let mut due = ui.next_clock;
+    if !ui.pending.is_empty() {
+        due = due.min(ui.last_frame + FRAME_MS);
+    }
+    Some(other.map_or(due, |o| o.min(due)))
+}
+
+/// Mouse, clock, jyu's cells, and drawing what changed.
+pub fn poll() {
+    let Some(ui) = ui() else {
+        while irq::next_mouse_byte().is_some() {}
+        return;
+    };
+    let now = sched::now_ms();
+    let mut moved = false;
+    while let Some(b) = irq::next_mouse_byte() {
+        let Some(p) = ui.mouse.feed(b) else { continue };
+        let (x, y) = ui.desktop.pointer;
+        let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, now);
+        moved = true;
+        act(ui, action);
+    }
+    if now >= ui.next_clock {
+        ui.next_clock = now + CLOCK_MS;
+        let t = rtc::now();
+        if t.time() != ui.time || t.date() != ui.date {
+            ui.time = t.time();
+            ui.date = t.date();
+            ui.desktop.damage(desktop::clock_rect());
+        }
+    }
+    if sound::volume() != ui.volume {
+        ui.volume = sound::volume();
+        ui.desktop.damage(desktop::volume_rect());
+    }
+    cells_changed(ui);
+    let damage = ui.desktop.take_damage();
+    ui.pending = ui.pending.union(damage);
+    let mut copy = Rect::EMPTY;
+    if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
+        render(ui, ui.pending);
+        copy = ui.pending;
+        ui.pending = Rect::EMPTY;
+        ui.last_frame = now;
+    }
+    let (px, py) = ui.desktop.pointer;
+    let pointer = Rect::new(px, py, POINTER_W, POINTER_H);
+    if moved || !copy.is_empty() || ui.pointer_drawn.is_empty() {
+        if pointer != ui.pointer_drawn {
+            copy = copy.union(ui.pointer_drawn);
+        }
+        fb::present(copy);
+        if ui.has_mouse {
+            draw::pointer(&mut fb::front(), px, py);
+            ui.pointer_drawn = pointer;
+        }
+    }
+}
+
+/// Marks the cells that changed since they were drawn.
+fn cells_changed(ui: &mut Ui) {
+    let Some(id) = ui.jyu else { return };
+    let (cells, shown) = unsafe { (&*addr_of_mut!(CELLS), &mut *addr_of_mut!(SHOWN)) };
+    let mut changed = Rect::EMPTY;
+    for row in 0..HEIGHT {
+        let line = row * WIDTH;
+        let Some(first) = (0..WIDTH).find(|&c| cells[line + c] != shown[line + c]) else { continue };
+        let last = (first..WIDTH).rev().find(|&c| cells[line + c] != shown[line + c]).unwrap();
+        changed = changed.union(cell_rect(row, first, last - first + 1));
+        shown[line..line + WIDTH].copy_from_slice(&cells[line..line + WIDTH]);
+    }
+    let (cursor, cursor_shown) = unsafe { (*addr_of_mut!(CURSOR), &mut *addr_of_mut!(CURSOR_SHOWN)) };
+    if cursor != *cursor_shown {
+        if cursor_shown.0 < HEIGHT {
+            changed = changed.union(cell_rect(cursor_shown.0, cursor_shown.1.min(WIDTH - 1), 1));
+        }
+        changed = changed.union(cell_rect(cursor.0.min(HEIGHT - 1), cursor.1.min(WIDTH - 1), 1));
+        *cursor_shown = cursor;
+    }
+    if !changed.is_empty() {
+        ui.desktop.content_changed(id, changed);
+    }
+}
+
+/// Cells `col..col + n` of `row`, in content coordinates.
+fn cell_rect(row: usize, col: usize, n: usize) -> Rect {
+    Rect::new(PAD_X + col as i32 * CELL_W, PAD_Y + row as i32 * CELL_H, n as i32 * CELL_W, CELL_H)
+}
+
+fn render(ui: &mut Ui, r: Rect) {
+    let mut back = fb::back();
+    back.set_clip(r);
+    let status = Status {
+        time: core::str::from_utf8(&ui.time).unwrap_or("--:--"),
+        date: core::str::from_utf8(&ui.date).unwrap_or(""),
+        volume: ui.volume,
+    };
+    let assets = &ui.assets;
+    let focused = ui.desktop.focused();
+    draw::draw(&mut back, &ui.desktop, assets, &status, &mut |w, c| {
+        if Some(w.id) == ui.jyu {
+            jyu_content(c, w, assets, focused == Some(w.id));
+        }
+    });
+}
+
+fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
+    let origin = w.content();
+    let clip = c.clip();
+    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    let local = clip.offset(-origin.x, -origin.y);
+    let rows = ((local.y - PAD_Y).max(0) / CELL_H) as usize..(((local.bottom() - PAD_Y + CELL_H - 1) / CELL_H).max(0) as usize).min(HEIGHT);
+    let cols = ((local.x - PAD_X).max(0) / CELL_W) as usize..(((local.right() - PAD_X + CELL_W - 1) / CELL_W).max(0) as usize).min(WIDTH);
+    for row in rows {
+        let line = &cells[row * WIDTH..(row + 1) * WIDTH];
+        let prompt = line.iter().take(PROMPT.len()).map(|&v| v as u8).eq(PROMPT.iter().copied());
+        for col in cols.clone() {
+            let v = line[col];
+            let (ch, attr) = (v as u8, (v >> 8) as u8);
+            let x = origin.x + PAD_X + col as i32 * CELL_W;
+            let y = origin.y + PAD_Y + row as i32 * CELL_H;
+            let bg = PALETTE[(attr >> 4) as usize & 0xF];
+            let mut fg = PALETTE[(attr & 0xF) as usize];
+            if prompt && col < PROMPT.len() && attr == 0x0F {
+                fg = 0x8f8f8f;
+            }
+            c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
+            let mut buf = [0u8; 4];
+            let s = if (0x20..0x7F).contains(&ch) { (ch as char).encode_utf8(&mut buf) } else { " " };
+            c.text(x, y, s, fg, &a.font);
+        }
+    }
+    let (row, col) = unsafe { *addr_of_mut!(CURSOR) };
+    if focused && row < HEIGHT && col < WIDTH {
+        let x = origin.x + PAD_X + col as i32 * CELL_W;
+        let y = origin.y + PAD_Y + row as i32 * CELL_H;
+        c.fill(Rect::new(x, y + CELL_H - 3, CELL_W + 1, 2), 0xffffff);
+    }
+    // The status line.
+    let sy = origin.y + JYU_H - STATUS_H;
+    c.fill(Rect::new(origin.x, sy, origin.w, 1), 0x333333);
+    c.text(origin.x + 8, sy + 3, "kiro · jsh", 0x8a8a8a, &a.font);
+    c.text(origin.right() - 8 - 5 * CELL_W, sy + 3, "80x25", 0x8a8a8a, &a.font);
+}
+
+fn act(ui: &mut Ui, action: Action) {
+    match action {
+        Action::None | Action::Click { .. } => {}
+        Action::Close(id) => {
+            ui.desktop.remove(id);
+            if Some(id) == ui.jyu {
+                ui.jyu = None;
+            }
+        }
+        Action::Open(Item::Jyu) => open_jyu(ui),
+        Action::Open(Item::Paint) => {
+            open_jyu(ui);
+            type_for_jsh(ui, "go paint\n");
+        }
+        Action::Open(Item::Home) => {
+            open_jyu(ui);
+            type_for_jsh(ui, "cd /jiro/home\nls\n");
+        }
+        Action::Open(Item::System) => {
+            open_jyu(ui);
+            type_for_jsh(ui, "cd /jiro/system\nls\n");
+        }
+        Action::Open(_) => {}
+        Action::Restart => unsafe { outb(0x64, 0xFE) },
+        Action::ShutDown => {
+            // QEMU (new and old) and Bochs; real machines need ACPI (later).
+            unsafe {
+                outw(0x604, 0x2000);
+                outw(0xB004, 0x2000);
+            }
+            open_jyu(ui);
+            crate::console::program_write("shut down: not supported on this machine\n");
+        }
+    }
+}
+
+fn open_jyu(ui: &mut Ui) {
+    match ui.jyu {
+        Some(id) => ui.desktop.raise(id),
+        None => {
+            ui.jyu = ui.desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
+            unsafe { (*addr_of_mut!(SHOWN)).fill(0) };
+        }
+    }
+}

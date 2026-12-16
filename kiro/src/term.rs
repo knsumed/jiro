@@ -15,7 +15,7 @@ use kiro::tasks::Outcome;
 
 use crate::console::{self, Out};
 use crate::sched::{self, SpawnError, StopError};
-use crate::{arch::irq, cursor, disk, serial, sound, hajime};
+use crate::{arch::irq, cursor, disk, hajime, serial, sound, ui};
 
 const PROMPT: &str = "jsh> ";
 /// Keys typed while a program runs, kept for after it.
@@ -66,6 +66,8 @@ impl Jyu {
                 self.pending.copy_within(1..self.pending_len, 0);
                 self.pending_len -= 1;
                 k
+            } else if let Some(b) = ui::take_typed() {
+                if b == b'\n' { Key::Enter } else { Key::Char(b as char) }
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
                 match self.keys.feed(scancode) {
@@ -225,10 +227,11 @@ impl Jyu {
     /// kept for after.
     fn wait_for(&mut self, id: u32) {
         let outcome = loop {
-            if let Some(o) = sched::wait_foreground(id, hajime::next_due()) {
+            if let Some(o) = sched::wait_foreground(id, ui::next_due(hajime::next_due())) {
                 break o;
             }
             hajime::poll();
+            ui::poll();
             while let Some(scancode) = irq::next_scancode() {
                 match self.keys.feed(scancode) {
                     Some(Key::CtrlC) => {

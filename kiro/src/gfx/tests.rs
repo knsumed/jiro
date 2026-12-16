@@ -1,0 +1,238 @@
+use super::*;
+
+const BG: Color = 0x101010;
+const FG: Color = 0xF0F0F0;
+
+fn canvas(px: &mut Vec<Color>, w: usize, h: usize) -> Canvas<'_> {
+    px.clear();
+    px.resize(w * h, BG);
+    Canvas::new(px, w, h)
+}
+
+fn count(c: &Canvas, colour: Color) -> usize {
+    c.pixels().iter().filter(|&&p| p == colour).count()
+}
+
+#[test]
+fn rects() {
+    let a = Rect::new(0, 0, 10, 10);
+    assert_eq!(a.intersect(Rect::new(5, 5, 10, 10)), Rect::new(5, 5, 5, 5));
+    assert!(a.intersect(Rect::new(10, 0, 5, 5)).is_empty(), "touching is not overlapping");
+    assert!(a.intersect(Rect::new(20, 20, 5, 5)).is_empty());
+    assert_eq!(a.union(Rect::new(20, 20, 5, 5)), Rect::new(0, 0, 25, 25));
+    assert_eq!(Rect::EMPTY.union(a), a);
+    assert!(a.contains(9, 9) && !a.contains(10, 9));
+    assert_eq!(a.inset(2), Rect::new(2, 2, 6, 6));
+}
+
+#[test]
+fn fill_clips_at_every_edge() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 8, 6);
+    c.fill(Rect::new(-5, -5, 7, 7), FG);
+    assert_eq!(count(&c, FG), 4);
+    c.fill(Rect::new(6, 4, 50, 50), FG);
+    assert_eq!(count(&c, FG), 8);
+    c.fill(Rect::new(100, 100, 5, 5), FG);
+    c.fill(Rect::new(-100, 0, 5, 5), FG);
+    assert_eq!(count(&c, FG), 8);
+}
+
+#[test]
+fn the_clip_rectangle_holds() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 8, 8);
+    c.set_clip(Rect::new(2, 2, 2, 2));
+    c.fill(c.bounds(), FG);
+    c.disc(4, 4, 10, FG);
+    c.line(0, 0, 7, 7, FG);
+    assert_eq!(count(&c, FG), 4);
+    assert_eq!(c.get(2, 2), FG);
+    assert_eq!(c.get(4, 4), BG);
+}
+
+#[test]
+fn blend_ends_and_middle() {
+    assert_eq!(blend(0x000000, 0xFFFFFF, 0), 0x000000);
+    assert_eq!(blend(0x000000, 0xFFFFFF, 255), 0xFFFFFF);
+    assert_eq!(blend(0x000000, 0xFF8000, 128), 0x804000);
+}
+
+#[test]
+fn masks_blend_by_coverage() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 4, 1);
+    let file = [3, 0, 1, 0, 0, 128, 255];
+    let m = Mask::from_a8(&file);
+    assert_eq!((m.w, m.h), (3, 1));
+    c.mask(0, 0, &m, FG, 255);
+    assert_eq!(c.get(0, 0), BG);
+    assert_eq!(c.get(1, 0), blend(BG, FG, 128));
+    assert_eq!(c.get(2, 0), FG);
+    assert_eq!(c.get(3, 0), BG);
+}
+
+#[test]
+fn a_short_mask_file_is_empty() {
+    assert_eq!(Mask::from_a8(&[3, 0, 3, 0, 1, 2]).w, 0);
+    assert_eq!(Mask::from_a8(&[1]).w, 0);
+}
+
+#[test]
+fn masks_clip_and_scale() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 4, 4);
+    let file = [2, 0, 2, 0, 255, 255, 255, 255];
+    let m = Mask::from_a8(&file);
+    c.mask(-1, -1, &m, FG, 255);
+    assert_eq!(count(&c, FG), 1);
+    c.mask(3, 3, &m, FG, 255);
+    assert_eq!(count(&c, FG), 2);
+    let mut c = canvas(&mut px, 4, 4);
+    c.mask_2x(0, 0, &m, FG, 255);
+    assert_eq!(count(&c, FG), 16);
+}
+
+fn font_file() -> Vec<u8> {
+    // 99 glyphs: each is solid in column 0 of its first row only, with
+    // glyph k marked by k in column 1, so tests can tell them apart.
+    let mut f = vec![8, 0, (99 * 16) as u8, ((99 * 16) >> 8) as u8];
+    for k in 0..99u8 {
+        for row in 0..16 {
+            let mut line = [0u8; 8];
+            if row == 0 {
+                line[0] = 255;
+                line[1] = k;
+            }
+            f.extend_from_slice(&line);
+        }
+    }
+    f
+}
+
+#[test]
+fn text_advances_by_cells() {
+    let file = font_file();
+    let font = Font::new(Mask::from_a8(&file));
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 40, 16);
+    assert_eq!(c.text(0, 0, "abc", FG, &font), 24);
+    assert_eq!((c.get(0, 0), c.get(8, 0), c.get(16, 0)), (FG, FG, FG));
+    assert_eq!(c.get(1, 0), blend(BG, FG, (b'a' - 0x20) as u8));
+    assert_eq!(count(&c, FG), 3);
+}
+
+#[test]
+fn unknown_characters_draw_the_fallback() {
+    let file = font_file();
+    let font = Font::new(Mask::from_a8(&file));
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 16, 16);
+    c.text(0, 0, "é—", FG, &font);
+    assert_eq!(c.get(1, 0), blend(BG, FG, 98));
+    assert_eq!(c.get(9, 0), blend(BG, FG, 95));
+}
+
+#[test]
+fn big_text_has_scanlines() {
+    let mut file = vec![8, 0, (99 * 16) as u8, ((99 * 16) >> 8) as u8];
+    file.extend(std::iter::repeat(255).take(8 * 16 * 99));
+    let font = Font::new(Mask::from_a8(&file));
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 16, 32);
+    assert_eq!(c.text_2x(0, 0, "x", FG, &font), 16);
+    for y in 0..32 {
+        let want = if y % 3 == 2 { BG } else { FG };
+        assert_eq!(c.get(5, y), want, "row {y}");
+    }
+}
+
+#[test]
+fn a_diagonal_line_is_exactly_its_pixels() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 6, 6);
+    c.line(0, 0, 3, 3, FG);
+    assert_eq!(count(&c, FG), 4);
+    for k in 0..4 {
+        assert_eq!(c.get(k, k), FG);
+    }
+    assert_eq!(count(&c, BG), 32);
+}
+
+#[test]
+fn a_flat_line_and_a_half_pixel_line() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 6, 4);
+    c.line(5, 1, 0, 1, FG);
+    assert_eq!(count(&c, FG), 6);
+    let mut c = canvas(&mut px, 6, 4);
+    // Halfway between rows 1 and 2: both half covered.
+    c.line_fx(128, 2 * 256, 5 * 256 + 128, 2 * 256, FG);
+    assert_eq!(c.get(3, 1), blend(BG, FG, 128));
+    assert_eq!(c.get(3, 2), blend(BG, FG, 127));
+}
+
+#[test]
+fn a_quad_ends_at_its_points() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 20, 20);
+    c.quad((0, 0), (10, 19), (19, 0), FG);
+    assert_eq!(c.get(0, 0), FG);
+    assert_eq!(c.get(19, 0), FG);
+    assert_eq!(c.get(10, 0), BG);
+    assert!((0..20).any(|y| c.get(10, y) != BG));
+}
+
+#[test]
+fn a_disc_is_round_and_solid() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 21, 21);
+    c.disc(10, 10, 5, FG);
+    assert_eq!(c.get(10, 10), FG);
+    assert_eq!(c.get(10, 6), FG);
+    assert_eq!(c.get(10, 16), BG);
+    assert_eq!(c.get(14, 14), BG, "corner of the box is outside");
+    let solid = count(&c, FG) as i32;
+    assert!((60..=90).contains(&solid), "about pi*25 solid pixels, got {solid}");
+}
+
+#[test]
+fn gradient_ends_at_its_stops() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 2, 11);
+    c.gradient_v(c.bounds(), &[(0, 0x000000), (50, 0x646464), (100, 0xC8C8C8)]);
+    assert_eq!(c.get(0, 0), 0x000000);
+    assert_eq!(c.get(1, 5), 0x646464);
+    assert_eq!(c.get(0, 10), 0xC8C8C8);
+    assert_eq!(c.get(0, 3), blend(0, 0x646464, 153));
+}
+
+#[test]
+fn frame_and_shadow() {
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 5, 5);
+    c.frame(c.bounds(), FG);
+    assert_eq!(count(&c, FG), 16);
+    c.fill_alpha(Rect::new(2, 2, 1, 1), 0, 255);
+    assert_eq!(c.get(2, 2), 0);
+}
+
+#[test]
+fn copy_between_canvases() {
+    let mut a = Vec::new();
+    let mut b = Vec::new();
+    let mut src = canvas(&mut a, 4, 4);
+    src.fill(src.bounds(), FG);
+    let mut dst = canvas(&mut b, 4, 4);
+    dst.copy_from(&src, Rect::new(1, 1, 10, 2));
+    assert_eq!(count(&dst, FG), 6);
+}
+
+#[test]
+fn square_roots() {
+    assert_eq!(isqrt(0), 0);
+    assert_eq!(isqrt(1), 1);
+    assert_eq!(isqrt(15), 3);
+    assert_eq!(isqrt(16), 4);
+    assert_eq!(isqrt(u32::MAX as u64 * 4), 131071);
+}
