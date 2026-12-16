@@ -116,26 +116,36 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     }
 }
 
+/// The mockup is 1440x900: its x and y, on this screen.
+fn sx(v: i32) -> i32 {
+    v * w() / 1440
+}
+
+fn sy(v: i32) -> i32 {
+    v * h() / 900
+}
+
+/// A length that keeps its shape (the sun, the steel).
 fn sc(v: i32) -> i32 {
-    v * 8 / 9
+    v * w().min(h() * 1440 / 900) / 1440
 }
 
 fn wallpaper(c: &mut Canvas, a: &Assets) {
-    c.gradient_v(Rect::new(0, 0, W, H), &[(0, BG_TOP), (55, BG_MID), (100, BG_BOTTOM)]);
-    c.disc(sc(1176), sc(140), sc(56), ACCENT);
+    c.gradient_v(Rect::new(0, 0, w(), h()), &[(0, BG_TOP), (55, BG_MID), (100, BG_BOTTOM)]);
+    c.disc(sx(1176), sy(140), sc(56), ACCENT);
     let q = |c: &mut Canvas, p: [i32; 6], col: Color| {
-        c.quad((sc(p[0]), sc(p[1])), (sc(p[2]), sc(p[3])), (sc(p[4]), sc(p[5])), col)
+        c.quad((sx(p[0]), sy(p[1])), (sx(p[2]), sy(p[3])), (sx(p[4]), sy(p[5])), col)
     };
     let wire = 0x6a6a6a;
     q(c, [0, 118, 700, 300, 1440, 560], wire);
-    c.line(0, sc(640), sc(1440), sc(60), 0x3a3a3a);
+    c.line(0, sy(640), sx(1440), sy(60), 0x3a3a3a);
     q(c, [1192, 262, 650, 360, 0, 330], wire);
     q(c, [1206, 296, 650, 420, 0, 470], wire);
     q(c, [1328, 262, 1390, 272, 1440, 262], wire);
     q(c, [1314, 296, 1380, 306, 1440, 300], wire);
     // The pylon.
     let steel = |c: &mut Canvas, x: i32, y: i32, w: i32, h: i32| {
-        let r = Rect::new(sc(x), sc(y), sc(w).max(3), sc(h).max(3));
+        let r = Rect::new(sx(x), sy(y), sc(w).max(3), sy(h).max(3));
         c.fill(r, 0x262626);
         c.frame(r, 0x7a7a7a);
     };
@@ -148,12 +158,12 @@ fn wallpaper(c: &mut Canvas, a: &Assets) {
     for (x, y) in [(1206, 285), (1310, 285)] {
         steel(c, x, y, 5, 8);
     }
-    c.line(sc(1230), sc(265), sc(1259), sc(300), 0x7a7a7a);
-    c.line(sc(1290), sc(265), sc(1260), sc(300), 0x7a7a7a);
+    c.line(sx(1230), sy(265), sx(1259), sy(300), 0x7a7a7a);
+    c.line(sx(1290), sy(265), sx(1260), sy(300), 0x7a7a7a);
     // The logo, faint, and the name.
-    c.mask_2x(sc(600) + 6, sc(500) + 6, &a.logo_128, WHITE, 15);
-    let right = W - sc(28);
-    let bottom = H - sc(54);
+    c.mask_2x(sx(600) + 6, sy(500) + 6, &a.logo_128, WHITE, 15);
+    let right = w() - sx(28);
+    let bottom = h() - sy(54);
     for (k, line) in [">jiro 0.1", ">kiro"].iter().enumerate() {
         let wd = line.len() as i32 * CELL_W * 2;
         c.text_2x(right - wd, bottom - (2 - k as i32) * CELL_H * 2, line, 0x6a6a6a, &a.font);
@@ -260,7 +270,7 @@ fn menu(c: &mut Canvas, a: &Assets, hover: Option<Row>) {
 fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status) {
     let t = taskbar();
     c.fill(t, PANEL);
-    c.fill(Rect::new(0, t.y, W, 1), LINE);
+    c.fill(Rect::new(0, t.y, w(), 1), LINE);
     // The jiro button.
     let j = jiro_button();
     c.fill(Rect::new(j.x, j.y + 1, j.w - 1, j.h - 1), if d.menu_open { 0x2a2a2a } else { BUTTON_BG });

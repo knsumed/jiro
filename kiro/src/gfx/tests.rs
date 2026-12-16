@@ -249,3 +249,25 @@ fn square_roots() {
     assert_eq!(isqrt(16), 4);
     assert_eq!(isqrt(u32::MAX as u64 * 4), 131071);
 }
+
+#[test]
+fn a_padded_screen_keeps_its_padding() {
+    let mut src = vec![0x112233; 4 * 3];
+    let mut dst = vec![0xAAAAAA; 6 * 3];
+    let s = Canvas::new(&mut src, 4, 3);
+    let mut d = Canvas::with_stride(&mut dst, 4, 3, 6);
+    d.copy_from(&s, Rect::new(0, 0, 4, 3));
+    for y in 0..3 {
+        assert_eq!(&dst[y * 6..y * 6 + 4], &[0x112233; 4]);
+        assert_eq!(&dst[y * 6 + 4..y * 6 + 6], &[0xAAAAAA; 2]);
+    }
+}
+
+#[test]
+fn a_red_first_screen_gets_its_bytes_swapped() {
+    let mut src = vec![0x00e8331c; 2];
+    let mut dst = vec![0; 2];
+    let s = Canvas::new(&mut src, 2, 1);
+    Canvas::new(&mut dst, 2, 1).copy_from_rgb(&s, Rect::new(0, 0, 2, 1));
+    assert_eq!(dst, [0x001c33e8; 2]);
+}

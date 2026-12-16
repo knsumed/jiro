@@ -1,13 +1,13 @@
 use super::*;
 
 fn screen() -> Vec<Color> {
-    vec![0x123456; (W * H) as usize]
+    vec![0x123456; (w() * h()) as usize]
 }
 
 fn render(px: &mut [Color], d: &Desktop, clip: Rect) {
     let a = Assets::load();
     let s = Status { time: "14:32", date: "2026-12-16", volume: 80 };
-    let mut c = Canvas::new(px, W as usize, H as usize);
+    let mut c = Canvas::new(px, w() as usize, h() as usize);
     c.set_clip(clip);
     draw(&mut c, d, &a, &s, &mut |_, c| {
         let r = c.clip();
@@ -16,11 +16,11 @@ fn render(px: &mut [Color], d: &Desktop, clip: Rect) {
 }
 
 fn at(px: &[Color], x: i32, y: i32) -> Color {
-    px[(y * W + x) as usize]
+    px[(y * w() + x) as usize]
 }
 
 fn full() -> Rect {
-    Rect::new(0, 0, W, H)
+    Rect::new(0, 0, w(), h())
 }
 
 #[test]
@@ -40,8 +40,8 @@ fn the_empty_desktop() {
     let mut px = screen();
     render(&mut px, &Desktop::new(), full());
     assert_eq!(at(&px, 640, 790), PANEL, "taskbar");
-    assert_eq!(at(&px, 640, H - TASKBAR_H), LINE, "taskbar top line");
-    assert_eq!(at(&px, 40, H - TASKBAR_H - 1), ACCENT, "red line over the jiro button");
+    assert_eq!(at(&px, 640, h() - TASKBAR_H), LINE, "taskbar top line");
+    assert_eq!(at(&px, 40, h() - TASKBAR_H - 1), ACCENT, "red line over the jiro button");
     assert_eq!(at(&px, sc(1176), sc(140)), ACCENT, "the sun");
     assert_eq!(at(&px, 300, 2), BG_TOP);
     assert!(!px.contains(&0x123456), "every pixel drawn");
@@ -67,7 +67,7 @@ fn a_window_and_its_content() {
 #[test]
 fn the_menu() {
     let mut d = Desktop::new();
-    d.pointer(10, H - 10, true, 0);
+    d.pointer(10, h() - 10, true, 0);
     assert!(d.menu_open);
     let mut px = screen();
     render(&mut px, &d, full());
@@ -84,8 +84,8 @@ fn drawing_stays_in_the_clip() {
     let mut px = screen();
     let clip = Rect::new(500, 100, 40, 30);
     render(&mut px, &d, clip);
-    for y in 0..H {
-        for x in 0..W {
+    for y in 0..h() {
+        for x in 0..w() {
             let inside = clip.contains(x, y);
             assert_eq!(at(&px, x, y) != 0x123456, inside, "{x},{y}");
         }
@@ -95,8 +95,8 @@ fn drawing_stays_in_the_clip() {
 #[test]
 fn the_pointer() {
     let mut px = screen();
-    let mut c = Canvas::new(&mut px, W as usize, H as usize);
-    pointer(&mut c, W - 2, H - 2);
+    let mut c = Canvas::new(&mut px, w() as usize, h() as usize);
+    pointer(&mut c, w() - 2, h() - 2);
     pointer(&mut c, 100, 100);
     assert_eq!(at(&px, 100, 100), BLACK);
     assert_eq!(at(&px, 102, 104), WHITE);
@@ -111,14 +111,14 @@ fn preview() {
     let mut d = Desktop::new();
     d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     d.add(Owner::Task(3), Kind::Paint, "paint", 320, 240).unwrap();
-    d.pointer(10, H - 10, true, 0);
-    d.pointer(10, H - 10, false, 0);
+    d.pointer(10, h() - 10, true, 0);
+    d.pointer(10, h() - 10, false, 0);
     let (x, y) = (app_row(1).x + 100, app_row(1).y + 10);
     d.pointer(x, y, false, 0);
     let a = Assets::load();
     let s = Status { time: "14:32", date: "2026-12-16", volume: 80 };
     let mut px = screen();
-    let mut c = Canvas::new(&mut px, W as usize, H as usize);
+    let mut c = Canvas::new(&mut px, w() as usize, h() as usize);
     draw(&mut c, &d, &a, &s, &mut |w, c| {
         if w.kind == Kind::Jyu {
             let r = w.content();
@@ -132,9 +132,23 @@ fn preview() {
         }
     });
     pointer(&mut c, x, y);
-    let mut out = format!("P6 {W} {H} 255\n").into_bytes();
+    let mut out = format!("P6 {} {} 255\n", w(), h()).into_bytes();
     for p in px {
         out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
     }
     std::fs::write(path, out).unwrap();
+}
+
+#[test]
+fn a_full_hd_desktop_draws() {
+    set_size(1920, 1080);
+    let mut px = vec![0x123456; 1920 * 1080];
+    let a = Assets::load();
+    let mut d = Desktop::new();
+    d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    let mut c = Canvas::new(&mut px, 1920, 1080);
+    draw(&mut c, &d, &a, &Status { time: "12:00", date: "2026-12-16", volume: 80 }, &mut |_, _| {});
+    assert_eq!(px[1044 * 1920 + 960], LINE, "taskbar top line");
+    assert!(!px.contains(&0x123456), "every pixel drawn");
+    set_size(W, H);
 }

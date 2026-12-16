@@ -1,0 +1,75 @@
+use super::*;
+
+fn d(kind: u32, start: u64, pages: u64) -> Descriptor {
+    Descriptor { kind, start, pages }
+}
+
+#[test]
+fn firmware_memory_becomes_kiros() {
+    let map = [d(7, 0, 0xA0), d(6, 0xA0000, 0x60), d(3, 0x100000, 0x100), d(4, 0x200000, 0x100), d(7, 0x300000, 0x1000), d(9, 0x1300000, 1), d(JIRO_MEMORY, 0x1301000, 1024)];
+    let mut out = [Region::default(); MAX_REGIONS];
+    let n = regions(&map, &mut out);
+    assert_eq!(
+        &out[..n],
+        &[
+            Region { base: 0, len: 0xA0000, kind: USABLE, attrs: 1 },
+            Region { base: 0xA0000, len: 0x60000, kind: RESERVED, attrs: 1 },
+            Region { base: 0x100000, len: 0x1200000, kind: USABLE, attrs: 1 },
+            Region { base: 0x1300000, len: 0x1000, kind: ACPI, attrs: 1 },
+            Region { base: 0x1301000, len: 1024 * 4096, kind: RESERVED, attrs: 1 },
+        ]
+    );
+}
+
+#[test]
+fn a_long_map_keeps_the_usable_memory() {
+    let map: Vec<Descriptor> = (0..200u64).map(|i| d(if i % 2 == 0 { 7 } else { 0 }, i * 0x10000, 16)).collect();
+    let mut out = [Region::default(); MAX_REGIONS];
+    let n = regions(&map, &mut out);
+    assert_eq!(n, MAX_REGIONS);
+    assert!(out[..n].iter().all(|r| r.kind == USABLE));
+    assert_eq!(out[0].base, 0);
+}
+
+#[test]
+fn a_short_map_is_not_cut() {
+    let map: Vec<Descriptor> = (0..64u64).map(|i| d(if i % 2 == 0 { 7 } else { 0 }, i * 0x10000, 16)).collect();
+    let mut out = [Region::default(); MAX_REGIONS];
+    assert_eq!(regions(&map, &mut out), 64);
+}
+
+#[test]
+fn low_memory_must_be_free() {
+    let map = [d(7, 0, 0x9F), d(6, 0x9F000, 1)];
+    assert!(low_memory_free(&map, &[(0x7000_0000, 0x10000)]));
+    assert!(!low_memory_free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
+    assert!(!low_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50)], &[]), "firmware memory");
+    assert!(!low_memory_free(&[d(7, 0, 0x50)], &[]), "a hole");
+    assert!(low_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90)], &[]));
+}
+
+#[test]
+fn the_firmware_mode_is_kept_when_it_can_be() {
+    let modes = [Mode { w: 640, h: 480, format: 1 }, Mode { w: 1920, h: 1080, format: 1 }, Mode { w: 1280, h: 800, format: 0 }];
+    assert_eq!(pick_mode(&modes, 1), Some(1));
+    assert_eq!(pick_mode(&modes, 2), Some(2));
+    assert_eq!(pick_mode(&modes, 0), Some(1));
+}
+
+#[test]
+fn huge_or_odd_modes_are_avoided() {
+    let modes = [Mode { w: 7680, h: 4320, format: 1 }, Mode { w: 2560, h: 1440, format: 1 }, Mode { w: 1024, h: 768, format: 2 }];
+    assert_eq!(pick_mode(&modes, 2), Some(1));
+    assert_eq!(pick_mode(&[Mode { w: 7680, h: 4320, format: 1 }], 5), Some(0));
+    assert_eq!(pick_mode(&[Mode { w: 640, h: 480, format: 1 }], 0), None);
+}
+
+#[test]
+fn tables_map_the_first_gib() {
+    let mut t = [0u64; 3 * 512];
+    page_tables(&mut t);
+    assert_eq!(t[0], 0x81003);
+    assert_eq!(t[512], 0x82003);
+    assert_eq!(t[1024], 0x83);
+    assert_eq!(t[1024 + 511], 511 << 21 | 0x83);
+}

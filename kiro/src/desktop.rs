@@ -9,8 +9,57 @@ pub mod draw;
 
 use crate::gfx::Rect;
 
+/// The screen size kiro starts with (QEMU's adapter), and the limits.
 pub const W: i32 = 1280;
 pub const H: i32 = 800;
+pub const MIN_W: u32 = 800;
+pub const MIN_H: u32 = 600;
+pub const MAX_W: u32 = 3840;
+pub const MAX_H: u32 = 2400;
+
+#[cfg(not(test))]
+static SIZE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new((W as u64) << 32 | H as u64);
+
+#[cfg(test)]
+std::thread_local! {
+    static SIZE: core::cell::Cell<(i32, i32)> = const { core::cell::Cell::new((W, H)) };
+}
+
+/// The screen's width and height.
+pub fn size() -> (i32, i32) {
+    #[cfg(not(test))]
+    {
+        let v = SIZE.load(core::sync::atomic::Ordering::Relaxed);
+        ((v >> 32) as i32, v as u32 as i32)
+    }
+    #[cfg(test)]
+    SIZE.with(|s| s.get())
+}
+
+pub fn w() -> i32 {
+    size().0
+}
+
+pub fn h() -> i32 {
+    size().1
+}
+
+/// Set once at boot, before the desktop is made.
+pub fn set_size(w: i32, h: i32) {
+    #[cfg(not(test))]
+    SIZE.store((w as u64) << 32 | h as u32 as u64, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    SIZE.with(|s| s.set((w, h)));
+}
+
+/// The part of a `w` x `h` screen the desktop uses: all of it up to
+/// `MAX_W` x `MAX_H` (then the top left); `None` under `MIN_W` x `MIN_H`.
+pub fn fit(w: u32, h: u32) -> Option<(i32, i32)> {
+    if w < MIN_W || h < MIN_H {
+        return None;
+    }
+    Some((w.min(MAX_W) as i32, h.min(MAX_H) as i32))
+}
 pub const TASKBAR_H: i32 = 36;
 pub const MAX_WINDOWS: usize = 8;
 pub const TITLE_MAX: usize = 24;
@@ -150,7 +199,7 @@ const PLACES_H: i32 = 1 + 8 + LABEL_H + PLACES.len() as i32 * PLACE_ROW_H + 8;
 pub const MENU_H: i32 = 1 + MENU_HEADER_H + 1 + APPS_H + PLACES_H + 1 + MENU_FOOTER_H;
 
 pub fn menu_rect() -> Rect {
-    Rect::new(0, H - TASKBAR_H - MENU_H, MENU_W, MENU_H)
+    Rect::new(0, h() - TASKBAR_H - MENU_H, MENU_W, MENU_H)
 }
 
 /// Rows of the menu that can be clicked.
@@ -202,23 +251,23 @@ fn menu_row_at(x: i32, y: i32) -> Option<Row> {
 }
 
 pub fn taskbar() -> Rect {
-    Rect::new(0, H - TASKBAR_H, W, TASKBAR_H)
+    Rect::new(0, h() - TASKBAR_H, w(), TASKBAR_H)
 }
 
 pub fn jiro_button() -> Rect {
-    Rect::new(0, H - TASKBAR_H, JIRO_BUTTON_W, TASKBAR_H)
+    Rect::new(0, h() - TASKBAR_H, JIRO_BUTTON_W, TASKBAR_H)
 }
 
 pub fn show_desktop_button() -> Rect {
-    Rect::new(W - SHOW_DESKTOP_W, H - TASKBAR_H, SHOW_DESKTOP_W, TASKBAR_H)
+    Rect::new(w() - SHOW_DESKTOP_W, h() - TASKBAR_H, SHOW_DESKTOP_W, TASKBAR_H)
 }
 
 pub fn clock_rect() -> Rect {
-    Rect::new(W - SHOW_DESKTOP_W - CLOCK_W, H - TASKBAR_H, CLOCK_W, TASKBAR_H)
+    Rect::new(w() - SHOW_DESKTOP_W - CLOCK_W, h() - TASKBAR_H, CLOCK_W, TASKBAR_H)
 }
 
 pub fn volume_rect() -> Rect {
-    Rect::new(clock_rect().x - VOLUME_W - 16, H - TASKBAR_H, VOLUME_W + 16, TASKBAR_H)
+    Rect::new(clock_rect().x - VOLUME_W - 16, h() - TASKBAR_H, VOLUME_W + 16, TASKBAR_H)
 }
 
 pub fn icon_rect(i: usize) -> Rect {
@@ -276,7 +325,7 @@ impl Default for Desktop {
 }
 
 impl Desktop {
-    pub const fn new() -> Desktop {
+    pub fn new() -> Desktop {
         Desktop {
             windows: [None; MAX_WINDOWS],
             order: [0; MAX_WINDOWS],
@@ -289,7 +338,7 @@ impl Desktop {
             drag: None,
             held: None,
             left: false,
-            pointer: (W / 2, H / 2),
+            pointer: (w() / 2, h() / 2),
             damage: Rect::EMPTY,
         }
     }
@@ -300,7 +349,7 @@ impl Desktop {
     }
 
     pub fn damage(&mut self, r: Rect) {
-        self.damage = self.damage.union(r.intersect(Rect::new(0, 0, W, H)));
+        self.damage = self.damage.union(r.intersect(Rect::new(0, 0, w(), h())));
     }
 
     /// Opens a window whose content is `w` x `h`. `None` if 8 are open.
@@ -410,8 +459,8 @@ impl Desktop {
     /// stays on screen to grab it again.
     fn clamped(&self, slot: usize, frame: Rect) -> Rect {
         let _ = slot;
-        let x = frame.x.clamp(KEEP_VISIBLE - frame.w, W - KEEP_VISIBLE);
-        let y = frame.y.clamp(0, H - TASKBAR_H - TITLE_H - 2);
+        let x = frame.x.clamp(KEEP_VISIBLE - frame.w, w() - KEEP_VISIBLE);
+        let y = frame.y.clamp(0, h() - TASKBAR_H - TITLE_H - 2);
         Rect::new(x, y, frame.w, frame.h)
     }
 
@@ -426,7 +475,7 @@ impl Desktop {
         let mut x = start;
         self.windows.iter().flatten().map(move |w| {
             let bw = share.unwrap_or_else(|| task_button_w(w.title.as_str()));
-            let r = Rect::new(x, H - TASKBAR_H + 5, bw, 26);
+            let r = Rect::new(x, h() - TASKBAR_H + 5, bw, 26);
             x += bw + 4;
             (r, w)
         })
@@ -445,7 +494,7 @@ impl Desktop {
     /// The pointer is at `x, y` (clamped to the screen) with the left
     /// button `left` (down or up), at `now` ms.
     pub fn pointer(&mut self, x: i32, y: i32, left: bool, now: u64) -> Action {
-        let (x, y) = (x.clamp(0, W - 1), y.clamp(0, H - 1));
+        let (x, y) = (x.clamp(0, w() - 1), y.clamp(0, h() - 1));
         self.pointer = (x, y);
         let pressed = left && !self.left;
         self.left = left;

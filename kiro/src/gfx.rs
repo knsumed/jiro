@@ -152,15 +152,22 @@ pub struct Canvas<'a> {
     px: &'a mut [Color],
     pub w: i32,
     pub h: i32,
+    /// Pixels from one line to the next (screens pad their lines).
+    stride: i32,
     clip: Rect,
 }
 
 impl<'a> Canvas<'a> {
     /// `px` holds at least `w * h` pixels.
     pub fn new(px: &'a mut [Color], w: usize, h: usize) -> Canvas<'a> {
-        assert!(px.len() >= w * h);
-        let (w, h) = (w as i32, h as i32);
-        Canvas { px, w, h, clip: Rect::new(0, 0, w, h) }
+        Canvas::with_stride(px, w, h, w)
+    }
+
+    /// Lines of `stride` pixels, of which the first `w` are drawn on.
+    pub fn with_stride(px: &'a mut [Color], w: usize, h: usize, stride: usize) -> Canvas<'a> {
+        assert!(stride >= w && px.len() >= stride * h);
+        let (w, h, stride) = (w as i32, h as i32, stride as i32);
+        Canvas { px, w, h, stride, clip: Rect::new(0, 0, w, h) }
     }
 
     pub fn bounds(&self) -> Rect {
@@ -177,15 +184,15 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn pixels(&self) -> &[Color] {
-        &self.px[..(self.w * self.h) as usize]
+        &self.px[..(self.stride * self.h) as usize]
     }
 
     pub fn get(&self, x: i32, y: i32) -> Color {
-        self.px[(y * self.w + x) as usize]
+        self.px[(y * self.stride + x) as usize]
     }
 
     fn at(&mut self, x: i32, y: i32) -> &mut Color {
-        &mut self.px[(y * self.w + x) as usize]
+        &mut self.px[(y * self.stride + x) as usize]
     }
 
     fn put(&mut self, x: i32, y: i32, c: Color, a: u8) {
@@ -198,7 +205,7 @@ impl<'a> Canvas<'a> {
     pub fn fill(&mut self, r: Rect, c: Color) {
         let r = r.intersect(self.clip);
         for y in r.y..r.bottom() {
-            let row = (y * self.w) as usize;
+            let row = (y * self.stride) as usize;
             self.px[row + r.x as usize..row + r.right() as usize].fill(c);
         }
     }
@@ -363,7 +370,7 @@ impl<'a> Canvas<'a> {
         let r = Rect::new(x, y, w, h).intersect(self.clip);
         for py in r.y..r.bottom() {
             let from = ((py - y) * w + (r.x - x)) as usize;
-            let at = (py * self.w + r.x) as usize;
+            let at = (py * self.stride + r.x) as usize;
             self.px[at..at + r.w as usize].copy_from_slice(&px[from..from + r.w as usize]);
         }
     }
@@ -372,9 +379,21 @@ impl<'a> Canvas<'a> {
     pub fn copy_from(&mut self, src: &Canvas, r: Rect) {
         let r = r.intersect(self.clip).intersect(src.bounds());
         for y in r.y..r.bottom() {
-            let at = (y * self.w + r.x) as usize;
-            let from = (y * src.w + r.x) as usize;
+            let at = (y * self.stride + r.x) as usize;
+            let from = (y * src.stride + r.x) as usize;
             self.px[at..at + r.w as usize].copy_from_slice(&src.px[from..from + r.w as usize]);
+        }
+    }
+
+    /// Like `copy_from`, for a screen that keeps red in the low byte.
+    pub fn copy_from_rgb(&mut self, src: &Canvas, r: Rect) {
+        let r = r.intersect(self.clip).intersect(src.bounds());
+        for y in r.y..r.bottom() {
+            let at = (y * self.stride + r.x) as usize;
+            let from = (y * src.stride + r.x) as usize;
+            for (d, &c) in self.px[at..at + r.w as usize].iter_mut().zip(&src.px[from..from + r.w as usize]) {
+                *d = (c & 0xFF) << 16 | (c & 0xFF00) | (c >> 16 & 0xFF);
+            }
         }
     }
 }

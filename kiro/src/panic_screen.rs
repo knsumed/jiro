@@ -5,7 +5,7 @@ use core::fmt::{self, Write};
 use core::ptr::addr_of_mut;
 
 use kiro::desktop::draw::Assets;
-use kiro::desktop::{H, W};
+use kiro::desktop::{h, w};
 use kiro::gfx::{Rect, CELL_H, CELL_W};
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
@@ -76,9 +76,9 @@ pub fn panic_message(info: &core::panic::PanicInfo) -> ! {
 /// Draws CELLS, white on red, on the graphics screen.
 fn draw_cells() {
     let font = Assets::load().font;
-    let mut c = crate::fb::front();
-    c.fill(Rect::new(0, 0, W, H), RED);
-    let (x0, y0) = ((W - WIDTH as i32 * CELL_W) / 2, (H - HEIGHT as i32 * CELL_H) / 2);
+    let mut c = crate::fb::back();
+    c.fill(Rect::new(0, 0, w(), h()), RED);
+    let (x0, y0) = ((w() - WIDTH as i32 * CELL_W) / 2, (h() - HEIGHT as i32 * CELL_H) / 2);
     let cells = unsafe { &*addr_of_mut!(CELLS) };
     for (i, &v) in cells.iter().enumerate() {
         let ch = v as u8;
@@ -88,4 +88,5 @@ fn draw_cells() {
             c.text(x0 + col * CELL_W, y0 + row * CELL_H, (ch as char).encode_utf8(&mut buf), 0xffffff, &font);
         }
     }
+    crate::fb::present(Rect::new(0, 0, w(), h()));
 }

@@ -45,3 +45,14 @@ fi
 cat build/stage1.bin build/stage2.bin build/kiro.bin > "$IMG"
 truncate -s $((512 + 2048 + KIRO_MAX)) "$IMG"
 echo "built $IMG (kiro: $size bytes)"
+
+# jiro-boot for UEFI, and build/esp: the files it reads, as on the jiro.iso
+# volume (EFI/BOOT/BOOTX64.EFI, JIRO/KIRO.BIN, JIRO/DISK.IMG).
+if [ -z "${KIRO_FEATURES:-}" ]; then
+  (cd boot/efi && cargo build --release --target x86_64-unknown-uefi --quiet)
+  rm -rf build/esp && mkdir -p build/esp/EFI/BOOT build/esp/JIRO
+  cp boot/efi/target/x86_64-unknown-uefi/release/jiro-boot-efi.efi build/esp/EFI/BOOT/BOOTX64.EFI
+  cp build/kiro.bin build/esp/JIRO/KIRO.BIN
+  cp build/jiro-disk.img build/esp/JIRO/DISK.IMG
+  echo "built build/esp (jiro-boot for UEFI)"
+fi

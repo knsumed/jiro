@@ -72,10 +72,16 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::user::init();
     arch::idt::load();
 
-    let mut log = Log(screen());
+    let extra = boot_extra(boot_info);
+    // On UEFI there is no VGA text buffer: the log waits in RAM cells until
+    // the desktop shows them.
+    let mut log = Log(if extra.fb.is_some() { ui::screen((0, 0)) } else { screen() });
     log.0.clear();
     let _ = write!(log, "jiro\njiro 0.1 - kiro\n");
     let _ = writeln!(log, "idt: on");
+    if extra.flags & kiro::bootinfo::UEFI != 0 {
+        let _ = writeln!(log, "boot: UEFI");
+    }
 
     let regions = memory_map(boot_info);
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
@@ -96,13 +102,17 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
-    let (files, mounted) = disk::mount(&mut frames);
+    let (files, mounted) = disk::mount(&mut frames, extra.files, regions, MAP_LIMIT);
     let memory_only = " - files are kept in memory only";
     let _ = match mounted {
         disk::Mounted::Disk => {
             let u = files.usage();
             writeln!(log, "disk: {} MiB, {} files", u.sectors as u64 * 512 / MIB, u.files)
         }
+        disk::Mounted::Image => {
+            writeln!(log, "disk: in memory, {} files (changes are lost at power off)", files.usage().files)
+        }
+        disk::Mounted::BadImage => writeln!(log, "disk: unusable boot image{}", memory_only),
         disk::Mounted::NoDisk => writeln!(log, "disk: none{}", memory_only),
         disk::Mounted::NotJfs => writeln!(log, "disk: not jfs{}", memory_only),
         disk::Mounted::BadTable => writeln!(log, "disk: damaged file table{}", memory_only),
@@ -125,13 +135,16 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     } else {
         let _ = writeln!(log, "sound: no sound card");
     }
-    let graphics = ui::init(process::frames(), regions, &log.0);
-    if graphics.0 {
+    let in_cells = extra.fb.is_some();
+    let graphics = ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0));
+    if graphics.0 && !in_cells {
         log.0 = ui::screen(log.0.position());
     }
+    let (w, h) = kiro::desktop::size();
     let _ = match graphics {
-        (true, true) => writeln!(log, "screen: {}x{}\nmouse: PS/2", kiro::desktop::W, kiro::desktop::H),
-        (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", kiro::desktop::W, kiro::desktop::H),
+        (true, true) => writeln!(log, "screen: {}x{}\nmouse: PS/2", w, h),
+        (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", w, h),
+        _ if in_cells => writeln!(log, "screen: none"),
         _ => writeln!(log, "screen: text 80x25"),
     };
     let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
@@ -155,6 +168,17 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         hajime::poll();
         sched::wait_input(ui::next_due(hajime::next_due()));
     }
+}
+
+/// The block jiro-boot for UEFI adds after the memory map (none from the
+/// BIOS one: its magic is zero).
+fn boot_extra(boot_info: u64) -> kiro::bootinfo::Extra {
+    let mut b = [0u8; kiro::bootinfo::SIZE];
+    // SAFETY: below 1 MiB, identity-mapped, written by jiro-boot.
+    unsafe {
+        core::ptr::copy_nonoverlapping((boot_info + kiro::bootinfo::OFFSET) as *const u8, b.as_mut_ptr(), b.len());
+    }
+    kiro::bootinfo::parse(&b)
 }
 
 fn memory_map(boot_info: u64) -> &'static [MemRegion] {

@@ -66,8 +66,8 @@ fn a_dragged_window_keeps_its_title_bar_on_screen() {
     assert_eq!(f.y, 0);
     d.pointer(5000, 5000, true, 0);
     let f = d.get(a).unwrap().frame;
-    assert!(f.x <= W - KEEP_VISIBLE);
-    assert!(f.y + TITLE_H + 2 <= H - TASKBAR_H, "the title bar stays above the taskbar: {f:?}");
+    assert!(f.x <= w() - KEEP_VISIBLE);
+    assert!(f.y + TITLE_H + 2 <= h() - TASKBAR_H, "the title bar stays above the taskbar: {f:?}");
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn menu_rows() {
 fn the_menu_fits_above_the_taskbar() {
     let m = menu_rect();
     assert!(m.y > 0);
-    assert_eq!(m.bottom(), H - TASKBAR_H);
+    assert_eq!(m.bottom(), h() - TASKBAR_H);
     assert!(place_row(PLACES.len() - 1).bottom() <= footer().y);
     assert!(app_row(APPS.len() - 1).bottom() < place_row(0).y);
 }
@@ -221,7 +221,7 @@ fn at_most_eight_windows() {
 fn the_pointer_stays_on_screen() {
     let mut d = Desktop::new();
     d.pointer(-10, 5000, false, 0);
-    assert_eq!(d.pointer, (0, H - 1));
+    assert_eq!(d.pointer, (0, h() - 1));
 }
 
 #[test]
@@ -274,4 +274,24 @@ fn taskbar_buttons_stop_before_the_volume() {
         assert!(r.right() <= v.x, "{:?} reaches the volume at {}", r, v.x);
         assert!(r.w > 20);
     }
+}
+
+#[test]
+fn screens_are_used_whole_within_limits() {
+    assert_eq!(fit(1280, 800), Some((1280, 800)));
+    assert_eq!(fit(1920, 1080), Some((1920, 1080)));
+    assert_eq!(fit(5120, 2880), Some((3840, 2400)));
+    assert_eq!(fit(640, 480), None);
+}
+
+#[test]
+fn the_desktop_follows_the_screen() {
+    set_size(1920, 1080);
+    let d = Desktop::new();
+    assert_eq!(taskbar(), Rect::new(0, 1044, 1920, 36));
+    assert_eq!(show_desktop_button().right(), 1920);
+    assert!(clock_rect().right() <= 1920 && clock_rect().x > 1600);
+    assert_eq!(menu_rect().bottom(), 1044);
+    assert_eq!(d.pointer, (960, 540));
+    set_size(W, H);
 }

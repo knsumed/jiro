@@ -1,0 +1,21 @@
+[package]
+name = "jiro-boot-efi"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "jiro-boot for UEFI: loads kiro and the jfs image, then starts kiro"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "jiro-boot-efi"
+path = "src/main.rs"
+test = false
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+
+[profile.dev]
+panic = "abort"

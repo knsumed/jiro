@@ -25,6 +25,7 @@ stage2:
     ; [0] magic "JIRO", [4] entry count, [8] entries of 24 bytes (max 64).
     mov dword [BOOT_INFO], 0x4A49524F
     mov dword [BOOT_INFO + 4], 0
+    mov dword [BOOT_INFO + 0x800], 0 ; no UEFI block (see kiro/src/bootinfo.rs)
     mov di, BOOT_INFO + 8
     xor ebx, ebx
 .e820:

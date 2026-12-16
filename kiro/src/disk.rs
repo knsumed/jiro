@@ -1,11 +1,13 @@
-//! The jiro file system at boot: jfs on the ATA disk, or, when there is no
-//! usable disk, on a RAM disk (files are then lost at power off).
+//! The jiro file system at boot: jfs on the image jiro-boot loaded into
+//! memory (from a USB stick or a CD), or on the ATA disk, or, when there is
+//! no usable disk, on an empty RAM disk. In memory, files are lost at power
+//! off.
 
 use core::ptr::addr_of_mut;
 
 use jfs::{Disk, Error, Table, Volume, SECTOR};
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::PAGE;
+use kiro::memory::{overlaps_ram, MemRegion, PAGE};
 
 use crate::arch::ata::Ata;
 
@@ -33,14 +35,31 @@ impl RamDisk {
     }
 }
 
+/// The jfs image jiro-boot loaded: `sectors` sectors at `base`
+/// (identity-mapped, outside the frames kiro hands out).
+pub struct Image {
+    base: u64,
+    sectors: u32,
+}
+
+impl Image {
+    fn at(&self, lba: u32) -> Result<*mut u8, Error> {
+        if lba >= self.sectors {
+            return Err(Error::Io);
+        }
+        Ok((self.base + lba as u64 * SECTOR as u64) as *mut u8)
+    }
+}
+
 pub enum Drive {
     Ata(Ata),
     Ram(RamDisk),
+    Image(Image),
 }
 
 impl Drive {
     pub fn in_memory(&self) -> bool {
-        matches!(self, Drive::Ram(_))
+        !matches!(self, Drive::Ata(_))
     }
 }
 
@@ -49,6 +68,7 @@ impl Disk for Drive {
         match self {
             Drive::Ata(a) => a.sectors(),
             Drive::Ram(_) => RAM_FRAMES as u32 * SECTORS_PER_FRAME,
+            Drive::Image(i) => i.sectors,
         }
     }
 
@@ -57,6 +77,11 @@ impl Disk for Drive {
             Drive::Ata(a) => a.read(lba, buf).map_err(|_| Error::Io),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
+                unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
+                Ok(())
+            }
+            Drive::Image(i) => {
+                let p = i.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
                 Ok(())
             }
@@ -71,13 +96,18 @@ impl Disk for Drive {
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
                 Ok(())
             }
+            Drive::Image(i) => {
+                let p = i.at(lba)?;
+                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
+                Ok(())
+            }
         }
     }
 
     fn flush(&mut self) -> Result<(), Error> {
         match self {
             Drive::Ata(a) => a.flush().map_err(|_| Error::Io),
-            Drive::Ram(_) => Ok(()),
+            Drive::Ram(_) | Drive::Image(_) => Ok(()),
         }
     }
 }
@@ -113,6 +143,11 @@ fn table() -> &'static mut Table {
 /// Why the files are in memory, when they are.
 pub enum Mounted {
     Disk,
+    /// The image from jiro-boot.
+    Image,
+    /// An image was given but cannot be used (not jfs, or not where kiro
+    /// can keep it).
+    BadImage,
     NoDisk,
     NotJfs,
     BadTable,
@@ -126,8 +161,32 @@ pub fn files() -> &'static mut Files {
     unsafe { (*addr_of_mut!(VOLUME)).assume_init_mut() }
 }
 
-/// Mounts the ATA disk, or makes a RAM disk with the standard folders.
-pub fn mount(frames: &mut FrameAllocator) -> (&'static mut Files, Mounted) {
+/// Mounts the image `files` (address, length) from jiro-boot, or else the
+/// ATA disk, or makes a RAM disk with the standard folders. The image must
+/// be below `limit` and outside the usable RAM of `map`.
+pub fn mount(
+    frames: &mut FrameAllocator,
+    files: Option<(u64, u64)>,
+    map: &[MemRegion],
+    limit: u64,
+) -> (&'static mut Files, Mounted) {
+    if let Some((base, len)) = files {
+        let fits = base != 0
+            && base % SECTOR as u64 == 0
+            && base.checked_add(len).is_some_and(|end| end <= limit)
+            && !overlaps_ram(map, base, len);
+        let sectors = (len / SECTOR as u64).min(u32::MAX as u64) as u32;
+        let (volume, how) = match fits {
+            true => match Volume::mount(Drive::Image(Image { base, sectors }), table()) {
+                Ok(v) => (v, Mounted::Image),
+                Err(_) => (ram(frames), Mounted::BadImage),
+            },
+            false => (ram(frames), Mounted::BadImage),
+        };
+        // SAFETY: called once, at boot; VOLUME is never read before this.
+        let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
+        return (slot.write(volume), how);
+    }
     let (volume, how) = match Ata::detect() {
         None => (ram(frames), Mounted::NoDisk),
         Some(ata) => match Volume::mount(Drive::Ata(ata), table()) {

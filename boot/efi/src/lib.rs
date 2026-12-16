@@ -1,0 +1,162 @@
+//! The parts of jiro-boot for UEFI that are plain computation, tested on
+//! the host: the memory map kiro gets, the check that the low memory kiro
+//! lives in is free, and the choice of screen mode.
+#![cfg_attr(not(test), no_std)]
+
+/// kiro's boot info: magic, count, then up to `MAX_REGIONS` regions.
+pub const BOOT_INFO: u64 = 0x5000;
+pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "JIRO"
+pub const MAX_REGIONS: usize = 64;
+/// kiro, loaded and entered here (as by the BIOS stage 2).
+pub const KIRO: u64 = 0x10000;
+pub const KIRO_MAX: u64 = 384 * 1024;
+/// Page tables kiro starts with: PML4, PDPT, PD.
+pub const TABLES: u64 = 0x80000;
+pub const STACK_TOP: u64 = 0x98000;
+/// The code that switches to kiro's page tables, and its GDT.
+pub const TRAMPOLINE: u64 = 0x8000;
+pub const GDT: u64 = 0x8F00;
+/// What kiro needs in low memory: [LOW_START, LOW_END).
+pub const LOW_START: u64 = 0x1000;
+pub const LOW_END: u64 = STACK_TOP;
+/// kiro maps only the memory below this.
+pub const MAP_LIMIT: u64 = 0x3C00_0000;
+/// Pages the loader keeps for kiro (the jfs image): reserved for kiro.
+pub const JIRO_MEMORY: u32 = 0x8000_0001;
+
+/// Kinds of region, as in the BIOS (E820) map kiro reads.
+pub const USABLE: u32 = 1;
+pub const RESERVED: u32 = 2;
+pub const ACPI: u32 = 3;
+pub const NVS: u32 = 4;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Region {
+    pub base: u64,
+    pub len: u64,
+    pub kind: u32,
+    pub attrs: u32,
+}
+
+/// A UEFI memory descriptor, the fields that matter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Descriptor {
+    pub kind: u32,
+    pub start: u64,
+    pub pages: u64,
+}
+
+/// What a UEFI memory type becomes once the firmware is gone: loader and
+/// boot services memory and free memory are kiro's.
+pub fn kind_of(uefi: u32) -> u32 {
+    match uefi {
+        1..=4 | 7 => USABLE,
+        9 => ACPI,
+        10 => NVS,
+        _ => RESERVED,
+    }
+}
+
+/// The map for kiro: neighbours of one kind merged. If more than
+/// `MAX_REGIONS` remain, the reserved ones go first (kiro uses only the
+/// usable ones), then the last usable ones.
+pub fn regions(map: &[Descriptor], out: &mut [Region; MAX_REGIONS]) -> usize {
+    let mut usable_only = false;
+    loop {
+        let mut n = 0;
+        let mut last: Option<Region> = None;
+        let mut overflow = false;
+        for d in map {
+            let kind = kind_of(d.kind);
+            if usable_only && kind != USABLE {
+                continue;
+            }
+            let r = Region { base: d.start, len: d.pages * 4096, kind, attrs: 1 };
+            match last {
+                Some(ref mut l) if l.kind == r.kind && l.base + l.len == r.base => l.len += r.len,
+                Some(l) => {
+                    if n == MAX_REGIONS {
+                        overflow = true;
+                        break;
+                    }
+                    out[n] = l;
+                    n += 1;
+                    last = Some(r);
+                }
+                None => last = Some(r),
+            }
+        }
+        if let Some(l) = last {
+            if n < MAX_REGIONS && !overflow {
+                out[n] = l;
+                n += 1;
+            } else {
+                overflow = true;
+            }
+        }
+        if !overflow || usable_only {
+            return n;
+        }
+        usable_only = true;
+    }
+}
+
+/// True if [LOW_START, LOW_END) is all memory kiro may use, and none of it
+/// is in `taken` (start, length): the loader's own code, stack and buffers.
+pub fn low_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
+    let mut at = LOW_START;
+    while at < LOW_END {
+        let Some(d) = map.iter().find(|d| d.start <= at && at < d.start + d.pages * 4096) else {
+            return false;
+        };
+        if kind_of(d.kind) != USABLE {
+            return false;
+        }
+        at = d.start + d.pages * 4096;
+    }
+    !taken.iter().any(|&(s, len)| s < LOW_END && LOW_START < s.saturating_add(len))
+}
+
+/// A screen mode: width, height, pixel format (0 red first, 1 blue first,
+/// others unusable).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub w: u32,
+    pub h: u32,
+    pub format: u32,
+}
+
+const fn usable(m: &Mode) -> bool {
+    m.w >= 800 && m.h >= 600 && m.format <= 1
+}
+
+/// The mode to use: the one the firmware chose (usually the screen's own
+/// size) if kiro can draw on it, else the largest usable one up to
+/// 3840x2400, else the largest usable one.
+pub fn pick_mode(modes: &[Mode], current: usize) -> Option<usize> {
+    if modes.get(current).is_some_and(usable) {
+        return Some(current);
+    }
+    let area = |i: &usize| modes[*i].w as u64 * modes[*i].h as u64;
+    let fits = |i: &usize| modes[*i].w <= 3840 && modes[*i].h <= 2400;
+    let ok = || (0..modes.len()).filter(|&i| usable(&modes[i]));
+    ok().filter(fits).max_by_key(area).or_else(|| ok().min_by_key(area))
+}
+
+/// kiro's first page tables, for `TABLES`: the first 1 GiB identity-mapped
+/// with 2 MiB pages, as the BIOS stage 2 makes them. 3 pages of u64.
+pub fn page_tables(t: &mut [u64; 3 * 512]) {
+    t.fill(0);
+    t[0] = (TABLES + 0x1000) | 3;
+    t[512] = (TABLES + 0x2000) | 3;
+    for i in 0..512 {
+        t[1024 + i] = (i as u64) << 21 | 0x83;
+    }
+}
+
+/// The GDT kiro starts with: null, 64-bit code (0x08), data (0x10).
+pub const GDT_ENTRIES: [u64; 3] = [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF];
+
+#[cfg(test)]
+mod tests;

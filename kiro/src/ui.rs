@@ -135,13 +135,22 @@ fn ui() -> Option<&'static mut Ui> {
     unsafe { (*addr_of_mut!(UI)).as_mut() }
 }
 
-/// Switches to graphics if there is a framebuffer; `text` is the boot log
-/// so far. Returns (graphics on, mouse found). With graphics on, the boot
-/// log goes on in `screen`: the VGA text buffer is gone.
-pub fn init(frames: &mut FrameAllocator, ram: &[kiro::memory::MemRegion], text: &Screen) -> (bool, bool) {
-    // SAFETY: nothing else uses CELLS yet.
-    text.copy_to(unsafe { &mut *addr_of_mut!(CELLS) });
-    if !fb::init(frames, ram) {
+/// Switches to graphics if there is a framebuffer (`given` by jiro-boot,
+/// or the adapter); `text` is the boot log so far, when it is in the VGA
+/// text buffer (`None`: it is already in `screen`'s cells). Returns
+/// (graphics on, mouse found). With graphics on, the boot log goes on in
+/// `screen`: the VGA text buffer is gone.
+pub fn init(
+    frames: &mut FrameAllocator,
+    ram: &[kiro::memory::MemRegion],
+    given: Option<kiro::bootinfo::Framebuffer>,
+    text: Option<&Screen>,
+) -> (bool, bool) {
+    if let Some(text) = text {
+        // SAFETY: nothing else uses CELLS yet.
+        text.copy_to(unsafe { &mut *addr_of_mut!(CELLS) });
+    }
+    if !fb::init(frames, ram, given) {
         return (false, false);
     }
     let has_mouse = ps2mouse::init();
@@ -159,7 +168,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[kiro::memory::MemRegion], text: 
         jyu,
         pointer_drawn: Rect::EMPTY,
         last_frame: 0,
-        pending: Rect::new(0, 0, desktop::W, desktop::H),
+        pending: Rect::new(0, 0, desktop::w(), desktop::h()),
         next_clock: 0,
         time: now.time(),
         date: now.date(),

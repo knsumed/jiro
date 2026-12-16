@@ -37,7 +37,24 @@ boot() {
     rm -f "$BOOT_SOUND"
     drives+=(-audiodev "wav,id=snd,path=$BOOT_SOUND" -device AC97,audiodev=snd)
   fi
-  case "${BOOT_DISK:-fresh}" in
+  # BOOT_EFI: start with the UEFI firmware (OVMF) from "fat" (the folder
+  # build/esp as a disk), "cd" (build/jiro.iso as a CD) or "usb" (the same
+  # file as a USB stick). The files then come from there: no second disk.
+  local start=3
+  case "${BOOT_EFI:-}" in
+    "") ;;
+    *) cp /usr/share/OVMF/OVMF_VARS_4M.fd build/ovmf-vars.fd
+       drives=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
+               -drive if=pflash,format=raw,file=build/ovmf-vars.fd -m 512)
+       start=12
+       case $BOOT_EFI in
+         fat) drives+=(-drive format=raw,file=fat:rw:build/esp) ;;
+         cd) drives+=(-cdrom build/jiro.iso) ;;
+         usb) drives+=(-device qemu-xhci -drive if=none,id=stick,format=raw,file=build/jiro.iso
+                       -device usb-storage,drive=stick) ;;
+       esac ;;
+  esac
+  [ -n "${BOOT_EFI:-}" ] || case "${BOOT_DISK:-fresh}" in
     none) ;;
     fresh) cp build/jiro-disk.img build/test-disk.img
            drives+=(-drive format=raw,file=build/test-disk.img,index=1) ;;
@@ -47,7 +64,7 @@ boot() {
   # stays in text mode and build/NAME.vga holds the screen; std gives the
   # desktop, saved as build/NAME.ppm.
   local vga=${BOOT_VGA:-cirrus}
-  { sleep 3
+  { sleep "$start"
     for k in "$@"; do
       case $k in
         pause*) sleep "${k#pause}" ;;
@@ -210,6 +227,22 @@ serial_has graphics "late window 0"
 pixel g-late 312 70 e8331c
 serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
+
+# uefi: jiro-boot for UEFI (OVMF) from the files of build/esp: the desktop
+# on the firmware's screen, the files in memory, and a change that stays
+# until power off.
+# shellcheck disable=SC2046
+BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img uefi $(keys "ls" "write note.txt hi" "cat note.txt")
+serial_has uefi "jiro-boot (UEFI)"
+serial_has uefi "boot: UEFI"
+serial_has uefi "screen: 1280x800"
+serial_has uefi "disk: in memory, 32 files (changes are lost at power off)"
+serial_has uefi "chime.wav  notes.txt  welcome.txt"
+serial_has uefi "jsh> cat note.txt"
+pixel uefi 640 764 8a8a8a
+pixel uefi 300 57 8a8a8a
+pixel uefi 40 763 e8331c
+if grep -q "kiro panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).
