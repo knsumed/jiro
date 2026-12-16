@@ -31,6 +31,9 @@ use crate::arch::ata::Ata;
 use crate::disk::{self, Drive};
 use crate::{fb, process, rtc, sched, sound};
 
+mod prefs;
+pub use prefs::{set_hardware, Hardware};
+
 /// Redraws at most this often (pointer moves are drawn at once).
 const FRAME_MS: u64 = 33;
 const CLOCK_MS: u64 = 1000;
@@ -134,7 +137,14 @@ enum Run {
     Going(install::Job<'static, Drive, Drive>, u64),
 }
 
-static mut RUN: Run = Run::None;
+/// In .bss, not in kiro's image: set to `Run::None` by `init`.
+static mut RUN: core::mem::MaybeUninit<Run> = core::mem::MaybeUninit::uninit();
+
+fn run() -> &'static mut Run {
+    // SAFETY: written by `init` before any `ui()` is Some, and only used
+    // when it is.
+    unsafe { (*addr_of_mut!(RUN)).assume_init_mut() }
+}
 /// Job steps per poll: a few hundred KiB, then the screen is drawn.
 const STEPS_PER_POLL: usize = 32;
 
@@ -159,9 +169,13 @@ struct Ui {
     typed: [u8; 64],
     typed_len: usize,
     typed_at: usize,
+    /// The settings window and what it changes.
+    prefs: prefs::Prefs,
 }
 
-static mut UI: Option<Ui> = None;
+/// In .bss: `init` fills it and sets UI_SET.
+static mut UI: core::mem::MaybeUninit<Ui> = core::mem::MaybeUninit::uninit();
+static UI_SET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// jyu's screen cells, and what the window shows of them.
 static mut CELLS: [u16; WIDTH * HEIGHT] = [0x0F20; WIDTH * HEIGHT];
 static mut SHOWN: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
@@ -169,7 +183,11 @@ static mut CURSOR: (usize, usize) = (0, 0);
 static mut CURSOR_SHOWN: (usize, usize) = (usize::MAX, 0);
 
 fn ui() -> Option<&'static mut Ui> {
-    unsafe { (*addr_of_mut!(UI)).as_mut() }
+    if !UI_SET.load(core::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    // SAFETY: written once by `init` before UI_SET.
+    unsafe { Some((*addr_of_mut!(UI)).assume_init_mut()) }
 }
 
 /// Switches to graphics if there is a framebuffer (`given` by jiro-boot,
@@ -222,8 +240,16 @@ pub fn init(
         typed: [0; 64],
         typed_len: 0,
         typed_at: 0,
+        prefs: prefs::Prefs::new(),
     };
-    unsafe { *addr_of_mut!(UI) = Some(ui) };
+    unsafe {
+        (*addr_of_mut!(RUN)).write(Run::None);
+        (*addr_of_mut!(UI)).write(ui);
+    }
+    UI_SET.store(true, core::sync::atomic::Ordering::Relaxed);
+    if let Some(ui) = self::ui() {
+        prefs::init(ui);
+    }
     (true, has_mouse)
 }
 
@@ -287,7 +313,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
         return other;
     };
     let mut due = ui.next_clock;
-    if !matches!(unsafe { &*addr_of_mut!(RUN) }, Run::None) {
+    if !matches!(run(), Run::None) {
         due = 0;
     }
     if !ui.pending.is_empty() {
@@ -333,6 +359,7 @@ pub fn poll() {
             ui.date = t.date();
             let r = ui.desktop.clock_rect();
             ui.desktop.damage(r);
+            prefs::tick(ui);
             match ui.gate {
                 Some(Gate::Login(..)) => ui.desktop.damage(login::clock()),
                 Some(Gate::Installer(..)) => ui.desktop.damage(installer::area()),
@@ -422,9 +449,12 @@ fn render(ui: &mut Ui, r: Rect) {
     let assets = &ui.assets;
     let focused = ui.desktop.focused();
     let apps = &ui.apps;
+    let me = &*ui;
     draw::draw(&mut back, &ui.desktop, assets, &status, &mut |w, c| {
-        if Some(w.id) == ui.jyu {
+        if Some(w.id) == me.jyu {
             jyu_content(c, w, assets, focused == Some(w.id));
+        } else if Some(w.id) == me.prefs.win {
+            prefs::draw(me, c, w.content());
         } else if let Some(app) = apps.iter().flatten().find(|a| a.win == Some(w.id)) {
             let r = w.content();
             c.image(r.x, r.y, app.w, app.h, app.pixels());
@@ -474,12 +504,16 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
 fn act(ui: &mut Ui, action: Action) {
     match action {
         Action::None => {}
+        Action::Click { id, x, y } | Action::DragTo { id, x, y } if ui.prefs.win == Some(id) => {
+            prefs::pointer(ui, x, y, matches!(action, Action::DragTo { .. }));
+        }
         Action::Click { id, x, y } | Action::DragTo { id, x, y } => {
             let kind = if matches!(action, Action::Click { .. }) { EV_CLICK } else { EV_DRAG };
             if let Some(app) = app_of_window(ui, id) {
                 app.push(kind | (x as u64) << 16 | y as u64);
             }
         }
+        Action::Close(id) if prefs::closed(ui, id) => {}
         Action::Close(id) => {
             ui.desktop.remove(id);
             if Some(id) == ui.jyu {
@@ -503,6 +537,8 @@ fn act(ui: &mut Ui, action: Action) {
             open_jyu(ui);
             type_for_jsh(ui, "cd /jiro/system\nls\n");
         }
+        Action::Open(Item::Settings) => prefs::open(ui, None),
+        Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(_) => {}
         Action::TaskbarChanged => {
             let mut out = [0u8; kiro::taskbar::FILE_MAX];
@@ -701,7 +737,7 @@ fn installer_action(ui: &mut Ui, a: installer::Action) {
         }
         installer::Action::Start => {
             crate::serial::write_str("installer: starting\n");
-            unsafe { *addr_of_mut!(RUN) = Run::Starting };
+            *run() = Run::Starting;
         }
         installer::Action::Restart => {
             crate::serial::write_str("installer: restart\n");
@@ -732,7 +768,7 @@ fn refused(r: Refused) -> &'static str {
 fn install_step(ui: &mut Ui) {
     let Some(Gate::Installer(i, ata)) = &mut ui.gate else { return };
     // SAFETY: only poll, in jsh's task, uses RUN.
-    let run = unsafe { &mut *addr_of_mut!(RUN) };
+    let run = run();
     match run {
         Run::None => return,
         Run::Starting => {

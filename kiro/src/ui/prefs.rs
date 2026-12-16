@@ -1,0 +1,436 @@
+//! The settings window on the desktop: kiro::settings draws it and says
+//! what a click changes; here the change is made, saved, and shown.
+//! Also the wallpaper picture: read, decoded and scaled to the screen.
+
+use core::fmt::Write;
+
+use kiro::appearance::{self, Look, Wall, PICTURES};
+use kiro::desktop::{Kind, Owner};
+use kiro::fs::Path;
+use kiro::gfx::{Canvas, Color, Rect};
+use kiro::image;
+use kiro::memory::PAGE;
+use kiro::settings::{self, Driver, Effect, Facts, Name, Section, Service, Settings, View, MAX_PICTURES, MAX_SERVICES};
+
+use super::{act, Ui};
+use crate::{arch, disk, hajime, process, rtc, sched, sound};
+
+/// The largest picture file read (bytes).
+const PICTURE_FILE_MAX: u32 = 24 << 20;
+
+/// What kiro found at boot, for the drivers and about pages.
+#[derive(Clone, Copy)]
+pub struct Hardware {
+    pub uefi: bool,
+    /// The firmware's framebuffer (GOP) rather than the Bochs adapter.
+    pub gop: bool,
+    pub ps2_mouse: bool,
+    pub usb: bool,
+    pub usb_mice: u32,
+    pub ata: bool,
+    pub sound: bool,
+    /// Where the files are: "ata0", "ata0, partition 2", "in memory".
+    pub disk: &'static str,
+    /// The account's name ("" with none).
+    pub user: Name,
+}
+
+static mut HARDWARE: Hardware =
+    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, ata: false, sound: false, disk: "in memory", user: Name::EMPTY };
+
+/// Called once at boot, when the devices are known.
+pub fn set_hardware(h: Hardware) {
+    unsafe { HARDWARE = h };
+}
+
+fn hardware() -> Hardware {
+    unsafe { HARDWARE }
+}
+
+pub struct Prefs {
+    pub win: Option<u32>,
+    pub s: Settings,
+    pub look: Look,
+    pub muted: bool,
+    /// The volume before mute.
+    pub before: u8,
+    pictures: [Name; MAX_PICTURES],
+    n_pictures: usize,
+    note: Option<&'static str>,
+    /// The screen-sized picture: (address, pages).
+    picture: Option<(u64, u64)>,
+}
+
+impl Prefs {
+    pub const fn new() -> Prefs {
+        Prefs {
+            win: None,
+            s: Settings::new(),
+            look: Look::new(),
+            muted: false,
+            before: 70,
+            pictures: [Name::EMPTY; MAX_PICTURES],
+            n_pictures: 0,
+            note: None,
+            picture: None,
+        }
+    }
+}
+
+/// At boot: the look of appearance.txt (the picture too, if it is one).
+pub fn init(ui: &mut Ui) {
+    let mut text = [0u8; appearance::FILE_MAX];
+    let n = disk::files().read(appearance::PATH, 0, &mut text).unwrap_or(0);
+    let look = Look::parse(&text[..n]);
+    ui.prefs.look = look;
+    appearance::set_accent(look.accent);
+    appearance::set_wall(look.wall);
+    if look.wall == Wall::Picture {
+        let mut path = [0u8; appearance::PICTURE_MAX];
+        let p = look.picture();
+        path[..p.len()].copy_from_slice(p.as_bytes());
+        let p = core::str::from_utf8(&path[..p.len()]).unwrap_or("");
+        if let Err(why) = load_picture(ui, p) {
+            log_picture(p, why);
+            appearance::set_wall(Wall::Pylon);
+        }
+    }
+}
+
+fn log_picture(path: &str, why: &str) {
+    let mut log = crate::serial::Serial;
+    let _ = writeln!(log, "wallpaper: {}: {}", path, why);
+}
+
+/// Opens the window at `section` (or brings it up).
+pub fn open(ui: &mut Ui, section: Option<Section>) {
+    if let Some(s) = section {
+        ui.prefs.s.open(s);
+    }
+    ui.prefs.note = None;
+    find_pictures(ui);
+    match ui.prefs.win {
+        Some(id) => {
+            ui.desktop.raise(id);
+            redraw(ui);
+        }
+        None => {
+            ui.prefs.win = ui.desktop.add(Owner::Jyu, Kind::Settings, "settings", settings::W, settings::H);
+            crate::serial::write_str("settings: open\n");
+        }
+    }
+}
+
+pub fn closed(ui: &mut Ui, id: u32) -> bool {
+    if ui.prefs.win != Some(id) {
+        return false;
+    }
+    ui.desktop.remove(id);
+    ui.prefs.win = None;
+    true
+}
+
+fn redraw(ui: &mut Ui) {
+    if let Some(id) = ui.prefs.win {
+        ui.desktop.content_changed(id, Rect::new(0, 0, settings::W, settings::H));
+    }
+}
+
+/// A clock tick: the pages that show the time follow it.
+pub fn tick(ui: &mut Ui) {
+    if matches!(ui.prefs.s.section, Section::DateTime | Section::About) {
+        redraw(ui);
+    }
+}
+
+/// The user's pictures, by name.
+fn find_pictures(ui: &mut Ui) {
+    let mut names = [("", jfs::Kind::File); 64];
+    let n = disk::files().names(PICTURES, &mut names).unwrap_or(0);
+    let mut k = 0;
+    for (name, kind) in &names[..n] {
+        let lower = |ext: &str| name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext);
+        let picture = [".png", ".jpg", ".jpeg", ".bmp"].iter().any(|e| lower(e));
+        if *kind == jfs::Kind::File && picture && k < MAX_PICTURES && name.len() <= settings::NAME_MAX {
+            ui.prefs.pictures[k] = Name::new(name);
+            k += 1;
+        }
+    }
+    ui.prefs.n_pictures = k;
+}
+
+/// The drivers page's rows.
+fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
+    [
+        ("display", if h.gop { "GOP framebuffer" } else { "Bochs display" }, true),
+        ("keyboard", if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
+        ("mouse", if h.usb_mice > 0 { "USB HID" } else { "PS/2" }, h.ps2_mouse || h.usb_mice > 0),
+        ("usb", "xHCI", h.usb),
+        ("disk", "ATA", h.ata),
+        ("sound", "AC'97", h.sound),
+        ("nvidia gpu", "", false),
+        ("wi-fi", "", false),
+        ("bluetooth", "", false),
+    ]
+}
+
+/// The services page's rows.
+fn services(out: &mut [Service; MAX_SERVICES]) -> usize {
+    hajime::rows(out)
+}
+
+/// Builds the page's view of things and hands it to `f`.
+fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
+    let h = hardware();
+    let rows = drivers(h);
+    let mut cpu = [0u8; 48];
+    let cpu = arch::cpu_brand(&mut cpu);
+    let frames = process::frames();
+    let usage = disk::files().usage();
+    let facts = Facts {
+        screen: (kiro::desktop::w(), kiro::desktop::h()),
+        display: if h.gop { "uefi gop framebuffer" } else { "bochs display" },
+        uefi: h.uefi,
+        drivers: &rows,
+        sound: h.sound.then_some("AC'97 · intel 82801AA"),
+        user: h.user.as_str(),
+        cpu,
+        memory_used: (frames.total_count() - frames.free_count()) * PAGE,
+        memory_total: frames.total_count() * PAGE,
+        disk: h.disk,
+        disk_used: usage.used as u64 * 512,
+        disk_total: usage.sectors as u64 * 512,
+        uptime_ms: sched::now_ms(),
+    };
+    let mut svc = [Service { name: Name::EMPTY, running: false, at_boot: false, state: "" }; MAX_SERVICES];
+    let n = services(&mut svc);
+    let p = &ui.prefs;
+    let view = View {
+        look: &p.look,
+        bar: &ui.desktop.bar,
+        region: kiro::region::current(),
+        volume: if p.muted { p.before } else { sound::volume() },
+        muted: p.muted,
+        now: rtc::now(),
+        pictures: &p.pictures[..p.n_pictures],
+        services: &svc[..n],
+        facts: &facts,
+        note: p.note,
+    };
+    f(&p.s, &view)
+}
+
+/// Draws the window's content at `o`.
+pub fn draw(ui: &Ui, c: &mut Canvas, o: Rect) {
+    with_view(ui, |s, v| settings::draw::draw(c, &ui.assets, s, v, o));
+}
+
+/// A click (`drag`: a move with the button down) in the window.
+pub fn pointer(ui: &mut Ui, x: i32, y: i32, drag: bool) {
+    // The view borrows ui; the settings themselves change after.
+    let mut s = core::mem::replace(&mut ui.prefs.s, Settings::new());
+    let effect = with_view(ui, |_, v| if drag { s.drag(v, x) } else { s.click(v, x, y) });
+    ui.prefs.s = s;
+    if !drag {
+        ui.prefs.note = None;
+    }
+    apply(ui, effect);
+}
+
+fn apply(ui: &mut Ui, e: Effect) {
+    match e {
+        Effect::None => return,
+        Effect::Redraw => find_pictures(ui),
+        Effect::Look(look) => set_look(ui, look),
+        Effect::Picture(i) => {
+            let Some(name) = ui.prefs.pictures.get(i).copied().filter(|_| i < ui.prefs.n_pictures) else { return };
+            let mut path = [0u8; appearance::PICTURE_MAX];
+            let mut w = PathBuf { b: &mut path, n: 0 };
+            let _ = write!(w, "{}/{}", PICTURES, name.as_str());
+            let n = w.n;
+            let path = core::str::from_utf8(&path[..n]).unwrap_or("");
+            let mut look = ui.prefs.look;
+            if !look.set_picture(path) {
+                ui.prefs.note = Some("that name is too long for a wallpaper");
+            } else {
+                match load_picture(ui, path) {
+                    Ok(()) => set_look(ui, look),
+                    Err(why) => {
+                        log_picture(path, why);
+                        ui.prefs.note = Some(why);
+                    }
+                }
+            }
+        }
+        Effect::Bar(c) => {
+            ui.desktop.set_bar(c);
+            act(ui, kiro::desktop::Action::TaskbarChanged);
+        }
+        Effect::Volume(v) => {
+            ui.prefs.muted = false;
+            sound::set_volume(v);
+        }
+        Effect::Mute(on) => {
+            if on {
+                ui.prefs.before = sound::volume();
+                sound::set_volume(0);
+            } else {
+                sound::set_volume(ui.prefs.before);
+            }
+            ui.prefs.muted = on;
+        }
+        Effect::TestSound => test_sound(),
+        Effect::Region(r) => {
+            kiro::region::apply(&r);
+            let mut out = [0u8; kiro::region::FILE_MAX];
+            let n = r.write(&mut out);
+            if disk::files().write(kiro::region::PATH, &out[..n]).is_err() {
+                ui.prefs.note = Some("not saved: the disk said no");
+            }
+            let mut log = crate::serial::Serial;
+            let _ = writeln!(log, "settings: region {} {}", kiro::keymap::name(r.keyboard), r.zone_name());
+            ui.next_clock = 0;
+        }
+        Effect::Restart => act(ui, kiro::desktop::Action::Restart),
+        Effect::ShutDown => act(ui, kiro::desktop::Action::ShutDown),
+        Effect::Start(name) | Effect::Stop(name) => {
+            if let Some(n) = kiro::services::Name::new(name.as_str()) {
+                let mut sink = Sink;
+                if matches!(e, Effect::Start(_)) {
+                    hajime::start_command(n, &mut sink);
+                } else {
+                    hajime::stop_command(n, &mut sink);
+                }
+            }
+        }
+    }
+    redraw(ui);
+}
+
+struct Sink;
+
+impl Write for Sink {
+    fn write_str(&mut self, _: &str) -> core::fmt::Result {
+        Ok(())
+    }
+}
+
+struct PathBuf<'a> {
+    b: &'a mut [u8],
+    n: usize,
+}
+
+impl Write for PathBuf<'_> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let k = s.len().min(self.b.len() - self.n);
+        self.b[self.n..self.n + k].copy_from_slice(&s.as_bytes()[..k]);
+        self.n += k;
+        if k < s.len() { Err(core::fmt::Error) } else { Ok(()) }
+    }
+}
+
+/// The new look: shown everywhere at once, and saved.
+fn set_look(ui: &mut Ui, look: Look) {
+    if look.wall == Wall::Picture && ui.assets.picture.is_none() {
+        let mut path = [0u8; appearance::PICTURE_MAX];
+        let p = look.picture();
+        path[..p.len()].copy_from_slice(p.as_bytes());
+        let p = core::str::from_utf8(&path[..p.len()]).unwrap_or("");
+        if let Err(why) = load_picture(ui, p) {
+            ui.prefs.note = Some(why);
+            return;
+        }
+    }
+    ui.prefs.look = look;
+    appearance::set_accent(look.accent);
+    appearance::set_wall(look.wall);
+    let mut out = [0u8; appearance::FILE_MAX];
+    let n = look.write(&mut out);
+    if disk::files().write(appearance::PATH, &out[..n]).is_err() {
+        ui.prefs.note = Some("not saved: the disk said no");
+    }
+    let mut log = crate::serial::Serial;
+    let _ = writeln!(log, "settings: accent {:06x}, wallpaper {}", look.accent, match look.wall {
+        Wall::Picture => look.picture(),
+        w => appearance::WALLS.iter().find(|x| x.0 == w).map_or("?", |x| x.1),
+    });
+    ui.desktop.damage(Rect::new(0, 0, kiro::desktop::w(), kiro::desktop::h()));
+}
+
+/// Frames taken for a while, given back when dropped.
+struct Frames {
+    at: u64,
+    pages: u64,
+}
+
+impl Frames {
+    fn take(bytes: u64) -> Option<Frames> {
+        let pages = bytes.div_ceil(PAGE).max(1);
+        let at = process::frames().alloc_contiguous(pages)?;
+        Some(Frames { at, pages })
+    }
+
+    fn bytes(&self, n: usize) -> &'static mut [u8] {
+        // SAFETY: our own frames, identity-mapped, n within them.
+        unsafe { core::slice::from_raw_parts_mut(self.at as *mut u8, n.min((self.pages * PAGE) as usize)) }
+    }
+
+    fn colours(&self, n: usize) -> &'static mut [Color] {
+        // SAFETY: as `bytes`; frames are page-aligned.
+        unsafe { core::slice::from_raw_parts_mut(self.at as *mut Color, n.min((self.pages * PAGE / 4) as usize)) }
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        let frames = process::frames();
+        for k in 0..self.pages {
+            frames.free(self.at + k * PAGE);
+        }
+    }
+}
+
+/// Reads, decodes and scales the picture at `path` to the screen.
+fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
+    let files = disk::files();
+    let size = files.info(path).map_err(|_| "no such picture")?.size;
+    if size == 0 || size > PICTURE_FILE_MAX {
+        return Err("the picture file is too big (24 MiB at most)");
+    }
+    let file = Frames::take(size as u64).ok_or("not enough memory for the picture")?;
+    let bytes = file.bytes(size as usize);
+    let got = files.read(path, 0, bytes).map_err(|_| "the picture could not be read")?;
+    let bytes = &bytes[..got];
+    let info = image::info(bytes).map_err(|e| e.message())?;
+    let px = info.w as u64 * info.h as u64;
+    let scratch = Frames::take(info.scratch as u64).ok_or("not enough memory for the picture")?;
+    let full = Frames::take(px * 4).ok_or("not enough memory for the picture")?;
+    let out = full.colours(px as usize);
+    image::decode(bytes, scratch.bytes(info.scratch), out).map_err(|e| e.message())?;
+    drop(scratch);
+    drop(file);
+    // The screen-sized copy, kept while it is the wallpaper.
+    let (sw, sh) = (kiro::desktop::w() as u32, kiro::desktop::h() as u32);
+    let n = sw as u64 * sh as u64;
+    let screen = match ui.prefs.picture {
+        Some((at, pages)) => Frames { at, pages },
+        None => Frames::take(n * 4).ok_or("not enough memory for the picture")?,
+    };
+    image::cover(out, info.w, info.h, screen.colours(n as usize), sw, sh);
+    ui.prefs.picture = Some((screen.at, screen.pages));
+    ui.assets.picture = Some(screen.colours(n as usize));
+    core::mem::forget(screen);
+    let mut log = crate::serial::Serial;
+    let _ = writeln!(log, "wallpaper: {} ({}x{})", path, info.w, info.h);
+    Ok(())
+}
+
+/// `play chime.wav`, as jsh would start it.
+fn test_sound() {
+    let programs = Path::from_str(kiro::fs::PROGRAMS_FOLDER).unwrap_or(Path::root());
+    let Ok(mut program) = kiro::jsh::find_program(&programs, "play", disk::files()) else { return };
+    if program.set_args("/jiro/home/chime.wav") {
+        let home = Path::from_str(kiro::fs::HOME).unwrap_or(Path::root());
+        let _ = sched::spawn(&program, &home, false);
+    }
+}

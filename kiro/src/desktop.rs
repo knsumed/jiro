@@ -86,6 +86,8 @@ pub enum Kind {
     Jyu,
     Paint,
     App,
+    /// The settings window, drawn by kiro.
+    Settings,
 }
 
 #[derive(Clone, Copy)]
@@ -171,7 +173,7 @@ pub enum Item {
 impl Item {
     /// Not there yet: shown in grey, does nothing.
     pub fn later(self) -> bool {
-        matches!(self, Item::Files | Item::Edit | Item::Browser | Item::Settings)
+        matches!(self, Item::Files | Item::Edit | Item::Browser)
     }
 }
 
@@ -181,7 +183,7 @@ pub const APPS: [(Item, &str, &str); 6] = [
     (Item::Paint, "paint", "draw"),
     (Item::Edit, "edit", "later"),
     (Item::Browser, "browser", "later"),
-    (Item::Settings, "settings", "later"),
+    (Item::Settings, "settings", "system settings"),
 ];
 pub const PLACES: [(Item, &str); 2] = [(Item::Home, "home"), (Item::System, "system")];
 
@@ -286,6 +288,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::Jyu => Some(Item::Jyu),
         Kind::Paint => Some(Item::Paint),
         Kind::App => None,
+        Kind::Settings => Some(Item::Settings),
     }
 }
 
@@ -381,6 +384,8 @@ pub enum Action {
     ShutDown,
     /// The taskbar's settings changed: save them.
     TaskbarChanged,
+    /// "more settings…": the settings window, at a section.
+    Settings(crate::settings::Section),
 }
 
 #[derive(Clone, Copy)]
@@ -552,9 +557,11 @@ impl Desktop {
         let (fw, fh) = (w + 2, h + TITLE_H + 3);
         let k = self.count as i32;
         let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
-        let (x, y) = match owner {
-            Owner::Jyu => (300, 57),
-            Owner::Task(_) => (160 + 32 * k, 90 + 32 * k),
+        let (x, y) = match (owner, kind) {
+            // The settings in the middle of the work area.
+            (_, Kind::Settings) => ((work.w - fw).max(0) / 2, (work.h - fh).max(0) / 2),
+            (Owner::Jyu, _) => (300, 57),
+            (Owner::Task(_), _) => (160 + 32 * k, 90 + 32 * k),
         };
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
@@ -1060,7 +1067,11 @@ impl Desktop {
                     self.set_editing(false);
                     Action::None
                 }
-                Some(Control::More) | None => Action::None,
+                Some(Control::More) => {
+                    self.set_editing(false);
+                    Action::Settings(crate::settings::Section::Taskbar)
+                }
+                None => Action::None,
                 Some(Control::Size) => {
                     self.sliding = true;
                     self.edit_pointer(x, y, true, false, false)

@@ -153,6 +153,18 @@ sys.exit(0 if (got == want) != (sys.argv[5:] == ["not"]) else 1)' "build/$1.ppm"
   else echo "FAIL [$1] pixel $2,$3 should ${5:+not }be $4"; ok=0; fi
 }
 
+# pixel_near NAME X Y RRGGBB: within 24 of each channel (pictures, JPEG)
+pixel_near() {
+  if python3 -c '
+import sys
+from PIL import Image
+p = Image.open(sys.argv[1]).convert("RGB").getpixel((int(sys.argv[2]), int(sys.argv[3])))
+w = bytes.fromhex(sys.argv[4])
+sys.exit(0 if all(abs(a - b) <= 24 for a, b in zip(p, w)) else 1)' "build/$1.ppm" "$2" "$3" "$4" 2>/dev/null
+  then echo "PASS [$1] pixel $2,$3 near $4"
+  else echo "FAIL [$1] pixel $2,$3 should be near $4"; ok=0; fi
+}
+
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
 boot build/jiro.img normal
 screen_starts normal "jiro"
@@ -161,7 +173,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 34 files"
+serial_has normal "disk: 4 MiB, 36 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
@@ -202,7 +214,7 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img g
     $(keys "go late") pause5 shot:g-late $(keys "where"))
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
-serial_has graphics "chime.wav  notes.txt  welcome.txt"
+serial_has graphics "chime.wav  notes.txt  pictures/  welcome.txt"
 pixel g-start 640 790 0d0d0d
 pixel g-start 640 764 8a8a8a
 pixel g-start 40 763 e8331c
@@ -271,6 +283,40 @@ pixel tb-round-popup 150 639 8a8a8a
 pixel tb-round-popup 94 639 8a8a8a not
 pixel tb-round-popup 300 709 d9d9d9
 
+# settings: the launcher opens the window (content at 190,97, 900x594).
+# The accent goes blue, the wallpaper becomes a picture from
+# /jiro/home/pictures, the taskbar goes to the top and back; then the
+# drivers, sound and about pages. The look stays after a restart.
+cp build/graphics-disk.img build/settings-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings \
+  $(mouse 302,782 click pause1 shot:set-appearance 702,207 click pause1 shot:set-blue \
+    931,376 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
+    596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
+    290,537 click pause1 shot:set-about)
+serial_has settings "settings: open"
+serial_has settings "settings: accent 3a7bd5, wallpaper pylon"
+serial_has settings "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
+serial_has settings "settings: accent 3a7bd5, wallpaper /jiro/home/pictures/dusk.jpg"
+pixel set-appearance 190 97 0d0d0d
+pixel set-appearance 210 140 d9d9d9
+pixel set-appearance 200 84 e8331c
+pixel set-blue 200 84 3a7bd5
+pixel_near set-picture 100 560 de7a48
+pixel set-taskbar 640 10 0d0d0d
+pixel set-taskbar 640 35 8a8a8a
+pixel set-drivers 640 790 0d0d0d
+pixel set-drivers 210 333 d9d9d9
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings2 shot:set-again
+serial_has settings2 "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
+pixel_near set-again 100 560 de7a48
+pixel_near set-again 1200 100 271d35
+pixel set-again 310 69 3a7bd5
+for s in settings settings2; do
+  if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+
 # uefi: jiro-boot for UEFI (OVMF) from the files of build/esp: the desktop
 # on the firmware's screen, the files in memory, and a change that stays
 # until power off.
@@ -281,8 +327,8 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 34 files (changes are lost at power off)"
-serial_has uefi "chime.wav  notes.txt  welcome.txt"
+serial_has uefi "disk: in memory, 36 files (changes are lost at power off)"
+serial_has uefi "chime.wav  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
 pixel uefi 300 57 8a8a8a
@@ -295,8 +341,8 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 34 files (changes are lost at power off)"
-  serial_has "iso-$how" "chime.wav  notes.txt  welcome.txt"
+  serial_has "iso-$how" "disk: in memory, 36 files (changes are lost at power off)"
+  serial_has "iso-$how" "chime.wav  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
 
@@ -305,7 +351,7 @@ done
 BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse" BOOT_VGA=std \
   boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
-serial_has usb "chime.wav  notes.txt  welcome.txt"
+serial_has usb "chime.wav  notes.txt  pictures/  welcome.txt"
 pixel usb-menu 200 319 0d0d0d
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
@@ -345,7 +391,7 @@ boot build/jiro.img shell \
   c a t spc v tab ret \
   c d spc dot dot ret \
   l s ret
-serial_has shell "notes.txt  welcome.txt"
+serial_has shell "notes.txt  pictures/  welcome.txt"
 serial_has shell "jsh> cat welcome.txt"
 serial_has shell "Welcome to jiro 0.1."
 serial_has shell "jsh> cd /jiro/system/"
@@ -399,7 +445,7 @@ BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
 serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
-serial_has files "notes.txt  welcome.txt  box/"
+serial_has files "notes.txt  pictures/  welcome.txt  box/"
 serial_has files "disk: 4096 KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
@@ -431,7 +477,7 @@ serial_has selfhost "Hello jiro"
 n=$(grep -c "^same$" build/selfhost.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in jiro is the same as jlc built on the host"
 else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
-serial_has selfhost "notes.txt  welcome.txt  hi.jx  j2.jx"
+serial_has selfhost "notes.txt  pictures/  welcome.txt  hi.jx  j2.jx"
 if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
 
 # tasks: several programs at once.
@@ -553,7 +599,7 @@ BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys 
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [hostile] a program's direction flag does not reach the kernel"
 else echo "FAIL [hostile] 'flags ok' printed $n times, expected 2"; ok=0; fi
-serial_has hostile "notes.txt  welcome.txt"
+serial_has hostile "notes.txt  pictures/  welcome.txt"
 serial_has hostile "registers kept"
 serial_has hostile "x87 kept"
 n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
@@ -648,7 +694,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 4 MiB, 37 files (partition 2)"
+serial_has partition "disk: 4 MiB, 39 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -680,7 +726,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "36 files (partition 2)"
+serial_has installed "38 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"

@@ -146,12 +146,23 @@ impl crate::process::Files for Files {
     }
 }
 
-static mut TABLE: Table = Table::new();
+/// Where the files' table lives: frames taken at the first mount, not
+/// kiro's image (which has little room).
+static TABLE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
-fn table() -> &'static mut Table {
+fn table(frames: &mut FrameAllocator) -> &'static mut Table {
+    use core::sync::atomic::Ordering::Relaxed;
+    let mut at = TABLE_AT.load(Relaxed);
+    if at == 0 {
+        let pages = (core::mem::size_of::<Table>() as u64).div_ceil(PAGE);
+        at = frames.alloc_contiguous(pages).expect("no memory for the files' table");
+        // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
+        unsafe { Table::init(at as *mut Table) };
+        TABLE_AT.store(at, Relaxed);
+    }
     // SAFETY: only `mount` takes it, and a failed mount gives it up.
-    unsafe { &mut *addr_of_mut!(TABLE) }
+    unsafe { &mut *(at as *mut Table) }
 }
 
 /// Why the files are in memory, when they are.
@@ -194,7 +205,7 @@ pub fn mount(
             && inside(map, IMAGE, base, len);
         let sectors = (len / SECTOR as u64).min(u32::MAX as u64) as u32;
         let (volume, how) = match fits {
-            true => match Volume::mount(Drive::Image(Image { base, sectors }), table()) {
+            true => match Volume::mount(Drive::Image(Image { base, sectors }), table(frames)) {
                 Ok(v) => (v, Mounted::Image),
                 Err(_) => (ram(frames), Mounted::BadImage),
             },
@@ -206,10 +217,10 @@ pub fn mount(
     }
     let (volume, how) = match Ata::detect() {
         None => (ram(frames), Mounted::NoDisk),
-        Some(ata) => match Volume::mount(Drive::Ata(ata), table()) {
+        Some(ata) => match Volume::mount(Drive::Ata(ata), table(frames)) {
             Ok(v) => (v, Mounted::Disk),
             Err(Error::NotJfs) => match partition(ata) {
-                Some(part) => match Volume::mount(part, table()) {
+                Some(part) => match Volume::mount(part, table(frames)) {
                     Ok(v) => (v, Mounted::Partition),
                     Err(Error::NotJfs) => (ram(frames), Mounted::NotJfs),
                     Err(Error::Io) => (ram(frames), Mounted::Unreadable),
@@ -257,7 +268,7 @@ pub fn target_table() -> Option<&'static mut Table> {
 
 fn ram(frames: &mut FrameAllocator) -> Files {
     let disk = RamDisk::new(frames).expect("no memory for the RAM disk");
-    let mut v = Volume::format(Drive::Ram(disk), table()).expect("cannot format the RAM disk");
+    let mut v = Volume::format(Drive::Ram(disk), table(frames)).expect("cannot format the RAM disk");
     for f in ["/jiro/home", "/jiro/system", "/jiro/system/programs"] {
         v.make_folder(f).expect("cannot make the RAM disk folders");
     }

@@ -45,7 +45,9 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M11** done: jiro on real PCs, from a USB stick or Ventoy. The build also makes `build/jiro.iso`, which boots on UEFI PCs: jiro-boot for UEFI (`boot/efi`, `BOOTX64.EFI`) takes the screen at its own resolution (800x600 to 3840x2400) through GOP, loads the jfs files into RAM and starts kiro as the BIOS jiro-boot does. The desktop fits any screen size. kiro finds an xHCI USB controller and uses USB keyboards and mice, for PCs with no PS/2.
 
-- **M12** done: the login screen and the installer. jiro started from its USB stick opens the installer (`docs/mockups/installer.html`): it puts jiro on a disk and makes the one account. An installed jiro asks for the password on the login screen (`docs/mockups/login.html`), or in jyu in text mode, before anything else runs. The red of jiro can be another colour: `accent 3a7bd5` in `/jiro/system/appearance.txt` (the settings program of M13 will choose it). `jfetch` (also `neofetch` and `fastfetch`) shows the logo and the system in jyu.
+- **M12** done: the login screen and the installer. jiro started from its USB stick opens the installer (`docs/mockups/installer.html`): it puts jiro on a disk and makes the one account. An installed jiro asks for the password on the login screen (`docs/mockups/login.html`), or in jyu in text mode, before anything else runs. The red of jiro can be another colour: `accent 3a7bd5` in `/jiro/system/appearance.txt`. `jfetch` (also `neofetch` and `fastfetch`) shows the logo and the system in jyu.
+
+- **M13** done: the settings window (`docs/mockups/settings.html`), from the jiro menu, the taskbar's "more" button or a taskbar launcher. Thirteen pages: appearance (accent colour and wallpaper), taskbar, display, sound, bluetooth, wi-fi, drivers, account, keyboard & mouse, date & time, power, services and about. Your own pictures can be the wallpaper: put a PNG, JPEG (baseline) or BMP in `/jiro/home/pictures` and pick it on the appearance page; the choice is kept in `/jiro/system/appearance.txt` (`wallpaper /jiro/home/pictures/dusk.jpg`). The light theme, fonts, other resolutions, wi-fi and bluetooth are shown but come later.
 
 ![programs (M4)](docs/m4-programs.png)
 
@@ -70,6 +72,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![the login screen (M12)](docs/m12-login.png)
 
 ![jfetch in the accent colour (M12)](docs/m12-jfetch.png)
+
+![settings: appearance (M13)](docs/m13-settings.png)
+
+![your own picture as the wallpaper (M13)](docs/m13-wallpaper.png)
 
 ## Services
 

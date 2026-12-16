@@ -1,0 +1,228 @@
+use super::*;
+
+macro_rules! fixture {
+    ($name:literal) => {
+        ($name, include_bytes!(concat!("fixtures/", $name)) as &[u8])
+    };
+}
+
+const PNGS: [(&str, &[u8]); 9] = [
+    fixture!("rgb.png"),
+    fixture!("rgba.png"),
+    fixture!("palette.png"),
+    fixture!("palette4.png"),
+    fixture!("grey8.png"),
+    fixture!("grey2.png"),
+    fixture!("grey1.png"),
+    fixture!("rgb16.png"),
+    fixture!("big.png"),
+];
+const BMPS: [(&str, &[u8]); 5] = [
+    fixture!("rgb24.bmp"),
+    fixture!("rgb32.bmp"),
+    fixture!("pal8.bmp"),
+    fixture!("topdown.bmp"),
+    fixture!("fields.bmp"),
+];
+const JPEGS: [(&str, &[u8]); 5] =
+    [fixture!("j420.jpg"), fixture!("j422.jpg"), fixture!("j444.jpg"), fixture!("jgrey.jpg"), fixture!("jrestart.jpg")];
+const UNSUPPORTED: [(&str, &[u8]); 2] = [fixture!("interlaced.png"), fixture!("jprog.jpg")];
+
+/// The expected pixels for a fixture, from its .rgb file.
+fn expected(name: &str) -> Vec<Color> {
+    let stem = name.rsplit_once('.').unwrap().0;
+    let raw = std::fs::read(format!("{}/src/image/fixtures/{}.rgb", env!("CARGO_MANIFEST_DIR"), stem)).unwrap();
+    raw.chunks_exact(3).map(|c| crate::gfx::rgb(c[0], c[1], c[2])).collect()
+}
+
+fn decoded(bytes: &[u8]) -> Result<(Info, Vec<Color>), Error> {
+    let i = info(bytes)?;
+    let mut scratch = vec![0u8; i.scratch];
+    let mut out = vec![0; i.w as usize * i.h as usize];
+    assert_eq!(decode(bytes, &mut scratch, &mut out)?, i);
+    Ok((i, out))
+}
+
+#[test]
+fn lossless_fixtures_decode_exactly() {
+    for (name, bytes) in PNGS.iter().chain(&BMPS) {
+        let (i, px) = decoded(bytes).unwrap_or_else(|e| panic!("{}: {:?}", name, e));
+        let want = expected(name);
+        assert_eq!(px.len(), want.len(), "{}", name);
+        let bad = px.iter().zip(&want).position(|(a, b)| a != b);
+        assert_eq!(bad, None, "{} ({}x{}): first wrong pixel", name, i.w, i.h);
+        let format = if name.ends_with(".png") { Format::Png } else { Format::Bmp };
+        assert_eq!(i.format, format);
+    }
+}
+
+#[test]
+fn jpegs_are_close_to_pil() {
+    for (name, bytes) in JPEGS {
+        let (i, px) = decoded(bytes).unwrap_or_else(|e| panic!("{}: {:?}", name, e));
+        assert_eq!((i.format, i.w, i.h), (Format::Jpeg, 45, 29), "{}", name);
+        let want = expected(name);
+        let mut total = 0u64;
+        for (a, b) in px.iter().zip(&want) {
+            for s in [0, 8, 16] {
+                total += ((a >> s & 0xFF) as i64 - (b >> s & 0xFF) as i64).unsigned_abs();
+            }
+        }
+        let mean = total as f64 / (want.len() * 3) as f64;
+        assert!(mean <= 2.0, "{}: mean difference {}", name, mean);
+    }
+}
+
+#[test]
+fn unsupported_kinds_say_so() {
+    assert_eq!(info(UNSUPPORTED[0].1), Err(Error::Unsupported("interlaced PNG is not supported yet")));
+    let e = info(UNSUPPORTED[1].1).unwrap_err();
+    assert_eq!(e.message(), "progressive JPEG is not supported yet");
+    assert_eq!(info(b"GIF89a....").unwrap_err().message(), "not a PNG, BMP or JPEG file");
+    assert_eq!(info(b""), Err(Error::NotAnImage));
+}
+
+#[test]
+fn scratch_sizes() {
+    let png = info(PNGS[0].1).unwrap();
+    assert_eq!(png.scratch, 30 * (1 + 40 * 3));
+    assert_eq!(info(BMPS[0].1).unwrap().scratch, 0);
+    // 4:2:0 at 45 wide: 3 MCUs of 16x16 luma, and 8x8 for each chroma.
+    assert_eq!(info(JPEGS[0].1).unwrap().scratch, 48 * 16 + 2 * 24 * 8);
+}
+
+#[test]
+fn short_buffers_give_no_room() {
+    for (name, bytes) in PNGS.iter().chain(&BMPS).chain(&JPEGS) {
+        let i = info(bytes).unwrap();
+        let n = i.w as usize * i.h as usize;
+        let mut scratch = vec![0u8; i.scratch];
+        let mut out = vec![0; n - 1];
+        assert_eq!(decode(bytes, &mut scratch, &mut out), Err(Error::NoRoom), "{}", name);
+        if i.scratch > 0 {
+            let mut out = vec![0; n];
+            assert_eq!(decode(bytes, &mut scratch[1..], &mut out), Err(Error::NoRoom), "{}", name);
+        }
+    }
+}
+
+#[test]
+fn huge_sizes_are_too_big() {
+    let sized = |bytes: &[u8], at: usize, w: u32, h: u32, put: fn(u32) -> Vec<u8>| {
+        let mut b = bytes.to_vec();
+        let (w, h) = (put(w), put(h));
+        b[at..at + w.len()].copy_from_slice(&w);
+        b[at + w.len()..at + w.len() + h.len()].copy_from_slice(&h);
+        info(&b)
+    };
+    let be32 = |v: u32| v.to_be_bytes().to_vec();
+    let le32 = |v: u32| v.to_le_bytes().to_vec();
+    let png = PNGS[0].1;
+    assert_eq!(sized(png, 16, 9000, 10, be32), Err(Error::TooBig));
+    assert_eq!(sized(png, 16, 8000, 8000, be32), Err(Error::TooBig));
+    assert_eq!(sized(png, 16, 8192, 4096, be32).map(|i| i.w), Ok(8192));
+    assert_eq!(sized(png, 16, 0, 10, be32), Err(Error::Damaged));
+    let bmp = BMPS[0].1;
+    assert_eq!(sized(bmp, 18, 10, 9000, le32), Err(Error::TooBig));
+    assert_eq!(sized(bmp, 18, 7000, (-7000i32) as u32, le32), Err(Error::TooBig));
+    // The JPEG frame header: height then width, 16 bits each.
+    let jpg = JPEGS[0].1;
+    let sof = jpg.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap() + 5;
+    let be16 = |v: u32| (v as u16).to_be_bytes().to_vec();
+    assert_eq!(sized(jpg, sof, 8193, 8, be16), Err(Error::TooBig));
+    assert_eq!(sized(jpg, sof, 8000, 8000, be16), Err(Error::TooBig));
+}
+
+/// Decodes whatever `bytes` hold; only a panic fails.
+fn try_decode(bytes: &[u8]) {
+    match info(bytes) {
+        Ok(i) if (i.w as u64 * i.h as u64) <= 1 << 20 => {
+            let mut scratch = vec![0u8; i.scratch];
+            let mut out = vec![0; i.w as usize * i.h as usize];
+            let _ = decode(bytes, &mut scratch, &mut out);
+        }
+        _ => {
+            let _ = decode(bytes, &mut [], &mut []);
+        }
+    }
+}
+
+fn all_fixtures() -> impl Iterator<Item = &'static (&'static str, &'static [u8])> {
+    PNGS.iter().chain(&BMPS).chain(&JPEGS).chain(&UNSUPPORTED)
+}
+
+#[test]
+fn truncated_files_do_not_panic() {
+    for (_, bytes) in all_fixtures() {
+        let step = (bytes.len() / 150).max(1);
+        for len in (0..bytes.len()).filter(|&l| l < 300 || l % step == 0) {
+            try_decode(&bytes[..len]);
+        }
+    }
+}
+
+#[test]
+fn damaged_files_do_not_panic() {
+    let mut seed = 0x2545_F491_4F6C_DD1Du64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for (_, bytes) in all_fixtures() {
+        for _ in 0..250 {
+            let mut b = bytes.to_vec();
+            for _ in 0..1 + next() % 3 {
+                // Headers matter most: hit the first 400 bytes half the time.
+                let span = if next() % 2 == 0 { b.len().min(400) } else { b.len() };
+                let at = next() as usize % span;
+                b[at] ^= 1 << (next() % 8) | (next() % 256) as u8;
+            }
+            try_decode(&b);
+        }
+    }
+}
+
+#[test]
+fn cover_grows_by_repeating() {
+    let src = [1, 2, 3, 4];
+    let mut dst = [0; 16];
+    cover(&src, 2, 2, &mut dst, 4, 4);
+    assert_eq!(dst, [1, 1, 2, 2, 1, 1, 2, 2, 3, 3, 4, 4, 3, 3, 4, 4]);
+}
+
+#[test]
+fn cover_crops_the_centre() {
+    let src = [1, 2, 3, 4, 5, 6, 7, 8];
+    let mut dst = [0; 4];
+    cover(&src, 4, 2, &mut dst, 2, 2);
+    assert_eq!(dst, [2, 3, 6, 7]);
+    // Tall source into a square: the middle rows.
+    let src = [1, 2, 3, 4, 5, 6];
+    let mut dst = [0; 1];
+    cover(&src, 1, 6, &mut dst, 1, 1);
+    assert_eq!(dst, [3]);
+}
+
+#[test]
+fn cover_same_size_is_a_copy() {
+    let src: Vec<Color> = (0..12).map(|i| i * 0x010203).collect();
+    let mut dst = vec![0; 12];
+    cover(&src, 4, 3, &mut dst, 4, 3);
+    assert_eq!(dst, src);
+}
+
+#[test]
+fn cover_shrinks_by_averaging() {
+    let src = [0x000000, 0x0A1420, 0x020406, 0xFFFFFF];
+    let mut dst = [0; 1];
+    cover(&src, 2, 2, &mut dst, 1, 1);
+    // (0 + 10 + 2 + 255) / 4, and so on, rounded.
+    assert_eq!(dst, [0x43_46_49]);
+    // Bad sizes give black, not a panic.
+    let mut dst = [7; 4];
+    cover(&src, 3, 3, &mut dst, 2, 2);
+    assert_eq!(dst, [0; 4]);
+    cover(&src, 2, 2, &mut dst, 0, 5);
+}

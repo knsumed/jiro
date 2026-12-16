@@ -139,17 +139,16 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
     arch::pic::init();
     sched::init();
-    if sound::init(process::frames()) {
+    let has_sound = sound::init(process::frames());
+    if has_sound {
         let _ = writeln!(log, "sound: AC'97, 48000 Hz");
     } else {
         let _ = writeln!(log, "sound: no sound card");
     }
     // The accent colour chosen in the settings (red if none).
-    let mut look = [0u8; 256];
+    let mut look = [0u8; kiro::appearance::FILE_MAX];
     if let Ok(n) = disk::files().read(kiro::appearance::PATH, 0, &mut look) {
-        if let Some(c) = kiro::appearance::parse(&look[..n]) {
-            kiro::appearance::set_accent(c);
-        }
+        kiro::appearance::set_accent(kiro::appearance::Look::parse(&look[..n]).accent);
     }
     // Language, keyboard and time zone (the installer's first step).
     let mut text = [0u8; kiro::region::FILE_MAX];
@@ -188,10 +187,30 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         _ if in_cells => writeln!(log, "screen: none"),
         _ => writeln!(log, "screen: text 80x25"),
     };
-    let _ = match xhci::init(process::frames(), regions) {
+    let usb = xhci::init(process::frames(), regions);
+    let _ = match &usb {
         Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice", f.ports, f.keyboards, f.mice),
         None => writeln!(log, "usb: none"),
     };
+    let user = match &account {
+        Some(Ok(a)) => kiro::settings::Name::new(a.name()),
+        _ => kiro::settings::Name::EMPTY,
+    };
+    ui::set_hardware(ui::Hardware {
+        uefi: extra.flags & kiro::bootinfo::UEFI != 0,
+        gop: in_cells,
+        ps2_mouse: graphics.1,
+        usb: usb.is_some(),
+        usb_mice: usb.as_ref().map_or(0, |f| f.mice as u32),
+        ata: matches!(mounted, disk::Mounted::Disk | disk::Mounted::Partition),
+        sound: has_sound,
+        disk: match mounted {
+            disk::Mounted::Disk => "ata0",
+            disk::Mounted::Partition => "ata0, partition 2",
+            _ => "in memory",
+        },
+        user,
+    });
     let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", kiro::tasks::MAX_TASKS - 1);
     let layout = kiro::keymap::current();
     let label = kiro::keymap::LAYOUTS.iter().find(|l| l.0 == layout).map_or("?", |l| l.2);

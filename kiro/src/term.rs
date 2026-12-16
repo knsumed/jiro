@@ -3,7 +3,6 @@
 //! CPU to programs meanwhile.
 
 use core::fmt::Write;
-use core::ptr::addr_of_mut;
 
 use kiro::fs::Path;
 use kiro::jfetch::{self, Facts, Local, Paint, Style};
@@ -26,7 +25,6 @@ const PROMPT: &str = "jsh> ";
 /// Keys typed while a program runs, kept for after it.
 const MAX_PENDING: usize = 64;
 
-static mut HISTORY: History = History::new();
 
 pub struct Jyu {
     shell: Shell,
@@ -46,8 +44,15 @@ pub struct Jyu {
 impl Jyu {
     /// Takes over the console, which already shows the boot log. Call once.
     pub fn new() -> Jyu {
-        // SAFETY: called once; nothing else uses HISTORY.
-        let history = unsafe { &mut *addr_of_mut!(HISTORY) };
+        // The history in frames of its own, not in kiro's image.
+        let size = core::mem::size_of::<History>();
+        let at = process::frames().alloc_contiguous((size as u64).div_ceil(PAGE)).expect("no memory for the history");
+        // SAFETY: fresh, identity-mapped frames, used only here; all zeros
+        // is an empty history. Called once.
+        let history = unsafe {
+            core::ptr::write_bytes(at as *mut u8, 0, size);
+            &mut *(at as *mut History)
+        };
         let mut shell = Shell::new();
         shell.set_memory_only(disk::files().disk().in_memory());
         Jyu {

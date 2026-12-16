@@ -6,6 +6,7 @@ pub mod bar;
 pub mod round;
 
 use super::*;
+use crate::appearance::Wall;
 use crate::gfx::{Canvas, Color, Font, Mask, CELL_H, CELL_W};
 use round::{Under, ALL};
 
@@ -51,6 +52,8 @@ pub struct Assets {
     pub buttons: [Mask<'static>; 3],
     pub restart: Mask<'static>,
     pub shutdown: Mask<'static>,
+    /// The user's picture as the wallpaper, screen-sized, if one is loaded.
+    pub picture: Option<&'static [Color]>,
 }
 
 impl Assets {
@@ -74,6 +77,7 @@ impl Assets {
             buttons: [asset!("btn-min"), asset!("btn-max"), asset!("btn-close")],
             restart: asset!("restart"),
             shutdown: asset!("shutdown"),
+            picture: None,
         }
     }
 }
@@ -145,43 +149,103 @@ pub fn sc(v: i32) -> i32 {
     v * w().min(h() * 1440 / 900) / 1440
 }
 
+/// The wallpaper chosen in the settings, on the whole screen.
 pub fn wallpaper(c: &mut Canvas, a: &Assets) {
-    c.gradient_v(Rect::new(0, 0, w(), h()), &[(0, BG_TOP), (55, BG_MID), (100, BG_BOTTOM)]);
-    c.disc(sx(1176), sy(140), sc(56), accent());
-    let q = |c: &mut Canvas, p: [i32; 6], col: Color| {
-        c.quad((sx(p[0]), sy(p[1])), (sx(p[2]), sy(p[3])), (sx(p[4]), sy(p[5])), col)
+    paint_wall(c, a, crate::appearance::wall(), Rect::new(0, 0, w(), h()));
+}
+
+/// Wallpaper `wall` drawn to fill `r` (the screen, or a thumbnail in the
+/// settings). A picture with none loaded draws the gradient.
+pub fn paint_wall(c: &mut Canvas, a: &Assets, wall: Wall, r: Rect) {
+    let x = |v: i32| r.x + v * r.w / 1440;
+    let y = |v: i32| r.y + v * r.h / 900;
+    let k = |v: i32| v * r.w.min(r.h * 1440 / 900) / 1440;
+    let gradient = |c: &mut Canvas| c.gradient_v(r, &[(0, BG_TOP), (55, BG_MID), (100, BG_BOTTOM)]);
+    let wires = |c: &mut Canvas| {
+        let q = |c: &mut Canvas, p: [i32; 6], col: Color| c.quad((x(p[0]), y(p[1])), (x(p[2]), y(p[3])), (x(p[4]), y(p[5])), col);
+        let wire = 0x6a6a6a;
+        q(c, [0, 118, 700, 300, 1440, 560], wire);
+        c.line(r.x, y(640), x(1440), y(60), 0x3a3a3a);
+        q(c, [1192, 262, 650, 360, 0, 330], wire);
+        q(c, [1206, 296, 650, 420, 0, 470], wire);
+        q(c, [1328, 262, 1390, 272, 1440, 262], wire);
+        q(c, [1314, 296, 1380, 306, 1440, 300], wire);
     };
-    let wire = 0x6a6a6a;
-    q(c, [0, 118, 700, 300, 1440, 560], wire);
-    c.line(0, sy(640), sx(1440), sy(60), 0x3a3a3a);
-    q(c, [1192, 262, 650, 360, 0, 330], wire);
-    q(c, [1206, 296, 650, 420, 0, 470], wire);
-    q(c, [1328, 262, 1390, 272, 1440, 262], wire);
-    q(c, [1314, 296, 1380, 306, 1440, 300], wire);
-    // The pylon.
-    let steel = |c: &mut Canvas, x: i32, y: i32, w: i32, h: i32| {
-        let r = Rect::new(sx(x), sy(y), sc(w).max(3), sy(h).max(3));
-        c.fill(r, 0x262626);
-        c.frame(r, 0x7a7a7a);
-    };
-    steel(c, 1255, 214, 9, 700);
-    steel(c, 1188, 258, 144, 7);
-    steel(c, 1202, 292, 116, 6);
-    for (x, y) in [(1192, 250), (1324, 250)] {
-        steel(c, x, y, 5, 9);
+    match wall {
+        Wall::Pylon => {
+            gradient(c);
+            c.disc(x(1176), y(140), k(56).max(2), accent());
+            wires(c);
+            let steel = |c: &mut Canvas, sx: i32, sy: i32, sw: i32, sh: i32| {
+                let least = if r.w < 400 { 1 } else { 3 };
+                let s = Rect::new(x(sx), y(sy), k(sw).max(least), (sh * r.h / 900).max(least));
+                c.fill(s, 0x262626);
+                c.frame(s, 0x7a7a7a);
+            };
+            steel(c, 1255, 214, 9, 700);
+            steel(c, 1188, 258, 144, 7);
+            steel(c, 1202, 292, 116, 6);
+            if r.w >= 400 {
+                for (sx, sy) in [(1192, 250), (1324, 250)] {
+                    steel(c, sx, sy, 5, 9);
+                }
+                for (sx, sy) in [(1206, 285), (1310, 285)] {
+                    steel(c, sx, sy, 5, 8);
+                }
+                c.line(x(1230), y(265), x(1259), y(300), 0x7a7a7a);
+                c.line(x(1290), y(265), x(1260), y(300), 0x7a7a7a);
+            }
+        }
+        Wall::Sun => {
+            gradient(c);
+            c.disc(x(720), y(400), k(110).max(3), accent());
+        }
+        Wall::Wires => {
+            gradient(c);
+            wires(c);
+        }
+        Wall::Grid => {
+            c.fill(r, 0x0d0d0d);
+            let step = (r.w / 45).max(4);
+            let mut gx = r.x + step;
+            while gx < r.right() {
+                c.fill(Rect::new(gx, r.y, 1, r.h), 0x1f1f1f);
+                gx += step;
+            }
+            let mut gy = r.y + step;
+            while gy < r.bottom() {
+                c.fill(Rect::new(r.x, gy, r.w, 1), 0x1f1f1f);
+                gy += step;
+            }
+        }
+        Wall::Gradient => gradient(c),
+        Wall::Solid => c.fill(r, BG_MID),
+        Wall::Picture => match a.picture {
+            Some(p) if r.w == w() && r.h == h() => c.image(r.x, r.y, r.w, r.h, p),
+            Some(p) => {
+                // A thumbnail: every n-th pixel.
+                let clip = r.intersect(c.clip());
+                for ty in clip.y..clip.bottom() {
+                    let sy = ((ty - r.y) * h() / r.h.max(1)) as usize;
+                    for tx in clip.x..clip.right() {
+                        let sx = ((tx - r.x) * w() / r.w.max(1)) as usize;
+                        let col = p.get(sy * w() as usize + sx).copied().unwrap_or(0);
+                        c.fill(Rect::new(tx, ty, 1, 1), col);
+                    }
+                }
+            }
+            None => gradient(c),
+        },
     }
-    for (x, y) in [(1206, 285), (1310, 285)] {
-        steel(c, x, y, 5, 8);
-    }
-    c.line(sx(1230), sy(265), sx(1259), sy(300), 0x7a7a7a);
-    c.line(sx(1290), sy(265), sx(1260), sy(300), 0x7a7a7a);
-    // The logo, faint, and the name.
-    c.mask_2x(sx(600) + 6, sy(500) + 6, &a.logo_128, WHITE, 15);
-    let right = w() - sx(28);
-    let bottom = h() - sy(54);
-    for (k, line) in [">jiro 0.1", ">kiro"].iter().enumerate() {
-        let wd = line.len() as i32 * CELL_W * 2;
-        c.text_2x(right - wd, bottom - (2 - k as i32) * CELL_H * 2, line, 0x6a6a6a, &a.font);
+    // The logo, faint, and the name, on the screen (not on a picture).
+    if r.w >= 400 && wall != Wall::Picture {
+        c.mask_2x(x(600) + 6, y(500) + 6, &a.logo_128, WHITE, 15);
+        let right = r.right() - x(28) + r.x;
+        let bottom = r.bottom() - y(54) + r.y;
+        for (n, line) in [">jiro 0.1", ">kiro"].iter().enumerate() {
+            let wd = line.len() as i32 * CELL_W * 2;
+            c.text_2x(right - wd, bottom - (2 - n as i32) * CELL_H * 2, line, 0x6a6a6a, &a.font);
+        }
     }
 }
 

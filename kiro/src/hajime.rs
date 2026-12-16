@@ -222,6 +222,37 @@ pub fn list(out: &mut impl Write) {
     }
 }
 
+/// The services for the settings page: name, state, at boot.
+pub fn rows(out: &mut [kiro::settings::Service]) -> usize {
+    let mut names = [("", jfs::Kind::File); MAX_FILES];
+    let n = disk::files().names(fs::SERVICES_FOLDER, &mut names).unwrap_or(0);
+    let mut k = 0;
+    for (file, _) in names[..n].iter() {
+        let Some(name) = Name::from_file(file) else { continue };
+        if k == out.len() {
+            break;
+        }
+        let file = read(&name);
+        let (running, state) = match services().status(&name) {
+            Status::Running(_) => (true, "running"),
+            Status::Stopped if file.is_err() => (false, "broken file"),
+            Status::Stopped => (false, "stopped"),
+            Status::Ended(Outcome::Exited(0)) => (false, "done"),
+            Status::Ended(_) => (false, "ended"),
+            Status::Restarting(_) => (true, "restarting"),
+            Status::Failed => (false, "failed"),
+        };
+        out[k] = kiro::settings::Service {
+            name: kiro::settings::Name::new(name.as_str()),
+            running,
+            at_boot: file.is_ok_and(|s| s.boot),
+            state,
+        };
+        k += 1;
+    }
+    k
+}
+
 /// How a task ended, in words.
 struct Ended(Outcome);
 

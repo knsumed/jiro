@@ -254,8 +254,20 @@ pub fn set_zone(z: usize) {
     ZONE.store(z.min(ZONES.len() - 1), core::sync::atomic::Ordering::Relaxed);
 }
 
-/// Makes `r` the region kiro uses: its keyboard and time zone.
+static LANGUAGE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Makes `r` the region kiro uses: its language, keyboard and time zone.
 pub fn apply(r: &Region) {
+    LANGUAGE.store(r.language.min(LANGUAGES.len() - 1), core::sync::atomic::Ordering::Relaxed);
     keymap::set_current(r.keyboard);
     set_zone(r.zone);
+}
+
+/// The region in use now (as `apply` last set it).
+pub fn current() -> Region {
+    let mut r = Region::new();
+    r.language = LANGUAGE.load(core::sync::atomic::Ordering::Relaxed);
+    r.keyboard = keymap::current();
+    r.zone = zone();
+    r
 }

@@ -1,0 +1,715 @@
+//! Drawing the settings window: the list of sections and the page.
+
+use core::fmt::Write;
+
+use super::*;
+use crate::appearance::Wall;
+use crate::desktop::draw::{
+    accent, paint_wall, Assets, BLACK, DARK_LINE, DIM, GREY, HOVER, LINE, PANEL, TEXT, TEXT_BRIGHT, WHITE,
+};
+use crate::gfx::{Canvas, CELL_H, CELL_W};
+use crate::region::LANGUAGES;
+use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
+
+const SEP: Color = 0x1f1f1f;
+const OFF: Color = 0x4a4a4a;
+const KNOB: Color = HOVER;
+
+/// Text made with `write!`, up to N bytes (the rest is cut).
+pub struct Buf<const N: usize> {
+    b: [u8; N],
+    n: usize,
+}
+
+impl<const N: usize> Buf<N> {
+    pub fn new() -> Self {
+        Buf { b: [0; N], n: 0 }
+    }
+
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+}
+
+impl<const N: usize> Default for Buf<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> Write for Buf<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for ch in s.chars() {
+            let mut t = [0u8; 4];
+            let e = ch.encode_utf8(&mut t).as_bytes();
+            if self.n + e.len() > N {
+                return Ok(());
+            }
+            self.b[self.n..self.n + e.len()].copy_from_slice(e);
+            self.n += e.len();
+        }
+        Ok(())
+    }
+}
+
+/// The page, in the window whose content is at `o`.
+struct Page<'a, 'b> {
+    c: &'a mut Canvas<'b>,
+    a: &'a Assets,
+    o: Rect,
+}
+
+impl Page<'_, '_> {
+    fn at(&self, r: Rect) -> Rect {
+        r.offset(self.o.x, self.o.y)
+    }
+
+    fn fill(&mut self, r: Rect, col: Color) {
+        let r = self.at(r);
+        self.c.fill(r, col);
+    }
+
+    fn frame(&mut self, r: Rect, col: Color) {
+        let r = self.at(r);
+        self.c.frame(r, col);
+    }
+
+    fn text(&mut self, x: i32, y: i32, s: &str, col: Color) -> i32 {
+        self.c.text(self.o.x + x, self.o.y + y, s, col, &self.a.font) - self.o.x
+    }
+
+    /// Text centred in `r`.
+    fn label(&mut self, r: Rect, s: &str, col: Color) {
+        let w = s.chars().count() as i32 * CELL_W;
+        self.text(r.x + (r.w - w) / 2, r.y + (r.h - CELL_H) / 2, s, col);
+    }
+
+    fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: Color) {
+        let (ox, oy) = (self.o.x, self.o.y);
+        self.c.line(ox + x0, oy + y0, ox + x1, oy + y1, col);
+    }
+
+    /// A row's name, and the line above it (not above the first).
+    fn row(&mut self, y: i32, name: &str, first: bool) {
+        if !first {
+            self.fill(Rect::new(PX, y, PR - PX, 1), SEP);
+        }
+        self.text(PX, y + 10, name, DIM);
+    }
+
+    /// Segments side by side; `on` is lit, all greyed if not `enabled`.
+    fn segments(&mut self, rects: &[Rect], names: &[&str], on: usize, enabled: bool) {
+        let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return };
+        let all = first.union(*last);
+        for (i, (r, name)) in rects.iter().zip(names).enumerate() {
+            let lit = i == on;
+            if lit {
+                self.fill(*r, if enabled { HOVER } else { DARK_LINE });
+            }
+            if i > 0 {
+                self.fill(Rect::new(r.x, r.y, 1, r.h), DARK_LINE);
+            }
+            let col = match (enabled, lit) {
+                (true, true) => BLACK,
+                (true, false) => TEXT_BRIGHT,
+                (false, true) => DIM,
+                (false, false) => OFF,
+            };
+            self.label(*r, name, col);
+        }
+        self.frame(all, if enabled { LINE } else { DARK_LINE });
+    }
+
+    /// A square box ticked in the accent, and its words.
+    fn check(&mut self, r: Rect, name: &str, on: bool) {
+        let b = Rect::new(r.x, r.y + 3, 12, 12);
+        self.fill(b, BLACK);
+        self.frame(b, if on { TEXT } else { LINE });
+        if on {
+            self.fill(b.inset(3), accent());
+        }
+        self.text(r.x + 20, r.y + 1, name, if on { WHITE } else { TEXT_BRIGHT });
+    }
+
+    fn toggle(&mut self, r: Rect, on: bool, enabled: bool) {
+        self.fill(r, BLACK);
+        self.frame(r, if !enabled { DARK_LINE } else if on { TEXT } else { LINE });
+        let k = if on { Rect::new(r.right() - 14, r.y + 3, 11, 12) } else { Rect::new(r.x + 3, r.y + 3, 11, 12) };
+        self.fill(k, if !enabled { DARK_LINE } else if on { accent() } else { LINE });
+        let word = if on { "on" } else { "off" };
+        self.text(r.right() + 10, r.y + 1, word, if enabled { TEXT_BRIGHT } else { OFF });
+    }
+
+    /// A track filled up to `part` of `whole`, with a knob.
+    fn slider(&mut self, t: Rect, part: i32, whole: i32) {
+        self.fill(t, BLACK);
+        self.frame(t, LINE);
+        let w = (t.w - 4) * part.clamp(0, whole) / whole.max(1);
+        self.fill(Rect::new(t.x + 2, t.y + 2, w, t.h - 4), accent());
+        let k = Rect::new(t.x + 2 + w - 4, t.y - 5, 8, t.h + 10);
+        self.fill(k, KNOB);
+        self.frame(k, BLACK);
+    }
+
+    fn button(&mut self, r: Rect, name: &str, go: bool) {
+        self.fill(r, BLACK);
+        self.frame(r, if go { accent() } else { LINE });
+        self.label(r, name, if go { WHITE } else { TEXT_BRIGHT });
+    }
+
+    /// A box with a value in it, greyed if not `enabled`.
+    fn field(&mut self, r: Rect, value: &str, enabled: bool) {
+        self.fill(r, BLACK);
+        self.frame(r, if enabled { LINE } else { DARK_LINE });
+        self.text(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { TEXT_BRIGHT } else { OFF });
+    }
+
+    /// "< value >".
+    fn selector(&mut self, r: Rect, value: &str) {
+        self.fill(r, BLACK);
+        self.frame(r, LINE);
+        self.fill(Rect::new(r.x + ARROW_W - 1, r.y + 1, 1, r.h - 2), DARK_LINE);
+        self.fill(Rect::new(r.right() - ARROW_W, r.y + 1, 1, r.h - 2), DARK_LINE);
+        let (mid, l, rr) = (r.y + r.h / 2, r.x + 12, r.right() - 12);
+        self.line(l + 4, mid - 4, l, mid, TEXT_BRIGHT);
+        self.line(l, mid, l + 4, mid + 4, TEXT_BRIGHT);
+        self.line(rr - 4, mid - 4, rr, mid, TEXT_BRIGHT);
+        self.line(rr, mid, rr - 4, mid + 4, TEXT_BRIGHT);
+        self.label(r, value, WHITE);
+    }
+
+    /// A framed note: `lead` bright, then `rest`.
+    fn note(&mut self, r: Rect, lead: &str, rest: &str) {
+        self.frame(r, DARK_LINE);
+        self.fill(Rect::new(r.x + 12, r.y + 13, 2, 6), accent());
+        let x = self.text(r.x + 22, r.y + 8, lead, TEXT_BRIGHT);
+        self.text(x, r.y + 8, rest, DIM);
+    }
+
+    /// A table's frame and header; the columns start at `cols`.
+    fn table(&mut self, r: Rect, cols: &[(i32, &str)]) {
+        self.fill(r, BLACK);
+        self.frame(r, LINE);
+        self.fill(Rect::new(r.x, r.y + 24, r.w, 1), DARK_LINE);
+        for (x, name) in cols {
+            self.text(r.x + x, r.y + 4, name, DIM);
+        }
+    }
+
+    /// A status dot: lit in the accent, or an empty grey square.
+    fn dot(&mut self, x: i32, y: i32, lit: bool) {
+        let d = Rect::new(x, y, 6, 6);
+        if lit {
+            self.fill(d, accent());
+        } else {
+            self.frame(d, GREY);
+        }
+    }
+
+    fn foot(&mut self, left: &str, right: &str) {
+        self.fill(Rect::new(PX, FOOT_Y, PR - PX, 1), DARK_LINE);
+        self.text(PX, FOOT_Y + 18, left, GREY);
+        let w = right.chars().count() as i32 * CELL_W;
+        self.text(PR - w, FOOT_Y + 18, right, GREY);
+    }
+
+    /// "name   value" rows from `y`, 28 apart.
+    fn pairs(&mut self, y: i32, rows: &[(&str, &str)]) {
+        for (i, (k, val)) in rows.iter().enumerate() {
+            let ry = y + i as i32 * 28 + 6;
+            self.text(PX, ry, k, DIM);
+            self.text(CX, ry, val, TEXT_BRIGHT);
+        }
+    }
+}
+
+/// The window's content at `o` (screen coordinates).
+pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
+    c.fill(o, BLACK);
+    let mut p = Page { c, a, o };
+    side(&mut p, s.section);
+    let (_, name, sub) = SECTIONS.iter().find(|x| x.0 == s.section).copied().unwrap_or(SECTIONS[0]);
+    let mut title = Buf::<24>::new();
+    let _ = write!(title, ">{}", name);
+    let (tx, ty) = (o.x + PX, o.y + PY);
+    p.c.text_2x(tx, ty, title.as_str(), WHITE, &a.font);
+    p.text(PX, PY + 2 * CELL_H + 2, sub, DIM);
+    match s.section {
+        Section::Appearance => appearance(&mut p, v),
+        Section::Taskbar => taskbar_page(&mut p, v),
+        Section::Display => display(&mut p, v),
+        Section::Sound => sound(&mut p, v),
+        Section::Bluetooth => wireless(&mut p, "bluetooth", "paired devices will appear here", "search"),
+        Section::WiFi => wireless(&mut p, "wi-fi", "networks will appear here", "scan"),
+        Section::Drivers => drivers(&mut p, v),
+        Section::Account => account(&mut p, v),
+        Section::Keyboard => keyboard(&mut p, v),
+        Section::DateTime => date_time(&mut p, v),
+        Section::Power => power(&mut p),
+        Section::Services => services(&mut p, v),
+        Section::About => about(&mut p, v),
+    }
+    // The status line.
+    p.fill(Rect::new(0, MAIN_H, W, 1), DARK_LINE);
+    p.text(8, MAIN_H + 2, "kiro · settings", DIM);
+    let w = name.chars().count() as i32 * CELL_W;
+    p.text(W - 8 - w, MAIN_H + 2, name, DIM);
+}
+
+fn side(p: &mut Page, on: Section) {
+    p.fill(Rect::new(0, 0, SIDE_W, MAIN_H), PANEL);
+    p.fill(Rect::new(SIDE_W - 1, 0, 1, MAIN_H), DARK_LINE);
+    p.text(16, 16, ">settings", DIM);
+    for (i, (sec, name, _)) in SECTIONS.iter().enumerate() {
+        let r = side_row(i);
+        let lit = *sec == on;
+        if lit {
+            p.fill(r, HOVER);
+            p.fill(Rect::new(r.right() - 22, r.y + 13, 6, 6), accent());
+        }
+        let col = if lit { BLACK } else { TEXT_BRIGHT };
+        icon(p, *sec, 18, r.y + 9, col, if lit { HOVER } else { PANEL });
+        p.text(46, r.y + (SIDE_ROW_H - CELL_H) / 2, name, col);
+    }
+}
+
+/// A 14x14 icon at `(x, y)` in `col` over `bg`.
+fn icon(p: &mut Page, s: Section, x: i32, y: i32, col: Color, bg: Color) {
+    let r = |dx: i32, dy: i32, w: i32, h: i32| Rect::new(x + dx, y + dy, w, h);
+    let (ox, oy) = (p.o.x, p.o.y);
+    match s {
+        Section::Appearance => {
+            p.c.disc(ox + x + 7, oy + y + 7, 7, col);
+            p.c.disc(ox + x + 7, oy + y + 7, 5, bg);
+            let clip = p.c.clip();
+            p.c.set_clip(clip.intersect(r(0, 0, 7, 14).offset(ox, oy)));
+            p.c.disc(ox + x + 7, oy + y + 7, 5, col);
+            p.c.set_clip(clip);
+        }
+        Section::Taskbar => {
+            p.frame(r(0, 1, 14, 12), col);
+            p.fill(r(0, 9, 14, 4), col);
+        }
+        Section::Display => {
+            p.frame(r(0, 1, 14, 10), col);
+            p.fill(r(4, 12, 6, 1), col);
+        }
+        Section::Sound => {
+            p.fill(r(1, 5, 3, 5), col);
+            p.line(x + 4, y + 5, x + 8, y + 1, col);
+            p.line(x + 4, y + 9, x + 8, y + 13, col);
+            p.fill(r(8, 1, 1, 13), col);
+            p.line(x + 11, y + 4, x + 12, y + 7, col);
+            p.line(x + 12, y + 7, x + 11, y + 10, col);
+        }
+        Section::Bluetooth => {
+            p.fill(r(6, 0, 1, 14), col);
+            p.line(x + 6, y, x + 10, y + 4, col);
+            p.line(x + 10, y + 4, x + 3, y + 10, col);
+            p.line(x + 3, y + 4, x + 10, y + 10, col);
+            p.line(x + 10, y + 10, x + 6, y + 13, col);
+        }
+        Section::WiFi => {
+            for (k, half) in [(0, 7), (4, 4)] {
+                p.line(x + 7 - half, y + 4 + k, x + 7, y + k, col);
+                p.line(x + 7, y + k, x + 7 + half, y + 4 + k, col);
+            }
+            p.fill(r(6, 11, 2, 2), col);
+        }
+        Section::Drivers => {
+            p.frame(r(3, 3, 8, 8), col);
+            for k in [5, 8] {
+                p.fill(r(k, 0, 1, 3), col);
+                p.fill(r(k, 11, 1, 3), col);
+                p.fill(r(0, k, 3, 1), col);
+                p.fill(r(11, k, 3, 1), col);
+            }
+        }
+        Section::Account => {
+            p.c.disc(ox + x + 7, oy + y + 4, 3, col);
+            p.frame(r(2, 9, 10, 5), col);
+        }
+        Section::Keyboard => {
+            p.frame(r(0, 3, 14, 9), col);
+            for k in 0..4 {
+                p.fill(r(2 + 3 * k, 6, 1, 1), col);
+            }
+            p.fill(r(3, 9, 8, 1), col);
+        }
+        Section::DateTime => {
+            p.c.disc(ox + x + 7, oy + y + 7, 7, col);
+            p.c.disc(ox + x + 7, oy + y + 7, 6, bg);
+            p.fill(r(7, 3, 1, 5), col);
+            p.fill(r(7, 7, 3, 1), col);
+        }
+        Section::Power => {
+            p.c.disc(ox + x + 7, oy + y + 8, 6, col);
+            p.c.disc(ox + x + 7, oy + y + 8, 5, bg);
+            p.fill(r(5, 0, 5, 6), bg);
+            p.fill(r(7, 0, 1, 7), col);
+        }
+        Section::Services => {
+            for k in 0..3 {
+                p.frame(r(0, 1 + 4 * k, 14, 4), col);
+            }
+        }
+        Section::About => {
+            p.c.disc(ox + x + 7, oy + y + 7, 7, col);
+            p.c.disc(ox + x + 7, oy + y + 7, 6, bg);
+            p.fill(r(7, 3, 1, 1), col);
+            p.fill(r(7, 6, 1, 5), col);
+        }
+    }
+}
+
+fn appearance(p: &mut Page, v: &View) {
+    let look = v.look;
+    let y = |i| row_y(&APPEARANCE_ROWS, i);
+    p.row(y(0), "accent colour", true);
+    for (i, (col, _)) in ACCENTS.iter().enumerate() {
+        let r = accent_swatch(i);
+        p.fill(r, *col);
+        if *col == look.accent {
+            p.frame(r.inset(-3), HOVER);
+        }
+    }
+    let after = accent_swatch(ACCENTS.len() - 1).right() + 16;
+    let x = p.text(after, y(0) + 18, accent_name(look.accent).unwrap_or("your own"), TEXT_BRIGHT);
+    let mut hex = Buf::<8>::new();
+    let _ = write!(hex, "#{:06x}", look.accent);
+    p.text(x + 10, y(0) + 18, hex.as_str(), GREY);
+
+    p.row(y(1), "wallpaper", false);
+    for (i, (wall, name)) in WALLS.iter().enumerate() {
+        let r = wall_thumb(i);
+        let screen = p.at(r);
+        let clip = p.c.clip();
+        p.c.set_clip(clip.intersect(screen));
+        if *wall == Wall::Picture && p.a.picture.is_none() {
+            p.c.fill(screen, BLACK);
+            p.label(Rect::new(r.x, r.y, r.w, r.h), "+", DIM);
+        } else {
+            paint_wall(p.c, p.a, *wall, screen);
+        }
+        p.c.set_clip(clip);
+        let lit = *wall == look.wall;
+        p.frame(r, if lit { HOVER } else { OFF });
+        if lit {
+            p.frame(r.inset(-3), HOVER);
+            p.fill(Rect::new(r.x, r.bottom() + 11, 6, 6), accent());
+        }
+        p.text(r.x + if lit { 10 } else { 0 }, r.bottom() + 6, name, if lit { TEXT_BRIGHT } else { DIM });
+    }
+
+    p.row(y(2), "your pictures", false);
+    if v.pictures.is_empty() {
+        p.text(CX, y(2) + 10, "none yet: put .png, .jpg or .bmp files", TEXT_BRIGHT);
+        p.text(CX, y(2) + 30, "in /jiro/home/pictures, then come back here", DIM);
+    } else {
+        p.text(CX, y(2) + 10, "in /jiro/home/pictures: click one to use it", DIM);
+        for (i, name) in v.pictures.iter().take(MAX_PICTURES).enumerate() {
+            let r = picture_row(i);
+            let lit = look.wall == Wall::Picture && look.picture().rsplit('/').next() == Some(name.as_str());
+            p.fill(r, if lit { HOVER } else { BLACK });
+            p.frame(r, if lit { HOVER } else { DARK_LINE });
+            p.text(r.x + 10, r.y + 4, name.as_str(), if lit { BLACK } else { TEXT_BRIGHT });
+        }
+    }
+
+    p.row(y(3), "theme & text", false);
+    let seg = |i| Rect::new(CX + i * 76, y(3) + 12, 76, SEG_H);
+    p.segments(&[seg(0), seg(1)], &["dark", "light"], 0, false);
+    p.text(CX + 170, y(3) + 17, "jiro mono 8x16 · 100%", DIM);
+    match v.note {
+        Some(why) => {
+            p.foot("", "light theme, fonts and scale come later");
+            p.fill(Rect::new(PX, FOOT_Y + 23, 6, 6), accent());
+            p.text(PX + 12, FOOT_Y + 18, why, accent());
+        }
+        None => p.foot("changes apply at once", "light theme, fonts and scale come later"),
+    }
+}
+
+fn taskbar_page(p: &mut Page, v: &View) {
+    let bar = v.bar;
+    let y = |i| row_y(&TASKBAR_ROWS, i);
+    p.row(y(0), "position", true);
+    let edges = [edge_seg(0), edge_seg(1), edge_seg(2), edge_seg(3)];
+    p.segments(&edges, &["bottom", "top", "left", "right"], edge_index(bar.edge), true);
+
+    p.row(y(1), "height", false);
+    let t = size_track();
+    p.slider(t, bar.size - MIN_SIZE, MAX_SIZE - MIN_SIZE);
+    let mut px = Buf::<8>::new();
+    let _ = write!(px, "{} px", bar.size);
+    let x = p.text(t.right() + 14, t.y - 2, px.as_str(), TEXT_BRIGHT);
+    p.text(x + 10, t.y - 2, "32-64", GREY);
+
+    p.row(y(2), "visibility", false);
+    let hints = ["windows stop at it", "slides in at the edge", "hides under windows"];
+    for (i, (name, hint)) in VISIBILITY_NAMES.iter().zip(hints).enumerate() {
+        let r = visibility_row(i);
+        p.check(r, name, visibility_index(bar.visibility) == i);
+        p.text(CX + 178, r.y + 1, hint, GREY);
+    }
+
+    p.row(y(3), "launchers", false);
+    p.segments(&[align_seg(false), align_seg(true)], &["left", "centre"], bar.centred as usize, true);
+
+    p.row(y(4), "widgets", false);
+    let on = [bar.label, bar.volume, bar.clock, bar.show_desktop];
+    for (i, (_, name)) in WIDGETS.iter().enumerate() {
+        p.check(widget_check(i), name, on[i]);
+    }
+
+    p.row(y(5), "corners", false);
+    p.segments(&[corners_seg(false), corners_seg(true)], &["square", "rounded"], bar.rounded as usize, true);
+
+    p.row(y(6), "pinned", false);
+    let pinned = bar.pinned();
+    let t = pin_table(pinned.len());
+    let order_x = pin_button(0, 0).x - t.x;
+    p.table(t, &[(12, "app"), (120, "what"), (order_x, "order")]);
+    for (i, item) in pinned.iter().enumerate() {
+        let r = pin_row(i);
+        let (_, name, what) = crate::desktop::APPS.iter().find(|a| a.0 == *item).copied().unwrap_or(crate::desktop::APPS[0]);
+        p.text(r.x + 12, r.y + 3, name, TEXT_BRIGHT);
+        p.text(r.x + 120, r.y + 3, what, GREY);
+        for k in 0..3 {
+            let b = pin_button(i, k);
+            let enabled = match k {
+                0 => i > 0,
+                1 => i + 1 < pinned.len(),
+                _ => true,
+            };
+            p.frame(b, if enabled { LINE } else { DARK_LINE });
+            let col = if enabled { TEXT_BRIGHT } else { DARK_LINE };
+            let (cx, cy) = (b.x + 9, b.y + 9);
+            match k {
+                0 => {
+                    p.line(cx - 4, cy + 2, cx, cy - 2, col);
+                    p.line(cx, cy - 2, cx + 4, cy + 2, col);
+                }
+                1 => {
+                    p.line(cx - 4, cy - 2, cx, cy + 2, col);
+                    p.line(cx, cy + 2, cx + 4, cy - 2, col);
+                }
+                _ => {
+                    p.line(cx - 3, cy - 3, cx + 3, cy + 3, col);
+                    p.line(cx + 3, cy - 3, cx - 3, cy + 3, col);
+                }
+            }
+        }
+    }
+    if pinned.is_empty() {
+        p.text(t.x + 12, t.y + 30, "nothing pinned: right-click an app in the jiro menu", GREY);
+    }
+    p.foot("changes apply at once", "");
+    p.button(foot_button(RESET_W), "reset to default", false);
+}
+
+fn display(p: &mut Page, v: &View) {
+    let f = v.facts;
+    let (w, h) = f.screen;
+    let pre = Rect::new(CX, ROWS_Y + 4, 160, 100);
+    let screen = p.at(pre);
+    let clip = p.c.clip();
+    p.c.set_clip(clip.intersect(screen));
+    paint_wall(p.c, p.a, crate::appearance::wall(), screen);
+    p.c.set_clip(clip);
+    p.frame(pre, LINE);
+    let mut size = Buf::<16>::new();
+    let _ = write!(size, "{}x{}", w, h);
+    p.text(pre.right() + 20, pre.y + 30, size.as_str(), WHITE);
+    let g = gcd(w, h).max(1);
+    let mut kind = Buf::<32>::new();
+    let _ = write!(kind, "{}:{} · 32-bit colour", w / g, h / g);
+    p.text(pre.right() + 20, pre.y + 50, kind.as_str(), DIM);
+    p.text(pre.right() + 20, pre.y + 66, f.display, DIM);
+    p.text(PX, ROWS_Y + 4, "screen 0", DIM);
+
+    let ry = ROWS_Y + 124;
+    p.row(ry, "resolution", false);
+    p.field(Rect::new(CX, ry + 6, 160, 26), size.as_str(), false);
+    p.text(CX + 176, ry + 11, "chosen at boot by the firmware", GREY);
+    p.row(ry + 44, "refresh rate", false);
+    p.field(Rect::new(CX, ry + 50, 160, 26), "60 Hz", false);
+    p.text(CX + 176, ry + 55, "needs a display driver", GREY);
+    p.row(ry + 88, "scale", false);
+    let seg = |i| Rect::new(CX + i * 70, ry + 94, 70, SEG_H);
+    p.segments(&[seg(0), seg(1), seg(2), seg(3)], &["100%", "125%", "150%", "200%"], 0, false);
+    p.foot("resolution and scale come with display drivers", "");
+}
+
+fn gcd(a: i32, b: i32) -> i32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+fn sound(p: &mut Page, v: &View) {
+    let Some(card) = v.facts.sound else {
+        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", " - kiro knows the AC'97 so far.");
+        p.foot("", "output 0 of 0");
+        return;
+    };
+    p.row(ROWS_Y, "output device", true);
+    p.field(Rect::new(CX, ROWS_Y + 6, 260, 26), card, true);
+    p.row(ROWS_Y + 40, "volume", false);
+    let t = volume_track();
+    p.slider(t, if v.muted { 0 } else { v.volume as i32 }, 100);
+    let mut pc = Buf::<8>::new();
+    let _ = write!(pc, "{}%", v.volume);
+    p.text(t.right() + 14, t.y - 2, if v.muted { "muted" } else { pc.as_str() }, TEXT_BRIGHT);
+    p.row(ROWS_Y + 80, "mute", false);
+    p.toggle(mute_toggle(), v.muted, true);
+    p.row(ROWS_Y + 120, "test", false);
+    p.button(test_button(), "> play test sound", false);
+    p.row(ROWS_Y + 160, "input", false);
+    p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), "none", false);
+    p.text(CX, ROWS_Y + 198, "no microphone driver yet", GREY);
+    p.foot("AC'97 · 48 kHz · 16-bit stereo", "output 1 of 1");
+}
+
+fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {
+    p.row(ROWS_Y, name, true);
+    p.toggle(Rect::new(CX, ROWS_Y + 10, 36, 18), false, false);
+    let mut rest = Buf::<80>::new();
+    let _ = write!(rest, " kiro does not talk to {} hardware so far.", name);
+    p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), "no adapter driver yet - coming later.", rest.as_str());
+    let t = Rect::new(PX, ROWS_Y + 96, PR - PX, 150);
+    let cols: &[(i32, &str)] = if name == "wi-fi" {
+        &[(12, "network"), (220, "security"), (380, "signal")]
+    } else {
+        &[(12, "device"), (220, "state")]
+    };
+    p.table(t, cols);
+    p.label(Rect::new(t.x, t.y + 24, t.w, t.h - 24), "nothing to show", GREY);
+    p.foot(empty, "");
+    p.fill(foot_button(76), BLACK);
+    p.frame(foot_button(76), DARK_LINE);
+    p.label(foot_button(76), button, OFF);
+}
+
+fn drivers(p: &mut Page, v: &View) {
+    let t = Rect::new(PX, ROWS_Y + 4, PR - PX, 25 + v.facts.drivers.len() as i32 * 30);
+    p.table(t, &[(12, "device"), (180, "driver"), (380, "status")]);
+    let mut used = 0;
+    for (i, (device, driver, on)) in v.facts.drivers.iter().enumerate() {
+        let ry = t.y + 25 + i as i32 * 30;
+        if i > 0 {
+            p.fill(Rect::new(t.x + 1, ry, t.w - 2, 1), 0x1a1a1a);
+        }
+        let planned = driver.is_empty();
+        let col = if planned { GREY } else { TEXT_BRIGHT };
+        p.text(t.x + 12, ry + 7, device, col);
+        p.text(t.x + 180, ry + 7, if planned { "-" } else { driver }, col);
+        p.dot(t.x + 380, ry + 12, *on);
+        let state = match (on, planned) {
+            (true, _) => "in use",
+            (false, true) => "planned",
+            (false, false) => "not found",
+        };
+        used += *on as usize;
+        p.text(t.x + 394, ry + 7, state, if *on { TEXT_BRIGHT } else { GREY });
+    }
+    let planned = v.facts.drivers.iter().filter(|d| d.1.is_empty()).count();
+    let mut right = Buf::<32>::new();
+    let _ = write!(right, "{} in use · {} planned", used, planned);
+    p.foot("drivers are built into kiro", right.as_str());
+}
+
+fn account(p: &mut Page, v: &View) {
+    let user = if v.facts.user.is_empty() { "none (live jiro)" } else { v.facts.user };
+    p.pairs(ROWS_Y, &[("name", user), ("password", "set when jiro was installed"), ("accounts", "one")]);
+    p.note(
+        Rect::new(PX, ROWS_Y + 100, PR - PX, 32),
+        "coming later:",
+        " changing the name or the password.",
+    );
+    p.foot("the account lives in /jiro/system/account.txt", "");
+}
+
+fn keyboard(p: &mut Page, v: &View) {
+    p.row(ROWS_Y, "layout", true);
+    p.selector(selector(0), layout_label(v.region.keyboard));
+    p.text(selector(0).right() + 12, selector(0).y + 6, "applies at once", GREY);
+    p.row(ROWS_Y + 44, "language", false);
+    let lang = LANGUAGES.get(v.region.language).map_or("English", |l| l.1);
+    p.text(CX, ROWS_Y + 54, lang, TEXT_BRIGHT);
+    p.text(CX + 100, ROWS_Y + 54, "chosen in the installer; jiro speaks English for now", GREY);
+    p.row(ROWS_Y + 88, "pointer speed", false);
+    let seg = |i| Rect::new(CX + i * 76, ROWS_Y + 94, 76, SEG_H);
+    p.segments(&[seg(0), seg(1), seg(2)], &["slow", "normal", "fast"], 1, false);
+    p.foot("keyboards and mice: PS/2 and USB", "");
+}
+
+fn date_time(p: &mut Page, v: &View) {
+    p.row(ROWS_Y, "time zone", true);
+    p.selector(selector(0), v.region.zone_name());
+    p.row(ROWS_Y + 44, "now", false);
+    let t = v.now;
+    let mut time = Buf::<8>::new();
+    let _ = write!(time, "{:02}:{:02}", t.hour, t.minute);
+    p.c.text_2x(p.o.x + CX, p.o.y + ROWS_Y + 50, time.as_str(), WHITE, &p.a.font);
+    let mut date = Buf::<16>::new();
+    let _ = write!(date, "{}-{:02}-{:02}", t.year, t.month, t.day);
+    p.text(CX + 100, ROWS_Y + 58, date.as_str(), DIM);
+    p.foot("the clock: CMOS, kept in UTC", "");
+}
+
+fn power(p: &mut Page) {
+    p.row(ROWS_Y, "now", true);
+    p.button(power_button(0), "restart", false);
+    p.button(power_button(1), "shut down", true);
+    p.row(ROWS_Y + 52, "sleep", false);
+    p.text(CX, ROWS_Y + 62, "coming later: needs ACPI sleep states", GREY);
+    p.foot("unsaved work in programs is lost", "");
+}
+
+fn services(p: &mut Page, v: &View) {
+    let n = v.services.len().min(MAX_SERVICES);
+    let t = Rect::new(PX, ROWS_Y, PR - PX, 26 + n.max(1) as i32 * 30);
+    p.table(t, &[(12, "service"), (200, "state"), (360, "at boot")]);
+    for (i, s) in v.services.iter().take(n).enumerate() {
+        let r = service_row(i);
+        p.text(r.x + 12, r.y + 7, s.name.as_str(), TEXT_BRIGHT);
+        p.dot(r.x + 200, r.y + 12, s.running);
+        p.text(r.x + 214, r.y + 7, s.state, if s.running { TEXT_BRIGHT } else { GREY });
+        p.text(r.x + 360, r.y + 7, if s.at_boot { "yes" } else { "no" }, DIM);
+        p.button(service_button(i), if s.running { "stop" } else { "start" }, false);
+    }
+    if n == 0 {
+        p.text(t.x + 12, t.y + 32, "no services", GREY);
+    }
+    p.foot("services live in /jiro/system/services", "");
+}
+
+fn about(p: &mut Page, v: &View) {
+    let f = v.facts;
+    let (ox, oy) = (p.o.x, p.o.y);
+    p.c.mask(ox + PX, oy + ROWS_Y - 2, &p.a.logo_40, WHITE, 255);
+    p.c.text_2x(ox + PX + 56, oy + ROWS_Y - 4, "jiro 0.1", WHITE, &p.a.font);
+    p.text(PX + 56, ROWS_Y + 28, "an operating system written from scratch", DIM);
+    p.fill(Rect::new(PX, ROWS_Y + 56, PR - PX, 1), DARK_LINE);
+    let mut mem = Buf::<32>::new();
+    let _ = write!(mem, "{} MiB · {} MiB used", f.memory_total >> 20, f.memory_used >> 20);
+    let mut screen = Buf::<32>::new();
+    let _ = write!(screen, "{}x{} · {}", f.screen.0, f.screen.1, f.display);
+    let mut disk = Buf::<48>::new();
+    let _ = write!(disk, "{} · {} of {} MiB used", f.disk, f.disk_used >> 20, f.disk_total >> 20);
+    let mut up = Buf::<16>::new();
+    let mins = f.uptime_ms / 60_000;
+    let _ = if mins < 60 { write!(up, "{} min", mins) } else { write!(up, "{} h {} min", mins / 60, mins % 60) };
+    p.pairs(
+        ROWS_Y + 64,
+        &[
+            ("kernel", "kiro 0.1"),
+            ("cpu", if f.cpu.is_empty() { "x86_64" } else { f.cpu }),
+            ("memory", mem.as_str()),
+            ("screen", screen.as_str()),
+            ("disk", disk.as_str()),
+            ("boot", if f.uefi { "uefi" } else { "bios" }),
+            ("uptime", up.as_str()),
+        ],
+    );
+    p.foot("made with care, line by line", "");
+}

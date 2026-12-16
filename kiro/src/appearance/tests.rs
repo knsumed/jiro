@@ -22,3 +22,43 @@ fn red_until_changed() {
     assert_eq!(accent(), 0x123456, "no stray alpha byte");
     set_accent(RED);
 }
+
+#[test]
+fn the_look_from_the_file() {
+    let l = Look::parse(b"accent 3a7bd5\nwallpaper grid\n");
+    assert_eq!((l.accent, l.wall), (0x3a7bd5, Wall::Grid));
+    let l = Look::parse(b"wallpaper /jiro/home/pictures/sea.png\n");
+    assert_eq!((l.accent, l.wall, l.picture()), (RED, Wall::Picture, "/jiro/home/pictures/sea.png"));
+    assert_eq!(Look::parse(b"wallpaper picture\n").wall, Wall::Pylon, "a picture needs a path");
+    assert_eq!(Look::parse(b"wallpaper sea.png\n").wall, Wall::Pylon, "absolute paths only");
+    assert_eq!(Look::parse(b"").wall, Wall::Pylon);
+    let long = format!("wallpaper /{}\n", "a".repeat(PICTURE_MAX));
+    assert_eq!(Look::parse(long.as_bytes()).wall, Wall::Pylon);
+    assert_eq!(Look::parse(b"wallpaper /a b.png\n").wall, Wall::Pylon, "no spaces");
+}
+
+#[test]
+fn the_look_goes_back_to_the_file() {
+    let mut l = Look::new();
+    l.accent = 0x2aa6ad;
+    l.wall = Wall::Solid;
+    let mut out = [0u8; FILE_MAX];
+    let n = l.write(&mut out);
+    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper solid\n");
+    assert_eq!(Look::parse(&out[..n]), l);
+    assert!(l.set_picture("/jiro/home/pictures/x.jpg"));
+    let n = l.write(&mut out);
+    assert_eq!(Look::parse(&out[..n]), l);
+    let longest = format!("/{}", "b".repeat(PICTURE_MAX - 1));
+    assert!(l.set_picture(&longest));
+    let n = l.write(&mut out);
+    assert_eq!(Look::parse(&out[..n]), l, "the longest path fits the file");
+}
+
+#[test]
+fn the_wall_now() {
+    assert_eq!(wall(), Wall::Pylon);
+    set_wall(Wall::Picture);
+    assert_eq!(wall(), Wall::Picture);
+    set_wall(Wall::Pylon);
+}
