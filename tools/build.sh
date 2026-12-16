@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a jiro boot image: stage 1 (512 B) + stage 2 (2 KiB) + kiro (128 KiB max),
+# Builds a jiro boot image: stage 1 (512 B) + stage 2 (2 KiB) + kiro (384 KiB max),
 # and the jfs data disk build/jiro-disk.img (root/ + the compiled programs).
 #   IMG=build/jiro.img (default)   KIRO_FEATURES=panic-test (optional)
 set -euo pipefail
@@ -35,7 +35,7 @@ if [ -n "${KIRO_FEATURES:-}" ]; then features=(--features "$KIRO_FEATURES"); fi
 (cd kiro && cargo build --release --target x86_64-unknown-none --quiet "${features[@]}")
 objcopy -O binary kiro/target/x86_64-unknown-none/release/kiro build/kiro.bin
 
-KIRO_MAX=131072
+KIRO_MAX=393216
 size=$(stat -c %s build/kiro.bin)
 if [ "$size" -gt "$KIRO_MAX" ]; then
   echo "error: kiro is $size bytes, jiro-boot loads at most $KIRO_MAX" >&2

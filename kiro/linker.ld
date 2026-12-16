@@ -9,7 +9,7 @@ SECTIONS {
         *(.bss .bss.* COMMON)
         __bss_end = .;
     }
-    /* Boot page tables live at 0x70000 and the stack top is 0x90000. */
-    ASSERT(__bss_end <= 0x70000, "kiro .bss reaches 0x70000")
+    /* Boot page tables live at 0x80000 and the stack top is 0x98000. */
+    ASSERT(__bss_end <= 0x80000, "kiro .bss reaches 0x80000")
     /DISCARD/ : { *(.eh_frame*) *(.comment) }
 }

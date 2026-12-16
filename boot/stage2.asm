@@ -4,11 +4,11 @@
 bits 16
 org 0x8000
 
-PML4 equ 0x70000
-PDPT equ 0x71000
-PD   equ 0x72000
+PML4 equ 0x80000
+PDPT equ 0x81000
+PD   equ 0x82000
 KIRO equ 0x10000
-STACK_TOP equ 0x90000
+STACK_TOP equ 0x98000
 BOOT_INFO equ 0x5000
 
 stage2:
@@ -51,8 +51,8 @@ stage2:
     and al, 0xFE
     out 0x92, al
 
-    ; Zero 3 pages of page tables at 0x70000 (segment 0x7000).
-    mov ax, 0x7000
+    ; Zero 3 pages of page tables at 0x80000 (segment 0x8000).
+    mov ax, 0x8000
     mov es, ax
     xor di, di
     xor eax, eax
