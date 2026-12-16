@@ -1,0 +1,24 @@
+use super::*;
+
+#[test]
+fn the_accent_comes_from_the_file() {
+    assert_eq!(parse(b"accent 3a7bd5\n"), Some(0x3a7bd5));
+    assert_eq!(parse(b"theme dark\naccent 00FF88\nfont 13\n"), Some(0x00ff88));
+    assert_eq!(parse(b"accent 3a7bd5\naccent 112233\n"), Some(0x112233), "the last one wins");
+    assert_eq!(parse(b"accent red\n"), None);
+    assert_eq!(parse(b"accent 3a7bd"), None);
+    assert_eq!(parse(b"accent 3a7bd5ff"), None);
+    assert_eq!(parse(b"accent +3a7bd"), None);
+    assert_eq!(parse(b""), None);
+    assert_eq!(parse(&[0xff, 0xfe]), None);
+}
+
+#[test]
+fn red_until_changed() {
+    assert_eq!(accent(), RED);
+    set_accent(0x3a7bd5);
+    assert_eq!(accent(), 0x3a7bd5);
+    set_accent(0xff00_0000 | 0x123456);
+    assert_eq!(accent(), 0x123456, "no stray alpha byte");
+    set_accent(RED);
+}

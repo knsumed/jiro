@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod account;
+pub mod appearance;
 pub mod bootinfo;
 pub mod clock;
 pub mod desktop;
@@ -10,6 +11,7 @@ pub mod gfx;
 pub mod jsh;
 pub mod jyu;
 pub mod keyboard;
+pub mod login;
 pub mod memory;
 pub mod mixer;
 pub mod mouse;

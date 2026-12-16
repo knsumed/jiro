@@ -16,7 +16,7 @@ mod tests;
 
 pub const PATH: &str = "/jiro/system/account.txt";
 /// Rounds for a new account.
-pub const ROUNDS: u32 = 20000;
+pub const ROUNDS: u32 = 200_000;
 pub const MIN_ROUNDS: u32 = 1000;
 pub const MAX_ROUNDS: u32 = 1_000_000;
 pub const MAX_NAME: usize = 16;

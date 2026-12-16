@@ -10,7 +10,9 @@ use kiro::jsh::{Effect, Program, Shell};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
+use kiro::account::{self, Account};
 use kiro::keyboard::{Decoder, Key};
+use kiro::login::Login;
 use kiro::tasks::Outcome;
 
 use crate::console::{self, Out};
@@ -33,6 +35,9 @@ pub struct Jyu {
     prompt_row: usize,
     /// Tabs pressed in a row on an ambiguous word (the second one lists matches).
     tabs: u8,
+    /// In text mode, until the password is given: the login and the
+    /// account (`None`: damaged, no one gets in).
+    locked: Option<(Login, Option<Account>)>,
 }
 
 impl Jyu {
@@ -51,13 +56,14 @@ impl Jyu {
             pending_len: 0,
             prompt_row: 0,
             tabs: 0,
+            locked: None,
         }
     }
 
     /// Handles what happened while jsh waited: keys, and programs' output
     /// over the prompt.
     pub fn poll(&mut self) {
-        if console::take_redraw() {
+        if console::take_redraw() && self.locked.is_none() {
             self.prompt();
         }
         loop {
@@ -82,7 +88,52 @@ impl Jyu {
                     None => continue,
                 }
             };
-            self.on_key(key);
+            if self.locked.is_some() {
+                self.login_key(key);
+            } else {
+                self.on_key(key);
+            }
+        }
+    }
+
+    /// Asks for the password of `account` before jsh takes any command.
+    pub fn lock(&mut self, account: Option<Account>) {
+        let name = account.as_ref().map(|a| a.name());
+        self.locked = Some((Login::new(name), account));
+        let screen = console::screen();
+        let line = match name {
+            Some(n) => {
+                let _ = write!(screen, "jiro login: {}\npassword: ", n);
+                n
+            }
+            None => {
+                screen.write_str("jiro login: the account file is damaged - no one can log in\n");
+                "(damaged)"
+            }
+        };
+        serial::write_str("jiro login: ");
+        serial::write_str(line);
+        serial::write_str("\n");
+    }
+
+    /// A key while locked: no echo; Enter checks the password.
+    fn login_key(&mut self, key: Key) {
+        let Some((login, account)) = &mut self.locked else { return };
+        if !login.key(key, sched::now_ms()) {
+            return;
+        }
+        let right = account.as_ref().is_some_and(|a| account::check(a, login.password()));
+        login.clear();
+        let screen = console::screen();
+        if right {
+            screen.write_str("\n");
+            serial::write_str("login: ok\n");
+            self.locked = None;
+            self.prompt();
+        } else {
+            login.wrong(sched::now_ms());
+            screen.write_str("\nwrong password - try again\npassword: ");
+            serial::write_str("login: wrong password\n");
         }
     }
 

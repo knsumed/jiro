@@ -535,6 +535,46 @@ serial_has hostile "/jiro/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
+# login: a disk with an account (pao, password jiro-test). The desktop
+# waits behind the login; a wrong password turns the field red and keys
+# wait 2 s; programs and jsh cannot read the account file. Then the same in
+# text mode, where jyu asks for the password.
+rm -rf build/login-root && cp -r build/root build/login-root
+build/jxrun build/jlc3.jx tests/login/peek.jl build/login-root/jiro/system/programs/peek.jx
+python3 -c '
+import hashlib, sys
+salt = bytes(range(16))
+h = hashlib.pbkdf2_hmac("sha256", b"jiro-test", salt, 200000).hex()
+open(sys.argv[1], "w").write(f"jiro account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+  build/login-root/jiro/system/account.txt
+# The accent chosen in the settings: blue in place of red.
+printf 'accent 3a7bd5\n' > build/login-root/jiro/system/appearance.txt
+rm -f build/login-disk.img
+jfs/target/release/mkjfs build/login-disk.img build/login-root >/dev/null
+cp build/login-disk.img build/login-text-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img login shot:login-box \
+  $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "jiro-test") pause4 \
+  $(keys "run peek" "cat /jiro/system/account.txt") $(mouse 40,780 click shot:login-menu)
+pixel login-box 640 183 3a7bd5
+pixel login-wrong 512 354 3a7bd5
+pixel login-box 512 354 d9d9d9
+serial_has login "jsh> run peek"
+serial_has login "peek: refused"
+serial_has login "cat: the account file is private"
+pixel login-menu 200 319 0d0d0d
+if grep -q "wrongpass" build/login.serial; then echo "FAIL [login] the password reached jsh"; ok=0
+else echo "PASS [login] the password never reaches jsh"; fi
+# shellcheck disable=SC2046
+BOOT_WAIT=2 BOOT_DISK=build/login-text-disk.img boot build/jiro.img login-text $(keys "help") pause6 \
+  $(keys "jiro-test") pause4 $(keys "help")
+serial_has login-text "login: wrong password"
+serial_has login-text "login: ok"
+n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
+if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
+else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
+serial_has login-text "jiro login: pao"
+
 # Leave the normal kiro build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null
 [ "$ok" = 1 ]

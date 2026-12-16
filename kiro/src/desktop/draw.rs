@@ -14,7 +14,7 @@ pub const TEXT_BRIGHT: Color = 0xe6e6e6;
 pub const WHITE: Color = 0xffffff;
 pub const DIM: Color = 0x8a8a8a;
 pub const GREY: Color = 0x5a5a5a;
-pub const ACCENT: Color = 0xe8331c;
+pub use crate::appearance::accent;
 pub const PANEL: Color = 0x0d0d0d;
 pub const TITLE_BG: Color = 0x151515;
 pub const BUTTON_BG: Color = 0x1e1e1e;
@@ -117,22 +117,22 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
 }
 
 /// The mockup is 1440x900: its x and y, on this screen.
-fn sx(v: i32) -> i32 {
+pub fn sx(v: i32) -> i32 {
     v * w() / 1440
 }
 
-fn sy(v: i32) -> i32 {
+pub fn sy(v: i32) -> i32 {
     v * h() / 900
 }
 
 /// A length that keeps its shape (the sun, the steel).
-fn sc(v: i32) -> i32 {
+pub fn sc(v: i32) -> i32 {
     v * w().min(h() * 1440 / 900) / 1440
 }
 
-fn wallpaper(c: &mut Canvas, a: &Assets) {
+pub fn wallpaper(c: &mut Canvas, a: &Assets) {
     c.gradient_v(Rect::new(0, 0, w(), h()), &[(0, BG_TOP), (55, BG_MID), (100, BG_BOTTOM)]);
-    c.disc(sx(1176), sy(140), sc(56), ACCENT);
+    c.disc(sx(1176), sy(140), sc(56), accent());
     let q = |c: &mut Canvas, p: [i32; 6], col: Color| {
         c.quad((sx(p[0]), sy(p[1])), (sx(p[2]), sy(p[3])), (sx(p[4]), sy(p[5])), col)
     };
@@ -193,7 +193,7 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     let t = w.title_bar();
     c.fill(t, TITLE_BG);
     c.fill(Rect::new(f.x + 1, t.bottom(), f.w - 2, 1), LINE);
-    c.fill(Rect::new(t.x + 8, t.y + 9, 6, 6), if focused { ACCENT } else { GREY });
+    c.fill(Rect::new(t.x + 8, t.y + 9, 6, 6), if focused { accent() } else { GREY });
     let clip = c.clip();
     c.set_clip(clip.intersect(w.title_text()));
     c.text(t.x + 22, t.y + 4, w.title.as_str(), if focused { TEXT } else { DIM }, &a.font);
@@ -257,11 +257,11 @@ fn menu(c: &mut Canvas, a: &Assets, hover: Option<Row>) {
     let [restart, shut] = footer_buttons();
     for (r, label, icon, border, row) in [
         (restart, "restart", &a.restart, LINE, Row::Restart),
-        (shut, "shut down", &a.shutdown, ACCENT, Row::ShutDown),
+        (shut, "shut down", &a.shutdown, accent(), Row::ShutDown),
     ] {
         c.fill(r, if hover == Some(row) { 0x1c1c1c } else { BLACK });
         c.frame(r, border);
-        let icon_colour = if row == Row::ShutDown { ACCENT } else { TEXT_BRIGHT };
+        let icon_colour = if row == Row::ShutDown { accent() } else { TEXT_BRIGHT };
         c.mask(r.x + 12, r.y + 8, icon, icon_colour, 255);
         c.text(r.x + 32, r.y + 6, label, TEXT_BRIGHT, &a.font);
     }
@@ -275,7 +275,7 @@ fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status) {
     let j = jiro_button();
     c.fill(Rect::new(j.x, j.y + 1, j.w - 1, j.h - 1), if d.menu_open { 0x2a2a2a } else { BUTTON_BG });
     c.fill(Rect::new(j.right() - 1, j.y, 1, j.h), LINE);
-    c.fill(Rect::new(j.x, j.y - 1, j.w - 1, 2), ACCENT);
+    c.fill(Rect::new(j.x, j.y - 1, j.w - 1, 2), accent());
     c.mask(10, j.y + 6, &a.logo_24, WHITE, 255);
     c.text(42, j.y + 10, "jiro", WHITE, &a.font);
     // Windows.
@@ -298,7 +298,7 @@ fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status) {
         let end = c.text(r.x + 32, r.y + 5, w.title.as_str(), fg, &a.font);
         c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
         if active {
-            c.fill(Rect::new(end + 8, r.y + 11, 5, 5), ACCENT);
+            c.fill(Rect::new(end + 8, r.y + 11, 5, 5), accent());
         }
         c.set_clip(clip);
     }

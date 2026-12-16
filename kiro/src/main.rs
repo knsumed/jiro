@@ -138,8 +138,22 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     } else {
         let _ = writeln!(log, "sound: no sound card");
     }
+    // The accent colour chosen in the settings (red if none).
+    let mut look = [0u8; 256];
+    if let Ok(n) = disk::files().read(kiro::appearance::PATH, 0, &mut look) {
+        if let Some(c) = kiro::appearance::parse(&look[..n]) {
+            kiro::appearance::set_accent(c);
+        }
+    }
+    // The account, if this jiro has one: then no one gets past the login
+    // without its password.
+    let account = read_account();
+    let gate = account.map(|a| {
+        let name = a.as_ref().ok().map(|a| a.name());
+        ui::Gate::Login(kiro::login::Login::new(name), a.ok())
+    });
     let in_cells = extra.fb.is_some();
-    let graphics = ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0));
+    let graphics = ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0), gate);
     if graphics.0 && !in_cells {
         log.0 = ui::screen(log.0.position());
     }
@@ -167,13 +181,28 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);
     let mut jyu = term::Jyu::new();
-    jyu.prompt();
+    match account {
+        // In text mode jyu asks for the password itself.
+        Some(a) if !graphics.0 => jyu.lock(a.ok()),
+        _ => jyu.prompt(),
+    }
     // Task 0: jsh. It sleeps while it waits for keys, and programs run.
     loop {
         ui::poll();
         jyu.poll();
         hajime::poll();
         sched::wait_input(ui::next_due(hajime::next_due()));
+    }
+}
+
+/// The account file: `None` if there is none, `Some(Err)` if it cannot be
+/// read or is damaged (no one gets in then).
+fn read_account() -> Option<Result<kiro::account::Account, kiro::account::Damaged>> {
+    let mut buf = [0u8; kiro::account::FILE_MAX + 1];
+    match disk::files().read(kiro::account::PATH, 0, &mut buf) {
+        Err(jfs::Error::NotFound) => None,
+        Ok(n) => Some(kiro::account::parse(&buf[..n])),
+        Err(_) => Some(Err(kiro::account::Damaged)),
     }
 }
 

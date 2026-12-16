@@ -41,8 +41,8 @@ fn the_empty_desktop() {
     render(&mut px, &Desktop::new(), full());
     assert_eq!(at(&px, 640, 790), PANEL, "taskbar");
     assert_eq!(at(&px, 640, h() - TASKBAR_H), LINE, "taskbar top line");
-    assert_eq!(at(&px, 40, h() - TASKBAR_H - 1), ACCENT, "red line over the jiro button");
-    assert_eq!(at(&px, sc(1176), sc(140)), ACCENT, "the sun");
+    assert_eq!(at(&px, 40, h() - TASKBAR_H - 1), accent(), "red line over the jiro button");
+    assert_eq!(at(&px, sc(1176), sc(140)), accent(), "the sun");
     assert_eq!(at(&px, 300, 2), BG_TOP);
     assert!(!px.contains(&0x123456), "every pixel drawn");
     assert!(!px.contains(&0x00FF00), "no window, no content");
@@ -59,7 +59,7 @@ fn a_window_and_its_content() {
     assert_eq!(at(&px, c.x, c.y), 0x00FF00);
     assert_eq!(at(&px, c.right() - 1, c.bottom() - 1), 0x00FF00);
     assert_eq!(at(&px, w.frame.x, w.frame.y), LINE);
-    assert_eq!(at(&px, w.title_bar().x + 10, w.title_bar().y + 11), ACCENT, "focused dot");
+    assert_eq!(at(&px, w.title_bar().x + 10, w.title_bar().y + 11), accent(), "focused dot");
     let close = w.buttons()[2];
     assert_eq!(at(&px, close.x, close.y), LINE);
 }
@@ -74,7 +74,7 @@ fn the_menu() {
     let m = menu_rect();
     assert_eq!(at(&px, 200, m.y + 3), PANEL);
     assert_eq!(at(&px, m.right() - 1, m.y + 100), LINE, "right border");
-    assert_eq!(at(&px, footer_buttons()[1].x, footer_buttons()[1].y + 5), ACCENT, "shut down border");
+    assert_eq!(at(&px, footer_buttons()[1].x, footer_buttons()[1].y + 5), accent(), "shut down border");
 }
 
 #[test]

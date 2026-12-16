@@ -16,7 +16,9 @@ use core::ptr::addr_of_mut;
 use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use kiro::desktop::{self, Action, Desktop, Item, Kind, Owner, Window};
 use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
+use kiro::account::{self, Account};
 use kiro::keyboard::Key;
+use kiro::login::{self, Login, Power};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
@@ -104,7 +106,17 @@ const PALETTE: [Color; 16] = [
     0x60ffff, 0xe8331c, 0xff60ff, 0xffff60, 0xe6e6e6,
 ];
 
+/// A screen in front of the desktop, that takes every key and click until
+/// it lets the user in.
+pub enum Gate {
+    /// The account (`None`: its file is damaged and no one gets in).
+    Login(Login, Option<Account>),
+}
+
 struct Ui {
+    gate: Option<Gate>,
+    /// The mouse button, as last seen while a gate is up.
+    button: bool,
     desktop: Desktop,
     assets: Assets,
     mouse: Decoder,
@@ -145,6 +157,7 @@ pub fn init(
     ram: &[kiro::memory::MemRegion],
     given: Option<kiro::bootinfo::Framebuffer>,
     text: Option<&Screen>,
+    gate: Option<Gate>,
 ) -> (bool, bool) {
     if let Some(text) = text {
         // SAFETY: nothing else uses CELLS yet.
@@ -161,6 +174,8 @@ pub fn init(
     let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
     let now = rtc::now();
     let ui = Ui {
+        gate,
+        button: false,
         desktop,
         assets: Assets::load(),
         mouse: Decoder::new(),
@@ -259,8 +274,18 @@ pub fn poll() {
     while let Some(b) = irq::next_mouse_byte() {
         let Some(p) = ui.mouse.feed(b) else { continue };
         let (x, y) = ui.desktop.pointer;
-        let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, now);
         moved = true;
+        if ui.gate.is_some() {
+            let (x, y) = ((x + p.dx as i32).clamp(0, desktop::w() - 1), (y + p.dy as i32).clamp(0, desktop::h() - 1));
+            ui.desktop.pointer = (x, y);
+            let pressed = p.left && !ui.button;
+            ui.button = p.left;
+            if pressed {
+                gate_click(ui, x, y);
+            }
+            continue;
+        }
+        let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, now);
         act(ui, action);
     }
     if now >= ui.next_clock {
@@ -270,6 +295,9 @@ pub fn poll() {
             ui.time = t.time();
             ui.date = t.date();
             ui.desktop.damage(desktop::clock_rect());
+            if ui.gate.is_some() {
+                ui.desktop.damage(login::clock());
+            }
         }
     }
     if sound::volume() != ui.volume {
@@ -338,6 +366,10 @@ fn render(ui: &mut Ui, r: Rect) {
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
     };
+    if let Some(Gate::Login(l, _)) = &ui.gate {
+        login::draw(&mut back, &ui.assets, l, status.time, status.date);
+        return;
+    }
     let assets = &ui.assets;
     let focused = ui.desktop.focused();
     let apps = &ui.apps;
@@ -423,13 +455,9 @@ fn act(ui: &mut Ui, action: Action) {
             type_for_jsh(ui, "cd /jiro/system\nls\n");
         }
         Action::Open(_) => {}
-        Action::Restart => unsafe { outb(0x64, 0xFE) },
+        Action::Restart => restart(),
         Action::ShutDown => {
-            // QEMU (new and old) and Bochs; real machines need ACPI (later).
-            unsafe {
-                outw(0x604, 0x2000);
-                outw(0xB004, 0x2000);
-            }
+            shut_down();
             open_jyu(ui);
             crate::console::program_write("shut down: not supported on this machine\n");
         }
@@ -538,10 +566,14 @@ pub fn task_ended(task: u32) {
 /// A key typed while a program's window has the focus goes to it. True if
 /// it did. Ctrl+C always stays with jsh, so the user can stop a program.
 pub fn key(k: Key) -> bool {
+    let Some(ui) = ui() else { return false };
+    if ui.gate.is_some() {
+        gate_key(ui, k);
+        return true;
+    }
     if k == Key::CtrlC {
         return false;
     }
-    let Some(ui) = ui() else { return false };
     let Some(id) = ui.desktop.focused() else { return false };
     let Some(app) = app_of_window(ui, id) else { return false };
     let code = match k {
@@ -561,4 +593,55 @@ pub fn key(k: Key) -> bool {
     };
     app.push(EV_KEY | code);
     true
+}
+
+/// A key for the gate. A right password opens the desktop.
+fn gate_key(ui: &mut Ui, k: Key) {
+    match &mut ui.gate {
+        Some(Gate::Login(l, account)) => {
+            if l.key(k, sched::now_ms()) {
+                let right = account.as_ref().is_some_and(|a| account::check(a, l.password()));
+                l.clear();
+                if right {
+                    crate::serial::write_str("login: ok\n");
+                    open_desktop(ui);
+                    return;
+                }
+                crate::serial::write_str("login: wrong password\n");
+                l.wrong(sched::now_ms());
+            }
+            ui.desktop.damage(login::area());
+        }
+        None => {}
+    }
+}
+
+fn gate_click(ui: &mut Ui, x: i32, y: i32) {
+    if let Some(Gate::Login(l, _)) = &ui.gate {
+        match l.click(x, y) {
+            Some(Power::Restart) => restart(),
+            Some(Power::ShutDown) => shut_down(),
+            None => {}
+        }
+    }
+}
+
+/// The gate goes and the whole desktop is drawn.
+fn open_desktop(ui: &mut Ui) {
+    ui.gate = None;
+    ui.button = false;
+    ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
+}
+
+fn restart() {
+    unsafe { outb(0x64, 0xFE) };
+}
+
+/// QEMU (new and old) and Bochs; real machines need ACPI (later). Returns
+/// if the machine is still on.
+fn shut_down() {
+    unsafe {
+        outw(0x604, 0x2000);
+        outw(0xB004, 0x2000);
+    }
 }
