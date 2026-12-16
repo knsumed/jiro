@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="230 230 276 276">
+  <title>jiro</title>
+  <defs><mask id="jiro-slit"><rect x="230" y="230" width="276" height="276" fill="#fff"/><rect x="361.5" y="390" width="13" height="40" fill="#000"/></mask></defs>
+  <g fill="none" stroke="#ffffff" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#jiro-slit)"/>
+    <path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"/>
+    <path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"/>
+    <path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"/>
+    <path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"/>
+  </g>
+  <g fill="#ffffff">
+    <circle cx="368" cy="357" r="22"/>
+    <circle cx="368" cy="265" r="13"/>
+    <circle cx="260" cy="418" r="13"/>
+    <circle cx="476" cy="418" r="13"/>
+  </g>
+</svg>
