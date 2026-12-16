@@ -15,7 +15,7 @@ use kiro::account::{self, Account};
 use kiro::keyboard::{Decoder, Key};
 use kiro::login::Login;
 use kiro::memory::PAGE;
-use kiro::screen::{nearest, PALETTE};
+use kiro::screen::{nearest, ACCENT_INDEX, PALETTE};
 use kiro::tasks::Outcome;
 
 use crate::console::{self, Out};
@@ -363,10 +363,12 @@ impl Write for Painted {
 
 impl Paint for Painted {
     fn paint(&mut self, s: Style) {
-        // The accent as the nearest of jyu's 16 colours (jiro's red is
-        // one of them). On VGA text, backgrounds 8-15 would blink.
+        // The accent: in the jyu window colour 12 is drawn in the accent
+        // itself; on VGA text, the nearest of the 16 colours. On VGA text,
+        // backgrounds 8-15 would blink.
         let attr = match s {
             Style::Text => 0x0F,
+            Style::Logo | Style::Key if self.graphics => ACCENT_INDEX,
             Style::Logo | Style::Key => nearest(kiro::appearance::accent(), PALETTE.len()),
             Style::Dim => 0x08,
             Style::Bright => 0x0F,

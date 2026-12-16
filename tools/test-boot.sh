@@ -539,24 +539,6 @@ serial_has hostile "/jiro/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
-# partition: the disk of an installed jiro, an MBR with the EFI partition
-# and jfs from sector 34816; kiro finds the jfs partition (BIOS boot here).
-python3 -c '
-import struct, sys
-disk = bytearray(64 << 20)
-def entry(kind, start, n):
-    return bytes([0, 0xFE, 0xFF, 0xFF, kind, 0xFE, 0xFF, 0xFF]) + struct.pack("<II", start, n)
-disk[446:478] = entry(0xEF, 2048, 32768) + entry(0x4A, 34816, len(disk) // 512 - 34816)
-disk[510:512] = b"\x55\xaa"
-jfs = open(sys.argv[1], "rb").read()
-disk[34816 * 512:34816 * 512 + len(jfs)] = jfs
-open(sys.argv[2], "wb").write(disk)' build/jiro-disk.img build/part-disk.img
-# shellcheck disable=SC2046
-BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
-BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 4 MiB, 34 files (partition 2)"
-serial_has partition "paint.jx"
-serial_has partition2 "kept"
 
 # login: a disk with an account (pao, password jiro-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys
@@ -578,13 +560,17 @@ cp build/login-disk.img build/login-text-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img login shot:login-box \
   $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "jiro-test") pause4 \
-  $(keys "run peek" "cat /jiro/system/account.txt") $(mouse 40,780 click shot:login-menu)
+  $(keys "run peek" "cat /jiro/system/account.txt" "jfetch") shot:login-jfetch $(mouse 40,780 click shot:login-menu)
 pixel login-box 640 183 3a7bd5
 pixel login-wrong 512 354 3a7bd5
 pixel login-box 512 354 d9d9d9
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
 serial_has login "cat: the account file is private"
+serial_has login "pao@jiro"
+serial_has login "theme: dark / #3a7bd5"
+if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
+else echo "PASS [login] jfetch shows only the name"; fi
 pixel login-menu 200 319 0d0d0d
 if grep -q "wrongpass" build/login.serial; then echo "FAIL [login] the password reached jsh"; ok=0
 else echo "PASS [login] the password never reaches jsh"; fi
@@ -597,6 +583,40 @@ n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
 else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
 serial_has login-text "jiro login: pao"
+
+# partition: the disk of an installed jiro, an MBR with the EFI partition
+# and jfs from sector 34816 (the login disk's files); kiro finds the jfs
+# partition (BIOS boot, text mode: jyu asks for the password). The same
+# disk without its account file lets no one in.
+part_disk() {
+  python3 -c '
+import struct, sys
+disk = bytearray(64 << 20)
+def entry(kind, start, n):
+    return bytes([0, 0xFE, 0xFF, 0xFF, kind, 0xFE, 0xFF, 0xFF]) + struct.pack("<II", start, n)
+disk[446:478] = entry(0xEF, 2048, 32768) + entry(0x4A, 34816, len(disk) // 512 - 34816)
+disk[510:512] = b"\x55\xaa"
+jfs = open(sys.argv[1], "rb").read()
+disk[34816 * 512:34816 * 512 + len(jfs)] = jfs
+open(sys.argv[2], "wb").write(disk)' "$1" "$2"
+}
+part_disk build/login-text-disk.img build/part-disk.img
+part_disk build/jiro-disk.img build/part-noaccount.img
+# shellcheck disable=SC2046
+BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "jiro-test") pause4 \
+  $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
+# shellcheck disable=SC2046
+BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
+  $(keys "cat /jiro/home/p.txt")
+serial_has partition "disk: 4 MiB, 37 files (partition 2)"
+serial_has partition "paint.jx"
+serial_has partition2 "kept"
+# shellcheck disable=SC2046
+BOOT_DISK=build/part-noaccount.img boot build/jiro.img partition-noaccount $(keys "ls")
+serial_has partition-noaccount "jiro login: (damaged)"
+screen_has partition-noaccount "jiro login: the account file is damaged - no one can log in"
+if grep -q "^jsh> ls" build/partition-noaccount.serial; then echo "FAIL [partition-noaccount] jsh ran"; ok=0
+else echo "PASS [partition-noaccount] jsh runs nothing"; fi
 
 # install: jiro.iso (UEFI, as a CD) installs itself on a blank 64 MiB IDE
 # disk: disk, account (pao, jiro-test), install, done. Then that disk

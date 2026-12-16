@@ -104,11 +104,16 @@ impl App {
     }
 }
 
-/// VGA colours, a little softer.
-const PALETTE: [Color; 16] = [
-    0x000000, 0x2040aa, 0x20aa40, 0x20a0a0, 0xaa2020, 0xaa20aa, 0xaa6020, 0xa8a8a8, 0x6a6a6a, 0x5070ff, 0x60ff60,
-    0x60ffff, 0xe8331c, 0xff60ff, 0xffff60, 0xe6e6e6,
-];
+/// A cell colour of jyu: the VGA colours, a little softer
+/// (`kiro::screen::PALETTE`), with jiro's red in the chosen accent.
+fn colour(i: u8) -> Color {
+    let i = i & 0xF;
+    if i == kiro::screen::ACCENT_INDEX {
+        draw::accent()
+    } else {
+        kiro::screen::PALETTE[i as usize]
+    }
+}
 
 /// A screen in front of the desktop, that takes every key and click until
 /// it lets the user in.
@@ -429,8 +434,8 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
             let (ch, attr) = (v as u8, (v >> 8) as u8);
             let x = origin.x + PAD_X + col as i32 * CELL_W;
             let y = origin.y + PAD_Y + row as i32 * CELL_H;
-            let bg = PALETTE[(attr >> 4) as usize & 0xF];
-            let mut fg = PALETTE[(attr & 0xF) as usize];
+            let bg = colour(attr >> 4);
+            let mut fg = colour(attr & 0xF);
             if prompt && col < PROMPT.len() && attr == 0x0F {
                 fg = 0x8f8f8f;
             }

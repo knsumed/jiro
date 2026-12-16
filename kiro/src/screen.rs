@@ -4,6 +4,9 @@
 pub const WIDTH: usize = 80;
 pub const HEIGHT: usize = 25;
 
+/// The colour that stands for jiro's accent (red, 0xe8331c, in `PALETTE`):
+/// the jyu window draws it in the accent chosen in the settings.
+pub const ACCENT_INDEX: u8 = 12;
 /// The 16 colours of a cell attribute as jyu draws them on the graphics
 /// screen: the VGA colours, a little softer (index 12 is jiro's red).
 pub const PALETTE: [u32; 16] = [
