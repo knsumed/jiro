@@ -125,7 +125,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     } else {
         let _ = writeln!(log, "sound: no sound card");
     }
-    let graphics = ui::init(process::frames(), &log.0);
+    let graphics = ui::init(process::frames(), regions, &log.0);
     if graphics.0 {
         log.0 = ui::screen(log.0.position());
     }

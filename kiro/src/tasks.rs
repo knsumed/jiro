@@ -68,13 +68,15 @@ pub struct Task {
     pub background: bool,
     /// Outcome of the task it waited for.
     pub result: Option<Outcome>,
+    /// When it started, in ms since boot (set by the scheduler).
+    pub started: u64,
     name: [u8; NAME_MAX],
     name_len: usize,
 }
 
 impl Task {
     const FREE: Task =
-        Task { state: State::Free, id: 0, parent: JSH, group: 0, background: false, result: None, name: [0; NAME_MAX], name_len: 0 };
+        Task { state: State::Free, id: 0, parent: JSH, group: 0, background: false, result: None, started: 0, name: [0; NAME_MAX], name_len: 0 };
 
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
@@ -142,6 +144,10 @@ impl Table {
         t.name_len = n;
         self.tasks[slot] = t;
         Some((slot, id))
+    }
+
+    pub fn set_started(&mut self, slot: usize, now: u64) {
+        self.tasks[slot].started = now;
     }
 
     pub fn set_ready(&mut self, slot: usize) {

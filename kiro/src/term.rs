@@ -67,7 +67,13 @@ impl Jyu {
                 self.pending_len -= 1;
                 k
             } else if let Some(b) = ui::take_typed() {
-                if b == b'\n' { Key::Enter } else { Key::Char(b as char) }
+                match b {
+                    b'\n' => Key::Enter,
+                    // The desktop clears the line first; nothing to clear.
+                    3 if self.editor.text().is_empty() => continue,
+                    3 => Key::CtrlC,
+                    _ => Key::Char(b as char),
+                }
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
                 match self.keys.feed(scancode) {

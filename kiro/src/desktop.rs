@@ -86,6 +86,13 @@ impl Window {
         Rect::new(self.frame.x + 1, self.frame.y + 1, self.frame.w - 2, TITLE_H)
     }
 
+    /// Where the title text may go: after the dot, before the buttons.
+    pub fn title_text(&self) -> Rect {
+        let t = self.title_bar();
+        let end = self.buttons()[0].x - 6;
+        Rect::new(t.x + 22, t.y, (end - t.x - 22).max(0), TITLE_H)
+    }
+
     /// Minimize, maximize, close, left to right.
     pub fn buttons(&self) -> [Rect; 3] {
         let close = Rect::new(self.frame.right() - 1 - 4 - BUTTON, self.frame.y + 1 + 4, BUTTON, BUTTON);
@@ -318,6 +325,16 @@ impl Desktop {
         Some(id)
     }
 
+    /// Like `add`, but the new window goes just below the top one, so it
+    /// does not take the keys (a program the user did not just start).
+    pub fn add_behind(&mut self, owner: Owner, kind: Kind, title: &str, w: i32, h: i32) -> Option<u32> {
+        let id = self.add(owner, kind, title, w, h)?;
+        if self.count > 1 {
+            self.order.swap(self.count - 1, self.count - 2);
+        }
+        Some(id)
+    }
+
     fn slot(&self, id: u32) -> Option<usize> {
         self.windows.iter().position(|w| matches!(w, Some(w) if w.id == id))
     }
@@ -399,10 +416,16 @@ impl Desktop {
     }
 
     /// The taskbar buttons of the windows, in the order they were opened.
+    /// When they do not all fit before the volume, each gets the same share.
     pub fn task_buttons(&self) -> impl Iterator<Item = (Rect, &Window)> + '_ {
-        let mut x = JIRO_BUTTON_W + 6;
+        let start = JIRO_BUTTON_W + 6;
+        let room = volume_rect().x - 4 - start;
+        let want: i32 = self.windows.iter().flatten().map(|w| task_button_w(w.title.as_str()) + 4).sum();
+        let n = self.windows.iter().flatten().count().max(1) as i32;
+        let share = if want > room { Some(room / n - 4) } else { None };
+        let mut x = start;
         self.windows.iter().flatten().map(move |w| {
-            let bw = task_button_w(w.title.as_str());
+            let bw = share.unwrap_or_else(|| task_button_w(w.title.as_str()));
             let r = Rect::new(x, H - TASKBAR_H + 5, bw, 26);
             x += bw + 4;
             (r, w)

@@ -161,6 +161,7 @@ pixel panic-gfx 330 205 ffffff
 # content is at 193,148 (320x240), its close button at 493..509,127..143.
 rm -rf build/graphics-root && cp -r build/root build/graphics-root
 build/jxrun build/jlc3.jx tests/graphics/winbad.jl build/graphics-root/jiro/system/programs/winbad.jx
+build/jxrun build/jlc3.jx tests/graphics/late.jl build/graphics-root/jiro/system/programs/late.jx
 rm -f build/graphics-disk.img
 jfs/target/release/mkjfs build/graphics-disk.img build/graphics-root >/dev/null
 # shellcheck disable=SC2046
@@ -168,10 +169,11 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img g
   $(mouse 40,780 click shot:g-menu 900,300 click shot:g-closed-menu \
     500,70 down 350,170 up pause1 shot:g-moved \
     803,170 click shot:g-gone 60,230 dclick shot:g-back \
-    40,780 click 60,657 click pause1 shot:g-home \
+    $(keys "xyz") 40,780 click 60,657 click pause1 shot:g-home \
     $(keys "run winbad") pause1 \
     40,780 click 100,494 click pause3 353,268 click 360,268 down 380,280 up pause1 shot:g-paint \
-    501,135 click pause1 shot:g-paint-closed)
+    501,135 click pause1 shot:g-paint-closed \
+    $(keys "go late") pause5 shot:g-late $(keys "where"))
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
 serial_has graphics "chime.wav  notes.txt  welcome.txt"
@@ -190,7 +192,9 @@ pixel g-gone 150 157 8a8a8a not
 pixel g-back 300 57 8a8a8a
 pixel g-back 400 300 000000
 serial_has graphics "jsh> cd /jiro/home"
-for line in "draw-before -1" "too-small -1" "too-wide -1" "negative -1" "ok 0" "second -1" \
+if grep -q "xyzcd" build/graphics.serial; then echo "FAIL [graphics] a desktop command joined a half-typed line"; ok=0
+else echo "PASS [graphics] desktop commands start on a clean line"; fi
+for line in "draw-before -1" "too-small -1" "too-wide -1" "negative -1" "narrow -1" "jyu-title -1" "ok 0" "second -1" \
   "short -1" "full 0" "event 0" "winbad done"; do
   serial_has graphics "$line"
 done
@@ -201,6 +205,10 @@ pixel g-paint 400 200 ffffff
 pixel g-paint 192 122 8a8a8a
 serial_has graphics "paint done"
 pixel g-paint-closed 400 200 ffffff not
+# A window opened 3.5 s after its program started goes behind jyu.
+serial_has graphics "late window 0"
+pixel g-late 312 70 e8331c
+serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;

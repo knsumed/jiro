@@ -37,7 +37,12 @@ const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
 const PROMPT: &[u8] = b"jsh> ";
 /// Program windows: at most this many, this large.
 const MAX_APPS: usize = 6;
+/// Narrower windows would have no room for their title and buttons.
+pub const APP_MIN_W: i64 = 120;
 pub const APP_MIN: i64 = 16;
+/// A window opened later than this after jsh started its program goes
+/// behind the focused one: a background program cannot take the keys.
+const FOCUS_MS: u64 = 3000;
 pub const APP_MAX_W: i64 = 640;
 pub const APP_MAX_H: i64 = 480;
 const EVENTS: usize = 32;
@@ -133,10 +138,10 @@ fn ui() -> Option<&'static mut Ui> {
 /// Switches to graphics if there is a framebuffer; `text` is the boot log
 /// so far. Returns (graphics on, mouse found). With graphics on, the boot
 /// log goes on in `screen`: the VGA text buffer is gone.
-pub fn init(frames: &mut FrameAllocator, text: &Screen) -> (bool, bool) {
+pub fn init(frames: &mut FrameAllocator, ram: &[kiro::memory::MemRegion], text: &Screen) -> (bool, bool) {
     // SAFETY: nothing else uses CELLS yet.
     text.copy_to(unsafe { &mut *addr_of_mut!(CELLS) });
-    if !fb::init(frames) {
+    if !fb::init(frames, ram) {
         return (false, false);
     }
     let has_mouse = ps2mouse::init();
@@ -198,16 +203,19 @@ pub fn take_typed() -> Option<u8> {
     Some(b)
 }
 
+/// Queues `s` for jsh, after a Ctrl+C (byte 3) that drops what the user
+/// had half typed. Nothing is queued unless all of it fits.
 fn type_for_jsh(ui: &mut Ui, s: &str) {
     if ui.typed_at == ui.typed_len {
         ui.typed_at = 0;
         ui.typed_len = 0;
     }
-    for &b in s.as_bytes() {
-        if ui.typed_len < ui.typed.len() {
-            ui.typed[ui.typed_len] = b;
-            ui.typed_len += 1;
-        }
+    if ui.typed_len + 1 + s.len() > ui.typed.len() {
+        return;
+    }
+    for &b in [3u8].iter().chain(s.as_bytes()) {
+        ui.typed[ui.typed_len] = b;
+        ui.typed_len += 1;
     }
     sched::wake_key();
 }
@@ -426,16 +434,24 @@ fn app_of_window(ui: &mut Ui, id: u32) -> Option<&mut App> {
     ui.apps.iter_mut().flatten().find(|a| a.win == Some(id))
 }
 
-fn app_of_task(task: u32) -> Option<&'static mut App> {
-    ui()?.apps.iter_mut().flatten().find(|a| a.task == task)
+fn app_of_task(ui: &mut Ui, task: u32) -> Option<&mut App> {
+    ui.apps.iter_mut().flatten().find(|a| a.task == task)
+}
+
+/// Titles a program may not use: they would pass for jyu.
+fn reserved_title(title: &str) -> bool {
+    title.trim_start().get(..3).is_some_and(|t| t.eq_ignore_ascii_case("jyu"))
 }
 
 /// Syscall `window(w, h, title)` from task `task`. False with no graphics
-/// screen, a second window, a size out of range, or no room.
+/// screen, a second window, a size out of range, a title starting with
+/// "jyu", or no room. The window takes the keys only if jsh started the
+/// program a moment ago.
 pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let Some(ui) = ui() else { return false };
-    if app_of_task(task).is_some()
-        || !(APP_MIN..=APP_MAX_W).contains(&w)
+    if app_of_task(ui, task).is_some()
+        || reserved_title(title)
+        || !(APP_MIN_W..=APP_MAX_W).contains(&w)
         || !(APP_MIN..=APP_MAX_H).contains(&h)
     {
         return false;
@@ -444,8 +460,13 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let pages = (w * h * 4) as u64;
     let pages = pages.div_ceil(PAGE);
     let Some(pixels) = process::frames().alloc_contiguous(pages) else { return false };
-    let kind = if title == "paint" { Kind::Paint } else { Kind::App };
-    let Some(win) = ui.desktop.add(Owner::Task(task), kind, title, w as i32, h as i32) else {
+    let kind = if sched::program_of(task) == Some("paint") { Kind::Paint } else { Kind::App };
+    let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
+        ui.desktop.add(Owner::Task(task), kind, title, w as i32, h as i32)
+    } else {
+        ui.desktop.add_behind(Owner::Task(task), kind, title, w as i32, h as i32)
+    };
+    let Some(win) = added else {
         let frames = process::frames();
         for k in 0..pages {
             frames.free(pixels + k * PAGE);
@@ -462,7 +483,8 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
 /// Syscall `draw(pixels)`: the window's new content, w * h pixels of 4
 /// bytes (blue, green, red, unused), row after row.
 pub fn draw_window(task: u32, data: &[u8]) -> bool {
-    let Some(app) = app_of_task(task) else { return false };
+    let Some(ui) = ui() else { return false };
+    let Some(app) = app_of_task(ui, task) else { return false };
     let Some(win) = app.win else { return false };
     let px = app.pixels();
     if data.len() < px.len() * 4 {
@@ -472,16 +494,14 @@ pub fn draw_window(task: u32, data: &[u8]) -> bool {
         *p = u32::from_le_bytes([b[0], b[1], b[2], 0]);
     }
     let r = Rect::new(0, 0, app.w, app.h);
-    if let Some(ui) = ui() {
-        ui.desktop.content_changed(win, r);
-    }
+    ui.desktop.content_changed(win, r);
     sched::wake_jsh();
     true
 }
 
 /// Syscall `event()`: the next event of `task`'s window; 0 if none.
 pub fn next_event(task: u32) -> u64 {
-    app_of_task(task).map_or(0, |a| a.pop())
+    ui().and_then(|ui| app_of_task(ui, task)).map_or(0, |a| a.pop())
 }
 
 /// Task `task` ended: its window goes.
@@ -500,8 +520,11 @@ pub fn task_ended(task: u32) {
 }
 
 /// A key typed while a program's window has the focus goes to it. True if
-/// it did.
+/// it did. Ctrl+C always stays with jsh, so the user can stop a program.
 pub fn key(k: Key) -> bool {
+    if k == Key::CtrlC {
+        return false;
+    }
     let Some(ui) = ui() else { return false };
     let Some(id) = ui.desktop.focused() else { return false };
     let Some(app) = app_of_window(ui, id) else { return false };

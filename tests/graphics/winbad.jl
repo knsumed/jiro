@@ -13,10 +13,12 @@ fn main() {
     show("too-small", window(8, 8, "small"));
     show("too-wide", window(700, 100, "wide"));
     show("negative", window(-5, 100, "neg"));
-    show("ok", window(100, 100, "winbad"));
-    show("second", window(100, 100, "again"));
+    show("narrow", window(100, 100, "narrow"));
+    show("jyu-title", window(200, 100, "jyu — jsh"));
+    show("ok", window(120, 100, "winbad"));
+    show("second", window(120, 100, "again"));
     show("short", draw(small));
-    let px: bytes = alloc(100 * 100 * 4);
+    let px: bytes = alloc(120 * 100 * 4);
     show("full", draw(px));
     show("event", event());
     print("winbad done\n");

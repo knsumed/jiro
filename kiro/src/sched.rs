@@ -94,6 +94,7 @@ pub enum SpawnError {
 /// its turn comes. `background`: jsh reports how it ends.
 pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
     let (slot, id) = table().spawn(current(), program.name(), background).ok_or(SpawnError::TooMany)?;
+    table().set_started(slot, now_ms());
     let s = &mut slots()[slot];
     match process::load(program, cwd) {
         Ok(space) => {
@@ -156,6 +157,19 @@ pub fn on_tick(from_program: bool) {
     if from_program {
         schedule();
     }
+}
+
+/// Task `id` was started by jsh itself (`run` or `go`, from the user or
+/// the desktop) less than `ms` ago: a window it opens may take the keys.
+pub fn started_by_jsh_within(id: u32, ms: u64) -> bool {
+    let t = table();
+    t.find_live(id).map(|s| t.get(s)).is_some_and(|t| t.parent == JSH && t.group == t.id && now_ms() - t.started < ms)
+}
+
+/// The program task `id` runs, if it lives.
+pub fn program_of(id: u32) -> Option<&'static str> {
+    let t = table();
+    t.find_live(id).map(|s| t.get(s).name())
 }
 
 pub fn wake_key() {

@@ -242,3 +242,36 @@ fn removing_the_dragged_window_stops_the_drag() {
     d.pointer(f.x + 60, f.y + 40, true, 0);
     d.pointer(f.x + 60, f.y + 40, false, 0);
 }
+
+#[test]
+fn a_window_added_behind_does_not_take_the_keys() {
+    let mut d = Desktop::new();
+    let a = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
+    let b = d.add_behind(Owner::Task(7), Kind::App, "sneaky", 200, 100).unwrap();
+    assert_eq!(d.focused(), Some(a));
+    d.raise(b);
+    assert_eq!(d.focused(), Some(b));
+}
+
+#[test]
+fn a_title_stays_in_its_title_bar() {
+    let mut d = Desktop::new();
+    let id = d.add(Owner::Task(1), Kind::App, "a long title for a window!", 120, 50).unwrap();
+    let w = *d.get(id).unwrap();
+    let t = w.title_text();
+    assert!(t.x >= w.frame.x && t.right() <= w.buttons()[0].x);
+    assert!(w.buttons()[0].x > w.frame.x + 22);
+}
+
+#[test]
+fn taskbar_buttons_stop_before_the_volume() {
+    let mut d = Desktop::new();
+    for i in 0..7 {
+        d.add(Owner::Task(i), Kind::App, "a long title for a window!", 120, 50).unwrap();
+    }
+    let v = volume_rect();
+    for (r, _) in d.task_buttons() {
+        assert!(r.right() <= v.x, "{:?} reaches the volume at {}", r, v.x);
+        assert!(r.w > 20);
+    }
+}

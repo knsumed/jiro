@@ -10,7 +10,7 @@ use kiro::desktop::{H, W};
 use kiro::gfx::{Canvas, Rect};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::paging::{PageTables, WRITABLE};
-use kiro::memory::PAGE;
+use kiro::memory::{overlaps_ram, MemRegion, PAGE};
 
 use crate::arch::{inw, outw};
 use crate::{pci, process};
@@ -31,24 +31,40 @@ fn reg(index: u16, v: u16) {
 }
 
 /// Finds the adapter and switches to 1280x800. False (text mode stays) if
-/// there is none or memory is short.
-pub fn init(frames: &mut FrameAllocator) -> bool {
+/// there is none, memory is short, or its memory window is not believable:
+/// not a memory BAR, smaller than the screen, or over RAM in `ram`.
+pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> bool {
     let Some(dev) = pci::find(0x1234, 0x1111) else { return false };
     let bar = dev.read(0x10);
+    let bytes = (PIXELS * 4) as u64;
+    // Memory space (bit 0 clear), 32-bit (bits 2:1 zero).
+    if bar & 0b111 != 0 {
+        return false;
+    }
     let phys = (bar & !0xF) as u64;
-    if bar & 1 != 0 || phys == 0 {
+    // Its size: write all ones and read back, with memory decoding off.
+    let command = dev.read(4);
+    dev.write(4, command & 0xFFFF & !0b10);
+    dev.write(0x10, 0xFFFF_FFFF);
+    let size = (!(dev.read(0x10) & !0xF)).wrapping_add(1) as u64;
+    dev.write(0x10, bar);
+    dev.write(4, command & 0xFFFF);
+    if phys == 0 || size < bytes || overlaps_ram(ram, phys, bytes) {
         return false;
     }
     unsafe { outw(INDEX, 0) };
     if unsafe { inw(DATA) } < 0xB0C0 {
         return false;
     }
-    let bytes = (PIXELS * 4) as u64;
     let pages = bytes.div_ceil(PAGE);
     let Some(back) = frames.alloc_contiguous(pages) else { return false };
     let mut tables = PageTables::from_root(process::kernel_root());
     for k in 0..pages {
         if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys + k * PAGE, WRITABLE).is_err() {
+            // The pages mapped so far stay (kernel only, never used).
+            for j in 0..pages {
+                frames.free(back + j * PAGE);
+            }
             return false;
         }
     }

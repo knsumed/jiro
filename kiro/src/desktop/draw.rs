@@ -184,7 +184,10 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     c.fill(t, TITLE_BG);
     c.fill(Rect::new(f.x + 1, t.bottom(), f.w - 2, 1), LINE);
     c.fill(Rect::new(t.x + 8, t.y + 9, 6, 6), if focused { ACCENT } else { GREY });
+    let clip = c.clip();
+    c.set_clip(clip.intersect(w.title_text()));
     c.text(t.x + 22, t.y + 4, w.title.as_str(), if focused { TEXT } else { DIM }, &a.font);
+    c.set_clip(clip);
     for (b, m) in w.buttons().iter().zip(&a.buttons) {
         c.fill(*b, BLACK);
         c.frame(*b, LINE);
@@ -279,11 +282,15 @@ fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status) {
             Kind::Paint => &a.bar[1],
             Kind::App => &a.bar[2],
         };
+        let clip = c.clip();
+        c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
         c.mask(r.x + 10, r.y + 6, icon, fg, 255);
         let end = c.text(r.x + 32, r.y + 5, w.title.as_str(), fg, &a.font);
+        c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
         if active {
             c.fill(Rect::new(end + 8, r.y + 11, 5, 5), ACCENT);
         }
+        c.set_clip(clip);
     }
     // Volume, clock, show desktop.
     let v = volume_rect();
