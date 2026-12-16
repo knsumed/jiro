@@ -9,7 +9,7 @@ A from-scratch operating system. Not based on Linux, Unix or BSD.
 - Language: **jiro-lang** (`jl`)
 - Target: x86_64, tested in QEMU
 
-Design: see `docs/superpowers/specs/2026-12-15-jiro-design.md`.
+Design: see `docs/superpowers/specs/2026-12-15-jiro-design.md`; what comes next: `docs/superpowers/specs/2026-12-16-jiro-roadmap.md`. License: MIT.
 
 ## Build and run
 
