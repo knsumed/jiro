@@ -35,6 +35,15 @@ pub enum Hop {
 }
 
 impl Stack {
+    /// Frees the pings nobody asked about for `ABANDON_MS`.
+    pub(super) fn ping_sweep(&mut self, now: u64) {
+        for p in self.pings.iter_mut() {
+            if p.state != FREE && now >= p.started.saturating_add(super::ABANDON_MS) {
+                p.state = FREE;
+            }
+        }
+    }
+
     /// Takes in one frame from the card.
     pub fn receive(&mut self, frame: &[u8], now_ms: u64) {
         let Some(e) = wire::eth(frame) else { return };

@@ -47,7 +47,11 @@ impl Cache {
             }
             return Find::Wait;
         }
-        *self.victim() = Entry { state: ASKED, ip, mac: [0; 6], asked: now, used: now };
+        // Every entry may be a request still waiting for its answer: then
+        // this address waits its turn, or with more next hops than entries
+        // they would push each other out and be asked for again forever.
+        let Some(e) = self.victim(now) else { return Find::Wait };
+        *e = Entry { state: ASKED, ip, mac: [0; 6], asked: now, used: now };
         Find::Ask
     }
 
@@ -56,26 +60,33 @@ impl Cache {
     pub fn learn(&mut self, ip: Ip, mac: Mac, now: u64, insert: bool) {
         let e = match self.e.iter_mut().position(|e| e.state != FREE && e.ip == ip) {
             Some(i) => &mut self.e[i],
-            None if insert => self.victim(),
+            None if insert => match self.victim(now) {
+                Some(e) => e,
+                None => return,
+            },
             None => return,
         };
         *e = Entry { state: KNOWN, ip, mac, asked: now, used: now };
     }
 
-    /// A free entry, or else the one used longest ago.
-    fn victim(&mut self) -> &mut Entry {
+    /// A free entry, or else the one used longest ago, but never a request
+    /// sent less than a second ago.
+    fn victim(&mut self, now: u64) -> Option<&mut Entry> {
+        let young = |e: &Entry| e.state == ASKED && now < e.asked.saturating_add(REASK_MS);
         let i = match self.e.iter().position(|e| e.state == FREE) {
             Some(i) => i,
-            None => (0..ENTRIES).min_by_key(|&i| self.e[i].used).unwrap_or(0),
+            None => (0..ENTRIES).filter(|&i| !young(&self.e[i])).min_by_key(|&i| self.e[i].used)?,
         };
-        &mut self.e[i]
+        Some(&mut self.e[i])
     }
 }
 
 impl Stack {
     pub(super) fn arp_in(&mut self, p: &[u8], now: u64) {
         let Some(a) = wire::arp(p) else { return };
-        if !self.bound || a.spa == [0; 4] || a.sha[0] & 1 != 0 || !self.unicast(a.spa) {
+        // Nobody else is at our address, and no card has a zero address.
+        let bogus = a.sha[0] & 1 != 0 || a.sha == [0; 6] || a.spa == self.cfg.ip;
+        if !self.bound || a.spa == [0; 4] || bogus || !self.unicast(a.spa) {
             return;
         }
         let to_us = a.tpa == self.cfg.ip;

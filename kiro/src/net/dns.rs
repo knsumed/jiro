@@ -144,6 +144,16 @@ pub fn answer(msg: &[u8], name: &[u8]) -> Option<Ip> {
 }
 
 impl Stack {
+    /// Frees the lookups nobody asked about for `ABANDON_MS`: their task
+    /// was stopped in the middle.
+    pub(super) fn dns_sweep(&mut self, now: u64) {
+        for l in self.lookups.iter_mut() {
+            if l.state != FREE && now >= l.started.saturating_add(super::ABANDON_MS) {
+                l.state = FREE;
+            }
+        }
+    }
+
     /// Starts looking up `name` (or reads a dotted address); returns its slot.
     pub fn lookup(&mut self, name: &str, now_ms: u64) -> Result<u8, Error> {
         let free = self.lookups.iter().position(|l| l.state == FREE);
@@ -152,6 +162,7 @@ impl Stack {
             self.lookups[i].state = DONE;
             self.lookups[i].failed = false;
             self.lookups[i].result = ip;
+            self.lookups[i].started = now_ms;
             return Ok(i as u8);
         }
         if !self.bound || self.cfg.dns == [0; 4] {

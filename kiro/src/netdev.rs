@@ -45,9 +45,8 @@ fn owners() -> &'static mut [u32; SOCKETS] {
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<[u8; 6]> {
     let e = E1000::init(frames, ram)?;
     let mac = e.mac();
-    let mut random = [0u8; 8];
-    crate::rng::bytes(&mut random);
-    let seed = u64::from_le_bytes(random) ^ u64::from_le_bytes([mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], 0, 0]);
+    let mut seed = [0u8; 32];
+    crate::rng::bytes(&mut seed);
     unsafe {
         Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), mac, seed);
         *addr_of_mut!(CARD) = Some(e);
@@ -64,12 +63,18 @@ pub fn config() -> Option<Config> {
 }
 
 /// Every timer tick, and while a syscall waits: frames in, frames out.
+/// The most frames one timer tick sends.
+const FRAMES_PER_TICK: usize = 64;
+
 pub fn poll() {
     let (Some(card), Some(stack)) = (card(), stack()) else { return };
     let now = sched::now_ms();
     card.receive(|f| stack.receive(f, now));
     let mut out = [0u8; 1514];
-    while let Some(n) = stack.transmit(now, &mut out) {
+    // This runs with interrupts off: whatever the stack wants, a bounded
+    // number of frames per tick; the rest goes at the next one.
+    for _ in 0..FRAMES_PER_TICK {
+        let Some(n) = stack.transmit(now, &mut out) else { break };
         if !card.send(&out[..n]) {
             break;
         }
@@ -137,6 +142,10 @@ fn owned(task: u32, sock: u64) -> Option<Socket> {
 pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     let port = u16::try_from(port).ok().filter(|&p| p != 0).ok_or(Error::BadArgument)?;
     configured()?;
+    // One task may not take every socket from the others.
+    if owners().iter().filter(|&&o| o == task).count() >= SOCKETS - 1 {
+        return Err(Error::Busy);
+    }
     let ip = address(host)?;
     let s = stack().ok_or(Error::NoNetwork)?.connect(ip, port, sched::now_ms())?;
     owners()[s.0 as usize] = task;

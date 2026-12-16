@@ -19,9 +19,15 @@ fn stack() -> Box<Stack> {
     unsafe {
         let p = alloc_zeroed(Layout::new::<Stack>()) as *mut Stack;
         assert!(!p.is_null());
-        Stack::init_in_place(p, MAC, 42);
+        Stack::init_in_place(p, MAC, seed(42));
         Box::from_raw(p)
     }
+}
+
+fn seed(n: u64) -> Seed {
+    let mut s = [0u8; 32];
+    s[..8].copy_from_slice(&n.to_le_bytes());
+    s
 }
 
 /// Every frame the stack wants to send at `now`.
@@ -94,14 +100,22 @@ fn arp_frame(op: u16, sha: Mac, spa: Ip, tpa: Ip) -> Vec<u8> {
 // DHCP
 
 fn dhcp_msg(xid: u32, kind: u8) -> Vec<u8> {
+    dhcp_msg_with(xid, kind, IP, GW, DNS)
+}
+
+/// A DHCP reply giving `yiaddr`, with `router` and `dns` in its options.
+fn dhcp_msg_with(xid: u32, kind: u8, yiaddr: Ip, router: Ip, dns: Ip) -> Vec<u8> {
     let mut m = vec![0u8; 240];
     m[..4].copy_from_slice(&[2, 1, 6, 0]);
     m[4..8].copy_from_slice(&xid.to_be_bytes());
-    m[16..20].copy_from_slice(&IP);
+    m[16..20].copy_from_slice(&yiaddr);
     m[28..34].copy_from_slice(&MAC);
     m[236..240].copy_from_slice(&COOKIE);
-    m.extend([53, 1, kind, 54, 4, 10, 0, 2, 2, 1, 4, 255, 255, 255, 0, 3, 4, 10, 0, 2, 2]);
-    m.extend([6, 4, 10, 0, 2, 3, 51, 4, 0, 1, 0x51, 0x80, 255]);
+    m.extend([53, 1, kind, 54, 4, 10, 0, 2, 2, 1, 4, 255, 255, 255, 0, 3, 4]);
+    m.extend(router);
+    m.extend([6, 4]);
+    m.extend(dns);
+    m.extend([51, 4, 0, 1, 0x51, 0x80, 255]);
     udp_frame(GW_MAC, GW, 67, [255; 4], 68, &m)
 }
 
@@ -874,14 +888,14 @@ fn udp_and_tcp_checksums_of_known_packets() {
 fn init_on_zeroed_memory_and_new() {
     unsafe {
         let p = alloc_zeroed(Layout::new::<Stack>()) as *mut Stack;
-        (*p).init(MAC, 7);
+        (*p).init(MAC, seed(7));
         let mut s = Box::from_raw(p);
         assert_eq!(sent(&mut s, 0).len(), 1, "a discover");
-        s.init(MAC, 8);
+        s.init(MAC, seed(8));
         assert_eq!(sent(&mut s, 0).len(), 1, "a discover again");
     }
     let t = std::thread::Builder::new().stack_size(16 << 20).spawn(|| {
-        let mut s = Stack::new(MAC, 1);
+        let mut s = Stack::new(MAC, seed(1));
         sent(&mut s, 0).len()
     });
     assert_eq!(t.unwrap().join().unwrap(), 1);
@@ -991,7 +1005,90 @@ fn hostile_dhcp_never_panics() {
         st.receive(&f, i * 3000 + 1);
         assert!(drain(&mut st, i * 3000 + 1).len() <= 1);
         if st.config().is_some() {
-            st.init(MAC, i);
+            st.init(MAC, seed(i));
         }
     }
+}
+
+// From the security review of M14.
+
+#[test]
+fn many_unknown_neighbours_do_not_make_transmit_loop() {
+    // 4 pings, 4 connections and a lookup: 9 addresses to ask ARP for, one
+    // more than the cache holds.
+    let mut s = bound_no_arp();
+    for i in 0..4 {
+        s.ping([10, 0, 2, 20 + i], 100).unwrap();
+        s.connect([10, 0, 2, 30 + i], PORT, 100).unwrap();
+    }
+    s.lookup("example.com", 100).unwrap();
+    let first = drain(&mut s, 100);
+    assert!(first.len() <= 9, "{} frames", first.len());
+    let again = drain(&mut s, 1100);
+    assert!(again.len() <= 9, "{} frames a second later", again.len());
+}
+
+#[test]
+fn arp_does_not_learn_our_own_address_or_a_zero_mac() {
+    let mut s = bound_no_arp();
+    s.receive(&arp_frame(2, [0; 6], GW, IP), 10);
+    s.ping(GW, 20).unwrap();
+    let out = sent(&mut s, 20);
+    assert!(matches!(out[0], Out::Arp(..)), "the zero MAC was not learnt: {out:?}");
+    s.receive(&arp_frame(1, HOST_MAC, IP, GW), 30);
+    assert!(sent(&mut s, 30).is_empty(), "no reply to someone claiming our address");
+}
+
+#[test]
+fn abandoned_lookups_and_pings_are_freed() {
+    let mut s = bound();
+    for i in 0..dns::SLOTS {
+        s.lookup(&format!("h{i}.example"), 0).unwrap();
+    }
+    while s.ping(GW, 0).is_ok() {}
+    assert_eq!(s.lookup("more.example", 1000), Err(Error::Busy));
+    drain(&mut s, 31_000);
+    assert!(s.lookup("more.example", 31_000).is_ok(), "lookups nobody asked about for 30 s are freed");
+    assert!(s.ping(GW, 31_000).is_ok(), "so are pings");
+}
+
+#[test]
+fn a_tiny_peer_mss_is_raised() {
+    let mut st = bound();
+    let s = st.connect(GW, PORT, 0).unwrap();
+    let syn = tcp_out(&mut st, 0)[0].0;
+    let synack = TcpHead { sport: PORT, dport: syn.sport, seq: PEER_ISN, ack: syn.seq.wrapping_add(1), flags: SYN | ACK, window: 65535, mss: 1 };
+    st.receive(&seg_head(&synack, &[]), 1);
+    tcp_out(&mut st, 1);
+    assert_eq!(st.send(s, &[7u8; 4000], 2), Ok(4000));
+    let out = tcp_out(&mut st, 2);
+    assert!(out.len() <= 8, "{} segments for 4000 bytes", out.len());
+    assert!(out.iter().all(|(_, d)| d.len() >= 536 || d.len() == 4000 % 536));
+}
+
+#[test]
+fn rogue_dhcp_values_are_not_used() {
+    let mut s = stack();
+    let (_, xid, _) = dhcp_sent(&sent(&mut s, 0)[0]);
+    s.receive(&dhcp_msg_with(xid, 2, [255; 4], GW, DNS), 5);
+    assert!(sent(&mut s, 5).iter().all(|o| dhcp_sent(o).0 == 1), "a broadcast address is not offered to us");
+    s.receive(&dhcp_msg_with(xid, 2, IP, [255; 4], [127, 0, 0, 1]), 2005);
+    sent(&mut s, 2005);
+    s.receive(&dhcp_msg_with(xid, 5, IP, [255; 4], [127, 0, 0, 1]), 2010);
+    let c = s.config().expect("bound");
+    assert_eq!((c.ip, c.gateway, c.dns), (IP, [0; 4], [0; 4]));
+    assert_eq!(s.lookup("example.com", 2020), Err(Error::NoNetwork));
+}
+
+#[test]
+fn ports_and_ids_do_not_follow_each_other() {
+    let mut s = bound();
+    let mut ports = Vec::new();
+    for _ in 0..4 {
+        let c = s.connect(GW, PORT, 0).unwrap();
+        ports.push(tcp_out(&mut s, 0)[0].0.sport);
+        s.abort(c);
+        drain(&mut s, 0);
+    }
+    assert!(ports.windows(2).any(|w| w[1] != w[0].wrapping_add(1)), "{ports:?}");
 }

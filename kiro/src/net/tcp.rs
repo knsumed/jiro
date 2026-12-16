@@ -195,7 +195,9 @@ impl Tcb {
         c.rcv_nxt = s.h.seq.wrapping_add(1);
         (c.snd_una, c.snd_nxt, c.snd_max) = (c.buf_seq, c.buf_seq, c.buf_seq);
         c.snd_wnd = s.h.window;
-        c.peer_mss = if s.h.mss == 0 { DEFAULT_MSS } else { s.h.mss.min(MSS) };
+        // A peer asking for tiny segments would make us send thousands of
+        // frames for little data: no less than IPv4's 536 then.
+        c.peer_mss = if s.h.mss == 0 { DEFAULT_MSS } else { s.h.mss.clamp(DEFAULT_MSS, MSS) };
         (c.ack_due, c.tries, c.rto, c.rto_at) = (true, 0, RTO_MS, 0);
     }
 

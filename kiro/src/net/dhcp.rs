@@ -131,7 +131,7 @@ impl Stack {
         let Some(o) = m.get(OPTIONS_AT..).and_then(options) else { return };
         let yiaddr = wire::ip_at(m, 16).unwrap_or([0; 4]);
         match (d.phase, o.kind) {
-            (Phase::Selecting, OFFER) if yiaddr != [0; 4] => {
+            (Phase::Selecting, OFFER) if host(yiaddr) => {
                 d.phase = Phase::Requesting;
                 d.offer = yiaddr;
                 d.server = if o.server != [0; 4] { o.server } else { wire::ip_at(m, 20).unwrap_or([0; 4]) };
@@ -140,8 +140,12 @@ impl Stack {
             }
             (Phase::Requesting, ACK) if yiaddr == d.offer => {
                 d.phase = Phase::Bound;
-                let mask = if o.mask == [0; 4] { [255, 255, 255, 0] } else { o.mask };
-                self.cfg = Config { ip: yiaddr, mask, gateway: o.router, dns: o.dns };
+                let m = u32::from_be_bytes(o.mask);
+                let sane = m.leading_ones() + m.trailing_zeros() == 32 && (8..=30).contains(&m.leading_ones());
+                let mask = if sane { o.mask } else { [255, 255, 255, 0] };
+                // A server could name the broadcast address or ourselves.
+                let other = |ip: Ip| if host(ip) && ip != yiaddr { ip } else { [0; 4] };
+                self.cfg = Config { ip: yiaddr, mask, gateway: other(o.router), dns: other(o.dns) };
                 self.bound = true;
             }
             (Phase::Requesting, NAK) => {
@@ -152,4 +156,10 @@ impl Stack {
             _ => {}
         }
     }
+}
+
+/// True if `ip` can be one machine's address: not zero, loopback,
+/// multicast or broadcast.
+fn host(ip: Ip) -> bool {
+    ip[0] != 0 && ip[0] != 127 && ip[0] < 224
 }

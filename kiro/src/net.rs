@@ -12,6 +12,8 @@
 //! called on a stack (or on zeroed memory) to start again. `new` returns the
 //! whole ~340 KB stack by value, so only use it where the stack is big.
 
+use crate::sha256::Sha256;
+
 mod arp;
 mod dhcp;
 mod dns;
@@ -24,10 +26,15 @@ mod tests;
 
 pub type Ip = [u8; 4];
 pub type Mac = [u8; 6];
+/// The secret behind the stack's random numbers: 32 random bytes.
+pub type Seed = [u8; 32];
 
 /// The largest IP packet; frames are at most 1514 bytes.
 pub const MTU: usize = 1500;
 pub const FRAME: usize = MTU + 14;
+/// A lookup or ping whose answer nobody has asked for in this long is
+/// freed: the task that started it was stopped. Tasks wait 20 s at most.
+const ABANDON_MS: u64 = 30_000;
 
 /// What DHCP gave us.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,7 +88,10 @@ pub struct Socket(pub u8);
 
 pub struct Stack {
     mac: Mac,
-    rng: u64,
+    /// Random numbers are SHA-256 of `key` and `counter`, so that seeing
+    /// some of them tells nothing of the next ones.
+    key: Seed,
+    counter: u64,
     /// True once DHCP has given us `cfg`.
     bound: bool,
     cfg: Config,
@@ -96,7 +106,6 @@ pub struct Stack {
     ping_seq: u16,
     socks: [tcp::Tcb; tcp::SOCKETS],
     rsts: [tcp::Rst; tcp::SOCKETS],
-    next_port: u16,
     /// The socket that sends first next time, so that none starves.
     turn: usize,
 }
@@ -104,7 +113,7 @@ pub struct Stack {
 impl Stack {
     /// A stack for the card with address `mac`; it starts DHCP at once.
     /// `seed` picks the DHCP transaction, the TCP sequence numbers and ports.
-    pub fn new(mac: Mac, seed: u64) -> Stack {
+    pub fn new(mac: Mac, seed: Seed) -> Stack {
         // SAFETY: all-zero bytes are a valid Stack (see the module comment).
         let mut s: Stack = unsafe { core::mem::zeroed() };
         s.init(mac, seed);
@@ -115,24 +124,20 @@ impl Stack {
     ///
     /// # Safety
     /// `at` must be valid for writes of a `Stack` and suitably aligned.
-    pub unsafe fn init_in_place(at: *mut Stack, mac: Mac, seed: u64) {
+    pub unsafe fn init_in_place(at: *mut Stack, mac: Mac, seed: Seed) {
         at.write_bytes(0, 1);
         (*at).init(mac, seed);
     }
 
     /// Starts again from nothing (as `new`, in place); valid on zeroed memory.
-    pub fn init(&mut self, mac: Mac, seed: u64) {
+    pub fn init(&mut self, mac: Mac, seed: Seed) {
         // SAFETY: all-zero bytes are a valid Stack (see the module comment).
         unsafe { (self as *mut Stack).write_bytes(0, 1) };
         self.mac = mac;
-        self.rng = seed ^ 0x9e37_79b9_7f4a_7c15;
-        if self.rng == 0 {
-            self.rng = 1;
-        }
+        self.key = seed;
         let xid = self.random() as u32;
         self.dhcp.start(xid);
         self.ping_id = self.random() as u16;
-        self.next_port = 49152 + (self.random() % 16384) as u16;
     }
 
     /// The address DHCP gave us, once it has.
@@ -192,28 +197,30 @@ impl Stack {
     /// Runs the timers.
     fn tick(&mut self, now: u64) {
         self.tcp_tick(now);
+        self.dns_sweep(now);
+        self.ping_sweep(now);
     }
 
-    /// A random number (xorshift64*).
+    /// A random number nobody on the network can guess: the DHCP
+    /// transaction, TCP sequence numbers, DNS ids and ports come from here.
     fn random(&mut self) -> u64 {
-        let mut x = self.rng;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.rng = x;
-        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        let mut h = Sha256::new();
+        h.update(&self.key);
+        h.update(&self.counter.to_le_bytes());
+        self.counter = self.counter.wrapping_add(1);
+        let d = h.finish();
+        u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
     }
 
-    /// A free local port from 49152 up, for TCP or DNS.
+    /// A free local port picked at random from 49152 up, for TCP or DNS.
+    /// At most 8 sockets and lookups hold one, so a free one turns up fast.
     fn ephemeral(&mut self) -> u16 {
-        for _ in 0..16384 {
-            let p = self.next_port;
-            self.next_port = if (49152..65535).contains(&p) { p + 1 } else { 49152 };
-            if p >= 49152 && !self.port_used(p) {
+        loop {
+            let p = 49152 + (self.random() % 16384) as u16;
+            if !self.port_used(p) {
                 return p;
             }
         }
-        49152
     }
 
     fn port_used(&self, p: u16) -> bool {

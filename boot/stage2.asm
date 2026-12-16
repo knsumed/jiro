@@ -32,7 +32,11 @@ stage2:
     int 0x10
     jmp .print
 .printed:
-    ; A20 through the fast gate (port 0x92), before any use of high memory.
+    ; A20 before any use of high memory: first by asking the BIOS, which
+    ; knows its own machine, then through the fast gate (port 0x92) for
+    ; the BIOSes that do not answer.
+    mov ax, 0x2401
+    int 0x15
     in al, 0x92
     or al, 2
     and al, 0xFE
