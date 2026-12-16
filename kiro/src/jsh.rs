@@ -5,14 +5,16 @@ use core::fmt::Write;
 
 use jfs::{Disk, Error, Kind, Volume};
 
+use crate::account;
 use crate::fs::{self, FsError, Path};
+use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::services::Name;
 
-pub const COMMANDS: [&str; 21] = [
+pub const COMMANDS: [&str; 22] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
-    "delete", "move", "disk", "volume", "clear", "about", "history",
+    "delete", "move", "disk", "volume", "clear", "about", "jfetch", "history",
 ];
 
 /// Longest argument text given to a program.
@@ -71,6 +73,8 @@ pub enum Effect {
     StopService(Name),
     /// Show the sound volume, or set it (0-100).
     Volume(Option<u8>),
+    /// Show jfetch: what jsh found, and what kiro knows.
+    Jfetch(jfetch::Local),
 }
 
 pub struct Shell {
@@ -99,6 +103,7 @@ const HELP: &str = "commands:
   volume [0-100]       show or set the sound volume
   clear                clear the screen
   about                about jiro
+  jfetch               this jiro at a glance (also neofetch, fastfetch)
   history              commands typed so far
 ";
 
@@ -228,6 +233,7 @@ impl Shell {
             },
             ("volume", ..) => out.write_str("usage: volume [0-100]\n"),
             ("clear", ..) => return Effect::ClearScreen,
+            ("jfetch" | "neofetch" | "fastfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
             ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
             ("history", ..) => {
                 for i in 0..history.len() {
@@ -386,6 +392,17 @@ impl Shell {
             Err(e @ (Error::BadName | Error::TooLong)) => fail(out, "move", e, to),
             Err(e) => fail(out, "move", e, from),
         }
+    }
+
+    /// The account's name and the disk, for jfetch. The account file is
+    /// read here, never shown: only the name leaves this function.
+    fn jfetch<D: Disk>(&self, vol: &mut Volume<'_, D>) -> jfetch::Local {
+        let mut file = [0u8; account::FILE_MAX + 1];
+        let account = vol.read(account::PATH, 0, &mut file).ok().and_then(|n| account::parse(&file[..n]).ok());
+        let u = vol.usage();
+        let sector = jfs::SECTOR as u64;
+        let name = account.as_ref().map(|a| a.name());
+        jfetch::Local::new(name, u.used as u64 * sector, u.sectors as u64 * sector, self.memory_only)
     }
 
     fn disk<D: Disk>(&self, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {

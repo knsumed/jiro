@@ -9,6 +9,7 @@ pub mod desktop;
 pub mod esp;
 pub mod fs;
 pub mod gfx;
+pub mod jfetch;
 pub mod jsh;
 pub mod jyu;
 pub mod keyboard;

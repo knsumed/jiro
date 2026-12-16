@@ -19,6 +19,8 @@ pub struct FrameAllocator {
     max_phys: u64,
     freed: u64,
     freed_count: usize,
+    /// Frames it had at the start.
+    total: u64,
 }
 
 impl FrameAllocator {
@@ -34,6 +36,7 @@ impl FrameAllocator {
             max_phys: 0,
             freed: NONE,
             freed_count: 0,
+            total: 0,
         };
 
         // 1. Usable entries, clipped to the floor and aligned inward.
@@ -79,6 +82,7 @@ impl FrameAllocator {
         }
 
         fa.next = if fa.count > 0 { fa.ranges[0].0 } else { 0 };
+        fa.total = fa.free_count();
         fa
     }
 
@@ -164,6 +168,12 @@ impl FrameAllocator {
         n + freed
     }
 
+    /// Number of frames it had at the start: in use now are
+    /// `total_count() - free_count()`.
+    pub fn total_count(&self) -> u64 {
+        self.total
+    }
+
     /// End (exclusive) of the highest usable byte in the memory map.
     pub fn max_phys(&self) -> u64 {
         self.max_phys
@@ -247,6 +257,7 @@ mod tests {
         ];
         let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);
         assert_eq!(fa.free_count(), 8);
+        assert_eq!(fa.total_count(), 8);
         let mut got = Vec::new();
         while let Some(f) = fa.alloc() {
             got.push(f);
@@ -254,6 +265,9 @@ mod tests {
         assert!(!got.contains(&(MIB + 4 * PAGE)));
         assert!(!got.contains(&(MIB + 5 * PAGE)));
         assert_eq!(got.len(), 8);
+        assert_eq!((fa.total_count(), fa.free_count()), (8, 0));
+        fa.free(got[0]);
+        assert_eq!((fa.total_count(), fa.free_count()), (8, 1));
     }
 
     #[test]
