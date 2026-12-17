@@ -1,0 +1,12 @@
+Fixtures for the RSA and ECDSA tests in kiro/src/crypto/{rsa,ecdsa}.rs,
+made by make.sh with OpenSSL 3 (the private keys are not kept).
+
+msg.txt                     the message every signature signs
+rsaBITS.n                   an RSA modulus, raw big-endian bytes; e = 65537
+rsaBITS-pkcs1-HASH.sig      RSASSA-PKCS1-v1_5 signature of msg.txt
+rsaBITS-pss-HASH.sig        RSASSA-PSS, MGF1 with the same hash, salt = hash length
+pCURVE.point                an EC public key: 04 || X || Y
+pCURVE-HASH.sig             ECDSA signature of msg.txt, DER
+
+BITS: 1024 (too small, refused), 2048, 2057 (PSS one byte shorter than the
+modulus), 4096. CURVE: 256 or 384.
