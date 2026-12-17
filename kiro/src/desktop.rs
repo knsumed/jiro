@@ -723,6 +723,31 @@ impl Desktop {
         }
     }
 
+    /// A new title for `id`.
+    pub fn set_title(&mut self, id: u32, title: &str) {
+        let Some(slot) = self.slot(id) else { return };
+        let w = self.windows[slot].as_mut().unwrap();
+        w.title = Title::new(title);
+        let r = w.title_bar();
+        self.damage(r);
+        self.damage_bar();
+    }
+
+    /// Gives `id` a content of `w` x `h` (as `app_size` makes it fit); its
+    /// top left corner stays. Returns the size it got.
+    pub fn resize(&mut self, id: u32, w: i32, h: i32) -> Option<(i32, i32)> {
+        let slot = self.slot(id)?;
+        let (w, h) = self.app_size(w.clamp(APP_MIN_W, APP_MAX_W) as i64, h.clamp(APP_MIN_H, APP_MAX_H) as i64)?;
+        let old = self.windows[slot].unwrap();
+        let frame = self.clamped(Rect::new(old.frame.x, old.frame.y, w + 2, h + TITLE_H + 3));
+        if frame != old.frame {
+            self.damage(old.area());
+            self.windows[slot].as_mut().unwrap().frame = frame;
+            self.damage(self.windows[slot].unwrap().area());
+        }
+        Some((w, h))
+    }
+
     /// The window frame at `frame`, moved so that enough of its title bar
     /// stays where windows go to grab it again.
     fn clamped(&self, frame: Rect) -> Rect {

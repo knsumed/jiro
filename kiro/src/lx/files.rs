@@ -112,6 +112,14 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         Fd::Random => meta(Target::Random),
         Fd::File { path, .. } | Fd::Dir { path, .. } => meta(Target::Jiro(path)),
         Fd::Pipe { id, write, .. } => Ok(Meta { kind: Kind::Fifo, size: 0, ino: 0x1000 + id as u64, writable: write, rdev: 0, mtime: super::misc::boot_unix() }),
+        Fd::Sock { id, .. } => Ok(Meta { kind: Kind::Socket, size: 0, ino: super::sock::ino(id), writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
+        Fd::Mem { id, gen, .. } => {
+            let size = super::memfd::size(id, gen).unwrap_or(0);
+            Ok(Meta { kind: Kind::File, size, ino: 0x3000 + id as u64, writable: true, rdev: 0, mtime: super::misc::boot_unix() })
+        }
+        Fd::Epoll { id, .. } | Fd::Event { id, .. } | Fd::Timer { id, .. } => {
+            Ok(Meta { kind: Kind::File, size: 0, ino: 0x4000 + id as u64, writable: true, rdev: 0, mtime: super::misc::boot_unix() })
+        }
         Fd::Free => Err(-EBADF),
     }
 }
@@ -169,7 +177,7 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
 }
 
 fn set_pos(lx: &mut Lx, fd: i64, to: u64) {
-    if let Some(Fd::File { pos, .. }) = lx.fds.get(fd) {
+    if let Some(Fd::File { pos, .. } | Fd::Mem { pos, .. }) = lx.fds.get(fd) {
         *pos = to;
     }
 }
@@ -183,6 +191,18 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Pipe { .. } if at.is_some() => Err(-ESPIPE),
         Fd::Pipe { write: true, .. } => Err(-EBADF),
         Fd::Pipe { id, gen, nonblock, .. } => super::pipe::read(lx, root, id, gen, nonblock, buf, len),
+        Fd::Sock { .. } if at.is_some() => Err(-ESPIPE),
+        Fd::Sock { .. } => super::sock::read(lx, root, fd, buf, len),
+        Fd::Mem { id, gen, pos } => {
+            let n = super::memfd::read(lx, root, id, gen, at.unwrap_or(pos), buf, len)?;
+            if at.is_none() {
+                set_pos(lx, fd, pos + n as u64);
+            }
+            Ok(n)
+        }
+        Fd::Event { id, gen, nonblock } => super::event::read_event(lx, root, id, gen, nonblock, buf, len),
+        Fd::Timer { id, gen, nonblock } => super::event::read_timer(lx, root, id, gen, nonblock, buf, len),
+        Fd::Epoll { .. } => Err(-EINVAL),
         Fd::Null => Ok(0),
         Fd::Zero => {
             user(lx, root, buf, len, true).ok_or(-EFAULT)?.fill(0);
@@ -240,6 +260,17 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Pipe { .. } if at.is_some() => return Err(-ESPIPE),
         Fd::Pipe { write: false, .. } => return Err(-EBADF),
         Fd::Pipe { id, gen, nonblock, .. } => return super::pipe::write(lx, root, id, gen, nonblock, buf, len),
+        Fd::Sock { .. } if at.is_some() => return Err(-ESPIPE),
+        Fd::Sock { .. } => return super::sock::write(lx, root, fd, buf, len),
+        Fd::Mem { id, gen, pos } => {
+            let n = super::memfd::write(lx, root, id, gen, at.unwrap_or(pos), buf, len)?;
+            if at.is_none() {
+                set_pos(lx, fd, pos + n as u64);
+            }
+            return Ok(n);
+        }
+        Fd::Event { id, gen, nonblock } => return super::event::write_event(lx, root, id, gen, nonblock, buf, len),
+        Fd::Timer { .. } | Fd::Epoll { .. } => return Err(-EINVAL),
         _ => {}
     }
     let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -262,6 +293,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } => Err(-EBADF),
         Fd::File { flags, .. } if flags & O_ACCMODE == O_RDONLY => Err(-EBADF),
         Fd::File { path, pos, flags } => {
             let p = path.as_str();
@@ -336,6 +368,17 @@ pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
         Fd::Dir { at, .. } if off == 0 && whence == 0 => {
             *at = 0;
             Ok(0)
+        }
+        Fd::Mem { id, gen, pos } => {
+            let from = match whence {
+                0 => 0,
+                1 => *pos as i64,
+                2 => super::memfd::size(*id, *gen).unwrap_or(0) as i64,
+                _ => return Err(-EINVAL),
+            };
+            let to = from.checked_add(off).filter(|t| *t >= 0).ok_or(-EINVAL)?;
+            *pos = to as u64;
+            Ok(to)
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(0),
         _ => Err(-ESPIPE),
@@ -528,7 +571,23 @@ pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
     match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::File { path, flags, .. } if flags & O_ACCMODE != O_RDONLY => truncate(path.as_str(), len),
         Fd::File { .. } => Err(-EBADF),
+        Fd::Mem { id, gen, .. } => super::memfd::resize(id, gen, len).map(|_| 0),
         _ => Err(-EINVAL),
+    }
+}
+
+/// `fallocate`: memfds grow; files are left as they are.
+pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<i64, i64> {
+    match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::Mem { id, gen, .. } if mode == 0 => {
+            let end = off.checked_add(len).ok_or(-EFBIG)?;
+            if end > super::memfd::size(id, gen).unwrap_or(0) {
+                super::memfd::resize(id, gen, end)?;
+            }
+            Ok(0)
+        }
+        Fd::Mem { .. } | Fd::File { .. } => Err(-EOPNOTSUPP),
+        _ => Err(-ENODEV),
     }
 }
 
@@ -540,8 +599,9 @@ pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<
     if !(0..MAX_FDS as i64).contains(&new) {
         return Err(-EBADF);
     }
+    super::epoll::forget(lx, new);
     let r = lx.fds.dup(old, Some(new), flags & O_CLOEXEC as u64 != 0).ok_or(-EBADF);
-    super::pipe::collect();
+    super::io::collect();
     r
 }
 
@@ -557,18 +617,29 @@ pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
         3 => Ok(match f {
             Fd::File { flags, .. } => (flags & (O_ACCMODE | O_APPEND)) as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
+            Fd::Sock { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
             _ => O_RDWR as i64,
         }),
         4 => {
             match lx.fds.get(fd) {
                 Some(Fd::File { flags, .. }) => *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND),
-                Some(Fd::Pipe { nonblock, .. }) => *nonblock = arg & 0o4000 != 0,
+                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. }) => {
+                    *nonblock = arg & 0o4000 != 0
+                }
                 _ => {}
             }
             Ok(0)
         }
         6 | 7 => Ok(0),
+        // F_ADD_SEALS, F_GET_SEALS
+        1033 | 1034 => match f {
+            Fd::Mem { id, gen, .. } if cmd == 1033 => {
+                super::memfd::add_seals(id, gen, arg as u32, super::mem::mapped_writable(id, gen))
+            }
+            Fd::Mem { id, gen, .. } => Ok(super::memfd::seals(id, gen) as i64),
+            _ => Err(-EINVAL),
+        },
         _ => Err(-EINVAL),
     }
 }
@@ -591,11 +662,10 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
 }
 
 /// `poll`: waits until one of the files is ready, or `timeout` ms (none:
-/// forever). jyu and files are always ready; pipes when they have data,
-/// room, or a closed end.
+/// forever).
 pub fn poll(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) -> Result<i64, i64> {
     let r = poll_inner(lx, root, fds, n, timeout);
-    super::pipe::ended(sched::current_slot());
+    super::io::unwatch(sched::current_slot());
     r
 }
 
@@ -606,24 +676,21 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
     let until = timeout.map(|t| sched::now_ms().saturating_add(t));
     loop {
         let mut ready = 0;
+        let mut deadline = None;
         for i in 0..n {
             let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
             let fd = i32::from_le_bytes(e[0..4].try_into().unwrap()) as i64;
             let events = i16::from_le_bytes(e[4..6].try_into().unwrap());
-            let revents: i16 = if fd < 0 {
-                0
-            } else {
-                match lx.fds.get(fd) {
-                    None => 0x20, // POLLNVAL
-                    Some(Fd::Pipe { id, gen, write, .. }) => {
-                        let (id, gen, write) = (*id, *gen, *write);
-                        let r = super::pipe::events(id, gen, write);
-                        if r & (events | 0x18) == 0 {
-                            super::pipe::watch(id);
-                        }
-                        r & (events | 0x18)
+            let revents: i16 = match lx.fds.get(fd).copied() {
+                _ if fd < 0 => 0,
+                None => super::io::POLLNVAL,
+                Some(f) => {
+                    let r = super::io::of(lx, &f, 0) & (events | 0x38);
+                    if r == 0 {
+                        super::io::watch(lx, &f, 0);
+                        deadline = super::io::earlier(deadline, super::io::deadline(lx, &f, 0));
                     }
-                    Some(_) => events & (1 | 4), // POLLIN, POLLOUT
+                    r
                 }
             };
             let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
@@ -635,8 +702,7 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
         if ready > 0 || until.is_some_and(|u| u <= sched::now_ms()) {
             return Ok(ready);
         }
-        sched::block(until);
-        super::pipe::ended(sched::current_slot());
+        super::io::wait(super::io::earlier(until, deadline));
     }
 }
 

@@ -7,11 +7,16 @@
 //! with `syscall` (`arch::syscall64`); kiro answers with Linux numbers and
 //! structures over jiro's files, clock and screen.
 
+mod epoll;
+mod event;
 mod files;
+pub mod io;
 mod mem;
+pub mod memfd;
 mod misc;
 mod pipe;
 mod proc;
+pub mod sock;
 pub mod tty;
 
 use core::fmt::Write;
@@ -113,7 +118,7 @@ pub fn release(at: u64) -> bool {
 /// The task in `slot` ended or was stopped: it waits for nothing anymore.
 pub fn ended(slot: usize) {
     proc::ended(slot);
-    pipe::ended(slot);
+    io::unwatch(slot);
 }
 
 /// Most bytes one read or write moves (a program asking more gets less).
@@ -140,13 +145,16 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     pwd[..4].copy_from_slice(b"PWD=");
     let c = cwd.as_str().as_bytes();
     pwd[4..4 + c.len()].copy_from_slice(c);
-    let env: [&[u8]; 6] = [
+    let env: [&[u8]; 8] = [
         b"HOME=/jiro/home",
         b"PATH=/jiro/system/programs",
         b"TERM=linux",
         b"USER=jiro",
         b"LANG=C.UTF-8",
         &pwd[..4 + c.len()],
+        // Where the Wayland compositor answers.
+        crate::compositor::RUNTIME_DIR_ENV,
+        b"WAYLAND_DISPLAY=wayland-0",
     ];
     load_args(&program.path, img, cwd, &args[..argc], &env)
 }
@@ -174,13 +182,13 @@ pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[
     }
 }
 
-/// Gives back what `new_lx` took for the program's state (and the pipes
-/// only it held).
+/// Gives back what `new_lx` took for the program's state (and the pipes,
+/// sockets and memfds only it held).
 pub fn destroy(at: u64) {
     if let Some(e) = pool().iter_mut().find(|e| e.0 == at) {
         e.1 = false;
     }
-    pipe::collect();
+    io::collect();
 }
 
 /// Maps the loads of `img` (from the file at `path`) and records them.
@@ -344,7 +352,15 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true)),
         nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32)),
         nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
-        nr::CLOSE => if lx.fds.close(a[0] as i64) { pipe::collect(); 0 } else { -abi::EBADF },
+        nr::CLOSE => {
+            epoll::forget(lx, a[0] as i64);
+            if lx.fds.close(a[0] as i64) {
+                io::collect();
+                0
+            } else {
+                -abi::EBADF
+            }
+        }
         nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
         nr::PIPE2 => result(pipe::create(lx, root, a[0], a[1])),
         nr::STAT | nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
@@ -369,6 +385,62 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::READLINKAT => result(files::readlink(s, lx, a[0] as i32 as i64, a[1], a[2], a[3])),
         nr::TRUNCATE => result(files::truncate_path(s, lx, a[0], a[1])),
         nr::FTRUNCATE => result(files::ftruncate(lx, a[0] as i64, a[1])),
+        nr::FALLOCATE => result(files::fallocate(lx, a[0] as i64, a[1], a[2], a[3])),
+        nr::MEMFD_CREATE => result(memfd::create(lx, root, a[0], a[1])),
+
+        nr::SOCKET => result(sock::socket(lx, a[0], a[1], a[2])),
+        nr::SOCKETPAIR => result(sock::socketpair(lx, root, a[0], a[1], a[2], a[3])),
+        nr::BIND => result(sock::bind(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),
+        nr::LISTEN => result(sock::listen(lx, a[0] as i64)),
+        nr::CONNECT => result(sock::connect(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),
+        nr::ACCEPT => result(sock::accept(lx, root, a[0] as i64, a[1], a[2], 0)),
+        nr::ACCEPT4 => result(sock::accept(lx, root, a[0] as i64, a[1], a[2], a[3])),
+        nr::SENDTO => result(sock::sendto(lx, root, a)),
+        nr::RECVFROM => result(sock::recvfrom(lx, root, a)),
+        nr::SENDMSG => result(sock::sendmsg(lx, root, a[0] as i64, a[1], a[2])),
+        nr::RECVMSG => {
+            let r = result(sock::recvmsg(lx, root, a[0] as i64, a[1], a[2]));
+            io::collect_if_needed();
+            r
+        }
+        nr::SHUTDOWN => result(sock::shutdown(lx, a[0] as i64, a[1])),
+        nr::GETSOCKNAME => result(sock::name(lx, root, a[0] as i64, a[1], a[2], false)),
+        nr::GETPEERNAME => result(sock::name(lx, root, a[0] as i64, a[1], a[2], true)),
+        nr::GETSOCKOPT => result(sock::getsockopt(lx, root, a)),
+        nr::SETSOCKOPT => match lx.fds.get(a[0] as i64) {
+            Some(kiro::linux::fds::Fd::Sock { .. }) => 0,
+            Some(_) => -abi::ENOTSOCK,
+            None => -abi::EBADF,
+        },
+
+        nr::EPOLL_CREATE => if a[0] as i32 <= 0 { -abi::EINVAL } else { result(epoll::create(lx, 0)) },
+        nr::EPOLL_CREATE1 => result(epoll::create(lx, a[0])),
+        nr::EPOLL_CTL => result(epoll::ctl(lx, root, a[0] as i64, a[1], a[2] as i32 as i64, a[3])),
+        nr::EPOLL_WAIT | nr::EPOLL_PWAIT => {
+            let t = (a[3] as i32 >= 0).then_some(a[3] as i32 as u64);
+            let r = result(epoll::wait(lx, root, a[0] as i64, a[1], a[2] as i32 as u64, t));
+            io::unwatch(sched::current_slot());
+            r
+        }
+        nr::EPOLL_PWAIT2 => {
+            let t = if a[3] == 0 {
+                None
+            } else {
+                match mem::user(lx, root, a[3], 16, false).map(|b| abi::read_timespec(&<[u8; 16]>::try_from(&b[..]).unwrap())) {
+                    Some(Some(ns)) => Some(ns.div_ceil(1_000_000)),
+                    Some(None) => return -abi::EINVAL,
+                    None => return -abi::EFAULT,
+                }
+            };
+            let r = result(epoll::wait(lx, root, a[0] as i64, a[1], a[2] as i32 as u64, t));
+            io::unwatch(sched::current_slot());
+            r
+        }
+        nr::EVENTFD => result(event::eventfd(lx, a[0], 0)),
+        nr::EVENTFD2 => result(event::eventfd(lx, a[0], a[1])),
+        nr::TIMERFD_CREATE => result(event::timerfd(lx, a[0], a[1])),
+        nr::TIMERFD_SETTIME => result(event::settime(lx, root, a[0] as i64, a[1], a[2], a[3])),
+        nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),
         nr::FSYNC | nr::FDATASYNC => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
         nr::CHMOD | nr::FCHMOD | nr::FCHMODAT => 0,
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),

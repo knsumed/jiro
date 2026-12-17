@@ -34,4 +34,5 @@ pub mod taskbar;
 pub mod tls;
 pub mod tasks;
 pub mod usb;
+pub mod wl;
 pub mod x509;

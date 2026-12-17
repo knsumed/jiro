@@ -1,0 +1,207 @@
+//! What all of a Linux program's files share: whether one is ready
+//! (`poll`, `epoll`), waiting for it, and freeing what nothing holds.
+//!
+//! Pipes, sockets, memfds, epoll lists, eventfds and timerfds have no
+//! counts of their holders. `collect` looks at every program's files and
+//! shared mappings, at the files sockets carry and at what the compositor
+//! keeps, and frees the rest. Nothing can be forgotten when a program is
+//! stopped halfway through a call.
+
+use core::sync::atomic::{AtomicBool, Ordering};
+
+use kiro::linux::fds::Fd;
+use kiro::linux::vma::Kind;
+
+use super::{epoll, event, memfd, pipe, sock, Lx};
+use crate::{compositor, sched};
+
+pub const POLLIN: i16 = 0x1;
+pub const POLLOUT: i16 = 0x4;
+pub const POLLHUP: i16 = 0x10;
+pub const POLLNVAL: i16 = 0x20;
+pub const POLLRDHUP: i16 = 0x2000;
+
+/// What some holder still holds, by id.
+#[derive(Default)]
+pub struct Seen {
+    pipes: u64,
+    socks: u64,
+    mems: [u64; 2],
+    eps: u64,
+    events: u64,
+    timers: u64,
+}
+
+fn bit(set: &mut [u64], i: usize) {
+    set[i / 64] |= 1 << (i % 64);
+}
+
+fn has(set: &[u64], i: usize) -> bool {
+    set.get(i / 64).is_some_and(|w| w & (1 << (i % 64)) != 0)
+}
+
+impl Seen {
+    /// Marks what file `f` holds (if it is the live object, not an older
+    /// one that had the same id).
+    pub fn mark(&mut self, f: &Fd) {
+        match *f {
+            Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.pipes), id as usize),
+            Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.socks), id as usize),
+            Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
+            Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
+            Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.events), id as usize),
+            Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.timers), id as usize),
+            _ => {}
+        }
+    }
+
+    pub fn mem_held(&mut self, id: u8, gen: u16) {
+        if memfd::gen_of(id) == Some(gen) {
+            bit(&mut self.mems, id as usize);
+        }
+    }
+
+    pub fn sock(&mut self, id: usize) -> bool {
+        bit(core::slice::from_mut(&mut self.socks), id);
+        true
+    }
+
+    pub fn has_sock(&self, id: usize) -> bool {
+        has(&[self.socks], id)
+    }
+    pub fn pipe(&self, id: usize) -> bool {
+        has(&[self.pipes], id)
+    }
+    pub fn mem(&self, id: usize) -> bool {
+        has(&self.mems, id)
+    }
+    pub fn ep(&self, id: usize) -> bool {
+        has(&[self.eps], id)
+    }
+    pub fn event(&self, id: usize) -> bool {
+        has(&[self.events], id)
+    }
+    pub fn timer(&self, id: usize) -> bool {
+        has(&[self.timers], id)
+    }
+}
+
+/// A file was dropped somewhere (by a socket read with no room for it).
+static DIRTY: AtomicBool = AtomicBool::new(false);
+
+pub fn dirty() {
+    DIRTY.store(true, Ordering::Relaxed);
+}
+
+pub fn collect_if_needed() {
+    if DIRTY.swap(false, Ordering::Relaxed) {
+        collect();
+    }
+}
+
+fn seen() -> Seen {
+    let mut seen = Seen::default();
+    for lx in super::all() {
+        for (f, _) in lx.fds.all() {
+            seen.mark(&f);
+        }
+        for v in lx.vmas.all() {
+            if let Kind::Shared { mem, gen, .. } = v.kind {
+                seen.mem_held(mem, gen);
+            }
+        }
+    }
+    sock::mark(&mut seen);
+    compositor::mark(&mut seen);
+    seen
+}
+
+/// Frees what nothing holds, and wakes whoever waits on what remains (an
+/// end of it may have closed). Call after files are closed.
+pub fn collect() {
+    DIRTY.store(false, Ordering::Relaxed);
+    // Freeing a socket drops the files it carried: a second look frees
+    // those too.
+    for _ in 0..2 {
+        let s = seen();
+        let freed = sock::sweep(&s);
+        pipe::sweep(&s);
+        epoll::sweep(&s);
+        event::sweep(&s);
+        memfd::sweep(&s);
+        if !freed {
+            break;
+        }
+    }
+    sock::wake_all();
+}
+
+/// Is `f` still the object it named (not freed, its id not taken again)?
+pub fn alive(f: &Fd) -> bool {
+    match *f {
+        Fd::Pipe { id, gen, .. } => pipe::gen_of(id) == Some(gen),
+        Fd::Sock { id, gen, .. } => sock::gen_of(id) == Some(gen),
+        Fd::Mem { id, gen, .. } => memfd::gen_of(id) == Some(gen),
+        Fd::Epoll { id, gen } => epoll::gen_of(id) == Some(gen),
+        Fd::Event { id, gen, .. } => event::event_gen(id) == Some(gen),
+        Fd::Timer { id, gen, .. } => event::timer_gen(id) == Some(gen),
+        _ => true,
+    }
+}
+
+/// `poll` events of the file `f`; `depth` stops epoll lists that watch
+/// each other.
+pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
+    match *f {
+        Fd::Pipe { id, gen, write, .. } => pipe::events(id, gen, write),
+        Fd::Sock { id, gen, .. } => sock::events(id, gen),
+        Fd::Event { id, gen, .. } => event::event_events(id, gen),
+        Fd::Timer { id, gen, .. } => event::timer_events(id, gen),
+        Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
+        Fd::Free => POLLNVAL,
+        _ => POLLIN | POLLOUT,
+    }
+}
+
+/// The running task wants to hear when file `f` changes.
+pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
+    match *f {
+        Fd::Pipe { id, .. } => pipe::watch(id),
+        Fd::Sock { id, .. } => sock::watch(id),
+        Fd::Event { id, .. } => event::watch_event(id),
+        Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
+        _ => {}
+    }
+}
+
+/// When file `f` becomes ready by itself (a timerfd), in kiro's ms.
+pub fn deadline(lx: &mut Lx, f: &Fd, depth: u32) -> Option<u64> {
+    match *f {
+        Fd::Timer { id, gen, .. } => event::timer_deadline(id, gen),
+        Fd::Epoll { id, gen } => epoll::deadline(lx, id, gen, depth),
+        _ => None,
+    }
+}
+
+/// The task in `slot` waits for nothing anymore.
+pub fn unwatch(slot: usize) {
+    pipe::ended(slot);
+    sock::ended(slot);
+    event::ended(slot);
+}
+
+/// Blocks the running task until something it watches changes, or
+/// `until` (kiro's ms).
+pub fn wait(until: Option<u64>) {
+    sched::block(until);
+    unwatch(sched::current_slot());
+}
+
+/// The earlier of two deadlines.
+pub fn earlier(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.min(y)),
+        (x, None) => x,
+        (None, y) => y,
+    }
+}

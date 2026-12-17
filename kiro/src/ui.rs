@@ -3,7 +3,8 @@
 //! shows the clock and the volume.
 //!
 //! Programs can have one window each (`window`, `draw`, `event`): kiro
-//! keeps a copy of its pixels and a queue of its events.
+//! keeps a copy of its pixels and a queue of its events. Linux programs
+//! get theirs from the Wayland compositor (`wl_*`), as many as they open.
 //!
 //! Runs in jsh's task (`poll`, from both of jsh's waiting loops) and in
 //! programs' syscalls; kiro code is never interrupted by another task, so
@@ -29,6 +30,7 @@ use kiro::screen::{Screen, HEIGHT, WIDTH};
 use crate::arch::{irq, outb, outw, ps2mouse};
 use crate::arch::ata::Ata;
 use crate::disk::{self, Drive};
+use crate::compositor::{self, Pointer};
 use crate::{fb, process, rtc, sched, sound};
 
 mod prefs;
@@ -45,7 +47,7 @@ const JYU_W: i32 = WIDTH as i32 * CELL_W + 2 * PAD_X;
 const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
 const PROMPT: &[u8] = b"jsh> ";
 /// Program windows: at most this many (their sizes: `Desktop::app_size`).
-const MAX_APPS: usize = 6;
+const MAX_APPS: usize = desktop::MAX_WINDOWS;
 /// A window opened later than this after jsh started its program goes
 /// behind the focused one: a background program cannot take the keys.
 const FOCUS_MS: u64 = 3000;
@@ -57,6 +59,9 @@ const TABI: &str = "/jiro/system/programs/tabi.jx";
 /// A program's window.
 struct App {
     task: u32,
+    /// A Wayland client's window: the compositor draws it and gets its
+    /// pointer, keys and closing.
+    wl: bool,
     /// `None` once the user closed it.
     win: Option<u32>,
     w: i32,
@@ -325,6 +330,9 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if !ui.pending.is_empty() {
         due = due.min(ui.last_frame + FRAME_MS);
     }
+    if let Some(t) = compositor::next_due() {
+        due = due.min(t);
+    }
     Some(other.map_or(due, |o| o.min(due)))
 }
 
@@ -383,6 +391,8 @@ pub fn poll() {
         ui.desktop.damage(r);
     }
     install_step(ui);
+    compositor::poll(now);
+    compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
     cells_changed(ui);
     let damage = ui.desktop.take_damage();
     ui.pending = ui.pending.union(damage);
@@ -517,6 +527,16 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Click { id, x, y } | Action::DragTo { id, x, y } if ui.prefs.win == Some(id) => {
             prefs::pointer(ui, x, y, matches!(action, Action::DragTo { .. }));
         }
+        Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } | Action::Move { id, x, y } if is_wl(ui, id) => {
+            let what = match action {
+                Action::Click { .. } => Pointer::Down,
+                Action::Release { .. } => Pointer::Up,
+                _ => Pointer::Move,
+            };
+            compositor::pointer(id, what, x, y);
+        }
+        Action::Wheel { id, dz } if is_wl(ui, id) => compositor::pointer(id, Pointer::Wheel(dz), 0, 0),
+        Action::Close(id) if is_wl(ui, id) => compositor::close(id),
         Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } => {
             let kind = match action {
                 Action::Click { .. } => event::CLICK,
@@ -604,7 +624,101 @@ fn app_of_window(ui: &mut Ui, id: u32) -> Option<&mut App> {
 }
 
 fn app_of_task(ui: &mut Ui, task: u32) -> Option<&mut App> {
-    ui.apps.iter_mut().flatten().find(|a| a.task == task)
+    ui.apps.iter_mut().flatten().find(|a| a.task == task && !a.wl)
+}
+
+fn is_wl(ui: &Ui, id: u32) -> bool {
+    ui.apps.iter().flatten().any(|a| a.wl && a.win == Some(id))
+}
+
+/// Pixels for a `w` x `h` window: frames of its own, black.
+fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
+    let pages = ((w * h * 4) as u64).div_ceil(PAGE);
+    let pixels = process::frames().alloc_contiguous(pages)?;
+    // SAFETY: frames just taken (physical = virtual).
+    unsafe { core::ptr::write_bytes(pixels as *mut u8, 0, (pages * PAGE) as usize) };
+    Some((pixels, pages))
+}
+
+/// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
+/// window's id (made to fit the screen; `wl_show` tells the size).
+pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
+    let ui = ui()?;
+    let title = if reserved_title(title) || title.trim().is_empty() { "app" } else { title };
+    let slot = ui.apps.iter().position(|a| a.is_none())?;
+    let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
+    let (pixels, pages) = pixels_for(w, h)?;
+    let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
+        ui.desktop.add(Owner::Task(task), Kind::App, title, w, h)
+    } else {
+        ui.desktop.add_behind(Owner::Task(task), Kind::App, title, w, h)
+    };
+    let Some(win) = added else {
+        let frames = process::frames();
+        for k in 0..pages {
+            frames.free(pixels + k * PAGE);
+        }
+        return None;
+    };
+    ui.apps[slot] = Some(App { task, wl: true, win: Some(win), w, h, pixels, pages, events: [0; EVENTS], head: 0, len: 0 });
+    Some(win)
+}
+
+/// A Wayland window goes (unmapped, or its client ended).
+pub fn wl_close(win: u32) {
+    let Some(ui) = ui() else { return };
+    for slot in ui.apps.iter_mut() {
+        if matches!(slot, Some(a) if a.wl && a.win == Some(win)) {
+            let app = slot.take().unwrap();
+            ui.desktop.remove(win);
+            app.free();
+        }
+    }
+}
+
+pub fn wl_retitle(win: u32, title: &str) {
+    let Some(ui) = ui() else { return };
+    if is_wl(ui, win) && !reserved_title(title) && !title.trim().is_empty() {
+        ui.desktop.set_title(win, title);
+    }
+}
+
+/// A Wayland window's new content: `view`'s pixels (ARGB or XRGB, 4
+/// bytes each), copied out of the client's memfd. The window takes the
+/// buffer's size as far as the screen allows; what does not fit is cut.
+pub fn wl_show(win: u32, view: &kiro::wl::server::View) -> bool {
+    let Some(ui) = ui() else { return false };
+    let Some(slot) = ui.apps.iter().position(|a| matches!(a, Some(a) if a.wl && a.win == Some(win))) else { return false };
+    let app = ui.apps[slot].as_mut().unwrap();
+    if (view.w, view.h) != (app.w, app.h) {
+        let Some((w, h)) = ui.desktop.resize(win, view.w, view.h) else { return false };
+        if (w, h) != (app.w, app.h) {
+            let Some((pixels, pages)) = pixels_for(w, h) else { return false };
+            app.free();
+            (app.pixels, app.pages, app.w, app.h) = (pixels, pages, w, h);
+        }
+    }
+    let px = app.pixels();
+    let (w, rows) = (view.w.min(app.w) as usize, view.h.min(app.h) as usize);
+    let mem = view.mem;
+    for y in 0..app.h as usize {
+        let line = &mut px[y * app.w as usize..(y + 1) * app.w as usize];
+        if y >= rows {
+            line.fill(0);
+            continue;
+        }
+        let at = view.offset + y as u64 * view.stride as u64;
+        // SAFETY: the row's own pixels, as bytes.
+        let bytes = unsafe { core::slice::from_raw_parts_mut(line.as_mut_ptr() as *mut u8, w * 4) };
+        crate::lx::memfd::copy(mem.id, mem.gen, at, bytes, false);
+        for p in line[..w].iter_mut() {
+            *p &= 0x00FF_FFFF;
+        }
+        line[w..].fill(0);
+    }
+    let r = Rect::new(0, 0, app.w, app.h);
+    ui.desktop.content_changed(win, r);
+    true
 }
 
 /// Titles a program may not use: they would pass for jyu.
@@ -644,7 +758,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         }
         return false;
     };
-    let app = App { task, win: Some(win), w, h, pixels, pages, events: [0; EVENTS], head: 0, len: 0 };
+    let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: [0; EVENTS], head: 0, len: 0 };
     app.pixels().fill(0);
     ui.apps[slot] = Some(app);
     sched::wake_jsh();
@@ -688,7 +802,7 @@ pub fn next_event(task: u32) -> u64 {
 pub fn task_ended(task: u32) {
     let Some(ui) = ui() else { return };
     for slot in ui.apps.iter_mut() {
-        if matches!(slot, Some(a) if a.task == task) {
+        if matches!(slot, Some(a) if a.task == task && !a.wl) {
             let app = slot.take().unwrap();
             if let Some(win) = app.win {
                 ui.desktop.remove(win);

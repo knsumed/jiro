@@ -85,6 +85,35 @@ fn libraries_are_in_jiro_system_lib() {
     assert_eq!(lib("/usr/local/lib"), "/jiro/system/lib");
     assert_eq!(lib("/library/x"), "/library/x");
     assert_eq!(lib("/lib/../jiro/home/a"), "/jiro/home/a", "resolved before");
+    assert_eq!(lib("/usr/lib/libc.musl-x86_64.so.1"), "/jiro/system/lib/ld-musl-x86_64.so.1", "the C library is the loader");
+}
+
+#[test]
+fn shared_areas_keep_their_pages_when_split() {
+    let mut v = Vmas::new();
+    let base = MMAP_BASE - 2 * PAGE; // the area starts at page 2 of the memfd
+    let kind = Kind::Shared { mem: 3, gen: 7, base };
+    v.add(MMAP_BASE, 4 * PAGE, PROT_READ | PROT_WRITE, kind).unwrap();
+    v.protect(MMAP_BASE + PAGE, PAGE, PROT_READ).unwrap();
+    v.remove(MMAP_BASE + 2 * PAGE, PAGE, |_, _| {}).unwrap();
+    let last = v.find(MMAP_BASE + 3 * PAGE).unwrap();
+    assert_eq!(last.kind.shared_page(MMAP_BASE + 3 * PAGE), Some((3, 7, 5)));
+    assert_eq!(v.find(MMAP_BASE).unwrap().kind.shared_page(MMAP_BASE + 100), Some((3, 7, 2)));
+    // Two mappings of other parts of the memfd don't join.
+    let mut w = Vmas::new();
+    w.add(MMAP_BASE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE }).unwrap();
+    w.add(MMAP_BASE + PAGE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE + PAGE }).unwrap();
+    assert_eq!(w.all().len(), 2);
+    assert_eq!(Kind::Anon.shared_page(MMAP_BASE), None);
+}
+
+#[test]
+fn which_files_may_travel() {
+    assert!(Fd::Mem { id: 0, gen: 1, pos: 0 }.may_travel());
+    assert!(Fd::Pipe { id: 0, gen: 1, write: true, nonblock: false }.may_travel());
+    assert!(!Fd::Sock { id: 0, gen: 1, nonblock: false }.may_travel());
+    assert!(!Fd::Epoll { id: 0, gen: 1 }.may_travel());
+    assert!(!Fd::Free.may_travel());
 }
 
 #[test]

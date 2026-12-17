@@ -687,3 +687,23 @@ mod taskbar_tests {
         }
     }
 }
+
+#[test]
+fn a_window_can_be_retitled_and_resized() {
+    let mut d = d0();
+    let id = d.add(Owner::Task(3), Kind::App, "one", 200, 100).unwrap();
+    let at = d.get(id).unwrap().frame;
+    d.take_damage();
+    d.set_title(id, "two");
+    assert_eq!(d.get(id).unwrap().title.as_str(), "two");
+    assert!(!d.take_damage().is_empty());
+    assert_eq!(d.resize(id, 300, 150), Some((300, 150)));
+    let w = d.get(id).unwrap();
+    assert_eq!((w.content().w, w.content().h), (300, 150));
+    assert_eq!((w.frame.x, w.frame.y), (at.x, at.y));
+    // Never past what the screen holds, never under the minimum.
+    let (bw, bh) = d.resize(id, 100_000, 100_000).unwrap();
+    assert!(bw <= APP_MAX_W && bh <= APP_MAX_H);
+    assert_eq!(d.resize(id, 1, 1), Some((APP_MIN_W, APP_MIN_H)));
+    assert_eq!(d.resize(999, 10, 10), None);
+}

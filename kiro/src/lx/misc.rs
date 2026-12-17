@@ -23,11 +23,11 @@ pub fn boot_unix() -> u64 {
     t
 }
 
-fn mono_ns() -> u64 {
+pub fn mono_ns() -> u64 {
     sched::now_ms() * 1_000_000
 }
 
-fn real_ns() -> u64 {
+pub fn real_ns() -> u64 {
     boot_unix() * 1_000_000_000 + mono_ns()
 }
 

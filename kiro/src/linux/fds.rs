@@ -22,6 +22,25 @@ pub enum Fd {
     /// One end of pipe `id` (its writing end if `write`); `gen` tells it
     /// from a later pipe that reuses the id.
     Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
+    /// A Unix socket (`id` in kiro's table of sockets).
+    Sock { id: u8, gen: u16, nonblock: bool },
+    /// Memory with a file's face (`memfd_create`), read and written at
+    /// `pos`.
+    Mem { id: u8, gen: u16, pos: u64 },
+    /// A list of files to wait on (`epoll_create`).
+    Epoll { id: u8, gen: u16 },
+    /// A counter to wait on (`eventfd`).
+    Event { id: u8, gen: u16, nonblock: bool },
+    /// A clock that rings (`timerfd_create`).
+    Timer { id: u8, gen: u16, nonblock: bool },
+}
+
+impl Fd {
+    /// May this file travel to another program over a socket? Sockets and
+    /// epoll lists may not: a socket holding itself would never go away.
+    pub fn may_travel(&self) -> bool {
+        !matches!(self, Fd::Free | Fd::Sock { .. } | Fd::Epoll { .. })
+    }
 }
 
 #[derive(Clone, Copy)]

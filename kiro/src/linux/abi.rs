@@ -104,6 +104,35 @@ pub mod nr {
     pub const STATX: u64 = 332;
     pub const RSEQ: u64 = 334;
     pub const FACCESSAT2: u64 = 439;
+    pub const SOCKET: u64 = 41;
+    pub const CONNECT: u64 = 42;
+    pub const ACCEPT: u64 = 43;
+    pub const SENDTO: u64 = 44;
+    pub const RECVFROM: u64 = 45;
+    pub const SENDMSG: u64 = 46;
+    pub const RECVMSG: u64 = 47;
+    pub const SHUTDOWN: u64 = 48;
+    pub const BIND: u64 = 49;
+    pub const LISTEN: u64 = 50;
+    pub const GETSOCKNAME: u64 = 51;
+    pub const GETPEERNAME: u64 = 52;
+    pub const SOCKETPAIR: u64 = 53;
+    pub const SETSOCKOPT: u64 = 54;
+    pub const GETSOCKOPT: u64 = 55;
+    pub const EPOLL_CREATE: u64 = 213;
+    pub const EPOLL_WAIT: u64 = 232;
+    pub const EPOLL_CTL: u64 = 233;
+    pub const EPOLL_PWAIT: u64 = 281;
+    pub const TIMERFD_CREATE: u64 = 283;
+    pub const EVENTFD: u64 = 284;
+    pub const FALLOCATE: u64 = 285;
+    pub const TIMERFD_SETTIME: u64 = 286;
+    pub const TIMERFD_GETTIME: u64 = 287;
+    pub const ACCEPT4: u64 = 288;
+    pub const EVENTFD2: u64 = 290;
+    pub const EPOLL_CREATE1: u64 = 291;
+    pub const MEMFD_CREATE: u64 = 319;
+    pub const EPOLL_PWAIT2: u64 = 441;
 }
 
 pub const EPERM: i64 = 1;
@@ -118,6 +147,7 @@ pub const ECHILD: i64 = 10;
 pub const EAGAIN: i64 = 11;
 pub const ENOMEM: i64 = 12;
 pub const EACCES: i64 = 13;
+pub const ELOOP: i64 = 40;
 pub const EFAULT: i64 = 14;
 pub const EEXIST: i64 = 17;
 pub const ENODEV: i64 = 19;
@@ -126,6 +156,7 @@ pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
 pub const EMFILE: i64 = 24;
 pub const ENOTTY: i64 = 25;
+pub const EBUSY: i64 = 16;
 pub const EFBIG: i64 = 27;
 pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
@@ -134,7 +165,19 @@ pub const ERANGE: i64 = 34;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
+pub const ENOTSOCK: i64 = 88;
+pub const EDESTADDRREQ: i64 = 89;
+pub const EPROTOTYPE: i64 = 91;
+pub const ENOPROTOOPT: i64 = 92;
+pub const EPROTONOSUPPORT: i64 = 93;
+pub const EOPNOTSUPP: i64 = 95;
+pub const EAFNOSUPPORT: i64 = 97;
+pub const EADDRINUSE: i64 = 98;
+pub const EISCONN: i64 = 106;
+pub const ENOTCONN: i64 = 107;
+pub const ETOOMANYREFS: i64 = 109;
 pub const ETIMEDOUT: i64 = 110;
+pub const ECONNREFUSED: i64 = 111;
 
 pub const O_ACCMODE: u32 = 3;
 pub const O_RDONLY: u32 = 0;
@@ -185,6 +228,10 @@ pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
             break;
         }
     }
+    // musl's C library is its loader too.
+    if full.as_str() == "/jiro/system/lib/libc.musl-x86_64.so.1" {
+        full = fs::resolve(cwd, "/jiro/system/lib/ld-musl-x86_64.so.1").map_err(|_| -ENAMETOOLONG)?;
+    }
     Ok(match full.as_str() {
         "/dev/null" => Target::Null,
         "/dev/zero" => Target::Zero,
@@ -202,6 +249,8 @@ pub enum Kind {
     Char,
     /// A pipe.
     Fifo,
+    /// A socket.
+    Socket,
 }
 
 /// What `stat` tells about a thing.
@@ -225,6 +274,7 @@ impl Meta {
             Kind::Dir => 0o040555 | w,
             Kind::Char => 0o020444 | w | 0o022,
             Kind::Fifo => 0o010600,
+            Kind::Socket => 0o140777,
         }
     }
 }
@@ -294,6 +344,7 @@ pub fn dirent64(buf: &mut [u8], ino: u64, off: u64, kind: Kind, name: &[u8]) -> 
         Kind::Dir => 4,
         Kind::Char => 2,
         Kind::Fifo => 1,
+        Kind::Socket => 12,
     };
     buf[19..19 + name.len()].copy_from_slice(name);
     Some(len)

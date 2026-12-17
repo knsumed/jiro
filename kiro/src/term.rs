@@ -90,7 +90,10 @@ impl Jyu {
                 }
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
+                // A Wayland window with the keys gets them as they come.
+                let theirs = crate::compositor::scancode(scancode);
                 match self.keys.feed(scancode) {
+                    _ if theirs => continue,
                     Some(k) if ui::key(k) => continue,
                     Some(k) => k,
                     None => continue,
@@ -309,7 +312,9 @@ impl Jyu {
             hajime::poll();
             ui::poll();
             while let Some(scancode) = irq::next_scancode() {
+                let theirs = crate::compositor::scancode(scancode);
                 match self.keys.feed(scancode) {
+                    _ if theirs => {}
                     Some(Key::CtrlC) => {
                         let _ = sched::stop(id);
                     }

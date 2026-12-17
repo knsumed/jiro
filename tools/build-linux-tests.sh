@@ -14,6 +14,16 @@ musl-gcc -static -no-pie -O2 -o "$out/fixed" tests/linux/hello.c
 musl-gcc -O2 -o "$out/dynamic" tests/linux/hello.c
 musl-gcc -O2 -fPIC -shared -o "$out/libgreet.so" tests/linux/dynamic/greet.c
 musl-gcc -O2 -Wall -o "$out/dl" tests/linux/dynamic/dl.c
+# A Wayland client, against the real libwayland-client (Alpine's, as on the
+# disk; tools/update-wayland.sh fetches it).
+w=build/wayland/root
+if [ -f "$w/wayland-libs-client/usr/lib/libwayland-client.so.0" ] || tools/update-wayland.sh >/dev/null 2>&1; then
+  mkdir -p build/wayland/link
+  cp -L "$w/wayland-libs-client/usr/lib/libwayland-client.so.0" build/wayland/link/libwayland-client.so
+  ln -sf /usr/lib/x86_64-linux-musl/libc.so build/wayland/link/libc.musl-x86_64.so.1
+  musl-gcc -O2 -Wall -I"$w/wayland-dev/usr/include" -Itests/linux/wayland -o "$out/wltest" \
+    tests/linux/wayland/wltest.c tests/linux/wayland/xdg-shell-protocol.c -Lbuild/wayland/link -Wl,-rpath-link,build/wayland/link -lwayland-client
+fi
 if rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-musl; then
   (cd tests/linux/rust && RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=pie" \
     cargo build --release --quiet --target x86_64-unknown-linux-musl)

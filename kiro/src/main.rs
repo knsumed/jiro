@@ -17,6 +17,7 @@ mod pci;
 mod sound;
 mod hajime;
 mod lx;
+mod compositor;
 mod term;
 mod rtc;
 mod ui;

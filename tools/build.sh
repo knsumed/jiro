@@ -33,6 +33,18 @@ tools/build-apps.sh build/root/jiro/system/programs
 mkdir -p build/root/jiro/system/lib
 cp /usr/lib/x86_64-linux-musl/libc.so build/root/jiro/system/lib/ld-musl-x86_64.so.1
 cp /usr/share/doc/musl/copyright build/root/jiro/system/lib/musl-licence.txt
+# Wayland: libwayland-client and two of weston's programs, from the Alpine
+# packages pinned in tools/wayland.lock (fetched by tools/update-wayland.sh;
+# without network the disk goes without them).
+if tools/update-wayland.sh >/dev/null 2>&1; then
+  w=build/wayland/root
+  cp -L "$w/wayland-libs-client/usr/lib/libwayland-client.so.0" "$w/libffi/usr/lib/libffi.so.8" build/root/jiro/system/lib/
+  mkdir -p build/root/jiro/system/wayland
+  cp "$w/weston-clients/usr/bin/weston-simple-shm" "$w/weston-clients/usr/bin/weston-simple-damage" build/root/jiro/system/wayland/
+  cp tools/wayland-licences.txt build/root/jiro/system/wayland/licences.txt
+else
+  echo "build: no Wayland packages (tools/update-wayland.sh failed)" >&2
+fi
 
 IMG=${IMG:-build/jiro.img}
 features=()

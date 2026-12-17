@@ -2,12 +2,12 @@
 //! `brk`, `mmap`, `munmap`, `mprotect`, and checked access to it for the
 //! system calls.
 
-use kiro::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM};
+use kiro::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM, EPERM};
 use kiro::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fd;
-use kiro::linux::vma::{Kind, VmaError};
+use kiro::linux::vma::{Kind, Vma, VmaError};
 use kiro::linux::{page_down, page_up, BASE, BRK_MAX, MAX_PAGES, MMAP_END, PAGE};
-use kiro::memory::paging::{PageTables, USER, WRITABLE};
+use kiro::memory::paging::{PageTables, BORROWED, USER, WRITABLE};
 use kiro::tasks::Outcome;
 
 use super::Lx;
@@ -61,6 +61,36 @@ pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
     Ok(frame)
 }
 
+/// Maps page `n` of a memfd (taken now if new) at `page`: the frame stays
+/// the memfd's. Only the tables count as the program's memory. `Err` if
+/// the memfd has no such page (past its end) or memory ran out.
+fn map_borrowed(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, f: u64) -> Result<(), Missing> {
+    if super::group_pages(lx) + 3 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
+        return Err(Missing::Memory);
+    }
+    let frame = super::memfd::frame(mem, gen, n, true).ok_or(Missing::Page)?;
+    let fa = process::frames();
+    let before = fa.free_count();
+    PageTables::from_root(root).map(&mut Identity, fa, page, frame, f | BORROWED).map_err(|_| Missing::Memory)?;
+    lx.pages += before.saturating_sub(fa.free_count());
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    Memory,
+    /// Shared memory with nothing there (past the memfd's end).
+    Page,
+}
+
+/// Makes the missing page at `page` of area `v`.
+fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<(), Missing> {
+    match v.kind.shared_page(page) {
+        Some((mem, gen, n)) => map_borrowed(lx, root, page, mem, gen, n, flags(v.prot)),
+        None => map_page(lx, root, page, flags(v.prot)).map(|_| ()).map_err(|_| Missing::Memory),
+    }
+}
+
 /// Unmaps and frees the pages of `[start, start + len)` that exist, and
 /// the tables left empty. Only mapped pages cost time.
 fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
@@ -90,10 +120,11 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     if (write && v.prot & PROT_WRITE == 0) || v.prot & (PROT_READ | PROT_EXEC) == 0 {
         return false;
     }
-    if map_page(lx, s.root, page_down(addr), flags(v.prot)).is_err() {
-        sched::end_process(Outcome::OutOfMemory);
+    match fill(lx, s.root, page_down(addr), v) {
+        Ok(()) => true,
+        Err(Missing::Page) => false,
+        Err(Missing::Memory) => sched::end_process(Outcome::OutOfMemory),
     }
-    true
 }
 
 /// `len` bytes of the program's memory at `addr`, if it may read them (or
@@ -108,9 +139,11 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
     let mut page = page_down(addr);
     while page < addr + len {
         if !mapped(root, page) {
-            let prot = lx.vmas.find(page.max(addr))?.prot;
-            if map_page(lx, root, page, flags(prot)).is_err() {
-                sched::end_process(Outcome::OutOfMemory);
+            let v = lx.vmas.find(page.max(addr))?;
+            match fill(lx, root, page, v) {
+                Ok(()) => {}
+                Err(Missing::Page) => return None,
+                Err(Missing::Memory) => sched::end_process(Outcome::OutOfMemory),
             }
         }
         page += PAGE;
@@ -204,11 +237,28 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         return Err(-EINVAL);
     }
     let len = page_up(len).filter(|l| *l <= MMAP_END).ok_or(-ENOMEM)?;
-    // What the pages hold: zeros, or a file read now.
+    // What the pages hold: zeros, a file read now, or a memfd.
+    let mut shared = None;
+    let mut private_mem = None;
     let file = if fl & MAP_ANONYMOUS != 0 {
         None
     } else {
         match lx.fds.get(fd) {
+            Some(Fd::Mem { id, gen, .. }) => {
+                let (id, gen) = (*id, *gen);
+                if off.checked_add(len).is_none_or(|e| e > super::memfd::SIZE_MAX) {
+                    return Err(-EINVAL);
+                }
+                if fl & MAP_SHARED != 0 {
+                    if prot & PROT_WRITE != 0 && super::memfd::seals(id, gen) & super::memfd::SEAL_WRITE != 0 {
+                        return Err(-EPERM);
+                    }
+                    shared = Some((id, gen));
+                } else {
+                    private_mem = Some((id, gen));
+                }
+                None
+            }
             Some(Fd::File { path, flags, .. }) => {
                 if fl & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
                     return Err(-ENODEV);
@@ -234,7 +284,27 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     } else {
         lx.vmas.free_range(len).ok_or(-ENOMEM)?
     };
-    lx.vmas.add(at, len, prot, Kind::Anon).map_err(vma_err)?;
+    let kind = match shared {
+        Some((mem, gen)) => Kind::Shared { mem, gen, base: at.wrapping_sub(off) },
+        None => Kind::Anon,
+    };
+    lx.vmas.add(at, len, prot, kind).map_err(vma_err)?;
+    if let Some((id, gen)) = private_mem {
+        // A copy, made now.
+        let mut page = at;
+        while page < at + len {
+            if map_page(lx, root, page, flags(PROT_READ | PROT_WRITE)).is_err() {
+                let _ = unmap(lx, root, at, len);
+                return Err(-ENOMEM);
+            }
+            // SAFETY: just mapped, writable, in the loaded space.
+            let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
+            super::memfd::copy(id, gen, off + (page - at), dest, false);
+            set_flags(root, page, flags(prot));
+            page += PAGE;
+        }
+        flush();
+    }
     if let Some(path) = file {
         let mut page = at;
         while page < at + len {
@@ -274,6 +344,16 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
         return Ok(0);
     }
     let prot = prot as u8;
+    // A memfd sealed against writes stays read-only, in every mapping.
+    if prot & PROT_WRITE != 0 {
+        let end = addr.saturating_add(len);
+        let sealed = lx.vmas.all().iter().any(|v| {
+            v.start < end && addr < v.end && matches!(v.kind, Kind::Shared { mem, gen, .. } if super::memfd::seals(mem, gen) & super::memfd::SEAL_WRITE != 0)
+        });
+        if sealed {
+            return Err(-EACCES);
+        }
+    }
     lx.vmas.protect(addr, len, prot).map_err(vma_err)?;
     let t = PageTables::from_root(root);
     let mut at = addr;
@@ -283,4 +363,33 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     }
     flush();
     Ok(0)
+}
+
+/// Does some program map memfd `id` writable?
+pub fn mapped_writable(id: u8, gen: u16) -> bool {
+    super::all().any(|lx| {
+        lx.vmas.all().iter().any(|v| v.prot & PROT_WRITE != 0 && matches!(v.kind, Kind::Shared { mem, gen: g, .. } if mem == id && g == gen))
+    })
+}
+
+/// Copies the page at `page` from one space to another (`fork`): a copy
+/// of the program's own pages, the same frame for shared memory.
+pub fn copy_page(to: &mut Lx, from_root: u64, to_root: u64, page: u64, prot: u8) -> Result<(), ()> {
+    let t = PageTables::from_root(from_root);
+    let e = t.entry_flags(&mut Identity, page)[3];
+    if e & BORROWED != 0 {
+        let frame = page_down(t.translate(&mut Identity, page).ok_or(())?);
+        if super::group_pages(to) + 3 > MAX_PAGES {
+            return Err(());
+        }
+        let fa = process::frames();
+        let before = fa.free_count();
+        PageTables::from_root(to_root).map(&mut Identity, fa, page, frame, flags(prot) | BORROWED).map_err(|_| ())?;
+        to.pages += before.saturating_sub(fa.free_count());
+        return Ok(());
+    }
+    let frame = map_page(to, to_root, page, flags(prot))?;
+    // SAFETY: `page` is mapped in the loaded space; the frame is new.
+    unsafe { core::ptr::copy_nonoverlapping(page as *const u8, process::frame_ptr(frame), PAGE as usize) };
+    Ok(())
 }

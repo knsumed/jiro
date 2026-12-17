@@ -12,6 +12,9 @@ pub const NO_CACHE: u64 = 0x18;
 /// A 2 MiB page (in a page directory entry).
 pub const HUGE: u64 = 0x80;
 pub const HUGE_PAGE: u64 = 2 << 20;
+/// The page's frame is not the program's own (shared memory): freeing
+/// the program leaves it. One of the bits the CPU leaves to the system.
+pub const BORROWED: u64 = 1 << 9;
 /// The first PML4 entry of the kernel half; programs' memory is below.
 pub const KERNEL_HALF: usize = 256;
 
@@ -75,7 +78,7 @@ impl PageTables {
                     let pt = e2 & ADDR_MASK;
                     for i1 in 0..512 {
                         let e1 = mem.table(pt)[i1];
-                        if e1 & PRESENT != 0 {
+                        if e1 & PRESENT != 0 && e1 & BORROWED == 0 {
                             fa.free(e1 & ADDR_MASK);
                         }
                     }
@@ -153,9 +156,14 @@ impl PageTables {
         Ok(())
     }
 
-    /// Removes the mapping of the page at `virt`; returns the frame it used.
-    /// The caller flushes the TLB.
+    /// Removes the mapping of the page at `virt`; returns the frame it used,
+    /// if the page owned it (not `BORROWED`). The caller flushes the TLB.
     pub fn unmap(&mut self, mem: &mut impl PhysMem, virt: u64) -> Option<u64> {
+        self.unmap_entry(mem, virt).filter(|e| e & BORROWED == 0).map(|e| e & ADDR_MASK)
+    }
+
+    /// Removes the mapping of the page at `virt`; returns its entry.
+    pub fn unmap_entry(&mut self, mem: &mut impl PhysMem, virt: u64) -> Option<u64> {
         let mut table = self.root;
         for level in (1..=3).rev() {
             let entry = mem.table(table)[index(virt, level)];
@@ -169,9 +177,9 @@ impl PageTables {
         if pt[i] & PRESENT == 0 {
             return None;
         }
-        let frame = pt[i] & ADDR_MASK;
+        let entry = pt[i];
         pt[i] = 0;
-        Some(frame)
+        Some(entry)
     }
 
     /// The first mapped page in `[from, end)`, skipping whole missing
@@ -241,7 +249,7 @@ impl PageTables {
         if pt[i] & PRESENT == 0 {
             return false;
         }
-        pt[i] = (pt[i] & ADDR_MASK) | flags | PRESENT;
+        pt[i] = (pt[i] & (ADDR_MASK | BORROWED)) | flags | PRESENT;
         true
     }
 
@@ -432,6 +440,24 @@ mod tests {
         // The PT goes; the PD under PML4[0]/PDPT[0] stays.
         assert_eq!(t.prune(&mut mem, &mut fa, 0x20_0000), 1);
         assert_ne!(t.entry_flags(&mut mem, 0x20_0000)[1] & PRESENT, 0);
+    }
+
+    #[test]
+    fn borrowed_pages_stay_with_their_owner() {
+        let (mut mem, mut fa, mut t) = setup(64);
+        let own = fa.alloc().unwrap();
+        let lent = fa.alloc().unwrap();
+        t.map(&mut mem, &mut fa, 0x4000_0000, own, WRITABLE | USER).unwrap();
+        t.map(&mut mem, &mut fa, 0x4000_1000, lent, WRITABLE | USER | BORROWED).unwrap();
+        // Changing the rights keeps the mark.
+        assert!(t.set_flags(&mut mem, 0x4000_1000, USER));
+        assert_eq!(t.entry_flags(&mut mem, 0x4000_1000)[3] & BORROWED, BORROWED);
+        assert_eq!(t.unmap(&mut mem, 0x4000_1000), None, "not the program's to free");
+        t.map(&mut mem, &mut fa, 0x4000_1000, lent, USER | BORROWED).unwrap();
+        let before = fa.free_count();
+        t.destroy_user(&mut mem, &mut fa);
+        // Root, PDPT, PD, PT and the owned page; the lent one stays out.
+        assert_eq!(fa.free_count(), before + 5);
     }
 
     #[test]

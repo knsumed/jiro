@@ -1,0 +1,7 @@
+# Written by tools/update-wayland.sh --latest; see that script.
+branch v3.25
+pkg main wayland-libs-client 1.26.0-r0 b9f240715e7f7cf14473cc3bc7e3de6c2089d607d8dad2ada4b8aaff6666a1e1
+pkg main libffi 3.8.3-r0 85f6ea7727424c3f9102b5f5809c8b191e211471ff60c765877427c44f38ec36
+pkg community weston-clients 16.0.0-r0 5ca5f6c7e4f5220d33081c087728edacf35c12e891739e36bb1bf3c2c76e23d4
+pkg main wayland-dev 1.26.0-r0 ee961107365c3f1339a8682fa7d0da46a343f5939203fb1a3552241e2d0bcbec
+pkg main wayland-protocols 1.49-r0 a71f6ea24917c63f316068abfa66ef842fd02ce5ee59279e555235d6a9b8c1bf

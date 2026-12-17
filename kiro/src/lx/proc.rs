@@ -274,9 +274,7 @@ fn copy_pages(from: &mut Lx, from_root: u64, to: &mut Lx, to_root: u64) -> Resul
     for v in from.vmas.all() {
         let mut at = v.start;
         while let Some(page) = t.next_mapped(&mut Identity, at, v.end) {
-            let frame = mem::map_page(to, to_root, page, mem::flags(v.prot)).map_err(|_| -ENOMEM)?;
-            // SAFETY: `page` is mapped in the loaded space; the frame is new.
-            unsafe { core::ptr::copy_nonoverlapping(page as *const u8, process::frame_ptr(frame), PAGE as usize) };
+            mem::copy_page(to, from_root, to_root, page, v.prot).map_err(|_| -ENOMEM)?;
             at = page + PAGE;
         }
     }
@@ -362,6 +360,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     let nlx = unsafe { &mut *(new.linux as *mut Lx) };
     nlx.fds = lx.fds;
     nlx.fds.close_on_exec();
+    super::io::collect();
     nlx.leader = lx.leader;
     nlx.group = lx.group;
     clear_tid()[sched::current_slot()] = 0;

@@ -10,6 +10,7 @@ use core::ptr::addr_of_mut;
 use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENOMEM, EPIPE, O_CLOEXEC};
 use kiro::linux::fds::Fd;
 
+use super::io::Seen;
 use super::mem::user;
 use super::{Lx, IO_MAX};
 use crate::{process, sched};
@@ -48,16 +49,28 @@ fn ring(p: &Pipe) -> &'static mut [u8] {
 fn ends(id: usize) -> (bool, bool) {
     let (mut r, mut w) = (false, false);
     let gen = pipes()[id].gen;
-    for lx in super::all() {
-        for (fd, _) in lx.fds.all() {
-            if let Fd::Pipe { id: i, gen: g, write, .. } = fd {
-                if i as usize == id && g == gen {
-                    if write { w = true } else { r = true }
-                }
+    let mut note = |fd: &Fd| {
+        if let Fd::Pipe { id: i, gen: g, write, .. } = *fd {
+            if i as usize == id && g == gen {
+                if write { w = true } else { r = true }
             }
         }
+    };
+    for lx in super::all() {
+        for (fd, _) in lx.fds.all() {
+            note(&fd);
+        }
     }
+    // An end on its way to a program over a socket is open too.
+    super::sock::carries(|fd| {
+        note(fd);
+        false
+    });
     (r, w)
+}
+
+pub fn gen_of(id: u8) -> Option<u16> {
+    pipes().get(id as usize).filter(|p| p.buf != 0).map(|p| p.gen)
 }
 
 fn wake(p: &Pipe) {
@@ -69,14 +82,14 @@ fn wake(p: &Pipe) {
 }
 
 /// Frees the pipes nobody holds and wakes whoever waits on the others (an
-/// end may have closed). Call after files are closed.
-pub fn collect() {
+/// end may have closed). `io::collect` calls it.
+pub fn sweep(seen: &Seen) {
     for id in 0..MAX {
         let p = pipes()[id];
         if p.buf == 0 {
             continue;
         }
-        if ends(id) == (false, false) {
+        if !seen.pipe(id) {
             process::frames().free(p.buf);
             pipes()[id] = Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: p.gen };
         }
@@ -108,7 +121,7 @@ pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
         if let Some(r) = r {
             lx.fds.close(r);
         }
-        collect();
+        super::io::collect();
         return Err(-EMFILE);
     };
     let out = user(lx, root, at, 8, true).ok_or(-EFAULT)?;

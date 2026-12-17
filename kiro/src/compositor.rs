@@ -1,0 +1,399 @@
+//! The Wayland compositor: Linux programs connect to /jiro/run/wayland-0
+//! (with libwayland-client, as on Linux) and get windows on jiro's
+//! desktop.
+//!
+//! The protocol is `kiro::wl::server` (tables made from the official
+//! protocol files); here are its connections and what it asks of kiro:
+//! windows (`ui`), pixels read from the programs' memfds, the keymap, the
+//! keys and the pointer. A client's state is in frames of its own, taken
+//! when it connects and given back when its socket goes.
+
+use core::ptr::addr_of_mut;
+
+use kiro::linux::fds::Fd;
+use kiro::memory::PAGE;
+use kiro::wl::keys::Keys;
+use kiro::wl::server::{Client, FdRef, Host, View};
+
+use crate::lx::io::Seen;
+use crate::lx::{memfd, sock};
+use crate::process::{self, Files};
+use crate::{disk, sched, ui};
+
+pub const SOCKET: &str = "/jiro/run/wayland-0";
+pub const RUNTIME_DIR_ENV: &[u8] = b"XDG_RUNTIME_DIR=/jiro/run";
+
+const MAX_CLIENTS: usize = 8;
+/// Frame callbacks are answered at most this often: as often as the
+/// desktop is drawn (`ui`'s FRAME_MS).
+const FRAME_MS: u64 = 33;
+/// jiro's keymap (XKB text, US layout, made by xkbcomp).
+const KEYMAP: &str = "/jiro/system/xkb/us.xkb";
+const KEYMAP_MAX: u32 = 1 << 20;
+
+#[derive(Clone, Copy)]
+struct Conn {
+    used: bool,
+    /// The client's end of the connection.
+    sock: u8,
+    gen: u16,
+    task: u32,
+    /// The frames of its `Client`.
+    frames: u64,
+}
+
+const NO_CONN: Conn = Conn { used: false, sock: 0, gen: 0, task: 0, frames: 0 };
+
+struct State {
+    conns: [Conn; MAX_CLIENTS],
+    keys: Keys,
+    /// The keymap memfd and its size (NUL included), kept for good.
+    keymap: Option<(u8, u16, u32)>,
+    keymap_tried: bool,
+    last_tick: u64,
+    /// The desktop window with the keys, if it is a client's.
+    focus: Option<u32>,
+    /// Windows' pixels: copied at most once a frame (a client may commit
+    /// many times in one message).
+    shows: [Show; MAX_SHOWS],
+    /// Windows whose client was asked to close them.
+    asked: [u32; MAX_SHOWS],
+}
+
+#[derive(Clone, Copy)]
+struct Show {
+    win: u32,
+    /// Copied since the last tick.
+    copied: bool,
+    /// The newest buffer, to copy at the next tick.
+    later: Option<View>,
+}
+
+const MAX_SHOWS: usize = kiro::desktop::MAX_WINDOWS;
+const NO_SHOW: Show = Show { win: 0, copied: false, later: None };
+
+static mut STATE: State = State {
+    conns: [NO_CONN; MAX_CLIENTS],
+    keys: Keys::new(),
+    keymap: None,
+    keymap_tried: false,
+    last_tick: 0,
+    focus: None,
+    shows: [NO_SHOW; MAX_SHOWS],
+    asked: [0; MAX_SHOWS],
+};
+
+fn state() -> &'static mut State {
+    // SAFETY: one CPU, kiro code runs with interrupts off.
+    unsafe { &mut *addr_of_mut!(STATE) }
+}
+
+fn pages() -> u64 {
+    (core::mem::size_of::<Client>() as u64).div_ceil(PAGE)
+}
+
+fn client(c: &Conn) -> &'static mut Client {
+    // SAFETY: frames taken for this client in `connect`, zeroed then
+    // reset, until `disconnect`.
+    unsafe { &mut *(process::frame_ptr(c.frames) as *mut Client) }
+}
+
+fn time() -> u32 {
+    sched::now_ms() as u32
+}
+
+/// What the protocol asks of kiro, for the client of task `task`.
+struct Kiro {
+    task: u32,
+}
+
+fn title(t: &[u8]) -> &str {
+    match core::str::from_utf8(t) {
+        Ok(s) => s,
+        Err(e) => core::str::from_utf8(&t[..e.valid_up_to()]).unwrap_or(""),
+    }
+}
+
+impl Host for Kiro {
+    fn open(&mut self, t: &[u8], w: i32, h: i32) -> u32 {
+        ui::wl_open(self.task, title(t), w, h).unwrap_or(0)
+    }
+
+    fn close(&mut self, win: u32) {
+        ui::wl_close(win);
+        let st = state();
+        if st.focus == Some(win) {
+            st.focus = None;
+        }
+        for s in st.shows.iter_mut().filter(|s| s.win == win) {
+            *s = NO_SHOW;
+        }
+        for a in st.asked.iter_mut().filter(|a| **a == win) {
+            *a = 0;
+        }
+    }
+
+    fn retitle(&mut self, win: u32, t: &[u8]) {
+        ui::wl_retitle(win, title(t));
+    }
+
+    fn show(&mut self, win: u32, view: &View) -> bool {
+        let shows = &mut state().shows;
+        let Some(s) = shows.iter().position(|s| s.win == win).or_else(|| shows.iter().position(|s| s.win == 0)) else {
+            return false;
+        };
+        let s = &mut shows[s];
+        s.win = win;
+        if s.copied {
+            s.later = Some(*view);
+            return true;
+        }
+        s.copied = true;
+        ui::wl_show(win, view)
+    }
+
+    fn keep(&mut self, f: FdRef) -> bool {
+        f.is_mem() && memfd::keep(f.id, f.gen)
+    }
+
+    fn release(&mut self, f: FdRef) {
+        if f.is_mem() {
+            memfd::drop(f.id, f.gen);
+        }
+    }
+
+    fn keymap(&mut self) -> Option<(FdRef, u32)> {
+        let st = state();
+        if !st.keymap_tried {
+            st.keymap_tried = true;
+            st.keymap = load_keymap();
+        }
+        st.keymap.map(|(id, gen, size)| (FdRef::mem(id, gen), size))
+    }
+
+    fn screen(&self) -> (i32, i32) {
+        (kiro::desktop::w(), kiro::desktop::h())
+    }
+}
+
+/// The keymap file in a sealed memfd (clients map it read-only).
+fn load_keymap() -> Option<(u8, u16, u32)> {
+    let files = disk::files();
+    let size = files.size(KEYMAP).filter(|&s| s > 0 && s < KEYMAP_MAX)?;
+    let (id, gen) = memfd::new(size as u64 + 1).ok()?;
+    let mut buf = [0u8; 512];
+    let mut at = 0;
+    while at < size {
+        let n = files.read(KEYMAP, at, &mut buf).ok().filter(|&n| n > 0)?;
+        if memfd::copy(id, gen, at as u64, &mut buf[..n], true) < n {
+            return None;
+        }
+        at += n as u32;
+    }
+    // The NUL at the end (the size counts it).
+    memfd::copy(id, gen, size as u64, &mut [0], true);
+    memfd::keep(id, gen);
+    let all = memfd::SEAL_SHRINK | memfd::SEAL_GROW | memfd::SEAL_WRITE | memfd::SEAL_SEAL;
+    memfd::add_seals(id, gen, all, false).ok()?;
+    Some((id, gen, size + 1))
+}
+
+/// A program connected to the compositor's socket: `sock` is its end.
+/// The client's number, `None` if there is no room.
+pub fn connect(sock: u8, gen: u16, task: u32) -> Option<u8> {
+    let st = state();
+    let i = st.conns.iter().position(|c| !c.used)?;
+    let frames = process::frames().alloc_contiguous(pages())?;
+    // SAFETY: frames just taken, `pages()` of them.
+    unsafe { core::ptr::write_bytes(process::frame_ptr(frames), 0, (pages() * PAGE) as usize) };
+    st.conns[i] = Conn { used: true, sock, gen, task, frames };
+    client(&st.conns[i]).reset();
+    Some(i as u8)
+}
+
+fn conn(c: u8) -> Option<Conn> {
+    state().conns.get(c as usize).copied().filter(|c| c.used)
+}
+
+/// Bytes and files client `c` sent. Returns how many bytes it took.
+pub fn receive(c: u8, data: &[u8], fds: &[Fd]) -> Result<usize, i64> {
+    let Some(k) = conn(c) else { return Err(-kiro::linux::abi::EPIPE) };
+    let mut refs = [FdRef::NONE; 28];
+    for (r, f) in refs.iter_mut().zip(fds) {
+        if let Fd::Mem { id, gen, .. } = *f {
+            *r = FdRef::mem(id, gen);
+        }
+    }
+    let cl = client(&k);
+    let n = cl.receive(&mut Kiro { task: k.task }, data, &refs[..fds.len().min(28)]);
+    if cl.waiting() {
+        // jsh's loop answers frame callbacks: it may be asleep.
+        sched::wake_jsh();
+    }
+    flush(c);
+    Ok(n)
+}
+
+/// Sends what client `c` has waiting, as far as its socket takes it; a
+/// client that made a protocol error is cut off once its error is out.
+pub fn flush(c: u8) {
+    let Some(k) = conn(c) else { return };
+    let cl = client(&k);
+    loop {
+        let (bytes, fds) = cl.pending();
+        if bytes.is_empty() {
+            break;
+        }
+        // One message carries one file (the keymap): a small array, as
+        // kernel stacks are small.
+        let mut files = [Fd::Free; 4];
+        for (f, (r, _)) in files.iter_mut().zip(fds) {
+            *f = Fd::Mem { id: r.id, gen: r.gen, pos: 0 };
+        }
+        let nfds = fds.len();
+        match sock::deliver(k.sock, k.gen, bytes, &files[..nfds.min(4)]) {
+            Some(n) if n > 0 => cl.sent(n, nfds),
+            _ => break,
+        }
+    }
+    if cl.dead && cl.pending().0.is_empty() {
+        sock::hang_up(k.sock, k.gen);
+        disconnect(c);
+    }
+}
+
+/// Client `c`'s socket went (or it was cut off): its windows close, its
+/// pools are given back and its frames freed.
+pub fn disconnect(c: u8) {
+    let Some(k) = conn(c) else { return };
+    client(&k).end(&mut Kiro { task: k.task });
+    let fa = process::frames();
+    for p in 0..pages() {
+        fa.free(k.frames + p * PAGE);
+    }
+    state().conns[c as usize] = NO_CONN;
+}
+
+/// The memfds the clients' messages carry (pools are kept by `keep`).
+pub fn mark(seen: &mut Seen) {
+    for k in state().conns.iter().filter(|c| c.used) {
+        for f in client(k).held() {
+            seen.mem_held(f.id, f.gen);
+        }
+    }
+}
+
+/// The client showing window `win`.
+fn owner(win: u32) -> Option<u8> {
+    let st = state();
+    (0..MAX_CLIENTS).find(|&i| st.conns[i].used && client(&st.conns[i]).has_window(win)).map(|i| i as u8)
+}
+
+/// Frame callbacks, at most every FRAME_MS; then everything waiting goes
+/// out.
+pub fn poll(now: u64) {
+    let st = state();
+    if now >= st.last_tick + FRAME_MS {
+        st.last_tick = now;
+        for s in st.shows.iter_mut().filter(|s| s.win != 0) {
+            s.copied = s.later.is_some();
+            if let Some(v) = s.later.take() {
+                ui::wl_show(s.win, &v);
+            }
+        }
+        for k in st.conns.iter().filter(|c| c.used) {
+            client(k).tick(now as u32);
+        }
+    }
+    for c in 0..MAX_CLIENTS as u8 {
+        flush(c);
+    }
+}
+
+/// When `poll` has frame callbacks to answer or pixels to copy.
+pub fn next_due() -> Option<u64> {
+    let st = state();
+    let later = st.shows.iter().any(|s| s.later.is_some());
+    (later || st.conns.iter().filter(|c| c.used).any(|k| client(k).waiting())).then_some(st.last_tick + FRAME_MS)
+}
+
+/// What the pointer did in a client's window.
+pub enum Pointer {
+    Move,
+    Down,
+    Up,
+    Wheel(i32),
+}
+
+const BTN_LEFT: u32 = 0x110;
+
+/// The pointer in window `win`, at `x, y` in its content.
+pub fn pointer(win: u32, what: Pointer, x: i32, y: i32) {
+    let Some(c) = owner(win) else { return };
+    let st = state();
+    // The others lose it.
+    for (i, k) in st.conns.iter().enumerate() {
+        if k.used && i != c as usize {
+            client(k).pointer_leave();
+        }
+    }
+    let cl = client(&st.conns[c as usize]);
+    match what {
+        Pointer::Move => cl.pointer_motion(win, x, y, time()),
+        Pointer::Down => cl.pointer_button(win, x, y, BTN_LEFT, true, time()),
+        Pointer::Up => cl.pointer_button(win, x, y, BTN_LEFT, false, time()),
+        Pointer::Wheel(dz) => cl.pointer_wheel(win, dz, time()),
+    }
+    flush(c);
+}
+
+/// The user closed window `win`: its client is asked to. Asked twice, it
+/// is cut off (a program that ignores the close button loses its windows).
+pub fn close(win: u32) {
+    let Some(c) = owner(win) else { return };
+    let st = state();
+    let k = st.conns[c as usize];
+    if st.asked.contains(&win) {
+        sock::hang_up(k.sock, k.gen);
+        disconnect(c);
+        return;
+    }
+    if let Some(a) = st.asked.iter_mut().find(|a| **a == 0) {
+        *a = win;
+    }
+    client(&k).close(win);
+    flush(c);
+}
+
+/// The desktop window with the keys is now `win`.
+pub fn focus(win: Option<u32>) {
+    let st = state();
+    let win = win.filter(|w| owner(*w).is_some());
+    if st.focus == win {
+        return;
+    }
+    st.focus = win;
+    for c in 0..MAX_CLIENTS {
+        if st.conns[c].used {
+            client(&st.conns[c]).focus(win);
+            flush(c as u8);
+        }
+    }
+}
+
+/// A scancode from the keyboard: true if it is a client's (its window has
+/// the keys), false if it goes on to jiro.
+pub fn scancode(b: u8) -> bool {
+    let st = state();
+    let change = st.keys.feed(b);
+    let Some(win) = st.focus else { return false };
+    let Some(c) = owner(win) else {
+        st.focus = None;
+        return false;
+    };
+    if let Some(k) = change {
+        client(&st.conns[c as usize]).key(k.code, k.down, k.mods, time());
+        flush(c);
+    }
+    true
+}

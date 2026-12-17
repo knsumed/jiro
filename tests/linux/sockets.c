@@ -1,0 +1,283 @@
+// What the Wayland compositor's clients need from kiro: Unix sockets
+// (pairs, names, abstract names), files passed along them (SCM_RIGHTS),
+// memfds mapped shared between processes, epoll with eventfd, timerfd
+// and sockets. Prints "sockets: ok (...)" or the first thing wrong.
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/timerfd.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static void fail(const char *what) {
+    printf("sockets: %s failed (errno %d)\n", what, errno);
+    exit(1);
+}
+
+static long ms(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+static int send_fd(int s, int fd, const char *byte) {
+    char buf[CMSG_SPACE(sizeof(int))];
+    memset(buf, 0, sizeof buf);
+    struct iovec io = {.iov_base = (void *)byte, .iov_len = 1};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = buf, .msg_controllen = sizeof buf};
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    c->cmsg_level = SOL_SOCKET;
+    c->cmsg_type = SCM_RIGHTS;
+    c->cmsg_len = CMSG_LEN(sizeof(int));
+    memcpy(CMSG_DATA(c), &fd, sizeof(int));
+    return sendmsg(s, &m, 0);
+}
+
+static int recv_fd(int s, char *byte, int *flags) {
+    char buf[CMSG_SPACE(sizeof(int))];
+    struct iovec io = {.iov_base = byte, .iov_len = 1};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1, .msg_control = buf, .msg_controllen = sizeof buf};
+    if (recvmsg(s, &m, MSG_CMSG_CLOEXEC) != 1) return -2;
+    if (flags) *flags = m.msg_flags;
+    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+    if (!c || c->cmsg_type != SCM_RIGHTS) return -1;
+    int fd;
+    memcpy(&fd, CMSG_DATA(c), sizeof(int));
+    return fd;
+}
+
+// A sendmsg that waits for room, holding a file another thread closes.
+static int guard_pair[2], guard_fd, guard_ret, guard_errno;
+static void *blocked_send(void *x) {
+    guard_ret = send_fd(guard_pair[0], guard_fd, "g");
+    guard_errno = errno;
+    return x;
+}
+
+// What a hostile client might try: returns how the blocked send ended.
+static const char *guards(int ep) {
+    // A memfd sealed against writes stays read-only: no mprotect, no write.
+    int m = memfd_create("sealed", MFD_ALLOW_SEALING);
+    if (m < 0 || ftruncate(m, 4096) < 0 || fcntl(m, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_SEAL) < 0) fail("guard seal");
+    char *p = mmap(NULL, 4096, PROT_READ, MAP_SHARED, m, 0);
+    if (p == MAP_FAILED) fail("guard map");
+    if (mprotect(p, 4096, PROT_READ | PROT_WRITE) == 0 || errno != EACCES) fail("sealed memfd made writable");
+    if (write(m, "x", 1) >= 0) fail("sealed memfd written");
+    munmap(p, 4096);
+    close(m);
+    // An epoll list in itself, through another number.
+    int again = dup(ep);
+    struct epoll_event e = {.events = EPOLLIN};
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, again, &e) == 0 || errno != EINVAL) fail("epoll in itself");
+    close(again);
+    // The file of a waiting sendmsg is closed: on Linux it goes anyway
+    // (the call holds it), on jiro the call fails with EBADF.
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, guard_pair) < 0) fail("guard pair");
+    fcntl(guard_pair[0], F_SETFL, O_NONBLOCK);
+    char junk[4096] = {0};
+    while (write(guard_pair[0], junk, sizeof junk) > 0) {
+    }
+    fcntl(guard_pair[0], F_SETFL, 0);
+    guard_fd = memfd_create("held", 0);
+    pthread_t t;
+    pthread_create(&t, NULL, blocked_send, NULL);
+    struct timespec d = {0, 50 * 1000000};
+    nanosleep(&d, NULL);
+    close(guard_fd);
+    nanosleep(&d, NULL);
+    fcntl(guard_pair[1], F_SETFL, O_NONBLOCK);
+    while (read(guard_pair[1], junk, sizeof junk) > 0) {
+    }
+    pthread_join(t, NULL);
+    const char *how;
+    if (guard_ret == 1) {
+        how = "kept";
+    } else if (guard_ret < 0 && guard_errno == EBADF) {
+        how = "refused";
+    } else {
+        fail("blocked send");
+    }
+    close(guard_pair[0]);
+    close(guard_pair[1]);
+    return how;
+}
+
+static int listen_on(struct sockaddr_un *a, socklen_t len) {
+    int l = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (l < 0 || bind(l, (struct sockaddr *)a, len) < 0 || listen(l, 4) < 0) fail("listen");
+    return l;
+}
+
+// A child connects to `a`, says "ping", waits for "pong".
+static void ping(struct sockaddr_un *a, socklen_t len) {
+    int c = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(c, (struct sockaddr *)a, len) < 0) _exit(10);
+    if (write(c, "ping", 4) != 4) _exit(11);
+    char b[4];
+    if (read(c, b, 4) != 4 || memcmp(b, "pong", 4)) _exit(12);
+    _exit(0);
+}
+
+static void serve(int l, const char *what) {
+    int s = accept4(l, NULL, NULL, SOCK_CLOEXEC);
+    if (s < 0) fail(what);
+    char b[4];
+    if (read(s, b, 4) != 4 || memcmp(b, "ping", 4)) fail(what);
+    if (write(s, "pong", 4) != 4) fail(what);
+    int st;
+    wait(&st);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0) {
+        printf("sockets: %s child gave %d\n", what, st);
+        exit(1);
+    }
+    close(s);
+}
+
+int main(void) {
+    // A pair, both ways, and the end when one side closes.
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) fail("socketpair");
+    char b[64];
+    if (write(sv[0], "hello", 5) != 5 || read(sv[1], b, 64) != 5 || memcmp(b, "hello", 5)) fail("pair one way");
+    if (write(sv[1], "back", 4) != 4 || read(sv[0], b, 64) != 4) fail("pair other way");
+
+    // A memfd: size, reads at a place, seals.
+    int m = memfd_create("pool", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (m < 0) fail("memfd_create");
+    if (ftruncate(m, 8192) < 0) fail("ftruncate");
+    struct stat st;
+    if (fstat(m, &st) < 0 || st.st_size != 8192) fail("memfd size");
+    if (pwrite(m, "abc", 3, 4096) != 3 || pread(m, b, 3, 4096) != 3 || memcmp(b, "abc", 3)) fail("memfd pread");
+    if (fcntl(m, F_ADD_SEALS, F_SEAL_SHRINK) < 0) fail("add seals");
+    if (ftruncate(m, 100) == 0 || errno != EPERM) fail("sealed shrink");
+    if (posix_fallocate(m, 0, 16384) != 0) fail("fallocate");
+    char *p = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+    if (p == MAP_FAILED || memcmp(p + 4096, "abc", 3)) fail("mmap shared");
+
+    // Passed to a child over the pair: it writes through its own mapping
+    // of the fd it got, the parent sees it.
+    pid_t pid = fork();
+    if (pid == 0) {
+        char byte;
+        int got = recv_fd(sv[1], &byte, NULL);
+        if (got < 0 || byte != 'M') _exit(20);
+        if (fcntl(got, F_GETFD) != FD_CLOEXEC) _exit(21);
+        char *q = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, got, 0);
+        if (q == MAP_FAILED) _exit(22);
+        strcpy(q + 8192, "shared!");
+        p[100] = 'c'; // the parent's mapping, copied by fork: still shared
+        _exit(0);
+    }
+    if (send_fd(sv[0], m, "M") != 1) fail("sendmsg");
+    int status;
+    waitpid(pid, &status, 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        printf("sockets: fd child gave %d\n", status);
+        return 1;
+    }
+    if (strcmp(p + 8192, "shared!") || p[100] != 'c') fail("shared memory");
+
+    // Files that may not travel, and no room for a file.
+    int ep = epoll_create1(EPOLL_CLOEXEC);
+    if (ep < 0) fail("epoll_create1");
+    // jiro refuses to send an epoll list (Linux sends it).
+    const char *eplist = "refused";
+    if (send_fd(sv[0], ep, "E") == 1) {
+        char byte;
+        close(recv_fd(sv[1], &byte, NULL));
+        eplist = "sent";
+    } else if (errno != EINVAL) fail("sending an epoll");
+    if (send_fd(sv[0], m, "N") != 1) fail("sendmsg again");
+    {
+        struct iovec io = {.iov_base = b, .iov_len = 1};
+        struct msghdr mh = {.msg_iov = &io, .msg_iovlen = 1};
+        if (recvmsg(sv[1], &mh, 0) != 1 || !(mh.msg_flags & MSG_CTRUNC)) fail("no room for the file");
+    }
+
+    // A name, and an abstract name.
+    struct sockaddr_un a = {.sun_family = AF_UNIX};
+    snprintf(a.sun_path, sizeof a.sun_path, "%s/test.sock", getenv("HOME"));
+    unlink(a.sun_path);
+    int l = listen_on(&a, sizeof a);
+    struct sockaddr_un dup = a;
+    int l2 = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (bind(l2, (struct sockaddr *)&dup, sizeof dup) == 0 || errno != EADDRINUSE) fail("name taken twice");
+    close(l2);
+    if (fork() == 0) ping(&a, sizeof a);
+    serve(l, "named socket");
+    struct sockaddr_un ab = {.sun_family = AF_UNIX};
+    memcpy(ab.sun_path, "\0jiro-test", 10);
+    socklen_t ablen = offsetof(struct sockaddr_un, sun_path) + 10;
+    int la = listen_on(&ab, ablen);
+    if (fork() == 0) ping(&ab, ablen);
+    serve(la, "abstract socket");
+    struct sockaddr_un none = {.sun_family = AF_UNIX};
+    snprintf(none.sun_path, sizeof none.sun_path, "%s/nobody.sock", getenv("HOME"));
+    int c = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(c, (struct sockaddr *)&none, sizeof none) == 0 || errno != ENOENT) fail("connect to nobody");
+    int inet = socket(AF_INET, SOCK_STREAM, 0); // not on jiro yet
+    if (inet >= 0) close(inet);
+    else if (errno != EAFNOSUPPORT) fail("AF_INET refused");
+
+    // epoll: an eventfd, a timerfd, a socket a child writes to later.
+    int ev = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    int tf = timerfd_create(CLOCK_MONOTONIC, TFD_CLOEXEC | TFD_NONBLOCK);
+    if (ev < 0 || tf < 0) fail("eventfd/timerfd");
+    struct epoll_event e = {.events = EPOLLIN, .data.u64 = 1};
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e) < 0) fail("epoll add eventfd");
+    e.data.u64 = 2;
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, tf, &e) < 0) fail("epoll add timerfd");
+    e.data.u64 = 3;
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, sv[0], &e) < 0) fail("epoll add socket");
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, sv[0], &e) == 0 || errno != EEXIST) fail("epoll add twice");
+    struct epoll_event out[4];
+    if (epoll_wait(ep, out, 4, 0) != 0) fail("epoll nothing ready");
+    uint64_t v = 3;
+    write(ev, &v, 8);
+    if (epoll_wait(ep, out, 4, 0) != 1 || out[0].data.u64 != 1) fail("epoll eventfd");
+    if (read(ev, &v, 8) != 8 || v != 3) fail("eventfd read");
+    if (read(ev, &v, 8) >= 0 || errno != EAGAIN) fail("eventfd empty");
+    struct itimerspec its = {.it_value = {.tv_nsec = 60 * 1000000}};
+    timerfd_settime(tf, 0, &its, NULL);
+    long t0 = ms();
+    if (epoll_wait(ep, out, 4, 2000) != 1 || out[0].data.u64 != 2) fail("epoll timerfd");
+    long waited = ms() - t0;
+    if (waited < 40 || waited > 1000) {
+        printf("sockets: timerfd rang after %ld ms\n", waited);
+        return 1;
+    }
+    if (read(tf, &v, 8) != 8 || v != 1) fail("timerfd read");
+    pid = fork();
+    if (pid == 0) {
+        struct timespec d = {0, 50 * 1000000};
+        nanosleep(&d, NULL);
+        write(sv[1], "late", 4);
+        _exit(0);
+    }
+    if (epoll_wait(ep, out, 4, 2000) != 1 || out[0].data.u64 != 3) fail("epoll socket");
+    if (read(sv[0], b, 64) != 4) fail("late read");
+    waitpid(pid, &status, 0);
+    if (epoll_wait(ep, out, 4, 30) != 0) fail("epoll timeout");
+
+    // The other end goes: reads end, writes fail.
+    close(sv[1]);
+    if (read(sv[0], b, 64) != 0) fail("read after close");
+    if (send(sv[0], "x", 1, MSG_NOSIGNAL) >= 0 || errno != EPIPE) fail("write after close");
+    unlink(a.sun_path);
+    printf("sockets: ok (fd passed, shared memory, names, epoll waited %ld ms, epoll list %s)\n", waited, eplist);
+    printf("sockets: guards ok (closed while sending: %s)\n", guards(ep));
+    return 0;
+}

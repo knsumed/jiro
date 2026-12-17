@@ -69,6 +69,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![threads, fork, pipes and shared libraries (M18)](docs/m18-procs.png)
 
+- **M19** done: **Wayland**. Linux programs open windows on jiro's desktop the way they do on Linux: with the real `libwayland-client`, talking to a compositor that lives in kiro, at `/jiro/run/wayland-0` (`WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR` are set for them). jiro follows Wayland upstream instead of copying it: the compositor's tables (every interface, request, event and enum) are generated at build time from the official protocol files in `kiro/protocols` (`wayland.xml`, `xdg-shell.xml`, `xdg-decoration`), and the programs and libraries come from Alpine Linux packages pinned in `tools/wayland.lock`. `tools/update-wayland.sh --latest` moves everything to the newest Wayland and protocols, regenerates the tables and runs the tests; versions are negotiated, so old and new clients both work. The compositor handles `wl_compositor`, `wl_shm` (pools in shared memory), `wl_seat` (keyboard with a US XKB keymap in a sealed memfd, pointer, wheel), `wl_output`, `xdg_wm_base` (toplevels with titles, configure, close), server-side decorations (jiro's title bars), frame callbacks at the desktop's rate; a client that breaks the protocol gets `wl_display.error` and is cut off. Under it, kiro got what Wayland needs: Unix sockets (`socket`, `bind`, `listen`, `connect`, `accept4`, `socketpair`, `sendmsg`/`recvmsg` with file passing), `memfd_create` with `MAP_SHARED` and seals, `epoll`, `eventfd`, `timerfd`; every kernel object is freed when nothing holds it any more (no counts to get wrong). Shipped on the disk: `libwayland-client`, `libffi`, and two of weston's programs, `weston-simple-shm` and `weston-simple-damage` in `/jiro/system/wayland` (MIT, licences beside them). Not yet: popups and subsurfaces are accepted but not shown, only the left button, no GPU (`wl_drm`, `linux-dmabuf`), no XWayland. Next: M20 jifox.
+
+![Wayland programs on jiro's desktop (M19)](docs/m19-wayland.png)
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)

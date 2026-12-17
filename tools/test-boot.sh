@@ -19,6 +19,7 @@
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
+# 13. wayland: Linux programs' windows through kiro's Wayland compositor
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
 # after the last key (seconds, default 1).
@@ -175,7 +176,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 52 files"
+serial_has normal "disk: 16 MiB, 59 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (63 at once, 10 ms turns)"
@@ -377,7 +378,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 52 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 59 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -391,7 +392,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 52 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 59 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -747,6 +748,38 @@ else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok
 serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
 if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
 
+# wayland: Linux programs with windows on the desktop, through kiro's
+# compositor and the real libwayland-client (tools/update-wayland.sh): a
+# test client (keymap, keys, pointer, frames, the close button), two of
+# weston's programs, then sockets, memfds and epoll.
+if [ -f build/linux-tests/wltest ]; then
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/jiro.img wayland \
+    $(keys "cd linux" "run wltest") pause3 a shift-b pause1 $(mouse 300,250 click shot:wl-window 502,134 click pause2 640,400) \
+    $(keys "run /jiro/system/wayland/weston-simple-shm") pause3 shot:wl-shm esc pause2 \
+    $(keys "run /jiro/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
+    $(keys "run wltest stubborn") pause3 $(mouse 502,134 click pause1 502,134 click pause2) \
+    $(keys "run sockets" "tasks")
+  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 0x0 activated" "wl: keys here" \
+    "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: pointer in" \
+    "wl: button 0x110" "wl: close asked" "simple-shm exiting" "sockets: ok (fd passed, shared memory, names, epoll waited" \
+    "sockets: guards ok (closed while sending: refused)"; do
+    serial_has wayland "$line"
+  done
+  n=$(grep -oE "^wl: done after [0-9]+ frames, 1 clicks" build/wayland.serial | grep -oE "[0-9]+ frames" | cut -d' ' -f1)
+  if [ "${n:-0}" -ge 20 ]; then echo "PASS [wayland] $n frames"
+  else echo "FAIL [wayland] ${n:-no} frames, expected 20 or more"; ok=0; fi
+  # The click turned the client's top band red; the windows closed.
+  pixel wl-window 300 160 e0301e
+  pixel wl-shm 320 280 1b1b1b not
+  n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/wayland.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+  if [ "$n" = 1 ]; then echo "PASS [wayland] no client left behind"
+  else echo "FAIL [wayland] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
+  if grep -q "kiro panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
+else
+  echo "FAIL [wayland] no build/linux-tests/wltest (no Wayland packages?)"; ok=0
+fi
+
 # login: a disk with an account (pao, password jiro-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys
 # wait 2 s; programs and jsh cannot read the account file. Then the same in
@@ -815,7 +848,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 55 files (partition 2)"
+serial_has partition "disk: 16 MiB, 62 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -847,7 +880,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "54 files (partition 2)"
+serial_has installed "61 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
