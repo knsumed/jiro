@@ -11,4 +11,8 @@
 extern crate alloc;
 
 pub mod dom;
+pub mod entities;
+pub mod html;
+pub mod http;
 pub mod style;
+pub mod url;
