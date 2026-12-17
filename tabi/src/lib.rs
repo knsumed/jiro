@@ -15,5 +15,8 @@ pub mod dom;
 pub mod entities;
 pub mod html;
 pub mod http;
+pub mod font;
+pub mod layout;
+pub mod paint;
 pub mod style;
 pub mod url;
