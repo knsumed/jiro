@@ -5,7 +5,7 @@
 //! `x509::verify` against the roots the caller gives. No resumption, no
 //! 0-RTT, no client certificates; a HelloRetryRequest fails.
 //!
-//! Everything is fixed-size (about 97 KiB): one record of input, one
+//! Everything is fixed-size (about 98 KiB): one record of input, one
 //! handshake message (32 KiB at most), one record of plaintext and two
 //! records of output. Hostile input fails the connection, never panics.
 //!
@@ -345,6 +345,10 @@ impl Client {
     /// One record: `inb[at..at + 5]` its header, `len` bytes after it.
     fn record(&mut self, typ: u8, at: usize, len: usize, roots: &[&[u8]]) {
         let body = at + 5..at + 5 + len;
+        // A handshake message left unfinished: only its rest may come next.
+        if self.hs_len > 0 && typ != HANDSHAKE && typ != APPLICATION_DATA {
+            return self.fail(Error::Failed, UNEXPECTED_MESSAGE);
+        }
         if typ == CHANGE_CIPHER_SPEC {
             // Dropped before the server's Finished (RFC 8446 section 5).
             if self.inb[body] != [1] || self.c.phase >= Phase::Open {
@@ -380,6 +384,9 @@ impl Client {
             return self.fail(Error::Failed, RECORD_OVERFLOW);
         }
         let (start, inner) = (at + 5, text[end]);
+        if self.hs_len > 0 && inner != HANDSHAKE {
+            return self.fail(Error::Failed, UNEXPECTED_MESSAGE);
+        }
         match inner {
             HANDSHAKE if end > 0 => self.handshake(start, start + end, roots),
             ALERT => self.alert(start, start + end),

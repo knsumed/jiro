@@ -82,9 +82,14 @@ pub const MAX_HOST: usize = 253;
 /// The largest public key kept: an RSA 4096 modulus.
 const MAX_KEY: usize = 512;
 
+// The kinds of server keys (0: none yet).
+pub(super) const KEY_RSA: u8 = 1;
+pub(super) const KEY_P256: u8 = 2;
+pub(super) const KEY_P384: u8 = 3;
+
 /// The server's public key, copied out of its certificate.
 struct Peer {
-    /// 0: none, 1: RSA, 2: P-256, 3: P-384.
+    /// 0 or a KEY_ constant.
     kind: u8,
     /// The RSA modulus or the EC point.
     n: [u8; MAX_KEY],
@@ -465,9 +470,9 @@ impl Conn {
         let leaf = Cert::parse(chain[0]).ok_or((Error::Failed, BAD_CERTIFICATE))?;
         let p = &mut self.peer;
         let (kind, key, e) = match leaf.key {
-            Key::Rsa { n, e } => (1, n, e),
-            Key::Ec { curve: Curve::P256, point } => (2, point, &[][..]),
-            Key::Ec { curve: Curve::P384, point } => (3, point, &[][..]),
+            Key::Rsa { n, e } => (KEY_RSA, n, e),
+            Key::Ec { curve: Curve::P256, point } => (KEY_P256, point, &[][..]),
+            Key::Ec { curve: Curve::P384, point } => (KEY_P384, point, &[][..]),
         };
         let e = &e[e.iter().take_while(|&&b| b == 0).count()..];
         if key.len() > MAX_KEY || e.len() > p.e.len() {
@@ -498,13 +503,11 @@ impl Conn {
         }
         let p = &self.peer;
         let n = &p.n[..p.n_len];
-        let (key, alg) = match (scheme, p.kind) {
-            (ECDSA_P256_SHA256, 2) => (Key::Ec { curve: Curve::P256, point: n }, SigAlg::Ecdsa(Hash::Sha256)),
-            (ECDSA_P384_SHA384, 3) => (Key::Ec { curve: Curve::P384, point: n }, SigAlg::Ecdsa(Hash::Sha384)),
-            (PSS_SHA256, 1) => (Key::Rsa { n, e: &p.e[..p.e_len] }, SigAlg::RsaPss(Hash::Sha256)),
-            (PSS_SHA384, 1) => (Key::Rsa { n, e: &p.e[..p.e_len] }, SigAlg::RsaPss(Hash::Sha384)),
-            (PSS_SHA512, 1) => (Key::Rsa { n, e: &p.e[..p.e_len] }, SigAlg::RsaPss(Hash::Sha512)),
-            _ => return Err((Error::Failed, ILLEGAL_PARAMETER)),
+        let alg = scheme_alg(scheme, p.kind).ok_or((Error::Failed, ILLEGAL_PARAMETER))?;
+        let key = match p.kind {
+            KEY_RSA => Key::Rsa { n, e: &p.e[..p.e_len] },
+            KEY_P256 => Key::Ec { curve: Curve::P256, point: n },
+            _ => Key::Ec { curve: Curve::P384, point: n },
         };
         if !super::check(&key, alg, &signed, sig) {
             return Err((Error::Failed, DECRYPT_ERROR));
@@ -557,7 +560,8 @@ impl Conn {
         if self.failed() || self.close_sent {
             return;
         }
-        if self.update_pending && !self.self_closed && out.record(&mut self.write, HANDSHAKE, &[KEY_UPDATE, 0, 0, 1, 0]) {
+        let update = [KEY_UPDATE, 0, 0, 1, 0];
+        if self.update_pending && !self.self_closed && out.record(&mut self.write, HANDSHAKE, &update) {
             self.update_pending = false;
             self.write.update();
         }
@@ -565,6 +569,20 @@ impl Conn {
             self.close_sent = true;
         }
     }
+}
+
+/// The algorithm of a CertificateVerify signed with `scheme` by a key of
+/// `kind`: RSA-PSS for RSA keys (never PKCS#1 here), ECDSA with the curve
+/// the scheme names.
+pub(super) fn scheme_alg(scheme: u16, kind: u8) -> Option<SigAlg> {
+    Some(match (scheme, kind) {
+        (ECDSA_P256_SHA256, KEY_P256) => SigAlg::Ecdsa(Hash::Sha256),
+        (ECDSA_P384_SHA384, KEY_P384) => SigAlg::Ecdsa(Hash::Sha384),
+        (PSS_SHA256, KEY_RSA) => SigAlg::RsaPss(Hash::Sha256),
+        (PSS_SHA384, KEY_RSA) => SigAlg::RsaPss(Hash::Sha384),
+        (PSS_SHA512, KEY_RSA) => SigAlg::RsaPss(Hash::Sha512),
+        _ => return None,
+    })
 }
 
 /// EncryptedExtensions: only checked to be well formed.
