@@ -181,7 +181,7 @@ serial_has normal "programs: on"
 serial_has normal "disk: 16 MiB, 59 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
-serial_has normal "tasks: on (63 at once, 10 ms turns)"
+serial_has normal "tasks: on (255 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 serial_has normal "screen: text 80x25"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
@@ -450,7 +450,7 @@ serial_has shell "Welcome to jiro 0.1."
 serial_has shell "jsh> cd /jiro/system/"
 serial_has shell "/jiro/system"
 serial_has shell "jsh> cat version.txt"
-serial_has shell "home/  system/"
+serial_has shell "home/  linux/  system/"
 last=$(last_row shell)
 if [ "$last" = "jsh>" ]; then echo "PASS [shell] screen ends with an empty prompt"
 else echo "FAIL [shell] last screen row is '$last'"; ok=0; fi
@@ -658,12 +658,12 @@ serial_has hostile "x87 kept"
 n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [hostile] no 'x87 done'"; ok=0; fi
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
-if [ "$n" -ge 62 ] && [ "$n" -le 63 ]; then echo "PASS [hostile] swarm fills the table ($n)"
-else echo "FAIL [hostile] swarm listed $n times, expected 62 or 63"; ok=0; fi
+if [ "$n" -ge 254 ] && [ "$n" -le 255 ]; then echo "PASS [hostile] swarm fills the table ($n)"
+else echo "FAIL [hostile] swarm listed $n times, expected 254 or 255"; ok=0; fi
 if sed -n '/^jsh> stop 1/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
 then echo "FAIL [hostile] swarm copies left after stop"; ok=0
 else echo "PASS [hostile] stop ends every copy of swarm"; fi
-serial_has hostile "bomb: table full at depth 62"
+serial_has hostile "bomb: table full at depth 254"
 serial_has hostile "bomb: every copy ended"
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +bomb$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 0 ]; then echo "PASS [hostile] no task left behind by bomb"
