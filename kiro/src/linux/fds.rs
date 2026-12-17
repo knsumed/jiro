@@ -24,6 +24,8 @@ pub enum Fd {
     Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
     /// A Unix socket (`id` in kiro's table of sockets).
     Sock { id: u8, gen: u16, nonblock: bool },
+    /// An IPv4 socket, TCP or UDP (`id` in kiro's table of them).
+    Inet { id: u8, gen: u16, nonblock: bool },
     /// Memory with a file's face (`memfd_create`), read and written at
     /// `pos`.
     Mem { id: u8, gen: u16, pos: u64 },
@@ -36,8 +38,9 @@ pub enum Fd {
 }
 
 impl Fd {
-    /// May this file travel to another program over a socket? Sockets and
-    /// epoll lists may not: a socket holding itself would never go away.
+    /// May this file travel to another program over a socket? Unix sockets
+    /// and epoll lists may not: a socket holding itself would never go
+    /// away. IPv4 sockets carry no files, so they may.
     pub fn may_travel(&self) -> bool {
         !matches!(self, Fd::Free | Fd::Sock { .. } | Fd::Epoll { .. })
     }

@@ -1,10 +1,10 @@
 //! What all of a Linux program's files share: whether one is ready
 //! (`poll`, `epoll`), waiting for it, and freeing what nothing holds.
 //!
-//! Pipes, sockets, memfds, epoll lists, eventfds and timerfds have no
-//! counts of their holders. `collect` looks at every program's files and
-//! shared mappings, at the files sockets carry and at what the compositor
-//! keeps, and frees the rest. Nothing can be forgotten when a program is
+//! Pipes, sockets (Unix and IPv4), memfds, epoll lists, eventfds and
+//! timerfds have no counts of their holders. `collect` looks at every
+//! program's files and shared mappings, at the files sockets carry and at
+//! what the compositor keeps, and frees the rest. Nothing can be forgotten when a program is
 //! stopped halfway through a call.
 
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use kiro::linux::fds::Fd;
 use kiro::linux::vma::Kind;
 
-use super::{epoll, event, memfd, pipe, sock, Lx};
+use super::{epoll, event, inet, memfd, pipe, sock, Lx};
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
@@ -26,6 +26,7 @@ pub const POLLRDHUP: i16 = 0x2000;
 pub struct Seen {
     pipes: u64,
     socks: u64,
+    inets: [u64; 2],
     mems: [u64; 2],
     eps: u64,
     events: u64,
@@ -47,6 +48,7 @@ impl Seen {
         match *f {
             Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.pipes), id as usize),
             Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.socks), id as usize),
+            Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
             Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
             Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
             Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.events), id as usize),
@@ -68,6 +70,12 @@ impl Seen {
 
     pub fn has_sock(&self, id: usize) -> bool {
         has(&[self.socks], id)
+    }
+    pub fn inet(&mut self, id: usize) {
+        bit(&mut self.inets, id);
+    }
+    pub fn has_inet(&self, id: usize) -> bool {
+        has(&self.inets, id)
     }
     pub fn pipe(&self, id: usize) -> bool {
         has(&[self.pipes], id)
@@ -112,6 +120,7 @@ fn seen() -> Seen {
         }
     }
     sock::mark(&mut seen);
+    inet::mark(&mut seen);
     compositor::mark(&mut seen);
     seen
 }
@@ -125,6 +134,7 @@ pub fn collect() {
     for _ in 0..2 {
         let s = seen();
         let freed = sock::sweep(&s);
+        inet::sweep(&s);
         pipe::sweep(&s);
         epoll::sweep(&s);
         event::sweep(&s);
@@ -134,6 +144,7 @@ pub fn collect() {
         }
     }
     sock::wake_all();
+    inet::wake_all();
 }
 
 /// Is `f` still the object it named (not freed, its id not taken again)?
@@ -141,6 +152,7 @@ pub fn alive(f: &Fd) -> bool {
     match *f {
         Fd::Pipe { id, gen, .. } => pipe::gen_of(id) == Some(gen),
         Fd::Sock { id, gen, .. } => sock::gen_of(id) == Some(gen),
+        Fd::Inet { id, gen, .. } => inet::gen_of(id) == Some(gen),
         Fd::Mem { id, gen, .. } => memfd::gen_of(id) == Some(gen),
         Fd::Epoll { id, gen } => epoll::gen_of(id) == Some(gen),
         Fd::Event { id, gen, .. } => event::event_gen(id) == Some(gen),
@@ -155,6 +167,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
     match *f {
         Fd::Pipe { id, gen, write, .. } => pipe::events(id, gen, write),
         Fd::Sock { id, gen, .. } => sock::events(id, gen),
+        Fd::Inet { id, gen, .. } => inet::events(id, gen),
         Fd::Event { id, gen, .. } => event::event_events(id, gen),
         Fd::Timer { id, gen, .. } => event::timer_events(id, gen),
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
@@ -168,6 +181,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
     match *f {
         Fd::Pipe { id, .. } => pipe::watch(id),
         Fd::Sock { id, .. } => sock::watch(id),
+        Fd::Inet { id, .. } => inet::watch(id),
         Fd::Event { id, .. } => event::watch_event(id),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
@@ -187,6 +201,7 @@ pub fn deadline(lx: &mut Lx, f: &Fd, depth: u32) -> Option<u64> {
 pub fn unwatch(slot: usize) {
     pipe::ended(slot);
     sock::ended(slot);
+    inet::ended(slot);
     event::ended(slot);
 }
 

@@ -20,6 +20,8 @@
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
+# 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
+#     programs through the socket API)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
 # after the last key (seconds, default 1).
@@ -929,6 +931,38 @@ serial_has net "get: name not found"
 serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
 if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
+# inet: a Linux program on the network through the socket API
+# (tests/linux/inet.c): names from /etc/hosts and DNS, a non-blocking TCP
+# connect and an HTTP reply through poll and epoll, 1 MiB checked byte by
+# byte, a refused connection, UDP to an echo server on the host, 127.0.0.1,
+# and IPv6 refused. Needs the linux session's disk.
+mkdir -p build/inet-www && cp tests/net/hello.txt build/inet-www/
+python3 -c 'open("build/inet-www/big.bin", "wb").write(bytes(i * 7 % 251 for i in range(1 << 20)))'
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+uport=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server "$port" --bind 127.0.0.1 --directory build/inet-www >/dev/null 2>&1 &
+web=$!
+python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+while True:
+    d, a = s.recvfrom(2048)
+    s.sendto(d, a)' "$uport" &
+echo_server=$!
+sleep 1
+# shellcheck disable=SC2046
+BOOT_WAIT=8 BOOT_DISK=build/linux-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000" boot build/jiro.img inet \
+  $(keys "cd linux" "run inet $port $uport example.com")
+kill "$web" "$echo_server" 2>/dev/null
+serial_has inet "inet: nameserver 10.0.2.3"
+serial_has inet "inet: 1 MiB in "
+serial_has inet "inet: ok (http 226 bytes, refused, udp echo, loopback udp and tcp, no ipv6)"
+# DNS goes out through QEMU to the host's name server: checked if the host
+# itself can look the name up.
+if getent hosts example.com >/dev/null 2>&1; then serial_has inet "inet: dns example.com is "
+else serial_has inet "inet: dns example.com"; fi
+if grep -q "kiro panic\|not supported" build/inet.serial; then echo "FAIL [inet] a panic or a missing call"; ok=0; fi
 # tls: HTTPS to servers on the host (openssl s_server) with the test
 # chain of kiro/src/x509/testdata; its root is trusted through
 # /jiro/system/certs.pem. Servers: good (its leaf names 10.0.2.2), expired,
