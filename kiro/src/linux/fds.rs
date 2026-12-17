@@ -42,7 +42,10 @@ impl Fd {
     /// and epoll lists may not: a socket holding itself would never go
     /// away. IPv4 sockets carry no files, so they may.
     pub fn may_travel(&self) -> bool {
-        !matches!(self, Fd::Free | Fd::Sock { .. } | Fd::Epoll { .. })
+        // Sockets may (Firefox hands its processes their channels): the
+        // collector follows what reachable sockets carry, so a cycle of
+        // sockets nobody holds is still freed.
+        !matches!(self, Fd::Free | Fd::Epoll { .. })
     }
 }
 

@@ -659,9 +659,18 @@ pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<
     r
 }
 
-pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
+pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
     let f = *lx.fds.get(fd).ok_or(-EBADF)?;
     match cmd {
+        // F_GETLK, F_OFD_GETLK: one user and no locks kept, so nothing is
+        // ever in the way (l_type F_UNLCK).
+        5 | 36 => {
+            let lock = super::mem::user(lx, root, arg, 32, true).ok_or(-EFAULT)?;
+            lock[..2].copy_from_slice(&2u16.to_le_bytes());
+            Ok(0)
+        }
+        // F_OFD_SETLK, F_OFD_SETLKW: granted, as F_SETLK(W) below.
+        37 | 38 => Ok(0),
         0 | 1030 => lx.fds.open_from(f, (arg as usize).min(MAX_FDS), cmd == 1030).ok_or(-EMFILE),
         1 => Ok(lx.fds.cloexec(fd).unwrap_or(false) as i64),
         2 => {

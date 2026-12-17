@@ -340,6 +340,42 @@ pub fn munmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
+/// `mremap`: smaller in place; a range that is not all mapped is EFAULT
+/// (programs probe their stack this way); growing is refused (ENOMEM),
+/// and malloc then copies.
+pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    const MAYMOVE: u64 = 1;
+    const FIXED: u64 = 2;
+    let (old, flags) = (a[0], a[3]);
+    let old_len = page_up(a[1]).ok_or(-EINVAL)?;
+    let new_len = page_up(a[2]).ok_or(-EINVAL)?;
+    if old % PAGE != 0 || flags & !(MAYMOVE | FIXED) != 0 || (flags & FIXED != 0 && flags & MAYMOVE == 0) || new_len == 0 || old_len == 0 {
+        return Err(-EINVAL);
+    }
+    if !in_user(old, old_len) || !in_areas(lx, old, old_len) {
+        return Err(-kiro::linux::abi::EFAULT);
+    }
+    if flags & FIXED != 0 || new_len > old_len {
+        return Err(-ENOMEM);
+    }
+    if new_len < old_len {
+        unmap(lx, root, old + new_len, old_len - new_len)?;
+    }
+    Ok(old as i64)
+}
+
+/// Is every page of `addr..addr+len` in some area (whatever it allows)?
+fn in_areas(lx: &Lx, addr: u64, len: u64) -> bool {
+    let mut at = addr;
+    while at < addr + len {
+        match lx.vmas.find(at) {
+            Some(v) => at = v.end,
+            None => return false,
+        }
+    }
+    true
+}
+
 pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Result<i64, i64> {
     let len = page_up(len).ok_or(-ENOMEM)?;
     if addr % PAGE != 0 || prot & !7 != 0 {

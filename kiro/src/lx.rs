@@ -335,6 +335,8 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     }
     let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
     let n = r.rax;
+    #[cfg(feature = "lx-trace")]
+    trace_call(s, lx, n, a);
     r.rax = match n {
         nr::CLONE => result(proc::clone(s, lx, r, a)),
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
@@ -346,6 +348,37 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
             v
         }
     } as u64;
+    #[cfg(feature = "lx-trace")]
+    let _ = writeln!(Serial, "[{}] {} = {}", sched::current_id(), n, r.rax as i64);
+}
+
+/// The call and its arguments (and the path it names, if any).
+#[cfg(feature = "lx-trace")]
+fn trace_call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) {
+    let path = match n {
+        nr::OPEN | nr::STAT | nr::LSTAT | nr::ACCESS | nr::READLINK | nr::EXECVE | nr::MKDIR | nr::UNLINK | nr::CHDIR | nr::STATFS => Some(a[0]),
+        nr::OPENAT | nr::NEWFSTATAT | nr::FACCESSAT | nr::FACCESSAT2 | nr::READLINKAT | nr::MKDIRAT | nr::UNLINKAT | nr::STATX => Some(a[1]),
+        _ => None,
+    };
+    let name = path.and_then(|p| mem::cstr(lx, s.root, p, 200).ok()).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
+    let _ = writeln!(Serial, "[{}] {}({:#x}, {:#x}, {:#x}) {}", sched::current_id(), n, a[0], a[1], a[2], name);
+    if n == nr::SENDMSG {
+        if let Some(h) = mem::user(lx, s.root, a[1], 56, false) {
+            let w = |k: usize| u64::from_le_bytes(h[k..k + 8].try_into().unwrap());
+            let (iov, iovlen, ctl, ctllen) = (w(16), w(24), w(32), w(40));
+            let _ = writeln!(Serial, "  msg name {:#x} iovlen {} ctllen {}", w(0), iovlen, ctllen);
+            for i in 0..iovlen.min(4) {
+                if let Some(v) = mem::user(lx, s.root, iov + i * 16, 16, false) {
+                    let _ = writeln!(Serial, "  iov {} len {}", i, u64::from_le_bytes(v[8..16].try_into().unwrap()));
+                }
+            }
+            if ctllen >= 16 {
+                if let Some(c) = mem::user(lx, s.root, ctl, 16, false) {
+                    let _ = writeln!(Serial, "  cmsg len {} level {} type {}", u64::from_le_bytes(c[0..8].try_into().unwrap()), u32::from_le_bytes(c[8..12].try_into().unwrap()), u32::from_le_bytes(c[12..16].try_into().unwrap()));
+                }
+            }
+        }
+    }
 }
 
 fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
@@ -480,7 +513,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
         nr::DUP2 => result(files::dup2(lx, a[0] as i64, a[1] as i64, 0, true)),
         nr::DUP3 => result(files::dup2(lx, a[0] as i64, a[1] as i64, a[2], false)),
-        nr::FCNTL => result(files::fcntl(lx, a[0] as i64, a[1], a[2])),
+        nr::FCNTL => result(files::fcntl(lx, root, a[0] as i64, a[1], a[2])),
         nr::IOCTL => result(files::ioctl(lx, root, a[0] as i64, a[1], a[2])),
         nr::POLL => result(files::poll(lx, root, a[0], a[1], (a[2] as i32 >= 0).then_some(a[2] as i32 as u64))),
         nr::PPOLL => result(files::ppoll(lx, root, a[0], a[1], a[2])),
@@ -491,7 +524,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MUNMAP => result(mem::munmap(lx, root, a[0], a[1])),
         nr::MPROTECT => result(mem::mprotect(lx, root, a[0], a[1], a[2])),
         nr::MADVISE => 0,
-        nr::MREMAP => -abi::ENOMEM,
+        nr::MREMAP => result(mem::mremap(lx, root, a)),
 
         nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),
         nr::EXIT_GROUP => proc::exit(s, lx, (a[0] & 0xff) as i64, true),

@@ -78,6 +78,13 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
             0x1002 => -EPERM,
             0x1003 => put(lx, root, a[1], &sched::fs_base().to_le_bytes()),
+            // ARCH_SET_GS, ARCH_GET_GS: the same for GS.
+            0x1001 if a[1] < 0x8000_0000_0000 => {
+                sched::set_gs_base(a[1]);
+                0
+            }
+            0x1001 => -EPERM,
+            0x1004 => put(lx, root, a[1], &sched::gs_base().to_le_bytes()),
             _ => -EINVAL,
         },
         nr::GETRLIMIT => rlimit(lx, root, a[0], a[1]),

@@ -42,6 +42,8 @@ const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 const MSG_CTRUNC: u32 = 0x8;
 const SOL_SOCKET: u64 = 1;
 const SCM_RIGHTS: u32 = 1;
+/// The most iovecs one call may name, as Linux (Firefox sends up to 256).
+const UIO_MAXIOV: u64 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -655,7 +657,7 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
     if u64_at(&h, 0) != 0 {
         return Err(-EISCONN);
     }
-    if iovlen > 64 {
+    if iovlen > UIO_MAXIOV {
         return Err(-EINVAL);
     }
     // The files of the SCM_RIGHTS messages.
@@ -711,7 +713,7 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
 pub fn recvmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<i64, i64> {
     let h: [u8; 56] = user(lx, root, msg, 56, false).ok_or(-EFAULT)?.try_into().unwrap();
     let (iov, iovlen, ctl, ctllen) = (u64_at(&h, 16), u64_at(&h, 24), u64_at(&h, 32), u64_at(&h, 40));
-    if iovlen > 64 {
+    if iovlen > UIO_MAXIOV {
         return Err(-EINVAL);
     }
     let mut got = ([Fd::Free; QUEUE], 0usize);
@@ -909,10 +911,14 @@ pub fn ended(slot: usize) {
     }
 }
 
-/// Marks what the sockets hold: files on their way, and connections
-/// waiting for `accept`.
+/// Marks what the sockets someone holds hold: files on their way, and
+/// connections waiting for `accept`. A socket only another socket nobody
+/// holds carries stays unmarked, and goes.
 pub fn mark(seen: &mut Seen) {
-    for s in socks().iter().filter(|s| s.state != State::Free) {
+    for (id, s) in socks().iter().enumerate() {
+        if s.state == State::Free || !seen.has_sock(id) {
+            continue;
+        }
         for (f, _) in &s.fds[..s.nfds] {
             seen.mark(f);
         }

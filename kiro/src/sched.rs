@@ -39,6 +39,9 @@ struct Slot {
     fpu: Fx,
     /// Where its FS segment starts (a Linux program's thread data).
     fs_base: u64,
+    /// Where its GS segment starts (kiro does not use GS; Firefox's wasm
+    /// sandbox does).
+    gs_base: u64,
 }
 
 #[repr(C, align(16))]
@@ -57,7 +60,7 @@ const FPU_CLEAN: Fx = {
 };
 
 static mut TABLE: Table = Table::new();
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN, fs_base: 0 }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN, fs_base: 0, gs_base: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -108,6 +111,7 @@ pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, Spa
         Ok(space) => {
             s.fpu = FPU_CLEAN;
             s.fs_base = 0;
+            s.gs_base = 0;
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
             s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp) };
             s.space = Some(space);
@@ -136,10 +140,12 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     let t = table();
     let (slot, id) = if thread { t.spawn_thread(parent, name) } else { t.spawn(parent, name, false) }.ok_or(SpawnError::TooMany)?;
     t.set_started(slot, now_ms());
+    let gs_base = slots()[current()].gs_base;
     let s = &mut slots()[slot];
     // SAFETY: the slot's own buffer; fxsave only stores.
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
     s.fs_base = fs_base;
+    s.gs_base = gs_base;
     // SAFETY: the slot's own kernel stack, unused while the slot was free.
     s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
     s.space = Some(space);
@@ -212,8 +218,10 @@ pub fn replace_space(new: Space, name: &str) -> Space {
     unsafe { arch::load_cr3(new.root) };
     let old = s.space.replace(new).expect("exec without a space");
     s.fs_base = 0;
+    s.gs_base = 0;
     unsafe {
         arch::wrmsr(arch::FS_BASE, 0);
+        arch::wrmsr(arch::GS_BASE, 0);
         let clean = FPU_CLEAN;
         core::arch::asm!("fxrstor64 [{}]", in(reg) clean.0.as_ptr(), options(nostack));
     }
@@ -253,6 +261,7 @@ fn switch_to(cur: usize, next: usize) {
         // a segment into FS), and the next one must get its own back.
         core::arch::asm!("mov fs, {0:x}", "mov gs, {0:x}", in(reg) 0u64, options(nostack));
         arch::wrmsr(arch::FS_BASE, s[next].fs_base);
+        arch::wrmsr(arch::GS_BASE, s[next].gs_base);
         CURRENT = next;
         switch::switch(&mut s[cur].rsp, s[next].rsp);
     }
@@ -293,6 +302,17 @@ pub fn set_fs_base(v: u64) {
 
 pub fn fs_base() -> u64 {
     slots()[current()].fs_base
+}
+
+/// Sets where the running program's GS segment starts.
+pub fn set_gs_base(v: u64) {
+    slots()[current()].gs_base = v;
+    // SAFETY: the running task's own value; the switch restores it.
+    unsafe { arch::wrmsr(arch::GS_BASE, v) };
+}
+
+pub fn gs_base() -> u64 {
+    slots()[current()].gs_base
 }
 
 /// The running program waits for a key (or for jsh to hand it a line).

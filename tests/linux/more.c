@@ -5,12 +5,14 @@
 // /usr write is allowed there and reported).
 #define _GNU_SOURCE
 #include <errno.h>
+#include <sched.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
@@ -52,6 +54,41 @@ int main(void) {
     if (fstatfs(m, &sf) != 0) return fail("fstatfs");
     if (prctl(PR_SET_NAME, "more") != 0) return fail("prctl name");
     if (prctl(0x53564d41 /* PR_SET_VMA */, 0, 0, 0, 0) != -1) return fail("prctl vma refused");
+    // mremap: smaller in place; an unmapped page is EFAULT (the stack
+    // probe Firefox does); growing in place may be refused.
+    char *grow = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (grow == MAP_FAILED) return fail("mmap");
+    if (syscall(SYS_mremap, grow, 8192, 4096, 0) != (long)grow) return fail("mremap smaller");
+    if (syscall(SYS_mremap, grow + 4096, 4096, 8192, 0) != -1 || errno != EFAULT) return fail("mremap unmapped");
+    grow[0] = 1;
+    munmap(grow, 4096);
+    // File locks (Firefox's profile lock): nothing in the way, then held.
+    struct flock fl = { .l_type = F_WRLCK, .l_whence = SEEK_SET };
+    if (fcntl(m, F_GETLK, &fl) != 0 || fl.l_type != F_UNLCK) return fail("F_GETLK");
+    fl.l_type = F_WRLCK;
+    if (fcntl(m, F_SETLK, &fl) != 0) return fail("F_SETLK");
+    // A GS base of its own (Firefox's wasm sandbox), read through %gs.
+    static unsigned long gsword = 0x6a69726f;
+    unsigned long gsgot = 0, back = 0;
+    if (syscall(SYS_arch_prctl, 0x1001 /* ARCH_SET_GS */, &gsword) != 0) return fail("ARCH_SET_GS");
+    __asm__ volatile("mov %%gs:0, %0" : "=r"(gsgot));
+    if (syscall(SYS_arch_prctl, 0x1004 /* ARCH_GET_GS */, &back) != 0 || back != (unsigned long)&gsword || gsgot != gsword)
+        return fail("ARCH_GET_GS");
+    sched_yield();
+    __asm__ volatile("mov %%gs:0, %0" : "=r"(gsgot));
+    if (gsgot != gsword) return fail("GS kept");
+    // sendmsg with many iovecs (Firefox's IPC sends up to 256).
+    int sp[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sp) != 0) return fail("socketpair");
+    static char many[200];
+    struct iovec iv200[200];
+    for (int i = 0; i < 200; i++) { many[i] = (char)i; iv200[i].iov_base = &many[i]; iv200[i].iov_len = 1; }
+    struct msghdr mh = { .msg_iov = iv200, .msg_iovlen = 200 };
+    if (sendmsg(sp[0], &mh, 0) != 200) return fail("sendmsg 200 iovecs");
+    char back200[200];
+    if (read(sp[1], back200, 200) != 200 || memcmp(back200, many, 200) != 0) return fail("200 iovecs read");
+    close(sp[0]);
+    close(sp[1]);
     long q = syscall(SYS_membarrier, 0, 0, 0);
     if (q < 0) return fail("membarrier query");
     uid_t a, b, c;

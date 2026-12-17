@@ -31,3 +31,5 @@ codegen-units = 1
 
 [features]
 panic-test = []
+# Every Linux system call on the serial line, as strace would (slow).
+lx-trace = []

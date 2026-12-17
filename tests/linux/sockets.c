@@ -202,6 +202,28 @@ int main(void) {
     } else if (errno != EINVAL) fail("sending an epoll");
     if (send_fd(sv[0], m, "N") != 1) fail("sendmsg again");
     {
+        // A socket may travel (Firefox hands its processes their
+        // channels), and works where it arrives...
+        int pr[2];
+        char byte, got;
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pr) != 0) fail("socketpair");
+        if (send_fd(sv[1], pr[1], "S") != 1) fail("sending a socket");
+        close(pr[1]);
+        int there = recv_fd(sv[0], &byte, NULL);
+        if (there < 0 || write(there, "!", 1) != 1 || read(pr[0], &got, 1) != 1 || got != '!') fail("a socket that travelled");
+        close(there);
+        close(pr[0]);
+        // ... and sockets nobody holds that carry each other go: 100
+        // such cycles fit in jiro's 64 sockets.
+        for (int k = 0; k < 100; k++) {
+            int cy[2];
+            if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cy) != 0) fail("socketpair (cycles kept?)");
+            if (send_fd(cy[0], cy[0], "C") != 1 || send_fd(cy[1], cy[1], "C") != 1) fail("a socket in itself");
+            close(cy[0]);
+            close(cy[1]);
+        }
+    }
+    {
         struct iovec io = {.iov_base = b, .iov_len = 1};
         struct msghdr mh = {.msg_iov = &io, .msg_iovlen = 1};
         if (recvmsg(sv[1], &mh, 0) != 1 || !(mh.msg_flags & MSG_CTRUNC)) fail("no room for the file");

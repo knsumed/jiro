@@ -86,7 +86,7 @@ boot() {
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
-    timeout 90 qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
+    timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 

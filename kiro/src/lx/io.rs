@@ -22,7 +22,7 @@ pub const POLLNVAL: i16 = 0x20;
 pub const POLLRDHUP: i16 = 0x2000;
 
 /// What some holder still holds, by id.
-#[derive(Default)]
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
     pipes: u64,
     socks: u64,
@@ -119,9 +119,17 @@ fn seen() -> Seen {
             }
         }
     }
-    sock::mark(&mut seen);
     inet::mark(&mut seen);
     compositor::mark(&mut seen);
+    // What the sockets held carry, and what those carry...: until nothing
+    // new is found (each round finds another socket, or ends).
+    loop {
+        let before = seen;
+        sock::mark(&mut seen);
+        if seen == before {
+            break;
+        }
+    }
     seen
 }
 

@@ -100,3 +100,4 @@ pub unsafe fn wrmsr(msr: u32, v: u64) {
 
 /// Where FS points (programs keep their thread data there).
 pub const FS_BASE: u32 = 0xC000_0100;
+pub const GS_BASE: u32 = 0xC000_0101;
