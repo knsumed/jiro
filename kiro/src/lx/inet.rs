@@ -63,7 +63,7 @@ const FIONREAD: u64 = 0x541B;
 const FIONBIO: u64 = 0x5421;
 
 // Error numbers only sockets give.
-const EMSGSIZE: i64 = 90;
+
 const EADDRNOTAVAIL: i64 = 99;
 const ENETUNREACH: i64 = 101;
 const ECONNRESET: i64 = 104;

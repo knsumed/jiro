@@ -9,6 +9,9 @@ data shared-mime-info
 data ca-certificates-bundle
 data tzdata
 data icu-data-en
+data xkeyboard-config
+data glycin-image-rs
+data glycin-svg
 stub libpipewire-0.3.so.0
 xpi uBlock0@raymondhill.net https://addons.mozilla.org/firefox/downloads/file/5316374/ublock_origin-1.77.4.xpi sha256:5ffd52b863d5a02a639423e90252f7a7f8866c5599e360970f4d1f69dfc4b74a
 # packages (written by tools/linux-root.py --latest)
@@ -31,6 +34,8 @@ pkg main freetype 2.14.3-r0 3b29df0c081fce1ecab6841801cc188a5b0135b4aa9b9998baa8
 pkg main fribidi 1.0.18-r1 276dc95a682a1a1b485d44e6f7ad268eb3630b1080416ff695a38c3ac56d7640
 pkg community gdk-pixbuf 2.44.8-r0 a042db7213ac86df92e64bd35e3bb28dd1d376d623b22352f88d98f5d102e910
 pkg main glib 2.90.2-r0 5a41e523a576a8da396dc083ffeb2125320c27975058024845e5fd67403a27e5
+pkg community glycin-image-rs 2.2.6-r0 f888d41be3c88d3be878f3505e2c165196308b496447e06eec08f53bb694fbbe
+pkg community glycin-svg 2.2.6-r0 bc75aef583501e60b46f40817ca5f2d739334c8e137a840c6ebd0bb68775ebb7
 pkg main gmp 6.3.0-r4 2f453d0d7f508170a311cd49bf23024eb36079c2626919fd0d251918d64cde98
 pkg main gnutls 3.8.14-r0 ec16381af082be5338d4f7323dadfcc0e82d0031c30143d89c606867c6a4789e
 pkg main graphite2 1.3.15-r0 2ddc4de37e500c0977f9e90dd25180ae1a788c4394b36eee7e366181d0d1dca4
@@ -60,6 +65,7 @@ pkg main libjpeg-turbo 3.1.3-r0 ab54454a732754905d97938baf7d72e6caecfb12c4c5bdf2
 pkg main libmd 1.3.0-r0 a85a24f8be31a5d61426325864a884c5c9c2684a0557e8b4fb1375f06a3dcaf4
 pkg main libmount 2.42.4-r3 a00a33f48275be8fc56011524c9ea0451be7de8d146d908a1d94dd7068ca2d23
 pkg main libpng 1.6.59-r0 bbd461b3dd0532db36f8775276159d7146f03b387a3e1302b26ac8e1810936da
+pkg community librsvg 2.63.4-r0 ed47f23e4420dec93a52ab4aad3f001fb94e11847d2bd17c2a44acc7d42596cf
 pkg main libseccomp 2.6.2-r0 5a065c202c104fde8d4a80273e50366f92a7b1c26af40fc0aa9a0f9b0064d9fb
 pkg main libsharpyuv 1.6.0-r0 003b8122ce4accca1a788498a3cca60bc8d1a6a2214eae1178f835b00a4089c3
 pkg main libssl3 3.5.10-r0 6a470f7a398d115425f2e0393408f5e13e6eba2eebb11091f488e51c91e5d5da
@@ -100,6 +106,7 @@ pkg main tzdata 2026f-r0 c893af65b88527d7706486576d8adf8bbced37179d753470737b357
 pkg main wayland-libs-client 1.26.0-r0 b9f240715e7f7cf14473cc3bc7e3de6c2089d607d8dad2ada4b8aaff6666a1e1
 pkg main wayland-libs-cursor 1.26.0-r0 086fca44dc4ef9c9b09e61d3feb2b8a52c58003a0bf106292f6f2df1c8dc1425
 pkg main wayland-libs-egl 1.26.0-r0 9ba33e404b0d8149338a42a7281b42641739f33f986a7c8a1bb5e2eaf3912536
+pkg main xkeyboard-config 2.49-r0 e49ff30004aa3ba675fbc1629b79d22273b6d919d90cfb4bf80e4291e1c669ee
 pkg main xz-libs 5.8.5-r0 b83186e63e847012ac95f2edd34e61ccf8a6e117079902d576df775846884d5b
 pkg main zlib 1.4-r0 c81f2e580754a6bebb9b3a17034082d35cfa275723d5a27c47e8bfdfab18aca7
 pkg main zstd-libs 1.6.0-r1 caf4a298cda1f30b9c538dc51cd6871993f4595d2e05c95d611dab305a713b7b

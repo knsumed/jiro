@@ -708,8 +708,28 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
 }
 
 pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64, i64> {
-    if let Fd::Inet { .. } = *lx.fds.get(fd).ok_or(-EBADF)? {
-        return super::inet::ioctl(lx, root, fd, req, arg);
+    // FIONREAD on a pipe or a Unix socket: the bytes waiting (Firefox's
+    // Wayland proxy asks); FIONBIO: non-blocking or not.
+    const FIONREAD: u64 = 0x541B;
+    const FIONBIO: u64 = 0x5421;
+    match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::Inet { .. } => return super::inet::ioctl(lx, root, fd, req, arg),
+        Fd::Pipe { id, gen, .. } | Fd::Sock { id, gen, .. } if req == FIONREAD => {
+            let n = match *lx.fds.get(fd).unwrap() {
+                Fd::Pipe { .. } => super::pipe::queued(id, gen),
+                _ => super::sock::queued(id, gen),
+            };
+            user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&(n as i32).to_le_bytes());
+            return Ok(0);
+        }
+        Fd::Pipe { .. } | Fd::Sock { .. } if req == FIONBIO => {
+            let on = user(lx, root, arg, 4, false).ok_or(-EFAULT)?.iter().any(|b| *b != 0);
+            if let Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. }) = lx.fds.get(fd) {
+                *nonblock = on;
+            }
+            return Ok(0);
+        }
+        _ => {}
     }
     if *lx.fds.get(fd).ok_or(-EBADF)? != Fd::Tty {
         return Err(-ENOTTY);

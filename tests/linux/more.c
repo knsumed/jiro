@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -85,10 +86,17 @@ int main(void) {
     for (int i = 0; i < 200; i++) { many[i] = (char)i; iv200[i].iov_base = &many[i]; iv200[i].iov_len = 1; }
     struct msghdr mh = { .msg_iov = iv200, .msg_iovlen = 200 };
     if (sendmsg(sp[0], &mh, 0) != 200) return fail("sendmsg 200 iovecs");
+    int waiting = 0;
+    if (ioctl(sp[1], FIONREAD, &waiting) != 0 || waiting != 200) return fail("FIONREAD socket");
     char back200[200];
     if (read(sp[1], back200, 200) != 200 || memcmp(back200, many, 200) != 0) return fail("200 iovecs read");
     close(sp[0]);
     close(sp[1]);
+    int pp[2];
+    if (pipe(pp) != 0 || write(pp[1], "abc", 3) != 3) return fail("pipe");
+    if (ioctl(pp[0], FIONREAD, &waiting) != 0 || waiting != 3) return fail("FIONREAD pipe");
+    close(pp[0]);
+    close(pp[1]);
     long q = syscall(SYS_membarrier, 0, 0, 0);
     if (q < 0) return fail("membarrier query");
     uid_t a, b, c;

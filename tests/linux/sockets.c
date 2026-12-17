@@ -7,6 +7,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -144,6 +145,49 @@ static void serve(int l, const char *what) {
         exit(1);
     }
     close(s);
+}
+
+// Message sockets (SOCK_SEQPACKET, SOCK_DGRAM pairs): one message per
+// read, never merged, cut to the buffer (MSG_TRUNC), files with theirs.
+static void packets(void) {
+    int p[2], ty = 0;
+    socklen_t tl = sizeof ty;
+    char b[64];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, p) != 0) fail("seqpacket pair");
+    if (getsockopt(p[0], SOL_SOCKET, SO_TYPE, &ty, &tl) != 0 || ty != SOCK_SEQPACKET) fail("seqpacket type");
+    if (write(p[1], "abc", 3) != 3 || write(p[1], "defgh", 5) != 5) fail("seqpacket write");
+    struct pollfd pf = {.fd = p[0], .events = POLLIN};
+    if (poll(&pf, 1, 0) != 1 || !(pf.revents & POLLIN)) fail("seqpacket poll");
+    if (read(p[0], b, 64) != 3 || memcmp(b, "abc", 3) != 0) fail("seqpacket first");
+    struct iovec io = {.iov_base = b, .iov_len = 2};
+    struct msghdr m = {.msg_iov = &io, .msg_iovlen = 1};
+    if (recvmsg(p[0], &m, 0) != 2 || memcmp(b, "de", 2) != 0 || !(m.msg_flags & MSG_TRUNC)) fail("seqpacket cut");
+    if (recv(p[0], b, 64, MSG_DONTWAIT) != -1 || errno != EAGAIN) fail("seqpacket rest lost");
+    struct iovec two[2] = {{.iov_base = "12", .iov_len = 2}, {.iov_base = "345", .iov_len = 3}};
+    struct msghdr m2 = {.msg_iov = two, .msg_iovlen = 2};
+    if (sendmsg(p[1], &m2, 0) != 5 || recv(p[0], b, 64, 0) != 5 || memcmp(b, "12345", 5) != 0) fail("seqpacket iovecs");
+    if (send(p[1], "0123456789", 10, 0) != 10 || recv(p[0], b, 4, MSG_TRUNC) != 10) fail("seqpacket MSG_TRUNC");
+    int pp[2];
+    if (pipe(pp) != 0) fail("seqpacket pipe");
+    if (send_fd(p[1], pp[1], "f") != 1 || write(p[1], "g", 1) != 1) fail("seqpacket send fd");
+    int fl = 0, got = recv_fd(p[0], b, &fl);
+    if (got < 0 || b[0] != 'f') fail("seqpacket recv fd");
+    if (write(got, "z", 1) != 1 || read(pp[0], b, 1) != 1 || b[0] != 'z') fail("seqpacket fd works");
+    if (recv_fd(p[0], b, NULL) != -1 || b[0] != 'g') fail("seqpacket no fd");
+    static char big[300000];
+    if (send(p[1], big, sizeof big, MSG_DONTWAIT) != -1 || errno != EMSGSIZE) fail("seqpacket too big");
+    close(got);
+    close(pp[0]);
+    close(pp[1]);
+    close(p[1]);
+    if (read(p[0], b, 64) != 0) fail("seqpacket end");
+    close(p[0]);
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, p) != 0) fail("dgram pair");
+    if (send(p[0], "x", 1, 0) != 1 || send(p[0], "yz", 2, 0) != 2) fail("dgram send");
+    if (recv(p[1], b, 64, 0) != 1 || recv(p[1], b, 64, 0) != 2 || b[1] != 'z') fail("dgram recv");
+    close(p[0]);
+    close(p[1]);
+    printf("sockets: packets ok\n");
 }
 
 int main(void) {
@@ -301,5 +345,6 @@ int main(void) {
     unlink(a.sun_path);
     printf("sockets: ok (fd passed, shared memory, names, epoll waited %ld ms, epoll list %s)\n", waited, eplist);
     printf("sockets: guards ok (closed while sending: %s)\n", guards(ep));
+    packets();
     return 0;
 }

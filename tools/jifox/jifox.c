@@ -25,6 +25,9 @@ static const char *const settings[][2] = {
     {"NO_AT_BRIDGE", "1"},
     {"GTK_A11Y", "none"},
     {"GSETTINGS_BACKEND", "memory"},
+    // GTK's images (icons) are decoded by glycin's helper programs, which
+    // it would put in a bubblewrap sandbox: kiro has no namespaces for it.
+    {"GLYCIN_DISABLE_SANDBOX", "1"},
 };
 
 int main(int argc, char **argv) {

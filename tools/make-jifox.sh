@@ -13,6 +13,14 @@ out=build/jifox/root
 python3 tools/linux-root.py tools/jifox.lock "$out" --flat ${1:+"$1"}
 cp tools/jifox/policies.json "$out/usr/lib/firefox/distribution/policies.json"
 musl-gcc -static-pie -O2 -Wall -o "$out/usr/bin/jifox" tools/jifox/jifox.c
+# What Alpine's install triggers make: the caches GTK, GLib and fontconfig
+# read (image loaders, MIME types, settings schemas, fonts). Run in the
+# tree itself, as apk would (chroot: run as root).
+for t in "gdk-pixbuf-query-loaders --update-cache" "update-mime-database /usr/share/mime" \
+         "glib-compile-schemas /usr/share/glib-2.0/schemas" "gio-querymodules /usr/lib/gio/modules" "fc-cache -s"; do
+  # shellcheck disable=SC2086
+  env -i HOME=/tmp PATH=/usr/bin:/bin /usr/sbin/chroot "$out" /usr/bin/$t
+done
 # What Firefox reads at start that the packages leave to the system.
 mkdir -p "$out/etc" "$out/tmp" "$out/var/lib/dbus" "$out/root"
 echo "jiro" > "$out/etc/hostname"

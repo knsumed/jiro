@@ -70,6 +70,11 @@ fn ends(id: usize) -> (bool, bool) {
     (r, w)
 }
 
+/// Bytes waiting to be read (FIONREAD).
+pub fn queued(id: u8, gen: u16) -> usize {
+    pipes().get(id as usize).filter(|p| p.buf != 0 && p.gen == gen).map_or(0, |p| p.len)
+}
+
 pub fn gen_of(id: u8) -> Option<u16> {
     pipes().get(id as usize).filter(|p| p.buf != 0).map(|p| p.gen)
 }
