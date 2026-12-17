@@ -10,12 +10,13 @@
 
 extern crate alloc;
 
+pub mod blocker;
 pub mod css;
 pub mod dom;
 pub mod entities;
+pub mod font;
 pub mod html;
 pub mod http;
-pub mod font;
 pub mod layout;
 pub mod paint;
 pub mod style;
