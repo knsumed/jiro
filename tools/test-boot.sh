@@ -732,7 +732,7 @@ for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thre
   "procs: ok (sum 1001000)" "procs: fork refused after 254 (errno 11)" "program exited with code 137" \
   "memory: big ok (1536 MiB)" "memory: 1102 MiB more for programs" \
   "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
-  "program crashed: page fault at"; do
+  "program crashed: page fault at" "linux: emptied /tmp (2 files)"; do
   serial_has linux-procs "$line"
 done
 n=$(grep -c "^memory: big ok" build/linux-procs.serial 2>/dev/null)

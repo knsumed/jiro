@@ -511,3 +511,54 @@ impl Write for Serial {
         Ok(())
     }
 }
+
+/// Where Linux programs keep what is not to last (Firefox's profile).
+const TMP: &str = "/jiro/linux/tmp";
+
+/// Empties the Linux tree's /tmp at start: what programs left there is
+/// gone after a restart. Returns how many things went.
+pub fn empty_tmp() -> usize {
+    empty(TMP, 0)
+}
+
+fn empty(folder: &str, depth: u32) -> usize {
+    const BATCH: usize = 32;
+    let mut gone = 0;
+    if depth > 24 {
+        return 0;
+    }
+    loop {
+        let mut batch = [(Path::root(), false); BATCH];
+        let mut n = 0;
+        {
+            let mut names = [("", jfs::Kind::File); BATCH];
+            let Ok(count) = crate::disk::files().names(folder, &mut names) else { return gone };
+            for (name, kind) in &names[..count] {
+                let mut b = [0u8; kiro::fs::MAX_PATH];
+                let len = folder.len() + 1 + name.len();
+                if len > b.len() {
+                    continue;
+                }
+                b[..folder.len()].copy_from_slice(folder.as_bytes());
+                b[folder.len()] = b'/';
+                b[folder.len() + 1..len].copy_from_slice(name.as_bytes());
+                if let Some(p) = core::str::from_utf8(&b[..len]).ok().and_then(Path::from_str) {
+                    batch[n] = (p, *kind == jfs::Kind::Folder);
+                    n += 1;
+                }
+            }
+        }
+        let before = gone;
+        for (p, folder) in &batch[..n] {
+            if *folder {
+                gone += empty(p.as_str(), depth + 1);
+            }
+            if crate::disk::files().delete(p.as_str()).is_ok() {
+                gone += 1;
+            }
+        }
+        if n == 0 || gone == before {
+            return gone;
+        }
+    }
+}

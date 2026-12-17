@@ -270,6 +270,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         core::arch::asm!("mov rax, qword ptr [0]", out("rax") _, options(nostack));
     }
 
+    let gone = lx::empty_tmp();
+    if gone > 0 {
+        let _ = writeln!(log, "linux: emptied /tmp ({} files)", gone);
+    }
     hajime::boot(&mut log);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);

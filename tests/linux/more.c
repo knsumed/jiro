@@ -11,6 +11,7 @@
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
@@ -64,6 +65,11 @@ int main(void) {
     if (f < 0 || write(f, "tmp", 3) != 3) return fail("write /tmp");
     close(f);
     unlink("/tmp/more.txt");
+    // Left behind on purpose: jiro empties /tmp at its next start.
+    mkdir("/tmp/left", 0700);
+    f = open("/tmp/left/behind.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (f < 0 || write(f, "gone", 4) != 4) return fail("write /tmp/left");
+    close(f);
     int lib = open("/lib/more-was-here", O_CREAT | O_WRONLY, 0644);
     printf("more: /lib %s\n", lib < 0 ? "kept" : "written");
     if (lib >= 0) {
