@@ -89,6 +89,19 @@ impl Dom {
         id
     }
 
+    /// Inserts a new child of `parent` just before its child `before` (at
+    /// the end if `before` is not one of its children).
+    pub fn insert_before(&mut self, parent: NodeId, before: NodeId, kind: NodeKind) -> NodeId {
+        let id = self.nodes.len() as NodeId;
+        self.nodes.push(Node { kind, parent: Some(parent), children: Vec::new() });
+        let kids = &mut self.nodes[parent as usize].children;
+        match kids.iter().rposition(|&k| k == before) {
+            Some(i) => kids.insert(i, id),
+            None => kids.push(id),
+        }
+        id
+    }
+
     pub fn node(&self, id: NodeId) -> &Node {
         &self.nodes[id as usize]
     }
@@ -200,5 +213,17 @@ mod tests {
         assert_eq!(d.descendants(DOCUMENT).len(), 3);
         assert_eq!(d.ancestor_named(3, "a"), Some(a));
         assert_eq!(d.elements_named("a"), [a]);
+    }
+
+    #[test]
+    fn insert_before_a_child() {
+        let mut d = Dom::new();
+        let body = d.append(DOCUMENT, NodeKind::Element(Element::new("body")));
+        let table = d.append(body, NodeKind::Element(Element::new("table")));
+        let p = d.insert_before(body, table, NodeKind::Element(Element::new("p")));
+        assert_eq!(d.children(body), [p, table]);
+        assert_eq!(d.parent(p), Some(body));
+        let q = d.insert_before(body, 999, NodeKind::Text("x".into()));
+        assert_eq!(d.children(body), [p, table, q]);
     }
 }
