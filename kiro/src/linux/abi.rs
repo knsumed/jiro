@@ -1,0 +1,331 @@
+//! What Linux programs and kiro say to each other: system call numbers,
+//! error numbers, the structures they pass, and Linux paths.
+
+use crate::fs::{self, Path};
+
+/// System call numbers (x86_64).
+pub mod nr {
+    pub const READ: u64 = 0;
+    pub const WRITE: u64 = 1;
+    pub const OPEN: u64 = 2;
+    pub const CLOSE: u64 = 3;
+    pub const STAT: u64 = 4;
+    pub const FSTAT: u64 = 5;
+    pub const LSTAT: u64 = 6;
+    pub const POLL: u64 = 7;
+    pub const LSEEK: u64 = 8;
+    pub const MMAP: u64 = 9;
+    pub const MPROTECT: u64 = 10;
+    pub const MUNMAP: u64 = 11;
+    pub const BRK: u64 = 12;
+    pub const RT_SIGACTION: u64 = 13;
+    pub const RT_SIGPROCMASK: u64 = 14;
+    pub const IOCTL: u64 = 16;
+    pub const PREAD64: u64 = 17;
+    pub const PWRITE64: u64 = 18;
+    pub const READV: u64 = 19;
+    pub const WRITEV: u64 = 20;
+    pub const ACCESS: u64 = 21;
+    pub const PIPE: u64 = 22;
+    pub const SCHED_YIELD: u64 = 24;
+    pub const MREMAP: u64 = 25;
+    pub const MADVISE: u64 = 28;
+    pub const DUP: u64 = 32;
+    pub const DUP2: u64 = 33;
+    pub const NANOSLEEP: u64 = 35;
+    pub const GETPID: u64 = 39;
+    pub const EXIT: u64 = 60;
+    pub const KILL: u64 = 62;
+    pub const UNAME: u64 = 63;
+    pub const FCNTL: u64 = 72;
+    pub const FSYNC: u64 = 74;
+    pub const FDATASYNC: u64 = 75;
+    pub const TRUNCATE: u64 = 76;
+    pub const FTRUNCATE: u64 = 77;
+    pub const GETCWD: u64 = 79;
+    pub const CHDIR: u64 = 80;
+    pub const FCHDIR: u64 = 81;
+    pub const RENAME: u64 = 82;
+    pub const MKDIR: u64 = 83;
+    pub const RMDIR: u64 = 84;
+    pub const UNLINK: u64 = 87;
+    pub const READLINK: u64 = 89;
+    pub const CHMOD: u64 = 90;
+    pub const FCHMOD: u64 = 91;
+    pub const UMASK: u64 = 95;
+    pub const GETTIMEOFDAY: u64 = 96;
+    pub const GETRLIMIT: u64 = 97;
+    pub const SYSINFO: u64 = 99;
+    pub const GETUID: u64 = 102;
+    pub const GETGID: u64 = 104;
+    pub const GETEUID: u64 = 107;
+    pub const GETEGID: u64 = 108;
+    pub const SETPGID: u64 = 109;
+    pub const GETPPID: u64 = 110;
+    pub const GETPGRP: u64 = 111;
+    pub const SETSID: u64 = 112;
+    pub const GETPGID: u64 = 121;
+    pub const GETSID: u64 = 124;
+    pub const SIGALTSTACK: u64 = 131;
+    pub const ARCH_PRCTL: u64 = 158;
+    pub const GETTID: u64 = 186;
+    pub const TIME: u64 = 201;
+    pub const FUTEX: u64 = 202;
+    pub const SCHED_GETAFFINITY: u64 = 204;
+    pub const GETDENTS64: u64 = 217;
+    pub const SET_TID_ADDRESS: u64 = 218;
+    pub const CLOCK_GETTIME: u64 = 228;
+    pub const CLOCK_GETRES: u64 = 229;
+    pub const CLOCK_NANOSLEEP: u64 = 230;
+    pub const EXIT_GROUP: u64 = 231;
+    pub const TGKILL: u64 = 234;
+    pub const OPENAT: u64 = 257;
+    pub const MKDIRAT: u64 = 258;
+    pub const NEWFSTATAT: u64 = 262;
+    pub const UNLINKAT: u64 = 263;
+    pub const RENAMEAT: u64 = 264;
+    pub const READLINKAT: u64 = 267;
+    pub const FCHMODAT: u64 = 268;
+    pub const FACCESSAT: u64 = 269;
+    pub const PPOLL: u64 = 271;
+    pub const SET_ROBUST_LIST: u64 = 273;
+    pub const DUP3: u64 = 292;
+    pub const PIPE2: u64 = 293;
+    pub const PRLIMIT64: u64 = 302;
+    pub const RENAMEAT2: u64 = 316;
+    pub const GETRANDOM: u64 = 318;
+    pub const STATX: u64 = 332;
+    pub const RSEQ: u64 = 334;
+    pub const FACCESSAT2: u64 = 439;
+}
+
+pub const EPERM: i64 = 1;
+pub const ENOENT: i64 = 2;
+pub const ESRCH: i64 = 3;
+pub const EINTR: i64 = 4;
+pub const EIO: i64 = 5;
+pub const EBADF: i64 = 9;
+pub const EAGAIN: i64 = 11;
+pub const ENOMEM: i64 = 12;
+pub const EACCES: i64 = 13;
+pub const EFAULT: i64 = 14;
+pub const EEXIST: i64 = 17;
+pub const ENODEV: i64 = 19;
+pub const ENOTDIR: i64 = 20;
+pub const EISDIR: i64 = 21;
+pub const EINVAL: i64 = 22;
+pub const EMFILE: i64 = 24;
+pub const ENOTTY: i64 = 25;
+pub const EFBIG: i64 = 27;
+pub const ENOSPC: i64 = 28;
+pub const ESPIPE: i64 = 29;
+pub const ERANGE: i64 = 34;
+pub const ENAMETOOLONG: i64 = 36;
+pub const ENOSYS: i64 = 38;
+pub const ENOTEMPTY: i64 = 39;
+
+pub const O_ACCMODE: u32 = 3;
+pub const O_RDONLY: u32 = 0;
+pub const O_WRONLY: u32 = 1;
+pub const O_RDWR: u32 = 2;
+pub const O_CREAT: u32 = 0o100;
+pub const O_EXCL: u32 = 0o200;
+pub const O_TRUNC: u32 = 0o1000;
+pub const O_APPEND: u32 = 0o2000;
+pub const O_DIRECTORY: u32 = 0o200000;
+pub const O_CLOEXEC: u32 = 0o2000000;
+
+pub const AT_FDCWD: i64 = -100;
+pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
+pub const AT_REMOVEDIR: u64 = 0x200;
+pub const AT_EMPTY_PATH: u64 = 0x1000;
+
+/// What a Linux path names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Jiro(Path),
+    Null,
+    Zero,
+    Random,
+    Tty,
+}
+
+/// Turns a Linux path into what it names: jiro's tree is the Linux tree
+/// (`/jiro/home/a.txt`), plus a few devices.
+pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
+    if p.is_empty() {
+        return Err(-ENOENT);
+    }
+    if p.len() > fs::MAX_PATH {
+        return Err(-ENAMETOOLONG);
+    }
+    let s = core::str::from_utf8(p).map_err(|_| -ENOENT)?;
+    let full = fs::resolve(cwd, s).map_err(|_| -ENAMETOOLONG)?;
+    Ok(match full.as_str() {
+        "/dev/null" => Target::Null,
+        "/dev/zero" => Target::Zero,
+        "/dev/urandom" | "/dev/random" => Target::Random,
+        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Target::Tty,
+        _ => Target::Jiro(full),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    File,
+    Dir,
+    /// A device (jyu, /dev/null...).
+    Char,
+}
+
+/// What `stat` tells about a thing.
+#[derive(Clone, Copy, Debug)]
+pub struct Meta {
+    pub kind: Kind,
+    pub size: u64,
+    pub ino: u64,
+    /// May the program write it?
+    pub writable: bool,
+    pub rdev: u64,
+    /// Seconds since 1970.
+    pub mtime: u64,
+}
+
+impl Meta {
+    pub fn mode(&self) -> u32 {
+        let w = if self.writable { 0o200 } else { 0 };
+        match self.kind {
+            Kind::File => 0o100444 | w | 0o100,
+            Kind::Dir => 0o040555 | w,
+            Kind::Char => 0o020444 | w | 0o022,
+        }
+    }
+}
+
+fn put64(b: &mut [u8], at: usize, v: u64) {
+    b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+}
+
+fn put32(b: &mut [u8], at: usize, v: u32) {
+    b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+}
+
+pub const UID: u32 = 1000;
+
+/// `struct stat`.
+pub fn stat(m: &Meta) -> [u8; 144] {
+    let mut b = [0u8; 144];
+    put64(&mut b, 0, 1); // st_dev
+    put64(&mut b, 8, m.ino);
+    put64(&mut b, 16, if m.kind == Kind::Dir { 2 } else { 1 });
+    put32(&mut b, 24, m.mode());
+    put32(&mut b, 28, UID);
+    put32(&mut b, 32, UID);
+    put64(&mut b, 40, m.rdev);
+    put64(&mut b, 48, m.size);
+    put64(&mut b, 56, 4096);
+    put64(&mut b, 64, m.size.div_ceil(512));
+    for at in [72, 88, 104] {
+        put64(&mut b, at, m.mtime);
+    }
+    b
+}
+
+/// `struct statx`, with the basic fields.
+pub fn statx(m: &Meta) -> [u8; 256] {
+    let mut b = [0u8; 256];
+    put32(&mut b, 0, 0x7ff); // STATX_BASIC_STATS
+    put32(&mut b, 4, 4096);
+    put32(&mut b, 16, if m.kind == Kind::Dir { 2 } else { 1 });
+    put32(&mut b, 20, UID);
+    put32(&mut b, 24, UID);
+    b[28..30].copy_from_slice(&(m.mode() as u16).to_le_bytes());
+    put64(&mut b, 32, m.ino);
+    put64(&mut b, 40, m.size);
+    put64(&mut b, 48, m.size.div_ceil(512));
+    for at in [64, 80, 96, 112] {
+        put64(&mut b, at, m.mtime);
+    }
+    put32(&mut b, 128, (m.rdev >> 8) as u32);
+    put32(&mut b, 132, (m.rdev & 0xff) as u32);
+    put32(&mut b, 140, 1);
+    b
+}
+
+/// Adds one `struct linux_dirent64` to `buf`; `None` if it does not fit.
+pub fn dirent64(buf: &mut [u8], ino: u64, off: u64, kind: Kind, name: &[u8]) -> Option<usize> {
+    let len = (19 + name.len() + 1).next_multiple_of(8);
+    if len > buf.len() {
+        return None;
+    }
+    buf[..len].fill(0);
+    put64(buf, 0, ino);
+    put64(buf, 8, off);
+    buf[16..18].copy_from_slice(&(len as u16).to_le_bytes());
+    buf[18] = match kind {
+        Kind::File => 8,
+        Kind::Dir => 4,
+        Kind::Char => 2,
+    };
+    buf[19..19 + name.len()].copy_from_slice(name);
+    Some(len)
+}
+
+/// `struct utsname`.
+pub fn uname() -> [u8; 390] {
+    let mut b = [0u8; 390];
+    let fields: [&[u8]; 6] = [b"Linux", b"jiro", b"6.1.0-jiro", b"#1 jiro M17", b"x86_64", b"(none)"];
+    for (i, f) in fields.iter().enumerate() {
+        b[i * 65..i * 65 + f.len()].copy_from_slice(f);
+    }
+    b
+}
+
+/// `struct termios` of jyu: a line at a time, with echo.
+pub fn termios() -> [u8; 36] {
+    let mut b = [0u8; 36];
+    put32(&mut b, 0, 0x100 | 0x400); // ICRNL IXON
+    put32(&mut b, 4, 0x1 | 0x4); // OPOST ONLCR
+    put32(&mut b, 8, 0xf | 0x30 | 0x80); // B38400 CS8 CREAD
+    put32(&mut b, 12, 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x8000); // ISIG ICANON ECHO ECHOE ECHOK IEXTEN
+    // c_cc: VINTR ^C, VQUIT ^\, VERASE DEL, VKILL ^U, VEOF ^D, VTIME 0, VMIN 1.
+    b[17..24].copy_from_slice(&[3, 28, 127, 21, 4, 0, 1]);
+    b
+}
+
+/// `struct winsize`.
+pub fn winsize(rows: u16, cols: u16) -> [u8; 8] {
+    let mut b = [0u8; 8];
+    b[0..2].copy_from_slice(&rows.to_le_bytes());
+    b[2..4].copy_from_slice(&cols.to_le_bytes());
+    b
+}
+
+/// `struct timespec`.
+pub fn timespec(ns: u64) -> [u8; 16] {
+    let mut b = [0u8; 16];
+    put64(&mut b, 0, ns / 1_000_000_000);
+    put64(&mut b, 8, ns % 1_000_000_000);
+    b
+}
+
+/// Reads a `struct timespec` as nanoseconds; `None` if it is not valid.
+pub fn read_timespec(b: &[u8; 16]) -> Option<u64> {
+    let s = i64::from_le_bytes(b[0..8].try_into().unwrap());
+    let ns = i64::from_le_bytes(b[8..16].try_into().unwrap());
+    if s < 0 || !(0..1_000_000_000).contains(&ns) {
+        return None;
+    }
+    (s as u64).checked_mul(1_000_000_000)?.checked_add(ns as u64)
+}
+
+/// `struct sysinfo`.
+pub fn sysinfo(uptime_s: u64, total: u64, free: u64, procs: u16) -> [u8; 112] {
+    let mut b = [0u8; 112];
+    put64(&mut b, 0, uptime_s);
+    put64(&mut b, 32, total);
+    put64(&mut b, 40, free);
+    b[80..82].copy_from_slice(&procs.to_le_bytes());
+    put32(&mut b, 104, 1);
+    b
+}

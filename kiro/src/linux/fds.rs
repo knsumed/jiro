@@ -1,0 +1,108 @@
+//! The open files of a Linux program, by number.
+//!
+//! A copy made by `dup` keeps its own position (Linux shares it); the
+//! programs M17 runs do not mind.
+
+use crate::fs::Path;
+
+pub const MAX_FDS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fd {
+    Free,
+    /// jyu: the screen, and the keyboard for programs started with `run`.
+    Tty,
+    Null,
+    Zero,
+    Random,
+    /// `flags` are the Linux open flags (`O_WRONLY`, `O_APPEND`...).
+    File { path: Path, pos: u64, flags: u32 },
+    /// `at` is how many names `getdents64` gave already.
+    Dir { path: Path, at: u32 },
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    fd: Fd,
+    cloexec: bool,
+}
+
+pub struct Fds {
+    all: [Entry; MAX_FDS],
+}
+
+impl Default for Fds {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fds {
+    /// 0, 1 and 2 are jyu.
+    pub const fn new() -> Fds {
+        let mut all = [Entry { fd: Fd::Free, cloexec: false }; MAX_FDS];
+        all[0].fd = Fd::Tty;
+        all[1].fd = Fd::Tty;
+        all[2].fd = Fd::Tty;
+        Fds { all }
+    }
+
+    fn index(n: i64) -> Option<usize> {
+        usize::try_from(n).ok().filter(|i| *i < MAX_FDS)
+    }
+
+    /// Takes the lowest free number at or above `from`.
+    pub fn open_from(&mut self, fd: Fd, from: usize, cloexec: bool) -> Option<i64> {
+        let i = (from..MAX_FDS).find(|i| self.all[*i].fd == Fd::Free)?;
+        self.all[i] = Entry { fd, cloexec };
+        Some(i as i64)
+    }
+
+    pub fn open(&mut self, fd: Fd, cloexec: bool) -> Option<i64> {
+        self.open_from(fd, 0, cloexec)
+    }
+
+    pub fn get(&mut self, n: i64) -> Option<&mut Fd> {
+        let e = &mut self.all[Self::index(n)?];
+        (e.fd != Fd::Free).then_some(&mut e.fd)
+    }
+
+    pub fn close(&mut self, n: i64) -> bool {
+        match Self::index(n) {
+            Some(i) if self.all[i].fd != Fd::Free => {
+                self.all[i] = Entry { fd: Fd::Free, cloexec: false };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Copies `old` to `new` (closing what `new` held), or to the lowest
+    /// free number.
+    pub fn dup(&mut self, old: i64, new: Option<i64>, cloexec: bool) -> Option<i64> {
+        let fd = *self.get(old)?;
+        match new {
+            Some(n) => {
+                let i = Self::index(n)?;
+                self.all[i] = Entry { fd, cloexec };
+                Some(n)
+            }
+            None => self.open(fd, cloexec),
+        }
+    }
+
+    pub fn cloexec(&self, n: i64) -> Option<bool> {
+        let e = &self.all[Self::index(n)?];
+        (e.fd != Fd::Free).then_some(e.cloexec)
+    }
+
+    pub fn set_cloexec(&mut self, n: i64, on: bool) -> bool {
+        match Self::index(n) {
+            Some(i) if self.all[i].fd != Fd::Free => {
+                self.all[i].cloexec = on;
+                true
+            }
+            _ => false,
+        }
+    }
+}

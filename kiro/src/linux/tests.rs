@@ -1,0 +1,280 @@
+use super::abi::{self, Kind as MetaKind, Meta, Target};
+use super::elf::{self, ElfError, PROT_EXEC, PROT_READ, PROT_WRITE};
+use super::fds::{Fd, Fds, MAX_FDS};
+use super::stack::{self, AT_NULL, AT_PAGESZ, AT_RANDOM};
+use super::vma::{Kind, VmaError, Vmas, MAX_AREAS};
+use super::*;
+use crate::fs::Path;
+
+/// A static-PIE header like musl-gcc makes: four loads, a PT_DYNAMIC,
+/// no PT_PHDR (the headers sit in the first load).
+fn header(kind: u16, extra: Option<u32>) -> [u8; 4096] {
+    let mut b = [0u8; 4096];
+    b[..4].copy_from_slice(b"\x7fELF");
+    b[4] = 2;
+    b[5] = 1;
+    b[6] = 1;
+    b[16..18].copy_from_slice(&kind.to_le_bytes());
+    b[18..20].copy_from_slice(&62u16.to_le_bytes());
+    b[24..32].copy_from_slice(&0x1040u64.to_le_bytes());
+    b[32..40].copy_from_slice(&64u64.to_le_bytes());
+    b[54..56].copy_from_slice(&56u16.to_le_bytes());
+    // (type, flags, offset, vaddr, filesz, memsz)
+    let mut ph = vec![
+        (1u32, 4u32, 0u64, 0u64, 0x500u64, 0x500u64),
+        (1, 5, 0x1000, 0x1000, 0x4000, 0x4000),
+        (1, 4, 0x6000, 0x6000, 0x800, 0x800),
+        (1, 6, 0x6e28, 0x7e28, 0x200, 0x990),
+        (2, 6, 0x6e40, 0x7e40, 0x100, 0x100),
+    ];
+    if let Some(t) = extra {
+        ph.push((t, 4, 0x300, 0x300, 0x1c, 0x1c));
+    }
+    b[56..58].copy_from_slice(&(ph.len() as u16).to_le_bytes());
+    for (i, (t, f, o, v, fs, ms)) in ph.iter().enumerate() {
+        let p = &mut b[64 + i * 56..64 + (i + 1) * 56];
+        p[0..4].copy_from_slice(&t.to_le_bytes());
+        p[4..8].copy_from_slice(&f.to_le_bytes());
+        p[8..16].copy_from_slice(&o.to_le_bytes());
+        p[16..24].copy_from_slice(&v.to_le_bytes());
+        p[32..40].copy_from_slice(&fs.to_le_bytes());
+        p[40..48].copy_from_slice(&ms.to_le_bytes());
+    }
+    b
+}
+
+const SIZE: u64 = 0x8000;
+
+#[test]
+fn elf_static_pie_is_read() {
+    let img = elf::parse(&header(3, None), SIZE).unwrap();
+    assert_eq!(img.entry, BASE + 0x1040);
+    assert_eq!(img.nloads, 4);
+    assert_eq!(img.phnum, 5);
+    assert_eq!(img.phdr, BASE + 64);
+    let rw = img.loads()[3];
+    assert_eq!(rw.vaddr, BASE + 0x7e28);
+    assert!(rw.memsz > rw.filesz);
+    assert_eq!(rw.prot, PROT_READ | PROT_WRITE);
+    assert_eq!(img.loads()[1].prot, PROT_READ | PROT_EXEC);
+    assert_eq!(img.end, BASE + 0x7e28 + 0x990);
+}
+
+#[test]
+fn elf_refusals() {
+    assert_eq!(elf::parse(&header(2, None), SIZE), Err(ElfError::FixedAddress));
+    assert_eq!(elf::parse(&header(3, Some(3)), SIZE), Err(ElfError::Dynamic));
+    let mut arm = header(3, None);
+    arm[18] = 183;
+    assert_eq!(elf::parse(&arm, SIZE), Err(ElfError::NotX86_64));
+    assert_eq!(elf::parse(b"#!/bin/sh\n", 10), Err(ElfError::NotElf));
+    // A load past the end of the file.
+    assert_eq!(elf::parse(&header(3, None), 0x6000), Err(ElfError::Bad));
+    // Overlapping loads.
+    let mut over = header(3, None);
+    over[64 + 56 + 16..64 + 56 + 24].copy_from_slice(&0x400u64.to_le_bytes());
+    assert_eq!(elf::parse(&over, SIZE), Err(ElfError::Bad));
+    // Too many headers.
+    let mut many = header(3, None);
+    many[56..58].copy_from_slice(&33u16.to_le_bytes());
+    assert_eq!(elf::parse(&many, SIZE), Err(ElfError::Bad));
+    // A load past the image's room.
+    let mut huge = header(3, None);
+    huge[64 + 3 * 56 + 40..64 + 3 * 56 + 48].copy_from_slice(&(IMAGE_MAX).to_le_bytes());
+    assert_eq!(elf::parse(&huge, SIZE), Err(ElfError::Bad));
+    // Wrapping sizes.
+    let mut wrap = header(3, None);
+    wrap[64 + 3 * 56 + 16..64 + 3 * 56 + 24].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(elf::parse(&wrap, SIZE), Err(ElfError::Bad));
+    // Headers outside what was read.
+    let h = header(3, None);
+    assert!(elf::parse(&h[..100], SIZE).is_err());
+    // Random bytes never panic.
+    let mut x: u64 = 0x9e3779b97f4a7c15;
+    for _ in 0..2000 {
+        let mut b = header(3, None);
+        for _ in 0..8 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            let at = (x % 400) as usize;
+            b[at] = (x >> 32) as u8;
+        }
+        let _ = elf::parse(&b, x % 0x10000);
+    }
+}
+
+fn word(out: &[u8], bottom: u64, at: u64) -> u64 {
+    let i = (at - bottom) as usize;
+    u64::from_le_bytes(out[i..i + 8].try_into().unwrap())
+}
+
+fn cstr(out: &[u8], bottom: u64, at: u64) -> &[u8] {
+    let i = (at - bottom) as usize;
+    let n = out[i..].iter().position(|c| *c == 0).unwrap();
+    &out[i..i + n]
+}
+
+#[test]
+fn start_stack_layout() {
+    let mut out = vec![0u8; 4096];
+    let bottom = STACK_TOP - 4096;
+    let random = [7u8; 16];
+    let rsp = stack::build(STACK_TOP, &[b"hello", b"a b"], &[b"HOME=/jiro/home"], &[(AT_PAGESZ, 4096)], &random, &mut out).unwrap();
+    assert_eq!(rsp % 16, 0);
+    assert_eq!(word(&out, bottom, rsp), 2);
+    assert_eq!(cstr(&out, bottom, word(&out, bottom, rsp + 8)), b"hello");
+    assert_eq!(cstr(&out, bottom, word(&out, bottom, rsp + 16)), b"a b");
+    assert_eq!(word(&out, bottom, rsp + 24), 0);
+    assert_eq!(cstr(&out, bottom, word(&out, bottom, rsp + 32)), b"HOME=/jiro/home");
+    assert_eq!(word(&out, bottom, rsp + 40), 0);
+    let mut at = rsp + 48;
+    let mut seen = Vec::new();
+    loop {
+        let (k, v) = (word(&out, bottom, at), word(&out, bottom, at + 8));
+        seen.push(k);
+        if k == AT_RANDOM {
+            let i = (v - bottom) as usize;
+            assert_eq!(out[i..i + 16], random);
+        }
+        if k == AT_PAGESZ {
+            assert_eq!(v, 4096);
+        }
+        if k == AT_NULL {
+            break;
+        }
+        at += 16;
+    }
+    assert_eq!(seen.last(), Some(&AT_NULL));
+    assert!(seen.contains(&AT_RANDOM));
+    let mut small = [0u8; 64];
+    assert_eq!(stack::build(STACK_TOP, &[b"hello"], &[], &[], &random, &mut small), None);
+    let many: Vec<&[u8]> = (0..65).map(|_| b"x" as &[u8]).collect();
+    assert_eq!(stack::build(STACK_TOP, &many, &[], &[], &random, &mut out), None);
+}
+
+const RW: u8 = PROT_READ | PROT_WRITE;
+
+#[test]
+fn vmas_add_split_and_find() {
+    let mut v = Vmas::new();
+    let a = MMAP_BASE;
+    v.add(a, 0x3000, RW, Kind::Anon).unwrap();
+    v.add(a + 0x10000, 0x4000, PROT_READ, Kind::Anon).unwrap();
+    v.add(STACK_TOP - STACK_SIZE, STACK_SIZE, RW, Kind::Stack).unwrap();
+    assert_eq!(v.add(a + 0x2000, 0x2000, RW, Kind::Anon), Err(VmaError::Overlap));
+    assert_eq!(v.add(a + 1, 0x1000, RW, Kind::Anon), Err(VmaError::Bad));
+    // Touching areas that match become one.
+    v.add(a + 0x3000, 0x1000, RW, Kind::Anon).unwrap();
+    assert_eq!(v.find(a + 0x3800).unwrap().start, a);
+    assert_eq!(v.all().len(), 3);
+    // A hole in the middle.
+    let mut freed = Vec::new();
+    v.remove(a + 0x1000, 0x1000, |s, l| freed.push((s, l))).unwrap();
+    assert_eq!(freed, vec![(a + 0x1000, 0x1000)]);
+    assert_eq!(v.all().len(), 4);
+    assert!(v.find(a + 0x1000).is_none());
+    assert!(v.find(a).is_some() && v.find(a + 0x2000).is_some());
+    // Rights on part of an area.
+    v.protect(a + 0x11000, 0x1000, RW).unwrap();
+    assert_eq!(v.find(a + 0x11000).unwrap().prot, RW);
+    assert_eq!(v.find(a + 0x10000).unwrap().prot, PROT_READ);
+    assert_eq!(v.find(a + 0x12000).unwrap().prot, PROT_READ);
+    v.protect(a + 0x11000, 0x1000, PROT_READ).unwrap();
+    assert_eq!(v.find(a + 0x12000).unwrap().start, a + 0x10000);
+    assert_eq!(v.protect(a + 0x1000, 0x1000, RW), Err(VmaError::NotMapped));
+    // covers
+    assert!(v.covers(a, 0x1000, true));
+    assert!(!v.covers(a + 0x800, 0x1000, false));
+    assert!(!v.covers(a + 0x10000, 8, true));
+    assert!(v.covers(a + 0x10000, 0x4000, false));
+    assert!(!v.covers(a + 0x10000, 0x4001, false));
+    assert!(!v.covers(u64::MAX - 4, 16, false));
+    assert!(!v.covers(0x1000, 1, false));
+    // free_range skips what is used.
+    let f = v.free_range(0x2000).unwrap();
+    assert_eq!(f, a + 0x4000);
+    assert_eq!(v.free_range(MMAP_END - MMAP_BASE), None);
+    // Fills up.
+    let mut w = Vmas::new();
+    for i in 0..MAX_AREAS as u64 {
+        let prot = if i % 2 == 0 { RW } else { PROT_READ };
+        w.add(MMAP_BASE + i * 0x1000, 0x1000, prot, Kind::Anon).unwrap();
+    }
+    assert_eq!(w.add(MMAP_BASE + 0x1000_0000, 0x1000, RW, Kind::Anon), Err(VmaError::Full));
+    assert_eq!(w.remove(MMAP_BASE + 0x1000 * 4 + 0x0, 0x1000, |_, _| {}), Ok(()));
+}
+
+#[test]
+fn vmas_remove_around_when_full() {
+    let mut w = Vmas::new();
+    for i in 0..MAX_AREAS as u64 {
+        let prot = if i % 2 == 0 { RW } else { PROT_READ };
+        w.add(MMAP_BASE + i * 0x3000, 0x3000, prot, Kind::Anon).unwrap();
+    }
+    // Cutting the middle out of one area needs a new one.
+    assert_eq!(w.remove(MMAP_BASE + 0x1000, 0x1000, |_, _| {}), Err(VmaError::Full));
+    assert!(w.find(MMAP_BASE + 0x1000).is_some());
+    assert_eq!(w.protect(MMAP_BASE + 0x1000, 0x1000, PROT_READ), Err(VmaError::Full));
+    // A range over several areas.
+    let mut n = 0;
+    w.remove(MMAP_BASE + 0x2000, 0x5000, |_, l| n += l).unwrap();
+    assert_eq!(n, 0x5000);
+}
+
+#[test]
+fn fds_lowest_and_dup() {
+    let mut f = Fds::new();
+    assert_eq!(f.get(1), Some(&mut Fd::Tty));
+    assert_eq!(f.open(Fd::Null, false), Some(3));
+    assert!(f.close(3));
+    assert_eq!(f.open(Fd::Zero, true), Some(3));
+    assert_eq!(f.cloexec(3), Some(true));
+    assert_eq!(f.dup(1, Some(10), false), Some(10));
+    assert_eq!(f.get(10), Some(&mut Fd::Tty));
+    assert_eq!(f.dup(5, None, false), None);
+    assert_eq!(f.dup(1, Some(64), false), None);
+    assert!(!f.close(99));
+    assert!(!f.close(-1));
+    assert_eq!(f.get(-5), None);
+    while f.open(Fd::Null, false).is_some() {}
+    assert_eq!(f.open(Fd::Null, false), None);
+    assert!(f.get(MAX_FDS as i64 - 1).is_some());
+}
+
+#[test]
+fn abi_structures() {
+    let m = Meta { kind: MetaKind::File, size: 1234, ino: 9, writable: true, rdev: 0, mtime: 5 };
+    let s = abi::stat(&m);
+    assert_eq!(u64::from_le_bytes(s[48..56].try_into().unwrap()), 1234);
+    assert_eq!(u32::from_le_bytes(s[24..28].try_into().unwrap()), 0o100744);
+    let d = abi::stat(&Meta { kind: MetaKind::Dir, writable: false, ..m });
+    assert_eq!(u32::from_le_bytes(d[24..28].try_into().unwrap()) & 0o170000, 0o040000);
+    let x = abi::statx(&m);
+    assert_eq!(u64::from_le_bytes(x[40..48].try_into().unwrap()), 1234);
+
+    let mut buf = [0u8; 64];
+    let n = abi::dirent64(&mut buf, 1, 1, MetaKind::Dir, b"notes").unwrap();
+    assert_eq!(n % 8, 0);
+    assert_eq!(n, 32);
+    assert_eq!(buf[18], 4);
+    assert_eq!(&buf[19..25], b"notes\0");
+    assert_eq!(abi::dirent64(&mut buf[..20], 1, 1, MetaKind::File, b"a"), None);
+
+    let u = abi::uname();
+    assert_eq!(&u[..6], b"Linux\0");
+    assert_eq!(&u[4 * 65..4 * 65 + 7], b"x86_64\0");
+
+    let home = Path::from_str("/jiro/home").unwrap();
+    assert_eq!(abi::path(&home, b"/dev/null"), Ok(Target::Null));
+    assert_eq!(abi::path(&home, b"a.txt"), Ok(Target::Jiro(Path::from_str("/jiro/home/a.txt").unwrap())));
+    assert_eq!(abi::path(&home, b"../.."), Ok(Target::Jiro(Path::root())));
+    assert_eq!(abi::path(&home, &[b'a'; 300]), Err(-abi::ENAMETOOLONG));
+    assert_eq!(abi::path(&home, b""), Err(-abi::ENOENT));
+    assert_eq!(abi::path(&home, &[0xff, 0xfe]), Err(-abi::ENOENT));
+
+    assert_eq!(abi::read_timespec(&abi::timespec(1_500_000_000)), Some(1_500_000_000));
+    let mut bad = abi::timespec(0);
+    bad[8..16].copy_from_slice(&2_000_000_000i64.to_le_bytes());
+    assert_eq!(abi::read_timespec(&bad), None);
+}
