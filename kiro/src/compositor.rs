@@ -13,7 +13,7 @@ use core::ptr::addr_of_mut;
 use kiro::linux::fds::Fd;
 use kiro::memory::PAGE;
 use kiro::wl::keys::Keys;
-use kiro::wl::server::{Client, FdRef, Host, View};
+use kiro::wl::server::{Client, FdRef, Host, Layer, View, MAX_LAYERS};
 
 use crate::lx::io::Seen;
 use crate::lx::{memfd, sock};
@@ -65,12 +65,17 @@ struct Show {
     win: u32,
     /// Copied since the last tick.
     copied: bool,
-    /// The newest buffer, to copy at the next tick.
-    later: Option<View>,
+    /// The newest picture, to draw at the next tick: the window's size
+    /// and its first `later` layers.
+    later: usize,
+    w: i32,
+    h: i32,
+    layers: [Layer; MAX_LAYERS],
 }
 
 const MAX_SHOWS: usize = kiro::desktop::MAX_WINDOWS;
-const NO_SHOW: Show = Show { win: 0, copied: false, later: None };
+const NO_VIEW: View = View { mem: FdRef::NONE, offset: 0, w: 0, h: 0, stride: 0, format: 0 };
+const NO_SHOW: Show = Show { win: 0, copied: false, later: 0, w: 0, h: 0, layers: [Layer { view: NO_VIEW, x: 0, y: 0 }; MAX_LAYERS] };
 
 static mut STATE: State = State {
     conns: [NO_CONN; MAX_CLIENTS],
@@ -137,7 +142,7 @@ impl Host for Kiro {
         ui::wl_retitle(win, title(t));
     }
 
-    fn show(&mut self, win: u32, view: &View) -> bool {
+    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer]) -> bool {
         let shows = &mut state().shows;
         let Some(s) = shows.iter().position(|s| s.win == win).or_else(|| shows.iter().position(|s| s.win == 0)) else {
             return false;
@@ -145,11 +150,13 @@ impl Host for Kiro {
         let s = &mut shows[s];
         s.win = win;
         if s.copied {
-            s.later = Some(*view);
+            let n = layers.len().min(MAX_LAYERS);
+            s.layers[..n].copy_from_slice(&layers[..n]);
+            (s.later, s.w, s.h) = (n.max(1), w, h);
             return true;
         }
         s.copied = true;
-        ui::wl_show(win, view)
+        ui::wl_show(win, w, h, layers)
     }
 
     fn keep(&mut self, f: FdRef) -> bool {
@@ -207,7 +214,9 @@ pub fn connect(sock: u8, gen: u16, task: u32) -> Option<u8> {
     // SAFETY: frames just taken, `pages()` of them.
     unsafe { core::ptr::write_bytes(process::frame_ptr(frames), 0, (pages() * PAGE) as usize) };
     st.conns[i] = Conn { used: true, sock, gen, task, frames };
-    client(&st.conns[i]).reset();
+    let c = client(&st.conns[i]);
+    c.reset();
+    c.first_size = ui::wl_first_size();
     Some(i as u8)
 }
 
@@ -296,9 +305,10 @@ pub fn poll(now: u64) {
     if now >= st.last_tick + FRAME_MS {
         st.last_tick = now;
         for s in st.shows.iter_mut().filter(|s| s.win != 0) {
-            s.copied = s.later.is_some();
-            if let Some(v) = s.later.take() {
-                ui::wl_show(s.win, &v);
+            s.copied = s.later > 0;
+            if s.later > 0 {
+                let n = core::mem::take(&mut s.later);
+                ui::wl_show(s.win, s.w, s.h, &s.layers[..n]);
             }
         }
         for k in st.conns.iter().filter(|c| c.used) {
@@ -313,7 +323,7 @@ pub fn poll(now: u64) {
 /// When `poll` has frame callbacks to answer or pixels to copy.
 pub fn next_due() -> Option<u64> {
     let st = state();
-    let later = st.shows.iter().any(|s| s.later.is_some());
+    let later = st.shows.iter().any(|s| s.later > 0);
     (later || st.conns.iter().filter(|c| c.used).any(|k| client(k).waiting())).then_some(st.last_tick + FRAME_MS)
 }
 

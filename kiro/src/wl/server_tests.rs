@@ -8,7 +8,7 @@ use super::wire::{self, Arg};
 struct FakeHost {
     windows: Vec<(u32, Vec<u8>, i32, i32)>,
     closed: Vec<u32>,
-    shown: Vec<(u32, View)>,
+    shown: Vec<(u32, i32, i32, Vec<Layer>)>,
     kept: Vec<FdRef>,
     released: Vec<FdRef>,
 }
@@ -27,8 +27,8 @@ impl Host for FakeHost {
             w.1 = title.to_vec();
         }
     }
-    fn show(&mut self, win: u32, view: &View) -> bool {
-        self.shown.push((win, *view));
+    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer]) -> bool {
+        self.shown.push((win, w, h, layers.to_vec()));
         true
     }
     fn keep(&mut self, f: FdRef) -> bool {
@@ -177,6 +177,7 @@ const XDG: u32 = 7;
 const TOP: u32 = 8;
 const POOL: u32 = 9;
 const BUF: u32 = 10;
+const BUF2: u32 = 12;
 
 /// A client with a toplevel configured and acked, and a 4x3 buffer in a
 /// memfd pool.
@@ -237,9 +238,17 @@ fn a_toplevel_becomes_a_window_with_its_title() {
     s.req(SURF, wl_surface::REQ_FRAME, &[Arg::NewId(11)], &[]);
     s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
     assert_eq!(s.host.windows, vec![(100, b"simple-shm".to_vec(), 4, 3)]);
-    let (win, v) = s.host.shown[0];
-    assert_eq!((win, v.mem, v.w, v.h, v.stride, v.offset), (100, FdRef::mem(3, 7), 4, 3, 16, 0));
-    assert!(s.has(wl_buffer::ID, wl_buffer::EV_RELEASE).is_some(), "copied: the buffer comes back");
+    let (win, w, h, ref l) = s.host.shown[0];
+    let v = l[0].view;
+    assert_eq!((win, w, h, l.len(), l[0].x, l[0].y), (100, 4, 3, 1, 0, 0));
+    assert_eq!((v.mem, v.w, v.h, v.stride, v.offset), (FdRef::mem(3, 7), 4, 3, 16, 0));
+    assert!(s.has(wl_buffer::ID, wl_buffer::EV_RELEASE).is_none(), "kept while shown");
+    // Another buffer takes its place: the first comes back.
+    s.req(POOL, wl_shm_pool::REQ_CREATE_BUFFER, &[Arg::NewId(BUF2), Arg::Int(48), Arg::Int(4), Arg::Int(3), Arg::Int(16), Arg::Uint(wl_shm::FORMAT_XRGB8888)], &[]);
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF2), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    assert_eq!(s.has(wl_buffer::ID, wl_buffer::EV_RELEASE).unwrap().uints.len(), 0);
+    assert_eq!(s.host.shown[1].3[0].view.offset, 48);
     assert!(s.has(wl_callback::ID, wl_callback::EV_DONE).is_none(), "frame done only at the tick");
     s.take();
     s.c.tick(77);
@@ -418,4 +427,181 @@ fn a_client_that_never_reads_is_ended() {
         s.c.receive(&mut s.host, &buf[..n], &[]);
     }
     assert!(s.c.dead);
+}
+
+/// window_session's toplevel shown with its 4x3 buffer, a second buffer
+/// (BUF2, at 48) ready, and wl_subcompositor bound as 30.
+fn shown_session() -> Session {
+    let mut s = window_session();
+    s.req(POOL, wl_shm_pool::REQ_CREATE_BUFFER, &[Arg::NewId(BUF2), Arg::Int(48), Arg::Int(2), Arg::Int(2), Arg::Int(8), Arg::Uint(wl_shm::FORMAT_ARGB8888)], &[]);
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    let g = s.global(wl_subcompositor::ID);
+    s.bind(g, wl_subcompositor::ID, 1, 30);
+    s.take();
+    s
+}
+
+#[test]
+fn subsurfaces_are_layers_on_their_window() {
+    let mut s = shown_session();
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(31)], &[]);
+    s.req(30, wl_subcompositor::REQ_GET_SUBSURFACE, &[Arg::NewId(32), Arg::Object(31), Arg::Object(SURF)], &[]);
+    s.req(32, wl_subsurface::REQ_SET_POSITION, &[Arg::Int(2), Arg::Int(1)], &[]);
+    s.req(31, wl_surface::REQ_ATTACH, &[Arg::Object(BUF2), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(31, wl_surface::REQ_COMMIT, &[], &[]);
+    let (win, w, h, l) = s.host.shown.last().unwrap().clone();
+    assert_eq!((win, w, h, l.len()), (100, 4, 3, 2));
+    assert_eq!((l[1].x, l[1].y, l[1].view.offset, l[1].view.format), (2, 1, 48, wl_shm::FORMAT_ARGB8888));
+    assert_eq!(s.host.windows.len(), 1, "no window of its own");
+
+    // The pointer goes to it where it is, in its own coordinates...
+    s.req(30, wl_subcompositor::REQ_DESTROY, &[], &[]);
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF), Arg::Int(0), Arg::Int(0)], &[]);
+    let gs = s.global(wl_seat::ID);
+    s.bind(gs, wl_seat::ID, 7, 40);
+    s.req(40, wl_seat::REQ_GET_POINTER, &[Arg::NewId(41)], &[]);
+    s.take();
+    s.c.pointer_motion(100, 3, 2, 1);
+    s.read();
+    assert_eq!(s.has(wl_pointer::ID, wl_pointer::EV_ENTER).unwrap().uints[1..], [31, 256, 256]);
+    s.take();
+    s.c.pointer_motion(100, 0, 0, 2);
+    s.read();
+    assert_eq!(s.has(wl_pointer::ID, wl_pointer::EV_ENTER).unwrap().uints[1], SURF);
+    // ... unless its input region is empty.
+    s.req(COMP, wl_compositor::REQ_CREATE_REGION, &[Arg::NewId(42)], &[]);
+    s.req(31, wl_surface::REQ_SET_INPUT_REGION, &[Arg::Object(42)], &[]);
+    s.req(31, wl_surface::REQ_COMMIT, &[], &[]);
+    s.take();
+    s.c.pointer_motion(100, 3, 2, 3);
+    s.read();
+    assert!(s.has(wl_pointer::ID, wl_pointer::EV_ENTER).is_none(), "still on the window");
+
+    // Gone: the window is drawn without it, and its buffer comes back.
+    s.take();
+    s.req(32, wl_subsurface::REQ_DESTROY, &[], &[]);
+    assert_eq!(s.host.shown.last().unwrap().3.len(), 1);
+    assert!(s.has(wl_buffer::ID, wl_buffer::EV_RELEASE).is_some());
+}
+
+#[test]
+fn a_subsurface_may_not_be_its_own_ancestor() {
+    let mut s = shown_session();
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(31)], &[]);
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(33)], &[]);
+    s.req(30, wl_subcompositor::REQ_GET_SUBSURFACE, &[Arg::NewId(32), Arg::Object(31), Arg::Object(SURF)], &[]);
+    s.req(30, wl_subcompositor::REQ_GET_SUBSURFACE, &[Arg::NewId(34), Arg::Object(33), Arg::Object(31)], &[]);
+    assert!(!s.c.dead);
+    s.req(30, wl_subcompositor::REQ_GET_SUBSURFACE, &[Arg::NewId(35), Arg::Object(SURF), Arg::Object(33)], &[]);
+    assert!(s.c.dead, "a cycle");
+}
+
+/// A 2x2 menu below the window's point (1, 2), as GTK asks.
+fn open_menu(s: &mut Session) -> u32 {
+    s.req(WM, xdg_wm_base::REQ_CREATE_POSITIONER, &[Arg::NewId(50)], &[]);
+    s.req(50, xdg_positioner::REQ_SET_SIZE, &[Arg::Int(2), Arg::Int(2)], &[]);
+    s.req(50, xdg_positioner::REQ_SET_ANCHOR_RECT, &[Arg::Int(1), Arg::Int(1), Arg::Int(1), Arg::Int(1)], &[]);
+    s.req(50, xdg_positioner::REQ_SET_ANCHOR, &[Arg::Uint(xdg_positioner::ANCHOR_BOTTOM_LEFT)], &[]);
+    s.req(50, xdg_positioner::REQ_SET_GRAVITY, &[Arg::Uint(xdg_positioner::GRAVITY_BOTTOM_RIGHT)], &[]);
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(51)], &[]);
+    s.req(WM, xdg_wm_base::REQ_GET_XDG_SURFACE, &[Arg::NewId(52), Arg::Object(51)], &[]);
+    s.req(52, xdg_surface::REQ_GET_POPUP, &[Arg::NewId(53), Arg::Object(XDG), Arg::Object(50)], &[]);
+    s.take();
+    s.req(51, wl_surface::REQ_COMMIT, &[], &[]);
+    let c = s.has(xdg_popup::ID, xdg_popup::EV_CONFIGURE).expect("placed").uints.clone();
+    let serial = s.has(xdg_surface::ID, xdg_surface::EV_CONFIGURE).unwrap().uints[0];
+    s.req(52, xdg_surface::REQ_ACK_CONFIGURE, &[Arg::Uint(serial)], &[]);
+    s.req(51, wl_surface::REQ_ATTACH, &[Arg::Object(BUF2), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(51, wl_surface::REQ_COMMIT, &[], &[]);
+    c[0]
+}
+
+#[test]
+fn menus_open_where_their_positioner_says() {
+    let mut s = shown_session();
+    let x = open_menu(&mut s);
+    assert_eq!(x, 1);
+    let (_, _, _, l) = s.host.shown.last().unwrap().clone();
+    assert_eq!(l.len(), 2);
+    assert_eq!((l[1].x, l[1].y), (1, 1), "slid up to stay in the 4x3 window");
+    assert!(!s.c.dead);
+
+    // A press outside it closes it, and reaches nothing else.
+    let gs = s.global(wl_seat::ID);
+    s.bind(gs, wl_seat::ID, 7, 40);
+    s.req(40, wl_seat::REQ_GET_POINTER, &[Arg::NewId(41)], &[]);
+    s.take();
+    s.c.pointer_button(100, 0, 0, 0x110, true, 1);
+    s.read();
+    assert!(s.has(xdg_popup::ID, xdg_popup::EV_POPUP_DONE).is_some());
+    assert!(s.has(wl_pointer::ID, wl_pointer::EV_BUTTON).is_none());
+    s.req(53, xdg_popup::REQ_DESTROY, &[], &[]);
+    assert_eq!(s.host.shown.last().unwrap().3.len(), 1, "drawn without it");
+}
+
+#[test]
+fn a_press_on_a_menu_goes_to_it() {
+    let mut s = shown_session();
+    open_menu(&mut s);
+    let gs = s.global(wl_seat::ID);
+    s.bind(gs, wl_seat::ID, 7, 40);
+    s.req(40, wl_seat::REQ_GET_POINTER, &[Arg::NewId(41)], &[]);
+    s.take();
+    s.c.pointer_button(100, 2, 2, 0x110, true, 1);
+    s.read();
+    assert_eq!(s.has(wl_pointer::ID, wl_pointer::EV_ENTER).unwrap().uints[1..], [51, 256, 256]);
+    assert!(s.has(wl_pointer::ID, wl_pointer::EV_BUTTON).is_some());
+    assert!(s.has(xdg_popup::ID, xdg_popup::EV_POPUP_DONE).is_none());
+}
+
+#[test]
+fn a_popup_needs_a_complete_positioner() {
+    let mut s = shown_session();
+    s.req(WM, xdg_wm_base::REQ_CREATE_POSITIONER, &[Arg::NewId(50)], &[]);
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(51)], &[]);
+    s.req(WM, xdg_wm_base::REQ_GET_XDG_SURFACE, &[Arg::NewId(52), Arg::Object(51)], &[]);
+    s.req(52, xdg_surface::REQ_GET_POPUP, &[Arg::NewId(53), Arg::Object(XDG), Arg::Object(50)], &[]);
+    assert_eq!(s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1], xdg_wm_base::ERROR_INVALID_POSITIONER);
+    let mut s = shown_session();
+    s.req(WM, xdg_wm_base::REQ_CREATE_POSITIONER, &[Arg::NewId(50)], &[]);
+    s.req(50, xdg_positioner::REQ_SET_SIZE, &[Arg::Int(0), Arg::Int(2)], &[]);
+    assert_eq!(s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1], xdg_positioner::ERROR_INVALID_INPUT);
+}
+
+#[test]
+fn window_geometry_cuts_the_shadows_off() {
+    let mut s = window_session();
+    s.req(XDG, xdg_surface::REQ_SET_WINDOW_GEOMETRY, &[Arg::Int(1), Arg::Int(1), Arg::Int(2), Arg::Int(2)], &[]);
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    assert_eq!(s.host.windows[0].2..=s.host.windows[0].3, 2..=2);
+    let (_, w, h, l) = s.host.shown[0].clone();
+    assert_eq!((w, h, l[0].x, l[0].y), (2, 2, -1, -1));
+    // The pointer on the window is on the surface one pixel further.
+    let gs = s.global(wl_seat::ID);
+    s.bind(gs, wl_seat::ID, 7, 40);
+    s.req(40, wl_seat::REQ_GET_POINTER, &[Arg::NewId(41)], &[]);
+    s.take();
+    s.c.pointer_motion(100, 0, 0, 1);
+    s.read();
+    assert_eq!(s.has(wl_pointer::ID, wl_pointer::EV_ENTER).unwrap().uints[1..], [SURF, 256, 256]);
+    // Nonsense geometry is a protocol error.
+    s.req(XDG, xdg_surface::REQ_SET_WINDOW_GEOMETRY, &[Arg::Int(0), Arg::Int(0), Arg::Int(0), Arg::Int(2)], &[]);
+    assert!(s.c.dead);
+}
+
+#[test]
+fn a_new_window_is_offered_a_size_that_fits() {
+    let mut s = Session::new();
+    s.c.first_size = (900, 600);
+    s.start();
+    let (gc, gw) = (s.global(wl_compositor::ID), s.global(xdg_wm_base::ID));
+    s.bind(gc, wl_compositor::ID, 4, COMP);
+    s.bind(gw, xdg_wm_base::ID, 5, WM);
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(SURF)], &[]);
+    s.req(WM, xdg_wm_base::REQ_GET_XDG_SURFACE, &[Arg::NewId(XDG), Arg::Object(SURF)], &[]);
+    s.req(XDG, xdg_surface::REQ_GET_TOPLEVEL, &[Arg::NewId(TOP)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    assert_eq!(s.has(xdg_toplevel::ID, xdg_toplevel::EV_CONFIGURE).unwrap().uints[..2], [900, 600]);
 }

@@ -686,39 +686,73 @@ pub fn wl_retitle(win: u32, title: &str) {
 /// A Wayland window's new content: `view`'s pixels (ARGB or XRGB, 4
 /// bytes each), copied out of the client's memfd. The window takes the
 /// buffer's size as far as the screen allows; what does not fit is cut.
-pub fn wl_show(win: u32, view: &kiro::wl::server::View) -> bool {
+pub fn wl_show(win: u32, w: i32, h: i32, layers: &[kiro::wl::server::Layer]) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(slot) = ui.apps.iter().position(|a| matches!(a, Some(a) if a.wl && a.win == Some(win))) else { return false };
     let app = ui.apps[slot].as_mut().unwrap();
-    if (view.w, view.h) != (app.w, app.h) {
-        let Some((w, h)) = ui.desktop.resize(win, view.w, view.h) else { return false };
+    if (w, h) != (app.w, app.h) && w > 0 && h > 0 {
+        let Some((w, h)) = ui.desktop.resize(win, w, h) else { return false };
         if (w, h) != (app.w, app.h) {
             let Some((pixels, pages)) = pixels_for(w, h) else { return false };
             app.free();
             (app.pixels, app.pages, app.w, app.h) = (pixels, pages, w, h);
         }
     }
+    let (aw, ah) = (app.w, app.h);
     let px = app.pixels();
-    let (w, rows) = (view.w.min(app.w) as usize, view.h.min(app.h) as usize);
-    let mem = view.mem;
-    for y in 0..app.h as usize {
-        let line = &mut px[y * app.w as usize..(y + 1) * app.w as usize];
-        if y >= rows {
-            line.fill(0);
-            continue;
-        }
-        let at = view.offset + y as u64 * view.stride as u64;
-        // SAFETY: the row's own pixels, as bytes.
-        let bytes = unsafe { core::slice::from_raw_parts_mut(line.as_mut_ptr() as *mut u8, w * 4) };
-        crate::lx::memfd::copy(mem.id, mem.gen, at, bytes, false);
-        for p in line[..w].iter_mut() {
-            *p &= 0x00FF_FFFF;
-        }
-        line[w..].fill(0);
+    px.fill(0);
+    for l in layers {
+        draw_layer(px, aw, ah, l);
     }
-    let r = Rect::new(0, 0, app.w, app.h);
-    ui.desktop.content_changed(win, r);
+    ui.desktop.content_changed(win, Rect::new(0, 0, aw, ah));
     true
+}
+
+/// The first size offered to a Wayland window: most of the screen.
+pub fn wl_first_size() -> (i32, i32) {
+    ui().and_then(|ui| ui.desktop.app_size(kiro::desktop::APP_MAX_W as i64, kiro::desktop::APP_MAX_H as i64)).unwrap_or((0, 0))
+}
+
+/// One layer's pixels onto a window's (`aw` x `ah`, 0x00RRGGBB), clipped;
+/// ARGB (premultiplied, as Wayland's) blended, XRGB copied.
+fn draw_layer(px: &mut [u32], aw: i32, ah: i32, l: &kiro::wl::server::Layer) {
+    let v = l.view;
+    let x0 = l.x.max(0);
+    let x1 = (l.x + v.w).min(aw);
+    let y0 = l.y.max(0);
+    let y1 = (l.y + v.h).min(ah);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let blend = v.format == kiro::wl::proto::wl_shm::FORMAT_ARGB8888;
+    let mut buf = [0u32; 256];
+    for y in y0..y1 {
+        let row = v.offset + (y - l.y) as u64 * v.stride as u64;
+        let mut x = x0;
+        while x < x1 {
+            let n = ((x1 - x) as usize).min(buf.len());
+            let at = row + (x - l.x) as u64 * 4;
+            // SAFETY: `buf`'s own pixels, as bytes.
+            let bytes = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, n * 4) };
+            let got = crate::lx::memfd::copy(v.mem.id, v.mem.gen, at, bytes, false) / 4;
+            let line = &mut px[(y * aw + x) as usize..(y * aw + x) as usize + n];
+            for (d, &s) in line[..got].iter_mut().zip(buf[..got].iter()) {
+                *d = if blend { over(s, *d) } else { s & 0x00FF_FFFF };
+            }
+            x += n as i32;
+        }
+    }
+}
+
+/// Premultiplied `s` over `d`.
+fn over(s: u32, d: u32) -> u32 {
+    let a = s >> 24;
+    if a == 255 {
+        return s & 0x00FF_FFFF;
+    }
+    let k = 255 - a;
+    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
+    ch(16) | ch(8) | ch(0)
 }
 
 /// Titles a program may not use: they would pass for jyu.

@@ -761,7 +761,7 @@ if [ -f build/linux-tests/wltest ]; then
     $(keys "run /jiro/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
     $(keys "run wltest stubborn") pause3 $(mouse 502,134 click pause1 502,134 click pause2) \
     $(keys "run sockets" "tasks")
-  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 0x0 activated" "wl: keys here" \
+  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
     "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: pointer in" \
     "wl: button 0x110" "wl: close asked" "simple-shm exiting" "sockets: ok (fd passed, shared memory, names, epoll waited" \
     "sockets: guards ok (closed while sending: refused)"; do
