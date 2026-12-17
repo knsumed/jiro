@@ -448,7 +448,8 @@ pub fn tick(now: u64) {
                     any = true;
                 }
                 Kind::Mouse if got >= 3 => {
-                    for b in hid::mouse(report) {
+                    let (bytes, n) = hid::mouse(report, crate::arch::ps2mouse::four_bytes());
+                    for &b in &bytes[..n] {
                         irq::push_mouse_byte(b);
                     }
                     any = true;

@@ -174,7 +174,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 40 files"
+serial_has normal "disk: 4 MiB, 41 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
@@ -233,7 +233,7 @@ pixel g-back 400 300 000000
 serial_has graphics "jsh> cd /jiro/home"
 if grep -q "xyzcd" build/graphics.serial; then echo "FAIL [graphics] a desktop command joined a half-typed line"; ok=0
 else echo "PASS [graphics] desktop commands start on a clean line"; fi
-for line in "draw-before -1" "too-small -1" "too-wide -1" "negative -1" "narrow -1" "jyu-title -1" "ok 0" "second -1" \
+for line in "draw-before -1" "too-small -1" "too-wide -1" "too-high -1" "negative -1" "narrow -1" "jyu-title -1" "ok 0" "second -1" \
   "short -1" "full 0" "event 0" "winbad done"; do
   serial_has graphics "$line"
 done
@@ -249,6 +249,31 @@ serial_has graphics "late window 0"
 pixel g-late 312 70 e8331c
 serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
+
+# rust: rhello, a Rust program (apps/rhello on jrt), in a window: its
+# content is at 193,148 (320x200). Keys (a, Escape, Page Up, Page Down),
+# a move, a click and its release, a drag, the wheel both ways, then q.
+# Then 200 MiB taken and freed 1 MiB at a time (kiro's heap is 64 MiB), a
+# panic, and a jiro-lang program still runs. The jiro menu's tabi does
+# nothing while tabi is not on the disk.
+python3 tools/test-make-jx.py || ok=0
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img rust $(keys "run rhello") pause2 a esc pgup pgdn \
+  $(mouse 203,168 pause1 click 208,170 down 213,178 up pause1 mon:mouse_move:0:0:1 pause1 mon:mouse_move:0:0:-1 pause1 \
+    shot:rust-window q pause1 $(keys "run rhello alloc") pause5 $(keys "run rhello panic" "run count") \
+    40,780 click 100,558 click pause2 shot:rust-menu)
+serial_has rust "mouse: PS/2 with a wheel"
+for line in "rhello: window 320x200" "rhello: key 97" "rhello: key 27" "rhello: key 262" "rhello: key 263" \
+  "rhello: move 10 20" "rhello: click 10 20" "rhello: release 10 20" "rhello: click 15 22" "rhello: drag 20 30" \
+  "rhello: release 20 30" "rhello: wheel -1" "rhello: wheel 1" "rhello: key 113" "rhello: alloc ok" \
+  "panic: rhello: asked to panic at rhello/src/main.rs:" "1 4 9 16 25" "tabi: not installed"; do
+  serial_has rust "$line"
+done
+pixel rust-window 193 148 000040
+pixel rust-window 512 347 fefd40
+pixel rust-window 203 168 ffffff
+pixel rust-menu 200 319 0d0d0d not
+if grep -q "kiro panic" build/rust.serial 2>/dev/null; then echo "FAIL [rust] unexpected panic"; ok=0; fi
 
 # taskbar: unpin paint from its launcher's right-click menu, then the
 # taskbar's own menu, edit mode: rounded corners, the top edge, done. The
@@ -350,7 +375,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 40 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 41 files (changes are lost at power off)"
 serial_has uefi "chime.wav  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -364,7 +389,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 40 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 41 files (changes are lost at power off)"
   serial_has "iso-$how" "chime.wav  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -717,7 +742,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 4 MiB, 43 files (partition 2)"
+serial_has partition "disk: 4 MiB, 44 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -749,7 +774,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "42 files (partition 2)"
+serial_has installed "43 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
@@ -834,7 +859,7 @@ sleep 1
 BOOT_WAIT=6 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tls $(keys \
   "run get https://10.0.2.2:$p_good/" "run get https://10.0.2.2:$p_good/ page.html" "run get https://10.0.2.2:$p_aes/" \
   "run get https://10.0.2.2:$p_old/" "run get https://10.0.2.2:$p_name/" "run get https://10.0.2.2:$p_self/" \
-  "run get https://10.0.2.2:$p_cut/")
+  "run get https://10.0.2.2:$p_cut/" "run rhello https 10.0.2.2 $p_good" "run rhello https 10.0.2.2 $p_old")
 kill "${servers[@]}" 2>/dev/null
 serial_has tls "New, TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256"
 serial_has tls "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"
@@ -843,6 +868,11 @@ serial_has tls "get: certificate expired"
 serial_has tls "get: certificate is for another name"
 serial_has tls "get: certificate not trusted"
 serial_has tls "get: the page was cut short"
+# The same from a Rust program (jrt::net, TLS through kiro).
+if grep -qE "^rhello: https [0-9]+ bytes" build/tls.serial; then echo "PASS [tls] rhello read the page over HTTPS"
+else echo "FAIL [tls] rhello read no page over HTTPS"; ok=0; fi
+serial_has tls "rhello: HTTP/1.0 200 ok"
+serial_has tls "rhello: https error certificate expired"
 if grep -q "kiro panic" build/tls.serial; then echo "FAIL [tls] unexpected panic"; ok=0; fi
 # tls-weak: a CPU with no RDRAND (qemu64): no TLS keys from a guessable
 # clock; the first connection is refused, plain HTTP still works.

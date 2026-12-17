@@ -103,8 +103,17 @@ pub fn app_name(item: Item) -> Option<&'static str> {
     APPS.iter().find(|a| a.0 == item).map(|a| a.1)
 }
 
+/// An app's name in the file: the menu's, but tabi is "browser", as it
+/// was before tabi came (files already written keep working).
+fn file_name(item: Item) -> &'static str {
+    match item {
+        Item::Browser => "browser",
+        _ => app_name(item).unwrap_or(""),
+    }
+}
+
 fn app_named(name: &str) -> Option<Item> {
-    APPS.iter().find(|a| a.1 == name).map(|a| a.0)
+    APPS.iter().map(|a| a.0).find(|&item| file_name(item) == name || app_name(item) == Some(name))
 }
 
 impl Config {
@@ -280,7 +289,7 @@ impl Config {
         put("\npinned");
         for &item in self.pinned() {
             put(" ");
-            put(app_name(item).unwrap_or(""));
+            put(file_name(item));
         }
         put(if self.rounded { "\ncorners rounded\n" } else { "\ncorners square\n" });
         n

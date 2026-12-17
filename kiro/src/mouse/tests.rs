@@ -49,3 +49,27 @@ fn overflow_is_dropped() {
     assert!(feed(&mut d, &[0x88, 0, 200]).is_empty());
     assert_eq!(feed(&mut d, &[0x08, 1, 0]).len(), 1, "in step again after");
 }
+
+#[test]
+fn wheel_packets_are_four_bytes() {
+    let mut d = Decoder::with_wheel(true);
+    // Down one click, then up two, with a move.
+    let got = feed(&mut d, &[0x08, 0, 0, 0x01, 0x18, 0xFF, 2, 0xFE]);
+    assert_eq!(got, vec![Packet { dz: 1, ..Packet::default() }, Packet { dx: -1, dy: -2, dz: -2, ..Packet::default() }]);
+    // Buttons 4 and 5 in the high bits do not change the wheel.
+    assert_eq!(feed(&mut d, &[0x08, 0, 0, 0x3F]), vec![Packet { dz: -1, ..Packet::default() }]);
+}
+
+#[test]
+fn three_byte_packets_have_no_wheel() {
+    let mut d = Decoder::new();
+    assert_eq!(feed(&mut d, &[0x08, 1, 0, 0x08, 2, 0]).len(), 2);
+    assert!(!d.has_wheel());
+}
+
+#[test]
+fn a_wheel_decoder_finds_its_way_after_a_lost_byte() {
+    let mut d = Decoder::with_wheel(true);
+    let got = feed(&mut d, &[0, 0x01, 0x08, 3, 0, 0xFF]);
+    assert_eq!(got, vec![Packet { dx: 3, dz: -1, ..Packet::default() }]);
+}

@@ -11,7 +11,8 @@ fn main() {
     let small: bytes = alloc(10);
     show("draw-before", draw(small));
     show("too-small", window(8, 8, "small"));
-    show("too-wide", window(700, 100, "wide"));
+    show("too-wide", window(1201, 100, "wide"));
+    show("too-high", window(200, 721, "high"));
     show("negative", window(-5, 100, "neg"));
     show("narrow", window(100, 100, "narrow"));
     show("jyu-title", window(200, 100, "jyu — jsh"));

@@ -14,7 +14,7 @@
 use core::ptr::addr_of_mut;
 
 use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
-use kiro::desktop::{self, Action, Desktop, Item, Kind, Owner, Window};
+use kiro::desktop::{self, event, Action, Desktop, Item, Kind, Owner, Window};
 use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
 use kiro::account::{self, Account};
 use kiro::keyboard::Key;
@@ -44,22 +44,15 @@ const STATUS_H: i32 = 21;
 const JYU_W: i32 = WIDTH as i32 * CELL_W + 2 * PAD_X;
 const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
 const PROMPT: &[u8] = b"jsh> ";
-/// Program windows: at most this many, this large.
+/// Program windows: at most this many (their sizes: `Desktop::app_size`).
 const MAX_APPS: usize = 6;
-/// Narrower windows would have no room for their title and buttons.
-pub const APP_MIN_W: i64 = 120;
-pub const APP_MIN: i64 = 16;
 /// A window opened later than this after jsh started its program goes
 /// behind the focused one: a background program cannot take the keys.
 const FOCUS_MS: u64 = 3000;
-pub const APP_MAX_W: i64 = 640;
-pub const APP_MAX_H: i64 = 480;
+/// Events waiting for a program (their encoding: `kiro::desktop::event`).
 const EVENTS: usize = 32;
-/// Events, as `event()` returns them.
-const EV_KEY: u64 = 1 << 32;
-const EV_CLICK: u64 = 2 << 32;
-const EV_CLOSE: u64 = 3 << 32;
-const EV_DRAG: u64 = 4 << 32;
+/// The browser, run from the menu.
+const TABI: &str = "/jiro/system/programs/tabi.jx";
 
 /// A program's window.
 struct App {
@@ -87,6 +80,19 @@ impl App {
             self.events[(self.head + self.len) % EVENTS] = e;
             self.len += 1;
         }
+    }
+
+    /// A pointer move: it takes the place of a move still waiting at the
+    /// end of the queue, so moves never fill it.
+    fn push_move(&mut self, e: u64) {
+        if self.len > 0 {
+            let last = (self.head + self.len - 1) % EVENTS;
+            if event::kind(self.events[last]) == event::MOVE {
+                self.events[last] = e;
+                return;
+            }
+        }
+        self.push(e);
     }
 
     fn pop(&mut self) -> u64 {
@@ -226,7 +232,7 @@ pub fn init(
         button: false,
         desktop,
         assets: Assets::load(),
-        mouse: Decoder::new(),
+        mouse: Decoder::with_wheel(ps2mouse::four_bytes()),
         has_mouse,
         jyu,
         pointer_drawn: Rect::EMPTY,
@@ -346,6 +352,10 @@ pub fn poll() {
         }
         let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, p.right, now);
         act(ui, action);
+        if p.dz != 0 {
+            let action = ui.desktop.wheel(p.dz as i32);
+            act(ui, action);
+        }
     }
     if now >= ui.next_clock {
         ui.next_clock = now + CLOCK_MS;
@@ -507,10 +517,24 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Click { id, x, y } | Action::DragTo { id, x, y } if ui.prefs.win == Some(id) => {
             prefs::pointer(ui, x, y, matches!(action, Action::DragTo { .. }));
         }
-        Action::Click { id, x, y } | Action::DragTo { id, x, y } => {
-            let kind = if matches!(action, Action::Click { .. }) { EV_CLICK } else { EV_DRAG };
+        Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } => {
+            let kind = match action {
+                Action::Click { .. } => event::CLICK,
+                Action::DragTo { .. } => event::DRAG,
+                _ => event::RELEASE,
+            };
             if let Some(app) = app_of_window(ui, id) {
-                app.push(kind | (x as u64) << 16 | y as u64);
+                app.push(event::at(kind, x, y));
+            }
+        }
+        Action::Move { id, x, y } => {
+            if let Some(app) = app_of_window(ui, id) {
+                app.push_move(event::at(event::MOVE, x, y));
+            }
+        }
+        Action::Wheel { id, dz } => {
+            if let Some(app) = app_of_window(ui, id) {
+                app.push(event::wheel(dz));
             }
         }
         Action::Close(id) if prefs::closed(ui, id) => {}
@@ -521,13 +545,22 @@ fn act(ui: &mut Ui, action: Action) {
             }
             if let Some(app) = app_of_window(ui, id) {
                 app.win = None;
-                app.push(EV_CLOSE);
+                app.push(event::close());
             }
         }
         Action::Open(Item::Jyu) => open_jyu(ui),
         Action::Open(Item::Paint) => {
             open_jyu(ui);
             type_for_jsh(ui, "go paint\n");
+        }
+        Action::Open(Item::Browser) => {
+            // Not on this disk (yet): nothing opens.
+            if crate::process::Files::size(disk::files(), TABI).is_none() {
+                crate::serial::write_str("tabi: not installed\n");
+                return;
+            }
+            open_jyu(ui);
+            type_for_jsh(ui, "go tabi\n");
         }
         Action::Open(Item::Home) => {
             open_jyu(ui);
@@ -581,26 +614,28 @@ fn reserved_title(title: &str) -> bool {
 
 /// Syscall `window(w, h, title)` from task `task`. False with no graphics
 /// screen, a second window, a size out of range, a title starting with
-/// "jyu", or no room. The window takes the keys only if jsh started the
-/// program a moment ago.
+/// "jyu", or no room. A window larger than the screen holds is made
+/// smaller (`window_size` tells). The window takes the keys only if jsh
+/// started the program a moment ago.
 pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let Some(ui) = ui() else { return false };
-    if app_of_task(ui, task).is_some()
-        || reserved_title(title)
-        || !(APP_MIN_W..=APP_MAX_W).contains(&w)
-        || !(APP_MIN..=APP_MAX_H).contains(&h)
-    {
+    if app_of_task(ui, task).is_some() || reserved_title(title) {
         return false;
     }
+    let Some((w, h)) = ui.desktop.app_size(w, h) else { return false };
     let Some(slot) = ui.apps.iter().position(|a| a.is_none()) else { return false };
     let pages = (w * h * 4) as u64;
     let pages = pages.div_ceil(PAGE);
     let Some(pixels) = process::frames().alloc_contiguous(pages) else { return false };
-    let kind = if sched::program_of(task) == Some("paint") { Kind::Paint } else { Kind::App };
+    let kind = match sched::program_of(task) {
+        Some("paint") => Kind::Paint,
+        Some("tabi") => Kind::Browser,
+        _ => Kind::App,
+    };
     let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
-        ui.desktop.add(Owner::Task(task), kind, title, w as i32, h as i32)
+        ui.desktop.add(Owner::Task(task), kind, title, w, h)
     } else {
-        ui.desktop.add_behind(Owner::Task(task), kind, title, w as i32, h as i32)
+        ui.desktop.add_behind(Owner::Task(task), kind, title, w, h)
     };
     let Some(win) = added else {
         let frames = process::frames();
@@ -609,7 +644,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         }
         return false;
     };
-    let app = App { task, win: Some(win), w: w as i32, h: h as i32, pixels, pages, events: [0; EVENTS], head: 0, len: 0 };
+    let app = App { task, win: Some(win), w, h, pixels, pages, events: [0; EVENTS], head: 0, len: 0 };
     app.pixels().fill(0);
     ui.apps[slot] = Some(app);
     sched::wake_jsh();
@@ -633,6 +668,15 @@ pub fn draw_window(task: u32, data: &[u8]) -> bool {
     ui.desktop.content_changed(win, r);
     sched::wake_jsh();
     true
+}
+
+/// Syscall `window_size()`: `w << 16 | h` of `task`'s window's content;
+/// 0 if it has none (or it was closed).
+pub fn window_size(task: u32) -> u64 {
+    match ui().and_then(|ui| app_of_task(ui, task)) {
+        Some(a) if a.win.is_some() => (a.w as u64) << 16 | a.h as u64,
+        _ => 0,
+    }
 }
 
 /// Syscall `event()`: the next event of `task`'s window; 0 if none.
@@ -668,22 +712,7 @@ pub fn key(k: Key) -> bool {
     }
     let Some(id) = ui.desktop.focused() else { return false };
     let Some(app) = app_of_window(ui, id) else { return false };
-    let code = match k {
-        Key::Char(c) => c as u64,
-        Key::Enter => 10,
-        Key::Backspace => 8,
-        Key::Tab => 9,
-        Key::CtrlC => 3,
-        Key::Delete => 127,
-        Key::Up => 0x100,
-        Key::Down => 0x101,
-        Key::Left => 0x102,
-        Key::Right => 0x103,
-        Key::Home => 0x104,
-        Key::End => 0x105,
-        Key::CtrlL => 12,
-    };
-    app.push(EV_KEY | code);
+    app.push(event::key(k));
     true
 }
 

@@ -58,11 +58,27 @@ fn too_many_keys_changes_nothing() {
 fn mouse_reports_become_ps2_packets() {
     let mut d = MouseDecoder::new();
     let mut got = None;
-    for b in mouse(&[1, 5, 0xFB]) {
+    let (bytes, n) = mouse(&[1, 5, 0xFB], false);
+    for &b in &bytes[..n] {
         got = got.or(d.feed(b));
     }
     // 0xFB: 5 up, which the decoder gives in screen terms.
-    assert_eq!(got, Some(Packet { left: true, right: false, middle: false, dx: 5, dy: -5 }));
+    assert_eq!(got, Some(Packet { left: true, right: false, middle: false, dx: 5, dy: -5, dz: 0 }));
+}
+
+#[test]
+fn the_wheel_of_a_usb_mouse() {
+    let packets = |report: &[u8]| {
+        let mut d = MouseDecoder::with_wheel(true);
+        let (bytes, n) = mouse(report, true);
+        bytes[..n].iter().filter_map(|&b| d.feed(b)).collect::<Vec<_>>()
+    };
+    // USB: +1 is up (away from the user); kiro's dz is positive down.
+    assert_eq!(packets(&[0, 0, 0, 1]), vec![Packet { dz: -1, ..Packet::default() }]);
+    assert_eq!(packets(&[0, 0, 0, 0xFF]), vec![Packet { dz: 1, ..Packet::default() }]);
+    assert_eq!(packets(&[0, 0, 0, 0x80]), vec![Packet { dz: 7, ..Packet::default() }], "clamped");
+    // A 3-byte report: no wheel, still a 4-byte packet.
+    assert_eq!(packets(&[2, 1, 1]), vec![Packet { dx: 1, dy: 1, right: true, ..Packet::default() }]);
 }
 
 #[test]

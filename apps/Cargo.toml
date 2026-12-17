@@ -1,0 +1,15 @@
+# jiro's programs written in Rust: tools/build-apps.sh builds each member
+# and turns it into /jiro/system/programs/<name>.jx.
+[workspace]
+members = ["rhello"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+codegen-units = 1
+debug = false
+
+[profile.dev]
+panic = "abort"

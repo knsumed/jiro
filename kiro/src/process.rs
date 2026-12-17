@@ -46,9 +46,10 @@ pub const SYS_CLOSE: u64 = 21;
 pub const SYS_PING: u64 = 22;
 pub const SYS_NET_STATUS: u64 = 23;
 pub const SYS_CONNECT_TLS: u64 = 24;
+pub const SYS_WINDOW_SIZE: u64 = 25;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
-const HEAP_MAX: u64 = 32 << 20;
+const HEAP_MAX: u64 = 64 << 20;
 const FAIL: u64 = u64::MAX; // -1
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -391,6 +392,7 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_EVENT => ui::next_event(sched::current_id()),
+        SYS_WINDOW_SIZE => ui::window_size(sched::current_id()),
         SYS_CONNECT => net_result(match user_text(s, a1) {
             Some(host) => netdev::connect(sched::current_id(), host, a2),
             None => Err(NetError::BadArgument),
