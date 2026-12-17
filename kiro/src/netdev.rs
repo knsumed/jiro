@@ -12,6 +12,8 @@ use core::ptr::addr_of_mut;
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::MemRegion;
 use kiro::net::{Config, Error, Ip, Poll, Socket, Stack};
+use kiro::tls::{self, Client};
+use kiro::x509;
 
 use crate::e1000::E1000;
 use crate::sched;
@@ -26,6 +28,21 @@ static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
 static mut OWNERS: [u32; SOCKETS] = [0; SOCKETS];
 static mut SAID: bool = false;
 
+/// TLS on top of a socket: its client, and whether the socket uses it.
+static mut CLIENTS: MaybeUninit<[Client; SOCKETS]> = MaybeUninit::uninit();
+static mut SECURE: [bool; SOCKETS] = [false; SOCKETS];
+/// The peer ended the TCP stream under a TLS socket.
+static mut ENDED: [bool; SOCKETS] = [false; SOCKETS];
+
+/// Roots a server's chain may end at: kiro's (Mozilla's), then the PEM
+/// certificates in `EXTRA_ROOTS`, if any, read again at each `connect_tls`.
+const EXTRA_ROOTS: &str = "/jiro/system/certs.pem";
+const MAX_ROOTS: usize = 192;
+static mut ROOTS: [&[u8]; MAX_ROOTS] = [&[]; MAX_ROOTS];
+static mut BUILTIN: usize = 0;
+static mut PEM: [u8; 64 * 1024] = [0; 64 * 1024];
+static mut DER: [u8; 48 * 1024] = [0; 48 * 1024];
+
 fn card() -> Option<&'static mut E1000> {
     unsafe { (*addr_of_mut!(CARD)).as_mut() }
 }
@@ -39,6 +56,22 @@ fn stack() -> Option<&'static mut Stack> {
 
 fn owners() -> &'static mut [u32; SOCKETS] {
     unsafe { &mut *addr_of_mut!(OWNERS) }
+}
+
+fn secure() -> &'static mut [bool; SOCKETS] {
+    unsafe { &mut *addr_of_mut!(SECURE) }
+}
+
+fn ended_stream() -> &'static mut [bool; SOCKETS] {
+    unsafe { &mut *addr_of_mut!(ENDED) }
+}
+
+/// The TLS client of socket `i` (< SOCKETS). Borrows are short, as for the
+/// stack: kiro never switches tasks in the middle of one.
+fn client(i: usize) -> &'static mut Client {
+    // SAFETY: i < SOCKETS; `connect_tls` initialises a client before
+    // SECURE[i] says it is used, and only then is it reached.
+    unsafe { &mut *(addr_of_mut!(CLIENTS) as *mut Client).add(i) }
 }
 
 /// Looks for a network card; its MAC address if there is one, ready.
@@ -149,6 +182,7 @@ pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     let ip = address(host)?;
     let s = stack().ok_or(Error::NoNetwork)?.connect(ip, port, sched::now_ms())?;
     owners()[s.0 as usize] = task;
+    secure()[s.0 as usize] = false;
     let r = wait(WAIT_MS, |st, now| st.connected(s, now), Err(Error::TimedOut));
     if let Err(e) = r {
         if let Some(st) = stack() {
@@ -162,13 +196,136 @@ pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
 
 /// `connect_tls(host, port)`: a socket that speaks TLS 1.3, once the
 /// server's certificate checked out for `host`.
-pub fn connect_tls(_task: u32, _host: &str, _port: u64) -> Result<u64, Error> {
-    Err(Error::SecureFailed)
+pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
+    let sock = connect(task, host, port)?;
+    let i = sock as usize;
+    let mut random = [0u8; 64];
+    crate::rng::bytes(&mut random);
+    // SAFETY: i < SOCKETS (a socket number from the stack).
+    unsafe { Client::init_in_place((addr_of_mut!(CLIENTS) as *mut Client).add(i)) };
+    client(i).start(host, &random, crate::rtc::utc().unix());
+    random.fill(0);
+    secure()[i] = true;
+    ended_stream()[i] = false;
+    let roots = roots();
+    let r = wait(
+        WAIT_MS,
+        |st, now| {
+            if let Err(e) = pump(st, i, roots, now) {
+                return Poll::Ready(Err(e));
+            }
+            match client(i).state() {
+                tls::State::Open => Poll::Ready(Ok(())),
+                tls::State::Failed(e) => Poll::Ready(Err(tls_error(e))),
+                tls::State::Closed => Poll::Ready(Err(Error::SecureFailed)),
+                tls::State::Handshake if ended_stream()[i] => Poll::Ready(Err(Error::SecureFailed)),
+                tls::State::Handshake => Poll::Pending,
+            }
+        },
+        Err(Error::TimedOut),
+    );
+    if let Err(e) = r {
+        let s = Socket(i as u8);
+        if let Some(st) = stack() {
+            // The alert the client queued, then a reset.
+            let _ = pump(st, i, &[], sched::now_ms());
+            st.abort(s);
+        }
+        owners()[i] = 0;
+        secure()[i] = false;
+        return Err(e);
+    }
+    Ok(sock)
+}
+
+fn tls_error(e: tls::Error) -> Error {
+    match e {
+        tls::Error::Untrusted => Error::Untrusted,
+        tls::Error::Expired => Error::Expired,
+        tls::Error::WrongHost => Error::WrongHost,
+        tls::Error::Failed => Error::SecureFailed,
+    }
+}
+
+/// Moves bytes between socket `i` and its TLS client: what the client has
+/// to send into TCP, what TCP received into the client (no more than it
+/// has room for, so nothing is lost), then the client's answers out.
+fn pump(st: &mut Stack, i: usize, roots: &[&[u8]], now: u64) -> Result<(), Error> {
+    let s = Socket(i as u8);
+    flush(st, i, now)?;
+    let mut buf = [0u8; 2048];
+    loop {
+        let room = client(i).room().min(buf.len());
+        if room == 0 || ended_stream()[i] {
+            break;
+        }
+        match st.recv(s, &mut buf[..room], now) {
+            Poll::Ready(Ok(0)) => ended_stream()[i] = true,
+            Poll::Ready(Ok(n)) => {
+                client(i).input(&buf[..n], roots);
+            }
+            Poll::Ready(Err(e)) => return Err(e),
+            Poll::Pending => break,
+        }
+    }
+    flush(st, i, now)
+}
+
+/// Hands the client's output to TCP, as much as its send buffer takes.
+fn flush(st: &mut Stack, i: usize, now: u64) -> Result<(), Error> {
+    let c = client(i);
+    while !c.output().is_empty() {
+        let n = st.send(Socket(i as u8), c.output(), now)?;
+        if n == 0 {
+            break;
+        }
+        c.sent(n);
+    }
+    Ok(())
+}
+
+/// The roots table, with the user's extra roots read again.
+fn roots() -> &'static [&'static [u8]] {
+    // SAFETY: only used from syscalls, which never run in the middle of
+    // each other; a table handed out earlier is only read during this
+    // task's own `pump` calls, and holds the same certificates unless the
+    // file changed in between.
+    unsafe {
+        let table = &mut *addr_of_mut!(ROOTS);
+        let builtin = &mut *addr_of_mut!(BUILTIN);
+        if *builtin == 0 {
+            let mut n = 0;
+            x509::each_cert(tls::ROOTS, |c| {
+                if n < MAX_ROOTS {
+                    table[n] = c;
+                    n += 1;
+                }
+            });
+            *builtin = n;
+        }
+        let mut n = *builtin;
+        let pem = &mut *addr_of_mut!(PEM);
+        let len = crate::disk::files().read(EXTRA_ROOTS, 0, pem).unwrap_or(0).min(pem.len());
+        let mut rest: &'static mut [u8] = &mut *addr_of_mut!(DER);
+        let mut at = 0;
+        while n < MAX_ROOTS && at < len {
+            let Some((used, der_len)) = x509::pem::next(&pem[at..len], rest) else { break };
+            let (cert, tail) = core::mem::take(&mut rest).split_at_mut(der_len);
+            table[n] = cert;
+            n += 1;
+            rest = tail;
+            at += used.max(1);
+        }
+        &table[..n]
+    }
 }
 
 /// `send(sock, data)`: waits until all of `data` is queued.
 pub fn send(task: u32, sock: u64, data: &[u8]) -> Result<u64, Error> {
     let s = owned(task, sock).ok_or(Error::BadArgument)?;
+    if secure()[s.0 as usize] {
+        return send_tls(s.0 as usize, data);
+    }
     let mut done = 0;
     let r = wait(
         WAIT_MS,
@@ -185,9 +342,64 @@ pub fn send(task: u32, sock: u64, data: &[u8]) -> Result<u64, Error> {
     r.map(|()| done as u64)
 }
 
+/// `send` on a TLS socket: waits until all of `data` is encrypted and in
+/// TCP's hands.
+fn send_tls(i: usize, data: &[u8]) -> Result<u64, Error> {
+    let mut done = 0;
+    let r = wait(
+        WAIT_MS,
+        |st, now| {
+            match client(i).write(&data[done..]) {
+                Ok(n) => done += n,
+                Err(_) => return Poll::Ready(Err(Error::SecureFailed)),
+            }
+            if let Err(e) = pump(st, i, &[], now) {
+                return Poll::Ready(Err(e));
+            }
+            match done == data.len() && client(i).output().is_empty() {
+                true => Poll::Ready(Ok(())),
+                false => Poll::Pending,
+            }
+        },
+        Err(Error::TimedOut),
+    );
+    poll();
+    r.map(|()| done as u64)
+}
+
+/// `receive` on a TLS socket: plaintext, 0 at the end (close_notify, or
+/// the TCP stream ending).
+fn receive_tls(i: usize, buf: &mut [u8]) -> Result<u64, Error> {
+    let r = wait(
+        WAIT_MS,
+        |st, now| {
+            let fault = pump(st, i, &[], now).err();
+            let c = client(i);
+            match c.read(buf) {
+                Ok(n) if n > 0 => return Poll::Ready(Ok(n)),
+                Ok(_) => {}
+                Err(_) => return Poll::Ready(Err(Error::SecureFailed)),
+            }
+            match c.state() {
+                tls::State::Closed => Poll::Ready(Ok(0)),
+                tls::State::Failed(_) => Poll::Ready(Err(Error::SecureFailed)),
+                _ if fault.is_some() => Poll::Ready(Err(fault.unwrap_or(Error::Closed))),
+                _ if ended_stream()[i] => Poll::Ready(Ok(0)),
+                _ => Poll::Pending,
+            }
+        },
+        Err(Error::TimedOut),
+    );
+    poll();
+    r.map(|n| n as u64)
+}
+
 /// `receive(sock, buf)`: bytes received, 0 at the end.
 pub fn receive(task: u32, sock: u64, buf: &mut [u8]) -> Result<u64, Error> {
     let s = owned(task, sock).ok_or(Error::BadArgument)?;
+    if secure()[s.0 as usize] {
+        return receive_tls(s.0 as usize, buf);
+    }
     let r = wait(WAIT_MS, |st, now| st.recv(s, buf, now), Err(Error::TimedOut));
     poll();
     r.map(|n| n as u64)
@@ -196,6 +408,12 @@ pub fn receive(task: u32, sock: u64, buf: &mut [u8]) -> Result<u64, Error> {
 /// `close(sock)`.
 pub fn close(task: u32, sock: u64) {
     if let (Some(s), Some(stack)) = (owned(task, sock), stack()) {
+        let i = s.0 as usize;
+        if secure()[i] {
+            client(i).close();
+            let _ = flush(stack, i, sched::now_ms());
+            secure()[i] = false;
+        }
         stack.close(s, sched::now_ms());
         owners()[s.0 as usize] = 0;
         poll();
@@ -226,6 +444,7 @@ pub fn ended(task: u32) {
         if *o == task {
             stack.abort(Socket(i as u8));
             *o = 0;
+            secure()[i] = false;
         }
     }
 }

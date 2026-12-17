@@ -781,7 +781,7 @@ sleep 1
 # shellcheck disable=SC2046
 BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img net $(keys "net" "run ping 10.0.2.2" \
   "run get http://10.0.2.2:$port/hello.txt" "run get http://10.0.2.2:$port/hello.txt got.txt" "cat got.txt" \
-  "run get http://10.0.2.2:$port/missing.txt" "run get http://nothing.invalid/" "run get https://example.com/" \
+  "run get http://10.0.2.2:$port/missing.txt" "run get http://nothing.invalid/" "run get https://10.0.2.2:$port/hello.txt" \
   "run get http://10.0.2.2:1/")
 kill "$web" 2>/dev/null
 serial_has net "network: e1000, 52:54:00:12:34:56"
@@ -797,6 +797,48 @@ serial_has net "get: name not found"
 serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
 if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
+# tls: HTTPS to servers on the host (openssl s_server) with the test
+# chain of kiro/src/x509/testdata; its root is trusted through
+# /jiro/system/certs.pem. Servers: good (its leaf names 10.0.2.2), expired,
+# for another name, and one with a certificate nobody signed.
+t=kiro/src/x509/testdata
+rm -rf build/tls && mkdir -p build/tls
+for c in leaf inter expired wrongname; do openssl x509 -inform der -in "$t/$c.der" -out "build/tls/$c.pem"; done
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=nobody \
+  -addext subjectAltName=IP:10.0.2.2 -keyout build/tls/self.key -out build/tls/self.pem 2>/dev/null
+rm -rf build/tls-root && cp -r build/root build/tls-root
+cp "$t/root.pem" build/tls-root/jiro/system/certs.pem
+rm -f build/tls-disk.img
+jfs/target/release/mkjfs build/tls-disk.img build/tls-root >/dev/null
+free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+servers=()
+serve() { # serve PORT CERT KEY [CHAIN [MORE OPTIONS]]
+  local port=$1 cert=$2 key=$3 chain=()
+  [ -n "${4:-}" ] && chain=(-cert_chain "$4")
+  shift 4 2>/dev/null || shift $#
+  openssl s_server -quiet -www -tls1_3 -accept "127.0.0.1:$port" -cert "$cert" -key "$key" "${chain[@]}" "$@" \
+    >/dev/null 2>&1 &
+  servers+=($!)
+}
+p_good=$(free_port); serve "$p_good" build/tls/leaf.pem "$t/leaf.key" build/tls/inter.pem
+p_aes=$(free_port); serve "$p_aes" build/tls/leaf.pem "$t/leaf.key" build/tls/inter.pem -ciphersuites TLS_AES_128_GCM_SHA256
+p_old=$(free_port); serve "$p_old" build/tls/expired.pem "$t/expired.key" build/tls/inter.pem
+p_name=$(free_port); serve "$p_name" build/tls/wrongname.pem "$t/wrongname.key" build/tls/inter.pem
+p_self=$(free_port); serve "$p_self" build/tls/self.pem build/tls/self.key
+sleep 1
+# shellcheck disable=SC2046
+BOOT_WAIT=6 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tls $(keys \
+  "run get https://10.0.2.2:$p_good/" "run get https://10.0.2.2:$p_good/ page.html" "run get https://10.0.2.2:$p_aes/" \
+  "run get https://10.0.2.2:$p_old/" "run get https://10.0.2.2:$p_name/" "run get https://10.0.2.2:$p_self/")
+kill "${servers[@]}" 2>/dev/null
+serial_has tls "New, TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256"
+serial_has tls "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"
+serial_has tls "bytes saved in page.html"
+serial_has tls "get: certificate expired"
+serial_has tls "get: certificate is for another name"
+serial_has tls "get: certificate not trusted"
+if grep -q "kiro panic" build/tls.serial; then echo "FAIL [tls] unexpected panic"; ok=0; fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

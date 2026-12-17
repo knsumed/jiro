@@ -80,6 +80,112 @@ fn body_start(b: bytes, n: int) -> int {
     return -1;
 }
 
+fn lower(c: int) -> int {
+    if c >= 'A' && c <= 'Z' {
+        return c + 32;
+    }
+    return c;
+}
+
+// Where the value of header `name` ("\nname:", lower case) starts in the
+// headers b[0..end], spaces skipped; -1 if there is none.
+fn header(b: bytes, end: int, name: text) -> int {
+    let mut i: int = 0;
+    while i + len(name) < end {
+        let mut k: int = 0;
+        while k < len(name) && lower(b[i + k]) == name[k] {
+            k = k + 1;
+        }
+        if k == len(name) {
+            let mut at: int = i + k;
+            while at < end && b[at] == ' ' {
+                at = at + 1;
+            }
+            return at;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// The Content-Length the headers give, or -1.
+fn content_length(b: bytes, end: int) -> int {
+    let mut at: int = header(b, end, "\ncontent-length:");
+    if at < 0 {
+        return -1;
+    }
+    let mut n: int = 0;
+    let mut digits: int = 0;
+    while at < end && b[at] >= '0' && b[at] <= '9' && n < MAX {
+        n = n * 10 + b[at] - '0';
+        at = at + 1;
+        digits = digits + 1;
+    }
+    if digits == 0 {
+        return -1;
+    }
+    return n;
+}
+
+// True if the body comes in chunks (Transfer-Encoding: chunked).
+fn chunked(b: bytes, end: int) -> bool {
+    let at: int = header(b, end, "\ntransfer-encoding:");
+    if at < 0 {
+        return false;
+    }
+    let want: text = "chunked";
+    let mut k: int = 0;
+    while k < len(want) && at + k < end && lower(b[at + k]) == want[k] {
+        k = k + 1;
+    }
+    return k == len(want);
+}
+
+fn hex(c: int) -> int {
+    if c >= '0' && c <= '9' { return c - '0'; }
+    if c >= 'a' && c <= 'f' { return c - 'a' + 10; }
+    if c >= 'A' && c <= 'F' { return c - 'A' + 10; }
+    return -1;
+}
+
+// Joins the chunks of b[from..to] in place (each: hex size, optional
+// extensions, CRLF, the data, CRLF; a size of 0 ends); the new end, or -1
+// if they are cut or malformed.
+fn unchunk(b: bytes, from: int, to: int) -> int {
+    let mut at: int = from;
+    let mut out: int = from;
+    while true {
+        let mut size: int = 0;
+        let mut digits: int = 0;
+        while at < to && hex(b[at]) >= 0 && size < MAX {
+            size = size * 16 + hex(b[at]);
+            at = at + 1;
+            digits = digits + 1;
+        }
+        if digits == 0 || size >= MAX {
+            return -1;
+        }
+        while at < to && b[at] != '\n' {
+            at = at + 1;
+        }
+        at = at + 1;
+        if size == 0 {
+            return out;
+        }
+        if at + size > to {
+            return -1;
+        }
+        let mut k: int = 0;
+        while k < size {
+            b[out + k] = b[at + k];
+            k = k + 1;
+        }
+        out = out + size;
+        at = at + size + 2;
+    }
+    return -1;
+}
+
 fn main() {
     let a: text = args();
     let mut sp: int = 0;
@@ -134,15 +240,19 @@ fn main() {
     if s < 0 {
         fail(why(s));
     }
-    let req: bytes = alloc(len(path) + len(host) + 80);
+    let req: bytes = alloc(len(path) + len(host) + 160);
     let mut n: int = put(req, 0, "GET ");
     n = put(req, n, path);
-    n = put(req, n, " HTTP/1.0");
+    n = put(req, n, " HTTP/1.1");
     n = line_end(req, n);
     n = put(req, n, "Host: ");
     n = put(req, n, host);
     n = line_end(req, n);
-    n = put(req, n, "User-Agent: jiro-get/0.1");
+    n = put(req, n, "User-Agent: jiro-get/0.2");
+    n = line_end(req, n);
+    n = put(req, n, "Accept-Encoding: identity");
+    n = line_end(req, n);
+    n = put(req, n, "Connection: close");
     n = line_end(req, n);
     n = line_end(req, n);
     if send(s, req, n) != n {
@@ -194,7 +304,34 @@ fn main() {
         }
         print_bytes(buf, 0, e);
         print("\n");
+        // A redirect: where to.
+        let at: int = header(buf, body, "\nlocation:");
+        if got >= 12 && buf[9] == '3' && at >= 0 {
+            let mut end: int = at;
+            while end < body && buf[end] != 13 && buf[end] != '\n' {
+                end = end + 1;
+            }
+            print("get: moved to ");
+            print_bytes(buf, at, end - at);
+            print("\n");
+        }
         exit(1);
+    }
+    // The connection ended before all the page came (a secure one with no
+    // close_notify, or a plain one cut).
+    if chunked(buf, body) {
+        got = unchunk(buf, body, got);
+        if got < 0 {
+            fail("the page was cut short");
+        }
+    } else {
+        let want: int = content_length(buf, body);
+        if want >= 0 && got - body < want {
+            fail("the page was cut short");
+        }
+        if want >= 0 && got - body > want {
+            got = body + want;
+        }
     }
     if len(file) > 0 {
         let out: bytes = alloc(got - body);

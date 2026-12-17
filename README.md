@@ -51,7 +51,11 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
   kiro now lives at 1 MiB (it was at 64 KiB, below the 640 KiB of the PC's first memory): jiro-boot loads up to 3 MiB of it, room for the network and tabi.
 
-- **M14** done: the network. kiro drives the Intel e1000 card (QEMU's default, and many PCs) and has its own IPv4 stack: ARP, DHCP, ICMP, UDP, DNS and TCP. jsh: `net` shows the address. New programs: `run ping 10.0.2.2` and `run get http://host[:port]/path [file]` (HTTP only; HTTPS comes with TLS). Programs use the network with `connect`, `send`, `receive`, `close`, `ping` and `net_status`.
+- **M14** done: the network. kiro drives the Intel e1000 card (QEMU's default, and many PCs) and has its own IPv4 stack: ARP, DHCP, ICMP, UDP, DNS and TCP. jsh: `net` shows the address. New programs: `run ping 10.0.2.2` and `run get http://host[:port]/path [file]`. Programs use the network with `connect`, `send`, `receive`, `close`, `ping` and `net_status`.
+
+- **M15** done: HTTPS. kiro has its own TLS 1.3 client (`kiro/src/tls.rs`, RFC 8446) and the cryptography under it, written for jiro with no outside code: X25519, ChaCha20-Poly1305, AES-128-GCM, SHA-256/384/512, HKDF, RSA (PKCS#1 and PSS) and ECDSA (P-256, P-384) checks, all tested against the RFC and NIST vectors and against OpenSSL. Server certificates are checked (`kiro/src/x509.rs`): the chain up to one of the 117 Mozilla roots kiro carries (`kiro/src/tls/roots.der`, from the Mozilla CA program, MPL-2.0 data), the dates, and the name. Roots of your own (a company CA, a test server) go in `/jiro/system/certs.pem`. `run get https://example.com/` works, over HTTP/1.1 now (chunked replies too). Programs use `connect_tls(host, port)` in place of `connect`; the rest is the same. Errors: "certificate not trusted", "certificate expired", "certificate is for another name", "secure connection failed".
+
+![HTTPS from jiro (M15)](docs/m15-tls.png)
 
 ![programs (M4)](docs/m4-programs.png)
 
