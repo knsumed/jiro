@@ -10,6 +10,7 @@
 
 extern crate alloc;
 
+pub mod css;
 pub mod dom;
 pub mod entities;
 pub mod html;
