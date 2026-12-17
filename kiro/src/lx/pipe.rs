@@ -1,0 +1,219 @@
+//! Pipes between Linux programs: a 4 KiB ring each.
+//!
+//! A pipe has no counts of its ends: an end is open while some program
+//! holds a file for it, found by looking through every program's files.
+//! That is at most 64 programs of 64 files, and it can't go wrong when a
+//! program is stopped in the middle of something.
+
+use core::ptr::addr_of_mut;
+
+use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENOMEM, EPIPE, O_CLOEXEC};
+use kiro::linux::fds::Fd;
+
+use super::mem::user;
+use super::{Lx, IO_MAX};
+use crate::{process, sched};
+
+const MAX: usize = 64;
+const SIZE: usize = 4096;
+const O_NONBLOCK: u64 = 0o4000;
+/// Free frames kiro keeps for itself.
+const RESERVE: u64 = 1024;
+
+#[derive(Clone, Copy)]
+struct Pipe {
+    /// Its frame (0: this pipe is free).
+    buf: u64,
+    start: usize,
+    len: usize,
+    /// Task slots waiting for it to change.
+    waiters: u64,
+    /// Counts the pipes that used this id: an end of an older one finds
+    /// nothing.
+    gen: u16,
+}
+
+static mut PIPES: [Pipe; MAX] = [Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: 0 }; MAX];
+
+fn pipes() -> &'static mut [Pipe; MAX] {
+    unsafe { &mut *addr_of_mut!(PIPES) }
+}
+
+fn ring(p: &Pipe) -> &'static mut [u8] {
+    // SAFETY: the pipe's own frame, identity-mapped.
+    unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(p.buf), SIZE) }
+}
+
+/// Whether pipe `id` has a reading end and a writing end open.
+fn ends(id: usize) -> (bool, bool) {
+    let (mut r, mut w) = (false, false);
+    let gen = pipes()[id].gen;
+    for lx in super::all() {
+        for (fd, _) in lx.fds.all() {
+            if let Fd::Pipe { id: i, gen: g, write, .. } = fd {
+                if i as usize == id && g == gen {
+                    if write { w = true } else { r = true }
+                }
+            }
+        }
+    }
+    (r, w)
+}
+
+fn wake(p: &Pipe) {
+    for slot in 0..64 {
+        if p.waiters & (1 << slot) != 0 {
+            sched::wake_slot(slot);
+        }
+    }
+}
+
+/// Frees the pipes nobody holds and wakes whoever waits on the others (an
+/// end may have closed). Call after files are closed.
+pub fn collect() {
+    for id in 0..MAX {
+        let p = pipes()[id];
+        if p.buf == 0 {
+            continue;
+        }
+        if ends(id) == (false, false) {
+            process::frames().free(p.buf);
+            pipes()[id] = Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: p.gen };
+        }
+        wake(&p);
+    }
+}
+
+/// The task in `slot` waits for no pipe anymore.
+pub fn ended(slot: usize) {
+    for p in pipes().iter_mut() {
+        p.waiters &= !(1 << slot);
+    }
+}
+
+/// `pipe2`: makes a pipe and writes its two files at `at`.
+pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
+    user(lx, root, at, 8, true).ok_or(-EFAULT)?;
+    let id = pipes().iter().position(|p| p.buf == 0).ok_or(-EMFILE)?;
+    if process::frames().free_count() < RESERVE {
+        return Err(-ENOMEM);
+    }
+    let buf = process::frames().alloc().ok_or(-ENOMEM)?;
+    let gen = pipes()[id].gen.wrapping_add(1);
+    pipes()[id] = Pipe { buf, start: 0, len: 0, waiters: 0, gen };
+    let (cloexec, nonblock) = (flags & O_CLOEXEC as u64 != 0, flags & O_NONBLOCK != 0);
+    let r = lx.fds.open(Fd::Pipe { id: id as u8, gen, write: false, nonblock }, cloexec);
+    let w = r.and_then(|_| lx.fds.open(Fd::Pipe { id: id as u8, gen, write: true, nonblock }, cloexec));
+    let (Some(r), Some(w)) = (r, w) else {
+        if let Some(r) = r {
+            lx.fds.close(r);
+        }
+        collect();
+        return Err(-EMFILE);
+    };
+    let out = user(lx, root, at, 8, true).ok_or(-EFAULT)?;
+    out[..4].copy_from_slice(&(r as i32).to_le_bytes());
+    out[4..].copy_from_slice(&(w as i32).to_le_bytes());
+    Ok(0)
+}
+
+/// Blocks the running task until pipe `id` changes.
+fn wait(id: usize) {
+    let me = sched::current_slot();
+    pipes()[id].waiters |= 1 << me;
+    sched::block(None);
+    pipes()[id].waiters &= !(1 << me);
+}
+
+/// Pipe `id` is still the one of generation `gen` (it may have been
+/// freed and made again while the caller waited).
+fn same(id: usize, gen: u16) -> Result<Pipe, i64> {
+    let p = pipes()[id];
+    if p.buf == 0 || p.gen != gen {
+        return Err(-EBADF);
+    }
+    Ok(p)
+}
+
+pub fn read(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, len: u64) -> Result<i64, i64> {
+    let id = id as usize;
+    let len = len.min(IO_MAX) as usize;
+    loop {
+        let p = same(id, gen)?;
+        if p.len > 0 && len > 0 {
+            let n = len.min(p.len);
+            let dest = user(lx, root, buf, n as u64, true).ok_or(-EFAULT)?;
+            let r = ring(&p);
+            for (k, b) in dest.iter_mut().enumerate() {
+                *b = r[(p.start + k) % SIZE];
+            }
+            let q = &mut pipes()[id];
+            q.start = (q.start + n) % SIZE;
+            q.len -= n;
+            wake(q);
+            return Ok(n as i64);
+        }
+        if len == 0 || !ends(id).1 {
+            return Ok(0);
+        }
+        if nonblock {
+            return Err(-EAGAIN);
+        }
+        wait(id);
+    }
+}
+
+pub fn write(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, len: u64) -> Result<i64, i64> {
+    let id = id as usize;
+    let len = len.min(IO_MAX) as usize;
+    let mut done = 0;
+    loop {
+        let p = match same(id, gen) {
+            Ok(p) => p,
+            Err(e) => return if done > 0 { Ok(done as i64) } else { Err(e) },
+        };
+        if !ends(id).0 {
+            return if done > 0 { Ok(done as i64) } else { Err(-EPIPE) };
+        }
+        let room = SIZE - p.len;
+        if room > 0 && done < len {
+            let n = room.min(len - done);
+            let src = user(lx, root, buf + done as u64, n as u64, false).ok_or(-EFAULT)?;
+            let r = ring(&p);
+            for (k, b) in src.iter().enumerate() {
+                r[(p.start + p.len + k) % SIZE] = *b;
+            }
+            let q = &mut pipes()[id];
+            q.len += n;
+            done += n;
+            wake(q);
+        }
+        if done == len {
+            return Ok(done as i64);
+        }
+        if nonblock {
+            return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) };
+        }
+        wait(id);
+    }
+}
+
+/// `poll` events of a pipe end: POLLIN, POLLOUT, POLLERR, POLLHUP.
+pub fn events(id: u8, gen: u16, write: bool) -> i16 {
+    let Ok(p) = same(id as usize, gen) else { return 0x20 }; // POLLNVAL
+    let (r, w) = ends(id as usize);
+    if write {
+        if !r { 0x8 } else if p.len < SIZE { 0x4 } else { 0 }
+    } else if p.len > 0 {
+        0x1
+    } else if !w {
+        0x10
+    } else {
+        0
+    }
+}
+
+/// The running task wants to hear when pipe `id` changes (`poll`).
+pub fn watch(id: u8) {
+    pipes()[id as usize].waiters |= 1 << sched::current_slot();
+}

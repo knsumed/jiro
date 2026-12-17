@@ -126,7 +126,8 @@ pub fn key(id: u32, k: Key) -> bool {
 /// `read` from jyu: a typed line (blocking until there is one), or 0 at
 /// the end of input and for programs not in the foreground.
 pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
-    let me = sched::current_id();
+    // The program jsh runs, and the ones it started (forks, threads).
+    let me = sched::current_group();
     loop {
         let i = input();
         if i.owner != me {
@@ -152,10 +153,11 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
 
 /// What a Linux program writes to jyu: text and tabs and new lines;
 /// colour codes are dropped, other characters shown as `?`.
-pub fn write(data: &[u8]) {
+/// `escape` carries a colour code cut between two calls. It may let other
+/// tasks run between pieces: `data` must be kiro's own copy.
+pub fn write(data: &[u8], escape: &mut bool) {
     let mut buf = [0u8; 128];
     let (mut n, mut chunks) = (0, 0);
-    let mut escape = false;
     let flush = |buf: &[u8], chunks: &mut u32| {
         // A slow serial line holds the CPU: let the others run between pieces.
         if *chunks > 0 {
@@ -168,17 +170,17 @@ pub fn write(data: &[u8]) {
     while i < data.len() {
         let b = data[i];
         i += 1;
-        if escape {
+        if *escape {
             // CSI: ESC [ parameters, then a letter.
             if (0x40..0x7F).contains(&b) && b != b'[' {
-                escape = false;
+                *escape = false;
             }
             continue;
         }
         let out = match b {
             0x1B => {
-                escape = data.get(i) == Some(&b'[');
-                if !escape {
+                *escape = data.get(i) == Some(&b'[');
+                if !*escape {
                     continue;
                 }
                 continue;

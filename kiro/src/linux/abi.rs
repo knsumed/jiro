@@ -31,7 +31,14 @@ pub mod nr {
     pub const MREMAP: u64 = 25;
     pub const MADVISE: u64 = 28;
     pub const DUP: u64 = 32;
+    pub const CLONE: u64 = 56;
+    pub const FORK: u64 = 57;
+    pub const VFORK: u64 = 58;
+    pub const EXECVE: u64 = 59;
+    pub const WAIT4: u64 = 61;
+    pub const WAITID: u64 = 247;
     pub const DUP2: u64 = 33;
+    pub const PAUSE: u64 = 34;
     pub const NANOSLEEP: u64 = 35;
     pub const GETPID: u64 = 39;
     pub const EXIT: u64 = 60;
@@ -104,7 +111,10 @@ pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
 pub const EINTR: i64 = 4;
 pub const EIO: i64 = 5;
+pub const E2BIG: i64 = 7;
+pub const ENOEXEC: i64 = 8;
 pub const EBADF: i64 = 9;
+pub const ECHILD: i64 = 10;
 pub const EAGAIN: i64 = 11;
 pub const ENOMEM: i64 = 12;
 pub const EACCES: i64 = 13;
@@ -119,10 +129,12 @@ pub const ENOTTY: i64 = 25;
 pub const EFBIG: i64 = 27;
 pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
+pub const EPIPE: i64 = 32;
 pub const ERANGE: i64 = 34;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
+pub const ETIMEDOUT: i64 = 110;
 
 pub const O_ACCMODE: u32 = 3;
 pub const O_RDONLY: u32 = 0;
@@ -160,7 +172,19 @@ pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
         return Err(-ENAMETOOLONG);
     }
     let s = core::str::from_utf8(p).map_err(|_| -ENOENT)?;
-    let full = fs::resolve(cwd, s).map_err(|_| -ENAMETOOLONG)?;
+    let mut full = fs::resolve(cwd, s).map_err(|_| -ENAMETOOLONG)?;
+    // Shared libraries live in /jiro/system/lib.
+    for lib in ["/lib", "/usr/lib", "/usr/local/lib"] {
+        if let Some(rest) = full.as_str().strip_prefix(lib).filter(|r| r.is_empty() || r.starts_with('/')) {
+            let mut b = [0u8; fs::MAX_PATH + 16];
+            let (head, n) = (b"/jiro/system/lib", 16 + rest.len());
+            b[..16].copy_from_slice(head);
+            b[16..n].copy_from_slice(rest.as_bytes());
+            let t = core::str::from_utf8(&b[..n]).map_err(|_| -ENOENT)?;
+            full = fs::resolve(cwd, t).map_err(|_| -ENAMETOOLONG)?;
+            break;
+        }
+    }
     Ok(match full.as_str() {
         "/dev/null" => Target::Null,
         "/dev/zero" => Target::Zero,
@@ -176,6 +200,8 @@ pub enum Kind {
     Dir,
     /// A device (jyu, /dev/null...).
     Char,
+    /// A pipe.
+    Fifo,
 }
 
 /// What `stat` tells about a thing.
@@ -198,6 +224,7 @@ impl Meta {
             Kind::File => 0o100444 | w | 0o100,
             Kind::Dir => 0o040555 | w,
             Kind::Char => 0o020444 | w | 0o022,
+            Kind::Fifo => 0o010600,
         }
     }
 }
@@ -266,6 +293,7 @@ pub fn dirent64(buf: &mut [u8], ino: u64, off: u64, kind: Kind, name: &[u8]) -> 
         Kind::File => 8,
         Kind::Dir => 4,
         Kind::Char => 2,
+        Kind::Fifo => 1,
     };
     buf[19..19 + name.len()].copy_from_slice(name);
     Some(len)

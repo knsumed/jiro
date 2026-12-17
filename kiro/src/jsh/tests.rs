@@ -418,6 +418,39 @@ fn linux_programs_are_found_and_checked() {
 }
 
 #[test]
+fn dynamic_programs_need_their_loader() {
+    // ET_DYN with one load and a PT_INTERP naming musl's loader.
+    let mut elf = vec![0u8; 0x200];
+    elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    elf[16] = 3;
+    elf[18] = 62;
+    elf[24..32].copy_from_slice(&0x100u64.to_le_bytes());
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes());
+    elf[54] = 56;
+    elf[56] = 2;
+    let ph = |e: &mut Vec<u8>, i: usize, t: u32, off: u64, size: u64| {
+        let p = &mut e[64 + i * 56..64 + (i + 1) * 56];
+        p[0..4].copy_from_slice(&t.to_le_bytes());
+        p[4..8].copy_from_slice(&5u32.to_le_bytes());
+        p[8..16].copy_from_slice(&off.to_le_bytes());
+        p[16..24].copy_from_slice(&off.to_le_bytes());
+        p[32..40].copy_from_slice(&size.to_le_bytes());
+        p[40..48].copy_from_slice(&size.to_le_bytes());
+    };
+    ph(&mut elf, 0, 1, 0, 0x200);
+    let name = b"/lib/ld-musl-x86_64.so.1\0";
+    ph(&mut elf, 1, 3, 0x180, name.len() as u64);
+    elf[0x180..0x180 + name.len()].copy_from_slice(name);
+    let mut s = Sh::new();
+    s.vol.write("/jiro/home/dyn", &elf).unwrap();
+    assert_eq!(s.run("run dyn").1, "run: dyn: the loader this program needs is not on jiro\n");
+    s.vol.make_folder("/jiro/system/lib").unwrap();
+    s.vol.write("/jiro/system/lib/ld-musl-x86_64.so.1", b"loader").unwrap();
+    let Effect::Run(p) = s.run("run dyn").0 else { panic!("not run") };
+    assert!(p.linux.unwrap().interp.is_some());
+}
+
+#[test]
 fn arguments_have_a_limit() {
     let mut s = Sh::new();
     let (e, _) = s.run("run hello");

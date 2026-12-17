@@ -29,11 +29,20 @@ core::arch::global_asm!(
     "  xor r8d, r8d", "  xor r9d, r9d", "  xor r10d, r10d", "  xor r11d, r11d",
     "  xor r12d, r12d", "  xor r13d, r13d", "  xor r14d, r14d", "  xor r15d, r15d",
     "  iretq",
+    "",
+    // A copy of a program (a thread or a fork) starts here, with rsp on
+    // the `Regs` it starts with.
+    ".global kiro_fork_return",
+    "kiro_fork_return:",
+    "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
+    "  iretq",
 );
 
 extern "C" {
     fn kiro_switch(save: *mut u64, load: u64);
     fn kiro_task_start();
+    fn kiro_fork_return();
 }
 
 /// Saves the current task's stack pointer in `*save` and continues on the
@@ -63,6 +72,22 @@ pub unsafe fn first_stack(top: u64, entry: u64, user_stack: u64) -> u64 {
         USER_DATA as u64,              //        ss
     ];
     let rsp = top - 8 * words.len() as u64;
+    core::ptr::copy_nonoverlapping(words.as_ptr(), rsp as *mut u64, words.len());
+    rsp
+}
+
+/// Prepares the kernel stack (top at `top`, 16-aligned) of a task that
+/// starts as a copy of a program at a system call: it goes back to ring 3
+/// with the registers `regs`. Returns the stack pointer to switch to.
+///
+/// # Safety
+/// `top` must be the end of at least 256 writable bytes.
+pub unsafe fn fork_stack(top: u64, regs: &super::syscall64::Regs) -> u64 {
+    const N: usize = core::mem::size_of::<super::syscall64::Regs>() / 8;
+    let frame = top - 8 * N as u64;
+    core::ptr::copy_nonoverlapping(regs as *const _ as *const u64, frame as *mut u64, N);
+    let words: [u64; 8] = [0, 0, 0, 0, 0, 0, 0x2, kiro_fork_return as *const () as u64];
+    let rsp = frame - 8 * words.len() as u64;
     core::ptr::copy_nonoverlapping(words.as_ptr(), rsp as *mut u64, words.len());
     rsp
 }

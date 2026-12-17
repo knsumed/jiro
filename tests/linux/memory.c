@@ -60,12 +60,34 @@ static int hog(void) {
     }
 }
 
+/* 1.5 GiB, every page written then checked: memory past kiro's first
+ * GiB (QEMU started with -m 2G), then given back. */
+static int big(void) {
+    size_t size = (size_t)1536 << 20;
+    unsigned char *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+        printf("memory: big mmap failed\n");
+        return 1;
+    }
+    for (size_t i = 0; i < size; i += 4096) p[i] = (unsigned char)(i >> 12) ^ 0x5a;
+    for (size_t i = 0; i < size; i += 4096) {
+        if (p[i] != (unsigned char)((i >> 12) ^ 0x5a)) {
+            printf("memory: big lost a page at %zu\n", i);
+            return 1;
+        }
+    }
+    munmap(p, size);
+    printf("memory: big ok (%zu MiB)\n", size >> 20);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "grow";
     if (!strcmp(mode, "grow")) return grow();
     if (!strcmp(mode, "ro")) return ro();
     if (!strcmp(mode, "null")) return null_pointer();
     if (!strcmp(mode, "hog")) return hog();
+    if (!strcmp(mode, "big")) return big();
     printf("usage: memory grow|ro|null|hog\n");
     return 2;
 }

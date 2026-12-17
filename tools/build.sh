@@ -28,6 +28,11 @@ for src in programs/*.jl; do
 done
 # The programs written in Rust (apps/*, on jrt).
 tools/build-apps.sh build/root/jiro/system/programs
+# musl's libc.so (MIT), also its loader: Linux programs linked against
+# musl find it as /lib/ld-musl-x86_64.so.1, which is /jiro/system/lib.
+mkdir -p build/root/jiro/system/lib
+cp /usr/lib/x86_64-linux-musl/libc.so build/root/jiro/system/lib/ld-musl-x86_64.so.1
+cp /usr/share/doc/musl/copyright build/root/jiro/system/lib/musl-licence.txt
 
 IMG=${IMG:-build/jiro.img}
 features=()

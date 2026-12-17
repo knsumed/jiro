@@ -21,6 +21,64 @@ pub struct FrameAllocator {
     freed_count: usize,
     /// Frames it had at the start.
     total: u64,
+    /// Memory above kiro's identity map, for programs' pages only.
+    high: Option<High>,
+}
+
+/// Frames kiro reaches at `frame + offset` (its map of all memory), not
+/// through the identity map: only programs' pages come from here.
+#[derive(Clone, Copy)]
+struct High {
+    ranges: [(u64, u64); MAX_RANGES],
+    count: usize,
+    cur: usize,
+    next: u64,
+    freed: u64,
+    freed_count: u64,
+    offset: u64,
+    /// Where it starts: frames from here on are its own.
+    from: u64,
+    total: u64,
+}
+
+impl High {
+    fn alloc(&mut self) -> Option<u64> {
+        if self.freed != NONE {
+            let f = self.freed;
+            self.freed = link::take(f + self.offset);
+            self.freed_count -= 1;
+            return Some(f);
+        }
+        while self.cur < self.count {
+            if self.next < self.ranges[self.cur].1 {
+                let f = self.next;
+                self.next += PAGE;
+                return Some(f);
+            }
+            self.cur += 1;
+            if self.cur < self.count {
+                self.next = self.ranges[self.cur].0;
+            }
+        }
+        None
+    }
+
+    fn free(&mut self, frame: u64) {
+        link::set(frame + self.offset, self.freed);
+        self.freed = frame;
+        self.freed_count += 1;
+    }
+
+    fn free_count(&self) -> u64 {
+        let mut n = self.freed_count;
+        if self.cur < self.count {
+            n += (self.ranges[self.cur].1 - self.next) / PAGE;
+            for &(s, e) in &self.ranges[self.cur + 1..self.count] {
+                n += (e - s) / PAGE;
+            }
+        }
+        n
+    }
 }
 
 impl FrameAllocator {
@@ -37,6 +95,7 @@ impl FrameAllocator {
             freed: NONE,
             freed_count: 0,
             total: 0,
+            high: None,
         };
 
         // 1. Usable entries, clipped to the floor and aligned inward.
@@ -174,8 +233,51 @@ impl FrameAllocator {
         }
     }
 
+    /// Adds the frames of `high` (built over memory past this allocator's
+    /// own) for programs' pages; kiro reaches them at `frame + offset`.
+    pub fn set_high(&mut self, high: FrameAllocator, offset: u64) {
+        let from = if high.count > 0 { high.ranges[0].0 } else { u64::MAX };
+        self.high = Some(High {
+            ranges: high.ranges,
+            count: high.count,
+            cur: high.cur,
+            next: high.next,
+            freed: NONE,
+            freed_count: 0,
+            offset,
+            from,
+            total: high.total,
+        });
+    }
+
+    /// A frame for a program's page: from high memory while there is
+    /// some. Reach it with `user_offset`.
+    pub fn alloc_user(&mut self) -> Option<u64> {
+        if let Some(f) = self.high.as_mut().and_then(High::alloc) {
+            return Some(f);
+        }
+        self.alloc()
+    }
+
+    /// What to add to a frame from `alloc_user` to reach it (0: identity).
+    pub fn user_offset(&self, frame: u64) -> u64 {
+        match &self.high {
+            Some(h) if frame >= h.from => h.offset,
+            _ => 0,
+        }
+    }
+
+    /// Free frames of high memory, and how many it had.
+    pub fn high_counts(&self) -> (u64, u64) {
+        self.high.as_ref().map_or((0, 0), |h| (h.free_count(), h.total))
+    }
+
     /// Gives a frame back; it is handed out again before any new one.
     pub fn free(&mut self, frame: u64) {
+        if let Some(h) = self.high.as_mut().filter(|h| frame >= h.from) {
+            h.free(frame);
+            return;
+        }
         link::set(frame, self.freed);
         self.freed = frame;
         self.freed_count += 1;
@@ -249,6 +351,26 @@ mod tests {
     }
 
     const MIB: u64 = 0x100000;
+
+    #[test]
+    fn high_memory_is_for_programs() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 4 * PAGE, USABLE)], 0, u64::MAX);
+        let regions = [r(MIB, 4 * PAGE, USABLE), r(0x1_0000_0000, 2 * PAGE, USABLE)];
+        fa.set_high(FrameAllocator::new(&regions, 0x8000_0000, u64::MAX), 0xFFFF_8000_0000_0000);
+        assert_eq!(fa.high_counts(), (2, 2));
+        let a = fa.alloc_user().unwrap();
+        assert_eq!(a, 0x1_0000_0000);
+        assert_eq!(fa.user_offset(a), 0xFFFF_8000_0000_0000);
+        assert_eq!(fa.alloc_user(), Some(0x1_0000_1000));
+        let low = fa.alloc_user().unwrap();
+        assert_eq!(low, MIB, "then low memory");
+        assert_eq!(fa.user_offset(low), 0);
+        assert_eq!(fa.alloc(), Some(MIB + PAGE), "kiro's own frames stay low");
+        fa.free(a);
+        assert_eq!(fa.high_counts().0, 1, "a high frame goes back up");
+        assert_eq!(fa.free_count(), 2);
+        assert_eq!(fa.alloc_user(), Some(a));
+    }
 
     #[test]
     fn single_region_counts_pages() {

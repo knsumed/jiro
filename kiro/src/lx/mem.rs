@@ -44,13 +44,13 @@ fn flush() {
 }
 
 /// Maps a zeroed page; `Err` when the program may not have more memory.
-/// The tables the page needs count as its memory too.
-pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<(), ()> {
+/// The tables the page needs count as its memory too. Returns its frame.
+pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
     // The page and at most three new tables.
-    if lx.pages + 4 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
+    if super::group_pages(lx) + 4 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
         return Err(());
     }
-    let frame = process::zeroed_frame().ok_or(())?;
+    let frame = process::user_frame().ok_or(())?;
     let fa = process::frames();
     let before = fa.free_count();
     if PageTables::from_root(root).map(&mut Identity, fa, page, frame, f).is_err() {
@@ -58,7 +58,7 @@ pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<(), ()> {
         return Err(());
     }
     lx.pages += 1 + before.saturating_sub(fa.free_count());
-    Ok(())
+    Ok(frame)
 }
 
 /// Unmaps and frees the pages of `[start, start + len)` that exist, and
@@ -91,7 +91,7 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
         return false;
     }
     if map_page(lx, s.root, page_down(addr), flags(v.prot)).is_err() {
-        sched::end_current(Outcome::OutOfMemory);
+        sched::end_process(Outcome::OutOfMemory);
     }
     true
 }
@@ -110,7 +110,7 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
         if !mapped(root, page) {
             let prot = lx.vmas.find(page.max(addr))?.prot;
             if map_page(lx, root, page, flags(prot)).is_err() {
-                sched::end_current(Outcome::OutOfMemory);
+                sched::end_process(Outcome::OutOfMemory);
             }
         }
         page += PAGE;

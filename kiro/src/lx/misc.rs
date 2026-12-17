@@ -56,7 +56,7 @@ fn sleep_ns(ns: u64) {
 /// Ends the program as a signal would.
 fn killed(sig: u64) -> ! {
     let _ = core::fmt::Write::write_fmt(&mut console::ProgramOut, format_args!("killed by signal {}\n", sig));
-    sched::end_current(Outcome::Exited(128 + (sig & 0x7f) as i64))
+    sched::end_process(Outcome::Exited(128 + (sig & 0x7f) as i64))
 }
 
 pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
@@ -64,12 +64,10 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     let me = sched::current_id() as i64;
     Some(match n {
         nr::UNAME => put(lx, root, a[0], &abi::uname()),
-        nr::GETPID | nr::GETTID | nr::GETPGRP | nr::SETSID => me,
+        nr::GETPGRP | nr::SETSID => me,
         nr::GETPGID | nr::GETSID => me,
         nr::SETPGID => 0,
-        nr::GETPPID => 1,
         nr::GETUID | nr::GETGID | nr::GETEUID | nr::GETEGID => abi::UID as i64,
-        nr::SET_TID_ADDRESS => me,
         nr::SET_ROBUST_LIST => 0,
         nr::RSEQ => -abi::ENOSYS,
         nr::ARCH_PRCTL => match a[0] {
@@ -81,12 +79,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             0x1002 => -EPERM,
             0x1003 => put(lx, root, a[1], &sched::fs_base().to_le_bytes()),
             _ => -EINVAL,
-        },
-        nr::FUTEX => match a[1] & 0x7f {
-            // One thread: nobody can wake a waiter, so it never waits.
-            0 | 9 => -abi::EAGAIN,
-            1 | 10 => 0,
-            _ => -abi::ENOSYS,
         },
         nr::GETRLIMIT => rlimit(lx, root, a[0], a[1]),
         nr::PRLIMIT64 => {
@@ -100,7 +92,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         nr::SYSINFO => {
             let f = process::frames();
-            let info = abi::sysinfo(sched::now_ms() / 1000, f.total_count() * 4096, f.free_count() * 4096, 1);
+            let (high_free, high) = f.high_counts();
+            let info = abi::sysinfo(sched::now_ms() / 1000, (f.total_count() + high) * 4096, (f.free_count() + high_free) * 4096, 1);
             put(lx, root, a[0], &info)
         }
         nr::CLOCK_GETTIME => match a[0] {
@@ -200,13 +193,26 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
         }
         nr::KILL | nr::TGKILL => {
+            // Every signal ends what it reaches: kiro has no handlers yet.
             let (pid, sig) = if n == nr::KILL { (a[0] as i64, a[1]) } else { (a[1] as i64, a[2]) };
-            if pid != me && pid != 0 && pid != -1 {
-                -ESRCH
-            } else if sig == 0 {
+            let group = sched::current_group() as i64;
+            if sig > 64 {
+                -EINVAL
+            } else if pid == me || pid == lx.leader as i64 {
+                if sig == 0 { 0 } else { killed(sig) }
+            } else if pid == 0 || pid == -1 || pid == -group {
+                if sig != 0 {
+                    sched::stop_group(group as u32);
+                    killed(sig)
+                }
+                0
+            } else if pid > 0 && sched::group_of(pid as u32) == Some(group as u32) {
+                if sig != 0 {
+                    let _ = sched::stop(pid as u32);
+                }
                 0
             } else {
-                killed(sig)
+                -ESRCH
             }
         }
         _ => return None,

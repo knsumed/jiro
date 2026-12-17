@@ -10,6 +10,8 @@
 mod files;
 mod mem;
 mod misc;
+mod pipe;
+mod proc;
 pub mod tty;
 
 use core::fmt::Write;
@@ -18,12 +20,12 @@ use core::ptr::addr_of_mut;
 use kiro::fs::Path;
 use kiro::jsh::Program;
 use kiro::linux::abi::{self, nr};
-use kiro::linux::elf::{Image, PROT_READ, PROT_WRITE};
+use kiro::linux::elf::{self, Image, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fds;
 use kiro::linux::stack::*;
 use kiro::linux::vma::{Kind, Vmas};
-use kiro::linux::{page_down, page_up, PAGE, STACK_SIZE, STACK_TOP};
-use kiro::tasks::Outcome;
+use kiro::linux::{page_down, page_up, INTERP_BASE, PAGE, STACK_SIZE, STACK_TOP};
+use kiro::tasks::MAX_TASKS;
 
 use crate::arch::syscall64::Regs;
 use crate::process::{self, LoadError, Space};
@@ -31,7 +33,8 @@ use crate::{arch, sched, serial};
 
 pub use mem::page_fault;
 
-/// What kiro keeps for one Linux program, in frames of its own.
+/// What kiro keeps for one Linux program (shared by its threads), in
+/// frames of its own.
 pub struct Lx {
     pub vmas: Vmas,
     pub fds: Fds,
@@ -40,11 +43,78 @@ pub struct Lx {
     /// Memory pages it holds.
     pub pages: u64,
     pub exe: Path,
+    /// Its folder (each thread's `Space` has a copy).
+    pub cwd: Path,
+    /// Tasks using it: its threads.
+    pub users: u32,
+    /// The task id of its main thread: its Linux process id.
+    pub leader: u32,
+    /// The jsh task it belongs to (its own processes share the memory cap).
+    pub group: u32,
     /// System calls already reported as missing (numbers below 512).
     warned: [u64; 8],
 }
 
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
+
+/// Where each `Lx` lives (0: not taken from memory yet), and whether a
+/// program uses it. There is at most one per task; each is taken once and
+/// kept, so starting programs never uses up memory in a row.
+static mut POOL: [(u64, bool); MAX_TASKS] = [(0, false); MAX_TASKS];
+
+fn pool() -> &'static mut [(u64, bool); MAX_TASKS] {
+    unsafe { &mut *addr_of_mut!(POOL) }
+}
+
+/// A fresh `Lx`, used once.
+fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
+    let e = pool().iter_mut().find(|e| !e.1)?;
+    if e.0 == 0 {
+        e.0 = process::frames().alloc_contiguous(LX_PAGES)?;
+    }
+    e.1 = true;
+    let at = e.0;
+    let p = at as *mut Lx;
+    // SAFETY: frames of its own, identity-mapped, big enough for an `Lx`.
+    unsafe {
+        core::ptr::write_bytes(at as *mut u8, 0, (LX_PAGES * PAGE) as usize);
+        addr_of_mut!((*p).vmas).write(Vmas::new());
+        addr_of_mut!((*p).fds).write(Fds::new());
+        addr_of_mut!((*p).exe).write(*exe);
+        addr_of_mut!((*p).cwd).write(*cwd);
+        (*p).users = 1;
+    }
+    Some(at)
+}
+
+/// Every Linux program's state.
+fn all() -> impl Iterator<Item = &'static Lx> {
+    // SAFETY: entries in use hold an initialized `Lx`.
+    pool().iter().filter(|e| e.1).map(|e| unsafe { &*(e.0 as *const Lx) })
+}
+
+/// Memory pages held by the Linux programs of `group` (forks of one
+/// another), or by `lx` alone before it knows its group.
+pub fn group_pages(lx: &Lx) -> u64 {
+    if lx.group == 0 {
+        return lx.pages;
+    }
+    all().filter(|o| o.group == lx.group).map(|o| o.pages).sum()
+}
+
+/// A task using the program state at `at` ended: true if it was the last.
+pub fn release(at: u64) -> bool {
+    // SAFETY: a live entry of the pool.
+    let lx = unsafe { &mut *(at as *mut Lx) };
+    lx.users = lx.users.saturating_sub(1);
+    lx.users == 0
+}
+
+/// The task in `slot` ended or was stopped: it waits for nothing anymore.
+pub fn ended(slot: usize) {
+    proc::ended(slot);
+    pipe::ended(slot);
+}
 
 /// Most bytes one read or write moves (a program asking more gets less).
 const IO_MAX: u64 = 1 << 20;
@@ -53,28 +123,50 @@ fn result(r: Result<i64, i64>) -> i64 {
     r.unwrap_or_else(|e| e)
 }
 
-/// Loads a Linux program in a new address space.
+/// Loads a Linux program in a new address space, with the arguments jsh
+/// gave it.
 pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadError> {
-    let at = process::frames().alloc_contiguous(LX_PAGES).ok_or(LoadError::OutOfMemory)?;
-    let p = at as *mut Lx;
-    // SAFETY: fresh identity-mapped frames, big enough for an `Lx`.
-    unsafe {
-        core::ptr::write_bytes(at as *mut u8, 0, (LX_PAGES * PAGE) as usize);
-        addr_of_mut!((*p).vmas).write(Vmas::new());
-        addr_of_mut!((*p).fds).write(Fds::new());
-        addr_of_mut!((*p).exe).write(program.path);
+    let mut args: [&[u8]; 64] = [b""; 64];
+    args[0] = program.name().as_bytes();
+    let mut argc = 1;
+    for a in program.args().split(' ').filter(|a| !a.is_empty()) {
+        if argc == args.len() {
+            break;
+        }
+        args[argc] = a.as_bytes();
+        argc += 1;
     }
-    let lx = unsafe { &mut *p };
+    let mut pwd = [0u8; 4 + kiro::fs::MAX_PATH];
+    pwd[..4].copy_from_slice(b"PWD=");
+    let c = cwd.as_str().as_bytes();
+    pwd[4..4 + c.len()].copy_from_slice(c);
+    let env: [&[u8]; 6] = [
+        b"HOME=/jiro/home",
+        b"PATH=/jiro/system/programs",
+        b"TERM=linux",
+        b"USER=jiro",
+        b"LANG=C.UTF-8",
+        &pwd[..4 + c.len()],
+    ];
+    load_args(&program.path, img, cwd, &args[..argc], &env)
+}
+
+/// Loads the program at `path` (its headers in `img`) in a new address
+/// space, with `args` and `env` on its stack.
+pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]]) -> Result<Space, LoadError> {
+    let at = new_lx(path, cwd).ok_or(LoadError::OutOfMemory)?;
+    // SAFETY: just made.
+    let lx = unsafe { &mut *(at as *mut Lx) };
     let Some(root) = process::new_root() else {
         destroy(at);
         return Err(LoadError::OutOfMemory);
     };
     let saved = arch::cr3();
     unsafe { arch::load_cr3(root) };
-    let filled = fill(lx, root, program, img, cwd);
+    let filled = fill(lx, root, path, img, cwd, args, env);
     unsafe { arch::load_cr3(saved) };
     match filled {
-        Ok(rsp) => Ok(process::linux_space(root, img.entry, rsp, at, cwd)),
+        Ok((entry, rsp)) => Ok(process::linux_space(root, entry, rsp, at, cwd)),
         Err(e) => {
             process::destroy(&process::linux_space(root, 0, 0, at, cwd));
             Err(e)
@@ -82,13 +174,17 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     }
 }
 
-/// Gives back what `load` took for the program's state.
+/// Gives back what `new_lx` took for the program's state (and the pipes
+/// only it held).
 pub fn destroy(at: u64) {
-    process::frames().free_contiguous(at, LX_PAGES);
+    if let Some(e) = pool().iter_mut().find(|e| e.0 == at) {
+        e.1 = false;
+    }
+    pipe::collect();
 }
 
-fn fill(lx: &mut Lx, root: u64, program: &Program, img: &Image, cwd: &Path) -> Result<u64, LoadError> {
-    let path = program.path.as_str();
+/// Maps the loads of `img` (from the file at `path`) and records them.
+fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image) -> Result<(), LoadError> {
     let oom = |_| LoadError::OutOfMemory;
     let (mut prev_end, mut prev_prot) = (0, 0);
     for l in img.loads() {
@@ -122,6 +218,40 @@ fn fill(lx: &mut Lx, root: u64, program: &Program, img: &Image, cwd: &Path) -> R
         }
         (prev_end, prev_prot) = (end, l.prot);
     }
+    Ok(())
+}
+
+/// The loader a dynamically linked program names, read and checked.
+pub fn loader(path: &str, img: &Image, cwd: &Path) -> Option<(Path, Image)> {
+    let (off, len) = img.interp?;
+    let mut name = [0u8; elf::INTERP_MAX as usize];
+    let name = &mut name[..len as usize];
+    if process::files().read(path, off as u32, name) != Some(name.len()) {
+        return None;
+    }
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let abi::Target::Jiro(p) = abi::path(cwd, &name[..end]).ok()? else { return None };
+    if kiro::fs::is_private(p.as_str()) {
+        return None;
+    }
+    let size = process::files().size(p.as_str())?;
+    let mut head = [0u8; 1024];
+    let n = process::files().read(p.as_str(), 0, &mut head)?;
+    let lib = elf::parse_at(&head[..n], size as u64, INTERP_BASE).ok()?;
+    lib.interp.is_none().then_some((p, lib))
+}
+
+/// Fills the space: image, loader, stack. Returns where the program
+/// starts and its stack pointer.
+fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]]) -> Result<(u64, u64), LoadError> {
+    map_image(lx, root, path.as_str(), img)?;
+    let (entry, base) = if img.interp.is_some() {
+        let (lp, lib) = loader(path.as_str(), img, cwd).ok_or(LoadError::ReadError)?;
+        map_image(lx, root, lp.as_str(), &lib)?;
+        (lib.entry, INTERP_BASE)
+    } else {
+        (img.entry, 0)
+    };
     for v in lx.vmas.all() {
         let mut page = v.start;
         while page < v.end {
@@ -133,9 +263,10 @@ fn fill(lx: &mut Lx, root: u64, program: &Program, img: &Image, cwd: &Path) -> R
     lx.brk = lx.brk_start;
 
     // The stack: its top pages now, for the start stack; the rest when used.
+    let oom = |_| LoadError::OutOfMemory;
     let bottom = STACK_TOP - STACK_SIZE;
     lx.vmas.add(bottom, STACK_SIZE, PROT_READ | PROT_WRITE, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
-    const START: u64 = 4 * PAGE;
+    const START: u64 = 16 * PAGE;
     let mut page = STACK_TOP - START;
     while page < STACK_TOP {
         mem::map_page(lx, root, page, mem::flags(PROT_READ | PROT_WRITE)).map_err(oom)?;
@@ -143,29 +274,6 @@ fn fill(lx: &mut Lx, root: u64, program: &Program, img: &Image, cwd: &Path) -> R
     }
     // SAFETY: just mapped, writable, in the loaded space.
     let out = unsafe { core::slice::from_raw_parts_mut((STACK_TOP - START) as *mut u8, START as usize) };
-
-    let mut args: [&[u8]; 64] = [b""; 64];
-    args[0] = program.name().as_bytes();
-    let mut argc = 1;
-    for a in program.args().split(' ').filter(|a| !a.is_empty()) {
-        if argc == args.len() {
-            break;
-        }
-        args[argc] = a.as_bytes();
-        argc += 1;
-    }
-    let mut pwd = [0u8; 4 + kiro::fs::MAX_PATH];
-    pwd[..4].copy_from_slice(b"PWD=");
-    let cwd = cwd.as_str().as_bytes();
-    pwd[4..4 + cwd.len()].copy_from_slice(cwd);
-    let env: [&[u8]; 6] = [
-        b"HOME=/jiro/home",
-        b"PATH=/jiro/system/programs",
-        b"TERM=linux",
-        b"USER=jiro",
-        b"LANG=C.UTF-8",
-        &pwd[..4 + cwd.len()],
-    ];
     let hwcap = core::arch::x86_64::__cpuid(1).edx as u64;
     let uid = abi::UID as u64;
     let aux = [
@@ -173,7 +281,7 @@ fn fill(lx: &mut Lx, root: u64, program: &Program, img: &Image, cwd: &Path) -> R
         (AT_PHENT, 56),
         (AT_PHNUM, img.phnum),
         (AT_PAGESZ, PAGE),
-        (AT_BASE, 0),
+        (AT_BASE, base),
         (AT_FLAGS, 0),
         (AT_ENTRY, img.entry),
         (AT_UID, uid),
@@ -186,7 +294,8 @@ fn fill(lx: &mut Lx, root: u64, program: &Program, img: &Image, cwd: &Path) -> R
     ];
     let mut random = [0u8; 16];
     crate::rng::bytes(&mut random);
-    build(STACK_TOP, &args[..argc], &env, &aux, &random, out).ok_or(LoadError::OutOfMemory)
+    let rsp = build(STACK_TOP, args, env, &aux, &random, out).ok_or(LoadError::OutOfMemory)?;
+    Ok((entry, rsp))
 }
 
 /// The running Linux program and its state.
@@ -205,8 +314,23 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     let Some((s, lx)) = current() else {
         sched::crashed("Linux system call from a jiro program", r.rip, 0);
     };
+    if lx.leader == 0 {
+        lx.leader = sched::current_id();
+        lx.group = sched::current_group();
+    }
     let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
-    r.rax = call(s, lx, r.rax, a) as u64;
+    let n = r.rax;
+    r.rax = match n {
+        nr::CLONE => result(proc::clone(s, lx, r, a)),
+        nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
+        // On success, `s` and `lx` are gone and `r` starts the new program.
+        nr::EXECVE => result(proc::execve(s, lx, r, a)),
+        _ => {
+            let v = call(s, lx, n, a);
+            lx.cwd = s.cwd;
+            v
+        }
+    } as u64;
 }
 
 fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
@@ -220,7 +344,9 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true)),
         nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32)),
         nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
-        nr::CLOSE => if lx.fds.close(a[0] as i64) { 0 } else { -abi::EBADF },
+        nr::CLOSE => if lx.fds.close(a[0] as i64) { pipe::collect(); 0 } else { -abi::EBADF },
+        nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
+        nr::PIPE2 => result(pipe::create(lx, root, a[0], a[1])),
         nr::STAT | nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
         nr::FSTAT => result(files::stat(s, lx, a[0] as i32 as i64, 0, a[1], abi::AT_EMPTY_PATH, false)),
         nr::NEWFSTATAT => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[2], a[3], false)),
@@ -250,7 +376,8 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::DUP3 => result(files::dup2(lx, a[0] as i64, a[1] as i64, a[2], false)),
         nr::FCNTL => result(files::fcntl(lx, a[0] as i64, a[1], a[2])),
         nr::IOCTL => result(files::ioctl(lx, root, a[0] as i64, a[1], a[2])),
-        nr::POLL => result(files::poll(lx, root, a[0], a[1])),
+        nr::POLL => result(files::poll(lx, root, a[0], a[1], (a[2] as i32 >= 0).then_some(a[2] as i32 as u64))),
+        nr::PPOLL => result(files::ppoll(lx, root, a[0], a[1], a[2])),
         nr::UMASK => 0o022,
 
         nr::BRK => mem::brk(lx, root, a[0]) as i64,
@@ -260,7 +387,20 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MADVISE => 0,
         nr::MREMAP => -abi::ENOMEM,
 
-        nr::EXIT | nr::EXIT_GROUP => sched::end_current(Outcome::Exited((a[0] & 0xff) as i64)),
+        nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),
+        nr::EXIT_GROUP => proc::exit(s, lx, (a[0] & 0xff) as i64, true),
+        nr::FUTEX => result(proc::futex(s, lx, a)),
+        nr::PAUSE => {
+            // Until a signal, which ends it: until it is stopped.
+            sched::block(None);
+            -abi::EINTR
+        }
+        nr::SET_TID_ADDRESS => proc::set_tid_address(a[0]),
+        nr::GETPID => lx.leader as i64,
+        nr::GETTID => sched::current_id() as i64,
+        nr::GETPPID => proc::getppid(lx),
+        nr::WAIT4 => result(proc::wait4(lx, root, a)),
+        nr::WAITID => result(proc::waitid(lx, root, a)),
         _ => misc::call(s, lx, n, a).unwrap_or_else(|| missing(lx, n)),
     }
 }

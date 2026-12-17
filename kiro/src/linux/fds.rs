@@ -19,6 +19,9 @@ pub enum Fd {
     File { path: Path, pos: u64, flags: u32 },
     /// `at` is how many names `getdents64` gave already.
     Dir { path: Path, at: u32 },
+    /// One end of pipe `id` (its writing end if `write`); `gen` tells it
+    /// from a later pipe that reuses the id.
+    Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
 }
 
 #[derive(Clone, Copy)]
@@ -27,6 +30,7 @@ struct Entry {
     cloexec: bool,
 }
 
+#[derive(Clone, Copy)]
 pub struct Fds {
     all: [Entry; MAX_FDS],
 }
@@ -56,6 +60,18 @@ impl Fds {
         let i = (from..MAX_FDS).find(|i| self.all[*i].fd == Fd::Free)?;
         self.all[i] = Entry { fd, cloexec };
         Some(i as i64)
+    }
+
+    /// The open files, with their close-on-exec mark.
+    pub fn all(&self) -> impl Iterator<Item = (Fd, bool)> + '_ {
+        self.all.iter().filter(|e| e.fd != Fd::Free).map(|e| (e.fd, e.cloexec))
+    }
+
+    /// Closes every file marked close-on-exec.
+    pub fn close_on_exec(&mut self) {
+        for e in self.all.iter_mut().filter(|e| e.cloexec) {
+            *e = Entry { fd: Fd::Free, cloexec: false };
+        }
     }
 
     pub fn open(&mut self, fd: Fd, cloexec: bool) -> Option<i64> {

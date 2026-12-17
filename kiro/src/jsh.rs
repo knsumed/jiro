@@ -461,9 +461,21 @@ pub fn find_program<D: Disk>(cwd: &Path, p: &str, vol: &mut Volume<'_, D>) -> Re
                     let program = |header, linux| Program { path, header, linux, args: [0; MAX_ARGS], args_len: 0 };
                     if crate::linux::elf::is_elf(&head[..n]) {
                         let none = jx::Header { entry: 0, image_size: 0, zero_size: 0, stack_size: 0 };
-                        return crate::linux::elf::parse(&head[..n], info.size as u64)
-                            .map(|img| program(none, Some(img)))
-                            .map_err(RunError::Linux);
+                        let img = crate::linux::elf::parse(&head[..n], info.size as u64).map_err(RunError::Linux)?;
+                        if let Some((off, len)) = img.interp {
+                            // Its loader (ld.so) must be there.
+                            let mut name = [0u8; crate::linux::elf::INTERP_MAX as usize];
+                            let name = &mut name[..len as usize];
+                            let found = vol.read(path.as_str(), off as u32, name).ok() == Some(name.len())
+                                && name.iter().position(|&b| b == 0).is_some_and(|end| {
+                                    matches!(crate::linux::abi::path(cwd, &name[..end]),
+                                        Ok(crate::linux::abi::Target::Jiro(p)) if vol.info(p.as_str()).is_ok_and(|i| i.kind != Kind::Folder))
+                                });
+                            if !found {
+                                return Err(RunError::Linux(crate::linux::elf::ElfError::Dynamic));
+                            }
+                        }
+                        return Ok(program(none, Some(img)));
                     }
                     let head = &head[..n.min(jx::HEADER_SIZE)];
                     return match jx::parse_header(head, info.size as usize) {

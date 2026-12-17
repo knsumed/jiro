@@ -154,6 +154,20 @@ fn pages(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE)
 }
 
+/// Where kiro reaches the frame at `frame` (from `frames()`).
+pub fn frame_ptr(frame: u64) -> *mut u8 {
+    (frame + frames().user_offset(frame)) as *mut u8
+}
+
+/// A zeroed frame for a program's page, from high memory while there is
+/// some.
+pub(crate) fn user_frame() -> Option<u64> {
+    let frame = frames().alloc_user()?;
+    // SAFETY: a frame of its own, reached through identity or PHYS_BASE.
+    unsafe { core::ptr::write_bytes(frame_ptr(frame), 0, PAGE as usize) };
+    Some(frame)
+}
+
 pub(crate) fn zeroed_frame() -> Option<u64> {
     let frame = frames().alloc()?;
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE as usize) };
@@ -239,6 +253,9 @@ pub fn new_root() -> Option<u64> {
     };
     Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
     Identity.table(pdpt)[0] = kernel().shared;
+    // kiro's view of high memory (no USER right).
+    let half = kiro::memory::paging::KERNEL_HALF;
+    Identity.table(root)[half] = Identity.table(kernel().root)[half];
     Some(root)
 }
 

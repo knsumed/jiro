@@ -175,10 +175,10 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 50 files"
+serial_has normal "disk: 16 MiB, 52 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
-serial_has normal "tasks: on (15 at once, 10 ms turns)"
+serial_has normal "tasks: on (63 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 serial_has normal "screen: text 80x25"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
@@ -377,7 +377,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 50 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 52 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -391,7 +391,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 50 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 52 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -655,12 +655,12 @@ serial_has hostile "x87 kept"
 n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [hostile] no 'x87 done'"; ok=0; fi
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
-if [ "$n" -ge 14 ] && [ "$n" -le 15 ]; then echo "PASS [hostile] swarm fills the table ($n)"
-else echo "FAIL [hostile] swarm listed $n times, expected 14 or 15"; ok=0; fi
+if [ "$n" -ge 62 ] && [ "$n" -le 63 ]; then echo "PASS [hostile] swarm fills the table ($n)"
+else echo "FAIL [hostile] swarm listed $n times, expected 62 or 63"; ok=0; fi
 if sed -n '/^jsh> stop 1/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
 then echo "FAIL [hostile] swarm copies left after stop"; ok=0
 else echo "PASS [hostile] stop ends every copy of swarm"; fi
-serial_has hostile "bomb: table full at depth 14"
+serial_has hostile "bomb: table full at depth 62"
 serial_has hostile "bomb: every copy ended"
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +bomb$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 0 ]; then echo "PASS [hostile] no task left behind by bomb"
@@ -677,40 +677,75 @@ if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hosti
 
 
 # linux: Linux programs (tests/linux, built with musl-gcc -static-pie and
-# Rust's musl target) on their own disk: arguments and exit code, memory
-# (lazy pages, a read-only page, address 0, a program that wants it all),
-# files, time, keyboard input, Ctrl+C, SSE and FS kept per program, and
-# calls of the wrong kind ended.
+# Rust's musl target, and dynamically linked against musl's libc.so) on
+# their own disk, with 2 GiB of memory: arguments and exit code, memory
+# (lazy pages, a read-only page, address 0, a program that wants it all,
+# 1.5 GiB past kiro's first GiB), files, time, keyboard input, Ctrl+C, SSE
+# and FS kept per program, calls of the wrong kind ended; threads, fork,
+# exec, wait, pipes, shared libraries and dlopen, a fork bomb.
 tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/linux-root && cp -r build/root build/linux-root
 lp=build/linux-root/jiro/home/linux
 mkdir -p "$lp" && cp build/linux-tests/* "$lp/"
 for f in lxcall xmm; do nasm -f bin -i tests/hostile/ -o "$lp/$f.jx" "tests/hostile/$f.asm"; done
+# A dynamic program whose loader is not there.
+python3 -c '
+import sys
+b = open(sys.argv[1], "rb").read().replace(b"/lib/ld-musl-x86_64.so.1", b"/lib/ld-nope-x86_64.so.1")
+open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
+BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
   "run memory grow" "run memory ro" "run memory null" "run time" "run files") pause3 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
-  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic" "run memory hog") \
-  pause8 $(keys "run hello again" "run attack hole" "run attack tables") pause5 $(keys "run attack huge") pause3 \
-  $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "ls /jiro/home")
+  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
+  pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
+  $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
   "ABC" "JIRO" "upper: end" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \
-  "run: dynamic: dynamically linked programs come in M18" "memory: taking all I can" "run: not enough memory" \
+  "hello from linux: argc=2 argv[1]=d HOME=/jiro/home" "run: noloader: the loader this program needs is not on jiro" \
+  "greet: hello jiro, from a shared library" "dl: ok (7 14)" \
+  "memory: taking all I can" "run: not enough memory" \
   "hello from linux: argc=2 argv[1]=again" "attack: hole ok" "attack: tables ok" "attack: huge ok" "attack: fs ok"; do
   serial_has linux "$line"
 done
-for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: kiro answered" "int4a: kiro answered"; do
+for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: kiro answered" "int4a: kiro answered" "dl: wrong"; do
   if grep -qF "$bad" build/linux.serial 2>/dev/null; then echo "FAIL [linux] serial has '$bad'"; ok=0
   else echo "PASS [linux] serial lacks '$bad'"; fi
 done
-serial_has linux ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
 if grep -q "kiro panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux] unexpected panic"; ok=0; fi
+# shellcheck disable=SC2046
+BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-procs $(keys "cd linux" \
+  "run threads") pause4 $(keys "run threads exit") pause2 $(keys "run procs") pause6 \
+  $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
+  $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 \
+  $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /jiro/home" "tasks")
+for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
+  "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
+  "procs: ok (sum 1001000)" "procs: fork refused after 62 (errno 11)" "program exited with code 137" \
+  "memory: big ok (1536 MiB)" "memory: 1102 MiB more for programs" \
+  "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
+  "program crashed: page fault at"; do
+  serial_has linux-procs "$line"
+done
+n=$(grep -c "^memory: big ok" build/linux-procs.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [linux-procs] 1.5 GiB twice: high memory comes back"
+else echo "FAIL [linux-procs] 'memory: big ok' printed $n times, expected 2"; ok=0; fi
+for bad in "threads: wrong" "failed" "procs: wait gave" "procs: crash gave" "attack2: tls accepted"; do
+  if grep -qF "$bad" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] serial has '$bad'"; ok=0
+  else echo "PASS [linux-procs] serial lacks '$bad'"; fi
+done
+# After the fork bomb and at the end, only jsh is left.
+n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/linux-procs.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+if [ "$n" = 2 ]; then echo "PASS [linux-procs] no task left behind"
+else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok=0; fi
+serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
+if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
 
 # login: a disk with an account (pao, password jiro-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys
@@ -780,7 +815,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 53 files (partition 2)"
+serial_has partition "disk: 16 MiB, 55 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -812,7 +847,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "52 files (partition 2)"
+serial_has installed "54 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"

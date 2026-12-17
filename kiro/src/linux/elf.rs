@@ -37,7 +37,7 @@ impl ElfError {
             ElfError::NotElf => "not a Linux program",
             ElfError::NotX86_64 => "this Linux program is not for x86_64",
             ElfError::FixedAddress => "this program wants a fixed address (build it with -static-pie)",
-            ElfError::Dynamic => "dynamically linked programs come in M18 (build it with -static-pie)",
+            ElfError::Dynamic => "the loader this program needs is not on jiro",
             ElfError::Bad => "this Linux program is damaged",
         }
     }
@@ -64,6 +64,9 @@ pub struct Image {
     pub nloads: usize,
     /// The end of the highest load (unrounded).
     pub end: u64,
+    /// Where the path of its loader (`PT_INTERP`) is in the file, and its
+    /// length (with the final zero): a dynamically linked program.
+    pub interp: Option<(u64, u64)>,
 }
 
 impl Image {
@@ -91,7 +94,17 @@ pub fn is_elf(head: &[u8]) -> bool {
 
 /// Reads the image from the first bytes of the file (`head`, which must
 /// hold the program headers) and the file's size.
+/// Longest loader path a program may name.
+pub const INTERP_MAX: u64 = 128;
+
+/// Reads a program's headers; its image goes at `BASE`.
 pub fn parse(head: &[u8], file_size: u64) -> Result<Image, ElfError> {
+    parse_at(head, file_size, BASE)
+}
+
+/// Reads the headers of a program or shared library whose address 0
+/// goes at `base`.
+pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfError> {
     if !is_elf(head) || head.len() < 64 {
         return Err(ElfError::NotElf);
     }
@@ -118,13 +131,17 @@ pub fn parse(head: &[u8], file_size: u64) -> Result<Image, ElfError> {
         return Err(ElfError::Bad);
     }
 
-    let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0 };
+    let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0, interp: None };
     let mut phdr_vaddr = None;
     for i in 0..phnum {
         let p = &head[phoff as usize + i * PHENT..][..PHENT];
         let kind = u32_at(p, 0);
         if kind == PT_INTERP {
-            return Err(ElfError::Dynamic);
+            let (offset, len) = (u64_at(p, 8), u64_at(p, 32));
+            if len < 2 || len > INTERP_MAX || offset.checked_add(len).is_none_or(|e| e > file_size) {
+                return Err(ElfError::Bad);
+            }
+            img.interp = Some((offset, len));
         }
         if kind == PT_PHDR {
             phdr_vaddr = Some(u64_at(p, 16));
@@ -179,10 +196,10 @@ pub fn parse(head: &[u8], file_size: u64) -> Result<Image, ElfError> {
         return Err(ElfError::Bad);
     }
     for l in img.loads[..img.nloads].iter_mut() {
-        l.vaddr += BASE;
+        l.vaddr += base;
     }
-    img.entry = entry + BASE;
-    img.phdr = phdr + BASE;
-    img.end += BASE;
+    img.entry = entry + base;
+    img.phdr = phdr + base;
+    img.end += base;
     Ok(img)
 }

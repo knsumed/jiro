@@ -1,0 +1,445 @@
+//! Threads and processes of Linux programs: `clone`, `fork`, `execve`,
+//! `wait4`, `exit`, and `futex`, which threads wait on.
+//!
+//! A thread is a kiro task sharing its program's page tables and `Lx`. A
+//! forked process gets a copy of every page its parent has (copied now:
+//! there is no copy-on-write yet).
+
+use core::ptr::addr_of_mut;
+
+use kiro::fs;
+use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
+use kiro::linux::elf;
+use kiro::linux::PAGE;
+use kiro::memory::paging::PageTables;
+use kiro::tasks::{Outcome, WaitChild, MAX_TASKS};
+
+use super::mem::{self, cstr, user};
+use super::Lx;
+use crate::arch::syscall64::Regs;
+use crate::process::{self, Identity, LoadError, Space};
+use crate::sched::{self, SpawnError};
+
+const CLONE_VM: u64 = 0x100;
+const CLONE_THREAD: u64 = 0x1_0000;
+const CLONE_SETTLS: u64 = 0x8_0000;
+const CLONE_PARENT_SETTID: u64 = 0x10_0000;
+const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
+const CLONE_CHILD_SETTID: u64 = 0x100_0000;
+
+/// A thread waiting in `futex`: the page tables and address of the word
+/// (`root` 0: none), and its bit set.
+#[derive(Clone, Copy)]
+struct Waiter {
+    root: u64,
+    addr: u64,
+    bits: u32,
+}
+
+const NOBODY: Waiter = Waiter { root: 0, addr: 0, bits: 0 };
+
+/// By task slot.
+static mut WAITERS: [Waiter; MAX_TASKS] = [NOBODY; MAX_TASKS];
+/// Where each thread wants 0 written when it ends (`CLONE_CHILD_CLEARTID`,
+/// `set_tid_address`), by slot.
+static mut CLEAR_TID: [u64; MAX_TASKS] = [0; MAX_TASKS];
+
+fn waiters() -> &'static mut [Waiter; MAX_TASKS] {
+    unsafe { &mut *addr_of_mut!(WAITERS) }
+}
+
+fn clear_tid() -> &'static mut [u64; MAX_TASKS] {
+    unsafe { &mut *addr_of_mut!(CLEAR_TID) }
+}
+
+pub fn ended(slot: usize) {
+    waiters()[slot] = NOBODY;
+    clear_tid()[slot] = 0;
+}
+
+pub fn set_tid_address(at: u64) -> i64 {
+    clear_tid()[sched::current_slot()] = at;
+    sched::current_id() as i64
+}
+
+fn put_u32(lx: &mut Lx, root: u64, at: u64, v: u32) -> Result<(), i64> {
+    user(lx, root, at, 4, true).ok_or(-EFAULT)?.copy_from_slice(&v.to_le_bytes());
+    Ok(())
+}
+
+/// Wakes up to `n` threads waiting on the word at `addr` in `root`.
+fn wake(root: u64, addr: u64, n: u32, bits: u32) -> i64 {
+    let mut woken = 0;
+    for (slot, w) in waiters().iter_mut().enumerate() {
+        if woken >= n {
+            break;
+        }
+        if w.root == root && w.addr == addr && w.bits & bits != 0 {
+            *w = NOBODY;
+            sched::wake_slot(slot);
+            woken += 1;
+        }
+    }
+    woken as i64
+}
+
+pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
+    let root = s.root;
+    let (addr, op, val) = (a[0], a[1] & 0x7f, a[2] as u32);
+    if addr % 4 != 0 {
+        return Err(-EINVAL);
+    }
+    let word = |lx: &mut Lx| -> Result<u32, i64> {
+        let b = user(lx, root, addr, 4, false).ok_or(-EFAULT)?;
+        Ok(u32::from_le_bytes(b.try_into().unwrap()))
+    };
+    match op {
+        // WAIT, WAIT_BITSET
+        0 | 9 => {
+            let bits = if op == 9 { a[5] as u32 } else { !0 };
+            if bits == 0 {
+                return Err(-EINVAL);
+            }
+            let until = if a[3] != 0 {
+                let b: [u8; 16] = user(lx, root, a[3], 16, false).ok_or(-EFAULT)?.try_into().unwrap();
+                let ns = abi::read_timespec(&b).ok_or(-EINVAL)?;
+                let now = sched::now_ms();
+                // WAIT counts from now; WAIT_BITSET gives a clock time.
+                let wait_ns = if op == 0 {
+                    ns
+                } else if a[1] & 256 != 0 {
+                    ns.saturating_sub(super::misc::boot_unix() * 1_000_000_000 + now * 1_000_000)
+                } else {
+                    ns.saturating_sub(now * 1_000_000)
+                };
+                Some(now.saturating_add(wait_ns.div_ceil(1_000_000)))
+            } else {
+                None
+            };
+            if word(lx)? != val {
+                return Err(-EAGAIN);
+            }
+            let me = sched::current_slot();
+            waiters()[me] = Waiter { root, addr, bits };
+            sched::block(until);
+            if waiters()[me].root != 0 {
+                waiters()[me] = NOBODY;
+                return Err(if until.is_some_and(|u| u <= sched::now_ms()) { -ETIMEDOUT } else { -EINTR });
+            }
+            Ok(0)
+        }
+        // WAKE, WAKE_BITSET
+        1 | 10 => {
+            let bits = if op == 10 { a[5] as u32 } else { !0 };
+            Ok(wake(root, addr, val, bits))
+        }
+        // REQUEUE, CMP_REQUEUE: wake `val`, move up to a[3] to the word at a[4].
+        3 | 4 => {
+            if op == 4 && word(lx)? != a[5] as u32 {
+                return Err(-EAGAIN);
+            }
+            let woken = wake(root, addr, val, !0);
+            let mut moved = 0;
+            for w in waiters().iter_mut() {
+                if moved >= a[3] as u32 {
+                    break;
+                }
+                if w.root == root && w.addr == addr {
+                    w.addr = a[4];
+                    moved += 1;
+                }
+            }
+            Ok(woken + if op == 4 { moved as i64 } else { 0 })
+        }
+        _ => Err(-ENOSYS),
+    }
+}
+
+/// Ends the calling thread (`exit`) or its whole program (`exit_group`,
+/// or `exit` from its main thread).
+pub fn exit(s: &mut Space, lx: &mut Lx, code: i64, group: bool) -> ! {
+    let me = sched::current_slot();
+    let at = core::mem::take(&mut clear_tid()[me]);
+    if at != 0 && put_u32(lx, s.root, at, 0).is_ok() {
+        wake(s.root, at, 1, !0);
+    }
+    if group || sched::current_id() == lx.leader {
+        sched::stop_siblings(s.linux, Outcome::Exited(code));
+    }
+    sched::end_current(Outcome::Exited(code))
+}
+
+fn spawn_error(e: SpawnError) -> i64 {
+    match e {
+        SpawnError::TooMany => -EAGAIN,
+        _ => -ENOMEM,
+    }
+}
+
+pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
+    let (flags, stack, ptid, ctid, tls) = (a[0], a[1], a[2], a[3], a[4]);
+    // FS must hold a user address: kiro loads it at every switch.
+    if flags & CLONE_SETTLS != 0 && tls >= 0x8000_0000_0000 {
+        return Err(-EINVAL);
+    }
+    if flags & CLONE_PARENT_SETTID != 0 {
+        user(lx, s.root, ptid, 4, true).ok_or(-EFAULT)?;
+    }
+    if flags & CLONE_THREAD == 0 {
+        // A new process, even with CLONE_VM (vfork, posix_spawn): a copy.
+        let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
+        let id = fork(s, lx, r, stack, if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 }, tls)?;
+        if flags & CLONE_PARENT_SETTID != 0 {
+            put_u32(lx, s.root, ptid, id as u32)?;
+        }
+        return Ok(id);
+    }
+    if flags & CLONE_VM == 0 {
+        return Err(-EINVAL);
+    }
+    // Check the addresses before the thread exists.
+    for (flag, at) in [(CLONE_PARENT_SETTID, ptid), (CLONE_CHILD_SETTID, ctid), (CLONE_CHILD_CLEARTID, ctid)] {
+        if flags & flag != 0 {
+            user(lx, s.root, at, 4, true).ok_or(-EFAULT)?;
+        }
+    }
+    let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
+    let mut regs = *r;
+    regs.rax = 0;
+    if stack != 0 {
+        regs.rsp = stack;
+    }
+    let fs = if flags & CLONE_SETTLS != 0 { tls } else { sched::fs_base() };
+    lx.users += 1;
+    let (slot, id) = match sched::clone_task(&regs, *s, leader, true, fs) {
+        Ok(t) => t,
+        Err(e) => {
+            lx.users -= 1;
+            return Err(spawn_error(e));
+        }
+    };
+    for flag in [CLONE_PARENT_SETTID, CLONE_CHILD_SETTID] {
+        if flags & flag != 0 {
+            put_u32(lx, s.root, if flag == CLONE_PARENT_SETTID { ptid } else { ctid }, id)?;
+        }
+    }
+    if flags & CLONE_CHILD_CLEARTID != 0 {
+        clear_tid()[slot] = ctid;
+    }
+    Ok(id as i64)
+}
+
+/// A new process: a copy of the calling one, with every page copied.
+/// The copy goes on with stack `stack` (0: the caller's).
+pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>) -> Result<i64, i64> {
+    let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
+    let at = super::new_lx(&lx.exe, &lx.cwd).ok_or(-EAGAIN)?;
+    // SAFETY: a fresh `Lx` of the pool; `lx` is another one.
+    let child = unsafe { &mut *(at as *mut Lx) };
+    unsafe { core::ptr::copy_nonoverlapping(lx as *const Lx, child as *mut Lx, 1) };
+    child.users = 1;
+    child.leader = 0;
+    child.pages = 0;
+    let Some(root) = process::new_root() else {
+        super::destroy(at);
+        return Err(-ENOMEM);
+    };
+    let space = process::linux_space(root, s.entry, s.start_rsp, at, &s.cwd);
+    let copied = copy_pages(lx, s.root, child, root);
+    let mut regs = *r;
+    regs.rax = 0;
+    if stack != 0 {
+        regs.rsp = stack;
+    }
+    let started = copied.and_then(|_| {
+        sched::clone_task(&regs, space, leader, false, tls.unwrap_or_else(sched::fs_base)).map_err(spawn_error)
+    });
+    match started {
+        Ok((slot, id)) => {
+            child.leader = id;
+            clear_tid()[slot] = ctid;
+            Ok(id as i64)
+        }
+        Err(e) => {
+            process::destroy(&space);
+            Err(e)
+        }
+    }
+}
+
+/// Copies every mapped page of the program `from` (loaded, at `from_root`)
+/// into `to` at `to_root`.
+fn copy_pages(from: &mut Lx, from_root: u64, to: &mut Lx, to_root: u64) -> Result<(), i64> {
+    let t = PageTables::from_root(from_root);
+    for v in from.vmas.all() {
+        let mut at = v.start;
+        while let Some(page) = t.next_mapped(&mut Identity, at, v.end) {
+            let frame = mem::map_page(to, to_root, page, mem::flags(v.prot)).map_err(|_| -ENOMEM)?;
+            // SAFETY: `page` is mapped in the loaded space; the frame is new.
+            unsafe { core::ptr::copy_nonoverlapping(page as *const u8, process::frame_ptr(frame), PAGE as usize) };
+            at = page + PAGE;
+        }
+    }
+    Ok(())
+}
+
+/// Most bytes of arguments and environment `execve` takes.
+const ARGS_MAX: usize = 32 << 10;
+const ARGC_MAX: usize = 64;
+
+/// Arguments of `execve` while the old program goes. kiro runs one call
+/// at a time and none of this waits, so one buffer is enough.
+static mut ARGS: [u8; ARGS_MAX] = [0; ARGS_MAX];
+static mut HEAD: [u8; 1024] = [0; 1024];
+
+/// Copies the strings of the list at `list` (ends with a null pointer)
+/// into `buf` from `used`; returns where each is.
+fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, out: &mut [(usize, usize); ARGC_MAX]) -> Result<usize, i64> {
+    if list == 0 {
+        return Ok(0);
+    }
+    for (i, slot) in out.iter_mut().enumerate() {
+        let p = user(lx, root, list + 8 * i as u64, 8, false).ok_or(-EFAULT)?;
+        let p = u64::from_le_bytes(p.try_into().unwrap());
+        if p == 0 {
+            return Ok(i);
+        }
+        let s = cstr(lx, root, p, (ARGS_MAX - *used) as u64).map_err(|_| -E2BIG)?;
+        if *used + s.len() > buf.len() {
+            return Err(-E2BIG);
+        }
+        buf[*used..*used + s.len()].copy_from_slice(s);
+        *slot = (*used, s.len());
+        *used += s.len();
+    }
+    Err(-E2BIG)
+}
+
+pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i64, i64> {
+    // From another thread it would have to take the main thread's place.
+    if sched::current_id() != lx.leader {
+        return Err(-EAGAIN);
+    }
+    let root = s.root;
+    let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
+    let abi::Target::Jiro(path) = abi::path(&s.cwd, p)? else { return Err(-EACCES) };
+    let ps = path.as_str();
+    if fs::is_private(ps) {
+        return Err(-EACCES);
+    }
+    let info = process::files().info(ps).map_err(super::files::errno)?;
+    if info.kind == jfs::Kind::Folder {
+        return Err(-EACCES);
+    }
+    // SAFETY: see ARGS.
+    let head = unsafe { &mut *addr_of_mut!(HEAD) };
+    let n = process::files().read(ps, 0, head).ok_or(-ENOEXEC)?;
+    let img = elf::parse(&head[..n], info.size as u64).map_err(|_| -ENOEXEC)?;
+    if img.interp.is_some() && super::loader(ps, &img, &s.cwd).is_none() {
+        return Err(-ENOEXEC);
+    }
+    let buf = unsafe { &mut *addr_of_mut!(ARGS) };
+    let mut used = 0;
+    let mut argv = [(0, 0); ARGC_MAX];
+    let mut envp = [(0, 0); ARGC_MAX];
+    let argc = strings(lx, root, a[1], buf, &mut used, &mut argv)?;
+    let envc = strings(lx, root, a[2], buf, &mut used, &mut envp)?;
+    let buf: &[u8] = buf;
+    let mut args: [&[u8]; ARGC_MAX] = [b""; ARGC_MAX];
+    let mut env: [&[u8]; ARGC_MAX] = [b""; ARGC_MAX];
+    for i in 0..argc {
+        args[i] = &buf[argv[i].0..argv[i].0 + argv[i].1];
+    }
+    for i in 0..envc {
+        env[i] = &buf[envp[i].0..envp[i].0 + envp[i].1];
+    }
+    let new = super::load_args(&path, &img, &s.cwd, &args[..argc], &env[..envc]).map_err(|e| match e {
+        LoadError::OutOfMemory => -ENOMEM,
+        LoadError::ReadError => -ENOEXEC,
+    })?;
+    // No way back from here: the old program goes.
+    // SAFETY: made by `load_args`.
+    let nlx = unsafe { &mut *(new.linux as *mut Lx) };
+    nlx.fds = lx.fds;
+    nlx.fds.close_on_exec();
+    nlx.leader = lx.leader;
+    nlx.group = lx.group;
+    clear_tid()[sched::current_slot()] = 0;
+    sched::stop_siblings(s.linux, Outcome::Stopped);
+    let name = ps.rsplit('/').next().unwrap_or(ps);
+    let old = sched::replace_space(new, name);
+    if super::release(old.linux) {
+        process::destroy(&old);
+    }
+    *r = Regs { rip: new.entry, cs: r.cs, rflags: 0x202, rsp: new.start_rsp, ss: r.ss, ..ZERO };
+    Ok(0)
+}
+
+const ZERO: Regs = Regs {
+    r15: 0, r14: 0, r13: 0, r12: 0, r11: 0, r10: 0, r9: 0, r8: 0, rbp: 0, rdi: 0, rsi: 0, rdx: 0, rcx: 0,
+    rbx: 0, rax: 0, rip: 0, cs: 0, rflags: 0, rsp: 0, ss: 0,
+};
+
+/// The `wait4` status of a child that ended with `o`.
+fn status(o: Outcome) -> (u32, bool) {
+    match o {
+        Outcome::Exited(c) => (((c & 0xff) as u32) << 8, true),
+        Outcome::Crashed { name: "invalid opcode", .. } => (4, false),
+        Outcome::Crashed { name: "divide error", .. } => (8, false),
+        Outcome::Crashed { .. } => (11, false),
+        Outcome::OutOfMemory | Outcome::Stopped => (9, false),
+    }
+}
+
+pub fn getppid(lx: &Lx) -> i64 {
+    sched::slot_of(lx.leader).map_or(1, sched::parent_id) as i64
+}
+
+fn reap(lx: &Lx, pid: Option<u32>, nohang: bool) -> Result<Option<(u32, Outcome)>, i64> {
+    match sched::wait_child(lx.leader, pid, !nohang) {
+        WaitChild::Done(id, o) => Ok(Some((id, o))),
+        WaitChild::Running | WaitChild::Blocked => Ok(None),
+        WaitChild::NoChild => Err(-ECHILD),
+    }
+}
+
+pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let pid = a[0] as i32;
+    let pid = (pid > 0).then_some(pid as u32);
+    if a[1] != 0 {
+        user(lx, root, a[1], 4, true).ok_or(-EFAULT)?;
+    }
+    if a[3] != 0 {
+        user(lx, root, a[3], 144, true).ok_or(-EFAULT)?.fill(0);
+    }
+    let Some((id, o)) = reap(lx, pid, a[2] & 1 != 0)? else { return Ok(0) };
+    if a[1] != 0 {
+        put_u32(lx, root, a[1], status(o).0)?;
+    }
+    Ok(id as i64)
+}
+
+pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let pid = match a[0] {
+        0 | 2 => None,
+        1 => Some(a[1] as u32),
+        _ => return Err(-EINVAL),
+    };
+    if a[3] & 4 == 0 {
+        return Err(-EINVAL); // only WEXITED
+    }
+    if a[2] != 0 {
+        user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.fill(0);
+    }
+    let Some((id, o)) = reap(lx, pid, a[3] & 1 != 0)? else { return Ok(0) };
+    if a[2] != 0 {
+        let (st, exited) = status(o);
+        let info = user(lx, root, a[2], 128, true).ok_or(-EFAULT)?;
+        info[0..4].copy_from_slice(&17u32.to_le_bytes()); // SIGCHLD
+        info[8..12].copy_from_slice(&(if exited { 1u32 } else { 2 }).to_le_bytes());
+        info[16..20].copy_from_slice(&id.to_le_bytes());
+        info[20..24].copy_from_slice(&abi::UID.to_le_bytes());
+        info[24..28].copy_from_slice(&(if exited { st >> 8 } else { st }).to_le_bytes());
+    }
+    Ok(0)
+}

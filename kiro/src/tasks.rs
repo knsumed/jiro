@@ -7,7 +7,7 @@
 //! never reused, so `wait 3` or `stop 3` can't reach a later program that
 //! happens to get the same slot.
 
-pub const MAX_TASKS: usize = 16;
+pub const MAX_TASKS: usize = 64;
 /// The slot of jsh.
 pub const JSH: usize = 0;
 pub const NAME_MAX: usize = 32;
@@ -43,6 +43,8 @@ pub struct Wake {
     pub until: Option<u64>,
     /// The task with this id ended.
     pub task: Option<u32>,
+    /// A child of the task in this slot ended (a Linux `wait4`).
+    pub child: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,13 +72,16 @@ pub struct Task {
     pub result: Option<Outcome>,
     /// When it started, in ms since boot (set by the scheduler).
     pub started: u64,
+    /// A thread of a Linux program (its parent is the main thread): freed
+    /// as soon as it ends, never reported.
+    pub thread: bool,
     name: [u8; NAME_MAX],
     name_len: usize,
 }
 
 impl Task {
     const FREE: Task =
-        Task { state: State::Free, id: 0, parent: JSH, group: 0, background: false, result: None, started: 0, name: [0; NAME_MAX], name_len: 0 };
+        Task { state: State::Free, id: 0, parent: JSH, group: 0, background: false, result: None, started: 0, thread: false, name: [0; NAME_MAX], name_len: 0 };
 
     pub fn name(&self) -> &str {
         core::str::from_utf8(&self.name[..self.name_len]).unwrap_or("?")
@@ -92,6 +97,19 @@ pub enum Ended {
     Report,
     /// Kept until its parent waits for it (or ends).
     Kept,
+}
+
+/// The answer to `wait_child`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitChild {
+    /// This child had ended (its slot is now free).
+    Done(u32, Outcome),
+    /// The waiter is now blocked until a child ends.
+    Blocked,
+    /// Children live, none has ended, and the waiter would not block.
+    Running,
+    /// No such child.
+    NoChild,
 }
 
 /// The answer to `wait`, right away.
@@ -144,6 +162,20 @@ impl Table {
         t.name_len = n;
         self.tasks[slot] = t;
         Some((slot, id))
+    }
+
+    /// Takes a free slot for a new thread of the program whose main
+    /// thread is `leader`.
+    pub fn spawn_thread(&mut self, leader: usize, name: &str) -> Option<(usize, u32)> {
+        let (slot, id) = self.spawn(leader, name, false)?;
+        self.tasks[slot].thread = true;
+        Some((slot, id))
+    }
+
+    pub fn set_name(&mut self, slot: usize, name: &str) {
+        let n = name.len().min(NAME_MAX);
+        self.tasks[slot].name[..n].copy_from_slice(&name.as_bytes()[..n]);
+        self.tasks[slot].name_len = n;
     }
 
     pub fn set_started(&mut self, slot: usize, now: u64) {
@@ -213,7 +245,16 @@ impl Table {
     /// children are freed and its running ones become background tasks.
     pub fn end(&mut self, slot: usize, outcome: Outcome) -> Ended {
         let id = self.tasks[slot].id;
+        let parent = self.tasks[slot].parent;
+        let thread = self.tasks[slot].thread;
         self.tasks[slot].state = State::Ended(outcome);
+        if !thread {
+            for t in self.tasks.iter_mut() {
+                if matches!(t.state, State::Blocked(w) if w.child == Some(parent)) {
+                    t.state = State::Ready;
+                }
+            }
+        }
         let mut collected = false;
         for t in self.tasks.iter_mut() {
             if matches!(t.state, State::Blocked(w) if w.task == Some(id)) {
@@ -232,7 +273,7 @@ impl Table {
                 }
             }
         }
-        if collected {
+        if collected || thread {
             self.tasks[slot] = Task::FREE;
             Ended::Collected
         } else if self.tasks[slot].background {
@@ -255,6 +296,32 @@ impl Table {
         }
         self.block(slot, Wake { task: Some(id), ..Wake::default() });
         WaitNow::Blocked
+    }
+
+    /// A Linux `wait4`: `waiter` waits for a child of `parent` (its main
+    /// thread): `id`, or any. Threads are not children.
+    pub fn wait_child(&mut self, parent: usize, waiter: usize, id: Option<u32>, block: bool) -> WaitChild {
+        let mut live = false;
+        for s in 1..MAX_TASKS {
+            let t = &self.tasks[s];
+            if t.state == State::Free || t.parent != parent || t.thread || s == parent || id.is_some_and(|i| i != t.id) {
+                continue;
+            }
+            if let State::Ended(outcome) = t.state {
+                let id = t.id;
+                self.tasks[s] = Task::FREE;
+                return WaitChild::Done(id, outcome);
+            }
+            live = true;
+        }
+        if !live {
+            WaitChild::NoChild
+        } else if block {
+            self.block(waiter, Wake { child: Some(parent), ..Wake::default() });
+            WaitChild::Blocked
+        } else {
+            WaitChild::Running
+        }
     }
 
     /// The live tasks started by `slot`, by its children and so on, each
@@ -480,6 +547,50 @@ mod tests {
         t.end(s, Outcome::Exited(0));
         assert_eq!(t.find_live(id), None);
         assert_eq!(t.find(id), Some(s));
+    }
+
+    #[test]
+    fn threads_end_quietly() {
+        let mut t = Table::new();
+        let (p, _) = ready(&mut t, JSH, "p", false);
+        let (th, _) = t.spawn_thread(p, "p").unwrap();
+        t.set_ready(th);
+        assert_eq!(t.get(th).group, t.get(p).group);
+        assert_eq!(t.wait_child(p, p, None, false), WaitChild::NoChild, "a thread is no child");
+        let mut out = [0; MAX_TASKS];
+        assert_eq!(t.descendants(p, &mut out), 1, "but stopping p stops it");
+        assert_eq!(t.end(th, Outcome::Exited(0)), Ended::Collected);
+        assert_eq!(t.get(th).state, State::Free);
+    }
+
+    #[test]
+    fn waiting_for_any_child() {
+        let mut t = Table::new();
+        let (p, _) = ready(&mut t, JSH, "p", false);
+        let (th, _) = t.spawn_thread(p, "p").unwrap();
+        t.set_ready(th);
+        let (a, aid) = ready(&mut t, p, "a", false);
+        let (b, bid) = ready(&mut t, p, "b", false);
+        assert_eq!(t.wait_child(p, th, None, false), WaitChild::Running);
+        assert_eq!(t.wait_child(p, th, None, true), WaitChild::Blocked);
+        assert_eq!(t.get(th).state, State::Blocked(Wake { child: Some(p), ..Wake::default() }));
+        assert_eq!(t.end(b, Outcome::Exited(4)), Ended::Kept);
+        assert_eq!(t.get(th).state, State::Ready, "a child's end wakes the waiting thread");
+        assert_eq!(t.wait_child(p, th, Some(aid), false), WaitChild::Running, "a is still running");
+        assert_eq!(t.wait_child(p, th, None, false), WaitChild::Done(bid, Outcome::Exited(4)));
+        assert_eq!(t.get(b).state, State::Free);
+        t.end(a, Outcome::Stopped);
+        assert_eq!(t.wait_child(p, p, Some(aid), true), WaitChild::Done(aid, Outcome::Stopped));
+        assert_eq!(t.wait_child(p, p, None, true), WaitChild::NoChild);
+        assert_eq!(t.get(p).state, State::Ready);
+    }
+
+    #[test]
+    fn renaming() {
+        let mut t = Table::new();
+        let (p, _) = ready(&mut t, JSH, "p", false);
+        t.set_name(p, "sh");
+        assert_eq!(t.get(p).name(), "sh");
     }
 
     #[test]

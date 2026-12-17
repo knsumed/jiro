@@ -106,10 +106,42 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             .expect("cannot map memory");
         page += PAGE;
     }
+    // Memory past the identity map: programs' pages, which kiro reaches
+    // through 2 MiB pages at PHYS_BASE.
+    const HUGE: u64 = kiro::memory::paging::HUGE_PAGE;
+    let mut high = [MemRegion { base: 0, len: 0, kind: 0, attrs: 0 }; 64];
+    let mut n = 0;
+    for r in regions.iter().filter(|r| r.kind == USABLE) {
+        let start = r.base.max(limit).div_ceil(HUGE) * HUGE;
+        let end = r.base.saturating_add(r.len) / HUGE * HUGE;
+        if start >= end || n == high.len() {
+            continue;
+        }
+        let mut at = start;
+        while at < end {
+            if tables.map_huge(&mut mem, &mut frames, kiro::memory::PHYS_BASE + at, at, WRITABLE).is_err() {
+                break;
+            }
+            at += HUGE;
+        }
+        high[n] = MemRegion { base: start, len: at - start, kind: USABLE, attrs: 0 };
+        n += 1;
+    }
+    for r in regions.iter().filter(|r| r.kind != USABLE) {
+        if n < high.len() {
+            high[n] = *r;
+            n += 1;
+        }
+    }
+    frames.set_high(FrameAllocator::new(&high[..n], limit, u64::MAX), kiro::memory::PHYS_BASE);
     unsafe { arch::load_cr3(tables.root()) };
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);
+    let (_, high_frames) = frames.high_counts();
+    if high_frames > 0 {
+        let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
+    }
     let (files, mounted) = disk::mount(&mut frames, extra.files, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
     let installed = matches!(mounted, disk::Mounted::Partition);

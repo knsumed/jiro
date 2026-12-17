@@ -14,8 +14,9 @@ use core::ptr::addr_of_mut;
 
 use kiro::fs::Path;
 use kiro::jsh::Program;
-use kiro::tasks::{Ended, Outcome, State, Table, WaitNow, Wake, JSH, MAX_TASKS};
+use kiro::tasks::{Ended, Outcome, State, Table, WaitChild, WaitNow, Wake, JSH, MAX_TASKS};
 
+use crate::arch::syscall64::Regs;
 use crate::arch::{self, gdt, irq, pit, switch};
 use crate::console::ProgramOut;
 use crate::process::{self, LoadError, Space};
@@ -121,6 +122,103 @@ pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, Spa
             })
         }
     }
+}
+
+/// Starts a copy of the running program (a Linux thread or fork) in a new
+/// task under `parent`, in `space`, going back to ring 3 with `regs` and
+/// its FS base at `fs_base`. Its x87 and SSE registers are the caller's.
+pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_base: u64) -> Result<(usize, u32), SpawnError> {
+    let name = table().get(current()).name();
+    let mut n = [0u8; kiro::tasks::NAME_MAX];
+    let len = name.len();
+    n[..len].copy_from_slice(name.as_bytes());
+    let name = core::str::from_utf8(&n[..len]).unwrap_or("?");
+    let t = table();
+    let (slot, id) = if thread { t.spawn_thread(parent, name) } else { t.spawn(parent, name, false) }.ok_or(SpawnError::TooMany)?;
+    t.set_started(slot, now_ms());
+    let s = &mut slots()[slot];
+    // SAFETY: the slot's own buffer; fxsave only stores.
+    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
+    s.fs_base = fs_base;
+    // SAFETY: the slot's own kernel stack, unused while the slot was free.
+    s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
+    s.space = Some(space);
+    t.set_ready(slot);
+    Ok((slot, id))
+}
+
+/// The running task's slot.
+pub fn current_slot() -> usize {
+    current()
+}
+
+/// The slot of the live task `id`.
+pub fn slot_of(id: u32) -> Option<usize> {
+    table().find_live(id)
+}
+
+/// The id of the task jsh started the running one under.
+pub fn current_group() -> u32 {
+    table().get(current()).group
+}
+
+/// The id of the parent of the task in `slot` (1 for jsh: Linux
+/// programs expect init there).
+pub fn parent_id(slot: usize) -> u32 {
+    let p = table().get(slot).parent;
+    if p == JSH { 1 } else { table().get(p).id }
+}
+
+/// The running task waits until `wake_slot` or the time `until` (ms).
+pub fn block(until: Option<u64>) {
+    table().block(current(), Wake { until, ..Wake::default() });
+    schedule();
+}
+
+pub fn wake_slot(slot: usize) {
+    table().wake(slot);
+}
+
+/// The running task (a Linux thread of the program whose main thread is
+/// task `leader`) waits for a child of it: `id` or any.
+pub fn wait_child(leader: u32, id: Option<u32>, block: bool) -> WaitChild {
+    loop {
+        // Again each time: the main thread may have ended meanwhile.
+        let Some(parent) = table().find_live(leader) else { return WaitChild::NoChild };
+        match table().wait_child(parent, current(), id, block) {
+            WaitChild::Blocked => schedule(),
+            other => return other,
+        }
+    }
+}
+
+/// Ends the other threads of the running Linux program (those sharing its
+/// state at `linux`), each with `outcome`.
+pub fn stop_siblings(linux: u64, outcome: Outcome) {
+    let me = current();
+    for slot in 1..MAX_TASKS {
+        let same = slots()[slot].space.is_some_and(|s| s.linux == linux);
+        if slot != me && same && !matches!(table().get(slot).state, State::Free | State::Ended(_)) {
+            let _ = finish(slot, outcome);
+        }
+    }
+}
+
+/// Gives the running task a new address space (Linux `execve`): returns
+/// the old one, no longer loaded. Its FS base and x87/SSE registers start
+/// clean; its name becomes `name`.
+pub fn replace_space(new: Space, name: &str) -> Space {
+    let s = &mut slots()[current()];
+    unsafe { arch::load_cr3(new.root) };
+    let old = s.space.replace(new).expect("exec without a space");
+    s.fs_base = 0;
+    unsafe {
+        arch::wrmsr(arch::FS_BASE, 0);
+        let clean = FPU_CLEAN;
+        core::arch::asm!("fxrstor64 [{}]", in(reg) clean.0.as_ptr(), options(nostack));
+    }
+    table().set_name(current(), name);
+    old
 }
 
 /// Runs the next ready task (the current one if it is the only one), or
@@ -277,14 +375,27 @@ pub fn end_current(outcome: Outcome) -> ! {
 
 /// Called by the exception handler when a program faults.
 pub fn crashed(name: &'static str, rip: u64, cr2: u64) -> ! {
-    end_current(Outcome::Crashed { name, rip, cr2 })
+    end_process(Outcome::Crashed { name, rip, cr2 })
+}
+
+/// Ends the running program with `outcome`: all its threads if it is a
+/// Linux program.
+pub fn end_process(outcome: Outcome) -> ! {
+    if let Some(linux) = slots()[current()].space.map(|s| s.linux).filter(|&l| l != 0) {
+        stop_siblings(linux, outcome);
+    }
+    end_current(outcome)
 }
 
 /// Frees a task's memory and records how it ended. True if jsh reported it.
 fn finish(slot: usize, outcome: Outcome) -> bool {
     if let Some(space) = slots()[slot].space.take() {
-        process::destroy(&space);
+        // Threads share their program's space: the last one frees it.
+        if space.linux == 0 || crate::lx::release(space.linux) {
+            process::destroy(&space);
+        }
     }
+    crate::lx::ended(slot);
     let t = *table().get(slot);
     if hajime::is_service(t.id) {
         // What a service started ends with it, so restarts can't pile up.
@@ -322,8 +433,7 @@ pub fn stop(id: u32) -> Result<(), StopError> {
     if id == 0 {
         return Err(StopError::Jsh);
     }
-    let slot = table().find_live(id).ok_or(StopError::NoSuchTask)?;
-    assert!(slot != current());
+    let slot = table().find_live(id).filter(|&s| s != current()).ok_or(StopError::NoSuchTask)?;
     // Its descendants first, so a program that keeps starting copies of
     // itself can't refill the table.
     stop_below(slot);
@@ -334,14 +444,33 @@ pub fn stop(id: u32) -> Result<(), StopError> {
     Ok(())
 }
 
+/// The group of the live task `id` (the task jsh started it under).
+pub fn group_of(id: u32) -> Option<u32> {
+    table().find_live(id).map(|s| table().get(s).group)
+}
+
+/// Stops every task of `group` but the running one.
+pub fn stop_group(group: u32) {
+    let me = current();
+    for slot in 1..MAX_TASKS {
+        let t = *table().get(slot);
+        if slot != me && t.group == group && !matches!(t.state, State::Free | State::Ended(_)) {
+            let _ = finish(slot, Outcome::Stopped);
+        }
+    }
+}
+
 /// Stops every task `slot` started (and what they started), each before
 /// its parent.
 fn stop_below(slot: usize) {
     let mut below = [0; MAX_TASKS];
     let n = table().descendants(slot, &mut below);
     for &s in &below[..n] {
-        assert!(s != current());
-        let _ = finish(s, Outcome::Stopped);
+        // The running task may be below (a Linux child killing its
+        // parent): it ends by itself, after.
+        if s != current() {
+            let _ = finish(s, Outcome::Stopped);
+        }
     }
 }
 
@@ -353,7 +482,7 @@ pub fn list(out: &mut impl Write) {
             _ if slot == current() => "running",
             State::Ready => "ready",
             State::Blocked(w) if w.until.is_some() => "sleeping",
-            State::Blocked(w) if w.task.is_some() => "waiting",
+            State::Blocked(w) if w.task.is_some() || w.child.is_some() => "waiting",
             State::Blocked(_) => "blocked",
             State::Ended(_) => "ended",
             State::Free => continue,

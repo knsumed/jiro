@@ -20,7 +20,7 @@ const FMASK: u32 = 0xC000_0084;
 /// The registers of a program at a system call or an exception, lowest
 /// address first (the order the stubs push them).
 #[repr(C)]
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Regs {
     pub r15: u64,
     pub r14: u64,

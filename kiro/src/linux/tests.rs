@@ -61,9 +61,48 @@ fn elf_static_pie_is_read() {
 }
 
 #[test]
+fn elf_dynamic_programs_name_their_loader() {
+    let img = elf::parse(&header(3, Some(3)), SIZE).unwrap();
+    assert_eq!(img.interp, Some((0x300, 0x1c)));
+    assert_eq!(elf::parse(&header(3, None), SIZE).unwrap().interp, None);
+    let lib = elf::parse_at(&header(3, None), SIZE, INTERP_BASE).unwrap();
+    assert_eq!(lib.entry, INTERP_BASE + 0x1040);
+    assert_eq!(lib.loads()[0].vaddr, INTERP_BASE);
+    let mut long = header(3, Some(3));
+    long[64 + 5 * 56 + 32..64 + 5 * 56 + 40].copy_from_slice(&(elf::INTERP_MAX + 1).to_le_bytes());
+    assert_eq!(elf::parse(&long, SIZE), Err(ElfError::Bad));
+}
+
+#[test]
+fn libraries_are_in_jiro_system_lib() {
+    let cwd = Path::from_str("/jiro/home").unwrap();
+    let lib = |p: &str| match abi::path(&cwd, p.as_bytes()) {
+        Ok(Target::Jiro(p)) => p.as_str().to_string(),
+        other => panic!("{:?}", other),
+    };
+    assert_eq!(lib("/lib/ld-musl-x86_64.so.1"), "/jiro/system/lib/ld-musl-x86_64.so.1");
+    assert_eq!(lib("/usr/lib/libgreet.so"), "/jiro/system/lib/libgreet.so");
+    assert_eq!(lib("/usr/local/lib"), "/jiro/system/lib");
+    assert_eq!(lib("/library/x"), "/library/x");
+    assert_eq!(lib("/lib/../jiro/home/a"), "/jiro/home/a", "resolved before");
+}
+
+#[test]
+fn fds_close_on_exec() {
+    let mut f = Fds::new();
+    let p = f.open(Fd::Pipe { id: 3, gen: 1, write: true, nonblock: false }, true).unwrap();
+    let q = f.open(Fd::Null, false).unwrap();
+    assert_eq!(f.all().count(), 5);
+    f.close_on_exec();
+    assert!(f.get(p).is_none());
+    assert_eq!(f.get(q), Some(&mut Fd::Null));
+    assert_eq!(f.all().count(), 4);
+}
+
+#[test]
 fn elf_refusals() {
     assert_eq!(elf::parse(&header(2, None), SIZE), Err(ElfError::FixedAddress));
-    assert_eq!(elf::parse(&header(3, Some(3)), SIZE), Err(ElfError::Dynamic));
+    assert_eq!(elf::parse(&header(3, Some(3)), 0x30c), Err(ElfError::Bad), "loader path past the end");
     let mut arm = header(3, None);
     arm[18] = 183;
     assert_eq!(elf::parse(&arm, SIZE), Err(ElfError::NotX86_64));

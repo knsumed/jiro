@@ -9,6 +9,11 @@ pub const WRITABLE: u64 = 2;
 pub const USER: u64 = 4;
 /// Device memory: no caching (write-through and cache-disable).
 pub const NO_CACHE: u64 = 0x18;
+/// A 2 MiB page (in a page directory entry).
+pub const HUGE: u64 = 0x80;
+pub const HUGE_PAGE: u64 = 2 << 20;
+/// The first PML4 entry of the kernel half; programs' memory is below.
+pub const KERNEL_HALF: usize = 256;
 
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -50,7 +55,7 @@ impl PageTables {
     /// the top level. PML4[0] -> PDPT[0] is the kernel's and is kept.
     /// These tables must not be loaded.
     pub fn destroy_user(self, mem: &mut impl PhysMem, fa: &mut FrameAllocator) {
-        for i4 in 0..512 {
+        for i4 in 0..KERNEL_HALF {
             let e4 = mem.table(self.root)[i4];
             if e4 & PRESENT == 0 {
                 continue;
@@ -117,6 +122,34 @@ impl PageTables {
             return Err(MapError::AlreadyMapped);
         }
         pt[i] = phys | flags | PRESENT;
+        Ok(())
+    }
+
+    /// Maps the 2 MiB page at `virt` to `phys` for kiro only (its tables
+    /// carry no USER right).
+    pub fn map_huge(&mut self, mem: &mut impl PhysMem, fa: &mut FrameAllocator, virt: u64, phys: u64, flags: u64) -> Result<(), MapError> {
+        if virt % HUGE_PAGE != 0 || phys % HUGE_PAGE != 0 {
+            return Err(MapError::Unaligned);
+        }
+        let mut table = self.root;
+        for level in [3, 2] {
+            let i = index(virt, level);
+            let entry = mem.table(table)[i];
+            table = if entry & PRESENT != 0 {
+                entry & ADDR_MASK
+            } else {
+                let next = fa.alloc().ok_or(MapError::OutOfFrames)?;
+                *mem.table(next) = [0; 512];
+                mem.table(table)[i] = next | PRESENT | WRITABLE;
+                next
+            };
+        }
+        let pd = mem.table(table);
+        let i = index(virt, 1);
+        if pd[i] & PRESENT != 0 {
+            return Err(MapError::AlreadyMapped);
+        }
+        pd[i] = phys | flags | HUGE | PRESENT;
         Ok(())
     }
 
@@ -399,6 +432,24 @@ mod tests {
         // The PT goes; the PD under PML4[0]/PDPT[0] stays.
         assert_eq!(t.prune(&mut mem, &mut fa, 0x20_0000), 1);
         assert_ne!(t.entry_flags(&mut mem, 0x20_0000)[1] & PRESENT, 0);
+    }
+
+    #[test]
+    fn huge_pages_for_kiro_only_and_kept() {
+        let (mut mem, mut fa, mut t) = setup(64);
+        let virt = 0xFFFF_8000_4000_0000u64;
+        assert_eq!(t.map_huge(&mut mem, &mut fa, virt + PAGE, 0, WRITABLE), Err(MapError::Unaligned));
+        t.map_huge(&mut mem, &mut fa, virt, 0x4000_0000, WRITABLE).unwrap();
+        t.map_huge(&mut mem, &mut fa, virt + HUGE_PAGE, 0x4020_0000, WRITABLE).unwrap();
+        assert_eq!(t.map_huge(&mut mem, &mut fa, virt, 0, WRITABLE), Err(MapError::AlreadyMapped));
+        let e4 = mem.table(t.root())[KERNEL_HALF];
+        assert_eq!(e4 & USER, 0, "programs can't reach it");
+        let pd = mem.table(e4 & ADDR_MASK)[1] & ADDR_MASK;
+        assert_eq!(mem.table(pd)[1], 0x4020_0000 | WRITABLE | HUGE | PRESENT);
+        let before = fa.free_count();
+        let root = t.root();
+        PageTables::from_root(root).destroy_user(&mut mem, &mut fa);
+        assert_eq!(fa.free_count(), before + 1, "only the root: the kernel half is shared");
     }
 
     #[test]

@@ -111,6 +111,7 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         Fd::Zero => meta(Target::Zero),
         Fd::Random => meta(Target::Random),
         Fd::File { path, .. } | Fd::Dir { path, .. } => meta(Target::Jiro(path)),
+        Fd::Pipe { id, write, .. } => Ok(Meta { kind: Kind::Fifo, size: 0, ino: 0x1000 + id as u64, writable: write, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Free => Err(-EBADF),
     }
 }
@@ -179,6 +180,9 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
     match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::Tty if at.is_some() => Err(-ESPIPE),
         Fd::Tty => super::tty::read(lx, root, buf, len),
+        Fd::Pipe { .. } if at.is_some() => Err(-ESPIPE),
+        Fd::Pipe { write: true, .. } => Err(-EBADF),
+        Fd::Pipe { id, gen, nonblock, .. } => super::pipe::read(lx, root, id, gen, nonblock, buf, len),
         Fd::Null => Ok(0),
         Fd::Zero => {
             user(lx, root, buf, len, true).ok_or(-EFAULT)?.fill(0);
@@ -232,15 +236,32 @@ fn write_at(path: &str, at: u64, data: &[u8]) -> Result<(), i64> {
 pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64>) -> Result<i64, i64> {
     let len = len.min(IO_MAX);
     let f = *lx.fds.get(fd).ok_or(-EBADF)?;
+    match f {
+        Fd::Pipe { .. } if at.is_some() => return Err(-ESPIPE),
+        Fd::Pipe { write: false, .. } => return Err(-EBADF),
+        Fd::Pipe { id, gen, nonblock, .. } => return super::pipe::write(lx, root, id, gen, nonblock, buf, len),
+        _ => {}
+    }
     let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
     match f {
         Fd::Tty if at.is_some() => Err(-ESPIPE),
         Fd::Tty => {
-            super::tty::write(data);
+            // jyu lets other tasks run while it writes, and one of them may
+            // unmap the buffer: copy it a piece at a time, checked each time.
+            let (mut done, mut escape) = (0, false);
+            let mut piece = [0u8; 1024];
+            while done < len {
+                let n = (len - done).min(piece.len() as u64);
+                let src = user(lx, root, buf + done, n, false).ok_or(-EFAULT)?;
+                piece[..n as usize].copy_from_slice(src);
+                super::tty::write(&piece[..n as usize], &mut escape);
+                done += n;
+            }
+            let _ = data;
             Ok(len as i64)
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
-        Fd::Dir { .. } => Err(-EBADF),
+        Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
         Fd::File { flags, .. } if flags & O_ACCMODE == O_RDONLY => Err(-EBADF),
         Fd::File { path, pos, flags } => {
             let p = path.as_str();
@@ -519,7 +540,9 @@ pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<
     if !(0..MAX_FDS as i64).contains(&new) {
         return Err(-EBADF);
     }
-    lx.fds.dup(old, Some(new), flags & O_CLOEXEC as u64 != 0).ok_or(-EBADF)
+    let r = lx.fds.dup(old, Some(new), flags & O_CLOEXEC as u64 != 0).ok_or(-EBADF);
+    super::pipe::collect();
+    r
 }
 
 pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
@@ -533,12 +556,15 @@ pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
         }
         3 => Ok(match f {
             Fd::File { flags, .. } => (flags & (O_ACCMODE | O_APPEND)) as i64,
+            Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
             _ => O_RDWR as i64,
         }),
         4 => {
-            if let Some(Fd::File { flags, .. }) = lx.fds.get(fd) {
-                *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND);
+            match lx.fds.get(fd) {
+                Some(Fd::File { flags, .. }) => *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND),
+                Some(Fd::Pipe { nonblock, .. }) => *nonblock = arg & 0o4000 != 0,
+                _ => {}
             }
             Ok(0)
         }
@@ -558,33 +584,69 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
     match req {
         0x5401 => put(&termios()),
         0x5413 => put(&winsize(kiro::screen::HEIGHT as u16, kiro::screen::WIDTH as u16)),
-        0x540F => put(&(sched::current_id() as i32).to_le_bytes()),
+        0x540F => put(&(sched::current_group() as i32).to_le_bytes()),
         0x5402..=0x5404 | 0x5410 | 0x5414 | 0x5421 => Ok(0),
         _ => Err(-ENOTTY),
     }
 }
 
-pub fn poll(lx: &mut Lx, root: u64, fds: u64, n: u64) -> Result<i64, i64> {
+/// `poll`: waits until one of the files is ready, or `timeout` ms (none:
+/// forever). jyu and files are always ready; pipes when they have data,
+/// room, or a closed end.
+pub fn poll(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) -> Result<i64, i64> {
+    let r = poll_inner(lx, root, fds, n, timeout);
+    super::pipe::ended(sched::current_slot());
+    r
+}
+
+fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) -> Result<i64, i64> {
     if n > MAX_FDS as u64 * 4 {
         return Err(-EINVAL);
     }
-    let mut ready = 0;
-    for i in 0..n {
-        let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
-        let fd = i32::from_le_bytes(e[0..4].try_into().unwrap()) as i64;
-        let events = i16::from_le_bytes(e[4..6].try_into().unwrap());
-        let revents: i16 = if fd < 0 {
-            0
-        } else if lx.fds.get(fd).is_none() {
-            0x20 // POLLNVAL
-        } else {
-            events & (1 | 4) // POLLIN, POLLOUT
-        };
-        let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
-        e[6..8].copy_from_slice(&revents.to_le_bytes());
-        if revents != 0 {
-            ready += 1;
+    let until = timeout.map(|t| sched::now_ms().saturating_add(t));
+    loop {
+        let mut ready = 0;
+        for i in 0..n {
+            let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
+            let fd = i32::from_le_bytes(e[0..4].try_into().unwrap()) as i64;
+            let events = i16::from_le_bytes(e[4..6].try_into().unwrap());
+            let revents: i16 = if fd < 0 {
+                0
+            } else {
+                match lx.fds.get(fd) {
+                    None => 0x20, // POLLNVAL
+                    Some(Fd::Pipe { id, gen, write, .. }) => {
+                        let (id, gen, write) = (*id, *gen, *write);
+                        let r = super::pipe::events(id, gen, write);
+                        if r & (events | 0x18) == 0 {
+                            super::pipe::watch(id);
+                        }
+                        r & (events | 0x18)
+                    }
+                    Some(_) => events & (1 | 4), // POLLIN, POLLOUT
+                }
+            };
+            let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
+            e[6..8].copy_from_slice(&revents.to_le_bytes());
+            if revents != 0 {
+                ready += 1;
+            }
         }
+        if ready > 0 || until.is_some_and(|u| u <= sched::now_ms()) {
+            return Ok(ready);
+        }
+        sched::block(until);
+        super::pipe::ended(sched::current_slot());
     }
-    Ok(ready)
+}
+
+/// `ppoll`: `poll` with a `timespec` (null: forever).
+pub fn ppoll(lx: &mut Lx, root: u64, fds: u64, n: u64, ts: u64) -> Result<i64, i64> {
+    let timeout = if ts == 0 {
+        None
+    } else {
+        let b: [u8; 16] = user(lx, root, ts, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
+        Some(read_timespec(&b).ok_or(-EINVAL)?.div_ceil(1_000_000))
+    };
+    poll(lx, root, fds, n, timeout)
 }

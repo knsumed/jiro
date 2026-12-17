@@ -4,6 +4,9 @@ pub mod frames;
 pub mod paging;
 
 pub const PAGE: u64 = 4096;
+/// Where kiro sees the memory past its identity map (kernel half, 2 MiB
+/// pages): `PHYS_BASE + address`.
+pub const PHYS_BASE: u64 = 0xFFFF_8000_0000_0000;
 
 /// One entry of the BIOS (E820) memory map, as jiro-boot stores it.
 #[repr(C)]
