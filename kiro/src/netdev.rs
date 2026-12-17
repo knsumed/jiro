@@ -4,6 +4,12 @@
 //! start an operation, then sleep a tick at a time until it is done. Both
 //! run in kiro with interrupts off, never in the middle of each other (the
 //! timer only fires in ring 3 or while kiro is idle), as for sound.
+//!
+//! jiro programs hold at most 4 connections (handles 0 to 3, each with its
+//! TLS client); Linux programs reach the stack through `lx::inet`, which
+//! hears after each poll that something may have changed. Each TCP socket
+//! slot of the stack gets its 80 KiB of rings from the frames the first
+//! time it is needed, and keeps them.
 
 use core::fmt::Write;
 use core::mem::MaybeUninit;
@@ -18,7 +24,8 @@ use kiro::x509;
 use crate::e1000::E1000;
 use crate::sched;
 
-/// Sockets a stack has (kiro::net): who owns each.
+/// Connections jiro programs may hold at once: who owns each, and its
+/// socket in the stack.
 const SOCKETS: usize = 4;
 /// How long a program waits for a connection or a reply, at most.
 const WAIT_MS: u64 = 20_000;
@@ -26,6 +33,9 @@ const WAIT_MS: u64 = 20_000;
 static mut CARD: Option<E1000> = None;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
 static mut OWNERS: [u32; SOCKETS] = [0; SOCKETS];
+static mut SOCKS: [Socket; SOCKETS] = [Socket(0); SOCKETS];
+/// Free frames kept for kiro when a socket slot asks for its rings.
+const RESERVE: u64 = 1024;
 static mut SAID: bool = false;
 
 /// TLS on top of a socket: its client, and whether the socket uses it.
@@ -60,6 +70,11 @@ fn stack() -> Option<&'static mut Stack> {
 
 fn owners() -> &'static mut [u32; SOCKETS] {
     unsafe { &mut *addr_of_mut!(OWNERS) }
+}
+
+/// The stack's socket behind handle `i`.
+fn sock_of(i: usize) -> Socket {
+    unsafe { (*addr_of_mut!(SOCKS))[i] }
 }
 
 fn secure() -> &'static mut [bool; SOCKETS] {
@@ -99,6 +114,28 @@ pub fn config() -> Option<Config> {
     stack()?.config()
 }
 
+/// The stack, for the Linux socket layer (`lx::inet`), and the time.
+pub fn stack_now() -> Option<(&'static mut Stack, u64)> {
+    Some((stack()?, sched::now_ms()))
+}
+
+/// Opens a TCP connection, giving the stack the rings of a socket slot
+/// first if it needs them.
+pub fn tcp_connect(ip: Ip, port: u16) -> Result<Socket, Error> {
+    let st = stack().ok_or(Error::NoNetwork)?;
+    if st.needs_buffer() {
+        let pages = (kiro::net::TCP_BUF as u64).div_ceil(4096);
+        let f = crate::process::frames();
+        if f.free_count() >= RESERVE + pages {
+            if let Some(at) = f.alloc_contiguous(pages) {
+                // SAFETY: frames of its own, identity-mapped, kept for good.
+                st.give_buffer(unsafe { &mut *(at as *mut kiro::net::Buffer) });
+            }
+        }
+    }
+    st.connect(ip, port, sched::now_ms())
+}
+
 /// The most frames one timer tick sends.
 const FRAMES_PER_TICK: usize = 64;
 
@@ -111,6 +148,11 @@ pub fn poll() {
         crate::rng::stir(head ^ f.len() as u64, true);
         stack.receive(f, now)
     });
+    // Datagrams for Linux programs' ports.
+    let mut dgram = [0u8; kiro::net::UDP_MAX];
+    while let Some(r) = stack.udp_take(&mut dgram) {
+        crate::lx::inet::datagram(r.lport, r.src, r.sport, &dgram[..r.len.min(dgram.len())]);
+    }
     let mut out = [0u8; 1514];
     // This runs with interrupts off: whatever the stack wants, a bounded
     // number of frames per tick; the rest goes at the next one.
@@ -120,6 +162,7 @@ pub fn poll() {
             break;
         }
     }
+    crate::lx::inet::changed();
     let said = unsafe { &mut *addr_of_mut!(SAID) };
     if let (false, Some(c)) = (*said, stack.config()) {
         *said = true;
@@ -174,12 +217,13 @@ fn configured() -> Result<(), Error> {
     wait(5000, |s, _| if s.config().is_some() { Poll::Ready(Ok(())) } else { Poll::Pending }, Err(Error::NoNetwork))
 }
 
-fn owned(task: u32, sock: u64) -> Option<Socket> {
+/// Handle `sock` of task `task`, if it holds it.
+fn owned(task: u32, sock: u64) -> Option<usize> {
     let i = usize::try_from(sock).ok().filter(|&i| i < SOCKETS)?;
-    (owners()[i] == task && task != 0).then_some(Socket(i as u8))
+    (owners()[i] == task && task != 0).then_some(i)
 }
 
-/// `connect(host, port)`: a socket number, or an error.
+/// `connect(host, port)`: a handle, or an error.
 pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     let port = u16::try_from(port).ok().filter(|&p| p != 0).ok_or(Error::BadArgument)?;
     configured()?;
@@ -188,18 +232,20 @@ pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
         return Err(Error::Busy);
     }
     let ip = address(host)?;
-    let s = stack().ok_or(Error::NoNetwork)?.connect(ip, port, sched::now_ms())?;
-    owners()[s.0 as usize] = task;
-    secure()[s.0 as usize] = false;
+    let i = owners().iter().position(|&o| o == 0).ok_or(Error::Busy)?;
+    let s = tcp_connect(ip, port)?;
+    owners()[i] = task;
+    unsafe { (*addr_of_mut!(SOCKS))[i] = s };
+    secure()[i] = false;
     let r = wait(WAIT_MS, |st, now| st.connected(s, now), Err(Error::TimedOut));
     if let Err(e) = r {
         if let Some(st) = stack() {
             st.abort(s);
         }
-        owners()[s.0 as usize] = 0;
+        owners()[i] = 0;
         return Err(e);
     }
-    Ok(s.0 as u64)
+    Ok(i as u64)
 }
 
 /// `connect_tls(host, port)`: a socket that speaks TLS 1.3, once the
@@ -216,7 +262,7 @@ pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     let i = sock as usize;
     let mut random = [0u8; 64];
     crate::rng::bytes(&mut random);
-    // SAFETY: i < SOCKETS (a socket number from the stack).
+    // SAFETY: i < SOCKETS (a handle).
     unsafe { Client::init_in_place((addr_of_mut!(CLIENTS) as *mut Client).add(i)) };
     client(i).start(host, &random, crate::rtc::utc().unix());
     random.fill(0);
@@ -243,7 +289,7 @@ pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     );
     unsafe { *addr_of_mut!(HANDSHAKES) -= 1 };
     if let Err(e) = r {
-        let s = Socket(i as u8);
+        let s = sock_of(i);
         if let Some(st) = stack() {
             // The alert the client queued, then a reset.
             let _ = pump(st, i, &[], sched::now_ms());
@@ -269,7 +315,7 @@ fn tls_error(e: tls::Error) -> Error {
 /// to send into TCP, what TCP received into the client (no more than it
 /// has room for, so nothing is lost), then the client's answers out.
 fn pump(st: &mut Stack, i: usize, roots: &[&[u8]], now: u64) -> Result<(), Error> {
-    let s = Socket(i as u8);
+    let s = sock_of(i);
     flush(st, i, now)?;
     let mut buf = [0u8; 2048];
     loop {
@@ -293,7 +339,7 @@ fn pump(st: &mut Stack, i: usize, roots: &[&[u8]], now: u64) -> Result<(), Error
 fn flush(st: &mut Stack, i: usize, now: u64) -> Result<(), Error> {
     let c = client(i);
     while !c.output().is_empty() {
-        let n = st.send(Socket(i as u8), c.output(), now)?;
+        let n = st.send(sock_of(i), c.output(), now)?;
         if n == 0 {
             break;
         }
@@ -355,10 +401,11 @@ fn roots() -> &'static [&'static [u8]] {
 
 /// `send(sock, data)`: waits until all of `data` is queued.
 pub fn send(task: u32, sock: u64, data: &[u8]) -> Result<u64, Error> {
-    let s = owned(task, sock).ok_or(Error::BadArgument)?;
-    if secure()[s.0 as usize] {
-        return send_tls(s.0 as usize, data);
+    let i = owned(task, sock).ok_or(Error::BadArgument)?;
+    if secure()[i] {
+        return send_tls(i, data);
     }
+    let s = sock_of(i);
     let mut done = 0;
     let r = wait(
         WAIT_MS,
@@ -430,10 +477,11 @@ fn receive_tls(i: usize, buf: &mut [u8]) -> Result<u64, Error> {
 
 /// `receive(sock, buf)`: bytes received, 0 at the end.
 pub fn receive(task: u32, sock: u64, buf: &mut [u8]) -> Result<u64, Error> {
-    let s = owned(task, sock).ok_or(Error::BadArgument)?;
-    if secure()[s.0 as usize] {
-        return receive_tls(s.0 as usize, buf);
+    let i = owned(task, sock).ok_or(Error::BadArgument)?;
+    if secure()[i] {
+        return receive_tls(i, buf);
     }
+    let s = sock_of(i);
     let r = wait(WAIT_MS, |st, now| st.recv(s, buf, now), Err(Error::TimedOut));
     poll();
     r.map(|n| n as u64)
@@ -441,15 +489,14 @@ pub fn receive(task: u32, sock: u64, buf: &mut [u8]) -> Result<u64, Error> {
 
 /// `close(sock)`.
 pub fn close(task: u32, sock: u64) {
-    if let (Some(s), Some(stack)) = (owned(task, sock), stack()) {
-        let i = s.0 as usize;
+    if let (Some(i), Some(stack)) = (owned(task, sock), stack()) {
         if secure()[i] {
             client(i).close();
             let _ = flush(stack, i, sched::now_ms());
             forget(i);
         }
-        stack.close(s, sched::now_ms());
-        owners()[s.0 as usize] = 0;
+        stack.close(sock_of(i), sched::now_ms());
+        owners()[i] = 0;
         poll();
     }
 }
@@ -476,7 +523,7 @@ pub fn ended(task: u32) {
     let Some(stack) = stack() else { return };
     for (i, o) in owners().iter_mut().enumerate() {
         if *o == task {
-            stack.abort(Socket(i as u8));
+            stack.abort(sock_of(i));
             *o = 0;
             forget(i);
         }

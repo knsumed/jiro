@@ -10,11 +10,13 @@
 mod epoll;
 mod event;
 mod files;
+pub mod inet;
 pub mod io;
 mod mapped;
 mod mem;
 pub mod memfd;
 mod misc;
+mod netconf;
 mod pipe;
 mod proc;
 pub mod sock;
@@ -396,6 +398,24 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FALLOCATE => result(files::fallocate(lx, a[0] as i64, a[1], a[2], a[3])),
         nr::MEMFD_CREATE => result(memfd::create(lx, root, a[0], a[1])),
 
+        // IPv4 sockets.
+        nr::SOCKET if a[0] == inet::AF_INET => result(inet::socket(lx, a[1], a[2])),
+        nr::BIND if inet::is(lx, a[0]) => result(inet::bind(lx, root, a[0] as i64, a[1], a[2])),
+        nr::LISTEN if inet::is(lx, a[0]) => result(inet::listen(lx, a[0] as i64)),
+        nr::CONNECT if inet::is(lx, a[0]) => result(inet::connect(lx, root, a[0] as i64, a[1], a[2])),
+        nr::ACCEPT if inet::is(lx, a[0]) => result(inet::accept(lx, root, a[0] as i64, a[1], a[2], 0)),
+        nr::ACCEPT4 if inet::is(lx, a[0]) => result(inet::accept(lx, root, a[0] as i64, a[1], a[2], a[3])),
+        nr::SENDTO if inet::is(lx, a[0]) => result(inet::sendto(lx, root, a)),
+        nr::RECVFROM if inet::is(lx, a[0]) => result(inet::recvfrom(lx, root, a)),
+        nr::SENDMSG if inet::is(lx, a[0]) => result(inet::sendmsg(lx, root, a[0] as i64, a[1], a[2])),
+        nr::RECVMSG if inet::is(lx, a[0]) => result(inet::recvmsg(lx, root, a[0] as i64, a[1], a[2])),
+        nr::SHUTDOWN if inet::is(lx, a[0]) => result(inet::shutdown(lx, a[0] as i64, a[1])),
+        nr::GETSOCKNAME if inet::is(lx, a[0]) => result(inet::name(lx, root, a[0] as i64, a[1], a[2], false)),
+        nr::GETPEERNAME if inet::is(lx, a[0]) => result(inet::name(lx, root, a[0] as i64, a[1], a[2], true)),
+        nr::GETSOCKOPT if inet::is(lx, a[0]) => result(inet::getsockopt(lx, root, a)),
+        nr::SETSOCKOPT if inet::is(lx, a[0]) => result(inet::setsockopt(lx, root, a)),
+
+        // Unix sockets (and the families kiro does not have: IPv6...).
         nr::SOCKET => result(sock::socket(lx, a[0], a[1], a[2])),
         nr::SOCKETPAIR => result(sock::socketpair(lx, root, a[0], a[1], a[2], a[3])),
         nr::BIND => result(sock::bind(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),

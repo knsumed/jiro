@@ -1,7 +1,8 @@
 //! The network stack, with no hardware: Ethernet II, ARP, IPv4, ICMP echo,
-//! UDP, a DHCP client, a DNS client and TCP (client side only). Frames come
-//! in through `Stack::receive` and go out through `Stack::transmit`, one per
-//! call; time is the caller's milliseconds. Everything is fixed-size: no
+//! UDP (for kiro's DHCP and DNS clients, and ports programs hold) and TCP
+//! (client side only). Frames come in through `Stack::receive` and go out
+//! through `Stack::transmit`, one per call; time is the caller's
+//! milliseconds. Everything is fixed-size: no
 //! allocator. Hostile frames are dropped quietly: every read is checked.
 //!
 //! Initialising in place: every field of `Stack` is an integer, a byte
@@ -10,7 +11,8 @@
 //! `static mut S: MaybeUninit<Stack>` and calls `Stack::init_in_place`
 //! once, which zeroes the memory and then calls `init`; `init` itself may be
 //! called on a stack (or on zeroed memory) to start again. `new` returns the
-//! whole ~340 KB stack by value, so only use it where the stack is big.
+//! whole ~48 KB stack by value, so only use it where the stack is big. The
+//! TCP rings are not in it: see `give_buffer`.
 
 use crate::sha256::Sha256;
 
@@ -19,7 +21,11 @@ mod dhcp;
 mod dns;
 mod ip;
 mod tcp;
+mod udp;
 pub mod wire;
+
+pub use tcp::{Buffer, Info, BUF as TCP_BUF};
+pub use udp::{Received, MAX as UDP_MAX};
 
 #[cfg(test)]
 mod tests;
@@ -120,6 +126,12 @@ pub struct Stack {
     rsts: [tcp::Rst; tcp::SOCKETS],
     /// The socket that sends first next time, so that none starves.
     turn: usize,
+    /// UDP ports programs hold (0: free), and datagrams in and out.
+    udp_ports: [u16; udp::PORTS],
+    inbox: [udp::Datagram; udp::INBOX],
+    outbox: [udp::Datagram; udp::OUTBOX],
+    /// Counts datagrams, to keep them in order.
+    udp_seq: u64,
 }
 
 impl Stack {
@@ -142,6 +154,7 @@ impl Stack {
     }
 
     /// Starts again from nothing (as `new`, in place); valid on zeroed memory.
+    /// The TCP buffers given before are forgotten.
     pub fn init(&mut self, mac: Mac, seed: Seed) {
         // SAFETY: all-zero bytes are a valid Stack (see the module comment).
         unsafe { (self as *mut Stack).write_bytes(0, 1) };
@@ -200,6 +213,9 @@ impl Stack {
         if let Some(n) = self.dns_out(now, out) {
             return Some(n);
         }
+        if let Some(n) = self.udp_out(now, out) {
+            return Some(n);
+        }
         if let Some(n) = self.ping_out(now, out) {
             return Some(n);
         }
@@ -211,6 +227,7 @@ impl Stack {
         self.tcp_tick(now);
         self.dns_sweep(now);
         self.ping_sweep(now);
+        self.udp_sweep(now);
     }
 
     /// A random number nobody on the network can guess: the DHCP
@@ -224,8 +241,9 @@ impl Stack {
         u64::from_le_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]])
     }
 
-    /// A free local port picked at random from 49152 up, for TCP or DNS.
-    /// At most 8 sockets and lookups hold one, so a free one turns up fast.
+    /// A free local port picked at random from 49152 up, for TCP, UDP or
+    /// DNS. At most 100 sockets and lookups hold one of the 16384, so a
+    /// free one turns up fast.
     fn ephemeral(&mut self) -> u16 {
         loop {
             let p = 49152 + (self.random() % 16384) as u16;
@@ -236,7 +254,7 @@ impl Stack {
     }
 
     fn port_used(&self, p: u16) -> bool {
-        self.socks.iter().any(|t| t.uses(p)) || self.lookups.iter().any(|l| l.uses(p))
+        self.socks.iter().any(|t| t.uses(p)) || self.lookups.iter().any(|l| l.uses(p)) || self.udp_uses(p)
     }
 
     /// True if `ip` can be sent to: not zero, loopback, multicast or a

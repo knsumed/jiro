@@ -135,6 +135,7 @@ fn which_files_may_travel() {
     assert!(Fd::Mem { id: 0, gen: 1, pos: 0, ro: false }.may_travel());
     assert!(Fd::Pipe { id: 0, gen: 1, write: true, nonblock: false }.may_travel());
     assert!(!Fd::Sock { id: 0, gen: 1, nonblock: false }.may_travel());
+    assert!(Fd::Inet { id: 0, gen: 1, nonblock: false }.may_travel(), "IPv4 sockets carry no files");
     assert!(!Fd::Epoll { id: 0, gen: 1 }.may_travel());
     assert!(!Fd::Free.may_travel());
 }

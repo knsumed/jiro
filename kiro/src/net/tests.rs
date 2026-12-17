@@ -20,7 +20,19 @@ fn stack() -> Box<Stack> {
         let p = alloc_zeroed(Layout::new::<Stack>()) as *mut Stack;
         assert!(!p.is_null());
         Stack::init_in_place(p, MAC, seed(42));
-        Box::from_raw(p)
+        let mut s = Box::from_raw(p);
+        give(&mut s, 4);
+        s
+    }
+}
+
+/// Gives `n` socket slots their buffers, as the kernel does.
+fn give(s: &mut Stack, n: usize) {
+    for _ in 0..n {
+        let b: Box<Buffer> = vec![0u8; TCP_BUF].into_boxed_slice().try_into().unwrap();
+        if !s.give_buffer(Box::leak(b)) {
+            break;
+        }
     }
 }
 
@@ -751,9 +763,16 @@ fn tcp_abort_sends_rst_and_frees_the_slot() {
     assert_eq!(out.len(), 1);
     assert_eq!((out[0].0.flags, out[0].0.seq, out[0].0.dport), (RST | ACK, c.seq, PORT));
     assert_eq!(st.recv(c.s, &mut [0; 4], 5), Poll::Ready(Err(Error::BadArgument)));
-    // Four sockets at most.
-    let socks: Vec<_> = (0..tcp::SOCKETS).map(|_| st.connect(GW, PORT, 10).unwrap()).collect();
+    // As many sockets as slots with buffers.
+    assert!(!st.needs_buffer());
+    let socks: Vec<_> = (0..4).map(|_| st.connect(GW, PORT, 10).unwrap()).collect();
+    assert!(st.needs_buffer());
     assert_eq!(st.connect(GW, PORT, 10), Err(Error::Busy));
+    give(&mut st, tcp::SOCKETS);
+    let more: Vec<_> = (4..tcp::SOCKETS).map(|_| st.connect(GW, PORT, 10).unwrap()).collect();
+    assert!(!st.needs_buffer());
+    assert_eq!(st.connect(GW, PORT, 10), Err(Error::Busy));
+    let socks: Vec<_> = socks.into_iter().chain(more).collect();
     let ports: std::collections::HashSet<_> = tcp_out(&mut st, 10).iter().map(|(h, _)| h.sport).collect();
     assert_eq!(ports.len(), tcp::SOCKETS, "each its own port");
     st.abort(socks[2]);
@@ -1096,4 +1115,130 @@ fn ports_and_ids_do_not_follow_each_other() {
         drain(&mut s, 0);
     }
     assert!(ports.windows(2).any(|w| w[1] != w[0].wrapping_add(1)), "{ports:?}");
+}
+
+// Programs' TCP: what they ask about a connection, peeking, half-close.
+
+#[test]
+fn tcp_info_peek_and_shutdown() {
+    let mut st = bound();
+    let s = st.connect(GW, PORT, 0).unwrap();
+    let i = st.info(s).unwrap();
+    assert_eq!((i.state, i.unread, i.room, i.remote), (Poll::Pending, 0, 0, (GW, PORT)));
+    drain(&mut st, 0);
+    st.abort(s);
+    drain(&mut st, 0);
+    let c = open(&mut st, 0);
+    let i = st.info(c.s).unwrap();
+    assert_eq!((i.state, i.room, i.local, i.peer_done), (Poll::Ready(Ok(())), tcp::SND_SIZE, (IP, c.lport), false));
+    st.receive(&seg(c.lport, c.peer, c.seq, ACK | PSH, 65535, b"abcdef"), 2);
+    let mut b = [0u8; 4];
+    assert_eq!(st.peek(c.s, &mut b), 4);
+    assert_eq!(&b, b"abcd");
+    assert_eq!(st.info(c.s).unwrap().unread, 6, "peeking takes nothing");
+    assert_eq!(recv_all(&mut st, c.s, 3), Poll::Ready(Ok(b"abcdef".to_vec())));
+    // Shutting the sending side: the data, then a FIN; bytes still come in.
+    assert_eq!(st.send(c.s, b"bye", 4), Ok(3));
+    st.shutdown(c.s);
+    assert_eq!(st.send(c.s, b"more", 4), Err(Error::Closed));
+    assert_eq!(st.info(c.s).unwrap().room, 0);
+    let out = tcp_out(&mut st, 4);
+    let flags: Vec<_> = out.iter().map(|(h, d)| (h.flags, d.len())).collect();
+    assert_eq!(flags, [(ACK | PSH, 3), (ACK | FIN, 0)]);
+    st.receive(&seg(c.lport, c.peer.wrapping_add(6), c.seq.wrapping_add(4), ACK | PSH, 65535, b"late"), 5);
+    assert_eq!(recv_all(&mut st, c.s, 6), Poll::Ready(Ok(b"late".to_vec())));
+    st.receive(&seg(c.lport, c.peer.wrapping_add(10), c.seq.wrapping_add(4), ACK | FIN, 65535, &[]), 7);
+    assert!(st.info(c.s).unwrap().peer_done);
+    assert_eq!(recv_all(&mut st, c.s, 8), Poll::Ready(Ok(vec![])));
+}
+
+#[test]
+fn tcp_info_tells_a_reset() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.receive(&seg(c.lport, c.peer, c.seq, RST, 0, &[]), 5);
+    assert_eq!(st.info(c.s).unwrap().state, Poll::Ready(Err(Error::Closed)));
+}
+
+// Programs' UDP
+
+#[test]
+fn udp_ports_send_and_receive() {
+    let mut st = bound();
+    assert_eq!(st.udp_send(5000, DNS, 53, b"q", 0), Err(Error::BadArgument), "a port nobody holds");
+    let p = st.udp_open(0).unwrap();
+    assert!(p >= 49152);
+    assert_eq!(st.udp_open(p), Err(Error::Busy));
+    assert_eq!(st.udp_open(68), Err(Error::Busy), "DHCP's port");
+    assert_eq!(st.udp_open(5353), Ok(5353));
+    st.udp_send(p, DNS, 53, b"query one", 20).unwrap();
+    st.udp_send(p, GW, 7, b"echo", 20).unwrap();
+    st.udp_send(p, DNS, 53, b"query two", 20).unwrap();
+    let out = sent(&mut st, 20);
+    let got: Vec<_> = out
+        .iter()
+        .map(|o| match o {
+            Out::Udp { dst_mac, src, dst, sport, dport, data } => {
+                assert_eq!((*src, *sport), (IP, p));
+                (*dst_mac, *dst, *dport, data.clone())
+            }
+            o => panic!("not UDP: {o:?}"),
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [(DNS_MAC, DNS, 53, b"query one".to_vec()), (GW_MAC, GW, 7, b"echo".to_vec()), (DNS_MAC, DNS, 53, b"query two".to_vec())]
+    );
+    // Datagrams for the port are kept, in order; others are not.
+    st.receive(&udp_frame(DNS_MAC, DNS, 53, IP, p, b"answer"), 30);
+    st.receive(&udp_frame(GW_MAC, GW, 7, IP, p, b"echo back"), 31);
+    st.receive(&udp_frame(GW_MAC, GW, 7, IP, 4444, b"nobody"), 32);
+    let mut b = [0u8; 4];
+    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, src: DNS, sport: 53, len: 6 }));
+    assert_eq!(&b, b"answ", "cut to the buffer");
+    let mut b = [0u8; 64];
+    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, src: GW, sport: 7, len: 9 }));
+    assert_eq!(st.udp_take(&mut b), None);
+    // Closed: nothing more is kept for it, and the port is free again.
+    st.receive(&udp_frame(GW_MAC, GW, 7, IP, p, b"late"), 33);
+    st.udp_close(p);
+    assert_eq!(st.udp_take(&mut b), None);
+    assert_eq!(st.udp_open(p), Ok(p));
+}
+
+#[test]
+fn udp_waits_for_arp_and_refuses_what_it_cannot_send() {
+    let mut st = bound_no_arp();
+    let p = st.udp_open(0).unwrap();
+    assert_eq!(st.udp_send(p, HOST, 9, &[0; UDP_MAX + 1], 0), Err(Error::BadArgument));
+    assert_eq!(st.udp_send(p, [127, 0, 0, 1], 9, b"x", 0), Err(Error::BadArgument));
+    assert_eq!(st.udp_send(p, IP, 9, b"x", 0), Err(Error::BadArgument), "ourselves: the kernel loops it back");
+    st.udp_send(p, HOST, 9, &[1; UDP_MAX], 100).unwrap();
+    let out = sent(&mut st, 100);
+    assert!(matches!(out[..], [Out::Arp(..)]), "{out:?}");
+    st.receive(&arp_frame(2, HOST_MAC, HOST, IP), 110);
+    let out = sent(&mut st, 110);
+    assert!(matches!(&out[..], [Out::Udp { dport: 9, data, .. }] if data.len() == UDP_MAX), "{out:?}");
+    // Nobody answers ARP: dropped after 3 s, and the queue has room again.
+    for _ in 0..8 {
+        st.udp_send(p, [10, 0, 2, 99], 9, b"x", 200).unwrap();
+    }
+    assert!(!st.udp_room());
+    assert_eq!(st.udp_send(p, [10, 0, 2, 99], 9, b"x", 200), Err(Error::Busy));
+    drain(&mut st, 3200);
+    assert!(st.udp_room());
+}
+
+#[test]
+fn the_stack_is_small_now_that_rings_are_outside() {
+    assert!(std::mem::size_of::<Stack>() < 64 << 10, "{} bytes", std::mem::size_of::<Stack>());
+}
+
+#[test]
+fn udp_ports_run_out_and_are_not_reused_by_tcp() {
+    let mut st = bound();
+    let ports: Vec<_> = (0..udp::PORTS).map(|_| st.udp_open(0).unwrap()).collect();
+    assert_eq!(st.udp_open(0), Err(Error::Busy));
+    let c = open(&mut st, 0);
+    assert!(!ports.contains(&c.lport));
 }

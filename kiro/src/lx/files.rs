@@ -122,6 +122,7 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         Fd::File { path, .. } | Fd::Dir { path, .. } => meta(Target::Jiro(path)),
         Fd::Pipe { id, write, .. } => Ok(Meta { kind: Kind::Fifo, size: 0, ino: 0x1000 + id as u64, writable: write, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Sock { id, .. } => Ok(Meta { kind: Kind::Socket, size: 0, ino: super::sock::ino(id), writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
+        Fd::Inet { id, .. } => Ok(Meta { kind: Kind::Socket, size: 0, ino: super::inet::ino(id), writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Mem { id, gen, .. } => {
             let size = super::memfd::size(id, gen).unwrap_or(0);
             Ok(Meta { kind: Kind::File, size, ino: 0x3000 + id as u64, writable: true, rdev: 0, mtime: super::misc::boot_unix() })
@@ -134,6 +135,10 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
 }
 
 pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Result<i64, i64> {
+    let name = cstr(lx, s.root, ptr, 4096)?;
+    if let Some(r) = super::netconf::open(lx, name, flags) {
+        return r;
+    }
     // /proc/self/fd/N opens what N is (a memfd shared again, often): here
     // it is N again, with the same offset.
     if let Some(n) = cstr(lx, s.root, ptr, 64).ok().and_then(proc_fd) {
@@ -213,6 +218,8 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Pipe { id, gen, nonblock, .. } => super::pipe::read(lx, root, id, gen, nonblock, buf, len),
         Fd::Sock { .. } if at.is_some() => Err(-ESPIPE),
         Fd::Sock { .. } => super::sock::read(lx, root, fd, buf, len),
+        Fd::Inet { .. } if at.is_some() => Err(-ESPIPE),
+        Fd::Inet { .. } => super::inet::read(lx, root, fd, buf, len),
         Fd::Mem { id, gen, pos, .. } => {
             let n = super::memfd::read(lx, root, id, gen, at.unwrap_or(pos), buf, len)?;
             if at.is_none() {
@@ -282,6 +289,8 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Pipe { id, gen, nonblock, .. } => return super::pipe::write(lx, root, id, gen, nonblock, buf, len),
         Fd::Sock { .. } if at.is_some() => return Err(-ESPIPE),
         Fd::Sock { .. } => return super::sock::write(lx, root, fd, buf, len),
+        Fd::Inet { .. } if at.is_some() => return Err(-ESPIPE),
+        Fd::Inet { .. } => return super::inet::write(lx, root, fd, buf, len),
         Fd::Mem { ro: true, .. } => return Err(-EBADF),
         Fd::Mem { id, gen, pos, .. } => {
             let n = super::memfd::write(lx, root, id, gen, at.unwrap_or(pos), buf, len)?;
@@ -314,7 +323,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
-        Fd::Sock { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } => Err(-EBADF),
         Fd::File { flags, .. } if flags & O_ACCMODE == O_RDONLY => Err(-EBADF),
         Fd::File { path, pos, flags } => {
             let p = path.as_str();
@@ -662,14 +671,14 @@ pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
         3 => Ok(match f {
             Fd::File { flags, .. } => (flags & (O_ACCMODE | O_APPEND)) as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
-            Fd::Sock { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
+            Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
             _ => O_RDWR as i64,
         }),
         4 => {
             match lx.fds.get(fd) {
                 Some(Fd::File { flags, .. }) => *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND),
-                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. }) => {
+                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
                 _ => {}
@@ -690,6 +699,9 @@ pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
 }
 
 pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64, i64> {
+    if let Fd::Inet { .. } = *lx.fds.get(fd).ok_or(-EBADF)? {
+        return super::inet::ioctl(lx, root, fd, req, arg);
+    }
     if *lx.fds.get(fd).ok_or(-EBADF)? != Fd::Tty {
         return Err(-ENOTTY);
     }
