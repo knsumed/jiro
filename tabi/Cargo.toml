@@ -1,0 +1,14 @@
+[package]
+name = "tabi"
+version = "0.1.0"
+edition = "2021"
+description = "tabi: the jiro web browser's engine (HTML, CSS, layout, paint, ad blocker), written from scratch"
+license = "MIT"
+
+[features]
+std = []
+
+[dev-dependencies]
+
+[profile.release]
+panic = "abort"
