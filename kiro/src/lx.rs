@@ -71,6 +71,9 @@ fn pool() -> &'static mut [(u64, bool); MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(POOL) }
 }
 
+static EMPTY_VMAS: Vmas = Vmas::new();
+static FRESH_FDS: Fds = Fds::new();
+
 /// A fresh `Lx`, used once.
 fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
     let e = pool().iter_mut().find(|e| !e.1)?;
@@ -83,8 +86,9 @@ fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
     // SAFETY: frames of its own, identity-mapped, big enough for an `Lx`.
     unsafe {
         core::ptr::write_bytes(at as *mut u8, 0, (LX_PAGES * PAGE) as usize);
-        addr_of_mut!((*p).vmas).write(Vmas::new());
-        addr_of_mut!((*p).fds).write(Fds::new());
+        // Copied from statics: built on the kernel stack they would not fit.
+        core::ptr::copy_nonoverlapping(&EMPTY_VMAS, addr_of_mut!((*p).vmas), 1);
+        core::ptr::copy_nonoverlapping(&FRESH_FDS, addr_of_mut!((*p).fds), 1);
         addr_of_mut!((*p).exe).write(*exe);
         addr_of_mut!((*p).cwd).write(*cwd);
         (*p).users = 1;
@@ -348,8 +352,11 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::WRITE => result(files::write(lx, root, a[0] as i64, a[1], a[2], None)),
         nr::PREAD64 => result(files::read(s, lx, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::PWRITE64 => result(files::write(lx, root, a[0] as i64, a[1], a[2], Some(a[3]))),
-        nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false)),
-        nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true)),
+        nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None)),
+        nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, None)),
+        // preadv2/pwritev2 with offset -1 use the file offset; flags are hints.
+        nr::PREADV | nr::PREADV2 => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, (a[3] as i64 != -1 || n == nr::PREADV).then_some(a[3]))),
+        nr::PWRITEV | nr::PWRITEV2 => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, (a[3] as i64 != -1 || n == nr::PWRITEV).then_some(a[3]))),
         nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32)),
         nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
         nr::CLOSE => {
@@ -443,6 +450,12 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),
         nr::FSYNC | nr::FDATASYNC => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
         nr::CHMOD | nr::FCHMOD | nr::FCHMODAT => 0,
+        nr::CHOWN | nr::LCHOWN | nr::FCHOWN | nr::FCHOWNAT | nr::UTIMENSAT => 0,
+        nr::FADVISE64 | nr::FLOCK => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
+        // jfs has no links: programs fall back (Firefox locks its profile with fcntl).
+        nr::LINK | nr::SYMLINK | nr::LINKAT | nr::SYMLINKAT => -abi::EPERM,
+        nr::STATFS => result(files::statfs(s, lx, Some(a[0]), 0, a[1])),
+        nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
         nr::DUP2 => result(files::dup2(lx, a[0] as i64, a[1] as i64, 0, true)),
         nr::DUP3 => result(files::dup2(lx, a[0] as i64, a[1] as i64, a[2], false)),

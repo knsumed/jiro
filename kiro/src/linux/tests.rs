@@ -74,25 +74,48 @@ fn elf_dynamic_programs_name_their_loader() {
 }
 
 #[test]
-fn libraries_are_in_jiro_system_lib() {
+fn linux_paths_are_in_jiro_linux() {
     let cwd = Path::from_str("/jiro/home").unwrap();
-    let lib = |p: &str| match abi::path(&cwd, p.as_bytes()) {
+    let at = |p: &str| match abi::path(&cwd, p.as_bytes()) {
         Ok(Target::Jiro(p)) => p.as_str().to_string(),
         other => panic!("{:?}", other),
     };
-    assert_eq!(lib("/lib/ld-musl-x86_64.so.1"), "/jiro/system/lib/ld-musl-x86_64.so.1");
-    assert_eq!(lib("/usr/lib/libgreet.so"), "/jiro/system/lib/libgreet.so");
-    assert_eq!(lib("/usr/local/lib"), "/jiro/system/lib");
-    assert_eq!(lib("/library/x"), "/library/x");
-    assert_eq!(lib("/lib/../jiro/home/a"), "/jiro/home/a", "resolved before");
-    assert_eq!(lib("/usr/lib/libc.musl-x86_64.so.1"), "/jiro/system/lib/ld-musl-x86_64.so.1", "the C library is the loader");
+    assert_eq!(at("/lib/ld-musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1");
+    assert_eq!(at("/usr/lib/libgreet.so"), "/jiro/linux/usr/lib/libgreet.so");
+    assert_eq!(at("/etc/fonts/fonts.conf"), "/jiro/linux/etc/fonts/fonts.conf");
+    assert_eq!(at("/"), "/jiro/linux");
+    assert_eq!(at("/jiro/home/a"), "/jiro/home/a", "jiro's own tree is itself");
+    assert_eq!(at("/jirox"), "/jiro/linux/jirox");
+    assert_eq!(at("/lib/../jiro/home/a"), "/jiro/home/a", "resolved before");
+    assert_eq!(at("/usr/../../etc"), "/jiro/linux/etc", "no way out of the root");
+    assert_eq!(at("/lib/libc.musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1", "the C library is the loader");
+    assert_eq!(at("/usr/lib/libc.musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1");
+    assert_eq!(abi::path(&cwd, b"/dev/null"), Ok(Target::Null));
+    let long = format!("/{}", "a".repeat(crate::fs::MAX_PATH - 1));
+    assert_eq!(abi::path(&cwd, long.as_bytes()), Err(-abi::ENAMETOOLONG), "too long once in /jiro/linux");
+}
+
+#[test]
+fn linux_programs_write_only_their_places() {
+    assert!(abi::linux_may_write("/jiro/linux/tmp/a"));
+    assert!(abi::linux_may_write("/jiro/linux/var/lib/x"));
+    assert!(abi::linux_may_write("/jiro/home/a"));
+    assert!(!abi::linux_may_write("/jiro/linux/tmp"), "not the folder itself");
+    assert!(!abi::linux_may_write("/jiro/linux"));
+    assert!(!abi::linux_may_write("/jiro/linux/usr/lib/libxul.so"));
+    assert!(!abi::linux_may_write("/jiro/linux/lib/ld-musl-x86_64.so.1"));
+    assert!(!abi::linux_may_write("/jiro/linux/tmpx/a"));
+    assert_eq!(abi::shown("/jiro/linux/tmp"), "/tmp");
+    assert_eq!(abi::shown("/jiro/linux"), "/");
+    assert_eq!(abi::shown("/jiro/linuxx"), "/jiro/linuxx");
+    assert_eq!(abi::shown("/jiro/home"), "/jiro/home");
 }
 
 #[test]
 fn shared_areas_keep_their_pages_when_split() {
     let mut v = Vmas::new();
     let base = MMAP_BASE - 2 * PAGE; // the area starts at page 2 of the memfd
-    let kind = Kind::Shared { mem: 3, gen: 7, base };
+    let kind = Kind::Shared { mem: 3, gen: 7, base, ro: false };
     v.add(MMAP_BASE, 4 * PAGE, PROT_READ | PROT_WRITE, kind).unwrap();
     v.protect(MMAP_BASE + PAGE, PAGE, PROT_READ).unwrap();
     v.remove(MMAP_BASE + 2 * PAGE, PAGE, |_, _| {}).unwrap();
@@ -101,15 +124,15 @@ fn shared_areas_keep_their_pages_when_split() {
     assert_eq!(v.find(MMAP_BASE).unwrap().kind.shared_page(MMAP_BASE + 100), Some((3, 7, 2)));
     // Two mappings of other parts of the memfd don't join.
     let mut w = Vmas::new();
-    w.add(MMAP_BASE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE }).unwrap();
-    w.add(MMAP_BASE + PAGE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE + PAGE }).unwrap();
+    w.add(MMAP_BASE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE, ro: false }).unwrap();
+    w.add(MMAP_BASE + PAGE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE + PAGE, ro: false }).unwrap();
     assert_eq!(w.all().len(), 2);
     assert_eq!(Kind::Anon.shared_page(MMAP_BASE), None);
 }
 
 #[test]
 fn which_files_may_travel() {
-    assert!(Fd::Mem { id: 0, gen: 1, pos: 0 }.may_travel());
+    assert!(Fd::Mem { id: 0, gen: 1, pos: 0, ro: false }.may_travel());
     assert!(Fd::Pipe { id: 0, gen: 1, write: true, nonblock: false }.may_travel());
     assert!(!Fd::Sock { id: 0, gen: 1, nonblock: false }.may_travel());
     assert!(!Fd::Epoll { id: 0, gen: 1 }.may_travel());
@@ -301,8 +324,8 @@ fn fds_lowest_and_dup() {
     assert_eq!(f.dup(1, Some(10), false), Some(10));
     assert_eq!(f.get(10), Some(&mut Fd::Tty));
     assert_eq!(f.dup(5, None, false), None);
-    assert_eq!(f.dup(1, Some(64), false), None);
-    assert!(!f.close(99));
+    assert_eq!(f.dup(1, Some(MAX_FDS as i64), false), None);
+    assert!(!f.close(MAX_FDS as i64 + 5));
     assert!(!f.close(-1));
     assert_eq!(f.get(-5), None);
     while f.open(Fd::Null, false).is_some() {}
@@ -336,7 +359,7 @@ fn abi_structures() {
     let home = Path::from_str("/jiro/home").unwrap();
     assert_eq!(abi::path(&home, b"/dev/null"), Ok(Target::Null));
     assert_eq!(abi::path(&home, b"a.txt"), Ok(Target::Jiro(Path::from_str("/jiro/home/a.txt").unwrap())));
-    assert_eq!(abi::path(&home, b"../.."), Ok(Target::Jiro(Path::root())));
+    assert_eq!(abi::path(&home, b"../.."), Ok(Target::Jiro(Path::from_str("/jiro/linux").unwrap())), "/ is the Linux tree");
     assert_eq!(abi::path(&home, &[b'a'; 300]), Err(-abi::ENAMETOOLONG));
     assert_eq!(abi::path(&home, b""), Err(-abi::ENOENT));
     assert_eq!(abi::path(&home, &[0xff, 0xfe]), Err(-abi::ENOENT));

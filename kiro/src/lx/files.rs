@@ -51,6 +51,15 @@ fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
     }
 }
 
+/// N, for `/proc/self/fd/N`.
+fn proc_fd(p: &[u8]) -> Option<i64> {
+    let n = p.strip_prefix(b"/proc/self/fd/")?;
+    if n.is_empty() || n.len() > 6 || !n.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(n).ok()?.parse().ok()
+}
+
 /// What the path at `ptr` names.
 fn target(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Target, i64> {
     let p = cstr(lx, s.root, ptr, 4096)?;
@@ -62,7 +71,7 @@ fn target(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Target, i64> {
 fn writable(t: Target) -> Result<Path, i64> {
     match t {
         Target::Jiro(p) if fs::is_private(p.as_str()) || fs::holds_private(p.as_str()) => Err(-EACCES),
-        Target::Jiro(p) if !fs::program_may_write(p.as_str()) => Err(-EACCES),
+        Target::Jiro(p) if !fs::program_may_write(p.as_str()) || !linux_may_write(p.as_str()) => Err(-EACCES),
         Target::Jiro(p) => Ok(p),
         _ => Err(-EPERM),
     }
@@ -125,6 +134,17 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
 }
 
 pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Result<i64, i64> {
+    // /proc/self/fd/N opens what N is (a memfd shared again, often): here
+    // it is N again, with the same offset.
+    if let Some(n) = cstr(lx, s.root, ptr, 64).ok().and_then(proc_fd) {
+        let cloexec = flags & O_CLOEXEC != 0;
+        let f = match *lx.fds.get(n).ok_or(-ENOENT)? {
+            Fd::Mem { id, gen, ro, .. } => Fd::Mem { id, gen, pos: 0, ro: ro || flags & O_ACCMODE == O_RDONLY },
+            Fd::File { path, flags: was, .. } => Fd::File { path, pos: 0, flags: if was & O_ACCMODE == O_RDONLY { was } else { flags } },
+            f => f,
+        };
+        return lx.fds.open(f, cloexec).ok_or(-EMFILE);
+    }
     let t = target(s, lx, dirfd, ptr)?;
     let acc = flags & O_ACCMODE;
     let fd = match t {
@@ -193,7 +213,7 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Pipe { id, gen, nonblock, .. } => super::pipe::read(lx, root, id, gen, nonblock, buf, len),
         Fd::Sock { .. } if at.is_some() => Err(-ESPIPE),
         Fd::Sock { .. } => super::sock::read(lx, root, fd, buf, len),
-        Fd::Mem { id, gen, pos } => {
+        Fd::Mem { id, gen, pos, .. } => {
             let n = super::memfd::read(lx, root, id, gen, at.unwrap_or(pos), buf, len)?;
             if at.is_none() {
                 set_pos(lx, fd, pos + n as u64);
@@ -262,7 +282,8 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Pipe { id, gen, nonblock, .. } => return super::pipe::write(lx, root, id, gen, nonblock, buf, len),
         Fd::Sock { .. } if at.is_some() => return Err(-ESPIPE),
         Fd::Sock { .. } => return super::sock::write(lx, root, fd, buf, len),
-        Fd::Mem { id, gen, pos } => {
+        Fd::Mem { ro: true, .. } => return Err(-EBADF),
+        Fd::Mem { id, gen, pos, .. } => {
             let n = super::memfd::write(lx, root, id, gen, at.unwrap_or(pos), buf, len)?;
             if at.is_none() {
                 set_pos(lx, fd, pos + n as u64);
@@ -313,7 +334,12 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
 }
 
 /// `readv` and `writev`.
-pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bool) -> Result<i64, i64> {
+/// `readv`/`writev`, and with `at` `preadv`/`pwritev` (the file offset is
+/// left as it is).
+pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bool, pos: Option<u64>) -> Result<i64, i64> {
+    if pos.is_some_and(|a| a > i64::MAX as u64) {
+        return Err(-EINVAL);
+    }
     if count > 1024 {
         return Err(-EINVAL);
     }
@@ -326,7 +352,8 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
         if len == 0 {
             continue;
         }
-        let r = if out { write(lx, s.root, fd, base, len, None) } else { read(s, lx, fd, base, len, None) };
+        let off = pos.map(|a| a + total as u64);
+        let r = if out { write(lx, s.root, fd, base, len, off) } else { read(s, lx, fd, base, len, off) };
         match r {
             Ok(n) => {
                 total += n;
@@ -352,6 +379,22 @@ pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u
     Ok(0)
 }
 
+/// `statfs`/`fstatfs` (`path` or `fd`): what Linux tells of a plain disk.
+pub fn statfs(s: &mut Space, lx: &mut Lx, path: Option<u64>, fd: i64, buf: u64) -> Result<i64, i64> {
+    match path {
+        Some(p) => meta(target(s, lx, AT_FDCWD, p)?)?,
+        None => fd_meta(s, lx, fd)?,
+    };
+    let mut b = [0u8; 120];
+    let fields: [(usize, u64); 9] =
+        [(0, 0xEF53), (8, 4096), (16, 1 << 20), (24, 1 << 19), (32, 1 << 19), (40, 1 << 16), (48, 1 << 15), (64, 255), (72, 4096)];
+    for (at, v) in fields {
+        b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+    }
+    user(lx, s.root, buf, 120, true).ok_or(-EFAULT)?.copy_from_slice(&b);
+    Ok(0)
+}
+
 pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
     match lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::File { path, pos, .. } => {
@@ -369,7 +412,7 @@ pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
             *at = 0;
             Ok(0)
         }
-        Fd::Mem { id, gen, pos } => {
+        Fd::Mem { id, gen, pos, .. } => {
             let from = match whence {
                 0 => 0,
                 1 => *pos as i64,
@@ -445,7 +488,7 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
 
 pub fn getcwd(s: &mut Space, lx: &mut Lx, buf: u64, size: u64) -> Result<i64, i64> {
     let cwd = s.cwd;
-    let b = cwd.as_str().as_bytes();
+    let b = shown(cwd.as_str()).as_bytes();
     let n = b.len() as u64 + 1;
     if size < n {
         return Err(-ERANGE);
@@ -529,7 +572,7 @@ pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size
     let p = cstr(lx, s.root, ptr, 4096)?;
     if p == b"/proc/self/exe" {
         let exe = lx.exe;
-        let b = exe.as_str().as_bytes();
+        let b = shown(exe.as_str()).as_bytes();
         let n = b.len().min(size as usize);
         user(lx, s.root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&b[..n]);
         return Ok(n as i64);
@@ -571,6 +614,7 @@ pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
     match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::File { path, flags, .. } if flags & O_ACCMODE != O_RDONLY => truncate(path.as_str(), len),
         Fd::File { .. } => Err(-EBADF),
+        Fd::Mem { ro: true, .. } => Err(-EINVAL),
         Fd::Mem { id, gen, .. } => super::memfd::resize(id, gen, len).map(|_| 0),
         _ => Err(-EINVAL),
     }
@@ -579,6 +623,7 @@ pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
 /// `fallocate`: memfds grow; files are left as they are.
 pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<i64, i64> {
     match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::Mem { ro: true, .. } => Err(-EBADF),
         Fd::Mem { id, gen, .. } if mode == 0 => {
             let end = off.checked_add(len).ok_or(-EFBIG)?;
             if end > super::memfd::size(id, gen).unwrap_or(0) {

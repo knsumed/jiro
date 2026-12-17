@@ -9,6 +9,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENOMEM, EPIPE, O_CLOEXEC};
 use kiro::linux::fds::Fd;
+use kiro::tasks::Slots;
 
 use super::io::Seen;
 use super::mem::user;
@@ -28,13 +29,13 @@ struct Pipe {
     start: usize,
     len: usize,
     /// Task slots waiting for it to change.
-    waiters: u64,
+    waiters: Slots,
     /// Counts the pipes that used this id: an end of an older one finds
     /// nothing.
     gen: u16,
 }
 
-static mut PIPES: [Pipe; MAX] = [Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: 0 }; MAX];
+static mut PIPES: [Pipe; MAX] = [Pipe { buf: 0, start: 0, len: 0, waiters: Slots::EMPTY, gen: 0 }; MAX];
 
 fn pipes() -> &'static mut [Pipe; MAX] {
     unsafe { &mut *addr_of_mut!(PIPES) }
@@ -74,10 +75,8 @@ pub fn gen_of(id: u8) -> Option<u16> {
 }
 
 fn wake(p: &Pipe) {
-    for slot in 0..64 {
-        if p.waiters & (1 << slot) != 0 {
-            sched::wake_slot(slot);
-        }
+    for slot in p.waiters.iter() {
+        sched::wake_slot(slot);
     }
 }
 
@@ -91,7 +90,7 @@ pub fn sweep(seen: &Seen) {
         }
         if !seen.pipe(id) {
             process::frames().free(p.buf);
-            pipes()[id] = Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: p.gen };
+            pipes()[id] = Pipe { buf: 0, start: 0, len: 0, waiters: Slots::EMPTY, gen: p.gen };
         }
         wake(&p);
     }
@@ -100,7 +99,7 @@ pub fn sweep(seen: &Seen) {
 /// The task in `slot` waits for no pipe anymore.
 pub fn ended(slot: usize) {
     for p in pipes().iter_mut() {
-        p.waiters &= !(1 << slot);
+        p.waiters.remove(slot);
     }
 }
 
@@ -113,7 +112,7 @@ pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
     }
     let buf = process::frames().alloc().ok_or(-ENOMEM)?;
     let gen = pipes()[id].gen.wrapping_add(1);
-    pipes()[id] = Pipe { buf, start: 0, len: 0, waiters: 0, gen };
+    pipes()[id] = Pipe { buf, start: 0, len: 0, waiters: Slots::EMPTY, gen };
     let (cloexec, nonblock) = (flags & O_CLOEXEC as u64 != 0, flags & O_NONBLOCK != 0);
     let r = lx.fds.open(Fd::Pipe { id: id as u8, gen, write: false, nonblock }, cloexec);
     let w = r.and_then(|_| lx.fds.open(Fd::Pipe { id: id as u8, gen, write: true, nonblock }, cloexec));
@@ -133,9 +132,9 @@ pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
 /// Blocks the running task until pipe `id` changes.
 fn wait(id: usize) {
     let me = sched::current_slot();
-    pipes()[id].waiters |= 1 << me;
+    pipes()[id].waiters.add(me);
     sched::block(None);
-    pipes()[id].waiters &= !(1 << me);
+    pipes()[id].waiters.remove(me);
 }
 
 /// Pipe `id` is still the one of generation `gen` (it may have been
@@ -228,5 +227,5 @@ pub fn events(id: u8, gen: u16, write: bool) -> i16 {
 
 /// The running task wants to hear when pipe `id` changes (`poll`).
 pub fn watch(id: u8) {
-    pipes()[id as usize].waiters |= 1 << sched::current_slot();
+    pipes()[id as usize].waiters.add(sched::current_slot());
 }

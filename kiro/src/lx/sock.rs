@@ -13,6 +13,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{self, *};
 use kiro::linux::fds::Fd;
+use kiro::tasks::Slots;
 
 use super::io::{Seen, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLRDHUP};
 use super::mem::user;
@@ -95,7 +96,7 @@ struct Sock {
     backlog: [(u8, u16); BACKLOG],
     nback: usize,
     /// Task slots waiting for it to change.
-    waiters: u64,
+    waiters: Slots,
     /// The Linux process id of who made it (for `SO_PEERCRED`).
     pid: u32,
 }
@@ -115,7 +116,7 @@ const EMPTY: Sock = Sock {
     name: Name::EMPTY,
     backlog: [(0, 0); BACKLOG],
     nback: 0,
-    waiters: 0,
+    waiters: Slots::EMPTY,
     pid: 0,
 };
 
@@ -139,10 +140,8 @@ fn ring(s: &Sock) -> &'static mut [u8] {
 }
 
 fn wake(s: &mut Sock) {
-    for slot in 0..64 {
-        if s.waiters & (1 << slot) != 0 {
-            sched::wake_slot(slot);
-        }
+    for slot in s.waiters.iter() {
+        sched::wake_slot(slot);
     }
 }
 
@@ -431,9 +430,9 @@ fn put_family(lx: &mut Lx, root: u64, addr: u64, alen: u64) -> Result<(), i64> {
 
 fn wait(id: u8) {
     let me = sched::current_slot();
-    socks()[id as usize].waiters |= 1 << me;
+    socks()[id as usize].waiters.add(me);
     sched::block(None);
-    socks()[id as usize].waiters &= !(1 << me);
+    socks()[id as usize].waiters.remove(me);
 }
 
 /// The compositor sends bytes (and files) to the client socket `id`.
@@ -536,10 +535,10 @@ fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags:
                 }
                 // Wait for the peer to read.
                 let me = sched::current_slot();
-                get(p, pg)?.waiters |= 1 << me;
+                get(p, pg)?.waiters.add(me);
                 sched::block(None);
                 if let Ok(o) = get(p, pg) {
-                    o.waiters &= !(1 << me);
+                    o.waiters.remove(me);
                 }
                 // The files are still to go: they must still be open here,
                 // or the copies above could name objects freed (and their
@@ -895,18 +894,18 @@ pub fn events(id: u8, gen: u16) -> i16 {
 /// The running task wants to hear when socket `id` (or its peer)
 /// changes.
 pub fn watch(id: u8) {
-    let me = 1 << sched::current_slot();
+    let me = sched::current_slot();
     let s = &mut socks()[id as usize];
-    s.waiters |= me;
+    s.waiters.add(me);
     if let Peer::Sock(p, _) = s.peer {
-        socks()[p as usize].waiters |= me;
+        socks()[p as usize].waiters.add(me);
     }
 }
 
 /// The task in `slot` waits for no socket anymore.
 pub fn ended(slot: usize) {
     for s in socks().iter_mut() {
-        s.waiters &= !(1 << slot);
+        s.waiters.remove(slot);
     }
 }
 

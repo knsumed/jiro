@@ -12,7 +12,7 @@
 #                                      tests: then build and run test-boot.sh
 #
 # build.sh puts what build/wayland holds on the disk: the libraries in
-# /jiro/system/lib, the programs in /jiro/system/wayland, with their licences.
+# /jiro/linux/usr/lib, the programs in /jiro/system/wayland, with their licences.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 lock=tools/wayland.lock

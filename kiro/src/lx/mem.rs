@@ -244,16 +244,19 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         None
     } else {
         match lx.fds.get(fd) {
-            Some(Fd::Mem { id, gen, .. }) => {
-                let (id, gen) = (*id, *gen);
+            Some(Fd::Mem { id, gen, ro, .. }) => {
+                let (id, gen, ro) = (*id, *gen, *ro);
                 if off.checked_add(len).is_none_or(|e| e > super::memfd::SIZE_MAX) {
                     return Err(-EINVAL);
                 }
                 if fl & MAP_SHARED != 0 {
+                    if prot & PROT_WRITE != 0 && ro {
+                        return Err(-EACCES);
+                    }
                     if prot & PROT_WRITE != 0 && super::memfd::seals(id, gen) & super::memfd::SEAL_WRITE != 0 {
                         return Err(-EPERM);
                     }
-                    shared = Some((id, gen));
+                    shared = Some((id, gen, ro));
                 } else {
                     private_mem = Some((id, gen));
                 }
@@ -285,7 +288,7 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         lx.vmas.free_range(len).ok_or(-ENOMEM)?
     };
     let kind = match shared {
-        Some((mem, gen)) => Kind::Shared { mem, gen, base: at.wrapping_sub(off) },
+        Some((mem, gen, ro)) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
         None => Kind::Anon,
     };
     lx.vmas.add(at, len, prot, kind).map_err(vma_err)?;
@@ -348,7 +351,7 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     if prot & PROT_WRITE != 0 {
         let end = addr.saturating_add(len);
         let sealed = lx.vmas.all().iter().any(|v| {
-            v.start < end && addr < v.end && matches!(v.kind, Kind::Shared { mem, gen, .. } if super::memfd::seals(mem, gen) & super::memfd::SEAL_WRITE != 0)
+            v.start < end && addr < v.end && matches!(v.kind, Kind::Shared { mem, gen, ro, .. } if ro || super::memfd::seals(mem, gen) & super::memfd::SEAL_WRITE != 0)
         });
         if sealed {
             return Err(-EACCES);

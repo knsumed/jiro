@@ -358,7 +358,8 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     // No way back from here: the old program goes.
     // SAFETY: made by `load_args`.
     let nlx = unsafe { &mut *(new.linux as *mut Lx) };
-    nlx.fds = lx.fds;
+    // SAFETY: two distinct `Lx`; copied in place (too big for the stack).
+    unsafe { core::ptr::copy_nonoverlapping(core::ptr::addr_of!(lx.fds), core::ptr::addr_of_mut!(nlx.fds), 1) };
     nlx.fds.close_on_exec();
     super::io::collect();
     nlx.leader = lx.leader;

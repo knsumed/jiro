@@ -5,6 +5,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{read_timespec, timespec, EAGAIN, EFAULT, EINVAL, EMFILE, ENOMEM};
 use kiro::linux::fds::Fd;
+use kiro::tasks::Slots;
 
 use super::io::{Seen, POLLIN, POLLNVAL, POLLOUT};
 use super::mem::user;
@@ -24,7 +25,7 @@ struct Counter {
     gen: u16,
     count: u64,
     semaphore: bool,
-    waiters: u64,
+    waiters: Slots,
 }
 
 #[derive(Clone, Copy)]
@@ -41,7 +42,7 @@ struct Timer {
     rung: u64,
 }
 
-static mut COUNTERS: [Counter; MAX] = [Counter { used: false, gen: 0, count: 0, semaphore: false, waiters: 0 }; MAX];
+static mut COUNTERS: [Counter; MAX] = [Counter { used: false, gen: 0, count: 0, semaphore: false, waiters: Slots::EMPTY }; MAX];
 static mut TIMERS: [Timer; MAX] = [Timer { used: false, gen: 0, real: false, at: 0, every: 0, rung: 0 }; MAX];
 
 fn counters() -> &'static mut [Counter; MAX] {
@@ -83,23 +84,21 @@ pub fn eventfd(lx: &mut Lx, init: u64, flags: u64) -> Result<i64, i64> {
     let id = counters().iter().position(|c| !c.used).ok_or(-ENOMEM)?;
     let c = &mut counters()[id];
     let gen = c.gen.wrapping_add(1);
-    *c = Counter { used: true, gen, count: init as u32 as u64, semaphore: flags & SEMAPHORE != 0, waiters: 0 };
+    *c = Counter { used: true, gen, count: init as u32 as u64, semaphore: flags & SEMAPHORE != 0, waiters: Slots::EMPTY };
     opened(lx, Fd::Event { id: id as u8, gen, nonblock: flags & NONBLOCK != 0 }, flags)
 }
 
-fn wake(w: &mut u64) {
-    for slot in 0..64 {
-        if *w & (1 << slot) != 0 {
-            sched::wake_slot(slot);
-        }
+fn wake(w: &mut Slots) {
+    for slot in w.iter() {
+        sched::wake_slot(slot);
     }
 }
 
 fn wait_on(id: u8) {
     let me = sched::current_slot();
-    counters()[id as usize].waiters |= 1 << me;
+    counters()[id as usize].waiters.add(me);
     sched::block(None);
-    counters()[id as usize].waiters &= !(1 << me);
+    counters()[id as usize].waiters.remove(me);
 }
 
 const LIMIT: u64 = u64::MAX - 1;
@@ -155,13 +154,13 @@ pub fn event_events(id: u8, gen: u16) -> i16 {
 }
 
 pub fn watch_event(id: u8) {
-    counters()[id as usize].waiters |= 1 << sched::current_slot();
+    counters()[id as usize].waiters.add(sched::current_slot());
 }
 
 /// The task in `slot` waits for no counter anymore.
 pub fn ended(slot: usize) {
     for c in counters().iter_mut() {
-        c.waiters &= !(1 << slot);
+        c.waiters.remove(slot);
     }
 }
 
@@ -296,7 +295,7 @@ pub fn sweep(seen: &Seen) {
     for (id, c) in counters().iter_mut().enumerate() {
         if c.used && !seen.event(id) {
             wake(&mut c.waiters);
-            *c = Counter { used: false, gen: c.gen, count: 0, semaphore: false, waiters: 0 };
+            *c = Counter { used: false, gen: c.gen, count: 0, semaphore: false, waiters: Slots::EMPTY };
         }
     }
     for (id, t) in timers().iter_mut().enumerate() {

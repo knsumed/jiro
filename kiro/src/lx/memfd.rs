@@ -107,7 +107,7 @@ pub fn create(lx: &mut Lx, root: u64, name: u64, flags: u64) -> Result<i64, i64>
     if flags & ALLOW_SEALING == 0 {
         mems()[id as usize].seals = SEAL_SEAL;
     }
-    match lx.fds.open(Fd::Mem { id, gen, pos: 0 }, flags & CLOEXEC != 0) {
+    match lx.fds.open(Fd::Mem { id, gen, pos: 0, ro: false }, flags & CLOEXEC != 0) {
         Some(fd) => Ok(fd),
         None => {
             super::io::collect();

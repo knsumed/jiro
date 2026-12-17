@@ -4,7 +4,7 @@
 use super::{MMAP_BASE, MMAP_END, PAGE};
 use super::elf::{PROT_READ, PROT_WRITE};
 
-pub const MAX_AREAS: usize = 128;
+pub const MAX_AREAS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -18,14 +18,16 @@ pub enum Kind {
     /// Shared memory (a memfd mapped with `MAP_SHARED`): page `n` of the
     /// memfd is at `base + n * PAGE`, so the pieces of a split area still
     /// agree.
-    Shared { mem: u8, gen: u16, base: u64 },
+    /// `ro`: mapped from a read-only memfd (`/proc/self/fd/N` opened to
+    /// read), never to be written.
+    Shared { mem: u8, gen: u16, base: u64, ro: bool },
 }
 
 impl Kind {
     /// The page of the memfd behind `addr`, in a `Shared` area.
     pub fn shared_page(&self, addr: u64) -> Option<(u8, u16, u64)> {
         match *self {
-            Kind::Shared { mem, gen, base } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
+            Kind::Shared { mem, gen, base, .. } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
             _ => None,
         }
     }

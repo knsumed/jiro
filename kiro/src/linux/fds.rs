@@ -5,7 +5,7 @@
 
 use crate::fs::Path;
 
-pub const MAX_FDS: usize = 64;
+pub const MAX_FDS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fd {
@@ -25,8 +25,8 @@ pub enum Fd {
     /// A Unix socket (`id` in kiro's table of sockets).
     Sock { id: u8, gen: u16, nonblock: bool },
     /// Memory with a file's face (`memfd_create`), read and written at
-    /// `pos`.
-    Mem { id: u8, gen: u16, pos: u64 },
+    /// `pos`; `ro` if opened again to be read only (`/proc/self/fd/N`).
+    Mem { id: u8, gen: u16, pos: u64, ro: bool },
     /// A list of files to wait on (`epoll_create`).
     Epoll { id: u8, gen: u16 },
     /// A counter to wait on (`eventfd`).

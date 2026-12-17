@@ -192,6 +192,50 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 0
             }
         }
+        nr::PRCTL => match a[0] {
+            1 | 4 | 8 | 38 => 0,                 // PDEATHSIG, SET_DUMPABLE, SET_KEEPCAPS, NO_NEW_PRIVS
+            3 => 1,                              // GET_DUMPABLE
+            15 => 0,                             // SET_NAME
+            16 => put(lx, root, a[1], b"jiro\0"), // GET_NAME
+            _ => -EINVAL,                        // SET_VMA, SET_SECCOMP...
+        },
+        // No sandbox here: a program that wants one goes on without.
+        nr::SECCOMP => -EINVAL,
+        // One processor: every barrier is already there.
+        nr::MEMBARRIER => match a[0] {
+            0 => 1 | 8 | 16, // QUERY: GLOBAL, PRIVATE_EXPEDITED, REGISTER_PRIVATE_EXPEDITED
+            1 | 8 | 16 => 0,
+            _ => -EINVAL,
+        },
+        nr::GETPRIORITY => 20,
+        nr::SETPRIORITY | nr::SCHED_SETPARAM | nr::SCHED_SETSCHEDULER | nr::SCHED_SETAFFINITY => 0,
+        nr::SCHED_GETSCHEDULER => 0,
+        nr::SCHED_GETPARAM => put(lx, root, a[1], &[0u8; 4]),
+        nr::SCHED_GET_PRIORITY_MAX | nr::SCHED_GET_PRIORITY_MIN => 0,
+        nr::GETRESUID | nr::GETRESGID => {
+            let id = abi::UID.to_le_bytes();
+            for at in [a[0], a[1], a[2]] {
+                if put(lx, root, at, &id) != 0 {
+                    return Some(-EFAULT);
+                }
+            }
+            0
+        }
+        nr::SETUID | nr::SETGID | nr::SETRESUID | nr::SETRESGID => {
+            if [a[0], a[1], a[2]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
+        }
+        nr::GETGROUPS => 0,
+        nr::CAPGET => {
+            if a[1] != 0 { put(lx, root, a[1], &[0u8; 24]) } else { 0 }
+        }
+        nr::GETRUSAGE => {
+            let mut r = [0u8; 144];
+            let t = sched::now_ms();
+            r[0..8].copy_from_slice(&(t / 1000).to_le_bytes());
+            r[8..16].copy_from_slice(&((t % 1000) * 1000).to_le_bytes());
+            put(lx, root, a[1], &r)
+        }
+        nr::MLOCK | nr::MUNLOCK | nr::MSYNC | nr::SYNC => 0,
         nr::KILL | nr::TGKILL => {
             // Every signal ends what it reaches: kiro has no handlers yet.
             let (pid, sig) = if n == nr::KILL { (a[0] as i64, a[1]) } else { (a[1] as i64, a[2]) };

@@ -248,7 +248,7 @@ pub fn flush(c: u8) {
         // kernel stacks are small.
         let mut files = [Fd::Free; 4];
         for (f, (r, _)) in files.iter_mut().zip(fds) {
-            *f = Fd::Mem { id: r.id, gen: r.gen, pos: 0 };
+            *f = Fd::Mem { id: r.id, gen: r.gen, pos: 0, ro: false };
         }
         let nfds = fds.len();
         match sock::deliver(k.sock, k.gen, bytes, &files[..nfds.min(4)]) {

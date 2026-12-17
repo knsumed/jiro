@@ -444,8 +444,9 @@ fn dynamic_programs_need_their_loader() {
     let mut s = Sh::new();
     s.vol.write("/jiro/home/dyn", &elf).unwrap();
     assert_eq!(s.run("run dyn").1, "run: dyn: the loader this program needs is not on jiro\n");
-    s.vol.make_folder("/jiro/system/lib").unwrap();
-    s.vol.write("/jiro/system/lib/ld-musl-x86_64.so.1", b"loader").unwrap();
+    s.vol.make_folder("/jiro/linux").unwrap();
+    s.vol.make_folder("/jiro/linux/lib").unwrap();
+    s.vol.write("/jiro/linux/lib/ld-musl-x86_64.so.1", b"loader").unwrap();
     let Effect::Run(p) = s.run("run dyn").0 else { panic!("not run") };
     assert!(p.linux.unwrap().interp.is_some());
 }

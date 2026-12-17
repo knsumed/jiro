@@ -133,6 +133,54 @@ pub mod nr {
     pub const EPOLL_CREATE1: u64 = 291;
     pub const MEMFD_CREATE: u64 = 319;
     pub const EPOLL_PWAIT2: u64 = 441;
+    pub const MSYNC: u64 = 26;
+    pub const MINCORE: u64 = 27;
+    pub const FLOCK: u64 = 73;
+    pub const LINK: u64 = 86;
+    pub const SYMLINK: u64 = 88;
+    pub const CHOWN: u64 = 92;
+    pub const FCHOWN: u64 = 93;
+    pub const LCHOWN: u64 = 94;
+    pub const GETRUSAGE: u64 = 98;
+    pub const SETUID: u64 = 105;
+    pub const SETGID: u64 = 106;
+    pub const GETGROUPS: u64 = 115;
+    pub const SETRESUID: u64 = 117;
+    pub const GETRESUID: u64 = 118;
+    pub const SETRESGID: u64 = 119;
+    pub const GETRESGID: u64 = 120;
+    pub const CAPGET: u64 = 125;
+    pub const RT_SIGTIMEDWAIT: u64 = 128;
+    pub const STATFS: u64 = 137;
+    pub const FSTATFS: u64 = 138;
+    pub const GETPRIORITY: u64 = 140;
+    pub const SETPRIORITY: u64 = 141;
+    pub const SCHED_SETPARAM: u64 = 142;
+    pub const SCHED_GETPARAM: u64 = 143;
+    pub const SCHED_SETSCHEDULER: u64 = 144;
+    pub const SCHED_GETSCHEDULER: u64 = 145;
+    pub const SCHED_GET_PRIORITY_MAX: u64 = 146;
+    pub const SCHED_GET_PRIORITY_MIN: u64 = 147;
+    pub const MLOCK: u64 = 149;
+    pub const MUNLOCK: u64 = 150;
+    pub const PRCTL: u64 = 157;
+    pub const SYNC: u64 = 162;
+    pub const SCHED_SETAFFINITY: u64 = 203;
+    pub const FADVISE64: u64 = 221;
+    pub const INOTIFY_ADD_WATCH: u64 = 254;
+    pub const INOTIFY_RM_WATCH: u64 = 255;
+    pub const FCHOWNAT: u64 = 260;
+    pub const LINKAT: u64 = 265;
+    pub const SYMLINKAT: u64 = 266;
+    pub const UTIMENSAT: u64 = 280;
+    pub const INOTIFY_INIT1: u64 = 294;
+    pub const PREADV: u64 = 295;
+    pub const PWRITEV: u64 = 296;
+    pub const SYNCFS: u64 = 306;
+    pub const SECCOMP: u64 = 317;
+    pub const MEMBARRIER: u64 = 324;
+    pub const PREADV2: u64 = 327;
+    pub const PWRITEV2: u64 = 328;
 }
 
 pub const EPERM: i64 = 1;
@@ -205,8 +253,12 @@ pub enum Target {
     Tty,
 }
 
-/// Turns a Linux path into what it names: jiro's tree is the Linux tree
-/// (`/jiro/home/a.txt`), plus a few devices.
+/// Where the Linux tree is: a Linux path outside /jiro names a thing in
+/// here (`/usr/lib/x.so` is `/jiro/linux/usr/lib/x.so`).
+pub const LINUX_ROOT: &str = "/jiro/linux";
+
+/// Turns a Linux path into what it names: jiro's own tree (`/jiro/home/a`),
+/// the Linux tree (`/etc/fonts` is `/jiro/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
     if p.is_empty() {
         return Err(-ENOENT);
@@ -216,29 +268,51 @@ pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
     }
     let s = core::str::from_utf8(p).map_err(|_| -ENOENT)?;
     let mut full = fs::resolve(cwd, s).map_err(|_| -ENAMETOOLONG)?;
-    // Shared libraries live in /jiro/system/lib.
-    for lib in ["/lib", "/usr/lib", "/usr/local/lib"] {
-        if let Some(rest) = full.as_str().strip_prefix(lib).filter(|r| r.is_empty() || r.starts_with('/')) {
-            let mut b = [0u8; fs::MAX_PATH + 16];
-            let (head, n) = (b"/jiro/system/lib", 16 + rest.len());
-            b[..16].copy_from_slice(head);
-            b[16..n].copy_from_slice(rest.as_bytes());
-            let t = core::str::from_utf8(&b[..n]).map_err(|_| -ENOENT)?;
-            full = fs::resolve(cwd, t).map_err(|_| -ENAMETOOLONG)?;
-            break;
-        }
+    match full.as_str() {
+        "/dev/null" => return Ok(Target::Null),
+        "/dev/zero" => return Ok(Target::Zero),
+        "/dev/urandom" | "/dev/random" => return Ok(Target::Random),
+        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => return Ok(Target::Tty),
+        _ => {}
+    }
+    let own = full.as_str().strip_prefix("/jiro").is_some_and(|r| r.is_empty() || r.starts_with('/'));
+    if !own {
+        let mut b = [0u8; fs::MAX_PATH + LINUX_ROOT.len()];
+        let rest = if full.as_str() == "/" { "" } else { full.as_str() };
+        let n = LINUX_ROOT.len() + rest.len();
+        b[..LINUX_ROOT.len()].copy_from_slice(LINUX_ROOT.as_bytes());
+        b[LINUX_ROOT.len()..n].copy_from_slice(rest.as_bytes());
+        let t = core::str::from_utf8(&b[..n]).map_err(|_| -ENOENT)?;
+        full = fs::resolve(cwd, t).map_err(|_| -ENAMETOOLONG)?;
     }
     // musl's C library is its loader too.
-    if full.as_str() == "/jiro/system/lib/libc.musl-x86_64.so.1" {
-        full = fs::resolve(cwd, "/jiro/system/lib/ld-musl-x86_64.so.1").map_err(|_| -ENAMETOOLONG)?;
+    if matches!(full.as_str(), "/jiro/linux/lib/libc.musl-x86_64.so.1" | "/jiro/linux/usr/lib/libc.musl-x86_64.so.1") {
+        full = fs::resolve(cwd, "/jiro/linux/lib/ld-musl-x86_64.so.1").map_err(|_| -ENAMETOOLONG)?;
     }
-    Ok(match full.as_str() {
-        "/dev/null" => Target::Null,
-        "/dev/zero" => Target::Zero,
-        "/dev/urandom" | "/dev/random" => Target::Random,
-        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Target::Tty,
-        _ => Target::Jiro(full),
-    })
+    Ok(Target::Jiro(full))
+}
+
+/// May a Linux program change `p` (a jiro path)? In the Linux tree only
+/// its own places: /tmp, /var, /run, /home, /root; the programs and
+/// libraries stay as they came.
+pub fn linux_may_write(p: &str) -> bool {
+    match p.strip_prefix(LINUX_ROOT) {
+        Some("") => false,
+        Some(r) if r.starts_with('/') => {
+            let top = r[1..].split('/').next().unwrap_or("");
+            matches!(top, "tmp" | "var" | "run" | "home" | "root") && r.len() > top.len() + 1
+        }
+        _ => true,
+    }
+}
+
+/// What a Linux program is shown of a jiro path: the Linux tree is its `/`.
+pub fn shown(p: &str) -> &str {
+    match p.strip_prefix(LINUX_ROOT) {
+        Some("") => "/",
+        Some(r) if r.starts_with('/') => r,
+        _ => p,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
