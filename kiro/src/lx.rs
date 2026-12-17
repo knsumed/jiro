@@ -11,6 +11,7 @@ mod epoll;
 mod event;
 mod files;
 pub mod io;
+mod mapped;
 mod mem;
 pub mod memfd;
 mod misc;

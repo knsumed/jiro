@@ -4,7 +4,7 @@
 use super::{MMAP_BASE, MMAP_END, PAGE};
 use super::elf::{PROT_READ, PROT_WRITE};
 
-pub const MAX_AREAS: usize = 1024;
+pub const MAX_AREAS: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -21,6 +21,9 @@ pub enum Kind {
     /// `ro`: mapped from a read-only memfd (`/proc/self/fd/N` opened to
     /// read), never to be written.
     Shared { mem: u8, gen: u16, base: u64, ro: bool },
+    /// A file (`file`, an index of kiro's mapped files), read a page at a
+    /// time when touched: byte `n` of the file is at `base + n`.
+    File { file: u16, base: u64 },
 }
 
 impl Kind {

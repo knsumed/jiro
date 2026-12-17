@@ -85,10 +85,29 @@ enum Missing {
 
 /// Makes the missing page at `page` of area `v`.
 fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<(), Missing> {
+    if let Kind::File { file, base } = v.kind {
+        return fill_from_file(lx, root, page, file, base, v.prot);
+    }
     match v.kind.shared_page(page) {
         Some((mem, gen, n)) => map_borrowed(lx, root, page, mem, gen, n, flags(v.prot)),
         None => map_page(lx, root, page, flags(v.prot)).map(|_| ()).map_err(|_| Missing::Memory),
     }
+}
+
+/// A page of a mapped file, read now (zeros past the file's end). `root`
+/// is the running program's: the page is written through its address.
+fn fill_from_file(lx: &mut Lx, root: u64, page: u64, file: u16, base: u64, prot: u8) -> Result<(), Missing> {
+    map_page(lx, root, page, flags(PROT_READ | PROT_WRITE)).map_err(|_| Missing::Memory)?;
+    if let (Some(path), Ok(from)) = (super::mapped::path(file), u32::try_from(page.wrapping_sub(base))) {
+        if !kiro::fs::is_private(path.as_str()) {
+            // SAFETY: just mapped, writable, in the running program's space.
+            let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
+            let _ = process::files().read(path.as_str(), from, dest);
+        }
+    }
+    set_flags(root, page, flags(prot));
+    flush();
+    Ok(())
 }
 
 /// Unmaps and frees the pages of `[start, start + len)` that exist, and
@@ -287,9 +306,10 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     } else {
         lx.vmas.free_range(len).ok_or(-ENOMEM)?
     };
-    let kind = match shared {
-        Some((mem, gen, ro)) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
-        None => Kind::Anon,
+    let kind = match (shared, file) {
+        (Some((mem, gen, ro)), _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
+        (None, Some(path)) => Kind::File { file: super::mapped::id(&path).ok_or(-ENOMEM)?, base: at.wrapping_sub(off) },
+        (None, None) => Kind::Anon,
     };
     lx.vmas.add(at, len, prot, kind).map_err(vma_err)?;
     if let Some((id, gen)) = private_mem {
@@ -303,24 +323,6 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             // SAFETY: just mapped, writable, in the loaded space.
             let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
             super::memfd::copy(id, gen, off + (page - at), dest, false);
-            set_flags(root, page, flags(prot));
-            page += PAGE;
-        }
-        flush();
-    }
-    if let Some(path) = file {
-        let mut page = at;
-        while page < at + len {
-            if map_page(lx, root, page, flags(PROT_READ | PROT_WRITE)).is_err() {
-                let _ = unmap(lx, root, at, len);
-                return Err(-ENOMEM);
-            }
-            let from = off + (page - at);
-            if let Ok(from) = u32::try_from(from) {
-                // SAFETY: just mapped, writable, in the loaded space.
-                let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
-                let _ = process::files().read(path.as_str(), from, dest);
-            }
             set_flags(root, page, flags(prot));
             page += PAGE;
         }

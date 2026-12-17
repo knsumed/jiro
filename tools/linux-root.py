@@ -4,6 +4,8 @@
     tools/linux-root.py LOCK OUT          fetch the packages pinned in LOCK
                                          (checked against their sha256) and
                                          unpack them in OUT
+    tools/linux-root.py LOCK OUT --flat   the same, links made copies (jfs
+                                         has none)
     tools/linux-root.py LOCK OUT --latest work out the packages again from
                                          Alpine's latest stable branch and
                                          rewrite LOCK, then fetch
@@ -15,6 +17,8 @@ LOCK starts with what to take (the lines above "# packages"):
     stub libEGL.so.1             a library not taken: a small stand-in is
                                  made in its place (every function returns 0)
     skip ffmpeg-libavcodec       a package never taken
+    xpi GUID URL sha256:HASH     a Firefox extension, checked, put in
+                                 usr/lib/firefox/distribution/extensions
 
 What a package needs is read from its programs and libraries themselves
 (ELF NEEDED), not from the package's list, so only what is loaded comes.
@@ -44,6 +48,8 @@ def read_lock(path):
             continue
         if w[0] == "branch":
             branch = w[1]
+        elif w[0] == "xpi":
+            head.append((w[0], (w[1], w[2], w[3])))
         elif w[0] == "pkg":
             pkgs.append((w[1], w[2], w[3], w[4]))
         else:
@@ -182,6 +188,38 @@ def stub(root, soname, head):
     return len(want)
 
 
+def flatten(root):
+    """jfs has no links: each link becomes a copy of what it names. A
+    library reached only through links (libz.so.1.3.1 behind libz.so.1)
+    keeps only the names the links give it."""
+    import re
+    import shutil
+    links = []
+    for d, dirs, files in os.walk(root):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            if os.path.islink(p):
+                links.append(p)
+    named = set()
+    for p in links:
+        t = os.path.realpath(p)
+        if not t.startswith(os.path.realpath(root) + "/") or not os.path.exists(t):
+            os.remove(p)  # names something outside the tree, or nothing
+            continue
+        named.add(t)
+        os.remove(p)
+        if os.path.isdir(t):
+            shutil.copytree(t, p, symlinks=False)
+        else:
+            shutil.copy2(t, p)
+    gone = 0
+    for t in named:
+        if os.path.isfile(t) and re.search(r"\.so(\.\d+){2,}$", t):
+            os.remove(t)
+            gone += 1
+    return len(links), gone
+
+
 def main():
     lock, out = sys.argv[1], sys.argv[2]
     cache = os.path.join(os.path.dirname(out.rstrip("/")) or ".", "cache")
@@ -190,13 +228,36 @@ def main():
     head, pkgs, branch = read_lock(lock)
     subprocess.run(["rm", "-rf", out])
     os.makedirs(out)
+    licences = []
     for repo, name, version, sha in pkgs:
         f, _ = apk(cache, branch, repo, name, version, sha)
         unpack(f, out)
+        info = subprocess.run(["tar", "-xzOf", f, ".PKGINFO"], capture_output=True, text=True).stdout
+        lic = next((l.split("=", 1)[1].strip() for l in info.splitlines() if l.startswith("license =")), "?")
+        licences.append(f"{name} {version}: {lic}")
+    os.makedirs(os.path.join(out, "usr/share/licences"), exist_ok=True)
+    with open(os.path.join(out, "usr/share/licences/packages.txt"), "w") as w:
+        w.write(f"From Alpine Linux {branch} ({MIRROR}), each under its licence:\n")
+        w.write("\n".join(licences) + "\n")
     os.makedirs(os.path.join(out, "usr/lib"), exist_ok=True)
     for k, v in head:
         if k == "stub":
             print(f"linux-root: stand-in {v} ({stub(out, v, head)} functions)")
+        elif k == "xpi":
+            guid, url, sha = v
+            f = os.path.join(cache, url.rsplit("/", 1)[1])
+            if not os.path.exists(f):
+                open(f, "wb").write(fetch(url))
+            data = open(f, "rb").read()
+            if "sha256:" + hashlib.sha256(data).hexdigest() != sha:
+                sys.exit(f"linux-root: {url} does not match the lock")
+            d = os.path.join(out, "usr/lib/firefox/distribution/extensions")
+            os.makedirs(d, exist_ok=True)
+            open(os.path.join(d, guid + ".xpi"), "wb").write(data)
+            print(f"linux-root: extension {guid}")
+    if "--flat" in sys.argv:
+        n, gone = flatten(out)
+        print(f"linux-root: {n} links made copies, {gone} library names dropped")
     print(f"linux-root: {len(pkgs)} packages of Alpine {branch} in {out}")
 
 
