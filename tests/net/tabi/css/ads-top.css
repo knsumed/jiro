@@ -1,0 +1,3 @@
+/* EasyList blocks /css/ads- style sheets: if this one loads, the
+   heading turns green and the test fails. */
+h1 { background: #00ff00; }
