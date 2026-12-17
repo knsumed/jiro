@@ -41,7 +41,7 @@ pub struct Name {
 
 impl Name {
     pub fn new(s: &str) -> Option<Name> {
-        if s.is_empty() || s.len() > NAME_LEN || !jfs::valid_name(s) {
+        if s.is_empty() || s.len() > NAME_LEN || !jfs::valid_name(s) || s.contains(' ') {
             return None;
         }
         let mut buf = [0; NAME_LEN];
@@ -378,6 +378,7 @@ mod tests {
         assert!(Name::from_file("clock").is_none());
         assert!(Name::new("").is_none());
         assert!(Name::new("a/b").is_none());
+        assert!(Name::new("a b").is_none());
         assert!(Name::new(&"x".repeat(NAME_LEN + 1)).is_none());
     }
 

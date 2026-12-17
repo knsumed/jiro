@@ -3,9 +3,9 @@
 //! absolute path.
 
 pub const HOME: &str = "/jiro/home";
-/// Longest path in bytes, and most names in one path.
-pub const MAX_PATH: usize = 128;
-pub const MAX_DEPTH: usize = 16;
+/// Longest path in bytes (as jfs), and most names in one path.
+pub const MAX_PATH: usize = jfs::MAX_PATH;
+pub const MAX_DEPTH: usize = 32;
 
 pub const SYSTEM_FOLDER: &str = "/jiro/system";
 pub const PROGRAMS_FOLDER: &str = "/jiro/system/programs";

@@ -178,8 +178,8 @@ impl crate::process::Files for Files {
     }
 }
 
-/// Where the files' table lives: frames taken at the first mount, not
-/// kiro's image (which has little room).
+/// Where the files' table lives: frames taken at the first mount (about
+/// 2.2 MiB), not kiro's image (which must end below 5 MiB).
 static TABLE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
@@ -280,7 +280,7 @@ fn partition(ata: Ata) -> Option<Drive> {
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The table of the jfs the installer makes, in memory taken for it (not
-/// in kiro's image, which has little room). Once per boot: None after
+/// in kiro's image, which must end below 5 MiB). Once per boot: None after
 /// that, or when there is no memory for it (and then it can be tried again).
 pub fn target_table() -> Option<&'static mut Table> {
     use core::sync::atomic::Ordering::Relaxed;

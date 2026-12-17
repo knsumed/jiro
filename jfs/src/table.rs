@@ -4,32 +4,28 @@
 //! folder /jiro
 //! file 81 120 /jiro/home/welcome.txt
 //! ```
+//!
+//! The path is the rest of the line, so it may hold spaces.
 
 use crate::{Entry, Error, Kind, MAX_PATH};
 
-/// Longest table line: `file 4294967295 4294967295 ` + path.
-pub const MAX_LINE: usize = 27 + MAX_PATH;
+/// Longest table line: `file 4294967295 4294967295 ` + path + `\n`.
+pub const MAX_LINE: usize = 27 + MAX_PATH + 1;
 
 /// Parses one line (without its `\n`).
 pub fn parse_line(line: &[u8]) -> Result<Entry, Error> {
     let text = core::str::from_utf8(line).map_err(|_| Error::BadTable)?;
-    let mut words = text.split(' ');
-    let entry = match words.next() {
-        Some("folder") => {
-            let path = words.next().ok_or(Error::BadTable)?;
-            Entry::new(Kind::Folder, 0, 0, path)
-        }
-        Some("file") => {
-            let start = number(words.next())?;
-            let size = number(words.next())?;
-            let path = words.next().ok_or(Error::BadTable)?;
-            Entry::new(Kind::File, start, size, path)
-        }
-        _ => return Err(Error::BadTable),
-    };
-    if words.next().is_some() {
+    let entry = if let Some(path) = text.strip_prefix("folder ") {
+        Entry::new(Kind::Folder, 0, 0, path)
+    } else if let Some(rest) = text.strip_prefix("file ") {
+        let mut words = rest.splitn(3, ' ');
+        let start = number(words.next())?;
+        let size = number(words.next())?;
+        let path = words.next().ok_or(Error::BadTable)?;
+        Entry::new(Kind::File, start, size, path)
+    } else {
         return Err(Error::BadTable);
-    }
+    };
     entry.ok_or(Error::BadTable)
 }
 
@@ -39,6 +35,23 @@ fn number(word: Option<&str>) -> Result<u32, Error> {
         return Err(Error::BadTable);
     }
     w.parse().map_err(|_| Error::BadTable)
+}
+
+/// The length of an entry's line, with its `\n`, if its path were `path_len` long.
+pub fn line_len(e: &Entry, path_len: usize) -> usize {
+    match e.kind {
+        Kind::Folder => 7 + path_len + 1,
+        Kind::File => 5 + digits(e.start) + 1 + digits(e.size) + 1 + path_len + 1,
+    }
+}
+
+fn digits(mut n: u32) -> usize {
+    let mut d = 1;
+    while n >= 10 {
+        n /= 10;
+        d += 1;
+    }
+    d
 }
 
 /// Writes one line (with its `\n`) through `put`.
@@ -57,7 +70,7 @@ pub fn write_line(e: &Entry, put: &mut impl FnMut(&[u8]) -> Result<(), Error>) -
     put(b"\n")
 }
 
-fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
+pub fn decimal(mut n: u32, buf: &mut [u8; 10]) -> &[u8] {
     let mut i = buf.len();
     loop {
         i -= 1;
