@@ -61,6 +61,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![tabi (M16)](docs/m16-tabi.png)
 
+- **M17** done: **Linux programs**. kiro runs programs built for Linux on x86_64, unchanged: `run hello` on a file made with `musl-gcc -static-pie hello.c -o hello`, or a Rust program with its std built for `x86_64-unknown-linux-musl`. jiro is still not Linux: kiro reads the ELF file, gives the program the start Linux programs expect (arguments, environment, auxiliary vector) and answers its system calls (`syscall`) with jiro's files, clock and jyu. About 90 calls work: files and folders (jiro's tree is the Linux tree, plus `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/tty`), memory (`mmap`, `munmap`, `mprotect`, `brk`; pages appear when first touched, at most 256 MiB per program), time, keyboard lines typed in jyu (Ctrl+D ends them, Ctrl+C stops the program), SSE and thread data (FS) per program. A missing call answers `ENOSYS` and is noted once on the serial line. Linux programs get the rights of jiro programs (never the account file, no writes under `/jiro/system`). Not yet: threads, `fork`/`exec`, dynamic libraries, files shared through `mmap`, pipes and sockets. This is the first step to **jifox**, Firefox rebuilt for jiro: M18 brings threads, `fork`/`exec`, dynamic linking (`ld.so`) and more memory, M19 a Wayland compositor in the desktop with Unix sockets and `poll`/`epoll`, M20 jifox itself (privacy defaults, uBlock Origin). The test programs are in `tests/linux` (`tools/build-linux-tests.sh`).
+
+![Linux programs in jyu (M17)](docs/m17-linux.png)
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)

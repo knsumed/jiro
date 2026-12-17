@@ -26,9 +26,13 @@ struct Input {
     ready: [u8; READY],
     ready_len: usize,
     eof: bool,
+    /// The program has read the keyboard: keys are its from now on.
+    /// Before, they are typed ahead for jsh.
+    listening: bool,
 }
 
-static mut INPUT: Input = Input { owner: 0, line: [0; LINE], len: 0, ready: [0; READY], ready_len: 0, eof: false };
+static mut INPUT: Input =
+    Input { owner: 0, line: [0; LINE], len: 0, ready: [0; READY], ready_len: 0, eof: false, listening: false };
 
 fn input() -> &'static mut Input {
     // SAFETY: kiro is never preempted in kernel code; borrows are short.
@@ -42,6 +46,7 @@ pub fn set_foreground(id: Option<u32>) {
     i.len = 0;
     i.ready_len = 0;
     i.eof = false;
+    i.listening = false;
 }
 
 /// What was typed for the program and not read: back to jsh as keys
@@ -75,10 +80,10 @@ fn hand_over(i: &mut Input, with_newline: bool) {
 }
 
 /// A key for the foreground program `id`; false if it is not a Linux
-/// program reading the keyboard (jsh keeps the key).
+/// program that reads the keyboard (jsh keeps the key).
 pub fn key(id: u32, k: Key) -> bool {
     let i = input();
-    if i.owner == 0 || i.owner != id {
+    if i.owner == 0 || i.owner != id || !i.listening {
         return false;
     }
     match k {
@@ -132,6 +137,7 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
         if i.owner != me {
             return Ok(0);
         }
+        i.listening = true;
         if i.ready_len > 0 {
             let n = (len as usize).min(i.ready_len);
             let dest = user(lx, root, buf, n as u64, true).ok_or(-kiro::linux::abi::EFAULT)?;
