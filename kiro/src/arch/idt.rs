@@ -7,6 +7,8 @@ use core::ptr::addr_of;
 /// What the stubs push, lowest address first, followed by what the CPU pushed.
 #[repr(C)]
 pub struct ExceptionFrame {
+    /// r15 first, rax last.
+    pub regs: [u64; 15],
     pub vector: u64,
     pub error: u64,
     pub rip: u64,
@@ -49,7 +51,10 @@ extern "C" {
 }
 
 // Each stub pushes a dummy error code when the CPU does not, then its vector
-// number, and jumps to the common path, which calls `kiro_exception(frame)`.
+// number, and jumps to the common path, which saves every register and calls
+// `kiro_exception(frame)`. When that returns (a program's page fault it
+// handled, such as memory a Linux program touches the first time), the
+// program goes on where it was.
 core::arch::global_asm!(
     ".irp n, 0,1,2,3,4,5,6,7,9,15,16,18,19,20,22,23,24,25,26,27,28,31",
     "kiro_isr_\\n:",
@@ -63,13 +68,18 @@ core::arch::global_asm!(
     "  jmp kiro_isr_common",
     ".endr",
     "kiro_isr_common:",
+    "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
+    "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
     "  cld",
     "  mov rdi, rsp",
+    "  mov rbx, rsp",
     "  and rsp, -16",
     "  call kiro_exception",
-    "1: cli",
-    "  hlt",
-    "  jmp 1b",
+    "  mov rsp, rbx",
+    "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
+    "  add rsp, 16",
+    "  iretq",
     ".section .rodata",
     ".balign 8",
     ".global kiro_isr_table",

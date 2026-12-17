@@ -8,6 +8,7 @@ pub mod pic;
 pub mod pit;
 pub mod ps2mouse;
 pub mod switch;
+pub mod syscall64;
 pub mod user;
 
 pub unsafe fn outb(port: u16, v: u8) {
@@ -86,3 +87,16 @@ pub fn halt() -> ! {
         unsafe { core::arch::asm!("cli; hlt", options(nomem, nostack)) };
     }
 }
+
+pub unsafe fn rdmsr(msr: u32) -> u64 {
+    let (lo, hi): (u32, u32);
+    core::arch::asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack));
+    (hi as u64) << 32 | lo as u64
+}
+
+pub unsafe fn wrmsr(msr: u32, v: u64) {
+    core::arch::asm!("wrmsr", in("ecx") msr, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack));
+}
+
+/// Where FS points (programs keep their thread data there).
+pub const FS_BASE: u32 = 0xC000_0100;

@@ -26,6 +26,8 @@ pub const MAX_ARGS: usize = 80;
 pub struct Program {
     pub path: Path,
     pub header: jx::Header,
+    /// A Linux program (ELF) instead of a `.jx` one; `header` is unused.
+    pub linux: Option<crate::linux::elf::Image>,
     args: [u8; MAX_ARGS],
     args_len: usize,
 }
@@ -205,6 +207,7 @@ impl Shell {
                 }
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),
                 Err(RunError::NotAProgram) => writeln!(out, "{}: not a program: {}", cmd, p),
+                Err(RunError::Linux(e)) => writeln!(out, "{}: {}: {}", cmd, p, e.message()),
             },
             ("tasks", ..) => return Effect::Tasks,
             ("stop", None, _) => out.write_str("usage: stop <task|service>\n"),
@@ -453,10 +456,18 @@ pub fn find_program<D: Disk>(cwd: &Path, p: &str, vol: &mut Volume<'_, D>) -> Re
             match vol.info(path.as_str()) {
                 Ok(info) if info.kind == Kind::Folder => return Err(RunError::Fs(Error::IsAFolder)),
                 Ok(info) => {
-                    let mut head = [0u8; jx::HEADER_SIZE];
+                    let mut head = [0u8; 4096];
                     let n = vol.read(path.as_str(), 0, &mut head).map_err(RunError::Fs)?;
-                    return match jx::parse_header(&head[..n], info.size as usize) {
-                        Ok(header) => Ok(Program { path, header, args: [0; MAX_ARGS], args_len: 0 }),
+                    let program = |header, linux| Program { path, header, linux, args: [0; MAX_ARGS], args_len: 0 };
+                    if crate::linux::elf::is_elf(&head[..n]) {
+                        let none = jx::Header { entry: 0, image_size: 0, zero_size: 0, stack_size: 0 };
+                        return crate::linux::elf::parse(&head[..n], info.size as u64)
+                            .map(|img| program(none, Some(img)))
+                            .map_err(RunError::Linux);
+                    }
+                    let head = &head[..n.min(jx::HEADER_SIZE)];
+                    return match jx::parse_header(head, info.size as usize) {
+                        Ok(header) => Ok(program(header, None)),
                         Err(_) => Err(RunError::NotAProgram),
                     };
                 }
@@ -563,6 +574,7 @@ impl Shell {
 pub enum RunError {
     Fs(Error),
     NotAProgram,
+    Linux(crate::linux::elf::ElfError),
 }
 
 fn fail(out: &mut impl Write, cmd: &str, e: Error, path: &str) -> core::fmt::Result {

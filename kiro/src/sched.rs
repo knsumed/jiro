@@ -33,23 +33,30 @@ struct Slot {
     /// Bottom of its kernel stack, taken at boot and kept for the slot.
     kstack: u64,
     space: Option<Space>,
-    /// Its x87 registers (`fnsave` format) while it is not running, so no
-    /// program can read or upset another's.
-    fpu: [u8; 108],
+    /// Its x87 and SSE registers (`fxsave` format) while it is not
+    /// running, so no program can read or upset another's.
+    fpu: Fx,
+    /// Where its FS segment starts (a Linux program's thread data).
+    fs_base: u64,
 }
 
-/// The x87 state right after `fninit`: exceptions masked, registers empty.
-const FPU_CLEAN: [u8; 108] = {
-    let mut a = [0u8; 108];
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+struct Fx([u8; 512]);
+
+/// The registers right after reset: x87 exceptions masked and its
+/// registers empty, SSE exceptions masked, everything else zero.
+const FPU_CLEAN: Fx = {
+    let mut a = [0u8; 512];
     a[0] = 0x7F; // control word 0x037F
     a[1] = 0x03;
-    a[8] = 0xFF; // tag word: all empty
-    a[9] = 0xFF;
-    a
+    a[24] = 0x80; // MXCSR 0x1F80
+    a[25] = 0x1F;
+    Fx(a)
 };
 
 static mut TABLE: Table = Table::new();
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN, fs_base: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -99,8 +106,9 @@ pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, Spa
     match process::load(program, cwd) {
         Ok(space) => {
             s.fpu = FPU_CLEAN;
+            s.fs_base = 0;
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
-            s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, jx::STACK_TOP) };
+            s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp) };
             s.space = Some(space);
             table().set_ready(slot);
             Ok(id)
@@ -140,9 +148,12 @@ fn switch_to(cur: usize, next: usize) {
         gdt::set_rsp0(s[next].kstack + KSTACK_SIZE);
     }
     unsafe {
-        // `fnsave` never waits, so a pending x87 error stays with its task.
-        core::arch::asm!("fnsave [{}]", in(reg) s[cur].fpu.as_mut_ptr(), options(nostack));
-        core::arch::asm!("frstor [{}]", in(reg) s[next].fpu.as_ptr(), options(nostack));
+        // `fxsave` never waits, so a pending x87 error stays with its task.
+        core::arch::asm!("fxsave64 [{}]", in(reg) s[cur].fpu.0.as_mut_ptr(), options(nostack));
+        core::arch::asm!("fxrstor64 [{}]", in(reg) s[next].fpu.0.as_ptr(), options(nostack));
+        if s[cur].fs_base != s[next].fs_base {
+            arch::wrmsr(arch::FS_BASE, s[next].fs_base);
+        }
         CURRENT = next;
         switch::switch(&mut s[cur].rsp, s[next].rsp);
     }
@@ -172,6 +183,23 @@ pub fn started_by_jsh_within(id: u32, ms: u64) -> bool {
 pub fn program_of(id: u32) -> Option<&'static str> {
     let t = table();
     t.find_live(id).map(|s| t.get(s).name())
+}
+
+/// Sets where the running program's FS segment starts.
+pub fn set_fs_base(v: u64) {
+    slots()[current()].fs_base = v;
+    // SAFETY: the running task's own value; the switch restores it.
+    unsafe { arch::wrmsr(arch::FS_BASE, v) };
+}
+
+pub fn fs_base() -> u64 {
+    slots()[current()].fs_base
+}
+
+/// The running program waits for a key (or for jsh to hand it a line).
+pub fn wait_key() {
+    table().block(current(), Wake { key: true, ..Wake::default() });
+    schedule();
 }
 
 pub fn wake_key() {

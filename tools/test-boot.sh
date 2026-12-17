@@ -18,6 +18,7 @@
 # 10. services: start at boot, start, stop, restart on crash, logs, bad files
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
+# 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
 # after the last key (seconds, default 1).
@@ -674,6 +675,41 @@ serial_has hostile "/jiro/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
+
+# linux: Linux programs (tests/linux, built with musl-gcc -static-pie and
+# Rust's musl target) on their own disk: arguments and exit code, memory
+# (lazy pages, a read-only page, address 0, a program that wants it all),
+# files, time, keyboard input, Ctrl+C, SSE and FS kept per program, and
+# calls of the wrong kind ended.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/linux-root && cp -r build/root build/linux-root
+lp=build/linux-root/jiro/home/linux
+mkdir -p "$lp" && cp build/linux-tests/* "$lp/"
+for f in lxcall xmm; do nasm -f bin -i tests/hostile/ -o "$lp/$f.jx" "tests/hostile/$f.asm"; done
+rm -f build/linux-disk.img
+jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run files") pause3 $(keys "run rusty") pause2 \
+  $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
+  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic" "run memory hog") \
+  pause8 $(keys "run hello again" "ls /jiro/home")
+for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited with code 3" \
+  "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
+  "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
+  "ABC" "JIRO" "upper: end" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
+  "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
+  "run: fixed: this program wants a fixed address (build it with -static-pie)" \
+  "run: dynamic: dynamically linked programs come in M18" "memory: taking all I can" "run: not enough memory" \
+  "hello from linux: argc=2 argv[1]=again"; do
+  serial_has linux "$line"
+done
+for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: kiro answered" "int4a: kiro answered"; do
+  if grep -qF "$bad" build/linux.serial 2>/dev/null; then echo "FAIL [linux] serial has '$bad'"; ok=0
+  else echo "PASS [linux] serial lacks '$bad'"; fi
+done
+serial_has linux ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
+if grep -q "kiro panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux] unexpected panic"; ok=0; fi
 
 # login: a disk with an account (pao, password jiro-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys

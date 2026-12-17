@@ -21,6 +21,8 @@ pub enum Key {
     Escape,
     CtrlC,
     CtrlL,
+    /// End of input for a program reading the keyboard.
+    CtrlD,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -103,6 +105,7 @@ impl Decoder {
             return match plain {
                 'c' => Some(Key::CtrlC),
                 'l' => Some(Key::CtrlL),
+                'd' => Some(Key::CtrlD),
                 _ => None,
             };
         }

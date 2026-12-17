@@ -1,0 +1,278 @@
+//! A Linux program's memory: pages that appear when first touched,
+//! `brk`, `mmap`, `munmap`, `mprotect`, and checked access to it for the
+//! system calls.
+
+use kiro::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM};
+use kiro::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
+use kiro::linux::fds::Fd;
+use kiro::linux::vma::{Kind, VmaError};
+use kiro::linux::{page_down, page_up, BASE, BRK_MAX, MAX_PAGES, MMAP_END, PAGE};
+use kiro::memory::paging::{PageTables, USER, WRITABLE};
+use kiro::tasks::Outcome;
+
+use super::Lx;
+use crate::process::{self, Identity};
+use crate::{arch, sched};
+
+/// Free frames kiro keeps for itself: a Linux program never takes them.
+const RESERVE: u64 = 1024;
+
+const MAP_SHARED: u64 = 0x01;
+const MAP_FIXED: u64 = 0x10;
+const MAP_ANONYMOUS: u64 = 0x20;
+const MAP_FIXED_NOREPLACE: u64 = 0x10_0000;
+
+/// Page flags for Linux rights. Without NX, exec is read.
+pub fn flags(prot: u8) -> u64 {
+    if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
+        return 0; // kiro's only: any touch faults
+    }
+    USER | if prot & PROT_WRITE != 0 { WRITABLE } else { 0 }
+}
+
+pub fn mapped(root: u64, page: u64) -> bool {
+    PageTables::from_root(root).translate(&mut Identity, page).is_some()
+}
+
+pub fn set_flags(root: u64, page: u64, f: u64) {
+    PageTables::from_root(root).set_flags(&mut Identity, page, f);
+}
+
+fn flush() {
+    // SAFETY: reloading the same tables drops stale translations.
+    unsafe { arch::load_cr3(arch::cr3()) };
+}
+
+/// Maps a zeroed page; `Err` when the program may not have more memory.
+pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<(), ()> {
+    if lx.pages >= MAX_PAGES || process::frames().free_count() < RESERVE {
+        return Err(());
+    }
+    let frame = process::zeroed_frame().ok_or(())?;
+    let fa = process::frames();
+    if PageTables::from_root(root).map(&mut Identity, fa, page, frame, f).is_err() {
+        fa.free(frame);
+        return Err(());
+    }
+    lx.pages += 1;
+    Ok(())
+}
+
+/// Unmaps and frees the pages of `[start, start + len)` that exist.
+fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
+    let mut t = PageTables::from_root(root);
+    let mut page = start;
+    while page < start + len {
+        if let Some(frame) = t.unmap(&mut Identity, page) {
+            process::frames().free(frame);
+            lx.pages -= 1;
+        }
+        page += PAGE;
+    }
+}
+
+/// A page fault in a Linux program: true if it touched memory it may use
+/// for the first time (now mapped), false if it must end.
+pub fn page_fault(addr: u64, error: u64) -> bool {
+    let Some((s, lx)) = super::current() else { return false };
+    if error & 1 != 0 {
+        return false; // the page is there: the program broke its rights
+    }
+    let write = error & 2 != 0;
+    let Some(v) = lx.vmas.find(addr) else { return false };
+    if (write && v.prot & PROT_WRITE == 0) || v.prot & (PROT_READ | PROT_EXEC) == 0 {
+        return false;
+    }
+    if map_page(lx, s.root, page_down(addr), flags(v.prot)).is_err() {
+        sched::end_current(Outcome::OutOfMemory);
+    }
+    true
+}
+
+/// `len` bytes of the program's memory at `addr`, if it may read them (or
+/// write them). Missing pages are made now.
+pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<&'static mut [u8]> {
+    if len == 0 {
+        return Some(&mut []);
+    }
+    if !lx.vmas.covers(addr, len, write) {
+        return None;
+    }
+    let mut page = page_down(addr);
+    while page < addr + len {
+        if !mapped(root, page) {
+            let prot = lx.vmas.find(page.max(addr))?.prot;
+            if map_page(lx, root, page, flags(prot)).is_err() {
+                sched::end_current(Outcome::OutOfMemory);
+            }
+        }
+        page += PAGE;
+    }
+    // SAFETY: inside the program's areas, mapped, in the loaded space.
+    Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
+}
+
+/// A NUL-ended string of the program (without the NUL), at most `max`
+/// bytes.
+pub fn cstr(lx: &mut Lx, root: u64, addr: u64, max: u64) -> Result<&'static [u8], i64> {
+    let efault = -kiro::linux::abi::EFAULT;
+    let mut len = 0;
+    loop {
+        let at = addr.checked_add(len).ok_or(efault)?;
+        let chunk = (page_down(at) + PAGE - at).min(max + 1 - len);
+        let bytes = user(lx, root, at, chunk, false).ok_or(efault)?;
+        if let Some(i) = bytes.iter().position(|c| *c == 0) {
+            let all = user(lx, root, addr, len + i as u64, false).ok_or(efault)?;
+            return Ok(all);
+        }
+        len += chunk;
+        if len > max {
+            return Err(-kiro::linux::abi::ENAMETOOLONG);
+        }
+    }
+}
+
+/// `brk`: the end of the heap after the image.
+pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
+    if want < lx.brk_start || want > lx.brk_start + BRK_MAX {
+        return lx.brk;
+    }
+    let (old_end, new_end) = (page_up(lx.brk).unwrap_or(lx.brk), page_up(want).unwrap_or(want));
+    if new_end > old_end {
+        if lx.vmas.add(old_end, new_end - old_end, PROT_READ | PROT_WRITE, Kind::Brk).is_err() {
+            return lx.brk;
+        }
+    } else if new_end < old_end {
+        if lx.vmas.remove(new_end, old_end - new_end, |_, _| {}).is_err() {
+            return lx.brk;
+        }
+        free_pages(lx, root, new_end, old_end - new_end);
+        flush();
+    }
+    lx.brk = want;
+    want
+}
+
+/// Is `[addr, addr + len)` somewhere a program may put memory?
+fn in_user(addr: u64, len: u64) -> bool {
+    addr >= BASE && addr.checked_add(len).is_some_and(|e| e <= kiro::linux::STACK_TOP)
+}
+
+fn vma_err(e: VmaError) -> i64 {
+    match e {
+        VmaError::Bad => -EINVAL,
+        _ => -ENOMEM,
+    }
+}
+
+/// Takes `[addr, addr + len)` out of the areas and frees its pages.
+fn unmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<(), i64> {
+    let mut pieces = [(0u64, 0u64); 8];
+    let mut n = 0;
+    let mut more = false;
+    lx.vmas
+        .remove(addr, len, |s, l| {
+            if n < pieces.len() {
+                pieces[n] = (s, l);
+                n += 1;
+            } else {
+                more = true;
+            }
+        })
+        .map_err(vma_err)?;
+    if more {
+        free_pages(lx, root, addr, len);
+    } else {
+        for &(s, l) in &pieces[..n] {
+            free_pages(lx, root, s, l);
+        }
+    }
+    flush();
+    Ok(())
+}
+
+pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let (addr, len, prot, fl, fd, off) = (a[0], a[1], (a[2] & 7) as u8, a[3], a[4] as i32 as i64, a[5]);
+    if len == 0 || off % PAGE != 0 {
+        return Err(-EINVAL);
+    }
+    let len = page_up(len).filter(|l| *l <= MMAP_END).ok_or(-ENOMEM)?;
+    // What the pages hold: zeros, or a file read now.
+    let file = if fl & MAP_ANONYMOUS != 0 {
+        None
+    } else {
+        match lx.fds.get(fd) {
+            Some(Fd::File { path, flags, .. }) => {
+                if fl & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
+                    return Err(-ENODEV);
+                }
+                if *flags & kiro::linux::abi::O_ACCMODE == kiro::linux::abi::O_WRONLY {
+                    return Err(-EACCES);
+                }
+                Some(*path)
+            }
+            Some(_) => return Err(-ENODEV),
+            None => return Err(-EBADF),
+        }
+    };
+    let at = if fl & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+        if addr % PAGE != 0 || !in_user(addr, len) {
+            return Err(-EINVAL);
+        }
+        if fl & MAP_FIXED_NOREPLACE != 0 && !lx.vmas.all().iter().all(|v| v.end <= addr || v.start >= addr + len) {
+            return Err(-EEXIST);
+        }
+        unmap(lx, root, addr, len)?;
+        addr
+    } else {
+        lx.vmas.free_range(len).ok_or(-ENOMEM)?
+    };
+    lx.vmas.add(at, len, prot, Kind::Anon).map_err(vma_err)?;
+    if let Some(path) = file {
+        let mut page = at;
+        while page < at + len {
+            if map_page(lx, root, page, flags(PROT_READ | PROT_WRITE)).is_err() {
+                let _ = unmap(lx, root, at, len);
+                return Err(-ENOMEM);
+            }
+            let from = off + (page - at);
+            if let Ok(from) = u32::try_from(from) {
+                // SAFETY: just mapped, writable, in the loaded space.
+                let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
+                let _ = process::files().read(path.as_str(), from, dest);
+            }
+            set_flags(root, page, flags(prot));
+            page += PAGE;
+        }
+        flush();
+    }
+    Ok(at as i64)
+}
+
+pub fn munmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<i64, i64> {
+    let len = page_up(len).ok_or(-EINVAL)?;
+    if addr % PAGE != 0 || len == 0 || !in_user(addr, len) {
+        return Err(-EINVAL);
+    }
+    unmap(lx, root, addr, len)?;
+    Ok(0)
+}
+
+pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Result<i64, i64> {
+    let len = page_up(len).ok_or(-ENOMEM)?;
+    if addr % PAGE != 0 || prot & !7 != 0 {
+        return Err(-EINVAL);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    let prot = prot as u8;
+    lx.vmas.protect(addr, len, prot).map_err(vma_err)?;
+    let mut page = addr;
+    while page < addr + len {
+        set_flags(root, page, flags(prot));
+        page += PAGE;
+    }
+    flush();
+    Ok(0)
+}

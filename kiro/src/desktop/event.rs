@@ -36,6 +36,7 @@ pub fn key_code(k: Key) -> u64 {
         Key::Tab => 9,
         Key::CtrlC => 3,
         Key::CtrlL => 12,
+        Key::CtrlD => 4,
         Key::Escape => 27,
         Key::Delete => 127,
         Key::Up => 0x100,

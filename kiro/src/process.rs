@@ -65,6 +65,18 @@ pub trait Files {
     /// Calls `f(name, is_folder)` for each thing in `folder`; false if it
     /// is not a folder.
     fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool;
+    /// What `path` is (file or folder) and its size.
+    fn info(&mut self, path: &str) -> Result<jfs::Info, jfs::Error>;
+    /// Writes `data` at `offset`, inside the file's size.
+    fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error>;
+    /// Adds `data` at the end of a file (made if missing).
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error>;
+    /// Creates or replaces a file.
+    fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error>;
+    fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error>;
+    /// Deletes a file or an empty folder.
+    fn delete(&mut self, path: &str) -> Result<(), jfs::Error>;
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error>;
 }
 
 
@@ -93,13 +105,17 @@ pub struct Space {
     /// Its top-level page table.
     pub root: u64,
     pub entry: u64,
+    /// The stack pointer it starts with.
+    pub start_rsp: u64,
+    /// A Linux program's state (`lx::Lx`, in frames of its own), or 0.
+    pub linux: u64,
     image_end: u64,
     stack_bottom: u64,
     /// Next free heap byte, and the end of the mapped heap pages.
     heap_next: u64,
     heap_end: u64,
     args: u64,
-    cwd: Path,
+    pub cwd: Path,
 }
 
 pub enum LoadError {
@@ -130,7 +146,7 @@ pub fn kernel_root() -> u64 {
 }
 
 /// jiro's files, as programs see them.
-fn files() -> &'static mut dyn Files {
+pub(crate) fn files() -> &'static mut dyn Files {
     disk::files()
 }
 
@@ -138,7 +154,7 @@ fn pages(bytes: u64) -> u64 {
     bytes.div_ceil(PAGE)
 }
 
-fn zeroed_frame() -> Option<u64> {
+pub(crate) fn zeroed_frame() -> Option<u64> {
     let frame = frames().alloc()?;
     unsafe { core::ptr::write_bytes(frame as *mut u8, 0, PAGE as usize) };
     Some(frame)
@@ -179,13 +195,10 @@ fn heap_alloc(s: &mut Space, n: u64) -> Option<u64> {
 /// Makes a new address space and loads `program` in it, with its arguments
 /// on its heap. `cwd` is its folder.
 pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
-    let root = zeroed_frame().ok_or(LoadError::OutOfMemory)?;
-    let Some(pdpt) = zeroed_frame() else {
-        frames().free(root);
-        return Err(LoadError::OutOfMemory);
-    };
-    Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
-    Identity.table(pdpt)[0] = kernel().shared;
+    if let Some(image) = &program.linux {
+        return crate::lx::load(program, image, cwd);
+    }
+    let root = new_root().ok_or(LoadError::OutOfMemory)?;
 
     let header = program.header;
     let image_pages = pages(header.image_size as u64 + header.zero_size as u64).max(1);
@@ -193,6 +206,8 @@ pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
     let mut s = Space {
         root,
         entry: jx::BASE + header.entry as u64,
+        start_rsp: jx::STACK_TOP,
+        linux: 0,
         image_end: jx::BASE + image_pages * PAGE,
         stack_bottom: jx::STACK_TOP - stack_pages * PAGE,
         heap_next: HEAP,
@@ -211,6 +226,35 @@ pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
             destroy(&s);
             Err(e)
         }
+    }
+}
+
+/// New page tables for a program: its own PML4 and PDPT, with kiro's
+/// first GiB (pages only kiro may use) shared.
+pub fn new_root() -> Option<u64> {
+    let root = zeroed_frame()?;
+    let Some(pdpt) = zeroed_frame() else {
+        frames().free(root);
+        return None;
+    };
+    Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
+    Identity.table(pdpt)[0] = kernel().shared;
+    Some(root)
+}
+
+/// A Linux program's space: nothing of it is jx memory.
+pub fn linux_space(root: u64, entry: u64, start_rsp: u64, linux: u64, cwd: &Path) -> Space {
+    Space {
+        root,
+        entry,
+        start_rsp,
+        linux,
+        image_end: jx::BASE,
+        stack_bottom: jx::STACK_TOP,
+        heap_next: HEAP,
+        heap_end: HEAP,
+        args: 0,
+        cwd: *cwd,
     }
 }
 
@@ -252,6 +296,9 @@ fn fill(s: &mut Space, program: &Program) -> Result<(), LoadError> {
 pub fn destroy(s: &Space) {
     assert!(arch::cr3() != s.root, "freeing the page tables in use");
     PageTables::from_root(s.root).destroy_user(&mut Identity, frames());
+    if s.linux != 0 {
+        crate::lx::destroy(s.linux);
+    }
 }
 
 /// True when `[addr, addr + len)` lies inside the program's memory.
@@ -314,7 +361,7 @@ fn play(mut data: &[u8]) -> u64 {
 }
 
 /// A program's output: to its log if it is a service, else on screen.
-fn output(s: &str) {
+pub(crate) fn output(s: &str) {
     if !hajime::output(s) {
         console::program_write(s);
     }
@@ -337,6 +384,9 @@ fn net_result(r: Result<u64, NetError>) -> u64 {
 #[no_mangle]
 extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     let Some(s) = sched::current_space() else { return FAIL };
+    if s.linux != 0 {
+        sched::crashed("jiro system call from a Linux program", 0, 0);
+    }
     match number {
         SYS_PRINT => {
             if a2 > MAX_PRINT || !in_program(s, a1, a2) {

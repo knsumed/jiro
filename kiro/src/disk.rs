@@ -148,6 +148,34 @@ impl crate::process::Files for Files {
     fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool {
         Volume::list(self, folder, |name, kind| f(name, kind == jfs::Kind::Folder)).is_ok()
     }
+
+    fn info(&mut self, path: &str) -> Result<jfs::Info, jfs::Error> {
+        Volume::info(self, path)
+    }
+
+    fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error> {
+        Volume::put(self, path, offset, data)
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        Volume::append(self, path, data)
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        Volume::write(self, path, data)
+    }
+
+    fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error> {
+        Volume::make_folder(self, path)
+    }
+
+    fn delete(&mut self, path: &str) -> Result<(), jfs::Error> {
+        Volume::delete(self, path)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
+        Volume::rename(self, from, to)
+    }
 }
 
 /// Where the files' table lives: frames taken at the first mount, not

@@ -285,7 +285,15 @@ impl Jyu {
             Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),
             Ok(id) if background => writeln!(Out, "[{}] {}", id, program.name()),
             Ok(id) => {
+                crate::lx::tty::set_foreground(program.linux.is_some().then_some(id));
                 self.wait_for(id);
+                crate::lx::tty::take_unread(|k| {
+                    if self.pending_len < MAX_PENDING {
+                        self.pending[self.pending_len] = k;
+                        self.pending_len += 1;
+                    }
+                });
+                crate::lx::tty::set_foreground(None);
                 Ok(())
             }
         };
@@ -305,6 +313,7 @@ impl Jyu {
                     Some(Key::CtrlC) => {
                         let _ = sched::stop(id);
                     }
+                    Some(k) if crate::lx::tty::key(id, k) => {}
                     Some(k) if ui::key(k) => {}
                     Some(k) if self.pending_len < MAX_PENDING => {
                         self.pending[self.pending_len] = k;

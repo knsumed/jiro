@@ -61,6 +61,7 @@ struct Pointer {
 pub fn set_rsp0(top: u64) {
     // SAFETY: the TSS is only read by the CPU on a ring change.
     unsafe { (*addr_of_mut!(TSS)).rsp0 = top };
+    super::syscall64::set_stack(top);
 }
 
 /// Loads the GDT, reloads the segment registers and the task register.
@@ -68,6 +69,7 @@ pub fn init() {
     unsafe {
         let stack_top = addr_of!(RING0_STACK) as u64 + RING0_STACK_SIZE as u64;
         (*addr_of_mut!(TSS)).rsp0 = stack_top;
+        super::syscall64::set_stack(stack_top);
 
         let base = addr_of!(TSS) as u64;
         let limit = (core::mem::size_of::<Tss>() - 1) as u64;

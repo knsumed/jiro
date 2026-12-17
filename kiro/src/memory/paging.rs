@@ -141,6 +141,26 @@ impl PageTables {
         Some(frame)
     }
 
+    /// Changes the flags of the mapped page at `virt` (PRESENT is kept);
+    /// false if it is not mapped. The caller flushes the TLB.
+    pub fn set_flags(&mut self, mem: &mut impl PhysMem, virt: u64, flags: u64) -> bool {
+        let mut table = self.root;
+        for level in (1..=3).rev() {
+            let entry = mem.table(table)[index(virt, level)];
+            if entry & PRESENT == 0 {
+                return false;
+            }
+            table = entry & ADDR_MASK;
+        }
+        let pt = mem.table(table);
+        let i = index(virt, 0);
+        if pt[i] & PRESENT == 0 {
+            return false;
+        }
+        pt[i] = (pt[i] & ADDR_MASK) | flags | PRESENT;
+        true
+    }
+
     /// Flags of the entries leading to `virt` (PML4, PDPT, PD) and of the page.
     pub fn entry_flags(&self, mem: &mut impl PhysMem, virt: u64) -> [u64; 4] {
         let mut flags = [0; 4];
@@ -268,6 +288,18 @@ mod tests {
         assert_eq!(k[3] & USER, 0);
         let u = pt.entry_flags(&mut mem, 0x4000_0000);
         assert!(u.iter().all(|f| f & USER != 0));
+    }
+
+    #[test]
+    fn set_flags_changes_only_mapped_pages() {
+        let (mut mem, mut fa, mut t) = setup(64);
+        let f = fa.alloc().unwrap();
+        t.map(&mut mem, &mut fa, 0x4000_0000, f, USER | WRITABLE).unwrap();
+        assert!(t.set_flags(&mut mem, 0x4000_0000, USER));
+        assert_eq!(t.entry_flags(&mut mem, 0x4000_0000)[3], USER | PRESENT);
+        assert_eq!(t.translate(&mut mem, 0x4000_0000), Some(f));
+        assert!(!t.set_flags(&mut mem, 0x4000_1000, USER));
+        assert!(!t.set_flags(&mut mem, 0x80_0000_0000, USER));
     }
 
     #[test]

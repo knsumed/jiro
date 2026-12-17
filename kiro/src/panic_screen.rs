@@ -47,8 +47,12 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
 }
 
 #[no_mangle]
-extern "C" fn kiro_exception(frame: &ExceptionFrame) -> ! {
+extern "C" fn kiro_exception(frame: &ExceptionFrame) {
     let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
+    // A Linux program touching memory it may use, for the first time.
+    if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
+        return;
+    }
     if frame.cs & 3 == 3 {
         // A program faulted: end it, keep jiro running.
         crate::sched::crashed(name, frame.rip, arch::cr2());

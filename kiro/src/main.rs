@@ -16,6 +16,7 @@ mod ac97;
 mod pci;
 mod sound;
 mod hajime;
+mod lx;
 mod term;
 mod rtc;
 mod ui;
@@ -75,6 +76,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     serial::init();
     arch::gdt::init();
+    arch::syscall64::init();
     arch::user::init();
     arch::idt::load();
 
@@ -132,7 +134,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     };
     process::init(frames, tables);
     arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
-    let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a)");
+    let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a; Linux programs with syscall)");
     use arch::pic::{IRQ_BASE, KEYBOARD_IRQ, TIMER_IRQ};
     arch::idt::set_handler(IRQ_BASE + TIMER_IRQ, arch::irq::timer_stub());
     arch::idt::set_handler(IRQ_BASE + KEYBOARD_IRQ, arch::irq::keyboard_stub());

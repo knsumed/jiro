@@ -1,0 +1,588 @@
+//! A Linux program's files: jiro's tree, a few devices, and jyu.
+//!
+//! Programs get the rights `.jx` programs have: never the account file,
+//! no writes under /jiro/system.
+
+use kiro::fs::{self, Path};
+use kiro::linux::abi::*;
+use kiro::linux::fds::{Fd, MAX_FDS};
+
+use super::mem::{cstr, user};
+use super::{Lx, IO_MAX};
+use crate::process::{self, Space};
+use crate::{rng, sched};
+
+/// Most bytes a hole made by writing past the end may span.
+const HOLE_MAX: u64 = 64 << 20;
+/// Most bytes `truncate` keeps when it shortens a file.
+const SHRINK_MAX: u64 = 1 << 20;
+
+pub fn errno(e: jfs::Error) -> i64 {
+    -match e {
+        jfs::Error::NotFound => ENOENT,
+        jfs::Error::NotAFolder => ENOTDIR,
+        jfs::Error::IsAFolder => EISDIR,
+        jfs::Error::Exists => EEXIST,
+        jfs::Error::BadName | jfs::Error::IntoItself => EINVAL,
+        jfs::Error::TooLong => ENAMETOOLONG,
+        jfs::Error::DiskFull | jfs::Error::TableFull => ENOSPC,
+        jfs::Error::NotEmpty => ENOTEMPTY,
+        jfs::Error::Protected => EPERM,
+        _ => EIO,
+    }
+}
+
+fn files() -> &'static mut dyn process::Files {
+    process::files()
+}
+
+/// The folder a relative path starts from.
+fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
+    if p.first() == Some(&b'/') || dirfd == AT_FDCWD {
+        return Ok(s.cwd);
+    }
+    match lx.fds.get(dirfd) {
+        Some(Fd::Dir { path, .. }) => Ok(*path),
+        Some(_) => Err(-ENOTDIR),
+        None => Err(-EBADF),
+    }
+}
+
+/// What the path at `ptr` names.
+fn target(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Target, i64> {
+    let p = cstr(lx, s.root, ptr, 4096)?;
+    let from = base(s, lx, dirfd, p)?;
+    path(&from, p)
+}
+
+/// A path in jiro's tree (not a device) that the program may change.
+fn writable(t: Target) -> Result<Path, i64> {
+    match t {
+        Target::Jiro(p) if fs::is_private(p.as_str()) || fs::holds_private(p.as_str()) => Err(-EACCES),
+        Target::Jiro(p) if !fs::program_may_write(p.as_str()) => Err(-EACCES),
+        Target::Jiro(p) => Ok(p),
+        _ => Err(-EPERM),
+    }
+}
+
+fn ino(name: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name {
+        h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h | 1
+}
+
+fn meta(t: Target) -> Result<Meta, i64> {
+    let dev = |rdev| Ok(Meta { kind: Kind::Char, size: 0, ino: rdev, writable: true, rdev, mtime: super::misc::boot_unix() });
+    match t {
+        Target::Null => dev(0x103),
+        Target::Zero => dev(0x105),
+        Target::Random => dev(0x109),
+        Target::Tty => dev(0x500),
+        Target::Jiro(p) => {
+            let ps = p.as_str();
+            if fs::is_private(ps) {
+                return Err(-ENOENT);
+            }
+            let i = files().info(ps).map_err(errno)?;
+            Ok(Meta {
+                kind: if i.kind == jfs::Kind::Folder { Kind::Dir } else { Kind::File },
+                size: i.size as u64,
+                ino: ino(ps.as_bytes()),
+                writable: fs::program_may_write(ps),
+                rdev: 0,
+                mtime: super::misc::boot_unix(),
+            })
+        }
+    }
+}
+
+fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
+    if fd == AT_FDCWD {
+        return meta(Target::Jiro(s.cwd));
+    }
+    match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::Tty => meta(Target::Tty),
+        Fd::Null => meta(Target::Null),
+        Fd::Zero => meta(Target::Zero),
+        Fd::Random => meta(Target::Random),
+        Fd::File { path, .. } | Fd::Dir { path, .. } => meta(Target::Jiro(path)),
+        Fd::Free => Err(-EBADF),
+    }
+}
+
+pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Result<i64, i64> {
+    let t = target(s, lx, dirfd, ptr)?;
+    let acc = flags & O_ACCMODE;
+    let fd = match t {
+        Target::Null => Fd::Null,
+        Target::Zero => Fd::Zero,
+        Target::Random => Fd::Random,
+        Target::Tty => Fd::Tty,
+        Target::Jiro(p) => {
+            let ps = p.as_str();
+            if fs::is_private(ps) {
+                return Err(-EACCES);
+            }
+            let changes = acc != O_RDONLY || flags & (O_CREAT | O_TRUNC) != 0;
+            let excl = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
+            match files().info(ps) {
+                Ok(i) if i.kind == jfs::Kind::Folder => {
+                    if excl {
+                        return Err(-EEXIST);
+                    }
+                    if acc != O_RDONLY {
+                        return Err(-EISDIR);
+                    }
+                    Fd::Dir { path: p, at: 0 }
+                }
+                Ok(_) => {
+                    if excl {
+                        return Err(-EEXIST);
+                    }
+                    if flags & O_DIRECTORY != 0 {
+                        return Err(-ENOTDIR);
+                    }
+                    if changes {
+                        writable(t)?;
+                    }
+                    if flags & O_TRUNC != 0 && acc != O_RDONLY {
+                        files().create(ps, &[]).map_err(errno)?;
+                    }
+                    Fd::File { path: p, pos: 0, flags }
+                }
+                Err(jfs::Error::NotFound) if flags & O_CREAT != 0 => {
+                    writable(t)?;
+                    files().create(ps, &[]).map_err(errno)?;
+                    Fd::File { path: p, pos: 0, flags }
+                }
+                Err(e) => return Err(errno(e)),
+            }
+        }
+    };
+    lx.fds.open(fd, flags & O_CLOEXEC != 0).ok_or(-EMFILE)
+}
+
+fn set_pos(lx: &mut Lx, fd: i64, to: u64) {
+    if let Some(Fd::File { pos, .. }) = lx.fds.get(fd) {
+        *pos = to;
+    }
+}
+
+pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<u64>) -> Result<i64, i64> {
+    let len = len.min(IO_MAX);
+    let root = s.root;
+    match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::Tty if at.is_some() => Err(-ESPIPE),
+        Fd::Tty => super::tty::read(lx, root, buf, len),
+        Fd::Null => Ok(0),
+        Fd::Zero => {
+            user(lx, root, buf, len, true).ok_or(-EFAULT)?.fill(0);
+            Ok(len as i64)
+        }
+        Fd::Random => {
+            rng::bytes(user(lx, root, buf, len, true).ok_or(-EFAULT)?);
+            Ok(len as i64)
+        }
+        Fd::Dir { .. } => Err(-EISDIR),
+        Fd::File { flags, .. } if flags & O_ACCMODE == O_WRONLY => Err(-EBADF),
+        Fd::File { path, pos, .. } => {
+            let from = at.unwrap_or(pos);
+            let dest = user(lx, root, buf, len, true).ok_or(-EFAULT)?;
+            let n = match u32::try_from(from) {
+                Ok(f) => files().read(path.as_str(), f, dest).ok_or(-EIO)?,
+                Err(_) => 0,
+            };
+            if at.is_none() {
+                set_pos(lx, fd, from + n as u64);
+            }
+            Ok(n as i64)
+        }
+        Fd::Free => Err(-EBADF),
+    }
+}
+
+/// Writes `data` at `at` in the file `path`, growing it as needed.
+fn write_at(path: &str, at: u64, data: &[u8]) -> Result<(), i64> {
+    let size = files().info(path).map_err(errno)?.size as u64;
+    let end = at.checked_add(data.len() as u64).ok_or(-EFBIG)?;
+    if end > u32::MAX as u64 || at > size + HOLE_MAX {
+        return Err(-EFBIG);
+    }
+    let zeros = [0u8; 4096];
+    let mut size_now = size;
+    while size_now < at {
+        let n = (at - size_now).min(zeros.len() as u64);
+        files().append(path, &zeros[..n as usize]).map_err(errno)?;
+        size_now += n;
+    }
+    let inside = size_now.saturating_sub(at).min(data.len() as u64) as usize;
+    if inside > 0 {
+        files().put(path, at as u32, &data[..inside]).map_err(errno)?;
+    }
+    if inside < data.len() {
+        files().append(path, &data[inside..]).map_err(errno)?;
+    }
+    Ok(())
+}
+
+pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64>) -> Result<i64, i64> {
+    let len = len.min(IO_MAX);
+    let f = *lx.fds.get(fd).ok_or(-EBADF)?;
+    let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
+    match f {
+        Fd::Tty if at.is_some() => Err(-ESPIPE),
+        Fd::Tty => {
+            super::tty::write(data);
+            Ok(len as i64)
+        }
+        Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
+        Fd::Dir { .. } => Err(-EBADF),
+        Fd::File { flags, .. } if flags & O_ACCMODE == O_RDONLY => Err(-EBADF),
+        Fd::File { path, pos, flags } => {
+            let p = path.as_str();
+            let to = match at {
+                Some(a) => a,
+                None if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
+                None => pos,
+            };
+            write_at(p, to, data)?;
+            if at.is_none() {
+                set_pos(lx, fd, to + len);
+            }
+            Ok(len as i64)
+        }
+        Fd::Free => Err(-EBADF),
+    }
+}
+
+/// `readv` and `writev`.
+pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bool) -> Result<i64, i64> {
+    if count > 1024 {
+        return Err(-EINVAL);
+    }
+    let mut total: i64 = 0;
+    for i in 0..count {
+        let at = iov.checked_add(i * 16).ok_or(-EFAULT)?;
+        let entry = user(lx, s.root, at, 16, false).ok_or(-EFAULT)?;
+        let base = u64::from_le_bytes(entry[0..8].try_into().unwrap());
+        let len = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+        if len == 0 {
+            continue;
+        }
+        let r = if out { write(lx, s.root, fd, base, len, None) } else { read(s, lx, fd, base, len, None) };
+        match r {
+            Ok(n) => {
+                total += n;
+                if (n as u64) < len {
+                    break;
+                }
+            }
+            Err(e) if total == 0 => return Err(e),
+            Err(_) => break,
+        }
+    }
+    Ok(total)
+}
+
+pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u64, x: bool) -> Result<i64, i64> {
+    let empty = ptr == 0 || cstr(lx, s.root, ptr, 4096)?.is_empty();
+    let m = if empty && flags & AT_EMPTY_PATH != 0 { fd_meta(s, lx, dirfd)? } else { meta(target(s, lx, dirfd, ptr)?)? };
+    if x {
+        user(lx, s.root, buf, 256, true).ok_or(-EFAULT)?.copy_from_slice(&statx(&m));
+    } else {
+        user(lx, s.root, buf, 144, true).ok_or(-EFAULT)?.copy_from_slice(&kiro::linux::abi::stat(&m));
+    }
+    Ok(0)
+}
+
+pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
+    match lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::File { path, pos, .. } => {
+            let from = match whence {
+                0 => 0,
+                1 => *pos as i64,
+                2 => files().info(path.as_str()).map_err(errno)?.size as i64,
+                _ => return Err(-EINVAL),
+            };
+            let to = from.checked_add(off).filter(|t| *t >= 0).ok_or(-EINVAL)?;
+            *pos = to as u64;
+            Ok(to)
+        }
+        Fd::Dir { at, .. } if off == 0 && whence == 0 => {
+            *at = 0;
+            Ok(0)
+        }
+        Fd::Null | Fd::Zero | Fd::Random => Ok(0),
+        _ => Err(-ESPIPE),
+    }
+}
+
+pub fn access(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, mode: u64) -> Result<i64, i64> {
+    let m = meta(target(s, lx, dirfd, ptr)?)?;
+    if mode & 2 != 0 && !m.writable {
+        return Err(-EACCES);
+    }
+    Ok(0)
+}
+
+pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, i64> {
+    let (folder, from) = match lx.fds.get(fd) {
+        Some(Fd::Dir { path, at }) => (*path, *at),
+        Some(_) => return Err(-ENOTDIR),
+        None => return Err(-EBADF),
+    };
+    let out = user(lx, root, buf, len.min(IO_MAX), true).ok_or(-EFAULT)?;
+    let (mut used, mut index, mut full) = (0usize, 0u32, false);
+    let mut add = |name: &[u8], kind: Kind| {
+        if full {
+            return;
+        }
+        if index >= from {
+            match dirent64(&mut out[used..], ino(name), index as u64 + 1, kind, name) {
+                Some(n) => used += n,
+                None => {
+                    full = true;
+                    return;
+                }
+            }
+        }
+        index += 1;
+    };
+    add(b".", Kind::Dir);
+    add(b"..", Kind::Dir);
+    let dir = folder.as_str();
+    files().list(dir, &mut |name, is_folder| {
+        let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
+        let parts = [dir.as_bytes(), b"/", name.as_bytes()];
+        let mut n = 0;
+        for p in parts {
+            let k = p.len().min(whole.len() - n);
+            whole[n..n + k].copy_from_slice(&p[..k]);
+            n += k;
+        }
+        let whole = core::str::from_utf8(&whole[..n]).unwrap_or("");
+        let whole = if dir == "/" { &whole[1..] } else { whole };
+        if !fs::is_private(whole) {
+            add(name.as_bytes(), if is_folder { Kind::Dir } else { Kind::File });
+        }
+    });
+    if used == 0 && full {
+        return Err(-EINVAL);
+    }
+    if let Some(Fd::Dir { at, .. }) = lx.fds.get(fd) {
+        *at = index;
+    }
+    Ok(used as i64)
+}
+
+pub fn getcwd(s: &mut Space, lx: &mut Lx, buf: u64, size: u64) -> Result<i64, i64> {
+    let cwd = s.cwd;
+    let b = cwd.as_str().as_bytes();
+    let n = b.len() as u64 + 1;
+    if size < n {
+        return Err(-ERANGE);
+    }
+    let out = user(lx, s.root, buf, n, true).ok_or(-EFAULT)?;
+    out[..b.len()].copy_from_slice(b);
+    out[b.len()] = 0;
+    Ok(n as i64)
+}
+
+fn enter(s: &mut Space, t: Target) -> Result<i64, i64> {
+    match (t, meta(t)?.kind) {
+        (Target::Jiro(p), Kind::Dir) => {
+            s.cwd = p;
+            Ok(0)
+        }
+        _ => Err(-ENOTDIR),
+    }
+}
+
+pub fn chdir(s: &mut Space, lx: &mut Lx, ptr: u64) -> Result<i64, i64> {
+    let t = target(s, lx, AT_FDCWD, ptr)?;
+    enter(s, t)
+}
+
+pub fn fchdir(s: &mut Space, lx: &mut Lx, fd: i64) -> Result<i64, i64> {
+    match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::Dir { path, .. } => enter(s, Target::Jiro(path)),
+        _ => Err(-ENOTDIR),
+    }
+}
+
+pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<i64, i64> {
+    let t = target(s, lx, dirfd, ptr)?;
+    if !matches!(t, Target::Jiro(_)) {
+        return Err(-EEXIST);
+    }
+    let p = writable(t)?;
+    files().make_folder(p.as_str()).map_err(errno)?;
+    Ok(0)
+}
+
+pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> Result<i64, i64> {
+    let t = target(s, lx, dirfd, ptr)?;
+    let p = writable(t)?;
+    let folder = files().info(p.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
+    match (folder, flags & AT_REMOVEDIR != 0) {
+        (true, false) => Err(-EISDIR),
+        (false, true) => Err(-ENOTDIR),
+        _ => files().delete(p.as_str()).map(|_| 0).map_err(errno),
+    }
+}
+
+pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) -> Result<i64, i64> {
+    let from = writable(target(s, lx, d1, p1)?)?;
+    let to = writable(target(s, lx, d2, p2)?)?;
+    if from == to {
+        return Ok(0);
+    }
+    let from_folder = files().info(from.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
+    // Linux replaces what `to` names.
+    match files().info(to.as_str()) {
+        Ok(i) => {
+            let to_folder = i.kind == jfs::Kind::Folder;
+            if to_folder && !from_folder {
+                return Err(-EISDIR);
+            }
+            if !to_folder && from_folder {
+                return Err(-ENOTDIR);
+            }
+            files().delete(to.as_str()).map_err(errno)?;
+        }
+        Err(jfs::Error::NotFound) => {}
+        Err(e) => return Err(errno(e)),
+    }
+    files().rename(from.as_str(), to.as_str()).map_err(errno)?;
+    Ok(0)
+}
+
+pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size: u64) -> Result<i64, i64> {
+    let p = cstr(lx, s.root, ptr, 4096)?;
+    if p == b"/proc/self/exe" {
+        let exe = lx.exe;
+        let b = exe.as_str().as_bytes();
+        let n = b.len().min(size as usize);
+        user(lx, s.root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&b[..n]);
+        return Ok(n as i64);
+    }
+    meta(target(s, lx, dirfd, ptr)?)?;
+    Err(-EINVAL)
+}
+
+fn truncate(p: &str, len: u64) -> Result<i64, i64> {
+    let size = files().info(p).map_err(errno)?.size as u64;
+    if len > size {
+        write_at(p, len, &[])?;
+    } else if len == 0 {
+        files().create(p, &[]).map_err(errno)?;
+    } else if len < size {
+        if len > SHRINK_MAX {
+            return Err(-EFBIG);
+        }
+        let pages = len.div_ceil(kiro::linux::PAGE);
+        let at = process::frames().alloc_contiguous(pages).ok_or(-ENOMEM)?;
+        // SAFETY: fresh identity-mapped frames, `len` bytes.
+        let buf = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, len as usize) };
+        let r = match files().read(p, 0, buf) {
+            Some(n) if n == buf.len() => files().create(p, buf).map_err(errno),
+            _ => Err(-EIO),
+        };
+        process::frames().free_contiguous(at, pages);
+        r?;
+    }
+    Ok(0)
+}
+
+pub fn truncate_path(s: &mut Space, lx: &mut Lx, ptr: u64, len: u64) -> Result<i64, i64> {
+    let p = writable(target(s, lx, AT_FDCWD, ptr)?)?;
+    truncate(p.as_str(), len)
+}
+
+pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
+    match *lx.fds.get(fd).ok_or(-EBADF)? {
+        Fd::File { path, flags, .. } if flags & O_ACCMODE != O_RDONLY => truncate(path.as_str(), len),
+        Fd::File { .. } => Err(-EBADF),
+        _ => Err(-EINVAL),
+    }
+}
+
+pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<i64, i64> {
+    lx.fds.get(old).ok_or(-EBADF)?;
+    if old == new {
+        return if plain { Ok(new) } else { Err(-EINVAL) };
+    }
+    if !(0..MAX_FDS as i64).contains(&new) {
+        return Err(-EBADF);
+    }
+    lx.fds.dup(old, Some(new), flags & O_CLOEXEC as u64 != 0).ok_or(-EBADF)
+}
+
+pub fn fcntl(lx: &mut Lx, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
+    let f = *lx.fds.get(fd).ok_or(-EBADF)?;
+    match cmd {
+        0 | 1030 => lx.fds.open_from(f, (arg as usize).min(MAX_FDS), cmd == 1030).ok_or(-EMFILE),
+        1 => Ok(lx.fds.cloexec(fd).unwrap_or(false) as i64),
+        2 => {
+            lx.fds.set_cloexec(fd, arg & 1 != 0);
+            Ok(0)
+        }
+        3 => Ok(match f {
+            Fd::File { flags, .. } => (flags & (O_ACCMODE | O_APPEND)) as i64,
+            Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
+            _ => O_RDWR as i64,
+        }),
+        4 => {
+            if let Some(Fd::File { flags, .. }) = lx.fds.get(fd) {
+                *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND);
+            }
+            Ok(0)
+        }
+        6 | 7 => Ok(0),
+        _ => Err(-EINVAL),
+    }
+}
+
+pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64, i64> {
+    if *lx.fds.get(fd).ok_or(-EBADF)? != Fd::Tty {
+        return Err(-ENOTTY);
+    }
+    let mut put = |bytes: &[u8]| -> Result<i64, i64> {
+        user(lx, root, arg, bytes.len() as u64, true).ok_or(-EFAULT)?.copy_from_slice(bytes);
+        Ok(0)
+    };
+    match req {
+        0x5401 => put(&termios()),
+        0x5413 => put(&winsize(kiro::screen::HEIGHT as u16, kiro::screen::WIDTH as u16)),
+        0x540F => put(&(sched::current_id() as i32).to_le_bytes()),
+        0x5402..=0x5404 | 0x5410 | 0x5414 | 0x5421 => Ok(0),
+        _ => Err(-ENOTTY),
+    }
+}
+
+pub fn poll(lx: &mut Lx, root: u64, fds: u64, n: u64) -> Result<i64, i64> {
+    if n > MAX_FDS as u64 * 4 {
+        return Err(-EINVAL);
+    }
+    let mut ready = 0;
+    for i in 0..n {
+        let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
+        let fd = i32::from_le_bytes(e[0..4].try_into().unwrap()) as i64;
+        let events = i16::from_le_bytes(e[4..6].try_into().unwrap());
+        let revents: i16 = if fd < 0 {
+            0
+        } else if lx.fds.get(fd).is_none() {
+            0x20 // POLLNVAL
+        } else {
+            events & (1 | 4) // POLLIN, POLLOUT
+        };
+        let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
+        e[6..8].copy_from_slice(&revents.to_le_bytes());
+        if revents != 0 {
+            ready += 1;
+        }
+    }
+    Ok(ready)
+}

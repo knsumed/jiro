@@ -1,5 +1,5 @@
 //! Programs calling kiro: the syscall entry (`int 0x4A`), and the CPU
-//! setting for programs' x87 errors. Entering ring 3 is in `switch.rs`.
+//! settings for programs' x87 and SSE registers. Entering ring 3 is in `switch.rs`.
 
 core::arch::global_asm!(
     // int 0x4A: rax = number, rdi, rsi, rdx = arguments; result in rax.
@@ -29,12 +29,20 @@ extern "C" {
 
 /// Sets CR0.NE, so an x87 error in a program is exception 16 (which ends
 /// the program) and not the old external signal, which could stop the CPU.
+/// Turns SSE on for programs (Linux programs use it everywhere): CR0.MP
+/// on, CR0.EM off, CR4.OSFXSR and OSXMMEXCPT on. kiro itself is built
+/// without SSE, so it never touches a program's XMM registers; the
+/// scheduler keeps each task's with `fxsave`.
 pub fn init() {
     unsafe {
         core::arch::asm!(
             "mov rax, cr0",
-            "or rax, 0x20",
+            "or rax, 0x22",
+            "and rax, ~4",
             "mov cr0, rax",
+            "mov rax, cr4",
+            "or rax, 0x600",
+            "mov cr4, rax",
             out("rax") _,
             options(nostack),
         );

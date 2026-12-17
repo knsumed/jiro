@@ -61,6 +61,7 @@ impl fmt::Display for StartError {
             StartError::Bad(e) => write!(f, "bad file: {}", e),
             StartError::NoProgram(RunError::NotAProgram) => f.write_str("run: not a program"),
             StartError::NoProgram(RunError::Fs(_)) => f.write_str("run: program not found"),
+            StartError::NoProgram(RunError::Linux(e)) => write!(f, "run: {}", e.message()),
             StartError::ArgsTooLong => f.write_str("run: arguments too long"),
             StartError::Spawn(SpawnError::TooMany) => f.write_str("too many programs running"),
             StartError::Spawn(SpawnError::OutOfMemory) => f.write_str("not enough memory"),

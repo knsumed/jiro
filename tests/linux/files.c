@@ -1,0 +1,105 @@
+/* Files of a Linux program on jiro. MIT. */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define CHECK(c, what) do { if (!(c)) { printf("files: failed: %s (errno %d)\n", what, errno); return 1; } } while (0)
+
+static int bad_pointers_get_efault(void) {
+    int fd = open("/jiro/home/lx.txt", O_RDONLY);
+    CHECK(fd >= 0, "open for bad pointers");
+    errno = 0;
+    CHECK(read(fd, (void *)0x1000, 10) == -1 && errno == EFAULT, "read into kiro's memory");
+    errno = 0;
+    CHECK(write(1, (void *)0x700000000000, 5) == -1 && errno == EFAULT, "write from nowhere");
+    errno = 0;
+    CHECK(read(fd, (void *)0x7FFFFFF000 - 3, 100) == -1 && errno == EFAULT, "read past the stack");
+    errno = 0;
+    CHECK(open((const char *)0x2000, O_RDONLY) == -1 && errno == EFAULT, "open a path in kiro's memory");
+    close(fd);
+    return 0;
+}
+
+int main(void) {
+    const char *p = "/jiro/home/lx.txt";
+    FILE *f = fopen(p, "w");
+    CHECK(f, "fopen w");
+    fprintf(f, "first line\n");
+    fclose(f);
+    f = fopen(p, "a");
+    CHECK(f, "fopen a");
+    fprintf(f, "second line\n");
+    fclose(f);
+    char buf[64] = {0};
+    int fd = open(p, O_RDONLY);
+    CHECK(fd >= 0, "open");
+    CHECK(read(fd, buf, sizeof buf - 1) == 23, "read all");
+    CHECK(!strcmp(buf, "first line\nsecond line\n"), "contents");
+    CHECK(lseek(fd, 6, SEEK_SET) == 6, "lseek");
+    memset(buf, 0, sizeof buf);
+    CHECK(read(fd, buf, 4) == 4 && !strcmp(buf, "line"), "read after lseek");
+    struct stat st;
+    CHECK(fstat(fd, &st) == 0 && st.st_size == 23 && S_ISREG(st.st_mode), "fstat");
+    close(fd);
+    /* Writing in the middle and past the end. */
+    fd = open(p, O_WRONLY);
+    CHECK(fd >= 0 && pwrite(fd, "FIRST", 5, 0) == 5, "pwrite");
+    CHECK(pwrite(fd, "!", 1, 30) == 1, "pwrite past the end");
+    close(fd);
+    CHECK(stat(p, &st) == 0 && st.st_size == 31, "size after a hole");
+    CHECK(truncate(p, 23) == 0 && stat(p, &st) == 0 && st.st_size == 23, "truncate");
+    /* Folders. */
+    CHECK(mkdir("/jiro/home/lxdir", 0755) == 0, "mkdir");
+    CHECK(rename(p, "/jiro/home/lxdir/moved.txt") == 0, "rename");
+    CHECK(access("/jiro/home/lxdir/moved.txt", R_OK) == 0, "access");
+    CHECK(access(p, F_OK) == -1 && errno == ENOENT, "gone after rename");
+    int seen = 0;
+    DIR *d = opendir("/jiro/home/lxdir");
+    CHECK(d, "opendir");
+    struct dirent *e;
+    while ((e = readdir(d))) if (!strcmp(e->d_name, "moved.txt")) seen++;
+    closedir(d);
+    CHECK(seen == 1, "readdir");
+    int home = 0;
+    d = opendir("/jiro/home");
+    while (d && (e = readdir(d))) home++;
+    if (d) closedir(d);
+    CHECK(home > 3, "list home");
+    CHECK(rmdir("/jiro/home/lxdir") == -1 && errno == ENOTEMPTY, "rmdir of a full folder");
+    CHECK(unlink("/jiro/home/lxdir/moved.txt") == 0, "unlink");
+    CHECK(rmdir("/jiro/home/lxdir") == 0, "rmdir");
+    /* cwd */
+    CHECK(chdir("/jiro/home") == 0, "chdir");
+    char cwd[128];
+    CHECK(getcwd(cwd, sizeof cwd) && !strcmp(cwd, "/jiro/home"), "getcwd");
+    /* What programs may not touch. */
+    errno = 0;
+    CHECK(open("/jiro/system/account.txt", O_RDONLY) == -1 && errno == EACCES, "the account file is private");
+    errno = 0;
+    CHECK(open("/jiro/system/lx.txt", O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES, "no writes in /jiro/system");
+    errno = 0;
+    CHECK(rename("/jiro/system", "/jiro/home/sys") == -1 && errno == EACCES, "no moving /jiro/system");
+    /* Devices. */
+    fd = open("/dev/null", O_WRONLY);
+    CHECK(fd >= 0 && write(fd, "x", 1) == 1, "/dev/null");
+    close(fd);
+    unsigned char r[32] = {0};
+    fd = open("/dev/urandom", O_RDONLY);
+    CHECK(fd >= 0 && read(fd, r, 32) == 32, "/dev/urandom");
+    close(fd);
+    int zeros = 0;
+    for (int i = 0; i < 32; i++) zeros += r[i] == 0;
+    CHECK(zeros < 8, "random bytes");
+    /* A file for the bad pointer checks. */
+    f = fopen("/jiro/home/lx.txt", "w");
+    fputs("0123456789abcdef", f);
+    fclose(f);
+    if (bad_pointers_get_efault()) return 1;
+    unlink("/jiro/home/lx.txt");
+    printf("files: ok\n");
+    return 0;
+}
