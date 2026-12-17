@@ -50,10 +50,15 @@ impl Host for Jiro {
                     }
                     out.extend_from_slice(&buf[..n]);
                 }
-                // Cut before the end: give what came if any, as the
-                // engine can tell an incomplete reply.
-                Err(code) if out.is_empty() => return Err(fail(code)),
-                Err(_) => break,
+                // The connection ended with no proper TLS end (someone may
+                // have cut it): what came counts only if its own framing
+                // says it is whole.
+                Err(code) => {
+                    if tabi::http::framed(&out) {
+                        break;
+                    }
+                    return Err(fail(code));
+                }
             }
         }
         Ok(out)
@@ -72,9 +77,23 @@ impl Host for Jiro {
         jrt::sys::file_size(path).is_some()
     }
 
-    fn list(&mut self, _folder: &str) -> Vec<String> {
-        // No system call lists a folder for programs yet.
-        Vec::new()
+    fn list(&mut self, folder: &str) -> Vec<String> {
+        // Every file below `folder`, folders first in, at most 2000 files
+        // and 8 folders deep.
+        let mut out = Vec::new();
+        let mut todo = alloc::vec![(String::from(folder.trim_end_matches('/')), 0)];
+        while let Some((dir, depth)) = todo.pop() {
+            for name in jrt::sys::list(&dir).unwrap_or_default() {
+                if let Some(sub) = name.strip_suffix('/') {
+                    if depth < 8 {
+                        todo.push((alloc::format!("{}/{}", dir, sub), depth + 1));
+                    }
+                } else if out.len() < 2000 {
+                    out.push(alloc::format!("{}/{}", dir, name));
+                }
+            }
+        }
+        out
     }
 
     fn log(&mut self, line: &str) {

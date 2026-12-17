@@ -129,7 +129,8 @@ pub fn results(accent: u32, query: &str, found: &[Found]) -> String {
 <input type=search name=q size=60 value=\"{}\"> <input type=submit value=\"search\"></form>",
         escape(query)
     ));
-    s.push_str(&format!("<p class=dim>{} results &middot; from your files in /jiro/home</p>", found.len()));
+    let n = found.len();
+    s.push_str(&format!("<p class=dim>{} result{} &middot; from your files in /jiro/home</p>", n, if n == 1 { "" } else { "s" }));
     for f in found {
         s.push_str(&format!(
             "<div class=result><span class=tag>file</span> <span class=dim>{}</span><br>\

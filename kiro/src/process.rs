@@ -47,6 +47,7 @@ pub const SYS_PING: u64 = 22;
 pub const SYS_NET_STATUS: u64 = 23;
 pub const SYS_CONNECT_TLS: u64 = 24;
 pub const SYS_WINDOW_SIZE: u64 = 25;
+pub const SYS_LIST: u64 = 26;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 64 << 20;
@@ -61,7 +62,11 @@ pub trait Files {
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize>;
     /// Creates or replaces a file.
     fn write(&mut self, path: &str, data: &[u8]) -> bool;
+    /// Calls `f(name, is_folder)` for each thing in `folder`; false if it
+    /// is not a folder.
+    fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool;
 }
+
 
 struct Kernel {
     frames: FrameAllocator,
@@ -393,6 +398,13 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         },
         SYS_EVENT => ui::next_event(sched::current_id()),
         SYS_WINDOW_SIZE => ui::window_size(sched::current_id()),
+        SYS_LIST => match (user_path(s, a1), user_bytes(s, a2)) {
+            (Some(p), Some(buf)) => {
+                let folder = p.as_str();
+                fs::list_lines(folder, buf, |f| files().list(folder, f)).map_or(FAIL, |n| n as u64)
+            }
+            _ => FAIL,
+        },
         SYS_CONNECT => net_result(match user_text(s, a1) {
             Some(host) => netdev::connect(sched::current_id(), host, a2),
             None => Err(NetError::BadArgument),

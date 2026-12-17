@@ -57,6 +57,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![HTTPS from jiro (M15)](docs/m15-tls.png)
 
+- **M16** done: **tabi**, the web browser (`run tabi`, or tabi in the jiro menu). Its engine (`tabi/`) is written from scratch for jiro: HTML, CSS (cascade, selectors, variables, calc), layout and painting, with no JavaScript and no cookies. It keeps Firefox's privacy defaults: HTTPS only (an http address is opened as https, a redirect to http is refused, there is never a plain connection), Mozilla's trusted certificates, Global Privacy Control (`Sec-GPC: 1`), query stripping (fbclid, gclid, utm_... never leave jiro), no Referer, and a Firefox user agent. Its ad blocker reads the lists of EasyList, EasyPrivacy and uBlock Origin (about 155000 rules; the shield turns it off for one site). Words typed in the address row search with DuckDuckGo or in your files; files that are not pages are saved in `/jiro/home/downloads`. tabi is the first jiro program in Rust (see below).
+
+![tabi (M16)](docs/m16-tabi.png)
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -180,8 +184,8 @@ Start jiro from its USB stick (see above): the installer opens. It needs a UEFI 
 
 The installed jiro starts with the login screen. The account lives in `/jiro/system/account.txt`: the name, and the password salted and hashed (PBKDF2-HMAC-SHA256, 200000 rounds; a wrong password then waits 2 seconds). Programs and jsh cannot read, change, move or delete it. If the file is damaged, no one can log in. The disk is not encrypted: anyone who can read it can read your files.
 
-## Web browser mockup (future)
+## tabi, the web browser
 
-**tabi**, the web browser planned after the network (design: `docs/superpowers/specs/2026-12-16-jiro-browser-design.md`): `docs/mockups/browser.html`.
+The look comes from the mockup `docs/mockups/browser.html` (design: `docs/superpowers/specs/2026-12-16-jiro-browser-design.md`). Keys: Ctrl+L goes to the address row, Esc leaves it, Page Up/Down, the arrows, Home and End scroll, and the wheel too. The shield shows what the blocker stopped on the page and turns it off for the site; your own rules go in `/jiro/home/.tabi/rules.txt` (EasyList syntax). tabi keeps the sites you turned the blocker off for, the counts and the recent pages in `/jiro/home/.tabi`. `about:tabi` says what tabi does for your privacy. The lists are data under their own licences (GPL-3.0 and CC BY-SA, see `root/jiro/system/blocker/README.txt`); `tools/fetch-blocker.py` updates the uBlock Origin ones.
 
-![tabi mockup](docs/mockups/browser.png)
+What tabi does not do yet: JavaScript (so no YouTube or Gmail), images (they are shown as their alt text), compressed replies, HTTP/2. A port of the real Firefox needs a Unix layer on jiro first.

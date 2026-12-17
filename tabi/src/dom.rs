@@ -64,6 +64,9 @@ pub struct Node {
     pub children: Vec<NodeId>,
 }
 
+/// The longest title kept.
+pub const MAX_TITLE: usize = 200;
+
 #[derive(Clone, Debug)]
 pub struct Dom {
     pub nodes: Vec<Node>,
@@ -176,11 +179,13 @@ impl Dom {
     }
 
     /// The text of the first `<title>`, whitespace collapsed.
+    /// The page's title: its words, at most [`MAX_TITLE`] characters, no
+    /// control characters (it goes into tabs, history and recent.txt).
     pub fn title(&self) -> Option<String> {
         let t = *self.elements_named("title").first()?;
         let text = self.text_content(t);
-        let words: Vec<&str> = text.split_ascii_whitespace().collect();
-        Some(words.join(" "))
+        let words: Vec<&str> = text.split_whitespace().collect();
+        Some(words.join(" ").chars().filter(|c| !c.is_control()).take(MAX_TITLE).collect())
     }
 
     /// The nearest element at or above `id` named `name`.

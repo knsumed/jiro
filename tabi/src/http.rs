@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 /// The name tabi gives sites: Firefox's (its ESR release, as Tor Browser
 /// does), so sites send tabi the pages they send Firefox, plus tabi's own.
-pub const USER_AGENT: &str = "Mozilla/5.0 (X11; jiro x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 tabi/0.1";
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; jiro x86_64; rv:153.0) Gecko/20100101 Firefox/153.0 tabi/0.1";
 
 /// The largest body tabi takes: 8 MiB.
 pub const MAX_BODY: usize = 8 << 20;
@@ -158,6 +158,23 @@ pub fn parse(raw: &[u8]) -> Result<Response, HttpError> {
 /// block must still be whole and valid.
 pub fn parse_partial(raw: &[u8]) -> Result<Response, HttpError> {
     parse_inner(raw, true)
+}
+
+/// True if `raw` is a whole reply whose end its own framing gives
+/// (Content-Length, chunked, or no body at all). A reply that ends when
+/// the server closes is whole only if the connection ended properly: when
+/// it was cut (no TLS close_notify), the reply may be cut too.
+pub fn framed(raw: &[u8]) -> bool {
+    match parse(raw) {
+        Ok(r) => {
+            r.status == 204
+                || r.status == 304
+                || (100..200).contains(&r.status)
+                || r.header("content-length").is_some()
+                || r.header("transfer-encoding").is_some_and(|t| t.to_ascii_lowercase().contains("chunked"))
+        }
+        Err(_) => false,
+    }
 }
 
 fn parse_inner(raw: &[u8], partial: bool) -> Result<Response, HttpError> {
@@ -407,7 +424,7 @@ mod tests {
     fn get_request() {
         let r = req_text("get", "https://Example.com/a?b=c#frag", None, None);
         assert!(r.starts_with("GET /a?b=c HTTP/1.1\r\nHost: example.com\r\n"), "{r}");
-        assert!(r.contains("\r\nUser-Agent: Mozilla/5.0 (X11; jiro x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 tabi/0.1\r\n"));
+        assert!(r.contains("\r\nUser-Agent: Mozilla/5.0 (X11; jiro x86_64; rv:153.0) Gecko/20100101 Firefox/153.0 tabi/0.1\r\n"));
         // Global Privacy Control, as Firefox sends it: do not sell or share.
         assert!(r.contains("\r\nSec-GPC: 1\r\n"));
         assert!(!r.contains("Referer") && !r.contains("Cookie"));
@@ -609,5 +626,16 @@ mod tests {
         assert_eq!(r.charset().as_deref(), Some("utf-8"));
         let r = parse(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n").unwrap();
         assert_eq!(r.charset(), None);
+    }
+
+    #[test]
+    fn framed_replies() {
+        assert!(framed(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"));
+        assert!(framed(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n"));
+        assert!(framed(b"HTTP/1.1 304 Not Modified\r\n\r\n"));
+        // Cut short, or only ended by the close: not known to be whole.
+        assert!(!framed(b"HTTP/1.1 200 OK\r\nContent-Length: 20\r\n\r\nhi"));
+        assert!(!framed(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n20\r\nhi"));
+        assert!(!framed(b"HTTP/1.0 200 OK\r\n\r\nhi"));
     }
 }

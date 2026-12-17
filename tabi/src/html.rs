@@ -22,8 +22,9 @@ pub use forms::{form_of, forms, selected_option, submission, Field, FieldKind, F
 /// The deepest an element can nest (the `html` element is depth 1).
 pub const MAX_DEPTH: usize = 256;
 
-/// The most nodes in one document (about 40 MiB of tree at worst).
-pub const MAX_NODES: usize = 250_000;
+/// The most nodes in one document: with its styles and layout, about
+/// 20 MiB at worst (a program on jiro has 64 MiB).
+pub const MAX_NODES: usize = 60_000;
 
 /// Parses a page. `charset` is the one from the HTTP Content-Type, if any.
 pub fn parse(src: &[u8], charset: Option<&str>) -> Dom {

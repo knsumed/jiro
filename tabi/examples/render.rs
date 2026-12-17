@@ -17,7 +17,7 @@ impl Host for H {
         }
         // The live web, through curl (only on the host, to look at pages).
         let out = std::process::Command::new("curl")
-            .args(["-s", "-i", "--http1.1", "-A", "tabi/0.1 (jiro)", "-H", "Accept-Encoding: identity", &url.to_string()])
+            .args(["-s", "-i", "--raw", "--http1.1", "-A", tabi::http::USER_AGENT, "-H", "Accept-Encoding: identity", "-H", "Sec-GPC: 1", &url.to_string()])
             .output()
             .map_err(|_| FetchError { code: -2, text: "no curl".into() })?;
         eprintln!("fetched {} ({} bytes)", url, out.stdout.len());
@@ -50,7 +50,7 @@ fn main() {
     let mut host = H(page);
     if std::env::var("NOBLOCK").is_err() { b.load_state(&mut host); }
     let addr = a.get(2).cloned().unwrap_or_else(|| "about:start".into());
-    b.open(&mut host, &addr, true);
+    b.go(&mut host, &addr);
     if a.get(4).map(|s| s.as_str()) == Some("shield") {
         let l = b.layout();
         b.click(&mut host, l.shield.x + 3, l.shield.y + 3);

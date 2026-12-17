@@ -597,3 +597,22 @@ fn timing_slowest_regexes() {
         std::println!("{us:.3} us  {}", b.text(r));
     }
 }
+
+#[test]
+#[ignore]
+fn timing_hiding_on_a_big_flat_page() {
+    let b = real();
+    let hidden: std::vec::Vec<crate::css::Selector> = b
+        .hidden_selectors("news.example.com")
+        .iter()
+        .flat_map(|s| crate::css::parse_selector_list(s).unwrap_or_default())
+        .collect();
+    for kib in [400usize, 1000] {
+        let dom = crate::html::parse_str(&"<p>a paragraph</p>".repeat(kib * 1024 / 18));
+        let t = std::time::Instant::now();
+        crate::css::compute(&dom, &[], &hidden);
+        let s = t.elapsed().as_secs_f64();
+        std::println!("{kib} KiB of <p>, {} hiding selectors: {s:.2} s", hidden.len());
+        assert!(s < 3.0);
+    }
+}

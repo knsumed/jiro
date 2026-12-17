@@ -144,6 +144,34 @@ fn button(cv: &mut Canvas, r: Rect, on: bool) {
     cv.frame(r, if on { LINE_HI } else { LINE });
 }
 
+/// The address row for a web page: the host in the chip, and the address.
+/// Only DuckDuckGo itself (not a host that merely ends like it) gets its
+/// name and the words searched for; never a page's own title, which the
+/// page chooses.
+pub fn web_address(u: &crate::url::Url, address: &str) -> (String, String) {
+    let ddg = u.host == "duckduckgo.com" || u.host.ends_with(".duckduckgo.com");
+    if ddg {
+        if let Some(q) = u.query().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("q="))) {
+            let words = crate::url::percent_decode(&q.replace('+', " "));
+            return (String::from("DuckDuckGo"), words.chars().filter(|c| !c.is_control()).collect());
+        }
+    }
+    (u.host.clone(), String::from(address))
+}
+
+/// Text cut to `w` pixels from the left, with "…" first when it does not
+/// fit: "…ification.evil.example".
+pub fn fit_left(s: &str, w: i32) -> String {
+    if text_width(s, 1) <= w {
+        return String::from(s);
+    }
+    let n = (w / 8 - 1).max(0) as usize;
+    let count = s.chars().count();
+    let mut o = String::from("…");
+    o.extend(s.chars().skip(count.saturating_sub(n)));
+    o
+}
+
 /// Text cut to `w` pixels, with "…" when it does not fit.
 fn fit(s: &str, w: i32) -> String {
     if text_width(s, 1) <= w {
@@ -237,13 +265,14 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
         (false, Some(d)) => match &d.url {
             _ if d.address == "about:start" => (String::from("start"), String::new()),
             _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { "jiro search" }), d.title.clone()),
-            Some(u) if u.host.ends_with("duckduckgo.com") => (String::from("DuckDuckGo"), d.title.clone()),
-            Some(u) => (u.host.clone(), d.address.clone()),
+            Some(u) => web_address(u, &d.address),
             None => (String::from("jiro"), d.address.clone()),
         },
     };
     let mut x = l.address.x + 8;
     if !chip.is_empty() {
+        // A long host keeps its end (the part that says whose it is).
+        let chip = fit_left(&chip, (l.address.w / 3).max(48));
         let cw = text_width(&chip, 1) + 10;
         let cr = Rect::new(x, l.address.y + 5, cw, l.address.h - 10);
         cv.frame(cr, LINE_HI);

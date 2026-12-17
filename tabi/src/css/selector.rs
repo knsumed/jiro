@@ -130,15 +130,15 @@ impl Selector {
 
     /// Whether element `n` of `dom` matches.
     pub fn matches(&self, dom: &Dom, n: NodeId) -> bool {
-        let cx = Ctx { dom, pos: None };
+        let cx = Ctx::new(dom, None, ONE_CHECK);
         self.matches_in(&cx, n)
     }
 
     pub(crate) fn matches_in(&self, cx: &Ctx, n: NodeId) -> bool {
-        if self.never || cx.dom.element(n).is_none() {
+        if self.never || cx.spent() || cx.dom.element(n).is_none() {
             return false;
         }
-        matches!(self.match_from(cx, 0, n), R::Yes)
+        matches!(self.match_from(cx, 0, n), R::Yes) && !cx.spent()
     }
 
     pub(crate) fn key(&self) -> Key<'_> {
@@ -160,6 +160,9 @@ impl Selector {
     }
 
     fn match_from(&self, cx: &Ctx, i: usize, el: NodeId) -> R {
+        if !cx.spend(1) {
+            return R::Global;
+        }
         if !self.parts[i].matches(cx, el) {
             return R::Retry;
         }
@@ -266,7 +269,37 @@ impl Positions {
 pub(crate) struct Ctx<'a> {
     pub dom: &'a Dom,
     pub pos: Option<&'a Positions>,
+    /// Matching steps left. A page's selectors can be made to cost a lot
+    /// (`:is()` in `:is()`, `~` over thousands of siblings): once this is
+    /// spent, nothing more matches, and the page shows with fewer styles
+    /// instead of holding tabi for minutes.
+    pub budget: core::cell::Cell<u64>,
 }
+
+impl<'a> Ctx<'a> {
+    pub fn new(dom: &'a Dom, pos: Option<&'a Positions>, budget: u64) -> Ctx<'a> {
+        Ctx { dom, pos, budget: core::cell::Cell::new(budget) }
+    }
+
+    /// Takes `n` steps; false (and nothing taken) when not enough are left.
+    fn spend(&self, n: u64) -> bool {
+        let left = self.budget.get();
+        if left < n {
+            self.budget.set(0);
+            return false;
+        }
+        self.budget.set(left - n);
+        true
+    }
+
+    /// True once the budget is spent.
+    pub fn spent(&self) -> bool {
+        self.budget.get() == 0
+    }
+}
+
+/// Steps for one selector check outside a whole-page cascade.
+const ONE_CHECK: u64 = 1 << 20;
 
 fn parent_element(dom: &Dom, el: NodeId) -> Option<NodeId> {
     let p = dom.parent(el)?;
@@ -292,6 +325,9 @@ fn prev_element(cx: &Ctx, el: NodeId) -> Option<NodeId> {
     let mut i = raw_index(cx, el)?;
     while i > 0 {
         i -= 1;
+        if !cx.spend(1) {
+            return None;
+        }
         if cx.dom.element(kids[i]).is_some() {
             return Some(kids[i]);
         }
@@ -304,6 +340,9 @@ fn prev_element(cx: &Ctx, el: NodeId) -> Option<NodeId> {
 fn position(cx: &Ctx, el: NodeId, last: bool, pred: &dyn Fn(NodeId) -> bool) -> Option<i64> {
     let parent = cx.dom.parent(el)?;
     let kids = cx.dom.children(parent);
+    if !cx.spend(kids.len() as u64) {
+        return None;
+    }
     let mut n = 0i64;
     let mut found = None;
     for &k in kids {
@@ -427,7 +466,9 @@ fn pseudo_matches(p: &Pseudo, cx: &Ctx, el: NodeId) -> bool {
     let Some(e) = dom.element(el) else { return false };
     let name = e.name.as_str();
     match p {
-        Pseudo::Not(list) => !list.iter().any(|s| s.matches_in(cx, el)),
+        // Once the steps are spent nothing matches, `:not()` included (or
+        // a hiding rule with `:not()` would hide the whole page).
+        Pseudo::Not(list) => !list.iter().any(|s| s.matches_in(cx, el)) && !cx.spent(),
         Pseudo::Is(list) => list.iter().any(|s| s.matches_in(cx, el)),
         Pseudo::Nth { a, b, last, of_type, of } => {
             let pos = if !*of_type && of.is_empty() {
@@ -977,7 +1018,7 @@ mod tests {
         let a = sel(s).matches(d, n);
         // The indexed path must agree with the plain one.
         let pos = Positions::new(d);
-        let b = sel(s).matches_in(&Ctx { dom: d, pos: Some(&pos) }, n);
+        let b = sel(s).matches_in(&Ctx::new(d, Some(&pos), ONE_CHECK), n);
         assert_eq!(a, b, "{s}");
         a
     }
@@ -1205,7 +1246,7 @@ mod tests {
             last = el(&mut d, root, "li", &[]);
         }
         let pos = Positions::new(&d);
-        let cx = Ctx { dom: &d, pos: Some(&pos) };
+        let cx = Ctx::new(&d, Some(&pos), ONE_CHECK);
         assert!(!sel("p ~ li ~ li ~ li").matches_in(&cx, last));
         assert!(sel("li:nth-child(3000)").matches_in(&cx, last));
     }

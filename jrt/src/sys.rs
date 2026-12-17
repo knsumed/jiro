@@ -31,6 +31,7 @@ pub const PING: u64 = 22;
 pub const NET_STATUS: u64 = 23;
 pub const CONNECT_TLS: u64 = 24;
 pub const WINDOW_SIZE: u64 = 25;
+pub const LIST: u64 = 26;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -177,6 +178,30 @@ pub fn read_file(path: &str, out: &mut Vec<u8>) -> bool {
     out.clear();
     out.extend_from_slice(&buf.bytes_mut()[..n as usize]);
     true
+}
+
+/// What a folder holds: names, with a `/` after each folder's. `None` if
+/// it is not a folder. (The account file is never named.)
+pub fn list(folder: &str) -> Option<alloc::vec::Vec<alloc::string::String>> {
+    let p = Value::of(folder.as_bytes());
+    let mut room = 4096usize;
+    loop {
+        let mut buf = Value::zeroed(room);
+        let need = unsafe { call(LIST, p.addr(), buf.addr(), 0) };
+        if need == FAIL {
+            return None;
+        }
+        let need = need as usize;
+        if need <= room {
+            let text = core::str::from_utf8(&buf.bytes_mut()[..need]).ok()?;
+            return Some(text.lines().map(alloc::string::String::from).collect());
+        }
+        // Things came in the meantime, or the first try was too small.
+        if room >= 16 << 20 {
+            return None;
+        }
+        room = need.max(room * 2);
+    }
 }
 
 /// Creates or replaces a file. False on an error, and under /jiro/system

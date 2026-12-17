@@ -173,16 +173,64 @@ fn sort_key(origin: u8, spec: (u32, u32, u32), order: u32) -> u64 {
     ((origin as u64) << 56) | (c(spec.0) << 48) | (c(spec.1) << 40) | (c(spec.2) << 32) | order as u64
 }
 
-/// Custom properties in scope: name to (already substituted) value.
-type Env = BTreeMap<String, String>;
+/// Custom properties in scope, shared: each element that sets some adds a
+/// layer holding only those (None: removed) over its parent's layer, so
+/// no element copies what it inherits.
+struct Envs {
+    layers: Vec<(u32, BTreeMap<String, Option<String>>)>,
+    /// Bytes of names and values in all layers.
+    bytes: usize,
+}
+
+impl Envs {
+    fn new() -> Envs {
+        Envs { layers: alloc::vec![(0, BTreeMap::new())], bytes: 0 }
+    }
+
+    /// The value of `name` seen from layer `at`.
+    fn get(&self, mut at: u32, name: &str) -> Option<String> {
+        loop {
+            let (parent, vars) = &self.layers[at as usize];
+            if let Some(v) = vars.get(name) {
+                return v.clone();
+            }
+            if at == 0 {
+                return None;
+            }
+            at = *parent;
+        }
+    }
+}
+
+/// A layer as `Vars` reads it.
+#[derive(Clone, Copy)]
+struct Env<'a> {
+    envs: &'a Envs,
+    at: u32,
+}
+
+impl Env<'_> {
+    fn get(&self, name: &str) -> Option<String> {
+        self.envs.get(self.at, name)
+    }
+}
+
+/// Selector matching steps for a page's own rules, and for the blocker's
+/// element hiding (see `selector::Ctx::budget`).
+const PAGE_STEPS: u64 = 30_000_000;
+const HIDE_STEPS: u64 = 10_000_000;
 
 const MAX_VAR_DEPTH: u32 = 16;
+/// Custom properties one element sets that are kept.
 const MAX_ENV_ENTRIES: usize = 4096;
+/// All custom properties of a page together: past this, new ones are
+/// dropped (as invalid), so a page cannot fill tabi's memory with them.
+const MAX_ENV_BYTES: usize = 4 << 20;
 
 /// Resolves `var()` in text against a scope: the parent's resolved
 /// custom properties plus the element's own (raw, resolved on demand).
 struct Vars<'a> {
-    parent: &'a Env,
+    parent: Env<'a>,
     own: BTreeMap<&'a str, &'a str>,
     done: BTreeMap<String, Option<String>>,
     busy: Vec<String>,
@@ -191,7 +239,7 @@ struct Vars<'a> {
 impl<'a> Vars<'a> {
     fn get(&mut self, name: &str, depth: u32) -> Option<String> {
         let Some(&raw) = self.own.get(name) else {
-            return self.parent.get(name).cloned();
+            return self.parent.get(name);
         };
         if let Some(v) = self.done.get(name) {
             return v.clone();
@@ -203,7 +251,7 @@ impl<'a> Vars<'a> {
         let r = if kw.eq_ignore_ascii_case("initial") {
             None
         } else if kw.eq_ignore_ascii_case("inherit") || kw.eq_ignore_ascii_case("unset") {
-            self.parent.get(name).cloned()
+            self.parent.get(name)
         } else {
             self.busy.push(String::from(name));
             let r = self.substitute(raw, depth + 1);
@@ -332,14 +380,17 @@ pub fn compute(dom: &Dom, sheets: &[Sheet], extra_hidden: &[Selector]) -> Vec<St
         hidden.add(s, ());
     }
     let pos = Positions::new(dom);
-    let cx = Ctx { dom, pos: Some(&pos) };
+    // The page's rules and the blocker's hiding each get their own steps:
+    // enough for any real page many times over.
+    let cx = Ctx::new(dom, Some(&pos), PAGE_STEPS);
+    let hide_cx = Ctx::new(dom, Some(&pos), HIDE_STEPS);
 
     let n = dom.len();
     let mut out = alloc::vec![Style::INITIAL; n];
     out[DOCUMENT as usize].display = Display::Block;
     // Background colour showing behind each node (for alpha blending).
     let mut behind = alloc::vec![0xffffffu32; n];
-    let mut envs: Vec<Env> = alloc::vec![Env::new()];
+    let mut envs = Envs::new();
     let mut env_of = alloc::vec![0u32; n];
     let mut root_fs = 16.0f32;
     let mut matched: Vec<(u64, &Rule)> = Vec::new();
@@ -389,32 +440,39 @@ pub fn compute(dom: &Dom, sheets: &[Sheet], extra_hidden: &[Selector]) -> Vec<St
                 own.insert(name.as_str(), raw.as_str());
             }
         });
-        let parent_env = &envs[env_of[i] as usize];
+        let parent_env = Env { envs: &envs, at: env_of[i] };
         let mut vars = Vars { parent: parent_env, own, done: BTreeMap::new(), busy: Vec::new() };
-        let mut new_env = None;
+        let mut new_env: Option<BTreeMap<String, Option<String>>> = None;
+        let mut new_bytes = 0usize;
         if !vars.own.is_empty() {
-            let mut env = parent_env.clone();
+            let mut layer = BTreeMap::new();
             let names: Vec<&str> = vars.own.keys().copied().collect();
-            for name in names {
-                match vars.get(name, 0) {
-                    Some(v) => {
-                        if env.len() < MAX_ENV_ENTRIES || env.contains_key(name) {
-                            env.insert(String::from(name), v);
-                        }
-                    }
-                    None => {
-                        env.remove(name);
-                    }
+            for name in names.into_iter().take(MAX_ENV_ENTRIES) {
+                let v = vars.get(name, 0);
+                let size = name.len() + v.as_ref().map_or(0, |v| v.len());
+                if envs.bytes + new_bytes + size > MAX_ENV_BYTES {
+                    break;
                 }
+                new_bytes += size;
+                layer.insert(String::from(name), v);
             }
-            new_env = Some(env);
+            new_env = Some(layer);
         }
 
         let mut slots: [Option<Val>; NPROPS] = [const { None }; NPROPS];
         let mut tmp: Vec<Declaration> = Vec::new();
         {
-            let env = new_env.as_ref().unwrap_or(parent_env);
-            let mut lookup = Vars { parent: env, own: BTreeMap::new(), done: BTreeMap::new(), busy: Vec::new() };
+            // The element's own values, then what it inherits.
+            let own: BTreeMap<&str, &str> = BTreeMap::new();
+            let mut lookup = Vars { parent: parent_env, own, done: BTreeMap::new(), busy: Vec::new() };
+            if let Some(layer) = &new_env {
+                for (k, v) in layer {
+                    lookup.done.insert(k.clone(), v.clone());
+                    if let Some(name) = vars.own.keys().find(|n| **n == k.as_str()) {
+                        lookup.own.insert(name, "");
+                    }
+                }
+            }
             for_each_decl(&matched, &hints, &inline, |d| match &d.kind {
                 DeclKind::Long(p, v) => slots[*p as usize] = Some(v.clone()),
                 DeclKind::Pending(name, raw) => {
@@ -432,9 +490,10 @@ pub fn compute(dom: &Dom, sheets: &[Sheet], extra_hidden: &[Selector]) -> Vec<St
                 DeclKind::Custom(..) => {}
             });
         }
-        if let Some(env) = new_env {
-            env_of[i] = envs.len() as u32;
-            envs.push(env);
+        if let Some(layer) = new_env {
+            envs.layers.push((env_of[i], layer));
+            envs.bytes += new_bytes;
+            env_of[i] = (envs.layers.len() - 1) as u32;
         }
 
         let is_root = parent == DOCUMENT;
@@ -443,7 +502,7 @@ pub fn compute(dom: &Dom, sheets: &[Sheet], extra_hidden: &[Selector]) -> Vec<St
         if is_root {
             root_fs = s.font_size as f32;
         }
-        if s.display != Display::None && hidden.any_match(&cx, id, e) {
+        if s.display != Display::None && hidden.any_match(&hide_cx, id, e) {
             s.display = Display::None;
         }
         // Text decorations reach the in-flow content of a decorated box.

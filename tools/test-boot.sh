@@ -89,7 +89,7 @@ boot() {
 keys() {
   python3 -c '
 import sys
-names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal"}
+names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7"}
 print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
@@ -215,7 +215,7 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img g
     $(keys "go late") pause5 shot:g-late $(keys "where"))
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
-serial_has graphics "chime.wav  notes.txt  pictures/  welcome.txt"
+serial_has graphics ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel g-start 640 790 0d0d0d
 pixel g-start 640 764 8a8a8a
 pixel g-start 40 763 e8331c
@@ -254,25 +254,26 @@ if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [grap
 # content is at 193,148 (320x200). Keys (a, Escape, Page Up, Page Down),
 # a move, a click and its release, a drag, the wheel both ways, then q.
 # Then 200 MiB taken and freed 1 MiB at a time (kiro's heap is 64 MiB), a
-# panic, and a jiro-lang program still runs. The jiro menu's tabi does
-# nothing while tabi is not on the disk.
+# panic, and a jiro-lang program still runs. The jiro menu's tabi starts
+# tabi.
 python3 tools/test-make-jx.py || ok=0
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img rust $(keys "run rhello") pause2 a esc pgup pgdn \
   $(mouse 203,168 pause1 click 208,170 down 213,178 up pause1 mon:mouse_move:0:0:1 pause1 mon:mouse_move:0:0:-1 pause1 \
     shot:rust-window q pause1 $(keys "run rhello alloc") pause5 $(keys "run rhello panic" "run count") \
-    40,780 click 100,558 click pause2 shot:rust-menu)
+    40,780 click 100,558 click pause10 shot:rust-menu)
 serial_has rust "mouse: PS/2 with a wheel"
 for line in "rhello: window 320x200" "rhello: key 97" "rhello: key 27" "rhello: key 262" "rhello: key 263" \
   "rhello: move 10 20" "rhello: click 10 20" "rhello: release 10 20" "rhello: click 15 22" "rhello: drag 20 30" \
   "rhello: release 20 30" "rhello: wheel -1" "rhello: wheel 1" "rhello: key 113" "rhello: alloc ok" \
-  "panic: rhello: asked to panic at rhello/src/main.rs:" "1 4 9 16 25" "tabi: not installed"; do
+  "panic: rhello: asked to panic at rhello/src/main.rs:" "1 4 9 16 25"; do
   serial_has rust "$line"
 done
 pixel rust-window 193 148 000040
 pixel rust-window 512 347 fefd40
 pixel rust-window 203 168 ffffff
-pixel rust-menu 200 319 0d0d0d not
+if grep -qE "^tabi: [0-9]+ blocker rules" build/rust.serial; then echo "PASS [rust] the jiro menu started tabi"
+else echo "FAIL [rust] the jiro menu did not start tabi"; ok=0; fi
 if grep -q "kiro panic" build/rust.serial 2>/dev/null; then echo "FAIL [rust] unexpected panic"; ok=0; fi
 
 # taskbar: unpin paint from its launcher's right-click menu, then the
@@ -376,7 +377,7 @@ serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
 serial_has uefi "disk: in memory, 50 files (changes are lost at power off)"
-serial_has uefi "chime.wav  notes.txt  pictures/  welcome.txt"
+serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
 pixel uefi 300 57 8a8a8a
@@ -390,7 +391,7 @@ for how in cd usb; do
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
   serial_has "iso-$how" "disk: in memory, 50 files (changes are lost at power off)"
-  serial_has "iso-$how" "chime.wav  notes.txt  pictures/  welcome.txt"
+  serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
 
@@ -399,7 +400,7 @@ done
 BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse" BOOT_VGA=std \
   boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
-serial_has usb "chime.wav  notes.txt  pictures/  welcome.txt"
+serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-menu 200 319 0d0d0d
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
@@ -909,7 +910,8 @@ BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,mode
   ctrl-l $(keys "10.0.2.2:$p_site/moved") pause4 shot:tabi-moved \
   ctrl-l $(keys "10.0.2.2:$p_site/search?q=jiro") pause4 shot:tabi-search \
   ctrl-l $(keys "http://10.0.2.2:$p_plain/") pause4 shot:tabi-plain \
-  ctrl-l $(keys "10.0.2.2:$p_bad/") pause4 shot:tabi-bad
+  ctrl-l $(keys "10.0.2.2:$p_bad/") pause4 shot:tabi-bad \
+  ctrl-l $(keys "about:search?engine=jiro&q=welcome") pause4 shot:tabi-files
 kill "${tabi_servers[@]}" 2>/dev/null
 if grep -qE "^tabi: [0-9]{6} blocker rules" build/tabi.serial; then echo "PASS [tabi] the blocker lists loaded"
 else echo "FAIL [tabi] no blocker rules"; ok=0; fi
@@ -936,6 +938,10 @@ p = Image.open("build/tabi-page.ppm").convert("RGB")
 sys.exit(any(p.getpixel((x, y)) != (255, 255, 255) for y in range(230, 247) for x in range(87, 1260)))'
 then echo "PASS [tabi] the advert is hidden"; else echo "FAIL [tabi] the advert shows"; ok=0; fi
 pixel tabi-bad 373 175 e5321c
+# jiro search: the files in /jiro/home that hold the words (the list
+# system call).
+if grep -qE '^tabi: [1-9][0-9]* files hold "welcome"' build/tabi.serial; then echo "PASS [tabi] jiro search found files"
+else echo "FAIL [tabi] jiro search found nothing"; ok=0; fi
 if grep -q "kiro panic\|^panic:" build/tabi.serial; then echo "FAIL [tabi] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.

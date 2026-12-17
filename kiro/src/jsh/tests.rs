@@ -301,7 +301,7 @@ fn bad_names_and_full_disk() {
 #[test]
 fn disk_line() {
     let mut s = Sh::new();
-    assert!(s.run("disk").1.starts_with("disk: 4096 KiB, "), "{}", s.run("disk").1);
+    assert!(s.run("disk").1.starts_with("disk: 16384 KiB, "), "{}", s.run("disk").1);
     assert!(s.run("disk").1.ends_with(" 6 files, 5 folders\n"), "{}", s.run("disk").1);
     s.shell.set_memory_only(true);
     assert!(s.run("disk").1.ends_with("files are kept in memory only\n"));

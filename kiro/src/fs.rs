@@ -108,6 +108,34 @@ pub fn program_may_write(path: &str) -> bool {
     !matches!(rest, Some(r) if r.is_empty() || r.starts_with('/'))
 }
 
+/// A folder's things for a program (`list`): one line per thing, `name`
+/// or `name/` for a folder, as many whole lines as fit in `buf`; returns
+/// the length all the lines need (past `buf.len()`, the program asks again
+/// with more room). `list` calls its argument for each thing and is false
+/// for a missing folder (then None). The account file is never named.
+pub fn list_lines(folder: &str, buf: &mut [u8], list: impl FnOnce(&mut dyn FnMut(&str, bool)) -> bool) -> Option<usize> {
+    let mut need = 0usize;
+    let mut full = false;
+    let ok = list(&mut |name, is_folder| {
+        let in_folder = crate::account::PATH.strip_prefix(folder.trim_end_matches('/')).and_then(|r| r.strip_prefix('/'));
+        if in_folder == Some(name) {
+            return;
+        }
+        let n = name.len() + is_folder as usize + 1;
+        if !full && need + n <= buf.len() {
+            buf[need..need + name.len()].copy_from_slice(name.as_bytes());
+            if is_folder {
+                buf[need + name.len()] = b'/';
+            }
+            buf[need + n - 1] = b'\n';
+        } else {
+            full = true;
+        }
+        need += n;
+    });
+    if ok { Some(need) } else { None }
+}
+
 /// The account file: no program reads or writes it, and jsh does not
 /// show or change it (the installer writes it; settings will change it).
 pub fn is_private(path: &str) -> bool {
@@ -128,6 +156,30 @@ mod tests {
 
     fn home() -> Path {
         Path::from_str(HOME).unwrap()
+    }
+
+    #[test]
+    fn list_lines_names_things_and_hides_the_account() {
+        let things: &[(&str, bool)] = &[("account.txt", false), ("programs", true), ("certs.pem", false)];
+        let each = |f: &mut dyn FnMut(&str, bool)| {
+            for &(n, d) in things {
+                f(n, d);
+            }
+            true
+        };
+        let mut buf = [0u8; 64];
+        let n = list_lines("/jiro/system", &mut buf, each).unwrap();
+        assert_eq!(&buf[..n], b"programs/\ncerts.pem\n");
+        // In another folder, account.txt is an ordinary name.
+        let n = list_lines("/jiro/home", &mut buf, each).unwrap();
+        assert_eq!(&buf[..n], b"account.txt\nprograms/\ncerts.pem\n");
+        // Too small: whole lines only, and the length all of them need.
+        let mut small = [b'x'; 12];
+        assert_eq!(list_lines("/jiro/home", &mut small, each), Some(32));
+        assert_eq!(&small, b"account.txt\n");
+        let mut none = [0u8; 0];
+        assert_eq!(list_lines("/", &mut none, each), Some(32));
+        assert_eq!(list_lines("/nothing", &mut buf, |_| false), None);
     }
 
     #[test]

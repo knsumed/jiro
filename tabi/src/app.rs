@@ -203,9 +203,12 @@ impl Browser {
             }
         }
         if let Some(b) = host.read(&format!("{}/recent.txt", STATE)) {
-            for l in String::from_utf8_lossy(&b).lines() {
+            // tabi writes 8 short lines; anything else is not used.
+            for l in String::from_utf8_lossy(&b[..b.len().min(64 << 10)]).lines().take(8) {
                 if let Some((url, title)) = l.split_once(' ') {
-                    self.recent.push((title.to_string(), url.to_string()));
+                    if url.len() <= 2048 {
+                        self.recent.push((title.chars().take(crate::dom::MAX_TITLE).collect(), url.to_string()));
+                    }
                 }
             }
         }
@@ -324,7 +327,7 @@ impl Browser {
             host.log(&format!("tabi: blocked page {} ({})", u, rule));
             return self.own_doc(&u.to_string(), &pages::error(self.accent, "blocked", &format!("The blocker stopped this page (rule {}).", rule), &u.to_string()), width);
         }
-        let (u, resp) = match self.get(host, u, method, body) {
+        let (u, resp) = match self.get(host, u, method, body, Kind::Document, "") {
             Ok(x) => x,
             Err((u, title, what)) => {
                 host.log(&format!("tabi: failed {} ({})", u, what));
@@ -362,7 +365,7 @@ impl Browser {
                         continue;
                     }
                     fetched += 1;
-                    if let Ok((_, r)) = self.get(host, su, "GET", None) {
+                    if let Ok((_, r)) = self.get(host, su, "GET", None, Kind::Stylesheet, &u.host) {
                         if r.status == 200 && r.body.len() <= MAX_SHEET {
                             sheets.push(css::parse_sheet(&String::from_utf8_lossy(&r.body)));
                         }
@@ -392,15 +395,25 @@ impl Browser {
 
     /// One request, following redirects: the final URL and its answer, or
     /// (address, title, words) for an error page.
-    fn get(&mut self, host: &mut dyn Host, mut u: Url, method: &str, body: Option<&[u8]>) -> Result<(Url, Response), (String, String, String)> {
+    /// Loads `u` over HTTPS, following redirects. Every address it is sent
+    /// to after the first is checked by the blocker again (`kind`, from
+    /// `page_host`): a redirect does not get round a rule.
+    fn get(&mut self, host: &mut dyn Host, mut u: Url, method: &str, body: Option<&[u8]>, kind: Kind, page_host: &str) -> Result<(Url, Response), (String, String, String)> {
         let mut method = method.to_owned();
         let mut body = body.map(|b| b.to_vec());
-        for _ in 0..=MAX_REDIRECTS {
+        for hop in 0..=MAX_REDIRECTS {
             // As Firefox does: the parameters that only track people are
             // never sent (on links and on redirects).
             u = u.without_tracking();
             if !u.is_secure() {
                 return Err((u.to_string(), "not secure".into(), "tabi only opens secure (https) sites.".into()));
+            }
+            if hop > 0 {
+                let to = u.without_fragment().to_string();
+                if let Verdict::Block { rule } = self.blocker.check(&Request { url: &to, page_host, kind }) {
+                    host.log(&format!("tabi: blocked {} ({})", u, rule));
+                    return Err((u.to_string(), "blocked".into(), format!("The blocker stopped this page (rule {}).", rule)));
+                }
             }
             host.status(&format!("loading {}…", u.host));
             let ctype = body.as_ref().map(|_| "application/x-www-form-urlencoded");
@@ -420,8 +433,10 @@ impl Browser {
             };
             if next.scheme != "https" {
                 host.log(&format!("tabi: refused redirect to {}", next));
+                // The page keeps the address that redirected: reloading it
+                // must not open where the site wanted to send tabi.
                 return Err((
-                    next.to_string(),
+                    u.to_string(),
                     "not secure".into(),
                     "The site sent tabi to an address that is not secure (http). tabi only opens secure sites.".into(),
                 ));
@@ -442,11 +457,22 @@ impl Browser {
     fn download(&mut self, host: &mut dyn Host, u: &Url, resp: &Response, width: i32) -> Doc {
         let name = u.path_only().rsplit('/').find(|s| !s.is_empty()).map(url::percent_decode).unwrap_or_else(|| "download".into());
         let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).take(32).collect();
-        let name = if name.is_empty() || name.starts_with('.') { format!("download{}", name) } else { name };
+        let mut name = if name.is_empty() || name.starts_with('.') { format!("download{}", name) } else { name };
+        // A page from the web saved as a file must not become one of tabi's
+        // local pages (which may open jiro's files): it is kept as text.
+        let lower = name.to_ascii_lowercase();
+        if [".html", ".htm", ".xhtml", ".shtml"].iter().any(|e| lower.ends_with(e)) {
+            name.push_str(".txt");
+        }
         let mut path = format!("{}/{}", DOWNLOADS, name);
         let mut k = 1;
-        while host.exists(&path) && k < 100 {
-            let (stem, ext) = match name.rfind('.') {
+        while host.exists(&path) {
+            if k == 100 {
+                // Never write over a file that is there.
+                let html = pages::error(self.accent, "not saved", &format!("There are too many files named {} in {}.", name, DOWNLOADS), &u.to_string());
+                return self.own_doc(&u.to_string(), &html, width);
+            }
+            let (stem, ext) = match name.find('.') {
                 Some(i) if i > 0 => (&name[..i], &name[i..]),
                 _ => (name.as_str(), ""),
             };
@@ -459,8 +485,8 @@ impl Browser {
         } else {
             pages::error(self.accent, "not saved", &format!("tabi could not save the file in {}.", DOWNLOADS), &u.to_string())
         };
+        // tabi's own page (no url): its link to the file stays local.
         let mut d = self.own_doc(&u.to_string(), &html, width);
-        d.url = Some(u.clone());
         d.secure = true;
         d
     }
@@ -508,6 +534,7 @@ impl Browser {
                 }
                 self.ddg = false;
                 let found = self.search_files(host, &q);
+                host.log(&format!("tabi: {} files hold \"{}\"", found.len(), q));
                 let mut d = self.own_doc(&format!("about:search?engine=jiro&q={}", url::encode_query(&q)), &pages::results(self.accent, &q, &found), width);
                 d.status = format!("done · {} results", found.len());
                 d
@@ -762,8 +789,19 @@ impl Browser {
     }
 
     /// Follows a link of the current page.
+    /// True when the page shown came from the web: what it links to or
+    /// sends forms to must be a web page too (https), never one of jiro's
+    /// files or tabi's own about: pages.
+    fn on_web_page(&self) -> bool {
+        self.doc().is_some_and(|d| d.url.is_some())
+    }
+
     pub fn follow(&mut self, host: &mut dyn Host, href: &str) {
         let href = href.trim();
+        if self.on_web_page() && href.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("about:")) {
+            host.log(&format!("tabi: refused {} from a web page", href));
+            return;
+        }
         if href.starts_with("about:") || href.starts_with('/') {
             let a = if href.starts_with('/') && self.doc().is_some_and(|d| d.url.is_none()) { format!("file://{}", href) } else { href.to_string() };
             if !href.starts_with('/') || self.doc().is_some_and(|d| d.url.is_none()) {
@@ -785,8 +823,9 @@ impl Browser {
             }
             return;
         }
-        if target.scheme == "file" && base.scheme != "file" {
-            // A web page never opens jiro's files.
+        if target.scheme != "https" {
+            // A web page never opens jiro's files (nor anything not https).
+            host.log(&format!("tabi: refused {} from a web page", target));
             return;
         }
         self.open(host, &target.to_string(), true);
@@ -878,7 +917,7 @@ impl Browser {
     }
 
     /// Sends the form holding `node`.
-    fn submit(&mut self, host: &mut dyn Host, node: NodeId, submitter: Option<NodeId>) -> Action {
+    pub(crate) fn submit(&mut self, host: &mut dyn Host, node: NodeId, submitter: Option<NodeId>) -> Action {
         self.leave_field();
         let Some(doc) = self.doc() else { return Action::Nothing };
         let Some(form) = doc.dom.ancestor_named(node, "form") else { return Action::Nothing };
@@ -898,6 +937,11 @@ impl Browser {
                 None => return Action::Nothing,
             }
         };
+        if base.is_some() && !target.starts_with("https://") {
+            // A web page's form goes to a web page only (not file:, not about:).
+            host.log(&format!("tabi: refused {} from a web page", target));
+            return Action::Nothing;
+        }
         if method == "POST" {
             if !target.starts_with("https://") {
                 return Action::Nothing;

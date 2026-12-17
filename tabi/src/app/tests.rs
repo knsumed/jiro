@@ -222,7 +222,8 @@ fn searches_go_to_duckduckgo_or_to_your_files() {
     b.go(&mut h, "virtio queue");
     let t = texts(b.doc().unwrap());
     assert!(t.contains("notes.txt"), "{}", t);
-    assert!(t.contains("1 results"), "{}", t);
+    assert!(t.contains("1 result "), "{}", t);
+    assert!(h.log.iter().any(|l| l == "tabi: 1 files hold \"virtio queue\""), "{:?}", h.log);
 }
 
 #[test]
@@ -343,4 +344,110 @@ fn the_deepest_page_fits_the_stack() {
         })
         .unwrap();
     t.join().unwrap();
+}
+
+#[test]
+fn the_address_row_shows_the_real_site() {
+    use crate::app::chrome::{fit_left, web_address};
+    // A look-alike of DuckDuckGo gets its own host, and never its title.
+    let u = Url::parse("https://myduckduckgo.com/?q=x").unwrap();
+    assert_eq!(web_address(&u, "https://myduckduckgo.com/?q=x"), ("myduckduckgo.com".into(), "https://myduckduckgo.com/?q=x".into()));
+    let u = Url::parse("https://html.duckduckgo.com/html/?q=jiro+os%21").unwrap();
+    assert_eq!(web_address(&u, "x").0, "DuckDuckGo");
+    assert_eq!(web_address(&u, "x").1, "jiro os!");
+    // A long host keeps its end.
+    let host = "www.paypal.com.account-verification-0123456789-0123456789-0123456789.evil.example";
+    let shown = fit_left(host, 200);
+    assert!(shown.starts_with('…') && shown.ends_with(".evil.example"), "{shown}");
+    assert!(crate::paint::text_width(&shown, 1) <= 200);
+}
+
+#[test]
+fn web_pages_cannot_reach_files_or_about_pages() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.files.insert("/jiro/home/.tabi/recent.txt".into(), b"https://bank.test/ secret".to_vec());
+    h.files.insert("/jiro/home/notes.txt".into(), b"password 1234".to_vec());
+    h.page(
+        "https://evil.test/",
+        "<title>evil</title><form action=\"file:///jiro/home/.tabi/recent.txt\"><button id=a>go</button></form>\
+         <form><button formaction=\"about:search?engine=jiro&q=password\" id=b>go</button></form>\
+         <form method=post action=\"about:tabi\"><button id=c>go</button></form>",
+    );
+    b.go(&mut h, "evil.test");
+    let buttons: Vec<_> = b.doc().unwrap().dom.elements_named("button");
+    for n in buttons {
+        b.submit(&mut h, n, Some(n));
+        assert_eq!(b.doc().unwrap().title, "evil", "a form left the web");
+    }
+    for href in ["about:search?engine=jiro&q=password", "ABOUT:tabi", "file:///jiro/home/notes.txt", "/jiro/home/notes.txt"] {
+        b.follow(&mut h, href);
+        let d = b.doc().unwrap();
+        assert!(d.address.starts_with("https://") && !texts(d).contains("1234"), "{href} opened {}", d.address);
+    }
+    assert!(!texts(b.doc().unwrap()).contains("1234"));
+    assert!(b.ddg, "the search engine changed");
+}
+
+#[test]
+fn a_refused_redirect_keeps_the_address_that_sent_it() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.reply("https://r.test/x", "HTTP/1.1 302 Found\r\nLocation: file:///jiro/home/notes.txt\r\nContent-Length: 0\r\n\r\n");
+    h.files.insert("/jiro/home/notes.txt".into(), b"password 1234".to_vec());
+    b.go(&mut h, "https://r.test/x");
+    assert_eq!(b.tab().history.last().unwrap(), "https://r.test/x");
+    b.reload(&mut h);
+    assert!(!texts(b.doc().unwrap()).contains("1234"));
+}
+
+#[test]
+fn redirects_do_not_get_round_the_blocker() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    b.blocker.add_list("||malware.test^$document\n||ads.test^", crate::blocker::ListKind::User);
+    h.reply("https://short.test/x", "HTTP/1.1 302 Found\r\nLocation: https://malware.test/payload\r\nContent-Length: 0\r\n\r\n");
+    h.page("https://malware.test/payload", "<title>payload</title>");
+    h.reply("https://p.test/s.css", "HTTP/1.1 301 Moved\r\nLocation: https://ads.test/a.css\r\nContent-Length: 0\r\n\r\n");
+    h.page("https://p.test/", "<title>p</title><link rel=stylesheet href=/s.css>");
+    b.go(&mut h, "https://short.test/x");
+    assert!(!h.asked.iter().any(|a| a.contains("malware")), "{:?}", h.asked);
+    assert_ne!(b.doc().unwrap().title, "payload");
+    b.go(&mut h, "https://p.test/");
+    assert!(!h.asked.iter().any(|a| a.contains("ads.test")), "{:?}", h.asked);
+    assert!(h.log.iter().any(|l| l.starts_with("tabi: blocked https://ads.test/a.css")));
+}
+
+#[test]
+fn long_titles_are_cut_and_recent_stays_small() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    let title = "x".repeat(100_000);
+    h.page("https://t.test/", &format!("<title>{title}\u{7}</title>"));
+    b.go(&mut h, "t.test");
+    assert_eq!(b.doc().unwrap().title.chars().count(), crate::dom::MAX_TITLE);
+    let saved = h.files.get("/jiro/home/.tabi/recent.txt").unwrap().len();
+    assert!(saved < 1000, "recent.txt is {saved} bytes");
+    // A huge recent.txt (from an older tabi, or written by hand) is cut.
+    h.files.insert("/jiro/home/.tabi/recent.txt".into(), format!("https://a.test/ {}\n", "y".repeat(5 << 20)).into_bytes());
+    let mut b = browser();
+    b.load_state(&mut h);
+    assert!(b.recent.iter().all(|(t, _)| t.chars().count() <= crate::dom::MAX_TITLE));
+}
+
+#[test]
+fn downloads_never_overwrite_and_pages_stay_text() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.reply("https://d.test/page.html", "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\n\r\nabc");
+    b.go(&mut h, "https://d.test/page.html");
+    assert!(h.files.contains_key("/jiro/home/downloads/page.html.txt"), "{:?}", h.files.keys());
+    h.reply("https://d.test/a.bin", "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\n\r\nnew");
+    h.files.insert("/jiro/home/downloads/a.bin".into(), b"old".to_vec());
+    for k in 1..100 {
+        h.files.insert(format!("/jiro/home/downloads/a-{k}.bin"), b"old".to_vec());
+    }
+    b.go(&mut h, "https://d.test/a.bin");
+    assert!(h.files.iter().filter(|(p, _)| p.contains("/downloads/a")).all(|(_, d)| d == b"old"));
+    assert!(texts(b.doc().unwrap()).contains("too many files"));
 }

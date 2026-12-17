@@ -780,3 +780,34 @@ fn indexed_matching_agrees_with_plain_matching() {
         }
     }
 }
+
+/// Pages made to cost a lot in selector matching still style in bounded
+/// time: once the steps are spent nothing more matches.
+#[test]
+fn costly_selectors_are_bounded() {
+    let time = |html: &str, css: &str, hidden: &[&str]| {
+        let dom = crate::html::parse_str(html);
+        let sheet = parse_sheet(css);
+        let hide: Vec<Selector> = hidden.iter().flat_map(|h| parse_selector_list(h).unwrap_or_default()).collect();
+        let t = std::time::Instant::now();
+        let s = compute(&dom, &[sheet], &hide);
+        (t.elapsed().as_secs_f64(), s, dom)
+    };
+    let limit = if cfg!(debug_assertions) { 60.0 } else { 3.0 };
+    let deep = format!("<q>{}x", "<div>".repeat(256));
+    for css in ["div:is(:is(:is(q *) *) *) *{color:red}", ":is(:is(:is(:is(q *) *) *) *) *{color:red}"] {
+        let (t, _, _) = time(&deep, css, &[]);
+        assert!(t < limit, "{css}: {t} s");
+    }
+    let flat = format!("<q></q>{}", "<p>a</p>".repeat(25_000));
+    for css in ["q ~ p ~ p{color:red}", "p:nth-last-of-type(2){color:red}", "p:nth-child(2 of :is(p ~ p)){color:red}"] {
+        let (t, _, _) = time(&flat, css, &[]);
+        assert!(t < limit, "{css}: {t} s");
+    }
+    // Hiding rules with :not(): when the steps run out, nothing is hidden
+    // (never the whole page).
+    let (t, s, dom) = time(&flat, "", &["q ~ p ~ p ~ p:not(.keep)", "p:not(.ad)"]);
+    assert!(t < limit, "hidden: {t} s");
+    let last = *dom.elements_named("p").last().unwrap();
+    assert_ne!(s[last as usize].display, Display::None);
+}

@@ -144,6 +144,10 @@ impl crate::process::Files for Files {
     fn write(&mut self, path: &str, data: &[u8]) -> bool {
         Volume::write(self, path, data).is_ok()
     }
+
+    fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool {
+        Volume::list(self, folder, |name, kind| f(name, kind == jfs::Kind::Folder)).is_ok()
+    }
 }
 
 /// Where the files' table lives: frames taken at the first mount, not
