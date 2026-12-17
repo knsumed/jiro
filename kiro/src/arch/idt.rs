@@ -136,6 +136,10 @@ pub fn load() {
         for (entry, &handler) in idt.iter_mut().zip(table.iter()) {
             *entry = gate(handler);
         }
+        // NMI, double fault, machine check: on the IST 1 stack (see gdt.rs).
+        for v in [2, 8, 18] {
+            idt[v].ist = 1;
+        }
         let ptr = Pointer {
             limit: (core::mem::size_of::<[Entry; VECTORS]>() - 1) as u16,
             base: addr_of!(IDT) as u64,

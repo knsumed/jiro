@@ -44,30 +44,37 @@ fn flush() {
 }
 
 /// Maps a zeroed page; `Err` when the program may not have more memory.
+/// The tables the page needs count as its memory too.
 pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<(), ()> {
-    if lx.pages >= MAX_PAGES || process::frames().free_count() < RESERVE {
+    // The page and at most three new tables.
+    if lx.pages + 4 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
         return Err(());
     }
     let frame = process::zeroed_frame().ok_or(())?;
     let fa = process::frames();
+    let before = fa.free_count();
     if PageTables::from_root(root).map(&mut Identity, fa, page, frame, f).is_err() {
         fa.free(frame);
         return Err(());
     }
-    lx.pages += 1;
+    lx.pages += 1 + before.saturating_sub(fa.free_count());
     Ok(())
 }
 
-/// Unmaps and frees the pages of `[start, start + len)` that exist.
+/// Unmaps and frees the pages of `[start, start + len)` that exist, and
+/// the tables left empty. Only mapped pages cost time.
 fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
     let mut t = PageTables::from_root(root);
-    let mut page = start;
-    while page < start + len {
+    let end = start.saturating_add(len);
+    let mut at = start;
+    while let Some(page) = t.next_mapped(&mut Identity, at, end) {
         if let Some(frame) = t.unmap(&mut Identity, page) {
             process::frames().free(frame);
-            lx.pages -= 1;
+            lx.pages = lx.pages.saturating_sub(1);
         }
-        page += PAGE;
+        let tables = t.prune(&mut Identity, process::frames(), page);
+        lx.pages = lx.pages.saturating_sub(tables);
+        at = page + PAGE;
     }
 }
 
@@ -268,10 +275,11 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     }
     let prot = prot as u8;
     lx.vmas.protect(addr, len, prot).map_err(vma_err)?;
-    let mut page = addr;
-    while page < addr + len {
+    let t = PageTables::from_root(root);
+    let mut at = addr;
+    while let Some(page) = t.next_mapped(&mut Identity, at, addr + len) {
         set_flags(root, page, flags(prot));
-        page += PAGE;
+        at = page + PAGE;
     }
     flush();
     Ok(0)

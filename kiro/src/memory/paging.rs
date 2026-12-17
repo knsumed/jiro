@@ -141,6 +141,57 @@ impl PageTables {
         Some(frame)
     }
 
+    /// The first mapped page in `[from, end)`, skipping whole missing
+    /// tables (512 GiB, 1 GiB, 2 MiB at a time), so a huge empty range
+    /// costs little.
+    pub fn next_mapped(&self, mem: &mut impl PhysMem, from: u64, end: u64) -> Option<u64> {
+        let mut at = from & !(PAGE - 1);
+        'outer: while at < end {
+            let mut table = self.root;
+            for level in (0..=3).rev() {
+                let entry = mem.table(table)[index(at, level)];
+                if entry & PRESENT == 0 {
+                    // Skip what this missing entry would have covered.
+                    let span = PAGE << (9 * level);
+                    at = (at & !(span - 1)).checked_add(span)?;
+                    continue 'outer;
+                }
+                table = entry & ADDR_MASK;
+            }
+            return Some(at);
+        }
+        None
+    }
+
+    /// Frees the tables leading to `virt` that hold nothing any more (the
+    /// page table, then the directory, then the PDPT); never the top level
+    /// nor the kernel's PDPT[0]. Returns how many frames came back.
+    pub fn prune(&mut self, mem: &mut impl PhysMem, fa: &mut FrameAllocator, virt: u64) -> u64 {
+        // The chain of tables: PML4, PDPT, PD, PT.
+        let mut chain = [self.root; 4];
+        for level in (1..=3).rev() {
+            let n = 3 - level as usize;
+            let entry = mem.table(chain[n])[index(virt, level)];
+            if entry & PRESENT == 0 {
+                return 0;
+            }
+            chain[n + 1] = entry & ADDR_MASK;
+        }
+        let kernel = index(virt, 3) == 0 && index(virt, 2) == 0;
+        let mut freed = 0;
+        // chain[3] is the PT (entry in PD), chain[2] the PD, chain[1] the PDPT.
+        for n in (1..=3).rev() {
+            if (n == 2 && kernel) || mem.table(chain[n]).iter().any(|e| *e & PRESENT != 0) {
+                break;
+            }
+            let level = 3 - (n as u32 - 1);
+            mem.table(chain[n - 1])[index(virt, level)] = 0;
+            fa.free(chain[n]);
+            freed += 1;
+        }
+        freed
+    }
+
     /// Changes the flags of the mapped page at `virt` (PRESENT is kept);
     /// false if it is not mapped. The caller flushes the TLB.
     pub fn set_flags(&mut self, mem: &mut impl PhysMem, virt: u64, flags: u64) -> bool {
@@ -300,6 +351,54 @@ mod tests {
         assert_eq!(t.translate(&mut mem, 0x4000_0000), Some(f));
         assert!(!t.set_flags(&mut mem, 0x4000_1000, USER));
         assert!(!t.set_flags(&mut mem, 0x80_0000_0000, USER));
+    }
+
+    #[test]
+    fn next_mapped_skips_missing_tables() {
+        let (mut mem, mut fa, mut t) = setup(64);
+        for v in [0x10_0000_0000u64, 0x10_0020_0000, 0x7F_FFFF_E000] {
+            let f = fa.alloc().unwrap();
+            t.map(&mut mem, &mut fa, v, f, USER).unwrap();
+        }
+        assert_eq!(t.next_mapped(&mut mem, 0x4000_0000, 0x80_0000_0000), Some(0x10_0000_0000));
+        assert_eq!(t.next_mapped(&mut mem, 0x10_0000_1000, 0x80_0000_0000), Some(0x10_0020_0000));
+        assert_eq!(t.next_mapped(&mut mem, 0x10_0020_1000, 0x80_0000_0000), Some(0x7F_FFFF_E000));
+        assert_eq!(t.next_mapped(&mut mem, 0x10_0020_1000, 0x7F_FFFF_E000), None);
+        assert_eq!(t.next_mapped(&mut mem, 0x7F_FFFF_F000, 1 << 47), None);
+    }
+
+    #[test]
+    fn prune_frees_empty_tables_only() {
+        let (mut mem, mut fa, mut t) = setup(64);
+        let before = fa.free_count();
+        let (a, b) = (0x10_0000_0000u64, 0x10_0000_1000u64);
+        for v in [a, b] {
+            let f = fa.alloc().unwrap();
+            t.map(&mut mem, &mut fa, v, f, USER).unwrap();
+        }
+        // Two pages, a PDPT, a PD and a PT.
+        assert_eq!(before - fa.free_count(), 5);
+        fa.free(t.unmap(&mut mem, a).unwrap());
+        assert_eq!(t.prune(&mut mem, &mut fa, a), 0, "b still uses the tables");
+        fa.free(t.unmap(&mut mem, b).unwrap());
+        assert_eq!(t.prune(&mut mem, &mut fa, b), 3);
+        assert_eq!(fa.free_count(), before);
+        assert_eq!(t.next_mapped(&mut mem, 0, u64::MAX >> 16), None);
+        // Mapping again works.
+        let f = fa.alloc().unwrap();
+        t.map(&mut mem, &mut fa, a, f, USER).unwrap();
+        assert_eq!(t.translate(&mut mem, a), Some(f));
+    }
+
+    #[test]
+    fn prune_keeps_the_kernel_directory() {
+        let (mut mem, mut fa, mut t) = setup(64);
+        let f = fa.alloc().unwrap();
+        t.map(&mut mem, &mut fa, 0x20_0000, f, WRITABLE).unwrap();
+        fa.free(t.unmap(&mut mem, 0x20_0000).unwrap());
+        // The PT goes; the PD under PML4[0]/PDPT[0] stays.
+        assert_eq!(t.prune(&mut mem, &mut fa, 0x20_0000), 1);
+        assert_ne!(t.entry_flags(&mut mem, 0x20_0000)[1] & PRESENT, 0);
     }
 
     #[test]

@@ -49,19 +49,14 @@ pub fn set_foreground(id: Option<u32>) {
     i.listening = false;
 }
 
-/// What was typed for the program and not read: back to jsh as keys
-/// (typed ahead for the next command). Call before `set_foreground(None)`.
+/// The line being typed for the program when it ended: back to jsh, to
+/// go on with (never run by itself). Lines already entered but not read
+/// were meant for the program (a password, say) and are dropped. Call
+/// before `set_foreground(None)`.
 pub fn take_unread(mut f: impl FnMut(Key)) {
     let i = input();
-    let (ready, line) = (&i.ready[..i.ready_len], &i.line[..i.len]);
-    for part in [ready, line] {
-        for c in core::str::from_utf8(part).unwrap_or("").chars() {
-            f(match c {
-                '\n' => Key::Enter,
-                '\t' => Key::Tab,
-                c => Key::Char(c),
-            });
-        }
+    for c in core::str::from_utf8(&i.line[..i.len]).unwrap_or("").chars() {
+        f(if c == '\t' { Key::Tab } else { Key::Char(c) });
     }
     i.ready_len = 0;
     i.len = 0;

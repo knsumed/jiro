@@ -693,7 +693,8 @@ BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd 
   "run memory grow" "run memory ro" "run memory null" "run time" "run files") pause3 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic" "run memory hog") \
-  pause8 $(keys "run hello again" "ls /jiro/home")
+  pause8 $(keys "run hello again" "run attack hole" "run attack tables") pause5 $(keys "run attack huge") pause3 \
+  $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "ls /jiro/home")
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
@@ -701,7 +702,7 @@ for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \
   "run: dynamic: dynamically linked programs come in M18" "memory: taking all I can" "run: not enough memory" \
-  "hello from linux: argc=2 argv[1]=again"; do
+  "hello from linux: argc=2 argv[1]=again" "attack: hole ok" "attack: tables ok" "attack: huge ok" "attack: fs ok"; do
   serial_has linux "$line"
 done
 for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: kiro answered" "int4a: kiro answered"; do

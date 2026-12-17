@@ -151,9 +151,10 @@ fn switch_to(cur: usize, next: usize) {
         // `fxsave` never waits, so a pending x87 error stays with its task.
         core::arch::asm!("fxsave64 [{}]", in(reg) s[cur].fpu.0.as_mut_ptr(), options(nostack));
         core::arch::asm!("fxrstor64 [{}]", in(reg) s[next].fpu.0.as_ptr(), options(nostack));
-        if s[cur].fs_base != s[next].fs_base {
-            arch::wrmsr(arch::FS_BASE, s[next].fs_base);
-        }
+        // Always: a program can change its FS base without kiro (loading
+        // a segment into FS), and the next one must get its own back.
+        core::arch::asm!("mov fs, {0:x}", "mov gs, {0:x}", in(reg) 0u64, options(nostack));
+        arch::wrmsr(arch::FS_BASE, s[next].fs_base);
         CURRENT = next;
         switch::switch(&mut s[cur].rsp, s[next].rsp);
     }

@@ -40,6 +40,10 @@ static mut TSS: Tss = Tss {
 };
 
 static mut RING0_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
+/// A stack of its own for NMI, double fault and machine check (IST 1): they
+/// can come at any instruction, even the first of the `syscall` entry, when
+/// rsp is still the program's.
+static mut FAULT_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
 
 static mut GDT: [u64; 7] = [
     0,
@@ -69,6 +73,7 @@ pub fn init() {
     unsafe {
         let stack_top = addr_of!(RING0_STACK) as u64 + RING0_STACK_SIZE as u64;
         (*addr_of_mut!(TSS)).rsp0 = stack_top;
+        (*addr_of_mut!(TSS)).ist[0] = addr_of!(FAULT_STACK) as u64 + RING0_STACK_SIZE as u64;
         super::syscall64::set_stack(stack_top);
 
         let base = addr_of!(TSS) as u64;

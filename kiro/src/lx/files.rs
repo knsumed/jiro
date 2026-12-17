@@ -12,8 +12,11 @@ use super::{Lx, IO_MAX};
 use crate::process::{self, Space};
 use crate::{rng, sched};
 
-/// Most bytes a hole made by writing past the end may span.
-const HOLE_MAX: u64 = 64 << 20;
+/// Most bytes a hole made by writing past the end may span: filling it
+/// takes disk writes with everything else waiting.
+const HOLE_MAX: u64 = 1 << 20;
+/// Zeros for filling holes, a piece at a time (16 pieces at most).
+static ZEROS: [u8; 64 << 10] = [0; 64 << 10];
 /// Most bytes `truncate` keeps when it shortens a file.
 const SHRINK_MAX: u64 = 1 << 20;
 
@@ -210,11 +213,10 @@ fn write_at(path: &str, at: u64, data: &[u8]) -> Result<(), i64> {
     if end > u32::MAX as u64 || at > size + HOLE_MAX {
         return Err(-EFBIG);
     }
-    let zeros = [0u8; 4096];
     let mut size_now = size;
     while size_now < at {
-        let n = (at - size_now).min(zeros.len() as u64);
-        files().append(path, &zeros[..n as usize]).map_err(errno)?;
+        let n = (at - size_now).min(ZEROS.len() as u64);
+        files().append(path, &ZEROS[..n as usize]).map_err(errno)?;
         size_now += n;
     }
     let inside = size_now.saturating_sub(at).min(data.len() as u64) as usize;
