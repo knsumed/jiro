@@ -62,10 +62,10 @@ pub fn config() -> Option<Config> {
     stack()?.config()
 }
 
-/// Every timer tick, and while a syscall waits: frames in, frames out.
 /// The most frames one timer tick sends.
 const FRAMES_PER_TICK: usize = 64;
 
+/// Every timer tick, and while a syscall waits: frames in, frames out.
 pub fn poll() {
     let (Some(card), Some(stack)) = (card(), stack()) else { return };
     let now = sched::now_ms();

@@ -5,6 +5,7 @@ pub mod account;
 pub mod appearance;
 pub mod bootinfo;
 pub mod clock;
+pub mod crypto;
 pub mod desktop;
 pub mod esp;
 pub mod fs;
