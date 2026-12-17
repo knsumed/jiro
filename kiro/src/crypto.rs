@@ -33,3 +33,32 @@ pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     // Keeps the compiler from stopping at the first difference.
     core::hint::black_box(d) == 0
 }
+
+impl Hash {
+    /// Hashes `data` into the start of `out`; returns the digest length.
+    pub fn digest(self, data: &[u8], out: &mut [u8; 64]) -> usize {
+        match self {
+            Hash::Sha256 => out[..32].copy_from_slice(&crate::sha256::digest(data)),
+            Hash::Sha384 => {
+                let mut h = sha512::Sha384::new();
+                h.update(data);
+                out[..48].copy_from_slice(&h.finish());
+            }
+            Hash::Sha512 => {
+                let mut h = sha512::Sha512::new();
+                h.update(data);
+                *out = h.finish();
+            }
+        }
+        self.len()
+    }
+
+    /// The digest length in bytes: 32, 48 or 64.
+    pub fn len(self) -> usize {
+        match self {
+            Hash::Sha256 => 32,
+            Hash::Sha384 => 48,
+            Hash::Sha512 => 64,
+        }
+    }
+}
