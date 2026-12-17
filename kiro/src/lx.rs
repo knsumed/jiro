@@ -404,6 +404,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
                 -abi::EBADF
             }
         }
+        nr::CLOSE_RANGE => result(close_range(lx, a[0], a[1], a[2])),
         nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
         nr::PIPE2 => result(pipe::create(lx, root, a[0], a[1])),
         nr::STAT | nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
@@ -614,4 +615,30 @@ fn empty(folder: &str, depth: u32) -> usize {
             return gone;
         }
     }
+}
+
+/// `close_range`: closes the files numbered `first` to `last`, or marks
+/// them close-on-exec (`CLOSE_RANGE_CLOEXEC`). Each program has its own
+/// table, so `CLOSE_RANGE_UNSHARE` changes nothing.
+fn close_range(lx: &mut Lx, first: u64, last: u64, flags: u64) -> Result<i64, i64> {
+    const UNSHARE: u64 = 2;
+    const CLOEXEC: u64 = 4;
+    if flags & !(UNSHARE | CLOEXEC) != 0 || first > last {
+        return Err(-abi::EINVAL);
+    }
+    let end = last.min(kiro::linux::fds::MAX_FDS as u64 - 1);
+    let mut closed = false;
+    for n in first..=end {
+        let n = n as i64;
+        if flags & CLOEXEC != 0 {
+            lx.fds.set_cloexec(n, true);
+        } else {
+            epoll::forget(lx, n);
+            closed |= lx.fds.close(n);
+        }
+    }
+    if closed {
+        io::collect();
+    }
+    Ok(0)
 }

@@ -55,6 +55,8 @@ const FOCUS_MS: u64 = 3000;
 const EVENTS: usize = 32;
 /// The browser, run from the menu.
 const TABI: &str = "/jiro/system/programs/tabi.jx";
+/// Firefox for jiro, when the disk has it: the browser opens it first.
+const JIFOX: &str = "/jiro/linux/usr/bin/jifox";
 
 /// A program's window.
 struct App {
@@ -574,6 +576,11 @@ fn act(ui: &mut Ui, action: Action) {
             type_for_jsh(ui, "go paint\n");
         }
         Action::Open(Item::Browser) => {
+            if crate::process::Files::size(disk::files(), JIFOX).is_some() {
+                open_jyu(ui);
+                type_for_jsh(ui, "run /jiro/linux/usr/bin/jifox\n");
+                return;
+            }
             // Not on this disk (yet): nothing opens.
             if crate::process::Files::size(disk::files(), TABI).is_none() {
                 crate::serial::write_str("tabi: not installed\n");

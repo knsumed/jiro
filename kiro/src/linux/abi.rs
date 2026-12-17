@@ -103,6 +103,7 @@ pub mod nr {
     pub const GETRANDOM: u64 = 318;
     pub const STATX: u64 = 332;
     pub const RSEQ: u64 = 334;
+    pub const CLOSE_RANGE: u64 = 436;
     pub const FACCESSAT2: u64 = 439;
     pub const SOCKET: u64 = 41;
     pub const CONNECT: u64 = 42;

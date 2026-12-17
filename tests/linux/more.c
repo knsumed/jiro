@@ -97,6 +97,14 @@ int main(void) {
     if (ioctl(pp[0], FIONREAD, &waiting) != 0 || waiting != 3) return fail("FIONREAD pipe");
     close(pp[0]);
     close(pp[1]);
+    // close_range: marks close-on-exec, then closes a range (glib, Rust).
+    int cr[2];
+    if (pipe(cr) != 0) return fail("pipe for close_range");
+    int lo = cr[0] < cr[1] ? cr[0] : cr[1], hi = cr[0] < cr[1] ? cr[1] : cr[0];
+    if (syscall(436, lo, hi, 4) != 0 || !(fcntl(lo, F_GETFD) & FD_CLOEXEC) || !(fcntl(hi, F_GETFD) & FD_CLOEXEC)) return fail("close_range cloexec");
+    if (syscall(436, lo, ~0u, 0) != 0 || fcntl(lo, F_GETFD) != -1 || fcntl(hi, F_GETFD) != -1) return fail("close_range");
+    if (syscall(436, 5, 4, 0) != -1 || errno != EINVAL) return fail("close_range backwards");
+    if (fcntl(1, F_GETFD) == -1) return fail("close_range kept stdout");
     long q = syscall(SYS_membarrier, 0, 0, 0);
     if (q < 0) return fail("membarrier query");
     uid_t a, b, c;
