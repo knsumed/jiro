@@ -20,6 +20,8 @@ if ! cmp -s build/jlc2.jx build/jlc3.jx; then
 fi
 rm -rf build/root && cp -r root build/root
 mkdir -p build/root/jiro/system/programs build/root/jiro/system/source
+# The home folders tabi and the files app use (git keeps no empty folder).
+mkdir -p build/root/jiro/home/downloads build/root/jiro/home/documents build/root/jiro/home/.tabi
 for src in programs/*.jl; do
   build/jxrun build/jlc3.jx "$src" "build/root/jiro/system/programs/$(basename "$src" .jl).jx"
   cp "$src" build/root/jiro/system/source/

@@ -1,0 +1,557 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>jiro 0.1 — files, the file manager (mockup)</title>
+<!--
+  Mockup of files, the jiro file manager, on the jiro desktop (1280x800).
+  Same visual language as desktop.html, settings.html, taskbar.html and browser.html.
+  Self-contained: no external fetches; every picture is drawn here in SVG.
+  Three states:
+    files.html            downloads, list view, a web page selected        (files.png)
+    files.html#pictures   pictures, grid view, right-click menu open       (files-pictures.png)
+    files.html#delete     pictures, grid view, "delete?" strip after delete (files-more.png)
+  Selection colours: the place you are in (sidebar) is light grey, as in settings;
+  the file you picked is the accent colour (var(--accent), #e8331c by default).
+-->
+<style>
+:root{--accent:#e8331c}
+body{margin:0;background:#0a0a0a}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+.dm{-webkit-mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px);mask-image:repeating-linear-gradient(180deg,#000 0 2px,transparent 2px 3px)}
+.ln:hover{background:#1c1c1c}
+.lab{font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+
+.screen{width:1280px;height:800px;position:relative;overflow:hidden;font-family:'DejaVu Sans Mono',Consolas,'Liberation Mono',ui-monospace,Menlo,monospace;font-size:13px;color:#d9d9d9;background:linear-gradient(180deg,#1b1b1b 0%,#111111 55%,#0a0a0a 100%)}
+
+/* desktop icons (as desktop.html) */
+.di{width:84px;padding:6px 0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#d9d9d9}
+.di span{padding:0 4px;font-size:12px;background:#0a0a0a}
+
+/* taskbar (as taskbar.html) */
+.tb{position:absolute;z-index:5;left:0;right:0;bottom:0;height:36px;box-sizing:border-box;display:flex;align-items:stretch;background:#0d0d0d;border-top:1px solid #8a8a8a}
+.jb{position:relative;flex:none;width:88px;box-sizing:border-box;padding:0 0 0 10px;border:0;border-right:1px solid #8a8a8a;background:transparent;display:flex;align-items:center;gap:8px;color:#ffffff}
+.jb span{font-size:13px}
+.lg{display:flex;gap:2px;padding:0 6px}
+.lc{position:relative;flex:none;width:36px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#a8a8a8}
+.lc.run{color:#d9d9d9}
+.lc.act{background:#1e1e1e;color:#ffffff}
+.lc .ind{position:absolute;left:50%;bottom:2px;width:12px;height:2px;margin-left:-6px;background:#8a8a8a}
+.lc.act .ind{width:20px;margin-left:-10px;background:var(--accent)}
+.tray{flex:none;width:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border-left:1px solid #333333}
+.tv{width:28px;height:26px;padding:0;border:0;background:transparent;display:flex;align-items:center;justify-content:center;color:#d9d9d9}
+.ck{flex:none;width:104px;box-sizing:border-box;padding:0 12px;border:0;border-left:1px solid #333333;background:transparent;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;color:#e6e6e6}
+.ck .t{font-size:13px;line-height:15px}
+.ck .d{font-size:10px;line-height:13px;color:#8a8a8a}
+.sd{flex:none;width:10px;padding:0;border:0;border-left:1px solid #8a8a8a;background:transparent}
+
+/* window (as browser.html) */
+.win{position:absolute;left:112px;top:14px;width:1040px;height:738px;box-sizing:border-box;display:flex;flex-direction:column;border:1px solid #8a8a8a;background:#000000;box-shadow:6px 6px 0 rgba(0,0,0,0.6)}
+.title{flex:none;height:24px;display:flex;align-items:center;justify-content:space-between;padding:0 4px 0 8px;background:#151515;border-bottom:1px solid #8a8a8a}
+.title .n{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:0.14em;color:#d9d9d9}
+.title .n i{width:6px;height:6px;background:var(--accent)}
+.wbs{display:flex;gap:3px}
+.wb{width:16px;height:16px;padding:0;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center}
+.status{flex:none;height:20px;display:flex;align-items:center;justify-content:space-between;padding:0 8px;border-top:1px solid #333333;font-size:11px;color:#8a8a8a}
+
+/* tool row */
+.bar{flex:none;height:40px;display:flex;align-items:center;gap:4px;padding:0 8px;background:#151515;border-bottom:1px solid #8a8a8a}
+.nb{width:28px;height:26px;padding:0;border:1px solid #4a4a4a;background:#000000;display:flex;align-items:center;justify-content:center;color:#d9d9d9;flex:none}
+.nb.off{color:#4a4a4a;border-color:#2a2a2a;cursor:default}
+.path{flex:1;min-width:0;height:26px;margin:0 6px;display:flex;align-items:center;padding:0 4px 0 8px;border:1px solid #8a8a8a;background:#000000;white-space:nowrap;overflow:hidden}
+.path svg{flex:none;color:#8a8a8a;margin-right:6px}
+.cr{height:20px;padding:0 5px;border:0;background:transparent;color:#a8a8a8;font-size:13px}
+.cr.last{color:#ffffff}
+.path .sl{color:#4a4a4a}
+.find{flex:none;width:236px;height:26px;box-sizing:border-box;display:flex;align-items:center;gap:8px;padding:0 8px;border:1px solid #4a4a4a;background:#000000;font-size:12px;color:#5a5a5a}
+.find svg{color:#8a8a8a;flex:none}
+.vw{flex:none;display:flex;margin-left:4px;border:1px solid #8a8a8a}
+.vw button{width:30px;height:24px;padding:0;border:0;border-left:1px solid #333333;background:#000000;display:flex;align-items:center;justify-content:center;color:#d9d9d9}
+.vw button:first-child{border-left:0}
+.vw button.on{background:#d9d9d9;color:#000000}
+
+/* body: places | view | details */
+.main{flex:1;min-height:0;display:flex}
+.side{width:196px;flex:none;box-sizing:border-box;display:flex;flex-direction:column;padding:14px 0 0;border-right:1px solid #333333;background:#0d0d0d}
+.side .lab{padding:0 16px 6px}
+.si{width:100%;height:30px;flex:none;border:0;padding:0 14px 0 16px;display:flex;align-items:center;gap:12px;background:transparent;color:#e6e6e6;text-align:left}
+.si svg{flex:none}
+.si .c{margin-left:auto;font-size:11px;color:#5a5a5a}
+.si.on{background:#d9d9d9;color:#000000}
+.si.on:hover{background:#d9d9d9}
+.si.on .c{color:#333333}
+.si .dot{margin-left:auto;width:6px;height:6px;background:var(--accent)}
+.side .gap{height:12px;flex:none}
+.disk{margin-top:auto;padding:12px 16px 14px;border-top:1px solid #333333;font-size:11px;line-height:16px;color:#8a8a8a}
+.disk .meter{height:6px;margin:7px 0 6px;display:flex;border:1px solid #4a4a4a}
+.disk b{font-weight:normal;color:#e6e6e6}
+
+.view{flex:1;min-width:0;position:relative;display:flex;flex-direction:column}
+.hd,.r{display:flex;align-items:center;padding:0 12px}
+.hd{flex:none;height:26px;border-bottom:1px solid #333333;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.hd .on{color:#e6e6e6}
+.r{height:28px;border-bottom:1px solid #141414;color:#e6e6e6;gap:0}
+.r .nm{flex:1;min-width:0;display:flex;align-items:center;gap:10px;white-space:nowrap;overflow:hidden}
+.r .nm svg{flex:none;color:#a8a8a8}
+.c-sz{width:78px;flex:none;text-align:right;padding-right:22px}
+.c-kd{width:150px;flex:none;white-space:nowrap;overflow:hidden}
+.c-md{width:96px;flex:none;text-align:right;white-space:nowrap}
+.r .c-sz,.r .c-md{color:#a8a8a8}
+.r .c-kd{color:#8a8a8a}
+.r .no{color:#5a5a5a}
+.r .no i{font-style:normal;padding:0 5px;margin-left:6px;border:1px solid #333333;font-size:10px;color:#6a6a6a}
+.r.sel{background:var(--accent);color:#ffffff;border-bottom-color:var(--accent)}
+.r.sel .nm svg,.r.sel .c-sz,.r.sel .c-kd,.r.sel .c-md{color:#ffffff}
+.vfoot{margin-top:auto;flex:none;height:34px;display:flex;align-items:center;justify-content:space-between;padding:0 12px;border-top:1px solid #1f1f1f;font-size:11px;color:#5a5a5a}
+
+/* grid */
+.grid{display:flex;flex-wrap:wrap;gap:16px 14px;padding:16px 16px 0}
+.tile{width:124px;padding:0;border:0;background:transparent;display:flex;flex-direction:column;align-items:center;gap:6px;color:#e6e6e6}
+.tile .th{display:block;width:122px;height:82px;border:1px solid #333333;background:#000000;position:relative}
+.tile .th svg{display:block}
+.tile .nmx{max-width:124px;padding:1px 5px;font-size:12px;line-height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .sub{font-size:10px;line-height:12px;color:#5a5a5a;margin-top:-4px}
+.tile .tag{position:absolute;left:4px;top:4px;padding:0 5px;font-size:10px;line-height:14px;background:#000000;border:1px solid #8a8a8a;color:#e6e6e6}
+.tile.sel .th{border-color:var(--accent);outline:1px solid var(--accent);outline-offset:2px}
+.tile.sel .nmx{background:var(--accent);color:#ffffff;max-width:none;overflow:visible;position:relative;z-index:1}
+
+/* details pane */
+.det{width:268px;flex:none;box-sizing:border-box;display:flex;flex-direction:column;padding:14px 16px 14px;border-left:1px solid #333333;background:#0d0d0d}
+.pv{margin-top:8px;width:234px;height:160px;box-sizing:border-box;border:1px solid #4a4a4a;background:#000000;overflow:hidden;position:relative}
+.pv .code{padding:8px 9px;font-size:10px;line-height:14px;color:#8a8a8a;white-space:pre}
+.pv .code b{font-weight:normal;color:#d9d9d9}
+.pv .fade{position:absolute;left:0;right:0;bottom:0;height:34px;background:linear-gradient(180deg,rgba(0,0,0,0),#000000)}
+.pcap{margin-top:5px;font-size:10px;color:#5a5a5a}
+.dn{margin-top:12px;font-size:15px;line-height:20px;color:#ffffff;word-break:break-all}
+.kv{display:flex;margin-top:8px;font-size:12px;line-height:17px}
+.kv .l{width:68px;flex:none;color:#8a8a8a}
+.kv .v{flex:1;min-width:0;color:#e6e6e6}
+.kv .v small{display:block;font-size:11px;color:#8a8a8a}
+.sep{height:1px;margin:12px 0 0;background:#1f1f1f}
+.from{margin-top:10px;padding:8px 10px;border:1px solid #333333;font-size:11px;line-height:16px;color:#a8a8a8}
+.from b{font-weight:normal;color:#e6e6e6}
+.from .sec{display:flex;align-items:center;gap:6px;margin-top:5px;color:#8a8a8a}
+.from .sec svg{color:#e6e6e6;flex:none}
+.acts{margin-top:auto;display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.btn{height:28px;padding:0 10px;border:1px solid #8a8a8a;background:#000000;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12px;color:#e6e6e6}
+.btn svg{flex:none;color:#8a8a8a}
+.btn.go{border-color:var(--accent);color:#ffffff}
+.btn.go svg{color:#ffffff}
+.btn.del svg{color:var(--accent)}
+
+/* right-click menu (as taskbar.html) */
+.cm{position:absolute;z-index:7;width:216px;box-sizing:border-box;padding:4px 0;border:1px solid #8a8a8a;background:#0d0d0d;box-shadow:6px 6px 0 rgba(0,0,0,0.6)}
+.cm .hd2{height:24px;padding:0 12px;display:flex;align-items:center;font-size:11px;letter-spacing:0.1em;color:#8a8a8a}
+.mi{width:100%;height:28px;border:0;padding:0 12px;display:flex;align-items:center;gap:10px;background:transparent;color:#e6e6e6;text-align:left}
+.mi svg{flex:none;color:#8a8a8a}
+.mi:hover,.mi.on{background:#d9d9d9;color:#000000}
+.mi:hover svg,.mi.on svg{color:#000000}
+.mi .k{margin-left:auto;font-size:11px;color:#5a5a5a}
+.mi.on .k{color:#333333}
+.mi.del svg{color:var(--accent)}
+.mi.del.on svg{color:var(--accent)}
+.cm .ms{height:1px;margin:4px 0;background:#333333}
+
+/* "delete?" strip: sits on the bottom of the view, safe answer first in focus */
+.ask{position:absolute;left:0;right:0;bottom:0;z-index:4;height:52px;box-sizing:border-box;display:flex;align-items:center;gap:12px;padding:0 12px 0 14px;border-top:1px solid #8a8a8a;background:#0d0d0d}
+.ask::before{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--accent)}
+.ask .q{flex:1;min-width:0;font-size:12px;line-height:16px;color:#e6e6e6}
+.ask .q small{display:block;font-size:11px;color:#8a8a8a}
+.ask .bang{width:20px;height:20px;flex:none;box-sizing:border-box;border:1px solid var(--accent);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--accent)}
+.ask .btn{padding:0 14px}
+.ask .btn.del{border-color:var(--accent);color:#ffffff}
+.ask .btn.keep{border-color:#d9d9d9;background:#1e1e1e;color:#ffffff;outline:1px solid #d9d9d9;outline-offset:2px}
+
+body.list .no-list,body.pictures .no-pictures,body.delete .no-delete{display:none!important}
+body.pictures .only-list,body.delete .only-list,body.list .only-grid{display:none!important}
+</style>
+</head>
+<body class="list">
+<script>
+if (location.hash === '#pictures') document.body.className = 'pictures';
+if (location.hash === '#delete') document.body.className = 'delete';
+</script>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<mask id="slit"><rect x="230" y="230" width="276" height="276" fill="#fff"></rect><rect x="361.5" y="390" width="13" height="40" fill="#000"></rect></mask>
+<symbol id="logo" viewBox="230 230 276 276"><g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#slit)"></circle><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"></path><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"></path><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"></path><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"></path></g><g fill="currentColor"><circle cx="368" cy="357" r="22"></circle><circle cx="368" cy="265" r="13"></circle><circle cx="260" cy="418" r="13"></circle><circle cx="476" cy="418" r="13"></circle></g></symbol>
+<symbol id="lens" viewBox="0 0 16 16"><g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="6.8" cy="6.8" r="4.8"></circle><path d="M10.4 10.4l4.2 4.2"></path></g></symbol>
+<symbol id="lock" viewBox="0 0 12 12"><g fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="5.5" width="8" height="5.5"></rect><path d="M3.8 5.5V3.8a2.2 2.2 0 0 1 4.4 0v1.7"></path></g></symbol>
+<linearGradient id="g-tokyo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#20222c"></stop><stop offset="0.7" stop-color="#14141a"></stop><stop offset="1" stop-color="#0a0a0c"></stop></linearGradient>
+<linearGradient id="g-dusk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2a2430"></stop><stop offset="0.55" stop-color="#6a4038"></stop><stop offset="0.72" stop-color="#a05a3e"></stop><stop offset="1" stop-color="#1a1414"></stop></linearGradient>
+<linearGradient id="g-fuji" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2c3238"></stop><stop offset="1" stop-color="#4a4e52"></stop></linearGradient>
+<linearGradient id="g-rain" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#262830"></stop><stop offset="1" stop-color="#0c0c10"></stop></linearGradient>
+<linearGradient id="g-desk" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1b1b1b"></stop><stop offset="0.55" stop-color="#111111"></stop><stop offset="1" stop-color="#0a0a0a"></stop></linearGradient>
+</defs>
+</svg>
+
+<div class="screen">
+
+<!-- wallpaper: same scene as desktop.html, fitted to 1280x800 (as browser.html) -->
+<svg aria-hidden="true" width="1280" height="800" viewBox="0 0 1280 800" style="position:absolute;inset:0">
+<circle cx="1214" cy="118" r="46" style="fill:var(--accent)"></circle>
+<g fill="none" stroke="#6a6a6a" stroke-width="1.2">
+<path d="M0 105 Q 620 270 1280 500"></path>
+<path d="M0 570 L 1280 52" stroke="#3a3a3a"></path>
+<path d="M1176 233 Q 580 320 0 294"></path>
+<path d="M1186 263 Q 580 375 0 418"></path>
+</g>
+<g fill="#262626" stroke="#7a7a7a" stroke-width="1">
+<rect x="1226" y="190" width="8" height="620"></rect>
+<rect x="1170" y="229" width="122" height="6"></rect>
+<rect x="1182" y="259" width="100" height="5"></rect>
+<rect x="1174" y="222" width="4" height="8"></rect><rect x="1182" y="253" width="4" height="7"></rect><rect x="1272" y="253" width="4" height="7"></rect>
+</g>
+<path d="M1205 235 L1230 266 M1256 235 L1231 266" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path>
+</svg>
+<div class="dm" style="position:absolute;right:20px;bottom:52px;text-align:right;font-size:16px;line-height:22px;color:#6a6a6a">&gt;jiro 0.1<br>&gt;kiro</div>
+
+<!-- desktop icons -->
+<div style="position:absolute;left:12px;top:18px;display:flex;flex-direction:column;gap:12px">
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10h12l3 3h17v21H4z"></path><path d="M14 27v-6l6-5 6 5v6z"></path></svg><span>home</span></button>
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 10h12l3 3h17v21H4z"></path><circle cx="20" cy="23" r="4.5"></circle><path d="M20 15v3M20 28v3M12 23h3M25 23h3"></path></svg><span>system</span></button>
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="7" width="32" height="26" fill="#000000"></rect><path d="M10 15l5 4-5 4M18 25h9"></path></svg><span>jyu</span></button>
+<button type="button" class="di"><svg aria-hidden="true" width="40" height="40" viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="7" width="32" height="26" fill="#000000"></rect><path d="M4 13h32"></path><circle cx="20" cy="23.5" r="6"></circle><path d="M14 23.5h12M20 17.5c1.6 1.7 2.4 3.7 2.4 6s-.8 4.3-2.4 6c-1.6-1.7-2.4-3.7-2.4-6s.8-4.3 2.4-6z"></path></svg><span>tabi</span></button>
+</div>
+
+<!-- the files window -->
+<section class="win" aria-label="files window">
+
+<div class="title">
+<div class="n"><i aria-hidden="true"></i><span class="only-list">files — downloads</span><span class="only-grid">files — pictures</span></div>
+<div class="wbs">
+<button type="button" aria-label="Minimize" class="ln wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1 6.5h6" stroke="#d9d9d9" stroke-width="1"></path></svg></button>
+<button type="button" aria-label="Maximize" class="ln wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><rect x="1.5" y="1.5" width="5" height="5" fill="none" stroke="#d9d9d9" stroke-width="1"></rect></svg></button>
+<button type="button" aria-label="Close" class="ln wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="#d9d9d9" stroke-width="1"></path></svg></button>
+</div>
+</div>
+
+<div class="bar">
+<button type="button" aria-label="Back" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M7.5 2L3.5 6l4 4"></path></svg></button>
+<button type="button" aria-label="Forward" class="nb off"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 2l4 4-4 4"></path></svg></button>
+<button type="button" aria-label="Up to /jiro/home" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 10V2.5M2.5 6L6 2.5 9.5 6"></path></svg></button>
+
+<nav class="path" aria-label="Path">
+<svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h6l1.5 1.5H18v10H2z"></path></svg>
+<button type="button" class="cr ln">/</button><button type="button" class="cr ln">jiro</button><span class="sl">/</span><button type="button" class="cr ln">home</button><span class="sl">/</span><button type="button" class="cr last ln" aria-current="page"><span class="only-list">downloads</span><span class="only-grid">pictures</span></button>
+</nav>
+
+<div class="find" role="searchbox" aria-label="Search"><svg aria-hidden="true" width="13" height="13"><use href="#lens"></use></svg><span class="only-list">search in downloads</span><span class="only-grid">search in pictures</span></div>
+
+<div class="vw" role="radiogroup" aria-label="View">
+<button type="button" role="radio" aria-label="List" class="no-list ln" aria-checked="false"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 2.5h1.5M4 2.5h7M1 6h1.5M4 6h7M1 9.5h1.5M4 9.5h7"></path></svg></button>
+<button type="button" role="radio" aria-label="List" class="on only-list" aria-checked="true"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M1 2.5h1.5M4 2.5h7M1 6h1.5M4 6h7M1 9.5h1.5M4 9.5h7"></path></svg></button>
+<button type="button" role="radio" aria-label="Grid" class="only-list ln" aria-checked="false"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="3.5" height="3.5"></rect><rect x="7" y="1.5" width="3.5" height="3.5"></rect><rect x="1.5" y="7" width="3.5" height="3.5"></rect><rect x="7" y="7" width="3.5" height="3.5"></rect></svg></button>
+<button type="button" role="radio" aria-label="Grid" class="on only-grid" aria-checked="true"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="1.5" y="1.5" width="3.5" height="3.5"></rect><rect x="7" y="1.5" width="3.5" height="3.5"></rect><rect x="1.5" y="7" width="3.5" height="3.5"></rect><rect x="7" y="7" width="3.5" height="3.5"></rect></svg></button>
+</div>
+<button type="button" aria-label="Menu" class="nb ln" style="margin-left:4px"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.2"><path d="M1.5 3h9M1.5 6h9M1.5 9h9"></path></svg></button>
+</div>
+
+<div class="main">
+<nav class="side" id="side" aria-label="Places"></nav>
+<div class="view" id="view"></div>
+<aside class="det" id="det" aria-label="Details"></aside>
+</div>
+
+<div class="status">
+<span class="only-list">7 items · 3.4 MiB · 1 selected</span>
+<span class="only-grid">9 items · 10.3 MiB · 1 selected</span>
+<span class="only-list">sorted by modified, newest first</span>
+<span class="only-grid">grid · sorted by name</span>
+</div>
+</section>
+
+<nav class="tb" id="tb" aria-label="Taskbar"></nav>
+
+<svg aria-hidden="true" width="1280" height="800" style="position:absolute;inset:0;z-index:9;pointer-events:none;mix-blend-mode:screen;opacity:0.12"><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.85" numOctaves="2" stitchTiles="stitch"></feTurbulence><feColorMatrix type="saturate" values="0"></feColorMatrix></filter><rect width="1280" height="800" filter="url(#grain)"></rect></svg>
+<div aria-hidden="true" style="position:absolute;inset:0;z-index:9;pointer-events:none;background:repeating-linear-gradient(180deg,rgba(0,0,0,0) 0 2px,rgba(0,0,0,0.18) 2px 3px)"></div>
+</div>
+
+<script>
+var STATE = document.body.className; // list | pictures | delete
+var GRID = STATE !== 'list';
+
+// ---- icons ------------------------------------------------------------------
+// 20x20 app icons: the paths of tools/make-assets.js, as in taskbar.html
+var APP = {
+  jyu: '<rect x="2" y="3.5" width="16" height="13"/><path d="M5 8l3 2-3 2M10 13h5"/>',
+  files: '<path d="M2 5h6l1.5 1.5H18v10H2z"/>',
+  paint: '<path d="M3 17c2.5 0 4-1 4-3.2L15.5 5.3l-1.8-1.8L5.2 12C3 12 3 14.5 3 17z"/><path d="M12.5 4.7l2.8 2.8"/>',
+  edit: '<path d="M3 17h3.5L16 7.5 12.5 4 3 13.5z"/><path d="M11 5.5l3.5 3.5"/>',
+  browser: '<circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z"/>',
+  settings: '<path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><rect x="11" y="4" width="4" height="4"/><rect x="5" y="12" width="4" height="4"/>'
+};
+function app(n, size, sw){
+  return '<svg aria-hidden="true" width="' + (size || 18) + '" height="' + (size || 18) + '" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="' + (sw || 1.3) + '">' + APP[n] + '</svg>';
+}
+// 16x16 place and file icons (20x20 grid, stroke 1.3, same hand as the app icons)
+var ICON = {
+  home: '<path d="M2 5h6l1.5 1.5H18v10H2z"/><path d="M7.5 14.5v-3l2.5-2 2.5 2v3z"/>',
+  folder: '<path d="M2 5h6l1.5 1.5H18v10H2z"/>',
+  down: '<path d="M2 5h6l1.5 1.5H18v10H2z"/><path d="M10 9v5M7.8 11.8L10 14l2.2-2.2"/>',
+  pics: '<path d="M2 5h6l1.5 1.5H18v10H2z"/><path d="M5 14.5l3.5-3.5 2.5 2.5 1.5-1.5 2.5 2.5"/>',
+  docs: '<path d="M2 5h6l1.5 1.5H18v10H2z"/><path d="M7 10.5h6M7 13h4"/>',
+  recent: '<circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/>',
+  system: '<path d="M2 5h6l1.5 1.5H18v10H2z"/><circle cx="10" cy="11.5" r="2"/><path d="M10 8v1.3M10 13.7V15M6.5 11.5h1.3M12.2 11.5h1.3"/>',
+  page: '<path d="M5 2.5h7l3 3v12H5z"/><path d="M8 9h5M8 12h5"/>',
+  web: '<path d="M5 2.5h7l3 3v12H5z"/><circle cx="10" cy="11.5" r="3"/><path d="M7 11.5h6"/>',
+  pic: '<rect x="2.5" y="4" width="15" height="12"/><path d="M2.5 13.5l4-4 3.5 3.5 2-2 5.5 5"/><circle cx="13.5" cy="7.5" r="1.2"/>',
+  pdf: '<path d="M5 2.5h7l3 3v12H5z"/><path d="M8 9h5M8 12h3"/><path d="M3 3l14 14" stroke-width="1"/>',
+  wav: '<path d="M2.5 10h2l1.5-4 2 9 2-12 2 11 1.5-6 1 2h3"/>',
+  src: '<path d="M5 2.5h7l3 3v12H5z"/><path d="M9 8.5l-2 2.5 2 2.5M11 8.5l2 2.5-2 2.5"/>'
+};
+function ic(n, size){
+  return '<svg aria-hidden="true" width="' + (size || 16) + '" height="' + (size || 16) + '" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3">' + ICON[n] + '</svg>';
+}
+// 12x12 menu and button icons, stroke 1.2 (as taskbar.html)
+var SMALL = {
+  open: '<rect x="1.5" y="2" width="9" height="8"/><path d="M1.5 4.5h9"/>',
+  paint: '<path d="M2 10c1.5 0 2.4-.6 2.4-1.9L9.3 3.2 8.2 2.1 3.3 7C2 7 2 8.5 2 10z"/>',
+  wall: '<rect x="1.5" y="2" width="9" height="7"/><path d="M4 10.5h4"/><circle cx="8" cy="4.3" r="1" fill="currentColor" stroke="none"/><path d="M1.5 7.5l2.5-2 2 1.5"/>',
+  rename: '<path d="M2 10h2.5L10 4.5 7.5 2 2 7.5z"/>',
+  move: '<path d="M1.5 6h8M7 3.5L9.5 6 7 8.5"/>',
+  del: '<path d="M2 3.5h8M4.5 3.5V2h3v1.5M3 3.5l.6 7h4.8l.6-7"/>',
+  copy: '<rect x="1.5" y="3.5" width="6" height="7"/><path d="M4 3.5V1.5h6.5v7H7.5"/>',
+  info: '<circle cx="6" cy="6" r="4.6"/><path d="M6 5.2v3.3M6 3.4v.4"/>'
+};
+function sm(n){
+  return '<svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2">' + SMALL[n] + '</svg>';
+}
+
+// ---- places -----------------------------------------------------------------
+(function(){
+  var on = GRID ? 'pictures' : 'downloads';
+  var rows = [['home', 'home', ''], ['down', 'downloads', '7'], ['pics', 'pictures', '9'], ['docs', 'documents', '4'], ['recent', 'recent', '']];
+  var h = '<div class="lab">&gt;places</div>';
+  rows.forEach(function(r){
+    h += '<button type="button" class="si' + (r[1] === on ? ' on' : ' ln') + '"' + (r[1] === on ? ' aria-current="page"' : '') + '>' + ic(r[0]) + '<span>' + r[1] + '</span>' + (r[2] ? '<span class="c">' + r[2] + '</span>' : '') + '</button>';
+  });
+  h += '<div class="gap"></div><div class="lab">&gt;jiro</div>';
+  h += '<button type="button" class="si ln">' + ic('system') + '<span>system</span></button>';
+  h += '<div class="disk"><div class="lab" style="padding:0">&gt;disk</div>' +
+    '<div style="margin-top:6px;color:#e6e6e6">ata0 · jfs</div>' +
+    '<div class="meter" aria-hidden="true"><span style="width:3%;background:#d9d9d9"></span><span style="width:1%;background:var(--accent)"></span></div>' +
+    '<div><b>31.2 GiB</b> free of 32 GiB</div><div>your files: 290 MiB</div></div>';
+  document.getElementById('side').innerHTML = h;
+})();
+
+// ---- thumbnails (120x80) ------------------------------------------------------
+function tokyo(){
+  var s = '<rect width="120" height="80" fill="url(#g-tokyo)"/><circle cx="86" cy="24" r="11" style="fill:var(--accent)"/>';
+  s += '<path d="M0 46h120" stroke="#2a2a32" stroke-width="0.6"/>';
+  // tower
+  s += '<path d="M58 66 L64 20 L70 66 M60 52h8M61.5 40h5M63 30h2" stroke="#a8a8a8" stroke-width="0.9" fill="none"/><path d="M64 20v-6" stroke="#a8a8a8" stroke-width="0.8"/>';
+  // skyline
+  var b = [[0,52,12],[11,44,9],[19,56,10],[28,40,11],[38,50,9],[46,58,10],[72,48,10],[81,36,9],[89,54,12],[100,44,9],[108,50,12]];
+  b.forEach(function(r){ s += '<rect x="' + r[0] + '" y="' + r[1] + '" width="' + r[2] + '" height="' + (80 - r[1]) + '" fill="#070709"/>'; });
+  var w = [[3,56],[6,60],[14,48],[14,54],[31,45],[34,51],[31,58],[41,55],[49,62],[75,52],[84,40],[84,47],[92,58],[103,48],[103,55],[111,54],[114,60],[22,60]];
+  w.forEach(function(p, i){ s += '<rect x="' + p[0] + '" y="' + p[1] + '" width="2" height="1.5" fill="' + (i % 5 === 2 ? '#e8331c' : '#c8b88a') + '" opacity="0.85"/>'; });
+  s += '<rect y="74" width="120" height="6" fill="#050505"/>';
+  return s;
+}
+function dusk(){
+  return '<rect width="120" height="80" fill="url(#g-dusk)"/><circle cx="40" cy="52" r="9" fill="#d07848" opacity="0.8"/>' +
+    '<path d="M0 58 Q 25 48 50 56 T 120 52 V80 H0z" fill="#1a1414"/><path d="M0 66 Q 40 58 80 66 T 120 64 V80 H0z" fill="#0d0a0a"/>' +
+    '<path d="M70 20 l3 1.5 3-1.5 M86 28 l2 1 2-1" stroke="#1a1414" stroke-width="0.8" fill="none"/>';
+}
+function fuji(){
+  return '<rect width="120" height="80" fill="url(#g-fuji)"/>' +
+    '<path d="M8 66 L52 22 Q60 18 68 22 L112 66z" fill="#3a3e44"/><path d="M44 30 L52 22 Q60 18 68 22 L76 30 L70 28 L66 33 L60 28 L54 33 L50 28z" fill="#d9d9d9"/>' +
+    '<rect y="64" width="120" height="16" fill="#1c1e20"/><path d="M0 68h120" stroke="#4a4e52" stroke-width="0.6"/>' +
+    '<path d="M20 72h24M60 75h30" stroke="#3a3e44" stroke-width="0.8"/>';
+}
+function sakura(){
+  var s = '<rect width="120" height="80" fill="#121014"/><path d="M0 70 Q 30 60 50 44 T 96 18 M50 44 Q 62 52 80 50 M30 59 Q 28 46 38 36" stroke="#3a2a26" stroke-width="2.4" fill="none" stroke-linecap="round"/>';
+  var p = [[36,36],[40,33],[46,41],[56,38],[62,34],[70,28],[76,26],[82,22],[88,20],[94,16],[98,22],[78,48],[84,50],[72,52],[66,46],[30,46],[34,50],[24,58],[90,26],[60,42],[52,48],[100,14]];
+  p.forEach(function(q, i){ s += '<circle cx="' + q[0] + '" cy="' + q[1] + '" r="' + (2 + (i % 3) * 0.7) + '" fill="' + (i % 4 ? '#b88a96' : '#d9b4bc') + '" opacity="0.85"/>'; });
+  s += '<circle cx="64" cy="66" r="1.2" fill="#b88a96" opacity="0.7"/><circle cx="20" cy="30" r="1" fill="#b88a96" opacity="0.6"/>';
+  return s;
+}
+function desk(){
+  return '<rect width="120" height="80" fill="url(#g-desk)"/><circle cx="104" cy="14" r="6" fill="#e8331c"/>' +
+    '<path d="M0 12 Q 60 30 120 48 M0 52 L 120 6" stroke="#5a5a5a" stroke-width="0.5" fill="none"/>' +
+    '<rect x="108" y="18" width="1.2" height="56" fill="#5a5a5a"/>' +
+    '<rect x="26" y="10" width="64" height="44" fill="#000" stroke="#8a8a8a" stroke-width="0.6"/><rect x="26" y="10" width="64" height="4" fill="#151515" stroke="#8a8a8a" stroke-width="0.6"/>' +
+    '<rect x="28" y="11.3" width="1.5" height="1.5" fill="#e8331c"/>' +
+    '<path d="M31 19h22M31 23h14M31 27h26M31 31h10" stroke="#8a8a8a" stroke-width="1"/>' +
+    '<rect x="0" y="74" width="120" height="6" fill="#0d0d0d"/><path d="M0 74h120" stroke="#8a8a8a" stroke-width="0.5"/><rect x="0" y="73.4" width="10" height="1.2" fill="#e8331c"/>' +
+    '<rect x="4" y="8" width="5" height="4" fill="none" stroke="#a8a8a8" stroke-width="0.5"/><rect x="4" y="16" width="5" height="4" fill="none" stroke="#a8a8a8" stroke-width="0.5"/>';
+}
+function jyu(){
+  return '<rect width="120" height="80" fill="#000"/><g fill="#d9d9d9">' +
+    '<rect x="8" y="9" width="44" height="3"/><rect x="8" y="15" width="48" height="3"/>' +
+    '</g><g fill="#7a7a7a"><rect x="8" y="25" width="14" height="2"/><rect x="8" y="35" width="14" height="2"/><rect x="8" y="45" width="14" height="2"/><rect x="8" y="55" width="14" height="2"/></g>' +
+    '<g fill="#c8c8c8"><rect x="24" y="25" width="18" height="2"/><rect x="8" y="30" width="60" height="2"/><rect x="24" y="35" width="26" height="2"/><rect x="8" y="40" width="34" height="2"/><rect x="24" y="45" width="40" height="2"/><rect x="8" y="50" width="22" height="2"/></g>' +
+    '<rect x="24" y="56" width="4" height="1.5" fill="#fff"/>';
+}
+function cat(){
+  // pixel art made in paint, 24x16 cells of 5 px
+  var rows = [
+    '........................',
+    '....#.....#.............',
+    '...###...###............',
+    '...#########............',
+    '..###########...........',
+    '..##.#####.##...........',
+    '..###########......##...',
+    '..#####R#####.....##....',
+    '...#########......#.....',
+    '....#######.......#.....',
+    '...#########.....##.....',
+    '..###########...##......',
+    '..############.##.......',
+    '..##############........',
+    '..##.##...##.##.........',
+    '........................'];
+  var s = '';
+  rows.forEach(function(r, y){ for (var x = 0; x < r.length; x++) { if (r[x] !== '.') s += '<rect x="' + (x * 4) + '" y="' + (y * 4) + '" width="4" height="4" fill="' + (r[x] === 'R' ? '#e8331c' : '#d9d9d9') + '"/>'; } });
+  return '<rect width="120" height="80" fill="#000"/><g transform="translate(22 8)">' + s + '</g>';
+}
+function logoBmp(){
+  return '<rect width="120" height="80" fill="#f0f0f0"/><use href="#logo" x="38" y="18" width="44" height="44" style="color:#000"/>' +
+    '<rect x="82" y="58" width="8" height="8" fill="#e8331c"/>';
+}
+function nopreview(){
+  return '<rect width="120" height="80" fill="#000"/><rect x="34" y="18" width="52" height="36" fill="none" stroke="#333" stroke-dasharray="3 3"/>' +
+    '<path d="M42 46l10-10 8 8 6-5 12 10" stroke="#333" fill="none"/><text x="60" y="70" fill="#5a5a5a" font-size="8" text-anchor="middle" font-family="DejaVu Sans Mono, monospace">no preview</text>';
+}
+function rain(){
+  var s = '<rect width="120" height="80" fill="url(#g-rain)"/>';
+  [[6,30,14],[22,20,12],[36,34,10],[48,14,14],[64,26,12],[78,18,10],[90,30,14],[106,22,14]].forEach(function(b){ s += '<rect x="' + b[0] + '" y="' + b[1] + '" width="' + b[2] + '" height="' + (66 - b[1]) + '" fill="#0a0a0d"/>'; });
+  for (var i = 0; i < 18; i++) s += '<path d="M' + (i * 7 + 3) + ' ' + (i % 3 * 9 + 4) + 'l-2 7" stroke="#6a6a78" stroke-width="0.5"/>';
+  s += '<rect y="66" width="120" height="14" fill="#16161c"/><path d="M28 70h10M60 74h14M90 70h8" stroke="#e8331c" stroke-width="0.8" opacity="0.7"/><path d="M14 72h12M80 76h10" stroke="#c8b88a" stroke-width="0.6" opacity="0.6"/>';
+  return s;
+}
+function thumb(fn, w, h){
+  return '<svg aria-hidden="true" width="' + w + '" height="' + h + '" viewBox="0 0 120 80" preserveAspectRatio="xMidYMid slice">' + fn() + '</svg>';
+}
+
+// ---- main view ----------------------------------------------------------------
+(function(){
+  var v = '';
+  if (!GRID) {
+    var F = [
+      ['folder', 'old/', '3 items', 'folder', '2026-12-14', ''],
+      ['web', 'bare-bones.html', '38 KiB', 'web page', 'today 14:02', 'sel'],
+      ['pic', 'tokyo-rain.jpg', '1.2 MiB', 'picture · JPEG', 'today 11:47', ''],
+      ['page', 'todo.txt', '2 KiB', 'text', 'today 09:10', ''],
+      ['pdf', 'virtio-v1.2.pdf', '1.6 MiB', 'PDF', 'yesterday', 'no'],
+      ['wav', 'kick.wav', '412 KiB', 'sound · WAV', 'yesterday', ''],
+      ['src', 'snake.jl', '9 KiB', 'jiro-lang source', '2026-12-15', '']
+    ];
+    v += '<div class="hd" role="row"><span style="flex:1">name</span><span class="c-sz">size</span><span class="c-kd">kind</span><span class="c-md on">modified &#8595;</span></div>';
+    v += '<div role="grid" aria-label="downloads">';
+    F.forEach(function(f){
+      var no = f[5] === 'no';
+      v += '<div role="row" class="r' + (f[5] === 'sel' ? ' sel' : '') + '"' + (f[5] === 'sel' ? ' aria-selected="true"' : '') + '>' +
+        '<span class="nm">' + ic(f[0]) + '<span' + (no ? ' class="no"' : '') + '>' + f[1] + '</span></span>' +
+        '<span class="c-sz">' + f[2] + '</span>' +
+        '<span class="c-kd' + (no ? ' no' : '') + '">' + f[3] + (no ? '<i>can\'t open yet</i>' : '') + '</span>' +
+        '<span class="c-md">' + f[4] + '</span></div>';
+    });
+    v += '</div>';
+    v += '<div class="vfoot"><span>double-click to open · right-click for more</span><span>2 saved by tabi today</span></div>';
+  } else {
+    var T = [
+      ['wallpaper-tokyo.jpg', tokyo, '2.1 MiB', 'sel'],
+      ['cat.bmp', cat, '47 KiB'],
+      ['desktop-1.png', desk, '412 KiB'],
+      ['dusk.jpg', dusk, '1.4 MiB', 'wall'],
+      ['fuji.png', fuji, '3.2 MiB'],
+      ['jyu.png', jyu, '96 KiB'],
+      ['logo.bmp', logoBmp, '192 KiB'],
+      ['sakura.jpg', sakura, '1.8 MiB'],
+      ['tram.jpg', nopreview, '1.1 MiB', 'none']
+    ];
+    v += '<div class="grid" role="grid" aria-label="pictures">';
+    T.forEach(function(t){
+      v += '<button type="button" role="gridcell" class="tile' + (t[3] === 'sel' ? ' sel' : '') + '"' + (t[3] === 'sel' ? ' aria-selected="true"' : '') + '>' +
+        '<span class="th">' + thumb(t[1], 122, 82) + (t[3] === 'wall' ? '<span class="tag">wallpaper</span>' : '') + '</span>' +
+        '<span class="nmx">' + t[0] + '</span>' +
+        '<span class="sub">' + (t[3] === 'none' ? 'progressive JPEG' : t[2]) + '</span></button>';
+    });
+    v += '</div>';
+    if (STATE === 'pictures') {
+      v += '<div class="vfoot"><span>double-click to open · right-click for more</span><span>dusk.jpg is your wallpaper</span></div>';
+      // right-click menu, opened on wallpaper-tokyo.jpg; the pointer is on delete
+      v += '<div role="menu" class="cm" style="left:112px;top:62px"><div class="hd2">&gt;wallpaper-tokyo.jpg</div>' +
+        '<button type="button" role="menuitem" class="mi">' + sm('open') + '<span>open</span><span class="k">enter</span></button>' +
+        '<button type="button" role="menuitem" class="mi">' + sm('paint') + '<span>open with paint</span></button>' +
+        '<button type="button" role="menuitem" class="mi">' + sm('wall') + '<span>set as wallpaper</span></button>' +
+        '<div class="ms" role="separator"></div>' +
+        '<button type="button" role="menuitem" class="mi">' + sm('rename') + '<span>rename</span><span class="k">f2</span></button>' +
+        '<button type="button" role="menuitem" class="mi">' + sm('move') + '<span>move to…</span></button>' +
+        '<button type="button" role="menuitem" class="mi">' + sm('copy') + '<span>copy to…</span></button>' +
+        '<div class="ms" role="separator"></div>' +
+        '<button type="button" role="menuitem" class="mi del on">' + sm('del') + '<span>delete</span><span class="k">del</span></button>' +
+        '</div>';
+      // the pointer
+      v += '<svg aria-hidden="true" width="14" height="20" viewBox="0 0 14 20" style="position:absolute;z-index:8;left:190px;top:286px"><path d="M1 1v15l4-3.6 2.6 6 2.4-1-2.6-5.8H13z" fill="#ffffff" stroke="#000000" stroke-width="1"/></svg>';
+    } else {
+      v += '<div class="ask" role="alertdialog" aria-label="Delete wallpaper-tokyo.jpg?">' +
+        '<span class="bang" aria-hidden="true">!</span>' +
+        '<span class="q">delete wallpaper-tokyo.jpg?<small>it cannot be brought back · jiro has no bin</small></span>' +
+        '<button type="button" class="btn del ln">' + sm('del') + 'delete</button>' +
+        '<button type="button" class="btn keep" autofocus>keep</button></div>';
+    }
+  }
+  document.getElementById('view').innerHTML = v;
+})();
+
+// ---- details pane ---------------------------------------------------------------
+(function(){
+  var d = '<div class="lab">&gt;details</div>';
+  if (!GRID) {
+    d += '<div class="pv"><div class="code"><b>&lt;!DOCTYPE html&gt;</b>\n<b>&lt;html</b> lang="en"<b>&gt;</b>\n<b>&lt;head&gt;</b>\n<b>&lt;title&gt;</b>Bare Bones - OSDev Wiki<b>&lt;/title&gt;</b>\n<b>&lt;meta</b> charset="UTF-8"<b>&gt;</b>\n<b>&lt;/head&gt;</b>\n<b>&lt;body&gt;</b>\n<b>&lt;h1&gt;</b>Bare Bones<b>&lt;/h1&gt;</b>\n<b>&lt;p&gt;</b>In this tutorial you will write\na simple kernel for 32-bit x86</div><div class="fade"></div></div>';
+    d += '<div class="pcap">first lines · the page as tabi saved it</div>';
+    d += '<div class="dn">bare-bones.html</div>';
+    d += '<div class="kv"><span class="l">size</span><span class="v">38 KiB<small>38 912 bytes</small></span></div>';
+    d += '<div class="kv"><span class="l">kind</span><span class="v">web page<small>opens in tabi · or edit</small></span></div>';
+    d += '<div class="kv"><span class="l">modified</span><span class="v">2026-12-17 14:02</span></div>';
+    d += '<div class="kv"><span class="l">where</span><span class="v">/jiro/home/downloads</span></div>';
+    d += '<div class="from">downloaded by <b>tabi</b> from <b>wiki.osdev.org</b>, 2026-12-17 14:02' +
+      '<div class="sec"><svg width="12" height="12"><use href="#lock"></use></svg>https · certificate checked</div></div>';
+    d += '<div class="acts">' +
+      '<button type="button" class="btn go ln">' + sm('open') + 'open</button>' +
+      '<button type="button" class="btn ln">' + sm('rename') + 'rename</button>' +
+      '<button type="button" class="btn ln">' + sm('move') + 'move</button>' +
+      '<button type="button" class="btn del ln">' + sm('del') + 'delete</button></div>';
+  } else {
+    d += '<div class="pv" style="height:160px">' + thumb(tokyo, 232, 158) + '</div>';
+    d += '<div class="pcap">1920x1080 · baseline JPEG</div>';
+    d += '<div class="dn">wallpaper-tokyo.jpg</div>';
+    d += '<div class="kv"><span class="l">size</span><span class="v">2.1 MiB<small>2 214 330 bytes</small></span></div>';
+    d += '<div class="kv"><span class="l">kind</span><span class="v">picture · JPEG<small>opens in paint · can be the wallpaper</small></span></div>';
+    d += '<div class="kv"><span class="l">modified</span><span class="v">2026-12-17 11:52</span></div>';
+    d += '<div class="kv"><span class="l">where</span><span class="v">/jiro/home/pictures</span></div>';
+    d += '<div class="from">downloaded by <b>tabi</b> from <b>commons.wikimedia.org</b>,<br>2026-12-17 11:50; moved here<br>from downloads' +
+      '<div class="sec"><svg width="12" height="12"><use href="#lock"></use></svg>https · certificate checked</div></div>';
+    d += '<div class="acts">' +
+      '<button type="button" class="btn go ln">' + sm('open') + 'open</button>' +
+      '<button type="button" class="btn ln">' + sm('rename') + 'rename</button>' +
+      '<button type="button" class="btn ln">' + sm('move') + 'move</button>' +
+      '<button type="button" class="btn del ln"' + (STATE === 'delete' ? ' style="background:#1e1e1e;border-color:var(--accent)"' : '') + '>' + sm('del') + 'delete</button></div>';
+  }
+  document.getElementById('det').innerHTML = d;
+})();
+
+// ---- taskbar (as taskbar.html: pinned launchers, files active) --------------------
+(function(){
+  var run = {jyu: 'run', files: 'act', browser: 'run'};
+  var h = '<button type="button" aria-label="jiro menu" class="jb ln"><svg aria-hidden="true" width="24" height="24" style="color:#ffffff;flex:none"><use href="#logo"></use></svg><span>jiro</span></button>';
+  h += '<div class="lg" role="toolbar" aria-label="launchers">';
+  ['jyu', 'files', 'paint', 'edit', 'browser', 'settings'].forEach(function(n){
+    var st = run[n] || '';
+    h += '<button type="button" class="lc ' + st + (st === 'act' ? '' : ' ln') + '" aria-label="' + n + (st === 'act' ? ' (active)' : st ? ' (running)' : '') + '">' + app(n) + (st ? '<span aria-hidden="true" class="ind"></span>' : '') + '</button>';
+  });
+  h += '</div><div style="flex:1"></div>';
+  h += '<div class="tray"><button type="button" aria-label="Volume: 70%" class="tv ln"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M2 6v4h3l4 3V3L5 6z"></path><path d="M11.5 5.5a3.5 3.5 0 0 1 0 5M13.5 3.5a6.5 6.5 0 0 1 0 9"></path></svg></button></div>';
+  h += '<button type="button" class="ck ln"><span class="t">14:36</span><span class="d">2026-12-17</span></button>';
+  h += '<button type="button" aria-label="Show desktop" class="sd ln"></button>';
+  document.getElementById('tb').innerHTML = h;
+})();
+</script>
+</body>
+</html>

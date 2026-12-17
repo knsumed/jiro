@@ -1,0 +1,150 @@
+//! tabi on jiro: the window, the network and the disk for the engine in
+//! the `tabi` crate (`tabi::app::Browser`).
+//!
+//! - `run tabi`: the start page.
+//! - `run tabi ADDRESS`: opens ADDRESS (an http address becomes https).
+//!
+//! tabi only ever opens TLS connections: `fetch` has no plain mode.
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jrt::println;
+use jrt::window::{self, Event, Pixels};
+use tabi::app::{chrome, Action, Browser, FetchError, Host};
+use tabi::http::{MAX_BODY, MAX_HEADER};
+use tabi::url::Url;
+
+jrt::entry!(main);
+
+/// The accent when appearance.txt names none (jiro's red).
+const RED: u32 = 0xe8331c;
+
+/// jiro as tabi's engine sees it.
+struct Jiro {
+    px: Pixels,
+    accent: u32,
+}
+
+impl Host for Jiro {
+    fn fetch(&mut self, url: &Url, request: &[u8]) -> Result<Vec<u8>, FetchError> {
+        let fail = |code: i64| FetchError { code, text: String::from(jrt::net::error_text(code)) };
+        // TLS, always: kiro checks the certificate for this host.
+        let conn = jrt::net::connect(&url.host, url.port, true).map_err(fail)?;
+        conn.send(request).map_err(fail)?;
+        let limit = MAX_BODY + MAX_HEADER;
+        let mut out = Vec::new();
+        let mut buf = alloc::vec![0u8; 32 << 10];
+        loop {
+            match conn.receive(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if out.len() + n > limit {
+                        // Too big: give what came; the engine says so.
+                        out.extend_from_slice(&buf[..limit - out.len()]);
+                        break;
+                    }
+                    out.extend_from_slice(&buf[..n]);
+                }
+                // Cut before the end: give what came if any, as the
+                // engine can tell an incomplete reply.
+                Err(code) if out.is_empty() => return Err(fail(code)),
+                Err(_) => break,
+            }
+        }
+        Ok(out)
+    }
+
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        if jrt::sys::read_file(path, &mut out) { Some(out) } else { None }
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        jrt::sys::write_file(path, data)
+    }
+
+    fn exists(&mut self, path: &str) -> bool {
+        jrt::sys::file_size(path).is_some()
+    }
+
+    fn list(&mut self, _folder: &str) -> Vec<String> {
+        // No system call lists a folder for programs yet.
+        Vec::new()
+    }
+
+    fn log(&mut self, line: &str) {
+        println!("{}", line);
+    }
+
+    fn status(&mut self, text: &str) {
+        let (w, h) = (self.px.width() as i32, self.px.height() as i32);
+        chrome::draw_status(self.px.px(), w, h, text, self.accent);
+        window::draw(&self.px);
+    }
+}
+
+/// The accent from /jiro/system/appearance.txt (`accent rrggbb`).
+fn accent() -> u32 {
+    let mut b = Vec::new();
+    if !jrt::sys::read_file("/jiro/system/appearance.txt", &mut b) {
+        return RED;
+    }
+    let text = String::from_utf8_lossy(&b);
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("accent "))
+        .filter_map(|v| {
+            let v = v.trim();
+            if v.len() == 6 { u32::from_str_radix(v, 16).ok() } else { None }
+        })
+        .last()
+        .unwrap_or(RED)
+}
+
+fn main(args: &str) -> i64 {
+    if !window::open(1200, 720, "tabi") {
+        println!("tabi: needs the desktop");
+        return 1;
+    }
+    let mut host = Jiro { px: Pixels::for_window(), accent: accent() };
+    let (w, h) = (host.px.width() as i32, host.px.height() as i32);
+    let mut b = Browser::new(w, h, host.accent);
+    chrome::draw(&b, host.px.px());
+    window::draw(&host.px);
+    b.load_state(&mut host);
+    let first = args.trim();
+    if first.is_empty() {
+        b.open(&mut host, "about:start", false);
+    } else {
+        b.go(&mut host, first);
+    }
+    chrome::draw(&b, host.px.px());
+    window::draw(&host.px);
+    loop {
+        let mut redraw = false;
+        loop {
+            let a = match window::event() {
+                Event::None => break,
+                Event::Close => return 0,
+                Event::Key(k) => b.key(&mut host, k),
+                Event::Click { x, y } => b.click(&mut host, x, y),
+                Event::Wheel(n) => b.wheel(n),
+                _ => Action::Nothing,
+            };
+            match a {
+                Action::Quit => return 0,
+                Action::Redraw => redraw = true,
+                Action::Nothing => {}
+            }
+        }
+        if redraw {
+            chrome::draw(&b, host.px.px());
+            window::draw(&host.px);
+        }
+        jrt::sys::sleep(10);
+    }
+}

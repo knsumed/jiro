@@ -48,7 +48,7 @@ fn format_then_mount() {
 
 #[test]
 fn superblock_is_text() {
-    let v = fresh(DEFAULT_SECTORS);
+    let v = fresh(8192);
     assert!(v.disk.sector(0).starts_with(b"jfs 1\nsectors 8192\ntable 1 80\n\0"));
 }
 

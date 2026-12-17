@@ -180,6 +180,18 @@ fn cosmetic(line: &str) -> Option<Line> {
 /// Splits off the options: the text after the last `$`, if it reads as an
 /// option list (`$` also appears in addresses and in regexes).
 fn split_options(line: &str) -> (usize, Option<usize>) {
+    // A regex rule: its options start after the regex's closing "/$". The
+    // options may hold regexes too (`header=etag:/^W.../`), so the last
+    // '$' is not the place.
+    let at = if line.starts_with("@@") { 2 } else { 0 };
+    if line[at..].starts_with('/') {
+        let b = line.as_bytes();
+        for p in at + 1..b.len().saturating_sub(2) {
+            if b[p] == b'/' && b[p + 1] == b'$' && (b[p + 2].is_ascii_alphabetic() || b[p + 2] == b'~') {
+                return (p + 1, Some(p + 2));
+            }
+        }
+    }
     let Some(d) = line.rfind('$') else {
         return (line.len(), None);
     };
@@ -424,6 +436,9 @@ mod tests {
         assert!(ignored("||googletagmanager.com/gtag/js$important,redirect=googletagmanager_gtm.js,script"));
         assert!(ignored("||x.com^$rewrite=abp-resource:blank-js"));
         assert!(ignored("||x.com^$removeparam=utm_source"));
+        // Options that hold a regex of their own: still seen, and ignored.
+        assert!(ignored(r#"/^https:\/\/[a-z]{7}\.com\/[a-z]{5}$/$script,3p,header=etag:/^W\/"[0-9a-f]{64}"$/"#));
+        assert!(ignored(r#"/^https:\/\/x\.com\//$script,header=via:/, 1\.1 google$/"#));
         assert!(ignored("||x.com^$method=post"));
         assert!(ignored("||x.com^$generichide")); // page options on a blocking rule
         assert!(ignored("||x.com^$third-party,~third-party"));

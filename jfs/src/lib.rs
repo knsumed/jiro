@@ -23,7 +23,7 @@ pub const DATA_START: u32 = TABLE_START + TABLE_SECTORS;
 pub const MAX_ENTRIES: usize = 256;
 pub const MAX_PATH: usize = 128;
 pub const MAX_NAME: usize = 40;
-pub const DEFAULT_SECTORS: u32 = 8192;
+pub const DEFAULT_SECTORS: u32 = 32768;
 pub const ROOT: &str = "/jiro";
 
 const SUPER: &[u8] = b"jfs 1\nsectors ";

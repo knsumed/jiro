@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds build/jiro.iso, with nothing but Python.
 
-The ISO holds an EFI system image (FAT16, 16 MiB) with EFI/BOOT/BOOTX64.EFI,
+The ISO holds an EFI system image (FAT16, 32 MiB) with EFI/BOOT/BOOTX64.EFI,
 JIRO/KIRO.BIN and JIRO/DISK.IMG. Three ways lead to it:
   - El Torito: a CD, or Ventoy, gives the firmware the image as a volume;
   - ISO 9660: the same three files are in the CD's own tree (their extents
@@ -18,12 +18,12 @@ import sys
 
 SECTOR = 512
 CD = 2048
-FAT_SECTORS = 32768            # 16 MiB
+FAT_SECTORS = 65532            # 32 MiB less 2 KiB: the BPB's 16-bit count
 CLUSTER = 4                    # sectors: 2 KiB, one CD sector
 RESERVED = 4
-FAT_SIZE = 32                  # sectors per FAT: 8192 entries
+FAT_SIZE = 64                  # sectors per FAT: 16384 entries
 ROOT_ENTRIES = 512
-DATA = RESERVED + 2 * FAT_SIZE + ROOT_ENTRIES * 32 // SECTOR   # 100: 2048-aligned
+DATA = RESERVED + 2 * FAT_SIZE + ROOT_ENTRIES * 32 // SECTOR   # 164: 2048-aligned
 
 
 def short(name):

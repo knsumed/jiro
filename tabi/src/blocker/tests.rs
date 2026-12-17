@@ -321,10 +321,24 @@ fn read_list(name: &str) -> std::string::String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
+/// Every list tabi ships, as tabi loads them.
+fn add_all(b: &mut Blocker) {
+    for (name, kind) in [
+        ("easylist.txt", ListKind::Ads),
+        ("easyprivacy.txt", ListKind::Privacy),
+        ("ublock-filters.txt", ListKind::Ads),
+        ("ublock-badware.txt", ListKind::Ads),
+        ("ublock-privacy.txt", ListKind::Privacy),
+        ("ublock-quick-fixes.txt", ListKind::Ads),
+        ("ublock-unbreak.txt", ListKind::Ads),
+    ] {
+        b.add_list(&read_list(name), kind);
+    }
+}
+
 fn real() -> Blocker {
     let mut b = Blocker::new();
-    b.add_list(&read_list("easylist.txt"), ListKind::Ads);
-    b.add_list(&read_list("easyprivacy.txt"), ListKind::Privacy);
+    add_all(&mut b);
     b
 }
 
@@ -498,12 +512,9 @@ fn sample_requests(n: usize) -> std::vec::Vec<(std::string::String, &'static str
 #[test]
 #[ignore]
 fn timing_load_memory_check() {
-    let el = read_list("easylist.txt");
-    let ep = read_list("easyprivacy.txt");
     let t = std::time::Instant::now();
     let mut b = Blocker::new();
-    b.add_list(&el, ListKind::Ads);
-    b.add_list(&ep, ListKind::Privacy);
+    add_all(&mut b);
     let load = t.elapsed();
     let mem = b.memory();
     std::println!(
@@ -545,7 +556,44 @@ fn timing_load_memory_check() {
     std::println!("hidden_selectors: {:.0} us per page ({} selectors)", t.elapsed().as_secs_f64() * 1e4, n / 100);
     if !cfg!(debug_assertions) {
         assert!(load.as_secs_f64() < 1.5, "load {load:?}");
-        assert!(mem < 12 << 20, "memory {mem}");
+        assert!(mem < 20 << 20, "memory {mem}");
         assert!(per < 20.0, "check {per} us");
+    }
+}
+
+#[test]
+fn ublock_if_blocks_are_read_for_no_build() {
+    let list = "||always.test^\n\
+                !#if env_firefox\n||firefox-only.test^\n!#else\n||not-firefox.test^\n!#endif\n\
+                !#if !env_mobile\n||desktop.test^\n!#if cap_html_filtering\n||html.test^\n!#endif\n!#endif\n\
+                !#if env_chromium || !ext_ubol\n||either.test^\n!#endif\n\
+                !#if env_safari && !env_mobile\n||both.test^\n!#endif\n\
+                !#include filters-2026.txt\n||after.test^";
+    let b = blocker(list);
+    let on = |h: &str| blocked(&b, &format!("https://{h}/x.js"), "page.test", Kind::Script);
+    assert!(on("always.test") && on("not-firefox.test") && on("desktop.test") && on("either.test") && on("after.test"));
+    assert!(!on("firefox-only.test") && !on("html.test") && !on("both.test"));
+}
+
+#[test]
+#[ignore]
+fn timing_slowest_regexes() {
+    let b = real();
+    let reqs = sample_requests(2000);
+    let mut times: std::vec::Vec<(f64, usize)> = std::vec::Vec::new();
+    for (i, re) in b.regexes.iter().enumerate() {
+        let t = std::time::Instant::now();
+        for (url, _, _) in &reqs {
+            let lower = url.to_ascii_lowercase();
+            core::hint::black_box(re.is_match(if re.icase() { lower.as_bytes() } else { url.as_bytes() }));
+        }
+        times.push((t.elapsed().as_secs_f64() * 1e6 / reqs.len() as f64, i));
+    }
+    times.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    let total: f64 = times.iter().map(|t| t.0).sum();
+    std::println!("all regexes: {total:.2} us per URL");
+    for (us, i) in times.iter().take(15) {
+        let r = b.rules.iter().find(|r| r.flags & F_REGEX != 0 && r.pat_len as usize == *i).unwrap();
+        std::println!("{us:.3} us  {}", b.text(r));
     }
 }

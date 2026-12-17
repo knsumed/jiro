@@ -1,0 +1,346 @@
+use alloc::collections::BTreeMap;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+use alloc::{format, vec};
+
+use super::*;
+
+/// A pretend network and disk: answers by URL, records every request.
+#[derive(Default)]
+struct Fake {
+    sites: BTreeMap<String, Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
+    asked: Vec<String>,
+    bodies: Vec<String>,
+    log: Vec<String>,
+}
+
+impl Fake {
+    fn page(&mut self, url: &str, html: &str) {
+        self.reply(url, &format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{}", html.len(), html));
+    }
+    fn reply(&mut self, url: &str, raw: &str) {
+        self.sites.insert(url.to_string(), raw.as_bytes().to_vec());
+    }
+}
+
+impl Host for Fake {
+    fn fetch(&mut self, url: &Url, request: &[u8]) -> Result<Vec<u8>, FetchError> {
+        assert_eq!(url.scheme, "https", "tabi asked for a plain connection");
+        let key = url.without_fragment().to_string();
+        self.asked.push(key.clone());
+        let req = String::from_utf8_lossy(request).to_string();
+        if let Some(i) = req.find("\r\n\r\n") {
+            self.bodies.push(req[i + 4..].to_string());
+        }
+        let path_key = key.split('?').next().unwrap().to_string();
+        match self.sites.get(&key).or_else(|| self.sites.get(&path_key)) {
+            Some(b) => Ok(b.clone()),
+            None => Err(FetchError { code: -2, text: "site not found".into() }),
+        }
+    }
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        self.files.get(path).cloned()
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        self.files.insert(path.to_string(), data.to_vec());
+        true
+    }
+    fn exists(&mut self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+    fn list(&mut self, folder: &str) -> Vec<String> {
+        self.files.keys().filter(|k| k.starts_with(folder)).cloned().collect()
+    }
+    fn log(&mut self, line: &str) {
+        self.log.push(line.to_string());
+    }
+    fn status(&mut self, _: &str) {}
+}
+
+fn browser() -> Browser {
+    Browser::new(1000, 700, 0xe8331c)
+}
+
+fn texts(d: &Doc) -> String {
+    let mut s = String::new();
+    for it in &d.page.items {
+        if let crate::layout::Item::Text { text, .. } = it {
+            s.push_str(text);
+            s.push(' ');
+        }
+    }
+    s
+}
+
+#[test]
+fn starts_on_the_start_page_with_no_network() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    b.open(&mut h, "about:start", true);
+    let d = b.doc().unwrap();
+    assert!(texts(d).contains("the jiro web browser"));
+    assert!(d.page.anchor("logo").is_some());
+    assert!(h.asked.is_empty());
+    let mut px = vec![0u32; 1000 * 700];
+    chrome::draw(&b, &mut px);
+}
+
+#[test]
+fn typed_addresses_are_always_https() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page("https://example.com/", "<title>Example</title><p>hello");
+    b.go(&mut h, "example.com");
+    assert_eq!(h.asked, ["https://example.com/"]);
+    assert_eq!(b.doc().unwrap().title, "Example");
+    assert!(b.doc().unwrap().secure);
+    b.go(&mut h, "http://example.com/");
+    assert_eq!(h.asked.last().unwrap(), "https://example.com/");
+}
+
+#[test]
+fn http_links_are_upgraded_and_http_redirects_refused() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page("https://a.test/", "<a href=\"http://b.test/x\">b</a> <a href=\"/away\">away</a>");
+    h.page("https://b.test/x", "<title>B</title>");
+    h.reply("https://a.test/away", "HTTP/1.1 302 Found\r\nLocation: http://c.test/\r\nContent-Length: 0\r\n\r\n");
+    b.go(&mut h, "a.test");
+    b.follow(&mut h, "http://b.test/x");
+    assert_eq!(b.doc().unwrap().title, "B");
+    b.back(&mut h);
+    b.follow(&mut h, "/away");
+    assert!(texts(b.doc().unwrap()).contains("not secure"));
+    assert!(!h.asked.iter().any(|a| a.starts_with("http:") || a.contains("c.test")));
+    assert!(h.log.iter().any(|l| l.contains("refused redirect to http://c.test/")));
+}
+
+#[test]
+fn certificate_errors_show_a_page_and_nothing_else() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    b.go(&mut h, "nowhere.test");
+    let t = texts(b.doc().unwrap());
+    assert!(t.contains("site not found"), "{}", t);
+    assert!(!b.doc().unwrap().secure);
+}
+
+#[test]
+fn history_back_and_forward() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page("https://a.test/", "<title>A</title><a href=/b>b</a>");
+    h.page("https://a.test/b", "<title>Bee</title>");
+    b.go(&mut h, "a.test");
+    b.follow(&mut h, "/b");
+    assert_eq!(b.doc().unwrap().title, "Bee");
+    b.back(&mut h);
+    assert_eq!(b.doc().unwrap().title, "A");
+    b.forward(&mut h);
+    assert_eq!(b.doc().unwrap().title, "Bee");
+}
+
+#[test]
+fn style_sheets_load_and_ad_sheets_are_blocked() {
+    let mut b = browser();
+    b.blocker.add_list("/css/ads-$stylesheet\n##.ad_banner\n", ListKind::Ads);
+    let mut h = Fake::default();
+    h.page(
+        "https://s.test/",
+        "<link rel=stylesheet href=/style.css><link rel=stylesheet href=/css/ads-top.css>\
+<h1>T</h1><div class=ad_banner>BUY NOW</div>",
+    );
+    h.reply("https://s.test/style.css", "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: 30\r\n\r\nh1 { background: #2050a0; }   ");
+    b.go(&mut h, "s.test");
+    assert!(h.asked.contains(&"https://s.test/style.css".to_string()));
+    assert!(!h.asked.iter().any(|a| a.contains("ads-top")));
+    let d = b.doc().unwrap();
+    assert_eq!(d.stats.blocked(), 1);
+    assert!(!texts(d).contains("BUY NOW"));
+    assert!(d.page.items.iter().any(|i| matches!(i, crate::layout::Item::Rect { color: 0x2050a0, .. })));
+}
+
+#[test]
+fn the_shield_turns_the_blocker_off_for_a_site() {
+    let mut b = browser();
+    b.blocker.add_list("##.ad_banner\n", ListKind::Ads);
+    let mut h = Fake::default();
+    h.page("https://s.test/", "<div class=ad_banner>BUY NOW</div>");
+    b.go(&mut h, "s.test");
+    assert!(!texts(b.doc().unwrap()).contains("BUY NOW"));
+    let l = b.layout();
+    b.click(&mut h, l.shield.x + 5, l.shield.y + 5);
+    assert_eq!(b.popup, Some(Popup::Shield));
+    let r = l.popup(Popup::Shield);
+    let sw = chrome::shield_switch();
+    b.click(&mut h, r.x + sw.x + sw.w - 5, r.y + sw.y + 5);
+    assert!(texts(b.doc().unwrap()).contains("BUY NOW"));
+    assert_eq!(b.allowed, ["s.test"]);
+    assert_eq!(h.files.get("/jiro/home/.tabi/allowed.txt").unwrap(), b"s.test\n");
+}
+
+#[test]
+fn forms_send_get_and_post() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page(
+        "https://f.test/",
+        "<form action=/search><input name=q value=''><input type=submit value=go></form>\
+<form action=/post method=post><input type=hidden name=who value=tabi><input type=submit name=go value=send></form>",
+    );
+    h.page("https://f.test/search", "<title>searched</title>");
+    h.page("https://f.test/post", "<title>posted</title>");
+    b.go(&mut h, "f.test");
+    let inputs = b.doc().unwrap().dom.elements_named("input");
+    // type in the field, then press Enter
+    b.control_click(&mut h, inputs[0]);
+    assert_eq!(b.focus, Focus::Field(inputs[0]));
+    for c in "two words".chars() {
+        b.key(&mut h, c as u32);
+    }
+    b.key(&mut h, chrome::keys::ENTER);
+    assert_eq!(h.asked.last().unwrap(), "https://f.test/search?q=two+words");
+    assert_eq!(b.doc().unwrap().title, "searched");
+    b.back(&mut h);
+    let inputs = b.doc().unwrap().dom.elements_named("input");
+    b.control_click(&mut h, inputs[3]);
+    assert_eq!(h.asked.last().unwrap(), "https://f.test/post");
+    assert_eq!(h.bodies.last().unwrap(), "who=tabi&go=send");
+    assert_eq!(b.doc().unwrap().title, "posted");
+}
+
+#[test]
+fn searches_go_to_duckduckgo_or_to_your_files() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page("https://html.duckduckgo.com/html/", "<title>DuckDuckGo</title>");
+    b.go(&mut h, "virtio net driver");
+    assert_eq!(h.asked.last().unwrap(), "https://html.duckduckgo.com/html/?q=virtio+net+driver");
+    h.files.insert("/jiro/home/notes.txt".into(), b"read the virtio chapter first\nthen the queue".to_vec());
+    b.ddg = false;
+    b.go(&mut h, "virtio queue");
+    let t = texts(b.doc().unwrap());
+    assert!(t.contains("notes.txt"), "{}", t);
+    assert!(t.contains("1 results"), "{}", t);
+}
+
+#[test]
+fn files_that_are_not_pages_go_to_downloads() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.reply("https://d.test/a%20b.zip", "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 3\r\n\r\nPK!");
+    b.go(&mut h, "https://d.test/a%20b.zip");
+    assert_eq!(h.files.get("/jiro/home/downloads/a_b.zip").unwrap(), b"PK!");
+    b.go(&mut h, "https://d.test/a%20b.zip");
+    assert_eq!(h.files.get("/jiro/home/downloads/a_b-1.zip").unwrap(), b"PK!");
+    assert!(texts(b.doc().unwrap()).contains("downloaded"));
+}
+
+#[test]
+fn web_pages_cannot_open_jiro_files() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.files.insert("/jiro/home/notes.txt".into(), b"secret".to_vec());
+    h.page("https://evil.test/", "<a href=\"file:///jiro/home/notes.txt\">x</a>");
+    b.go(&mut h, "evil.test");
+    b.follow(&mut h, "file:///jiro/home/notes.txt");
+    assert!(b.doc().unwrap().url.as_ref().is_some_and(|u| u.host == "evil.test"));
+    // but the user can type a jiro path
+    b.go(&mut h, "/jiro/home/notes.txt");
+    assert!(texts(b.doc().unwrap()).contains("secret"));
+}
+
+#[test]
+fn tabs_open_switch_and_close() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    b.open(&mut h, "about:start", true);
+    b.new_tab(&mut h);
+    assert_eq!(b.tabs.len(), 2);
+    assert_eq!(b.current, 1);
+    assert_eq!(b.focus, Focus::Address);
+    let l = b.layout();
+    b.click(&mut h, l.tabs[0].0.x + 20, l.tabs[0].0.y + 8);
+    assert_eq!(b.current, 0);
+    assert_eq!(b.close_tab(1), Action::Redraw);
+    assert_eq!(b.close_tab(0), Action::Quit);
+}
+
+#[test]
+fn scrolling_stays_inside_the_page() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    let long: String = (0..300).map(|k| format!("<p>line {}</p>", k)).collect();
+    h.page("https://l.test/", &long);
+    b.go(&mut h, "l.test");
+    assert_eq!(b.wheel(-1), Action::Nothing);
+    b.key(&mut h, chrome::keys::PAGE_DOWN);
+    assert!(b.tab().scroll > 0);
+    b.key(&mut h, chrome::keys::END);
+    assert_eq!(b.tab().scroll, b.max_scroll());
+    b.key(&mut h, chrome::keys::HOME);
+    assert_eq!(b.tab().scroll, 0);
+}
+
+#[test]
+fn state_survives_a_restart() {
+    let mut h = Fake::default();
+    h.page("https://a.test/", "<title>A</title>");
+    let mut b = browser();
+    b.go(&mut h, "a.test");
+    let mut again = browser();
+    again.load_state(&mut h);
+    assert_eq!(again.today.pages, 1);
+    assert_eq!(again.recent[0], ("A".to_string(), "https://a.test/".to_string()));
+}
+
+#[test]
+fn broken_answers_give_an_error_page() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.reply("https://cut.test/", "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nshort");
+    b.go(&mut h, "cut.test");
+    assert!(texts(b.doc().unwrap()).contains("cut short"));
+    h.reply("https://loop.test/", "HTTP/1.1 302 Found\r\nLocation: /\r\nContent-Length: 0\r\n\r\n");
+    b.go(&mut h, "loop.test");
+    assert!(texts(b.doc().unwrap()).contains("too many redirects"));
+}
+
+#[test]
+fn tracking_parameters_are_never_sent() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page("https://n.test/a?id=7", "<title>A</title>");
+    h.reply("https://n.test/go", "HTTP/1.1 302 Found\r\nLocation: /a?id=7&utm_campaign=x&gclid=y\r\nContent-Length: 0\r\n\r\n");
+    b.go(&mut h, "https://n.test/a?fbclid=z&id=7&utm_source=mail");
+    assert_eq!(h.asked, ["https://n.test/a?id=7"]);
+    b.follow(&mut h, "/go");
+    assert_eq!(h.asked.last().unwrap(), "https://n.test/a?id=7");
+    assert!(!h.asked.iter().any(|a| a.contains("utm_") || a.contains("clid")));
+    assert_eq!(b.doc().unwrap().title, "A");
+}
+
+/// tabi has a 1 MiB stack on jiro: the deepest page (html::MAX_DEPTH)
+/// must load and draw in half of that.
+#[test]
+fn the_deepest_page_fits_the_stack() {
+    let t = std::thread::Builder::new()
+        .stack_size(512 << 10)
+        .spawn(|| {
+            let mut html = String::from("<title>deep</title>");
+            for i in 0..400 {
+                html.push_str(if i % 3 == 0 { "<div style=\"padding:1px\">" } else if i % 3 == 1 { "<ul><li>" } else { "<table><tr><td>" });
+            }
+            html.push_str("bottom");
+            let mut b = browser();
+            let mut h = Fake::default();
+            h.page("https://deep.test/", &html);
+            b.go(&mut h, "deep.test");
+            assert_eq!(b.doc().unwrap().title, "deep");
+            let mut px = vec![0u32; 1000 * 700];
+            chrome::draw(&b, &mut px);
+        })
+        .unwrap();
+    t.join().unwrap();
+}

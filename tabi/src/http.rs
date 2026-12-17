@@ -11,7 +11,9 @@ use crate::url::Url;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-pub const USER_AGENT: &str = "tabi/0.1 (jiro)";
+/// The name tabi gives sites: Firefox's (its ESR release, as Tor Browser
+/// does), so sites send tabi the pages they send Firefox, plus tabi's own.
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; jiro x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 tabi/0.1";
 
 /// The largest body tabi takes: 8 MiB.
 pub const MAX_BODY: usize = 8 << 20;
@@ -110,7 +112,7 @@ pub fn request(method: &str, url: &Url, body: Option<&[u8]>, content_type: Optio
     out.extend_from_slice(USER_AGENT.as_bytes());
     out.extend_from_slice(
         b"\r\nAccept: text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5\r\n\
-          Accept-Language: en, fr;q=0.8, *;q=0.5\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+          Accept-Language: en, fr;q=0.8, *;q=0.5\r\nAccept-Encoding: identity\r\nSec-GPC: 1\r\nConnection: close\r\n",
     );
     if body.is_some() || m == "POST" || m == "PUT" {
         let body = body.unwrap_or(&[]);
@@ -405,7 +407,10 @@ mod tests {
     fn get_request() {
         let r = req_text("get", "https://Example.com/a?b=c#frag", None, None);
         assert!(r.starts_with("GET /a?b=c HTTP/1.1\r\nHost: example.com\r\n"), "{r}");
-        assert!(r.contains("\r\nUser-Agent: tabi/0.1 (jiro)\r\n"));
+        assert!(r.contains("\r\nUser-Agent: Mozilla/5.0 (X11; jiro x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 tabi/0.1\r\n"));
+        // Global Privacy Control, as Firefox sends it: do not sell or share.
+        assert!(r.contains("\r\nSec-GPC: 1\r\n"));
+        assert!(!r.contains("Referer") && !r.contains("Cookie"));
         assert!(r.contains("\r\nAccept-Encoding: identity\r\n"));
         assert!(r.contains("\r\nConnection: close\r\n"));
         assert!(r.contains("\r\nAccept: text/html"));

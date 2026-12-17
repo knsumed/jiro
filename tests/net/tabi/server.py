@@ -1,8 +1,12 @@
 """The web server of tabi's boot test: files from this folder, plus
 /search (echoes q), /post (echoes the form body) and /moved (a 302 to
 /second.html). Logs one line per request, which the test reads.
-Usage: server.py PORT LOG"""
+With CHAIN (the certificate, then the CAs between it and the root, in one
+PEM file) and KEY it serves HTTPS only (TLS 1.3); without, plain HTTP,
+which tabi must never use.
+Usage: server.py PORT LOG [CHAIN KEY]"""
 import http.server
+import ssl
 import sys
 import urllib.parse
 from pathlib import Path
@@ -51,4 +55,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+if len(sys.argv) > 4:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version = ssl.TLSVersion.TLSv1_3
+    ctx.load_cert_chain(sys.argv[3], sys.argv[4])
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+server.serve_forever()

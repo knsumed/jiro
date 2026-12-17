@@ -654,7 +654,9 @@ fn build(slots: &[Option<Val>; NPROPS], ps: &Style, pbg: u32, root_fs: f32, is_r
         };
         let clipped = matches!(get(Prop::Clip), Some(Val::Bool(true)));
         let tiny = |l: Length| matches!(l, Length::Px(0 | 1));
-        if off(Prop::Left) || off(Prop::Top) || clipped || (tiny(s.width) && tiny(s.height)) {
+        // A hidden box taken out of the flow (a closed drop-down menu, a
+        // tooltip) would leave an empty gap in tabi's flow layout.
+        if off(Prop::Left) || off(Prop::Top) || clipped || (tiny(s.width) && tiny(s.height)) || s.hidden {
             s.display = Display::None;
         }
     }

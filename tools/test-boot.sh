@@ -89,7 +89,7 @@ boot() {
 keys() {
   python3 -c '
 import sys
-names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon"}
+names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal"}
 print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
@@ -174,7 +174,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 4 MiB, 41 files"
+serial_has normal "disk: 16 MiB, 50 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (15 at once, 10 ms turns)"
@@ -375,7 +375,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 41 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 50 files (changes are lost at power off)"
 serial_has uefi "chime.wav  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -389,7 +389,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 41 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 50 files (changes are lost at power off)"
   serial_has "iso-$how" "chime.wav  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -494,7 +494,7 @@ serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
 serial_has files "notes.txt  pictures/  welcome.txt  box/"
-serial_has files "disk: 4096 KiB"
+serial_has files "disk: 16384 KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
 n=$(grep -c "^hello disk$" build/persist.serial 2>/dev/null)
@@ -742,7 +742,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 4 MiB, 44 files (partition 2)"
+serial_has partition "disk: 16 MiB, 53 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -774,7 +774,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "43 files (partition 2)"
+serial_has installed "52 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
@@ -884,6 +884,59 @@ BOOT_CPU=qemu64 BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,m
 kill "${servers[@]}" 2>/dev/null
 serial_has tls-weak "tls: random numbers too weak yet (no RDRAND)"
 serial_has tls-weak "get: secure connection failed"
+
+# tabi: the web browser, on the desktop, HTTPS only. The test site
+# (tests/net/tabi) is served over TLS with the test chain (trusted through
+# certs.pem, as in tls); the page, its style sheet and the redirect load
+# over HTTPS; EasyList blocks css/ads-top.css (it would make the title
+# green) and hides .ad_banner. A plain HTTP server must get no request: an
+# http address is opened as https. A server with an expired certificate
+# gives the error page.
+rm -f build/tabi-site.log build/tabi-plain.log
+cat build/tls/leaf.pem build/tls/inter.pem > build/tls/chain.pem
+cat build/tls/expired.pem build/tls/inter.pem > build/tls/old-chain.pem
+p_site=$(free_port); p_plain=$(free_port); p_bad=$(free_port)
+python3 tests/net/tabi/server.py "$p_site" build/tabi-site.log build/tls/chain.pem "$t/leaf.key" >/dev/null 2>&1 &
+tabi_servers=($!)
+python3 tests/net/tabi/server.py "$p_plain" build/tabi-plain.log >/dev/null 2>&1 &
+tabi_servers+=($!)
+python3 tests/net/tabi/server.py "$p_bad" build/tabi-site.log build/tls/old-chain.pem "$t/expired.key" >/dev/null 2>&1 &
+tabi_servers+=($!)
+sleep 1
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tabi \
+  $(keys "run tabi 10.0.2.2:$p_site/") pause12 shot:tabi-page \
+  ctrl-l $(keys "10.0.2.2:$p_site/moved") pause4 shot:tabi-moved \
+  ctrl-l $(keys "10.0.2.2:$p_site/search?q=jiro") pause4 shot:tabi-search \
+  ctrl-l $(keys "http://10.0.2.2:$p_plain/") pause4 shot:tabi-plain \
+  ctrl-l $(keys "10.0.2.2:$p_bad/") pause4 shot:tabi-bad
+kill "${tabi_servers[@]}" 2>/dev/null
+if grep -qE "^tabi: [0-9]{6} blocker rules" build/tabi.serial; then echo "PASS [tabi] the blocker lists loaded"
+else echo "FAIL [tabi] no blocker rules"; ok=0; fi
+for line in "tabi: loaded https://10.0.2.2:$p_site/ 200" "tabi: blocked https://10.0.2.2:$p_site/css/ads-top.css" \
+  "tabi: loaded https://10.0.2.2:$p_site/second.html 200" "tabi: loaded https://10.0.2.2:$p_site/search?q=jiro 200" \
+  "tabi: failed https://10.0.2.2:$p_plain/" "tabi: failed https://10.0.2.2:$p_bad/"; do
+  serial_has tabi "$line"
+done
+for req in "GET /" "GET /style.css" "GET /moved" "GET /second.html" "GET /search?q=jiro"; do
+  if grep -qxF "$req" build/tabi-site.log; then echo "PASS [tabi] the site got '$req' over HTTPS"
+  else echo "FAIL [tabi] the site never got '$req'"; ok=0; fi
+done
+if grep -q "ads-top" build/tabi-site.log; then echo "FAIL [tabi] the blocked style sheet was fetched"; ok=0
+else echo "PASS [tabi] the blocked style sheet was never fetched"; fi
+if [ -s build/tabi-plain.log ]; then echo "FAIL [tabi] the plain HTTP server got a request"; ok=0
+else echo "PASS [tabi] the plain HTTP server got nothing"; fi
+# The title's blue comes from style.css (ads-top.css would make it green);
+# the advert's row between the paragraph and the list stays blank.
+pixel tabi-page 700 150 2050a0
+if python3 -c '
+import sys
+from PIL import Image
+p = Image.open("build/tabi-page.ppm").convert("RGB")
+sys.exit(any(p.getpixel((x, y)) != (255, 255, 255) for y in range(230, 247) for x in range(87, 1260)))'
+then echo "PASS [tabi] the advert is hidden"; else echo "FAIL [tabi] the advert shows"; ok=0; fi
+pixel tabi-bad 373 175 e5321c
+if grep -q "kiro panic\|^panic:" build/tabi.serial; then echo "FAIL [tabi] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

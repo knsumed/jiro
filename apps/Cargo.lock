@@ -12,3 +12,15 @@ version = "0.1.0"
 dependencies = [
  "jrt",
 ]
+
+[[package]]
+name = "tabi"
+version = "0.1.0"
+
+[[package]]
+name = "tabi-app"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "tabi",
+]

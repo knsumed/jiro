@@ -144,6 +144,22 @@ impl Url {
         }
     }
 
+    /// The same URL without the query parameters that only follow people
+    /// from site to site (Firefox's query stripping: fbclid, gclid, ...,
+    /// and the utm_ campaign tags). The rest keeps its order and spelling.
+    pub fn without_tracking(&self) -> Url {
+        let Some(q) = self.query() else { return self.clone() };
+        let kept: Vec<&str> = q.split('&').filter(|p| !p.is_empty() && !is_tracking(p)).collect();
+        let mut u = self.clone();
+        let mut path = String::from(self.path_only());
+        if !kept.is_empty() {
+            path.push('?');
+            path.push_str(&kept.join("&"));
+        }
+        u.path = path;
+        u
+    }
+
     /// The query without `?`, if there is one.
     pub fn query(&self) -> Option<&str> {
         self.path.find('?').map(|i| &self.path[i + 1..])
@@ -281,6 +297,21 @@ fn looks_like_host(t: &str) -> bool {
     let tld = labels[labels.len() - 1];
     ok_chars && tld.chars().count() >= 2 && tld.chars().all(|c| c.is_alphabetic())
 }
+
+/// Query parameters that exist to track people: Firefox's query stripping
+/// list, plus Google Analytics' utm_ tags (stripped by any name).
+const TRACKING: &[&str] = &[
+    "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "yclid", "ysclid", "twclid", "ttclid", "igshid",
+    "mc_eid", "oly_anon_id", "oly_enc_id", "__s", "vero_id", "_hsenc", "__hssc", "__hstc", "__hsfp",
+    "hsctatracking", "mkt_tok", "_openstat", "wickedid", "srsltid",
+];
+
+/// True for `name=value` (or `name`) whose name is a tracking parameter.
+fn is_tracking(param: &str) -> bool {
+    let name = percent_decode(param.split('=').next().unwrap_or("")).to_ascii_lowercase();
+    name.starts_with("utm_") || TRACKING.contains(&name.as_str())
+}
+
 
 /// Form encoding (application/x-www-form-urlencoded): letters, digits and
 /// `*-._` stay, space becomes `+`, every other byte of the UTF-8 is `%XX`.
@@ -869,5 +900,17 @@ mod tests {
         assert_eq!(percent_decode("a%20b%C3%A9%zz%4"), "a b\u{e9}%zz%4");
         assert_eq!(percent_decode("%FF"), "\u{FFFD}");
         assert_eq!(percent_decode("%"), "%");
+    }
+
+    #[test]
+    fn tracking_parameters_go() {
+        let u = Url::parse("https://a.com/p?id=4&utm_source=x&fbclid=abc&UTM_Medium=y&q=a%20b#top").unwrap();
+        let s = u.without_tracking();
+        assert_eq!(s.path, "/p?id=4&q=a%20b");
+        assert_eq!(s.fragment.as_deref(), Some("top"));
+        assert_eq!(Url::parse("https://a.com/?gclid=1&msclkid=2").unwrap().without_tracking().path, "/");
+        // Encoded names are still seen; other names are kept as they are.
+        assert_eq!(Url::parse("https://a.com/?%66bclid=1&utmost=2").unwrap().without_tracking().path, "/?utmost=2");
+        assert_eq!(Url::parse("https://a.com/x").unwrap().without_tracking().path, "/x");
     }
 }

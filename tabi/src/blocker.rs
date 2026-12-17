@@ -272,6 +272,46 @@ fn clean_host(h: &str) -> String {
     h
 }
 
+
+/// The lines of a list that apply to tabi. uBlock Origin's lists hold
+/// `!#if TOKEN` ... `!#else` ... `!#endif` blocks for its builds (env_firefox,
+/// env_chromium, env_mobile, cap_html_filtering, ext_ubol, ...): tabi is
+/// none of them, so every token is false and `!TOKEN` true. `a && b`,
+/// `a || b` are read too. Other `!#` lines (`!#include`) are comments.
+pub fn active_lines(text: &str) -> impl Iterator<Item = &str> {
+    // One entry per open `!#if`: is its branch taken?
+    let mut open: Vec<bool> = Vec::new();
+    text.lines().filter(move |line| {
+        let t = line.trim();
+        if let Some(cond) = t.strip_prefix("!#if ") {
+            open.push(condition(cond));
+            return false;
+        }
+        if t == "!#else" {
+            if let Some(top) = open.last_mut() {
+                *top = !*top;
+            }
+            return false;
+        }
+        if t == "!#endif" {
+            open.pop();
+            return false;
+        }
+        open.iter().all(|&on| on)
+    })
+}
+
+/// A `!#if` condition with every token false.
+fn condition(c: &str) -> bool {
+    c.split("||").any(|any| {
+        any.split("&&").all(|term| {
+            let term = term.trim().trim_matches(|ch| ch == '(' || ch == ')').trim();
+            // A token alone is false; `!token` is true.
+            term.starts_with('!')
+        })
+    })
+}
+
 impl Blocker {
     pub fn new() -> Blocker {
         Blocker {
@@ -294,7 +334,7 @@ impl Blocker {
     pub fn add_list(&mut self, text: &str, list: ListKind) {
         // `$badfilter` rules cancel a rule that may come before them.
         if text.contains("badfilter") {
-            for line in text.lines().filter(|l| l.contains("badfilter")) {
+            for line in active_lines(text).filter(|l| l.contains("badfilter")) {
                 if let Some(target) = parse::badfilter_target(line) {
                     self.badfilters.insert(hash64(target.as_bytes()), 1);
                 }
@@ -305,7 +345,7 @@ impl Blocker {
             ListKind::Privacy => 1,
             ListKind::User => 2,
         }) << F_LIST_SHIFT;
-        for line in text.lines() {
+        for line in active_lines(text) {
             let line = line.trim();
             if self.badfilters.len() > 0 && self.badfilters.get(hash64(line.as_bytes())).is_some() {
                 self.ignored += 1;
@@ -439,6 +479,10 @@ impl Blocker {
         if (r.flags & F_THIRD != 0 && !c.third) || (r.flags & F_FIRST != 0 && c.third) {
             return false;
         }
+        // Regexes are slow to run: the cheap domain test goes first.
+        if r.flags & F_REGEX != 0 && !self.domains_apply(r, c) {
+            return false;
+        }
         let icase = r.flags & F_MATCH_CASE == 0;
         let ok = if r.flags & F_REGEX != 0 {
             let re = &self.regexes[r.pat_len as usize];
@@ -458,17 +502,17 @@ impl Blocker {
             }
             pattern::matches(pat, anchors, icase, &c.subject)
         };
-        if !ok {
-            return false;
+        ok && (r.flags & F_REGEX != 0 || self.domains_apply(r, c))
+    }
+
+    /// The rule's `domain=` list (if any) allows this page.
+    fn domains_apply(&self, r: &Rule, c: &Ctx) -> bool {
+        if r.domains == 0 {
+            return true;
         }
-        if r.domains != 0 {
-            let rest = &self.arena[r.domains as usize..(r.text + r.text_len) as usize];
-            let list = &rest[..rest.find(',').unwrap_or(rest.len())];
-            if !domain::list_applies(list, '|', c.page) {
-                return false;
-            }
-        }
-        true
+        let rest = &self.arena[r.domains as usize..(r.text + r.text_len) as usize];
+        let list = &rest[..rest.find(',').unwrap_or(rest.len())];
+        domain::list_applies(list, '|', c.page)
     }
 
     /// The first rule of `index` that applies, looking under each token.
