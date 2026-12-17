@@ -30,6 +30,7 @@ pub mod services;
 pub mod settings;
 pub mod sha256;
 pub mod taskbar;
+pub mod tls;
 pub mod tasks;
 pub mod usb;
 pub mod x509;
