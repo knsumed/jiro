@@ -51,7 +51,7 @@ impl Disk for Shared {
 }
 
 fn leak_table() -> &'static mut Table {
-    Box::leak(Box::new(Table::new()))
+    Box::leak(Table::boxed())
 }
 
 fn data(n: usize, seed: u8) -> Vec<u8> {
@@ -166,7 +166,7 @@ fn no_boot_files_no_install() {
 
 #[test]
 fn a_failing_disk_stops_the_job() {
-    for bad in [0, mbr::ESP_START + 70, mbr::JFS_START, mbr::JFS_START + jfs::DATA_START + 3] {
+    for bad in [0, mbr::ESP_START + 70, mbr::JFS_START, mbr::JFS_START + 1 + jfs::default_table(mbr::MIN_SECTORS - mbr::JFS_START) + 3] {
         let mut src = source();
         let mut disk = Shared::disk(mbr::MIN_SECTORS);
         disk.fail_at = Some(bad);

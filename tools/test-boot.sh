@@ -9,7 +9,8 @@
 #  5. build/jiro.img again   runs jiro-lang programs in ring 3 (hello, count,
 #     crash) and checks jsh still works after a crash
 #  6. files: write, add, make, move, cat, disk on the jfs disk; then a second
-#     boot on the same disk still has the file; then a boot with no disk
+#     boot on the same disk still has the file; then a boot with no disk;
+#     then a disk of 6000 more files and a path of 255 bytes (many)
 #  7. selfhost: jlc compiles a program, then itself, inside jiro
 #  9. tasks: programs at the same time: go, tasks, stop, Ctrl+C, spawn and
 #     wait, and the prompt redrawn under a background program's output
@@ -93,7 +94,8 @@ boot() {
 keys() {
   python3 -c '
 import sys
-names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7"}
+names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7",
+         "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus"}
 print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
@@ -498,7 +500,7 @@ BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
 serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
-serial_has files "notes.txt  pictures/  welcome.txt  box/"
+serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has files "disk: 16384 KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
@@ -521,6 +523,47 @@ for f in files persist nodisk; do
   if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
+# many: a disk of 6000 more files, in 60 folders, with names of 100 bytes
+# and more (with '+', '@', ',' and spaces), and a file whose path is 255
+# bytes long (reached with cd, as a jsh line holds 74 characters). A file
+# written there is still there after a reboot.
+rm -rf build/many-root && cp -r build/root build/many-root
+python3 - build/many-root/jiro/home <<'PY'
+import os, sys
+home = sys.argv[1]
+for f in range(60):
+    d = os.path.join(home, "many", f"f{f:02}")
+    os.makedirs(d)
+    for i in range(100):
+        name = f"{i:03}-lib+gtk@3,0 icon-theme" + "-x" * (40 + i % 10) + ".svg"
+        open(os.path.join(d, name), "w").write(f"many {f} {i}\n")
+parts = ["deep"] + [f"a-long-folder-name+{k}@one,two".ljust(60, "z") for k in (1, 2, 3)]
+d = os.path.join(home, *parts)
+os.makedirs(d)
+name = "the-file-at-the-end-of-a-path-of-255-bytes".ljust(56, "y")
+path = "/jiro/home/" + "/".join(parts) + "/" + name
+assert len(path) == 255, len(path)
+open(os.path.join(d, name), "w").write("deep: 255 bytes of path\n")
+print("\n".join(parts[1:] + [name]), file=open("build/many-names.txt", "w"))
+PY
+rm -f build/many-disk.img
+jfs/target/release/mkjfs --sectors 65536 build/many-disk.img build/many-root >/dev/null
+mapfile -t deep < build/many-names.txt
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/jiro.img many pause5 $(keys "ls many/f42" "cd deep" \
+  "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /jiro/home" "write new.txt kept" "disk")
+serial_has many "disk: 32 MiB, 6060 files"
+serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
+serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
+serial_has many "deep: 255 bytes of path"
+serial_has many "6061 files, 81 folders"
+# shellcheck disable=SC2046
+BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
+serial_has many2 "kept"
+for f in many many2; do
+  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
+
 # selfhost: the compiler on the disk compiles hello, then itself; the copy it
 # makes in jiro is the same file as the one built on the host.
 # shellcheck disable=SC2046
@@ -530,7 +573,7 @@ serial_has selfhost "Hello jiro"
 n=$(grep -c "^same$" build/selfhost.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in jiro is the same as jlc built on the host"
 else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
-serial_has selfhost "notes.txt  pictures/  welcome.txt  hi.jx  j2.jx"
+serial_has selfhost "downloads/  hi.jx  j2.jx  notes.txt  pictures/  welcome.txt"
 if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
 
 # tasks: several programs at once.
