@@ -32,3 +32,4 @@ pub mod sha256;
 pub mod taskbar;
 pub mod tasks;
 pub mod usb;
+pub mod x509;
