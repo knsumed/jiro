@@ -536,7 +536,8 @@ fn mozilla_roots() {
     println!("roots.der: {n} certificates, {parsed} parse");
     assert_eq!(n, 117);
     assert_eq!(all.iter().map(|c| c.len()).sum::<usize>(), ROOTS.len());
-    assert!(parsed >= 110, "{parsed}");
+    // All but the one with a P-521 key.
+    assert_eq!(parsed, 116);
     // Our chain with all of them plus ours.
     all.push(ROOT);
     assert_eq!(v(&[LEAF, INTER], &all, "test.jiro", NOW), Ok(()));

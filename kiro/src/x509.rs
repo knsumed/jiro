@@ -151,7 +151,13 @@ fn parse_any(der: &[u8], root: bool) -> Option<Cert<'_>> {
     if alg != outer_alg {
         return None;
     }
-    let sig_alg = sig_alg(alg)?;
+    // A root's own signature is never checked (it is trusted as it is), so
+    // one signed with an algorithm we refuse (SHA-1) still anchors chains.
+    let sig_alg = match sig_alg(alg) {
+        Some(a) => a,
+        None if root => SigAlg::RsaPkcs1(Hash::Sha256),
+        None => return None,
+    };
     let issuer = whole(&mut t, SEQUENCE)?;
     let mut validity = Reader::new(t.get(SEQUENCE)?);
     let not_before = time(validity.read()?)?;
