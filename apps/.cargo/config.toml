@@ -1,0 +1,8 @@
+# Programs run on jiro: no OS under them, no SSE (kiro keeps only the x87
+# registers between tasks), code at a fixed address (jrt's link.ld, found
+# through jrt's build script), nothing relocated when loaded.
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-Tjrt.ld", "-C", "link-arg=--no-pie"]

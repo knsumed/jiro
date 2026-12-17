@@ -234,3 +234,13 @@ fn a_file_cut_in_a_character_keeps_its_start() {
     assert_eq!(c.edge, Edge::Top);
     assert!(c.rounded);
 }
+
+#[test]
+fn the_browser_keeps_its_name_in_the_file() {
+    let c = Config::parse(b"taskbar 1\npinned tabi jyu\n");
+    assert_eq!(c.pinned(), &[Item::Browser, Item::Jyu]);
+    let mut out = [0u8; FILE_MAX];
+    let n = c.write(&mut out);
+    let text = core::str::from_utf8(&out[..n]).unwrap();
+    assert!(text.contains("pinned browser jyu"), "{text}");
+}

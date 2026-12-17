@@ -32,8 +32,10 @@ fn scancode(u: u8) -> u16 {
         0x39 => 0x3A,                             // caps lock
         0x64 => 0x56,                             // < > (ISO, by left Shift)
         0x4A => 0xE047,                           // home
+        0x4B => 0xE049,                           // page up
         0x4C => 0xE053,                           // delete
         0x4D => 0xE04F,                           // end
+        0x4E => 0xE051,                           // page down
         0x4F => 0xE04D,                           // right
         0x50 => 0xE04B,                           // left
         0x51 => 0xE050,                           // down
@@ -96,11 +98,14 @@ pub fn repeat(k: u8, out: &mut impl FnMut(u8)) {
 }
 
 /// A PS/2 packet for a boot mouse report: buttons, x, y (down is
-/// positive in USB, up in PS/2).
-pub fn mouse(report: &[u8]) -> [u8; 3] {
+/// positive in USB, up in PS/2), and with `wheel` a fourth byte from the
+/// report's fourth, if it has one (the wheel: positive up in USB, down in
+/// PS/2; 4 bits). Returns the bytes and how many to send.
+pub fn mouse(report: &[u8], wheel: bool) -> ([u8; 4], usize) {
     let buttons = report.first().copied().unwrap_or(0) & 0b111;
     let dx = report.get(1).copied().unwrap_or(0) as i8 as i16;
     let dy = -(report.get(2).copied().unwrap_or(0) as i8 as i16);
+    let dz = -(report.get(3).copied().unwrap_or(0) as i8 as i16);
     let mut b0 = 0x08 | buttons;
     if dx < 0 {
         b0 |= 0x10;
@@ -108,7 +113,8 @@ pub fn mouse(report: &[u8]) -> [u8; 3] {
     if dy < 0 {
         b0 |= 0x20;
     }
-    [b0, dx as u8, dy as u8]
+    let z = dz.clamp(-8, 7) as u8 & 0x0F;
+    ([b0, dx as u8, dy as u8, z], if wheel { 4 } else { 3 })
 }
 
 #[cfg(test)]

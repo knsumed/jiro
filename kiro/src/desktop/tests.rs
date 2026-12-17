@@ -175,11 +175,115 @@ fn moving_with_the_button_down_keeps_clicking() {
     assert_eq!(d.pointer(c.x + 3, c.y + 7, true, false, 0), Action::Click { id: b, x: 3, y: 7 });
     assert_eq!(d.pointer(c.x + 4, c.y + 9, true, false, 0), Action::DragTo { id: b, x: 4, y: 9 });
     assert_eq!(d.pointer(c.x - 20, c.y + 9, true, false, 0), Action::None, "outside the content");
-    assert_eq!(d.pointer(c.x + 5, c.y + 9, false, false, 0), Action::None, "released");
-    assert_eq!(d.pointer(c.x + 6, c.y + 9, false, false, 0), Action::None);
+    assert_eq!(d.pointer(c.x + 5, c.y + 9, false, false, 0), Action::Release { id: b, x: 5, y: 9 });
+    assert_eq!(d.pointer(c.x + 6, c.y + 9, false, false, 0), Action::Move { id: b, x: 6, y: 9 });
     // A press outside does not draw when moved inside.
     d.pointer(5, 5, true, false, 0);
     assert_eq!(d.pointer(c.x + 6, c.y + 9, true, false, 0), Action::None);
+}
+
+#[test]
+fn a_release_outside_the_content_is_still_told() {
+    let (mut d, _, b) = two();
+    let c = d.get(b).unwrap().content();
+    d.pointer(c.x + 3, c.y + 7, true, false, 0);
+    assert_eq!(d.pointer(c.x - 20, c.y - 30, false, false, 0), Action::Release { id: b, x: -20, y: -30 });
+    // Released once only; outside any content no move is told.
+    assert_eq!(d.pointer(c.x - 20, c.y - 30, false, false, 0), Action::None);
+}
+
+#[test]
+fn moves_go_to_the_content_under_the_pointer() {
+    let (mut d, a, b) = two();
+    let (ca, cb) = (d.get(a).unwrap().content(), d.get(b).unwrap().content());
+    assert_eq!(d.pointer(cb.x + 1, cb.y + 2, false, false, 0), Action::Move { id: b, x: 1, y: 2 });
+    // Where b covers a, the move is b's; where only a is, a's.
+    let only_a = (ca.x + 1..ca.right()).find(|&x| !d.get(b).unwrap().frame.contains(x, ca.y + 1)).unwrap();
+    assert_eq!(d.pointer(only_a, ca.y + 1, false, false, 0), Action::Move { id: a, x: only_a - ca.x, y: 1 });
+    // Not over a title bar, nor with the menu open.
+    let t = d.get(b).unwrap().title_bar();
+    assert_eq!(d.pointer(t.x + 30, t.y + 5, false, false, 0), Action::None);
+    let (jx, jy) = centre(jiro_button());
+    click(&mut d, jx, jy, 0);
+    assert!(d.menu_open);
+    assert_eq!(d.pointer(cb.right() - 2, cb.bottom() - 2, false, false, 0), Action::None);
+}
+
+#[test]
+fn the_wheel_goes_to_the_content_under_the_pointer() {
+    let (mut d, a, b) = two();
+    let cb = d.get(b).unwrap().content();
+    d.pointer(cb.x + 1, cb.y + 1, false, false, 0);
+    assert_eq!(d.wheel(2), Action::Wheel { id: b, dz: 2 });
+    assert_eq!(d.wheel(0), Action::None);
+    // Under the pointer, even when another window has the keys.
+    let ca = d.get(a).unwrap().content();
+    let only_a = (ca.x + 1..ca.right()).find(|&x| !d.get(b).unwrap().frame.contains(x, ca.y + 1)).unwrap();
+    d.pointer(only_a, ca.y + 1, false, false, 0);
+    assert_eq!(d.focused(), Some(b));
+    assert_eq!(d.wheel(-1), Action::Wheel { id: a, dz: -1 });
+    // Not over the taskbar or a title bar.
+    let (tx, ty) = centre(taskbar());
+    d.pointer(tx, ty, false, false, 0);
+    assert_eq!(d.wheel(1), Action::None);
+    let t = d.get(b).unwrap().title_bar();
+    d.pointer(t.x + 30, t.y + 5, false, false, 0);
+    assert_eq!(d.wheel(1), Action::None);
+}
+
+#[test]
+fn program_windows_are_clamped_to_the_screen() {
+    let d = Desktop::new();
+    assert_eq!(d.app_size(1200, 720), Some((1200, 720)), "1280x800 holds 1200x720");
+    assert_eq!(d.app_size(320, 240), Some((320, 240)));
+    assert_eq!(d.app_size(1201, 720), None);
+    assert_eq!(d.app_size(1200, 721), None);
+    assert_eq!(d.app_size(119, 100), None);
+    assert_eq!(d.app_size(200, 15), None);
+    assert_eq!(d.app_size(-5, 100), None);
+    set_size(800, 600);
+    let d = Desktop::new();
+    let work = d.layout().work;
+    let got = d.app_size(1200, 720).unwrap();
+    assert_eq!(got, (work.w - 2, work.h - TITLE_H - 3), "the largest that fits");
+    assert_eq!(d.app_size(640, 480), Some((640, 480)));
+    // A 1200x720 window is placed where all of it shows.
+    let mut d = Desktop::new();
+    let id = d.add(Owner::Task(3), Kind::Browser, "tabi", got.0, got.1).unwrap();
+    let f = d.get(id).unwrap().frame;
+    assert!(work.contains(f.x, f.y) && f.right() <= work.right() && f.bottom() <= work.bottom(), "{f:?} in {work:?}");
+    set_size(W, H);
+}
+
+#[test]
+fn tabi_is_in_the_menu_and_its_window_has_the_browser_launcher() {
+    assert!(!Item::Browser.later());
+    let i = APPS.iter().position(|a| a.0 == Item::Browser).unwrap();
+    assert_eq!((APPS[i].1, APPS[i].2), ("tabi", "web browser"));
+    let mut d = d0();
+    let (jx, jy) = centre(jiro_button());
+    click(&mut d, jx, jy, 0);
+    let (x, y) = centre(app_row(i));
+    assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Browser));
+    let id = d.add(Owner::Task(5), Kind::Browser, "tabi", 640, 400).unwrap();
+    assert!(d.slot_windows(Slot::App(Item::Browser)).any(|w| w.id == id));
+}
+
+#[test]
+fn event_encodings() {
+    use crate::keyboard::Key;
+    assert_eq!(event::key(Key::Char('a')), 1 << 32 | 97);
+    assert_eq!(event::key(Key::Escape), 1 << 32 | 27);
+    assert_eq!(event::key(Key::PageUp), 1 << 32 | 0x106);
+    assert_eq!(event::key(Key::PageDown), 1 << 32 | 0x107);
+    assert_eq!(event::key(Key::Home), 1 << 32 | 0x104);
+    assert_eq!(event::at(event::CLICK, 10, 20), 2 << 32 | 10 << 16 | 20);
+    assert_eq!(event::at(event::RELEASE, -1, -2), 6 << 32 | 0xFFFF << 16 | 0xFFFE);
+    assert_eq!(event::at(event::MOVE, 1199, 719), 7 << 32 | 1199 << 16 | 719);
+    assert_eq!(event::wheel(1), 5 << 32 | 1);
+    assert_eq!(event::wheel(-3), 5 << 32 | 0xFFFF_FFFD);
+    assert_eq!(event::close(), 3 << 32);
+    assert_eq!(event::kind(event::wheel(-3)), event::WHEEL);
 }
 
 #[test]

@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 mkdir -p build
 
 # Data disk: root/ plus programs/*.jl compiled into /jiro/system/programs and
-# their sources in /jiro/system/source. The compiler is jlc itself (stage 1,
+# their sources in /jiro/system/source, and the Rust programs of apps/. The compiler is jlc itself (stage 1,
 # programs/jlc.jl), started from the committed seed bootstrap/jlc.jx and run
 # on the host by jxrun: seed -> jlc2 -> jlc3, and jlc2 must equal jlc3.
 cc -O2 -Wall -o build/jxrun tools/jxrun.c
@@ -24,6 +24,8 @@ for src in programs/*.jl; do
   build/jxrun build/jlc3.jx "$src" "build/root/jiro/system/programs/$(basename "$src" .jl).jx"
   cp "$src" build/root/jiro/system/source/
 done
+# The programs written in Rust (apps/*, on jrt).
+tools/build-apps.sh build/root/jiro/system/programs
 
 IMG=${IMG:-build/jiro.img}
 features=()

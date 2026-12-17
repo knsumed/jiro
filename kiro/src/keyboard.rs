@@ -16,6 +16,9 @@ pub enum Key {
     Right,
     Home,
     End,
+    PageUp,
+    PageDown,
+    Escape,
     CtrlC,
     CtrlL,
 }
@@ -78,6 +81,8 @@ impl Decoder {
                 0x4D => Some(Key::Right),
                 0x47 => Some(Key::Home),
                 0x4F => Some(Key::End),
+                0x49 => Some(Key::PageUp),
+                0x51 => Some(Key::PageDown),
                 0x53 => Some(Key::Delete),
                 0x1C => Some(Key::Enter), // keypad Enter
                 _ => None,
@@ -85,6 +90,7 @@ impl Decoder {
         }
 
         match code {
+            0x01 => return Some(Key::Escape),
             0x0E => return Some(Key::Backspace),
             0x0F => return Some(Key::Tab),
             0x1C => return Some(Key::Enter),
@@ -164,7 +170,7 @@ mod tests {
     #[test]
     fn releases_are_ignored() {
         let mut d = Decoder::new();
-        assert_eq!(press(&mut d, &[0x24 | 0x80, 0x9C, 0xFF, 0x00, 0x01]), vec![]);
+        assert_eq!(press(&mut d, &[0x24 | 0x80, 0x9C, 0xFF, 0x00, 0x81]), vec![]);
     }
 
     #[test]
@@ -176,6 +182,8 @@ mod tests {
         );
         use Key::*;
         assert_eq!(keys, vec![Up, Down, Left, Right, Home, End, Delete]);
+        // Page Up, Page Down (and their releases), Escape.
+        assert_eq!(press(&mut d, &[0xE0, 0x49, 0xE0, 0xC9, 0xE0, 0x51, 0xE0, 0xD1, 0x01, 0x81]), vec![PageUp, PageDown, Escape]);
         // The byte after a prefix is not read as a plain key.
         assert_eq!(press(&mut d, &[0xE0, 0x1C]), vec![Key::Enter]);
     }

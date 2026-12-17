@@ -17,8 +17,8 @@
 #define BASE 0x40000000UL
 #define STACK_TOP 0x41000000UL
 #define HEAP 0x42000000UL
-#define HEAP_MAX (32UL << 20)
-#define MAX_IMAGE (1UL << 20)
+#define HEAP_MAX (64UL << 20)
+#define MAX_IMAGE (8UL << 20)
 
 static uint64_t heap_next = HEAP;
 static uint64_t args_text;

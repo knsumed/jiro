@@ -1,0 +1,9 @@
+[package]
+name = "jrt"
+version = "0.1.0"
+edition = "2021"
+description = "jrt: what a Rust program needs to run on jiro (entry, syscalls, memory, panic, windows, network)"
+license = "MIT"
+build = "build.rs"
+
+[dependencies]

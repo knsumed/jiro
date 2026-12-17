@@ -9,9 +9,13 @@ pub const MAGIC: [u8; 4] = *b"JX\x01\x00";
 pub const HEADER_SIZE: usize = 32;
 pub const BASE: u64 = 0x4000_0000;
 pub const STACK_TOP: u64 = 0x4100_0000;
-pub const MAX_IMAGE: u32 = 1 << 20;
+/// Image and zeroed bytes together (Rust programs such as tabi are big).
+pub const MAX_IMAGE: u32 = 8 << 20;
 pub const MAX_STACK: u32 = 1 << 20;
 pub const DEFAULT_STACK: u32 = 64 << 10;
+
+// The largest image and the largest stack never meet.
+const _: () = assert!(BASE + MAX_IMAGE as u64 + MAX_STACK as u64 <= STACK_TOP);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Header {

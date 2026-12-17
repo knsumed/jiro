@@ -7,6 +7,7 @@
 //! rectangle and redraws it, and acts on the returned `Action`.
 
 pub mod draw;
+pub mod event;
 
 use crate::gfx::Rect;
 use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
@@ -74,6 +75,13 @@ pub const KEEP_VISIBLE: i32 = 24;
 
 pub const MENU_W: i32 = 400;
 
+/// Programs' windows: their content is at least this, at most this (and
+/// never more than fits above the taskbar).
+pub const APP_MIN_W: i32 = 120;
+pub const APP_MIN_H: i32 = 16;
+pub const APP_MAX_W: i32 = 1200;
+pub const APP_MAX_H: i32 = 720;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Jyu,
@@ -88,6 +96,8 @@ pub enum Kind {
     App,
     /// The settings window, drawn by kiro.
     Settings,
+    /// tabi, the web browser.
+    Browser,
 }
 
 #[derive(Clone, Copy)]
@@ -173,7 +183,7 @@ pub enum Item {
 impl Item {
     /// Not there yet: shown in grey, does nothing.
     pub fn later(self) -> bool {
-        matches!(self, Item::Files | Item::Edit | Item::Browser)
+        matches!(self, Item::Files | Item::Edit)
     }
 }
 
@@ -182,7 +192,7 @@ pub const APPS: [(Item, &str, &str); 6] = [
     (Item::Jyu, "jyu", "jsh sessions"),
     (Item::Paint, "paint", "draw"),
     (Item::Edit, "edit", "later"),
-    (Item::Browser, "browser", "later"),
+    (Item::Browser, "tabi", "web browser"),
     (Item::Settings, "settings", "system settings"),
 ];
 pub const PLACES: [(Item, &str); 2] = [(Item::Home, "home"), (Item::System, "system")];
@@ -289,6 +299,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::Paint => Some(Item::Paint),
         Kind::App => None,
         Kind::Settings => Some(Item::Settings),
+        Kind::Browser => Some(Item::Browser),
     }
 }
 
@@ -377,6 +388,13 @@ pub enum Action {
     Click { id: u32, x: i32, y: i32 },
     /// A move while the button that clicked there stays down (drawing).
     DragTo { id: u32, x: i32, y: i32 },
+    /// The left button went up after a click in `id`'s content (the
+    /// pointer may be outside it by then).
+    Release { id: u32, x: i32, y: i32 },
+    /// The pointer moved over `id`'s content with no button down.
+    Move { id: u32, x: i32, y: i32 },
+    /// The wheel turned over `id`'s content: clicks, positive down.
+    Wheel { id: u32, dz: i32 },
     /// The close button: the owner decides (`remove` takes the window away).
     Close(u32),
     Open(Item),
@@ -561,7 +579,8 @@ impl Desktop {
             // The settings in the middle of the work area.
             (_, Kind::Settings) => ((work.w - fw).max(0) / 2, (work.h - fh).max(0) / 2),
             (Owner::Jyu, _) => (300, 57),
-            (Owner::Task(_), _) => (160 + 32 * k, 90 + 32 * k),
+            // Cascaded, but a big window moves up and left to fit.
+            (Owner::Task(_), _) => ((160 + 32 * k).min(work.w - fw).max(0), (90 + 32 * k).min(work.h - fh).max(0)),
         };
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
@@ -574,6 +593,42 @@ impl Desktop {
         self.damage(self.windows[slot].unwrap().area());
         self.damage_bar();
         Some(id)
+    }
+
+    /// The content size a program's window gets when it asks for `w` x
+    /// `h`: `None` under the minimum or over the maximum, else as asked but
+    /// no larger than the work area (the screen less the taskbar) holds,
+    /// and never under the minimum.
+    pub fn app_size(&self, w: i64, h: i64) -> Option<(i32, i32)> {
+        if !(APP_MIN_W as i64..=APP_MAX_W as i64).contains(&w) || !(APP_MIN_H as i64..=APP_MAX_H as i64).contains(&h) {
+            return None;
+        }
+        let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
+        let (fit_w, fit_h) = (work.w - 2, work.h - TITLE_H - 3);
+        Some(((w as i32).min(fit_w).max(APP_MIN_W), (h as i32).min(fit_h).max(APP_MIN_H)))
+    }
+
+    /// The wheel turned `dz` clicks (positive down) with the pointer where
+    /// it is: for the window whose content is under it, unless a menu is
+    /// open or the taskbar is under it.
+    pub fn wheel(&self, dz: i32) -> Action {
+        let (x, y) = self.pointer;
+        if dz == 0 || self.menu_open || self.popup.is_some() || self.editing || self.drag.is_some() {
+            return Action::None;
+        }
+        let l = self.layout();
+        if l.shown && l.bar.contains(x, y) {
+            return Action::None;
+        }
+        match self.content_at(x, y) {
+            Some(w) => Action::Wheel { id: w.id, dz },
+            None => Action::None,
+        }
+    }
+
+    /// The window on top at `x, y`, if that point is in its content.
+    fn content_at(&self, x: i32, y: i32) -> Option<&Window> {
+        self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().filter(|w| w.content().contains(x, y))
     }
 
     /// Like `add`, but the new window goes just below the top one, so it
@@ -767,6 +822,7 @@ impl Desktop {
     fn pointer_at(&mut self, x: i32, y: i32, left: bool, right: bool) -> Action {
         self.pointer = (x, y);
         let pressed = left && !self.left;
+        let released = !left && self.left;
         let right_pressed = right && !self.right;
         self.left = left;
         self.right = right;
@@ -795,7 +851,19 @@ impl Desktop {
             return self.right_press(x, y);
         }
         if !left {
-            self.held = None;
+            if let Some(w) = self.held.take().and_then(|id| self.get(id)).filter(|_| released) {
+                let c = w.content();
+                return Action::Release { id: w.id, x: x - c.x, y: y - c.y };
+            }
+        }
+        if !pressed && !left && !right && !self.menu_open && self.popup.is_none() {
+            let l = self.layout();
+            if !(l.shown && l.bar.contains(x, y)) {
+                if let Some(w) = self.content_at(x, y) {
+                    let c = w.content();
+                    return Action::Move { id: w.id, x: x - c.x, y: y - c.y };
+                }
+            }
         }
         if !pressed {
             if let Some(w) = self.held.and_then(|id| self.get(id)).filter(|w| !w.minimized) {

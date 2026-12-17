@@ -185,6 +185,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     let (w, h) = kiro::desktop::size();
     let _ = match graphics {
+        (true, true) if arch::ps2mouse::four_bytes() => writeln!(log, "screen: {}x{}\nmouse: PS/2 with a wheel", w, h),
         (true, true) => writeln!(log, "screen: {}x{}\nmouse: PS/2", w, h),
         (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", w, h),
         _ if in_cells => writeln!(log, "screen: none"),
