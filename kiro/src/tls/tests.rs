@@ -133,6 +133,11 @@ fn arr(v: Vec<u8>) -> [u8; 32] {
 const SH_RECORD: (&[&str], &str) = (&["{server}  send handshake record:"], "complete record");
 const FLIGHT: &[&str] = &["construct a Finished handshake message", "{server}  send handshake record:"];
 
+/// Our Finished record, as the trace has it.
+fn client_finished() -> Vec<u8> {
+    rfc(&["{client}  construct a Finished", "{client}  send handshake record:"], "complete record")
+}
+
 fn client_hello() -> Vec<u8> {
     rfc(&["construct a ClientHello"], "ClientHello")
 }
@@ -253,7 +258,7 @@ fn rfc8448_handshake() {
     assert_eq!(c.input(&flight, &[]), flight.len());
     assert_eq!(c.state(), State::Open);
     // Our Finished, byte for byte (no session id: no ChangeCipherSpec).
-    assert_eq!(drain(&mut c), rfc(&["{client}  construct a Finished", "{client}  send handshake record:"], "complete record"));
+    assert_eq!(drain(&mut c), client_finished());
 
     // Application data, both ways.
     let payload = rfc(&["{client}  send application_data record:"], "payload");
@@ -296,7 +301,7 @@ fn handshake_messages_across_records() {
             c.input(&[b], &[]);
         }
         assert_eq!(c.state(), State::Open, "{size}");
-        assert_eq!(drain(&mut c), rfc(&["{client}  construct a Finished", "{client}  send handshake record:"], "complete record"));
+        assert_eq!(drain(&mut c), client_finished());
     }
 }
 
@@ -495,6 +500,24 @@ fn unexpected_records_and_messages() {
         feed(&mut c, &rec, &[]);
         assert!(failed(&c), "{name}");
     }
+    // A handshake message cut by another record type.
+    for other in [vec![21, 3, 3, 0, 2, 1, 0], vec![20, 3, 3, 0, 1, 1]] {
+        let mut c = rfc_client();
+        let sh = rfc(SH_RECORD.0, SH_RECORD.1);
+        let mut first = sh[..50].to_vec();
+        first[3..5].copy_from_slice(&45u16.to_be_bytes());
+        let mut rest = vec![22, 3, 3, 0, sh.len() as u8 - 50];
+        rest.extend_from_slice(&sh[50..]);
+        feed(&mut c, &first, &[]);
+        feed(&mut c, &other, &[]);
+        feed(&mut c, &rest, &[]);
+        assert!(failed(&c), "{other:?}");
+    }
+    let mut c = rfc_open();
+    let mut s = new_keys(AES_128_GCM, &server_ap_secret());
+    feed(&mut c, &seal(&mut s, HANDSHAKE, &[4, 0, 0, 10, 1]), &[]);
+    feed(&mut c, &seal(&mut s, APPLICATION_DATA, b"cut"), &[]);
+    assert!(failed(&c));
     // Before the ServerHello.
     for rec in [
         vec![23, 3, 3, 0, 1, 0],
@@ -594,11 +617,13 @@ impl Drop for Server {
 }
 
 /// Starts `openssl s_server` with the fixture `leaf` (and `inter` as its
-/// chain when `chain`), for one connection. `mode`: -www, -WWW or -rev.
+/// chain when `chain`), for one connection, with the options `extra`;
+/// `stdin`: its input and output are pipes (else nothing).
 fn server(leaf: &str, chain: bool, extra: &[&str], stdin: bool) -> Server {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
-    let dir = std::env::temp_dir().join(format!("jiro-tls-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!("jiro-tls-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let st = Command::new("openssl")
         .args(["x509", "-inform", "DER", "-in", &format!("{FIXTURES}/inter.der"), "-out"])
@@ -908,7 +933,10 @@ fn openssl_corrupted_record() {
         assert!(n > 0);
         data.extend_from_slice(&buf[..n]);
     }
-    data[30000] ^= 0x20;
+    // 8 bytes: more than a record header, so some record's MAC breaks.
+    for b in &mut data[30000..30008] {
+        *b ^= 0xff;
+    }
     feed(&mut c, &data, &[]);
     assert_eq!(c.state(), State::Failed(Error::Failed));
 }
@@ -960,4 +988,65 @@ fn our_client_hello() {
     c.start("10.0.2.2", &[5; 64], 0);
     let ip = c.output().to_vec();
     assert_eq!(ip.len(), hello.len() - 9 - 9);
+}
+
+#[test]
+fn certificate_verify_schemes() {
+    use super::handshake::{scheme_alg, KEY_P256, KEY_P384, KEY_RSA};
+    use crate::crypto::Hash;
+    assert_eq!(scheme_alg(0x0403, KEY_P256), Some(SigAlg::Ecdsa(Hash::Sha256)));
+    assert_eq!(scheme_alg(0x0503, KEY_P384), Some(SigAlg::Ecdsa(Hash::Sha384)));
+    assert_eq!(scheme_alg(0x0804, KEY_RSA), Some(SigAlg::RsaPss(Hash::Sha256)));
+    assert_eq!(scheme_alg(0x0805, KEY_RSA), Some(SigAlg::RsaPss(Hash::Sha384)));
+    assert_eq!(scheme_alg(0x0806, KEY_RSA), Some(SigAlg::RsaPss(Hash::Sha512)));
+    // PKCS#1 never; the curve must match; PSS needs an RSA key.
+    for (scheme, kind) in [
+        (0x0401, KEY_RSA),
+        (0x0501, KEY_RSA),
+        (0x0601, KEY_RSA),
+        (0x0403, KEY_P384),
+        (0x0503, KEY_P256),
+        (0x0804, KEY_P256),
+        (0x0403, KEY_RSA),
+        (0x0809, KEY_RSA),
+        (0x0403, 0),
+    ] {
+        assert_eq!(scheme_alg(scheme, kind), None, "{scheme:04x} {kind}");
+    }
+}
+
+#[test]
+fn check_signatures() {
+    use crate::x509::Cert;
+    let root_key = Cert::parse(ROOT).unwrap().key;
+    let inter = Cert::parse(include_bytes!("../x509/testdata/inter.der")).unwrap();
+    let leaf = Cert::parse(include_bytes!("../x509/testdata/leaf.der")).unwrap();
+    let pss = Cert::parse(include_bytes!("../x509/testdata/pss.der")).unwrap();
+    let p384 = Cert::parse(include_bytes!("../x509/testdata/p384.der")).unwrap();
+    // RSA PKCS#1, RSA-PSS, ECDSA with SHA-256 and SHA-384.
+    assert!(check(&root_key, inter.sig_alg, inter.tbs, inter.sig));
+    assert!(check(&root_key, pss.sig_alg, pss.tbs, pss.sig));
+    assert!(check(&inter.key, leaf.sig_alg, leaf.tbs, leaf.sig));
+    assert!(check(&inter.key, p384.sig_alg, p384.tbs, p384.sig));
+    // A changed byte, the wrong key, the wrong algorithm.
+    let mut tbs = leaf.tbs.to_vec();
+    tbs[10] ^= 1;
+    assert!(!check(&inter.key, leaf.sig_alg, &tbs, leaf.sig));
+    assert!(!check(&root_key, leaf.sig_alg, leaf.tbs, leaf.sig));
+    assert!(!check(&inter.key, SigAlg::RsaPkcs1(crate::crypto::Hash::Sha256), leaf.tbs, leaf.sig));
+    assert!(!check(&root_key, SigAlg::RsaPss(crate::crypto::Hash::Sha256), inter.tbs, inter.sig));
+}
+
+#[test]
+fn mozilla_roots() {
+    let mut n = 0;
+    let mut parsed = 0;
+    crate::x509::each_cert(ROOTS, |c| {
+        n += 1;
+        if crate::x509::Cert::parse(c).is_some() {
+            parsed += 1;
+        }
+    });
+    assert_eq!(n, 117);
+    assert!(parsed > 100, "{parsed}");
 }
