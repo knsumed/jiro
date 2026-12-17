@@ -10,5 +10,6 @@
 
 extern crate alloc;
 
+pub mod blocker;
 pub mod dom;
 pub mod style;
