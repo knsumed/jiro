@@ -250,7 +250,8 @@ impl Client {
         }
         let mut done = 0;
         while done < plain.len() {
-            let free = (OUT - RESERVE - self.out.len).saturating_sub(5 + 17);
+            // A KeyUpdate may have gone into the reserve: then nothing is free.
+            let free = (OUT - RESERVE).saturating_sub(self.out.len).saturating_sub(5 + 17);
             if free == 0 {
                 break;
             }

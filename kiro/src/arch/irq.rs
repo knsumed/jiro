@@ -97,12 +97,14 @@ extern "C" fn kiro_irq_timer(frame: *const u64) {
     pic::eoi();
     // SAFETY: the stub passes the CPU's interrupt frame: rip, then cs.
     let cs = unsafe { *frame.add(1) };
+    crate::rng::stir(0, false);
     crate::sched::on_tick(cs & 3 == 3);
 }
 
 /// Queues a keyboard byte (set 1 scancode), from the PS/2 interrupt or
 /// from USB. Interrupts must be off. A full queue drops the byte.
 pub fn push_scancode(b: u8) {
+    crate::rng::stir(b as u64, true);
     unsafe {
         let next = (TAIL + 1) % QUEUE_SIZE;
         if next != HEAD {
@@ -114,6 +116,7 @@ pub fn push_scancode(b: u8) {
 
 /// Queues a mouse byte (PS/2 packets), likewise.
 pub fn push_mouse_byte(b: u8) {
+    crate::rng::stir(b as u64, true);
     unsafe {
         let next = (MOUSE_TAIL + 1) % QUEUE_SIZE;
         if next != MOUSE_HEAD {

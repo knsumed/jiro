@@ -24,5 +24,5 @@ sound=()
 if [ -n "$audio" ] && [ "$audio" != off ]; then
   sound=(-audiodev "$audio,id=snd" -device AC97,audiodev=snd)
 fi
-exec qemu-system-x86_64 -drive format=raw,file=build/jiro.img,index=0 \
+exec qemu-system-x86_64 -cpu max -drive format=raw,file=build/jiro.img,index=0 \
   -drive format=raw,file="$DISK",index=1 -serial stdio "${display[@]}" "${sound[@]}"

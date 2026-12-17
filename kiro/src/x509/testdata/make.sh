@@ -18,6 +18,13 @@
 #   v1root        an RSA root with no extensions (version 1), 2025-2030; v1leaf by
 #                 it (version 1); v1child by it (version 3, 2025-2045)
 #   inter-old     inter's name and key, 2020-2021
+#   email-ca      CA by root whose extendedKeyUsage is emailProtection only;
+#                 email-ca-leaf by it (no EKU, test.jiro)
+#   email-leaf    by inter, EKU emailProtection; client-leaf: clientAuth;
+#                 any-leaf: anyExtendedKeyUsage (all test.jiro)
+#   nc-ca         CA by root with a non-critical nameConstraints (permitted
+#                 example.org); nc-leaf by it (test.jiro)
+# `./make.sh more` makes only these last ones, with the keys already here.
 set -euo pipefail
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
@@ -71,6 +78,26 @@ subjectAltName = DNS:other.jiro
 basicConstraints = critical, CA:FALSE
 subjectAltName = DNS:test.jiro
 1.3.6.1.4.1.55555.1 = critical, ASN1:UTF8String:unknown
+[ email_ca ]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+extendedKeyUsage = emailProtection
+[ email_leaf ]
+basicConstraints = critical, CA:FALSE
+extendedKeyUsage = emailProtection
+subjectAltName = DNS:test.jiro
+[ client_leaf ]
+basicConstraints = critical, CA:FALSE
+extendedKeyUsage = clientAuth
+subjectAltName = DNS:test.jiro
+[ any_leaf ]
+basicConstraints = critical, CA:FALSE
+extendedKeyUsage = anyExtendedKeyUsage
+subjectAltName = DNS:test.jiro
+[ nc_ca ]
+basicConstraints = critical, CA:TRUE
+keyUsage = critical, keyCertSign, cRLSign
+nameConstraints = permitted;DNS:example.org
 CNF
 touch "$tmp/index.txt"
 echo 1000 > "$tmp/serial"
@@ -93,6 +120,22 @@ sign() {
 
 Y25=20250101000000Z
 Y45=20450101000000Z
+
+more() {
+  ec email-ca P-256;  sign email-ca "/O=jiro/CN=jiro mail only" root email_ca $Y25 $Y45
+  ec email-ca-leaf P-256; sign email-ca-leaf "/CN=test.jiro" email-ca testname $Y25 $Y45
+  ec email-leaf P-256; sign email-leaf "/CN=test.jiro" inter email_leaf $Y25 $Y45
+  ec client-leaf P-256; sign client-leaf "/CN=test.jiro" inter client_leaf $Y25 $Y45
+  ec any-leaf P-256;  sign any-leaf "/CN=test.jiro" inter any_leaf $Y25 $Y45
+  ec nc-ca P-256;     sign nc-ca "/O=jiro/CN=jiro example.org only" root nc_ca $Y25 $Y45
+  ec nc-leaf P-256;   sign nc-leaf "/CN=test.jiro" nc-ca testname $Y25 $Y45
+}
+if [ "${1:-}" = more ]; then
+  openssl x509 -inform der -in inter.der -out inter.pem
+  more
+  for f in *.pem; do [ "$f" = root.pem ] || rm -f "$f"; done
+  exit 0
+fi
 
 rsa root;        sign root "/O=jiro/CN=jiro test root" self root $Y25 20550101000000Z
 ec inter P-256;  sign inter "/O=jiro/CN=jiro test intermediate" root intermediate $Y25 $Y45
@@ -128,6 +171,8 @@ ec v1child P-256; sign v1child "/CN=test.jiro" v1root testname $Y25 $Y45
 # inter again (same name, same key), out of date.
 cp inter.key inter-old.key
 sign inter-old "/O=jiro/CN=jiro test intermediate" root intermediate 20200101000000Z 20210101000000Z
+
+more
 
 # Only root.pem stays as PEM (the PEM tests read it); the rest is DER.
 for f in *.pem; do [ "$f" = root.pem ] || rm -f "$f"; done

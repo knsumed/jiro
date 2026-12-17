@@ -40,6 +40,10 @@ const EXTRA_ROOTS: &str = "/jiro/system/certs.pem";
 const MAX_ROOTS: usize = 192;
 static mut ROOTS: [&[u8]; MAX_ROOTS] = [&[]; MAX_ROOTS];
 static mut BUILTIN: usize = 0;
+static mut COUNT: usize = 0;
+/// Handshakes going on: the table is only read again when there are none,
+/// so none sees it change under it.
+static mut HANDSHAKES: usize = 0;
 static mut PEM: [u8; 64 * 1024] = [0; 64 * 1024];
 static mut DER: [u8; 48 * 1024] = [0; 48 * 1024];
 
@@ -102,7 +106,11 @@ const FRAMES_PER_TICK: usize = 64;
 pub fn poll() {
     let (Some(card), Some(stack)) = (card(), stack()) else { return };
     let now = sched::now_ms();
-    card.receive(|f| stack.receive(f, now));
+    card.receive(|f| {
+        let head = f.get(..8).map_or(0, |h| u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]));
+        crate::rng::stir(head ^ f.len() as u64, true);
+        stack.receive(f, now)
+    });
     let mut out = [0u8; 1514];
     // This runs with interrupts off: whatever the stack wants, a bounded
     // number of frames per tick; the rest goes at the next one.
@@ -197,6 +205,13 @@ pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
 /// `connect_tls(host, port)`: a socket that speaks TLS 1.3, once the
 /// server's certificate checked out for `host`.
 pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
+    // The keys must not be guessable: with no working RDRAND, wait for the
+    // pool to have seen enough of the outside world.
+    if !crate::rng::strong() {
+        let mut log = crate::serial::Serial;
+        let _ = writeln!(log, "tls: random numbers too weak yet (no RDRAND); type or move the mouse");
+        return Err(Error::SecureFailed);
+    }
     let sock = connect(task, host, port)?;
     let i = sock as usize;
     let mut random = [0u8; 64];
@@ -208,6 +223,8 @@ pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     secure()[i] = true;
     ended_stream()[i] = false;
     let roots = roots();
+    // SAFETY: syscalls never run in the middle of each other.
+    unsafe { *addr_of_mut!(HANDSHAKES) += 1 };
     let r = wait(
         WAIT_MS,
         |st, now| {
@@ -224,6 +241,7 @@ pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
         },
         Err(Error::TimedOut),
     );
+    unsafe { *addr_of_mut!(HANDSHAKES) -= 1 };
     if let Err(e) = r {
         let s = Socket(i as u8);
         if let Some(st) = stack() {
@@ -232,7 +250,7 @@ pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
             st.abort(s);
         }
         owners()[i] = 0;
-        secure()[i] = false;
+        forget(i);
         return Err(e);
     }
     Ok(sock)
@@ -284,7 +302,17 @@ fn flush(st: &mut Stack, i: usize, now: u64) -> Result<(), Error> {
     Ok(())
 }
 
-/// The roots table, with the user's extra roots read again.
+/// Socket `i` stops using TLS; its client's keys and data are wiped.
+fn forget(i: usize) {
+    if secure()[i] {
+        // SAFETY: i < SOCKETS.
+        unsafe { Client::init_in_place((addr_of_mut!(CLIENTS) as *mut Client).add(i)) };
+    }
+    secure()[i] = false;
+}
+
+/// The roots table, with the user's extra roots read again when no
+/// handshake is going on.
 fn roots() -> &'static [&'static [u8]] {
     // SAFETY: only used from syscalls, which never run in the middle of
     // each other; a table handed out earlier is only read during this
@@ -303,6 +331,10 @@ fn roots() -> &'static [&'static [u8]] {
             });
             *builtin = n;
         }
+        let count = &mut *addr_of_mut!(COUNT);
+        if *addr_of_mut!(HANDSHAKES) > 0 {
+            return &table[..*count];
+        }
         let mut n = *builtin;
         let pem = &mut *addr_of_mut!(PEM);
         let len = crate::disk::files().read(EXTRA_ROOTS, 0, pem).unwrap_or(0).min(pem.len());
@@ -316,6 +348,7 @@ fn roots() -> &'static [&'static [u8]] {
             rest = tail;
             at += used.max(1);
         }
+        *count = n;
         &table[..n]
     }
 }
@@ -367,8 +400,9 @@ fn send_tls(i: usize, data: &[u8]) -> Result<u64, Error> {
     r.map(|()| done as u64)
 }
 
-/// `receive` on a TLS socket: plaintext, 0 at the end (close_notify, or
-/// the TCP stream ending).
+/// `receive` on a TLS socket: plaintext, 0 at the end (close_notify); the
+/// TCP stream ending without close_notify is Closed, so that a program can
+/// tell a page cut by someone in the middle from a whole one.
 fn receive_tls(i: usize, buf: &mut [u8]) -> Result<u64, Error> {
     let r = wait(
         WAIT_MS,
@@ -384,7 +418,7 @@ fn receive_tls(i: usize, buf: &mut [u8]) -> Result<u64, Error> {
                 tls::State::Closed => Poll::Ready(Ok(0)),
                 tls::State::Failed(_) => Poll::Ready(Err(Error::SecureFailed)),
                 _ if fault.is_some() => Poll::Ready(Err(fault.unwrap_or(Error::Closed))),
-                _ if ended_stream()[i] => Poll::Ready(Ok(0)),
+                _ if ended_stream()[i] => Poll::Ready(Err(Error::Closed)),
                 _ => Poll::Pending,
             }
         },
@@ -412,7 +446,7 @@ pub fn close(task: u32, sock: u64) {
         if secure()[i] {
             client(i).close();
             let _ = flush(stack, i, sched::now_ms());
-            secure()[i] = false;
+            forget(i);
         }
         stack.close(s, sched::now_ms());
         owners()[s.0 as usize] = 0;
@@ -444,7 +478,7 @@ pub fn ended(task: u32) {
         if *o == task {
             stack.abort(Socket(i as u8));
             *o = 0;
-            secure()[i] = false;
+            forget(i);
         }
     }
 }

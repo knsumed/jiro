@@ -80,7 +80,8 @@ boot() {
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
-    timeout 90 qemu-system-x86_64 "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
+    # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
+    timeout 90 qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
@@ -825,11 +826,15 @@ p_aes=$(free_port); serve "$p_aes" build/tls/leaf.pem "$t/leaf.key" build/tls/in
 p_old=$(free_port); serve "$p_old" build/tls/expired.pem "$t/expired.key" build/tls/inter.pem
 p_name=$(free_port); serve "$p_name" build/tls/wrongname.pem "$t/wrongname.key" build/tls/inter.pem
 p_self=$(free_port); serve "$p_self" build/tls/self.pem build/tls/self.key
+p_cut=$(free_port)
+python3 tests/net/tls-cut.py "$p_cut" build/tls/leaf.pem "$t/leaf.key" build/tls/inter.pem >/dev/null 2>&1 &
+servers+=($!)
 sleep 1
 # shellcheck disable=SC2046
 BOOT_WAIT=6 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tls $(keys \
   "run get https://10.0.2.2:$p_good/" "run get https://10.0.2.2:$p_good/ page.html" "run get https://10.0.2.2:$p_aes/" \
-  "run get https://10.0.2.2:$p_old/" "run get https://10.0.2.2:$p_name/" "run get https://10.0.2.2:$p_self/")
+  "run get https://10.0.2.2:$p_old/" "run get https://10.0.2.2:$p_name/" "run get https://10.0.2.2:$p_self/" \
+  "run get https://10.0.2.2:$p_cut/")
 kill "${servers[@]}" 2>/dev/null
 serial_has tls "New, TLSv1.3, Cipher is TLS_CHACHA20_POLY1305_SHA256"
 serial_has tls "New, TLSv1.3, Cipher is TLS_AES_128_GCM_SHA256"
@@ -837,7 +842,18 @@ serial_has tls "bytes saved in page.html"
 serial_has tls "get: certificate expired"
 serial_has tls "get: certificate is for another name"
 serial_has tls "get: certificate not trusted"
+serial_has tls "get: the page was cut short"
 if grep -q "kiro panic" build/tls.serial; then echo "FAIL [tls] unexpected panic"; ok=0; fi
+# tls-weak: a CPU with no RDRAND (qemu64): no TLS keys from a guessable
+# clock; the first connection is refused, plain HTTP still works.
+p_good2=$(free_port); serve "$p_good2" build/tls/leaf.pem "$t/leaf.key" build/tls/inter.pem
+sleep 1
+# shellcheck disable=SC2046
+BOOT_CPU=qemu64 BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tls-weak \
+  $(keys "run get https://10.0.2.2:$p_good2/")
+kill "${servers[@]}" 2>/dev/null
+serial_has tls-weak "tls: random numbers too weak yet (no RDRAND)"
+serial_has tls-weak "get: secure connection failed"
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

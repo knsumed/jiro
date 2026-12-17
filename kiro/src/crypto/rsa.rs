@@ -133,7 +133,9 @@ fn public(n: &[u8], e: &[u8], sig: &[u8], em: &mut [u8; MAX]) -> Option<(usize, 
         return None;
     }
     let e = e.iter().fold(0u64, |acc, &x| acc << 8 | x as u64);
-    if e < 3 || e & 1 == 0 {
+    // 65537 is what every root and nearly every server uses; a larger one
+    // would only let a hostile chain make each check slower.
+    if !(3..=65537).contains(&e) || e & 1 == 0 {
         return None;
     }
     let l = k.div_ceil(8);

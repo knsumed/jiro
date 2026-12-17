@@ -1050,3 +1050,18 @@ fn mozilla_roots() {
     assert_eq!(n, 117);
     assert!(parsed > 100, "{parsed}");
 }
+
+// From the security review of M15.
+
+#[test]
+fn write_after_a_key_update_in_a_full_output() {
+    let mut c = rfc_open();
+    let mut s = new_keys(AES_128_GCM, &server_ap_secret());
+    let big = vec![0u8; 100000];
+    assert!(c.write(&big).unwrap() > 0);
+    // The KeyUpdate answer goes into the room kept for it.
+    feed(&mut c, &seal(&mut s, HANDSHAKE, &[24, 0, 0, 1, 1]), &[]);
+    assert!(c.output().len() > OUT - RESERVE);
+    assert_eq!(c.write(b"x"), Ok(0), "nothing more until the output drains");
+    assert!(c.output().len() <= OUT);
+}

@@ -265,6 +265,10 @@ fn main() {
     let chunk: bytes = alloc(8192);
     let mut got: int = 0;
     let mut r: int = 1;
+    // A secure connection that ended with no close_notify: maybe cut by
+    // someone in the middle; only a length (or the last chunk) proves the
+    // page is whole.
+    let mut cut: bool = false;
     while r > 0 {
         if len(buf) - got < len(chunk) {
             if got >= MAX {
@@ -279,6 +283,10 @@ fn main() {
             buf = bigger;
         }
         r = receive(s, chunk);
+        if r == -5 && secure {
+            cut = true;
+            r = 0;
+        }
         if r < 0 {
             fail(why(r));
         }
@@ -326,7 +334,7 @@ fn main() {
         }
     } else {
         let want: int = content_length(buf, body);
-        if want >= 0 && got - body < want {
+        if (want >= 0 && got - body < want) || (want < 0 && cut) {
             fail("the page was cut short");
         }
         if want >= 0 && got - body > want {

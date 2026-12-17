@@ -242,8 +242,8 @@ impl Conn {
     fn forget(&mut self) {
         self.read.clear();
         self.write.clear();
-        self.secret.fill(0);
-        self.hs_secret.fill(0);
+        crate::crypto::wipe(&mut self.secret);
+        crate::crypto::wipe(&mut self.hs_secret);
     }
 
     /// Queues the ClientHello. `random`: 32 bytes of client random, then
@@ -412,12 +412,14 @@ impl Conn {
             return Err((Error::Failed, PROTOCOL_VERSION));
         }
         let share = share.ok_or((Error::Failed, MISSING_EXTENSION))?;
-        let shared = x25519::x25519(&self.secret, &share);
-        self.secret.fill(0);
-        if shared == [0; 32] {
+        let mut shared = x25519::x25519(&self.secret, &share);
+        crate::crypto::wipe(&mut self.secret);
+        // A low-order point from the server gives all zeros.
+        if ct_eq(&shared, &[0; 32]) {
             return Err((Error::Failed, ILLEGAL_PARAMETER));
         }
         self.hs_secret = keys::handshake_secret(&shared);
+        crate::crypto::wipe(&mut shared);
         self.suite = suite;
         Ok(())
     }
@@ -425,10 +427,12 @@ impl Conn {
     /// After the ServerHello: both directions take the handshake keys.
     fn handshake_keys(&mut self) {
         let h = self.hash();
-        let c = keys::derive_secret(&self.hs_secret, b"c hs traffic", &h);
-        let s = keys::derive_secret(&self.hs_secret, b"s hs traffic", &h);
+        let mut c = keys::derive_secret(&self.hs_secret, b"c hs traffic", &h);
+        let mut s = keys::derive_secret(&self.hs_secret, b"s hs traffic", &h);
         self.read.set(self.suite, &s);
         self.write.set(self.suite, &c);
+        crate::crypto::wipe(&mut c);
+        crate::crypto::wipe(&mut s);
         self.phase = Phase::Extensions;
     }
 
@@ -528,10 +532,11 @@ impl Conn {
         let h = self.hash();
         let mut master = keys::master_secret(&self.hs_secret);
         self.hs_secret.fill(0);
-        let c = keys::derive_secret(&master, b"c ap traffic", &h);
-        let s = keys::derive_secret(&master, b"s ap traffic", &h);
-        master.fill(0);
+        let mut c = keys::derive_secret(&master, b"c ap traffic", &h);
+        let mut s = keys::derive_secret(&master, b"s ap traffic", &h);
+        crate::crypto::wipe(&mut master);
         self.read.set(self.suite, &s);
+        crate::crypto::wipe(&mut s);
         let mut msg = [0u8; 36];
         msg[..4].copy_from_slice(&[FINISHED, 0, 0, 32]);
         msg[4..].copy_from_slice(&keys::finished(&self.write.secret, &h));
@@ -539,9 +544,11 @@ impl Conn {
         // before our second flight, when we sent a session id.
         let ccs_ok = self.sid_len == 0 || out.plain(super::CHANGE_CIPHER_SPEC, &[1], 0x0303);
         if !ccs_ok || !out.record(&mut self.write, HANDSHAKE, &msg) {
+            crate::crypto::wipe(&mut c);
             return self.fail(out, Error::Failed, INTERNAL_ERROR);
         }
         self.write.set(self.suite, &c);
+        crate::crypto::wipe(&mut c);
         self.phase = Phase::Open;
     }
 

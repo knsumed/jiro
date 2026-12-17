@@ -20,6 +20,16 @@ pub enum Hash {
     Sha512,
 }
 
+/// Zeroes a secret so that it does not stay in memory (volatile writes the
+/// compiler cannot drop because nothing reads them later).
+pub fn wipe(b: &mut [u8]) {
+    for x in b.iter_mut() {
+        // SAFETY: a valid, aligned &mut u8.
+        unsafe { core::ptr::write_volatile(x, 0) };
+    }
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 /// True if `a` and `b` are equal, in a time that depends only on their
 /// lengths.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {

@@ -979,3 +979,29 @@ fn huge_lengths_and_deep_nesting() {
     let indefinite = [0x30, 0x80].repeat(5000);
     poke(&indefinite);
 }
+
+// From the security review of M15.
+
+/// `verify` with the real signature checks.
+fn real(chain: &[&[u8]], roots: &[&[u8]]) -> Result<(), CertError> {
+    verify(chain, roots, "test.jiro", NOW, &crate::tls::check)
+}
+
+#[test]
+fn extended_key_usage_must_allow_servers() {
+    assert_eq!(real(&[LEAF, INTER], &[ROOT]), Ok(()), "serverAuth");
+    assert_eq!(real(&[fixture!("any-leaf"), INTER], &[ROOT]), Ok(()), "anyExtendedKeyUsage");
+    assert_eq!(real(&[fixture!("email-leaf"), INTER], &[ROOT]), Err(CertError::Untrusted), "emailProtection");
+    assert_eq!(real(&[fixture!("client-leaf"), INTER], &[ROOT]), Err(CertError::Untrusted), "clientAuth");
+    // A CA kept to mail cannot vouch for a server, whatever its leaf says.
+    let mail = [fixture!("email-ca-leaf"), fixture!("email-ca")];
+    assert_eq!(real(&mail, &[ROOT]), Err(CertError::Untrusted));
+}
+
+#[test]
+fn name_constraints_are_not_ignored() {
+    // Not critical, but a CA limited to example.org must not vouch for
+    // test.jiro: kiro does not check name constraints, so it refuses such
+    // CAs altogether.
+    assert_eq!(real(&[fixture!("nc-leaf"), fixture!("nc-ca")], &[ROOT]), Err(CertError::Untrusted));
+}

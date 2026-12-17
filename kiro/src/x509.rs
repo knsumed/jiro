@@ -58,6 +58,12 @@ pub struct Cert<'a> {
     pub key_cert_sign: Option<bool>,
     /// The contents of the subjectAltName GeneralNames, or empty.
     pub san: &'a [u8],
+    /// False if an extendedKeyUsage leaves out serverAuth (and
+    /// anyExtendedKeyUsage): a certificate for mail or for clients only.
+    pub server_auth: bool,
+    /// It has nameConstraints, which kiro does not check: such a CA is
+    /// never used.
+    pub name_constraints: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +101,10 @@ const SHA512: &[u8] = &[0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03];
 const BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x13];
 const KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x0f];
 const SUBJECT_ALT_NAME: &[u8] = &[0x55, 0x1d, 0x11];
+const NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
+const EXTENDED_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+const SERVER_AUTH: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01];
+const ANY_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25, 0x00];
 
 const SEQUENCE: u8 = 0x30;
 const INTEGER: u8 = 0x02;
@@ -183,6 +193,8 @@ fn parse_any(der: &[u8], root: bool) -> Option<Cert<'_>> {
         path_len: None,
         key_cert_sign: None,
         san: &[],
+        server_auth: true,
+        name_constraints: false,
     };
     if t.peek() == Some(0xa3) {
         if !v3 {
@@ -354,6 +366,18 @@ fn extensions<'a>(list: &'a [u8], c: &mut Cert<'a>) -> Option<()> {
                 c.key_cert_sign = Some(bytes.first().is_some_and(|b| b & 0x04 != 0));
             }
             SUBJECT_ALT_NAME => c.san = der::one(value, SEQUENCE)?,
+            EXTENDED_KEY_USAGE => {
+                let mut uses = Reader::new(der::one(value, SEQUENCE)?);
+                if uses.is_empty() {
+                    return None;
+                }
+                c.server_auth = false;
+                while !uses.is_empty() {
+                    let u = uses.get(OID)?;
+                    c.server_auth |= u == SERVER_AUTH || u == ANY_KEY_USAGE;
+                }
+            }
+            NAME_CONSTRAINTS => c.name_constraints = true,
             _ if critical => return None,
             _ => {}
         }
@@ -477,10 +501,15 @@ struct Step {
 /// is built from the leaf to a root, at most 6 certificates, with at most
 /// 64 signature checks in all. Every certificate but the root must be within
 /// its dates at `now`; intermediates must be CAs allowed to sign
-/// certificates, within their pathLen. Errors, first that applies: Bad,
+/// certificates, within their pathLen, with no nameConstraints (kiro does
+/// not check them) and an extendedKeyUsage, if any, that allows servers (as
+/// the leaf's must). Errors, first that applies: Bad,
 /// Untrusted, Expired, WrongHost.
 pub fn verify(chain: &[&[u8]], roots: &[&[u8]], host: &str, now: i64, check: Check) -> Result<(), CertError> {
     let leaf = chain.first().and_then(|d| Cert::parse(d)).ok_or(CertError::Bad)?;
+    if !leaf.server_auth {
+        return Err(CertError::Untrusted);
+    }
     // The root at the end of a path is not kept: 5 steps at most.
     let mut path = [Step { at: 0, next: 0, fresh: in_date(&leaf, now) }; MAX_PATH - 1];
     let mut depth = 0;
@@ -496,7 +525,7 @@ pub fn verify(chain: &[&[u8]], roots: &[&[u8]], host: &str, now: i64, check: Che
                 k += 1;
                 if let Some(root) = roots.get(cand) {
                     let Some(root) = parse_any(root, true) else { continue };
-                    if root.subject != cert.issuer {
+                    if root.subject != cert.issuer || root.name_constraints {
                         continue;
                     }
                     if budget == 0 {
@@ -518,7 +547,11 @@ pub fn verify(chain: &[&[u8]], roots: &[&[u8]], host: &str, now: i64, check: Che
                 }
                 let Some(c) = Cert::parse(chain[j]) else { continue };
                 // `depth` intermediates are below it.
-                let allowed = c.ca && c.key_cert_sign != Some(false) && c.path_len.is_none_or(|p| depth <= p as usize);
+                let allowed = c.ca
+                    && c.key_cert_sign != Some(false)
+                    && c.path_len.is_none_or(|p| depth <= p as usize)
+                    && c.server_auth
+                    && !c.name_constraints;
                 if c.subject != cert.issuer || !allowed {
                     continue;
                 }
