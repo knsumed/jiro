@@ -305,12 +305,17 @@ fn error_codes_and_messages() {
         Error::Closed,
         Error::BadArgument,
         Error::Busy,
+        Error::Untrusted,
+        Error::Expired,
+        Error::WrongHost,
+        Error::SecureFailed,
     ];
     for (i, e) in all.iter().enumerate() {
         assert_eq!(e.code(), -(i as i64) - 1);
     }
     assert_eq!(Error::NotFound.message(), "name not found");
     assert_eq!(Error::TimedOut.message(), "timed out");
+    assert_eq!(Error::SecureFailed.code(), -11);
 }
 
 #[test]

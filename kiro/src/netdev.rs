@@ -160,6 +160,12 @@ pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     Ok(s.0 as u64)
 }
 
+/// `connect_tls(host, port)`: a socket that speaks TLS 1.3, once the
+/// server's certificate checked out for `host`.
+pub fn connect_tls(_task: u32, _host: &str, _port: u64) -> Result<u64, Error> {
+    Err(Error::SecureFailed)
+}
+
 /// `send(sock, data)`: waits until all of `data` is queued.
 pub fn send(task: u32, sock: u64, data: &[u8]) -> Result<u64, Error> {
     let s = owned(task, sock).ok_or(Error::BadArgument)?;

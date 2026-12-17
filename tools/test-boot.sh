@@ -794,7 +794,7 @@ serial_has net "this came over tcp"
 serial_has net "39 bytes saved in got.txt"
 serial_has net "get: HTTP/1.0 404 File not found"
 serial_has net "get: name not found"
-serial_has net "get: https is not supported yet"
+serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
 if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
 # nonet: no card at all.

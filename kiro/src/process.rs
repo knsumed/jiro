@@ -45,6 +45,7 @@ pub const SYS_RECEIVE: u64 = 20;
 pub const SYS_CLOSE: u64 = 21;
 pub const SYS_PING: u64 = 22;
 pub const SYS_NET_STATUS: u64 = 23;
+pub const SYS_CONNECT_TLS: u64 = 24;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 32 << 20;
@@ -411,6 +412,10 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             None => Err(NetError::BadArgument),
         }),
         SYS_NET_STATUS => netdev::status() as u64,
+        SYS_CONNECT_TLS => net_result(match user_text(s, a1) {
+            Some(host) => netdev::connect_tls(sched::current_id(), host, a2),
+            None => Err(NetError::BadArgument),
+        }),
         SYS_YIELD => {
             sched::yield_now();
             0

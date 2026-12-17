@@ -22,7 +22,7 @@ use crate::process::{self, LoadError, Space};
 use crate::hajime;
 
 /// Kernel stack of each task (jsh uses the boot stack).
-const KSTACK_PAGES: u64 = 4;
+const KSTACK_PAGES: u64 = 8;
 const KSTACK_SIZE: u64 = KSTACK_PAGES * kiro::memory::PAGE;
 const MS_PER_TICK: u64 = 1000 / pit::HZ;
 

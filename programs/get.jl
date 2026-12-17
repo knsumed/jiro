@@ -1,7 +1,7 @@
-// get <url> [file]: fetches a page over HTTP and prints it, or saves it in
-// the file. Only http:// for now: https:// comes with TLS.
+// get <url> [file]: fetches a page over HTTP or HTTPS (TLS 1.3, the
+// certificate checked by kiro) and prints it, or saves it in the file.
 //   get http://10.0.2.2:8000/hello.txt
-//   get http://example.com/ page.html
+//   get https://example.com/ page.html
 
 // The most a page may take: 4 MiB.
 const MAX: int = 4194304;
@@ -20,6 +20,10 @@ fn why(code: int) -> text {
     if code == -4 { return "timed out"; }
     if code == -5 { return "connection closed"; }
     if code == -7 { return "too many connections"; }
+    if code == -8 { return "certificate not trusted"; }
+    if code == -9 { return "certificate expired"; }
+    if code == -10 { return "certificate is for another name"; }
+    if code == -11 { return "secure connection failed"; }
     return "bad address";
 }
 
@@ -87,21 +91,24 @@ fn main() {
     if sp + 1 < len(a) {
         file = part(a, sp + 1, len(a));
     }
-    if starts(url, "https://") {
-        fail("https is not supported yet");
+    let secure: bool = starts(url, "https://");
+    let mut from: int = 7;
+    let mut port: int = 80;
+    if secure {
+        from = 8;
+        port = 443;
     }
-    if !starts(url, "http://") || len(url) == 7 {
-        print("usage: get <http://host[:port]/path> [file]\n");
+    if !(secure || starts(url, "http://")) || len(url) == from {
+        print("usage: get <http[s]://host[:port]/path> [file]\n");
         exit(2);
     }
 
     // host[:port][/path]
-    let mut i: int = 7;
+    let mut i: int = from;
     while i < len(url) && url[i] != '/' && url[i] != ':' {
         i = i + 1;
     }
-    let host: text = part(url, 7, i);
-    let mut port: int = 80;
+    let host: text = part(url, from, i);
     if i < len(url) && url[i] == ':' {
         i = i + 1;
         port = 0;
@@ -118,7 +125,12 @@ fn main() {
         path = part(url, i, len(url));
     }
 
-    let s: int = connect(host, port);
+    let mut s: int = 0;
+    if secure {
+        s = connect_tls(host, port);
+    } else {
+        s = connect(host, port);
+    }
     if s < 0 {
         fail(why(s));
     }

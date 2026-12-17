@@ -34,6 +34,7 @@ const SYS_RECEIVE: i64 = 20;
 const SYS_CLOSE: i64 = 21;
 const SYS_PING: i64 = 22;
 const SYS_NET_STATUS: i64 = 23;
+const SYS_CONNECT_TLS: i64 = 24;
 /// Exit code of a program stopped by a bad index.
 pub const OUT_OF_BOUNDS_EXIT: i64 = 101;
 
@@ -326,11 +327,15 @@ impl Gen {
             "yield" => self.sys(SYS_YIELD),
             "event" => self.sys(SYS_EVENT),
             "net_status" => self.sys(SYS_NET_STATUS),
-            "connect" | "receive" => {
+            "connect" | "connect_tls" | "receive" => {
                 self.args(args, frame);
                 self.asm.raw(&MOV_RSI_RAX);
                 self.asm.raw(&POP_RDI);
-                self.sys(if name == "connect" { SYS_CONNECT } else { SYS_RECEIVE });
+                self.sys(match name {
+                    "connect" => SYS_CONNECT,
+                    "connect_tls" => SYS_CONNECT_TLS,
+                    _ => SYS_RECEIVE,
+                });
             }
             "send" => {
                 self.args(args, frame);

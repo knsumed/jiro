@@ -55,10 +55,18 @@ pub enum Error {
     Closed,
     BadArgument,
     Busy,
+    /// TLS: no chain of signatures from the server's certificate to a root.
+    Untrusted,
+    /// TLS: a certificate is not valid today.
+    Expired,
+    /// TLS: the certificate is for other names.
+    WrongHost,
+    /// TLS: the handshake or a record went wrong.
+    SecureFailed,
 }
 
 impl Error {
-    /// The syscall result for this error: -1 to -7.
+    /// The syscall result for this error: -1 to -11.
     pub fn code(self) -> i64 {
         -(self as i64) - 1
     }
@@ -72,6 +80,10 @@ impl Error {
             Error::Closed => "closed",
             Error::BadArgument => "bad argument",
             Error::Busy => "busy",
+            Error::Untrusted => "certificate not trusted",
+            Error::Expired => "certificate expired",
+            Error::WrongHost => "certificate is for another name",
+            Error::SecureFailed => "secure connection failed",
         }
     }
 }

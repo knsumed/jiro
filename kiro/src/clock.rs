@@ -60,6 +60,13 @@ impl DateTime {
         two(&mut d[8..10], self.day);
         d
     }
+
+    /// Seconds since 1970-01-01 00:00, if this is UTC: what certificates
+    /// are dated with.
+    pub fn unix(&self) -> i64 {
+        let days = crate::region::days(self.year as i64, self.month as i64, self.day as i64);
+        days * 86400 + self.hour as i64 * 3600 + self.minute as i64 * 60 + self.second as i64
+    }
 }
 
 #[cfg(test)]
@@ -86,6 +93,14 @@ mod tests {
         assert_eq!(from_cmos([0, 0, 0x82, 1, 1, 0], 0).hour, 14, "2 PM");
         assert_eq!(from_cmos([0, 0, 0x12, 1, 1, 0], 0).hour, 0, "12 AM");
         assert_eq!(from_cmos([0, 0, 0x92, 1, 1, 0], 0).hour, 12, "12 PM");
+    }
+
+    #[test]
+    fn unix_seconds() {
+        let t = |year, month, day, hour, minute, second| DateTime { year, month, day, hour, minute, second };
+        assert_eq!(t(1970, 1, 1, 0, 0, 0).unix(), 0);
+        assert_eq!(t(2000, 3, 1, 0, 0, 0).unix(), 951_868_800);
+        assert_eq!(t(2026, 12, 17, 13, 45, 30).unix(), 1_797_515_130);
     }
 
     #[test]
