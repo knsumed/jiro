@@ -226,7 +226,9 @@ pub fn cstr(lx: &mut Lx, root: u64, addr: u64, max: u64) -> Result<&'static [u8]
 
 /// `brk`: the end of the heap after the image.
 pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
-    if want < lx.brk_start || want > lx.brk_start + BRK_MAX {
+    // An i386 program's heap stops below its mmap window.
+    let max = if lx.compat { kiro::linux::MMAP32_BASE } else { lx.brk_start + BRK_MAX };
+    if want < lx.brk_start || want > max {
         return lx.brk;
     }
     let (old_end, new_end) = (page_up(lx.brk).unwrap_or(lx.brk), page_up(want).unwrap_or(want));

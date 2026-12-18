@@ -7,6 +7,7 @@
 //! with `syscall` (`arch::syscall64`); kiro answers with Linux numbers and
 //! structures over jiro's files, clock and screen.
 
+mod compat;
 mod epoll;
 mod event;
 mod files;
@@ -33,7 +34,7 @@ use kiro::linux::elf::{self, Image, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fds;
 use kiro::linux::stack::*;
 use kiro::linux::vma::{Kind, Vmas};
-use kiro::linux::{page_down, page_up, INTERP_BASE, PAGE, STACK_SIZE, STACK_TOP};
+use kiro::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP};
 use kiro::tasks::MAX_TASKS;
 
 use crate::arch::syscall64::Regs;
@@ -72,6 +73,9 @@ pub struct Lx {
     /// off), and again every `alarm_every` ms after (0: once).
     pub alarm_at: u64,
     pub alarm_every: u64,
+    /// An i386 program: its memory stays below 4 GiB, it calls kiro with
+    /// `int 0x80` (`compat`).
+    pub compat: bool,
 }
 
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
@@ -199,9 +203,9 @@ pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[
     let filled = fill(lx, root, path, img, cwd, args, env);
     unsafe { arch::load_cr3(saved) };
     match filled {
-        Ok((entry, rsp)) => Ok(process::linux_space(root, entry, rsp, at, cwd)),
+        Ok((entry, rsp)) => Ok(process::linux_space(root, entry, rsp, at, cwd, img.bits32)),
         Err(e) => {
-            process::destroy(&process::linux_space(root, 0, 0, at, cwd));
+            process::destroy(&process::linux_space(root, 0, 0, at, cwd, img.bits32));
             Err(e)
         }
     }
@@ -270,18 +274,30 @@ pub fn loader(path: &str, img: &Image, cwd: &Path) -> Option<(Path, Image)> {
     let size = process::files().size(p.as_str())?;
     let mut head = [0u8; 1024];
     let n = process::files().read(p.as_str(), 0, &mut head)?;
-    let lib = elf::parse_at(&head[..n], size as u64, INTERP_BASE).ok()?;
-    lib.interp.is_none().then_some((p, lib))
+    let base = if img.bits32 { INTERP32_BASE } else { INTERP_BASE };
+    let lib = elf::parse_at(&head[..n], size as u64, base).ok()?;
+    // The same kind as the program, and (i386) below its stack.
+    let fits = lib.bits32 == img.bits32 && (!img.bits32 || lib.end <= INTERP32_END);
+    (lib.interp.is_none() && fits).then_some((p, lib))
 }
 
 /// Fills the space: image, loader, stack. Returns where the program
 /// starts and its stack pointer.
 fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]]) -> Result<(u64, u64), LoadError> {
+    lx.compat = img.bits32;
+    // An i386 program's memory: all below 4 GiB.
+    let (stack_top, word) = if lx.compat {
+        lx.vmas.set_window(MMAP32_BASE, MMAP32_END);
+        lx.vmas.add(SCRATCH32, SCRATCH32_END - SCRATCH32, PROT_READ | PROT_WRITE, Kind::Anon).map_err(|_| LoadError::OutOfMemory)?;
+        (STACK32_TOP, 4)
+    } else {
+        (STACK_TOP, 8)
+    };
     map_image(lx, root, path.as_str(), img)?;
     let (entry, base) = if img.interp.is_some() {
         let (lp, lib) = loader(path.as_str(), img, cwd).ok_or(LoadError::ReadError)?;
         map_image(lx, root, lp.as_str(), &lib)?;
-        (lib.entry, INTERP_BASE)
+        (lib.entry, if lx.compat { INTERP32_BASE } else { INTERP_BASE })
     } else {
         (img.entry, 0)
     };
@@ -297,21 +313,21 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
 
     // The stack: its top pages now, for the start stack; the rest when used.
     let oom = |_| LoadError::OutOfMemory;
-    let bottom = STACK_TOP - STACK_SIZE;
+    let bottom = stack_top - STACK_SIZE;
     lx.vmas.add(bottom, STACK_SIZE, PROT_READ | PROT_WRITE, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
     const START: u64 = 16 * PAGE;
-    let mut page = STACK_TOP - START;
-    while page < STACK_TOP {
+    let mut page = stack_top - START;
+    while page < stack_top {
         mem::map_page(lx, root, page, mem::flags(PROT_READ | PROT_WRITE)).map_err(oom)?;
         page += PAGE;
     }
     // SAFETY: just mapped, writable, in the loaded space.
-    let out = unsafe { core::slice::from_raw_parts_mut((STACK_TOP - START) as *mut u8, START as usize) };
+    let out = unsafe { core::slice::from_raw_parts_mut((stack_top - START) as *mut u8, START as usize) };
     let hwcap = core::arch::x86_64::__cpuid(1).edx as u64;
     let uid = abi::UID as u64;
     let aux = [
         (AT_PHDR, img.phdr),
-        (AT_PHENT, 56),
+        (AT_PHENT, if lx.compat { 32 } else { 56 }),
         (AT_PHNUM, img.phnum),
         (AT_PAGESZ, PAGE),
         (AT_BASE, base),
@@ -327,7 +343,7 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     ];
     let mut random = [0u8; 16];
     crate::rng::bytes(&mut random);
-    let rsp = build(STACK_TOP, args, env, &aux, &random, out).ok_or(LoadError::OutOfMemory)?;
+    let rsp = build_sized(stack_top, args, env, &aux, &random, out, word).ok_or(LoadError::OutOfMemory)?;
     Ok((entry, rsp))
 }
 
@@ -347,27 +363,39 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     let Some((s, lx)) = current() else {
         sched::crashed("Linux system call from a jiro program", r.rip, 0);
     };
-    if lx.leader == 0 {
-        lx.leader = sched::current_id();
-        lx.group = sched::current_group();
-    }
+    first_call(lx);
     let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
     let n = r.rax;
     #[cfg(feature = "lx-trace")]
     trace_call(s, lx, n, a);
-    r.rax = match n {
+    // Every register comes from the signal frame.
+    if n == nr::RT_SIGRETURN {
+        signal::sigreturn(s, lx, r);
+        // Its mask may let a waiting signal through now.
+        signal::deliver(r, None);
+        return;
+    }
+    r.rax = syscall(s, lx, r, n, a) as u64;
+    finish(r, n, n, a);
+}
+
+/// The first call of a program tells kiro who it is.
+fn first_call(lx: &mut Lx) {
+    if lx.leader == 0 {
+        lx.leader = sched::current_id();
+        lx.group = sched::current_group();
+    }
+}
+
+/// The x86_64 call `n` with arguments `a`, for the running program (its
+/// registers `r`, for calls that start or replace threads).
+fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64 {
+    match n {
         nr::CLONE => result(proc::clone(s, lx, r, a)),
         nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, a)),
-        // Every register comes from the signal frame.
-        nr::RT_SIGRETURN => {
-            signal::sigreturn(s, lx, r);
-            // Its mask may let a waiting signal through now.
-            signal::deliver(r, None);
-            return;
-        }
         nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
         nr::RT_SIGACTION => signal::action(lx, s.root, a),
         nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
@@ -383,13 +411,23 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
             lx.cwd = s.cwd;
             v
         }
-    } as u64;
+    }
+}
+
+/// (Not inlined: the signal delivery's buffers would sit on the kernel
+/// stack under every call.)
+///
+/// The call (x86_64 number `n`) returned in `r.rax`: SIGPIPE for a broken
+/// pipe, then the signals waiting for the thread. `again`: what rax takes
+/// for the call to be made again (SA_RESTART).
+#[inline(never)]
+fn finish(r: &mut Regs, again: u64, n: u64, a: [u64; 6]) {
     #[cfg(feature = "lx-trace")]
     let _ = writeln!(Serial, "[{}] {} = {}", sched::current_id(), n, r.rax as i64);
     if r.rax as i64 == -abi::EPIPE && broken_pipe_signals(n, a) {
         signal::raise(kiro::linux::pending::SIGPIPE);
     }
-    signal::deliver(r, Some(n));
+    signal::deliver(r, Some((again, n)));
 }
 
 /// Does EPIPE from call `n` also send SIGPIPE (not for a socket call
@@ -606,12 +644,17 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
 /// A system call kiro does not have yet: `-ENOSYS`, and a line on the
 /// serial port the first time (it tells what jifox still needs).
 fn missing(lx: &mut Lx, n: u64) -> i64 {
+    warn(lx, n, "");
+    -abi::ENOSYS
+}
+
+/// The line for a missing call (`kind`: "" or "i386 "), once per number.
+fn warn(lx: &mut Lx, n: u64, kind: &str) {
     let (w, bit) = ((n / 64) as usize, n % 64);
     if w < lx.warned.len() && lx.warned[w] & (1 << bit) == 0 {
         lx.warned[w] |= 1 << bit;
-        let _ = writeln!(Serial, "linux: system call {} not supported", n);
+        let _ = writeln!(Serial, "linux: {}system call {} not supported", kind, n);
     }
-    -abi::ENOSYS
 }
 
 /// Notes for whoever watches the serial line (the boot tests).

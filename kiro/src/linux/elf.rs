@@ -1,18 +1,21 @@
 //! ELF images: which Linux programs kiro can load.
 //!
-//! Only static position-independent programs (ET_DYN, no interpreter):
-//! they go at `BASE` and relocate themselves. Programs linked at a fixed
-//! address want the low memory kiro lives in.
+//! Position-independent programs (ET_DYN), for x86_64 or for i386 (32-bit,
+//! run in compatibility mode): they go at `BASE` and relocate themselves,
+//! or their loader does. Programs linked at a fixed address want the low
+//! memory kiro lives in.
 
 use super::{BASE, IMAGE_MAX};
 
 pub const MAX_LOADS: usize = 8;
 const MAX_PHNUM: usize = 32;
 const PHENT: usize = 56;
+const PHENT32: usize = 32;
 
 const ET_EXEC: u16 = 2;
 const ET_DYN: u16 = 3;
 const EM_X86_64: u16 = 62;
+const EM_386: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
@@ -35,7 +38,7 @@ impl ElfError {
     pub fn message(&self) -> &'static str {
         match self {
             ElfError::NotElf => "not a Linux program",
-            ElfError::NotX86_64 => "this Linux program is not for x86_64",
+            ElfError::NotX86_64 => "this Linux program is not for x86_64 or i386",
             ElfError::FixedAddress => "this program wants a fixed address (build it with -static-pie)",
             ElfError::Dynamic => "the loader this program needs is not on jiro",
             ElfError::Bad => "this Linux program is damaged",
@@ -67,6 +70,8 @@ pub struct Image {
     /// Where the path of its loader (`PT_INTERP`) is in the file, and its
     /// length (with the final zero): a dynamically linked program.
     pub interp: Option<(u64, u64)>,
+    /// An i386 program (32-bit), which runs in compatibility mode.
+    pub bits32: bool,
 }
 
 impl Image {
@@ -105,56 +110,67 @@ pub fn parse(head: &[u8], file_size: u64) -> Result<Image, ElfError> {
 /// Reads the headers of a program or shared library whose address 0
 /// goes at `base`.
 pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfError> {
-    if !is_elf(head) || head.len() < 64 {
+    if !is_elf(head) || head.len() < 52 {
         return Err(ElfError::NotElf);
     }
-    if head[4] != 2 || head[5] != 1 {
-        return Err(ElfError::NotX86_64);
-    }
-    if u16_at(head, 18) != EM_X86_64 {
-        return Err(ElfError::NotX86_64);
-    }
+    // Class (2: 64-bit, 1: 32-bit), little-endian, machine.
+    let bits32 = match (head[4], head[5]) {
+        (2, 1) if head.len() >= 64 && u16_at(head, 18) == EM_X86_64 => false,
+        (1, 1) if u16_at(head, 18) == EM_386 => true,
+        _ => return Err(ElfError::NotX86_64),
+    };
     match u16_at(head, 16) {
         ET_EXEC => return Err(ElfError::FixedAddress),
         ET_DYN => {}
         _ => return Err(ElfError::Bad),
     }
-    let entry = u64_at(head, 24);
-    let phoff = u64_at(head, 32);
-    let phentsize = u16_at(head, 54) as usize;
-    let phnum = u16_at(head, 56) as usize;
-    if phentsize != PHENT || phnum == 0 || phnum > MAX_PHNUM {
+    // The header's fields: where each is in either class.
+    let (entry, phoff, phentsize, phnum, phent) = if bits32 {
+        (u32_at(head, 24) as u64, u32_at(head, 28) as u64, u16_at(head, 42) as usize, u16_at(head, 44) as usize, PHENT32)
+    } else {
+        (u64_at(head, 24), u64_at(head, 32), u16_at(head, 54) as usize, u16_at(head, 56) as usize, PHENT)
+    };
+    if phentsize != phent || phnum == 0 || phnum > MAX_PHNUM {
         return Err(ElfError::Bad);
     }
-    let table_end = phoff.checked_add((phnum * PHENT) as u64).ok_or(ElfError::Bad)?;
+    let table_end = phoff.checked_add((phnum * phent) as u64).ok_or(ElfError::Bad)?;
     if table_end > head.len() as u64 {
         return Err(ElfError::Bad);
     }
 
-    let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0, interp: None };
+    let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0, interp: None, bits32 };
     let mut phdr_vaddr = None;
+    // A program header's type, flags, offset, address, sizes in the file
+    // and in memory.
+    let field = |p: &[u8], f: usize| -> u64 {
+        if bits32 {
+            u32_at(p, [0, 24, 4, 8, 16, 20][f]) as u64
+        } else {
+            [u32_at(p, 0) as u64, u32_at(p, 4) as u64, u64_at(p, 8), u64_at(p, 16), u64_at(p, 32), u64_at(p, 40)][f]
+        }
+    };
     for i in 0..phnum {
-        let p = &head[phoff as usize + i * PHENT..][..PHENT];
-        let kind = u32_at(p, 0);
+        let p = &head[phoff as usize + i * phent..][..phent];
+        let kind = field(p, 0) as u32;
         if kind == PT_INTERP {
-            let (offset, len) = (u64_at(p, 8), u64_at(p, 32));
+            let (offset, len) = (field(p, 2), field(p, 4));
             if len < 2 || len > INTERP_MAX || offset.checked_add(len).is_none_or(|e| e > file_size) {
                 return Err(ElfError::Bad);
             }
             img.interp = Some((offset, len));
         }
         if kind == PT_PHDR {
-            phdr_vaddr = Some(u64_at(p, 16));
+            phdr_vaddr = Some(field(p, 3));
         }
         if kind != PT_LOAD {
             continue;
         }
-        let flags = u32_at(p, 4);
+        let flags = field(p, 1) as u32;
         let l = Load {
-            offset: u64_at(p, 8),
-            vaddr: u64_at(p, 16),
-            filesz: u64_at(p, 32),
-            memsz: u64_at(p, 40),
+            offset: field(p, 2),
+            vaddr: field(p, 3),
+            filesz: field(p, 4),
+            memsz: field(p, 5),
             prot: (if flags & 4 != 0 { PROT_READ } else { 0 })
                 | (if flags & 2 != 0 { PROT_WRITE } else { 0 })
                 | (if flags & 1 != 0 { PROT_EXEC } else { 0 }),

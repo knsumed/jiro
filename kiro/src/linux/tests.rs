@@ -45,6 +45,49 @@ fn header(kind: u16, extra: Option<u32>) -> [u8; 4096] {
 
 const SIZE: u64 = 0x8000;
 
+/// The same program for i386: 32-bit headers, `gcc -m32 -static-pie`.
+fn header32(kind: u16, machine: u16) -> [u8; 4096] {
+    let mut b = [0u8; 4096];
+    b[..4].copy_from_slice(b"\x7fELF");
+    b[4] = 1;
+    b[5] = 1;
+    b[6] = 1;
+    b[16..18].copy_from_slice(&kind.to_le_bytes());
+    b[18..20].copy_from_slice(&machine.to_le_bytes());
+    b[24..28].copy_from_slice(&0x1040u32.to_le_bytes());
+    b[28..32].copy_from_slice(&52u32.to_le_bytes());
+    b[42..44].copy_from_slice(&32u16.to_le_bytes());
+    // (type, offset, vaddr, filesz, memsz, flags)
+    let ph = [(6u32, 52u32, 52u32, 0x80u32, 0x80u32, 4u32), (1, 0, 0, 0x500, 0x500, 4), (1, 0x1000, 0x1000, 0x4000, 0x4000, 5), (1, 0x6000, 0x7000, 0x200, 0x990, 6), (3, 0x300, 0x300, 0x14, 0x14, 4)];
+    b[44..46].copy_from_slice(&(ph.len() as u16).to_le_bytes());
+    for (i, (t, o, v, fs, ms, f)) in ph.iter().enumerate() {
+        let p = &mut b[52 + i * 32..52 + (i + 1) * 32];
+        for (k, x) in [(0, t), (4, o), (8, v), (12, v), (16, fs), (20, ms), (24, f)] {
+            p[k..k + 4].copy_from_slice(&x.to_le_bytes());
+        }
+    }
+    b
+}
+
+#[test]
+fn elf_i386_programs_are_read() {
+    let img = elf::parse(&header32(3, 3), SIZE).unwrap();
+    assert!(img.bits32);
+    assert_eq!(img.entry, BASE + 0x1040);
+    assert_eq!(img.phdr, BASE + 52, "from PT_PHDR");
+    assert_eq!(img.phnum, 5);
+    assert_eq!(img.nloads, 3);
+    let rw = img.loads()[2];
+    assert_eq!((rw.offset, rw.vaddr, rw.filesz, rw.memsz, rw.prot), (0x6000, BASE + 0x7000, 0x200, 0x990, PROT_READ | PROT_WRITE));
+    assert_eq!(img.loads()[1].prot, PROT_READ | PROT_EXEC);
+    assert_eq!(img.interp, Some((0x300, 0x14)));
+    assert!(!elf::parse(&header(3, None), SIZE).unwrap().bits32);
+    assert_eq!(elf::parse(&header32(2, 3), SIZE), Err(ElfError::FixedAddress));
+    assert_eq!(elf::parse(&header32(3, 62), SIZE), Err(ElfError::NotX86_64), "a 32-bit x86_64 header");
+    assert_eq!(elf::parse(&header32(3, 40), SIZE), Err(ElfError::NotX86_64), "ARM");
+    assert_eq!(elf::parse(&header32(3, 3)[..51], SIZE), Err(ElfError::NotElf));
+}
+
 #[test]
 fn elf_static_pie_is_read() {
     let img = elf::parse(&header(3, None), SIZE).unwrap();
@@ -241,6 +284,20 @@ fn start_stack_layout() {
     assert!(seen.contains(&AT_RANDOM));
     let mut small = [0u8; 64];
     assert_eq!(stack::build(STACK_TOP, &[b"hello"], &[], &[], &random, &mut small), None);
+    // i386: four-byte words, the same order.
+    let mut o32 = vec![0u8; 4096];
+    let b32 = STACK32_TOP - 4096;
+    let esp = stack::build_sized(STACK32_TOP, &[b"hi", b"x"], &[b"A=1"], &[(AT_PAGESZ, 4096)], &random, &mut o32, 4).unwrap();
+    let w32 = |at: u64| u32::from_le_bytes(o32[(at - b32) as usize..][..4].try_into().unwrap()) as u64;
+    assert_eq!(esp % 16, 0);
+    assert_eq!(w32(esp), 2);
+    assert_eq!(cstr(&o32, b32, w32(esp + 4)), b"hi");
+    assert_eq!(cstr(&o32, b32, w32(esp + 8)), b"x");
+    assert_eq!(w32(esp + 12), 0);
+    assert_eq!(cstr(&o32, b32, w32(esp + 16)), b"A=1");
+    assert_eq!((w32(esp + 20), w32(esp + 24), w32(esp + 28)), (0, AT_PAGESZ, 4096));
+    assert_eq!(w32(esp + 32), AT_RANDOM);
+    assert_eq!(o32[(w32(esp + 36) - b32) as usize..][..16], random);
     let many: Vec<&[u8]> = (0..65).map(|_| b"x" as &[u8]).collect();
     assert_eq!(stack::build(STACK_TOP, &many, &[], &[], &random, &mut out), None);
 }
@@ -287,6 +344,10 @@ fn vmas_add_split_and_find() {
     let f = v.free_range(0x2000).unwrap();
     assert_eq!(f, a + 0x4000);
     assert_eq!(v.free_range(MMAP_END - MMAP_BASE), None);
+    let mut small = Vmas::new();
+    small.set_window(MMAP32_BASE, MMAP32_END);
+    assert_eq!(small.free_range(PAGE), Some(MMAP32_BASE));
+    assert_eq!(small.free_range(MMAP32_END - MMAP32_BASE + PAGE), None, "nothing past 4 GiB");
     // Fills up.
     let mut w = Vmas::new();
     for i in 0..MAX_AREAS as u64 {

@@ -224,6 +224,7 @@ pub const ERANGE: i64 = 34;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
+pub const EOVERFLOW: i64 = 75;
 pub const ENOTSOCK: i64 = 88;
 pub const EDESTADDRREQ: i64 = 89;
 pub const EPROTOTYPE: i64 = 91;

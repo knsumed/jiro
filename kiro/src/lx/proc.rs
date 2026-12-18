@@ -272,7 +272,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
         super::destroy(at);
         return Err(-ENOMEM);
     };
-    let space = process::linux_space(root, s.entry, s.start_rsp, at, &s.cwd);
+    let space = process::linux_space(root, s.entry, s.start_rsp, at, &s.cwd, s.compat);
     let copied = copy_pages(lx, s.root, child, root);
     let mut regs = *r;
     regs.rax = 0;
@@ -325,9 +325,13 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
     if list == 0 {
         return Ok(0);
     }
+    // An i386 program's pointers are 4 bytes.
+    let word = if lx.compat { 4 } else { 8 };
     for (i, slot) in out.iter_mut().enumerate() {
-        let p = user(lx, root, list + 8 * i as u64, 8, false).ok_or(-EFAULT)?;
-        let p = u64::from_le_bytes(p.try_into().unwrap());
+        let p = user(lx, root, list + word * i as u64, word, false).ok_or(-EFAULT)?;
+        let mut w = [0u8; 8];
+        w[..word as usize].copy_from_slice(p);
+        let p = u64::from_le_bytes(w);
         if p == 0 {
             return Ok(i);
         }
@@ -401,7 +405,9 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     if super::release(old.linux) {
         process::destroy(&old);
     }
-    *r = Regs { rip: new.entry, cs: r.cs, rflags: 0x202, rsp: new.start_rsp, ss: r.ss, ..ZERO };
+    // An i386 program runs in compatibility mode, any other in 64-bit mode.
+    let cs = if new.compat { crate::arch::gdt::USER_CODE32 } else { crate::arch::gdt::USER_CODE } as u64;
+    *r = Regs { rip: new.entry, cs, rflags: 0x202, rsp: new.start_rsp, ss: crate::arch::gdt::USER_DATA as u64, ..ZERO };
     Ok(0)
 }
 

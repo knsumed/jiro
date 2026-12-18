@@ -109,6 +109,8 @@ pub struct Space {
     pub start_rsp: u64,
     /// A Linux program's state (`lx::Lx`, in frames of its own), or 0.
     pub linux: u64,
+    /// An i386 program: it runs in compatibility mode.
+    pub compat: bool,
     image_end: u64,
     stack_bottom: u64,
     /// Next free heap byte, and the end of the mapped heap pages.
@@ -222,6 +224,7 @@ pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
         entry: jx::BASE + header.entry as u64,
         start_rsp: jx::STACK_TOP,
         linux: 0,
+        compat: false,
         image_end: jx::BASE + image_pages * PAGE,
         stack_bottom: jx::STACK_TOP - stack_pages * PAGE,
         heap_next: HEAP,
@@ -260,12 +263,13 @@ pub fn new_root() -> Option<u64> {
 }
 
 /// A Linux program's space: nothing of it is jx memory.
-pub fn linux_space(root: u64, entry: u64, start_rsp: u64, linux: u64, cwd: &Path) -> Space {
+pub fn linux_space(root: u64, entry: u64, start_rsp: u64, linux: u64, cwd: &Path, compat: bool) -> Space {
     Space {
         root,
         entry,
         start_rsp,
         linux,
+        compat,
         image_end: jx::BASE,
         stack_bottom: jx::STACK_TOP,
         heap_next: HEAP,

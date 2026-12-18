@@ -77,12 +77,14 @@ fn writable(t: Target) -> Result<Path, i64> {
     }
 }
 
+/// A file's inode number: a hash of its path, in 32 bits (i386 programs'
+/// `stat` refuses larger ones with EOVERFLOW).
 fn ino(name: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in name {
         h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
     }
-    h | 1
+    (h ^ h >> 32) as u32 as u64 | 1
 }
 
 fn meta(t: Target) -> Result<Meta, i64> {

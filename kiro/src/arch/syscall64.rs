@@ -9,12 +9,14 @@
 
 use core::ptr::addr_of_mut;
 
-use super::gdt::{KERNEL_CODE, USER_CODE, USER_DATA};
+use super::gdt::{KERNEL_CODE, USER_CODE, USER_CODE32, USER_DATA};
 use super::{rdmsr, wrmsr};
 
 const EFER: u32 = 0xC000_0080;
 const STAR: u32 = 0xC000_0081;
 const LSTAR: u32 = 0xC000_0082;
+const CSTAR: u32 = 0xC000_0083;
+const SYSENTER_CS: u32 = 0x174;
 const FMASK: u32 = 0xC000_0084;
 
 /// The registers of a program at a system call or an exception, lowest
@@ -73,8 +75,60 @@ core::arch::global_asm!(
     cs = const USER_CODE as u64,
 );
 
+// `syscall` from compatibility mode (AMD CPUs come here, Intel ones fault):
+// i386 programs call kiro with `int 0x80`, so this one only ends the
+// program, with its registers saved as above.
+core::arch::global_asm!(
+    ".global kiro_linux_compat_entry",
+    "kiro_linux_compat_entry:",
+    "  mov qword ptr [rip + kiro_linux_user_rsp], rsp",
+    "  mov rsp, qword ptr [rip + kiro_linux_kstack]",
+    "  push {ss}",
+    "  push qword ptr [rip + kiro_linux_user_rsp]",
+    "  push r11",
+    "  push {cs}",
+    "  push rcx",
+    "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
+    "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
+    "  cld",
+    "  mov rdi, rsp",
+    "  call kiro_linux_compat_syscall",
+    "  ud2",
+    ss = const USER_DATA as u64,
+    cs = const USER_CODE32 as u64,
+);
+
+// `int 0x80`: how i386 programs call kiro. The CPU pushed the interrupt
+// frame on the kernel stack (interrupts off); the stub saves every
+// register in a `Regs` (fifteen pushes leave rsp 16-byte aligned) and
+// calls `kiro_linux_syscall32`.
+core::arch::global_asm!(
+    ".global kiro_linux_int80",
+    "kiro_linux_int80:",
+    "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
+    "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
+    "  cld",
+    "  mov rdi, rsp",
+    "  call kiro_linux_syscall32",
+    "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
+    "  iretq",
+);
+
 extern "C" {
     fn kiro_linux_entry();
+    fn kiro_linux_compat_entry();
+    fn kiro_linux_int80();
+}
+
+/// The `int 0x80` stub.
+pub fn int80_stub() -> u64 {
+    kiro_linux_int80 as *const () as u64
+}
+
+#[no_mangle]
+extern "C" fn kiro_linux_compat_syscall(r: &mut Regs) -> ! {
+    crate::sched::crashed("syscall from 32-bit code", r.rip, 0)
 }
 
 pub fn set_stack(top: u64) {
@@ -89,6 +143,9 @@ pub fn init() {
         // sysret would load CS = base + 16 and SS = base + 8: 0x23 and 0x1b.
         wrmsr(STAR, (0x10u64 << 48) | ((KERNEL_CODE as u64) << 32));
         wrmsr(LSTAR, kiro_linux_entry as *const () as u64);
+        wrmsr(CSTAR, kiro_linux_compat_entry as *const () as u64);
+        // No sysenter: with a null code selector it faults in the program.
+        wrmsr(SYSENTER_CS, 0);
         // Off on entry: TF, IF, DF, IOPL, NT, AC.
         wrmsr(FMASK, 0x4_7700);
     }

@@ -26,6 +26,12 @@ pub const AT_EXECFN: u64 = 31;
 /// Returns the start `rsp` (16-aligned, argc there), or `None` if `out`
 /// is too small.
 pub fn build(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], random: &[u8; 16], out: &mut [u8]) -> Option<u64> {
+    build_sized(top, args, env, aux, random, out, 8)
+}
+
+/// `build` with words (pointers, counts, auxiliary values) of `word`
+/// bytes: 8, or 4 for an i386 program.
+pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], random: &[u8; 16], out: &mut [u8], word: u64) -> Option<u64> {
     let bottom = top.checked_sub(out.len() as u64)?;
     let mut at = top;
     // Copies bytes just below `at`; returns their address.
@@ -57,15 +63,16 @@ pub fn build(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], random
     let execfn = if args.is_empty() { 0 } else { arg_at[0] };
 
     let words = 1 + args.len() + 1 + env.len() + 1 + 2 * (aux.len() + 3);
-    let rsp = (at.checked_sub(words as u64 * 8)?) & !15;
+    let size = word;
+    let rsp = (at.checked_sub(words as u64 * size)?) & !15;
     if rsp < bottom {
         return None;
     }
     let mut w = rsp;
     let mut word = |v: u64| {
         let i = (w - bottom) as usize;
-        out[i..i + 8].copy_from_slice(&v.to_le_bytes());
-        w += 8;
+        out[i..i + size as usize].copy_from_slice(&v.to_le_bytes()[..size as usize]);
+        w += size;
     };
     word(args.len() as u64);
     for a in &arg_at[..args.len()] {

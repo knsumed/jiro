@@ -15,6 +15,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{self, EAGAIN, EFAULT, EINTR, EINVAL, EPERM, ESRCH};
 use kiro::linux::pending::{self as pend, Effect, Info, Pending};
+use kiro::linux::i386;
 use kiro::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_SIZE};
 use kiro::tasks::{Outcome, MAX_TASKS};
 
@@ -189,6 +190,7 @@ fn to_frame(c: &Context, f: &mut ExceptionFrame) {
     f.rsp = g[sig::RSP];
     f.rip = g[sig::RIP];
     f.rflags = g[sig::EFLAGS];
+    (f.cs, f.ss) = (c.cs, c.ss);
 }
 
 fn from_regs(r: &Regs) -> Context {
@@ -204,6 +206,7 @@ fn to_regs(c: &Context, r: &mut Regs) {
     (r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15) = (g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
     (r.rdi, r.rsi, r.rbp, r.rbx, r.rdx, r.rax, r.rcx, r.rsp) = (g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
     (r.rip, r.rflags) = (g[sig::RIP], g[sig::EFLAGS]);
+    (r.cs, r.ss) = (c.cs, c.ss);
 }
 
 #[repr(C, align(64))]
@@ -234,12 +237,32 @@ fn enter_handler(lx: &mut Lx, root: u64, ctx: &Context, f: &Fault, action: &Acti
     if !sig::user_addr(action.handler) || action.flags & sig::SA_RESTORER == 0 {
         return None;
     }
-    let p = sig::place(ctx.gregs[sig::RSP], sig::use_alt(action, &me.alt, ctx.gregs[sig::RSP]))?;
-    let fx = fxsave();
-    // A stack it cannot write: nowhere to run the handler.
-    let out = user(lx, root, p.frame, p.len, true)?;
-    sig::write_frame(out, &p, ctx, f, action, mask, &me.alt, &fx.0);
-    let start = sig::enter(ctx, &p, f.sig, action)?;
+    let start = if lx.compat {
+        // An i386 frame, below 4 GiB.
+        let rt = action.flags & sig::SA_SIGINFO != 0;
+        let esp = ctx.gregs[sig::RSP] & 0xffff_ffff;
+        let p = i386::place(esp, sig::use_alt(action, &me.alt, esp), rt)?;
+        let fx = fxsave();
+        let out = user(lx, root, p.frame, p.len, true)?;
+        let (gs, fs) = sched::selectors();
+        let data = crate::arch::gdt::USER_DATA;
+        i386::write_frame(out, &p, rt, ctx, f, action, mask, &me.alt, &fx.0, [gs, fs, data, data]);
+        i386::enter(ctx, &p, f.sig, action, rt)?
+    } else {
+        let p = sig::place(ctx.gregs[sig::RSP], sig::use_alt(action, &me.alt, ctx.gregs[sig::RSP]))?;
+        let fx = fxsave();
+        // A stack it cannot write: nowhere to run the handler.
+        let out = user(lx, root, p.frame, p.len, true)?;
+        sig::write_frame(out, &p, ctx, f, action, mask, &me.alt, &fx.0);
+        sig::enter(ctx, &p, f.sig, action)?
+    };
+    // The handler runs in the program's own mode, whatever mode the thread
+    // was in (a 64-bit program may have jumped to 32-bit code): iretq to
+    // compatibility mode with an address above 4 GiB would fault in kiro.
+    use crate::arch::gdt::{USER_CODE, USER_CODE32, USER_DATA};
+    let mut start = start;
+    start.cs = if lx.compat { USER_CODE32 } else { USER_CODE } as u64;
+    start.ss = USER_DATA as u64;
     threads()[sched::current_slot()].mask = sig::handler_mask(mask, action, f.sig);
     if action.flags & sig::SA_RESETHAND != 0 {
         lx.actions[(f.sig - 1) as usize] = Action::default();
@@ -488,7 +511,8 @@ pub fn block(until: Option<u64>) -> Result<(), i64> {
 /// call `nr`, or the timer): it stops while its program is stopped, and
 /// the signals waiting for it arrive (a handler starts, or the program
 /// ends).
-pub fn deliver(r: &mut Regs, nr: Option<u64>) {
+#[inline(never)]
+pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
     let Some((s, lx)) = super::current() else { return };
     let slot = sched::current_slot();
     loop {
@@ -510,10 +534,11 @@ pub fn deliver(r: &mut Regs, nr: Option<u64>) {
             Effect::Term => sched::end_process(Outcome::Killed(n)),
             Effect::Handle => {}
         }
-        if let Some(call) = nr {
+        if let Some((again, call)) = nr {
             if r.rax as i64 == -EINTR && pend::restarts(call, &action) {
-                // `syscall` is two bytes: the thread makes the call again.
-                r.rax = call;
+                // `syscall` and `int 0x80` are two bytes: the thread makes
+                // the call again.
+                r.rax = again;
                 r.rip -= 2;
             }
         }
@@ -662,6 +687,7 @@ pub fn tick(now: u64) {
 
 /// `rt_sigreturn`: the thread goes on as the frame below `r.rsp` says (its
 /// handler returned). A frame it could not go on with ends the program.
+#[inline(never)]
 pub fn sigreturn(s: &mut Space, lx: &mut Lx, r: &mut Regs) {
     let restored = user(lx, s.root, r.rsp, sig::UC_READ, false).and_then(|uc| sig::restore(uc, &from_regs(r)));
     let Some((c, mask, fp)) = restored else {
@@ -676,5 +702,29 @@ pub fn sigreturn(s: &mut Space, lx: &mut Lx, r: &mut Regs) {
         fxrstor(fx);
     }
     to_regs(&c, r);
+    threads()[sched::current_slot()].mask = mask;
+}
+
+/// `sigreturn` (`rt`: `rt_sigreturn`) of an i386 thread: its handler
+/// returned to the restorer, which popped the frame's first word (and,
+/// without SA_SIGINFO, the signal number).
+#[inline(never)]
+pub fn sigreturn32(s: &mut Space, lx: &mut Lx, r: &mut Regs, rt: bool) {
+    let frame = (r.rsp & 0xffff_ffff).checked_sub(if rt { 4 } else { 8 });
+    let restored = frame.and_then(|f| user(lx, s.root, f, i386::frame_size(rt), false)).map(|b| i386::restore(b, &from_regs(r), rt));
+    let Some((c, mask, fp)) = restored else {
+        sched::crashed("bad signal frame", r.rip, 0);
+    };
+    if fp != 0 {
+        let Some(b) = user(lx, s.root, fp, i386::FP32_SIZE, false) else {
+            sched::crashed("bad signal frame", r.rip, 0);
+        };
+        let mut fx = Fx([0; 512]);
+        fx.0.copy_from_slice(&b[i386::FP32_FXSAVE as usize..]);
+        fxrstor(fx);
+    }
+    to_regs(&c, r);
+    // Back in compatibility mode, whatever the frame says.
+    (r.cs, r.ss) = (crate::arch::gdt::USER_CODE32 as u64, crate::arch::gdt::USER_DATA as u64);
     threads()[sched::current_slot()].mask = mask;
 }

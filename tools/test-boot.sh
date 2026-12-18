@@ -805,15 +805,20 @@ if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [l
 
 # linux-gnu: programs built against glibc (the GNU C library) as most
 # Linux programs are, with the host's glibc loader and libc.so.6: our
-# test, then Ubuntu's bash running a script that uses ls and grep.
+# test, then Ubuntu's bash running a script that uses ls and grep. Then
+# i386 programs (32-bit, gcc -m32): static, and with the i386 glibc; and
+# the attacks 32-bit support opened.
 if [ -d build/glibc-root ]; then
   # shellcheck disable=SC2046
   BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-gnu $(keys "cd linux" "run gnu") pause5 \
-    $(keys "run bash gnu.sh") pause20 $(keys "tasks")
+    $(keys "run bash gnu.sh") pause20 $(keys "run x32 a b") pause6 $(keys "run x32dyn") pause6 $(keys "run attack3") pause4 $(keys "tasks")
   for line in "gnu: glibc 2.39, argc=1" "gnu: ok" "bash: 5." "1 2 3" "grep counted 1" "ld-linux-x86-64.so.2" \
-    "status 3" "trapped USR1" "subshell 4" "bash: ok"; do
+    "status 3" "trapped USR1" "subshell 4" "bash: ok" "i386: 32-bit, argc=3, env" "i386: 32-bit, argc=1, env" "attack3: ok"; do
     serial_has linux-gnu "$line"
   done
+  n=$(grep -c "^i386: ok" build/linux-gnu.serial 2>/dev/null)
+  if [ "$n" = 2 ]; then echo "PASS [linux-gnu] i386 static and dynamic"
+  else echo "FAIL [linux-gnu] 'i386: ok' printed $n times, expected 2"; ok=0; fi
   if grep -qF "not supported" build/linux-gnu.serial; then echo "FAIL [linux-gnu] a call is missing"; ok=0
   else echo "PASS [linux-gnu] no missing call"; fi
 fi

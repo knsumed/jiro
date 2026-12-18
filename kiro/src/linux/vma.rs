@@ -60,6 +60,10 @@ pub enum VmaError {
 pub struct Vmas {
     areas: [Vma; MAX_AREAS],
     n: usize,
+    /// Where `free_range` looks: `MMAP_BASE..MMAP_END`, or below 4 GiB
+    /// for an i386 program.
+    lo: u64,
+    hi: u64,
 }
 
 fn range(start: u64, len: u64) -> Result<u64, VmaError> {
@@ -77,7 +81,12 @@ impl Default for Vmas {
 
 impl Vmas {
     pub const fn new() -> Vmas {
-        Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0 }
+        Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0, lo: MMAP_BASE, hi: MMAP_END }
+    }
+
+    /// `mmap` puts things in `[lo, hi)` from now on.
+    pub fn set_window(&mut self, lo: u64, hi: u64) {
+        (self.lo, self.hi) = (lo, hi);
     }
 
     pub fn all(&self) -> &[Vma] {
@@ -132,7 +141,7 @@ impl Vmas {
         if len == 0 || len % PAGE != 0 {
             return None;
         }
-        let mut at = MMAP_BASE;
+        let mut at = self.lo;
         for a in self.all() {
             if a.end <= at {
                 continue;
@@ -142,7 +151,7 @@ impl Vmas {
             }
             at = at.max(a.end);
         }
-        (at.checked_add(len)? <= MMAP_END).then_some(at)
+        (at.checked_add(len)? <= self.hi).then_some(at)
     }
 
     /// Splits the area holding `a` (strictly inside) in two.

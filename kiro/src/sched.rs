@@ -22,8 +22,11 @@ use crate::console::ProgramOut;
 use crate::process::{self, LoadError, Space};
 use crate::hajime;
 
-/// Kernel stack of each task (jsh uses the boot stack).
-const KSTACK_PAGES: u64 = 8;
+/// Kernel stack of each task (jsh uses the boot stack). Its lowest page is
+/// a guard, left unmapped: a call chain too deep faults (a double fault, on
+/// a stack of its own) instead of writing over the next task's stack. Socket
+/// calls alone use about 33 KiB.
+const KSTACK_PAGES: u64 = 16;
 const KSTACK_SIZE: u64 = KSTACK_PAGES * kiro::memory::PAGE;
 const MS_PER_TICK: u64 = 1000 / pit::HZ;
 
@@ -42,6 +45,15 @@ struct Slot {
     /// Where its GS segment starts (kiro does not use GS; Firefox's wasm
     /// sandbox does).
     gs_base: u64,
+    /// The FS and GS selectors it loaded itself (0: none, the bases above
+    /// count), and its thread data descriptor (i386 programs).
+    fs_sel: u16,
+    gs_sel: u16,
+    tls: u64,
+    /// Its DS and ES: compatibility mode uses them, and a program may load
+    /// any selector there (another one's must not reach it).
+    ds_sel: u16,
+    es_sel: u16,
 }
 
 #[repr(C, align(16))]
@@ -60,7 +72,7 @@ const FPU_CLEAN: Fx = {
 };
 
 static mut TABLE: Table = Table::new();
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN, fs_base: 0, gs_base: 0 }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: FPU_CLEAN, fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -110,10 +122,10 @@ pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, Spa
     match process::load(program, cwd) {
         Ok(space) => {
             s.fpu = FPU_CLEAN;
-            s.fs_base = 0;
-            s.gs_base = 0;
+            (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
+            (s.ds_sel, s.es_sel) = (gdt::USER_DATA, gdt::USER_DATA);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
-            s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp) };
+            s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp, space.compat) };
             s.space = Some(space);
             table().set_ready(slot);
             Ok(id)
@@ -140,8 +152,14 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     let t = table();
     let (slot, id) = if thread { t.spawn_thread(parent, name) } else { t.spawn(parent, name, false) }.ok_or(SpawnError::TooMany)?;
     t.set_started(slot, now_ms());
-    let gs_base = slots()[current()].gs_base;
+    let me = &slots()[current()];
+    let (gs_base, tls) = (me.gs_base, me.tls);
+    let (gs_sel, fs_sel) = selectors();
+    let (ds, es): (u16, u16);
+    // SAFETY: reads the running task's selectors.
+    unsafe { core::arch::asm!("mov {0:x}, ds", "mov {1:x}, es", out(reg) ds, out(reg) es, options(nostack, nomem)) };
     let s = &mut slots()[slot];
+    (s.fs_sel, s.gs_sel, s.tls, s.ds_sel, s.es_sel) = (fs_sel, gs_sel, tls, ds, es);
     // SAFETY: the slot's own buffer; fxsave only stores.
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
     s.fs_base = fs_base;
@@ -258,9 +276,12 @@ pub fn replace_space(new: Space, name: &str) -> Space {
     let s = &mut slots()[current()];
     unsafe { arch::load_cr3(new.root) };
     let old = s.space.replace(new).expect("exec without a space");
-    s.fs_base = 0;
-    s.gs_base = 0;
+    (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
+    gdt::set_tls(0);
     unsafe {
+        core::arch::asm!("mov fs, {0:x}", "mov gs, {0:x}", in(reg) 0u64, options(nostack));
+        // The new program starts with the usual data segments.
+        core::arch::asm!("mov ds, {0:x}", "mov es, {0:x}", in(reg) gdt::USER_DATA as u64, options(nostack));
         arch::wrmsr(arch::FS_BASE, 0);
         arch::wrmsr(arch::GS_BASE, 0);
         let clean = FPU_CLEAN;
@@ -299,13 +320,98 @@ fn switch_to(cur: usize, next: usize) {
         core::arch::asm!("fxsave64 [{}]", in(reg) s[cur].fpu.0.as_mut_ptr(), options(nostack));
         core::arch::asm!("fxrstor64 [{}]", in(reg) s[next].fpu.0.as_ptr(), options(nostack));
         // Always: a program can change its FS base without kiro (loading
-        // a segment into FS), and the next one must get its own back.
+        // a segment into FS), and the next one must get its own back. The
+        // selectors it loaded (an i386 program's thread data in GS) are
+        // still in the registers: kiro does not touch them.
+        let (fs, gs, ds, es): (u16, u16, u16, u16);
+        core::arch::asm!("mov {0:x}, fs", "mov {1:x}, gs", "mov {2:x}, ds", "mov {3:x}, es", out(reg) fs, out(reg) gs, out(reg) ds, out(reg) es, options(nostack, nomem));
+        (s[cur].fs_sel, s[cur].gs_sel, s[cur].ds_sel, s[cur].es_sel) = (fs, gs, ds, es);
         core::arch::asm!("mov fs, {0:x}", "mov gs, {0:x}", in(reg) 0u64, options(nostack));
         arch::wrmsr(arch::FS_BASE, s[next].fs_base);
         arch::wrmsr(arch::GS_BASE, s[next].gs_base);
+        gdt::set_tls(s[next].tls);
+        load_selectors(s[next].fs_sel, s[next].gs_sel, s[next].tls);
+        load_data(s[next].ds_sel, s[next].es_sel, s[next].tls);
         CURRENT = next;
         switch::switch(&mut s[cur].rsp, s[next].rsp);
     }
+}
+
+/// A selector a program had loaded, loaded again (before it goes back to
+/// ring 3). Only a thread data one that is empty now is left out: it would
+/// fault here. Any other selector ring 3 could load, ring 0 can.
+fn usable(sel: u16, tls: u64) -> u16 {
+    if sel & !3 == kiro::linux::i386::TLS_SELECTOR & !3 && tls == 0 { 0 } else { sel }
+}
+
+fn load_selectors(fs: u16, gs: u16, tls: u64) {
+    let (fs, gs) = (usable(fs, tls), usable(gs, tls));
+    // SAFETY: selectors of kiro's GDT that the task could load itself.
+    unsafe {
+        if fs != 0 {
+            core::arch::asm!("mov fs, {0:x}", in(reg) fs as u64, options(nostack));
+        }
+        if gs != 0 {
+            core::arch::asm!("mov gs, {0:x}", in(reg) gs as u64, options(nostack));
+        }
+    }
+}
+
+/// DS and ES as the task had them (as `load_selectors`; null is fine in
+/// ring 0).
+fn load_data(ds: u16, es: u16, tls: u64) {
+    let (ds, es) = (usable(ds, tls), usable(es, tls));
+    // SAFETY: selectors of kiro's GDT that the task could load itself.
+    unsafe { core::arch::asm!("mov ds, {0:x}", "mov es, {1:x}", in(reg) ds as u64, in(reg) es as u64, options(nostack)) };
+}
+
+/// `set_thread_area` for the running i386 thread: its data segment is
+/// `descriptor` (0: none) now and after each switch.
+pub fn set_tls(descriptor: u64) {
+    let s = &mut slots()[current()];
+    s.tls = descriptor;
+    gdt::set_tls(descriptor);
+    // A GS already holding the selector gets the new base.
+    let (fs, gs): (u16, u16);
+    // SAFETY: reads the running task's selectors.
+    unsafe { core::arch::asm!("mov {0:x}, fs", "mov {1:x}, gs", out(reg) fs, out(reg) gs, options(nostack, nomem)) };
+    let tls = kiro::linux::i386::TLS_SELECTOR & !3;
+    let reload = |sel: u16| if sel & !3 == tls { if descriptor == 0 { Some(0) } else { Some(sel) } } else { None };
+    // SAFETY: as `load_selectors`; an empty entry gets the null selector.
+    unsafe {
+        if let Some(v) = reload(fs) {
+            core::arch::asm!("mov fs, {0:x}", in(reg) v as u64, options(nostack));
+        }
+        if let Some(v) = reload(gs) {
+            core::arch::asm!("mov gs, {0:x}", in(reg) v as u64, options(nostack));
+        }
+        let (ds, es): (u16, u16);
+        core::arch::asm!("mov {0:x}, ds", "mov {1:x}, es", out(reg) ds, out(reg) es, options(nostack, nomem));
+        if let Some(v) = reload(ds) {
+            core::arch::asm!("mov ds, {0:x}", in(reg) v as u64, options(nostack));
+        }
+        if let Some(v) = reload(es) {
+            core::arch::asm!("mov es, {0:x}", in(reg) v as u64, options(nostack));
+        }
+    }
+}
+
+/// The running thread's data segment descriptor (`get_thread_area`).
+pub fn tls() -> u64 {
+    slots()[current()].tls
+}
+
+/// The thread data the task in `slot` (a new thread, not run yet) starts with.
+pub fn set_tls_of(slot: usize, descriptor: u64) {
+    slots()[slot].tls = descriptor;
+}
+
+/// The running task's GS and FS selectors (for an i386 signal frame).
+pub fn selectors() -> (u16, u16) {
+    let (fs, gs): (u16, u16);
+    // SAFETY: reads the running task's selectors.
+    unsafe { core::arch::asm!("mov {0:x}, fs", "mov {1:x}, gs", out(reg) fs, out(reg) gs, options(nostack, nomem)) };
+    (gs, fs)
 }
 
 /// Timer interrupt. A program interrupted in ring 3 goes to the back of
@@ -553,6 +659,11 @@ pub fn init() {
     // All now: later the never-used memory they need may all be handed out.
     for s in slots().iter_mut().skip(1) {
         s.kstack = process::frames().alloc_contiguous(KSTACK_PAGES).expect("no memory for task stacks");
+        // The identity map is every space's (PDPT[0]): one change for all.
+        let mut tables = kiro::memory::paging::PageTables::from_root(arch::cr3());
+        tables.unmap(&mut process::Identity, s.kstack);
     }
+    // SAFETY: drops the old translations of the guard pages.
+    unsafe { arch::load_cr3(arch::cr3()) };
     pit::init();
 }

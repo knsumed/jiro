@@ -41,7 +41,8 @@ const INTERRUPT_GATE: u8 = 0x8E;
 /// Interrupt gate that ring 3 may call with `int`.
 const USER_GATE: u8 = 0xEE;
 
-const VECTORS: usize = 80;
+/// Up to 0x80, the gate of i386 Linux programs.
+const VECTORS: usize = 0x81;
 
 static mut IDT: [Entry; VECTORS] =
     [Entry { off_lo: 0, selector: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 }; VECTORS];

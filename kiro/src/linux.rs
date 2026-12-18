@@ -10,6 +10,7 @@
 pub mod abi;
 pub mod elf;
 pub mod fds;
+pub mod i386;
 pub mod pending;
 pub mod signal;
 pub mod stack;
@@ -33,6 +34,19 @@ pub const MMAP_END: u64 = 0x70_0000_0000;
 /// The top of the stack, and its most size.
 pub const STACK_TOP: u64 = 0x7F_FFFF_F000;
 pub const STACK_SIZE: u64 = 8 << 20;
+/// An i386 program sees only 4 GiB: its own places below that. Its image
+/// still goes at `BASE`; `brk` stops where `mmap`'s room starts.
+pub const MMAP32_BASE: u64 = 0x8000_0000;
+pub const MMAP32_END: u64 = 0xF000_0000;
+pub const INTERP32_BASE: u64 = 0xF000_0000;
+/// Where kiro puts what it translates for a 32-bit program's calls: one
+/// page per task slot, in the program's own memory.
+pub const SCRATCH32: u64 = 0xFFE0_0000;
+pub const SCRATCH32_END: u64 = 0xFFF0_0000;
+pub const STACK32_TOP: u64 = 0xFFE0_0000;
+/// The lowest an i386 program's loader may end (its stack is below).
+pub const INTERP32_END: u64 = STACK32_TOP - STACK_SIZE;
+
 /// Most pages of memory one Linux program may hold (2 GiB).
 pub const MAX_PAGES: u64 = 512 * 1024;
 
