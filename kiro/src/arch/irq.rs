@@ -98,14 +98,14 @@ extern "C" fn kiro_irq_timer(frame: *const u64) {
     // SAFETY: the stub passes the CPU's interrupt frame: rip, then cs.
     let cs = unsafe { *frame.add(1) };
     crate::rng::stir(0, false);
-    #[cfg(feature = "lx-trace")]
+    #[cfg(feature = "lx-sample")]
     sample(unsafe { *frame }, cs);
     crate::sched::on_tick(cs & 3 == 3);
 }
 
-/// `lx-trace`: now and then, where the running task is (`[task] @rip`,
+/// `lx-sample`: now and then, where the running task is (`[task] @rip`,
 /// `k` in kiro), to see what a program that makes no calls is doing.
-#[cfg(feature = "lx-trace")]
+#[cfg(feature = "lx-sample")]
 fn sample(rip: u64, cs: u64) {
     use core::fmt::Write;
     static TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
