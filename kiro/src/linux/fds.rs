@@ -5,7 +5,9 @@
 
 use crate::fs::Path;
 
-pub const MAX_FDS: usize = 256;
+/// Files a program may have open (Wine's server keeps one for each DLL
+/// mapped by each of its programs).
+pub const MAX_FDS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fd {

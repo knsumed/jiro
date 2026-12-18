@@ -136,7 +136,7 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     }
     let write = error & 2 != 0;
     let Some(v) = lx.vmas.find(addr) else { return false };
-    if (write && v.prot & PROT_WRITE == 0) || v.prot & (PROT_READ | PROT_EXEC) == 0 {
+    if !kiro::linux::elf::may_touch(v.prot, write) {
         return false;
     }
     match fill(lx, s.root, page_down(addr), v) {

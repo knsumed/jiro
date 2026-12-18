@@ -223,6 +223,16 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             r[8..16].copy_from_slice(&((t % 1000) * 1000).to_le_bytes());
             put(lx, root, a[1], &r)
         }
+        // The program's time and its children's: kiro counts none of it
+        // apart; the answer is the clock in ticks of 1/100 s.
+        nr::TIMES => {
+            if a[0] != 0 && put(lx, root, a[0], &[0u8; 32]) != 0 {
+                return Some(-EFAULT);
+            }
+            (sched::now_ms() / 10) as i64
+        }
+        // No extended attributes on jfs (Wine asks for DOS ones).
+        nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
         nr::MLOCK | nr::MUNLOCK | nr::MSYNC | nr::SYNC => 0,
         _ => return None,
     })

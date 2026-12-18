@@ -7,7 +7,7 @@
 
 use core::ptr::addr_of_mut;
 
-use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENOMEM, EPIPE, O_CLOEXEC};
+use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENFILE, ENOMEM, EPIPE, O_CLOEXEC};
 use kiro::linux::fds::Fd;
 use kiro::tasks::Slots;
 
@@ -16,7 +16,8 @@ use super::mem::user;
 use super::{Lx, IO_MAX};
 use crate::{process, sched};
 
-const MAX: usize = 64;
+/// Pipes in all (Wine keeps two for each thread of each program).
+const MAX: usize = 256;
 const SIZE: usize = 4096;
 const O_NONBLOCK: u64 = 0o4000;
 /// Free frames kiro keeps for itself.
@@ -112,7 +113,7 @@ pub fn ended(slot: usize) {
 /// `pipe2`: makes a pipe and writes its two files at `at`.
 pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
     user(lx, root, at, 8, true).ok_or(-EFAULT)?;
-    let id = pipes().iter().position(|p| p.buf == 0).ok_or(-EMFILE)?;
+    let id = pipes().iter().position(|p| p.buf == 0).ok_or(-ENFILE)?;
     if process::frames().free_count() < RESERVE {
         return Err(-ENOMEM);
     }

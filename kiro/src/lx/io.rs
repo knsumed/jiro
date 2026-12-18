@@ -24,8 +24,8 @@ pub const POLLRDHUP: i16 = 0x2000;
 /// What some holder still holds, by id.
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
-    pipes: u64,
-    socks: u64,
+    pipes: [u64; 4],
+    socks: [u64; 2],
     inets: [u64; 2],
     mems: [u64; 2],
     eps: u64,
@@ -46,8 +46,8 @@ impl Seen {
     /// one that had the same id).
     pub fn mark(&mut self, f: &Fd) {
         match *f {
-            Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.pipes), id as usize),
-            Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.socks), id as usize),
+            Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(&mut self.pipes, id as usize),
+            Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(&mut self.socks, id as usize),
             Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
             Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
             Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
@@ -64,12 +64,12 @@ impl Seen {
     }
 
     pub fn sock(&mut self, id: usize) -> bool {
-        bit(core::slice::from_mut(&mut self.socks), id);
+        bit(&mut self.socks, id);
         true
     }
 
     pub fn has_sock(&self, id: usize) -> bool {
-        has(&[self.socks], id)
+        has(&self.socks, id)
     }
     pub fn inet(&mut self, id: usize) {
         bit(&mut self.inets, id);
@@ -78,7 +78,7 @@ impl Seen {
         has(&self.inets, id)
     }
     pub fn pipe(&self, id: usize) -> bool {
-        has(&[self.pipes], id)
+        has(&self.pipes, id)
     }
     pub fn mem(&self, id: usize) -> bool {
         has(&self.mems, id)

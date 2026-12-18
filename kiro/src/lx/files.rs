@@ -122,7 +122,14 @@ fn meta(t: Target) -> Result<Meta, i64> {
             if fs::is_private(ps) {
                 return Err(-ENOENT);
             }
-            let i = files().info(ps).map_err(errno)?;
+            let i = match files().info(ps) {
+                Ok(i) => i,
+                Err(e) => {
+                    // A socket's name lives with the socket, not on the disk.
+                    let ino = super::sock::named(ps).ok_or(errno(e))?;
+                    return Ok(Meta { kind: Kind::Socket, size: 0, ino, writable: true, rdev: 0, mtime: super::misc::boot_unix() });
+                }
+            };
             Ok(Meta {
                 kind: match i.kind {
                     jfs::Kind::Folder => Kind::Dir,
@@ -584,7 +591,11 @@ pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<i64, i6
 pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> Result<i64, i64> {
     let t = target_link(s, lx, dirfd, ptr)?;
     let p = writable(t)?;
-    let folder = files().info(p.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
+    let folder = match files().info(p.as_str()) {
+        Ok(i) => i.kind == jfs::Kind::Folder,
+        Err(_) if flags & AT_REMOVEDIR == 0 && super::sock::unname(p.as_str()) => return Ok(0),
+        Err(e) => return Err(errno(e)),
+    };
     match (folder, flags & AT_REMOVEDIR != 0) {
         (true, false) => Err(-EISDIR),
         (false, true) => Err(-ENOTDIR),

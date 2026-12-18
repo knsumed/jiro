@@ -476,3 +476,12 @@ fn abi_structures() {
     bad[8..16].copy_from_slice(&2_000_000_000i64.to_le_bytes());
     assert_eq!(abi::read_timespec(&bad), None);
 }
+
+#[test]
+fn write_only_memory_can_be_read() {
+    use crate::linux::elf::{may_touch, PROT_EXEC, PROT_READ, PROT_WRITE};
+    assert!(may_touch(PROT_WRITE, false) && may_touch(PROT_WRITE, true));
+    assert!(may_touch(PROT_READ, false) && !may_touch(PROT_READ, true));
+    assert!(may_touch(PROT_EXEC, false) && !may_touch(PROT_EXEC, true));
+    assert!(!may_touch(0, false) && !may_touch(0, true));
+}

@@ -25,6 +25,13 @@ pub const PROT_READ: u8 = 1;
 pub const PROT_WRITE: u8 = 2;
 pub const PROT_EXEC: u8 = 4;
 
+/// May a program touch a page with rights `prot` (to write if `write`)?
+/// As on x86 Linux, any right lets it read: Wine's server maps memory
+/// with PROT_WRITE alone and reads it back.
+pub fn may_touch(prot: u8, write: bool) -> bool {
+    if write { prot & PROT_WRITE != 0 } else { prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0 }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ElfError {
     NotElf,

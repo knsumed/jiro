@@ -368,6 +368,23 @@ int main(void) {
     int l2 = socket(AF_UNIX, SOCK_STREAM, 0);
     if (bind(l2, (struct sockaddr *)&dup, sizeof dup) == 0 || errno != EADDRINUSE) fail("name taken twice");
     close(l2);
+    // The name shows in the folder as a socket (Wine's server is found so).
+    struct stat ss;
+    if (lstat(a.sun_path, &ss) < 0 || !S_ISSOCK(ss.st_mode)) fail("socket name seen");
+    // Unlinked, a name takes no one: it is free again.
+    struct sockaddr_un gone = {.sun_family = AF_UNIX};
+    snprintf(gone.sun_path, sizeof gone.sun_path, "%s/gone.sock", getenv("HOME"));
+    unlink(gone.sun_path);
+    int lg = listen_on(&gone, sizeof gone);
+    if (unlink(gone.sun_path) < 0) fail("unlink a socket name");
+    if (lstat(gone.sun_path, &ss) == 0 || errno != ENOENT) fail("unlinked name gone");
+    int cg = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (connect(cg, (struct sockaddr *)&gone, sizeof gone) == 0 || errno != ENOENT) fail("connect to an unlinked name");
+    close(cg);
+    int lg2 = listen_on(&gone, sizeof gone);
+    unlink(gone.sun_path);
+    close(lg);
+    close(lg2);
     if (fork() == 0) ping(&a, sizeof a);
     serve(l, "named socket");
     struct sockaddr_un ab = {.sun_family = AF_UNIX};
@@ -429,6 +446,7 @@ int main(void) {
     if (read(sv[0], b, 64) != 0) fail("read after close");
     if (send(sv[0], "x", 1, MSG_NOSIGNAL) >= 0 || errno != EPIPE) fail("write after close");
     unlink(a.sun_path);
+    if (lstat(a.sun_path, &ss) == 0 || errno != ENOENT) fail("socket name unlinked");
     printf("sockets: ok (fd passed, shared memory, names, epoll waited %ld ms, epoll list %s)\n", waited, eplist);
     printf("sockets: guards ok (closed while sending: %s)\n", guards(ep));
     packets();

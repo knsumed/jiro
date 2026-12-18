@@ -148,6 +148,10 @@ pub mod nr {
     pub const FCHOWN: u64 = 93;
     pub const LCHOWN: u64 = 94;
     pub const GETRUSAGE: u64 = 98;
+    pub const TIMES: u64 = 100;
+    /// setxattr .. fremovexattr: jfs keeps no extended attributes.
+    pub const XATTR_FIRST: u64 = 188;
+    pub const XATTR_LAST: u64 = 199;
     pub const SETUID: u64 = 105;
     pub const SETGID: u64 = 106;
     pub const GETGROUPS: u64 = 115;
@@ -213,6 +217,7 @@ pub const ENODEV: i64 = 19;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
+pub const ENFILE: i64 = 23;
 pub const EMFILE: i64 = 24;
 pub const ENOTTY: i64 = 25;
 pub const EBUSY: i64 = 16;

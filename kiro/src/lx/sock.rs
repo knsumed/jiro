@@ -21,7 +21,9 @@ use super::mem::user;
 use super::{Lx, IO_MAX};
 use crate::{compositor, process, sched};
 
-pub const MAX: usize = 64;
+/// Unix sockets in all (Wine's server holds one for each program and
+/// thread).
+pub const MAX: usize = 128;
 const RING: usize = 16 << 10;
 const RING_PAGES: u64 = (RING as u64) / 4096;
 /// Files on their way to one socket.
@@ -1203,6 +1205,23 @@ pub fn wake_all() {
     for s in socks().iter_mut().filter(|s| s.state != State::Free) {
         wake(s);
     }
+}
+
+/// A socket bound to `path`: its inode number, for `stat` of the name
+/// (Linux shows the name in its folder).
+pub fn named(path: &str) -> Option<u64> {
+    socks().iter().position(|s| s.state != State::Free && s.name.as_bytes() == path.as_bytes()).map(|i| ino(i as u8))
+}
+
+/// `unlink` of a socket's name: it is free again, and no one can connect
+/// to it (sockets already joined stay). False if no socket has it.
+pub fn unname(path: &str) -> bool {
+    let mut found = false;
+    for s in socks().iter_mut().filter(|s| s.state != State::Free && s.name.as_bytes() == path.as_bytes()) {
+        s.name = Name::EMPTY;
+        found = true;
+    }
+    found
 }
 
 /// `fstat` of a socket: its inode number.
