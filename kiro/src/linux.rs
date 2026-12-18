@@ -14,6 +14,7 @@ pub mod i386;
 pub mod pending;
 pub mod signal;
 pub mod stack;
+pub mod term;
 pub mod vma;
 
 #[cfg(test)]

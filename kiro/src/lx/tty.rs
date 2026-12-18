@@ -158,7 +158,8 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
 /// colour codes are dropped, other characters shown as `?`.
 /// `escape` carries a colour code cut between two calls. It may let other
 /// tasks run between pieces: `data` must be kiro's own copy.
-pub fn write(data: &[u8], escape: &mut bool) {
+pub fn write(data: &[u8], term: &mut kiro::linux::term::Term) {
+    use kiro::linux::term::Out;
     let mut buf = [0u8; 128];
     let (mut n, mut chunks) = (0, 0);
     let flush = |buf: &[u8], chunks: &mut u32| {
@@ -169,34 +170,25 @@ pub fn write(data: &[u8], escape: &mut bool) {
         *chunks += 1;
         process::output(core::str::from_utf8(buf).unwrap_or(""));
     };
-    let mut i = 0;
-    while i < data.len() {
-        let b = data[i];
-        i += 1;
-        if *escape {
-            // CSI: ESC [ parameters, then a letter.
-            if (0x40..0x7F).contains(&b) && b != b'[' {
-                *escape = false;
-            }
-            continue;
+    let mut put = |c: u8, n: &mut usize, chunks: &mut u32| {
+        buf[*n] = c;
+        *n += 1;
+        if *n == buf.len() {
+            flush(&buf, chunks);
+            *n = 0;
         }
-        let out = match b {
-            0x1B => {
-                *escape = data.get(i) == Some(&b'[');
-                if !*escape {
-                    continue;
+    };
+    for &b in data {
+        match term.feed(b) {
+            Out::Nothing => {}
+            Out::Spaces(k) => {
+                for _ in 0..k {
+                    put(b' ', &mut n, &mut chunks);
                 }
-                continue;
             }
-            b'\r' | 0x80..=0xBF => continue,
-            b'\n' | b'\t' | 0x20..=0x7E => b,
-            _ => b'?',
-        };
-        buf[n] = out;
-        n += 1;
-        if n == buf.len() {
-            flush(&buf, &mut chunks);
-            n = 0;
+            Out::Byte(b'\r' | 0x80..=0xBF) => {}
+            Out::Byte(c @ (b'\n' | b'\t' | 0x20..=0x7E)) => put(c, &mut n, &mut chunks),
+            Out::Byte(_) => put(b'?', &mut n, &mut chunks),
         }
     }
     if n > 0 {

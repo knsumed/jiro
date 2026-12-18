@@ -16,4 +16,8 @@ mkdir -p "$out/root" "$out/tmp"
 env -i HOME=/root PATH=/usr/bin:/bin WINEDEBUG=-all WINEPREFIX=/root/.wine WINEDLLOVERRIDES="mscoree,mshtml=" \
   /usr/sbin/chroot "$out" /usr/bin/wine wineboot --init >/dev/null 2>&1
 env -i HOME=/root PATH=/usr/bin:/bin WINEPREFIX=/root/.wine /usr/sbin/chroot "$out" /usr/bin/wineserver --wait
+# jiro shows other file times than the host: Wine would think its files
+# newer than the prefix and update it at every start (minutes, and the disk
+# fills). "disable" turns that check off.
+echo disable > "$out/root/.wine/.update-timestamp"
 echo "make-wine: $out ($(du -sh "$out" | cut -f1), prefix $(du -sh "$out/root/.wine" | cut -f1))"

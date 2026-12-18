@@ -353,13 +353,13 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Tty => {
             // jyu lets other tasks run while it writes, and one of them may
             // unmap the buffer: copy it a piece at a time, checked each time.
-            let (mut done, mut escape) = (0, false);
+            let (mut done, mut term) = (0, kiro::linux::term::Term::default());
             let mut piece = [0u8; 1024];
             while done < len {
                 let n = (len - done).min(piece.len() as u64);
                 let src = user(lx, root, buf + done, n, false).ok_or(-EFAULT)?;
                 piece[..n as usize].copy_from_slice(src);
-                super::tty::write(&piece[..n as usize], &mut escape);
+                super::tty::write(&piece[..n as usize], &mut term);
                 done += n;
             }
             let _ = data;

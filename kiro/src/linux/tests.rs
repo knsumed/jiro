@@ -498,3 +498,26 @@ fn private_memfd_areas_keep_their_pages_when_split() {
     assert_eq!(k.memfd(), Some((4, 2)));
     assert_eq!(Kind::Anon.memfd(), None);
 }
+
+#[test]
+fn moves_right_become_spaces() {
+    use crate::linux::term::{Out, Term};
+    let show = |input: &[u8]| {
+        let mut t = Term::default();
+        let mut out = Vec::new();
+        for b in input {
+            match t.feed(*b) {
+                Out::Byte(c) => out.push(c),
+                Out::Spaces(n) => out.extend(core::iter::repeat_n(b' ', n as usize)),
+                Out::Nothing => {}
+            }
+        }
+        out
+    };
+    // What Wine's console writes for "win: ok".
+    assert_eq!(show(b"\x1b[?25lw\x1b[?25hin:\x1b[?25l\x1b[K\x1b[1C\x1b[?25hok"), b"win: ok");
+    assert_eq!(show(b"a\x1b[Cb\x1b[3Cc"), b"a b   c", "no number: one");
+    assert_eq!(show(b"\x1b[2;5Cx"), b"  x", "the first number counts");
+    assert_eq!(show(b"\x1b[99999C").len(), 200, "bounded");
+    assert_eq!(show(b"\x1b[31mred\x1b[0m \x1b(Bplain"), b"red plain", "colours and charsets dropped");
+}
