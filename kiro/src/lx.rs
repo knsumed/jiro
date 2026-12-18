@@ -81,8 +81,12 @@ pub struct Lx {
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
 
 /// Where each `Lx` lives (0: not taken from memory yet), and whether a
-/// program uses it. There is at most one per task; each is taken once and
-/// kept, so starting programs never uses up memory in a row.
+/// program uses it. There is at most one per task. Up to `KEEP` unused
+/// ones are kept, so starting programs rarely needs that much memory in a
+/// row; the others go back (a program that forked 255 times once would
+/// otherwise hold ~94 MiB for good).
+const KEEP: usize = 8;
+
 static mut POOL: [(u64, bool); MAX_TASKS] = [(0, false); MAX_TASKS];
 
 fn pool() -> &'static mut [(u64, bool); MAX_TASKS] {
@@ -214,8 +218,13 @@ pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[
 /// Gives back what `new_lx` took for the program's state (and the pipes,
 /// sockets and memfds only it held).
 pub fn destroy(at: u64) {
+    let kept = pool().iter().filter(|e| e.0 != 0 && !e.1).count();
     if let Some(e) = pool().iter_mut().find(|e| e.0 == at) {
         e.1 = false;
+        if kept >= KEEP {
+            process::frames().free_contiguous(e.0, LX_PAGES);
+            e.0 = 0;
+        }
     }
     io::collect();
 }
