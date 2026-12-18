@@ -110,13 +110,14 @@ fn log_crash(name: &str, frame: &ExceptionFrame) {
         None => {}
     }
     // The words at the top of the stack (return addresses among them), to
-    // the end of its page: the program just used it, so it is mapped.
-    if frame.rsp < 0x0000_8000_0000_0000 && frame.rsp % 8 == 0 {
-        let n = ((4096 - (frame.rsp & 4095)) / 8).min(24) as usize;
+    // the end of its page, if the program has that page (rsp may be
+    // anything: read only through `peek`).
+    let n = ((4096 - (frame.rsp & 4095)) / 8).min(24) as usize;
+    let mut words = [0u8; 24 * 8];
+    if crate::lx::mem::peek(frame.rsp, &mut words[..n * 8]) {
         let _ = out.write_str("\n  stack");
         for i in 0..n {
-            // SAFETY: as above, the program's page is mapped.
-            let w = unsafe { core::ptr::read_volatile((frame.rsp as *const u64).add(i)) };
+            let w = u64::from_le_bytes(words[i * 8..i * 8 + 8].try_into().unwrap());
             let _ = write!(out, " {:x}", w);
             if let Some((kiro::linux::vma::Vma { kind: kiro::linux::vma::Kind::File { base, .. }, .. }, Some(path))) = crate::lx::mem::area_at(w) {
                 let name = path.as_str().rsplit('/').next().unwrap_or("");

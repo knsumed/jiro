@@ -146,14 +146,37 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     }
 }
 
-/// The file and offset behind `addr` in the running Linux program, if a
-/// mapped file is there (for crash reports).
-pub fn file_at(addr: u64) -> Option<(kiro::fs::Path, u64)> {
+/// The area behind `addr` in the running Linux program and, for a mapped
+/// file, the file (for crash reports).
+pub fn area_at(addr: u64) -> Option<(Vma, Option<kiro::fs::Path>)> {
     let (_, lx) = super::current()?;
-    match lx.vmas.find(addr)?.kind {
-        Kind::File { file, base } => Some((super::mapped::path(file)?, addr.wrapping_sub(base))),
+    let v = lx.vmas.find(addr)?;
+    let file = match v.kind {
+        Kind::File { file, .. } => super::mapped::path(file),
         _ => None,
+    };
+    Some((v, file))
+}
+
+/// Copies the running Linux program's bytes at `addr` into `out` if they
+/// are in its areas and their pages are there; makes no page (for crash
+/// reports, which must not fault in the kernel).
+pub fn peek(addr: u64, out: &mut [u8]) -> bool {
+    let Some((s, lx)) = super::current() else { return false };
+    let len = out.len() as u64;
+    if len == 0 || !lx.vmas.covers(addr, len, false) {
+        return false;
     }
+    let mut page = page_down(addr);
+    while page < addr + len {
+        if !mapped(s.root, page) {
+            return false;
+        }
+        page += PAGE;
+    }
+    // SAFETY: user pages of the loaded tables, present (checked above).
+    unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len()) };
+    true
 }
 
 /// `len` bytes of the program's memory at `addr`, if it may read them (or

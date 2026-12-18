@@ -158,6 +158,23 @@ static void forged_flags(void) {
     __asm__ volatile("mov %0, %%rsp\n mov $15, %%eax\n syscall" ::"r"(frame) : "memory");
 }
 
+static void bad_handler(void) {
+    // A handler at a kernel address: the program ends, the system stays.
+    uint64_t k[4] = {0x8000000000000000ULL, SA_SIGINFO | 0x04000000, (uint64_t)port, 0};
+    syscall(SYS_rt_sigaction, SIGILL, k, 0, 8);
+    ud2();
+}
+
+static void wild_rsp(void) {
+    // A fault with rsp at an address the program has no page at.
+    __asm__ volatile("mov $0x300000000000, %rsp\n ud2");
+}
+
+static void kernel_rsp(void) {
+    // A fault with rsp in the kernel's memory: nothing of it may show.
+    __asm__ volatile("mov $0x200000, %rsp\n ud2");
+}
+
 int main(void) {
     setvbuf(stdout, 0, _IONBF, 0);
     // A handler that moves rip on, with the registers and FPU kept.
@@ -220,6 +237,9 @@ int main(void) {
     if (child(once) != SIGILL) fail("SA_RESETHAND");
     if (child(forged) != SIGSEGV) fail("forged rt_sigreturn");
     if (child(forged_flags) != SIGSEGV) fail("forged eflags");
+    if (child(bad_handler) <= 0) fail("kernel handler");
+    if (child(wild_rsp) <= 0) fail("wild rsp");
+    if (child(kernel_rsp) <= 0) fail("kernel rsp");
 
     if (!bad) printf("signals: ok\n");
     return bad;

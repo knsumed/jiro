@@ -220,12 +220,16 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
         return false;
     }
     let ctx = from_frame(f);
+    if !sig::user_addr(action.handler) {
+        return false;
+    }
     let Some(p) = sig::place(ctx.gregs[sig::RSP], sig::use_alt(&action, &me.alt, ctx.gregs[sig::RSP])) else { return false };
     let fx = fxsave();
     // A stack it cannot write: nowhere to run the handler.
     let Some(out) = user(lx, s.root, p.frame, p.len, true) else { return false };
     sig::write_frame(out, &p, &ctx, &fault, &action, me.mask, &me.alt, &fx.0);
-    to_frame(&sig::enter(&ctx, &p, fault.sig, &action), f);
+    let Some(start) = sig::enter(&ctx, &p, fault.sig, &action) else { return false };
+    to_frame(&start, f);
     threads()[slot].mask = sig::handler_mask(me.mask, &action, fault.sig);
     if action.flags & sig::SA_RESETHAND != 0 {
         lx.actions[(fault.sig - 1) as usize] = Action::default();

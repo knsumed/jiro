@@ -274,8 +274,18 @@ pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: 
     out[at..at + FP_SIZE as usize].copy_from_slice(fx);
 }
 
-/// The registers the handler starts with, the frame at `p` written.
-pub fn enter(ctx: &Context, p: &Place, sig: u32, action: &Action) -> Context {
+/// An address the program may run or keep its stack at (below 2^47:
+/// canonical, not the kernel's). `iretq` to any other faults in the kernel.
+pub fn user_addr(a: u64) -> bool {
+    a < 0x0000_8000_0000_0000
+}
+
+/// The registers the handler starts with, the frame at `p` written;
+/// `None` if the handler is not at a user address.
+pub fn enter(ctx: &Context, p: &Place, sig: u32, action: &Action) -> Option<Context> {
+    if !user_addr(action.handler) {
+        return None;
+    }
     let mut c = *ctx;
     c.gregs[RIP] = action.handler;
     c.gregs[RSP] = p.frame;
@@ -285,7 +295,7 @@ pub fn enter(ctx: &Context, p: &Place, sig: u32, action: &Action) -> Context {
     c.gregs[RAX] = 0;
     // Off: trap (TF), direction (DF) and resume (RF), as Linux.
     c.gregs[EFLAGS] &= !(0x100 | 0x400 | 0x1_0000);
-    c
+    Some(c)
 }
 
 /// The mask while the handler runs: the one before, the action's, and the
@@ -312,8 +322,7 @@ pub fn restore(uc: &[u8], now: &Context) -> Option<(Context, u64, u64)> {
         c.gregs[i] = get(MCONTEXT + i * 8);
     }
     c.gregs[EFLAGS] = (c.gregs[EFLAGS] & USER_FLAGS) | (now.gregs[EFLAGS] & !USER_FLAGS) | IF;
-    let user = |a: u64| a < 0x0000_8000_0000_0000;
-    if !user(c.gregs[RIP]) || !user(c.gregs[RSP]) {
+    if !user_addr(c.gregs[RIP]) || !user_addr(c.gregs[RSP]) {
         return None;
     }
     Some((c, get(SIGMASK) & !UNBLOCKABLE, get(FPSTATE)))
@@ -411,7 +420,7 @@ mod tests {
         // The alternate stack is off.
         assert_eq!(&out[32..36], &SS_DISABLE.to_le_bytes());
 
-        let e = enter(&c, &p, 4, &ACTION);
+        let e = enter(&c, &p, 4, &ACTION).unwrap();
         assert_eq!((e.gregs[RIP], e.gregs[RSP], e.gregs[RDI]), (ACTION.handler, p.frame, 4));
         assert_eq!((e.gregs[RSI], e.gregs[RDX]), (p.frame + 312, p.frame + 8));
         assert_eq!(e.gregs[EFLAGS] & (0x100 | 0x400), 0);
@@ -457,6 +466,16 @@ mod tests {
         m[296..304].copy_from_slice(&u64::MAX.to_le_bytes());
         m[40 + RSP * 8..48 + RSP * 8].copy_from_slice(&0x1000u64.to_le_bytes());
         assert_eq!(restore(&m, &c).unwrap().1, !UNBLOCKABLE);
+    }
+
+    #[test]
+    fn a_handler_outside_user_space_is_refused() {
+        let c = ctx();
+        let p = place(c.gregs[RSP], None).unwrap();
+        for h in [0x0000_8000_0000_0000, 0xffff_8000_0000_1000, u64::MAX] {
+            assert_eq!(enter(&c, &p, 4, &Action { handler: h, ..ACTION }), None);
+        }
+        assert!(enter(&c, &p, 4, &Action { handler: 0x7fff_ffff_f000, ..ACTION }).is_some());
     }
 
     #[test]
