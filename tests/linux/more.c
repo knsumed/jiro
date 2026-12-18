@@ -106,6 +106,24 @@ int main(void) {
     if (syscall(436, lo, ~0u, 0) != 0 || fcntl(lo, F_GETFD) != -1 || fcntl(hi, F_GETFD) != -1) return fail("close_range");
     if (syscall(436, 5, 4, 0) != -1 || errno != EINVAL) return fail("close_range backwards");
     if (fcntl(1, F_GETFD) == -1) return fail("close_range kept stdout");
+    // madvise(MADV_DONTNEED): anonymous pages come back as zeros (malloc
+    // counts on it), a memfd's pages keep what it holds.
+    char *mz = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mz == MAP_FAILED) return fail("madvise map");
+    memset(mz, 7, 8192);
+    if (madvise(mz, 8192, MADV_DONTNEED) != 0 || mz[0] != 0 || mz[8191] != 0) return fail("madvise zeros");
+    mz[100] = 1;
+    if (madvise(mz + 4096, 4096, MADV_DONTNEED) != 0 || mz[100] != 1) return fail("madvise part");
+    munmap(mz, 8192);
+    if (madvise(mz, 4096, MADV_DONTNEED) != -1 || errno != ENOMEM) return fail("madvise unmapped");
+    int mfd = memfd_create("advice", 0);
+    if (mfd < 0 || ftruncate(mfd, 4096) != 0) return fail("madvise memfd");
+    char *ms = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+    if (ms == MAP_FAILED) return fail("madvise memfd map");
+    ms[0] = 'k';
+    if (madvise(ms, 4096, MADV_DONTNEED) != 0 || ms[0] != 'k') return fail("madvise shared");
+    munmap(ms, 4096);
+    close(mfd);
     // epoll_wait may ask far more events than are ready (glib asks 1024).
     static struct epoll_event evs[1024];
     int ep = epoll_create1(0);

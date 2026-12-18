@@ -524,7 +524,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MMAP => result(mem::mmap(lx, root, a)),
         nr::MUNMAP => result(mem::munmap(lx, root, a[0], a[1])),
         nr::MPROTECT => result(mem::mprotect(lx, root, a[0], a[1], a[2])),
-        nr::MADVISE => 0,
+        nr::MADVISE => result(mem::madvise(lx, root, a[0], a[1], a[2])),
         nr::MREMAP => result(mem::mremap(lx, root, a)),
 
         nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),

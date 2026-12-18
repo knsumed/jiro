@@ -364,6 +364,30 @@ pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     Ok(old as i64)
 }
 
+/// `madvise`. `MADV_DONTNEED` and `MADV_FREE` let the pages go: the next
+/// touch finds zeros, or the file, or the memfd's page again, as Linux
+/// (allocators such as mozjemalloc count on those zeros). Other advice
+/// changes nothing here.
+pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Result<i64, i64> {
+    const DONTNEED: u64 = 4;
+    const FREE: u64 = 8;
+    let len = page_up(len).ok_or(-EINVAL)?;
+    if addr % PAGE != 0 || !in_user(addr, len.max(PAGE)) {
+        return Err(-EINVAL);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    if !in_areas(lx, addr, len) {
+        return Err(-ENOMEM);
+    }
+    if advice == DONTNEED || advice == FREE {
+        free_pages(lx, root, addr, len);
+        flush();
+    }
+    Ok(0)
+}
+
 /// Is every page of `addr..addr+len` in some area (whatever it allows)?
 fn in_areas(lx: &Lx, addr: u64, len: u64) -> bool {
     let mut at = addr;
