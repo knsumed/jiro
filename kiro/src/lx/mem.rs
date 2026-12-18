@@ -76,6 +76,30 @@ fn map_borrowed(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, f:
     Ok(())
 }
 
+/// Maps at `page` a page of the program's own holding page `n` of a memfd
+/// as it is now (zeros past its end): a private mapping written to.
+fn own_copy(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, prot: u8) -> Result<(), Missing> {
+    let frame = map_page(lx, root, page, flags(prot)).map_err(|_| Missing::Memory)?;
+    // SAFETY: the frame was just taken for this page, identity-mapped.
+    let dest = unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(frame), PAGE as usize) };
+    super::memfd::copy(mem, gen, n * PAGE, dest, false);
+    Ok(())
+}
+
+/// The program writes page `page` of a private memfd area that shows the
+/// memfd's own page: it gets its copy now (copy on write). False if
+/// `page` is not such a page.
+fn copy_on_write(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<bool, Missing> {
+    let Some((mem, gen, n)) = v.kind.private_page(page) else { return Ok(false) };
+    if v.prot & PROT_WRITE == 0 || PageTables::from_root(root).entry_flags(&mut Identity, page)[3] & BORROWED == 0 {
+        return Ok(false);
+    }
+    PageTables::from_root(root).unmap_entry(&mut Identity, page);
+    own_copy(lx, root, page, mem, gen, n, v.prot)?;
+    flush();
+    Ok(true)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Missing {
     Memory,
@@ -83,10 +107,18 @@ enum Missing {
     Page,
 }
 
-/// Makes the missing page at `page` of area `v`.
-fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<(), Missing> {
+/// Makes the missing page at `page` of area `v` (`write`: the touch
+/// writes it).
+fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma, write: bool) -> Result<(), Missing> {
     if let Kind::File { file, base } = v.kind {
         return fill_from_file(lx, root, page, file, base, v.prot);
+    }
+    if let Some((mem, gen, n)) = v.kind.private_page(page) {
+        // Read: the memfd's page, never writable. Written: a copy.
+        if !write {
+            return map_borrowed(lx, root, page, mem, gen, n, flags(v.prot) & !WRITABLE);
+        }
+        return own_copy(lx, root, page, mem, gen, n, v.prot);
     }
     match v.kind.shared_page(page) {
         Some((mem, gen, n)) => map_borrowed(lx, root, page, mem, gen, n, flags(v.prot)),
@@ -131,15 +163,21 @@ fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
 /// for the first time (now mapped), false if it must end.
 pub fn page_fault(addr: u64, error: u64) -> bool {
     let Some((s, lx)) = super::current() else { return false };
-    if error & 1 != 0 {
-        return false; // the page is there: the program broke its rights
-    }
     let write = error & 2 != 0;
     let Some(v) = lx.vmas.find(addr) else { return false };
     if !kiro::linux::elf::may_touch(v.prot, write) {
         return false;
     }
-    match fill(lx, s.root, page_down(addr), v) {
+    if error & 1 != 0 {
+        // The page is there: a write to a private memfd page gets a copy;
+        // anything else broke the page's rights.
+        return match (write, copy_on_write(lx, s.root, page_down(addr), v)) {
+            (true, Ok(done)) => done,
+            (_, Err(Missing::Memory)) => sched::end_process(Outcome::OutOfMemory),
+            _ => false,
+        };
+    }
+    match fill(lx, s.root, page_down(addr), v, write) {
         Ok(()) => true,
         Err(Missing::Page) => false,
         Err(Missing::Memory) => sched::end_process(Outcome::OutOfMemory),
@@ -190,13 +228,20 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
     }
     let mut page = page_down(addr);
     while page < addr + len {
-        if !mapped(root, page) {
-            let v = lx.vmas.find(page.max(addr))?;
-            match fill(lx, root, page, v) {
-                Ok(()) => {}
-                Err(Missing::Page) => return None,
-                Err(Missing::Memory) => sched::end_process(Outcome::OutOfMemory),
-            }
+        let v = lx.vmas.find(page.max(addr))?;
+        let done = if !mapped(root, page) {
+            fill(lx, root, page, v, write)
+        } else if write {
+            // kiro writes for the program: a private memfd page is copied
+            // first, as if the program wrote it.
+            copy_on_write(lx, root, page, v).map(|_| ())
+        } else {
+            Ok(())
+        };
+        match done {
+            Ok(()) => {}
+            Err(Missing::Page) => return None,
+            Err(Missing::Memory) => sched::end_process(Outcome::OutOfMemory),
         }
         page += PAGE;
     }
@@ -344,29 +389,15 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     } else {
         lx.vmas.free_range(len).ok_or(-ENOMEM)?
     };
-    let kind = match (shared, file) {
-        (Some((mem, gen, ro)), _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
-        (None, Some(path)) => Kind::File { file: super::mapped::id(&path).ok_or(-ENOMEM)?, base: at.wrapping_sub(off) },
-        (None, None) if private_mem.is_some() || fl & MAP_SHARED != 0 => Kind::Kept,
-        (None, None) => Kind::Anon,
+    let kind = match (shared, private_mem, file) {
+        (Some((mem, gen, ro)), _, _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
+        // Copied a page at a time, when written.
+        (None, Some((mem, gen)), _) => Kind::Private { mem, gen, base: at.wrapping_sub(off) },
+        (None, None, Some(path)) => Kind::File { file: super::mapped::id(&path).ok_or(-ENOMEM)?, base: at.wrapping_sub(off) },
+        (None, None, None) if fl & MAP_SHARED != 0 => Kind::Kept,
+        (None, None, None) => Kind::Anon,
     };
     lx.vmas.add(at, len, prot, kind).map_err(vma_err)?;
-    if let Some((id, gen)) = private_mem {
-        // A copy, made now.
-        let mut page = at;
-        while page < at + len {
-            if map_page(lx, root, page, flags(PROT_READ | PROT_WRITE)).is_err() {
-                let _ = unmap(lx, root, at, len);
-                return Err(-ENOMEM);
-            }
-            // SAFETY: just mapped, writable, in the loaded space.
-            let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
-            super::memfd::copy(id, gen, off + (page - at), dest, false);
-            set_flags(root, page, flags(prot));
-            page += PAGE;
-        }
-        flush();
-    }
     Ok(at as i64)
 }
 
@@ -490,7 +521,10 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     let t = PageTables::from_root(root);
     let mut at = addr;
     while let Some(page) = t.next_mapped(&mut Identity, at, addr + len) {
-        set_flags(root, page, flags(prot));
+        // A private area's page that still shows the memfd stays
+        // read-only: writing it makes the copy.
+        let shown = t.entry_flags(&mut Identity, page)[3] & BORROWED != 0 && lx.vmas.find(page).is_some_and(|v| v.kind.private_page(page).is_some());
+        set_flags(root, page, if shown { flags(prot) & !WRITABLE } else { flags(prot) });
         at = page + PAGE;
     }
     flush();
@@ -516,7 +550,9 @@ pub fn copy_page(to: &mut Lx, from_root: u64, to_root: u64, page: u64, prot: u8)
         }
         let fa = process::frames();
         let before = fa.free_count();
-        PageTables::from_root(to_root).map(&mut Identity, fa, page, frame, flags(prot) | BORROWED).map_err(|_| ())?;
+        // Writable only if it was (a private area's memfd page is not).
+        let f = flags(prot) & (e | !WRITABLE);
+        PageTables::from_root(to_root).map(&mut Identity, fa, page, frame, f | BORROWED).map_err(|_| ())?;
         to.pages += before.saturating_sub(fa.free_count());
         return Ok(());
     }

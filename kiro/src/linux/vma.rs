@@ -24,6 +24,11 @@ pub enum Kind {
     /// `ro`: mapped from a read-only memfd (`/proc/self/fd/N` opened to
     /// read), never to be written.
     Shared { mem: u8, gen: u16, base: u64, ro: bool },
+    /// A memfd mapped with `MAP_PRIVATE` (page `n` at `base + n * PAGE`):
+    /// a page shows the memfd, as it changes, until the program writes it;
+    /// then the page is a copy of the program's own (Wine's session memory
+    /// is read so while its server writes it).
+    Private { mem: u8, gen: u16, base: u64 },
     /// A file (`file`, an index of kiro's mapped files), read a page at a
     /// time when touched: byte `n` of the file is at `base + n`.
     File { file: u16, base: u64 },
@@ -34,6 +39,22 @@ impl Kind {
     pub fn shared_page(&self, addr: u64) -> Option<(u8, u16, u64)> {
         match *self {
             Kind::Shared { mem, gen, base, .. } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
+            _ => None,
+        }
+    }
+
+    /// The page of the memfd behind `addr`, in a `Private` area.
+    pub fn private_page(&self, addr: u64) -> Option<(u8, u16, u64)> {
+        match *self {
+            Kind::Private { mem, gen, base } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
+            _ => None,
+        }
+    }
+
+    /// The memfd this area shows, shared or private.
+    pub fn memfd(&self) -> Option<(u8, u16)> {
+        match *self {
+            Kind::Shared { mem, gen, .. } | Kind::Private { mem, gen, .. } => Some((mem, gen)),
             _ => None,
         }
     }

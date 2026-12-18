@@ -114,7 +114,7 @@ fn seen() -> Seen {
             seen.mark(&f);
         }
         for v in lx.vmas.all() {
-            if let Kind::Shared { mem, gen, .. } = v.kind {
+            if let Some((mem, gen)) = v.kind.memfd() {
                 seen.mem_held(mem, gen);
             }
         }

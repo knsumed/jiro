@@ -451,7 +451,7 @@ fn trace_call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) {
         _ => None,
     };
     let name = path.and_then(|p| mem::cstr(lx, s.root, p, 200).ok()).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
-    let _ = writeln!(Serial, "[{}] {}({:#x}, {:#x}, {:#x}) {}", sched::current_id(), n, a[0], a[1], a[2], name);
+    let _ = writeln!(Serial, "[{}] {}({:#x}, {:#x}, {:#x}, {:#x}, {:#x}) {}", sched::current_id(), n, a[0], a[1], a[2], a[3], a[4], name);
     // What a program says on stdout or stderr, even through a pipe.
     if n == nr::WRITE && (a[0] == 1 || a[0] == 2) {
         if let Some(b) = mem::user(lx, s.root, a[1], a[2].min(300), false) {

@@ -297,6 +297,29 @@ int main(void) {
     char *p = mmap(NULL, 16384, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
     if (p == MAP_FAILED || memcmp(p + 4096, "abc", 3)) fail("mmap shared");
 
+    // A private mapping shows the memfd as it changes, until a page is
+    // written: then that page is the program's own (Wine reads its
+    // server's session memory so).
+    char *pv = mmap(NULL, 12288, PROT_READ | PROT_WRITE, MAP_PRIVATE, m, 0);
+    if (pv == MAP_FAILED || memcmp(pv + 4096, "abc", 3)) fail("mmap private");
+    if (pwrite(m, "new", 3, 4096) != 3 || memcmp(pv + 4096, "new", 3)) fail("private sees later writes");
+    pv[4096] = 'N';
+    if (pread(m, b, 3, 4096) != 3 || memcmp(b, "new", 3)) fail("private write stays private");
+    if (pwrite(m, "zzz", 3, 4096) != 3 || memcmp(pv + 4096, "New", 3)) fail("written page is a copy");
+    if (pwrite(m, "q", 1, 0) != 1 || pv[0] != 'q') fail("unwritten page still shared");
+    // kiro writing for the program (a read into the page) copies it too.
+    if (pread(m, pv + 10, 3, 4096) != 3 || memcmp(pv + 10, "zzz", 3)) fail("read into private");
+    if (pread(m, b, 3, 10) != 3 || memcmp(b, "zzz", 3) == 0) fail("read into private stays private");
+    volatile char seen = pv[8192]; // the third page shown, before mprotect
+    (void)seen;
+    if (mprotect(pv, 12288, PROT_READ) < 0 || mprotect(pv, 12288, PROT_READ | PROT_WRITE) < 0) fail("mprotect private");
+    // The third page was never written: still the memfd's, read-only
+    // under the program's rights.
+    if (pwrite(m, "r", 1, 8196) != 1 || pv[8196] != 'r') fail("private after mprotect");
+    pv[8197] = 'x';
+    if (pread(m, b, 2, 8196) != 2 || b[1] == 'x') fail("private write after mprotect");
+    munmap(pv, 12288);
+
     // Passed to a child over the pair: it writes through its own mapping
     // of the fd it got, the parent sees it.
     pid_t pid = fork();

@@ -485,3 +485,16 @@ fn write_only_memory_can_be_read() {
     assert!(may_touch(PROT_EXEC, false) && !may_touch(PROT_EXEC, true));
     assert!(!may_touch(0, false) && !may_touch(0, true));
 }
+
+#[test]
+fn private_memfd_areas_keep_their_pages_when_split() {
+    let mut v = Vmas::new();
+    let base = MMAP_BASE - PAGE;
+    v.add(MMAP_BASE, 3 * PAGE, PROT_READ | PROT_WRITE, Kind::Private { mem: 4, gen: 2, base }).unwrap();
+    v.protect(MMAP_BASE + PAGE, PAGE, PROT_READ).unwrap();
+    let k = v.find(MMAP_BASE + 2 * PAGE).unwrap().kind;
+    assert_eq!(k.private_page(MMAP_BASE + 2 * PAGE), Some((4, 2, 3)));
+    assert_eq!(k.shared_page(MMAP_BASE + 2 * PAGE), None, "never written through to the memfd");
+    assert_eq!(k.memfd(), Some((4, 2)));
+    assert_eq!(Kind::Anon.memfd(), None);
+}
