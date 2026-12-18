@@ -55,6 +55,7 @@ extern "C" fn kiro_exception(frame: &ExceptionFrame) {
     }
     if frame.cs & 3 == 3 {
         // A program faulted: end it, keep jiro running.
+        log_crash(name, frame);
         crate::sched::crashed(name, frame.rip, arch::cr2());
     }
     show(|o| {
@@ -65,6 +66,28 @@ extern "C" fn kiro_exception(frame: &ExceptionFrame) {
         writeln!(o, "rsp:       {:#x}", frame.rsp)?;
         writeln!(o, "cr2:       {:#x}", arch::cr2())
     })
+}
+
+/// Tells the serial line where a program faulted: background programs
+/// (a browser's helpers) have no other place to say it.
+fn log_crash(name: &str, frame: &ExceptionFrame) {
+    let mut out = crate::serial::Serial;
+    let _ = write!(out, "[{}] crash: {} at {:#x} rsp {:#x} cr2 {:#x}", crate::sched::current_id(), name, frame.rip, frame.rsp, arch::cr2());
+    // An invalid opcode was fetched, so its page is mapped (to the page end).
+    if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 {
+        let n = (4096 - (frame.rip & 4095)).min(4) as usize;
+        let _ = out.write_str(" bytes");
+        for i in 0..n {
+            // SAFETY: the faulting program's tables are still loaded and the
+            // instruction's page is mapped; kiro does not use SMAP.
+            let b = unsafe { core::ptr::read_volatile((frame.rip as *const u8).add(i)) };
+            let _ = write!(out, " {:02x}", b);
+        }
+    }
+    if let Some((path, at)) = crate::lx::mem::file_at(frame.rip) {
+        let _ = write!(out, " in {} +{:#x}", path.as_str(), at);
+    }
+    let _ = out.write_str("\n");
 }
 
 pub fn panic_message(info: &core::panic::PanicInfo) -> ! {

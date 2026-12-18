@@ -146,6 +146,16 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     }
 }
 
+/// The file and offset behind `addr` in the running Linux program, if a
+/// mapped file is there (for crash reports).
+pub fn file_at(addr: u64) -> Option<(kiro::fs::Path, u64)> {
+    let (_, lx) = super::current()?;
+    match lx.vmas.find(addr)?.kind {
+        Kind::File { file, base } => Some((super::mapped::path(file)?, addr.wrapping_sub(base))),
+        _ => None,
+    }
+}
+
 /// `len` bytes of the program's memory at `addr`, if it may read them (or
 /// write them). Missing pages are made now.
 pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<&'static mut [u8]> {

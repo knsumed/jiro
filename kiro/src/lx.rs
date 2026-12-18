@@ -13,7 +13,7 @@ mod files;
 pub mod inet;
 pub mod io;
 mod mapped;
-mod mem;
+pub mod mem;
 pub mod memfd;
 mod misc;
 mod netconf;
