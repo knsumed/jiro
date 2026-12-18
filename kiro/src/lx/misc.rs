@@ -246,9 +246,10 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             put(lx, root, a[1], &r)
         }
         nr::MLOCK | nr::MUNLOCK | nr::MSYNC | nr::SYNC => 0,
-        nr::KILL | nr::TGKILL => {
+        nr::KILL | nr::TKILL | nr::TGKILL => {
             // Every signal ends what it reaches: kiro has no handlers yet.
-            let (pid, sig) = if n == nr::KILL { (a[0] as i64, a[1]) } else { (a[1] as i64, a[2]) };
+            // (musl's `raise` and `pthread_kill` use `tkill`.)
+            let (pid, sig) = if n == nr::TGKILL { (a[1] as i64, a[2]) } else { (a[0] as i64, a[1]) };
             let group = sched::current_group() as i64;
             if sig > 64 {
                 -EINVAL
