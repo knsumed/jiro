@@ -157,6 +157,8 @@ fn ascii_like(c: char) -> char {
         '×' => 'x',
         '‘' | '’' | '‚' | '′' => '\'',
         '“' | '”' | '„' | '″' | '«' | '»' => '"',
+        '›' => '>',
+        '‹' => '<',
         '‐' | '‑' | '‒' | '–' | '−' => '-',
         _ => c,
     }
@@ -371,6 +373,16 @@ impl<'a> Canvas<'a> {
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, true);
+            x += 2 * CELL_W;
+        }
+        x
+    }
+
+    /// `s` twice as large, solid. Returns the x after it.
+    pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        let mut x = x;
+        for ch in s.chars() {
+            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, false);
             x += 2 * CELL_W;
         }
         x

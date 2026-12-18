@@ -52,41 +52,51 @@ fn a_damaged_account_lets_no_one_in() {
     assert!(!typed(&mut l, "anything\n", 0));
 }
 
-#[test]
-fn weekdays() {
-    assert_eq!(weekday(2026, 12, 16), "wednesday");
-    assert_eq!(weekday(2000, 1, 1), "saturday");
-    assert_eq!(weekday(2024, 2, 29), "thursday");
-    assert_eq!(weekday_of("2026-12-16"), "wednesday");
-    assert_eq!(weekday_of("2026-13-16"), "");
-    assert_eq!(weekday_of("--"), "");
-}
-
 fn screen(w: i32, h: i32, l: &Login) -> Vec<u32> {
     set_size(w, h);
     let mut px = vec![0x123456; (w * h) as usize];
     let a = Assets::load();
     let mut c = Canvas::new(&mut px, w as usize, h as usize);
-    draw(&mut c, &a, l, "14:32", "2026-12-16");
+    draw(&mut c, &a, l);
     px
 }
 
 #[test]
-fn the_box_is_where_the_mockup_puts_it() {
-    for (w, h) in [(1280, 800), (1920, 1080), (1440, 900)] {
+fn the_panel_is_where_the_mockup_puts_it() {
+    for (w, h) in [(1280, 800), (1920, 1080), (1440, 900), (800, 600)] {
         let l = Login::new(Some("pao"));
         let px = screen(w, h, &l);
+        let at = |x: i32, y: i32| px[(y * w + x) as usize];
         let p = panel();
-        assert_eq!(p.x + p.w / 2, w / 2, "centred at {}x{}", w, h);
-        assert_eq!(p.y, 206 * h / 900);
-        assert_eq!(px[(p.y * w + p.x + p.w / 2) as usize], accent(), "red top line at {}x{}", w, h);
-        assert_eq!(px[((p.y + 100) * w + p.x) as usize], LINE, "left border");
+        assert_eq!(p.right(), w - 100 * w / 1440, "on the right at {w}x{h}");
+        assert_eq!(p.y + p.h / 2, h / 2, "in the middle");
+        assert!(p.x > 0 && p.bottom() < h);
+        assert_eq!(at(p.x + 5, p.y + 5), PANEL);
+        assert_eq!(at(p.x, p.y + 100), LINE, "thin border");
+        let u = user_field();
+        assert_eq!(at(u.right() - 2, u.y + 2), FIELD);
         let f = field();
-        assert_eq!(px[((f.y + 1) * w + f.x) as usize], TEXT, "field border");
-        assert!(!px.contains(&0x123456), "every pixel drawn at {}x{}", w, h);
-        let k = clock();
-        assert!(k.bottom() <= h && k.x > 0);
+        assert_eq!(at(f.x, f.y + 1), FOCUS, "the field has the keys");
+        let b = log_in();
+        assert_eq!(at(b.x + 2, b.y + 2), BUTTON);
+        assert!(!px.contains(&0x123456), "every pixel drawn at {w}x{h}");
+        assert!(note().bottom() <= h && (w < 1280 || note().right() < p.x));
     }
+    set_size(W, H);
+}
+
+#[test]
+fn the_picture_is_dithered_in_two_colours() {
+    let l = Login::new(Some("pao"));
+    let px = screen(1280, 800, &l);
+    let p = panel();
+    let left: Vec<u32> = (0..800).flat_map(|y| (0..p.x - 10).map(move |x| (x, y))).map(|(x, y)| px[y as usize * 1280 + x as usize]).collect();
+    for colour in [BG, accent(), SAND] {
+        let n = left.iter().filter(|&&c| c == colour).count();
+        assert!(n > 5000, "{colour:06x}: {n} pixels");
+    }
+    // The falling glyphs: in the head's colour, somewhere.
+    assert!(left.contains(&0xefe6cf));
     set_size(W, H);
 }
 
@@ -101,44 +111,65 @@ fn many_dots_stay_inside_the_field() {
     for x in f.right()..f.right() + 20 {
         assert_eq!(px[(row * 1280 + x) as usize], PANEL, "x {}", x);
     }
-    assert_eq!(px[(row * 1280 + f.right() - 1) as usize], TEXT, "the border is still there");
+    assert_eq!(px[(row * 1280 + f.right() - 1) as usize], FOCUS, "the border is still there");
     set_size(W, H);
 }
 
 #[test]
-fn wrong_turns_the_field_red_and_says_so() {
+fn wrong_turns_the_field_to_the_accent_and_says_so() {
     let mut l = Login::new(Some("pao"));
     l.wrong(0);
     let px = screen(1280, 800, &l);
     let f = field();
     assert_eq!(px[((f.y + 1) * 1280 + f.x) as usize], accent());
     let p = panel();
-    assert_eq!(px[((p.y + 214 + 7) * 1280 + p.x + 34) as usize], accent(), "the red square of the message");
+    let message = (p.y + 268..p.y + 284).flat_map(|y| (p.x..p.right()).map(move |x| (y * 1280 + x) as usize));
+    assert!(message.into_iter().any(|i| px[i] == accent()), "the message");
     set_size(W, H);
 }
 
 #[test]
 fn the_buttons_answer_clicks() {
     set_size(1280, 800);
-    let l = Login::new(Some("pao"));
+    let mut l = Login::new(Some("pao"));
     let [r, s] = buttons();
-    assert_eq!(l.click(r.x + 5, r.y + 5), Some(Power::Restart));
-    assert_eq!(l.click(s.x + 5, s.y + 5), Some(Power::ShutDown));
+    assert_eq!(l.click(r.x + 5, r.y + 5), Some(Click::Restart));
+    assert_eq!(l.click(s.x + 5, s.y + 5), Some(Click::ShutDown));
+    let b = log_in();
+    assert_eq!(l.click(b.x + 5, b.y + 5), Some(Click::LogIn));
+    let t = session();
+    assert_eq!(l.click(t.x + 5, t.y + 5), Some(Click::Session));
     assert_eq!(l.click(0, 0), None);
+    assert!(!l.text_session(), "the desktop first");
+    l.toggle_session();
+    assert!(l.text_session());
+    l.toggle_session();
+    assert!(!l.text_session());
     set_size(W, H);
 }
 
 #[test]
-fn the_red_follows_the_chosen_accent() {
+fn the_colour_follows_the_chosen_accent() {
     crate::appearance::set_accent(0x3a7bd5);
     let mut l = Login::new(Some("pao"));
     l.wrong(0);
     let px = screen(1280, 800, &l);
-    let p = panel();
     let f = field();
-    assert_eq!(px[(p.y * 1280 + p.x + p.w / 2) as usize], 0x3a7bd5, "top line");
     assert_eq!(px[((f.y + 1) * 1280 + f.x) as usize], 0x3a7bd5, "wrong field");
-    assert!(!px.contains(&crate::appearance::RED), "no red left anywhere, the sun included");
-    crate::appearance::set_accent(crate::appearance::RED);
+    assert!(px.contains(&0x3a7bd5));
+    assert!(!px.contains(&crate::appearance::ROSE), "no rose left anywhere, the picture included");
+    crate::appearance::set_accent(crate::appearance::ROSE);
+    set_size(W, H);
+}
+
+#[test]
+fn the_wallpaper_can_be_the_login_picture() {
+    crate::appearance::set_front(Front::Wall);
+    crate::appearance::set_wall(crate::appearance::Wall::Solid);
+    let l = Login::new(Some("pao"));
+    let px = screen(1280, 800, &l);
+    assert_eq!(px[400 * 1280 + 200], draw::BG_MID);
+    crate::appearance::set_wall(crate::appearance::Wall::Jiro);
+    crate::appearance::set_front(Front::Jiro);
     set_size(W, H);
 }

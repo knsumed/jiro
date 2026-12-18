@@ -1,8 +1,16 @@
 use super::*;
 
-// The default taskbar's parts.
+/// A desktop whose taskbar has every widget (volume and show desktop are
+/// off by default).
+pub fn full() -> Desktop {
+    let mut d = Desktop::new();
+    d.set_bar(crate::taskbar::tests::full());
+    d
+}
+
+// That taskbar's parts.
 fn d0() -> Desktop {
-    Desktop::new()
+    full()
 }
 fn jiro_button() -> Rect {
     d0().layout().jiro
@@ -66,7 +74,7 @@ fn right_click(d: &mut Desktop, x: i32, y: i32) -> Action {
 }
 
 fn two() -> (Desktop, u32, u32) {
-    let mut d = Desktop::new();
+    let mut d = full();
     let a = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     let b = d.add(Owner::Task(4), Kind::Paint, "paint", 320, 240).unwrap();
     d.take_damage();
@@ -233,7 +241,7 @@ fn the_wheel_goes_to_the_content_under_the_pointer() {
 
 #[test]
 fn program_windows_are_clamped_to_the_screen() {
-    let d = Desktop::new();
+    let d = full();
     assert_eq!(d.app_size(1200, 720), Some((1200, 720)), "1280x800 holds 1200x720");
     assert_eq!(d.app_size(320, 240), Some((320, 240)));
     assert_eq!(d.app_size(1201, 720), None);
@@ -242,13 +250,13 @@ fn program_windows_are_clamped_to_the_screen() {
     assert_eq!(d.app_size(200, 15), None);
     assert_eq!(d.app_size(-5, 100), None);
     set_size(800, 600);
-    let d = Desktop::new();
+    let d = full();
     let work = d.layout().work;
     let got = d.app_size(1200, 720).unwrap();
     assert_eq!(got, (work.w - 2, work.h - TITLE_H - 3), "the largest that fits");
     assert_eq!(d.app_size(640, 480), Some((640, 480)));
     // A 1200x720 window is placed where all of it shows.
-    let mut d = Desktop::new();
+    let mut d = full();
     let id = d.add(Owner::Task(3), Kind::Browser, "tabi", got.0, got.1).unwrap();
     let f = d.get(id).unwrap().frame;
     assert!(work.contains(f.x, f.y) && f.right() <= work.right() && f.bottom() <= work.bottom(), "{f:?} in {work:?}");
@@ -362,7 +370,7 @@ fn show_desktop_minimizes_everything() {
 
 #[test]
 fn at_most_eight_windows() {
-    let mut d = Desktop::new();
+    let mut d = full();
     for i in 0..MAX_WINDOWS as u32 {
         assert!(d.add(Owner::Task(i), Kind::App, "x", 50, 50).is_some());
     }
@@ -373,7 +381,7 @@ fn at_most_eight_windows() {
 
 #[test]
 fn the_pointer_stays_on_screen() {
-    let mut d = Desktop::new();
+    let mut d = full();
     d.pointer(-10, 5000, false, false, 0);
     assert_eq!(d.pointer, (0, h() - 1));
 }
@@ -399,7 +407,7 @@ fn removing_the_dragged_window_stops_the_drag() {
 
 #[test]
 fn a_window_added_behind_does_not_take_the_keys() {
-    let mut d = Desktop::new();
+    let mut d = full();
     let a = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     let b = d.add_behind(Owner::Task(7), Kind::App, "sneaky", 200, 100).unwrap();
     assert_eq!(d.focused(), Some(a));
@@ -409,7 +417,7 @@ fn a_window_added_behind_does_not_take_the_keys() {
 
 #[test]
 fn a_title_stays_in_its_title_bar() {
-    let mut d = Desktop::new();
+    let mut d = full();
     let id = d.add(Owner::Task(1), Kind::App, "a long title for a window!", 120, 50).unwrap();
     let w = *d.get(id).unwrap();
     let t = w.title_text();
@@ -419,7 +427,7 @@ fn a_title_stays_in_its_title_bar() {
 
 #[test]
 fn launchers_stop_before_the_volume() {
-    let mut d = Desktop::new();
+    let mut d = full();
     for i in 0..8 {
         d.add(Owner::Task(i), Kind::App, "a window", 120, 50).unwrap();
     }
@@ -443,7 +451,7 @@ fn screens_are_used_whole_within_limits() {
 #[test]
 fn the_desktop_follows_the_screen() {
     set_size(1920, 1080);
-    let d = Desktop::new();
+    let d = full();
     assert_eq!(taskbar(), Rect::new(0, 1044, 1920, 36));
     assert_eq!(show_desktop_button().right(), 1920);
     assert!(clock_rect().right() <= 1920 && clock_rect().x > 1600);
@@ -463,7 +471,7 @@ mod taskbar_tests {
 
     #[test]
     fn pinned_launchers_open_their_app() {
-        let mut d = Desktop::new();
+        let mut d = full();
         assert_eq!(
             d.slots().as_slice(),
             &[Item::Jyu, Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings].map(Slot::App)
@@ -488,7 +496,7 @@ mod taskbar_tests {
 
     #[test]
     fn windows_of_other_programs_get_their_own_launchers() {
-        let mut d = Desktop::new();
+        let mut d = full();
         let c = d.add(Owner::Task(9), Kind::App, "clock", 200, 80).unwrap();
         let j = d.add(Owner::Jyu, Kind::Jyu, "jyu", 200, 80).unwrap();
         assert_eq!(d.slots().as_slice().len(), 7, "jyu is pinned already");
@@ -526,7 +534,7 @@ mod taskbar_tests {
 
     #[test]
     fn a_click_outside_closes_a_popup() {
-        let mut d = Desktop::new();
+        let mut d = full();
         let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
         right_click(&mut d, x, y);
         assert_eq!(d.popup.unwrap().choices(), &[Choice::Unpin], "nothing to open or close");
@@ -539,7 +547,7 @@ mod taskbar_tests {
 
     #[test]
     fn pin_from_the_menu() {
-        let mut d = Desktop::new();
+        let mut d = full();
         d.bar.unpin(Item::Paint);
         let (bx, by) = centre(jiro_button());
         click(&mut d, bx, by, 0);
@@ -562,7 +570,7 @@ mod taskbar_tests {
 
     #[test]
     fn the_taskbar_menu_and_edit_mode() {
-        let mut d = Desktop::new();
+        let mut d = full();
         let v = volume_rect();
         right_click(&mut d, v.x - 30, v.y + 10);
         let p = d.popup.unwrap();
@@ -600,7 +608,7 @@ mod taskbar_tests {
 
     #[test]
     fn launchers_move_and_go_in_edit_mode() {
-        let mut d = Desktop::new();
+        let mut d = full();
         d.set_editing(true);
         let l = d.layout();
         let (x0, y0) = centre(l.launcher(0));
@@ -618,7 +626,7 @@ mod taskbar_tests {
 
     #[test]
     fn auto_hide() {
-        let mut d = Desktop::new();
+        let mut d = full();
         let mut c = d.bar;
         c.visibility = Visibility::AutoHide;
         d.set_bar(c);
@@ -648,7 +656,7 @@ mod taskbar_tests {
 
     #[test]
     fn dodge_windows() {
-        let mut d = Desktop::new();
+        let mut d = full();
         let mut c = d.bar;
         c.visibility = Visibility::Dodge;
         d.set_bar(c);
@@ -667,7 +675,7 @@ mod taskbar_tests {
     #[test]
     fn every_edge_works() {
         for edge in [Edge::Top, Edge::Left, Edge::Right] {
-            let mut d = Desktop::new();
+            let mut d = full();
             let mut c = d.bar;
             c.edge = edge;
             d.set_bar(c);

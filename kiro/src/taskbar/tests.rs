@@ -1,5 +1,13 @@
 use super::*;
 
+/// The taskbar with every widget, as most tests here were written for.
+pub fn full() -> Config {
+    let mut c = Config::new();
+    c.volume = true;
+    c.show_desktop = true;
+    c
+}
+
 fn text(c: &Config) -> String {
     let mut out = [0u8; FILE_MAX];
     let n = c.write(&mut out);
@@ -9,6 +17,7 @@ fn text(c: &Config) -> String {
 #[test]
 fn the_default_taskbar() {
     let c = Config::new();
+    assert!(c.label && c.clock && !c.volume && !c.show_desktop, "slim: the jiro button, launchers and the clock");
     assert_eq!(c.edge, Edge::Bottom);
     assert_eq!(c.size, 36);
     assert_eq!(c.visibility, Visibility::Always);
@@ -16,14 +25,15 @@ fn the_default_taskbar() {
     assert_eq!(c.pinned(), &[Item::Jyu, Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings]);
     assert_eq!(
         text(&c),
-        "taskbar 1\nedge bottom\nsize 36\nvisibility always\nlaunchers left\nwidgets label volume clock desktop\n\
+        "taskbar 1\nedge bottom\nsize 36\nvisibility always\nlaunchers left\nwidgets label clock\n\
          pinned jyu files paint edit browser settings\ncorners square\n"
     );
+    assert_eq!(Config::parse(text(&full()).as_bytes()), full());
 }
 
 #[test]
 fn written_then_read_back() {
-    let mut c = Config::new();
+    let mut c = full();
     c.edge = Edge::Left;
     c.size = 48;
     c.visibility = Visibility::AutoHide;
@@ -59,7 +69,7 @@ fn a_bad_file_keeps_the_defaults() {
 
 #[test]
 fn pin_unpin_move() {
-    let mut c = Config::new();
+    let mut c = full();
     assert!(!c.pin(Item::Jyu), "already there");
     assert!(!c.pin(Item::Home), "not an app");
     assert!(c.unpin(Item::Paint));
@@ -82,7 +92,7 @@ fn pin_unpin_move() {
 
 #[test]
 fn the_bottom_layout_matches_the_mockup() {
-    let c = Config::new();
+    let c = full();
     let l = layout(&c, 1280, 800, true, 7);
     assert_eq!(l.bar, Rect::new(0, 764, 1280, 36));
     assert_eq!(l.line(), Rect::new(0, 764, 1280, 1));
@@ -100,7 +110,7 @@ fn the_bottom_layout_matches_the_mockup() {
 
 #[test]
 fn widgets_can_go() {
-    let mut c = Config::new();
+    let mut c = full();
     c.label = false;
     c.volume = false;
     c.clock = false;
@@ -113,7 +123,7 @@ fn widgets_can_go() {
 
 #[test]
 fn launchers_that_do_not_fit_are_left_out() {
-    let l = layout(&Config::new(), 800, 600, true, 30);
+    let l = layout(&full(), 800, 600, true, 30);
     let last = (0..30).rev().find(|&i| !l.launcher(i).is_empty()).unwrap();
     assert!(l.launcher(last).right() <= l.volume.unwrap().x);
     assert!(l.launcher(last + 1).is_empty());
@@ -121,7 +131,7 @@ fn launchers_that_do_not_fit_are_left_out() {
 
 #[test]
 fn centred_launchers() {
-    let mut c = Config::new();
+    let mut c = full();
     c.centred = true;
     let l = layout(&c, 1280, 800, true, 3);
     let row = l.launcher(2).right() - l.launcher(0).x;
@@ -133,7 +143,7 @@ fn centred_launchers() {
 
 #[test]
 fn every_edge() {
-    let mut c = Config::new();
+    let mut c = full();
     c.size = 48;
     for (edge, bar, work) in [
         (Edge::Bottom, Rect::new(0, 752, 1280, 48), Rect::new(0, 0, 1280, 752)),
@@ -168,7 +178,7 @@ fn every_edge() {
 
 #[test]
 fn hidden_taskbars() {
-    let mut c = Config::new();
+    let mut c = full();
     c.visibility = Visibility::AutoHide;
     let l = layout(&c, 1280, 800, false, 0);
     assert!(!l.shown);
@@ -183,7 +193,7 @@ fn hidden_taskbars() {
 
 #[test]
 fn the_edit_box_controls() {
-    let mut c = Config::new();
+    let mut c = full();
     let l = layout(&c, 1280, 800, true, 0);
     let e = EditBox(l.edit_box());
     assert_eq!(e.0.bottom(), 764);

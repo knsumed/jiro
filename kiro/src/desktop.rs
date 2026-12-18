@@ -6,6 +6,7 @@
 //! Pure bookkeeping: the caller feeds pointer and time, takes the damaged
 //! rectangle and redraws it, and acts on the returned `Action`.
 
+pub mod dither;
 pub mod draw;
 pub mod event;
 
@@ -1202,4 +1203,4 @@ fn on_screen(r: Rect) -> Rect {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

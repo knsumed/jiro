@@ -6,7 +6,7 @@
 //! scratch space, sized from `info`.
 
 mod bmp;
-mod inflate;
+pub(crate) mod inflate;
 mod jpeg;
 mod png;
 

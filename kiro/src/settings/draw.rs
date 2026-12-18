@@ -11,8 +11,8 @@ use crate::gfx::{Canvas, CELL_H, CELL_W};
 use crate::region::LANGUAGES;
 use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
 
-const SEP: Color = 0x1f1f1f;
-const OFF: Color = 0x4a4a4a;
+const SEP: Color = 0x2a1d1d;
+const OFF: Color = 0x5a4a46;
 const KNOB: Color = HOVER;
 
 /// Text made with `write!`, up to N bytes (the rest is cut).
@@ -396,17 +396,27 @@ fn appearance(p: &mut Page, v: &View) {
         p.frame(r, if lit { HOVER } else { OFF });
         if lit {
             p.frame(r.inset(-3), HOVER);
-            p.fill(Rect::new(r.x, r.bottom() + 11, 6, 6), accent());
         }
-        p.text(r.x + if lit { 10 } else { 0 }, r.bottom() + 6, name, if lit { TEXT_BRIGHT } else { DIM });
+        // The name under the middle of the tile, a dot before the chosen one.
+        let x = r.x + (r.w - name.len() as i32 * CELL_W) / 2;
+        if lit {
+            p.fill(Rect::new(x - 10, r.bottom() + 11, 6, 6), accent());
+        }
+        p.text(x, r.bottom() + 6, name, if lit { TEXT_BRIGHT } else { DIM });
     }
 
-    p.row(y(2), "your pictures", false);
+    p.row(y(2), "login picture", false);
+    let fronts = [front_seg(0), front_seg(1)];
+    let on = FRONTS.iter().position(|f| f.0 == look.login).unwrap_or(0);
+    p.segments(&fronts, &[FRONTS[0].1, FRONTS[1].1], on, true);
+    p.text(fronts[1].right() + 16, y(2) + 13, "behind the password", DIM);
+
+    p.row(y(3), "your pictures", false);
     if v.pictures.is_empty() {
-        p.text(CX, y(2) + 10, "none yet: put .png, .jpg or .bmp files", TEXT_BRIGHT);
-        p.text(CX, y(2) + 30, "in /jiro/home/pictures, then come back here", DIM);
+        p.text(CX, y(3) + 10, "none yet: put .png, .jpg or .bmp files", TEXT_BRIGHT);
+        p.text(CX, y(3) + 30, "in /jiro/home/pictures, then come back here", DIM);
     } else {
-        p.text(CX, y(2) + 10, "in /jiro/home/pictures: click one to use it", DIM);
+        p.text(CX, y(3) + 10, "in /jiro/home/pictures: click one to use it", DIM);
         for (i, name) in v.pictures.iter().take(MAX_PICTURES).enumerate() {
             let r = picture_row(i);
             let lit = look.wall == Wall::Picture && look.picture().rsplit('/').next() == Some(name.as_str());
@@ -416,10 +426,10 @@ fn appearance(p: &mut Page, v: &View) {
         }
     }
 
-    p.row(y(3), "theme & text", false);
-    let seg = |i| Rect::new(CX + i * 76, y(3) + 12, 76, SEG_H);
+    p.row(y(4), "theme & text", false);
+    let seg = |i| Rect::new(CX + i * 76, y(4) + 12, 76, SEG_H);
     p.segments(&[seg(0), seg(1)], &["dark", "light"], 0, false);
-    p.text(CX + 170, y(3) + 17, "jiro mono 8x16 · 100%", DIM);
+    p.text(CX + 170, y(4) + 17, "jiro mono 8x16 · 100%", DIM);
     match v.note {
         Some(why) => {
             p.foot("", "light theme, fonts and scale come later");

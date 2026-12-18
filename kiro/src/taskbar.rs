@@ -8,7 +8,7 @@
 //! size 36
 //! visibility always
 //! launchers left
-//! widgets label volume clock desktop
+//! widgets label clock
 //! pinned jyu files paint edit browser settings
 //! corners square
 //! ```
@@ -17,7 +17,7 @@ use crate::desktop::{Item, APPS};
 use crate::gfx::Rect;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const PATH: &str = "/jiro/system/taskbar.txt";
 pub const MIN_SIZE: i32 = 32;
@@ -124,9 +124,9 @@ impl Config {
             visibility: Visibility::Always,
             centred: false,
             label: true,
-            volume: true,
+            volume: false,
             clock: true,
-            show_desktop: true,
+            show_desktop: false,
             rounded: false,
             pinned: [Item::Jyu, Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings],
             count: MAX_PINNED,
