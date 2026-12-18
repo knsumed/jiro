@@ -1,8 +1,9 @@
 //! jiro-boot for UEFI. Reads \JIRO\KIRO.BIN and \JIRO\DISK.IMG from the
 //! volume it was started from (or any volume that has them, as when Ventoy
-//! starts it), keeps the firmware's screen, leaves the firmware, and enters
+//! starts it), keeps the firmware's screen, shows kumi, the boot menu, on
+//! it (src/kumi.rs), leaves the firmware, and enters
 //! kiro the way the BIOS jiro-boot does: kiro at 1 MiB, the boot info at
-//! 0x5000 (plus the block of kiro/src/bootinfo.rs at 0x5800), the first
+//! 0x5000 (plus the blocks of kiro/src/bootinfo.rs at 0x5800 and 0x5840), the first
 //! 1 GiB identity-mapped, the stack top at 0x80000.
 #![no_std]
 #![no_main]
@@ -12,6 +13,7 @@ mod uefi;
 use core::ffi::c_void;
 use core::ptr::{null_mut, write_bytes};
 
+use jiro_boot_efi::kumi::{self, Config, Entry, Key, Menu};
 use jiro_boot_efi::*;
 use uefi::*;
 
@@ -43,24 +45,25 @@ impl Out {
         buf[n] = 0;
         unsafe { ((*self.con).output_string)(self.con, buf.as_ptr()) };
     }
-
-    fn num(&self, mut v: u64) {
-        let mut b = [0u8; 20];
-        let mut i = b.len();
-        loop {
-            i -= 1;
-            b[i] = b'0' + (v % 10) as u8;
-            v /= 10;
-            if v == 0 {
-                break;
-            }
-        }
-        self.str(core::str::from_utf8(&b[i..]).unwrap_or("?"));
-    }
 }
 
 /// COM1, which the firmware has set up (on a PC without one, the writes go
-/// nowhere).
+/// nowhere). Once kumi is on the screen, jiro-boot writes only here: the
+/// firmware's console would write over it.
+fn serial_num(mut v: u64) {
+    let mut b = [0u8; 20];
+    let mut i = b.len();
+    loop {
+        i -= 1;
+        b[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    serial(core::str::from_utf8(&b[i..]).unwrap_or("?"));
+}
+
 fn serial(s: &str) {
     for b in s.bytes() {
         unsafe {
@@ -231,6 +234,115 @@ impl Loader {
         Some(unsafe { ((*mode).frame_buffer_base, info.width, info.height, info.pixels_per_scan_line, format) })
     }
 
+    /// \JIRO\KUMI.TXT, if it is there.
+    fn config(&self, fs: *mut FileSystem) -> Config {
+        let Some(f) = self.open(fs, kumi::CONFIG_PATH) else { return Config::DEFAULT };
+        let mut buf = [0u8; 512];
+        let mut n = buf.len();
+        let s = unsafe { ((*f).read)(f, &mut n, buf.as_mut_ptr()) };
+        unsafe { ((*f).close)(f) };
+        if s != SUCCESS {
+            return Config::DEFAULT;
+        }
+        Config::parse(&buf[..n.min(buf.len())])
+    }
+
+    /// kumi: the menu on the screen until an entry is chosen (or the
+    /// countdown ends). Says on COM1 what it shows and what was chosen.
+    fn menu(&self, config: &Config, (fb, w, h, stride, format): (u64, u32, u32, u32, u32)) -> Entry {
+        let mut menu = Menu::new(self.firmware_ui(), config);
+        if config.wait == 0 {
+            return menu.entries()[menu.sel];
+        }
+        // SAFETY: the framebuffer GOP gave, stride * h pixels.
+        let px = unsafe { core::slice::from_raw_parts_mut(fb as *mut u32, stride as usize * h as usize) };
+        let mut s = kumi::Screen { px, w: w as i32, h: h as i32, stride: stride as i32, rgb: format == 1 };
+        let l = kumi::layout(s.w, s.h, menu.entries().len(), kumi::sig_h());
+        unsafe {
+            ((*self.out.con).enable_cursor)(self.out.con, false);
+            let input = (*self.st).con_in;
+            ((*input).reset)(input, false);
+        }
+        kumi::draw(&mut s, &menu, &l);
+        serial("kumi: menu\n");
+        let mut ms = 0;
+        let chosen = loop {
+            let mut key = [0u16; 2];
+            let input = unsafe { (*self.st).con_in };
+            if unsafe { ((*input).read_key_stroke)(input, key.as_mut_ptr() as *mut c_void) } == SUCCESS {
+                let k = match key {
+                    [1, _] => Key::Up,
+                    [2, _] => Key::Down,
+                    [0, 13] | [0, 10] => Key::Enter,
+                    _ => Key::Other,
+                };
+                let sel = menu.sel;
+                if let Some(e) = menu.key(k) {
+                    break e;
+                }
+                if menu.sel != sel {
+                    kumi::draw_list(&mut s, &menu, &l);
+                }
+                kumi::draw_status(&mut s, &l, menu.countdown(&mut [0; 64]));
+                continue;
+            }
+            unsafe { ((*self.bs).stall)(10_000) };
+            ms += 10;
+            if ms >= 1000 {
+                ms = 0;
+                if let Some(e) = menu.second() {
+                    break e;
+                }
+                if menu.left.is_some() {
+                    kumi::draw_status(&mut s, &l, menu.countdown(&mut [0; 64]));
+                }
+            }
+        };
+        serial("kumi: ");
+        serial(chosen.label());
+        serial("\n");
+        if chosen.option().is_some() {
+            let mut buf = [0u8; 64];
+            let mut n = 0;
+            for part in ["starting ", chosen.label(), " …"] {
+                buf[n..n + part.len()].copy_from_slice(part.as_bytes());
+                n += part.len();
+            }
+            kumi::draw_status(&mut s, &l, core::str::from_utf8(&buf[..n]).unwrap_or(""));
+        }
+        chosen
+    }
+
+    /// Whether the firmware can start its own settings at the next boot.
+    fn firmware_ui(&self) -> bool {
+        let rt = unsafe { (*self.st).runtime_services };
+        let mut name = [0u16; 64];
+        let (mut v, mut size, mut attrs) = (0u64, 8usize, 0u32);
+        let s = unsafe { ((*rt).get_variable)(wide("OsIndicationsSupported", &mut name), &GLOBAL_VARIABLE, &mut attrs, &mut size, &mut v as *mut u64 as *mut c_void) };
+        s == SUCCESS && v & 1 != 0
+    }
+
+    /// The entries that do not start kiro: the firmware's settings (asked
+    /// for through OsIndications), reboot, power off.
+    fn leave(&self, e: Entry) -> Status {
+        let rt = unsafe { (*self.st).runtime_services };
+        if e == Entry::Firmware {
+            let mut name = [0u16; 64];
+            let (mut v, mut size, mut attrs) = (0u64, 8usize, 0u32);
+            let at = wide("OsIndications", &mut name);
+            if unsafe { ((*rt).get_variable)(at, &GLOBAL_VARIABLE, &mut attrs, &mut size, &mut v as *mut u64 as *mut c_void) } != SUCCESS {
+                v = 0;
+            }
+            v |= 1; // EFI_OS_INDICATIONS_BOOT_TO_FW_UI
+            // Non-volatile, boot and runtime access.
+            if unsafe { ((*rt).set_variable)(at, &GLOBAL_VARIABLE, 7, 8, &v as *const u64 as *const c_void) } != SUCCESS {
+                return self.fail("the firmware refused to open its settings");
+            }
+        }
+        let how = if e == Entry::PowerOff { 2 } else { 0 };
+        unsafe { ((*rt).reset_system)(how, SUCCESS, 0, null_mut()) }
+    }
+
     fn rsdp(&self) -> u64 {
         let st = unsafe { &*self.st };
         let tables = unsafe { core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries) };
@@ -256,6 +368,13 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     unsafe { ((*l.bs).set_watchdog_timer)(0, 0, 0, null_mut()) };
 
     let Some(fs) = l.volume() else { return l.fail("cannot find \\JIRO\\KIRO.BIN on any volume") };
+    let config = l.config(fs);
+    let Some(screen) = l.screen() else {
+        return l.fail("no graphics screen kiro can use (GOP, 800x600 or more)");
+    };
+    let chosen = l.menu(&config, screen);
+    let Some(option) = chosen.option() else { return l.leave(chosen) };
+    let (fb, w, h, stride, format) = screen;
     let kiro = match l.read(fs, KIRO_PATH, 2, MAP_LIMIT) {
         Ok(k) if k.1 <= KIRO_MAX => k,
         Ok(_) => return l.fail("KIRO.BIN is larger than 3 MiB"),
@@ -267,19 +386,16 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Err(MISSING) => (0, 0),
         Err(e) => return l.fail(e),
     };
-    let Some((fb, w, h, stride, format)) = l.screen() else {
-        return l.fail("no graphics screen kiro can use (GOP, 800x600 or more)");
-    };
-    l.out.str("screen ");
-    l.out.num(w as u64);
-    l.out.str("x");
-    l.out.num(h as u64);
+    serial("screen ");
+    serial_num(w as u64);
+    serial("x");
+    serial_num(h as u64);
     if files.1 == 0 {
-        l.out.str(", files: on the disk\n");
+        serial(", files: on the disk\n");
     } else {
-        l.out.str(", files ");
-        l.out.num(files.1 / 1024);
-        l.out.str(" KiB\n");
+        serial(", files ");
+        serial_num(files.1 / 1024);
+        serial(" KiB\n");
     }
     let rsdp = l.rsdp();
 
@@ -327,7 +443,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
             unsafe { core::arch::asm!("hlt") };
         }
     }
-    unsafe { enter(&map, kiro, files, (fb, w, h, stride, format), rsdp) }
+    unsafe { enter(&map, kiro, files, (fb, w, h, stride, format), rsdp, option) }
 }
 
 const EMPTY: Descriptor = Descriptor { kind: 0, start: 0, pages: 0 };
@@ -348,12 +464,12 @@ fn descriptors<'a>(buf: *mut u8, size: usize, desc_size: usize, out: &'a mut [De
 }
 
 /// Writes what kiro reads, copies kiro, and jumps to it.
-unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u64, u32, u32, u32, u32), rsdp: u64) -> ! {
+unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u64, u32, u32, u32, u32), rsdp: u64, option: u32) -> ! {
     // The boot info.
     let mut regions = [Region::default(); MAX_REGIONS];
     let n = jiro_boot_efi::regions(map, &mut regions);
     let info = BOOT_INFO as *mut u8;
-    write_bytes(info, 0, 0x800 + 64);
+    write_bytes(info, 0, kumi::OFFSET as usize + 8);
     (info as *mut u32).write(BOOT_MAGIC);
     (info.add(4) as *mut u32).write(n as u32);
     core::ptr::copy_nonoverlapping(regions.as_ptr(), info.add(8) as *mut Region, n);
@@ -369,6 +485,9 @@ unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u6
     (x.add(32) as *mut u64).write(files.0);
     (x.add(40) as *mut u64).write(files.1);
     (x.add(48) as *mut u64).write(rsdp);
+    let k = info.add(kumi::OFFSET as usize);
+    (k as *mut u32).write(kumi::MAGIC);
+    (k.add(4) as *mut u32).write(option);
     // Page tables, GDT.
     let mut tables = [0u64; 3 * 512];
     page_tables(&mut tables);

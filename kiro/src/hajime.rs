@@ -119,8 +119,9 @@ fn start(name: Name, by_hand: bool) -> Result<u32, StartError> {
     Ok(id)
 }
 
-/// Starts the services marked `start at boot`; reports to `out`.
-pub fn boot(out: &mut impl Write) {
+/// Starts the services marked `start at boot` (none in safe mode);
+/// reports to `out`.
+pub fn boot(out: &mut impl Write, safe: bool) {
     let files = disk::files();
     match files.info(fs::LOGS_FOLDER) {
         Ok(i) if i.kind == jfs::Kind::Folder => {}
@@ -138,6 +139,10 @@ pub fn boot(out: &mut impl Write) {
     let mut found = [None; MAX_FILES];
     for (slot, (file, _)) in found.iter_mut().zip(names[..n].iter()) {
         *slot = Name::from_file(file);
+    }
+    if safe {
+        let _ = writeln!(out, "hajime: safe mode: no service started at boot");
+        return;
     }
     let mut started = 0;
     for name in found.iter().flatten() {

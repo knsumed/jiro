@@ -209,13 +209,15 @@ fn ui() -> Option<&'static mut Ui> {
 /// or the adapter); `text` is the boot log so far, when it is in the VGA
 /// text buffer (`None`: it is already in `screen`'s cells). Returns
 /// (graphics on, mouse found). With graphics on, the boot log goes on in
-/// `screen`: the VGA text buffer is gone.
+/// `screen`: the VGA text buffer is gone. `text_only`: the text session
+/// from the start (kumi's text mode), with no desktop.
 pub fn init(
     frames: &mut FrameAllocator,
     ram: &[kiro::memory::MemRegion],
     given: Option<kiro::bootinfo::Framebuffer>,
     text: Option<&Screen>,
     gate: Option<Gate>,
+    text_only: bool,
 ) -> (bool, bool) {
     if let Some(text) = text {
         // SAFETY: nothing else uses CELLS yet.
@@ -256,7 +258,7 @@ pub fn init(
         typed_len: 0,
         typed_at: 0,
         prefs: prefs::Prefs::new(),
-        text: false,
+        text: text_only,
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);

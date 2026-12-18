@@ -85,6 +85,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
+- **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
+
+![kumi on UEFI](docs/kumi-uefi.png)
+
 ![programs (M4)](docs/m4-programs.png)
 
 ![files on disk (M5)](docs/m5-files.png)
@@ -114,6 +118,21 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![your own picture as the wallpaper (M13)](docs/m13-wallpaper.png)
 
 ![the network: net, ping and get (M14)](docs/m14-network.png)
+
+## kumi, the boot menu
+
+jiro-boot shows kumi before it loads kiro: on UEFI on the firmware's screen (any size from 800x600; the picture, a dithered jiro logo in cables made by `tools/make-kumi.js` into `boot/efi/assets`, is left out when the screen has no room for it), on BIOS in 80x25 text with the 16 VGA colours. Up and Down choose, Enter starts; "jiro boots in 5 s" counts down and any key stops it.
+
+- **jiro**: as always.
+- **jiro (text mode)**: no desktop, jyu in 80x25 text (on UEFI, its cells fill the screen).
+- **jiro (safe mode)**: hajime starts no service at boot.
+- **check the disk**: every file of jfs is read back (`check: 61 files, 22 folders, 11812 KiB read: all readable`), then jiro starts.
+- **UEFI firmware settings** (UEFI only, when the firmware can): sets `OsIndications` and restarts into them.
+- **reboot**, and **power off** (UEFI only).
+
+jiro-boot hands the choice to kiro in the boot info (`KUMI`, then the option: `kiro/src/bootinfo.rs`) and says it on COM1 (`kumi: jiro (text mode)`). On UEFI, `\JIRO\KUMI.TXT` next to `KIRO.BIN` may change the default entry and the countdown (`default safe`, `wait 3`; `wait 0` starts at once); on BIOS they are constants in `boot/stage2.asm`.
+
+![kumi on BIOS](docs/kumi-bios.png)
 
 ## Services
 

@@ -1,5 +1,5 @@
 ; jiro-boot stage 2 — loaded at 0x8000 by stage 1, with dl = the boot drive.
-; Enables A20, loads kiro (KIRO_SECTORS sectors from LBA 5) to 1 MiB, reads
+; Shows kumi, the boot menu (80x25 text), then enables A20, loads kiro (KIRO_SECTORS sectors from LBA 5) to 1 MiB, reads
 ; the memory map, builds page tables (identity map of the first 1 GiB with
 ; 2 MiB pages), switches to 64-bit long mode and jumps to kiro.
 ;
@@ -20,9 +20,18 @@ CHUNK equ 64                    ; sectors per read: 32 KiB
 %ifndef KIRO_SECTORS            ; given by tools/build.sh, a multiple of CHUNK
 %define KIRO_SECTORS 6144
 %endif
+; kumi: the countdown (1 to 9 s) and the entry it boots. A settings page
+; will change them; constants for now.
+WAIT_SECONDS equ 5
+DEFAULT_ENTRY equ 0
+ENTRIES equ 5
+REBOOT equ 4                    ; the last entry; the others are kiro's options
+KUMI equ BOOT_INFO + 0x840      ; "KUMI", option (kiro/src/bootinfo.rs)
+TICKS equ 0x46C                 ; the BIOS timer count, 18.2 a second
 
 stage2:
     mov [boot_drive], dl
+    call kumi
     mov si, msg
 .print:
     lodsb
@@ -72,6 +81,9 @@ stage2:
     mov dword [BOOT_INFO], 0x4A49524F
     mov dword [BOOT_INFO + 4], 0
     mov dword [BOOT_INFO + 0x800], 0 ; no UEFI block (see kiro/src/bootinfo.rs)
+    mov dword [KUMI], 0x494D554B
+    movzx eax, byte [sel]
+    mov [KUMI + 4], eax
     mov di, BOOT_INFO + 8
     xor ebx, ebx
 .e820:
@@ -177,6 +189,224 @@ disk_error:
     cli
     hlt
     jmp .halt
+
+; kumi, the boot menu (docs/mockups/kumi.html in 80x25 text): the entries,
+; the chosen one in light red, a countdown that any key stops, Up, Down and
+; Enter. Leaves the entry in [sel]; "reboot" does not come back. Tells
+; COM1 what it shows and what was chosen.
+kumi:
+    mov si, s_menu
+    call serial
+    mov ah, 3                   ; keep the cursor's shape, then hide it
+    xor bh, bh
+    int 0x10
+    mov [cursor], cx
+    mov ah, 1
+    mov cx, 0x2000
+    int 0x10
+    push es
+    mov ax, 0xB800
+    mov es, ax
+    call clear
+    mov di, (2 * 80 + 3) * 2
+    mov ah, 0x0F
+    mov si, s_kumi
+    call put
+    mov ah, 0x08
+    call put                    ; s_version follows s_kumi
+    mov di, (13 * 80 + 6) * 2
+    call put                    ; s_keys
+    mov di, (23 * 80 + 1) * 2
+    mov ah, 0x0F
+    call put                    ; "more "
+    mov ah, 0x09
+    call put                    ; "T"
+    mov ah, 0x0C
+    call put                    ; "o"
+    mov ah, 0x0F
+    call put                    ; " come"
+    call draw_list
+    call draw_count
+.wait:
+    mov ah, 1
+    int 0x16
+    jnz .key
+    cmp byte [ticking], 0
+    je .idle
+    mov ax, [TICKS]
+    cmp ax, [last_tick]
+    je .idle
+    mov [last_tick], ax
+    inc byte [ticks]
+    cmp byte [ticks], 18
+    jb .idle
+    mov byte [ticks], 0
+    dec byte [seconds]
+    jz .default
+    call draw_count
+.idle:
+    hlt                         ; until the timer or a key
+    jmp .wait
+.key:
+    xor ah, ah
+    int 0x16
+    cmp al, 13
+    je .chosen
+    mov byte [ticking], 0
+    cmp ah, 0x48                ; Up
+    jne .down
+    dec byte [sel]
+    jns .moved
+    mov byte [sel], ENTRIES - 1
+    jmp .moved
+.down:
+    cmp ah, 0x50                ; Down
+    jne .stopped
+    inc byte [sel]
+    cmp byte [sel], ENTRIES
+    jb .moved
+    mov byte [sel], 0
+.moved:
+    call draw_list
+.stopped:
+    call draw_count
+    jmp .wait
+.default:
+    mov byte [sel], DEFAULT_ENTRY
+.chosen:
+    mov si, s_boot
+    call serial
+    call entry
+    call serial
+    mov si, s_crlf
+    call serial
+    call clear
+    pop es
+    mov ah, 1
+    mov cx, [cursor]
+    int 0x10
+    mov ah, 2
+    xor bh, bh
+    xor dx, dx
+    int 0x10
+    cmp byte [sel], REBOOT
+    jne .done
+    mov al, 0xFE                ; reset through the keyboard controller
+    out 0x64, al
+    jmp 0xFFFF:0x0000
+.done:
+    ret
+
+; The entries, the chosen one in light red.
+draw_list:
+    xor bx, bx
+.next:
+    mov ax, bx
+    add ax, 5
+    imul di, ax, 80
+    add di, 6
+    shl di, 1
+    mov ah, 0x07
+    cmp bl, [sel]
+    jne .put
+    mov ah, 0x0C
+.put:
+    push bx
+    shl bx, 1
+    mov si, [entries + bx]
+    pop bx
+    call put
+    inc bx
+    cmp bx, ENTRIES
+    jb .next
+    ret
+
+; "jiro boots in 5 s", or "countdown stopped".
+draw_count:
+    mov di, (12 * 80 + 6) * 2
+    mov ax, 0x0720
+    mov cx, 40
+    rep stosw
+    mov di, (12 * 80 + 6) * 2
+    mov ah, 0x08
+    mov si, s_stopped
+    cmp byte [ticking], 0
+    je put
+    mov si, [entries + DEFAULT_ENTRY * 2]
+    call put
+    mov si, s_in
+    call put
+    mov al, [seconds]
+    add al, '0'
+    stosw
+    mov si, s_s
+    jmp put
+
+; The name of entry [sel] in si.
+entry:
+    movzx bx, byte [sel]
+    shl bx, 1
+    mov si, [entries + bx]
+    ret
+
+; Writes si (ending in 0) at es:di in colour ah; si ends past the 0.
+put:
+    lodsb
+    test al, al
+    jz .done
+    stosw
+    jmp put
+.done:
+    ret
+
+clear:
+    xor di, di
+    mov ax, 0x0720
+    mov cx, 80 * 25
+    rep stosw
+    ret
+
+; Writes si (ending in 0) to COM1.
+serial:
+    lodsb
+    test al, al
+    jz .done
+    mov bl, al
+    mov dx, 0x3FD
+    mov cx, 0xFFFF
+.ready:
+    in al, dx
+    test al, 0x20
+    loopz .ready
+    mov dx, 0x3F8
+    mov al, bl
+    out dx, al
+    jmp serial
+.done:
+    ret
+
+entries: dw e_jiro, e_text, e_safe, e_check, e_reboot
+e_jiro: db "jiro", 0
+e_text: db "jiro (text mode)", 0
+e_safe: db "jiro (safe mode)", 0
+e_check: db "check the disk", 0
+e_reboot: db "reboot", 0
+s_kumi: db "kumi", 0
+s_version: db " ", 0xFA, " jiro-boot 0.1", 0
+s_keys: db 0x18, " ", 0x19, " choose ", 0xFA, " enter boot", 0
+s_sig: db "more ", 0, "T", 0, "o", 0, " come", 0
+s_in: db " boots in ", 0
+s_s: db " s", 0
+s_stopped: db "countdown stopped", 0
+s_menu: db "kumi: menu", 13, 10, 0
+s_boot: db "kumi: ", 0
+s_crlf: db 13, 10, 0
+sel: db DEFAULT_ENTRY
+seconds: db WAIT_SECONDS
+ticking: db 1
+ticks: db 0
+last_tick: dw 0
+cursor: dw 0
 
 msg: db "jiro-boot", 13, 10, 0
 boot_drive: db 0

@@ -1,6 +1,9 @@
 //! The extra block jiro-boot leaves at boot info + 0x800: the screen the
 //! firmware set up, the files image it loaded, and the ACPI table. The
 //! BIOS stage 2 writes no block (a zero magic); the UEFI one does.
+//!
+//! Both write the kumi block at boot info + 0x840: the entry chosen in
+//! kumi, the boot menu ("KUMI", then the start option).
 
 pub const OFFSET: u64 = 0x800;
 pub const MAGIC: u32 = 0x3258_494A; // "JIX2"
@@ -52,6 +55,36 @@ pub fn parse(b: &[u8; SIZE]) -> Extra {
     let len = u64_at(b, 40);
     let files = (flags & HAS_FILES != 0 && len > 0).then(|| (u64_at(b, 32), len));
     Extra { flags, fb, files, rsdp: u64_at(b, 48) }
+}
+
+pub const KUMI_OFFSET: u64 = 0x840;
+pub const KUMI_MAGIC: u32 = 0x494D_554B; // "KUMI"
+
+/// How kumi asks kiro to start.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Start {
+    #[default]
+    Normal,
+    /// jyu in 80x25 text, no desktop.
+    Text,
+    /// hajime starts no service at boot.
+    Safe,
+    /// The disk is checked, then jiro starts.
+    Check,
+}
+
+/// Reads the kumi block (magic, option). No block, or an option kiro does
+/// not know: a normal start.
+pub fn start(b: &[u8; 8]) -> Start {
+    if u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != KUMI_MAGIC {
+        return Start::Normal;
+    }
+    match u32::from_le_bytes([b[4], b[5], b[6], b[7]]) {
+        1 => Start::Text,
+        2 => Start::Safe,
+        3 => Start::Check,
+        _ => Start::Normal,
+    }
 }
 
 #[cfg(test)]

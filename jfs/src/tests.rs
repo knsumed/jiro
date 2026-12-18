@@ -678,3 +678,48 @@ fn links_are_kept() {
     assert_eq!(v.info("/jiro/linux/z:"), Err(Error::NotFound));
     assert_eq!(v.usage().files, 1);
 }
+
+/// A disk with one sector that cannot be read.
+struct Flaky {
+    inner: MemDisk,
+    bad: u32,
+}
+
+impl Disk for Flaky {
+    fn sectors(&self) -> u32 {
+        self.inner.sectors()
+    }
+    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        if lba == self.bad {
+            return Err(Error::Io);
+        }
+        self.inner.read(lba, buf)
+    }
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.inner.write(lba, buf)
+    }
+}
+
+#[test]
+fn scan_reads_every_file() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    let data = v.data_start();
+    v.make_folder("/jiro/home").unwrap();
+    v.write("/jiro/home/a", &[1; 1000]).unwrap();
+    v.write("/jiro/home/b", b"bee").unwrap();
+    v.write("/jiro/empty", b"").unwrap();
+    let mut bad = Vec::new();
+    let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
+    assert_eq!(scan, Scan { files: 3, folders: 2, sectors: data + 3, unreadable: 0 });
+    assert!(bad.is_empty());
+    let mut v = Volume::mount(Flaky { inner: MemDisk { bytes: v.disk.bytes }, bad: u32::MAX }, table()).unwrap();
+    // The second sector of /jiro/home/a cannot be read.
+    v.disk().bad = data + 1;
+    let mut bad = Vec::new();
+    let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
+    assert_eq!(scan.unreadable, 1);
+    assert_eq!(bad, ["/jiro/home/a"]);
+    // A table sector that cannot be read is an error.
+    v.disk().bad = data - 1;
+    assert_eq!(v.scan(|_| {}), Err(Error::Io));
+}

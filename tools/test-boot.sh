@@ -24,10 +24,15 @@
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
 #     programs through the socket API)
+# 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
+#     the disk check, on BIOS and UEFI
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
 # after the last key (seconds, default 1); BOOT_TIMEOUT how long QEMU may run
-# in all (seconds, default 90).
+# in all (seconds, default 90). BOOT_MENU: the keys for kumi, the boot menu,
+# typed once jiro-boot says on COM1 that it shows it (default "ret": jiro at
+# once; "" lets the countdown run); the other keys start some seconds later,
+# once kiro is up.
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -47,13 +52,13 @@ boot() {
   # BOOT_EFI: start with the UEFI firmware (OVMF) from "fat" (the folder
   # build/esp as a disk), "cd" (build/jiro.iso as a CD) or "usb" (the same
   # file as a USB stick). The files then come from there: no second disk.
-  local start=3
+  local start=2
   case "${BOOT_EFI:-}" in
     "") ;;
     *) cp /usr/share/OVMF/OVMF_VARS_4M.fd build/ovmf-vars.fd
        drives=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
                -drive if=pflash,format=raw,file=build/ovmf-vars.fd -m 512)
-       start=12
+       start=5
        case $BOOT_EFI in
          fat) drives+=(-drive format=raw,file=fat:rw:build/esp) ;;
          cd) drives+=(-cdrom build/jiro.iso) ;;
@@ -73,16 +78,11 @@ boot() {
   # stays in text mode and build/NAME.vga holds the screen; std gives the
   # desktop, saved as build/NAME.ppm.
   local vga=${BOOT_VGA:-cirrus}
-  { sleep "$start"
-    for k in "$@"; do
-      case $k in
-        pause*) sleep "${k#pause}" ;;
-        # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
-        mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
-        shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
-        *) echo "sendkey $k"; sleep 0.15 ;;
-      esac
-    done
+  { for _ in $(seq 300); do grep -q "kumi: menu" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
+    # shellcheck disable=SC2086
+    send ${BOOT_MENU-ret}
+    sleep "$start"
+    send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
@@ -90,6 +90,21 @@ boot() {
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
     timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
+}
+
+# send KEYS...: QEMU monitor commands for boot's keys
+send() {
+  for k in "$@"; do
+    case $k in
+      pause*) sleep "${k#pause}" ;;
+      # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
+      mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
+      shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
+      # vga:NAME: the VGA text screen now, in build/NAME.vga
+      vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
+      *) echo "sendkey $k"; sleep 0.15 ;;
+    esac
+  done
 }
 
 # keys TEXT...: QEMU key names for each line of TEXT, each followed by Enter
@@ -103,7 +118,7 @@ print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.
 
 # screen_has NAME TEXT: some row of the screen is exactly TEXT
 screen_has() {
-  if python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); rows=[bytes(d[r*160+i] for i in range(0,160,2)).decode("ascii","replace").rstrip() for r in range(25)]; sys.exit(0 if sys.argv[2] in rows else 1)' "build/$1.vga" "$2" 2>/dev/null
+  if python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); rows=[bytes(d[r*160+i] for i in range(0,160,2)).decode("cp437").rstrip() for r in range(25)]; sys.exit(0 if sys.argv[2] in rows else 1)' "build/$1.vga" "$2" 2>/dev/null
   then echo "PASS [$1] screen has '$2'"
   else echo "FAIL [$1] screen lacks '$2'"; ok=0; fi
 }
@@ -428,6 +443,71 @@ BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
 serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-menu 200 319 181010
+
+# kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
+# "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
+# text. The countdown boots jiro with no key. Safe mode starts no service,
+# check the disk reads every file, reboot reboots (QEMU then stops).
+BOOT_MENU="vga:kumi-bios down pause0.3 vga:kumi-bios2 ret" BOOT_VGA=std boot build/jiro.img kumi-text $(keys "ls")
+screen_has kumi-bios "   kumi · jiro-boot 0.1"
+screen_has kumi-bios "      jiro boots in 5 s"
+screen_has kumi-bios2 "      jiro (text mode)"
+screen_has kumi-bios2 "      countdown stopped"
+screen_has kumi-bios2 " more To come"
+serial_has kumi-text "kumi: menu"
+serial_has kumi-text "kumi: jiro (text mode)"
+serial_has kumi-text "kumi: text mode"
+serial_has kumi-text "screen: text 80x25"
+screen_has kumi-text "jsh> ls"
+BOOT_MENU="" boot build/jiro.img kumi-wait pause6 $(keys "ls")
+if tr -d '\r' < build/kumi-wait.serial 2>/dev/null | grep -qx "kumi: jiro"; then echo "PASS [kumi-wait] the countdown booted jiro"
+else echo "FAIL [kumi-wait] the countdown did not boot jiro"; ok=0; fi
+serial_has kumi-wait "notes.txt  pictures/  welcome.txt"
+rm -rf build/kumi-root && cp -r build/root build/kumi-root
+printf 'run clock 30\nstart at boot\n' > build/kumi-root/jiro/system/services/ticker.txt
+rm -f build/kumi-disk.img
+jfs/target/release/mkjfs build/kumi-disk.img build/kumi-root >/dev/null
+BOOT_DISK=build/kumi-disk.img boot build/jiro.img kumi-normal
+serial_has kumi-normal "hajime: ticker started at boot"
+BOOT_MENU="down down ret" BOOT_DISK=build/kumi-disk.img boot build/jiro.img kumi-safe $(keys "tasks")
+serial_has kumi-safe "kumi: safe mode"
+serial_has kumi-safe "hajime: safe mode: no service started at boot"
+if grep -q "started at boot (task" build/kumi-safe.serial 2>/dev/null || grep -q " clock" build/kumi-safe.serial 2>/dev/null
+then echo "FAIL [kumi-safe] a service started"; ok=0
+else echo "PASS [kumi-safe] no service started"; fi
+BOOT_MENU="down down down ret" boot build/jiro.img kumi-check
+serial_has kumi-check "kumi: check the disk"
+serial_has kumi-check "folders, "
+serial_has kumi-check "KiB read: all readable"
+serial_has kumi-check "jyu: ready"
+BOOT_MENU="up ret" boot build/jiro.img kumi-reboot
+serial_has kumi-reboot "kumi: reboot"
+if grep -q "jiro 0.1" build/kumi-reboot.serial 2>/dev/null; then echo "FAIL [kumi-reboot] kiro started"; ok=0
+else echo "PASS [kumi-reboot] rebooted"; fi
+
+# kumi on UEFI: the menu on the firmware's screen (paper, the chosen entry
+# in dark red, the picture at the right), then text mode: jyu's
+# cells on the whole screen, twice their size, no desktop.
+BOOT_MENU="pause0.5 shot:kumi-menu down ret" BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img kumi-uefi \
+  $(keys "ls") shot:kumi-uefi-text
+serial_has kumi-uefi "kumi: menu"
+serial_has kumi-uefi "kumi: jiro (text mode)"
+serial_has kumi-uefi "screen: text 80x25 on 1280x800"
+serial_has kumi-uefi "notes.txt  pictures/  welcome.txt"
+pixel kumi-menu 5 5 d4d4cb
+pixel kumi-menu 126 203 7a1f1f
+pixel kumi-menu 900 180 7a1f1f
+pixel kumi-menu 940 180 161616
+pixel kumi-uefi-text 5 5 000000
+pixel kumi-uefi-text 640 764 000000
+if grep -q "kiro panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
+# "UEFI firmware settings": OsIndications asks the firmware for its
+# settings at the next start, and the machine restarts.
+BOOT_MENU="down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/jiro.img kumi-firmware
+serial_has kumi-firmware "kumi: UEFI firmware settings"
+if python3 -c 'import sys; sys.exit(0 if "OsIndications\0".encode("utf-16-le") in open("build/ovmf-vars.fd","rb").read() else 1)'
+then echo "PASS [kumi-firmware] OsIndications set"
+else echo "FAIL [kumi-firmware] OsIndications not set"; ok=0; fi
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).

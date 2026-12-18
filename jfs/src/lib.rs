@@ -110,6 +110,17 @@ pub struct Usage {
     pub folders: u32,
 }
 
+/// What `Volume::scan` found: every sector of every file read back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Scan {
+    pub files: u32,
+    pub folders: u32,
+    /// Sectors read (the table and the files' data).
+    pub sectors: u32,
+    /// Files with a sector that cannot be read.
+    pub unreadable: u32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Entry {
     kind: Kind,
@@ -702,6 +713,40 @@ impl<'t, D: Disk> Volume<'t, D> {
             done += k;
         }
         Ok(n)
+    }
+
+    /// Checks the volume: the table again (as at mount), then every sector
+    /// of every file, read from the disk (shared sectors once). `bad(path)`
+    /// is called for each file that cannot be read whole.
+    pub fn scan(&mut self, mut bad: impl FnMut(&str)) -> Result<Scan, Error> {
+        self.check()?;
+        let data = self.data_start();
+        let mut scan = Scan { files: 0, folders: 0, sectors: data, unreadable: 0 };
+        let mut buf = [0u8; SECTOR];
+        for lba in 0..data {
+            self.disk.read(lba, &mut buf)?;
+        }
+        let (t, disk) = (&*self.t, &mut self.disk);
+        let mut last: Option<(u32, bool)> = None;
+        for &i in &t.by_start[..t.extents] {
+            let e = &t.entries[i as usize];
+            let ok = match last {
+                Some((start, ok)) if start == e.start => ok,
+                _ => {
+                    scan.sectors += e.sectors();
+                    (0..e.sectors()).all(|k| disk.read(e.start + k, &mut buf).is_ok())
+                }
+            };
+            last = Some((e.start, ok));
+            if !ok {
+                scan.unreadable += 1;
+                bad(e.path());
+            }
+        }
+        let all = t.all();
+        scan.files = all.iter().filter(|e| e.kind != Kind::Folder).count() as u32;
+        scan.folders = all.len() as u32 - scan.files;
+        Ok(scan)
     }
 
     /// Shared sectors are counted once.

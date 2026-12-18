@@ -19,6 +19,7 @@ pub const LOADED_IMAGE: Guid = Guid(0x5B1B31A1, 0x9562, 0x11d2, [0x8E, 0x3F, 0x0
 pub const SIMPLE_FILE_SYSTEM: Guid = Guid(0x964E5B22, 0x6459, 0x11d2, [0x8E, 0x39, 0x00, 0xA0, 0xC9, 0x69, 0x72, 0x3B]);
 pub const GRAPHICS_OUTPUT: Guid = Guid(0x9042A9DE, 0x23DC, 0x4A38, [0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A]);
 pub const ACPI_20: Guid = Guid(0x8868E871, 0xE4F1, 0x11D3, [0xBC, 0x22, 0x00, 0x80, 0xC7, 0x3C, 0x88, 0x81]);
+pub const GLOBAL_VARIABLE: Guid = Guid(0x8BE4DF61, 0x93CA, 0x11d2, [0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C]);
 pub const ACPI_10: Guid = Guid(0xEB9D2D30, 0x2D88, 0x11D3, [0x9A, 0x16, 0x00, 0x90, 0x27, 0x3F, 0xC1, 0x4D]);
 
 #[repr(C)]
@@ -47,7 +48,7 @@ pub struct SystemTable {
     pub con_out: *mut TextOutput,
     pub standard_error_handle: Handle,
     pub std_err: *mut TextOutput,
-    pub runtime_services: *mut c_void,
+    pub runtime_services: *mut RuntimeServices,
     pub boot_services: *mut BootServices,
     pub number_of_table_entries: usize,
     pub configuration_table: *const ConfigurationTable,
@@ -55,7 +56,7 @@ pub struct SystemTable {
 
 #[repr(C)]
 pub struct TextInput {
-    pub reset: usize,
+    pub reset: extern "efiapi" fn(*mut TextInput, bool) -> Status,
     pub read_key_stroke: extern "efiapi" fn(*mut TextInput, *mut c_void) -> Status,
     pub wait_for_key: Event,
 }
@@ -64,6 +65,30 @@ pub struct TextInput {
 pub struct TextOutput {
     pub reset: usize,
     pub output_string: extern "efiapi" fn(*mut TextOutput, *const u16) -> Status,
+    pub test_string: usize,
+    pub query_mode: usize,
+    pub set_mode: usize,
+    pub set_attribute: usize,
+    pub clear_screen: usize,
+    pub set_cursor_position: usize,
+    pub enable_cursor: extern "efiapi" fn(*mut TextOutput, bool) -> Status,
+}
+
+#[repr(C)]
+pub struct RuntimeServices {
+    pub hdr: TableHeader,
+    pub get_time: usize,
+    pub set_time: usize,
+    pub get_wakeup_time: usize,
+    pub set_wakeup_time: usize,
+    pub set_virtual_address_map: usize,
+    pub convert_pointer: usize,
+    pub get_variable: extern "efiapi" fn(*const u16, *const Guid, *mut u32, *mut usize, *mut c_void) -> Status,
+    pub get_next_variable_name: usize,
+    pub set_variable: extern "efiapi" fn(*const u16, *const Guid, u32, usize, *const c_void) -> Status,
+    pub get_next_high_monotonic_count: usize,
+    /// 0 cold reset, 2 power off.
+    pub reset_system: extern "efiapi" fn(u32, Status, usize, *const c_void) -> !,
 }
 
 #[repr(C)]
@@ -97,7 +122,7 @@ pub struct BootServices {
     pub unload_image: usize,
     pub exit_boot_services: extern "efiapi" fn(Handle, usize) -> Status,
     pub get_next_monotonic_count: usize,
-    pub stall: usize,
+    pub stall: extern "efiapi" fn(usize) -> Status,
     pub set_watchdog_timer: extern "efiapi" fn(usize, u64, usize, *mut u16) -> Status,
     pub connect_controller: usize,
     pub disconnect_controller: usize,
