@@ -215,6 +215,9 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             _ => -EINVAL,
         },
         nr::GETPRIORITY => 20,
+        // No I/O priorities: the default (best effort, level 4), as Linux.
+        nr::IOPRIO_GET => 0x4004,
+        nr::IOPRIO_SET => 0,
         nr::SETPRIORITY | nr::SCHED_SETPARAM | nr::SCHED_SETSCHEDULER | nr::SCHED_SETAFFINITY => 0,
         nr::SCHED_GETSCHEDULER => 0,
         nr::SCHED_GETPARAM => put(lx, root, a[1], &[0u8; 4]),

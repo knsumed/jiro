@@ -180,6 +180,8 @@ pub mod nr {
     pub const SYNCFS: u64 = 306;
     pub const SECCOMP: u64 = 317;
     pub const MEMBARRIER: u64 = 324;
+    pub const IOPRIO_SET: u64 = 251;
+    pub const IOPRIO_GET: u64 = 252;
     pub const PREADV2: u64 = 327;
     pub const PWRITEV2: u64 = 328;
 }
