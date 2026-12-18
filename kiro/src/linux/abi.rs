@@ -406,9 +406,13 @@ pub struct Meta {
 impl Meta {
     pub fn mode(&self) -> u32 {
         let w = if self.writable { 0o200 } else { 0 };
+        // jiro has one account: what it may change is its own alone (Wine's
+        // server wants its folder closed to others); the rest is read-only
+        // for all.
+        let own = if self.writable { 0o700 } else { 0o555 };
         match self.kind {
-            Kind::File => 0o100444 | w | 0o100,
-            Kind::Dir => 0o040555 | w,
+            Kind::File => 0o100000 | own,
+            Kind::Dir => 0o040000 | own,
             Kind::Char => 0o020444 | w | 0o022,
             Kind::Fifo => 0o010600,
             Kind::Socket => 0o140777,

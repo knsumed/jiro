@@ -6,7 +6,7 @@ use kiro::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM, EPERM};
 use kiro::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fd;
 use kiro::linux::vma::{Kind, Vma, VmaError};
-use kiro::linux::{page_down, page_up, BASE, BRK_MAX, MAX_PAGES, MMAP_END, PAGE};
+use kiro::linux::{page_down, page_up, BRK_MAX, MAX_PAGES, MMAP_END, PAGE, USER_LOW};
 use kiro::memory::paging::{PageTables, BORROWED, USER, WRITABLE};
 use kiro::tasks::Outcome;
 
@@ -247,9 +247,12 @@ pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
     want
 }
 
+/// The end of the program's half: Linux's (47 bits, less a page).
+const USER_TOP: u64 = 0x7FFF_FFFF_F000;
+
 /// Is `[addr, addr + len)` somewhere a program may put memory?
 fn in_user(addr: u64, len: u64) -> bool {
-    addr >= BASE && addr.checked_add(len).is_some_and(|e| e <= kiro::linux::STACK_TOP)
+    addr >= USER_LOW && addr.checked_add(len).is_some_and(|e| e <= USER_TOP)
 }
 
 fn vma_err(e: VmaError) -> i64 {

@@ -63,7 +63,7 @@ int main(void) {
         /* jiro: no links planted in the programs' tree, none that reach
            the account file. */
         CHECK(symlink("/tmp", "/usr/lib/evil") == -1 && errno == EACCES, "symlink in /usr");
-        CHECK(symlink("/jiro/system/account", "/tmp/lk/acct") == 0, "symlink to the account file");
+        CHECK(symlink("/jiro/system/account.txt", "/tmp/lk/acct") == 0, "symlink to the account file");
         CHECK(read_all("/tmp/lk/acct", buf, sizeof buf) == -1 && errno == EACCES, "account file through a link");
         unlink("/tmp/lk/acct");
     }

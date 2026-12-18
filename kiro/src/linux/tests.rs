@@ -73,12 +73,13 @@ fn header32(kind: u16, machine: u16) -> [u8; 4096] {
 fn elf_i386_programs_are_read() {
     let img = elf::parse(&header32(3, 3), SIZE).unwrap();
     assert!(img.bits32);
-    assert_eq!(img.entry, BASE + 0x1040);
-    assert_eq!(img.phdr, BASE + 52, "from PT_PHDR");
+    assert!(img.end < 1 << 32, "an i386 image stays below 4 GiB");
+    assert_eq!(img.entry, BASE32 + 0x1040);
+    assert_eq!(img.phdr, BASE32 + 52, "from PT_PHDR");
     assert_eq!(img.phnum, 5);
     assert_eq!(img.nloads, 3);
     let rw = img.loads()[2];
-    assert_eq!((rw.offset, rw.vaddr, rw.filesz, rw.memsz, rw.prot), (0x6000, BASE + 0x7000, 0x200, 0x990, PROT_READ | PROT_WRITE));
+    assert_eq!((rw.offset, rw.vaddr, rw.filesz, rw.memsz, rw.prot), (0x6000, BASE32 + 0x7000, 0x200, 0x990, PROT_READ | PROT_WRITE));
     assert_eq!(img.loads()[1].prot, PROT_READ | PROT_EXEC);
     assert_eq!(img.interp, Some((0x300, 0x14)));
     assert!(!elf::parse(&header(3, None), SIZE).unwrap().bits32);
@@ -303,6 +304,10 @@ fn start_stack_layout() {
     assert_eq!(word(&out, bottom, rsp + 24), 0);
     assert_eq!(cstr(&out, bottom, word(&out, bottom, rsp + 32)), b"HOME=/jiro/home");
     assert_eq!(word(&out, bottom, rsp + 40), 0);
+    // The strings follow one another upward, as on Linux: argv[1] right
+    // after argv[0], then the environment.
+    let (a0, a1, e0) = (word(&out, bottom, rsp + 8), word(&out, bottom, rsp + 16), word(&out, bottom, rsp + 32));
+    assert_eq!((a1 - a0, e0 - a1), (6, 4));
     let mut at = rsp + 48;
     let mut seen = Vec::new();
     loop {
@@ -440,7 +445,7 @@ fn abi_structures() {
     let m = Meta { kind: MetaKind::File, size: 1234, ino: 9, writable: true, rdev: 0, mtime: 5 };
     let s = abi::stat(&m);
     assert_eq!(u64::from_le_bytes(s[48..56].try_into().unwrap()), 1234);
-    assert_eq!(u32::from_le_bytes(s[24..28].try_into().unwrap()), 0o100744);
+    assert_eq!(u32::from_le_bytes(s[24..28].try_into().unwrap()), 0o100700, "its own, closed to others");
     let d = abi::stat(&Meta { kind: MetaKind::Dir, writable: false, ..m });
     assert_eq!(u32::from_le_bytes(d[24..28].try_into().unwrap()) & 0o170000, 0o040000);
     let x = abi::statx(&m);

@@ -5,7 +5,7 @@
 //! or their loader does. Programs linked at a fixed address want the low
 //! memory kiro lives in.
 
-use super::{BASE, IMAGE_MAX};
+use super::{BASE, BASE32, IMAGE_MAX};
 
 pub const MAX_LOADS: usize = 8;
 const MAX_PHNUM: usize = 32;
@@ -102,9 +102,10 @@ pub fn is_elf(head: &[u8]) -> bool {
 /// Longest loader path a program may name.
 pub const INTERP_MAX: u64 = 128;
 
-/// Reads a program's headers; its image goes at `BASE`.
+/// Reads a program's headers; its image goes at `BASE` (`BASE32` for an
+/// i386 one, below 4 GiB).
 pub fn parse(head: &[u8], file_size: u64) -> Result<Image, ElfError> {
-    parse_at(head, file_size, BASE)
+    parse_at(head, file_size, if head.get(4) == Some(&1) { BASE32 } else { BASE })
 }
 
 /// Reads the headers of a program or shared library whose address 0

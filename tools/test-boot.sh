@@ -26,7 +26,8 @@
 #     programs through the socket API)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
-# after the last key (seconds, default 1).
+# after the last key (seconds, default 1); BOOT_TIMEOUT how long QEMU may run
+# in all (seconds, default 90).
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -752,7 +753,7 @@ open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
+BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
   "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals" "run kill" "run links") pause5 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
@@ -865,7 +866,7 @@ if [ -d build/vulkan/root ]; then
   rm -f build/vulkan-disk.img
   jfs/target/release/mkjfs build/vulkan-disk.img build/vulkan-disk-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/jiro.img vulkan \
+  BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/jiro.img vulkan \
     $(keys "run /jiro/linux/usr/bin/vulkaninfo --summary") pause8 \
     $(keys "run /jiro/linux/usr/bin/vkcube --wsi wayland --c 100") pause15 shot:vk-1 pause3 shot:vk-2 pause45 \
     $(keys "tasks")

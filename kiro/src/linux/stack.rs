@@ -54,11 +54,22 @@ pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], 
     if args.len() > arg_at.len() || env.len() > env_at.len() {
         return None;
     }
-    for (i, a) in args.iter().enumerate() {
-        arg_at[i] = put(&mut at, a, true)?;
-    }
-    for (i, e) in env.iter().enumerate() {
-        env_at[i] = put(&mut at, e, true)?;
+    // The strings one after another, as Linux lays them out: the
+    // arguments from the first, then the environment (Wine's preloader
+    // moves them as one block).
+    let total = args.iter().chain(env).try_fold(0u64, |t, s| t.checked_add(s.len() as u64 + 1))?;
+    let mut next = at.checked_sub(total).filter(|a| *a >= bottom)?;
+    at = next;
+    for (i, s) in args.iter().chain(env).enumerate() {
+        let i_out = (next - bottom) as usize;
+        out[i_out..i_out + s.len()].copy_from_slice(s);
+        out[i_out + s.len()] = 0;
+        if i < args.len() {
+            arg_at[i] = next;
+        } else {
+            env_at[i - args.len()] = next;
+        }
+        next += s.len() as u64 + 1;
     }
     let execfn = if args.is_empty() { 0 } else { arg_at[0] };
 
