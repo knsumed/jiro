@@ -22,6 +22,7 @@
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
+# 16. wine: Windows programs through Wine, a console one and a window
 # 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
 #     programs through the socket API)
 # 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
@@ -989,6 +990,40 @@ sys.exit(0 if ImageChops.difference(a, b).getbbox() and len(a.getcolors(1 << 20)
   if grep -q "kiro panic" build/vulkan.serial 2>/dev/null; then echo "FAIL [vulkan] unexpected panic"; ok=0; fi
 else
   echo "FAIL [vulkan] no build/vulkan/root (run tools/make-vulkan.sh)"; ok=0
+fi
+
+# wine: Windows programs through Wine (tools/make-wine.sh): a console
+# program, then one with a window on the desktop through Wine's Wayland
+# driver. Wine waits only 10 s for its desktop (explorer), too little in
+# QEMU without KVM: "window.exe keep" starts it first.
+if [ -d build/wine/root ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
+  rm -rf build/wine-root && cp -r build/root build/wine-root
+  cp -r build/wine/root/. build/wine-root/jiro/linux/
+  rm -rf build/wine-root/jiro/linux/root/.wine
+  cp -a build/wine/root/root/.wine build/wine-root/jiro/home/.wine
+  mkdir -p build/wine-root/jiro/home/win
+  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/hello.exe tests/windows/hello.c
+  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/window.exe tests/windows/window.c -lgdi32
+  rm -f build/wine-disk.img
+  jfs/target/release/mkjfs --links build/wine-disk.img build/wine-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_TIMEOUT=900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/jiro.img wine \
+    $(keys "cd win" "run /jiro/linux/usr/bin/wine hello.exe a b") pause240 \
+    $(keys "go /jiro/linux/usr/bin/wine window.exe keep 600") pause150 \
+    $(keys "run /jiro/linux/usr/bin/wine window.exe 400") pause90 shot:wine-window
+  for line in "win: hello from Windows, argc=3, file 'kiro', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166"; do
+    serial_has wine "$line"
+  done
+  # The window's red band (c83a3a) is on the screen.
+  n=$(python3 -c '
+import sys
+from PIL import Image
+print(sum(1 for p in Image.open(sys.argv[1]).convert("RGB").getdata() if p == (0xc8, 0x3a, 0x3a)))' build/wine-window.ppm 2>/dev/null)
+  if [ "${n:-0}" -ge 2000 ]; then echo "PASS [wine] the window is shown ($n red pixels)"
+  else echo "FAIL [wine] the window is not shown (${n:-no} red pixels)"; ok=0; fi
+  if grep -q "kiro panic" build/wine.serial 2>/dev/null; then echo "FAIL [wine] unexpected panic"; ok=0; fi
+else
+  echo "FAIL [wine] no build/wine/root or mingw (run tools/make-wine.sh)"; ok=0
 fi
 
 # login: a disk with an account (pao, password jiro-test). The desktop
