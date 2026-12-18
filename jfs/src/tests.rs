@@ -292,3 +292,46 @@ fn reserve_then_put() {
     assert_eq!(read_all(&mut v, "/jiro/big"), want);
     assert_eq!(read_all(&mut v, "/jiro/empty"), b"");
 }
+
+/// A disk with one sector that cannot be read.
+struct Flaky {
+    inner: MemDisk,
+    bad: u32,
+}
+
+impl Disk for Flaky {
+    fn sectors(&self) -> u32 {
+        self.inner.sectors()
+    }
+    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        if lba == self.bad {
+            return Err(Error::Io);
+        }
+        self.inner.read(lba, buf)
+    }
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.inner.write(lba, buf)
+    }
+}
+
+#[test]
+fn scan_reads_every_file() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.make_folder("/jiro/home").unwrap();
+    v.write("/jiro/home/a", &[1; 1000]).unwrap();
+    v.write("/jiro/home/b", b"bee").unwrap();
+    v.write("/jiro/empty", b"").unwrap();
+    let mut bad = Vec::new();
+    let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
+    assert_eq!(scan, Scan { files: 3, folders: 2, sectors: DATA_START + 3, unreadable: 0 });
+    assert!(bad.is_empty());
+    // The second sector of /jiro/home/a (at 81) cannot be read.
+    let mut v = Volume::mount(Flaky { inner: MemDisk { bytes: v.disk.bytes }, bad: 82 }, table()).unwrap();
+    let mut bad = Vec::new();
+    let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
+    assert_eq!(scan.unreadable, 1);
+    assert_eq!(bad, ["/jiro/home/a"]);
+    // A table sector that cannot be read is an error.
+    let mut v = Volume::mount(Flaky { inner: MemDisk { bytes: v.disk.inner.bytes }, bad: 70 }, table()).unwrap();
+    assert_eq!(v.scan(|_| {}), Err(Error::Io));
+}
