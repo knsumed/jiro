@@ -137,6 +137,7 @@ impl<'a> Font<'a> {
     }
 
     fn glyph(&self, c: char) -> Mask<'a> {
+        let c = ascii_like(c);
         let k = match c {
             ' '..='~' => c as usize - 0x20,
             '—' => 95,
@@ -145,6 +146,19 @@ impl<'a> Font<'a> {
             _ => 98,
         };
         self.mask.rows(k * CELL_H as usize, CELL_H as usize)
+    }
+}
+
+/// The ASCII character drawn for a common one the font lacks (programs'
+/// titles use typographic spaces, quotes and signs).
+fn ascii_like(c: char) -> char {
+    match c {
+        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' => ' ',
+        '×' => 'x',
+        '‘' | '’' | '‚' | '′' => '\'',
+        '“' | '”' | '„' | '″' | '«' | '»' => '"',
+        '‐' | '‑' | '‒' | '–' | '−' => '-',
+        _ => c,
     }
 }
 

@@ -134,6 +134,22 @@ fn unknown_characters_draw_the_fallback() {
 }
 
 #[test]
+fn look_alikes_draw_as_ascii() {
+    let file = font_file();
+    let font = Font::new(Mask::from_a8(&file));
+    let mut px = Vec::new();
+    let mut c = canvas(&mut px, 56, 16);
+    // A thin space, a no-break space, the multiplication sign, quotes, a dash.
+    c.text(0, 0, "\u{2009}\u{a0}×’“–\u{202f}", FG, &font);
+    let at = |k: i32| c.get(k * 8 + 1, 0);
+    assert_eq!((at(0), at(1), at(6)), (BG, BG, BG));
+    assert_eq!(at(2), blend(BG, FG, b'x' - 0x20));
+    assert_eq!(at(3), blend(BG, FG, b'\'' - 0x20));
+    assert_eq!(at(4), blend(BG, FG, b'"' - 0x20));
+    assert_eq!(at(5), blend(BG, FG, b'-' - 0x20));
+}
+
+#[test]
 fn big_text_has_scanlines() {
     let mut file = vec![8, 0, (99 * 16) as u8, ((99 * 16) >> 8) as u8];
     file.extend(std::iter::repeat(255).take(8 * 16 * 99));
