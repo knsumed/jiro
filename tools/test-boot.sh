@@ -21,6 +21,7 @@
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
+# 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
 #     programs through the socket API)
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
@@ -853,6 +854,42 @@ if [ -f build/linux-tests/wltest ]; then
   if grep -q "kiro panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
 else
   echo "FAIL [wayland] no build/linux-tests/wltest (no Wayland packages?)"; ok=0
+fi
+
+# vulkan: Vulkan on the CPU (Mesa's lavapipe, tools/make-vulkan.sh): the
+# Vulkan loader finds the device, then vkcube draws 100 frames in a window
+# through kiro's compositor and ends.
+if [ -d build/vulkan/root ]; then
+  rm -rf build/vulkan-disk-root && cp -r build/linux-root build/vulkan-disk-root
+  cp -r build/vulkan/root/. build/vulkan-disk-root/jiro/linux/
+  rm -f build/vulkan-disk.img
+  jfs/target/release/mkjfs build/vulkan-disk.img build/vulkan-disk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/jiro.img vulkan \
+    $(keys "run /jiro/linux/usr/bin/vulkaninfo --summary") pause8 \
+    $(keys "run /jiro/linux/usr/bin/vkcube --wsi wayland --c 100") pause15 shot:vk-1 pause3 shot:vk-2 pause45 \
+    $(keys "tasks")
+  for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
+    "Selected GPU 0: llvmpipe"; do
+    serial_has vulkan "$line"
+  done
+  # The cube turns: the part of its window outside jsh's changes.
+  if python3 -c '
+import sys
+from PIL import Image, ImageChops
+box = (540, 530, 900, 700)
+a, b = (Image.open(f"build/vk-{n}.ppm").convert("RGB").crop(box) for n in (1, 2))
+sys.exit(0 if ImageChops.difference(a, b).getbbox() and len(a.getcolors(1 << 20)) > 50 else 1)' 2>/dev/null
+  then echo "PASS [vulkan] the cube turns"
+  else echo "FAIL [vulkan] no cube turning"; ok=0; fi
+  n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/vulkan.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+  if [ "$n" = 1 ]; then echo "PASS [vulkan] vkcube ended"
+  else echo "FAIL [vulkan] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
+  if grep -qF "not supported" build/vulkan.serial; then echo "FAIL [vulkan] a call is missing"; ok=0
+  else echo "PASS [vulkan] no missing call"; fi
+  if grep -q "kiro panic" build/vulkan.serial 2>/dev/null; then echo "FAIL [vulkan] unexpected panic"; ok=0; fi
+else
+  echo "FAIL [vulkan] no build/vulkan/root (run tools/make-vulkan.sh)"; ok=0
 fi
 
 # login: a disk with an account (pao, password jiro-test). The desktop
