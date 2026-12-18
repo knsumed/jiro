@@ -176,29 +176,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 }
             }
         }
-        nr::RT_SIGACTION => {
-            if a[2] != 0 {
-                put(lx, root, a[2], &[0u8; 32])
-            } else {
-                0
-            }
-        }
-        nr::RT_SIGPROCMASK => {
-            if a[2] != 0 {
-                put(lx, root, a[2], &[0u8; 8])
-            } else {
-                0
-            }
-        }
-        nr::SIGALTSTACK => {
-            if a[1] != 0 {
-                let mut ss = [0u8; 24];
-                ss[8] = 2; // SS_DISABLE
-                put(lx, root, a[1], &ss)
-            } else {
-                0
-            }
-        }
         nr::PRCTL => match a[0] {
             1 | 4 | 8 | 38 => 0,                 // PDEATHSIG, SET_DUMPABLE, SET_KEEPCAPS, NO_NEW_PRIVS
             3 => 1,                              // GET_DUMPABLE

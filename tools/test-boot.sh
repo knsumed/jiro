@@ -743,7 +743,7 @@ rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more") pause3 $(keys "run rusty") pause2 \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals") pause3 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
@@ -751,7 +751,7 @@ BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.im
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
-  "more: /lib kept" "more: ok" \
+  "more: /lib kept" "more: ok" "signals: ok" \
   "ABC" "JIRO" "upper: end" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \

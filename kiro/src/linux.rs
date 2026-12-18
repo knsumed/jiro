@@ -10,6 +10,7 @@
 pub mod abi;
 pub mod elf;
 pub mod fds;
+pub mod signal;
 pub mod stack;
 pub mod vma;
 

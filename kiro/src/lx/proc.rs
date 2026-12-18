@@ -226,6 +226,7 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
     if flags & CLONE_CHILD_CLEARTID != 0 {
         clear_tid()[slot] = ctid;
     }
+    super::signal::started(slot, sched::current_slot(), true);
     Ok(id as i64)
 }
 
@@ -258,6 +259,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
         Ok((slot, id)) => {
             child.leader = id;
             clear_tid()[slot] = ctid;
+            super::signal::started(slot, sched::current_slot(), false);
             Ok(id as i64)
         }
         Err(e) => {
@@ -361,6 +363,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     // SAFETY: two distinct `Lx`; copied in place (too big for the stack).
     unsafe { core::ptr::copy_nonoverlapping(core::ptr::addr_of!(lx.fds), core::ptr::addr_of_mut!(nlx.fds), 1) };
     nlx.fds.close_on_exec();
+    super::signal::exec(lx, nlx);
     super::io::collect();
     nlx.leader = lx.leader;
     nlx.group = lx.group;

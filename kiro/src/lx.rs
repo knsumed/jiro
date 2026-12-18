@@ -19,6 +19,7 @@ mod misc;
 mod netconf;
 mod pipe;
 mod proc;
+pub mod signal;
 pub mod sock;
 pub mod tty;
 
@@ -61,6 +62,8 @@ pub struct Lx {
     pub group: u32,
     /// System calls already reported as missing (numbers below 512).
     warned: [u64; 8],
+    /// What it asked for each signal (`rt_sigaction`), shared by its threads.
+    pub actions: [kiro::linux::signal::Action; kiro::linux::signal::NSIG as usize],
 }
 
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
@@ -125,6 +128,7 @@ pub fn release(at: u64) -> bool {
 /// The task in `slot` ended or was stopped: it waits for nothing anymore.
 pub fn ended(slot: usize) {
     proc::ended(slot);
+    signal::ended(slot);
     io::unwatch(slot);
 }
 
@@ -342,6 +346,14 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, a)),
+        // Every register comes from the signal frame.
+        nr::RT_SIGRETURN => {
+            signal::sigreturn(s, lx, r);
+            return;
+        }
+        nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
+        nr::RT_SIGACTION => signal::action(lx, s.root, a),
+        nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
         _ => {
             let v = call(s, lx, n, a);
             lx.cwd = s.cwd;

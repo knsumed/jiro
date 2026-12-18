@@ -47,13 +47,18 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
 }
 
 #[no_mangle]
-extern "C" fn kiro_exception(frame: &ExceptionFrame) {
+extern "C" fn kiro_exception(frame: &mut ExceptionFrame) {
     let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
     // A Linux program touching memory it may use, for the first time.
     if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
         return;
     }
     if frame.cs & 3 == 3 {
+        // A Linux program that catches the fault's signal goes on in its
+        // handler.
+        if crate::lx::signal::fault(frame) {
+            return;
+        }
         // A program faulted: end it, keep jiro running.
         log_crash(name, frame);
         crate::sched::crashed(name, frame.rip, arch::cr2());
@@ -73,19 +78,51 @@ extern "C" fn kiro_exception(frame: &ExceptionFrame) {
 fn log_crash(name: &str, frame: &ExceptionFrame) {
     let mut out = crate::serial::Serial;
     let _ = write!(out, "[{}] crash: {} at {:#x} rsp {:#x} cr2 {:#x}", crate::sched::current_id(), name, frame.rip, frame.rsp, arch::cr2());
-    // An invalid opcode was fetched, so its page is mapped (to the page end).
+    // An invalid opcode was fetched, so its page is mapped: the bytes from
+    // 48 before it (in the same page) to 4 after (to the page end).
     if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 {
-        let n = (4096 - (frame.rip & 4095)).min(4) as usize;
-        let _ = out.write_str(" bytes");
-        for i in 0..n {
+        let from = frame.rip - (frame.rip & 4095).min(if cfg!(feature = "lx-sample") { 4095 } else { 48 });
+        let to = frame.rip + (4096 - (frame.rip & 4095)).min(4);
+        let _ = write!(out, " bytes from {:#x}:", from);
+        for a in from..to {
             // SAFETY: the faulting program's tables are still loaded and the
             // instruction's page is mapped; kiro does not use SMAP.
-            let b = unsafe { core::ptr::read_volatile((frame.rip as *const u8).add(i)) };
+            let b = unsafe { core::ptr::read_volatile(a as *const u8) };
             let _ = write!(out, " {:02x}", b);
         }
     }
-    if let Some((path, at)) = crate::lx::mem::file_at(frame.rip) {
-        let _ = write!(out, " in {} +{:#x}", path.as_str(), at);
+    // Registers, r15 first.
+    let _ = out.write_str("\n  regs");
+    for r in frame.regs {
+        let _ = write!(out, " {:x}", r);
+    }
+    match crate::lx::mem::area_at(frame.rip) {
+        Some((v, Some(path))) => {
+            let base = match v.kind {
+                kiro::linux::vma::Kind::File { base, .. } => base,
+                _ => 0,
+            };
+            let _ = write!(out, " in {} +{:#x}", path.as_str(), frame.rip.wrapping_sub(base));
+        }
+        Some((v, None)) => {
+            let _ = write!(out, " in {:?} {:#x}-{:#x} prot {}", v.kind, v.start, v.end, v.prot);
+        }
+        None => {}
+    }
+    // The words at the top of the stack (return addresses among them), to
+    // the end of its page: the program just used it, so it is mapped.
+    if frame.rsp < 0x0000_8000_0000_0000 && frame.rsp % 8 == 0 {
+        let n = ((4096 - (frame.rsp & 4095)) / 8).min(24) as usize;
+        let _ = out.write_str("\n  stack");
+        for i in 0..n {
+            // SAFETY: as above, the program's page is mapped.
+            let w = unsafe { core::ptr::read_volatile((frame.rsp as *const u64).add(i)) };
+            let _ = write!(out, " {:x}", w);
+            if let Some((kiro::linux::vma::Vma { kind: kiro::linux::vma::Kind::File { base, .. }, .. }, Some(path))) = crate::lx::mem::area_at(w) {
+                let name = path.as_str().rsplit('/').next().unwrap_or("");
+                let _ = write!(out, "={}+{:x}", name, w.wrapping_sub(base));
+            }
+        }
     }
     let _ = out.write_str("\n");
 }
