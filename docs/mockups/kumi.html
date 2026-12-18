@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>kumi boot menu</title>
+<meta name="claude:search" content="Mock-up of kumi, the boot menu of jiro-boot: a flat light grey-beige screen with a short monospace list of boot entries, the chosen one in dark red, a quiet countdown, and a large dithered drawing of the jiro logo tangled in cables on the right. Use the arrow keys and Enter to boot an entry; a toggle shows the same menu in 80x25 text mode. Like a minimal GRUB screen.">
+<style>
+:root{
+  --paper:#d4d4cb; --ink:#2b2b28; --dim:#7a7a71; --red:#7a1f1f; --blue:#1f2c8f; --sigred:#a4161a;
+  --bg:#232323; --rose:#d0778a; --sand:#c9b98f; --line:#5c4848; --text:#ecdfd4; --mute:#a3938b;
+  --mono:'DejaVu Sans Mono','JetBrains Mono',Menlo,Consolas,monospace;
+  --sans:Inter,'Segoe UI',system-ui,-apple-system,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#0e0d0d;overflow:hidden;font:14px var(--sans);color:var(--text)}
+button{font:inherit;color:inherit;cursor:pointer}
+.out{position:absolute;left:0;right:0;top:0;height:44px;display:flex;align-items:center;gap:14px;padding:0 16px;border-bottom:1px solid #2c2424;font-size:13px;color:var(--mute)}
+.seg{display:flex;border:1px solid var(--line)}
+.seg button{height:30px;padding:0 12px;border:0;background:none;color:var(--mute)}
+.seg button[aria-pressed=true]{background:#3a2a2a;color:var(--text)}
+.seg button:focus-visible{outline:1px solid var(--sand)}
+.out .k{font-family:var(--mono)}
+body.shot .out{display:none}
+.stage{position:absolute;left:50%;top:50%;width:1440px;height:900px;transform-origin:0 0}
+.screen{position:absolute;inset:0;overflow:hidden;background:var(--paper);color:var(--ink);font:15px/1 var(--mono)}
+#pic{position:absolute;left:600px;top:0;width:840px;height:900px;image-rendering:pixelated}
+.menu{position:absolute;left:96px;top:150px}
+.ttl{margin:0 0 44px;font-size:15px}
+.ttl span{color:var(--dim)}
+ol{list-style:none;margin:0;padding:0 0 0 30px}
+li{height:30px;line-height:30px;white-space:pre;cursor:default}
+li.sel{color:var(--red)}
+.cd{margin:42px 0 0 30px;font-size:13px;color:var(--dim)}
+.pn{margin:10px 0 0 30px;padding:0;border:0;background:none;font:13px var(--mono);color:var(--dim)}
+.pn:hover{color:var(--ink)}
+.sig{position:absolute;left:12px;bottom:14px;font:400 30px/1 var(--sans);letter-spacing:.16em;color:#fbfbf6;text-shadow:0 1px 0 rgba(0,0,0,.06)}
+.sig .b{color:var(--blue)}.sig .r{color:var(--sigred)}
+/* boot veil */
+.veil{position:absolute;inset:0;background:#0a0a0a;opacity:0;pointer-events:none;transition:opacity .5s;padding:40px 48px;font:15px/1.7 var(--mono);color:#b8b8b0;white-space:pre}
+.veil.on{opacity:1}
+/* 80x25 text mode */
+.txt{position:absolute;inset:0;background:#000;display:none;padding:0 0 0 2px;font:29.6px/36px var(--mono);color:#aaa;white-space:pre}
+.text .txt{display:block}
+.txt .w{color:#fff}.txt .s{color:#ff5555}.txt .g{color:#666}.txt .bl{color:#5555ff}
+@media (prefers-reduced-motion:reduce){.veil{transition:none}}
+</style>
+</head>
+<body>
+<div class="out" id="out">
+  <span>outside the screen — view:</span>
+  <div class="seg" role="group" aria-label="Display mode">
+    <button type="button" id="mPic" aria-pressed="true">picture</button>
+    <button type="button" id="mTxt" aria-pressed="false">80×25 text</button>
+  </div>
+  <span>keys: <span class="k">↑ ↓</span> choose · <span class="k">enter</span> boot · <span class="k">t</span> text mode</span>
+</div>
+<div class="stage" id="stage">
+<div class="screen" id="screen" aria-label="kumi boot menu" tabindex="-1">
+  <canvas id="pic" width="840" height="900" aria-hidden="true"></canvas>
+  <div class="menu">
+    <p class="ttl">kumi <span>· jiro-boot 0.1</span></p>
+    <ol id="list" role="listbox" aria-label="Boot entries"></ol>
+    <p class="cd" id="cd" aria-live="polite"></p>
+    <button class="pn" id="pn" type="button" title="The boot picture is yours: pick any image in Settings › Boot menu">picture: <span id="picname">default</span> — change in Settings › Boot menu</button>
+  </div>
+  <div class="sig" aria-label="more to come">more <span class="b">T</span><span class="r">o</span> come</div>
+  <div class="txt" id="txt" aria-hidden="true"></div>
+  <div class="veil" id="veil"></div>
+  <input type="file" id="file" accept="image/*" hidden>
+</div>
+</div>
+
+<script>
+{
+/* ---- shared jiro picture code: ordered (Bayer 8x8) dither ---- */
+const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
+const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+function ditherRamp(out,src,ramp){
+  const w=src.width,h=src.height,g=src.getContext('2d'),d=g.getImageData(0,0,w,h),a=d.data,P=ramp.map(hex),n=P.length-1;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=(y*w+x)*4,l=(a[i]*.299+a[i+1]*.587+a[i+2]*.114)/255,t=(BAY[(y&7)*8+(x&7)]+.5)/64-.5;
+    const c=P[Math.max(0,Math.min(n,Math.round(l*n+t)))];a[i]=c[0];a[i+1]=c[1];a[i+2]=c[2];a[i+3]=255;
+  }
+  g.putImageData(d,0,0);const o=out.getContext('2d');o.imageSmoothingEnabled=false;o.drawImage(src,0,0,out.width,out.height);
+}
+/* same Bayer matrix, nearest palette colour (for a picture that has hues, not only light) */
+function ditherNear(out,src,pal,spread){
+  const w=src.width,h=src.height,g=src.getContext('2d'),d=g.getImageData(0,0,w,h),a=d.data,P=pal.map(hex);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=(y*w+x)*4,t=((BAY[(y&7)*8+(x&7)]+.5)/64-.5)*spread;let best=0,bd=1e9;
+    for(let k=0;k<P.length;k++){const dr=a[i]+t-P[k][0],dg=a[i+1]+t-P[k][1],db=a[i+2]+t-P[k][2],dd=dr*dr+dg*dg+db*db;if(dd<bd){bd=dd;best=k}}
+    const c=P[best];a[i]=c[0];a[i+1]=c[1];a[i+2]=c[2];a[i+3]=255;
+  }
+  g.putImageData(d,0,0);const o=out.getContext('2d');o.imageSmoothingEnabled=false;o.clearRect(0,0,out.width,out.height);o.drawImage(src,0,0,out.width,out.height);
+}
+function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white mask */
+  const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
+  g.scale(size/276,size/276);g.translate(-230,-230);g.strokeStyle=g.fillStyle='#fff';g.lineCap=g.lineJoin='round';
+  g.lineWidth=22;g.beginPath();g.arc(368,357,53,0,7);g.stroke();g.clearRect(361.5,390,13,40);
+  [["M298 305 L265 336 Q252 353 265 370 L298 398",20],["M438 305 L471 336 Q484 353 471 370 L438 398",20],["M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5",19],["M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5",19]]
+    .forEach(([p,w])=>{g.lineWidth=w;g.stroke(new Path2D(p))});
+  [[368,357,22],[368,265,13],[260,418,13],[476,418,13]].forEach(([x,y,r])=>{g.beginPath();g.arc(x,y,r,0,7);g.fill()});
+  return c;
+}
+function paint(mask,fill){const c=document.createElement('canvas');c.width=mask.width;c.height=mask.height;const g=c.getContext('2d');g.drawImage(mask,0,0);g.globalCompositeOperation='source-in';g.fillStyle=fill(g,c.width);g.fillRect(0,0,c.width,c.height);return c}
+function cover(g,img,w,h){const s=Math.max(w/img.width,h/img.height);g.drawImage(img,(w-img.width*s)/2,(h-img.height*s)/2,img.width*s,img.height*s)}
+
+/* ---- default kumi picture: the jiro logo, half dark red half black, tangled in cables ---- */
+const PX=2,W=840/PX,H=900/PX,PAL=['#d4d4cb','#b9b9ae','#f3f2ec','#7a1f1f','#4e1414','#161616'];
+const pic=document.getElementById('pic');
+function cable(g,pts,w,c){g.strokeStyle=c;g.lineWidth=w;g.lineCap='round';g.beginPath();g.moveTo(pts[0],pts[1]);for(let i=2;i<pts.length;i+=6)g.bezierCurveTo(...pts.slice(i,i+6));g.stroke()}
+function drawDefault(){
+  const s=document.createElement('canvas');s.width=W;s.height=H;const g=s.getContext('2d');
+  g.fillStyle='#d4d4cb';g.fillRect(0,0,W,H);
+  let r=g.createRadialGradient(250,250,40,250,250,230);r.addColorStop(0,'#c4c4ba');r.addColorStop(1,'#d4d4cb');g.fillStyle=r;g.fillRect(0,0,W,H);
+  /* cables behind */
+  cable(g,[420,40, 300,60, 120,120, 150,230],3,'#161616');
+  cable(g,[420,120, 330,140, 300,200, 330,260],2,'#161616');
+  const Z=360,X=60,Y=90,m=logoMask(Z);
+  g.drawImage(paint(m,()=>'#b9b9ae'),X+16,Y+14);                     /* flat cast shadow */
+  const two=paint(m,(c,z)=>{const L=c.createLinearGradient(0,0,z,0);L.addColorStop(0,'#7a1f1f');L.addColorStop(.5,'#7a1f1f');L.addColorStop(.5,'#161616');L.addColorStop(1,'#161616');return L});
+  g.drawImage(paint(m,()=>'#f3f2ec'),X-2,Y-2);                       /* light edge */
+  g.drawImage(two,X,Y);
+  /* shade plane on the red half, dithered toward deep red */
+  const sh=paint(m,(c,z)=>{const L=c.createLinearGradient(0,z*.3,0,z);L.addColorStop(0,'rgba(78,20,20,0)');L.addColorStop(1,'rgba(78,20,20,1)');return L});
+  g.save();g.beginPath();g.rect(X,Y,Z/2,Z);g.clip();g.drawImage(sh,X,Y);g.restore();
+  /* the eye: white with a black pupil */
+  const k=Z/276,cx=X+(368-230)*k,cy=Y+(357-230)*k;
+  g.fillStyle='#f3f2ec';g.beginPath();g.arc(cx,cy,22*k,0,7);g.fill();
+  g.fillStyle='#161616';g.beginPath();g.arc(cx+4,cy+2,9*k,0,7);g.fill();
+  /* cables in front, running off the edges */
+  cable(g,[120,0, 120,70, 170,60, 260,70, 340,80, 380,200, 420,210],3,'#161616');
+  cable(g,[150,450, 170,360, 210,330, 240,300, 300,260, 330,330, 420,330],4,'#161616');
+  cable(g,[200,450, 240,400, 260,380, 330,390],2,'#7a1f1f');
+  cable(g,[99,335, 70,380, 125,410, 110,450],2,'#161616');
+  ditherNear(pic,s,PAL,24);
+}
+function drawImage(img){const s=document.createElement('canvas');s.width=W;s.height=H;const g=s.getContext('2d');cover(g,img,W,H);ditherRamp(pic,s,['#161616','#7a1f1f','#b9b9ae','#d4d4cb','#f3f2ec'])}
+drawDefault();
+
+/* ---- fit ---- */
+const stage=document.getElementById('stage'),shot=/shot/.test(location.search);
+if(shot)document.body.classList.add('shot');
+function fit(){const top=shot?0:44,k=Math.min(innerWidth/1440,(innerHeight-top)/900);stage.style.top=`calc(50% + ${top/2}px)`;stage.style.transform=`scale(${k}) translate(-50%,-50%)`}
+addEventListener('resize',fit);fit();
+
+/* ---- menu ---- */
+const E=[
+ ['jiro','kiro 0.1 · jiro-boot: loading /boot/kiro …\nkiro: memory 8192 MiB, 4 cpus\nkiro: starting jiro'],
+ ['jiro (text mode)','kiro 0.1 · jiro-boot: loading /boot/kiro, text console …\nkiro: starting jsh on tty1'],
+ ['jiro (safe mode)','kiro 0.1 · jiro-boot: safe mode, no drivers beyond the basics …\nkiro: starting jiro (safe)'],
+ ['jiro, previous kernel','kiro 0.0.9 · jiro-boot: loading /boot/kiro.old …\nkiro: starting jiro'],
+ ['check the disk','jiro-boot: checking disk0 …\n  journal  ok\n  files    ok  (14 210 checked)\n  clean'],
+ ['UEFI firmware settings','jiro-boot: restarting into firmware settings …']
+];
+let sel=0,left=5,ticking=true,busy=false,text=false;
+const $=id=>document.getElementById(id),list=$('list'),cd=$('cd'),veil=$('veil'),txt=$('txt');
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+function cdText(){return ticking?`${E[0][0]} boots in ${left} s`:'countdown stopped'}
+function render(){
+  list.innerHTML=E.map((e,i)=>`<li role="option" aria-selected="${i===sel}" class="${i===sel?'sel':''}" data-i="${i}">${esc(e[0])}</li>`).join('');
+  cd.textContent=cdText();
+  /* 80x25 text mode: 25 rows, plain characters, no picture */
+  const pad=(s,n=80)=>s.padEnd(n).slice(0,n),R=Array(25).fill(pad(''));const row=(r,html)=>R[r]=html;
+  row(2,'   <span class="w">kumi</span> <span class="g">· jiro-boot 0.1</span>');
+  E.forEach((e,i)=>row(5+i,'      '+(i===sel?`<span class="s">${esc(e[0])}</span>`:esc(e[0]))));
+  row(13,'      <span class="g">'+cdText()+'</span>');
+  row(14,'      <span class="g">↑ ↓ choose · enter boot · picture hidden in text mode</span>');
+  row(23,' <span class="w">more </span><span class="bl">T</span><span class="s">o</span><span class="w"> come</span>');
+  txt.innerHTML=R.join('\n');
+}
+function stop(){if(ticking){ticking=false;render()}}
+function boot(i){
+  busy=true;ticking=false;render();veil.textContent='';veil.classList.add('on');
+  const lines=E[i][1].split('\n');let n=0;
+  const step=()=>{if(n<lines.length){veil.textContent+=(n?'\n':'')+lines[n++];setTimeout(step,420)}else{veil.textContent+='\n\n(mock-up: back to kumi)';setTimeout(()=>{veil.classList.remove('on');busy=false;left=5;ticking=true;render()},1600)}};
+  setTimeout(step,450);
+}
+setInterval(()=>{if(!ticking||busy)return;left--;if(left<=0){boot(0)}else render()},1000);
+function setText(on){text=on;$('screen').classList.toggle('text',on);$('mPic').setAttribute('aria-pressed',!on);$('mTxt').setAttribute('aria-pressed',on)}
+addEventListener('keydown',e=>{
+  if(busy)return;
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){sel=(sel+(e.key==='ArrowDown'?1:E.length-1))%E.length;stop();render();e.preventDefault()}
+  else if(e.key==='Enter'&&!(e.target instanceof HTMLButtonElement)){boot(sel);e.preventDefault()}
+  else if(e.key==='t'){setText(!text);stop()}
+  else if(e.key.length===1||e.key==='Escape')stop();
+});
+list.onclick=e=>{const li=e.target.closest('li');if(!li||busy)return;const i=+li.dataset.i;if(i===sel)boot(i);else{sel=i;stop();render()}};
+$('mPic').onclick=()=>{setText(false);stop()};$('mTxt').onclick=()=>{setText(true);stop()};
+if(/text/.test(location.search)){setText(true)}
+const file=$('file');let custom=false;
+$('pn').onclick=()=>{stop();if(custom){custom=false;$('picname').textContent='default';drawDefault()}else file.click()};
+file.onchange=()=>{const f=file.files[0];if(!f)return;const img=new Image();img.onload=()=>{drawImage(img);custom=true;$('picname').textContent=f.name+' (click to reset)';URL.revokeObjectURL(img.src)};img.src=URL.createObjectURL(f);file.value=''};
+render();
+}
+</script>
+</body>
+</html>
