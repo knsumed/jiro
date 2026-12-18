@@ -201,9 +201,12 @@ pub fn deadline(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> Option<u64> {
 /// `epoll_wait`: `timeout` in ms (none: forever).
 pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Option<u64>) -> Result<i64, i64> {
     let (id, gen) = of(lx, epfd)?;
-    if max == 0 || max > ENTRIES as u64 * 4 {
+    // As Linux: any count up to INT_MAX / 12 (glib and Rust ask 1024);
+    // at most a list's worth is ready at once here.
+    if max == 0 || max > i32::MAX as u64 / 12 {
         return Err(-EINVAL);
     }
+    let max = max.min(ENTRIES as u64);
     user(lx, root, out, max * 12, true).ok_or(-EFAULT)?;
     let until = timeout.map(|t| sched::now_ms().saturating_add(t));
     loop {

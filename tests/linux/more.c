@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
@@ -105,6 +106,12 @@ int main(void) {
     if (syscall(436, lo, ~0u, 0) != 0 || fcntl(lo, F_GETFD) != -1 || fcntl(hi, F_GETFD) != -1) return fail("close_range");
     if (syscall(436, 5, 4, 0) != -1 || errno != EINVAL) return fail("close_range backwards");
     if (fcntl(1, F_GETFD) == -1) return fail("close_range kept stdout");
+    // epoll_wait may ask far more events than are ready (glib asks 1024).
+    static struct epoll_event evs[1024];
+    int ep = epoll_create1(0);
+    if (ep < 0 || epoll_wait(ep, evs, 1024, 0) != 0) return fail("epoll_wait 1024");
+    if (epoll_wait(ep, evs, 0, 0) != -1 || errno != EINVAL) return fail("epoll_wait 0");
+    close(ep);
     long q = syscall(SYS_membarrier, 0, 0, 0);
     if (q < 0) return fail("membarrier query");
     uid_t a, b, c;

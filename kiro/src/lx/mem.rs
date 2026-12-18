@@ -272,7 +272,7 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
                     if prot & PROT_WRITE != 0 && ro {
                         return Err(-EACCES);
                     }
-                    if prot & PROT_WRITE != 0 && super::memfd::seals(id, gen) & super::memfd::SEAL_WRITE != 0 {
+                    if prot & PROT_WRITE != 0 && super::memfd::no_writes(super::memfd::seals(id, gen)) {
                         return Err(-EPERM);
                     }
                     shared = Some((id, gen, ro));
@@ -389,7 +389,7 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     if prot & PROT_WRITE != 0 {
         let end = addr.saturating_add(len);
         let sealed = lx.vmas.all().iter().any(|v| {
-            v.start < end && addr < v.end && matches!(v.kind, Kind::Shared { mem, gen, ro, .. } if ro || super::memfd::seals(mem, gen) & super::memfd::SEAL_WRITE != 0)
+            v.start < end && addr < v.end && matches!(v.kind, Kind::Shared { mem, gen, ro, .. } if ro || super::memfd::no_writes(super::memfd::seals(mem, gen)))
         });
         if sealed {
             return Err(-EACCES);

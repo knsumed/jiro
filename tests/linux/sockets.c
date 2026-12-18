@@ -79,6 +79,19 @@ static const char *guards(int ep) {
     if (write(m, "x", 1) >= 0) fail("sealed memfd written");
     munmap(p, 4096);
     close(m);
+    // F_SEAL_FUTURE_WRITE (glib, with MFD_NOEXEC_SEAL): the mapping it had
+    // stays writable, but no new write or writable mapping.
+    m = memfd_create("future", MFD_CLOEXEC | MFD_ALLOW_SEALING | 0x8U);
+    if (m < 0 || ftruncate(m, 4096) < 0) fail("noexec memfd");
+    p = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+    if (p == MAP_FAILED || fcntl(m, F_ADD_SEALS, 0x10 | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) < 0) fail("future seal");
+    p[0] = 'a';
+    if (write(m, "x", 1) >= 0) fail("future-sealed memfd written");
+    if (mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0) != MAP_FAILED) fail("future-sealed memfd mapped writable");
+    if (!(fcntl(m, F_GET_SEALS) & 0x20)) fail("noexec seal");
+    if (memfd_create("both", 0x8U | 0x10U) >= 0 || errno != EINVAL) fail("noexec and exec");
+    munmap(p, 4096);
+    close(m);
     // An epoll list in itself, through another number.
     int again = dup(ep);
     struct epoll_event e = {.events = EPOLLIN};

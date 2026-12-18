@@ -34,6 +34,15 @@ pub const SEAL_SEAL: u32 = 1;
 pub const SEAL_SHRINK: u32 = 2;
 pub const SEAL_GROW: u32 = 4;
 pub const SEAL_WRITE: u32 = 8;
+/// No new writes or writable mappings; those already made stay.
+pub const SEAL_FUTURE_WRITE: u32 = 0x10;
+/// Its mode's exec bits are fixed (kiro has none to change).
+pub const SEAL_EXEC: u32 = 0x20;
+
+/// Do `seals` forbid writing it (with `write`, or a new mapping)?
+pub fn no_writes(seals: u32) -> bool {
+    seals & (SEAL_WRITE | SEAL_FUTURE_WRITE) != 0
+}
 
 #[derive(Clone, Copy)]
 struct Mem {
@@ -99,12 +108,17 @@ pub fn new(size: u64) -> Result<(u8, u16), i64> {
 pub fn create(lx: &mut Lx, root: u64, name: u64, flags: u64) -> Result<i64, i64> {
     const CLOEXEC: u64 = 1;
     const ALLOW_SEALING: u64 = 2;
-    if flags & !(CLOEXEC | ALLOW_SEALING) != 0 {
+    const NOEXEC_SEAL: u64 = 8;
+    const EXEC: u64 = 0x10;
+    if flags & !(CLOEXEC | ALLOW_SEALING | NOEXEC_SEAL | EXEC) != 0 || flags & (NOEXEC_SEAL | EXEC) == NOEXEC_SEAL | EXEC {
         return Err(-EINVAL);
     }
     cstr(lx, root, name, 249).map_err(|_| -EINVAL)?;
     let (id, gen) = new(0)?;
-    if flags & ALLOW_SEALING == 0 {
+    // MFD_NOEXEC_SEAL: sealable, and never executable (as Linux).
+    if flags & NOEXEC_SEAL != 0 {
+        mems()[id as usize].seals = SEAL_EXEC;
+    } else if flags & ALLOW_SEALING == 0 {
         mems()[id as usize].seals = SEAL_SEAL;
     }
     match lx.fds.open(Fd::Mem { id, gen, pos: 0, ro: false }, flags & CLOEXEC != 0) {
@@ -171,7 +185,7 @@ pub fn resize(id: u8, gen: u16, to: u64) -> Result<(), i64> {
 /// writable (then it can't be sealed against writing).
 pub fn add_seals(id: u8, gen: u16, seals: u32, writable_maps: bool) -> Result<i64, i64> {
     let m = get(id, gen).ok_or(-EINVAL)?;
-    if seals & !(SEAL_SEAL | SEAL_SHRINK | SEAL_GROW | SEAL_WRITE) != 0 {
+    if seals & !(SEAL_SEAL | SEAL_SHRINK | SEAL_GROW | SEAL_WRITE | SEAL_FUTURE_WRITE | SEAL_EXEC) != 0 {
         return Err(-EINVAL);
     }
     if m.seals & SEAL_SEAL != 0 {
@@ -225,7 +239,7 @@ pub fn read(lx: &mut Lx, root: u64, id: u8, gen: u16, pos: u64, buf: u64, len: u
 /// `write` of a memfd at `pos`, growing it as needed.
 pub fn write(lx: &mut Lx, root: u64, id: u8, gen: u16, pos: u64, buf: u64, len: u64) -> Result<i64, i64> {
     let len = len.min(IO_MAX);
-    if seals(id, gen) & SEAL_WRITE != 0 {
+    if no_writes(seals(id, gen)) {
         return Err(-EPERM);
     }
     let end = pos.checked_add(len).ok_or(-EINVAL)?;
