@@ -90,6 +90,10 @@ pub enum Error {
 pub enum Kind {
     File = 0,
     Folder = 1,
+    /// A symbolic link (version 2): its content is the path it names, as
+    /// the Linux programs that made it wrote it. jiro's own tools see a
+    /// small file; kiro's Linux layer follows it.
+    Link = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,7 +148,7 @@ impl Entry {
 
     fn sectors(&self) -> u32 {
         match self.kind {
-            Kind::File => sectors_for(self.size),
+            Kind::File | Kind::Link => sectors_for(self.size),
             Kind::Folder => 0,
         }
     }
@@ -716,7 +720,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         Usage {
             sectors: self.sectors,
             used: (self.data_start() as u64 + data).min(self.sectors as u64) as u32,
-            files: all.iter().filter(|e| e.kind == Kind::File).count() as u32,
+            files: all.iter().filter(|e| e.kind != Kind::Folder).count() as u32,
             folders: all.iter().filter(|e| e.kind == Kind::Folder).count() as u32,
         }
     }
@@ -735,9 +739,33 @@ impl<'t, D: Disk> Volume<'t, D> {
         let start = self.alloc(sectors_for(size))?;
         self.write_at(start, 0, data, false)?;
         match found {
-            Some(i) => self.set_extent(i, start, size)?,
+            Some(i) => {
+                // A link written over becomes a file ("link" and "file"
+                // lines are as long).
+                self.t.entries[i].kind = Kind::File;
+                self.set_extent(i, start, size)?
+            }
             None => self.add(Entry::new(Kind::File, start, size, path).ok_or(Error::TooLong)?)?,
         }
+        self.save()
+    }
+
+    /// Makes the new link `path`, naming `target` (version 2 only).
+    pub fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), Error> {
+        if self.version == 1 {
+            return Err(Error::Protected);
+        }
+        if target.is_empty() || target.len() > MAX_PATH {
+            return Err(Error::BadName);
+        }
+        if self.find_existing(path)?.is_some() {
+            return Err(Error::Exists);
+        }
+        self.check_new(path)?;
+        let size = target.len() as u32;
+        let start = self.alloc(sectors_for(size))?;
+        self.write_at(start, 0, target, false)?;
+        self.add(Entry::new(Kind::Link, start, size, path).ok_or(Error::TooLong)?)?;
         self.save()
     }
 

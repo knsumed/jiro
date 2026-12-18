@@ -246,6 +246,7 @@ pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
 pub const O_CREAT: u32 = 0o100;
 pub const O_EXCL: u32 = 0o200;
+pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_DIRECTORY: u32 = 0o200000;
@@ -305,6 +306,53 @@ pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
     Ok(Target::Jiro(full))
 }
 
+/// Most links one path may go through (Linux's limit).
+pub const MAX_LINKS: usize = 40;
+
+/// `path`, following the symbolic links on the way. `link(p, buf)` puts
+/// what the jiro path `p` names in `buf` and returns its length, if `p` is
+/// a link. `last`: follow a link that is the last name too (not for
+/// `lstat`, `readlink`, `unlink`, `rename`, `O_NOFOLLOW`...). A link names
+/// a Linux path: absolute in the Linux tree, or relative to its folder.
+pub fn follow(cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut [u8]) -> Option<usize>) -> Result<Target, i64> {
+    let mut t = path(cwd, p)?;
+    let mut hops = 0;
+    'path: loop {
+        let Target::Jiro(full) = t else { return Ok(t) };
+        let s = full.as_str();
+        let mut end = 0;
+        while end < s.len() {
+            end = s[end + 1..].find('/').map_or(s.len(), |k| end + 1 + k);
+            if end == s.len() && !last {
+                break;
+            }
+            let mut to = [0u8; fs::MAX_PATH];
+            let Some(n) = link(&s[..end], &mut to) else { continue };
+            hops += 1;
+            if hops > MAX_LINKS {
+                return Err(-ELOOP);
+            }
+            if n == 0 {
+                return Err(-ENOENT);
+            }
+            // As the program would write it: a relative link starts from
+            // its folder (seen from the Linux tree, so `..` stays in it),
+            // then the rest of the path.
+            let folder = if to[0] == b'/' { "" } else { shown(jfs::parent(&s[..end])) };
+            let rest = &s[end..];
+            let mut next = [0u8; fs::MAX_PATH];
+            let mut len = 0;
+            for part in [folder.as_bytes(), if folder.is_empty() { b"" } else { b"/" }, &to[..n], rest.as_bytes()] {
+                next.get_mut(len..len + part.len()).ok_or(-ENAMETOOLONG)?.copy_from_slice(part);
+                len += part.len();
+            }
+            t = path(cwd, &next[..len])?;
+            continue 'path;
+        }
+        return Ok(t);
+    }
+}
+
 /// May a Linux program change `p` (a jiro path)? In the Linux tree only
 /// its own places: /tmp, /var, /run, /home, /root; the programs and
 /// libraries stay as they came.
@@ -338,6 +386,8 @@ pub enum Kind {
     Fifo,
     /// A socket.
     Socket,
+    /// A symbolic link (`lstat`).
+    Link,
 }
 
 /// What `stat` tells about a thing.
@@ -362,6 +412,7 @@ impl Meta {
             Kind::Char => 0o020444 | w | 0o022,
             Kind::Fifo => 0o010600,
             Kind::Socket => 0o140777,
+            Kind::Link => 0o120777,
         }
     }
 }
@@ -432,6 +483,7 @@ pub fn dirent64(buf: &mut [u8], ino: u64, off: u64, kind: Kind, name: &[u8]) -> 
         Kind::Char => 2,
         Kind::Fifo => 1,
         Kind::Socket => 12,
+        Kind::Link => 10,
     };
     buf[19..19 + name.len()].copy_from_slice(name);
     Some(len)

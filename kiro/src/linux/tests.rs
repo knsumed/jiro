@@ -117,6 +117,46 @@ fn elf_dynamic_programs_name_their_loader() {
 }
 
 #[test]
+fn links_are_followed() {
+    let cwd = Path::from_str("/jiro/home").unwrap();
+    let links = [
+        ("/jiro/linux/root/.wine/dosdevices/c:", "../drive_c"),
+        ("/jiro/linux/root/.wine/dosdevices/z:", "/"),
+        ("/jiro/linux/usr/lib64", "lib"),
+        ("/jiro/linux/lib/libz.so.1", "libz.so.1.3"),
+        ("/jiro/linux/loop", "loop"),
+        ("/jiro/linux/usr/out", "../../../../etc"),
+        ("/jiro/linux/empty", ""),
+    ];
+    let follow = |p: &str, last: bool| {
+        let mut link = |at: &str, buf: &mut [u8]| {
+            let (_, to) = links.iter().find(|(l, _)| *l == at)?;
+            buf[..to.len()].copy_from_slice(to.as_bytes());
+            Some(to.len())
+        };
+        match abi::follow(&cwd, p.as_bytes(), last, &mut link) {
+            Ok(Target::Jiro(p)) => Ok(p.as_str().to_string()),
+            Ok(other) => panic!("{:?}", other),
+            Err(e) => Err(e),
+        }
+    };
+    let at = |p: &str| follow(p, true).unwrap();
+    assert_eq!(at("/root/.wine/dosdevices/c:/windows/win.ini"), "/jiro/linux/root/.wine/drive_c/windows/win.ini");
+    assert_eq!(at("/root/.wine/dosdevices/z:/usr/bin/wine"), "/jiro/linux/usr/bin/wine");
+    assert_eq!(at("/root/.wine/dosdevices/z:"), "/jiro/linux");
+    assert_eq!(at("/usr/lib64/../bin"), "/jiro/linux/usr/bin", "resolved before the links");
+    assert_eq!(at("/usr/lib64/x.so"), "/jiro/linux/usr/lib/x.so");
+    assert_eq!(at("/lib/libz.so.1"), "/jiro/linux/lib/libz.so.1.3");
+    assert_eq!(at("/usr/out/a"), "/jiro/linux/etc/a", "a relative link stays in the Linux tree");
+    assert_eq!(follow("/lib/libz.so.1", false).unwrap(), "/jiro/linux/lib/libz.so.1", "lstat: the link itself");
+    assert_eq!(follow("/usr/lib64/x.so", false).unwrap(), "/jiro/linux/usr/lib/x.so", "only the last name is kept");
+    assert_eq!(follow("/loop", true), Err(-abi::ELOOP));
+    assert_eq!(follow("/loop", false).unwrap(), "/jiro/linux/loop");
+    assert_eq!(follow("/empty/x", true), Err(-abi::ENOENT));
+    assert_eq!(at("/dev/null/x"), "/jiro/linux/dev/null/x");
+}
+
+#[test]
 fn linux_paths_are_in_jiro_linux() {
     let cwd = Path::from_str("/jiro/home").unwrap();
     let at = |p: &str| match abi::path(&cwd, p.as_bytes()) {

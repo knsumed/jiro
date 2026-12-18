@@ -267,7 +267,7 @@ pub fn loader(path: &str, img: &Image, cwd: &Path) -> Option<(Path, Image)> {
         return None;
     }
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    let abi::Target::Jiro(p) = abi::path(cwd, &name[..end]).ok()? else { return None };
+    let abi::Target::Jiro(p) = files::linux_path(cwd, &name[..end], true).ok()? else { return None };
     if kiro::fs::is_private(p.as_str()) {
         return None;
     }
@@ -503,7 +503,8 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::CLOSE_RANGE => result(close_range(lx, a[0], a[1], a[2])),
         nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
         nr::PIPE2 => result(pipe::create(lx, root, a[0], a[1])),
-        nr::STAT | nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
+        nr::STAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
+        nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], abi::AT_SYMLINK_NOFOLLOW, false)),
         nr::FSTAT => result(files::stat(s, lx, a[0] as i32 as i64, 0, a[1], abi::AT_EMPTY_PATH, false)),
         nr::NEWFSTATAT => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[2], a[3], false)),
         nr::STATX => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[4], a[2], true)),
@@ -604,7 +605,9 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::CHOWN | nr::LCHOWN | nr::FCHOWN | nr::FCHOWNAT | nr::UTIMENSAT => 0,
         nr::FADVISE64 | nr::FLOCK => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
         // jfs has no links: programs fall back (Firefox locks its profile with fcntl).
-        nr::LINK | nr::SYMLINK | nr::LINKAT | nr::SYMLINKAT => -abi::EPERM,
+        nr::SYMLINK => result(files::symlink(s, lx, a[0], abi::AT_FDCWD, a[1])),
+        nr::SYMLINKAT => result(files::symlink(s, lx, a[0], a[1] as i32 as i64, a[2])),
+        nr::LINK | nr::LINKAT => -abi::EPERM,
         nr::STATFS => result(files::statfs(s, lx, Some(a[0]), 0, a[1])),
         nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),

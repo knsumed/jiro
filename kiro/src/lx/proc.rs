@@ -353,7 +353,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     }
     let root = s.root;
     let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
-    let abi::Target::Jiro(path) = abi::path(&s.cwd, p)? else { return Err(-EACCES) };
+    let abi::Target::Jiro(path) = super::files::linux_path(&s.cwd, p, true)? else { return Err(-EACCES) };
     let ps = path.as_str();
     if fs::is_private(ps) {
         return Err(-EACCES);

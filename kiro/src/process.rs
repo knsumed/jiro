@@ -77,6 +77,8 @@ pub trait Files {
     /// Deletes a file or an empty folder.
     fn delete(&mut self, path: &str) -> Result<(), jfs::Error>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error>;
+    /// Makes the link `path`, naming `target`.
+    fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error>;
 }
 
 

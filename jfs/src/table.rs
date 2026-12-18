@@ -3,6 +3,7 @@
 //! ```text
 //! folder /jiro
 //! file 81 120 /jiro/home/welcome.txt
+//! link 90 10 /jiro/linux/root/.wine/dosdevices/c:
 //! ```
 //!
 //! The path is the rest of the line, so it may hold spaces.
@@ -17,12 +18,12 @@ pub fn parse_line(line: &[u8]) -> Result<Entry, Error> {
     let text = core::str::from_utf8(line).map_err(|_| Error::BadTable)?;
     let entry = if let Some(path) = text.strip_prefix("folder ") {
         Entry::new(Kind::Folder, 0, 0, path)
-    } else if let Some(rest) = text.strip_prefix("file ") {
+    } else if let Some((kind, rest)) = text.strip_prefix("file ").map(|r| (Kind::File, r)).or_else(|| text.strip_prefix("link ").map(|r| (Kind::Link, r))) {
         let mut words = rest.splitn(3, ' ');
         let start = number(words.next())?;
         let size = number(words.next())?;
         let path = words.next().ok_or(Error::BadTable)?;
-        Entry::new(Kind::File, start, size, path)
+        Entry::new(kind, start, size, path)
     } else {
         return Err(Error::BadTable);
     };
@@ -41,7 +42,7 @@ fn number(word: Option<&str>) -> Result<u32, Error> {
 pub fn line_len(e: &Entry, path_len: usize) -> usize {
     match e.kind {
         Kind::Folder => 7 + path_len + 1,
-        Kind::File => 5 + digits(e.start) + 1 + digits(e.size) + 1 + path_len + 1,
+        Kind::File | Kind::Link => 5 + digits(e.start) + 1 + digits(e.size) + 1 + path_len + 1,
     }
 }
 
@@ -58,8 +59,8 @@ fn digits(mut n: u32) -> usize {
 pub fn write_line(e: &Entry, put: &mut impl FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
     match e.kind {
         Kind::Folder => put(b"folder ")?,
-        Kind::File => {
-            put(b"file ")?;
+        Kind::File | Kind::Link => {
+            put(if e.kind == Kind::Link { b"link " } else { b"file " })?;
             put(decimal(e.start, &mut [0; 10]))?;
             put(b" ")?;
             put(decimal(e.size, &mut [0; 10]))?;

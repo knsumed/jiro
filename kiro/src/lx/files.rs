@@ -60,11 +60,34 @@ fn proc_fd(p: &[u8]) -> Option<i64> {
     core::str::from_utf8(n).ok()?.parse().ok()
 }
 
-/// What the path at `ptr` names.
+/// What the path at `ptr` names, through the links on the way.
 fn target(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Target, i64> {
+    target_at(s, lx, dirfd, ptr, true)
+}
+
+/// The same, but a link that is the last name stays itself (`lstat`...).
+fn target_link(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Target, i64> {
+    target_at(s, lx, dirfd, ptr, false)
+}
+
+fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result<Target, i64> {
     let p = cstr(lx, s.root, ptr, 4096)?;
     let from = base(s, lx, dirfd, p)?;
-    path(&from, p)
+    linux_path(&from, p, last)
+}
+
+/// A Linux path (from `cwd`) in jiro's tree, links followed (`last`: the
+/// last name too).
+pub fn linux_path(cwd: &Path, p: &[u8], last: bool) -> Result<Target, i64> {
+    follow(cwd, p, last, &mut |at, buf| link_of(at, buf))
+}
+
+/// What the link `at` names, if it is one.
+fn link_of(at: &str, buf: &mut [u8]) -> Option<usize> {
+    if files().info(at).ok()?.kind != jfs::Kind::Link {
+        return None;
+    }
+    files().read(at, 0, buf)
 }
 
 /// A path in jiro's tree (not a device) that the program may change.
@@ -101,7 +124,11 @@ fn meta(t: Target) -> Result<Meta, i64> {
             }
             let i = files().info(ps).map_err(errno)?;
             Ok(Meta {
-                kind: if i.kind == jfs::Kind::Folder { Kind::Dir } else { Kind::File },
+                kind: match i.kind {
+                    jfs::Kind::Folder => Kind::Dir,
+                    jfs::Kind::File => Kind::File,
+                    jfs::Kind::Link => Kind::Link,
+                },
                 size: i.size as u64,
                 ino: ino(ps.as_bytes()),
                 writable: fs::program_may_write(ps),
@@ -152,7 +179,15 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
         };
         return lx.fds.open(f, cloexec).ok_or(-EMFILE);
     }
-    let t = target(s, lx, dirfd, ptr)?;
+    let excl_new = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
+    let t = target_at(s, lx, dirfd, ptr, flags & O_NOFOLLOW == 0 && !excl_new)?;
+    if let Target::Jiro(p) = t {
+        if let Ok(i) = files().info(p.as_str()) {
+            if i.kind == jfs::Kind::Link {
+                return Err(if excl_new { -EEXIST } else { -ELOOP });
+            }
+        }
+    }
     let acc = flags & O_ACCMODE;
     let fd = match t {
         Target::Null => Fd::Null,
@@ -381,7 +416,11 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
 
 pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u64, x: bool) -> Result<i64, i64> {
     let empty = ptr == 0 || cstr(lx, s.root, ptr, 4096)?.is_empty();
-    let m = if empty && flags & AT_EMPTY_PATH != 0 { fd_meta(s, lx, dirfd)? } else { meta(target(s, lx, dirfd, ptr)?)? };
+    let m = if empty && flags & AT_EMPTY_PATH != 0 {
+        fd_meta(s, lx, dirfd)?
+    } else {
+        meta(target_at(s, lx, dirfd, ptr, flags & AT_SYMLINK_NOFOLLOW == 0)?)?
+    };
     if x {
         user(lx, s.root, buf, 256, true).ok_or(-EFAULT)?.copy_from_slice(&statx(&m));
     } else {
@@ -533,7 +572,7 @@ pub fn fchdir(s: &mut Space, lx: &mut Lx, fd: i64) -> Result<i64, i64> {
 }
 
 pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<i64, i64> {
-    let t = target(s, lx, dirfd, ptr)?;
+    let t = target_link(s, lx, dirfd, ptr)?;
     if !matches!(t, Target::Jiro(_)) {
         return Err(-EEXIST);
     }
@@ -543,7 +582,7 @@ pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<i64, i6
 }
 
 pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> Result<i64, i64> {
-    let t = target(s, lx, dirfd, ptr)?;
+    let t = target_link(s, lx, dirfd, ptr)?;
     let p = writable(t)?;
     let folder = files().info(p.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
     match (folder, flags & AT_REMOVEDIR != 0) {
@@ -554,8 +593,8 @@ pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> R
 }
 
 pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) -> Result<i64, i64> {
-    let from = writable(target(s, lx, d1, p1)?)?;
-    let to = writable(target(s, lx, d2, p2)?)?;
+    let from = writable(target_link(s, lx, d1, p1)?)?;
+    let to = writable(target_link(s, lx, d2, p2)?)?;
     if from == to {
         return Ok(0);
     }
@@ -588,8 +627,33 @@ pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size
         user(lx, s.root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&b[..n]);
         return Ok(n as i64);
     }
-    meta(target(s, lx, dirfd, ptr)?)?;
-    Err(-EINVAL)
+    let Target::Jiro(at) = target_link(s, lx, dirfd, ptr)? else { return Err(-EINVAL) };
+    if fs::is_private(at.as_str()) {
+        return Err(-ENOENT);
+    }
+    let mut to = [0u8; fs::MAX_PATH];
+    match files().info(at.as_str()).map_err(errno)?.kind {
+        jfs::Kind::Link => {
+            let n = files().read(at.as_str(), 0, &mut to).ok_or(-EIO)?.min(size as usize);
+            user(lx, s.root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&to[..n]);
+            Ok(n as i64)
+        }
+        _ => Err(-EINVAL),
+    }
+}
+
+/// `symlink`/`symlinkat`: the link at `ptr` (from `dirfd`) naming `to`.
+pub fn symlink(s: &mut Space, lx: &mut Lx, to: u64, dirfd: i64, ptr: u64) -> Result<i64, i64> {
+    let mut name = [0u8; fs::MAX_PATH];
+    let t = cstr(lx, s.root, to, 4096)?;
+    if t.is_empty() {
+        return Err(-ENOENT);
+    }
+    let n = t.len();
+    name.get_mut(..n).ok_or(-ENAMETOOLONG)?.copy_from_slice(t);
+    let p = writable(target_link(s, lx, dirfd, ptr)?)?;
+    files().make_link(p.as_str(), &name[..n]).map_err(errno)?;
+    Ok(0)
 }
 
 fn truncate(p: &str, len: u64) -> Result<i64, i64> {

@@ -232,6 +232,10 @@ impl crate::process::Files for Files {
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
         Volume::rename(self, from, to)
     }
+
+    fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {
+        Volume::make_link(self, path, target)
+    }
 }
 
 /// Where the files' table lives: frames taken at the first mount (about

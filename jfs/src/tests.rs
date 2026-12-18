@@ -653,3 +653,28 @@ fn version_1_shared_sectors_refused() {
     let d = v1_disk(4096, "folder /jiro\nfile 81 5 /jiro/a\nfile 81 5 /jiro/b\n");
     assert_eq!(Volume::mount(d, table()).err(), Some(Error::BadTable));
 }
+
+#[test]
+fn links_are_kept() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.make_folder("/jiro/linux").unwrap();
+    v.make_folder("/jiro/linux/drive_c").unwrap();
+    v.make_link("/jiro/linux/c:", b"drive_c").unwrap();
+    v.make_link("/jiro/linux/z:", b"/").unwrap();
+    assert!(table_text(&v).contains("link "));
+    let mut v = remount(v);
+    assert_eq!(v.info("/jiro/linux/c:").unwrap(), Info { kind: Kind::Link, size: 7 });
+    assert_eq!(read_all(&mut v, "/jiro/linux/c:"), b"drive_c");
+    assert_eq!(read_all(&mut v, "/jiro/linux/z:"), b"/");
+    assert_eq!(names(&v, "/jiro/linux")[0], ("c:".into(), Kind::Link));
+    assert_eq!(v.make_link("/jiro/linux/c:", b"x"), Err(Error::Exists));
+    assert_eq!(v.make_link("/jiro/linux/e:", b""), Err(Error::BadName));
+    assert_eq!(v.make_link("/jiro/nowhere/e:", b"x"), Err(Error::NotFound));
+    // Written over, a link becomes a file; deleted, its sectors are free.
+    v.write("/jiro/linux/c:", b"data").unwrap();
+    let mut v = remount(v);
+    assert_eq!(v.info("/jiro/linux/c:").unwrap(), Info { kind: Kind::File, size: 4 });
+    v.delete("/jiro/linux/z:").unwrap();
+    assert_eq!(v.info("/jiro/linux/z:"), Err(Error::NotFound));
+    assert_eq!(v.usage().files, 1);
+}

@@ -10,10 +10,13 @@
 //!                 files' lines and half as many again, at least
 //!                 `jfs::default_table`)
 //!
+//!   --links       store symbolic links as jfs links (what Linux programs
+//!                 such as Wine need), not what they name
+//!
 //! Symbolic links are followed: a link to a file stores its content (once:
 //! files of the same content share their sectors), a link to a folder
 //! stores the folder. Links that lead nowhere, or to a folder they are in,
-//! are left out with a warning.
+//! are left out with a warning. With `--links` they are kept as links.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -26,8 +29,10 @@ use jfs::{default_table, Error, Table, Volume, DEFAULT_SECTORS, MAX_ENTRIES, MAX
 /// A folder or a file to store.
 struct Item {
     path: String,
-    /// None for a folder.
+    /// None for a folder (or a link).
     file: Option<Source>,
+    /// What a link names (`--links`).
+    link: Option<Vec<u8>>,
 }
 
 struct Source {
@@ -41,11 +46,12 @@ struct Options {
     sectors: Option<u32>,
     free_mib: Option<u64>,
     table: Option<u32>,
+    links: bool,
 }
 
 /// Goes through `from` (stored as `to`) in name order, each folder before
 /// what it holds; `seen` holds the real folders above, against loops.
-fn collect(from: &Path, to: &str, seen: &mut Vec<PathBuf>, out: &mut Vec<Item>) -> Result<(), String> {
+fn collect(from: &Path, to: &str, links: bool, seen: &mut Vec<PathBuf>, out: &mut Vec<Item>) -> Result<(), String> {
     let mut entries: Vec<_> = std::fs::read_dir(from)
         .map_err(|e| format!("{}: {e}", from.display()))?
         .collect::<Result<_, _>>()
@@ -55,6 +61,12 @@ fn collect(from: &Path, to: &str, seen: &mut Vec<PathBuf>, out: &mut Vec<Item>) 
         let name = e.file_name().into_string().map_err(|n| format!("{}: bad name {n:?}", from.display()))?;
         let path = if to == "/" { format!("/{name}") } else { format!("{to}/{name}") };
         let source = e.path();
+        if links && e.file_type().map_err(|err| format!("{}: {err}", source.display()))?.is_symlink() {
+            use std::os::unix::ffi::OsStrExt;
+            let target = std::fs::read_link(&source).map_err(|err| format!("{}: {err}", source.display()))?;
+            out.push(Item { path, file: None, link: Some(target.as_os_str().as_bytes().to_vec()) });
+            continue;
+        }
         let meta = match std::fs::metadata(&source) {
             Ok(m) => m,
             Err(err) => {
@@ -68,15 +80,15 @@ fn collect(from: &Path, to: &str, seen: &mut Vec<PathBuf>, out: &mut Vec<Item>) 
                 eprintln!("mkjfs: left out {}: a link to a folder it is in", source.display());
                 continue;
             }
-            out.push(Item { path: path.clone(), file: None });
+            out.push(Item { path: path.clone(), file: None, link: None });
             seen.push(real);
-            collect(&source, &path, seen, out)?;
+            collect(&source, &path, links, seen, out)?;
             seen.pop();
         } else {
             let data = std::fs::read(&source).map_err(|err| format!("{}: {err}", source.display()))?;
             let mut h = std::collections::hash_map::DefaultHasher::new();
             data.hash(&mut h);
-            out.push(Item { path, file: Some(Source { from: source, size: data.len() as u64, hash: h.finish() }) });
+            out.push(Item { path, file: Some(Source { from: source, size: data.len() as u64, hash: h.finish() }), link: None });
         }
     }
     Ok(())
@@ -84,9 +96,10 @@ fn collect(from: &Path, to: &str, seen: &mut Vec<PathBuf>, out: &mut Vec<Item>) 
 
 /// The longest a table line can be: `file <start> <size> <path>\n`.
 fn line_len(item: &Item, start_digits: usize) -> usize {
-    match &item.file {
-        None => 7 + item.path.len() + 1,
-        Some(s) => 5 + start_digits + 1 + s.size.to_string().len() + 1 + item.path.len() + 1,
+    match (&item.file, &item.link) {
+        (Some(s), _) => 5 + start_digits + 1 + s.size.to_string().len() + 1 + item.path.len() + 1,
+        (None, Some(l)) => 5 + start_digits + 1 + l.len().to_string().len() + 1 + item.path.len() + 1,
+        (None, None) => 7 + item.path.len() + 1,
     }
 }
 
@@ -112,6 +125,7 @@ fn sizes(items: &[Item], o: &Options) -> Result<(u32, u32), String> {
             data += s.size.div_ceil(SECTOR as u64);
         }
     }
+    data += items.iter().filter(|i| i.link.is_some()).count() as u64;
     let need = table_need(items);
     let mut table = o.table.unwrap_or((need + need / 2 + 8).max(jfs::V1_TABLE_SECTORS));
     let free = match o.free_mib {
@@ -141,7 +155,7 @@ fn sizes(items: &[Item], o: &Options) -> Result<(u32, u32), String> {
 fn build(out: &str, folder: &str, o: &Options) -> Result<String, String> {
     let mut items = Vec::new();
     let top = std::fs::canonicalize(folder).map_err(|e| format!("{folder}: {e}"))?;
-    collect(Path::new(folder), "/", &mut vec![top], &mut items)?;
+    collect(Path::new(folder), "/", o.links, &mut vec![top], &mut items)?;
     if items.len() >= MAX_ENTRIES {
         return Err(format!("{} files and folders, jfs holds at most {}", items.len() + 1, MAX_ENTRIES));
     }
@@ -153,6 +167,10 @@ fn build(out: &str, folder: &str, o: &Options) -> Result<String, String> {
     let mut shared = 0;
     for item in &items {
         let fail = |err: Error| format!("{}: {err:?}", item.path);
+        if let Some(target) = &item.link {
+            v.make_link(&item.path, target).map_err(fail)?;
+            continue;
+        }
         let Some(s) = &item.file else {
             match v.make_folder(&item.path) {
                 Ok(()) | Err(Error::Exists) => {}
@@ -185,7 +203,7 @@ fn build(out: &str, folder: &str, o: &Options) -> Result<String, String> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: mkjfs [--sectors N] [--free MIB] [--table N] <out.img> <folder>");
+    eprintln!("usage: mkjfs [--sectors N] [--free MIB] [--table N] [--links] <out.img> <folder>");
     exit(2);
 }
 
@@ -199,6 +217,7 @@ fn main() {
             "--sectors" => o.sectors = Some(u32::try_from(number()).unwrap_or_else(|_| usage())),
             "--free" => o.free_mib = Some(number()),
             "--table" => o.table = Some(u32::try_from(number()).unwrap_or_else(|_| usage())),
+            "--links" => o.links = true,
             _ if a.starts_with("--") => usage(),
             _ => rest.push(a),
         }
@@ -275,6 +294,31 @@ mod tests {
         assert!(v.info("/jiro/linux/usr/lib/up").is_err());
         let data = 100_000u32.div_ceil(512);
         assert_eq!(v.usage().used, v.data_start() + data, "6 names, one content");
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_file(&img).ok();
+    }
+
+    /// `--links`: links stay links, whatever they name (even nothing).
+    #[cfg(unix)]
+    #[test]
+    fn mkjfs_keeps_links() {
+        use std::os::unix::fs::symlink;
+        let dir = temp("keep");
+        let _ = std::fs::remove_dir_all(&dir);
+        let dd = dir.join("jiro/linux/root/.wine/dosdevices");
+        std::fs::create_dir_all(dir.join("jiro/linux/root/.wine/drive_c")).unwrap();
+        std::fs::create_dir_all(&dd).unwrap();
+        symlink("../drive_c", dd.join("c:")).unwrap();
+        symlink("/", dd.join("z:")).unwrap();
+        symlink("nowhere", dd.join("broken")).unwrap();
+        let img = temp("keep.img");
+        build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options { links: true, ..Options::default() }).unwrap();
+        let mut v = mount(&img);
+        let d = "/jiro/linux/root/.wine/dosdevices";
+        assert_eq!(v.info(&format!("{d}/c:")).unwrap().kind, jfs::Kind::Link);
+        assert_eq!(read(&mut v, &format!("{d}/c:")), b"../drive_c");
+        assert_eq!(read(&mut v, &format!("{d}/z:")), b"/");
+        assert_eq!(read(&mut v, &format!("{d}/broken")), b"nowhere");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&img).ok();
     }

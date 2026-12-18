@@ -347,7 +347,7 @@ fn name_of(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, addr: u64, len: u64) ->
     let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
     let mut copy = [0u8; NAME_MAX];
     copy[..end].copy_from_slice(&raw[..end]);
-    let p = match abi::path(cwd, &copy[..end])? {
+    let p = match super::files::linux_path(cwd, &copy[..end], true)? {
         abi::Target::Jiro(p) => p,
         _ => return Err(-EADDRINUSE),
     };
