@@ -349,6 +349,15 @@ fn name_of(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, addr: u64, len: u64) ->
     let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
     let mut copy = [0u8; NAME_MAX];
     copy[..end].copy_from_slice(&raw[..end]);
+    // The compositor's name is its own, whatever links say.
+    if let Ok(abi::Target::Jiro(p)) = abi::path(cwd, &copy[..end]) {
+        if p.as_str() == compositor::SOCKET {
+            let b = compositor::SOCKET.as_bytes();
+            name.bytes[..b.len()].copy_from_slice(b);
+            name.len = b.len();
+            return Ok(name);
+        }
+    }
     let p = match super::files::linux_path(cwd, &copy[..end], true)? {
         abi::Target::Jiro(p) => p,
         _ => return Err(-EADDRINUSE),
@@ -368,6 +377,10 @@ pub fn bind(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, fd: i64, addr: u64, le
     let name = name_of(lx, root, cwd, addr, len)?;
     if name.as_bytes() == compositor::SOCKET.as_bytes() || socks().iter().any(|s| s.state != State::Free && s.name.as_bytes() == name.as_bytes()) {
         return Err(-EADDRINUSE);
+    }
+    // A name on disk is put where the program may write.
+    if name.bytes[0] != 0 && !core::str::from_utf8(name.as_bytes()).is_ok_and(super::files::may_change) {
+        return Err(-EACCES);
     }
     let s = get(id, gen)?;
     if s.state != State::Fresh || s.name.len != 0 {

@@ -24,7 +24,8 @@ fn find_by_name() {
 
 #[test]
 fn every_file_is_in() {
-    assert_eq!(INTERFACES.len(), 30);
+    assert_eq!(INTERFACES.len(), 32);
+    assert_eq!(iface(wp_viewport::ID).name, "wp_viewport");
     assert_eq!(iface(wl_fixes::ID).name, "wl_fixes");
     assert_eq!(iface(xdg_popup::ID).name, "xdg_popup");
     assert_eq!(iface(zxdg_decoration_manager_v1::ID).name, "zxdg_decoration_manager_v1");

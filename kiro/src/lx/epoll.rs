@@ -157,12 +157,16 @@ pub fn ended(slot: usize) {
 /// File `fd` of `lx` closed: its lists forget it (a later file with the
 /// same number is not the one they watched).
 pub fn forget(lx: &mut Lx, fd: i64) {
-    let mut lists = [(0u8, 0u16); 64];
+    // Each list once (a program may hold many copies of one: dup), and
+    // only live ones: at most MAX.
+    let mut lists = [(0u8, 0u16); MAX];
     let mut n = 0;
     for (f, _) in lx.fds.all() {
         if let Fd::Epoll { id, gen } = f {
-            lists[n] = (id, gen);
-            n += 1;
+            if n < MAX && !lists[..n].contains(&(id, gen)) && get(id, gen).is_some() {
+                lists[n] = (id, gen);
+                n += 1;
+            }
         }
     }
     for &(id, gen) in &lists[..n] {
@@ -255,11 +259,13 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
     loop {
         let mut got = [(0usize, 0u32); ENTRIES];
         let mut n = 0;
+        let pass = super::pipe::Pass::begin();
         ready(lx, id, gen, 0, true, |i, r| {
             got[n] = (i, r);
             n += 1;
             (n as u64) < max
         });
+        drop(pass);
         if n > 0 {
             let e = get(id, gen).ok_or(-EBADF)?;
             let mut bytes = [0u8; ENTRIES * 12];

@@ -15,6 +15,8 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -307,6 +309,35 @@ static void selects(void) {
     printf("sockets: select ok\n");
 }
 
+// What a hostile program must not do: many copies of one epoll list
+// (closing a file once overran kiro's list of lists), poll past its
+// files, and, on jiro, putting a link or a folder where the compositor's
+// socket is, or a socket name among the programs.
+static void defences(void) {
+    int ep = epoll_create1(0);
+    if (ep < 0) fail("defence epoll");
+    int copies[100];
+    for (int k = 0; k < 100; k++)
+        if ((copies[k] = dup(ep)) < 0) fail("defence dup");
+    close(copies[0]);
+    for (int k = 1; k < 100; k++) close(copies[k]);
+    close(ep);
+    struct rlimit rl;
+    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) fail("defence rlimit");
+    if (rl.rlim_cur < 1 << 20 && (syscall(SYS_poll, NULL, rl.rlim_cur + 1, 0) != -1 || errno != EINVAL)) fail("poll past the files");
+    if (access("/jiro/system", F_OK) == 0) {
+        if (symlink("/tmp/evil", "/jiro/run/wayland-0") == 0 || errno != EACCES) fail("a link for the compositor");
+        if (mkdir("/jiro/run", 0700) == 0 || errno != EACCES) fail("the compositor's folder");
+        if (rename("/jiro/run", "/jiro/run.x") == 0 || errno != EACCES) fail("moving the compositor's folder");
+        int s = socket(AF_UNIX, SOCK_STREAM, 0);
+        struct sockaddr_un a = {.sun_family = AF_UNIX};
+        strcpy(a.sun_path, "/usr/lib/evil.sock");
+        if (bind(s, (struct sockaddr *)&a, sizeof a) == 0 || errno != EACCES) fail("a name among the programs");
+        close(s);
+    }
+    printf("sockets: defences ok\n");
+}
+
 int main(void) {
     // A pair, both ways, and the end when one side closes.
     int sv[2];
@@ -507,5 +538,6 @@ int main(void) {
     edges();
     late_entries();
     selects();
+    defences();
     return 0;
 }

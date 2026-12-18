@@ -189,6 +189,9 @@ fn linux_programs_write_only_their_places() {
     assert!(!abi::linux_may_write("/jiro/linux/usr/lib/libxul.so"));
     assert!(!abi::linux_may_write("/jiro/linux/lib/ld-musl-x86_64.so.1"));
     assert!(!abi::linux_may_write("/jiro/linux/tmpx/a"));
+    assert!(!abi::linux_may_write("/jiro/run/wayland-0"), "the compositor's");
+    assert!(!abi::linux_may_write("/jiro/run"));
+    assert!(abi::linux_may_write("/jiro/run/pulse"));
     assert_eq!(abi::shown("/jiro/linux/tmp"), "/tmp");
     assert_eq!(abi::shown("/jiro/linux"), "/");
     assert_eq!(abi::shown("/jiro/linuxx"), "/jiro/linuxx");

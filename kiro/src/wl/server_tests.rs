@@ -209,7 +209,7 @@ fn the_registry_lists_what_is_handled() {
     let mut s = Session::new();
     s.start();
     let names: Vec<_> = s.events.iter().map(|e| String::from_utf8(e.strs[0].clone()).unwrap()).collect();
-    for want in ["wl_compositor", "wl_shm", "wl_seat", "wl_output", "xdg_wm_base", "zxdg_decoration_manager_v1", "wl_subcompositor", "wl_data_device_manager"] {
+    for want in ["wl_compositor", "wl_shm", "wl_seat", "wl_output", "xdg_wm_base", "zxdg_decoration_manager_v1", "wl_subcompositor", "wl_data_device_manager", "wp_viewporter"] {
         assert!(names.iter().any(|n| n == want), "{want} offered");
     }
     // Never more than the protocol files know.
@@ -604,4 +604,55 @@ fn a_new_window_is_offered_a_size_that_fits() {
     s.req(XDG, xdg_surface::REQ_GET_TOPLEVEL, &[Arg::NewId(TOP)], &[]);
     s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
     assert_eq!(s.has(xdg_toplevel::ID, xdg_toplevel::EV_CONFIGURE).unwrap().uints[..2], [900, 600]);
+}
+
+#[test]
+fn a_viewport_shows_part_of_the_buffer() {
+    let mut s = window_session();
+    let g = s.global(wp_viewporter::ID);
+    s.bind(g, wp_viewporter::ID, 1, 40);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(41), Arg::Object(SURF)], &[]);
+    // From (1, 1), 2x2 pixels (24.8 fixed point); only seen once committed.
+    s.req(41, wp_viewport::REQ_SET_SOURCE, &[Arg::Int(256), Arg::Int(256), Arg::Int(512), Arg::Int(512)], &[]);
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    let (_, w, h, l) = s.host.shown.last().unwrap().clone();
+    assert_eq!((w, h, l[0].view.offset, l[0].view.w, l[0].view.h), (2, 2, 20, 2, 2));
+    // A smaller destination shows the top left of the part; unset, all.
+    s.req(41, wp_viewport::REQ_SET_DESTINATION, &[Arg::Int(1), Arg::Int(1)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    let l = s.host.shown.last().unwrap().3.clone();
+    assert_eq!((l[0].view.offset, l[0].view.w, l[0].view.h), (20, 1, 1));
+    s.req(41, wp_viewport::REQ_SET_DESTINATION, &[Arg::Int(-1), Arg::Int(-1)], &[]);
+    s.req(41, wp_viewport::REQ_SET_SOURCE, &[Arg::Int(-256), Arg::Int(-256), Arg::Int(-256), Arg::Int(-256)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    let l = s.host.shown.last().unwrap().3.clone();
+    assert_eq!((l[0].view.offset, l[0].view.w, l[0].view.h), (0, 4, 3));
+    // A part past the buffer is cut to it.
+    s.req(41, wp_viewport::REQ_SET_SOURCE, &[Arg::Int(768), Arg::Int(0), Arg::Int(2560), Arg::Int(2560)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    let l = s.host.shown.last().unwrap().3.clone();
+    assert_eq!((l[0].view.offset, l[0].view.w, l[0].view.h), (12, 1, 3));
+    // Destroyed: back to the whole buffer, and a new one may be made.
+    s.req(41, wp_viewport::REQ_DESTROY, &[], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    assert_eq!(s.host.shown.last().unwrap().3[0].view.w, 4);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(42), Arg::Object(SURF)], &[]);
+    assert!(!s.c.dead);
+
+    // Two for one surface, or nonsense values, are protocol errors.
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(43), Arg::Object(SURF)], &[]);
+    assert_eq!(s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1], wp_viewporter::ERROR_VIEWPORT_EXISTS);
+    let mut s = window_session();
+    let g = s.global(wp_viewporter::ID);
+    s.bind(g, wp_viewporter::ID, 1, 40);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(41), Arg::Object(SURF)], &[]);
+    s.req(41, wp_viewport::REQ_SET_SOURCE, &[Arg::Int(0), Arg::Int(0), Arg::Int(0), Arg::Int(256)], &[]);
+    assert_eq!(s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1], wp_viewport::ERROR_BAD_VALUE);
+    let mut s = window_session();
+    let g = s.global(wp_viewporter::ID);
+    s.bind(g, wp_viewporter::ID, 1, 40);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(41), Arg::Object(SURF)], &[]);
+    s.req(41, wp_viewport::REQ_SET_DESTINATION, &[Arg::Int(0), Arg::Int(5)], &[]);
+    assert_eq!(s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1], wp_viewport::ERROR_BAD_VALUE);
 }

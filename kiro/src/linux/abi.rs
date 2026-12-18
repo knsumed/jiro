@@ -360,10 +360,18 @@ pub fn follow(cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut 
     }
 }
 
+/// The compositor's socket (kiro's, not on disk), and the folder it is in.
+pub const WAYLAND_SOCKET: &str = "/jiro/run/wayland-0";
+pub const RUNTIME_DIR: &str = "/jiro/run";
+
 /// May a Linux program change `p` (a jiro path)? In the Linux tree only
 /// its own places: /tmp, /var, /run, /home, /root; the programs and
-/// libraries stay as they came.
+/// libraries stay as they came. Nor the compositor's socket or its folder:
+/// a link there would send every Wayland program to another.
 pub fn linux_may_write(p: &str) -> bool {
+    if p == WAYLAND_SOCKET || p == RUNTIME_DIR {
+        return false;
+    }
     match p.strip_prefix(LINUX_ROOT) {
         Some("") => false,
         Some(r) if r.starts_with('/') => {

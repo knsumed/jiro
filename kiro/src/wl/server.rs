@@ -103,7 +103,7 @@ pub trait Host {
 }
 
 /// The globals: name (index + 1), interface, the version handled here.
-pub const GLOBALS: [(u16, u32); 8] = [
+pub const GLOBALS: [(u16, u32); 9] = [
     (wl_compositor::ID, 5),
     (wl_subcompositor::ID, 1),
     (wl_shm::ID, 1),
@@ -112,11 +112,22 @@ pub const GLOBALS: [(u16, u32); 8] = [
     (wl_data_device_manager::ID, 3),
     (xdg_wm_base::ID, 5),
     (zxdg_decoration_manager_v1::ID, 1),
+    (wp_viewporter::ID, 1),
 ];
 
 fn offered(i: usize) -> u32 {
     let (iface, v) = GLOBALS[i];
     v.min(proto::INTERFACES[iface as usize].version)
+}
+
+/// What a `wp_viewport` asks of its surface: the part of the buffer shown
+/// (`crop`, x y w h in buffer pixels; w 0: all of it) and the surface's
+/// size (`size`; 0: the part's). kiro does not scale: a size larger than
+/// the part shows the part, a smaller one shows its top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+struct Viewport {
+    crop: [i32; 4],
+    size: [i32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -171,6 +182,11 @@ struct Surface {
     /// Frame callbacks committed, answered at the next `tick`.
     due: [u32; MAX_FRAMES],
     ndue: usize,
+    /// Its wp_viewport (0: none); what it asks, set and since the last
+    /// commit.
+    viewport: u32,
+    vp_now: Viewport,
+    vp_next: Viewport,
 }
 
 impl Default for Surface {
@@ -198,6 +214,9 @@ impl Default for Surface {
             title_len: 0,
             frames: [0; MAX_FRAMES],
             nframes: 0,
+            viewport: 0,
+            vp_now: Viewport::default(),
+            vp_next: Viewport::default(),
             due: [0; MAX_FRAMES],
             ndue: 0,
         }
@@ -706,10 +725,64 @@ impl Client {
             (zxdg_toplevel_decoration_v1::ID, zxdg_toplevel_decoration_v1::REQ_SET_MODE | zxdg_toplevel_decoration_v1::REQ_UNSET_MODE) => {
                 self.send(object, zxdg_toplevel_decoration_v1::EV_CONFIGURE, &[Arg::Uint(zxdg_toplevel_decoration_v1::MODE_SERVER_SIDE)]);
             }
+            (wp_viewporter::ID, wp_viewporter::REQ_GET_VIEWPORT) => {
+                let id = a.new_id(0).unwrap_or(0);
+                let Some(i) = a.object(1).and_then(|s| self.surface_index(s)) else {
+                    self.error(object, wl_display::ERROR_INVALID_OBJECT, b"not a surface");
+                    return;
+                };
+                if self.surfaces[i].viewport != 0 {
+                    self.error(object, wp_viewporter::ERROR_VIEWPORT_EXISTS, b"surface has a viewport");
+                    return;
+                }
+                self.surfaces[i].viewport = id;
+                self.objects.set_data(id, i as u32);
+            }
+            (wp_viewport::ID, _) => self.viewport_request(object, o, opcode, a),
             // Everything else is accepted and has nothing to show yet:
             // subsurface stacking, cursors, the data device, window
             // states, pongs, destructors.
             _ => {}
+        }
+    }
+
+    /// set_source, set_destination and destroy of a wp_viewport.
+    fn viewport_request(&mut self, object: u32, o: Object, opcode: u16, a: &Args) {
+        let i = o.data as usize;
+        let ours = self.surfaces.get(i).is_some_and(|s| s.id != 0 && s.viewport == object);
+        if opcode == wp_viewport::REQ_DESTROY {
+            if ours {
+                let s = &mut self.surfaces[i];
+                s.viewport = 0;
+                s.vp_next = Viewport::default();
+            }
+            return;
+        }
+        if !ours {
+            self.error(object, wp_viewport::ERROR_NO_SURFACE, b"its surface is gone");
+            return;
+        }
+        let int = |k: usize| a.int(k).unwrap_or(0);
+        if opcode == wp_viewport::REQ_SET_SOURCE {
+            // Fixed point (24.8); all -1: unset.
+            let [x, y, w, h] = [int(0), int(1), int(2), int(3)];
+            if [x, y, w, h] == [-256; 4] {
+                self.surfaces[i].vp_next.crop = [0; 4];
+            } else if x < 0 || y < 0 || w <= 0 || h <= 0 {
+                self.error(object, wp_viewport::ERROR_BAD_VALUE, b"bad source");
+            } else {
+                // Whole pixels: the part rounded out.
+                self.surfaces[i].vp_next.crop = [x >> 8, y >> 8, (x + w + 255) / 256 - (x >> 8), (y + h + 255) / 256 - (y >> 8)];
+            }
+        } else if opcode == wp_viewport::REQ_SET_DESTINATION {
+            let (w, h) = (int(0), int(1));
+            if (w, h) == (-1, -1) {
+                self.surfaces[i].vp_next.size = [0; 2];
+            } else if w <= 0 || h <= 0 {
+                self.error(object, wp_viewport::ERROR_BAD_VALUE, b"bad destination");
+            } else {
+                self.surfaces[i].vp_next.size = [w, h];
+            }
         }
     }
 
@@ -879,6 +952,24 @@ impl Client {
         Some(View { mem: p.mem, offset: b.offset as u64, w: b.w, h: b.h, stride: b.stride, format: b.format })
     }
 
+    /// What surface `i` shows: its buffer, cut by its viewport.
+    fn surface_view(&self, i: usize) -> Option<View> {
+        let s = &self.surfaces[i];
+        let mut v = self.view(s.current)?;
+        let [x, y, w, h] = s.vp_now.crop;
+        if w > 0 {
+            // Inside the buffer (a part beyond it is cut, not an error).
+            let (x, y) = (x.clamp(0, v.w), y.clamp(0, v.h));
+            v.offset += y as u64 * v.stride as u64 + x as u64 * 4;
+            (v.w, v.h) = (w.min(v.w - x), h.min(v.h - y));
+        }
+        let [sw, sh] = s.vp_now.size;
+        if sw > 0 {
+            (v.w, v.h) = (sw.min(v.w), sh.min(v.h));
+        }
+        (v.w > 0 && v.h > 0).then_some(v)
+    }
+
     fn configure(&mut self, i: usize) {
         let s = self.surfaces[i];
         let serial = self.next_serial();
@@ -911,6 +1002,7 @@ impl Client {
         }
         s2.nframes = 0;
         s2.attached = false;
+        s2.vp_now = s2.vp_next;
         let xdg = matches!(s.role, Role::Toplevel | Role::Popup) && s.role_obj != 0;
         if xdg && !s.configured {
             if s.attached && s.pending != 0 {
@@ -1001,7 +1093,7 @@ impl Client {
         let top = self.surfaces[r];
         let mut n = 0;
         let add = |c: &Client, i: usize, x: i32, y: i32, out: &mut [(usize, i32, i32, i32, i32); MAX_LAYERS], n: &mut usize| {
-            if let Some(v) = (c.surfaces[i].current != 0).then(|| c.view(c.surfaces[i].current)).flatten() {
+            if let Some(v) = (c.surfaces[i].current != 0).then(|| c.surface_view(i)).flatten() {
                 if *n < MAX_LAYERS {
                     out[*n] = (i, x, y, v.w, v.h);
                     *n += 1;
@@ -1048,7 +1140,7 @@ impl Client {
     /// The window's size: the toplevel's window geometry, or its buffer.
     fn window_size(&self, r: usize) -> Option<(i32, i32)> {
         let s = self.surfaces[r];
-        let v = self.view(s.current)?;
+        let v = self.surface_view(r)?;
         Some(if s.geom[2] > 0 && s.geom[3] > 0 { (s.geom[2].min(v.w), s.geom[3].min(v.h)) } else { (v.w, v.h) })
     }
 
@@ -1072,7 +1164,7 @@ impl Client {
         let mut layers = [Layer { view: View { mem: FdRef::NONE, offset: 0, w: 0, h: 0, stride: 0, format: 0 }, x: 0, y: 0 }; MAX_LAYERS];
         let mut k = 0;
         for &(i, x, y, _, _) in &found[..n] {
-            if let Some(view) = self.view(self.surfaces[i].current) {
+            if let Some(view) = self.surface_view(i) {
                 layers[k] = Layer { view, x, y };
                 k += 1;
             }

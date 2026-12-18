@@ -47,15 +47,77 @@ fn ring(p: &Pipe) -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(p.buf), SIZE) }
 }
 
+/// Which pipes have a reading end and a writing end open (one bit each),
+/// found once for a whole `Pass`.
+struct Ends {
+    depth: u32,
+    done: bool,
+    read: [u64; MAX / 64],
+    write: [u64; MAX / 64],
+}
+
+static mut ENDS: Ends = Ends { depth: 0, done: false, read: [0; MAX / 64], write: [0; MAX / 64] };
+
+fn ends_cache() -> &'static mut Ends {
+    // SAFETY: one CPU, and kiro is not preempted.
+    unsafe { &mut *addr_of_mut!(ENDS) }
+}
+
+/// While one lasts, a look at many files (a pass of `poll`, `select` or
+/// `epoll_wait`, in which no file is opened or closed and nothing waits),
+/// the pipes' ends are found once for all of it, not once a file: a
+/// program could ask about one pipe a thousand times a call, with
+/// hundreds of programs to look in.
+pub struct Pass(());
+
+impl Pass {
+    pub fn begin() -> Pass {
+        ends_cache().depth += 1;
+        Pass(())
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        let s = ends_cache();
+        s.depth -= 1;
+        if s.depth == 0 {
+            s.done = false;
+        }
+    }
+}
+
 /// Whether pipe `id` has a reading end and a writing end open.
 fn ends(id: usize) -> (bool, bool) {
+    let s = ends_cache();
+    if s.depth == 0 {
+        return ends_now(Some(id));
+    }
+    if !s.done {
+        s.read = [0; MAX / 64];
+        s.write = [0; MAX / 64];
+        ends_now(None);
+        ends_cache().done = true;
+    }
+    let s = ends_cache();
+    (s.read[id / 64] >> (id % 64) & 1 != 0, s.write[id / 64] >> (id % 64) & 1 != 0)
+}
+
+/// The ends of pipe `only`, or (None) of every pipe, noted in the cache.
+fn ends_now(only: Option<usize>) -> (bool, bool) {
     let (mut r, mut w) = (false, false);
-    let gen = pipes()[id].gen;
     let mut note = |fd: &Fd| {
         if let Fd::Pipe { id: i, gen: g, write, .. } = *fd {
-            if i as usize == id && g == gen {
-                if write { w = true } else { r = true }
+            let i = i as usize;
+            if i >= MAX || pipes()[i].gen != g || only.is_some_and(|o| o != i) {
+                return;
             }
+            if only.is_none() {
+                let s = ends_cache();
+                let set = if write { &mut s.write } else { &mut s.read };
+                set[i / 64] |= 1 << (i % 64);
+            }
+            if write { w = true } else { r = true }
         }
     };
     for lx in super::all() {

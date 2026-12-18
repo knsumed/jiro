@@ -90,6 +90,11 @@ fn link_of(at: &str, buf: &mut [u8]) -> Option<usize> {
     files().read(at, 0, buf)
 }
 
+/// May a Linux program change jiro path `p`?
+pub fn may_change(p: &str) -> bool {
+    !fs::is_private(p) && !fs::holds_private(p) && fs::program_may_write(p) && linux_may_write(p)
+}
+
 /// A path in jiro's tree (not a device) that the program may change.
 fn writable(t: Target) -> Result<Path, i64> {
     match t {
@@ -833,13 +838,15 @@ pub fn poll(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) -> R
 }
 
 fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) -> Result<i64, i64> {
-    if n > MAX_FDS as u64 * 4 {
+    // As Linux: no more than the files a program may have.
+    if n > MAX_FDS as u64 {
         return Err(-EINVAL);
     }
     let until = timeout.map(|t| sched::now_ms().saturating_add(t));
     loop {
         let mut ready = 0;
         let mut deadline = None;
+        let pass = super::pipe::Pass::begin();
         for i in 0..n {
             let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
             let fd = i32::from_le_bytes(e[0..4].try_into().unwrap()) as i64;
@@ -862,6 +869,7 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
                 ready += 1;
             }
         }
+        drop(pass);
         if ready > 0 || until.is_some_and(|u| u <= sched::now_ms()) {
             return Ok(ready);
         }
@@ -918,6 +926,7 @@ fn select_inner(lx: &mut Lx, root: u64, n: usize, sets: [u64; 3], timeout: Optio
         let mut got = [[0u64; WORDS]; 3];
         let mut ready = 0;
         let mut deadline = None;
+        let pass = super::pipe::Pass::begin();
         for fd in 0..n {
             let (w, bit) = (fd / 64, 1u64 << (fd % 64));
             let asked = [0, 1, 2].map(|k| want[k][w] & bit != 0);
@@ -941,6 +950,7 @@ fn select_inner(lx: &mut Lx, root: u64, n: usize, sets: [u64; 3], timeout: Optio
                 deadline = super::io::earlier(deadline, super::io::deadline(lx, &f, 0));
             }
         }
+        drop(pass);
         if ready > 0 || until.is_some_and(|u| u <= sched::now_ms()) {
             for (k, at) in sets.iter().enumerate() {
                 if *at != 0 {

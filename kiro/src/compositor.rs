@@ -20,7 +20,7 @@ use crate::lx::{memfd, sock};
 use crate::process::{self, Files};
 use crate::{disk, sched, ui};
 
-pub const SOCKET: &str = "/jiro/run/wayland-0";
+pub const SOCKET: &str = kiro::linux::abi::WAYLAND_SOCKET;
 pub const RUNTIME_DIR_ENV: &[u8] = b"XDG_RUNTIME_DIR=/jiro/run";
 
 const MAX_CLIENTS: usize = 8;

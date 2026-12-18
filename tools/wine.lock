@@ -5,6 +5,7 @@
 # without them.
 root wine
 data font-dejavu
+data xkeyboard-config
 root freetype
 root fontconfig
 skip llvm23-libs
@@ -53,5 +54,6 @@ pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219
 pkg main wayland-libs-client 1.26.0-r0 b9f240715e7f7cf14473cc3bc7e3de6c2089d607d8dad2ada4b8aaff6666a1e1
 pkg main wayland-libs-egl 1.26.0-r0 9ba33e404b0d8149338a42a7281b42641739f33f986a7c8a1bb5e2eaf3912536
 pkg community wine 11.21-r0 d852caaff02feefb52277c42e45add6181665b2f6b78ca269709c265ecd9baaa
+pkg main xkeyboard-config 2.49-r0 e49ff30004aa3ba675fbc1629b79d22273b6d919d90cfb4bf80e4291e1c669ee
 pkg main xz-libs 5.8.5-r0 b83186e63e847012ac95f2edd34e61ccf8a6e117079902d576df775846884d5b
 pkg main zlib 1.4-r0 c81f2e580754a6bebb9b3a17034082d35cfa275723d5a27c47e8bfdfab18aca7
