@@ -1,0 +1,5 @@
+# DXVK for jiro's Wine: Direct3D 8, 9, 10 and 11 turned into Vulkan (zlib
+# licence). Windows DLLs, the same on every Linux: taken from Alpine's
+# package (edge/testing, where Alpine has it), checked against its sha256.
+# tools/make-wine.sh puts the 64-bit ones in the prefix's system32.
+dxvk 3.1.1-r0 https://dl-cdn.alpinelinux.org/alpine/edge/testing/x86_64/dxvk-3.1.1-r0.apk b0347d2204cd1cb0d80f021f4ec28a6393bb3824d21296e7a4a5698a7ef26353
