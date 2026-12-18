@@ -175,6 +175,7 @@ fn ring(s: &Sock) -> &'static mut [u8] {
 }
 
 fn wake(s: &mut Sock) {
+    super::io::changed();
     for slot in s.waiters.iter() {
         sched::wake_slot(slot);
     }

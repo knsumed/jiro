@@ -189,6 +189,7 @@ fn give_ring(s: &mut Inet) -> Result<(), i64> {
 }
 
 fn wake(s: &mut Inet) {
+    super::io::changed();
     for slot in s.waiters.iter() {
         sched::wake_slot(slot);
     }

@@ -89,6 +89,7 @@ pub fn eventfd(lx: &mut Lx, init: u64, flags: u64) -> Result<i64, i64> {
 }
 
 fn wake(w: &mut Slots) {
+    super::io::changed();
     for slot in w.iter() {
         sched::wake_slot(slot);
     }
@@ -104,6 +105,7 @@ fn wait_on(id: u8) {
 const LIMIT: u64 = u64::MAX - 1;
 
 pub fn read_event(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, len: u64) -> Result<i64, i64> {
+    super::io::changed();
     if len < 8 {
         return Err(-EINVAL);
     }
@@ -254,6 +256,7 @@ pub fn gettime(lx: &mut Lx, root: u64, fd: i64, out: u64) -> Result<i64, i64> {
 }
 
 pub fn read_timer(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, len: u64) -> Result<i64, i64> {
+    super::io::changed();
     if len < 8 {
         return Err(-EINVAL);
     }

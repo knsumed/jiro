@@ -203,6 +203,36 @@ static void packets(void) {
     printf("sockets: packets ok\n");
 }
 
+// Edge-triggered epoll: an entry comes back only when something new
+// happens (a socket that stays writable is not given forever).
+static void edges(void) {
+    int p[2], ep = epoll_create1(0), ev = eventfd(0, EFD_NONBLOCK);
+    struct epoll_event e = {.events = EPOLLIN | EPOLLOUT | EPOLLET, .data.u64 = 1}, out[4];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0 || epoll_ctl(ep, EPOLL_CTL_ADD, p[0], &e) != 0) fail("edge add");
+    struct epoll_event e2 = {.events = EPOLLIN | EPOLLET, .data.u64 = 2};
+    if (epoll_ctl(ep, EPOLL_CTL_ADD, ev, &e2) != 0) fail("edge add eventfd");
+    if (epoll_wait(ep, out, 4, 0) != 1 || out[0].data.u64 != 1 || !(out[0].events & EPOLLOUT)) fail("edge first");
+    if (epoll_wait(ep, out, 4, 0) != 0) fail("edge given twice");
+    if (write(p[1], "a", 1) != 1 || epoll_wait(ep, out, 4, 0) != 1 || !(out[0].events & EPOLLIN)) fail("edge data");
+    if (epoll_wait(ep, out, 4, 0) != 0) fail("edge data twice");
+    if (write(p[1], "b", 1) != 1 || epoll_wait(ep, out, 4, 1000) != 1) fail("edge more data");
+    char b[4];
+    if (read(p[0], b, 4) != 2) fail("edge read");
+    uint64_t one = 1;
+    // (a spare event for the socket is allowed: never a lost one)
+    if (write(ev, &one, 8) != 8) fail("edge eventfd write");
+    int n = epoll_wait(ep, out, 4, 1000), seen = 0;
+    for (int i = 0; i < n; i++) seen |= out[i].data.u64 == 2;
+    if (!seen) fail("edge eventfd");
+    if (epoll_wait(ep, out, 4, 0) != 0) fail("edge eventfd twice");
+    if (epoll_ctl(ep, EPOLL_CTL_MOD, p[0], &e) != 0 || epoll_wait(ep, out, 4, 0) != 1) fail("edge rearmed");
+    close(p[0]);
+    close(p[1]);
+    close(ev);
+    close(ep);
+    printf("sockets: edges ok\n");
+}
+
 int main(void) {
     // A pair, both ways, and the end when one side closes.
     int sv[2];
@@ -359,5 +389,6 @@ int main(void) {
     printf("sockets: ok (fd passed, shared memory, names, epoll waited %ld ms, epoll list %s)\n", waited, eplist);
     printf("sockets: guards ok (closed while sending: %s)\n", guards(ep));
     packets();
+    edges();
     return 0;
 }

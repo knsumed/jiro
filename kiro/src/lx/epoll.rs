@@ -1,6 +1,8 @@
 //! `epoll`: a list of a program's files to wait on together. Readiness is
-//! level-triggered (an edge-triggered program reads until `EAGAIN`, then
-//! waits: the same to it).
+//! level-triggered, or edge-triggered (`EPOLLET`): an entry is given again
+//! only when it gains a kind of readiness, or when something changed since
+//! it was last given (`io::changes`; may be some other file: a spare event,
+//! never a lost one). A socket that stays writable is not given forever.
 
 use core::ptr::addr_of_mut;
 
@@ -20,6 +22,7 @@ const DEL: u64 = 2;
 const MOD: u64 = 3;
 const ERR_HUP: u32 = 0x18;
 const ONESHOT: u32 = 1 << 30;
+const EDGE: u32 = 1 << 31;
 /// Lists in lists: one list may hold others, which are then looked at
 /// without their own lists (each look costs ENTRIES^DEPTH, interrupts off).
 const DEPTH: u32 = 2;
@@ -30,6 +33,10 @@ struct Entry {
     fd: i32,
     events: u32,
     data: u64,
+    /// Edge-triggered: what was ready when last looked at, and
+    /// `io::changes()` when it was last given.
+    last: u32,
+    stamp: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -39,7 +46,7 @@ struct Ep {
     list: [Entry; ENTRIES],
 }
 
-const FREE: Entry = Entry { fd: -1, events: 0, data: 0 };
+const FREE: Entry = Entry { fd: -1, events: 0, data: 0, last: 0, stamp: 0 };
 static mut EPS: [Ep; MAX] = [Ep { used: false, gen: 0, list: [FREE; ENTRIES] }; MAX];
 
 fn eps() -> &'static mut [Ep; MAX] {
@@ -109,11 +116,11 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
         (ADD, Some(_)) => Err(-EEXIST),
         (ADD, None) => {
             let free = e.list.iter().position(|x| x.fd < 0).ok_or(-ENOMEM)?;
-            e.list[free] = Entry { fd: fd as i32, events, data };
+            e.list[free] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
             Ok(0)
         }
         (MOD, Some(i)) => {
-            e.list[i] = Entry { fd: fd as i32, events, data };
+            e.list[i] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
             Ok(0)
         }
         (DEL, Some(i)) => {
@@ -145,13 +152,26 @@ pub fn forget(lx: &mut Lx, fd: i64) {
     }
 }
 
-/// The entries of list `id` with what is ready of each.
-fn ready(lx: &mut Lx, id: u8, gen: u16, depth: u32, mut f: impl FnMut(usize, u32) -> bool) {
+/// The entries of list `id` with what is ready of each (for an
+/// edge-triggered one, only if it is news). `look` (`epoll_wait`) notes
+/// what each edge-triggered entry has now.
+fn ready(lx: &mut Lx, id: u8, gen: u16, depth: u32, look: bool, mut f: impl FnMut(usize, u32) -> bool) {
     let Some(e) = get(id, gen) else { return };
     let list = e.list;
-    for (i, x) in list.iter().enumerate().filter(|(_, x)| x.fd >= 0 && x.events & !(ONESHOT | 1 << 31) != 0) {
+    for (i, x) in list.iter().enumerate().filter(|(_, x)| x.fd >= 0 && x.events & !(ONESHOT | EDGE) != 0) {
         let Some(file) = lx.fds.get(x.fd as i64).copied() else { continue };
         let r = io::of(lx, &file, depth + 1) as u16 as u32 & (x.events | ERR_HUP);
+        if x.events & EDGE != 0 {
+            let news = r & !x.last != 0 || (r != 0 && x.stamp != io::changes());
+            if look {
+                if let Some(e) = get(id, gen) {
+                    e.list[i].last = r;
+                }
+            }
+            if !news {
+                continue;
+            }
+        }
         if r != 0 && !f(i, r) {
             return;
         }
@@ -164,7 +184,7 @@ pub fn events(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> i16 {
         return 0;
     }
     let mut any = false;
-    ready(lx, id, gen, depth, |_, _| {
+    ready(lx, id, gen, depth, false, |_, _| {
         any = true;
         false
     });
@@ -212,7 +232,7 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
     loop {
         let mut got = [(0usize, 0u32); ENTRIES];
         let mut n = 0;
-        ready(lx, id, gen, 0, |i, r| {
+        ready(lx, id, gen, 0, true, |i, r| {
             got[n] = (i, r);
             n += 1;
             (n as u64) < max
@@ -223,6 +243,7 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
             for (k, &(i, r)) in got[..n].iter().enumerate() {
                 bytes[k * 12..k * 12 + 4].copy_from_slice(&r.to_le_bytes());
                 bytes[k * 12 + 4..k * 12 + 12].copy_from_slice(&e.list[i].data.to_le_bytes());
+                e.list[i].stamp = io::changes();
                 if e.list[i].events & ONESHOT != 0 {
                     e.list[i].events = ONESHOT; // off until `EPOLL_CTL_MOD`
                 }

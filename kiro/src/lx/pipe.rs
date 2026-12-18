@@ -80,6 +80,7 @@ pub fn gen_of(id: u8) -> Option<u16> {
 }
 
 fn wake(p: &Pipe) {
+    super::io::changed();
     for slot in p.waiters.iter() {
         sched::wake_slot(slot);
     }

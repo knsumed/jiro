@@ -184,6 +184,19 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
     }
 }
 
+/// Counts changes to pipes, sockets, eventfds and timerfds (for
+/// edge-triggered `epoll`).
+static CHANGES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
+
+/// Something a program may wait on changed.
+pub fn changed() {
+    CHANGES.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn changes() -> u32 {
+    CHANGES.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 /// The running task wants to hear when file `f` changes.
 pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
     match *f {

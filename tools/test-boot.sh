@@ -809,7 +809,7 @@ if [ -f build/linux-tests/wltest ]; then
   for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
     "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: pointer in" \
     "wl: button 0x110" "wl: close asked" "simple-shm exiting" "sockets: ok (fd passed, shared memory, names, epoll waited" \
-    "sockets: guards ok (closed while sending: refused)" "sockets: packets ok"; do
+    "sockets: guards ok (closed while sending: refused)" "sockets: packets ok" "sockets: edges ok"; do
     serial_has wayland "$line"
   done
   n=$(grep -oE "^wl: done after [0-9]+ frames, 1 clicks" build/wayland.serial | grep -oE "[0-9]+ frames" | cut -d' ' -f1)
