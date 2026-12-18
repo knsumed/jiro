@@ -1,17 +1,22 @@
-//! Signals Linux programs catch when they fault (an invalid instruction, a
-//! page they may not touch...): kiro runs the program's handler on a frame
-//! as Linux builds it, and `rt_sigreturn` goes back to where the handler
-//! says. Firefox's JavaScript engine needs this: WebAssembly traps with
-//! `ud2` and goes on in its SIGILL handler.
+//! Signals of Linux programs. Those a thread's fault sends (an invalid
+//! instruction, a page it may not touch...) run its handler at once:
+//! Firefox's JavaScript engine needs this, WebAssembly traps with `ud2` and
+//! goes on in its SIGILL handler. Those programs send one another (`kill`,
+//! `tkill`, `tgkill`), and SIGCHLD, SIGALRM, SIGPIPE, wait for their thread
+//! (or any thread of the process) and arrive when it goes back to user mode:
+//! after a system call, or after the timer interrupted it. A thread waiting
+//! in a call is woken, and the call returns EINTR (or starts again, for a
+//! handler with SA_RESTART).
 //!
-//! What another program sends with `kill` still ends the target, handler or
-//! not: kiro delivers only the signals of a thread's own faults.
+//! The handler runs on a frame as Linux builds it, and `rt_sigreturn` goes
+//! back to where the handler says.
 
 use core::ptr::addr_of_mut;
 
-use kiro::linux::abi::{EFAULT, EINVAL, EPERM};
-use kiro::linux::signal::{self as sig, Action, AltStack, Context, SET_SIZE};
-use kiro::tasks::MAX_TASKS;
+use kiro::linux::abi::{self, EAGAIN, EFAULT, EINTR, EINVAL, EPERM, ESRCH};
+use kiro::linux::pending::{self as pend, Effect, Info, Pending};
+use kiro::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_SIZE};
+use kiro::tasks::{Outcome, MAX_TASKS};
 
 use super::mem::user;
 use super::Lx;
@@ -20,15 +25,22 @@ use crate::arch::syscall64::Regs;
 use crate::process::Space;
 use crate::{arch, sched};
 
-/// What each thread (task slot) has of its own: its signal mask and its
-/// alternate stack.
+/// What each thread (task slot) has of its own: its signal mask, its
+/// alternate stack, the signals sent to it alone.
 #[derive(Clone, Copy)]
 struct Thread {
     mask: u64,
     alt: AltStack,
+    pending: Pending,
+    /// The mask before `rt_sigsuspend`, back once a handler ran.
+    saved: Option<u64>,
+    /// The signals it waits for in `rt_sigtimedwait` (blocked, but wanted).
+    waiting: u64,
+    /// Held by a stop signal until SIGCONT.
+    parked: bool,
 }
 
-const FRESH: Thread = Thread { mask: 0, alt: AltStack::OFF };
+const FRESH: Thread = Thread { mask: 0, alt: AltStack::OFF, pending: Pending::NONE, saved: None, waiting: 0, parked: false };
 
 static mut THREADS: [Thread; MAX_TASKS] = [FRESH; MAX_TASKS];
 
@@ -41,7 +53,7 @@ fn threads() -> &'static mut [Thread; MAX_TASKS] {
 /// (its mask, no alternate stack) or a process (both).
 pub fn started(slot: usize, parent: usize, thread: bool) {
     let p = threads()[parent];
-    threads()[slot] = Thread { mask: p.mask, alt: if thread { AltStack::OFF } else { p.alt } };
+    threads()[slot] = Thread { mask: p.mask, alt: if thread { AltStack::OFF } else { p.alt }, ..FRESH };
 }
 
 /// The task in `slot` ended: the next one there starts afresh.
@@ -56,6 +68,10 @@ pub fn exec(old: &Lx, new: &mut Lx) {
         *n = if o.handler == sig::SIG_IGN { Action { handler: sig::SIG_IGN, ..Action::default() } } else { Action::default() };
     }
     threads()[sched::current_slot()].alt = AltStack::OFF;
+    // What waited for the old program waits for the new one; so does its
+    // timer.
+    new.pending = old.pending;
+    (new.alarm_at, new.alarm_every) = (old.alarm_at, old.alarm_every);
 }
 
 /// `rt_sigaction(signal, act, oldact, sigsetsize)`.
@@ -86,6 +102,11 @@ pub fn action(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
     }
     if let Some(act) = new {
         lx.actions[slot] = act;
+        // Ignored now: what waited goes (as on Linux).
+        if pend::effect(&act, n) == Effect::Ignore {
+            lx.pending.remove(sig::bit(n));
+            sched::each_thread(sched::linux_of(sched::current_slot()), |t| threads()[t].pending.remove(sig::bit(n)));
+        }
     }
     0
 }
@@ -205,6 +226,27 @@ fn fxrstor(mut fx: Fx) {
     unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
 }
 
+/// Writes the frame of `f` for the running thread (registers `ctx`, mask
+/// before the handler `mask`) and returns the registers its handler starts
+/// with. `None`: nowhere to run it (the program must end).
+fn enter_handler(lx: &mut Lx, root: u64, ctx: &Context, f: &Fault, action: &Action, mask: u64) -> Option<Context> {
+    let me = threads()[sched::current_slot()];
+    if !sig::user_addr(action.handler) || action.flags & sig::SA_RESTORER == 0 {
+        return None;
+    }
+    let p = sig::place(ctx.gregs[sig::RSP], sig::use_alt(action, &me.alt, ctx.gregs[sig::RSP]))?;
+    let fx = fxsave();
+    // A stack it cannot write: nowhere to run the handler.
+    let out = user(lx, root, p.frame, p.len, true)?;
+    sig::write_frame(out, &p, ctx, f, action, mask, &me.alt, &fx.0);
+    let start = sig::enter(ctx, &p, f.sig, action)?;
+    threads()[sched::current_slot()].mask = sig::handler_mask(mask, action, f.sig);
+    if action.flags & sig::SA_RESETHAND != 0 {
+        lx.actions[(f.sig - 1) as usize] = Action::default();
+    }
+    Some(start)
+}
+
 /// A Linux program's thread faulted (`f`, from user mode): if it catches
 /// the signal, `f` now starts its handler. False: the program must end.
 pub fn fault(f: &mut ExceptionFrame) -> bool {
@@ -212,29 +254,410 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
     let cr2 = arch::cr2();
     let area = f.vector == 14 && lx.vmas.find(cr2).is_some();
     let Some(fault) = sig::fault(f.vector, f.error, f.rip, cr2, area) else { return false };
-    let slot = sched::current_slot();
-    let me = threads()[slot];
+    let me = threads()[sched::current_slot()];
     let action = lx.actions[(fault.sig - 1) as usize];
     // Blocked or not caught: Linux ends the program too.
-    if !action.catches() || me.mask & sig::bit(fault.sig) != 0 || action.flags & sig::SA_RESTORER == 0 {
+    if !action.catches() || me.mask & sig::bit(fault.sig) != 0 {
         return false;
     }
-    let ctx = from_frame(f);
-    if !sig::user_addr(action.handler) {
-        return false;
-    }
-    let Some(p) = sig::place(ctx.gregs[sig::RSP], sig::use_alt(&action, &me.alt, ctx.gregs[sig::RSP])) else { return false };
-    let fx = fxsave();
-    // A stack it cannot write: nowhere to run the handler.
-    let Some(out) = user(lx, s.root, p.frame, p.len, true) else { return false };
-    sig::write_frame(out, &p, &ctx, &fault, &action, me.mask, &me.alt, &fx.0);
-    let Some(start) = sig::enter(&ctx, &p, fault.sig, &action) else { return false };
+    let Some(start) = enter_handler(lx, s.root, &from_frame(f), &fault, &action, me.mask) else { return false };
     to_frame(&start, f);
-    threads()[slot].mask = sig::handler_mask(me.mask, &action, fault.sig);
-    if action.flags & sig::SA_RESETHAND != 0 {
-        lx.actions[(fault.sig - 1) as usize] = Action::default();
-    }
     true
+}
+
+/// The Linux program at `at` (an `Lx`).
+fn lx_at(at: u64) -> &'static mut Lx {
+    // SAFETY: a live entry of the pool (the caller found it on a live task).
+    unsafe { &mut *(at as *mut Lx) }
+}
+
+/// Can `slot` take `sig` now (not blocked, or waited for)?
+fn wants(slot: usize, sig: u32) -> bool {
+    let t = &threads()[slot];
+    (t.mask & !t.waiting) & sig::bit(sig) == 0
+}
+
+/// Stop signals and SIGCONT cancel one another; SIGCONT lets a stopped
+/// program go on.
+fn stop_or_cont(at: u64, lx: &mut Lx, n: u32) {
+    let (cancel, cont) = if n == pend::SIGCONT { (pend::STOPS, true) } else if pend::STOPS & sig::bit(n) != 0 { (sig::bit(pend::SIGCONT), false) } else { return };
+    lx.pending.remove(cancel);
+    sched::each_thread(at, |t| threads()[t].pending.remove(cancel));
+    if cont && lx.stopped {
+        lx.stopped = false;
+        sched::each_thread(at, |t| {
+            if threads()[t].parked {
+                sched::wake_slot(t);
+            }
+        });
+    }
+}
+
+/// Sends `info` to the Linux program at `at`, or only to its thread in
+/// `slot`. `now`: a signal that ends the program (default action) ends it
+/// here, unless it is the running one (it ends on its way back to user
+/// mode, as when `now` is false).
+fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
+    let lx = lx_at(at);
+    let n = info.sig;
+    stop_or_cont(at, lx, n);
+    let effect = pend::effect(&lx.actions[(n - 1) as usize], n);
+    // Who can take it: the thread named, else one that does not block it
+    // (the running one first).
+    let me = sched::current_slot();
+    let mut taker = slot.filter(|&t| wants(t, n));
+    if slot.is_none() {
+        if sched::linux_of(me) == at && wants(me, n) {
+            taker = Some(me);
+        } else {
+            sched::each_thread(at, |t| {
+                if taker.is_none() && wants(t, n) {
+                    taker = Some(t);
+                }
+            });
+        }
+    }
+    // Blocked by every thread's mask (`rt_sigtimedwait` may still take it):
+    // it waits, whatever it would do.
+    let mut blocked_everywhere = true;
+    let open = |t: usize| threads()[t].mask & sig::bit(n) == 0;
+    match slot {
+        Some(t) => blocked_everywhere = !open(t),
+        None => sched::each_thread(at, |t| blocked_everywhere &= !open(t)),
+    }
+    match effect {
+        // Dropped, unless a thread blocks it (it may take it later).
+        Effect::Ignore | Effect::Cont if !blocked_everywhere => return,
+        Effect::Term if (n == sig::SIGKILL || !blocked_everywhere) && now && sched::linux_of(me) != at => {
+            sched::stop_siblings(at, Outcome::Killed(n));
+            return;
+        }
+        Effect::Stop if n == sig::SIGSTOP || !blocked_everywhere => {
+            lx.stopped = true;
+            // Its threads stop on their way back to user mode.
+            return;
+        }
+        _ => {}
+    }
+    match slot {
+        Some(t) => threads()[t].pending.add(info),
+        None => lx.pending.add(info),
+    }
+    // SIGKILL reaches a thread whatever it blocks.
+    if let Some(t) = taker.or(slot.filter(|_| n == sig::SIGKILL)) {
+        sched::wake_slot(t);
+    } else if n == sig::SIGKILL {
+        sched::each_thread(at, sched::wake_slot);
+    }
+}
+
+/// `kill(pid, sig)`, `tkill(tid, sig)` and `tgkill(tgid, tid, sig)` from
+/// the running program (`lx`): only to tasks jsh started under the same
+/// task as it (its own processes, and what they started).
+pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
+    let (pid, signal, tgid) = match n {
+        abi::nr::TGKILL => (a[1] as i32 as i64, a[2], Some(a[0] as i32 as i64)),
+        _ => (a[0] as i32 as i64, a[1], None),
+    };
+    if signal > sig::NSIG as u64 {
+        return -EINVAL;
+    }
+    let signal = signal as u32;
+    let group = sched::current_group();
+    let thread = n != abi::nr::KILL;
+    let info = Info { sig: signal, code: if thread { pend::SI_TKILL } else { pend::SI_USER }, pid: lx.leader, uid: abi::UID, status: 0 };
+    if thread || pid > 0 {
+        if pid <= 0 || tgid.is_some_and(|g| g <= 0) {
+            return -EINVAL;
+        }
+        let Some(slot) = sched::slot_of(pid as u32).filter(|_| sched::group_of(pid as u32) == Some(group)) else { return -ESRCH };
+        let at = sched::linux_of(slot);
+        if at == 0 {
+            // A jiro program: only signals that end it do something.
+            if !thread && signal != 0 && pend::default_of(signal) == pend::Default::Term {
+                let _ = sched::stop(pid as u32);
+            }
+            return if thread { -ESRCH } else { 0 };
+        }
+        if tgid.is_some_and(|g| lx_at(at).leader as i64 != g) {
+            return -ESRCH;
+        }
+        if signal != 0 {
+            send(at, thread.then_some(slot), info, true);
+        }
+        return 0;
+    }
+    // A group: 0 and -group are the caller's, -1 everything it may reach
+    // but itself.
+    if pid != 0 && pid != -1 && pid != -(group as i64) {
+        return -ESRCH;
+    }
+    let mine = sched::linux_of(sched::current_slot());
+    let mut found = false;
+    let mut targets = [0u64; MAX_TASKS];
+    let mut jiro = [0u32; MAX_TASKS];
+    let (mut nt, mut nj) = (0, 0);
+    sched::each_in_group(group, |slot, id, at| {
+        if at == 0 {
+            jiro[nj] = id;
+            nj += 1;
+        } else if !sched::is_thread(slot) && !(pid == -1 && at == mine) && !targets[..nt].contains(&at) {
+            targets[nt] = at;
+            nt += 1;
+        }
+    });
+    for &at in &targets[..nt] {
+        found = true;
+        if signal != 0 {
+            send(at, None, info, true);
+        }
+    }
+    if signal != 0 && pend::default_of(signal) == pend::Default::Term {
+        for &id in &jiro[..nj] {
+            let _ = sched::stop(id);
+        }
+    }
+    if found || nj > 0 { 0 } else { -ESRCH }
+}
+
+/// The running thread raises `sig` against itself (SIGPIPE on a broken
+/// pipe).
+pub fn raise(n: u32) {
+    let me = sched::current_slot();
+    let at = sched::linux_of(me);
+    if at != 0 {
+        send(at, Some(me), Info::kernel(n), false);
+    }
+}
+
+/// The Linux program of task `child` (in `slot`) ended with `outcome`:
+/// its parent (`parent_slot`), if a Linux program, gets SIGCHLD.
+pub fn child_ended(parent_slot: usize, child: u32, outcome: Outcome) {
+    let at = sched::linux_of(parent_slot);
+    if at == 0 {
+        return;
+    }
+    let (code, status) = match outcome {
+        Outcome::Exited(c) => (pend::CLD_EXITED, c as i32),
+        Outcome::Killed(s) => (pend::CLD_KILLED, s as i32),
+        Outcome::Crashed { name: "invalid opcode", .. } => (pend::CLD_KILLED, 4),
+        Outcome::Crashed { name: "divide error", .. } => (pend::CLD_KILLED, 8),
+        Outcome::Crashed { .. } => (pend::CLD_KILLED, 11),
+        Outcome::OutOfMemory | Outcome::Stopped => (pend::CLD_KILLED, 9),
+    };
+    send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status }, false);
+}
+
+/// Ctrl+C for the foreground task `id`: true if it is a Linux program that
+/// catches SIGINT (it got it); false: jsh stops it.
+pub fn interrupt(id: u32) -> bool {
+    let Some(slot) = sched::slot_of(id) else { return false };
+    let at = sched::linux_of(slot);
+    if at == 0 || !lx_at(at).actions[(pend::SIGINT - 1) as usize].catches() {
+        return false;
+    }
+    send(at, None, Info::kernel(pend::SIGINT), true);
+    true
+}
+
+/// What waits for the running thread and it does not block.
+fn deliverable(lx: &Lx) -> u64 {
+    let t = &threads()[sched::current_slot()];
+    (t.pending.set() | lx.pending.set()) & !t.mask
+}
+
+/// Should the call the running thread waits in end (EINTR)? A signal it
+/// can take is waiting.
+pub fn interrupted() -> bool {
+    let Some((_, lx)) = super::current() else { return false };
+    let t = &threads()[sched::current_slot()];
+    deliverable(lx) != 0 || (t.pending.set() | lx.pending.set()) & t.waiting != 0
+}
+
+/// Blocks the running thread until it is woken or the time `until`, then
+/// says if a signal interrupts its call.
+pub fn block(until: Option<u64>) -> Result<(), i64> {
+    if interrupted() {
+        return Err(-EINTR);
+    }
+    sched::block(until);
+    Ok(())
+}
+
+/// The running Linux thread goes back to user mode with `r` (after the
+/// call `nr`, or the timer): it stops while its program is stopped, and
+/// the signals waiting for it arrive (a handler starts, or the program
+/// ends).
+pub fn deliver(r: &mut Regs, nr: Option<u64>) {
+    let Some((s, lx)) = super::current() else { return };
+    let slot = sched::current_slot();
+    loop {
+        while lx.stopped {
+            threads()[slot].parked = true;
+            sched::block(None);
+            threads()[slot].parked = false;
+        }
+        let t = &mut threads()[slot];
+        let Some(info) = t.pending.take(!t.mask).or_else(|| lx.pending.take(!t.mask)) else { break };
+        let n = info.sig;
+        let action = lx.actions[(n - 1) as usize];
+        match pend::effect(&action, n) {
+            Effect::Ignore | Effect::Cont => continue,
+            Effect::Stop => {
+                lx.stopped = true;
+                continue;
+            }
+            Effect::Term => sched::end_process(Outcome::Killed(n)),
+            Effect::Handle => {}
+        }
+        if let Some(call) = nr {
+            if r.rax as i64 == -EINTR && pend::restarts(call, &action) {
+                // `syscall` is two bytes: the thread makes the call again.
+                r.rax = call;
+                r.rip -= 2;
+            }
+        }
+        let t = &mut threads()[slot];
+        let mask = t.saved.take().unwrap_or(t.mask);
+        match enter_handler(lx, s.root, &from_regs(r), &info.to_fault(), &action, mask) {
+            Some(start) => to_regs(&start, r),
+            // As Linux: a frame it cannot take ends it with SIGSEGV.
+            None => sched::end_process(Outcome::Killed(sig::SIGSEGV)),
+        }
+        return;
+    }
+    if let Some(m) = threads()[slot].saved.take() {
+        threads()[slot].mask = m;
+    }
+}
+
+/// `rt_sigsuspend(mask, size)`: waits with `mask` until a signal it lets
+/// through arrives; the old mask comes back after its handler.
+pub fn suspend(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
+    if a[1] != SET_SIZE {
+        return -EINVAL;
+    }
+    let Some(b) = user(lx, root, a[0], 8, false) else { return -EFAULT };
+    let set = u64::from_le_bytes(b[..8].try_into().unwrap());
+    let t = &mut threads()[sched::current_slot()];
+    t.saved = Some(t.mask);
+    t.mask = set & !sig::UNBLOCKABLE;
+    while block(None).is_ok() {}
+    -EINTR
+}
+
+/// `rt_sigpending(set, size)`: the signals waiting (blocked) for the thread.
+pub fn pending(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
+    if a[1] > SET_SIZE {
+        return -EINVAL;
+    }
+    let t = &threads()[sched::current_slot()];
+    let set = (t.pending.set() | lx.pending.set()).to_le_bytes();
+    match user(lx, root, a[0], a[1], true) {
+        Some(b) => {
+            b.copy_from_slice(&set[..a[1] as usize]);
+            0
+        }
+        None => -EFAULT,
+    }
+}
+
+/// `rt_sigtimedwait(set, info, timeout, size)`: takes a signal of `set`
+/// that waits (or arrives before `timeout`), without its handler.
+pub fn timed_wait(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
+    if a[3] != SET_SIZE {
+        return -EINVAL;
+    }
+    let Some(b) = user(lx, root, a[0], 8, false) else { return -EFAULT };
+    let set = u64::from_le_bytes(b[..8].try_into().unwrap()) & !sig::UNBLOCKABLE;
+    let until = if a[2] == 0 {
+        None
+    } else {
+        let Some(t) = user(lx, root, a[2], 16, false) else { return -EFAULT };
+        let Some(ns) = abi::read_timespec(&t[..16].try_into().unwrap()) else { return -EINVAL };
+        Some(sched::now_ms().saturating_add(ns.div_ceil(1_000_000)))
+    };
+    let slot = sched::current_slot();
+    loop {
+        let t = &mut threads()[slot];
+        if let Some(i) = t.pending.take(set).or_else(|| lx.pending.take(set)) {
+            if a[1] != 0 {
+                match user(lx, root, a[1], 128, true) {
+                    Some(b) => b.copy_from_slice(&i.to_bytes()),
+                    None => return -EFAULT,
+                }
+            }
+            return i.sig as i64;
+        }
+        if until.is_some_and(|u| u <= sched::now_ms()) {
+            return -EAGAIN;
+        }
+        if deliverable(lx) != 0 {
+            return -EINTR;
+        }
+        threads()[slot].waiting = set;
+        sched::block(until);
+        threads()[slot].waiting = 0;
+    }
+}
+
+const ITIMER_REAL: u64 = 0;
+
+/// `setitimer(ITIMER_REAL, new, old)` and `getitimer` (`new` 0): the real
+/// timer that sends SIGALRM. Other timers are not kept.
+pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
+    if which > 2 {
+        return -EINVAL;
+    }
+    let now = sched::now_ms();
+    let set = if new != 0 {
+        let Some(b) = user(lx, root, new, 32, false) else { return -EFAULT };
+        let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
+        let (isec, iusec, vsec, vusec) = (w(0), w(8), w(16), w(24));
+        if iusec >= 1_000_000 || vusec >= 1_000_000 || isec > 1 << 40 || vsec > 1 << 40 {
+            return -EINVAL;
+        }
+        Some((isec * 1000 + iusec.div_ceil(1000), vsec * 1000 + vusec.div_ceil(1000)))
+    } else {
+        None
+    };
+    if old != 0 {
+        let (every, left) = if which == ITIMER_REAL && lx.alarm_at != 0 { (lx.alarm_every, lx.alarm_at.saturating_sub(now).max(1)) } else { (0, 0) };
+        let mut b = [0u8; 32];
+        for (k, ms) in [every, left].into_iter().enumerate() {
+            b[k * 16..k * 16 + 8].copy_from_slice(&(ms / 1000).to_le_bytes());
+            b[k * 16 + 8..k * 16 + 16].copy_from_slice(&(ms % 1000 * 1000).to_le_bytes());
+        }
+        match user(lx, root, old, 32, true) {
+            Some(o) => o.copy_from_slice(&b),
+            None => return -EFAULT,
+        }
+    }
+    if let (Some((every, value)), ITIMER_REAL) = (set, which) {
+        lx.alarm_at = if value == 0 { 0 } else { now + value };
+        lx.alarm_every = every;
+    }
+    0
+}
+
+/// `alarm(seconds)`: SIGALRM then (0: none); the seconds the last one had
+/// left.
+pub fn alarm(lx: &mut Lx, secs: u64) -> i64 {
+    let now = sched::now_ms();
+    let left = if lx.alarm_at == 0 { 0 } else { lx.alarm_at.saturating_sub(now).div_ceil(1000).max(1) };
+    lx.alarm_at = if secs == 0 { 0 } else { now + secs.min(1 << 32) * 1000 };
+    lx.alarm_every = 0;
+    left as i64
+}
+
+/// The clock is at `now` (ms): programs whose timer rings get SIGALRM.
+pub fn tick(now: u64) {
+    for (at, lx) in super::all_mut() {
+        if lx.alarm_at != 0 && lx.alarm_at <= now && lx.leader != 0 {
+            lx.alarm_at = if lx.alarm_every == 0 { 0 } else { now + lx.alarm_every };
+            send(at, None, Info::kernel(pend::SIGALRM), false);
+        }
+    }
 }
 
 /// `rt_sigreturn`: the thread goes on as the frame below `r.rsp` says (its

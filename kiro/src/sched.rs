@@ -186,16 +186,57 @@ pub fn wake_slot(slot: usize) {
 }
 
 /// The running task (a Linux thread of the program whose main thread is
-/// task `leader`) waits for a child of it: `id` or any.
-pub fn wait_child(leader: u32, id: Option<u32>, block: bool) -> WaitChild {
+/// task `leader`) waits for a child of it: `id` or any. `None`: a signal
+/// came first (`interrupted` said so before it would block).
+pub fn wait_child(leader: u32, id: Option<u32>, block: bool, interrupted: fn() -> bool) -> Option<WaitChild> {
     loop {
         // Again each time: the main thread may have ended meanwhile.
-        let Some(parent) = table().find_live(leader) else { return WaitChild::NoChild };
-        match table().wait_child(parent, current(), id, block) {
-            WaitChild::Blocked => schedule(),
-            other => return other,
+        let Some(parent) = table().find_live(leader) else { return Some(WaitChild::NoChild) };
+        match table().wait_child(parent, current(), id, false) {
+            WaitChild::Running if block => {
+                if interrupted() {
+                    return None;
+                }
+                if let WaitChild::Blocked = table().wait_child(parent, current(), id, true) {
+                    schedule();
+                }
+            }
+            other => return Some(other),
         }
     }
+}
+
+fn live(slot: usize) -> bool {
+    !matches!(table().get(slot).state, State::Free | State::Ended(_))
+}
+
+/// The Linux program state (`Lx`) of the live task in `slot`, or 0.
+pub fn linux_of(slot: usize) -> u64 {
+    if live(slot) { slots()[slot].space.map_or(0, |s| s.linux) } else { 0 }
+}
+
+/// Each live thread (slot) of the Linux program whose state is at `linux`.
+pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
+    for slot in 1..MAX_TASKS {
+        if linux != 0 && linux_of(slot) == linux {
+            f(slot);
+        }
+    }
+}
+
+/// Each live task of `group`: its slot, id and Linux state (0: none).
+pub fn each_in_group(group: u32, mut f: impl FnMut(usize, u32, u64)) {
+    for slot in 1..MAX_TASKS {
+        let t = *table().get(slot);
+        if live(slot) && t.group == group {
+            f(slot, t.id, linux_of(slot));
+        }
+    }
+}
+
+/// Is the task in `slot` a thread (not the main one of its program)?
+pub fn is_thread(slot: usize) -> bool {
+    table().get(slot).thread
 }
 
 /// Ends the other threads of the running Linux program (those sharing its
@@ -275,6 +316,7 @@ pub fn on_tick(from_program: bool) {
     crate::xhci::tick(now_ms());
     crate::netdev::poll();
     table().tick(now_ms());
+    crate::lx::signal::tick(now_ms());
     if from_program {
         schedule();
     }
@@ -409,6 +451,10 @@ pub fn end_process(outcome: Outcome) -> ! {
 
 /// Frees a task's memory and records how it ended. True if jsh reported it.
 fn finish(slot: usize, outcome: Outcome) -> bool {
+    // A Linux process (not a thread) ends: its parent hears it (SIGCHLD).
+    if linux_of(slot) != 0 && !table().get(slot).thread {
+        crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
+    }
     if let Some(space) = slots()[slot].space.take() {
         // Threads share their program's space: the last one frees it.
         if space.linux == 0 || crate::lx::release(space.linux) {
@@ -437,6 +483,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
             Outcome::Crashed { name, rip, .. } => writeln!(out, "crashed: {} at {:#x}", name, rip),
             Outcome::OutOfMemory => writeln!(out, "ran out of memory"),
             Outcome::Stopped => writeln!(out, "stopped"),
+            Outcome::Killed(sig) => writeln!(out, "killed by signal {}", sig),
         };
         return true;
     }
@@ -467,17 +514,6 @@ pub fn stop(id: u32) -> Result<(), StopError> {
 /// The group of the live task `id` (the task jsh started it under).
 pub fn group_of(id: u32) -> Option<u32> {
     table().find_live(id).map(|s| table().get(s).group)
-}
-
-/// Stops every task of `group` but the running one.
-pub fn stop_group(group: u32) {
-    let me = current();
-    for slot in 1..MAX_TASKS {
-        let t = *table().get(slot);
-        if slot != me && t.group == group && !matches!(t.state, State::Free | State::Ended(_)) {
-            let _ = finish(slot, Outcome::Stopped);
-        }
-    }
 }
 
 /// Stops every task `slot` started (and what they started), each before

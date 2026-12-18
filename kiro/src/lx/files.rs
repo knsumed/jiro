@@ -788,7 +788,7 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
         if ready > 0 || until.is_some_and(|u| u <= sched::now_ms()) {
             return Ok(ready);
         }
-        super::io::wait(super::io::earlier(until, deadline));
+        super::io::wait(super::io::earlier(until, deadline))?;
     }
 }
 

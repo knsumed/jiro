@@ -3,12 +3,11 @@
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use kiro::linux::abi::{self, nr, EFAULT, EINVAL, EPERM, ESRCH};
-use kiro::tasks::Outcome;
 
 use super::mem::user;
 use super::{Lx, IO_MAX};
 use crate::process::Space;
-use crate::{console, process, rng, rtc, sched};
+use crate::{process, rng, rtc, sched};
 
 static BOOT_UNIX: AtomicU64 = AtomicU64::new(0);
 
@@ -45,18 +44,23 @@ fn read16(lx: &mut Lx, root: u64, at: u64) -> Option<[u8; 16]> {
     user(lx, root, at, 16, false).map(|b| b.try_into().unwrap())
 }
 
-fn sleep_ns(ns: u64) {
+/// Sleeps `ns`; a signal ends it early (EINTR, and what was left goes to
+/// `rem`, if not 0).
+fn sleep_ns(lx: &mut Lx, root: u64, ns: u64, rem: u64) -> i64 {
     if ns == 0 {
         sched::yield_now();
-    } else {
-        sched::sleep(ns.div_ceil(1_000_000).min(i64::MAX as u64) as i64);
+        return 0;
     }
-}
-
-/// Ends the program as a signal would.
-fn killed(sig: u64) -> ! {
-    let _ = core::fmt::Write::write_fmt(&mut console::ProgramOut, format_args!("killed by signal {}\n", sig));
-    sched::end_process(Outcome::Exited(128 + (sig & 0x7f) as i64))
+    let until = sched::now_ms().saturating_add(ns.div_ceil(1_000_000));
+    while sched::now_ms() < until {
+        if super::signal::block(Some(until)).is_err() {
+            if rem != 0 && put(lx, root, rem, &abi::timespec((until - sched::now_ms()) * 1_000_000)) != 0 {
+                return -EFAULT;
+            }
+            return -abi::EINTR;
+        }
+    }
+    0
 }
 
 pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
@@ -136,10 +140,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::NANOSLEEP => match read16(lx, root, a[0]).map(|t| abi::read_timespec(&t)) {
             None => -EFAULT,
             Some(None) => -EINVAL,
-            Some(Some(ns)) => {
-                sleep_ns(ns);
-                0
-            }
+            Some(Some(ns)) => sleep_ns(lx, root, ns, a[1]),
         },
         nr::CLOCK_NANOSLEEP => match read16(lx, root, a[2]).map(|t| abi::read_timespec(&t)) {
             None => -EFAULT,
@@ -151,8 +152,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 } else {
                     ns
                 };
-                sleep_ns(ns);
-                0
+                // An absolute time leaves nothing to tell.
+                sleep_ns(lx, root, ns, if a[1] & 1 != 0 { 0 } else { a[3] })
             }
         },
         nr::GETRANDOM => match user(lx, root, a[0], a[1].min(IO_MAX), true) {
@@ -223,30 +224,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             put(lx, root, a[1], &r)
         }
         nr::MLOCK | nr::MUNLOCK | nr::MSYNC | nr::SYNC => 0,
-        nr::KILL | nr::TKILL | nr::TGKILL => {
-            // Every signal ends what it reaches: kiro has no handlers yet.
-            // (musl's `raise` and `pthread_kill` use `tkill`.)
-            let (pid, sig) = if n == nr::TGKILL { (a[1] as i64, a[2]) } else { (a[0] as i64, a[1]) };
-            let group = sched::current_group() as i64;
-            if sig > 64 {
-                -EINVAL
-            } else if pid == me || pid == lx.leader as i64 {
-                if sig == 0 { 0 } else { killed(sig) }
-            } else if pid == 0 || pid == -1 || pid == -group {
-                if sig != 0 {
-                    sched::stop_group(group as u32);
-                    killed(sig)
-                }
-                0
-            } else if pid > 0 && sched::group_of(pid as u32) == Some(group as u32) {
-                if sig != 0 {
-                    let _ = sched::stop(pid as u32);
-                }
-                0
-            } else {
-                -ESRCH
-            }
-        }
         _ => return None,
     })
 }

@@ -136,11 +136,16 @@ pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
 }
 
 /// Blocks the running task until pipe `id` changes.
-fn wait(id: usize) {
+/// Err(EINTR): a signal came first.
+fn wait(id: usize) -> Result<(), i64> {
+    if super::signal::interrupted() {
+        return Err(-kiro::linux::abi::EINTR);
+    }
     let me = sched::current_slot();
     pipes()[id].waiters.add(me);
     sched::block(None);
     pipes()[id].waiters.remove(me);
+    Ok(())
 }
 
 /// Pipe `id` is still the one of generation `gen` (it may have been
@@ -177,7 +182,7 @@ pub fn read(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, 
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 
@@ -212,7 +217,9 @@ pub fn write(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64,
         if nonblock {
             return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) };
         }
-        wait(id);
+        if let Err(e) = wait(id) {
+            return if done > 0 { Ok(done as i64) } else { Err(e) };
+        }
     }
 }
 

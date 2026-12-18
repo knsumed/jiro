@@ -52,6 +52,8 @@ pub enum Outcome {
     Crashed { name: &'static str, rip: u64, cr2: u64 },
     OutOfMemory,
     Stopped,
+    /// A Linux program ended by a signal (SIGTERM, SIGKILL...).
+    Killed(u32),
 }
 
 impl Outcome {

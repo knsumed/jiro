@@ -40,6 +40,9 @@ pub mod nr {
     pub const WAITID: u64 = 247;
     pub const DUP2: u64 = 33;
     pub const PAUSE: u64 = 34;
+    pub const GETITIMER: u64 = 36;
+    pub const ALARM: u64 = 37;
+    pub const SETITIMER: u64 = 38;
     pub const NANOSLEEP: u64 = 35;
     pub const GETPID: u64 = 39;
     pub const EXIT: u64 = 60;
@@ -153,7 +156,9 @@ pub mod nr {
     pub const SETRESGID: u64 = 119;
     pub const GETRESGID: u64 = 120;
     pub const CAPGET: u64 = 125;
+    pub const RT_SIGPENDING: u64 = 127;
     pub const RT_SIGTIMEDWAIT: u64 = 128;
+    pub const RT_SIGSUSPEND: u64 = 130;
     pub const STATFS: u64 = 137;
     pub const FSTATFS: u64 = 138;
     pub const GETPRIORITY: u64 = 140;

@@ -241,6 +241,10 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     child.users = 1;
     child.leader = 0;
     child.pages = 0;
+    // Nothing waits for the child yet, and timers are not inherited.
+    child.pending = kiro::linux::pending::Pending::NONE;
+    child.stopped = false;
+    (child.alarm_at, child.alarm_every) = (0, 0);
     let Some(root) = process::new_root() else {
         super::destroy(at);
         return Err(-ENOMEM);
@@ -391,6 +395,7 @@ fn status(o: Outcome) -> (u32, bool) {
         Outcome::Crashed { name: "divide error", .. } => (8, false),
         Outcome::Crashed { .. } => (11, false),
         Outcome::OutOfMemory | Outcome::Stopped => (9, false),
+        Outcome::Killed(sig) => (sig & 0x7f, false),
     }
 }
 
@@ -399,10 +404,11 @@ pub fn getppid(lx: &Lx) -> i64 {
 }
 
 fn reap(lx: &Lx, pid: Option<u32>, nohang: bool) -> Result<Option<(u32, Outcome)>, i64> {
-    match sched::wait_child(lx.leader, pid, !nohang) {
-        WaitChild::Done(id, o) => Ok(Some((id, o))),
-        WaitChild::Running | WaitChild::Blocked => Ok(None),
-        WaitChild::NoChild => Err(-ECHILD),
+    match sched::wait_child(lx.leader, pid, !nohang, super::signal::interrupted) {
+        None => Err(-EINTR),
+        Some(WaitChild::Done(id, o)) => Ok(Some((id, o))),
+        Some(WaitChild::Running | WaitChild::Blocked) => Ok(None),
+        Some(WaitChild::NoChild) => Err(-ECHILD),
     }
 }
 

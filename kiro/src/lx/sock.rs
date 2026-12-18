@@ -450,7 +450,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 
@@ -468,11 +468,16 @@ fn put_family(lx: &mut Lx, root: u64, addr: u64, alen: u64) -> Result<(), i64> {
     Ok(())
 }
 
-fn wait(id: u8) {
+/// Err(EINTR): a signal came first.
+fn wait(id: u8) -> Result<(), i64> {
+    if super::signal::interrupted() {
+        return Err(-kiro::linux::abi::EINTR);
+    }
     let me = sched::current_slot();
     socks()[id as usize].waiters.add(me);
     sched::block(None);
     socks()[id as usize].waiters.remove(me);
+    Ok(())
 }
 
 /// The compositor sends bytes (and files) to the client socket `id`.
@@ -618,6 +623,9 @@ fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64
         if nonblock {
             return Err(-EAGAIN);
         }
+        if super::signal::interrupted() {
+            return Err(-EINTR);
+        }
         let me = sched::current_slot();
         o.waiters.add(me);
         sched::block(None);
@@ -696,7 +704,7 @@ fn recv_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, flags: u64, files: Opti
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 
@@ -753,6 +761,9 @@ fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags:
                     return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) };
                 }
                 // Wait for the peer to read.
+                if super::signal::interrupted() {
+                    return if done > 0 { Ok(done as i64) } else { Err(-EINTR) };
+                }
                 let me = sched::current_slot();
                 get(p, pg)?.waiters.add(me);
                 sched::block(None);
@@ -827,7 +838,7 @@ fn recv(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, flags: u64, files: 
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 

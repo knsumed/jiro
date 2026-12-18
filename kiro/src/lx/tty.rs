@@ -147,6 +147,9 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
             i.eof = false;
             return Ok(0);
         }
+        if super::signal::interrupted() {
+            return Err(-kiro::linux::abi::EINTR);
+        }
         sched::wait_key();
     }
 }

@@ -268,6 +268,7 @@ impl fmt::Display for Ended {
             Outcome::Crashed { name, rip, .. } => write!(f, "crashed: {} at {:#x}", name, rip),
             Outcome::OutOfMemory => f.write_str("ran out of memory"),
             Outcome::Stopped => f.write_str("stopped"),
+            Outcome::Killed(sig) => write!(f, "killed by signal {}", sig),
         }
     }
 }

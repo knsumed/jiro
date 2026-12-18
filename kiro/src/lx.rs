@@ -64,6 +64,14 @@ pub struct Lx {
     warned: [u64; 8],
     /// What it asked for each signal (`rt_sigaction`), shared by its threads.
     pub actions: [kiro::linux::signal::Action; kiro::linux::signal::NSIG as usize],
+    /// Signals sent to the whole program, waiting for one of its threads.
+    pub pending: kiro::linux::pending::Pending,
+    /// SIGSTOP (or another stop signal) holds it until SIGCONT.
+    pub stopped: bool,
+    /// When its real timer (`alarm`, `setitimer`) rings, in kiro's ms (0:
+    /// off), and again every `alarm_every` ms after (0: once).
+    pub alarm_at: u64,
+    pub alarm_every: u64,
 }
 
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
@@ -106,6 +114,12 @@ fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
 fn all() -> impl Iterator<Item = &'static Lx> {
     // SAFETY: entries in use hold an initialized `Lx`.
     pool().iter().filter(|e| e.1).map(|e| unsafe { &*(e.0 as *const Lx) })
+}
+
+/// Every Linux program's state, with where it is.
+fn all_mut() -> impl Iterator<Item = (u64, &'static mut Lx)> {
+    // SAFETY: as `all`; kiro runs one task at a time.
+    pool().iter().filter(|e| e.1).map(|e| (e.0, unsafe { &mut *(e.0 as *mut Lx) }))
 }
 
 /// Memory pages held by the Linux programs of `group` (forks of one
@@ -349,11 +363,20 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
         // Every register comes from the signal frame.
         nr::RT_SIGRETURN => {
             signal::sigreturn(s, lx, r);
+            // Its mask may let a waiting signal through now.
+            signal::deliver(r, None);
             return;
         }
         nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
         nr::RT_SIGACTION => signal::action(lx, s.root, a),
         nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
+        nr::RT_SIGSUSPEND => signal::suspend(lx, s.root, a),
+        nr::RT_SIGPENDING => signal::pending(lx, s.root, a),
+        nr::RT_SIGTIMEDWAIT => signal::timed_wait(lx, s.root, a),
+        nr::KILL | nr::TKILL | nr::TGKILL => signal::kill(lx, n, a),
+        nr::SETITIMER => signal::itimer(lx, s.root, a[0], a[1], a[2]),
+        nr::GETITIMER => signal::itimer(lx, s.root, a[0], 0, a[1]),
+        nr::ALARM => signal::alarm(lx, a[0]),
         _ => {
             let v = call(s, lx, n, a);
             lx.cwd = s.cwd;
@@ -362,6 +385,22 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     } as u64;
     #[cfg(feature = "lx-trace")]
     let _ = writeln!(Serial, "[{}] {} = {}", sched::current_id(), n, r.rax as i64);
+    if r.rax as i64 == -abi::EPIPE && broken_pipe_signals(n, a) {
+        signal::raise(kiro::linux::pending::SIGPIPE);
+    }
+    signal::deliver(r, Some(n));
+}
+
+/// Does EPIPE from call `n` also send SIGPIPE (not for a socket call
+/// with MSG_NOSIGNAL)?
+fn broken_pipe_signals(n: u64, a: [u64; 6]) -> bool {
+    const MSG_NOSIGNAL: u64 = 0x4000;
+    match n {
+        nr::WRITE | nr::WRITEV | nr::PWRITE64 | nr::PWRITEV | nr::PWRITEV2 => true,
+        nr::SENDTO => a[3] & MSG_NOSIGNAL == 0,
+        nr::SENDMSG => a[2] & MSG_NOSIGNAL == 0,
+        _ => false,
+    }
 }
 
 /// The call and its arguments (and the path it names, if any).
@@ -549,8 +588,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::EXIT_GROUP => proc::exit(s, lx, (a[0] & 0xff) as i64, true),
         nr::FUTEX => result(proc::futex(s, lx, a)),
         nr::PAUSE => {
-            // Until a signal, which ends it: until it is stopped.
-            sched::block(None);
+            while signal::block(None).is_ok() {}
             -abi::EINTR
         }
         nr::SET_TID_ADDRESS => proc::set_tid_address(a[0]),

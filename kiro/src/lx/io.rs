@@ -228,10 +228,11 @@ pub fn unwatch(slot: usize) {
 }
 
 /// Blocks the running task until something it watches changes, or
-/// `until` (kiro's ms).
-pub fn wait(until: Option<u64>) {
-    sched::block(until);
+/// `until` (kiro's ms). Err(EINTR): a signal came first.
+pub fn wait(until: Option<u64>) -> Result<(), i64> {
+    let r = super::signal::block(until);
     unwatch(sched::current_slot());
+    r
 }
 
 /// The earlier of two deadlines.

@@ -279,7 +279,7 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
         }
         watch(lx, id, gen, 0);
         let dl = deadline(lx, id, gen, 0);
-        io::wait(io::earlier(until, dl));
+        io::wait(io::earlier(until, dl))?;
     }
 }
 

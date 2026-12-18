@@ -432,6 +432,9 @@ fn configured() -> Result<(), i64> {
         if sched::now_ms() >= until {
             return Err(-ENETUNREACH);
         }
+        if super::signal::interrupted() {
+            return Err(-EINTR);
+        }
         sched::sleep(20);
     }
     Ok(())
@@ -439,9 +442,10 @@ fn configured() -> Result<(), i64> {
 
 /// The running task waits for socket `id` (and the other end of a
 /// loopback connection) to change, or until `until`.
-fn wait(id: u8, until: Option<u64>) {
+/// Err(EINTR): a signal came first.
+fn wait(id: u8, until: Option<u64>) -> Result<(), i64> {
     watch(id);
-    io::wait(until);
+    io::wait(until)
 }
 
 /// When a call that waits gives up: its timeout from now, if it has one.
@@ -495,7 +499,7 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
     }
     loop {
         match settle(id, gen, sock) {
-            Poll::Pending => wait(id, None),
+            Poll::Pending => wait(id, None)?,
             Poll::Ready(()) => {
                 return match get(id, gen)?.state {
                     State::Net(_) => Ok(0),
@@ -588,7 +592,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
         if until.is_some_and(|u| u <= sched::now_ms()) {
             return Err(-EAGAIN);
         }
-        wait(id, until);
+        wait(id, until)?;
     }
 }
 
@@ -719,7 +723,11 @@ fn tcp_recv(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, 
             None if done > 0 && flags & MSG_WAITALL == 0 => return Ok(done as i64),
             None if nonblock || flags & MSG_DONTWAIT != 0 => return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) },
             None if until.is_some_and(|u| u <= sched::now_ms()) => return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) },
-            None => wait(id, until),
+            None => {
+                if let Err(e) = wait(id, until) {
+                    return if done > 0 { Ok(done as i64) } else { Err(e) };
+                }
+            }
         }
     }
 }
@@ -781,7 +789,11 @@ fn tcp_send(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, 
             Some(n) => done += n,
             None if nonblock => return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) },
             None if until.is_some_and(|u| u <= sched::now_ms()) => return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) },
-            None => wait(id, until),
+            None => {
+                if let Err(e) = wait(id, until) {
+                    return if done > 0 { Ok(done as i64) } else { Err(e) };
+                }
+            }
         }
     }
 }
@@ -869,6 +881,9 @@ fn udp_send(id: u8, gen: u16, nonblock: bool, to: Option<Addr>, data: &[u8]) -> 
             Err(Error::Busy) => {
                 // Datagrams wait for ARP: they go, or are dropped in 3 s.
                 netdev::poll();
+                if super::signal::interrupted() {
+                    return Err(-EINTR);
+                }
                 sched::sleep(10);
             }
             Err(e) => return Err(errno(e)),
@@ -898,7 +913,7 @@ fn udp_recv(id: u8, gen: u16, nonblock: bool, out: &mut [u8], flags: u64) -> Res
         if nonblock || flags & MSG_DONTWAIT != 0 || until.is_some_and(|u| u <= sched::now_ms()) {
             return Err(-EAGAIN);
         }
-        wait(id, until);
+        wait(id, until)?;
     }
 }
 

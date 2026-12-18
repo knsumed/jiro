@@ -41,18 +41,20 @@ core::arch::global_asm!(
     "  iretq",
 );
 
-// The timer stub is the same, and also gives the handler the interrupted
-// frame (rip, cs, ...) so that it knows whether a program was running.
+// The timer stub saves every register, in `Regs` order (r15 lowest), and
+// gives the handler them and the interrupted frame: a Linux thread it
+// interrupted in user mode may get a signal on its way back. Fifteen
+// pushes leave rsp 16-byte aligned for the call.
 core::arch::global_asm!(
     ".global kiro_irq_timer_stub",
     "kiro_irq_timer_stub:",
-    "  push rax", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
-    "  push r8", "  push r9", "  push r10", "  push r11",
+    "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
+    "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
     "  cld",
-    "  lea rdi, [rsp + 72]",
+    "  mov rdi, rsp",
     "  call kiro_irq_timer",
-    "  pop r11", "  pop r10", "  pop r9", "  pop r8",
-    "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
+    "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
     "  iretq",
     "",
     // Spurious IRQ 7: no end of interrupt. Spurious IRQ 15: only the master's.
@@ -93,14 +95,16 @@ pub fn spurious_stubs() -> (u64, u64) {
 }
 
 #[no_mangle]
-extern "C" fn kiro_irq_timer(frame: *const u64) {
+extern "C" fn kiro_irq_timer(regs: &mut crate::arch::syscall64::Regs) {
     pic::eoi();
-    // SAFETY: the stub passes the CPU's interrupt frame: rip, then cs.
-    let cs = unsafe { *frame.add(1) };
+    let cs = regs.cs;
     crate::rng::stir(0, false);
     #[cfg(feature = "lx-sample")]
-    sample(unsafe { *frame }, cs);
+    sample(regs.rip, cs);
     crate::sched::on_tick(cs & 3 == 3);
+    if cs & 3 == 3 {
+        crate::lx::signal::deliver(regs, None);
+    }
 }
 
 /// `lx-sample`: now and then, where the running task is (`[task] @rip`,

@@ -95,11 +95,16 @@ fn wake(w: &mut Slots) {
     }
 }
 
-fn wait_on(id: u8) {
+/// Err(EINTR): a signal came first.
+fn wait_on(id: u8) -> Result<(), i64> {
+    if super::signal::interrupted() {
+        return Err(-kiro::linux::abi::EINTR);
+    }
     let me = sched::current_slot();
     counters()[id as usize].waiters.add(me);
     sched::block(None);
     counters()[id as usize].waiters.remove(me);
+    Ok(())
 }
 
 const LIMIT: u64 = u64::MAX - 1;
@@ -122,7 +127,7 @@ pub fn read_event(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf:
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait_on(id);
+        wait_on(id)?;
     }
 }
 
@@ -144,7 +149,7 @@ pub fn write_event(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait_on(id);
+        wait_on(id)?;
     }
 }
 
@@ -274,7 +279,7 @@ pub fn read_timer(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf:
             return Err(-EAGAIN);
         }
         let until = if t.at == 0 { None } else { Some(t.at) };
-        sched::block(until);
+        super::signal::block(until)?;
     }
 }
 
