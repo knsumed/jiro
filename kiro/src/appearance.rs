@@ -1,14 +1,15 @@
-//! How jiro looks, from `/jiro/system/appearance.txt`: the accent (the red
-//! of the sun, the login, the window dots, the menu and every red line, one
-//! colour for all of them) and the wallpaper, one of jiro's own or a
-//! picture of the user's.
+//! How jiro looks, from `/jiro/system/appearance.txt`: the accent (the rose
+//! of the pictures, the login, the window dots, the menu and every coloured
+//! line, one colour for all of them), the wallpaper, one of jiro's own or a
+//! picture of the user's, and the login's picture.
 //!
 //! ```text
-//! accent e8331c
-//! wallpaper pylon
+//! accent d0778a
+//! wallpaper jiro
+//! login jiro
 //! ```
 //!
-//! or `wallpaper /jiro/home/pictures/sea.png`.
+//! or `wallpaper /jiro/home/pictures/sea.png`, `login wallpaper`.
 
 use crate::gfx::Color;
 
@@ -16,15 +17,17 @@ use crate::gfx::Color;
 mod tests;
 
 pub const PATH: &str = "/jiro/system/appearance.txt";
-/// jiro's own red.
+/// jiro's rose, the accent by default.
+pub const ROSE: Color = 0xd0778a;
+/// The red of jiro's first desktop.
 pub const RED: Color = 0xe8331c;
 
 #[cfg(not(test))]
-static ACCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(RED);
+static ACCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(ROSE);
 
 #[cfg(test)]
 std::thread_local! {
-    static ACCENT: core::cell::Cell<Color> = const { core::cell::Cell::new(RED) };
+    static ACCENT: core::cell::Cell<Color> = const { core::cell::Cell::new(ROSE) };
 }
 
 /// The accent colour now.
@@ -59,7 +62,8 @@ pub fn parse(text: &[u8]) -> Option<Color> {
 }
 
 /// The accents the settings offer: (colour, name).
-pub const ACCENTS: [(Color, &str); 6] = [
+pub const ACCENTS: [(Color, &str); 7] = [
+    (ROSE, "rose"),
     (RED, "red"),
     (0xd99a2b, "amber"),
     (0x5aa85a, "green"),
@@ -71,6 +75,8 @@ pub const ACCENTS: [(Color, &str); 6] = [
 /// The desktop's background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wall {
+    /// jiro's logo and cables, dithered in two colours.
+    Jiro,
     /// The sun, the wires and the pylon.
     Pylon,
     Sun,
@@ -82,7 +88,8 @@ pub enum Wall {
     Picture,
 }
 
-pub const WALLS: [(Wall, &str); 7] = [
+pub const WALLS: [(Wall, &str); 8] = [
+    (Wall::Jiro, "jiro"),
     (Wall::Pylon, "pylon"),
     (Wall::Sun, "sun"),
     (Wall::Wires, "wires"),
@@ -91,6 +98,15 @@ pub const WALLS: [(Wall, &str); 7] = [
     (Wall::Solid, "solid"),
     (Wall::Picture, "picture"),
 ];
+
+/// The login's picture: jiro's own, or the wallpaper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Front {
+    Jiro,
+    Wall,
+}
+
+pub const FRONTS: [(Front, &str); 2] = [(Front::Jiro, "jiro"), (Front::Wall, "wallpaper")];
 
 pub const PICTURE_MAX: usize = 96;
 /// Where the settings look for the user's pictures.
@@ -102,6 +118,7 @@ pub const FILE_MAX: usize = 192;
 pub struct Look {
     pub accent: Color,
     pub wall: Wall,
+    pub login: Front,
     picture: [u8; PICTURE_MAX],
     picture_len: usize,
 }
@@ -114,7 +131,7 @@ impl Default for Look {
 
 impl Look {
     pub const fn new() -> Look {
-        Look { accent: RED, wall: Wall::Pylon, picture: [0; PICTURE_MAX], picture_len: 0 }
+        Look { accent: ROSE, wall: Wall::Jiro, login: Front::Jiro, picture: [0; PICTURE_MAX], picture_len: 0 }
     }
 
     /// The picture's path ("" if none).
@@ -154,6 +171,11 @@ impl Look {
                 look.set_picture(v);
             }
         }
+        for v in text.lines().filter_map(|l| l.trim().strip_prefix("login ")) {
+            if let Some(f) = FRONTS.iter().find(|f| f.1 == v.trim()) {
+                look.login = f.0;
+            }
+        }
         look
     }
 
@@ -170,12 +192,14 @@ impl Look {
         for (i, d) in digits.iter_mut().enumerate() {
             *d = hex[(self.accent >> (20 - 4 * i) & 0xF) as usize];
         }
-        put(core::str::from_utf8(&digits).unwrap_or("e8331c"));
+        put(core::str::from_utf8(&digits).unwrap_or("d0778a"));
         put("\nwallpaper ");
         match self.wall {
             Wall::Picture => put(self.picture()),
-            w => put(WALLS.iter().find(|x| x.0 == w).map_or("pylon", |x| x.1)),
+            w => put(WALLS.iter().find(|x| x.0 == w).map_or("jiro", |x| x.1)),
         }
+        put("\nlogin ");
+        put(FRONTS.iter().find(|x| x.0 == self.login).map_or("jiro", |x| x.1));
         put("\n");
         n
     }
@@ -195,7 +219,7 @@ pub fn wall() -> Wall {
     let i = WALL.load(core::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     let i = WALL.with(|w| w.get());
-    WALLS.get(i as usize).map_or(Wall::Pylon, |w| w.0)
+    WALLS.get(i as usize).map_or(Wall::Jiro, |w| w.0)
 }
 
 pub fn set_wall(w: Wall) {
@@ -204,4 +228,28 @@ pub fn set_wall(w: Wall) {
     WALL.store(i, core::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     WALL.with(|x| x.set(i));
+}
+
+#[cfg(not(test))]
+static FRONT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+std::thread_local! {
+    static FRONT: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The login's picture now.
+pub fn front() -> Front {
+    #[cfg(not(test))]
+    let wall = FRONT.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    let wall = FRONT.with(|f| f.get());
+    if wall { Front::Wall } else { Front::Jiro }
+}
+
+pub fn set_front(f: Front) {
+    #[cfg(not(test))]
+    FRONT.store(f == Front::Wall, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    FRONT.with(|x| x.set(f == Front::Wall));
 }

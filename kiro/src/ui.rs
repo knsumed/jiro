@@ -21,7 +21,7 @@ use kiro::account::{self, Account};
 use kiro::keyboard::Key;
 use kiro::install::{self, Refused, State};
 use kiro::installer::{self, Installer};
-use kiro::login::{self, Login, Power};
+use kiro::login::{self, Click, Login};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
@@ -184,6 +184,8 @@ struct Ui {
     typed_at: usize,
     /// The settings window and what it changes.
     prefs: prefs::Prefs,
+    /// The text session: jyu alone on the screen, no desktop.
+    text: bool,
 }
 
 /// In .bss: `init` fills it and sets UI_SET.
@@ -254,6 +256,7 @@ pub fn init(
         typed_len: 0,
         typed_at: 0,
         prefs: prefs::Prefs::new(),
+        text: false,
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);
@@ -350,6 +353,9 @@ pub fn poll() {
         let Some(p) = ui.mouse.feed(b) else { continue };
         let (x, y) = ui.desktop.pointer;
         moved = true;
+        if ui.text {
+            continue;
+        }
         if ui.gate.is_some() {
             let (x, y) = ((x + p.dx as i32).clamp(0, desktop::w() - 1), (y + p.dy as i32).clamp(0, desktop::h() - 1));
             ui.desktop.pointer = (x, y);
@@ -380,10 +386,8 @@ pub fn poll() {
             let r = ui.desktop.clock_rect();
             ui.desktop.damage(r);
             prefs::tick(ui);
-            match ui.gate {
-                Some(Gate::Login(..)) => ui.desktop.damage(login::clock()),
-                Some(Gate::Installer(..)) => ui.desktop.damage(installer::area()),
-                None => {}
+            if let Some(Gate::Installer(..)) = ui.gate {
+                ui.desktop.damage(installer::area());
             }
         }
     }
@@ -412,7 +416,7 @@ pub fn poll() {
             copy = copy.union(ui.pointer_drawn);
         }
         fb::present(copy);
-        if ui.has_mouse {
+        if ui.has_mouse && !ui.text {
             draw::pointer(&mut fb::front(), px, py);
             ui.pointer_drawn = pointer;
         }
@@ -439,8 +443,58 @@ fn cells_changed(ui: &mut Ui) {
         changed = changed.union(cell_rect(cursor.0.min(HEIGHT - 1), cursor.1.min(WIDTH - 1), 1));
         *cursor_shown = cursor;
     }
-    if !changed.is_empty() {
+    if changed.is_empty() {
+        return;
+    }
+    if ui.text {
+        // In the text session the cells are on the screen, k times larger.
+        let (k, o) = text_frame();
+        let cells = changed.offset(-PAD_X, -PAD_Y);
+        ui.desktop.damage(Rect::new(o.x + cells.x * k, o.y + cells.y * k, cells.w * k, cells.h * k));
+    } else {
         ui.desktop.content_changed(id, changed);
+    }
+}
+
+/// The text session's cells on the screen: how much larger, and where.
+fn text_frame() -> (i32, Rect) {
+    let (cw, ch) = (WIDTH as i32 * CELL_W, HEIGHT as i32 * CELL_H);
+    let k = if desktop::w() >= 2 * cw && desktop::h() >= 2 * ch { 2 } else { 1 };
+    (k, Rect::new((desktop::w() - k * cw) / 2, (desktop::h() - k * ch) / 2, k * cw, k * ch))
+}
+
+/// The text session: jyu's cells on a black screen.
+fn text_screen(c: &mut Canvas, a: &Assets) {
+    let clip = c.clip();
+    c.fill(clip, 0);
+    let (k, o) = text_frame();
+    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    let (cw, ch) = (CELL_W * k, CELL_H * k);
+    for row in 0..HEIGHT {
+        let y = o.y + row as i32 * ch;
+        if y >= clip.bottom() || y + ch <= clip.y {
+            continue;
+        }
+        for col in 0..WIDTH {
+            let x = o.x + col as i32 * cw;
+            if x >= clip.right() || x + cw <= clip.x {
+                continue;
+            }
+            let v = cells[row * WIDTH + col];
+            let (b, attr) = (v as u8, (v >> 8) as u8);
+            c.fill(Rect::new(x, y, cw, ch), colour(attr >> 4));
+            let mut buf = [0u8; 4];
+            let s = if (0x20..0x7F).contains(&b) { (b as char).encode_utf8(&mut buf) } else { " " };
+            if k == 2 {
+                c.text_big(x, y, s, colour(attr & 0xF), &a.font);
+            } else {
+                c.text(x, y, s, colour(attr & 0xF), &a.font);
+            }
+        }
+    }
+    let (row, col) = unsafe { *addr_of_mut!(CURSOR) };
+    if row < HEIGHT && col < WIDTH {
+        c.fill(Rect::new(o.x + col as i32 * cw, o.y + (row as i32 + 1) * ch - 3 * k, cw, 2 * k), 0xffffff);
     }
 }
 
@@ -457,9 +511,13 @@ fn render(ui: &mut Ui, r: Rect) {
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
     };
+    if ui.text {
+        text_screen(&mut back, &ui.assets);
+        return;
+    }
     match &ui.gate {
         Some(Gate::Login(l, _)) => {
-            login::draw(&mut back, &ui.assets, l, status.time, status.date);
+            login::draw(&mut back, &ui.assets, l);
             return;
         }
         Some(Gate::Installer(i, _)) => {
@@ -862,7 +920,7 @@ pub fn key(k: Key) -> bool {
         gate_key(ui, k);
         return true;
     }
-    if k == Key::CtrlC {
+    if k == Key::CtrlC || ui.text {
         return false;
     }
     let Some(id) = ui.desktop.focused() else { return false };
@@ -880,7 +938,12 @@ fn gate_key(ui: &mut Ui, k: Key) {
                 l.clear();
                 if right {
                     crate::serial::write_str("login: ok\n");
+                    let text = l.text_session();
                     open_desktop(ui);
+                    if text {
+                        crate::serial::write_str("login: text session\n");
+                        ui.text = true;
+                    }
                     return;
                 }
                 crate::serial::write_str("login: wrong password\n");
@@ -898,11 +961,19 @@ fn gate_key(ui: &mut Ui, k: Key) {
 
 fn gate_click(ui: &mut Ui, x: i32, y: i32) {
     match &mut ui.gate {
-        Some(Gate::Login(l, _)) => match l.click(x, y) {
-            Some(Power::Restart) => restart(),
-            Some(Power::ShutDown) => shut_down(),
-            None => {}
-        },
+        Some(Gate::Login(l, _)) => {
+            let click = l.click(x, y);
+            if click == Some(Click::Session) {
+                l.toggle_session();
+            }
+            match click {
+                Some(Click::LogIn) => gate_key(ui, Key::Enter),
+                Some(Click::Session) => ui.desktop.damage(login::area()),
+                Some(Click::Restart) => restart(),
+                Some(Click::ShutDown) => shut_down(),
+                None => {}
+            }
+        }
         Some(Gate::Installer(i, _)) => {
             let a = i.click(x, y);
             installer_action(ui, a);
@@ -1038,6 +1109,7 @@ fn log_failure(why: &str) {
 fn open_desktop(ui: &mut Ui) {
     ui.gate = None;
     ui.button = false;
+    prefs::backdrop(ui);
     ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
 }
 

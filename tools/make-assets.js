@@ -3,9 +3,15 @@
 // then width*height bytes (0 = clear, 255 = solid). White on black, so the
 // coverage is the red channel. Run with node; needs Playwright's Chromium.
 // The output is committed: the build does not run this.
+// Also the grey pictures kiro dithers in two colours (the login's and the
+// default wallpaper, drawn by the canvas code of docs/mockups/login-simple
+// and desktop-simple): kiro/assets/<name>.grey = width u16 LE, height u16
+// LE, then a zlib stream of width*height bytes (0 = black, 255 = white).
+// `node tools/make-assets.js login-jiro` makes only the ones named.
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 const out = path.join(__dirname, '..', 'kiro', 'assets');
 const logoSvg = fs.readFileSync(path.join(__dirname, '..', 'docs', 'logo', 'jiro-logo.svg'), 'utf8');
@@ -41,10 +47,61 @@ for (const size of [24, 40, 128]) {
   assets[`logo-${size}`] = logoSvg.replace('<svg ', `<svg width="${size}" height="${size}" `);
 }
 
+// The mockups' pictures, before the dither: 480x300, shades of grey.
+const pictureCode = `
+function logoMask(size){
+  const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
+  g.scale(size/276,size/276);g.translate(-230,-230);g.strokeStyle=g.fillStyle='#fff';g.lineCap=g.lineJoin='round';
+  g.lineWidth=22;g.beginPath();g.arc(368,357,53,0,7);g.stroke();g.clearRect(361.5,390,13,40);
+  [["M298 305 L265 336 Q252 353 265 370 L298 398",20],["M438 305 L471 336 Q484 353 471 370 L438 398",20],["M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5",19],["M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5",19]]
+    .forEach(([p,w])=>{g.lineWidth=w;g.stroke(new Path2D(p))});
+  [[368,357,22],[368,265,13],[260,418,13],[476,418,13]].forEach(([x,y,r])=>{g.beginPath();g.arc(x,y,r,0,7);g.fill()});
+  return c;
+}
+function paint(mask,fill){const c=document.createElement('canvas');c.width=mask.width;c.height=mask.height;const g=c.getContext('2d');g.drawImage(mask,0,0);g.globalCompositeOperation='source-in';g.fillStyle=fill(g,c.width);g.fillRect(0,0,c.width,c.height);return c}
+function lit(stops){return (c,z)=>{const L=c.createLinearGradient(z*.15,0,z*.85,z);stops.forEach(([o,col])=>L.addColorStop(o,col));return L}}
+function picture(glow,cables,logo){
+  const W=480,H=300,s=document.createElement('canvas');s.width=W;s.height=H;const g=s.getContext('2d');
+  g.fillStyle='#000';g.fillRect(0,0,W,H);
+  const r=g.createRadialGradient(glow[0],glow[1],10,glow[0],glow[1],glow[2]);r.addColorStop(0,glow[3]);r.addColorStop(1,'#000');g.fillStyle=r;g.fillRect(0,0,W,H);
+  g.lineCap='butt';
+  cables.forEach(([x1,y1,x2,y2,w,c])=>{g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()});
+  const m=logoMask(logo.size);
+  g.drawImage(paint(m,()=>logo.shade),logo.x+logo.drop,logo.y+logo.drop);
+  g.drawImage(paint(m,lit(logo.stops)),logo.x,logo.y);
+  const px=g.getImageData(0,0,W,H).data,a=[];
+  for(let i=0;i<px.length;i+=4)a.push(Math.round(px[i]*.299+px[i+1]*.587+px[i+2]*.114));
+  return {w:W,h:H,a};
+}`;
+const pictures = {
+  // docs/mockups/login-simple.html
+  'login-jiro': `picture([170,150,230,'#2a2a2a'],
+    [[-30,250,250,-30,7,'#808080'],[-30,268,268,-30,2,'#ffffff'],[40,330,370,0,3,'#9a9a9a'],[230,330,480,80,10,'#7a7a7a'],[250,330,480,100,2,'#e0e0e0'],[330,20,480,-40,5,'#808080']],
+    {size:250,x:46,y:38,drop:18,shade:'#101010',stops:[[0,'#ffffff'],[.38,'#e2e2e2'],[.62,'#808080'],[1,'#1a1a1a']]})`,
+  // docs/mockups/desktop-simple.html
+  'wall-jiro': `picture([380,110,200,'#1e1e1e'],
+    [[170,300,480,-10,6,'#808080'],[188,300,480,8,2,'#ffffff'],[300,300,480,140,9,'#6a6a6a'],[-20,120,140,-20,3,'#8a8a8a']],
+    {size:182,x:294,y:32,drop:14,shade:'#0e0e0e',stops:[[0,'#ffffff'],[.4,'#d8d8d8'],[.65,'#808080'],[1,'#1a1a1a']]})`,
+};
+
+const only = process.argv.slice(2);
+const wanted = (name) => only.length === 0 || only.includes(name);
+
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage();
+  for (const [name, call] of Object.entries(pictures)) {
+    if (!wanted(name)) continue;
+    const data = await page.evaluate((code) => eval(code), `${pictureCode}; ${call}`);
+    const head = Buffer.alloc(4);
+    head.writeUInt16LE(data.w, 0);
+    head.writeUInt16LE(data.h, 2);
+    const z = zlib.deflateSync(Buffer.from(data.a), { level: 9 });
+    fs.writeFileSync(path.join(out, `${name}.grey`), Buffer.concat([head, z]));
+    console.log(`${name}.grey ${data.w}x${data.h}, ${z.length} bytes`);
+  }
   for (const [name, markup] of Object.entries(assets)) {
+    if (!wanted(name)) continue;
     const data = await page.evaluate(async (markup) => {
       const img = new Image();
       img.src = 'data:image/svg+xml;base64,' + btoa(markup);

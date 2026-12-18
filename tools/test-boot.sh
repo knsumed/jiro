@@ -174,6 +174,20 @@ sys.exit(0 if all(abs(a - b) <= 24 for a, b in zip(p, w)) else 1)' "build/$1.ppm
   else echo "FAIL [$1] pixel $2,$3 should be near $4"; ok=0; fi
 }
 
+# colours_in SHOT X Y W H RRGGBB...: every colour shows somewhere in that
+# part of build/SHOT.ppm (jiro's pictures in two colours)
+colours_in() {
+  local shot=$1 x=$2 y=$3 w=$4 h=$5; shift 5
+  if python3 -c '
+import sys
+from PIL import Image
+x, y, w, h = map(int, sys.argv[2:6])
+seen = set(Image.open(sys.argv[1]).convert("RGB").crop((x, y, x + w, y + h)).getdata())
+sys.exit(0 if all(tuple(bytes.fromhex(c)) in seen for c in sys.argv[6:]) else 1)' "build/$shot.ppm" "$x" "$y" "$w" "$h" "$@" 2>/dev/null
+  then echo "PASS [$shot] $* in ${w}x$h at $x,$y"
+  else echo "FAIL [$shot] not all of $* in ${w}x$h at $x,$y"; ok=0; fi
+}
+
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
 boot build/jiro.img normal
 screen_starts normal "jiro"
@@ -224,19 +238,21 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img g
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
 serial_has graphics ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel g-start 640 790 0d0d0d
-pixel g-start 640 764 8a8a8a
-pixel g-start 40 763 e8331c
-pixel g-start 300 57 8a8a8a
-pixel g-start 1045 124 e8331c
-pixel g-menu 200 319 0d0d0d
-pixel g-menu 399 500 8a8a8a
-pixel g-closed-menu 200 319 0d0d0d not
-pixel g-moved 150 157 8a8a8a
-pixel g-moved 300 57 8a8a8a not
+pixel g-start 640 790 181010
+pixel g-start 640 764 5c4848
+pixel g-start 40 763 d0778a
+pixel g-start 300 57 5c4848
+# The wallpaper: jiro's logo and cables in rose and sand on near-black.
+colours_in g-start 970 0 310 760 232323 d0778a c9b98f
+pixel g-start 100 600 232323
+pixel g-menu 200 319 181010
+pixel g-menu 399 500 5c4848
+pixel g-closed-menu 200 319 181010 not
+pixel g-moved 150 157 5c4848
+pixel g-moved 300 57 5c4848 not
 pixel g-gone 400 300 000000 not
-pixel g-gone 150 157 8a8a8a not
-pixel g-back 300 57 8a8a8a
+pixel g-gone 150 157 5c4848 not
+pixel g-back 300 57 5c4848
 pixel g-back 400 300 000000
 serial_has graphics "jsh> cd /jiro/home"
 if grep -q "xyzcd" build/graphics.serial; then echo "FAIL [graphics] a desktop command joined a half-typed line"; ok=0
@@ -249,12 +265,12 @@ serial_has graphics "jsh> go paint"
 pixel g-paint 353 268 000000
 pixel g-paint 370 274 000000
 pixel g-paint 400 200 ffffff
-pixel g-paint 192 122 8a8a8a
+pixel g-paint 192 122 5c4848
 serial_has graphics "paint done"
 pixel g-paint-closed 400 200 ffffff not
 # A window opened 3.5 s after its program started goes behind jyu.
 serial_has graphics "late window 0"
-pixel g-late 312 70 e8331c
+pixel g-late 312 70 d0778a
 serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
@@ -293,30 +309,30 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img ta
   $(mouse 188,782 rclick shot:tb-popup 250,745 click pause1 shot:tb-unpinned \
     600,782 rclick 650,718 click pause1 shot:tb-edit 574,690 click 574,504 click pause1 shot:tb-edit-top \
     898,326 click pause1 shot:tb-top 700,400) $(keys "cat /jiro/system/taskbar.txt")
-pixel tb-popup 175 700 0d0d0d
-pixel tb-popup 170 700 8a8a8a
-pixel tb-unpinned 175 700 0d0d0d not
-pixel tb-edit 640 764 e8331c
-pixel tb-edit 600 450 e8331c
-pixel tb-edit-top 640 35 e8331c
-pixel tb-top 640 10 0d0d0d
-pixel tb-top 640 35 8a8a8a
-pixel tb-top 640 790 0d0d0d not
-pixel tb-top 1279 35 8a8a8a not
+pixel tb-popup 175 700 181010
+pixel tb-popup 170 700 5c4848
+pixel tb-unpinned 175 700 181010 not
+pixel tb-edit 640 764 d0778a
+pixel tb-edit 600 450 d0778a
+pixel tb-edit-top 640 35 d0778a
+pixel tb-top 640 10 181010
+pixel tb-top 640 35 5c4848
+pixel tb-top 640 790 181010 not
+pixel tb-top 1279 35 5c4848 not
 for line in "edge top" "corners rounded" "pinned jyu files edit browser settings"; do
   serial_has taskbar "$line"
 done
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img taskbar2 shot:tb-again \
   $(mouse 600,18 rclick 650,78 click 498,96 click pause1 898,740 click 112,782 pause1 rclick 200,709 pause1 shot:tb-round-popup)
-pixel tb-again 640 10 0d0d0d
-pixel tb-again 640 35 8a8a8a
-pixel tb-again 320 93 8a8a8a
-pixel tb-again 300 93 8a8a8a not
-pixel tb-round-popup 640 764 8a8a8a
-pixel tb-round-popup 150 639 8a8a8a
-pixel tb-round-popup 94 639 8a8a8a not
-pixel tb-round-popup 300 709 d9d9d9
+pixel tb-again 640 10 181010
+pixel tb-again 640 35 5c4848
+pixel tb-again 320 93 5c4848
+pixel tb-again 300 93 5c4848 not
+pixel tb-round-popup 640 764 5c4848
+pixel tb-round-popup 150 639 5c4848
+pixel tb-round-popup 94 639 5c4848 not
+pixel tb-round-popup 300 709 2e2020
 
 # settings: the launcher opens the window (content at 190,97, 900x594).
 # The accent goes blue, the wallpaper becomes a picture from
@@ -325,23 +341,25 @@ pixel tb-round-popup 300 709 d9d9d9
 cp build/graphics-disk.img build/settings-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings \
-  $(mouse 302,782 click pause1 shot:set-appearance 702,207 click pause1 shot:set-blue \
-    931,376 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
+  $(mouse 302,782 click pause1 shot:set-appearance 736,207 click pause1 shot:set-blue \
+    931,407 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
     596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
     290,537 click pause1 shot:set-about)
 serial_has settings "settings: open"
-serial_has settings "settings: accent 3a7bd5, wallpaper pylon"
+serial_has settings "settings: accent 3a7bd5, wallpaper jiro"
 serial_has settings "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
 serial_has settings "settings: accent 3a7bd5, wallpaper /jiro/home/pictures/dusk.jpg"
-pixel set-appearance 190 97 0d0d0d
-pixel set-appearance 210 140 d9d9d9
-pixel set-appearance 200 84 e8331c
+pixel set-appearance 190 97 181010
+pixel set-appearance 210 140 b39a8e
+pixel set-appearance 200 84 d0778a
 pixel set-blue 200 84 3a7bd5
+# The wallpaper follows the accent: blue in place of rose.
+colours_in set-blue 1150 0 130 700 232323 3a7bd5 c9b98f
 pixel_near set-picture 100 560 de7a48
-pixel set-taskbar 640 10 0d0d0d
-pixel set-taskbar 640 35 8a8a8a
-pixel set-drivers 640 790 0d0d0d
-pixel set-drivers 210 333 d9d9d9
+pixel set-taskbar 640 10 181010
+pixel set-taskbar 640 35 5c4848
+pixel set-drivers 640 790 181010
+pixel set-drivers 210 333 b39a8e
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings2 shot:set-again
 serial_has settings2 "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
@@ -362,7 +380,7 @@ printf 'accent e8331c\nwallpaper /jiro/home/pictures/huge.bmp\n' > build/huge-ro
 rm -f build/huge-disk.img
 jfs/target/release/mkjfs build/huge-disk.img build/huge-root >/dev/null
 turns=""
-for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,376 click pause1 931,376 click pause1"; done
+for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,407 click pause1 931,407 click pause1"; done
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/huge-disk.img boot build/jiro.img settings-huge \
   $(mouse 302,782 click pause1 $turns)
@@ -387,9 +405,9 @@ serial_has uefi "screen: 1280x800"
 serial_has uefi "disk: in memory, 61 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
-pixel uefi 640 764 8a8a8a
-pixel uefi 300 57 8a8a8a
-pixel uefi 40 763 e8331c
+pixel uefi 640 764 5c4848
+pixel uefi 300 57 5c4848
+pixel uefi 40 763 d0778a
 if grep -q "kiro panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
 # iso-cd, iso-usb: build/jiro.iso as a CD and as a USB stick (xHCI), with
@@ -400,7 +418,7 @@ for how in cd usb; do
   serial_has "iso-$how" "jiro-boot (UEFI)"
   serial_has "iso-$how" "disk: in memory, 61 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-  pixel "iso-$how" 640 764 8a8a8a
+  pixel "iso-$how" 640 764 5c4848
 done
 
 # usb: no PS/2 controller at all; keys and the mouse come through xHCI.
@@ -409,7 +427,7 @@ BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-
   boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
 serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel usb-menu 200 319 0d0d0d
+pixel usb-menu 200 319 181010
 
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).
@@ -910,13 +928,18 @@ printf 'accent 3a7bd5\n' > build/login-root/jiro/system/appearance.txt
 rm -f build/login-disk.img
 jfs/target/release/mkjfs build/login-disk.img build/login-root >/dev/null
 cp build/login-disk.img build/login-text-disk.img
+cp build/login-disk.img build/login-session-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img login shot:login-box \
   $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "jiro-test") pause4 \
   $(keys "run peek" "cat /jiro/system/account.txt" "jfetch") shot:login-jfetch $(mouse 40,780 click shot:login-menu)
-pixel login-box 640 183 3a7bd5
-pixel login-wrong 512 354 3a7bd5
-pixel login-box 512 354 d9d9d9
+# The panel on the right; the picture in two colours (blue for rose).
+pixel login-box 830 230 2a1a1a
+pixel login-box 820 400 5c4848
+pixel login-box 850 380 8f7b76
+pixel login-box 860 440 b39a8e
+colours_in login-box 0 0 800 700 232323 3a7bd5 c9b98f
+pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
 serial_has login "cat: the account file is private"
@@ -924,7 +947,7 @@ serial_has login "pao@jiro"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
 else echo "PASS [login] jfetch shows only the name"; fi
-pixel login-menu 200 319 0d0d0d
+pixel login-menu 200 319 181010
 if grep -q "wrongpass" build/login.serial; then echo "FAIL [login] the password reached jsh"; ok=0
 else echo "PASS [login] the password never reaches jsh"; fi
 # shellcheck disable=SC2046
@@ -936,6 +959,16 @@ n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
 else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
 serial_has login-text "jiro login: pao"
+# login-session: "Session: desktop >" turns to jyu alone, the password goes
+# in and the Log in button is clicked: jyu fills the screen, no desktop.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-session-disk.img boot build/jiro.img login-session \
+  $(mouse 860,515 click shot:login-session-text j i r o minus t e s t 1000,450 click pause4) $(keys "help") shot:login-session
+serial_has login-session "login: ok"
+serial_has login-session "login: text session"
+serial_has login-session "jsh> help"
+pixel login-session 640 790 181010 not
+pixel login-session 5 5 000000
 
 # partition: the disk of an installed jiro, an MBR with the EFI partition
 # and jfs from sector 34816 (the login disk's files); kiro finds the jfs
@@ -985,8 +1018,8 @@ serial_has install "installer: starting"
 serial_has install "region: uk Europe/Paris"
 serial_has install "installer: region saved"
 serial_has install "installer: done"
-pixel install-disk 912 478 e8331c
-pixel install-done 912 478 e8331c
+pixel install-disk 912 478 d0778a
+pixel install-done 912 478 d0778a
 if grep -q "jiro-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
 else echo "PASS [install] the password stays out of the log"; fi
 # shellcheck disable=SC2046
@@ -998,7 +1031,7 @@ serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
 serial_has installed "paint.jx"
-pixel installed-login 640 183 e8331c
+pixel installed-login 830 230 2a1a1a
 # shellcheck disable=SC2046
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
@@ -1013,7 +1046,7 @@ BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/sm
   boot build/jiro.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 p a o ret
 serial_has install-small "installer: ata0, 32 MiB"
 serial_has install-small "region: fr UTC"
-pixel install-small 912 478 333333
+pixel install-small 912 478 3d3030
 if grep -q "installer: starting" build/install-small.serial; then echo "FAIL [install-small] it started"; ok=0
 else echo "PASS [install-small] nothing starts"; fi
 

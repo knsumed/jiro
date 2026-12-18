@@ -1,12 +1,15 @@
-//! The login screen of docs/mockups/login.html: the account's name, the
-//! password field, restart and shut down, the clock, over the wallpaper.
-//! What it shows and what keys and clicks do; kiro's ui checks the
-//! password and draws it.
+//! The login screen of docs/mockups/login-simple.html: jiro's picture in
+//! two colours with glyphs falling across it, and on the right a small
+//! panel: the account's name, the password, Log in, the session (the
+//! desktop or jyu alone), reboot and shut down. What it shows and what
+//! keys and clicks do; kiro's ui checks the password and draws it.
 
 use crate::account::{MAX_NAME, MAX_PASSWORD};
-use crate::desktop::draw::{self, accent, Assets, BLACK, DIM, LINE, PANEL, TEXT, TEXT_BRIGHT, WHITE};
-use crate::desktop::h;
-use crate::gfx::{Canvas, Rect, CELL_H, CELL_W};
+use crate::appearance::{front, Front};
+use crate::desktop::dither::{BG, SAND};
+use crate::desktop::draw::{self, accent, Assets, DIM, LINE, TEXT, TEXT_BRIGHT};
+use crate::desktop::{h, w};
+use crate::gfx::{blend, Canvas, Color, Rect, CELL_H, CELL_W};
 use crate::keyboard::Key;
 
 #[cfg(test)]
@@ -14,16 +17,34 @@ mod tests;
 
 /// After a wrong password, keys are ignored for this long.
 pub const WAIT_MS: u64 = 2000;
-pub const PANEL_W: i32 = 320;
-pub const PANEL_H: i32 = 252;
-const FIELD_X: i32 = 32;
-const FIELD_Y: i32 = 170;
-const FIELD_W: i32 = PANEL_W - 64;
-const FIELD_H: i32 = 34;
+pub const PANEL_W: i32 = 372;
+pub const PANEL_H: i32 = 368;
+const PAD: i32 = 30;
+const FIELD_H: i32 = 42;
+const USER_Y: i32 = 106;
+const FIELD_Y: i32 = 160;
+const BUTTON_Y: i32 = 214;
+const MESSAGE_Y: i32 = 268;
+const SESSION_Y: i32 = 294;
+const POWER_Y: i32 = 324;
 const DOT_STEP: i32 = 8;
 
+/// The panel's colours.
+pub const PANEL: Color = 0x2a1a1a;
+pub const FIELD: Color = 0x392928;
+/// The password field's border: it always has the keys.
+pub const FOCUS: Color = 0x8f7b76;
+pub const BUTTON: Color = 0xb39a8e;
+pub const BUTTON_TEXT: Color = 0x2a1b1b;
+const LINK: Color = 0xcdbfb5;
+const PLACEHOLDER: Color = 0x8c7d77;
+
+/// What a click on the screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Power {
+pub enum Click {
+    LogIn,
+    /// The other session: the desktop, or jyu alone.
+    Session,
     Restart,
     ShutDown,
 }
@@ -36,6 +57,7 @@ pub struct Login {
     len: usize,
     wrong: bool,
     wait_until: u64,
+    text: bool,
 }
 
 impl Login {
@@ -50,6 +72,7 @@ impl Login {
             len: 0,
             wrong: false,
             wait_until: 0,
+            text: false,
         };
         let n = name.unwrap_or("").as_bytes();
         let n = &n[..n.len().min(MAX_NAME)];
@@ -72,6 +95,15 @@ impl Login {
 
     pub fn is_damaged(&self) -> bool {
         self.damaged
+    }
+
+    /// The session asked for is jyu alone, in text.
+    pub fn text_session(&self) -> bool {
+        self.text
+    }
+
+    pub fn toggle_session(&mut self) {
+        self.text = !self.text;
     }
 
     /// A key at `now` (ms). True when Enter asks to check the password,
@@ -113,130 +145,182 @@ impl Login {
         self.wait_until = now.saturating_add(WAIT_MS);
     }
 
-    pub fn click(&self, x: i32, y: i32) -> Option<Power> {
+    pub fn click(&self, x: i32, y: i32) -> Option<Click> {
         let [restart, shut] = buttons();
-        if restart.contains(x, y) {
-            Some(Power::Restart)
-        } else if shut.contains(x, y) {
-            Some(Power::ShutDown)
-        } else {
-            None
+        [(log_in(), Click::LogIn), (session(), Click::Session), (restart, Click::Restart), (shut, Click::ShutDown)]
+            .into_iter()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|(_, c)| c)
+    }
+}
+
+/// The panel, on the right, as the mockup puts it.
+pub fn panel() -> Rect {
+    Rect::new(w() - draw::sx(100) - PANEL_W, (h() - PANEL_H) / 2, PANEL_W, PANEL_H)
+}
+
+/// What a key changes.
+pub fn area() -> Rect {
+    panel()
+}
+
+fn row(y: i32, h: i32) -> Rect {
+    let p = panel();
+    Rect::new(p.x + PAD, p.y + y, PANEL_W - 2 * PAD, h)
+}
+
+pub fn user_field() -> Rect {
+    row(USER_Y, FIELD_H)
+}
+
+pub fn field() -> Rect {
+    row(FIELD_Y, FIELD_H)
+}
+
+pub fn log_in() -> Rect {
+    row(BUTTON_Y, FIELD_H)
+}
+
+/// "Session: desktop >": a click takes the other one.
+pub fn session() -> Rect {
+    let r = row(SESSION_Y, 22);
+    Rect::new(r.x, r.y, 22 * CELL_W, r.h)
+}
+
+/// Reboot and shut down.
+pub fn buttons() -> [Rect; 2] {
+    let r = row(POWER_Y, 22);
+    [Rect::new(r.x, r.y, 6 * CELL_W + 4, r.h), Rect::new(r.x + 9 * CELL_W, r.y, 9 * CELL_W + 4, r.h)]
+}
+
+/// The note at the bottom left: where the picture comes from.
+pub fn note() -> Rect {
+    Rect::new(draw::sx(24), h() - draw::sy(20) - 22, 57 * CELL_W + 16, 22)
+}
+
+/// The glyphs' columns: where they start in the mockup's 1440x900, how
+/// many, and how bright (out of 100).
+const COLUMNS: usize = 44;
+const GLYPHS: &[u8] = b"0123456789abcdefghjkmnpqrstuvwxyz@%&#/\\=<>{}[]*+?!;:~^";
+
+/// Glyphs falling at a slant across the picture, as the mockup's are at
+/// one moment: the same every time.
+pub fn rain(c: &mut Canvas, a: &Assets) {
+    let mut seed = 0x6a69_726fu32;
+    let mut next = |n: u32| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed % n
+    };
+    // The mockup turns its columns by -0.52 rad about the screen's middle.
+    const COS: i32 = 868;
+    const SIN: i32 = 497;
+    for i in 0..COLUMNS as i32 {
+        let x0 = -300 + i * 50 + next(24) as i32;
+        let y0 = next(1300) as i32 - 100;
+        let n = 7 + next(13) as i32;
+        let bright = 60 + next(40) as i32;
+        for k in 0..n {
+            let (dx, dy) = (x0 - 720, y0 - k * 26 - 450);
+            let x = 720 + (dx * COS + dy * SIN) / 1000;
+            let y = 450 + (dy * COS - dx * SIN) / 1000;
+            let (x, y) = (draw::sx(x) - CELL_W / 2, draw::sy(y) - CELL_H / 2);
+            let glyph = GLYPHS[next(GLYPHS.len() as u32) as usize];
+            if !Rect::new(x, y, CELL_W, CELL_H).intersect(c.clip()).is_empty() {
+                let colour = if k == 0 {
+                    0xefe6cf
+                } else {
+                    blend(BG, SAND, (bright * (100 - 70 * k / n) * 255 / 10000) as u8)
+                };
+                let mut buf = [0u8; 4];
+                c.text(x, y, (glyph as char).encode_utf8(&mut buf), colour, &a.font);
+            }
         }
     }
 }
 
-/// The box, centred where the mockup puts it.
-pub fn panel() -> Rect {
-    Rect::new(draw::sx(720) - PANEL_W / 2, draw::sy(206), PANEL_W, PANEL_H)
-}
-
-/// The box with its shadow and the buttons under it: what a key changes.
-pub fn area() -> Rect {
-    let p = panel();
-    Rect::new(p.x, p.y, p.w + 6, p.h + 6).union(buttons()[0]).union(buttons()[1])
-}
-
-pub fn field() -> Rect {
-    let p = panel();
-    Rect::new(p.x + FIELD_X, p.y + FIELD_Y, FIELD_W, FIELD_H)
-}
-
-/// Restart and shut down, under the box.
-pub fn buttons() -> [Rect; 2] {
-    let p = panel();
-    let y = p.y + 264;
-    [Rect::new(p.x + 52, y, 100, 26), Rect::new(p.x + 168, y, 110, 26)]
-}
-
-/// The clock at the bottom left (time and the day).
-pub fn clock() -> Rect {
-    Rect::new(draw::sx(28), h() - draw::sy(28) - 56, 40 * CELL_W, 56)
-}
-
-/// The day of the week of a date of the Gregorian calendar.
-pub fn weekday(y: u32, m: u32, d: u32) -> &'static str {
-    const NAMES: [&str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
-    const T: [u32; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
-    if !(1..=12).contains(&m) {
-        return "";
+/// The picture behind the panel, inside the canvas's clip: jiro's (from
+/// its screen-sized copy, if there is one) or the wallpaper.
+pub fn backdrop(c: &mut Canvas, a: &Assets) {
+    if front() == Front::Wall {
+        draw::wallpaper(c, a);
+        return;
     }
-    let y = if m < 3 { y.saturating_sub(1) } else { y };
-    NAMES[((y + y / 4 - y / 100 + y / 400 + T[m as usize - 1] + d) % 7) as usize]
-}
-
-/// The day of "2026-12-16", or "" if it is not such a date.
-pub fn weekday_of(date: &str) -> &'static str {
-    let mut parts = date.split('-').map(|p| p.parse::<u32>().ok());
-    match (parts.next().flatten(), parts.next().flatten(), parts.next().flatten()) {
-        (Some(y), Some(m), Some(d)) if (1..=31).contains(&d) => weekday(y, m, d),
-        _ => "",
+    match a.backdrop(true) {
+        Some(px) => c.image(0, 0, w(), h(), px),
+        None => {
+            draw::paint_dithered(c, a.login_grey, None, Rect::new(0, 0, w(), h()));
+            rain(c, a);
+        }
     }
 }
 
-fn centred(c: &mut Canvas, cx: i32, y: i32, s: &str, color: u32, a: &Assets, big: bool) {
-    let cw = if big { 2 * CELL_W } else { CELL_W };
-    let x = cx - s.len() as i32 * cw / 2;
-    if big {
-        c.text_2x(x, y, s, color, &a.font);
-    } else {
-        c.text(x, y, s, color, &a.font);
-    }
+fn centred(c: &mut Canvas, r: Rect, s: &str, colour: Color, a: &Assets) {
+    let x = r.x + (r.w - s.len() as i32 * CELL_W) / 2;
+    c.text(x, r.y + (r.h - CELL_H) / 2, s, colour, &a.font);
 }
 
 /// Draws the screen inside the canvas's clip.
-pub fn draw(c: &mut Canvas, a: &Assets, l: &Login, time: &str, date: &str) {
-    draw::wallpaper(c, a);
+pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
+    backdrop(c, a);
+    let n = note();
+    c.fill(n, 0x140e0e);
+    let x = c.text(n.x + 8, n.y + 3, "picture: ", 0xb9aaa1, &a.font);
+    let (which, rest) = match front() {
+        Front::Jiro => ("jiro", " - yours to change in settings > appearance"),
+        Front::Wall => ("the wallpaper", " - see settings > appearance"),
+    };
+    let x = c.text(x, n.y + 3, which, SAND, &a.font);
+    c.text(x, n.y + 3, rest, 0xb9aaa1, &a.font);
+
     let p = panel();
-    c.fill_alpha(Rect::new(p.x + 6, p.bottom(), p.w, 6), BLACK, 153);
-    c.fill_alpha(Rect::new(p.right(), p.y + 6, 6, p.h - 6), BLACK, 153);
     c.fill(p, PANEL);
     c.frame(p, LINE);
-    c.fill(Rect::new(p.x, p.y, p.w, 2), accent());
-    let cx = p.x + p.w / 2;
-    c.mask(cx - 20, p.y + 34, &a.logo_40, WHITE, 255);
+    c.text_big(p.x + PAD, p.y + PAD, "jiro", TEXT_BRIGHT, &a.font);
+    c.text(p.x + PAD, p.y + 72, "written from the first byte", DIM, &a.font);
+
+    let u = user_field();
+    c.fill(u, FIELD);
     let name = if l.damaged { "jiro" } else { l.name() };
-    centred(c, cx, p.y + 88, name, WHITE, a, true);
-    c.text(p.x + FIELD_X, p.y + 148, ">password", DIM, &a.font);
+    c.text(u.x + 12, u.y + (u.h - CELL_H) / 2, name, DIM, &a.font);
 
     let f = field();
-    c.fill(f, BLACK);
-    c.frame(f, if l.wrong || l.damaged { accent() } else { TEXT });
+    c.fill(f, FIELD);
+    c.frame(f, if l.wrong || l.damaged { accent() } else { FOCUS });
     // The dots, the last ones if they do not all fit, then the cursor.
-    let room = ((f.w - 20 - 10) / DOT_STEP) as usize;
+    let room = ((f.w - 24 - 10) / DOT_STEP) as usize;
     let shown = l.len.min(room);
-    let mut x = f.x + 10;
+    let mut x = f.x + 12;
     let mid = f.y + f.h / 2;
     for _ in 0..shown {
         c.fill(Rect::new(x + 2, mid - 2, 4, 4), TEXT_BRIGHT);
         x += DOT_STEP;
     }
+    if l.len == 0 && !l.damaged {
+        c.text(f.x + 22, mid - CELL_H / 2, "Password", PLACEHOLDER, &a.font);
+    }
     if !l.damaged {
-        c.fill(Rect::new(x + 1, mid - 8, 9, 16), WHITE);
+        c.fill(Rect::new(x + 1, mid - 8, 2, 16), TEXT);
     }
 
-    let hint_y = p.y + 214;
-    if l.damaged {
-        c.fill(Rect::new(p.x + FIELD_X, hint_y + 5, 6, 6), accent());
-        c.text(p.x + FIELD_X + 14, hint_y, "account file damaged", accent(), &a.font);
+    let b = log_in();
+    c.fill(b, BUTTON);
+    centred(c, b, "Log in", BUTTON_TEXT, a);
+
+    let message = if l.damaged {
+        "account file damaged"
     } else if l.wrong {
-        c.fill(Rect::new(p.x + FIELD_X, hint_y + 5, 6, 6), accent());
-        c.text(p.x + FIELD_X + 14, hint_y, "wrong password", accent(), &a.font);
-        c.text(f.right() - 9 * CELL_W, hint_y, "try again", DIM, &a.font);
+        "wrong password, try again"
     } else {
-        c.text(p.x + FIELD_X, hint_y, "enter to log in", DIM, &a.font);
-        c.text(f.right() - 9 * CELL_W, hint_y, "us qwerty", DIM, &a.font);
-    }
+        ""
+    };
+    c.text(p.x + PAD, p.y + MESSAGE_Y, message, accent(), &a.font);
 
+    let s = session();
+    let label = if l.text { "Session: jyu (text) >" } else { "Session: desktop >" };
+    c.text(s.x, s.y + 3, label, LINK, &a.font);
     let [restart, shut] = buttons();
-    c.mask(restart.x + 2, restart.y + 6, &a.restart, LINE, 255);
-    c.text(restart.x + 22, restart.y + 5, "restart", DIM, &a.font);
-    c.mask(shut.x + 2, shut.y + 6, &a.shutdown, accent(), 255);
-    c.text(shut.x + 22, shut.y + 5, "shut down", DIM, &a.font);
-
-    let k = clock();
-    c.text_2x(k.x, k.y, time, TEXT, &a.font);
-    let day = weekday_of(date);
-    let x = c.text(k.x, k.y + 2 * CELL_H + 8, day, DIM, &a.font);
-    let x = if day.is_empty() { k.x } else { x + CELL_W };
-    c.text(x, k.y + 2 * CELL_H + 8, date, DIM, &a.font);
+    c.text(restart.x, restart.y + 3, "Reboot", LINK, &a.font);
+    c.text(shut.x, shut.y + 3, "Shut down", LINK, &a.font);
 }

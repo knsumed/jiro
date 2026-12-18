@@ -1,10 +1,13 @@
 //! The settings window on the desktop: kiro::settings draws it and says
 //! what a click changes; here the change is made, saved, and shown.
-//! Also the wallpaper picture: read, decoded and scaled to the screen.
+//! Also the wallpaper picture: read, decoded and scaled to the screen; and
+//! jiro's own pictures, unpacked and dithered once at the screen's size.
 
 use core::fmt::Write;
 
-use kiro::appearance::{self, Look, Wall, PICTURES};
+use kiro::appearance::{self, Front, Look, Wall, PICTURES};
+use kiro::desktop::dither;
+use kiro::desktop::draw::Backdrop;
 use kiro::desktop::{Kind, Owner};
 use kiro::fs::Path;
 use kiro::gfx::{Canvas, Color, Rect};
@@ -60,6 +63,8 @@ pub struct Prefs {
     note: Option<&'static str>,
     /// The screen-sized picture: (address, pages).
     picture: Option<(u64, u64)>,
+    /// The screen-sized copy of jiro's dithered picture.
+    backdrop: Option<(u64, u64)>,
 }
 
 impl Prefs {
@@ -74,6 +79,7 @@ impl Prefs {
             n_pictures: 0,
             note: None,
             picture: None,
+            backdrop: None,
         }
     }
 }
@@ -86,6 +92,8 @@ pub fn init(ui: &mut Ui) {
     ui.prefs.look = look;
     appearance::set_accent(look.accent);
     appearance::set_wall(look.wall);
+    appearance::set_front(look.login);
+    unpack_pictures(ui);
     if look.wall == Wall::Picture {
         let mut path = [0u8; appearance::PICTURE_MAX];
         let p = look.picture();
@@ -93,9 +101,51 @@ pub fn init(ui: &mut Ui) {
         let p = core::str::from_utf8(&path[..p.len()]).unwrap_or("");
         if let Err(why) = load_picture(ui, p) {
             log_picture(p, why);
-            appearance::set_wall(Wall::Pylon);
+            appearance::set_wall(Wall::Jiro);
         }
     }
+    backdrop(ui);
+}
+
+/// jiro's own pictures, unpacked into frames kept for good.
+fn unpack_pictures(ui: &mut Ui) {
+    let ((lw, lh), (ww, wh)) = (dither::size(dither::LOGIN), dither::size(dither::WALL));
+    let Some(f) = Frames::take((lw * lh + ww * wh) as u64) else { return };
+    let f = core::mem::ManuallyDrop::new(f);
+    let (login, wall) = f.bytes(lw * lh + ww * wh).split_at_mut(lw * lh);
+    ui.assets.login_grey = dither::unpack(dither::LOGIN, login);
+    ui.assets.wall_grey = dither::unpack(dither::WALL, wall);
+}
+
+/// Dithers the picture the screen shows (the login's, or the jiro
+/// wallpaper) once into its screen-sized copy, in the accent now.
+pub fn backdrop(ui: &mut Ui) {
+    ui.assets.backdrop = None;
+    let login = matches!(ui.gate, Some(super::Gate::Login(..)));
+    let shown = if login { appearance::front() == Front::Jiro } else { appearance::wall() == Wall::Jiro };
+    if !shown {
+        return;
+    }
+    let (sw, sh) = (kiro::desktop::w(), kiro::desktop::h());
+    let n = sw as usize * sh as usize;
+    let f = match ui.prefs.backdrop {
+        Some((at, pages)) => Frames { at, pages },
+        None => match Frames::take(n as u64 * 4) {
+            Some(f) => {
+                ui.prefs.backdrop = Some((f.at, f.pages));
+                f
+            }
+            None => return,
+        },
+    };
+    let f = core::mem::ManuallyDrop::new(f);
+    let mut c = Canvas::new(f.colours(n), sw as usize, sh as usize);
+    if login {
+        kiro::login::backdrop(&mut c, &ui.assets);
+    } else {
+        kiro::desktop::draw::paint_wall(&mut c, &ui.assets, Wall::Jiro, Rect::new(0, 0, sw, sh));
+    }
+    ui.assets.backdrop = Some(Backdrop { login, accent: appearance::accent(), px: f.colours(n) });
 }
 
 fn log_picture(path: &str, why: &str) {
@@ -346,6 +396,8 @@ fn set_look(ui: &mut Ui, look: Look) {
     ui.prefs.look = look;
     appearance::set_accent(look.accent);
     appearance::set_wall(look.wall);
+    appearance::set_front(look.login);
+    backdrop(ui);
     let mut out = [0u8; appearance::FILE_MAX];
     let n = look.write(&mut out);
     if disk::files().write(appearance::PATH, &out[..n]).is_err() {
