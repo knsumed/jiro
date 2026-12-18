@@ -224,6 +224,7 @@ pub fn unwatch(slot: usize) {
     sock::ended(slot);
     inet::ended(slot);
     event::ended(slot);
+    epoll::ended(slot);
 }
 
 /// Blocks the running task until something it watches changes, or

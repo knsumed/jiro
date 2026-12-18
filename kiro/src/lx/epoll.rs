@@ -8,6 +8,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{EBADF, EEXIST, EFAULT, EINVAL, ELOOP, EMFILE, ENOENT, ENOMEM, EPERM};
 use kiro::linux::fds::Fd;
+use kiro::tasks::Slots;
 
 use super::io::{self, Seen};
 use super::mem::user;
@@ -44,10 +45,13 @@ struct Ep {
     used: bool,
     gen: u16,
     list: [Entry; ENTRIES],
+    /// Tasks waiting on the list: an entry added or armed again while
+    /// they wait must wake them (they watch only the files it had).
+    waiters: Slots,
 }
 
 const FREE: Entry = Entry { fd: -1, events: 0, data: 0, last: 0, stamp: 0 };
-static mut EPS: [Ep; MAX] = [Ep { used: false, gen: 0, list: [FREE; ENTRIES] }; MAX];
+static mut EPS: [Ep; MAX] = [Ep { used: false, gen: 0, list: [FREE; ENTRIES], waiters: Slots::EMPTY }; MAX];
 
 fn eps() -> &'static mut [Ep; MAX] {
     unsafe { &mut *addr_of_mut!(EPS) }
@@ -69,7 +73,7 @@ pub fn create(lx: &mut Lx, flags: u64) -> Result<i64, i64> {
     let id = eps().iter().position(|e| !e.used).ok_or(-ENOMEM)?;
     let e = &mut eps()[id];
     let gen = e.gen.wrapping_add(1);
-    *e = Ep { used: true, gen, list: [FREE; ENTRIES] };
+    *e = Ep { used: true, gen, list: [FREE; ENTRIES], waiters: Slots::EMPTY };
     lx.fds.open(Fd::Epoll { id: id as u8, gen }, flags & CLOEXEC != 0).ok_or_else(|| {
         io::collect();
         -EMFILE
@@ -117,10 +121,12 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
         (ADD, None) => {
             let free = e.list.iter().position(|x| x.fd < 0).ok_or(-ENOMEM)?;
             e.list[free] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
+            wake(e);
             Ok(0)
         }
         (MOD, Some(i)) => {
             e.list[i] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
+            wake(e);
             Ok(0)
         }
         (DEL, Some(i)) => {
@@ -129,6 +135,22 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
         }
         (MOD | DEL, None) => Err(-ENOENT),
         _ => Err(-EINVAL),
+    }
+}
+
+/// Those waiting on list `e` look at it again (it has a new entry, or one
+/// armed again, which may be ready already). Not `io::changed`: that
+/// would give the other edge-triggered entries a spare event.
+fn wake(e: &mut Ep) {
+    for slot in e.waiters.iter() {
+        sched::wake_slot(slot);
+    }
+}
+
+/// The task in `slot` waits on no list anymore.
+pub fn ended(slot: usize) {
+    for e in eps().iter_mut() {
+        e.waiters.remove(slot);
     }
 }
 
@@ -196,6 +218,7 @@ pub fn watch(lx: &mut Lx, id: u8, gen: u16, depth: u32) {
         return;
     }
     let Some(e) = get(id, gen) else { return };
+    e.waiters.add(sched::current_slot());
     let list = e.list;
     for x in list.iter().filter(|x| x.fd >= 0) {
         if let Some(f) = lx.fds.get(x.fd as i64).copied() {

@@ -10,6 +10,7 @@ use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{inside, MemRegion, IMAGE, PAGE};
 
 use crate::arch::ata::Ata;
+use kiro::sectors::{Cache, SLOTS};
 
 const RAM_FRAMES: usize = 128;
 const SECTORS_PER_FRAME: u32 = (PAGE as usize / SECTOR) as u32;
@@ -86,8 +87,8 @@ impl Disk for Drive {
 
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => a.read(lba, buf).map_err(|_| Error::Io),
-            Drive::Part { ata, start, sectors } => ata.read(in_part(*start, *sectors, lba)?, buf).map_err(|_| Error::Io),
+            Drive::Ata(a) => cached_read(a, lba, buf),
+            Drive::Part { ata, start, sectors } => cached_read(ata, in_part(*start, *sectors, lba)?, buf),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
@@ -103,8 +104,8 @@ impl Disk for Drive {
 
     fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => a.write(lba, buf).map_err(|_| Error::Io),
-            Drive::Part { ata, start, sectors } => ata.write(in_part(*start, *sectors, lba)?, buf).map_err(|_| Error::Io),
+            Drive::Ata(a) => cached_write(a, lba, buf),
+            Drive::Part { ata, start, sectors } => cached_write(ata, in_part(*start, *sectors, lba)?, buf),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
@@ -122,6 +123,61 @@ impl Disk for Drive {
         match self {
             Drive::Ata(a) | Drive::Part { ata: a, .. } => a.flush().map_err(|_| Error::Io),
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
+        }
+    }
+}
+
+/// The ATA disk's sectors read lately (kiro has one ATA disk): reading a
+/// sector by PIO costs much more than a copy, and programs read their files
+/// a page at a time, each read walking the path from the root again.
+static mut CACHE: Cache = Cache::new();
+/// Where the cached sectors' bytes live (identity-mapped frames; 0: none).
+static CACHE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Takes the frames for the cache, if there are enough (else no cache).
+fn make_cache(frames: &mut FrameAllocator) {
+    let pages = (SLOTS * SECTOR) as u64 / PAGE;
+    if let Some(at) = frames.alloc_contiguous(pages) {
+        CACHE_AT.store(at, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: at boot, before any task; only these functions use CACHE.
+        unsafe { (*addr_of_mut!(CACHE)).set_len(SLOTS) };
+    }
+}
+
+/// The bytes of cache slot `s`.
+fn slot(s: usize) -> *mut u8 {
+    (CACHE_AT.load(core::sync::atomic::Ordering::Relaxed) + (s * SECTOR) as u64) as *mut u8
+}
+
+fn cached_read(ata: &Ata, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    // SAFETY: kiro runs one task at a time and never switches in the middle
+    // of a disk call; the slot is inside the cache's frames.
+    let cache = unsafe { &mut *addr_of_mut!(CACHE) };
+    if let Some(s) = cache.find(lba) {
+        unsafe { core::ptr::copy_nonoverlapping(slot(s), buf.as_mut_ptr(), SECTOR) };
+        return Ok(());
+    }
+    ata.read(lba, buf).map_err(|_| Error::Io)?;
+    if let Some(s) = cache.take(lba) {
+        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
+    }
+    Ok(())
+}
+
+fn cached_write(ata: &Ata, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    // SAFETY: as in `cached_read`.
+    let cache = unsafe { &mut *addr_of_mut!(CACHE) };
+    match ata.write(lba, buf) {
+        Ok(()) => {
+            if let Some(s) = cache.take(lba) {
+                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
+            }
+            Ok(())
+        }
+        Err(_) => {
+            // What the disk holds now is not known.
+            cache.forget(lba);
+            Err(Error::Io)
         }
     }
 }
@@ -247,7 +303,11 @@ pub fn mount(
         let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
         return (slot.write(volume), how);
     }
-    let (volume, how) = match Ata::detect() {
+    let ata = Ata::detect();
+    if ata.is_some() {
+        make_cache(frames);
+    }
+    let (volume, how) = match ata {
         None => (ram(frames), Mounted::NoDisk),
         Some(ata) => match Volume::mount(Drive::Ata(ata), table(frames)) {
             Ok(v) => (v, Mounted::Disk),

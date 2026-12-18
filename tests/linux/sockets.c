@@ -233,6 +233,49 @@ static void edges(void) {
     printf("sockets: edges ok\n");
 }
 
+// A file added to a list, or an entry armed again, while another thread
+// already waits on the list: the waiter hears of it at once (glycin's
+// reactor waits while its main thread adds the loader's socket).
+static int late_ep;
+static int late_got;
+static void *late_waiter(void *x) {
+    struct epoll_event out[4];
+    late_got = epoll_wait(late_ep, out, 4, 5000);
+    return x;
+}
+static long ms_now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+static void late_entry(int ep, int op, int fd, struct epoll_event *e, const char *what) {
+    pthread_t t;
+    late_ep = ep;
+    late_got = -2;
+    long start = ms_now();
+    if (pthread_create(&t, NULL, late_waiter, NULL) != 0) fail("late thread");
+    usleep(100 * 1000); // the waiter is blocked by now
+    if (epoll_ctl(ep, op, fd, e) != 0) fail(what);
+    pthread_join(t, NULL);
+    if (late_got != 1 || ms_now() - start > 3000) {
+        printf("sockets: %s: waiter got %d after %ld ms\n", what, late_got, ms_now() - start);
+        exit(1);
+    }
+}
+static void late_entries(void) {
+    int p[2], ep = epoll_create1(0);
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0 || write(p[1], "x", 1) != 1) fail("late pair");
+    struct epoll_event e = {.events = EPOLLIN | EPOLLONESHOT, .data.u64 = 7}, out[4];
+    late_entry(ep, EPOLL_CTL_ADD, p[0], &e, "added while waiting");
+    // Given once (one-shot): off until armed again.
+    if (epoll_wait(ep, out, 4, 0) != 0) fail("one-shot given twice");
+    late_entry(ep, EPOLL_CTL_MOD, p[0], &e, "armed while waiting");
+    close(p[0]);
+    close(p[1]);
+    close(ep);
+    printf("sockets: late entries ok\n");
+}
+
 int main(void) {
     // A pair, both ways, and the end when one side closes.
     int sv[2];
@@ -390,5 +433,6 @@ int main(void) {
     printf("sockets: guards ok (closed while sending: %s)\n", guards(ep));
     packets();
     edges();
+    late_entries();
     return 0;
 }
