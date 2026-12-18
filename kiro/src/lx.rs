@@ -374,6 +374,12 @@ fn trace_call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) {
     };
     let name = path.and_then(|p| mem::cstr(lx, s.root, p, 200).ok()).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
     let _ = writeln!(Serial, "[{}] {}({:#x}, {:#x}, {:#x}) {}", sched::current_id(), n, a[0], a[1], a[2], name);
+    // What a program says on stdout or stderr, even through a pipe.
+    if n == nr::WRITE && (a[0] == 1 || a[0] == 2) {
+        if let Some(b) = mem::user(lx, s.root, a[1], a[2].min(300), false) {
+            let _ = writeln!(Serial, "  says {:?}", core::str::from_utf8(b).unwrap_or("(not text)"));
+        }
+    }
     if n == nr::SENDMSG {
         if let Some(h) = mem::user(lx, s.root, a[1], 56, false) {
             let w = |k: usize| u64::from_le_bytes(h[k..k + 8].try_into().unwrap());
