@@ -35,6 +35,11 @@ lr=build/root/jiro/linux
 mkdir -p $lr/lib $lr/usr/lib $lr/usr/share/licences $lr/tmp $lr/etc
 cp /usr/lib/x86_64-linux-musl/libc.so $lr/lib/ld-musl-x86_64.so.1
 cp /usr/share/doc/musl/copyright $lr/usr/share/licences/musl.txt
+# Who the user is, for programs that look it up (getpwuid, getgrouplist:
+# D-Bus libraries check their peer this way). kiro gives every Linux
+# program the user and group 1000.
+printf 'root:x:0:0:root:/root:/sbin/nologin\njiro:x:1000:1000:jiro:/jiro/home:/bin/sh\n' > $lr/etc/passwd
+printf 'root:x:0:\njiro:x:1000:\n' > $lr/etc/group
 # Wayland: libwayland-client and two of weston's programs, from the Alpine
 # packages pinned in tools/wayland.lock (fetched by tools/update-wayland.sh;
 # without network the disk goes without them).
