@@ -309,6 +309,7 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let kind = match (shared, file) {
         (Some((mem, gen, ro)), _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
         (None, Some(path)) => Kind::File { file: super::mapped::id(&path).ok_or(-ENOMEM)?, base: at.wrapping_sub(off) },
+        (None, None) if private_mem.is_some() || fl & MAP_SHARED != 0 => Kind::Kept,
         (None, None) => Kind::Anon,
     };
     lx.vmas.add(at, len, prot, kind).map_err(vma_err)?;
@@ -364,9 +365,10 @@ pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     Ok(old as i64)
 }
 
-/// `madvise`. `MADV_DONTNEED` and `MADV_FREE` let the pages go: the next
-/// touch finds zeros, or the file, or the memfd's page again, as Linux
-/// (allocators such as mozjemalloc count on those zeros). Other advice
+/// `madvise`. `MADV_DONTNEED` and `MADV_FREE` let the pages of private
+/// anonymous memory go: the next touch finds zeros, as Linux (allocators
+/// such as mozjemalloc count on them). Pages that must keep their bytes
+/// stay (images, files, memfds, copies, shared memory). Other advice
 /// changes nothing here.
 pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Result<i64, i64> {
     const DONTNEED: u64 = 4;
@@ -382,7 +384,16 @@ pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Resu
         return Err(-ENOMEM);
     }
     if advice == DONTNEED || advice == FREE {
-        free_pages(lx, root, addr, len);
+        let end = addr + len;
+        let mut at = addr;
+        while at < end {
+            let Some(v) = lx.vmas.find(at) else { break };
+            let to = v.end.min(end);
+            if matches!(v.kind, Kind::Anon | Kind::Brk | Kind::Stack) {
+                free_pages(lx, root, at, to - at);
+            }
+            at = to;
+        }
         flush();
     }
     Ok(0)

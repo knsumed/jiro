@@ -12,6 +12,9 @@ pub enum Kind {
     Image,
     /// `mmap`.
     Anon,
+    /// `mmap` with bytes that must stay (a private copy of a memfd, or
+    /// shared anonymous memory): `MADV_DONTNEED` keeps them.
+    Kept,
     Stack,
     /// `brk`.
     Brk,

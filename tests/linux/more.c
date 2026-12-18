@@ -122,8 +122,16 @@ int main(void) {
     if (ms == MAP_FAILED) return fail("madvise memfd map");
     ms[0] = 'k';
     if (madvise(ms, 4096, MADV_DONTNEED) != 0 || ms[0] != 'k') return fail("madvise shared");
+    char *mp = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, mfd, 0);
+    if (mp == MAP_FAILED || madvise(mp, 4096, MADV_DONTNEED) != 0 || mp[0] != 'k') return fail("madvise private memfd");
+    munmap(mp, 4096);
     munmap(ms, 4096);
     close(mfd);
+    char *sa = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (sa == MAP_FAILED) return fail("madvise shared anon map");
+    sa[5] = 9;
+    if (madvise(sa, 4096, MADV_DONTNEED) != 0 || sa[5] != 9) return fail("madvise shared anon");
+    munmap(sa, 4096);
     // epoll_wait may ask far more events than are ready (glib asks 1024).
     static struct epoll_event evs[1024];
     int ep = epoll_create1(0);
