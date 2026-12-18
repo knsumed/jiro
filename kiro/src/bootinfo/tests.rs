@@ -44,3 +44,21 @@ fn flags_say_what_is_there() {
     let e = parse(&block(0, 1920, 1080, 1920, 0));
     assert_eq!((e.fb, e.files), (None, None));
 }
+
+fn kumi(magic: u32, option: u32) -> [u8; 8] {
+    let mut b = [0u8; 8];
+    b[0..4].copy_from_slice(&magic.to_le_bytes());
+    b[4..8].copy_from_slice(&option.to_le_bytes());
+    b
+}
+
+#[test]
+fn the_kumi_option_is_read() {
+    assert_eq!(&kumi(KUMI_MAGIC, 0)[..4], b"KUMI");
+    assert_eq!(start(&kumi(KUMI_MAGIC, 0)), Start::Normal);
+    assert_eq!(start(&kumi(KUMI_MAGIC, 1)), Start::Text);
+    assert_eq!(start(&kumi(KUMI_MAGIC, 2)), Start::Safe);
+    assert_eq!(start(&kumi(KUMI_MAGIC, 3)), Start::Check);
+    assert_eq!(start(&kumi(KUMI_MAGIC, 9)), Start::Normal, "unknown");
+    assert_eq!(start(&kumi(0, 1)), Start::Normal, "no block");
+}

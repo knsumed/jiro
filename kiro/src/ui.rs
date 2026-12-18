@@ -182,6 +182,8 @@ struct Ui {
     typed_at: usize,
     /// The settings window and what it changes.
     prefs: prefs::Prefs,
+    /// kumi's text mode: jyu's cells fill the screen, no desktop.
+    text: bool,
 }
 
 /// In .bss: `init` fills it and sets UI_SET.
@@ -205,13 +207,15 @@ fn ui() -> Option<&'static mut Ui> {
 /// or the adapter); `text` is the boot log so far, when it is in the VGA
 /// text buffer (`None`: it is already in `screen`'s cells). Returns
 /// (graphics on, mouse found). With graphics on, the boot log goes on in
-/// `screen`: the VGA text buffer is gone.
+/// `screen`: the VGA text buffer is gone. `text_only`: jyu's cells on the
+/// whole screen, and no desktop (kumi's text mode).
 pub fn init(
     frames: &mut FrameAllocator,
     ram: &[kiro::memory::MemRegion],
     given: Option<kiro::bootinfo::Framebuffer>,
     text: Option<&Screen>,
     gate: Option<Gate>,
+    text_only: bool,
 ) -> (bool, bool) {
     if let Some(text) = text {
         // SAFETY: nothing else uses CELLS yet.
@@ -220,7 +224,7 @@ pub fn init(
     if !fb::init(frames, ram, given) {
         return (false, false);
     }
-    let has_mouse = ps2mouse::init();
+    let has_mouse = !text_only && ps2mouse::init();
     if has_mouse {
         crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
     }
@@ -230,7 +234,7 @@ pub fn init(
     if let Ok(n) = disk::files().read(kiro::taskbar::PATH, 0, &mut saved) {
         desktop.set_bar(kiro::taskbar::Config::parse(&saved[..n]));
     }
-    let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
+    let jyu = if text_only { None } else { desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H) };
     let now = rtc::now();
     let ui = Ui {
         gate,
@@ -252,6 +256,7 @@ pub fn init(
         typed_len: 0,
         typed_at: 0,
         prefs: prefs::Prefs::new(),
+        text: text_only,
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);
@@ -320,7 +325,7 @@ fn type_for_jsh(ui: &mut Ui, s: &str) {
 
 /// When `poll` wants to run again, merged with `other`.
 pub fn next_due(other: Option<u64>) -> Option<u64> {
-    let Some(ui) = ui() else {
+    let Some(ui) = ui().filter(|ui| !ui.text) else {
         return other;
     };
     let mut due = ui.next_clock;
@@ -342,6 +347,10 @@ pub fn poll() {
         while irq::next_mouse_byte().is_some() {}
         return;
     };
+    if ui.text {
+        while irq::next_mouse_byte().is_some() {}
+        return text_poll(ui);
+    }
     let now = sched::now_ms();
     let mut moved = false;
     while let Some(b) = irq::next_mouse_byte() {
@@ -414,6 +423,51 @@ pub fn poll() {
             draw::pointer(&mut fb::front(), px, py);
             ui.pointer_drawn = pointer;
         }
+    }
+}
+
+/// Text mode: draws the cells that changed (and the cursor), twice their
+/// size when the screen has room, in the middle of a black screen.
+fn text_poll(ui: &mut Ui) {
+    let (w, h) = (desktop::w(), desktop::h());
+    let big = w >= 2 * WIDTH as i32 * CELL_W && h >= 2 * HEIGHT as i32 * CELL_H;
+    let k = if big { 2 } else { 1 };
+    let (x0, y0) = ((w - k * WIDTH as i32 * CELL_W) / 2, (h - k * HEIGHT as i32 * CELL_H) / 2);
+    let mut back = fb::back();
+    let mut changed = ui.pending;
+    if !changed.is_empty() {
+        back.fill(changed, 0x000000);
+        unsafe { (*addr_of_mut!(SHOWN)).fill(0) };
+        ui.pending = Rect::EMPTY;
+    }
+    let (cells, shown) = unsafe { (&*addr_of_mut!(CELLS), &mut *addr_of_mut!(SHOWN)) };
+    let (cursor, cursor_shown) = unsafe { (*addr_of_mut!(CURSOR), &mut *addr_of_mut!(CURSOR_SHOWN)) };
+    for (i, &v) in cells.iter().enumerate() {
+        let (row, col) = (i / WIDTH, i % WIDTH);
+        let at_cursor = (row, col) == cursor || (row, col) == *cursor_shown;
+        if v == shown[i] && !(at_cursor && cursor != *cursor_shown) {
+            continue;
+        }
+        shown[i] = v;
+        let r = Rect::new(x0 + col as i32 * CELL_W * k, y0 + row as i32 * CELL_H * k, CELL_W * k, CELL_H * k);
+        back.fill(r, colour((v >> 12) as u8));
+        let ch = v as u8;
+        let mut buf = [0u8; 4];
+        let s = if (0x20..0x7F).contains(&ch) { (ch as char).encode_utf8(&mut buf) } else { " " };
+        let fg = colour((v >> 8) as u8);
+        if big {
+            back.text_2x(r.x, r.y, s, fg, &ui.assets.font);
+        } else {
+            back.text(r.x, r.y, s, fg, &ui.assets.font);
+        }
+        if (row, col) == cursor {
+            back.fill(Rect::new(r.x, r.bottom() - 3 * k, r.w, 2 * k), 0xffffff);
+        }
+        changed = changed.union(r);
+    }
+    *cursor_shown = cursor;
+    if !changed.is_empty() {
+        fb::present(changed);
     }
 }
 
@@ -643,7 +697,7 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
 /// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
 /// window's id (made to fit the screen; `wl_show` tells the size).
 pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
-    let ui = ui()?;
+    let ui = ui().filter(|ui| !ui.text)?;
     let title = if reserved_title(title) || title.trim().is_empty() { "app" } else { title };
     let slot = ui.apps.iter().position(|a| a.is_none())?;
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
@@ -733,7 +787,7 @@ fn reserved_title(title: &str) -> bool {
 /// started the program a moment ago.
 pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let Some(ui) = ui() else { return false };
-    if app_of_task(ui, task).is_some() || reserved_title(title) {
+    if ui.text || app_of_task(ui, task).is_some() || reserved_title(title) {
         return false;
     }
     let Some((w, h)) = ui.desktop.app_size(w, h) else { return false };

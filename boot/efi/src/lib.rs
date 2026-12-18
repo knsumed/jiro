@@ -1,7 +1,9 @@
 //! The parts of jiro-boot for UEFI that are plain computation, tested on
 //! the host: the memory map kiro gets, the check that the memory kiro
-//! lives in is free, and the choice of screen mode.
+//! lives in is free, the choice of screen mode, and kumi, the boot menu.
 #![cfg_attr(not(test), no_std)]
+
+pub mod kumi;
 
 /// kiro's boot info: magic, count, then up to `MAX_REGIONS` regions.
 pub const BOOT_INFO: u64 = 0x5000;

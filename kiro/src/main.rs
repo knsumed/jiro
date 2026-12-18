@@ -32,6 +32,7 @@ use core::fmt::Write;
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::paging::{PageTables, WRITABLE};
 use kiro::memory::{MemRegion, PAGE, USABLE};
+use kiro::bootinfo::Start;
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 const VGA: *mut u16 = 0xB8000 as *mut u16;
@@ -82,6 +83,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::idt::load();
 
     let extra = boot_extra(boot_info);
+    let start = boot_start(boot_info);
     // On UEFI there is no VGA text buffer: the log waits in RAM cells until
     // the desktop shows them.
     let mut log = Log(if extra.fb.is_some() { ui::screen((0, 0)) } else { screen() });
@@ -91,6 +93,12 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if extra.flags & kiro::bootinfo::UEFI != 0 {
         let _ = writeln!(log, "boot: UEFI");
     }
+    let _ = match start {
+        Start::Normal => Ok(()),
+        Start::Text => writeln!(log, "kumi: text mode"),
+        Start::Safe => writeln!(log, "kumi: safe mode"),
+        Start::Check => writeln!(log, "kumi: check the disk"),
+    };
 
     let regions = memory_map(boot_info);
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
@@ -165,6 +173,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         disk::Mounted::BadTable => writeln!(log, "disk: damaged file table{}", memory_only),
         disk::Mounted::Unreadable => writeln!(log, "disk: read error{}", memory_only),
     };
+    if start == Start::Check {
+        disk::check(&mut log);
+    }
     process::init(frames, tables);
     arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
     let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a; Linux programs with syscall)");
@@ -196,7 +207,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     // The account, if this jiro has one: then no one gets past the login
     // without its password.
     let account = read_account(installed);
+    let text = start == Start::Text;
     let gate = match &account {
+        // In text mode jyu asks for the password, and there is no installer.
+        _ if text => None,
         Some(a) => {
             let name = a.as_ref().ok().map(|a| a.name());
             Some(ui::Gate::Login(kiro::login::Login::new(name), a.ok()))
@@ -214,12 +228,18 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         None => None,
     };
     let in_cells = extra.fb.is_some();
-    let graphics = ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0), gate);
+    // Text mode: VGA text, or on a framebuffer jyu's cells alone (no desktop).
+    let graphics = if text && !in_cells {
+        (false, false)
+    } else {
+        ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0), gate, text)
+    };
     if graphics.0 && !in_cells {
         log.0 = ui::screen(log.0.position());
     }
     let (w, h) = kiro::desktop::size();
     let _ = match graphics {
+        (true, _) if text => writeln!(log, "screen: text 80x25 on {}x{}", w, h),
         (true, true) if arch::ps2mouse::four_bytes() => writeln!(log, "screen: {}x{}\nmouse: PS/2 with a wheel", w, h),
         (true, true) => writeln!(log, "screen: {}x{}\nmouse: PS/2", w, h),
         (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", w, h),
@@ -270,13 +290,13 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         core::arch::asm!("mov rax, qword ptr [0]", out("rax") _, options(nostack));
     }
 
-    hajime::boot(&mut log);
+    hajime::boot(&mut log, start == Start::Safe);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);
     let mut jyu = term::Jyu::new();
     match account {
         // In text mode jyu asks for the password itself.
-        Some(a) if !graphics.0 => jyu.lock(a.ok()),
+        Some(a) if !graphics.0 || text => jyu.lock(a.ok()),
         _ => jyu.prompt(),
     }
     // Task 0: jsh. It sleeps while it waits for keys, and programs run.
@@ -308,6 +328,16 @@ fn boot_extra(boot_info: u64) -> kiro::bootinfo::Extra {
         core::ptr::copy_nonoverlapping((boot_info + kiro::bootinfo::OFFSET) as *const u8, b.as_mut_ptr(), b.len());
     }
     kiro::bootinfo::parse(&b)
+}
+
+/// The entry chosen in kumi (a normal start if jiro-boot wrote none).
+fn boot_start(boot_info: u64) -> Start {
+    let mut b = [0u8; 8];
+    // SAFETY: below 1 MiB, identity-mapped, written by jiro-boot.
+    unsafe {
+        core::ptr::copy_nonoverlapping((boot_info + kiro::bootinfo::KUMI_OFFSET) as *const u8, b.as_mut_ptr(), b.len());
+    }
+    kiro::bootinfo::start(&b)
 }
 
 fn memory_map(boot_info: u64) -> &'static [MemRegion] {

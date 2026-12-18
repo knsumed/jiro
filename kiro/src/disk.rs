@@ -306,3 +306,23 @@ fn ram(frames: &mut FrameAllocator) -> Files {
     }
     v
 }
+
+/// kumi's "check the disk": every file read back from the disk, the
+/// unreadable ones named; reported to `out`.
+pub fn check(out: &mut impl core::fmt::Write) {
+    let mut bad = 0;
+    let scan = files().scan(|path| {
+        if bad < 10 {
+            let _ = writeln!(out, "check: cannot read {}", path);
+        }
+        bad += 1;
+    });
+    let _ = match scan {
+        Ok(s) if s.unreadable == 0 => {
+            writeln!(out, "check: {} files, {} folders, {} KiB read: all readable", s.files, s.folders, s.sectors / 2)
+        }
+        Ok(s) => writeln!(out, "check: {} files, {} folders: {} cannot be read", s.files, s.folders, s.unreadable),
+        Err(Error::Io) => writeln!(out, "check: the file table cannot be read"),
+        Err(_) => writeln!(out, "check: the file table is damaged"),
+    };
+}
