@@ -398,6 +398,24 @@ pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     Ok(old as i64)
 }
 
+/// `mincore(addr, len, vec)`: one byte per page, 1 if it is in memory
+/// now (0: it appears when touched). Every page must be in an area.
+pub fn mincore(lx: &mut Lx, root: u64, addr: u64, len: u64, vec: u64) -> Result<i64, i64> {
+    let len = page_up(len).ok_or(-ENOMEM)?;
+    if addr % PAGE != 0 {
+        return Err(-EINVAL);
+    }
+    if !in_user(addr, len.max(PAGE)) || (len > 0 && !in_areas(lx, addr, len)) {
+        return Err(-ENOMEM);
+    }
+    let pages = len / PAGE;
+    let out = user(lx, root, vec, pages, true).ok_or(-kiro::linux::abi::EFAULT)?;
+    for (k, b) in out.iter_mut().enumerate() {
+        *b = mapped(root, addr + k as u64 * PAGE) as u8;
+    }
+    Ok(0)
+}
+
 /// `madvise`. `MADV_DONTNEED` and `MADV_FREE` let the pages of private
 /// anonymous memory go: the next touch finds zeros, as Linux (allocators
 /// such as mozjemalloc count on them). Pages that must keep their bytes

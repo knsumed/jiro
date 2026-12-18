@@ -230,6 +230,29 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
     Ok(id as i64)
 }
 
+/// `clone3(args, size)`, as glibc starts threads: `clone` with the
+/// arguments in a `struct clone_args` (the stack given by its base and
+/// size). Nothing past `tls` is taken (no pidfd, set_tid or cgroup).
+pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
+    const CLONE_PIDFD: u64 = 0x1000;
+    if a[1] < 64 || a[1] > 4096 {
+        return Err(-EINVAL);
+    }
+    let b = user(lx, s.root, a[0], a[1], false).ok_or(-EFAULT)?;
+    let w = |k: usize| u64::from_le_bytes(b[k * 8..k * 8 + 8].try_into().unwrap());
+    // `pidfd` (field 1) only counts with CLONE_PIDFD; glibc fills it anyway.
+    let (flags, child_tid, parent_tid, exit_signal, stack, stack_size, tls) = (w(0), w(2), w(3), w(4), w(5), w(6), w(7));
+    // What it asks past what kiro keeps must be zero.
+    if b[64..].iter().any(|&x| x != 0) || flags & CLONE_PIDFD != 0 || exit_signal > 64 || flags & 0xff != 0 {
+        return Err(-EINVAL);
+    }
+    if (stack == 0) != (stack_size == 0) {
+        return Err(-EINVAL);
+    }
+    let top = if stack == 0 { 0 } else { stack.checked_add(stack_size).ok_or(-EINVAL)? };
+    clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0])
+}
+
 /// A new process: a copy of the calling one, with every page copied.
 /// The copy goes on with stack `stack` (0: the caller's).
 pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>) -> Result<i64, i64> {

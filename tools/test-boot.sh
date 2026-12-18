@@ -733,6 +733,15 @@ tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/linux-root && cp -r build/root build/linux-root
 lp=build/linux-root/jiro/home/linux
 mkdir -p "$lp" && cp build/linux-tests/* "$lp/"
+# glibc programs: ours, and Ubuntu's bash, ls and grep from the host.
+if [ -d build/glibc-root ]; then
+  cp -r build/glibc-root/. build/linux-root/jiro/linux/
+  for b in /bin/bash /bin/ls /usr/bin/grep; do cp "$b" "$lp/"; done
+  for l in libtinfo.so.6 libselinux.so.1 libpcre2-8.so.0; do
+    cp -L "/lib/x86_64-linux-gnu/$l" build/linux-root/jiro/linux/lib/x86_64-linux-gnu/
+  done
+  cp tests/linux/glibc/gnu.sh "$lp/"
+fi
 for f in lxcall xmm; do nasm -f bin -i tests/hostile/ -o "$lp/$f.jx" "tests/hostile/$f.asm"; done
 # A dynamic program whose loader is not there.
 python3 -c '
@@ -793,6 +802,21 @@ if [ "$n" = 2 ]; then echo "PASS [linux-procs] no task left behind"
 else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok=0; fi
 serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
 if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
+
+# linux-gnu: programs built against glibc (the GNU C library) as most
+# Linux programs are, with the host's glibc loader and libc.so.6: our
+# test, then Ubuntu's bash running a script that uses ls and grep.
+if [ -d build/glibc-root ]; then
+  # shellcheck disable=SC2046
+  BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-gnu $(keys "cd linux" "run gnu") pause5 \
+    $(keys "run bash gnu.sh") pause20 $(keys "tasks")
+  for line in "gnu: glibc 2.39, argc=1" "gnu: ok" "bash: 5." "1 2 3" "grep counted 1" "ld-linux-x86-64.so.2" \
+    "status 3" "trapped USR1" "subshell 4" "bash: ok"; do
+    serial_has linux-gnu "$line"
+  done
+  if grep -qF "not supported" build/linux-gnu.serial; then echo "FAIL [linux-gnu] a call is missing"; ok=0
+  else echo "PASS [linux-gnu] no missing call"; fi
+fi
 
 # wayland: Linux programs with windows on the desktop, through kiro's
 # compositor and the real libwayland-client (tools/update-wayland.sh): a

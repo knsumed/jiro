@@ -357,6 +357,7 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     trace_call(s, lx, n, a);
     r.rax = match n {
         nr::CLONE => result(proc::clone(s, lx, r, a)),
+        nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, a)),
@@ -582,6 +583,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MUNMAP => result(mem::munmap(lx, root, a[0], a[1])),
         nr::MPROTECT => result(mem::mprotect(lx, root, a[0], a[1], a[2])),
         nr::MADVISE => result(mem::madvise(lx, root, a[0], a[1], a[2])),
+        nr::MINCORE => result(mem::mincore(lx, root, a[0], a[1], a[2])),
         nr::MREMAP => result(mem::mremap(lx, root, a)),
 
         nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),

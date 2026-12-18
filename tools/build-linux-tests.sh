@@ -29,4 +29,14 @@ if rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-mus
     cargo build --release --quiet --target x86_64-unknown-linux-musl)
   cp tests/linux/rust/target/x86_64-unknown-linux-musl/release/rusty "$out/rusty"
 fi
+# Programs built against glibc, as most Linux programs are, with the
+# host's glibc (its loader and libc.so.6) in a tree for the disk's Linux
+# root, GLIBC (default build/glibc-root). glibc is LGPL: it stays in build/.
+glibc=${2:-build/glibc-root}
+if [ -f /lib64/ld-linux-x86-64.so.2 ] && command -v gcc >/dev/null; then
+  gcc -O2 -Wall -pthread -o "$out/gnu" tests/linux/glibc/gnu.c
+  rm -rf "$glibc" && mkdir -p "$glibc/lib64" "$glibc/lib/x86_64-linux-gnu"
+  cp -L /lib64/ld-linux-x86-64.so.2 "$glibc/lib64/"
+  cp -L /lib/x86_64-linux-gnu/libc.so.6 "$glibc/lib/x86_64-linux-gnu/"
+fi
 echo "built the Linux test programs in $out"

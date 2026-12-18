@@ -159,6 +159,7 @@ pub mod nr {
     pub const RT_SIGPENDING: u64 = 127;
     pub const RT_SIGTIMEDWAIT: u64 = 128;
     pub const RT_SIGSUSPEND: u64 = 130;
+    pub const CLONE3: u64 = 435;
     pub const STATFS: u64 = 137;
     pub const FSTATFS: u64 = 138;
     pub const GETPRIORITY: u64 = 140;
