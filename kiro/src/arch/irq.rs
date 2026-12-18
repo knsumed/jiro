@@ -98,7 +98,21 @@ extern "C" fn kiro_irq_timer(frame: *const u64) {
     // SAFETY: the stub passes the CPU's interrupt frame: rip, then cs.
     let cs = unsafe { *frame.add(1) };
     crate::rng::stir(0, false);
+    #[cfg(feature = "lx-trace")]
+    sample(unsafe { *frame }, cs);
     crate::sched::on_tick(cs & 3 == 3);
+}
+
+/// `lx-trace`: now and then, where the running task is (`[task] @rip`,
+/// `k` in kiro), to see what a program that makes no calls is doing.
+#[cfg(feature = "lx-trace")]
+fn sample(rip: u64, cs: u64) {
+    use core::fmt::Write;
+    static TICKS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if TICKS.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % 97 == 0 {
+        let mode = if cs & 3 == 3 { "" } else { "k" };
+        let _ = writeln!(crate::serial::Serial, "[{}] @{}{:#x}", crate::sched::current_id(), mode, rip);
+    }
 }
 
 /// Queues a keyboard byte (set 1 scancode), from the PS/2 interrupt or
