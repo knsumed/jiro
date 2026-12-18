@@ -303,11 +303,7 @@ pub fn mount(
         let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
         return (slot.write(volume), how);
     }
-    let ata = Ata::detect();
-    if ata.is_some() {
-        make_cache(frames);
-    }
-    let (volume, how) = match ata {
+    let (volume, how) = match Ata::detect() {
         None => (ram(frames), Mounted::NoDisk),
         Some(ata) => match Volume::mount(Drive::Ata(ata), table(frames)) {
             Ok(v) => (v, Mounted::Disk),
@@ -324,6 +320,10 @@ pub fn mount(
             Err(_) => (ram(frames), Mounted::BadTable),
         },
     };
+    // The cache only for a disk in use (it may stay empty if memory is short).
+    if matches!(how, Mounted::Disk | Mounted::Partition) {
+        make_cache(frames);
+    }
     // SAFETY: called once, at boot; VOLUME is never read before this.
     let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
     (slot.write(volume), how)

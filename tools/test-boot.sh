@@ -180,7 +180,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 59 files"
+serial_has normal "disk: 16 MiB, 61 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (255 at once, 10 ms turns)"
@@ -382,7 +382,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 59 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 61 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 8a8a8a
@@ -396,7 +396,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 59 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 61 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 8a8a8a
 done
@@ -552,11 +552,11 @@ mapfile -t deep < build/many-names.txt
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/jiro.img many pause5 $(keys "ls many/f42" "cd deep" \
   "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /jiro/home" "write new.txt kept" "disk")
-serial_has many "disk: 32 MiB, 6060 files"
+serial_has many "disk: 32 MiB, 6062 files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
-serial_has many "6061 files, 81 folders"
+serial_has many "6063 files, 88 folders"
 # shellcheck disable=SC2046
 BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
@@ -894,7 +894,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 62 files (partition 2)"
+serial_has partition "disk: 16 MiB, 64 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -926,7 +926,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "61 files (partition 2)"
+serial_has installed "63 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
