@@ -15,6 +15,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/timerfd.h>
@@ -276,6 +277,36 @@ static void late_entries(void) {
     printf("sockets: late entries ok\n");
 }
 
+// select and pselect: nothing ready waits the time out; a byte makes the
+// read end readable; a bad file is refused (Wine waits so).
+static void selects(void) {
+    int p[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, p) != 0) fail("select pair");
+    fd_set r, w;
+    FD_ZERO(&r);
+    FD_SET(p[0], &r);
+    struct timeval tv = {0, 30000};
+    if (select(p[0] + 1, &r, NULL, NULL, &tv) != 0 || FD_ISSET(p[0], &r)) fail("select timeout");
+    if (write(p[1], "s", 1) != 1) fail("select write");
+    FD_ZERO(&r);
+    FD_SET(p[0], &r);
+    FD_ZERO(&w);
+    FD_SET(p[1], &w);
+    tv = (struct timeval){1, 0};
+    if (select(p[1] + 1, &r, &w, NULL, &tv) != 2 || !FD_ISSET(p[0], &r) || !FD_ISSET(p[1], &w)) fail("select ready");
+    FD_ZERO(&r);
+    FD_SET(p[0], &r);
+    struct timespec ts = {0, 0};
+    if (pselect(p[0] + 1, &r, NULL, NULL, &ts, NULL) != 1 || !FD_ISSET(p[0], &r)) fail("pselect ready");
+    int bad = p[1] + 5;
+    FD_ZERO(&r);
+    FD_SET(bad, &r);
+    if (select(bad + 1, &r, NULL, NULL, &tv) != -1 || errno != EBADF) fail("select bad file");
+    close(p[0]);
+    close(p[1]);
+    printf("sockets: select ok\n");
+}
+
 int main(void) {
     // A pair, both ways, and the end when one side closes.
     int sv[2];
@@ -475,5 +506,6 @@ int main(void) {
     packets();
     edges();
     late_entries();
+    selects();
     return 0;
 }

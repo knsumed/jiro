@@ -617,6 +617,8 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::IOCTL => result(files::ioctl(lx, root, a[0] as i64, a[1], a[2])),
         nr::POLL => result(files::poll(lx, root, a[0], a[1], (a[2] as i32 >= 0).then_some(a[2] as i32 as u64))),
         nr::PPOLL => result(files::ppoll(lx, root, a[0], a[1], a[2])),
+        nr::SELECT => result(files::select(lx, root, a, false)),
+        nr::PSELECT6 => result(files::select(lx, root, a, true)),
         nr::UMASK => 0o022,
 
         nr::BRK => mem::brk(lx, root, a[0]) as i64,

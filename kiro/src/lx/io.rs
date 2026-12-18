@@ -10,7 +10,6 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use kiro::linux::fds::Fd;
-use kiro::linux::vma::Kind;
 
 use super::{epoll, event, inet, memfd, pipe, sock, Lx};
 use crate::{compositor, sched};

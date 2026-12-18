@@ -869,6 +869,93 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
     }
 }
 
+/// `select` (a `timeval`) and `pselect6` (a `timespec`; its signal mask
+/// is not applied): `poll` with bit sets of up to `MAX_FDS` files. The
+/// time left is not written back.
+pub fn select(lx: &mut Lx, root: u64, a: [u64; 6], spec: bool) -> Result<i64, i64> {
+    let n = a[0] as i32;
+    if n < 0 || n as usize > MAX_FDS {
+        return Err(-EINVAL);
+    }
+    let timeout = match a[4] {
+        0 => None,
+        t => {
+            let b: [u8; 16] = user(lx, root, t, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
+            if spec {
+                Some(read_timespec(&b).ok_or(-EINVAL)?.div_ceil(1_000_000))
+            } else {
+                let (s, us) = (i64::from_le_bytes(b[..8].try_into().unwrap()), i64::from_le_bytes(b[8..].try_into().unwrap()));
+                if s < 0 || !(0..1_000_000).contains(&us) {
+                    return Err(-EINVAL);
+                }
+                Some((s as u64).saturating_mul(1000).saturating_add((us as u64).div_ceil(1000)))
+            }
+        }
+    };
+    let r = select_inner(lx, root, n as usize, [a[1], a[2], a[3]], timeout);
+    super::io::unwatch(sched::current_slot());
+    r
+}
+
+fn select_inner(lx: &mut Lx, root: u64, n: usize, sets: [u64; 3], timeout: Option<u64>) -> Result<i64, i64> {
+    const WORDS: usize = MAX_FDS / 64;
+    let words = n.div_ceil(64);
+    // What was asked: read, write, exceptional conditions.
+    let mut want = [[0u64; WORDS]; 3];
+    for (k, at) in sets.iter().enumerate() {
+        if *at != 0 {
+            let b = user(lx, root, *at, words as u64 * 8, false).ok_or(-EFAULT)?;
+            for w in 0..words {
+                want[k][w] = u64::from_le_bytes(b[w * 8..w * 8 + 8].try_into().unwrap());
+            }
+            if n % 64 != 0 {
+                want[k][words - 1] &= (1u64 << (n % 64)) - 1;
+            }
+        }
+    }
+    let until = timeout.map(|t| sched::now_ms().saturating_add(t));
+    loop {
+        let mut got = [[0u64; WORDS]; 3];
+        let mut ready = 0;
+        let mut deadline = None;
+        for fd in 0..n {
+            let (w, bit) = (fd / 64, 1u64 << (fd % 64));
+            let asked = [0, 1, 2].map(|k| want[k][w] & bit != 0);
+            if !asked.iter().any(|x| *x) {
+                continue;
+            }
+            let f = lx.fds.get(fd as i64).copied().ok_or(-EBADF)?;
+            let r = super::io::of(lx, &f, 0);
+            // POLLIN|POLLHUP|POLLERR, POLLOUT|POLLERR, POLLPRI.
+            let is = [r & (super::io::POLLIN | super::io::POLLHUP | 0x8) != 0, r & (super::io::POLLOUT | 0x8) != 0, r & 0x2 != 0];
+            let mut any = false;
+            for k in 0..3 {
+                if asked[k] && is[k] {
+                    got[k][w] |= bit;
+                    ready += 1;
+                    any = true;
+                }
+            }
+            if !any {
+                super::io::watch(lx, &f, 0);
+                deadline = super::io::earlier(deadline, super::io::deadline(lx, &f, 0));
+            }
+        }
+        if ready > 0 || until.is_some_and(|u| u <= sched::now_ms()) {
+            for (k, at) in sets.iter().enumerate() {
+                if *at != 0 {
+                    let b = user(lx, root, *at, words as u64 * 8, true).ok_or(-EFAULT)?;
+                    for w in 0..words {
+                        b[w * 8..w * 8 + 8].copy_from_slice(&got[k][w].to_le_bytes());
+                    }
+                }
+            }
+            return Ok(ready);
+        }
+        super::io::wait(super::io::earlier(until, deadline))?;
+    }
+}
+
 /// `ppoll`: `poll` with a `timespec` (null: forever).
 pub fn ppoll(lx: &mut Lx, root: u64, fds: u64, n: u64, ts: u64) -> Result<i64, i64> {
     let timeout = if ts == 0 {

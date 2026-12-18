@@ -13,6 +13,8 @@ pub mod nr {
     pub const FSTAT: u64 = 5;
     pub const LSTAT: u64 = 6;
     pub const POLL: u64 = 7;
+    pub const SELECT: u64 = 23;
+    pub const PSELECT6: u64 = 270;
     pub const LSEEK: u64 = 8;
     pub const MMAP: u64 = 9;
     pub const MPROTECT: u64 = 10;
