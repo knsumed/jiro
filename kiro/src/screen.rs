@@ -54,6 +54,13 @@ impl<'a> Screen<'a> {
         for c in s.chars() {
             match c {
                 '\n' => self.newline(),
+                // To the next column that is a multiple of 8.
+                '\t' => {
+                    self.write_byte(b' ');
+                    while self.col % 8 != 0 {
+                        self.write_byte(b' ');
+                    }
+                }
                 ' '..='~' => self.write_byte(c as u8),
                 _ => self.write_byte(b'?'),
             }
@@ -198,6 +205,15 @@ mod tests {
         }
         assert_eq!(row_text(&cells, 0), "line2");
         assert_eq!(row_text(&cells, HEIGHT - 1), format!("line{}", HEIGHT + 1));
+    }
+
+    #[test]
+    fn tabs_go_to_the_next_stop() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        let mut s = Screen::new(&mut cells);
+        s.clear();
+        s.write_str("ab\tc\td");
+        assert_eq!(row_text(&cells, 0), "ab      c       d");
     }
 
     #[test]

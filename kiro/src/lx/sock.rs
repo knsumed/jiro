@@ -1,5 +1,6 @@
 //! Unix sockets between Linux programs, and to the Wayland compositor:
-//! stream sockets only (`SOCK_STREAM`), with files passed along
+//! stream sockets (`SOCK_STREAM`), and pairs of message sockets
+//! (`SOCK_SEQPACKET`, `SOCK_DGRAM`), with files passed along
 //! (`SCM_RIGHTS`).
 //!
 //! Each end of a connection is a socket of its own, with the bytes sent to
@@ -13,13 +14,16 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{self, *};
 use kiro::linux::fds::Fd;
+use kiro::tasks::Slots;
 
 use super::io::{Seen, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLRDHUP};
 use super::mem::user;
 use super::{Lx, IO_MAX};
 use crate::{compositor, process, sched};
 
-pub const MAX: usize = 64;
+/// Unix sockets in all (Wine's server holds one for each program and
+/// thread).
+pub const MAX: usize = 128;
 const RING: usize = 16 << 10;
 const RING_PAGES: u64 = (RING as u64) / 4096;
 /// Files on their way to one socket.
@@ -32,6 +36,8 @@ pub const NAME_MAX: usize = 108;
 const RESERVE: u64 = 1024;
 
 const SOCK_STREAM: u64 = 1;
+const SOCK_DGRAM: u64 = 2;
+const SOCK_SEQPACKET: u64 = 5;
 const SOCK_NONBLOCK: u64 = 0o4000;
 const SOCK_CLOEXEC: u64 = 0o2000000;
 const AF_UNIX: u64 = 1;
@@ -39,8 +45,11 @@ const MSG_DONTWAIT: u64 = 0x40;
 const MSG_NOSIGNAL: u64 = 0x4000;
 const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 const MSG_CTRUNC: u32 = 0x8;
+const MSG_TRUNC: u64 = 0x20;
 const SOL_SOCKET: u64 = 1;
 const SCM_RIGHTS: u32 = 1;
+/// The most iovecs one call may name, as Linux (Firefox sends up to 256).
+const UIO_MAXIOV: u64 = 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -95,9 +104,17 @@ struct Sock {
     backlog: [(u8, u16); BACKLOG],
     nback: usize,
     /// Task slots waiting for it to change.
-    waiters: u64,
+    waiters: Slots,
     /// The Linux process id of who made it (for `SO_PEERCRED`).
     pid: u32,
+    /// `SOCK_STREAM`, `SOCK_DGRAM` or `SOCK_SEQPACKET`.
+    ty: u8,
+    /// Message sockets: where each message waiting in the ring ends.
+    bounds: [u64; QUEUE],
+    nbounds: usize,
+    /// Message sockets: messages read so far (their files are stamped
+    /// with the message's number, not a place in the stream).
+    recs: u64,
 }
 
 const EMPTY: Sock = Sock {
@@ -115,8 +132,12 @@ const EMPTY: Sock = Sock {
     name: Name::EMPTY,
     backlog: [(0, 0); BACKLOG],
     nback: 0,
-    waiters: 0,
+    waiters: Slots::EMPTY,
     pid: 0,
+    ty: SOCK_STREAM as u8,
+    bounds: [0; QUEUE],
+    nbounds: 0,
+    recs: 0,
 };
 
 static mut SOCKS: [Sock; MAX] = [EMPTY; MAX];
@@ -129,6 +150,23 @@ fn get(id: u8, gen: u16) -> Result<&'static mut Sock, i64> {
     socks().get_mut(id as usize).filter(|s| s.state != State::Free && s.gen == gen).ok_or(-EBADF)
 }
 
+/// Bytes waiting to be read (FIONREAD); for a message socket, the size
+/// of the next message.
+pub fn queued(id: u8, gen: u16) -> usize {
+    get(id, gen).map_or(0, |s| match (s.msgs(), s.nbounds) {
+        (false, _) => s.len,
+        (true, 0) => 0,
+        (true, _) => (s.bounds[0] - s.read) as usize,
+    })
+}
+
+impl Sock {
+    /// Does it carry messages (not a stream of bytes)?
+    fn msgs(&self) -> bool {
+        self.ty as u64 != SOCK_STREAM
+    }
+}
+
 pub fn gen_of(id: u8) -> Option<u16> {
     socks().get(id as usize).filter(|s| s.state != State::Free).map(|s| s.gen)
 }
@@ -139,10 +177,9 @@ fn ring(s: &Sock) -> &'static mut [u8] {
 }
 
 fn wake(s: &mut Sock) {
-    for slot in 0..64 {
-        if s.waiters & (1 << slot) != 0 {
-            sched::wake_slot(slot);
-        }
+    super::io::changed();
+    for slot in s.waiters.iter() {
+        sched::wake_slot(slot);
     }
 }
 
@@ -216,22 +253,24 @@ fn open_fd(lx: &mut Lx, id: u8, gen: u16, flags: u64) -> Result<i64, i64> {
     }
 }
 
-fn check_type(domain: u64, ty: u64) -> Result<(), i64> {
+/// Checks a socket's type; `msgs` lets message sockets through.
+fn check_type(domain: u64, ty: u64, msgs: bool) -> Result<(), i64> {
     if domain != AF_UNIX {
         return Err(-EAFNOSUPPORT);
     }
     if ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC | 0xf) != 0 {
         return Err(-EINVAL);
     }
-    if ty & 0xf != SOCK_STREAM {
-        return Err(-EPROTONOSUPPORT);
+    match ty & 0xf {
+        SOCK_STREAM => Ok(()),
+        SOCK_DGRAM | SOCK_SEQPACKET if msgs => Ok(()),
+        _ => Err(-EPROTONOSUPPORT),
     }
-    Ok(())
 }
 
-/// `socket`.
+/// `socket` (stream sockets only: message sockets come in pairs).
 pub fn socket(lx: &mut Lx, domain: u64, ty: u64, proto: u64) -> Result<i64, i64> {
-    check_type(domain, ty)?;
+    check_type(domain, ty, false)?;
     if proto != 0 {
         return Err(-EPROTONOSUPPORT);
     }
@@ -250,7 +289,7 @@ fn pair(a: (u8, u16), b: (u8, u16)) {
 
 /// `socketpair`.
 pub fn socketpair(lx: &mut Lx, root: u64, domain: u64, ty: u64, proto: u64, out: u64) -> Result<i64, i64> {
-    check_type(domain, ty)?;
+    check_type(domain, ty, true)?;
     if proto != 0 {
         return Err(-EPROTONOSUPPORT);
     }
@@ -264,6 +303,8 @@ pub fn socketpair(lx: &mut Lx, root: u64, domain: u64, ty: u64, proto: u64, out:
         }
     };
     pair(a, b);
+    socks()[a.0 as usize].ty = (ty & 0xf) as u8;
+    socks()[b.0 as usize].ty = (ty & 0xf) as u8;
     let fa = open_fd(lx, a.0, a.1, ty);
     let fb = fa.and_then(|_| open_fd(lx, b.0, b.1, ty));
     let (Ok(fa), Ok(fb)) = (fa, fb) else {
@@ -308,7 +349,16 @@ fn name_of(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, addr: u64, len: u64) ->
     let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
     let mut copy = [0u8; NAME_MAX];
     copy[..end].copy_from_slice(&raw[..end]);
-    let p = match abi::path(cwd, &copy[..end])? {
+    // The compositor's name is its own, whatever links say.
+    if let Ok(abi::Target::Jiro(p)) = abi::path(cwd, &copy[..end]) {
+        if p.as_str() == compositor::SOCKET {
+            let b = compositor::SOCKET.as_bytes();
+            name.bytes[..b.len()].copy_from_slice(b);
+            name.len = b.len();
+            return Ok(name);
+        }
+    }
+    let p = match super::files::linux_path(cwd, &copy[..end], true)? {
         abi::Target::Jiro(p) => p,
         _ => return Err(-EADDRINUSE),
     };
@@ -327,6 +377,10 @@ pub fn bind(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, fd: i64, addr: u64, le
     let name = name_of(lx, root, cwd, addr, len)?;
     if name.as_bytes() == compositor::SOCKET.as_bytes() || socks().iter().any(|s| s.state != State::Free && s.name.as_bytes() == name.as_bytes()) {
         return Err(-EADDRINUSE);
+    }
+    // A name on disk is put where the program may write.
+    if name.bytes[0] != 0 && !core::str::from_utf8(name.as_bytes()).is_ok_and(super::files::may_change) {
+        return Err(-EACCES);
     }
     let s = get(id, gen)?;
     if s.state != State::Fresh || s.name.len != 0 {
@@ -411,7 +465,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 
@@ -429,11 +483,16 @@ fn put_family(lx: &mut Lx, root: u64, addr: u64, alen: u64) -> Result<(), i64> {
     Ok(())
 }
 
-fn wait(id: u8) {
+/// Err(EINTR): a signal came first.
+fn wait(id: u8) -> Result<(), i64> {
+    if super::signal::interrupted() {
+        return Err(-kiro::linux::abi::EINTR);
+    }
     let me = sched::current_slot();
-    socks()[id as usize].waiters |= 1 << me;
+    socks()[id as usize].waiters.add(me);
     sched::block(None);
-    socks()[id as usize].waiters &= !(1 << me);
+    socks()[id as usize].waiters.remove(me);
+    Ok(())
 }
 
 /// The compositor sends bytes (and files) to the client socket `id`.
@@ -471,12 +530,8 @@ pub fn hang_up(id: u8, gen: u16) {
     }
 }
 
-/// Sends `len` bytes at `buf` with the files `fds` (numbers in `lx`).
-fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags: u64) -> Result<i64, i64> {
-    let (id, gen, nonblock) = of(lx, fd)?;
-    let nonblock = nonblock || flags & MSG_DONTWAIT != 0;
-    let len = len.min(IO_MAX) as usize;
-    // The files, checked before anything is sent.
+/// The files numbered `fds` in `lx`, checked before anything is sent.
+fn travellers(lx: &mut Lx, fds: &[i32]) -> Result<[Fd; 28], i64> {
     let mut files = [Fd::Free; 28];
     if fds.len() > files.len() {
         return Err(-ETOOMANYREFS);
@@ -488,6 +543,192 @@ fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags:
         }
         files[k] = f;
     }
+    Ok(files)
+}
+
+/// Where a message's bytes come from or go to: one buffer, or an array
+/// of iovecs (read from the program each time: there may be 1024).
+#[derive(Clone, Copy)]
+enum Bufs {
+    One(u64, u64),
+    Iov(u64, u64),
+}
+
+impl Bufs {
+    fn count(self) -> u64 {
+        match self {
+            Bufs::One(..) => 1,
+            Bufs::Iov(_, n) => n,
+        }
+    }
+
+    fn at(self, lx: &mut Lx, root: u64, i: u64) -> Result<(u64, u64), i64> {
+        match self {
+            Bufs::One(b, l) => Ok((b, l)),
+            Bufs::Iov(iov, _) => {
+                let v: [u8; 16] = user(lx, root, iov + i * 16, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
+                Ok((u64_at(&v, 0), u64_at(&v, 8)))
+            }
+        }
+    }
+
+    fn total(self, lx: &mut Lx, root: u64) -> Result<u64, i64> {
+        let mut t = 0u64;
+        for i in 0..self.count() {
+            t = t.checked_add(self.at(lx, root, i)?.1).ok_or(-EINVAL)?;
+        }
+        Ok(t)
+    }
+}
+
+/// Is file `fd` a message socket?
+fn is_msgs(lx: &mut Lx, fd: i64) -> Result<bool, i64> {
+    let (id, gen, _) = of(lx, fd)?;
+    Ok(get(id, gen)?.msgs())
+}
+
+/// Sends one message (all of `bufs`, or nothing) with the files `fds`.
+fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64) -> Result<i64, i64> {
+    let (id, gen, nonblock) = of(lx, fd)?;
+    let nonblock = nonblock || flags & MSG_DONTWAIT != 0;
+    let files = travellers(lx, fds)?;
+    let files = &files[..fds.len()];
+    let total = bufs.total(lx, root)? as usize;
+    if total > RING {
+        return Err(-EMSGSIZE);
+    }
+    loop {
+        let s = get(id, gen)?;
+        if s.state != State::Connected {
+            return Err(-ENOTCONN);
+        }
+        if s.no_send {
+            return Err(-EPIPE);
+        }
+        let Peer::Sock(p, pg) = s.peer else { return Err(-EPIPE) };
+        let o = get(p, pg)?;
+        if RING - o.len >= total && o.nbounds < QUEUE && o.nfds + files.len() <= QUEUE {
+            // Copied first, kept only once all of it is there.
+            let mut off = 0;
+            for i in 0..bufs.count() {
+                let (b, l) = bufs.at(lx, root, i)?;
+                if l == 0 {
+                    continue;
+                }
+                let src = user(lx, root, b, l, false).ok_or(-EFAULT)?;
+                let o = get(p, pg)?;
+                let r = ring(o);
+                for (k, c) in src.iter().enumerate() {
+                    r[(o.start + o.len + off + k) % RING] = *c;
+                }
+                off += l as usize;
+            }
+            let o = get(p, pg)?;
+            let serial = o.recs + o.nbounds as u64;
+            for f in files {
+                o.fds[o.nfds] = (*f, serial);
+                o.nfds += 1;
+            }
+            o.len += total;
+            o.bounds[o.nbounds] = o.read + o.len as u64;
+            o.nbounds += 1;
+            wake(o);
+            return Ok(total as i64);
+        }
+        if nonblock {
+            return Err(-EAGAIN);
+        }
+        if super::signal::interrupted() {
+            return Err(-EINTR);
+        }
+        let me = sched::current_slot();
+        o.waiters.add(me);
+        sched::block(None);
+        if let Ok(o) = get(p, pg) {
+            o.waiters.remove(me);
+        }
+        // As in `send`: the files must still be the ones it was asked.
+        if fds.iter().zip(files).any(|(&n, f)| lx.fds.get(n as i64).copied() != Some(*f)) {
+            return Err(-EBADF);
+        }
+    }
+}
+
+/// Receives one message into `bufs`; what does not fit is lost. Returns
+/// its size if `MSG_TRUNC` asks it, else the bytes kept, and whether some
+/// were lost.
+fn recv_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, flags: u64, files: Option<&mut ([Fd; QUEUE], usize)>) -> Result<(i64, bool), i64> {
+    let (id, gen, nonblock) = of(lx, fd)?;
+    let nonblock = nonblock || flags & MSG_DONTWAIT != 0;
+    loop {
+        let s = get(id, gen)?;
+        if s.state != State::Connected {
+            return Err(-ENOTCONN);
+        }
+        if s.nbounds > 0 {
+            let size = (s.bounds[0] - s.read) as usize;
+            let mut off = 0;
+            for i in 0..bufs.count() {
+                if off == size {
+                    break;
+                }
+                let (b, l) = bufs.at(lx, root, i)?;
+                let n = (l as usize).min(size - off);
+                if n == 0 {
+                    continue;
+                }
+                let dest = user(lx, root, b, n as u64, true).ok_or(-EFAULT)?;
+                let s = get(id, gen)?;
+                let r = ring(s);
+                for (k, c) in dest.iter_mut().enumerate() {
+                    *c = r[(s.start + off + k) % RING];
+                }
+                off += n;
+            }
+            let s = get(id, gen)?;
+            let mut out = files;
+            let mut k = 0;
+            while k < s.nfds {
+                if s.fds[k].1 == s.recs {
+                    match out.as_deref_mut() {
+                        Some(o) if o.1 < QUEUE => {
+                            o.0[o.1] = s.fds[k].0;
+                            o.1 += 1;
+                        }
+                        _ => super::io::dirty(),
+                    }
+                    s.fds.copy_within(k + 1..s.nfds, k);
+                    s.nfds -= 1;
+                } else {
+                    k += 1;
+                }
+            }
+            s.start = (s.start + size) % RING;
+            s.len -= size;
+            s.read += size as u64;
+            s.bounds.copy_within(1..s.nbounds, 0);
+            s.nbounds -= 1;
+            s.recs += 1;
+            wake(s);
+            let n = if flags & MSG_TRUNC != 0 { size } else { off };
+            return Ok((n as i64, off < size));
+        }
+        if s.eof {
+            return Ok((0, false));
+        }
+        if nonblock {
+            return Err(-EAGAIN);
+        }
+        wait(id)?;
+    }
+}
+
+/// Sends `len` bytes at `buf` with the files `fds` (numbers in `lx`).
+fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags: u64) -> Result<i64, i64> {
+    let (id, gen, nonblock) = of(lx, fd)?;
+    let nonblock = nonblock || flags & MSG_DONTWAIT != 0;
+    let len = len.min(IO_MAX) as usize;
+    let files = travellers(lx, fds)?;
     let files = &files[..fds.len()];
     let mut done = 0;
     loop {
@@ -535,11 +776,14 @@ fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags:
                     return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) };
                 }
                 // Wait for the peer to read.
+                if super::signal::interrupted() {
+                    return if done > 0 { Ok(done as i64) } else { Err(-EINTR) };
+                }
                 let me = sched::current_slot();
-                get(p, pg)?.waiters |= 1 << me;
+                get(p, pg)?.waiters.add(me);
                 sched::block(None);
                 if let Ok(o) = get(p, pg) {
-                    o.waiters &= !(1 << me);
+                    o.waiters.remove(me);
                 }
                 // The files are still to go: they must still be open here,
                 // or the copies above could name objects freed (and their
@@ -609,17 +853,20 @@ fn recv(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, flags: u64, files: 
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 
 pub fn read(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, i64> {
-    let r = recv(lx, root, fd, buf, len, 0, None);
+    let r = if is_msgs(lx, fd)? { recv_msg(lx, root, fd, Bufs::One(buf, len.min(IO_MAX)), 0, None).map(|r| r.0) } else { recv(lx, root, fd, buf, len, 0, None) };
     super::io::collect_if_needed();
     r
 }
 
 pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, i64> {
+    if is_msgs(lx, fd)? {
+        return send_msg(lx, root, fd, Bufs::One(buf, len), &[], 0);
+    }
     send(lx, root, fd, buf, len, &[], 0)
 }
 
@@ -631,12 +878,19 @@ pub fn sendto(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     if a[3] & !(MSG_DONTWAIT | MSG_NOSIGNAL) != 0 {
         return Err(-EOPNOTSUPP);
     }
+    if is_msgs(lx, a[0] as i64)? {
+        return send_msg(lx, root, a[0] as i64, Bufs::One(a[1], a[2]), &[], a[3]);
+    }
     send(lx, root, a[0] as i64, a[1], a[2], &[], a[3])
 }
 
 /// `recvfrom`.
 pub fn recvfrom(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let n = recv(lx, root, a[0] as i64, a[1], a[2], a[3], None)?;
+    let n = if is_msgs(lx, a[0] as i64)? {
+        recv_msg(lx, root, a[0] as i64, Bufs::One(a[1], a[2].min(IO_MAX)), a[3], None)?.0
+    } else {
+        recv(lx, root, a[0] as i64, a[1], a[2], a[3], None)?
+    };
     if a[4] != 0 {
         put_family(lx, root, a[4], a[5])?;
     }
@@ -656,7 +910,7 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
     if u64_at(&h, 0) != 0 {
         return Err(-EISCONN);
     }
-    if iovlen > 64 {
+    if iovlen > UIO_MAXIOV {
         return Err(-EINVAL);
     }
     // The files of the SCM_RIGHTS messages.
@@ -685,6 +939,9 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
         }
         at += (clen + 7) & !7;
     }
+    if is_msgs(lx, fd)? {
+        return send_msg(lx, root, fd, Bufs::Iov(iov, iovlen), &fds[..nfds], flags & MSG_DONTWAIT);
+    }
     let mut total = 0i64;
     for i in 0..iovlen {
         let v: [u8; 16] = user(lx, root, iov + i * 16, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
@@ -712,12 +969,21 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
 pub fn recvmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<i64, i64> {
     let h: [u8; 56] = user(lx, root, msg, 56, false).ok_or(-EFAULT)?.try_into().unwrap();
     let (iov, iovlen, ctl, ctllen) = (u64_at(&h, 16), u64_at(&h, 24), u64_at(&h, 32), u64_at(&h, 40));
-    if iovlen > 64 {
+    if iovlen > UIO_MAXIOV {
         return Err(-EINVAL);
     }
     let mut got = ([Fd::Free; QUEUE], 0usize);
     let mut total = 0i64;
-    for i in 0..iovlen {
+    let mut out_flags = 0u32;
+    let msgs = is_msgs(lx, fd)?;
+    if msgs {
+        let (n, cut) = recv_msg(lx, root, fd, Bufs::Iov(iov, iovlen), flags, Some(&mut got))?;
+        total = n;
+        if cut {
+            out_flags |= MSG_TRUNC as u32;
+        }
+    }
+    for i in 0..if msgs { 0 } else { iovlen } {
         let v: [u8; 16] = user(lx, root, iov + i * 16, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
         let (base, len) = (u64_at(&v, 0), u64_at(&v, 8));
         if len == 0 {
@@ -736,7 +1002,6 @@ pub fn recvmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
         }
     }
     // The files: as many as fit in the control buffer and the table.
-    let mut out_flags = 0u32;
     let room = if ctllen >= 16 { ((ctllen - 16) / 4) as usize } else { 0 };
     let mut nums = [0i32; QUEUE];
     let mut n = 0;
@@ -840,7 +1105,7 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let mut v = [0u8; 12];
     let size = match a[2] {
         // SO_TYPE, SO_ERROR, SO_SNDBUF, SO_RCVBUF, SO_ACCEPTCONN
-        3 => { v[..4].copy_from_slice(&1u32.to_le_bytes()); 4 }
+        3 => { v[..4].copy_from_slice(&(s.ty as u32).to_le_bytes()); 4 }
         4 => 4,
         7 | 8 => { v[..4].copy_from_slice(&(RING as u32).to_le_bytes()); 4 }
         30 => { v[..4].copy_from_slice(&((s.state == State::Listening) as u32).to_le_bytes()); 4 }
@@ -872,7 +1137,7 @@ pub fn events(id: u8, gen: u16) -> i16 {
         State::Fresh | State::Free => POLLOUT,
         State::Connected => {
             let mut e = 0;
-            if s.len > 0 || s.eof {
+            if s.len > 0 || s.nbounds > 0 || s.eof {
                 e |= POLLIN;
             }
             if s.eof {
@@ -881,7 +1146,7 @@ pub fn events(id: u8, gen: u16) -> i16 {
             match s.peer {
                 Peer::None => e |= POLLHUP,
                 Peer::Sock(p, pg) => {
-                    if get(p, pg).is_ok_and(|o| o.len < RING) && !s.no_send {
+                    if get(p, pg).is_ok_and(|o| o.len < RING && o.nbounds < QUEUE) && !s.no_send {
                         e |= POLLOUT;
                     }
                 }
@@ -895,25 +1160,29 @@ pub fn events(id: u8, gen: u16) -> i16 {
 /// The running task wants to hear when socket `id` (or its peer)
 /// changes.
 pub fn watch(id: u8) {
-    let me = 1 << sched::current_slot();
+    let me = sched::current_slot();
     let s = &mut socks()[id as usize];
-    s.waiters |= me;
+    s.waiters.add(me);
     if let Peer::Sock(p, _) = s.peer {
-        socks()[p as usize].waiters |= me;
+        socks()[p as usize].waiters.add(me);
     }
 }
 
 /// The task in `slot` waits for no socket anymore.
 pub fn ended(slot: usize) {
     for s in socks().iter_mut() {
-        s.waiters &= !(1 << slot);
+        s.waiters.remove(slot);
     }
 }
 
-/// Marks what the sockets hold: files on their way, and connections
-/// waiting for `accept`.
+/// Marks what the sockets someone holds hold: files on their way, and
+/// connections waiting for `accept`. A socket only another socket nobody
+/// holds carries stays unmarked, and goes.
 pub fn mark(seen: &mut Seen) {
-    for s in socks().iter().filter(|s| s.state != State::Free) {
+    for (id, s) in socks().iter().enumerate() {
+        if s.state == State::Free || !seen.has_sock(id) {
+            continue;
+        }
         for (f, _) in &s.fds[..s.nfds] {
             seen.mark(f);
         }
@@ -949,6 +1218,23 @@ pub fn wake_all() {
     for s in socks().iter_mut().filter(|s| s.state != State::Free) {
         wake(s);
     }
+}
+
+/// A socket bound to `path`: its inode number, for `stat` of the name
+/// (Linux shows the name in its folder).
+pub fn named(path: &str) -> Option<u64> {
+    socks().iter().position(|s| s.state != State::Free && s.name.as_bytes() == path.as_bytes()).map(|i| ino(i as u8))
+}
+
+/// `unlink` of a socket's name: it is free again, and no one can connect
+/// to it (sockets already joined stay). False if no socket has it.
+pub fn unname(path: &str) -> bool {
+    let mut found = false;
+    for s in socks().iter_mut().filter(|s| s.state != State::Free && s.name.as_bytes() == path.as_bytes()) {
+        s.name = Name::EMPTY;
+        found = true;
+    }
+    found
 }
 
 /// `fstat` of a socket: its inode number.

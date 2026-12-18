@@ -21,7 +21,7 @@ use kiro::account::{self, Account};
 use kiro::keyboard::Key;
 use kiro::install::{self, Refused, State};
 use kiro::installer::{self, Installer};
-use kiro::login::{self, Login, Power};
+use kiro::login::{self, Click, Login};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
@@ -55,6 +55,8 @@ const FOCUS_MS: u64 = 3000;
 const EVENTS: usize = 32;
 /// The browser, run from the menu.
 const TABI: &str = "/jiro/system/programs/tabi.jx";
+/// Firefox for jiro, when the disk has it: the browser opens it first.
+const JIFOX: &str = "/jiro/linux/usr/bin/jifox";
 
 /// A program's window.
 struct App {
@@ -182,7 +184,7 @@ struct Ui {
     typed_at: usize,
     /// The settings window and what it changes.
     prefs: prefs::Prefs,
-    /// kumi's text mode: jyu's cells fill the screen, no desktop.
+    /// The text session: jyu alone on the screen, no desktop.
     text: bool,
 }
 
@@ -207,8 +209,8 @@ fn ui() -> Option<&'static mut Ui> {
 /// or the adapter); `text` is the boot log so far, when it is in the VGA
 /// text buffer (`None`: it is already in `screen`'s cells). Returns
 /// (graphics on, mouse found). With graphics on, the boot log goes on in
-/// `screen`: the VGA text buffer is gone. `text_only`: jyu's cells on the
-/// whole screen, and no desktop (kumi's text mode).
+/// `screen`: the VGA text buffer is gone. `text_only`: the text session
+/// from the start (kumi's text mode), with no desktop.
 pub fn init(
     frames: &mut FrameAllocator,
     ram: &[kiro::memory::MemRegion],
@@ -224,7 +226,7 @@ pub fn init(
     if !fb::init(frames, ram, given) {
         return (false, false);
     }
-    let has_mouse = !text_only && ps2mouse::init();
+    let has_mouse = ps2mouse::init();
     if has_mouse {
         crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
     }
@@ -234,7 +236,7 @@ pub fn init(
     if let Ok(n) = disk::files().read(kiro::taskbar::PATH, 0, &mut saved) {
         desktop.set_bar(kiro::taskbar::Config::parse(&saved[..n]));
     }
-    let jyu = if text_only { None } else { desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H) };
+    let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
     let now = rtc::now();
     let ui = Ui {
         gate,
@@ -325,7 +327,7 @@ fn type_for_jsh(ui: &mut Ui, s: &str) {
 
 /// When `poll` wants to run again, merged with `other`.
 pub fn next_due(other: Option<u64>) -> Option<u64> {
-    let Some(ui) = ui().filter(|ui| !ui.text) else {
+    let Some(ui) = ui() else {
         return other;
     };
     let mut due = ui.next_clock;
@@ -347,16 +349,15 @@ pub fn poll() {
         while irq::next_mouse_byte().is_some() {}
         return;
     };
-    if ui.text {
-        while irq::next_mouse_byte().is_some() {}
-        return text_poll(ui);
-    }
     let now = sched::now_ms();
     let mut moved = false;
     while let Some(b) = irq::next_mouse_byte() {
         let Some(p) = ui.mouse.feed(b) else { continue };
         let (x, y) = ui.desktop.pointer;
         moved = true;
+        if ui.text {
+            continue;
+        }
         if ui.gate.is_some() {
             let (x, y) = ((x + p.dx as i32).clamp(0, desktop::w() - 1), (y + p.dy as i32).clamp(0, desktop::h() - 1));
             ui.desktop.pointer = (x, y);
@@ -387,10 +388,8 @@ pub fn poll() {
             let r = ui.desktop.clock_rect();
             ui.desktop.damage(r);
             prefs::tick(ui);
-            match ui.gate {
-                Some(Gate::Login(..)) => ui.desktop.damage(login::clock()),
-                Some(Gate::Installer(..)) => ui.desktop.damage(installer::area()),
-                None => {}
+            if let Some(Gate::Installer(..)) = ui.gate {
+                ui.desktop.damage(installer::area());
             }
         }
     }
@@ -419,55 +418,10 @@ pub fn poll() {
             copy = copy.union(ui.pointer_drawn);
         }
         fb::present(copy);
-        if ui.has_mouse {
+        if ui.has_mouse && !ui.text {
             draw::pointer(&mut fb::front(), px, py);
             ui.pointer_drawn = pointer;
         }
-    }
-}
-
-/// Text mode: draws the cells that changed (and the cursor), twice their
-/// size when the screen has room, in the middle of a black screen.
-fn text_poll(ui: &mut Ui) {
-    let (w, h) = (desktop::w(), desktop::h());
-    let big = w >= 2 * WIDTH as i32 * CELL_W && h >= 2 * HEIGHT as i32 * CELL_H;
-    let k = if big { 2 } else { 1 };
-    let (x0, y0) = ((w - k * WIDTH as i32 * CELL_W) / 2, (h - k * HEIGHT as i32 * CELL_H) / 2);
-    let mut back = fb::back();
-    let mut changed = ui.pending;
-    if !changed.is_empty() {
-        back.fill(changed, 0x000000);
-        unsafe { (*addr_of_mut!(SHOWN)).fill(0) };
-        ui.pending = Rect::EMPTY;
-    }
-    let (cells, shown) = unsafe { (&*addr_of_mut!(CELLS), &mut *addr_of_mut!(SHOWN)) };
-    let (cursor, cursor_shown) = unsafe { (*addr_of_mut!(CURSOR), &mut *addr_of_mut!(CURSOR_SHOWN)) };
-    for (i, &v) in cells.iter().enumerate() {
-        let (row, col) = (i / WIDTH, i % WIDTH);
-        let at_cursor = (row, col) == cursor || (row, col) == *cursor_shown;
-        if v == shown[i] && !(at_cursor && cursor != *cursor_shown) {
-            continue;
-        }
-        shown[i] = v;
-        let r = Rect::new(x0 + col as i32 * CELL_W * k, y0 + row as i32 * CELL_H * k, CELL_W * k, CELL_H * k);
-        back.fill(r, colour((v >> 12) as u8));
-        let ch = v as u8;
-        let mut buf = [0u8; 4];
-        let s = if (0x20..0x7F).contains(&ch) { (ch as char).encode_utf8(&mut buf) } else { " " };
-        let fg = colour((v >> 8) as u8);
-        if big {
-            back.text_2x(r.x, r.y, s, fg, &ui.assets.font);
-        } else {
-            back.text(r.x, r.y, s, fg, &ui.assets.font);
-        }
-        if (row, col) == cursor {
-            back.fill(Rect::new(r.x, r.bottom() - 3 * k, r.w, 2 * k), 0xffffff);
-        }
-        changed = changed.union(r);
-    }
-    *cursor_shown = cursor;
-    if !changed.is_empty() {
-        fb::present(changed);
     }
 }
 
@@ -491,8 +445,58 @@ fn cells_changed(ui: &mut Ui) {
         changed = changed.union(cell_rect(cursor.0.min(HEIGHT - 1), cursor.1.min(WIDTH - 1), 1));
         *cursor_shown = cursor;
     }
-    if !changed.is_empty() {
+    if changed.is_empty() {
+        return;
+    }
+    if ui.text {
+        // In the text session the cells are on the screen, k times larger.
+        let (k, o) = text_frame();
+        let cells = changed.offset(-PAD_X, -PAD_Y);
+        ui.desktop.damage(Rect::new(o.x + cells.x * k, o.y + cells.y * k, cells.w * k, cells.h * k));
+    } else {
         ui.desktop.content_changed(id, changed);
+    }
+}
+
+/// The text session's cells on the screen: how much larger, and where.
+fn text_frame() -> (i32, Rect) {
+    let (cw, ch) = (WIDTH as i32 * CELL_W, HEIGHT as i32 * CELL_H);
+    let k = if desktop::w() >= 2 * cw && desktop::h() >= 2 * ch { 2 } else { 1 };
+    (k, Rect::new((desktop::w() - k * cw) / 2, (desktop::h() - k * ch) / 2, k * cw, k * ch))
+}
+
+/// The text session: jyu's cells on a black screen.
+fn text_screen(c: &mut Canvas, a: &Assets) {
+    let clip = c.clip();
+    c.fill(clip, 0);
+    let (k, o) = text_frame();
+    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    let (cw, ch) = (CELL_W * k, CELL_H * k);
+    for row in 0..HEIGHT {
+        let y = o.y + row as i32 * ch;
+        if y >= clip.bottom() || y + ch <= clip.y {
+            continue;
+        }
+        for col in 0..WIDTH {
+            let x = o.x + col as i32 * cw;
+            if x >= clip.right() || x + cw <= clip.x {
+                continue;
+            }
+            let v = cells[row * WIDTH + col];
+            let (b, attr) = (v as u8, (v >> 8) as u8);
+            c.fill(Rect::new(x, y, cw, ch), colour(attr >> 4));
+            let mut buf = [0u8; 4];
+            let s = if (0x20..0x7F).contains(&b) { (b as char).encode_utf8(&mut buf) } else { " " };
+            if k == 2 {
+                c.text_big(x, y, s, colour(attr & 0xF), &a.font);
+            } else {
+                c.text(x, y, s, colour(attr & 0xF), &a.font);
+            }
+        }
+    }
+    let (row, col) = unsafe { *addr_of_mut!(CURSOR) };
+    if row < HEIGHT && col < WIDTH {
+        c.fill(Rect::new(o.x + col as i32 * cw, o.y + (row as i32 + 1) * ch - 3 * k, cw, 2 * k), 0xffffff);
     }
 }
 
@@ -509,9 +513,13 @@ fn render(ui: &mut Ui, r: Rect) {
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
     };
+    if ui.text {
+        text_screen(&mut back, &ui.assets);
+        return;
+    }
     match &ui.gate {
         Some(Gate::Login(l, _)) => {
-            login::draw(&mut back, &ui.assets, l, status.time, status.date);
+            login::draw(&mut back, &ui.assets, l);
             return;
         }
         Some(Gate::Installer(i, _)) => {
@@ -628,6 +636,11 @@ fn act(ui: &mut Ui, action: Action) {
             type_for_jsh(ui, "go paint\n");
         }
         Action::Open(Item::Browser) => {
+            if crate::process::Files::size(disk::files(), JIFOX).is_some() {
+                open_jyu(ui);
+                type_for_jsh(ui, "run /jiro/linux/usr/bin/jifox\n");
+                return;
+            }
             // Not on this disk (yet): nothing opens.
             if crate::process::Files::size(disk::files(), TABI).is_none() {
                 crate::serial::write_str("tabi: not installed\n");
@@ -697,7 +710,7 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
 /// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
 /// window's id (made to fit the screen; `wl_show` tells the size).
 pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
-    let ui = ui().filter(|ui| !ui.text)?;
+    let ui = ui()?;
     let title = if reserved_title(title) || title.trim().is_empty() { "app" } else { title };
     let slot = ui.apps.iter().position(|a| a.is_none())?;
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
@@ -740,39 +753,73 @@ pub fn wl_retitle(win: u32, title: &str) {
 /// A Wayland window's new content: `view`'s pixels (ARGB or XRGB, 4
 /// bytes each), copied out of the client's memfd. The window takes the
 /// buffer's size as far as the screen allows; what does not fit is cut.
-pub fn wl_show(win: u32, view: &kiro::wl::server::View) -> bool {
+pub fn wl_show(win: u32, w: i32, h: i32, layers: &[kiro::wl::server::Layer]) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(slot) = ui.apps.iter().position(|a| matches!(a, Some(a) if a.wl && a.win == Some(win))) else { return false };
     let app = ui.apps[slot].as_mut().unwrap();
-    if (view.w, view.h) != (app.w, app.h) {
-        let Some((w, h)) = ui.desktop.resize(win, view.w, view.h) else { return false };
+    if (w, h) != (app.w, app.h) && w > 0 && h > 0 {
+        let Some((w, h)) = ui.desktop.resize(win, w, h) else { return false };
         if (w, h) != (app.w, app.h) {
             let Some((pixels, pages)) = pixels_for(w, h) else { return false };
             app.free();
             (app.pixels, app.pages, app.w, app.h) = (pixels, pages, w, h);
         }
     }
+    let (aw, ah) = (app.w, app.h);
     let px = app.pixels();
-    let (w, rows) = (view.w.min(app.w) as usize, view.h.min(app.h) as usize);
-    let mem = view.mem;
-    for y in 0..app.h as usize {
-        let line = &mut px[y * app.w as usize..(y + 1) * app.w as usize];
-        if y >= rows {
-            line.fill(0);
-            continue;
-        }
-        let at = view.offset + y as u64 * view.stride as u64;
-        // SAFETY: the row's own pixels, as bytes.
-        let bytes = unsafe { core::slice::from_raw_parts_mut(line.as_mut_ptr() as *mut u8, w * 4) };
-        crate::lx::memfd::copy(mem.id, mem.gen, at, bytes, false);
-        for p in line[..w].iter_mut() {
-            *p &= 0x00FF_FFFF;
-        }
-        line[w..].fill(0);
+    px.fill(0);
+    for l in layers {
+        draw_layer(px, aw, ah, l);
     }
-    let r = Rect::new(0, 0, app.w, app.h);
-    ui.desktop.content_changed(win, r);
+    ui.desktop.content_changed(win, Rect::new(0, 0, aw, ah));
     true
+}
+
+/// The first size offered to a Wayland window: most of the screen.
+pub fn wl_first_size() -> (i32, i32) {
+    ui().and_then(|ui| ui.desktop.app_size(kiro::desktop::APP_MAX_W as i64, kiro::desktop::APP_MAX_H as i64)).unwrap_or((0, 0))
+}
+
+/// One layer's pixels onto a window's (`aw` x `ah`, 0x00RRGGBB), clipped;
+/// ARGB (premultiplied, as Wayland's) blended, XRGB copied.
+fn draw_layer(px: &mut [u32], aw: i32, ah: i32, l: &kiro::wl::server::Layer) {
+    let v = l.view;
+    let x0 = l.x.max(0);
+    let x1 = (l.x + v.w).min(aw);
+    let y0 = l.y.max(0);
+    let y1 = (l.y + v.h).min(ah);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let blend = v.format == kiro::wl::proto::wl_shm::FORMAT_ARGB8888;
+    let mut buf = [0u32; 256];
+    for y in y0..y1 {
+        let row = v.offset + (y - l.y) as u64 * v.stride as u64;
+        let mut x = x0;
+        while x < x1 {
+            let n = ((x1 - x) as usize).min(buf.len());
+            let at = row + (x - l.x) as u64 * 4;
+            // SAFETY: `buf`'s own pixels, as bytes.
+            let bytes = unsafe { core::slice::from_raw_parts_mut(buf.as_mut_ptr() as *mut u8, n * 4) };
+            let got = crate::lx::memfd::copy(v.mem.id, v.mem.gen, at, bytes, false) / 4;
+            let line = &mut px[(y * aw + x) as usize..(y * aw + x) as usize + n];
+            for (d, &s) in line[..got].iter_mut().zip(buf[..got].iter()) {
+                *d = if blend { over(s, *d) } else { s & 0x00FF_FFFF };
+            }
+            x += n as i32;
+        }
+    }
+}
+
+/// Premultiplied `s` over `d`.
+fn over(s: u32, d: u32) -> u32 {
+    let a = s >> 24;
+    if a == 255 {
+        return s & 0x00FF_FFFF;
+    }
+    let k = 255 - a;
+    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
+    ch(16) | ch(8) | ch(0)
 }
 
 /// Titles a program may not use: they would pass for jyu.
@@ -787,7 +834,7 @@ fn reserved_title(title: &str) -> bool {
 /// started the program a moment ago.
 pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let Some(ui) = ui() else { return false };
-    if ui.text || app_of_task(ui, task).is_some() || reserved_title(title) {
+    if app_of_task(ui, task).is_some() || reserved_title(title) {
         return false;
     }
     let Some((w, h)) = ui.desktop.app_size(w, h) else { return false };
@@ -875,7 +922,7 @@ pub fn key(k: Key) -> bool {
         gate_key(ui, k);
         return true;
     }
-    if k == Key::CtrlC {
+    if k == Key::CtrlC || ui.text {
         return false;
     }
     let Some(id) = ui.desktop.focused() else { return false };
@@ -893,7 +940,12 @@ fn gate_key(ui: &mut Ui, k: Key) {
                 l.clear();
                 if right {
                     crate::serial::write_str("login: ok\n");
+                    let text = l.text_session();
                     open_desktop(ui);
+                    if text {
+                        crate::serial::write_str("login: text session\n");
+                        ui.text = true;
+                    }
                     return;
                 }
                 crate::serial::write_str("login: wrong password\n");
@@ -911,11 +963,19 @@ fn gate_key(ui: &mut Ui, k: Key) {
 
 fn gate_click(ui: &mut Ui, x: i32, y: i32) {
     match &mut ui.gate {
-        Some(Gate::Login(l, _)) => match l.click(x, y) {
-            Some(Power::Restart) => restart(),
-            Some(Power::ShutDown) => shut_down(),
-            None => {}
-        },
+        Some(Gate::Login(l, _)) => {
+            let click = l.click(x, y);
+            if click == Some(Click::Session) {
+                l.toggle_session();
+            }
+            match click {
+                Some(Click::LogIn) => gate_key(ui, Key::Enter),
+                Some(Click::Session) => ui.desktop.damage(login::area()),
+                Some(Click::Restart) => restart(),
+                Some(Click::ShutDown) => shut_down(),
+                None => {}
+            }
+        }
         Some(Gate::Installer(i, _)) => {
             let a = i.click(x, y);
             installer_action(ui, a);
@@ -1051,6 +1111,7 @@ fn log_failure(why: &str) {
 fn open_desktop(ui: &mut Ui) {
     ui.gate = None;
     ui.button = false;
+    prefs::backdrop(ui);
     ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
 }
 

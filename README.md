@@ -73,6 +73,12 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Wayland programs on jiro's desktop (M19)](docs/m19-wayland.png)
 
+- **M20** done: **jifox**, Firefox on jiro. It is the real Firefox (161, from Alpine Linux v3.25, unchanged), not a fork: `tools/make-jifox.sh` unpacks the 94 packages pinned with their sha256 in `tools/jifox.lock` (`--latest` moves to Alpine's newest stable branch), makes the caches Alpine's install would (image loaders, MIME types, schemas, fonts) and puts the tree in `/jiro/linux`, the Linux side of jiro's files. `jifox` starts it on jiro's Wayland desktop, its profile in `/tmp/jifox` (forgotten at power off). Privacy is locked in by policy (`tools/jifox/policies.json`): no telemetry, studies, Pocket, accounts, sponsored tiles or suggestions, AI features off, HTTPS-only forced, strict tracking protection (cryptominers, fingerprinters, email trackers), third-party cookies partitioned and trackers' refused, Global Privacy Control, no prefetching, DuckDuckGo by default; uBlock Origin 1.77.4 is installed and cannot be removed. Everything else is kiro answering Linux as Linux does: files mapped a page at a time (libxul is 160 MiB), jfs 2 (8192 entries, 255-byte paths, shared extents), IPv4 sockets for Linux programs, Wayland subsurfaces and popups (menus, tabs), Unix message sockets, `EPOLLET`, `madvise`, `close_range`, `tkill`, and **signals** for faults (`rt_sigaction`, `rt_sigprocmask`, `sigaltstack`, `rt_sigreturn`): Firefox's JavaScript engine runs WebAssembly with traps it catches, so without them every tab died. A thread waiting in `epoll_wait` now hears of a file added to its list meanwhile (GTK's icon loaders waited 60 s for it), and the disk keeps the sectors it read lately. Crashes of Linux programs are logged on the serial line with the file and offset. Not yet: Firefox's own sandbox (it needs Linux namespaces and seccomp; kiro keeps programs apart, and Firefox shows its warning bar), no GPU (software rendering), `kill` ends a program even if it catches the signal, no `inotify` or symbolic links, one icon GTK fails to load at start; in QEMU without KVM the first page takes minutes. Next: M21 (glibc programs, 32-bit programs, signals sent between programs), M22 (Vulkan, Proton).
+
+- **M21** done: **signals between programs, glibc, 32-bit programs**. Linux programs signal one another as on Linux: `kill`, `tkill`, `tgkill` reach their handlers (masks, `rt_sigsuspend`, `rt_sigpending`, `rt_sigtimedwait`), SIGCHLD when a child ends, SIGALRM (`alarm`, `setitimer`), SIGPIPE on a broken pipe, SIGSTOP and SIGCONT, and Ctrl+C is SIGINT for a program that catches it (a second Ctrl+C within 2 s stops it). A call waiting when a signal comes returns `EINTR`, or starts again for a handler with `SA_RESTART`; a program ended by a signal shows "killed by signal N". Programs built against **glibc**, as most Linux programs are, run unchanged: `clone3` and `mincore` were what was missing, and Ubuntu's own bash runs scripts with pipes, `$(...)`, `ls`, `grep`, traps and subshells. **i386 programs** (32-bit, `gcc -m32`, position-independent) run beside x86_64 ones, statically linked or with the i386 glibc (`/lib/ld-linux.so.2`, `/lib32/libc.so.6`): kiro runs them in compatibility mode with all their memory below 4 GiB, takes their calls through `int 0x80` (about 170 calls: those with x86_64's arguments go straight through, the others, such as `stat64`, `_llseek`, `mmap2`, `socketcall`, 32-bit times and `iovec`s, are translated), gives each thread its data segment (`set_thread_area`, kept across switches) and builds i386 signal frames. A 64-bit program using the i386 gate, or 32-bit code using `syscall`, is ended. Not yet: file passing for i386 sockets, i386 `select`, fixed-address 32-bit programs. Next: M22 (Vulkan, then Proton and Wine for Windows games).
+
+![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
+
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
 
 ![kumi on UEFI](docs/kumi-uefi.png)
@@ -114,7 +120,7 @@ jiro-boot shows kumi before it loads kiro: on UEFI on the firmware's screen (any
 - **jiro**: as always.
 - **jiro (text mode)**: no desktop, jyu in 80x25 text (on UEFI, its cells fill the screen).
 - **jiro (safe mode)**: hajime starts no service at boot.
-- **check the disk**: every file of jfs is read back (`check: 59 files, 15 folders, 9652 KiB read: all readable`), then jiro starts.
+- **check the disk**: every file of jfs is read back (`check: 61 files, 22 folders, 11812 KiB read: all readable`), then jiro starts.
 - **UEFI firmware settings** (UEFI only, when the firmware can): sets `OsIndications` and restarts into them.
 - **reboot**, and **power off** (UEFI only).
 
@@ -137,21 +143,25 @@ restart on crash
 
 ## jfs (the jiro file system)
 
-512-byte sectors. Sector 0 is a text superblock; sectors 1-80 hold the file table, one line per entry, in plain text; file data follows, each file in whole sectors one after another.
+512-byte sectors. Sector 0 is a text superblock; the file table follows it, one line per entry, in plain text; file data comes after the table, each file in whole sectors one after another.
 
 ```
-jfs 1
-sectors 8192
-table 1 80
+jfs 2
+sectors 32768
+table 1 256
 ```
 ```
 folder /jiro
 folder /jiro/home
-file 81 60 /jiro/home/notes.txt
-file 82 271 /jiro/home/welcome.txt
+file 257 60 /jiro/home/notes.txt
+file 258 271 /jiro/home/welcome.txt
 ```
 
-A write never overwrites live data: the new content goes to free sectors, then the table is rewritten. No journal yet. `jfs/` is shared by kiro and `mkjfs`, the host tool that builds the disk from `root/`. To start your disk again from scratch, delete `build/my-disk.img`.
+The superblock says how many sectors the table has: `mkjfs` sizes it from the files (with room to spare), and a disk made in jiro gets 1/128 of the disk (80 to 4096 sectors). No line crosses a sector: each table sector holds whole lines, then zero bytes, so changing a file rewrites one sector of the table (two when its line moves to a sector with more room). Limits: 8192 files and folders, paths of 255 bytes, names of 1-255 bytes of printable ASCII but `/` (spaces, `+`, `@` and `,` included); up to 4 GiB per file. A folder lists its things in name order.
+
+A write never overwrites live data: the new content goes to free sectors, then the table is written. No journal yet. Two files may share their sectors: `mkjfs` stores a content once, so a library and its other names (`libfoo.so.1` for `libfoo.so.1.2.3`; links are followed, there are no links in jfs) take its room once. Deleting one keeps the sectors of the other, and a shared file gets sectors of its own before it is changed in place.
+
+`jfs/` is shared by kiro and `mkjfs`, the host tool that builds the disk from `root/` (`mkjfs [--sectors N] [--free MIB] [--table N] out.img folder`). In memory, kiro keeps the table (about 2.2 MiB) sorted by path, in frames it takes at boot: a lookup is a binary search. Disks of jfs version 1 (a table of 80 sectors rewritten whole, 256 entries, paths of 128 bytes) still work and stay version 1. To start your disk again from scratch, delete `build/my-disk.img`.
 
 ## jiro-lang
 

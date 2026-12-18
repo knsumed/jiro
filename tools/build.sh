@@ -28,17 +28,24 @@ for src in programs/*.jl; do
 done
 # The programs written in Rust (apps/*, on jrt).
 tools/build-apps.sh build/root/jiro/system/programs
-# musl's libc.so (MIT), also its loader: Linux programs linked against
-# musl find it as /lib/ld-musl-x86_64.so.1, which is /jiro/system/lib.
-mkdir -p build/root/jiro/system/lib
-cp /usr/lib/x86_64-linux-musl/libc.so build/root/jiro/system/lib/ld-musl-x86_64.so.1
-cp /usr/share/doc/musl/copyright build/root/jiro/system/lib/musl-licence.txt
+# The Linux tree: Linux programs see /jiro/linux as their /. musl's libc.so
+# (MIT), also its loader: Linux programs linked against musl find it as
+# /lib/ld-musl-x86_64.so.1.
+lr=build/root/jiro/linux
+mkdir -p $lr/lib $lr/usr/lib $lr/usr/share/licences $lr/tmp $lr/etc
+cp /usr/lib/x86_64-linux-musl/libc.so $lr/lib/ld-musl-x86_64.so.1
+cp /usr/share/doc/musl/copyright $lr/usr/share/licences/musl.txt
+# Who the user is, for programs that look it up (getpwuid, getgrouplist:
+# D-Bus libraries check their peer this way). kiro gives every Linux
+# program the user and group 1000.
+printf 'root:x:0:0:root:/root:/sbin/nologin\njiro:x:1000:1000:jiro:/jiro/home:/bin/sh\n' > $lr/etc/passwd
+printf 'root:x:0:\njiro:x:1000:\n' > $lr/etc/group
 # Wayland: libwayland-client and two of weston's programs, from the Alpine
 # packages pinned in tools/wayland.lock (fetched by tools/update-wayland.sh;
 # without network the disk goes without them).
 if tools/update-wayland.sh >/dev/null 2>&1; then
   w=build/wayland/root
-  cp -L "$w/wayland-libs-client/usr/lib/libwayland-client.so.0" "$w/libffi/usr/lib/libffi.so.8" build/root/jiro/system/lib/
+  cp -L "$w/wayland-libs-client/usr/lib/libwayland-client.so.0" "$w/libffi/usr/lib/libffi.so.8" $lr/usr/lib/
   mkdir -p build/root/jiro/system/wayland
   cp "$w/weston-clients/usr/bin/weston-simple-shm" "$w/weston-clients/usr/bin/weston-simple-damage" build/root/jiro/system/wayland/
   cp tools/wayland-licences.txt build/root/jiro/system/wayland/licences.txt

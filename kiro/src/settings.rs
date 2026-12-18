@@ -3,7 +3,7 @@
 //! hands it the clicks; what a click changes comes back as an `Effect` for
 //! kiro to apply and save.
 
-use crate::appearance::{Look, Wall, ACCENTS, WALLS};
+use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
 use crate::keymap::{Layout, LAYOUTS};
@@ -173,6 +173,8 @@ pub enum Hit {
     Section(usize),
     Accent(usize),
     Wall(usize),
+    /// The login's picture: `FRONTS[i]`.
+    Front(usize),
     Picture(usize),
     Edge(usize),
     Size,
@@ -269,6 +271,10 @@ impl Settings {
                 look.wall = WALLS[i].0;
                 if look == *v.look { Effect::None } else { Effect::Look(look) }
             }
+            Hit::Front(i) => {
+                look.login = FRONTS[i].0;
+                if look == *v.look { Effect::None } else { Effect::Look(look) }
+            }
             Hit::Picture(i) => Effect::Picture(i),
             Hit::Edge(i) => bar_if(bar.set(taskbar::Control::Edge(EDGES[i].0)), bar),
             Hit::Size => {
@@ -331,25 +337,31 @@ pub fn row_y(heights: &[i32], i: usize) -> i32 {
     ROWS_Y + heights.iter().take(i).sum::<i32>()
 }
 
-/// The appearance page's rows: accent, wallpaper, pictures, text.
-pub const APPEARANCE_ROWS: [i32; 4] = [56, 96, 112, 56];
+/// The appearance page's rows: accent, wallpaper, login picture, pictures,
+/// text.
+pub const APPEARANCE_ROWS: [i32; 5] = [56, 84, 44, 112, 56];
 
 pub fn accent_swatch(i: usize) -> Rect {
     Rect::new(CX + i as i32 * 34, row_y(&APPEARANCE_ROWS, 0) + 14, 24, 24)
 }
 
-pub const THUMB_W: i32 = 64;
-pub const THUMB_H: i32 = 40;
+pub const THUMB_W: i32 = 58;
+pub const THUMB_H: i32 = 36;
 
 pub fn wall_thumb(i: usize) -> Rect {
-    Rect::new(CX + i as i32 * (THUMB_W + 8), row_y(&APPEARANCE_ROWS, 1) + 14, THUMB_W, THUMB_H)
+    Rect::new(CX + i as i32 * (THUMB_W + 5), row_y(&APPEARANCE_ROWS, 1) + 14, THUMB_W, THUMB_H)
+}
+
+/// The login picture's choices.
+pub fn front_seg(i: usize) -> Rect {
+    Rect::new(CX + i as i32 * 104, row_y(&APPEARANCE_ROWS, 2) + 8, 104, SEG_H)
 }
 
 /// The user's picture `i`, in two columns.
 pub fn picture_row(i: usize) -> Rect {
     let col = (i % 2) as i32;
     let row = (i / 2) as i32;
-    Rect::new(CX + col * 254, row_y(&APPEARANCE_ROWS, 2) + 30 + row * 26, 246, 24)
+    Rect::new(CX + col * 254, row_y(&APPEARANCE_ROWS, 3) + 30 + row * 26, 246, 24)
 }
 
 /// The taskbar page's rows: position, height, visibility, launchers,
@@ -455,6 +467,7 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
     match s {
         Section::Appearance => first(ACCENTS.len(), &accent_swatch, &Hit::Accent)
             .or_else(|| first(WALLS.len(), &wall_thumb, &Hit::Wall))
+            .or_else(|| first(FRONTS.len(), &front_seg, &Hit::Front))
             .or_else(|| first(v.pictures.len().min(MAX_PICTURES), &picture_row, &Hit::Picture)),
         Section::Taskbar => {
             let n = v.bar.pinned().len();

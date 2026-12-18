@@ -9,7 +9,8 @@
 #  5. build/jiro.img again   runs jiro-lang programs in ring 3 (hello, count,
 #     crash) and checks jsh still works after a crash
 #  6. files: write, add, make, move, cat, disk on the jfs disk; then a second
-#     boot on the same disk still has the file; then a boot with no disk
+#     boot on the same disk still has the file; then a boot with no disk;
+#     then a disk of 6000 more files and a path of 255 bytes (many)
 #  7. selfhost: jlc compiles a program, then itself, inside jiro
 #  9. tasks: programs at the same time: go, tasks, stop, Ctrl+C, spawn and
 #     wait, and the prompt redrawn under a background program's output
@@ -20,14 +21,18 @@
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
-# 14. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
+# 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
+# 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
+#     programs through the socket API)
+# 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
 #     the disk check, on BIOS and UEFI
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
-# after the last key (seconds, default 1). BOOT_MENU: the keys for kumi, the
-# boot menu, typed once jiro-boot says on COM1 that it shows it (default
-# "ret": jiro at once; "" lets the countdown run); the other keys start some
-# seconds later, once kiro is up.
+# after the last key (seconds, default 1); BOOT_TIMEOUT how long QEMU may run
+# in all (seconds, default 90). BOOT_MENU: the keys for kumi, the boot menu,
+# typed once jiro-boot says on COM1 that it shows it (default "ret": jiro at
+# once; "" lets the countdown run); the other keys start some seconds later,
+# once kiro is up.
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -83,7 +88,7 @@ boot() {
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
-    timeout 90 qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
+    timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
@@ -106,7 +111,8 @@ send() {
 keys() {
   python3 -c '
 import sys
-names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7"}
+names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7",
+         "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus"}
 print(" ".join(" ".join(names.get(c, c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
 
@@ -183,6 +189,20 @@ sys.exit(0 if all(abs(a - b) <= 24 for a, b in zip(p, w)) else 1)' "build/$1.ppm
   else echo "FAIL [$1] pixel $2,$3 should be near $4"; ok=0; fi
 }
 
+# colours_in SHOT X Y W H RRGGBB...: every colour shows somewhere in that
+# part of build/SHOT.ppm (jiro's pictures in two colours)
+colours_in() {
+  local shot=$1 x=$2 y=$3 w=$4 h=$5; shift 5
+  if python3 -c '
+import sys
+from PIL import Image
+x, y, w, h = map(int, sys.argv[2:6])
+seen = set(Image.open(sys.argv[1]).convert("RGB").crop((x, y, x + w, y + h)).getdata())
+sys.exit(0 if all(tuple(bytes.fromhex(c)) in seen for c in sys.argv[6:]) else 1)' "build/$shot.ppm" "$x" "$y" "$w" "$h" "$@" 2>/dev/null
+  then echo "PASS [$shot] $* in ${w}x$h at $x,$y"
+  else echo "FAIL [$shot] not all of $* in ${w}x$h at $x,$y"; ok=0; fi
+}
+
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
 boot build/jiro.img normal
 screen_starts normal "jiro"
@@ -191,10 +211,10 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 59 files"
+serial_has normal "disk: 16 MiB, 61 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
-serial_has normal "tasks: on (63 at once, 10 ms turns)"
+serial_has normal "tasks: on (255 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 serial_has normal "screen: text 80x25"
 if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
@@ -233,19 +253,21 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img g
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
 serial_has graphics ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel g-start 640 790 0d0d0d
-pixel g-start 640 764 8a8a8a
-pixel g-start 40 763 e8331c
-pixel g-start 300 57 8a8a8a
-pixel g-start 1045 124 e8331c
-pixel g-menu 200 319 0d0d0d
-pixel g-menu 399 500 8a8a8a
-pixel g-closed-menu 200 319 0d0d0d not
-pixel g-moved 150 157 8a8a8a
-pixel g-moved 300 57 8a8a8a not
+pixel g-start 640 790 181010
+pixel g-start 640 764 5c4848
+pixel g-start 40 763 d0778a
+pixel g-start 300 57 5c4848
+# The wallpaper: jiro's logo and cables in rose and sand on near-black.
+colours_in g-start 970 0 310 760 232323 d0778a c9b98f
+pixel g-start 100 600 232323
+pixel g-menu 200 319 181010
+pixel g-menu 399 500 5c4848
+pixel g-closed-menu 200 319 181010 not
+pixel g-moved 150 157 5c4848
+pixel g-moved 300 57 5c4848 not
 pixel g-gone 400 300 000000 not
-pixel g-gone 150 157 8a8a8a not
-pixel g-back 300 57 8a8a8a
+pixel g-gone 150 157 5c4848 not
+pixel g-back 300 57 5c4848
 pixel g-back 400 300 000000
 serial_has graphics "jsh> cd /jiro/home"
 if grep -q "xyzcd" build/graphics.serial; then echo "FAIL [graphics] a desktop command joined a half-typed line"; ok=0
@@ -258,12 +280,12 @@ serial_has graphics "jsh> go paint"
 pixel g-paint 353 268 000000
 pixel g-paint 370 274 000000
 pixel g-paint 400 200 ffffff
-pixel g-paint 192 122 8a8a8a
+pixel g-paint 192 122 5c4848
 serial_has graphics "paint done"
 pixel g-paint-closed 400 200 ffffff not
 # A window opened 3.5 s after its program started goes behind jyu.
 serial_has graphics "late window 0"
-pixel g-late 312 70 e8331c
+pixel g-late 312 70 d0778a
 serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
@@ -302,30 +324,30 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img ta
   $(mouse 188,782 rclick shot:tb-popup 250,745 click pause1 shot:tb-unpinned \
     600,782 rclick 650,718 click pause1 shot:tb-edit 574,690 click 574,504 click pause1 shot:tb-edit-top \
     898,326 click pause1 shot:tb-top 700,400) $(keys "cat /jiro/system/taskbar.txt")
-pixel tb-popup 175 700 0d0d0d
-pixel tb-popup 170 700 8a8a8a
-pixel tb-unpinned 175 700 0d0d0d not
-pixel tb-edit 640 764 e8331c
-pixel tb-edit 600 450 e8331c
-pixel tb-edit-top 640 35 e8331c
-pixel tb-top 640 10 0d0d0d
-pixel tb-top 640 35 8a8a8a
-pixel tb-top 640 790 0d0d0d not
-pixel tb-top 1279 35 8a8a8a not
+pixel tb-popup 175 700 181010
+pixel tb-popup 170 700 5c4848
+pixel tb-unpinned 175 700 181010 not
+pixel tb-edit 640 764 d0778a
+pixel tb-edit 600 450 d0778a
+pixel tb-edit-top 640 35 d0778a
+pixel tb-top 640 10 181010
+pixel tb-top 640 35 5c4848
+pixel tb-top 640 790 181010 not
+pixel tb-top 1279 35 5c4848 not
 for line in "edge top" "corners rounded" "pinned jyu files edit browser settings"; do
   serial_has taskbar "$line"
 done
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img taskbar2 shot:tb-again \
   $(mouse 600,18 rclick 650,78 click 498,96 click pause1 898,740 click 112,782 pause1 rclick 200,709 pause1 shot:tb-round-popup)
-pixel tb-again 640 10 0d0d0d
-pixel tb-again 640 35 8a8a8a
-pixel tb-again 320 93 8a8a8a
-pixel tb-again 300 93 8a8a8a not
-pixel tb-round-popup 640 764 8a8a8a
-pixel tb-round-popup 150 639 8a8a8a
-pixel tb-round-popup 94 639 8a8a8a not
-pixel tb-round-popup 300 709 d9d9d9
+pixel tb-again 640 10 181010
+pixel tb-again 640 35 5c4848
+pixel tb-again 320 93 5c4848
+pixel tb-again 300 93 5c4848 not
+pixel tb-round-popup 640 764 5c4848
+pixel tb-round-popup 150 639 5c4848
+pixel tb-round-popup 94 639 5c4848 not
+pixel tb-round-popup 300 709 2e2020
 
 # settings: the launcher opens the window (content at 190,97, 900x594).
 # The accent goes blue, the wallpaper becomes a picture from
@@ -334,23 +356,25 @@ pixel tb-round-popup 300 709 d9d9d9
 cp build/graphics-disk.img build/settings-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings \
-  $(mouse 302,782 click pause1 shot:set-appearance 702,207 click pause1 shot:set-blue \
-    931,376 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
+  $(mouse 302,782 click pause1 shot:set-appearance 736,207 click pause1 shot:set-blue \
+    931,407 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
     596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
     290,537 click pause1 shot:set-about)
 serial_has settings "settings: open"
-serial_has settings "settings: accent 3a7bd5, wallpaper pylon"
+serial_has settings "settings: accent 3a7bd5, wallpaper jiro"
 serial_has settings "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
 serial_has settings "settings: accent 3a7bd5, wallpaper /jiro/home/pictures/dusk.jpg"
-pixel set-appearance 190 97 0d0d0d
-pixel set-appearance 210 140 d9d9d9
-pixel set-appearance 200 84 e8331c
+pixel set-appearance 190 97 181010
+pixel set-appearance 210 140 b39a8e
+pixel set-appearance 200 84 d0778a
 pixel set-blue 200 84 3a7bd5
+# The wallpaper follows the accent: blue in place of rose.
+colours_in set-blue 1150 0 130 700 232323 3a7bd5 c9b98f
 pixel_near set-picture 100 560 de7a48
-pixel set-taskbar 640 10 0d0d0d
-pixel set-taskbar 640 35 8a8a8a
-pixel set-drivers 640 790 0d0d0d
-pixel set-drivers 210 333 d9d9d9
+pixel set-taskbar 640 10 181010
+pixel set-taskbar 640 35 5c4848
+pixel set-drivers 640 790 181010
+pixel set-drivers 210 333 b39a8e
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings2 shot:set-again
 serial_has settings2 "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
@@ -371,7 +395,7 @@ printf 'accent e8331c\nwallpaper /jiro/home/pictures/huge.bmp\n' > build/huge-ro
 rm -f build/huge-disk.img
 jfs/target/release/mkjfs build/huge-disk.img build/huge-root >/dev/null
 turns=""
-for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,376 click pause1 931,376 click pause1"; done
+for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,407 click pause1 931,407 click pause1"; done
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/huge-disk.img boot build/jiro.img settings-huge \
   $(mouse 302,782 click pause1 $turns)
@@ -393,12 +417,12 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 59 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 61 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
-pixel uefi 640 764 8a8a8a
-pixel uefi 300 57 8a8a8a
-pixel uefi 40 763 e8331c
+pixel uefi 640 764 5c4848
+pixel uefi 300 57 5c4848
+pixel uefi 40 763 d0778a
 if grep -q "kiro panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
 # iso-cd, iso-usb: build/jiro.iso as a CD and as a USB stick (xHCI), with
@@ -407,9 +431,9 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 59 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 61 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-  pixel "iso-$how" 640 764 8a8a8a
+  pixel "iso-$how" 640 764 5c4848
 done
 
 # usb: no PS/2 controller at all; keys and the mouse come through xHCI.
@@ -418,7 +442,7 @@ BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-
   boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
 serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel usb-menu 200 319 0d0d0d
+pixel usb-menu 200 319 181010
 
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
 # "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
@@ -528,7 +552,7 @@ serial_has shell "Welcome to jiro 0.1."
 serial_has shell "jsh> cd /jiro/system/"
 serial_has shell "/jiro/system"
 serial_has shell "jsh> cat version.txt"
-serial_has shell "home/  system/"
+serial_has shell "home/  linux/  system/"
 last=$(last_row shell)
 if [ "$last" = "jsh>" ]; then echo "PASS [shell] screen ends with an empty prompt"
 else echo "FAIL [shell] last screen row is '$last'"; ok=0; fi
@@ -576,7 +600,7 @@ BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
 serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
-serial_has files "notes.txt  pictures/  welcome.txt  box/"
+serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has files "disk: 16384 KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
@@ -599,6 +623,47 @@ for f in files persist nodisk; do
   if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
+# many: a disk of 6000 more files, in 60 folders, with names of 100 bytes
+# and more (with '+', '@', ',' and spaces), and a file whose path is 255
+# bytes long (reached with cd, as a jsh line holds 74 characters). A file
+# written there is still there after a reboot.
+rm -rf build/many-root && cp -r build/root build/many-root
+python3 - build/many-root/jiro/home <<'PY'
+import os, sys
+home = sys.argv[1]
+for f in range(60):
+    d = os.path.join(home, "many", f"f{f:02}")
+    os.makedirs(d)
+    for i in range(100):
+        name = f"{i:03}-lib+gtk@3,0 icon-theme" + "-x" * (40 + i % 10) + ".svg"
+        open(os.path.join(d, name), "w").write(f"many {f} {i}\n")
+parts = ["deep"] + [f"a-long-folder-name+{k}@one,two".ljust(60, "z") for k in (1, 2, 3)]
+d = os.path.join(home, *parts)
+os.makedirs(d)
+name = "the-file-at-the-end-of-a-path-of-255-bytes".ljust(56, "y")
+path = "/jiro/home/" + "/".join(parts) + "/" + name
+assert len(path) == 255, len(path)
+open(os.path.join(d, name), "w").write("deep: 255 bytes of path\n")
+print("\n".join(parts[1:] + [name]), file=open("build/many-names.txt", "w"))
+PY
+rm -f build/many-disk.img
+jfs/target/release/mkjfs --sectors 65536 build/many-disk.img build/many-root >/dev/null
+mapfile -t deep < build/many-names.txt
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/jiro.img many pause5 $(keys "ls many/f42" "cd deep" \
+  "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /jiro/home" "write new.txt kept" "disk")
+serial_has many "disk: 32 MiB, 6062 files"
+serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
+serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
+serial_has many "deep: 255 bytes of path"
+serial_has many "6063 files, 88 folders"
+# shellcheck disable=SC2046
+BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
+serial_has many2 "kept"
+for f in many many2; do
+  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
+
 # selfhost: the compiler on the disk compiles hello, then itself; the copy it
 # makes in jiro is the same file as the one built on the host.
 # shellcheck disable=SC2046
@@ -608,7 +673,7 @@ serial_has selfhost "Hello jiro"
 n=$(grep -c "^same$" build/selfhost.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in jiro is the same as jlc built on the host"
 else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
-serial_has selfhost "notes.txt  pictures/  welcome.txt  hi.jx  j2.jx"
+serial_has selfhost "downloads/  hi.jx  j2.jx  notes.txt  pictures/  welcome.txt"
 if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
 
 # tasks: several programs at once.
@@ -736,12 +801,12 @@ serial_has hostile "x87 kept"
 n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [hostile] no 'x87 done'"; ok=0; fi
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
-if [ "$n" -ge 62 ] && [ "$n" -le 63 ]; then echo "PASS [hostile] swarm fills the table ($n)"
-else echo "FAIL [hostile] swarm listed $n times, expected 62 or 63"; ok=0; fi
+if [ "$n" -ge 254 ] && [ "$n" -le 255 ]; then echo "PASS [hostile] swarm fills the table ($n)"
+else echo "FAIL [hostile] swarm listed $n times, expected 254 or 255"; ok=0; fi
 if sed -n '/^jsh> stop 1/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
 then echo "FAIL [hostile] swarm copies left after stop"; ok=0
 else echo "PASS [hostile] stop ends every copy of swarm"; fi
-serial_has hostile "bomb: table full at depth 62"
+serial_has hostile "bomb: table full at depth 254"
 serial_has hostile "bomb: every copy ended"
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +bomb$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 0 ]; then echo "PASS [hostile] no task left behind by bomb"
@@ -768,6 +833,15 @@ tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/linux-root && cp -r build/root build/linux-root
 lp=build/linux-root/jiro/home/linux
 mkdir -p "$lp" && cp build/linux-tests/* "$lp/"
+# glibc programs: ours, and Ubuntu's bash, ls and grep from the host.
+if [ -d build/glibc-root ]; then
+  cp -r build/glibc-root/. build/linux-root/jiro/linux/
+  for b in /bin/bash /bin/ls /usr/bin/grep; do cp "$b" "$lp/"; done
+  for l in libtinfo.so.6 libselinux.so.1 libpcre2-8.so.0; do
+    cp -L "/lib/x86_64-linux-gnu/$l" build/linux-root/jiro/linux/lib/x86_64-linux-gnu/
+  done
+  cp tests/linux/glibc/gnu.sh "$lp/"
+fi
 for f in lxcall xmm; do nasm -f bin -i tests/hostile/ -o "$lp/$f.jx" "tests/hostile/$f.asm"; done
 # A dynamic program whose loader is not there.
 python3 -c '
@@ -777,8 +851,8 @@ open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run files") pause3 $(keys "run rusty") pause2 \
+BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals" "run kill" "run links") pause5 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
@@ -786,6 +860,7 @@ BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.im
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
+  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" \
   "ABC" "JIRO" "upper: end" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \
@@ -808,10 +883,10 @@ BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.im
   $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /jiro/home" "tasks")
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
-  "procs: ok (sum 1001000)" "procs: fork refused after 62 (errno 11)" "program exited with code 137" \
+  "procs: ok (sum 1001000)" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
   "memory: big ok (1536 MiB)" "memory: 1102 MiB more for programs" \
   "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
-  "program crashed: page fault at"; do
+  "program crashed: page fault at" "linux: emptied /tmp (2 files)"; do
   serial_has linux-procs "$line"
 done
 n=$(grep -c "^memory: big ok" build/linux-procs.serial 2>/dev/null)
@@ -828,6 +903,26 @@ else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok
 serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
 if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
 
+# linux-gnu: programs built against glibc (the GNU C library) as most
+# Linux programs are, with the host's glibc loader and libc.so.6: our
+# test, then Ubuntu's bash running a script that uses ls and grep. Then
+# i386 programs (32-bit, gcc -m32): static, and with the i386 glibc; and
+# the attacks 32-bit support opened.
+if [ -d build/glibc-root ]; then
+  # shellcheck disable=SC2046
+  BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-gnu $(keys "cd linux" "run gnu") pause5 \
+    $(keys "run bash gnu.sh") pause20 $(keys "run x32 a b") pause6 $(keys "run x32dyn") pause6 $(keys "run attack3") pause4 $(keys "tasks")
+  for line in "gnu: glibc 2.39, argc=1" "gnu: ok" "bash: 5." "1 2 3" "grep counted 1" "ld-linux-x86-64.so.2" \
+    "status 3" "trapped USR1" "subshell 4" "bash: ok" "i386: 32-bit, argc=3, env" "i386: 32-bit, argc=1, env" "attack3: ok"; do
+    serial_has linux-gnu "$line"
+  done
+  n=$(grep -c "^i386: ok" build/linux-gnu.serial 2>/dev/null)
+  if [ "$n" = 2 ]; then echo "PASS [linux-gnu] i386 static and dynamic"
+  else echo "FAIL [linux-gnu] 'i386: ok' printed $n times, expected 2"; ok=0; fi
+  if grep -qF "not supported" build/linux-gnu.serial; then echo "FAIL [linux-gnu] a call is missing"; ok=0
+  else echo "PASS [linux-gnu] no missing call"; fi
+fi
+
 # wayland: Linux programs with windows on the desktop, through kiro's
 # compositor and the real libwayland-client (tools/update-wayland.sh): a
 # test client (keymap, keys, pointer, frames, the close button), two of
@@ -840,10 +935,10 @@ if [ -f build/linux-tests/wltest ]; then
     $(keys "run /jiro/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
     $(keys "run wltest stubborn") pause3 $(mouse 502,134 click pause1 502,134 click pause2) \
     $(keys "run sockets" "tasks")
-  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 0x0 activated" "wl: keys here" \
+  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
     "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: pointer in" \
     "wl: button 0x110" "wl: close asked" "simple-shm exiting" "sockets: ok (fd passed, shared memory, names, epoll waited" \
-    "sockets: guards ok (closed while sending: refused)"; do
+    "sockets: guards ok (closed while sending: refused)" "sockets: packets ok" "sockets: edges ok" "sockets: late entries ok" "sockets: select ok"; do
     serial_has wayland "$line"
   done
   n=$(grep -oE "^wl: done after [0-9]+ frames, 1 clicks" build/wayland.serial | grep -oE "[0-9]+ frames" | cut -d' ' -f1)
@@ -858,6 +953,42 @@ if [ -f build/linux-tests/wltest ]; then
   if grep -q "kiro panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
 else
   echo "FAIL [wayland] no build/linux-tests/wltest (no Wayland packages?)"; ok=0
+fi
+
+# vulkan: Vulkan on the CPU (Mesa's lavapipe, tools/make-vulkan.sh): the
+# Vulkan loader finds the device, then vkcube draws 100 frames in a window
+# through kiro's compositor and ends.
+if [ -d build/vulkan/root ]; then
+  rm -rf build/vulkan-disk-root && cp -r build/linux-root build/vulkan-disk-root
+  cp -r build/vulkan/root/. build/vulkan-disk-root/jiro/linux/
+  rm -f build/vulkan-disk.img
+  jfs/target/release/mkjfs build/vulkan-disk.img build/vulkan-disk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/jiro.img vulkan \
+    $(keys "run /jiro/linux/usr/bin/vulkaninfo --summary") pause8 \
+    $(keys "run /jiro/linux/usr/bin/vkcube --wsi wayland --c 100") pause15 shot:vk-1 pause3 shot:vk-2 pause45 \
+    $(keys "tasks")
+  for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
+    "Selected GPU 0: llvmpipe"; do
+    serial_has vulkan "$line"
+  done
+  # The cube turns: the part of its window outside jsh's changes.
+  if python3 -c '
+import sys
+from PIL import Image, ImageChops
+box = (540, 530, 900, 700)
+a, b = (Image.open(f"build/vk-{n}.ppm").convert("RGB").crop(box) for n in (1, 2))
+sys.exit(0 if ImageChops.difference(a, b).getbbox() and len(a.getcolors(1 << 20)) > 50 else 1)' 2>/dev/null
+  then echo "PASS [vulkan] the cube turns"
+  else echo "FAIL [vulkan] no cube turning"; ok=0; fi
+  n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/vulkan.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+  if [ "$n" = 1 ]; then echo "PASS [vulkan] vkcube ended"
+  else echo "FAIL [vulkan] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
+  if grep -qF "not supported" build/vulkan.serial; then echo "FAIL [vulkan] a call is missing"; ok=0
+  else echo "PASS [vulkan] no missing call"; fi
+  if grep -q "kiro panic" build/vulkan.serial 2>/dev/null; then echo "FAIL [vulkan] unexpected panic"; ok=0; fi
+else
+  echo "FAIL [vulkan] no build/vulkan/root (run tools/make-vulkan.sh)"; ok=0
 fi
 
 # login: a disk with an account (pao, password jiro-test). The desktop
@@ -877,13 +1008,18 @@ printf 'accent 3a7bd5\n' > build/login-root/jiro/system/appearance.txt
 rm -f build/login-disk.img
 jfs/target/release/mkjfs build/login-disk.img build/login-root >/dev/null
 cp build/login-disk.img build/login-text-disk.img
+cp build/login-disk.img build/login-session-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img login shot:login-box \
   $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "jiro-test") pause4 \
   $(keys "run peek" "cat /jiro/system/account.txt" "jfetch") shot:login-jfetch $(mouse 40,780 click shot:login-menu)
-pixel login-box 640 183 3a7bd5
-pixel login-wrong 512 354 3a7bd5
-pixel login-box 512 354 d9d9d9
+# The panel on the right; the picture in two colours (blue for rose).
+pixel login-box 830 230 2a1a1a
+pixel login-box 820 400 5c4848
+pixel login-box 850 380 8f7b76
+pixel login-box 860 440 b39a8e
+colours_in login-box 0 0 800 700 232323 3a7bd5 c9b98f
+pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
 serial_has login "cat: the account file is private"
@@ -891,7 +1027,7 @@ serial_has login "pao@jiro"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
 else echo "PASS [login] jfetch shows only the name"; fi
-pixel login-menu 200 319 0d0d0d
+pixel login-menu 200 319 181010
 if grep -q "wrongpass" build/login.serial; then echo "FAIL [login] the password reached jsh"; ok=0
 else echo "PASS [login] the password never reaches jsh"; fi
 # shellcheck disable=SC2046
@@ -903,6 +1039,16 @@ n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
 else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
 serial_has login-text "jiro login: pao"
+# login-session: "Session: desktop >" turns to jyu alone, the password goes
+# in and the Log in button is clicked: jyu fills the screen, no desktop.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-session-disk.img boot build/jiro.img login-session \
+  $(mouse 860,515 click shot:login-session-text j i r o minus t e s t 1000,450 click pause4) $(keys "help") shot:login-session
+serial_has login-session "login: ok"
+serial_has login-session "login: text session"
+serial_has login-session "jsh> help"
+pixel login-session 640 790 181010 not
+pixel login-session 5 5 000000
 
 # partition: the disk of an installed jiro, an MBR with the EFI partition
 # and jfs from sector 34816 (the login disk's files); kiro finds the jfs
@@ -928,7 +1074,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 62 files (partition 2)"
+serial_has partition "disk: 16 MiB, 64 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -952,20 +1098,20 @@ serial_has install "installer: starting"
 serial_has install "region: uk Europe/Paris"
 serial_has install "installer: region saved"
 serial_has install "installer: done"
-pixel install-disk 912 478 e8331c
-pixel install-done 912 478 e8331c
+pixel install-disk 912 478 d0778a
+pixel install-done 912 478 d0778a
 if grep -q "jiro-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
 else echo "PASS [install] the password stays out of the log"; fi
 # shellcheck disable=SC2046
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "61 files (partition 2)"
+serial_has installed "63 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
 serial_has installed "paint.jx"
-pixel installed-login 640 183 e8331c
+pixel installed-login 830 230 2a1a1a
 # shellcheck disable=SC2046
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
@@ -980,7 +1126,7 @@ BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/sm
   boot build/jiro.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 p a o ret
 serial_has install-small "installer: ata0, 32 MiB"
 serial_has install-small "region: fr UTC"
-pixel install-small 912 478 333333
+pixel install-small 912 478 3d3030
 if grep -q "installer: starting" build/install-small.serial; then echo "FAIL [install-small] it started"; ok=0
 else echo "PASS [install-small] nothing starts"; fi
 
@@ -1009,6 +1155,38 @@ serial_has net "get: name not found"
 serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
 if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
+# inet: a Linux program on the network through the socket API
+# (tests/linux/inet.c): names from /etc/hosts and DNS, a non-blocking TCP
+# connect and an HTTP reply through poll and epoll, 1 MiB checked byte by
+# byte, a refused connection, UDP to an echo server on the host, 127.0.0.1,
+# and IPv6 refused. Needs the linux session's disk.
+mkdir -p build/inet-www && cp tests/net/hello.txt build/inet-www/
+python3 -c 'open("build/inet-www/big.bin", "wb").write(bytes(i * 7 % 251 for i in range(1 << 20)))'
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+uport=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+python3 -m http.server "$port" --bind 127.0.0.1 --directory build/inet-www >/dev/null 2>&1 &
+web=$!
+python3 -c '
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+while True:
+    d, a = s.recvfrom(2048)
+    s.sendto(d, a)' "$uport" &
+echo_server=$!
+sleep 1
+# shellcheck disable=SC2046
+BOOT_WAIT=8 BOOT_DISK=build/linux-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000" boot build/jiro.img inet \
+  $(keys "cd linux" "run inet $port $uport example.com")
+kill "$web" "$echo_server" 2>/dev/null
+serial_has inet "inet: nameserver 10.0.2.3"
+serial_has inet "inet: 1 MiB in "
+serial_has inet "inet: ok (http 226 bytes, refused, udp echo, loopback udp and tcp, no ipv6)"
+# DNS goes out through QEMU to the host's name server: checked if the host
+# itself can look the name up.
+if getent hosts example.com >/dev/null 2>&1; then serial_has inet "inet: dns example.com is "
+else serial_has inet "inet: dns example.com"; fi
+if grep -q "kiro panic\|not supported" build/inet.serial; then echo "FAIL [inet] a panic or a missing call"; ok=0; fi
 # tls: HTTPS to servers on the host (openssl s_server) with the test
 # chain of kiro/src/x509/testdata; its root is trusted through
 # /jiro/system/certs.pem. Servers: good (its leaf names 10.0.2.2), expired,

@@ -12,7 +12,7 @@
 #                                      tests: then build and run test-boot.sh
 #
 # build.sh puts what build/wayland holds on the disk: the libraries in
-# /jiro/system/lib, the programs in /jiro/system/wayland, with their licences.
+# /jiro/linux/usr/lib, the programs in /jiro/system/wayland, with their licences.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 lock=tools/wayland.lock
@@ -71,6 +71,7 @@ if [ "${1:-}" = --latest ]; then
   wp="$out/root/wayland-protocols/usr/share/wayland-protocols"
   cp "$wp/stable/xdg-shell/xdg-shell.xml" kiro/protocols/
   cp "$wp/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" kiro/protocols/
+  cp "$wp/stable/viewporter/viewporter.xml" kiro/protocols/
   (cd kiro && cargo test --lib --quiet wl::)
   echo "update-wayland: protocols updated, kiro's Wayland tests pass"
 fi

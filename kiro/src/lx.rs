@@ -7,15 +7,20 @@
 //! with `syscall` (`arch::syscall64`); kiro answers with Linux numbers and
 //! structures over jiro's files, clock and screen.
 
+mod compat;
 mod epoll;
 mod event;
 mod files;
+pub mod inet;
 pub mod io;
-mod mem;
+mod mapped;
+pub mod mem;
 pub mod memfd;
 mod misc;
+mod netconf;
 mod pipe;
 mod proc;
+pub mod signal;
 pub mod sock;
 pub mod tty;
 
@@ -29,7 +34,7 @@ use kiro::linux::elf::{self, Image, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fds;
 use kiro::linux::stack::*;
 use kiro::linux::vma::{Kind, Vmas};
-use kiro::linux::{page_down, page_up, INTERP_BASE, PAGE, STACK_SIZE, STACK_TOP};
+use kiro::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP};
 use kiro::tasks::MAX_TASKS;
 
 use crate::arch::syscall64::Regs;
@@ -58,6 +63,19 @@ pub struct Lx {
     pub group: u32,
     /// System calls already reported as missing (numbers below 512).
     warned: [u64; 8],
+    /// What it asked for each signal (`rt_sigaction`), shared by its threads.
+    pub actions: [kiro::linux::signal::Action; kiro::linux::signal::NSIG as usize],
+    /// Signals sent to the whole program, waiting for one of its threads.
+    pub pending: kiro::linux::pending::Pending,
+    /// SIGSTOP (or another stop signal) holds it until SIGCONT.
+    pub stopped: bool,
+    /// When its real timer (`alarm`, `setitimer`) rings, in kiro's ms (0:
+    /// off), and again every `alarm_every` ms after (0: once).
+    pub alarm_at: u64,
+    pub alarm_every: u64,
+    /// An i386 program: its memory stays below 4 GiB, it calls kiro with
+    /// `int 0x80` (`compat`).
+    pub compat: bool,
 }
 
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
@@ -71,6 +89,9 @@ fn pool() -> &'static mut [(u64, bool); MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(POOL) }
 }
 
+static EMPTY_VMAS: Vmas = Vmas::new();
+static FRESH_FDS: Fds = Fds::new();
+
 /// A fresh `Lx`, used once.
 fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
     let e = pool().iter_mut().find(|e| !e.1)?;
@@ -83,8 +104,9 @@ fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
     // SAFETY: frames of its own, identity-mapped, big enough for an `Lx`.
     unsafe {
         core::ptr::write_bytes(at as *mut u8, 0, (LX_PAGES * PAGE) as usize);
-        addr_of_mut!((*p).vmas).write(Vmas::new());
-        addr_of_mut!((*p).fds).write(Fds::new());
+        // Copied from statics: built on the kernel stack they would not fit.
+        core::ptr::copy_nonoverlapping(&EMPTY_VMAS, addr_of_mut!((*p).vmas), 1);
+        core::ptr::copy_nonoverlapping(&FRESH_FDS, addr_of_mut!((*p).fds), 1);
         addr_of_mut!((*p).exe).write(*exe);
         addr_of_mut!((*p).cwd).write(*cwd);
         (*p).users = 1;
@@ -96,6 +118,12 @@ fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
 fn all() -> impl Iterator<Item = &'static Lx> {
     // SAFETY: entries in use hold an initialized `Lx`.
     pool().iter().filter(|e| e.1).map(|e| unsafe { &*(e.0 as *const Lx) })
+}
+
+/// Every Linux program's state, with where it is.
+fn all_mut() -> impl Iterator<Item = (u64, &'static mut Lx)> {
+    // SAFETY: as `all`; kiro runs one task at a time.
+    pool().iter().filter(|e| e.1).map(|e| (e.0, unsafe { &mut *(e.0 as *mut Lx) }))
 }
 
 /// Memory pages held by the Linux programs of `group` (forks of one
@@ -118,6 +146,7 @@ pub fn release(at: u64) -> bool {
 /// The task in `slot` ended or was stopped: it waits for nothing anymore.
 pub fn ended(slot: usize) {
     proc::ended(slot);
+    signal::ended(slot);
     io::unwatch(slot);
 }
 
@@ -174,9 +203,9 @@ pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[
     let filled = fill(lx, root, path, img, cwd, args, env);
     unsafe { arch::load_cr3(saved) };
     match filled {
-        Ok((entry, rsp)) => Ok(process::linux_space(root, entry, rsp, at, cwd)),
+        Ok((entry, rsp)) => Ok(process::linux_space(root, entry, rsp, at, cwd, img.bits32)),
         Err(e) => {
-            process::destroy(&process::linux_space(root, 0, 0, at, cwd));
+            process::destroy(&process::linux_space(root, 0, 0, at, cwd, img.bits32));
             Err(e)
         }
     }
@@ -238,25 +267,37 @@ pub fn loader(path: &str, img: &Image, cwd: &Path) -> Option<(Path, Image)> {
         return None;
     }
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    let abi::Target::Jiro(p) = abi::path(cwd, &name[..end]).ok()? else { return None };
+    let abi::Target::Jiro(p) = files::linux_path(cwd, &name[..end], true).ok()? else { return None };
     if kiro::fs::is_private(p.as_str()) {
         return None;
     }
     let size = process::files().size(p.as_str())?;
     let mut head = [0u8; 1024];
     let n = process::files().read(p.as_str(), 0, &mut head)?;
-    let lib = elf::parse_at(&head[..n], size as u64, INTERP_BASE).ok()?;
-    lib.interp.is_none().then_some((p, lib))
+    let base = if img.bits32 { INTERP32_BASE } else { INTERP_BASE };
+    let lib = elf::parse_at(&head[..n], size as u64, base).ok()?;
+    // The same kind as the program, and (i386) below its stack.
+    let fits = lib.bits32 == img.bits32 && (!img.bits32 || lib.end <= INTERP32_END);
+    (lib.interp.is_none() && fits).then_some((p, lib))
 }
 
 /// Fills the space: image, loader, stack. Returns where the program
 /// starts and its stack pointer.
 fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]]) -> Result<(u64, u64), LoadError> {
+    lx.compat = img.bits32;
+    // An i386 program's memory: all below 4 GiB.
+    let (stack_top, word) = if lx.compat {
+        lx.vmas.set_window(MMAP32_BASE, MMAP32_END);
+        lx.vmas.add(SCRATCH32, SCRATCH32_END - SCRATCH32, PROT_READ | PROT_WRITE, Kind::Anon).map_err(|_| LoadError::OutOfMemory)?;
+        (STACK32_TOP, 4)
+    } else {
+        (STACK_TOP, 8)
+    };
     map_image(lx, root, path.as_str(), img)?;
     let (entry, base) = if img.interp.is_some() {
         let (lp, lib) = loader(path.as_str(), img, cwd).ok_or(LoadError::ReadError)?;
         map_image(lx, root, lp.as_str(), &lib)?;
-        (lib.entry, INTERP_BASE)
+        (lib.entry, if lx.compat { INTERP32_BASE } else { INTERP_BASE })
     } else {
         (img.entry, 0)
     };
@@ -272,21 +313,21 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
 
     // The stack: its top pages now, for the start stack; the rest when used.
     let oom = |_| LoadError::OutOfMemory;
-    let bottom = STACK_TOP - STACK_SIZE;
+    let bottom = stack_top - STACK_SIZE;
     lx.vmas.add(bottom, STACK_SIZE, PROT_READ | PROT_WRITE, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
     const START: u64 = 16 * PAGE;
-    let mut page = STACK_TOP - START;
-    while page < STACK_TOP {
+    let mut page = stack_top - START;
+    while page < stack_top {
         mem::map_page(lx, root, page, mem::flags(PROT_READ | PROT_WRITE)).map_err(oom)?;
         page += PAGE;
     }
     // SAFETY: just mapped, writable, in the loaded space.
-    let out = unsafe { core::slice::from_raw_parts_mut((STACK_TOP - START) as *mut u8, START as usize) };
+    let out = unsafe { core::slice::from_raw_parts_mut((stack_top - START) as *mut u8, START as usize) };
     let hwcap = core::arch::x86_64::__cpuid(1).edx as u64;
     let uid = abi::UID as u64;
     let aux = [
         (AT_PHDR, img.phdr),
-        (AT_PHENT, 56),
+        (AT_PHENT, if lx.compat { 32 } else { 56 }),
         (AT_PHNUM, img.phnum),
         (AT_PAGESZ, PAGE),
         (AT_BASE, base),
@@ -302,7 +343,7 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     ];
     let mut random = [0u8; 16];
     crate::rng::bytes(&mut random);
-    let rsp = build(STACK_TOP, args, env, &aux, &random, out).ok_or(LoadError::OutOfMemory)?;
+    let rsp = build_sized(stack_top, args, env, &aux, &random, out, word).ok_or(LoadError::OutOfMemory)?;
     Ok((entry, rsp))
 }
 
@@ -322,23 +363,118 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     let Some((s, lx)) = current() else {
         sched::crashed("Linux system call from a jiro program", r.rip, 0);
     };
+    first_call(lx);
+    let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
+    let n = r.rax;
+    #[cfg(feature = "lx-trace")]
+    trace_call(s, lx, n, a);
+    // Every register comes from the signal frame.
+    if n == nr::RT_SIGRETURN {
+        signal::sigreturn(s, lx, r);
+        // Its mask may let a waiting signal through now.
+        signal::deliver(r, None);
+        return;
+    }
+    r.rax = syscall(s, lx, r, n, a) as u64;
+    finish(r, n, n, a);
+}
+
+/// The first call of a program tells kiro who it is.
+fn first_call(lx: &mut Lx) {
     if lx.leader == 0 {
         lx.leader = sched::current_id();
         lx.group = sched::current_group();
     }
-    let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
-    let n = r.rax;
-    r.rax = match n {
+}
+
+/// The x86_64 call `n` with arguments `a`, for the running program (its
+/// registers `r`, for calls that start or replace threads).
+fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64 {
+    match n {
         nr::CLONE => result(proc::clone(s, lx, r, a)),
+        nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, a)),
+        nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
+        nr::RT_SIGACTION => signal::action(lx, s.root, a),
+        nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
+        nr::RT_SIGSUSPEND => signal::suspend(lx, s.root, a),
+        nr::RT_SIGPENDING => signal::pending(lx, s.root, a),
+        nr::RT_SIGTIMEDWAIT => signal::timed_wait(lx, s.root, a),
+        nr::KILL | nr::TKILL | nr::TGKILL => signal::kill(lx, n, a),
+        nr::SETITIMER => signal::itimer(lx, s.root, a[0], a[1], a[2]),
+        nr::GETITIMER => signal::itimer(lx, s.root, a[0], 0, a[1]),
+        nr::ALARM => signal::alarm(lx, a[0]),
         _ => {
             let v = call(s, lx, n, a);
             lx.cwd = s.cwd;
             v
         }
-    } as u64;
+    }
+}
+
+/// (Not inlined: the signal delivery's buffers would sit on the kernel
+/// stack under every call.)
+///
+/// The call (x86_64 number `n`) returned in `r.rax`: SIGPIPE for a broken
+/// pipe, then the signals waiting for the thread. `again`: what rax takes
+/// for the call to be made again (SA_RESTART).
+#[inline(never)]
+fn finish(r: &mut Regs, again: u64, n: u64, a: [u64; 6]) {
+    #[cfg(feature = "lx-trace")]
+    let _ = writeln!(Serial, "[{}] {} = {}", sched::current_id(), n, r.rax as i64);
+    if r.rax as i64 == -abi::EPIPE && broken_pipe_signals(n, a) {
+        signal::raise(kiro::linux::pending::SIGPIPE);
+    }
+    signal::deliver(r, Some((again, n)));
+}
+
+/// Does EPIPE from call `n` also send SIGPIPE (not for a socket call
+/// with MSG_NOSIGNAL)?
+fn broken_pipe_signals(n: u64, a: [u64; 6]) -> bool {
+    const MSG_NOSIGNAL: u64 = 0x4000;
+    match n {
+        nr::WRITE | nr::WRITEV | nr::PWRITE64 | nr::PWRITEV | nr::PWRITEV2 => true,
+        nr::SENDTO => a[3] & MSG_NOSIGNAL == 0,
+        nr::SENDMSG => a[2] & MSG_NOSIGNAL == 0,
+        _ => false,
+    }
+}
+
+/// The call and its arguments (and the path it names, if any).
+#[cfg(feature = "lx-trace")]
+fn trace_call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) {
+    let path = match n {
+        nr::OPEN | nr::STAT | nr::LSTAT | nr::ACCESS | nr::READLINK | nr::EXECVE | nr::MKDIR | nr::UNLINK | nr::CHDIR | nr::STATFS => Some(a[0]),
+        nr::OPENAT | nr::NEWFSTATAT | nr::FACCESSAT | nr::FACCESSAT2 | nr::READLINKAT | nr::MKDIRAT | nr::UNLINKAT | nr::STATX => Some(a[1]),
+        _ => None,
+    };
+    let name = path.and_then(|p| mem::cstr(lx, s.root, p, 200).ok()).and_then(|b| core::str::from_utf8(b).ok()).unwrap_or("");
+    let _ = writeln!(Serial, "[{}] {}({:#x}, {:#x}, {:#x}, {:#x}, {:#x}) {}", sched::current_id(), n, a[0], a[1], a[2], a[3], a[4], name);
+    // What a program says on stdout or stderr, even through a pipe.
+    if n == nr::WRITE && (a[0] == 1 || a[0] == 2) {
+        if let Some(b) = mem::user(lx, s.root, a[1], a[2].min(300), false) {
+            let _ = writeln!(Serial, "  says {:?}", core::str::from_utf8(b).unwrap_or("(not text)"));
+        }
+    }
+    if n == nr::SENDMSG {
+        if let Some(h) = mem::user(lx, s.root, a[1], 56, false) {
+            let w = |k: usize| u64::from_le_bytes(h[k..k + 8].try_into().unwrap());
+            let (iov, iovlen, ctl, ctllen) = (w(16), w(24), w(32), w(40));
+            let _ = writeln!(Serial, "  msg name {:#x} iovlen {} ctllen {}", w(0), iovlen, ctllen);
+            for i in 0..iovlen.min(4) {
+                if let Some(v) = mem::user(lx, s.root, iov + i * 16, 16, false) {
+                    let _ = writeln!(Serial, "  iov {} len {}", i, u64::from_le_bytes(v[8..16].try_into().unwrap()));
+                }
+            }
+            if ctllen >= 16 {
+                if let Some(c) = mem::user(lx, s.root, ctl, 16, false) {
+                    let _ = writeln!(Serial, "  cmsg len {} level {} type {}", u64::from_le_bytes(c[0..8].try_into().unwrap()), u32::from_le_bytes(c[8..12].try_into().unwrap()), u32::from_le_bytes(c[12..16].try_into().unwrap()));
+                }
+            }
+        }
+    }
 }
 
 fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
@@ -348,8 +484,11 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::WRITE => result(files::write(lx, root, a[0] as i64, a[1], a[2], None)),
         nr::PREAD64 => result(files::read(s, lx, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::PWRITE64 => result(files::write(lx, root, a[0] as i64, a[1], a[2], Some(a[3]))),
-        nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false)),
-        nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true)),
+        nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None)),
+        nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, None)),
+        // preadv2/pwritev2 with offset -1 use the file offset; flags are hints.
+        nr::PREADV | nr::PREADV2 => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, (a[3] as i64 != -1 || n == nr::PREADV).then_some(a[3]))),
+        nr::PWRITEV | nr::PWRITEV2 => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, (a[3] as i64 != -1 || n == nr::PWRITEV).then_some(a[3]))),
         nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32)),
         nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
         nr::CLOSE => {
@@ -361,9 +500,11 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
                 -abi::EBADF
             }
         }
+        nr::CLOSE_RANGE => result(close_range(lx, a[0], a[1], a[2])),
         nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
         nr::PIPE2 => result(pipe::create(lx, root, a[0], a[1])),
-        nr::STAT | nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
+        nr::STAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
+        nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], abi::AT_SYMLINK_NOFOLLOW, false)),
         nr::FSTAT => result(files::stat(s, lx, a[0] as i32 as i64, 0, a[1], abi::AT_EMPTY_PATH, false)),
         nr::NEWFSTATAT => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[2], a[3], false)),
         nr::STATX => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[4], a[2], true)),
@@ -388,6 +529,24 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FALLOCATE => result(files::fallocate(lx, a[0] as i64, a[1], a[2], a[3])),
         nr::MEMFD_CREATE => result(memfd::create(lx, root, a[0], a[1])),
 
+        // IPv4 sockets.
+        nr::SOCKET if a[0] == inet::AF_INET => result(inet::socket(lx, a[1], a[2])),
+        nr::BIND if inet::is(lx, a[0]) => result(inet::bind(lx, root, a[0] as i64, a[1], a[2])),
+        nr::LISTEN if inet::is(lx, a[0]) => result(inet::listen(lx, a[0] as i64)),
+        nr::CONNECT if inet::is(lx, a[0]) => result(inet::connect(lx, root, a[0] as i64, a[1], a[2])),
+        nr::ACCEPT if inet::is(lx, a[0]) => result(inet::accept(lx, root, a[0] as i64, a[1], a[2], 0)),
+        nr::ACCEPT4 if inet::is(lx, a[0]) => result(inet::accept(lx, root, a[0] as i64, a[1], a[2], a[3])),
+        nr::SENDTO if inet::is(lx, a[0]) => result(inet::sendto(lx, root, a)),
+        nr::RECVFROM if inet::is(lx, a[0]) => result(inet::recvfrom(lx, root, a)),
+        nr::SENDMSG if inet::is(lx, a[0]) => result(inet::sendmsg(lx, root, a[0] as i64, a[1], a[2])),
+        nr::RECVMSG if inet::is(lx, a[0]) => result(inet::recvmsg(lx, root, a[0] as i64, a[1], a[2])),
+        nr::SHUTDOWN if inet::is(lx, a[0]) => result(inet::shutdown(lx, a[0] as i64, a[1])),
+        nr::GETSOCKNAME if inet::is(lx, a[0]) => result(inet::name(lx, root, a[0] as i64, a[1], a[2], false)),
+        nr::GETPEERNAME if inet::is(lx, a[0]) => result(inet::name(lx, root, a[0] as i64, a[1], a[2], true)),
+        nr::GETSOCKOPT if inet::is(lx, a[0]) => result(inet::getsockopt(lx, root, a)),
+        nr::SETSOCKOPT if inet::is(lx, a[0]) => result(inet::setsockopt(lx, root, a)),
+
+        // Unix sockets (and the families kiro does not have: IPv6...).
         nr::SOCKET => result(sock::socket(lx, a[0], a[1], a[2])),
         nr::SOCKETPAIR => result(sock::socketpair(lx, root, a[0], a[1], a[2], a[3])),
         nr::BIND => result(sock::bind(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),
@@ -443,28 +602,38 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),
         nr::FSYNC | nr::FDATASYNC => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
         nr::CHMOD | nr::FCHMOD | nr::FCHMODAT => 0,
+        nr::CHOWN | nr::LCHOWN | nr::FCHOWN | nr::FCHOWNAT | nr::UTIMENSAT => 0,
+        nr::FADVISE64 | nr::FLOCK => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
+        // jfs has no links: programs fall back (Firefox locks its profile with fcntl).
+        nr::SYMLINK => result(files::symlink(s, lx, a[0], abi::AT_FDCWD, a[1])),
+        nr::SYMLINKAT => result(files::symlink(s, lx, a[0], a[1] as i32 as i64, a[2])),
+        nr::LINK | nr::LINKAT => -abi::EPERM,
+        nr::STATFS => result(files::statfs(s, lx, Some(a[0]), 0, a[1])),
+        nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
         nr::DUP2 => result(files::dup2(lx, a[0] as i64, a[1] as i64, 0, true)),
         nr::DUP3 => result(files::dup2(lx, a[0] as i64, a[1] as i64, a[2], false)),
-        nr::FCNTL => result(files::fcntl(lx, a[0] as i64, a[1], a[2])),
+        nr::FCNTL => result(files::fcntl(lx, root, a[0] as i64, a[1], a[2])),
         nr::IOCTL => result(files::ioctl(lx, root, a[0] as i64, a[1], a[2])),
         nr::POLL => result(files::poll(lx, root, a[0], a[1], (a[2] as i32 >= 0).then_some(a[2] as i32 as u64))),
         nr::PPOLL => result(files::ppoll(lx, root, a[0], a[1], a[2])),
+        nr::SELECT => result(files::select(lx, root, a, false)),
+        nr::PSELECT6 => result(files::select(lx, root, a, true)),
         nr::UMASK => 0o022,
 
         nr::BRK => mem::brk(lx, root, a[0]) as i64,
         nr::MMAP => result(mem::mmap(lx, root, a)),
         nr::MUNMAP => result(mem::munmap(lx, root, a[0], a[1])),
         nr::MPROTECT => result(mem::mprotect(lx, root, a[0], a[1], a[2])),
-        nr::MADVISE => 0,
-        nr::MREMAP => -abi::ENOMEM,
+        nr::MADVISE => result(mem::madvise(lx, root, a[0], a[1], a[2])),
+        nr::MINCORE => result(mem::mincore(lx, root, a[0], a[1], a[2])),
+        nr::MREMAP => result(mem::mremap(lx, root, a)),
 
         nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),
         nr::EXIT_GROUP => proc::exit(s, lx, (a[0] & 0xff) as i64, true),
         nr::FUTEX => result(proc::futex(s, lx, a)),
         nr::PAUSE => {
-            // Until a signal, which ends it: until it is stopped.
-            sched::block(None);
+            while signal::block(None).is_ok() {}
             -abi::EINTR
         }
         nr::SET_TID_ADDRESS => proc::set_tid_address(a[0]),
@@ -480,12 +649,17 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
 /// A system call kiro does not have yet: `-ENOSYS`, and a line on the
 /// serial port the first time (it tells what jifox still needs).
 fn missing(lx: &mut Lx, n: u64) -> i64 {
+    warn(lx, n, "");
+    -abi::ENOSYS
+}
+
+/// The line for a missing call (`kind`: "" or "i386 "), once per number.
+fn warn(lx: &mut Lx, n: u64, kind: &str) {
     let (w, bit) = ((n / 64) as usize, n % 64);
     if w < lx.warned.len() && lx.warned[w] & (1 << bit) == 0 {
         lx.warned[w] |= 1 << bit;
-        let _ = writeln!(Serial, "linux: system call {} not supported", n);
+        let _ = writeln!(Serial, "linux: {}system call {} not supported", kind, n);
     }
-    -abi::ENOSYS
 }
 
 /// Notes for whoever watches the serial line (the boot tests).
@@ -496,4 +670,81 @@ impl Write for Serial {
         serial::write_str(s);
         Ok(())
     }
+}
+
+/// Where Linux programs keep what is not to last (Firefox's profile).
+const TMP: &str = "/jiro/linux/tmp";
+
+/// Empties the Linux tree's /tmp at start: what programs left there is
+/// gone after a restart. Returns how many things went.
+pub fn empty_tmp() -> usize {
+    empty(TMP, 0)
+}
+
+fn empty(folder: &str, depth: u32) -> usize {
+    const BATCH: usize = 32;
+    let mut gone = 0;
+    if depth > 24 {
+        return 0;
+    }
+    loop {
+        let mut batch = [(Path::root(), false); BATCH];
+        let mut n = 0;
+        {
+            let mut names = [("", jfs::Kind::File); BATCH];
+            let Ok(count) = crate::disk::files().names(folder, &mut names) else { return gone };
+            for (name, kind) in &names[..count] {
+                let mut b = [0u8; kiro::fs::MAX_PATH];
+                let len = folder.len() + 1 + name.len();
+                if len > b.len() {
+                    continue;
+                }
+                b[..folder.len()].copy_from_slice(folder.as_bytes());
+                b[folder.len()] = b'/';
+                b[folder.len() + 1..len].copy_from_slice(name.as_bytes());
+                if let Some(p) = core::str::from_utf8(&b[..len]).ok().and_then(Path::from_str) {
+                    batch[n] = (p, *kind == jfs::Kind::Folder);
+                    n += 1;
+                }
+            }
+        }
+        let before = gone;
+        for (p, folder) in &batch[..n] {
+            if *folder {
+                gone += empty(p.as_str(), depth + 1);
+            }
+            if crate::disk::files().delete(p.as_str()).is_ok() {
+                gone += 1;
+            }
+        }
+        if n == 0 || gone == before {
+            return gone;
+        }
+    }
+}
+
+/// `close_range`: closes the files numbered `first` to `last`, or marks
+/// them close-on-exec (`CLOSE_RANGE_CLOEXEC`). Each program has its own
+/// table, so `CLOSE_RANGE_UNSHARE` changes nothing.
+fn close_range(lx: &mut Lx, first: u64, last: u64, flags: u64) -> Result<i64, i64> {
+    const UNSHARE: u64 = 2;
+    const CLOEXEC: u64 = 4;
+    if flags & !(UNSHARE | CLOEXEC) != 0 || first > last {
+        return Err(-abi::EINVAL);
+    }
+    let end = last.min(kiro::linux::fds::MAX_FDS as u64 - 1);
+    let mut closed = false;
+    for n in first..=end {
+        let n = n as i64;
+        if flags & CLOEXEC != 0 {
+            lx.fds.set_cloexec(n, true);
+        } else {
+            epoll::forget(lx, n);
+            closed |= lx.fds.close(n);
+        }
+    }
+    if closed {
+        io::collect();
+    }
+    Ok(0)
 }

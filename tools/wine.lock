@@ -1,0 +1,59 @@
+# Wine on jiro: Windows programs through Wine (its Wayland driver for
+# windows), from Alpine Linux (tools/linux-root.py, tools/make-wine.sh).
+# The libraries Wine only loads for some programs (sound, video, OpenGL,
+# scanners, cameras, smart cards, Kerberos) are left out: Wine goes on
+# without them.
+root wine
+data font-dejavu
+data xkeyboard-config
+root freetype
+root fontconfig
+skip llvm23-libs
+skip mesa
+skip mesa-egl
+skip mesa-gbm
+skip mesa-gl
+skip opencl
+skip spirv-tools
+skip gstreamer
+skip gst-plugins-base
+skip sane
+skip libgphoto2
+skip libpulse
+skip alsa-lib
+skip krb5-libs
+skip pcsc-lite-libs
+skip libpcap
+skip cairo
+skip pango
+skip glib
+skip libusb
+skip cdparanoia-libs
+# packages (written by tools/linux-root.py --latest)
+branch v3.25
+pkg main brotli-libs 1.2.1-r0 c67ba30081a2718359e979d9985e5c2cc361eab02ec050d8a24e74ead74e44e4
+pkg main eudev-libs 3.2.15-r0 ed9752bd511a48aaf3d8902170b2a024af00bc8b102d8c4e53d105a28f613ab4
+pkg main font-dejavu 2.37-r6 bfafb59f29904c0661076f784788ef5d9e6dc0f6d1e70ac5e5f3627e847a0ca2
+pkg main fontconfig 2.18.4-r0 8c9a6ba86895c11d7f85ec4f98347eb2e5565ff342fd46bb43d37d8018ab7d2d
+pkg main freetype 2.14.3-r0 3b29df0c081fce1ecab6841801cc188a5b0135b4aa9b9998baa811200f63304a
+pkg main libbsd 0.12.2-r0 8a28201f388942e81159dd804cf5910a73adae4c3c7ad41a6aa60b2569b4f748
+pkg main libbz2 1.0.8-r6 054648db79954c365dd7013697e0c33b065dece1d1cf70119e58f8ec5a11d840
+pkg main libexpat 2.11.0-r0 1d397c489b4790fd35ff5d697882d5dfb3b91dc8d28b214812db36f7505760f6
+pkg main libffi 3.8.3-r0 85f6ea7727424c3f9102b5f5809c8b191e211471ff60c765877427c44f38ec36
+pkg main libgcc 15.2.0-r9 fa47fc50c5b1e8d99a4419203b64042d8c022e2d51d53c3770e3931a0ee68c16
+pkg main libmd 1.3.0-r0 a85a24f8be31a5d61426325864a884c5c9c2684a0557e8b4fb1375f06a3dcaf4
+pkg main libpng 1.6.59-r0 bbd461b3dd0532db36f8775276159d7146f03b387a3e1302b26ac8e1810936da
+pkg main libx11 1.8.14-r0 72b12f1a2b00d1741ee61de41abbb4e48bb890d72a3e41448c78eb530d84adb6
+pkg main libxau 1.0.12-r0 ddb80dec5642b0367352488e0e938a12709b48ba07c9c52be805c02e841140b1
+pkg main libxcb 1.17.0-r2 993fc68886a069c074e87ac3b8182b97af7635d21ccac6105f9ef0dc0fac96d9
+pkg main libxdmcp 1.1.5-r1 a47c6bf18785807495076f3295c0efc9c98b1dfdd0bec24590ffd2f4072db9c5
+pkg main libxext 1.3.7-r0 291216ac62b4885a7af342391fe3a59c394a2147f0d22cf3fa52eed4a82ea265
+pkg main libxkbcommon 1.13.2-r0 cd9c53f413a64794eed11c3c58043997568220ea65dbd107db276d0897ab5a22
+pkg main libxml2 2.13.9-r5 2d12b169bf6ad8f21c3c380feaffd2e9fdec76dbe1bb4afb392e832e0342a25c
+pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664
+pkg main wayland-libs-client 1.26.0-r0 b9f240715e7f7cf14473cc3bc7e3de6c2089d607d8dad2ada4b8aaff6666a1e1
+pkg main wayland-libs-egl 1.26.0-r0 9ba33e404b0d8149338a42a7281b42641739f33f986a7c8a1bb5e2eaf3912536
+pkg community wine 11.21-r0 d852caaff02feefb52277c42e45add6181665b2f6b78ca269709c265ecd9baaa
+pkg main xkeyboard-config 2.49-r0 e49ff30004aa3ba675fbc1629b79d22273b6d919d90cfb4bf80e4291e1c669ee
+pkg main xz-libs 5.8.5-r0 b83186e63e847012ac95f2edd34e61ccf8a6e117079902d576df775846884d5b
+pkg main zlib 1.4-r0 c81f2e580754a6bebb9b3a17034082d35cfa275723d5a27c47e8bfdfab18aca7

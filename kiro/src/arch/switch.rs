@@ -6,7 +6,7 @@
 //! it was in ring 3) is already on its own stack: interrupt and syscall
 //! entries push it there.
 
-use super::gdt::{USER_CODE, USER_DATA};
+use super::gdt::{USER_CODE, USER_CODE32, USER_DATA};
 
 core::arch::global_asm!(
     ".global kiro_switch",
@@ -56,17 +56,18 @@ pub unsafe fn switch(save: *mut u64, load: u64) {
 
 /// Prepares the kernel stack (top at `top`, 16-aligned) of a task that has
 /// never run, so that switching to it enters ring 3 at `entry` with the
-/// stack pointer `user_stack`. Returns the stack pointer to switch to.
+/// stack pointer `user_stack` (in compatibility mode if `compat`: an i386
+/// program). Returns the stack pointer to switch to.
 ///
 /// # Safety
 /// `top` must be the end of at least 128 writable bytes.
-pub unsafe fn first_stack(top: u64, entry: u64, user_stack: u64) -> u64 {
+pub unsafe fn first_stack(top: u64, entry: u64, user_stack: u64, compat: bool) -> u64 {
     let words: [u64; 13] = [
         0, 0, 0, 0, 0, 0,              // r15 r14 r13 r12 rbx rbp
         0x2,                           // rflags for kiro_task_start: interrupts off
         kiro_task_start as *const () as u64,
         entry,                         // iretq: rip
-        USER_CODE as u64,              //        cs
+        if compat { USER_CODE32 } else { USER_CODE } as u64, // cs
         0x202,                         //        rflags: interrupts on
         user_stack,                    //        rsp
         USER_DATA as u64,              //        ss

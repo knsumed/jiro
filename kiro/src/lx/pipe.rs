@@ -7,15 +7,17 @@
 
 use core::ptr::addr_of_mut;
 
-use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENOMEM, EPIPE, O_CLOEXEC};
+use kiro::linux::abi::{EAGAIN, EBADF, EFAULT, EMFILE, ENFILE, ENOMEM, EPIPE, O_CLOEXEC};
 use kiro::linux::fds::Fd;
+use kiro::tasks::Slots;
 
 use super::io::Seen;
 use super::mem::user;
 use super::{Lx, IO_MAX};
 use crate::{process, sched};
 
-const MAX: usize = 64;
+/// Pipes in all (Wine keeps two for each thread of each program).
+const MAX: usize = 256;
 const SIZE: usize = 4096;
 const O_NONBLOCK: u64 = 0o4000;
 /// Free frames kiro keeps for itself.
@@ -28,13 +30,13 @@ struct Pipe {
     start: usize,
     len: usize,
     /// Task slots waiting for it to change.
-    waiters: u64,
+    waiters: Slots,
     /// Counts the pipes that used this id: an end of an older one finds
     /// nothing.
     gen: u16,
 }
 
-static mut PIPES: [Pipe; MAX] = [Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: 0 }; MAX];
+static mut PIPES: [Pipe; MAX] = [Pipe { buf: 0, start: 0, len: 0, waiters: Slots::EMPTY, gen: 0 }; MAX];
 
 fn pipes() -> &'static mut [Pipe; MAX] {
     unsafe { &mut *addr_of_mut!(PIPES) }
@@ -45,15 +47,77 @@ fn ring(p: &Pipe) -> &'static mut [u8] {
     unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(p.buf), SIZE) }
 }
 
+/// Which pipes have a reading end and a writing end open (one bit each),
+/// found once for a whole `Pass`.
+struct Ends {
+    depth: u32,
+    done: bool,
+    read: [u64; MAX / 64],
+    write: [u64; MAX / 64],
+}
+
+static mut ENDS: Ends = Ends { depth: 0, done: false, read: [0; MAX / 64], write: [0; MAX / 64] };
+
+fn ends_cache() -> &'static mut Ends {
+    // SAFETY: one CPU, and kiro is not preempted.
+    unsafe { &mut *addr_of_mut!(ENDS) }
+}
+
+/// While one lasts, a look at many files (a pass of `poll`, `select` or
+/// `epoll_wait`, in which no file is opened or closed and nothing waits),
+/// the pipes' ends are found once for all of it, not once a file: a
+/// program could ask about one pipe a thousand times a call, with
+/// hundreds of programs to look in.
+pub struct Pass(());
+
+impl Pass {
+    pub fn begin() -> Pass {
+        ends_cache().depth += 1;
+        Pass(())
+    }
+}
+
+impl Drop for Pass {
+    fn drop(&mut self) {
+        let s = ends_cache();
+        s.depth -= 1;
+        if s.depth == 0 {
+            s.done = false;
+        }
+    }
+}
+
 /// Whether pipe `id` has a reading end and a writing end open.
 fn ends(id: usize) -> (bool, bool) {
+    let s = ends_cache();
+    if s.depth == 0 {
+        return ends_now(Some(id));
+    }
+    if !s.done {
+        s.read = [0; MAX / 64];
+        s.write = [0; MAX / 64];
+        ends_now(None);
+        ends_cache().done = true;
+    }
+    let s = ends_cache();
+    (s.read[id / 64] >> (id % 64) & 1 != 0, s.write[id / 64] >> (id % 64) & 1 != 0)
+}
+
+/// The ends of pipe `only`, or (None) of every pipe, noted in the cache.
+fn ends_now(only: Option<usize>) -> (bool, bool) {
     let (mut r, mut w) = (false, false);
-    let gen = pipes()[id].gen;
     let mut note = |fd: &Fd| {
         if let Fd::Pipe { id: i, gen: g, write, .. } = *fd {
-            if i as usize == id && g == gen {
-                if write { w = true } else { r = true }
+            let i = i as usize;
+            if i >= MAX || pipes()[i].gen != g || only.is_some_and(|o| o != i) {
+                return;
             }
+            if only.is_none() {
+                let s = ends_cache();
+                let set = if write { &mut s.write } else { &mut s.read };
+                set[i / 64] |= 1 << (i % 64);
+            }
+            if write { w = true } else { r = true }
         }
     };
     for lx in super::all() {
@@ -69,15 +133,19 @@ fn ends(id: usize) -> (bool, bool) {
     (r, w)
 }
 
+/// Bytes waiting to be read (FIONREAD).
+pub fn queued(id: u8, gen: u16) -> usize {
+    pipes().get(id as usize).filter(|p| p.buf != 0 && p.gen == gen).map_or(0, |p| p.len)
+}
+
 pub fn gen_of(id: u8) -> Option<u16> {
     pipes().get(id as usize).filter(|p| p.buf != 0).map(|p| p.gen)
 }
 
 fn wake(p: &Pipe) {
-    for slot in 0..64 {
-        if p.waiters & (1 << slot) != 0 {
-            sched::wake_slot(slot);
-        }
+    super::io::changed();
+    for slot in p.waiters.iter() {
+        sched::wake_slot(slot);
     }
 }
 
@@ -91,7 +159,7 @@ pub fn sweep(seen: &Seen) {
         }
         if !seen.pipe(id) {
             process::frames().free(p.buf);
-            pipes()[id] = Pipe { buf: 0, start: 0, len: 0, waiters: 0, gen: p.gen };
+            pipes()[id] = Pipe { buf: 0, start: 0, len: 0, waiters: Slots::EMPTY, gen: p.gen };
         }
         wake(&p);
     }
@@ -100,20 +168,20 @@ pub fn sweep(seen: &Seen) {
 /// The task in `slot` waits for no pipe anymore.
 pub fn ended(slot: usize) {
     for p in pipes().iter_mut() {
-        p.waiters &= !(1 << slot);
+        p.waiters.remove(slot);
     }
 }
 
 /// `pipe2`: makes a pipe and writes its two files at `at`.
 pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
     user(lx, root, at, 8, true).ok_or(-EFAULT)?;
-    let id = pipes().iter().position(|p| p.buf == 0).ok_or(-EMFILE)?;
+    let id = pipes().iter().position(|p| p.buf == 0).ok_or(-ENFILE)?;
     if process::frames().free_count() < RESERVE {
         return Err(-ENOMEM);
     }
     let buf = process::frames().alloc().ok_or(-ENOMEM)?;
     let gen = pipes()[id].gen.wrapping_add(1);
-    pipes()[id] = Pipe { buf, start: 0, len: 0, waiters: 0, gen };
+    pipes()[id] = Pipe { buf, start: 0, len: 0, waiters: Slots::EMPTY, gen };
     let (cloexec, nonblock) = (flags & O_CLOEXEC as u64 != 0, flags & O_NONBLOCK != 0);
     let r = lx.fds.open(Fd::Pipe { id: id as u8, gen, write: false, nonblock }, cloexec);
     let w = r.and_then(|_| lx.fds.open(Fd::Pipe { id: id as u8, gen, write: true, nonblock }, cloexec));
@@ -131,11 +199,16 @@ pub fn create(lx: &mut Lx, root: u64, at: u64, flags: u64) -> Result<i64, i64> {
 }
 
 /// Blocks the running task until pipe `id` changes.
-fn wait(id: usize) {
+/// Err(EINTR): a signal came first.
+fn wait(id: usize) -> Result<(), i64> {
+    if super::signal::interrupted() {
+        return Err(-kiro::linux::abi::EINTR);
+    }
     let me = sched::current_slot();
-    pipes()[id].waiters |= 1 << me;
+    pipes()[id].waiters.add(me);
     sched::block(None);
-    pipes()[id].waiters &= !(1 << me);
+    pipes()[id].waiters.remove(me);
+    Ok(())
 }
 
 /// Pipe `id` is still the one of generation `gen` (it may have been
@@ -172,7 +245,7 @@ pub fn read(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, 
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id);
+        wait(id)?;
     }
 }
 
@@ -207,7 +280,9 @@ pub fn write(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64,
         if nonblock {
             return if done > 0 { Ok(done as i64) } else { Err(-EAGAIN) };
         }
-        wait(id);
+        if let Err(e) = wait(id) {
+            return if done > 0 { Ok(done as i64) } else { Err(e) };
+        }
     }
 }
 
@@ -228,5 +303,5 @@ pub fn events(id: u8, gen: u16, write: bool) -> i16 {
 
 /// The running task wants to hear when pipe `id` changes (`poll`).
 pub fn watch(id: u8) {
-    pipes()[id as usize].waiters |= 1 << sched::current_slot();
+    pipes()[id as usize].waiters.add(sched::current_slot());
 }

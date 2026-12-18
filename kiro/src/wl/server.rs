@@ -8,11 +8,14 @@
 //! - wl_compositor, wl_surface, wl_region, wl_callback (frame callbacks);
 //! - wl_shm with ARGB8888 and XRGB8888 pools in memfds;
 //! - xdg_wm_base: toplevels become jiro windows (jiro draws the frame,
-//!   so xdg-decoration answers "server side"); popups are refused for now
-//!   (closed at once: `popup_done`);
-//! - wl_seat with a pointer and a keyboard (an XKB keymap from kiro),
-//!   wl_output (the screen), wl_subcompositor and wl_data_device_manager
-//!   (accepted, their content not shown yet).
+//!   so xdg-decoration answers "server side"); popups (menus) and
+//!   subsurfaces are drawn in their toplevel's window, as layers on it,
+//!   cut to the window; the window is the toplevel's window geometry;
+//! - wl_seat with a pointer and a keyboard (an XKB keymap from kiro): the
+//!   pointer goes to the topmost layer under it that takes input (input
+//!   regions are whole or empty); a click outside an open menu closes it;
+//! - wl_output (the screen) and wl_data_device_manager (accepted, nothing
+//!   copied yet).
 //!
 //! The versions offered are the ones handled here (`GLOBALS`), never more
 //! than the protocol files say: new protocol files only add messages of
@@ -69,15 +72,27 @@ pub struct View {
     pub format: u32,
 }
 
+/// One surface's pixels in a window: its top left corner at `x, y` of the
+/// window's content. Layers are drawn in order, ARGB ones blended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layer {
+    pub view: View,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Layers per window: a toplevel, its subsurfaces and menus.
+pub const MAX_LAYERS: usize = 8;
+
 /// What the compositor asks of kiro.
 pub trait Host {
     /// A new window `w` x `h` (content) titled `title`; its id, 0 if none.
     fn open(&mut self, title: &[u8], w: i32, h: i32) -> u32;
     fn close(&mut self, win: u32);
     fn retitle(&mut self, win: u32, title: &[u8]);
-    /// Copies the buffer into the window (made that size). False if it
+    /// Draws the layers into the window, made `w` x `h`. False if they
     /// can't be read.
-    fn show(&mut self, win: u32, view: &View) -> bool;
+    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer]) -> bool;
     /// kiro keeps the memfd for a pool; false if `f` is not one.
     fn keep(&mut self, f: FdRef) -> bool;
     fn release(&mut self, f: FdRef);
@@ -88,7 +103,7 @@ pub trait Host {
 }
 
 /// The globals: name (index + 1), interface, the version handled here.
-pub const GLOBALS: [(u16, u32); 8] = [
+pub const GLOBALS: [(u16, u32); 9] = [
     (wl_compositor::ID, 5),
     (wl_subcompositor::ID, 1),
     (wl_shm::ID, 1),
@@ -97,11 +112,22 @@ pub const GLOBALS: [(u16, u32); 8] = [
     (wl_data_device_manager::ID, 3),
     (xdg_wm_base::ID, 5),
     (zxdg_decoration_manager_v1::ID, 1),
+    (wp_viewporter::ID, 1),
 ];
 
 fn offered(i: usize) -> u32 {
     let (iface, v) = GLOBALS[i];
     v.min(proto::INTERFACES[iface as usize].version)
+}
+
+/// What a `wp_viewport` asks of its surface: the part of the buffer shown
+/// (`crop`, x y w h in buffer pixels; w 0: all of it) and the surface's
+/// size (`size`; 0: the part's). kiro does not scale: a size larger than
+/// the part shows the part, a smaller one shows its top left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+struct Viewport {
+    crop: [i32; 4],
+    size: [i32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -117,6 +143,27 @@ enum Role {
 struct Surface {
     /// Its wl_surface id (0: free slot).
     id: u32,
+    /// The buffer shown, kept by the compositor until another replaces
+    /// it (then released).
+    current: u32,
+    /// A subsurface's or a menu's parent surface (its id; 0: none, or
+    /// gone: not shown).
+    parent: u32,
+    /// A subsurface: its place on its parent's buffer; a menu: its place
+    /// on its parent's window geometry.
+    x: i32,
+    y: i32,
+    /// Window geometry: the part of the buffer that is the window (no
+    /// shadows); w 0: all of it.
+    geom: [i32; 4],
+    /// The pointer may land on it (input region not empty).
+    input: bool,
+    /// The wl_subsurface object (0: none or destroyed).
+    sub: u32,
+    /// Created after older surfaces: layers stack in this order.
+    order: u32,
+    /// A menu told to close (popup_done sent).
+    done: bool,
     /// The buffer attached since the last commit (`attached` tells it
     /// changed; 0 then means none).
     pending: u32,
@@ -135,12 +182,26 @@ struct Surface {
     /// Frame callbacks committed, answered at the next `tick`.
     due: [u32; MAX_FRAMES],
     ndue: usize,
+    /// Its wp_viewport (0: none); what it asks, set and since the last
+    /// commit.
+    viewport: u32,
+    vp_now: Viewport,
+    vp_next: Viewport,
 }
 
 impl Default for Surface {
     fn default() -> Surface {
         Surface {
             id: 0,
+            current: 0,
+            parent: 0,
+            x: 0,
+            y: 0,
+            geom: [0; 4],
+            input: true,
+            sub: 0,
+            order: 0,
+            done: false,
             pending: 0,
             attached: false,
             xdg: 0,
@@ -153,11 +214,28 @@ impl Default for Surface {
             title_len: 0,
             frames: [0; MAX_FRAMES],
             nframes: 0,
+            viewport: 0,
+            vp_now: Viewport::default(),
+            vp_next: Viewport::default(),
             due: [0; MAX_FRAMES],
             ndue: 0,
         }
     }
 }
+
+/// Where a menu goes (xdg_positioner).
+#[derive(Clone, Copy, Default)]
+struct Positioner {
+    id: u32,
+    w: i32,
+    h: i32,
+    anchor_rect: [i32; 4],
+    anchor: u32,
+    gravity: u32,
+    offset: (i32, i32),
+}
+
+const MAX_POSITIONERS: usize = 8;
 
 #[derive(Clone, Copy, Default)]
 struct Pool {
@@ -197,14 +275,20 @@ pub struct Client {
     /// Files to send, and the byte of `out` they go with.
     outfds: [(FdRef, usize); MAX_FDS],
     noutfd: usize,
+    positioners: [Positioner; MAX_POSITIONERS],
     pointers: [u32; MAX_SEAT_OBJECTS],
     keyboards: [u32; MAX_SEAT_OBJECTS],
+    /// Surfaces made so far (their `order`).
+    made: u32,
     serial: u32,
     /// The pointer is over this surface (its id).
     pointer_on: u32,
     keys_on: u32,
     /// A protocol error was sent: the connection ends once it is out.
     pub dead: bool,
+    /// The size a new window is offered (0, 0: the client chooses); set
+    /// by the compositor to fit the screen.
+    pub first_size: (i32, i32),
 }
 
 fn msg_of(o: Object, opcode: u16) -> Option<&'static Message> {
@@ -234,8 +318,10 @@ impl Client {
         self.outlen = 0;
         self.outfds.fill((FdRef::NONE, 0));
         self.noutfd = 0;
+        self.positioners.fill(Positioner::default());
         self.pointers.fill(0);
         self.keyboards.fill(0);
+        self.made = 0;
         self.serial = 0;
         self.pointer_on = 0;
         self.keys_on = 0;
@@ -450,12 +536,21 @@ impl Client {
             (wl_registry::ID, wl_registry::REQ_BIND) => self.bind(host, a),
             (wl_compositor::ID, wl_compositor::REQ_CREATE_SURFACE) => {
                 let id = a.new_id(0).unwrap_or(0);
+                self.made = self.made.wrapping_add(1);
+                let order = self.made;
                 match self.surfaces.iter().position(|s| s.id == 0) {
-                    Some(i) => self.surfaces[i] = Surface { id, ..Surface::default() },
+                    Some(i) => self.surfaces[i] = Surface { id, order, ..Surface::default() },
                     None => self.error(1, wl_display::ERROR_NO_MEMORY, b"too many surfaces"),
                 }
             }
             (wl_surface::ID, _) => self.surface_request(host, object, opcode, a),
+            // A region is only whole or empty here: data 1 once a rectangle
+            // was added.
+            (wl_region::ID, wl_region::REQ_ADD) => {
+                if a.int(3).unwrap_or(0) > 0 && a.int(4).unwrap_or(0) > 0 {
+                    self.objects.set_data(object, 1);
+                }
+            }
             (wl_shm::ID, wl_shm::REQ_CREATE_POOL) => {
                 let (id, size) = (a.new_id(0).unwrap_or(0), a.int(2).unwrap_or(0));
                 let mem = fds[0];
@@ -522,7 +617,57 @@ impl Client {
                     self.error(object, wl_subcompositor::ERROR_BAD_SURFACE, b"surface has a role");
                     return;
                 }
-                self.surfaces[i].role = Role::Subsurface;
+                let parent = a.object(2).unwrap_or(0);
+                let id = a.new_id(0).unwrap_or(0);
+                if self.surface_index(parent).is_none() || parent == self.surfaces[i].id || self.below(parent, self.surfaces[i].id) {
+                    self.error(object, wl_subcompositor::ERROR_BAD_PARENT, b"bad parent");
+                    return;
+                }
+                self.objects.set_data(id, i as u32);
+                let s = &mut self.surfaces[i];
+                (s.role, s.sub, s.parent, s.x, s.y) = (Role::Subsurface, id, parent, 0, 0);
+            }
+            (wl_subsurface::ID, wl_subsurface::REQ_SET_POSITION) => {
+                let i = o.data as usize;
+                if self.surfaces[i].sub == object {
+                    self.surfaces[i].x = a.int(0).unwrap_or(0);
+                    self.surfaces[i].y = a.int(1).unwrap_or(0);
+                }
+            }
+            (wl_subsurface::ID, wl_subsurface::REQ_DESTROY) => {
+                let i = o.data as usize;
+                if self.surfaces[i].sub == object {
+                    // Unmapped: off its window, its buffer given back.
+                    let r = self.root(i);
+                    let s = &mut self.surfaces[i];
+                    (s.sub, s.parent) = (0, 0);
+                    self.release_current(i);
+                    if let Some(r) = r {
+                        self.recompose(host, r);
+                    }
+                }
+            }
+            (xdg_wm_base::ID, xdg_wm_base::REQ_CREATE_POSITIONER) => {
+                let id = a.new_id(0).unwrap_or(0);
+                match self.positioners.iter().position(|p| p.id == 0) {
+                    Some(k) => {
+                        self.positioners[k] = Positioner { id, ..Positioner::default() };
+                        self.objects.set_data(id, k as u32);
+                    }
+                    None => self.error(1, wl_display::ERROR_NO_MEMORY, b"too many positioners"),
+                }
+            }
+            (xdg_positioner::ID, _) => self.positioner_request(object, o, opcode, a),
+            (xdg_popup::ID, xdg_popup::REQ_GRAB | xdg_popup::REQ_REPOSITION) => {
+                if opcode == xdg_popup::REQ_REPOSITION {
+                    let i = o.data as usize;
+                    if let Some(p) = a.object(0).and_then(|p| self.positioner_of(p)) {
+                        self.place_popup(i, p);
+                        let token = a.uint(1).unwrap_or(0);
+                        self.send(object, xdg_popup::EV_REPOSITIONED, &[Arg::Uint(token)]);
+                        self.configure(i);
+                    }
+                }
             }
             (xdg_wm_base::ID, xdg_wm_base::REQ_GET_XDG_SURFACE) => {
                 let (id, s) = (a.new_id(0).unwrap_or(0), a.object(1).unwrap_or(0));
@@ -550,7 +695,8 @@ impl Client {
                 }
             }
             (xdg_toplevel::ID, xdg_toplevel::REQ_DESTROY) | (xdg_popup::ID, xdg_popup::REQ_DESTROY) => {
-                let s = &mut self.surfaces[o.data as usize];
+                let i = o.data as usize;
+                let s = &mut self.surfaces[i];
                 if s.role_obj == object {
                     let win = s.window;
                     s.role_obj = 0;
@@ -559,6 +705,16 @@ impl Client {
                     s.acked = false;
                     if win != 0 {
                         host.close(win);
+                    }
+                    if s.role == Role::Popup {
+                        let root = self.root(i);
+                        self.surfaces[i].parent = 0;
+                        self.release_current(i);
+                        if let Some(r) = root {
+                            self.recompose(host, r);
+                        }
+                    } else {
+                        self.release_current(i);
                     }
                 }
             }
@@ -569,10 +725,64 @@ impl Client {
             (zxdg_toplevel_decoration_v1::ID, zxdg_toplevel_decoration_v1::REQ_SET_MODE | zxdg_toplevel_decoration_v1::REQ_UNSET_MODE) => {
                 self.send(object, zxdg_toplevel_decoration_v1::EV_CONFIGURE, &[Arg::Uint(zxdg_toplevel_decoration_v1::MODE_SERVER_SIDE)]);
             }
+            (wp_viewporter::ID, wp_viewporter::REQ_GET_VIEWPORT) => {
+                let id = a.new_id(0).unwrap_or(0);
+                let Some(i) = a.object(1).and_then(|s| self.surface_index(s)) else {
+                    self.error(object, wl_display::ERROR_INVALID_OBJECT, b"not a surface");
+                    return;
+                };
+                if self.surfaces[i].viewport != 0 {
+                    self.error(object, wp_viewporter::ERROR_VIEWPORT_EXISTS, b"surface has a viewport");
+                    return;
+                }
+                self.surfaces[i].viewport = id;
+                self.objects.set_data(id, i as u32);
+            }
+            (wp_viewport::ID, _) => self.viewport_request(object, o, opcode, a),
             // Everything else is accepted and has nothing to show yet:
-            // regions, positioners, subsurface places, cursors, the data
-            // device, window states, pongs, destructors.
+            // subsurface stacking, cursors, the data device, window
+            // states, pongs, destructors.
             _ => {}
+        }
+    }
+
+    /// set_source, set_destination and destroy of a wp_viewport.
+    fn viewport_request(&mut self, object: u32, o: Object, opcode: u16, a: &Args) {
+        let i = o.data as usize;
+        let ours = self.surfaces.get(i).is_some_and(|s| s.id != 0 && s.viewport == object);
+        if opcode == wp_viewport::REQ_DESTROY {
+            if ours {
+                let s = &mut self.surfaces[i];
+                s.viewport = 0;
+                s.vp_next = Viewport::default();
+            }
+            return;
+        }
+        if !ours {
+            self.error(object, wp_viewport::ERROR_NO_SURFACE, b"its surface is gone");
+            return;
+        }
+        let int = |k: usize| a.int(k).unwrap_or(0);
+        if opcode == wp_viewport::REQ_SET_SOURCE {
+            // Fixed point (24.8); all -1: unset.
+            let [x, y, w, h] = [int(0), int(1), int(2), int(3)];
+            if [x, y, w, h] == [-256; 4] {
+                self.surfaces[i].vp_next.crop = [0; 4];
+            } else if x < 0 || y < 0 || w <= 0 || h <= 0 {
+                self.error(object, wp_viewport::ERROR_BAD_VALUE, b"bad source");
+            } else {
+                // Whole pixels: the part rounded out.
+                self.surfaces[i].vp_next.crop = [x >> 8, y >> 8, (x + w + 255) / 256 - (x >> 8), (y + h + 255) / 256 - (y >> 8)];
+            }
+        } else if opcode == wp_viewport::REQ_SET_DESTINATION {
+            let (w, h) = (int(0), int(1));
+            if (w, h) == (-1, -1) {
+                self.surfaces[i].vp_next.size = [0; 2];
+            } else if w <= 0 || h <= 0 {
+                self.error(object, wp_viewport::ERROR_BAD_VALUE, b"bad destination");
+            } else {
+                self.surfaces[i].vp_next.size = [w, h];
+            }
         }
     }
 
@@ -657,6 +867,10 @@ impl Client {
                 }
             }
             wl_surface::REQ_COMMIT => self.commit(host, i),
+            wl_surface::REQ_SET_INPUT_REGION => {
+                let r = a.object(0).unwrap_or(0);
+                self.surfaces[i].input = r == 0 || self.objects.get(r).is_some_and(|o| o.data == 1);
+            }
             wl_surface::REQ_DESTROY => {
                 let s = self.surfaces[i];
                 if s.xdg != 0 || s.role_obj != 0 {
@@ -670,6 +884,14 @@ impl Client {
                 for cb in s.frames[..s.nframes].iter().chain(s.due[..s.ndue].iter()) {
                     self.objects.remove(*cb);
                 }
+                // Its subsurfaces and menus are shown no more.
+                for c in self.surfaces.iter_mut().filter(|c| c.id != 0 && c.parent == s.id) {
+                    c.parent = 0;
+                }
+                let root = self.root(i).filter(|&r| r != i);
+                if s.current != 0 {
+                    self.send(s.current, wl_buffer::EV_RELEASE, &[]);
+                }
                 if self.pointer_on == s.id {
                     self.pointer_on = 0;
                 }
@@ -677,6 +899,9 @@ impl Client {
                     self.keys_on = 0;
                 }
                 self.surfaces[i] = Surface::default();
+                if let Some(r) = root {
+                    self.recompose(host, r);
+                }
             }
             _ => {}
         }
@@ -727,6 +952,24 @@ impl Client {
         Some(View { mem: p.mem, offset: b.offset as u64, w: b.w, h: b.h, stride: b.stride, format: b.format })
     }
 
+    /// What surface `i` shows: its buffer, cut by its viewport.
+    fn surface_view(&self, i: usize) -> Option<View> {
+        let s = &self.surfaces[i];
+        let mut v = self.view(s.current)?;
+        let [x, y, w, h] = s.vp_now.crop;
+        if w > 0 {
+            // Inside the buffer (a part beyond it is cut, not an error).
+            let (x, y) = (x.clamp(0, v.w), y.clamp(0, v.h));
+            v.offset += y as u64 * v.stride as u64 + x as u64 * 4;
+            (v.w, v.h) = (w.min(v.w - x), h.min(v.h - y));
+        }
+        let [sw, sh] = s.vp_now.size;
+        if sw > 0 {
+            (v.w, v.h) = (sw.min(v.w), sh.min(v.h));
+        }
+        (v.w > 0 && v.h > 0).then_some(v)
+    }
+
     fn configure(&mut self, i: usize) {
         let s = self.surfaces[i];
         let serial = self.next_serial();
@@ -735,7 +978,13 @@ impl Client {
                 self.send(s.role_obj, xdg_toplevel::EV_WM_CAPABILITIES, &[Arg::Array(&[])]);
             }
             let states = xdg_toplevel::STATE_ACTIVATED.to_le_bytes();
-            self.send(s.role_obj, xdg_toplevel::EV_CONFIGURE, &[Arg::Int(0), Arg::Int(0), Arg::Array(&states)]);
+            // A first size that fits the screen; later the client's own.
+            let (w, h) = if s.window == 0 { self.first_size } else { (0, 0) };
+            self.send(s.role_obj, xdg_toplevel::EV_CONFIGURE, &[Arg::Int(w), Arg::Int(h), Arg::Array(&states)]);
+        }
+        if s.role == Role::Popup {
+            let (w, h) = (s.geom[2], s.geom[3]);
+            self.send(s.role_obj, xdg_popup::EV_CONFIGURE, &[Arg::Int(s.x), Arg::Int(s.y), Arg::Int(w), Arg::Int(h)]);
         }
         self.send(s.xdg, xdg_surface::EV_CONFIGURE, &[Arg::Uint(serial)]);
         self.surfaces[i].configured = true;
@@ -753,14 +1002,9 @@ impl Client {
         }
         s2.nframes = 0;
         s2.attached = false;
-        if s.role != Role::Toplevel || s.role_obj == 0 {
-            // Not shown (yet): buffers come back at once.
-            if s.attached && s.pending != 0 {
-                self.send(s.pending, wl_buffer::EV_RELEASE, &[]);
-            }
-            return;
-        }
-        if !s.configured {
+        s2.vp_now = s2.vp_next;
+        let xdg = matches!(s.role, Role::Toplevel | Role::Popup) && s.role_obj != 0;
+        if xdg && !s.configured {
             if s.attached && s.pending != 0 {
                 self.error(s.xdg, xdg_surface::ERROR_UNCONFIGURED_BUFFER, b"buffer before the first configure");
                 return;
@@ -768,10 +1012,22 @@ impl Client {
             self.configure(i);
             return;
         }
-        if !s.attached || !s.acked {
+        if xdg && !s.acked {
+            if s.attached && s.pending != 0 {
+                self.send(s.pending, wl_buffer::EV_RELEASE, &[]);
+            }
             return;
         }
-        if s.pending == 0 {
+        if s.attached {
+            if s.pending != s.current {
+                self.release_current(i);
+            }
+            if s.pending != 0 && self.view(s.pending).is_none() {
+                return;
+            }
+            self.surfaces[i].current = s.pending;
+        }
+        if s.role == Role::Toplevel && s.role_obj != 0 && s.attached && s.pending == 0 {
             // Unmapped: the window goes until a new first commit.
             if s.window != 0 {
                 host.close(s.window);
@@ -782,16 +1038,227 @@ impl Client {
             t.acked = false;
             return;
         }
-        let Some(v) = self.view(s.pending) else { return };
+        let Some(r) = self.root(i) else {
+            // Not shown (yet): the buffer comes back at once.
+            if s.attached && s.pending != 0 {
+                self.surfaces[i].current = 0;
+                self.send(s.pending, wl_buffer::EV_RELEASE, &[]);
+            }
+            return;
+        };
+        self.recompose(host, r);
+    }
+
+    /// Gives back the buffer surface `i` shows.
+    fn release_current(&mut self, i: usize) {
+        let b = core::mem::take(&mut self.surfaces[i].current);
+        if b != 0 && self.objects.get(b).is_some() {
+            self.send(b, wl_buffer::EV_RELEASE, &[]);
+        }
+    }
+
+    /// The toplevel (index) whose window shows surface `i`, if any.
+    fn root(&self, mut i: usize) -> Option<usize> {
+        for _ in 0..MAX_SURFACES {
+            let s = self.surfaces[i];
+            match s.role {
+                Role::Toplevel if s.role_obj != 0 => return Some(i),
+                Role::Subsurface | Role::Popup if s.parent != 0 => i = self.surface_index(s.parent)?,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// Is surface `a` (an id) below `b` (its parent, grandparent...)?
+    fn below(&self, a: u32, b: u32) -> bool {
+        let mut at = a;
+        for _ in 0..MAX_SURFACES {
+            let Some(i) = self.surface_index(at) else { return false };
+            let p = self.surfaces[i].parent;
+            if p == b {
+                return true;
+            }
+            if p == 0 {
+                return false;
+            }
+            at = p;
+        }
+        true
+    }
+
+    /// The surfaces shown in toplevel `r`'s window, bottom first, with
+    /// their place on the window and their size: (index, x, y, w, h).
+    fn layers_of(&self, r: usize, out: &mut [(usize, i32, i32, i32, i32); MAX_LAYERS]) -> usize {
+        let top = self.surfaces[r];
+        let mut n = 0;
+        let add = |c: &Client, i: usize, x: i32, y: i32, out: &mut [(usize, i32, i32, i32, i32); MAX_LAYERS], n: &mut usize| {
+            if let Some(v) = (c.surfaces[i].current != 0).then(|| c.surface_view(i)).flatten() {
+                if *n < MAX_LAYERS {
+                    out[*n] = (i, x, y, v.w, v.h);
+                    *n += 1;
+                }
+            }
+        };
+        add(self, r, -top.geom[0], -top.geom[1], out, &mut n);
+        // Children after their parent: subsurfaces, then menus, oldest
+        // first; a few levels deep.
+        let mut level_start = 0;
+        for _ in 0..4 {
+            let level_end = n;
+            for role in [Role::Subsurface, Role::Popup] {
+                for k in level_start..level_end {
+                    let (pi, px, py, _, _) = out[k];
+                    let parent = self.surfaces[pi];
+                    let mut kids: [(u32, usize); MAX_SURFACES] = [(u32::MAX, 0); MAX_SURFACES];
+                    let mut nk = 0;
+                    for (ci, c) in self.surfaces.iter().enumerate() {
+                        if c.id != 0 && c.parent == parent.id && c.role == role && (role != Role::Popup || c.acked) {
+                            kids[nk] = (c.order, ci);
+                            nk += 1;
+                        }
+                    }
+                    kids[..nk].sort_unstable();
+                    for &(_, ci) in &kids[..nk] {
+                        let c = self.surfaces[ci];
+                        let (x, y) = match role {
+                            Role::Popup => (px + parent.geom[0] + c.x - c.geom[0], py + parent.geom[1] + c.y - c.geom[1]),
+                            _ => (px + c.x, py + c.y),
+                        };
+                        add(self, ci, x, y, out, &mut n);
+                    }
+                }
+            }
+            level_start = level_end;
+            if level_start == n {
+                break;
+            }
+        }
+        n
+    }
+
+    /// The window's size: the toplevel's window geometry, or its buffer.
+    fn window_size(&self, r: usize) -> Option<(i32, i32)> {
+        let s = self.surfaces[r];
+        let v = self.surface_view(r)?;
+        Some(if s.geom[2] > 0 && s.geom[3] > 0 { (s.geom[2].min(v.w), s.geom[3].min(v.h)) } else { (v.w, v.h) })
+    }
+
+    /// Draws toplevel `r`'s window again, with everything on it.
+    fn recompose(&mut self, host: &mut impl Host, r: usize) {
+        let s = self.surfaces[r];
+        if s.role != Role::Toplevel || s.role_obj == 0 {
+            return;
+        }
+        let Some((w, h)) = self.window_size(r) else { return };
         let mut win = s.window;
         if win == 0 {
-            win = host.open(&s.title[..s.title_len], v.w, v.h);
-            self.surfaces[i].window = win;
+            win = host.open(&s.title[..s.title_len], w, h);
+            self.surfaces[r].window = win;
         }
-        if win != 0 {
-            host.show(win, &v);
+        if win == 0 {
+            return;
         }
-        self.send(s.pending, wl_buffer::EV_RELEASE, &[]);
+        let mut found = [(0, 0, 0, 0, 0); MAX_LAYERS];
+        let n = self.layers_of(r, &mut found);
+        let mut layers = [Layer { view: View { mem: FdRef::NONE, offset: 0, w: 0, h: 0, stride: 0, format: 0 }, x: 0, y: 0 }; MAX_LAYERS];
+        let mut k = 0;
+        for &(i, x, y, _, _) in &found[..n] {
+            if let Some(view) = self.surface_view(i) {
+                layers[k] = Layer { view, x, y };
+                k += 1;
+            }
+        }
+        host.show(win, w, h, &layers[..k]);
+    }
+
+    /// Where popup `i` goes by positioner `k`: its place on its parent's
+    /// window geometry, kept inside the toplevel's window when it fits.
+    fn place_popup(&mut self, i: usize, k: usize) {
+        let p = self.positioners[k];
+        let [ax, ay, aw, ah] = p.anchor_rect;
+        let (mut x, mut y) = match p.anchor {
+            xdg_positioner::ANCHOR_TOP => (ax + aw / 2, ay),
+            xdg_positioner::ANCHOR_BOTTOM => (ax + aw / 2, ay + ah),
+            xdg_positioner::ANCHOR_LEFT => (ax, ay + ah / 2),
+            xdg_positioner::ANCHOR_RIGHT => (ax + aw, ay + ah / 2),
+            xdg_positioner::ANCHOR_TOP_LEFT => (ax, ay),
+            xdg_positioner::ANCHOR_BOTTOM_LEFT => (ax, ay + ah),
+            xdg_positioner::ANCHOR_TOP_RIGHT => (ax + aw, ay),
+            xdg_positioner::ANCHOR_BOTTOM_RIGHT => (ax + aw, ay + ah),
+            _ => (ax + aw / 2, ay + ah / 2),
+        };
+        let (w, h) = (p.w, p.h);
+        match p.gravity {
+            xdg_positioner::GRAVITY_TOP => (x, y) = (x - w / 2, y - h),
+            xdg_positioner::GRAVITY_BOTTOM => x -= w / 2,
+            xdg_positioner::GRAVITY_LEFT => (x, y) = (x - w, y - h / 2),
+            xdg_positioner::GRAVITY_RIGHT => y -= h / 2,
+            xdg_positioner::GRAVITY_TOP_LEFT => (x, y) = (x - w, y - h),
+            xdg_positioner::GRAVITY_BOTTOM_LEFT => x -= w,
+            xdg_positioner::GRAVITY_TOP_RIGHT => y -= h,
+            xdg_positioner::GRAVITY_BOTTOM_RIGHT => {}
+            _ => (x, y) = (x - w / 2, y - h / 2),
+        }
+        x += p.offset.0;
+        y += p.offset.1;
+        // Slide into the window: where the parent is on it, and its size.
+        if let Some(r) = self.root(i) {
+            if let (Some((ww, wh)), Some((px, py))) = (self.window_size(r), self.place_on_window(r, self.surfaces[i].parent)) {
+                let (left, top) = (px, py);
+                x = x.min(ww - w - left).max(-left);
+                y = y.min(wh - h - top).max(-top);
+            }
+        }
+        let s = &mut self.surfaces[i];
+        (s.x, s.y) = (x, y);
+        if s.geom[2] == 0 {
+            s.geom = [0, 0, w, h];
+        }
+    }
+
+    /// Where surface `id`'s window geometry starts on toplevel `r`'s window.
+    fn place_on_window(&self, r: usize, id: u32) -> Option<(i32, i32)> {
+        let mut found = [(0, 0, 0, 0, 0); MAX_LAYERS];
+        let n = self.layers_of(r, &mut found);
+        let i = self.surface_index(id)?;
+        let &(_, x, y, _, _) = found[..n].iter().find(|f| f.0 == i)?;
+        Some((x + self.surfaces[i].geom[0], y + self.surfaces[i].geom[1]))
+    }
+
+    fn positioner_of(&self, id: u32) -> Option<usize> {
+        let o = self.objects.get(id).filter(|o| o.iface == xdg_positioner::ID)?;
+        Some(o.data as usize).filter(|&k| self.positioners[k].id == id)
+    }
+
+    fn positioner_request(&mut self, object: u32, o: Object, opcode: u16, a: &Args) {
+        let k = o.data as usize;
+        if self.positioners.get(k).is_none_or(|p| p.id != object) {
+            return;
+        }
+        let p = &mut self.positioners[k];
+        let int = |n| a.int(n).unwrap_or(0);
+        match opcode {
+            xdg_positioner::REQ_DESTROY => *p = Positioner::default(),
+            xdg_positioner::REQ_SET_SIZE => {
+                if int(0) <= 0 || int(1) <= 0 {
+                    self.error(object, xdg_positioner::ERROR_INVALID_INPUT, b"size");
+                    return;
+                }
+                (p.w, p.h) = (int(0), int(1));
+            }
+            xdg_positioner::REQ_SET_ANCHOR_RECT => {
+                if int(2) < 0 || int(3) < 0 {
+                    self.error(object, xdg_positioner::ERROR_INVALID_INPUT, b"anchor rectangle");
+                    return;
+                }
+                p.anchor_rect = [int(0), int(1), int(2), int(3)];
+            }
+            xdg_positioner::REQ_SET_ANCHOR => p.anchor = a.uint(0).unwrap_or(0),
+            xdg_positioner::REQ_SET_GRAVITY => p.gravity = a.uint(0).unwrap_or(0),
+            xdg_positioner::REQ_SET_OFFSET => p.offset = (int(0), int(1)),
+            _ => {}
+        }
     }
 
     fn xdg_surface_request(&mut self, host: &mut impl Host, object: u32, o: Object, opcode: u16, a: &Args) {
@@ -804,16 +1271,40 @@ impl Client {
                     return;
                 }
                 self.objects.set_data(id, i as u32);
+                if opcode == xdg_surface::REQ_GET_TOPLEVEL {
+                    let s = &mut self.surfaces[i];
+                    s.role_obj = id;
+                    s.role = Role::Toplevel;
+                    return;
+                }
+                // A menu: on its parent, where its positioner says.
+                let parent = a.object(1).and_then(|x| self.objects.get(x)).filter(|x| x.iface == xdg_surface::ID).map(|x| x.data as usize);
+                let Some(k) = a.object(2).and_then(|p| self.positioner_of(p)).filter(|&k| self.positioners[k].w > 0) else {
+                    self.error(object, xdg_wm_base::ERROR_INVALID_POSITIONER, b"incomplete positioner");
+                    return;
+                };
                 let s = &mut self.surfaces[i];
                 s.role_obj = id;
-                if opcode == xdg_surface::REQ_GET_TOPLEVEL {
-                    s.role = Role::Toplevel;
-                } else {
-                    // Popups are not shown yet: told to go away at once.
-                    s.role = Role::Popup;
-                    self.send(id, xdg_popup::EV_CONFIGURE, &[Arg::Int(0), Arg::Int(0), Arg::Int(1), Arg::Int(1)]);
-                    self.send(id, xdg_popup::EV_POPUP_DONE, &[]);
+                s.role = Role::Popup;
+                match parent.map(|p| self.surfaces[p].id).filter(|&p| p != 0 && p != self.surfaces[i].id) {
+                    Some(p) => {
+                        self.surfaces[i].parent = p;
+                        self.place_popup(i, k);
+                    }
+                    // No parent (or one we can't show): closed at once.
+                    None => {
+                        self.send(id, xdg_popup::EV_CONFIGURE, &[Arg::Int(0), Arg::Int(0), Arg::Int(1), Arg::Int(1)]);
+                        self.send(id, xdg_popup::EV_POPUP_DONE, &[]);
+                    }
                 }
+            }
+            xdg_surface::REQ_SET_WINDOW_GEOMETRY => {
+                let g = [a.int(0).unwrap_or(0), a.int(1).unwrap_or(0), a.int(2).unwrap_or(0), a.int(3).unwrap_or(0)];
+                if g[2] <= 0 || g[3] <= 0 {
+                    self.error(object, xdg_surface::ERROR_INVALID_SIZE, b"window geometry");
+                    return;
+                }
+                self.surfaces[i].geom = g;
             }
             xdg_surface::REQ_ACK_CONFIGURE => {
                 if self.surfaces[i].configured {
@@ -891,7 +1382,7 @@ impl Client {
     /// The pointer is at `x, y` in window `win` (content pixels); `time`
     /// in ms.
     pub fn pointer_motion(&mut self, win: u32, x: i32, y: i32, time: u32) {
-        let Some(s) = self.of_window(win) else { return };
+        let Some((s, x, y)) = self.surface_at(win, x, y) else { return };
         let (fx, fy) = (wire::fixed_from_int(x), wire::fixed_from_int(y));
         if self.pointer_on != s {
             self.pointer_leave();
@@ -910,6 +1401,38 @@ impl Client {
                 c.send(p, wl_pointer::EV_FRAME, &[]);
             }
         });
+    }
+
+    /// The surface under `x, y` in window `win`, and the point on it:
+    /// the top layer that takes input there, else the window's own.
+    fn surface_at(&self, win: u32, x: i32, y: i32) -> Option<(u32, i32, i32)> {
+        let r = self.surfaces.iter().position(|s| s.window == win && s.role == Role::Toplevel)?;
+        let mut found = [(0, 0, 0, 0, 0); MAX_LAYERS];
+        let n = self.layers_of(r, &mut found);
+        for &(i, lx, ly, w, h) in found[..n].iter().rev() {
+            let s = self.surfaces[i];
+            let inside = x >= lx && y >= ly && x < lx + w && y < ly + h;
+            if inside && (s.input || s.role != Role::Subsurface) {
+                return Some((s.id, x - lx, y - ly));
+            }
+        }
+        let t = self.surfaces[r];
+        Some((t.id, x + t.geom[0], y + t.geom[1]))
+    }
+
+    /// Closes the menus open on window `win`; were there any?
+    fn close_popups(&mut self, win: u32) -> bool {
+        let Some(r) = self.surfaces.iter().position(|s| s.window == win && s.role == Role::Toplevel) else { return false };
+        let mut any = false;
+        for i in 0..MAX_SURFACES {
+            let s = self.surfaces[i];
+            if s.id != 0 && s.role == Role::Popup && s.parent != 0 && !s.done && self.root(i) == Some(r) {
+                self.surfaces[i].done = true;
+                self.send(s.role_obj, xdg_popup::EV_POPUP_DONE, &[]);
+                any = true;
+            }
+        }
+        any
     }
 
     /// The pointer left this client's surfaces.
@@ -931,6 +1454,11 @@ impl Client {
     /// A button (Linux code: 0x110 left, 0x111 right) went down or up.
     pub fn pointer_button(&mut self, win: u32, x: i32, y: i32, button: u32, down: bool, time: u32) {
         self.pointer_motion(win, x, y, time);
+        // A press outside the open menus closes them, and goes no further.
+        let on_popup = self.surface_index(self.pointer_on).is_some_and(|i| self.surfaces[i].role == Role::Popup);
+        if down && !on_popup && self.close_popups(win) {
+            return;
+        }
         if self.pointer_on == 0 {
             return;
         }

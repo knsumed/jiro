@@ -5,7 +5,9 @@
 
 use crate::fs::Path;
 
-pub const MAX_FDS: usize = 64;
+/// Files a program may have open (Wine's server keeps one for each DLL
+/// mapped by each of its programs).
+pub const MAX_FDS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fd {
@@ -24,9 +26,11 @@ pub enum Fd {
     Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
     /// A Unix socket (`id` in kiro's table of sockets).
     Sock { id: u8, gen: u16, nonblock: bool },
+    /// An IPv4 socket, TCP or UDP (`id` in kiro's table of them).
+    Inet { id: u8, gen: u16, nonblock: bool },
     /// Memory with a file's face (`memfd_create`), read and written at
-    /// `pos`.
-    Mem { id: u8, gen: u16, pos: u64 },
+    /// `pos`; `ro` if opened again to be read only (`/proc/self/fd/N`).
+    Mem { id: u8, gen: u16, pos: u64, ro: bool },
     /// A list of files to wait on (`epoll_create`).
     Epoll { id: u8, gen: u16 },
     /// A counter to wait on (`eventfd`).
@@ -36,10 +40,14 @@ pub enum Fd {
 }
 
 impl Fd {
-    /// May this file travel to another program over a socket? Sockets and
-    /// epoll lists may not: a socket holding itself would never go away.
+    /// May this file travel to another program over a socket? Unix sockets
+    /// and epoll lists may not: a socket holding itself would never go
+    /// away. IPv4 sockets carry no files, so they may.
     pub fn may_travel(&self) -> bool {
-        !matches!(self, Fd::Free | Fd::Sock { .. } | Fd::Epoll { .. })
+        // Sockets may (Firefox hands its processes their channels): the
+        // collector follows what reachable sockets carry, so a cycle of
+        // sockets nobody holds is still freed.
+        !matches!(self, Fd::Free | Fd::Epoll { .. })
     }
 }
 

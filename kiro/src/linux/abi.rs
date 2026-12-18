@@ -13,6 +13,8 @@ pub mod nr {
     pub const FSTAT: u64 = 5;
     pub const LSTAT: u64 = 6;
     pub const POLL: u64 = 7;
+    pub const SELECT: u64 = 23;
+    pub const PSELECT6: u64 = 270;
     pub const LSEEK: u64 = 8;
     pub const MMAP: u64 = 9;
     pub const MPROTECT: u64 = 10;
@@ -20,6 +22,7 @@ pub mod nr {
     pub const BRK: u64 = 12;
     pub const RT_SIGACTION: u64 = 13;
     pub const RT_SIGPROCMASK: u64 = 14;
+    pub const RT_SIGRETURN: u64 = 15;
     pub const IOCTL: u64 = 16;
     pub const PREAD64: u64 = 17;
     pub const PWRITE64: u64 = 18;
@@ -39,6 +42,9 @@ pub mod nr {
     pub const WAITID: u64 = 247;
     pub const DUP2: u64 = 33;
     pub const PAUSE: u64 = 34;
+    pub const GETITIMER: u64 = 36;
+    pub const ALARM: u64 = 37;
+    pub const SETITIMER: u64 = 38;
     pub const NANOSLEEP: u64 = 35;
     pub const GETPID: u64 = 39;
     pub const EXIT: u64 = 60;
@@ -85,6 +91,7 @@ pub mod nr {
     pub const CLOCK_GETRES: u64 = 229;
     pub const CLOCK_NANOSLEEP: u64 = 230;
     pub const EXIT_GROUP: u64 = 231;
+    pub const TKILL: u64 = 200;
     pub const TGKILL: u64 = 234;
     pub const OPENAT: u64 = 257;
     pub const MKDIRAT: u64 = 258;
@@ -103,6 +110,7 @@ pub mod nr {
     pub const GETRANDOM: u64 = 318;
     pub const STATX: u64 = 332;
     pub const RSEQ: u64 = 334;
+    pub const CLOSE_RANGE: u64 = 436;
     pub const FACCESSAT2: u64 = 439;
     pub const SOCKET: u64 = 41;
     pub const CONNECT: u64 = 42;
@@ -133,6 +141,63 @@ pub mod nr {
     pub const EPOLL_CREATE1: u64 = 291;
     pub const MEMFD_CREATE: u64 = 319;
     pub const EPOLL_PWAIT2: u64 = 441;
+    pub const MSYNC: u64 = 26;
+    pub const MINCORE: u64 = 27;
+    pub const FLOCK: u64 = 73;
+    pub const LINK: u64 = 86;
+    pub const SYMLINK: u64 = 88;
+    pub const CHOWN: u64 = 92;
+    pub const FCHOWN: u64 = 93;
+    pub const LCHOWN: u64 = 94;
+    pub const GETRUSAGE: u64 = 98;
+    pub const TIMES: u64 = 100;
+    /// setxattr .. fremovexattr: jfs keeps no extended attributes.
+    pub const XATTR_FIRST: u64 = 188;
+    pub const XATTR_LAST: u64 = 199;
+    pub const SETUID: u64 = 105;
+    pub const SETGID: u64 = 106;
+    pub const GETGROUPS: u64 = 115;
+    pub const SETRESUID: u64 = 117;
+    pub const GETRESUID: u64 = 118;
+    pub const SETRESGID: u64 = 119;
+    pub const GETRESGID: u64 = 120;
+    pub const CAPGET: u64 = 125;
+    pub const RT_SIGPENDING: u64 = 127;
+    pub const RT_SIGTIMEDWAIT: u64 = 128;
+    pub const RT_SIGSUSPEND: u64 = 130;
+    pub const CLONE3: u64 = 435;
+    pub const STATFS: u64 = 137;
+    pub const FSTATFS: u64 = 138;
+    pub const GETPRIORITY: u64 = 140;
+    pub const SETPRIORITY: u64 = 141;
+    pub const SCHED_SETPARAM: u64 = 142;
+    pub const SCHED_GETPARAM: u64 = 143;
+    pub const SCHED_SETSCHEDULER: u64 = 144;
+    pub const SCHED_GETSCHEDULER: u64 = 145;
+    pub const SCHED_GET_PRIORITY_MAX: u64 = 146;
+    pub const SCHED_GET_PRIORITY_MIN: u64 = 147;
+    pub const MLOCK: u64 = 149;
+    pub const MUNLOCK: u64 = 150;
+    pub const PRCTL: u64 = 157;
+    pub const SYNC: u64 = 162;
+    pub const SCHED_SETAFFINITY: u64 = 203;
+    pub const FADVISE64: u64 = 221;
+    pub const INOTIFY_ADD_WATCH: u64 = 254;
+    pub const INOTIFY_RM_WATCH: u64 = 255;
+    pub const FCHOWNAT: u64 = 260;
+    pub const LINKAT: u64 = 265;
+    pub const SYMLINKAT: u64 = 266;
+    pub const UTIMENSAT: u64 = 280;
+    pub const INOTIFY_INIT1: u64 = 294;
+    pub const PREADV: u64 = 295;
+    pub const PWRITEV: u64 = 296;
+    pub const SYNCFS: u64 = 306;
+    pub const SECCOMP: u64 = 317;
+    pub const MEMBARRIER: u64 = 324;
+    pub const IOPRIO_SET: u64 = 251;
+    pub const IOPRIO_GET: u64 = 252;
+    pub const PREADV2: u64 = 327;
+    pub const PWRITEV2: u64 = 328;
 }
 
 pub const EPERM: i64 = 1;
@@ -154,6 +219,7 @@ pub const ENODEV: i64 = 19;
 pub const ENOTDIR: i64 = 20;
 pub const EISDIR: i64 = 21;
 pub const EINVAL: i64 = 22;
+pub const ENFILE: i64 = 23;
 pub const EMFILE: i64 = 24;
 pub const ENOTTY: i64 = 25;
 pub const EBUSY: i64 = 16;
@@ -165,6 +231,7 @@ pub const ERANGE: i64 = 34;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
+pub const EOVERFLOW: i64 = 75;
 pub const ENOTSOCK: i64 = 88;
 pub const EDESTADDRREQ: i64 = 89;
 pub const EPROTOTYPE: i64 = 91;
@@ -173,6 +240,7 @@ pub const EPROTONOSUPPORT: i64 = 93;
 pub const EOPNOTSUPP: i64 = 95;
 pub const EAFNOSUPPORT: i64 = 97;
 pub const EADDRINUSE: i64 = 98;
+pub const EMSGSIZE: i64 = 90;
 pub const EISCONN: i64 = 106;
 pub const ENOTCONN: i64 = 107;
 pub const ETOOMANYREFS: i64 = 109;
@@ -185,6 +253,7 @@ pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
 pub const O_CREAT: u32 = 0o100;
 pub const O_EXCL: u32 = 0o200;
+pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_DIRECTORY: u32 = 0o200000;
@@ -205,8 +274,12 @@ pub enum Target {
     Tty,
 }
 
-/// Turns a Linux path into what it names: jiro's tree is the Linux tree
-/// (`/jiro/home/a.txt`), plus a few devices.
+/// Where the Linux tree is: a Linux path outside /jiro names a thing in
+/// here (`/usr/lib/x.so` is `/jiro/linux/usr/lib/x.so`).
+pub const LINUX_ROOT: &str = "/jiro/linux";
+
+/// Turns a Linux path into what it names: jiro's own tree (`/jiro/home/a`),
+/// the Linux tree (`/etc/fonts` is `/jiro/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
     if p.is_empty() {
         return Err(-ENOENT);
@@ -216,29 +289,106 @@ pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
     }
     let s = core::str::from_utf8(p).map_err(|_| -ENOENT)?;
     let mut full = fs::resolve(cwd, s).map_err(|_| -ENAMETOOLONG)?;
-    // Shared libraries live in /jiro/system/lib.
-    for lib in ["/lib", "/usr/lib", "/usr/local/lib"] {
-        if let Some(rest) = full.as_str().strip_prefix(lib).filter(|r| r.is_empty() || r.starts_with('/')) {
-            let mut b = [0u8; fs::MAX_PATH + 16];
-            let (head, n) = (b"/jiro/system/lib", 16 + rest.len());
-            b[..16].copy_from_slice(head);
-            b[16..n].copy_from_slice(rest.as_bytes());
-            let t = core::str::from_utf8(&b[..n]).map_err(|_| -ENOENT)?;
-            full = fs::resolve(cwd, t).map_err(|_| -ENAMETOOLONG)?;
-            break;
-        }
+    match full.as_str() {
+        "/dev/null" => return Ok(Target::Null),
+        "/dev/zero" => return Ok(Target::Zero),
+        "/dev/urandom" | "/dev/random" => return Ok(Target::Random),
+        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => return Ok(Target::Tty),
+        _ => {}
+    }
+    let own = full.as_str().strip_prefix("/jiro").is_some_and(|r| r.is_empty() || r.starts_with('/'));
+    if !own {
+        let mut b = [0u8; fs::MAX_PATH + LINUX_ROOT.len()];
+        let rest = if full.as_str() == "/" { "" } else { full.as_str() };
+        let n = LINUX_ROOT.len() + rest.len();
+        b[..LINUX_ROOT.len()].copy_from_slice(LINUX_ROOT.as_bytes());
+        b[LINUX_ROOT.len()..n].copy_from_slice(rest.as_bytes());
+        let t = core::str::from_utf8(&b[..n]).map_err(|_| -ENOENT)?;
+        full = fs::resolve(cwd, t).map_err(|_| -ENAMETOOLONG)?;
     }
     // musl's C library is its loader too.
-    if full.as_str() == "/jiro/system/lib/libc.musl-x86_64.so.1" {
-        full = fs::resolve(cwd, "/jiro/system/lib/ld-musl-x86_64.so.1").map_err(|_| -ENAMETOOLONG)?;
+    if matches!(full.as_str(), "/jiro/linux/lib/libc.musl-x86_64.so.1" | "/jiro/linux/usr/lib/libc.musl-x86_64.so.1") {
+        full = fs::resolve(cwd, "/jiro/linux/lib/ld-musl-x86_64.so.1").map_err(|_| -ENAMETOOLONG)?;
     }
-    Ok(match full.as_str() {
-        "/dev/null" => Target::Null,
-        "/dev/zero" => Target::Zero,
-        "/dev/urandom" | "/dev/random" => Target::Random,
-        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Target::Tty,
-        _ => Target::Jiro(full),
-    })
+    Ok(Target::Jiro(full))
+}
+
+/// Most links one path may go through (Linux's limit).
+pub const MAX_LINKS: usize = 40;
+
+/// `path`, following the symbolic links on the way. `link(p, buf)` puts
+/// what the jiro path `p` names in `buf` and returns its length, if `p` is
+/// a link. `last`: follow a link that is the last name too (not for
+/// `lstat`, `readlink`, `unlink`, `rename`, `O_NOFOLLOW`...). A link names
+/// a Linux path: absolute in the Linux tree, or relative to its folder.
+pub fn follow(cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut [u8]) -> Option<usize>) -> Result<Target, i64> {
+    let mut t = path(cwd, p)?;
+    let mut hops = 0;
+    'path: loop {
+        let Target::Jiro(full) = t else { return Ok(t) };
+        let s = full.as_str();
+        let mut end = 0;
+        while end < s.len() {
+            end = s[end + 1..].find('/').map_or(s.len(), |k| end + 1 + k);
+            if end == s.len() && !last {
+                break;
+            }
+            let mut to = [0u8; fs::MAX_PATH];
+            let Some(n) = link(&s[..end], &mut to) else { continue };
+            hops += 1;
+            if hops > MAX_LINKS {
+                return Err(-ELOOP);
+            }
+            if n == 0 {
+                return Err(-ENOENT);
+            }
+            // As the program would write it: a relative link starts from
+            // its folder (seen from the Linux tree, so `..` stays in it),
+            // then the rest of the path.
+            let folder = if to[0] == b'/' { "" } else { shown(jfs::parent(&s[..end])) };
+            let rest = &s[end..];
+            let mut next = [0u8; fs::MAX_PATH];
+            let mut len = 0;
+            for part in [folder.as_bytes(), if folder.is_empty() { b"" } else { b"/" }, &to[..n], rest.as_bytes()] {
+                next.get_mut(len..len + part.len()).ok_or(-ENAMETOOLONG)?.copy_from_slice(part);
+                len += part.len();
+            }
+            t = path(cwd, &next[..len])?;
+            continue 'path;
+        }
+        return Ok(t);
+    }
+}
+
+/// The compositor's socket (kiro's, not on disk), and the folder it is in.
+pub const WAYLAND_SOCKET: &str = "/jiro/run/wayland-0";
+pub const RUNTIME_DIR: &str = "/jiro/run";
+
+/// May a Linux program change `p` (a jiro path)? In the Linux tree only
+/// its own places: /tmp, /var, /run, /home, /root; the programs and
+/// libraries stay as they came. Nor the compositor's socket or its folder:
+/// a link there would send every Wayland program to another.
+pub fn linux_may_write(p: &str) -> bool {
+    if p == WAYLAND_SOCKET || p == RUNTIME_DIR {
+        return false;
+    }
+    match p.strip_prefix(LINUX_ROOT) {
+        Some("") => false,
+        Some(r) if r.starts_with('/') => {
+            let top = r[1..].split('/').next().unwrap_or("");
+            matches!(top, "tmp" | "var" | "run" | "home" | "root") && r.len() > top.len() + 1
+        }
+        _ => true,
+    }
+}
+
+/// What a Linux program is shown of a jiro path: the Linux tree is its `/`.
+pub fn shown(p: &str) -> &str {
+    match p.strip_prefix(LINUX_ROOT) {
+        Some("") => "/",
+        Some(r) if r.starts_with('/') => r,
+        _ => p,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +401,8 @@ pub enum Kind {
     Fifo,
     /// A socket.
     Socket,
+    /// A symbolic link (`lstat`).
+    Link,
 }
 
 /// What `stat` tells about a thing.
@@ -269,12 +421,17 @@ pub struct Meta {
 impl Meta {
     pub fn mode(&self) -> u32 {
         let w = if self.writable { 0o200 } else { 0 };
+        // jiro has one account: what it may change is its own alone (Wine's
+        // server wants its folder closed to others); the rest is read-only
+        // for all.
+        let own = if self.writable { 0o700 } else { 0o555 };
         match self.kind {
-            Kind::File => 0o100444 | w | 0o100,
-            Kind::Dir => 0o040555 | w,
+            Kind::File => 0o100000 | own,
+            Kind::Dir => 0o040000 | own,
             Kind::Char => 0o020444 | w | 0o022,
             Kind::Fifo => 0o010600,
             Kind::Socket => 0o140777,
+            Kind::Link => 0o120777,
         }
     }
 }
@@ -345,6 +502,7 @@ pub fn dirent64(buf: &mut [u8], ino: u64, off: u64, kind: Kind, name: &[u8]) -> 
         Kind::Char => 2,
         Kind::Fifo => 1,
         Kind::Socket => 12,
+        Kind::Link => 10,
     };
     buf[19..19 + name.len()].copy_from_slice(name);
     Some(len)

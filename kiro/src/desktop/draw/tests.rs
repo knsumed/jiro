@@ -1,8 +1,9 @@
 use super::*;
+use crate::desktop::tests::full as desk;
 
 // The default taskbar's parts.
 fn d0() -> Desktop {
-    Desktop::new()
+    desk()
 }
 fn jiro_button() -> Rect {
     d0().layout().jiro
@@ -79,19 +80,23 @@ fn the_assets_are_all_there() {
 #[test]
 fn the_empty_desktop() {
     let mut px = screen();
-    render(&mut px, &Desktop::new(), full());
+    render(&mut px, &desk(), full());
     assert_eq!(at(&px, 640, 790), PANEL, "taskbar");
     assert_eq!(at(&px, 640, h() - TASKBAR_H), LINE, "taskbar top line");
-    assert_eq!(at(&px, 40, h() - TASKBAR_H - 1), accent(), "red line over the jiro button");
-    assert_eq!(at(&px, sc(1176), sc(140)), accent(), "the sun");
-    assert_eq!(at(&px, 300, 2), BG_TOP);
+    assert_eq!(at(&px, 40, h() - TASKBAR_H - 1), accent(), "the accent's line over the jiro button");
+    // The wallpaper: jiro's picture in two colours on near-black.
+    let wall: Vec<Color> = px[..(h() - TASKBAR_H - 1) as usize * w() as usize].to_vec();
+    for c in [dither::BG, accent(), dither::SAND] {
+        assert!(wall.iter().filter(|&&p| p == c).count() > 5000, "{c:06x}");
+    }
+    assert!(wall.iter().all(|p| [dither::BG, accent(), dither::SAND].contains(p)), "nothing else on it");
     assert!(!px.contains(&0x123456), "every pixel drawn");
     assert!(!px.contains(&0x00FF00), "no window, no content");
 }
 
 #[test]
 fn a_window_and_its_content() {
-    let mut d = Desktop::new();
+    let mut d = desk();
     let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     let mut px = screen();
     render(&mut px, &d, full());
@@ -102,12 +107,14 @@ fn a_window_and_its_content() {
     assert_eq!(at(&px, w.frame.x, w.frame.y), LINE);
     assert_eq!(at(&px, w.title_bar().x + 10, w.title_bar().y + 11), accent(), "focused dot");
     let close = w.buttons()[2];
-    assert_eq!(at(&px, close.x, close.y), LINE);
+    assert_eq!(at(&px, close.x, close.y), TITLE_BG, "no box around the buttons");
+    let cross = (close.y..close.bottom()).flat_map(|y| (close.x..close.right()).map(move |x| (x, y)));
+    assert!(cross.into_iter().any(|(x, y)| at(&px, x, y) != TITLE_BG), "the cross");
 }
 
 #[test]
 fn the_menu() {
-    let mut d = Desktop::new();
+    let mut d = desk();
     d.pointer(10, h() - 10, true, false, 0);
     assert!(d.menu_open);
     let mut px = screen();
@@ -115,12 +122,14 @@ fn the_menu() {
     let m = menu_rect();
     assert_eq!(at(&px, 200, m.y + 3), PANEL);
     assert_eq!(at(&px, m.right() - 1, m.y + 100), LINE, "right border");
-    assert_eq!(at(&px, footer_buttons()[1].x, footer_buttons()[1].y + 5), accent(), "shut down border");
+    let shut = footer_buttons()[1];
+    let icon = (shut.y..shut.bottom()).flat_map(|y| (shut.x..shut.x + 30).map(move |x| (x, y)));
+    assert!(icon.into_iter().any(|(x, y)| at(&px, x, y) == accent()), "shut down's icon");
 }
 
 #[test]
 fn drawing_stays_in_the_clip() {
-    let mut d = Desktop::new();
+    let mut d = desk();
     d.add(Owner::Jyu, Kind::Jyu, "jyu", 664, 441).unwrap();
     let mut px = screen();
     let clip = Rect::new(500, 100, 40, 30);
@@ -149,7 +158,7 @@ fn the_pointer() {
 #[test]
 fn preview() {
     let Ok(path) = std::env::var("JIRO_PREVIEW") else { return };
-    let mut d = Desktop::new();
+    let mut d = desk();
     d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     d.add(Owner::Task(3), Kind::Paint, "paint", 320, 240).unwrap();
     d.pointer(10, h() - 10, true, false, 0);
@@ -185,7 +194,7 @@ fn a_full_hd_desktop_draws() {
     set_size(1920, 1080);
     let mut px = vec![0x123456; 1920 * 1080];
     let a = Assets::load();
-    let mut d = Desktop::new();
+    let mut d = desk();
     d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     let mut c = Canvas::new(&mut px, 1920, 1080);
     draw(&mut c, &d, &a, &Status { time: "12:00", date: "2026-12-16", volume: 80 }, &mut |_, _| {});
@@ -199,7 +208,7 @@ mod taskbar_drawing {
     use crate::taskbar::{Edge, Visibility};
 
     fn with(f: impl Fn(&mut crate::taskbar::Config)) -> Desktop {
-        let mut d = Desktop::new();
+        let mut d = desk();
         let mut c = d.bar;
         f(&mut c);
         d.set_bar(c);
@@ -208,25 +217,25 @@ mod taskbar_drawing {
 
     #[test]
     fn launchers_and_their_marks() {
-        let mut d = Desktop::new();
+        let mut d = desk();
         d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
         let mut px = screen();
         render(&mut px, &d, full());
         let l = d.layout();
         let jyu = l.launcher(0);
-        assert_eq!(at(&px, jyu.x + 1, jyu.y + 1), BUTTON_BG, "the active app");
+        assert_eq!(at(&px, jyu.x + 1, jyu.y + 1), PANEL, "the active app: no box, a mark");
         let m = l.mark(jyu, true);
         assert_eq!(at(&px, m.x, m.y), accent());
         let files = l.launcher(1);
         assert_eq!(at(&px, files.x + 1, files.y + 1), PANEL);
         let row: Vec<Color> = (files.y..files.bottom()).flat_map(|y| (files.x..files.right()).map(move |x| (x, y))).map(|(x, y)| at(&px, x, y)).collect();
         assert!(row.contains(&bar::IDLE), "an idle icon");
-        assert!(!row.contains(&LINE), "no mark: not running");
+        assert!(!row.contains(&GREY), "no mark: not running");
     }
 
     #[test]
     fn square_corners_by_default() {
-        let mut d = Desktop::new();
+        let mut d = desk();
         let id = d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
         let mut px = screen();
         render(&mut px, &d, full());
@@ -269,7 +278,7 @@ mod taskbar_drawing {
 
     #[test]
     fn edit_mode_and_its_box() {
-        let mut d = Desktop::new();
+        let mut d = desk();
         d.set_editing(true);
         let mut px = screen();
         render(&mut px, &d, full());
@@ -287,7 +296,7 @@ mod taskbar_drawing {
 
     #[test]
     fn a_right_click_menu() {
-        let mut d = Desktop::new();
+        let mut d = desk();
         d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 300, 200).unwrap();
         let r = d.layout().launcher(0);
         let (x, y) = (r.x + 10, r.y + 10);
@@ -298,7 +307,7 @@ mod taskbar_drawing {
         d.pointer(row.x + 100, row.y + 10, false, false, 0);
         let mut px = screen();
         render(&mut px, &d, full());
-        assert_eq!(at(&px, row.right() - 2, row.y + 1), HOVER);
+        assert_eq!(at(&px, row.right() - 2, row.y + 1), ROW_HOVER);
         assert_eq!(at(&px, p.rect.x, p.rect.y + 10), LINE);
         let sep = p.row(2).y - POPUP_SEP + 4;
         assert_eq!(at(&px, p.rect.x + 50, sep), DARK_LINE);

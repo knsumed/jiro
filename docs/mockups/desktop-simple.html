@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jiro desktop (simple)</title>
+<meta name="claude:search" content="Mock-up of the jiro desktop, kept simple: a dark two-colour dithered wallpaper in pink and beige, a slim taskbar with the jiro menu and a clock, a jyu terminal running the jsh shell and a files window, both with thin borders. Windows can be dragged, the jiro menu opens, and Settings changes the wallpaper picture and the accent colour.">
+<style>
+:root{
+  --bg:#232323; --rose:#d0778a; --sand:#c9b98f; --panel:rgba(38,24,24,.94); --line:#5c4848; --line2:#3d3030;
+  --text:#ecdfd4; --mute:#a3938b; --btn:#b39a8e; --acc:#d0778a;
+  --mono:'DejaVu Sans Mono','JetBrains Mono',Menlo,Consolas,monospace;
+  --sans:Inter,'Segoe UI',system-ui,-apple-system,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#0e0d0d;overflow:hidden}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:1px solid var(--acc);outline-offset:1px}
+.stage{position:absolute;left:50%;top:50%;width:1440px;height:900px;transform-origin:0 0}
+.screen{position:absolute;inset:0;overflow:hidden;background:var(--bg);font:14px/1.4 var(--sans);color:var(--text);user-select:none}
+#wall{position:absolute;inset:0;width:1440px;height:900px;image-rendering:pixelated}
+/* windows */
+.win{position:absolute;display:flex;flex-direction:column;background:#1a1313;border:1px solid var(--line2);box-shadow:0 10px 30px rgba(0,0,0,.35)}
+.win.on{border-color:var(--line)}
+.win[hidden]{display:none}
+.bar{height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 4px 0 12px;border-bottom:1px solid var(--line2);font:13px var(--mono);color:var(--mute);cursor:grab}
+.on .bar{color:var(--text)}
+.bar .d{width:7px;height:7px;background:var(--line)}
+.on .bar .d{background:var(--acc)}
+.bar .sp{flex:1}
+.wb{width:26px;height:22px;border:0;background:none;color:var(--mute);font:15px/1 var(--mono)}
+.wb:hover{color:#fff;background:#3a2a2a}
+/* jyu */
+.term{flex:1;padding:12px 16px;background:#130e0e;font:14px/22px var(--mono);color:#e4d8cc;white-space:pre-wrap;overflow:hidden;outline:0;user-select:text;cursor:text}
+.pr .u{color:var(--acc)}.pr .p{color:var(--sand)}
+.m{color:var(--mute)}
+.cur{display:inline-block;width:9px;height:17px;vertical-align:-3px;background:var(--acc);animation:bl 1s steps(1) infinite}
+.term:not(:focus) .cur{background:none;outline:1px solid var(--mute);outline-offset:-1px;animation:none}
+@keyframes bl{50%{opacity:0}}
+/* files */
+.path{height:34px;display:flex;align-items:center;gap:10px;padding:0 12px;border-bottom:1px solid var(--line2);font:13px var(--mono);color:var(--mute)}
+.path b{font-weight:400;color:var(--text)}
+.rows{flex:1;padding:4px 0}
+.r{display:grid;grid-template-columns:22px 1fr 90px 110px;align-items:center;height:30px;padding:0 14px;font-size:14px}
+.r.h{height:26px;font-size:13px;color:var(--mute)}
+.r:not(.h):hover{background:rgba(255,240,230,.05)}
+.r.sel{background:color-mix(in srgb,var(--acc) 22%,transparent)}
+.r .s,.r .w{font:13px var(--mono);color:var(--mute)}
+.r svg{width:15px;height:15px;fill:none;stroke:var(--sand);stroke-width:1.3}
+.st{height:26px;display:flex;align-items:center;padding:0 14px;border-top:1px solid var(--line2);font:13px var(--mono);color:var(--mute)}
+/* settings */
+.set{padding:18px 20px 20px;display:grid;grid-template-columns:120px 1fr;gap:18px 16px;align-items:start;font-size:14px}
+.set .l{color:var(--mute);padding-top:4px}
+.prev{width:192px;height:120px;border:1px solid var(--line);image-rendering:pixelated;display:block}
+.bt{height:32px;padding:0 12px;border:1px solid var(--line);background:none;color:var(--text);font-size:13px}
+.bt:hover{background:#3a2a2a}
+.sw{display:flex;gap:10px}
+.sw button{width:26px;height:26px;border-radius:50%;border:2px solid transparent;padding:0;outline-offset:2px}
+.sw button[aria-pressed=true]{border-color:#fff}
+.note{grid-column:2;margin:0;font-size:13px;color:var(--mute)}
+/* taskbar */
+.tb{position:absolute;left:0;right:0;bottom:0;height:36px;display:flex;align-items:stretch;background:rgba(24,16,16,.94);border-top:1px solid var(--line)}
+.jm{position:relative;display:flex;align-items:center;gap:8px;padding:0 14px 0 10px;border:0;border-right:1px solid var(--line2);background:none;color:var(--text);font:600 14px var(--sans)}
+.jm::before{content:"";position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--acc)}
+.jm:hover,.jm[aria-expanded=true]{background:#2e2020}
+.tasks{display:flex;gap:2px;padding:0 6px;flex:1}
+.task{position:relative;border:0;background:none;padding:0 14px;font:13px var(--mono);color:var(--mute)}
+.task:hover{color:var(--text);background:#2a1d1d}
+.task.on{color:var(--text)}
+.task.on::after{content:"";position:absolute;left:10px;right:10px;bottom:3px;height:2px;background:var(--acc)}
+.clk{display:flex;align-items:center;gap:10px;padding:0 16px;border-left:1px solid var(--line2);font:13px var(--mono);color:var(--text)}
+.clk span{color:var(--mute)}
+/* jiro menu */
+.menu{position:absolute;left:0;bottom:36px;width:290px;background:var(--panel);border:1px solid var(--line);border-left:0}
+.menu[hidden]{display:none}
+.mh{display:flex;align-items:center;gap:12px;padding:16px 16px 12px}
+.mh b{display:block;font-size:18px}
+.mh span{font-size:13px;color:var(--mute)}
+.mi{display:flex;width:100%;height:36px;align-items:center;gap:12px;padding:0 16px;border:0;background:none;text-align:left;font-size:14px;color:var(--text)}
+.mi:hover,.mi:focus-visible{background:rgba(255,240,230,.07);outline:0}
+.mi span{margin-left:auto;font:13px var(--mono);color:var(--mute)}
+.mf{display:flex;gap:18px;padding:12px 16px;margin-top:6px;border-top:1px solid var(--line2)}
+.mf button{border:0;background:none;padding:2px 0;font-size:13px;color:#cdbfb5}
+.mf button:hover{color:#fff}
+.veil{position:absolute;inset:0;background:#0b0909;opacity:0;pointer-events:none;transition:opacity .7s;display:flex;align-items:center;justify-content:center;font:14px var(--mono);color:#8a7c75}
+.veil.on{opacity:1;pointer-events:auto}
+@media (prefers-reduced-motion:reduce){.cur{animation:none}.veil{transition:none}}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+<div class="screen" id="screen" aria-label="jiro desktop">
+  <canvas id="wall" width="1440" height="900" aria-hidden="true"></canvas>
+
+  <section class="win" id="w-files" data-name="files" style="left:330px;top:500px;width:570px;height:330px" aria-label="files">
+    <header class="bar"><i class="d"></i>files<i class="sp"></i><button class="wb" data-a="min" aria-label="Minimize">–</button><button class="wb" data-a="close" aria-label="Close">×</button></header>
+    <div class="path"><span>‹ ›</span><b>/home/jiro</b></div>
+    <div class="rows" id="rows"></div>
+    <div class="st" id="fst">7 items · 41.2 GB free</div>
+  </section>
+
+  <section class="win on" id="w-jyu" data-name="jyu" style="left:72px;top:64px;width:680px;height:400px" aria-label="jyu terminal">
+    <header class="bar"><i class="d"></i>jyu — jsh<i class="sp"></i><button class="wb" data-a="min" aria-label="Minimize">–</button><button class="wb" data-a="close" aria-label="Close">×</button></header>
+    <div class="term" id="term" tabindex="0" aria-label="jsh, type a command"><div id="out"></div><div><span class="pr"><span class="u">jiro</span> <span class="p">~</span> ›</span> <span id="cmd"></span><span class="cur"></span></div></div>
+  </section>
+
+  <section class="win" id="w-set" data-name="settings" style="left:820px;top:90px;width:520px" aria-label="settings" hidden>
+    <header class="bar"><i class="d"></i>settings — appearance<i class="sp"></i><button class="wb" data-a="close" aria-label="Close">×</button></header>
+    <div class="set">
+      <span class="l">wallpaper</span>
+      <div><canvas class="prev" id="prev" width="192" height="120"></canvas>
+        <div style="display:flex;gap:8px;margin-top:10px"><button class="bt" id="pick" type="button">Choose a picture…</button><button class="bt" id="def" type="button">Default</button></div></div>
+      <p class="note">Any picture works: jiro redraws it in two colours. The login and kumi pictures are set the same way.</p>
+      <span class="l">accent colour</span>
+      <div class="sw" id="sw" role="group" aria-label="Accent colour"></div>
+    </div>
+  </section>
+
+  <div class="menu" id="menu" role="menu" aria-label="jiro menu" hidden>
+    <div class="mh"><svg width="34" height="34" viewBox="230 230 276 276" aria-hidden="true"><use href="#logo"/></svg><div><b>jiro</b><span>user jiro · kiro 0.1</span></div></div>
+    <button class="mi" role="menuitem" data-open="jyu">jyu<span>terminal</span></button>
+    <button class="mi" role="menuitem" data-open="files">files<span>/home/jiro</span></button>
+    <button class="mi" role="menuitem">edit<span>text</span></button>
+    <button class="mi" role="menuitem">browser<span>web</span></button>
+    <button class="mi" role="menuitem" data-open="settings">settings<span>wallpaper, accent</span></button>
+    <div class="mf"><button type="button" data-v="locked">Lock</button><button type="button" data-v="logging out…">Log out</button><button type="button" data-v="shutting down…">Shut down</button></div>
+  </div>
+
+  <nav class="tb" aria-label="Taskbar">
+    <button class="jm" id="jm" aria-expanded="false" aria-controls="menu"><svg width="22" height="22" viewBox="230 230 276 276" aria-hidden="true"><use href="#logo"/></svg>jiro</button>
+    <div class="tasks" id="tasks"></div>
+    <div class="clk" id="clk"></div>
+  </nav>
+  <div class="veil" id="veil"><span id="veilt"></span></div>
+  <input type="file" id="file" accept="image/*" hidden>
+</div>
+</div>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <mask id="slit"><rect x="230" y="230" width="276" height="276" fill="#fff"/><rect x="361.5" y="390" width="13" height="40" fill="#000"/></mask>
+  <g id="logo"><g fill="none" stroke="#ecdfd4" stroke-linecap="round" stroke-linejoin="round"><circle cx="368" cy="357" r="53" stroke-width="22" mask="url(#slit)"/><path d="M298 305 L265 336 Q252 353 265 370 L298 398" stroke-width="20"/><path d="M438 305 L471 336 Q484 353 471 370 L438 398" stroke-width="20"/><path d="M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5" stroke-width="19"/><path d="M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5" stroke-width="19"/></g><g fill="#ecdfd4"><circle cx="368" cy="357" r="22"/><circle cx="368" cy="265" r="13"/><circle cx="260" cy="418" r="13"/><circle cx="476" cy="418" r="13"/></g></g>
+</defs></svg>
+
+<script>
+{
+/* ---- shared jiro picture code: ordered (Bayer 8x8) dither on a colour ramp ---- */
+const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
+const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+function ditherRamp(out,src,ramp){
+  const w=src.width,h=src.height,g=src.getContext('2d'),d=g.getImageData(0,0,w,h),a=d.data,P=ramp.map(hex),n=P.length-1;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=(y*w+x)*4,l=(a[i]*.299+a[i+1]*.587+a[i+2]*.114)/255,t=(BAY[(y&7)*8+(x&7)]+.5)/64-.5;
+    const c=P[Math.max(0,Math.min(n,Math.round(l*n+t)))];a[i]=c[0];a[i+1]=c[1];a[i+2]=c[2];a[i+3]=255;
+  }
+  g.putImageData(d,0,0);const o=out.getContext('2d');o.imageSmoothingEnabled=false;o.drawImage(src,0,0,out.width,out.height);
+}
+function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white mask */
+  const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
+  g.scale(size/276,size/276);g.translate(-230,-230);g.strokeStyle=g.fillStyle='#fff';g.lineCap=g.lineJoin='round';
+  g.lineWidth=22;g.beginPath();g.arc(368,357,53,0,7);g.stroke();g.clearRect(361.5,390,13,40);
+  [["M298 305 L265 336 Q252 353 265 370 L298 398",20],["M438 305 L471 336 Q484 353 471 370 L438 398",20],["M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5",19],["M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5",19]]
+    .forEach(([p,w])=>{g.lineWidth=w;g.stroke(new Path2D(p))});
+  [[368,357,22],[368,265,13],[260,418,13],[476,418,13]].forEach(([x,y,r])=>{g.beginPath();g.arc(x,y,r,0,7);g.fill()});
+  return c;
+}
+function paint(mask,fill){const c=document.createElement('canvas');c.width=mask.width;c.height=mask.height;const g=c.getContext('2d');g.drawImage(mask,0,0);g.globalCompositeOperation='source-in';g.fillStyle=fill(g,c.width);g.fillRect(0,0,c.width,c.height);return c}
+function cover(g,img,w,h){const s=Math.max(w/img.width,h/img.height);g.drawImage(img,(w-img.width*s)/2,(h-img.height*s)/2,img.width*s,img.height*s)}
+
+/* ---- wallpaper: same picture family as the login, calmer ---- */
+const PX=3,W=1440/PX,H=900/PX,RAMP=['#232323','#d0778a','#c9b98f'];
+const wall=document.getElementById('wall'),prev=document.getElementById('prev');
+function show(s){ditherRamp(wall,s,RAMP);const g=prev.getContext('2d');g.imageSmoothingEnabled=false;g.drawImage(wall,0,0,192,120)}
+function drawDefault(){
+  const s=document.createElement('canvas');s.width=W;s.height=H;const g=s.getContext('2d');
+  g.fillStyle='#000';g.fillRect(0,0,W,H);
+  let r=g.createRadialGradient(380,110,10,380,110,200);r.addColorStop(0,'#1e1e1e');r.addColorStop(1,'#000');g.fillStyle=r;g.fillRect(0,0,W,H);
+  [[170,300,480,-10,6,'#808080'],[188,300,480,8,2,'#ffffff'],[300,300,480,140,9,'#6a6a6a'],[-20,120,140,-20,3,'#8a8a8a']]
+    .forEach(([x1,y1,x2,y2,w,c])=>{g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()});
+  const m=logoMask(182);
+  g.drawImage(paint(m,()=>'#0e0e0e'),308,46);
+  g.drawImage(paint(m,(c,z)=>{const L=c.createLinearGradient(z*.15,0,z*.85,z);L.addColorStop(0,'#ffffff');L.addColorStop(.4,'#d8d8d8');L.addColorStop(.65,'#808080');L.addColorStop(1,'#1a1a1a');return L}),294,32);
+  show(s);
+}
+function drawImage(img){const s=document.createElement('canvas');s.width=W;s.height=H;cover(s.getContext('2d'),img,W,H);show(s)}
+drawDefault();
+
+/* ---- fit ---- */
+const stage=document.getElementById('stage');let K=1;
+function fit(){K=Math.min(innerWidth/1440,innerHeight/900);stage.style.transform=`scale(${K}) translate(-50%,-50%)`}
+addEventListener('resize',fit);fit();
+
+const $=id=>document.getElementById(id);
+const store={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}}};
+
+/* ---- accent colour (Settings) ---- */
+const ACC=[['rose','#d0778a'],['sand','#c9b98f'],['red','#e8331c'],['teal','#5fa8a0'],['blue','#7d8fd6']];
+function setAcc(name){const a=ACC.find(x=>x[0]===name)||ACC[0];document.documentElement.style.setProperty('--acc',a[1]);store.set('jiro-accent',a[0]);
+  $('sw').innerHTML=ACC.map(([n,c])=>`<button type="button" aria-label="${n}" aria-pressed="${n===a[0]}" data-acc="${n}" style="background:${c}"></button>`).join('');return a[0]}
+$('sw').onclick=e=>{const b=e.target.closest('[data-acc]');if(b)setAcc(b.dataset.acc)};
+setAcc(store.get('jiro-accent')||'rose');
+
+/* ---- windows: focus, drag, minimise, close ---- */
+const wins=[...document.querySelectorAll('.win')];let z=10;
+function focusWin(w){wins.forEach(x=>x.classList.toggle('on',x===w));w.style.zIndex=++z;tasks()}
+function openWin(name){const w=wins.find(x=>x.dataset.name===name);w.hidden=false;w.dataset.min='';focusWin(w);if(name==='jyu')$('term').focus()}
+function tasks(){
+  $('tasks').innerHTML=wins.filter(w=>!w.hidden||w.dataset.min).map(w=>`<button class="task ${w.classList.contains('on')&&!w.hidden?'on':''}" data-t="${w.dataset.name}">${w.dataset.name}</button>`).join('');
+}
+$('tasks').onclick=e=>{const b=e.target.closest('[data-t]');if(!b)return;const w=wins.find(x=>x.dataset.name===b.dataset.t);
+  if(!w.hidden&&w.classList.contains('on')){w.hidden=true;w.dataset.min='1';w.classList.remove('on');tasks()}else openWin(b.dataset.t)};
+wins.forEach(w=>{
+  w.addEventListener('pointerdown',()=>{if(!w.classList.contains('on'))focusWin(w)});
+  w.querySelector('.bar').addEventListener('pointerdown',e=>{
+    if(e.target.closest('button'))return;const bar=e.currentTarget,sx=e.clientX,sy=e.clientY,ox=w.offsetLeft,oy=w.offsetTop;
+    bar.setPointerCapture(e.pointerId);bar.style.cursor='grabbing';
+    const mv=ev=>{w.style.left=Math.max(-w.offsetWidth+80,Math.min(1360,ox+(ev.clientX-sx)/K))+'px';w.style.top=Math.max(0,Math.min(830,oy+(ev.clientY-sy)/K))+'px'};
+    const up=()=>{bar.removeEventListener('pointermove',mv);bar.removeEventListener('pointerup',up);bar.style.cursor=''};
+    bar.addEventListener('pointermove',mv);bar.addEventListener('pointerup',up);
+  });
+  w.querySelectorAll('.wb').forEach(b=>b.onclick=()=>{w.hidden=true;w.dataset.min=b.dataset.a==='min'?'1':'';w.classList.remove('on');tasks()});
+});
+
+/* ---- files ---- */
+const DIR='<svg viewBox="0 0 16 16"><path d="M1.5 3.5h5l1.5 2h6.5v8h-13z"/></svg>',DOC='<svg viewBox="0 0 16 16"><path d="M3.5 1.5h6l3 3v10h-9z M9.5 1.5v3h3"/></svg>';
+const F=[['docs/',DIR,'—','12 dec'],['music/',DIR,'—','02 dec'],['pictures/',DIR,'—','16 dec'],['notes.txt',DOC,'1.2 KB','today'],['kumi.png',DOC,'84 KB','17 dec'],['login.png',DOC,'212 KB','17 dec'],['jsh.conf',DOC,'640 B','11 dec']];
+$('rows').innerHTML='<div class="r h"><i></i><span>name</span><span>size</span><span>changed</span></div>'+F.map(([n,i,s,w],k)=>`<div class="r${k===3?' sel':''}" data-k="${k}">${i}<span>${n}</span><span class="s">${s}</span><span class="w">${w}</span></div>`).join('');
+$('rows').onclick=e=>{const r=e.target.closest('[data-k]');if(!r)return;$('rows').querySelectorAll('.sel').forEach(x=>x.classList.remove('sel'));r.classList.add('sel');$('fst').textContent=`${F[r.dataset.k][0]} · ${F[r.dataset.k][2]}`};
+
+/* ---- jyu / jsh ---- */
+const out=$('out'),cmd=$('cmd'),term=$('term');
+const esc=s=>s.replace(/&/g,'&amp;').replace(/</g,'&lt;');
+const P='<span class="pr"><span class="u">jiro</span> <span class="p">~</span> ›</span> ';
+const say=(c,r)=>{out.innerHTML+=P+esc(c)+'\n'+(r?r+'\n':'')};
+const now=()=>new Date();
+const C={
+  help:()=>'<span class="m">ls  cat  uname  date  whoami  echo  clear  accent &lt;rose|sand|red|teal|blue&gt;</span>',
+  ls:()=>'docs/  music/  pictures/  notes.txt  kumi.png  login.png  jsh.conf',
+  cat:a=>a==='notes.txt'?'written from the first byte.\nthe pictures are yours: Settings › Appearance.':a?`cat: ${esc(a)}: no such file`:'cat: which file?',
+  uname:()=>'kiro 0.1 jiro x86_64',
+  date:()=>now().toString().slice(0,24),
+  whoami:()=>'jiro',
+  echo:a=>esc(a),
+  accent:a=>ACC.some(x=>x[0]===a)?`accent: ${setAcc(a)}`:'accent: rose, sand, red, teal or blue',
+};
+out.innerHTML='<span class="m">jyu 0.1 · jsh — type help</span>\n';
+say('ls',C.ls());say('cat notes.txt',C.cat('notes.txt'));say('uname -a',C.uname());
+term.addEventListener('keydown',e=>{
+  if(e.key==='Enter'){const v=cmd.textContent.trim(),[c,...a]=v.split(/\s+/);cmd.textContent='';
+    if(c==='clear'){out.innerHTML='';}else if(!c){say('','')}else say(v,C[c]?C[c](a.join(' ')):`jsh: ${esc(c)}: not found`);
+    const ls=out.innerHTML.split('\n');if(ls.length>14)out.innerHTML=ls.slice(-14).join('\n');e.preventDefault()}
+  else if(e.key==='Backspace'){cmd.textContent=cmd.textContent.slice(0,-1);e.preventDefault()}
+  else if(e.key.length===1&&!e.ctrlKey&&!e.metaKey){cmd.textContent+=e.key;e.preventDefault()}
+});
+
+/* ---- jiro menu ---- */
+const menu=$('menu'),jm=$('jm');
+function setMenu(o){menu.hidden=!o;jm.setAttribute('aria-expanded',o);if(o){menu.style.zIndex=++z+100;menu.querySelector('.mi').focus()}}
+jm.onclick=()=>setMenu(menu.hidden);
+menu.onclick=e=>{const b=e.target.closest('button');if(!b)return;setMenu(false);if(b.dataset.open)openWin(b.dataset.open);
+  if(b.dataset.v){$('veilt').textContent=b.dataset.v;$('veil').classList.add('on');setTimeout(()=>$('veil').classList.remove('on'),2200)}};
+addEventListener('keydown',e=>{if(e.key==='Escape'&&!menu.hidden){setMenu(false);jm.focus()}});
+$('screen').addEventListener('pointerdown',e=>{if(!menu.hidden&&!e.target.closest('#menu,#jm'))setMenu(false)});
+
+/* ---- wallpaper picker (Settings) ---- */
+const file=$('file');
+$('pick').onclick=()=>file.click();$('def').onclick=drawDefault;
+file.onchange=()=>{const f=file.files[0];if(!f)return;const img=new Image();img.onload=()=>{drawImage(img);URL.revokeObjectURL(img.src)};img.src=URL.createObjectURL(f);file.value=''};
+
+/* ---- clock ---- */
+function tick(){const d=now(),p=n=>String(n).padStart(2,'0');$('clk').innerHTML=`<span>${d.toLocaleDateString('en-GB',{weekday:'short',day:'2-digit',month:'short'}).toLowerCase()}</span>${p(d.getHours())}:${p(d.getMinutes())}`}
+tick();setInterval(tick,10000);
+if(/menu/.test(location.search))setMenu(true);
+if(/settings/.test(location.search))openWin('settings');
+tasks();
+}
+</script>
+</body>
+</html>

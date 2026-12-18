@@ -26,6 +26,12 @@ pub const AT_EXECFN: u64 = 31;
 /// Returns the start `rsp` (16-aligned, argc there), or `None` if `out`
 /// is too small.
 pub fn build(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], random: &[u8; 16], out: &mut [u8]) -> Option<u64> {
+    build_sized(top, args, env, aux, random, out, 8)
+}
+
+/// `build` with words (pointers, counts, auxiliary values) of `word`
+/// bytes: 8, or 4 for an i386 program.
+pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], random: &[u8; 16], out: &mut [u8], word: u64) -> Option<u64> {
     let bottom = top.checked_sub(out.len() as u64)?;
     let mut at = top;
     // Copies bytes just below `at`; returns their address.
@@ -48,24 +54,36 @@ pub fn build(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], random
     if args.len() > arg_at.len() || env.len() > env_at.len() {
         return None;
     }
-    for (i, a) in args.iter().enumerate() {
-        arg_at[i] = put(&mut at, a, true)?;
-    }
-    for (i, e) in env.iter().enumerate() {
-        env_at[i] = put(&mut at, e, true)?;
+    // The strings one after another, as Linux lays them out: the
+    // arguments from the first, then the environment (Wine's preloader
+    // moves them as one block).
+    let total = args.iter().chain(env).try_fold(0u64, |t, s| t.checked_add(s.len() as u64 + 1))?;
+    let mut next = at.checked_sub(total).filter(|a| *a >= bottom)?;
+    at = next;
+    for (i, s) in args.iter().chain(env).enumerate() {
+        let i_out = (next - bottom) as usize;
+        out[i_out..i_out + s.len()].copy_from_slice(s);
+        out[i_out + s.len()] = 0;
+        if i < args.len() {
+            arg_at[i] = next;
+        } else {
+            env_at[i - args.len()] = next;
+        }
+        next += s.len() as u64 + 1;
     }
     let execfn = if args.is_empty() { 0 } else { arg_at[0] };
 
     let words = 1 + args.len() + 1 + env.len() + 1 + 2 * (aux.len() + 3);
-    let rsp = (at.checked_sub(words as u64 * 8)?) & !15;
+    let size = word;
+    let rsp = (at.checked_sub(words as u64 * size)?) & !15;
     if rsp < bottom {
         return None;
     }
     let mut w = rsp;
     let mut word = |v: u64| {
         let i = (w - bottom) as usize;
-        out[i..i + 8].copy_from_slice(&v.to_le_bytes());
-        w += 8;
+        out[i..i + size as usize].copy_from_slice(&v.to_le_bytes()[..size as usize]);
+        w += size;
     };
     word(args.len() as u64);
     for a in &arg_at[..args.len()] {

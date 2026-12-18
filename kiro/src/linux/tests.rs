@@ -45,6 +45,50 @@ fn header(kind: u16, extra: Option<u32>) -> [u8; 4096] {
 
 const SIZE: u64 = 0x8000;
 
+/// The same program for i386: 32-bit headers, `gcc -m32 -static-pie`.
+fn header32(kind: u16, machine: u16) -> [u8; 4096] {
+    let mut b = [0u8; 4096];
+    b[..4].copy_from_slice(b"\x7fELF");
+    b[4] = 1;
+    b[5] = 1;
+    b[6] = 1;
+    b[16..18].copy_from_slice(&kind.to_le_bytes());
+    b[18..20].copy_from_slice(&machine.to_le_bytes());
+    b[24..28].copy_from_slice(&0x1040u32.to_le_bytes());
+    b[28..32].copy_from_slice(&52u32.to_le_bytes());
+    b[42..44].copy_from_slice(&32u16.to_le_bytes());
+    // (type, offset, vaddr, filesz, memsz, flags)
+    let ph = [(6u32, 52u32, 52u32, 0x80u32, 0x80u32, 4u32), (1, 0, 0, 0x500, 0x500, 4), (1, 0x1000, 0x1000, 0x4000, 0x4000, 5), (1, 0x6000, 0x7000, 0x200, 0x990, 6), (3, 0x300, 0x300, 0x14, 0x14, 4)];
+    b[44..46].copy_from_slice(&(ph.len() as u16).to_le_bytes());
+    for (i, (t, o, v, fs, ms, f)) in ph.iter().enumerate() {
+        let p = &mut b[52 + i * 32..52 + (i + 1) * 32];
+        for (k, x) in [(0, t), (4, o), (8, v), (12, v), (16, fs), (20, ms), (24, f)] {
+            p[k..k + 4].copy_from_slice(&x.to_le_bytes());
+        }
+    }
+    b
+}
+
+#[test]
+fn elf_i386_programs_are_read() {
+    let img = elf::parse(&header32(3, 3), SIZE).unwrap();
+    assert!(img.bits32);
+    assert!(img.end < 1 << 32, "an i386 image stays below 4 GiB");
+    assert_eq!(img.entry, BASE32 + 0x1040);
+    assert_eq!(img.phdr, BASE32 + 52, "from PT_PHDR");
+    assert_eq!(img.phnum, 5);
+    assert_eq!(img.nloads, 3);
+    let rw = img.loads()[2];
+    assert_eq!((rw.offset, rw.vaddr, rw.filesz, rw.memsz, rw.prot), (0x6000, BASE32 + 0x7000, 0x200, 0x990, PROT_READ | PROT_WRITE));
+    assert_eq!(img.loads()[1].prot, PROT_READ | PROT_EXEC);
+    assert_eq!(img.interp, Some((0x300, 0x14)));
+    assert!(!elf::parse(&header(3, None), SIZE).unwrap().bits32);
+    assert_eq!(elf::parse(&header32(2, 3), SIZE), Err(ElfError::FixedAddress));
+    assert_eq!(elf::parse(&header32(3, 62), SIZE), Err(ElfError::NotX86_64), "a 32-bit x86_64 header");
+    assert_eq!(elf::parse(&header32(3, 40), SIZE), Err(ElfError::NotX86_64), "ARM");
+    assert_eq!(elf::parse(&header32(3, 3)[..51], SIZE), Err(ElfError::NotElf));
+}
+
 #[test]
 fn elf_static_pie_is_read() {
     let img = elf::parse(&header(3, None), SIZE).unwrap();
@@ -74,25 +118,91 @@ fn elf_dynamic_programs_name_their_loader() {
 }
 
 #[test]
-fn libraries_are_in_jiro_system_lib() {
+fn links_are_followed() {
     let cwd = Path::from_str("/jiro/home").unwrap();
-    let lib = |p: &str| match abi::path(&cwd, p.as_bytes()) {
+    let links = [
+        ("/jiro/linux/root/.wine/dosdevices/c:", "../drive_c"),
+        ("/jiro/linux/root/.wine/dosdevices/z:", "/"),
+        ("/jiro/linux/usr/lib64", "lib"),
+        ("/jiro/linux/lib/libz.so.1", "libz.so.1.3"),
+        ("/jiro/linux/loop", "loop"),
+        ("/jiro/linux/usr/out", "../../../../etc"),
+        ("/jiro/linux/empty", ""),
+    ];
+    let follow = |p: &str, last: bool| {
+        let mut link = |at: &str, buf: &mut [u8]| {
+            let (_, to) = links.iter().find(|(l, _)| *l == at)?;
+            buf[..to.len()].copy_from_slice(to.as_bytes());
+            Some(to.len())
+        };
+        match abi::follow(&cwd, p.as_bytes(), last, &mut link) {
+            Ok(Target::Jiro(p)) => Ok(p.as_str().to_string()),
+            Ok(other) => panic!("{:?}", other),
+            Err(e) => Err(e),
+        }
+    };
+    let at = |p: &str| follow(p, true).unwrap();
+    assert_eq!(at("/root/.wine/dosdevices/c:/windows/win.ini"), "/jiro/linux/root/.wine/drive_c/windows/win.ini");
+    assert_eq!(at("/root/.wine/dosdevices/z:/usr/bin/wine"), "/jiro/linux/usr/bin/wine");
+    assert_eq!(at("/root/.wine/dosdevices/z:"), "/jiro/linux");
+    assert_eq!(at("/usr/lib64/../bin"), "/jiro/linux/usr/bin", "resolved before the links");
+    assert_eq!(at("/usr/lib64/x.so"), "/jiro/linux/usr/lib/x.so");
+    assert_eq!(at("/lib/libz.so.1"), "/jiro/linux/lib/libz.so.1.3");
+    assert_eq!(at("/usr/out/a"), "/jiro/linux/etc/a", "a relative link stays in the Linux tree");
+    assert_eq!(follow("/lib/libz.so.1", false).unwrap(), "/jiro/linux/lib/libz.so.1", "lstat: the link itself");
+    assert_eq!(follow("/usr/lib64/x.so", false).unwrap(), "/jiro/linux/usr/lib/x.so", "only the last name is kept");
+    assert_eq!(follow("/loop", true), Err(-abi::ELOOP));
+    assert_eq!(follow("/loop", false).unwrap(), "/jiro/linux/loop");
+    assert_eq!(follow("/empty/x", true), Err(-abi::ENOENT));
+    assert_eq!(at("/dev/null/x"), "/jiro/linux/dev/null/x");
+}
+
+#[test]
+fn linux_paths_are_in_jiro_linux() {
+    let cwd = Path::from_str("/jiro/home").unwrap();
+    let at = |p: &str| match abi::path(&cwd, p.as_bytes()) {
         Ok(Target::Jiro(p)) => p.as_str().to_string(),
         other => panic!("{:?}", other),
     };
-    assert_eq!(lib("/lib/ld-musl-x86_64.so.1"), "/jiro/system/lib/ld-musl-x86_64.so.1");
-    assert_eq!(lib("/usr/lib/libgreet.so"), "/jiro/system/lib/libgreet.so");
-    assert_eq!(lib("/usr/local/lib"), "/jiro/system/lib");
-    assert_eq!(lib("/library/x"), "/library/x");
-    assert_eq!(lib("/lib/../jiro/home/a"), "/jiro/home/a", "resolved before");
-    assert_eq!(lib("/usr/lib/libc.musl-x86_64.so.1"), "/jiro/system/lib/ld-musl-x86_64.so.1", "the C library is the loader");
+    assert_eq!(at("/lib/ld-musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1");
+    assert_eq!(at("/usr/lib/libgreet.so"), "/jiro/linux/usr/lib/libgreet.so");
+    assert_eq!(at("/etc/fonts/fonts.conf"), "/jiro/linux/etc/fonts/fonts.conf");
+    assert_eq!(at("/"), "/jiro/linux");
+    assert_eq!(at("/jiro/home/a"), "/jiro/home/a", "jiro's own tree is itself");
+    assert_eq!(at("/jirox"), "/jiro/linux/jirox");
+    assert_eq!(at("/lib/../jiro/home/a"), "/jiro/home/a", "resolved before");
+    assert_eq!(at("/usr/../../etc"), "/jiro/linux/etc", "no way out of the root");
+    assert_eq!(at("/lib/libc.musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1", "the C library is the loader");
+    assert_eq!(at("/usr/lib/libc.musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1");
+    assert_eq!(abi::path(&cwd, b"/dev/null"), Ok(Target::Null));
+    let long = format!("/{}", "a".repeat(crate::fs::MAX_PATH - 1));
+    assert_eq!(abi::path(&cwd, long.as_bytes()), Err(-abi::ENAMETOOLONG), "too long once in /jiro/linux");
+}
+
+#[test]
+fn linux_programs_write_only_their_places() {
+    assert!(abi::linux_may_write("/jiro/linux/tmp/a"));
+    assert!(abi::linux_may_write("/jiro/linux/var/lib/x"));
+    assert!(abi::linux_may_write("/jiro/home/a"));
+    assert!(!abi::linux_may_write("/jiro/linux/tmp"), "not the folder itself");
+    assert!(!abi::linux_may_write("/jiro/linux"));
+    assert!(!abi::linux_may_write("/jiro/linux/usr/lib/libxul.so"));
+    assert!(!abi::linux_may_write("/jiro/linux/lib/ld-musl-x86_64.so.1"));
+    assert!(!abi::linux_may_write("/jiro/linux/tmpx/a"));
+    assert!(!abi::linux_may_write("/jiro/run/wayland-0"), "the compositor's");
+    assert!(!abi::linux_may_write("/jiro/run"));
+    assert!(abi::linux_may_write("/jiro/run/pulse"));
+    assert_eq!(abi::shown("/jiro/linux/tmp"), "/tmp");
+    assert_eq!(abi::shown("/jiro/linux"), "/");
+    assert_eq!(abi::shown("/jiro/linuxx"), "/jiro/linuxx");
+    assert_eq!(abi::shown("/jiro/home"), "/jiro/home");
 }
 
 #[test]
 fn shared_areas_keep_their_pages_when_split() {
     let mut v = Vmas::new();
     let base = MMAP_BASE - 2 * PAGE; // the area starts at page 2 of the memfd
-    let kind = Kind::Shared { mem: 3, gen: 7, base };
+    let kind = Kind::Shared { mem: 3, gen: 7, base, ro: false };
     v.add(MMAP_BASE, 4 * PAGE, PROT_READ | PROT_WRITE, kind).unwrap();
     v.protect(MMAP_BASE + PAGE, PAGE, PROT_READ).unwrap();
     v.remove(MMAP_BASE + 2 * PAGE, PAGE, |_, _| {}).unwrap();
@@ -101,17 +211,18 @@ fn shared_areas_keep_their_pages_when_split() {
     assert_eq!(v.find(MMAP_BASE).unwrap().kind.shared_page(MMAP_BASE + 100), Some((3, 7, 2)));
     // Two mappings of other parts of the memfd don't join.
     let mut w = Vmas::new();
-    w.add(MMAP_BASE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE }).unwrap();
-    w.add(MMAP_BASE + PAGE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE + PAGE }).unwrap();
+    w.add(MMAP_BASE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE, ro: false }).unwrap();
+    w.add(MMAP_BASE + PAGE, PAGE, PROT_READ, Kind::Shared { mem: 1, gen: 1, base: MMAP_BASE + PAGE, ro: false }).unwrap();
     assert_eq!(w.all().len(), 2);
     assert_eq!(Kind::Anon.shared_page(MMAP_BASE), None);
 }
 
 #[test]
 fn which_files_may_travel() {
-    assert!(Fd::Mem { id: 0, gen: 1, pos: 0 }.may_travel());
+    assert!(Fd::Mem { id: 0, gen: 1, pos: 0, ro: false }.may_travel());
     assert!(Fd::Pipe { id: 0, gen: 1, write: true, nonblock: false }.may_travel());
-    assert!(!Fd::Sock { id: 0, gen: 1, nonblock: false }.may_travel());
+    assert!(Fd::Sock { id: 0, gen: 1, nonblock: false }.may_travel(), "followed by the collector");
+    assert!(Fd::Inet { id: 0, gen: 1, nonblock: false }.may_travel(), "IPv4 sockets carry no files");
     assert!(!Fd::Epoll { id: 0, gen: 1 }.may_travel());
     assert!(!Fd::Free.may_travel());
 }
@@ -196,6 +307,10 @@ fn start_stack_layout() {
     assert_eq!(word(&out, bottom, rsp + 24), 0);
     assert_eq!(cstr(&out, bottom, word(&out, bottom, rsp + 32)), b"HOME=/jiro/home");
     assert_eq!(word(&out, bottom, rsp + 40), 0);
+    // The strings follow one another upward, as on Linux: argv[1] right
+    // after argv[0], then the environment.
+    let (a0, a1, e0) = (word(&out, bottom, rsp + 8), word(&out, bottom, rsp + 16), word(&out, bottom, rsp + 32));
+    assert_eq!((a1 - a0, e0 - a1), (6, 4));
     let mut at = rsp + 48;
     let mut seen = Vec::new();
     loop {
@@ -217,6 +332,20 @@ fn start_stack_layout() {
     assert!(seen.contains(&AT_RANDOM));
     let mut small = [0u8; 64];
     assert_eq!(stack::build(STACK_TOP, &[b"hello"], &[], &[], &random, &mut small), None);
+    // i386: four-byte words, the same order.
+    let mut o32 = vec![0u8; 4096];
+    let b32 = STACK32_TOP - 4096;
+    let esp = stack::build_sized(STACK32_TOP, &[b"hi", b"x"], &[b"A=1"], &[(AT_PAGESZ, 4096)], &random, &mut o32, 4).unwrap();
+    let w32 = |at: u64| u32::from_le_bytes(o32[(at - b32) as usize..][..4].try_into().unwrap()) as u64;
+    assert_eq!(esp % 16, 0);
+    assert_eq!(w32(esp), 2);
+    assert_eq!(cstr(&o32, b32, w32(esp + 4)), b"hi");
+    assert_eq!(cstr(&o32, b32, w32(esp + 8)), b"x");
+    assert_eq!(w32(esp + 12), 0);
+    assert_eq!(cstr(&o32, b32, w32(esp + 16)), b"A=1");
+    assert_eq!((w32(esp + 20), w32(esp + 24), w32(esp + 28)), (0, AT_PAGESZ, 4096));
+    assert_eq!(w32(esp + 32), AT_RANDOM);
+    assert_eq!(o32[(w32(esp + 36) - b32) as usize..][..16], random);
     let many: Vec<&[u8]> = (0..65).map(|_| b"x" as &[u8]).collect();
     assert_eq!(stack::build(STACK_TOP, &many, &[], &[], &random, &mut out), None);
 }
@@ -263,6 +392,10 @@ fn vmas_add_split_and_find() {
     let f = v.free_range(0x2000).unwrap();
     assert_eq!(f, a + 0x4000);
     assert_eq!(v.free_range(MMAP_END - MMAP_BASE), None);
+    let mut small = Vmas::new();
+    small.set_window(MMAP32_BASE, MMAP32_END);
+    assert_eq!(small.free_range(PAGE), Some(MMAP32_BASE));
+    assert_eq!(small.free_range(MMAP32_END - MMAP32_BASE + PAGE), None, "nothing past 4 GiB");
     // Fills up.
     let mut w = Vmas::new();
     for i in 0..MAX_AREAS as u64 {
@@ -301,8 +434,8 @@ fn fds_lowest_and_dup() {
     assert_eq!(f.dup(1, Some(10), false), Some(10));
     assert_eq!(f.get(10), Some(&mut Fd::Tty));
     assert_eq!(f.dup(5, None, false), None);
-    assert_eq!(f.dup(1, Some(64), false), None);
-    assert!(!f.close(99));
+    assert_eq!(f.dup(1, Some(MAX_FDS as i64), false), None);
+    assert!(!f.close(MAX_FDS as i64 + 5));
     assert!(!f.close(-1));
     assert_eq!(f.get(-5), None);
     while f.open(Fd::Null, false).is_some() {}
@@ -315,7 +448,7 @@ fn abi_structures() {
     let m = Meta { kind: MetaKind::File, size: 1234, ino: 9, writable: true, rdev: 0, mtime: 5 };
     let s = abi::stat(&m);
     assert_eq!(u64::from_le_bytes(s[48..56].try_into().unwrap()), 1234);
-    assert_eq!(u32::from_le_bytes(s[24..28].try_into().unwrap()), 0o100744);
+    assert_eq!(u32::from_le_bytes(s[24..28].try_into().unwrap()), 0o100700, "its own, closed to others");
     let d = abi::stat(&Meta { kind: MetaKind::Dir, writable: false, ..m });
     assert_eq!(u32::from_le_bytes(d[24..28].try_into().unwrap()) & 0o170000, 0o040000);
     let x = abi::statx(&m);
@@ -336,7 +469,7 @@ fn abi_structures() {
     let home = Path::from_str("/jiro/home").unwrap();
     assert_eq!(abi::path(&home, b"/dev/null"), Ok(Target::Null));
     assert_eq!(abi::path(&home, b"a.txt"), Ok(Target::Jiro(Path::from_str("/jiro/home/a.txt").unwrap())));
-    assert_eq!(abi::path(&home, b"../.."), Ok(Target::Jiro(Path::root())));
+    assert_eq!(abi::path(&home, b"../.."), Ok(Target::Jiro(Path::from_str("/jiro/linux").unwrap())), "/ is the Linux tree");
     assert_eq!(abi::path(&home, &[b'a'; 300]), Err(-abi::ENAMETOOLONG));
     assert_eq!(abi::path(&home, b""), Err(-abi::ENOENT));
     assert_eq!(abi::path(&home, &[0xff, 0xfe]), Err(-abi::ENOENT));
@@ -345,4 +478,49 @@ fn abi_structures() {
     let mut bad = abi::timespec(0);
     bad[8..16].copy_from_slice(&2_000_000_000i64.to_le_bytes());
     assert_eq!(abi::read_timespec(&bad), None);
+}
+
+#[test]
+fn write_only_memory_can_be_read() {
+    use crate::linux::elf::{may_touch, PROT_EXEC, PROT_READ, PROT_WRITE};
+    assert!(may_touch(PROT_WRITE, false) && may_touch(PROT_WRITE, true));
+    assert!(may_touch(PROT_READ, false) && !may_touch(PROT_READ, true));
+    assert!(may_touch(PROT_EXEC, false) && !may_touch(PROT_EXEC, true));
+    assert!(!may_touch(0, false) && !may_touch(0, true));
+}
+
+#[test]
+fn private_memfd_areas_keep_their_pages_when_split() {
+    let mut v = Vmas::new();
+    let base = MMAP_BASE - PAGE;
+    v.add(MMAP_BASE, 3 * PAGE, PROT_READ | PROT_WRITE, Kind::Private { mem: 4, gen: 2, base }).unwrap();
+    v.protect(MMAP_BASE + PAGE, PAGE, PROT_READ).unwrap();
+    let k = v.find(MMAP_BASE + 2 * PAGE).unwrap().kind;
+    assert_eq!(k.private_page(MMAP_BASE + 2 * PAGE), Some((4, 2, 3)));
+    assert_eq!(k.shared_page(MMAP_BASE + 2 * PAGE), None, "never written through to the memfd");
+    assert_eq!(k.memfd(), Some((4, 2)));
+    assert_eq!(Kind::Anon.memfd(), None);
+}
+
+#[test]
+fn moves_right_become_spaces() {
+    use crate::linux::term::{Out, Term};
+    let show = |input: &[u8]| {
+        let mut t = Term::default();
+        let mut out = Vec::new();
+        for b in input {
+            match t.feed(*b) {
+                Out::Byte(c) => out.push(c),
+                Out::Spaces(n) => out.extend(core::iter::repeat_n(b' ', n as usize)),
+                Out::Nothing => {}
+            }
+        }
+        out
+    };
+    // What Wine's console writes for "win: ok".
+    assert_eq!(show(b"\x1b[?25lw\x1b[?25hin:\x1b[?25l\x1b[K\x1b[1C\x1b[?25hok"), b"win: ok");
+    assert_eq!(show(b"a\x1b[Cb\x1b[3Cc"), b"a b   c", "no number: one");
+    assert_eq!(show(b"\x1b[2;5Cx"), b"  x", "the first number counts");
+    assert_eq!(show(b"\x1b[99999C").len(), 200, "bounded");
+    assert_eq!(show(b"\x1b[31mred\x1b[0m \x1b(Bplain"), b"red plain", "colours and charsets dropped");
 }

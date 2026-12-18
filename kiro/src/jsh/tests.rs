@@ -9,7 +9,7 @@ use super::*;
 /// A volume like the one tools/build.sh makes from root/ (names in order),
 /// with one small program.
 fn volume() -> Volume<'static, MemDisk> {
-    let t = Box::leak(Box::new(Table::new()));
+    let t = Box::leak(Table::boxed());
     let mut v = Volume::format(MemDisk::new(DEFAULT_SECTORS), t).unwrap();
     v.make_folder("/jiro/home").unwrap();
     v.write("/jiro/home/notes.txt", include_bytes!("../../../root/jiro/home/notes.txt")).unwrap();
@@ -80,7 +80,7 @@ fn ls_home() {
 fn ls_root_and_folder_marks() {
     assert_eq!(sh(&["ls /"]), "jiro/\n");
     assert_eq!(sh(&["ls /jiro"]), "home/  system/\n");
-    assert_eq!(sh(&["ls /jiro/system"]), "about.txt  programs/  version.txt  services/\n");
+    assert_eq!(sh(&["ls /jiro/system"]), "about.txt  programs/  services/  version.txt\n");
     assert_eq!(sh(&["ls notes.txt"]), "notes.txt\n");
     assert_eq!(sh(&["ls nope"]), "ls: not found: nope\n");
 }
@@ -214,7 +214,7 @@ fn delete_and_move() {
 
 #[test]
 fn move_into_folder_keeps_the_name() {
-    assert_eq!(sh(&["make box", "move notes.txt box", "ls box", "ls"]), "notes.txt\nwelcome.txt  box/\n");
+    assert_eq!(sh(&["make box", "move notes.txt box", "ls box", "ls"]), "notes.txt\nbox/  welcome.txt\n");
     assert_eq!(sh(&["make box", "move box box/x"]), "move: can't move a folder into itself\n");
     assert_eq!(sh(&["move notes.txt welcome.txt"]), "move: already exists: /jiro/home/welcome.txt\n");
 }
@@ -294,8 +294,9 @@ fn protected_paths() {
 fn bad_names_and_full_disk() {
     assert_eq!(sh(&["make ."]), "make: already exists: .\n");
     assert_eq!(sh(&["write .. x"]), "write: .. is a folder\n");
-    let long = "n".repeat(41);
-    assert_eq!(sh(&[&format!("make {long}")]), format!("make: bad name: {long}\n"));
+    assert_eq!(sh(&["make caf\u{e9}"]), "make: bad name: caf\u{e9}\n");
+    let long = "n".repeat(250);
+    assert_eq!(sh(&[&format!("make {long}")]), format!("make: path too long: {long}\n"));
 }
 
 #[test]
@@ -444,8 +445,9 @@ fn dynamic_programs_need_their_loader() {
     let mut s = Sh::new();
     s.vol.write("/jiro/home/dyn", &elf).unwrap();
     assert_eq!(s.run("run dyn").1, "run: dyn: the loader this program needs is not on jiro\n");
-    s.vol.make_folder("/jiro/system/lib").unwrap();
-    s.vol.write("/jiro/system/lib/ld-musl-x86_64.so.1", b"loader").unwrap();
+    s.vol.make_folder("/jiro/linux").unwrap();
+    s.vol.make_folder("/jiro/linux/lib").unwrap();
+    s.vol.write("/jiro/linux/lib/ld-musl-x86_64.so.1", b"loader").unwrap();
     let Effect::Run(p) = s.run("run dyn").0 else { panic!("not run") };
     assert!(p.linux.unwrap().interp.is_some());
 }

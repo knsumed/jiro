@@ -1,3 +1,4 @@
 build/
 kiro/target/
 __pycache__/
+.claude/

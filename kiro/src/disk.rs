@@ -10,6 +10,7 @@ use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{inside, MemRegion, IMAGE, PAGE};
 
 use crate::arch::ata::Ata;
+use kiro::sectors::{Cache, SLOTS};
 
 const RAM_FRAMES: usize = 128;
 const SECTORS_PER_FRAME: u32 = (PAGE as usize / SECTOR) as u32;
@@ -86,8 +87,8 @@ impl Disk for Drive {
 
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => a.read(lba, buf).map_err(|_| Error::Io),
-            Drive::Part { ata, start, sectors } => ata.read(in_part(*start, *sectors, lba)?, buf).map_err(|_| Error::Io),
+            Drive::Ata(a) => cached_read(a, lba, buf),
+            Drive::Part { ata, start, sectors } => cached_read(ata, in_part(*start, *sectors, lba)?, buf),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
@@ -103,8 +104,8 @@ impl Disk for Drive {
 
     fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => a.write(lba, buf).map_err(|_| Error::Io),
-            Drive::Part { ata, start, sectors } => ata.write(in_part(*start, *sectors, lba)?, buf).map_err(|_| Error::Io),
+            Drive::Ata(a) => cached_write(a, lba, buf),
+            Drive::Part { ata, start, sectors } => cached_write(ata, in_part(*start, *sectors, lba)?, buf),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
@@ -122,6 +123,61 @@ impl Disk for Drive {
         match self {
             Drive::Ata(a) | Drive::Part { ata: a, .. } => a.flush().map_err(|_| Error::Io),
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
+        }
+    }
+}
+
+/// The ATA disk's sectors read lately (kiro has one ATA disk): reading a
+/// sector by PIO costs much more than a copy, and programs read their files
+/// a page at a time, each read walking the path from the root again.
+static mut CACHE: Cache = Cache::new();
+/// Where the cached sectors' bytes live (identity-mapped frames; 0: none).
+static CACHE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Takes the frames for the cache, if there are enough (else no cache).
+fn make_cache(frames: &mut FrameAllocator) {
+    let pages = (SLOTS * SECTOR) as u64 / PAGE;
+    if let Some(at) = frames.alloc_contiguous(pages) {
+        CACHE_AT.store(at, core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: at boot, before any task; only these functions use CACHE.
+        unsafe { (*addr_of_mut!(CACHE)).set_len(SLOTS) };
+    }
+}
+
+/// The bytes of cache slot `s`.
+fn slot(s: usize) -> *mut u8 {
+    (CACHE_AT.load(core::sync::atomic::Ordering::Relaxed) + (s * SECTOR) as u64) as *mut u8
+}
+
+fn cached_read(ata: &Ata, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    // SAFETY: kiro runs one task at a time and never switches in the middle
+    // of a disk call; the slot is inside the cache's frames.
+    let cache = unsafe { &mut *addr_of_mut!(CACHE) };
+    if let Some(s) = cache.find(lba) {
+        unsafe { core::ptr::copy_nonoverlapping(slot(s), buf.as_mut_ptr(), SECTOR) };
+        return Ok(());
+    }
+    ata.read(lba, buf).map_err(|_| Error::Io)?;
+    if let Some(s) = cache.take(lba) {
+        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
+    }
+    Ok(())
+}
+
+fn cached_write(ata: &Ata, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    // SAFETY: as in `cached_read`.
+    let cache = unsafe { &mut *addr_of_mut!(CACHE) };
+    match ata.write(lba, buf) {
+        Ok(()) => {
+            if let Some(s) = cache.take(lba) {
+                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
+            }
+            Ok(())
+        }
+        Err(_) => {
+            // What the disk holds now is not known.
+            cache.forget(lba);
+            Err(Error::Io)
         }
     }
 }
@@ -176,10 +232,14 @@ impl crate::process::Files for Files {
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
         Volume::rename(self, from, to)
     }
+
+    fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {
+        Volume::make_link(self, path, target)
+    }
 }
 
-/// Where the files' table lives: frames taken at the first mount, not
-/// kiro's image (which has little room).
+/// Where the files' table lives: frames taken at the first mount (about
+/// 2.2 MiB), not kiro's image (which must end below 5 MiB).
 static TABLE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
@@ -264,6 +324,10 @@ pub fn mount(
             Err(_) => (ram(frames), Mounted::BadTable),
         },
     };
+    // The cache only for a disk in use (it may stay empty if memory is short).
+    if matches!(how, Mounted::Disk | Mounted::Partition) {
+        make_cache(frames);
+    }
     // SAFETY: called once, at boot; VOLUME is never read before this.
     let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
     (slot.write(volume), how)
@@ -280,7 +344,7 @@ fn partition(ata: Ata) -> Option<Drive> {
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The table of the jfs the installer makes, in memory taken for it (not
-/// in kiro's image, which has little room). Once per boot: None after
+/// in kiro's image, which must end below 5 MiB). Once per boot: None after
 /// that, or when there is no memory for it (and then it can be tried again).
 pub fn target_table() -> Option<&'static mut Table> {
     use core::sync::atomic::Ordering::Relaxed;

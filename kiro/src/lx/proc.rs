@@ -226,7 +226,31 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
     if flags & CLONE_CHILD_CLEARTID != 0 {
         clear_tid()[slot] = ctid;
     }
+    super::signal::started(slot, sched::current_slot(), true);
     Ok(id as i64)
+}
+
+/// `clone3(args, size)`, as glibc starts threads: `clone` with the
+/// arguments in a `struct clone_args` (the stack given by its base and
+/// size). Nothing past `tls` is taken (no pidfd, set_tid or cgroup).
+pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
+    const CLONE_PIDFD: u64 = 0x1000;
+    if a[1] < 64 || a[1] > 4096 {
+        return Err(-EINVAL);
+    }
+    let b = user(lx, s.root, a[0], a[1], false).ok_or(-EFAULT)?;
+    let w = |k: usize| u64::from_le_bytes(b[k * 8..k * 8 + 8].try_into().unwrap());
+    // `pidfd` (field 1) only counts with CLONE_PIDFD; glibc fills it anyway.
+    let (flags, child_tid, parent_tid, exit_signal, stack, stack_size, tls) = (w(0), w(2), w(3), w(4), w(5), w(6), w(7));
+    // What it asks past what kiro keeps must be zero.
+    if b[64..].iter().any(|&x| x != 0) || flags & CLONE_PIDFD != 0 || exit_signal > 64 || flags & 0xff != 0 {
+        return Err(-EINVAL);
+    }
+    if (stack == 0) != (stack_size == 0) {
+        return Err(-EINVAL);
+    }
+    let top = if stack == 0 { 0 } else { stack.checked_add(stack_size).ok_or(-EINVAL)? };
+    clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0])
 }
 
 /// A new process: a copy of the calling one, with every page copied.
@@ -240,11 +264,15 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     child.users = 1;
     child.leader = 0;
     child.pages = 0;
+    // Nothing waits for the child yet, and timers are not inherited.
+    child.pending = kiro::linux::pending::Pending::NONE;
+    child.stopped = false;
+    (child.alarm_at, child.alarm_every) = (0, 0);
     let Some(root) = process::new_root() else {
         super::destroy(at);
         return Err(-ENOMEM);
     };
-    let space = process::linux_space(root, s.entry, s.start_rsp, at, &s.cwd);
+    let space = process::linux_space(root, s.entry, s.start_rsp, at, &s.cwd, s.compat);
     let copied = copy_pages(lx, s.root, child, root);
     let mut regs = *r;
     regs.rax = 0;
@@ -258,6 +286,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
         Ok((slot, id)) => {
             child.leader = id;
             clear_tid()[slot] = ctid;
+            super::signal::started(slot, sched::current_slot(), false);
             Ok(id as i64)
         }
         Err(e) => {
@@ -296,9 +325,13 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
     if list == 0 {
         return Ok(0);
     }
+    // An i386 program's pointers are 4 bytes.
+    let word = if lx.compat { 4 } else { 8 };
     for (i, slot) in out.iter_mut().enumerate() {
-        let p = user(lx, root, list + 8 * i as u64, 8, false).ok_or(-EFAULT)?;
-        let p = u64::from_le_bytes(p.try_into().unwrap());
+        let p = user(lx, root, list + word * i as u64, word, false).ok_or(-EFAULT)?;
+        let mut w = [0u8; 8];
+        w[..word as usize].copy_from_slice(p);
+        let p = u64::from_le_bytes(w);
         if p == 0 {
             return Ok(i);
         }
@@ -320,7 +353,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     }
     let root = s.root;
     let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
-    let abi::Target::Jiro(path) = abi::path(&s.cwd, p)? else { return Err(-EACCES) };
+    let abi::Target::Jiro(path) = super::files::linux_path(&s.cwd, p, true)? else { return Err(-EACCES) };
     let ps = path.as_str();
     if fs::is_private(ps) {
         return Err(-EACCES);
@@ -358,8 +391,10 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     // No way back from here: the old program goes.
     // SAFETY: made by `load_args`.
     let nlx = unsafe { &mut *(new.linux as *mut Lx) };
-    nlx.fds = lx.fds;
+    // SAFETY: two distinct `Lx`; copied in place (too big for the stack).
+    unsafe { core::ptr::copy_nonoverlapping(core::ptr::addr_of!(lx.fds), core::ptr::addr_of_mut!(nlx.fds), 1) };
     nlx.fds.close_on_exec();
+    super::signal::exec(lx, nlx);
     super::io::collect();
     nlx.leader = lx.leader;
     nlx.group = lx.group;
@@ -370,7 +405,9 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     if super::release(old.linux) {
         process::destroy(&old);
     }
-    *r = Regs { rip: new.entry, cs: r.cs, rflags: 0x202, rsp: new.start_rsp, ss: r.ss, ..ZERO };
+    // An i386 program runs in compatibility mode, any other in 64-bit mode.
+    let cs = if new.compat { crate::arch::gdt::USER_CODE32 } else { crate::arch::gdt::USER_CODE } as u64;
+    *r = Regs { rip: new.entry, cs, rflags: 0x202, rsp: new.start_rsp, ss: crate::arch::gdt::USER_DATA as u64, ..ZERO };
     Ok(0)
 }
 
@@ -387,6 +424,7 @@ fn status(o: Outcome) -> (u32, bool) {
         Outcome::Crashed { name: "divide error", .. } => (8, false),
         Outcome::Crashed { .. } => (11, false),
         Outcome::OutOfMemory | Outcome::Stopped => (9, false),
+        Outcome::Killed(sig) => (sig & 0x7f, false),
     }
 }
 
@@ -395,10 +433,11 @@ pub fn getppid(lx: &Lx) -> i64 {
 }
 
 fn reap(lx: &Lx, pid: Option<u32>, nohang: bool) -> Result<Option<(u32, Outcome)>, i64> {
-    match sched::wait_child(lx.leader, pid, !nohang) {
-        WaitChild::Done(id, o) => Ok(Some((id, o))),
-        WaitChild::Running | WaitChild::Blocked => Ok(None),
-        WaitChild::NoChild => Err(-ECHILD),
+    match sched::wait_child(lx.leader, pid, !nohang, super::signal::interrupted) {
+        None => Err(-EINTR),
+        Some(WaitChild::Done(id, o)) => Ok(Some((id, o))),
+        Some(WaitChild::Running | WaitChild::Blocked) => Ok(None),
+        Some(WaitChild::NoChild) => Err(-ECHILD),
     }
 }
 

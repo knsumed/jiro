@@ -8,6 +8,11 @@ pub const KERNEL_DATA: u16 = 0x10;
 pub const USER_DATA: u16 = 0x18 | 3;
 pub const USER_CODE: u16 = 0x20 | 3;
 const TSS_SELECTOR: u16 = 0x28;
+/// User code, 32-bit: i386 Linux programs run in compatibility mode.
+pub const USER_CODE32: u16 = 0x38 | 3;
+/// The thread data segment of the running i386 program (`set_thread_area`).
+const TLS_INDEX: usize = kiro::linux::i386::TLS_ENTRY as usize;
+const ENTRIES: usize = 9;
 
 const RING0_STACK_SIZE: usize = 16 * 1024;
 
@@ -45,7 +50,7 @@ static mut RING0_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
 /// rsp is still the program's.
 static mut FAULT_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
 
-static mut GDT: [u64; 7] = [
+static mut GDT: [u64; ENTRIES] = [
     0,
     0x00AF_9A00_0000_FFFF, // 0x08 kernel code, 64-bit
     0x00CF_9200_0000_FFFF, // 0x10 kernel data
@@ -53,6 +58,8 @@ static mut GDT: [u64; 7] = [
     0x00AF_FA00_0000_FFFF, // 0x20 user code, 64-bit (DPL 3)
     0,                     // 0x28 TSS, low half
     0,                     //      TSS, high half
+    0x00CF_FA00_0000_FFFF, // 0x38 user code, 32-bit (DPL 3)
+    0,                     // 0x40 thread data of the running i386 program
 ];
 
 #[repr(C, packed)]
@@ -66,6 +73,15 @@ pub fn set_rsp0(top: u64) {
     // SAFETY: the TSS is only read by the CPU on a ring change.
     unsafe { (*addr_of_mut!(TSS)).rsp0 = top };
     super::syscall64::set_stack(top);
+}
+
+/// Sets the thread data segment (a ring 3 data descriptor, or 0) to the
+/// running task's. A selector already loaded keeps its old base until it
+/// is loaded again.
+pub fn set_tls(descriptor: u64) {
+    // SAFETY: one entry of kiro's GDT, which only the switch and this use;
+    // the CPU reads it when a selector is loaded.
+    unsafe { (*addr_of_mut!(GDT))[TLS_INDEX] = descriptor };
 }
 
 /// Loads the GDT, reloads the segment registers and the task register.
@@ -86,7 +102,7 @@ pub fn init() {
             | (((base >> 24) & 0xFF) << 56);
         gdt[6] = base >> 32;
 
-        let ptr = Pointer { limit: (core::mem::size_of::<[u64; 7]>() - 1) as u16, base: addr_of!(GDT) as u64 };
+        let ptr = Pointer { limit: (core::mem::size_of::<[u64; ENTRIES]>() - 1) as u16, base: addr_of!(GDT) as u64 };
         core::arch::asm!(
             "lgdt [{ptr}]",
             "push {code}",

@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>jiro login (simple)</title>
+<meta name="claude:search" content="Mock-up of the jiro login screen: a full-screen two-colour dithered picture in pink and beige on near-black with falling glyphs, and a small dark panel on the right with a password field, a log in button, a session choice and reboot or shut down links. Type any password and press Enter to log in. The picture can be replaced with your own image.">
+<style>
+:root{
+  --bg:#232323; --rose:#d0778a; --sand:#c9b98f; --panel:rgba(38,24,24,.9); --line:#5c4848;
+  --text:#ecdfd4; --mute:#a3938b; --btn:#b39a8e; --acc:#d0778a;
+  --mono:'DejaVu Sans Mono','JetBrains Mono',Menlo,Consolas,monospace;
+  --sans:Inter,'Segoe UI',system-ui,-apple-system,sans-serif;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0;background:#0e0d0d;overflow:hidden}
+button,input{font:inherit;color:inherit}
+.stage{position:absolute;left:50%;top:50%;width:1440px;height:900px;transform-origin:0 0}
+.screen{position:absolute;inset:0;overflow:hidden;background:var(--bg);font:14px/1.4 var(--sans);color:var(--text)}
+canvas{position:absolute;inset:0;width:1440px;height:900px;image-rendering:pixelated}
+.panel{position:absolute;left:968px;top:262px;width:372px;padding:30px 30px 26px;background:var(--panel);border:1px solid var(--line);transition:opacity .5s}
+h1{margin:0;font:700 30px/1.1 var(--sans);letter-spacing:.01em;color:#f1e6dc}
+.tag{margin:10px 0 26px;font-size:13px;color:var(--mute)}
+.f{display:block;width:100%;height:42px;margin:0 0 12px;padding:0 12px;border:1px solid transparent;background:rgba(255,240,230,.07);font-size:15px;outline:0}
+.f:focus{border-color:#8f7b76;background:rgba(255,240,230,.1)}
+.f::placeholder{color:#8c7d77}
+#user{color:var(--mute)}
+.go{display:block;width:100%;height:42px;margin-top:4px;border:0;background:var(--btn);color:#2a1b1b;font-weight:700;font-size:15px;cursor:pointer}
+.go:hover{background:#c2a99d}
+.go:focus-visible,.lk:focus-visible{outline:1px solid var(--sand);outline-offset:2px}
+.msg{min-height:20px;margin:10px 0 2px;font-size:13px;color:var(--rose)}
+.lk{padding:2px 0;border:0;background:none;font-size:13px;color:#cdbfb5;cursor:pointer}
+.lk:hover{color:#fff}
+.row{display:flex;gap:18px;margin-top:12px}
+.shake{animation:sh .32s}
+@keyframes sh{25%{transform:translateX(-6px)}75%{transform:translateX(6px)}}
+.hi{font:700 26px/1.2 var(--sans);color:#f1e6dc}
+.pic{position:absolute;left:24px;bottom:20px;padding:4px 8px;border:0;background:rgba(20,14,14,.75);font:13px var(--mono);color:#b9aaa1;cursor:pointer}
+.pic:hover{color:#fff}
+.pic b{font-weight:400;color:var(--sand)}
+.veil{position:absolute;inset:0;background:#0b0909;opacity:0;pointer-events:none;transition:opacity .9s;display:flex;align-items:center;justify-content:center;font:14px var(--mono);color:#8a7c75}
+.veil.on{opacity:1;pointer-events:auto}
+@media (prefers-reduced-motion:reduce){.veil,.panel{transition:none}.shake{animation:none}}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+<div class="screen" aria-label="jiro login screen">
+  <canvas id="pic" width="1440" height="900" aria-hidden="true"></canvas>
+  <canvas id="rain" width="1440" height="900" aria-hidden="true"></canvas>
+
+  <form class="panel" id="panel" autocomplete="off">
+    <div id="ask">
+      <h1>jiro</h1>
+      <p class="tag">written from the first byte</p>
+      <input class="f" id="user" value="jiro" readonly aria-label="User (the only account)">
+      <input class="f" id="pw" type="password" placeholder="Password" aria-label="Password">
+      <button class="go" type="submit">Log in</button>
+      <p class="msg" id="msg" role="status"></p>
+      <button class="lk" type="button" id="sess">Session: desktop &rsaquo;</button>
+      <div class="row">
+        <button class="lk" type="button" id="reboot">Reboot</button>
+        <button class="lk" type="button" id="off">Shut down</button>
+      </div>
+    </div>
+    <div id="hello" hidden>
+      <div class="hi">welcome back, jiro</div>
+      <p class="tag" id="start" style="margin-bottom:0">starting the desktop…</p>
+    </div>
+  </form>
+
+  <button class="pic" id="picbtn" type="button" title="The login picture is yours: pick any image in Settings › Appearance">picture: <b id="picname">default</b> — yours to change in Settings › Appearance</button>
+  <input type="file" id="file" accept="image/*" hidden>
+  <div class="veil" id="veil"><span id="veilt"></span></div>
+</div>
+</div>
+
+<script>
+{
+/* ---- shared jiro picture code: ordered (Bayer 8x8) dither on a colour ramp ---- */
+const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
+const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
+function ditherRamp(out,src,ramp){
+  const w=src.width,h=src.height,g=src.getContext('2d'),d=g.getImageData(0,0,w,h),a=d.data,P=ramp.map(hex),n=P.length-1;
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const i=(y*w+x)*4,l=(a[i]*.299+a[i+1]*.587+a[i+2]*.114)/255,t=(BAY[(y&7)*8+(x&7)]+.5)/64-.5;
+    const c=P[Math.max(0,Math.min(n,Math.round(l*n+t)))];a[i]=c[0];a[i+1]=c[1];a[i+2]=c[2];a[i+3]=255;
+  }
+  g.putImageData(d,0,0);const o=out.getContext('2d');o.imageSmoothingEnabled=false;o.drawImage(src,0,0,out.width,out.height);
+}
+function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white mask */
+  const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
+  g.scale(size/276,size/276);g.translate(-230,-230);g.strokeStyle=g.fillStyle='#fff';g.lineCap=g.lineJoin='round';
+  g.lineWidth=22;g.beginPath();g.arc(368,357,53,0,7);g.stroke();g.clearRect(361.5,390,13,40);
+  [["M298 305 L265 336 Q252 353 265 370 L298 398",20],["M438 305 L471 336 Q484 353 471 370 L438 398",20],["M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5",19],["M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5",19]]
+    .forEach(([p,w])=>{g.lineWidth=w;g.stroke(new Path2D(p))});
+  [[368,357,22],[368,265,13],[260,418,13],[476,418,13]].forEach(([x,y,r])=>{g.beginPath();g.arc(x,y,r,0,7);g.fill()});
+  return c;
+}
+function paint(mask,fill){const c=document.createElement('canvas');c.width=mask.width;c.height=mask.height;const g=c.getContext('2d');g.drawImage(mask,0,0);g.globalCompositeOperation='source-in';g.fillStyle=fill(g,c.width);g.fillRect(0,0,c.width,c.height);return c}
+function cover(g,img,w,h){const s=Math.max(w/img.width,h/img.height);g.drawImage(img,(w-img.width*s)/2,(h-img.height*s)/2,img.width*s,img.height*s)}
+
+/* ---- default login picture: the jiro logo, lit from the top left, crossed by cables ---- */
+const PX=3,W=1440/PX,H=900/PX,RAMP=['#232323','#d0778a','#c9b98f'];
+const pic=document.getElementById('pic');
+function drawDefault(){
+  const s=document.createElement('canvas');s.width=W;s.height=H;const g=s.getContext('2d');
+  g.fillStyle='#000';g.fillRect(0,0,W,H);
+  let r=g.createRadialGradient(170,150,10,170,150,230);r.addColorStop(0,'#2a2a2a');r.addColorStop(1,'#000');g.fillStyle=r;g.fillRect(0,0,W,H);
+  g.lineCap='butt';
+  [[-30,250,250,-30,7,'#808080'],[-30,268,268,-30,2,'#ffffff'],[40,330,370,0,3,'#9a9a9a'],[230,330,480,80,10,'#7a7a7a'],[250,330,480,100,2,'#e0e0e0'],[330,20,480,-40,5,'#808080']]
+    .forEach(([x1,y1,x2,y2,w,c])=>{g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.moveTo(x1,y1);g.lineTo(x2,y2);g.stroke()});
+  const m=logoMask(250);
+  g.drawImage(paint(m,()=>'#101010'),64,56);
+  g.drawImage(paint(m,(c,z)=>{const L=c.createLinearGradient(z*.15,0,z*.85,z);L.addColorStop(0,'#ffffff');L.addColorStop(.38,'#e2e2e2');L.addColorStop(.62,'#808080');L.addColorStop(1,'#1a1a1a');return L}),46,38);
+  ditherRamp(pic,s,RAMP);
+}
+function drawImage(img){const s=document.createElement('canvas');s.width=W;s.height=H;const g=s.getContext('2d');cover(g,img,W,H);ditherRamp(pic,s,RAMP)}
+drawDefault();
+
+/* ---- falling glyphs ---- */
+const rain=document.getElementById('rain'),rg=rain.getContext('2d'),G='0123456789abcdefghjkmnpqrstuvwxyz@%&#/\\=<>{}[]*+?!;:~^'.split('');
+const pick=()=>G[Math.random()*G.length|0];
+const cols=Array.from({length:44},(_,i)=>({x:-300+i*50+Math.random()*24,y:Math.random()*1300-100,v:24+Math.random()*44,n:7+(Math.random()*13|0),g:Array.from({length:20},pick),a:.6+Math.random()*.4}));
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;let last=0;
+function frame(t){
+  const dt=Math.min(.05,(t-last)/1000||0);last=t;rg.clearRect(0,0,1440,900);
+  rg.save();rg.translate(720,450);rg.rotate(-0.52);rg.translate(-720,-450);rg.font='17px '+getComputedStyle(document.body).getPropertyValue('--mono');rg.textAlign='center';
+  for(const c of cols){
+    if(!still){c.y+=c.v*dt;if(c.y-c.n*26>1350){c.y=-100-Math.random()*300}if(Math.random()<.03)c.g[Math.random()*c.n|0]=pick()}
+    for(let k=0;k<c.n;k++){rg.fillStyle=k?`rgba(201,185,143,${c.a*(1-.7*k/c.n)})`:'#efe6cf';rg.fillText(c.g[k],c.x,c.y-k*26)}
+  }
+  rg.restore();if(!still)requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---- fit the 1440x900 screen into the window ---- */
+const stage=document.getElementById('stage');
+function fit(){const k=Math.min(innerWidth/1440,innerHeight/900);stage.style.transform=`scale(${k}) translate(-50%,-50%)`}
+addEventListener('resize',fit);fit();
+
+/* ---- login behaviour ---- */
+const $=id=>document.getElementById(id),pw=$('pw'),msg=$('msg'),veil=$('veil'),panel=$('panel');
+let session=0;const S=[['desktop','starting the desktop…'],['jyu (text)','starting jyu, the text session…']];
+$('sess').onclick=()=>{session^=1;$('sess').innerHTML=`Session: ${S[session][0]} &rsaquo;`};
+function blackout(text,back){$('veilt').textContent=text;veil.classList.add('on');setTimeout(()=>{veil.classList.remove('on');back&&back()},2600)}
+panel.onsubmit=e=>{
+  e.preventDefault();
+  if(!pw.value){msg.textContent='type your password, then Enter';panel.classList.remove('shake');void panel.offsetWidth;panel.classList.add('shake');pw.focus();return}
+  msg.textContent='';$('ask').hidden=true;$('hello').hidden=false;$('start').textContent=S[session][1];
+  setTimeout(()=>blackout('',()=>{$('ask').hidden=false;$('hello').hidden=true;pw.value='';pw.focus()}),1300);
+};
+$('reboot').onclick=()=>blackout('rebooting…',()=>pw.focus());
+$('off').onclick=()=>blackout('shutting down…',()=>pw.focus());
+const file=$('file');let custom=false;
+$('picbtn').onclick=()=>{if(custom){custom=false;$('picname').textContent='default';drawDefault()}else file.click()};
+file.onchange=()=>{const f=file.files[0];if(!f)return;const img=new Image();img.onload=()=>{drawImage(img);custom=true;$('picname').textContent=f.name+' (click to reset)';URL.revokeObjectURL(img.src)};img.src=URL.createObjectURL(f);file.value=''};
+pw.focus();
+}
+</script>
+</body>
+</html>

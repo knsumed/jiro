@@ -3,14 +3,21 @@
 //! go-back-N retransmission after 1 s doubling to 8 s, six tries, and a
 //! window that is the free space of the receive ring. A RST only counts if
 //! its sequence number is exactly the next one we expect.
+//!
+//! The rings of a socket are not in the stack: the kernel gives each socket
+//! slot its buffer (`give_buffer`) the first time it is needed, and the
+//! slot keeps it. A slot with no buffer is never used.
 
 use super::ip::Hop;
 use super::wire::{self, Route, TcpHead, ACK, FIN, PSH, RST, SYN};
 use super::{Error, Ip, Poll, Socket, Stack};
 
-pub const SOCKETS: usize = 4;
+pub const SOCKETS: usize = 64;
 pub const RCV_SIZE: usize = 64 * 1024;
 pub const SND_SIZE: usize = 16 * 1024;
+/// A socket's buffer: its receive ring, then its send ring.
+pub const BUF: usize = RCV_SIZE + SND_SIZE;
+pub type Buffer = [u8; BUF];
 pub const MSS: u16 = 1460;
 /// What a peer that sends no MSS option can take.
 const DEFAULT_MSS: u16 = 536;
@@ -57,6 +64,8 @@ struct Conn {
     ack_due: bool,
     /// The program closed: send a FIN after the data, free when done.
     closed: bool,
+    /// The program sends no more (`shutdown`): a FIN after the data.
+    wr_shut: bool,
     fin_acked: bool,
     fin_rcvd: bool,
     rto: u64,
@@ -72,8 +81,23 @@ struct Conn {
 
 pub struct Tcb {
     c: Conn,
-    snd: [u8; SND_SIZE],
-    rcv: [u8; RCV_SIZE],
+    /// Given once by the kernel and kept (None: the slot is not used).
+    buf: Option<&'static mut Buffer>,
+}
+
+/// What a program may ask about its connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Info {
+    /// Pending while connecting; Ready(Ok) once open; Ready(Err) when over.
+    pub state: Poll<Result<(), Error>>,
+    /// Bytes received and not read yet.
+    pub unread: usize,
+    /// Free room in the send ring (0 once the sending side is shut).
+    pub room: usize,
+    /// The peer sent its FIN: no more bytes will come.
+    pub peer_done: bool,
+    pub local: (Ip, u16),
+    pub remote: (Ip, u16),
 }
 
 /// A RST for a connection that is already gone.
@@ -130,7 +154,15 @@ impl Tcb {
     }
 
     fn fin_ready(&self) -> bool {
-        self.c.state == State::Open && self.c.closed && self.sent_off() == self.c.snd_len
+        self.c.state == State::Open && (self.c.closed || self.c.wr_shut) && self.sent_off() == self.c.snd_len
+    }
+
+    fn rcv(&mut self) -> &mut [u8] {
+        self.buf.as_deref_mut().map_or(&mut [][..], |b| &mut b[..RCV_SIZE])
+    }
+
+    fn snd(&mut self) -> &mut [u8] {
+        self.buf.as_deref_mut().map_or(&mut [][..], |b| &mut b[RCV_SIZE..])
     }
 
     fn wants(&self) -> bool {
@@ -154,9 +186,10 @@ impl Tcb {
         } else {
             len = self.sendable();
             let start = (c.snd_head + self.sent_off()) % SND_SIZE;
+            let snd = self.snd();
             for k in 0..len {
-                if let Some(b) = out.get_mut(wire::TCP_DATA + k) {
-                    *b = self.snd[(start + k) % SND_SIZE];
+                if let (Some(b), Some(v)) = (out.get_mut(wire::TCP_DATA + k), snd.get((start + k) % SND_SIZE)) {
+                    *b = *v;
                 }
             }
             if len > 0 {
@@ -230,8 +263,13 @@ impl Tcb {
         }
         let data = s.data.get(off as usize..).unwrap_or(&[]);
         let take = if self.c.fin_rcvd { 0 } else { data.len().min(RCV_SIZE - self.c.rcv_len) };
+        let at = self.c.rcv_head + self.c.rcv_len;
+        let rcv = self.rcv();
+        if rcv.len() < RCV_SIZE {
+            return;
+        }
         for (k, &b) in data[..take].iter().enumerate() {
-            self.rcv[(self.c.rcv_head + self.c.rcv_len + k) % RCV_SIZE] = b;
+            rcv[(at + k) % RCV_SIZE] = b;
         }
         let c = &mut self.c;
         c.rcv_len += take;
@@ -327,7 +365,7 @@ impl Stack {
         if port == 0 || !self.unicast(ip) || ip == self.cfg.ip {
             return Err(Error::BadArgument);
         }
-        let i = self.socks.iter().position(|t| t.c.state == State::Free).ok_or(Error::Busy)?;
+        let i = self.socks.iter().position(|t| t.c.state == State::Free && t.buf.is_some()).ok_or(Error::Busy)?;
         let lport = self.ephemeral();
         let iss = self.random() as u32;
         let buf_seq = iss.wrapping_add(1);
@@ -348,6 +386,7 @@ impl Stack {
             adv_wnd: 0,
             ack_due: false,
             closed: false,
+            wr_shut: false,
             fin_acked: false,
             fin_rcvd: false,
             rto: RTO_MS,
@@ -391,10 +430,17 @@ impl Stack {
         if t.c.state == State::Dead {
             return Err(t.c.err);
         }
+        if t.c.wr_shut {
+            return Err(Error::Closed);
+        }
         let n = data.len().min(SND_SIZE - t.c.snd_len);
         let end = t.c.snd_head + t.c.snd_len;
+        let snd = t.snd();
+        if snd.len() < SND_SIZE {
+            return Err(Error::BadArgument);
+        }
         for (k, &b) in data[..n].iter().enumerate() {
-            t.snd[(end + k) % SND_SIZE] = b;
+            snd[(end + k) % SND_SIZE] = b;
         }
         t.c.snd_len += n;
         Ok(n)
@@ -410,8 +456,10 @@ impl Stack {
         };
         let n = out.len().min(t.c.rcv_len);
         if n > 0 {
+            let head = t.c.rcv_head;
+            let rcv = t.rcv();
             for (k, b) in out[..n].iter_mut().enumerate() {
-                *b = t.rcv[(t.c.rcv_head + k) % RCV_SIZE];
+                *b = rcv[(head + k) % RCV_SIZE];
             }
             t.c.rcv_head = (t.c.rcv_head + n) % RCV_SIZE;
             t.c.rcv_len -= n;
@@ -426,6 +474,58 @@ impl Stack {
             _ if t.c.fin_rcvd => Poll::Ready(Ok(0)),
             State::Dead => Poll::Ready(Err(t.c.err)),
             _ => Poll::Pending,
+        }
+    }
+
+    /// Copies received bytes to `out` without taking them; returns how many.
+    pub fn peek(&mut self, s: Socket, out: &mut [u8]) -> usize {
+        let Ok(t) = self.sock(s) else { return 0 };
+        let (n, head) = (out.len().min(t.c.rcv_len), t.c.rcv_head);
+        let rcv = t.rcv();
+        for (k, b) in out[..n].iter_mut().enumerate() {
+            *b = rcv[(head + k) % RCV_SIZE];
+        }
+        n
+    }
+
+    /// `s` sends no more: a FIN goes after the data still to send; bytes
+    /// still come in.
+    pub fn shutdown(&mut self, s: Socket) {
+        if let Ok(t) = self.sock(s) {
+            t.c.wr_shut = true;
+        }
+    }
+
+    /// Where socket `s` stands.
+    pub fn info(&mut self, s: Socket) -> Option<Info> {
+        let ip = self.cfg.ip;
+        let t = self.sock(s).ok()?;
+        let c = &t.c;
+        let state = match c.state {
+            State::SynSent => Poll::Pending,
+            State::Dead => Poll::Ready(Err(c.err)),
+            _ => Poll::Ready(Ok(())),
+        };
+        let room = if c.state == State::Open && !c.wr_shut { SND_SIZE - c.snd_len } else { 0 };
+        Some(Info { state, unread: c.rcv_len, room, peer_done: c.fin_rcvd, local: (ip, c.lport), remote: (c.ip, c.rport) })
+    }
+
+    /// Is there a free socket slot with no buffer yet, and none with one?
+    /// Then `connect` needs `give_buffer` first.
+    pub fn needs_buffer(&self) -> bool {
+        let free = |t: &&Tcb| t.c.state == State::Free;
+        !self.socks.iter().filter(free).any(|t| t.buf.is_some()) && self.socks.iter().any(|t| t.buf.is_none())
+    }
+
+    /// Gives a slot that has none its buffer, kept for good. False if
+    /// every slot has one already.
+    pub fn give_buffer(&mut self, b: &'static mut Buffer) -> bool {
+        match self.socks.iter_mut().find(|t| t.buf.is_none()) {
+            Some(t) => {
+                t.buf = Some(b);
+                true
+            }
+            None => false,
         }
     }
 

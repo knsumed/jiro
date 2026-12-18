@@ -74,6 +74,8 @@ impl Stack {
                 if let Some(u) = wire::udp(&ip) {
                     if u.sport == 67 && u.dport == 68 {
                         self.dhcp_in(u.data);
+                    } else if to_us && self.udp_in(ip.src, u.sport, u.dport, u.data) {
+                        // A program's port.
                     } else if u.sport == 53 && to_us {
                         self.dns_in(ip.src, u.dport, u.data);
                     }

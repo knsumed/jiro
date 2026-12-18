@@ -7,7 +7,40 @@
 //! never reused, so `wait 3` or `stop 3` can't reach a later program that
 //! happens to get the same slot.
 
-pub const MAX_TASKS: usize = 64;
+pub const MAX_TASKS: usize = 256;
+
+/// A set of task slots (who waits on a pipe, a socket...).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slots([u64; MAX_TASKS / 64]);
+
+impl Slots {
+    pub const EMPTY: Slots = Slots([0; MAX_TASKS / 64]);
+
+    pub fn add(&mut self, slot: usize) {
+        if slot < MAX_TASKS {
+            self.0[slot / 64] |= 1 << (slot % 64);
+        }
+    }
+
+    pub fn remove(&mut self, slot: usize) {
+        if slot < MAX_TASKS {
+            self.0[slot / 64] &= !(1 << (slot % 64));
+        }
+    }
+
+    pub fn has(&self, slot: usize) -> bool {
+        slot < MAX_TASKS && self.0[slot / 64] & (1 << (slot % 64)) != 0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.iter().all(|w| *w == 0)
+    }
+
+    /// The slots in the set, lowest first.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..MAX_TASKS).filter(|&s| self.has(s))
+    }
+}
 /// The slot of jsh.
 pub const JSH: usize = 0;
 pub const NAME_MAX: usize = 32;
@@ -19,6 +52,8 @@ pub enum Outcome {
     Crashed { name: &'static str, rip: u64, cr2: u64 },
     OutOfMemory,
     Stopped,
+    /// A Linux program ended by a signal (SIGTERM, SIGKILL...).
+    Killed(u32),
 }
 
 impl Outcome {
@@ -372,6 +407,22 @@ mod tests {
         let (s, id) = t.spawn(parent, name, background).unwrap();
         t.set_ready(s);
         (s, id)
+    }
+
+    #[test]
+    fn slot_sets_hold_every_slot() {
+        let mut w = Slots::EMPTY;
+        assert!(w.is_empty());
+        for s in [0, 63, 64, 200, MAX_TASKS - 1] {
+            w.add(s);
+        }
+        w.add(MAX_TASKS); // past the table: ignored
+        assert!(w.has(64) && w.has(200) && !w.has(1) && !w.has(MAX_TASKS));
+        assert_eq!(w.iter().collect::<Vec<_>>(), [0, 63, 64, 200, MAX_TASKS - 1]);
+        w.remove(64);
+        assert!(!w.has(64) && w.has(63), "slot 64 is not slot 0 again");
+        w.remove(0);
+        assert!(w.has(63));
     }
 
     #[test]

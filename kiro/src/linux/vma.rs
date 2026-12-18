@@ -4,7 +4,7 @@
 use super::{MMAP_BASE, MMAP_END, PAGE};
 use super::elf::{PROT_READ, PROT_WRITE};
 
-pub const MAX_AREAS: usize = 128;
+pub const MAX_AREAS: usize = 2048;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -12,20 +12,49 @@ pub enum Kind {
     Image,
     /// `mmap`.
     Anon,
+    /// `mmap` with bytes that must stay (a private copy of a memfd, or
+    /// shared anonymous memory): `MADV_DONTNEED` keeps them.
+    Kept,
     Stack,
     /// `brk`.
     Brk,
     /// Shared memory (a memfd mapped with `MAP_SHARED`): page `n` of the
     /// memfd is at `base + n * PAGE`, so the pieces of a split area still
     /// agree.
-    Shared { mem: u8, gen: u16, base: u64 },
+    /// `ro`: mapped from a read-only memfd (`/proc/self/fd/N` opened to
+    /// read), never to be written.
+    Shared { mem: u8, gen: u16, base: u64, ro: bool },
+    /// A memfd mapped with `MAP_PRIVATE` (page `n` at `base + n * PAGE`):
+    /// a page shows the memfd, as it changes, until the program writes it;
+    /// then the page is a copy of the program's own (Wine's session memory
+    /// is read so while its server writes it).
+    Private { mem: u8, gen: u16, base: u64 },
+    /// A file (`file`, an index of kiro's mapped files), read a page at a
+    /// time when touched: byte `n` of the file is at `base + n`.
+    File { file: u16, base: u64 },
 }
 
 impl Kind {
     /// The page of the memfd behind `addr`, in a `Shared` area.
     pub fn shared_page(&self, addr: u64) -> Option<(u8, u16, u64)> {
         match *self {
-            Kind::Shared { mem, gen, base } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
+            Kind::Shared { mem, gen, base, .. } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
+            _ => None,
+        }
+    }
+
+    /// The page of the memfd behind `addr`, in a `Private` area.
+    pub fn private_page(&self, addr: u64) -> Option<(u8, u16, u64)> {
+        match *self {
+            Kind::Private { mem, gen, base } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
+            _ => None,
+        }
+    }
+
+    /// The memfd this area shows, shared or private.
+    pub fn memfd(&self) -> Option<(u8, u16)> {
+        match *self {
+            Kind::Shared { mem, gen, .. } | Kind::Private { mem, gen, .. } => Some((mem, gen)),
             _ => None,
         }
     }
@@ -52,6 +81,10 @@ pub enum VmaError {
 pub struct Vmas {
     areas: [Vma; MAX_AREAS],
     n: usize,
+    /// Where `free_range` looks: `MMAP_BASE..MMAP_END`, or below 4 GiB
+    /// for an i386 program.
+    lo: u64,
+    hi: u64,
 }
 
 fn range(start: u64, len: u64) -> Result<u64, VmaError> {
@@ -69,7 +102,12 @@ impl Default for Vmas {
 
 impl Vmas {
     pub const fn new() -> Vmas {
-        Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0 }
+        Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0, lo: MMAP_BASE, hi: MMAP_END }
+    }
+
+    /// `mmap` puts things in `[lo, hi)` from now on.
+    pub fn set_window(&mut self, lo: u64, hi: u64) {
+        (self.lo, self.hi) = (lo, hi);
     }
 
     pub fn all(&self) -> &[Vma] {
@@ -124,7 +162,7 @@ impl Vmas {
         if len == 0 || len % PAGE != 0 {
             return None;
         }
-        let mut at = MMAP_BASE;
+        let mut at = self.lo;
         for a in self.all() {
             if a.end <= at {
                 continue;
@@ -134,7 +172,7 @@ impl Vmas {
             }
             at = at.max(a.end);
         }
-        (at.checked_add(len)? <= MMAP_END).then_some(at)
+        (at.checked_add(len)? <= self.hi).then_some(at)
     }
 
     /// Splits the area holding `a` (strictly inside) in two.

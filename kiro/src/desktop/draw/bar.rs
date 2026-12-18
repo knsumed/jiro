@@ -1,5 +1,5 @@
-//! The taskbar, its right-click menus and its edit box, as in
-//! docs/mockups/taskbar.html.
+//! The taskbar, its right-click menus and its edit box: the slim bar of
+//! docs/mockups/desktop-simple.html, the controls of taskbar.html.
 
 use super::round::{Under, Which, ALL};
 use super::*;
@@ -10,10 +10,10 @@ use crate::taskbar::{
 pub const BAR_R: i32 = 8;
 pub const POPUP_R: i32 = 6;
 /// A launcher's icon: an app that is not running, running, with the keys.
-pub const IDLE: Color = 0xa8a8a8;
-pub const RUNNING: Color = 0xd9d9d9;
-pub const LAUNCHER_HOVER: Color = 0x1c1c1c;
-pub(super) const HATCH: Color = 0x181818;
+pub const IDLE: Color = 0x8c7d77;
+pub const RUNNING: Color = TEXT;
+pub const LAUNCHER_HOVER: Color = 0x2a1d1d;
+pub(super) const HATCH: Color = 0x2a1c1c;
 
 /// The corners of the taskbar that face the screen's middle, and the one
 /// by the jiro button.
@@ -78,26 +78,26 @@ pub(super) fn hatch(c: &mut Canvas, r: Rect) {
 fn jiro_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: bool) {
     let j = l.jiro;
     let line = l.line();
-    let bg = if d.menu_open { 0x2a2a2a } else { BUTTON_BG };
+    let bg = if d.menu_open { BUTTON_BG } else { PANEL };
     // The accent on the taskbar's line, one pixel past it when square.
     let out = if rounded { 0 } else { 1 };
     if l.vertical() {
         c.fill(Rect::new(j.x, j.y, j.w, j.h - 1), bg);
-        c.fill(Rect::new(j.x, j.bottom() - 1, j.w, 1), LINE);
+        c.fill(Rect::new(j.x, j.bottom() - 1, j.w, 1), DARK_LINE);
         let x = if l.edge == Edge::Left { line.x - 1 + out } else { line.x - out };
         c.fill(Rect::new(x, j.y, 2, j.h - 1), accent());
-        c.mask(j.x + (j.w - 24) / 2, j.y + (j.h - 1 - 24) / 2, &a.logo_24, WHITE, 255);
+        c.mask(j.x + (j.w - 24) / 2, j.y + (j.h - 1 - 24) / 2, &a.logo_24, TEXT, 255);
         return;
     }
     c.fill(Rect::new(j.x, j.y, j.w - 1, j.h), bg);
-    c.fill(Rect::new(j.right() - 1, j.y, 1, j.h), LINE);
+    c.fill(Rect::new(j.right() - 1, j.y, 1, j.h), DARK_LINE);
     let y = if l.edge == Edge::Bottom { line.y - out } else { line.y - 1 + out };
     c.fill(Rect::new(j.x, y, j.w - 1, 2), accent());
     if d.bar.label {
-        c.mask(j.x + 10, j.y + (j.h - 24) / 2, &a.logo_24, WHITE, 255);
-        c.text(j.x + 42, j.y + (j.h - CELL_H) / 2, "jiro", WHITE, &a.font);
+        c.mask(j.x + 10, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
+        c.text(j.x + 42, j.y + (j.h - CELL_H) / 2, "jiro", TEXT_BRIGHT, &a.font);
     } else {
-        c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, WHITE, 255);
+        c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
     }
 }
 
@@ -112,14 +112,12 @@ fn launchers(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout) {
         let running = d.slot_windows(s).count() > 0;
         let active = focused.is_some() && d.slot_windows(s).any(|w| Some(w.id) == focused);
         if d.moving() == Some(i) {
-            c.fill(r, 0x2a2a2a);
-        } else if active {
             c.fill(r, BUTTON_BG);
         } else if d.hover_launcher == Some(i) {
             c.fill(r, LAUNCHER_HOVER);
         }
         let fg = if active {
-            WHITE
+            TEXT_BRIGHT
         } else if running {
             RUNNING
         } else {
@@ -131,7 +129,7 @@ fn launchers(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout) {
         };
         c.mask(r.x + (r.w - icon.w as i32) / 2, r.y + (r.h - icon.h as i32) / 2, icon, fg, 255);
         if running {
-            c.fill(l.mark(r, active), if active { accent() } else { LINE });
+            c.fill(l.mark(r, active), if active { accent() } else { GREY });
         }
         if d.editing && i < pinned {
             dashed(c, r.inset(2), DIM);
@@ -277,10 +275,10 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
         let row = p.row(i);
         let on = p.hover == Some(i);
         if on {
-            c.fill(row, HOVER);
+            c.fill(row, ROW_HOVER);
         }
-        let fg = if on { BLACK } else { TEXT };
-        glyph(c, row.x + 11, row.y + 8, ch, if on { BLACK } else { DIM });
+        let fg = if on { TEXT_BRIGHT } else { TEXT };
+        glyph(c, row.x + 11, row.y + 8, ch, DIM);
         c.text(row.x + 33, row.y + 6, label(ch), fg, &a.font);
         if let (Choice::Close, Target::Slot(s)) = (ch, p.target) {
             let n = d.slot_windows(s).count();
@@ -294,7 +292,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
                 note
             };
             let x = row.right() - 12 - note.len() as i32 * CELL_W;
-            c.text(x, row.y + 6, note, if on { DARK_LINE } else { GREY }, &a.font);
+            c.text(x, row.y + 6, note, GREY, &a.font);
         }
     }
     if let Some(u) = under {

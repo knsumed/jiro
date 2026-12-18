@@ -33,6 +33,8 @@ pub struct Jyu {
     keys: Decoder,
     pending: [Key; MAX_PENDING],
     pending_len: usize,
+    /// When Ctrl+C last went to a program (ms).
+    last_ctrl_c: Option<u64>,
     prompt_row: usize,
     /// Tabs pressed in a row on an ambiguous word (the second one lists matches).
     tabs: u8,
@@ -62,6 +64,7 @@ impl Jyu {
             keys: Decoder::new(),
             pending: [Key::Enter; MAX_PENDING],
             pending_len: 0,
+            last_ctrl_c: None,
             prompt_row: 0,
             tabs: 0,
             locked: None,
@@ -305,6 +308,7 @@ impl Jyu {
     /// Waits for the foreground program. Ctrl+C stops it; other keys are
     /// kept for after.
     fn wait_for(&mut self, id: u32) {
+        self.last_ctrl_c = None;
         let outcome = loop {
             if let Some(o) = sched::wait_foreground(id, ui::next_due(hajime::next_due())) {
                 break o;
@@ -316,7 +320,13 @@ impl Jyu {
                 match self.keys.feed(scancode) {
                     _ if theirs => {}
                     Some(Key::CtrlC) => {
-                        let _ = sched::stop(id);
+                        // A Linux program that catches SIGINT gets it; a
+                        // second Ctrl+C within 2 s stops it all the same.
+                        let now = sched::now_ms();
+                        if self.last_ctrl_c.is_some_and(|t| now - t < 2000) || !crate::lx::signal::interrupt(id) {
+                            let _ = sched::stop(id);
+                        }
+                        self.last_ctrl_c = Some(now);
                     }
                     Some(k) if crate::lx::tty::key(id, k) => {}
                     Some(k) if ui::key(k) => {}
@@ -341,6 +351,7 @@ impl Jyu {
             Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
             Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
             Outcome::Stopped => writeln!(out, "program stopped"),
+            Outcome::Killed(sig) => writeln!(out, "program killed by signal {}", sig),
         };
     }
 }

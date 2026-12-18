@@ -27,6 +27,7 @@ pub mod mouse;
 pub mod net;
 pub mod region;
 pub mod screen;
+pub mod sectors;
 pub mod services;
 pub mod settings;
 pub mod sha256;

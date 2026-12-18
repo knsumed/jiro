@@ -2,7 +2,7 @@
 # Builds the Linux test programs of tests/linux into OUT (default
 # build/linux-tests): C with musl-gcc -static-pie, and a Rust one with std.
 # "fixed" is a build jiro refuses; "dynamic", "dl" and libgreet.so are
-# linked against musl's libc.so (jiro has it in /jiro/system/lib).
+# linked against musl's libc.so (jiro has it in /jiro/linux/lib).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:-build/linux-tests}
@@ -28,5 +28,23 @@ if rustup target list --installed 2>/dev/null | grep -q x86_64-unknown-linux-mus
   (cd tests/linux/rust && RUSTFLAGS="-C target-feature=+crt-static -C relocation-model=pie" \
     cargo build --release --quiet --target x86_64-unknown-linux-musl)
   cp tests/linux/rust/target/x86_64-unknown-linux-musl/release/rusty "$out/rusty"
+fi
+# Programs built against glibc, as most Linux programs are, with the
+# host's glibc (its loader and libc.so.6) in a tree for the disk's Linux
+# root, GLIBC (default build/glibc-root). glibc is LGPL: it stays in build/.
+glibc=${2:-build/glibc-root}
+if [ -f /lib64/ld-linux-x86-64.so.2 ] && command -v gcc >/dev/null; then
+  gcc -O2 -Wall -pthread -o "$out/gnu" tests/linux/glibc/gnu.c
+  rm -rf "$glibc" && mkdir -p "$glibc/lib64" "$glibc/lib/x86_64-linux-gnu"
+  cp -L /lib64/ld-linux-x86-64.so.2 "$glibc/lib64/"
+  cp -L /lib/x86_64-linux-gnu/libc.so.6 "$glibc/lib/x86_64-linux-gnu/"
+fi
+# i386 programs (with gcc-multilib): one static PIE, one against the
+# host's i386 glibc (its loader in /lib, libc.so.6 in /lib32).
+if [ -f /lib32/libc.so.6 ] && gcc -m32 -static-pie -O2 -Wall -pthread -o "$out/x32" tests/linux/i386/x32.c 2>/dev/null; then
+  gcc -m32 -O2 -Wall -pthread -o "$out/x32dyn" tests/linux/i386/x32.c
+  mkdir -p "$glibc/lib" "$glibc/lib32"
+  cp -L /lib/ld-linux.so.2 "$glibc/lib/"
+  cp -L /lib32/libc.so.6 "$glibc/lib32/"
 fi
 echo "built the Linux test programs in $out"

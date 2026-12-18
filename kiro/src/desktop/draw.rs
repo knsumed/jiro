@@ -1,10 +1,11 @@
-//! Draws the desktop as in docs/mockups/desktop.html (1440x900 there,
-//! 1280x800 here: the wallpaper is scaled by 8/9, the controls keep their
-//! pixel sizes).
+//! Draws the desktop as in docs/mockups/desktop-simple.html (1440x900
+//! there, 1280x800 here: the wallpaper is scaled by 8/9, the controls keep
+//! their pixel sizes).
 
 pub mod bar;
 pub mod round;
 
+use super::dither::{self, Grey};
 use super::*;
 use crate::appearance::Wall;
 use crate::gfx::{Canvas, Color, Font, Mask, CELL_H, CELL_W};
@@ -13,21 +14,26 @@ use round::{Under, ALL};
 /// How round windows and the jiro menu are, with rounded corners.
 pub const WINDOW_R: i32 = 8;
 
+/// jiro's other wallpapers' greys.
 pub const BG_TOP: Color = 0x1b1b1b;
 pub const BG_MID: Color = 0x111111;
 pub const BG_BOTTOM: Color = 0x0a0a0a;
-pub const LINE: Color = 0x8a8a8a;
-pub const TEXT: Color = 0xd9d9d9;
-pub const TEXT_BRIGHT: Color = 0xe6e6e6;
+/// Warm darks and lights, as in the mockups.
+pub const LINE: Color = 0x5c4848;
+pub const TEXT: Color = 0xecdfd4;
+pub const TEXT_BRIGHT: Color = 0xf1e6dc;
 pub const WHITE: Color = 0xffffff;
-pub const DIM: Color = 0x8a8a8a;
-pub const GREY: Color = 0x5a5a5a;
+pub const DIM: Color = 0xa3938b;
+pub const GREY: Color = 0x6e5f5a;
 pub use crate::appearance::accent;
-pub const PANEL: Color = 0x0d0d0d;
-pub const TITLE_BG: Color = 0x151515;
-pub const BUTTON_BG: Color = 0x1e1e1e;
-pub const DARK_LINE: Color = 0x333333;
-pub const HOVER: Color = 0xd9d9d9;
+pub const PANEL: Color = 0x181010;
+pub const TITLE_BG: Color = 0x1a1313;
+pub const BUTTON_BG: Color = 0x2e2020;
+pub const DARK_LINE: Color = 0x3d3030;
+/// Something chosen (a segment, a page): light, with dark text.
+pub const HOVER: Color = 0xb39a8e;
+/// A menu row under the pointer.
+pub const ROW_HOVER: Color = 0x2e2020;
 pub const BLACK: Color = 0x000000;
 
 macro_rules! asset {
@@ -54,6 +60,20 @@ pub struct Assets {
     pub shutdown: Mask<'static>,
     /// The user's picture as the wallpaper, screen-sized, if one is loaded.
     pub picture: Option<&'static [Color]>,
+    /// jiro's own pictures, unpacked (`dither::LOGIN`, `dither::WALL`).
+    pub login_grey: Option<Grey<'static>>,
+    pub wall_grey: Option<Grey<'static>>,
+    /// One of them dithered at the screen's size, and the accent it was
+    /// drawn in: drawn once, copied when the screen is redrawn.
+    pub backdrop: Option<Backdrop>,
+}
+
+/// A screen-sized copy of a dithered picture.
+#[derive(Clone, Copy)]
+pub struct Backdrop {
+    pub login: bool,
+    pub accent: Color,
+    pub px: &'static [Color],
 }
 
 impl Assets {
@@ -78,7 +98,40 @@ impl Assets {
             restart: asset!("restart"),
             shutdown: asset!("shutdown"),
             picture: None,
+            login_grey: test_grey(dither::LOGIN),
+            wall_grey: test_grey(dither::WALL),
+            backdrop: None,
         }
+    }
+
+    /// The copy of the login's picture (`login`) or the wallpaper's, if it
+    /// is there and in the accent now.
+    pub fn backdrop(&self, login: bool) -> Option<&'static [Color]> {
+        self.backdrop.filter(|b| b.login == login && b.accent == accent()).map(|b| b.px)
+    }
+}
+
+/// kiro unpacks the pictures into frames of its own (kiro's ui); the
+/// tests on the host unpack them here.
+#[cfg(test)]
+fn test_grey(file: &'static [u8]) -> Option<Grey<'static>> {
+    let (w, h) = dither::size(file);
+    let out: &'static mut [u8] = Box::leak(vec![0u8; w * h].into_boxed_slice());
+    dither::unpack(file, out)
+}
+
+#[cfg(not(test))]
+fn test_grey(_: &'static [u8]) -> Option<Grey<'static>> {
+    None
+}
+
+/// `g` dithered over `r`: from the screen-sized copy when there is one,
+/// else drawn now. Without the picture, the ramp's dark end.
+pub fn paint_dithered(c: &mut Canvas, g: Option<Grey>, copy: Option<&[Color]>, r: Rect) {
+    match (g, copy) {
+        (_, Some(px)) if r == Rect::new(0, 0, w(), h()) => c.image(0, 0, r.w, r.h, px),
+        (Some(g), _) => dither::paint(c, g, r, dither::dot(r.w), dither::ramp()),
+        (None, _) => c.fill(r, dither::BG),
     }
 }
 
@@ -105,11 +158,9 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
             continue;
         }
         let f = w.frame;
-        // The shadow first: the corners keep what is under them.
-        c.fill_alpha(Rect::new(f.x + 6, f.bottom(), f.w, 6), BLACK, 153);
-        c.fill_alpha(Rect::new(f.right(), f.y + 6, 6, f.h - 6), BLACK, 153);
+        let focused = d.focused() == Some(w.id);
         let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
-        window(c, a, w, d.focused() == Some(w.id));
+        window(c, a, w, focused);
         let inner = w.content().intersect(clip);
         if !inner.is_empty() {
             c.set_clip(inner);
@@ -117,7 +168,7 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
             c.set_clip(clip);
         }
         if let Some(u) = under {
-            u.restore(c, [LINE; 4], Some((f.offset(6, 6), 153)));
+            u.restore(c, [border(focused); 4], None);
         }
     }
     if d.menu_open {
@@ -172,6 +223,7 @@ pub fn paint_wall(c: &mut Canvas, a: &Assets, wall: Wall, r: Rect) {
         q(c, [1314, 296, 1380, 306, 1440, 300], wire);
     };
     match wall {
+        Wall::Jiro => paint_dithered(c, a.wall_grey, a.backdrop(false), r),
         Wall::Pylon => {
             gradient(c);
             c.disc(x(1176), y(140), k(56).max(2), accent());
@@ -237,33 +289,28 @@ pub fn paint_wall(c: &mut Canvas, a: &Assets, wall: Wall, r: Rect) {
             None => gradient(c),
         },
     }
-    // The logo, faint, and the name, on the screen (not on a picture).
-    if r.w >= 400 && wall != Wall::Picture {
-        c.mask_2x(x(600) + 6, y(500) + 6, &a.logo_128, WHITE, 15);
-        let right = r.right() - x(28) + r.x;
-        let bottom = r.bottom() - y(54) + r.y;
-        for (n, line) in [">jiro 0.1", ">kiro"].iter().enumerate() {
-            let wd = line.len() as i32 * CELL_W * 2;
-            c.text_2x(right - wd, bottom - (2 - n as i32) * CELL_H * 2, line, 0x6a6a6a, &a.font);
-        }
-    }
 }
 
+/// A window's border: lighter on the focused one.
+fn border(focused: bool) -> Color {
+    if focused { LINE } else { DARK_LINE }
+}
+
+/// A thin border, the title bar with its dot, title, minimize and close.
 fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     let f = w.frame;
-    c.frame(f, LINE);
+    c.frame(f, border(focused));
     let t = w.title_bar();
     c.fill(t, TITLE_BG);
-    c.fill(Rect::new(f.x + 1, t.bottom(), f.w - 2, 1), LINE);
-    c.fill(Rect::new(t.x + 8, t.y + 9, 6, 6), if focused { accent() } else { GREY });
+    c.fill(Rect::new(f.x + 1, t.bottom(), f.w - 2, 1), DARK_LINE);
+    c.fill(Rect::new(t.x + 9, t.y + 9, 7, 7), if focused { accent() } else { LINE });
     let clip = c.clip();
     c.set_clip(clip.intersect(w.title_text()));
     c.text(t.x + 22, t.y + 4, w.title.as_str(), if focused { TEXT } else { DIM }, &a.font);
     c.set_clip(clip);
-    for (b, m) in w.buttons().iter().zip(&a.buttons) {
-        c.fill(*b, BLACK);
-        c.frame(*b, LINE);
-        c.mask(b.x + 4, b.y + 4, m, TEXT, 255);
+    let [min, _, close] = w.buttons();
+    for (b, m) in [(min, &a.buttons[0]), (close, &a.buttons[2])] {
+        c.mask(b.x + 4, b.y + 4, m, if focused { TEXT } else { DIM }, 255);
     }
     c.fill(w.content(), BLACK);
 }
@@ -273,68 +320,60 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     let menu = d.menu();
     let m = menu.0;
     let x0 = m.x;
-    let shade = shadow(c, m, d.bar.edge);
     let outline = Rect::new(m.x - 1, m.y, m.w + 1, m.h + 1);
     let under = d.bar.rounded.then(|| Under::save(c, outline, WINDOW_R, ALL));
     c.fill(m, PANEL);
     c.frame(outline, LINE);
-    // Header.
+    // Header: the logo, the name, the version.
     let hy = m.y + 1;
-    c.mask(x0 + 16, hy + 12, &a.logo_40, WHITE, 255);
-    c.text_2x(x0 + 70, hy + 16, "jiro", WHITE, &a.font);
-    c.text(m.right() - 16 - 3 * CELL_W, hy + 14, "0.1", DIM, &a.font);
-    c.text(m.right() - 16 - 4 * CELL_W, hy + 30, "kiro", DIM, &a.font);
-    c.fill(Rect::new(m.x, hy + MENU_HEADER_H, m.w - 1, 1), LINE);
-    // Applications.
-    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, ">applications", DIM, &a.font);
+    c.mask(x0 + 16, hy + 12, &a.logo_40, TEXT, 255);
+    c.text(x0 + 70, hy + 14, "jiro", TEXT_BRIGHT, &a.font);
+    c.text(x0 + 70, hy + 32, "kiro 0.1", DIM, &a.font);
+    c.fill(Rect::new(m.x, hy + MENU_HEADER_H, m.w - 1, 1), DARK_LINE);
+    // Applications: name, and what it is on the right.
+    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", GREY, &a.font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
         let r = menu.app_row(i);
         let on = hover == Some(Row::App(i)) && !item.later();
         if on {
-            c.fill(r, HOVER);
+            c.fill(r, ROW_HOVER);
         }
-        let (fg, note_fg) = match (on, item.later()) {
-            (true, _) => (BLACK, DARK_LINE),
-            (false, true) => (GREY, 0x4a4a4a),
-            (false, false) => (TEXT_BRIGHT, DIM),
-        };
-        c.mask(x0 + 16, r.y + 7, &a.menu[i], fg, 255);
+        let (fg, note_fg) = if item.later() { (GREY, GREY) } else { (if on { TEXT_BRIGHT } else { TEXT }, DIM) };
+        c.mask(x0 + 16, r.y + 7, &a.menu[i], if item.later() { GREY } else { DIM }, 255);
         c.text(x0 + 46, r.y + 8, name, fg, &a.font);
-        c.text(x0 + 46 + 80 + 12, r.y + 8, note, note_fg, &a.font);
+        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, note_fg, &a.font);
         if d.bar.is_pinned(*item) {
-            pin_mark(c, r.right() - 24, r.y + 10, if on { DARK_LINE } else { GREY });
+            pin_mark(c, r.right() - 24, r.y + 10, GREY);
         }
     }
     // Places.
     let py = menu.place_row(0).y - LABEL_H - 8 - 1;
     c.fill(Rect::new(m.x, py, m.w - 1, 1), DARK_LINE);
-    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, ">places", DIM, &a.font);
+    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", GREY, &a.font);
     for (i, (_, name)) in PLACES.iter().enumerate() {
         let r = menu.place_row(i);
         let on = hover == Some(Row::Place(i));
         if on {
-            c.fill(r, HOVER);
+            c.fill(r, ROW_HOVER);
         }
-        c.text(x0 + 16, r.y + 7, "/", if on { DARK_LINE } else { DIM }, &a.font);
-        c.text(x0 + 46, r.y + 7, name, if on { BLACK } else { TEXT_BRIGHT }, &a.font);
+        c.text(x0 + 20, r.y + 7, "/", DIM, &a.font);
+        c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     }
-    // Footer.
+    // Footer: restart and shut down, as plain links.
     let f = menu.footer();
-    c.fill(Rect::new(m.x, f.y, m.w - 1, 1), LINE);
-    c.text(x0 + 16, f.y + 18, ">user", DIM, &a.font);
+    c.fill(Rect::new(m.x, f.y, m.w - 1, 1), DARK_LINE);
     let [restart, shut] = menu.footer_buttons();
-    for (r, label, icon, border, row) in [
-        (restart, "restart", &a.restart, LINE, Row::Restart),
-        (shut, "shut down", &a.shutdown, accent(), Row::ShutDown),
-    ] {
-        c.fill(r, if hover == Some(row) { 0x1c1c1c } else { BLACK });
-        c.frame(r, border);
-        let icon_colour = if row == Row::ShutDown { accent() } else { TEXT_BRIGHT };
+    for (r, label, icon, row) in [(restart, "restart", &a.restart, Row::Restart), (shut, "shut down", &a.shutdown, Row::ShutDown)] {
+        let on = hover == Some(row);
+        if on {
+            c.fill(r, ROW_HOVER);
+        }
+        let icon_colour = if row == Row::ShutDown { accent() } else { DIM };
         c.mask(r.x + 12, r.y + 8, icon, icon_colour, 255);
-        c.text(r.x + 32, r.y + 6, label, TEXT_BRIGHT, &a.font);
+        c.text(r.x + 32, r.y + 6, label, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     }
     if let Some(u) = under {
-        u.restore(c, [LINE; 4], shade);
+        u.restore(c, [LINE; 4], None);
     }
 }
 

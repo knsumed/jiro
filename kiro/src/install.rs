@@ -201,6 +201,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                     files_total += 1;
                 }
                 Kind::File => {}
+                Kind::Link => total += 1,
             }
         }
         Ok(Job {
@@ -327,6 +328,14 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                     Ok(()) | Err(Error::Exists) => {}
                     Err(e) => return Err(why(e)),
                 }
+                self.done += 1;
+            }
+            Some(Kind::Link) => {
+                // A link is short: copied in one step.
+                let path = self.walk.item();
+                let mut to = [0u8; jfs::MAX_PATH];
+                let n = src.read(path, 0, &mut to).map_err(why)?;
+                v.make_link(path, &to[..n]).map_err(why)?;
                 self.done += 1;
             }
             Some(Kind::File) => {

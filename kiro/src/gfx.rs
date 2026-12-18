@@ -137,6 +137,7 @@ impl<'a> Font<'a> {
     }
 
     fn glyph(&self, c: char) -> Mask<'a> {
+        let c = ascii_like(c);
         let k = match c {
             ' '..='~' => c as usize - 0x20,
             '—' => 95,
@@ -145,6 +146,21 @@ impl<'a> Font<'a> {
             _ => 98,
         };
         self.mask.rows(k * CELL_H as usize, CELL_H as usize)
+    }
+}
+
+/// The ASCII character drawn for a common one the font lacks (programs'
+/// titles use typographic spaces, quotes and signs).
+fn ascii_like(c: char) -> char {
+    match c {
+        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' => ' ',
+        '×' => 'x',
+        '‘' | '’' | '‚' | '′' => '\'',
+        '“' | '”' | '„' | '″' | '«' | '»' => '"',
+        '›' => '>',
+        '‹' => '<',
+        '‐' | '‑' | '‒' | '–' | '−' => '-',
+        _ => c,
     }
 }
 
@@ -357,6 +373,16 @@ impl<'a> Canvas<'a> {
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, true);
+            x += 2 * CELL_W;
+        }
+        x
+    }
+
+    /// `s` twice as large, solid. Returns the x after it.
+    pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        let mut x = x;
+        for ch in s.chars() {
+            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, false);
             x += 2 * CELL_W;
         }
         x
