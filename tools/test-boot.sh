@@ -467,6 +467,26 @@ serial_has usb-hub "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 2 hubs"
 serial_has usb-hub ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-hub-menu 200 319 181010
 
+# usb-hotplug: nothing plugged in at boot; then a keyboard types, is taken
+# out, another is plugged into the same port and types, and a mouse
+# plugged in later opens the menu. (QEMU's USB 2 port 1 is the
+# controller's port 5: ports 1 to 4 are its USB 3 ones.)
+# shellcheck disable=SC2046
+BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci" \
+  boot build/jiro.img usb-hotplug pause8 mon:device_add:usb-kbd,bus=xhci.0,port=1,id=k1 pause2 $(keys "ls") pause1 \
+  mon:device_del:k1 pause2 mon:device_add:usb-kbd,bus=xhci.0,port=1,id=k2 pause2 $(keys "cat notes.txt") pause1 \
+  mon:device_add:usb-mouse,bus=xhci.0,port=3,id=m1 pause2 $(mouse 40,780 click shot:usb-hotplug-menu)
+serial_has usb-hotplug "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs"
+serial_has usb-hotplug "usb: port 5: 1 keyboards, 0 mice, 0 hubs"
+serial_has usb-hotplug "usb: port 5 unplugged"
+serial_has usb-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has usb-hotplug "jiro is written from scratch: no Linux, Unix or BSD inside."
+serial_has usb-hotplug "usb: port 7: 0 keyboards, 1 mice, 0 hubs"
+pixel usb-hotplug-menu 200 319 181010
+if [ "$(grep -c "usb: port 5: 1 keyboards" build/usb-hotplug.serial)" = 2 ]; then echo "PASS [usb-hotplug] the keyboard was taken twice"
+else echo "FAIL [usb-hotplug] the keyboard was not taken twice"; ok=0; fi
+if grep -q "kiro panic" build/usb-hotplug.serial; then echo "FAIL [usb-hotplug] unexpected panic"; ok=0; fi
+
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
 # "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
 # text. The countdown boots jiro with no key. Safe mode starts no service,

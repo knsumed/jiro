@@ -1,16 +1,21 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks (mass
 //! storage, `kiro::usb::msc`), one sector at a time through a page of
-//! their own. All are found at boot; what is plugged in later is not seen.
+//! their own. Keyboards, mice and hubs plugged into the PC's own ports
+//! after boot are taken when the timer sees the port change, and let go
+//! of when unplugged (their slot and pages given back); USB disks are only
+//! taken at boot, and what is plugged into a hub after boot is not seen.
 //! The controller is set up at boot; then
 //! the timer reads its event ring every tick (no interrupts) and the reports
 //! become PS/2 scancodes and mouse packets in the usual queues
 //! (`kiro::usb::hid`), so jyu, jsh and the desktop need no change.
 
+use core::fmt::Write;
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::usb::hotplug::{self, Action, Slots};
 use kiro::usb::hub::{self, Class};
 use kiro::usb::{self, hid, msc};
 use kiro::usb::ring::{self, Events, Ring, Trb};
@@ -32,6 +37,7 @@ const DATA_AT: u64 = 0x200;
 const SLOW_POLLS: u32 = 1000;
 const SLOW_MAX: u32 = 8;
 const BAD_PROBES_MAX: u32 = 2;
+const TYPE_DISABLE_SLOT: u32 = 10;
 /// A transfer the endpoint stalled.
 const STALL: u32 = 6;
 /// Key repeat, as a PS/2 keyboard does it.
@@ -90,6 +96,11 @@ struct Xhci {
     polls: u32,
     /// USB disks that were looked at and not kept.
     bad_probes: u32,
+    ports: u32,
+    /// The root port and pages of each slot in use.
+    slots: Slots,
+    /// A root port changed: the timer looks at them.
+    port_event: bool,
 }
 
 static mut XHCI: Option<Xhci> = None;
@@ -171,7 +182,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     let hcs2 = rd(cap + 8);
     let hcc1 = rd(cap + 0x10);
     let ports = hcs1 >> 24;
-    let slots = (hcs1 & 0xFF).min(MAX_DEVICES as u32 * 2);
+    let slots = (hcs1 & 0xFF).min(hotplug::MAX_SLOTS as u32);
     let scratch = (hcs2 >> 27) | ((hcs2 >> 21) & 0x1F) << 5;
     let caps = usb::Caps {
         caplen,
@@ -262,6 +273,9 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         running: false,
         polls: 0,
         bad_probes: 0,
+        ports,
+        slots: Slots::new(),
+        port_event: false,
     };
     let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
     for port in 1..=ports {
@@ -271,6 +285,11 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     }
     for d in x.devices.iter_mut().flatten() {
         queue_report(&x.db, d);
+    }
+    // What boot saw is done with: later changes are new.
+    for n in 1..=ports {
+        let p = x.port(n);
+        wr(p, hotplug::ack(rd(p)));
     }
     x.running = true;
     unsafe { *addr_of_mut!(XHCI) = Some(x) };
@@ -360,7 +379,7 @@ impl Xhci {
         let free = self.disks.iter().position(|d| d.is_none())?;
         let ((n_in, mps_in), (n_out, mps_out)) = (iface.bulk_in?, iface.bulk_out?);
         let (dci_in, dci_out) = (n_in as u32 * 2 + 1, n_out as u32 * 2);
-        let (mem_in, mem_out, page) = (page(frames)?, page(frames)?, page(frames)?);
+        let (mem_in, mem_out, page) = (self.page_for(frames, slot)?, self.page_for(frames, slot)?, self.page_for(frames, slot)?);
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
         let c = self.ctx;
@@ -547,16 +566,94 @@ impl Xhci {
     /// Addresses the device at `at` (its port just reset), and keeps it if
     /// it is a boot keyboard or mouse; a hub's devices are attached in turn.
     fn attach(&mut self, frames: &mut FrameAllocator, at: At, found: &mut Found) -> Option<()> {
-        let speed = at.speed;
         let slot = self.command(Trb::new(ring::TYPE_ENABLE_SLOT, 0, 0, 0))?.slot();
-        if slot == 0 || slot as usize > MAX_DEVICES * 2 {
+        if !self.slots.take(slot, at.root) {
+            // Not a slot kiro can keep: given back as it is.
+            self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24));
             return None;
         }
+        let kept = self.attach_slot(frames, at, slot, found);
+        if kept.is_none() {
+            self.drop_slot(frames, slot);
+        }
+        kept
+    }
 
-        let out = page(frames)?;
+    /// A page for slot `slot`, given back with it.
+    fn page_for(&mut self, frames: &mut FrameAllocator, slot: u32) -> Option<u64> {
+        let p = page(frames)?;
+        if self.slots.page(slot, p) {
+            Some(p)
+        } else {
+            frames.free(p);
+            None
+        }
+    }
+
+    /// Lets go of slot `slot`: what it held stops, the controller forgets
+    /// it, and its pages are free again (kept if the controller did not
+    /// say it is done with them).
+    fn drop_slot(&mut self, frames: &mut FrameAllocator, slot: u32) {
+        for d in self.devices.iter_mut() {
+            if d.as_ref().is_some_and(|d| d.slot == slot) {
+                if let Some(d) = d.as_mut() {
+                    release(d);
+                }
+                *d = None;
+            }
+        }
+        for d in self.disks.iter_mut() {
+            if d.as_ref().is_some_and(|d| d.slot == slot) {
+                *d = None;
+            }
+        }
+        let done = self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24)).is_some();
+        unsafe { write_volatile((self.dcbaa + 8 * slot as u64) as *mut u64, 0) };
+        self.slots.release(slot, |p| {
+            if done {
+                frames.free(p);
+            }
+        });
+    }
+
+    /// Something was plugged into root port `n`, or taken out, or both:
+    /// from the timer.
+    fn port_changed(&mut self, frames: &mut FrameAllocator, n: u32) {
+        let p = self.port(n);
+        let v = rd(p);
+        if v & hotplug::CHANGES == 0 {
+            return;
+        }
+        wr(p, hotplug::ack(v));
+        let mut log = crate::serial::Serial;
+        let action = hotplug::action(v, self.slots.on_root(n).is_some());
+        if matches!(action, Action::Detach | Action::Again) {
+            while let Some(slot) = self.slots.on_root(n) {
+                self.drop_slot(frames, slot);
+            }
+            let _ = writeln!(log, "usb: port {} unplugged", n);
+        }
+        if matches!(action, Action::Attach | Action::Again) {
+            let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
+            let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
+            if let Some(speed) = self.reset_root(n) {
+                let _ = self.attach(frames, At { root: n, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
+            }
+            for (i, d) in self.devices.iter_mut().enumerate() {
+                if let (false, Some(d)) = (before[i], d.as_mut()) {
+                    queue_report(&self.db, d);
+                }
+            }
+            let _ = writeln!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", n, found.keyboards, found.mice, found.hubs);
+        }
+    }
+
+    fn attach_slot(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, found: &mut Found) -> Option<()> {
+        let speed = at.speed;
+        let out = self.page_for(frames, slot)?;
         unsafe { write_volatile((self.dcbaa + 8 * slot as u64) as *mut u64, out) };
-        let input = page(frames)?;
-        let ep0_mem = page(frames)?;
+        let input = self.page_for(frames, slot)?;
+        let ep0_mem = self.page_for(frames, slot)?;
         let mut ep0 = unsafe { Ring::new(ep0_mem as *mut Trb, ep0_mem) };
         let c = self.ctx;
         let mut mps0: u32 = match speed {
@@ -583,7 +680,7 @@ impl Xhci {
         self.command(Trb::new(ring::TYPE_ADDRESS_DEVICE, input, 0, slot << 24))?;
         delay(10);
 
-        let buf = page(frames)?;
+        let buf = self.page_for(frames, slot)?;
         // A full-speed device says how big its endpoint 0 packets are in
         // the first 8 bytes of its device descriptor.
         clear(buf, 8);
@@ -618,7 +715,9 @@ impl Xhci {
         if iface.class == Class::Storage {
             // Devices that are not disks as they say cost time at boot:
             // after a few, no more are looked at.
-            if self.bad_probes >= BAD_PROBES_MAX {
+            // Disks only at boot: one plugged in later could take the
+            // place of one taken out under the files that were on it.
+            if self.bad_probes >= BAD_PROBES_MAX || self.running {
                 return None;
             }
             let kept = self.disk(frames, at, slot, iface, input, ep0, found);
@@ -634,7 +733,7 @@ impl Xhci {
         self.control(&mut ep0, slot, setup(0x21, 0x0A, 0, number, 0), None);
 
         let dci = num as u32 * 2 + 1;
-        let ring_mem = page(frames)?;
+        let ring_mem = self.page_for(frames, slot)?;
         let ring = unsafe { Ring::new(ring_mem as *mut Trb, ring_mem) };
         // xHCI intervals are 2^n x 125 us; full and low speed give frames.
         let xi = match speed {
@@ -713,24 +812,28 @@ impl Xhci {
         };
         for port in 1..=info.ports {
             let p = port as u16;
-            if status(self, ep0, p)? & hub::CONNECTED == 0 {
+            // From here a hub that stops answering keeps the devices it
+            // has, and no more are looked for.
+            let Some(st) = status(self, ep0, p) else { return Some(()) };
+            if st & hub::CONNECTED == 0 {
                 continue;
             }
             if !self.control(ep0, slot, setup(0x23, 3, hub::PORT_RESET, p, 0), None) {
-                return None;
+                return Some(());
             }
             // Up to 200 ms for the reset to end.
             let mut now = 0;
             for _ in 0..20 {
                 delay(10);
-                now = status(self, ep0, p)?;
+                let Some(st) = status(self, ep0, p) else { return Some(()) };
+                now = st;
                 if now & hub::RESETTING == 0 && now & hub::ENABLED != 0 {
                     break;
                 }
             }
             for change in [hub::C_PORT_RESET, hub::C_PORT_CONNECTION] {
                 if !self.control(ep0, slot, setup(0x23, 1, change, p, 0), None) {
-                    return None;
+                    return Some(());
                 }
             }
             if now & hub::RESETTING != 0 || now & hub::ENABLED == 0 {
@@ -760,6 +863,7 @@ impl Xhci {
     /// One event for the keyboards and mice: true if something came of it.
     fn handle(&mut self, t: Trb, now: u64) -> bool {
         if t.kind() == ring::TYPE_PORT_CHANGE {
+            self.port_event = true;
             // A device came or went: no key stays held down.
             for d in self.devices.iter_mut().flatten() {
                 release(d);
@@ -819,6 +923,13 @@ pub fn tick(now: u64) {
         any |= x.handle(t, now);
     }
     wr64(x.ir + 0x18, x.events.dequeue());
+    if x.port_event {
+        x.port_event = false;
+        let frames = crate::process::frames();
+        for n in 1..=x.ports {
+            x.port_changed(frames, n);
+        }
+    }
     for d in x.devices.iter_mut().flatten() {
         if let Some((k, at)) = d.held {
             if now >= at {

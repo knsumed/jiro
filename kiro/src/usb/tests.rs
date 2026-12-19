@@ -202,3 +202,49 @@ mod rings {
         assert_eq!(r.next(), phys, "round the link TRB: the cycle bit is 0");
     }
 }
+
+mod hotplugs {
+    use super::super::hotplug::*;
+
+    #[test]
+    fn slots_and_their_pages() {
+        let mut s = Slots::new();
+        assert!(s.take(3, 2));
+        assert!(!s.take(3, 2), "already used");
+        assert!(!s.take(0, 2) && !s.take(MAX_SLOTS as u32 + 1, 2), "no such slot");
+        assert!(!s.take(4, 0), "no root port 0");
+        assert!(s.take(MAX_SLOTS as u32, 5));
+        for p in 0..MAX_PAGES as u64 {
+            assert!(s.page(3, 0x1000 * (p + 1)));
+        }
+        assert!(!s.page(3, 0xdead_0000), "full");
+        assert!(!s.page(7, 0x1000), "not used");
+        assert_eq!(s.on_root(2), Some(3));
+        assert_eq!(s.on_root(9), None);
+        let mut freed = vec![];
+        s.release(3, |p| freed.push(p));
+        assert_eq!(freed.len(), MAX_PAGES);
+        assert_eq!(freed[0], 0x1000);
+        assert_eq!(s.on_root(2), None);
+        assert!(s.take(3, 1), "free again");
+        s.release(99, |_| panic!("no such slot"));
+    }
+
+    #[test]
+    fn acknowledging_a_port() {
+        // Connected, enabled, powered, high speed, connect and reset changed.
+        let v = CONNECTED | 1 << 1 | POWER | 3 << 10 | 1 << 17 | 1 << 21;
+        assert_eq!(ack(v), POWER | 1 << 17 | 1 << 21);
+        assert_eq!(ack(v) & (1 << 1 | 1 << 4), 0, "never disable or reset");
+        assert_eq!(ack(POWER | 1 << 25), POWER | 1 << 25, "wake bits kept");
+    }
+
+    #[test]
+    fn what_a_port_asks_for() {
+        assert_eq!(action(CONNECTED | 1 << 17, false), Action::Attach);
+        assert_eq!(action(1 << 17, true), Action::Detach);
+        assert_eq!(action(CONNECTED | 1 << 17, true), Action::Again);
+        assert_eq!(action(CONNECTED | 1 << 21, true), Action::Nothing, "only its reset ended");
+        assert_eq!(action(0, false), Action::Nothing);
+    }
+}

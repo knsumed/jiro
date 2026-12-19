@@ -1,0 +1,116 @@
+//! Devices that come and go after boot: what each slot of the controller
+//! holds (the root port it is under, the pages it was given), and what a
+//! change on a root port asks for.
+
+/// Slots kiro uses (the controller is told no more).
+pub const MAX_SLOTS: usize = 16;
+/// Pages one slot may hold: contexts, rings and buffers.
+pub const MAX_PAGES: usize = 10;
+
+#[derive(Clone, Copy)]
+struct Entry {
+    /// 0: the slot is free.
+    root: u32,
+    pages: [u64; MAX_PAGES],
+    n: usize,
+}
+
+const FREE: Entry = Entry { root: 0, pages: [0; MAX_PAGES], n: 0 };
+
+pub struct Slots {
+    e: [Entry; MAX_SLOTS],
+}
+
+impl Default for Slots {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Slots {
+    pub const fn new() -> Slots {
+        Slots { e: [FREE; MAX_SLOTS] }
+    }
+
+    fn entry(&mut self, slot: u32) -> Option<&mut Entry> {
+        self.e.get_mut((slot as usize).checked_sub(1)?)
+    }
+
+    /// Slot `slot` (1 to `MAX_SLOTS`) is now used, under root port `root`.
+    /// False if it cannot be, or already is.
+    pub fn take(&mut self, slot: u32, root: u32) -> bool {
+        match self.entry(slot) {
+            Some(e) if e.root == 0 && root != 0 => {
+                *e = Entry { root, ..FREE };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Page `p` belongs to slot `slot` now. False if the slot is not used
+    /// or holds as many pages as it may.
+    pub fn page(&mut self, slot: u32, p: u64) -> bool {
+        match self.entry(slot) {
+            Some(e) if e.root != 0 && e.n < MAX_PAGES => {
+                e.pages[e.n] = p;
+                e.n += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A slot used under root port `root`, if there is one.
+    pub fn on_root(&self, root: u32) -> Option<u32> {
+        (root != 0).then_some(())?;
+        self.e.iter().position(|e| e.root == root).map(|i| i as u32 + 1)
+    }
+
+    /// Frees slot `slot`: `free` gets each of its pages.
+    pub fn release(&mut self, slot: u32, mut free: impl FnMut(u64)) {
+        if let Some(e) = self.entry(slot) {
+            for &p in &e.pages[..e.n] {
+                free(p);
+            }
+            *e = FREE;
+        }
+    }
+}
+
+// PORTSC bits.
+pub const CONNECTED: u32 = 1 << 0;
+pub const POWER: u32 = 1 << 9;
+/// The change bits, cleared by writing 1 to them.
+pub const CHANGES: u32 = 0x7F << 17;
+const CONNECT_CHANGE: u32 = 1 << 17;
+/// Wake bits, kept as they are.
+const WAKE: u32 = 0x7 << 25;
+
+/// What to write back to PORTSC `v` to clear its changes, and nothing
+/// else: never 1 to the enable bit (that turns the port off) or reset.
+pub fn ack(v: u32) -> u32 {
+    (v & (POWER | WAKE)) | (v & CHANGES)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Nothing,
+    /// Something was plugged in.
+    Attach,
+    /// What was there is gone.
+    Detach,
+    /// Unplugged and plugged in again before kiro looked.
+    Again,
+}
+
+/// What a root port with PORTSC `v` asks for, given whether kiro has
+/// devices on it.
+pub fn action(v: u32, has: bool) -> Action {
+    match (v & CONNECTED != 0, has) {
+        (true, false) => Action::Attach,
+        (false, true) => Action::Detach,
+        (true, true) if v & CONNECT_CHANGE != 0 => Action::Again,
+        _ => Action::Nothing,
+    }
+}
