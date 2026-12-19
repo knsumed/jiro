@@ -6,6 +6,7 @@
 //! timer tick.
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{fence, Ordering};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
@@ -265,6 +266,8 @@ impl E1000 {
             if !done {
                 return;
             }
+            // The frame is read only after the card says it is there.
+            fence(Ordering::Acquire);
             if ok {
                 let len = (len as usize).min(BUF);
                 // SAFETY: our own buffer, `len` within it.
@@ -288,7 +291,8 @@ impl E1000 {
         let buf = self.tx_bufs + (self.tx_next * BUF) as u64;
         // SAFETY: our own buffer, the frame fits.
         unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len()) };
-        let d = Desc { len: frame.len() as u16, a: 0, b: CMD_EOP | CMD_IFCS | CMD_RS, status: 0, errors: 0, special: 0, ..d };
+        // The address is kiro's again: what the card wrote back is not used.
+        let d = Desc { addr: buf, len: frame.len() as u16, a: 0, b: CMD_EOP | CMD_IFCS | CMD_RS, status: 0, errors: 0, special: 0 };
         unsafe { write_volatile(p, d) };
         self.tx_next = (self.tx_next + 1) % N;
         self.wr(self.tq + TAIL, self.tx_next as u32);
