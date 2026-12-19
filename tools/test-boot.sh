@@ -489,19 +489,21 @@ if grep -q "kiro panic" build/usb-hotplug.serial; then echo "FAIL [usb-hotplug] 
 
 # usb-hub-hotplug: only a hub at boot (QEMU's port 2, the controller's
 # port 6); then a keyboard plugged into its port 1 types, is taken out,
-# another is plugged in there and types, and a mouse plugged into its
-# port 4 opens the menu.
+# another is plugged in there and types; then a keyboard and a mouse are
+# plugged into its ports 2 and 4 at once, and the mouse opens the menu.
 # shellcheck disable=SC2046
 BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=2" \
   boot build/jiro.img usb-hub-hotplug pause8 mon:device_add:usb-kbd,bus=xhci.0,port=2.1,id=k1 pause2 $(keys "ls") pause1 \
   mon:device_del:k1 pause2 mon:device_add:usb-kbd,bus=xhci.0,port=2.1,id=k2 pause2 $(keys "cat notes.txt") pause1 \
-  mon:device_add:usb-mouse,bus=xhci.0,port=2.4,id=m1 pause2 $(mouse 40,780 click shot:usb-hub-hotplug-menu)
+  mon:device_add:usb-kbd,bus=xhci.0,port=2.2,id=k3 mon:device_add:usb-mouse,bus=xhci.0,port=2.4,id=m1 pause3 \
+  $(mouse 40,780 click shot:usb-hub-hotplug-menu)
 serial_has usb-hub-hotplug "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 1 hubs"
 serial_has usb-hub-hotplug "usb: port 6.1: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-hub-hotplug "usb: port 6.1 unplugged"
 serial_has usb-hub-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has usb-hub-hotplug "jiro is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hub-hotplug "usb: port 6.4: 0 keyboards, 1 mice, 0 hubs"
+serial_has usb-hub-hotplug "usb: port 6.2: 1 keyboards, 0 mice, 0 hubs"
 pixel usb-hub-hotplug-menu 200 319 181010
 if [ "$(grep -c "usb: port 6.1: 1 keyboards" build/usb-hub-hotplug.serial)" = 2 ]; then echo "PASS [usb-hub-hotplug] the keyboard was taken twice"
 else echo "FAIL [usb-hub-hotplug] the keyboard was not taken twice"; ok=0; fi

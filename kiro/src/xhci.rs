@@ -29,6 +29,11 @@ const MAX_DEVICES: usize = 8;
 const MAX_HUBS: usize = 4;
 /// Where a hub's status change report goes in its page.
 const HUB_REPORT: u64 = 0x800;
+/// Looks at a hub's ports, or the hub, in a row that found nothing to do:
+/// past this, the hub is no longer watched.
+const NOISE_MAX: u32 = 16;
+/// Ports a hub can have, and one: port numbers index its tables.
+const HUB_PORTS: usize = hub::MAX_PORTS as usize + 1;
 /// USB disks kiro keeps.
 pub const MAX_DISKS: usize = 2;
 /// Where in a disk's page the command goes, the status comes, and the
@@ -79,20 +84,36 @@ struct Hub {
     slot: u32,
     at: At,
     ports: u8,
-    ep0: Ring,
+    /// Out while the timer talks to the hub: its status change endpoint
+    /// stays where `handle` finds it.
+    ep0: Option<Ring>,
     buf: u64,
     dci: u32,
     ring: Ring,
     len: u32,
     in_flight: usb::InFlight,
-    /// Ports it said changed, not yet looked at.
+    /// Ports it said changed, not yet looked at; and the hub itself.
     changed: u16,
+    itself: bool,
     /// It did not answer: its ports are no longer looked at.
     dead: bool,
-    /// Attaches in a row on its ports that took nothing, and until when
-    /// it is left alone.
-    fails: u32,
-    quiet_until: u64,
+    /// Attaches in a row on each port that took nothing, and until when
+    /// the port is left alone (but for what is taken out of it).
+    fails: [u32; HUB_PORTS],
+    quiet_until: [u64; HUB_PORTS],
+    /// Looks in a row that found nothing to do.
+    noise: u32,
+}
+
+/// What looking at a hub's port came to.
+#[derive(Default)]
+struct Look {
+    attached: bool,
+    dead: bool,
+    /// An attach was tried: whether it took a keyboard or a mouse.
+    tried: Option<bool>,
+    /// Nothing to do: no change the hub could clear, nothing unplugged.
+    noise: bool,
 }
 
 /// A USB disk: its bulk endpoints and their rings, its page, and the tag
@@ -129,9 +150,6 @@ struct Xhci {
     hubs: [Option<Hub>; MAX_HUBS],
     /// A hub said some of its ports changed.
     hub_event: bool,
-    /// The hub taken out of `hubs` while its port is looked at: its place
-    /// is not given to another.
-    hub_busy: Option<usize>,
     /// Set once boot is done: events for keyboards and mice that come
     /// while a disk is read are handled as the timer would.
     running: bool,
@@ -331,7 +349,6 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
         hub_event: false,
-        hub_busy: None,
         running: false,
         polls: 0,
         bad_probes: 0,
@@ -785,7 +802,9 @@ impl Xhci {
             }
             self.hot = false;
             if k < MAX_PORTS {
-                let taken = found.keyboards + found.mice + found.hubs > 0;
+                // A hub with nothing on it is not a success: a device
+                // that says it is one again and again still backs off.
+                let taken = found.keyboards + found.mice > 0;
                 self.fails[k] = if taken { 0 } else { self.fails[k].saturating_add(1) };
                 self.quiet_until[k] = now + hotplug::backoff(self.fails[k]);
             }
@@ -973,24 +992,27 @@ impl Xhci {
                 break;
             }
         }
-        let place = (0..MAX_HUBS).find(|&i| self.hubs[i].is_none() && self.hub_busy != Some(i));
+        let place = (0..MAX_HUBS).find(|&i| self.hubs[i].is_none());
         if let (true, Some(((_, mps, _), mem)), Some(i)) = (alive, ep, place) {
             let ring = unsafe { Ring::new(mem as *mut Trb, mem) };
-            let len = mps.clamp(1, 8);
+            // One bit a port and one for the hub.
+            let len = (info.ports as u32 / 8 + 1).max(mps.min(8));
             let mut h = Hub {
                 slot,
                 at,
                 ports: info.ports,
-                ep0,
+                ep0: Some(ep0),
                 buf,
                 dci,
                 ring,
                 len,
                 in_flight: usb::InFlight::default(),
                 changed: 0,
+                itself: false,
                 dead: false,
-                fails: 0,
-                quiet_until: 0,
+                fails: [0; HUB_PORTS],
+                quiet_until: [0; HUB_PORTS],
+                noise: 0,
             };
             if self.running {
                 queue_hub(&self.db, &mut h);
@@ -1054,54 +1076,83 @@ impl Xhci {
         }
     }
 
-    /// Port `port` of hub `i` changed: from the timer, at `now`.
-    fn hub_port_changed(&mut self, frames: &mut FrameAllocator, i: usize, port: u8, now: u64) -> Plugged {
-        let Some(mut h) = self.hubs[i].take() else { return Plugged::Nothing };
-        self.hub_busy = Some(i);
-        let out = self.hub_port_change(frames, &mut h, port, now);
-        self.hub_busy = None;
-        self.hubs[i] = Some(h);
-        out
+    /// Hub `i`, or its port `port` (0: the hub itself), changed: from the
+    /// timer, at `now`. The hub stays in `hubs`, so that what its status
+    /// change endpoint says meanwhile is kept; only its endpoint 0 is out.
+    fn hub_changed(&mut self, frames: &mut FrameAllocator, i: usize, port: u8, now: u64) {
+        let Some(h) = self.hubs[i].as_mut() else { return };
+        let Some(mut ep0) = h.ep0.take() else { return };
+        let (slot, at, buf, k) = (h.slot, h.at, h.buf, port as usize);
+        let quiet = now < h.quiet_until[k];
+        self.hot = true;
+        let look = if port == 0 {
+            self.hub_itself(slot, buf, &mut ep0)
+        } else {
+            self.hub_port_change(frames, slot, at, buf, &mut ep0, port, quiet)
+        };
+        self.hot = false;
+        // Only what is behind the hub can have been let go of.
+        let Some(h) = self.hubs[i].as_mut().filter(|h| h.slot == slot) else { return };
+        h.ep0 = Some(ep0);
+        h.dead |= look.dead;
+        if let Some(taken) = look.tried {
+            h.fails[k] = if taken { 0 } else { h.fails[k].saturating_add(1) };
+            h.quiet_until[k] = now + hotplug::backoff(h.fails[k]);
+        }
+        h.noise = if look.noise { h.noise + 1 } else { 0 };
+        h.dead |= h.noise > NOISE_MAX;
     }
 
-    fn hub_port_change(&mut self, frames: &mut FrameAllocator, h: &mut Hub, port: u8, now: u64) -> Plugged {
-        let p = port as u16;
-        let Some((st, change)) = self.hub_status(&mut h.ep0, h.slot, h.buf, p) else {
-            h.dead = true;
-            return Plugged::Nothing;
-        };
-        for f in hotplug::hub_acks(change) {
-            if !self.control(&mut h.ep0, h.slot, setup(0x23, 1, f, p, 0), None) {
-                h.dead = true;
-                return Plugged::Nothing;
+    /// The hub's own changes (local power, over-current): cleared.
+    fn hub_itself(&mut self, slot: u32, buf: u64, ep0: &mut Ring) -> Look {
+        clear(buf, 4);
+        if !self.control(ep0, slot, setup(0xA0, 0, 0, 0, 4), Some((buf, 4))) {
+            return Look { dead: true, ..Look::default() };
+        }
+        let change = unsafe { read_volatile((buf + 2) as *const u16) };
+        for f in 0..2u16 {
+            if change & 1 << f != 0 && !self.control(ep0, slot, setup(0x20, 1, f, 0, 0), None) {
+                return Look { dead: true, ..Look::default() };
             }
         }
-        let Some(route) = hub::route(h.at.route, h.at.depth, port) else { return Plugged::Nothing };
-        let (root, depth) = (h.at.root, h.at.depth + 1);
+        Look { noise: change & 3 == 0, ..Look::default() }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn hub_port_change(&mut self, frames: &mut FrameAllocator, slot: u32, at: At, buf: u64, ep0: &mut Ring, port: u8, quiet: bool) -> Look {
+        let dead = Look { dead: true, ..Look::default() };
+        let p = port as u16;
+        let Some((st, change)) = self.hub_status(ep0, slot, buf, p) else { return dead };
+        for f in hotplug::hub_acks(change) {
+            if !self.control(ep0, slot, setup(0x23, 1, f, p, 0), None) {
+                return dead;
+            }
+        }
+        let Some(route) = hub::route(at.route, at.depth, port) else { return Look::default() };
+        let (root, depth) = (at.root, at.depth + 1);
         let place = Place(root, route, depth);
         let mut log = crate::serial::Serial;
+        let mut look = Look { noise: change & 0x1F == 0, ..Look::default() };
         let plugged = change & 1 != 0;
         if (plugged || st & hub::CONNECTED == 0) && self.slots.under(root, route, depth).is_some() {
             while let Some(s) = self.slots.under(root, route, depth) {
                 self.drop_slot(frames, s);
             }
             let _ = writeln!(log, "usb: port {} unplugged", place);
+            look.noise = false;
         }
-        if !plugged || st & hub::CONNECTED == 0 || self.leaked > LEAK_MAX {
-            return Plugged::Nothing;
+        // A port that keeps failing waits its turn.
+        if !plugged || st & hub::CONNECTED == 0 || self.leaked > LEAK_MAX || quiet {
+            return look;
         }
         let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
         let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
-        self.hot = true;
-        let alive = self.hub_port(frames, h.at, h.slot, &mut h.ep0, h.buf, port, &mut found).is_ok();
-        self.hot = false;
-        h.dead |= !alive;
-        let taken = found.keyboards + found.mice + found.hubs > 0;
-        h.fails = if taken { 0 } else { h.fails.saturating_add(1) };
-        h.quiet_until = now + hotplug::backoff(h.fails);
+        look.dead = self.hub_port(frames, at, slot, ep0, buf, port, &mut found).is_err();
+        look.tried = Some(found.keyboards + found.mice > 0);
+        look.attached = true;
         self.start_new(&before);
         let _ = writeln!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", place, found.keyboards, found.mice, found.hubs);
-        Plugged::Attached
+        look
     }
 }
 
@@ -1137,11 +1188,13 @@ impl Xhci {
                 let got = h.len.saturating_sub(t.status & 0xFF_FFFF).min(2) as usize;
                 let report = unsafe { core::slice::from_raw_parts((h.buf + HUB_REPORT) as *const u8, got) };
                 h.changed |= hotplug::hub_changed(report, h.ports);
-                self.hub_event |= h.changed != 0;
+                h.itself |= report.first().is_some_and(|b| b & 1 != 0);
+                self.hub_event |= h.changed != 0 || h.itself;
                 queue_hub(&self.db, h);
             } else {
                 // Stalled or gone: its ports are not looked at again.
                 h.dead = true;
+                self.hub_event = true;
             }
             return false;
         }
@@ -1215,22 +1268,36 @@ pub fn tick(now: u64) {
     if x.hub_event && !attached {
         x.hub_event = false;
         let frames = crate::process::frames();
-        'hubs: for i in 0..MAX_HUBS {
-            while let Some(h) = x.hubs[i].as_mut() {
-                if h.dead || h.changed == 0 {
-                    h.changed = 0;
-                    break;
-                }
-                if now < h.quiet_until {
-                    x.hub_event = true;
-                    break;
-                }
-                let port = h.changed.trailing_zeros() as u8;
+        // One look a tick, at a hub or one of its ports: each costs
+        // requests the hub may be slow to answer.
+        for i in 0..MAX_HUBS {
+            let Some(h) = x.hubs[i].as_mut() else { continue };
+            if h.dead {
+                // Its place is free for another; its slot stays.
+                x.hubs[i] = None;
+                continue;
+            }
+            let port = if h.itself {
+                h.itself = false;
+                Some(0)
+            } else {
+                // A port that waits after failures is still looked at
+                // when something of it may have been taken out.
+                let (root, at) = (h.at.root, h.at);
+                (1..=h.ports).find(|&p| {
+                    h.changed & 1 << p != 0
+                        && (now >= h.quiet_until[p as usize]
+                            || hub::route(at.route, at.depth, p).is_some_and(|r| x.slots.under(root, r, at.depth + 1).is_some()))
+                })
+            };
+            if h.changed != 0 {
+                x.hub_event = true;
+            }
+            if let Some(port) = port {
                 h.changed &= !(1 << port);
-                if x.hub_port_changed(frames, i, port, now) == Plugged::Attached {
-                    x.hub_event = true;
-                    break 'hubs;
-                }
+                x.hub_changed(frames, i, port, now);
+                x.hub_event = true;
+                break;
             }
         }
     }
