@@ -83,6 +83,30 @@ pub const APP_MIN_H: i32 = 16;
 pub const APP_MAX_W: i32 = 1200;
 pub const APP_MAX_H: i32 = 720;
 
+/// Which programs that jsh waits for (`run`) may still bring a window in
+/// front long after they started (Wine's windows come late): once each,
+/// and only while jyu, the terminal that waits for them, has the focus.
+/// So a running program cannot take the keys from another window, nor keep
+/// taking them back from jyu (where Ctrl+C stops it).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LateFront {
+    used: [u32; 8],
+    next: usize,
+}
+
+impl LateFront {
+    /// May a window of the foreground program `group` come in front now
+    /// (`jyu_focused`: jyu's window has the focus)? Counts the turn.
+    pub fn allow(&mut self, group: u32, jyu_focused: bool) -> bool {
+        if !jyu_focused || group == 0 || self.used.contains(&group) {
+            return false;
+        }
+        self.used[self.next] = group;
+        self.next = (self.next + 1) % self.used.len();
+        true
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Jyu,

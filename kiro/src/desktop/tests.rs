@@ -715,3 +715,16 @@ fn a_window_can_be_retitled_and_resized() {
     assert_eq!(d.resize(id, 1, 1), Some((APP_MIN_W, APP_MIN_H)));
     assert_eq!(d.resize(999, 10, 10), None);
 }
+
+#[test]
+fn late_windows_come_in_front_once_and_only_from_jyu() {
+    let mut f = LateFront::default();
+    assert!(!f.allow(7, false), "another window has the keys");
+    assert!(f.allow(7, true));
+    assert!(!f.allow(7, true), "once: a program cannot keep taking the keys back");
+    assert!(!f.allow(0, true), "no program");
+    for g in 8..16 {
+        assert!(f.allow(g, true));
+    }
+    assert!(f.allow(7, true), "eight programs later, the oldest turn is forgotten");
+}

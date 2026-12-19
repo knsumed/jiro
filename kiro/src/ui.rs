@@ -186,6 +186,8 @@ struct Ui {
     prefs: prefs::Prefs,
     /// The text session: jyu alone on the screen, no desktop.
     text: bool,
+    /// Late windows of foreground programs already let in front.
+    late_front: desktop::LateFront,
 }
 
 /// In .bss: `init` fills it and sets UI_SET.
@@ -259,6 +261,7 @@ pub fn init(
         typed_at: 0,
         prefs: prefs::Prefs::new(),
         text: text_only,
+        late_front: desktop::LateFront::default(),
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);
@@ -715,7 +718,11 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     let slot = ui.apps.iter().position(|a| a.is_none())?;
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
     let (pixels, pages) = pixels_for(w, h)?;
-    let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
+    // In front: a program just started, or (once, while jyu has the focus)
+    // the one jsh waits for: Wine's windows come long after it starts.
+    let jyu_focused = ui.desktop.focused().and_then(|f| ui.desktop.get(f)).is_some_and(|w| w.owner == Owner::Jyu);
+    let front = sched::started_by_jsh_within(task, FOCUS_MS) || sched::jsh_foreground_group(task).is_some_and(|g| ui.late_front.allow(g, jyu_focused));
+    let added = if front {
         ui.desktop.add(Owner::Task(task), Kind::App, title, w, h)
     } else {
         ui.desktop.add_behind(Owner::Task(task), Kind::App, title, w, h)

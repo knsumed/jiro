@@ -1,14 +1,20 @@
-/* A Direct3D 11 program for jiro's Wine test: it opens a window, makes a
+/* A Direct3D 11 program for jiro's Wine test. It opens a window, makes a
  * device and a swap chain (DXVK turns them into Vulkan, lavapipe draws),
- * names the adapter, clears the window in turn to a few colours and
- * presents them, then closes after a few seconds. Build with mingw:
- *   x86_64-w64-mingw32-gcc -O2 -o d3d.exe d3d.c -ld3d11 -ldxgi -luuid */
+ * compiles two HLSL shaders with Wine's d3dcompiler, and draws a turning
+ * triangle in jiro's colours on a dark background for a few seconds.
+ * Build with mingw:
+ *   x86_64-w64-mingw32-gcc -O2 -o d3d.exe d3d.c -ld3d11 -ldxgi -ld3dcompiler_47 -luuid
+ *
+ * The frames always draw: DXVK 3.1 on lavapipe does not show a frame that
+ * is only cleared (the clear waits for a draw that never comes). */
 #define COBJMACROS
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <dxgi.h>
 
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
@@ -20,38 +26,34 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(w, msg, wp, lp);
 }
 
-/* Reads back the pixel in the middle of what was just cleared, so the
- * test can tell drawing from presenting. */
-static void look(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTargetView *rtv, int quiet)
+/* Three corners from the vertex number, turned by `angle`; each corner
+ * has one of jiro's colours (rose, red, beige). */
+static const char hlsl[] =
+    "cbuffer turn : register(b0) { float angle; float aspect; float2 pad; };\n"
+    "struct v2p { float4 pos : SV_Position; float4 colour : COLOR; };\n"
+    "v2p vs(uint id : SV_VertexID) {\n"
+    "    static const float3 colours[3] = { float3(0.816, 0.467, 0.541), float3(0.784, 0.227, 0.227), float3(0.788, 0.725, 0.561) };\n"
+    "    float a = angle + id * 2.0943951;\n"
+    "    v2p o;\n"
+    "    o.pos = float4(0.8 * sin(a) / aspect, 0.8 * cos(a), 0.5, 1);\n"
+    "    o.colour = float4(colours[id], 1);\n"
+    "    return o;\n"
+    "}\n"
+    "float4 ps(v2p i) : SV_Target { return i.colour; }\n";
+
+static ID3DBlob *compile(const char *entry, const char *target)
 {
-    ID3D11Resource *res = NULL;
-    ID3D11RenderTargetView_GetResource(rtv, &res);
-    D3D11_TEXTURE2D_DESC d;
-    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
-    d.Usage = D3D11_USAGE_STAGING;
-    d.BindFlags = 0;
-    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    d.MiscFlags = 0;
-    ID3D11Texture2D *st = NULL;
-    D3D11_MAPPED_SUBRESOURCE m;
-    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &st))) { printf("win: d3d11 no staging\n"); return; }
-    static const float rose[4] = {0.816f, 0.467f, 0.541f, 1};
-    if (!quiet) ID3D11DeviceContext_ClearRenderTargetView(ctx, rtv, rose);
-    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, res);
-    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
-        unsigned px = *(unsigned *)((char *)m.pData + d.Height / 2 * m.RowPitch + d.Width / 2 * 4);
-        if (!quiet) printf("win: d3d11 drew %08x\n", px);
-        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)st, 0);
+    ID3DBlob *code = NULL, *errors = NULL;
+    if (FAILED(D3DCompile(hlsl, sizeof hlsl - 1, "jiro.hlsl", NULL, NULL, entry, target, 0, 0, &code, &errors))) {
+        printf("win: d3d11 %s did not compile: %s\n", entry, errors ? (const char *)ID3D10Blob_GetBufferPointer(errors) : "?");
+        return NULL;
     }
-    fflush(stdout);
-    ID3D11Texture2D_Release(st);
-    ID3D11Resource_Release(res);
+    return code;
 }
 
 int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 10;
-    const char *mode = argc > 2 ? argv[2] : "";
     WNDCLASSA c = {0};
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleA(NULL);
@@ -88,13 +90,32 @@ int main(int argc, char **argv)
     printf("win: d3d11 on %ls, feature level %x\n", desc.Description, (unsigned)got);
     fflush(stdout);
 
+    ID3DBlob *vsc = compile("vs", "vs_4_0"), *psc = compile("ps", "ps_4_0");
+    if (!vsc || !psc) return 1;
+    ID3D11VertexShader *vs = NULL;
+    ID3D11PixelShader *ps = NULL;
+    if (FAILED(ID3D11Device_CreateVertexShader(dev, ID3D10Blob_GetBufferPointer(vsc), ID3D10Blob_GetBufferSize(vsc), NULL, &vs)) ||
+        FAILED(ID3D11Device_CreatePixelShader(dev, ID3D10Blob_GetBufferPointer(psc), ID3D10Blob_GetBufferSize(psc), NULL, &ps))) {
+        printf("win: d3d11 shaders refused\n");
+        return 1;
+    }
+    float turn[4] = {0, 1, 0, 0};
+    D3D11_BUFFER_DESC bd = {sizeof turn, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+    ID3D11Buffer *cb = NULL;
+    ID3D11Device_CreateBuffer(dev, &bd, NULL, &cb);
+    printf("win: d3d11 shaders compiled\n");
+    fflush(stdout);
+
     ID3D11Texture2D *back = NULL;
     ID3D11RenderTargetView *rtv = NULL;
     IDXGISwapChain_GetBuffer(sc, 0, &IID_ID3D11Texture2D, (void **)&back);
     ID3D11Device_CreateRenderTargetView(dev, (ID3D11Resource *)back, NULL, &rtv);
-    /* jiro's rose, then the red of window.c, then beige. */
-    static const float colours[3][4] = {{0.816f, 0.467f, 0.541f, 1}, {0.784f, 0.227f, 0.227f, 1}, {0.788f, 0.725f, 0.561f, 1}};
-    DWORD end = GetTickCount() + secs * 1000;
+    D3D11_TEXTURE2D_DESC td;
+    ID3D11Texture2D_GetDesc(back, &td);
+    D3D11_VIEWPORT vp = {0, 0, (float)td.Width, (float)td.Height, 0, 1};
+    turn[1] = (float)td.Width / td.Height;
+    static const float dark[4] = {0.11f, 0.10f, 0.11f, 1};
+    DWORD start = GetTickCount(), end = start + secs * 1000;
     int frames = 0;
     MSG m;
     while (GetTickCount() < end) {
@@ -102,13 +123,18 @@ int main(int argc, char **argv)
             if (m.message == WM_QUIT) end = 0;
             DispatchMessageA(&m);
         }
+        turn[0] = (GetTickCount() - start) / 1000.0f;
+        ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)cb, 0, NULL, turn, 0, 0);
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
-        ID3D11DeviceContext_ClearRenderTargetView(ctx, rtv, colours[frames / 30 % 3]);
-        if (!strcmp(mode, "flush")) ID3D11DeviceContext_Flush(ctx);
-        if (!strcmp(mode, "sync")) look(dev, ctx, rtv, 1);
+        ID3D11DeviceContext_RSSetViewports(ctx, 1, &vp);
+        ID3D11DeviceContext_ClearRenderTargetView(ctx, rtv, dark);
+        ID3D11DeviceContext_IASetPrimitiveTopology(ctx, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ID3D11DeviceContext_VSSetShader(ctx, vs, NULL, 0);
+        ID3D11DeviceContext_VSSetConstantBuffers(ctx, 0, 1, &cb);
+        ID3D11DeviceContext_PSSetShader(ctx, ps, NULL, 0);
+        ID3D11DeviceContext_Draw(ctx, 3, 0);
         if (FAILED(IDXGISwapChain_Present(sc, 1, 0))) { printf("win: d3d11 present failed\n"); return 1; }
         if (++frames == 30) { printf("win: d3d11 presented 30 frames\n"); fflush(stdout); }
-        if (frames == 31) look(dev, ctx, rtv, 0);
     }
     printf("win: d3d11 done after %d frames\n", frames);
     return 0;

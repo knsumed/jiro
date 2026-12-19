@@ -22,7 +22,7 @@
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
-# 16. wine: Windows programs through Wine, a console one and a window
+# 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
 # 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
 #     programs through the socket API)
 # 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
@@ -994,8 +994,10 @@ fi
 
 # wine: Windows programs through Wine (tools/make-wine.sh): a console
 # program, then one with a window on the desktop through Wine's Wayland
-# driver. Wine waits only 10 s for its desktop (explorer), too little in
-# QEMU without KVM: "window.exe keep" starts it first.
+# driver, then Direct3D 11 through DXVK. Wine waits only 10 s for its
+# desktop (explorer), too little in QEMU without KVM: "window.exe keep"
+# starts it first. A window in front takes the keys: the next command is
+# typed once window.exe has closed.
 if [ -d build/wine/root ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
   rm -rf build/wine-root && cp -r build/root build/wine-root
   cp -r build/wine/root/. build/wine-root/jiro/linux/
@@ -1004,16 +1006,27 @@ if [ -d build/wine/root ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
   mkdir -p build/wine-root/jiro/home/win
   x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/hello.exe tests/windows/hello.c
   x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/window.exe tests/windows/window.c -lgdi32
+  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/d3d.exe tests/windows/d3d.c -ld3d11 -ldxgi -ld3dcompiler_47 -luuid
   rm -f build/wine-disk.img
   jfs/target/release/mkjfs --links build/wine-disk.img build/wine-root >/dev/null
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_TIMEOUT=900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/jiro.img wine \
     $(keys "cd win" "run /jiro/linux/usr/bin/wine hello.exe a b") pause240 \
     $(keys "go /jiro/linux/usr/bin/wine window.exe keep 600") pause150 \
-    $(keys "run /jiro/linux/usr/bin/wine window.exe 400") pause90 shot:wine-window
-  for line in "win: hello from Windows, argc=3, file 'kiro', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166"; do
+    $(keys "run /jiro/linux/usr/bin/wine window.exe 120") pause90 shot:wine-window pause60 \
+    $(keys "run /jiro/linux/usr/bin/wine d3d.exe 300") pause240 shot:wine-d3d
+  for line in "win: hello from Windows, argc=3, file 'kiro', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
+      "win: d3d11 on llvmpipe" "win: d3d11 shaders compiled" "win: d3d11 presented 30 frames"; do
     serial_has wine "$line"
   done
+  # Direct3D 11 (DXVK on lavapipe) draws the triangle: its colours blend
+  # from rose to red to beige, hundreds of shades no other window has.
+  n=$(python3 -c '
+import sys
+from PIL import Image
+print(len({p for p in Image.open(sys.argv[1]).convert("RGB").getdata() if p[0] > 150 and p[0] > p[1] + 20 and p[0] > p[2] + 10}))' build/wine-d3d.ppm 2>/dev/null)
+  if [ "${n:-0}" -ge 100 ]; then echo "PASS [wine] Direct3D 11 draws the triangle ($n shades)"
+  else echo "FAIL [wine] no Direct3D 11 triangle (${n:-no} shades)"; ok=0; fi
   # The window's red band (c83a3a) is on the screen.
   n=$(python3 -c '
 import sys

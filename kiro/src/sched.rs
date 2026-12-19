@@ -435,6 +435,11 @@ pub fn started_by_jsh_within(id: u32, ms: u64) -> bool {
     t.find_live(id).map(|s| t.get(s)).is_some_and(|t| t.parent == JSH && t.group == t.id && now_ms() - t.started < ms)
 }
 
+/// The program jsh runs in the foreground, if task `id` is part of it.
+pub fn jsh_foreground_group(id: u32) -> Option<u32> {
+    table().foreground_group(id)
+}
+
 /// The program task `id` runs, if it lives.
 pub fn program_of(id: u32) -> Option<&'static str> {
     let t = table();

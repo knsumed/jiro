@@ -236,6 +236,15 @@ impl Table {
         self.find(id).filter(|&s| s != JSH && !matches!(self.tasks[s].state, State::Ended(_)))
     }
 
+    /// The program (its group) that task `id` is part of, if jsh started
+    /// it in the foreground (`run`, not `go`) and it still runs: the one
+    /// jsh waits for.
+    pub fn foreground_group(&self, id: u32) -> Option<u32> {
+        let s = self.find_live(id)?;
+        let g = self.tasks[s].group;
+        self.find_live(g).filter(|&l| self.tasks[l].parent == JSH && !self.tasks[l].background).map(|_| g)
+    }
+
     /// The next task to run after `after`, in turn; `after` itself last.
     pub fn next_ready(&self, after: usize) -> Option<usize> {
         (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| self.tasks[s].state == State::Ready)
@@ -423,6 +432,24 @@ mod tests {
         assert!(!w.has(64) && w.has(63), "slot 64 is not slot 0 again");
         w.remove(0);
         assert!(w.has(63));
+    }
+
+    #[test]
+    fn foreground_programs_and_their_threads_and_children() {
+        let mut t = Table::new();
+        let (run, run_id) = ready(&mut t, JSH, "wine", false);
+        let (_, thread) = t.spawn_thread(run, "wine").unwrap();
+        let (child, child_id) = ready(&mut t, run, "wineserver", false);
+        let (_, go_id) = ready(&mut t, JSH, "other", true);
+        for id in [run_id, thread, child_id] {
+            assert_eq!(t.foreground_group(id), Some(run_id));
+        }
+        assert_eq!(t.foreground_group(go_id), None, "a program started with go");
+        assert_eq!(t.foreground_group(0), None, "jsh");
+        assert_eq!(t.foreground_group(999), None, "no such task");
+        t.end(run, Outcome::Exited(0));
+        assert_eq!(t.foreground_group(child_id), None, "its program ended: the child is left behind");
+        let _ = child;
     }
 
     #[test]
