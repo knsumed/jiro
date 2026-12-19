@@ -1,5 +1,5 @@
-//! The disk jiro uses: an NVMe disk, else a SATA disk behind AHCI, else
-//! the IDE (ATA) disk. Looked for once, at boot.
+//! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
+//! disk, in that order. Looked for once, at boot.
 
 use core::ptr::addr_of_mut;
 
@@ -42,7 +42,7 @@ impl Blk {
     pub fn name(&self) -> &'static str {
         match self {
             Blk::Ata(_) => "ata0",
-            Blk::Sata(_) => "sata0",
+            Blk::Sata(d) => d.name(),
             Blk::Nvme(_) => "nvme0",
         }
     }
@@ -72,17 +72,40 @@ impl Blk {
     }
 }
 
-/// None: not looked for yet; Some(found).
-static mut FOUND: Option<Option<Blk>> = None;
+/// Disks kiro keeps: one NVMe, the SATA ones, one ATA.
+pub const MAX: usize = 2 + crate::ahci::MAX_DISKS;
 
-/// The disk: the first call looks for it, later calls give the same one.
-pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Blk> {
+struct Found {
+    looked: bool,
+    disks: [Option<Blk>; MAX],
+    n: usize,
+}
+
+static mut FOUND: Found = Found { looked: false, disks: [None; MAX], n: 0 };
+
+/// The disks, the first time looked for, in order: NVMe, SATA, ATA.
+pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Option<Blk>] {
     // SAFETY: at boot, before any task, and then only read.
-    let found = unsafe { &mut *addr_of_mut!(FOUND) };
-    *found.get_or_insert_with(|| {
-        Nvme::detect(frames, ram)
-            .map(Blk::Nvme)
-            .or_else(|| Ahci::detect(frames, ram).map(Blk::Sata))
-            .or_else(|| Ata::detect().map(Blk::Ata))
-    })
+    let f = unsafe { &mut *addr_of_mut!(FOUND) };
+    if !f.looked {
+        f.looked = true;
+        let mut add = |b: Blk| {
+            if f.n < MAX {
+                f.disks[f.n] = Some(b);
+                f.n += 1;
+            }
+        };
+        if let Some(d) = Nvme::detect(frames, ram) {
+            add(Blk::Nvme(d));
+        }
+        let mut sata = [None; crate::ahci::MAX_DISKS];
+        let n = Ahci::detect(frames, ram, &mut sata);
+        for d in sata[..n].iter().flatten() {
+            add(Blk::Sata(*d));
+        }
+        if let Some(d) = Ata::detect() {
+            add(Blk::Ata(d));
+        }
+    }
+    &f.disks[..f.n]
 }

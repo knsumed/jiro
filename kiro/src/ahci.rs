@@ -1,8 +1,10 @@
-//! SATA disks behind an AHCI controller (PCI class 01:06:01): the first
-//! port with a disk. Polled, one command at a time (slot 0), one sector at
-//! a time through the port's own page (`kiro::storage::ahci`).
+//! SATA disks behind AHCI controllers (PCI class 01:06:01): the ports
+//! with a disk, up to `MAX_DISKS`. Polled, one command at a time (slot 0),
+//! one sector at a time through the port's own page
+//! (`kiro::storage::ahci`).
 
 use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
@@ -15,12 +17,21 @@ use crate::{mmio, pci};
 /// Polls of 1 µs before giving up: a command or a port stop (1 s).
 const TIMEOUT_US: u32 = 1_000_000;
 
+/// SATA disks kiro uses at most (`sata0` to `sata3`).
+pub const MAX_DISKS: usize = 4;
+
+/// A disk that let a command run past its time limit: kiro no longer
+/// knows what the port does with its page, so the disk is not used again.
+static FAILED: [AtomicBool; MAX_DISKS] = [const { AtomicBool::new(false) }; MAX_DISKS];
+
 #[derive(Clone, Copy)]
 pub struct Ahci {
     /// The port's registers (kernel address).
     port: u64,
     /// The port's page (identity-mapped frame).
     page: u64,
+    /// Which of kiro's SATA disks (0 to MAX_DISKS - 1).
+    index: u8,
     sectors: u32,
     model: [u8; 40],
 }
@@ -53,25 +64,47 @@ fn wait(f: impl Fn() -> bool) -> bool {
     false
 }
 
+/// Stops the port's command engine and its receiving of FISes; false if
+/// it does not stop in time (it may then still write to its page).
+fn stop(p: u64) -> bool {
+    wr(p + P_CMD, rd(p + P_CMD) & !CMD_ST);
+    if !wait(|| rd(p + P_CMD) & CMD_CR == 0) {
+        return false;
+    }
+    wr(p + P_CMD, rd(p + P_CMD) & !CMD_FRE);
+    wait(|| rd(p + P_CMD) & CMD_FR == 0)
+}
+
+/// Why a port gave no disk.
+enum NoDisk {
+    /// Not a disk, or a disk that answered wrong: the next port is tried.
+    Skip,
+    /// The port did not answer in time: the controller is left alone.
+    Stuck,
+}
+
 impl Ahci {
-    /// The first SATA disk of the first AHCI controller that has one.
-    pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Ahci> {
+    /// The SATA disks of the AHCI controllers, into `out`; how many.
+    pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion], out: &mut [Option<Ahci>; MAX_DISKS]) -> usize {
+        let mut n = 0;
         for dev in pci::devices().filter(|d| d.class() == (0x01, 0x06, 0x01)) {
-            if let Some(disk) = Self::on(dev, frames, ram) {
-                return Some(disk);
+            if n == MAX_DISKS {
+                break;
             }
+            n = Self::on(dev, frames, ram, out, n);
         }
-        None
+        n
     }
 
-    fn on(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Ahci> {
-        let (phys, size) = dev.memory_bar_sized(5)?;
+    /// Adds the disks of controller `dev` to `out` from `n`; the new count.
+    fn on(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion], out: &mut [Option<Ahci>; MAX_DISKS], mut n: usize) -> usize {
+        let Some((phys, size)) = dev.memory_bar_sized(5) else { return n };
         let len = size.min(REGS_LEN);
         if size < PORTS + PORT_LEN || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {
-            return None;
+            return n;
         }
         dev.enable_memory_and_dma();
-        let hba = mmio::map(frames, phys, len)?;
+        let Some(hba) = mmio::map(frames, phys, len) else { return n };
         wr(hba + GHC, rd(hba + GHC) | GHC_AE);
         let implemented = rd(hba + PI);
         for p in 0..32u64 {
@@ -79,46 +112,62 @@ impl Ahci {
             if implemented & (1 << p) == 0 || PORTS + (p + 1) * PORT_LEN > len {
                 continue;
             }
+            if n == MAX_DISKS {
+                break;
+            }
             if !port_is_disk(rd(port + P_SSTS), rd(port + P_SIG)) {
                 continue;
             }
-            let page = frames.alloc()?;
+            let Some(page) = frames.alloc() else { return n };
             unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE as usize) };
-            let mut disk = Ahci { port, page, sectors: 0, model: [b' '; 40] };
-            if !disk.start() {
-                frames.free(page);
-                continue;
+            match Self::identify(port, page, n as u8) {
+                Ok(disk) => {
+                    out[n] = Some(disk);
+                    n += 1;
+                }
+                Err(why) => {
+                    // The page goes back only once the port lets go of it.
+                    if stop(port) {
+                        frames.free(page);
+                    }
+                    if matches!(why, NoDisk::Stuck) {
+                        return n;
+                    }
+                }
             }
-            let mut words = [0u16; 256];
-            if disk.command(IDENTIFY, 0, false).is_err() {
-                frames.free(page);
-                continue;
-            }
-            let buf = (page + PAGE_BUF) as *const u16;
-            for (i, w) in words.iter_mut().enumerate() {
-                *w = unsafe { read_volatile(buf.add(i)) };
-            }
-            let (n, model) = ata_identity(&words);
-            disk.sectors = sectors32(n);
-            disk.model = model;
-            if disk.sectors == 0 {
-                frames.free(page);
-                continue;
-            }
-            return Some(disk);
         }
-        None
+        n
+    }
+
+    /// Starts the port on `page` and asks the disk who it is.
+    fn identify(port: u64, page: u64, index: u8) -> Result<Ahci, NoDisk> {
+        let mut disk = Ahci { port, page, index, sectors: 0, model: [b' '; 40] };
+        if !disk.start() {
+            return Err(NoDisk::Stuck);
+        }
+        match disk.command(IDENTIFY, 0, false) {
+            Ok(()) => {}
+            Err(_) if FAILED[index as usize].swap(false, Relaxed) => return Err(NoDisk::Stuck),
+            Err(_) => return Err(NoDisk::Skip),
+        }
+        let mut words = [0u16; 256];
+        let buf = (page + PAGE_BUF) as *const u16;
+        for (i, w) in words.iter_mut().enumerate() {
+            *w = unsafe { read_volatile(buf.add(i)) };
+        }
+        let (n, model) = ata_identity(&words);
+        disk.sectors = sectors32(n);
+        disk.model = model;
+        if disk.sectors == 0 {
+            return Err(NoDisk::Skip);
+        }
+        Ok(disk)
     }
 
     /// Stops the port, gives it kiro's page, and starts it again.
     fn start(&self) -> bool {
         let p = self.port;
-        wr(p + P_CMD, rd(p + P_CMD) & !CMD_ST);
-        if !wait(|| rd(p + P_CMD) & CMD_CR == 0) {
-            return false;
-        }
-        wr(p + P_CMD, rd(p + P_CMD) & !CMD_FRE);
-        if !wait(|| rd(p + P_CMD) & CMD_FR == 0) {
+        if !stop(p) {
             return false;
         }
         let clb = self.page + PAGE_CLB;
@@ -139,20 +188,28 @@ impl Ahci {
     }
 
     /// Sends `command` on one sector at `lba` (the page's buffer), and
-    /// waits until the disk is done.
+    /// waits until the disk is done. A command past its time limit, or a
+    /// port that cannot be put back in order, leaves the disk unused.
     fn command(&self, command: u8, lba: u64, write: bool) -> Result<(), IoError> {
+        let failed = &FAILED[self.index as usize];
+        if failed.load(Relaxed) {
+            return Err(IoError);
+        }
         let p = self.port;
         if !wait(|| rd(p + P_TFD) & (TFD_BSY | TFD_DRQ) == 0) {
+            failed.store(true, Relaxed);
             return Err(IoError);
         }
         let table = self.page + PAGE_TABLE;
-        let count = if command == FLUSH_CACHE_EXT || command == IDENTIFY { 0 } else { 1 };
+        let data = command != FLUSH_CACHE_EXT;
+        let count = if command == READ_DMA_EXT || command == WRITE_DMA_EXT { 1 } else { 0 };
         let fis = h2d_fis(command, lba, count);
-        let prdtl = if command == FLUSH_CACHE_EXT { 0 } else { 1 };
         let mut h = header(write, table);
-        h[0] = (h[0] & 0xFFFF) | prdtl << 16;
+        if !data {
+            h[0] &= 0xFFFF; // no PRD
+        }
+        let hp = (self.page + PAGE_CLB) as *mut u32;
         unsafe {
-            let hp = (self.page + PAGE_CLB) as *mut u32;
             for (i, v) in h.iter().enumerate() {
                 write_volatile(hp.add(i), *v);
             }
@@ -168,13 +225,28 @@ impl Ahci {
         }
         wr(p + P_IS, u32::MAX);
         wr(p + P_CI, 1);
-        let done = wait(|| rd(p + P_CI) & 1 == 0 || rd(p + P_IS) & IS_TFES != 0);
-        if !done || rd(p + P_IS) & IS_TFES != 0 || rd(p + P_TFD) & TFD_ERR != 0 {
+        if !wait(|| rd(p + P_CI) & 1 == 0 || rd(p + P_IS) & IS_TFES != 0) {
+            failed.store(true, Relaxed);
+            stop(p);
+            return Err(IoError);
+        }
+        if rd(p + P_IS) & IS_TFES != 0 || rd(p + P_TFD) & TFD_ERR != 0 {
             // Put the port back in order for the next command.
-            self.start();
+            if !self.start() {
+                failed.store(true, Relaxed);
+            }
+            return Err(IoError);
+        }
+        // The bytes moved: a sector, or the page holds an older one.
+        if data && unsafe { read_volatile(hp.add(1)) } != SECTOR as u32 {
             return Err(IoError);
         }
         Ok(())
+    }
+
+    /// Its name: "sata0" to "sata3".
+    pub fn name(&self) -> &'static str {
+        ["sata0", "sata1", "sata2", "sata3"][self.index as usize]
     }
 
     pub fn sectors(&self) -> u32 {

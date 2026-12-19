@@ -155,19 +155,22 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
     }
     process::init(frames, tables);
-    let blk = block::detect(process::frames(), regions);
-    let (files, mounted) = disk::mount(process::frames(), extra.files, blk, regions, limit);
+    let disks = block::detect(process::frames(), regions);
+    // The installer's disk: the first found (NVMe, SATA, then IDE).
+    let first = disks.iter().flatten().next().copied();
+    let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
     let installed = matches!(mounted, disk::Mounted::Partition);
     let memory_only = " - files are kept in memory only";
     let _ = match mounted {
         disk::Mounted::Disk => {
             let u = files.usage();
-            writeln!(log, "disk: {} MiB, {} files", u.sectors as u64 * 512 / MIB, u.files)
+            writeln!(log, "disk: {} MiB, {} files, on {}", u.sectors as u64 * 512 / MIB, u.files, on.map_or("?", |b| b.name()))
         }
         disk::Mounted::Partition => {
             let u = files.usage();
-            writeln!(log, "disk: {} MiB, {} files (partition 2)", u.sectors as u64 * 512 / MIB, u.files)
+            let name = on.map_or("?", |b| b.name());
+            writeln!(log, "disk: {} MiB, {} files (partition 2), on {}", u.sectors as u64 * 512 / MIB, u.files, name)
         }
         disk::Mounted::Image => {
             writeln!(log, "disk: in memory, {} files (changes are lost at power off)", files.usage().files)
@@ -222,12 +225,12 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         }
         // Started from the USB stick: the installer first.
         None if from_image => {
-            let _ = match blk {
+            let _ = match first {
                 Some(a) => writeln!(log, "installer: {}, {} MiB, {}", a.name(), a.sectors() / 2048, a.model()),
                 None => writeln!(log, "installer: no disk"),
             };
-            let target = blk.map(|a| kiro::installer::Target::new(a.sectors(), a.model()));
-            Some(ui::Gate::Installer(kiro::installer::Installer::new(target), blk))
+            let target = first.map(|a| kiro::installer::Target::new(a.name(), a.sectors(), a.model()));
+            Some(ui::Gate::Installer(kiro::installer::Installer::new(target), first))
         }
         None => None,
     };
@@ -272,7 +275,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         ps2_mouse: graphics.1,
         usb: usb.is_some(),
         usb_mice: usb.as_ref().map_or(0, |f| f.mice as u32),
-        disk_driver: match blk {
+        disk_driver: match on.or(first) {
             Some(block::Blk::Ata(_)) => "ATA",
             Some(block::Blk::Sata(_)) => "AHCI",
             Some(block::Blk::Nvme(_)) => "NVMe",
@@ -281,10 +284,13 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         sound: has_sound,
         network: net.is_some(),
         disk: match mounted {
-            disk::Mounted::Disk => blk.map_or("?", |b| b.name()),
-            disk::Mounted::Partition => match blk.map(|b| b.name()) {
-                Some("sata0") => "sata0, partition 2",
+            disk::Mounted::Disk => on.map_or("?", |b| b.name()),
+            disk::Mounted::Partition => match on.map(|b| b.name()) {
                 Some("nvme0") => "nvme0, partition 2",
+                Some("sata0") => "sata0, partition 2",
+                Some("sata1") => "sata1, partition 2",
+                Some("sata2") => "sata2, partition 2",
+                Some("sata3") => "sata3, partition 2",
                 _ => "ata0, partition 2",
             },
             _ => "in memory",

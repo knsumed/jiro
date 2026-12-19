@@ -2,7 +2,7 @@ use super::*;
 use crate::desktop::{set_size, H, W};
 
 fn disk() -> Option<Target> {
-    Some(Target::new(mbr::MIN_SECTORS * 4, "QEMU HARDDISK"))
+    Some(Target::new("ata0", mbr::MIN_SECTORS * 4, "QEMU HARDDISK"))
 }
 
 /// An installer past its first step (the region).
@@ -52,11 +52,21 @@ fn no_disk_or_a_small_one_goes_nowhere() {
     assert_eq!(i.error(), Some(NO_DISK));
     typed(&mut i, "\n");
     assert_eq!(i.step(), Step::Disk);
-    let mut i = installer(Some(Target::new(mbr::MIN_SECTORS - 1, "SMALL")));
+    let mut i = installer(Some(Target::new("ata0", mbr::MIN_SECTORS - 1, "SMALL")));
     assert_eq!(i.error(), Some(TOO_SMALL));
     typed(&mut i, "\n");
     assert_eq!(i.step(), Step::Disk);
-    assert!(installer(Some(Target::new(mbr::MIN_SECTORS, "JUST"))).error().is_none());
+    assert!(installer(Some(Target::new("ata0", mbr::MIN_SECTORS, "JUST"))).error().is_none());
+}
+
+#[test]
+fn the_disk_keeps_its_name() {
+    let t = Target::new("nvme0", mbr::MIN_SECTORS - 1, "QEMU NVMe Ctrl");
+    assert_eq!(t.name, "nvme0");
+    assert_eq!(t.model(), "QEMU NVMe Ctrl");
+    let i = installer(Some(t));
+    assert_eq!(i.error(), Some(TOO_SMALL));
+    assert!(!TOO_SMALL.contains("ata0"), "the message fits every disk");
 }
 
 #[test]

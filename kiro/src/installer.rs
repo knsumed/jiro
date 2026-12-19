@@ -33,7 +33,7 @@ const DOT_STEP: i32 = 8;
 const ARROW_W: i32 = 30;
 
 pub const NO_DISK: &str = "no disk jiro can install on (SATA and NVMe come later)";
-pub const TOO_SMALL: &str = "ata0 is too small (64 MiB or more)";
+pub const TOO_SMALL: &str = "the disk is too small (64 MiB or more)";
 pub const BAD_NAME: &str = "name: a-z 0-9 _ -, 16 at most, starting with a letter";
 pub const BAD_PASSWORD: &str = "password: 1 to 64 characters";
 pub const DIFFERENT: &str = "passwords differ";
@@ -82,14 +82,16 @@ pub enum Action {
 /// The disk jiro would go on.
 #[derive(Clone, Copy)]
 pub struct Target {
+    /// kiro's name for it: "ata0", "sata0", "nvme0".
+    pub name: &'static str,
     pub sectors: u32,
     pub model: [u8; 40],
     pub model_len: usize,
 }
 
 impl Target {
-    pub fn new(sectors: u32, model: &str) -> Target {
-        let mut t = Target { sectors, model: [0; 40], model_len: 0 };
+    pub fn new(name: &'static str, sectors: u32, model: &str) -> Target {
+        let mut t = Target { name, sectors, model: [0; 40], model_len: 0 };
         let m: &[u8] = model.as_bytes();
         let n = m.len().min(40);
         t.model[..n].copy_from_slice(&m[..n]);
@@ -700,7 +702,7 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
     match i.target {
         Some(t) => {
             c.fill(row, HOVER);
-            c.text(row.x + 11, ty, "ata0", BLACK, &a.font);
+            c.text(row.x + 11, ty, t.name, BLACK, &a.font);
             let mut size = [0u8; 16];
             let n = size_text(t.sectors, &mut size);
             c.text(row.x + 11 + 84, ty, str_of(&size[..n]), BLACK, &a.font);

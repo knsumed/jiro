@@ -281,17 +281,17 @@ pub fn files() -> &'static mut Files {
 }
 
 /// Mounts the image `files` (address, length) from jiro-boot, or else
-/// `disk` (NVMe, SATA or ATA), or makes a RAM disk with the standard
-/// folders. The image must
+/// the first of `disks` with jfs, or makes a RAM disk with the standard
+/// folders; and the disk mounted. The image must
 /// end below `limit` (where kiro's map ends) and lie inside one region the
 /// map marks as the boot image.
 pub fn mount(
     frames: &mut FrameAllocator,
     files: Option<(u64, u64)>,
-    disk: Option<crate::block::Blk>,
+    disks: &[Option<Blk>],
     map: &[MemRegion],
     limit: u64,
-) -> (&'static mut Files, Mounted) {
+) -> (&'static mut Files, Mounted, Option<Blk>) {
     if let Some((base, len)) = files {
         let fits = base != 0
             && base % SECTOR as u64 == 0
@@ -307,24 +307,26 @@ pub fn mount(
         };
         // SAFETY: called once, at boot; VOLUME is never read before this.
         let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
-        return (slot.write(volume), how);
+        return (slot.write(volume), how, None);
     }
-    let (volume, how) = match disk {
-        None => (ram(frames), Mounted::NoDisk),
-        Some(blk) => match Volume::mount(Drive::Whole(blk), table(frames)) {
-            Ok(v) => (v, Mounted::Disk),
-            Err(Error::NotJfs) => match partition(blk) {
-                Some(part) => match Volume::mount(part, table(frames)) {
-                    Ok(v) => (v, Mounted::Partition),
-                    Err(Error::NotJfs) => (ram(frames), Mounted::NotJfs),
-                    Err(Error::Io) => (ram(frames), Mounted::Unreadable),
-                    Err(_) => (ram(frames), Mounted::BadTable),
-                },
-                None => (ram(frames), Mounted::NotJfs),
-            },
-            Err(Error::Io) => (ram(frames), Mounted::Unreadable),
-            Err(_) => (ram(frames), Mounted::BadTable),
-        },
+    // The first disk with jfs, on the whole disk or in its partition;
+    // with none, why the first one could not be used.
+    let mut first = None;
+    let mut found = None;
+    for &blk in disks.iter().flatten() {
+        match try_mount(blk, frames) {
+            Ok((v, how)) => {
+                found = Some((v, how, blk));
+                break;
+            }
+            Err(how) => {
+                first.get_or_insert(how);
+            }
+        }
+    }
+    let (volume, how, on) = match found {
+        Some((v, how, blk)) => (v, how, Some(blk)),
+        None => (ram(frames), first.unwrap_or(Mounted::NoDisk), None),
     };
     // The cache only for a disk in use (it may stay empty if memory is short).
     if matches!(how, Mounted::Disk | Mounted::Partition) {
@@ -332,7 +334,25 @@ pub fn mount(
     }
     // SAFETY: called once, at boot; VOLUME is never read before this.
     let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
-    (slot.write(volume), how)
+    (slot.write(volume), how, on)
+}
+
+/// jfs on `blk`, on the whole disk or in its jfs partition; or why not.
+fn try_mount(blk: Blk, frames: &mut FrameAllocator) -> Result<(Files, Mounted), Mounted> {
+    match Volume::mount(Drive::Whole(blk), table(frames)) {
+        Ok(v) => Ok((v, Mounted::Disk)),
+        Err(Error::NotJfs) => match partition(blk) {
+            Some(part) => match Volume::mount(part, table(frames)) {
+                Ok(v) => Ok((v, Mounted::Partition)),
+                Err(Error::NotJfs) => Err(Mounted::NotJfs),
+                Err(Error::Io) => Err(Mounted::Unreadable),
+                Err(_) => Err(Mounted::BadTable),
+            },
+            None => Err(Mounted::NotJfs),
+        },
+        Err(Error::Io) => Err(Mounted::Unreadable),
+        Err(_) => Err(Mounted::BadTable),
+    }
 }
 
 /// The jfs partition the disk's table names, if it has one.

@@ -132,6 +132,8 @@ mod nvme_ {
         for &(i, lbads) in formats {
             p[128 + 4 * i + 2] = lbads;
         }
+        // NLBAF: the last format there is.
+        p[25] = formats.iter().map(|f| f.0 as u8).max().unwrap_or(0);
         p
     }
 
@@ -142,7 +144,21 @@ mod nvme_ {
         assert_eq!(ns_sectors(&ns(131072, 1, &[(0, 12), (1, 9)])), Some(131072));
         assert_eq!(ns_sectors(&ns(0, 0, &[(0, 9)])), None, "no blocks");
         // Format 17: the high bits of FLBAS (bits 5-6).
-        assert_eq!(ns_sectors(&ns(8, 1 | 1 << 5, &[(17, 9)])), Some(8));
+        let mut p = ns(8, 1 | 1 << 5, &[(17, 9)]);
+        p[25] = 17; // NLBAF: formats 0 to 17
+        assert_eq!(ns_sectors(&p), Some(8));
+        p[25] = 16;
+        assert_eq!(ns_sectors(&p), None, "a format past NLBAF");
+    }
+
+    #[test]
+    fn namespaces_with_metadata_are_not_used() {
+        let mut p = ns(64, 0, &[(0, 9)]);
+        p[128] = 8; // MS: 8 bytes of metadata a block
+        assert_eq!(ns_sectors(&p), None);
+        let mut p = ns(64, 1 << 4, &[(0, 9)]);
+        p[129] = 1; // 256 bytes, at the end of each block
+        assert_eq!(ns_sectors(&p), None);
     }
 
     #[test]

@@ -266,15 +266,17 @@ pub mod nvme {
     }
 
     /// The namespace's size in blocks, if its blocks (the format in use)
-    /// are 512 bytes; None for other sizes or a namespace of no blocks.
+    /// are 512 bytes with no metadata; None for other formats, a format
+    /// past the ones it lists (NLBAF), or a namespace of no blocks.
     pub fn ns_sectors(page: &[u8; 4096]) -> Option<u64> {
         let nsze = u64::from_le_bytes(page[0..8].try_into().ok()?);
         let flbas = page[26];
         let index = (flbas & 0xF) as usize | (((flbas >> 5) & 0x3) as usize * 16);
-        if index > 63 {
+        if index > page[25] as usize || index > 63 {
             return None;
         }
-        let lbads = page[128 + 4 * index + 2];
-        (lbads == 9 && nsze > 0).then_some(nsze)
+        let f = &page[128 + 4 * index..][..4];
+        let metadata = u16::from_le_bytes([f[0], f[1]]);
+        (f[2] == 9 && metadata == 0 && nsze > 0).then_some(nsze)
     }
 }

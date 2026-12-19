@@ -4,7 +4,7 @@
 //! time through a page of kiro's (`kiro::storage::nvme`).
 
 use core::ptr::{read_volatile, write_volatile};
-use core::sync::atomic::{AtomicU16, AtomicU8, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering::Relaxed};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
@@ -25,6 +25,9 @@ static TAIL: [AtomicU16; 2] = [AtomicU16::new(0), AtomicU16::new(0)];
 static HEAD: [AtomicU16; 2] = [AtomicU16::new(0), AtomicU16::new(0)];
 static PHASE: [AtomicU8; 2] = [AtomicU8::new(1), AtomicU8::new(1)];
 static CID: AtomicU16 = AtomicU16::new(1);
+/// A command ran past its time limit: the controller may still write to
+/// the page later, so the disk is not used again.
+static FAILED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 pub struct Nvme {
@@ -103,8 +106,8 @@ impl Nvme {
             return None;
         }
         d.stride = caps.stride;
-        // CAP.TO is in 500 ms; at least 1 s.
-        let limit = (caps.timeout.max(2) as u64) * 500_000;
+        // CAP.TO is in 500 ms: from 1 s to 10 s.
+        let limit = (caps.timeout.clamp(2, 20) as u64) * 500_000;
         d.wr(CC, 0);
         if !d.wait_ready(false, limit) {
             return None;
@@ -140,6 +143,9 @@ impl Nvme {
     /// doorbell, and waits for its completion. Completions of commands
     /// given up earlier are passed over.
     fn submit(&self, q: usize, mut e: Sqe) -> Result<(), IoError> {
+        if FAILED.load(Relaxed) {
+            return Err(IoError);
+        }
         let cid = CID.fetch_add(1, Relaxed);
         e[0] = (e[0] & 0xFFFF) | (cid as u32) << 16;
         let tail = TAIL[q].load(Relaxed);
@@ -171,6 +177,7 @@ impl Nvme {
                 None => delay_us(1),
             }
         }
+        FAILED.store(true, Relaxed);
         Err(IoError)
     }
 
