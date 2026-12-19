@@ -656,3 +656,39 @@ fn a_viewport_shows_part_of_the_buffer() {
     s.req(41, wp_viewport::REQ_SET_DESTINATION, &[Arg::Int(0), Arg::Int(5)], &[]);
     assert_eq!(s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1], wp_viewport::ERROR_BAD_VALUE);
 }
+
+#[test]
+fn wines_client_area_is_a_subsurface_with_a_viewport() {
+    // As Wine's Wayland driver: the window's buffer cut by a viewport, and
+    // the client area (Vulkan's pictures) a subsurface above it.
+    let mut s = window_session();
+    let g = s.global(wp_viewporter::ID);
+    s.bind(g, wp_viewporter::ID, 1, 40);
+    let g = s.global(wl_subcompositor::ID);
+    s.bind(g, wl_subcompositor::ID, 1, 41);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(42), Arg::Object(SURF)], &[]);
+    s.req(42, wp_viewport::REQ_SET_DESTINATION, &[Arg::Int(3), Arg::Int(3)], &[]);
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(42, wp_viewport::REQ_SET_SOURCE, &[Arg::Int(0), Arg::Int(0), Arg::Int(768), Arg::Int(768)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(43)], &[]);
+    s.req(COMP, wl_compositor::REQ_CREATE_REGION, &[Arg::NewId(44)], &[]);
+    s.req(43, wl_surface::REQ_SET_INPUT_REGION, &[Arg::Object(44)], &[]);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(45), Arg::Object(43)], &[]);
+    s.req(41, wl_subcompositor::REQ_GET_SUBSURFACE, &[Arg::NewId(46), Arg::Object(43), Arg::Object(SURF)], &[]);
+    s.req(46, wl_subsurface::REQ_SET_DESYNC, &[], &[]);
+    s.req(46, wl_subsurface::REQ_SET_POSITION, &[Arg::Int(1), Arg::Int(1)], &[]);
+    s.req(46, wl_subsurface::REQ_PLACE_ABOVE, &[Arg::Object(SURF)], &[]);
+    s.req(45, wp_viewport::REQ_SET_DESTINATION, &[Arg::Int(2), Arg::Int(2)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    // Its own pool and buffer, as Mesa's.
+    s.req(SHM, wl_shm::REQ_CREATE_POOL, &[Arg::NewId(47), Arg::Fd(0), Arg::Int(4096)], &[FdRef::mem(4, 1)]);
+    s.req(47, wl_shm_pool::REQ_CREATE_BUFFER, &[Arg::NewId(48), Arg::Int(0), Arg::Int(2), Arg::Int(2), Arg::Int(8), Arg::Uint(wl_shm::FORMAT_XRGB8888)], &[]);
+    s.req(43, wl_surface::REQ_ATTACH, &[Arg::Object(48), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(43, wl_surface::REQ_DAMAGE_BUFFER, &[Arg::Int(0), Arg::Int(0), Arg::Int(i32::MAX), Arg::Int(i32::MAX)], &[]);
+    s.req(43, wl_surface::REQ_COMMIT, &[], &[]);
+    assert!(!s.c.dead);
+    let (_, w, h, l) = s.host.shown.last().unwrap().clone();
+    assert_eq!((w, h, l.len()), (3, 3, 2), "{l:?}");
+    assert_eq!((l[1].x, l[1].y, l[1].view.mem, l[1].view.w), (1, 1, FdRef::mem(4, 1), 2));
+}

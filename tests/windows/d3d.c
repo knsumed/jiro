@@ -6,6 +6,7 @@
 #define COBJMACROS
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
@@ -19,9 +20,38 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(w, msg, wp, lp);
 }
 
+/* Reads back the pixel in the middle of what was just cleared, so the
+ * test can tell drawing from presenting. */
+static void look(ID3D11Device *dev, ID3D11DeviceContext *ctx, ID3D11RenderTargetView *rtv, int quiet)
+{
+    ID3D11Resource *res = NULL;
+    ID3D11RenderTargetView_GetResource(rtv, &res);
+    D3D11_TEXTURE2D_DESC d;
+    ID3D11Texture2D_GetDesc((ID3D11Texture2D *)res, &d);
+    d.Usage = D3D11_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    d.MiscFlags = 0;
+    ID3D11Texture2D *st = NULL;
+    D3D11_MAPPED_SUBRESOURCE m;
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &d, NULL, &st))) { printf("win: d3d11 no staging\n"); return; }
+    static const float rose[4] = {0.816f, 0.467f, 0.541f, 1};
+    if (!quiet) ID3D11DeviceContext_ClearRenderTargetView(ctx, rtv, rose);
+    ID3D11DeviceContext_CopyResource(ctx, (ID3D11Resource *)st, res);
+    if (SUCCEEDED(ID3D11DeviceContext_Map(ctx, (ID3D11Resource *)st, 0, D3D11_MAP_READ, 0, &m))) {
+        unsigned px = *(unsigned *)((char *)m.pData + d.Height / 2 * m.RowPitch + d.Width / 2 * 4);
+        if (!quiet) printf("win: d3d11 drew %08x\n", px);
+        ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)st, 0);
+    }
+    fflush(stdout);
+    ID3D11Texture2D_Release(st);
+    ID3D11Resource_Release(res);
+}
+
 int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 10;
+    const char *mode = argc > 2 ? argv[2] : "";
     WNDCLASSA c = {0};
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleA(NULL);
@@ -74,8 +104,11 @@ int main(int argc, char **argv)
         }
         ID3D11DeviceContext_OMSetRenderTargets(ctx, 1, &rtv, NULL);
         ID3D11DeviceContext_ClearRenderTargetView(ctx, rtv, colours[frames / 30 % 3]);
+        if (!strcmp(mode, "flush")) ID3D11DeviceContext_Flush(ctx);
+        if (!strcmp(mode, "sync")) look(dev, ctx, rtv, 1);
         if (FAILED(IDXGISwapChain_Present(sc, 1, 0))) { printf("win: d3d11 present failed\n"); return 1; }
         if (++frames == 30) { printf("win: d3d11 presented 30 frames\n"); fflush(stdout); }
+        if (frames == 31) look(dev, ctx, rtv, 0);
     }
     printf("win: d3d11 done after %d frames\n", frames);
     return 0;
