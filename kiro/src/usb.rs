@@ -2,6 +2,7 @@
 
 pub mod hid;
 pub mod hub;
+pub mod msc;
 pub mod ring;
 
 #[cfg(test)]

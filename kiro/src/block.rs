@@ -1,5 +1,6 @@
 //! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
-//! disk, in that order. Looked for once, at boot.
+//! disk, the USB disks, in that order. Looked for once, at boot (the USB
+//! ones by `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
 
@@ -10,12 +11,14 @@ use kiro::storage::SECTOR;
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
 use crate::nvme::Nvme;
+use crate::xhci::UsbDisk;
 
 #[derive(Clone, Copy)]
 pub enum Blk {
     Ata(Ata),
     Sata(Ahci),
     Nvme(Nvme),
+    Usb(UsbDisk),
 }
 
 #[derive(Debug)]
@@ -27,6 +30,7 @@ impl Blk {
             Blk::Ata(d) => d.sectors(),
             Blk::Sata(d) => d.sectors(),
             Blk::Nvme(d) => d.sectors(),
+            Blk::Usb(d) => d.sectors(),
         }
     }
 
@@ -35,6 +39,7 @@ impl Blk {
             Blk::Ata(d) => d.model(),
             Blk::Sata(d) => d.model(),
             Blk::Nvme(d) => d.model(),
+            Blk::Usb(d) => d.model(),
         }
     }
 
@@ -44,6 +49,7 @@ impl Blk {
             Blk::Ata(_) => "ata0",
             Blk::Sata(d) => d.name(),
             Blk::Nvme(_) => "nvme0",
+            Blk::Usb(d) => d.name(),
         }
     }
 
@@ -52,6 +58,7 @@ impl Blk {
             Blk::Ata(d) => d.read(lba, buf).map_err(|_| IoError),
             Blk::Sata(d) => d.read(lba, buf).map_err(|_| IoError),
             Blk::Nvme(d) => d.read(lba, buf).map_err(|_| IoError),
+            Blk::Usb(d) => d.read(lba, buf).map_err(|_| IoError),
         }
     }
 
@@ -60,6 +67,7 @@ impl Blk {
             Blk::Ata(d) => d.write(lba, buf).map_err(|_| IoError),
             Blk::Sata(d) => d.write(lba, buf).map_err(|_| IoError),
             Blk::Nvme(d) => d.write(lba, buf).map_err(|_| IoError),
+            Blk::Usb(d) => d.write(lba, buf).map_err(|_| IoError),
         }
     }
 
@@ -68,20 +76,38 @@ impl Blk {
             Blk::Ata(d) => d.flush().map_err(|_| IoError),
             Blk::Sata(d) => d.flush().map_err(|_| IoError),
             Blk::Nvme(d) => d.flush().map_err(|_| IoError),
+            Blk::Usb(d) => d.flush().map_err(|_| IoError),
         }
     }
 }
 
-/// Disks kiro keeps: one NVMe, the SATA ones, one ATA.
-pub const MAX: usize = 2 + crate::ahci::MAX_DISKS;
+/// Disks kiro keeps: one NVMe, the SATA ones, one ATA, the USB ones.
+pub const MAX: usize = 2 + crate::ahci::MAX_DISKS + crate::xhci::MAX_DISKS;
 
 struct Found {
     looked: bool,
     disks: [Option<Blk>; MAX],
     n: usize,
+    /// The disks jiro may be installed on: not the stick it came from.
+    targets: [Option<Blk>; MAX],
+    n_targets: usize,
 }
 
-static mut FOUND: Found = Found { looked: false, disks: [None; MAX], n: 0 };
+static mut FOUND: Found = Found { looked: false, disks: [None; MAX], n: 0, targets: [None; MAX], n_targets: 0 };
+
+/// Whether `b` holds jiro's ISO, as the stick it was started from does.
+fn is_jiro_stick(b: &Blk) -> bool {
+    let mut s = [0u8; SECTOR];
+    b.read(kiro::storage::ISO_PVD_SECTOR, &mut s).is_ok() && kiro::storage::jiro_iso(&s)
+}
+
+/// The disks the installer offers: every disk but those that hold jiro's
+/// own ISO (the stick it was started from), in the same order.
+pub fn targets() -> &'static [Option<Blk>] {
+    // SAFETY: filled once by `detect`, at boot, then only read.
+    let f = unsafe { &*addr_of_mut!(FOUND) };
+    &f.targets[..f.n_targets]
+}
 
 /// The disks, the first time looked for, in order: NVMe, SATA, ATA.
 pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Option<Blk>] {
@@ -105,6 +131,15 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
         }
         if let Some(d) = Ata::detect() {
             add(Blk::Ata(d));
+        }
+        for d in crate::xhci::disks() {
+            add(Blk::Usb(d));
+        }
+        for b in f.disks[..f.n].iter().flatten() {
+            if !is_jiro_stick(b) {
+                f.targets[f.n_targets] = Some(*b);
+                f.n_targets += 1;
+            }
         }
     }
     &f.disks[..f.n]

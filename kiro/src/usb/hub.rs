@@ -21,15 +21,19 @@ pub enum Class {
     Keyboard,
     Mouse,
     Hub,
+    /// A USB disk or stick: SCSI commands over bulk endpoints.
+    Storage,
 }
 
-/// An interface kiro uses, and its interrupt IN endpoint: number, packet
-/// size, interval.
+/// An interface kiro uses; its interrupt IN endpoint (number, packet size,
+/// interval); its bulk IN and OUT endpoints (number, packet size).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Interface {
     pub class: Class,
     pub number: u8,
     pub endpoint: Option<(u8, u32, u8)>,
+    pub bulk_in: Option<(u8, u32)>,
+    pub bulk_out: Option<(u8, u32)>,
 }
 
 /// The configuration descriptor `desc` (with its interfaces and
@@ -54,18 +58,26 @@ pub fn interface(desc: &[u8]) -> Option<(u8, Interface)> {
                     (3, 1, 1) => Some(Class::Keyboard),
                     (3, 1, 2) => Some(Class::Mouse),
                     (9, _, _) => Some(Class::Hub),
+                    // Mass storage, SCSI commands, bulk-only transport.
+                    (8, 6, 0x50) => Some(Class::Storage),
                     _ => None,
                 };
-                found = class.map(|class| Interface { class, number: desc[at + 2], endpoint: None });
+                found = class.map(|class| Interface { class, number: desc[at + 2], endpoint: None, bulk_in: None, bulk_out: None });
             }
             // A later interface ends the one found's endpoints.
             4 if len >= 9 => break,
             5 if len >= 7 => {
-                if let Some(f) = found.as_mut().filter(|f| f.endpoint.is_none()) {
-                    // IN, interrupt, and not endpoint 0 (the control one).
-                    if desc[at + 2] & 0x80 != 0 && desc[at + 2] & 0xF != 0 && desc[at + 3] & 3 == 3 {
-                        let mps = (desc[at + 4] as u32 | (desc[at + 5] as u32) << 8) & 0x7FF;
-                        f.endpoint = Some((desc[at + 2] & 0xF, mps, desc[at + 6]));
+                if let Some(f) = found.as_mut() {
+                    let (addr, kind) = (desc[at + 2], desc[at + 3] & 3);
+                    let (num, into) = (addr & 0xF, addr & 0x80 != 0);
+                    let mps = (desc[at + 4] as u32 | (desc[at + 5] as u32) << 8) & 0x7FF;
+                    // Never endpoint 0, the control one.
+                    match (num, kind, into) {
+                        (0, _, _) => {}
+                        (_, 3, true) if f.endpoint.is_none() => f.endpoint = Some((num, mps, desc[at + 6])),
+                        (_, 2, true) if f.bulk_in.is_none() => f.bulk_in = Some((num, mps)),
+                        (_, 2, false) if f.bulk_out.is_none() => f.bulk_out = Some((num, mps)),
+                        _ => {}
                     }
                 }
             }

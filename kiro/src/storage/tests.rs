@@ -171,3 +171,15 @@ mod nvme_ {
         assert_eq!(super::super::model_str(&ctrl_model(&p)), "QEMU NVMe Ctrl");
     }
 }
+
+#[test]
+fn jiros_own_stick() {
+    let mut s = [0u8; 512];
+    s[..7].copy_from_slice(b"\x01CD001\x01");
+    s[40..72].copy_from_slice(b"JIRO                            ");
+    assert!(jiro_iso(&s));
+    s[40..72].copy_from_slice(b"UBUNTU                          ");
+    assert!(!jiro_iso(&s), "another system's stick");
+    assert!(!jiro_iso(&[0u8; 512]), "a blank disk");
+    assert!(!jiro_iso(&s[..40]));
+}

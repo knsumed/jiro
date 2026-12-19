@@ -45,10 +45,11 @@ mod hubs {
     #[test]
     fn keyboards_mice_and_hubs() {
         let k = interface(&config((3, 1, 1))).unwrap();
-        assert_eq!(k, (1, Interface { class: Class::Keyboard, number: 0, endpoint: Some((1, 8, 10)) }));
+        assert_eq!(k, (1, Interface { class: Class::Keyboard, number: 0, endpoint: Some((1, 8, 10)), bulk_in: None, bulk_out: None }));
         assert_eq!(interface(&config((3, 1, 2))).unwrap().1.class, Class::Mouse);
         assert_eq!(interface(&config((9, 0, 0))).unwrap().1.class, Class::Hub);
-        assert_eq!(interface(&config((8, 6, 0x50))), None, "a USB stick, not yet");
+        assert_eq!(interface(&config((8, 6, 0x50))).unwrap().1.class, Class::Storage);
+        assert_eq!(interface(&config((8, 6, 0x62))), None, "UAS, not yet");
         assert_eq!(interface(&[9, 2, 9, 0]), None, "too short");
     }
 
@@ -107,5 +108,79 @@ mod hubs {
         assert_eq!(hub_info(&d), Some(HubInfo { ports: MAX_PORTS, power_ms: 100, think: 3 }));
         assert_eq!(hub_info(&[9, 0x2A, 4, 0, 0, 0, 0]), None, "not a USB 2 hub");
         assert_eq!(hub_info(&[9, 0x29, 4]), None);
+    }
+}
+
+mod sticks {
+    use super::super::hub::*;
+    use super::super::msc::*;
+
+    #[test]
+    fn a_stick_has_its_bulk_endpoints() {
+        let mut d = vec![9, 2, 0, 0, 1, 1, 0, 0x80, 50];
+        d.extend([9, 4, 0, 0, 2, 8, 6, 0x50, 0]);
+        d.extend([7, 5, 0x81, 2, 0, 2, 0]); // IN 1, 512 bytes
+        d.extend([7, 5, 0x02, 2, 0, 2, 0]); // OUT 2
+        let n = d.len() as u16;
+        d[2..4].copy_from_slice(&n.to_le_bytes());
+        let (_, i) = interface(&d).unwrap();
+        assert_eq!((i.class, i.bulk_in, i.bulk_out, i.endpoint), (Class::Storage, Some((1, 512)), Some((2, 512)), None));
+    }
+
+    #[test]
+    fn command_wrappers() {
+        let b = cbw(7, 512, true, &read10(0x0102_0304, 1));
+        assert_eq!(&b[0..4], b"USBC");
+        assert_eq!(&b[4..8], &[7, 0, 0, 0]);
+        assert_eq!(&b[8..12], &[0, 2, 0, 0]);
+        assert_eq!((b[12], b[13], b[14]), (0x80, 0, 10));
+        assert_eq!(&b[15..25], &[0x28, 0, 1, 2, 3, 4, 0, 0, 1, 0]);
+        assert_eq!(cbw(1, 0, false, &TEST_UNIT_READY)[12], 0);
+        assert_eq!(write10(9, 1)[0], 0x2A);
+    }
+
+    fn status(tag: u32, residue: u32, s: u8) -> Vec<u8> {
+        let mut b = b"USBS".to_vec();
+        b.extend(tag.to_le_bytes());
+        b.extend(residue.to_le_bytes());
+        b.push(s);
+        b
+    }
+
+    #[test]
+    fn statuses() {
+        assert_eq!(csw(&status(7, 0, 0), 7), Status::Passed);
+        assert_eq!(csw(&status(7, 0, 1), 7), Status::Failed);
+        assert_eq!(csw(&status(7, 100, 0), 7), Status::Failed, "fewer bytes than asked");
+        assert_eq!(csw(&status(7, 0, 2), 7), Status::Lost, "phase error");
+        assert_eq!(csw(&status(6, 0, 0), 7), Status::Lost, "another command's");
+        assert_eq!(csw(&status(7, 0, 0)[..12], 7), Status::Lost);
+        let mut b = status(7, 0, 0);
+        b[0] = b'X';
+        assert_eq!(csw(&b, 7), Status::Lost);
+    }
+
+    #[test]
+    fn capacities() {
+        // 64 MiB of 512-byte sectors: the last is 131071.
+        assert_eq!(sectors(&[0, 1, 0xFF, 0xFF, 0, 0, 2, 0]), Some(131072));
+        assert_eq!(sectors(&[0, 0, 0x7F, 0xFF, 0, 0, 0x10, 0]), None, "4 KiB sectors");
+        assert_eq!(sectors(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 2, 0]), None, "past READ(10)");
+        assert_eq!(sectors(&[0, 0, 2]), None);
+    }
+
+    #[test]
+    fn inquiry_names() {
+        let mut b = [b' '; 36];
+        b[0] = 0;
+        b[8..12].copy_from_slice(b"QEMU");
+        b[16..30].copy_from_slice(b"QEMU HARDDISK\x01");
+        let mut out = [0u8; 25];
+        let n = model(&b, &mut out);
+        assert_eq!(&out[..n], b"QEMU QEMU HARDDISK ");
+        assert!(is_disk(&b));
+        b[0] = 5;
+        assert!(!is_disk(&b), "a CD drive");
+        assert_eq!(model(&[0; 4], &mut out), 0);
     }
 }

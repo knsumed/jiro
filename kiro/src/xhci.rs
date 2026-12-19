@@ -1,6 +1,8 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
-//! on the root ports or behind USB 2 hubs (found at boot; what is plugged
-//! into a hub later is not seen). The controller is set up at boot; then
+//! on the root ports or behind USB 2 hubs, and USB disks and sticks (mass
+//! storage, `kiro::usb::msc`), one sector at a time through a page of
+//! their own. All are found at boot; what is plugged in later is not seen.
+//! The controller is set up at boot; then
 //! the timer reads its event ring every tick (no interrupts) and the reports
 //! become PS/2 scancodes and mouse packets in the usual queues
 //! (`kiro::usb::hid`), so jyu, jsh and the desktop need no change.
@@ -10,13 +12,20 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
 use kiro::usb::hub::{self, Class};
-use kiro::usb::{self, hid};
+use kiro::usb::{self, hid, msc};
 use kiro::usb::ring::{self, Events, Ring, Trb};
 
 use crate::arch::{irq, outb};
 use crate::{mmio, pci, sched};
 
 const MAX_DEVICES: usize = 8;
+/// USB disks kiro keeps.
+pub const MAX_DISKS: usize = 2;
+/// Where in a disk's page the command goes, the status comes, and the
+/// sector is.
+const CBW_AT: u64 = 0;
+const CSW_AT: u64 = 0x100;
+const DATA_AT: u64 = 0x200;
 /// Key repeat, as a PS/2 keyboard does it.
 const REPEAT_AFTER: u64 = 500;
 const REPEAT_EVERY: u64 = 33;
@@ -35,6 +44,23 @@ struct Device {
     in_flight: usb::InFlight,
 }
 
+/// A USB disk: its bulk endpoints and their rings, its page, and the tag
+/// of its last command.
+struct Disk {
+    slot: u32,
+    dci_in: u32,
+    dci_out: u32,
+    ring_in: Ring,
+    ring_out: Ring,
+    page: u64,
+    tag: u32,
+    sectors: u32,
+    model: [u8; 25],
+    model_len: usize,
+    /// A transfer did not end: the disk is not used again.
+    failed: bool,
+}
+
 struct Xhci {
     op: u64,
     db: u64,
@@ -44,6 +70,10 @@ struct Xhci {
     events: Events,
     dcbaa: u64,
     devices: [Option<Device>; MAX_DEVICES],
+    disks: [Option<Disk>; MAX_DISKS],
+    /// Set once boot is done: events for keyboards and mice that come
+    /// while a disk is read are handled as the timer would.
+    running: bool,
 }
 
 static mut XHCI: Option<Xhci> = None;
@@ -93,6 +123,7 @@ pub struct Found {
     pub keyboards: u32,
     pub mice: u32,
     pub hubs: u32,
+    pub disks: u32,
 }
 
 /// Where a device is: the root port it is under, its route string and
@@ -202,8 +233,19 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     }
     delay(50);
 
-    let mut x = Xhci { op, db, ir, ctx, commands, events, dcbaa, devices: [const { None }; MAX_DEVICES] };
-    let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0 };
+    let mut x = Xhci {
+        op,
+        db,
+        ir,
+        ctx,
+        commands,
+        events,
+        dcbaa,
+        devices: [const { None }; MAX_DEVICES],
+        disks: [const { None }; MAX_DISKS],
+        running: false,
+    };
+    let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
     for port in 1..=ports {
         if let Some(speed) = x.reset_root(port) {
             x.attach(frames, At { root: port, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
@@ -212,6 +254,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     for d in x.devices.iter_mut().flatten() {
         queue_report(&x.db, d);
     }
+    x.running = true;
     unsafe { *addr_of_mut!(XHCI) = Some(x) };
     Some(found)
 }
@@ -238,18 +281,26 @@ impl Xhci {
         self.op + 0x400 + 0x10 * (n as u64 - 1)
     }
 
-    /// The next event that `want` accepts; others are dropped.
+    /// The next event that `want` accepts; others go to the keyboards and
+    /// mice once boot is done.
     fn wait(&mut self, mut want: impl FnMut(&Trb) -> bool) -> Option<Trb> {
         let mut got = None;
+        let mut any = false;
         until(500, || {
             while let Some(t) = self.events.next() {
                 if want(&t) {
                     got = Some(t);
                     break;
                 }
+                if self.running {
+                    any |= self.handle(t, sched::now_ms());
+                }
             }
             got.is_some()
         });
+        if any {
+            sched::wake_key();
+        }
         wr64(self.ir + 0x18, self.events.dequeue());
         got
     }
@@ -279,6 +330,122 @@ impl Xhci {
         wr(self.db + 4 * slot as u64, 1);
         self.wait(|t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)
             .is_some_and(|t| t.code() == 1 || t.code() == 13)
+    }
+
+    /// A USB disk in `slot`, configured: its bulk endpoints, then SCSI asks
+    /// what it is and how big. Kept if it is a disk of 512-byte sectors.
+    fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, iface: hub::Interface, input: u64, found: &mut Found) -> Option<()> {
+        let free = self.disks.iter().position(|d| d.is_none())?;
+        let ((n_in, mps_in), (n_out, mps_out)) = (iface.bulk_in?, iface.bulk_out?);
+        let (dci_in, dci_out) = (n_in as u32 * 2 + 1, n_out as u32 * 2);
+        let (mem_in, mem_out, page) = (page(frames)?, page(frames)?, page(frames)?);
+        let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
+        let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
+        let c = self.ctx;
+        unsafe {
+            core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
+            let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
+            w(4, 1 | 1 << dci_in | 1 << dci_out);
+            w(c, at.route | at.speed << 20 | dci_in.max(dci_out) << 27);
+            w(c + 4, at.root << 16);
+            w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
+            // Bulk IN is type 6, bulk OUT type 2.
+            for (dci, kind, mps, ring) in [(dci_in, 6, mps_in, &ring_in), (dci_out, 2, mps_out, &ring_out)] {
+                let e = c * (dci as u64 + 1);
+                w(e + 4, 3 << 1 | kind << 3 | mps << 16);
+                w(e + 8, ring.phys() as u32 | 1);
+                w(e + 12, (ring.phys() >> 32) as u32);
+                w(e + 16, 512);
+            }
+        }
+        self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
+        let mut d = Disk {
+            slot,
+            dci_in,
+            dci_out,
+            ring_in,
+            ring_out,
+            page,
+            tag: 0,
+            sectors: 0,
+            model: [0; 25],
+            model_len: 0,
+            failed: false,
+        };
+        self.scsi(&mut d, &msc::INQUIRY, Some((true, msc::INQUIRY_LEN as u32))).ok()?;
+        let reply = unsafe { core::slice::from_raw_parts((page + DATA_AT) as *const u8, msc::INQUIRY_LEN as usize) };
+        if !msc::is_disk(reply) {
+            return None;
+        }
+        d.model_len = msc::model(reply, &mut d.model);
+        // A disk just plugged in first says so (unit attention), or that
+        // it is getting ready.
+        let mut ready = false;
+        for _ in 0..10 {
+            if self.scsi(&mut d, &msc::TEST_UNIT_READY, None).is_ok() {
+                ready = true;
+                break;
+            }
+            if d.failed {
+                return None;
+            }
+            let _ = self.scsi(&mut d, &msc::REQUEST_SENSE, Some((true, 18)));
+            delay(100);
+        }
+        if !ready {
+            return None;
+        }
+        self.scsi(&mut d, &msc::READ_CAPACITY, Some((true, 8))).ok()?;
+        d.sectors = msc::sectors(unsafe { core::slice::from_raw_parts((page + DATA_AT) as *const u8, 8) })?;
+        self.disks[free] = Some(d);
+        found.disks += 1;
+        Some(())
+    }
+
+    /// One bulk transfer of `len` bytes at `buf`: the bytes moved, or None
+    /// if it did not end well.
+    fn bulk(&mut self, slot: u32, dci: u32, ring: &mut Ring, buf: u64, len: u32) -> Option<u32> {
+        let at = ring.push(Trb::new(ring::TYPE_NORMAL, buf, len, 1 << 5 | 1 << 2));
+        wr(self.db + 4 * slot as u64, dci);
+        let t = self.wait(|t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)?;
+        (t.code() == 1 || t.code() == 13).then(|| len.saturating_sub(t.status & 0xFF_FFFF))
+    }
+
+    /// SCSI command `cdb` on disk `d`, with `data` (read from the disk,
+    /// length) at DATA_AT. Err if it failed; a transfer that did not end
+    /// marks the disk failed.
+    fn scsi(&mut self, d: &mut Disk, cdb: &[u8], data: Option<(bool, u32)>) -> Result<(), ()> {
+        if d.failed {
+            return Err(());
+        }
+        d.tag = d.tag.wrapping_add(1);
+        let (into, len) = data.unwrap_or((false, 0));
+        let cbw = msc::cbw(d.tag, len, into, cdb);
+        unsafe {
+            core::ptr::copy_nonoverlapping(cbw.as_ptr(), (d.page + CBW_AT) as *mut u8, cbw.len());
+            core::ptr::write_bytes((d.page + CSW_AT) as *mut u8, 0, msc::CSW_LEN);
+        }
+        let ok = 'x: {
+            if self.bulk(d.slot, d.dci_out, &mut d.ring_out, d.page + CBW_AT, msc::CBW_LEN as u32).is_none() {
+                break 'x false;
+            }
+            if len > 0 {
+                let (dci, ring) = if into { (d.dci_in, &mut d.ring_in) } else { (d.dci_out, &mut d.ring_out) };
+                if self.bulk(d.slot, dci, ring, d.page + DATA_AT, len) != Some(len) {
+                    break 'x false;
+                }
+            }
+            self.bulk(d.slot, d.dci_in, &mut d.ring_in, d.page + CSW_AT, msc::CSW_LEN as u32) == Some(msc::CSW_LEN as u32)
+        };
+        let csw = unsafe { core::slice::from_raw_parts((d.page + CSW_AT) as *const u8, msc::CSW_LEN) };
+        match (ok, msc::csw(csw, d.tag)) {
+            (true, msc::Status::Passed) => Ok(()),
+            (true, msc::Status::Failed) => Err(()),
+            _ => {
+                d.failed = true;
+                Err(())
+            }
+        }
     }
 
     /// Resets root port `n` if something is plugged in; its speed.
@@ -373,6 +540,9 @@ impl Xhci {
         // A USB 3 hub's ports say other things: its USB 2 half is used.
         if iface.class == Class::Hub && speed < hub::SUPER {
             return self.hub(frames, at, slot, &mut ep0, input, buf, found);
+        }
+        if iface.class == Class::Storage {
+            return self.disk(frames, at, slot, iface, input, found);
         }
         let (num, mps, interval) = iface.endpoint?;
         // Boot protocol, and reports only when something changes.
@@ -503,28 +673,26 @@ fn release(d: &mut Device) {
     d.held = None;
 }
 
-/// From the timer, every tick: the reports that came, and key repeats.
-pub fn tick(now: u64) {
-    let Some(x) = (unsafe { (*addr_of_mut!(XHCI)).as_mut() }) else { return };
-    let mut any = false;
-    while let Some(t) = x.events.next() {
+impl Xhci {
+    /// One event for the keyboards and mice: true if something came of it.
+    fn handle(&mut self, t: Trb, now: u64) -> bool {
         if t.kind() == ring::TYPE_PORT_CHANGE {
             // A device came or went: no key stays held down.
-            for d in x.devices.iter_mut().flatten() {
+            for d in self.devices.iter_mut().flatten() {
                 release(d);
             }
-            any = true;
-            continue;
+            return true;
         }
         if t.kind() != ring::TYPE_TRANSFER_EVENT {
-            continue;
+            return false;
         }
-        let Some(d) = x.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {
-            continue;
+        let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {
+            return false;
         };
         if !d.in_flight.ends(t.param) {
-            continue;
+            return false;
         }
+        let mut any = false;
         if t.code() != 1 && t.code() != 13 {
             // Stalled, unplugged or broken: let go of the keys.
             release(d);
@@ -555,7 +723,17 @@ pub fn tick(now: u64) {
                 _ => {}
             }
         }
-        queue_report(&x.db, d);
+        queue_report(&self.db, d);
+        any
+    }
+}
+
+/// From the timer, every tick: the reports that came, and key repeats.
+pub fn tick(now: u64) {
+    let Some(x) = (unsafe { (*addr_of_mut!(XHCI)).as_mut() }) else { return };
+    let mut any = false;
+    while let Some(t) = x.events.next() {
+        any |= x.handle(t, now);
     }
     wr64(x.ir + 0x18, x.events.dequeue());
     for d in x.devices.iter_mut().flatten() {
@@ -569,5 +747,88 @@ pub fn tick(now: u64) {
     }
     if any {
         sched::wake_key();
+    }
+}
+
+/// A USB disk, for `block`: which one, its size and its name.
+#[derive(Clone, Copy)]
+pub struct UsbDisk {
+    index: usize,
+    sectors: u32,
+    model: [u8; 25],
+    model_len: usize,
+}
+
+#[derive(Debug)]
+pub struct IoError;
+
+const NAMES: [&str; MAX_DISKS] = ["usb0", "usb1"];
+
+/// The USB disks found at boot.
+pub fn disks() -> impl Iterator<Item = UsbDisk> {
+    let x = unsafe { (*addr_of_mut!(XHCI)).as_ref() };
+    x.into_iter().flat_map(|x| x.disks.iter().enumerate()).filter_map(|(index, d)| {
+        let d = d.as_ref()?;
+        Some(UsbDisk { index, sectors: d.sectors, model: d.model, model_len: d.model_len })
+    })
+}
+
+impl UsbDisk {
+    pub fn name(&self) -> &'static str {
+        NAMES[self.index]
+    }
+
+    pub fn sectors(&self) -> u32 {
+        self.sectors
+    }
+
+    pub fn model(&self) -> &str {
+        core::str::from_utf8(&self.model[..self.model_len]).unwrap_or("USB disk")
+    }
+
+    /// Runs `f` with the controller and this disk, taken out while it runs.
+    fn with(&self, f: impl FnOnce(&mut Xhci, &mut Disk) -> Result<(), ()>) -> Result<(), IoError> {
+        // SAFETY: kiro runs one thing at a time with interrupts off, and the
+        // timer's tick does not run in the middle of this.
+        let x = unsafe { (*addr_of_mut!(XHCI)).as_mut() }.ok_or(IoError)?;
+        let mut d = x.disks[self.index].take().ok_or(IoError)?;
+        let r = f(x, &mut d);
+        x.disks[self.index] = Some(d);
+        wr64(x.ir + 0x18, x.events.dequeue());
+        r.map_err(|_| IoError)
+    }
+
+    pub fn read(&self, lba: u32, buf: &mut [u8; msc::SECTOR as usize]) -> Result<(), IoError> {
+        if lba >= self.sectors {
+            return Err(IoError);
+        }
+        self.with(|x, d| {
+            x.scsi(d, &msc::read10(lba, 1), Some((true, msc::SECTOR)))?;
+            // SAFETY: the disk's own page, one sector in it.
+            unsafe { core::ptr::copy_nonoverlapping((d.page + DATA_AT) as *const u8, buf.as_mut_ptr(), buf.len()) };
+            Ok(())
+        })
+    }
+
+    pub fn write(&self, lba: u32, buf: &[u8; msc::SECTOR as usize]) -> Result<(), IoError> {
+        if lba >= self.sectors {
+            return Err(IoError);
+        }
+        self.with(|x, d| {
+            unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), (d.page + DATA_AT) as *mut u8, buf.len()) };
+            x.scsi(d, &msc::write10(lba, 1), Some((false, msc::SECTOR)))
+        })
+    }
+
+    pub fn flush(&self) -> Result<(), IoError> {
+        // A stick that does not know SYNCHRONIZE CACHE has nothing to flush.
+        self.with(|x, d| {
+            let _ = x.scsi(d, &msc::SYNC_CACHE, None);
+            if d.failed {
+                Err(())
+            } else {
+                Ok(())
+            }
+        })
     }
 }

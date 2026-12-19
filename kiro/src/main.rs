@@ -156,6 +156,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
     }
     process::init(frames, tables);
+    // USB first: its disks are disks too.
+    let usb = xhci::init(process::frames(), regions);
     let disks = block::detect(process::frames(), regions);
     let first = disks.iter().flatten().next().copied();
     let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
@@ -227,6 +229,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         None if from_image => {
             let mut targets = [kiro::installer::Target::new("", 0, ""); kiro::installer::MAX_TARGETS];
             let mut n = 0;
+            let disks = block::targets();
             for a in disks.iter().flatten().take(targets.len()) {
                 let _ = writeln!(log, "installer: {}, {} MiB, {}", a.name(), a.sectors() / 2048, a.model());
                 targets[n] = kiro::installer::Target::new(a.name(), a.sectors(), a.model());
@@ -258,8 +261,15 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         _ if in_cells => writeln!(log, "screen: none"),
         _ => writeln!(log, "screen: text 80x25"),
     };
-    let usb = xhci::init(process::frames(), regions);
+    if usb.as_ref().is_some_and(|f| f.mice > 0) {
+        ui::mouse_plugged();
+    }
     let _ = match &usb {
+        Some(f) if f.disks > 0 => writeln!(
+            log,
+            "usb: xHCI, {} ports, {} keyboards, {} mice, {} hubs, {} disks",
+            f.ports, f.keyboards, f.mice, f.hubs, f.disks
+        ),
         Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice, {} hubs", f.ports, f.keyboards, f.mice, f.hubs),
         None => writeln!(log, "usb: none"),
     };
@@ -284,6 +294,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             Some(block::Blk::Ata(_)) => "ATA",
             Some(block::Blk::Sata(_)) => "AHCI",
             Some(block::Blk::Nvme(_)) => "NVMe",
+            Some(block::Blk::Usb(_)) => "USB storage",
             None => "",
         },
         sound: has_sound,
@@ -296,6 +307,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
                 Some("sata1") => "sata1, partition 2",
                 Some("sata2") => "sata2, partition 2",
                 Some("sata3") => "sata3, partition 2",
+                Some("usb0") => "usb0, partition 2",
+                Some("usb1") => "usb1, partition 2",
                 _ => "ata0, partition 2",
             },
             _ => "in memory",

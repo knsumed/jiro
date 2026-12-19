@@ -99,9 +99,13 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![The menu opened by a mouse behind two hubs (M27)](docs/m27-usb-hub.png)
 
-- **M28** done: **more network cards**. Besides the e1000, kiro drives Intel's e1000e family (82574, and the I217, I218 and I219 of most PCs with an Intel port since 2013), the igb family (82575, 82576, 82580, I350, I210, and the I211 of many desktop boards) and virtio-net, the card of virtual machines (QEMU, KVM, VirtualBox). `net` and the settings' drivers page say which one is used. The boot tests run each card on QEMU's network: an address from DHCP, a ping and a file from the host. Realtek cards and Intel's I225 and I226 are not driven yet. Next: M29.
+- **M28** done: **more network cards**. Besides the e1000, kiro drives Intel's e1000e family (82574, and the I217, I218 and I219 of most PCs with an Intel port since 2013), the igb family (82575, 82576, 82580, I350, I210, and the I211 of many desktop boards) and virtio-net, the card of virtual machines (QEMU, KVM, VirtualBox). `net` and the settings' drivers page say which one is used. The boot tests run each card on QEMU's network: an address from DHCP, a ping and a file from the host. Realtek cards and Intel's I225 and I226 are not driven yet.
 
 ![jsh on the igb card (M28)](docs/m28-igb.png)
+
+- **M29** done: **USB disks**. USB sticks and disks (mass storage, bulk-only transport, SCSI commands, 512-byte sectors) are disks like the others, named usb0 and usb1: jiro's files can be on one, and the installer puts jiro on one, so jiro can run installed from a USB disk. The installer no longer offers the stick jiro was started from (it holds jiro's ISO). While a USB disk is read, the keyboard and mouse keep working. The boot test starts jiro from its USB stick with a blank USB disk plugged in too, checks that only the disk is offered, installs, then starts jiro from the USB disk twice and finds the file written there. Next: M30.
+
+![The installer offers the USB disk, not the stick it started from (M29)](docs/m29-usb-install.png)
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
@@ -242,7 +246,7 @@ The files of `/jiro` are loaded into RAM: what you change is lost at power off, 
 
 ## Installing jiro
 
-Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and a disk of 64 MiB or more: NVMe, SATA (AHCI) or IDE. With several, the disk step lists them: choose with the arrows or a click. It **erases the whole disk** chosen. The × closes the installer and leaves jiro running from the stick.
+Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and a disk of 64 MiB or more: NVMe, SATA (AHCI), IDE or USB. With several, the disk step lists them: choose with the arrows or a click. It **erases the whole disk** chosen. The × closes the installer and leaves jiro running from the stick.
 
 1. **disk:** the disk jiro goes on.
 2. **account:** a name (a-z, 0-9, `_` and `-`, 16 at most, starting with a letter) and a password (1 to 64 characters), twice.

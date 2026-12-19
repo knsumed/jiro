@@ -47,6 +47,16 @@ pub fn model_str(model: &[u8; 40]) -> &str {
     core::str::from_utf8(model).unwrap_or("").trim()
 }
 
+/// The 512-byte sector where an ISO 9660 volume says what it is.
+pub const ISO_PVD_SECTOR: u32 = 64;
+
+/// Whether `sector` (sector `ISO_PVD_SECTOR` of a disk) is the start of
+/// jiro's own ISO: then the disk is the stick jiro was started from, not
+/// one to install it on.
+pub fn jiro_iso(sector: &[u8]) -> bool {
+    sector.len() >= 72 && &sector[..7] == b"\x01CD001\x01" && sector[40..72].trim_ascii_end() == b"JIRO"
+}
+
 pub mod ahci {
     //! AHCI 1.3: the controller's registers (BAR 5), a port's, and the
     //! structures a command is made of.

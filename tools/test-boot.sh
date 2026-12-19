@@ -71,6 +71,9 @@ boot() {
          nvme) drives+=($(nvme_disk build/target-nvme.img)) ;;
          usb) drives+=(-device qemu-xhci -drive if=none,id=stick,format=raw,file=build/jiro.iso
                        -device usb-storage,drive=stick) ;;
+         # usbdisk: build/target-usb.img as a USB disk
+         usbdisk) drives+=(-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/target-usb.img
+                           -device usb-storage,drive=ud) ;;
        esac ;;
   esac
   [ -n "${BOOT_EFI:-}" ] || case "${BOOT_DISK:-fresh}" in
@@ -1216,6 +1219,31 @@ for kind in sata nvme; do
     echo "FAIL [installed-$kind] unexpected panic"; ok=0
   fi
 done
+# install-usb: jiro started from its USB stick puts itself on a USB disk.
+# The stick is not offered (it holds jiro's ISO); the USB disk is. Then
+# jiro starts from the USB disk, and a file written there stays.
+rm -f build/target-usb.img && truncate -s 64M build/target-usb.img
+# shellcheck disable=SC2046,SC2086
+BOOT_EFI=usb BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive if=none,id=ud,format=raw,file=build/target-usb.img -device usb-storage,drive=ud" \
+  boot build/jiro.img install-usb tab right tab right right ret shot:install-usb-disk ret pause1 p a o tab $password tab $password \
+  ret pause3 pause40
+serial_has install-usb "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 2 disks"
+serial_has install-usb "installer: usb1, 64 MiB, QEMU QEMU HARDDISK"
+if grep -q "installer: usb0" build/install-usb.serial; then echo "FAIL [install-usb] the stick is offered"; ok=0
+else echo "PASS [install-usb] the stick is not offered"; fi
+serial_has install-usb "installer: done"
+# shellcheck disable=SC2046
+BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb \
+  $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on usb")
+serial_has installed-usb "63 files (partition 2), on usb0"
+serial_has installed-usb "login: ok"
+# shellcheck disable=SC2046
+BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb-2 \
+  $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt") pause1 shot:installed-usb
+serial_has installed-usb-2 "kept on usb"
+if grep -q "kiro panic\|^panic:" build/install-usb.serial build/installed-usb.serial build/installed-usb-2.serial; then
+  echo "FAIL [installed-usb] unexpected panic"; ok=0
+fi
 # installed-mixed: jiro on the SATA disk, and a blank NVMe disk too, which
 # is looked at first: jiro starts from the disk that holds it.
 rm -f build/blank-nvme.img && truncate -s 64M build/blank-nvme.img
