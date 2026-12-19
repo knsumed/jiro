@@ -135,9 +135,15 @@ impl<const N: usize> Text<N> {
     }
 }
 
+/// Disks the disk step lists at most.
+pub const MAX_TARGETS: usize = 4;
+
 pub struct Installer {
     step: Step,
-    target: Option<Target>,
+    targets: [Option<Target>; MAX_TARGETS],
+    n_targets: usize,
+    /// The disk chosen, in `targets`.
+    chosen: usize,
     name: Text<MAX_NAME>,
     password: Text<MAX_PASSWORD>,
     again: Text<MAX_PASSWORD>,
@@ -156,20 +162,22 @@ pub struct Installer {
 }
 
 impl Installer {
-    pub fn new(target: Option<Target>) -> Installer {
-        let error = match target {
-            None => Some(NO_DISK),
-            Some(t) if !t.big_enough() => Some(TOO_SMALL),
-            Some(_) => None,
-        };
-        Installer {
+    /// The disks jiro can go on, in kiro's order (the first chosen).
+    pub fn new(disks: &[Target]) -> Installer {
+        let mut targets = [None; MAX_TARGETS];
+        let n_targets = disks.len().min(MAX_TARGETS);
+        for (t, d) in targets.iter_mut().zip(disks) {
+            *t = Some(*d);
+        }
+        let mut i = Installer {
             step: Step::Region,
-            target,
+            targets,
+            n_targets,
+            chosen: 0,
             name: Text::new(),
             password: Text::new(),
             again: Text::new(),
             focus: Field::Name,
-            error,
             progress: (0, 1),
             phase: Phase::Esp,
             files: (0, 0),
@@ -179,7 +187,37 @@ impl Installer {
             pick: Pick::Language,
             tried: Text::new(),
             utc: None,
+            error: None,
+        };
+        i.error = i.disk_error();
+        i
+    }
+
+    /// What is wrong with the disk chosen, if anything.
+    fn disk_error(&self) -> Option<&'static str> {
+        match self.target() {
+            None => Some(NO_DISK),
+            Some(t) if !t.big_enough() => Some(TOO_SMALL),
+            Some(_) => None,
         }
+    }
+
+    /// Chooses disk `k` (on the disk step).
+    fn choose(&mut self, k: usize) {
+        if k < self.n_targets {
+            self.chosen = k;
+            self.error = self.disk_error();
+        }
+    }
+
+    /// The disks listed.
+    pub fn targets(&self) -> &[Option<Target>] {
+        &self.targets[..self.n_targets]
+    }
+
+    /// Which of `targets` is chosen.
+    pub fn chosen(&self) -> usize {
+        self.chosen
     }
 
     pub fn region(&self) -> Region {
@@ -228,8 +266,9 @@ impl Installer {
         self.focus
     }
 
+    /// The disk chosen.
     pub fn target(&self) -> Option<Target> {
-        self.target
+        self.targets.get(self.chosen).copied().flatten()
     }
 
     pub fn name(&self) -> &str {
@@ -253,7 +292,7 @@ impl Installer {
     fn can_go_on(&self) -> bool {
         match self.step {
             Step::Region => true,
-            Step::Disk => self.target.is_some_and(|t| t.big_enough()),
+            Step::Disk => self.target().is_some_and(|t| t.big_enough()),
             Step::Account => true,
             Step::Install => false,
             Step::Done => true,
@@ -313,11 +352,7 @@ impl Installer {
             Step::Account => {
                 self.step = Step::Disk;
                 // The disk's own error, if it has one.
-                self.error = match self.target {
-                    None => Some(NO_DISK),
-                    Some(t) if !t.big_enough() => Some(TOO_SMALL),
-                    Some(_) => None,
-                };
+                self.error = self.disk_error();
                 self.clear_passwords();
             }
             _ => {}
@@ -358,6 +393,14 @@ impl Installer {
                     }
                 }
                 self.tried.len = n;
+                Action::None
+            }
+            (Step::Disk, Key::Tab | Key::Down) if self.n_targets > 0 => {
+                self.choose((self.chosen + 1) % self.n_targets);
+                Action::None
+            }
+            (Step::Disk, Key::Up) if self.n_targets > 0 => {
+                self.choose((self.chosen + self.n_targets - 1) % self.n_targets);
                 Action::None
             }
             (Step::Account, Key::Tab | Key::Down) => {
@@ -441,6 +484,11 @@ impl Installer {
                 }
             }
         }
+        if self.step == Step::Disk {
+            if let Some(k) = (0..self.n_targets).find(|&k| disk_row(k).contains(x, y)) {
+                self.choose(k);
+            }
+        }
         if self.step == Step::Account {
             for (f, r) in [(Field::Name, 0), (Field::Password, 1), (Field::Again, 2)] {
                 if field(r).contains(x, y) {
@@ -506,6 +554,21 @@ pub fn next_button() -> Rect {
 pub fn back_button() -> Rect {
     let n = next_button();
     Rect::new(n.x - 8 - 60, n.y, 60, 28)
+}
+
+/// The disk step's list: its head, then a row a disk.
+fn disk_list(rows: usize) -> Rect {
+    let p = pane();
+    let body = p.y + 2 * CELL_H + 2 + CELL_H + 12;
+    Rect::new(p.x, body + 6, p.w, 26 + DISK_ROW_H * rows.max(1) as i32 + 2)
+}
+
+const DISK_ROW_H: i32 = 34;
+
+/// The disk step's row `k`.
+pub fn disk_row(k: usize) -> Rect {
+    let list = disk_list(1);
+    Rect::new(list.x + 1, list.y + 27 + k as i32 * DISK_ROW_H, list.w - 2, DISK_ROW_H)
 }
 
 /// The account step's field `n` (name, password, password again), and the
@@ -690,29 +753,35 @@ fn error_line(c: &mut Canvas, a: &Assets, x: i32, y: i32, e: &str) {
     c.text(x + 2 * CELL_W, y, e, accent(), &a.font);
 }
 
-fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
-    let list = Rect::new(p.x, y + 6, p.w, 26 + 34 + 2);
+fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
+    let list = disk_list(i.n_targets);
     c.frame(list, LINE);
     c.text(list.x + 12, list.y + 5, "disk", DIM, &a.font);
     c.text(list.x + 12 + 84, list.y + 5, "size", DIM, &a.font);
     c.text(list.x + 12 + 180, list.y + 5, "model", DIM, &a.font);
     c.fill(Rect::new(list.x + 1, list.y + 26, list.w - 2, 1), DARK_LINE);
-    let row = Rect::new(list.x + 1, list.y + 27, list.w - 2, 34);
-    let ty = row.y + (34 - CELL_H) / 2;
-    match i.target {
-        Some(t) => {
+    if i.n_targets == 0 {
+        let row = disk_row(0);
+        c.text(row.x + 11, row.y + (DISK_ROW_H - CELL_H) / 2, "none", GREY, &a.font);
+    }
+    for (k, t) in i.targets().iter().enumerate() {
+        let Some(t) = t else { continue };
+        let row = disk_row(k);
+        let ty = row.y + (DISK_ROW_H - CELL_H) / 2;
+        let chosen = k == i.chosen;
+        let fg = if chosen { BLACK } else { TEXT };
+        if chosen {
             c.fill(row, HOVER);
-            c.text(row.x + 11, ty, t.name, BLACK, &a.font);
-            let mut size = [0u8; 16];
-            let n = size_text(t.sectors, &mut size);
-            c.text(row.x + 11 + 84, ty, str_of(&size[..n]), BLACK, &a.font);
-            let room = ((row.w - 11 - 180 - 30) / CELL_W) as usize;
-            let m = t.model();
-            c.text(row.x + 11 + 180, ty, &m[..m.len().min(room)], BLACK, &a.font);
-            c.fill(Rect::new(row.right() - 12 - 6, row.y + 14, 6, 6), accent());
         }
-        None => {
-            c.text(row.x + 11, ty, "none", GREY, &a.font);
+        c.text(row.x + 11, ty, t.name, fg, &a.font);
+        let mut size = [0u8; 16];
+        let n = size_text(t.sectors, &mut size);
+        c.text(row.x + 11 + 84, ty, str_of(&size[..n]), fg, &a.font);
+        let room = ((row.w - 11 - 180 - 30) / CELL_W) as usize;
+        let m = t.model();
+        c.text(row.x + 11 + 180, ty, &m[..m.len().min(room)], fg, &a.font);
+        if chosen {
+            c.fill(Rect::new(row.right() - 12 - 6, row.y + 14, 6, 6), accent());
         }
     }
     let wy = list.bottom() + 16;

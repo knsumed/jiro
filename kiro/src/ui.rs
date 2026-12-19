@@ -136,9 +136,10 @@ fn colour(i: u8) -> Color {
 pub enum Gate {
     /// The account (`None`: its file is damaged and no one gets in).
     Login(Login, Option<Account>),
-    /// jiro started from its USB stick: install it on `Ata`, or close
-    /// the installer and use it as it is.
-    Installer(Installer, Option<Blk>),
+    /// jiro started from its USB stick: install it on one of the disks
+    /// (the one the installer's disk step chose), or close the installer
+    /// and use it as it is.
+    Installer(Installer, &'static [Option<Blk>]),
 }
 
 /// The install, once the account step is done.
@@ -1056,7 +1057,9 @@ fn install_step(ui: &mut Ui) {
             crate::rng::bytes(&mut salt);
             let made = account::make(i.name(), i.password(), salt);
             i.clear_passwords();
-            let started = match (made, *blk) {
+            // The disk chosen: the installer lists them in the order found.
+            let chosen = blk.iter().flatten().nth(i.chosen()).copied();
+            let started = match (made, chosen) {
                 // The table's memory is taken only for an install that goes.
                 (Ok(account), Some(blk)) => match disk::target_table() {
                     Some(table) => {

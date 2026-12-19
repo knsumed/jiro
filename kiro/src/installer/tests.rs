@@ -7,7 +7,7 @@ fn disk() -> Option<Target> {
 
 /// An installer past its first step (the region).
 fn installer(t: Option<Target>) -> Installer {
-    let mut i = Installer::new(t);
+    let mut i = Installer::new(t.as_slice());
     assert_eq!(i.step(), Step::Region);
     assert_eq!(i.key(Key::Enter), Action::None);
     i
@@ -67,6 +67,57 @@ fn the_disk_keeps_its_name() {
     let i = installer(Some(t));
     assert_eq!(i.error(), Some(TOO_SMALL));
     assert!(!TOO_SMALL.contains("ata0"), "the message fits every disk");
+}
+
+#[test]
+fn several_disks_and_the_one_chosen() {
+    let big = mbr::MIN_SECTORS * 4;
+    let disks = [
+        Target::new("nvme0", big, "WINDOWS SSD"),
+        Target::new("sata0", mbr::MIN_SECTORS - 1, "SMALL"),
+        Target::new("sata1", big, "SPARE"),
+    ];
+    let mut i = Installer::new(&disks);
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Disk);
+    assert_eq!(i.targets().len(), 3);
+    assert_eq!(i.target().map(|t| t.name), Some("nvme0"), "the first, until another is chosen");
+    i.key(Key::Down);
+    assert_eq!(i.target().map(|t| t.name), Some("sata0"));
+    assert_eq!(i.error(), Some(TOO_SMALL));
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Disk, "not onto a small disk");
+    i.key(Key::Tab);
+    assert_eq!(i.target().map(|t| t.name), Some("sata1"));
+    assert_eq!(i.error(), None);
+    i.key(Key::Down);
+    assert_eq!(i.target().map(|t| t.name), Some("nvme0"), "round again");
+    i.key(Key::Up);
+    assert_eq!(i.target().map(|t| t.name), Some("sata1"));
+    // A click on a row chooses it.
+    let r = disk_row(1);
+    i.click(r.x + 20, r.y + r.h / 2);
+    assert_eq!(i.target().map(|t| t.name), Some("sata0"));
+    let r = disk_row(2);
+    i.click(r.x + 20, r.y + r.h / 2);
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Account);
+    // Back on the disk step, the choice is kept.
+    i.click(back_button().x + 5, back_button().y + 5);
+    assert_eq!(i.step(), Step::Disk);
+    assert_eq!(i.target().map(|t| t.name), Some("sata1"));
+    assert_eq!(i.error(), None);
+}
+
+#[test]
+fn at_most_four_disks_and_their_rows_fit() {
+    let t = Target::new("sata0", mbr::MIN_SECTORS, "X");
+    let i = Installer::new(&[t; 6]);
+    assert_eq!(i.targets().len(), MAX_TARGETS);
+    // The warning: 16 below the list's frame, one line high, above the foot.
+    let warning_end = disk_row(MAX_TARGETS - 1).bottom() + 2 + 16 + crate::gfx::CELL_H;
+    assert!(warning_end <= next_button().y - 14, "the warning fits under the list");
+    assert!(disk_row(0).bottom() <= disk_row(1).y);
 }
 
 #[test]
@@ -224,7 +275,7 @@ fn sizes_read_well() {
 
 #[test]
 fn the_region_step() {
-    let mut i = Installer::new(disk());
+    let mut i = Installer::new(disk().as_slice());
     assert_eq!(i.step(), Step::Region);
     assert_eq!(i.region(), Region::new());
     assert_eq!(i.pick(), Pick::Language);
@@ -265,7 +316,7 @@ fn the_region_step() {
 
 #[test]
 fn region_rows_by_clicks() {
-    let mut i = Installer::new(disk());
+    let mut i = Installer::new(disk().as_slice());
     let f = field(1);
     assert_eq!(i.click(f.right() - 5, f.y + 5), Action::Region);
     assert_eq!(i.pick(), Pick::Keyboard);
@@ -281,7 +332,7 @@ fn region_rows_by_clicks() {
 
 #[test]
 fn a_full_try_box_starts_again() {
-    let mut i = Installer::new(disk());
+    let mut i = Installer::new(disk().as_slice());
     for _ in 0..3 {
         i.key(Key::Tab);
     }

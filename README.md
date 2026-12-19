@@ -87,9 +87,11 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Direct3D 11 on jiro (M24)](docs/m24-d3d11.png)
 
-- **M25** done: **SATA and NVMe disks**. Most PCs have no IDE disk: kiro now drives a SATA disk behind an AHCI controller and an NVMe disk, both polled, with a time limit on every wait, one sector at a time. It looks for them in that order (NVMe, then SATA, up to four, then IDE): the installer puts jiro on the first one, and jiro starts from whichever disk holds it. A disk that lets a command run past its time limit is no longer used; `tools/test-boot.sh` installs on each in QEMU, starts from it and finds a file written at the previous start. Settings › Drivers names the disk's driver. Not yet: NVMe disks whose blocks are 4 KiB or carry metadata (most come with plain 512-byte blocks), choosing the installer's disk among several, disks past 2 TiB (the first 2 TiB are used). Next: M26.
+- **M25** done: **SATA and NVMe disks**. Most PCs have no IDE disk: kiro now drives a SATA disk behind an AHCI controller and an NVMe disk, both polled, with a time limit on every wait, one sector at a time. It looks for them in that order (NVMe, then SATA, up to four, then IDE): the installer puts jiro on the first one, and jiro starts from whichever disk holds it. A disk that lets a command run past its time limit is no longer used; `tools/test-boot.sh` installs on each in QEMU, starts from it and finds a file written at the previous start. Settings › Drivers names the disk's driver. Not yet: NVMe disks whose blocks are 4 KiB or carry metadata (most come with plain 512-byte blocks), disks past 2 TiB (the first 2 TiB are used).
 
 ![The installer on an NVMe disk (M25)](docs/m25-nvme.png)
+
+- **M26** done: **the installer's disk is chosen**. The disk step lists every disk kiro found (up to four: NVMe, SATA, IDE) with its size and model; Up, Down, Tab or a click choose one, the first is chosen at the start, and a disk too small cannot be chosen to go on. The boot test puts an NVMe disk and a SATA disk in QEMU, chooses the SATA one, and checks that the NVMe disk is left as it was. Next: M27.
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
@@ -230,7 +232,7 @@ The files of `/jiro` are loaded into RAM: what you change is lost at power off, 
 
 ## Installing jiro
 
-Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and a disk of 64 MiB or more: NVMe, SATA (AHCI) or IDE. With several, it takes the first NVMe disk, else the first SATA one. It **erases the whole disk**. The × closes the installer and leaves jiro running from the stick.
+Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and a disk of 64 MiB or more: NVMe, SATA (AHCI) or IDE. With several, the disk step lists them: choose with the arrows or a click. It **erases the whole disk** chosen. The × closes the installer and leaves jiro running from the stick.
 
 1. **disk:** the disk jiro goes on.
 2. **account:** a name (a-z, 0-9, `_` and `-`, 16 at most, starting with a letter) and a password (1 to 64 characters), twice.

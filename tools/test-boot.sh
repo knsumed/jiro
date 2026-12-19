@@ -1211,6 +1211,26 @@ done
 rm -f build/blank-nvme.img && truncate -s 64M build/blank-nvme.img
 BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/jiro.img installed-mixed
 serial_has installed-mixed "(partition 2), on sata0"
+
+# install-choice: an NVMe disk and a SATA disk; the disk step lists both,
+# the NVMe one first, and Down chooses the SATA one. jiro goes there, the
+# NVMe disk is left as it was, and jiro starts from the SATA disk.
+rm -f build/target-sata.img build/blank-nvme.img
+truncate -s 64M build/target-sata.img build/blank-nvme.img
+printf 'not jiro' | dd of=build/blank-nvme.img conv=notrunc status=none
+# shellcheck disable=SC2046,SC2086
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img) $(sata_disk build/target-sata.img)" \
+  boot build/jiro.img install-choice tab right tab right right ret pause1 down shot:install-choice ret pause1 \
+  p a o tab $password tab $password ret pause3 pause30
+serial_has install-choice "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
+serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
+serial_has install-choice "installer: done"
+pixel install-choice 470 340 b39a8e
+if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not jiro" and not any(d[8:]) else 1)'
+then echo "PASS [install-choice] the NVMe disk is left as it was"
+else echo "FAIL [install-choice] the NVMe disk was written to"; ok=0; fi
+BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/jiro.img installed-choice
+serial_has installed-choice "(partition 2), on sata0"
 for s in install installed installed2; do
   if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done

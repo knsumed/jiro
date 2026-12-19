@@ -156,7 +156,6 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     process::init(frames, tables);
     let disks = block::detect(process::frames(), regions);
-    // The installer's disk: the first found (NVMe, SATA, then IDE).
     let first = disks.iter().flatten().next().copied();
     let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
@@ -225,12 +224,17 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         }
         // Started from the USB stick: the installer first.
         None if from_image => {
-            let _ = match first {
-                Some(a) => writeln!(log, "installer: {}, {} MiB, {}", a.name(), a.sectors() / 2048, a.model()),
-                None => writeln!(log, "installer: no disk"),
-            };
-            let target = first.map(|a| kiro::installer::Target::new(a.name(), a.sectors(), a.model()));
-            Some(ui::Gate::Installer(kiro::installer::Installer::new(target), first))
+            let mut targets = [kiro::installer::Target::new("", 0, ""); kiro::installer::MAX_TARGETS];
+            let mut n = 0;
+            for a in disks.iter().flatten().take(targets.len()) {
+                let _ = writeln!(log, "installer: {}, {} MiB, {}", a.name(), a.sectors() / 2048, a.model());
+                targets[n] = kiro::installer::Target::new(a.name(), a.sectors(), a.model());
+                n += 1;
+            }
+            if n == 0 {
+                let _ = writeln!(log, "installer: no disk");
+            }
+            Some(ui::Gate::Installer(kiro::installer::Installer::new(&targets[..n]), disks))
         }
         None => None,
     };
