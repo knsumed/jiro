@@ -310,16 +310,24 @@ pub fn mount(
         return (slot.write(volume), how, None);
     }
     // The first disk with jfs, on the whole disk or in its partition;
-    // with none, why the first one could not be used.
+    // with none, why the first one could not be used. A USB disk is not
+    // used in place of a disk inside the PC whose jfs is damaged or cannot
+    // be read: a stick someone plugged in does not become jiro's files
+    // because jiro's own disk failed.
     let mut first = None;
     let mut found = None;
+    let mut damaged = false;
     for &blk in disks.iter().flatten() {
+        if damaged && blk.removable() {
+            break;
+        }
         match try_mount(blk, frames) {
             Ok((v, how)) => {
                 found = Some((v, how, blk));
                 break;
             }
             Err(how) => {
+                damaged |= matches!(how, Mounted::Unreadable | Mounted::BadTable);
                 first.get_or_insert(how);
             }
         }

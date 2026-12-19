@@ -16,6 +16,8 @@ pub const TYPE_ENABLE_SLOT: u32 = 9;
 pub const TYPE_ADDRESS_DEVICE: u32 = 11;
 pub const TYPE_CONFIGURE_ENDPOINT: u32 = 12;
 pub const TYPE_EVALUATE_CONTEXT: u32 = 13;
+pub const TYPE_RESET_ENDPOINT: u32 = 14;
+pub const TYPE_SET_TR_DEQUEUE: u32 = 16;
 pub const TYPE_TRANSFER_EVENT: u32 = 32;
 pub const TYPE_COMMAND_DONE: u32 = 33;
 pub const TYPE_PORT_CHANGE: u32 = 34;
@@ -72,6 +74,13 @@ impl Ring {
 
     pub fn phys(&self) -> u64 {
         self.phys
+    }
+
+    /// Where the next TRB goes, with the ring's cycle bit in bit 0: what
+    /// Set TR Dequeue Pointer gives the controller after a stall, so that
+    /// it starts again where kiro writes next.
+    pub fn next(&self) -> u64 {
+        (self.phys + (self.index * 16) as u64) | self.cycle as u64
     }
 
     /// Writes `trb` (its cycle bit set to the ring's) and returns where.

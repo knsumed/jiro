@@ -26,6 +26,14 @@ pub const MAX_DISKS: usize = 2;
 const CBW_AT: u64 = 0;
 const CSW_AT: u64 = 0x100;
 const DATA_AT: u64 = 0x200;
+/// A transfer that takes more polls than this (about 100 ms) is slow; a
+/// disk slow this many times is given up, as is probing USB disks after
+/// this many did not answer as disks should.
+const SLOW_POLLS: u32 = 1000;
+const SLOW_MAX: u32 = 8;
+const BAD_PROBES_MAX: u32 = 2;
+/// A transfer the endpoint stalled.
+const STALL: u32 = 6;
 /// Key repeat, as a PS/2 keyboard does it.
 const REPEAT_AFTER: u64 = 500;
 const REPEAT_EVERY: u64 = 33;
@@ -48,6 +56,7 @@ struct Device {
 /// of its last command.
 struct Disk {
     slot: u32,
+    ep0: Ring,
     dci_in: u32,
     dci_out: u32,
     ring_in: Ring,
@@ -57,7 +66,10 @@ struct Disk {
     sectors: u32,
     model: [u8; 25],
     model_len: usize,
-    /// A transfer did not end: the disk is not used again.
+    /// Transfers that were slow.
+    slow: u32,
+    /// A transfer did not end, or the disk was too slow: it is not used
+    /// again.
     failed: bool,
 }
 
@@ -74,6 +86,10 @@ struct Xhci {
     /// Set once boot is done: events for keyboards and mice that come
     /// while a disk is read are handled as the timer would.
     running: bool,
+    /// How many polls the last `wait` took.
+    polls: u32,
+    /// USB disks that were looked at and not kept.
+    bad_probes: u32,
 }
 
 static mut XHCI: Option<Xhci> = None;
@@ -244,6 +260,8 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         devices: [const { None }; MAX_DEVICES],
         disks: [const { None }; MAX_DISKS],
         running: false,
+        polls: 0,
+        bad_probes: 0,
     };
     let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
     for port in 1..=ports {
@@ -286,7 +304,9 @@ impl Xhci {
     fn wait(&mut self, mut want: impl FnMut(&Trb) -> bool) -> Option<Trb> {
         let mut got = None;
         let mut any = false;
+        let mut polls = 0;
         until(500, || {
+            polls += 1;
             while let Some(t) = self.events.next() {
                 if want(&t) {
                     got = Some(t);
@@ -301,6 +321,7 @@ impl Xhci {
         if any {
             sched::wake_key();
         }
+        self.polls = polls;
         wr64(self.ir + 0x18, self.events.dequeue());
         got
     }
@@ -334,7 +355,8 @@ impl Xhci {
 
     /// A USB disk in `slot`, configured: its bulk endpoints, then SCSI asks
     /// what it is and how big. Kept if it is a disk of 512-byte sectors.
-    fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, iface: hub::Interface, input: u64, found: &mut Found) -> Option<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, iface: hub::Interface, input: u64, ep0: Ring, found: &mut Found) -> Option<()> {
         let free = self.disks.iter().position(|d| d.is_none())?;
         let ((n_in, mps_in), (n_out, mps_out)) = (iface.bulk_in?, iface.bulk_out?);
         let (dci_in, dci_out) = (n_in as u32 * 2 + 1, n_out as u32 * 2);
@@ -361,6 +383,7 @@ impl Xhci {
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
         let mut d = Disk {
             slot,
+            ep0,
             dci_in,
             dci_out,
             ring_in,
@@ -370,6 +393,7 @@ impl Xhci {
             sectors: 0,
             model: [0; 25],
             model_len: 0,
+            slow: 0,
             failed: false,
         };
         self.scsi(&mut d, &msc::INQUIRY, Some((true, msc::INQUIRY_LEN as u32))).ok()?;
@@ -381,7 +405,7 @@ impl Xhci {
         // A disk just plugged in first says so (unit attention), or that
         // it is getting ready.
         let mut ready = false;
-        for _ in 0..10 {
+        for _ in 0..5 {
             if self.scsi(&mut d, &msc::TEST_UNIT_READY, None).is_ok() {
                 ready = true;
                 break;
@@ -402,13 +426,40 @@ impl Xhci {
         Some(())
     }
 
-    /// One bulk transfer of `len` bytes at `buf`: the bytes moved, or None
-    /// if it did not end well.
-    fn bulk(&mut self, slot: u32, dci: u32, ring: &mut Ring, buf: u64, len: u32) -> Option<u32> {
+    /// One bulk transfer of `len` bytes at `buf` on disk `d`: the bytes
+    /// moved, or the completion code (0: it did not end). A slow one counts
+    /// against the disk.
+    fn bulk(&mut self, d: &mut Disk, into: bool, buf: u64, len: u32) -> Result<u32, u32> {
+        let (dci, ring) = if into { (d.dci_in, &mut d.ring_in) } else { (d.dci_out, &mut d.ring_out) };
         let at = ring.push(Trb::new(ring::TYPE_NORMAL, buf, len, 1 << 5 | 1 << 2));
-        wr(self.db + 4 * slot as u64, dci);
-        let t = self.wait(|t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)?;
-        (t.code() == 1 || t.code() == 13).then(|| len.saturating_sub(t.status & 0xFF_FFFF))
+        wr(self.db + 4 * d.slot as u64, dci);
+        let t = self.wait(|t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at);
+        if self.polls > SLOW_POLLS {
+            d.slow += 1;
+            if d.slow >= SLOW_MAX {
+                d.failed = true;
+            }
+        }
+        match t {
+            Some(t) if t.code() == 1 || t.code() == 13 => Ok(len.saturating_sub(t.status & 0xFF_FFFF)),
+            Some(t) => Err(t.code()),
+            None => Err(0),
+        }
+    }
+
+    /// After a stall on a bulk endpoint of `d`: the controller resets the
+    /// endpoint and starts again at the ring's next TRB, and the device
+    /// is told to clear its halt. False if any of it failed.
+    fn unstall(&mut self, d: &mut Disk, into: bool) -> bool {
+        let (dci, next, addr) = if into {
+            (d.dci_in, d.ring_in.next(), 0x80 | ((d.dci_in - 1) / 2))
+        } else {
+            (d.dci_out, d.ring_out.next(), d.dci_out / 2)
+        };
+        let target = d.slot << 24 | dci << 16;
+        self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
+            && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, next, 0, target)).is_some()
+            && self.control(&mut d.ep0, d.slot, setup(0x02, 1, 0, addr as u16, 0), None)
     }
 
     /// SCSI command `cdb` on disk `d`, with `data` (read from the disk,
@@ -425,17 +476,40 @@ impl Xhci {
             core::ptr::copy_nonoverlapping(cbw.as_ptr(), (d.page + CBW_AT) as *mut u8, cbw.len());
             core::ptr::write_bytes((d.page + CSW_AT) as *mut u8, 0, msc::CSW_LEN);
         }
+        // A device may stall the data (a sector it cannot read) or the
+        // status: the endpoint is cleared and the status read (again).
         let ok = 'x: {
-            if self.bulk(d.slot, d.dci_out, &mut d.ring_out, d.page + CBW_AT, msc::CBW_LEN as u32).is_none() {
+            if self.bulk(d, false, d.page + CBW_AT, msc::CBW_LEN as u32).is_err() {
                 break 'x false;
             }
+            let mut short = false;
             if len > 0 {
-                let (dci, ring) = if into { (d.dci_in, &mut d.ring_in) } else { (d.dci_out, &mut d.ring_out) };
-                if self.bulk(d.slot, dci, ring, d.page + DATA_AT, len) != Some(len) {
-                    break 'x false;
+                match self.bulk(d, into, d.page + DATA_AT, len) {
+                    Ok(n) => short = n != len,
+                    Err(STALL) if self.unstall(d, into) => short = true,
+                    Err(_) => break 'x false,
                 }
             }
-            self.bulk(d.slot, d.dci_in, &mut d.ring_in, d.page + CSW_AT, msc::CSW_LEN as u32) == Some(msc::CSW_LEN as u32)
+            let csw = match self.bulk(d, true, d.page + CSW_AT, msc::CSW_LEN as u32) {
+                Err(STALL) if self.unstall(d, true) => self.bulk(d, true, d.page + CSW_AT, msc::CSW_LEN as u32),
+                r => r,
+            };
+            if csw != Ok(msc::CSW_LEN as u32) {
+                break 'x false;
+            }
+            // Fewer bytes than asked: the command failed, whatever the
+            // status says.
+            if short {
+                let tag = d.tag;
+                return match msc::csw(unsafe { core::slice::from_raw_parts((d.page + CSW_AT) as *const u8, msc::CSW_LEN) }, tag) {
+                    msc::Status::Lost => {
+                        d.failed = true;
+                        Err(())
+                    }
+                    _ => Err(()),
+                };
+            }
+            !d.failed
         };
         let csw = unsafe { core::slice::from_raw_parts((d.page + CSW_AT) as *const u8, msc::CSW_LEN) };
         match (ok, msc::csw(csw, d.tag)) {
@@ -542,7 +616,16 @@ impl Xhci {
             return self.hub(frames, at, slot, &mut ep0, input, buf, found);
         }
         if iface.class == Class::Storage {
-            return self.disk(frames, at, slot, iface, input, found);
+            // Devices that are not disks as they say cost time at boot:
+            // after a few, no more are looked at.
+            if self.bad_probes >= BAD_PROBES_MAX {
+                return None;
+            }
+            let kept = self.disk(frames, at, slot, iface, input, ep0, found);
+            if kept.is_none() {
+                self.bad_probes += 1;
+            }
+            return kept;
         }
         let (num, mps, interval) = iface.endpoint?;
         // Boot protocol, and reports only when something changes.

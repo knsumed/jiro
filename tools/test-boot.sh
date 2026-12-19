@@ -1219,6 +1219,23 @@ for kind in sata nvme; do
     echo "FAIL [installed-$kind] unexpected panic"; ok=0
   fi
 done
+# usb-files: jiro's files on a USB disk, with no other disk. usb-damaged:
+# the same USB disk, and a SATA disk whose jfs file table is damaged:
+# jiro does not take the USB disk in its place.
+usb_files="-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/usb-files.img -device usb-storage,drive=ud"
+cp build/jiro-disk.img build/usb-files.img
+# shellcheck disable=SC2046,SC2086
+BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/jiro.img usb-files $(keys "ls")
+serial_has usb-files "disk: 16 MiB, 61 files, on usb0"
+serial_has usb-files ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+cp build/jiro-disk.img build/damaged.img
+printf 'z' | dd of=build/damaged.img bs=1 seek=1023 conv=notrunc status=none
+# shellcheck disable=SC2046,SC2086
+BOOT_DISK=none BOOT_EXTRA="$(sata_disk build/damaged.img) $usb_files" boot build/jiro.img usb-damaged $(keys "ls")
+serial_has usb-damaged "disk: damaged file table - files are kept in memory only"
+if grep -q "on usb0" build/usb-damaged.serial; then echo "FAIL [usb-damaged] the USB disk was taken"; ok=0
+else echo "PASS [usb-damaged] the USB disk was not taken"; fi
+
 # install-usb: jiro started from its USB stick puts itself on a USB disk.
 # The stick is not offered (it holds jiro's ISO); the USB disk is. Then
 # jiro starts from the USB disk, and a file written there stays.

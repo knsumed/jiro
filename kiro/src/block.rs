@@ -43,6 +43,11 @@ impl Blk {
         }
     }
 
+    /// A disk that can be plugged in by anyone near the PC (USB).
+    pub fn removable(&self) -> bool {
+        matches!(self, Blk::Usb(_))
+    }
+
     /// Its name in the logs and the settings.
     pub fn name(&self) -> &'static str {
         match self {

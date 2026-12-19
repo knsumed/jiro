@@ -184,3 +184,21 @@ mod sticks {
         assert_eq!(model(&[0; 4], &mut out), 0);
     }
 }
+
+mod rings {
+    use super::super::ring::*;
+
+    #[test]
+    fn where_a_ring_starts_again() {
+        let mut mem = vec![Trb::default(); LEN];
+        let phys = 0x10_0000;
+        let mut r = unsafe { Ring::new(mem.as_mut_ptr(), phys) };
+        assert_eq!(r.next(), phys | 1);
+        let at = r.push(Trb::new(TYPE_NORMAL, 0, 0, 0));
+        assert_eq!((at, r.next()), (phys, phys + 16 | 1));
+        for _ in 1..LEN - 1 {
+            r.push(Trb::new(TYPE_NORMAL, 0, 0, 0));
+        }
+        assert_eq!(r.next(), phys, "round the link TRB: the cycle bit is 0");
+    }
+}
