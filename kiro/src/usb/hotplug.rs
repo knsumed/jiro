@@ -83,7 +83,7 @@ pub const CONNECTED: u32 = 1 << 0;
 pub const POWER: u32 = 1 << 9;
 /// The change bits, cleared by writing 1 to them.
 pub const CHANGES: u32 = 0x7F << 17;
-const CONNECT_CHANGE: u32 = 1 << 17;
+pub const CONNECT_CHANGE: u32 = 1 << 17;
 /// Wake bits, kept as they are.
 const WAKE: u32 = 0x7 << 25;
 
@@ -108,9 +108,21 @@ pub enum Action {
 /// devices on it.
 pub fn action(v: u32, has: bool) -> Action {
     match (v & CONNECTED != 0, has) {
-        (true, false) => Action::Attach,
+        // Only when something was plugged in: a device kiro did not take
+        // whose link or power changes is not looked at again and again.
+        (true, false) if v & CONNECT_CHANGE != 0 => Action::Attach,
         (false, true) => Action::Detach,
         (true, true) if v & CONNECT_CHANGE != 0 => Action::Again,
         _ => Action::Nothing,
+    }
+}
+
+/// How long (ms) a root port is left alone after `fails` attaches in a row
+/// did not work: a device that keeps failing, or plugs itself in again and
+/// again, costs a few tries, then less and less often.
+pub fn backoff(fails: u32) -> u64 {
+    match fails {
+        0..=2 => 0,
+        n => 1000 << (n - 1).min(8),
     }
 }

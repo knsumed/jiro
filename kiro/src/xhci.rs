@@ -38,6 +38,16 @@ const SLOW_POLLS: u32 = 1000;
 const SLOW_MAX: u32 = 8;
 const BAD_PROBES_MAX: u32 = 2;
 const TYPE_DISABLE_SLOT: u32 = 10;
+/// Root ports whose failures are counted (others get no back-off).
+const MAX_PORTS: usize = 64;
+/// How long kiro waits for the controller or a device, at boot and for
+/// a disk; and for what is plugged in later, from the timer, where every
+/// wait stops everything else.
+const WAIT_MS: u32 = 500;
+const WAIT_HOT_MS: u32 = 100;
+/// Pages kept because the controller did not say it was done with a
+/// slot: past this, nothing more is plugged in until reboot.
+const LEAK_MAX: u32 = 64;
 /// A transfer the endpoint stalled.
 const STALL: u32 = 6;
 /// Key repeat, as a PS/2 keyboard does it.
@@ -101,6 +111,13 @@ struct Xhci {
     slots: Slots,
     /// A root port changed: the timer looks at them.
     port_event: bool,
+    /// Something is being plugged in from the timer: shorter waits.
+    hot: bool,
+    /// Attaches in a row that failed on each root port, and until when
+    /// the port is left alone.
+    fails: [u32; MAX_PORTS],
+    quiet_until: [u64; MAX_PORTS],
+    leaked: u32,
 }
 
 static mut XHCI: Option<Xhci> = None;
@@ -151,6 +168,15 @@ pub struct Found {
     pub mice: u32,
     pub hubs: u32,
     pub disks: u32,
+}
+
+/// What a root port change came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Plugged {
+    Nothing,
+    Attached,
+    /// The port waits after failures; looked at again later.
+    Later,
 }
 
 /// Where a device is: the root port it is under, its route string and
@@ -276,6 +302,10 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         ports,
         slots: Slots::new(),
         port_event: false,
+        hot: false,
+        fails: [0; MAX_PORTS],
+        quiet_until: [0; MAX_PORTS],
+        leaked: 0,
     };
     let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
     for port in 1..=ports {
@@ -286,10 +316,19 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     for d in x.devices.iter_mut().flatten() {
         queue_report(&x.db, d);
     }
-    // What boot saw is done with: later changes are new.
+    // What boot saw is done with: later changes are new. A port with
+    // something on it that kiro has no slot for (plugged in while boot
+    // looked at the others, or not taken) keeps its connect change, so the
+    // timer looks at it once.
     for n in 1..=ports {
         let p = x.port(n);
-        wr(p, hotplug::ack(rd(p)));
+        let v = rd(p);
+        if v & hotplug::CONNECTED != 0 && x.slots.on_root(n).is_none() {
+            wr(p, hotplug::ack(v) & !hotplug::CONNECT_CHANGE);
+            x.port_event = true;
+        } else {
+            wr(p, hotplug::ack(v));
+        }
     }
     x.running = true;
     unsafe { *addr_of_mut!(XHCI) = Some(x) };
@@ -324,7 +363,7 @@ impl Xhci {
         let mut got = None;
         let mut any = false;
         let mut polls = 0;
-        until(500, || {
+        until(if self.hot { WAIT_HOT_MS } else { WAIT_MS }, || {
             polls += 1;
             while let Some(t) = self.events.next() {
                 if want(&t) {
@@ -348,8 +387,22 @@ impl Xhci {
     fn command(&mut self, trb: Trb) -> Option<Trb> {
         let at = self.commands.push(trb);
         wr(self.db, 0);
-        let t = self.wait(|t| t.kind() == ring::TYPE_COMMAND_DONE && t.param == at)?;
-        (t.code() == 1).then_some(t)
+        match self.wait(|t| t.kind() == ring::TYPE_COMMAND_DONE && t.param == at) {
+            Some(t) => (t.code() == 1).then_some(t),
+            None => {
+                self.abort();
+                None
+            }
+        }
+    }
+
+    /// Stops a command that did not end (Command Abort), so that it does
+    /// not end later, out of turn, and the next ones are not stuck behind
+    /// it. Its events are dropped by later waits.
+    fn abort(&mut self) {
+        let crcr = self.op + 0x18;
+        wr(crcr, 1 << 2);
+        until(WAIT_MS, || rd(crcr) & 1 << 3 == 0);
     }
 
     /// A control transfer on endpoint 0 of `slot`; `data` (address,
@@ -608,25 +661,42 @@ impl Xhci {
             }
         }
         let done = self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24)).is_some();
-        unsafe { write_volatile((self.dcbaa + 8 * slot as u64) as *mut u64, 0) };
+        // A slot the controller still has keeps its context where it was.
+        if done {
+            unsafe { write_volatile((self.dcbaa + 8 * slot as u64) as *mut u64, 0) };
+        }
+        let mut kept = 0;
         self.slots.release(slot, |p| {
             if done {
                 frames.free(p);
+            } else {
+                kept += 1;
             }
         });
+        self.leaked += kept;
     }
 
     /// Something was plugged into root port `n`, or taken out, or both:
-    /// from the timer.
-    fn port_changed(&mut self, frames: &mut FrameAllocator, n: u32) {
+    /// from the timer, at `now`. What came of it.
+    fn port_changed(&mut self, frames: &mut FrameAllocator, n: u32, now: u64) -> Plugged {
         let p = self.port(n);
         let v = rd(p);
         if v & hotplug::CHANGES == 0 {
-            return;
+            return Plugged::Nothing;
+        }
+        let action = hotplug::action(v, self.slots.on_root(n).is_some());
+        let k = n as usize - 1;
+        let attach = matches!(action, Action::Attach | Action::Again);
+        // A port that keeps failing waits its turn, its change kept for
+        // then; and after too many pages kept, nothing more is taken.
+        if attach && k < MAX_PORTS && now < self.quiet_until[k] && action == Action::Attach {
+            return Plugged::Later;
         }
         wr(p, hotplug::ack(v));
+        if attach && self.leaked > LEAK_MAX {
+            return Plugged::Nothing;
+        }
         let mut log = crate::serial::Serial;
-        let action = hotplug::action(v, self.slots.on_root(n).is_some());
         if matches!(action, Action::Detach | Action::Again) {
             while let Some(slot) = self.slots.on_root(n) {
                 self.drop_slot(frames, slot);
@@ -636,8 +706,15 @@ impl Xhci {
         if matches!(action, Action::Attach | Action::Again) {
             let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
             let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
+            self.hot = true;
             if let Some(speed) = self.reset_root(n) {
                 let _ = self.attach(frames, At { root: n, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
+            }
+            self.hot = false;
+            if k < MAX_PORTS {
+                let taken = found.keyboards + found.mice + found.hubs > 0;
+                self.fails[k] = if taken { 0 } else { self.fails[k].saturating_add(1) };
+                self.quiet_until[k] = now + hotplug::backoff(self.fails[k]);
             }
             for (i, d) in self.devices.iter_mut().enumerate() {
                 if let (false, Some(d)) = (before[i], d.as_mut()) {
@@ -645,7 +722,9 @@ impl Xhci {
                 }
             }
             let _ = writeln!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", n, found.keyboards, found.mice, found.hubs);
+            return Plugged::Attached;
         }
+        Plugged::Nothing
     }
 
     fn attach_slot(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, found: &mut Found) -> Option<()> {
@@ -927,7 +1006,15 @@ pub fn tick(now: u64) {
         x.port_event = false;
         let frames = crate::process::frames();
         for n in 1..=x.ports {
-            x.port_changed(frames, n);
+            match x.port_changed(frames, n, now) {
+                Plugged::Nothing => {}
+                // One device plugged in a tick: the others at the next.
+                Plugged::Attached => {
+                    x.port_event = true;
+                    break;
+                }
+                Plugged::Later => x.port_event = true,
+            }
         }
     }
     for d in x.devices.iter_mut().flatten() {

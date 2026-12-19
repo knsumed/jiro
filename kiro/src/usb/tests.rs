@@ -242,9 +242,28 @@ mod hotplugs {
     #[test]
     fn what_a_port_asks_for() {
         assert_eq!(action(CONNECTED | 1 << 17, false), Action::Attach);
+        // A device kiro did not take, whose link or power changed: not
+        // looked at again until it is plugged in again.
+        assert_eq!(action(CONNECTED | 1 << 22, false), Action::Nothing);
+        assert_eq!(action(CONNECTED | 1 << 20, false), Action::Nothing);
         assert_eq!(action(1 << 17, true), Action::Detach);
         assert_eq!(action(CONNECTED | 1 << 17, true), Action::Again);
         assert_eq!(action(CONNECTED | 1 << 21, true), Action::Nothing, "only its reset ended");
         assert_eq!(action(0, false), Action::Nothing);
+    }
+}
+
+mod backoffs {
+    use super::super::hotplug::*;
+
+    #[test]
+    fn a_port_that_keeps_failing_waits_longer() {
+        assert_eq!(backoff(0), 0);
+        assert_eq!(backoff(1), 0);
+        assert_eq!(backoff(2), 0, "two tries are free");
+        assert_eq!(backoff(3), 4_000);
+        assert_eq!(backoff(4), 8_000);
+        assert_eq!(backoff(9), 256_000);
+        assert_eq!(backoff(200), 256_000, "at most about four minutes");
     }
 }
