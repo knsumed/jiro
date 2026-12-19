@@ -222,6 +222,12 @@ fn queue_report(db: &u64, d: &mut Device) {
     wr(db + 4 * d.slot as u64, d.dci);
 }
 
+/// Clears the first `n` bytes of `buf`, so that a device that sends fewer
+/// than asked leaves zeros, not what an earlier read left.
+fn clear(buf: u64, n: usize) {
+    unsafe { core::ptr::write_bytes(buf as *mut u8, 0, n) };
+}
+
 /// A setup packet: request type, request, value, index, length.
 fn setup(kind: u8, request: u8, value: u16, index: u16, len: u16) -> u64 {
     kind as u64 | (request as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (len as u64) << 48
@@ -339,6 +345,7 @@ impl Xhci {
         let buf = page(frames)?;
         // A full-speed device says how big its endpoint 0 packets are in
         // the first 8 bytes of its device descriptor.
+        clear(buf, 8);
         if speed == hub::FULL && self.control(&mut ep0, slot, setup(0x80, 6, 0x0100, 0, 8), Some((buf, 8))) {
             let got = unsafe { read_volatile((buf + 7) as *const u8) } as u32;
             if got != mps0 && matches!(got, 16 | 32 | 64) {
@@ -354,6 +361,7 @@ impl Xhci {
         }
 
         // The configuration descriptor, with its interfaces and endpoints.
+        clear(buf, 255);
         if !self.control(&mut ep0, slot, setup(0x80, 6, 0x0200, 0, 255), Some((buf, 255))) {
             return None;
         }
@@ -362,7 +370,8 @@ impl Xhci {
         if !self.control(&mut ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;
         }
-        if iface.class == Class::Hub {
+        // A USB 3 hub's ports say other things: its USB 2 half is used.
+        if iface.class == Class::Hub && speed < hub::SUPER {
             return self.hub(frames, at, slot, &mut ep0, input, buf, found);
         }
         let (num, mps, interval) = iface.endpoint?;
@@ -413,6 +422,11 @@ impl Xhci {
     /// its ports, and attaches what is plugged into them.
     #[allow(clippy::too_many_arguments)]
     fn hub(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, ep0: &mut Ring, input: u64, buf: u64, found: &mut Found) -> Option<()> {
+        // A hub on the last tier has no port a route can name.
+        if at.depth >= hub::MAX_DEPTH {
+            return None;
+        }
+        clear(buf, 9);
         if !self.control(ep0, slot, setup(0xA0, 6, 0x2900, 0, 9), Some((buf, 9))) {
             return None;
         }
@@ -431,28 +445,42 @@ impl Xhci {
         }
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
 
+        // A request the hub does not finish leaves endpoint 0 stuck: the
+        // hub is given up at the first one.
         for port in 1..=info.ports as u16 {
-            self.control(ep0, slot, setup(0x23, 3, hub::PORT_POWER, port, 0), None);
+            if !self.control(ep0, slot, setup(0x23, 3, hub::PORT_POWER, port, 0), None) {
+                return None;
+            }
         }
         delay(info.power_ms.clamp(20, 500) + 100);
         let status = |x: &mut Self, ep0: &mut Ring, port: u16| -> Option<u16> {
+            clear(buf, 4);
             x.control(ep0, slot, setup(0xA3, 0, 0, port, 4), Some((buf, 4)))
                 .then(|| unsafe { read_volatile(buf as *const u16) })
         };
         for port in 1..=info.ports {
             let p = port as u16;
-            if status(self, ep0, p).is_none_or(|s| s & hub::CONNECTED == 0) {
+            if status(self, ep0, p)? & hub::CONNECTED == 0 {
                 continue;
             }
-            self.control(ep0, slot, setup(0x23, 3, hub::PORT_RESET, p, 0), None);
+            if !self.control(ep0, slot, setup(0x23, 3, hub::PORT_RESET, p, 0), None) {
+                return None;
+            }
+            // Up to 200 ms for the reset to end.
             let mut now = 0;
-            until(200, || {
-                now = status(self, ep0, p).unwrap_or(0);
-                now & hub::RESETTING == 0 && now & hub::ENABLED != 0
-            });
-            self.control(ep0, slot, setup(0x23, 1, hub::C_PORT_RESET, p, 0), None);
-            self.control(ep0, slot, setup(0x23, 1, hub::C_PORT_CONNECTION, p, 0), None);
-            if now & hub::ENABLED == 0 {
+            for _ in 0..20 {
+                delay(10);
+                now = status(self, ep0, p)?;
+                if now & hub::RESETTING == 0 && now & hub::ENABLED != 0 {
+                    break;
+                }
+            }
+            for change in [hub::C_PORT_RESET, hub::C_PORT_CONNECTION] {
+                if !self.control(ep0, slot, setup(0x23, 1, change, p, 0), None) {
+                    return None;
+                }
+            }
+            if now & hub::RESETTING != 0 || now & hub::ENABLED == 0 {
                 continue;
             }
             delay(10);

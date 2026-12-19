@@ -62,7 +62,8 @@ pub fn interface(desc: &[u8]) -> Option<(u8, Interface)> {
             4 if len >= 9 => break,
             5 if len >= 7 => {
                 if let Some(f) = found.as_mut().filter(|f| f.endpoint.is_none()) {
-                    if desc[at + 2] & 0x80 != 0 && desc[at + 3] & 3 == 3 {
+                    // IN, interrupt, and not endpoint 0 (the control one).
+                    if desc[at + 2] & 0x80 != 0 && desc[at + 2] & 0xF != 0 && desc[at + 3] & 3 == 3 {
                         let mps = (desc[at + 4] as u32 | (desc[at + 5] as u32) << 8) & 0x7FF;
                         f.endpoint = Some((desc[at + 2] & 0xF, mps, desc[at + 6]));
                     }

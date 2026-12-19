@@ -64,6 +64,13 @@ mod hubs {
     }
 
     #[test]
+    fn endpoint_0_is_not_an_interrupt_endpoint() {
+        let mut d = config((3, 1, 1));
+        d[20] = 0x80; // IN endpoint 0
+        assert_eq!(interface(&d).unwrap().1.endpoint, None);
+    }
+
+    #[test]
     fn speeds_of_hub_ports() {
         assert_eq!(port_speed(CONNECTED | ENABLED | 1 << 9), LOW);
         assert_eq!(port_speed(CONNECTED | ENABLED | 1 << 10), HIGH);
