@@ -1,6 +1,6 @@
 //! Devices that come and go after boot: what each slot of the controller
-//! holds (the root port it is under, the pages it was given), and what a
-//! change on a root port asks for.
+//! holds (where it is, the pages it was given), and what a change on a
+//! root port or a hub's port asks for.
 
 /// Slots kiro uses (the controller is told no more).
 pub const MAX_SLOTS: usize = 16;
@@ -11,11 +11,14 @@ pub const MAX_PAGES: usize = 10;
 struct Entry {
     /// 0: the slot is free.
     root: u32,
+    /// Its route string and tier under the root port.
+    route: u32,
+    depth: u32,
     pages: [u64; MAX_PAGES],
     n: usize,
 }
 
-const FREE: Entry = Entry { root: 0, pages: [0; MAX_PAGES], n: 0 };
+const FREE: Entry = Entry { root: 0, route: 0, depth: 0, pages: [0; MAX_PAGES], n: 0 };
 
 pub struct Slots {
     e: [Entry; MAX_SLOTS],
@@ -36,12 +39,13 @@ impl Slots {
         self.e.get_mut((slot as usize).checked_sub(1)?)
     }
 
-    /// Slot `slot` (1 to `MAX_SLOTS`) is now used, under root port `root`.
-    /// False if it cannot be, or already is.
-    pub fn take(&mut self, slot: u32, root: u32) -> bool {
+    /// Slot `slot` (1 to `MAX_SLOTS`) is now used, under root port `root`
+    /// at `route`, `depth` tiers down. False if it cannot be, or already
+    /// is.
+    pub fn take(&mut self, slot: u32, root: u32, route: u32, depth: u32) -> bool {
         match self.entry(slot) {
             Some(e) if e.root == 0 && root != 0 => {
-                *e = Entry { root, ..FREE };
+                *e = Entry { root, route, depth, ..FREE };
                 true
             }
             _ => false,
@@ -65,6 +69,17 @@ impl Slots {
     pub fn on_root(&self, root: u32) -> Option<u32> {
         (root != 0).then_some(())?;
         self.e.iter().position(|e| e.root == root).map(|i| i as u32 + 1)
+    }
+
+    /// A slot used on the port at `route`, `depth` tiers under root port
+    /// `root`, or further down behind it, if there is one.
+    pub fn under(&self, root: u32, route: u32, depth: u32) -> Option<u32> {
+        (root != 0 && (1..=crate::usb::hub::MAX_DEPTH).contains(&depth)).then_some(())?;
+        let mask = (1u32 << (4 * depth)) - 1;
+        self.e
+            .iter()
+            .position(|e| e.root == root && e.depth >= depth && e.route & mask == route)
+            .map(|i| i as u32 + 1)
     }
 
     /// Frees slot `slot`: `free` gets each of its pages.
@@ -125,4 +140,20 @@ pub fn backoff(fails: u32) -> u64 {
         0..=2 => 0,
         n => 1000 << (n - 1).min(8),
     }
+}
+
+/// The ports of a hub (1 to `ports`) that its status change report says
+/// changed, one bit each (bit 0, the hub itself, and bits past its ports
+/// left out).
+pub fn hub_changed(report: &[u8], ports: u8) -> u16 {
+    let mut bits = report.first().copied().unwrap_or(0) as u16 | (report.get(1).copied().unwrap_or(0) as u16) << 8;
+    bits &= !1;
+    let all = ((1u32 << (ports.min(crate::usb::hub::MAX_PORTS) as u32 + 1)) - 1) as u16;
+    bits & all
+}
+
+/// The features to clear for a hub port whose wPortChange is `change`:
+/// C_PORT_CONNECTION to C_PORT_RESET (16 to 20), for each bit set.
+pub fn hub_acks(change: u16) -> impl Iterator<Item = u16> {
+    (0..5u16).filter(move |b| change & 1 << b != 0).map(|b| 16 + b)
 }

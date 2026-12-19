@@ -209,11 +209,11 @@ mod hotplugs {
     #[test]
     fn slots_and_their_pages() {
         let mut s = Slots::new();
-        assert!(s.take(3, 2));
-        assert!(!s.take(3, 2), "already used");
-        assert!(!s.take(0, 2) && !s.take(MAX_SLOTS as u32 + 1, 2), "no such slot");
-        assert!(!s.take(4, 0), "no root port 0");
-        assert!(s.take(MAX_SLOTS as u32, 5));
+        assert!(s.take(3, 2, 0, 0));
+        assert!(!s.take(3, 2, 0, 0), "already used");
+        assert!(!s.take(0, 2, 0, 0) && !s.take(MAX_SLOTS as u32 + 1, 2, 0, 0), "no such slot");
+        assert!(!s.take(4, 0, 0, 0), "no root port 0");
+        assert!(s.take(MAX_SLOTS as u32, 5, 0, 0));
         for p in 0..MAX_PAGES as u64 {
             assert!(s.page(3, 0x1000 * (p + 1)));
         }
@@ -226,7 +226,7 @@ mod hotplugs {
         assert_eq!(freed.len(), MAX_PAGES);
         assert_eq!(freed[0], 0x1000);
         assert_eq!(s.on_root(2), None);
-        assert!(s.take(3, 1), "free again");
+        assert!(s.take(3, 1, 0, 0), "free again");
         s.release(99, |_| panic!("no such slot"));
     }
 
@@ -265,5 +265,51 @@ mod backoffs {
         assert_eq!(backoff(4), 8_000);
         assert_eq!(backoff(9), 256_000);
         assert_eq!(backoff(200), 256_000, "at most about four minutes");
+    }
+}
+
+mod hub_hotplug {
+    use super::super::hotplug::*;
+
+    #[test]
+    fn what_is_behind_a_hub_port() {
+        let mut s = Slots::new();
+        // A hub on root port 5; on its port 2 a keyboard, on its port 3
+        // another hub with a mouse on its port 4.
+        assert!(s.take(1, 5, 0, 0));
+        assert!(s.take(2, 5, 0x2, 1));
+        assert!(s.take(3, 5, 0x3, 1));
+        assert!(s.take(4, 5, 0x43, 2));
+        assert!(s.take(5, 6, 0x2, 1), "another root port");
+        assert_eq!(s.under(5, 0x2, 1), Some(2));
+        assert_eq!(s.under(5, 0x1, 1), None);
+        // The hub on port 3 and the mouse behind it.
+        assert_eq!(s.under(5, 0x3, 1), Some(3));
+        s.release(3, |_| {});
+        assert_eq!(s.under(5, 0x3, 1), Some(4));
+        s.release(4, |_| {});
+        assert_eq!(s.under(5, 0x3, 1), None);
+        assert_eq!(s.under(5, 0, 0), None, "a root port is not a hub port");
+        assert_eq!(s.under(0, 0x2, 1), None);
+        assert_eq!(s.under(5, 0x2, 9), None, "past the tiers");
+    }
+
+    #[test]
+    fn which_hub_ports_changed() {
+        assert_eq!(hub_changed(&[0b0000_0100], 4), 0b100);
+        assert_eq!(hub_changed(&[0b0000_0001], 4), 0, "the hub itself");
+        assert_eq!(hub_changed(&[0xFF], 4), 0b1_1110, "past its ports");
+        assert_eq!(hub_changed(&[0xFF, 0xFF], 15), 0xFFFE);
+        assert_eq!(hub_changed(&[0xFF, 0xFF], 200), 0xFFFE);
+        assert_eq!(hub_changed(&[], 4), 0);
+        assert_eq!(hub_changed(&[0, 0x01], 8), 1 << 8);
+    }
+
+    #[test]
+    fn what_a_hub_port_change_clears() {
+        let v: Vec<u16> = hub_acks(0b1_0001).collect();
+        assert_eq!(v, [16, 20]);
+        assert_eq!(hub_acks(0xFFE0).count(), 0, "no such changes");
+        assert_eq!(hub_acks(0x1F).count(), 5);
     }
 }
