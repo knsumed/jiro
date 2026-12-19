@@ -1,0 +1,157 @@
+use super::*;
+
+fn identify(model: &str, lba28: u32, lba48: Option<u64>) -> [u16; 256] {
+    let mut w = [0u16; 256];
+    let mut m = [b' '; 40];
+    m[..model.len()].copy_from_slice(model.as_bytes());
+    for i in 0..20 {
+        w[27 + i] = u16::from_be_bytes([m[2 * i], m[2 * i + 1]]);
+    }
+    w[60] = lba28 as u16;
+    w[61] = (lba28 >> 16) as u16;
+    if let Some(n) = lba48 {
+        w[83] = 1 << 10;
+        for i in 0..4 {
+            w[100 + i] = (n >> (16 * i)) as u16;
+        }
+    }
+    w
+}
+
+#[test]
+fn ata_identity_with_and_without_48_bit_addresses() {
+    let (n, m) = ata_identity(&identify("QEMU HARDDISK", 131072, None));
+    assert_eq!(n, 131072);
+    assert_eq!(model_str(&m), "QEMU HARDDISK");
+    // 48-bit: the 28-bit words say at most 2^28 - 1.
+    let (n, _) = ata_identity(&identify("big", 0x0FFF_FFFF, Some(1 << 33)));
+    assert_eq!(n, 1 << 33);
+    assert_eq!(sectors32(n), u32::MAX, "a 4 TiB disk shows its first 2 TiB");
+    assert_eq!(sectors32(1000), 1000);
+}
+
+#[test]
+fn a_model_keeps_printable_ascii_only() {
+    let mut w = identify("ab", 1, None);
+    w[28] = 0x0A41; // a newline and 'A'
+    let (_, m) = ata_identity(&w);
+    assert_eq!(model_str(&m), "ab A");
+}
+
+mod ahci_ {
+    use super::super::ahci::*;
+
+    #[test]
+    fn only_sata_disks_with_their_link_up() {
+        assert!(port_is_disk(0x113, SATA_SIG));
+        assert!(!port_is_disk(0x113, 0xEB14_0101), "a CD drive");
+        assert!(!port_is_disk(0x000, 0xFFFF_FFFF), "nothing there");
+        assert!(!port_is_disk(0x101, SATA_SIG), "found but not talking");
+        assert!(!port_is_disk(0x613, SATA_SIG), "link asleep");
+    }
+
+    #[test]
+    fn a_read_fis() {
+        let f = h2d_fis(READ_DMA_EXT, 0x12_3456_789A, 1);
+        assert_eq!(f[..4], [0x27, 0x80, 0x25, 0]);
+        assert_eq!(f[4..8], [0x9A, 0x78, 0x56, 0x40]);
+        assert_eq!(f[8..11], [0x34, 0x12, 0]);
+        assert_eq!(f[12..14], [1, 0]);
+        let id = h2d_fis(IDENTIFY, 0, 0);
+        assert_eq!(id[7], 0, "IDENTIFY has no LBA");
+    }
+
+    #[test]
+    fn a_header_and_its_prd() {
+        let h = header(true, 0x1_2345_6500);
+        assert_eq!(h[0], 5 | 1 << 6 | 1 << 16);
+        assert_eq!((h[2], h[3]), (0x2345_6500, 1));
+        assert_eq!(header(false, 0x500)[0], 5 | 1 << 16);
+        assert_eq!(prd(0x800, 512), [0x800, 0, 0, 511]);
+    }
+
+    #[test]
+    fn the_page_holds_everything_aligned() {
+        assert_eq!(PAGE_CLB % 1024, 0);
+        assert_eq!(PAGE_FB % 256, 0);
+        assert_eq!(PAGE_TABLE % 128, 0);
+        assert!(PAGE_CLB + 32 <= PAGE_FB && PAGE_FB + 256 <= PAGE_TABLE);
+        assert!(PAGE_TABLE + 0x90 <= PAGE_BUF && PAGE_BUF + 512 <= 4096);
+    }
+}
+
+mod nvme_ {
+    use super::super::nvme::*;
+
+    #[test]
+    fn caps_from_qemus_cap() {
+        // QEMU: MQES 2047, CQR, TO 15, DSTRD 0, CSS NVM, MPSMIN 0.
+        let c = caps(0x0020_0000_0F01_07FF | 1 << 37);
+        assert_eq!(c, Caps { max_entries: 2048, stride: 0, timeout: 15, nvm: true, page_4k: true });
+        assert!(!caps(1 << 48).page_4k, "8 KiB pages at least");
+    }
+
+    #[test]
+    fn doorbells() {
+        assert_eq!(doorbell(0, 0, false), 0x1000);
+        assert_eq!(doorbell(0, 0, true), 0x1004);
+        assert_eq!(doorbell(0, 1, false), 0x1008);
+        assert_eq!(doorbell(2, 1, true), 0x1000 + 3 * 16);
+        assert_eq!(regs_len(0), 0x1010);
+    }
+
+    #[test]
+    fn commands() {
+        let e = rw(7, true, 1, 0x1_0000_0002, 0xABC000);
+        assert_eq!(e[0], 0x01 | 7 << 16);
+        assert_eq!((e[1], e[6], e[7]), (1, 0xABC000, 0));
+        assert_eq!((e[10], e[11], e[12]), (2, 1, 0));
+        assert_eq!(rw(1, false, 1, 0, 0)[0] & 0xFF, 0x02);
+        let i = identify(3, 1, 0, 0x5000);
+        assert_eq!((i[0], i[10]), (0x06 | 3 << 16, 1));
+        let cq = create_cq(4, 1, 16, 0x6000);
+        assert_eq!((cq[0] & 0xFF, cq[10], cq[11]), (0x05, 15 << 16 | 1, 1));
+        let sq = create_sq(5, 1, 16, 0x7000, 1);
+        assert_eq!((sq[0] & 0xFF, sq[10], sq[11]), (0x01, 15 << 16 | 1, 1 << 16 | 1));
+        assert_eq!(flush(6, 1)[..2], [6 << 16, 1]);
+    }
+
+    #[test]
+    fn completions_by_phase() {
+        assert_eq!(cqe_done(9 | 1 << 16, true), Some((9, 0)));
+        assert_eq!(cqe_done(9, true), None, "last round's entry");
+        assert_eq!(cqe_done(9, false), Some((9, 0)));
+        // Status: SCT 0, SC 0x80 (LBA out of range).
+        assert_eq!(cqe_done(2 | 1 << 16 | 0x80 << 17, true), Some((2, 0x80)));
+    }
+
+    fn ns(nsze: u64, flbas: u8, formats: &[(usize, u8)]) -> [u8; 4096] {
+        let mut p = [0u8; 4096];
+        p[0..8].copy_from_slice(&nsze.to_le_bytes());
+        p[26] = flbas;
+        for &(i, lbads) in formats {
+            p[128 + 4 * i + 2] = lbads;
+        }
+        p
+    }
+
+    #[test]
+    fn namespaces_of_512_byte_blocks_only() {
+        assert_eq!(ns_sectors(&ns(131072, 0, &[(0, 9)])), Some(131072));
+        assert_eq!(ns_sectors(&ns(131072, 1, &[(0, 9), (1, 12)])), None, "4 KiB blocks");
+        assert_eq!(ns_sectors(&ns(131072, 1, &[(0, 12), (1, 9)])), Some(131072));
+        assert_eq!(ns_sectors(&ns(0, 0, &[(0, 9)])), None, "no blocks");
+        // Format 17: the high bits of FLBAS (bits 5-6).
+        assert_eq!(ns_sectors(&ns(8, 1 | 1 << 5, &[(17, 9)])), Some(8));
+    }
+
+    #[test]
+    fn the_controllers_model() {
+        let mut p = [0u8; 4096];
+        p[24..38].copy_from_slice(b"QEMU NVMe Ctrl");
+        for b in &mut p[38..64] {
+            *b = b' ';
+        }
+        assert_eq!(super::super::model_str(&ctrl_model(&p)), "QEMU NVMe Ctrl");
+    }
+}

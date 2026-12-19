@@ -30,6 +30,7 @@ pub mod screen;
 pub mod sectors;
 pub mod services;
 pub mod settings;
+pub mod storage;
 pub mod sha256;
 pub mod taskbar;
 pub mod tls;

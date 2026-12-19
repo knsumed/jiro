@@ -65,6 +65,10 @@ boot() {
          cd) drives+=(-cdrom build/jiro.iso) ;;
          # disk: build/target.img, where the installer put jiro
          disk) drives+=(-drive format=raw,file=build/target.img,if=ide,index=1) ;;
+         # sata, nvme: build/target-sata.img behind an AHCI controller, or
+         # build/target-nvme.img as an NVMe disk
+         sata) drives+=($(sata_disk build/target-sata.img)) ;;
+         nvme) drives+=($(nvme_disk build/target-nvme.img)) ;;
          usb) drives+=(-device qemu-xhci -drive if=none,id=stick,format=raw,file=build/jiro.iso
                        -device usb-storage,drive=stick) ;;
        esac ;;
@@ -92,6 +96,11 @@ boot() {
     timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
+
+# sata_disk FILE, nvme_disk FILE: QEMU options for FILE as a SATA disk
+# (behind an AHCI controller) or as an NVMe disk.
+sata_disk() { echo "-drive if=none,id=sd,format=raw,file=$1 -device ahci,id=ahci -device ide-hd,drive=sd,bus=ahci.0"; }
+nvme_disk() { echo "-drive if=none,id=nd,format=raw,file=$1 -device nvme,serial=jiro0,drive=nd"; }
 
 # send KEYS...: QEMU monitor commands for boot's keys
 send() {
@@ -1164,6 +1173,39 @@ pixel installed-login 830 230 2a1a1a
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
 serial_has installed2 "kept"
+
+# install-sata, install-nvme: the same install from jiro.iso onto a SATA
+# disk (AHCI) and onto an NVMe disk, as most PCs have; then each starts
+# from its disk, and a file written there is still there at the next start.
+for kind in sata nvme; do
+  rm -f build/target-$kind.img && truncate -s 64M build/target-$kind.img
+done
+# shellcheck disable=SC2046,SC2086
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(sata_disk build/target-sata.img)" \
+  boot build/jiro.img install-sata tab right tab right right ret shot:install-sata-disk ret pause1 p a o tab $password tab $password \
+  ret pause3 pause30
+# shellcheck disable=SC2046,SC2086
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/target-nvme.img)" \
+  boot build/jiro.img install-nvme tab right tab right right ret shot:install-nvme-disk ret pause1 p a o tab $password tab $password \
+  ret pause3 pause30
+serial_has install-sata "installer: sata0, 64 MiB, QEMU HARDDISK"
+serial_has install-nvme "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
+for kind in sata nvme; do
+  serial_has install-$kind "installer: done"
+  # shellcheck disable=SC2046
+  BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind \
+    $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on $kind")
+  serial_has installed-$kind "files: on the disk"
+  serial_has installed-$kind "63 files (partition 2)"
+  serial_has installed-$kind "login: ok"
+  # shellcheck disable=SC2046
+  BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind-2 \
+    $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt") pause1 shot:installed-$kind
+  serial_has installed-$kind-2 "kept on $kind"
+  if grep -q "kiro panic\|^panic:" build/installed-$kind.serial build/installed-$kind-2.serial; then
+    echo "FAIL [installed-$kind] unexpected panic"; ok=0
+  fi
+done
 for s in install installed installed2; do
   if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done

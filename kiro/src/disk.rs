@@ -1,5 +1,5 @@
 //! The jiro file system at boot: jfs on the image jiro-boot loaded into
-//! memory (from a USB stick or a CD), or on the ATA disk, or, when there is
+//! memory (from a USB stick or a CD), or on the disk (NVMe, SATA or IDE), or, when there is
 //! no usable disk, on an empty RAM disk. In memory, files are lost at power
 //! off.
 
@@ -9,7 +9,7 @@ use jfs::{Disk, Error, Table, Volume, SECTOR};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{inside, MemRegion, IMAGE, PAGE};
 
-use crate::arch::ata::Ata;
+use crate::block::Blk;
 use kiro::sectors::{Cache, SLOTS};
 
 const RAM_FRAMES: usize = 128;
@@ -53,10 +53,10 @@ impl Image {
 }
 
 pub enum Drive {
-    Ata(Ata),
-    /// Part of the ATA disk: `sectors` sectors from `start` (the jfs
+    Whole(Blk),
+    /// Part of the disk: `sectors` sectors from `start` (the jfs
     /// partition of an installed jiro).
-    Part { ata: Ata, start: u32, sectors: u32 },
+    Part { blk: Blk, start: u32, sectors: u32 },
     Ram(RamDisk),
     Image(Image),
 }
@@ -78,7 +78,7 @@ fn in_part(start: u32, sectors: u32, lba: u32) -> Result<u32, Error> {
 impl Disk for Drive {
     fn sectors(&self) -> u32 {
         match self {
-            Drive::Ata(a) => a.sectors(),
+            Drive::Whole(d) => d.sectors(),
             Drive::Part { sectors, .. } => *sectors,
             Drive::Ram(_) => RAM_FRAMES as u32 * SECTORS_PER_FRAME,
             Drive::Image(i) => i.sectors,
@@ -87,8 +87,8 @@ impl Disk for Drive {
 
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => cached_read(a, lba, buf),
-            Drive::Part { ata, start, sectors } => cached_read(ata, in_part(*start, *sectors, lba)?, buf),
+            Drive::Whole(d) => cached_read(d, lba, buf),
+            Drive::Part { blk, start, sectors } => cached_read(blk, in_part(*start, *sectors, lba)?, buf),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
@@ -104,8 +104,8 @@ impl Disk for Drive {
 
     fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) => cached_write(a, lba, buf),
-            Drive::Part { ata, start, sectors } => cached_write(ata, in_part(*start, *sectors, lba)?, buf),
+            Drive::Whole(d) => cached_write(d, lba, buf),
+            Drive::Part { blk, start, sectors } => cached_write(blk, in_part(*start, *sectors, lba)?, buf),
             Drive::Ram(r) => {
                 let p = r.at(lba)?;
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
@@ -121,14 +121,14 @@ impl Disk for Drive {
 
     fn flush(&mut self) -> Result<(), Error> {
         match self {
-            Drive::Ata(a) | Drive::Part { ata: a, .. } => a.flush().map_err(|_| Error::Io),
+            Drive::Whole(d) | Drive::Part { blk: d, .. } => d.flush().map_err(|_| Error::Io),
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
         }
     }
 }
 
-/// The ATA disk's sectors read lately (kiro has one ATA disk): reading a
-/// sector by PIO costs much more than a copy, and programs read their files
+/// The disk's sectors read lately (kiro uses one disk): reading a sector
+/// from it costs much more than a copy, and programs read their files
 /// a page at a time, each read walking the path from the root again.
 static mut CACHE: Cache = Cache::new();
 /// Where the cached sectors' bytes live (identity-mapped frames; 0: none).
@@ -149,7 +149,7 @@ fn slot(s: usize) -> *mut u8 {
     (CACHE_AT.load(core::sync::atomic::Ordering::Relaxed) + (s * SECTOR) as u64) as *mut u8
 }
 
-fn cached_read(ata: &Ata, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+fn cached_read(disk: &Blk, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
     // SAFETY: kiro runs one task at a time and never switches in the middle
     // of a disk call; the slot is inside the cache's frames.
     let cache = unsafe { &mut *addr_of_mut!(CACHE) };
@@ -157,17 +157,17 @@ fn cached_read(ata: &Ata, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error>
         unsafe { core::ptr::copy_nonoverlapping(slot(s), buf.as_mut_ptr(), SECTOR) };
         return Ok(());
     }
-    ata.read(lba, buf).map_err(|_| Error::Io)?;
+    disk.read(lba, buf).map_err(|_| Error::Io)?;
     if let Some(s) = cache.take(lba) {
         unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
     }
     Ok(())
 }
 
-fn cached_write(ata: &Ata, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+fn cached_write(disk: &Blk, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
     // SAFETY: as in `cached_read`.
     let cache = unsafe { &mut *addr_of_mut!(CACHE) };
-    match ata.write(lba, buf) {
+    match disk.write(lba, buf) {
         Ok(()) => {
             if let Some(s) = cache.take(lba) {
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
@@ -280,13 +280,15 @@ pub fn files() -> &'static mut Files {
     unsafe { (*addr_of_mut!(VOLUME)).assume_init_mut() }
 }
 
-/// Mounts the image `files` (address, length) from jiro-boot, or else the
-/// ATA disk, or makes a RAM disk with the standard folders. The image must
+/// Mounts the image `files` (address, length) from jiro-boot, or else
+/// `disk` (NVMe, SATA or ATA), or makes a RAM disk with the standard
+/// folders. The image must
 /// end below `limit` (where kiro's map ends) and lie inside one region the
 /// map marks as the boot image.
 pub fn mount(
     frames: &mut FrameAllocator,
     files: Option<(u64, u64)>,
+    disk: Option<crate::block::Blk>,
     map: &[MemRegion],
     limit: u64,
 ) -> (&'static mut Files, Mounted) {
@@ -307,11 +309,11 @@ pub fn mount(
         let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
         return (slot.write(volume), how);
     }
-    let (volume, how) = match Ata::detect() {
+    let (volume, how) = match disk {
         None => (ram(frames), Mounted::NoDisk),
-        Some(ata) => match Volume::mount(Drive::Ata(ata), table(frames)) {
+        Some(blk) => match Volume::mount(Drive::Whole(blk), table(frames)) {
             Ok(v) => (v, Mounted::Disk),
-            Err(Error::NotJfs) => match partition(ata) {
+            Err(Error::NotJfs) => match partition(blk) {
                 Some(part) => match Volume::mount(part, table(frames)) {
                     Ok(v) => (v, Mounted::Partition),
                     Err(Error::NotJfs) => (ram(frames), Mounted::NotJfs),
@@ -334,11 +336,11 @@ pub fn mount(
 }
 
 /// The jfs partition the disk's table names, if it has one.
-fn partition(ata: Ata) -> Option<Drive> {
+fn partition(blk: Blk) -> Option<Drive> {
     let mut sector0 = [0u8; SECTOR];
-    ata.read(0, &mut sector0).ok()?;
-    let (start, sectors) = kiro::mbr::find_jfs(&sector0, ata.sectors())?;
-    Some(Drive::Part { ata, start, sectors })
+    blk.read(0, &mut sector0).ok()?;
+    let (start, sectors) = kiro::mbr::find_jfs(&sector0, blk.sectors())?;
+    Some(Drive::Part { blk, start, sectors })
 }
 
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

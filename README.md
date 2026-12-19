@@ -83,7 +83,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![a Windows program on jiro (M23)](docs/m23-wine-window.png)
 
-- **M24** done: **Direct3D 11, through DXVK**. DXVK 3.1.1 (from Alpine, pinned with its checksum in `tools/dxvk.lock`) turns Direct3D 9 to 11 into Vulkan, and Mesa's lavapipe draws it on the CPU, in Wine on jiro. `tests/windows/d3d.c` compiles two HLSL shaders with Wine's d3dcompiler and draws a turning triangle in a window on jiro's desktop. A program jsh waits for (`run`) may bring one late window in front, once, while the terminal has the focus (Wine's windows come late); other late windows still open behind. Found on the way: DXVK 3.1 on lavapipe does not show a frame that is only cleared, with no draw, on Linux as on jiro; programs that draw are not affected. Not yet: Proton (Steam's Wine), Direct3D 12 (vkd3d-proton), 32-bit Windows programs, a real graphics card (all drawing is on the CPU, too slow for games). Next: M25.
+- **M24** done: **Direct3D 11, through DXVK**. DXVK 3.1.1 (from Alpine, pinned with its checksum in `tools/dxvk.lock`) turns Direct3D 9 to 11 into Vulkan, and Mesa's lavapipe draws it on the CPU, in Wine on jiro. `tests/windows/d3d.c` compiles two HLSL shaders with Wine's d3dcompiler and draws a turning triangle in a window on jiro's desktop. A program jsh waits for (`run`) may bring one late window in front, once, while the terminal has the focus (Wine's windows come late); other late windows still open behind. Found on the way: DXVK 3.1 on lavapipe does not show a frame that is only cleared, with no draw, on Linux as on jiro; programs that draw are not affected. Not yet: Proton (Steam's Wine), Direct3D 12 (vkd3d-proton), 32-bit Windows programs, a real graphics card (all drawing is on the CPU, too slow for games).
+- **M25** done: **SATA and NVMe disks**. Most PCs have no IDE disk: kiro now drives a SATA disk behind an AHCI controller and an NVMe disk, both polled, with a time limit on every wait, one sector at a time. It takes the first it finds: NVMe, then SATA, then IDE. The installer puts jiro on it and jiro starts from it; `tools/test-boot.sh` installs on each in QEMU, starts from it and finds a file written at the previous start. Settings › Drivers names the disk's driver. Not yet: NVMe disks whose blocks are 4 KiB (most come with 512-byte blocks), choosing among several disks, disks past 2 TiB (the first 2 TiB are used). Next: M26.
 
 ![Direct3D 11 on jiro (M24)](docs/m24-d3d11.png)
 
@@ -220,13 +221,13 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: USB hubs (plug the keyboard and mouse into the PC itself; the hub inside some keyboards is not used), NVMe and SATA disks, network, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: USB hubs (plug the keyboard and mouse into the PC itself; the hub inside some keyboards is not used), network cards other than Intel's e1000, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` session checks the USB keyboard and mouse with the PS/2 controller off.
 
 ## Installing jiro
 
-Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and an ATA (IDE) disk of 64 MiB or more on the primary channel, as slave; SATA (AHCI) and NVMe disks, which most PCs have, come later. It **erases the whole disk**. The × closes the installer and leaves jiro running from the stick.
+Start jiro from its USB stick (see above): the installer opens. It needs a UEFI PC, Secure Boot off, and a disk of 64 MiB or more: NVMe, SATA (AHCI) or IDE. With several, it takes the first NVMe disk, else the first SATA one. It **erases the whole disk**. The × closes the installer and leaves jiro running from the stick.
 
 1. **disk:** the disk jiro goes on.
 2. **account:** a name (a-z, 0-9, `_` and `-`, 16 at most, starting with a letter) and a password (1 to 64 characters), twice.

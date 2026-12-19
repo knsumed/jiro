@@ -30,17 +30,18 @@ pub struct Hardware {
     pub ps2_mouse: bool,
     pub usb: bool,
     pub usb_mice: u32,
-    pub ata: bool,
+    /// The disk's driver ("ATA", "AHCI", "NVMe"); "" with no disk.
+    pub disk_driver: &'static str,
     pub sound: bool,
     pub network: bool,
-    /// Where the files are: "ata0", "ata0, partition 2", "in memory".
+    /// Where the files are: "sata0", "nvme0, partition 2", "in memory".
     pub disk: &'static str,
     /// The account's name ("" with none).
     pub user: Name,
 }
 
 static mut HARDWARE: Hardware =
-    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, ata: false, sound: false, network: false, disk: "in memory", user: Name::EMPTY };
+    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, disk_driver: "", sound: false, network: false, disk: "in memory", user: Name::EMPTY };
 
 /// Called once at boot, when the devices are known.
 pub fn set_hardware(h: Hardware) {
@@ -217,7 +218,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         ("keyboard", if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
         ("mouse", if h.usb_mice > 0 { "USB HID" } else { "PS/2" }, h.ps2_mouse || h.usb_mice > 0),
         ("usb", "xHCI", h.usb),
-        ("disk", "ATA", h.ata),
+        ("disk", if h.disk_driver.is_empty() { "ATA" } else { h.disk_driver }, !h.disk_driver.is_empty()),
         ("sound", "AC'97", h.sound),
         ("network", "e1000", h.network),
         ("nvidia gpu", "", false),

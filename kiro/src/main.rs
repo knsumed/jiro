@@ -7,6 +7,9 @@ mod arch;
 mod console;
 mod cursor;
 mod disk;
+mod block;
+mod ahci;
+mod nvme;
 mod fb;
 mod panic_screen;
 mod process;
@@ -151,7 +154,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if high_frames > 0 {
         let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
     }
-    let (files, mounted) = disk::mount(&mut frames, extra.files, regions, limit);
+    process::init(frames, tables);
+    let blk = block::detect(process::frames(), regions);
+    let (files, mounted) = disk::mount(process::frames(), extra.files, blk, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
     let installed = matches!(mounted, disk::Mounted::Partition);
     let memory_only = " - files are kept in memory only";
@@ -176,7 +181,6 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if start == Start::Check {
         disk::check(&mut log);
     }
-    process::init(frames, tables);
     arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
     arch::idt::set_user_handler(0x80, arch::syscall64::int80_stub());
     let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a; Linux programs with syscall, i386 ones with int 0x80)");
@@ -218,13 +222,12 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         }
         // Started from the USB stick: the installer first.
         None if from_image => {
-            let ata = arch::ata::Ata::detect();
-            let _ = match ata {
-                Some(a) => writeln!(log, "installer: ata0, {} MiB, {}", a.sectors() / 2048, a.model()),
+            let _ = match blk {
+                Some(a) => writeln!(log, "installer: {}, {} MiB, {}", a.name(), a.sectors() / 2048, a.model()),
                 None => writeln!(log, "installer: no disk"),
             };
-            let target = ata.map(|a| kiro::installer::Target::new(a.sectors(), a.model()));
-            Some(ui::Gate::Installer(kiro::installer::Installer::new(target), ata))
+            let target = blk.map(|a| kiro::installer::Target::new(a.sectors(), a.model()));
+            Some(ui::Gate::Installer(kiro::installer::Installer::new(target), blk))
         }
         None => None,
     };
@@ -269,12 +272,21 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         ps2_mouse: graphics.1,
         usb: usb.is_some(),
         usb_mice: usb.as_ref().map_or(0, |f| f.mice as u32),
-        ata: matches!(mounted, disk::Mounted::Disk | disk::Mounted::Partition),
+        disk_driver: match blk {
+            Some(block::Blk::Ata(_)) => "ATA",
+            Some(block::Blk::Sata(_)) => "AHCI",
+            Some(block::Blk::Nvme(_)) => "NVMe",
+            None => "",
+        },
         sound: has_sound,
         network: net.is_some(),
         disk: match mounted {
-            disk::Mounted::Disk => "ata0",
-            disk::Mounted::Partition => "ata0, partition 2",
+            disk::Mounted::Disk => blk.map_or("?", |b| b.name()),
+            disk::Mounted::Partition => match blk.map(|b| b.name()) {
+                Some("sata0") => "sata0, partition 2",
+                Some("nvme0") => "nvme0, partition 2",
+                _ => "ata0, partition 2",
+            },
             _ => "in memory",
         },
         user,

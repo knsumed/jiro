@@ -28,7 +28,7 @@ use kiro::mouse::Decoder;
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 use crate::arch::{irq, outb, outw, ps2mouse};
-use crate::arch::ata::Ata;
+use crate::block::Blk;
 use crate::disk::{self, Drive};
 use crate::compositor::{self, Pointer};
 use crate::{fb, process, rtc, sched, sound};
@@ -138,7 +138,7 @@ pub enum Gate {
     Login(Login, Option<Account>),
     /// jiro started from its USB stick: install it on `Ata`, or close
     /// the installer and use it as it is.
-    Installer(Installer, Option<Ata>),
+    Installer(Installer, Option<Blk>),
 }
 
 /// The install, once the account step is done.
@@ -1030,7 +1030,7 @@ fn refused(r: Refused) -> &'static str {
 
 /// Moves the install on, once step 3 is drawn.
 fn install_step(ui: &mut Ui) {
-    let Some(Gate::Installer(i, ata)) = &mut ui.gate else { return };
+    let Some(Gate::Installer(i, blk)) = &mut ui.gate else { return };
     // SAFETY: only poll, in jsh's task, uses RUN.
     let run = run();
     match run {
@@ -1056,14 +1056,14 @@ fn install_step(ui: &mut Ui) {
             crate::rng::bytes(&mut salt);
             let made = account::make(i.name(), i.password(), salt);
             i.clear_passwords();
-            let started = match (made, *ata) {
+            let started = match (made, *blk) {
                 // The table's memory is taken only for an install that goes.
-                (Ok(account), Some(ata)) => match disk::target_table() {
+                (Ok(account), Some(blk)) => match disk::target_table() {
                     Some(table) => {
-                        let n = ata.sectors();
+                        let n = blk.sectors();
                         let start = kiro::mbr::JFS_START;
-                        let target = Drive::Part { ata, start, sectors: n.saturating_sub(start) };
-                        install::Job::new(Drive::Ata(ata), target, table, account, disk::files()).map_err(refused)
+                        let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };
+                        install::Job::new(Drive::Whole(blk), target, table, account, disk::files()).map_err(refused)
                     }
                     None => Err("no memory for the new disk"),
                 },
