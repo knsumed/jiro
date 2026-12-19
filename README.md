@@ -93,6 +93,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M26** done: **the installer's disk is chosen**. The disk step lists every disk kiro found (up to four: NVMe, SATA, IDE) with its size and model; Up, Down, Tab or a click choose one, the first is chosen at the start, and a disk too small cannot be chosen to go on. The boot test puts an NVMe disk and a SATA disk in QEMU, chooses the SATA one, and checks that the NVMe disk is left as it was. Next: M27.
 
+![Choosing the disk in the installer (M26)](docs/m26-disk-choice.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.

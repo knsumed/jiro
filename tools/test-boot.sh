@@ -1225,7 +1225,8 @@ BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.im
 serial_has install-choice "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
 serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
-pixel install-choice-disk 470 340 b39a8e
+pixel install-choice-disk 462 330 b39a8e
+pixel install-choice-disk 462 300 000000
 if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not jiro" and not any(d[8:]) else 1)'
 then echo "PASS [install-choice] the NVMe disk is left as it was"
 else echo "FAIL [install-choice] the NVMe disk was written to"; ok=0; fi
