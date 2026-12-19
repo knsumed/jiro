@@ -15,6 +15,7 @@ pub const TYPE_LINK: u32 = 6;
 pub const TYPE_ENABLE_SLOT: u32 = 9;
 pub const TYPE_ADDRESS_DEVICE: u32 = 11;
 pub const TYPE_CONFIGURE_ENDPOINT: u32 = 12;
+pub const TYPE_EVALUATE_CONTEXT: u32 = 13;
 pub const TYPE_TRANSFER_EVENT: u32 = 32;
 pub const TYPE_COMMAND_DONE: u32 = 33;
 pub const TYPE_PORT_CHANGE: u32 = 34;

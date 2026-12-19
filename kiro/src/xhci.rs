@@ -1,5 +1,6 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
-//! on the root ports (no hubs yet). The controller is set up at boot; then
+//! on the root ports or behind USB 2 hubs (found at boot; what is plugged
+//! into a hub later is not seen). The controller is set up at boot; then
 //! the timer reads its event ring every tick (no interrupts) and the reports
 //! become PS/2 scancodes and mouse packets in the usual queues
 //! (`kiro::usb::hid`), so jyu, jsh and the desktop need no change.
@@ -8,6 +9,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::usb::hub::{self, Class};
 use kiro::usb::{self, hid};
 use kiro::usb::ring::{self, Events, Ring, Trb};
 
@@ -19,14 +21,8 @@ const MAX_DEVICES: usize = 8;
 const REPEAT_AFTER: u64 = 500;
 const REPEAT_EVERY: u64 = 33;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Keyboard,
-    Mouse,
-}
-
 struct Device {
-    kind: Kind,
+    kind: Class,
     slot: u32,
     /// Device context index of the interrupt IN endpoint.
     dci: u32,
@@ -96,6 +92,18 @@ pub struct Found {
     pub ports: u32,
     pub keyboards: u32,
     pub mice: u32,
+    pub hubs: u32,
+}
+
+/// Where a device is: the root port it is under, its route string and
+/// tier (0 on a root port), its speed, and the TT it talks through.
+#[derive(Clone, Copy)]
+struct At {
+    root: u32,
+    route: u32,
+    depth: u32,
+    speed: u32,
+    tt: (u8, u8),
 }
 
 /// Finds the first xHCI controller, sets it up and the keyboards and mice
@@ -195,13 +203,10 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     delay(50);
 
     let mut x = Xhci { op, db, ir, ctx, commands, events, dcbaa, devices: [const { None }; MAX_DEVICES] };
-    let mut found = Found { ports, keyboards: 0, mice: 0 };
+    let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0 };
     for port in 1..=ports {
-        if let Some(kind) = x.attach(frames, port) {
-            match kind {
-                Kind::Keyboard => found.keyboards += 1,
-                Kind::Mouse => found.mice += 1,
-            }
+        if let Some(speed) = x.reset_root(port) {
+            x.attach(frames, At { root: port, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
         }
     }
     for d in x.devices.iter_mut().flatten() {
@@ -270,9 +275,8 @@ impl Xhci {
             .is_some_and(|t| t.code() == 1 || t.code() == 13)
     }
 
-    /// Resets port `n` if something is plugged in, addresses it, and keeps
-    /// it if it is a boot keyboard or mouse.
-    fn attach(&mut self, frames: &mut FrameAllocator, n: u32) -> Option<Kind> {
+    /// Resets root port `n` if something is plugged in; its speed.
+    fn reset_root(&mut self, n: u32) -> Option<u32> {
         let p = self.port(n);
         if rd(p) & 1 == 0 {
             return None;
@@ -290,7 +294,13 @@ impl Xhci {
                 return None;
             }
         }
-        let speed = (rd(p) >> 10) & 0xF;
+        Some((rd(p) >> 10) & 0xF)
+    }
+
+    /// Addresses the device at `at` (its port just reset), and keeps it if
+    /// it is a boot keyboard or mouse; a hub's devices are attached in turn.
+    fn attach(&mut self, frames: &mut FrameAllocator, at: At, found: &mut Found) -> Option<()> {
+        let speed = at.speed;
         let slot = self.command(Trb::new(ring::TYPE_ENABLE_SLOT, 0, 0, 0))?.slot();
         if slot == 0 || slot as usize > MAX_DEVICES * 2 {
             return None;
@@ -302,16 +312,21 @@ impl Xhci {
         let ep0_mem = page(frames)?;
         let mut ep0 = unsafe { Ring::new(ep0_mem as *mut Trb, ep0_mem) };
         let c = self.ctx;
-        let mps0: u32 = match speed {
-            4.. => 512,
-            3 => 64,
+        let mut mps0: u32 = match speed {
+            hub::SUPER.. => 512,
+            hub::HIGH => 64,
             _ => 8,
         };
+        // The slot context's first three words, with `entries` contexts.
+        let slot_ctx = |entries: u32| {
+            [at.route | speed << 20 | entries << 27, at.root << 16, at.tt.0 as u32 | (at.tt.1 as u32) << 8]
+        };
         unsafe {
-            let w = |at: u64, v: u32| write_volatile((input + at) as *mut u32, v);
+            let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
             w(4, 0b11); // add the slot and endpoint 0
-            w(c, speed << 20 | 1 << 27);
-            w(c + 4, n << 16);
+            for (i, v) in slot_ctx(1).into_iter().enumerate() {
+                w(c + 4 * i as u64, v);
+            }
             let ep = 2 * c;
             w(ep + 4, 3 << 1 | 4 << 3 | mps0 << 16);
             w(ep + 8, ep0.phys() as u32 | 1);
@@ -321,61 +336,56 @@ impl Xhci {
         self.command(Trb::new(ring::TYPE_ADDRESS_DEVICE, input, 0, slot << 24))?;
         delay(10);
 
-        // The configuration descriptor, with its interfaces and endpoints.
         let buf = page(frames)?;
+        // A full-speed device says how big its endpoint 0 packets are in
+        // the first 8 bytes of its device descriptor.
+        if speed == hub::FULL && self.control(&mut ep0, slot, setup(0x80, 6, 0x0100, 0, 8), Some((buf, 8))) {
+            let got = unsafe { read_volatile((buf + 7) as *const u8) } as u32;
+            if got != mps0 && matches!(got, 16 | 32 | 64) {
+                mps0 = got;
+                unsafe {
+                    core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
+                    let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
+                    w(4, 0b10);
+                    w(2 * c + 4, 3 << 1 | 4 << 3 | mps0 << 16);
+                }
+                self.command(Trb::new(ring::TYPE_EVALUATE_CONTEXT, input, 0, slot << 24))?;
+            }
+        }
+
+        // The configuration descriptor, with its interfaces and endpoints.
         if !self.control(&mut ep0, slot, setup(0x80, 6, 0x0200, 0, 255), Some((buf, 255))) {
             return None;
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
-        let total = (desc[2] as usize | (desc[3] as usize) << 8).min(255);
-        let config = desc[5];
-        let (mut kind, mut iface, mut ep) = (None, 0u8, None);
-        let mut at = 0;
-        while at + 2 <= total {
-            let len = desc[at] as usize;
-            if len < 2 || at + len > total {
-                break;
-            }
-            match desc[at + 1] {
-                4 if len >= 9 && kind.is_none() && desc[at + 5] == 3 && desc[at + 6] == 1 => {
-                    kind = match desc[at + 7] {
-                        1 => Some(Kind::Keyboard),
-                        2 => Some(Kind::Mouse),
-                        _ => None,
-                    };
-                    iface = desc[at + 2];
-                }
-                5 if len >= 7 && kind.is_some() && ep.is_none() && desc[at + 2] & 0x80 != 0 && desc[at + 3] & 3 == 3 => {
-                    let mps = (desc[at + 4] as u32 | (desc[at + 5] as u32) << 8) & 0x7FF;
-                    ep = Some((desc[at + 2] & 0xF, mps, desc[at + 6]));
-                }
-                _ => {}
-            }
-            at += len;
-        }
-        let kind = kind?;
-        let (num, mps, interval) = ep?;
+        let (config, iface) = hub::interface(desc)?;
         if !self.control(&mut ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;
         }
+        if iface.class == Class::Hub {
+            return self.hub(frames, at, slot, &mut ep0, input, buf, found);
+        }
+        let (num, mps, interval) = iface.endpoint?;
         // Boot protocol, and reports only when something changes.
-        self.control(&mut ep0, slot, setup(0x21, 0x0B, 0, iface as u16, 0), None);
-        self.control(&mut ep0, slot, setup(0x21, 0x0A, 0, iface as u16, 0), None);
+        let number = iface.number as u16;
+        self.control(&mut ep0, slot, setup(0x21, 0x0B, 0, number, 0), None);
+        self.control(&mut ep0, slot, setup(0x21, 0x0A, 0, number, 0), None);
 
         let dci = num as u32 * 2 + 1;
         let ring_mem = page(frames)?;
         let ring = unsafe { Ring::new(ring_mem as *mut Trb, ring_mem) };
         // xHCI intervals are 2^n x 125 us; full and low speed give frames.
         let xi = match speed {
-            3.. => (interval.clamp(1, 16) - 1) as u32,
+            hub::HIGH.. => (interval.clamp(1, 16) - 1) as u32,
             _ => (31 - ((interval.max(1) as u32) * 8).leading_zeros()).clamp(3, 10),
         };
         unsafe {
             core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
-            let w = |at: u64, v: u32| write_volatile((input + at) as *mut u32, v);
+            let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
             w(4, 1 | 1 << dci);
-            w(c, speed << 20 | dci << 27);
-            w(c + 4, n << 16);
+            for (i, v) in slot_ctx(dci).into_iter().enumerate() {
+                w(c + 4 * i as u64, v);
+            }
             let e = c * (dci as u64 + 1);
             w(e, xi << 16);
             w(e + 4, 3 << 1 | 7 << 3 | mps << 16);
@@ -385,20 +395,80 @@ impl Xhci {
         }
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
         let len = mps.clamp(3, 64);
+        let kind = iface.class;
         let d = Device { kind, slot, dci, ring, buf, len, prev: [0; 8], held: None, in_flight: usb::InFlight::default() };
         let free = self.devices.iter_mut().find(|d| d.is_none())?;
         *free = Some(d);
-        if kind == Kind::Mouse {
-            crate::ui::mouse_plugged();
+        match kind {
+            Class::Mouse => {
+                found.mice += 1;
+                crate::ui::mouse_plugged();
+            }
+            _ => found.keyboards += 1,
         }
-        Some(kind)
+        Some(())
+    }
+
+    /// A hub in `slot`, configured: tells the controller it is one, powers
+    /// its ports, and attaches what is plugged into them.
+    #[allow(clippy::too_many_arguments)]
+    fn hub(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, ep0: &mut Ring, input: u64, buf: u64, found: &mut Found) -> Option<()> {
+        if !self.control(ep0, slot, setup(0xA0, 6, 0x2900, 0, 9), Some((buf, 9))) {
+            return None;
+        }
+        let d = unsafe { core::slice::from_raw_parts(buf as *const u8, 9) };
+        let info = hub::hub_info(d)?;
+        found.hubs += 1;
+        let c = self.ctx;
+        unsafe {
+            core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
+            let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
+            w(4, 1);
+            w(c, at.route | at.speed << 20 | 1 << 26 | 1 << 27);
+            w(c + 4, at.root << 16 | (info.ports as u32) << 24);
+            let think = if at.speed == hub::HIGH { info.think << 16 } else { 0 };
+            w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8 | think);
+        }
+        self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
+
+        for port in 1..=info.ports as u16 {
+            self.control(ep0, slot, setup(0x23, 3, hub::PORT_POWER, port, 0), None);
+        }
+        delay(info.power_ms.clamp(20, 500) + 100);
+        let status = |x: &mut Self, ep0: &mut Ring, port: u16| -> Option<u16> {
+            x.control(ep0, slot, setup(0xA3, 0, 0, port, 4), Some((buf, 4)))
+                .then(|| unsafe { read_volatile(buf as *const u16) })
+        };
+        for port in 1..=info.ports {
+            let p = port as u16;
+            if status(self, ep0, p).is_none_or(|s| s & hub::CONNECTED == 0) {
+                continue;
+            }
+            self.control(ep0, slot, setup(0x23, 3, hub::PORT_RESET, p, 0), None);
+            let mut now = 0;
+            until(200, || {
+                now = status(self, ep0, p).unwrap_or(0);
+                now & hub::RESETTING == 0 && now & hub::ENABLED != 0
+            });
+            self.control(ep0, slot, setup(0x23, 1, hub::C_PORT_RESET, p, 0), None);
+            self.control(ep0, slot, setup(0x23, 1, hub::C_PORT_CONNECTION, p, 0), None);
+            if now & hub::ENABLED == 0 {
+                continue;
+            }
+            delay(10);
+            let Some(route) = hub::route(at.route, at.depth, port) else { continue };
+            let speed = hub::port_speed(now);
+            let tt = hub::tt(speed, at.speed, slot as u8, port, at.tt);
+            let _ = self.attach(frames, At { root: at.root, route, depth: at.depth + 1, speed, tt }, found);
+        }
+        Some(())
     }
 }
 
 /// Lets go of every key a keyboard had down: their breaks go to the
 /// queue, and nothing repeats.
 fn release(d: &mut Device) {
-    if d.kind == Kind::Keyboard {
+    if d.kind == Class::Keyboard {
         hid::keys(&d.prev, &[0; 8], &mut irq::push_scancode);
     }
     d.prev = [0; 8];
@@ -435,7 +505,7 @@ pub fn tick(now: u64) {
             let got = d.len.saturating_sub(t.status & 0xFF_FFFF) as usize;
             let report = unsafe { core::slice::from_raw_parts(d.buf as *const u8, got.min(8)) };
             match d.kind {
-                Kind::Keyboard if got >= 3 => {
+                Class::Keyboard if got >= 3 => {
                     let mut now_r = [0u8; 8];
                     now_r[..report.len()].copy_from_slice(report);
                     hid::keys(&d.prev, &now_r, &mut irq::push_scancode);
@@ -447,7 +517,7 @@ pub fn tick(now: u64) {
                     d.prev = now_r;
                     any = true;
                 }
-                Kind::Mouse if got >= 3 => {
+                Class::Mouse if got >= 3 => {
                     let (bytes, n) = hid::mouse(report, crate::arch::ps2mouse::four_bytes());
                     for &b in &bytes[..n] {
                         irq::push_mouse_byte(b);

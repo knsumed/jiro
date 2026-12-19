@@ -259,7 +259,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     };
     let usb = xhci::init(process::frames(), regions);
     let _ = match &usb {
-        Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice", f.ports, f.keyboards, f.mice),
+        Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice, {} hubs", f.ports, f.keyboards, f.mice, f.hubs),
         None => writeln!(log, "usb: none"),
     };
     let net = netdev::init(process::frames(), regions);

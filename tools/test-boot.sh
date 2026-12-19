@@ -450,9 +450,19 @@ done
 # shellcheck disable=SC2046
 BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse" BOOT_VGA=std \
   boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
-serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice"
+serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 0 hubs"
 serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-menu 200 319 181010
+
+# usb-hub: the keyboard and the mouse behind a hub, and the mouse behind a
+# second hub on that one.
+# shellcheck disable=SC2046
+BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=2 \
+  -device usb-kbd,bus=xhci.0,port=2.1 -device usb-hub,bus=xhci.0,port=2.3 -device usb-mouse,bus=xhci.0,port=2.3.4" \
+  BOOT_VGA=std boot build/jiro.img usb-hub $(keys "ls") $(mouse 40,780 click shot:usb-hub-menu)
+serial_has usb-hub "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 2 hubs"
+serial_has usb-hub ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+pixel usb-hub-menu 200 319 181010
 
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
 # "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA

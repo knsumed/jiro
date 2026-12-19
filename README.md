@@ -91,9 +91,13 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![The installer on an NVMe disk (M25)](docs/m25-nvme.png)
 
-- **M26** done: **the installer's disk is chosen**. The disk step lists every disk kiro found (up to four: NVMe, SATA, IDE) with its size and model; Up, Down, Tab or a click choose one, the first is chosen at the start, and a disk too small cannot be chosen to go on. The boot test puts an NVMe disk and a SATA disk in QEMU, chooses the SATA one, and checks that the NVMe disk is left as it was. Next: M27.
+- **M26** done: **the installer's disk is chosen**. The disk step lists every disk kiro found (up to four: NVMe, SATA, IDE) with its size and model; Up, Down, Tab or a click choose one, the first is chosen at the start, and a disk too small cannot be chosen to go on. The boot test puts an NVMe disk and a SATA disk in QEMU, chooses the SATA one, and checks that the NVMe disk is left as it was.
 
 ![Choosing the disk in the installer (M26)](docs/m26-disk-choice.png)
+
+- **M27** done: **USB hubs**. A keyboard or a mouse behind a hub (a USB 2 hub, the USB 2 half of a USB 3 hub, or the hub inside a keyboard) works, up to five hubs deep. kiro powers and resets the hub's ports at boot, gives each device its route, and a low or full speed device behind a high-speed hub talks through that hub's transaction translator. A device plugged into a hub after boot is not seen yet. The boot test puts the keyboard behind a hub and the mouse behind a second hub on that one, types and clicks. Next: M28.
+
+![The menu opened by a mouse behind two hubs (M27)](docs/m27-usb-hub.png)
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
@@ -228,9 +232,9 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: USB hubs (plug the keyboard and mouse into the PC itself; the hub inside some keyboards is not used), network cards other than Intel's e1000, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: a keyboard or mouse plugged into a USB hub after boot (plug it in before, or into the PC itself), network cards other than Intel's e1000, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
-`tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` session checks the USB keyboard and mouse with the PS/2 controller off.
+`tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 
 ## Installing jiro
 
