@@ -1220,12 +1220,12 @@ truncate -s 64M build/target-sata.img build/blank-nvme.img
 printf 'not jiro' | dd of=build/blank-nvme.img conv=notrunc status=none
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img) $(sata_disk build/target-sata.img)" \
-  boot build/jiro.img install-choice tab right tab right right ret pause1 down shot:install-choice ret pause1 \
+  boot build/jiro.img install-choice tab right tab right right ret pause1 down shot:install-choice-disk ret pause1 \
   p a o tab $password tab $password ret pause3 pause30
 serial_has install-choice "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
 serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
-pixel install-choice 470 340 b39a8e
+pixel install-choice-disk 470 340 b39a8e
 if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not jiro" and not any(d[8:]) else 1)'
 then echo "PASS [install-choice] the NVMe disk is left as it was"
 else echo "FAIL [install-choice] the NVMe disk was written to"; ok=0; fi
