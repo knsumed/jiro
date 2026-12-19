@@ -84,9 +84,12 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 ![a Windows program on jiro (M23)](docs/m23-wine-window.png)
 
 - **M24** done: **Direct3D 11, through DXVK**. DXVK 3.1.1 (from Alpine, pinned with its checksum in `tools/dxvk.lock`) turns Direct3D 9 to 11 into Vulkan, and Mesa's lavapipe draws it on the CPU, in Wine on jiro. `tests/windows/d3d.c` compiles two HLSL shaders with Wine's d3dcompiler and draws a turning triangle in a window on jiro's desktop. A program jsh waits for (`run`) may bring one late window in front, once, while the terminal has the focus (Wine's windows come late); other late windows still open behind. Found on the way: DXVK 3.1 on lavapipe does not show a frame that is only cleared, with no draw, on Linux as on jiro; programs that draw are not affected. Not yet: Proton (Steam's Wine), Direct3D 12 (vkd3d-proton), 32-bit Windows programs, a real graphics card (all drawing is on the CPU, too slow for games).
-- **M25** done: **SATA and NVMe disks**. Most PCs have no IDE disk: kiro now drives a SATA disk behind an AHCI controller and an NVMe disk, both polled, with a time limit on every wait, one sector at a time. It looks for them in that order (NVMe, then SATA, up to four, then IDE): the installer puts jiro on the first one, and jiro starts from whichever disk holds it. A disk that lets a command run past its time limit is no longer used; `tools/test-boot.sh` installs on each in QEMU, starts from it and finds a file written at the previous start. Settings › Drivers names the disk's driver. Not yet: NVMe disks whose blocks are 4 KiB or carry metadata (most come with plain 512-byte blocks), choosing the installer's disk among several, disks past 2 TiB (the first 2 TiB are used). Next: M26.
 
 ![Direct3D 11 on jiro (M24)](docs/m24-d3d11.png)
+
+- **M25** done: **SATA and NVMe disks**. Most PCs have no IDE disk: kiro now drives a SATA disk behind an AHCI controller and an NVMe disk, both polled, with a time limit on every wait, one sector at a time. It looks for them in that order (NVMe, then SATA, up to four, then IDE): the installer puts jiro on the first one, and jiro starts from whichever disk holds it. A disk that lets a command run past its time limit is no longer used; `tools/test-boot.sh` installs on each in QEMU, starts from it and finds a file written at the previous start. Settings › Drivers names the disk's driver. Not yet: NVMe disks whose blocks are 4 KiB or carry metadata (most come with plain 512-byte blocks), choosing the installer's disk among several, disks past 2 TiB (the first 2 TiB are used). Next: M26.
+
+![The installer on an NVMe disk (M25)](docs/m25-nvme.png)
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 

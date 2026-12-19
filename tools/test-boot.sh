@@ -1206,6 +1206,11 @@ for kind in sata nvme; do
     echo "FAIL [installed-$kind] unexpected panic"; ok=0
   fi
 done
+# installed-mixed: jiro on the SATA disk, and a blank NVMe disk too, which
+# is looked at first: jiro starts from the disk that holds it.
+rm -f build/blank-nvme.img && truncate -s 64M build/blank-nvme.img
+BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/jiro.img installed-mixed
+serial_has installed-mixed "(partition 2), on sata0"
 for s in install installed installed2; do
   if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
