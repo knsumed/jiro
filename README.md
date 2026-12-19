@@ -103,9 +103,13 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![jsh on the igb card (M28)](docs/m28-igb.png)
 
-- **M29** done: **USB disks**. USB sticks and disks (mass storage, bulk-only transport, SCSI commands, 512-byte sectors) are disks like the others, named usb0 and usb1: jiro's files can be on one, and the installer puts jiro on one, so jiro can run installed from a USB disk. The installer no longer offers the stick jiro was started from (it holds jiro's ISO). While a USB disk is read, the keyboard and mouse keep working. The boot test starts jiro from its USB stick with a blank USB disk plugged in too, checks that only the disk is offered, installs, then starts jiro from the USB disk twice and finds the file written there. Next: M30.
+- **M29** done: **USB disks**. USB sticks and disks (mass storage, bulk-only transport, SCSI commands, 512-byte sectors) are disks like the others, named usb0 and usb1: jiro's files can be on one, and the installer puts jiro on one, so jiro can run installed from a USB disk. The installer no longer offers the stick jiro was started from (it holds jiro's ISO). While a USB disk is read, the keyboard and mouse keep working. The boot test starts jiro from its USB stick with a blank USB disk plugged in too, checks that only the disk is offered, installs, then starts jiro from the USB disk twice and finds the file written there.
 
 ![The installer offers the USB disk, not the stick it started from (M29)](docs/m29-usb-install.png)
+
+- **M30** done: **USB keyboards and mice plugged in after boot**. When a port of the PC changes, kiro takes what was plugged in (a keyboard, a mouse, or a hub with them) and lets go of what was taken out: its keys are released, the controller forgets it and its memory is given back. USB disks are still only taken at boot, and a device plugged into a hub after boot is not seen yet. The boot test starts with nothing plugged in, plugs in a keyboard that types, takes it out, plugs in another that types, then a mouse that opens the menu. Next: M31.
+
+![Typed and clicked with a keyboard and a mouse plugged in after boot (M30)](docs/m30-usb-hotplug.png)
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
@@ -240,7 +244,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: a keyboard or mouse plugged into a USB hub after boot (plug it in before, or into the PC itself), network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: a keyboard or mouse plugged into a USB hub after boot (plug it in before, or into the PC itself), a USB stick plugged in after boot, network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 
