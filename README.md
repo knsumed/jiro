@@ -95,9 +95,13 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Choosing the disk in the installer (M26)](docs/m26-disk-choice.png)
 
-- **M27** done: **USB hubs**. A keyboard or a mouse behind a hub (a USB 2 hub, the USB 2 half of a USB 3 hub, or the hub inside a keyboard) works, up to five hubs deep. kiro powers and resets the hub's ports at boot, gives each device its route, and a low or full speed device behind a high-speed hub talks through that hub's transaction translator. A device plugged into a hub after boot is not seen yet. The boot test puts the keyboard behind a hub and the mouse behind a second hub on that one, types and clicks. Next: M28.
+- **M27** done: **USB hubs**. A keyboard or a mouse behind a hub (a USB 2 hub, the USB 2 half of a USB 3 hub, or the hub inside a keyboard) works, up to five hubs deep. kiro powers and resets the hub's ports at boot, gives each device its route, and a low or full speed device behind a high-speed hub talks through that hub's transaction translator. A device plugged into a hub after boot is not seen yet. The boot test puts the keyboard behind a hub and the mouse behind a second hub on that one, types and clicks.
 
 ![The menu opened by a mouse behind two hubs (M27)](docs/m27-usb-hub.png)
+
+- **M28** done: **more network cards**. Besides the e1000, kiro drives Intel's e1000e family (82574, and the I217, I218 and I219 of most PCs with an Intel port since 2013), the igb family (82575, 82576, 82580, I350, I210, and the I211 of many desktop boards) and virtio-net, the card of virtual machines (QEMU, KVM, VirtualBox). `net` and the settings' drivers page say which one is used. The boot tests run each card on QEMU's network: an address from DHCP, a ping and a file from the host. Realtek cards and Intel's I225 and I226 are not driven yet. Next: M29.
+
+![jsh on the igb card (M28)](docs/m28-igb.png)
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
@@ -232,7 +236,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: a keyboard or mouse plugged into a USB hub after boot (plug it in before, or into the PC itself), network cards other than Intel's e1000, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: a keyboard or mouse plugged into a USB hub after boot (plug it in before, or into the PC itself), network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 

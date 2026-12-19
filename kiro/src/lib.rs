@@ -25,6 +25,7 @@ pub mod memory;
 pub mod mixer;
 pub mod mouse;
 pub mod net;
+pub mod nic;
 pub mod region;
 pub mod screen;
 pub mod sectors;

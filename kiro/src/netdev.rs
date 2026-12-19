@@ -1,4 +1,5 @@
-//! The network: the card (`e1000.rs`) and the protocol stack (`kiro::net`).
+//! The network: the card (`e1000.rs` for Intel's, `virtio_net.rs` in virtual
+//! machines) and the protocol stack (`kiro::net`).
 //!
 //! The timer moves frames between them every tick; the network syscalls
 //! start an operation, then sleep a tick at a time until it is done. Both
@@ -22,6 +23,7 @@ use kiro::tls::{self, Client};
 use kiro::x509;
 
 use crate::e1000::E1000;
+use crate::virtio_net::VirtioNet;
 use crate::sched;
 
 /// Connections jiro programs may hold at once: who owns each, and its
@@ -30,7 +32,44 @@ const SOCKETS: usize = 4;
 /// How long a program waits for a connection or a reply, at most.
 const WAIT_MS: u64 = 20_000;
 
-static mut CARD: Option<E1000> = None;
+/// The card kiro found.
+pub enum Card {
+    Intel(E1000),
+    Virtio(VirtioNet),
+}
+
+impl Card {
+    pub fn mac(&self) -> [u8; 6] {
+        match self {
+            Card::Intel(c) => c.mac(),
+            Card::Virtio(c) => c.mac(),
+        }
+    }
+
+    /// Its driver's name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Card::Intel(c) => c.name(),
+            Card::Virtio(_) => "virtio-net",
+        }
+    }
+
+    fn receive(&mut self, f: impl FnMut(&[u8])) {
+        match self {
+            Card::Intel(c) => c.receive(f),
+            Card::Virtio(c) => c.receive(f),
+        }
+    }
+
+    fn send(&mut self, frame: &[u8]) -> bool {
+        match self {
+            Card::Intel(c) => c.send(frame),
+            Card::Virtio(c) => c.send(frame),
+        }
+    }
+}
+
+static mut CARD: Option<Card> = None;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
 static mut OWNERS: [u32; SOCKETS] = [0; SOCKETS];
 static mut SOCKS: [Socket; SOCKETS] = [Socket(0); SOCKETS];
@@ -57,7 +96,7 @@ static mut HANDSHAKES: usize = 0;
 static mut PEM: [u8; 64 * 1024] = [0; 64 * 1024];
 static mut DER: [u8; 48 * 1024] = [0; 48 * 1024];
 
-fn card() -> Option<&'static mut E1000> {
+fn card() -> Option<&'static mut Card> {
     unsafe { (*addr_of_mut!(CARD)).as_mut() }
 }
 
@@ -94,20 +133,31 @@ fn client(i: usize) -> &'static mut Client {
 }
 
 /// Looks for a network card; its MAC address if there is one, ready.
-pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<[u8; 6]> {
-    let e = E1000::init(frames, ram)?;
+/// The first card kiro knows (an Intel one first), with the stack on it:
+/// its driver's name and MAC address.
+pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static str, [u8; 6])> {
+    let e = match E1000::init(frames, ram) {
+        Some(c) => Card::Intel(c),
+        None => Card::Virtio(VirtioNet::init(frames)?),
+    };
     let mac = e.mac();
+    let name = e.name();
     let mut seed = [0u8; 32];
     crate::rng::bytes(&mut seed);
     unsafe {
         Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), mac, seed);
         *addr_of_mut!(CARD) = Some(e);
     }
-    Some(mac)
+    Some((name, mac))
 }
 
 pub fn present() -> bool {
     card().is_some()
+}
+
+/// The card's driver, "" for none.
+pub fn driver() -> &'static str {
+    card().map_or("", |c| c.name())
 }
 
 pub fn config() -> Option<Config> {

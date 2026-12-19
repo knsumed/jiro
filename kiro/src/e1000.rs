@@ -1,37 +1,39 @@
-//! The Intel 8254x network card ("e1000"), as QEMU offers it by default and
-//! older PCs have it. One receive and one transmit ring of 32 legacy
-//! descriptors with 2 KiB buffers, in frames; no interrupts: `netdev` asks
-//! for frames on every timer tick.
+//! Intel gigabit network cards: the 8254x ("e1000", QEMU's default and
+//! older PCs), the 82574 and I217-I219 ("e1000e", most PCs with an Intel
+//! port since 2013) and the 82576, I210 and I211 ("igb"). All take the same
+//! legacy descriptors: one receive and one transmit ring of 32, with 2 KiB
+//! buffers, in frames; no interrupts: `netdev` asks for frames on every
+//! timer tick.
 
 use core::ptr::{read_volatile, write_volatile};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::nic::{self, Family};
 
 use crate::arch::outb;
 use crate::{mmio, pci};
 
-/// The cards this driver knows: 82540EM (QEMU's default), 82545EM, 82543GC,
-/// 82544GC.
-const IDS: [u16; 5] = [0x100E, 0x100F, 0x1004, 0x1008, 0x100C];
-
 const CTRL: u64 = 0x0000;
 const STATUS: u64 = 0x0008;
 const EERD: u64 = 0x0014;
+const MDIC: u64 = 0x0020;
 const IMC: u64 = 0x00D8;
 const RCTL: u64 = 0x0100;
 const TCTL: u64 = 0x0400;
 const TIPG: u64 = 0x0410;
-const RDBAL: u64 = 0x2800;
-const RDBAH: u64 = 0x2804;
-const RDLEN: u64 = 0x2808;
-const RDH: u64 = 0x2810;
-const RDT: u64 = 0x2818;
-const TDBAL: u64 = 0x3800;
-const TDBAH: u64 = 0x3804;
-const TDLEN: u64 = 0x3808;
-const TDH: u64 = 0x3810;
-const TDT: u64 = 0x3818;
+// From the start of a queue's registers (`Family::queues`).
+const BAL: u64 = 0x00;
+const BAH: u64 = 0x04;
+const LEN: u64 = 0x08;
+/// igb: the receive buffer size and descriptor type.
+const SRRCTL: u64 = 0x0C;
+const HEAD: u64 = 0x10;
+const TAIL: u64 = 0x18;
+/// igb: the queue's on bit.
+const DCTL: u64 = 0x28;
+const DCTL_ENABLE: u32 = 1 << 25;
+const SRRCTL_ADVANCED: u32 = 1 << 25;
 const MTA: u64 = 0x5200;
 const RAL: u64 = 0x5400;
 const RAH: u64 = 0x5404;
@@ -43,6 +45,10 @@ const CTRL_RST: u32 = 1 << 26;
 const RCTL_ON: u32 = 1 << 1 | 1 << 15 | 1 << 26;
 /// Transmit: on, short packets padded, collision values for full duplex.
 const TCTL_ON: u32 = 1 << 1 | 1 << 3 | 0x10 << 4 | 0x40 << 12;
+
+/// The PHY's control register: negotiate the speed, and start again.
+const BMCR_AUTONEG: u16 = 1 << 12;
+const BMCR_RESTART: u16 = 1 << 9;
 
 const N: usize = 32;
 const BUF: usize = 2048;
@@ -69,7 +75,11 @@ struct Desc {
 }
 
 pub struct E1000 {
+    family: Family,
     regs: u64,
+    /// Where receive queue 0's registers and transmit queue 0's are.
+    rq: u64,
+    tq: u64,
     rx: u64,
     rx_bufs: u64,
     rx_next: usize,
@@ -106,9 +116,9 @@ impl E1000 {
 
     /// Finds the first card of `IDS`, resets it and starts both rings.
     pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<E1000> {
-        let dev = pci::devices().find(|d| {
+        let (dev, family) = pci::devices().find_map(|d| {
             let (v, id) = d.vendor_device();
-            v == 0x8086 && IDS.contains(&id)
+            Some((d, nic::intel_family(id).filter(|_| v == 0x8086)?))
         })?;
         let (phys, size) = dev.memory_bar_sized(0)?;
         if size < 0x20000 || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {
@@ -120,7 +130,8 @@ impl E1000 {
         let rx_bufs = zeroed(frames, (N * BUF) as u64 / PAGE)?;
         let tx = zeroed(frames, 1)?;
         let tx_bufs = zeroed(frames, (N * BUF) as u64 / PAGE)?;
-        let mut card = E1000 { regs, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: [0; 6] };
+        let (rq, tq) = family.queues();
+        let mut card = E1000 { family, regs, rq, tq, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: [0; 6] };
 
         card.wr(IMC, u32::MAX);
         card.wr(CTRL, card.rd(CTRL) | CTRL_RST);
@@ -133,6 +144,10 @@ impl E1000 {
         }
         card.wr(IMC, u32::MAX);
         card.wr(CTRL, (card.rd(CTRL) | CTRL_SLU | CTRL_ASDE) & !CTRL_RST);
+        if family == Family::Igb {
+            // The reset may take the link down: the PHY negotiates again.
+            card.phy_write(0, BMCR_AUTONEG | BMCR_RESTART);
+        }
         card.mac = card.read_mac()?;
         for k in 0..128 {
             card.wr(MTA + 4 * k, 0);
@@ -142,11 +157,17 @@ impl E1000 {
             let d = Desc { addr: rx_bufs + (i * BUF) as u64, len: 0, a: 0, b: 0, status: 0, errors: 0, special: 0 };
             unsafe { write_volatile(Self::desc(rx, i), d) };
         }
-        card.wr(RDBAL, rx as u32);
-        card.wr(RDBAH, (rx >> 32) as u32);
-        card.wr(RDLEN, (N * 16) as u32);
-        card.wr(RDH, 0);
-        card.wr(RDT, N as u32 - 1);
+        card.wr(rq + BAL, rx as u32);
+        card.wr(rq + BAH, (rx >> 32) as u32);
+        card.wr(rq + LEN, (N * 16) as u32);
+        card.wr(rq + HEAD, 0);
+        if family == Family::Igb {
+            // 2 KiB buffers, advanced descriptors of one buffer; then the
+            // queue is turned on before its tail moves.
+            card.wr(rq + SRRCTL, 2 | SRRCTL_ADVANCED);
+            card.enable(rq + DCTL);
+        }
+        card.wr(rq + TAIL, N as u32 - 1);
         card.wr(RCTL, RCTL_ON);
 
         for i in 0..N {
@@ -154,15 +175,40 @@ impl E1000 {
             let d = Desc { addr: tx_bufs + (i * BUF) as u64, len: 0, a: 0, b: 0, status: DD, errors: 0, special: 0 };
             unsafe { write_volatile(Self::desc(tx, i), d) };
         }
-        card.wr(TDBAL, tx as u32);
-        card.wr(TDBAH, (tx >> 32) as u32);
-        card.wr(TDLEN, (N * 16) as u32);
-        card.wr(TDH, 0);
-        card.wr(TDT, 0);
+        card.wr(tq + BAL, tx as u32);
+        card.wr(tq + BAH, (tx >> 32) as u32);
+        card.wr(tq + LEN, (N * 16) as u32);
+        card.wr(tq + HEAD, 0);
+        card.wr(tq + TAIL, 0);
+        if family == Family::Igb {
+            card.enable(tq + DCTL);
+        }
         card.wr(TCTL, TCTL_ON);
         card.wr(TIPG, 0x0060_200A);
         let _ = card.rd(STATUS);
         Some(card)
+    }
+
+    /// Writes register `reg` of the PHY (at address 1), waiting up to 10 ms.
+    fn phy_write(&self, reg: u32, v: u16) {
+        self.wr(MDIC, v as u32 | reg << 16 | 1 << 21 | 1 << 26);
+        for _ in 0..100 {
+            if self.rd(MDIC) & (1 << 28 | 1 << 30) != 0 {
+                return;
+            }
+            delay_us(100);
+        }
+    }
+
+    /// Turns on a queue (igb), and waits up to 10 ms for the card to say so.
+    fn enable(&self, dctl: u64) {
+        self.wr(dctl, self.rd(dctl) | DCTL_ENABLE);
+        for _ in 0..100 {
+            if self.rd(dctl) & DCTL_ENABLE != 0 {
+                return;
+            }
+            delay_us(100);
+        }
     }
 
     /// The address in the receive filter (the card fills it from its
@@ -175,13 +221,12 @@ impl E1000 {
             return Some([a, b, c, d, e, f]);
         }
         let mut mac = [0u8; 6];
-        for w in 0..3u32 {
-            self.wr(EERD, 1 | w << 8);
+        for w in 0..3u8 {
+            self.wr(EERD, self.family.eerd(w));
             let mut v = None;
             for _ in 0..1000 {
-                let r = self.rd(EERD);
-                if r & 1 << 4 != 0 {
-                    v = Some((r >> 16) as u16);
+                v = self.family.eerd_done(self.rd(EERD));
+                if v.is_some() {
                     break;
                 }
                 delay_us(10);
@@ -199,22 +244,36 @@ impl E1000 {
         self.mac
     }
 
+    pub fn name(&self) -> &'static str {
+        self.family.name()
+    }
+
     /// Hands each frame received since the last call to `f`, at most `N`.
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
         for _ in 0..N {
             let p = Self::desc(self.rx, self.rx_next);
-            let d = unsafe { read_volatile(p) };
-            if d.status & DD == 0 {
+            let buf = self.rx_bufs + (self.rx_next * BUF) as u64;
+            let (done, len, ok) = if self.family == Family::Igb {
+                // Written back: status and errors, then the length.
+                let w = unsafe { read_volatile((p as u64 + 8) as *const u64) };
+                let (staterr, len) = (w as u32, (w >> 32) as u16);
+                (staterr & DD as u32 != 0, len, staterr & EOP as u32 != 0 && staterr >> 20 == 0)
+            } else {
+                let d = unsafe { read_volatile(p) };
+                (d.status & DD != 0, d.len, d.status & EOP != 0 && d.errors == 0)
+            };
+            if !done {
                 return;
             }
-            let len = (d.len as usize).min(BUF);
-            if d.status & EOP != 0 && d.errors == 0 {
-                let buf = self.rx_bufs + (self.rx_next * BUF) as u64;
+            if ok {
+                let len = (len as usize).min(BUF);
                 // SAFETY: our own buffer, `len` within it.
                 f(unsafe { core::slice::from_raw_parts(buf as *const u8, len) });
             }
-            unsafe { write_volatile(p, Desc { status: 0, ..d }) };
-            self.wr(RDT, self.rx_next as u32);
+            // The buffer again, and nothing done (for advanced descriptors,
+            // no header buffer).
+            unsafe { write_volatile(p, Desc { addr: buf, len: 0, a: 0, b: 0, status: 0, errors: 0, special: 0 }) };
+            self.wr(self.rq + TAIL, self.rx_next as u32);
             self.rx_next = (self.rx_next + 1) % N;
         }
     }
@@ -232,7 +291,7 @@ impl E1000 {
         let d = Desc { len: frame.len() as u16, a: 0, b: CMD_EOP | CMD_IFCS | CMD_RS, status: 0, errors: 0, special: 0, ..d };
         unsafe { write_volatile(p, d) };
         self.tx_next = (self.tx_next + 1) % N;
-        self.wr(TDT, self.tx_next as u32);
+        self.wr(self.tq + TAIL, self.tx_next as u32);
         true
     }
 }

@@ -416,18 +416,19 @@ impl Paint for Painted {
 fn net_out() {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = writeln!(Out, "network: no card (kiro knows the Intel e1000)");
+        let _ = writeln!(Out, "network: no card (kiro knows Intel's e1000, e1000e and igb, and virtio-net)");
         return;
     }
     let _ = match netdev::config() {
         Some(c) => writeln!(
             Out,
-            "network: e1000\naddress: {}\nmask:    {}\ngateway: {}\ndns:     {}",
+            "network: {}\naddress: {}\nmask:    {}\ngateway: {}\ndns:     {}",
+            netdev::driver(),
             IpText(c.ip),
             IpText(c.mask),
             IpText(c.gateway),
             IpText(c.dns)
         ),
-        None => writeln!(Out, "network: e1000, waiting for an address (DHCP)"),
+        None => writeln!(Out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
     };
 }

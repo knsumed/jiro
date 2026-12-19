@@ -1281,6 +1281,24 @@ serial_has net "get: name not found"
 serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
 if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
+
+# net-e1000e, net-igb, net-virtio: the other cards kiro knows, on the same
+# network: an address, a ping and a file from the host.
+python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
+web=$!
+sleep 1
+for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net; do
+  model=${card%%:*} name=${card#*:} s=net-${name%%-*}
+  # shellcheck disable=SC2046
+  BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/jiro.img "$s" $(keys "net" "run ping 10.0.2.2" \
+    "run get http://10.0.2.2:$port/hello.txt")
+  serial_has "$s" "network: $name, 52:54:00:12:34:56"
+  serial_has "$s" "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
+  serial_has "$s" "address: 10.0.2.15"
+  serial_has "$s" "4 of 4 answered"
+  serial_has "$s" "hello from the host"
+done
+kill "$web" 2>/dev/null
 # inet: a Linux program on the network through the socket API
 # (tests/linux/inet.c): names from /etc/hosts and DNS, a non-blocking TCP
 # connect and an HTTP reply through poll and epoll, 1 MiB checked byte by

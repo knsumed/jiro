@@ -28,6 +28,7 @@ mod mmio;
 mod xhci;
 mod rng;
 mod e1000;
+mod virtio_net;
 mod netdev;
 
 use core::fmt::Write;
@@ -264,8 +265,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     };
     let net = netdev::init(process::frames(), regions);
     let _ = match net {
-        Some([a, b, c, d, e, f]) => {
-            writeln!(log, "network: e1000, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", a, b, c, d, e, f)
+        Some((name, [a, b, c, d, e, f])) => {
+            writeln!(log, "network: {}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", name, a, b, c, d, e, f)
         }
         None => writeln!(log, "network: none"),
     };
@@ -286,7 +287,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             None => "",
         },
         sound: has_sound,
-        network: net.is_some(),
+        network: net.map_or("", |(name, _)| name),
         disk: match mounted {
             disk::Mounted::Disk => on.map_or("?", |b| b.name()),
             disk::Mounted::Partition => match on.map(|b| b.name()) {

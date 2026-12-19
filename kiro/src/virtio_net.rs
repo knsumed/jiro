@@ -1,0 +1,213 @@
+//! virtio-net, the network card of virtual machines (QEMU, KVM, VirtualBox),
+//! through its legacy I/O ports. Queue 0 receives and queue 1 sends, each
+//! with 32 buffers of 2 KiB in frames; no interrupts: `netdev` asks for
+//! frames on every timer tick, as for the Intel cards.
+
+use core::ptr::{read_volatile, write_volatile};
+use core::sync::atomic::{fence, Ordering};
+
+use kiro::memory::frames::FrameAllocator;
+use kiro::memory::PAGE;
+use kiro::nic::virtq::{self, Layout};
+use kiro::nic::{VIRTIO_NET_F_MAC, VIRTIO_NET_HDR};
+
+use crate::arch::{inb, inl, inw, outb, outl, outw};
+use crate::pci;
+
+// Legacy registers, from the I/O BAR.
+const FEATURES: u16 = 0x00;
+const GUEST_FEATURES: u16 = 0x04;
+const QUEUE_PFN: u16 = 0x08;
+const QUEUE_SIZE: u16 = 0x0C;
+const QUEUE_SELECT: u16 = 0x0E;
+const QUEUE_NOTIFY: u16 = 0x10;
+const STATUS: u16 = 0x12;
+/// The device's own fields (its MAC address first), with MSI-X off.
+const CONFIG: u16 = 0x14;
+
+const ACKNOWLEDGE: u8 = 1;
+const DRIVER: u8 = 2;
+const DRIVER_OK: u8 = 4;
+const FAILED: u8 = 128;
+
+const N: u16 = 32;
+const BUF: u64 = 2048;
+
+/// One queue: its memory, layout, buffers, and how far kiro has read the
+/// device's ring and filled its own.
+struct Queue {
+    mem: u64,
+    l: Layout,
+    bufs: u64,
+    used_seen: u16,
+    avail_next: u16,
+}
+
+impl Queue {
+    fn new(io: u16, frames: &mut FrameAllocator, n: u16) -> Option<Queue> {
+        unsafe { outw(io + QUEUE_SELECT, n) };
+        let l = Layout::new(unsafe { inw(io + QUEUE_SIZE) })?;
+        if l.size < N {
+            return None;
+        }
+        let mem = zeroed(frames, l.bytes / PAGE)?;
+        let bufs = zeroed(frames, N as u64 * BUF / PAGE)?;
+        // The legacy register holds a page number of 32 bits.
+        let pfn = u32::try_from(mem / PAGE).ok()?;
+        unsafe { outl(io + QUEUE_PFN, pfn) };
+        Some(Queue { mem, l, bufs, used_seen: 0, avail_next: 0 })
+    }
+
+    fn w16(&self, at: u64, v: u16) {
+        unsafe { write_volatile((self.mem + at) as *mut u16, v) }
+    }
+
+    fn r16(&self, at: u64) -> u16 {
+        unsafe { read_volatile((self.mem + at) as *const u16) }
+    }
+
+    fn r32(&self, at: u64) -> u32 {
+        unsafe { read_volatile((self.mem + at) as *const u32) }
+    }
+
+    /// Descriptor `i`: buffer `i`, `len` bytes, the device writes it or not.
+    fn set_desc(&self, i: u16, len: u32, flags: u16) {
+        let at = self.mem + self.l.desc(i);
+        unsafe {
+            write_volatile(at as *mut u64, self.bufs + i as u64 * BUF);
+            write_volatile((at + 8) as *mut u32, len);
+            write_volatile((at + 12) as *mut u16, flags);
+            write_volatile((at + 14) as *mut u16, 0);
+        }
+    }
+
+    /// Hands descriptor `i` to the device (it is told by `notify`).
+    fn offer(&mut self, i: u16) {
+        self.w16(self.l.avail_entry(self.avail_next), i);
+        self.avail_next = self.avail_next.wrapping_add(1);
+        fence(Ordering::SeqCst);
+        self.w16(self.l.avail_idx(), self.avail_next);
+    }
+
+    /// The next (descriptor, length) the device is done with.
+    fn take(&mut self) -> Option<(u16, u32)> {
+        fence(Ordering::SeqCst);
+        if virtq::new_used(self.used_seen, self.r16(self.l.used_idx()), self.l.size) == 0 {
+            return None;
+        }
+        let at = self.l.used_entry(self.used_seen);
+        self.used_seen = self.used_seen.wrapping_add(1);
+        Some((self.r32(at) as u16, self.r32(at + 4)))
+    }
+
+    fn buf(&self, i: u16) -> u64 {
+        self.bufs + i as u64 * BUF
+    }
+}
+
+fn zeroed(frames: &mut FrameAllocator, pages: u64) -> Option<u64> {
+    let at = frames.alloc_contiguous(pages)?;
+    unsafe { core::ptr::write_bytes(at as *mut u8, 0, (pages * PAGE) as usize) };
+    Some(at)
+}
+
+pub struct VirtioNet {
+    io: u16,
+    rx: Queue,
+    tx: Queue,
+    /// Transmit buffers the device has not given back yet.
+    tx_busy: [bool; N as usize],
+    tx_next: u16,
+    mac: [u8; 6],
+}
+
+impl VirtioNet {
+    /// Finds the first virtio-net card (legacy or transitional), resets it
+    /// and starts both queues.
+    pub fn init(frames: &mut FrameAllocator) -> Option<VirtioNet> {
+        let dev = pci::devices().find(|d| d.vendor_device() == (0x1AF4, 0x1000))?;
+        let io = dev.io_bar(0)?;
+        dev.enable_io_and_dma();
+        unsafe {
+            outb(io + STATUS, 0);
+            outb(io + STATUS, ACKNOWLEDGE);
+            outb(io + STATUS, ACKNOWLEDGE | DRIVER);
+            let has = inl(io + FEATURES);
+            outl(io + GUEST_FEATURES, has & VIRTIO_NET_F_MAC);
+            if has & VIRTIO_NET_F_MAC == 0 {
+                outb(io + STATUS, FAILED);
+                return None;
+            }
+        }
+        let (Some(rx), Some(tx)) = (Queue::new(io, frames, 0), Queue::new(io, frames, 1)) else {
+            unsafe { outb(io + STATUS, FAILED) };
+            return None;
+        };
+        let mut mac = [0u8; 6];
+        for (i, b) in mac.iter_mut().enumerate() {
+            *b = unsafe { inb(io + CONFIG + i as u16) };
+        }
+        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; N as usize], tx_next: 0, mac };
+        for i in 0..N {
+            card.rx.set_desc(i, BUF as u32, virtq::WRITE);
+            card.rx.offer(i);
+        }
+        unsafe {
+            outb(io + STATUS, ACKNOWLEDGE | DRIVER | DRIVER_OK);
+            outw(io + QUEUE_NOTIFY, 0);
+        }
+        Some(card)
+    }
+
+    pub fn mac(&self) -> [u8; 6] {
+        self.mac
+    }
+
+    /// Hands each frame received since the last call to `f`, at most `N`.
+    pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
+        let mut any = false;
+        for _ in 0..N {
+            let Some((i, len)) = self.rx.take() else { break };
+            // A buffer kiro did not hand out is not read, nor given back.
+            if i >= N {
+                continue;
+            }
+            let len = (len as u64).min(BUF) as usize;
+            if len > VIRTIO_NET_HDR {
+                let buf = self.rx.buf(i) + VIRTIO_NET_HDR as u64;
+                // SAFETY: our own buffer, `len` within it.
+                f(unsafe { core::slice::from_raw_parts(buf as *const u8, len - VIRTIO_NET_HDR) });
+            }
+            self.rx.offer(i);
+            any = true;
+        }
+        if any {
+            unsafe { outw(self.io + QUEUE_NOTIFY, 0) };
+        }
+    }
+
+    /// Queues one frame; false if no buffer is free or it is too long.
+    pub fn send(&mut self, frame: &[u8]) -> bool {
+        while let Some((i, _)) = self.tx.take() {
+            if let Some(b) = self.tx_busy.get_mut(i as usize) {
+                *b = false;
+            }
+        }
+        let i = self.tx_next;
+        if self.tx_busy[i as usize] || frame.is_empty() || frame.len() as u64 > BUF - VIRTIO_NET_HDR as u64 {
+            return false;
+        }
+        let buf = self.tx.buf(i);
+        // SAFETY: our own buffer: a zero header, then the frame, which fits.
+        unsafe {
+            core::ptr::write_bytes(buf as *mut u8, 0, VIRTIO_NET_HDR);
+            core::ptr::copy_nonoverlapping(frame.as_ptr(), (buf + VIRTIO_NET_HDR as u64) as *mut u8, frame.len());
+        }
+        self.tx.set_desc(i, (VIRTIO_NET_HDR + frame.len()) as u32, 0);
+        self.tx_busy[i as usize] = true;
+        self.tx.offer(i);
+        self.tx_next = (i + 1) % N;
+        unsafe { outw(self.io + QUEUE_NOTIFY, 1) };
+        true
+    }
+}
