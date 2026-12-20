@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 /// A disk from a sparse image (tools/sparse.py): sectors not in it read
 /// as zeros.
+#[derive(Clone)]
 struct Sparse {
     count: u32,
     sectors: BTreeMap<u32, [u8; SECTOR]>,
@@ -765,4 +766,33 @@ fn a_file_added_to_again_and_again_is_not_walked_each_time() {
     want.extend_from_slice(b"end");
     assert_eq!(whole(&mut f, "log"), want);
     check_with_tools(&f, "fat32", &[("log", &want)]);
+}
+
+#[test]
+fn folders_that_hold_the_root_or_a_folder_above_are_broken() {
+    // Photos said to be at the root's own cluster.
+    let mut d = fixture("fat32");
+    let (lba, at) = dir_entry(&d, b"PHOTOS     ");
+    let s0 = d.get(0);
+    let root = u32_at(&s0, 44);
+    d.put(lba, at + 20, &((root >> 16) as u16).to_le_bytes());
+    d.put(lba, at + 26, &(root as u16).to_le_bytes());
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    assert_eq!(f.find("Photos/Photos/x"), Err(Error::Broken));
+    assert_eq!(f.find("Photos"), Err(Error::Broken));
+
+    // A folder inside Photos said to be Photos itself.
+    let mut f = mount("fat32");
+    change(&mut f, Change::Folder("Photos/Inner")).unwrap();
+    let mut d = f.disk().clone();
+    let (lba, at) = dir_entry(&d, b"PHOTOS     ");
+    let e = d.get(lba);
+    let (hi, lo) = (u16_at(&e[at..], 20) as u16, u16_at(&e[at..], 26) as u16);
+    let (lba, at) = dir_entry(&d, b"INNER~1    ");
+    d.put(lba, at + 20, &hi.to_le_bytes());
+    d.put(lba, at + 26, &lo.to_le_bytes());
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    assert_eq!(f.find("Photos/Inner/summer 2026.txt"), Err(Error::Broken));
+    assert_eq!(change(&mut f, Change::Delete("Photos/Inner/summer 2026.txt")), Err(Error::Broken));
+    assert_eq!(f.find("Photos/summer 2026.txt").map(|e| e.size), Ok(7));
 }

@@ -573,6 +573,12 @@ impl<S: Sectors> Fat<S> {
 
     fn look(&mut self, path: &str) -> Result<Entry, Error> {
         let mut at = self.root();
+        // The folders on the way: one may not hold another of them (a
+        // loop, through which a change could reach outside the folder
+        // named).
+        let mut above = [0u32; PATH_MAX / 2 + 1];
+        let mut depth = 0;
+        let root = if self.l.kind == Kind::Fat32 { self.l.root_cluster } else { 0 };
         for part in path.split('/').filter(|p| !p.is_empty()) {
             if !at.folder {
                 return Err(Error::NotAFolder);
@@ -587,8 +593,12 @@ impl<S: Sectors> Fat<S> {
             })?;
             at = found.ok_or(Error::NotFound)?;
             // A folder at cluster 0 is the root: only ".." may say so.
-            if at.folder && at.cluster == 0 {
+            if at.folder && (at.cluster == 0 || at.cluster == root || above[..depth].contains(&at.cluster)) {
                 return Err(Error::Broken);
+            }
+            if at.folder && depth < above.len() {
+                above[depth] = at.cluster;
+                depth += 1;
             }
         }
         Ok(at)

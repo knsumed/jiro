@@ -241,6 +241,21 @@ mod tests {
     }
 
     #[test]
+    fn what_is_within_what() {
+        assert!(is_within("/jiro/home", "/"));
+        assert!(is_within("/jiro/home/a", "/jiro/home"));
+        assert!(is_within("/jiro/home", "/jiro/home"));
+        assert!(!is_within("/jiro/homes", "/jiro/home"));
+        assert!(!is_within("/jiro/Home/a", "/jiro/home"), "case counts on jfs");
+        assert!(is_within("/jiro/usb/usb0/a/b", "/jiro/usb/usb0/A"), "not on a stick");
+        assert!(is_within("/jiro/usb/usb0/é/b", "/jiro/usb/usb0/é"));
+        assert!(!is_within("/jiro/usb/usb0/éa", "/jiro/usb/usb0/é"));
+        assert!(has_private("/") && has_private("/jiro") && has_private("/jiro/system"));
+        assert!(!has_private("/jiro/home"));
+        assert!(is_jiro_folder("/jiro/home") && is_jiro_folder(PROGRAMS_FOLDER) && !is_jiro_folder("/jiro/home/a"));
+    }
+
+    #[test]
     fn disks_of_paths() {
         assert!(same_disk("/jiro/home/a", "/jiro/b"));
         assert!(same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb0/x/b"));
@@ -289,6 +304,33 @@ pub fn mounted() -> Option<&'static Mounted> {
 /// Whether `path` is under `MEDIA` (or is it): never on jfs.
 pub fn is_media(path: &str) -> bool {
     path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// Whether `path` holds the account file or is it, `/` included: never
+/// copied, moved or deleted with all it holds.
+pub fn has_private(path: &str) -> bool {
+    is_within(crate::account::PATH, path)
+}
+
+/// jiro's own folders: `/`, `/jiro`, the folders in it, and the system's
+/// programs, services and logs. Never deleted or moved with all they hold.
+pub fn is_jiro_folder(path: &str) -> bool {
+    path.split('/').filter(|n| !n.is_empty()).count() < 3 || [PROGRAMS_FOLDER, SERVICES_FOLDER, LOGS_FOLDER].contains(&path)
+}
+
+/// Whether `a` and `b` name the same thing: names on a stick are the same
+/// whatever their case.
+pub fn same_path(a: &str, b: &str) -> bool {
+    if is_media(a) && is_media(b) { a.eq_ignore_ascii_case(b) } else { a == b }
+}
+
+/// Whether `inner` is inside folder `outer` (or is it), as `same_path`.
+pub fn is_within(inner: &str, outer: &str) -> bool {
+    if outer == "/" {
+        return true;
+    }
+    let (i, o) = (inner.as_bytes(), outer.as_bytes());
+    i.len() >= o.len() && same_path(core::str::from_utf8(&i[..o.len()]).unwrap_or(""), outer) && (i.len() == o.len() || i[o.len()] == b'/')
 }
 
 /// Whether `path` is `/jiro/usb` or where a stick is in it

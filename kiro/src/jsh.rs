@@ -51,7 +51,7 @@ pub const OTHER_NAMES: [(&str, &str); 25] = [
 const WINDOWS: [&str; 13] = ["dir", "type", "copy", "xcopy", "del", "erase", "md", "rd", "ren", "move", "tasklist", "taskkill", "chdir"];
 
 /// Most words read from a line.
-const MAX_WORDS: usize = 16;
+const MAX_WORDS: usize = 32;
 
 /// A word of a command line, and where it ends in the line.
 #[derive(Clone, Copy, Default)]
@@ -59,11 +59,14 @@ struct Word<'a> {
     text: &'a str,
     end: usize,
     quoted: bool,
+    /// A quote touches other text (`"a b"c`, `a"b`): what name is meant
+    /// is not clear, and nothing is done with it.
+    glued: bool,
 }
 
 /// Splits `line` at spaces; "..." and '...' keep spaces in a word, as in
-/// Linux's and Windows' shells.
-fn words<'a>(line: &'a str, out: &mut [Word<'a>; MAX_WORDS]) -> usize {
+/// Linux's and Windows' shells. The words, and whether more were left.
+fn words<'a>(line: &'a str, out: &mut [Word<'a>; MAX_WORDS]) -> (usize, bool) {
     let mut i = 0;
     let mut n = 0;
     while n < MAX_WORDS {
@@ -76,18 +79,23 @@ fn words<'a>(line: &'a str, out: &mut [Word<'a>; MAX_WORDS]) -> usize {
         let rest = &line[i..];
         out[n] = match rest.as_bytes()[0] {
             q @ (b'"' | b'\'') => match rest[1..].find(q as char) {
-                Some(k) => Word { text: &rest[1..1 + k], end: i + 2 + k, quoted: true },
-                None => Word { text: &rest[1..], end: line.len(), quoted: true },
+                Some(k) => {
+                    let end = i + 2 + k;
+                    let glued = line[end..].chars().next().is_some_and(|c| !c.is_whitespace());
+                    Word { text: &rest[1..1 + k], end, quoted: true, glued }
+                }
+                None => Word { text: &rest[1..], end: line.len(), quoted: true, glued: false },
             },
             _ => {
                 let k = rest.find(char::is_whitespace).unwrap_or(rest.len());
-                Word { text: &rest[..k], end: i + k, quoted: false }
+                let text = &rest[..k];
+                Word { text, end: i + k, quoted: false, glued: text.contains(['"', '\'']) }
             }
         };
         i = out[n].end;
         n += 1;
     }
-    n
+    (n, !line[i..].trim().is_empty())
 }
 
 /// Options given to a command (`-r`, `/s`, ...).
@@ -270,7 +278,7 @@ impl Shell {
         out: &mut impl Write,
     ) -> Effect {
         let mut all = [Word::default(); MAX_WORDS];
-        let n = words(line, &mut all);
+        let (n, over) = words(line, &mut all);
         if n == 0 {
             return Effect::None;
         }
@@ -290,6 +298,17 @@ impl Shell {
             |(_, c)| *c,
         );
         let windows = WINDOWS.contains(&low);
+        // Lines whose text is taken as typed: only the words before it
+        // count.
+        let raw = matches!(cmd, "write" | "add" | "run" | "go");
+        if over && !raw {
+            let _ = writeln!(out, "{}: too many words", typed);
+            return Effect::None;
+        }
+        if all[..if raw { n.min(2) } else { n }].iter().any(|w| w.glued) {
+            let _ = writeln!(out, "{}: quotes go around a whole name", typed);
+            return Effect::None;
+        }
         // Options, for the commands that take them; the rest are arguments.
         let takes = matches!(cmd, "ls" | "copy" | "move" | "delete" | "rmdir" | "make");
         let mut opts = Options::default();
@@ -671,10 +690,9 @@ impl Shell {
             Kind::Folder if opts.all => {
                 // Never jiro's own folders (/, /jiro, /jiro/home, ...),
                 // nor where sticks are, with all they hold.
-                let depth = path.as_str().split('/').filter(|n| !n.is_empty()).count();
-                if depth < 3 || fs::is_mount(path.as_str()) {
+                if fs::is_jiro_folder(path.as_str()) || fs::is_mount(path.as_str()) {
                     let _ = writeln!(out, "{}: won't delete {} and all it holds", typed, p);
-            return;
+                    return;
                 }
                 match files::delete_tree(&path, vol) {
                     Ok(()) => Ok(()),
@@ -686,7 +704,7 @@ impl Shell {
             }
             Kind::Folder if typed.eq_ignore_ascii_case("rm") => {
                 let _ = writeln!(out, "{}: {} is a folder (rm -r deletes it and all it holds)", typed, p);
-            return;
+                return;
             }
             Kind::Folder => files::delete(path.as_str(), vol),
             _ if cmd == "rmdir" => Err(Error::NotAFolder),
@@ -712,7 +730,8 @@ impl Shell {
             (Err(e), _) => return said(fail(out, typed, e, from)),
             (_, Err(e)) => return said(fail(out, typed, e, to)),
         };
-        if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
+        // `/` and `/jiro` hold the account file too.
+        if fs::has_private(src.as_str()) || fs::is_private(dst.as_str()) {
             return said(private(out, typed));
         }
         if fs::is_mount(src.as_str()) {
@@ -723,7 +742,7 @@ impl Shell {
             Err(e) => return said(fail(out, typed, e, from)),
         };
         // Into a folder: keep the name.
-        if dst != src && matches!(files::info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
+        if !fs::same_path(dst.as_str(), src.as_str()) && matches!(files::info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
             match files::join(dst.as_str(), jfs::name(src.as_str())) {
                 Ok(p) => dst = p,
                 Err(e) => return said(fail(out, typed, e, to)),
@@ -737,7 +756,7 @@ impl Shell {
         if fs::is_mount(dst.as_str()) {
             return said(fail(out, typed, Error::Protected, to));
         }
-        if info.kind == Kind::Folder && dst.as_str().strip_prefix(src.as_str()).is_some_and(|r| r.starts_with('/')) {
+        if info.kind == Kind::Folder && fs::is_within(dst.as_str(), src.as_str()) && !fs::same_path(dst.as_str(), src.as_str()) {
             let verb = if typed.eq_ignore_ascii_case("mv") || typed.eq_ignore_ascii_case("move") { "move" } else { "copy" };
             return said(writeln!(out, "{}: can't {} a folder into itself", typed, verb));
         }
@@ -747,24 +766,24 @@ impl Shell {
     /// `copy`, `cp [-r]`, `xcopy`.
     fn copy<D: Disk>(&self, typed: &str, from: &str, to: &str, folders: bool, vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
-        if src == dst {
+        if fs::same_path(src.as_str(), dst.as_str()) {
             let _ = writeln!(out, "{}: {} and {} are the same file", typed, from, to);
             return;
         }
         let r = if info.kind == Kind::Folder {
             if !folders {
                 let _ = writeln!(out, "{}: {} is a folder (cp -r copies it and all it holds)", typed, from);
-            return;
+                return;
             }
             if files::info(dst.as_str(), vol).is_ok() {
                 let _ = fail(out, typed, Error::Exists, dst.as_str());
-            return;
+                return;
             }
             files::copy_tree(&src, &dst, vol)
         } else {
             if matches!(files::info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
                 let _ = fail(out, typed, Error::IsAFolder, dst.as_str());
-            return;
+                return;
             }
             files::copy_file(&src, &dst, vol)
         };
@@ -777,6 +796,10 @@ impl Shell {
     /// or two sticks), a copy, then the original deleted.
     fn move_<D: Disk>(&self, typed: &str, from: &str, to: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
+        if info.kind == Kind::Folder && fs::is_jiro_folder(src.as_str()) {
+            let _ = writeln!(out, "{}: won't move {}", typed, from);
+            return;
+        }
         if fs::same_disk(src.as_str(), dst.as_str()) {
             match files::rename(src.as_str(), dst.as_str(), vol) {
                 Ok(()) => {}
@@ -820,8 +843,11 @@ impl Shell {
             Ok(path) => path,
             Err(e) => return fail(out, typed, e, name),
         };
-        if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
+        if fs::has_private(src.as_str()) || fs::is_private(dst.as_str()) {
             return private(out, typed);
+        }
+        if fs::is_jiro_folder(src.as_str()) && matches!(files::info(src.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
+            return writeln!(out, "{}: won't move {}", typed, p);
         }
         if fs::is_mount(src.as_str()) || fs::is_mount(dst.as_str()) {
             return fail(out, typed, Error::Protected, p);

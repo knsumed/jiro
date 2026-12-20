@@ -286,7 +286,7 @@ fn jfetch_takes_only_the_name_from_the_account_file() {
 fn protected_paths() {
     assert_eq!(sh(&["delete /jiro"]), "delete: can't change /jiro\n");
     assert_eq!(sh(&["delete /"]), "delete: can't change /\n");
-    assert_eq!(sh(&["move / x"]), "move: can't change /\n");
+    assert_eq!(sh(&["move / x"]), "move: the account file is private\n");
     assert_eq!(sh(&["write /x.txt hi"]), "write: can't change /x.txt\n");
 }
 
@@ -649,4 +649,49 @@ fn other_names_complete() {
     let sh = Sh::new();
     assert_eq!(sh.tab("xco"), (Completion::Unique(3), "py ".to_string()));
     assert_eq!(sh.tab("tasklis"), (Completion::Unique(2), "t ".to_string()));
+}
+
+#[test]
+fn nothing_holding_the_account_file_is_copied_or_moved() {
+    let mut sh = Sh::new();
+    sh.vol.write(crate::account::PATH, b"secret").unwrap();
+    let out = sh.out(&[
+        "cp -r / x",
+        "cp -r /jiro x",
+        "cd /jiro",
+        "cp -r .. x",
+        "mv / /jiro/home/x",
+        "mv /jiro/home /jiro/h",
+        "ren /jiro/home h",
+        "rm -r /jiro/system/programs",
+        "mv /jiro/system/programs /jiro/home",
+    ]);
+    assert_eq!(
+        out,
+        "cp: the account file is private\n".repeat(3)
+            + "mv: the account file is private\nmv: won't move /jiro/home\nren: won't move /jiro/home\n\
+               rm: won't delete /jiro/system/programs and all it holds\nmv: won't move /jiro/system/programs\n"
+    );
+    assert!(sh.vol.info("/jiro/x").is_err() && sh.vol.info("/jiro/home/x").is_err());
+}
+
+#[test]
+fn unclear_lines_are_refused() {
+    let mut sh = Sh::new();
+    sh.run("make \"old stuff\"");
+    let many = format!("rm {}", "a ".repeat(40));
+    let out = sh.out(&[
+        "rm -r \"old stuff\"_bak",
+        "rm my\" \"file",
+        "echo x >\"a b\"",
+        &many,
+        "write w.txt it's \"fine",
+        "cat w.txt",
+    ]);
+    assert_eq!(
+        out,
+        "rm: quotes go around a whole name\nrm: quotes go around a whole name\n\
+         echo: quotes go around a whole name\nrm: too many words\nit's \"fine\n"
+    );
+    assert!(sh.vol.info("/jiro/home/old stuff").is_ok(), "not deleted");
 }
