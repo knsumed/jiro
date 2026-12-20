@@ -134,7 +134,11 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, file: u16, base: u64, prot:
         if !kiro::fs::is_private(path.as_str()) {
             // SAFETY: just mapped, writable, in the running program's space.
             let dest = unsafe { core::slice::from_raw_parts_mut(page as *mut u8, PAGE as usize) };
-            let _ = process::files().read(path.as_str(), from, dest);
+            let read = process::files().read(path.as_str(), from, dest);
+            // A stick taken out: no zeros in place of its code or data.
+            if read.is_none() && kiro::fs::is_media(path.as_str()) {
+                return Err(Missing::Page);
+            }
         }
     }
     set_flags(root, page, flags(prot));

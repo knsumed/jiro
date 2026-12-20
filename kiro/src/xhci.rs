@@ -156,8 +156,9 @@ struct Xhci {
     /// Set once boot is done: events for keyboards and mice that come
     /// while a disk is read are handled as the timer would.
     running: bool,
-    /// How many polls the last `wait` took.
+    /// How many polls the last `wait` took, and all of them.
     polls: u32,
+    total: u64,
     /// USB disks that were looked at at boot and not kept.
     bad_probes: u32,
     /// The number the next disk gets: a disk plugged in where another was
@@ -357,6 +358,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         hub_event: false,
         running: false,
         polls: 0,
+        total: 0,
         bad_probes: 0,
         next_gen: 1,
         ports,
@@ -484,6 +486,7 @@ impl Xhci {
             sched::wake_key();
         }
         self.polls = polls;
+        self.total = self.total.wrapping_add(polls as u64);
         wr64(self.ir + 0x18, self.events.dequeue());
         got
     }
@@ -826,8 +829,8 @@ impl Xhci {
             if k < MAX_PORTS {
                 // A hub with nothing on it is not a success: a device
                 // that says it is one again and again still backs off.
-                let taken = found.keyboards + found.mice + found.disks > 0;
-                self.fails[k] = if taken { 0 } else { self.fails[k].saturating_add(1) };
+                let input = found.keyboards + found.mice > 0;
+                self.fails[k] = hotplug::count(self.fails[k], self.quiet_until[k], now, input);
                 self.quiet_until[k] = now + hotplug::backoff(self.fails[k]);
             }
             self.start_new(&before);
@@ -1118,7 +1121,7 @@ impl Xhci {
         h.ep0 = Some(ep0);
         h.dead |= look.dead;
         if let Some(taken) = look.tried {
-            h.fails[k] = if taken { 0 } else { h.fails[k].saturating_add(1) };
+            h.fails[k] = hotplug::count(h.fails[k], h.quiet_until[k], now, taken);
             h.quiet_until[k] = now + hotplug::backoff(h.fails[k]);
         }
         h.noise = if look.noise { h.noise + 1 } else { 0 };
@@ -1170,7 +1173,7 @@ impl Xhci {
         let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
         let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
         look.dead = self.hub_port(frames, at, slot, ep0, buf, port, &mut found).is_err();
-        look.tried = Some(found.keyboards + found.mice + found.disks > 0);
+        look.tried = Some(found.keyboards + found.mice > 0);
         look.attached = true;
         self.start_new(&before);
         let _ = write!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", place, found.keyboards, found.mice, found.hubs);
@@ -1352,6 +1355,12 @@ pub struct UsbDisk {
 pub struct IoError;
 
 const NAMES: [&str; MAX_DISKS] = ["usb0", "usb1", "usb2", "usb3"];
+
+/// Polls (about 0.1 ms each) every wait on the controller took so far:
+/// what reading a USB disk cost, as kiro has no clock running then.
+pub fn polls() -> u64 {
+    unsafe { (*addr_of_mut!(XHCI)).as_ref() }.map_or(0, |x| x.total)
+}
 
 /// The USB disks plugged in now.
 pub fn disks() -> impl Iterator<Item = UsbDisk> {

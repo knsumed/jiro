@@ -497,3 +497,21 @@ fn volume_command() {
         assert_eq!(s.run(bad), (Effect::None, "usage: volume [0-100]\n".into()), "{bad}");
     }
 }
+
+#[test]
+fn nothing_is_made_or_moved_under_jiro_usb() {
+    let out = sh(&[
+        "make /jiro/usb",
+        "write /jiro/usb/x hi",
+        "make usb",
+        "make usb/usb0",
+        "move usb /jiro",
+        "move usb /jiro/usb",
+        "ls /jiro",
+        "run /jiro/usb/usb0/x",
+    ]);
+    assert_eq!(
+        out,
+        "make: can't change /jiro/usb\nwrite: can't change /jiro/usb/x\nmove: can't change /jiro\nmove: can't change /jiro/usb\nhome/  system/\nrun: not found: /jiro/usb/usb0/x\n"
+    );
+}

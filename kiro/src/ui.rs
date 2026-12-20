@@ -1063,6 +1063,10 @@ fn install_step(ui: &mut Ui) {
                 // The table's memory is taken only for an install that goes.
                 (Ok(account), Some(blk)) => match disk::target_table() {
                     Some(table) => {
+                        // What a USB disk held is no longer there to read.
+                        if let crate::block::Blk::Usb(d) = &blk {
+                            crate::media::forget(d);
+                        }
                         let n = blk.sectors();
                         let start = kiro::mbr::JFS_START;
                         let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };

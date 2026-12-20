@@ -511,15 +511,19 @@ if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-h
 
 # usb-stick: a FAT32 stick (made by mkfs.fat and mtools, kept sparse in
 # kiro/src/fat/fixtures) plugged in after boot: its files are in
-# /jiro/usb/usb0, read only; taken out, they are gone. (QEMU's stick is a
-# USB 3 one: its port 1 is the controller's port 1.)
+# /jiro/usb/usb0, read only; taken out, they are gone; plugged in again,
+# they are usb1 (a name is never given twice; QEMU lets go of a drive
+# with its stick, hence a copy). (QEMU's stick is a USB 3
+# one: its port 1 is the controller's port 1.)
 python3 tools/sparse.py unpack kiro/src/fat/fixtures/fat32.sparse build/stick.img
+cp build/stick.img build/stick2.img
 # shellcheck disable=SC2046
 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
-  -drive if=none,id=stick,format=raw,file=build/stick.img" \
+  -drive if=none,id=stick,format=raw,file=build/stick.img -drive if=none,id=stick2,format=raw,file=build/stick2.img" \
   boot build/jiro.img usb-stick pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
   $(keys "ls /jiro" "ls /jiro/usb/usb0" "cat /jiro/usb/usb0/hello.txt" "cd /jiro/usb/usb0/photos" "ls" "write x.txt hi" "cd /jiro/home") \
-  pause1 vga:usb-stick-files mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0")
+  pause1 vga:usb-stick-files mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
+  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt")
 serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
 serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb0"
 screen_has usb-stick-files "hello from a FAT stick"
@@ -531,6 +535,9 @@ serial_has usb-stick "write: can't change x.txt"
 serial_has usb-stick "usb: port 1 unplugged"
 serial_has usb-stick "(empty)"
 serial_has usb-stick "ls: not found: /jiro/usb/usb0"
+serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb1"
+if [ "$(grep -c "hello from a FAT stick" build/usb-stick.serial)" = 2 ]; then echo "PASS [usb-stick] read again as usb1"
+else echo "FAIL [usb-stick] not read again as usb1"; ok=0; fi
 if grep -q "kiro panic" build/usb-stick.serial; then echo "FAIL [usb-stick] unexpected panic"; ok=0; fi
 
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to

@@ -253,6 +253,20 @@ mod hotplugs {
     }
 }
 
+mod counts {
+    use super::super::hotplug::*;
+
+    #[test]
+    fn failures_in_a_row_and_forgotten() {
+        assert_eq!(count(5, 1000, 1000, true), 0, "a keyboard or mouse");
+        assert_eq!(count(0, 0, 10, false), 1);
+        assert_eq!(count(2, 1000, 1500, false), 3);
+        assert_eq!(count(7, 1000, 1000 + FORGET_MS, false), 1, "a minute later");
+        assert_eq!(count(u32::MAX, 0, 1, false), u32::MAX);
+        assert_eq!(count(3, 5000, 5000 + FORGET_MS - 1, false), 4, "not quite a minute");
+    }
+}
+
 mod backoffs {
     use super::super::hotplug::*;
 

@@ -425,9 +425,12 @@ impl Shell {
             }
         }
         // Checked again with the name kept: a folder's file can be the
-        // account file.
+        // account file, or a folder named usb moved into /jiro.
         if fs::is_private(dst.as_str()) || fs::holds_private(dst.as_str()) {
             return private(out, "move");
+        }
+        if fs::is_media(dst.as_str()) {
+            return fail(out, "move", Error::Protected, to);
         }
         match vol.rename(src.as_str(), dst.as_str()) {
             Ok(()) => Ok(()),
@@ -483,6 +486,11 @@ pub fn find_program<D: Disk>(cwd: &Path, p: &str, vol: &mut Volume<'_, D>) -> Re
                 continue;
             }
             let path = fs::resolve(cwd, t.as_str()).map_err(|FsError::TooLong| RunError::Fs(Error::TooLong))?;
+            // Never what jfs may hold under /jiro/usb: the loader reads
+            // through the sticks there.
+            if fs::is_media(path.as_str()) {
+                continue;
+            }
             match vol.info(path.as_str()) {
                 Ok(info) if info.kind == Kind::Folder => return Err(RunError::Fs(Error::IsAFolder)),
                 Ok(info) => {

@@ -1,19 +1,28 @@
 //! USB sticks' files, read only, under `/jiro/usb`: each USB disk kiro does
 //! not keep jiro's own files on, with a FAT16 or FAT32 file system, is
-//! `/jiro/usb/usb0`, `/jiro/usb/usb1`, ... by the name of its disk. A stick
-//! is looked at when something under `/jiro/usb` is (never from the
-//! timer), and forgotten when it is taken out.
+//! `/jiro/usb/usb0`, then `usb1`, ... in the order they are mounted (a name
+//! is never given twice). A stick is looked at when something under
+//! `/jiro/usb` is (never from the timer), and forgotten when it is taken
+//! out.
 
 use kiro::fat::{self, Fat};
 use kiro::fs::{self, Mounted, MEDIA};
 
 use crate::xhci::{self, UsbDisk, MAX_DISKS};
 
-/// A USB disk, as FAT sees it.
-struct Stick(UsbDisk);
+/// What one look at a stick may cost (polls of about 0.1 ms, about 5 s):
+/// a stick that answers slowly, or a file system made to be walked for
+/// long, cannot stop jiro for more. Past it, the look fails.
+const BUDGET: u64 = 50_000;
+
+/// A USB disk, as FAT sees it, and when the look at it began.
+struct Stick(UsbDisk, u64);
 
 impl fat::Sectors for Stick {
     fn read(&mut self, lba: u32, buf: &mut [u8; fat::SECTOR]) -> Result<(), ()> {
+        if xhci::polls().wrapping_sub(self.1) > BUDGET {
+            return Err(());
+        }
         self.0.read(lba, buf).map_err(|_| ())
     }
 
@@ -22,18 +31,56 @@ impl fat::Sectors for Stick {
     }
 }
 
+/// Tries to mount a stick that failed to read: it may still be waking up.
+const TRIES: u8 = 3;
+
+#[allow(clippy::large_enum_variant)]
 enum Place {
     Empty,
-    Mounted(Fat<Stick>),
-    /// Looked at, and not FAT (or the disk jiro's files are on).
+    /// Mounted as `usb<n>`.
+    Mounted(Fat<Stick>, u32),
+    /// Looked at, and not FAT (or the disk jiro's files are on, or one
+    /// jiro was put on), or still unreadable after `TRIES`.
     Not(UsbDisk),
+    /// Unreadable so far: tried that many times.
+    Again(UsbDisk, u8),
 }
 
 static mut PLACES: [Place; MAX_DISKS] = [const { Place::Empty }; MAX_DISKS];
+/// The number of the next stick mounted: a name is never given again, so
+/// a file opened on a stick taken out is never found on the next one.
+static mut NEXT: u32 = 0;
 
 fn places() -> &'static mut [Place; MAX_DISKS] {
     // SAFETY: kiro runs one thing at a time, and the timer never comes here.
     unsafe { &mut *core::ptr::addr_of_mut!(PLACES) }
+}
+
+/// `usb<n>`.
+struct Name([u8; 16], usize);
+
+impl Name {
+    fn new(n: u32) -> Name {
+        let mut b = [0u8; 16];
+        b[..3].copy_from_slice(b"usb");
+        let mut d = [0u8; 10];
+        let (mut n, mut k) = (n, d.len());
+        loop {
+            k -= 1;
+            d[k] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let len = d.len() - k;
+        b[3..3 + len].copy_from_slice(&d[k..]);
+        Name(b, 3 + len)
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.0[..self.1]).unwrap_or("usb")
+    }
 }
 
 /// Matches the places to the USB disks plugged in now.
@@ -42,41 +89,68 @@ fn refresh() {
     for (i, place) in places().iter_mut().enumerate() {
         let now = xhci::disks().find(|d| d.index() == i);
         let same = match (&*place, &now) {
-            (Place::Mounted(f), Some(d)) => f.disk().0.same(d),
+            (Place::Mounted(f, _), Some(d)) => f.disk().0.same(d),
             (Place::Not(old), Some(d)) => old.same(d),
+            (Place::Again(old, n), Some(d)) => old.same(d) && *n >= TRIES,
             (Place::Empty, None) => true,
             _ => false,
         };
         if same {
             continue;
         }
+        let tried = match &*place {
+            Place::Again(old, n) if now.is_some_and(|d| old.same(&d)) => *n,
+            _ => 0,
+        };
         *place = match now {
             None => Place::Empty,
             Some(d) if jiro.is_some_and(|j| j.same(&d)) => Place::Not(d),
-            Some(d) => match Fat::mount(Stick(d)) {
+            Some(d) => match Fat::mount(Stick(d, xhci::polls())) {
                 Ok(f) => {
-                    let mut log = crate::serial::Serial;
+                    // SAFETY: as `places`.
+                    let n = unsafe { NEXT };
+                    unsafe { NEXT = n.wrapping_add(1) };
                     let kind = if f.kind() == fat::Kind::Fat32 { "FAT32" } else { "FAT16" };
-                    let _ = core::fmt::Write::write_fmt(&mut log, format_args!("usb: {} is {}, in {}/{}\n", d.name(), kind, MEDIA, d.name()));
-                    Place::Mounted(f)
+                    let mut log = crate::serial::Serial;
+                    let _ = core::fmt::Write::write_fmt(
+                        &mut log,
+                        format_args!("usb: {} is {}, in {}/{}\n", d.name(), kind, MEDIA, Name::new(n).as_str()),
+                    );
+                    Place::Mounted(f, n)
                 }
+                Err((_, fat::Error::Io)) if tried + 1 < TRIES => Place::Again(d, tried + 1),
                 Err(_) => Place::Not(d),
             },
         };
     }
 }
 
-/// The stick named at the start of `rest` ("usb0/..."), and what follows.
+/// Forgets what was on `disk`: jiro is being put on it.
+pub fn forget(disk: &UsbDisk) {
+    for place in places().iter_mut() {
+        if let Place::Mounted(f, _) = place {
+            if f.disk().0.same(disk) {
+                *place = Place::Not(*disk);
+            }
+        }
+    }
+}
+
+/// The stick named at the start of `rest` ("usb0/..."), and what follows;
+/// its look begins now.
 fn stick(rest: &str) -> Result<(&'static mut Fat<Stick>, &str), jfs::Error> {
     let (name, inner) = rest.split_once('/').unwrap_or((rest, ""));
     refresh();
     places()
         .iter_mut()
         .find_map(|p| match p {
-            Place::Mounted(f) if f.disk().0.name() == name => Some(f),
+            Place::Mounted(f, n) if Name::new(*n).as_str() == name => Some(f),
             _ => None,
         })
-        .map(|f| (f, inner))
+        .map(|f| {
+            f.disk_mut().1 = xhci::polls();
+            (f, inner)
+        })
         .ok_or(jfs::Error::NotFound)
 }
 
@@ -121,8 +195,8 @@ fn list(path: &str, out: &mut dyn FnMut(&str, bool)) -> Option<Result<(), jfs::E
     if rest.is_empty() {
         refresh();
         for p in places().iter() {
-            if let Place::Mounted(f) = p {
-                out(f.disk().0.name(), true);
+            if let Place::Mounted(_, n) = p {
+                out(Name::new(*n).as_str(), true);
             }
         }
         return Some(Ok(()));
@@ -144,7 +218,7 @@ fn more(folder: &str, out: &mut dyn FnMut(&str)) {
         return;
     }
     refresh();
-    if places().iter().any(|p| matches!(p, Place::Mounted(_))) {
+    if places().iter().any(|p| matches!(p, Place::Mounted(..))) {
         out(jfs::name(MEDIA));
     }
 }

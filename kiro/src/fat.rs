@@ -11,8 +11,13 @@ mod tests;
 pub const SECTOR: usize = 512;
 /// Longest name kept, in UTF-8 bytes (longer ones are not listed).
 pub const NAME_MAX: usize = 255;
+/// Most bytes a folder may span: 65536 entries, FAT's own limit.
+const FOLDER_MAX: u32 = 65536 * 32;
+/// Longest path kept for the last thing found.
+const PATH_MAX: usize = 255;
 
 /// Where the sectors come from.
+#[allow(clippy::result_unit_err)]
 pub trait Sectors {
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), ()>;
     /// How many there are.
@@ -283,7 +288,7 @@ fn short(e: &Raw, out: &mut [u8; NAME_MAX]) -> usize {
     let mut n = 0;
     let lower = e.0[12];
     let mut put = |b: u8, low: bool| {
-        let b = if b >= 0x80 || b < 0x20 || b == b'/' { b'?' } else { b };
+        let b = if !(0x20..0x80).contains(&b) || b == b'/' { b'?' } else { b };
         out[n] = if low { b.to_ascii_lowercase() } else { b };
         n += 1;
     };
@@ -310,6 +315,17 @@ pub struct Fat<S> {
     /// The FAT sector last read.
     cached: Option<u32>,
     cache: [u8; SECTOR],
+    /// The last path found, and what it is: a file read a piece at a time
+    /// is not looked for again each time.
+    last: [u8; PATH_MAX],
+    last_len: Option<usize>,
+    last_entry: Entry,
+    /// Where the last read ended: (first cluster, cluster index, cluster),
+    /// so that the next one goes on from there, not from the start.
+    cursor: Option<(u32, u32, u32)>,
+    /// Links followed, for the tests.
+    #[cfg(test)]
+    links: u32,
 }
 
 impl<S: Sectors> Fat<S> {
@@ -325,7 +341,18 @@ impl<S: Sectors> Fat<S> {
             layout(&s, start, n)
         });
         match found {
-            Ok(l) => Ok(Fat { disk, l, cached: None, cache: [0; SECTOR] }),
+            Ok(l) => Ok(Fat {
+                disk,
+                l,
+                cached: None,
+                cache: [0; SECTOR],
+                last: [0; PATH_MAX],
+                last_len: None,
+                last_entry: Entry { folder: true, size: 0, cluster: 0 },
+                cursor: None,
+                #[cfg(test)]
+                links: 0,
+            }),
             Err(e) => Err((disk, e)),
         }
     }
@@ -338,8 +365,16 @@ impl<S: Sectors> Fat<S> {
         &self.disk
     }
 
+    pub fn disk_mut(&mut self) -> &mut S {
+        &mut self.disk
+    }
+
     /// The cluster after `c` in its chain; None at its end.
     fn next(&mut self, c: u32) -> Result<Option<u32>, Error> {
+        #[cfg(test)]
+        {
+            self.links += 1;
+        }
         if !self.l.valid(c) {
             return Err(Error::Broken);
         }
@@ -383,8 +418,9 @@ impl<S: Sectors> Fat<S> {
             return Ok(());
         }
         let mut c = if dir.cluster == 0 { self.l.root_cluster } else { dir.cluster };
-        // A chain longer than the volume loops.
-        for _ in 0..self.l.clusters {
+        // A chain longer than a folder may be loops, or is not a folder.
+        let most = (FOLDER_MAX / (self.l.spc * SECTOR as u32)).max(1).min(self.l.clusters);
+        for _ in 0..most {
             if !self.l.valid(c) {
                 return Err(Error::Broken);
             }
@@ -433,6 +469,10 @@ impl<S: Sectors> Fat<S> {
                 }
                 let n = lfn.unwrap_or_else(|| short(&e, &mut name));
                 let Ok(text) = core::str::from_utf8(&name[..n]) else { continue };
+                // No name, or one a path cannot hold.
+                if matches!(text, "" | "." | "..") {
+                    continue;
+                }
                 let hi = if kind == Kind::Fat32 { u16_at(raw, 20) << 16 } else { 0 };
                 let folder = e.attr() & 0x10 != 0;
                 let entry = Entry { folder, size: if folder { 0 } else { u32_at(raw, 28) }, cluster: hi | u16_at(raw, 26) };
@@ -447,6 +487,19 @@ impl<S: Sectors> Fat<S> {
     /// What `path` (from the volume's root, `/` between names; "" for the
     /// root) is.
     pub fn find(&mut self, path: &str) -> Result<Entry, Error> {
+        if self.last_len.is_some_and(|n| self.last[..n] == *path.as_bytes()) {
+            return Ok(self.last_entry);
+        }
+        let e = self.look(path)?;
+        if path.len() <= PATH_MAX {
+            self.last[..path.len()].copy_from_slice(path.as_bytes());
+            self.last_len = Some(path.len());
+            self.last_entry = e;
+        }
+        Ok(e)
+    }
+
+    fn look(&mut self, path: &str) -> Result<Entry, Error> {
         let mut at = self.root();
         for part in path.split('/').filter(|p| !p.is_empty()) {
             if !at.folder {
@@ -493,9 +546,15 @@ impl<S: Sectors> Fat<S> {
         }
         let want = buf.len().min((e.size - offset) as usize);
         let bytes = self.l.spc * SECTOR as u32;
-        let mut c = e.cluster;
-        for _ in 0..offset / bytes {
+        let index = offset / bytes;
+        // From where the last read of this file ended, if not past it.
+        let (mut c, mut at) = match self.cursor {
+            Some((first, i, c)) if first == e.cluster && i <= index => (c, i),
+            _ => (e.cluster, 0),
+        };
+        while at < index {
             c = self.next(c)?.ok_or(Error::Broken)?;
+            at += 1;
         }
         let mut pos = offset;
         let mut done = 0;
@@ -512,10 +571,12 @@ impl<S: Sectors> Fat<S> {
             buf[done..done + n].copy_from_slice(&s[o..o + n]);
             done += n;
             pos += n as u32;
-            if done < want && pos % bytes == 0 {
+            if done < want && pos.is_multiple_of(bytes) {
                 c = self.next(c)?.ok_or(Error::Broken)?;
+                at += 1;
             }
         }
+        self.cursor = Some((e.cluster, at, c));
         Ok(done)
     }
 }
