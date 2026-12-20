@@ -36,7 +36,7 @@ struct Sh {
 
 impl Sh {
     fn new() -> Sh {
-        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), pipes: Pipes::boxed() }
+        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), pipes: Box::new(Pipes { a: [0; PIPE], b: [0; PIPE], c: [0; PIPE], spans: [(0, 0); SORT_LINES], names: [0; NAMES] }) }
     }
 
     /// The line's output, and the last thing asked of the screen side.

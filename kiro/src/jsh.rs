@@ -85,13 +85,6 @@ pub struct Pipes {
     names: [u8; NAMES],
 }
 
-#[cfg(test)]
-impl Pipes {
-    pub fn boxed() -> std::boxed::Box<Pipes> {
-        std::boxed::Box::new(Pipes { a: [0; PIPE], b: [0; PIPE], c: [0; PIPE], spans: [(0, 0); SORT_LINES], names: [0; NAMES] })
-    }
-}
-
 /// The room a command may use, besides its input.
 struct Work<'a> {
     sort_text: &'a mut [u8],
