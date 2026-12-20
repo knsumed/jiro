@@ -291,6 +291,12 @@ pub fn is_media(path: &str) -> bool {
     path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
+/// Whether `path` is `/jiro/usb` or where a stick is in it
+/// (`/jiro/usb/usb0`): never changed, moved or deleted.
+pub fn is_mount(path: &str) -> bool {
+    path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || (r.starts_with('/') && !r[1..].contains('/')))
+}
+
 /// Whether `a` and `b` are on the same disk: jfs, or one stick.
 pub fn same_disk(a: &str, b: &str) -> bool {
     fn stick(p: &str) -> Option<&str> {

@@ -320,7 +320,7 @@ fn usage_lines() {
 
 #[test]
 fn unknown_command() {
-    assert_eq!(sh(&["pwd"]), "unknown command: pwd - type help\n");
+    assert_eq!(sh(&["frobnicate"]), "unknown command: frobnicate - type help\n");
     assert_eq!(sh(&["", "   "]), "");
 }
 
@@ -514,4 +514,139 @@ fn nothing_is_made_or_moved_under_jiro_usb() {
         out,
         "make: can't change /jiro/usb\nwrite: can't change /jiro/usb/x\nmove: can't change /jiro\nmove: can't change /jiro/usb\nhome/  system/\nrun: not found: /jiro/usb/usb0/x\n"
     );
+}
+
+#[test]
+fn quotes_keep_spaces_in_names() {
+    let mut sh = Sh::new();
+    let out = sh.out(&[
+        "make \"my folder\"",
+        "echo hi   there > \"my folder/a b.txt\"",
+        "cat 'my folder/a b.txt'",
+        "ls \"my folder\"",
+        "write \"my folder/c d.txt\" one  two",
+        "cat \"my folder/c d.txt\"",
+        "echo \"keep  this\"",
+    ]);
+    assert_eq!(out, "hi there\na b.txt\none  two\nkeep  this\n");
+}
+
+#[test]
+fn linux_names_and_options() {
+    let mut sh = Sh::new();
+    let out = sh.out(&[
+        "pwd",
+        "mkdir -p a/b/c",
+        "touch a/b/c/f",
+        "echo text > a/b/t.txt",
+        "echo more >> a/b/t.txt",
+        "cp -r a z",
+        "ls z/b",
+        "cat z/b/t.txt",
+        "cp a y",
+        "rm a",
+        "rmdir a",
+        "rm -r a",
+        "ls",
+        "rm -f missing",
+        "rm missing",
+        "mv z/b/t.txt t2.txt",
+        "cat t2.txt",
+        "cp t2.txt notes.txt z",
+        "ls z",
+        "cp t2.txt notes.txt t2.txt",
+        "cp t2.txt t2.txt",
+        "cp -r z z/b/in",
+        "mv z z/b",
+        "rm -r /jiro/home",
+        "rm -rf /jiro",
+        "mkdir x x2",
+        "rmdir x x2",
+        "touch t2.txt",
+        "cat t2.txt",
+    ]);
+    assert_eq!(
+        out,
+        "/jiro/home\n\
+         c/  t.txt\n\
+         text\nmore\n\
+         cp: a is a folder (cp -r copies it and all it holds)\n\
+         rm: a is a folder (rm -r deletes it and all it holds)\n\
+         rmdir: folder not empty: a\n\
+         notes.txt  welcome.txt  z/\n\
+         rm: not found: missing\n\
+         text\nmore\n\
+         b/  notes.txt  t2.txt\n\
+         cp: not a folder: t2.txt\n\
+         cp: t2.txt and t2.txt are the same file\n\
+         cp: can't copy a folder into itself\n\
+         mv: can't move a folder into itself\n\
+         rm: won't delete /jiro/home and all it holds\n\
+         rm: won't delete /jiro and all it holds\n\
+         text\nmore\n"
+    );
+}
+
+#[test]
+fn windows_names_and_options() {
+    let mut sh = Sh::new();
+    let out = sh.out(&[
+        "md x",
+        "copy notes.txt x",
+        "DIR x",
+        "ren x\\notes.txt n.txt",
+        "type x\\n.txt",
+        "md x\\sub",
+        "xcopy x y",
+        "dir y",
+        "rd x",
+        "rd /s x",
+        "del y\\n.txt",
+        "dir y",
+        "erase /q y\\nothing",
+        "ren y/sub ../z",
+        "chdir y",
+        "cd",
+    ]);
+    let notes = std::str::from_utf8(include_bytes!("../../../root/jiro/home/notes.txt")).unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "notes.txt\n{notes}{}n.txt  sub/\nrd: folder not empty: x\nsub/\nren: bad name: ../z\n",
+            if notes.ends_with('\n') { "" } else { "\n" }
+        )
+    );
+    assert_eq!(sh.run("cls").0, Effect::ClearScreen);
+    assert_eq!(sh.run("tasklist").0, Effect::Tasks);
+    assert_eq!(sh.run("ps").0, Effect::Tasks);
+    assert_eq!(sh.run("taskkill /pid 3").0, Effect::Stop(3));
+    assert_eq!(sh.run("kill -9 4").0, Effect::Stop(4));
+    assert_eq!(sh.run("ver").1, sh.run("about").1);
+}
+
+#[test]
+fn copies_are_whole_and_private_files_stay() {
+    let mut sh = Sh::new();
+    let big: Vec<u8> = (0..20000u32).map(|i| b'a' + (i % 26) as u8).collect();
+    sh.vol.write("/jiro/home/big.txt", &big).unwrap();
+    sh.vol.write("/jiro/system/account.txt", b"secret").unwrap();
+    assert_eq!(sh.out(&["cp big.txt big2.txt", "copy big2.txt /jiro/system"]), "");
+    let mut got = vec![0u8; 30000];
+    let n = sh.vol.read("/jiro/system/big2.txt", 0, &mut got).unwrap();
+    assert_eq!(&got[..n], &big[..]);
+    let out = sh.out(&[
+        "cp /jiro/system/account.txt a.txt",
+        "cp -r /jiro/system s",
+        "cp a.txt /jiro/system/account.txt",
+        "rm -r /jiro/system",
+        "mv /jiro/system/account.txt x",
+    ]);
+    assert_eq!(out, "cp: the account file is private\n".repeat(3) + "rm: the account file is private\nmv: the account file is private\n");
+}
+
+#[test]
+fn other_names_complete() {
+    let sh = Sh::new();
+    assert_eq!(sh.tab("xco"), (Completion::Unique(3), "py ".to_string()));
+    assert_eq!(sh.tab("tasklis"), (Completion::Unique(2), "t ".to_string()));
 }

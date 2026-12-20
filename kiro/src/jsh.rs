@@ -7,16 +7,99 @@ use jfs::{Disk, Error, Kind, Volume};
 
 use crate::account;
 use crate::fs::{self, FsError, Path};
-use crate::fat::Change;
 use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::services::Name;
 
-pub const COMMANDS: [&str; 23] = [
+pub const COMMANDS: [&str; 27] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
-    "delete", "move", "disk", "volume", "net", "clear", "about", "jfetch", "history",
+    "delete", "move", "copy", "rename", "echo", "touch", "disk", "volume", "net", "clear", "about", "jfetch", "history",
 ];
+
+/// The names Linux and Windows give jsh's commands, and the command each
+/// is: typed, they do what they do there.
+pub const OTHER_NAMES: [(&str, &str); 25] = [
+    ("pwd", "where"),
+    ("cp", "copy"),
+    ("mv", "move"),
+    ("rm", "delete"),
+    ("mkdir", "make"),
+    ("rmdir", "rmdir"),
+    ("ps", "tasks"),
+    ("kill", "stop"),
+    ("df", "disk"),
+    ("uname", "about"),
+    ("dir", "ls"),
+    ("type", "cat"),
+    ("xcopy", "copy"),
+    ("del", "delete"),
+    ("erase", "delete"),
+    ("md", "make"),
+    ("rd", "rmdir"),
+    ("ren", "rename"),
+    ("cls", "clear"),
+    ("tasklist", "tasks"),
+    ("taskkill", "stop"),
+    ("ver", "about"),
+    ("chdir", "cd"),
+    ("neofetch", "jfetch"),
+    ("fastfetch", "jfetch"),
+];
+
+/// Names of Windows commands: `/x` after them is an option, not a path.
+const WINDOWS: [&str; 13] = ["dir", "type", "copy", "xcopy", "del", "erase", "md", "rd", "ren", "move", "tasklist", "taskkill", "chdir"];
+
+/// Most words read from a line.
+const MAX_WORDS: usize = 16;
+
+/// A word of a command line, and where it ends in the line.
+#[derive(Clone, Copy, Default)]
+struct Word<'a> {
+    text: &'a str,
+    end: usize,
+    quoted: bool,
+}
+
+/// Splits `line` at spaces; "..." and '...' keep spaces in a word, as in
+/// Linux's and Windows' shells.
+fn words<'a>(line: &'a str, out: &mut [Word<'a>; MAX_WORDS]) -> usize {
+    let mut i = 0;
+    let mut n = 0;
+    while n < MAX_WORDS {
+        while let Some(c) = line[i..].chars().next().filter(|c| c.is_whitespace()) {
+            i += c.len_utf8();
+        }
+        if i >= line.len() {
+            break;
+        }
+        let rest = &line[i..];
+        out[n] = match rest.as_bytes()[0] {
+            q @ (b'"' | b'\'') => match rest[1..].find(q as char) {
+                Some(k) => Word { text: &rest[1..1 + k], end: i + 2 + k, quoted: true },
+                None => Word { text: &rest[1..], end: line.len(), quoted: true },
+            },
+            _ => {
+                let k = rest.find(char::is_whitespace).unwrap_or(rest.len());
+                Word { text: &rest[..k], end: i + k, quoted: false }
+            }
+        };
+        i = out[n].end;
+        n += 1;
+    }
+    n
+}
+
+/// Options given to a command (`-r`, `/s`, ...).
+#[derive(Clone, Copy, Default)]
+struct Options {
+    /// `-r`, `-R`, `/s`: folders and all they hold.
+    all: bool,
+    /// `-p`: the folders above too.
+    parents: bool,
+    /// `-f`, `/q`: nothing said of what is not there.
+    quiet: bool,
+}
 
 /// Longest argument text given to a program.
 pub const MAX_ARGS: usize = 80;
@@ -103,7 +186,12 @@ const HELP: &str = "commands:
   add <file> <text>    add a line at the end of the file
   make <folder>        make a folder
   delete <path>        delete a file or an empty folder
-  move <from> <to>     move or rename (into <to> if it is a folder)
+  move <from> <to>     move or rename (into <to> if it is a folder; between
+                       a stick and the disk, copied, then deleted)
+  copy <from> <to>     copy a file, or a folder and all it holds
+  rename <path> <name> give a new name, in the same folder
+  echo <text>          show text; echo <text> > <file> writes it (>> adds)
+  touch <file>         make an empty file, if there is none
   disk                 disk size and use
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
@@ -111,6 +199,10 @@ const HELP: &str = "commands:
   about                about jiro
   jfetch               this jiro at a glance (also neofetch, fastfetch)
   history              commands typed so far
+Linux and Windows names work too, with their options:
+  pwd cp mv rm mkdir rmdir ps kill df uname    (cp -r, rm -r, rm -f, mkdir -p)
+  dir type copy xcopy del erase md rd ren cls tasklist taskkill ver  (rd /s)
+\"quotes\" keep spaces in a name; \\ works as / in paths
 ";
 
 /// Most names offered by one completion.
@@ -148,16 +240,6 @@ fn private(out: &mut impl Write, cmd: &str) -> core::fmt::Result {
     writeln!(out, "{}: the account file is private", cmd)
 }
 
-/// What is left of a line after its first `skip` words, inner spaces kept.
-fn rest_after(line: &str, skip: usize) -> &str {
-    let mut rest = line.trim_start();
-    for _ in 0..skip {
-        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
-        rest = rest[end..].trim_start();
-    }
-    rest
-}
-
 impl Default for Shell {
     fn default() -> Self {
         Shell::new()
@@ -187,10 +269,59 @@ impl Shell {
         vol: &mut Volume<'_, D>,
         out: &mut impl Write,
     ) -> Effect {
-        let mut words = line.split_whitespace();
-        let Some(cmd) = words.next() else { return Effect::None };
-        let arg = words.next();
-        let arg2 = words.next();
+        let mut all = [Word::default(); MAX_WORDS];
+        let n = words(line, &mut all);
+        if n == 0 {
+            return Effect::None;
+        }
+        // As typed (for what is said back), and the command it is.
+        let typed = all[0].text;
+        let lower = |s: &str| {
+            let mut b = [0u8; 16];
+            let n = s.len().min(16);
+            b[..n].copy_from_slice(&s.as_bytes()[..n]);
+            b.make_ascii_lowercase();
+            (b, n)
+        };
+        let (low, low_n) = lower(typed);
+        let low = core::str::from_utf8(&low[..low_n]).unwrap_or("");
+        let cmd = OTHER_NAMES.iter().find(|(n, _)| *n == low).map_or_else(
+            || COMMANDS.iter().copied().find(|c| *c == low).unwrap_or(typed),
+            |(_, c)| *c,
+        );
+        let windows = WINDOWS.contains(&low);
+        // Options, for the commands that take them; the rest are arguments.
+        let takes = matches!(cmd, "ls" | "copy" | "move" | "delete" | "rmdir" | "make");
+        let mut opts = Options::default();
+        let mut args = [""; MAX_WORDS];
+        let mut ends = [0usize; MAX_WORDS];
+        let mut k = 0;
+        for w in &all[1..n] {
+            let t = w.text;
+            let dash = t.len() > 1 && t.starts_with('-') && !t.starts_with("--");
+            let slash = windows && t.len() == 2 && t.starts_with('/') && t.as_bytes()[1].is_ascii_alphabetic();
+            if takes && !w.quoted && (dash || slash) {
+                for c in t[1..].chars() {
+                    match c.to_ascii_lowercase() {
+                        'r' if dash => opts.all = true,
+                        's' if slash => opts.all = true,
+                        'p' if dash => opts.parents = true,
+                        'f' if dash => opts.quiet = true,
+                        'q' if slash => opts.quiet = true,
+                        _ => {}
+                    }
+                }
+                continue;
+            }
+            args[k] = t;
+            ends[k] = w.end;
+            k += 1;
+        }
+        let args = &args[..k];
+        let arg = args.first().copied();
+        let arg2 = args.get(1).copied();
+        // The line after the `skip`-th argument, as typed.
+        let rest = |skip: usize| if skip == 0 { line[all[0].end..].trim_start() } else { line[ends[skip - 1]..].trim_start() };
         let _ = match (cmd, arg, arg2) {
             ("help", ..) => out.write_str(HELP),
             ("ls", ..) => self.ls(arg.unwrap_or("."), vol, out),
@@ -201,7 +332,7 @@ impl Shell {
             ("run" | "go", None, _) => writeln!(out, "usage: {} <program>", cmd),
             ("run" | "go", Some(p), _) => match find_program(&self.cwd, p, vol) {
                 Ok(mut program) => {
-                    let args = rest_after(line, 2);
+                    let args = rest(1);
                     let n = args.len().min(MAX_ARGS);
                     program.set_args(&args[..args.floor_char_boundary(n)]);
                     return if cmd == "run" { Effect::Run(program) } else { Effect::Go(program) };
@@ -212,6 +343,10 @@ impl Shell {
             },
             ("tasks", ..) => return Effect::Tasks,
             ("stop", None, _) => out.write_str("usage: stop <task|service>\n"),
+            // taskkill /pid 3, kill -9 3: the number.
+            ("stop", Some(_), _) if args.iter().any(|a| a.parse::<u32>().is_ok()) => {
+                return Effect::Stop(args.iter().find_map(|a| a.parse::<u32>().ok()).unwrap_or(0))
+            }
             ("stop", Some(n), _) => match (n.parse::<u32>(), Name::new(n)) {
                 (Ok(id), _) => return Effect::Stop(id),
                 (_, Some(name)) => return Effect::StopService(name),
@@ -223,15 +358,51 @@ impl Shell {
                 Some(name) => return Effect::Start(name),
                 None => writeln!(out, "start: no such service: {}", n),
             },
-            ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest_after(line, 2), vol, out),
+            ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest(1), vol, out),
             ("write", ..) => out.write_str("usage: write <file> <text>\n"),
             ("add", ..) => out.write_str("usage: add <file> <text>\n"),
-            ("make", None, _) => out.write_str("usage: make <folder>\n"),
-            ("make", Some(p), _) => self.change("make", p, out, |path| fs::media_change(Change::Folder(path)).unwrap_or_else(|| vol.make_folder(path))),
-            ("delete", None, _) => out.write_str("usage: delete <path>\n"),
-            ("delete", Some(p), _) => self.change("delete", p, out, |path| fs::media_change(Change::Delete(path)).unwrap_or_else(|| vol.delete(path))),
-            ("move", Some(from), Some(to)) => self.move_(from, to, vol, out),
-            ("move", ..) => out.write_str("usage: move <from> <to>\n"),
+            ("make", None, _) => writeln!(out, "usage: {} <folder>", typed),
+            ("make", ..) => {
+                for p in args {
+                    self.make(typed, p, opts, vol, out);
+                }
+                Ok(())
+            }
+            ("delete" | "rmdir", None, _) => writeln!(out, "usage: {} <path>", typed),
+            ("delete" | "rmdir", ..) => {
+                for p in args {
+                    self.delete(cmd, typed, p, opts, vol, out);
+                }
+                Ok(())
+            }
+            ("move" | "copy", Some(_), Some(_)) => {
+                let (to, from) = args.split_last().unwrap_or((&"", &[]));
+                let into_folder =
+                    self.path(to).is_ok_and(|p| matches!(files::info(p.as_str(), vol), Ok(i) if i.kind == Kind::Folder));
+                if from.len() > 1 && !into_folder {
+                    fail(out, typed, Error::NotAFolder, to)
+                } else {
+                    for f in from {
+                        if cmd == "move" {
+                            self.move_(typed, f, to, vol, out);
+                        } else {
+                            self.copy(typed, f, to, opts.all || low != "cp", vol, out);
+                        }
+                    }
+                    Ok(())
+                }
+            }
+            ("move" | "copy", ..) => writeln!(out, "usage: {} <from> <to>", typed),
+            ("rename", Some(p), Some(name)) => self.rename(typed, p, name, vol, out),
+            ("rename", ..) => writeln!(out, "usage: {} <path> <new name>", typed),
+            ("echo", ..) => self.echo(&all[1..n], vol, out),
+            ("touch", None, _) => out.write_str("usage: touch <file>\n"),
+            ("touch", ..) => {
+                for p in args {
+                    self.touch(p, vol, out);
+                }
+                Ok(())
+            }
             ("disk", ..) => self.disk(vol, out),
             ("volume", None, _) => return Effect::Volume(None),
             ("volume", Some(v), None) => match v.parse::<u8>() {
@@ -242,7 +413,7 @@ impl Shell {
             ("net", None, _) => return Effect::Net,
             ("net", ..) => out.write_str("usage: net\n"),
             ("clear", ..) => return Effect::ClearScreen,
-            ("jfetch" | "neofetch" | "fastfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
+            ("jfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
             ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
             ("history", ..) => {
                 for i in 0..history.len() {
@@ -250,12 +421,23 @@ impl Shell {
                 }
                 Ok(())
             }
-            (other, ..) => writeln!(out, "unknown command: {} - type help", other),
+            _ => writeln!(out, "unknown command: {} - type help", typed),
         };
         Effect::None
     }
 
+    /// `p` from the current folder; `\\` is taken for `/`, as Windows
+    /// writes paths.
     fn path(&self, p: &str) -> Result<Path, Error> {
+        let mut t = Text::new();
+        let p = if p.contains('\\') {
+            for c in p.chars() {
+                t.write_char(if c == '\\' { '/' } else { c }).map_err(|_| Error::TooLong)?;
+            }
+            t.as_str()
+        } else {
+            p
+        };
         fs::resolve(&self.cwd, p).map_err(|FsError::TooLong| Error::TooLong)
     }
 
@@ -372,9 +554,9 @@ impl Shell {
         let bytes = line.as_str().as_bytes();
         self.change(cmd, p, out, |path| {
             if cmd == "add" {
-                fs::media_change(Change::Append(path, bytes)).unwrap_or_else(|| vol.append(path, bytes))
+                files::append(path, bytes, vol)
             } else {
-                fs::media_change(Change::Write(path, bytes)).unwrap_or_else(|| vol.write(path, bytes))
+                files::write(path, bytes, vol)
             }
         })
     }
@@ -400,43 +582,255 @@ impl Shell {
         }
     }
 
-    fn move_<D: Disk>(&self, from: &str, to: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+    /// `echo text`, `echo text > file`, `echo text >> file`.
+    fn echo<D: Disk>(&self, all: &[Word<'_>], vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let mut line = Text::new();
+        let mut target = None;
+        let mut i = 0;
+        while i < all.len() {
+            let w = all[i];
+            if !w.quoted && w.text.starts_with('>') {
+                let add = w.text.starts_with(">>");
+                let rest = &w.text[if add { 2 } else { 1 }..];
+                let file = if rest.is_empty() { all.get(i + 1).map(|w| w.text) } else { Some(rest) };
+                target = Some((file, add));
+                break;
+            }
+            let sep = if i == 0 { "" } else { " " };
+            if write!(line, "{}{}", sep, w.text).is_err() {
+                return out.write_str("echo: line too long\n");
+            }
+            i += 1;
+        }
+        match target {
+            None => writeln!(out, "{}", line.as_str()),
+            Some((None, _)) => out.write_str("usage: echo <text> > <file>\n"),
+            Some((Some(file), add)) => self.write(if add { "add" } else { "write" }, file, line.as_str(), vol, out),
+        }
+    }
+
+    /// Makes `file` empty if there is none.
+    fn touch<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) {
+        let _ = self.change("touch", p, out, |path| match files::info(path, vol) {
+            Ok(_) => Ok(()),
+            Err(Error::NotFound) => files::write(path, b"", vol),
+            Err(e) => Err(e),
+        });
+    }
+
+    /// `make`, `mkdir [-p]`, `md`.
+    fn make<D: Disk>(&self, typed: &str, p: &str, opts: Options, vol: &mut Volume<'_, D>, out: &mut impl Write) {
+        let _ = self.change(typed, p, out, |path| {
+            if !opts.parents {
+                return files::make_folder(path, vol);
+            }
+            // Each folder on the way, from the top.
+            for (i, _) in path.match_indices('/').skip(1).chain(core::iter::once((path.len(), ""))) {
+                let up = &path[..i];
+                match files::info(up, vol) {
+                    Ok(info) if info.kind == Kind::Folder => {}
+                    Ok(_) => return Err(Error::NotAFolder),
+                    Err(Error::NotFound) => files::make_folder(up, vol)?,
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(())
+        });
+    }
+
+    /// `delete`, `rm [-r] [-f]`, `del`, `rmdir`, `rd [/s]`.
+    fn delete<D: Disk>(
+        &self,
+        cmd: &str,
+        typed: &str,
+        p: &str,
+        opts: Options,
+        vol: &mut Volume<'_, D>,
+        out: &mut impl Write,
+    ) {
+        let path = match self.path(p) {
+            Ok(path) => path,
+            Err(e) => {
+                let _ = fail(out, typed, e, p);
+                return;
+            }
+        };
+        if fs::is_private(path.as_str()) || fs::holds_private(path.as_str()) {
+            let _ = private(out, typed);
+            return;
+        }
+        let info = match files::info(path.as_str(), vol) {
+            Ok(i) => i,
+            Err(Error::NotFound) if opts.quiet => return,
+            Err(e) => {
+                let _ = fail(out, typed, e, p);
+                return;
+            }
+        };
+        let r = match info.kind {
+            Kind::Folder if opts.all => {
+                // Never jiro's own folders (/, /jiro, /jiro/home, ...),
+                // nor where sticks are, with all they hold.
+                let depth = path.as_str().split('/').filter(|n| !n.is_empty()).count();
+                if depth < 3 || fs::is_mount(path.as_str()) {
+                    let _ = writeln!(out, "{}: won't delete {} and all it holds", typed, p);
+            return;
+                }
+                match files::delete_tree(&path, vol) {
+                    Ok(()) => Ok(()),
+                    Err((e, at)) => {
+                let _ = fail(out, typed, e, at.as_str());
+                return;
+            }
+                }
+            }
+            Kind::Folder if typed.eq_ignore_ascii_case("rm") => {
+                let _ = writeln!(out, "{}: {} is a folder (rm -r deletes it and all it holds)", typed, p);
+            return;
+            }
+            Kind::Folder => files::delete(path.as_str(), vol),
+            _ if cmd == "rmdir" => Err(Error::NotAFolder),
+            _ => files::delete(path.as_str(), vol),
+        };
+        if let Err(e) = r {
+            let _ = fail(out, typed, e, p);
+        }
+    }
+
+    /// Where `from` goes for a copy or a move to `to`: into `to` if it is a
+    /// folder. Errors are said, and None returned.
+    fn target<D: Disk>(
+        &self,
+        typed: &str,
+        from: &str,
+        to: &str,
+        vol: &mut Volume<'_, D>,
+        out: &mut impl Write,
+    ) -> Option<(Path, Path, jfs::Info)> {
         let (src, mut dst) = match (self.path(from), self.path(to)) {
             (Ok(s), Ok(d)) => (s, d),
-            (Err(e), _) => return fail(out, "move", e, from),
-            (_, Err(e)) => return fail(out, "move", e, to),
+            (Err(e), _) => return said(fail(out, typed, e, from)),
+            (_, Err(e)) => return said(fail(out, typed, e, to)),
         };
         if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
-            return private(out, "move");
+            return said(private(out, typed));
         }
-        // Between a stick and jfs: neither can do it alone.
-        if fs::is_media(src.as_str()) != fs::is_media(dst.as_str()) {
-            return fail(out, "move", Error::Protected, if fs::is_media(src.as_str()) { from } else { to });
+        if fs::is_mount(src.as_str()) {
+            return said(fail(out, typed, Error::Protected, from));
         }
+        let info = match files::info(src.as_str(), vol) {
+            Ok(i) => i,
+            Err(e) => return said(fail(out, typed, e, from)),
+        };
         // Into a folder: keep the name.
-        if dst != src && matches!(info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
-            let mut t = Text::new();
-            let sep = if dst.as_str() == "/" { "" } else { "/" };
-            let joined = write!(t, "{}{}{}", dst.as_str(), sep, jfs::name(src.as_str())).is_ok();
-            match Path::from_str(t.as_str()) {
-                Some(p) if joined => dst = p,
-                _ => return fail(out, "move", Error::TooLong, to),
+        if dst != src && matches!(files::info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
+            match files::join(dst.as_str(), jfs::name(src.as_str())) {
+                Ok(p) => dst = p,
+                Err(e) => return said(fail(out, typed, e, to)),
             }
         }
         // Checked again with the name kept: a folder's file can be the
         // account file, or a folder named usb moved into /jiro.
         if fs::is_private(dst.as_str()) || fs::holds_private(dst.as_str()) {
-            return private(out, "move");
+            return said(private(out, typed));
         }
-        if fs::is_media(src.as_str()) != fs::is_media(dst.as_str()) {
-            return fail(out, "move", Error::Protected, to);
+        if fs::is_mount(dst.as_str()) {
+            return said(fail(out, typed, Error::Protected, to));
         }
-        let done = fs::media_change(Change::Rename(src.as_str(), dst.as_str())).unwrap_or_else(|| vol.rename(src.as_str(), dst.as_str()));
-        match done {
+        if info.kind == Kind::Folder && dst.as_str().strip_prefix(src.as_str()).is_some_and(|r| r.starts_with('/')) {
+            let verb = if typed.eq_ignore_ascii_case("mv") || typed.eq_ignore_ascii_case("move") { "move" } else { "copy" };
+            return said(writeln!(out, "{}: can't {} a folder into itself", typed, verb));
+        }
+        Some((src, dst, info))
+    }
+
+    /// `copy`, `cp [-r]`, `xcopy`.
+    fn copy<D: Disk>(&self, typed: &str, from: &str, to: &str, folders: bool, vol: &mut Volume<'_, D>, out: &mut impl Write) {
+        let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
+        if src == dst {
+            let _ = writeln!(out, "{}: {} and {} are the same file", typed, from, to);
+            return;
+        }
+        let r = if info.kind == Kind::Folder {
+            if !folders {
+                let _ = writeln!(out, "{}: {} is a folder (cp -r copies it and all it holds)", typed, from);
+            return;
+            }
+            if files::info(dst.as_str(), vol).is_ok() {
+                let _ = fail(out, typed, Error::Exists, dst.as_str());
+            return;
+            }
+            files::copy_tree(&src, &dst, vol)
+        } else {
+            if matches!(files::info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
+                let _ = fail(out, typed, Error::IsAFolder, dst.as_str());
+            return;
+            }
+            files::copy_file(&src, &dst, vol)
+        };
+        if let Err((e, at)) = r {
+            let _ = fail(out, typed, e, at.as_str());
+        }
+    }
+
+    /// `move`, `mv`: a rename on one disk; between disks (jfs and a stick,
+    /// or two sticks), a copy, then the original deleted.
+    fn move_<D: Disk>(&self, typed: &str, from: &str, to: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) {
+        let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
+        if fs::same_disk(src.as_str(), dst.as_str()) {
+            match files::rename(src.as_str(), dst.as_str(), vol) {
+                Ok(()) => {}
+                Err(Error::Exists) => {
+                    let _ = fail(out, typed, Error::Exists, dst.as_str());
+                }
+                Err(e @ (Error::BadName | Error::TooLong)) => {
+                    let _ = fail(out, typed, e, to);
+                }
+                Err(e) => {
+                    let _ = fail(out, typed, e, from);
+                }
+            }
+            return;
+        }
+        if files::info(dst.as_str(), vol).is_ok() {
+            let _ = fail(out, typed, Error::Exists, dst.as_str());
+            return;
+        }
+        let copied = if info.kind == Kind::Folder { files::copy_tree(&src, &dst, vol) } else { files::copy_file(&src, &dst, vol) };
+        let r = match copied {
+            Err(e) => Err(e),
+            Ok(()) if info.kind == Kind::Folder => files::delete_tree(&src, vol),
+            Ok(()) => files::delete(src.as_str(), vol).map_err(|e| (e, src)),
+        };
+        if let Err((e, at)) = r {
+            let _ = fail(out, typed, e, at.as_str());
+        }
+    }
+
+    /// `rename`, `ren`: a new name in the same folder.
+    fn rename<D: Disk>(&self, typed: &str, p: &str, name: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        if name.contains(['/', '\\']) || matches!(name, "" | "." | "..") {
+            return fail(out, typed, Error::BadName, name);
+        }
+        let src = match self.path(p) {
+            Ok(path) => path,
+            Err(e) => return fail(out, typed, e, p),
+        };
+        let dst = match files::join(jfs::parent(src.as_str()), name) {
+            Ok(path) => path,
+            Err(e) => return fail(out, typed, e, name),
+        };
+        if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
+            return private(out, typed);
+        }
+        if fs::is_mount(src.as_str()) || fs::is_mount(dst.as_str()) {
+            return fail(out, typed, Error::Protected, p);
+        }
+        match files::rename(src.as_str(), dst.as_str(), vol) {
             Ok(()) => Ok(()),
-            Err(Error::Exists) => fail(out, "move", Error::Exists, dst.as_str()),
-            Err(e @ (Error::BadName | Error::TooLong)) => fail(out, "move", e, to),
-            Err(e) => fail(out, "move", e, from),
+            Err(Error::Exists) => fail(out, typed, Error::Exists, name),
+            Err(e @ (Error::BadName | Error::TooLong)) => fail(out, typed, e, name),
+            Err(e) => fail(out, typed, e, p),
         }
     }
 
@@ -465,14 +859,6 @@ impl Shell {
             out.write_str("files are kept in memory only\n")?;
         }
         Ok(())
-    }
-}
-
-/// What `path` is: on a stick, or on jfs.
-fn info<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<jfs::Info, Error> {
-    match fs::mounted().and_then(|m| (m.info)(path)) {
-        Some(r) => r,
-        None => vol.info(path),
     }
 }
 
@@ -589,10 +975,15 @@ impl Shell {
         let word_start = before_cursor.rfind(' ').map_or(0, |i| i + 1);
         let word = &before_cursor[word_start..];
         if before_cursor[..word_start].trim().is_empty() {
-            for (slot, c) in found.iter_mut().zip(COMMANDS.iter()) {
-                *slot = (c, false);
+            let names = COMMANDS.iter().copied().chain(OTHER_NAMES.iter().map(|(n, _)| *n));
+            let mut n = 0;
+            for c in names.filter(|c| c.starts_with(word)) {
+                if n < MAX_MATCHES {
+                    found[n] = (c, false);
+                    n += 1;
+                }
             }
-            return Some((word, COMMANDS.len()));
+            return Some((word, n));
         }
         let (dir, prefix) = match word.rfind('/') {
             Some(i) => (&word[..=i], &word[i + 1..]),
@@ -651,6 +1042,13 @@ fn fail(out: &mut impl Write, cmd: &str, e: Error, path: &str) -> core::fmt::Res
         Error::Io | Error::NotJfs | Error::BadTable => return writeln!(out, "{}: disk error", cmd),
     };
     writeln!(out, "{}: {}: {}", cmd, what, path)
+}
+
+mod files;
+
+/// None, once what went wrong was said.
+fn said<T>(_: core::fmt::Result) -> Option<T> {
+    None
 }
 
 #[cfg(test)]
