@@ -53,7 +53,8 @@ fn valid_name(name: &str) -> bool {
         && !matches!(name, "." | "..")
         && !name.ends_with(['.', ' '])
         && name.encode_utf16().count() <= 255
-        && !name.chars().any(|c| (c as u32) < 0x20 || NOT_IN_NAMES.contains(&c))
+        // U+FFFF ends a long name on the stick: it would be cut there.
+        && !name.chars().any(|c| (c as u32) < 0x20 || c == '\u{FFFF}' || NOT_IN_NAMES.contains(&c))
 }
 
 /// Characters a short name may hold, but letters and digits.
@@ -205,9 +206,12 @@ impl<S: Sectors> Fat<S> {
         self.last_len = None;
         self.cursor = None;
         self.tell()?;
+        // Where the last file added to ends, kept only from one addition
+        // to the next.
+        let tail = self.tail.take();
         let r = match c {
             Change::Write(p, data) => self.write(p, data),
-            Change::Append(p, data) => self.append(p, data),
+            Change::Append(p, data) => self.append(p, data, tail),
             Change::Put(p, at, data) => self.put(p, at, data),
             Change::Folder(p) => self.make_folder(p),
             Change::Delete(p) => self.delete(p),
@@ -314,10 +318,11 @@ impl<S: Sectors> Fat<S> {
         Err(Error::Full)
     }
 
-    /// Frees the chain from `first`, as far as it goes as a chain.
-    fn free_chain(&mut self, first: u32) -> Result<(), Error> {
+    /// Frees the chain from `first`, as far as it goes as a chain, and
+    /// `most` clusters at most.
+    fn free_chain(&mut self, first: u32, most: u32) -> Result<(), Error> {
         let mut c = first;
-        for _ in 0..self.l.clusters {
+        for _ in 0..most.min(self.l.clusters) {
             if !self.l.valid(c) {
                 return Ok(());
             }
@@ -334,45 +339,84 @@ impl<S: Sectors> Fat<S> {
         Ok(())
     }
 
+    /// The first sector of cluster `c`, which must be on the volume.
+    fn at(&self, c: u32) -> Result<u32, Error> {
+        if !self.l.valid(c) {
+            return Err(Error::Broken);
+        }
+        Ok(self.l.sector(c))
+    }
+
+    /// Checks file `e`'s chain before it is changed: that each of its
+    /// clusters is on the volume and used, as many as its size needs, so
+    /// that none is given out again while it still holds the file. Its
+    /// last cluster and how many it has (0 for an empty file).
+    fn file_chain(&mut self, e: Entry) -> Result<(u32, u32), Error> {
+        if e.cluster == 0 {
+            return if e.size == 0 { Ok((0, 0)) } else { Err(Error::Broken) };
+        }
+        if !self.l.valid(e.cluster) || (self.l.kind == Kind::Fat32 && e.cluster == self.l.root_cluster) {
+            return Err(Error::Broken);
+        }
+        let count = e.size.div_ceil(self.cluster_bytes()).max(1);
+        let mut last = e.cluster;
+        for _ in 1..count {
+            last = self.next(last)?.ok_or(Error::Broken)?;
+        }
+        if self.value(last)? == 0 {
+            return Err(Error::Broken);
+        }
+        Ok((last, count))
+    }
+
+    /// Checks folder `e` before it is changed: on the volume, not the root.
+    fn folder_ok(&self, e: Entry) -> Result<(), Error> {
+        if !self.l.valid(e.cluster) || (self.l.kind == Kind::Fat32 && e.cluster == self.l.root_cluster) {
+            return Err(Error::Broken);
+        }
+        Ok(())
+    }
+
     fn cluster_bytes(&self) -> u32 {
         self.l.spc * SECTOR as u32
     }
 
     /// Writes `data` into a new chain, linked after `after` if given: its
-    /// first cluster (0 for no data). Nothing is kept if it fails.
-    fn write_chain(&mut self, data: &[u8], after: Option<u32>) -> Result<u32, Error> {
+    /// first and last clusters (0 for no data). Nothing is kept if it
+    /// fails.
+    fn write_chain(&mut self, data: &[u8], after: Option<u32>) -> Result<(u32, u32), Error> {
         if data.is_empty() {
-            return Ok(0);
+            return Ok((0, 0));
         }
         let mut first = 0;
-        let r = self.fill_chain(data, &mut first);
+        let mut prev = 0;
+        let r = self.fill_chain(data, &mut first, &mut prev);
         if let Err(e) = r {
             if first != 0 {
-                let _ = self.free_chain(first);
+                let _ = self.free_chain(first, u32::MAX);
             }
             return Err(e);
         }
         if let Some(last) = after {
             if let Err(e) = self.set(last, first) {
-                let _ = self.free_chain(first);
+                let _ = self.free_chain(first, u32::MAX);
                 return Err(e);
             }
         }
-        Ok(first)
+        Ok((first, prev))
     }
 
-    fn fill_chain(&mut self, data: &[u8], first: &mut u32) -> Result<(), Error> {
-        let mut prev = 0;
+    fn fill_chain(&mut self, data: &[u8], first: &mut u32, prev: &mut u32) -> Result<(), Error> {
         for piece in data.chunks(self.cluster_bytes() as usize) {
             let c = self.alloc()?;
-            if prev == 0 {
+            if *prev == 0 {
                 *first = c;
-            } else if let Err(e) = self.set(prev, c) {
+            } else if let Err(e) = self.set(*prev, c) {
                 let _ = self.set(c, 0);
                 return Err(e);
             }
-            prev = c;
-            let lba = self.l.sector(c);
+            *prev = c;
+            let lba = self.at(c)?;
             for (k, part) in piece.chunks(SECTOR).enumerate() {
                 let mut s = [0; SECTOR];
                 s[..part.len()].copy_from_slice(part);
@@ -383,7 +427,7 @@ impl<S: Sectors> Fat<S> {
     }
 
     fn zero_cluster(&mut self, c: u32) -> Result<(), Error> {
-        let lba = self.l.sector(c);
+        let lba = self.at(c)?;
         for k in 0..self.l.spc {
             self.disk.write(lba + k, &[0; SECTOR]).map_err(|_| Error::Io)?;
         }
@@ -463,19 +507,31 @@ impl<S: Sectors> Fat<S> {
     }
 
     /// `n` free entries in a row in folder `dir`, the folder grown if it
-    /// must be.
-    fn room(&mut self, dir: Entry, n: usize) -> Result<[Slot; SLOTS_MAX], Error> {
+    /// must be; and, when they take the folder's end mark, the entry after
+    /// them, which must be made its end. (Everything after the end mark
+    /// is free, whatever it holds: readers stop there.)
+    fn room(&mut self, dir: Entry, n: usize) -> Result<([Slot; SLOTS_MAX], Option<Slot>), Error> {
         let mut run = [Slot { lba: 0, off: 0 }; SLOTS_MAX];
         let mut k = 0;
+        let mut ended = false;
+        let mut after = None;
         let last = self.slots(dir, &mut |slot, raw| {
-            if raw[0] == 0 || raw[0] == 0xE5 {
+            if k == n {
+                after = Some(slot);
+                return false;
+            }
+            ended |= raw[0] == 0;
+            if ended || raw[0] == 0xE5 {
                 run[k] = slot;
                 k += 1;
             } else {
                 k = 0;
             }
-            k < n
+            k < n || ended
         })?;
+        if k == n {
+            return Ok((run, after));
+        }
         while k < n {
             if last == 0 {
                 return Err(Error::Full);
@@ -494,7 +550,7 @@ impl<S: Sectors> Fat<S> {
                 let _ = self.set(c, 0);
                 return Err(e);
             }
-            let first = self.l.sector(c);
+            let first = self.at(c)?;
             'fill: for lba in first..first + self.l.spc {
                 for i in 0..SECTOR / 32 {
                     run[k] = Slot { lba, off: (i * 32) as u16 };
@@ -508,7 +564,8 @@ impl<S: Sectors> Fat<S> {
                 return self.room(dir, n);
             }
         }
-        Ok(run)
+        // The rest of a new cluster is zeros: its end.
+        Ok((run, None))
     }
 
     /// A short entry: `attr`, first cluster, size, made now.
@@ -557,7 +614,10 @@ impl<S: Sectors> Fat<S> {
         };
         entry[..11].copy_from_slice(&short);
         let parts = if exact_short(name).is_some_and(|(s, _)| s == short) { 0 } else { long_entries(name, &short, &mut longs) };
-        let slots = self.room(dir, parts + 1)?;
+        let (slots, after) = self.room(dir, parts + 1)?;
+        if let Some(a) = after {
+            self.edit(a.lba, |s| s[a.off as usize] = 0)?;
+        }
         for (i, slot) in slots[..parts].iter().enumerate() {
             let e = longs[i];
             self.edit(slot.lba, |s| s[slot.off as usize..slot.off as usize + 32].copy_from_slice(&e))?;
@@ -595,7 +655,11 @@ impl<S: Sectors> Fat<S> {
         if old.is_none() && !valid_name(name) {
             return Err(Error::BadName);
         }
-        let first = self.write_chain(data, None)?;
+        let held = match old {
+            Some((e, ..)) => self.file_chain(e)?.1,
+            None => 0,
+        };
+        let (first, _) = self.write_chain(data, None)?;
         let done = match old {
             Some((_, slots, n)) => self.repoint(slots[n - 1], first, size),
             None => {
@@ -604,16 +668,18 @@ impl<S: Sectors> Fat<S> {
             }
         };
         if let Err(e) = done {
-            let _ = self.free_chain(first);
+            let _ = self.free_chain(first, u32::MAX);
             return Err(e);
         }
         if let Some((e, ..)) = old {
-            self.free_chain(e.cluster)?;
+            if held > 0 {
+                self.free_chain(e.cluster, held)?;
+            }
         }
         Ok(())
     }
 
-    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), Error> {
+    fn append(&mut self, path: &str, data: &[u8], tail: Option<(u32, u32, u32)>) -> Result<(), Error> {
         let (dir, name) = self.split(path)?;
         let Some((e, slots, n)) = self.locate(dir, name)? else { return self.write(path, data) };
         if e.folder {
@@ -623,34 +689,40 @@ impl<S: Sectors> Fat<S> {
             return Ok(());
         }
         let size = u32::try_from(e.size as u64 + data.len() as u64).map_err(|_| Error::Full)?;
-        if e.cluster == 0 {
-            let first = self.write_chain(data, None)?;
+        // Its last cluster: where the last addition left it, or found.
+        let last = match tail {
+            Some((first, was, last)) if first == e.cluster && was == e.size && first != 0 => last,
+            _ => self.file_chain(e)?.0,
+        };
+        if last == 0 {
+            let (first, end) = self.write_chain(data, None)?;
             if let Err(err) = self.repoint(slots[n - 1], first, size) {
-                let _ = self.free_chain(first);
+                let _ = self.free_chain(first, u32::MAX);
                 return Err(err);
             }
+            self.tail = Some((first, size, end));
             return Ok(());
         }
-        // The file's last cluster, and the room left in it.
-        let bytes = self.cluster_bytes();
-        let mut last = e.cluster;
-        for _ in 0..e.size.saturating_sub(1) / bytes {
-            last = self.next(last)?.ok_or(Error::Broken)?;
+        // New clusters go after it: it must end the chain.
+        if self.next(last)?.is_some() {
+            return Err(Error::Broken);
         }
+        let bytes = self.cluster_bytes();
         let used = match e.size % bytes {
             0 if e.size > 0 => bytes,
             u => u,
         };
         let fits = ((bytes - used) as usize).min(data.len());
         self.overwrite(last, used, &data[..fits])?;
-        let first = self.write_chain(&data[fits..], Some(last))?;
+        let (first, end) = self.write_chain(&data[fits..], Some(last))?;
         if let Err(err) = self.repoint(slots[n - 1], e.cluster, size) {
             if first != 0 {
                 let _ = self.set(last, self.end());
-                let _ = self.free_chain(first);
+                let _ = self.free_chain(first, u32::MAX);
             }
             return Err(err);
         }
+        self.tail = Some((e.cluster, size, if first == 0 { last } else { end }));
         Ok(())
     }
 
@@ -659,7 +731,7 @@ impl<S: Sectors> Fat<S> {
         let mut pos = at;
         let mut done = 0;
         while done < data.len() {
-            let lba = self.l.sector(c) + pos / SECTOR as u32;
+            let lba = self.at(c)? + pos / SECTOR as u32;
             let o = (pos % SECTOR as u32) as usize;
             let n = (SECTOR - o).min(data.len() - done);
             let part = &data[done..done + n];
@@ -684,6 +756,10 @@ impl<S: Sectors> Fat<S> {
         }
         if offset as u64 + data.len() as u64 > e.size as u64 {
             return Err(Error::Outside);
+        }
+        // Never into the root folder.
+        if self.l.kind == Kind::Fat32 && e.cluster == self.l.root_cluster {
+            return Err(Error::Broken);
         }
         if data.is_empty() {
             return Ok(());
@@ -726,7 +802,7 @@ impl<S: Sectors> Fat<S> {
             // ".." says 0 for the root, on FAT32 too.
             let mut up = self.fresh(ATTR_FOLDER, dir.cluster, 0);
             up[..11].copy_from_slice(b"..         ");
-            let lba = self.l.sector(c);
+            let lba = self.at(c)?;
             self.edit(lba, |s| {
                 s[..32].copy_from_slice(&dot);
                 s[32..64].copy_from_slice(&up);
@@ -743,10 +819,8 @@ impl<S: Sectors> Fat<S> {
     fn delete(&mut self, path: &str) -> Result<(), Error> {
         let (dir, name) = self.split(path)?;
         let (e, slots, n) = self.locate(dir, name)?.ok_or(Error::NotFound)?;
-        if e.folder {
-            if e.cluster == 0 {
-                return Err(Error::Broken);
-            }
+        let held = if e.folder {
+            self.folder_ok(e)?;
             let mut empty = true;
             self.each(e, &mut |_, _| {
                 empty = false;
@@ -755,9 +829,15 @@ impl<S: Sectors> Fat<S> {
             if !empty {
                 return Err(Error::NotEmpty);
             }
-        }
+            FOLDER_MAX / self.cluster_bytes()
+        } else {
+            self.file_chain(e)?.1
+        };
         self.unlink(&slots[..n])?;
-        self.free_chain(e.cluster)
+        if held == 0 {
+            return Ok(());
+        }
+        self.free_chain(e.cluster, held)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), Error> {
@@ -767,34 +847,60 @@ impl<S: Sectors> Fat<S> {
         if !valid_name(tname) {
             return Err(Error::BadName);
         }
-        // A folder into itself or what it holds.
-        let (f, t) = (from.trim_matches('/'), to.trim_matches('/'));
-        if e.folder && t.len() > f.len() && t.as_bytes()[f.len()] == b'/' && t[..f.len()].eq_ignore_ascii_case(f) {
-            return Err(Error::IntoItself);
+        if e.folder {
+            self.folder_ok(e)?;
+            // Into itself or what it holds: names compared one by one.
+            let mut f = from.split('/').filter(|p| !p.is_empty());
+            let mut t = to.split('/').filter(|p| !p.is_empty());
+            let inside = loop {
+                match (f.next(), t.next()) {
+                    (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => continue,
+                    (None, Some(_)) => break true,
+                    _ => break false,
+                }
+            };
+            if inside {
+                return Err(Error::IntoItself);
+            }
         }
         let same = fdir == tdir;
-        match self.locate(tdir, tname)? {
+        let itself = match self.locate(tdir, tname)? {
             // Only its name's case changes.
-            Some((_, other, m)) if same && other[m - 1] == slots[n - 1] => {}
+            Some((_, other, m)) if same && other[m - 1] == slots[n - 1] => true,
             Some(_) => return Err(Error::Exists),
-            None => {}
-        }
+            None => false,
+        };
         let short = slots[n - 1];
         let mut entry = [0u8; 32];
         let mut s = [0u8; SECTOR];
         self.disk.read(short.lba, &mut s).map_err(|_| Error::Io)?;
         entry.copy_from_slice(&s[short.off as usize..short.off as usize + 32]);
         entry[12] = 0;
-        // The old entries go first: the new name may need their room, or
-        // their short name.
-        self.unlink(&slots[..n])?;
-        if let Err(err) = self.add(tdir, tname, entry) {
-            // Put the old name back as it was.
-            let _ = self.add(fdir, fname, entry);
-            return Err(err);
+        if itself {
+            // Its old entries make room for, and may hold the short name
+            // of, the new: they go first, and come back as they were if
+            // the new ones cannot be written.
+            let mut firsts = [0u8; SLOTS_MAX];
+            for (i, slot) in slots[..n].iter().enumerate() {
+                self.disk.read(slot.lba, &mut s).map_err(|_| Error::Io)?;
+                firsts[i] = s[slot.off as usize];
+            }
+            self.unlink(&slots[..n])?;
+            if let Err(err) = self.add(tdir, tname, entry) {
+                for (i, slot) in slots[..n].iter().enumerate() {
+                    let b = firsts[i];
+                    let _ = self.edit(slot.lba, |s| s[slot.off as usize] = b);
+                }
+                return Err(err);
+            }
+            return Ok(());
         }
+        // The new name first: until the old one goes, both name it (which
+        // a check of the stick mends), rather than neither.
+        self.add(tdir, tname, entry)?;
+        self.unlink(&slots[..n])?;
         if e.folder && !same {
-            let lba = self.l.sector(e.cluster);
+            let lba = self.at(e.cluster)?;
             self.edit(lba, |s| {
                 if &s[32..34] == b".." {
                     Self::point(&mut s[32..64], tdir.cluster, 0);

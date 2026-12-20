@@ -614,6 +614,11 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) ->
     if from == to {
         return Ok(0);
     }
+    // Between disks (jfs and a stick, or two sticks): refused before
+    // anything is deleted, as Linux does, so that mv copies instead.
+    if !fs::same_disk(from.as_str(), to.as_str()) {
+        return Err(-EXDEV);
+    }
     let from_folder = files().info(from.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
     // Linux replaces what `to` names.
     match files().info(to.as_str()) {

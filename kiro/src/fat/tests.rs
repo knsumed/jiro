@@ -620,3 +620,149 @@ fn dates_and_times() {
     assert_eq!(u16_at(e, 24), date_time(2026, 12, 20, 0, 0, 0).0 as u32);
     assert_eq!(u16_at(e, 22), date_time(0, 0, 0, 10, 30, 0).1 as u32);
 }
+
+/// The sectors of the disk but FSInfo's (said unknown at the first change).
+fn all_but_fsinfo(f: &Fat<Sparse>) -> BTreeMap<u32, [u8; SECTOR]> {
+    let mut m = f.disk().sectors.clone();
+    if let Some(lba) = f.l.fsinfo {
+        m.remove(&lba);
+    }
+    m
+}
+
+fn set_cluster(d: &mut Sparse, name: &[u8; 11], c: u32) {
+    let (lba, at) = dir_entry(d, name);
+    d.put(lba, at + 20, &((c >> 16) as u16).to_le_bytes());
+    d.put(lba, at + 26, &(c as u16).to_le_bytes());
+}
+
+#[test]
+fn entries_that_point_anywhere_change_nothing() {
+    // A file and a folder at cluster 1, past the volume (with 1 sector a
+    // cluster, any sector of the stick), or at the root's.
+    let root = mount("fat32").l.root_cluster;
+    for c in [1u32, 0x0FFF_FFF0, 0xFFFF_FFFF, root] {
+        let mut d = fixture("fat32");
+        set_cluster(&mut d, b"HELLO   TXT", c);
+        set_cluster(&mut d, b"PHOTOS     ", c);
+        let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+        let before = all_but_fsinfo(&f);
+        assert_eq!(change(&mut f, Change::Append("HELLO.TXT", b"hi")), Err(Error::Broken), "{c:#x}");
+        assert_eq!(change(&mut f, Change::Write("HELLO.TXT", b"hi")), Err(Error::Broken), "{c:#x}");
+        assert_eq!(change(&mut f, Change::Put("HELLO.TXT", 0, b"h")), Err(Error::Broken), "{c:#x}");
+        assert_eq!(change(&mut f, Change::Delete("HELLO.TXT")), Err(Error::Broken), "{c:#x}");
+        assert_eq!(change(&mut f, Change::Rename("Photos", "Moved")), Err(Error::Broken), "{c:#x}");
+        assert_eq!(change(&mut f, Change::Delete("Photos")), Err(Error::Broken), "{c:#x}");
+        assert!(all_but_fsinfo(&f) == before, "{c:#x}: nothing written");
+    }
+}
+
+#[test]
+fn a_file_said_to_be_on_free_clusters_is_left_alone() {
+    // big.bin's second cluster, then HELLO.TXT's only one, marked free:
+    // given out again, they would hold two files.
+    let mut d = fixture("fat32");
+    let (lba, at) = dir_entry(&d, b"BIG     BIN");
+    let e = d.get(lba);
+    let c = u16_at(&e[at..], 20) << 16 | u16_at(&e[at..], 26);
+    let (fl, fo) = fat32_entry(&d, c);
+    let second = u32_at(&d.get(fl), fo);
+    let (fl, fo) = fat32_entry(&d, second);
+    d.put(fl, fo, &0u32.to_le_bytes());
+    let (lba, at) = dir_entry(&d, b"HELLO   TXT");
+    let e = d.get(lba);
+    let c = u16_at(&e[at..], 20) << 16 | u16_at(&e[at..], 26);
+    let (fl, fo) = fat32_entry(&d, c);
+    d.put(fl, fo, &0u32.to_le_bytes());
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    let before = all_but_fsinfo(&f);
+    for path in ["big.bin", "HELLO.TXT"] {
+        assert_eq!(change(&mut f, Change::Write(path, b"new")), Err(Error::Broken), "{path}");
+        assert_eq!(change(&mut f, Change::Append(path, &data(5000, 1))), Err(Error::Broken), "{path}");
+        assert_eq!(change(&mut f, Change::Delete(path)), Err(Error::Broken), "{path}");
+    }
+    assert!(all_but_fsinfo(&f) == before, "nothing written");
+}
+
+#[test]
+fn a_rename_that_cannot_be_done_keeps_the_old_name() {
+    // FAT16's root full: a name moved there, or made longer there, fails,
+    // and the file is where and what it was.
+    let mut f = mount("fat16-mbr");
+    let mut i = 0;
+    while change(&mut f, Change::Write(&format!("F{i}"), b"")).is_ok() {
+        i += 1;
+    }
+    assert_eq!(change(&mut f, Change::Rename("Photos/summer 2026.txt", "summer here.txt")), Err(Error::Full));
+    assert_eq!(whole(&mut f, "Photos/summer 2026.txt"), b"summer\n");
+    assert_eq!(f.find("summer here.txt"), Err(Error::NotFound));
+    // "Notes.txt" needs a long name: two entries where "notes.txt" had one.
+    assert_eq!(change(&mut f, Change::Rename("notes.txt", "Notes.txt")), Err(Error::Full));
+    assert!(names(&mut f, "").iter().any(|(n, _)| n == "notes.txt"));
+    assert_eq!(whole(&mut f, "notes.txt"), b"summer\n");
+    check_with_tools(&f, "fat16-mbr", &[("notes.txt", b"summer\n"), ("Photos/summer 2026.txt", b"summer\n")]);
+}
+
+#[test]
+fn nothing_is_written_past_a_folders_end() {
+    // After Photos' end mark, an entry left from before: readers never see
+    // it, and new entries put there must end the folder after them.
+    let mut d = fixture("fat32");
+    let (lba, at) = dir_entry(&d, b"SUMMER~1TXT");
+    assert_eq!(d.get(lba)[at + 32], 0, "the end mark");
+    let mut old = [0u8; 32];
+    old[..11].copy_from_slice(b"OLD     TXT");
+    old[11] = 0x20;
+    d.put(lba, at + 64, &old);
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    assert_eq!(names(&mut f, "Photos").len(), 1);
+    change(&mut f, Change::Write("Photos/x", b"1")).unwrap();
+    let mut got = names(&mut f, "Photos");
+    got.sort();
+    assert_eq!(got, [("summer 2026.txt".to_string(), false), ("x".to_string(), false)], "OLD.TXT stays unseen");
+    change(&mut f, Change::Write("Photos/a long name for here.txt", b"2")).unwrap();
+    assert_eq!(whole(&mut f, "Photos/a long name for here.txt"), b"2");
+    assert_eq!(names(&mut f, "Photos").len(), 3);
+    check_with_tools(&f, "fat32", &[("Photos/x", b"1"), ("Photos/a long name for here.txt", b"2")]);
+}
+
+#[test]
+fn more_names_and_paths_refused() {
+    let mut f = mount("fat32");
+    assert_eq!(change(&mut f, Change::Write("a\u{FFFF}", b"x")), Err(Error::BadName), "U+FFFF ends a long name");
+    change(&mut f, Change::Folder("Old")).unwrap();
+    for to in ["Old//x", "/old/y/", "OLD/./z"] {
+        let r = change(&mut f, Change::Rename("Old", to));
+        assert!(matches!(r, Err(Error::IntoItself | Error::NotFound)), "{to}: {r:?}");
+    }
+    assert_eq!(change(&mut f, Change::Rename("Old", "Old//x")), Err(Error::IntoItself));
+    assert_eq!(change(&mut f, Change::Rename("/old/", "OLD/y")), Err(Error::IntoItself));
+    assert!(f.find("Old").unwrap().folder);
+}
+
+#[test]
+fn a_file_added_to_again_and_again_is_not_walked_each_time() {
+    let mut f = mount("fat32");
+    change(&mut f, Change::Write("log", b"")).unwrap();
+    let mut want = Vec::new();
+    for i in 0..100u32 {
+        let more = data(200, i);
+        change(&mut f, Change::Append("log", &more)).unwrap();
+        want.extend_from_slice(&more);
+    }
+    let before = f.links;
+    for i in 0..100u32 {
+        let more = data(200, i);
+        change(&mut f, Change::Append("log", &more)).unwrap();
+        want.extend_from_slice(&more);
+    }
+    // 80 clusters by now: walking them each time would be thousands.
+    assert!(f.links - before < 300, "{}", f.links - before);
+    assert_eq!(whole(&mut f, "log"), want);
+    // Another change in between: walked again, and still right.
+    change(&mut f, Change::Write("other", b"o")).unwrap();
+    change(&mut f, Change::Append("log", b"end")).unwrap();
+    want.extend_from_slice(b"end");
+    assert_eq!(whole(&mut f, "log"), want);
+    check_with_tools(&f, "fat32", &[("log", &want)]);
+}

@@ -134,6 +134,9 @@ pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error>
     let per = if kind == Kind::Fat16 { 2 } else { 4 };
     let held = (fat_size as u64 * SECTOR as u64 / per).saturating_sub(2);
     let clusters = clusters.min(held.min(u32::MAX as u64) as u32);
+    // FAT32's cluster numbers have 28 bits, and the last ones mean "bad"
+    // and "end".
+    let clusters = clusters.min(0x0FFF_FFF5);
     let l = Layout {
         kind,
         spc,
@@ -364,6 +367,8 @@ pub struct Fat<S> {
     stamp: (u16, u16),
     /// FSInfo's counts were said to be unknown: changes make them wrong.
     told: bool,
+    /// The last file added to: (first cluster, size, last cluster).
+    tail: Option<(u32, u32, u32)>,
     /// Links followed, for the tests.
     #[cfg(test)]
     links: u32,
@@ -394,6 +399,7 @@ impl<S: Sectors> Fat<S> {
                 hint: 2,
                 stamp: write::date_time(2026, 1, 1, 0, 0, 0),
                 told: false,
+                tail: None,
                 #[cfg(test)]
                 links: 0,
             }),

@@ -241,6 +241,16 @@ mod tests {
     }
 
     #[test]
+    fn disks_of_paths() {
+        assert!(same_disk("/jiro/home/a", "/jiro/b"));
+        assert!(same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb0/x/b"));
+        assert!(!same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb1/a"));
+        assert!(!same_disk("/jiro/usb/usb0/a", "/jiro/home/a"));
+        assert!(!same_disk("/jiro/home/a", "/jiro/usb/usb0"));
+        assert!(same_disk("/jiro/usbx/a", "/jiro/home"), "not a stick");
+    }
+
+    #[test]
     fn too_long_is_rejected() {
         let deep = "a/".repeat(MAX_DEPTH + 1);
         assert_eq!(resolve(&Path::root(), &deep).err(), Some(FsError::TooLong));
@@ -279,6 +289,18 @@ pub fn mounted() -> Option<&'static Mounted> {
 /// Whether `path` is under `MEDIA` (or is it): never on jfs.
 pub fn is_media(path: &str) -> bool {
     path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}
+
+/// Whether `a` and `b` are on the same disk: jfs, or one stick.
+pub fn same_disk(a: &str, b: &str) -> bool {
+    fn stick(p: &str) -> Option<&str> {
+        p.strip_prefix(MEDIA).map(|r| r.trim_start_matches('/').split('/').next().unwrap_or(""))
+    }
+    match (is_media(a), is_media(b)) {
+        (false, false) => true,
+        (true, true) => stick(a) == stick(b),
+        _ => false,
+    }
 }
 
 /// Change `c` made on a stick, if its path is under `MEDIA`; None if it
