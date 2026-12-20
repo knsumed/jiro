@@ -509,6 +509,30 @@ if [ "$(grep -c "usb: port 6.1: 1 keyboards" build/usb-hub-hotplug.serial)" = 2 
 else echo "FAIL [usb-hub-hotplug] the keyboard was not taken twice"; ok=0; fi
 if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-hotplug] unexpected panic"; ok=0; fi
 
+# usb-stick: a FAT32 stick (made by mkfs.fat and mtools, kept sparse in
+# kiro/src/fat/fixtures) plugged in after boot: its files are in
+# /jiro/usb/usb0, read only; taken out, they are gone. (QEMU's stick is a
+# USB 3 one: its port 1 is the controller's port 1.)
+python3 tools/sparse.py unpack kiro/src/fat/fixtures/fat32.sparse build/stick.img
+# shellcheck disable=SC2046
+BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
+  -drive if=none,id=stick,format=raw,file=build/stick.img" \
+  boot build/jiro.img usb-stick pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
+  $(keys "ls /jiro" "ls /jiro/usb/usb0" "cat /jiro/usb/usb0/hello.txt" "cd /jiro/usb/usb0/photos" "ls" "write x.txt hi" "cd /jiro/home") \
+  pause1 vga:usb-stick-files mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0")
+serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
+serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb0"
+screen_has usb-stick-files "hello from a FAT stick"
+serial_has usb-stick "home/  linux/  system/  usb/"
+serial_has usb-stick "A long file name.txt"
+serial_has usb-stick "hello from a FAT stick"
+serial_has usb-stick "summer 2026.txt"
+serial_has usb-stick "write: can't change x.txt"
+serial_has usb-stick "usb: port 1 unplugged"
+serial_has usb-stick "(empty)"
+serial_has usb-stick "ls: not found: /jiro/usb/usb0"
+if grep -q "kiro panic" build/usb-stick.serial; then echo "FAIL [usb-stick] unexpected panic"; ok=0; fi
+
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
 # "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
 # text. The countdown boots jiro with no key. Safe mode starts no service,

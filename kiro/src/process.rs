@@ -149,9 +149,96 @@ pub fn kernel_root() -> u64 {
     kernel().root
 }
 
-/// jiro's files, as programs see them.
+/// jiro's files, as programs see them: jfs, and the USB sticks under
+/// `/jiro/usb` (read only).
 pub(crate) fn files() -> &'static mut dyn Files {
-    disk::files()
+    static mut TREE: Tree = Tree;
+    // SAFETY: nothing in it; kiro runs one thing at a time.
+    unsafe { &mut *core::ptr::addr_of_mut!(TREE) }
+}
+
+struct Tree;
+
+impl Tree {
+    /// For a change: refused under `/jiro/usb`.
+    fn change<T>(path: &str, f: impl FnOnce(&mut disk::Files) -> Result<T, jfs::Error>) -> Result<T, jfs::Error> {
+        if kiro::fs::is_media(path) {
+            return Err(jfs::Error::Protected);
+        }
+        f(disk::files())
+    }
+}
+
+impl Files for Tree {
+    fn size(&mut self, path: &str) -> Option<u32> {
+        match self.info(path) {
+            Ok(i) if i.kind == jfs::Kind::File => Some(i.size),
+            _ => None,
+        }
+    }
+
+    fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
+        match kiro::fs::mounted().and_then(|m| (m.read)(path, offset, buf)) {
+            Some(r) => r.ok(),
+            None => Files::read(disk::files(), path, offset, buf),
+        }
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        Tree::change(path, |f| Files::create(f, path, data)).is_ok()
+    }
+
+    fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool {
+        let Some(m) = kiro::fs::mounted() else { return Files::list(disk::files(), folder, f) };
+        match (m.list)(folder, f) {
+            Some(r) => r.is_ok(),
+            None => {
+                let ok = Files::list(disk::files(), folder, f);
+                if ok {
+                    (m.more)(folder, &mut |name| f(name, true));
+                }
+                ok
+            }
+        }
+    }
+
+    fn info(&mut self, path: &str) -> Result<jfs::Info, jfs::Error> {
+        match kiro::fs::mounted().and_then(|m| (m.info)(path)) {
+            Some(r) => r,
+            None => Files::info(disk::files(), path),
+        }
+    }
+
+    fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error> {
+        Tree::change(path, |f| Files::put(f, path, offset, data))
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        Tree::change(path, |f| Files::append(f, path, data))
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        Tree::change(path, |f| Files::create(f, path, data))
+    }
+
+    fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error> {
+        Tree::change(path, |f| Files::make_folder(f, path))
+    }
+
+    fn delete(&mut self, path: &str) -> Result<(), jfs::Error> {
+        Tree::change(path, |f| Files::delete(f, path))
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
+        if kiro::fs::is_media(to) {
+            return Err(jfs::Error::Protected);
+        }
+        Tree::change(from, |f| Files::rename(f, from, to))
+    }
+
+    fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {
+        Tree::change(path, |f| Files::make_link(f, path, target))
+    }
 }
 
 fn pages(bytes: u64) -> u64 {

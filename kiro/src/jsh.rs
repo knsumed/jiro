@@ -263,16 +263,31 @@ impl Shell {
             Ok(path) => path,
             Err(e) => return fail(out, "ls", e, p),
         };
-        match vol.info(path.as_str()) {
+        let mounted = fs::mounted();
+        let info = match mounted.and_then(|m| (m.info)(path.as_str())) {
+            Some(r) => r,
+            None => vol.info(path.as_str()),
+        };
+        match info {
             Err(e) => fail(out, "ls", e, p),
             Ok(info) if info.kind == Kind::File => writeln!(out, "{}", jfs::name(path.as_str())),
             Ok(_) => {
                 let mut first = true;
-                let _ = vol.list(path.as_str(), |name, kind| {
+                let mut show = |name: &str, folder: bool| {
                     let sep = if first { "" } else { "  " };
-                    let _ = write!(out, "{}{}{}", sep, name, if kind == Kind::Folder { "/" } else { "" });
+                    let _ = write!(out, "{}{}{}", sep, name, if folder { "/" } else { "" });
                     first = false;
-                });
+                };
+                match mounted.and_then(|m| (m.list)(path.as_str(), &mut show)) {
+                    Some(Err(e)) => return fail(out, "ls", e, p),
+                    Some(Ok(())) => {}
+                    None => {
+                        let _ = vol.list(path.as_str(), |name, kind| show(name, kind == Kind::Folder));
+                        if let Some(m) = mounted {
+                            (m.more)(path.as_str(), &mut |name| show(name, true));
+                        }
+                    }
+                }
                 out.write_str(if first { "(empty)\n" } else { "\n" })
             }
         }
@@ -290,7 +305,11 @@ impl Shell {
         let mut offset = 0u32;
         let mut last = b'\n';
         loop {
-            let n = match vol.read(path.as_str(), offset, &mut chunk) {
+            let read = match fs::mounted().and_then(|m| (m.read)(path.as_str(), offset, &mut chunk)) {
+                Some(r) => r,
+                None => vol.read(path.as_str(), offset, &mut chunk),
+            };
+            let n = match read {
                 Ok(n) => n,
                 Err(e) => return fail(out, "cat", e, p),
             };
@@ -323,7 +342,11 @@ impl Shell {
             Ok(path) => path,
             Err(e) => return fail(out, "cd", e, p),
         };
-        match vol.info(path.as_str()) {
+        let info = match fs::mounted().and_then(|m| (m.info)(path.as_str())) {
+            Some(r) => r,
+            None => vol.info(path.as_str()),
+        };
+        match info {
             Ok(info) if info.kind == Kind::Folder => {
                 self.cwd = path;
                 Ok(())
@@ -369,6 +392,10 @@ impl Shell {
         if fs::is_private(path.as_str()) || (cmd == "delete" && fs::holds_private(path.as_str())) {
             return private(out, cmd);
         }
+        // USB sticks are read only.
+        if fs::is_media(path.as_str()) {
+            return fail(out, cmd, Error::Protected, p);
+        }
         match f(path.as_str()) {
             Ok(()) => Ok(()),
             Err(e) => fail(out, cmd, e, p),
@@ -383,6 +410,9 @@ impl Shell {
         };
         if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
             return private(out, "move");
+        }
+        if fs::is_media(src.as_str()) || fs::is_media(dst.as_str()) {
+            return fail(out, "move", Error::Protected, if fs::is_media(src.as_str()) { from } else { to });
         }
         // Into a folder: keep the name.
         if dst != src && matches!(vol.info(dst.as_str()), Ok(i) if i.kind == Kind::Folder) {

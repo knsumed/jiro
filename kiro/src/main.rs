@@ -26,6 +26,7 @@ mod rtc;
 mod ui;
 mod mmio;
 mod xhci;
+mod media;
 mod rng;
 mod e1000;
 mod virtio_net;
@@ -186,6 +187,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if start == Start::Check {
         disk::check(&mut log);
     }
+    media::init();
     arch::idt::set_user_handler(0x4A, arch::user::syscall_stub());
     arch::idt::set_user_handler(0x80, arch::syscall64::int80_stub());
     let _ = writeln!(log, "programs: on (ring 3, syscalls at 0x4a; Linux programs with syscall, i386 ones with int 0x80)");

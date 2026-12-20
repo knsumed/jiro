@@ -115,6 +115,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Typed and clicked with a keyboard and a mouse plugged into a hub after boot (M31)](docs/m31-usb-hub-hotplug.png)
 
+- **M32** done: **USB sticks plugged in after boot**. A USB stick or disk plugged in after boot is taken like the ones there at boot, and its files appear, read only, in `/jiro/usb/usb0` (`usb1`, ... for more): FAT16 and FAT32 (what sticks come with), on the whole stick or in a partition of an MBR or GPT table, with long names, matched without case (`kiro/src/fat.rs`, from scratch). jsh, jiro programs and Linux programs see them; writing there is refused. Taken out, the stick's files are gone; a stick plugged in where another was is never taken for it (each disk gets its own number), so files that were on a disk taken out are never written to the next one. The FAT tests read images made by the real `mkfs.fat` and mtools (`tools/make-fat-fixtures.sh`), and damaged ones: chains that loop or point outside, partitions past the end. The boot test plugs a FAT32 stick in after boot, lists it, reads a file, fails to write one, takes it out. Not yet: writing to a stick, exFAT (sticks over 32 GiB), NTFS. Next: M33.
+
+![A FAT32 stick plugged in after boot, read in jsh (M32)](docs/m32-usb-stick.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
@@ -248,7 +252,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: a USB stick plugged in after boot, network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: writing to a USB stick (its files are read only, in `/jiro/usb`), network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 

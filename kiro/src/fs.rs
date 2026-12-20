@@ -248,3 +248,33 @@ mod tests {
         assert_eq!(resolve(&Path::root(), &long).err(), Some(FsError::TooLong));
     }
 }
+
+/// Where USB sticks' files appear: `/jiro/usb/usb0`, ...
+pub const MEDIA: &str = "/jiro/usb";
+
+/// Files that are not on jfs (USB sticks, read only), as kiro answers for
+/// them: each says None for a path that is not theirs.
+pub struct Mounted {
+    pub info: fn(&str) -> Option<Result<jfs::Info, jfs::Error>>,
+    pub list: fn(&str, &mut dyn FnMut(&str, bool)) -> Option<Result<(), jfs::Error>>,
+    pub read: fn(&str, u32, &mut [u8]) -> Option<Result<usize, jfs::Error>>,
+    /// Names to add to jfs folder `folder` (`usb` in `/jiro`).
+    pub more: fn(&str, &mut dyn FnMut(&str)),
+}
+
+static MOUNTED: core::sync::atomic::AtomicPtr<Mounted> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Set once by kiro at boot.
+pub fn set_mounted(m: &'static Mounted) {
+    MOUNTED.store(m as *const Mounted as *mut Mounted, core::sync::atomic::Ordering::Release);
+}
+
+pub fn mounted() -> Option<&'static Mounted> {
+    // SAFETY: only ever a `&'static Mounted`, or null.
+    unsafe { MOUNTED.load(core::sync::atomic::Ordering::Acquire).as_ref() }
+}
+
+/// Whether `path` is under `MEDIA` (or is it): never written.
+pub fn is_media(path: &str) -> bool {
+    path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))
+}

@@ -4,8 +4,9 @@
 //! their own. Keyboards, mice and hubs plugged in after boot, into the
 //! PC's own ports or a hub's, are taken when the timer sees the port
 //! change (a hub says so on its status change endpoint), and let go of
-//! when unplugged (their slot and pages given back); USB disks are only
-//! taken at boot.
+//! when unplugged (their slot and pages given back); so are USB disks
+//! (each with its own number, never taken for one plugged in before in
+//! its place).
 //! The controller is set up at boot; then
 //! the timer reads its event ring every tick (no interrupts) and the reports
 //! become PS/2 scancodes and mouse packets in the usual queues
@@ -35,7 +36,7 @@ const NOISE_MAX: u32 = 16;
 /// Ports a hub can have, and one: port numbers index its tables.
 const HUB_PORTS: usize = hub::MAX_PORTS as usize + 1;
 /// USB disks kiro keeps.
-pub const MAX_DISKS: usize = 2;
+pub const MAX_DISKS: usize = 4;
 /// Where in a disk's page the command goes, the status comes, and the
 /// sector is.
 const CBW_AT: u64 = 0;
@@ -119,6 +120,8 @@ struct Look {
 /// A USB disk: its bulk endpoints and their rings, its page, and the tag
 /// of its last command.
 struct Disk {
+    /// Which disk this is, of all plugged in since boot.
+    gen: u32,
     slot: u32,
     ep0: Ring,
     dci_in: u32,
@@ -155,8 +158,11 @@ struct Xhci {
     running: bool,
     /// How many polls the last `wait` took.
     polls: u32,
-    /// USB disks that were looked at and not kept.
+    /// USB disks that were looked at at boot and not kept.
     bad_probes: u32,
+    /// The number the next disk gets: a disk plugged in where another was
+    /// is never taken for it.
+    next_gen: u32,
     ports: u32,
     /// The root port and pages of each slot in use.
     slots: Slots,
@@ -352,6 +358,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         running: false,
         polls: 0,
         bad_probes: 0,
+        next_gen: 1,
         ports,
         slots: Slots::new(),
         port_event: false,
@@ -421,6 +428,18 @@ impl core::fmt::Display for Place {
         write!(f, "{}", self.0)?;
         for t in 0..self.2.min(hub::MAX_DEPTH) {
             write!(f, ".{}", self.1 >> (4 * t) & 0xF)?;
+        }
+        Ok(())
+    }
+}
+
+/// ", n disks" for the log, when there are some.
+struct Disks(u32);
+
+impl core::fmt::Display for Disks {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        if self.0 > 0 {
+            write!(f, ", {} disks", self.0)?;
         }
         Ok(())
     }
@@ -539,6 +558,7 @@ impl Xhci {
         }
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
         let mut d = Disk {
+            gen: 0,
             slot,
             ep0,
             dci_in,
@@ -578,6 +598,8 @@ impl Xhci {
         }
         self.scsi(&mut d, &msc::READ_CAPACITY, Some((true, 8))).ok()?;
         d.sectors = msc::sectors(unsafe { core::slice::from_raw_parts((page + DATA_AT) as *const u8, 8) })?;
+        d.gen = self.next_gen;
+        self.next_gen = self.next_gen.wrapping_add(1).max(1);
         self.disks[free] = Some(d);
         found.disks += 1;
         Some(())
@@ -804,12 +826,13 @@ impl Xhci {
             if k < MAX_PORTS {
                 // A hub with nothing on it is not a success: a device
                 // that says it is one again and again still backs off.
-                let taken = found.keyboards + found.mice > 0;
+                let taken = found.keyboards + found.mice + found.disks > 0;
                 self.fails[k] = if taken { 0 } else { self.fails[k].saturating_add(1) };
                 self.quiet_until[k] = now + hotplug::backoff(self.fails[k]);
             }
             self.start_new(&before);
-            let _ = writeln!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", n, found.keyboards, found.mice, found.hubs);
+            let _ = write!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", n, found.keyboards, found.mice, found.hubs);
+            let _ = writeln!(log, "{}", Disks(found.disks));
             return Plugged::Attached;
         }
         Plugged::Nothing
@@ -881,14 +904,13 @@ impl Xhci {
         }
         if iface.class == Class::Storage {
             // Devices that are not disks as they say cost time at boot:
-            // after a few, no more are looked at.
-            // Disks only at boot: one plugged in later could take the
-            // place of one taken out under the files that were on it.
-            if self.bad_probes >= BAD_PROBES_MAX || self.running {
+            // after a few, no more are looked at. After boot, the port's
+            // back-off does that.
+            if self.bad_probes >= BAD_PROBES_MAX && !self.running {
                 return None;
             }
             let kept = self.disk(frames, at, slot, iface, input, ep0, found);
-            if kept.is_none() {
+            if kept.is_none() && !self.running {
                 self.bad_probes += 1;
             }
             return kept;
@@ -1148,10 +1170,11 @@ impl Xhci {
         let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
         let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
         look.dead = self.hub_port(frames, at, slot, ep0, buf, port, &mut found).is_err();
-        look.tried = Some(found.keyboards + found.mice > 0);
+        look.tried = Some(found.keyboards + found.mice + found.disks > 0);
         look.attached = true;
         self.start_new(&before);
-        let _ = writeln!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", place, found.keyboards, found.mice, found.hubs);
+        let _ = write!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", place, found.keyboards, found.mice, found.hubs);
+        let _ = writeln!(log, "{}", Disks(found.disks));
         look
     }
 }
@@ -1319,6 +1342,7 @@ pub fn tick(now: u64) {
 #[derive(Clone, Copy)]
 pub struct UsbDisk {
     index: usize,
+    gen: u32,
     sectors: u32,
     model: [u8; 25],
     model_len: usize,
@@ -1327,20 +1351,29 @@ pub struct UsbDisk {
 #[derive(Debug)]
 pub struct IoError;
 
-const NAMES: [&str; MAX_DISKS] = ["usb0", "usb1"];
+const NAMES: [&str; MAX_DISKS] = ["usb0", "usb1", "usb2", "usb3"];
 
-/// The USB disks found at boot.
+/// The USB disks plugged in now.
 pub fn disks() -> impl Iterator<Item = UsbDisk> {
     let x = unsafe { (*addr_of_mut!(XHCI)).as_ref() };
     x.into_iter().flat_map(|x| x.disks.iter().enumerate()).filter_map(|(index, d)| {
         let d = d.as_ref()?;
-        Some(UsbDisk { index, sectors: d.sectors, model: d.model, model_len: d.model_len })
+        Some(UsbDisk { index, gen: d.gen, sectors: d.sectors, model: d.model, model_len: d.model_len })
     })
 }
 
 impl UsbDisk {
     pub fn name(&self) -> &'static str {
         NAMES[self.index]
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// Whether `other` is this very disk (not one plugged in in its place).
+    pub fn same(&self, other: &UsbDisk) -> bool {
+        self.index == other.index && self.gen == other.gen
     }
 
     pub fn sectors(&self) -> u32 {
@@ -1356,6 +1389,10 @@ impl UsbDisk {
         // SAFETY: kiro runs one thing at a time with interrupts off, and the
         // timer's tick does not run in the middle of this.
         let x = unsafe { (*addr_of_mut!(XHCI)).as_mut() }.ok_or(IoError)?;
+        // A disk taken out, or another plugged in in its place: not this.
+        if x.disks[self.index].as_ref().is_none_or(|d| d.gen != self.gen) {
+            return Err(IoError);
+        }
         let mut d = x.disks[self.index].take().ok_or(IoError)?;
         let r = f(x, &mut d);
         x.disks[self.index] = Some(d);

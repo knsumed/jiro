@@ -8,6 +8,7 @@ pub mod clock;
 pub mod crypto;
 pub mod desktop;
 pub mod esp;
+pub mod fat;
 pub mod fs;
 pub mod gfx;
 pub mod image;
