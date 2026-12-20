@@ -216,6 +216,13 @@ fn broken_chains_are_errors() {
     let mut buf = vec![0; 70000];
     assert_eq!(f.read("big.bin", 0, &mut buf), Err(Error::Broken));
 
+    // A file said to be larger than the volume (its chain must loop).
+    let mut d = fixture("fat32");
+    let (lba, at) = dir_entry(&d, b"BIG     BIN");
+    d.put(lba, at + 28, &u32::MAX.to_le_bytes());
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    assert_eq!(f.read("big.bin", 0, &mut buf), Err(Error::Broken));
+
     // A chain to a cluster past the volume, and a free one.
     for bad in [0x0FFF_FFF0u32, 0, 1] {
         let mut d = fixture("fat32");

@@ -126,7 +126,8 @@ keys() {
 import sys
 names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7",
          "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus", "\"": "shift-apostrophe",
-         "'"'"'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "\\": "backslash"}
+         "'"'"'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "\\": "backslash",
+         "|": "shift-backslash", ";": "semicolon", "*": "shift-8"}
 key = lambda c: names.get(c, "shift-" + c.lower() if c.isupper() else c)
 print(" ".join(" ".join(key(c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
@@ -516,7 +517,7 @@ if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-h
 # /jiro/usb/usb0, and jsh writes, adds to, makes, moves and deletes there
 # (dosfstools and mtools check the stick after); files and folders are
 # copied and moved between the stick and jfs, with Linux's and Windows'
-# command names; taken out, they are gone; plugged in again,
+# command names; text goes through |, > and <, and * stands for names; taken out, they are gone; plugged in again,
 # they are usb1 (a name is never given twice; QEMU lets go of a drive
 # with its stick, hence a copy). (QEMU's stick is a USB 3
 # one: its port 1 is the controller's port 1.)
@@ -530,7 +531,11 @@ BOOT_TIMEOUT=180 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhc
   pause1 vga:usb-stick-files \
   $(keys "clear" "cp notes.txt /jiro/usb/usb0" "cp -r /jiro/usb/usb0/photos pics" "cat \"pics/summer 2026.txt\"" \
     "dir pics\\trip" "echo Bye now > bye.txt" "mv bye.txt /jiro/usb/usb0" "type /jiro/usb/usb0/bye.txt" "ls" "rm -r pics" "ls") \
-  pause1 vga:usb-stick-copy mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
+  pause1 vga:usb-stick-copy \
+  $(keys "clear" "cat /jiro/usb/usb0/hello.txt | wc -w" "find /jiro/usb/usb0 -name \"*.txt\" | grep summer" \
+    "ls *.txt && echo all good" "cat nothing || echo no file; echo then" "type notes.txt | findstr /i SCRATCH" \
+    "find /jiro/usb/usb0 -type d > dirs.txt" "sort -r < dirs.txt | head -n 1") \
+  pause1 vga:usb-stick-pipes mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
   mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt")
 serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
 serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb0"
@@ -560,6 +565,15 @@ if command -v mtype >/dev/null 2>&1; then
   if MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::notes.txt | cmp -s - root/jiro/home/notes.txt && [ "$(MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::bye.txt)" = "Bye now" ]; then echo "PASS [usb-stick] copied and moved onto the stick"
   else echo "FAIL [usb-stick] not copied or moved onto the stick"; ok=0; fi
 fi
+screen_has usb-stick-pipes "      5"
+screen_has usb-stick-pipes "/jiro/usb/usb0/Photos/summer 2026.txt"
+screen_has usb-stick-pipes "notes.txt  welcome.txt"
+screen_has usb-stick-pipes "all good"
+screen_has usb-stick-pipes "cat: not found: nothing"
+screen_has usb-stick-pipes "no file"
+screen_has usb-stick-pipes "then"
+screen_has usb-stick-pipes "$(head -1 root/jiro/home/notes.txt)"
+screen_has usb-stick-pipes "/jiro/usb/usb0/Photos/trip"
 serial_has usb-stick "usb: port 1 unplugged"
 serial_has usb-stick "(empty)"
 serial_has usb-stick "ls: not found: /jiro/usb/usb0"

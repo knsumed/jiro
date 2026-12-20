@@ -31,17 +31,23 @@ struct Sh {
     shell: Shell,
     vol: Volume<'static, MemDisk>,
     history: Box<History>,
+    pipes: Box<Pipes>,
 }
 
 impl Sh {
     fn new() -> Sh {
-        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()) }
+        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), pipes: Pipes::boxed() }
     }
 
+    /// The line's output, and the last thing asked of the screen side.
     fn run(&mut self, line: &str) -> (Effect, String) {
         let mut out = String::new();
-        let e = self.shell.run(line, &self.history, &mut self.vol, &mut out);
-        (e, out)
+        let mut last = Effect::None;
+        self.shell.run_line(line, &self.history, &mut self.vol, &mut self.pipes, &mut out, &mut |e, _, _, _| {
+            last = e;
+            true
+        });
+        (last, out)
     }
 
     fn out(&mut self, lines: &[&str]) -> String {
@@ -339,7 +345,7 @@ fn extra_spaces_are_ignored() {
 #[test]
 fn completes_command() {
     let s = Sh::new();
-    assert_eq!(s.tab("he"), (Completion::Unique(3), "lp ".into()));
+    assert_eq!(s.tab("hel"), (Completion::Unique(2), "p ".into()));
     assert_eq!(s.tab("h").0, Completion::Ambiguous);
     assert_eq!(s.tab("zz").0, Completion::None);
 }
@@ -368,7 +374,10 @@ fn lists_ambiguous_paths() {
     assert_eq!(out, "home/  system/\n");
     let mut out = String::new();
     s.shell.list_matches("h", &s.vol, &mut out);
-    assert_eq!(out, "help  history\n");
+    assert_eq!(out, "help  history  head\n");
+    let mut out = String::new();
+    s.shell.list_matches("ls | se", &s.vol, &mut out);
+    assert_eq!(out, "services  search\n");
 }
 
 #[test]
@@ -690,8 +699,111 @@ fn unclear_lines_are_refused() {
     ]);
     assert_eq!(
         out,
-        "rm: quotes go around a whole name\nrm: quotes go around a whole name\n\
-         echo: quotes go around a whole name\nrm: too many words\nit's \"fine\n"
+        "rm: quotes go around a whole name\nrm: quotes go around a whole name\nrm: too many words\nit's \"fine\n"
     );
     assert!(sh.vol.info("/jiro/home/old stuff").is_ok(), "not deleted");
+}
+
+#[test]
+fn pipes_take_what_a_command_shows() {
+    let mut sh = Sh::new();
+    sh.vol.write("/jiro/home/fruit.txt", b"pear\napple\nfig\napple\nPlum\n").unwrap();
+    assert_eq!(sh.out(&["cat fruit.txt | search apple"]), "apple\napple\n");
+    assert_eq!(sh.out(&["cat fruit.txt | grep -i plum"]), "Plum\n");
+    assert_eq!(sh.out(&["type fruit.txt | findstr /v /i p"]), "fig\n");
+    assert_eq!(sh.out(&["grep -n apple fruit.txt"]), "2:apple\n4:apple\n");
+    assert_eq!(sh.out(&["grep -c apple fruit.txt"]), "2\n");
+    assert_eq!(sh.out(&["sort fruit.txt"]), "Plum\napple\napple\nfig\npear\n");
+    assert_eq!(sh.out(&["sort -f -u fruit.txt"]), "apple\nfig\npear\nPlum\n");
+    assert_eq!(sh.out(&["cat fruit.txt | sort | uniq -c"]), "      1 Plum\n      2 apple\n      1 fig\n      1 pear\n");
+    assert_eq!(sh.out(&["sort /r fruit.txt | head -n 2"]), "pear\nfig\n");
+    assert_eq!(sh.out(&["tail -2 fruit.txt"]), "apple\nPlum\n");
+    assert_eq!(sh.out(&["wc fruit.txt"]), "      5       5      26 fruit.txt\n");
+    assert_eq!(sh.out(&["cat fruit.txt | wc -l"]), "      5\n");
+    assert_eq!(sh.out(&["ls | search fruit"]), "fruit.txt\n");
+    assert_eq!(sh.out(&["dir | find /c \".txt\""]), "3\n");
+    assert_eq!(sh.out(&["echo b a | sort"]), "b a\n");
+    assert_eq!(sh.out(&["head -n 1 notes.txt welcome.txt"]), format!("==> notes.txt <==\n{}\n\n==> welcome.txt <==\nWelcome to jiro 0.1.\n", sh.out(&["cat notes.txt"]).trim_end()));
+}
+
+#[test]
+fn and_or_and_one_after_the_other() {
+    let mut sh = Sh::new();
+    assert_eq!(sh.out(&["echo a && echo b"]), "a\nb\n");
+    assert_eq!(sh.out(&["cat nothing && echo b"]), "cat: not found: nothing\n");
+    assert_eq!(sh.out(&["cat nothing || echo b"]), "cat: not found: nothing\nb\n");
+    assert_eq!(sh.out(&["echo a; echo b & echo c"]), "a\nb\nc\n");
+    assert_eq!(sh.out(&["search zzz notes.txt && echo found || echo none"]), "none\n");
+    assert_eq!(sh.out(&["make d && cd d && where"]), "/jiro/home/d\n");
+    assert_eq!(sh.out(&["cd /nowhere; where"]), "cd: not found: /nowhere\n/jiro/home/d\n");
+    assert_eq!(sh.out(&["echo \"a | b; c && d\""]), "a | b; c && d\n");
+}
+
+#[test]
+fn output_goes_to_files() {
+    let mut sh = Sh::new();
+    // Written once the command is done: the file is not in its list.
+    assert_eq!(sh.out(&["ls > list.txt", "cat list.txt"]), "notes.txt\nwelcome.txt\n");
+    assert_eq!(sh.out(&["echo one > n.txt", "echo two >> n.txt", "sort -r < n.txt"]), "two\none\n");
+    assert_eq!(sh.out(&["dir>d.txt", "type d.txt | find \"n.txt\""]), "n.txt\n");
+    // What went wrong is shown, not written.
+    assert_eq!(sh.out(&["cat nothing > e.txt", "cat e.txt"]), "cat: not found: nothing\n");
+    assert_eq!(sh.out(&["cat nothing | search x"]), "cat: not found: nothing\n");
+    // Never the account file, and a line that is not clear does nothing.
+    sh.vol.write(crate::account::PATH, b"secret").unwrap();
+    assert_eq!(sh.out(&["echo x > /jiro/system/account.txt"]), "jsh: the account file is private\n");
+    assert_eq!(sh.out(&["sort < /jiro/system/account.txt"]), "jsh: the account file is private\n");
+    assert_eq!(sh.out(&["search s /jiro/system/account.txt"]), "search: the account file is private\n");
+    assert_eq!(sh.out(&["ls |"]), "jsh: a command is missing next to |\n");
+    assert_eq!(sh.out(&["echo a > b > c"]), "jsh: one > (or >>) and one <, each with one file, after the command\n");
+    assert_eq!(sh.out(&["echo a >"]), "jsh: no file after >\n");
+    assert_eq!(sh.out(&["ls b"]), "ls: not found: b\n");
+}
+
+#[test]
+fn pipes_hold_so_much() {
+    let mut sh = Sh::new();
+    let big: Vec<u8> = (0..3000u32).flat_map(|i| format!("line {i}\n").into_bytes()).collect();
+    sh.vol.write("/jiro/home/big.txt", &big).unwrap();
+    assert_eq!(sh.out(&["wc -l big.txt"]), "   3000 big.txt\n");
+    assert_eq!(sh.out(&["tail -n 1 big.txt"]), "line 2999\n");
+    let out = sh.out(&["cat big.txt | tail -n 1"]);
+    assert!(out.starts_with("jsh: more than 16 KiB went through |"), "{out}");
+    assert_eq!(sh.out(&["sort big.txt"]), "sort: more than 16 KiB or 2048 lines\n");
+    assert_eq!(sh.out(&["run hello | search x"]), "run: a program's output can't go through | or > yet\n");
+}
+
+#[test]
+fn stars_stand_for_names() {
+    let mut sh = Sh::new();
+    sh.vol.write("/jiro/home/a.log", b"1\n").unwrap();
+    sh.vol.write("/jiro/home/b.log", b"2\n").unwrap();
+    sh.vol.write("/jiro/home/.hidden.log", b"3\n").unwrap();
+    assert_eq!(sh.out(&["ls *.log"]), "a.log  b.log\n");
+    assert_eq!(sh.out(&["cat *.log"]), "1\n2\n");
+    assert_eq!(sh.out(&["ls .*.log"]), ".hidden.log\n");
+    assert_eq!(sh.out(&["ls \"*.log\""]), "ls: not found: *.log\n");
+    assert_eq!(sh.out(&["mkdir logs", "mv *.log logs", "ls logs"]), "a.log  b.log\n");
+    assert_eq!(sh.out(&["del logs\\?.log", "ls logs"]), "(empty)\n");
+    assert_eq!(sh.out(&["ls *.nothing"]), "ls: not found: *.nothing\n");
+    assert_eq!(sh.out(&["grep \"*\" notes.txt"]), "");
+    // Not the account file.
+    sh.vol.write(crate::account::PATH, b"secret").unwrap();
+    assert!(!sh.out(&["ls /jiro/system/*"]).contains("account"));
+    assert_eq!(sh.out(&["cat /jiro/system/acc*"]), "cat: not found: /jiro/system/acc*\n");
+    assert_eq!(sh.out(&["ls /jiro/system/account.txt", "ls /jiro/system/account.txt notes.txt"]), "ls: the account file is private\n".repeat(2) + "notes.txt\n");
+    // A name holding `\` is never a path out of its folder.
+    sh.vol.make_folder("/jiro/home/d").unwrap();
+    sh.vol.write("/jiro/home/d/x\\..\\..\\notes.txt", b"x").unwrap();
+    assert_eq!(sh.out(&["cd d", "rm *", "cat ../notes.txt"]), "rm: not found: *\n".to_string() + &sh.out(&["cat /jiro/home/notes.txt"]));
+}
+
+#[test]
+fn find_names() {
+    let mut sh = Sh::new();
+    sh.vol.write(crate::account::PATH, b"secret").unwrap();
+    assert_eq!(sh.out(&["find /jiro/system -name \"*.txt\""]), "/jiro/system/about.txt\n/jiro/system/services/clock.txt\n/jiro/system/version.txt\n");
+    assert_eq!(sh.out(&["cd /jiro", "find . -type d"]), ".\n./home\n./system\n./system/programs\n./system/services\n");
+    assert!(!sh.out(&["find /"]).contains("account"));
+    assert_eq!(sh.out(&["find nothing"]), "find: not found: nothing\n");
 }

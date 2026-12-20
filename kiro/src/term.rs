@@ -6,7 +6,7 @@ use core::fmt::Write;
 
 use kiro::fs::Path;
 use kiro::jfetch::{self, Facts, Local, Paint, Style};
-use kiro::jsh::{Effect, Program, Shell};
+use kiro::jsh::{Effect, Pipes, Program, Shell, ERR};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
@@ -26,15 +26,22 @@ const PROMPT: &str = "jsh> ";
 const MAX_PENDING: usize = 64;
 
 
-pub struct Jyu {
-    shell: Shell,
-    editor: LineEditor,
-    history: &'static mut History,
+/// The keys, and the program in the foreground.
+struct Fg {
     keys: Decoder,
     pending: [Key; MAX_PENDING],
     pending_len: usize,
     /// When Ctrl+C last went to a program (ms).
     last_ctrl_c: Option<u64>,
+}
+
+pub struct Jyu {
+    shell: Shell,
+    editor: LineEditor,
+    history: &'static mut History,
+    /// Room for the pipes of a command line.
+    pipes: &'static mut Pipes,
+    fg: Fg,
     prompt_row: usize,
     /// Tabs pressed in a row on an ambiguous word (the second one lists matches).
     tabs: u8,
@@ -55,16 +62,22 @@ impl Jyu {
             core::ptr::write_bytes(at as *mut u8, 0, size);
             &mut *(at as *mut History)
         };
+        let size = core::mem::size_of::<Pipes>();
+        let at = process::frames().alloc_contiguous((size as u64).div_ceil(PAGE)).expect("no memory for jsh's pipes");
+        // SAFETY: as for the history: fresh frames, only used here, and
+        // all zeros is ready to use.
+        let pipes = unsafe {
+            core::ptr::write_bytes(at as *mut u8, 0, size);
+            &mut *(at as *mut Pipes)
+        };
         let mut shell = Shell::new();
         shell.set_memory_only(disk::files().disk().in_memory());
         Jyu {
             shell,
             editor: LineEditor::new(),
             history,
-            keys: Decoder::new(),
-            pending: [Key::Enter; MAX_PENDING],
-            pending_len: 0,
-            last_ctrl_c: None,
+            pipes,
+            fg: Fg { keys: Decoder::new(), pending: [Key::Enter; MAX_PENDING], pending_len: 0, last_ctrl_c: None },
             prompt_row: 0,
             tabs: 0,
             locked: None,
@@ -78,10 +91,10 @@ impl Jyu {
             self.prompt();
         }
         loop {
-            let key = if self.pending_len > 0 {
-                let k = self.pending[0];
-                self.pending.copy_within(1..self.pending_len, 0);
-                self.pending_len -= 1;
+            let key = if self.fg.pending_len > 0 {
+                let k = self.fg.pending[0];
+                self.fg.pending.copy_within(1..self.fg.pending_len, 0);
+                self.fg.pending_len -= 1;
                 k
             } else if let Some(b) = ui::take_typed() {
                 match b {
@@ -95,7 +108,7 @@ impl Jyu {
                 let Some(scancode) = irq::next_scancode() else { break };
                 // A Wayland window with the keys gets them as they come.
                 let theirs = crate::compositor::scancode(scancode);
-                match self.keys.feed(scancode) {
+                match self.fg.keys.feed(scancode) {
                     _ if theirs => continue,
                     Some(k) if ui::key(k) => continue,
                     Some(k) => k,
@@ -247,7 +260,17 @@ impl Jyu {
     }
 
     fn run(&mut self, line: &str) {
-        let effect = self.shell.run(line, self.history, disk::files(), &mut Out);
+        let fg = &mut self.fg;
+        self.shell.run_line(line, self.history, disk::files(), self.pipes, &mut Out, &mut |e, cwd, out, screen| {
+            fg.effect(e, cwd, out, screen)
+        });
+    }
+}
+
+impl Fg {
+    /// Does what jsh asks of the screen side, writing to `out` (the
+    /// screen when `screen`). Whether it went well.
+    fn effect(&mut self, effect: Effect, cwd: &str, out: &mut dyn Write, screen: bool) -> bool {
         match effect {
             Effect::None => {}
             Effect::ClearScreen => {
@@ -255,44 +278,46 @@ impl Jyu {
                 screen.clear();
                 screen.set_position(0, 0);
             }
-            Effect::Run(program) => self.start(program, false),
-            Effect::Go(program) => self.start(program, true),
-            Effect::Tasks => sched::list(&mut Out),
-            Effect::Services => hajime::list(&mut Out),
+            Effect::Run(program) => return self.start(program, false, cwd),
+            Effect::Go(program) => return self.start(program, true, cwd),
+            Effect::Tasks => sched::list(&mut &mut *out),
+            Effect::Services => hajime::list(&mut &mut *out),
             Effect::Volume(v) => {
                 if let Some(v) = v {
                     sound::set_volume(v);
                 }
                 let card = if sound::present() { "" } else { " (no sound card)" };
-                let _ = writeln!(Out, "volume: {}%{}", sound::volume(), card);
+                let _ = writeln!(out, "volume: {}%{}", sound::volume(), card);
             }
-            Effect::Net => net_out(),
-            Effect::Jfetch(local) => jfetch_out(&local),
-            Effect::Start(name) => hajime::start_command(name, &mut Out),
-            Effect::StopService(name) => hajime::stop_command(name, &mut Out),
-            Effect::Stop(id) => match sched::stop(id) {
-                Ok(()) => {}
-                Err(StopError::NoSuchTask) => {
-                    let _ = writeln!(Out, "stop: no task {}", id);
-                }
-                Err(StopError::Jsh) => {
-                    let _ = writeln!(Out, "stop: jsh can't be stopped");
-                }
-            },
+            Effect::Net => return net_out(out),
+            Effect::Jfetch(local) => jfetch_out(&local, out, screen),
+            Effect::Start(name) => hajime::start_command(name, &mut &mut *out),
+            Effect::StopService(name) => hajime::stop_command(name, &mut &mut *out),
+            Effect::Stop(id) => {
+                let _ = match sched::stop(id) {
+                    Ok(()) => return true,
+                    Err(StopError::NoSuchTask) => writeln!(out, "{}stop: no task {}", ERR, id),
+                    Err(StopError::Jsh) => writeln!(out, "{}stop: jsh can't be stopped", ERR),
+                };
+                return false;
+            }
         }
+        true
     }
 
-    fn start(&mut self, program: Program, background: bool) {
+    /// Starts `program`; in the foreground, waits for it. Whether it
+    /// started (and, in the foreground, ended well).
+    fn start(&mut self, program: Program, background: bool, cwd: &str) -> bool {
         let cmd = if background { "go" } else { "run" };
-        let cwd = Path::from_str(self.shell.cwd()).unwrap_or(Path::root());
+        let cwd = Path::from_str(cwd).unwrap_or(Path::root());
         let _ = match sched::spawn(&program, &cwd, background) {
             Err(SpawnError::TooMany) => writeln!(Out, "{}: too many programs running", cmd),
             Err(SpawnError::OutOfMemory) => writeln!(Out, "{}: not enough memory", cmd),
             Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),
-            Ok(id) if background => writeln!(Out, "[{}] {}", id, program.name()),
+            Ok(id) if background => return writeln!(Out, "[{}] {}", id, program.name()).is_ok(),
             Ok(id) => {
                 crate::lx::tty::set_foreground(program.linux.is_some().then_some(id));
-                self.wait_for(id);
+                let well = self.wait_for(id);
                 crate::lx::tty::take_unread(|k| {
                     if self.pending_len < MAX_PENDING {
                         self.pending[self.pending_len] = k;
@@ -300,14 +325,15 @@ impl Jyu {
                     }
                 });
                 crate::lx::tty::set_foreground(None);
-                Ok(())
+                return well;
             }
         };
+        false
     }
 
     /// Waits for the foreground program. Ctrl+C stops it; other keys are
     /// kept for after.
-    fn wait_for(&mut self, id: u32) {
+    fn wait_for(&mut self, id: u32) -> bool {
         self.last_ctrl_c = None;
         let outcome = loop {
             if let Some(o) = sched::wait_foreground(id, ui::next_due(hajime::next_due())) {
@@ -353,12 +379,13 @@ impl Jyu {
             Outcome::Stopped => writeln!(out, "program stopped"),
             Outcome::Killed(sig) => writeln!(out, "program killed by signal {}", sig),
         };
+        outcome == Outcome::Exited(0)
     }
 }
 
 /// jfetch: what jsh found (`local`) with what kiro knows, in colour on
-/// the screen (plain on COM1).
-fn jfetch_out(local: &Local) {
+/// the screen (plain on COM1, and through a pipe).
+fn jfetch_out(local: &Local, out: &mut dyn Write, on_screen: bool) {
     let mut cpu = [0u8; 48];
     let frames = process::frames();
     let graphics = ui::active();
@@ -378,22 +405,27 @@ fn jfetch_out(local: &Local) {
         disk_total: local.disk_total,
         disk_in_memory: local.disk_in_memory,
     };
-    let _ = jfetch::write_painted(&mut Painted { graphics }, &facts);
+    let _ = jfetch::write_painted(&mut Painted { graphics, out, screen: on_screen }, &facts);
 }
 
 /// Command output whose colour can change (on the screen only).
-struct Painted {
+struct Painted<'a> {
     graphics: bool,
+    out: &'a mut dyn Write,
+    screen: bool,
 }
 
-impl Write for Painted {
+impl Write for Painted<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
-        Out.write_str(s)
+        self.out.write_str(s)
     }
 }
 
-impl Paint for Painted {
+impl Paint for Painted<'_> {
     fn paint(&mut self, s: Style) {
+        if !self.screen {
+            return;
+        }
         // The accent: in the jyu window colour 12 is drawn in the accent
         // itself; on VGA text, the nearest of the 16 colours. On VGA text,
         // backgrounds 8-15 would blink.
@@ -412,16 +444,17 @@ impl Paint for Painted {
     }
 }
 
-/// `net`: the card, then the addresses from DHCP (or that they are coming).
-fn net_out() {
+/// `net`: the card, then the addresses from DHCP (or that they are
+/// coming). Whether there is a card.
+fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = writeln!(Out, "network: no card (kiro knows Intel's e1000, e1000e and igb, and virtio-net)");
-        return;
+        let _ = writeln!(out, "{}network: no card (kiro knows Intel's e1000, e1000e and igb, and virtio-net)", ERR);
+        return false;
     }
     let _ = match netdev::config() {
         Some(c) => writeln!(
-            Out,
+            out,
             "network: {}\naddress: {}\nmask:    {}\ngateway: {}\ndns:     {}",
             netdev::driver(),
             IpText(c.ip),
@@ -429,6 +462,7 @@ fn net_out() {
             IpText(c.gateway),
             IpText(c.dns)
         ),
-        None => writeln!(Out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
+        None => writeln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
     };
+    true
 }

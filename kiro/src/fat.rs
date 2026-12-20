@@ -623,11 +623,16 @@ impl<S: Sectors> Fat<S> {
         if e.folder {
             return Err(Error::IsAFolder);
         }
+        let bytes = self.l.spc * SECTOR as u32;
+        // Larger than the volume: its chain can only loop, and reading it
+        // to its end would keep jiro for hours.
+        if e.size as u64 > self.l.clusters as u64 * bytes as u64 {
+            return Err(Error::Broken);
+        }
         if offset >= e.size || buf.is_empty() {
             return Ok(0);
         }
         let want = buf.len().min((e.size - offset) as usize);
-        let bytes = self.l.spc * SECTOR as u32;
         let index = offset / bytes;
         // From where the last read of this file ended, if not past it.
         let (mut c, mut at) = match self.cursor {

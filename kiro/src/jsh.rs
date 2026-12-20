@@ -11,15 +11,25 @@ use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::services::Name;
+use line::{Capture, Join, Redirect, Watch, Wrong};
 
-pub const COMMANDS: [&str; 27] = [
+pub const COMMANDS: [&str; 34] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
-    "delete", "move", "copy", "rename", "echo", "touch", "disk", "volume", "net", "clear", "about", "jfetch", "history",
+    "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
+    "disk", "volume", "net", "clear", "about", "jfetch", "history",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
 /// is: typed, they do what they do there.
-pub const OTHER_NAMES: [(&str, &str); 25] = [
+pub const OTHER_NAMES: [(&str, &str); 33] = [
+    ("grep", "search"),
+    ("findstr", "search"),
+    ("head", "first"),
+    ("tail", "last"),
+    ("wc", "count"),
+    ("uniq", "unique"),
+    ("more", "cat"),
+    ("less", "cat"),
     ("pwd", "where"),
     ("cp", "copy"),
     ("mv", "move"),
@@ -48,10 +58,46 @@ pub const OTHER_NAMES: [(&str, &str); 25] = [
 ];
 
 /// Names of Windows commands: `/x` after them is an option, not a path.
-const WINDOWS: [&str; 13] = ["dir", "type", "copy", "xcopy", "del", "erase", "md", "rd", "ren", "move", "tasklist", "taskkill", "chdir"];
+const WINDOWS: [&str; 17] = [
+    "dir", "type", "copy", "xcopy", "del", "erase", "md", "rd", "ren", "move", "tasklist", "taskkill", "chdir", "findstr", "find",
+    "sort", "more",
+];
 
 /// Most words read from a line.
 const MAX_WORDS: usize = 32;
+/// Most words given to a command once `*` and `?` stand for names.
+const MAX_ARGV: usize = 64;
+/// What one pipe (`|`, `>`, `<`) holds.
+pub const PIPE: usize = 16384;
+/// Most lines `sort` sorts.
+pub const SORT_LINES: usize = 2048;
+/// Room for the names `*` and `?` stand for in one command.
+const NAMES: usize = 4096;
+
+/// Room for a line's pipes: what the command before wrote (`a`), what this
+/// one writes (`b`), `sort`'s text and lines, and the names `*` stood for.
+/// All zeros is ready to use.
+pub struct Pipes {
+    a: [u8; PIPE],
+    b: [u8; PIPE],
+    c: [u8; PIPE],
+    spans: [(u32, u32); SORT_LINES],
+    names: [u8; NAMES],
+}
+
+#[cfg(test)]
+impl Pipes {
+    pub fn boxed() -> std::boxed::Box<Pipes> {
+        std::boxed::Box::new(Pipes { a: [0; PIPE], b: [0; PIPE], c: [0; PIPE], spans: [(0, 0); SORT_LINES], names: [0; NAMES] })
+    }
+}
+
+/// The room a command may use, besides its input.
+struct Work<'a> {
+    sort_text: &'a mut [u8],
+    spans: &'a mut [(u32, u32)],
+    names: &'a mut [u8],
+}
 
 /// A word of a command line, and where it ends in the line.
 #[derive(Clone, Copy, Default)]
@@ -176,6 +222,9 @@ pub enum Effect {
 pub struct Shell {
     cwd: Path,
     memory_only: bool,
+    /// The command's output goes into a pipe or a file: `ls` gives one
+    /// name a line there, as on Linux.
+    to_pipe: bool,
 }
 
 const HELP: &str = "commands:
@@ -200,6 +249,15 @@ const HELP: &str = "commands:
   rename <path> <name> give a new name, in the same folder
   echo <text>          show text; echo <text> > <file> writes it (>> adds)
   touch <file>         make an empty file, if there is none
+  search <text> [file] the lines holding the text (-i any case, -v the others,
+                       -n numbered, -c how many)
+  first [-n N] [file]  the first lines (10 when not said)
+  last [-n N] [file]   the last lines
+  count [file]         lines, words and bytes (-l -w -c)
+  sort [file]          the lines in order (-r last first, -n by number,
+                       -u each once, -f any case)
+  unique [file]        the lines, each once where it follows itself (-c)
+  find [folder] [-name pattern] [-type f|d]  names in a folder and below
   disk                 disk size and use
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
@@ -209,7 +267,12 @@ const HELP: &str = "commands:
   history              commands typed so far
 Linux and Windows names work too, with their options:
   pwd cp mv rm mkdir rmdir ps kill df uname    (cp -r, rm -r, rm -f, mkdir -p)
-  dir type copy xcopy del erase md rd ren cls tasklist taskkill ver  (rd /s)
+  grep head tail wc uniq more less              (grep -i, head -n 5, wc -l)
+  dir type copy xcopy del erase md rd ren cls tasklist taskkill ver findstr
+  find sort  (rd /s, findstr /i, find \"text\" file, sort /r)
+a | b: what a shows goes to b    a > file, a >> file: written, added    a < file
+a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the other
+* and ? stand for names: ls *.txt, rm pics/?.jpg, del pics\\*.tmp
 \"quotes\" keep spaces in a name; \\ works as / in paths
 ";
 
@@ -244,8 +307,8 @@ impl Write for Text {
     }
 }
 
-fn private(out: &mut impl Write, cmd: &str) -> core::fmt::Result {
-    writeln!(out, "{}: the account file is private", cmd)
+fn private(out: &mut (impl Write + ?Sized), cmd: &str) -> core::fmt::Result {
+    writeln!(out, "\u{1}{}: the account file is private", cmd)
 }
 
 impl Default for Shell {
@@ -257,7 +320,7 @@ impl Default for Shell {
 impl Shell {
     /// A shell in `/jiro/home`.
     pub fn new() -> Shell {
-        Shell { cwd: Path::from_str(fs::HOME).unwrap_or(Path::root()), memory_only: false }
+        Shell { cwd: Path::from_str(fs::HOME).unwrap_or(Path::root()), memory_only: false, to_pipe: false }
     }
 
     /// Tells `disk` that files are lost at power off.
@@ -269,10 +332,210 @@ impl Shell {
         self.cwd.as_str()
     }
 
-    /// Runs one command line.
-    pub fn run<D: Disk>(
+    /// Runs a command line: commands joined by `|`, `&&`, `||`, `;` or
+    /// `&`, each with `>`, `>>` or `<` after it. `effects` does what only
+    /// the screen side can (an `Effect`), writing to the output it is
+    /// given (the screen when told `true`), and says whether it went well.
+    pub fn run_line<D: Disk>(
         &mut self,
         line: &str,
+        history: &History,
+        vol: &mut Volume<'_, D>,
+        pipes: &mut Pipes,
+        out: &mut impl Write,
+        effects: &mut dyn FnMut(Effect, &str, &mut dyn Write, bool) -> bool,
+    ) {
+        if let Err(w) = line::check(line) {
+            let _ = match w {
+                Wrong::Missing(s) => writeln!(out, "jsh: a command is missing next to {}", s),
+                Wrong::NoFile(s) => writeln!(out, "jsh: no file after {}", s),
+                Wrong::Unclear => writeln!(out, "jsh: one > (or >>) and one <, each with one file, after the command"),
+            };
+            return;
+        }
+        let mut rest = line;
+        let mut ok = true;
+        let mut skip = false;
+        // How much the command before wrote into the pipe (`pipes.a`).
+        let mut piped: Option<usize> = None;
+        loop {
+            let (cmd, join, after) = line::split(rest);
+            let (words, redirect) = line::redirects(cmd).unwrap_or((cmd, Redirect::default()));
+            if !skip && !words.trim().is_empty() {
+                ok = self.stage(words, redirect, join, &mut piped, pipes, history, vol, out, effects);
+            }
+            match join {
+                Join::Pipe => {}
+                Join::And => skip = !ok,
+                Join::Or => skip = ok,
+                Join::Then => skip = false,
+                Join::End => return,
+            }
+            if join != Join::Pipe {
+                piped = None;
+            }
+            rest = after;
+        }
+    }
+
+    /// One command of a line, its input and output where the line says.
+    /// Whether it went well.
+    #[allow(clippy::too_many_arguments)]
+    fn stage<D: Disk>(
+        &mut self,
+        words: &str,
+        redirect: Redirect<'_>,
+        join: Join,
+        piped: &mut Option<usize>,
+        pipes: &mut Pipes,
+        history: &History,
+        vol: &mut Volume<'_, D>,
+        screen: &mut impl Write,
+        effects: &mut dyn FnMut(Effect, &str, &mut dyn Write, bool) -> bool,
+    ) -> bool {
+        let Pipes { a, b, c, spans, names } = pipes;
+        let mut said = Watch::new(screen, None);
+        if let Some(file) = redirect.from {
+            match self.load(file, a, vol, &mut said) {
+                Some(n) => *piped = Some(n),
+                None => return false,
+            }
+        }
+        let input = piped.map(|n| &a[..n]);
+        let capture = join == Join::Pipe || redirect.to.is_some();
+        let mut cap = Capture::new(b);
+        let work = Work { sort_text: c, spans, names };
+        let ok = {
+            let mut w = if capture { Watch::new(&mut cap, Some(&mut said)) } else { Watch::new(&mut said, None) };
+            self.to_pipe = capture;
+            let effect = self.one(words, input, work, history, vol, &mut w);
+            self.to_pipe = false;
+            let done = match effect {
+                Effect::None => true,
+                Effect::Run(_) | Effect::Go(_) if capture || input.is_some() => {
+                    let first = words.split_whitespace().next().unwrap_or("");
+                    let _ = writeln!(w, "{}{}: a program's output can't go through | or > yet", ERR, first);
+                    false
+                }
+                Effect::ClearScreen if capture => true,
+                e => effects(e, self.cwd(), &mut w, !capture),
+            };
+            done && !w.bad
+        };
+        let len = cap.len;
+        if cap.over {
+            let to = if redirect.to.is_some() { "to the file" } else { "through |" };
+            let _ = writeln!(said, "jsh: more than {} KiB went {}; the rest was left out", PIPE / 1024, to);
+        }
+        if let Some((file, add)) = redirect.to {
+            let data = &b[..len];
+            let _ = self.change("jsh", file, &mut said, |p| if add { files::append(p, data, vol) } else { files::write(p, data, vol) });
+            *piped = Some(0);
+        } else if join == Join::Pipe {
+            a[..len].copy_from_slice(&b[..len]);
+            *piped = Some(len);
+        }
+        ok && !said.bad
+    }
+
+    /// `< file`: the file, into `into`. None once what went wrong is said.
+    fn load<D: Disk>(&self, file: &str, into: &mut [u8], vol: &mut Volume<'_, D>, out: &mut impl Write) -> Option<usize> {
+        let path = match self.path(file) {
+            Ok(p) => p,
+            Err(e) => return said(fail(out, "jsh", e, file)),
+        };
+        if fs::is_private(path.as_str()) {
+            return said(private(out, "jsh"));
+        }
+        let size = match files::info(path.as_str(), vol) {
+            Ok(i) if i.kind == Kind::Folder => return said(fail(out, "jsh", Error::IsAFolder, file)),
+            Ok(i) => i.size as usize,
+            Err(e) => return said(fail(out, "jsh", e, file)),
+        };
+        if size > into.len() {
+            return said(writeln!(out, "{}jsh: {} is more than {} KiB", ERR, file, PIPE / 1024));
+        }
+        let mut n = 0;
+        while n < size {
+            match files::read(path.as_str(), n as u32, &mut into[n..size], vol) {
+                Ok(0) => break,
+                Ok(k) => n += k,
+                Err(e) => return said(fail(out, "jsh", e, file)),
+            }
+        }
+        if into[..n].contains(&0) {
+            return said(writeln!(out, "{}jsh: {} is not text", ERR, file));
+        }
+        Some(n)
+    }
+
+    /// The names `pattern` (`*.txt`, `pics/?.jpg`) stands for, written
+    /// into `names` from `used`, each as typed (`pics/a.jpg`) and its place
+    /// put in `found` from `nf`, in order. Err when there is no room.
+    fn expand<D: Disk>(
+        &self,
+        pattern: &str,
+        vol: &mut Volume<'_, D>,
+        names: &mut [u8],
+        used: &mut usize,
+        found: &mut [(usize, usize)],
+        nf: &mut usize,
+    ) -> Result<(), ()> {
+        let (dir, pat) = match pattern.rfind(['/', '\\']) {
+            Some(i) => (&pattern[..=i], &pattern[i + 1..]),
+            None => ("", pattern),
+        };
+        // Only the last name may stand for others.
+        if text::is_pattern(dir) || pat.is_empty() {
+            return Ok(());
+        }
+        let Ok(folder) = self.path(if dir.is_empty() { "." } else { dir }) else { return Ok(()) };
+        // Names on a stick are the same whatever their case.
+        let fold = fs::is_media(folder.as_str());
+        let first = *nf;
+        let mut full = false;
+        let mut take = |name: &str, _: bool| {
+            // A name with `\` (a stick's may have one) would be read as a
+            // path, `x\..\..\home` reaching out of the folder.
+            if name.contains('\\') || matches!(name, "." | "..") {
+                return;
+            }
+            if full || (name.starts_with('.') && !pat.starts_with('.')) || !text::fits(pat, name, fold) {
+                return;
+            }
+            if files::join(folder.as_str(), name).is_ok_and(|p| fs::is_private(p.as_str())) {
+                return;
+            }
+            let len = dir.len() + name.len();
+            if *nf == found.len() || *used + len > names.len() {
+                full = true;
+                return;
+            }
+            names[*used..*used + dir.len()].copy_from_slice(dir.as_bytes());
+            names[*used + dir.len()..*used + len].copy_from_slice(name.as_bytes());
+            found[*nf] = (*used, *used + len);
+            *used += len;
+            *nf += 1;
+        };
+        // A folder that is not there stands for nothing.
+        let _ = match fs::mounted().and_then(|m| (m.list)(folder.as_str(), &mut take)) {
+            Some(r) => r,
+            None => vol.list(folder.as_str(), |name, kind| take(name, kind == Kind::Folder)),
+        };
+        if full {
+            return Err(());
+        }
+        let names = &*names;
+        found[first..*nf].sort_unstable_by(|x, y| names[x.0..x.1].cmp(&names[y.0..y.1]));
+        Ok(())
+    }
+
+    /// Runs one command: `input` is what came through `|` or `<`.
+    fn one<D: Disk>(
+        &mut self,
+        line: &str,
+        input: Option<&[u8]>,
+        work: Work<'_>,
         history: &History,
         vol: &mut Volume<'_, D>,
         out: &mut impl Write,
@@ -302,20 +565,73 @@ impl Shell {
         // count.
         let raw = matches!(cmd, "write" | "add" | "run" | "go");
         if over && !raw {
-            let _ = writeln!(out, "{}: too many words", typed);
+            let _ = writeln!(out, "\u{1}{}: too many words", typed);
             return Effect::None;
         }
         if all[..if raw { n.min(2) } else { n }].iter().any(|w| w.glued) {
-            let _ = writeln!(out, "{}: quotes go around a whole name", typed);
+            let _ = writeln!(out, "\u{1}{}: quotes go around a whole name", typed);
             return Effect::None;
         }
+        // `*` and `?` stand for the names that fit, as in Linux's shells
+        // (and Windows' commands); not in quotes, nor search's text.
+        let Work { sort_text, spans, names } = work;
+        let globs = matches!(
+            cmd,
+            "ls" | "cat" | "delete" | "rmdir" | "copy" | "move" | "touch" | "search" | "first" | "last" | "count" | "sort" | "unique"
+        );
+        let mut found = [(0usize, 0usize); MAX_ARGV];
+        let mut nf = 0;
+        let mut used = 0;
+        // For each word: the names it stands for, in `found`.
+        let mut stands = [(0usize, 0usize); MAX_WORDS];
+        let mut text_seen = cmd != "search";
+        for (i, w) in all[1..n].iter().enumerate() {
+            let option = !w.quoted && (w.text.starts_with('-') || (windows && w.text.len() == 2 && w.text.starts_with('/')));
+            if option {
+                continue;
+            }
+            if !text_seen {
+                text_seen = true;
+                continue;
+            }
+            if !globs || w.quoted || !text::is_pattern(w.text) {
+                continue;
+            }
+            let from = nf;
+            if self.expand(w.text, vol, names, &mut used, &mut found, &mut nf).is_err() {
+                let _ = writeln!(out, "\u{1}{}: too many names fit {}", typed, w.text);
+                return Effect::None;
+            }
+            stands[i] = (from, nf);
+        }
+        let names = &*names;
+        let mut argv = [Word::default(); MAX_ARGV];
+        let mut m = 0;
+        for (i, w) in all[1..n].iter().enumerate() {
+            let (from, to) = stands[i];
+            if from == to {
+                if m < MAX_ARGV {
+                    argv[m] = *w;
+                    m += 1;
+                }
+                continue;
+            }
+            for &(a, b) in &found[from..to] {
+                if m < MAX_ARGV {
+                    // Quoted: a name, never an option.
+                    argv[m] = Word { text: core::str::from_utf8(&names[a..b]).unwrap_or(""), end: w.end, quoted: true, glued: false };
+                    m += 1;
+                }
+            }
+        }
+        let argv = &argv[..m];
         // Options, for the commands that take them; the rest are arguments.
         let takes = matches!(cmd, "ls" | "copy" | "move" | "delete" | "rmdir" | "make");
         let mut opts = Options::default();
-        let mut args = [""; MAX_WORDS];
-        let mut ends = [0usize; MAX_WORDS];
+        let mut args = [""; MAX_ARGV];
+        let mut ends = [0usize; MAX_ARGV];
         let mut k = 0;
-        for w in &all[1..n] {
+        for w in argv {
             let t = w.text;
             let dash = t.len() > 1 && t.starts_with('-') && !t.starts_with("--");
             let slash = windows && t.len() == 2 && t.starts_with('/') && t.as_bytes()[1].is_ascii_alphabetic();
@@ -343,12 +659,21 @@ impl Shell {
         let rest = |skip: usize| if skip == 0 { line[all[0].end..].trim_start() } else { line[ends[skip - 1]..].trim_start() };
         let _ = match (cmd, arg, arg2) {
             ("help", ..) => out.write_str(HELP),
+            ("ls", ..) if args.len() > 1 => self.ls_many(args, vol, out),
             ("ls", ..) => self.ls(arg.unwrap_or("."), vol, out),
-            ("cat", None, _) => out.write_str("usage: cat <file>\n"),
-            ("cat", Some(p), _) => self.cat(p, vol, out),
+            ("cat", None, _) => match input {
+                Some(text) => text::lines(text::Src::Pipe(text), vol, &mut |l| text::put(out, l).is_ok()).map_or(Ok(()), |_| Ok(())),
+                None => out.write_str("\u{1}usage: cat <file>\n"),
+            },
+            ("cat", ..) => {
+                args.iter().try_for_each(|p| self.cat(p, vol, out))
+            }
+            ("search" | "first" | "last" | "count" | "sort" | "unique" | "find", ..) => {
+                self.tool(cmd, typed, windows, argv, input, (sort_text, spans), vol, out)
+            }
             ("cd", ..) => self.cd(arg.unwrap_or(fs::HOME), vol, out),
             ("where", ..) => writeln!(out, "{}", self.cwd()),
-            ("run" | "go", None, _) => writeln!(out, "usage: {} <program>", cmd),
+            ("run" | "go", None, _) => writeln!(out, "\u{1}usage: {} <program>", cmd),
             ("run" | "go", Some(p), _) => match find_program(&self.cwd, p, vol) {
                 Ok(mut program) => {
                     let args = rest(1);
@@ -357,11 +682,11 @@ impl Shell {
                     return if cmd == "run" { Effect::Run(program) } else { Effect::Go(program) };
                 }
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),
-                Err(RunError::NotAProgram) => writeln!(out, "{}: not a program: {}", cmd, p),
-                Err(RunError::Linux(e)) => writeln!(out, "{}: {}: {}", cmd, p, e.message()),
+                Err(RunError::NotAProgram) => writeln!(out, "\u{1}{}: not a program: {}", cmd, p),
+                Err(RunError::Linux(e)) => writeln!(out, "\u{1}{}: {}: {}", cmd, p, e.message()),
             },
             ("tasks", ..) => return Effect::Tasks,
-            ("stop", None, _) => out.write_str("usage: stop <task|service>\n"),
+            ("stop", None, _) => out.write_str("\u{1}usage: stop <task|service>\n"),
             // taskkill /pid 3, kill -9 3: the number.
             ("stop", Some(_), _) if args.iter().any(|a| a.parse::<u32>().is_ok()) => {
                 return Effect::Stop(args.iter().find_map(|a| a.parse::<u32>().ok()).unwrap_or(0))
@@ -369,25 +694,25 @@ impl Shell {
             ("stop", Some(n), _) => match (n.parse::<u32>(), Name::new(n)) {
                 (Ok(id), _) => return Effect::Stop(id),
                 (_, Some(name)) => return Effect::StopService(name),
-                _ => writeln!(out, "stop: no such task or service: {}", n),
+                _ => writeln!(out, "\u{1}stop: no such task or service: {}", n),
             },
             ("services", ..) => return Effect::Services,
-            ("start", None, _) => out.write_str("usage: start <service>\n"),
+            ("start", None, _) => out.write_str("\u{1}usage: start <service>\n"),
             ("start", Some(n), _) => match Name::new(n) {
                 Some(name) => return Effect::Start(name),
-                None => writeln!(out, "start: no such service: {}", n),
+                None => writeln!(out, "\u{1}start: no such service: {}", n),
             },
             ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest(1), vol, out),
-            ("write", ..) => out.write_str("usage: write <file> <text>\n"),
-            ("add", ..) => out.write_str("usage: add <file> <text>\n"),
-            ("make", None, _) => writeln!(out, "usage: {} <folder>", typed),
+            ("write", ..) => out.write_str("\u{1}usage: write <file> <text>\n"),
+            ("add", ..) => out.write_str("\u{1}usage: add <file> <text>\n"),
+            ("make", None, _) => writeln!(out, "\u{1}usage: {} <folder>", typed),
             ("make", ..) => {
                 for p in args {
                     self.make(typed, p, opts, vol, out);
                 }
                 Ok(())
             }
-            ("delete" | "rmdir", None, _) => writeln!(out, "usage: {} <path>", typed),
+            ("delete" | "rmdir", None, _) => writeln!(out, "\u{1}usage: {} <path>", typed),
             ("delete" | "rmdir", ..) => {
                 for p in args {
                     self.delete(cmd, typed, p, opts, vol, out);
@@ -411,11 +736,11 @@ impl Shell {
                     Ok(())
                 }
             }
-            ("move" | "copy", ..) => writeln!(out, "usage: {} <from> <to>", typed),
+            ("move" | "copy", ..) => writeln!(out, "\u{1}usage: {} <from> <to>", typed),
             ("rename", Some(p), Some(name)) => self.rename(typed, p, name, vol, out),
-            ("rename", ..) => writeln!(out, "usage: {} <path> <new name>", typed),
-            ("echo", ..) => self.echo(&all[1..n], vol, out),
-            ("touch", None, _) => out.write_str("usage: touch <file>\n"),
+            ("rename", ..) => writeln!(out, "\u{1}usage: {} <path> <new name>", typed),
+            ("echo", ..) => self.echo(argv, out),
+            ("touch", None, _) => out.write_str("\u{1}usage: touch <file>\n"),
             ("touch", ..) => {
                 for p in args {
                     self.touch(p, vol, out);
@@ -426,11 +751,11 @@ impl Shell {
             ("volume", None, _) => return Effect::Volume(None),
             ("volume", Some(v), None) => match v.parse::<u8>() {
                 Ok(v) if v <= 100 => return Effect::Volume(Some(v)),
-                _ => out.write_str("usage: volume [0-100]\n"),
+                _ => out.write_str("\u{1}usage: volume [0-100]\n"),
             },
-            ("volume", ..) => out.write_str("usage: volume [0-100]\n"),
+            ("volume", ..) => out.write_str("\u{1}usage: volume [0-100]\n"),
             ("net", None, _) => return Effect::Net,
-            ("net", ..) => out.write_str("usage: net\n"),
+            ("net", ..) => out.write_str("\u{1}usage: net\n"),
             ("clear", ..) => return Effect::ClearScreen,
             ("jfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
             ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
@@ -440,7 +765,7 @@ impl Shell {
                 }
                 Ok(())
             }
-            _ => writeln!(out, "unknown command: {} - type help", typed),
+            _ => writeln!(out, "\u{1}unknown command: {} - type help", typed),
         };
         Effect::None
     }
@@ -465,6 +790,9 @@ impl Shell {
             Ok(path) => path,
             Err(e) => return fail(out, "ls", e, p),
         };
+        if fs::is_private(path.as_str()) {
+            return private(out, "ls");
+        }
         let mounted = fs::mounted();
         let info = match mounted.and_then(|m| (m.info)(path.as_str())) {
             Some(r) => r,
@@ -476,7 +804,7 @@ impl Shell {
             Ok(_) => {
                 let mut first = true;
                 let mut show = |name: &str, folder: bool| {
-                    let sep = if first { "" } else { "  " };
+                    let sep = if first { "" } else if self.to_pipe { "\n" } else { "  " };
                     let _ = write!(out, "{}{}{}", sep, name, if folder { "/" } else { "" });
                     first = false;
                 };
@@ -493,6 +821,37 @@ impl Shell {
                 out.write_str(if first { "(empty)\n" } else { "\n" })
             }
         }
+    }
+
+    /// `ls a b ...`: the files on one line, then each folder's names.
+    fn ls_many<D: Disk>(&self, args: &[&str], vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        let mut first = true;
+        for p in args {
+            match self.path(p).and_then(|path| files::info(path.as_str(), vol)) {
+                _ if self.path(p).is_ok_and(|path| fs::is_private(path.as_str())) => private(out, "ls")?,
+                Ok(i) if i.kind == Kind::Folder => {}
+                Ok(_) => {
+                    write!(out, "{}{}", if first { "" } else if self.to_pipe { "\n" } else { "  " }, p)?;
+                    first = false;
+                }
+                Err(e) => fail(out, "ls", e, p)?,
+            }
+        }
+        if !first {
+            out.write_str("\n")?;
+        }
+        for p in args {
+            if !self.path(p).and_then(|path| files::info(path.as_str(), vol)).is_ok_and(|i| i.kind == Kind::Folder) {
+                continue;
+            }
+            if !first {
+                out.write_str("\n")?;
+            }
+            first = false;
+            writeln!(out, "{}:", p)?;
+            self.ls(p, vol, out)?;
+        }
+        Ok(())
     }
 
     fn cat<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
@@ -516,10 +875,10 @@ impl Shell {
                 Err(e) => return fail(out, "cat", e, p),
             };
             if offset == 0 && chunk[..n].starts_with(b"JX\x01") {
-                return writeln!(out, "cat: {} is a program", p);
+                return writeln!(out, "\u{1}cat: {} is a program", p);
             }
             if offset == 0 && chunk[..n].contains(&0) {
-                return writeln!(out, "cat: {} is not text", p);
+                return writeln!(out, "\u{1}cat: {} is not text", p);
             }
             if n == 0 {
                 break;
@@ -568,7 +927,7 @@ impl Shell {
     ) -> core::fmt::Result {
         let mut line = Text::new();
         if writeln!(line, "{}", text).is_err() {
-            return writeln!(out, "{}: line too long", cmd);
+            return writeln!(out, "\u{1}{}: line too long", cmd);
         }
         let bytes = line.as_str().as_bytes();
         self.change(cmd, p, out, |path| {
@@ -601,31 +960,12 @@ impl Shell {
         }
     }
 
-    /// `echo text`, `echo text > file`, `echo text >> file`.
-    fn echo<D: Disk>(&self, all: &[Word<'_>], vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
-        let mut line = Text::new();
-        let mut target = None;
-        let mut i = 0;
-        while i < all.len() {
-            let w = all[i];
-            if !w.quoted && w.text.starts_with('>') {
-                let add = w.text.starts_with(">>");
-                let rest = &w.text[if add { 2 } else { 1 }..];
-                let file = if rest.is_empty() { all.get(i + 1).map(|w| w.text) } else { Some(rest) };
-                target = Some((file, add));
-                break;
-            }
-            let sep = if i == 0 { "" } else { " " };
-            if write!(line, "{}{}", sep, w.text).is_err() {
-                return out.write_str("echo: line too long\n");
-            }
-            i += 1;
+    /// `echo text` (`>` and `>>` are the line's, as for every command).
+    fn echo(&self, all: &[Word<'_>], out: &mut impl Write) -> core::fmt::Result {
+        for (i, w) in all.iter().enumerate() {
+            write!(out, "{}{}", if i == 0 { "" } else { " " }, w.text)?;
         }
-        match target {
-            None => writeln!(out, "{}", line.as_str()),
-            Some((None, _)) => out.write_str("usage: echo <text> > <file>\n"),
-            Some((Some(file), add)) => self.write(if add { "add" } else { "write" }, file, line.as_str(), vol, out),
-        }
+        out.write_str("\n")
     }
 
     /// Makes `file` empty if there is none.
@@ -691,7 +1031,7 @@ impl Shell {
                 // Never jiro's own folders (/, /jiro, /jiro/home, ...),
                 // nor where sticks are, with all they hold.
                 if fs::is_jiro_folder(path.as_str()) || fs::is_mount(path.as_str()) {
-                    let _ = writeln!(out, "{}: won't delete {} and all it holds", typed, p);
+                    let _ = writeln!(out, "\u{1}{}: won't delete {} and all it holds", typed, p);
                     return;
                 }
                 match files::delete_tree(&path, vol) {
@@ -703,7 +1043,7 @@ impl Shell {
                 }
             }
             Kind::Folder if typed.eq_ignore_ascii_case("rm") => {
-                let _ = writeln!(out, "{}: {} is a folder (rm -r deletes it and all it holds)", typed, p);
+                let _ = writeln!(out, "\u{1}{}: {} is a folder (rm -r deletes it and all it holds)", typed, p);
                 return;
             }
             Kind::Folder => files::delete(path.as_str(), vol),
@@ -758,7 +1098,7 @@ impl Shell {
         }
         if info.kind == Kind::Folder && fs::is_within(dst.as_str(), src.as_str()) && !fs::same_path(dst.as_str(), src.as_str()) {
             let verb = if typed.eq_ignore_ascii_case("mv") || typed.eq_ignore_ascii_case("move") { "move" } else { "copy" };
-            return said(writeln!(out, "{}: can't {} a folder into itself", typed, verb));
+            return said(writeln!(out, "\u{1}{}: can't {} a folder into itself", typed, verb));
         }
         Some((src, dst, info))
     }
@@ -767,12 +1107,12 @@ impl Shell {
     fn copy<D: Disk>(&self, typed: &str, from: &str, to: &str, folders: bool, vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
         if fs::same_path(src.as_str(), dst.as_str()) {
-            let _ = writeln!(out, "{}: {} and {} are the same file", typed, from, to);
+            let _ = writeln!(out, "\u{1}{}: {} and {} are the same file", typed, from, to);
             return;
         }
         let r = if info.kind == Kind::Folder {
             if !folders {
-                let _ = writeln!(out, "{}: {} is a folder (cp -r copies it and all it holds)", typed, from);
+                let _ = writeln!(out, "\u{1}{}: {} is a folder (cp -r copies it and all it holds)", typed, from);
                 return;
             }
             if files::info(dst.as_str(), vol).is_ok() {
@@ -797,7 +1137,7 @@ impl Shell {
     fn move_<D: Disk>(&self, typed: &str, from: &str, to: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
         if info.kind == Kind::Folder && fs::is_jiro_folder(src.as_str()) {
-            let _ = writeln!(out, "{}: won't move {}", typed, from);
+            let _ = writeln!(out, "\u{1}{}: won't move {}", typed, from);
             return;
         }
         if fs::same_disk(src.as_str(), dst.as_str()) {
@@ -847,7 +1187,7 @@ impl Shell {
             return private(out, typed);
         }
         if fs::is_jiro_folder(src.as_str()) && matches!(files::info(src.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
-            return writeln!(out, "{}: won't move {}", typed, p);
+            return writeln!(out, "\u{1}{}: won't move {}", typed, p);
         }
         if fs::is_mount(src.as_str()) || fs::is_mount(dst.as_str()) {
             return fail(out, typed, Error::Protected, p);
@@ -1000,7 +1340,8 @@ impl Shell {
     ) -> Option<(&'a str, usize)> {
         let word_start = before_cursor.rfind(' ').map_or(0, |i| i + 1);
         let word = &before_cursor[word_start..];
-        if before_cursor[..word_start].trim().is_empty() {
+        // A command after nothing, or after `|`, `&&`, `||`, `;` or `&`.
+        if before_cursor[..word_start].trim_end().is_empty() || before_cursor[..word_start].trim_end().ends_with(['|', '&', ';']) {
             let names = COMMANDS.iter().copied().chain(OTHER_NAMES.iter().map(|(n, _)| *n));
             let mut n = 0;
             for c in names.filter(|c| c.starts_with(word)) {
@@ -1023,7 +1364,7 @@ impl Shell {
         }
         // "run <name>" also completes the programs in /jiro/system/programs,
         // "start <name>" and "stop <name>" the services.
-        let extra = match before_cursor[..word_start].trim() {
+        let extra = match before_cursor[..word_start].rsplit(['|', '&', ';']).next().unwrap_or("").trim() {
             "run" | "go" => Some((fs::PROGRAMS_FOLDER, ".jx")),
             "start" | "stop" => Some((fs::SERVICES_FOLDER, ".txt")),
             _ => None,
@@ -1052,25 +1393,30 @@ pub enum RunError {
     Linux(crate::linux::elf::ElfError),
 }
 
-fn fail(out: &mut impl Write, cmd: &str, e: Error, path: &str) -> core::fmt::Result {
+fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> core::fmt::Result {
     let what = match e {
         Error::NotFound => "not found",
         Error::NotAFolder => "not a folder",
-        Error::IsAFolder => return writeln!(out, "{}: {} is a folder", cmd, path),
+        Error::IsAFolder => return writeln!(out, "\u{1}{}: {} is a folder", cmd, path),
         Error::Exists => "already exists",
         Error::BadName => "bad name",
         Error::TooLong => "path too long",
         Error::NotEmpty => "folder not empty",
-        Error::Protected => return writeln!(out, "{}: can't change {}", cmd, path),
-        Error::DiskFull => return writeln!(out, "{}: disk full", cmd),
-        Error::TableFull => return writeln!(out, "{}: too many files", cmd),
-        Error::IntoItself => return writeln!(out, "{}: can't move a folder into itself", cmd),
-        Error::Io | Error::NotJfs | Error::BadTable => return writeln!(out, "{}: disk error", cmd),
+        Error::Protected => return writeln!(out, "\u{1}{}: can't change {}", cmd, path),
+        Error::DiskFull => return writeln!(out, "\u{1}{}: disk full", cmd),
+        Error::TableFull => return writeln!(out, "\u{1}{}: too many files", cmd),
+        Error::IntoItself => return writeln!(out, "\u{1}{}: can't move a folder into itself", cmd),
+        Error::Io | Error::NotJfs | Error::BadTable => return writeln!(out, "\u{1}{}: disk error", cmd),
     };
-    writeln!(out, "{}: {}: {}", cmd, what, path)
+    writeln!(out, "\u{1}{}: {}: {}", cmd, what, path)
 }
 
 mod files;
+mod line;
+mod text;
+mod tools;
+
+pub use line::ERR;
 
 /// None, once what went wrong was said.
 fn said<T>(_: core::fmt::Result) -> Option<T> {

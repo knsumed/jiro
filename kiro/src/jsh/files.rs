@@ -251,3 +251,48 @@ pub fn delete_tree<D: Disk>(path: &Path, vol: &mut Volume<'_, D>) -> Result<(), 
         }
     }
 }
+
+/// Calls `f` with each name below folder `top`, and whether it is a
+/// folder, a folder before what it holds; `f` returns false to stop. The
+/// account file is never shown.
+pub fn walk<D: Disk>(top: &Path, vol: &mut Volume<'_, D>, f: &mut dyn FnMut(&Path, bool) -> bool) -> Result<(), Failed> {
+    let mut from = *top;
+    // Where each open folder is: the index of the next name in it.
+    let mut next = [0usize; fs::MAX_DEPTH];
+    let mut depth = 0;
+    let mut batch = Batch::new();
+    let mut fresh = false;
+    loop {
+        let i = next[depth];
+        if !fresh || batch.get(i).is_none() && batch.more {
+            at(batch.fill(from.as_str(), i, vol), &from)?;
+            fresh = true;
+        }
+        let Some((name, folder)) = batch.get(i) else {
+            if depth == 0 {
+                return Ok(());
+            }
+            depth -= 1;
+            from = at(Path::from_str(jfs::parent(from.as_str())).ok_or(Error::TooLong), &from)?;
+            fresh = false;
+            continue;
+        };
+        let p = at(join(from.as_str(), name), &from)?;
+        next[depth] += 1;
+        if fs::is_private(p.as_str()) {
+            continue;
+        }
+        if !f(&p, folder) {
+            return Ok(());
+        }
+        if folder {
+            if depth + 1 >= fs::MAX_DEPTH {
+                return Err((Error::TooLong, p));
+            }
+            depth += 1;
+            next[depth] = 0;
+            from = p;
+            fresh = false;
+        }
+    }
+}
