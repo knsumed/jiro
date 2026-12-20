@@ -7,6 +7,9 @@ struct Sparse {
     count: u32,
     sectors: BTreeMap<u32, [u8; SECTOR]>,
     reads: u32,
+    writes: u32,
+    /// Writes fail once this many were made.
+    broken: Option<u32>,
 }
 
 impl Sparse {
@@ -17,12 +20,16 @@ impl Sparse {
             let lba = u32::from_le_bytes(rec[..4].try_into().unwrap());
             sectors.insert(lba, rec[4..].try_into().unwrap());
         }
-        Sparse { count, sectors, reads: 0 }
+        Sparse { count, sectors, reads: 0, writes: 0, broken: None }
     }
 
     fn put(&mut self, lba: u32, at: usize, bytes: &[u8]) {
         let s = self.sectors.entry(lba).or_insert([0; SECTOR]);
         s[at..at + bytes.len()].copy_from_slice(bytes);
+    }
+
+    fn clone_sparse(&self) -> Sparse {
+        Sparse { count: self.count, sectors: self.sectors.clone(), reads: 0, writes: 0, broken: self.broken }
     }
 
     fn get(&self, lba: u32) -> [u8; SECTOR] {
@@ -37,6 +44,15 @@ impl Sectors for Sparse {
         }
         *buf = self.get(lba);
         self.reads += 1;
+        Ok(())
+    }
+
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), ()> {
+        if lba >= self.count || self.broken.is_some_and(|n| self.writes >= n) {
+            return Err(());
+        }
+        self.sectors.insert(lba, *buf);
+        self.writes += 1;
         Ok(())
     }
 
@@ -141,7 +157,7 @@ fn errors() {
 
 #[test]
 fn what_is_not_fat() {
-    let blank = Sparse { count: 1000, sectors: BTreeMap::new(), reads: 0 };
+    let blank = Sparse { count: 1000, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None };
     assert_eq!(Fat::mount(blank).err().map(|e| e.1), Some(Error::NotFat));
     // A boot sector that says 4096-byte sectors.
     let mut d = fixture("fat32");
@@ -310,4 +326,297 @@ fn a_folder_cannot_span_more_than_fat_allows() {
     // walk ends, and fast.
     let _ = f.find("nothing");
     assert!(f.disk().reads < 4200, "{} reads", f.disk().reads);
+}
+
+// Writing.
+
+/// Where each fixture's volume starts on its disk.
+fn start(name: &str) -> u32 {
+    if name == "fat32" { 0 } else { 2048 }
+}
+
+fn change(f: &mut Fat<Sparse>, c: Change) -> Result<(), Error> {
+    f.change(c)
+}
+
+/// The volume, from its first sector, as a file the real tools can look at.
+fn dump(f: &Fat<Sparse>, name: &str) -> std::path::PathBuf {
+    use std::io::{Seek, SeekFrom, Write};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static N: AtomicU32 = AtomicU32::new(0);
+    let d = f.disk();
+    let first = start(name);
+    let path = std::env::temp_dir().join(format!("kiro-fat-{}-{}-{name}.img", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    let mut out = std::fs::File::create(&path).unwrap();
+    out.set_len((d.count - first) as u64 * SECTOR as u64).unwrap();
+    for (&lba, s) in d.sectors.range(first..) {
+        out.seek(SeekFrom::Start((lba - first) as u64 * SECTOR as u64)).unwrap();
+        out.write_all(s).unwrap();
+    }
+    path
+}
+
+fn tool(name: &str) -> Option<std::path::PathBuf> {
+    ["/usr/sbin", "/sbin", "/usr/bin", "/bin"].iter().map(|d| std::path::Path::new(d).join(name)).find(|p| p.exists())
+}
+
+/// What dosfstools and mtools say of the volume, when they are there:
+/// it is sound, and `files` hold what they should.
+fn check_with_tools(f: &Fat<Sparse>, name: &str, files: &[(&str, &[u8])]) {
+    let (Some(fsck), Some(mtype)) = (tool("fsck.fat"), tool("mtype")) else { return };
+    let img = dump(f, name);
+    let out = std::process::Command::new(fsck).arg("-n").arg(&img).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{name}: fsck.fat: {said}");
+    // Free cluster counts that went out of date are only a note.
+    let wrong: Vec<&str> = said.lines().filter(|l| !l.contains("Free cluster summary") && l.contains("wrong")).collect();
+    assert!(wrong.is_empty(), "{name}: fsck.fat: {said}");
+    for (path, want) in files {
+        let out = std::process::Command::new(&mtype).env("MTOOLS_SKIP_CHECK", "1").env("LC_ALL", "C.UTF-8").arg("-i").arg(&img).arg(format!("::{path}")).output().unwrap();
+        assert!(out.status.success(), "{name}: mtype {path}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(&out.stdout[..], *want, "{name}: mtype {path}");
+    }
+    std::fs::remove_file(img).unwrap();
+}
+
+fn data(n: usize, seed: u32) -> Vec<u8> {
+    (0..n as u32).map(|i| (i.wrapping_mul(31).wrapping_add(seed) >> 2) as u8).collect()
+}
+
+#[test]
+fn files_are_made_and_replaced() {
+    for (name, _) in ALL {
+        let mut f = mount(name);
+        let free = f.free_count();
+        let long = data(70000, 1);
+        change(&mut f, Change::Write("new.txt", b"made by kiro\n")).unwrap();
+        change(&mut f, Change::Write("Photos/A new long name, here.bin", &long)).unwrap();
+        change(&mut f, Change::Write("empty", b"")).unwrap();
+        assert_eq!(whole(&mut f, "NEW.TXT"), b"made by kiro\n", "{name}");
+        assert_eq!(whole(&mut f, "photos/a new long name, here.bin"), long, "{name}");
+        assert_eq!(f.find("empty").unwrap().size, 0, "{name}");
+        let mut got = names(&mut f, "");
+        got.retain(|(n, _)| n == "new.txt" || n == "empty");
+        assert_eq!(got, [("new.txt".to_string(), false), ("empty".to_string(), false)], "{name}: small letters kept");
+        // Replaced: shorter, then longer; the old clusters are freed.
+        change(&mut f, Change::Write("big.bin", b"small now")).unwrap();
+        assert_eq!(whole(&mut f, "big.bin"), b"small now", "{name}");
+        change(&mut f, Change::Write("HELLO.TXT", &long)).unwrap();
+        assert_eq!(whole(&mut f, "hello.txt"), long, "{name}");
+        let spc = f.l.spc * SECTOR as u32;
+        let used = |n: u32| n.div_ceil(spc);
+        assert_eq!(f.free_count(), free + used(70000) + used(23) - used(9) - used(70000) - used(13) - used(70000), "{name}");
+        // A file kiro can read again from nothing, and the tools agree.
+        let mut again = Fat::mount(f.disk().clone_sparse()).map_err(|(_, e)| e).unwrap();
+        assert_eq!(whole(&mut again, "Photos/A new long name, here.bin"), long, "{name}");
+        check_with_tools(&f, name, &[("new.txt", b"made by kiro\n"), ("Photos/A new long name, here.bin", &long), ("big.bin", b"small now"), ("HELLO.TXT", &long), ("empty", b"")]);
+    }
+}
+
+#[test]
+fn files_are_added_to_and_changed_in_place() {
+    for (name, _) in ALL {
+        let mut f = mount(name);
+        let mut want = b"summer\n".to_vec();
+        for (i, n) in [1usize, 504, 512, 3000, 0, 7].into_iter().enumerate() {
+            let more = data(n, i as u32);
+            change(&mut f, Change::Append("notes.txt", &more)).unwrap();
+            want.extend_from_slice(&more);
+            assert_eq!(whole(&mut f, "notes.txt"), want, "{name}: {i}");
+        }
+        change(&mut f, Change::Append("Photos/log.txt", b"one\n")).unwrap();
+        change(&mut f, Change::Append("Photos/log.txt", b"two\n")).unwrap();
+        assert_eq!(whole(&mut f, "Photos/log.txt"), b"one\ntwo\n", "{name}: made, then added to");
+        change(&mut f, Change::Write("zero", b"")).unwrap();
+        change(&mut f, Change::Append("zero", b"now\n")).unwrap();
+        assert_eq!(whole(&mut f, "zero"), b"now\n", "{name}: an empty file added to");
+        // Inside: across sectors and clusters.
+        let mut big = big();
+        let piece = data(5000, 9);
+        change(&mut f, Change::Put("big.bin", 1000, &piece)).unwrap();
+        big[1000..6000].copy_from_slice(&piece);
+        change(&mut f, Change::Put("big.bin", 69999, b"!")).unwrap();
+        big[69999] = b'!';
+        assert_eq!(whole(&mut f, "big.bin"), big, "{name}");
+        assert_eq!(change(&mut f, Change::Put("big.bin", 69999, b"!!")), Err(Error::Outside), "{name}");
+        assert_eq!(change(&mut f, Change::Put("big.bin", u32::MAX, b"!")), Err(Error::Outside), "{name}");
+        assert_eq!(change(&mut f, Change::Put("nothing", 0, b"!")), Err(Error::NotFound), "{name}");
+        assert_eq!(change(&mut f, Change::Append("Photos", b"!")), Err(Error::IsAFolder), "{name}");
+        assert_eq!(change(&mut f, Change::Write("Photos", b"!")), Err(Error::IsAFolder), "{name}");
+        check_with_tools(&f, name, &[("notes.txt", &want), ("Photos/log.txt", b"one\ntwo\n"), ("zero", b"now\n"), ("big.bin", &big)]);
+    }
+}
+
+#[test]
+fn folders_are_made_and_deleted() {
+    for (name, _) in ALL {
+        let mut f = mount(name);
+        let free = f.free_count();
+        change(&mut f, Change::Folder("Music")).unwrap();
+        change(&mut f, Change::Folder("music/Old songs")).unwrap();
+        change(&mut f, Change::Write("Music/Old songs/song one.txt", b"la la\n")).unwrap();
+        assert_eq!(names(&mut f, "MUSIC"), [("Old songs".to_string(), true)], "{name}");
+        assert_eq!(whole(&mut f, "music/old songs/SONG ONE.TXT"), b"la la\n", "{name}");
+        assert_eq!(change(&mut f, Change::Folder("Music")), Err(Error::Exists), "{name}");
+        assert_eq!(change(&mut f, Change::Folder("hello.txt")), Err(Error::Exists), "{name}");
+        assert_eq!(change(&mut f, Change::Folder("nothing/x")), Err(Error::NotFound), "{name}");
+        assert_eq!(change(&mut f, Change::Folder("HELLO.TXT/x")), Err(Error::NotAFolder), "{name}");
+        check_with_tools(&f, name, &[("Music/Old songs/song one.txt", b"la la\n")]);
+        assert_eq!(change(&mut f, Change::Delete("Music")), Err(Error::NotEmpty), "{name}");
+        assert_eq!(change(&mut f, Change::Delete("Music/Old songs")), Err(Error::NotEmpty), "{name}");
+        change(&mut f, Change::Delete("Music/Old songs/song one.txt")).unwrap();
+        change(&mut f, Change::Delete("Music/Old songs")).unwrap();
+        change(&mut f, Change::Delete("Music")).unwrap();
+        assert_eq!(f.find("Music"), Err(Error::NotFound), "{name}");
+        assert_eq!(f.free_count(), free, "{name}: all freed");
+        change(&mut f, Change::Delete("big.bin")).unwrap();
+        change(&mut f, Change::Delete("A long file name.txt")).unwrap();
+        assert_eq!(f.find("big.bin"), Err(Error::NotFound), "{name}");
+        assert_eq!(f.find("A long file name.txt"), Err(Error::NotFound), "{name}");
+        assert_eq!(change(&mut f, Change::Delete("big.bin")), Err(Error::NotFound), "{name}");
+        assert_eq!(change(&mut f, Change::Delete("")), Err(Error::BadName), "{name}: not the root");
+        check_with_tools(&f, name, &[("HELLO.TXT", b"hello from a FAT stick\n")]);
+    }
+}
+
+#[test]
+fn things_are_renamed_and_moved() {
+    for (name, _) in ALL {
+        let mut f = mount(name);
+        change(&mut f, Change::Rename("notes.txt", "NOTES.txt")).unwrap();
+        assert!(names(&mut f, "").iter().any(|(n, _)| n == "NOTES.txt"), "{name}: only the case");
+        change(&mut f, Change::Rename("NOTES.txt", "Photos/my notes for later.txt")).unwrap();
+        assert_eq!(whole(&mut f, "Photos/my notes for later.txt"), b"summer\n", "{name}");
+        assert_eq!(f.find("notes.txt"), Err(Error::NotFound), "{name}");
+        change(&mut f, Change::Folder("Old")).unwrap();
+        change(&mut f, Change::Rename("Photos", "Old/Photos 2026")).unwrap();
+        assert_eq!(whole(&mut f, "Old/Photos 2026/summer 2026.txt"), b"summer\n", "{name}");
+        assert_eq!(change(&mut f, Change::Rename("Old", "Old/Photos 2026/x")), Err(Error::IntoItself), "{name}");
+        assert_eq!(change(&mut f, Change::Rename("Old", "old/y")), Err(Error::IntoItself), "{name}");
+        assert_eq!(change(&mut f, Change::Rename("HELLO.TXT", "big.bin")), Err(Error::Exists), "{name}");
+        assert_eq!(change(&mut f, Change::Rename("nothing", "x")), Err(Error::NotFound), "{name}");
+        assert_eq!(change(&mut f, Change::Rename("HELLO.TXT", "a:b")), Err(Error::BadName), "{name}");
+        assert_eq!(whole(&mut f, "HELLO.TXT"), b"hello from a FAT stick\n", "{name}: kept after a failed rename");
+        // Back to the root: its ".." says so.
+        change(&mut f, Change::Rename("Old/Photos 2026", "Photos")).unwrap();
+        check_with_tools(&f, name, &[("Photos/my notes for later.txt", b"summer\n"), ("Photos/summer 2026.txt", b"summer\n")]);
+    }
+}
+
+#[test]
+fn names_fat_cannot_hold_and_many_alike() {
+    let mut f = mount("fat32");
+    for bad in ["x?", "a*b", "con\u{1}", "end.", "end ", ".", "..", "a|b", "<", "\"q\""] {
+        let path = format!("Photos/{bad}");
+        let r = change(&mut f, Change::Write(&path, b"x"));
+        assert!(matches!(r, Err(Error::BadName)), "{bad:?}: {r:?}");
+    }
+    assert_eq!(change(&mut f, Change::Write(&"x".repeat(256), b"x")), Err(Error::BadName));
+    change(&mut f, Change::Write(&"x".repeat(255), b"longest")).unwrap();
+    assert_eq!(whole(&mut f, &"X".repeat(255)), b"longest");
+    // Many long names alike: each gets its own short name; folder grows
+    // over many clusters.
+    for i in 0..60 {
+        change(&mut f, Change::Write(&format!("Photos/a very long name {i}.txt"), format!("{i}").as_bytes())).unwrap();
+    }
+    change(&mut f, Change::Write("Photos/été à Zürich.txt", "ü".as_bytes())).unwrap();
+    change(&mut f, Change::Write("Photos/.hidden", b"h")).unwrap();
+    change(&mut f, Change::Write("Photos/two.dots.tar.gz", b"t")).unwrap();
+    for i in 0..60 {
+        assert_eq!(whole(&mut f, &format!("Photos/A VERY LONG NAME {i}.TXT")), format!("{i}").as_bytes());
+    }
+    assert_eq!(names(&mut f, "Photos").len(), 64);
+    let mut files: Vec<(String, Vec<u8>)> = (0..60).map(|i| (format!("Photos/a very long name {i}.txt"), format!("{i}").into_bytes())).collect();
+    files.push(("Photos/été à Zürich.txt".into(), "ü".into()));
+    files.push(("Photos/.hidden".into(), b"h".to_vec()));
+    files.push(("Photos/two.dots.tar.gz".into(), b"t".to_vec()));
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(p, d)| (p.as_str(), d.as_slice())).collect();
+    check_with_tools(&f, "fat32", &files);
+}
+
+#[test]
+fn a_full_stick_says_so_and_keeps_what_it_had() {
+    // FAT16's root holds 512 entries, and cannot grow.
+    let mut f = mount("fat16-mbr");
+    let mut made = 0;
+    let r = loop {
+        match change(&mut f, Change::Write(&format!("F{made}"), b"")) {
+            Ok(()) => made += 1,
+            Err(e) => break e,
+        }
+        assert!(made < 600);
+    };
+    assert_eq!(r, Error::Full);
+    assert!(made > 400, "{made}");
+    check_with_tools(&f, "fat16-mbr", &[("F0", b"")]);
+    // No free cluster left: nothing is lost.
+    for (name, _) in ALL {
+        let mut f = mount(name);
+        let free = f.free_count();
+        let spc = (f.l.spc * SECTOR as u32) as usize;
+        let too_big = vec![7u8; (free as usize + 1) * spc];
+        assert_eq!(change(&mut f, Change::Write("HELLO.TXT", &too_big)), Err(Error::Full), "{name}");
+        assert_eq!(change(&mut f, Change::Append("big.bin", &too_big)), Err(Error::Full), "{name}");
+        assert_eq!(f.free_count(), free, "{name}: nothing kept of it");
+        assert_eq!(whole(&mut f, "HELLO.TXT"), b"hello from a FAT stick\n", "{name}");
+        assert_eq!(whole(&mut f, "big.bin"), big(), "{name}");
+        // Exactly what is free fits.
+        change(&mut f, Change::Write("all.bin", &too_big[spc..])).unwrap();
+        assert_eq!(f.free_count(), 0, "{name}");
+        assert_eq!(change(&mut f, Change::Folder("more")), Err(Error::Full), "{name}");
+        change(&mut f, Change::Delete("all.bin")).unwrap();
+        assert_eq!(f.free_count(), free, "{name}");
+    }
+}
+
+#[test]
+fn a_stick_that_stops_writing_keeps_its_files() {
+    // Writes fail after 0, 1, 2, ... sectors: each time the stick still
+    // mounts, and what was on it reads as before.
+    for (name, _) in ALL {
+        for n in 0..40 {
+            let mut f = mount(name);
+            f.disk_mut().broken = Some(n);
+            let r = change(&mut f, Change::Write("HELLO.TXT", &data(3000, n)));
+            if r.is_ok() {
+                break;
+            }
+            let _ = change(&mut f, Change::Rename("notes.txt", "Photos/a long new name.txt"));
+            let mut d = f.disk().clone_sparse();
+            d.broken = None;
+            let mut f = Fat::mount(d).map_err(|(_, e)| e).unwrap();
+            // Either as it was, or as it was to be: never anything else.
+            let now = whole(&mut f, "HELLO.TXT");
+            assert!(now == b"hello from a FAT stick\n" || now == data(3000, n), "{name}: {n}");
+            assert_eq!(whole(&mut f, "big.bin"), big(), "{name}: {n}");
+            let notes = if f.find("notes.txt").is_ok() { "notes.txt" } else { "Photos/a long new name.txt" };
+            assert_eq!(whole(&mut f, notes), b"summer\n", "{name}: {n}");
+            assert!(f.find("Photos/summer 2026.txt").is_ok(), "{name}: {n}");
+        }
+    }
+}
+
+#[test]
+fn fsinfo_counts_are_said_unknown() {
+    let mut f = mount("fat32");
+    let lba = f.l.fsinfo.unwrap();
+    assert_ne!(u32_at(&f.disk().get(lba), 488), u32::MAX);
+    change(&mut f, Change::Write("x", b"x")).unwrap();
+    let s = f.disk().get(lba);
+    assert_eq!((u32_at(&s, 488), u32_at(&s, 492)), (u32::MAX, u32::MAX));
+}
+
+#[test]
+fn dates_and_times() {
+    assert_eq!(date_time(1980, 1, 1, 0, 0, 0), (0x21, 0));
+    assert_eq!(date_time(2026, 12, 20, 23, 59, 59), ((46 << 9 | 12 << 5 | 20) as u16, (23 << 11 | 59 << 5 | 29) as u16));
+    assert_eq!(date_time(1970, 0, 0, 99, 99, 99), date_time(1980, 1, 1, 23, 59, 59), "kept in range");
+    let mut f = mount("fat32");
+    f.set_time(date_time(2026, 12, 20, 10, 30, 0));
+    change(&mut f, Change::Write("dated", b"d")).unwrap();
+    let Some((_, slots, n)) = f.locate(f.root(), "dated").unwrap() else { panic!() };
+    let s = f.disk().get(slots[n - 1].lba);
+    let e = &s[slots[n - 1].off as usize..][..32];
+    assert_eq!(u16_at(e, 24), date_time(2026, 12, 20, 0, 0, 0).0 as u32);
+    assert_eq!(u16_at(e, 22), date_time(0, 0, 0, 10, 30, 0).1 as u32);
 }

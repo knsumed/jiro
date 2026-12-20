@@ -511,7 +511,9 @@ if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-h
 
 # usb-stick: a FAT32 stick (made by mkfs.fat and mtools, kept sparse in
 # kiro/src/fat/fixtures) plugged in after boot: its files are in
-# /jiro/usb/usb0, read only; taken out, they are gone; plugged in again,
+# /jiro/usb/usb0, and jsh writes, adds to, makes, moves and deletes there
+# (dosfstools and mtools check the stick after); a move between the stick
+# and jfs is refused; taken out, they are gone; plugged in again,
 # they are usb1 (a name is never given twice; QEMU lets go of a drive
 # with its stick, hence a copy). (QEMU's stick is a USB 3
 # one: its port 1 is the controller's port 1.)
@@ -521,7 +523,7 @@ cp build/stick.img build/stick2.img
 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
   -drive if=none,id=stick,format=raw,file=build/stick.img -drive if=none,id=stick2,format=raw,file=build/stick2.img" \
   boot build/jiro.img usb-stick pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
-  $(keys "ls /jiro" "ls /jiro/usb/usb0" "cat /jiro/usb/usb0/hello.txt" "cd /jiro/usb/usb0/photos" "ls" "write x.txt hi" "cd /jiro/home") \
+  $(keys "ls /jiro" "ls /jiro/usb/usb0" "cat /jiro/usb/usb0/hello.txt" "cd /jiro/usb/usb0/photos" "ls" "write x.txt hi" "add x.txt there" "make trip" "move x.txt trip/notes-of-my-trip.txt" "cat trip/notes-of-my-trip.txt" "ls trip" "delete /jiro/usb/usb0/big.bin" "move /jiro/usb/usb0/hello.txt /jiro/home" "cd /jiro/home") \
   pause1 vga:usb-stick-files mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
   mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt")
 serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
@@ -531,7 +533,18 @@ serial_has usb-stick "home/  linux/  system/  usb/"
 serial_has usb-stick "A long file name.txt"
 serial_has usb-stick "hello from a FAT stick"
 serial_has usb-stick "summer 2026.txt"
-serial_has usb-stick "write: can't change x.txt"
+serial_has usb-stick "notes-of-my-trip.txt"
+serial_has usb-stick "move: can't change /jiro/usb/usb0/hello.txt"
+if tr -d '\r' <build/usb-stick.serial | grep -A1 -x "hi" | grep -qx "there"; then echo "PASS [usb-stick] written and read back"
+else echo "FAIL [usb-stick] not written"; ok=0; fi
+if command -v fsck.fat >/dev/null 2>&1 || [ -x /usr/sbin/fsck.fat ]; then
+  if PATH="$PATH:/usr/sbin" fsck.fat -n build/stick.img >build/usb-stick.fsck 2>&1 && ! grep -v "Free cluster summary" build/usb-stick.fsck | grep -q wrong; then echo "PASS [usb-stick] fsck.fat finds it sound"
+  else echo "FAIL [usb-stick] fsck.fat: $(cat build/usb-stick.fsck)"; ok=0; fi
+fi
+if command -v mtype >/dev/null 2>&1; then
+  if [ "$(MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img "::photos/trip/notes-of-my-trip.txt")" = "$(printf 'hi\nthere')" ] && ! MTOOLS_SKIP_CHECK=1 mdir -i build/stick.img ::big.bin >/dev/null 2>&1; then echo "PASS [usb-stick] mtools reads what jsh wrote"
+  else echo "FAIL [usb-stick] mtools does not read what jsh wrote"; ok=0; fi
+fi
 serial_has usb-stick "usb: port 1 unplugged"
 serial_has usb-stick "(empty)"
 serial_has usb-stick "ls: not found: /jiro/usb/usb0"

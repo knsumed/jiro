@@ -1,4 +1,4 @@
-//! USB sticks' files, read only, under `/jiro/usb`: each USB disk kiro does
+//! USB sticks' files, under `/jiro/usb`: each USB disk kiro does
 //! not keep jiro's own files on, with a FAT16 or FAT32 file system, is
 //! `/jiro/usb/usb0`, then `usb1`, ... in the order they are mounted (a name
 //! is never given twice). A stick is looked at when something under
@@ -24,6 +24,13 @@ impl fat::Sectors for Stick {
             return Err(());
         }
         self.0.read(lba, buf).map_err(|_| ())
+    }
+
+    fn write(&mut self, lba: u32, buf: &[u8; fat::SECTOR]) -> Result<(), ()> {
+        if xhci::polls().wrapping_sub(self.1) > BUDGET {
+            return Err(());
+        }
+        self.0.write(lba, buf).map_err(|_| ())
     }
 
     fn count(&self) -> u32 {
@@ -169,6 +176,11 @@ fn error(e: fat::Error) -> jfs::Error {
         fat::Error::NotFound => jfs::Error::NotFound,
         fat::Error::NotAFolder => jfs::Error::NotAFolder,
         fat::Error::IsAFolder => jfs::Error::IsAFolder,
+        fat::Error::Exists => jfs::Error::Exists,
+        fat::Error::NotEmpty => jfs::Error::NotEmpty,
+        fat::Error::Full => jfs::Error::DiskFull,
+        fat::Error::BadName => jfs::Error::BadName,
+        fat::Error::IntoItself => jfs::Error::IntoItself,
         _ => jfs::Error::Io,
     }
 }
@@ -223,7 +235,47 @@ fn more(folder: &str, out: &mut dyn FnMut(&str)) {
     }
 }
 
-static MOUNTED: Mounted = Mounted { info, list, read, more };
+/// The path on its stick of `path`, which must be inside one of them (not
+/// `/jiro/usb`, nor a stick's own folder): the stick's name, and the path.
+fn inside(path: &str) -> Result<(&str, &str), jfs::Error> {
+    let rest = under(path).ok_or(jfs::Error::Protected)?;
+    let (name, inner) = rest.split_once('/').unwrap_or((rest, ""));
+    if name.is_empty() || inner.trim_matches('/').is_empty() {
+        return Err(jfs::Error::Protected);
+    }
+    Ok((name, inner))
+}
+
+fn change(c: fat::Change) -> Option<Result<(), jfs::Error>> {
+    under(c.path())?;
+    Some(apply(c))
+}
+
+fn apply(c: fat::Change) -> Result<(), jfs::Error> {
+    use fat::Change::*;
+    let (name, inner) = inside(c.path())?;
+    let c = match c {
+        Write(_, d) => Write(inner, d),
+        Append(_, d) => Append(inner, d),
+        Put(_, at, d) => Put(inner, at, d),
+        Folder(_) => Folder(inner),
+        Delete(_) => Delete(inner),
+        Rename(_, to) => {
+            // On the same stick only.
+            let (other, to) = inside(to)?;
+            if other != name {
+                return Err(jfs::Error::Protected);
+            }
+            Rename(inner, to)
+        }
+    };
+    let (f, _) = stick(name)?;
+    let t = crate::rtc::now();
+    f.set_time(fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32));
+    f.change(c).map_err(error)
+}
+
+static MOUNTED: Mounted = Mounted { info, list, read, more, change };
 
 pub fn init() {
     fs::set_mounted(&MOUNTED);

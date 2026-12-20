@@ -1,12 +1,16 @@
-//! FAT16 and FAT32, read only: the file systems USB sticks come with. A
-//! stick holds one on the whole of it, or in a partition of an MBR or GPT
-//! table; the first one kiro knows is used. Long names (VFAT) are read,
+//! FAT16 and FAT32: the file systems USB sticks come with. A stick holds
+//! one on the whole of it, or in a partition of an MBR or GPT table; the
+//! first one kiro knows is used. Long names (VFAT) are read and written,
 //! names are matched without case. Nothing is trusted: a sector, a
 //! cluster or a chain that points outside the volume, or loops, is an
-//! error, never a panic or a read elsewhere.
+//! error, never a panic or a read or write elsewhere. Writing is in
+//! `write`.
 
 #[cfg(test)]
 mod tests;
+mod write;
+
+pub use write::{date_time, Change};
 
 pub const SECTOR: usize = 512;
 /// Longest name kept, in UTF-8 bytes (longer ones are not listed).
@@ -20,6 +24,7 @@ const PATH_MAX: usize = 255;
 #[allow(clippy::result_unit_err)]
 pub trait Sectors {
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), ()>;
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), ()>;
     /// How many there are.
     fn count(&self) -> u32;
 }
@@ -34,6 +39,15 @@ pub enum Error {
     IsAFolder,
     /// The file system says something impossible.
     Broken,
+    Exists,
+    NotEmpty,
+    /// No free cluster, or no room in FAT16's root folder.
+    Full,
+    /// A name FAT cannot hold.
+    BadName,
+    IntoItself,
+    /// A write past the end of the file (`put`).
+    Outside,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +80,11 @@ pub struct Layout {
     data: u32,
     /// Clusters 2 to `clusters + 1` exist.
     clusters: u32,
+    /// The FATs: how many, and the sectors of each.
+    fats: u32,
+    fat_size: u32,
+    /// FAT32's FSInfo sector.
+    fsinfo: Option<u32>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> u32 {
@@ -124,6 +143,12 @@ pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error>
         root_cluster: u32_at(s, 44),
         data: start + data as u32,
         clusters,
+        fats,
+        fat_size,
+        fsinfo: match (kind, u16_at(s, 48)) {
+            (Kind::Fat32, n) if n > 0 && n < reserved => Some(start + n),
+            _ => None,
+        },
     };
     if kind == Kind::Fat32 && !l.valid(l.root_cluster) {
         return Err(Error::NotFat);
@@ -308,6 +333,16 @@ fn short(e: &Raw, out: &mut [u8; NAME_MAX]) -> usize {
     n
 }
 
+/// Where an entry of a folder is: its sector and its offset in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    lba: u32,
+    off: u16,
+}
+
+/// Entries one thing may take: 20 for its long name, and its own.
+const SLOTS_MAX: usize = 21;
+
 /// A FAT volume on `S`.
 pub struct Fat<S> {
     disk: S,
@@ -323,6 +358,12 @@ pub struct Fat<S> {
     /// Where the last read ended: (first cluster, cluster index, cluster),
     /// so that the next one goes on from there, not from the start.
     cursor: Option<(u32, u32, u32)>,
+    /// Where to look for a free cluster first.
+    hint: u32,
+    /// The date and time new and changed entries get.
+    stamp: (u16, u16),
+    /// FSInfo's counts were said to be unknown: changes make them wrong.
+    told: bool,
     /// Links followed, for the tests.
     #[cfg(test)]
     links: u32,
@@ -350,6 +391,9 @@ impl<S: Sectors> Fat<S> {
                 last_len: None,
                 last_entry: Entry { folder: true, size: 0, cluster: 0 },
                 cursor: None,
+                hint: 2,
+                stamp: write::date_time(2026, 1, 1, 0, 0, 0),
+                told: false,
                 #[cfg(test)]
                 links: 0,
             }),
@@ -441,28 +485,50 @@ impl<S: Sectors> Fat<S> {
     /// Calls `f(name, entry)` for each thing in folder `dir` until it
     /// says to stop.
     fn each(&mut self, dir: Entry, f: &mut dyn FnMut(&str, Entry) -> bool) -> Result<(), Error> {
+        self.walk(dir, &mut |name, e, _| f(name, e))
+    }
+
+    /// As `each`, with where its entries are: its long name's, then its
+    /// own (last).
+    fn walk(&mut self, dir: Entry, f: &mut dyn FnMut(&str, Entry, &[Slot]) -> bool) -> Result<(), Error> {
         let kind = self.l.kind;
         let mut long = Long::new();
         let mut name = [0u8; NAME_MAX];
         let mut s = [0u8; SECTOR];
+        let mut at = [Slot { lba: 0, off: 0 }; SLOTS_MAX];
+        let mut n = 0;
         self.sectors(dir, &mut |disk, lba| {
             disk.read(lba, &mut s).map_err(|_| Error::Io)?;
-            for raw in s.chunks_exact(32) {
+            for (i, raw) in s.chunks_exact(32).enumerate() {
                 let e = Raw(raw);
+                let here = Slot { lba, off: (i * 32) as u16 };
                 match raw[0] {
                     0 => return Ok(false),
                     0xE5 => {
                         long.next = None;
+                        n = 0;
                         continue;
                     }
                     _ => {}
                 }
                 if e.is_long() {
+                    if raw[0] & 0x40 != 0 {
+                        n = 0;
+                    }
                     long.add(&e);
+                    if long.next.is_some() && n < SLOTS_MAX - 1 {
+                        at[n] = here;
+                        n += 1;
+                    } else {
+                        n = 0;
+                    }
                     continue;
                 }
                 let lfn = long.name(&e, &mut name);
                 long.next = None;
+                let k = if lfn.is_some() { n } else { 0 };
+                n = 0;
+                at[k] = here;
                 // Volume labels, and the folder's own "." and "..".
                 if e.attr() & 0x08 != 0 || raw[0] == b'.' {
                     continue;
@@ -476,7 +542,7 @@ impl<S: Sectors> Fat<S> {
                 let hi = if kind == Kind::Fat32 { u16_at(raw, 20) << 16 } else { 0 };
                 let folder = e.attr() & 0x10 != 0;
                 let entry = Entry { folder, size: if folder { 0 } else { u32_at(raw, 28) }, cluster: hi | u16_at(raw, 26) };
-                if !f(text, entry) {
+                if !f(text, entry, &at[..=k]) {
                     return Ok(false);
                 }
             }

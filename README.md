@@ -119,6 +119,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![A FAT32 stick plugged in after boot, read in jsh (M32)](docs/m32-usb-stick.png)
 
+- **M33** done: **writing to USB sticks**. Files on a FAT16 or FAT32 stick in `/jiro/usb` can now be made, replaced, added to, changed in place, renamed and moved (on the same stick), and deleted, and folders made and deleted, from jsh (`write`, `add`, `make`, `move`, `delete`), jiro programs and Linux programs (`kiro/src/fat/write.rs`). Names are written as Windows and Linux write them: an 8.3 name when the name is one (small letters kept), else a long name with a unique `NAME~1.EXT` short one. Both FATs are kept the same, and each change writes the data first, then the FAT, then the folder entry, and frees what is no longer used last: a stick taken out in the middle loses at worst some free space, never another file's data. A full stick, a full FAT16 root folder, a name FAT cannot hold, a folder moved into itself, a non-empty folder deleted: each is an error, and nothing is half done. Files and folders get the date and time of jiro's clock. A move between a stick and jfs is refused (no copy yet). The FAT tests check every change with the real `fsck.fat` and `mtype` when they are there, fill sticks to the last cluster, and make writes fail after each sector to check that what was there is still there. The boot test writes, adds to, moves and deletes files on a stick in jsh, and `fsck.fat` and mtools check the stick after. Not yet: copying between a stick and jfs, exFAT, NTFS. Next: M34.
+
+![Writing to a FAT32 stick in jsh (M33)](docs/m33-usb-stick-write.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
@@ -252,7 +256,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: writing to a USB stick (its files are read only, in `/jiro/usb`), network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: copying files between a USB stick (in `/jiro/usb`) and jiro's own disk, network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 

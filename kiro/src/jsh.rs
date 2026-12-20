@@ -7,6 +7,7 @@ use jfs::{Disk, Error, Kind, Volume};
 
 use crate::account;
 use crate::fs::{self, FsError, Path};
+use crate::fat::Change;
 use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
@@ -226,9 +227,9 @@ impl Shell {
             ("write", ..) => out.write_str("usage: write <file> <text>\n"),
             ("add", ..) => out.write_str("usage: add <file> <text>\n"),
             ("make", None, _) => out.write_str("usage: make <folder>\n"),
-            ("make", Some(p), _) => self.change("make", p, out, |path| vol.make_folder(path)),
+            ("make", Some(p), _) => self.change("make", p, out, |path| fs::media_change(Change::Folder(path)).unwrap_or_else(|| vol.make_folder(path))),
             ("delete", None, _) => out.write_str("usage: delete <path>\n"),
-            ("delete", Some(p), _) => self.change("delete", p, out, |path| vol.delete(path)),
+            ("delete", Some(p), _) => self.change("delete", p, out, |path| fs::media_change(Change::Delete(path)).unwrap_or_else(|| vol.delete(path))),
             ("move", Some(from), Some(to)) => self.move_(from, to, vol, out),
             ("move", ..) => out.write_str("usage: move <from> <to>\n"),
             ("disk", ..) => self.disk(vol, out),
@@ -368,11 +369,12 @@ impl Shell {
         if writeln!(line, "{}", text).is_err() {
             return writeln!(out, "{}: line too long", cmd);
         }
+        let bytes = line.as_str().as_bytes();
         self.change(cmd, p, out, |path| {
             if cmd == "add" {
-                vol.append(path, line.as_str().as_bytes())
+                fs::media_change(Change::Append(path, bytes)).unwrap_or_else(|| vol.append(path, bytes))
             } else {
-                vol.write(path, line.as_str().as_bytes())
+                fs::media_change(Change::Write(path, bytes)).unwrap_or_else(|| vol.write(path, bytes))
             }
         })
     }
@@ -392,10 +394,6 @@ impl Shell {
         if fs::is_private(path.as_str()) || (cmd == "delete" && fs::holds_private(path.as_str())) {
             return private(out, cmd);
         }
-        // USB sticks are read only.
-        if fs::is_media(path.as_str()) {
-            return fail(out, cmd, Error::Protected, p);
-        }
         match f(path.as_str()) {
             Ok(()) => Ok(()),
             Err(e) => fail(out, cmd, e, p),
@@ -411,11 +409,12 @@ impl Shell {
         if fs::is_private(src.as_str()) || fs::holds_private(src.as_str()) || fs::is_private(dst.as_str()) {
             return private(out, "move");
         }
-        if fs::is_media(src.as_str()) || fs::is_media(dst.as_str()) {
+        // Between a stick and jfs: neither can do it alone.
+        if fs::is_media(src.as_str()) != fs::is_media(dst.as_str()) {
             return fail(out, "move", Error::Protected, if fs::is_media(src.as_str()) { from } else { to });
         }
         // Into a folder: keep the name.
-        if dst != src && matches!(vol.info(dst.as_str()), Ok(i) if i.kind == Kind::Folder) {
+        if dst != src && matches!(info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
             let mut t = Text::new();
             let sep = if dst.as_str() == "/" { "" } else { "/" };
             let joined = write!(t, "{}{}{}", dst.as_str(), sep, jfs::name(src.as_str())).is_ok();
@@ -429,10 +428,11 @@ impl Shell {
         if fs::is_private(dst.as_str()) || fs::holds_private(dst.as_str()) {
             return private(out, "move");
         }
-        if fs::is_media(dst.as_str()) {
+        if fs::is_media(src.as_str()) != fs::is_media(dst.as_str()) {
             return fail(out, "move", Error::Protected, to);
         }
-        match vol.rename(src.as_str(), dst.as_str()) {
+        let done = fs::media_change(Change::Rename(src.as_str(), dst.as_str())).unwrap_or_else(|| vol.rename(src.as_str(), dst.as_str()));
+        match done {
             Ok(()) => Ok(()),
             Err(Error::Exists) => fail(out, "move", Error::Exists, dst.as_str()),
             Err(e @ (Error::BadName | Error::TooLong)) => fail(out, "move", e, to),
@@ -465,6 +465,14 @@ impl Shell {
             out.write_str("files are kept in memory only\n")?;
         }
         Ok(())
+    }
+}
+
+/// What `path` is: on a stick, or on jfs.
+fn info<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<jfs::Info, Error> {
+    match fs::mounted().and_then(|m| (m.info)(path)) {
+        Some(r) => r,
+        None => vol.info(path),
     }
 }
 
