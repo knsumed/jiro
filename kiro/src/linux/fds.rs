@@ -78,6 +78,17 @@ impl Fds {
         Fds { all }
     }
 
+    /// `new`, in place: 290 KiB are too much for the kernel stack.
+    ///
+    /// # Safety
+    /// `at` is memory for an `Fds` nobody else uses.
+    pub unsafe fn make(at: *mut Fds) {
+        for i in 0..MAX_FDS {
+            let fd = if i < 3 { Fd::Tty } else { Fd::Free };
+            core::ptr::addr_of_mut!((*at).all[i]).write(Entry { fd, cloexec: false });
+        }
+    }
+
     fn index(n: i64) -> Option<usize> {
         usize::try_from(n).ok().filter(|i| *i < MAX_FDS)
     }

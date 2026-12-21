@@ -93,9 +93,6 @@ fn pool() -> &'static mut [(u64, bool); MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(POOL) }
 }
 
-static EMPTY_VMAS: Vmas = Vmas::new();
-static FRESH_FDS: Fds = Fds::new();
-
 /// A fresh `Lx`, used once.
 fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
     let e = pool().iter_mut().find(|e| !e.1)?;
@@ -108,9 +105,9 @@ fn new_lx(exe: &Path, cwd: &Path) -> Option<u64> {
     // SAFETY: frames of its own, identity-mapped, big enough for an `Lx`.
     unsafe {
         core::ptr::write_bytes(at as *mut u8, 0, (LX_PAGES * PAGE) as usize);
-        // Copied from statics: built on the kernel stack they would not fit.
-        core::ptr::copy_nonoverlapping(&EMPTY_VMAS, addr_of_mut!((*p).vmas), 1);
-        core::ptr::copy_nonoverlapping(&FRESH_FDS, addr_of_mut!((*p).fds), 1);
+        // Made in place: on the kernel stack they would not fit.
+        Vmas::make(addr_of_mut!((*p).vmas));
+        Fds::make(addr_of_mut!((*p).fds));
         addr_of_mut!((*p).exe).write(*exe);
         addr_of_mut!((*p).cwd).write(*cwd);
         (*p).users = 1;

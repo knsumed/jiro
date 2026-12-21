@@ -117,6 +117,7 @@ struct Sock {
     recs: u64,
 }
 
+/// All zeros, so the table is not in kiro's image (1.2 MiB of it).
 const EMPTY: Sock = Sock {
     state: State::Free,
     gen: 0,
@@ -134,7 +135,7 @@ const EMPTY: Sock = Sock {
     nback: 0,
     waiters: Slots::EMPTY,
     pid: 0,
-    ty: SOCK_STREAM as u8,
+    ty: 0,
     bounds: [0; QUEUE],
     nbounds: 0,
     recs: 0,
@@ -195,7 +196,7 @@ fn alloc(state: State, with_ring: bool, pid: u32) -> Result<(u8, u16), i64> {
     }
     let s = &mut socks()[id];
     let gen = s.gen.wrapping_add(1);
-    *s = Sock { state, gen, buf, pid, ..EMPTY };
+    *s = Sock { state, gen, buf, pid, ty: SOCK_STREAM as u8, ..EMPTY };
     Ok((id as u8, gen))
 }
 

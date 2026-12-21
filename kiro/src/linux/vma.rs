@@ -105,6 +105,19 @@ impl Vmas {
         Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0, lo: MMAP_BASE, hi: MMAP_END }
     }
 
+    /// `new`, in place: 80 KiB are too much for the kernel stack.
+    ///
+    /// # Safety
+    /// `at` is memory for a `Vmas` nobody else uses.
+    pub unsafe fn make(at: *mut Vmas) {
+        for i in 0..MAX_AREAS {
+            core::ptr::addr_of_mut!((*at).areas[i]).write(Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon });
+        }
+        core::ptr::addr_of_mut!((*at).n).write(0);
+        core::ptr::addr_of_mut!((*at).lo).write(MMAP_BASE);
+        core::ptr::addr_of_mut!((*at).hi).write(MMAP_END);
+    }
+
     /// `mmap` puts things in `[lo, hi)` from now on.
     pub fn set_window(&mut self, lo: u64, hi: u64) {
         (self.lo, self.hi) = (lo, hi);
