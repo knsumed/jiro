@@ -43,7 +43,9 @@ impl Sh {
     fn run(&mut self, line: &str) -> (Effect, String) {
         let mut out = String::new();
         let mut last = Effect::None;
-        self.shell.run_line(line, &self.history, &mut self.vol, &mut self.pipes, &mut out, &mut |e, _, _, _| {
+        // As jyu does: the line is kept before it runs.
+        self.history.push(line);
+        self.shell.run_line(line, &mut self.history, &mut self.vol, &mut self.pipes, &mut out, &mut |e, _, _, _| {
             last = e;
             true
         });
@@ -374,10 +376,10 @@ fn lists_ambiguous_paths() {
     assert_eq!(out, "home/  system/\n");
     let mut out = String::new();
     s.shell.list_matches("h", &s.vol, &mut out);
-    assert_eq!(out, "help  history  head\n");
+    assert_eq!(out, "help  hostname  history  head\n");
     let mut out = String::new();
     s.shell.list_matches("ls | se", &s.vol, &mut out);
-    assert_eq!(out, "services  search\n");
+    assert_eq!(out, "services  search  set\n");
 }
 
 #[test]
@@ -770,7 +772,9 @@ fn pipes_hold_so_much() {
     let out = sh.out(&["cat big.txt | tail -n 1"]);
     assert!(out.starts_with("jsh: more than 16 KiB went through |"), "{out}");
     assert_eq!(sh.out(&["sort big.txt"]), "sort: more than 16 KiB or 2048 lines\n");
-    assert_eq!(sh.out(&["run hello | search x"]), "run: a program's output can't go through | or > yet\n");
+    assert_eq!(sh.out(&["echo x | run hello"]), "run: a program can't read from | or < yet\n");
+    assert_eq!(sh.out(&["go hello > f.txt"]), "go: use run: go keeps nothing of what a program shows\n");
+    assert!(matches!(sh.run("run hello | count").0, Effect::Run(_)));
 }
 
 #[test]
@@ -806,4 +810,45 @@ fn find_names() {
     assert_eq!(sh.out(&["cd /jiro", "find . -type d"]), ".\n./home\n./system\n./system/programs\n./system/services\n");
     assert!(!sh.out(&["find /"]).contains("account"));
     assert_eq!(sh.out(&["find nothing"]), "find: not found: nothing\n");
+}
+
+#[test]
+fn variables_like_linux_and_windows() {
+    let mut sh = Sh::new();
+    sh.vol.write(crate::account::PATH, b"name=mika\n").unwrap();
+    assert_eq!(sh.out(&["echo $HOME %USERPROFILE% ~/x $PWD"]), "/jiro/home /jiro/home /jiro/home/x /jiro/home\n");
+    assert_eq!(sh.out(&["NAME=jiro", "echo hi $NAME, ${NAME}s"]), "hi jiro, jiros\n");
+    assert_eq!(sh.out(&["set greeting=good morning", "echo %GREETING%!"]), "good morning!\n");
+    assert_eq!(sh.out(&["export P=\"a b\"", "make \"$P\"", "ls"]).contains("a b/"), true);
+    assert_eq!(sh.out(&["echo '$NAME' %NONE% [$NONE]"]), "$NAME %NONE% []\n");
+    assert_eq!(sh.out(&["unset NAME", "echo [$NAME]", "set greeting=", "echo %greeting%"]), "[]\n%greeting%\n");
+    assert_eq!(sh.out(&["set"]), "HOME=/jiro/home\nPATH=/jiro/system/programs\nPWD=/jiro/home\nSHELL=jsh\nP=a b\n");
+    assert_eq!(sh.out(&["cat nothing", "echo $?", "echo %ERRORLEVEL%"]), "cat: not found: nothing\n1\n0\n");
+    // Values never become part of the line's own words.
+    assert_eq!(sh.out(&["set X=\"a; rm -r /jiro/home\""]), "set: a value holds at most 127 characters, none of | & ; < > \\ or quotes\n");
+    assert_eq!(sh.out(&["1X=a"]), "unknown command: 1X=a - type help\n");
+    assert_eq!(sh.out(&["whoami", "hostname"]), "jiro\njiro\n");
+    assert_eq!(sh.out(&["printenv HOME", "export P", "set NOPE"]), "/jiro/home\nP=a b\nset: no variable NOPE\n");
+    assert_eq!(sh.out(&["X=system", "ls /jiro/$X", "!!"]), "about.txt  programs/  services/  version.txt\nls /jiro/$X\nabout.txt  programs/  services/  version.txt\n");
+}
+
+#[test]
+fn back_again_and_the_line_before() {
+    let mut sh = Sh::new();
+    assert_eq!(sh.out(&["cd /jiro/system", "cd -", "cd -"]), "/jiro/home\n/jiro/system\n");
+    assert_eq!(sh.out(&["echo hi", "!!"]), "hi\necho hi\nhi\n");
+    // The line `!!` made is kept, so `!!` again runs it once more.
+    assert_eq!(sh.out(&["echo hi", "!!", "!!"]), "hi\necho hi\nhi\necho hi\nhi\n");
+    // `LANG=C ls` is not a variable holding "C ls"; Windows' `set` keeps spaces.
+    assert_eq!(sh.out(&["LANG=C ls", "echo $LANG."]), "LANG: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet\n.\n");
+    assert_eq!(sh.out(&["set W=a b", "echo $W"]), "a b\n");
+    // A folder on a stick named with `;` is never run as a command.
+    sh.vol.make_folder("/jiro/home/a;b").unwrap();
+    assert_eq!(sh.out(&["cd \"/jiro/home/a;b\"", "echo $PWD"]), "jsh: $PWD holds a sign the line would read as its own: type it instead\n");
+    // Nor split into words: `x ..` would be `..`, the folder above.
+    sh.vol.make_folder("/jiro/home/x ..").unwrap();
+    assert_eq!(sh.out(&["cd \"/jiro/home/x ..\"", "cd /jiro", "rm -r $OLDPWD", "ls /jiro"]), "jsh: $OLDPWD holds a sign the line would read as its own: type it instead\nhome/  system/\n");
+    assert_eq!(sh.run("date").0, Effect::Clock { date: true, time: true });
+    assert_eq!(sh.run("time /t").0, Effect::Clock { date: false, time: true });
+    assert_eq!(sh.run("date /t").0, Effect::Clock { date: true, time: false });
 }

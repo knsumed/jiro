@@ -12,16 +12,22 @@ use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::services::Name;
 use line::{Capture, Join, Redirect, Watch, Wrong};
+use vars::Vars;
 
-pub const COMMANDS: [&str; 34] = [
+pub const COMMANDS: [&str; 39] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "disk", "volume", "net", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "volume", "net", "clear", "about", "jfetch", "history",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
 /// is: typed, they do what they do there.
-pub const OTHER_NAMES: [(&str, &str); 33] = [
+pub const OTHER_NAMES: [(&str, &str); 38] = [
+    ("export", "set"),
+    ("env", "set"),
+    ("printenv", "set"),
+    ("time", "date"),
+    ("logname", "whoami"),
     ("grep", "search"),
     ("findstr", "search"),
     ("head", "first"),
@@ -210,6 +216,8 @@ pub enum Effect {
     Net,
     /// Show jfetch: what jsh found, and what kiro knows.
     Jfetch(jfetch::Local),
+    /// Show the day, the time, or both (`date`, `time`).
+    Clock { date: bool, time: bool },
 }
 
 pub struct Shell {
@@ -218,6 +226,11 @@ pub struct Shell {
     /// The command's output goes into a pipe or a file: `ls` gives one
     /// name a line there, as on Linux.
     to_pipe: bool,
+    vars: Vars,
+    /// The folder before the last `cd` (`cd -`).
+    old: Path,
+    /// Whether the last line went well (`$?`).
+    status: bool,
 }
 
 const HELP: &str = "commands:
@@ -251,6 +264,12 @@ const HELP: &str = "commands:
                        -u each once, -f any case)
   unique [file]        the lines, each once where it follows itself (-c)
   find [folder] [-name pattern] [-type f|d]  names in a folder and below
+  set [NAME=value]     the variables, or set one ($NAME, ${NAME} and %NAME% put
+                       it in a line; also export, env, NAME=value)
+  unset NAME           take a variable away
+  whoami               who is using jiro
+  hostname             this computer's name
+  date                 the day and the time (time: the time only)
   disk                 disk size and use
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
@@ -264,6 +283,8 @@ Linux and Windows names work too, with their options:
   dir type copy xcopy del erase md rd ren cls tasklist taskkill ver findstr
   find sort  (rd /s, findstr /i, find \"text\" file, sort /r)
 a | b: what a shows goes to b    a > file, a >> file: written, added    a < file
+$? is 0 if the last line went well; ~ is /jiro/home; !! the line before;
+cd - goes back
 a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the other
 * and ? stand for names: ls *.txt, rm pics/?.jpg, del pics\\*.tmp
 \"quotes\" keep spaces in a name; \\ works as / in paths
@@ -313,7 +334,8 @@ impl Default for Shell {
 impl Shell {
     /// A shell in `/jiro/home`.
     pub fn new() -> Shell {
-        Shell { cwd: Path::from_str(fs::HOME).unwrap_or(Path::root()), memory_only: false, to_pipe: false }
+        let home = Path::from_str(fs::HOME).unwrap_or(Path::root());
+        Shell { cwd: home, memory_only: false, to_pipe: false, vars: Vars::new(), old: home, status: true }
     }
 
     /// Tells `disk` that files are lost at power off.
@@ -325,6 +347,64 @@ impl Shell {
         self.cwd.as_str()
     }
 
+    /// Gives `give` the value of variable `name`: one set, or the shell's
+    /// own. None if there is none.
+    fn value<D: Disk>(&self, name: &str, vol: &mut Volume<'_, D>, give: &mut dyn FnMut(&str, bool) -> Result<(), ()>) -> Option<Result<(), ()>> {
+        let up = |n: &str| name.eq_ignore_ascii_case(n);
+        if name == "?" || up("ERRORLEVEL") {
+            return Some(give(if self.status { "0" } else { "1" }, false));
+        }
+        if let Some(v) = self.vars.get(name) {
+            return Some(give(v, false));
+        }
+        if up("PWD") || up("CD") {
+            return Some(give(self.cwd(), true));
+        }
+        if up("OLDPWD") {
+            return Some(give(self.old.as_str(), true));
+        }
+        Some(give(match () {
+            _ if up("HOME") || up("USERPROFILE") => fs::HOME,
+            _ if up("PATH") => fs::PROGRAMS_FOLDER,
+            _ if up("HOSTNAME") || up("COMPUTERNAME") => "jiro",
+            _ if up("SHELL") => "jsh",
+            _ if up("OS") => "jiro",
+            _ if up("USER") || up("USERNAME") || up("LOGNAME") => {
+                let local = self.jfetch(vol);
+                return Some(give(local.name().unwrap_or("jiro"), false));
+            }
+            _ => return None,
+        }, false))
+    }
+
+    /// `NAME=value`, `set NAME=value`, `export NAME="a b"`; `set NAME=`
+    /// takes it away, as on Windows.
+    fn assign(&mut self, typed: &str, text: &str, out: &mut impl Write) -> core::fmt::Result {
+        let Some((name, value)) = text.split_once('=') else {
+            return writeln!(out, "\u{1}usage: {} NAME=value", typed);
+        };
+        let value = value.trim();
+        let (value, quoted) = match value.as_bytes() {
+            [q @ (b'"' | b'\''), .., e] if q == e && value.len() >= 2 => (&value[1..value.len() - 1], true),
+            _ => (value, false),
+        };
+        // `LANG=C ls` on Linux runs ls: never keep "C ls" without a word.
+        // Windows' `set` keeps the spaces, as cmd does.
+        if !quoted && !typed.eq_ignore_ascii_case("set") && value.contains(char::is_whitespace) {
+            return writeln!(out, "\u{1}{}: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet", typed);
+        }
+        if value.is_empty() && vars::valid_name(name) {
+            self.vars.unset(name);
+            return Ok(());
+        }
+        match self.vars.set(name, value) {
+            Ok(()) => Ok(()),
+            Err(vars::Refused::BadName) => writeln!(out, "\u{1}{}: bad name: {}", typed, name),
+            Err(vars::Refused::BadValue) => writeln!(out, "\u{1}{}: a value holds at most 127 characters, none of | & ; < > \\ or quotes", typed),
+            Err(vars::Refused::Full) => writeln!(out, "\u{1}{}: too many variables (unset one)", typed),
+        }
+    }
+
     /// Runs a command line: commands joined by `|`, `&&`, `||`, `;` or
     /// `&`, each with `>`, `>>` or `<` after it. `effects` does what only
     /// the screen side can (an `Effect`), writing to the output it is
@@ -332,13 +412,44 @@ impl Shell {
     pub fn run_line<D: Disk>(
         &mut self,
         line: &str,
-        history: &History,
+        history: &mut History,
         vol: &mut Volume<'_, D>,
         pipes: &mut Pipes,
         out: &mut impl Write,
         effects: &mut dyn FnMut(Effect, &str, &mut dyn Write, bool) -> bool,
     ) {
+        // `history` ends with this line: `!!` is the one before.
+        let last = history.len().checked_sub(2).and_then(|i| history.get(i));
+        let mut first = [0u8; vars::LINE_MAX];
+        let mut buf = [0u8; vars::LINE_MAX];
+        // `!!` first, then the variables of the line it makes.
+        let mut recalled = 0;
+        let expanded = vars::recall(line, last, &mut first).and_then(|(n, bang)| {
+            recalled = if bang { n } else { 0 };
+            let line = core::str::from_utf8(&first[..n]).unwrap_or("");
+            vars::expand(line, &mut |name, give| self.value(name, vol, give), &mut buf)
+        });
+        // The line `!!` made, as Linux's shells show it.
+        if recalled > 0 {
+            let made = core::str::from_utf8(&first[..recalled]).unwrap_or("");
+            let _ = writeln!(out, "{}", made);
+            // Kept as run, as Linux's shells do: a second `!!` runs it again.
+            history.set_last(made);
+        }
+        let n = match expanded {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = match e {
+                    vars::Wrong::TooLong => writeln!(out, "jsh: the line is too long"),
+                    vars::Wrong::NotPlain(v) => writeln!(out, "jsh: {} holds a sign the line would read as its own: type it instead", v),
+                };
+                self.status = false;
+                return;
+            }
+        };
+        let line = core::str::from_utf8(&buf[..n]).unwrap_or("");
         if let Err(w) = line::check(line) {
+            self.status = false;
             let _ = match w {
                 Wrong::Missing(s) => writeln!(out, "jsh: a command is missing next to {}", s),
                 Wrong::NoFile(s) => writeln!(out, "jsh: no file after {}", s),
@@ -362,7 +473,10 @@ impl Shell {
                 Join::And => skip = !ok,
                 Join::Or => skip = ok,
                 Join::Then => skip = false,
-                Join::End => return,
+                Join::End => {
+                    self.status = ok;
+                    return;
+                }
             }
             if join != Join::Pipe {
                 piped = None;
@@ -405,9 +519,16 @@ impl Shell {
             self.to_pipe = false;
             let done = match effect {
                 Effect::None => true,
-                Effect::Run(_) | Effect::Go(_) if capture || input.is_some() => {
+                // What `run` shows can go on (the screen side keeps it), but
+                // a program reads the keys, not a pipe; `go` keeps nothing.
+                Effect::Run(_) | Effect::Go(_) if input.is_some() => {
                     let first = words.split_whitespace().next().unwrap_or("");
-                    let _ = writeln!(w, "{}{}: a program's output can't go through | or > yet", ERR, first);
+                    let _ = writeln!(w, "{}{}: a program can't read from | or < yet", ERR, first);
+                    false
+                }
+                Effect::Go(_) if capture => {
+                    let first = words.split_whitespace().next().unwrap_or("");
+                    let _ = writeln!(w, "{}{}: use run: go keeps nothing of what a program shows", ERR, first);
                     false
                 }
                 Effect::ClearScreen if capture => true,
@@ -533,6 +654,18 @@ impl Shell {
         vol: &mut Volume<'_, D>,
         out: &mut impl Write,
     ) -> Effect {
+        // `NAME=value` alone, as Linux's shells take it, and after `set`
+        // or `export` (before words: `"a b"` is the value's own).
+        let t = line.trim();
+        let (first, after) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        if ["set", "export"].iter().any(|c| first.eq_ignore_ascii_case(c)) && after.contains('=') {
+            let _ = self.assign(first, after.trim(), out);
+            return Effect::None;
+        }
+        if t.split_once('=').is_some_and(|(name, _)| vars::valid_name(name)) {
+            let _ = self.assign(t.split_once('=').map_or("", |(n, _)| n), t, out);
+            return Effect::None;
+        }
         let mut all = [Word::default(); MAX_WORDS];
         let (n, over) = words(line, &mut all);
         if n == 0 {
@@ -751,6 +884,38 @@ impl Shell {
             ("net", ..) => out.write_str("\u{1}usage: net\n"),
             ("clear", ..) => return Effect::ClearScreen,
             ("jfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
+            ("set", None, _) => [("HOME", fs::HOME), ("PATH", fs::PROGRAMS_FOLDER), ("PWD", self.cwd()), ("SHELL", "jsh")]
+                .into_iter()
+                .chain(self.vars.each())
+                .try_for_each(|(n, v)| writeln!(out, "{}={}", n, v)),
+            ("set", ..) => {
+                for a in args {
+                    let mut said = false;
+                    let _ = self.value(a, vol, &mut |v, _| {
+                        said = true;
+                        let r = if low == "printenv" { writeln!(out, "{}", v) } else { writeln!(out, "{}={}", a, v) };
+                        r.map_err(|_| ())
+                    });
+                    if !said {
+                        let _ = writeln!(out, "\u{1}{}: no variable {}", typed, a);
+                    }
+                }
+                Ok(())
+            }
+            ("unset", None, _) => writeln!(out, "\u{1}usage: {} NAME", typed),
+            ("unset", ..) => {
+                for a in args {
+                    self.vars.unset(a);
+                }
+                Ok(())
+            }
+            ("whoami", ..) => writeln!(out, "{}", self.jfetch(vol).name().unwrap_or("jiro")),
+            ("hostname", ..) => out.write_str("jiro\n"),
+            // `date`: both; Windows' `date /t` the day, `time /t` the time.
+            ("date", ..) => {
+                let only = args.iter().any(|a| a.eq_ignore_ascii_case("/t"));
+                return Effect::Clock { date: low != "time", time: low == "time" || !only };
+            }
             ("about", ..) => out.write_str("jiro 0.1 - kiro micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
             ("history", ..) => {
                 for i in 0..history.len() {
@@ -797,6 +962,9 @@ impl Shell {
             Ok(_) => {
                 let mut first = true;
                 let mut show = |name: &str, folder: bool| {
+                    if files::join(path.as_str(), name).is_ok_and(|p| fs::is_private(p.as_str())) {
+                        return;
+                    }
                     let sep = if first { "" } else if self.to_pipe { "\n" } else { "  " };
                     let _ = write!(out, "{}{}{}", sep, name, if folder { "/" } else { "" });
                     first = false;
@@ -892,6 +1060,12 @@ impl Shell {
     }
 
     fn cd<D: Disk>(&mut self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
+        // `cd -`: back where it was, said as Linux says it.
+        if p == "-" {
+            let old = self.old;
+            self.cd(old.as_str(), vol, out)?;
+            return writeln!(out, "{}", self.cwd());
+        }
         let path = match self.path(p) {
             Ok(path) => path,
             Err(e) => return fail(out, "cd", e, p),
@@ -902,6 +1076,7 @@ impl Shell {
         };
         match info {
             Ok(info) if info.kind == Kind::Folder => {
+                self.old = self.cwd;
                 self.cwd = path;
                 Ok(())
             }
@@ -1408,6 +1583,7 @@ mod files;
 mod line;
 mod text;
 mod tools;
+mod vars;
 
 pub use line::ERR;
 

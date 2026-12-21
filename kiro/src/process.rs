@@ -473,11 +473,50 @@ fn play(mut data: &[u8]) -> u64 {
     }
 }
 
-/// A program's output: to its log if it is a service, else on screen.
+/// Where the output of the program jsh runs goes instead of the screen
+/// (`run prog | ...`, `run prog > file`): a buffer, what it holds, and
+/// whether more came than it holds.
+struct Kept {
+    at: *mut u8,
+    room: usize,
+    len: usize,
+    over: bool,
+    group: u32,
+}
+
+// SAFETY (all uses): one CPU, and only jsh's task sets or takes it, while
+// programs only add to it between.
+static mut KEPT: Option<Kept> = None;
+
+/// Keeps what program `group` writes in `buf` (owned by jsh, alive until
+/// `keep_end`) instead of showing it.
+pub fn keep_start(buf: &mut [u8], group: u32) {
+    unsafe { *core::ptr::addr_of_mut!(KEPT) = Some(Kept { at: buf.as_mut_ptr(), room: buf.len(), len: 0, over: false, group }) };
+}
+
+/// Stops keeping: how much was kept, and whether more came.
+pub fn keep_end() -> (usize, bool) {
+    unsafe { (*core::ptr::addr_of_mut!(KEPT)).take() }.map_or((0, false), |k| (k.len, k.over))
+}
+
+/// A program's output: to its log if it is a service, kept if jsh asked
+/// (shortcut: what it writes to stderr is kept too, as tty::write does not
+/// tell them apart), else on screen.
 pub(crate) fn output(s: &str) {
-    if !hajime::output(s) {
-        console::program_write(s);
+    if hajime::output(s) {
+        return;
     }
+    // SAFETY: see KEPT.
+    let kept = unsafe { &mut *core::ptr::addr_of_mut!(KEPT) };
+    if let Some(k) = kept.as_mut().filter(|k| sched::jsh_foreground_group(sched::current_id()) == Some(k.group)) {
+        let n = s.floor_char_boundary(k.room - k.len);
+        // SAFETY: within the buffer keep_start was given.
+        unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), k.at.add(k.len), n) };
+        k.len += n;
+        k.over |= n < s.len();
+        return;
+    }
+    console::program_write(s);
 }
 
 struct Output;

@@ -127,7 +127,8 @@ import sys
 names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicolon", "?": "shift-slash", "=": "equal", "&": "shift-7",
          "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus", "\"": "shift-apostrophe",
          "'"'"'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "\\": "backslash",
-         "|": "shift-backslash", ";": "semicolon", "*": "shift-8"}
+         "|": "shift-backslash", ";": "semicolon", "*": "shift-8", "$": "shift-4", "%": "shift-5", "!": "shift-1",
+         "~": "shift-grave_accent", "{": "shift-bracket_left", "}": "shift-bracket_right"}
 key = lambda c: names.get(c, "shift-" + c.lower() if c.isupper() else c)
 print(" ".join(" ".join(key(c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
@@ -517,7 +518,8 @@ if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-h
 # /jiro/usb/usb0, and jsh writes, adds to, makes, moves and deletes there
 # (dosfstools and mtools check the stick after); files and folders are
 # copied and moved between the stick and jfs, with Linux's and Windows'
-# command names; text goes through |, > and <, and * stands for names; taken out, they are gone; plugged in again,
+# command names; text goes through |, > and <, and * stands for names;
+# variables ($USER, %CITY%, ~), cd -, !! and date; taken out, they are gone; plugged in again,
 # they are usb1 (a name is never given twice; QEMU lets go of a drive
 # with its stick, hence a copy). (QEMU's stick is a USB 3
 # one: its port 1 is the controller's port 1.)
@@ -535,7 +537,10 @@ BOOT_TIMEOUT=180 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhc
   $(keys "clear" "cat /jiro/usb/usb0/hello.txt | wc -w" "find /jiro/usb/usb0 -name \"*.txt\" | grep summer" \
     "ls *.txt && echo all good" "cat nothing || echo no file; echo then" "type notes.txt | findstr /i SCRATCH" \
     "find /jiro/usb/usb0 -type d > dirs.txt" "sort -r < dirs.txt | head -n 1") \
-  pause1 vga:usb-stick-pipes mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
+  pause1 vga:usb-stick-pipes \
+  $(keys "clear" "set CITY=Kyoto" "echo Hello from %CITY%, \$USER" "export DAY=\"a fine day\"" "echo \${DAY} in ~" \
+    "cd /jiro/usb/usb0" "cd -" "cat nothing" "echo \$?" "echo it is" "!!" "date" "whoami") \
+  pause1 vga:usb-stick-vars mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
   mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt")
 serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
 serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb0"
@@ -574,6 +579,13 @@ screen_has usb-stick-pipes "no file"
 screen_has usb-stick-pipes "then"
 screen_has usb-stick-pipes "$(head -1 root/jiro/home/notes.txt)"
 screen_has usb-stick-pipes "/jiro/usb/usb0/Photos/trip"
+screen_has usb-stick-vars "Hello from Kyoto, jiro"
+screen_has usb-stick-vars "a fine day in /jiro/home"
+screen_has usb-stick-vars "/jiro/home"
+screen_has usb-stick-vars "1"
+screen_has usb-stick-vars "echo it is"
+if python3 -c 'import sys,re; d=open("build/usb-stick-vars.vga","rb").read(); rows=[bytes(d[r*160+i] for i in range(0,160,2)).decode("cp437").rstrip() for r in range(25)]; sys.exit(0 if any(re.fullmatch(r"20\d\d-\d\d-\d\d \d\d:\d\d", r) for r in rows) else 1)'; then echo "PASS [usb-stick] date shows the day and time"
+else echo "FAIL [usb-stick] date"; ok=0; fi
 serial_has usb-stick "usb: port 1 unplugged"
 serial_has usb-stick "(empty)"
 serial_has usb-stick "ls: not found: /jiro/usb/usb0"
@@ -658,7 +670,7 @@ boot build/jiro.img keys \
 serial_has keys "jsh> help"
 serial_has keys "commands:"
 serial_has keys "unknown command: abc - type help"
-serial_has keys "help  history"
+serial_has keys "help  hostname  history  head"
 serial_has keys "^C"
 n=$(grep -c "^jsh> help$" build/keys.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [keys] Up Up Enter ran help again"
@@ -695,17 +707,23 @@ last=$(last_row shell)
 if [ "$last" = "jsh>" ]; then echo "PASS [shell] screen ends with an empty prompt"
 else echo "FAIL [shell] last screen row is '$last'"; ok=0; fi
 
-# programs: "run hel"+Tab x2; "run count"; "run crash"; "where"; "run notes.txt"
+# programs: "run hel"+Tab x2; "run count"; "run crash"; "where"; "run notes.txt";
+# what a program shows through | and >
+# shellcheck disable=SC2046
 boot build/jiro.img programs \
   r u n spc h e l tab ret \
   r u n spc h e l l o ret \
   r u n spc c o u n t ret \
   r u n spc c r a s h ret \
   w h e r e ret \
-  r u n spc n o t e s dot t x t ret
+  r u n spc n o t e s dot t x t ret \
+  $(keys "run count | wc -w" "run hello > h.txt" "cat h.txt | search -c jiro")
 n=$(grep -c "^Hello jiro$" build/programs.serial 2>/dev/null)
-if [ "$n" = 2 ]; then echo "PASS [programs] hello ran twice"
+if [ "$n" = 2 ]; then echo "PASS [programs] hello ran twice, and once into a file"
 else echo "FAIL [programs] 'Hello jiro' printed $n times, expected 2"; ok=0; fi
+serial_has programs "      5"
+if tr -d '\r' <build/programs.serial | grep -A1 -xF 'jsh> cat h.txt | search -c jiro' | grep -qx 1; then echo "PASS [programs] run's output went to a file"
+else echo "FAIL [programs] run's output not in the file"; ok=0; fi
 serial_has programs "1 4 9 16 25"
 serial_has programs "about to crash"
 serial_has programs "program crashed: divide error at 0x4000"

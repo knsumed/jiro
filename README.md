@@ -131,6 +131,14 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Pipes, redirections and text tools in jsh (M35)](docs/m35-pipes-and-text-tools.png)
 
+- **M36** done: **variables and the small things a shell does**. `NAME=value`, `export NAME="a b"` and Windows' `set NAME=value` keep a variable (`set NAME=` and `unset NAME` take it away; `set`, `env` and `printenv` list them), and `$NAME`, `${NAME}` and `%NAME%` put it in a line, never inside '...'. jsh's own are there too: `$HOME` and `%USERPROFILE%`, `$USER` and `%USERNAME%` (the account's name, nothing else of the account file), `$PWD` and `%CD%`, `$OLDPWD`, `$PATH`, `$HOSTNAME` and `%COMPUTERNAME%`, and `$?` and `%ERRORLEVEL%` (0 if the last line went well). `~` is `/jiro/home`, `!!` is the line before (shown, then run), `cd -` goes back. New commands: `whoami` (`logname`), `hostname`, `date` and `time` (Windows' `date /t`, `time /t`). A value can never hold `|`, `&`, `;`, `<`, `>`, `\` or a quote, and a folder name holding one (from a stick) is never put in a line: a variable is text, never a command. The boot test sets variables both ways, uses `~`, `cd -`, `$?`, `!!`, `date` and `whoami`. A security review closed a way for a folder named with a space (`x ..`, from a stick) to make `rm -r $OLDPWD` delete the folder above it (a path with a space, `*` or `?` must now be in "..."), `!!` running a line's variables unexpanded, and `printenv` and `export NAME` being unknown; `ls` no longer shows the account file's name inside `/jiro/system`. Next: M37.
+
+![Variables, cd - and !! in jsh (M36)](docs/m36-variables.png)
+
+- **M37** done: **programs' output through pipes and files**. What a program shows can go into a pipe or a file like any command's: `run count | wc -w`, `run hello > h.txt`, `run hello | grep jiro`. jsh waits for the program, keeps what it writes (up to 16 KiB; more is left out, and said), and gives it on. Only the program the line started is kept, never another one, and a program that writes nothing gives an empty pipe. Programs cannot read from `|` or `<` yet, and `go` (which leaves the program running) refuses `|` and `>`: both are said, nothing runs. The boot test counts a program's words through a pipe and searches a file a program wrote. Next: M38.
+
+![A program's output through a pipe and into a file (M37)](docs/m37-program-output.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.

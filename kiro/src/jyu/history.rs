@@ -35,6 +35,14 @@ impl History {
         self.lens[slot] = n as u8;
     }
 
+    /// Puts `line` in place of the newest entry (cut as `push` cuts).
+    pub fn set_last(&mut self, line: &str) {
+        if self.count > 0 {
+            self.count -= 1;
+            self.push(line);
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }

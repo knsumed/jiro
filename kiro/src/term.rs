@@ -6,7 +6,7 @@ use core::fmt::Write;
 
 use kiro::fs::Path;
 use kiro::jfetch::{self, Facts, Local, Paint, Style};
-use kiro::jsh::{Effect, Pipes, Program, Shell, ERR};
+use kiro::jsh::{Effect, Pipes, Program, Shell, ERR, PIPE};
 use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
@@ -33,6 +33,8 @@ struct Fg {
     pending_len: usize,
     /// When Ctrl+C last went to a program (ms).
     last_ctrl_c: Option<u64>,
+    /// What a program shows, kept for `run prog | ...` or `> file`.
+    kept: &'static mut [u8],
 }
 
 pub struct Jyu {
@@ -70,6 +72,9 @@ impl Jyu {
             core::ptr::write_bytes(at as *mut u8, 0, size);
             &mut *(at as *mut Pipes)
         };
+        let at = process::frames().alloc_contiguous((PIPE as u64).div_ceil(PAGE)).expect("no memory for jsh's pipes");
+        // SAFETY: fresh frames, only used here.
+        let kept = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, PIPE) };
         let mut shell = Shell::new();
         shell.set_memory_only(disk::files().disk().in_memory());
         Jyu {
@@ -77,7 +82,7 @@ impl Jyu {
             editor: LineEditor::new(),
             history,
             pipes,
-            fg: Fg { keys: Decoder::new(), pending: [Key::Enter; MAX_PENDING], pending_len: 0, last_ctrl_c: None },
+            fg: Fg { keys: Decoder::new(), pending: [Key::Enter; MAX_PENDING], pending_len: 0, last_ctrl_c: None, kept },
             prompt_row: 0,
             tabs: 0,
             locked: None,
@@ -278,8 +283,8 @@ impl Fg {
                 screen.clear();
                 screen.set_position(0, 0);
             }
-            Effect::Run(program) => return self.start(program, false, cwd),
-            Effect::Go(program) => return self.start(program, true, cwd),
+            Effect::Run(program) => return self.start(program, false, cwd, (!screen).then_some(out)),
+            Effect::Go(program) => return self.start(program, true, cwd, None),
             Effect::Tasks => sched::list(&mut &mut *out),
             Effect::Services => hajime::list(&mut &mut *out),
             Effect::Volume(v) => {
@@ -290,6 +295,17 @@ impl Fg {
                 let _ = writeln!(out, "volume: {}%{}", sound::volume(), card);
             }
             Effect::Net => return net_out(out),
+            Effect::Clock { date, time } => {
+                let now = crate::rtc::now();
+                let (d, t) = (now.date(), now.time());
+                let d = core::str::from_utf8(&d).unwrap_or("");
+                let t = core::str::from_utf8(&t).unwrap_or("");
+                let _ = match (date, time) {
+                    (true, true) => writeln!(out, "{} {}", d, t),
+                    (true, false) => writeln!(out, "{}", d),
+                    _ => writeln!(out, "{}", t),
+                };
+            }
             Effect::Jfetch(local) => jfetch_out(&local, out, screen),
             Effect::Start(name) => hajime::start_command(name, &mut &mut *out),
             Effect::StopService(name) => hajime::stop_command(name, &mut &mut *out),
@@ -307,7 +323,8 @@ impl Fg {
 
     /// Starts `program`; in the foreground, waits for it. Whether it
     /// started (and, in the foreground, ended well).
-    fn start(&mut self, program: Program, background: bool, cwd: &str) -> bool {
+    /// `into`: where what it shows goes, instead of the screen.
+    fn start(&mut self, program: Program, background: bool, cwd: &str, into: Option<&mut dyn Write>) -> bool {
         let cmd = if background { "go" } else { "run" };
         let cwd = Path::from_str(cwd).unwrap_or(Path::root());
         let _ = match sched::spawn(&program, &cwd, background) {
@@ -317,7 +334,17 @@ impl Fg {
             Ok(id) if background => return writeln!(Out, "[{}] {}", id, program.name()).is_ok(),
             Ok(id) => {
                 crate::lx::tty::set_foreground(program.linux.is_some().then_some(id));
+                if into.is_some() {
+                    process::keep_start(self.kept, id);
+                }
                 let well = self.wait_for(id);
+                let (len, over) = process::keep_end();
+                if let Some(into) = into {
+                    let _ = into.write_str(core::str::from_utf8(&self.kept[..len]).unwrap_or(""));
+                    if over {
+                        let _ = writeln!(Out, "run: more than {} KiB shown; the rest was left out", PIPE / 1024);
+                    }
+                }
                 crate::lx::tty::take_unread(|k| {
                     if self.pending_len < MAX_PENDING {
                         self.pending[self.pending_len] = k;
