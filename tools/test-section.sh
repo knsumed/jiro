@@ -2,7 +2,7 @@
 # Runs only some parts of tools/test-boot.sh, by the names in its "# name:"
 # comments: tools/test-section.sh programs linux-gnu
 #   tools/test-section.sh --list   shows the names
-# One run at a time on the whole machine (a lock): the parts are timed.
+# Four runs at a time on the whole machine (locks): the parts are timed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p build
@@ -42,4 +42,8 @@ for ns, body in parts:
 out += ['[ "$ok" = 1 ]']
 print("\n".join(out))
 PY
-exec flock /tmp/jiro-qemu.lock bash build/tb-section.sh
+while :; do
+  for n in "" 2 3 4; do exec 9>"/tmp/jiro-qemu$n.lock"; flock -n 9 && break 2; done
+  sleep 2
+done
+exec bash build/tb-section.sh
