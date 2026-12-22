@@ -582,7 +582,7 @@ impl Paint for Painted<'_> {
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = writeln!(out, "{}network: no card (kiro knows Intel's e1000, e1000e and igb, and virtio-net)", ERR);
+        let _ = writeln!(out, "{}network: no card (kiro knows Intel's e1000, e1000e and igb, virtio-net, and phones and adapters on USB)", ERR);
         return false;
     }
     let _ = match netdev::config() {

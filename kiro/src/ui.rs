@@ -1274,6 +1274,7 @@ fn refused(r: Refused) -> &'static str {
         Refused::NoBootFiles => "the boot files are missing",
         Refused::BootFilesTooBig => "the boot files are too big",
         Refused::NoJiro => "the jiro on the disk is damaged",
+        Refused::OldJfs => "this jiro's file system is too old to update",
         Refused::NoRoom => "the disk is too full: free some room in jiro first",
     }
 }

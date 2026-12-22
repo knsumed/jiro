@@ -153,7 +153,7 @@ impl Stack {
 
     /// Without an address again: a new DISCOVER at once. Connections made
     /// before wait for the next address, and time out if it is another one.
-    fn dhcp_again(&mut self) {
+    pub(super) fn dhcp_again(&mut self) {
         let xid = self.random() as u32;
         self.dhcp.start(xid);
         self.bound = false;

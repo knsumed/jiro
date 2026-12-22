@@ -1,5 +1,6 @@
 //! The network: the card (`e1000.rs` for Intel's, `virtio_net.rs` in virtual
-//! machines) and the protocol stack (`kiro::net`).
+//! machines) and the protocol stack (`kiro::net`). A phone or an adapter on
+//! USB (`xhci::net`) takes the card's place while it is plugged in.
 //!
 //! The timer moves frames between them every tick; the network syscalls
 //! start an operation, then sleep a tick at a time until it is done. Both
@@ -26,6 +27,7 @@ use kiro::x509;
 
 use crate::e1000::E1000;
 use crate::virtio_net::VirtioNet;
+use crate::xhci::net as usb;
 use crate::{arch::irq, sched};
 
 /// Connections jiro programs may hold at once: who owns each, and its
@@ -38,6 +40,8 @@ const WAIT_MS: u64 = 20_000;
 pub enum Card {
     Intel(E1000),
     Virtio(VirtioNet),
+    /// On USB: which one, its address and its driver's name.
+    Usb(u32, [u8; 6], &'static str),
 }
 
 impl Card {
@@ -45,6 +49,7 @@ impl Card {
         match self {
             Card::Intel(c) => c.mac(),
             Card::Virtio(c) => c.mac(),
+            Card::Usb(_, mac, _) => *mac,
         }
     }
 
@@ -53,6 +58,7 @@ impl Card {
         match self {
             Card::Intel(c) => c.name(),
             Card::Virtio(_) => "virtio-net",
+            Card::Usb(_, _, name) => name,
         }
     }
 
@@ -60,6 +66,7 @@ impl Card {
         match self {
             Card::Intel(c) => c.receive(f),
             Card::Virtio(c) => c.receive(f),
+            Card::Usb(..) => usb::receive(f),
         }
     }
 
@@ -67,6 +74,7 @@ impl Card {
         match self {
             Card::Intel(c) => c.has_room(),
             Card::Virtio(c) => c.has_room(),
+            Card::Usb(..) => usb::has_room(),
         }
     }
 
@@ -74,11 +82,16 @@ impl Card {
         match self {
             Card::Intel(c) => c.send(frame),
             Card::Virtio(c) => c.send(frame),
+            Card::Usb(..) => usb::send(frame),
         }
     }
 }
 
+/// The card in use, and the PC's own while one on USB is.
 static mut CARD: Option<Card> = None;
+static mut OWN: Option<Card> = None;
+/// The stack is there: from the first card on, also with none left.
+static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
 static mut OWNERS: [u32; SOCKETS] = [0; SOCKETS];
 static mut SOCKS: [Socket; SOCKETS] = [Socket(0); SOCKETS];
@@ -115,9 +128,8 @@ fn card() -> Option<&'static mut Card> {
 
 /// The stack, once a card was found.
 fn stack() -> Option<&'static mut Stack> {
-    card()?;
-    // SAFETY: written by `init` before CARD is set.
-    Some(unsafe { (*addr_of_mut!(STACK)).assume_init_mut() })
+    // SAFETY: written by `start` before READY is set.
+    unsafe { *addr_of_mut!(READY) }.then(|| unsafe { (*addr_of_mut!(STACK)).assume_init_mut() })
 }
 
 fn clock() -> &'static mut (ntp::Choice, ntp::Client, &'static str) {
@@ -206,15 +218,57 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
         Some(c) => Card::Intel(c),
         None => Card::Virtio(VirtioNet::init(frames)?),
     };
-    let mac = e.mac();
-    let name = e.name();
-    let mut seed = [0u8; 32];
-    crate::rng::bytes(&mut seed);
-    unsafe {
-        Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), mac, seed);
-        *addr_of_mut!(CARD) = Some(e);
-    }
+    let (mac, name) = (e.mac(), e.name());
+    start(e);
     Some((name, mac))
+}
+
+/// From now on the stack is on card `c`.
+fn start(c: Card) {
+    match stack() {
+        Some(st) => {
+            st.new_card(c.mac());
+            clock().1.restart(st);
+        }
+        None => {
+            let mut seed = [0u8; 32];
+            crate::rng::bytes(&mut seed);
+            unsafe {
+                Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), c.mac(), seed);
+                *addr_of_mut!(READY) = true;
+            }
+        }
+    }
+    unsafe {
+        *addr_of_mut!(CARD) = Some(c);
+        *addr_of_mut!(SAID) = false;
+    }
+}
+
+/// Takes the network device that was plugged into USB, or lets go of the
+/// one that was taken out.
+fn look() {
+    let used = card().and_then(|c| if let Card::Usb(n, ..) = c { Some(*n) } else { None });
+    let there = usb::card();
+    if used == there.map(|c| c.0) {
+        return;
+    }
+    let mut log = crate::serial::Serial;
+    let (cur, own) = unsafe { (&mut *addr_of_mut!(CARD), &mut *addr_of_mut!(OWN)) };
+    if used.is_none() {
+        *own = cur.take();
+    }
+    *cur = None;
+    let next = there.map(|(n, mac, name)| Card::Usb(n, mac, name)).or_else(|| own.take());
+    let _ = writeln!(log, "network: now {}", next.as_ref().map_or("none", |c| c.name()));
+    match next {
+        Some(c) => start(c),
+        None => {
+            if let Some(st) = stack() {
+                st.new_card([0; 6]);
+            }
+        }
+    }
 }
 
 pub fn present() -> bool {
@@ -257,13 +311,18 @@ const FRAMES_PER_TICK: usize = 64;
 
 /// Every timer tick, and while a syscall waits: frames in, frames out.
 pub fn poll() {
-    let (Some(card), Some(stack)) = (card(), stack()) else { return };
+    look();
+    let Some(stack) = stack() else { return };
+    let mut card = card();
     let now = sched::now_ms();
-    card.receive(|f| {
+    let mut arrived = |f: &[u8]| {
         let head = f.get(..8).map_or(0, |h| u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]));
         crate::rng::stir(head ^ f.len() as u64, true);
         stack.receive(f, now)
-    });
+    };
+    if let Some(card) = card.as_mut() {
+        card.receive(&mut arrived);
+    }
     // Datagrams: the time, or for Linux programs' ports.
     let (choice, client, _) = clock();
     client.step(choice, stack, now);
@@ -281,11 +340,12 @@ pub fn poll() {
     // number of frames per tick; the rest goes at the next one.
     for _ in 0..FRAMES_PER_TICK {
         // A frame the stack made and the card did not take is lost.
-        if !card.has_room() {
+        if card.as_mut().is_some_and(|c| !c.has_room()) {
             break;
         }
+        // With no card left it goes nowhere: what is still open ends.
         let Some(n) = stack.transmit(now, &mut out) else { break };
-        if !card.send(&out[..n]) {
+        if card.as_mut().is_some_and(|c| !c.send(&out[..n])) {
             break;
         }
     }
@@ -349,7 +409,7 @@ fn address(host: &str) -> Result<Ip, Error> {
 
 /// Waits for an address from DHCP (a program started right after boot).
 fn configured() -> Result<(), Error> {
-    if stack().is_none() {
+    if !present() {
         return Err(Error::NoNetwork);
     }
     wait(5000, |s, _| if s.config().is_some() { Poll::Ready(Ok(())) } else { Poll::Pending }, Err(Error::NoNetwork))
@@ -649,10 +709,10 @@ pub fn ping(host: &str) -> Result<u64, Error> {
 
 /// `net_status()`: 1 with an address, 0 still waiting, -1 no card.
 pub fn status() -> i64 {
-    match stack() {
-        None => -1,
-        Some(s) if s.config().is_some() => 1,
-        Some(_) => 0,
+    match config() {
+        _ if !present() => -1,
+        Some(_) => 1,
+        None => 0,
     }
 }
 

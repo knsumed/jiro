@@ -169,9 +169,13 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Accents typed on a French keyboard in jsh (M46)](docs/m46-accents.png)
 
-- **M47** done: **updating jiro without losing files**. When the disk chosen in the installer already has a jiro, the disk step offers to update it, and that is the choice made at the start: no account to make, `/jiro/home`, the account, the settings, the services and the programs the user added stay. jiro's own files are replaced one by one, each written whole beside the old one first, then jiro-boot and kiro. An update stopped halfway (power cut) can be done again from the stick. It does not start if the disk has too little room. Space, or a click on the line, chooses to erase the disk instead, as before.
+- **M47** done: **updating jiro without losing files**. When the disk chosen in the installer already has a jiro, the disk step offers to update it, and that is the choice made at the start: no account to make, `/jiro/home`, the account, the settings, the services and the programs the user added stay. jiro's own files are replaced one by one, each written whole beside the old one first, then jiro-boot and kiro. A service the user deleted does not come back, and a file or a link of the user's where jiro has a folder stays. An update stopped halfway (power cut) can be done again from the stick. It does not start if the disk has too little room, or a jfs of the first version (a power cut could lose its table). Space, or a click on the line, chooses to erase the disk instead, as before.
 
 ![The installer offers to update the jiro on the disk (M47)](docs/m47-update.png)
+
+- **M48** done: **the internet over USB**. A phone that shares its connection over the cable (RNDIS, as most Android phones speak, or NCM, as newer ones do) and USB Ethernet adapters (CDC ECM or NCM, which Realtek's RTL8152 and RTL8153 also speak) take the network card's place as soon as they are plugged in, and it comes back when they are taken out (`kiro/src/usb/net.rs`, `kiro/src/xhci/net.rs`). Not tried on real devices yet: QEMU has one that speaks RNDIS and ECM, and NCM is only checked by the unit tests; an iPhone needs Apple's own way, and is not known.
+
+![jiro on the network of a USB device (M48)](docs/m48-usb-net.png)
 
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
@@ -306,7 +310,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: network cards other than Intel's (e1000, e1000e, igb), such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: network cards other than Intel's (e1000, e1000e, igb) and USB ones, such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 

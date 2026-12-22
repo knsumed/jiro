@@ -1,7 +1,7 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks (mass
 //! storage, `kiro::usb::msc`), up to 64 KiB at a time through pages of
-//! their own. Keyboards, mice and hubs plugged in after boot, into the
+//! their own; and one network device (`net`). Keyboards, mice and hubs plugged in after boot, into the
 //! PC's own ports or a hub's, are taken when the timer sees the port
 //! change (a hub says so on its status change endpoint), and let go of
 //! when unplugged (their slot and pages given back); so are USB disks
@@ -24,6 +24,8 @@ use kiro::usb::ring::{self, Events, Ring, Trb};
 
 use crate::arch::{irq, outb};
 use crate::{mmio, pci, sched};
+
+pub mod net;
 
 const MAX_DEVICES: usize = 8;
 /// Hubs whose ports are watched after boot.
@@ -165,6 +167,7 @@ struct Xhci {
     devices: [Option<Device>; MAX_DEVICES],
     disks: [Option<Disk>; MAX_DISKS],
     hubs: [Option<Hub>; MAX_HUBS],
+    net: Option<net::Net>,
     /// A hub said some of its ports changed.
     hub_event: bool,
     /// Set once boot is done: events for keyboards and mice that come
@@ -369,6 +372,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         devices: [const { None }; MAX_DEVICES],
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
+        net: None,
         hub_event: false,
         running: false,
         polls: 0,
@@ -553,6 +557,29 @@ impl Xhci {
             .is_some_and(|t| t.code() == 1 || t.code() == 13)
     }
 
+    /// Tells the controller of the bulk endpoints, in and out, of the
+    /// device at `at` in `slot`: their context index, packet size and ring.
+    fn bulk_pair(&mut self, at: At, slot: u32, input: u64, into: (u32, u32, &Ring), out: (u32, u32, &Ring)) -> Option<()> {
+        let c = self.ctx;
+        unsafe {
+            core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
+            let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
+            w(4, 1 | 1 << into.0 | 1 << out.0);
+            w(c, at.route | at.speed << 20 | into.0.max(out.0) << 27);
+            w(c + 4, at.root << 16);
+            w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
+            // Bulk IN is type 6, bulk OUT type 2.
+            for (kind, (dci, mps, ring)) in [(6, into), (2, out)] {
+                let e = c * (dci as u64 + 1);
+                w(e + 4, 3 << 1 | kind << 3 | mps << 16);
+                w(e + 8, ring.phys() as u32 | 1);
+                w(e + 12, (ring.phys() >> 32) as u32);
+                w(e + 16, 512);
+            }
+        }
+        self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24)).map(|_| ())
+    }
+
     /// A USB disk in `slot`, configured: its bulk endpoints, then SCSI asks
     /// what it is and how big. Kept if it is a disk of 512-byte sectors.
     #[allow(clippy::too_many_arguments)]
@@ -567,24 +594,7 @@ impl Xhci {
         }
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
-        let c = self.ctx;
-        unsafe {
-            core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
-            let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
-            w(4, 1 | 1 << dci_in | 1 << dci_out);
-            w(c, at.route | at.speed << 20 | dci_in.max(dci_out) << 27);
-            w(c + 4, at.root << 16);
-            w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
-            // Bulk IN is type 6, bulk OUT type 2.
-            for (dci, kind, mps, ring) in [(dci_in, 6, mps_in, &ring_in), (dci_out, 2, mps_out, &ring_out)] {
-                let e = c * (dci as u64 + 1);
-                w(e + 4, 3 << 1 | kind << 3 | mps << 16);
-                w(e + 8, ring.phys() as u32 | 1);
-                w(e + 12, (ring.phys() >> 32) as u32);
-                w(e + 16, 512);
-            }
-        }
-        self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24))?;
+        self.bulk_pair(at, slot, input, (dci_in, mps_in, &ring_in), (dci_out, mps_out, &ring_out))?;
         let mut d = Disk {
             gen: 0,
             slot,
@@ -823,6 +833,9 @@ impl Xhci {
                 *h = None;
             }
         }
+        if self.net.as_ref().is_some_and(|n| n.slot == slot) {
+            self.net = None;
+        }
         let done = self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24)).is_some();
         // A slot the controller still has keeps its context where it was.
         if done {
@@ -945,7 +958,15 @@ impl Xhci {
             return None;
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
-        let (config, iface) = hub::interface(desc)?;
+        let mut lan = usb::net::find(desc);
+        let known = hub::interface(desc);
+        if lan.is_none() && known.is_none() {
+            lan = self.find_net(&mut ep0, slot, buf);
+        }
+        if let Some(f) = lan {
+            return self.net(frames, at, slot, f, input, ep0, buf);
+        }
+        let (config, iface) = known?;
         if !self.control(&mut ep0, slot, setup(0, 9, config as u16, 0, 0), None) {
             return None;
         }
@@ -1270,6 +1291,10 @@ impl Xhci {
                 h.dead = true;
                 self.hub_event = true;
             }
+            return false;
+        }
+        if let Some(n) = self.net.as_mut().filter(|n| n.slot == t.slot()) {
+            n.handle(t);
             return false;
         }
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {

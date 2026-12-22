@@ -319,7 +319,6 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             None => "",
         },
         sound: has_sound,
-        network: net.map_or("", |(name, _)| name),
         disk: match mounted {
             disk::Mounted::Disk => on.map_or("?", |b| b.name()),
             disk::Mounted::Partition => match on.map(|b| b.name()) {

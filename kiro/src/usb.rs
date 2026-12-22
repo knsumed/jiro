@@ -4,6 +4,7 @@ pub mod hid;
 pub mod hotplug;
 pub mod hub;
 pub mod msc;
+pub mod net;
 pub mod ring;
 
 #[cfg(test)]

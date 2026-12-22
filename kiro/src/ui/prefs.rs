@@ -36,8 +36,6 @@ pub struct Hardware {
     /// The disk's driver ("ATA", "AHCI", "NVMe"); "" with no disk.
     pub disk_driver: &'static str,
     pub sound: bool,
-    /// The network card's driver, "" for none.
-    pub network: &'static str,
     /// Where the files are: "sata0", "nvme0, partition 2", "in memory".
     pub disk: &'static str,
     /// The account's name ("" with none).
@@ -45,7 +43,7 @@ pub struct Hardware {
 }
 
 static mut HARDWARE: Hardware =
-    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, disk_driver: "", sound: false, network: "", disk: "in memory", user: Name::EMPTY };
+    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, disk_driver: "", sound: false, disk: "in memory", user: Name::EMPTY };
 
 /// Called once at boot, when the devices are known.
 pub fn set_hardware(h: Hardware) {
@@ -263,6 +261,7 @@ fn find_pictures(ui: &mut Ui) {
 
 /// The drivers page's rows.
 fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
+    let network = crate::netdev::driver();
     [
         ("display", if h.gop { "GOP framebuffer" } else { "Bochs display" }, true),
         ("keyboard", if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
@@ -270,7 +269,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         ("usb", "xHCI", h.usb),
         ("disk", if h.disk_driver.is_empty() { "ATA" } else { h.disk_driver }, !h.disk_driver.is_empty()),
         ("sound", sound::name().unwrap_or("HD Audio"), h.sound),
-        ("network", if h.network.is_empty() { "e1000" } else { h.network }, !h.network.is_empty()),
+        ("network", if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
         ("nvidia gpu", "", false),
         ("wi-fi", "", false),
         ("bluetooth", "", false),

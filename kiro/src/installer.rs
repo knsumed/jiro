@@ -417,7 +417,7 @@ impl Installer {
                 self.choose((self.chosen + self.n_targets - 1) % self.n_targets);
                 Action::None
             }
-            (Step::Disk, Key::Char(' ')) => {
+            (Step::Disk, Key::Char(' ')) if self.target().is_some_and(|t| t.jiro) => {
                 self.keep = !self.keep;
                 Action::None
             }
@@ -506,7 +506,7 @@ impl Installer {
             if let Some(k) = (0..self.n_targets).find(|&k| disk_row(k).contains(x, y)) {
                 self.choose(k);
             }
-            if keep_box(self.n_targets).contains(x, y) {
+            if self.target().is_some_and(|t| t.jiro) && keep_box(self.n_targets).contains(x, y) {
                 self.keep = !self.keep;
             }
         }

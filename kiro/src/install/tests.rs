@@ -273,6 +273,41 @@ fn an_update_keeps_what_is_the_users() {
     assert!(esp.windows(SECTOR).step_by(SECTOR).any(|w| w == &new[..SECTOR]));
 }
 
+/// What the user put where jiro has something else stays, and does not
+/// stop the update.
+#[test]
+fn an_update_goes_round_what_is_in_its_way() {
+    let (disk, mut src) = before_an_update();
+    for f in ["/jiro/linux/lib", "/jiro/linux/lib/sub", "/jiro/linux/opt", "/jiro/linux/etc", "/jiro/system/services", "/jiro/linux/z"] {
+        src.make_folder(f).unwrap();
+    }
+    for f in ["/jiro/linux/lib/sub/x", "/jiro/linux/opt/y", "/jiro/linux/etc/passwd", "/jiro/linux/etc/other", "/jiro/system/services/clock.txt", "/jiro/linux/z/last"] {
+        src.write(f, b"jiro's").unwrap();
+    }
+    let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+    for f in ["/jiro/linux", "/jiro/linux/usr", "/jiro/linux/etc", "/jiro/system/services", "/jiro/system/programs/new.jx"] {
+        v.make_folder(f).unwrap();
+    }
+    v.make_link("/jiro/linux/lib", b"usr").unwrap();
+    for f in ["/jiro/linux/opt", "/jiro/linux/bin", "/jiro/linux/etc/passwd"] {
+        v.write(f, b"mine").unwrap();
+    }
+    let mut job = Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).unwrap();
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    assert_eq!(job.progress().0, job.progress().1);
+    let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+    all_is_kept(&mut v);
+    for f in ["/jiro/linux/opt", "/jiro/linux/bin", "/jiro/linux/etc/passwd"] {
+        assert_eq!(read_all(&mut v, f), b"mine", "{f}");
+    }
+    assert_eq!(read_all(&mut v, "/jiro/linux/lib"), b"usr");
+    for f in ["/jiro/linux/etc/other", "/jiro/linux/z/last"] {
+        assert_eq!(read_all(&mut v, f), b"jiro's", "{f}");
+    }
+    assert!(v.info("/jiro/system/services/clock.txt").is_err(), "a service the user deleted");
+    assert_eq!(v.info("/jiro/system/programs/new.jx").unwrap().kind, Kind::Folder);
+}
+
 #[test]
 fn an_update_stopped_anywhere_can_be_done_again() {
     for stop in 0..60 {

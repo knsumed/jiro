@@ -166,6 +166,15 @@ impl Stack {
         self.ping_id = self.random() as u16;
     }
 
+    /// Another card, with address `mac`: DHCP starts again on it. The
+    /// connections there are stay, and end on their own if the other side
+    /// no longer knows them.
+    pub fn new_card(&mut self, mac: Mac) {
+        self.mac = mac;
+        self.reply_len = 0;
+        self.dhcp_again();
+    }
+
     /// The address DHCP gave us, once it has.
     pub fn config(&self) -> Option<Config> {
         self.bound.then_some(self.cfg)

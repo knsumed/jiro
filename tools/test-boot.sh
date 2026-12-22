@@ -1831,6 +1831,34 @@ for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net; do
 done
 kill "$web" 2>/dev/null
 
+# usb-net: a network device on USB (QEMU's speaks RNDIS, as Android phones
+# do) plugged in while an e1000 is in use, on another network: it takes its
+# place, pages come through it, and the e1000 is back once it is out.
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+mkdir -p build/usb-net-web && cp tests/net/hello.txt build/usb-net-web/
+head -c 3000000 /dev/zero | tr '\0' 'j' > build/usb-net-web/big.txt
+python3 -m http.server "$port" --bind 127.0.0.1 --directory build/usb-net-web >/dev/null 2>&1 &
+web=$!
+sleep 1
+# shellcheck disable=SC2046
+BOOT_WAIT=4 BOOT_EXTRA="-netdev user,id=n1 -device e1000,netdev=n1 -netdev user,id=n2,net=10.0.3.0/24 -device qemu-xhci,id=xhci" \
+  boot build/jiro.img usb-net $(keys "net") pause1 \
+  mon:device_add:usb-net,bus=xhci.0,port=1,netdev=n2,id=u1 pause6 $(keys "net" "run ping 10.0.3.2") pause4 shot:usb-net-jyu \
+  $(keys "run get http://10.0.3.2:$port/hello.txt" "run get http://10.0.3.2:$port/big.txt big.txt") pause10 \
+  mon:device_del:u1 pause4 $(keys "run get http://10.0.2.2:$port/hello.txt back.txt" "net")
+kill "$web" 2>/dev/null
+serial_has usb-net "network: e1000, "
+serial_has usb-net "network: now USB (RNDIS)"
+serial_has usb-net "network: 10.0.3.15, gateway 10.0.3.2, dns 10.0.3.3"
+serial_has usb-net "4 of 4 answered"
+serial_has usb-net "hello from the host"
+serial_has usb-net "3000000 bytes saved in big.txt"
+serial_has usb-net "network: now e1000"
+serial_has usb-net "bytes saved in back.txt"
+if [ "$(grep -c "address: 10.0.2.15" build/usb-net.serial)" = 2 ]; then echo "PASS [usb-net] the first card is back"
+else echo "FAIL [usb-net] the first card is not back"; ok=0; fi
+if grep -q "kiro panic" build/usb-net.serial; then echo "FAIL [usb-net] unexpected panic"; ok=0; fi
+
 # net-clock: a PC whose clock says 2020 takes the time from a server on the
 # host (clock.txt), once believed and once not (2019, before kiro was made).
 rm -rf build/clock-root && cp -r build/root build/clock-root

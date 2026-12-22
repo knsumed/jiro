@@ -1,0 +1,399 @@
+//! Network devices on USB: a phone that shares its connection (RNDIS on
+//! Android, NCM on newer ones) and USB Ethernet adapters (CDC ECM or NCM).
+//! What a configuration descriptor says of them, RNDIS's messages, and how
+//! frames are wrapped in bulk transfers; the transfers are in the bin.
+
+use crate::net::Mac;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// One frame a transfer, as it is.
+    Ecm,
+    /// Frames in a block with a table of where they are.
+    Ncm,
+    /// Microsoft's: each frame after a header of 44 bytes.
+    Rndis,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Ecm => "USB (ECM)",
+            Kind::Ncm => "USB (NCM)",
+            Kind::Rndis => "USB (RNDIS)",
+        }
+    }
+}
+
+/// A network device in a configuration: the configuration's value, its
+/// control interface, its data interface and the setting of it with the
+/// endpoints (number, packet size), and the string with its address (0:
+/// none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub kind: Kind,
+    pub config: u8,
+    pub control: u8,
+    pub data: u8,
+    pub setting: u8,
+    pub mac: u8,
+    pub bulk_in: (u8, u32),
+    pub bulk_out: (u8, u32),
+}
+
+/// The first network device kiro knows in configuration descriptor `desc`.
+pub fn find(desc: &[u8]) -> Option<Found> {
+    if desc.len() < 9 || desc[1] != 2 {
+        return None;
+    }
+    let total = (desc[2] as usize | (desc[3] as usize) << 8).min(desc.len());
+    let (mut control, mut mac) = (None, 0);
+    // The data interface being read, with its endpoints.
+    let mut data: Option<(u8, u8)> = None;
+    let (mut into, mut out) = (None, None);
+    let mut at = 0;
+    while at + 2 <= total {
+        let len = desc[at] as usize;
+        if len < 2 || at + len > total {
+            break;
+        }
+        let d = &desc[at..at + len];
+        match d[1] {
+            4 if len >= 9 => {
+                (into, out, data) = (None, None, None);
+                match (d[5], d[6], d[7]) {
+                    (2, 6, _) => (control, mac) = (Some((Kind::Ecm, d[2])), 0),
+                    (2, 0x0D, _) => (control, mac) = (Some((Kind::Ncm, d[2])), 0),
+                    (2, 2, 0xFF) | (0xE0, 1, 3) | (0xEF, 4, 1) => (control, mac) = (Some((Kind::Rndis, d[2])), 0),
+                    (0x0A, _, _) if control.is_some() => data = Some((d[2], d[3])),
+                    _ => control = None,
+                }
+            }
+            // The Ethernet descriptor of CDC.
+            0x24 if len >= 4 && d[2] == 0x0F => mac = d[3],
+            5 if len >= 7 && d[3] & 3 == 2 && d[2] & 0xF != 0 => {
+                let e = (d[2] & 0xF, (d[4] as u32 | (d[5] as u32) << 8) & 0x7FF);
+                if e.1 > 0 {
+                    if d[2] & 0x80 != 0 { into = into.or(Some(e)) } else { out = out.or(Some(e)) }
+                }
+            }
+            _ => {}
+        }
+        if let (Some((kind, control)), Some((data, setting)), Some(bulk_in), Some(bulk_out)) = (control, data, into, out) {
+            return Some(Found { kind, config: desc[5], control, data, setting, mac, bulk_in, bulk_out });
+        }
+        at += len;
+    }
+    None
+}
+
+/// An address a card may have.
+pub fn good(m: Mac) -> Option<Mac> {
+    (m != [0; 6] && m[0] & 1 == 0).then_some(m)
+}
+
+/// The address in string descriptor `d`: 12 hex digits in UTF-16.
+pub fn mac(d: &[u8]) -> Option<Mac> {
+    if d.len() < 26 || d[0] < 26 || d[1] != 3 {
+        return None;
+    }
+    let mut m = [0; 6];
+    for (i, c) in d[2..26].chunks(2).enumerate() {
+        let v = (c[0] as char).to_digit(16).filter(|_| c[1] == 0)?;
+        m[i / 2] = m[i / 2] << 4 | v as u8;
+    }
+    good(m)
+}
+
+/// Bytes in one transfer, either way: a frame and what goes with it.
+pub const BUF: usize = 2048;
+
+fn le32(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn le16(b: &[u8], at: usize) -> Option<usize> {
+    Some(u16::from_le_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize)
+}
+
+/// RNDIS's control messages: what is asked, and the answer to it.
+pub mod rndis {
+    use super::{le32, Mac, BUF};
+
+    pub const INIT: u32 = 2;
+    pub const QUERY: u32 = 4;
+    pub const SET: u32 = 5;
+    const DONE: u32 = 0x8000_0000;
+    const PERMANENT_ADDRESS: u32 = 0x0101_0101;
+    const PACKET_FILTER: u32 = 0x0001_010E;
+    /// Frames for this card, for all, and for groups.
+    pub const FILTER: u32 = 0xD;
+
+    /// Message `kind` in `b`: its length.
+    pub fn ask(kind: u32, b: &mut [u8; 76]) -> usize {
+        b.fill(0);
+        // Its number is its kind: they are asked one at a time. What is
+        // asked for has 48 empty bytes, as from Windows: some want them.
+        let (words, n): ([u32; 8], usize) = match kind {
+            INIT => ([INIT, 24, kind, 1, 0, BUF as u32, 0, 0], 24),
+            QUERY => ([QUERY, 76, kind, PERMANENT_ADDRESS, 48, 20, 0, 0], 76),
+            _ => ([SET, 32, kind, PACKET_FILTER, 4, 20, 0, FILTER], 32),
+        };
+        for (to, w) in b.chunks_mut(4).zip(words) {
+            to.copy_from_slice(&w.to_le_bytes());
+        }
+        n
+    }
+
+    /// Whether `b` answers message `kind`, and that all went well.
+    pub fn answer(kind: u32, b: &[u8]) -> Option<bool> {
+        (le32(b, 0)? == kind | DONE && le32(b, 8)? == kind).then_some(le32(b, 12)? == 0)
+    }
+
+    /// The address in the answer to `QUERY`.
+    pub fn mac(b: &[u8]) -> Option<Mac> {
+        if le32(b, 16)? < 6 {
+            return None;
+        }
+        let at = (le32(b, 20)? as usize).checked_add(8)?;
+        super::good(b.get(at..at.checked_add(6)?)?.try_into().ok()?)
+    }
+}
+
+/// How an NCM device wants the blocks it gets: what the table's place is a
+/// multiple of, and what is left of a frame's place divided by `divisor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    table: usize,
+    divisor: usize,
+    left: usize,
+}
+
+impl Layout {
+    pub const PLAIN: Layout = Layout { table: 4, divisor: 4, left: 0 };
+
+    /// From the answer to GET_NTB_PARAMETERS. None if a frame does not fit
+    /// that way in what kiro sends.
+    pub fn new(b: &[u8]) -> Option<Layout> {
+        let (max, divisor, left, table) = (le32(b, 16)? as usize, le16(b, 20)?, le16(b, 22)?, le16(b, 24)?);
+        let l = Layout { table: table.max(4), divisor: divisor.max(1), left: left % divisor.max(1) };
+        (l.table.is_power_of_two() && l.frame() + 1514 < max.min(BUF)).then_some(l)
+    }
+
+    fn table(&self) -> usize {
+        12usize.next_multiple_of(self.table)
+    }
+
+    fn frame(&self) -> usize {
+        let after = self.table() + 16;
+        after + (self.left + self.divisor - after % self.divisor) % self.divisor
+    }
+}
+
+/// Puts `frame` in `out` as the device wants it; `n` counts them. How
+/// many bytes to send: never a whole number of packets of `mps`, so that
+/// the device sees the end of it.
+pub fn wrap(kind: Kind, layout: Layout, n: u16, mps: u32, frame: &[u8], out: &mut [u8; BUF]) -> Option<usize> {
+    let at = match kind {
+        Kind::Ecm => 0,
+        Kind::Rndis => 44,
+        Kind::Ncm => layout.frame(),
+    };
+    let end = at + frame.len();
+    // One more for the byte below.
+    if end >= BUF || frame.is_empty() {
+        return None;
+    }
+    out[..at].fill(0);
+    out[at..end].copy_from_slice(frame);
+    let mut put = |at: usize, b: &[u8]| out[at..at + b.len()].copy_from_slice(b);
+    match kind {
+        Kind::Ecm => {}
+        Kind::Rndis => {
+            for (i, w) in [1, end as u32, 36, frame.len() as u32].into_iter().enumerate() {
+                put(4 * i, &w.to_le_bytes());
+            }
+        }
+        Kind::Ncm => {
+            let t = layout.table();
+            put(0, b"NCMH");
+            put(t, b"NCM0");
+            for (at, v) in [(4, 12), (6, n as usize), (8, end), (10, t), (t + 4, 16), (t + 8, at), (t + 10, frame.len())] {
+                put(at, &(v as u16).to_le_bytes());
+            }
+        }
+    }
+    out[end] = 0;
+    Some(end + (end % mps.max(1) as usize == 0) as usize)
+}
+
+/// Calls `f` with each frame of transfer `b`.
+pub fn unwrap(kind: Kind, b: &[u8], f: &mut dyn FnMut(&[u8])) {
+    // Nothing on a wire is shorter than its two addresses and its type.
+    let mut frame = |r: Option<&[u8]>| {
+        if let Some(r) = r.filter(|r| r.len() >= 14) {
+            f(r);
+        }
+    };
+    match kind {
+        Kind::Ecm => frame(Some(b)),
+        Kind::Rndis => {
+            let mut rest = b;
+            while let (Some(1), Some(len), Some(at), Some(n)) = (le32(rest, 0), le32(rest, 4), le32(rest, 8), le32(rest, 12)) {
+                let len = len as usize;
+                if len < 44 || len > rest.len() {
+                    break;
+                }
+                let at = (at as usize).saturating_add(8);
+                frame(rest[..len].get(at..at.saturating_add(n as usize)));
+                rest = &rest[len..];
+            }
+        }
+        Kind::Ncm => {
+            if !b.starts_with(b"NCMH") {
+                return;
+            }
+            let mut table = le16(b, 10).unwrap_or(0);
+            // Tables are few; one that leads back to itself ends here.
+            for _ in 0..4 {
+                let sum = match b.get(table..table + 4) {
+                    Some(b"NCM0") if table != 0 => 0,
+                    // Each frame is followed by its CRC.
+                    Some(b"NCM1") => 4,
+                    _ => return,
+                };
+                let entries = le16(b, table + 4).unwrap_or(0).saturating_sub(8) / 4;
+                for i in 0..entries.min(BUF / 14) {
+                    match (le16(b, table + 8 + 4 * i), le16(b, table + 10 + 4 * i)) {
+                        (Some(at), Some(n)) if at != 0 && n > sum => frame(b.get(at..at + n - sum)),
+                        _ => break,
+                    }
+                }
+                table = le16(b, table + 6).unwrap_or(0);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface(n: u8, setting: u8, class: [u8; 3]) -> Vec<u8> {
+        vec![9, 4, n, setting, 2, class[0], class[1], class[2], 0]
+    }
+
+    fn config(value: u8, parts: &[Vec<u8>]) -> Vec<u8> {
+        let mut d = vec![9, 2, 0, 0, 2, value, 0, 0x80, 50];
+        parts.iter().for_each(|p| d.extend(p));
+        let n = d.len() as u16;
+        d[2..4].copy_from_slice(&n.to_le_bytes());
+        d
+    }
+
+    const IN: [u8; 7] = [7, 5, 0x82, 2, 0, 2, 0];
+    const OUT: [u8; 7] = [7, 5, 0x03, 2, 0, 2, 0];
+    const NOTICE: [u8; 7] = [7, 5, 0x81, 3, 16, 0, 9];
+    const ETHER: [u8; 13] = [13, 0x24, 0x0F, 5, 0, 0, 0, 0, 0xEA, 5, 0, 0, 0];
+
+    #[test]
+    fn finds_phones_and_adapters() {
+        // An Android phone: RNDIS, then its debugging interface.
+        let phone = config(1, &[iface(0, 0, [0xE0, 1, 3]), NOTICE.into(), iface(1, 0, [10, 0, 0]), IN.into(), OUT.into(), iface(2, 0, [255, 66, 1]), OUT.into()]);
+        let want = Found { kind: Kind::Rndis, config: 1, control: 0, data: 1, setting: 0, mac: 0, bulk_in: (2, 512), bulk_out: (3, 512) };
+        assert_eq!(find(&phone), Some(want));
+        // Adapters: endpoints only in setting 1 of the data interface.
+        for (sub, kind) in [(6, Kind::Ecm), (13, Kind::Ncm)] {
+            let d = config(2, &[iface(4, 0, [2, sub, 0]), ETHER.into(), NOTICE.into(), iface(5, 0, [10, 0, 1]), iface(5, 1, [10, 0, 1]), IN.into(), OUT.into()]);
+            assert_eq!(find(&d), Some(Found { kind, config: 2, control: 4, data: 5, setting: 1, mac: 5, ..want }));
+        }
+        // A disk, a serial port, and a phone's descriptor cut anywhere.
+        assert_eq!(find(&config(1, &[iface(0, 0, [8, 6, 0x50]), IN.into(), OUT.into()])), None);
+        assert_eq!(find(&config(1, &[iface(0, 0, [2, 2, 1]), iface(1, 0, [10, 0, 0]), IN.into(), OUT.into()])), None);
+        for n in 0..phone.len() {
+            let _ = find(&phone[..n]);
+        }
+    }
+
+    #[test]
+    fn addresses() {
+        let text = |s: &str| {
+            let mut d = vec![2 + 2 * s.len() as u8, 3];
+            s.bytes().for_each(|b| d.extend([b, 0]));
+            d
+        };
+        assert_eq!(mac(&text("5254001234aB")), Some([0x52, 0x54, 0, 0x12, 0x34, 0xAB]));
+        for bad in ["5254001234a", "5254001234ag", "000000000000", "01005e000001", ""] {
+            assert_eq!(mac(&text(bad)), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn rndis_answers() {
+        let mut b = [0; 76];
+        assert_eq!((rndis::ask(rndis::INIT, &mut b), &b[..4]), (24, &[2, 0, 0, 0][..]));
+        let words = |w: &[u32]| w.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>();
+        let mut a = words(&[0x8000_0004, 30, 4, 0, 6, 16]);
+        a.extend([2, 1, 2, 3, 4, 5]);
+        assert_eq!(rndis::answer(rndis::QUERY, &a), Some(true));
+        assert_eq!(rndis::answer(rndis::SET, &a), None);
+        assert_eq!(rndis::mac(&a), Some([2, 1, 2, 3, 4, 5]));
+        assert_eq!(rndis::mac(&words(&[0x8000_0004, 30, 4, 0, 6, u32::MAX])), None);
+        assert_eq!(rndis::answer(rndis::INIT, &[0; 4]), None);
+    }
+
+    #[test]
+    fn frames_go_and_come_back() {
+        let odd = Layout::new(&{
+            let mut p = [0; 28];
+            p[16..20].copy_from_slice(&16384u32.to_le_bytes());
+            p[20..26].copy_from_slice(&[32, 0, 2, 0, 8, 0]);
+            p
+        })
+        .unwrap();
+        assert_eq!(odd.frame() % 32, 2);
+        for kind in [Kind::Ecm, Kind::Ncm, Kind::Rndis] {
+            for layout in [Layout::PLAIN, odd] {
+                for len in [14, 60, 64, 468, 512, 1514] {
+                    let frame: Vec<u8> = (0..len).map(|i| i as u8).collect();
+                    let mut out = [0xAA; BUF];
+                    let n = wrap(kind, layout, 7, 512, &frame, &mut out).unwrap();
+                    assert_ne!(n % 512, 0, "a short packet ends it");
+                    let mut got = vec![];
+                    unwrap(kind, &out[..n], &mut |f| got.push(f.to_vec()));
+                    assert_eq!(got.len(), 1);
+                    assert!(got[0].starts_with(&frame) && got[0].len() <= len + 1, "{kind:?} {len}");
+                }
+                assert_eq!(wrap(kind, layout, 0, 512, &[0; BUF], &mut [0; BUF]), None);
+            }
+        }
+        assert_eq!(Layout::new(&[0; 28]), None, "no room for a frame");
+        assert_eq!(Layout::new(&[0; 10]), None);
+    }
+
+    /// Whatever a device sends: nothing outside the transfer is read, and
+    /// it ends.
+    #[test]
+    fn hostile_transfers() {
+        let mut out = [0; BUF];
+        let mut x = 1u32;
+        for kind in [Kind::Ecm, Kind::Ncm, Kind::Rndis] {
+            for _ in 0..20_000 {
+                let n = wrap(kind, Layout::PLAIN, 0, 512, &[1; 100], &mut out).unwrap();
+                for _ in 0..3 {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    out[(x >> 8) as usize % 48] = (x >> 24) as u8;
+                }
+                let mut frames = 0;
+                unwrap(kind, &out[..n - (x as usize >> 4) % 90], &mut |_| frames += 1);
+                assert!(frames < 1000);
+            }
+        }
+        // A table that leads to itself.
+        wrap(Kind::Ncm, Layout::PLAIN, 0, 512, &[1; 100], &mut out).unwrap();
+        out[18] = 12;
+        let mut frames = 0;
+        unwrap(Kind::Ncm, &out, &mut |_| frames += 1);
+        assert_eq!(frames, 4);
+    }
+}

@@ -65,6 +65,9 @@ pub enum Refused {
     BootFilesTooBig,
     /// An update of a disk with no jiro kiro can read.
     NoJiro,
+    /// An update of a jfs 1: it writes its whole table in place, where a
+    /// power cut could lose every file.
+    OldJfs,
     /// Not enough room beside the user's files for an update.
     NoRoom,
 }
@@ -141,6 +144,14 @@ impl Walk {
         }
         None
     }
+
+    /// Leaves out what is in the folder `next` just gave.
+    fn skip(&mut self) {
+        if self.folder[..self.folder_len] == self.item[..self.item_len] {
+            self.depth -= 1;
+            self.folder_len = self.item[..self.item_len].iter().rposition(|&b| b == b'/').unwrap_or(0);
+        }
+    }
 }
 
 fn skipped(path: &str) -> bool {
@@ -151,10 +162,24 @@ fn skipped(path: &str) -> bool {
 /// settings and services `v` has.
 fn updated<T: Disk>(path: &str, v: &Volume<T>) -> bool {
     let Some(name) = path.strip_prefix("/jiro/system/") else {
-        return path.starts_with("/jiro/linux/") || path == "/jiro/linux";
+        let users = matches!(path, "/jiro/linux/etc/passwd" | "/jiro/linux/etc/group") && v.info(path).is_ok();
+        return (path.starts_with("/jiro/linux/") || path == "/jiro/linux") && !users;
     };
-    let setting = name.starts_with("services/") || name.ends_with(".txt") && !name.contains('/') && !matches!(name, "about.txt" | "version.txt");
+    // One the user deleted does not come back.
+    if name.starts_with("services/") {
+        return v.info("/jiro/system/services").is_err();
+    }
+    let setting = name.ends_with(".txt") && !name.contains('/') && !matches!(name, "about.txt" | "version.txt");
     !skipped(path) && !(setting && v.info(path).is_ok())
+}
+
+/// Whether `v` has something of the user's where jiro has a `kind`: a file
+/// for a folder, say. It stays.
+fn in_the_way<T: Disk>(path: &str, kind: Kind, v: &Volume<T>) -> bool {
+    v.info(path).is_ok_and(|i| match kind {
+        Kind::File => i.kind == Kind::Folder,
+        _ => i.kind != kind,
+    })
 }
 
 /// The sizes of jiro-boot and kiro in `src`.
@@ -259,29 +284,42 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
             return Err(Refused::NoJiro);
         }
+        if v.version() == 1 {
+            return Err(Refused::OldJfs);
+        }
         // Left by an update stopped halfway.
         let _ = v.delete(PART);
         let esp_end = esp::used(&files);
         let (mut total, mut files_total) = (esp_end as u64, 0);
         // Room for what grows, and for the biggest file beside the old one.
-        let (mut more, mut biggest) = (0, 0);
+        let (mut more, mut biggest, mut new) = (0, 0, 0);
         let mut w = Walk::new();
         while let Some(kind) = w.next(src) {
             let p = w.item();
             if !updated(p, &v) {
                 continue;
             }
+            if in_the_way(p, kind, &v) {
+                w.skip();
+                continue;
+            }
             total += 1;
+            new += v.info(p).is_err() as usize;
             if kind == Kind::File {
                 let n = src.info(p).map_or(0, |i| sectors_of(i.size));
                 total += n;
                 more += n.saturating_sub(v.info(p).map_or(0, |i| sectors_of(i.size)));
                 biggest = n.max(biggest);
                 files_total += 1;
+            } else if kind == Kind::Link {
+                more += 1;
             }
         }
+        // shortcut: free sectors that are not in a row count too, so on a
+        // disk in many pieces it can still stop, and say the disk is full.
         let u = v.usage();
-        if more + biggest > (u.sectors - u.used) as u64 {
+        let entries = (u.files + u.folders) as usize + new + 1;
+        if more + biggest > (u.sectors - u.used) as u64 || entries > jfs::MAX_ENTRIES {
             return Err(Refused::NoRoom);
         }
         Ok(Job {
@@ -407,8 +445,15 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             return Ok(());
         }
         let next = self.walk.next(src);
-        if update && next.is_some() && !updated(self.walk.item(), v) {
-            return Ok(());
+        if let (true, Some(kind)) = (update, next) {
+            let p = self.walk.item();
+            if !updated(p, v) {
+                return Ok(());
+            }
+            if in_the_way(p, kind, v) {
+                self.walk.skip();
+                return Ok(());
+            }
         }
         match next {
             None if update => {
@@ -428,13 +473,8 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                 let path = self.walk.item();
                 let mut to = [0u8; jfs::MAX_PATH];
                 let n = src.read(path, 0, &mut to).map_err(why)?;
-                if update {
-                    // Not over a folder of the user's.
-                    match v.info(path) {
-                        Ok(i) if i.kind == Kind::Folder => return Ok(()),
-                        Ok(_) => v.delete(path).map_err(why)?,
-                        Err(_) => {}
-                    }
+                if update && v.info(path).is_ok() {
+                    v.delete(path).map_err(why)?;
                 }
                 v.make_link(path, &to[..n]).map_err(why)?;
                 self.done += 1;
@@ -469,7 +509,6 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
 /// The file of an update, now whole, becomes `path`.
 fn in_place<T: Disk>(v: &mut Volume<T>, path: &str) -> Result<(), &'static str> {
     match v.info(path) {
-        Ok(i) if i.kind == Kind::Folder => v.delete(PART),
         Ok(_) => v.replace(PART, path),
         Err(_) => v.rename(PART, path),
     }
