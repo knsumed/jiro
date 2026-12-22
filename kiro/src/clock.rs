@@ -37,6 +37,13 @@ pub fn from_cmos(regs: [u8; 6], status_b: u8) -> DateTime {
     }
 }
 
+/// How much to add to `ticks` (the time counted from the timer) so it is
+/// not behind the CMOS clock, given what is added now, all in ms: never
+/// less than now, so the time does not go back.
+pub fn ahead(now: u64, ticks: u64, cmos: u64) -> u64 {
+    now.max(cmos.saturating_sub(ticks))
+}
+
 fn two(out: &mut [u8], v: u8) {
     out[0] = b'0' + v / 10 % 10;
     out[1] = b'0' + v % 10;
@@ -86,6 +93,15 @@ mod tests {
         let t = from_cmos([5, 7, 9, 1, 2, 3], 0x06);
         assert_eq!(&t.time(), b"09:07");
         assert_eq!(&t.date(), b"2003-02-01");
+    }
+
+    #[test]
+    fn the_time_catches_up_and_never_goes_back() {
+        assert_eq!(ahead(0, 10_400, 10_000), 0, "the CMOS clock counts whole seconds");
+        assert_eq!(ahead(0, 70_000, 71_000), 1000, "a second of ticks lost");
+        assert_eq!(ahead(1000, 130_000, 130_500), 1000, "less behind now: stays");
+        assert_eq!(ahead(1000, 190_000, 193_000), 3000);
+        assert_eq!(ahead(3000, 250_000, 0), 3000, "a CMOS clock set back changes nothing");
     }
 
     #[test]

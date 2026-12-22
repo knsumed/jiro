@@ -1470,14 +1470,6 @@ impl UsbDisk {
         Ok(())
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8; msc::SECTOR as usize]) -> Result<(), IoError> {
-        self.read_many(lba, buf)
-    }
-
-    pub fn write(&self, lba: u32, buf: &[u8; msc::SECTOR as usize]) -> Result<(), IoError> {
-        self.write_many(lba, buf)
-    }
-
     /// Reads the sectors from `lba` on into `buf` (whole sectors), `MANY`
     /// bytes a command.
     pub fn read_many(&self, mut lba: u32, buf: &mut [u8]) -> Result<(), IoError> {

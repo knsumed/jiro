@@ -23,6 +23,9 @@ pub struct FrameAllocator {
     total: u64,
     /// Memory above kiro's identity map, for programs' pages only.
     high: Option<High>,
+    /// By frame number: how many programs hold the frame besides the first
+    /// (`fork` shares pages until one writes). Empty: no frame is shared.
+    shares: &'static mut [u8],
 }
 
 /// Frames kiro reaches at `frame + offset` (its map of all memory), not
@@ -96,6 +99,7 @@ impl FrameAllocator {
             freed_count: 0,
             total: 0,
             high: None,
+            shares: &mut [],
         };
 
         // 1. Usable entries, clipped to the floor and aligned inward.
@@ -182,12 +186,13 @@ impl FrameAllocator {
         None
     }
 
-    /// `n` frames in a row (for kernel stacks), from memory never handed out
-    /// before. The end of a range too short for them is given back frame by
-    /// frame. When no range can hold them, nothing is taken.
+    /// `n` frames in a row (for kernel stacks), from the ranges, or from
+    /// freed frames gathered into ranges again when those are used up. The
+    /// end of a range too short for them is given back frame by frame. When
+    /// no range can hold them, nothing is taken.
     pub fn alloc_contiguous(&mut self, n: u64) -> Option<u64> {
         let size = n.checked_mul(PAGE)?;
-        if !self.fits(size) {
+        if !self.fits(size) && !(n > 0 && n <= self.free_count() && gather::with_map(|map| self.gather(n, map))) {
             return None;
         }
         while self.cur < self.count {
@@ -208,6 +213,43 @@ impl FrameAllocator {
             }
         }
         None
+    }
+
+    /// Makes the ranges anew from every free frame: the runs of at least
+    /// `n` frames (the first `MAX_RANGES`); the others go on the free list.
+    /// False if there is no such run. `map`: a bit for each frame, all 0 and
+    /// left so.
+    fn gather(&mut self, n: u64, map: &mut [u64]) -> bool {
+        let bits = map.len() as u64 * 64;
+        if self.ranges[..self.count].iter().any(|r| r.1 / PAGE > bits) {
+            return false;
+        }
+        while let Some(f) = self.alloc() {
+            map[(f / PAGE / 64) as usize] |= 1 << (f / PAGE % 64);
+        }
+        (self.count, self.cur) = (0, 0);
+        let is_free = |map: &[u64], f: u64| f < bits && map[(f / 64) as usize] & 1 << (f % 64) != 0;
+        let mut at = 0;
+        while at < bits {
+            if map[(at / 64) as usize] == 0 {
+                at = (at / 64 + 1) * 64;
+                continue;
+            }
+            let start = at;
+            while is_free(map, at) {
+                map[(at / 64) as usize] &= !(1 << (at % 64));
+                at += 1;
+            }
+            if at - start >= n && self.count < MAX_RANGES {
+                self.ranges[self.count] = (start * PAGE, at * PAGE);
+                self.count += 1;
+            } else {
+                (start..at).for_each(|f| self.free(f * PAGE));
+            }
+            at += 1;
+        }
+        self.next = self.ranges[0].0;
+        self.count > 0
     }
 
     /// Whether `size` bytes in a row are left in one range.
@@ -272,8 +314,35 @@ impl FrameAllocator {
         self.high.as_ref().map_or((0, 0), |h| (h.free_count(), h.total))
     }
 
-    /// Gives a frame back; it is handed out again before any new one.
+    /// Frames can be shared from now on: `counts` has a 0 for each frame.
+    pub fn set_shares(&mut self, counts: &'static mut [u8]) {
+        self.shares = counts;
+    }
+
+    /// One more program holds `frame`, which each of them gives back with
+    /// `free`. False if this can't be counted: it needs its own copy.
+    pub fn share(&mut self, frame: u64) -> bool {
+        match self.shares.get_mut((frame / PAGE) as usize) {
+            Some(n) if *n < u8::MAX => {
+                *n += 1;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Does another program hold `frame` too?
+    pub fn is_shared(&self, frame: u64) -> bool {
+        self.shares.get((frame / PAGE) as usize).is_some_and(|n| *n > 0)
+    }
+
+    /// Gives a frame back; it is handed out again before any new one. A
+    /// shared one stays with those who still hold it.
     pub fn free(&mut self, frame: u64) {
+        if let Some(n) = self.shares.get_mut((frame / PAGE) as usize).filter(|n| **n > 0) {
+            *n -= 1;
+            return;
+        }
         if let Some(h) = self.high.as_mut().filter(|h| frame >= h.from) {
             h.free(frame);
             return;
@@ -305,6 +374,25 @@ impl FrameAllocator {
     /// End (exclusive) of the highest usable byte in the memory map.
     pub fn max_phys(&self) -> u64 {
         self.max_phys
+    }
+}
+
+/// The bits `gather` works with: one for each frame of the first GiB (kiro's
+/// identity map ends below that).
+mod gather {
+    const WORDS: usize = 4096;
+
+    #[cfg(not(test))]
+    pub fn with_map(f: impl FnOnce(&mut [u64]) -> bool) -> bool {
+        static mut MAP: [u64; WORDS] = [0; WORDS];
+        // SAFETY: kiro runs one task at a time, and `gather` does not wait.
+        f(unsafe { &mut *core::ptr::addr_of_mut!(MAP) })
+    }
+
+    /// Tests run side by side: each has its own.
+    #[cfg(test)]
+    pub fn with_map(f: impl FnOnce(&mut [u64]) -> bool) -> bool {
+        f(&mut std::vec![0; WORDS])
     }
 }
 
@@ -477,8 +565,66 @@ mod tests {
         assert_eq!(fa.alloc_contiguous(4), Some(4 * MIB), "the first range is too short");
         assert_eq!(fa.free_count(), 3 + 4, "its frames are not lost");
         assert_eq!(fa.alloc_contiguous(4), Some(4 * MIB + 4 * PAGE));
-        assert_eq!(fa.alloc_contiguous(1), None);
+        assert_eq!(fa.alloc_contiguous(4), None);
         assert_eq!(fa.free_count(), 3);
+        assert_eq!(fa.alloc_contiguous(3), Some(MIB), "the freed frames make a run again");
+        assert_eq!(fa.free_count(), 0);
+    }
+
+    #[test]
+    fn runs_freed_page_by_page_never_run_out() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 1024 * PAGE, USABLE)], 0, u64::MAX);
+        for round in 0..100_000 {
+            let run = fa.alloc_contiguous(4).unwrap_or_else(|| panic!("round {round}"));
+            let one = fa.alloc().unwrap();
+            assert!(one < run || one >= run + 4 * PAGE);
+            (0..4).for_each(|k| fa.free(run + k * PAGE));
+            fa.free(one);
+        }
+        assert_eq!(fa.free_count(), 1024);
+    }
+
+    #[test]
+    fn a_run_comes_back_after_all_memory_was_used() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 1024 * PAGE, USABLE), r(16 * MIB, 8 * PAGE, USABLE)], 0, u64::MAX);
+        let mut got: Vec<u64> = core::iter::from_fn(|| fa.alloc()).collect();
+        // Every second frame of the first half stays in use.
+        let used: Vec<u64> = got.iter().copied().filter(|f| *f < MIB + 512 * PAGE && f / PAGE % 2 == 1).collect();
+        got.iter().filter(|f| !used.contains(f)).for_each(|f| fa.free(*f));
+        assert_eq!(fa.alloc_contiguous(1000), None, "nothing taken");
+        let run = fa.alloc_contiguous(512).unwrap();
+        assert_eq!(run, MIB + 512 * PAGE);
+        // The rest comes out once each, and nothing in use.
+        let mut rest: Vec<u64> = core::iter::from_fn(|| fa.alloc()).collect();
+        rest.extend(&used);
+        rest.extend((0..512).map(|k| run + k * PAGE));
+        rest.sort();
+        got.sort();
+        assert_eq!(rest, got);
+    }
+
+    #[test]
+    fn a_shared_frame_is_freed_by_its_last_holder() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 4 * PAGE, USABLE)], 0, u64::MAX);
+        let a = fa.alloc().unwrap();
+        assert!(!fa.share(a), "no counts yet: a copy is made");
+        fa.set_shares(vec![0; 256 + 1].leak());
+        assert!(!fa.is_shared(a));
+        assert!(fa.share(a) && fa.share(a) && fa.is_shared(a));
+        fa.free(a);
+        assert!(fa.is_shared(a));
+        fa.free(a);
+        assert!(!fa.is_shared(a));
+        assert_eq!(fa.free_count(), 3, "one program still holds it");
+        fa.free(a);
+        assert_eq!(fa.free_count(), 4);
+        assert_eq!(fa.alloc(), Some(a), "handed out once");
+        assert_ne!(fa.alloc(), Some(a));
+        for _ in 0..255 {
+            assert!(fa.share(a));
+        }
+        assert!(!fa.share(a), "the count is full");
+        assert!(!fa.share(MIB + PAGE), "no count for this frame");
     }
 
     #[test]

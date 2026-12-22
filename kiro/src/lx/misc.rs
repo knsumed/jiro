@@ -2,6 +2,7 @@
 
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
+use kiro::clock;
 use kiro::linux::abi::{self, nr, EFAULT, EINVAL, EPERM, ESRCH};
 
 use super::mem::user;
@@ -26,8 +27,25 @@ pub fn mono_ns() -> u64 {
     sched::now_ms() * 1_000_000
 }
 
+/// How far the clock of the ticks is behind the CMOS clock, in ms: ticks
+/// are lost while kiro works for more than 10 ms with interrupts off.
+static AHEAD: AtomicU64 = AtomicU64::new(0);
+/// When (kiro's ms) the two were last compared.
+static COMPARED: AtomicU64 = AtomicU64::new(0);
+const COMPARE_MS: u64 = 60_000;
+
+/// The time, in ns since 1970. Never goes back.
+/// shortcut: only the real time catches up, `mono_ns` and sleeps still lose
+/// those ticks; to fix them, count time with a calibrated TSC.
 pub fn real_ns() -> u64 {
-    boot_unix() * 1_000_000_000 + mono_ns()
+    let now = sched::now_ms();
+    let ticks = boot_unix() * 1000 + now;
+    if now >= COMPARED.load(Relaxed) + COMPARE_MS {
+        COMPARED.store(now, Relaxed);
+        let cmos = rtc::utc().unix().max(0) as u64 * 1000;
+        AHEAD.store(clock::ahead(AHEAD.load(Relaxed), ticks, cmos), Relaxed);
+    }
+    (ticks + AHEAD.load(Relaxed)) * 1_000_000
 }
 
 fn put(lx: &mut Lx, root: u64, at: u64, bytes: &[u8]) -> i64 {

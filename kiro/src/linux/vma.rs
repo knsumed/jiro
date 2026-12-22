@@ -12,8 +12,8 @@ pub enum Kind {
     Image,
     /// `mmap`.
     Anon,
-    /// `mmap` with bytes that must stay (a private copy of a memfd, or
-    /// shared anonymous memory): `MADV_DONTNEED` keeps them.
+    /// `mmap` with bytes that must stay (shared anonymous memory when kiro
+    /// has no memfd for it): `MADV_DONTNEED` keeps them.
     Kept,
     Stack,
     /// `brk`.
@@ -48,6 +48,16 @@ impl Kind {
         match *self {
             Kind::Private { mem, gen, base } => Some((mem, gen, addr.wrapping_sub(base) / PAGE)),
             _ => None,
+        }
+    }
+
+    /// What a `futex` that processes may share waits on at `addr`: the word
+    /// of the memfd in a `Shared` area, the same from every program
+    /// (bit 0 tells it from page tables, `root`); else this program's.
+    pub fn futex_key(&self, root: u64, addr: u64) -> (u64, u64) {
+        match *self {
+            Kind::Shared { mem, gen, base, .. } => ((mem as u64) << 32 | (gen as u64) << 8 | 1, addr.wrapping_sub(base)),
+            _ => (root, addr),
         }
     }
 

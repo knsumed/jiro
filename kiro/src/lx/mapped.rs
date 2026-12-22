@@ -6,9 +6,8 @@
 use core::ptr::addr_of_mut;
 
 use kiro::fs::Path;
-use kiro::linux::vma::Kind;
 
-const MAX: usize = 512;
+pub const MAX: usize = 512;
 
 static mut FILES: [Option<Path>; MAX] = [None; MAX];
 
@@ -23,7 +22,7 @@ pub fn id(path: &Path) -> Option<u16> {
         return Some(i as u16);
     }
     if files().iter().all(Option::is_some) {
-        sweep();
+        super::io::collect();
     }
     let i = files().iter().position(Option::is_none)?;
     files()[i] = Some(*path);
@@ -35,21 +34,18 @@ pub fn path(id: u16) -> Option<Path> {
     files().get(id as usize).copied().flatten()
 }
 
-/// Frees the entries no area of any program names.
-fn sweep() {
-    let mut named = [false; MAX];
-    for lx in super::all() {
-        for v in lx.vmas.all() {
-            if let Kind::File { file, .. } = v.kind {
-                if let Some(n) = named.get_mut(file as usize) {
-                    *n = true;
-                }
+/// The files of all entries.
+pub fn paths() -> impl Iterator<Item = &'static mut Path> {
+    files().iter_mut().flatten()
+}
+
+/// Frees the entries no area names (those not `seen`).
+pub fn sweep(seen: impl Fn(usize) -> bool) {
+    for i in 0..MAX {
+        if !seen(i) {
+            if let Some(path) = files()[i].take() {
+                super::opens::dropped(&path);
             }
-        }
-    }
-    for (f, named) in files().iter_mut().zip(named) {
-        if !named {
-            *f = None;
         }
     }
 }

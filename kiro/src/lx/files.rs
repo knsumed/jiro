@@ -6,8 +6,10 @@
 use kiro::fs::{self, Path};
 use kiro::linux::abi::*;
 use kiro::linux::fds::{Fd, MAX_FDS};
+use kiro::linux::opens::is_gone;
 
 use super::mem::{cstr, user};
+use super::opens::{self, Open};
 use super::{Lx, IO_MAX};
 use crate::process::{self, Space};
 use crate::{rng, sched};
@@ -45,7 +47,7 @@ fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
         return Ok(s.cwd);
     }
     match lx.fds.get(dirfd) {
-        Some(Fd::Dir { path, .. }) => Ok(*path),
+        Some(Fd::Dir { open }) => Ok(opens::get(*open).path),
         Some(_) => Err(-ENOTDIR),
         None => Err(-EBADF),
     }
@@ -160,7 +162,7 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         Fd::Null => meta(Target::Null),
         Fd::Zero => meta(Target::Zero),
         Fd::Random => meta(Target::Random),
-        Fd::File { path, .. } | Fd::Dir { path, .. } => meta(Target::Jiro(path)),
+        Fd::File { open } | Fd::Dir { open } => meta(Target::Jiro(opens::get(open).path)),
         Fd::Pipe { id, write, .. } => Ok(Meta { kind: Kind::Fifo, size: 0, ino: 0x1000 + id as u64, writable: write, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Sock { id, .. } => Ok(Meta { kind: Kind::Socket, size: 0, ino: super::sock::ino(id), writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Inet { id, .. } => Ok(Meta { kind: Kind::Socket, size: 0, ino: super::inet::ino(id), writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
@@ -186,7 +188,11 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
         let cloexec = flags & O_CLOEXEC != 0;
         let f = match *lx.fds.get(n).ok_or(-ENOENT)? {
             Fd::Mem { id, gen, ro, .. } => Fd::Mem { id, gen, pos: 0, ro: ro || flags & O_ACCMODE == O_RDONLY },
-            Fd::File { path, flags: was, .. } => Fd::File { path, pos: 0, flags: if was & O_ACCMODE == O_RDONLY { was } else { flags } },
+            Fd::File { open } => {
+                let Open { path, flags: was, .. } = *opens::get(open);
+                Fd::File { open: opens::new(&path, if was & O_ACCMODE == O_RDONLY { was } else { flags })? }
+            }
+            Fd::Dir { open } => Fd::Dir { open: opens::new(&opens::get(open).path.clone(), flags)? },
             f => f,
         };
         return lx.fds.open(f, cloexec).ok_or(-EMFILE);
@@ -221,7 +227,7 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
                     if acc != O_RDONLY {
                         return Err(-EISDIR);
                     }
-                    Fd::Dir { path: p, at: 0 }
+                    Fd::Dir { open: opens::new(&p, flags)? }
                 }
                 Ok(_) => {
                     if excl {
@@ -236,12 +242,12 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
                     if flags & O_TRUNC != 0 && acc != O_RDONLY {
                         files().create(ps, &[]).map_err(errno)?;
                     }
-                    Fd::File { path: p, pos: 0, flags }
+                    Fd::File { open: opens::new(&p, flags)? }
                 }
                 Err(jfs::Error::NotFound) if flags & O_CREAT != 0 => {
                     writable(t)?;
                     files().create(ps, &[]).map_err(errno)?;
-                    Fd::File { path: p, pos: 0, flags }
+                    Fd::File { open: opens::new(&p, flags)? }
                 }
                 Err(e) => return Err(errno(e)),
             }
@@ -251,8 +257,10 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
 }
 
 fn set_pos(lx: &mut Lx, fd: i64, to: u64) {
-    if let Some(Fd::File { pos, .. } | Fd::Mem { pos, .. }) = lx.fds.get(fd) {
-        *pos = to;
+    match lx.fds.get(fd) {
+        Some(Fd::File { open }) => opens::get(*open).pos = to,
+        Some(Fd::Mem { pos, .. }) => *pos = to,
+        _ => {}
     }
 }
 
@@ -289,8 +297,11 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
             Ok(len as i64)
         }
         Fd::Dir { .. } => Err(-EISDIR),
-        Fd::File { flags, .. } if flags & O_ACCMODE == O_WRONLY => Err(-EBADF),
-        Fd::File { path, pos, .. } => {
+        Fd::File { open } => {
+            let Open { path, pos, flags } = *opens::get(open);
+            if flags & O_ACCMODE == O_WRONLY {
+                return Err(-EBADF);
+            }
             let from = at.unwrap_or(pos);
             let dest = user(lx, root, buf, len, true).ok_or(-EFAULT)?;
             let n = match u32::try_from(from) {
@@ -373,8 +384,11 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
         Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } => Err(-EBADF),
-        Fd::File { flags, .. } if flags & O_ACCMODE == O_RDONLY => Err(-EBADF),
-        Fd::File { path, pos, flags } => {
+        Fd::File { open } => {
+            let Open { path, pos, flags } = *opens::get(open);
+            if flags & O_ACCMODE == O_RDONLY {
+                return Err(-EBADF);
+            }
             let p = path.as_str();
             let to = match at {
                 Some(a) => a,
@@ -459,7 +473,8 @@ pub fn statfs(s: &mut Space, lx: &mut Lx, path: Option<u64>, fd: i64, buf: u64) 
 
 pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
     match lx.fds.get(fd).ok_or(-EBADF)? {
-        Fd::File { path, pos, .. } => {
+        Fd::File { open } => {
+            let Open { path, pos, .. } = opens::get(*open);
             let from = match whence {
                 0 => 0,
                 1 => *pos as i64,
@@ -470,8 +485,8 @@ pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
             *pos = to as u64;
             Ok(to)
         }
-        Fd::Dir { at, .. } if off == 0 && whence == 0 => {
-            *at = 0;
+        Fd::Dir { open } if off == 0 && whence == 0 => {
+            opens::get(*open).pos = 0;
             Ok(0)
         }
         Fd::Mem { id, gen, pos, .. } => {
@@ -500,7 +515,10 @@ pub fn access(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, mode: u64) -> Re
 
 pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, i64> {
     let (folder, from) = match lx.fds.get(fd) {
-        Some(Fd::Dir { path, at }) => (*path, *at),
+        Some(Fd::Dir { open }) => {
+            let o = opens::get(*open);
+            (o.path, o.pos as u32)
+        }
         Some(_) => return Err(-ENOTDIR),
         None => return Err(-EBADF),
     };
@@ -535,15 +553,15 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         }
         let whole = core::str::from_utf8(&whole[..n]).unwrap_or("");
         let whole = if dir == "/" { &whole[1..] } else { whole };
-        if !fs::is_private(whole) {
+        if !fs::is_private(whole) && !is_gone(whole) {
             add(name.as_bytes(), if is_folder { Kind::Dir } else { Kind::File });
         }
     });
     if used == 0 && full {
         return Err(-EINVAL);
     }
-    if let Some(Fd::Dir { at, .. }) = lx.fds.get(fd) {
-        *at = index;
+    if let Some(Fd::Dir { open }) = lx.fds.get(fd) {
+        opens::get(*open).pos = index as u64;
     }
     Ok(used as i64)
 }
@@ -578,7 +596,7 @@ pub fn chdir(s: &mut Space, lx: &mut Lx, ptr: u64) -> Result<i64, i64> {
 
 pub fn fchdir(s: &mut Space, lx: &mut Lx, fd: i64) -> Result<i64, i64> {
     match *lx.fds.get(fd).ok_or(-EBADF)? {
-        Fd::Dir { path, .. } => enter(s, Target::Jiro(path)),
+        Fd::Dir { open } => enter(s, Target::Jiro(opens::get(open).path)),
         _ => Err(-ENOTDIR),
     }
 }
@@ -604,8 +622,18 @@ pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> R
     match (folder, flags & AT_REMOVEDIR != 0) {
         (true, false) => Err(-EISDIR),
         (false, true) => Err(-ENOTDIR),
-        _ => files().delete(p.as_str()).map(|_| 0).map_err(errno),
+        (true, true) => files().delete(p.as_str()).map(|_| 0).map_err(errno),
+        (false, false) => delete_file(&p).map(|_| 0),
     }
+}
+
+/// Deletes the file (or link) at `p`; a program that still has it open or
+/// mapped keeps it.
+fn delete_file(p: &Path) -> Result<(), i64> {
+    if opens::park(p) {
+        return Ok(());
+    }
+    files().delete(p.as_str()).map_err(errno)
 }
 
 pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) -> Result<i64, i64> {
@@ -636,12 +664,20 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) ->
             if !to_folder && from_folder {
                 return Err(-ENOTDIR);
             }
-            return files().replace(from.as_str(), to.as_str()).map(|_| 0).map_err(errno);
+            // shortcut: a program that has `to` open keeps it under another
+            // name, so for a moment the disk has no `to`; one table write
+            // for both names when power cuts there matter.
+            if to_folder || !opens::park(&to) {
+                files().replace(from.as_str(), to.as_str()).map_err(errno)?;
+                opens::rename(&from, &to);
+                return Ok(0);
+            }
         }
         Err(jfs::Error::NotFound) => {}
         Err(e) => return Err(errno(e)),
     }
     files().rename(from.as_str(), to.as_str()).map_err(errno)?;
+    opens::rename(&from, &to);
     Ok(0)
 }
 
@@ -719,8 +755,13 @@ pub fn truncate_path(s: &mut Space, lx: &mut Lx, ptr: u64, len: u64) -> Result<i
 
 pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
     match *lx.fds.get(fd).ok_or(-EBADF)? {
-        Fd::File { path, flags, .. } if flags & O_ACCMODE != O_RDONLY => truncate(path.as_str(), len),
-        Fd::File { .. } => Err(-EBADF),
+        Fd::File { open } => {
+            let Open { path, flags, .. } = opens::get(open);
+            if *flags & O_ACCMODE == O_RDONLY {
+                return Err(-EBADF);
+            }
+            truncate(path.as_str(), len)
+        }
         Fd::Mem { ro: true, .. } => Err(-EINVAL),
         Fd::Mem { id, gen, .. } => super::memfd::resize(id, gen, len).map(|_| 0),
         _ => Err(-EINVAL),
@@ -752,8 +793,11 @@ pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<
         return Err(-EBADF);
     }
     super::epoll::forget(lx, new);
+    let collected = lx.fds.get(new).is_some_and(|f| opens::to_collect(f));
     let r = lx.fds.dup(old, Some(new), flags & O_CLOEXEC as u64 != 0).ok_or(-EBADF);
-    super::io::collect();
+    if collected {
+        super::io::collect();
+    }
     r
 }
 
@@ -776,7 +820,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
             Ok(0)
         }
         3 => Ok(match f {
-            Fd::File { flags, .. } => (flags & (O_ACCMODE | O_APPEND)) as i64,
+            Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND)) as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
@@ -784,7 +828,10 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
         }),
         4 => {
             match lx.fds.get(fd) {
-                Some(Fd::File { flags, .. }) => *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND),
+                Some(Fd::File { open }) => {
+                    let flags = &mut opens::get(*open).flags;
+                    *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND);
+                }
                 Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }

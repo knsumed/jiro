@@ -4,7 +4,8 @@
 //! The timer moves frames between them every tick; the network syscalls
 //! start an operation, then sleep a tick at a time until it is done. Both
 //! run in kiro with interrupts off, never in the middle of each other (the
-//! timer only fires in ring 3 or while kiro is idle), as for sound.
+//! timer only fires in ring 3, while kiro is idle or where `wait` lets it),
+//! as for sound.
 //!
 //! jiro programs hold at most 4 connections (handles 0 to 3, each with its
 //! TLS client); Linux programs reach the stack through `lx::inet`, which
@@ -24,7 +25,7 @@ use kiro::x509;
 
 use crate::e1000::E1000;
 use crate::virtio_net::VirtioNet;
-use crate::sched;
+use crate::{arch::irq, sched};
 
 /// Connections jiro programs may hold at once: who owns each, and its
 /// socket in the stack.
@@ -231,9 +232,14 @@ impl core::fmt::Display for IpText {
     }
 }
 
-/// Runs `step` every tick until it is ready or `ms` passed.
+/// How long `wait` looks for frames all the time: a tick at least.
+const EAGER_MS: u64 = 20;
+
+/// Runs `step` until it is ready or `ms` passed: again and again at
+/// first (an answer from near takes less than a tick), then every tick.
 fn wait<T>(ms: u64, mut step: impl FnMut(&mut Stack, u64) -> Poll<T>, timeout: T) -> T {
-    let until = sched::now_ms() + ms;
+    let start = sched::now_ms();
+    let until = start + ms;
     loop {
         poll();
         let Some(stack) = stack() else { return timeout };
@@ -243,7 +249,13 @@ fn wait<T>(ms: u64, mut step: impl FnMut(&mut Stack, u64) -> Poll<T>, timeout: T
         if sched::now_ms() >= until {
             return timeout;
         }
-        sched::sleep(10);
+        if sched::now_ms() < start + EAGER_MS {
+            // The clock's tick must come in, or this never ends.
+            irq::window();
+            sched::yield_now();
+        } else {
+            sched::sleep(10);
+        }
     }
 }
 

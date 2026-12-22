@@ -471,6 +471,13 @@ pub fn child_ended(parent_slot: usize, child: u32, outcome: Outcome) {
     send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status }, false);
 }
 
+/// Is the task in `slot` a Linux program that lets its children go
+/// without waiting for them (SIGCHLD ignored, or SA_NOCLDWAIT)?
+pub fn reaps_children(slot: usize) -> bool {
+    let at = sched::linux_of(slot);
+    at != 0 && lx_at(at).actions[(pend::SIGCHLD - 1) as usize].reaps()
+}
+
 /// Ctrl+C for the foreground task `id`: true if it is a Linux program that
 /// catches SIGINT (it got it); false: jsh stops it.
 pub fn interrupt(id: u32) -> bool {

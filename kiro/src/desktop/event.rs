@@ -71,3 +71,90 @@ pub fn close() -> u64 {
 pub fn kind(e: u64) -> u64 {
     e >> 32
 }
+
+/// Events waiting for a program.
+const WAITING: usize = 32;
+
+/// A window's events until its program reads them. A program that reads
+/// none misses what does not fit.
+#[derive(Default)]
+pub struct Queue {
+    events: [u64; WAITING],
+    head: usize,
+    len: usize,
+}
+
+impl Queue {
+    pub fn push(&mut self, e: u64) {
+        if self.len < WAITING {
+            self.events[(self.head + self.len) % WAITING] = e;
+            self.len += 1;
+        }
+    }
+
+    /// An event the program must not miss: in a full queue it takes the
+    /// place of the last one.
+    pub fn push_sure(&mut self, e: u64) {
+        if self.len == WAITING {
+            self.len -= 1;
+        }
+        self.push(e);
+    }
+
+    /// A pointer move: it takes the place of a move still waiting at the
+    /// end of the queue, so moves never fill it.
+    pub fn push_move(&mut self, e: u64) {
+        if self.len > 0 {
+            let last = (self.head + self.len - 1) % WAITING;
+            if kind(self.events[last]) == MOVE {
+                self.events[last] = e;
+                return;
+            }
+        }
+        self.push(e);
+    }
+
+    /// The next event; 0 if none.
+    pub fn pop(&mut self) -> u64 {
+        if self.len == 0 {
+            return 0;
+        }
+        let e = self.events[self.head];
+        self.head = (self.head + 1) % WAITING;
+        self.len -= 1;
+        e
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_and_release_reach_a_program_that_reads_nothing() {
+        let mut q = Queue::default();
+        for i in 0..40 {
+            q.push(wheel(i));
+        }
+        q.push_sure(at(RELEASE, 1, 2));
+        q.push_sure(close());
+        let got: Vec<u64> = core::iter::from_fn(|| Some(q.pop()).filter(|&e| e != 0)).collect();
+        assert_eq!(got.len(), WAITING);
+        assert_eq!(got[..31], (0..31).map(wheel).collect::<Vec<_>>());
+        assert_eq!(got[31], close());
+        // With room, nothing is lost.
+        q.push(wheel(1));
+        q.push_sure(at(RELEASE, 1, 2));
+        q.push_sure(close());
+        assert_eq!([q.pop(), q.pop(), q.pop(), q.pop()], [wheel(1), at(RELEASE, 1, 2), close(), 0]);
+    }
+
+    #[test]
+    fn moves_take_one_place() {
+        let mut q = Queue::default();
+        for x in 0..50 {
+            q.push_move(at(MOVE, x, 0));
+        }
+        assert_eq!([q.pop(), q.pop()], [at(MOVE, 49, 0), 0]);
+    }
+}

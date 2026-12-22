@@ -1,9 +1,7 @@
 //! The open files of a Linux program, by number.
 //!
-//! A copy made by `dup` keeps its own position (Linux shares it); the
-//! programs M17 runs do not mind.
-
-use crate::fs::Path;
+//! A copy made by `dup` of a memfd keeps its own position (Linux shares
+//! it); files and folders share theirs (`opens`).
 
 /// Files a program may have open (Wine's server keeps one for each DLL
 /// mapped by each of its programs).
@@ -17,10 +15,10 @@ pub enum Fd {
     Null,
     Zero,
     Random,
-    /// `flags` are the Linux open flags (`O_WRONLY`, `O_APPEND`...).
-    File { path: Path, pos: u64, flags: u32 },
-    /// `at` is how many names `getdents64` gave already.
-    Dir { path: Path, at: u32 },
+    /// A file: `open` is its entry in the table of open files (`opens`).
+    File { open: u16 },
+    /// A folder, the same.
+    Dir { open: u16 },
     /// One end of pipe `id` (its writing end if `write`); `gen` tells it
     /// from a later pipe that reuses the id.
     Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
@@ -51,6 +49,18 @@ impl Fd {
     }
 }
 
+impl Fd {
+    /// Does it name an object of kiro's that others may hold too, freed (or
+    /// its other end told) when the last holder closes it? Then
+    /// `lx::io::collect` must look.
+    pub fn collected(&self) -> bool {
+        matches!(
+            self,
+            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. }
+        )
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Entry {
     fd: Fd,
@@ -60,6 +70,9 @@ struct Entry {
 #[derive(Clone, Copy)]
 pub struct Fds {
     all: [Entry; MAX_FDS],
+    /// One past the highest number ever open: looking through every
+    /// program's files stops there.
+    top: usize,
 }
 
 impl Default for Fds {
@@ -75,10 +88,10 @@ impl Fds {
         all[0].fd = Fd::Tty;
         all[1].fd = Fd::Tty;
         all[2].fd = Fd::Tty;
-        Fds { all }
+        Fds { all, top: 3 }
     }
 
-    /// `new`, in place: 290 KiB are too much for the kernel stack.
+    /// `new`, in place: 24 KiB are too much for the kernel stack.
     ///
     /// # Safety
     /// `at` is memory for an `Fds` nobody else uses.
@@ -87,6 +100,7 @@ impl Fds {
             let fd = if i < 3 { Fd::Tty } else { Fd::Free };
             core::ptr::addr_of_mut!((*at).all[i]).write(Entry { fd, cloexec: false });
         }
+        core::ptr::addr_of_mut!((*at).top).write(3);
     }
 
     fn index(n: i64) -> Option<usize> {
@@ -97,12 +111,13 @@ impl Fds {
     pub fn open_from(&mut self, fd: Fd, from: usize, cloexec: bool) -> Option<i64> {
         let i = (from..MAX_FDS).find(|i| self.all[*i].fd == Fd::Free)?;
         self.all[i] = Entry { fd, cloexec };
+        self.top = self.top.max(i + 1);
         Some(i as i64)
     }
 
     /// The open files, with their close-on-exec mark.
     pub fn all(&self) -> impl Iterator<Item = (Fd, bool)> + '_ {
-        self.all.iter().filter(|e| e.fd != Fd::Free).map(|e| (e.fd, e.cloexec))
+        self.all[..self.top].iter().filter(|e| e.fd != Fd::Free).map(|e| (e.fd, e.cloexec))
     }
 
     /// Closes every file marked close-on-exec.
@@ -139,6 +154,7 @@ impl Fds {
             Some(n) => {
                 let i = Self::index(n)?;
                 self.all[i] = Entry { fd, cloexec };
+                self.top = self.top.max(i + 1);
                 Some(n)
             }
             None => self.open(fd, cloexec),

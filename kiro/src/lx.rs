@@ -18,6 +18,7 @@ pub mod mem;
 pub mod memfd;
 mod misc;
 mod netconf;
+mod opens;
 mod pipe;
 mod proc;
 pub mod signal;
@@ -84,7 +85,7 @@ const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
 /// program uses it. There is at most one per task. Up to `KEEP` unused
 /// ones are kept, so starting programs rarely needs that much memory in a
 /// row; the others go back (a program that forked 255 times once would
-/// otherwise hold ~94 MiB for good).
+/// otherwise hold ~27 MiB for good).
 const KEEP: usize = 8;
 
 static mut POOL: [(u64, bool); MAX_TASKS] = [(0, false); MAX_TASKS];
@@ -499,8 +500,11 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
         nr::CLOSE => {
             epoll::forget(lx, a[0] as i64);
+            let collected = lx.fds.get(a[0] as i64).is_some_and(|f| opens::to_collect(f));
             if lx.fds.close(a[0] as i64) {
-                io::collect();
+                if collected {
+                    io::collect();
+                }
                 0
             } else {
                 -abi::EBADF
@@ -739,17 +743,18 @@ fn close_range(lx: &mut Lx, first: u64, last: u64, flags: u64) -> Result<i64, i6
         return Err(-abi::EINVAL);
     }
     let end = last.min(kiro::linux::fds::MAX_FDS as u64 - 1);
-    let mut closed = false;
+    let mut collected = false;
     for n in first..=end {
         let n = n as i64;
         if flags & CLOEXEC != 0 {
             lx.fds.set_cloexec(n, true);
         } else {
             epoll::forget(lx, n);
-            closed |= lx.fds.close(n);
+            collected |= lx.fds.get(n).is_some_and(|f| opens::to_collect(f));
+            lx.fds.close(n);
         }
     }
-    if closed {
+    if collected {
         io::collect();
     }
     Ok(0)

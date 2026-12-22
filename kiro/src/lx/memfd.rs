@@ -104,6 +104,14 @@ pub fn new(size: u64) -> Result<(u8, u16), i64> {
     Ok((id as u8, gen))
 }
 
+/// `new`, after freeing what nothing holds any more if it must.
+pub fn new_or_collect(size: u64) -> Result<(u8, u16), i64> {
+    new(size).or_else(|_| {
+        super::io::collect();
+        new(size)
+    })
+}
+
 /// `memfd_create`.
 pub fn create(lx: &mut Lx, root: u64, name: u64, flags: u64) -> Result<i64, i64> {
     const CLOEXEC: u64 = 1;
@@ -114,7 +122,7 @@ pub fn create(lx: &mut Lx, root: u64, name: u64, flags: u64) -> Result<i64, i64>
         return Err(-EINVAL);
     }
     cstr(lx, root, name, 249).map_err(|_| -EINVAL)?;
-    let (id, gen) = new(0)?;
+    let (id, gen) = new_or_collect(0)?;
     // MFD_NOEXEC_SEAL: sealable, and never executable (as Linux).
     if flags & NOEXEC_SEAL != 0 {
         mems()[id as usize].seals = SEAL_EXEC;

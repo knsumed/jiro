@@ -67,7 +67,8 @@ fn ends_cache() -> &'static mut Ends {
 /// `epoll_wait`, in which no file is opened or closed and nothing waits),
 /// the pipes' ends are found once for all of it, not once a file: a
 /// program could ask about one pipe a thousand times a call, with
-/// hundreds of programs to look in.
+/// hundreds of programs to look in. A program ended inside one (no memory
+/// for the page it asks about) never drops it: `ended` clears it.
 pub struct Pass(());
 
 impl Pass {
@@ -103,14 +104,16 @@ fn ends(id: usize) -> (bool, bool) {
     (s.read[id / 64] >> (id % 64) & 1 != 0, s.write[id / 64] >> (id % 64) & 1 != 0)
 }
 
-/// The ends of pipe `only`, or (None) of every pipe, noted in the cache.
+/// The ends of pipe `only` (the look stops once both are found), or
+/// (None) of every pipe, noted in the cache.
 fn ends_now(only: Option<usize>) -> (bool, bool) {
     let (mut r, mut w) = (false, false);
+    // True: nothing more to find.
     let mut note = |fd: &Fd| {
         if let Fd::Pipe { id: i, gen: g, write, .. } = *fd {
             let i = i as usize;
             if i >= MAX || pipes()[i].gen != g || only.is_some_and(|o| o != i) {
-                return;
+                return false;
             }
             if only.is_none() {
                 let s = ends_cache();
@@ -119,17 +122,17 @@ fn ends_now(only: Option<usize>) -> (bool, bool) {
             }
             if write { w = true } else { r = true }
         }
+        only.is_some() && r && w
     };
     for lx in super::all() {
         for (fd, _) in lx.fds.all() {
-            note(&fd);
+            if note(&fd) {
+                return (true, true);
+            }
         }
     }
     // An end on its way to a program over a socket is open too.
-    super::sock::carries(|fd| {
-        note(fd);
-        false
-    });
+    super::sock::carries(note);
     (r, w)
 }
 
@@ -165,8 +168,11 @@ pub fn sweep(seen: &Seen) {
     }
 }
 
-/// The task in `slot` waits for no pipe anymore.
+/// The task in `slot` waits for no pipe anymore. Nothing calls this during
+/// a `Pass`, so one still open here belongs to a program that ended in it.
 pub fn ended(slot: usize) {
+    let s = ends_cache();
+    (s.depth, s.done) = (0, false);
     for p in pipes().iter_mut() {
         p.waiters.remove(slot);
     }

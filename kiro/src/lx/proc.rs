@@ -2,15 +2,15 @@
 //! `wait4`, `exit`, and `futex`, which threads wait on.
 //!
 //! A thread is a kiro task sharing its program's page tables and `Lx`. A
-//! forked process gets a copy of every page its parent has (copied now:
-//! there is no copy-on-write yet).
+//! forked process shares its parent's pages; each is copied when one of
+//! them writes it (`memory::paging`: `share_page`, `own_page`).
 
 use core::ptr::addr_of_mut;
 
 use kiro::fs;
 use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
 use kiro::linux::elf;
-use kiro::linux::PAGE;
+use kiro::linux::{MAX_PAGES, PAGE};
 use kiro::memory::paging::PageTables;
 use kiro::tasks::{Outcome, WaitChild, MAX_TASKS};
 
@@ -27,16 +27,16 @@ const CLONE_PARENT_SETTID: u64 = 0x10_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
 const CLONE_CHILD_SETTID: u64 = 0x100_0000;
 
-/// A thread waiting in `futex`: the page tables and address of the word
-/// (`root` 0: none), and its bit set.
+/// A thread waiting in `futex`: the key of its word (`NO_KEY`: none), and
+/// its bit set.
 #[derive(Clone, Copy)]
 struct Waiter {
-    root: u64,
-    addr: u64,
+    key: (u64, u64),
     bits: u32,
 }
 
-const NOBODY: Waiter = Waiter { root: 0, addr: 0, bits: 0 };
+const NO_KEY: (u64, u64) = (0, 0);
+const NOBODY: Waiter = Waiter { key: NO_KEY, bits: 0 };
 
 /// By task slot.
 static mut WAITERS: [Waiter; MAX_TASKS] = [NOBODY; MAX_TASKS];
@@ -67,14 +67,23 @@ fn put_u32(lx: &mut Lx, root: u64, at: u64, v: u32) -> Result<(), i64> {
     Ok(())
 }
 
-/// Wakes up to `n` threads waiting on the word at `addr` in `root`.
-fn wake(root: u64, addr: u64, n: u32, bits: u32) -> i64 {
+/// The key of the word at `addr`: its page tables and address, or its place
+/// in the shared memory it is in (unless `private`: threads of one program).
+fn key(lx: &Lx, root: u64, addr: u64, private: bool) -> (u64, u64) {
+    match lx.vmas.find(addr) {
+        Some(v) if !private => v.kind.futex_key(root, addr),
+        _ => (root, addr),
+    }
+}
+
+/// Wakes up to `n` threads waiting on the word of `key`.
+fn wake(key: (u64, u64), n: u32, bits: u32) -> i64 {
     let mut woken = 0;
     for (slot, w) in waiters().iter_mut().enumerate() {
         if woken >= n {
             break;
         }
-        if w.root == root && w.addr == addr && w.bits & bits != 0 {
+        if w.key == key && w.bits & bits != 0 {
             *w = NOBODY;
             sched::wake_slot(slot);
             woken += 1;
@@ -86,6 +95,7 @@ fn wake(root: u64, addr: u64, n: u32, bits: u32) -> i64 {
 pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     let root = s.root;
     let (addr, op, val) = (a[0], a[1] & 0x7f, a[2] as u32);
+    let private = a[1] & 128 != 0;
     if addr % 4 != 0 {
         return Err(-EINVAL);
     }
@@ -108,7 +118,7 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
                 let wait_ns = if op == 0 {
                     ns
                 } else if a[1] & 256 != 0 {
-                    ns.saturating_sub(super::misc::boot_unix() * 1_000_000_000 + now * 1_000_000)
+                    ns.saturating_sub(super::misc::real_ns())
                 } else {
                     ns.saturating_sub(now * 1_000_000)
                 };
@@ -120,9 +130,9 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
                 return Err(-EAGAIN);
             }
             let me = sched::current_slot();
-            waiters()[me] = Waiter { root, addr, bits };
+            waiters()[me] = Waiter { key: key(lx, root, addr, private), bits };
             sched::block(until);
-            if waiters()[me].root != 0 {
+            if waiters()[me].key != NO_KEY {
                 waiters()[me] = NOBODY;
                 return Err(if until.is_some_and(|u| u <= sched::now_ms()) { -ETIMEDOUT } else { -EINTR });
             }
@@ -131,21 +141,22 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
         // WAKE, WAKE_BITSET
         1 | 10 => {
             let bits = if op == 10 { a[5] as u32 } else { !0 };
-            Ok(wake(root, addr, val, bits))
+            Ok(wake(key(lx, root, addr, private), val, bits))
         }
         // REQUEUE, CMP_REQUEUE: wake `val`, move up to a[3] to the word at a[4].
         3 | 4 => {
             if op == 4 && word(lx)? != a[5] as u32 {
                 return Err(-EAGAIN);
             }
-            let woken = wake(root, addr, val, !0);
+            let (from, to) = (key(lx, root, addr, private), key(lx, root, a[4], private));
+            let woken = wake(from, val, !0);
             let mut moved = 0;
             for w in waiters().iter_mut() {
                 if moved >= a[3] as u32 {
                     break;
                 }
-                if w.root == root && w.addr == addr {
-                    w.addr = a[4];
+                if w.key == from {
+                    w.key = to;
                     moved += 1;
                 }
             }
@@ -161,7 +172,7 @@ pub fn exit(s: &mut Space, lx: &mut Lx, code: i64, group: bool) -> ! {
     let me = sched::current_slot();
     let at = core::mem::take(&mut clear_tid()[me]);
     if at != 0 && put_u32(lx, s.root, at, 0).is_ok() {
-        wake(s.root, at, 1, !0);
+        wake(key(lx, s.root, at, false), 1, !0);
     }
     if group || sched::current_id() == lx.leader {
         sched::stop_siblings(s.linux, Outcome::Exited(code));
@@ -253,7 +264,7 @@ pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, 
     clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0])
 }
 
-/// A new process: a copy of the calling one, with every page copied.
+/// A new process: a copy of the calling one.
 /// The copy goes on with stack `stack` (0: the caller's).
 pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>) -> Result<i64, i64> {
     let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
@@ -296,18 +307,29 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     }
 }
 
-/// Copies every mapped page of the program `from` (loaded, at `from_root`)
-/// into `to` at `to_root`.
+/// Gives `to` (at `to_root`) every mapped page of the program `from`
+/// (loaded, at `from_root`).
 fn copy_pages(from: &mut Lx, from_root: u64, to: &mut Lx, to_root: u64) -> Result<(), i64> {
+    // shortcut: a shared page counts for each program holding it, so one
+    // over 1 GiB can't fork; count shared pages once if one needs to.
+    if super::group_pages(from) + from.pages > MAX_PAGES {
+        return Err(-ENOMEM);
+    }
     let t = PageTables::from_root(from_root);
-    for v in from.vmas.all() {
+    let mut done = Ok(());
+    'all: for v in from.vmas.all() {
         let mut at = v.start;
         while let Some(page) = t.next_mapped(&mut Identity, at, v.end) {
-            mem::copy_page(to, from_root, to_root, page, v.prot).map_err(|_| -ENOMEM)?;
+            if mem::copy_page(to, from_root, to_root, page, v.prot).is_err() {
+                done = Err(-ENOMEM);
+                break 'all;
+            }
             at = page + PAGE;
         }
     }
-    Ok(())
+    // Pages the parent could write are read-only now.
+    mem::flush();
+    done
 }
 
 /// Most bytes of arguments and environment `execve` takes.

@@ -11,7 +11,7 @@ use kiro::bootinfo::Framebuffer;
 use kiro::desktop::{self, fit, H, W};
 use kiro::gfx::{Canvas, Rect};
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::paging::{PageTables, WRITABLE};
+use kiro::memory::paging::{PageTables, WRITABLE, WRITE_COMBINE};
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
 
 use crate::arch::{inw, outw};
@@ -91,8 +91,11 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
     let pages = ((w * h * 4) as u64).div_ceil(PAGE);
     let Some(back) = frames.alloc_contiguous(pages) else { return false };
     let mut tables = PageTables::from_root(process::kernel_root());
+    // PC firmware leaves the screen's memory uncached: written that way, a
+    // full screen takes tens of milliseconds.
+    let flags = if crate::arch::write_combining() { WRITABLE | WRITE_COMBINE } else { WRITABLE };
     for k in 0..front.div_ceil(PAGE) {
-        if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys + k * PAGE, WRITABLE).is_err() {
+        if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys + k * PAGE, flags).is_err() {
             // The pages mapped so far stay (kernel only, never used).
             for j in 0..pages {
                 frames.free(back + j * PAGE);

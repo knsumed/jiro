@@ -1,8 +1,8 @@
 //! What all of a Linux program's files share: whether one is ready
 //! (`poll`, `epoll`), waiting for it, and freeing what nothing holds.
 //!
-//! Pipes, sockets (Unix and IPv4), memfds, epoll lists, eventfds and
-//! timerfds have no counts of their holders. `collect` looks at every
+//! Pipes, sockets (Unix and IPv4), memfds, epoll lists, eventfds,
+//! timerfds and open or mapped files have no counts of their holders. `collect` looks at every
 //! program's files and shared mappings, at the files sockets carry and at
 //! what the compositor keeps, and frees the rest. Nothing can be forgotten when a program is
 //! stopped halfway through a call.
@@ -10,8 +10,10 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use kiro::linux::fds::Fd;
+use kiro::linux::opens;
+use kiro::linux::vma::Kind;
 
-use super::{epoll, event, inet, memfd, pipe, sock, Lx};
+use super::{epoll, event, inet, mapped, memfd, pipe, sock, Lx};
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
@@ -21,7 +23,7 @@ pub const POLLNVAL: i16 = 0x20;
 pub const POLLRDHUP: i16 = 0x2000;
 
 /// What some holder still holds, by id.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Seen {
     pipes: [u64; 4],
     socks: [u64; 2],
@@ -30,6 +32,8 @@ pub struct Seen {
     eps: u64,
     events: u64,
     timers: u64,
+    opens: opens::Set,
+    mapped: [u64; mapped::MAX / 64],
 }
 
 fn bit(set: &mut [u64], i: usize) {
@@ -45,6 +49,7 @@ impl Seen {
     /// one that had the same id).
     pub fn mark(&mut self, f: &Fd) {
         match *f {
+            Fd::File { open } | Fd::Dir { open } => bit(&mut self.opens, open as usize),
             Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(&mut self.pipes, id as usize),
             Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(&mut self.socks, id as usize),
             Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
@@ -107,7 +112,10 @@ pub fn collect_if_needed() {
 }
 
 fn seen() -> Seen {
-    let mut seen = Seen::default();
+    let mut seen = Seen {
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; 2], eps: 0, events: 0, timers: 0,
+        opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
+    };
     for lx in super::all() {
         for (f, _) in lx.fds.all() {
             seen.mark(&f);
@@ -115,6 +123,9 @@ fn seen() -> Seen {
         for v in lx.vmas.all() {
             if let Some((mem, gen)) = v.kind.memfd() {
                 seen.mem_held(mem, gen);
+            }
+            if let Kind::File { file, .. } = v.kind {
+                bit(&mut seen.mapped, file as usize);
             }
         }
     }
@@ -146,6 +157,8 @@ pub fn collect() {
         epoll::sweep(&s);
         event::sweep(&s);
         memfd::sweep(&s);
+        super::opens::sweep(&s.opens);
+        mapped::sweep(|i| has(&s.mapped, i));
         if !freed {
             break;
         }
@@ -203,6 +216,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Sock { id, .. } => sock::watch(id),
         Fd::Inet { id, .. } => inet::watch(id),
         Fd::Event { id, .. } => event::watch_event(id),
+        Fd::Timer { id, .. } => event::watch_timer(id),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
     }

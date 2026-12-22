@@ -37,7 +37,7 @@ mod prefs;
 pub use prefs::{set_hardware, Hardware};
 
 /// Redraws at most this often (pointer moves are drawn at once).
-const FRAME_MS: u64 = 33;
+const FRAME_MS: u64 = 30;
 const CLOCK_MS: u64 = 1000;
 /// jyu's window content: the cells, with a margin and a status line.
 const PAD_X: i32 = 12;
@@ -51,8 +51,6 @@ const MAX_APPS: usize = desktop::MAX_WINDOWS;
 /// A window opened later than this after jsh started its program goes
 /// behind the focused one: a background program cannot take the keys.
 const FOCUS_MS: u64 = 3000;
-/// Events waiting for a program (their encoding: `kiro::desktop::event`).
-const EVENTS: usize = 32;
 /// The browser, run from the menu.
 const TABI: &str = "/jiro/system/programs/tabi.jx";
 /// Firefox for jiro, when the disk has it: the browser opens it first.
@@ -71,45 +69,13 @@ struct App {
     /// w * h pixels in frames of their own (physical = virtual).
     pixels: u64,
     pages: u64,
-    events: [u64; EVENTS],
-    head: usize,
-    len: usize,
+    events: event::Queue,
 }
 
 impl App {
     fn pixels(&self) -> &'static mut [Color] {
         // SAFETY: frames taken for this app until `free`.
         unsafe { core::slice::from_raw_parts_mut(self.pixels as *mut Color, (self.w * self.h) as usize) }
-    }
-
-    fn push(&mut self, e: u64) {
-        if self.len < EVENTS {
-            self.events[(self.head + self.len) % EVENTS] = e;
-            self.len += 1;
-        }
-    }
-
-    /// A pointer move: it takes the place of a move still waiting at the
-    /// end of the queue, so moves never fill it.
-    fn push_move(&mut self, e: u64) {
-        if self.len > 0 {
-            let last = (self.head + self.len - 1) % EVENTS;
-            if event::kind(self.events[last]) == event::MOVE {
-                self.events[last] = e;
-                return;
-            }
-        }
-        self.push(e);
-    }
-
-    fn pop(&mut self) -> u64 {
-        if self.len == 0 {
-            return 0;
-        }
-        let e = self.events[self.head];
-        self.head = (self.head + 1) % EVENTS;
-        self.len -= 1;
-        e
     }
 
     fn free(&self) {
@@ -189,6 +155,8 @@ struct Ui {
     text: bool,
     /// Late windows of foreground programs already let in front.
     late_front: desktop::LateFront,
+    /// The task `go jifox` started (0: none yet).
+    browser: u32,
 }
 
 /// In .bss: `init` fills it and sets UI_SET.
@@ -263,6 +231,7 @@ pub fn init(
         prefs: prefs::Prefs::new(),
         text: text_only,
         late_front: desktop::LateFront::default(),
+        browser: 0,
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);
@@ -327,6 +296,13 @@ fn type_for_jsh(ui: &mut Ui, s: &str) {
         ui.typed_len += 1;
     }
     sched::wake_key();
+}
+
+/// jsh started the program at `path` in the background, as task `id`.
+pub fn started(id: u32, path: &str) {
+    if let (Some(ui), JIFOX) = (ui(), path) {
+        ui.browser = id;
+    }
 }
 
 /// When `poll` wants to run again, merged with `other`.
@@ -419,7 +395,9 @@ pub fn poll() {
     let pointer = Rect::new(px, py, POINTER_W, POINTER_H);
     if moved || !copy.is_empty() || ui.pointer_drawn.is_empty() {
         if pointer != ui.pointer_drawn {
-            copy = copy.union(ui.pointer_drawn);
+            // Apart: together with a change far from it, nearly the whole
+            // screen.
+            fb::present(ui.pointer_drawn);
         }
         fb::present(copy);
         if ui.has_mouse && !ui.text {
@@ -569,9 +547,9 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
                 fg = 0x8f8f8f;
             }
             c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
-            let mut buf = [0u8; 4];
-            let s = if (0x20..0x7F).contains(&ch) { (ch as char).encode_utf8(&mut buf) } else { " " };
-            c.text(x, y, s, fg, &a.font);
+            if (0x21..0x7F).contains(&ch) {
+                c.text(x, y, (ch as char).encode_utf8(&mut [0u8; 4]), fg, &a.font);
+            }
         }
     }
     let (row, col) = unsafe { *addr_of_mut!(CURSOR) };
@@ -610,17 +588,22 @@ fn act(ui: &mut Ui, action: Action) {
                 _ => event::RELEASE,
             };
             if let Some(app) = app_of_window(ui, id) {
-                app.push(event::at(kind, x, y));
+                // A lost release leaves the program drawing, or dragging.
+                if kind == event::RELEASE {
+                    app.events.push_sure(event::at(kind, x, y));
+                } else {
+                    app.events.push(event::at(kind, x, y));
+                }
             }
         }
         Action::Move { id, x, y } => {
             if let Some(app) = app_of_window(ui, id) {
-                app.push_move(event::at(event::MOVE, x, y));
+                app.events.push_move(event::at(event::MOVE, x, y));
             }
         }
         Action::Wheel { id, dz } => {
             if let Some(app) = app_of_window(ui, id) {
-                app.push(event::wheel(dz));
+                app.events.push(event::wheel(dz));
             }
         }
         Action::Close(id) if prefs::closed(ui, id) => {}
@@ -631,7 +614,7 @@ fn act(ui: &mut Ui, action: Action) {
             }
             if let Some(app) = app_of_window(ui, id) {
                 app.win = None;
-                app.push(event::close());
+                app.events.push_sure(event::close());
             }
         }
         Action::Open(Item::Jyu) => open_jyu(ui),
@@ -641,8 +624,15 @@ fn act(ui: &mut Ui, action: Action) {
         }
         Action::Open(Item::Browser) => {
             if crate::process::Files::size(disk::files(), JIFOX).is_some() {
+                // Already running (one profile, so only one): its window.
+                if sched::group_of(ui.browser).is_some() {
+                    if let Some(win) = ui.apps.iter().flatten().filter(|a| sched::group_of(a.task) == Some(ui.browser)).find_map(|a| a.win) {
+                        ui.desktop.raise(win);
+                    }
+                    return;
+                }
                 open_jyu(ui);
-                type_for_jsh(ui, "run /jiro/linux/usr/bin/jifox\n");
+                type_for_jsh(ui, "go /jiro/linux/usr/bin/jifox\n");
                 return;
             }
             // Not on this disk (yet): nothing opens.
@@ -720,9 +710,11 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
     let (pixels, pages) = pixels_for(w, h)?;
     // In front: a program just started, or (once, while jyu has the focus)
-    // the one jsh waits for: Wine's windows come long after it starts.
+    // the one jsh waits for, or Firefox: Wine's windows and its come long
+    // after they start.
     let jyu_focused = ui.desktop.focused().and_then(|f| ui.desktop.get(f)).is_some_and(|w| w.owner == Owner::Jyu);
-    let front = sched::started_by_jsh_within(task, FOCUS_MS) || sched::jsh_foreground_group(task).is_some_and(|g| ui.late_front.allow(g, jyu_focused));
+    let waited = sched::jsh_foreground_group(task).or(sched::group_of(task).filter(|&g| g == ui.browser));
+    let front = sched::started_by_jsh_within(task, FOCUS_MS) || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused));
     let added = if front {
         ui.desktop.add(Owner::Task(task), Kind::App, title, w, h)
     } else {
@@ -735,7 +727,7 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
         }
         return None;
     };
-    ui.apps[slot] = Some(App { task, wl: true, win: Some(win), w, h, pixels, pages, events: [0; EVENTS], head: 0, len: 0 });
+    ui.apps[slot] = Some(App { task, wl: true, win: Some(win), w, h, pixels, pages, events: event::Queue::default() });
     Some(win)
 }
 
@@ -759,9 +751,10 @@ pub fn wl_retitle(win: u32, title: &str) {
 }
 
 /// A Wayland window's new content: `view`'s pixels (ARGB or XRGB, 4
-/// bytes each), copied out of the client's memfd. The window takes the
-/// buffer's size as far as the screen allows; what does not fit is cut.
-pub fn wl_show(win: u32, w: i32, h: i32, layers: &[kiro::wl::server::Layer]) -> bool {
+/// bytes each), copied out of the client's memfd where they changed
+/// (`dirty`). The window takes the buffer's size as far as the screen
+/// allows; what does not fit is cut.
+pub fn wl_show(win: u32, w: i32, h: i32, layers: &[kiro::wl::server::Layer], mut dirty: Rect) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(slot) = ui.apps.iter().position(|a| matches!(a, Some(a) if a.wl && a.win == Some(win))) else { return false };
     let app = ui.apps[slot].as_mut().unwrap();
@@ -771,15 +764,22 @@ pub fn wl_show(win: u32, w: i32, h: i32, layers: &[kiro::wl::server::Layer]) -> 
             let Some((pixels, pages)) = pixels_for(w, h) else { return false };
             app.free();
             (app.pixels, app.pages, app.w, app.h) = (pixels, pages, w, h);
+            dirty = Rect::new(0, 0, w, h);
         }
     }
     let (aw, ah) = (app.w, app.h);
+    let dirty = dirty.intersect(Rect::new(0, 0, aw, ah));
     let px = app.pixels();
-    px.fill(0);
-    for l in layers {
-        draw_layer(px, aw, ah, l);
+    for y in dirty.y..dirty.bottom() {
+        let at = (y * aw + dirty.x) as usize;
+        px[at..at + dirty.w as usize].fill(0);
     }
-    ui.desktop.content_changed(win, Rect::new(0, 0, aw, ah));
+    for (i, l) in layers.iter().enumerate() {
+        // Blended on black, a pixel is itself: the first one is copied.
+        let blend = i > 0 && l.view.format == kiro::wl::proto::wl_shm::FORMAT_ARGB8888;
+        draw_layer(px, aw, dirty, l, blend);
+    }
+    ui.desktop.content_changed(win, dirty);
     true
 }
 
@@ -788,21 +788,28 @@ pub fn wl_first_size() -> (i32, i32) {
     ui().and_then(|ui| ui.desktop.app_size(kiro::desktop::APP_MAX_W as i64, kiro::desktop::APP_MAX_H as i64)).unwrap_or((0, 0))
 }
 
-/// One layer's pixels onto a window's (`aw` x `ah`, 0x00RRGGBB), clipped;
-/// ARGB (premultiplied, as Wayland's) blended, XRGB copied.
-fn draw_layer(px: &mut [u32], aw: i32, ah: i32, l: &kiro::wl::server::Layer) {
+/// One layer's pixels onto a window's (lines of `aw`, 0x00RRGGBB), in
+/// `clip`: copied, or blended (premultiplied, as Wayland's ARGB).
+fn draw_layer(px: &mut [u32], aw: i32, clip: Rect, l: &kiro::wl::server::Layer, blend: bool) {
     let v = l.view;
-    let x0 = l.x.max(0);
-    let x1 = (l.x + v.w).min(aw);
-    let y0 = l.y.max(0);
-    let y1 = (l.y + v.h).min(ah);
+    let x0 = l.x.max(clip.x);
+    let x1 = (l.x + v.w).min(clip.right());
+    let y0 = l.y.max(clip.y);
+    let y1 = (l.y + v.h).min(clip.bottom());
     if x0 >= x1 || y0 >= y1 {
         return;
     }
-    let blend = v.format == kiro::wl::proto::wl_shm::FORMAT_ARGB8888;
     let mut buf = [0u32; 256];
     for y in y0..y1 {
         let row = v.offset + (y - l.y) as u64 * v.stride as u64;
+        if !blend {
+            let line = &mut px[(y * aw + x0) as usize..(y * aw + x1) as usize];
+            // SAFETY: `line`'s own pixels, as bytes.
+            let bytes = unsafe { core::slice::from_raw_parts_mut(line.as_mut_ptr() as *mut u8, line.len() * 4) };
+            crate::lx::memfd::copy(v.mem.id, v.mem.gen, row + (x0 - l.x) as u64 * 4, bytes, false);
+            line.iter_mut().for_each(|d| *d &= 0x00FF_FFFF);
+            continue;
+        }
         let mut x = x0;
         while x < x1 {
             let n = ((x1 - x) as usize).min(buf.len());
@@ -812,7 +819,7 @@ fn draw_layer(px: &mut [u32], aw: i32, ah: i32, l: &kiro::wl::server::Layer) {
             let got = crate::lx::memfd::copy(v.mem.id, v.mem.gen, at, bytes, false) / 4;
             let line = &mut px[(y * aw + x) as usize..(y * aw + x) as usize + n];
             for (d, &s) in line[..got].iter_mut().zip(buf[..got].iter()) {
-                *d = if blend { over(s, *d) } else { s & 0x00FF_FFFF };
+                *d = over(s, *d);
             }
             x += n as i32;
         }
@@ -867,7 +874,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         }
         return false;
     };
-    let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: [0; EVENTS], head: 0, len: 0 };
+    let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: event::Queue::default() };
     app.pixels().fill(0);
     ui.apps[slot] = Some(app);
     sched::wake_jsh();
@@ -884,12 +891,11 @@ pub fn draw_window(task: u32, data: &[u8]) -> bool {
     if data.len() < px.len() * 4 {
         return false;
     }
-    for (p, b) in px.iter_mut().zip(data.chunks_exact(4)) {
-        *p = u32::from_le_bytes([b[0], b[1], b[2], 0]);
+    let r = kiro::gfx::update(px, app.w as usize, data);
+    if !r.is_empty() {
+        ui.desktop.content_changed(win, r);
+        sched::wake_jsh();
     }
-    let r = Rect::new(0, 0, app.w, app.h);
-    ui.desktop.content_changed(win, r);
-    sched::wake_jsh();
     true
 }
 
@@ -904,7 +910,7 @@ pub fn window_size(task: u32) -> u64 {
 
 /// Syscall `event()`: the next event of `task`'s window; 0 if none.
 pub fn next_event(task: u32) -> u64 {
-    ui().and_then(|ui| app_of_task(ui, task)).map_or(0, |a| a.pop())
+    ui().and_then(|ui| app_of_task(ui, task)).map_or(0, |a| a.events.pop())
 }
 
 /// Task `task` ended: its window goes.
@@ -922,8 +928,10 @@ pub fn task_ended(task: u32) {
     }
 }
 
-/// A key typed while a program's window has the focus goes to it. True if
-/// it did. Ctrl+C always stays with jsh, so the user can stop a program.
+/// A key typed on the desktop: false if it is jsh's (jyu has the focus, or
+/// there is no desktop), true if it went to the focused program, or
+/// nowhere: jsh, unseen, must not run what is typed at another window.
+/// Ctrl+C always stays with jsh, so the user can stop a program.
 pub fn key(k: Key) -> bool {
     let Some(ui) = ui() else { return false };
     if ui.gate.is_some() {
@@ -933,9 +941,13 @@ pub fn key(k: Key) -> bool {
     if k == Key::CtrlC || ui.text {
         return false;
     }
-    let Some(id) = ui.desktop.focused() else { return false };
-    let Some(app) = app_of_window(ui, id) else { return false };
-    app.push(event::key(k));
+    let focused = ui.desktop.focused();
+    if focused.is_some() && focused == ui.jyu {
+        return false;
+    }
+    if let Some(app) = focused.and_then(|id| app_of_window(ui, id)) {
+        app.events.push(event::key(k));
+    }
     true
 }
 
@@ -1132,6 +1144,7 @@ fn open_desktop(ui: &mut Ui) {
 
 fn restart() {
     let _ = disk::files().sync();
+    crate::serial::flush();
     unsafe { outb(0x64, 0xFE) };
 }
 
@@ -1139,6 +1152,7 @@ fn restart() {
 /// if the machine is still on.
 fn shut_down() {
     let _ = disk::files().sync();
+    crate::serial::flush();
     unsafe {
         outw(0x604, 0x2000);
         outw(0xB004, 0x2000);

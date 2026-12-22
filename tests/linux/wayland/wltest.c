@@ -1,7 +1,8 @@
 // A Wayland client with the real libwayland-client: a window, frames,
 // the keymap, keys and the pointer. It prints what it gets ("wl: ...");
 // q or the window's close button ends it; "wltest stubborn" ignores the
-// close button (jiro cuts it off when it is clicked twice).
+// close button (jiro cuts it off when it is clicked twice). Under the name
+// jifox its window comes late, as Firefox's does.
 #define _GNU_SOURCE
 #include <errno.h>
 #include <stdint.h>
@@ -141,6 +142,7 @@ static const struct wl_registry_listener reg_listener = {global, global_remove};
 
 int main(int argc, char **argv) {
     stubborn = argc > 1 && !strcmp(argv[1], "stubborn");
+    if (strstr(argv[0], "jifox")) sleep(4);
     struct wl_display *d = wl_display_connect(NULL);
     if (!d) {
         printf("wl: no compositor (%s)\n", strerror(errno));

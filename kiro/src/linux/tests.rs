@@ -191,6 +191,7 @@ fn linux_programs_write_only_their_places() {
     assert!(!abi::linux_may_write("/jiro/linux/tmpx/a"));
     assert!(!abi::linux_may_write("/jiro/run/wayland-0"), "the compositor's");
     assert!(!abi::linux_may_write("/jiro/run"));
+    assert!(!abi::linux_may_write("/jiro/linux/tmp/.gone-00000001"), "a deleted file someone has open");
     assert!(abi::linux_may_write("/jiro/run/pulse"));
     assert_eq!(abi::shown("/jiro/linux/tmp"), "/tmp");
     assert_eq!(abi::shown("/jiro/linux"), "/");
@@ -218,6 +219,74 @@ fn shared_areas_keep_their_pages_when_split() {
 }
 
 #[test]
+fn a_shared_word_has_one_futex_key_in_every_program() {
+    let (a, b) = (MMAP_BASE, MMAP_BASE + 64 * PAGE);
+    let at = |base| Kind::Shared { mem: 3, gen: 7, base, ro: false };
+    // Two programs map the same memfd elsewhere, one from its page 2.
+    let key = at(a).futex_key(0x5000, a + 2 * PAGE + 8);
+    assert_eq!(key, at(b - 2 * PAGE).futex_key(0x9000, b + 8));
+    assert_ne!(key, at(a).futex_key(0x5000, a + 2 * PAGE + 12));
+    assert_ne!(key, Kind::Shared { mem: 3, gen: 8, base: a, ro: false }.futex_key(0x5000, a + 2 * PAGE + 8));
+    // Their own memory is never the same word.
+    assert_eq!(Kind::Anon.futex_key(0x5000, a), (0x5000, a));
+    assert_ne!(Kind::Anon.futex_key(0x5000, a), Kind::Anon.futex_key(0x9000, a));
+    assert_ne!(key.0 % PAGE, 0, "never page tables");
+}
+
+fn opens() -> Box<opens::Opens> {
+    // SAFETY: zeros are an empty table.
+    unsafe { Box::new_zeroed().assume_init() }
+}
+
+#[test]
+fn copies_of_a_descriptor_share_the_offset() {
+    let mut o = opens();
+    let p = Path::from_str("/jiro/home/a").unwrap();
+    let mut parent = Fds::new();
+    let fd = parent.open(Fd::File { open: o.add(&p, 2).unwrap() }, false).unwrap();
+    let copy = parent.dup(fd, None, false).unwrap();
+    let mut child = parent; // fork
+    let mut at = |f: &mut Fds, n| match f.get(n) {
+        Some(Fd::File { open }) => core::mem::replace(&mut o.get(*open).pos, 5),
+        _ => panic!(),
+    };
+    assert_eq!(at(&mut child, copy), 0);
+    assert_eq!(at(&mut parent, fd), 5);
+    // Opened again: an offset of its own.
+    let again = o.add(&p, 0).unwrap();
+    assert_eq!(o.get(again).pos, 0);
+}
+
+#[test]
+fn open_files_go_with_their_last_descriptor() {
+    let mut o = opens();
+    let p = |n: u32| Path::from_str(&format!("/jiro/home/{n}")).unwrap();
+    for n in 0..opens::MAX as u32 {
+        assert_eq!(o.add(&p(n), 0), Some(n as u16));
+    }
+    assert_eq!(o.add(&p(0), 0), None, "full");
+    let mut seen = [!0; opens::MAX / 64];
+    seen[1] = !0b101;
+    assert_eq!(o.free_unseen(&seen), Some(p(64)));
+    assert_eq!(o.free_unseen(&seen), Some(p(66)));
+    assert_eq!(o.free_unseen(&seen), None);
+    assert_eq!(o.used().count(), opens::MAX - 2);
+    assert_eq!(o.add(&p(7), 0), Some(64));
+}
+
+#[test]
+fn renamed_paths_follow() {
+    let p = |s: &str| Path::from_str(s).unwrap();
+    let moved = |path, from, to| opens::moved(&p(path), &p(from), &p(to)).map(|p| p.as_str().to_string());
+    assert_eq!(moved("/a/x.part", "/a/x.part", "/b/x").as_deref(), Some("/b/x"));
+    assert_eq!(moved("/a/b/c", "/a", "/d/e").as_deref(), Some("/d/e/b/c"), "in a renamed folder");
+    assert_eq!(moved("/ab/c", "/a", "/d"), None, "only the start of a name");
+    assert_eq!(moved("/a", "/a/b", "/d"), None);
+    let long = format!("/{}", "x".repeat(crate::fs::MAX_PATH - 2));
+    assert_eq!(moved("/a/b", "/a", &long), None, "too long");
+}
+
+#[test]
 fn which_files_may_travel() {
     assert!(Fd::Mem { id: 0, gen: 1, pos: 0, ro: false }.may_travel());
     assert!(Fd::Pipe { id: 0, gen: 1, write: true, nonblock: false }.may_travel());
@@ -225,6 +294,41 @@ fn which_files_may_travel() {
     assert!(Fd::Inet { id: 0, gen: 1, nonblock: false }.may_travel(), "IPv4 sockets carry no files");
     assert!(!Fd::Epoll { id: 0, gen: 1 }.may_travel());
     assert!(!Fd::Free.may_travel());
+}
+
+#[test]
+fn fds_whose_close_others_may_hear() {
+    let none = [Fd::Free, Fd::Tty, Fd::Null, Fd::Zero, Fd::Random, Fd::Dir { open: 0 }, Fd::File { open: 0 }];
+    assert!(none.iter().all(|f| !f.collected()));
+    let (id, gen, nonblock) = (0, 1, false);
+    let some = [
+        Fd::Pipe { id, gen, write: true, nonblock },
+        Fd::Sock { id, gen, nonblock },
+        Fd::Inet { id, gen, nonblock },
+        Fd::Mem { id, gen, pos: 0, ro: true },
+        Fd::Epoll { id, gen },
+        Fd::Event { id, gen, nonblock },
+        Fd::Timer { id, gen, nonblock },
+    ];
+    assert!(some.iter().all(|f| f.collected()));
+}
+
+#[test]
+fn fds_above_the_first_ones_are_all_seen() {
+    let mut f = Fds::new();
+    assert_eq!(f.dup(0, Some(700), false), Some(700));
+    assert_eq!(f.all().count(), 4);
+    assert_eq!(f.open_from(Fd::Null, MAX_FDS - 1, true), Some(MAX_FDS as i64 - 1));
+    assert_eq!(f.all().last(), Some((Fd::Null, true)));
+    let copy = f; // as fork does
+    assert_eq!(copy.all().count(), 5);
+    // In place, over whatever was in memory.
+    f.close(0);
+    // SAFETY: `f` is an `Fds` nobody else uses.
+    unsafe { Fds::make(&mut f) };
+    assert_eq!(f.all().count(), 3);
+    assert_eq!(f.dup(0, Some(5), false), Some(5));
+    assert_eq!(f.all().count(), 4);
 }
 
 #[test]

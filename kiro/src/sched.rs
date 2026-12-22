@@ -4,7 +4,8 @@
 //! Inside kiro nothing is preempted: a task gives the CPU away only when it
 //! yields, sleeps, waits, or ends (cooperative). A program in ring 3 gets a
 //! 10 ms slice: the timer then moves it to the back of the queue, so a loop
-//! that never calls kiro can't freeze jiro.
+//! that never calls kiro can't freeze jiro. jsh goes before the programs
+//! when it has something to do.
 //!
 //! Task 0 is jsh: the boot thread, on the boot stack, with the kernel's page
 //! tables. All of this runs with interrupts off, except while idle.
@@ -76,6 +77,8 @@ static mut TABLE: Table = Table::new();
 // of kiro's image.
 static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
+/// The last program that ran: the turns go on from it after jsh's.
+static mut LAST: usize = JSH;
 static mut TICKS: u64 = 0;
 
 fn table() -> &'static mut Table {
@@ -298,7 +301,10 @@ pub fn replace_space(new: Space, name: &str) -> Space {
 fn schedule() {
     loop {
         let cur = current();
-        if let Some(next) = table().next_ready(cur) {
+        if cur != JSH {
+            unsafe { LAST = cur };
+        }
+        if let Some(next) = table().next_task(cur, unsafe { LAST }) {
             if next != cur {
                 switch_to(cur, next);
             }
@@ -421,6 +427,7 @@ pub fn selectors() -> (u16, u16) {
 pub fn on_tick(from_program: bool) {
     unsafe { TICKS += 1 };
     crate::sound::tick();
+    crate::serial::drain();
     crate::xhci::tick(now_ms());
     crate::netdev::poll();
     table().tick(now_ms());
@@ -584,7 +591,11 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     crate::netdev::ended(t.id);
     crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
-    if table().end(slot, outcome) == Ended::Report && !service {
+    let ended = table().end(slot, outcome);
+    if ended == Ended::Kept && crate::lx::signal::reaps_children(t.parent) {
+        table().release(slot);
+    }
+    if ended == Ended::Report && !service {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());
         let _ = match outcome {

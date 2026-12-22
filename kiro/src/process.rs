@@ -571,8 +571,7 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
             let mut buf = [0u8; 128];
             for (i, chunk) in bytes.chunks(buf.len()).enumerate() {
-                // A slow serial line holds the CPU with interrupts off:
-                // let the others run between pieces of a long text.
+                // Let the others run between pieces of a long text.
                 if i > 0 {
                     sched::yield_now();
                 }

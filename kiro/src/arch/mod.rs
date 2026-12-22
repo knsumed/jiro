@@ -70,6 +70,12 @@ pub unsafe fn load_cr3(root: u64) {
     core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack));
 }
 
+/// Drops the translation of the page at `page` in the loaded tables.
+pub fn invlpg(page: u64) {
+    // SAFETY: the next use reads the tables again.
+    unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack)) };
+}
+
 /// Physical address bits of this CPU (36 if it does not say).
 pub fn phys_bits() -> u32 {
     let max = core::arch::x86_64::__cpuid(0x8000_0000).eax;
@@ -106,6 +112,23 @@ pub unsafe fn rdmsr(msr: u32) -> u64 {
 
 pub unsafe fn wrmsr(msr: u32, v: u64) {
     core::arch::asm!("wrmsr", in("ecx") msr, in("eax") v as u32, in("edx") (v >> 32) as u32, options(nostack));
+}
+
+/// Makes page table entries with only the write-through bit mean "write
+/// combining" (PAT entry 1; no page uses it before). False if this CPU has
+/// no PAT.
+pub fn write_combining() -> bool {
+    const PAT: u32 = 0x277;
+    if core::arch::x86_64::__cpuid(1).edx & 1 << 16 == 0 {
+        return false;
+    }
+    // SAFETY: the other entries as at power on; the same tables again, so
+    // that no page keeps its old type.
+    unsafe {
+        wrmsr(PAT, 0x0007_0406_0007_0106);
+        load_cr3(cr3());
+    }
+    true
 }
 
 /// Where FS points (programs keep their thread data there).

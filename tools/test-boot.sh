@@ -376,8 +376,10 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/jiro.img s
   $(mouse 302,782 click pause1 shot:set-appearance 736,207 click pause1 shot:set-blue \
     931,407 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
     596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
-    290,537 click pause1 shot:set-about)
+    290,537 click pause1 shot:set-about) $(keys "where")
 serial_has settings "settings: open"
+if grep -q "jsh> where" build/settings.serial; then echo "FAIL [settings] jsh ran a line typed at the settings window"; ok=0
+else echo "PASS [settings] what is typed at the settings window is not run"; fi
 serial_has settings "settings: accent 3a7bd5, wallpaper jiro"
 serial_has settings "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
 serial_has settings "settings: accent 3a7bd5, wallpaper /jiro/home/pictures/dusk.jpg"
@@ -1055,16 +1057,17 @@ for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: kir
 done
 if grep -q "kiro panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux] unexpected panic"; ok=0; fi
 # shellcheck disable=SC2046
-BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-procs $(keys "cd linux" \
+BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-procs $(keys "cd linux" \
   "run threads") pause4 $(keys "run threads exit") pause2 $(keys "run procs") pause6 \
-  $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
-  $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 \
+  $(keys "run share") pause10 $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
+  $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") pause10 \
   $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /jiro/home" "tasks")
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
-  "procs: ok (sum 1001000)" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
+  "procs: ok (sum 1001000)" "share: ok" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
   "memory: big ok (1536 MiB)" "memory: 1102 MiB more for programs" \
   "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
+  "threads: timer ok" "attack2: pollmem ok" \
   "program crashed: page fault at" "linux: emptied /tmp (2 files)"; do
   serial_has linux-procs "$line"
 done
@@ -1130,6 +1133,22 @@ if [ -f build/linux-tests/wltest ]; then
   if [ "$n" = 1 ]; then echo "PASS [wayland] no client left behind"
   else echo "FAIL [wayland] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
   if grep -q "kiro panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
+  # The browser from the menu, where jifox is on the disk (the test client in
+  # its place, its window 4 s late): it comes in front, jsh goes on working,
+  # and a second click brings its window back instead of starting another.
+  mkdir -p build/linux-root/jiro/linux/usr/bin
+  cp build/linux-tests/wltest build/linux-root/jiro/linux/usr/bin/jifox
+  jfs/target/release/mkjfs build/jifox-test-disk.img build/linux-root >/dev/null
+  rm build/linux-root/jiro/linux/usr/bin/jifox
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/jifox-test-disk.img boot build/jiro.img wayland-jifox \
+    $(mouse 40,780 click 100,558 click pause8 a 40,780 click 60,657 click pause1 40,780 click 100,558 click pause5 b q)
+  for line in "jsh> go /jiro/linux/usr/bin/jifox" "wl: key 30 down" "jsh> cd /jiro/home" "wl: key 48 down"; do
+    serial_has wayland-jifox "$line"
+  done
+  n=$(grep -c "^wl: connected" build/wayland-jifox.serial)
+  if [ "$n" = 1 ]; then echo "PASS [wayland-jifox] started once"
+  else echo "FAIL [wayland-jifox] started $n times"; ok=0; fi
 else
   echo "FAIL [wayland] no build/linux-tests/wltest (no Wayland packages?)"; ok=0
 fi

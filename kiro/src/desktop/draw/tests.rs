@@ -203,6 +203,33 @@ fn a_full_hd_desktop_draws() {
     set_size(W, H);
 }
 
+#[test]
+fn what_a_window_hides_is_not_drawn() {
+    for rounded in [false, true] {
+        let mut d = desk();
+        d.bar.rounded = rounded;
+        let under = d.add(Owner::Jyu, Kind::Jyu, "jyu", 664, 441).unwrap();
+        let top = d.add(Owner::Task(3), Kind::Paint, "paint", 320, 240).unwrap();
+        let (under, top) = (d.get(under).unwrap().content(), d.get(top).unwrap().content());
+        assert!(!under.intersect(top).is_empty());
+        let mut whole = screen();
+        render(&mut whole, &d, full());
+        // Any part drawn again over rubbish gives the same picture.
+        for clip in [top, top.inset(20), top.inset(-20), under, Rect::new(0, 0, 50, 50), Rect::new(top.x, top.y, 8, 16)] {
+            let mut px = whole.clone();
+            Canvas::new(&mut px, w() as usize, h() as usize).fill(clip, 0x123456);
+            render(&mut px, &d, clip);
+            assert!(px == whole, "{clip:?}, rounded {rounded}");
+        }
+        let mut drawn = 0;
+        let mut px = screen();
+        let mut c = Canvas::new(&mut px, w() as usize, h() as usize);
+        c.set_clip(top.inset(20));
+        draw(&mut c, &d, &Assets::load(), &Status { time: "", date: "", volume: 0 }, &mut |_, _| drawn += 1);
+        assert_eq!(drawn, 1, "only the window on top");
+    }
+}
+
 mod taskbar_drawing {
     use super::*;
     use crate::taskbar::{Edge, Visibility};

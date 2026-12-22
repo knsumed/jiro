@@ -368,9 +368,10 @@ pub const RUNTIME_DIR: &str = "/jiro/run";
 /// May a Linux program change `p` (a jiro path)? In the Linux tree only
 /// its own places: /tmp, /var, /run, /home, /root; the programs and
 /// libraries stay as they came. Nor the compositor's socket or its folder:
-/// a link there would send every Wayland program to another.
+/// a link there would send every Wayland program to another. Nor the files
+/// kept for who still has them open.
 pub fn linux_may_write(p: &str) -> bool {
-    if p == WAYLAND_SOCKET || p == RUNTIME_DIR {
+    if p == WAYLAND_SOCKET || p == RUNTIME_DIR || super::opens::is_gone(p) {
         return false;
     }
     match p.strip_prefix(LINUX_ROOT) {

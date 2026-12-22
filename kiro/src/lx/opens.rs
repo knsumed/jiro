@@ -1,0 +1,119 @@
+//! The files and folders Linux programs have open (`kiro::linux::opens`),
+//! and what happens to those deleted or renamed meanwhile.
+
+use kiro::fs::{self, Path};
+use kiro::linux::abi::ENFILE;
+use kiro::linux::fds::Fd;
+pub use kiro::linux::opens::Open;
+use kiro::linux::opens::{is_gone, moved, Opens, Set, GONE};
+use kiro::linux::vma::{Kind, Vma};
+use kiro::linux::PAGE;
+
+use super::mapped;
+use crate::process;
+
+/// The table, in frames taken when the first file is opened.
+static mut TABLE: *mut Opens = core::ptr::null_mut();
+
+fn table() -> Option<&'static mut Opens> {
+    // SAFETY: kiro runs one task at a time; the frames are the table's for
+    // good, and zeros are an empty table.
+    unsafe {
+        if TABLE.is_null() {
+            let pages = (size_of::<Opens>() as u64).div_ceil(PAGE);
+            let at = process::frames().alloc_contiguous(pages)? as *mut Opens;
+            core::ptr::write_bytes(at, 0, 1);
+            TABLE = at;
+        }
+        TABLE.as_mut()
+    }
+}
+
+/// A new entry for `path`; a descriptor must name it before the next
+/// `collect`.
+pub fn new(path: &Path, flags: u32) -> Result<u16, i64> {
+    let t = table().ok_or(-ENFILE)?;
+    if let Some(i) = t.add(path, flags) {
+        return Ok(i);
+    }
+    super::io::collect();
+    t.add(path, flags).ok_or(-ENFILE)
+}
+
+/// Entry `i`, as a descriptor names it.
+pub fn get(i: u16) -> &'static mut Open {
+    table().expect("a file open without a table").get(i)
+}
+
+/// Does a program have the file at `path` open or mapped (as far as the
+/// last `collect` knows)?
+fn held(path: &Path) -> bool {
+    table().is_some_and(|t| t.used().any(|o| o.path == *path)) || mapped::paths().any(|p| *p == *path)
+}
+
+/// Gives `to` as the new name of `from` to those who hold it or, for a
+/// folder, what is in it.
+pub fn rename(from: &Path, to: &Path) {
+    let opened = table().into_iter().flat_map(|t| t.used().map(|o| &mut o.path));
+    for p in opened.chain(mapped::paths()) {
+        if let Some(new) = moved(p, from, to) {
+            *p = new;
+        }
+    }
+}
+
+/// The file at `path` is being deleted. True if a program still has it
+/// open or mapped: then it only lost its name. Where there is no place to
+/// keep it (a USB stick, no Linux tree), false.
+pub fn park(path: &Path) -> bool {
+    static mut NUMBER: u32 = 0;
+    if !held(path) || !fs::same_disk(path.as_str(), GONE) {
+        return false;
+    }
+    // Some holders may have gone already.
+    super::io::collect();
+    if !held(path) {
+        return false;
+    }
+    let mut name = [0u8; GONE.len() + 8];
+    name[..GONE.len()].copy_from_slice(GONE.as_bytes());
+    // SAFETY: kiro runs one task at a time.
+    let n = unsafe {
+        NUMBER = NUMBER.wrapping_add(1);
+        NUMBER
+    };
+    for (i, d) in name[GONE.len()..].iter_mut().enumerate() {
+        *d = b"0123456789abcdef"[(n >> (28 - 4 * i) & 15) as usize];
+    }
+    let Some(to) = core::str::from_utf8(&name).ok().and_then(Path::from_str) else { return false };
+    if process::files().rename(path.as_str(), to.as_str()).is_err() {
+        return false;
+    }
+    rename(path, &to);
+    true
+}
+
+/// A holder of `path` went: a deleted file goes with its last one.
+pub fn dropped(path: &Path) {
+    if is_gone(path.as_str()) && !held(path) {
+        let _ = process::files().delete(path.as_str());
+    }
+}
+
+/// Must closing `fd` look for what nobody holds any more? A deleted file
+/// goes at once; the entry of any other waits for the next `collect`.
+pub fn to_collect(fd: &Fd) -> bool {
+    fd.collected() || matches!(fd, Fd::File { open } | Fd::Dir { open } if is_gone(get(*open).path.as_str()))
+}
+
+/// Is `v` an area of a deleted file?
+pub fn is_gone_area(v: &Vma) -> bool {
+    matches!(v.kind, Kind::File { file, .. } if mapped::path(file).is_some_and(|p| is_gone(p.as_str())))
+}
+
+/// Frees the entries no descriptor names.
+pub fn sweep(seen: &Set) {
+    while let Some(path) = table().and_then(|t| t.free_unseen(seen)) {
+        dropped(&path);
+    }
+}

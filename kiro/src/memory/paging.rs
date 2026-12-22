@@ -9,6 +9,9 @@ pub const WRITABLE: u64 = 2;
 pub const USER: u64 = 4;
 /// Device memory: no caching (write-through and cache-disable).
 pub const NO_CACHE: u64 = 0x18;
+/// Screen memory: writes are gathered and sent in bursts (once
+/// `arch::write_combining` has set the CPU up for it).
+pub const WRITE_COMBINE: u64 = 0x08;
 /// A 2 MiB page (in a page directory entry).
 pub const HUGE: u64 = 0x80;
 pub const HUGE_PAGE: u64 = 2 << 20;
@@ -253,6 +256,40 @@ impl PageTables {
         true
     }
 
+    /// Maps the program's own page at `virt` in `to` too, with rights
+    /// `flags`: both hold the frame, read-only until `own_page`. False if
+    /// the frame can't be shared (nothing changed). The caller flushes the TLB.
+    pub fn share_page(&mut self, to: &mut PageTables, mem: &mut impl PhysMem, fa: &mut FrameAllocator, virt: u64, flags: u64) -> Result<bool, MapError> {
+        let Some(frame) = self.translate(mem, virt).map(|f| f & ADDR_MASK) else { return Ok(false) };
+        if !fa.share(frame) {
+            return Ok(false);
+        }
+        if let Err(e) = to.map(mem, fa, virt, frame, flags & !WRITABLE) {
+            fa.free(frame); // only its count
+            return Err(e);
+        }
+        self.set_flags(mem, virt, flags & !WRITABLE);
+        Ok(true)
+    }
+
+    /// The program's own page at `virt`, made read-only by `share_page`, gets
+    /// rights `flags`: first with a frame of its own (`copy(old, new)` fills
+    /// it) if another program still holds this one. The caller drops the
+    /// page's translation.
+    pub fn own_page(&mut self, mem: &mut impl PhysMem, fa: &mut FrameAllocator, virt: u64, flags: u64, copy: impl FnOnce(u64, u64)) -> Result<(), MapError> {
+        let Some(old) = self.translate(mem, virt).map(|f| f & ADDR_MASK) else { return Ok(()) };
+        if fa.is_shared(old) {
+            let new = fa.alloc_user().ok_or(MapError::OutOfFrames)?;
+            copy(old, new);
+            self.unmap_entry(mem, virt);
+            self.map(mem, fa, virt, new, flags)?; // its tables are there
+            fa.free(old);
+        } else {
+            self.set_flags(mem, virt, flags);
+        }
+        Ok(())
+    }
+
     /// Flags of the entries leading to `virt` (PML4, PDPT, PD) and of the page.
     pub fn entry_flags(&self, mem: &mut impl PhysMem, virt: u64) -> [u64; 4] {
         let mut flags = [0; 4];
@@ -458,6 +495,75 @@ mod tests {
         t.destroy_user(&mut mem, &mut fa);
         // Root, PDPT, PD, PT and the owned page; the lent one stays out.
         assert_eq!(fa.free_count(), before + 5);
+    }
+
+    /// Three generations of a fork share a page until each writes it; every
+    /// frame comes back once, whoever ends first.
+    #[test]
+    fn a_shared_page_is_copied_when_written() {
+        const AT: u64 = 0x4000_0000;
+        const RW: u64 = WRITABLE | USER;
+        for order in [[0, 1, 2], [2, 1, 0], [1, 0, 2]] {
+            for writers in 0..8 {
+                let (mut mem, mut fa, parent) = setup(64);
+                fa.set_shares(vec![0; 0x200].leak());
+                let mut all = vec![parent];
+                for _ in 0..2 {
+                    all.push(PageTables::new(&mut mem, &mut fa).unwrap());
+                }
+                let frame = fa.alloc_user().unwrap();
+                mem.table(frame)[0] = 7;
+                all[0].map(&mut mem, &mut fa, AT, frame, RW).unwrap();
+                for n in 0..2 {
+                    let (from, to) = all.split_at_mut(n + 1);
+                    assert_eq!(from[n].share_page(&mut to[0], &mut mem, &mut fa, AT, RW), Ok(true));
+                }
+                for t in &all {
+                    assert_eq!(t.translate(&mut mem, AT), Some(frame));
+                    assert_eq!(t.entry_flags(&mut mem, AT)[3] & RW, USER, "nobody may write it");
+                }
+                for w in (0..3).filter(|w| writers >> w & 1 != 0) {
+                    let mut copied = None;
+                    all[w].own_page(&mut mem, &mut fa, AT, RW, |old, new| copied = Some((old, new))).unwrap();
+                    if let Some((old, new)) = copied {
+                        let page = *mem.table(old);
+                        *mem.table(new) = page;
+                    }
+                    assert_eq!(all[w].entry_flags(&mut mem, AT)[3] & RW, RW);
+                    let mine = all[w].translate(&mut mem, AT).unwrap();
+                    assert_eq!(mem.table(mine)[0], 7);
+                    mem.table(mine)[0] = 100 + w as u64;
+                }
+                for (n, t) in all.iter().enumerate() {
+                    let at = t.translate(&mut mem, AT).unwrap();
+                    let wrote = writers >> n & 1 != 0;
+                    assert_eq!(mem.table(at)[0], if wrote { 100 + n as u64 } else { 7 });
+                }
+                for n in order {
+                    let root = all[n].root();
+                    PageTables::from_root(root).destroy_user(&mut mem, &mut fa);
+                }
+                assert_eq!(fa.free_count(), 64);
+                let mut out: Vec<u64> = core::iter::from_fn(|| fa.alloc()).collect();
+                out.sort();
+                out.dedup();
+                assert_eq!(out.len(), 64, "each frame came back once");
+            }
+        }
+    }
+
+    #[test]
+    fn sharing_that_fails_changes_nothing() {
+        let (mut mem, mut fa, mut from) = setup(6);
+        let mut to = PageTables::new(&mut mem, &mut fa).unwrap();
+        let frame = fa.alloc().unwrap();
+        // Root, PDPT, PD and PT of `from`, the root of `to`, the page: full.
+        assert_eq!(from.map(&mut mem, &mut fa, 0x4000_0000, frame, USER | WRITABLE), Ok(()));
+        assert_eq!(from.share_page(&mut to, &mut mem, &mut fa, 0x4000_0000, USER | WRITABLE), Ok(false), "no counts");
+        fa.set_shares(vec![0; 0x200].leak());
+        assert_eq!(from.share_page(&mut to, &mut mem, &mut fa, 0x4000_0000, USER | WRITABLE), Err(MapError::OutOfFrames));
+        assert!(!fa.is_shared(frame));
+        assert_eq!(from.entry_flags(&mut mem, 0x4000_0000)[3] & WRITABLE, WRITABLE);
     }
 
     #[test]

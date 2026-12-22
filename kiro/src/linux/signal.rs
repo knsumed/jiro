@@ -22,6 +22,7 @@ pub const NSIG: u32 = 64;
 pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
+pub const SA_NOCLDWAIT: u64 = 2;
 pub const SA_SIGINFO: u64 = 4;
 pub const SA_ONSTACK: u64 = 0x0800_0000;
 pub const SA_RESTORER: u64 = 0x0400_0000;
@@ -79,6 +80,12 @@ impl Action {
     /// A function of the program runs for it (not the default, not ignored).
     pub fn catches(&self) -> bool {
         self.handler != SIG_DFL && self.handler != SIG_IGN
+    }
+
+    /// As the action of SIGCHLD: the program never waits for its children.
+    /// SIG_DFL ignores the signal too, but its children stay to be waited for.
+    pub fn reaps(&self) -> bool {
+        self.handler == SIG_IGN || self.flags & SA_NOCLDWAIT != 0
     }
 }
 
@@ -498,6 +505,9 @@ mod tests {
         assert!(a.catches());
         assert!(!Action::default().catches());
         assert!(!Action { handler: SIG_IGN, ..ACTION }.catches());
+        assert!(Action { handler: SIG_IGN, ..ACTION }.reaps());
+        assert!(Action { flags: SA_NOCLDWAIT, ..ACTION }.reaps());
+        assert!(!ACTION.reaps() && !Action::default().reaps());
         assert_eq!(Action::from_bytes(&Action { mask: u64::MAX, ..ACTION }.to_bytes()).mask, !UNBLOCKABLE);
 
         let alt = AltStack { sp: 0x20_0000, size: 0x4000, flags: 0 };

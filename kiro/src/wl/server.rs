@@ -25,6 +25,7 @@
 use super::objects::{Object, Objects, MAX_CLIENT_IDS};
 use super::proto::{self, *};
 use super::wire::{self, Arg, Args, WireError, HEADER, MAX_MESSAGE};
+use crate::gfx::Rect;
 
 pub const IN_MAX: usize = 2 * MAX_MESSAGE;
 pub const OUT_MAX: usize = 16 << 10;
@@ -38,6 +39,8 @@ const MAX_FRAMES: usize = 8;
 const TITLE_MAX: usize = 64;
 /// Seat objects of one kind (pointers, keyboards) per client.
 const MAX_SEAT_OBJECTS: usize = 4;
+/// The largest buffer, each way.
+const BUFFER_MAX: i32 = 8192;
 
 /// A file a client sent or gets: what the compositor keeps of it. Only
 /// memfds matter (pools, keymaps); others are dropped.
@@ -90,9 +93,10 @@ pub trait Host {
     fn open(&mut self, title: &[u8], w: i32, h: i32) -> u32;
     fn close(&mut self, win: u32);
     fn retitle(&mut self, win: u32, title: &[u8]);
-    /// Draws the layers into the window, made `w` x `h`. False if they
-    /// can't be read.
-    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer]) -> bool;
+    /// Draws the layers into the window, made `w` x `h`; only `dirty` (in
+    /// the window) changed since the last call. False if they can't be
+    /// read.
+    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer], dirty: Rect) -> bool;
     /// kiro keeps the memfd for a pool; false if `f` is not one.
     fn keep(&mut self, f: FdRef) -> bool;
     fn release(&mut self, f: FdRef);
@@ -187,6 +191,14 @@ struct Surface {
     viewport: u32,
     vp_now: Viewport,
     vp_next: Viewport,
+    /// What changed since the last commit, in buffer pixels.
+    damage: Rect,
+    /// A buffer scale or transform was asked for: its own coordinates are
+    /// not its buffer's.
+    scaled: bool,
+    /// A toplevel: how its window was last laid out (`layout`; 0: draw all
+    /// of it next time).
+    laid: u64,
 }
 
 impl Default for Surface {
@@ -217,6 +229,9 @@ impl Default for Surface {
             viewport: 0,
             vp_now: Viewport::default(),
             vp_next: Viewport::default(),
+            damage: Rect::EMPTY,
+            scaled: false,
+            laid: 0,
             due: [0; MAX_FRAMES],
             ndue: 0,
         }
@@ -293,6 +308,14 @@ pub struct Client {
 
 fn msg_of(o: Object, opcode: u16) -> Option<&'static Message> {
     proto::INTERFACES.get(o.iface as usize)?.requests.get(opcode as usize)
+}
+
+/// `x, y, w, h` from a client (any numbers; `i32::MAX` for "all" is common),
+/// cut to what a buffer can hold.
+fn in_buffer(x: i32, y: i32, w: i32, h: i32) -> Rect {
+    let cut = |v: i32| v.clamp(0, BUFFER_MAX);
+    let (x0, y0) = (cut(x), cut(y));
+    Rect::new(x0, y0, cut(x.saturating_add(w)) - x0, cut(y.saturating_add(h)) - y0)
 }
 
 fn titled(s: &mut Surface, t: &[u8]) {
@@ -643,7 +666,7 @@ impl Client {
                     (s.sub, s.parent) = (0, 0);
                     self.release_current(i);
                     if let Some(r) = r {
-                        self.recompose(host, r);
+                        self.recompose(host, r, None);
                     }
                 }
             }
@@ -711,7 +734,7 @@ impl Client {
                         self.surfaces[i].parent = 0;
                         self.release_current(i);
                         if let Some(r) = root {
-                            self.recompose(host, r);
+                            self.recompose(host, r, None);
                         }
                     } else {
                         self.release_current(i);
@@ -866,6 +889,16 @@ impl Client {
                     self.destroyed(cb);
                 }
             }
+            wl_surface::REQ_DAMAGE | wl_surface::REQ_DAMAGE_BUFFER => {
+                let s = &mut self.surfaces[i];
+                let [x, y, w, h] = [0, 1, 2, 3].map(|k| a.int(k).unwrap_or(0));
+                // In the surface's coordinates: the buffer's, unless it is
+                // scaled or cut (then all of it).
+                let all = opcode == wl_surface::REQ_DAMAGE && (s.scaled || s.vp_next != Viewport::default());
+                s.damage = s.damage.union(if all { Rect::new(0, 0, BUFFER_MAX, BUFFER_MAX) } else { in_buffer(x, y, w, h) });
+            }
+            wl_surface::REQ_SET_BUFFER_SCALE => self.surfaces[i].scaled |= a.int(0) != Some(1),
+            wl_surface::REQ_SET_BUFFER_TRANSFORM => self.surfaces[i].scaled |= a.int(0) != Some(0),
             wl_surface::REQ_COMMIT => self.commit(host, i),
             wl_surface::REQ_SET_INPUT_REGION => {
                 let r = a.object(0).unwrap_or(0);
@@ -900,7 +933,7 @@ impl Client {
                 }
                 self.surfaces[i] = Surface::default();
                 if let Some(r) = root {
-                    self.recompose(host, r);
+                    self.recompose(host, r, None);
                 }
             }
             _ => {}
@@ -918,8 +951,8 @@ impl Client {
         let fits = offset >= 0
             && w > 0
             && h > 0
-            && w <= 8192
-            && h <= 8192
+            && w <= BUFFER_MAX
+            && h <= BUFFER_MAX
             && stride >= w * 4
             && (offset as i64 + stride as i64 * h as i64) <= p.size as i64;
         if !fits {
@@ -1003,6 +1036,7 @@ impl Client {
         s2.nframes = 0;
         s2.attached = false;
         s2.vp_now = s2.vp_next;
+        s2.damage = Rect::EMPTY;
         let xdg = matches!(s.role, Role::Toplevel | Role::Popup) && s.role_obj != 0;
         if xdg && !s.configured {
             if s.attached && s.pending != 0 {
@@ -1046,7 +1080,9 @@ impl Client {
             }
             return;
         };
-        self.recompose(host, r);
+        // A new buffer and not a word on what changed: all of it.
+        let all = s.attached && s.damage.is_empty();
+        self.recompose(host, r, Some((i, if all { Rect::new(0, 0, BUFFER_MAX, BUFFER_MAX) } else { s.damage })));
     }
 
     /// Gives back the buffer surface `i` shows.
@@ -1144,8 +1180,28 @@ impl Client {
         Some(if s.geom[2] > 0 && s.geom[3] > 0 { (s.geom[2].min(v.w), s.geom[3].min(v.h)) } else { (v.w, v.h) })
     }
 
-    /// Draws toplevel `r`'s window again, with everything on it.
-    fn recompose(&mut self, host: &mut impl Host, r: usize) {
+    /// How window `win` is laid out: a hash (FNV-1a) of its size and its
+    /// layers' surfaces, places, sizes and formats, never 0. While it stays
+    /// the same, only the surfaces' damage has to be drawn.
+    fn layout(&self, win: u32, w: i32, h: i32, found: &[(usize, i32, i32, i32, i32)]) -> u64 {
+        let mut k = 0xcbf2_9ce4_8422_2325u64;
+        let mut add = |values: &[i32]| {
+            for &v in values {
+                k = (k ^ v as u32 as u64).wrapping_mul(0x100_0000_01b3);
+            }
+        };
+        add(&[win as i32, w, h]);
+        for &(i, x, y, lw, lh) in found {
+            let s = &self.surfaces[i];
+            let format = self.view(s.current).map_or(0, |v| v.format);
+            add(&[s.order as i32, x, y, lw, lh, s.vp_now.crop[0], s.vp_now.crop[1], format as i32]);
+        }
+        k | 1
+    }
+
+    /// Draws toplevel `r`'s window again: all of it if its layout changed,
+    /// else what changed on one surface (`changed`: it and its damage).
+    fn recompose(&mut self, host: &mut impl Host, r: usize, changed: Option<(usize, Rect)>) {
         let s = self.surfaces[r];
         if s.role != Role::Toplevel || s.role_obj == 0 {
             return;
@@ -1161,6 +1217,19 @@ impl Client {
         }
         let mut found = [(0, 0, 0, 0, 0); MAX_LAYERS];
         let n = self.layers_of(r, &mut found);
+        let whole = Rect::new(0, 0, w, h);
+        let laid = self.layout(win, w, h, &found[..n]);
+        let dirty = if laid != s.laid {
+            whole
+        } else if let Some((&(i, x, y, lw, lh), d)) = changed.and_then(|(c, d)| Some((found[..n].iter().find(|f| f.0 == c)?, d))) {
+            let [cx, cy, ..] = self.surfaces[i].vp_now.crop;
+            d.offset(x - cx, y - cy).intersect(Rect::new(x, y, lw, lh)).intersect(whole)
+        } else {
+            Rect::EMPTY
+        };
+        if dirty.is_empty() {
+            return;
+        }
         let mut layers = [Layer { view: View { mem: FdRef::NONE, offset: 0, w: 0, h: 0, stride: 0, format: 0 }, x: 0, y: 0 }; MAX_LAYERS];
         let mut k = 0;
         for &(i, x, y, _, _) in &found[..n] {
@@ -1169,7 +1238,8 @@ impl Client {
                 k += 1;
             }
         }
-        host.show(win, w, h, &layers[..k]);
+        let shown = host.show(win, w, h, &layers[..k], dirty);
+        self.surfaces[r].laid = if shown { laid } else { 0 };
     }
 
     /// Where popup `i` goes by positioner `k`: its place on its parent's

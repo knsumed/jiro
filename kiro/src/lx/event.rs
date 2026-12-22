@@ -40,10 +40,12 @@ struct Timer {
     every: u64,
     /// Rings not read yet, before `at`.
     rung: u64,
+    /// Task slots waiting for it: another thread may set it meanwhile.
+    waiters: Slots,
 }
 
 static mut COUNTERS: [Counter; MAX] = [Counter { used: false, gen: 0, count: 0, semaphore: false, waiters: Slots::EMPTY }; MAX];
-static mut TIMERS: [Timer; MAX] = [Timer { used: false, gen: 0, real: false, at: 0, every: 0, rung: 0 }; MAX];
+static mut TIMERS: [Timer; MAX] = [Timer { used: false, gen: 0, real: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY }; MAX];
 
 fn counters() -> &'static mut [Counter; MAX] {
     unsafe { &mut *addr_of_mut!(COUNTERS) }
@@ -164,10 +166,17 @@ pub fn watch_event(id: u8) {
     counters()[id as usize].waiters.add(sched::current_slot());
 }
 
-/// The task in `slot` waits for no counter anymore.
+pub fn watch_timer(id: u8) {
+    timers()[id as usize].waiters.add(sched::current_slot());
+}
+
+/// The task in `slot` waits for no counter or timer anymore.
 pub fn ended(slot: usize) {
     for c in counters().iter_mut() {
         c.waiters.remove(slot);
+    }
+    for t in timers().iter_mut() {
+        t.waiters.remove(slot);
     }
 }
 
@@ -184,7 +193,7 @@ pub fn timerfd(lx: &mut Lx, clock: u64, flags: u64) -> Result<i64, i64> {
     let id = timers().iter().position(|t| !t.used).ok_or(-ENOMEM)?;
     let t = &mut timers()[id];
     let gen = t.gen.wrapping_add(1);
-    *t = Timer { used: true, gen, real, at: 0, every: 0, rung: 0 };
+    *t = Timer { used: true, gen, real, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY };
     opened(lx, Fd::Timer { id: id as u8, gen, nonblock: flags & NONBLOCK != 0 }, flags)
 }
 
@@ -249,6 +258,8 @@ pub fn settime(lx: &mut Lx, root: u64, fd: i64, flags: u64, new: u64, old: u64) 
         now + value.div_ceil(1_000_000)
     }
     .max(if value == 0 { 0 } else { 1 });
+    // Whoever waits for it counts the time again.
+    wake(&mut t.waiters);
     Ok(0)
 }
 
@@ -279,7 +290,10 @@ pub fn read_timer(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf:
             return Err(-EAGAIN);
         }
         let until = if t.at == 0 { None } else { Some(t.at) };
-        super::signal::block(until)?;
+        watch_timer(id);
+        let r = super::signal::block(until);
+        timers()[id as usize].waiters.remove(sched::current_slot());
+        r?;
     }
 }
 
@@ -308,7 +322,8 @@ pub fn sweep(seen: &Seen) {
     }
     for (id, t) in timers().iter_mut().enumerate() {
         if t.used && !seen.timer(id) {
-            *t = Timer { used: false, gen: t.gen, real: false, at: 0, every: 0, rung: 0 };
+            wake(&mut t.waiters);
+            *t = Timer { used: false, gen: t.gen, real: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY };
         }
     }
 }

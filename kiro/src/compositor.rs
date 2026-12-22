@@ -10,6 +10,7 @@
 
 use core::ptr::addr_of_mut;
 
+use kiro::gfx::Rect;
 use kiro::linux::fds::Fd;
 use kiro::memory::PAGE;
 use kiro::wl::keys::Keys;
@@ -26,7 +27,7 @@ pub const RUNTIME_DIR_ENV: &[u8] = b"XDG_RUNTIME_DIR=/jiro/run";
 const MAX_CLIENTS: usize = 8;
 /// Frame callbacks are answered at most this often: as often as the
 /// desktop is drawn (`ui`'s FRAME_MS).
-const FRAME_MS: u64 = 33;
+const FRAME_MS: u64 = 30;
 /// jiro's keymap (XKB text, US layout, made by xkbcomp).
 const KEYMAP: &str = "/jiro/system/xkb/us.xkb";
 const KEYMAP_MAX: u32 = 1 << 20;
@@ -71,11 +72,13 @@ struct Show {
     w: i32,
     h: i32,
     layers: [Layer; MAX_LAYERS],
+    /// What changed in all the pictures since the last copy.
+    dirty: Rect,
 }
 
 const MAX_SHOWS: usize = kiro::desktop::MAX_WINDOWS;
 const NO_VIEW: View = View { mem: FdRef::NONE, offset: 0, w: 0, h: 0, stride: 0, format: 0 };
-const NO_SHOW: Show = Show { win: 0, copied: false, later: 0, w: 0, h: 0, layers: [Layer { view: NO_VIEW, x: 0, y: 0 }; MAX_LAYERS] };
+const NO_SHOW: Show = Show { win: 0, copied: false, later: 0, w: 0, h: 0, layers: [Layer { view: NO_VIEW, x: 0, y: 0 }; MAX_LAYERS], dirty: Rect::EMPTY };
 
 static mut STATE: State = State {
     conns: [NO_CONN; MAX_CLIENTS],
@@ -142,7 +145,7 @@ impl Host for Kiro {
         ui::wl_retitle(win, title(t));
     }
 
-    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer]) -> bool {
+    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer], dirty: Rect) -> bool {
         let shows = &mut state().shows;
         let Some(s) = shows.iter().position(|s| s.win == win).or_else(|| shows.iter().position(|s| s.win == 0)) else {
             return false;
@@ -153,10 +156,11 @@ impl Host for Kiro {
             let n = layers.len().min(MAX_LAYERS);
             s.layers[..n].copy_from_slice(&layers[..n]);
             (s.later, s.w, s.h) = (n.max(1), w, h);
+            s.dirty = s.dirty.union(dirty);
             return true;
         }
         s.copied = true;
-        ui::wl_show(win, w, h, layers)
+        ui::wl_show(win, w, h, layers, dirty)
     }
 
     fn keep(&mut self, f: FdRef) -> bool {
@@ -308,7 +312,7 @@ pub fn poll(now: u64) {
             s.copied = s.later > 0;
             if s.later > 0 {
                 let n = core::mem::take(&mut s.later);
-                ui::wl_show(s.win, s.w, s.h, &s.layers[..n]);
+                ui::wl_show(s.win, s.w, s.h, &s.layers[..n], core::mem::replace(&mut s.dirty, Rect::EMPTY));
             }
         }
         for k in st.conns.iter().filter(|c| c.used) {

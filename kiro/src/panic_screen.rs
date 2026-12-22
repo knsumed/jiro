@@ -10,7 +10,7 @@ use kiro::gfx::{Rect, CELL_H, CELL_W};
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 use crate::arch::{self, idt::{ExceptionFrame, NAMES}};
-use crate::{cursor, screen, serial::Serial};
+use crate::{cursor, screen, serial::{self, Serial}};
 
 const PANIC_COLOR: u8 = 0x4F;
 const RED: u32 = 0xaa2020;
@@ -33,10 +33,13 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
     let mut s = if graphics { Screen::new(unsafe { &mut *addr_of_mut!(CELLS) }) } else { screen() };
     s.set_color(PANIC_COLOR);
     s.clear();
+    // Room for the panic's text, whatever a slow port still had to send.
+    serial::flush();
     let mut out = Both(s);
     let _ = out.write_str("kiro panic\n\n");
     let _ = body(&mut out);
     let _ = out.write_str("\nThe system is halted.\n");
+    serial::flush();
     if graphics {
         draw_cells();
     } else {

@@ -151,9 +151,19 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     if clip.is_empty() {
         return;
     }
-    wallpaper(c, a);
     let rounded = d.bar.rounded;
-    for w in d.windows().filter(|w| !w.minimized) {
+    let shown = || d.windows().filter(|w| !w.minimized);
+    // A window's content hides all that is under it (but not at its round
+    // corners): when it holds the clip, the drawing starts there.
+    let hides = |w: &Window| {
+        let r = w.content();
+        (if rounded { r.inset(WINDOW_R) } else { r }).intersect(clip) == clip
+    };
+    let hidden = shown().enumerate().filter(|(_, w)| hides(w)).last().map(|(i, _)| i);
+    if hidden.is_none() {
+        wallpaper(c, a);
+    }
+    for w in shown().skip(hidden.unwrap_or(0)) {
         if w.area().intersect(clip).is_empty() {
             continue;
         }

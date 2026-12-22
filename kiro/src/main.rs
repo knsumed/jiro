@@ -149,6 +149,15 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     frames.set_high(FrameAllocator::new(&high[..n], limit, u64::MAX), kiro::memory::PHYS_BASE);
     unsafe { arch::load_cr3(tables.root()) };
+    // One byte per frame counts the programs sharing it (`fork`).
+    let counts = frames.max_phys().div_ceil(PAGE);
+    if let Some(at) = frames.alloc_contiguous(counts.div_ceil(PAGE)) {
+        // SAFETY: fresh frames, identity-mapped, kept for good.
+        unsafe {
+            core::ptr::write_bytes(at as *mut u8, 0, counts as usize);
+            frames.set_shares(core::slice::from_raw_parts_mut(at as *mut u8, counts as usize));
+        }
+    }
 
     let _ = writeln!(log, "memory: {} MiB usable, {} free frames", usable / MIB, frames.free_count());
     let _ = writeln!(log, "paging: on (4 KiB pages, {} MiB mapped)", limit / MIB);

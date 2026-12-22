@@ -250,6 +250,18 @@ impl Table {
         (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| self.tasks[s].state == State::Ready)
     }
 
+    /// The task to run after `cur`: jsh first (it draws the desktop and
+    /// reads the mouse and keys, and sleeps when it has nothing to do),
+    /// never twice in a row while others wait. The programs keep their
+    /// turns: `last` is the one that ran before jsh.
+    pub fn next_task(&self, cur: usize, last: usize) -> Option<usize> {
+        if cur != JSH {
+            return if self.tasks[JSH].state == State::Ready { Some(JSH) } else { self.next_ready(cur) };
+        }
+        // Past the last slot comes jsh's own: the first programs then.
+        self.next_ready(last).filter(|&s| s != JSH).or_else(|| self.next_ready(JSH))
+    }
+
     pub fn block(&mut self, slot: usize, wake: Wake) {
         self.tasks[slot].state = State::Blocked(wake);
         self.tasks[slot].result = None;
@@ -478,6 +490,30 @@ mod tests {
         assert_eq!(t.next_ready(b), Some(a));
         t.wake_key();
         assert_eq!(t.next_ready(a), Some(JSH));
+    }
+
+    #[test]
+    fn jsh_goes_first_and_programs_share_the_rest() {
+        let mut t = Table::new();
+        for n in ["a", "b", "c"] {
+            ready(&mut t, JSH, n, true);
+        }
+        // jsh is woken all the time: every other turn is its own, and the
+        // programs still get as many turns as one another.
+        let (mut cur, mut last, mut turns) = (JSH, JSH, [0; 4]);
+        for _ in 0..600 {
+            if cur != JSH {
+                last = cur;
+            }
+            cur = t.next_task(cur, last).unwrap();
+            turns[cur] += 1;
+        }
+        assert_eq!(turns, [300, 100, 100, 100]);
+        // Asleep, it takes none; woken, it is next whoever runs.
+        t.block(JSH, Wake { key: true, ..Wake::default() });
+        assert_eq!(t.next_task(1, 1), Some(2));
+        t.wake_key();
+        assert_eq!(t.next_task(1, 1), Some(JSH));
     }
 
     #[test]

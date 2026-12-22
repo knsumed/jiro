@@ -381,7 +381,10 @@ impl Fg {
             Err(SpawnError::TooMany) => writeln!(Out, "{}: too many programs running", cmd),
             Err(SpawnError::OutOfMemory) => writeln!(Out, "{}: not enough memory", cmd),
             Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),
-            Ok(id) if background => return writeln!(Out, "[{}] {}", id, program.name()).is_ok(),
+            Ok(id) if background => {
+                ui::started(id, program.path.as_str());
+                return writeln!(Out, "[{}] {}", id, program.name()).is_ok();
+            }
             Ok(id) => {
                 crate::lx::tty::set_foreground(program.linux.is_some().then_some(id));
                 if into.is_some() {
@@ -432,8 +435,8 @@ impl Fg {
                         }
                         self.last_ctrl_c = Some(now);
                     }
-                    Some(k) if crate::lx::tty::key(id, k) => {}
                     Some(k) if ui::key(k) => {}
+                    Some(k) if crate::lx::tty::key(id, k) => {}
                     Some(k) if self.pending_len < MAX_PENDING => {
                         self.pending[self.pending_len] = k;
                         self.pending_len += 1;

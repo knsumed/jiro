@@ -1,6 +1,7 @@
 /* What the M18 security review found, played again: each attack must now
    fail or end only its own program, and leave jiro running. MIT. */
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
@@ -73,12 +74,39 @@ static int threadcrash(void) {
     return 0;
 }
 
+/* A child asks poll about one untouched page after the other, until there
+   is no memory for the next: it ends in the middle of the call. Pipes must
+   still have both their ends afterwards, for everyone. */
+static int pollmem(void) {
+    pid_t c = fork();
+    if (c == 0) {
+        size_t size = (size_t)3 << 30;
+        char *m = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+        if (m == MAP_FAILED) _exit(1);
+        for (size_t i = 0; i < size; i += 4096) poll((struct pollfd *)(m + i), 1, 0);
+        _exit(0);
+    }
+    int st, ok;
+    waitpid(c, &st, 0);
+    signal(SIGPIPE, SIG_IGN);
+    ok = WIFSIGNALED(st);
+    /* Two: the first one made would still be found. */
+    for (int i = 0; i < 2; i++) {
+        int p[2];
+        char b = 0;
+        ok = ok && !pipe(p) && write(p[1], "x", 1) == 1 && read(p[0], &b, 1) == 1 && b == 'x';
+    }
+    printf("attack2: pollmem %s (child %x)\n", ok ? "ok" : "failed", st);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *m = argc > 1 ? argv[1] : "";
     if (!strcmp(m, "tls")) return tls();
     if (!strcmp(m, "killparent")) return killparent();
     if (!strcmp(m, "unmapwrite")) return unmapwrite();
     if (!strcmp(m, "threadcrash")) return threadcrash();
-    printf("usage: attack2 tls|killparent|unmapwrite|threadcrash\n");
+    if (!strcmp(m, "pollmem")) return pollmem();
+    printf("usage: attack2 tls|killparent|unmapwrite|threadcrash|pollmem\n");
     return 2;
 }

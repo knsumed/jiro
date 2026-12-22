@@ -345,6 +345,19 @@ impl<'a> Canvas<'a> {
                 continue;
             }
             let row = ((py - y) / scale) as usize * m.w;
+            if scale == 1 {
+                // All of jyu's text comes through here: a line at a time.
+                let from = row + (area.x - x) as usize;
+                let at = (py * self.stride + area.x) as usize;
+                for (p, &a) in self.px[at..at + area.w as usize].iter_mut().zip(&m.a[from..from + area.w as usize]) {
+                    match (a as u32 * opacity as u32 / 255) as u8 {
+                        0 => {}
+                        255 => *p = c,
+                        a => *p = blend(*p, c, a),
+                    }
+                }
+                continue;
+            }
             for px in area.x..area.right() {
                 let a = m.a[row + ((px - x) / scale) as usize] as u32 * opacity as u32 / 255;
                 self.put(px, py, c, a as u8);
@@ -422,6 +435,22 @@ impl<'a> Canvas<'a> {
             }
         }
     }
+}
+
+/// Copies `data` (rows of `w` pixels, 4 bytes each: blue, green, red,
+/// unused) to `px`, and returns the smallest rectangle that changed.
+pub fn update(px: &mut [Color], w: usize, data: &[u8]) -> Rect {
+    let mut changed = Rect::EMPTY;
+    for (y, (row, new)) in px.chunks_exact_mut(w).zip(data.chunks_exact(4 * w)).enumerate() {
+        let at = |x: usize| u32::from_le_bytes([new[4 * x], new[4 * x + 1], new[4 * x + 2], 0]);
+        let Some(first) = (0..w).find(|&x| row[x] != at(x)) else { continue };
+        let end = (first..w).rfind(|&x| row[x] != at(x)).map_or(w, |x| x + 1);
+        for (x, p) in row[first..end].iter_mut().enumerate() {
+            *p = at(first + x);
+        }
+        changed = changed.union(Rect::new(first as i32, y as i32, (end - first) as i32, 1));
+    }
+    changed
 }
 
 /// The integer square root (rounded down).

@@ -29,6 +29,8 @@ extern "C" {
 
 /// Sets CR0.NE, so an x87 error in a program is exception 16 (which ends
 /// the program) and not the old external signal, which could stop the CPU.
+/// And CR0.WP: kiro too faults on a read-only page, so it can never write
+/// one that programs share after a `fork`.
 /// Turns SSE on for programs (Linux programs use it everywhere): CR0.MP
 /// on, CR0.EM off, CR4.OSFXSR and OSXMMEXCPT on. kiro itself is built
 /// without SSE, so it never touches a program's XMM registers; the
@@ -37,7 +39,7 @@ pub fn init() {
     unsafe {
         core::arch::asm!(
             "mov rax, cr0",
-            "or rax, 0x22",
+            "or rax, 0x10022",
             "and rax, ~4",
             "mov cr0, rax",
             "mov rax, cr4",

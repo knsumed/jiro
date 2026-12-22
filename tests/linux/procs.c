@@ -131,6 +131,21 @@ int main(int argc, char **argv) {
     close(p[0]);
     close(p[1]);
 
+    /* A program that ignores SIGCHLD never waits: its children leave no
+     * trace, so they cannot fill the table of tasks (256). */
+    signal(SIGCHLD, SIG_IGN);
+    for (int i = 0; i < 300; i++) {
+        if (pipe(p)) return fail("ignored children's pipe");
+        c = fork();
+        if (c < 0) return fail("fork with SIGCHLD ignored");
+        if (c == 0) _exit(0);
+        close(p[1]);
+        read(p[0], &b, 1); /* end of file: the child is gone */
+        close(p[0]);
+    }
+    if (wait(&st) != -1 || errno != ECHILD) return fail("ECHILD with SIGCHLD ignored");
+    signal(SIGCHLD, SIG_DFL);
+
     /* 6. exec: arguments, environment, close-on-exec. */
     int keep = open("/dev/null", O_RDONLY);
     int gone = open("/dev/null", O_RDONLY | O_CLOEXEC);

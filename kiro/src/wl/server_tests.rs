@@ -3,12 +3,14 @@
 use super::proto::*;
 use super::server::*;
 use super::wire::{self, Arg};
+use crate::gfx::Rect;
 
 #[derive(Default)]
 struct FakeHost {
     windows: Vec<(u32, Vec<u8>, i32, i32)>,
     closed: Vec<u32>,
     shown: Vec<(u32, i32, i32, Vec<Layer>)>,
+    dirty: Vec<Rect>,
     kept: Vec<FdRef>,
     released: Vec<FdRef>,
 }
@@ -27,7 +29,8 @@ impl Host for FakeHost {
             w.1 = title.to_vec();
         }
     }
-    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer]) -> bool {
+    fn show(&mut self, win: u32, w: i32, h: i32, layers: &[Layer], dirty: Rect) -> bool {
+        self.dirty.push(dirty);
         self.shown.push((win, w, h, layers.to_vec()));
         true
     }
@@ -691,4 +694,69 @@ fn wines_client_area_is_a_subsurface_with_a_viewport() {
     let (_, w, h, l) = s.host.shown.last().unwrap().clone();
     assert_eq!((w, h, l.len()), (3, 3, 2), "{l:?}");
     assert_eq!((l[1].x, l[1].y, l[1].view.mem, l[1].view.w), (1, 1, FdRef::mem(4, 1), 2));
+}
+
+/// Damages `surface` (in buffer pixels) and commits it, with buffer `buf`
+/// if not 0; what kiro was asked to draw again.
+fn damaged(s: &mut Session, surface: u32, buf: u32, rects: &[[i32; 4]]) -> Vec<Rect> {
+    if buf != 0 {
+        s.req(surface, wl_surface::REQ_ATTACH, &[Arg::Object(buf), Arg::Int(0), Arg::Int(0)], &[]);
+    }
+    for r in rects {
+        s.req(surface, wl_surface::REQ_DAMAGE_BUFFER, &r.map(Arg::Int), &[]);
+    }
+    s.host.dirty.clear();
+    s.req(surface, wl_surface::REQ_COMMIT, &[], &[]);
+    assert!(!s.c.dead);
+    std::mem::take(&mut s.host.dirty)
+}
+
+#[test]
+fn only_the_damage_is_drawn_again() {
+    let mut s = shown_session();
+    let all = Rect::new(0, 0, 4, 3);
+    assert_eq!(s.host.dirty, [all], "a new window");
+    assert_eq!(damaged(&mut s, SURF, BUF, &[[1, 1, 2, 1]]), [Rect::new(1, 1, 2, 1)]);
+    // Several: the rectangle around them. Nonsense ones do no harm.
+    assert_eq!(damaged(&mut s, SURF, BUF, &[[0, 0, 1, 1], [2, 1, 1, 1], [1, 1, -5, 2]]), [Rect::new(0, 0, 3, 2)]);
+    for r in [[i32::MIN, 0, i32::MAX, 3], [0, i32::MAX, 1, i32::MAX], [2, 2, i32::MIN, i32::MIN]] {
+        assert_eq!(damaged(&mut s, SURF, 0, &[r]), []);
+    }
+    assert_eq!(damaged(&mut s, SURF, BUF, &[[-3, 2, i32::MAX, i32::MAX]]), [Rect::new(0, 2, 4, 1)]);
+    // No damage: nothing with no new buffer, all with one.
+    assert_eq!(damaged(&mut s, SURF, 0, &[]), []);
+    assert_eq!(damaged(&mut s, SURF, BUF, &[]), [all]);
+    // The damage of an earlier commit is not kept.
+    assert_eq!(damaged(&mut s, SURF, BUF, &[[3, 0, 1, 1]]), [Rect::new(3, 0, 1, 1)]);
+    // Another size: all of it.
+    assert_eq!(damaged(&mut s, SURF, BUF2, &[[0, 0, 1, 1]]), [Rect::new(0, 0, 2, 2)]);
+}
+
+#[test]
+fn damage_is_moved_to_where_the_surface_is() {
+    let mut s = shown_session();
+    s.req(COMP, wl_compositor::REQ_CREATE_SURFACE, &[Arg::NewId(31)], &[]);
+    s.req(30, wl_subcompositor::REQ_GET_SUBSURFACE, &[Arg::NewId(32), Arg::Object(31), Arg::Object(SURF)], &[]);
+    s.req(32, wl_subsurface::REQ_SET_POSITION, &[Arg::Int(2), Arg::Int(1)], &[]);
+    let all = Rect::new(0, 0, 4, 3);
+    assert_eq!(damaged(&mut s, 31, BUF2, &[[0, 0, 1, 1]]), [all], "a new layer");
+    assert_eq!(damaged(&mut s, 31, BUF2, &[[1, 1, 9, 9]]), [Rect::new(3, 2, 1, 1)]);
+    // Moved, cut, or gone: all of the window.
+    s.req(32, wl_subsurface::REQ_SET_POSITION, &[Arg::Int(1), Arg::Int(0)], &[]);
+    assert_eq!(damaged(&mut s, SURF, 0, &[]), [all]);
+    let g = s.global(wp_viewporter::ID);
+    s.bind(g, wp_viewporter::ID, 1, 40);
+    s.req(40, wp_viewporter::REQ_GET_VIEWPORT, &[Arg::NewId(41), Arg::Object(31)], &[]);
+    s.req(41, wp_viewport::REQ_SET_SOURCE, &[Arg::Int(256), Arg::Int(256), Arg::Int(256), Arg::Int(256)], &[]);
+    assert_eq!(damaged(&mut s, 31, 0, &[]), [all]);
+    // Buffer pixel (1, 1) is now the layer's first, at (1, 0).
+    assert_eq!(damaged(&mut s, 31, BUF2, &[[0, 0, 1, 1]]), []);
+    assert_eq!(damaged(&mut s, 31, BUF2, &[[1, 1, 1, 1]]), [Rect::new(1, 0, 1, 1)]);
+    // wl_surface.damage is in the surface's coordinates: with a viewport,
+    // all of the surface.
+    s.req(31, wl_surface::REQ_DAMAGE, &[Arg::Int(0), Arg::Int(0), Arg::Int(1), Arg::Int(1)], &[]);
+    assert_eq!(damaged(&mut s, 31, BUF2, &[]), [Rect::new(1, 0, 1, 1)]);
+    s.host.dirty.clear();
+    s.req(32, wl_subsurface::REQ_DESTROY, &[], &[]);
+    assert_eq!(s.host.dirty, [all]);
 }

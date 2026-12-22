@@ -287,3 +287,22 @@ fn a_red_first_screen_gets_its_bytes_swapped() {
     Canvas::new(&mut dst, 2, 1).copy_from_rgb(&s, Rect::new(0, 0, 2, 1));
     assert_eq!(dst, [0x001c33e8; 2]);
 }
+
+#[test]
+fn update_finds_what_changed() {
+    let mut px = vec![0u32; 5 * 4];
+    let mut data = vec![0u8; 5 * 4 * 4];
+    assert_eq!(update(&mut px, 5, &data), Rect::EMPTY);
+    // The unused byte is not a change.
+    data[3] = 255;
+    assert_eq!(update(&mut px, 5, &data), Rect::EMPTY);
+    data[4 * (5 + 3)] = 1;
+    data[4 * (2 * 5 + 1) + 2] = 2;
+    assert_eq!(update(&mut px, 5, &data), Rect::new(1, 1, 3, 2));
+    assert_eq!((px[5 + 3], px[2 * 5 + 1]), (1, 0x020000));
+    assert_eq!(px.iter().filter(|&&p| p != 0).count(), 2);
+    assert_eq!(update(&mut px, 5, &data), Rect::EMPTY);
+    data.fill(255);
+    assert_eq!(update(&mut px, 5, &data), Rect::new(0, 0, 5, 4));
+    assert!(px.iter().all(|&p| p == 0xFFFFFF));
+}
