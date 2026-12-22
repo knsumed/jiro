@@ -463,7 +463,15 @@ pub fn target_table(sectors: u32) -> Option<&'static mut Table> {
     if TARGET_TAKEN.load(Relaxed) {
         return None;
     }
-    let t = new_table(crate::process::frames(), jfs::default_table(sectors))?;
+    // With little memory, a smaller table (for fewer files), down to what
+    // every disk had before.
+    let mut n = jfs::default_table(sectors);
+    let t = loop {
+        match new_table(crate::process::frames(), n) {
+            None if n > 4096 => n = (n / 2).max(4096),
+            t => break t?,
+        }
+    };
     TARGET_TAKEN.store(true, Relaxed);
     Some(t)
 }

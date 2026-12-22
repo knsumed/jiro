@@ -1310,7 +1310,7 @@ fn a_table_grows() {
     });
     assert!(old > 50 && new > 0, "{old} {new}");
     let mut v = remount(Volume::mount(MemDisk { bytes: v.disk.disk.bytes }, table()).unwrap());
-    assert_eq!((v.table, v.max_entries()), (150, 150 * SECTOR / 19));
+    assert_eq!((v.table, v.max_entries()), (150, 150 * SECTOR / 15));
     whole(&mut v);
     for i in 0..600 {
         v.write(&format!("/jiro/f/more-{i:0>60}"), b"x").unwrap();
@@ -1438,4 +1438,112 @@ fn a_quarter_of_a_million_files() {
     time("rename 1000 files", 10, &mut |i| v.rename(parent(&path(i * 1000)), &format!("/jiro/linux/{i}")).unwrap());
     time("rename all", 1, &mut |_| v.rename("/jiro/linux", "/jiro/a-longer-name").unwrap());
     assert_eq!(v.usage().files, 249_000);
+}
+
+/// Disks of the version before, with as many of the shortest lines as fit.
+#[test]
+fn a_small_table_full_of_short_names_mounts() {
+    let mut bytes = Volume::format_with(MemDisk::new(2000), table(), 256).unwrap().disk.bytes;
+    let letters: Vec<char> = (33u8..127).map(char::from).filter(|&c| c != '/' && c != '.').collect();
+    let mut lines = vec![String::from("folder /jiro\n")];
+    for i in 0..8191 {
+        lines.push(format!("folder /jiro/{}{}\n", letters[i / letters.len()], letters[i % letters.len()]));
+    }
+    let (mut s, mut at) = (1, 0);
+    for l in &lines {
+        if at + l.len() > SECTOR {
+            (s, at) = (s + 1, 0);
+        }
+        bytes[s * SECTOR + at..][..l.len()].copy_from_slice(l.as_bytes());
+        at += l.len();
+    }
+    let v = Volume::mount(MemDisk { bytes }, Table::leaked(256)).unwrap();
+    assert_eq!(v.usage().folders, 8192);
+    assert_eq!(max_entries(256), 8192);
+}
+
+/// A rename of many folders on a table nearly full, cut anywhere: the disk
+/// still mounts. One that would not is refused, and changes nothing.
+#[test]
+fn a_big_rename_cut_anywhere_still_mounts() {
+    let (mut done, mut refused) = (0, 0);
+    for (table, folders, to) in [(300, 250, "/jiro/top-longer"), (4096, 3000, "/jiro/top-longer"), (4096, 4500, "/jiro/pot"), (4096, 6000, "/jiro/pot")] {
+        let mut v = Volume::format_with(MemDisk::new(6000), Table::leaked(table), table).unwrap();
+        let mut top = String::from("/jiro/top");
+        v.make_folder(&top).unwrap();
+        for n in 0..5 {
+            top = format!("{top}/{}", format!("{n}").repeat(20));
+            v.make_folder(&top).unwrap();
+        }
+        for i in 0..folders {
+            v.make_folder(&format!("{top}/{i:0>40}")).unwrap();
+            v.write(&format!("{top}/{i:0>40}/f"), b"").unwrap();
+        }
+        let base = v.disk.bytes;
+        let mut v = Volume::mount(Recorder::new(base.clone()), Table::leaked(table)).unwrap();
+        match v.rename("/jiro/top", to) {
+            Ok(()) => done += 1,
+            Err(e) => {
+                assert_eq!(e, Error::TableFull);
+                refused += 1;
+                the_table_agrees(&v);
+                assert!(v.disk.log.is_empty());
+                continue;
+            }
+        }
+        the_table_agrees(&v);
+        let log: Vec<_> = v.disk.log.iter().flatten().collect();
+        let t = Table::leaked(table);
+        for k in (0..=log.len()).step_by(1 + log.len() / 20) {
+            let mut bytes = base.clone();
+            for (lba, s) in &log[..k] {
+                bytes[*lba as usize * SECTOR..][..SECTOR].copy_from_slice(s);
+            }
+            let w = Volume::mount(MemDisk { bytes }, &mut *t).unwrap();
+            // Some may be there under both names.
+            assert!(w.usage().files >= folders as u32, "{folders} folders, {k} writes");
+        }
+    }
+    std::eprintln!("{done} renamed, {refused} refused");
+    assert_eq!((done, refused), (3, 1));
+}
+
+/// More files than a power cut may leave twice move out of a table's way.
+#[test]
+fn a_table_grows_past_thousands_of_files() {
+    let mut v = Volume::format_with(MemDisk::new(130_000), Table::leaked(2000), 2000).unwrap();
+    let files = v.max_entries() - 1;
+    for i in 1..files {
+        v.write(&format!("/jiro/{i:0>31}"), b"x").unwrap();
+    }
+    // They go after sector 100,000: with the longer number, a line of each
+    // full table sector must leave it.
+    v.reserve("/jiro/big", 42 << 20).unwrap();
+    let base = v.disk.bytes;
+    let mut v = Volume::mount(Recorder::new(base.clone()), Table::leaked(17_000)).unwrap();
+    v.grow(17_000).unwrap();
+    let writes: Vec<_> = v.disk.log.iter().flatten().filter(|(lba, _)| *lba <= 2000).collect();
+    let t = Table::leaked(17_000);
+    let mut bytes = base;
+    for (lba, s) in v.disk.log.iter().flatten().filter(|(lba, _)| *lba > 17_000) {
+        bytes[*lba as usize * SECTOR..][..SECTOR].copy_from_slice(s);
+    }
+    for (k, (lba, s)) in writes.iter().enumerate() {
+        bytes[*lba as usize * SECTOR..][..SECTOR].copy_from_slice(s);
+        if k % 50 == 0 {
+            assert_eq!(Volume::mount(MemDisk { bytes: bytes.clone() }, &mut *t).unwrap().usage().files as usize, files);
+        }
+    }
+    assert!(writes.len() > 100);
+}
+
+/// After a `grow` whose last write may or may not have arrived, no big file
+/// goes where the table may be.
+#[test]
+fn a_big_file_stays_out_of_a_table_that_may_have_grown() {
+    let mut v = Volume::format_with(MemDisk::new(30_000), table(), 100).unwrap();
+    v.write("/jiro/big", &vec![1; 1200 * 1024]).unwrap();
+    v.write("/jiro/next", b"next").unwrap();
+    v.sectors = 0;
+    assert_eq!(v.append("/jiro/big", &[2; 5000]), Err(Error::DiskFull));
 }

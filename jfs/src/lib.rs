@@ -86,10 +86,10 @@ fn run_len(j: usize) -> u32 {
 
 /// Most entries on a table of `table` sectors: 8 for each, and what
 /// version 2 allowed before (8192) on a small table that can hold them (no
-/// line is shorter than 19 bytes).
+/// line is shorter than 15 bytes).
 pub fn max_entries(table: u32) -> usize {
     let t = table as usize;
-    (t * 8).max((t * SECTOR / 19).min(8192)).min(MAX_ENTRIES)
+    (t * 8).max((t * SECTOR / 15).min(8192)).min(MAX_ENTRIES)
 }
 
 /// A bit for each table sector: whether `s` is set.
@@ -581,7 +581,8 @@ impl Table {
     /// The sector after extent `k`.
     fn end_of(&self, k: usize) -> u32 {
         let e = &self.entries[self.by_start[k] as usize];
-        e.start + e.sectors()
+        // A damaged table may name any sector until `check`.
+        e.start.saturating_add(e.sectors())
     }
 
     fn mark(&mut self, slot: u16) {
@@ -721,9 +722,9 @@ pub struct Volume<'t, D: Disk> {
 
 impl<'t, D: Disk> Volume<'t, D> {
     /// Makes an empty jfs on `disk` (only `/jiro`), with a table of
-    /// `default_table` sectors.
+    /// `default_table` sectors, or as many as `t` can hold.
     pub fn format(disk: D, t: &'t mut Table) -> Result<Self, Error> {
-        let table = default_table(disk.sectors());
+        let table = default_table(disk.sectors()).min(t.used.len() as u32);
         Self::format_with(disk, t, table)
     }
 
@@ -789,6 +790,8 @@ impl<'t, D: Disk> Volume<'t, D> {
 
     /// Moves the files that start before sector `end` after it.
     fn clear_way(&mut self, end: u32) -> Result<(), Error> {
+        // Lines a power cut may leave twice, at most `SPARE`.
+        let mut twice = 0;
         while self.t.extents > 0 {
             let e = self.t.entries[self.t.by_start[0] as usize];
             if e.start >= end {
@@ -803,9 +806,11 @@ impl<'t, D: Disk> Volume<'t, D> {
                 let i = self.t.by_start[0] as usize;
                 // No line leaves a sector that waits to be written for one
                 // that came (`losses`).
-                if has(self.t.gains, self.t.entries[i].slot) {
+                if twice == SPARE || has(self.t.gains, self.t.entries[i].slot) {
                     self.save()?;
+                    twice = 0;
                 }
+                twice += 1;
                 self.set_extent(i, to, e.size)?;
             }
         }
@@ -939,6 +944,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// again.
     fn repair(&mut self) -> Result<(), Error> {
         let folder = |e: &Entry| e.kind == Kind::Folder;
+        let count = self.t.count;
         let mut pos = 1;
         while pos < self.t.count {
             let (i, j) = (self.t.at(pos - 1), self.t.at(pos));
@@ -948,6 +954,10 @@ impl<'t, D: Disk> Volume<'t, D> {
                 continue;
             }
             let (drop, pos) = if b.size > a.size { (i, pos - 1) } else { (j, pos) };
+            // No power cut leaves so many.
+            if count - self.t.count == SPARE {
+                return Err(Error::BadTable);
+            }
             self.remove(drop, pos);
         }
         let mut pos = 0;
@@ -1347,6 +1357,14 @@ impl<'t, D: Disk> Volume<'t, D> {
                 return Err(Error::TooLong);
             }
         }
+        // The longer paths fit, whichever is written first.
+        let more = (end - first) * to.len().saturating_sub(from.len()) + MAX_PATH;
+        if self.t.paths_end + more > self.t.paths.len() {
+            self.t.pack();
+            if self.t.paths_end + more > self.t.paths.len() {
+                return Err(Error::TableFull);
+            }
+        }
         if self.version == 2 {
             self.plan_rename(first, end, to.len() as isize - from.len() as isize)?;
         }
@@ -1419,6 +1437,9 @@ impl<'t, D: Disk> Volume<'t, D> {
     fn plan_rename(&mut self, first: usize, end: usize, grow: isize) -> Result<(), Error> {
         let t = &mut *self.t;
         let new_len = |e: &Entry| table::line_len(e, (e.len as isize + grow) as usize) as u16;
+        // What the paths may take at mount, if power is lost: all lines,
+        // old and new, and the folders to make again.
+        let mut paths = MAX_PATH + t.used.iter().map(|&u| u as usize).sum::<usize>();
         for pos in first..end {
             let e = t.entries[t.at(pos)];
             if e.slot != NO_SLOT {
@@ -1439,8 +1460,13 @@ impl<'t, D: Disk> Volume<'t, D> {
                 set(t.losses, e.slot);
             }
             more += !stays as usize + (e.kind == Kind::Folder) as usize;
+            paths += if stays { grow.max(0) as usize } else { new_len(&e) as usize };
+            if e.kind == Kind::Folder {
+                paths += new_len(&e).max(e.line() as u16) as usize;
+            }
         }
-        let mut fits = t.count + more <= max_entries(self.table) + SPARE;
+        let lines = max_entries(self.table) + SPARE;
+        let mut fits = t.count + more <= lines && paths <= room_for(lines, self.table)[3];
         for pos in first..end {
             let i = t.at(pos);
             if !fits || t.entries[i].to != NO_SLOT {
@@ -1670,6 +1696,10 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// that grows: right after the last file, it would stand in the way of
     /// that one and be copied again soon.
     fn alloc_middle(&self, n: u32) -> Result<u32, Error> {
+        if self.sectors == 0 {
+            // A table that could not grow (`grow`).
+            return Err(Error::DiskFull);
+        }
         let t = &*self.t;
         let mut at = self.data_start();
         let (mut start, mut len) = (0, 0);
