@@ -399,4 +399,5 @@ fn append(name: &Name, bytes: &[u8]) {
         }
     }
     let _ = files.append(log.as_str(), bytes);
+    disk::changed();
 }

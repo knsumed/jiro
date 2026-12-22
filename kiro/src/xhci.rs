@@ -1,6 +1,6 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks (mass
-//! storage, `kiro::usb::msc`), one sector at a time through a page of
+//! storage, `kiro::usb::msc`), up to 64 KiB at a time through pages of
 //! their own. Keyboards, mice and hubs plugged in after boot, into the
 //! PC's own ports or a hub's, are taken when the timer sees the port
 //! change (a hub says so on its status change endpoint), and let go of
@@ -37,14 +37,16 @@ const NOISE_MAX: u32 = 16;
 const HUB_PORTS: usize = hub::MAX_PORTS as usize + 1;
 /// USB disks kiro keeps.
 pub const MAX_DISKS: usize = 4;
-/// Where in a disk's page the command goes, the status comes, and the
-/// sector is.
+/// Where in a disk's page the command goes, and the status comes.
 const CBW_AT: u64 = 0;
 const CSW_AT: u64 = 0x100;
-const DATA_AT: u64 = 0x200;
+/// Most bytes one command moves, and the pages they go through.
+pub const MANY: usize = 65536;
+const DATA_PAGES: usize = MANY / PAGE as usize;
+const _: () = assert!(PAGE == ring::PART as u64);
 /// A transfer that takes more polls than this (about 100 ms) is slow; a
-/// disk slow this many times is given up, as is probing USB disks after
-/// this many did not answer as disks should.
+/// disk slow this many times before it is kept is given up, as is probing
+/// USB disks after this many did not answer as disks should.
 const SLOW_POLLS: u32 = 1000;
 const SLOW_MAX: u32 = 8;
 const BAD_PROBES_MAX: u32 = 2;
@@ -56,6 +58,10 @@ const MAX_PORTS: usize = 64;
 /// wait stops everything else.
 const WAIT_MS: u32 = 500;
 const WAIT_HOT_MS: u32 = 100;
+/// The same for a disk in use: sticks stop to erase, hard disks to spin
+/// up, and to write out what they hold.
+const WAIT_KEPT_MS: u32 = 10_000;
+const WAIT_SYNC_MS: u32 = 30_000;
 /// Pages kept because the controller did not say it was done with a
 /// slot: past this, nothing more is plugged in until reboot.
 const LEAK_MAX: u32 = 64;
@@ -117,7 +123,7 @@ struct Look {
     noise: bool,
 }
 
-/// A USB disk: its bulk endpoints and their rings, its page, and the tag
+/// A USB disk: its bulk endpoints and their rings, its pages, and the tag
 /// of its last command.
 struct Disk {
     /// Which disk this is, of all plugged in since boot.
@@ -128,13 +134,19 @@ struct Disk {
     dci_out: u32,
     ring_in: Ring,
     ring_out: Ring,
+    /// Packet sizes of the two endpoints.
+    mps_in: u32,
+    mps_out: u32,
     page: u64,
+    data: [u64; DATA_PAGES],
     tag: u32,
     sectors: u32,
     model: [u8; 25],
     model_len: usize,
-    /// Transfers that were slow.
+    /// Transfers that were slow, while it was not kept.
     slow: u32,
+    /// Files on it are in use: it may take its time.
+    kept: bool,
     /// A transfer did not end, or the disk was too slow: it is not used
     /// again.
     failed: bool,
@@ -463,13 +475,18 @@ impl Xhci {
         self.op + 0x400 + 0x10 * (n as u64 - 1)
     }
 
-    /// The next event that `want` accepts; others go to the keyboards and
-    /// mice once boot is done.
-    fn wait(&mut self, mut want: impl FnMut(&Trb) -> bool) -> Option<Trb> {
+    /// How long a command or a device kiro does not know well may take.
+    fn patience(&self) -> u32 {
+        if self.hot { WAIT_HOT_MS } else { WAIT_MS }
+    }
+
+    /// The next event that `want` accepts, for up to about `ms`; others go
+    /// to the keyboards and mice once boot is done.
+    fn wait(&mut self, ms: u32, mut want: impl FnMut(&Trb) -> bool) -> Option<Trb> {
         let mut got = None;
         let mut any = false;
         let mut polls = 0;
-        until(if self.hot { WAIT_HOT_MS } else { WAIT_MS }, || {
+        until(ms, || {
             polls += 1;
             while let Some(t) = self.events.next() {
                 if want(&t) {
@@ -494,7 +511,7 @@ impl Xhci {
     fn command(&mut self, trb: Trb) -> Option<Trb> {
         let at = self.commands.push(trb);
         wr(self.db, 0);
-        match self.wait(|t| t.kind() == ring::TYPE_COMMAND_DONE && t.param == at) {
+        match self.wait(self.patience(), |t| t.kind() == ring::TYPE_COMMAND_DONE && t.param == at) {
             Some(t) => (t.code() == 1).then_some(t),
             None => {
                 self.abort();
@@ -528,7 +545,7 @@ impl Xhci {
         let status_in = data.is_none() || !into;
         let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
         wr(self.db + 4 * slot as u64, 1);
-        self.wait(|t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)
+        self.wait(self.patience(), |t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)
             .is_some_and(|t| t.code() == 1 || t.code() == 13)
     }
 
@@ -540,6 +557,10 @@ impl Xhci {
         let ((n_in, mps_in), (n_out, mps_out)) = (iface.bulk_in?, iface.bulk_out?);
         let (dci_in, dci_out) = (n_in as u32 * 2 + 1, n_out as u32 * 2);
         let (mem_in, mem_out, page) = (self.page_for(frames, slot)?, self.page_for(frames, slot)?, self.page_for(frames, slot)?);
+        let mut data = [0; DATA_PAGES];
+        for p in data.iter_mut() {
+            *p = self.page_for(frames, slot)?;
+        }
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
         let c = self.ctx;
@@ -568,16 +589,20 @@ impl Xhci {
             dci_out,
             ring_in,
             ring_out,
+            mps_in,
+            mps_out,
             page,
+            data,
             tag: 0,
             sectors: 0,
             model: [0; 25],
             model_len: 0,
             slow: 0,
+            kept: false,
             failed: false,
         };
         self.scsi(&mut d, &msc::INQUIRY, Some((true, msc::INQUIRY_LEN as u32))).ok()?;
-        let reply = unsafe { core::slice::from_raw_parts((page + DATA_AT) as *const u8, msc::INQUIRY_LEN as usize) };
+        let reply = unsafe { core::slice::from_raw_parts(data[0] as *const u8, msc::INQUIRY_LEN as usize) };
         if !msc::is_disk(reply) {
             return None;
         }
@@ -600,7 +625,7 @@ impl Xhci {
             return None;
         }
         self.scsi(&mut d, &msc::READ_CAPACITY, Some((true, 8))).ok()?;
-        d.sectors = msc::sectors(unsafe { core::slice::from_raw_parts((page + DATA_AT) as *const u8, 8) })?;
+        d.sectors = msc::sectors(unsafe { core::slice::from_raw_parts(data[0] as *const u8, 8) })?;
         d.gen = self.next_gen;
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         self.disks[free] = Some(d);
@@ -608,22 +633,34 @@ impl Xhci {
         Some(())
     }
 
-    /// One bulk transfer of `len` bytes at `buf` on disk `d`: the bytes
-    /// moved, or the completion code (0: it did not end). A slow one counts
-    /// against the disk.
-    fn bulk(&mut self, d: &mut Disk, into: bool, buf: u64, len: u32) -> Result<u32, u32> {
-        let (dci, ring) = if into { (d.dci_in, &mut d.ring_in) } else { (d.dci_out, &mut d.ring_out) };
-        let at = ring.push(Trb::new(ring::TYPE_NORMAL, buf, len, 1 << 5 | 1 << 2));
+    /// One bulk transfer of `len` bytes on disk `d`, over `bufs` (pages, but
+    /// for a short one), for up to about `ms`: the bytes moved, or the
+    /// completion code (0: it did not end). A slow one counts against a
+    /// disk that is not kept.
+    fn bulk(&mut self, d: &mut Disk, into: bool, bufs: &[u64], len: u32, ms: u32) -> Result<u32, u32> {
+        let (dci, mps, ring) = if into { (d.dci_in, d.mps_in, &mut d.ring_in) } else { (d.dci_out, d.mps_out, &mut d.ring_out) };
+        let mut at = [0; DATA_PAGES];
+        for (at, t) in at.iter_mut().zip(ring::transfer(bufs, len, mps)) {
+            *at = ring.push(t);
+        }
         wr(self.db + 4 * d.slot as u64, dci);
-        let t = self.wait(|t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at);
-        if self.polls > SLOW_POLLS {
+        // A stall, or fewer bytes than asked, can end it at any of its TRBs.
+        let mut part = 0;
+        let t = self.wait(ms, |t| {
+            let k = at.iter().position(|&a| a != 0 && a == t.param);
+            part = k.unwrap_or(0) as u32;
+            t.kind() == ring::TYPE_TRANSFER_EVENT && k.is_some()
+        });
+        if self.polls > SLOW_POLLS && !d.kept {
             d.slow += 1;
             if d.slow >= SLOW_MAX {
                 d.failed = true;
             }
         }
         match t {
-            Some(t) if t.code() == 1 || t.code() == 13 => Ok(len.saturating_sub(t.status & 0xFF_FFFF)),
+            Some(t) if t.code() == 1 || t.code() == 13 => {
+                Ok((len.min((part + 1) * ring::PART)).saturating_sub(t.status & 0xFF_FFFF))
+            }
             Some(t) => Err(t.code()),
             None => Err(0),
         }
@@ -645,7 +682,7 @@ impl Xhci {
     }
 
     /// SCSI command `cdb` on disk `d`, with `data` (read from the disk,
-    /// length) at DATA_AT. Err if it failed; a transfer that did not end
+    /// length) in its data pages. Err if it failed; a transfer that did not end
     /// marks the disk failed.
     fn scsi(&mut self, d: &mut Disk, cdb: &[u8], data: Option<(bool, u32)>) -> Result<(), ()> {
         if d.failed {
@@ -654,6 +691,12 @@ impl Xhci {
         d.tag = d.tag.wrapping_add(1);
         let (into, len) = data.unwrap_or((false, 0));
         let cbw = msc::cbw(d.tag, len, into, cdb);
+        let ms = match d.kept {
+            false => self.patience(),
+            true if cdb[0] == msc::SYNC_CACHE[0] => WAIT_SYNC_MS,
+            true => WAIT_KEPT_MS,
+        };
+        let data = d.data;
         unsafe {
             core::ptr::copy_nonoverlapping(cbw.as_ptr(), (d.page + CBW_AT) as *mut u8, cbw.len());
             core::ptr::write_bytes((d.page + CSW_AT) as *mut u8, 0, msc::CSW_LEN);
@@ -661,19 +704,19 @@ impl Xhci {
         // A device may stall the data (a sector it cannot read) or the
         // status: the endpoint is cleared and the status read (again).
         let ok = 'x: {
-            if self.bulk(d, false, d.page + CBW_AT, msc::CBW_LEN as u32).is_err() {
+            if self.bulk(d, false, &[d.page + CBW_AT], msc::CBW_LEN as u32, ms).is_err() {
                 break 'x false;
             }
             let mut short = false;
             if len > 0 {
-                match self.bulk(d, into, d.page + DATA_AT, len) {
+                match self.bulk(d, into, &data, len, ms) {
                     Ok(n) => short = n != len,
                     Err(STALL) if self.unstall(d, into) => short = true,
                     Err(_) => break 'x false,
                 }
             }
-            let csw = match self.bulk(d, true, d.page + CSW_AT, msc::CSW_LEN as u32) {
-                Err(STALL) if self.unstall(d, true) => self.bulk(d, true, d.page + CSW_AT, msc::CSW_LEN as u32),
+            let csw = match self.bulk(d, true, &[d.page + CSW_AT], msc::CSW_LEN as u32, ms) {
+                Err(STALL) if self.unstall(d, true) => self.bulk(d, true, &[d.page + CSW_AT], msc::CSW_LEN as u32, ms),
                 r => r,
             };
             if csw != Ok(msc::CSW_LEN as u32) {
@@ -1409,26 +1452,66 @@ impl UsbDisk {
         r.map_err(|_| IoError)
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8; msc::SECTOR as usize]) -> Result<(), IoError> {
-        if lba >= self.sectors {
+    /// The files on this disk are used from now on: it is given time to
+    /// answer, and no longer given up for being slow.
+    pub fn keep(&self) {
+        let _ = self.with(|_, d| {
+            d.kept = true;
+            Ok(())
+        });
+    }
+
+    /// Whether `len` bytes from sector `lba` are whole sectors of the disk.
+    fn holds(&self, lba: u32, len: usize) -> Result<(), IoError> {
+        let end = lba as u64 + (len / msc::SECTOR as usize) as u64;
+        if !len.is_multiple_of(msc::SECTOR as usize) || lba >= self.sectors || end > self.sectors as u64 {
             return Err(IoError);
         }
-        self.with(|x, d| {
-            x.scsi(d, &msc::read10(lba, 1), Some((true, msc::SECTOR)))?;
-            // SAFETY: the disk's own page, one sector in it.
-            unsafe { core::ptr::copy_nonoverlapping((d.page + DATA_AT) as *const u8, buf.as_mut_ptr(), buf.len()) };
-            Ok(())
-        })
+        Ok(())
+    }
+
+    pub fn read(&self, lba: u32, buf: &mut [u8; msc::SECTOR as usize]) -> Result<(), IoError> {
+        self.read_many(lba, buf)
     }
 
     pub fn write(&self, lba: u32, buf: &[u8; msc::SECTOR as usize]) -> Result<(), IoError> {
-        if lba >= self.sectors {
-            return Err(IoError);
+        self.write_many(lba, buf)
+    }
+
+    /// Reads the sectors from `lba` on into `buf` (whole sectors), `MANY`
+    /// bytes a command.
+    pub fn read_many(&self, mut lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+        self.holds(lba, buf.len())?;
+        for part in buf.chunks_mut(MANY) {
+            let n = part.len() as u32 / msc::SECTOR;
+            self.with(|x, d| {
+                x.scsi(d, &msc::read10(lba, n as u16), Some((true, part.len() as u32)))?;
+                for (to, &from) in part.chunks_mut(PAGE as usize).zip(&d.data) {
+                    // SAFETY: one of the disk's own pages, a page at most.
+                    unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to.as_mut_ptr(), to.len()) };
+                }
+                Ok(())
+            })?;
+            lba += n;
         }
-        self.with(|x, d| {
-            unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), (d.page + DATA_AT) as *mut u8, buf.len()) };
-            x.scsi(d, &msc::write10(lba, 1), Some((false, msc::SECTOR)))
-        })
+        Ok(())
+    }
+
+    /// Writes `buf` (whole sectors) from sector `lba` on, as `read_many`.
+    pub fn write_many(&self, mut lba: u32, buf: &[u8]) -> Result<(), IoError> {
+        self.holds(lba, buf.len())?;
+        for part in buf.chunks(MANY) {
+            let n = part.len() as u32 / msc::SECTOR;
+            self.with(|x, d| {
+                for (from, &to) in part.chunks(PAGE as usize).zip(&d.data) {
+                    // SAFETY: as in `read_many`.
+                    unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), to as *mut u8, from.len()) };
+                }
+                x.scsi(d, &msc::write10(lba, n as u16), Some((false, part.len() as u32)))
+            })?;
+            lba += n;
+        }
+        Ok(())
     }
 
     pub fn flush(&self) -> Result<(), IoError> {

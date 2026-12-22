@@ -301,6 +301,30 @@ pub fn mounted() -> Option<&'static Mounted> {
     unsafe { MOUNTED.load(core::sync::atomic::Ordering::Acquire).as_ref() }
 }
 
+/// What a long command of jsh calls between two pieces of its work: lets
+/// the desktop and the programs go on, and says whether to stop (Ctrl+C;
+/// then until the end of the line).
+pub struct Pause(pub fn() -> bool);
+
+static PAUSE: core::sync::atomic::AtomicPtr<Pause> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Set once by kiro at boot.
+pub fn set_pause(p: &'static Pause) {
+    PAUSE.store(p as *const Pause as *mut Pause, core::sync::atomic::Ordering::Release);
+}
+
+/// Calls the `Pause`, if there is one. Never in the middle of a change or a
+/// list of `vol`: others may use the files meanwhile.
+pub fn pause<D: jfs::Disk>(vol: &mut jfs::Volume<'_, D>) -> bool {
+    // SAFETY: only ever a `&'static Pause`, or null.
+    let Some(p) = (unsafe { PAUSE.load(core::sync::atomic::Ordering::Acquire).as_ref() }) else { return false };
+    // Nothing read from `vol` before may be taken for what it holds after.
+    core::hint::black_box(&mut *vol);
+    let stop = (p.0)();
+    core::hint::black_box(&mut *vol);
+    stop
+}
+
 /// Whether `path` is under `MEDIA` (or is it): never on jfs.
 pub fn is_media(path: &str) -> bool {
     path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))

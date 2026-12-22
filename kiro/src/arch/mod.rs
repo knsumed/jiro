@@ -31,6 +31,16 @@ pub unsafe fn inw(port: u16) -> u16 {
     v
 }
 
+/// Fills `buf` from a 16-bit port.
+pub unsafe fn insw(port: u16, buf: &mut [u8; 512]) {
+    core::arch::asm!("rep insw", in("dx") port, inout("rdi") buf.as_mut_ptr() => _, inout("ecx") 256 => _, options(nostack, preserves_flags));
+}
+
+/// Writes `buf` to a 16-bit port.
+pub unsafe fn outsw(port: u16, buf: &[u8; 512]) {
+    core::arch::asm!("rep outsw", in("dx") port, inout("rsi") buf.as_ptr() => _, inout("ecx") 256 => _, options(nostack, preserves_flags));
+}
+
 pub unsafe fn outl(port: u16, v: u32) {
     core::arch::asm!("out dx, eax", in("dx") port, in("eax") v, options(nostack));
 }

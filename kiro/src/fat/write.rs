@@ -228,7 +228,8 @@ impl<S: Sectors> Fat<S> {
         (2..self.l.clusters + 2).filter(|&c| self.value(c) == Ok(0)).count() as u32
     }
 
-    /// Marks FSInfo's free count and next free cluster unknown, once.
+    /// Marks FSInfo's free count unknown, and looks for free clusters from
+    /// where it says to, once.
     fn tell(&mut self) -> Result<(), Error> {
         let Some(lba) = self.l.fsinfo.filter(|_| !self.told) else { return Ok(()) };
         self.told = true;
@@ -237,8 +238,13 @@ impl<S: Sectors> Fat<S> {
         if u32_at(&s, 0) != 0x4161_5252 || u32_at(&s, 484) != 0x6141_7272 {
             return Ok(());
         }
+        // The next free cluster is only where to start, and stays: from the
+        // start of a large, full stick the search takes too long.
+        let hint = u32_at(&s, 492);
+        if self.l.valid(hint) {
+            self.hint = hint;
+        }
         put32(&mut s, 488, u32::MAX);
-        put32(&mut s, 492, u32::MAX);
         self.disk.write(lba, &s).map_err(|_| Error::Io)
     }
 
@@ -267,6 +273,11 @@ impl<S: Sectors> Fat<S> {
         Ok((rel, (at % SECTOR as u64) as usize))
     }
 
+    /// Entries in a sector of the FAT.
+    fn per_sector(&self) -> u32 {
+        if self.l.kind == Kind::Fat16 { 256 } else { 128 }
+    }
+
     /// What FAT entry `c` holds, as is.
     fn value(&mut self, c: u32) -> Result<u32, Error> {
         let (_, o) = self.load(c)?;
@@ -278,6 +289,13 @@ impl<S: Sectors> Fat<S> {
 
     /// Sets FAT entry `c` to `v`, in every FAT.
     fn set(&mut self, c: u32, v: u32) -> Result<(), Error> {
+        let rel = self.poke(c, v)?;
+        self.store(rel)
+    }
+
+    /// Sets FAT entry `c` to `v` in `cache` only: `store` must write the
+    /// sector returned before another is loaded.
+    fn poke(&mut self, c: u32, v: u32) -> Result<u32, Error> {
         let (rel, o) = self.load(c)?;
         match self.l.kind {
             Kind::Fat16 => put16(&mut self.cache, o, v),
@@ -286,6 +304,11 @@ impl<S: Sectors> Fat<S> {
                 put32(&mut self.cache, o, keep | (v & 0x0FFF_FFFF));
             }
         }
+        Ok(rel)
+    }
+
+    /// Writes `cache`, sector `rel` of a FAT, to every FAT.
+    fn store(&mut self, rel: u32) -> Result<(), Error> {
         for i in 0..self.l.fats {
             let lba = self.l.fat + i * self.l.fat_size + rel;
             if self.disk.write(lba, &self.cache).is_err() {
@@ -305,15 +328,33 @@ impl<S: Sectors> Fat<S> {
 
     /// A free cluster, now the end of a chain of one.
     fn alloc(&mut self) -> Result<u32, Error> {
+        self.alloc_run(1).map(|(c, _)| c)
+    }
+
+    /// Free clusters one after the other, `most` at most, now a chain: the
+    /// first, and how many. (Those whose entries share a FAT sector, which
+    /// is then written once.)
+    fn alloc_run(&mut self, most: u32) -> Result<(u32, u32), Error> {
         let n = self.l.clusters;
         let start = if self.l.valid(self.hint) { self.hint - 2 } else { 0 };
         for i in 0..n {
             let c = 2 + (start + i) % n;
-            if self.value(c)? == 0 {
-                self.set(c, self.end())?;
-                self.hint = c + 1;
-                return Ok(c);
+            // The next try goes on from here: one look may not be enough
+            // for the whole FAT.
+            if self.value(c).inspect_err(|_| self.hint = c)? != 0 {
+                continue;
             }
+            let per = self.per_sector();
+            let mut k = 1;
+            while k < most && !(c + k).is_multiple_of(per) && self.l.valid(c + k) && self.value(c + k)? == 0 {
+                k += 1;
+            }
+            for j in c..c + k - 1 {
+                self.poke(j, j + 1)?;
+            }
+            self.set(c + k - 1, self.end())?;
+            self.hint = c + k;
+            return Ok((c, k));
         }
         Err(Error::Full)
     }
@@ -321,22 +362,29 @@ impl<S: Sectors> Fat<S> {
     /// Frees the chain from `first`, as far as it goes as a chain, and
     /// `most` clusters at most.
     fn free_chain(&mut self, first: u32, most: u32) -> Result<(), Error> {
+        let per = self.per_sector();
         let mut c = first;
+        // The FAT sector whose freed entries are not written yet.
+        let mut held: Option<u32> = None;
         for _ in 0..most.min(self.l.clusters) {
             if !self.l.valid(c) {
-                return Ok(());
+                break;
+            }
+            if let Some(rel) = held.filter(|&rel| rel != c / per) {
+                held = None;
+                self.store(rel)?;
             }
             let v = self.value(c)?;
             if v == 0 {
-                return Ok(());
+                break;
             }
-            self.set(c, 0)?;
+            held = Some(self.poke(c, 0)?);
             if !self.l.valid(v) || v == c {
-                return Ok(());
+                break;
             }
             c = v;
         }
-        Ok(())
+        held.map_or(Ok(()), |rel| self.store(rel))
     }
 
     /// The first sector of cluster `c`, which must be on the volume.
@@ -407,21 +455,29 @@ impl<S: Sectors> Fat<S> {
     }
 
     fn fill_chain(&mut self, data: &[u8], first: &mut u32, prev: &mut u32) -> Result<(), Error> {
-        for piece in data.chunks(self.cluster_bytes() as usize) {
-            let c = self.alloc()?;
+        let bytes = self.cluster_bytes() as usize;
+        let mut rest = data;
+        while !rest.is_empty() {
+            let (c, n) = self.alloc_run(rest.len().div_ceil(bytes) as u32)?;
             if *prev == 0 {
                 *first = c;
             } else if let Err(e) = self.set(*prev, c) {
-                let _ = self.set(c, 0);
+                let _ = self.free_chain(c, n);
                 return Err(e);
             }
-            *prev = c;
+            *prev = c + n - 1;
             let lba = self.at(c)?;
-            for (k, part) in piece.chunks(SECTOR).enumerate() {
+            let (now, after) = rest.split_at(rest.len().min(n as usize * bytes));
+            let (whole, part) = now.split_at(now.len() / SECTOR * SECTOR);
+            if !whole.is_empty() {
+                self.disk.write(lba, whole).map_err(|_| Error::Io)?;
+            }
+            if !part.is_empty() {
                 let mut s = [0; SECTOR];
                 s[..part.len()].copy_from_slice(part);
-                self.disk.write(lba + k as u32, &s).map_err(|_| Error::Io)?;
+                self.disk.write(lba + (whole.len() / SECTOR) as u32, &s).map_err(|_| Error::Io)?;
             }
+            rest = after;
         }
         Ok(())
     }
@@ -673,6 +729,7 @@ impl<S: Sectors> Fat<S> {
         }
         if let Some((e, ..)) = old {
             if held > 0 {
+                self.disk.renew();
                 self.free_chain(e.cluster, held)?;
             }
         }
@@ -733,12 +790,11 @@ impl<S: Sectors> Fat<S> {
         while done < data.len() {
             let lba = self.at(c)? + pos / SECTOR as u32;
             let o = (pos % SECTOR as u32) as usize;
-            let n = (SECTOR - o).min(data.len() - done);
+            let left = data.len() - done;
+            let n = if o == 0 && left >= SECTOR { left / SECTOR * SECTOR } else { (SECTOR - o).min(left) };
             let part = &data[done..done + n];
-            if n == SECTOR {
-                let mut s = [0; SECTOR];
-                s.copy_from_slice(part);
-                self.disk.write(lba, &s).map_err(|_| Error::Io)?;
+            if n >= SECTOR {
+                self.disk.write(lba, part).map_err(|_| Error::Io)?;
             } else {
                 self.edit(lba, |s| s[o..o + n].copy_from_slice(part))?;
             }
@@ -837,6 +893,7 @@ impl<S: Sectors> Fat<S> {
         if held == 0 {
             return Ok(());
         }
+        self.disk.renew();
         self.free_chain(e.cluster, held)
     }
 

@@ -52,11 +52,32 @@ int main(void) {
     close(fd);
     CHECK(stat(p, &st) == 0 && st.st_size == 31, "size after a hole");
     CHECK(truncate(p, 23) == 0 && stat(p, &st) == 0 && st.st_size == 23, "truncate");
+    /* Put on the disk for sure. */
+    fd = open(p, O_WRONLY | O_APPEND);
+    CHECK(fd >= 0 && write(fd, "more", 4) == 4 && fsync(fd) == 0 && fdatasync(fd) == 0, "fsync");
+    close(fd);
+    CHECK(fsync(fd) == -1 && errno == EBADF, "fsync of a closed file");
+    sync();
+    /* A save, as editors do it: written beside, then moved over. */
+    f = fopen("/jiro/home/lx.tmp", "w");
+    CHECK(f, "fopen beside");
+    fprintf(f, "saved\n");
+    fclose(f);
+    CHECK(rename("/jiro/home/lx.tmp", p) == 0, "rename over a file");
+    CHECK(access("/jiro/home/lx.tmp", F_OK) == -1 && errno == ENOENT, "gone after rename over");
+    memset(buf, 0, sizeof buf);
+    fd = open(p, O_RDONLY);
+    CHECK(fd >= 0 && read(fd, buf, sizeof buf - 1) == 6 && !strcmp(buf, "saved\n"), "the new contents");
+    close(fd);
+    CHECK(rename(p, "/jiro/home/pictures") == -1 && errno == EISDIR, "no file over a folder");
     /* Folders. */
     CHECK(mkdir("/jiro/home/lxdir", 0755) == 0, "mkdir");
     CHECK(rename(p, "/jiro/home/lxdir/moved.txt") == 0, "rename");
     CHECK(access("/jiro/home/lxdir/moved.txt", R_OK) == 0, "access");
     CHECK(access(p, F_OK) == -1 && errno == ENOENT, "gone after rename");
+    CHECK(mkdir("/jiro/home/lxdir/in", 0755) == 0, "mkdir in it");
+    CHECK(rename("/jiro/home/lxdir", "/jiro/home/lxdir/in") == -1 && errno == EINVAL, "no folder into itself");
+    CHECK(rmdir("/jiro/home/lxdir/in") == 0, "still there");
     int seen = 0;
     DIR *d = opendir("/jiro/home/lxdir");
     CHECK(d, "opendir");

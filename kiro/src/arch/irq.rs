@@ -188,6 +188,12 @@ pub fn next_scancode() -> Option<u8> {
     }
 }
 
+/// Lets the interrupts that wait run, and returns with them off again.
+pub fn window() {
+    // `sti` takes effect after the `nop`. Not `nomem`: as in `wait`.
+    unsafe { core::arch::asm!("sti; nop; cli", options(nostack)) };
+}
+
 /// Sleeps until the next interrupt, then returns with interrupts off again.
 pub fn wait() {
     // `sti` takes effect after `hlt` starts, so no interrupt is missed in between.

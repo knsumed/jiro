@@ -71,12 +71,16 @@ pub trait Files {
     fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error>;
     /// Adds `data` at the end of a file (made if missing).
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error>;
+    /// Returns once what `put` and `append` wrote is on the disk for sure.
+    fn sync(&mut self) -> Result<(), jfs::Error>;
     /// Creates or replaces a file.
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error>;
     fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error>;
     /// Deletes a file or an empty folder.
     fn delete(&mut self, path: &str) -> Result<(), jfs::Error>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error>;
+    /// Moves `from` to `to`, in place of what is there.
+    fn replace(&mut self, from: &str, to: &str) -> Result<(), jfs::Error>;
     /// Makes the link `path`, naming `target`.
     fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error>;
 }
@@ -212,11 +216,20 @@ impl Files for Tree {
     }
 
     fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error> {
-        Tree::change(Change::Put(path, offset, data), |f| Files::put(f, path, offset, data))
+        let r = Tree::change(Change::Put(path, offset, data), |f| Files::put(f, path, offset, data));
+        disk::changed();
+        r
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
-        Tree::change(Change::Append(path, data), |f| Files::append(f, path, data))
+        let r = Tree::change(Change::Append(path, data), |f| Files::append(f, path, data));
+        disk::changed();
+        r
+    }
+
+    fn sync(&mut self) -> Result<(), jfs::Error> {
+        // Sticks are flushed after each change.
+        Files::sync(disk::files())
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
@@ -233,6 +246,16 @@ impl Files for Tree {
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
         Tree::change(Change::Rename(from, to), |f| Files::rename(f, from, to))
+    }
+
+    fn replace(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
+        if kiro::fs::is_media(from) || kiro::fs::is_media(to) {
+            // shortcut: a power cut between the two loses the old `to`,
+            // until fat.rs can swap two files' entries.
+            self.delete(to)?;
+            return self.rename(from, to);
+        }
+        Files::replace(disk::files(), from, to)
     }
 
     fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {

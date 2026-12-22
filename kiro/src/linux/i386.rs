@@ -107,6 +107,7 @@ pub fn call(n: u32) -> Option<Call> {
         85 => Same(89),   // readlink
         91 => Same(11),   // munmap
         94 => Same(91),   // fchmod
+        118 => Same(74),  // fsync
         122 => Same(63),  // uname
         125 => Same(10),  // mprotect
         132 => Same(121), // getpgid

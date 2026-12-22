@@ -20,13 +20,17 @@ const FOLDER_MAX: u32 = 65536 * 32;
 /// Longest path kept for the last thing found.
 const PATH_MAX: usize = 255;
 
-/// Where the sectors come from.
+/// Where the sectors come from: `buf` is one or more whole ones, from
+/// `lba` on.
 #[allow(clippy::result_unit_err)]
 pub trait Sectors {
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), ()>;
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), ()>;
+    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()>;
+    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()>;
     /// How many there are.
     fn count(&self) -> u32;
+    /// A change is done but for giving back what it no longer uses, which
+    /// may take as long again: a limit on its time starts anew.
+    fn renew(&mut self) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -652,10 +656,26 @@ impl<S: Sectors> Fat<S> {
             }
             let in_cluster = pos % bytes;
             let lba = self.l.sector(c) + in_cluster / SECTOR as u32;
-            self.disk.read(lba, &mut s).map_err(|_| Error::Io)?;
             let o = (pos % SECTOR as u32) as usize;
-            let n = (SECTOR - o).min(want - done);
-            buf[done..done + n].copy_from_slice(&s[o..o + n]);
+            let left = want - done;
+            let n = if o == 0 && left >= SECTOR {
+                // Whole sectors go to `buf` at once, with those of the
+                // clusters after this one while they follow it on the disk.
+                let mut run = (bytes - in_cluster) as usize;
+                while run + SECTOR <= left && self.next(c)? == Some(c + 1) {
+                    c += 1;
+                    at += 1;
+                    run += bytes as usize;
+                }
+                let n = run.min(left) / SECTOR * SECTOR;
+                self.disk.read(lba, &mut buf[done..done + n]).map_err(|_| Error::Io)?;
+                n
+            } else {
+                self.disk.read(lba, &mut s).map_err(|_| Error::Io)?;
+                let n = (SECTOR - o).min(left);
+                buf[done..done + n].copy_from_slice(&s[o..o + n]);
+                n
+            };
             done += n;
             pos += n as u32;
             if done < want && pos.is_multiple_of(bytes) {

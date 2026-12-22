@@ -3,8 +3,9 @@
 //! CPU to programs meanwhile.
 
 use core::fmt::Write;
+use core::sync::atomic::{AtomicPtr, Ordering};
 
-use kiro::fs::Path;
+use kiro::fs::{self, Path, Pause};
 use kiro::jfetch::{self, Facts, Local, Paint, Style};
 use kiro::jsh::{Effect, Pipes, Program, Shell, ERR, PIPE};
 use kiro::jyu::complete::Completion;
@@ -35,7 +36,21 @@ struct Fg {
     last_ctrl_c: Option<u64>,
     /// What a program shows, kept for `run prog | ...` or `> file`.
     kept: &'static mut [u8],
+    /// Ctrl+C came during a command of jsh's own: its line ends.
+    stopped: bool,
+    /// When the desktop last had its turn during one (ms).
+    paused_at: u64,
 }
+
+/// Jyu's `Fg` while a line runs, for `pause`; null otherwise.
+static RUNNING: AtomicPtr<Fg> = AtomicPtr::new(core::ptr::null_mut());
+
+static PAUSE: Pause = Pause(|| {
+    let fg = RUNNING.load(Ordering::Relaxed);
+    // SAFETY: set by `Jyu::run`, whose other use of it (`effect`) never
+    // calls this; only jsh's task does.
+    !fg.is_null() && unsafe { (*fg).pause() }
+});
 
 pub struct Jyu {
     shell: Shell,
@@ -75,6 +90,7 @@ impl Jyu {
         let at = process::frames().alloc_contiguous((PIPE as u64).div_ceil(PAGE)).expect("no memory for jsh's pipes");
         // SAFETY: fresh frames, only used here.
         let kept = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, PIPE) };
+        fs::set_pause(&PAUSE);
         let mut shell = Shell::new();
         shell.set_memory_only(disk::files().disk().in_memory());
         Jyu {
@@ -82,7 +98,7 @@ impl Jyu {
             editor: LineEditor::new(),
             history,
             pipes,
-            fg: Fg { keys: Decoder::new(), pending: [Key::Enter; MAX_PENDING], pending_len: 0, last_ctrl_c: None, kept },
+            fg: Fg { keys: Decoder::new(), pending: [Key::Enter; MAX_PENDING], pending_len: 0, last_ctrl_c: None, kept, stopped: false, paused_at: 0 },
             prompt_row: 0,
             tabs: 0,
             locked: None,
@@ -265,14 +281,48 @@ impl Jyu {
     }
 
     fn run(&mut self, line: &str) {
-        let fg = &mut self.fg;
+        self.fg.stopped = false;
+        let fg: *mut Fg = &mut self.fg;
+        RUNNING.store(fg, Ordering::Relaxed);
         self.shell.run_line(line, self.history, disk::files(), self.pipes, &mut Out, &mut |e, cwd, out, screen| {
-            fg.effect(e, cwd, out, screen)
+            // SAFETY: `self.fg`, which only this and `PAUSE` use meanwhile,
+            // never one inside the other.
+            unsafe { (*fg).effect(e, cwd, out, screen) }
         });
+        RUNNING.store(core::ptr::null_mut(), Ordering::Relaxed);
     }
 }
 
 impl Fg {
+    /// Between two pieces of a long command of jsh's own: once a tick, the
+    /// programs, the services and the desktop have their turn, and the keys
+    /// are read as in `wait_for`. Whether Ctrl+C came.
+    fn pause(&mut self) -> bool {
+        irq::window();
+        let now = sched::now_ms();
+        if self.stopped || now == self.paused_at {
+            return self.stopped;
+        }
+        self.paused_at = now;
+        sched::yield_now();
+        hajime::poll();
+        ui::poll();
+        while let Some(scancode) = irq::next_scancode() {
+            let theirs = crate::compositor::scancode(scancode);
+            match self.keys.feed(scancode) {
+                _ if theirs => {}
+                Some(Key::CtrlC) => self.stopped = true,
+                Some(k) if ui::key(k) => {}
+                Some(k) if self.pending_len < MAX_PENDING => {
+                    self.pending[self.pending_len] = k;
+                    self.pending_len += 1;
+                }
+                _ => {}
+            }
+        }
+        self.stopped
+    }
+
     /// Does what jsh asks of the screen side, writing to `out` (the
     /// screen when `screen`). Whether it went well.
     fn effect(&mut self, effect: Effect, cwd: &str, out: &mut dyn Write, screen: bool) -> bool {
@@ -363,10 +413,11 @@ impl Fg {
     fn wait_for(&mut self, id: u32) -> bool {
         self.last_ctrl_c = None;
         let outcome = loop {
-            if let Some(o) = sched::wait_foreground(id, ui::next_due(hajime::next_due())) {
+            if let Some(o) = sched::wait_foreground(id, ui::next_due(disk::next_due(hajime::next_due()))) {
                 break o;
             }
             hajime::poll();
+            disk::poll();
             ui::poll();
             while let Some(scancode) = irq::next_scancode() {
                 let theirs = crate::compositor::scancode(scancode);

@@ -606,7 +606,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::TIMERFD_CREATE => result(event::timerfd(lx, a[0], a[1])),
         nr::TIMERFD_SETTIME => result(event::settime(lx, root, a[0] as i64, a[1], a[2], a[3])),
         nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),
-        nr::FSYNC | nr::FDATASYNC => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
+        nr::FSYNC | nr::FDATASYNC | nr::SYNCFS => if lx.fds.get(a[0] as i64).is_some() { result(files::sync()) } else { -abi::EBADF },
         nr::CHMOD | nr::FCHMOD | nr::FCHMODAT => 0,
         nr::CHOWN | nr::LCHOWN | nr::FCHOWN | nr::FCHOWNAT | nr::UTIMENSAT => 0,
         nr::FADVISE64 | nr::FLOCK => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },

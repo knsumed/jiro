@@ -24,6 +24,11 @@ pub enum Blk {
 #[derive(Debug)]
 pub struct IoError;
 
+/// One call of `f` for each sector from `lba` on (USB disks).
+fn each<S>(lba: u32, sectors: impl Iterator<Item = S>, mut f: impl FnMut(u32, S) -> Result<(), IoError>) -> Result<(), IoError> {
+    sectors.enumerate().try_for_each(|(k, s)| f(lba + k as u32, s))
+}
+
 impl Blk {
     pub fn sectors(&self) -> u32 {
         match self {
@@ -58,21 +63,23 @@ impl Blk {
         }
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), IoError> {
+    /// Reads the sectors from `lba` on into `buf` (whole sectors).
+    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
         match self {
             Blk::Ata(d) => d.read(lba, buf).map_err(|_| IoError),
             Blk::Sata(d) => d.read(lba, buf).map_err(|_| IoError),
             Blk::Nvme(d) => d.read(lba, buf).map_err(|_| IoError),
-            Blk::Usb(d) => d.read(lba, buf).map_err(|_| IoError),
+            Blk::Usb(d) => each(lba, buf.as_chunks_mut().0.iter_mut(), |lba, s| d.read(lba, s).map_err(|_| IoError)),
         }
     }
 
-    pub fn write(&self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), IoError> {
+    /// Writes `buf` (whole sectors) from `lba` on.
+    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
         match self {
             Blk::Ata(d) => d.write(lba, buf).map_err(|_| IoError),
             Blk::Sata(d) => d.write(lba, buf).map_err(|_| IoError),
             Blk::Nvme(d) => d.write(lba, buf).map_err(|_| IoError),
-            Blk::Usb(d) => d.write(lba, buf).map_err(|_| IoError),
+            Blk::Usb(d) => each(lba, buf.as_chunks().0.iter(), |lba, s| d.write(lba, s).map_err(|_| IoError)),
         }
     }
 

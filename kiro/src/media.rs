@@ -18,19 +18,32 @@ const BUDGET: u64 = 50_000;
 /// A USB disk, as FAT sees it, and when the look at it began.
 struct Stick(UsbDisk, u64);
 
+impl Stick {
+    /// Err once this look cost too much.
+    fn spend(&self) -> Result<(), ()> {
+        if xhci::polls().wrapping_sub(self.1) > BUDGET { Err(()) } else { Ok(()) }
+    }
+}
+
 impl fat::Sectors for Stick {
-    fn read(&mut self, lba: u32, buf: &mut [u8; fat::SECTOR]) -> Result<(), ()> {
-        if xhci::polls().wrapping_sub(self.1) > BUDGET {
-            return Err(());
+    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+        for (i, part) in buf.chunks_mut(xhci::MANY).enumerate() {
+            self.spend()?;
+            self.0.read_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
-        self.0.read(lba, buf).map_err(|_| ())
+        Ok(())
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; fat::SECTOR]) -> Result<(), ()> {
-        if xhci::polls().wrapping_sub(self.1) > BUDGET {
-            return Err(());
+    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
+        for (i, part) in buf.chunks(xhci::MANY).enumerate() {
+            self.spend()?;
+            self.0.write_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
-        self.0.write(lba, buf).map_err(|_| ())
+        Ok(())
+    }
+
+    fn renew(&mut self) {
+        self.1 = xhci::polls();
     }
 
     fn count(&self) -> u32 {
@@ -114,6 +127,7 @@ fn refresh() {
             Some(d) if jiro.is_some_and(|j| j.same(&d)) => Place::Not(d),
             Some(d) => match Fat::mount(Stick(d, xhci::polls())) {
                 Ok(f) => {
+                    d.keep();
                     // SAFETY: as `places`.
                     let n = unsafe { NEXT };
                     unsafe { NEXT = n.wrapping_add(1) };

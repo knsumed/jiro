@@ -10,7 +10,7 @@ use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{inside, MemRegion, IMAGE, PAGE};
 
 use crate::block::Blk;
-use kiro::sectors::{Cache, SLOTS};
+use kiro::sectors::{slots_for, Cache, Set, MIN_SLOTS};
 
 const RAM_FRAMES: usize = 128;
 const SECTORS_PER_FRAME: u32 = (PAGE as usize / SECTOR) as u32;
@@ -44,10 +44,9 @@ pub struct Image {
 }
 
 impl Image {
-    fn at(&self, lba: u32) -> Result<*mut u8, Error> {
-        if lba >= self.sectors {
-            return Err(Error::Io);
-        }
+    /// Where the `bytes` from sector `lba` on are, if inside.
+    fn at(&self, lba: u32, bytes: usize) -> Result<*mut u8, Error> {
+        let lba = in_part(0, self.sectors, lba, bytes)?;
         Ok((self.base + lba as u64 * SECTOR as u64) as *mut u8)
     }
 }
@@ -67,9 +66,10 @@ impl Drive {
     }
 }
 
-/// The disk sector of partition sector `lba`, if it is inside.
-fn in_part(start: u32, sectors: u32, lba: u32) -> Result<u32, Error> {
-    if lba >= sectors {
+/// The disk sector of partition sector `lba`, if the `bytes` from there on
+/// are all inside.
+fn in_part(start: u32, sectors: u32, lba: u32, bytes: usize) -> Result<u32, Error> {
+    if lba as u64 + (bytes / SECTOR) as u64 > sectors as u64 {
         return Err(Error::Io);
     }
     start.checked_add(lba).ok_or(Error::Io)
@@ -86,34 +86,46 @@ impl Disk for Drive {
     }
 
     fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        self.read_many(lba, buf)
+    }
+
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.write_many(lba, buf)
+    }
+
+    fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
         match self {
             Drive::Whole(d) => cached_read(d, lba, buf),
-            Drive::Part { blk, start, sectors } => cached_read(blk, in_part(*start, *sectors, lba)?, buf),
+            Drive::Part { blk, start, sectors } => cached_read(blk, in_part(*start, *sectors, lba, buf.len())?, buf),
             Drive::Ram(r) => {
-                let p = r.at(lba)?;
-                unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
+                for (k, s) in buf.chunks_exact_mut(SECTOR).enumerate() {
+                    let p = r.at(lba + k as u32)?;
+                    unsafe { core::ptr::copy_nonoverlapping(p, s.as_mut_ptr(), SECTOR) };
+                }
                 Ok(())
             }
             Drive::Image(i) => {
-                let p = i.at(lba)?;
-                unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), SECTOR) };
+                let p = i.at(lba, buf.len())?;
+                unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), buf.len()) };
                 Ok(())
             }
         }
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
         match self {
             Drive::Whole(d) => cached_write(d, lba, buf),
-            Drive::Part { blk, start, sectors } => cached_write(blk, in_part(*start, *sectors, lba)?, buf),
+            Drive::Part { blk, start, sectors } => cached_write(blk, in_part(*start, *sectors, lba, buf.len())?, buf),
             Drive::Ram(r) => {
-                let p = r.at(lba)?;
-                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
+                for (k, s) in buf.chunks_exact(SECTOR).enumerate() {
+                    let p = r.at(lba + k as u32)?;
+                    unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), p, SECTOR) };
+                }
                 Ok(())
             }
             Drive::Image(i) => {
-                let p = i.at(lba)?;
-                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, SECTOR) };
+                let p = i.at(lba, buf.len())?;
+                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, buf.len()) };
                 Ok(())
             }
         }
@@ -130,56 +142,46 @@ impl Disk for Drive {
 /// The disk's sectors read lately (kiro uses one disk): reading a sector
 /// from it costs much more than a copy, and programs read their files
 /// a page at a time, each read walking the path from the root again.
-static mut CACHE: Cache = Cache::new();
-/// Where the cached sectors' bytes live (identity-mapped frames; 0: none).
-static CACHE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static mut CACHE: Cache = Cache::none();
 
-/// Takes the frames for the cache, if there are enough (else no cache).
+/// Takes the frames for the cache, as many as fit the PC's memory; fewer
+/// when there are not enough in a row (or no cache).
 fn make_cache(frames: &mut FrameAllocator) {
-    let pages = (SLOTS * SECTOR) as u64 / PAGE;
-    if let Some(at) = frames.alloc_contiguous(pages) {
-        CACHE_AT.store(at, core::sync::atomic::Ordering::Relaxed);
-        // SAFETY: at boot, before any task; only these functions use CACHE.
-        unsafe { (*addr_of_mut!(CACHE)).set_len(SLOTS) };
-    }
-}
-
-/// The bytes of cache slot `s`.
-fn slot(s: usize) -> *mut u8 {
-    (CACHE_AT.load(core::sync::atomic::Ordering::Relaxed) + (s * SECTOR) as u64) as *mut u8
-}
-
-fn cached_read(disk: &Blk, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
-    // SAFETY: kiro runs one task at a time and never switches in the middle
-    // of a disk call; the slot is inside the cache's frames.
-    let cache = unsafe { &mut *addr_of_mut!(CACHE) };
-    if let Some(s) = cache.find(lba) {
-        unsafe { core::ptr::copy_nonoverlapping(slot(s), buf.as_mut_ptr(), SECTOR) };
-        return Ok(());
-    }
-    disk.read(lba, buf).map_err(|_| Error::Io)?;
-    if let Some(s) = cache.take(lba) {
-        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
-    }
-    Ok(())
-}
-
-fn cached_write(disk: &Blk, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
-    // SAFETY: as in `cached_read`.
-    let cache = unsafe { &mut *addr_of_mut!(CACHE) };
-    match disk.write(lba, buf) {
-        Ok(()) => {
-            if let Some(s) = cache.take(lba) {
-                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), slot(s), SECTOR) };
+    let mut slots = slots_for((frames.total_count() + frames.high_counts().1) * PAGE);
+    while slots >= MIN_SLOTS {
+        let sets = slots / 2;
+        let bytes = sets * 2 * SECTOR;
+        let len = bytes + sets * size_of::<Set>();
+        if let Some(at) = frames.alloc_contiguous((len as u64).div_ceil(PAGE)) {
+            // SAFETY: fresh, identity-mapped, page-aligned frames, used only
+            // here; a `Set` of zeros is empty. At boot, before any task.
+            unsafe {
+                let tags = (at as usize + bytes) as *mut Set;
+                core::ptr::write_bytes(tags, 0, sets);
+                *addr_of_mut!(CACHE) = Cache::new(
+                    core::slice::from_raw_parts_mut(tags, sets),
+                    core::slice::from_raw_parts_mut(at as *mut u8, bytes),
+                );
             }
-            Ok(())
+            return;
         }
-        Err(_) => {
-            // What the disk holds now is not known.
-            cache.forget(lba);
-            Err(Error::Io)
-        }
+        slots /= 2;
     }
+}
+
+/// The cache, for one disk call.
+fn cache() -> &'static mut Cache<'static> {
+    // SAFETY: kiro runs one task at a time and never switches in the middle
+    // of a disk call.
+    unsafe { &mut *addr_of_mut!(CACHE) }
+}
+
+fn cached_read(disk: &Blk, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+    cache().read(lba, buf, |lba, buf| disk.read(lba, buf).map_err(|_| Error::Io))
+}
+
+fn cached_write(disk: &Blk, lba: u32, buf: &[u8]) -> Result<(), Error> {
+    cache().write(lba, buf, |lba, buf| disk.write(lba, buf).map_err(|_| Error::Io))
 }
 
 pub type Files = Volume<'static, Drive>;
@@ -217,6 +219,10 @@ impl crate::process::Files for Files {
         Volume::append(self, path, data)
     }
 
+    fn sync(&mut self) -> Result<(), jfs::Error> {
+        Volume::sync(self)
+    }
+
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
         Volume::write(self, path, data)
     }
@@ -233,13 +239,53 @@ impl crate::process::Files for Files {
         Volume::rename(self, from, to)
     }
 
+    fn replace(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
+        Volume::replace(self, from, to)
+    }
+
     fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {
         Volume::make_link(self, path, target)
     }
 }
 
+/// The longest that what was added to a file, or written inside it, waits
+/// before it is on the disk for sure.
+const SYNC_MS: u64 = 1000;
+/// How long a disk that refused is left alone: it may take seconds to fail.
+const SYNC_AGAIN_MS: u64 = 30_000;
+/// When jsh's task must do it.
+static mut SYNC_AT: Option<u64> = None;
+
+/// Has jsh sync the files soon, if there is something to sync. For a
+/// change made by another task: jsh looks by itself (`next_due`).
+pub fn changed() {
+    // SAFETY: kiro runs one thing at a time.
+    let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
+    if at.is_none() && files().unsynced() {
+        *at = Some(crate::sched::now_ms() + SYNC_MS);
+        crate::sched::wake_jsh();
+    }
+}
+
+/// Syncs the files when it is time. Called by jsh's task.
+pub fn poll() {
+    // SAFETY: as in `changed`.
+    let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
+    if at.is_some_and(|t| t <= crate::sched::now_ms()) {
+        *at = files().sync().err().map(|_| crate::sched::now_ms() + SYNC_AGAIN_MS);
+    }
+}
+
+/// When jsh must wake to sync the files, or for `other` if that is sooner.
+pub fn next_due(other: Option<u64>) -> Option<u64> {
+    changed();
+    // SAFETY: as in `changed`.
+    let at = unsafe { SYNC_AT };
+    at.into_iter().chain(other).min()
+}
+
 /// Where the files' table lives: frames taken at the first mount (about
-/// 2.2 MiB), not kiro's image (which must end below 5 MiB).
+/// 2.5 MiB), not kiro's image (which must end below 5 MiB).
 static TABLE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
@@ -323,6 +369,9 @@ pub fn mount(
         }
         match try_mount(blk, frames) {
             Ok((v, how)) => {
+                if let Blk::Usb(d) = &blk {
+                    d.keep();
+                }
                 found = Some((v, how, blk));
                 break;
             }

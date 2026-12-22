@@ -38,6 +38,19 @@ fn a_model_keeps_printable_ascii_only() {
     assert_eq!(model_str(&m), "ab A");
 }
 
+#[test]
+fn a_transfer_in_commands() {
+    let all = |sectors, lba, n: usize, most| Some(runs(sectors, lba, n * SECTOR, most)?.collect::<Vec<_>>());
+    assert_eq!(all(1000, 7, 1, 128), Some(vec![(7, 0..512)]));
+    assert_eq!(all(1000, 10, 128, 128), Some(vec![(10, 0..65536)]));
+    assert_eq!(all(1000, 10, 130, 128), Some(vec![(10, 0..65536), (138, 65536..66560)]));
+    assert_eq!(all(1000, 992, 8, 128).unwrap().len(), 1, "up to the last sector");
+    assert_eq!(all(1000, 993, 8, 128), None, "the last one is past the end");
+    assert_eq!(all(1000, 1000, 1, 128), None);
+    assert_eq!(all(u32::MAX, u32::MAX - 1, 2, 128), None, "the end does not wrap");
+    assert!(runs(1000, 0, 100, 128).is_none(), "not whole sectors");
+}
+
 mod ahci_ {
     use super::super::ahci::*;
 
@@ -102,11 +115,12 @@ mod nvme_ {
 
     #[test]
     fn commands() {
-        let e = rw(7, true, 1, 0x1_0000_0002, 0xABC000);
+        let e = rw(7, true, 1, 0x1_0000_0002, 1, 0xABC000, 0xDEF000);
         assert_eq!(e[0], 0x01 | 7 << 16);
         assert_eq!((e[1], e[6], e[7]), (1, 0xABC000, 0));
         assert_eq!((e[10], e[11], e[12]), (2, 1, 0));
-        assert_eq!(rw(1, false, 1, 0, 0)[0] & 0xFF, 0x02);
+        assert_eq!((e[8], e[9]), (0, 0), "one page needs no second pointer");
+        assert_eq!(rw(1, false, 1, 0, 1, 0, 0)[0] & 0xFF, 0x02);
         let i = identify(3, 1, 0, 0x5000);
         assert_eq!((i[0], i[10]), (0x06 | 3 << 16, 1));
         let cq = create_cq(4, 1, 16, 0x6000);
@@ -114,6 +128,32 @@ mod nvme_ {
         let sq = create_sq(5, 1, 16, 0x7000, 1);
         assert_eq!((sq[0] & 0xFF, sq[10], sq[11]), (0x01, 15 << 16 | 1, 1 << 16 | 1));
         assert_eq!(flush(6, 1)[..2], [6 << 16, 1]);
+    }
+
+    #[test]
+    fn runs_of_blocks() {
+        let (buf, list) = (0x1_2345_0000, 0x1_2346_0000);
+        let run = |n| {
+            let e = rw(1, false, 1, 0, n, buf, list);
+            (e[12] as usize + 1, e[8] as u64 | (e[9] as u64) << 32)
+        };
+        assert_eq!(run(8), (8, 0));
+        assert_eq!(run(9), (9, buf + 4096));
+        assert_eq!(run(16), (16, buf + 4096));
+        assert_eq!(run(17), (17, list));
+        assert_eq!(run(128), (128, list));
+        let l = prp_list(buf);
+        assert_eq!((l.len(), l[0], l[14]), (15, buf + 4096, buf + 15 * 4096));
+    }
+
+    #[test]
+    fn the_most_blocks_a_command_takes() {
+        let run = |mdts| {
+            let mut p = [0u8; 4096];
+            p[77] = mdts;
+            max_run(&p)
+        };
+        assert_eq!([0, 1, 3, 4, 5, 255].map(run), [128, 16, 64, 128, 128, 128]);
     }
 
     #[test]

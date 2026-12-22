@@ -347,7 +347,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         ui::poll();
         jyu.poll();
         hajime::poll();
-        sched::wait_input(ui::next_due(hajime::next_due()));
+        disk::poll();
+        sched::wait_input(ui::next_due(disk::next_due(hajime::next_due())));
     }
 }
 

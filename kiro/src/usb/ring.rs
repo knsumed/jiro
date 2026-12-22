@@ -21,6 +21,8 @@ pub const TYPE_SET_TR_DEQUEUE: u32 = 16;
 pub const TYPE_TRANSFER_EVENT: u32 = 32;
 pub const TYPE_COMMAND_DONE: u32 = 33;
 pub const TYPE_PORT_CHANGE: u32 = 34;
+/// The next TRB is part of the same transfer.
+const CHAIN: u32 = 1 << 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
@@ -90,11 +92,12 @@ impl Ring {
         unsafe { self.base.add(self.index).write_volatile(trb) };
         self.index += 1;
         if self.index == LEN - 1 {
-            // Hand the link TRB over, and go round.
+            // Hand the link TRB over, and go round: part of the transfer
+            // it is in the middle of, if it is.
             unsafe {
                 let link = self.base.add(LEN - 1);
                 let mut l = link.read_volatile();
-                l.control = (l.control & !1) | self.cycle as u32;
+                l.control = (l.control & !(1 | CHAIN)) | trb.control & CHAIN | self.cycle as u32;
                 link.write_volatile(l);
             }
             self.index = 0;
@@ -102,6 +105,23 @@ impl Ring {
         }
         at
     }
+}
+
+/// Bytes in each buffer of a transfer but the last.
+pub const PART: u32 = 4096;
+
+/// The TRBs of one transfer of `len` bytes (more than 0) in packets of
+/// `mps`, over `bufs`, `PART` bytes in each: an event comes at the last
+/// one, or at the one where the device stopped short.
+pub fn transfer(bufs: &[u64], len: u32, mps: u32) -> impl Iterator<Item = Trb> + '_ {
+    let n = len.div_ceil(PART) as usize;
+    bufs.iter().take(n).enumerate().map(move |(i, &buf)| {
+        let left = len - i as u32 * PART;
+        let after = left.saturating_sub(PART);
+        // How much is still to come, for the controller to plan with.
+        let packets = after.div_ceil(mps.max(1)).min(31);
+        Trb::new(TYPE_NORMAL, buf, left.min(PART) | packets << 17, 1 << 2 | if after > 0 { CHAIN } else { 1 << 5 })
+    })
 }
 
 /// The event ring: one segment of `LEN` TRBs the controller writes.
@@ -158,6 +178,35 @@ mod tests {
         assert_eq!(r.push(Trb::new(TYPE_NORMAL, 7, 0, 0)), 0x1000);
         assert_eq!(mem[0].control & 1, 0);
         assert_eq!(mem[0].param, 7);
+    }
+
+    #[test]
+    fn a_long_transfer_is_a_chain_and_goes_over_the_link() {
+        let bufs = [0x10000, 0x30000, 0x20000];
+        let t: Vec<Trb> = transfer(&bufs, 2 * 4096 + 512, 512).collect();
+        assert_eq!(t.iter().map(|t| (t.param, t.status & 0x1_FFFF, t.status >> 17)).collect::<Vec<_>>(), [
+            (0x10000, 4096, 9),
+            (0x30000, 4096, 1),
+            (0x20000, 512, 0),
+        ]);
+        assert!(t[..2].iter().all(|t| t.control & (CHAIN | 1 << 5) == CHAIN), "chained, no event");
+        assert_eq!(t[2].control & (CHAIN | 1 << 5), 1 << 5, "the last one ends it");
+        assert_eq!(transfer(&bufs, 31, 512).count(), 1);
+        assert_eq!(transfer(&bufs, 8192, 512).count(), 2);
+
+        let mut mem = vec![Trb::default(); LEN];
+        let mut r = unsafe { Ring::new(mem.as_mut_ptr(), 0x1000) };
+        for _ in 0..LEN - 2 {
+            r.push(Trb::new(TYPE_NORMAL, 0, 0, 0));
+        }
+        for t in t {
+            r.push(t);
+        }
+        assert_eq!(mem[LEN - 1].control & (CHAIN | 1), CHAIN | 1, "the link is in the middle of it");
+        for _ in 2..LEN - 1 {
+            r.push(Trb::new(TYPE_NORMAL, 0, 0, 0));
+        }
+        assert_eq!(mem[LEN - 1].control & CHAIN, 0, "between two transfers, next time round");
     }
 
     #[test]

@@ -11,6 +11,10 @@ struct Sparse {
     writes: u32,
     /// Writes fail once this many were made.
     broken: Option<u32>,
+    /// Reads and writes asked for, of one sector or many; past `budget`,
+    /// they fail until `renew`.
+    asked: u32,
+    budget: Option<u32>,
 }
 
 impl Sparse {
@@ -21,7 +25,7 @@ impl Sparse {
             let lba = u32::from_le_bytes(rec[..4].try_into().unwrap());
             sectors.insert(lba, rec[4..].try_into().unwrap());
         }
-        Sparse { count, sectors, reads: 0, writes: 0, broken: None }
+        Sparse { count, sectors, reads: 0, writes: 0, broken: None, asked: 0, budget: None }
     }
 
     fn put(&mut self, lba: u32, at: usize, bytes: &[u8]) {
@@ -30,31 +34,48 @@ impl Sparse {
     }
 
     fn clone_sparse(&self) -> Sparse {
-        Sparse { count: self.count, sectors: self.sectors.clone(), reads: 0, writes: 0, broken: self.broken }
+        Sparse { count: self.count, sectors: self.sectors.clone(), reads: 0, writes: 0, broken: self.broken, asked: 0, budget: None }
     }
 
     fn get(&self, lba: u32) -> [u8; SECTOR] {
         self.sectors.get(&lba).copied().unwrap_or([0; SECTOR])
     }
+
+    fn ask(&mut self) -> Result<(), ()> {
+        self.asked += 1;
+        if self.budget.is_some_and(|n| self.asked > n) { Err(()) } else { Ok(()) }
+    }
 }
 
 impl Sectors for Sparse {
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), ()> {
-        if lba >= self.count {
-            return Err(());
+    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+        assert!(!buf.is_empty() && buf.len() % SECTOR == 0);
+        self.ask()?;
+        for (lba, s) in (lba..).zip(buf.chunks_mut(SECTOR)) {
+            if lba >= self.count {
+                return Err(());
+            }
+            s.copy_from_slice(&self.get(lba));
+            self.reads += 1;
         }
-        *buf = self.get(lba);
-        self.reads += 1;
         Ok(())
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), ()> {
-        if lba >= self.count || self.broken.is_some_and(|n| self.writes >= n) {
-            return Err(());
+    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
+        assert!(!buf.is_empty() && buf.len() % SECTOR == 0);
+        self.ask()?;
+        for (lba, s) in (lba..).zip(buf.chunks(SECTOR)) {
+            if lba >= self.count || self.broken.is_some_and(|n| self.writes >= n) {
+                return Err(());
+            }
+            self.sectors.insert(lba, s.try_into().unwrap());
+            self.writes += 1;
         }
-        self.sectors.insert(lba, *buf);
-        self.writes += 1;
         Ok(())
+    }
+
+    fn renew(&mut self) {
+        self.asked = 0;
     }
 
     fn count(&self) -> u32 {
@@ -158,7 +179,7 @@ fn errors() {
 
 #[test]
 fn what_is_not_fat() {
-    let blank = Sparse { count: 1000, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None };
+    let blank = Sparse { count: 1000, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None };
     assert_eq!(Fat::mount(blank).err().map(|e| e.1), Some(Error::NotFat));
     // A boot sector that says 4096-byte sectors.
     let mut d = fixture("fat32");
@@ -608,10 +629,11 @@ fn a_stick_that_stops_writing_keeps_its_files() {
 fn fsinfo_counts_are_said_unknown() {
     let mut f = mount("fat32");
     let lba = f.l.fsinfo.unwrap();
+    let next = u32_at(&f.disk().get(lba), 492);
     assert_ne!(u32_at(&f.disk().get(lba), 488), u32::MAX);
     change(&mut f, Change::Write("x", b"x")).unwrap();
     let s = f.disk().get(lba);
-    assert_eq!((u32_at(&s, 488), u32_at(&s, 492)), (u32::MAX, u32::MAX));
+    assert_eq!((u32_at(&s, 488), u32_at(&s, 492)), (u32::MAX, next), "where to look for a free cluster stays");
 }
 
 #[test]
@@ -802,4 +824,93 @@ fn folders_that_hold_the_root_or_a_folder_above_are_broken() {
     assert_eq!(f.find("Photos/Inner/summer 2026.txt"), Err(Error::Broken));
     assert_eq!(change(&mut f, Change::Delete("Photos/Inner/summer 2026.txt")), Err(Error::Broken));
     assert_eq!(f.find("Photos/summer 2026.txt").map(|e| e.size), Ok(7));
+}
+
+/// An empty FAT32 stick of `gib` GiB with 4 KiB clusters, and its layout.
+fn empty(gib: u32) -> (Sparse, Layout) {
+    let count = gib * 2 * 1024 * 1024;
+    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None };
+    d.put(0, 0, &[0xEB, 0x58, 0x90]);
+    d.put(0, 11, &512u16.to_le_bytes());
+    d.put(0, 13, &[8, 32, 0, 2]);
+    d.put(0, 32, &count.to_le_bytes());
+    d.put(0, 36, &(count / 8 / 128 + 1).to_le_bytes());
+    d.put(0, 44, &2u32.to_le_bytes());
+    d.put(0, 48, &1u16.to_le_bytes());
+    d.put(0, 510, &[0x55, 0xAA]);
+    d.put(1, 0, &0x4161_5252u32.to_le_bytes());
+    d.put(1, 484, &0x6141_7272u32.to_le_bytes());
+    d.put(1, 492, &u32::MAX.to_le_bytes());
+    let l = layout(&d.get(0), 0, count).unwrap();
+    for i in 0..2 {
+        d.put(l.fat + i * l.fat_size, 0, &[0x0FFF_FFF8u32, 0x0FFF_FFFF, 0x0FFF_FFFF].map(u32::to_le_bytes).concat());
+    }
+    (d, l)
+}
+
+#[test]
+fn a_big_file_takes_and_gives_back_its_clusters_in_few_steps() {
+    let mut f = Fat::mount(empty(8).0).map_err(|e| e.1).unwrap();
+    let big = data(20 << 20, 3);
+    change(&mut f, Change::Write("big.bin", &big)).unwrap();
+    assert!(f.disk().asked < 600, "written in {} commands", f.disk().asked);
+    f.disk_mut().asked = 0;
+    assert!(whole(&mut f, "big.bin") == big);
+    assert!(f.disk().asked < 100, "read in {} commands", f.disk().asked);
+    // 5120 clusters are 41 sectors of each FAT. The stick answers so slowly
+    // that finding them, then freeing them, are each all one look may cost.
+    f.disk_mut().asked = 0;
+    f.disk_mut().budget = Some(130);
+    f.disk_mut().writes = 0;
+    change(&mut f, Change::Delete("big.bin")).unwrap();
+    assert!(f.disk().writes < 100, "{} writes", f.disk().writes);
+    f.disk_mut().budget = None;
+    assert_eq!(f.find("big.bin"), Err(Error::NotFound));
+    assert_eq!(f.free_count(), f.l.clusters - 1, "all but the root free again");
+    let (d, l) = (f.disk(), f.l);
+    assert!((l.fat..l.fat + l.fat_size).all(|s| d.get(s) == d.get(s + l.fat_size)), "both FATs the same");
+}
+
+#[test]
+fn a_free_cluster_is_found_on_a_full_stick() {
+    // The first 40000 clusters are used: 313 sectors of the FAT, and one
+    // look may cost 200.
+    let (mut d, l) = empty(8);
+    let used = [0x0FFF_FFFFu32.to_le_bytes(); 128].concat();
+    for k in 1..313 {
+        d.put(l.fat + k, 0, &used);
+        d.put(l.fat + l.fat_size + k, 0, &used);
+    }
+    d.put(l.fat, 12, &used[12..]);
+    d.budget = Some(200);
+    let mut f = Fat::mount(d.clone()).map_err(|e| e.1).unwrap();
+    assert_eq!(change(&mut f, Change::Write("a", b"hi")), Err(Error::Io));
+    f.disk_mut().renew();
+    assert_eq!(change(&mut f, Change::Write("a", b"hi")), Ok(()), "goes on from where it stopped");
+    assert_eq!(whole(&mut f, "a"), b"hi");
+    // The stick says where to look.
+    d.put(1, 492, &(313 * 128u32 + 5).to_le_bytes());
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    assert_eq!(change(&mut f, Change::Write("a", b"hi")), Ok(()));
+    assert_eq!(f.find("a").unwrap().cluster, 313 * 128 + 5);
+}
+
+#[test]
+fn any_part_of_a_file_in_pieces() {
+    for (name, _) in ALL {
+        let mut f = mount(name);
+        for file in ["pieces.bin", "big.bin"] {
+            let all = whole(&mut f, file);
+            for from in (0..9000).step_by(263).chain([511, 512, 513, 1024, 2048, 4096]) {
+                for len in [1, 511, 512, 513, 1000, 1024, 1536, 4095, 4096, 4097, 8192, 20000] {
+                    let mut buf = vec![0; len];
+                    let n = f.read(file, from as u32, &mut buf).unwrap();
+                    assert!(buf[..n] == all[from.min(all.len())..(from + len).min(all.len())], "{name}: {file}: {from} {len}");
+                    // From where that one stopped.
+                    let m = f.read(file, (from + n) as u32, &mut buf).unwrap();
+                    assert!(buf[..m] == all[(from + n).min(all.len())..(from + n + len).min(all.len())], "{name}: {file}: {from} {len} then");
+                }
+            }
+        }
+    }
 }

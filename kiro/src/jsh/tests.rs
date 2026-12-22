@@ -36,7 +36,7 @@ struct Sh {
 
 impl Sh {
     fn new() -> Sh {
-        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), pipes: Box::new(Pipes { a: [0; PIPE], b: [0; PIPE], c: [0; PIPE], spans: [(0, 0); SORT_LINES], names: [0; NAMES] }) }
+        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), pipes: Box::new(Pipes { a: [0; PIPE], b: [0; PIPE], c: [0; PIPE], spans: [(0, 0); SORT_LINES], names: [0; NAMES], copy: [0; COPY] }) }
     }
 
     /// The line's output, and the last thing asked of the screen side.
@@ -851,4 +851,165 @@ fn back_again_and_the_line_before() {
     assert_eq!(sh.run("date").0, Effect::Clock { date: true, time: true });
     assert_eq!(sh.run("time /t").0, Effect::Clock { date: false, time: true });
     assert_eq!(sh.run("date /t").0, Effect::Clock { date: true, time: false });
+}
+
+/// A stick of `room` bytes at `/jiro/usb/usb0`, for one test's thread, and
+/// after how many looks Ctrl+C comes there (0: never).
+#[derive(Default)]
+struct Usb {
+    files: std::collections::BTreeMap<String, Vec<u8>>,
+    room: usize,
+    changes: usize,
+}
+
+std::thread_local! {
+    static USB: std::cell::RefCell<Option<Usb>> = const { std::cell::RefCell::new(None) };
+    static STOP_IN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn with_usb<T>(path: &str, f: impl FnOnce(&mut Usb) -> T) -> Option<T> {
+    USB.with_borrow_mut(|u| u.as_mut().filter(|_| fs::is_media(path)).map(f))
+}
+
+fn plug(room: usize) {
+    static STICK: fs::Mounted = fs::Mounted {
+        info: |p| {
+            with_usb(p, |u| match u.files.get(p) {
+                Some(f) => Ok(jfs::Info { kind: Kind::File, size: f.len() as u32 }),
+                None if fs::is_mount(p) => Ok(jfs::Info { kind: Kind::Folder, size: 0 }),
+                None => Err(Error::NotFound),
+            })
+        },
+        list: |_, _| None,
+        read: |p, at, buf| {
+            with_usb(p, |u| {
+                let f = u.files.get(p).ok_or(Error::NotFound)?;
+                let left = &f[f.len().min(at as usize)..];
+                let n = left.len().min(buf.len());
+                buf[..n].copy_from_slice(&left[..n]);
+                Ok(n)
+            })
+        },
+        more: |_, _| {},
+        change: |c| {
+            use crate::fat::Change;
+            with_usb(c.path(), |u| {
+                u.changes += 1;
+                let used: usize = u.files.values().map(Vec::len).sum();
+                match c {
+                    Change::Write(_, d) | Change::Append(_, d) if used + d.len() > u.room => return Err(Error::DiskFull),
+                    Change::Write(p, d) => drop(u.files.insert(p.into(), d.to_vec())),
+                    Change::Append(p, d) => u.files.entry(p.into()).or_default().extend_from_slice(d),
+                    Change::Delete(p) => drop(u.files.remove(p).ok_or(Error::NotFound)?),
+                    Change::Rename(a, _) if !u.files.contains_key(a) => return Err(Error::NotFound),
+                    Change::Rename(_, b) if u.files.contains_key(b) => return Err(Error::Exists),
+                    Change::Rename(a, b) => {
+                        let d = u.files.remove(a).unwrap_or_default();
+                        u.files.insert(b.into(), d);
+                    }
+                    _ => return Err(Error::Protected),
+                }
+                Ok(())
+            })
+        },
+    };
+    fs::set_mounted(&STICK);
+    USB.set(Some(Usb { room, ..Usb::default() }));
+}
+
+fn on_usb(name: &str) -> Option<Vec<u8>> {
+    USB.with_borrow(|u| u.as_ref().and_then(|u| u.files.get(&format!("/jiro/usb/usb0/{name}")).cloned()))
+}
+
+/// Ctrl+C comes at the `n`-th look, and stays until the line ends.
+fn stop_in(n: usize) {
+    static PAUSE: fs::Pause = fs::Pause(|| {
+        LOOKS.set(LOOKS.get() + 1);
+        STOP_IN.get() != 0 && LOOKS.get() >= STOP_IN.get()
+    });
+    fs::set_pause(&PAUSE);
+    LOOKS.set(0);
+    STOP_IN.set(n);
+}
+
+fn bytes(n: usize) -> Vec<u8> {
+    (0..n).map(|i| b'a' + (i / 7 % 26) as u8).collect()
+}
+
+#[test]
+fn a_copy_on_the_disk_takes_no_room_and_is_its_own() {
+    let mut s = Sh::new();
+    let big = bytes(300_000);
+    s.vol.write("/jiro/home/big", &big).unwrap();
+    let used = s.vol.usage().used;
+    assert_eq!(s.out(&["cp big big2", "cp big notes.txt", "touch none", "cp none none2"]), "");
+    assert!(s.vol.usage().used <= used, "the sectors are shared, and those of the old notes.txt free");
+    assert_eq!(s.out(&["add big2 more", "echo x > notes.txt", "rm big2", "ls"]), "big  none  none2  notes.txt  welcome.txt\n");
+    let mut got = vec![0; 300_010];
+    assert_eq!(s.vol.read("/jiro/home/big", 0, &mut got), Ok(300_000));
+    assert!(got[..300_000] == big, "not changed through its copy");
+}
+
+#[test]
+fn a_copy_to_a_stick_goes_in_large_pieces() {
+    let mut s = Sh::new();
+    plug(1 << 20);
+    let big = bytes(300_000);
+    s.vol.write("/jiro/home/big", &big).unwrap();
+    assert_eq!(s.out(&["cp big /jiro/usb/usb0"]), "");
+    assert!(on_usb("big") == Some(big.clone()));
+    assert_eq!(USB.with_borrow(|u| u.as_ref().unwrap().changes), 5, "300000 bytes by 65536");
+    assert_eq!(s.out(&["mv /jiro/usb/usb0/big back"]), "");
+    assert_eq!(on_usb("big"), None);
+    let mut got = vec![0; 300_010];
+    assert_eq!(s.vol.read("/jiro/home/back", 0, &mut got), Ok(300_000));
+    assert!(got[..300_000] == big);
+}
+
+#[test]
+fn a_copy_that_fails_leaves_what_was_there() {
+    let mut s = Sh::new();
+    plug(200_000);
+    s.vol.write("/jiro/home/big", &bytes(300_000)).unwrap();
+    // One the user has: never taken for the copy's own.
+    assert_eq!(s.out(&["echo mine > /jiro/usb/usb0/~copy1", "echo old > /jiro/usb/usb0/big"]), "");
+    assert_eq!(s.out(&["cp big /jiro/usb/usb0"]), "cp: disk full\n");
+    assert_eq!(s.out(&["cp big /jiro/usb/usb0/new", "mv big /jiro/usb/usb0/new"]), "cp: disk full\nmv: disk full\n");
+    let names: Vec<String> = USB.with_borrow(|u| u.as_ref().unwrap().files.keys().cloned().collect());
+    assert_eq!(names, ["/jiro/usb/usb0/big", "/jiro/usb/usb0/~copy1"]);
+    assert_eq!((on_usb("big"), on_usb("~copy1")), (Some(b"old\n".to_vec()), Some(b"mine\n".to_vec())));
+    assert!(s.vol.info("/jiro/home/big").is_ok());
+    // One that fits replaces it.
+    assert_eq!(s.out(&["cp notes.txt /jiro/usb/usb0/big"]), "");
+    assert!(on_usb("big").unwrap().starts_with(include_bytes!("../../../root/jiro/home/notes.txt")));
+}
+
+#[test]
+fn ctrl_c_stops_long_commands_and_their_line() {
+    let mut s = Sh::new();
+    plug(1 << 20);
+    s.vol.write("/jiro/home/big", &bytes(300_000)).unwrap();
+    let mut stopped = |n: usize, line: &str| {
+        stop_in(n);
+        let out = s.run(line).1;
+        stop_in(0);
+        assert!(out.ends_with("jsh: stopped\n") && !out.contains("not here"), "{line}: {}", &out[out.len().saturating_sub(100)..]);
+        assert_eq!(s.run("echo $?").1, "1\n", "{line}");
+        out.len()
+    };
+    assert!(stopped(3, "cat big; echo not here") < 10_000);
+    for line in ["search zzz big", "count big", "last big", "sort big", "unique big", "first -n 9 big", "find /jiro"] {
+        stopped(2, &format!("{line} || echo not here"));
+    }
+    // A copy leaves no part of the file, a move keeps the first one.
+    stopped(3, "cp big /jiro/usb/usb0/part");
+    stopped(3, "mv big /jiro/usb/usb0/part");
+    assert_eq!(on_usb("part"), None);
+    s.out(&["mkdir many", "cp notes.txt many/a", "cp notes.txt many/b", "cp notes.txt many/c"]);
+    stop_in(4);
+    s.run("rm -r many");
+    stop_in(0);
+    assert_eq!(s.out(&["ls many", "ls"]), "c\nbig  many/  notes.txt  welcome.txt\n");
+    assert_eq!(s.out(&["rm -r many", "ls"]), "big  notes.txt  welcome.txt\n");
 }

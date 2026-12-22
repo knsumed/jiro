@@ -179,6 +179,8 @@ impl Shell {
             match r {
                 Ok(()) => {}
                 Err(Bad::Fs(e)) => fail(out, typed, e, what)?,
+                // The end of the line says so.
+                Err(Bad::Stopped) => return Ok(()),
                 Err(Bad::Program) => writeln!(out, "\u{1}{}: {} is a program", typed, what)?,
                 Err(Bad::NotText) => writeln!(out, "\u{1}{}: {} is not text", typed, what)?,
                 Err(Bad::TooBig) => {
@@ -263,8 +265,10 @@ impl Shell {
                 continue;
             }
             if info.kind == Kind::Folder {
-                if let Err((e, at)) = files::walk(&path, vol, &mut show) {
-                    fail(out, typed, e, at.as_str())?;
+                match files::walk(&path, vol, &mut show) {
+                    Ok(()) => {}
+                    Err(files::Failed::At(e, at)) => fail(out, typed, e, at.as_str())?,
+                    Err(files::Failed::Stopped) => break,
                 }
             }
             if stop {

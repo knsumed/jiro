@@ -8,10 +8,22 @@ mod tests;
 /// kiro's sector, and the only block size it uses.
 pub const SECTOR: usize = 512;
 
+/// Most sectors in one command to a disk (64 KiB).
+pub const MAX_RUN: usize = 128;
+
 /// A sector count as kiro keeps it (jfs and the MBR count in 32 bits): a
 /// larger disk shows its first 2 TiB.
 pub fn sectors32(n: u64) -> u32 {
     n.min(u32::MAX as u64) as u32
+}
+
+/// The commands that move `len` bytes (whole sectors) from sector `lba` on:
+/// for each, its first sector and which of the bytes, `most` sectors at
+/// most. None when they do not all lie on a disk of `sectors`.
+pub fn runs(sectors: u32, lba: u32, len: usize, most: usize) -> Option<impl Iterator<Item = (u64, core::ops::Range<usize>)>> {
+    let inside = len.is_multiple_of(SECTOR) && lba as u64 + (len / SECTOR) as u64 <= sectors as u64;
+    let step = most * SECTOR;
+    inside.then(|| (0..len).step_by(step).map(move |at| (lba as u64 + (at / SECTOR) as u64, at..len.min(at + step))))
 }
 
 /// A model name: printable ASCII, the rest as spaces (trim it to show it).
@@ -82,6 +94,7 @@ pub mod ahci {
     pub const P_TFD: u64 = 0x20;
     pub const P_SIG: u64 = 0x24;
     pub const P_SSTS: u64 = 0x28;
+    pub const P_SCTL: u64 = 0x2C;
     pub const P_SERR: u64 = 0x30;
     pub const P_CI: u64 = 0x38;
 
@@ -106,7 +119,8 @@ pub mod ahci {
     /// Where kiro puts a port's structures in its page: the command list
     /// (1 KiB, aligned to 1 KiB), the received FISes (256 bytes, aligned to
     /// 256), command table 0 (aligned to 128: the FIS, then one PRD at
-    /// 0x80), and the sector the disk reads or writes.
+    /// 0x80), and the disk's answer to IDENTIFY (the sectors it reads and
+    /// writes go through frames of their own).
     pub const PAGE_CLB: u64 = 0x000;
     pub const PAGE_FB: u64 = 0x400;
     pub const PAGE_TABLE: u64 = 0x500;
@@ -152,6 +166,8 @@ pub mod ahci {
 pub mod nvme {
     //! NVMe 1.4: the controller's registers (BAR 0), the commands kiro
     //! sends and the completions it reads.
+
+    use super::MAX_RUN;
 
     pub const CAP: u64 = 0x00;
     pub const CC: u64 = 0x14;
@@ -245,14 +261,38 @@ pub mod nvme {
         e
     }
 
-    /// Reads (or writes) one block at `lba` of namespace `nsid`, to (or
-    /// from) `prp`.
-    pub fn rw(cid: u16, write: bool, nsid: u32, lba: u64, prp: u64) -> Sqe {
-        let mut e = sqe(if write { IO_WRITE } else { IO_READ }, cid, nsid, prp);
+    /// Reads (or writes) `n` blocks (1 to `MAX_RUN`) at `lba` of namespace
+    /// `nsid`, to (or from) the pages in a row at `buf`; `list` is a page
+    /// with `prp_list(buf)`.
+    pub fn rw(cid: u16, write: bool, nsid: u32, lba: u64, n: usize, buf: u64, list: u64) -> Sqe {
+        let mut e = sqe(if write { IO_WRITE } else { IO_READ }, cid, nsid, buf);
+        // The second pointer: the second page, or the list of the pages
+        // after the first.
+        let second = match n.div_ceil(8) {
+            1 => 0,
+            2 => buf + 4096,
+            _ => list,
+        };
+        e[8] = second as u32;
+        e[9] = (second >> 32) as u32;
         e[10] = lba as u32;
         e[11] = (lba >> 32) as u32;
-        e[12] = 0; // one block
+        e[12] = n as u32 - 1;
         e
+    }
+
+    /// The PRP list of the pages at `buf`, but the first.
+    pub fn prp_list(buf: u64) -> [u64; MAX_RUN / 8 - 1] {
+        core::array::from_fn(|i| buf + (i as u64 + 1) * 4096)
+    }
+
+    /// The most blocks kiro moves in one command, from byte 77 (MDTS) of
+    /// IDENTIFY CONTROLLER: 4 KiB pages as a power of two, 0 for no limit.
+    pub fn max_run(page: &[u8; 4096]) -> usize {
+        match page[77] {
+            0 => MAX_RUN,
+            m => (8usize << m.min(8)).min(MAX_RUN),
+        }
     }
 
     pub fn flush(cid: u16, nsid: u32) -> Sqe {

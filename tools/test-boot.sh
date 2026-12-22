@@ -523,10 +523,15 @@ if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-h
 # they are usb1 (a name is never given twice; QEMU lets go of a drive
 # with its stick, hence a copy). (QEMU's stick is a USB 3
 # one: its port 1 is the controller's port 1.)
+# A Linux program changes only the case of a name there: the file stays.
 python3 tools/sparse.py unpack kiro/src/fat/fixtures/fat32.sparse build/stick.img
 cp build/stick.img build/stick2.img
+rm -rf build/stick-root && cp -r build/root build/stick-root
+musl-gcc -static-pie -O2 -Wall -o build/stick-root/jiro/system/mv tests/linux/mv.c
+rm -f build/stick-disk.img
+jfs/target/release/mkjfs build/stick-disk.img build/stick-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=180 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
+BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/stick-disk.img BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
   -drive if=none,id=stick,format=raw,file=build/stick.img -drive if=none,id=stick2,format=raw,file=build/stick2.img" \
   boot build/jiro.img usb-stick pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
   $(keys "ls /jiro" "ls /jiro/usb/usb0" "cat /jiro/usb/usb0/hello.txt" "cd /jiro/usb/usb0/photos" "ls" "write x.txt hi" "add x.txt there" "make trip" "move x.txt trip/notes-of-my-trip.txt" "cat trip/notes-of-my-trip.txt" "ls trip" "delete /jiro/usb/usb0/big.bin" "move /jiro/usb/usb0 /jiro/home" "cd /jiro/home") \
@@ -540,8 +545,13 @@ BOOT_TIMEOUT=180 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhc
   pause1 vga:usb-stick-pipes \
   $(keys "clear" "set CITY=Kyoto" "echo Hello from %CITY%, \$USER" "export DAY=\"a fine day\"" "echo \${DAY} in ~" \
     "cd /jiro/usb/usb0" "cd -" "cat nothing" "echo \$?" "echo it is" "!!" "date" "whoami") \
-  pause1 vga:usb-stick-vars mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
-  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt")
+  pause1 vga:usb-stick-vars \
+  $(keys "clear" "cp notes.txt /jiro/usb/usb0/tabi.jx" "cp /jiro/system/programs/tabi.jx /jiro/usb/usb0" \
+    "cp /jiro/usb/usb0/tabi.jx back.jx" "rm back.jx") pause3 \
+  $(keys "cp -r /jiro/system/blocker /jiro/usb/usb0/a && cp -r /jiro/usb/usb0/a /jiro/usb/usb0/b; echo not this") ctrl-c pause1 $(keys "echo still here") \
+  pause1 vga:usb-stick-stop mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
+  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt" \
+    "cd /jiro/usb/usb1" "run /jiro/system/mv hello.txt Hello.Txt" "cat Hello.Txt")
 serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
 serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb0"
 screen_has usb-stick-files "hello from a FAT stick"
@@ -586,12 +596,23 @@ screen_has usb-stick-vars "1"
 screen_has usb-stick-vars "echo it is"
 if python3 -c 'import sys,re; d=open("build/usb-stick-vars.vga","rb").read(); rows=[bytes(d[r*160+i] for i in range(0,160,2)).decode("cp437").rstrip() for r in range(25)]; sys.exit(0 if any(re.fullmatch(r"20\d\d-\d\d-\d\d \d\d:\d\d", r) for r in rows) else 1)'; then echo "PASS [usb-stick] date shows the day and time"
 else echo "FAIL [usb-stick] date"; ok=0; fi
+# A program of 500 KiB copied over a small file, and a long copy that
+# Ctrl+C on the USB keyboard stops (with the rest of its line), leaving
+# the stick sound (fsck.fat above).
+if command -v mtype >/dev/null 2>&1; then
+  if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/stick.img ::tabi.jx - | cmp -s - build/root/jiro/system/programs/tabi.jx; then echo "PASS [usb-stick] a large file copied over a small one"
+  else echo "FAIL [usb-stick] the large file is not the same"; ok=0; fi
+fi
+screen_has usb-stick-stop "jsh: stopped"
+screen_has usb-stick-stop "still here"
+if grep -qx "not this" <(tr -d '\r' <build/usb-stick.serial); then echo "FAIL [usb-stick] the line went on after Ctrl+C"; ok=0; fi
 serial_has usb-stick "usb: port 1 unplugged"
 serial_has usb-stick "(empty)"
 serial_has usb-stick "ls: not found: /jiro/usb/usb0"
 serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb1"
-if [ "$(grep -c "hello from a FAT stick" build/usb-stick.serial)" = 2 ]; then echo "PASS [usb-stick] read again as usb1"
-else echo "FAIL [usb-stick] not read again as usb1"; ok=0; fi
+serial_has usb-stick "mv: ok"
+if [ "$(grep -c "hello from a FAT stick" build/usb-stick.serial)" = 3 ]; then echo "PASS [usb-stick] read again as usb1, and after mv"
+else echo "FAIL [usb-stick] not read again as usb1, or gone after mv"; ok=0; fi
 if grep -q "kiro panic" build/usb-stick.serial; then echo "FAIL [usb-stick] unexpected panic"; ok=0; fi
 
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
@@ -747,12 +768,13 @@ serial_has syscalls "different at byte 0"
 serial_has syscalls "same: cannot read nope"
 if grep -q "kiro panic" build/syscalls.serial 2>/dev/null; then echo "FAIL [syscalls] unexpected panic"; ok=0; fi
 
-# files: changes on the jfs disk, kept across a reboot.
+# files: changes on the jfs disk, kept across a reboot (also a line added
+# at the very end, which jsh puts on the disk a second later).
 cp build/jiro-disk.img build/files-disk.img
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
   "write note.txt hello disk" "add note.txt line two" "make box" "move note.txt box" \
-  "cat box/note.txt" "ls" "disk")
+  "cat box/note.txt" "ls" "disk" "add box/note.txt line three")
 serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
@@ -760,6 +782,7 @@ serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pi
 serial_has files "disk: 16384 KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
+serial_has persist "line three"
 n=$(grep -c "^hello disk$" build/persist.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [persist] the file is still there after a reboot"
 else echo "FAIL [persist] 'hello disk' printed $n times, expected 1"; ok=0; fi
@@ -1352,6 +1375,25 @@ for kind in sata nvme; do
     echo "FAIL [installed-$kind] unexpected panic"; ok=0
   fi
 done
+
+# files-sata, files-nvme: jiro's files on a SATA disk and on an NVMe disk,
+# with no install. jlc's source comes in and the compiler goes out in
+# transfers of many sectors: right in jiro, and on the disk itself.
+for kind in sata nvme; do
+  cp build/jiro-disk.img build/files-$kind.img
+  # shellcheck disable=SC2046
+  BOOT_DISK=none BOOT_WAIT=20 BOOT_EXTRA="$(${kind}_disk build/files-$kind.img)" boot build/jiro.img files-$kind \
+    $(keys "run jlc /jiro/system/source/jlc.jl j2.jx" "run same j2.jx /jiro/system/programs/jlc.jx")
+  serial_has files-$kind "files, on ${kind}0"
+  if grep -q "^same$" build/files-$kind.serial; then echo "PASS [files-$kind] jlc compiled itself"
+  else echo "FAIL [files-$kind] jlc did not compile itself"; ok=0; fi
+  if python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(0 if d.count(f) == 2 else 1)' \
+    build/files-$kind.img build/jlc3.jx
+  then echo "PASS [files-$kind] the new file is on the disk as written"
+  else echo "FAIL [files-$kind] the new file is not on the disk as written"; ok=0; fi
+  if grep -q "kiro panic" build/files-$kind.serial; then echo "FAIL [files-$kind] unexpected panic"; ok=0; fi
+done
+
 # usb-files: jiro's files on a USB disk, with no other disk. usb-damaged:
 # the same USB disk, and a SATA disk whose jfs file table is damaged:
 # jiro does not take the USB disk in its place.

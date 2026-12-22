@@ -8,7 +8,7 @@ use core::fmt::Write;
 use jfs::{Disk, Error, Volume};
 
 use super::files;
-use crate::fs::Path;
+use crate::fs::{self, Path};
 
 /// Longest line taken as one: a longer one comes in pieces.
 pub const LINE: usize = 1024;
@@ -30,6 +30,8 @@ pub enum Bad {
     NotText,
     /// More than `sort` can hold.
     TooBig,
+    /// Ctrl+C.
+    Stopped,
 }
 
 /// Calls `f` with `src` a piece at a time.
@@ -41,9 +43,12 @@ fn chunks<D: Disk>(src: Src<'_>, vol: &mut Volume<'_, D>, f: &mut dyn FnMut(&[u8
         }
         Src::File(p) => p.as_str(),
     };
-    let mut chunk = [0u8; 512];
+    let mut chunk = [0u8; super::CHUNK];
     let mut offset = 0u32;
     loop {
+        if fs::pause(vol) {
+            return Err(Bad::Stopped);
+        }
         let n = files::read(path, offset, &mut chunk, vol).map_err(Bad::Fs)?;
         if offset == 0 && chunk[..n].starts_with(b"JX\x01") {
             return Err(Bad::Program);

@@ -1,7 +1,7 @@
 //! NVMe disks (PCI class 01:08:02): namespace 1 of the first controller,
 //! when its blocks are 512 bytes. Polled; an admin queue pair and one I/O
-//! queue pair of `QUEUE` entries, one command at a time, one block at a
-//! time through a page of kiro's (`kiro::storage::nvme`).
+//! queue pair of `QUEUE` entries, one command at a time, up to `MAX_RUN`
+//! blocks each, through frames of kiro's (`kiro::storage::nvme`).
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering::Relaxed};
@@ -9,13 +9,14 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering::Relaxed};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
 use kiro::storage::nvme::*;
-use kiro::storage::{model_str, sectors32, SECTOR};
+use kiro::storage::{model_str, runs, sectors32, MAX_RUN, SECTOR};
 
 use crate::arch::outb;
 use crate::{mmio, pci};
 
-/// Polls of 1 µs before a command is given up (1 s).
-const TIMEOUT_US: u32 = 1_000_000;
+/// Polls of 1 µs before a command is given up, per queue: 1 s, and 30 s
+/// for reads, writes and flushes, which a disk may try again on its own.
+const TIMEOUT_US: [u32; 2] = [1_000_000, 30_000_000];
 const NSID: u32 = 1;
 
 /// Where each queue is in turn: the next submission slot, the next
@@ -25,8 +26,9 @@ static TAIL: [AtomicU16; 2] = [AtomicU16::new(0), AtomicU16::new(0)];
 static HEAD: [AtomicU16; 2] = [AtomicU16::new(0), AtomicU16::new(0)];
 static PHASE: [AtomicU8; 2] = [AtomicU8::new(1), AtomicU8::new(1)];
 static CID: AtomicU16 = AtomicU16::new(1);
-/// A command ran past its time limit: the controller may still write to
-/// the page later, so the disk is not used again.
+/// A command ran past its time limit and the controller did not start
+/// again: it may still write to the buffer later, so the disk is not used
+/// again.
 static FAILED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -36,8 +38,14 @@ pub struct Nvme {
     /// Submission and completion queues (one page each), admin then I/O.
     sq: [u64; 2],
     cq: [u64; 2],
-    /// The page blocks are read into and written from.
+    /// The frames in a row blocks are read into and written from, and the
+    /// page after them with their PRP list.
     buf: u64,
+    list: u64,
+    /// Most blocks in one command.
+    max_run: usize,
+    /// How long the controller may take to stop or to be ready, in µs.
+    limit: u64,
     sectors: u32,
     model: [u8; 40],
 }
@@ -49,12 +57,6 @@ fn delay_us(us: u32) {
     for _ in 0..us {
         unsafe { outb(0x80, 0) };
     }
-}
-
-fn zeroed(frames: &mut FrameAllocator) -> Option<u64> {
-    let at = frames.alloc()?;
-    unsafe { core::ptr::write_bytes(at as *mut u8, 0, PAGE as usize) };
-    Some(at)
 }
 
 impl Nvme {
@@ -75,12 +77,12 @@ impl Nvme {
         self.wr(r + 4, (v >> 32) as u32);
     }
 
-    /// Waits for CSTS.RDY to be `ready`, for `limit` µs; false on a fatal
-    /// status or the time limit.
-    fn wait_ready(&self, ready: bool, limit: u64) -> bool {
-        for _ in 0..limit {
+    /// Waits for CSTS.RDY to be `ready`; false on a fatal status (a reset
+    /// clears one) or the time limit.
+    fn wait_ready(&self, ready: bool) -> bool {
+        for _ in 0..self.limit {
             let s = self.rd(CSTS);
-            if s == u32::MAX || s & CSTS_CFS != 0 {
+            if s == u32::MAX || (ready && s & CSTS_CFS != 0) {
                 return false;
             }
             if (s & CSTS_RDY != 0) == ready {
@@ -100,33 +102,29 @@ impl Nvme {
         }
         dev.enable_memory_and_dma();
         let regs = mmio::map(frames, phys, 0x2000)?;
-        let mut d = Nvme { regs, stride: 0, sq: [0; 2], cq: [0; 2], buf: 0, sectors: 0, model: [b' '; 40] };
+        let mut d = Nvme { regs, stride: 0, sq: [0; 2], cq: [0; 2], buf: 0, list: 0, max_run: 1, limit: 0, sectors: 0, model: [b' '; 40] };
         let caps = caps(d.rd64(CAP));
         if !caps.nvm || !caps.page_4k || caps.max_entries < QUEUE as u32 || regs_len(caps.stride) > 0x2000 {
             return None;
         }
         d.stride = caps.stride;
         // CAP.TO is in 500 ms: from 1 s to 10 s.
-        let limit = (caps.timeout.clamp(2, 20) as u64) * 500_000;
-        d.wr(CC, 0);
-        if !d.wait_ready(false, limit) {
-            return None;
-        }
+        d.limit = (caps.timeout.clamp(2, 20) as u64) * 500_000;
         for q in 0..2 {
-            d.sq[q] = zeroed(frames)?;
-            d.cq[q] = zeroed(frames)?;
+            d.sq[q] = frames.alloc()?;
+            d.cq[q] = frames.alloc()?;
         }
-        d.buf = zeroed(frames)?;
-        d.wr(AQA, (QUEUE as u32 - 1) << 16 | (QUEUE as u32 - 1));
-        d.wr64(ASQ, d.sq[0]);
-        d.wr64(ACQ, d.cq[0]);
-        d.wr(CC, CC_ENABLE);
-        if !d.wait_ready(true, limit) {
+        let pages = ((MAX_RUN * SECTOR) as u64).div_ceil(PAGE);
+        d.buf = frames.alloc_contiguous(pages + 1)?;
+        d.list = d.buf + pages * PAGE;
+        unsafe { write_volatile(d.list as *mut [u64; MAX_RUN / 8 - 1], prp_list(d.buf)) };
+        if !d.start() {
             return None;
         }
         d.submit(0, identify(1, 1, 0, d.buf)).ok()?;
         let page = unsafe { &*(d.buf as *const [u8; 4096]) };
         d.model = ctrl_model(page);
+        d.max_run = max_run(page);
         d.submit(0, identify(2, 0, NSID, d.buf)).ok()?;
         let page = unsafe { &*(d.buf as *const [u8; 4096]) };
         let Some(n) = ns_sectors(page) else {
@@ -134,14 +132,38 @@ impl Nvme {
             return None;
         };
         d.sectors = sectors32(n);
-        d.submit(0, create_cq(3, 1, QUEUE, d.cq[1])).ok()?;
-        d.submit(0, create_sq(4, 1, QUEUE, d.sq[1], 1)).ok()?;
         Some(d)
     }
 
+    /// Resets the controller, and starts it with empty queues: at boot, and
+    /// after a command that ran past its time limit.
+    fn start(&self) -> bool {
+        self.wr(CC, 0);
+        if !self.wait_ready(false) {
+            return false;
+        }
+        for q in 0..2 {
+            // SAFETY: the queues' own pages; the stopped controller lets go of them.
+            unsafe {
+                core::ptr::write_bytes(self.sq[q] as *mut u8, 0, PAGE as usize);
+                core::ptr::write_bytes(self.cq[q] as *mut u8, 0, PAGE as usize);
+            }
+            TAIL[q].store(0, Relaxed);
+            HEAD[q].store(0, Relaxed);
+            PHASE[q].store(1, Relaxed);
+        }
+        self.wr(AQA, (QUEUE as u32 - 1) << 16 | (QUEUE as u32 - 1));
+        self.wr64(ASQ, self.sq[0]);
+        self.wr64(ACQ, self.cq[0]);
+        self.wr(CC, CC_ENABLE);
+        self.wait_ready(true)
+            && self.submit(0, create_cq(3, 1, QUEUE, self.cq[1])).is_ok()
+            && self.submit(0, create_sq(4, 1, QUEUE, self.sq[1], 1)).is_ok()
+    }
+
     /// Puts `e` in queue `q` with a command id of its own, rings its
-    /// doorbell, and waits for its completion. Completions of commands
-    /// given up earlier are passed over.
+    /// doorbell, and waits for its completion. A read, write or flush past
+    /// its time limit resets the controller.
     fn submit(&self, q: usize, mut e: Sqe) -> Result<(), IoError> {
         if FAILED.load(Relaxed) {
             return Err(IoError);
@@ -158,7 +180,7 @@ impl Nvme {
         let tail = (tail + 1) % QUEUE;
         TAIL[q].store(tail, Relaxed);
         self.wr(doorbell(self.stride, q as u16, false), tail as u32);
-        for _ in 0..TIMEOUT_US {
+        for _ in 0..TIMEOUT_US[q] {
             let head = HEAD[q].load(Relaxed);
             let phase = PHASE[q].load(Relaxed) != 0;
             let dw3 = (self.cq[q] + head as u64 * 16 + 12) as *const u32;
@@ -177,7 +199,9 @@ impl Nvme {
                 None => delay_us(1),
             }
         }
-        FAILED.store(true, Relaxed);
+        if q == 0 || !self.start() {
+            FAILED.store(true, Relaxed);
+        }
         Err(IoError)
     }
 
@@ -189,21 +213,24 @@ impl Nvme {
         model_str(&self.model)
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), IoError> {
-        if lba >= self.sectors {
-            return Err(IoError);
+    /// Reads the sectors from `lba` on into `buf` (whole sectors).
+    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+        for (at, part) in runs(self.sectors, lba, buf.len(), self.max_run).ok_or(IoError)? {
+            let part = &mut buf[part];
+            self.submit(1, rw(1, false, NSID, at, part.len() / SECTOR, self.buf, self.list))?;
+            unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, part.as_mut_ptr(), part.len()) };
         }
-        self.submit(1, rw(1, false, NSID, lba as u64, self.buf))?;
-        unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, buf.as_mut_ptr(), SECTOR) };
         Ok(())
     }
 
-    pub fn write(&self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), IoError> {
-        if lba >= self.sectors {
-            return Err(IoError);
+    /// Writes `buf` (whole sectors) from `lba` on.
+    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+        for (at, part) in runs(self.sectors, lba, buf.len(), self.max_run).ok_or(IoError)? {
+            let part = &buf[part];
+            unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buf as *mut u8, part.len()) };
+            self.submit(1, rw(2, true, NSID, at, part.len() / SECTOR, self.buf, self.list))?;
         }
-        unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), self.buf as *mut u8, SECTOR) };
-        self.submit(1, rw(2, true, NSID, lba as u64, self.buf))
+        Ok(())
     }
 
     pub fn flush(&self) -> Result<(), IoError> {

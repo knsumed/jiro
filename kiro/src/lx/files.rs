@@ -620,8 +620,14 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) ->
         return Err(-EXDEV);
     }
     let from_folder = files().info(from.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
+    let same = fs::same_path(from.as_str(), to.as_str());
+    if !same && fs::is_within(to.as_str(), from.as_str()) {
+        return Err(-EINVAL);
+    }
     // Linux replaces what `to` names.
     match files().info(to.as_str()) {
+        // The same file of a stick, in other letters.
+        Ok(_) if same => {}
         Ok(i) => {
             let to_folder = i.kind == jfs::Kind::Folder;
             if to_folder && !from_folder {
@@ -630,13 +636,18 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) ->
             if !to_folder && from_folder {
                 return Err(-ENOTDIR);
             }
-            files().delete(to.as_str()).map_err(errno)?;
+            return files().replace(from.as_str(), to.as_str()).map(|_| 0).map_err(errno);
         }
         Err(jfs::Error::NotFound) => {}
         Err(e) => return Err(errno(e)),
     }
     files().rename(from.as_str(), to.as_str()).map_err(errno)?;
     Ok(0)
+}
+
+/// `fsync` and `fdatasync`, `syncfs`, and for all files `sync` and `msync`.
+pub fn sync() -> Result<i64, i64> {
+    files().sync().map(|_| 0).map_err(errno)
 }
 
 pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size: u64) -> Result<i64, i64> {

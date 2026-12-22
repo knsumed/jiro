@@ -2,7 +2,11 @@
 //! (QEMU `-drive ...,index=1`). The first disk is the boot disk. No
 //! interrupts: every wait polls the status port, with a time limit.
 
-use super::{inb, inw, outb, outw};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
+use kiro::storage::{runs, MAX_RUN, SECTOR};
+
+use super::{inb, insw, inw, outb, outsw};
 
 const DATA: u16 = 0x1F0;
 const COUNT: u16 = 0x1F2;
@@ -26,9 +30,16 @@ const READ: u8 = 0x20;
 const WRITE: u8 = 0x30;
 const FLUSH: u8 = 0xE7;
 
-/// Polls before giving up on the disk.
+/// Polls (1 µs each at least) before giving up on the disk: at boot (1 s),
+/// and for reads, writes and flushes (30 s, a hard disk tries a weak sector
+/// again for several seconds).
 const TIMEOUT: u32 = 1_000_000;
+const IO_TIMEOUT: u32 = 30_000_000;
 const MAX_LBA28: u32 = 1 << 28;
+
+/// The disk did not come back from a reset: it is not used again, or each
+/// access would wait for the whole time limit.
+static FAILED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 pub struct Ata {
@@ -47,8 +58,8 @@ fn delay() {
 }
 
 /// Waits until the disk is not busy; then returns its status.
-fn wait_ready() -> Result<u8, IoError> {
-    for _ in 0..TIMEOUT {
+fn wait_ready(limit: u32) -> Result<u8, IoError> {
+    for _ in 0..limit {
         let s = unsafe { inb(STATUS) };
         if s & BSY == 0 {
             return Ok(s);
@@ -57,9 +68,24 @@ fn wait_ready() -> Result<u8, IoError> {
     Err(IoError)
 }
 
-/// Waits until the disk wants data (DRQ) or reports an error.
-fn wait_data() -> Result<(), IoError> {
-    let s = wait_ready()?;
+/// `wait_ready` for reads, writes and flushes: a disk past the time limit
+/// is reset (with the other disk of its bus, which kiro does not use).
+fn io_ready() -> Result<u8, IoError> {
+    if FAILED.load(Relaxed) {
+        return Err(IoError);
+    }
+    wait_ready(IO_TIMEOUT).inspect_err(|_| {
+        unsafe { outb(CONTROL, 0x06) };
+        (0..10).for_each(|_| delay());
+        unsafe { outb(CONTROL, 0x02) };
+        // 2 ms at least until the status says something.
+        (0..1000).for_each(|_| delay());
+        FAILED.store(wait_ready(10 * TIMEOUT).is_err(), Relaxed);
+    })
+}
+
+/// Whether status `s` says that the disk wants data (DRQ), with no error.
+fn wants_data(s: u8) -> Result<(), IoError> {
     if s & (ERR | DF) != 0 || s & DRQ == 0 {
         return Err(IoError);
     }
@@ -83,11 +109,11 @@ impl Ata {
             if s == 0 || s == 0xFF {
                 return None;
             }
-            wait_ready().ok()?;
+            wait_ready(TIMEOUT).ok()?;
             if inb(LBA_MID) != 0 || inb(LBA_HIGH) != 0 {
                 return None;
             }
-            wait_data().ok()?;
+            wants_data(wait_ready(TIMEOUT).ok()?).ok()?;
             let mut words = [0u16; 256];
             for w in words.iter_mut() {
                 *w = inw(DATA);
@@ -116,55 +142,62 @@ impl Ata {
         core::str::from_utf8(&self.model).unwrap_or("").trim()
     }
 
-    fn command(&self, lba: u32, cmd: u8) -> Result<(), IoError> {
-        if lba >= self.sectors {
-            return Err(IoError);
-        }
-        wait_ready()?;
+    /// Starts `cmd` on `n` sectors (1 to `MAX_RUN`) at `lba`, inside the
+    /// disk.
+    fn command(&self, lba: u32, n: usize, cmd: u8) -> Result<(), IoError> {
+        io_ready()?;
         unsafe {
             outb(DRIVE, SLAVE_LBA | ((lba >> 24) & 0x0F) as u8);
             delay();
-            outb(COUNT, 1);
+            outb(COUNT, n as u8);
             outb(LBA_LOW, lba as u8);
             outb(LBA_MID, (lba >> 8) as u8);
             outb(LBA_HIGH, (lba >> 16) as u8);
             outb(STATUS, cmd);
         }
-        delay();
-        wait_data()
+        Ok(())
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8; 512]) -> Result<(), IoError> {
-        self.command(lba, READ)?;
-        for pair in buf.chunks_exact_mut(2) {
-            let w = unsafe { inw(DATA) };
-            pair.copy_from_slice(&w.to_le_bytes());
+    /// Reads the sectors from `lba` on into `buf` (whole sectors).
+    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+        for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
+            self.command(at as u32, part.len() / SECTOR, READ)?;
+            for s in buf[part].as_chunks_mut().0 {
+                delay();
+                wants_data(io_ready()?)?;
+                unsafe { insw(DATA, s) };
+            }
         }
         Ok(())
     }
 
-    pub fn write(&self, lba: u32, buf: &[u8; 512]) -> Result<(), IoError> {
-        self.command(lba, WRITE)?;
-        for pair in buf.chunks_exact(2) {
-            unsafe { outw(DATA, u16::from_le_bytes([pair[0], pair[1]])) };
-        }
-        let s = wait_ready()?;
-        if s & (ERR | DF) != 0 {
-            return Err(IoError);
+    /// Writes `buf` (whole sectors) from `lba` on.
+    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+        for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
+            self.command(at as u32, part.len() / SECTOR, WRITE)?;
+            for s in buf[part].as_chunks().0 {
+                delay();
+                wants_data(io_ready()?)?;
+                unsafe { outsw(DATA, s) };
+            }
+            delay();
+            if io_ready()? & (ERR | DF) != 0 {
+                return Err(IoError);
+            }
         }
         Ok(())
     }
 
     /// Asks the disk to put what it holds in its cache on the medium.
     pub fn flush(&self) -> Result<(), IoError> {
-        wait_ready()?;
+        io_ready()?;
         unsafe {
             outb(DRIVE, SLAVE_LBA);
             delay();
             outb(STATUS, FLUSH);
         }
         delay();
-        let s = wait_ready()?;
+        let s = io_ready()?;
         if s & (ERR | DF) != 0 {
             return Err(IoError);
         }

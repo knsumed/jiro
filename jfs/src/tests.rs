@@ -21,7 +21,8 @@ fn read_all(v: &mut Volume<MemDisk>, path: &str) -> Vec<u8> {
     buf
 }
 
-fn remount(v: Volume<MemDisk>) -> Volume<'static, MemDisk> {
+fn remount(mut v: Volume<MemDisk>) -> Volume<'static, MemDisk> {
+    v.sync().unwrap();
     Volume::mount(MemDisk { bytes: v.disk.bytes }, table()).unwrap()
 }
 
@@ -146,6 +147,7 @@ fn append_in_place_and_moving() {
     v.write("/jiro/a", b"abc").unwrap();
     let big = vec![b'x'; 600];
     v.append("/jiro/a", &big).unwrap();
+    v.sync().unwrap();
     assert!(table_text(&v).contains("file 257 603 /jiro/a\n"), "in place: {}", table_text(&v));
     v.write("/jiro/b", b"b").unwrap();
     v.append("/jiro/a", &big).unwrap();
@@ -478,6 +480,7 @@ fn random_changes_survive_a_remount() {
         if step % 50 != 49 {
             continue;
         }
+        v.sync().unwrap();
         sectors_hold_whole_lines(&v);
         let mut w = Volume::mount(MemDisk { bytes: v.disk.bytes.clone() }, table()).unwrap();
         for (p, c) in &model {
@@ -562,9 +565,17 @@ fn a_bad_table_sector_is_refused() {
     let mut bytes = v.disk.bytes.clone();
     bytes[SECTOR + 12] = b'x';
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
-    // Twice the same path, in two sectors.
+    // Twice the same path, in two sectors: a power cut can leave that.
     let mut bytes = v.disk.bytes.clone();
     bytes.copy_within(SECTOR..SECTOR + 13, 2 * SECTOR);
+    let w = Volume::mount(MemDisk { bytes }, table()).unwrap();
+    assert_eq!(table_text(&w), "folder /jiro\n");
+    // But not a folder and a file.
+    let mut w = remount(v);
+    w.make_folder("/jiro/x").unwrap();
+    let v = Volume { t: table(), ..w };
+    let mut bytes = v.disk.bytes.clone();
+    bytes[2 * SECTOR..2 * SECTOR + 17].copy_from_slice(b"file 0 0 /jiro/x\n");
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
     // A table bigger than the disk, or than jfs allows.
     let mut bytes = v.disk.bytes.clone();
@@ -722,4 +733,416 @@ fn scan_reads_every_file() {
     // A table sector that cannot be read is an error.
     v.disk().bad = data - 1;
     assert_eq!(v.scan(|_| {}), Err(Error::Io));
+}
+
+// ---- power cuts ----
+
+/// A disk that keeps what is asked of it: sectors written (`Some`) and
+/// flushes (`None`), in order; and counts the reads.
+struct Recorder {
+    disk: MemDisk,
+    log: Vec<Option<(u32, [u8; SECTOR])>>,
+    reads: u32,
+}
+
+impl Recorder {
+    fn new(bytes: Vec<u8>) -> Recorder {
+        Recorder { disk: MemDisk { bytes }, log: Vec::new(), reads: 0 }
+    }
+
+    fn flushes(&self) -> usize {
+        self.log.iter().filter(|o| o.is_none()).count()
+    }
+}
+
+impl Disk for Recorder {
+    fn sectors(&self) -> u32 {
+        self.disk.sectors()
+    }
+    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        self.reads += 1;
+        self.disk.read(lba, buf)
+    }
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.log.push(Some((lba, *buf)));
+        self.disk.write(lba, buf)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.log.push(None);
+        Ok(())
+    }
+}
+
+/// Numbers that look random, the same at each run.
+struct Rnd(u64);
+
+impl Rnd {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize % n
+    }
+}
+
+/// Calls `f` with the disks a power cut during `log` can leave, `base`
+/// being what it held before: all that was written before the last flush,
+/// and some of what came after it, in any order (all the choices for a few
+/// writes; for more, each prefix, all but one, only one, and some others).
+fn power_cuts(base: &[u8], log: &[Option<(u32, [u8; SECTOR])>], rnd: &mut Rnd, f: &mut dyn FnMut(Vec<u8>)) {
+    let mut durable = base.to_vec();
+    for writes in log.split(|o| o.is_none()) {
+        let n = writes.len();
+        let mut cut = |keep: &dyn Fn(usize) -> bool| {
+            let mut d = durable.clone();
+            for (_, w) in writes.iter().enumerate().filter(|(i, _)| keep(*i)) {
+                let (lba, s) = w.as_ref().unwrap();
+                d[*lba as usize * SECTOR..][..SECTOR].copy_from_slice(s);
+            }
+            f(d);
+        };
+        if n <= 5 {
+            for set in 0..1 << n {
+                cut(&|i| set & (1 << i) != 0);
+            }
+        } else {
+            for k in 0..=n {
+                cut(&|i| i < k);
+                cut(&|i| i != k);
+                cut(&|i| i == k);
+            }
+            for _ in 0..20 {
+                let set: Vec<bool> = (0..n).map(|_| rnd.below(2) == 0).collect();
+                cut(&|i| set[i]);
+            }
+        }
+        for w in writes {
+            let (lba, s) = w.as_ref().unwrap();
+            durable[*lba as usize * SECTOR..][..SECTOR].copy_from_slice(s);
+        }
+    }
+}
+
+type Model = std::collections::BTreeMap<String, Option<Vec<u8>>>;
+
+/// Whatever is written when power is lost, the disk mounts, the things not
+/// being changed are whole, and each one being changed is as it was or as
+/// it was to be (or, for `put`, in between). Random changes, on a table so
+/// full that lines often move.
+#[test]
+fn a_power_cut_at_any_time_loses_nothing_else() {
+    let mut rnd = Rnd(7);
+    let (mut cuts, mut repaired, mut renames, mut replaced) = (0, 0, 0, 0);
+    let t = table();
+    let mut base = Volume::format_with(MemDisk::new(600), t, 7).unwrap().disk.bytes;
+    let live = table();
+    let mut v = Volume::mount(Recorder::new(base.clone()), live).unwrap();
+    let mut model = Model::from([("/jiro".into(), None)]);
+    // What each path may hold (None: not there), since the last flush.
+    let mut may: std::collections::BTreeMap<String, Vec<Option<Vec<u8>>>> = Default::default();
+    let mut put: Vec<String> = Vec::new();
+    let mut added = String::new();
+    for step in 0..600usize {
+        let pick = |rnd: &mut Rnd, folders: bool| {
+            let all: Vec<&String> = model.iter().filter(|(_, c)| c.is_none() == folders).map(|(p, _)| p).collect();
+            (!all.is_empty()).then(|| all[rnd.below(all.len())].clone())
+        };
+        let folder = pick(&mut rnd, true).unwrap();
+        let file = pick(&mut rnd, false).unwrap_or("/jiro/none".into());
+        let other = pick(&mut rnd, false).unwrap_or("/jiro/none".into());
+        let new = format!("{folder}/{}{}", ["a", "b c", "z"][rnd.below(3)], "n".repeat(rnd.below(50)));
+        let data: Vec<u8> = (0..rnd.below(1800)).map(|i| (i * 7 + step) as u8).collect();
+        let mut after = model.clone();
+        // Pairs of names of which one is always there.
+        let mut either = Vec::new();
+        let r = match rnd.below(12) {
+            0 | 1 => v.make_folder(&new).map(|_| drop(after.insert(new, None))),
+            2..=4 => v.append(&file, &data).inspect(|_| added = file.clone()).map(|_| after.entry(file).or_insert(Some(vec![])).as_mut().unwrap().extend(&data)),
+            5 => v.delete(&file).map(|_| drop(after.remove(&file))),
+            6 if model.contains_key(&file) => {
+                let old = after.get_mut(&file).unwrap().as_mut().unwrap();
+                let k = data.len().min(old.len());
+                put.push(file.clone());
+                v.put(&file, 0, &data[..k]).map(|_| old[..k].copy_from_slice(&data[..k]))
+            }
+            7 | 8 if folder != "/jiro" => {
+                // A folder, or the file last added to.
+                let folder = if rnd.below(3) == 0 && model.contains_key(&added) { added.clone() } else { folder };
+                let to = format!("{}/{}", parent(&folder), name(&new));
+                v.rename(&folder, &to).map(|_| {
+                    renames += 1;
+                    for (p, c) in model.iter().filter(|(p, _)| **p == folder || under(p.as_bytes(), folder.as_bytes())) {
+                        let q = format!("{to}{}", &p[folder.len()..]);
+                        after.remove(p);
+                        after.insert(q.clone(), c.clone());
+                        either.push((p.clone(), q));
+                    }
+                })
+            }
+            9 if file != other => v.replace(&file, &other).map(|_| {
+                replaced += 1;
+                let c = after.remove(&file).unwrap();
+                after.insert(other.clone(), c);
+            }),
+            10 => v.share(&new, &file).map(|_| drop(after.insert(new, model[&file].clone()))),
+            _ => v.write(&new, &data).map(|_| drop(after.insert(new, Some(data)))),
+        };
+        if let Err(e) = r {
+            assert!(matches!(e, Error::TableFull | Error::Exists | Error::TooLong | Error::IntoItself | Error::IsAFolder | Error::NotFound | Error::DiskFull), "{e:?}");
+            assert_eq!(after, model);
+        }
+        let there = |m: &Model, p: &String| m.get(p).map(|c| c.clone().unwrap_or_default());
+        for p in model.keys().chain(after.keys()) {
+            let versions = may.entry(p.clone()).or_insert_with(|| vec![there(&model, p)]);
+            versions.push(there(&after, p));
+        }
+        power_cuts(&base, &v.disk.log, &mut rnd, &mut |disk| {
+            cuts += 1;
+            let mut w = Volume::mount(Recorder::new(disk.clone()), t).unwrap_or_else(|e| panic!("step {step}: {e:?}"));
+            for (p, versions) in &may {
+                let now = w.info(p).ok().map(|i| {
+                    let mut b = vec![0; i.size as usize];
+                    if i.kind != Kind::Folder {
+                        assert_eq!(w.read(p, 0, &mut b), Ok(b.len()));
+                    }
+                    b
+                });
+                let ok = match (&now, put.contains(p)) {
+                    (Some(b), true) => versions.iter().flatten().any(|c| c.len() == b.len()),
+                    _ => versions.contains(&now),
+                };
+                assert!(ok, "step {step}: {p} holds {:?} bytes, not one of {} versions", now.map(|b| b.len()), versions.len());
+            }
+            for (p, q) in &either {
+                assert!(w.info(p).is_ok() || w.info(q).is_ok(), "step {step}: neither {p} nor {q}");
+            }
+            // What `mount` put right is on the disk, and a power cut while
+            // it was written changes nothing either.
+            let log = std::mem::take(&mut w.disk.log);
+            if !log.is_empty() {
+                repaired += 1;
+                let last = w.disk.disk.bytes;
+                assert!(Volume::mount(Recorder::new(last), t).unwrap().disk.log.is_empty(), "step {step}: repaired twice");
+                power_cuts(&disk, &log, &mut Rnd(1), &mut |d| assert!(Volume::mount(MemDisk { bytes: d }, t).is_ok(), "step {step}"));
+            }
+        });
+        model = after;
+        if !v.unsynced() {
+            base = v.disk.disk.bytes.clone();
+            v.disk.log.clear();
+            may.clear();
+            put.clear();
+        }
+    }
+    std::eprintln!("{cuts} power cuts, {repaired} repaired, {renames} folders renamed, {replaced} files replaced");
+    assert!(repaired > 50 && renames > 20 && replaced > 5, "{repaired} {renames} {replaced}");
+}
+
+/// Two lines that change places, each in the sector the other leaves.
+#[test]
+fn lines_that_change_places() {
+    let mut v = Volume::mount(Recorder::new(Volume::format_with(MemDisk::new(100), table(), 2).unwrap().disk.bytes), table()).unwrap();
+    // A path that makes the line of an empty file `n` bytes long.
+    let path = |c: &str, n: usize| format!("/jiro/{}", c.repeat(n - 16));
+    let (a, b) = (path("a", 99), path("b", 98));
+    // The first sector is full; the second has room for a's line, longer.
+    v.write(&a, &[1; 90]).unwrap();
+    v.write(&path("c", 200), b"").unwrap();
+    v.write(&path("d", 199), b"").unwrap();
+    v.write(&b, &[2; 90]).unwrap();
+    v.write(&path("e", 156), b"").unwrap();
+    v.write(&path("f", 156), b"").unwrap();
+    assert_eq!(v.t.used[..2], [512, 411]);
+    let base = v.disk.disk.bytes.clone();
+    v.disk.log.clear();
+    v.append(&a, &[1; 20]).unwrap();
+    v.append(&b, &[2; 20]).unwrap();
+    v.sync().unwrap();
+    assert_eq!(v.t.used[..2], [512, 413]);
+    assert_eq!([&a, &b].map(|p| v.t.entries[v.t.find(p).unwrap()].slot), [1, 0]);
+    power_cuts(&base, &v.disk.log, &mut Rnd(1), &mut |bytes| {
+        let mut w = Volume::mount(MemDisk { bytes }, table()).unwrap();
+        for (p, byte) in [(&a, 1), (&b, 2)] {
+            let c = read_all(&mut w, p);
+            assert!([90, 110].contains(&c.len()) && c.iter().all(|&x| x == byte));
+        }
+    });
+}
+
+/// What the versions of jfs before this one could leave: the first of the
+/// three table sectors of a renamed folder written, and not the others.
+#[test]
+fn a_half_renamed_folder_still_mounts() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.make_folder("/jiro/photos").unwrap();
+    v.make_folder("/jiro/photos/2026").unwrap();
+    for i in 0..40 {
+        v.write(&format!("/jiro/photos/2026/{i:0>20}"), &[i; 700]).unwrap();
+    }
+    let mut disk = v.disk.bytes.clone();
+    v.rename("/jiro/photos", "/jiro/images").unwrap();
+    disk[SECTOR..2 * SECTOR].copy_from_slice(v.disk.sector(1));
+    let mut v = remount(Volume::mount(MemDisk { bytes: disk }, table()).unwrap());
+    assert_eq!(names(&v, "/jiro"), [("images".into(), Kind::Folder), ("photos".into(), Kind::Folder)]);
+    for i in 0..40 {
+        let name = format!("2026/{i:0>20}");
+        let at = ["/jiro/photos/", "/jiro/images/"].map(|f| format!("{f}{name}")).into_iter().find(|p| v.info(p).is_ok());
+        assert_eq!(read_all(&mut v, &at.unwrap()), [i; 700]);
+    }
+}
+
+/// With no room for the line of the folder to make again, it is there all
+/// the same, and can be renamed or deleted.
+#[test]
+fn a_folder_made_again_on_a_full_table() {
+    let mut v = Volume::format_with(MemDisk::new(4000), table(), 1).unwrap();
+    v.make_folder("/jiro/d").unwrap();
+    let mut n = 0;
+    while v.write(&format!("/jiro/d/{n:0>46}"), b"").is_ok() {
+        n += 1;
+    }
+    let fill = SECTOR - v.t.used[0] as usize - b"folder /jiro/\n".len();
+    v.make_folder(&format!("/jiro/{}", "f".repeat(fill))).unwrap();
+    // The folder's line has another name (as a rename cut short leaves it).
+    let disk = patched(&v, b"folder /jiro/d\n", b"folder /jiro/e\n");
+    let mut v = Volume::mount(disk, table()).unwrap();
+    assert_eq!(v.info("/jiro/d").unwrap().kind, Kind::Folder);
+    assert_eq!(v.rename("/jiro/d", "/jiro/longer"), Err(Error::TableFull));
+    v.delete("/jiro/e").unwrap();
+    v.rename("/jiro/d", "/jiro/g").unwrap();
+    let v = remount(v);
+    assert_eq!(v.usage().files, n);
+    assert_eq!(v.info("/jiro/g").unwrap().kind, Kind::Folder);
+}
+
+#[test]
+fn replace_a_file() {
+    let mut v = fresh(DEFAULT_SECTORS);
+    v.make_folder("/jiro/d").unwrap();
+    v.write("/jiro/doc", &[1; 3000]).unwrap();
+    v.write("/jiro/tmp", b"new").unwrap();
+    v.append("/jiro/tmp", b"er").unwrap();
+    v.replace("/jiro/tmp", "/jiro/doc").unwrap();
+    assert_eq!(v.info("/jiro/tmp"), Err(Error::NotFound));
+    assert_eq!(v.replace("/jiro/doc", "/jiro/doc"), Ok(()));
+    assert_eq!(v.replace("/jiro/doc", "/jiro/none"), Err(Error::NotFound));
+    v.make_folder("/jiro/d/in").unwrap();
+    assert_eq!(v.replace("/jiro/d", "/jiro/d/in"), Err(Error::IntoItself));
+    assert_eq!(v.replace("/jiro/doc", "/jiro/d"), Err(Error::NotEmpty));
+    v.make_folder("/jiro/e").unwrap();
+    v.replace("/jiro/d", "/jiro/e").unwrap();
+    v.make_link("/jiro/l", b"doc").unwrap();
+    v.write("/jiro/f", &[2; 2000]).unwrap();
+    v.replace("/jiro/l", "/jiro/f").unwrap();
+    let mut v = remount(v);
+    assert_eq!(read_all(&mut v, "/jiro/doc"), b"newer");
+    assert_eq!(v.info("/jiro/e/in").unwrap().kind, Kind::Folder);
+    assert_eq!(v.info("/jiro/f").unwrap(), Info { kind: Kind::Link, size: 3 });
+    assert_eq!(v.usage().used, v.data_start() + 2);
+}
+
+/// Adding to a file where it is does not flush the disk; `sync` does, once.
+/// Every other change does at once, the data before the table.
+#[test]
+fn appends_wait_for_sync() {
+    let bytes = fresh(DEFAULT_SECTORS).disk.bytes;
+    let mut v = Volume::mount(Recorder::new(bytes), table()).unwrap();
+    v.write("/jiro/log", &[0; 100]).unwrap();
+    v.disk.log.clear();
+    for _ in 0..256 {
+        v.append("/jiro/log", &[1; 4096]).unwrap();
+    }
+    assert_eq!(v.disk.flushes(), 0);
+    assert!(v.unsynced());
+    v.sync().unwrap();
+    assert!(!v.unsynced());
+    let n = v.disk.log.len();
+    assert!(matches!(v.disk.log[n - 3..], [None, Some((1, _)), None]), "the data, then the table");
+    v.sync().unwrap();
+    assert_eq!(v.disk.log.len(), n, "nothing more to do");
+    // A write inside the file waits too, and changes no table.
+    v.put("/jiro/log", 5000, &[2; 5000]).unwrap();
+    assert!(v.unsynced() && v.disk.log[n..].iter().all(|o| o.is_some()));
+    v.disk.log.clear();
+    v.sync().unwrap();
+    assert!(matches!(v.disk.log[..], [None]));
+    // A file that has to move leaves sectors that may be written over: the
+    // table goes to the disk at once.
+    v.write("/jiro/next", b"next").unwrap();
+    v.disk.log.clear();
+    v.append("/jiro/log", &[3; 4096]).unwrap();
+    assert!(!v.unsynced());
+    assert_eq!(v.disk.flushes(), 2);
+    v.disk.log.clear();
+    v.delete("/jiro/next").unwrap();
+    assert!(matches!(v.disk.log[..], [Some((1, _)), None]));
+}
+
+/// Two big files that grow in turn: one that must move goes where it can
+/// grow, not right after the other.
+#[test]
+fn big_files_that_grow_are_seldom_copied() {
+    let bytes = fresh(200_000).disk.bytes;
+    let mut v = Volume::mount(Recorder::new(bytes), table()).unwrap();
+    v.disk.reads = 0;
+    for _ in 0..10 << 8 {
+        v.append("/jiro/a", &[1; 4096]).unwrap();
+        v.append("/jiro/b", &[2; 4096]).unwrap();
+        v.disk.log.clear();
+    }
+    std::eprintln!("two files of 10 MiB: {} sectors copied", v.disk.reads);
+    // Always in the first free run: 61,152.
+    assert!(v.disk.reads < 30_000, "{} sectors copied", v.disk.reads);
+}
+
+/// A disk that says how many sectors each call moved.
+struct Runs {
+    disk: MemDisk,
+    calls: Vec<usize>,
+}
+
+impl Disk for Runs {
+    fn sectors(&self) -> u32 {
+        self.disk.sectors()
+    }
+    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        self.calls.push(1);
+        self.disk.read(lba, buf)
+    }
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.calls.push(1);
+        self.disk.write(lba, buf)
+    }
+    fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+        assert!(!buf.is_empty() && buf.len().is_multiple_of(SECTOR));
+        self.calls.push(buf.len() / SECTOR);
+        self.disk.read_many(lba, buf)
+    }
+    fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
+        assert!(!buf.is_empty() && buf.len().is_multiple_of(SECTOR));
+        self.calls.push(buf.len() / SECTOR);
+        self.disk.write_many(lba, buf)
+    }
+}
+
+#[test]
+fn whole_sectors_go_together() {
+    let disk = MemDisk { bytes: fresh(DEFAULT_SECTORS).disk.bytes };
+    let mut v = Volume::mount(Runs { disk, calls: Vec::new() }, table()).unwrap();
+    assert_eq!(v.disk.calls, [&[1][..], &[8; 32][..]].concat(), "the superblock, and a table of 256 sectors");
+    let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
+    v.disk.calls.clear();
+    v.write("/jiro/a", &data).unwrap();
+    assert_eq!(v.disk.calls, [9, 1, 1], "9 whole sectors, the rest, the table");
+    v.disk.calls.clear();
+    let mut buf = [0; 3000];
+    assert_eq!(v.read("/jiro/a", 100, &mut buf), Ok(3000));
+    assert_eq!(buf, data[100..3100]);
+    assert_eq!(v.disk.calls, [1, 5, 1]);
+    // It moves: 10 sectors read and written, 8 at a time.
+    v.write("/jiro/b", b"b").unwrap();
+    v.disk.calls.clear();
+    v.append("/jiro/a", &data).unwrap();
+    assert_eq!(v.disk.calls[..4], [8, 8, 2, 2]);
+    let mut all = vec![0; 10_000];
+    assert_eq!(v.read("/jiro/a", 0, &mut all), Ok(10_000));
+    assert_eq!(all, [&data[..], &data[..]].concat());
 }

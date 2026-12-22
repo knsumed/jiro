@@ -79,9 +79,15 @@ pub const PIPE: usize = 16384;
 pub const SORT_LINES: usize = 2048;
 /// Room for the names `*` and `?` stand for in one command.
 const NAMES: usize = 4096;
+/// What a copy moves at a time: each piece costs a table write and a
+/// flush.
+const COPY: usize = 65536;
+/// What is read at a time from a file shown or searched.
+const CHUNK: usize = 4096;
 
 /// Room for a line's pipes: what the command before wrote (`a`), what this
-/// one writes (`b`), `sort`'s text and lines, and the names `*` stood for.
+/// one writes (`b`), `sort`'s text and lines, the names `*` stood for, and
+/// a piece of the file being copied.
 /// All zeros is ready to use.
 pub struct Pipes {
     a: [u8; PIPE],
@@ -89,6 +95,7 @@ pub struct Pipes {
     c: [u8; PIPE],
     spans: [(u32, u32); SORT_LINES],
     names: [u8; NAMES],
+    copy: [u8; COPY],
 }
 
 /// The room a command may use, besides its input.
@@ -96,6 +103,7 @@ struct Work<'a> {
     sort_text: &'a mut [u8],
     spans: &'a mut [(u32, u32)],
     names: &'a mut [u8],
+    copy: &'a mut [u8],
 }
 
 /// A word of a command line, and where it ends in the line.
@@ -467,6 +475,12 @@ impl Shell {
             let (words, redirect) = line::redirects(cmd).unwrap_or((cmd, Redirect::default()));
             if !skip && !words.trim().is_empty() {
                 ok = self.stage(words, redirect, join, &mut piped, pipes, history, vol, out, effects);
+                // Ctrl+C stops the whole line.
+                if fs::pause(vol) {
+                    let _ = writeln!(out, "jsh: stopped");
+                    self.status = false;
+                    return;
+                }
             }
             match join {
                 Join::Pipe => {}
@@ -500,7 +514,7 @@ impl Shell {
         screen: &mut impl Write,
         effects: &mut dyn FnMut(Effect, &str, &mut dyn Write, bool) -> bool,
     ) -> bool {
-        let Pipes { a, b, c, spans, names } = pipes;
+        let Pipes { a, b, c, spans, names, copy } = pipes;
         let mut said = Watch::new(screen, None);
         if let Some(file) = redirect.from {
             match self.load(file, a, vol, &mut said) {
@@ -511,7 +525,7 @@ impl Shell {
         let input = piped.map(|n| &a[..n]);
         let capture = join == Join::Pipe || redirect.to.is_some();
         let mut cap = Capture::new(b);
-        let work = Work { sort_text: c, spans, names };
+        let work = Work { sort_text: c, spans, names, copy };
         let ok = {
             let mut w = if capture { Watch::new(&mut cap, Some(&mut said)) } else { Watch::new(&mut said, None) };
             self.to_pipe = capture;
@@ -700,7 +714,7 @@ impl Shell {
         }
         // `*` and `?` stand for the names that fit, as in Linux's shells
         // (and Windows' commands); not in quotes, nor search's text.
-        let Work { sort_text, spans, names } = work;
+        let Work { sort_text, spans, names, copy } = work;
         let globs = matches!(
             cmd,
             "ls" | "cat" | "delete" | "rmdir" | "copy" | "move" | "touch" | "search" | "first" | "last" | "count" | "sort" | "unique"
@@ -841,6 +855,9 @@ impl Shell {
             ("delete" | "rmdir", None, _) => writeln!(out, "\u{1}usage: {} <path>", typed),
             ("delete" | "rmdir", ..) => {
                 for p in args {
+                    if fs::pause(vol) {
+                        break;
+                    }
                     self.delete(cmd, typed, p, opts, vol, out);
                 }
                 Ok(())
@@ -853,10 +870,13 @@ impl Shell {
                     fail(out, typed, Error::NotAFolder, to)
                 } else {
                     for f in from {
+                        if fs::pause(vol) {
+                            break;
+                        }
                         if cmd == "move" {
-                            self.move_(typed, f, to, vol, out);
+                            self.move_(typed, f, to, copy, vol, out);
                         } else {
-                            self.copy(typed, f, to, opts.all || low != "cp", vol, out);
+                            self.copy(typed, f, to, opts.all || low != "cp", copy, vol, out);
                         }
                     }
                     Ok(())
@@ -1023,10 +1043,13 @@ impl Shell {
         if fs::is_private(path.as_str()) {
             return private(out, "cat");
         }
-        let mut chunk = [0u8; 512];
+        let mut chunk = [0u8; CHUNK];
         let mut offset = 0u32;
         let mut last = b'\n';
         loop {
+            if fs::pause(vol) {
+                break;
+            }
             let read = match fs::mounted().and_then(|m| (m.read)(path.as_str(), offset, &mut chunk)) {
                 Some(r) => r,
                 None => vol.read(path.as_str(), offset, &mut chunk),
@@ -1204,10 +1227,10 @@ impl Shell {
                 }
                 match files::delete_tree(&path, vol) {
                     Ok(()) => Ok(()),
-                    Err((e, at)) => {
-                let _ = fail(out, typed, e, at.as_str());
-                return;
-            }
+                    Err(e) => {
+                        failed(out, typed, e);
+                        return;
+                    }
                 }
             }
             Kind::Folder if typed.eq_ignore_ascii_case("rm") => {
@@ -1272,7 +1295,8 @@ impl Shell {
     }
 
     /// `copy`, `cp [-r]`, `xcopy`.
-    fn copy<D: Disk>(&self, typed: &str, from: &str, to: &str, folders: bool, vol: &mut Volume<'_, D>, out: &mut impl Write) {
+    #[allow(clippy::too_many_arguments)]
+    fn copy<D: Disk>(&self, typed: &str, from: &str, to: &str, folders: bool, buf: &mut [u8], vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
         if fs::same_path(src.as_str(), dst.as_str()) {
             let _ = writeln!(out, "\u{1}{}: {} and {} are the same file", typed, from, to);
@@ -1287,22 +1311,22 @@ impl Shell {
                 let _ = fail(out, typed, Error::Exists, dst.as_str());
                 return;
             }
-            files::copy_tree(&src, &dst, vol)
+            files::copy_tree(&src, &dst, buf, vol)
         } else {
             if matches!(files::info(dst.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
                 let _ = fail(out, typed, Error::IsAFolder, dst.as_str());
                 return;
             }
-            files::copy_file(&src, &dst, vol)
+            files::copy_file(&src, &dst, buf, vol)
         };
-        if let Err((e, at)) = r {
-            let _ = fail(out, typed, e, at.as_str());
+        if let Err(e) = r {
+            failed(out, typed, e);
         }
     }
 
     /// `move`, `mv`: a rename on one disk; between disks (jfs and a stick,
     /// or two sticks), a copy, then the original deleted.
-    fn move_<D: Disk>(&self, typed: &str, from: &str, to: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) {
+    fn move_<D: Disk>(&self, typed: &str, from: &str, to: &str, buf: &mut [u8], vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
         if info.kind == Kind::Folder && fs::is_jiro_folder(src.as_str()) {
             let _ = writeln!(out, "\u{1}{}: won't move {}", typed, from);
@@ -1327,14 +1351,14 @@ impl Shell {
             let _ = fail(out, typed, Error::Exists, dst.as_str());
             return;
         }
-        let copied = if info.kind == Kind::Folder { files::copy_tree(&src, &dst, vol) } else { files::copy_file(&src, &dst, vol) };
+        let copied = if info.kind == Kind::Folder { files::copy_tree(&src, &dst, buf, vol) } else { files::copy_file(&src, &dst, buf, vol) };
         let r = match copied {
             Err(e) => Err(e),
             Ok(()) if info.kind == Kind::Folder => files::delete_tree(&src, vol),
-            Ok(()) => files::delete(src.as_str(), vol).map_err(|e| (e, src)),
+            Ok(()) => files::delete(src.as_str(), vol).map_err(|e| files::Failed::At(e, src)),
         };
-        if let Err((e, at)) = r {
-            let _ = fail(out, typed, e, at.as_str());
+        if let Err(e) = r {
+            failed(out, typed, e);
         }
     }
 
@@ -1577,6 +1601,13 @@ fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> cor
         Error::Io | Error::NotJfs | Error::BadTable => return writeln!(out, "\u{1}{}: disk error", cmd),
     };
     writeln!(out, "\u{1}{}: {}: {}", cmd, what, path)
+}
+
+/// Says what went wrong; after Ctrl+C the end of the line does.
+fn failed(out: &mut impl Write, cmd: &str, f: files::Failed) {
+    if let files::Failed::At(e, path) = f {
+        let _ = fail(out, cmd, e, path.as_str());
+    }
 }
 
 mod files;

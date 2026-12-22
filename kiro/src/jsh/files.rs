@@ -137,23 +137,81 @@ impl Batch {
     }
 }
 
-/// What went wrong, and on which path.
-pub type Failed = (Error, Path);
-
-fn at<T>(r: Result<T, Error>, path: &Path) -> Result<T, Failed> {
-    r.map_err(|e| (e, *path))
+/// Why a copy, a delete or a walk did not go to its end.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // no heap to box the path in
+pub enum Failed {
+    /// What went wrong, and on which path.
+    At(Error, Path),
+    /// Ctrl+C.
+    Stopped,
 }
 
-/// Copies file `src` to `dst` (made, or replaced), a piece at a time.
-pub fn copy_file<D: Disk>(src: &Path, dst: &Path, vol: &mut Volume<'_, D>) -> Result<(), Failed> {
+fn at<T>(r: Result<T, Error>, path: &Path) -> Result<T, Failed> {
+    r.map_err(|e| Failed::At(e, *path))
+}
+
+/// Between two pieces of work: Err to stop.
+fn pause<D: Disk>(vol: &mut Volume<'_, D>) -> Result<(), Failed> {
+    if fs::pause(vol) { Err(Failed::Stopped) } else { Ok(()) }
+}
+
+/// Copies file `src` to `dst` (made, or replaced), through `buf`. A copy
+/// that does not end leaves no `dst`, or the one that was there.
+pub fn copy_file<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volume<'_, D>) -> Result<(), Failed> {
+    let there = match info(dst.as_str(), vol) {
+        Ok(_) => true,
+        Err(Error::NotFound) => false,
+        Err(e) => return at(Err(e), dst),
+    };
+    // The old file goes only once the new one is whole.
+    let to = if there { at(free_name(dst, vol), dst)? } else { *dst };
+    if let Err(e) = copy_pieces(src, &to, buf, vol) {
+        let _ = delete(to.as_str(), vol);
+        return Err(e);
+    }
+    if there {
+        if let Err(e) = delete(dst.as_str(), vol) {
+            let _ = delete(to.as_str(), vol);
+            return at(Err(e), dst);
+        }
+        // From here `to` is the only one: kept if it cannot be renamed.
+        at(rename(to.as_str(), dst.as_str(), vol), &to)?;
+    }
+    Ok(())
+}
+
+/// A name nothing has, in the folder of `path`.
+fn free_name<D: Disk>(path: &Path, vol: &mut Volume<'_, D>) -> Result<Path, Error> {
+    for n in b'1'..=b'9' {
+        let name = [b'~', b'c', b'o', b'p', b'y', n];
+        let p = join(jfs::parent(path.as_str()), core::str::from_utf8(&name).unwrap_or(""))?;
+        match info(p.as_str(), vol) {
+            Err(Error::NotFound) => return Ok(p),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+    }
+    Err(Error::Exists)
+}
+
+/// The content of `src` into the new file `dst`.
+fn copy_pieces<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volume<'_, D>) -> Result<(), Failed> {
+    // On jfs the two share their sectors until one changes. (Not on an old
+    // jfs, which says so before anything is made.)
+    if !fs::is_media(src.as_str()) && !fs::is_media(dst.as_str()) {
+        match vol.share(dst.as_str(), src.as_str()) {
+            Err(Error::Protected) => {}
+            r => return at(r, dst),
+        }
+    }
     let size = at(info(src.as_str(), vol), src)?.size;
-    let mut buf = [0u8; 2048];
-    let mut done = 0u32;
-    let n = at(read(src.as_str(), 0, &mut buf, vol), src)?;
+    let n = at(read(src.as_str(), 0, buf, vol), src)?;
     at(write(dst.as_str(), &buf[..n], vol), dst)?;
-    done += n as u32;
+    let mut done = n as u32;
     while done < size && n > 0 {
-        let n = at(read(src.as_str(), done, &mut buf, vol), src)?;
+        pause(vol)?;
+        let n = at(read(src.as_str(), done, buf, vol), src)?;
         if n == 0 {
             break;
         }
@@ -164,7 +222,7 @@ pub fn copy_file<D: Disk>(src: &Path, dst: &Path, vol: &mut Volume<'_, D>) -> Re
 }
 
 /// Copies folder `src` and all it holds to `dst` (made).
-pub fn copy_tree<D: Disk>(src: &Path, dst: &Path, vol: &mut Volume<'_, D>) -> Result<(), Failed> {
+pub fn copy_tree<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volume<'_, D>) -> Result<(), Failed> {
     at(make_folder(dst.as_str(), vol), dst)?;
     let mut from = *src;
     let mut to = *dst;
@@ -174,6 +232,7 @@ pub fn copy_tree<D: Disk>(src: &Path, dst: &Path, vol: &mut Volume<'_, D>) -> Re
     let mut batch = Batch::new();
     let mut fresh = false;
     loop {
+        pause(vol)?;
         let i = next[depth];
         if !fresh || batch.get(i).is_none() && batch.more {
             at(batch.fill(from.as_str(), i, vol), &from)?;
@@ -196,15 +255,15 @@ pub fn copy_tree<D: Disk>(src: &Path, dst: &Path, vol: &mut Volume<'_, D>) -> Re
         // Never the account file, nor onto it (callers check: this is the
         // second line).
         if fs::is_private(s.as_str()) || fs::is_private(d.as_str()) {
-            return Err((Error::Protected, s));
+            return Err(Failed::At(Error::Protected, s));
         }
         if !folder {
-            copy_file(&s, &d, vol)?;
+            copy_file(&s, &d, buf, vol)?;
             next[depth] += 1;
             continue;
         }
         if depth + 1 >= fs::MAX_DEPTH {
-            return Err((Error::TooLong, s));
+            return Err(Failed::At(Error::TooLong, s));
         }
         at(make_folder(d.as_str(), vol), &d)?;
         depth += 1;
@@ -224,6 +283,7 @@ pub fn delete_tree<D: Disk>(path: &Path, vol: &mut Volume<'_, D>) -> Result<(), 
     // folder; a folder found empty is deleted, and the walk goes back up.
     // A name that cannot be deleted stops it, so it always ends.
     loop {
+        pause(vol)?;
         at(batch.fill(at_now.as_str(), 0, vol), &at_now)?;
         if batch.count == 0 {
             at(delete(at_now.as_str(), vol), &at_now)?;
@@ -238,13 +298,14 @@ pub fn delete_tree<D: Disk>(path: &Path, vol: &mut Volume<'_, D>) -> Result<(), 
             let Some((name, folder)) = batch.get(i) else { break };
             let p = at(join(at_now.as_str(), name), &at_now)?;
             if fs::is_private(p.as_str()) {
-                return Err((Error::Protected, p));
+                return Err(Failed::At(Error::Protected, p));
             }
             if folder {
                 into = Some(p);
                 break;
             }
             at(delete(p.as_str(), vol), &p)?;
+            pause(vol)?;
         }
         if let Some(p) = into {
             at_now = p;
@@ -263,6 +324,7 @@ pub fn walk<D: Disk>(top: &Path, vol: &mut Volume<'_, D>, f: &mut dyn FnMut(&Pat
     let mut batch = Batch::new();
     let mut fresh = false;
     loop {
+        pause(vol)?;
         let i = next[depth];
         if !fresh || batch.get(i).is_none() && batch.more {
             at(batch.fill(from.as_str(), i, vol), &from)?;
@@ -287,7 +349,7 @@ pub fn walk<D: Disk>(top: &Path, vol: &mut Volume<'_, D>, f: &mut dyn FnMut(&Pat
         }
         if folder {
             if depth + 1 >= fs::MAX_DEPTH {
-                return Err((Error::TooLong, p));
+                return Err(Failed::At(Error::TooLong, p));
             }
             depth += 1;
             next[depth] = 0;

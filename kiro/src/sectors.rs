@@ -1,69 +1,128 @@
-//! Which disk sectors kiro keeps in memory, and where: a two-way
-//! set-associative cache (a sector can sit in one of two slots of its set;
-//! a new one takes the slot used least recently). This only tracks slots;
-//! the caller keeps the bytes. Programs read their files a page at a time,
+//! The disk sectors kiro keeps in memory: a two-way set-associative cache
+//! (a sector can sit in one of two slots of its set; a new one takes the
+//! slot used least recently). Programs read their files a page at a time,
 //! each read walking the path from the root again: the folders' sectors
 //! stay here while big files stream past them.
 
-/// Most slots (8192 sectors: 4 MiB).
-pub const SLOTS: usize = 8192;
+use crate::storage::SECTOR;
 
-pub struct Cache {
-    /// Per slot: the sector it holds, plus one (0: empty).
-    tags: [u32; SLOTS],
-    /// Per set: the way (0 or 1) used last.
-    recent: [u8; SLOTS / 2],
-    /// Slots in use (even; 0: no cache).
-    len: usize,
+/// The smallest cache made: 4 MiB.
+pub const MIN_SLOTS: usize = 8192;
+
+/// Sectors to keep on a PC with `ram` bytes: 1/32 of it, 4 to 64 MiB.
+pub fn slots_for(ram: u64) -> usize {
+    (ram / 32).clamp(4 << 20, 64 << 20) as usize / SECTOR
 }
 
-impl Cache {
-    pub const fn new() -> Cache {
-        Cache { tags: [0; SLOTS], recent: [0; SLOTS / 2], len: 0 }
+/// Two slots; all zeros when empty.
+#[derive(Clone, Copy)]
+pub struct Set {
+    /// Per way: the sector it holds, plus one (0: empty).
+    tags: [u32; 2],
+    /// The way (0 or 1) used last.
+    recent: u32,
+}
+
+impl Set {
+    pub const EMPTY: Set = Set { tags: [0; 2], recent: 0 };
+}
+
+pub struct Cache<'a> {
+    sets: &'a mut [Set],
+    /// The sectors, two a set.
+    bytes: &'a mut [u8],
+}
+
+impl<'a> Cache<'a> {
+    /// No cache: every sector is read from the disk.
+    pub const fn none() -> Cache<'a> {
+        Cache { sets: &mut [], bytes: &mut [] }
     }
 
-    /// Uses `n` slots (at most `SLOTS`), all empty.
-    pub fn set_len(&mut self, n: usize) {
-        self.len = n.min(SLOTS) & !1;
-        self.tags.fill(0);
-        self.recent.fill(0);
-    }
-
-    pub fn len(&self) -> usize {
-        self.len
+    /// A cache in `sets` (all empty) and `bytes`, two sectors for each set.
+    pub fn new(sets: &'a mut [Set], bytes: &'a mut [u8]) -> Cache<'a> {
+        assert!(bytes.len() == sets.len() * 2 * SECTOR);
+        Cache { sets, bytes }
     }
 
     /// The set of `lba` (no set for the one sector that has no tag).
     fn set(&self, lba: u32) -> Option<usize> {
-        (self.len > 0 && lba != u32::MAX).then(|| lba as usize % (self.len / 2))
+        (!self.sets.is_empty() && lba != u32::MAX).then(|| lba as usize % self.sets.len())
     }
 
     /// The slot holding `lba`, if any (now the most recently used).
-    pub fn find(&mut self, lba: u32) -> Option<usize> {
+    fn find(&mut self, lba: u32) -> Option<usize> {
         let set = self.set(lba)?;
-        let way = (0..2).find(|&w| self.tags[set * 2 + w] == lba + 1)?;
-        self.recent[set] = way as u8;
+        let s = &mut self.sets[set];
+        let way = s.tags.iter().position(|&t| t == lba + 1)?;
+        s.recent = way as u32;
         Some(set * 2 + way)
     }
 
     /// The slot `lba` goes to (its own if there, else the least recently
     /// used of its set), now marked as holding it. The caller fills it.
-    pub fn take(&mut self, lba: u32) -> Option<usize> {
+    fn take(&mut self, lba: u32) -> Option<usize> {
         if let Some(s) = self.find(lba) {
             return Some(s);
         }
         let set = self.set(lba)?;
-        let way = 1 - self.recent[set] as usize;
-        self.tags[set * 2 + way] = lba + 1;
-        self.recent[set] = way as u8;
+        let s = &mut self.sets[set];
+        let way = 1 - s.recent as usize;
+        s.tags[way] = lba + 1;
+        s.recent = way as u32;
         Some(set * 2 + way)
     }
 
     /// `lba` is not to be trusted any more (a write that failed).
-    pub fn forget(&mut self, lba: u32) {
+    fn forget(&mut self, lba: u32) {
         if let Some(s) = self.find(lba) {
-            self.tags[s] = 0;
+            self.sets[s / 2].tags[s % 2] = 0;
         }
+    }
+
+    /// Keeps the sectors `buf` from `lba` on.
+    fn keep(&mut self, lba: u32, buf: &[u8]) {
+        for (k, b) in buf.chunks_exact(SECTOR).enumerate() {
+            if let Some(s) = self.take(lba + k as u32) {
+                self.bytes[s * SECTOR..][..SECTOR].copy_from_slice(b);
+            }
+        }
+    }
+
+    /// Reads the sectors from `lba` on into `buf` (whole sectors): those
+    /// kept here from memory, each run of the others with one call of
+    /// `disk(lba, buf)`.
+    pub fn read<E>(&mut self, lba: u32, buf: &mut [u8], mut disk: impl FnMut(u32, &mut [u8]) -> Result<(), E>) -> Result<(), E> {
+        let n = buf.len() / SECTOR;
+        let mut k = 0;
+        while k < n {
+            if let Some(s) = self.find(lba + k as u32) {
+                buf[k * SECTOR..][..SECTOR].copy_from_slice(&self.bytes[s * SECTOR..][..SECTOR]);
+                k += 1;
+                continue;
+            }
+            let from = k;
+            k += 1;
+            while k < n && self.find(lba + k as u32).is_none() {
+                k += 1;
+            }
+            let run = &mut buf[from * SECTOR..k * SECTOR];
+            disk(lba + from as u32, run)?;
+            self.keep(lba + from as u32, run);
+        }
+        Ok(())
+    }
+
+    /// Writes `buf` (whole sectors) from `lba` on with one call of
+    /// `disk(lba, buf)`, and keeps the sectors.
+    pub fn write<E>(&mut self, lba: u32, buf: &[u8], disk: impl FnOnce(u32, &[u8]) -> Result<(), E>) -> Result<(), E> {
+        let r = disk(lba, buf);
+        match r {
+            Ok(()) => self.keep(lba, buf),
+            // What the disk holds now is not known.
+            Err(_) => (0..buf.len() / SECTOR).for_each(|k| self.forget(lba + k as u32)),
+        }
+        r
     }
 }
 
@@ -71,10 +130,8 @@ impl Cache {
 mod tests {
     use super::*;
 
-    fn cache(n: usize) -> Box<Cache> {
-        let mut c = Box::new(Cache::new());
-        c.set_len(n);
-        c
+    fn cache(slots: usize) -> Cache<'static> {
+        Cache::new(vec![Set::EMPTY; slots / 2].leak(), vec![0; slots * SECTOR].leak())
     }
 
     #[test]
@@ -119,13 +176,91 @@ mod tests {
         c.forget(4);
         assert_eq!(c.find(4), None);
         assert_eq!(c.take(u32::MAX), None);
-        let mut none = cache(0);
-        assert_eq!(none.take(4), None);
-        let mut odd = cache(7);
-        assert_eq!(odd.len(), 6);
-        for lba in 0..100 {
-            assert!(odd.take(lba).unwrap() < 6);
+        assert_eq!(cache(0).take(4), None);
+        assert_eq!(Cache::none().take(4), None);
+    }
+
+    /// A disk whose sector n is full of n + `version`; it lists its calls,
+    /// and cannot read or write sector `bad`.
+    struct Fake {
+        version: u8,
+        bad: u32,
+        calls: Vec<(u32, usize)>,
+    }
+
+    impl Fake {
+        fn call(&mut self, lba: u32, len: usize) -> Result<(), ()> {
+            self.calls.push((lba, len / SECTOR));
+            if (lba..lba + (len / SECTOR) as u32).contains(&self.bad) { Err(()) } else { Ok(()) }
         }
-        assert_eq!(cache(1 << 20).len(), SLOTS);
+
+        fn read(&mut self, c: &mut Cache, lba: u32, n: usize) -> Result<Vec<u8>, ()> {
+            let mut buf = vec![0xEE; n * SECTOR];
+            c.read(lba, &mut buf, |lba, out| {
+                self.call(lba, out.len())?;
+                for (k, s) in out.chunks_exact_mut(SECTOR).enumerate() {
+                    s.fill((lba as u8).wrapping_add(k as u8).wrapping_add(self.version));
+                }
+                Ok(())
+            })?;
+            Ok(buf.chunks_exact(SECTOR).map(|s| if s.iter().all(|&b| b == s[0]) { s[0] } else { 0xEE }).collect())
+        }
+    }
+
+    #[test]
+    fn runs_come_from_the_disk_in_one_call_and_kept_sectors_from_memory() {
+        let mut c = cache(64);
+        let mut d = Fake { version: 0, bad: u32::MAX, calls: vec![] };
+        assert_eq!(d.read(&mut c, 12, 2).unwrap(), [12, 13]);
+        assert_eq!(d.read(&mut c, 15, 1).unwrap(), [15]);
+        d.version = 100; // what the disk gives from now on
+        assert_eq!(d.read(&mut c, 10, 8).unwrap(), [110, 111, 12, 13, 114, 15, 116, 117]);
+        assert_eq!(d.calls, [(12, 2), (15, 1), (10, 2), (14, 1), (16, 2)]);
+        d.calls.clear();
+        assert_eq!(d.read(&mut c, 10, 8).unwrap(), [110, 111, 12, 13, 114, 15, 116, 117]);
+        assert_eq!(d.calls, []);
+    }
+
+    #[test]
+    fn a_run_longer_than_the_cache_is_right() {
+        let mut c = cache(16);
+        let mut d = Fake { version: 0, bad: u32::MAX, calls: vec![] };
+        for lba in [100, 90, 95] {
+            let want: Vec<u8> = (lba as u8..lba as u8 + 40).collect();
+            assert_eq!(d.read(&mut c, lba, 40).unwrap(), want);
+        }
+        let mut none = Cache::none();
+        assert_eq!(d.read(&mut none, 3, 2).unwrap(), [3, 4]);
+    }
+
+    #[test]
+    fn what_is_written_is_kept_and_a_failed_write_forgets_the_whole_run() {
+        let mut c = cache(64);
+        let mut d = Fake { version: 0, bad: u32::MAX, calls: vec![] };
+        c.write(20, &[7; 3 * SECTOR], |lba, b| d.call(lba, b.len())).unwrap();
+        assert_eq!(d.calls, [(20, 3)]);
+        assert_eq!(d.read(&mut c, 20, 3).unwrap(), [7, 7, 7]);
+        assert_eq!(d.calls.len(), 1);
+        d.bad = 21;
+        c.write(20, &[8; 3 * SECTOR], |lba, b| d.call(lba, b.len())).unwrap_err();
+        d.bad = u32::MAX;
+        assert_eq!(d.read(&mut c, 20, 3).unwrap(), [20, 21, 22]);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_nothing() {
+        let mut c = cache(64);
+        let mut d = Fake { version: 0, bad: 5, calls: vec![] };
+        d.read(&mut c, 4, 3).unwrap_err();
+        assert_eq!((c.find(4), c.find(5), c.find(6)), (None, None, None));
+    }
+
+    #[test]
+    fn the_size_follows_the_memory() {
+        const MIB: u64 = 1 << 20;
+        assert_eq!(slots_for(0), MIN_SLOTS);
+        assert_eq!(slots_for(128 * MIB), MIN_SLOTS);
+        assert_eq!(slots_for(512 * MIB), 4 * MIN_SLOTS);
+        assert_eq!(slots_for(64 << 30), 16 * MIN_SLOTS);
     }
 }

@@ -233,7 +233,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         // No extended attributes on jfs (Wine asks for DOS ones).
         nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
-        nr::MLOCK | nr::MUNLOCK | nr::MSYNC | nr::SYNC => 0,
+        nr::MLOCK | nr::MUNLOCK => 0,
+        nr::MSYNC | nr::SYNC => super::files::sync().unwrap_or_else(|e| e),
         _ => return None,
     })
 }

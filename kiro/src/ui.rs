@@ -1066,6 +1066,7 @@ fn install_step(ui: &mut Ui) {
                         // What a USB disk held is no longer there to read.
                         if let crate::block::Blk::Usb(d) = &blk {
                             crate::media::forget(d);
+                            d.keep();
                         }
                         let n = blk.sectors();
                         let start = kiro::mbr::JFS_START;
@@ -1130,12 +1131,14 @@ fn open_desktop(ui: &mut Ui) {
 }
 
 fn restart() {
+    let _ = disk::files().sync();
     unsafe { outb(0x64, 0xFE) };
 }
 
 /// QEMU (new and old) and Bochs; real machines need ACPI (later). Returns
 /// if the machine is still on.
 fn shut_down() {
+    let _ = disk::files().sync();
     unsafe {
         outw(0x604, 0x2000);
         outw(0xB004, 0x2000);
