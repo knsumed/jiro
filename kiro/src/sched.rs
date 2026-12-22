@@ -464,6 +464,13 @@ pub fn program_of(id: u32) -> Option<&'static str> {
     t.find_live(id).map(|s| t.get(s).name())
 }
 
+/// True if no other live task has the running one's name.
+pub fn alone() -> bool {
+    let t = table();
+    let name = t.get(current()).name();
+    !t.used().any(|(s, o)| s != current() && !matches!(o.state, State::Ended(_)) && o.name() == name)
+}
+
 /// Sets where the running program's FS segment starts.
 pub fn set_fs_base(v: u64) {
     slots()[current()].fs_base = v;

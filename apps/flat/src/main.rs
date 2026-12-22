@@ -44,6 +44,8 @@ fn main(args: &str) -> i64 {
     let words: Vec<_> = args.split_whitespace().collect();
     let mut jiro = Jiro { host: String::new(), port: 443, base: String::new(), conn: None };
     let done = match words[..] {
+        // Two would write and delete the same files.
+        ["install" | "remove", _] if !sys::alone() => Err("flat is already at work".into()),
         ["list"] => {
             repo::list(&mut jiro);
             Ok(())

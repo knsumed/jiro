@@ -43,6 +43,7 @@ pub const LAUNCH: u64 = 34;
 pub const FULL_PATH: u64 = 35;
 pub const RESIZE: u64 = 36;
 pub const MAKE_LINK: u64 = 37;
+pub const ALONE: u64 = 38;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -350,6 +351,12 @@ pub fn spawn(program: &str, args: &str) -> Option<u32> {
         FAIL => None,
         id => Some(id as u32),
     }
+}
+
+/// True if this program is not running a second time: for one that must
+/// not change the same files as another of itself.
+pub fn alone() -> bool {
+    unsafe { call(ALONE, 0, 0, 0) == 1 }
 }
 
 /// Waits for a task this program started: its exit code; -2 if it

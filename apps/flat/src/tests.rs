@@ -19,6 +19,8 @@ struct Fake {
     disk: BTreeMap<String, Thing>,
     said: Vec<String>,
     asked: Vec<String>,
+    /// How many deletes the disk still takes.
+    deletes: usize,
     /// Changes what is downloaded.
     spoil: fn(&str, &mut Vec<u8>),
 }
@@ -26,7 +28,7 @@ struct Fake {
 impl Fake {
     fn new(from: &str) -> Fake {
         let disk = BTreeMap::from([("/jiro".into(), Thing::Folder)]);
-        Fake { from: from.into(), disk, said: vec![], asked: vec![], spoil: |_, _| () }
+        Fake { from: from.into(), disk, said: vec![], asked: vec![], deletes: usize::MAX, spoil: |_, _| () }
     }
 
     fn put(&mut self, path: &str, t: Thing) -> Result<(), i64> {
@@ -102,6 +104,12 @@ impl Host for Fake {
     }
 
     fn delete(&mut self, path: &str) -> Result<(), i64> {
+        if self.deletes == 0 {
+            return Err(-1);
+        }
+        if self.disk.contains_key(path) {
+            self.deletes -= 1;
+        }
         match self.list(path) {
             Some(l) if !l.is_empty() => Err(-7),
             _ => self.disk.remove(path).map(|_| ()).ok_or(-2),
@@ -196,8 +204,6 @@ fn installs_and_removes() {
     assert_eq!(*h.file("/files/bin/hi"), Thing::Link("hello".into()));
     assert_eq!(h.file("/files/share/one"), h.file("/files/share/two"));
     assert_eq!(*h.file("/files/share/empty"), Thing::File(vec![]));
-    let Thing::File(big) = h.file("25.08/active") else { panic!() };
-    assert_eq!(big.len(), 64);
     // The large file is not in the delta.
     let Thing::File(big) = h.file("/files/lib/big") else { panic!() };
     assert_eq!(big.len(), 5 << 20);
@@ -211,9 +217,9 @@ fn installs_and_removes() {
     repo::list(&mut h);
     assert_eq!(h.said, ["org.jiro.Hello  (runtime/org.jiro.Platform/x86_64/25.08)"]);
     // An older version goes, and what a cut try left.
-    h.write("/jiro/flat/app/org.jiro.Hello/active", b"0123456789abcdef");
-    h.make_folder("/jiro/flat/app/org.jiro.Hello/0123456789ab").unwrap();
-    h.write("/jiro/flat/app/org.jiro.Hello/0123456789ab/old", b"");
+    h.write("/jiro/flat/app/org.jiro.Hello/active", format!("{:064} 1", 7).as_bytes());
+    h.make_folder("/jiro/flat/app/org.jiro.Hello/000000000000").unwrap();
+    h.write("/jiro/flat/app/org.jiro.Hello/000000000000/old", b"");
     repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
     assert_eq!(h.disk.len(), n);
     assert!(repo::remove(&mut h, "../app").is_err());
@@ -221,6 +227,42 @@ fn installs_and_removes() {
     repo::remove(&mut h, "org.jiro.Hello").unwrap();
     assert!(h.disk.values().all(|t| *t == Thing::Folder), "{:?}", h.disk.keys());
     assert!(repo::install(&mut h, &keys, "org.jiro.Other").unwrap_err().contains("no application"));
+}
+
+/// Cut anywhere, a removal never leaves something that passes for whole.
+#[test]
+fn a_cut_removal_is_not_an_install() {
+    let (mut good, keys) = mini();
+    repo::install(&mut good, &keys, "org.jiro.Hello").unwrap();
+    for cut in 0..good.disk.len() {
+        let (mut h, _) = mini();
+        repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+        h.deletes = cut;
+        let done = repo::remove(&mut h, "org.jiro.Hello").is_ok();
+        h.deletes = usize::MAX;
+        repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+        assert!(h.disk == good.disk, "{cut}");
+        if done {
+            return assert!(cut > 10);
+        }
+    }
+}
+
+/// An old summary with a good signature does not bring an old version back;
+/// a version left by a cut goes the next time.
+#[test]
+fn no_older_version_comes_back() {
+    let (mut h, keys) = mini();
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    let whole = h.disk.len();
+    let old = "/jiro/flat/app/org.jiro.Hello/ffffffffffff";
+    h.make_folder(old).unwrap();
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    assert_eq!(h.disk.len(), whole);
+    h.make_folder(old).unwrap();
+    h.write("/jiro/flat/app/org.jiro.Hello/active", format!("{} 99999999999", "f".repeat(64)).as_bytes());
+    assert!(repo::install(&mut h, &keys, "org.jiro.Hello").unwrap_err().contains("older"));
+    assert!(h.disk.contains_key(old));
 }
 
 /// With no delta, every object is a download.

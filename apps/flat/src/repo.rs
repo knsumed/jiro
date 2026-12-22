@@ -2,7 +2,7 @@
 //! from it in `/jiro/flat`:
 //!
 //! ```text
-//! app/ID/active                  the commit in use, in hex
+//! app/ID/active                  the commit in use, in hex, then its date
 //! app/ID/COMMIT/files, metadata  its files (COMMIT: the first 12 digits)
 //! runtime/NAME/BRANCH/...        the same
 //! ```
@@ -11,7 +11,7 @@
 //! the summary gives each name its commit's SHA-256, the commit its
 //! folders', and a folder its files'. All is checked before it is written.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -150,6 +150,8 @@ fn inflated(b: &[u8], size: usize) -> Option<Vec<u8>> {
 /// What the summary has under a name.
 struct Entry<'a> {
     commit: Hash,
+    /// When it was made, in seconds since 1970.
+    date: u64,
     /// Bytes to download, about.
     size: u64,
     metadata: &'a str,
@@ -162,8 +164,10 @@ fn refs(summary: &[u8]) -> impl Iterator<Item = (&str, Value<'_>)> {
 
 fn entry<'a>(summary: &'a [u8], name: &str) -> Option<Entry<'a>> {
     let v = refs(summary).find(|(n, _)| *n == name)?.1;
-    let data = v.at(2)?.get("xa.data", "(tts)")?;
-    Some(Entry { commit: hash(v.at(1)).ok()?, size: data.at(1)?.u64()?.swap_bytes(), metadata: data.at(2)?.str()? })
+    let more = v.at(2)?;
+    let data = more.get("xa.data", "(tts)")?;
+    let date = more.get("ot.ts", "t")?.u64()?.swap_bytes();
+    Some(Entry { commit: hash(v.at(1)).ok()?, date, size: data.at(1)?.u64()?.swap_bytes(), metadata: data.at(2)?.str()? })
 }
 
 /// `find`: the applications whose name has `text` in it.
@@ -200,27 +204,54 @@ pub fn install(host: &mut dyn Host, keys: &[Key], id: &str) -> Done<()> {
 fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry) -> Done<()> {
     let commit = hex(&e.commit);
     let active = format!("{folder}/active");
-    if host.read(&active).as_deref() == Some(commit.as_bytes()) {
-        host.say(&format!("{name}: up to date"));
-        return Ok(());
+    if let Some((now, date)) = in_use(host, folder) {
+        if now == commit {
+            host.say(&format!("{name}: up to date"));
+            return clear_old(host, folder, &commit);
+        }
+        // An old summary has a good signature too.
+        if date > e.date {
+            return Err(format!("the repository only has a version of {name} older than yours: nothing was changed"));
+        }
     }
     host.say(&format!("{name}: {} MB to download", e.size.div_ceil(1_000_000)));
     let new = format!("{folder}/{}", &commit[..12]);
     // What a try that was cut left.
     clear(host, &new)?;
     let mut b = Bring { host, folder: &new, trees: BTreeMap::new(), files: None, got: 0, size: e.size, said: 0 };
-    let done = b.all(&e.commit).and_then(|()| if host.write(&active, commit.as_bytes()) { Ok(()) } else { Err("the disk is full".into()) });
+    let done = b.all(&e.commit).and_then(|()| {
+        if host.write(&active, format!("{commit} {}", e.date).as_bytes()) { Ok(()) } else { Err("the disk is full".into()) }
+    });
     if let Err(e) = done {
         let _ = clear(host, &new);
         return Err(e);
     }
-    for old in host.list(folder).unwrap_or_default() {
-        if old.strip_suffix('/').is_some_and(|o| o != &commit[..12]) {
-            clear(host, &format!("{folder}/{}", old.trim_end_matches('/')))?;
+    host.say(&format!("{name}: installed"));
+    clear_old(host, folder, &commit)
+}
+
+/// The commit in use in `folder`, and its date.
+fn in_use(host: &mut dyn Host, folder: &str) -> Option<(String, u64)> {
+    let active = String::from_utf8(host.read(&format!("{folder}/active"))?).ok()?;
+    let (commit, date) = active.split_once(' ')?;
+    (commit.len() == 64 && commit.is_ascii()).then_some((commit.into(), date.parse().ok()?))
+}
+
+/// Deletes the versions in `folder` other than `commit`.
+fn clear_old(host: &mut dyn Host, folder: &str, commit: &str) -> Done<()> {
+    for old in folders(host, folder) {
+        if old != commit[..12] {
+            clear(host, &format!("{folder}/{old}"))?;
         }
     }
-    host.say(&format!("{name}: installed"));
     Ok(())
+}
+
+/// Deletes an application's or a runtime's folder. What says that it is
+/// installed goes first: cut half way, it must not pass for whole.
+fn forget(host: &mut dyn Host, folder: &str) -> Done<()> {
+    clear(host, &format!("{folder}/active"))?;
+    clear(host, folder)
 }
 
 /// Deletes a file or a folder and all in it, if it is there.
@@ -242,8 +273,8 @@ fn folders(host: &mut dyn Host, path: &str) -> Vec<String> {
 
 /// The runtime of an installed application; None if it is not installed.
 fn installed(host: &mut dyn Host, id: &str) -> Option<String> {
-    let commit = String::from_utf8(host.read(&format!("{FLAT}/app/{id}/active"))?).ok()?;
-    let metadata = host.read(&format!("{FLAT}/app/{id}/{}/metadata", commit.get(..12)?))?;
+    let (commit, _) = in_use(host, &format!("{FLAT}/app/{id}"))?;
+    let metadata = host.read(&format!("{FLAT}/app/{id}/{}/metadata", &commit[..12]))?;
     runtime_of(core::str::from_utf8(&metadata).ok()?)
 }
 
@@ -267,7 +298,7 @@ pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
     if !valid(id) || host.list(&at).is_none() {
         return Err(format!("{id} is not installed"));
     }
-    clear(host, &at)?;
+    forget(host, &at)?;
     host.say(&format!("{id}: removed"));
     let apps = folders(host, &format!("{FLAT}/app"));
     let used: Vec<_> = apps.iter().filter_map(|id| folder(&installed(host, id)?)).collect();
@@ -276,7 +307,7 @@ pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
         for branch in folders(host, &format!("{runtimes}/{name}")) {
             let at = format!("{runtimes}/{name}/{branch}");
             if !used.contains(&at) {
-                clear(host, &at)?;
+                forget(host, &at)?;
                 host.say(&format!("{name} {branch}: removed, nothing needs it"));
             }
         }
@@ -367,8 +398,9 @@ impl Bring<'_> {
                 None => self.object(&hash_, "dirtree")?,
             };
             let tree = Value::new("(a(say)a(sayay))", &tree);
-            let path = |v: Value| {
-                let name = v.at(0).and_then(|n| n.str()).filter(|n| jfs_name(n)).ok_or(DAMAGED)?;
+            let mut names = BTreeSet::new();
+            let mut path = |v: Value| {
+                let name = v.at(0).and_then(|n| n.str()).filter(|n| one_name(n) && names.insert(String::from(*n))).ok_or(DAMAGED)?;
                 Ok::<_, String>(format!("{at}/{name}"))
             };
             let (inside, below) = (tree.at(0).ok_or(DAMAGED)?, tree.at(1).ok_or(DAMAGED)?);
@@ -476,7 +508,11 @@ impl Bring<'_> {
         head.push(0);
         let end = head.len();
         head.extend_from_slice(xattrs);
-        let z = if end + xattrs.len() < 0xFF { 1 } else { 2 };
+        let z = match end + xattrs.len() {
+            0..=0xFE => 1,
+            0xFF..=0xFFFD => 2,
+            _ => 4,
+        };
         head.extend_from_slice(&end.to_le_bytes()[..z]);
         let mut sha = Sha256::new();
         sha.update(&(head.len() as u32).to_be_bytes());
@@ -501,6 +537,6 @@ impl Bring<'_> {
 }
 
 /// True for a name that names something in its own folder.
-fn jfs_name(n: &str) -> bool {
+fn one_name(n: &str) -> bool {
     !n.is_empty() && n != "." && n != ".." && !n.contains('/')
 }

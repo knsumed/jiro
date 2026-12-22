@@ -2107,7 +2107,8 @@ BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boo
   "run flat find hello" "run flat install org.jiro.Hello") pause10 $(keys "run flat install org.jiro.Hello") pause3
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat-after $(keys \
-  "run flat list" "find $hello" "run flat remove org.jiro.Hello" "find /jiro/flat")
+  "run flat list" "find $hello" "go flat install org.jiro.Hello; run flat remove org.jiro.Hello") pause4 \
+  $(keys "run flat remove org.jiro.Hello" "find /jiro/flat")
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/flat-flathub.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat-keys $(keys \
   "run flat install org.jiro.Hello" "ls /jiro") pause3
@@ -2116,6 +2117,7 @@ serial_has flat "app/org.jiro.Hello/x86_64/stable: installed"
 serial_has flat "app/org.jiro.Hello/x86_64/stable: up to date"
 serial_has flat-after "org.jiro.Hello  (runtime/org.jiro.Platform/x86_64/25.08)"
 serial_has flat-after "files/bin/hi"
+serial_has flat-after "flat: flat is already at work"
 serial_has flat-after "org.jiro.Hello: removed"
 serial_has flat-after "org.jiro.Platform 25.08: removed, nothing needs it"
 if grep -qx "/jiro/flat/runtime/.*" build/flat-after.serial; then echo "FAIL [flat-after] the runtime left something"; ok=0; fi
