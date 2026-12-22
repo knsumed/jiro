@@ -30,6 +30,10 @@ impl RamDisk {
         Some(d)
     }
 
+    fn sectors(&self) -> u32 {
+        RAM_FRAMES as u32 * SECTORS_PER_FRAME
+    }
+
     fn at(&self, lba: u32) -> Result<*mut u8, Error> {
         let frame = self.frames.get((lba / SECTORS_PER_FRAME) as usize).ok_or(Error::Io)?;
         Ok((frame + (lba % SECTORS_PER_FRAME) as u64 * SECTOR as u64) as *mut u8)
@@ -80,7 +84,7 @@ impl Disk for Drive {
         match self {
             Drive::Whole(d) => d.sectors(),
             Drive::Part { sectors, .. } => *sectors,
-            Drive::Ram(_) => RAM_FRAMES as u32 * SECTORS_PER_FRAME,
+            Drive::Ram(r) => r.sectors(),
             Drive::Image(i) => i.sectors,
         }
     }
@@ -284,23 +288,35 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     at.into_iter().chain(other).min()
 }
 
-/// Where the files' table lives: frames taken at the first mount (about
-/// 2.5 MiB), not kiro's image (which must end below 5 MiB).
-static TABLE_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+/// Where the files' table lives, and its table sectors: frames taken at
+/// mount, for the disk's size, not kiro's image (which must end below 5 MiB).
+static mut TABLE: Option<(u64, u32)> = None;
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
-fn table(frames: &mut FrameAllocator) -> &'static mut Table {
-    use core::sync::atomic::Ordering::Relaxed;
-    let mut at = TABLE_AT.load(Relaxed);
-    if at == 0 {
-        let pages = (core::mem::size_of::<Table>() as u64).div_ceil(PAGE);
-        at = frames.alloc_contiguous(pages).expect("no memory for the files' table");
-        // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
-        unsafe { Table::init(at as *mut Table) };
-        TABLE_AT.store(at, Relaxed);
+/// The memory of a table of `sectors`, or None if there is not enough.
+fn table(frames: &mut FrameAllocator, sectors: u32) -> Option<&'static mut Table> {
+    // SAFETY: only `mount` calls this, at boot.
+    let taken = unsafe { &mut *addr_of_mut!(TABLE) };
+    // A failed mount gave the last one up.
+    if let Some((at, n)) = taken.take() {
+        frames.free_contiguous(at, pages(n));
     }
-    // SAFETY: only `mount` takes it, and a failed mount gives it up.
-    unsafe { &mut *(at as *mut Table) }
+    let t = new_table(frames, sectors)?;
+    *taken = Some((core::ptr::from_mut(t) as u64, sectors));
+    Some(t)
+}
+
+fn pages(table: u32) -> u64 {
+    (Table::bytes(table) as u64).div_ceil(PAGE)
+}
+
+fn new_table(frames: &mut FrameAllocator, sectors: u32) -> Option<&'static mut Table> {
+    let at = frames.alloc_contiguous(pages(sectors))? as *mut u8;
+    // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
+    unsafe {
+        core::ptr::write_bytes(at, 0, (pages(sectors) * PAGE) as usize);
+        Some(Table::init(at, sectors))
+    }
 }
 
 /// Why the files are in memory, when they are.
@@ -317,6 +333,8 @@ pub enum Mounted {
     NotJfs,
     BadTable,
     Unreadable,
+    /// No memory for its table.
+    NoMemory,
 }
 
 /// The files of jiro, for jsh and for programs' syscalls. `mount` must have
@@ -345,7 +363,7 @@ pub fn mount(
             && inside(map, IMAGE, base, len);
         let sectors = (len / SECTOR as u64).min(u32::MAX as u64) as u32;
         let (volume, how) = match fits {
-            true => match Volume::mount(Drive::Image(Image { base, sectors }), table(frames)) {
+            true => match mount_drive(Drive::Image(Image { base, sectors }), frames) {
                 Ok(v) => (v, Mounted::Image),
                 Err(_) => (ram(frames), Mounted::BadImage),
             },
@@ -376,7 +394,7 @@ pub fn mount(
                 break;
             }
             Err(how) => {
-                damaged |= matches!(how, Mounted::Unreadable | Mounted::BadTable);
+                damaged |= matches!(how, Mounted::Unreadable | Mounted::BadTable | Mounted::NoMemory);
                 first.get_or_insert(how);
             }
         }
@@ -396,20 +414,24 @@ pub fn mount(
 
 /// jfs on `blk`, on the whole disk or in its jfs partition; or why not.
 fn try_mount(blk: Blk, frames: &mut FrameAllocator) -> Result<(Files, Mounted), Mounted> {
-    match Volume::mount(Drive::Whole(blk), table(frames)) {
+    match mount_drive(Drive::Whole(blk), frames) {
         Ok(v) => Ok((v, Mounted::Disk)),
-        Err(Error::NotJfs) => match partition(blk) {
-            Some(part) => match Volume::mount(part, table(frames)) {
-                Ok(v) => Ok((v, Mounted::Partition)),
-                Err(Error::NotJfs) => Err(Mounted::NotJfs),
-                Err(Error::Io) => Err(Mounted::Unreadable),
-                Err(_) => Err(Mounted::BadTable),
-            },
-            None => Err(Mounted::NotJfs),
-        },
-        Err(Error::Io) => Err(Mounted::Unreadable),
-        Err(_) => Err(Mounted::BadTable),
+        Err(Mounted::NotJfs) => {
+            let part = partition(blk).ok_or(Mounted::NotJfs)?;
+            Ok((mount_drive(part, frames)?, Mounted::Partition))
+        }
+        Err(how) => Err(how),
     }
+}
+
+fn mount_drive(mut drive: Drive, frames: &mut FrameAllocator) -> Result<Files, Mounted> {
+    let why = |e| match e {
+        Error::NotJfs => Mounted::NotJfs,
+        Error::Io => Mounted::Unreadable,
+        _ => Mounted::BadTable,
+    };
+    let sectors = jfs::table_sectors(&mut drive).map_err(why)?;
+    Volume::mount(drive, table(frames, sectors).ok_or(Mounted::NoMemory)?).map_err(why)
 }
 
 /// The jfs partition the disk's table names, if it has one.
@@ -432,28 +454,24 @@ pub fn has_jiro(blk: Blk) -> bool {
 
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// The table of the jfs the installer makes, in memory taken for it (not
-/// in kiro's image, which must end below 5 MiB). Once per boot: None after
+/// The table of the jfs the installer makes or updates on `sectors`
+/// sectors, in memory taken for it. Once per boot: None after
 /// that, or when there is no memory for it (and then it can be tried again).
-pub fn target_table() -> Option<&'static mut Table> {
+pub fn target_table(sectors: u32) -> Option<&'static mut Table> {
     use core::sync::atomic::Ordering::Relaxed;
     // Only jsh's task installs, so load then store races with no one.
     if TARGET_TAKEN.load(Relaxed) {
         return None;
     }
-    let pages = (core::mem::size_of::<Table>() as u64).div_ceil(PAGE);
-    let at = crate::process::frames().alloc_contiguous(pages)? as *mut Table;
+    let t = new_table(crate::process::frames(), jfs::default_table(sectors))?;
     TARGET_TAKEN.store(true, Relaxed);
-    // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
-    unsafe {
-        Table::init(at);
-        Some(&mut *at)
-    }
+    Some(t)
 }
 
 fn ram(frames: &mut FrameAllocator) -> Files {
     let disk = RamDisk::new(frames).expect("no memory for the RAM disk");
-    let mut v = Volume::format(Drive::Ram(disk), table(frames)).expect("cannot format the RAM disk");
+    let table = table(frames, jfs::default_table(disk.sectors())).expect("no memory for the files' table");
+    let mut v = Volume::format(Drive::Ram(disk), table).expect("cannot format the RAM disk");
     for f in ["/jiro/home", "/jiro/system", "/jiro/system/programs"] {
         v.make_folder(f).expect("cannot make the RAM disk folders");
     }

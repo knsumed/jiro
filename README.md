@@ -181,6 +181,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![The drivers page with a Realtek card (M49)](docs/m49-realtek.png)
 
+- **M50** done: **262,144 files** on a disk (8192 before), the first step towards Flatpak, whose runtimes have tens of thousands. The format is the same: only the table may be larger, up to 32 MiB, and kiro's memory for it follows the disk's size (45 MiB for a disk of 4 GiB or more) instead of keeping 255 bytes for each path. Nothing looks at every file any more to write, move or delete one. On the test machine, 250,000 files are mounted in 0.4 s and one is found in 1.5 µs. The installer's update gives the disk of an older jiro the larger table (`Volume::grow`), last of all; the older jiro can then no longer read that disk.
+
+![120,000 files on jiro's disk (M50)](docs/m50-many-files.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
@@ -261,11 +265,11 @@ file 257 60 /jiro/home/notes.txt
 file 258 271 /jiro/home/welcome.txt
 ```
 
-The superblock says how many sectors the table has: `mkjfs` sizes it from the files (with room to spare), and a disk made in jiro gets 1/128 of the disk (80 to 4096 sectors). No line crosses a sector: each table sector holds whole lines, then zero bytes, so changing a file rewrites one sector of the table (two when its line moves to a sector with more room). Limits: 8192 files and folders, paths of 255 bytes, names of 1-255 bytes of any printable characters but `/` (spaces and accents included; jyu shows a letter its font does not have as `?`); up to 4 GiB per file. A folder lists its things in name order.
+The superblock says how many sectors the table has: `mkjfs` sizes it from the files (with room to spare), and a disk made in jiro gets 1/128 of the disk (80 to 65,535 sectors). No line crosses a sector: each table sector holds whole lines, then zero bytes, so changing a file rewrites one sector of the table (two when its line moves to a sector with more room). Limits: 262,144 files and folders (8 for each table sector on a disk under 4 GiB, and at least 8192 from a table of 304 sectors), paths of 255 bytes, names of 1-255 bytes of any printable characters but `/` (spaces and accents included; jyu shows a letter its font does not have as `?`); up to 4 GiB per file. A folder lists its things in name order.
 
 A write never overwrites live data: the new content goes to free sectors, then the table is written. No journal yet. Two files may share their sectors: `mkjfs` stores a content once, so a library and its other names (`libfoo.so.1` for `libfoo.so.1.2.3`; links are followed, there are no links in jfs) take its room once. Deleting one keeps the sectors of the other, and a shared file gets sectors of its own before it is changed in place.
 
-`jfs/` is shared by kiro and `mkjfs`, the host tool that builds the disk from `root/` (`mkjfs [--sectors N] [--free MIB] [--table N] out.img folder`). In memory, kiro keeps the table (about 2.2 MiB) sorted by path, in frames it takes at boot: a lookup is a binary search. Disks of jfs version 1 (a table of 80 sectors rewritten whole, 256 entries, paths of 128 bytes) still work and stay version 1. To start your disk again from scratch, delete `build/my-disk.img`.
+`jfs/` is shared by kiro and `mkjfs`, the host tool that builds the disk from `root/` (`mkjfs [--sectors N] [--free MIB] [--table N] out.img folder`). In memory, kiro keeps the table (up to 45 MiB, as large as the disk needs) sorted by path, in frames it takes at boot: a lookup is a binary search. Disks of jfs version 1 (a table of 80 sectors rewritten whole, 256 entries, paths of 128 bytes) still work and stay version 1. To start your disk again from scratch, delete `build/my-disk.img`.
 
 ## jiro-lang
 

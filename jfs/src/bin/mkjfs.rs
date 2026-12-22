@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::process::exit;
 
 use jfs::mem::MemDisk;
-use jfs::{default_table, Error, Table, Volume, DEFAULT_SECTORS, MAX_ENTRIES, MAX_TABLE_SECTORS, SECTOR};
+use jfs::{default_table, max_entries, Error, Table, Volume, DEFAULT_SECTORS, MAX_ENTRIES, MAX_TABLE_SECTORS, SECTOR};
 
 /// A folder or a file to store.
 struct Item {
@@ -113,7 +113,11 @@ fn table_need(items: &[Item]) -> u32 {
             None => used.push(n),
         }
     }
-    used.len() as u32
+    let mut need = used.len() as u32;
+    while max_entries(need) <= items.len() && need < MAX_TABLE_SECTORS {
+        need += 1;
+    }
+    need
 }
 
 /// The disk's size and its table's, in sectors.
@@ -160,8 +164,7 @@ fn build(out: &str, folder: &str, o: &Options) -> Result<String, String> {
         return Err(format!("{} files and folders, jfs holds at most {}", items.len() + 1, MAX_ENTRIES));
     }
     let (sectors, table_sectors) = sizes(&items, o)?;
-    let mut table = Table::boxed();
-    let mut v = Volume::format_with(MemDisk::new(sectors), &mut table, table_sectors).map_err(|e| format!("{e:?}"))?;
+    let mut v = Volume::format_with(MemDisk::new(sectors), Table::leaked(table_sectors), table_sectors).map_err(|e| format!("{e:?}"))?;
     // Content seen: (size, hash) -> where it is, and where it came from.
     let mut stored: HashMap<(u64, u64), (String, PathBuf)> = HashMap::new();
     let mut shared = 0;
@@ -243,8 +246,9 @@ mod tests {
     }
 
     fn mount(img: &Path) -> Volume<'static, MemDisk> {
-        let disk = MemDisk { bytes: std::fs::read(img).unwrap() };
-        Volume::mount(disk, Box::leak(Table::boxed())).unwrap()
+        let mut disk = MemDisk { bytes: std::fs::read(img).unwrap() };
+        let table = Table::leaked(jfs::table_sectors(&mut disk).unwrap());
+        Volume::mount(disk, table).unwrap()
     }
 
     fn read(v: &mut Volume<MemDisk>, path: &str) -> Vec<u8> {

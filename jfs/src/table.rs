@@ -13,21 +13,24 @@ use crate::{Entry, Error, Kind, MAX_PATH};
 /// Longest table line: `file 4294967295 4294967295 ` + path + `\n`.
 pub const MAX_LINE: usize = 27 + MAX_PATH + 1;
 
-/// Parses one line (without its `\n`).
-pub fn parse_line(line: &[u8]) -> Result<Entry, Error> {
+/// Parses one line (without its `\n`): the entry, and its path.
+pub fn parse_line(line: &[u8]) -> Result<(Entry, &str), Error> {
     let text = core::str::from_utf8(line).map_err(|_| Error::BadTable)?;
-    let entry = if let Some(path) = text.strip_prefix("folder ") {
-        Entry::new(Kind::Folder, 0, 0, path)
+    let (entry, path) = if let Some(path) = text.strip_prefix("folder ") {
+        (Entry::new(Kind::Folder, 0, 0), path)
     } else if let Some((kind, rest)) = text.strip_prefix("file ").map(|r| (Kind::File, r)).or_else(|| text.strip_prefix("link ").map(|r| (Kind::Link, r))) {
         let mut words = rest.splitn(3, ' ');
         let start = number(words.next())?;
         let size = number(words.next())?;
         let path = words.next().ok_or(Error::BadTable)?;
-        Entry::new(kind, start, size, path)
+        (Entry::new(kind, start, size), path)
     } else {
         return Err(Error::BadTable);
     };
-    entry.ok_or(Error::BadTable)
+    if path.len() > MAX_PATH {
+        return Err(Error::BadTable);
+    }
+    Ok((entry, path))
 }
 
 fn number(word: Option<&str>) -> Result<u32, Error> {
@@ -56,7 +59,7 @@ fn digits(mut n: u32) -> usize {
 }
 
 /// Writes one line (with its `\n`) through `put`.
-pub fn write_line(e: &Entry, put: &mut impl FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+pub fn write_line(e: &Entry, path: &str, put: &mut impl FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
     match e.kind {
         Kind::Folder => put(b"folder ")?,
         Kind::File | Kind::Link => {
@@ -67,7 +70,7 @@ pub fn write_line(e: &Entry, put: &mut impl FnMut(&[u8]) -> Result<(), Error>) -
             put(b" ")?;
         }
     }
-    put(e.path().as_bytes())?;
+    put(path.as_bytes())?;
     put(b"\n")
 }
 

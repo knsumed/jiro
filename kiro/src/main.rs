@@ -198,6 +198,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         disk::Mounted::NotJfs => writeln!(log, "disk: not jfs{}", memory_only),
         disk::Mounted::BadTable => writeln!(log, "disk: damaged file table{}", memory_only),
         disk::Mounted::Unreadable => writeln!(log, "disk: read error{}", memory_only),
+        disk::Mounted::NoMemory => writeln!(log, "disk: too little memory for its file table{}", memory_only),
     };
     if start == Start::Check {
         disk::check(&mut log);

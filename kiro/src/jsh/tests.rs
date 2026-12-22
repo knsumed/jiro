@@ -9,7 +9,7 @@ use super::*;
 /// A volume like the one tools/build.sh makes from root/ (names in order),
 /// with one small program.
 fn volume() -> Volume<'static, MemDisk> {
-    let t = Box::leak(Table::boxed());
+    let t = Table::leaked(1024);
     let mut v = Volume::format(MemDisk::new(DEFAULT_SECTORS), t).unwrap();
     v.make_folder("/jiro/home").unwrap();
     v.write("/jiro/home/notes.txt", include_bytes!("../../../root/jiro/home/notes.txt")).unwrap();
@@ -1094,7 +1094,7 @@ fn a_file_moved_from_a_stick_is_on_the_disk_before_the_stick_loses_it() {
         s.vol.disk().read(lba, &mut sector).unwrap();
         raw.write(lba, &sector).unwrap();
     }
-    let again = Volume::mount(raw, Box::leak(jfs::Table::boxed())).unwrap();
+    let again = Volume::mount(raw, jfs::Table::leaked(1024)).unwrap();
     assert_eq!(again.info("/jiro/home/big").map(|i| i.size), Ok(300_000));
 }
 

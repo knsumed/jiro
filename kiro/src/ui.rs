@@ -1317,7 +1317,7 @@ fn install_step(ui: &mut Ui) {
             let chosen = blk.iter().flatten().nth(i.chosen()).copied();
             let started = match (made, chosen) {
                 // The table's memory is taken only for an install that goes.
-                (Ok(account), Some(blk)) => match disk::target_table() {
+                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(kiro::mbr::JFS_START)) {
                     Some(table) => {
                         // What a USB disk held is no longer there to read.
                         if let crate::block::Blk::Usb(d) = &blk {

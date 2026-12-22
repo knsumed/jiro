@@ -29,7 +29,8 @@
 //!
 //! In memory, entries are kept sorted by path, with `/` before any other
 //! byte: a lookup is a binary search, and a folder's things come right
-//! after it, in name order.
+//! after it, in name order. A table takes memory for the sectors it has
+//! (`Table::bytes`): about 45 MiB for the largest, for 262,144 entries.
 #![no_std]
 
 #[cfg(any(test, feature = "std"))]
@@ -43,9 +44,11 @@ use core::cmp::Ordering;
 
 pub const SECTOR: usize = 512;
 pub const TABLE_START: u32 = 1;
-/// Most sectors a table may have (4 MiB).
-pub const MAX_TABLE_SECTORS: u32 = 8192;
-pub const MAX_ENTRIES: usize = 8192;
+/// Most sectors a table may have (32 MiB).
+pub const MAX_TABLE_SECTORS: u32 = NO_SLOT as u32;
+/// Most entries a volume may have, on a table of 32,768 sectors or more
+/// (`max_entries`).
+pub const MAX_ENTRIES: usize = 262_144;
 pub const MAX_PATH: usize = 255;
 pub const MAX_NAME: usize = 255;
 pub const DEFAULT_SECTORS: u32 = 32768;
@@ -62,23 +65,39 @@ pub const V1_MAX_NAME: usize = 40;
 /// they are written in sector order.
 const DIRTY_LIST: usize = 8;
 const NO_SLOT: u16 = u16::MAX;
-/// Entries a table may hold past `MAX_ENTRIES`: the second lines a power
+/// Entries a table may hold past `max_entries`: the second lines a power
 /// cut left (of a file, or of what was in a renamed folder), at mount.
-const MAX_LINES: usize = MAX_ENTRIES + 1024;
+const SPARE: usize = 1024;
 /// Sectors a file must have to move to the middle of the free room when it
 /// cannot grow where it is (1 MiB).
 const BIG: u32 = 2048;
 /// Sectors copied or read at once.
 const RUN: usize = 8;
+/// Bytes of the table read, or cleared, at once.
+const BIG_RUN: usize = 128 * SECTOR;
+/// How many run lengths `Table::free_from` knows.
+const FITS: usize = 58;
 
-/// A bit for each table sector.
-type Slots = [u64; MAX_TABLE_SECTORS as usize / 64];
+/// The run length number `j` of `Table::free_from`: 1 to 32 sectors, then
+/// 64, 128... 2^31.
+fn run_len(j: usize) -> u32 {
+    if j < 32 { j as u32 + 1 } else { 64 << (j - 32) }
+}
 
-fn has(slots: &Slots, s: u16) -> bool {
+/// Most entries on a table of `table` sectors: 8 for each, and what
+/// version 2 allowed before (8192) on a small table that can hold them (no
+/// line is shorter than 19 bytes).
+pub fn max_entries(table: u32) -> usize {
+    let t = table as usize;
+    (t * 8).max((t * SECTOR / 19).min(8192)).min(MAX_ENTRIES)
+}
+
+/// A bit for each table sector: whether `s` is set.
+fn has(slots: &[u64], s: u16) -> bool {
     slots[s as usize / 64] & (1 << (s % 64)) != 0
 }
 
-fn set(slots: &mut Slots, s: u16) {
+fn set(slots: &mut [u64], s: u16) {
     slots[s as usize / 64] |= 1 << (s % 64);
 }
 
@@ -162,38 +181,24 @@ pub struct Scan {
 
 #[derive(Clone, Copy)]
 pub struct Entry {
-    kind: Kind,
-    len: u8,
-    /// The table sector of its line (version 2), from the table's start.
-    slot: u16,
     start: u32,
     size: u32,
-    path: [u8; MAX_PATH],
+    /// Where its path is in `Table::paths`.
+    path: u32,
+    /// The next entry with its line in the same table sector, plus 1.
+    next: u32,
+    /// The table sector of its line (version 2), from the table's start.
+    slot: u16,
+    /// The table sector its line goes to, while a rename is worked out.
+    to: u16,
+    len: u8,
+    kind: Kind,
 }
 
 impl Entry {
-    const EMPTY: Entry = Entry { kind: Kind::File, len: 0, slot: NO_SLOT, start: 0, size: 0, path: [0; MAX_PATH] };
-
-    fn new(kind: Kind, start: u32, size: u32, path: &str) -> Option<Entry> {
-        if path.len() > MAX_PATH {
-            return None;
-        }
-        let mut e = Entry { kind, len: path.len() as u8, slot: NO_SLOT, start, size, path: [0; MAX_PATH] };
-        e.path[..path.len()].copy_from_slice(path.as_bytes());
-        Some(e)
-    }
-
-    fn path(&self) -> &str {
-        core::str::from_utf8(self.bytes()).unwrap_or("")
-    }
-
-    fn bytes(&self) -> &[u8] {
-        &self.path[..self.len as usize]
-    }
-
-    fn set_path(&mut self, p: &[u8]) {
-        self.path[..p.len()].copy_from_slice(p);
-        self.len = p.len() as u8;
+    /// An entry with no path yet (`Table::push` gives it one).
+    fn new(kind: Kind, start: u32, size: u32) -> Entry {
+        Entry { start, size, path: 0, next: 0, slot: NO_SLOT, to: NO_SLOT, len: 0, kind }
     }
 
     fn sectors(&self) -> u32 {
@@ -262,82 +267,141 @@ fn valid_name_v1(n: &str) -> bool {
 }
 
 /// The table sectors `Volume::format` gives a disk of `sectors`: 1/128 of
-/// it, at least 80 and at most 4096 (about 6 lines fit in a sector).
+/// it, at least 80 (about 5 lines fit in a sector).
 pub fn default_table(sectors: u32) -> u32 {
-    (sectors / 128).clamp(V1_TABLE_SECTORS, MAX_TABLE_SECTORS / 2)
+    (sectors / 128).clamp(V1_TABLE_SECTORS, MAX_TABLE_SECTORS)
 }
 
-/// The entries of a volume. Big (about 2.5 MiB): kiro keeps it in memory
-/// it allocates, never on a stack.
+/// The table sectors of the jfs on `disk`, to make a `Table` for it.
+pub fn table_sectors(disk: &mut impl Disk) -> Result<u32, Error> {
+    let mut buf = [0u8; SECTOR];
+    disk.read(0, &mut buf)?;
+    parse_super(&buf).map(|(_, _, table)| table).ok_or(Error::NotJfs)
+}
+
+/// The entries of a volume, in memory of `Table::bytes`: big, so kiro
+/// allocates it, never on a stack.
 pub struct Table {
-    entries: [Entry; MAX_LINES],
+    entries: &'static mut [Entry],
     count: usize,
     /// Every entry, sorted by path (`cmp_path`).
-    by_path: [u16; MAX_LINES],
+    by_path: &'static mut [u32],
     /// The files that own sectors, sorted by start.
-    by_start: [u16; MAX_LINES],
+    by_start: &'static mut [u32],
     extents: usize,
+    /// No run of `run_len(j)` free sectors starts before `free_from[j]`.
+    free_from: [u32; FITS],
+    /// The paths, in any order; those of entries that are gone or renamed
+    /// stay until the room is needed (`pack`).
+    paths: &'static mut [u8],
+    paths_end: usize,
+    /// For each table sector, the first entry with its line there, plus 1
+    /// (version 2), then along `Entry::next`.
+    first: &'static mut [u32],
     /// Bytes of lines in each table sector (version 2).
-    used: [u16; MAX_TABLE_SECTORS as usize],
+    used: &'static mut [u16],
     /// Table sectors to write: a bit each, and the first few in order.
-    dirty: Slots,
+    dirty: &'static mut [u64],
     dirty_list: [u16; DIRTY_LIST],
     dirty_count: usize,
     /// Of these, the ones a line came to from another sector: written
     /// first. `moved` if there is one.
-    gains: Slots,
+    gains: &'static mut [u64],
+    /// And those a line left for another sector: none comes to them until
+    /// the next save, or each would have to be written before the other.
+    losses: &'static mut [u64],
     moved: bool,
-    /// Room for one entry number per entry, while a change is worked out.
-    scratch: [u16; MAX_LINES],
+    /// Room for one entry number per entry (`pack`).
+    scratch: &'static mut [u32],
+    run: &'static mut [u8],
+}
+
+/// The items of each kind of slice in a `Table` for `table` sectors: lines,
+/// table sectors, words of bits, bytes of paths.
+const fn room_for(lines: usize, table: u32) -> [usize; 4] {
+    let t = table as usize;
+    // All paths are in lines of the table, but for those `repair` adds; an
+    // eighth more, so that `pack` always gains something.
+    [lines, t, t.div_ceil(64), (t + t / 8) * SECTOR + SPARE * MAX_PATH]
 }
 
 impl Table {
-    pub const fn new() -> Table {
-        Table {
-            entries: [Entry::EMPTY; MAX_LINES],
-            count: 0,
-            by_path: [0; MAX_LINES],
-            by_start: [0; MAX_LINES],
-            extents: 0,
-            used: [0; MAX_TABLE_SECTORS as usize],
-            dirty: [0; MAX_TABLE_SECTORS as usize / 64],
-            dirty_list: [0; DIRTY_LIST],
-            dirty_count: 0,
-            gains: [0; MAX_TABLE_SECTORS as usize / 64],
-            moved: false,
-            scratch: [0; MAX_LINES],
+    /// The bytes of memory `init` needs for a table of `table` sectors.
+    pub fn bytes(table: u32) -> usize {
+        let [lines, slots, words, paths] = room_for(max_entries(table) + SPARE, table);
+        size_of::<Table>() + 3 * 8 * words + lines * (size_of::<Entry>() + 3 * 4) + slots * (4 + 2) + paths + BIG_RUN
+    }
+
+    /// Makes an empty table at `at`, for volumes with at most `table` (1 to
+    /// `MAX_TABLE_SECTORS`) table sectors.
+    ///
+    /// # Safety
+    /// `at` starts `Table::bytes(table)` zero bytes, aligned to 8, that
+    /// nothing else uses while the table is in use.
+    pub unsafe fn init(at: *mut u8, table: u32) -> &'static mut Table {
+        /// The next `n` items.
+        ///
+        /// # Safety
+        /// `at` starts that many, in memory only the slice uses, and zero
+        /// bytes are a valid `T`.
+        unsafe fn take<T>(at: &mut *mut u8, n: usize) -> &'static mut [T] {
+            // SAFETY: the caller's promise.
+            unsafe {
+                let s = core::slice::from_raw_parts_mut(at.cast::<T>(), n);
+                *at = at.add(n * size_of::<T>());
+                s
+            }
+        }
+        let [lines, slots, words, paths] = room_for(max_entries(table) + SPARE, table);
+        // SAFETY: the parts follow one another in the caller's memory, as
+        // `bytes` counts them, from the largest alignment to the smallest;
+        // they are numbers, and `Kind::File` is 0.
+        unsafe {
+            let mut p = at.add(size_of::<Table>());
+            at.cast::<Table>().write(Table {
+                dirty: take(&mut p, words),
+                gains: take(&mut p, words),
+                losses: take(&mut p, words),
+                entries: take(&mut p, lines),
+                by_path: take(&mut p, lines),
+                by_start: take(&mut p, lines),
+                scratch: take(&mut p, lines),
+                first: take(&mut p, slots),
+                used: take(&mut p, slots),
+                paths: take(&mut p, paths),
+                run: take(&mut p, BIG_RUN),
+                count: 0,
+                extents: 0,
+                free_from: [0; FITS],
+                paths_end: 0,
+                dirty_list: [0; DIRTY_LIST],
+                dirty_count: 0,
+                moved: false,
+            });
+            &mut *at.cast::<Table>()
         }
     }
 
-    /// Makes an empty table at `t` without one on the stack (kiro keeps
-    /// tables in memory it allocates).
-    ///
-    /// # Safety
-    /// `t` is valid for writes and aligned for a `Table`.
-    pub unsafe fn init(t: *mut Table) {
-        // SAFETY: the caller's promise. Zero bytes are a valid empty table:
-        // every field is a number, and `Kind::File` is 0.
-        unsafe { core::ptr::write_bytes(t, 0, 1) };
-    }
-
-    /// An empty table on the heap.
+    /// An empty table on the heap, never freed.
     #[cfg(any(test, feature = "std"))]
-    pub fn boxed() -> std::boxed::Box<Table> {
-        let layout = core::alloc::Layout::new::<Table>();
-        // SAFETY: the layout is not empty; zero bytes are an empty table
-        // (`init`); the box frees it with the same layout.
+    pub fn leaked(table: u32) -> &'static mut Table {
+        let layout = core::alloc::Layout::from_size_align(Table::bytes(table), 8).unwrap();
+        // SAFETY: the layout is not empty, and the memory zero and new.
         unsafe {
-            let p = std::alloc::alloc_zeroed(layout) as *mut Table;
+            let p = std::alloc::alloc_zeroed(layout);
             if p.is_null() {
                 std::alloc::handle_alloc_error(layout);
             }
-            std::boxed::Box::from_raw(p)
+            Table::init(p, table)
         }
     }
 
     fn clear(&mut self) {
         self.count = 0;
         self.extents = 0;
+        self.free_from.fill(0);
+        self.paths_end = 0;
+        self.first.fill(0);
         self.used.fill(0);
         self.clean();
     }
@@ -347,6 +411,7 @@ impl Table {
         self.dirty.fill(0);
         self.dirty_count = 0;
         self.gains.fill(0);
+        self.losses.fill(0);
         self.moved = false;
     }
 
@@ -354,9 +419,57 @@ impl Table {
         &self.entries[..self.count]
     }
 
-    /// The entry at `pos` in path order.
-    fn at(&self, pos: usize) -> &Entry {
-        &self.entries[self.by_path[pos] as usize]
+    /// The path of entry `i`.
+    fn path(&self, i: usize) -> &str {
+        core::str::from_utf8(self.bytes_of(i)).unwrap_or("")
+    }
+
+    fn bytes_of(&self, i: usize) -> &[u8] {
+        path_of(self.paths, &self.entries[i])
+    }
+
+    /// Gives entry `i` the path `p`.
+    fn set_path(&mut self, i: usize, p: &[u8]) -> Result<(), Error> {
+        if self.paths_end + p.len() > self.paths.len() {
+            self.pack();
+        }
+        let to = self.paths.get_mut(self.paths_end..self.paths_end + p.len()).ok_or(Error::TableFull)?;
+        to.copy_from_slice(p);
+        (self.entries[i].path, self.entries[i].len) = (self.paths_end as u32, p.len() as u8);
+        self.paths_end += p.len();
+        Ok(())
+    }
+
+    /// Puts the paths in use one after another.
+    fn pack(&mut self) {
+        let (n, entries) = (self.count, &mut self.entries);
+        for i in 0..n {
+            self.scratch[i] = i as u32;
+        }
+        self.scratch[..n].sort_unstable_by_key(|&i| entries[i as usize].path);
+        let mut end = 0;
+        for &i in &self.scratch[..n] {
+            let e = &mut entries[i as usize];
+            let from = e.path as usize;
+            self.paths.copy_within(from..from + e.len as usize, end);
+            e.path = end as u32;
+            end += e.len as usize;
+        }
+        self.paths_end = end;
+    }
+
+    /// Puts `e` with the path `p` after the entries, not counted yet: its
+    /// number.
+    fn push(&mut self, e: Entry, p: &[u8]) -> Result<usize, Error> {
+        let i = self.count;
+        *self.entries.get_mut(i).ok_or(Error::TableFull)? = e;
+        self.set_path(i, p)?;
+        Ok(i)
+    }
+
+    /// The number of the entry at `pos` in path order.
+    fn at(&self, pos: usize) -> usize {
+        self.by_path[pos] as usize
     }
 
     /// Where `path` is in path order, or where it would go.
@@ -364,7 +477,7 @@ impl Table {
         let (mut lo, mut hi) = (0, self.count);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            match cmp_path(self.at(mid).bytes(), path) {
+            match cmp_path(self.bytes_of(self.at(mid)), path) {
                 Ordering::Less => lo = mid + 1,
                 Ordering::Greater => hi = mid,
                 Ordering::Equal => return Ok(mid),
@@ -383,7 +496,7 @@ impl Table {
         let (mut lo, mut hi) = (from, self.count);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            if under(self.at(mid).bytes(), f) {
+            if under(self.bytes_of(self.at(mid)), f) {
                 lo = mid + 1;
             } else {
                 hi = mid;
@@ -392,23 +505,25 @@ impl Table {
         lo
     }
 
-    /// Calls `f(entry)` for each entry right inside `folder`, in name order.
-    fn children<'a>(&'a self, folder: &str, mut f: impl FnMut(&'a Entry)) {
+    /// Calls `f(name, kind)` for each entry right inside `folder`, in name
+    /// order.
+    fn children<'a>(&'a self, folder: &str, mut f: impl FnMut(&'a str, Kind)) {
         let fb = folder.as_bytes();
         let mut pos = match self.rank(fb) {
             Ok(p) => p + 1,
             Err(p) => p,
         };
-        while pos < self.count && under(self.at(pos).bytes(), fb) {
-            let e = self.at(pos);
-            let rest = &e.bytes()[if fb == b"/" { 1 } else { fb.len() + 1 }..];
+        while pos < self.count && under(self.bytes_of(self.at(pos)), fb) {
+            let i = self.at(pos);
+            let (p, kind) = (self.bytes_of(i), self.entries[i].kind);
+            let rest = &p[if fb == b"/" { 1 } else { fb.len() + 1 }..];
             if rest.contains(&b'/') {
                 // Only under a missing folder (not in a checked table).
                 pos += 1;
                 continue;
             }
-            f(e);
-            pos = if e.kind == Kind::Folder { self.subtree_end(pos + 1, e.bytes()) } else { pos + 1 };
+            f(name(self.path(i)), kind);
+            pos = if kind == Kind::Folder { self.subtree_end(pos + 1, p) } else { pos + 1 };
         }
     }
 
@@ -447,7 +562,7 @@ impl Table {
         let at = self.by_start[..self.extents]
             .partition_point(|&j| self.entries[j as usize].start <= start);
         self.by_start.copy_within(at..self.extents, at + 1);
-        self.by_start[at] = i as u16;
+        self.by_start[at] = i as u32;
         self.extents += 1;
     }
 
@@ -455,12 +570,23 @@ impl Table {
         if let Some(k) = self.extent_pos(i) {
             self.by_start.copy_within(k + 1..self.extents, k);
             self.extents -= 1;
+            // The free run starts where the file before it ends.
+            let from = if k > 0 { self.end_of(k - 1) } else { 0 };
+            for f in &mut self.free_from {
+                *f = (*f).min(from);
+            }
         }
     }
 
+    /// The sector after extent `k`.
+    fn end_of(&self, k: usize) -> u32 {
+        let e = &self.entries[self.by_start[k] as usize];
+        e.start + e.sectors()
+    }
+
     fn mark(&mut self, slot: u16) {
-        if !has(&self.dirty, slot) {
-            set(&mut self.dirty, slot);
+        if !has(self.dirty, slot) {
+            set(self.dirty, slot);
             if self.dirty_count < DIRTY_LIST {
                 self.dirty_list[self.dirty_count] = slot;
             }
@@ -475,8 +601,45 @@ impl Table {
         }
         self.mark(to);
         if from != NO_SLOT && from != to {
-            set(&mut self.gains, to);
+            set(self.gains, to);
+            set(self.losses, from);
             self.moved = true;
+        }
+    }
+
+    /// Entry `i`'s line is in its sector, after those there.
+    fn hang(&mut self, i: usize) {
+        let slot = self.entries[i].slot as usize;
+        self.entries[i].next = 0;
+        let mut last = self.first[slot];
+        if last == 0 {
+            self.first[slot] = i as u32 + 1;
+            return;
+        }
+        while self.entries[last as usize - 1].next != 0 {
+            last = self.entries[last as usize - 1].next;
+        }
+        self.entries[last as usize - 1].next = i as u32 + 1;
+    }
+
+    /// In the sector `slot`, what follows entry `i` or names it names `to`
+    /// instead (an entry plus 1, or 0).
+    fn relink(&mut self, slot: u16, i: usize, to: u32) {
+        if slot == NO_SLOT {
+            return;
+        }
+        let mut at = self.first[slot as usize];
+        if at == i as u32 + 1 {
+            self.first[slot as usize] = to;
+            return;
+        }
+        while at != 0 {
+            let e = &mut self.entries[at as usize - 1];
+            if e.next == i as u32 + 1 {
+                e.next = to;
+                return;
+            }
+            at = e.next;
         }
     }
 
@@ -485,6 +648,7 @@ impl Table {
         let e = self.entries[i];
         if e.slot != NO_SLOT {
             self.used[e.slot as usize] -= e.line() as u16;
+            self.relink(e.slot, i, e.next);
             self.mark(e.slot);
         }
     }
@@ -497,18 +661,19 @@ impl Table {
         let slot = match e.slot {
             s if s != NO_SLOT && self.used[s as usize] as usize + n <= SECTOR => s,
             // Both its lines must fit at mount, if power is lost.
-            _ if self.count == MAX_LINES => return Err(Error::TableFull),
-            _ => self.room(n, table, &[0; MAX_TABLE_SECTORS as usize / 64]).ok_or(Error::TableFull)?,
+            _ if self.count == max_entries(table) + SPARE => return Err(Error::TableFull),
+            _ => self.room(n, table).ok_or(Error::TableFull)?,
         };
         self.entries[i].slot = slot;
+        self.hang(i);
         self.used[slot as usize] += n as u16;
         self.mark_move(e.slot, slot);
         Ok(())
     }
 
-    /// The first table sector with `n` bytes left, none of `but`.
-    fn room(&self, n: usize, table: u32, but: &Slots) -> Option<u16> {
-        let fits = |(s, &u): (usize, &u16)| u as usize + n <= SECTOR && !has(but, s as u16);
+    /// The first table sector with `n` bytes left, none of `losses`.
+    fn room(&self, n: usize, table: u32) -> Option<u16> {
+        let fits = |(s, &u): (usize, &u16)| u as usize + n <= SECTOR && !has(self.losses, s as u16);
         self.used[..table as usize].iter().enumerate().position(fits).map(|s| s as u16)
     }
 
@@ -517,15 +682,24 @@ impl Table {
         let i = self.count;
         self.count += 1;
         self.by_path.copy_within(pos..i, pos + 1);
-        self.by_path[pos] = i as u16;
+        self.by_path[pos] = i as u32;
         self.link_extent(i);
+    }
+
+    /// Where entry `i` is in path order.
+    fn path_pos(&self, i: usize) -> Option<usize> {
+        let p = self.bytes_of(i);
+        let mut pos = self.rank(p).ok()?;
+        // Of two with the same path (`repair`), the first.
+        while pos > 0 && self.bytes_of(self.at(pos - 1)) == p {
+            pos -= 1;
+        }
+        (pos..self.count).find(|&k| self.at(k) == i)
     }
 }
 
-impl Default for Table {
-    fn default() -> Self {
-        Table::new()
-    }
+fn path_of<'a>(paths: &'a [u8], e: &Entry) -> &'a [u8] {
+    &paths[e.path as usize..e.path as usize + e.len as usize]
 }
 
 pub struct Volume<'t, D: Disk> {
@@ -554,35 +728,88 @@ impl<'t, D: Disk> Volume<'t, D> {
     }
 
     /// Makes an empty jfs on `disk` with a table of `table` sectors.
-    pub fn format_with(mut disk: D, t: &'t mut Table, table: u32) -> Result<Self, Error> {
+    pub fn format_with(disk: D, t: &'t mut Table, table: u32) -> Result<Self, Error> {
         let sectors = disk.sectors();
-        if table == 0 || table > MAX_TABLE_SECTORS {
+        if table == 0 || table as usize > t.used.len() {
             return Err(Error::TableFull);
         }
         if sectors <= TABLE_START + table {
             return Err(Error::DiskFull);
         }
-        let mut sb = [0u8; SECTOR];
-        let mut n = 0;
-        let mut put = |part: &[u8]| {
-            sb[n..n + part.len()].copy_from_slice(part);
-            n += part.len();
-        };
-        put(b"jfs 2\nsectors ");
-        put(table::decimal(sectors, &mut [0; 10]));
-        put(b"\ntable 1 ");
-        put(table::decimal(table, &mut [0; 10]));
-        put(b"\n");
-        let zero = [0u8; SECTOR];
-        for lba in TABLE_START..TABLE_START + table {
-            disk.write(lba, &zero)?;
-        }
-        disk.write(0, &sb)?;
         t.clear();
         let mut v = Volume { disk, t, sectors, version: 2, table, data_dirty: false, unsynced: false, failed: false };
-        v.add(Entry::new(Kind::Folder, 0, 0, ROOT).unwrap())?;
+        v.blank(0, table)?;
+        v.disk.write(0, &super_block(sectors, table))?;
+        v.add(Entry::new(Kind::Folder, 0, 0), ROOT)?;
         v.save()?;
         Ok(v)
+    }
+
+    /// Clears table sectors `from` to `to`.
+    fn blank(&mut self, from: u32, to: u32) -> Result<(), Error> {
+        self.t.run.fill(0);
+        for s in (from..to).step_by(BIG_RUN / SECTOR) {
+            let n = (to - s).min((BIG_RUN / SECTOR) as u32) as usize;
+            self.disk.write_many(TABLE_START + s, &self.t.run[..n * SECTOR])?;
+        }
+        Ok(())
+    }
+
+    /// Makes the table larger, to `table` sectors (version 2): what is in
+    /// its way moves to free sectors. An older jiro cannot read a disk with
+    /// more than 8192. At any power cut, and on any error, the disk has its
+    /// old table or the new one, both good.
+    pub fn grow(&mut self, table: u32) -> Result<(), Error> {
+        if self.version == 1 || table <= self.table {
+            return Ok(());
+        }
+        let end = TABLE_START + table;
+        if table as usize > self.t.used.len() {
+            return Err(Error::TableFull);
+        }
+        if end >= self.sectors {
+            return Err(Error::DiskFull);
+        }
+        self.sync()?;
+        let cleared = self.clear_way(end);
+        self.t.free_from.fill(0);
+        self.save()?;
+        cleared?;
+        self.blank(self.table, table)?;
+        self.disk.flush()?;
+        let done = self.disk.write(0, &super_block(self.sectors, table)).and_then(|_| self.disk.flush());
+        if done.is_err() {
+            // The disk may say either: no file goes where the table may be.
+            self.sectors = 0;
+            return done;
+        }
+        self.table = table;
+        Ok(())
+    }
+
+    /// Moves the files that start before sector `end` after it.
+    fn clear_way(&mut self, end: u32) -> Result<(), Error> {
+        while self.t.extents > 0 {
+            let e = self.t.entries[self.t.by_start[0] as usize];
+            if e.start >= end {
+                break;
+            }
+            // Never to sectors just left: the disk's table names them still.
+            self.t.free_from.iter_mut().for_each(|f| *f = (*f).max(end));
+            let to = self.alloc(e.sectors())?;
+            self.copy_sectors(e.start, to, e.sectors())?;
+            // With all the names that share them.
+            while self.t.extents > 0 && self.t.entries[self.t.by_start[0] as usize].start == e.start {
+                let i = self.t.by_start[0] as usize;
+                // No line leaves a sector that waits to be written for one
+                // that came (`losses`).
+                if has(self.t.gains, self.t.entries[i].slot) {
+                    self.save()?;
+                }
+                self.set_extent(i, to, e.size)?;
+            }
+        }
+        Ok(())
     }
 
     /// Reads the superblock and the table of `disk`.
@@ -593,11 +820,19 @@ impl<'t, D: Disk> Volume<'t, D> {
         if sectors > disk.sectors() || sectors <= TABLE_START + table {
             return Err(Error::NotJfs);
         }
+        if table as usize > t.used.len() {
+            return Err(Error::TableFull);
+        }
         t.clear();
         let mut v = Volume { disk, t, sectors, version, table, data_dirty: false, unsynced: false, failed: false };
         match version {
             1 => v.load_v1()?,
-            _ => v.load_v2()?,
+            _ => {
+                let run = core::mem::take(&mut v.t.run);
+                let loaded = v.load_v2(run);
+                v.t.run = run;
+                loaded?
+            }
         }
         v.index();
         if version == 2 {
@@ -623,7 +858,8 @@ impl<'t, D: Disk> Volume<'t, D> {
                     0 if len == 0 => return Ok(()),
                     0 => return Err(Error::BadTable),
                     b'\n' => {
-                        self.push(table::parse_line(&line[..len])?, NO_SLOT)?;
+                        let (e, path) = table::parse_line(&line[..len])?;
+                        self.push(e, path)?;
                         len = 0;
                     }
                     _ if len == line.len() => return Err(Error::BadTable),
@@ -640,12 +876,11 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// Whole lines in each sector, then zero bytes.
     // shortcut: a table sector that cannot be read refuses the whole disk
     // (its files' sectors would look free), until there is a read-only mount.
-    fn load_v2(&mut self) -> Result<(), Error> {
-        let mut run = [0u8; RUN * SECTOR];
+    fn load_v2(&mut self, run: &mut [u8]) -> Result<(), Error> {
         for s in 0..self.table {
-            let k = s as usize % RUN;
+            let k = s as usize % (BIG_RUN / SECTOR);
             if k == 0 {
-                let n = RUN.min((self.table - s) as usize);
+                let n = (BIG_RUN / SECTOR).min((self.table - s) as usize);
                 self.disk.read_many(TABLE_START + s, &mut run[..n * SECTOR])?;
             }
             let buf = &run[k * SECTOR..(k + 1) * SECTOR];
@@ -657,42 +892,42 @@ impl<'t, D: Disk> Volume<'t, D> {
                 continue;
             }
             for line in buf[..end - 1].split(|&b| b == b'\n') {
-                let e = table::parse_line(line)?;
+                let (mut e, path) = table::parse_line(line)?;
+                e.slot = s as u16;
                 // Counted as written again (numbers without leading
                 // zeros): never more than the sector holds.
-                self.t.used[s as usize] += e.line() as u16;
-                self.push(e, s as u16)?;
+                let i = self.push(e, path)?;
+                self.t.used[s as usize] += self.t.entries[i].line() as u16;
+                self.t.hang(i);
             }
         }
         Ok(())
     }
 
-    fn push(&mut self, mut e: Entry, slot: u16) -> Result<(), Error> {
-        if self.t.count == if self.version == 1 { MAX_ENTRIES } else { MAX_LINES } {
+    fn push(&mut self, e: Entry, path: &str) -> Result<usize, Error> {
+        if self.t.count == max_entries(self.table) + SPARE {
             return Err(Error::BadTable);
         }
-        e.slot = slot;
-        self.t.entries[self.t.count] = e;
+        let i = self.t.push(e, path.as_bytes()).map_err(|_| Error::BadTable)?;
         self.t.count += 1;
-        Ok(())
+        Ok(i)
     }
 
     /// Sorts the loaded entries by path and the extents by start.
     fn index(&mut self) {
         let t = &mut *self.t;
         let n = t.count;
-        for i in 0..n {
-            t.by_path[i] = i as u16;
-        }
-        let entries = &t.entries;
-        t.by_path[..n].sort_unstable_by(|&a, &b| cmp_path(entries[a as usize].bytes(), entries[b as usize].bytes()));
         let mut m = 0;
-        for (i, e) in entries[..n].iter().enumerate() {
-            if e.sectors() > 0 {
-                t.by_start[m] = i as u16;
+        for i in 0..n {
+            t.by_path[i] = i as u32;
+            if t.entries[i].sectors() > 0 {
+                t.by_start[m] = i as u32;
                 m += 1;
             }
         }
+        let (entries, paths) = (&*t.entries, &*t.paths);
+        let path = |i: u32| path_of(paths, &entries[i as usize]);
+        t.by_path[..n].sort_unstable_by(|&a, &b| cmp_path(path(a), path(b)));
         t.by_start[..m].sort_unstable_by_key(|&i| entries[i as usize].start);
         t.extents = m;
     }
@@ -706,27 +941,34 @@ impl<'t, D: Disk> Volume<'t, D> {
         let folder = |e: &Entry| e.kind == Kind::Folder;
         let mut pos = 1;
         while pos < self.t.count {
-            let (a, b) = (self.t.at(pos - 1), self.t.at(pos));
-            if a.bytes() != b.bytes() || folder(a) != folder(b) {
+            let (i, j) = (self.t.at(pos - 1), self.t.at(pos));
+            let (a, b) = (&self.t.entries[i], &self.t.entries[j]);
+            if self.t.bytes_of(i) != self.t.bytes_of(j) || folder(a) != folder(b) {
                 pos += 1;
                 continue;
             }
-            let drop = if b.size > a.size { pos - 1 } else { pos };
-            self.remove(self.t.by_path[drop] as usize, drop);
+            let (drop, pos) = if b.size > a.size { (i, pos - 1) } else { (j, pos) };
+            self.remove(drop, pos);
         }
         let mut pos = 0;
+        // The parent of the last one, which most have too.
+        let (mut last, mut len) = ([0u8; MAX_PATH], 0);
         while pos < self.t.count {
-            let e = *self.t.at(pos);
-            let p = parent(e.path());
-            if !self.well_formed(e.path()) || e.path() == ROOT || p == ROOT || self.t.find(p).is_some() {
+            let path = self.t.path(self.t.at(pos));
+            let p = parent(path);
+            if p.as_bytes() == &last[..len] || !self.well_formed(path) || path == ROOT || p == ROOT || self.t.find(p).is_some() {
+                len = p.len();
+                last[..len].copy_from_slice(p.as_bytes());
                 pos += 1;
                 continue;
             }
-            let i = self.t.count;
-            if i == MAX_LINES {
+            if self.t.count == max_entries(self.table) + SPARE {
                 return Err(Error::BadTable);
             }
-            self.t.entries[i] = Entry::new(Kind::Folder, 0, 0, p).ok_or(Error::BadTable)?;
+            len = p.len();
+            last[..len].copy_from_slice(p.as_bytes());
+            let i = self.t.push(Entry::new(Kind::Folder, 0, 0), &last[..len])?;
+            len = 0;
             // With no room for its line it is made again at each mount.
             let _ = self.t.place(i, self.table);
             // Right before what it holds; its own parent is looked at next.
@@ -753,14 +995,19 @@ impl<'t, D: Disk> Volume<'t, D> {
             Some(i) if t.entries[i].kind == Kind::Folder => {}
             _ => return Err(Error::BadTable),
         }
+        // The last folder found: most have it as parent too.
+        let mut folder = ROOT;
         for pos in 0..t.count {
-            let e = t.at(pos);
-            let p = e.path();
-            if !self.well_formed(p) || (pos > 0 && t.at(pos - 1).bytes() == e.bytes()) {
+            let e = &t.entries[t.at(pos)];
+            let p = t.path(t.at(pos));
+            if !self.well_formed(p) || (pos > 0 && t.path(t.at(pos - 1)) == p) {
                 return Err(Error::BadTable);
             }
-            if p != ROOT && !matches!(t.find(parent(p)).map(|j| t.entries[j].kind), Some(Kind::Folder)) {
-                return Err(Error::BadTable);
+            if p != ROOT && parent(p) != folder {
+                folder = parent(p);
+                if !matches!(t.find(folder).map(|j| t.entries[j].kind), Some(Kind::Folder)) {
+                    return Err(Error::BadTable);
+                }
             }
             // An empty file or a folder owns no sectors and says start 0; a
             // file's sectors lie in the data area.
@@ -821,11 +1068,11 @@ impl<'t, D: Disk> Volume<'t, D> {
     }
 
     /// Calls `f(name, kind)` for each entry of `folder`, in name order.
-    pub fn list(&self, folder: &str, mut f: impl FnMut(&str, Kind)) -> Result<(), Error> {
+    pub fn list(&self, folder: &str, f: impl FnMut(&str, Kind)) -> Result<(), Error> {
         if self.info(folder)?.kind != Kind::Folder {
             return Err(Error::NotAFolder);
         }
-        self.t.children(folder, |e| f(name(e.path()), e.kind));
+        self.t.children(folder, f);
         Ok(())
     }
 
@@ -835,9 +1082,9 @@ impl<'t, D: Disk> Volume<'t, D> {
             return Err(Error::NotAFolder);
         }
         let mut n = 0;
-        self.t.children(folder, |e| {
+        self.t.children(folder, |name, kind| {
             if n < out.len() {
-                out[n] = (name(e.path()), e.kind);
+                out[n] = (name, kind);
                 n += 1;
             }
         });
@@ -898,7 +1145,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             last = Some((e.start, ok));
             if !ok {
                 scan.unreadable += 1;
-                bad(e.path());
+                bad(t.path(i as usize));
             }
         }
         let all = t.all();
@@ -948,7 +1195,7 @@ impl<'t, D: Disk> Volume<'t, D> {
                 // lines are as long).
                 self.t.entries[i].kind = Kind::File;
             }
-            None => self.add(Entry::new(Kind::File, start, size, path).ok_or(Error::TooLong)?)?,
+            None => self.add(Entry::new(Kind::File, start, size), path)?,
         }
         self.save()
     }
@@ -968,7 +1215,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         let size = target.len() as u32;
         let start = self.alloc(sectors_for(size))?;
         self.write_at(start, 0, target, false)?;
-        self.add(Entry::new(Kind::Link, start, size, path).ok_or(Error::TooLong)?)?;
+        self.add(Entry::new(Kind::Link, start, size), path)?;
         self.save()
     }
 
@@ -981,7 +1228,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
         self.check_new(path)?;
         let start = self.alloc(sectors_for(size))?;
-        self.add(Entry::new(Kind::File, start, size, path).ok_or(Error::TooLong)?)?;
+        self.add(Entry::new(Kind::File, start, size), path)?;
         self.save()
     }
 
@@ -1002,7 +1249,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         self.check_new(path)?;
         // The two lines must name the same sectors, whichever is written.
         self.sync()?;
-        self.add(Entry::new(Kind::File, e.start, e.size, path).ok_or(Error::TooLong)?)?;
+        self.add(Entry::new(Kind::File, e.start, e.size), path)?;
         self.save()
     }
 
@@ -1059,7 +1306,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             return Err(Error::Exists);
         }
         self.check_new(path)?;
-        self.add(Entry::new(Kind::Folder, 0, 0, path).ok_or(Error::TooLong)?)?;
+        self.add(Entry::new(Kind::Folder, 0, 0), path)?;
         self.save()
     }
 
@@ -1070,7 +1317,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
         let i = self.lookup(path)?;
         let pos = self.t.rank(path.as_bytes()).map_err(|_| Error::NotFound)?;
-        if pos + 1 < self.t.count && under(self.t.at(pos + 1).bytes(), path.as_bytes()) {
+        if pos + 1 < self.t.count && under(self.t.bytes_of(self.t.at(pos + 1)), path.as_bytes()) {
             return Err(Error::NotEmpty);
         }
         self.remove(i, pos);
@@ -1096,30 +1343,36 @@ impl<'t, D: Disk> Volume<'t, D> {
         let end = self.t.subtree_end(first + 1, from.as_bytes());
         let max_path = self.max_path();
         for pos in first..end {
-            if self.t.at(pos).len as usize - from.len() + to.len() > max_path {
+            if self.t.entries[self.t.at(pos)].len as usize - from.len() + to.len() > max_path {
                 return Err(Error::TooLong);
             }
         }
         if self.version == 2 {
             self.plan_rename(first, end, to.len() as isize - from.len() as isize)?;
         }
+        let new = self.t.rank(to.as_bytes()).unwrap_or_else(|p| p);
         for pos in first..end {
-            let i = self.t.by_path[pos] as usize;
-            let e = self.t.entries[i];
-            let rest = &e.bytes()[from.len()..];
+            let i = self.t.at(pos);
+            let rest = &self.t.bytes_of(i)[from.len()..];
+            let n = to.len() + rest.len();
             let mut buf = [0u8; MAX_PATH];
             buf[..to.len()].copy_from_slice(to.as_bytes());
-            buf[to.len()..to.len() + rest.len()].copy_from_slice(rest);
-            self.t.entries[i].set_path(&buf[..to.len() + rest.len()]);
+            buf[to.len()..n].copy_from_slice(rest);
+            self.t.set_path(i, &buf[..n])?;
             if self.version == 2 {
-                let slot = self.t.scratch[i];
-                self.t.mark_move(e.slot, slot);
-                self.t.entries[i].slot = slot;
+                let e = self.t.entries[i];
+                self.t.relink(e.slot, i, e.next);
+                self.t.mark_move(e.slot, e.to);
+                self.t.entries[i].slot = e.to;
+                self.t.hang(i);
             }
         }
-        let t = &mut *self.t;
-        let entries = &t.entries;
-        t.by_path[..t.count].sort_unstable_by(|&a, &b| cmp_path(entries[a as usize].bytes(), entries[b as usize].bytes()));
+        // They are still in order, all together: before or after the others.
+        if new <= first {
+            self.t.by_path[new..end].rotate_right(end - first);
+        } else {
+            self.t.by_path[first..new].rotate_left(end - first);
+        }
         self.save()
     }
 
@@ -1159,7 +1412,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     }
 
     /// Finds a table sector for each line of a rename (positions `first`
-    /// to `end`, each `grow` bytes longer) into `scratch`, or changes
+    /// to `end`, each `grow` bytes longer) into its `to`, or changes
     /// nothing and says the table is full. No line goes to a sector another
     /// one leaves: that sector would have to be written both before and
     /// after the others (`save_v2`).
@@ -1167,37 +1420,36 @@ impl<'t, D: Disk> Volume<'t, D> {
         let t = &mut *self.t;
         let new_len = |e: &Entry| table::line_len(e, (e.len as isize + grow) as usize) as u16;
         for pos in first..end {
-            let e = *t.at(pos);
+            let e = t.entries[t.at(pos)];
             if e.slot != NO_SLOT {
                 t.used[e.slot as usize] -= e.line() as u16;
             }
         }
-        let mut left: Slots = [0; MAX_TABLE_SECTORS as usize / 64];
         // Entries `mount` may find more, if power is lost: second lines of
         // files, and folders to make again.
         let mut more = 0;
         for pos in first..end {
-            let i = t.by_path[pos] as usize;
+            let i = t.at(pos);
             let e = t.entries[i];
             let stays = e.slot != NO_SLOT && t.used[e.slot as usize] + new_len(&e) <= SECTOR as u16;
-            t.scratch[i] = if stays { e.slot } else { NO_SLOT };
+            t.entries[i].to = if stays { e.slot } else { NO_SLOT };
             if stays {
                 t.used[e.slot as usize] += new_len(&e);
             } else if e.slot != NO_SLOT {
-                set(&mut left, e.slot);
+                set(t.losses, e.slot);
             }
             more += !stays as usize + (e.kind == Kind::Folder) as usize;
         }
-        let mut fits = t.count + more <= MAX_LINES;
+        let mut fits = t.count + more <= max_entries(self.table) + SPARE;
         for pos in first..end {
-            let i = t.by_path[pos] as usize;
-            if !fits || t.scratch[i] != NO_SLOT {
+            let i = t.at(pos);
+            if !fits || t.entries[i].to != NO_SLOT {
                 continue;
             }
             let n = new_len(&t.entries[i]);
-            match t.room(n as usize, self.table, &left) {
+            match t.room(n as usize, self.table) {
                 Some(s) => {
-                    t.scratch[i] = s;
+                    t.entries[i].to = s;
                     t.used[s as usize] += n;
                 }
                 None => fits = false,
@@ -1206,14 +1458,13 @@ impl<'t, D: Disk> Volume<'t, D> {
         if fits {
             return Ok(());
         }
+        // `losses` too: nothing waits to be written (`rename` synced).
+        t.losses.fill(0);
         for pos in first..end {
-            let i = t.by_path[pos] as usize;
-            if t.scratch[i] != NO_SLOT {
-                t.used[t.scratch[i] as usize] -= new_len(&t.entries[i]);
+            let e = t.entries[t.at(pos)];
+            if e.to != NO_SLOT {
+                t.used[e.to as usize] -= new_len(&e);
             }
-        }
-        for pos in first..end {
-            let e = *t.at(pos);
             if e.slot != NO_SLOT {
                 t.used[e.slot as usize] += e.line() as u16;
             }
@@ -1222,23 +1473,28 @@ impl<'t, D: Disk> Volume<'t, D> {
     }
 
     /// Adds an entry, with a place for its line.
-    fn add(&mut self, e: Entry) -> Result<(), Error> {
-        let max = if self.version == 1 { V1_MAX_ENTRIES } else { MAX_ENTRIES };
-        if self.t.count >= max {
+    fn add(&mut self, e: Entry, path: &str) -> Result<(), Error> {
+        if path.len() > MAX_PATH {
+            return Err(Error::TooLong);
+        }
+        if self.t.count >= self.max_entries() {
             return Err(Error::TableFull);
         }
-        let pos = match self.t.rank(e.bytes()) {
+        let pos = match self.t.rank(path.as_bytes()) {
             Ok(_) => return Err(Error::Exists),
             Err(p) => p,
         };
-        let i = self.t.count;
-        self.t.entries[i] = e;
-        self.t.entries[i].slot = NO_SLOT;
+        let i = self.t.push(e, path.as_bytes())?;
         if self.version == 2 {
             self.t.place(i, self.table)?;
         }
         self.t.enter(pos);
         Ok(())
+    }
+
+    /// Most files and folders this volume may have.
+    pub fn max_entries(&self) -> usize {
+        if self.version == 1 { V1_MAX_ENTRIES } else { max_entries(self.table) }
     }
 
     /// Removes entry `i`, at `pos` in path order.
@@ -1247,16 +1503,19 @@ impl<'t, D: Disk> Volume<'t, D> {
         t.unplace(i);
         t.unlink_extent(i);
         t.by_path.copy_within(pos + 1..t.count, pos);
-        let last = t.count - 1;
+        t.count -= 1;
+        // The last entry takes its number.
+        let last = t.count;
         if i != last {
-            t.entries[i] = t.entries[last];
-            for k in t.by_path[..last].iter_mut().chain(t.by_start[..t.extents].iter_mut()) {
-                if *k as usize == last {
-                    *k = i as u16;
-                }
+            if let Some(k) = t.path_pos(last) {
+                t.by_path[k] = i as u32;
             }
+            if let Some(k) = t.extent_pos(last) {
+                t.by_start[k] = i as u32;
+            }
+            t.relink(t.entries[last].slot, last, i as u32 + 1);
+            t.entries[i] = t.entries[last];
         }
-        t.count = last;
     }
 
     /// Gives entry `i` the sectors from `start` and the size `size`.
@@ -1340,8 +1599,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// A new path must be under /jiro, have a valid name and room in the table.
     fn check_new(&self, path: &str) -> Result<(), Error> {
         self.check_new_name(path)?;
-        let max = if self.version == 1 { V1_MAX_ENTRIES } else { MAX_ENTRIES };
-        if self.t.count >= max {
+        if self.t.count >= self.max_entries() {
             return Err(Error::TableFull);
         }
         Ok(())
@@ -1368,13 +1626,11 @@ impl<'t, D: Disk> Volume<'t, D> {
         if end > self.sectors as u64 || (n > 0 && start < self.data_start()) {
             return false;
         }
+        // The last file that starts before `end` is also the last to end.
         let t = &*self.t;
-        n == 0
-            || t.by_start[..t.extents].iter().all(|&k| {
-                let e = &t.entries[k as usize];
-                let (s, len) = (e.start as u64, e.sectors() as u64);
-                k as usize == except || s + len <= start as u64 || end <= s
-            })
+        let before = t.by_start[..t.extents].partition_point(|&k| (t.entries[k as usize].start as u64) < end);
+        let last = (0..before).rev().find(|&k| t.by_start[k] as usize != except);
+        n == 0 || last.is_none_or(|k| t.end_of(k) <= start)
     }
 
     /// Before free sectors are written: a save the disk refused is done.
@@ -1391,20 +1647,23 @@ impl<'t, D: Disk> Volume<'t, D> {
         if n == 0 {
             return Ok(0);
         }
-        let t = &*self.t;
-        let mut at = self.data_start() as u64;
-        for &k in &t.by_start[..t.extents] {
-            let e = &t.entries[k as usize];
-            if e.start as u64 >= at + n as u64 {
-                return Ok(at as u32);
+        let first = self.data_start();
+        let t = &mut *self.t;
+        let mut at = (0..FITS).filter(|&j| run_len(j) <= n).map(|j| t.free_from[j]).fold(first, u32::max) as u64;
+        let from = t.by_start[..t.extents].partition_point(|&k| (t.entries[k as usize].start as u64) < at);
+        for k in from.saturating_sub(1)..t.extents {
+            if t.entries[t.by_start[k] as usize].start as u64 >= at + n as u64 {
+                break;
             }
-            at = at.max(e.start as u64 + e.sectors() as u64);
+            at = at.max(t.end_of(k) as u64);
         }
-        if at + n as u64 <= self.sectors as u64 {
-            Ok(at as u32)
-        } else {
-            Err(Error::DiskFull)
+        if at + n as u64 > self.sectors as u64 {
+            return Err(Error::DiskFull);
         }
+        for j in (0..FITS).filter(|&j| run_len(j) >= n) {
+            t.free_from[j] = t.free_from[j].max(at as u32);
+        }
+        Ok(at as u32)
     }
 
     /// `n` sectors in the middle of the largest free run, for a big file
@@ -1499,8 +1758,8 @@ impl<'t, D: Disk> Volume<'t, D> {
             }
             Ok(())
         };
-        for e in self.t.all() {
-            table::write_line(e, &mut put)?;
+        for (i, e) in self.t.all().iter().enumerate() {
+            table::write_line(e, self.t.path(i), &mut put)?;
         }
         // The rest of this sector stays zero: that ends the table.
         drop(put);
@@ -1513,32 +1772,17 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// written in the order they changed, more in sector order.
     fn save_v2(&mut self) -> Result<(), Error> {
         let (disk, t) = (&mut self.disk, &mut *self.t);
-        let (count, n) = (t.dirty_count, t.count);
-        if count > DIRTY_LIST {
-            for i in 0..n {
-                t.scratch[i] = i as u16;
-            }
-            let entries = &t.entries;
-            t.scratch[..n].sort_unstable_by_key(|&i| entries[i as usize].slot);
-        }
         for gains in [true, false] {
             if gains && !t.moved {
                 continue;
             }
-            if count <= DIRTY_LIST {
-                for &s in t.dirty_list[..count].iter().filter(|&&s| has(&t.gains, s) == gains) {
-                    write_slot(disk, t, s, (0..n).filter(|&i| t.entries[i].slot == s))?;
+            if t.dirty_count <= DIRTY_LIST {
+                for &s in t.dirty_list[..t.dirty_count].iter().filter(|&&s| has(t.gains, s) == gains) {
+                    write_slot(disk, t, s)?;
                 }
             } else {
-                let mut at = 0;
-                for s in 0..self.table as u16 {
-                    let from = at;
-                    while at < n && t.entries[t.scratch[at] as usize].slot == s {
-                        at += 1;
-                    }
-                    if has(&t.dirty, s) && has(&t.gains, s) == gains {
-                        write_slot(disk, t, s, t.scratch[from..at].iter().map(|&i| i as usize))?;
-                    }
+                for s in (0..self.table as u16).filter(|&s| has(t.dirty, s) && has(t.gains, s) == gains) {
+                    write_slot(disk, t, s)?;
                 }
             }
             if gains {
@@ -1550,20 +1794,39 @@ impl<'t, D: Disk> Volume<'t, D> {
     }
 }
 
-/// Writes table sector `s` with the lines of `entries`.
-fn write_slot<D: Disk>(disk: &mut D, t: &Table, s: u16, entries: impl Iterator<Item = usize>) -> Result<(), Error> {
+/// Writes table sector `s` with its lines.
+fn write_slot<D: Disk>(disk: &mut D, t: &Table, s: u16) -> Result<(), Error> {
     let mut buf = [0u8; SECTOR];
     let mut pos = 0;
-    for i in entries {
+    let mut at = t.first[s as usize] as usize;
+    while at != 0 {
+        let i = at - 1;
         let mut put = |bytes: &[u8]| -> Result<(), Error> {
             let to = buf.get_mut(pos..pos + bytes.len()).ok_or(Error::TableFull)?;
             to.copy_from_slice(bytes);
             pos += bytes.len();
             Ok(())
         };
-        table::write_line(&t.entries[i], &mut put)?;
+        table::write_line(&t.entries[i], t.path(i), &mut put)?;
+        at = t.entries[i].next as usize;
     }
     disk.write(TABLE_START + s as u32, &buf)
+}
+
+/// The superblock of a version 2 disk.
+fn super_block(sectors: u32, table: u32) -> [u8; SECTOR] {
+    let mut sb = [0u8; SECTOR];
+    let mut n = 0;
+    let mut put = |part: &[u8]| {
+        sb[n..n + part.len()].copy_from_slice(part);
+        n += part.len();
+    };
+    put(b"jfs 2\nsectors ");
+    put(table::decimal(sectors, &mut [0; 10]));
+    put(b"\ntable 1 ");
+    put(table::decimal(table, &mut [0; 10]));
+    put(b"\n");
+    sb
 }
 
 /// `jfs <version>\nsectors <n>\ntable 1 <table sectors>\n`: the version,

@@ -78,7 +78,7 @@ pub enum Refused {
 struct Walk {
     folder: [u8; MAX_PATH],
     folder_len: usize,
-    at: [u16; MAX_DEPTH],
+    at: [u32; MAX_DEPTH],
     depth: usize,
     item: [u8; MAX_PATH],
     item_len: usize,
@@ -324,7 +324,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         // (or that there are too many files, on a disk with a small table).
         let u = v.usage();
         let entries = (u.files + u.folders) as usize + new + 1;
-        if more + biggest > (u.sectors - u.used) as u64 || entries > jfs::MAX_ENTRIES {
+        if more + biggest > (u.sectors - u.used) as u64 || entries > v.max_entries() {
             return Err(Refused::NoRoom);
         }
         Ok(Job {
@@ -397,6 +397,13 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                 self.esp_next = end;
                 if end == self.esp_end {
                     self.whole.flush().map_err(why)?;
+                    // Last, once the disk starts a jiro that can read it:
+                    // room for as many files as a new disk has. Without it
+                    // (a full disk) it works as before.
+                    if let (Phase::Boot, Some(v)) = (self.phase, self.vol.as_mut()) {
+                        let sectors = v.usage().sectors;
+                        let _ = v.grow(jfs::default_table(sectors));
+                    }
                     self.phase = if self.phase == Phase::Esp { Phase::Jfs } else { Phase::Done };
                 }
             }

@@ -1,4 +1,3 @@
-use std::boxed::Box;
 use std::string::String;
 use std::vec::Vec;
 use std::{format, vec};
@@ -7,7 +6,7 @@ use super::*;
 use crate::mem::MemDisk;
 
 fn table() -> &'static mut Table {
-    Box::leak(Table::boxed())
+    Table::leaked(2048)
 }
 
 fn fresh(sectors: u32) -> Volume<'static, MemDisk> {
@@ -180,13 +179,14 @@ fn full_disk_keeps_old_content() {
 #[test]
 fn too_many_files() {
     let mut v = Volume::format_with(MemDisk::new(DEFAULT_SECTORS), table(), 1024).unwrap();
-    for i in 1..MAX_ENTRIES {
+    assert_eq!(v.max_entries(), 8192);
+    for i in 1..8192 {
         v.write(&format!("/jiro/{i:0>32}"), b"").unwrap();
     }
     assert_eq!(v.write("/jiro/one-more", b""), Err(Error::TableFull));
     assert_eq!(v.make_folder("/jiro/one-more"), Err(Error::TableFull));
     let v = remount(v);
-    assert_eq!(v.usage().files, MAX_ENTRIES as u32 - 1);
+    assert_eq!(v.usage().files, 8191);
 }
 
 #[test]
@@ -376,7 +376,7 @@ fn eight_thousand_entries() {
         n += 1;
     }
     assert_eq!(v.write("/jiro/one-more", b""), Err(Error::TableFull));
-    assert_eq!(n + 8000 + 82, MAX_ENTRIES);
+    assert_eq!(n + 8000 + 82, 16384);
     // A folder of 100 files moves: more than a few table sectors change.
     v.rename("/jiro/many/folder-042", "/jiro/many/a-new-and-much-longer-name").unwrap();
     sectors_hold_whole_lines(&v);
@@ -1184,7 +1184,7 @@ impl Disk for Runs {
 fn whole_sectors_go_together() {
     let disk = MemDisk { bytes: fresh(DEFAULT_SECTORS).disk.bytes };
     let mut v = Volume::mount(Runs { disk, calls: Vec::new() }, table()).unwrap();
-    assert_eq!(v.disk.calls, [&[1][..], &[8; 32][..]].concat(), "the superblock, and a table of 256 sectors");
+    assert_eq!(v.disk.calls, [1, 128, 128], "the superblock, and a table of 256 sectors");
     let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
     v.disk.calls.clear();
     v.write("/jiro/a", &data).unwrap();
@@ -1202,4 +1202,240 @@ fn whole_sectors_go_together() {
     let mut all = vec![0; 10_000];
     assert_eq!(v.read("/jiro/a", 0, &mut all), Ok(10_000));
     assert_eq!(all, [&data[..], &data[..]].concat());
+}
+
+/// What `Table` keeps so as not to look at every entry each time.
+fn the_table_agrees<D: Disk>(v: &Volume<D>) {
+    let t = &*v.t;
+    let mut lines = 0;
+    for s in 0..v.table as usize {
+        let (mut at, mut used) = (t.first[s] as usize, 0);
+        while at != 0 {
+            assert_eq!(t.entries[at - 1].slot as usize, s);
+            used += t.entries[at - 1].line();
+            lines += 1;
+            at = t.entries[at - 1].next as usize;
+        }
+        assert_eq!(t.used[s] as usize, used);
+    }
+    assert_eq!(lines, t.count);
+    for n in [1, 2, 3, 7, 31, 32, 33, 40, 64, 100, 129] {
+        let mut runs = Vec::new();
+        let mut at = v.data_start();
+        for k in 0..t.extents {
+            let e = &t.entries[t.by_start[k] as usize];
+            if e.start >= at + n {
+                runs.push(at);
+            }
+            at = at.max(t.end_of(k));
+        }
+        let first = runs.first().copied().or((at + n <= v.sectors).then_some(at));
+        for j in (0..FITS).filter(|&j| run_len(j) == n) {
+            assert!(first.is_none_or(|f| f >= t.free_from[j]), "a run of {n} at {first:?}, before {}", t.free_from[j]);
+        }
+    }
+}
+
+/// New files still go to the first run they fit in.
+#[test]
+fn files_go_to_the_first_room() {
+    let mut rnd = Rnd(3);
+    let mut v = Volume::format_with(MemDisk::new(3000), table(), 40).unwrap();
+    let mut n = 0;
+    for step in 0..4000 {
+        let size = [200, 900, 3000, 16_000, 40_000][rnd.below(5)];
+        let p = format!("/jiro/{}", rnd.below(80));
+        let r = match rnd.below(5) {
+            0 | 1 => v.delete(&p),
+            2 => v.append(&p, &vec![1; size]),
+            3 => v.rename(&p, &format!("/jiro/{}", rnd.below(80))),
+            _ => {
+                let want = {
+                    let (mut at, secs) = (v.data_start(), sectors_for(size as u32));
+                    for k in 0..v.t.extents {
+                        if v.t.entries[v.t.by_start[k] as usize].start >= at + secs {
+                            break;
+                        }
+                        at = at.max(v.t.end_of(k));
+                    }
+                    at
+                };
+                let r = v.write(&p, &vec![2; size]);
+                if r.is_ok() {
+                    assert_eq!(v.t.entries[v.t.find(&p).unwrap()].start, want, "step {step}");
+                    n += 1;
+                }
+                r
+            }
+        };
+        if let Err(e) = r {
+            assert!(matches!(e, Error::NotFound | Error::Exists | Error::DiskFull), "{e:?}");
+        }
+        the_table_agrees(&v);
+    }
+    assert!(n > 500);
+    the_table_agrees(&remount(v));
+}
+
+/// The table grows into the files after it: at any power cut they are all
+/// there, with the old table or the new one.
+#[test]
+fn a_table_grows() {
+    let mut v = Volume::format_with(MemDisk::new(4000), table(), 9).unwrap();
+    let content = |i: usize| vec![i as u8; 1 + i * 37 % 2000];
+    v.make_folder("/jiro/f").unwrap();
+    for i in 0..60 {
+        v.write(&format!("/jiro/f/{i:0>40}"), &content(i)).unwrap();
+    }
+    v.share("/jiro/f/same", &format!("/jiro/f/{:0>40}", 7)).unwrap();
+    v.make_link("/jiro/f/link", b"same").unwrap();
+    let base = v.disk.bytes;
+    let whole = |v: &mut Volume<MemDisk>| {
+        for i in 0..60 {
+            assert_eq!(read_all(v, &format!("/jiro/f/{i:0>40}")), content(i));
+        }
+        assert_eq!(read_all(v, "/jiro/f/same"), content(7));
+        assert_eq!(read_all(v, "/jiro/f/link"), b"same");
+    };
+    let mut v = Volume::mount(Recorder::new(base.clone()), table()).unwrap();
+    v.grow(150).unwrap();
+    the_table_agrees(&v);
+    let (mut old, mut new) = (0, 0);
+    let t = table();
+    power_cuts(&base, &v.disk.log, &mut Rnd(1), &mut |bytes| {
+        let mut w = Volume::mount(MemDisk { bytes }, &mut *t).unwrap();
+        whole(&mut w);
+        if w.table == 9 { old += 1 } else { new += 1 }
+        assert!([9, 150].contains(&w.table));
+    });
+    assert!(old > 50 && new > 0, "{old} {new}");
+    let mut v = remount(Volume::mount(MemDisk { bytes: v.disk.disk.bytes }, table()).unwrap());
+    assert_eq!((v.table, v.max_entries()), (150, 150 * SECTOR / 19));
+    whole(&mut v);
+    for i in 0..600 {
+        v.write(&format!("/jiro/f/more-{i:0>60}"), b"x").unwrap();
+    }
+    whole(&mut remount(v));
+    // No room to move them, or for the table: it stays as it is.
+    let mut v = Volume::format_with(MemDisk::new(200), table(), 9).unwrap();
+    v.write("/jiro/a", &[1; 60_000]).unwrap();
+    assert_eq!(v.grow(300), Err(Error::DiskFull));
+    assert_eq!(v.grow(100), Err(Error::DiskFull));
+    let mut v = remount(v);
+    assert_eq!((v.table, read_all(&mut v, "/jiro/a").len()), (9, 60_000));
+}
+
+/// A disk that fails while the table grows keeps all its files.
+#[test]
+fn a_table_grows_on_a_bad_disk() {
+    let mut v = Volume::format_with(MemDisk::new(2000), table(), 5).unwrap();
+    for i in 0..20u8 {
+        v.write(&format!("/jiro/{i}"), &[i; 1500]).unwrap();
+    }
+    let base = v.disk.bytes;
+    let (t, u) = (table(), table());
+    let mut grown = false;
+    for writes in 0..400 {
+        let mut v = Volume::mount(Fails { disk: MemDisk { bytes: base.clone() }, left: writes }, &mut *t).unwrap();
+        grown = v.grow(60).is_ok();
+        v.disk.left = usize::MAX;
+        // What comes next harms nothing, whether it works or not.
+        let more = (0..100).filter(|i| v.write(&format!("/jiro/new-{i}"), &[9; 1000]).is_ok()).count();
+        let mut w = Volume::mount(MemDisk { bytes: std::mem::take(&mut v.disk.disk.bytes) }, &mut *u).unwrap();
+        for i in 0..20u8 {
+            assert_eq!(read_all(&mut w, &format!("/jiro/{i}")), [i; 1500], "after {writes} writes");
+        }
+        assert_eq!(w.usage().files as usize, 20 + more);
+        if grown {
+            break;
+        }
+    }
+    assert!(grown);
+}
+
+/// Takes `left` writes, then none.
+struct Fails {
+    disk: MemDisk,
+    left: usize,
+}
+
+impl Disk for Fails {
+    fn sectors(&self) -> u32 {
+        self.disk.sectors()
+    }
+
+    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        self.disk.read(lba, buf)
+    }
+
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.left = self.left.checked_sub(1).ok_or(Error::Io)?;
+        self.disk.write(lba, buf)
+    }
+}
+
+/// Paths are packed when their room is used up, also in a rename.
+#[test]
+fn paths_are_packed() {
+    let mut v = Volume::format_with(MemDisk::new(4000), Table::leaked(80), 80).unwrap();
+    v.make_folder("/jiro/a").unwrap();
+    for i in 0..60 {
+        v.write(&format!("/jiro/a/{i:0>150}"), &[i]).unwrap();
+    }
+    let (mut from, mut packed) = (String::from("/jiro/a"), 0);
+    for i in 0..100 {
+        let to = format!("/jiro/{}", "b".repeat(1 + i % 50));
+        let end = v.t.paths_end;
+        if from != to {
+            v.rename(&from, &to).unwrap();
+        }
+        packed += (v.t.paths_end < end) as usize;
+        from = to;
+    }
+    assert!(packed > 0);
+    let mut v = remount(v);
+    for i in 0..60 {
+        assert_eq!(read_all(&mut v, &format!("{from}/{i:0>150}")), [i]);
+    }
+}
+
+/// As many files as a jiro with several Flatpak runtimes. Slow without
+/// `--release`: `cargo test --release --features std -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn a_quarter_of_a_million_files() {
+    use std::time::Instant;
+    let sectors = 1 << 23;
+    let table = default_table(sectors);
+    std::eprintln!("table of {table} sectors, {} MiB of memory", Table::bytes(table) >> 20);
+    let mut v = Volume::format(MemDisk::new(sectors), Table::leaked(table)).unwrap();
+    let path = |i: usize| format!("/jiro/linux/flat/runtime/org.gnome.Platform/files/share/{:0>3}/{i:0>30}.svg", i / 1000);
+    let at = Instant::now();
+    for f in ["", "/linux", "/linux/flat", "/linux/flat/runtime", "/linux/flat/runtime/org.gnome.Platform", "/linux/flat/runtime/org.gnome.Platform/files", "/linux/flat/runtime/org.gnome.Platform/files/share"].iter().skip(1) {
+        v.make_folder(&format!("/jiro{f}")).unwrap();
+    }
+    for i in 0..250_000 {
+        if i % 1000 == 0 {
+            v.make_folder(parent(&path(i))).unwrap();
+        }
+        v.write(&path(i), &[1; 100]).unwrap();
+        if i % 50_000 == 49_999 {
+            std::eprintln!("{} files: {:?}", i + 1, at.elapsed());
+        }
+    }
+    let at = Instant::now();
+    let mut v = Volume::mount(MemDisk { bytes: std::mem::take(&mut v.disk.bytes) }, Table::leaked(table)).unwrap();
+    std::eprintln!("mounted in {:?}", at.elapsed());
+    let time = |what: &str, n: u32, f: &mut dyn FnMut(usize)| {
+        let at = Instant::now();
+        (0..n as usize).for_each(&mut *f);
+        std::eprintln!("{what}: {:?} each", at.elapsed() / n);
+    };
+    time("look up", 100_000, &mut |i| assert!(v.info(&path(i * 77 % 250_000)).is_ok()));
+    time("write", 1000, &mut |i| v.write(&path(i * 77), &[2; 700]).unwrap());
+    time("delete", 1000, &mut |i| v.delete(&path(i * 77)).unwrap());
+    time("rename a file", 1000, &mut |i| v.rename(&path(i * 77 + 1), &path(i * 77)).unwrap());
+    time("rename 1000 files", 10, &mut |i| v.rename(parent(&path(i * 1000)), &format!("/jiro/linux/{i}")).unwrap());
+    time("rename all", 1, &mut |_| v.rename("/jiro/linux", "/jiro/a-longer-name").unwrap());
+    assert_eq!(v.usage().files, 249_000);
 }

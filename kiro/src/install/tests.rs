@@ -51,7 +51,7 @@ impl Disk for Shared {
 }
 
 fn leak_table() -> &'static mut Table {
-    Box::leak(Table::boxed())
+    Table::leaked(1024)
 }
 
 fn data(n: usize, seed: u8) -> Vec<u8> {
@@ -274,6 +274,32 @@ fn an_update_keeps_what_is_the_users() {
     let bytes = disk.bytes.borrow();
     let esp = &bytes[mbr::ESP_START as usize * SECTOR..mbr::JFS_START as usize * SECTOR];
     assert!(esp.windows(SECTOR).step_by(SECTOR).any(|w| w == &new[..SECTOR]));
+}
+
+/// A disk from when tables were smaller gets one as large as a new disk's,
+/// once the rest is done.
+#[test]
+fn an_update_makes_the_table_larger() {
+    let (disk, mut src) = before_an_update();
+    let part = || disk.part(mbr::JFS_START);
+    let kept = ["/jiro/home/mine.txt", "/jiro/home/a/b/deep.txt", "/jiro/system/appearance.txt", "/jiro/system/programs/own.jx", account::PATH];
+    let mut v = Volume::mount(part(), leak_table()).unwrap();
+    let files = kept.map(|p| read_all(&mut v, p));
+    let size = v.usage().sectors;
+    let mut v = Volume::format_with(part(), leak_table(), 80).unwrap();
+    for f in ["/jiro/home", "/jiro/home/a", "/jiro/home/a/b", "/jiro/system", "/jiro/system/programs"] {
+        v.make_folder(f).unwrap();
+    }
+    for (p, data) in kept.iter().zip(&files) {
+        v.write(p, data).unwrap();
+    }
+    let mut job = Job::update(disk.clone(), part(), leak_table(), &src).unwrap();
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    let mut v = Volume::mount(part(), leak_table()).unwrap();
+    assert_eq!(v.data_start(), 1 + jfs::default_table(size));
+    all_is_kept(&mut v);
+    assert_eq!(read_all(&mut v, KIRO_PATH), data(24000, 20));
+    assert_eq!(read_all(&mut v, "/jiro/linux/bin"), b"usr/bin");
 }
 
 /// What the user put where jiro has something else stays, and does not

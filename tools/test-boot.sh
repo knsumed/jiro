@@ -1058,6 +1058,40 @@ for f in many many2; do
   if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
+# huge-table: 120,000 files, as with a Flatpak runtime or two; files are
+# written, moved and deleted among them, and are there after a restart.
+rm -rf build/most-root
+cp -r build/root build/most-root
+python3 - <<'PY'
+import os
+for f in range(400):
+    d = f"build/most-root/jiro/linux/flat/runtime/org.gnome.Platform/files/share/{f:03}"
+    os.makedirs(d)
+    for i in range(300):
+        open(f"{d}/{i:03}-symbolic.svg", "w").write(f"icon {f} {i}\n")
+PY
+rm -f build/most-disk.img
+jfs/target/release/mkjfs build/most-disk.img build/most-root >/dev/null
+rm -rf build/most-root
+p=/jiro/linux/flat/runtime/org.gnome.Platform/files/share
+# shellcheck disable=SC2046
+BOOT_WAIT=6 BOOT_DISK=build/most-disk.img boot build/jiro.img huge-table pause8 $(keys "cd $p" "cat 399/299-symbolic.svg" \
+  "write new.txt kept" "move 123 moved" "delete 200/000-symbolic.svg" "cat moved/045-symbolic.svg" "disk")
+serial_has huge-table " $(disk_files 120000) files"
+serial_has huge-table "icon 399 299"
+serial_has huge-table "icon 123 45"
+# shellcheck disable=SC2046
+BOOT_WAIT=6 BOOT_DISK=build/most-disk.img boot build/jiro.img huge-table2 pause8 $(keys "cd $p" "cat new.txt" "cat moved/299-symbolic.svg" \
+  "cat 200/000-symbolic.svg" "cat 200/001-symbolic.svg")
+serial_has huge-table2 "kept"
+serial_has huge-table2 "icon 123 299"
+serial_has huge-table2 "icon 200 1"
+if grep -q "icon 200 0" build/huge-table2.serial; then echo "FAIL [huge-table2] a deleted file is back"; ok=0; fi
+rm -f build/most-disk.img
+for f in huge-table huge-table2; do
+  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
+
 # selfhost: the compiler on the disk compiles hello, then itself; the copy it
 # makes in jiro is the same file as the one built on the host.
 # shellcheck disable=SC2046
