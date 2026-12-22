@@ -23,6 +23,11 @@ pub enum Key {
     CtrlL,
     /// End of input for a program reading the keyboard.
     CtrlD,
+    PrintScreen,
+    /// Tab with the left Alt down: how many times since Alt went down.
+    AltTab(u8),
+    /// Super (the logo key) + L: lock the screen.
+    Lock,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -31,8 +36,13 @@ const LSHIFT: u8 = 0x2A;
 const RSHIFT: u8 = 0x36;
 const CTRL: u8 = 0x1D;
 const CAPS: u8 = 0x3A;
-/// Right Alt, after the E0 prefix: AltGr.
+/// After the E0 prefix the right one: AltGr.
 const ALT: u8 = 0x38;
+/// Left and right Super, after the E0 prefix.
+const LSUPER: u8 = 0x5B;
+const RSUPER: u8 = 0x5C;
+const TAB: u8 = 0x0F;
+const PRINT: u8 = 0x37;
 
 pub struct Decoder {
     extended: bool,
@@ -41,11 +51,27 @@ pub struct Decoder {
     ctrl: bool,
     altgr: bool,
     caps: bool,
+    alt: bool,
+    /// Tabs since the left Alt went down.
+    tabs: u8,
+    logo: bool,
+    print: bool,
 }
 
 impl Decoder {
     pub const fn new() -> Decoder {
-        Decoder { extended: false, shift_left: false, shift_right: false, ctrl: false, altgr: false, caps: false }
+        Decoder {
+            extended: false,
+            shift_left: false,
+            shift_right: false,
+            ctrl: false,
+            altgr: false,
+            caps: false,
+            alt: false,
+            tabs: 0,
+            logo: false,
+            print: false,
+        }
     }
 
     /// Feeds one byte from the keyboard; returns a key when one was pressed.
@@ -58,12 +84,17 @@ impl Decoder {
         let released = scancode & RELEASE != 0;
         let code = scancode & !RELEASE;
 
+        // One picture for a key held down: the repeats are not new presses.
+        let repeat = self.print;
         // Modifiers track both press and release.
         match (extended, code) {
             (false, LSHIFT) => self.shift_left = !released,
             (false, RSHIFT) => self.shift_right = !released,
             (_, CTRL) => self.ctrl = !released,
             (true, ALT) => self.altgr = !released,
+            (false, ALT) => (self.alt, self.tabs) = (!released, 0),
+            (true, LSUPER | RSUPER) => self.logo = !released,
+            (true, PRINT) => self.print = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
             _ => {}
         }
@@ -87,6 +118,7 @@ impl Decoder {
                 0x51 => Some(Key::PageDown),
                 0x53 => Some(Key::Delete),
                 0x1C => Some(Key::Enter), // keypad Enter
+                PRINT if !repeat => Some(Key::PrintScreen),
                 _ => None,
             };
         }
@@ -94,12 +126,19 @@ impl Decoder {
         match code {
             0x01 => return Some(Key::Escape),
             0x0E => return Some(Key::Backspace),
-            0x0F => return Some(Key::Tab),
+            TAB if self.alt => {
+                self.tabs = self.tabs.saturating_add(1);
+                return Some(Key::AltTab(self.tabs));
+            }
+            TAB => return Some(Key::Tab),
             0x1C => return Some(Key::Enter),
             _ => {}
         }
         let layout = keymap::current();
         let plain = keymap::char_of(layout, code, Level::Plain)?;
+        if self.logo && plain == 'l' {
+            return Some(Key::Lock);
+        }
         // Ctrl first: Ctrl+C stops a program even with AltGr down.
         if self.ctrl {
             return match plain {
@@ -210,6 +249,18 @@ mod tests {
         assert_eq!(keys, vec![Key::CtrlC, Key::CtrlL, Key::Char('c')]);
         // Right Ctrl (E0 1D) works too.
         assert_eq!(press(&mut d, &[0xE0, 0x1D, 0x2E, 0xE0, 0x9D]), vec![Key::CtrlC]);
+    }
+
+    #[test]
+    fn desktop_keys() {
+        let mut d = Decoder::new();
+        // Print Screen as keyboards send it (with a fake Shift), held.
+        assert_eq!(press(&mut d, &[0xE0, 0x2A, 0xE0, 0x37, 0xE0, 0x37, 0xE0, 0xB7, 0xE0, 0xAA]), vec![Key::PrintScreen]);
+        assert_eq!(press(&mut d, &[0xE0, 0x37]), vec![Key::PrintScreen]);
+        assert_eq!(press(&mut d, &[0x38, 0x0F, 0x8F, 0x0F, 0xB8, 0x0F]), vec![Key::AltTab(1), Key::AltTab(2), Key::Tab]);
+        assert_eq!(press(&mut d, &[0x38, 0x0F, 0xB8]), vec![Key::AltTab(1)], "counted from Alt again");
+        // Super + L, then l alone; the keypad's * is no Print Screen.
+        assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x26, 0xE0, 0xDB, 0x26, 0x37]), vec![Key::Lock, Key::Char('l'), Key::Char('*')]);
     }
 
     #[test]

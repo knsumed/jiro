@@ -130,6 +130,13 @@ pub fn set_handler(vector: u8, handler: u64) {
     unsafe { (*core::ptr::addr_of_mut!(IDT))[vector as usize] = gate(handler) };
 }
 
+/// Resets the CPU: an exception, with no table to look its gate up in.
+pub unsafe fn triple_fault() -> ! {
+    let none = Pointer { limit: 0, base: 0 };
+    core::arch::asm!("lidt [{}]", "int3", in(reg) &none, options(nostack));
+    super::halt()
+}
+
 pub fn load() {
     unsafe {
         let idt = &mut *core::ptr::addr_of_mut!(IDT);

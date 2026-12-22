@@ -10,16 +10,17 @@
 //! jiro programs hold at most 4 connections (handles 0 to 3, each with its
 //! TLS client); Linux programs reach the stack through `lx::inet`, which
 //! hears after each poll that something may have changed. Each TCP socket
-//! slot of the stack gets its 80 KiB of rings from the frames the first
+//! slot of the stack gets its 272 KiB of rings from the frames the first
 //! time it is needed, and keeps them.
 
 use core::fmt::Write;
 use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
+use kiro::clock::DateTime;
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::MemRegion;
-use kiro::net::{Config, Error, Ip, Poll, Socket, Stack};
+use kiro::net::{ntp, Config, Error, Ip, Poll, Socket, Stack};
 use kiro::tls::{self, Client};
 use kiro::x509;
 
@@ -78,6 +79,10 @@ static mut SOCKS: [Socket; SOCKETS] = [Socket(0); SOCKETS];
 const RESERVE: u64 = 1024;
 static mut SAID: bool = false;
 
+/// The clock from the network: what clock.txt says, the client, and what
+/// came of it, for the settings.
+static mut CLOCK: (ntp::Choice, ntp::Client, &str) = (ntp::Choice::new(), ntp::Client::new(), "no answer yet");
+
 /// TLS on top of a socket: its client, and whether the socket uses it.
 static mut CLIENTS: MaybeUninit<[Client; SOCKETS]> = MaybeUninit::uninit();
 static mut SECURE: [bool; SOCKETS] = [false; SOCKETS];
@@ -106,6 +111,54 @@ fn stack() -> Option<&'static mut Stack> {
     card()?;
     // SAFETY: written by `init` before CARD is set.
     Some(unsafe { (*addr_of_mut!(STACK)).assume_init_mut() })
+}
+
+fn clock() -> &'static mut (ntp::Choice, ntp::Client, &'static str) {
+    unsafe { &mut *addr_of_mut!(CLOCK) }
+}
+
+/// Whether the clock is set from the network, and what came of it.
+pub fn clock_state() -> (bool, &'static str) {
+    let (c, _, said) = clock();
+    (c.on, if !c.on { "" } else if present() { said } else { "no network card" })
+}
+
+/// Turns the clock from the network on or off, and keeps that in clock.txt.
+/// False if the disk did not take it.
+pub fn set_clock(on: bool) -> bool {
+    let (c, client, said) = clock();
+    c.on = on;
+    *said = "no answer yet";
+    if let Some(st) = stack() {
+        client.restart(st);
+    }
+    if !on {
+        crate::rtc::set_shift(0);
+    }
+    let mut text = kiro::settings::draw::Buf::<{ ntp::FILE_MAX }>::new();
+    let _ = c.write(&mut text);
+    crate::disk::files().write(ntp::PATH, text.as_str().as_bytes()).is_ok()
+}
+
+/// The time the network gave: the clocks follow it, if it is believed.
+fn clock_answer(time: i64) {
+    let (c, _, said) = clock();
+    let mut log = crate::serial::Serial;
+    let d = DateTime::from_unix(time);
+    let (date, hour) = (d.date(), d.time());
+    let text = |b| core::str::from_utf8(b).unwrap_or("?");
+    let _ = write!(log, "clock: {} says {} {} UTC, ", c.server(), text(&date), text(&hour));
+    let _ = match ntp::shift(time, crate::rtc::cmos().unix()) {
+        Some(s) => {
+            crate::rtc::set_shift(s);
+            *said = "set from the network";
+            writeln!(log, "{} s from this PC's clock: set", s)
+        }
+        None => {
+            *said = "the answer was too far back: not used";
+            writeln!(log, "too far back: not used")
+        }
+    };
 }
 
 fn owners() -> &'static mut [u32; SOCKETS] {
@@ -137,6 +190,11 @@ fn client(i: usize) -> &'static mut Client {
 /// The first card kiro knows (an Intel one first), with the stack on it:
 /// its driver's name and MAC address.
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static str, [u8; 6])> {
+    // With no card too: the settings show it, and write it again.
+    let mut text = [0u8; ntp::FILE_MAX];
+    if let Ok(n) = crate::disk::files().read(ntp::PATH, 0, &mut text) {
+        clock().0 = ntp::Choice::parse(&text[..n.min(text.len())]);
+    }
     let e = match E1000::init(frames, ram) {
         Some(c) => Card::Intel(c),
         None => Card::Virtio(VirtioNet::init(frames)?),
@@ -199,10 +257,17 @@ pub fn poll() {
         crate::rng::stir(head ^ f.len() as u64, true);
         stack.receive(f, now)
     });
-    // Datagrams for Linux programs' ports.
+    // Datagrams: the time, or for Linux programs' ports.
+    let (choice, client, _) = clock();
+    client.step(choice, stack, now);
     let mut dgram = [0u8; kiro::net::UDP_MAX];
     while let Some(r) = stack.udp_take(&mut dgram) {
-        crate::lx::inet::datagram(r.lport, r.src, r.sport, &dgram[..r.len.min(dgram.len())]);
+        let data = &dgram[..r.len.min(dgram.len())];
+        match client.answer(choice, stack, &r, data, now) {
+            (_, Some(time)) => clock_answer(time),
+            (true, None) => {}
+            (false, None) => crate::lx::inet::datagram(r.lport, r.src, r.sport, data),
+        }
     }
     let mut out = [0u8; 1514];
     // This runs with interrupts off: whatever the stack wants, a bounded

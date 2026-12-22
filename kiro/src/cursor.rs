@@ -1,9 +1,27 @@
 //! VGA hardware cursor (CRT controller, ports 0x3D4/0x3D5).
 
 use crate::arch::outb;
-use kiro::screen::WIDTH;
+use kiro::screen::{HEIGHT, WIDTH};
+
+static mut AT: (usize, usize) = (0, 0);
 
 pub fn move_to(row: usize, col: usize) {
+    unsafe { AT = (row, col) };
+    place(row, col);
+}
+
+/// Off the screen, until the next `move_to` or `show`.
+pub fn hide() {
+    place(HEIGHT, 0);
+}
+
+/// Back where `move_to` last put it.
+pub fn show() {
+    let (row, col) = unsafe { AT };
+    place(row, col);
+}
+
+fn place(row: usize, col: usize) {
     if crate::ui::active() {
         crate::ui::cursor_at(row, col);
         return;

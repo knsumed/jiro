@@ -88,3 +88,30 @@ fn channel(v: u32, mask: u32) -> u8 {
         (v * 255 / ((1 << width) - 1)) as u8
     }
 }
+
+fn stride24(w: usize) -> usize {
+    (w * 3).div_ceil(4) * 4
+}
+
+/// The bytes `write` makes for a `w` x `h` picture.
+pub fn size(w: usize, h: usize) -> usize {
+    54 + stride24(w) * h
+}
+
+/// `px` (`w` a row) as a 24-bit BMP file in `out`, exactly `size` bytes.
+pub fn write(px: &[Color], w: usize, out: &mut [u8]) {
+    let h = px.len() / w;
+    let (head, rows) = out.split_at_mut(54);
+    head.fill(0);
+    head[..2].copy_from_slice(b"BM");
+    for (at, v) in [(2, 54 + rows.len()), (10, 54), (14, 40), (18, w), (22, h), (26, 1 | 24 << 16), (34, rows.len())] {
+        head[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
+    }
+    for (row, line) in rows.chunks_exact_mut(stride24(w)).rev().zip(px.chunks_exact(w)) {
+        let (bytes, pad) = row.split_at_mut(w * 3);
+        for (b, p) in bytes.chunks_exact_mut(3).zip(line) {
+            b.copy_from_slice(&p.to_le_bytes()[..3]);
+        }
+        pad.fill(0);
+    }
+}

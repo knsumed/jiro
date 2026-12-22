@@ -1253,8 +1253,8 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         (SOL_SOCKET, 9) => int(&mut v, bit(OPT_KEEPALIVE)),
         (SOL_SOCKET, 6) => int(&mut v, bit(OPT_BROADCAST)),
         (SOL_SOCKET, 15) => int(&mut v, bit(OPT_REUSEPORT)),
-        (SOL_SOCKET, 7) => int(&mut v, if s.tcp { kiro::net::TCP_BUF as u32 / 5 } else { RING as u32 }),
-        (SOL_SOCKET, 8) => int(&mut v, if s.tcp { kiro::net::TCP_BUF as u32 * 4 / 5 } else { RING as u32 }),
+        (SOL_SOCKET, 7) => int(&mut v, if s.tcp { kiro::net::TCP_SND as u32 } else { RING as u32 }),
+        (SOL_SOCKET, 8) => int(&mut v, if s.tcp { kiro::net::TCP_RCV as u32 } else { RING as u32 }),
         (SOL_SOCKET, 13) => 8, // SO_LINGER: off
         (SOL_SOCKET, 20) => time(&mut v, s.rcv_ms),
         (SOL_SOCKET, 21) => time(&mut v, s.snd_ms),

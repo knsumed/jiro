@@ -242,7 +242,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Bluetooth => wireless(&mut p, "bluetooth", "paired devices will appear here", "search"),
         Section::WiFi => wireless(&mut p, "wi-fi", "networks will appear here", "scan"),
         Section::Drivers => drivers(&mut p, v),
-        Section::Account => account(&mut p, v),
+        Section::Account => account(&mut p, s, v),
         Section::Keyboard => keyboard(&mut p, v),
         Section::DateTime => date_time(&mut p, v),
         Section::Power => power(&mut p),
@@ -627,14 +627,24 @@ fn drivers(p: &mut Page, v: &View) {
     p.foot("drivers are built into kiro", right.as_str());
 }
 
-fn account(p: &mut Page, v: &View) {
+fn account(p: &mut Page, s: &Settings, v: &View) {
     let user = if v.facts.user.is_empty() { "none (live jiro)" } else { v.facts.user };
-    p.pairs(ROWS_Y, &[("name", user), ("password", "set when jiro was installed"), ("accounts", "one")]);
-    p.note(
-        Rect::new(PX, ROWS_Y + 100, PR - PX, 32),
-        "coming later:",
-        " changing the name or the password.",
-    );
+    p.pairs(ROWS_Y, &[("name", user), ("accounts", "one")]);
+    if !v.facts.user.is_empty() {
+        let f = password_field();
+        p.row(f.y - 6, "password", false);
+        p.field(f, "", true);
+        // The dots, the last ones if they do not all fit, then the cursor.
+        let mut x = f.x + 12;
+        for _ in 0..s.password.len().min(((f.w - 34) / 8) as usize) {
+            p.fill(Rect::new(x + 2, f.y + 12, 4, 4), TEXT_BRIGHT);
+            x += 8;
+        }
+        p.fill(Rect::new(x + 1, f.y + 6, 2, 16), TEXT);
+        p.text(f.x, f.bottom() + 8, s.password.asks(), GREY);
+        p.text(f.x, f.bottom() + 28, s.password.note, accent());
+    }
+    p.note(Rect::new(PX, ROWS_Y + 160, PR - PX, 32), "coming later:", " changing the name.");
     p.foot("the account lives in /jiro/system/account.txt", "");
 }
 
@@ -663,7 +673,10 @@ fn date_time(p: &mut Page, v: &View) {
     let mut date = Buf::<16>::new();
     let _ = write!(date, "{}-{:02}-{:02}", t.year, t.month, t.day);
     p.text(CX + 100, ROWS_Y + 58, date.as_str(), DIM);
-    p.foot("the clock: CMOS, kept in UTC", "");
+    p.row(ROWS_Y + 88, "network time", false);
+    p.toggle(clock_toggle(), v.clock.0, true);
+    p.text(CX + 100, ROWS_Y + 99, v.clock.1, DIM);
+    p.foot("this PC's clock is taken as UTC, and is not changed", "");
 }
 
 fn power(p: &mut Page) {

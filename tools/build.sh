@@ -56,6 +56,9 @@ fi
 IMG=${IMG:-build/jiro.img}
 features=()
 if [ -n "${KIRO_FEATURES:-}" ]; then features=(--features "$KIRO_FEATURES"); fi
+# The network cannot set the clock before this.
+JIRO_BUILT=$(git log -1 --format=%ct 2>/dev/null || date +%s)
+export JIRO_BUILT
 (cd kiro && cargo build --release --target x86_64-unknown-none --quiet "${features[@]}")
 objcopy -O binary kiro/target/x86_64-unknown-none/release/kiro build/kiro.bin
 

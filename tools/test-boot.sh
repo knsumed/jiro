@@ -220,6 +220,25 @@ sys.exit(0 if all(tuple(bytes.fromhex(c)) in seen for c in sys.argv[6:]) else 1)
   else echo "FAIL [$shot] not all of $* in ${w}x$h at $x,$y"; ok=0; fi
 }
 
+# same_box SHOT SHOT X Y W H [not]: that part of the two is (or is not) the
+# same
+same_box() {
+  if python3 -c '
+import sys
+from PIL import Image
+x, y, w, h = map(int, sys.argv[3:7])
+a, b = (Image.open(f"build/{n}.ppm").convert("RGB").crop((x, y, x + w, y + h)).tobytes() for n in sys.argv[1:3])
+sys.exit(0 if (a == b) != (sys.argv[7:] == ["not"]) else 1)' "$@" 2>/dev/null
+  then echo "PASS [$1] ${7:+not }as $2 in $5x$6 at $3,$4"
+  else echo "FAIL [$1] should ${7:+not }be as $2 in $5x$6 at $3,$4"; ok=0; fi
+}
+
+# off NAME: QEMU ended by itself (no picture build/NAME.ppm after it)
+off() {
+  if [ ! -e "build/$1.ppm" ]; then echo "PASS [$1] the machine stopped"
+  else echo "FAIL [$1] the machine is still on"; ok=0; fi
+}
+
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
 boot build/jiro.img normal
 screen_starts normal "jiro"
@@ -228,7 +247,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 61 files"
+serial_has normal "disk: 16 MiB, 66 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (255 at once, 10 ms turns)"
@@ -306,6 +325,77 @@ pixel g-late 312 70 d0778a
 serial_has graphics "jsh> where"
 if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
+# power: the menu's shut down turns the machine off by ACPI, with its
+# tables found by the BIOS way (two chipsets) and given by UEFI, and
+# restart restarts it (QEMU then stops).
+rm -f build/power-*.ppm
+# shellcheck disable=SC2046
+BOOT_VGA=std boot build/jiro.img power-pc $(mouse 40,780 click 326,738 click pause4 shot:power-pc-on)
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_EXTRA="-machine q35" BOOT_DISK=none boot build/jiro.img power-q35 $(mouse 40,780 click 326,738 click pause4 shot:power-q35-on)
+# shellcheck disable=SC2046
+BOOT_EFI=fat BOOT_VGA=std boot build/jiro.img power-uefi $(mouse 1008,163 click pause1 40,780 click 326,738 click pause4 shot:power-uefi-on)
+for how in pc q35 uefi; do
+  serial_has "power-$how" "power: off, by ACPI"
+  if grep -q "by the emulators" "build/power-$how.serial"; then echo "FAIL [power-$how] ACPI did not turn it off"; ok=0
+  else echo "PASS [power-$how] ACPI was enough"; fi
+  off "power-$how-on"
+done
+# shellcheck disable=SC2046
+BOOT_VGA=std boot build/jiro.img power-restart $(mouse 40,780 click 210,738 click pause4 shot:power-restart-on)
+serial_has power-restart "power: restart"
+off power-restart-on
+
+# comfort: a command line longer than its row; jyu's past with Page Up and
+# the wheel, on VGA text and in its window; Alt+Tab between jyu and the
+# settings; Print Screen, whose file on the disk is the screen as it was.
+long=$(python3 -c 'print("ab" * 60)')
+# shellcheck disable=SC2046
+boot build/jiro.img past $(keys "help" "help" "echo $long") vga:past-end pgup pgup pgup pgup pgup pgup vga:past-up pgdn pgdn pgdn pgdn pgdn pgdn vga:past-down \
+  pgup y vga:past-key
+serial_has past "jsh> echo $long"
+if tr -d '\r' <build/past.serial | grep -qx "$long"; then echo "PASS [past] a line of 125 characters was run whole"
+else echo "FAIL [past] a long line was cut"; ok=0; fi
+screen_has past-up "jyu: ready - type help"
+if cmp -s build/past-end.vga build/past-down.vga; then echo "PASS [past] Page Down comes back to the end"
+else echo "FAIL [past] Page Down does not come back to the end"; ok=0; fi
+screen_has past-key "jsh> y"
+cp build/jiro-disk.img build/comfort-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/comfort-disk.img boot build/jiro.img comfort $(keys "help" "help") pause1 shot:c-end pgup pause0.5 shot:c-up \
+  spc backspace pause0.5 shot:c-key $(mouse 640,300 mon:mouse_move:0:0:1 pause0.5 shot:c-wheel mon:mouse_move:0:0:-1 pause0.5 shot:c-wheel-back \
+    302,782 click pause1 shot:c-settings alt-tab pause0.5 shot:c-tab alt-tab pause0.5 shot:c-tab2) \
+  shot:c-screen print pause3 alt-tab $(keys "ls pictures")
+# (the pointer is left of that part of the window)
+same_box c-end c-up 700 100 240 300 not
+same_box c-end c-key 700 100 240 380
+same_box c-end c-wheel 700 100 240 300 not
+same_box c-end c-wheel-back 700 100 240 380
+pixel c-settings 200 84 d0778a
+pixel c-settings 310 69 d0778a not
+pixel c-tab 310 69 d0778a
+pixel c-tab 200 84 d0778a not
+pixel c-tab2 200 84 d0778a
+serial_has comfort "screenshot: /jiro/home/pictures/screen-2"
+if python3 -c '
+import io, re, sys
+from PIL import Image
+disk, shot = open(sys.argv[1], "rb").read(), Image.open(sys.argv[2]).convert("RGB")
+w, h = shot.size
+n = 54 + (w * 3 + 3) // 4 * 4 * h
+at = disk.index(b"BM" + n.to_bytes(4, "little"))
+file = Image.open(io.BytesIO(disk[at:at + n])).convert("RGB")
+# The clock may have moved on; the pointer is not in the file.
+box = (0, 0, w, 740)
+sys.exit(0 if file.size == (w, h) and file.crop(box).tobytes() == shot.crop(box).tobytes() else 1)' build/comfort-disk.img build/c-screen.ppm
+then echo "PASS [comfort] the file is the screen"
+else echo "FAIL [comfort] the file is not the screen"; ok=0; fi
+if grep -A1 "^jsh> ls pictures" build/comfort.serial | grep -qE "screen-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.bmp"; then echo "PASS [comfort] ls shows the picture"
+else echo "FAIL [comfort] ls does not show the picture"; ok=0; fi
+for f in past comfort; do
+  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
+
 # rust: rhello, a Rust program (apps/rhello on jrt), in a window: its
 # content is at 193,148 (320x200). Keys (a, Escape, Page Up, Page Down),
 # a move, a click and its release, a drag, the wheel both ways, then q.
@@ -369,17 +459,19 @@ pixel tb-round-popup 300 709 2e2020
 # settings: the launcher opens the window (content at 190,97, 900x594).
 # The accent goes blue, the wallpaper becomes a picture from
 # /jiro/home/pictures, the taskbar goes to the top and back; then the
-# drivers, sound and about pages. The look stays after a restart.
+# drivers, sound and about pages, and the clock from the network is turned
+# off. The look stays after a restart.
 cp build/graphics-disk.img build/settings-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings \
   $(mouse 302,782 click pause1 shot:set-appearance 736,207 click pause1 shot:set-blue \
     931,407 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
     596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
-    290,537 click pause1 shot:set-about) $(keys "where")
+    290,537 click pause1 shot:set-about 290,441 click pause1 572,288 click pause1 shot:set-clock) $(keys "where")
 serial_has settings "settings: open"
 if grep -q "jsh> where" build/settings.serial; then echo "FAIL [settings] jsh ran a line typed at the settings window"; ok=0
 else echo "PASS [settings] what is typed at the settings window is not run"; fi
+serial_has settings "settings: clock from the network off"
 serial_has settings "settings: accent 3a7bd5, wallpaper jiro"
 serial_has settings "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
 serial_has settings "settings: accent 3a7bd5, wallpaper /jiro/home/pictures/dusk.jpg"
@@ -436,7 +528,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 61 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 66 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 5c4848
@@ -450,7 +542,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 61 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 66 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 5c4848
 done
@@ -806,7 +898,7 @@ done
 
 # many: a disk of 6000 more files, in 60 folders, with names of 100 bytes
 # and more (with '+', '@', ',' and spaces), and a file whose path is 255
-# bytes long (reached with cd, as a jsh line holds 74 characters). A file
+# bytes long (reached with cd, as a jsh line holds 255 characters). A file
 # written there is still there after a reboot.
 rm -rf build/many-root && cp -r build/root build/many-root
 python3 - build/many-root/jiro/home <<'PY'
@@ -833,11 +925,11 @@ mapfile -t deep < build/many-names.txt
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/jiro.img many pause5 $(keys "ls many/f42" "cd deep" \
   "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /jiro/home" "write new.txt kept" "disk")
-serial_has many "disk: 32 MiB, 6062 files"
+serial_has many "disk: 32 MiB, 6067 files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
-serial_has many "6063 files, 88 folders"
+serial_has many "6068 files, 88 folders"
 # shellcheck disable=SC2046
 BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
@@ -1117,7 +1209,7 @@ if [ -f build/linux-tests/wltest ]; then
     $(keys "run /jiro/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
     $(keys "run wltest stubborn") pause3 $(mouse 502,134 click pause1 502,134 click pause2) \
     $(keys "run sockets" "tasks")
-  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (50720 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
+  for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (44385 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
     "wl: key 30 down" "wl: key 30 up" "wl: key 42 down" "wl: mods 1 0" "wl: key 48 down" "wl: pointer in" \
     "wl: button 0x110" "wl: close asked" "simple-shm exiting" "sockets: ok (fd passed, shared memory, names, epoll waited" \
     "sockets: guards ok (closed while sending: refused)" "sockets: packets ok" "sockets: edges ok" "sockets: late entries ok" "sockets: select ok"; do
@@ -1149,6 +1241,16 @@ if [ -f build/linux-tests/wltest ]; then
   n=$(grep -c "^wl: connected" build/wayland-jifox.serial)
   if [ "$n" = 1 ]; then echo "PASS [wayland-jifox] started once"
   else echo "FAIL [wayland-jifox] started $n times"; ok=0; fi
+  # The French layout: its own keymap, with AltGr as its third level. (The
+  # keys are QEMU's, US ones: z types w.)
+  printf 'region 1\nkeyboard fr\n' > build/linux-root/jiro/system/region.txt
+  jfs/target/release/mkjfs build/wayland-fr-disk.img build/linux-root >/dev/null
+  rm build/linux-root/jiro/system/region.txt
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/wayland-fr-disk.img boot build/jiro.img wayland-fr \
+    $(keys "cd linux" "run zltest") pause3 alt_r-0 pause1 $(mouse 502,134 click)
+  serial_has wayland-fr "wl: keymap ok (46536 bytes)"
+  serial_has wayland-fr "wl: mods 128 0"
 else
   echo "FAIL [wayland] no build/linux-tests/wltest (no Wayland packages?)"; ok=0
 fi
@@ -1295,6 +1397,41 @@ serial_has login-session "jsh> help"
 pixel login-session 640 790 181010 not
 pixel login-session 5 5 000000
 
+# lock: Super+L, and lock in the menu, put the login back, where only the
+# password opens the desktop again and nothing typed reaches jsh; the
+# settings' account page changes the password, for the lock and for the
+# next start.
+if [ ! -f build/login-disk.img ]; then echo "FAIL [lock] run the login part too"; ok=0; else
+new="n e w minus o n e"
+# shellcheck disable=SC2046,SC2086
+BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img lock $(keys "jiro-test") pause4 \
+  meta_l-l pause1 shot:lock-box $(keys "help") pause6 $(keys "jiro-test") pause4 shot:lock-open $(keys "where") \
+  $(mouse 302,782 click pause1 240,377 click pause1 640,400) $(keys "guess") pause6 shot:lock-wrong $(keys "jiro-test") pause4 \
+  $new ret $new ret pause4 shot:lock-changed $(mouse 240,377 40,780 click 32,738 click pause1 shot:lock-menu) \
+  $(keys "jiro-test") pause6 $new ret pause4 meta_l-l pause1
+n=$(grep -c "^login: locked" build/lock.serial 2>/dev/null)
+if [ "$n" = 3 ]; then echo "PASS [lock] locked with the keys and the menu"
+else echo "FAIL [lock] locked $n times, expected 3"; ok=0; fi
+n=$(grep -c "^login: ok" build/lock.serial 2>/dev/null)
+if [ "$n" = 3 ]; then echo "PASS [lock] opened by the password, then by the new one"
+else echo "FAIL [lock] opened $n times, expected 3"; ok=0; fi
+n=$(grep -c "^login: wrong password" build/lock.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [lock] not by another, nor by the old one"
+else echo "FAIL [lock] $n wrong passwords, expected 2"; ok=0; fi
+serial_has lock "settings: password changed"
+serial_has lock "jsh> where"
+if grep -q "jsh> help\|jiro-test\|new-one\|guess" build/lock.serial; then echo "FAIL [lock] a password reached jsh"; ok=0
+else echo "PASS [lock] nothing typed there reaches jsh"; fi
+pixel lock-box 830 230 2a1a1a
+pixel lock-open 640 790 181010
+pixel lock-menu 830 230 2a1a1a
+# shellcheck disable=SC2046,SC2086
+BOOT_VGA=std BOOT_DISK=build/login-disk.img boot build/jiro.img lock2 $new ret pause4 $(keys "whoami")
+serial_has lock2 "login: ok"
+serial_has lock2 "jsh> whoami"
+if grep -q "kiro panic" build/lock.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
+fi
+
 # partition: the disk of an installed jiro, an MBR with the EFI partition
 # and jfs from sector 34816 (the login disk's files); kiro finds the jfs
 # partition (BIOS boot, text mode: jyu asks for the password). The same
@@ -1319,7 +1456,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 64 files (partition 2)"
+serial_has partition "disk: 16 MiB, 69 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -1351,7 +1488,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "63 files (partition 2)"
+serial_has installed "68 files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
@@ -1384,7 +1521,7 @@ for kind in sata nvme; do
   BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind \
     $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on $kind")
   serial_has installed-$kind "files: on the disk"
-  serial_has installed-$kind "63 files (partition 2)"
+  serial_has installed-$kind "68 files (partition 2)"
   serial_has installed-$kind "login: ok"
   # shellcheck disable=SC2046
   BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind-2 \
@@ -1420,7 +1557,7 @@ usb_files="-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/usb-file
 cp build/jiro-disk.img build/usb-files.img
 # shellcheck disable=SC2046,SC2086
 BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/jiro.img usb-files $(keys "ls")
-serial_has usb-files "disk: 16 MiB, 61 files, on usb0"
+serial_has usb-files "disk: 16 MiB, 66 files, on usb0"
 serial_has usb-files ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 cp build/jiro-disk.img build/damaged.img
 printf 'z' | dd of=build/damaged.img bs=1 seek=1023 conv=notrunc status=none
@@ -1446,7 +1583,7 @@ serial_has install-usb "installer: done"
 # shellcheck disable=SC2046
 BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb \
   $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on usb")
-serial_has installed-usb "63 files (partition 2), on usb0"
+serial_has installed-usb "68 files (partition 2), on usb0"
 serial_has installed-usb "login: ok"
 # shellcheck disable=SC2046
 BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb-2 \
@@ -1538,6 +1675,29 @@ for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net; do
   serial_has "$s" "hello from the host"
 done
 kill "$web" 2>/dev/null
+
+# net-clock: a PC whose clock says 2020 takes the time from a server on the
+# host (clock.txt), once believed and once not (2019, before kiro was made).
+rm -rf build/clock-root && cp -r build/root build/clock-root
+for t in "" 1546300800; do
+  s=net-clock${t:+-old}
+  uport=$(python3 -c 'import socket; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  # shellcheck disable=SC2086
+  python3 tests/net/sntp.py "$uport" $t &
+  sntp=$!
+  printf 'clock 1\nserver 10.0.2.2 %s\n' "$uport" > build/clock-root/jiro/system/clock.txt
+  rm -f build/clock-disk.img
+  jfs/target/release/mkjfs build/clock-disk.img build/clock-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_WAIT=2 BOOT_DISK=build/clock-disk.img BOOT_EXTRA="-nic user,model=e1000 -rtc base=2020-01-01" boot build/jiro.img "$s" \
+    $(keys "net")
+  kill "$sntp" 2>/dev/null
+done
+serial_has net-clock "clock: 10.0.2.2 says $(date -u +%Y-%m-%d) "
+if grep -qE "^clock: .*, [0-9]{9} s from this PC's clock: set" build/net-clock.serial; then echo "PASS [net-clock] the clock is set"
+else echo "FAIL [net-clock] the clock is not set"; ok=0; fi
+serial_has net-clock-old "clock: 10.0.2.2 says 2019-01-01 00:00 UTC, too far back: not used"
+
 # inet: a Linux program on the network through the socket API
 # (tests/linux/inet.c): names from /etc/hosts and DNS, a non-blocking TCP
 # connect and an HTTP reply through poll and epoll, 1 MiB checked byte by

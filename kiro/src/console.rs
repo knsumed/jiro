@@ -11,21 +11,69 @@
 use core::fmt;
 use core::ptr::addr_of_mut;
 
-use kiro::screen::Screen;
+use kiro::memory::PAGE;
+use kiro::screen::{Past, Screen, HEIGHT, WIDTH};
 
-use crate::{sched, serial};
+use crate::{cursor, process, sched, serial};
 
 static mut SCREEN: Option<Screen<'static>> = None;
 /// The row of jsh's input line, while jsh waits for keys.
 static mut PROMPT_ROW: Option<usize> = None;
 static mut REDRAW: bool = false;
+/// How many rows back the screen shows (0: the end, as usual), and then
+/// what the end looks like.
+static mut UP: usize = 0;
+static mut END: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
 
 /// Takes over the screen (which shows the boot log). Call once.
-pub fn init(screen: Screen<'static>) {
+pub fn init(mut screen: Screen<'static>) {
+    let size = core::mem::size_of::<Past>();
+    if let Some(at) = process::frames().alloc_contiguous((size as u64).div_ceil(PAGE)) {
+        // SAFETY: fresh, identity-mapped frames, used only here; all zeros
+        // is an empty one. Called once.
+        screen.keep_past(unsafe {
+            core::ptr::write_bytes(at as *mut u8, 0, size);
+            &mut *(at as *mut Past)
+        });
+    }
     unsafe { *addr_of_mut!(SCREEN) = Some(screen) };
 }
 
+/// The screen to write on: back at the end if it showed older rows.
 pub fn screen() -> &'static mut Screen<'static> {
+    let screen = shown();
+    unsafe {
+        if core::mem::replace(&mut *addr_of_mut!(UP), 0) != 0 {
+            screen.show(&*addr_of_mut!(END));
+            cursor::show();
+        }
+    }
+    screen
+}
+
+/// Shows the rows `by` further back (forward if negative).
+pub fn look_back(by: isize) {
+    let up = unsafe { *addr_of_mut!(UP) };
+    let len = shown().past().map_or(0, |p| p.len());
+    let to = up.saturating_add_signed(by).min(len);
+    if to == up {
+        return;
+    }
+    let screen = screen();
+    if to == 0 {
+        return;
+    }
+    let mut old = [0u16; WIDTH * HEIGHT];
+    screen.view(to, &mut old);
+    unsafe {
+        screen.view(0, &mut *addr_of_mut!(END));
+        *addr_of_mut!(UP) = to;
+    }
+    screen.show(&old);
+    cursor::hide();
+}
+
+fn shown() -> &'static mut Screen<'static> {
     // SAFETY: set once at boot; borrows are short (see the module notes).
     unsafe { (*addr_of_mut!(SCREEN)).as_mut().expect("console::init not called") }
 }

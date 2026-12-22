@@ -279,3 +279,18 @@ fn a_jpeg_scan_naming_a_component_twice_is_damaged() {
     let b = jpeg(8, 8, [1, 1, 1], &[0b0000_0011]);
     assert_eq!(decoded(&b).map(|_| ()), Err(Error::Damaged));
 }
+
+#[test]
+fn a_written_bmp_reads_back() {
+    for (w, h) in [(1, 1), (5, 3), (8, 2)] {
+        let px: Vec<Color> = (0..w * h).map(|i| (i as u32 * 0x01_2345 + 0xFF_0080) & 0xFF_FFFF).collect();
+        let mut file = vec![0xEE; bmp::size(w, h)];
+        bmp::write(&px, w, &mut file);
+        let i = info(&file).unwrap();
+        assert_eq!((i.format, i.w as usize, i.h as usize), (Format::Bmp, w, h));
+        assert_eq!(le32(&file, 2), Ok(file.len() as u32));
+        let mut out = vec![0; w * h];
+        decode(&file, &mut [], &mut out).unwrap();
+        assert_eq!(out, px, "{w}x{h}");
+    }
+}

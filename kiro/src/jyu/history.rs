@@ -1,8 +1,8 @@
 //! Command history: the last 1000 lines, oldest dropped first.
 
 pub const CAPACITY: usize = 1000;
-/// Longest input line: one screen row (80) minus the prompt `jyu> ` and the cursor.
-pub const MAX_LINE: usize = 74;
+/// Longest input line (`History` keeps lengths in a byte).
+pub const MAX_LINE: usize = 255;
 
 pub struct History {
     lines: [[u8; MAX_LINE]; CAPACITY],
@@ -71,6 +71,14 @@ mod tests {
         assert_eq!(h.get(0), Some("1"));
         assert_eq!(h.get(CAPACITY - 1), Some("1000"));
         assert_eq!(h.get(CAPACITY), None);
+    }
+
+    #[test]
+    fn the_longest_line_is_kept_whole() {
+        let mut h = Box::new(History::new());
+        let line = "a".repeat(MAX_LINE);
+        h.push(&line);
+        assert_eq!(h.get(0), Some(&line[..]));
     }
 
     #[test]

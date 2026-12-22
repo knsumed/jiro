@@ -11,6 +11,7 @@ use crate::region::{Region, ZONES};
 use crate::taskbar::{self, Config, Edge, Visibility, EDGES, MAX_SIZE, MIN_SIZE, VISIBILITIES};
 
 pub mod draw;
+pub mod password;
 #[cfg(test)]
 mod tests;
 
@@ -140,6 +141,8 @@ pub struct View<'a> {
     pub muted: bool,
     /// Local time.
     pub now: DateTime,
+    /// The clock from the network: on, and what came of it.
+    pub clock: (bool, &'static str),
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub facts: &'a Facts<'a>,
@@ -161,6 +164,8 @@ pub enum Effect {
     Mute(bool),
     TestSound,
     Region(Region),
+    /// The clock from the network, on or off.
+    Clock(bool),
     Restart,
     ShutDown,
     Start(Name),
@@ -191,6 +196,7 @@ pub enum Hit {
     Test,
     Layout(i32),
     Zone(i32),
+    Clock,
     Restart,
     ShutDown,
     Service(usize),
@@ -200,6 +206,7 @@ pub struct Settings {
     pub section: Section,
     /// A slider held down: `Hit::Size` or `Hit::Volume`.
     sliding: Option<Hit>,
+    pub password: password::Password,
 }
 
 impl Default for Settings {
@@ -210,12 +217,14 @@ impl Default for Settings {
 
 impl Settings {
     pub const fn new() -> Settings {
-        Settings { section: Section::Appearance, sliding: None }
+        Settings { section: Section::Appearance, sliding: None, password: password::Password::new() }
     }
 
     pub fn open(&mut self, s: Section) {
         self.section = s;
         self.sliding = None;
+        // Nothing half typed stays.
+        self.password.done("");
     }
 
     /// A left click at `(x, y)` in the window's content.
@@ -317,6 +326,7 @@ impl Settings {
                 region.zone = (region.zone as i32 + by).rem_euclid(ZONES.len() as i32) as usize;
                 Effect::Region(region)
             }
+            Hit::Clock => Effect::Clock(!v.clock.0),
             Hit::Restart => Effect::Restart,
             Hit::ShutDown => Effect::ShutDown,
             Hit::Service(i) => match v.services[i] {
@@ -438,9 +448,18 @@ pub fn test_button() -> Rect {
     Rect::new(CX, ROWS_Y + 120 + 6, 160, 28)
 }
 
+/// The account page's password field.
+pub fn password_field() -> Rect {
+    Rect::new(CX, ROWS_Y + 72 + 6, 300, 28)
+}
+
 /// A "< value >" selector at the top row `row` of a page.
 pub fn selector(row: i32) -> Rect {
     Rect::new(CX, ROWS_Y + row * 44 + 6, 300, 28)
+}
+
+pub fn clock_toggle() -> Rect {
+    Rect::new(CX, ROWS_Y + 88 + 10, 36, 18)
 }
 
 pub const ARROW_W: i32 = 30;
@@ -492,7 +511,9 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
             }
         }
         Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout),
-        Section::DateTime => arrows(selector(0), x, y).map(Hit::Zone),
+        Section::DateTime => {
+            arrows(selector(0), x, y).map(Hit::Zone).or_else(|| clock_toggle().contains(x, y).then_some(Hit::Clock))
+        }
         Section::Power => first(2, &|i| power_button(i as i32), &|i| if i == 0 { Hit::Restart } else { Hit::ShutDown }),
         Section::Services => first(v.services.len().min(MAX_SERVICES), &service_button, &Hit::Service),
         _ => None,

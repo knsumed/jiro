@@ -23,18 +23,88 @@ pub fn nearest(c: u32, n: usize) -> u8 {
     (0..n).min_by_key(|&i| dist(PALETTE[i])).unwrap_or(0) as u8
 }
 
+/// How many rows that scrolled away `Past` keeps.
+pub const PAST: usize = 1000;
+
+/// The last rows that scrolled off the top of the screen. All zeros is an
+/// empty one.
+pub struct Past {
+    rows: [[u16; WIDTH]; PAST],
+    /// Where the next row goes.
+    next: usize,
+    len: usize,
+}
+
+impl Past {
+    fn push(&mut self, row: impl Iterator<Item = u16>) {
+        for (to, v) in self.rows[self.next].iter_mut().zip(row) {
+            *to = v;
+        }
+        self.next = (self.next + 1) % PAST;
+        self.len = (self.len + 1).min(PAST);
+    }
+
+    /// Row `i`, 0 being the newest.
+    pub fn row(&self, i: usize) -> Option<&[u16; WIDTH]> {
+        (i < self.len).then(|| &self.rows[(self.next + PAST - 1 - i) % PAST])
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
 pub struct Screen<'a> {
     cells: &'a mut [u16],
     row: usize,
     col: usize,
     color: u8,
+    past: Option<&'a mut Past>,
 }
 
 impl<'a> Screen<'a> {
     /// Wraps a buffer of exactly `WIDTH * HEIGHT` cells. Color is white on black.
     pub fn new(cells: &'a mut [u16]) -> Screen<'a> {
         assert!(cells.len() == WIDTH * HEIGHT);
-        Screen { cells, row: 0, col: 0, color: 0x0F }
+        Screen { cells, row: 0, col: 0, color: 0x0F, past: None }
+    }
+
+    /// From now on, rows that scroll away go to `past`.
+    pub fn keep_past(&mut self, past: &'a mut Past) {
+        self.past = Some(past);
+    }
+
+    pub fn past(&mut self) -> Option<&mut Past> {
+        self.past.as_deref_mut()
+    }
+
+    /// Copies the cells, `up` rows further back, to `out` (same size).
+    pub fn view(&self, up: usize, out: &mut [u16]) {
+        for (r, line) in out.chunks_exact_mut(WIDTH).enumerate() {
+            match self.past.as_ref().filter(|_| r < up).and_then(|p| p.row(up - r - 1)) {
+                Some(row) => line.copy_from_slice(row),
+                None => {
+                    for (c, v) in line.iter_mut().enumerate() {
+                        *v = self.get(r.saturating_sub(up) * WIDTH + c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Puts `cells` (same size) on the screen as they are.
+    pub fn show(&mut self, cells: &[u16]) {
+        for (i, &v) in cells.iter().take(self.cells.len()).enumerate() {
+            self.set(i, v);
+        }
     }
 
     /// Copies the cells to `out` (same size).
@@ -108,6 +178,10 @@ impl<'a> Screen<'a> {
     }
 
     fn scroll(&mut self) {
+        if let Some(past) = self.past.take() {
+            past.push((0..WIDTH).map(|i| self.get(i)));
+            self.past = Some(past);
+        }
         for i in 0..WIDTH * (HEIGHT - 1) {
             let v = self.get(i + WIDTH);
             self.set(i, v);
@@ -205,6 +279,36 @@ mod tests {
         }
         assert_eq!(row_text(&cells, 0), "line2");
         assert_eq!(row_text(&cells, HEIGHT - 1), format!("line{}", HEIGHT + 1));
+    }
+
+    #[test]
+    fn rows_that_scroll_away_are_kept() {
+        let mut cells = vec![0u16; WIDTH * HEIGHT];
+        // SAFETY: all zeros is an empty one.
+        let mut past: Box<Past> = unsafe { Box::new_zeroed().assume_init() };
+        let mut s = Screen::new(&mut cells);
+        s.keep_past(&mut past);
+        s.clear();
+        let mut seen = vec![0u16; WIDTH * HEIGHT];
+        s.view(0, &mut seen);
+        assert_eq!(row_text(&seen, 0), "");
+        for i in 0..PAST + HEIGHT + 9 {
+            s.write_str(&format!("line{i}\n"));
+        }
+        // On the screen: from line PAST + 10, then an empty row.
+        s.view(0, &mut seen);
+        assert_eq!(row_text(&seen, 0), format!("line{}", PAST + 10));
+        s.view(3, &mut seen);
+        assert_eq!(row_text(&seen, 0), format!("line{}", PAST + 7));
+        assert_eq!(row_text(&seen, 3), format!("line{}", PAST + 10));
+        assert_eq!(row_text(&seen, HEIGHT - 1), format!("line{}", PAST + 31));
+        s.view(PAST, &mut seen);
+        assert_eq!(row_text(&seen, 0), "line10");
+        assert_eq!(row_text(&seen, HEIGHT - 1), "line34");
+        let past = s.past().unwrap();
+        assert_eq!((past.len(), past.row(PAST)), (PAST, None));
+        past.clear();
+        assert!(past.is_empty() && past.row(0).is_none());
     }
 
     #[test]

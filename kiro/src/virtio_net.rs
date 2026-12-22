@@ -1,7 +1,7 @@
 //! virtio-net, the network card of virtual machines (QEMU, KVM, VirtualBox),
 //! through its legacy I/O ports. Queue 0 receives and queue 1 sends, each
-//! with 32 buffers of 2 KiB in frames, each buffer two descriptors (the
-//! header, then the frame), as legacy devices want them; no interrupts: `netdev` asks for
+//! with up to 128 buffers of 2 KiB in frames, each buffer two descriptors
+//! (the header, then the frame), as legacy devices want them; no interrupts: `netdev` asks for
 //! frames on every timer tick, as for the Intel cards.
 
 use core::ptr::{read_volatile, write_volatile};
@@ -31,7 +31,9 @@ const DRIVER: u8 = 2;
 const DRIVER_OK: u8 = 4;
 const FAILED: u8 = 128;
 
-const N: u16 = 32;
+/// Buffers of a queue: half its descriptors, within these.
+const MIN_N: u16 = 32;
+const MAX_N: u16 = 128;
 const PORTS: u16 = 0x20;
 const BUF: u64 = 2048;
 
@@ -40,24 +42,27 @@ const BUF: u64 = 2048;
 struct Queue {
     mem: u64,
     l: Layout,
+    /// How many buffers, `MIN_N` to `MAX_N`.
+    n: u16,
     bufs: u64,
     used_seen: u16,
     avail_next: u16,
 }
 
 impl Queue {
-    fn new(io: u16, frames: &mut FrameAllocator, n: u16) -> Option<Queue> {
-        unsafe { outw(io + QUEUE_SELECT, n) };
+    fn new(io: u16, frames: &mut FrameAllocator, which: u16) -> Option<Queue> {
+        unsafe { outw(io + QUEUE_SELECT, which) };
         let l = Layout::new(unsafe { inw(io + QUEUE_SIZE) })?;
-        if l.size < 2 * N {
+        let n = (l.size / 2).min(MAX_N);
+        if n < MIN_N {
             return None;
         }
         let mem = zeroed(frames, l.bytes / PAGE)?;
-        let bufs = zeroed(frames, N as u64 * BUF / PAGE)?;
+        let bufs = zeroed(frames, n as u64 * BUF / PAGE)?;
         // The legacy register holds a page number of 32 bits.
         let pfn = u32::try_from(mem / PAGE).ok()?;
         unsafe { outl(io + QUEUE_PFN, pfn) };
-        Some(Queue { mem, l, bufs, used_seen: 0, avail_next: 0 })
+        Some(Queue { mem, l, n, bufs, used_seen: 0, avail_next: 0 })
     }
 
     fn w16(&self, at: u64, v: u16) {
@@ -97,10 +102,10 @@ impl Queue {
         self.w16(self.l.avail_idx(), self.avail_next);
     }
 
-    /// How many buffers the device says it is done with, at most `N`: read
+    /// How many buffers the device says it is done with, at most `n`: read
     /// once, so a device that keeps saying more cannot keep kiro here.
     fn done(&self) -> u16 {
-        let n = virtq::new_used(self.used_seen, self.r16(self.l.used_idx()), self.l.size).min(N);
+        let n = virtq::new_used(self.used_seen, self.r16(self.l.used_idx()), self.l.size).min(self.n);
         // The entries and buffers are read only after the index.
         fence(Ordering::Acquire);
         n
@@ -113,7 +118,7 @@ impl Queue {
         let at = self.l.used_entry(self.used_seen);
         self.used_seen = self.used_seen.wrapping_add(1);
         let (id, len) = (self.r32(at), self.r32(at + 4));
-        (id % 2 == 0 && id < 2 * N as u32).then_some(((id / 2) as u16, len))
+        (id % 2 == 0 && id < 2 * self.n as u32).then_some(((id / 2) as u16, len))
     }
 
     fn buf(&self, i: u16) -> u64 {
@@ -132,7 +137,7 @@ pub struct VirtioNet {
     rx: Queue,
     tx: Queue,
     /// Transmit buffers the device has not given back yet.
-    tx_busy: [bool; N as usize],
+    tx_busy: [bool; MAX_N as usize],
     tx_next: u16,
     mac: [u8; 6],
 }
@@ -165,8 +170,8 @@ impl VirtioNet {
         for (i, b) in mac.iter_mut().enumerate() {
             *b = unsafe { inb(io + CONFIG + i as u16) };
         }
-        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; N as usize], tx_next: 0, mac };
-        for i in 0..N {
+        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; MAX_N as usize], tx_next: 0, mac };
+        for i in 0..card.rx.n {
             card.rx.set_desc(i, (BUF - VIRTIO_NET_HDR as u64) as u32, virtq::WRITE);
             card.rx.offer(i);
         }
@@ -181,7 +186,7 @@ impl VirtioNet {
         self.mac
     }
 
-    /// Hands each frame received since the last call to `f`, at most `N`.
+    /// Hands each frame received since the last call to `f`.
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
         let mut any = false;
         for _ in 0..self.rx.done() {
@@ -221,7 +226,7 @@ impl VirtioNet {
         self.tx.set_desc(i, frame.len() as u32, 0);
         self.tx_busy[i as usize] = true;
         self.tx.offer(i);
-        self.tx_next = (i + 1) % N;
+        self.tx_next = (i + 1) % self.tx.n;
         unsafe { outw(self.io + QUEUE_NOTIFY, 1) };
         true
     }

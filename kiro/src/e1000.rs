@@ -1,9 +1,9 @@
 //! Intel gigabit network cards: the 8254x ("e1000", QEMU's default and
 //! older PCs), the 82574 and I217-I219 ("e1000e", most PCs with an Intel
 //! port since 2013) and the 82576, I210 and I211 ("igb"). All take the same
-//! legacy descriptors: one receive and one transmit ring of 32, with 2 KiB
-//! buffers, in frames; no interrupts: `netdev` asks for frames on every
-//! timer tick.
+//! legacy descriptors: a receive ring of 256 and a transmit ring of 64,
+//! with 2 KiB buffers, in frames; no interrupts: `netdev` asks for frames on
+//! every timer tick, so the receive ring holds all that comes in between.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
@@ -51,7 +51,10 @@ const TCTL_ON: u32 = 1 << 1 | 1 << 3 | 0x10 << 4 | 0x40 << 12;
 const BMCR_AUTONEG: u16 = 1 << 12;
 const BMCR_RESTART: u16 = 1 << 9;
 
-const N: usize = 32;
+/// Descriptors: a page of them to receive (more than a TCP window), and as
+/// many to send as `netdev` sends in one tick.
+const RX_N: usize = 256;
+const TX_N: usize = 64;
 const BUF: usize = 2048;
 /// Descriptor bits.
 const DD: u8 = 1;
@@ -128,9 +131,9 @@ impl E1000 {
         dev.enable_memory_and_dma();
         let regs = mmio::map(frames, phys, 0x20000)?;
         let rx = zeroed(frames, 1)?;
-        let rx_bufs = zeroed(frames, (N * BUF) as u64 / PAGE)?;
+        let rx_bufs = zeroed(frames, (RX_N * BUF) as u64 / PAGE)?;
         let tx = zeroed(frames, 1)?;
-        let tx_bufs = zeroed(frames, (N * BUF) as u64 / PAGE)?;
+        let tx_bufs = zeroed(frames, (TX_N * BUF) as u64 / PAGE)?;
         let (rq, tq) = family.queues();
         let mut card = E1000 { family, regs, rq, tq, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: [0; 6] };
 
@@ -154,13 +157,13 @@ impl E1000 {
             card.wr(MTA + 4 * k, 0);
         }
 
-        for i in 0..N {
+        for i in 0..RX_N {
             let d = Desc { addr: rx_bufs + (i * BUF) as u64, len: 0, a: 0, b: 0, status: 0, errors: 0, special: 0 };
             unsafe { write_volatile(Self::desc(rx, i), d) };
         }
         card.wr(rq + BAL, rx as u32);
         card.wr(rq + BAH, (rx >> 32) as u32);
-        card.wr(rq + LEN, (N * 16) as u32);
+        card.wr(rq + LEN, (RX_N * 16) as u32);
         card.wr(rq + HEAD, 0);
         if family == Family::Igb {
             // 2 KiB buffers, advanced descriptors of one buffer; then the
@@ -168,17 +171,17 @@ impl E1000 {
             card.wr(rq + SRRCTL, 2 | SRRCTL_ADVANCED);
             card.enable(rq + DCTL);
         }
-        card.wr(rq + TAIL, N as u32 - 1);
+        card.wr(rq + TAIL, RX_N as u32 - 1);
         card.wr(RCTL, RCTL_ON);
 
-        for i in 0..N {
+        for i in 0..TX_N {
             // Marked done, so that every slot is free at the start.
             let d = Desc { addr: tx_bufs + (i * BUF) as u64, len: 0, a: 0, b: 0, status: DD, errors: 0, special: 0 };
             unsafe { write_volatile(Self::desc(tx, i), d) };
         }
         card.wr(tq + BAL, tx as u32);
         card.wr(tq + BAH, (tx >> 32) as u32);
-        card.wr(tq + LEN, (N * 16) as u32);
+        card.wr(tq + LEN, (TX_N * 16) as u32);
         card.wr(tq + HEAD, 0);
         card.wr(tq + TAIL, 0);
         if family == Family::Igb {
@@ -249,9 +252,9 @@ impl E1000 {
         self.family.name()
     }
 
-    /// Hands each frame received since the last call to `f`, at most `N`.
+    /// Hands each frame received since the last call to `f`, at most `RX_N`.
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
-        for _ in 0..N {
+        for _ in 0..RX_N {
             let p = Self::desc(self.rx, self.rx_next);
             let buf = self.rx_bufs + (self.rx_next * BUF) as u64;
             let (done, len, ok) = if self.family == Family::Igb {
@@ -277,15 +280,19 @@ impl E1000 {
             // no header buffer).
             unsafe { write_volatile(p, Desc { addr: buf, len: 0, a: 0, b: 0, status: 0, errors: 0, special: 0 }) };
             self.wr(self.rq + TAIL, self.rx_next as u32);
-            self.rx_next = (self.rx_next + 1) % N;
+            self.rx_next = (self.rx_next + 1) % RX_N;
         }
     }
 
     /// Queues one frame; false if the ring is full or it is too long.
     pub fn send(&mut self, frame: &[u8]) -> bool {
         let p = Self::desc(self.tx, self.tx_next);
-        let d = unsafe { read_volatile(p) };
-        if d.status & DD == 0 || frame.len() > BUF || frame.is_empty() {
+        // The slot after this one stays free: with the tail on the head, a
+        // full ring is an empty one to the card, which would then never
+        // send again (with no cable, the ring does fill up).
+        let next = (self.tx_next + 1) % TX_N;
+        let after = unsafe { read_volatile(Self::desc(self.tx, next)) };
+        if after.status & DD == 0 || frame.len() > BUF || frame.is_empty() {
             return false;
         }
         let buf = self.tx_bufs + (self.tx_next * BUF) as u64;
@@ -294,7 +301,7 @@ impl E1000 {
         // The address is kiro's again: what the card wrote back is not used.
         let d = Desc { addr: buf, len: frame.len() as u16, a: 0, b: CMD_EOP | CMD_IFCS | CMD_RS, status: 0, errors: 0, special: 0 };
         unsafe { write_volatile(p, d) };
-        self.tx_next = (self.tx_next + 1) % N;
+        self.tx_next = next;
         self.wr(self.tq + TAIL, self.tx_next as u32);
         true
     }

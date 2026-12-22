@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod account;
+pub mod acpi;
 pub mod appearance;
 pub mod bootinfo;
 pub mod clock;

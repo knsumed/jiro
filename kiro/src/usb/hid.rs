@@ -31,6 +31,7 @@ fn scancode(u: u8) -> u16 {
         0x38 => 0x35,                             // / ?
         0x39 => 0x3A,                             // caps lock
         0x64 => 0x56,                             // < > (ISO, by left Shift)
+        0x46 => 0xE037,                           // print screen
         0x4A => 0xE047,                           // home
         0x4B => 0xE049,                           // page up
         0x4C => 0xE053,                           // delete
@@ -45,8 +46,9 @@ fn scancode(u: u8) -> u16 {
 }
 
 /// Modifier bits of the report's first byte and their make codes.
-const MODIFIERS: [(u8, u16); 6] =
-    [(0x01, 0x1D), (0x02, 0x2A), (0x04, 0x38), (0x10, 0xE01D), (0x20, 0x36), (0x40, 0xE038)];
+const MODIFIERS: [(u8, u16); 8] = [
+    (0x01, 0x1D), (0x02, 0x2A), (0x04, 0x38), (0x08, 0xE05B), (0x10, 0xE01D), (0x20, 0x36), (0x40, 0xE038), (0x80, 0xE05C),
+];
 
 /// Bytes to send for `code` going down (make) or up (break).
 fn push_code(code: u16, down: bool, out: &mut impl FnMut(u8)) {

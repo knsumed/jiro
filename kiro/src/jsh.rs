@@ -163,7 +163,7 @@ struct Options {
 }
 
 /// Longest argument text given to a program.
-pub const MAX_ARGS: usize = 80;
+pub const MAX_ARGS: usize = 255;
 
 /// A program found by `run`: where it is, its checked header, and its
 /// arguments (what followed its name on the line).
@@ -816,9 +816,10 @@ impl Shell {
             ("run" | "go", None, _) => writeln!(out, "\u{1}usage: {} <program>", cmd),
             ("run" | "go", Some(p), _) => match find_program(&self.cwd, p, vol) {
                 Ok(mut program) => {
-                    let args = rest(1);
-                    let n = args.len().min(MAX_ARGS);
-                    program.set_args(&args[..args.floor_char_boundary(n)]);
+                    if !program.set_args(rest(1)) {
+                        let _ = writeln!(out, "\u{1}{}: arguments too long ({} characters at most)", cmd, MAX_ARGS);
+                        return Effect::None;
+                    }
                     return if cmd == "run" { Effect::Run(program) } else { Effect::Go(program) };
                 }
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),

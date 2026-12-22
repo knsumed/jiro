@@ -23,6 +23,8 @@ use crate::sched::{self, SpawnError, StopError};
 use crate::{arch, arch::irq, cursor, disk, hajime, process, serial, sound, ui};
 
 const PROMPT: &str = "jsh> ";
+/// Characters of the input line (and the cursor) on its row.
+const SHOWN: usize = kiro::screen::WIDTH - PROMPT.len();
 /// Keys typed while a program runs, kept for after it.
 const MAX_PENDING: usize = 64;
 
@@ -127,9 +129,13 @@ impl Jyu {
                 }
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
+                let key = self.fg.keys.feed(scancode);
+                if self.locked.is_none() && key.is_some_and(ui::shortcut) {
+                    continue;
+                }
                 // A Wayland window with the keys gets them as they come.
                 let theirs = crate::compositor::scancode(scancode);
-                match self.fg.keys.feed(scancode) {
+                match key {
                     _ if theirs => continue,
                     Some(k) if ui::key(k) => continue,
                     Some(k) => k,
@@ -200,9 +206,10 @@ impl Jyu {
         let screen = console::screen();
         screen.set_position(self.prompt_row, 0);
         screen.write_str(PROMPT);
-        screen.write_str(self.editor.text());
+        let (text, at) = self.editor.shown(SHOWN);
+        screen.write_str(text);
         screen.clear_to_end_of_row();
-        cursor::move_to(self.prompt_row, PROMPT.len() + self.editor.cursor());
+        cursor::move_to(self.prompt_row, PROMPT.len() + at);
         console::prompt_shown(self.prompt_row);
     }
 
@@ -210,7 +217,7 @@ impl Jyu {
     fn end_input_row(&mut self) {
         console::prompt_hidden();
         let screen = console::screen();
-        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.text().len());
+        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(SHOWN).0.len());
         screen.write_str("\n");
     }
 
@@ -242,7 +249,7 @@ impl Jyu {
                 self.end_input_row();
                 serial::write_str("^C\n");
                 let screen = console::screen();
-                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.text().len());
+                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(SHOWN).0.len());
                 screen.write_str("^C\n");
                 self.editor.clear();
                 self.prompt();
@@ -308,8 +315,12 @@ impl Fg {
         hajime::poll();
         ui::poll();
         while let Some(scancode) = irq::next_scancode() {
+            let key = self.keys.feed(scancode);
+            if key.is_some_and(ui::shortcut) {
+                continue;
+            }
             let theirs = crate::compositor::scancode(scancode);
-            match self.keys.feed(scancode) {
+            match key {
                 _ if theirs => {}
                 Some(Key::CtrlC) => self.stopped = true,
                 Some(k) if ui::key(k) => {}
@@ -332,6 +343,9 @@ impl Fg {
                 let screen = console::screen();
                 screen.clear();
                 screen.set_position(0, 0);
+                if let Some(past) = screen.past() {
+                    past.clear();
+                }
             }
             Effect::Run(program) => return self.start(program, false, cwd, (!screen).then_some(out)),
             Effect::Go(program) => return self.start(program, true, cwd, None),
@@ -423,8 +437,12 @@ impl Fg {
             disk::poll();
             ui::poll();
             while let Some(scancode) = irq::next_scancode() {
+                let key = self.keys.feed(scancode);
+                if key.is_some_and(ui::shortcut) {
+                    continue;
+                }
                 let theirs = crate::compositor::scancode(scancode);
-                match self.keys.feed(scancode) {
+                match key {
                     _ if theirs => {}
                     Some(Key::CtrlC) => {
                         // A Linux program that catches SIGINT gets it; a

@@ -51,6 +51,7 @@ impl World {
             volume: 70,
             muted: false,
             now: DateTime { year: 2026, month: 12, day: 16, hour: 14, minute: 32, second: 0 },
+            clock: (true, "set from the network"),
             pictures: &self.pictures,
             services: &self.services,
             facts: &self.facts,
@@ -180,6 +181,7 @@ fn keyboard_time_power_services() {
     s.open(Section::DateTime);
     let Effect::Region(g) = s.click(&w.view(), r.x + 5, r.y + 5) else { panic!() };
     assert_eq!(g.zone_name(), ZONES[ZONES.len() - 1].0);
+    assert_eq!(click(&mut s, &w, clock_toggle()), Effect::Clock(false));
     s.open(Section::Power);
     assert_eq!(click(&mut s, &w, power_button(0)), Effect::Restart);
     assert_eq!(click(&mut s, &w, power_button(1)), Effect::ShutDown);
@@ -187,6 +189,16 @@ fn keyboard_time_power_services() {
     assert_eq!(click(&mut s, &w, service_button(0)), Effect::Stop(Name::new("clock")));
     assert_eq!(click(&mut s, &w, service_button(1)), Effect::Start(Name::new("logger")));
     assert_eq!(click(&mut s, &w, service_button(2)), Effect::None, "no third service");
+}
+
+#[test]
+fn a_password_half_typed_does_not_stay() {
+    let mut s = Settings::new();
+    s.open(Section::Account);
+    s.password.key(crate::keyboard::Key::Char('x'), 0);
+    assert_eq!(s.password.typed(), b"x");
+    s.open(Section::About);
+    assert!(s.password.is_empty());
 }
 
 #[test]
@@ -206,6 +218,9 @@ fn every_page_draws_inside_the_window() {
     let (sw, sh) = (W as usize + 40, H as usize + 40);
     for (sec, _, _) in SECTIONS {
         s.open(sec);
+        for _ in 0..crate::account::MAX_PASSWORD {
+            s.password.key(crate::keyboard::Key::Char('x'), 0);
+        }
         let mut px = vec![0x123456u32; sw * sh];
         let mut c = Canvas::new(&mut px, sw, sh);
         let o = Rect::new(20, 20, W, H);

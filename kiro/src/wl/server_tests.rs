@@ -354,6 +354,10 @@ fn seat_keyboard_and_pointer() {
     assert_eq!(s.fds, vec![FdRef::mem(9, 1)], "the keymap's memfd goes with it");
     s.req(30, wl_seat::REQ_GET_POINTER, &[Arg::NewId(32)], &[]);
     s.take();
+    s.c.new_keymap(&mut s.host);
+    s.read();
+    assert_eq!((s.events.len(), s.fds.len()), (1, 2), "another layout: its keymap");
+    s.take();
     s.c.focus(Some(100));
     s.c.key(30, true, Mods { depressed: 1, locked: 0, changed: true }, 5);
     s.c.pointer_motion(100, 2, 1, 6);

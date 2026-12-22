@@ -192,6 +192,78 @@ fn dhcp_gets_an_address() {
 }
 
 #[test]
+fn dhcp_renews_its_lease() {
+    // `dhcp_msg` gives 86400 seconds; bound at 10 ms.
+    const HALF: u64 = 43_200_000 + 10;
+    let end = 86_400_000 + 10;
+    let renewal = |o: &Out| {
+        let Out::Udp { src, dst, data, .. } = o else { panic!("not UDP: {o:?}") };
+        let opts = dhcp::options(&data[240..]).unwrap();
+        assert_eq!((*src, *dst, &data[12..16], opts.kind, opts.server), (IP, [255; 4], &IP[..], 3, [0; 4]));
+        u32::from_be_bytes(data[4..8].try_into().unwrap())
+    };
+    let mut s = bound();
+    assert!(sent(&mut s, HALF - 1).is_empty());
+    let out = sent(&mut s, HALF);
+    assert_eq!(out.len(), 1);
+    let first = renewal(&out[0]);
+    assert!(sent(&mut s, HALF + 59_000).is_empty());
+    let xid = renewal(&sent(&mut s, HALF + 60_000)[0]);
+    assert_ne!(first, xid);
+    // Another address, or an answer to something else, is not taken.
+    s.receive(&dhcp_msg_with(xid, 5, HOST, GW, DNS), HALF + 60_001);
+    s.receive(&dhcp_msg(first, 5), HALF + 60_001);
+    assert_eq!(sent(&mut s, HALF + 120_000).len(), 1, "still asking");
+    let xid = renewal(&sent(&mut s, HALF + 180_000)[0]);
+    s.receive(&dhcp_msg_with(xid, 5, IP, GW, HOST), HALF + 180_001);
+    assert_eq!(s.config().unwrap().dns, HOST);
+    assert!(sent(&mut s, end + 1000).is_empty(), "a whole lease again");
+
+    // No answer: at the end of the lease the address is given up.
+    let mut s = bound();
+    assert!(!sent(&mut s, end - 1).is_empty());
+    assert!(s.config().is_some());
+    let (kind, xid, _) = dhcp_sent(&sent(&mut s, end)[0]);
+    assert_eq!(kind, 1, "DISCOVER");
+    assert_eq!(s.config(), None);
+
+    // The next network may have another machine at the same address.
+    s.receive(&dhcp_msg(xid, 2), end);
+    sent(&mut s, end);
+    s.receive(&dhcp_msg(xid, 5), end);
+    s.ping(GW, end).unwrap();
+    let out = sent(&mut s, end);
+    assert!(matches!(&out[..], [Out::Arp(_, a)] if a.tpa == GW), "{out:?}");
+
+    // A server that says no: at once.
+    let mut s = bound();
+    let xid = renewal(&sent(&mut s, HALF)[0]);
+    s.receive(&dhcp_msg(xid, 6), HALF + 5);
+    assert_eq!(s.config(), None);
+    assert_eq!(dhcp_sent(&sent(&mut s, HALF + 5)[0]).0, 1);
+}
+
+#[test]
+fn dhcp_leases_for_ever_and_very_short() {
+    let with = |lease: u32| {
+        let mut s = stack();
+        let (_, xid, _) = dhcp_sent(&sent(&mut s, 0)[0]);
+        s.receive(&dhcp_msg(xid, 2), 0);
+        sent(&mut s, 0);
+        let mut m = dhcp_msg(xid, 5)[wire::UDP_DATA..].to_vec();
+        let n = m.len();
+        m[n - 5..n - 1].copy_from_slice(&lease.to_be_bytes());
+        s.receive(&udp_frame(GW_MAC, GW, 67, [255; 4], 68, &m), 0);
+        assert!(s.config().is_some());
+        s
+    };
+    assert!(sent(&mut with(u32::MAX), u64::MAX / 2).is_empty());
+    let mut s = with(0);
+    assert!(sent(&mut s, 29_999).is_empty(), "taken as a minute");
+    assert_eq!((sent(&mut s, 30_000).len(), sent(&mut s, 45_000).len()), (1, 1), "asked twice before the end");
+}
+
+#[test]
 fn dhcp_options_past_the_end_are_dropped() {
     assert!(dhcp::options(&[53, 1, 2, 1, 9, 255, 255]).is_none());
     assert!(dhcp::options(&[53]).is_none());
@@ -490,7 +562,7 @@ const PORT: u16 = 8000;
 const PEER_ISN: u32 = 0xffff_fff0; // wraps soon, on purpose
 
 fn seg(lport: u16, seq: u32, ack: u32, flags: u8, window: u16, data: &[u8]) -> Vec<u8> {
-    let h = TcpHead { sport: PORT, dport: lport, seq, ack, flags, window, mss: 0 };
+    let h = TcpHead { sport: PORT, dport: lport, seq, ack, flags, window, mss: 0, scale: 0 };
     seg_head(&h, data)
 }
 
@@ -522,12 +594,18 @@ struct Conn {
     peer: u32,
 }
 
+/// A connection to a peer that does not scale windows.
 fn open(st: &mut Stack, now: u64) -> Conn {
+    open_scaled(st, now, 0)
+}
+
+/// A connection whose peer answers with a window scale of `scale` - 1.
+fn open_scaled(st: &mut Stack, now: u64, scale: u8) -> Conn {
     let s = st.connect(GW, PORT, now).unwrap();
     let out = tcp_out(st, now);
     assert_eq!(out.len(), 1);
     let syn = out[0].0;
-    assert_eq!((syn.flags, syn.dport, syn.mss, syn.window), (SYN, PORT, 1460, 65535));
+    assert_eq!((syn.flags, syn.dport, syn.mss, syn.window, syn.scale), (SYN, PORT, 1460, 65535, 4));
     assert!(syn.sport >= 49152);
     assert_eq!(st.connected(s, now), Poll::Pending);
     let synack = TcpHead {
@@ -538,6 +616,7 @@ fn open(st: &mut Stack, now: u64) -> Conn {
         flags: SYN | ACK,
         window: 65535,
         mss: 1460,
+        scale,
     };
     st.receive(&seg_head(&synack, &[]), now + 1);
     let out = tcp_out(st, now + 1);
@@ -688,7 +767,7 @@ fn tcp_gives_up_after_six_tries() {
 }
 
 #[test]
-fn tcp_out_of_order_is_dropped_and_acked_again() {
+fn tcp_out_of_order_is_kept_and_acked_again() {
     let mut st = bound();
     let c = open(&mut st, 0);
     st.receive(&seg(c.lport, c.peer.wrapping_add(5), c.seq, ACK, 65535, b"world"), 5);
@@ -697,14 +776,118 @@ fn tcp_out_of_order_is_dropped_and_acked_again() {
     assert_eq!(out[0].0.ack, c.peer, "acknowledged again, unchanged");
     assert_eq!(st.recv(c.s, &mut [0; 16], 5), Poll::Pending);
     st.receive(&seg(c.lport, c.peer, c.seq, ACK, 65535, b"hello"), 6);
-    assert_eq!(tcp_out(&mut st, 6)[0].0.ack, c.peer.wrapping_add(5));
+    assert_eq!(tcp_out(&mut st, 6)[0].0.ack, c.peer.wrapping_add(10), "the gap is filled");
     // A resend that overlaps what we have: only the new part is taken.
-    st.receive(&seg(c.lport, c.peer.wrapping_add(3), c.seq, ACK, 65535, b"lo!!"), 7);
-    assert_eq!(tcp_out(&mut st, 7)[0].0.ack, c.peer.wrapping_add(7));
-    assert_eq!(recv_all(&mut st, c.s, 8), Poll::Ready(Ok(b"hello!!".to_vec())));
+    st.receive(&seg(c.lport, c.peer.wrapping_add(8), c.seq, ACK, 65535, b"ld!!"), 7);
+    assert_eq!(tcp_out(&mut st, 7)[0].0.ack, c.peer.wrapping_add(12));
+    assert_eq!(recv_all(&mut st, c.s, 8), Poll::Ready(Ok(b"helloworld!!".to_vec())));
     // An old duplicate is acknowledged again too.
     st.receive(&seg(c.lport, c.peer, c.seq, ACK, 65535, b"hello"), 9);
-    assert_eq!(tcp_out(&mut st, 9)[0].0.ack, c.peer.wrapping_add(7));
+    assert_eq!(tcp_out(&mut st, 9)[0].0.ack, c.peer.wrapping_add(12));
+}
+
+#[test]
+fn tcp_a_lost_segment_gets_duplicate_acks_at_once() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    let part = |i: u32| seg(c.lport, c.peer.wrapping_add(1460 * i), c.seq, ACK, 65535, &[i as u8; 1460]);
+    // The first of 41 is lost: one ACK per segment, up to what makes the
+    // peer send it again.
+    for i in 1..=2 {
+        st.receive(&part(i), 5);
+    }
+    assert_eq!(tcp_out(&mut st, 5).len(), 2);
+    for i in 3..=40 {
+        st.receive(&part(i), 6);
+    }
+    let acks = tcp_out(&mut st, 6);
+    assert_eq!(acks.len(), 4, "not one per segment: no flood");
+    assert!(acks.iter().all(|(h, d)| h.ack == c.peer && h.window == 65535 && d.is_empty()));
+    // It comes: everything after it was kept, and one ACK says so.
+    st.receive(&part(0), 7);
+    let acks = tcp_out(&mut st, 7);
+    assert_eq!((acks.len(), acks[0].0.ack), (1, c.peer.wrapping_add(41 * 1460)));
+    let Poll::Ready(Ok(got)) = recv_all(&mut st, c.s, 8) else { panic!("no data") };
+    assert_eq!(got.len(), 41 * 1460);
+    assert!(got.iter().enumerate().all(|(k, &b)| b as usize == k / 1460));
+}
+
+/// Segments of a stream in a random order, some twice, some overlapping,
+/// some reaching past the window: every byte arrives once, in its place.
+#[test]
+fn tcp_any_order_gives_the_same_stream() {
+    let mut rng = Rng(9);
+    for _ in 0..30 {
+        let mut st = bound();
+        let c = open_scaled(&mut st, 0, 1);
+        let total = 400_000;
+        let byte = |k: usize| (k * 7 % 251) as u8;
+        let (mut got, mut now) = (0, 10);
+        let mut buf = vec![0u8; 50_000];
+        while got < total {
+            now += 1;
+            // The peer sends around the first byte it has no ACK for.
+            let acked = tcp_out(&mut st, now).last().map_or(got, |(h, _)| h.ack.wrapping_sub(c.peer) as usize);
+            for _ in 0..20 {
+                let from = (acked + rng.below(20) * 700).saturating_sub(rng.below(3) * 500).min(total - 1);
+                let len = (1 + rng.below(1460)).min(total - from);
+                let data: Vec<u8> = (from..from + len).map(byte).collect();
+                st.receive(&seg(c.lport, c.peer.wrapping_add(from as u32), c.seq, ACK, 65535, &data), now);
+            }
+            if rng.below(20) == 0 {
+                if let Poll::Ready(r) = st.recv(c.s, &mut buf, now) {
+                    let n = r.unwrap();
+                    assert!((got..got + n).all(|k| buf[k - got] == byte(k)), "from {got}");
+                    got += n;
+                }
+            }
+        }
+        assert_eq!(got, total);
+    }
+}
+
+/// More gaps than kiro keeps ranges for, and a FIN past a gap.
+#[test]
+fn tcp_gaps_past_the_ranges_and_a_fin_are_sent_again() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    let one = |i: u32, flags: u8| seg(c.lport, c.peer.wrapping_add(i), c.seq, flags, 65535, &[b'a' + i as u8]);
+    for i in [1, 3, 5, 7, 9] {
+        st.receive(&one(i, ACK), 5);
+    }
+    st.receive(&one(2, ACK), 5); // joins 1 and 3
+    st.receive(&one(11, ACK | FIN), 5); // its byte is kept, not its FIN
+    for (i, ack) in [(0, 4), (4, 6), (6, 8), (8, 9), (9, 10), (10, 12)] {
+        st.receive(&one(i, ACK), 6);
+        assert_eq!(tcp_out(&mut st, 6).last().unwrap().0.ack, c.peer.wrapping_add(ack), "after {i}");
+    }
+    assert_eq!(recv_all(&mut st, c.s, 7), Poll::Ready(Ok(b"abcdefghijkl".to_vec())));
+    assert_eq!(st.recv(c.s, &mut [0; 4], 7), Poll::Pending, "not the end yet");
+    st.receive(&one(11, ACK | FIN), 8);
+    assert_eq!(st.recv(c.s, &mut [0; 4], 8), Poll::Ready(Ok(0)));
+}
+
+#[test]
+fn tcp_windows_are_scaled_if_both_sides_do() {
+    let mut st = bound();
+    let c = open_scaled(&mut st, 0, 8); // the peer's windows count for 128
+    st.receive(&seg(c.lport, c.peer, c.seq, ACK, 3, &[1; 1000]), 5);
+    let out = tcp_out(&mut st, 5);
+    assert_eq!(out[0].0.window, ((256 * 1024 - 1000) >> 3) as u16, "all the free room, in units of 8");
+    st.send(c.s, &[2; 1000], 6).unwrap();
+    assert_eq!(tcp_out(&mut st, 6)[0].1.len(), 3 * 128, "no more than the peer's window");
+    // Fill the ring, read half of it: the peer hears of the room at once.
+    let mut seq = c.peer.wrapping_add(1000);
+    for _ in 0..200 {
+        st.receive(&seg(c.lport, seq, c.seq, ACK, 3, &[1; 1460]), 7);
+        if let Some((h, _)) = tcp_out(&mut st, 7).last() {
+            seq = h.ack;
+        }
+    }
+    assert_eq!(seq, c.peer.wrapping_add(256 * 1024));
+    let mut half = vec![0u8; 128 * 1024];
+    assert_eq!(st.recv(c.s, &mut half, 8), Poll::Ready(Ok(128 * 1024)));
+    assert_eq!(tcp_out(&mut st, 8)[0].0.window, (128 * 1024 >> 3) as u16);
 }
 
 #[test]
@@ -713,7 +896,7 @@ fn tcp_window_closes_when_buffer_full() {
     let c = open(&mut st, 0);
     let mut seq = c.peer;
     let mut last = None;
-    for i in 0..46 {
+    for i in 0..181 {
         st.receive(&seg(c.lport, seq, c.seq, ACK, 65535, &[i as u8; 1460]), 10);
         for (h, _) in tcp_out(&mut st, 10) {
             last = Some(h);
@@ -721,7 +904,7 @@ fn tcp_window_closes_when_buffer_full() {
         seq = seq.wrapping_add(1460);
     }
     let h = last.unwrap();
-    assert_eq!((h.ack, h.window), (c.peer.wrapping_add(65536), 0));
+    assert_eq!((h.ack, h.window), (c.peer.wrapping_add(256 * 1024), 0));
     // Nothing else breaks: data still goes out.
     st.send(c.s, b"more", 20).unwrap();
     let out = tcp_out(&mut st, 20);
@@ -897,7 +1080,7 @@ fn udp_and_tcp_checksums_of_known_packets() {
     f[wire::UDP_DATA..wire::UDP_DATA + 5].copy_from_slice(b"jiro!");
     wire::put_udp(&mut f, &r, 1024, 53, 5);
     assert_eq!(&f[40..42], &[0x7b, 0xad]);
-    let h = TcpHead { sport: 49152, dport: 80, seq: 0x0102_0304, ack: 0, flags: SYN, window: 65535, mss: 1460 };
+    let h = TcpHead { sport: 49152, dport: 80, seq: 0x0102_0304, ack: 0, flags: SYN, window: 65535, mss: 1460, scale: 0 };
     let n = wire::put_tcp(&mut f, &r, &h, 0);
     assert_eq!(n, 58);
     assert_eq!(&f[50..52], &[0x51, 0xb7]);
@@ -1081,7 +1264,7 @@ fn a_tiny_peer_mss_is_raised() {
     let mut st = bound();
     let s = st.connect(GW, PORT, 0).unwrap();
     let syn = tcp_out(&mut st, 0)[0].0;
-    let synack = TcpHead { sport: PORT, dport: syn.sport, seq: PEER_ISN, ack: syn.seq.wrapping_add(1), flags: SYN | ACK, window: 65535, mss: 1 };
+    let synack = TcpHead { sport: PORT, dport: syn.sport, seq: PEER_ISN, ack: syn.seq.wrapping_add(1), flags: SYN | ACK, window: 65535, mss: 1, scale: 0 };
     st.receive(&seg_head(&synack, &[]), 1);
     tcp_out(&mut st, 1);
     assert_eq!(st.send(s, &[7u8; 4000], 2), Ok(4000));
@@ -1241,4 +1424,123 @@ fn udp_ports_run_out_and_are_not_reused_by_tcp() {
     assert_eq!(st.udp_open(0), Err(Error::Busy));
     let c = open(&mut st, 0);
     assert!(!ports.contains(&c.lport));
+}
+
+/// The answer of the time server at `src`:`sport` to `q`, with `time`
+/// (NTP seconds) in it.
+fn time_answer(src: Ip, sport: u16, port: u16, q: &[u8], first: u8, stratum: u8, time: u32) -> Vec<u8> {
+    let mut m = vec![0u8; 48];
+    (m[0], m[1]) = (first, stratum);
+    m[24..32].copy_from_slice(&q[40..48]);
+    m[40..44].copy_from_slice(&time.to_be_bytes());
+    udp_frame(GW_MAC, src, sport, IP, port, &m)
+}
+
+/// What the client makes of the datagrams that came.
+fn time_taken(c: &mut ntp::Client, st: &mut Stack, choice: &ntp::Choice, now: u64) -> Option<i64> {
+    let mut b = [0u8; UDP_MAX];
+    let r = st.udp_take(&mut b).unwrap();
+    let (ours, t) = c.answer(choice, st, &r, &b[..r.len], now);
+    assert!(ours);
+    t
+}
+
+#[test]
+fn the_time_comes_from_the_server_asked_only() {
+    let choice = ntp::Choice::parse(b"clock 1\nserver 10.0.2.9 1123\n");
+    let mut c = ntp::Client::new();
+    let mut st = stack();
+    c.step(&choice, &mut st, 0); // no address yet: nothing is asked
+    let mut st = bound();
+    st.receive(&arp_frame(2, HOST_MAC, HOST, IP), 10);
+    c.step(&choice, &mut st, 20);
+    c.step(&choice, &mut st, 20);
+    let out = sent(&mut st, 20);
+    let [Out::Udp { dst, sport, dport, data, .. }] = &out[..] else { panic!("{out:?}") };
+    assert_eq!((*dst, *dport, data.len(), data[0]), (HOST, 1123, 48, 0x23));
+    assert!(data[1..40].iter().all(|&b| b == 0) && data[40..48] != [0; 8]);
+    let now = 3_989_800_000; // 2026
+    let mut wrong = data.clone();
+    wrong[47] ^= 1;
+    for bad in [
+        time_answer(GW, 1123, *sport, data, 0x24, 2, now),
+        time_answer(HOST, 123, *sport, data, 0x24, 2, now),
+        time_answer(HOST, 1123, *sport, &wrong, 0x24, 2, now),
+        time_answer(HOST, 1123, *sport, data, 0x23, 2, now),
+        time_answer(HOST, 1123, *sport, data, 0xe4, 2, now),
+        time_answer(HOST, 1123, *sport, data, 0x24, 0, now),
+        time_answer(HOST, 1123, *sport, data, 0x24, 16, now),
+        time_answer(HOST, 1123, *sport, data, 0x24, 2, 0),
+        udp_frame(HOST_MAC, HOST, 1123, IP, *sport, &[0x24; 47]),
+        udp_frame(HOST_MAC, HOST, 1123, IP, *sport, &[]),
+    ] {
+        st.receive(&bad, 30);
+        assert_eq!(time_taken(&mut c, &mut st, &choice, 30), None);
+    }
+    st.receive(&time_answer(HOST, 1123, *sport, data, 0x24, 2, now), 40);
+    assert_eq!(time_taken(&mut c, &mut st, &choice, 40), Some(1_780_811_200));
+    // Its port is closed, and it asks again a day later.
+    assert!(!st.udp_uses(*sport));
+    c.step(&choice, &mut st, 40 + 86_399_000);
+    assert!(sent(&mut st, 40).is_empty());
+}
+
+#[test]
+fn the_time_is_asked_later_and_later() {
+    let mut choice = ntp::Choice::parse(b"clock 1\nserver 10.0.2.9\n");
+    let mut c = ntp::Client::new();
+    let mut st = bound_no_arp();
+    let mut asked = Vec::new();
+    for s in 0..20_000u64 {
+        let now = 1000 * s;
+        st.receive(&arp_frame(2, HOST_MAC, HOST, IP), now);
+        c.step(&choice, &mut st, now);
+        for o in sent(&mut st, now) {
+            if matches!(o, Out::Udp { dport: 123, .. }) {
+                asked.push(s);
+            }
+        }
+    }
+    let waits: Vec<u64> = asked.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(waits[0] < 30 && waits.windows(2).all(|w| w[1] >= w[0]), "{waits:?}");
+    assert!((3600..3620).contains(waits.last().unwrap()), "{waits:?}");
+    assert!(st.udp_ports.iter().filter(|p| **p != 0).count() <= 1, "no port is left behind");
+    choice.on = false;
+    c.restart(&mut st);
+    assert!(st.udp_ports.iter().all(|p| *p == 0));
+    // Turned off while the name is looked up: the lookup is given back.
+    for _ in 0..10 {
+        c.step(&ntp::Choice::new(), &mut st, 20_000_000);
+        c.restart(&mut st);
+    }
+    assert!(st.lookup("a.test", 20_000_000).is_ok());
+    c.step(&choice, &mut st, u64::MAX);
+    assert!(st.udp_ports.iter().all(|p| *p == 0), "off: nothing is asked");
+}
+
+#[test]
+fn the_clock_does_not_go_far_back() {
+    let now = 1_900_000_000;
+    assert_eq!(ntp::shift(now, now - 5), Some(5));
+    assert_eq!(ntp::shift(now, 0), Some(now), "a flat battery");
+    assert_eq!(ntp::shift(now, now + 14 * 3600), Some(-14 * 3600), "a clock in local time");
+    assert_eq!(ntp::shift(now, now + 86_401), None, "expired certificates would be good again");
+    assert_eq!(ntp::shift(1_577_836_800, 0), None, "2020: before kiro was made");
+}
+
+#[test]
+fn clock_txt_is_read_and_written() {
+    use std::string::String;
+    let c = ntp::Choice::parse(b"");
+    assert_eq!((c.on, c.server()), (true, "time.cloudflare.com"));
+    assert_eq!(ntp::Choice::parse(b"network off\n"), c, "no first line");
+    let c = ntp::Choice::parse(b"clock 1\nnetwork off\nserver ntp.example.org 1123\nmore\n");
+    let mut s = String::new();
+    c.write(&mut s).unwrap();
+    assert_eq!(s, "clock 1\nnetwork off\nserver ntp.example.org 1123\n");
+    assert_eq!(ntp::Choice::parse(s.as_bytes()), c);
+    // A name too long, or cut in the middle of a character: the default.
+    let long = format!("clock 1\nserver {}\n", "a".repeat(65));
+    assert_eq!(ntp::Choice::parse(long.as_bytes()), ntp::Choice::new());
+    assert_eq!(ntp::Choice::parse(b"clock 1\nserver \xc3\n"), ntp::Choice::new());
 }

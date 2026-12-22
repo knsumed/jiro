@@ -5,7 +5,7 @@
 //! out of bounds. Nothing is allocated: the caller gives the pixels and the
 //! scratch space, sized from `info`.
 
-mod bmp;
+pub mod bmp;
 pub(crate) mod inflate;
 mod jpeg;
 mod png;

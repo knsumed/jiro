@@ -58,22 +58,27 @@ pub struct Login {
     wrong: bool,
     wait_until: u64,
     text: bool,
+    /// Something kiro has to say ("" for nothing), until a key.
+    note: &'static str,
 }
 
 impl Login {
+    pub const EMPTY: Login = Login {
+        name: [0; MAX_NAME],
+        name_len: 0,
+        damaged: false,
+        typed: [0; MAX_PASSWORD],
+        len: 0,
+        wrong: false,
+        wait_until: 0,
+        text: false,
+        note: "",
+    };
+
     /// For the account `name`; `None` when the account file is damaged
     /// (no one can log in).
     pub fn new(name: Option<&str>) -> Login {
-        let mut l = Login {
-            name: [0; MAX_NAME],
-            name_len: 0,
-            damaged: name.is_none(),
-            typed: [0; MAX_PASSWORD],
-            len: 0,
-            wrong: false,
-            wait_until: 0,
-            text: false,
-        };
+        let mut l = Login { damaged: name.is_none(), ..Login::EMPTY };
         let n = name.unwrap_or("").as_bytes();
         let n = &n[..n.len().min(MAX_NAME)];
         l.name[..n.len()].copy_from_slice(n);
@@ -112,6 +117,7 @@ impl Login {
         if now < self.wait_until || self.damaged {
             return false;
         }
+        self.note = "";
         match k {
             Key::Enter => return self.len > 0,
             Key::Char(c) if (' '..='~').contains(&c) => {
@@ -143,6 +149,10 @@ impl Login {
         self.clear();
         self.wrong = true;
         self.wait_until = now.saturating_add(WAIT_MS);
+    }
+
+    pub fn say(&mut self, note: &'static str) {
+        self.note = note;
     }
 
     pub fn click(&self, x: i32, y: i32) -> Option<Click> {
@@ -313,7 +323,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     } else if l.wrong {
         "wrong password, try again"
     } else {
-        ""
+        l.note
     };
     c.text(p.x + PAD, p.y + MESSAGE_Y, message, accent(), &a.font);
 

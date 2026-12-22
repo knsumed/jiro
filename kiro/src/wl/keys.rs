@@ -1,7 +1,8 @@
 //! Keyboard scancodes (PS/2 set 1) to Linux key codes, as Wayland clients
-//! get them, with the XKB modifier masks of jiro's keymap (`pc+us`).
+//! get them, with the XKB modifier masks of jiro's keymaps (pc+us...).
 
 use super::server::Mods;
+use crate::keymap::{self, Layout};
 
 pub const SHIFT: u32 = 1;
 pub const LOCK: u32 = 2;
@@ -9,6 +10,8 @@ pub const CONTROL: u32 = 4;
 pub const ALT: u32 = 8;
 pub const NUM: u32 = 16;
 pub const SUPER: u32 = 64;
+/// AltGr (Mod5).
+pub const LEVEL3: u32 = 128;
 
 /// The Linux code of an extended (E0) scancode; 0 if there is none.
 fn extended(sc: u8) -> u32 {
@@ -39,6 +42,8 @@ fn modifier(code: u32) -> u32 {
     match code {
         42 | 54 => SHIFT,
         29 | 97 => CONTROL,
+        // The right one is AltGr, but on the US layout.
+        100 if keymap::current() != Layout::Us => LEVEL3,
         56 | 100 => ALT,
         125 | 126 => SUPER,
         _ => 0,
@@ -98,11 +103,9 @@ impl Keys {
         }
         self.down[word] ^= bit;
         let before = (self.depressed, self.locked);
-        let m = modifier(code);
-        if m != 0 {
+        if modifier(code) != 0 {
             // Either key of a pair holds it.
-            let held = self.held_any(m);
-            self.depressed = if held { self.depressed | m } else { self.depressed & !m };
+            self.depressed = (0..128).filter(|&c| self.is_down(c)).fold(0, |m, c| m | modifier(c));
         }
         if down && code == 58 {
             self.locked ^= LOCK;
@@ -114,8 +117,8 @@ impl Keys {
         Some(Change { code, down, mods })
     }
 
-    fn held_any(&self, m: u32) -> bool {
-        (0..128u32).any(|c| modifier(c) == m && self.down[(c / 64) as usize] & (1 << (c % 64)) != 0)
+    fn is_down(&self, code: u32) -> bool {
+        self.down[(code / 64) as usize] & (1 << (code % 64)) != 0
     }
 
     /// The modifiers now.
@@ -127,7 +130,7 @@ impl Keys {
     pub fn held(&self, out: &mut [u32]) -> usize {
         let mut n = 0;
         for c in 0..256u32 {
-            if n < out.len() && self.down[(c / 64) as usize] & (1 << (c % 64)) != 0 {
+            if n < out.len() && self.is_down(c) {
                 out[n] = c;
                 n += 1;
             }
@@ -161,6 +164,19 @@ mod tests {
         // caps lock locks until pressed again
         assert_eq!(feed(&mut k, &[0x3A, 0xBA]).iter().map(|e| e.3).collect::<Vec<_>>(), vec![LOCK, LOCK]);
         assert_eq!(feed(&mut k, &[0x3A]).iter().map(|e| e.3).collect::<Vec<_>>(), vec![0]);
+    }
+
+    #[test]
+    fn right_alt_follows_the_layout() {
+        let mut k = Keys::new();
+        for (layout, _, _) in keymap::LAYOUTS {
+            keymap::set_current(layout);
+            let m = if layout == Layout::Us { ALT } else { LEVEL3 };
+            assert_eq!(feed(&mut k, &[0xE0, 0x38, 0x38]).iter().map(|e| e.2).collect::<Vec<_>>(), vec![m, m | ALT]);
+            // Let go of after a change of layout: nothing stays held.
+            keymap::set_current(Layout::Us);
+            assert_eq!(feed(&mut k, &[0xE0, 0xB8, 0xB8]).last().unwrap().2, 0);
+        }
     }
 
     #[test]

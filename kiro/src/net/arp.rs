@@ -35,6 +35,10 @@ pub enum Find {
 }
 
 impl Cache {
+    pub fn forget(&mut self) {
+        self.e.iter_mut().for_each(|e| e.state = FREE);
+    }
+
     pub fn find(&mut self, ip: Ip, now: u64) -> Find {
         if let Some(e) = self.e.iter_mut().find(|e| e.state != FREE && e.ip == ip) {
             e.used = now;

@@ -65,6 +65,9 @@ pub const MAX_TABS: usize = 8;
 /// Style sheets loaded per page, and their size.
 const MAX_SHEETS: usize = 8;
 const MAX_SHEET: usize = 512 << 10;
+/// Style sheets kept for the next pages, and their bytes in all.
+const KEPT_SHEETS: usize = 32;
+const KEPT_BYTES: usize = 4 << 20;
 const MAX_REDIRECTS: usize = 8;
 /// What the wheel and the arrows scroll by.
 const STEP: i32 = 60;
@@ -144,6 +147,9 @@ pub struct Browser {
     pub today: Today,
     pub recent: Vec<(String, String)>,
     pub allowed: Vec<String>,
+    /// Style sheets already loaded (address, text), oldest first: the pages
+    /// of a site share them. Reloading forgets them.
+    sheets: Vec<(String, String)>,
 }
 
 impl Browser {
@@ -164,6 +170,7 @@ impl Browser {
             today: Today::default(),
             recent: Vec::new(),
             allowed: Vec::new(),
+            sheets: Vec::new(),
         }
     }
 
@@ -310,6 +317,10 @@ impl Browser {
         if let Some(rest) = address.strip_prefix("about:") {
             return self.about_doc(host, rest, width);
         }
+        if address.starts_with('/') {
+            // A jiro file as the address row and the history name it.
+            return self.file_doc(host, address, width);
+        }
         let Some(mut u) = Url::parse(address) else {
             return self.own_doc(address, &pages::error(self.accent, "bad address", "tabi cannot read this address.", address), width);
         };
@@ -365,9 +376,18 @@ impl Browser {
                         continue;
                     }
                     fetched += 1;
+                    let key = su.without_tracking().without_fragment().to_string();
+                    if let Some((_, text)) = self.sheets.iter().find(|s| s.0 == key) {
+                        sheets.push(css::parse_sheet(text));
+                        continue;
+                    }
                     if let Ok((_, r)) = self.get(host, su, "GET", None, Kind::Stylesheet, &u.host) {
                         if r.status == 200 && r.body.len() <= MAX_SHEET {
-                            sheets.push(css::parse_sheet(&String::from_utf8_lossy(&r.body)));
+                            let text = String::from_utf8_lossy(&r.body).into_owned();
+                            sheets.push(css::parse_sheet(&text));
+                            if !r.header("cache-control").is_some_and(|v| v.to_ascii_lowercase().contains("no-store")) {
+                                self.keep_sheet(key, text);
+                            }
                         }
                     }
                 }
@@ -391,6 +411,13 @@ impl Browser {
         host.log(&format!("tabi: loaded {} {} {} blocked={}", u, resp.status, resp.body.len(), blocked));
         let status = format!("done · {} blocked{}", blocked, if page.truncated { " · the page was too long, its end is not shown" } else { "" });
         Doc { address: u.to_string(), url: Some(u), dom, page, stats, secure: true, title, status, styles }
+    }
+
+    fn keep_sheet(&mut self, address: String, text: String) {
+        self.sheets.push((address, text));
+        while self.sheets.len() > KEPT_SHEETS || self.sheets.iter().map(|s| s.1.len()).sum::<usize>() > KEPT_BYTES {
+            self.sheets.remove(0);
+        }
     }
 
     /// One request, following redirects: the final URL and its answer, or
@@ -558,6 +585,12 @@ impl Browser {
     /// A jiro file: html files as pages, others as text.
     fn file_doc(&mut self, host: &mut dyn Host, path: &str, width: i32) -> Doc {
         let Some(bytes) = host.read(path) else {
+            let path = path.trim_end_matches('/');
+            let mut files = host.list(path);
+            if !files.is_empty() || path == DOWNLOADS {
+                files.sort();
+                return self.own_doc(path, &pages::folder(self.accent, path, &files), width);
+            }
             return self.own_doc(path, &pages::error(self.accent, "no such file", "There is no file at this address.", path), width);
         };
         let html_text = if path.ends_with(".html") || path.ends_with(".htm") {
@@ -624,6 +657,7 @@ impl Browser {
     pub fn reload(&mut self, host: &mut dyn Host) -> Action {
         let Some(a) = self.doc().map(|d| d.address.clone()) else { return Action::Nothing };
         let keep = self.tab().scroll;
+        self.sheets.clear();
         self.open(host, &a, false);
         let max = self.max_scroll();
         self.tab_mut().scroll = keep.min(max);

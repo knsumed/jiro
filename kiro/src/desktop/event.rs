@@ -47,6 +47,8 @@ pub fn key_code(k: Key) -> u64 {
         Key::End => 0x105,
         Key::PageUp => 0x106,
         Key::PageDown => 0x107,
+        // The desktop's own.
+        Key::PrintScreen | Key::AltTab(_) | Key::Lock => 0,
     }
 }
 

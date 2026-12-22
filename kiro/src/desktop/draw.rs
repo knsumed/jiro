@@ -369,9 +369,15 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         c.text(x0 + 20, r.y + 7, "/", DIM, &a.font);
         c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     }
-    // Footer: restart and shut down, as plain links.
+    // Footer: lock, restart and shut down, as plain links.
     let f = menu.footer();
     c.fill(Rect::new(m.x, f.y, m.w - 1, 1), DARK_LINE);
+    let lock = menu.lock_button();
+    let on = hover == Some(Row::Lock) && d.can_lock;
+    if on {
+        c.fill(lock, ROW_HOVER);
+    }
+    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { GREY } else if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     let [restart, shut] = menu.footer_buttons();
     for (r, label, icon, row) in [(restart, "restart", &a.restart, Row::Restart), (shut, "shut down", &a.shutdown, Row::ShutDown)] {
         let on = hover == Some(row);

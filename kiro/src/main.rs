@@ -25,6 +25,7 @@ mod term;
 mod rtc;
 mod ui;
 mod mmio;
+mod power;
 mod xhci;
 mod media;
 mod rng;
@@ -166,6 +167,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
     }
     process::init(frames, tables);
+    if !power::init(process::frames(), extra.rsdp) {
+        let _ = writeln!(log, "power: no ACPI, it may not turn off");
+    }
     // USB first: its disks are disks too.
     let usb = xhci::init(process::frames(), regions);
     let disks = block::detect(process::frames(), regions);
@@ -363,7 +367,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
 /// The account file: `None` if there is none, `Some(Err)` if it cannot be
 /// read or is damaged (no one gets in then).
-fn read_account(installed: bool) -> Option<Result<kiro::account::Account, kiro::account::Damaged>> {
+pub(crate) fn read_account(installed: bool) -> Option<Result<kiro::account::Account, kiro::account::Damaged>> {
     let mut buf = [0u8; kiro::account::FILE_MAX + 1];
     match disk::files().read(kiro::account::PATH, 0, &mut buf) {
         Err(jfs::Error::NotFound) => kiro::account::when_missing(installed),

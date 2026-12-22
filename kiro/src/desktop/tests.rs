@@ -328,6 +328,52 @@ fn menu_rows() {
     click(&mut d, bx, by, 0);
     let (x, y) = centre(footer_buttons()[0]);
     assert_eq!(click(&mut d, x, y, 0), Action::Restart);
+    // Lock: only with an account, whose password opens it again.
+    click(&mut d, bx, by, 0);
+    let lock = d0().menu().lock_button();
+    assert!(lock.intersect(footer_buttons()[0]).is_empty());
+    let (x, y) = centre(lock);
+    assert_eq!(click(&mut d, x, y, 0), Action::None);
+    d.can_lock = true;
+    assert_eq!(click(&mut d, x, y, 0), Action::Lock);
+}
+
+#[test]
+fn a_window_that_loses_the_focus_is_drawn_again() {
+    let mut d = full();
+    let a = d.add(Owner::Jyu, Kind::Jyu, "jyu", 400, 300).unwrap();
+    d.take_damage();
+    let b = d.add(Owner::Task(1), Kind::App, "b", 200, 100).unwrap();
+    let title = d.get(a).unwrap().title_bar();
+    assert_eq!(d.take_damage().intersect(title), title);
+    d.minimize(b);
+    assert_eq!(d.take_damage().intersect(title), title, "and when it gets it back");
+    assert_eq!(d.take_damage(), Rect::EMPTY);
+}
+
+#[test]
+fn alt_tab_goes_round_the_windows() {
+    let mut d = full();
+    d.next_window(1);
+    assert_eq!(d.focused(), None, "no window at all");
+    let [a, b, c, e] = [0, 1, 2, 3].map(|i| d.add(Owner::Task(i), Kind::App, "w", 200, 100).unwrap());
+    // One Tab at a time, Alt let go: the last two.
+    d.next_window(1);
+    assert_eq!(d.focused(), Some(c));
+    d.next_window(1);
+    assert_eq!(d.focused(), Some(e));
+    // Alt held: every window, the minimized one last, and round.
+    d.minimize(b);
+    let mut seen = [0; 5];
+    for (i, s) in seen.iter_mut().enumerate() {
+        d.next_window(i + 1);
+        *s = d.focused().unwrap();
+    }
+    assert_eq!(seen, [c, a, b, e, c]);
+    // All minimized: the one that was on top comes back.
+    d.minimize_all();
+    d.next_window(1);
+    assert_eq!(d.focused(), Some(c));
 }
 
 #[test]

@@ -1,0 +1,40 @@
+//! Print Screen: the screen as a picture in the user's pictures.
+
+use core::fmt::Write;
+
+use kiro::appearance::PICTURES;
+use kiro::image::bmp;
+use kiro::settings::draw::Buf;
+
+use super::prefs::Frames;
+use crate::console::ProgramOut;
+use crate::{disk, fb, rtc};
+
+// shortcut: BMP (3 bytes a pixel), until kiro has a deflate encoder for PNG
+pub fn take() {
+    let now = rtc::now();
+    let mut path = Buf::<64>::new();
+    let _ = write!(
+        path,
+        "{}/screen-{:04}-{:02}-{:02}-{:02}{:02}{:02}.bmp",
+        PICTURES, now.year, now.month, now.day, now.hour, now.minute, now.second
+    );
+    let _ = match save(path.as_str()) {
+        Ok(()) => writeln!(ProgramOut, "screenshot: {}", path.as_str()),
+        Err(why) => writeln!(ProgramOut, "screenshot: not saved: {}", why),
+    };
+}
+
+fn save(path: &str) -> Result<(), &'static str> {
+    // The back buffer: all of the screen but the pointer.
+    let back = fb::back();
+    let (w, h) = (back.w as usize, back.h as usize);
+    let n = bmp::size(w, h);
+    let file = Frames::take(n as u64).ok_or("not enough memory")?;
+    let out = file.bytes(n);
+    bmp::write(back.pixels(), w, out);
+    disk::files().write(path, out).map_err(|e| match e {
+        jfs::Error::DiskFull => "the disk is full",
+        _ => "the disk said no",
+    })
+}

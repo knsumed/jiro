@@ -166,7 +166,7 @@ pub(crate) fn days(y: i64, m: i64, d: i64) -> i64 {
 }
 
 /// The date `n` days after 1970-01-01.
-fn date(n: i64) -> (i64, i64, i64) {
+pub(crate) fn date(n: i64) -> (i64, i64, i64) {
     let z = n + 719468;
     let era = z.div_euclid(146097);
     let doe = z - era * 146097;

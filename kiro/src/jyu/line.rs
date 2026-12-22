@@ -132,6 +132,14 @@ impl LineEditor {
         self.cursor
     }
 
+    /// The part of the line that a row of `width` characters shows, and
+    /// where the cursor is in it. A longer line moves by half rows, so text
+    /// shows around the cursor.
+    pub fn shown(&self, width: usize) -> (&str, usize) {
+        let from = (self.cursor + 1).saturating_sub(width).div_ceil(width / 2) * (width / 2);
+        (&self.text()[from..self.len.min(from + width)], self.cursor - from)
+    }
+
     /// Empties the line after a submit or a cancel.
     pub fn clear(&mut self) {
         self.len = 0;
@@ -200,6 +208,23 @@ mod tests {
         assert_eq!(e.handle(Char('b'), &h), Action::None);
         e.insert_str("xyz");
         assert_eq!(e.text(), "a".repeat(MAX_LINE));
+    }
+
+    #[test]
+    fn a_long_line_scrolls_in_its_row() {
+        let h = hist(&[]);
+        let mut e = LineEditor::new();
+        typed(&mut e, &h, "012345678");
+        assert_eq!(e.shown(10), ("012345678", 9));
+        typed(&mut e, &h, "9ab");
+        assert_eq!(e.shown(10), ("56789ab", 7));
+        for at in (0..12).rev() {
+            e.handle(Left, &h);
+            let (text, cursor) = e.shown(10);
+            assert!(text.len() <= 10);
+            assert_eq!(&text[cursor..cursor + 1], &e.text()[at..at + 1]);
+        }
+        assert_eq!(e.shown(10), ("0123456789", 0));
     }
 
     #[test]

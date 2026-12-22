@@ -16,7 +16,7 @@ pub mod io;
 mod mapped;
 pub mod mem;
 pub mod memfd;
-mod misc;
+pub mod misc;
 mod netconf;
 mod opens;
 mod pipe;
@@ -162,7 +162,7 @@ fn result(r: Result<i64, i64>) -> i64 {
 /// Loads a Linux program in a new address space, with the arguments jsh
 /// gave it.
 pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadError> {
-    let mut args: [&[u8]; 64] = [b""; 64];
+    let mut args: [&[u8]; kiro::jsh::MAX_ARGS / 2 + 2] = [b""; kiro::jsh::MAX_ARGS / 2 + 2];
     args[0] = program.name().as_bytes();
     let mut argc = 1;
     for a in program.args().split(' ').filter(|a| !a.is_empty()) {

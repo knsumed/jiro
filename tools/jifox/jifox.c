@@ -1,7 +1,8 @@
 /* jifox: starts Firefox (from /usr/lib/firefox) the jiro way. MIT.
  *
  * The profile lives in /tmp/jifox: what you browse is forgotten when jiro
- * stops (jiro empties /tmp at start). Firefox's own sandbox needs Linux
+ * stops (jiro empties /tmp at start); downloads go to /jiro/home/downloads
+ * (policies.json) and stay. Firefox's own sandbox needs Linux
  * namespaces and seccomp, which jiro has not: kiro keeps programs apart. */
 #include <errno.h>
 #include <stdio.h>

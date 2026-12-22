@@ -136,7 +136,7 @@ pub fn results(accent: u32, query: &str, found: &[Found]) -> String {
             "<div class=result><span class=tag>file</span> <span class=dim>{}</span><br>\
 <a href=\"{}\">{}</a><br><span class=dim>&ldquo;{}&rdquo;</span></div>",
             escape(&f.path),
-            escape(&f.path),
+            escape(&crate::url::encode_path(&f.path)),
             escape(f.path.rsplit('/').next().unwrap_or(&f.path)),
             escape(&f.line)
         ));
@@ -172,6 +172,21 @@ pub fn saved(accent: u32, path: &str, from: &str, bytes: usize) -> String {
         escape(path),
         escape(from)
     ));
+    s.push_str(FOOT);
+    s
+}
+
+/// The files below `folder` (full paths, in `files`).
+pub fn folder(accent: u32, folder: &str, files: &[String]) -> String {
+    let mut s = head(folder, accent);
+    s.push_str(&format!("<h1>{}</h1>", escape(folder)));
+    if files.is_empty() {
+        s.push_str("<p class=dim>nothing here yet</p>");
+    }
+    for f in files {
+        let name = f.strip_prefix(folder).map_or(f.as_str(), |n| n.trim_start_matches('/'));
+        s.push_str(&format!("<p><a href=\"{}\">{}</a></p>", escape(&crate::url::encode_path(f)), escape(name)));
+    }
     s.push_str(FOOT);
     s
 }

@@ -20,11 +20,12 @@ mod arp;
 mod dhcp;
 mod dns;
 mod ip;
+pub mod ntp;
 mod tcp;
 mod udp;
 pub mod wire;
 
-pub use tcp::{Buffer, Info, BUF as TCP_BUF};
+pub use tcp::{Buffer, Info, BUF as TCP_BUF, RCV_SIZE as TCP_RCV, SND_SIZE as TCP_SND};
 pub use udp::{Received, MAX as UDP_MAX};
 
 #[cfg(test)]

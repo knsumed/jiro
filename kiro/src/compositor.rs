@@ -11,6 +11,7 @@
 use core::ptr::addr_of_mut;
 
 use kiro::gfx::Rect;
+use kiro::keymap::{self, LAYOUTS};
 use kiro::linux::fds::Fd;
 use kiro::memory::PAGE;
 use kiro::wl::keys::Keys;
@@ -28,8 +29,16 @@ const MAX_CLIENTS: usize = 8;
 /// Frame callbacks are answered at most this often: as often as the
 /// desktop is drawn (`ui`'s FRAME_MS).
 const FRAME_MS: u64 = 30;
-/// jiro's keymap (XKB text, US layout, made by xkbcomp).
-const KEYMAP: &str = "/jiro/system/xkb/us.xkb";
+/// The keymaps (XKB text, made by tools/make-keymaps.sh): the part all
+/// layouts share, then the layout's symbols. By `keymap::LAYOUTS`.
+const KEYS: &str = "/jiro/system/xkb/keys.xkb";
+const SYMBOLS: [&str; LAYOUTS.len()] = [
+    "/jiro/system/xkb/us.xkb",
+    "/jiro/system/xkb/uk.xkb",
+    "/jiro/system/xkb/fr.xkb",
+    "/jiro/system/xkb/de.xkb",
+    "/jiro/system/xkb/es.xkb",
+];
 const KEYMAP_MAX: u32 = 1 << 20;
 
 #[derive(Clone, Copy)]
@@ -48,9 +57,11 @@ const NO_CONN: Conn = Conn { used: false, sock: 0, gen: 0, task: 0, frames: 0 };
 struct State {
     conns: [Conn; MAX_CLIENTS],
     keys: Keys,
-    /// The keymap memfd and its size (NUL included), kept for good.
-    keymap: Option<(u8, u16, u32)>,
-    keymap_tried: bool,
+    /// Each layout's keymap memfd and its size (NUL included), made when
+    /// first asked for and kept for good.
+    keymaps: [Option<(u8, u16, u32)>; LAYOUTS.len()],
+    /// The layout the clients have.
+    layout: usize,
     last_tick: u64,
     /// The desktop window with the keys, if it is a client's.
     focus: Option<u32>,
@@ -83,8 +94,8 @@ const NO_SHOW: Show = Show { win: 0, copied: false, later: 0, w: 0, h: 0, layers
 static mut STATE: State = State {
     conns: [NO_CONN; MAX_CLIENTS],
     keys: Keys::new(),
-    keymap: None,
-    keymap_tried: false,
+    keymaps: [None; LAYOUTS.len()],
+    layout: 0,
     last_tick: 0,
     focus: None,
     shows: [NO_SHOW; MAX_SHOWS],
@@ -175,11 +186,12 @@ impl Host for Kiro {
 
     fn keymap(&mut self) -> Option<(FdRef, u32)> {
         let st = state();
-        if !st.keymap_tried {
-            st.keymap_tried = true;
-            st.keymap = load_keymap();
+        let i = layout();
+        if st.keymaps[i].is_none() {
+            // Without its file: US, as before layouts.
+            st.keymaps[i] = load_keymap(SYMBOLS[i]).or_else(|| load_keymap(SYMBOLS[0]));
         }
-        st.keymap.map(|(id, gen, size)| (FdRef::mem(id, gen), size))
+        st.keymaps[i].map(|(id, gen, size)| (FdRef::mem(id, gen), size))
     }
 
     fn screen(&self) -> (i32, i32) {
@@ -187,19 +199,35 @@ impl Host for Kiro {
     }
 }
 
-/// The keymap file in a sealed memfd (clients map it read-only).
-fn load_keymap() -> Option<(u8, u16, u32)> {
+/// The layout the keyboard types with, in `LAYOUTS`.
+fn layout() -> usize {
+    let l = keymap::current();
+    LAYOUTS.iter().position(|x| x.0 == l).unwrap_or(0)
+}
+
+/// A keymap in a sealed memfd (clients map it read-only).
+fn load_keymap(symbols: &str) -> Option<(u8, u16, u32)> {
     let files = disk::files();
-    let size = files.size(KEYMAP).filter(|&s| s > 0 && s < KEYMAP_MAX)?;
+    let mut size = 0;
+    for path in [KEYS, symbols] {
+        size += files.size(path).filter(|&s| s > 0 && s < KEYMAP_MAX)?;
+    }
     let (id, gen) = memfd::new(size as u64 + 1).ok()?;
     let mut buf = [0u8; 512];
-    let mut at = 0;
-    while at < size {
-        let n = files.read(KEYMAP, at, &mut buf).ok().filter(|&n| n > 0)?;
-        if memfd::copy(id, gen, at as u64, &mut buf[..n], true) < n {
-            return None;
+    let mut to = 0;
+    for path in [KEYS, symbols] {
+        let mut at = 0;
+        loop {
+            let n = files.read(path, at, &mut buf).ok()?;
+            if n == 0 {
+                break;
+            }
+            if memfd::copy(id, gen, to as u64, &mut buf[..n], true) < n {
+                return None;
+            }
+            at += n as u32;
+            to += n as u32;
         }
-        at += n as u32;
     }
     // The NUL at the end (the size counts it).
     memfd::copy(id, gen, size as u64, &mut [0], true);
@@ -306,6 +334,12 @@ fn owner(win: u32) -> Option<u8> {
 /// out.
 pub fn poll(now: u64) {
     let st = state();
+    if st.layout != layout() {
+        st.layout = layout();
+        for k in st.conns.iter().filter(|c| c.used) {
+            client(k).new_keymap(&mut Kiro { task: k.task });
+        }
+    }
     if now >= st.last_tick + FRAME_MS {
         st.last_tick = now;
         for s in st.shows.iter_mut().filter(|s| s.win != 0) {

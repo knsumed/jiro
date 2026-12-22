@@ -237,6 +237,7 @@ pub const MENU_H: i32 = 1 + MENU_HEADER_H + 1 + APPS_H + PLACES_H + 1 + MENU_FOO
 pub enum Row {
     App(usize),
     Place(usize),
+    Lock,
     Restart,
     ShutDown,
 }
@@ -273,10 +274,17 @@ impl Menu {
         [restart, shut]
     }
 
+    /// "lock", on the left of the footer.
+    pub fn lock_button(&self) -> Rect {
+        let f = self.footer();
+        Rect::new(f.x + 4, f.y + 12, 12 + 4 * 8 + 12, 28)
+    }
+
     pub fn row_rect(&self, row: Row) -> Rect {
         match row {
             Row::App(i) => self.app_row(i),
             Row::Place(i) => self.place_row(i),
+            Row::Lock => self.lock_button(),
             Row::Restart => self.footer_buttons()[0],
             Row::ShutDown => self.footer_buttons()[1],
         }
@@ -284,7 +292,7 @@ impl Menu {
 
     pub fn row_at(&self, x: i32, y: i32) -> Option<Row> {
         let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place));
-        rows.chain([Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
+        rows.chain([Row::Lock, Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
     }
 }
 
@@ -423,6 +431,8 @@ pub enum Action {
     /// The close button: the owner decides (`remove` takes the window away).
     Close(u32),
     Open(Item),
+    /// The login screen, until the password is given.
+    Lock,
     Restart,
     ShutDown,
     /// The taskbar's settings changed: save them.
@@ -465,6 +475,10 @@ pub struct Desktop {
     sliding: bool,
     /// The launcher under the pointer.
     pub hover_launcher: Option<usize>,
+    /// There is an account, so a password to lock the screen with.
+    pub can_lock: bool,
+    /// The window drawn with the focus.
+    lit: Option<u32>,
 }
 
 impl Default for Desktop {
@@ -495,11 +509,22 @@ impl Desktop {
             moving: None,
             sliding: false,
             hover_launcher: None,
+            can_lock: false,
+            lit: None,
         }
     }
 
     /// What needs drawing again since the last call.
     pub fn take_damage(&mut self) -> Rect {
+        // The title and the cursor show which window has the keys.
+        let focused = self.focused();
+        if focused != self.lit {
+            for id in [core::mem::replace(&mut self.lit, focused), focused].into_iter().flatten() {
+                if let Some(area) = self.get(id).filter(|w| !w.minimized).map(|w| w.area()) {
+                    self.damage(area);
+                }
+            }
+        }
         core::mem::replace(&mut self.damage, Rect::EMPTY)
     }
 
@@ -719,6 +744,25 @@ impl Desktop {
         self.order[self.count - 1] = slot;
         self.damage(self.windows[slot].unwrap().area());
         self.damage_bar();
+    }
+
+    /// Alt+Tab, `n` being the Tabs since Alt went down: the window before
+    /// this one, then the one before that, and so on; the minimized last.
+    pub fn next_window(&mut self, n: usize) {
+        let mut ids = [0; MAX_WINDOWS];
+        let mut len = 0;
+        for minimized in [false, true] {
+            for w in self.order[..self.count].iter().rev().map(|&s| self.windows[s].as_ref().unwrap()) {
+                if w.minimized == minimized {
+                    ids[len] = w.id;
+                    len += 1;
+                }
+            }
+        }
+        let n = if self.focused().is_some() { n } else { 0 };
+        if len > 0 {
+            self.raise(ids[n.min(len - 1)]);
+        }
     }
 
     pub fn minimize(&mut self, id: u32) {
@@ -948,6 +992,7 @@ impl Desktop {
                 let action = match m.row_at(x, y) {
                     Some(Row::App(i)) if !APPS[i].0.later() => Action::Open(APPS[i].0),
                     Some(Row::Place(i)) => Action::Open(PLACES[i].0),
+                    Some(Row::Lock) if self.can_lock => Action::Lock,
                     Some(Row::Restart) => Action::Restart,
                     Some(Row::ShutDown) => Action::ShutDown,
                     _ => return Action::None,

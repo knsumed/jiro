@@ -451,3 +451,71 @@ fn downloads_never_overwrite_and_pages_stay_text() {
     assert!(h.files.iter().filter(|(p, _)| p.contains("/downloads/a")).all(|(_, d)| d == b"old"));
     assert!(texts(b.doc().unwrap()).contains("too many files"));
 }
+
+#[test]
+fn the_menu_shows_the_downloads() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    b.open(&mut h, "about:start", true);
+    let downloads = |b: &mut Browser, h: &mut Fake| {
+        let l = b.layout();
+        b.click(h, l.menu.x + 5, l.menu.y + 5);
+        let r = l.popup(Popup::Menu);
+        b.click(h, r.x + 20, r.y + chrome::POPUP_PAD + 2 * chrome::MENU_ROW + 5);
+        texts(b.doc().unwrap())
+    };
+    assert!(downloads(&mut b, &mut h).contains("nothing here yet"));
+    for name in ["a <b>.txt", "100%25 #1?.txt", "more/c.txt"] {
+        h.files.insert(format!("{}/{}", DOWNLOADS, name), format!("I am {}", name).into_bytes());
+    }
+    let t = downloads(&mut b, &mut h);
+    assert!(t.contains("a <b>.txt") && t.contains("more/c.txt"), "{t}");
+    // Each link opens its file, whatever its name.
+    let links: Vec<String> = {
+        let d = &b.doc().unwrap().dom;
+        d.elements_named("a").into_iter().filter_map(|n| d.attr(n, "href").map(String::from)).filter(|a| a.starts_with(DOWNLOADS)).collect()
+    };
+    assert_eq!(links.len(), 3);
+    for (link, name) in links.iter().zip(["100%25 #1?.txt", "a <b>.txt", "more/c.txt"]) {
+        downloads(&mut b, &mut h);
+        b.follow(&mut h, link);
+        let t = texts(b.doc().unwrap());
+        assert!(t.contains(&format!("I am {}", name)), "{link}: {t}");
+        b.reload(&mut h);
+        assert_eq!(texts(b.doc().unwrap()), t, "reloaded");
+        b.back(&mut h);
+        assert!(texts(b.doc().unwrap()).contains("more/c.txt"), "back to the folder");
+    }
+    // A folder that is not there is still an error.
+    b.go(&mut h, "/jiro/home/nothing");
+    assert!(texts(b.doc().unwrap()).contains("no such file"));
+}
+
+#[test]
+fn style_sheets_are_loaded_once_until_a_reload() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    let css = |more: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n{more}Content-Length: 22\r\n\r\nh1 {{ color: #2050a0; }}");
+    h.page("https://s.test/", "<link rel=stylesheet href=/s.css><link rel=stylesheet href=/no.css><h1>A</h1><a href=/b>b</a>");
+    h.page("https://s.test/b", "<link rel=stylesheet href=/s.css#x><h1>B</h1>");
+    h.reply("https://s.test/s.css", &css(""));
+    h.reply("https://s.test/no.css", &css("Cache-Control: private, No-Store\r\n"));
+    let count = |h: &Fake, end: &str| h.asked.iter().filter(|a| a.ends_with(end)).count();
+    let blue = |b: &Browser| b.doc().unwrap().page.items.iter().any(|i| matches!(i, crate::layout::Item::Text { color: 0x2050a0, .. }));
+    b.go(&mut h, "s.test");
+    b.follow(&mut h, "/b");
+    assert!(blue(&b), "the kept sheet is used");
+    b.back(&mut h);
+    assert_eq!((count(&h, "/s.css"), count(&h, "/no.css")), (1, 2));
+    b.reload(&mut h);
+    assert_eq!(count(&h, "/s.css"), 2);
+    // Never more than 32 of them, the oldest go first.
+    for i in 0..40 {
+        b.keep_sheet(format!("{i}"), String::new());
+    }
+    assert_eq!((b.sheets.len(), b.sheets[0].0.as_str()), (32, "8"));
+    for i in 0..10 {
+        b.keep_sheet(format!("big {i}"), "x".repeat(MAX_SHEET));
+    }
+    assert_eq!(b.sheets.len(), 8);
+}

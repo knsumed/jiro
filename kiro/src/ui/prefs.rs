@@ -5,6 +5,7 @@
 
 use core::fmt::Write;
 
+use kiro::account;
 use kiro::appearance::{self, Front, Look, Wall, PICTURES};
 use kiro::desktop::dither;
 use kiro::desktop::draw::Backdrop;
@@ -12,7 +13,9 @@ use kiro::desktop::{Kind, Owner};
 use kiro::fs::Path;
 use kiro::gfx::{Canvas, Color, Rect};
 use kiro::image;
+use kiro::keyboard::Key;
 use kiro::memory::PAGE;
+use kiro::settings::password::Ask;
 use kiro::settings::{self, Driver, Effect, Facts, Name, Section, Service, Settings, View, MAX_PICTURES, MAX_SERVICES};
 
 use super::{act, Ui};
@@ -180,6 +183,7 @@ pub fn closed(ui: &mut Ui, id: u32) -> bool {
     }
     ui.desktop.remove(id);
     ui.prefs.win = None;
+    ui.prefs.s.password.done("");
     true
 }
 
@@ -187,6 +191,42 @@ fn redraw(ui: &mut Ui) {
     if let Some(id) = ui.prefs.win {
         ui.desktop.content_changed(id, Rect::new(0, 0, settings::W, settings::H));
     }
+}
+
+/// A key for the password field of the account page, when the window has
+/// the focus. Ctrl+C stays with jsh. True if the key was for it.
+pub fn key(ui: &mut Ui, k: Key) -> bool {
+    let shown = ui.prefs.win.is_some() && ui.prefs.win == ui.desktop.focused() && ui.prefs.s.section == Section::Account;
+    if !shown || k == Key::CtrlC || hardware().user.as_str().is_empty() {
+        return false;
+    }
+    let p = &mut ui.prefs.s.password;
+    match p.key(k, sched::now_ms()) {
+        Ask::None => {}
+        Ask::Check => {
+            let right = matches!(crate::read_account(false), Some(Ok(a)) if account::check(&a, p.typed()));
+            p.checked(right, sched::now_ms());
+        }
+        Ask::Change => {
+            let changed = change_password(p.typed());
+            p.done(if changed { "changed" } else { "not changed: the disk said no" });
+            let _ = writeln!(crate::serial::Serial, "settings: password {}", if changed { "changed" } else { "not changed" });
+        }
+    }
+    redraw(ui);
+    true
+}
+
+/// The same account with a new password. The file is replaced whole, so
+/// it is the old one or the new one, whatever happens.
+fn change_password(password: &[u8]) -> bool {
+    let Some(Ok(old)) = crate::read_account(false) else { return false };
+    let mut salt = [0u8; 16];
+    crate::rng::bytes(&mut salt);
+    let Ok(new) = account::make(old.name(), password, salt) else { return false };
+    let mut out = [0u8; account::FILE_MAX];
+    let n = account::write(&new, &mut out);
+    disk::files().write(account::PATH, &out[..n]).is_ok()
 }
 
 /// A clock tick: the pages that show the time follow it.
@@ -266,6 +306,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         volume: if p.muted { p.before } else { sound::volume() },
         muted: p.muted,
         now: rtc::now(),
+        clock: crate::netdev::clock_state(),
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
         facts: &facts,
@@ -345,6 +386,14 @@ fn apply(ui: &mut Ui, e: Effect) {
             let _ = writeln!(log, "settings: region {} {}", kiro::keymap::name(r.keyboard), r.zone_name());
             ui.next_clock = 0;
         }
+        Effect::Clock(on) => {
+            if !crate::netdev::set_clock(on) {
+                ui.prefs.note = Some("not saved: the disk said no");
+            }
+            let mut log = crate::serial::Serial;
+            let _ = writeln!(log, "settings: clock from the network {}", if on { "on" } else { "off" });
+            ui.next_clock = 0;
+        }
         Effect::Restart => act(ui, kiro::desktop::Action::Restart),
         Effect::ShutDown => act(ui, kiro::desktop::Action::ShutDown),
         Effect::Start(name) | Effect::Stop(name) => {
@@ -414,19 +463,19 @@ fn set_look(ui: &mut Ui, look: Look) {
 }
 
 /// Frames taken for a while, given back when dropped.
-struct Frames {
+pub(super) struct Frames {
     at: u64,
     pages: u64,
 }
 
 impl Frames {
-    fn take(bytes: u64) -> Option<Frames> {
+    pub fn take(bytes: u64) -> Option<Frames> {
         let pages = bytes.div_ceil(PAGE).max(1);
         let at = process::frames().alloc_contiguous(pages)?;
         Some(Frames { at, pages })
     }
 
-    fn bytes(&self, n: usize) -> &'static mut [u8] {
+    pub fn bytes(&self, n: usize) -> &'static mut [u8] {
         // SAFETY: our own frames, identity-mapped, n within them.
         unsafe { core::slice::from_raw_parts_mut(self.at as *mut u8, n.min((self.pages * PAGE) as usize)) }
     }

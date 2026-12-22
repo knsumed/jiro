@@ -100,7 +100,7 @@ pub trait Host {
     /// kiro keeps the memfd for a pool; false if `f` is not one.
     fn keep(&mut self, f: FdRef) -> bool;
     fn release(&mut self, f: FdRef);
-    /// A new memfd holding the XKB keymap, and its size.
+    /// The memfd holding the XKB keymap of the layout chosen, and its size.
     fn keymap(&mut self) -> Option<(FdRef, u32)>;
     /// The screen, in pixels.
     fn screen(&self) -> (i32, i32);
@@ -622,9 +622,7 @@ impl Client {
                 if let Some(slot) = self.keyboards.iter_mut().find(|p| **p == 0) {
                     *slot = id;
                 }
-                if let Some((fd, size)) = host.keymap() {
-                    self.send_fd(id, wl_keyboard::EV_KEYMAP, &[Arg::Uint(wl_keyboard::KEYMAP_FORMAT_XKB_V1), Arg::Fd(0), Arg::Uint(size)], fd);
-                }
+                self.send_keymap(id, host);
                 if o.version >= 4 {
                     self.send(id, wl_keyboard::EV_REPEAT_INFO, &[Arg::Int(25), Arg::Int(600)]);
                 }
@@ -1557,6 +1555,22 @@ impl Client {
                 c.send(p, wl_pointer::EV_FRAME, &[]);
             }
         });
+    }
+
+    fn send_keymap(&mut self, keyboard: u32, host: &mut impl Host) {
+        if let Some((fd, size)) = host.keymap() {
+            self.send_fd(keyboard, wl_keyboard::EV_KEYMAP, &[Arg::Uint(wl_keyboard::KEYMAP_FORMAT_XKB_V1), Arg::Fd(0), Arg::Uint(size)], fd);
+        }
+    }
+
+    /// The user chose another layout: every keyboard gets its keymap. (Not
+    /// when the client reads nothing: it would be cut off for that.)
+    pub fn new_keymap(&mut self, host: &mut impl Host) {
+        for k in self.keyboards.into_iter().filter(|k| *k != 0) {
+            if self.noutfd < MAX_FDS {
+                self.send_keymap(k, host);
+            }
+        }
     }
 
     /// Window `win` got the keys (or lost them: `None`).

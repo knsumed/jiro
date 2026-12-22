@@ -1,4 +1,7 @@
-//! The CMOS clock (ports 0x70 / 0x71).
+//! The CMOS clock (ports 0x70 / 0x71), and how far it is from the time the
+//! network gave (`net::ntp`). The CMOS itself is never written.
+
+use core::sync::atomic::{AtomicI64, Ordering::Relaxed};
 
 use crate::arch::{inb, outb};
 use kiro::clock::{self, DateTime};
@@ -25,8 +28,28 @@ pub fn now() -> DateTime {
     kiro::region::local(kiro::region::zone(), utc())
 }
 
-/// Now, as the CMOS clock says: UTC.
+/// Seconds to add to the CMOS clock.
+static SHIFT: AtomicI64 = AtomicI64::new(0);
+
+/// Now, UTC.
 pub fn utc() -> DateTime {
+    match SHIFT.load(Relaxed) {
+        0 => cmos(),
+        s => DateTime::from_unix(cmos().unix() + s),
+    }
+}
+
+/// Moves every clock of jiro `s` seconds from the CMOS one (0: back to it).
+/// Nothing for a second more or less: the CMOS only counts whole ones.
+pub fn set_shift(s: i64) {
+    if s == 0 || (s - SHIFT.load(Relaxed)).abs() > 1 {
+        SHIFT.store(s, Relaxed);
+        crate::lx::misc::clock_moved();
+    }
+}
+
+/// Now, as the CMOS clock says: UTC.
+pub fn cmos() -> DateTime {
     // Read until two reads agree, so no update falls in the middle.
     let mut regs = snapshot();
     for _ in 0..4 {

@@ -129,6 +129,17 @@ fn wrong_turns_the_field_to_the_accent_and_says_so() {
 }
 
 #[test]
+fn a_note_shows_until_a_key() {
+    let mut l = Login::new(Some("pao"));
+    let plain = screen(1280, 800, &l);
+    l.say("this machine cannot turn itself off");
+    assert!(plain != screen(1280, 800, &l), "the note");
+    l.key(Key::Backspace, 0);
+    assert!(plain == screen(1280, 800, &l), "gone");
+    set_size(W, H);
+}
+
+#[test]
 fn the_buttons_answer_clicks() {
     set_size(1280, 800);
     let mut l = Login::new(Some("pao"));

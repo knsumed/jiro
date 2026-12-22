@@ -544,6 +544,11 @@ const PATH: u8 = 0;
 const QUERY: u8 = 1;
 const FRAGMENT: u8 = 2;
 
+/// A file's path as the path of a URL: `percent_decode` gives it back.
+pub fn encode_path(s: &str) -> String {
+    encode(&s.replace('%', "%25").replace('?', "%3F"), PATH)
+}
+
 /// Percent-encodes what may not appear raw in a URL part: controls, space,
 /// non-ASCII (as UTF-8 bytes) and a few ASCII characters. `%` is kept, so
 /// already-encoded text is not encoded twice.

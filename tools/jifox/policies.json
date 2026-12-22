@@ -11,6 +11,8 @@
     "NoDefaultBookmarks": true,
     "OfferToSaveLogins": false,
     "PasswordManagerEnabled": false,
+    "DefaultDownloadDirectory": "/jiro/home/downloads",
+    "PromptForDownloadLocation": false,
     "HttpsOnlyMode": "force_enabled",
     "EnableTrackingProtection": {
       "Value": true,

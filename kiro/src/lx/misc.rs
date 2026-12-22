@@ -12,7 +12,7 @@ use crate::{process, rng, rtc, sched};
 
 static BOOT_UNIX: AtomicU64 = AtomicU64::new(0);
 
-/// The time jiro started, in seconds since 1970 (from the CMOS clock).
+/// The time jiro started, in seconds since 1970 (from the clock).
 pub fn boot_unix() -> u64 {
     let mut t = BOOT_UNIX.load(Relaxed);
     if t == 0 {
@@ -21,6 +21,11 @@ pub fn boot_unix() -> u64 {
         BOOT_UNIX.store(t, Relaxed);
     }
     t
+}
+
+/// The clock was set: the time jiro started is worked out again.
+pub fn clock_moved() {
+    BOOT_UNIX.store(0, Relaxed);
 }
 
 pub fn mono_ns() -> u64 {

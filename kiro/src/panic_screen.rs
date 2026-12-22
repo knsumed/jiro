@@ -38,7 +38,7 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
     let mut out = Both(s);
     let _ = out.write_str("kiro panic\n\n");
     let _ = body(&mut out);
-    let _ = out.write_str("\nThe system is halted.\n");
+    let _ = out.write_str("\nThe system is halted. It restarts in 30 seconds.\n");
     serial::flush();
     if graphics {
         draw_cells();
@@ -46,7 +46,7 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
         let (row, col) = out.0.position();
         cursor::move_to(row, col);
     }
-    arch::halt()
+    crate::power::restart_after(30)
 }
 
 #[no_mangle]

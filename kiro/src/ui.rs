@@ -27,13 +27,15 @@ use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
-use crate::arch::{irq, outb, outw, ps2mouse};
+use crate::arch::{irq, ps2mouse};
 use crate::block::Blk;
 use crate::disk::{self, Drive};
 use crate::compositor::{self, Pointer};
+use crate::power::{restart, shut_down};
 use crate::{fb, process, rtc, sched, sound};
 
 mod prefs;
+mod shot;
 pub use prefs::{set_hardware, Hardware};
 
 /// Redraws at most this often (pointer moves are drawn at once).
@@ -207,6 +209,7 @@ pub fn init(
     if let Ok(n) = disk::files().read(kiro::taskbar::PATH, 0, &mut saved) {
         desktop.set_bar(kiro::taskbar::Config::parse(&saved[..n]));
     }
+    desktop.can_lock = matches!(gate, Some(Gate::Login(_, Some(_))));
     let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
     let now = rtc::now();
     let ui = Ui {
@@ -601,6 +604,7 @@ fn act(ui: &mut Ui, action: Action) {
                 app.events.push_move(event::at(event::MOVE, x, y));
             }
         }
+        Action::Wheel { id, dz } if Some(id) == ui.jyu => crate::console::look_back(-3 * dz as isize),
         Action::Wheel { id, dz } => {
             if let Some(app) = app_of_window(ui, id) {
                 app.events.push(event::wheel(dz));
@@ -661,6 +665,7 @@ fn act(ui: &mut Ui, action: Action) {
                 crate::console::program_write("taskbar: settings not saved\n");
             }
         }
+        Action::Lock => lock(ui),
         Action::Restart => restart(),
         Action::ShutDown => {
             shut_down();
@@ -928,6 +933,66 @@ pub fn task_ended(task: u32) {
     }
 }
 
+/// The keys that no program gets, whichever window has the focus: all of
+/// them while the screen is locked, a password typed in the settings,
+/// Print Screen, Alt+Tab, Super+L, and the pages of jyu's past. True if `k`
+/// was one.
+pub fn shortcut(k: Key) -> bool {
+    let mut ui = ui();
+    if let Some(ui) = &mut ui {
+        if ui.gate.is_some() {
+            gate_key(ui, k);
+            return true;
+        }
+    }
+    match (k, &mut ui) {
+        (Key::PrintScreen, Some(_)) => shot::take(),
+        (Key::AltTab(n), Some(ui)) if !ui.text => ui.desktop.next_window(n as usize),
+        (Key::Lock, Some(ui)) => lock(ui),
+        (Key::PrintScreen | Key::AltTab(_) | Key::Lock, _) => {}
+        (_, Some(ui)) if !ui.text => {
+            return prefs::key(ui, k) || (ui.jyu.is_some() && ui.jyu == ui.desktop.focused() && page_key(k));
+        }
+        _ => return page_key(k),
+    }
+    true
+}
+
+/// Page Up and Page Down in jyu; any other key goes back to the end.
+fn page_key(k: Key) -> bool {
+    match k {
+        Key::PageUp => crate::console::look_back(HEIGHT as isize - 1),
+        Key::PageDown => crate::console::look_back(1 - HEIGHT as isize),
+        _ => {
+            crate::console::screen();
+            return false;
+        }
+    }
+    true
+}
+
+/// The login screen, over everything, until the password is given again.
+/// Programs go on behind it.
+fn lock(ui: &mut Ui) {
+    // Read again: the password may have changed since the start.
+    let Some(Ok(account)) = crate::read_account(false) else {
+        crate::console::program_write("lock: no account, so no password to lock the screen with\n");
+        return;
+    };
+    let mut login = Login::new(Some(account.name()));
+    if core::mem::replace(&mut ui.text, false) {
+        login.toggle_session();
+    }
+    ui.gate = Some(Gate::Login(login, Some(account)));
+    // A button held now is not a click on the login.
+    ui.button = true;
+    ui.prefs.s.password.done("");
+    compositor::focus(None);
+    prefs::backdrop(ui);
+    ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
+    crate::serial::write_str("login: locked\n");
+}
+
 /// A key typed on the desktop: false if it is jsh's (jyu has the focus, or
 /// there is no desktop), true if it went to the focused program, or
 /// nowhere: jsh, unseen, must not run what is typed at another window.
@@ -992,7 +1057,11 @@ fn gate_click(ui: &mut Ui, x: i32, y: i32) {
                 Some(Click::LogIn) => gate_key(ui, Key::Enter),
                 Some(Click::Session) => ui.desktop.damage(login::area()),
                 Some(Click::Restart) => restart(),
-                Some(Click::ShutDown) => shut_down(),
+                Some(Click::ShutDown) => {
+                    shut_down();
+                    l.say("this machine cannot turn itself off");
+                    ui.desktop.damage(login::area());
+                }
                 None => {}
             }
         }
@@ -1140,21 +1209,4 @@ fn open_desktop(ui: &mut Ui) {
     ui.button = false;
     prefs::backdrop(ui);
     ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
-}
-
-fn restart() {
-    let _ = disk::files().sync();
-    crate::serial::flush();
-    unsafe { outb(0x64, 0xFE) };
-}
-
-/// QEMU (new and old) and Bochs; real machines need ACPI (later). Returns
-/// if the machine is still on.
-fn shut_down() {
-    let _ = disk::files().sync();
-    crate::serial::flush();
-    unsafe {
-        outw(0x604, 0x2000);
-        outw(0xB004, 0x2000);
-    }
 }

@@ -42,6 +42,14 @@ fn arrows_and_enter() {
 }
 
 #[test]
+fn print_screen_and_super() {
+    assert_eq!(typed(&[[0, 0, 0x46, 0, 0, 0, 0, 0], [0; 8]]), [Key::PrintScreen]);
+    let l = 0x0F;
+    assert_eq!(typed(&[[0x08, 0, l, 0, 0, 0, 0, 0], [0; 8], [0, 0, l, 0, 0, 0, 0, 0]]), [Key::Lock, Key::Char('l')]);
+    assert_eq!(typed(&[[0x80, 0, l, 0, 0, 0, 0, 0], [0; 8]]), [Key::Lock], "right super");
+}
+
+#[test]
 fn a_held_key_is_not_typed_again_by_the_reports() {
     let r = [0, 0, A, 0, 0, 0, 0, 0];
     assert_eq!(typed(&[r, r, r]), [Key::Char('a')]);

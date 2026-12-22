@@ -68,6 +68,20 @@ impl DateTime {
         d
     }
 
+    /// The UTC time `s` seconds after 1970-01-01 00:00.
+    pub fn from_unix(s: i64) -> DateTime {
+        let (y, m, d) = crate::region::date(s.div_euclid(86400));
+        let s = s.rem_euclid(86400);
+        DateTime {
+            year: y.clamp(0, 9999) as u16,
+            month: m as u8,
+            day: d as u8,
+            hour: (s / 3600) as u8,
+            minute: (s / 60 % 60) as u8,
+            second: (s % 60) as u8,
+        }
+    }
+
     /// Seconds since 1970-01-01 00:00, if this is UTC: what certificates
     /// are dated with.
     pub fn unix(&self) -> i64 {
@@ -117,6 +131,9 @@ mod tests {
         assert_eq!(t(1970, 1, 1, 0, 0, 0).unix(), 0);
         assert_eq!(t(2000, 3, 1, 0, 0, 0).unix(), 951_868_800);
         assert_eq!(t(2026, 12, 17, 13, 45, 30).unix(), 1_797_515_130);
+        for s in [-1, 0, 951_868_799, 1_797_515_130, 4_102_444_800] {
+            assert_eq!(DateTime::from_unix(s).unix(), s);
+        }
     }
 
     #[test]

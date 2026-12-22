@@ -225,7 +225,8 @@ pub fn put_udp(out: &mut [u8], r: &Route, sport: u16, dport: u16, len: usize) ->
     put_ip(out, r, UDP, ulen)
 }
 
-/// The fields of a TCP header kiro reads or writes. `mss` 0: no option.
+/// The fields of a TCP header kiro reads or writes. `mss` 0: no option;
+/// `scale` is the window scale option's shift plus 1, 0: no option.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TcpHead {
     pub sport: u16,
@@ -235,6 +236,7 @@ pub struct TcpHead {
     pub flags: u8,
     pub window: u16,
     pub mss: u16,
+    pub scale: u8,
 }
 
 pub struct Tcp<'a> {
@@ -252,6 +254,7 @@ pub fn tcp<'a>(ip: &Ipv4<'a>) -> Option<Tcp<'a>> {
     if off < 20 || off > p.len() {
         return None;
     }
+    let (mss, scale) = tcp_options(p.get(20..off)?);
     let h = TcpHead {
         sport: be16(p, 0)?,
         dport: be16(p, 2)?,
@@ -259,13 +262,16 @@ pub fn tcp<'a>(ip: &Ipv4<'a>) -> Option<Tcp<'a>> {
         ack: be32(p, 8)?,
         flags: *p.get(13)?,
         window: be16(p, 14)?,
-        mss: mss_option(p.get(20..off)?),
+        mss,
+        scale,
     };
     Some(Tcp { h, data: p.get(off..)? })
 }
 
-/// The MSS option's value, or 0.
-fn mss_option(o: &[u8]) -> u16 {
+/// The MSS option's value and the window scale's shift plus 1; 0 for each
+/// that is missing.
+fn tcp_options(o: &[u8]) -> (u16, u8) {
+    let (mut mss, mut scale) = (0, 0);
     let mut i = 0;
     while let Some(&kind) = o.get(i) {
         match kind {
@@ -277,22 +283,22 @@ fn mss_option(o: &[u8]) -> u16 {
                     break;
                 }
                 if kind == 2 && len == 4 {
-                    return be16(o, i + 2).unwrap_or(0);
+                    mss = be16(o, i + 2).unwrap_or(0);
+                }
+                if kind == 3 && len == 3 {
+                    // RFC 7323: a shift past 14 counts as 14.
+                    scale = o.get(i + 2).map_or(0, |s| s.min(&14) + 1);
                 }
                 i += len;
             }
         }
     }
-    0
+    (mss, scale)
 }
 
 /// Where the payload of a segment with header `h` goes.
 pub fn tcp_data_at(h: &TcpHead) -> usize {
-    if h.mss != 0 {
-        TCP_DATA + 4
-    } else {
-        TCP_DATA
-    }
+    TCP_DATA + if h.mss != 0 { 4 } else { 0 } + if h.scale != 0 { 4 } else { 0 }
 }
 
 /// Writes a TCP header for `len` bytes already at `tcp_data_at(h)`, then the
@@ -309,6 +315,9 @@ pub fn put_tcp(out: &mut [u8], r: &Route, h: &TcpHead, len: usize) -> usize {
     if h.mss != 0 {
         put(out, TCP_DATA, &[2, 4]);
         put16(out, TCP_DATA + 2, h.mss);
+    }
+    if h.scale != 0 {
+        put(out, L4_AT + hl - 4, &[1, 3, 3, h.scale - 1]);
     }
     let seg = hl + len;
     let ck = fold(sum(pseudo(r.src, r.dst, TCP, seg), out.get(L4_AT..L4_AT + seg).unwrap_or(&[])));
