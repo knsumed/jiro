@@ -87,11 +87,13 @@ pub struct Target {
     pub sectors: u32,
     pub model: [u8; 40],
     pub model_len: usize,
+    /// It has a jiro, that can be updated.
+    pub jiro: bool,
 }
 
 impl Target {
     pub fn new(name: &'static str, sectors: u32, model: &str) -> Target {
-        let mut t = Target { name, sectors, model: [0; 40], model_len: 0 };
+        let mut t = Target { name, sectors, model: [0; 40], model_len: 0, jiro: false };
         let m: &[u8] = model.as_bytes();
         let n = m.len().min(40);
         t.model[..n].copy_from_slice(&m[..n]);
@@ -144,6 +146,8 @@ pub struct Installer {
     n_targets: usize,
     /// The disk chosen, in `targets`.
     chosen: usize,
+    /// A jiro already on the disk is updated, its files kept.
+    keep: bool,
     name: Text<MAX_NAME>,
     password: Text<MAX_PASSWORD>,
     again: Text<MAX_PASSWORD>,
@@ -174,6 +178,7 @@ impl Installer {
             targets,
             n_targets,
             chosen: 0,
+            keep: true,
             name: Text::new(),
             password: Text::new(),
             again: Text::new(),
@@ -208,6 +213,11 @@ impl Installer {
             self.chosen = k;
             self.error = self.disk_error();
         }
+    }
+
+    /// The jiro on the disk chosen is updated, not erased.
+    pub fn updates(&self) -> bool {
+        self.keep && self.target().is_some_and(|t| t.jiro)
     }
 
     /// The disks listed.
@@ -316,6 +326,10 @@ impl Installer {
                 self.step = Step::Disk;
                 Action::None
             }
+            Step::Disk if self.updates() => {
+                self.step = Step::Install;
+                Action::Start
+            }
             Step::Disk => {
                 self.step = Step::Account;
                 self.focus = Field::Name;
@@ -403,6 +417,10 @@ impl Installer {
                 self.choose((self.chosen + self.n_targets - 1) % self.n_targets);
                 Action::None
             }
+            (Step::Disk, Key::Char(' ')) => {
+                self.keep = !self.keep;
+                Action::None
+            }
             (Step::Account, Key::Tab | Key::Down) => {
                 self.focus = match self.focus {
                     Field::Name => Field::Password,
@@ -488,6 +506,9 @@ impl Installer {
             if let Some(k) = (0..self.n_targets).find(|&k| disk_row(k).contains(x, y)) {
                 self.choose(k);
             }
+            if keep_box(self.n_targets).contains(x, y) {
+                self.keep = !self.keep;
+            }
         }
         if self.step == Step::Account {
             for (f, r) in [(Field::Name, 0), (Field::Password, 1), (Field::Again, 2)] {
@@ -569,6 +590,12 @@ const DISK_ROW_H: i32 = 34;
 pub fn disk_row(k: usize) -> Rect {
     let list = disk_list(1);
     Rect::new(list.x + 1, list.y + 27 + k as i32 * DISK_ROW_H, list.w - 2, DISK_ROW_H)
+}
+
+/// The disk step's line to keep a jiro's files, under a list of `rows`.
+pub fn keep_box(rows: usize) -> Rect {
+    let list = disk_list(rows);
+    Rect::new(list.x, list.bottom() + 10, list.w, 28)
 }
 
 /// The account step's field `n` (name, password, password again), and the
@@ -703,6 +730,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
         Step::Disk => (">disk", "where jiro goes"),
         Step::Account => (">account", "who uses this computer"),
         Step::Install => (">install", "do not turn the computer off"),
+        Step::Done if i.updates() => (">done", "jiro is updated, your files are as they were"),
         Step::Done => (">done", "jiro is installed"),
     };
     c.text_2x(p.x, p.y, title, WHITE, &a.font);
@@ -710,7 +738,8 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     match i.failed {
         Some(why) => {
             c.fill(Rect::new(p.x, sub_y + 5, 6, 6), accent());
-            let x = c.text(p.x + 14, sub_y, "install failed: ", accent(), &a.font);
+            let what = if i.updates() { "update failed: " } else { "install failed: " };
+            let x = c.text(p.x + 14, sub_y, what, accent(), &a.font);
             c.text(x, sub_y, why, accent(), &a.font);
         }
         None => {
@@ -736,7 +765,11 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     if i.step != Step::Done {
         button(c, a, back_button(), "back", false, i.can_go_back());
     }
-    let label = if i.step == Step::Done { "restart" } else { "next" };
+    let label = match i.step {
+        Step::Done => "restart",
+        Step::Disk if i.updates() => "update",
+        _ => "next",
+    };
     button(c, a, next_button(), label, true, i.can_go_on());
     let sy = w.y + TITLE_H + MAIN_H;
     c.fill(Rect::new(w.x + 1, sy, w.w - 2, 1), DARK_LINE);
@@ -784,8 +817,20 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
             c.fill(Rect::new(row.right() - 12 - 6, row.y + 14, 6, 6), accent());
         }
     }
-    let wy = list.bottom() + 16;
+    let mut wy = list.bottom() + 16;
+    if i.error.is_none() && i.target().is_some_and(|t| t.jiro) {
+        let r = keep_box(i.n_targets);
+        let b = Rect::new(r.x + 1, r.y + 7, 13, 13);
+        c.frame(b, TEXT);
+        if i.keep {
+            c.fill(Rect::new(b.x + 3, b.y + 3, 7, 7), accent());
+        }
+        let x = c.text(b.right() + 10, wy, "jiro is on this disk: update it, keep my files", TEXT_BRIGHT, &a.font);
+        c.text(x, wy, " (space)", DIM, &a.font);
+        wy = r.bottom() + 4;
+    }
     match i.error {
+        _ if i.updates() => {}
         Some(e) => error_line(c, a, p.x, wy, e),
         None => error_line(c, a, p.x, wy, "everything on this disk will be erased"),
     }
@@ -912,14 +957,18 @@ fn draw_install(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
     // One line per phase, up to the current one.
     let log = Rect::new(p.x, ty + CELL_H + 14, p.w, 4 * 19 + 16);
     c.frame(log, DARK_LINE);
-    let lines: [(Phase, &str); 4] = [
-        (Phase::Esp, "efi partition"),
-        (Phase::Jfs, "jfs and the account"),
-        (Phase::Copy, "copying files"),
-        (Phase::Table, "partition table"),
-    ];
+    let lines: &[(Phase, &str)] = if i.updates() {
+        &[(Phase::Copy, "jiro's files"), (Phase::Boot, "efi partition")]
+    } else {
+        &[
+            (Phase::Esp, "efi partition"),
+            (Phase::Jfs, "jfs and the account"),
+            (Phase::Copy, "copying files"),
+            (Phase::Table, "partition table"),
+        ]
+    };
     let mut ly = log.y + 8;
-    for (phase, label) in lines {
+    for &(phase, label) in lines {
         if phase > i.phase {
             break;
         }

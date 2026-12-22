@@ -181,6 +181,9 @@ pub struct Exfat<S> {
     upcase: Chain,
     link: Kept,
     bits: Kept,
+    /// One of the bitmap's clusters: which, and where. The way there again
+    /// would take the place of the file's FAT sector in `link`.
+    bits_at: (u32, u32),
     /// The last path found, and what it is.
     last: [u8; PATH_MAX],
     last_len: Option<usize>,
@@ -236,6 +239,7 @@ impl<S: Sectors> Exfat<S> {
             upcase: none,
             link: Kept(None, [0; SECTOR]),
             bits: Kept(None, [0; SECTOR]),
+            bits_at: (0, 0),
             last: [0; PATH_MAX],
             last_len: None,
             last_set: Set::NONE,
@@ -256,6 +260,7 @@ impl<S: Sectors> Exfat<S> {
             true
         });
         (v.bitmap, v.upcase) = (bitmap, upcase);
+        v.bits_at = (0, bitmap.first);
         let r = r.and(if bitmap.size < clusters.div_ceil(8) as u64 || !(1..=128 << 10).contains(&upcase.size) { Err(Error::NotFat) } else { Ok(()) });
         match r {
             Ok(()) => Ok(v),
@@ -396,10 +401,12 @@ impl<S: Sectors> Exfat<S> {
 
     /// Loads the bitmap's sector `k`.
     fn load_bits(&mut self, k: u32) -> Result<(), Error> {
-        let mut c = self.bitmap.first;
-        for _ in 0..k / self.spc {
+        let want = k / self.spc;
+        let (from, mut c) = if self.bits_at.0 <= want { self.bits_at } else { (0, self.bitmap.first) };
+        for _ in from..want {
             c = self.next(c)?.ok_or(Error::Broken)?;
         }
+        self.bits_at = (want, c);
         let lba = self.at(c)? + k % self.spc;
         self.bits.load(&mut self.disk, lba)
     }
@@ -652,7 +659,8 @@ impl<S: Sectors> Exfat<S> {
             }
             at = self.locate(&at, name)?.ok_or(Error::NotFound)?;
             let first = at.chain().first;
-            if at.folder() && above.contains(&first) {
+            // (0: an empty folder that was never given a cluster.)
+            if at.folder() && first != 0 && above.contains(&first) {
                 return Err(Error::Broken);
             }
             *above.get_mut(depth + 1).ok_or(Error::NotFound)? = first;
@@ -869,8 +877,10 @@ impl<S: Sectors> Exfat<S> {
         self.unrun(dir)?;
         let mut chain = if dir.n == 0 { Chain { first: self.root, size: 0, run: false } } else { dir.chain() };
         let mut last = chain.first;
-        let mut n = 1u64;
-        while let Some(c) = self.next(last)? {
+        // Empty, with no cluster yet.
+        let none = last == 0;
+        let mut n = !none as u64;
+        while let Some(c) = if none { None } else { self.next(last)? } {
             last = c;
             n += 1;
             if n * self.bytes() as u64 >= FOLDER_MAX {
@@ -878,9 +888,10 @@ impl<S: Sectors> Exfat<S> {
             }
         }
         let (c, _) = self.alloc(1)?;
-        let r = self.zero(c).and_then(|_| self.join(c, 1, END)).and_then(|_| self.join(last, 1, c));
+        let r = self.zero(c).and_then(|_| self.join(c, 1, END)).and_then(|_| if none { Ok(()) } else { self.join(last, 1, c) });
         let r = r.and_then(|_| {
             if dir.n > 0 {
+                chain.first = if none { c } else { chain.first };
                 chain.size = (n + 1) * self.bytes() as u64;
                 dir.point(chain);
                 self.save(dir)?;
@@ -889,7 +900,7 @@ impl<S: Sectors> Exfat<S> {
         });
         if r.is_err() {
             self.disk.renew();
-            if self.join(last, 1, END).is_ok() {
+            if none || self.join(last, 1, END).is_ok() {
                 let _ = self.mark(c, 1, false);
             }
         }

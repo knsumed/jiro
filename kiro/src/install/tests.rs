@@ -210,3 +210,96 @@ fn a_stopped_install_never_starts_without_the_account() {
     let a = account::parse(&read_all(&mut v, account::PATH)).unwrap();
     assert!(account::check(&a, b"jiro-test"));
 }
+
+/// A disk with jiro, a user's files and settings, and a source with other
+/// files than those it was installed from.
+fn before_an_update() -> (Shared, Volume<'static, MemDisk>) {
+    let mut src = source();
+    let disk = Shared::disk(mbr::MIN_SECTORS);
+    let mut job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+    v.write("/jiro/home/mine.txt", b"mine").unwrap();
+    v.write("/jiro/home/a/b/deep.txt", b"changed").unwrap();
+    v.write("/jiro/system/appearance.txt", b"accent 2aa6ad\n").unwrap();
+    v.write("/jiro/system/programs/own.jx", b"own").unwrap();
+    v.delete("/jiro/home/empty.txt").unwrap();
+    src.write(KIRO_PATH, &data(24000, 20)).unwrap();
+    src.write("/jiro/system/programs/paint.jx", &data(CHUNK + 1, 30)).unwrap();
+    src.write("/jiro/system/programs/new.jx", &data(9, 40)).unwrap();
+    src.write("/jiro/system/programs/hello.jx", b"").unwrap();
+    src.write("/jiro/system/version.txt", b"2\n").unwrap();
+    src.write("/jiro/system/region.txt", b"keyboard fr\n").unwrap();
+    src.make_folder("/jiro/linux").unwrap();
+    src.make_link("/jiro/linux/bin", b"usr/bin").unwrap();
+    (disk, src)
+}
+
+/// What the user had is there.
+fn all_is_kept(v: &mut Volume<Shared>) {
+    assert_eq!(read_all(v, "/jiro/home/mine.txt"), b"mine");
+    assert_eq!(read_all(v, "/jiro/home/a/b/deep.txt"), b"changed");
+    assert_eq!(read_all(v, "/jiro/system/appearance.txt"), b"accent 2aa6ad\n");
+    assert_eq!(read_all(v, "/jiro/system/programs/own.jx"), b"own");
+    assert!(account::check(&account::parse(&read_all(v, account::PATH)).unwrap(), b"jiro-test"));
+}
+
+#[test]
+fn an_update_keeps_what_is_the_users() {
+    let (disk, mut src) = before_an_update();
+    // Twice: the second finds the links and files of the first.
+    for _ in 0..2 {
+        let mut job = Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).unwrap();
+        assert_eq!(run(&mut job, &mut src), State::Done);
+        assert_eq!(job.phase(), Phase::Done);
+        assert_eq!(job.progress().0, job.progress().1);
+        assert_eq!(job.files().0, job.files().1);
+        let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+        all_is_kept(&mut v);
+        assert!(v.info("/jiro/home/empty.txt").is_err(), "what the user deleted stays deleted");
+        assert!(v.info(PART).is_err());
+        assert_eq!(read_all(&mut v, KIRO_PATH), data(24000, 20));
+        assert_eq!(read_all(&mut v, "/jiro/system/programs/paint.jx"), data(CHUNK + 1, 30));
+        assert_eq!(read_all(&mut v, "/jiro/system/programs/new.jx"), data(9, 40));
+        assert_eq!(read_all(&mut v, "/jiro/system/programs/hello.jx"), b"");
+        assert_eq!(read_all(&mut v, "/jiro/system/version.txt"), b"2\n");
+        assert_eq!(read_all(&mut v, "/jiro/system/region.txt"), b"keyboard fr\n");
+        assert_eq!(read_all(&mut v, "/jiro/linux/bin"), b"usr/bin");
+    }
+    // The new kiro is in the EFI partition too.
+    let new = data(24000, 20);
+    let bytes = disk.bytes.borrow();
+    let esp = &bytes[mbr::ESP_START as usize * SECTOR..mbr::JFS_START as usize * SECTOR];
+    assert!(esp.windows(SECTOR).step_by(SECTOR).any(|w| w == &new[..SECTOR]));
+}
+
+#[test]
+fn an_update_stopped_anywhere_can_be_done_again() {
+    for stop in 0..60 {
+        let (disk, mut src) = before_an_update();
+        let mut job = Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).unwrap();
+        for _ in 0..stop {
+            job.step(&mut src);
+        }
+        let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+        all_is_kept(&mut v);
+        let paint = read_all(&mut v, "/jiro/system/programs/paint.jx");
+        assert!(paint == data(CHUNK * 2 + 5, 3) || paint == data(CHUNK + 1, 30), "old or new, whole ({stop})");
+        let mut job = Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).unwrap();
+        assert_eq!(run(&mut job, &mut src), State::Done);
+        all_is_kept(&mut Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap());
+    }
+}
+
+#[test]
+fn an_update_needs_a_jiro_and_room() {
+    let (disk, src) = before_an_update();
+    let blank = Shared::disk(mbr::MIN_SECTORS);
+    assert_eq!(Job::update(blank.clone(), blank.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoJiro));
+    let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
+    let u = v.usage();
+    v.reserve("/jiro/home/big", (u.sectors - u.used - 20) * SECTOR as u32).unwrap();
+    assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoRoom));
+    v.delete(account::PATH).unwrap();
+    assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoJiro));
+}

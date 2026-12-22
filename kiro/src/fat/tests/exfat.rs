@@ -425,3 +425,36 @@ fn a_large_stick_is_used_in_few_steps() {
     assert!(asked < 400, "{asked} steps to read and delete");
     f.apart("large");
 }
+
+/// As above, past what one cluster of the bitmap covers (128 GiB here).
+#[test]
+fn far_into_a_large_stick_too() {
+    let mut d = large(1024);
+    for k in 1..=256 {
+        d.put(2048 + 65536 + k, 0, &[0xFF; 512]);
+    }
+    let mut f = open(d);
+    let much = data(32 << 20, 1);
+    f.change(Change::Write("video", &much)).unwrap();
+    f.disk_mut().asked = 0;
+    f.change(Change::Put("video", 5, b"x")).unwrap();
+    f.change(Change::Delete("video")).unwrap();
+    let asked = f.disk().asked;
+    assert!(asked < 200, "{asked} steps to change and delete");
+}
+
+#[test]
+fn a_folder_with_no_cluster_is_empty() {
+    let mut f = open(image("exfat"));
+    f.change(Change::Folder("z")).unwrap();
+    let (lba, at) = f.stream("z");
+    let d = f.disk_mut();
+    d.put(lba, at + 1, &[1]);
+    d.put(lba, at + 8, &[0; 8]);
+    d.put(lba, at + 20, &[0; 12]);
+    let copy = f.disk().clone_sparse();
+    let mut f = open(copy);
+    f.list("z", &mut |_, _| panic!("nothing in it")).unwrap();
+    f.change(Change::Write("z/a", b"x")).unwrap();
+    assert_eq!(whole(&mut f, "z/a"), b"x");
+}

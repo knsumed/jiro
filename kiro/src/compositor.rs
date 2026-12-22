@@ -28,7 +28,7 @@ pub const RUNTIME_DIR_ENV: &[u8] = b"XDG_RUNTIME_DIR=/jiro/run";
 const MAX_CLIENTS: usize = 8;
 /// Frame callbacks are answered at most this often: as often as the
 /// desktop is drawn (`ui`'s FRAME_MS).
-const FRAME_MS: u64 = 30;
+const FRAME_MS: u64 = 20;
 /// The keymaps (XKB text, made by tools/make-keymaps.sh): the part all
 /// layouts share, then the layout's symbols. By `keymap::LAYOUTS`.
 const KEYS: &str = "/jiro/system/xkb/keys.xkb";

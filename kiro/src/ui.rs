@@ -42,7 +42,7 @@ mod shot;
 pub use prefs::{set_hardware, Hardware};
 
 /// Redraws at most this often (pointer moves are drawn at once).
-const FRAME_MS: u64 = 30;
+const FRAME_MS: u64 = 20;
 const CLOCK_MS: u64 = 1000;
 /// jyu's window content: the cells, with a margin and a status line.
 const PAD_X: i32 = 12;
@@ -1063,6 +1063,15 @@ pub fn task_ended(task: u32) {
     }
 }
 
+/// A password is being typed.
+pub fn secret() -> bool {
+    ui().is_some_and(|ui| match &ui.gate {
+        Some(Gate::Login(..)) => true,
+        Some(Gate::Installer(i, _)) => i.step() == installer::Step::Account,
+        None => prefs::has_keys(ui),
+    })
+}
+
 /// The keys that no program gets, whichever window has the focus: all of
 /// them while the screen is locked, a password typed in the settings,
 /// Print Screen, Alt+Tab, Super+L, and the pages of jyu's past. True if `k`
@@ -1264,6 +1273,8 @@ fn refused(r: Refused) -> &'static str {
         Refused::TooSmall => "the disk is too small",
         Refused::NoBootFiles => "the boot files are missing",
         Refused::BootFilesTooBig => "the boot files are too big",
+        Refused::NoJiro => "the jiro on the disk is damaged",
+        Refused::NoRoom => "the disk is too full: free some room in jiro first",
     }
 }
 
@@ -1279,21 +1290,27 @@ fn install_step(ui: &mut Ui) {
                 return;
             }
             *run = Run::None;
+            let updates = i.updates();
             // Language, keyboard and time zone: in the files copied over.
             let mut out = [0u8; kiro::region::FILE_MAX];
             let n = i.region().write(&mut out);
             // Without it the installed jiro would start in US QWERTY, and a
             // password typed in another layout would no longer match.
-            if disk::files().write(kiro::region::PATH, &out[..n]).is_err() {
+            if !updates && disk::files().write(kiro::region::PATH, &out[..n]).is_err() {
                 i.clear_passwords();
                 log_failure("the keyboard layout was not saved");
                 i.fail("the keyboard layout was not saved");
                 return;
             }
-            crate::serial::write_str("installer: region saved\n");
-            let mut salt = [0u8; 16];
-            crate::rng::bytes(&mut salt);
-            let made = account::make(i.name(), i.password(), salt);
+            let made = if updates {
+                crate::serial::write_str("installer: update\n");
+                Ok(None)
+            } else {
+                crate::serial::write_str("installer: region saved\n");
+                let mut salt = [0u8; 16];
+                crate::rng::bytes(&mut salt);
+                account::make(i.name(), i.password(), salt).map(Some)
+            };
             i.clear_passwords();
             // The disk chosen: the installer lists them in the order found.
             let chosen = blk.iter().flatten().nth(i.chosen()).copied();
@@ -1309,7 +1326,11 @@ fn install_step(ui: &mut Ui) {
                         let n = blk.sectors();
                         let start = kiro::mbr::JFS_START;
                         let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };
-                        install::Job::new(Drive::Whole(blk), target, table, account, disk::files()).map_err(refused)
+                        match account {
+                            Some(account) => install::Job::new(Drive::Whole(blk), target, table, account, disk::files()),
+                            None => install::Job::update(Drive::Whole(blk), target, table, disk::files()),
+                        }
+                        .map_err(refused)
                     }
                     None => Err("no memory for the new disk"),
                 },

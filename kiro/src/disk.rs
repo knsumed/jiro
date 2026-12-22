@@ -420,6 +420,14 @@ fn partition(blk: Blk) -> Option<Drive> {
     Some(Drive::Part { blk, start, sectors })
 }
 
+/// Whether `blk` has a jiro as the installer puts it: its partition, and
+/// a jfs in it.
+pub fn has_jiro(blk: Blk) -> bool {
+    let mut s = [0u8; SECTOR];
+    let Some(Drive::Part { start, .. }) = partition(blk) else { return false };
+    start == kiro::mbr::JFS_START && blk.read(start, &mut s).is_ok() && s.starts_with(b"jfs ")
+}
+
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The table of the jfs the installer makes, in memory taken for it (not

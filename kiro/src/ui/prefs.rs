@@ -193,11 +193,18 @@ fn redraw(ui: &mut Ui) {
     }
 }
 
+/// The keys go to the password field of the account page.
+pub fn has_keys(ui: &Ui) -> bool {
+    ui.prefs.win.is_some()
+        && ui.prefs.win == ui.desktop.focused()
+        && ui.prefs.s.section == Section::Account
+        && !hardware().user.as_str().is_empty()
+}
+
 /// A key for the password field of the account page, when the window has
 /// the focus. Ctrl+C stays with jsh. True if the key was for it.
 pub fn key(ui: &mut Ui, k: Key) -> bool {
-    let shown = ui.prefs.win.is_some() && ui.prefs.win == ui.desktop.focused() && ui.prefs.s.section == Section::Account;
-    if !shown || k == Key::CtrlC || hardware().user.as_str().is_empty() {
+    if k == Key::CtrlC || !has_keys(ui) {
         return false;
     }
     let p = &mut ui.prefs.s.password;

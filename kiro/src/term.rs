@@ -12,7 +12,7 @@ use kiro::jyu::complete::Completion;
 use kiro::jyu::history::{History, MAX_LINE};
 use kiro::jyu::line::{Action, LineEditor};
 use kiro::account::{self, Account};
-use kiro::keyboard::{Decoder, Key};
+use kiro::keyboard::{self, Decoder, Key};
 use kiro::login::Login;
 use kiro::memory::PAGE;
 use kiro::screen::{nearest, ACCENT_INDEX, PALETTE};
@@ -132,7 +132,7 @@ impl Jyu {
                 }
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
-                let key = self.fg.keys.feed(scancode);
+                let key = self.fg.feed(scancode, self.locked.is_some());
                 if self.locked.is_none() && key.is_some_and(ui::shortcut) {
                     continue;
                 }
@@ -314,6 +314,12 @@ impl Jyu {
 }
 
 impl Fg {
+    /// The key a scancode gives. `locked`: it is for the password.
+    fn feed(&mut self, scancode: u8, locked: bool) -> Option<Key> {
+        keyboard::set_plain(locked || ui::secret());
+        self.keys.feed(scancode)
+    }
+
     /// Between two pieces of a long command of jsh's own: once a tick, the
     /// programs, the services and the desktop have their turn, and the keys
     /// are read as in `wait_for`. Whether Ctrl+C came.
@@ -330,7 +336,7 @@ impl Fg {
         disk::poll();
         ui::poll();
         while let Some(scancode) = irq::next_scancode() {
-            let key = self.keys.feed(scancode);
+            let key = self.feed(scancode, false);
             if key.is_some_and(ui::shortcut) {
                 continue;
             }
@@ -464,7 +470,7 @@ impl Fg {
             disk::poll();
             ui::poll();
             while let Some(scancode) = irq::next_scancode() {
-                let key = self.keys.feed(scancode);
+                let key = self.feed(scancode, false);
                 if key.is_some_and(ui::shortcut) {
                     continue;
                 }

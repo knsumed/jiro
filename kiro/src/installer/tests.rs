@@ -47,6 +47,33 @@ fn the_steps_in_order() {
 }
 
 #[test]
+fn a_disk_with_jiro_is_updated_unless_asked_not_to() {
+    let with_jiro = || Target { jiro: true, ..disk().unwrap() };
+    let mut i = installer(Some(with_jiro()));
+    assert!(i.updates());
+    assert_eq!(i.key(Key::Enter), Action::Start, "no account to make");
+    assert!(i.step() == Step::Install && i.updates());
+
+    let mut i = installer(Some(with_jiro()));
+    i.key(Key::Char(' '));
+    assert!(!i.updates());
+    let r = keep_box(1);
+    i.click(r.x + 5, r.y + 10);
+    assert!(i.updates());
+    i.click(r.x + 5, r.y + 10);
+    assert_eq!(i.key(Key::Enter), Action::None);
+    assert_eq!(i.step(), Step::Account);
+
+    // Another disk, with none.
+    let mut i = Installer::new(&[with_jiro(), disk().unwrap()]);
+    typed(&mut i, "\n");
+    i.key(Key::Down);
+    assert!(!i.updates());
+    typed(&mut i, "\n");
+    assert_eq!(i.step(), Step::Account);
+}
+
+#[test]
 fn no_disk_or_a_small_one_goes_nowhere() {
     let mut i = installer(None);
     assert_eq!(i.error(), Some(NO_DISK));

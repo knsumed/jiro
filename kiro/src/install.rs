@@ -9,6 +9,11 @@
 //! reserved, so a stopped install can leave old sectors of the disk in one;
 //! only the account's owner sees them.
 //!
+//! An update (`Job::update`) puts the same files on a disk that has a jiro,
+//! and leaves its account, its settings and everything of the user's: each
+//! file goes whole beside the old one before it takes its place, and
+//! jiro-boot and kiro come last. Stopped halfway, it can be done again.
+//!
 //! The source is the jfs jiro started from (the image on the USB stick);
 //! jiro-boot and kiro come from its `/jiro/system/boot`. The account file
 //! of the source is never copied: the new one is written last.
@@ -24,6 +29,8 @@ mod tests;
 pub const EFI_PATH: &str = "/jiro/system/boot/bootx64.efi";
 pub const KIRO_PATH: &str = "/jiro/system/boot/kiro.bin";
 const SYSTEM: &str = "/jiro/system";
+/// A file of an update, until it is whole.
+const PART: &str = "/jiro/system/update.part";
 /// Bytes of a file copied per step.
 pub const CHUNK: usize = 8192;
 /// Sectors of the EFI partition written per step.
@@ -38,6 +45,8 @@ pub enum Phase {
     Jfs,
     Copy,
     Table,
+    /// The EFI partition, at the end of an update.
+    Boot,
     Done,
 }
 
@@ -54,6 +63,10 @@ pub enum Refused {
     TooSmall,
     NoBootFiles,
     BootFilesTooBig,
+    /// An update of a disk with no jiro kiro can read.
+    NoJiro,
+    /// Not enough room beside the user's files for an update.
+    NoRoom,
 }
 
 /// Goes through the folders of a volume, depth first, in creation order,
@@ -134,11 +147,32 @@ fn skipped(path: &str) -> bool {
     path == account::PATH
 }
 
+/// Whether an update puts `path` in `v`: jiro's own files, not the
+/// settings and services `v` has.
+fn updated<T: Disk>(path: &str, v: &Volume<T>) -> bool {
+    let Some(name) = path.strip_prefix("/jiro/system/") else {
+        return path.starts_with("/jiro/linux/") || path == "/jiro/linux";
+    };
+    let setting = name.starts_with("services/") || name.ends_with(".txt") && !name.contains('/') && !matches!(name, "about.txt" | "version.txt");
+    !skipped(path) && !(setting && v.info(path).is_ok())
+}
+
+/// The sizes of jiro-boot and kiro in `src`.
+fn boot_files<S: Disk>(src: &Volume<S>) -> Result<esp::Files, Refused> {
+    let size = |p| match src.info(p) {
+        Ok(i) if i.kind == Kind::File && i.size > 0 => Ok(i.size),
+        _ => Err(Refused::NoBootFiles),
+    };
+    let files = esp::Files { efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)? };
+    if files.fit() { Ok(files) } else { Err(Refused::BootFilesTooBig) }
+}
+
 pub struct Job<'t, W: Disk, T: Disk> {
     whole: W,
     target: Option<(T, &'t mut Table)>,
     vol: Option<Volume<'t, T>>,
-    account: Account,
+    /// The new account; None for an update.
+    account: Option<Account>,
     files: esp::Files,
     phase: Phase,
     state: State,
@@ -180,14 +214,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         if whole.sectors() < mbr::MIN_SECTORS {
             return Err(Refused::TooSmall);
         }
-        let size = |p| match src.info(p) {
-            Ok(i) if i.kind == Kind::File && i.size > 0 => Ok(i.size),
-            _ => Err(Refused::NoBootFiles),
-        };
-        let files = esp::Files { efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)? };
-        if !files.fit() {
-            return Err(Refused::BootFilesTooBig);
-        }
+        let files = boot_files(src)?;
         let esp_end = esp::used(&files);
         // Count what will be copied, for the bar.
         let (mut total, mut files_total) = (esp_end as u64 + 3, 0);
@@ -208,9 +235,62 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             whole,
             target: Some((target, table)),
             vol: None,
-            account,
+            account: Some(account),
             files,
             phase: Phase::Esp,
+            state: State::Working,
+            esp_next: 0,
+            esp_end,
+            walk: Walk::new(),
+            copying: None,
+            done: 0,
+            total,
+            files_done: 0,
+            files_total,
+            buf: [0; CHUNK],
+        })
+    }
+
+    /// A job putting jiro's files of `src` on `whole`, whose jfs partition
+    /// `target` has a jiro: what is the user's stays.
+    pub fn update<S: Disk>(whole: W, target: T, table: &'t mut Table, src: &Volume<S>) -> Result<Self, Refused> {
+        let files = boot_files(src)?;
+        let mut v = Volume::mount(target, table).map_err(|_| Refused::NoJiro)?;
+        if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
+            return Err(Refused::NoJiro);
+        }
+        // Left by an update stopped halfway.
+        let _ = v.delete(PART);
+        let esp_end = esp::used(&files);
+        let (mut total, mut files_total) = (esp_end as u64, 0);
+        // Room for what grows, and for the biggest file beside the old one.
+        let (mut more, mut biggest) = (0, 0);
+        let mut w = Walk::new();
+        while let Some(kind) = w.next(src) {
+            let p = w.item();
+            if !updated(p, &v) {
+                continue;
+            }
+            total += 1;
+            if kind == Kind::File {
+                let n = src.info(p).map_or(0, |i| sectors_of(i.size));
+                total += n;
+                more += n.saturating_sub(v.info(p).map_or(0, |i| sectors_of(i.size)));
+                biggest = n.max(biggest);
+                files_total += 1;
+            }
+        }
+        let u = v.usage();
+        if more + biggest > (u.sectors - u.used) as u64 {
+            return Err(Refused::NoRoom);
+        }
+        Ok(Job {
+            whole,
+            target: None,
+            vol: Some(v),
+            account: None,
+            files,
+            phase: Phase::Copy,
             state: State::Working,
             esp_next: 0,
             esp_end,
@@ -254,7 +334,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
 
     fn next<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
         match self.phase {
-            Phase::Esp => {
+            Phase::Esp | Phase::Boot => {
                 let end = (self.esp_next + ESP_BATCH).min(self.esp_end);
                 for lba in self.esp_next..end {
                     let mut failed = None;
@@ -273,15 +353,16 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                 self.esp_next = end;
                 if end == self.esp_end {
                     self.whole.flush().map_err(why)?;
-                    self.phase = Phase::Jfs;
+                    self.phase = if self.phase == Phase::Esp { Phase::Jfs } else { Phase::Done };
                 }
             }
             Phase::Jfs => {
                 let (t, table) = self.target.take().ok_or("cannot write jfs")?;
+                let account = self.account.as_ref().ok_or("cannot write jfs")?;
                 let mut v = Volume::format(t, table).map_err(why)?;
                 v.make_folder(SYSTEM).map_err(why)?;
                 let mut text = [0u8; account::FILE_MAX];
-                let n = account::write(&self.account, &mut text);
+                let n = account::write(account, &mut text);
                 v.write(account::PATH, &text[..n]).map_err(why)?;
                 self.vol = Some(v);
                 self.done += 2;
@@ -305,6 +386,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
 
     fn copy<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
         let v = self.vol.as_mut().ok_or("cannot write jfs")?;
+        let update = self.account.is_none();
         if let Some((size, at)) = self.copying {
             let path = self.walk.item();
             let n = CHUNK.min((size - at) as usize);
@@ -312,16 +394,27 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             if got != n {
                 return Err("cannot copy the files");
             }
-            v.put(path, at, &self.buf[..n]).map_err(why)?;
+            v.put(if update { PART } else { path }, at, &self.buf[..n]).map_err(why)?;
             self.done += sectors_of(n as u32);
             let at = at + n as u32;
             self.copying = if at < size { Some((size, at)) } else { None };
             if self.copying.is_none() {
+                if update {
+                    in_place(v, path)?;
+                }
                 self.files_done += 1;
             }
             return Ok(());
         }
-        match self.walk.next(src) {
+        let next = self.walk.next(src);
+        if update && next.is_some() && !updated(self.walk.item(), v) {
+            return Ok(());
+        }
+        match next {
+            None if update => {
+                v.sync().map_err(why)?;
+                self.phase = Phase::Boot;
+            }
             None => self.phase = Phase::Table,
             Some(Kind::Folder) => {
                 match v.make_folder(self.walk.item()) {
@@ -335,6 +428,14 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                 let path = self.walk.item();
                 let mut to = [0u8; jfs::MAX_PATH];
                 let n = src.read(path, 0, &mut to).map_err(why)?;
+                if update {
+                    // Not over a folder of the user's.
+                    match v.info(path) {
+                        Ok(i) if i.kind == Kind::Folder => return Ok(()),
+                        Ok(_) => v.delete(path).map_err(why)?,
+                        Err(_) => {}
+                    }
+                }
                 v.make_link(path, &to[..n]).map_err(why)?;
                 self.done += 1;
             }
@@ -344,11 +445,14 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                     return Ok(());
                 }
                 let size = src.info(path).map_err(why)?.size;
-                v.reserve(path, size).map_err(why)?;
+                v.reserve(if update { PART } else { path }, size).map_err(why)?;
                 self.done += 1;
                 if size > 0 {
                     self.copying = Some((size, 0));
                 } else {
+                    if update {
+                        in_place(v, path)?;
+                    }
                     self.files_done += 1;
                 }
             }
@@ -360,6 +464,16 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     pub fn into_parts(self) -> (W, Option<Volume<'t, T>>) {
         (self.whole, self.vol)
     }
+}
+
+/// The file of an update, now whole, becomes `path`.
+fn in_place<T: Disk>(v: &mut Volume<T>, path: &str) -> Result<(), &'static str> {
+    match v.info(path) {
+        Ok(i) if i.kind == Kind::Folder => v.delete(PART),
+        Ok(_) => v.replace(PART, path),
+        Err(_) => v.rename(PART, path),
+    }
+    .map_err(why)
 }
 
 /// "about N min left" from the time spent so far, once there is enough

@@ -60,6 +60,14 @@ pub fn shift() -> bool {
 
 static SHIFT: AtomicBool = AtomicBool::new(false);
 
+/// For a password, `^` and `` ` `` are characters like the others: what is
+/// typed does not show, and a password has no accents.
+pub fn set_plain(plain: bool) {
+    PLAIN.store(plain, Ordering::Relaxed);
+}
+
+static PLAIN: AtomicBool = AtomicBool::new(false);
+
 pub struct Decoder {
     extended: bool,
     shift_left: bool,
@@ -130,7 +138,8 @@ impl Decoder {
             return None;
         }
         // An accent goes on the letter after it; a space gives the accent.
-        let accent = self.accent.take();
+        let plainly = PLAIN.load(Ordering::Relaxed);
+        let accent = self.accent.take().filter(|_| !plainly);
 
         if extended {
             return match code {
@@ -200,7 +209,7 @@ impl Decoder {
         let upper = if plain.is_ascii_alphabetic() { shift != self.caps } else { shift };
         let at = if upper { Level::Shift } else { Level::Plain };
         let c = keymap::char_of(layout, code, at)?;
-        if accent.is_none() && keymap::is_accent(layout, code, at) {
+        if !plainly && accent.is_none() && keymap::is_accent(layout, code, at) {
             self.accent = Some(c);
             return None;
         }
@@ -347,6 +356,17 @@ mod tests {
         assert_eq!(press(&mut d, &[0x1A, 0xE0, 0x4B, 0x12]), vec![Key::Left, Key::Char('e')]);
         // Caps Lock: É, Ê, and 2 with Shift.
         assert_eq!(text(&press(&mut d, &[CAPS, 0x03, 0x1A, 0x12, LSHIFT, 0x03, LSHIFT | 0x80, CAPS])), "ÉÊ2");
+        keymap::set_current(keymap::Layout::Us);
+    }
+
+    #[test]
+    fn no_accents_in_a_password() {
+        keymap::set_current(keymap::Layout::Fr);
+        let mut d = Decoder::new();
+        set_plain(true);
+        let keys = press(&mut d, &[0x1A, 0x12, 0x1A, 0x1C]);
+        set_plain(false);
+        assert_eq!(keys, vec![Key::Char('^'), Key::Char('e'), Key::Char('^'), Key::Enter]);
         keymap::set_current(keymap::Layout::Us);
     }
 }

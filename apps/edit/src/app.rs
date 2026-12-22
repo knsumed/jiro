@@ -73,6 +73,22 @@ pub struct Edit<O: Os> {
     dragging: bool,
 }
 
+/// Whether two paths may name the same file (a stick takes `A` for `a`).
+fn same(a: &str, b: &str) -> bool {
+    let parts = |p: &str| {
+        let mut v: Vec<String> = Vec::new();
+        for n in p.split('/').filter(|n| !matches!(*n, "" | ".")) {
+            if n == ".." {
+                v.pop();
+            } else {
+                v.push(n.to_lowercase());
+            }
+        }
+        v
+    };
+    parts(a) == parts(b)
+}
+
 /// Where what is not saved of `path` may be: beside it, or at home (from a
 /// stick that is full, or from jiro's own folder) under its whole path, so
 /// that two files of one name are not taken for each other. Each has a few
@@ -225,7 +241,7 @@ impl<O: Os> Edit<O> {
         }
         self.path = path;
         // The text this one took the place of was dropped.
-        if let Some(p) = self.kept_in.take() {
+        if let Some(p) = self.kept_in.take().filter(|p| !same(p, &self.path)) {
             self.os.delete(&p);
         }
         self.look_for_kept();
@@ -264,7 +280,7 @@ impl<O: Os> Edit<O> {
         self.save();
         if self.changed() {
             self.kept_in = kept;
-        } else if let Some(p) = kept {
+        } else if let Some(p) = kept.filter(|p| !same(p, &self.path)) {
             self.os.delete(&p);
         }
     }
@@ -778,6 +794,23 @@ mod tests {
         e.os.now = 19000;
         e.tick();
         assert_eq!(e.file(kept), None);
+    }
+
+    /// The kept file, chosen by its own name, is a file like another.
+    #[test]
+    fn the_kept_file_itself_is_saved_over_or_opened() {
+        let kept = "/jiro/home/notes.txt.unsaved";
+        for (act, name) in [(Act::SaveAs, kept), (Act::SaveAs, "/jiro/home/x/../Notes.txt.unsaved"), (Act::Open, kept)] {
+            let mut e = open(&[(NOTES, "old")], NOTES);
+            e.keys("new ");
+            e.event(Event::Close);
+            assert_eq!(e.file(kept), Some("new old"));
+            e.act(act);
+            e.field = Field::new(name);
+            e.keys("\n");
+            e.act(Act::Yes);
+            assert_eq!((e.text.text.as_str(), e.file(kept)), ("new old", Some("new old")), "{name}");
+        }
     }
 
     /// Nothing kept by another window, or before, is ever lost.

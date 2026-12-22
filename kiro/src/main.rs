@@ -250,6 +250,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             for a in disks.iter().flatten().take(targets.len()) {
                 let _ = writeln!(log, "installer: {}, {} MiB, {}", a.name(), a.sectors() / 2048, a.model());
                 targets[n] = kiro::installer::Target::new(a.name(), a.sectors(), a.model());
+                targets[n].jiro = disk::has_jiro(*a);
+                if targets[n].jiro {
+                    let _ = writeln!(log, "installer: jiro is on {}", a.name());
+                }
                 n += 1;
             }
             if n == 0 {

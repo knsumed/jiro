@@ -166,12 +166,19 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
     }
 }
 
+/// The last task that wrote, and where it stopped: a colour code or a
+/// letter may be cut between two writes.
+static mut TERM: Option<(u32, kiro::linux::term::Term)> = None;
+
 /// What a Linux program writes to jyu: text and tabs and new lines;
 /// colour codes are dropped, what is not text shown as `?`.
-/// `term` carries a colour code or a letter cut between two calls. It may
-/// let other tasks run between pieces: `data` must be kiro's own copy.
-pub fn write(data: &[u8], term: &mut kiro::linux::term::Term) {
-    use kiro::linux::term::Out;
+/// It may let other tasks run between pieces: `data` must be kiro's own
+/// copy.
+pub fn write(data: &[u8]) {
+    use kiro::linux::term::{Out, Term};
+    let me = sched::current_id();
+    // SAFETY: only copied, and nothing here waits meanwhile.
+    let mut term = unsafe { *addr_of_mut!(TERM) }.filter(|t| t.0 == me).map_or(Term::default(), |t| t.1);
     let mut buf = [0u8; 128];
     let mut n = term.cut.1 as usize;
     buf[..n].copy_from_slice(&term.cut.0[..n]);
@@ -193,6 +200,7 @@ pub fn write(data: &[u8], term: &mut kiro::linux::term::Term) {
     flush(&mut buf, &mut n, &mut chunks);
     term.cut.1 = n as u8;
     term.cut.0[..n].copy_from_slice(&buf[..n]);
+    unsafe { *addr_of_mut!(TERM) = Some((me, term)) };
 }
 
 /// Shows the first `n` bytes of `buf`, but a letter cut at their end, which

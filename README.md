@@ -169,6 +169,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![Accents typed on a French keyboard in jsh (M46)](docs/m46-accents.png)
 
+- **M47** done: **updating jiro without losing files**. When the disk chosen in the installer already has a jiro, the disk step offers to update it, and that is the choice made at the start: no account to make, `/jiro/home`, the account, the settings, the services and the programs the user added stay. jiro's own files are replaced one by one, each written whole beside the old one first, then jiro-boot and kiro. An update stopped halfway (power cut) can be done again from the stick. It does not start if the disk has too little room. Space, or a click on the line, chooses to erase the disk instead, as before.
+
+![The installer offers to update the jiro on the disk (M47)](docs/m47-update.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
@@ -314,6 +318,8 @@ Start jiro from its USB stick (see above): the installer opens. It needs a UEFI 
 2. **account:** a name (a-z, 0-9, `_` and `-`, 16 at most, starting with a letter) and a password (1 to 64 characters), twice.
 3. **install:** an MBR with two partitions: the EFI partition (FAT16, 16 MiB, from sector 2048: jiro-boot and kiro) and jfs (from sector 34816 to the end: every file of the stick, but its account file). Then the account.
 4. **done:** remove the stick and restart.
+
+To move an installed jiro to a newer version, start the new stick and choose the disk: the installer says that jiro is on it and updates it, keeping your files.
 
 The installed jiro starts with the login screen. The account lives in `/jiro/system/account.txt`: the name, and the password salted and hashed (PBKDF2-HMAC-SHA256, 200000 rounds; a wrong password then waits 2 seconds). Programs and jsh cannot read, change, move or delete it. If the file is damaged, no one can log in. The disk is not encrypted: anyone who can read it can read your files.
 

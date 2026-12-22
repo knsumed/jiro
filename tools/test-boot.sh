@@ -478,7 +478,7 @@ pixel fa-select 340 110 b39a8e
 serial_has files-app "Welcome to jiro 0.1."
 serial_has files-app "notes-41.txt"
 serial_has files-app "play: no sound card"
-serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/  welcome.txt"
+serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
 if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrote in /jiro/system"; ok=0
 else echo "PASS [files-app] files cannot write in /jiro/system"; fi
 if grep -q "kiro panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
@@ -993,7 +993,7 @@ BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
 serial_has files "jsh> cat box/note.txt"
 serial_has files "hello disk"
 serial_has files "line two"
-serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pictures/"
 serial_has files "disk: 16384 KiB"
 # shellcheck disable=SC2046
 BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
@@ -1067,7 +1067,7 @@ serial_has selfhost "Hello jiro"
 n=$(grep -c "^same$" build/selfhost.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in jiro is the same as jlc built on the host"
 else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
-serial_has selfhost "downloads/  hi.jx  j2.jx  notes.txt  pictures/  welcome.txt"
+serial_has selfhost "downloads/  hi.jx  j2.jx  notes.txt  pictures/"
 if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
 
 # tasks: several programs at once.
@@ -1262,7 +1262,7 @@ BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img b
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
   $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
-for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited with code 3" \
+for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
   "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" \
@@ -1306,7 +1306,7 @@ done
 n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/linux-procs.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
 if [ "$n" = 2 ]; then echo "PASS [linux-procs] no task left behind"
 else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok=0; fi
-serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/  welcome.txt"
+serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/"
 if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
 
 # linux-gnu: programs built against glibc (the GNU C library) as most
@@ -1630,6 +1630,29 @@ pixel installed-login 830 230 2a1a1a
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
 serial_has installed2 "kept"
+
+# install-update: that disk has a jiro now: the installer offers to update
+# it, with nothing to type. The account, the user's files and the region
+# stay, and a program that was missing is back.
+# shellcheck disable=SC2046
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img update-before $(keys "jiro-test") pause4 \
+  $(keys "rm /jiro/system/programs/paint.jx" "ls /jiro/system/programs")
+# shellcheck disable=SC2046,SC2086
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
+  boot build/jiro.img install-update ret pause1 shot:install-update-disk ret pause30 shot:install-update-done
+serial_has install-update "installer: jiro is on ata0"
+serial_has install-update "installer: update"
+serial_has install-update "installer: done"
+if grep -q "installer: region saved" build/install-update.serial; then echo "FAIL [install-update] it installed anew"; ok=0; fi
+# shellcheck disable=SC2046
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img updated $(keys "jiro-test") pause4 \
+  $(keys "ls /jiro/system/programs" "cat /jiro/home/p.txt")
+serial_has updated "login: ok"
+serial_has updated "keyboard: on (UK (QWERTY))"
+serial_has updated "kept"
+serial_has updated "paint.jx"
+if grep -q "paint.jx  " build/update-before.serial; then echo "FAIL [install-update] paint was not deleted"; ok=0; fi
+if grep -q "kiro panic" build/update-before.serial build/install-update.serial build/updated.serial; then echo "FAIL [install-update] unexpected panic"; ok=0; fi
 
 # install-sata, install-nvme: the same install from jiro.iso onto a SATA
 # disk (AHCI) and onto an NVMe disk, as most PCs have; then each starts
