@@ -124,7 +124,9 @@ impl R8169 {
             Some((d, realtek::chip(id, d.read(8) as u8).filter(|_| v == 0x10EC)?))
         })?;
         let io = dev.io_bar(0)?;
-        dev.enable_io_and_dma();
+        // Its ports only: until it is reset, it may still write where the
+        // firmware had its rings.
+        dev.write(4, dev.read(4) & 0xFFFF & !0b100 | 1);
         let rx_n = if chip == Chip::R8139 { 64 } else { 256 };
         let rx = zeroed(frames, 1)?;
         let rx_bufs = zeroed(frames, (rx_n * BUF) as u64 / PAGE)?;
@@ -134,15 +136,17 @@ impl R8169 {
         if c.mac == [0; 6] || c.mac == [0xFF; 6] {
             return None;
         }
-        let late = chip == Chip::R8168 && realtek::late(c.r32(TX_CONFIG));
+        let version = if chip == Chip::R8168 { realtek::version(c.r32(TX_CONFIG)) } else { 0 };
+        let late = realtek::late(version);
         c.w16(INT_MASK, 0);
-        if late {
-            c.take_back();
+        if realtek::kept(version) {
+            c.take_back(late);
         }
         c.w8(COMMAND, RESET);
         if !until(|| c.r8(COMMAND) & RESET == 0) {
             return None;
         }
+        dev.enable_io_and_dma();
         c.w8(LOCK, UNLOCK);
         if chip == Chip::R8168 {
             // No sleeping link, which some boards get wrong; and the PHY
@@ -169,7 +173,7 @@ impl R8169 {
         c.w16(CPLUS, if chip == Chip::R8139 { cplus | 0b11 } else { cplus });
         if chip != Chip::R8139 {
             c.w16(RX_MAX, BUF as u16);
-            c.w8(TX_MAX, 0x3F);
+            c.w8(TX_MAX, if late { 0x27 } else { 0x3F });
         }
         // The high halves first.
         for (r, at) in [(TX_RING, tx), (RX_RING, rx)] {
@@ -179,18 +183,24 @@ impl R8169 {
         c.w8(LOCK, 0);
         c.w8(COMMAND, RX_TX_ON);
         // These two only once it is on: bursts of any length, and frames
-        // for this card and for all.
-        c.w32(TX_CONFIG, 3 << 24 | 7 << 8);
-        c.w32(RX_CONFIG, 7 << 13 | 7 << 8 | 1 << 3 | 1 << 1);
+        // for this card and for all. The late ones size their own FIFO, and
+        // must not hand frames over before they are whole.
+        let (tx_more, rx_more) = if late { (1 << 7, 0b11 << 14 | 1 << 11) } else { (0, 7 << 13) };
+        c.w32(TX_CONFIG, 3 << 24 | 7 << 8 | tx_more);
+        c.w32(RX_CONFIG, rx_more | 7 << 8 | 1 << 3 | 1 << 1);
         if late {
             c.w32(MISC, c.r32(MISC) & !RX_GATE);
         }
         Some(c)
     }
 
-    /// The later 8168s may still be in the hands of the firmware, which
-    /// keeps them awake for Wake-on-LAN: taken from it as Linux does.
-    fn take_back(&self) {
+    /// Some 8168s may still be in the hands of the firmware, which keeps
+    /// them awake for Wake-on-LAN: taken from it as Linux does.
+    fn take_back(&self, late: bool) {
+        if !late {
+            self.w8(MCU, self.r8(MCU) & !(1 << 7));
+            return;
+        }
         self.w32(MISC, self.r32(MISC) | RX_GATE);
         delay_us(2000);
         self.w8(COMMAND, self.r8(COMMAND) & !(RX_TX_ON | 1 << 7));
@@ -209,9 +219,16 @@ impl R8169 {
     fn wake_phy(&self, late: bool) {
         // Its register 0: where, and how far left the number of it goes.
         let (port, at) = if late { (PHY_OCP, 0xA400 << 15) } else { (PHY, 0) };
+        if !late {
+            // Its first page, whichever the firmware left.
+            self.w32(port, 1 << 31 | 0x1F << 16);
+            until(|| self.r32(port) & 1 << 31 == 0);
+            delay_us(20);
+        }
         self.w32(port, at);
         until(|| self.r32(port) & 1 << 31 != 0);
         let v = self.r32(port) & 0xFFFF;
+        delay_us(20);
         if v & 1 << 11 != 0 || v & 1 << 12 == 0 {
             self.w32(port, 1 << 31 | at | 0x1200);
             until(|| self.r32(port) & 1 << 31 == 0);
@@ -248,6 +265,11 @@ impl R8169 {
         }
         // What it had to say of a full ring is over.
         self.w16(INT_STATUS, 0xFFFF);
+        // Told of two frames too close, it may have missed the second.
+        let last = Self::desc(self.tx, (self.tx_next + TX_N - 1) % TX_N);
+        if unsafe { read_volatile(last) }.bits & OWN != 0 {
+            self.w8(self.chip.poll(), 1 << 6);
+        }
     }
 
     pub fn has_room(&self) -> bool {

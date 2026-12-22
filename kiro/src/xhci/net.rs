@@ -10,8 +10,8 @@ use super::*;
 const RX: usize = 32;
 const TX: usize = 16;
 const PAGES: usize = (RX + TX) * BUF / PAGE as usize;
-/// Polls (0.1 ms each) a device has to be set up, all its answers
-/// together: everything else waits meanwhile.
+/// Polls (0.1 ms each) after which nothing more is asked of a device that
+/// is being set up: everything else waits meanwhile.
 const SETUP_POLLS: u64 = 10_000;
 /// How long (ms) a device may take no frame while there are some for it.
 const STUCK_MS: u64 = 10_000;

@@ -179,6 +179,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 - **M49** done: **Realtek's network cards** (`kiro/src/r8169.rs`): the RTL8111, 8168 and 8169 of most PCs with no Intel port, and the 100 megabit 810x. The rings and frames are tried in QEMU on its RTL8139C+, which takes the same descriptors; what only the gigabit chips have (their start, the PHY) follows what Linux does and has not been tried on a real card yet. The RTL8125 (2.5 gigabit) is not known.
 
+![The drivers page with a Realtek card (M49)](docs/m49-realtek.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.

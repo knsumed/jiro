@@ -63,8 +63,10 @@ fn realteks_cards() {
     assert_eq!(chip(0x8169, 0x10), Some(Chip::R8169));
     assert_eq!((chip(0x8139, 0x10), chip(0x8139, 0x20)), (None, Some(Chip::R8139)));
     assert_eq!(chip(0x8125, 5), None);
-    // An 8168E, an 8168G, an 8168H, an 8102E.
-    assert_eq!([0x2C10_0000, 0x4C00_0000, 0x5410_0000, 0x34A0_0000].map(late), [false, true, true, false]);
+    // An 8168E, E-VL, G, H and M, and an 8102E.
+    let v = [0x2C10_0000, 0x2C80_0000, 0x4C00_0000, 0x5410_0000, 0xEC00_0000, 0x34A0_0000].map(version);
+    assert_eq!(v.map(late), [false, false, true, true, true, false]);
+    assert_eq!(v.map(kept), [false, true, true, true, true, false]);
     assert_eq!(rx_len(Chip::R8168, WHOLE | EOR | 64), Some(60));
     assert_eq!(rx_len(Chip::R8168, WHOLE | 1 << 21 | 64), None);
     assert_eq!(rx_len(Chip::R8168, 1 << 29 | 64), None);

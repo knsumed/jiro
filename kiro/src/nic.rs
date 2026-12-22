@@ -120,10 +120,20 @@ pub mod realtek {
         }
     }
 
-    /// Whether a chip on PCI Express is an 8168G or later (its version is
-    /// in TX_CONFIG): they start another way.
-    pub fn late(tx_config: u32) -> bool {
-        (0x4C0..0x600).contains(&(tx_config >> 20 & 0xFCF))
+    /// The version of a chip on PCI Express, from TX_CONFIG.
+    pub fn version(tx_config: u32) -> u32 {
+        tx_config >> 20 & 0x7CF
+    }
+
+    /// Whether version `v` is an 8168G or later: they start another way.
+    pub fn late(v: u32) -> bool {
+        (0x4C0..0x700).contains(&v)
+    }
+
+    /// Whether the firmware may have kept version `v` for Wake-on-LAN: an
+    /// 8168E-VL, 8402, 8168F or 8411, and the late ones.
+    pub fn kept(v: u32) -> bool {
+        matches!(v, 0x2C8 | 0x440 | 0x480..=0x488) || late(v)
     }
 
     /// The descriptor is the card's; it is the last of its ring; the frame
