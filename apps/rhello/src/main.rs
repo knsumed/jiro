@@ -4,8 +4,8 @@
 //!   prints each event it gets (`rhello: key 97`, `rhello: click 10 20`,
 //!   `rhello: wheel 1`, ...) and ends on Close or `q`. A click leaves a
 //!   white square where it was.
-//! - `run rhello alloc`: takes and gives back 200 MiB, 1 MiB at a time
-//!   (more than kiro's 64 MiB heap: memory must be used again).
+//! - `run rhello alloc`: takes and gives back 400 MiB, 1 MiB at a time
+//!   (more than a program may take at once: memory must be used again).
 //! - `run rhello https HOST PORT` (or `http`): GET / and the reply's size
 //!   and first line.
 //! - `run rhello guard`: tries what kiro must refuse: jiro's own files, and
@@ -104,7 +104,7 @@ fn show() -> i64 {
 
 fn alloc_check() -> i64 {
     let mut total = 0usize;
-    for i in 0..200usize {
+    for i in 0..400usize {
         let mut v: Vec<u8> = Vec::with_capacity(1 << 20);
         v.resize(1 << 20, i as u8);
         // Small things in between, as a real program has.

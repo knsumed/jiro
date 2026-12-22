@@ -28,7 +28,7 @@ pub struct Seen {
     pipes: [u64; 4],
     socks: [u64; 2],
     inets: [u64; 2],
-    mems: [u64; 2],
+    mems: [u64; memfd::MAX / 64],
     eps: u64,
     events: u64,
     timers: u64,
@@ -113,7 +113,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; 2], eps: 0, events: 0, timers: 0,
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: 0, timers: 0,
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {

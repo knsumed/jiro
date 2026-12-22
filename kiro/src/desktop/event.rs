@@ -14,6 +14,9 @@
 //! x and y are in the window's content, 16 bits each; for release they
 //! can be outside it, so they are two's complement i16 (click, drag and
 //! move are always inside, so never negative).
+//!
+//! A key that moves (arrows, Home, End, Page Up and Down) with Shift down
+//! has `SHIFT` too: programs with text select with it.
 
 use crate::keyboard::Key;
 
@@ -55,8 +58,11 @@ pub fn key_code(k: Key) -> u64 {
     }
 }
 
-pub fn key(k: Key) -> u64 {
-    KEY << 32 | key_code(k)
+pub const SHIFT: u64 = 1 << 63;
+
+pub fn key(k: Key, shift: bool) -> u64 {
+    let code = key_code(k);
+    KEY << 32 | code | if shift && (0x100..=0x107).contains(&code) { SHIFT } else { 0 }
 }
 
 /// A pointer event of `kind` at content `x, y`.

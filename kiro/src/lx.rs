@@ -18,7 +18,7 @@ pub mod mem;
 pub mod memfd;
 pub mod misc;
 mod netconf;
-mod opens;
+pub mod opens;
 mod pipe;
 mod proc;
 pub mod signal;

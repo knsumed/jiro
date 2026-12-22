@@ -124,6 +124,7 @@ pub enum Kind {
     /// tabi, the web browser.
     Browser,
     Files,
+    Edit,
 }
 
 #[derive(Clone, Copy)]
@@ -206,18 +207,11 @@ pub enum Item {
     System,
 }
 
-impl Item {
-    /// Not there yet: shown in grey, does nothing.
-    pub fn later(self) -> bool {
-        matches!(self, Item::Edit)
-    }
-}
-
 pub const APPS: [(Item, &str, &str); 6] = [
     (Item::Files, "files", "your files"),
     (Item::Jyu, "jyu", "jsh sessions"),
     (Item::Paint, "paint", "draw"),
-    (Item::Edit, "edit", "later"),
+    (Item::Edit, "edit", "text editor"),
     (Item::Browser, "tabi", "web browser"),
     (Item::Settings, "settings", "system settings"),
 ];
@@ -335,6 +329,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::Settings => Some(Item::Settings),
         Kind::Browser => Some(Item::Browser),
         Kind::Files => Some(Item::Files),
+        Kind::Edit => Some(Item::Edit),
     }
 }
 
@@ -992,7 +987,7 @@ impl Desktop {
             }
             if m.0.contains(x, y) {
                 let action = match m.row_at(x, y) {
-                    Some(Row::App(i)) if !APPS[i].0.later() => Action::Open(APPS[i].0),
+                    Some(Row::App(i)) => Action::Open(APPS[i].0),
                     Some(Row::Place(i)) => Action::Open(PLACES[i].0),
                     Some(Row::Lock) if self.can_lock => Action::Lock,
                     Some(Row::Restart) => Action::Restart,
@@ -1054,7 +1049,7 @@ impl Desktop {
         let top = self.slot_windows(s).last().map(|w| w.id);
         let has_focus = focused.is_some() && self.slot_windows(s).any(|w| Some(w.id) == focused);
         match (top, s) {
-            (None, Slot::App(item)) if !item.later() => Action::Open(item),
+            (None, Slot::App(item)) => Action::Open(item),
             (None, _) => Action::None,
             (Some(_), _) if has_focus => {
                 self.minimize(focused.unwrap());
@@ -1079,11 +1074,7 @@ impl Desktop {
             if let Some(Row::App(i)) = m.row_at(x, y) {
                 let item = APPS[i].0;
                 let pin = if self.bar.is_pinned(item) { Choice::Unpin } else { Choice::Pin };
-                let mut p = if item.later() {
-                    Popup::new(Target::MenuApp(item), &[pin], None)
-                } else {
-                    Popup::new(Target::MenuApp(item), &[Choice::Open, pin], None)
-                };
+                let mut p = Popup::new(Target::MenuApp(item), &[Choice::Open, pin], None);
                 p.rect = on_screen(Rect::new(x, y, p.rect.w, p.rect.h));
                 self.set_popup(Some(p));
             }
@@ -1100,12 +1091,9 @@ impl Desktop {
                 let mut c = [Choice::Open; 3];
                 let mut n = 0;
                 if let Slot::App(item) = s {
-                    if !item.later() {
-                        c[n] = Choice::OpenNew;
-                        n += 1;
-                    }
-                    c[n] = if self.bar.is_pinned(item) { Choice::Unpin } else { Choice::Pin };
-                    n += 1;
+                    c[0] = Choice::OpenNew;
+                    c[1] = if self.bar.is_pinned(item) { Choice::Unpin } else { Choice::Pin };
+                    n = 2;
                 }
                 let sep = (running && n > 0).then_some(n);
                 if running {

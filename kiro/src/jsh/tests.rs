@@ -302,7 +302,8 @@ fn protected_paths() {
 fn bad_names_and_full_disk() {
     assert_eq!(sh(&["make ."]), "make: already exists: .\n");
     assert_eq!(sh(&["write .. x"]), "write: .. is a folder\n");
-    assert_eq!(sh(&["make caf\u{e9}"]), "make: bad name: caf\u{e9}\n");
+    assert_eq!(sh(&["make a\u{7f}b"]), "make: bad name: a\u{7f}b\n");
+    assert_eq!(sh(&["make caf\u{e9}", "ls caf\u{e9}"]), "(empty)\n");
     let long = "n".repeat(250);
     assert_eq!(sh(&[&format!("make {long}")]), format!("make: path too long: {long}\n"));
 }
@@ -870,6 +871,8 @@ std::thread_local! {
     static STOP_IN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// What a program deletes on the stick, at which look.
+    /// A program changes a file at this look.
+    static TOUCH_IN: std::cell::Cell<Option<(usize, &'static str)>> = const { std::cell::Cell::new(None) };
     static GONE_IN: std::cell::Cell<Option<(usize, &'static str)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -937,7 +940,15 @@ fn stop_in(n: usize) {
         }
         STOP_IN.get() != 0 && LOOKS.get() >= STOP_IN.get()
     });
-    fs::set_pause(&PAUSE);
+    static PAUSE_AND_TOUCH: fs::Pause = fs::Pause(|| {
+        if let Some((n, path)) = TOUCH_IN.get().filter(|g| g.0 == LOOKS.get() + 1) {
+            TOUCH_IN.set(None);
+            assert_ne!(n, 0);
+            fs::touched(path);
+        }
+        (PAUSE.0)()
+    });
+    fs::set_pause(&PAUSE_AND_TOUCH);
     LOOKS.set(0);
     STOP_IN.set(n);
 }
@@ -1037,6 +1048,40 @@ fn a_file_deleted_while_it_is_copied_is_not_made_without_its_start() {
     s.vol.write("/jiro/home/even", &bytes(2 * COPY)).unwrap();
     assert_eq!(s.out(&["cp even /jiro/usb/usb0"]), "");
     assert!(on_usb("even") == Some(bytes(2 * COPY)));
+}
+
+#[test]
+fn a_move_keeps_a_file_a_program_changes_meanwhile() {
+    let mut s = Sh::new();
+    plug(1 << 20);
+    s.vol.write("/jiro/home/big", &bytes(300_000)).unwrap();
+    stop_in(0);
+    TOUCH_IN.set(Some((2, "/jiro/home/big")));
+    assert_eq!(s.out(&["mv big /jiro/usb/usb0"]), "mv: /jiro/home/big was changed meanwhile: it is still there\n");
+    assert!(s.vol.info("/jiro/home/big").is_ok() && on_usb("big").is_some());
+    s.out(&["mkdir from", "cp big from/a", "cp big from/b"]);
+    stop_in(0);
+    TOUCH_IN.set(Some((3, "/jiro/home/other")));
+    assert_eq!(s.out(&["mv big /jiro/usb/usb0/two"]), "", "another file");
+    assert!(s.vol.info("/jiro/home/big").is_err());
+}
+
+#[test]
+fn a_file_moved_from_a_stick_is_on_the_disk_before_the_stick_loses_it() {
+    let mut s = Sh::new();
+    plug(1 << 20);
+    USB.with_borrow_mut(|u| u.as_mut().unwrap().files.insert("/jiro/usb/usb0/big".into(), bytes(300_000)));
+    assert_eq!(s.out(&["mv /jiro/usb/usb0/big ."]), "");
+    // Power is cut: only what the disk has counts.
+    let mut sector = [0; jfs::SECTOR];
+    let count = s.vol.disk().sectors();
+    let mut raw = MemDisk::new(count);
+    for lba in 0..count {
+        s.vol.disk().read(lba, &mut sector).unwrap();
+        raw.write(lba, &sector).unwrap();
+    }
+    let mut again = Volume::mount(raw, Box::leak(jfs::Table::boxed())).unwrap();
+    assert_eq!(again.info("/jiro/home/big").map(|i| i.size), Ok(300_000));
 }
 
 #[test]

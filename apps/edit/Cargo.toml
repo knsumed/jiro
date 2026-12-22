@@ -1,0 +1,10 @@
+[package]
+name = "edit"
+version = "0.1.0"
+edition = "2021"
+description = "edit: jiro's text editor"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }

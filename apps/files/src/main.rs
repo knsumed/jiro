@@ -88,8 +88,9 @@ impl Os for Kiro {
 #[cfg_attr(test, allow(dead_code))]
 fn main(args: &str) -> i64 {
     let start = match args.trim() {
-        "" => kinds::HOME,
-        a => a,
+        "" => None,
+        a => jrt::sys::full_path(a),
     };
+    let start = start.as_deref().unwrap_or(kinds::HOME);
     jui::run("files", 960, 600, |w, h, accent| app::Files::new(Kiro, start, w, h, accent))
 }

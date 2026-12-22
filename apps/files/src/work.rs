@@ -1,7 +1,10 @@
 //! Copying and deleting, in small steps so that the window stays alive.
 
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use jrt::sys::error_text;
 
 use crate::kinds::{free_name, join, split};
 use crate::Os;
@@ -17,6 +20,9 @@ enum Step {
     Copy(String, String, u32),
     /// Deletes a file, or a folder and all that is in it.
     Clear(String),
+    /// Deletes what was moved: a file still as long as its copy, or an
+    /// empty folder. What a program put there meanwhile stays.
+    Moved(String, Option<u32>),
     /// Deletes a file or an empty folder.
     Delete(String),
 }
@@ -37,6 +43,11 @@ pub struct Job {
     pub bytes: u64,
     /// What to do, the next at the end.
     todo: Vec<Step>,
+    /// What a move has copied (a file's size; None is a folder), a folder
+    /// before what is in it.
+    copied: Vec<(String, Option<u32>)>,
+    /// A move left something behind.
+    pub left: bool,
 }
 
 impl Job {
@@ -54,28 +65,25 @@ impl Job {
         }
         let name = free_name(split(from).1, &taken);
         let (from, to) = (String::from(from), join(folder, &name));
-        let mut todo = Vec::new();
-        if move_it {
-            todo.push(Step::Clear(from.clone()));
-        }
-        todo.push(if is_folder { Step::CopyFolder(from, to) } else { Step::Copy(from, to, 0) });
-        Ok(Job { verb: if move_it { Verb::Move } else { Verb::Copy }, name, bytes: 0, todo })
+        let todo = alloc::vec![if is_folder { Step::CopyFolder(from, to) } else { Step::Copy(from, to, 0) }];
+        Ok(Job { verb: if move_it { Verb::Move } else { Verb::Copy }, name, bytes: 0, todo, copied: Vec::new(), left: false })
     }
 
     pub fn delete(path: &str) -> Job {
         let name = String::from(split(path).1);
-        Job { verb: Verb::Delete, name, bytes: 0, todo: alloc::vec![Step::Clear(String::from(path))] }
+        Job { verb: Verb::Delete, name, bytes: 0, todo: alloc::vec![Step::Clear(String::from(path))], copied: Vec::new(), left: false }
     }
 
     /// One step; false when all is done. An error ends the job: what was
     /// copied before stays, what was to be moved is not deleted.
-    pub fn step(&mut self, os: &mut dyn Os) -> Result<bool, &'static str> {
+    pub fn step(&mut self, os: &mut dyn Os) -> Result<bool, String> {
         let Some(step) = self.todo.pop() else { return Ok(false) };
-        let why = jrt::sys::error_text;
+        let about = |path: &str, e: &str| format!("{}: {e}", split(path).1);
         match step {
             Step::CopyFolder(from, to) => {
-                let inside = os.list(&from).ok_or("a folder could not be read")?;
-                os.make_folder(&to).map_err(why)?;
+                let inside = os.list(&from).ok_or_else(|| about(&from, "it could not be read"))?;
+                os.make_folder(&to).map_err(|e| about(&from, error_text(e)))?;
+                self.copied.push((from.clone(), None));
                 for name in inside.iter().rev() {
                     self.todo.push(match name.strip_suffix('/') {
                         Some(n) => Step::CopyFolder(join(&from, n), join(&to, n)),
@@ -85,23 +93,26 @@ impl Job {
             }
             Step::Copy(from, to, at) => {
                 if at == 0 && os.size(&to).is_some() {
-                    return Err(why(-3));
+                    return Err(about(&to, error_text(-3)));
                 }
                 let copied = match os.read_at(&from, at, CHUNK) {
-                    Some(b) => os.append(&to, &b).map(|()| b.len()).map_err(why),
-                    None => Err("a file could not be read"),
+                    Some(b) => os.append(&to, &b).map(|()| b.len()).map_err(error_text),
+                    None => Err("it could not be read"),
                 };
                 match copied {
                     Ok(n) => {
                         self.bytes += n as u64;
+                        let end = at + n as u32;
                         if n == CHUNK {
-                            self.todo.push(Step::Copy(from, to, at + n as u32));
+                            self.todo.push(Step::Copy(from, to, end));
+                        } else {
+                            self.copied.push((from, Some(end)));
                         }
                     }
                     Err(e) => {
                         // Half a file would pass for a whole one.
                         let _ = os.delete(&to);
-                        return Err(e);
+                        return Err(about(&from, e));
                     }
                 }
             }
@@ -115,9 +126,17 @@ impl Job {
                         });
                     }
                 }
-                None => os.delete(&path).map_err(why)?,
+                None => os.delete(&path).map_err(|e| about(&path, error_text(e)))?,
             },
-            Step::Delete(path) => os.delete(&path).map_err(why)?,
+            Step::Delete(path) => os.delete(&path).map_err(|e| about(&path, error_text(e)))?,
+            Step::Moved(path, size) => {
+                let same = size.is_none() || os.size(&path) == size;
+                self.left |= !same || os.delete(&path).is_err();
+            }
+        }
+        if self.todo.is_empty() && self.verb == Verb::Move {
+            // All is copied. The last one is deleted first.
+            self.todo.extend(self.copied.drain(..).map(|(path, size)| Step::Moved(path, size)));
         }
         Ok(!self.todo.is_empty())
     }
@@ -141,7 +160,7 @@ mod tests {
     use super::*;
     use crate::fake::Fake;
 
-    fn run(mut job: Job, os: &mut Fake) -> Result<(), &'static str> {
+    fn run(mut job: Job, os: &mut Fake) -> Result<(), String> {
         while job.step(os)? {}
         Ok(())
     }
@@ -179,7 +198,7 @@ mod tests {
         let mut os = Fake::with(&["/h/a/", "/h/a/1.txt=first", "/h/a/2.txt=second", "/s/"]);
         os.room = 6;
         let job = Job::copy(&mut os, "/h/a", "/s", true).unwrap();
-        assert_eq!(run(job, &mut os), Err("the disk is full"));
+        assert_eq!(run(job, &mut os), Err("2.txt: the disk is full".into()));
         assert!(os.has("/h/a/1.txt") && os.has("/h/a/2.txt"), "nothing moved is deleted");
         assert!(os.has("/s/a/1.txt") && !os.has("/s/a/2.txt"), "and no half file is left");
         // With room it moves.
@@ -187,6 +206,19 @@ mod tests {
         let job = Job::copy(&mut os, "/h/a", "/s", true).unwrap();
         run(job, &mut os).unwrap();
         assert!(!os.has("/h/a") && os.text("/s/a 2/2.txt") == "second");
+    }
+
+    #[test]
+    fn a_move_leaves_what_came_meanwhile() {
+        let mut os = Fake::with(&["/h/a/", "/h/a/1=one", "/h/a/2=two", "/s/"]);
+        let mut job = Job::copy(&mut os, "/h/a", "/s", true).unwrap();
+        while !os.has("/s/a/2") {
+            job.step(&mut os).unwrap();
+        }
+        os.append("/h/a/1", b" more").unwrap();
+        os.append("/h/a/new", b"new").unwrap();
+        while job.step(&mut os).unwrap() {}
+        assert!(job.left && os.has("/h/a/1") && os.has("/h/a/new") && !os.has("/h/a/2"));
     }
 
     #[test]

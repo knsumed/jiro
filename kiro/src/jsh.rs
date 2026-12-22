@@ -1352,13 +1352,7 @@ impl Shell {
             let _ = fail(out, typed, Error::Exists, dst.as_str());
             return;
         }
-        let copied = if info.kind == Kind::Folder { files::copy_tree(&src, &dst, buf, vol) } else { files::copy_file(&src, &dst, buf, vol) };
-        let r = match copied {
-            Err(e) => Err(e),
-            Ok(()) if info.kind == Kind::Folder => files::delete_tree(&src, Some(&dst), vol),
-            Ok(()) => files::delete(src.as_str(), vol).map_err(|e| files::Failed::At(e, src)),
-        };
-        if let Err(e) = r {
+        if let Err(e) = files::move_across(&src, &dst, info.kind == Kind::Folder, buf, vol) {
             failed(out, typed, e);
         }
     }
@@ -1608,7 +1602,7 @@ fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> cor
 fn failed(out: &mut (impl Write + ?Sized), cmd: &str, f: files::Failed) {
     let _ = match f {
         files::Failed::At(e, path) => fail(out, cmd, e, path.as_str()),
-        files::Failed::Changed(path) => writeln!(out, "\u{1}{}: {} was changed meanwhile", cmd, path.as_str()),
+        files::Failed::Changed(path) => writeln!(out, "\u{1}{}: {} was changed meanwhile: it is still there", cmd, path.as_str()),
         files::Failed::Stopped => Ok(()),
     };
 }

@@ -404,12 +404,10 @@ impl<O: Os> Files<O> {
             (Act::No, _) => self.ask = None,
             (Act::Open, Some(p)) => self.open(p),
             (Act::Rename, Some(p)) => {
-                let name = split(&p).1;
-                let mut field = Field::new(name);
-                // Before the ending: that one mostly stays.
-                field.cursor = name.rfind('.').filter(|&i| i > 0 && !self.entries[self.list.at].folder).unwrap_or(name.len());
+                let field = Field::renaming(split(&p).1, self.entries[self.list.at].folder);
                 self.ask = Some(Ask::Rename(field, p));
             }
+            (Act::Cut, Some(p)) if kinds::is_jiros(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
             (Act::Copy | Act::Cut, Some(p)) => {
                 let name = String::from(split(&p).1);
                 if !self.os.clip_set(&p) {
@@ -418,6 +416,7 @@ impl<O: Os> Files<O> {
                 self.say(format!("{name}: open a folder and paste"));
                 self.cut = (a == Act::Cut).then_some(p);
             }
+            (Act::Delete, Some(p)) if kinds::is_jiros(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
             (Act::Delete, Some(p)) => self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false)),
             _ => {}
         }
@@ -458,7 +457,7 @@ impl<O: Os> Files<O> {
     fn paste(&mut self) {
         let clip = self.os.clip_get().unwrap_or_default();
         let from = clip.trim_end_matches(['\n', '/']);
-        if !from.starts_with('/') {
+        if !from.starts_with('/') || from[1..].split('/').any(|n| ["", ".", ".."].contains(&n)) {
             return self.fail(String::from("no file to paste: copy one first"));
         }
         let name = String::from(split(from).1);
@@ -623,7 +622,7 @@ impl<O: Os> Files<O> {
         }
     }
 
-    fn end_job(&mut self, done: Result<(), &'static str>) {
+    fn end_job(&mut self, done: Result<(), String>) {
         let Some(job) = self.job.take() else { return };
         self.refresh();
         if job.verb != Verb::Delete {
@@ -635,11 +634,12 @@ impl<O: Os> Files<O> {
             Verb::Delete => "deleted",
         };
         match done {
+            Ok(()) if job.left => self.fail(format!("{} is copied; what changed meanwhile, or cannot go, is still in its old place too", job.name)),
             Ok(()) => self.say(format!("{done_word} {}", job.name)),
             Err(e) => {
                 job.stop(&mut self.os);
                 self.refresh();
-                self.fail(String::from(e));
+                self.fail(e);
             }
         }
     }
@@ -677,7 +677,7 @@ impl<O: Os> jui::App for Files<O> {
                 _ => false,
             };
             if stop {
-                self.end_job(Err("stopped"));
+                self.end_job(Err(String::from("stopped")));
                 return Next::Redraw;
             }
             return Next::Same;
@@ -841,10 +841,10 @@ mod tests {
         text(&mut f, "Zoo");
         keys(&mut f, &[key::ENTER]);
         assert!(f.message.1 && f.os.has("/jiro/home/a"));
-        // A file keeps its ending: the cursor is before it.
+        // A file keeps its ending: the name before it is chosen.
         f.choose("b.txt");
         keys(&mut f, &[key::ctrl('r')]);
-        text(&mut f, "ee");
+        text(&mut f, "bee");
         keys(&mut f, &[key::ENTER]);
         assert_eq!(f.os.text("/jiro/home/bee.txt"), "bee");
         assert_eq!(f.chosen().unwrap().name, "bee.txt");

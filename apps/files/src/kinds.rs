@@ -157,6 +157,12 @@ pub fn split(path: &str) -> (&str, &str) {
     }
 }
 
+/// Whether jiro keeps `path` where it is, with all it holds: its own
+/// folders (as kiro's `is_jiro_folder`), and a stick as a whole.
+pub fn is_jiros(path: &str) -> bool {
+    path.split('/').filter(|n| !n.is_empty()).count() < 3 || path.strip_prefix(STICKS).is_some_and(|r| !r[1..].contains('/'))
+}
+
 /// Whether two paths are on the same disk: jiro's, or one stick.
 pub fn same_disk(a: &str, b: &str) -> bool {
     let stick = |p: &str| p.strip_prefix(STICKS).and_then(|r| r.strip_prefix('/')).map(|r| String::from(r.split('/').next().unwrap_or("")));
@@ -219,6 +225,10 @@ mod tests {
     fn paths() {
         assert_eq!((join("/", "a").as_str(), join("/a", "b").as_str()), ("/a", "/a/b"));
         assert_eq!((split("/a/b"), split("/a"), split("/")), (("/a", "b"), ("/", "a"), ("/", "")));
+        for p in ["/", "/jiro", "/jiro/home", "/jiro/linux", "/jiro/usb", "/jiro/usb/usb0"] {
+            assert!(is_jiros(p), "{p}");
+        }
+        assert!(!is_jiros("/jiro/home/a") && !is_jiros("/jiro/usb/usb0/a"));
         assert!(same_disk("/jiro/home/a", "/jiro/b") && same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb0"));
         assert!(!same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb1/a") && !same_disk("/jiro/usb/usb0/a", "/jiro/home"));
     }

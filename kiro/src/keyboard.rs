@@ -1,6 +1,8 @@
 //! PS/2 keyboard: scancode set 1 to keys, in the layout chosen
 //! (`keymap::current`).
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::keymap::{self, Level};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,13 @@ const LSUPER: u8 = 0x5B;
 const RSUPER: u8 = 0x5C;
 const TAB: u8 = 0x0F;
 const PRINT: u8 = 0x37;
+
+/// Shift is down, as the last scancode left it.
+pub fn shift() -> bool {
+    SHIFT.load(Ordering::Relaxed)
+}
+
+static SHIFT: AtomicBool = AtomicBool::new(false);
 
 pub struct Decoder {
     extended: bool,
@@ -104,6 +113,7 @@ impl Decoder {
             (false, CAPS) if !released => self.caps = !self.caps,
             _ => {}
         }
+        SHIFT.store(self.shift_left || self.shift_right, Ordering::Relaxed);
         if released {
             return None;
         }

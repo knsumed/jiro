@@ -1,0 +1,818 @@
+//! What the window does: the keys, the mouse, the questions, the files, and
+//! how it all looks.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jui::{button, fit, fit_left, key, look, text_width, Button, Canvas, Event, Field, Next, Rect, CELL_H, CELL_W};
+
+use crate::text::Text;
+use crate::Os;
+
+const HOME: &str = "/jiro/home/";
+/// The biggest file: every change goes through all of the text.
+const SIZE_MAX: u32 = 2 << 20;
+/// What is not saved is kept this often.
+const KEEP_MS: u64 = 5000;
+const DOUBLE_MS: u64 = 500;
+/// Left of the text.
+const MARGIN: i32 = 12;
+
+/// A question at the bottom of the window.
+#[derive(PartialEq)]
+enum Ask {
+    Find,
+    Open,
+    SaveAs,
+    /// The file is there already.
+    Replace(String),
+    /// Opening this path drops what is not saved.
+    Drop(String),
+    /// What is in this file was not saved the last time.
+    Kept(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Open,
+    Save,
+    SaveAs,
+    Find,
+    Yes,
+    No,
+}
+
+pub struct Edit<O: Os> {
+    os: O,
+    w: i32,
+    h: i32,
+    accent: u32,
+    /// Empty: no name yet.
+    path: String,
+    text: Text,
+    /// The file has `\r\n` at the end of each line.
+    crlf: bool,
+    /// `text.state` as the file is, and as the kept file is.
+    saved: u64,
+    kept: u64,
+    kept_at: u64,
+    /// The kept file, if there is one.
+    kept_in: Option<String>,
+    top: usize,
+    ask: Option<Ask>,
+    /// What is typed at Find, Open and SaveAs.
+    field: Field,
+    message: (String, bool),
+    clicked: (u64, usize),
+    dragging: bool,
+}
+
+/// Where what is not saved of `path` may be: beside it, or at home (from a
+/// stick that is full, or from jiro's own folder).
+fn kept_paths(path: &str) -> [String; 2] {
+    let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("new text");
+    let beside = if path.is_empty() { format!("{HOME}{name}.unsaved") } else { format!("{path}.unsaved") };
+    [beside, format!("{HOME}{name}.unsaved")]
+}
+
+impl<O: Os> Edit<O> {
+    pub fn new(os: O, path: &str, w: i32, h: i32, accent: u32) -> Edit<O> {
+        let mut e = Edit {
+            os,
+            w,
+            h,
+            accent,
+            path: String::new(),
+            text: Text::new(String::new(), 80),
+            crlf: false,
+            saved: 0,
+            kept: 0,
+            kept_at: 0,
+            kept_in: None,
+            top: 0,
+            ask: None,
+            field: Field::new(""),
+            message: (String::new(), false),
+            clicked: (0, 0),
+            dragging: false,
+        };
+        e.set(String::new());
+        if !path.is_empty() {
+            e.open(path);
+        }
+        if e.path.is_empty() && e.ask.is_none() {
+            e.look_for_kept();
+        }
+        e
+    }
+
+    // Where things are.
+
+    fn area(&self) -> Rect {
+        Rect::new(0, 40, self.w - jui::SCROLLBAR, self.strip().y - 40)
+    }
+
+    fn strip(&self) -> Rect {
+        let h = if self.ask.is_some() { 44 } else { 0 };
+        Rect::new(0, self.h - 24 - h, self.w, h)
+    }
+
+    fn field_area(&self) -> Rect {
+        let s = self.strip();
+        Rect::new(92, s.y + 9, (s.w - 92 - 212).min(560), 26)
+    }
+
+    fn fits(&self) -> usize {
+        ((self.area().h - 8) / CELL_H).max(1) as usize
+    }
+
+    fn cols(&self) -> usize {
+        ((self.area().w - 2 * MARGIN) / CELL_W).max(10) as usize
+    }
+
+    fn buttons(&self) -> Vec<(Rect, Act, &'static str, Button)> {
+        let mut b = Vec::new();
+        let mut x = self.w - 8;
+        for (a, label) in [(Act::Find, "find"), (Act::SaveAs, "save as"), (Act::Save, "save"), (Act::Open, "open")] {
+            let w = text_width(label, 1) + 24;
+            x -= w + 6;
+            let main = a == Act::Save && self.changed();
+            b.push((Rect::new(x + 6, 6, w, 28), a, label, if main { Button::Main } else { Button::Plain }));
+        }
+        let (yes, no) = match &self.ask {
+            None => return b,
+            Some(Ask::Find) => ("next", "done"),
+            Some(Ask::Open) => ("open", "cancel"),
+            Some(Ask::SaveAs) => ("save", "cancel"),
+            Some(Ask::Replace(_)) => ("replace", "cancel"),
+            Some(Ask::Drop(_)) => ("drop", "cancel"),
+            Some(Ask::Kept(_)) => ("take back", "delete"),
+        };
+        // Enter never drops what someone wrote.
+        let main = self.enter_says();
+        let look = |a| if main == Some(a) { Button::Main } else { Button::Plain };
+        let s = self.strip();
+        b.push((Rect::new(s.right() - 204, s.y + 9, 94, 26), Act::Yes, yes, look(Act::Yes)));
+        b.push((Rect::new(s.right() - 104, s.y + 9, 94, 26), Act::No, no, look(Act::No)));
+        b
+    }
+
+    fn enter_says(&self) -> Option<Act> {
+        Some(match self.ask.as_ref()? {
+            Ask::Replace(_) | Ask::Drop(_) => Act::No,
+            _ => Act::Yes,
+        })
+    }
+
+    // Files.
+
+    fn changed(&self) -> bool {
+        self.text.state != self.saved
+    }
+
+    fn say(&mut self, text: String) {
+        self.message = (text, false);
+    }
+
+    fn fail(&mut self, text: String) {
+        self.message = (text, true);
+    }
+
+    fn set(&mut self, text: String) {
+        self.text = Text::new(text, self.cols());
+        (self.saved, self.kept, self.top) = (0, 0, 0);
+    }
+
+    /// The text of a file, and whether its lines end in `\r\n`.
+    fn read(&mut self, path: &str) -> Result<(String, bool), &'static str> {
+        if self.os.size(path).is_some_and(|n| n > SIZE_MAX) {
+            return Err("it is bigger than 2 MiB");
+        }
+        let b = self.os.read(path).ok_or("it could not be read")?;
+        let text = String::from_utf8(b).ok().filter(|t| !t.contains('\0')).ok_or("it is not a text")?;
+        // One line without its \r and the file stays as it is, \r shown.
+        let crlf = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
+        Ok((if crlf { text.replace("\r\n", "\n") } else { text }, crlf))
+    }
+
+    fn open(&mut self, path: &str) {
+        let path = if path.starts_with('/') { String::from(path) } else { format!("{HOME}{path}") };
+        if self.os.is_folder(&path) {
+            return self.fail(format!("{path} is a folder"));
+        }
+        if self.os.size(&path).is_none() {
+            self.say(String::from("a new file: the first save makes it"));
+            self.crlf = false;
+            self.set(String::new());
+        } else {
+            match self.read(&path) {
+                Ok((t, crlf)) => {
+                    self.crlf = crlf;
+                    self.set(t);
+                }
+                Err(e) => return self.fail(format!("{path} was not opened: {e}")),
+            }
+        }
+        self.path = path;
+        self.kept_in = None;
+        self.look_for_kept();
+    }
+
+    fn look_for_kept(&mut self) {
+        if let Some(p) = kept_paths(&self.path).into_iter().find(|p| self.os.size(p).is_some()) {
+            self.ask = Some(Ask::Kept(p));
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        if self.crlf { self.text.text.replace('\n', "\r\n") } else { self.text.text.clone() }.into_bytes()
+    }
+
+    fn save(&mut self) {
+        if self.path.is_empty() {
+            return self.act(Act::SaveAs);
+        }
+        let b = self.bytes();
+        if !self.os.write(&self.path, &b) {
+            let why = if self.path.starts_with("/jiro/system") { "jiro keeps its own files as they are" } else { "the disk said no, or is full" };
+            return self.fail(format!("not saved: {why}"));
+        }
+        self.saved = self.text.state;
+        if let Some(p) = self.kept_in.take() {
+            self.os.delete(&p);
+        }
+        self.say(String::from("saved"));
+    }
+
+    fn save_as(&mut self, path: String) {
+        // Under its old name it was kept until now.
+        let kept = self.kept_in.take();
+        self.path = path;
+        self.save();
+        if self.changed() {
+            self.kept_in = kept;
+        } else if let Some(p) = kept {
+            self.os.delete(&p);
+        }
+    }
+
+    /// Puts what is not saved in a file of its own.
+    fn keep(&mut self) {
+        self.kept_at = self.os.time_ms();
+        // Until the question about an older one is answered, that one stays.
+        if self.text.state == self.kept || matches!(self.ask, Some(Ask::Kept(_))) {
+            return;
+        }
+        if !self.changed() {
+            if let Some(p) = self.kept_in.take() {
+                self.os.delete(&p);
+            }
+            self.kept = self.text.state;
+            return;
+        }
+        let b = self.bytes();
+        let old = self.kept_in.clone();
+        let places = old.into_iter().chain(kept_paths(&self.path));
+        for p in places {
+            if self.os.write(&p, &b) {
+                self.kept = self.text.state;
+                self.kept_in = Some(p);
+                return;
+            }
+        }
+    }
+
+    fn take_back(&mut self, from: String) {
+        match self.read(&from) {
+            Ok((t, _)) => {
+                self.text.choose_all();
+                self.text.insert(&t);
+                self.text.go(0, false);
+                self.top = 0;
+                self.kept = self.text.state;
+                self.kept_in = Some(from);
+                self.say(String::from("this is not saved yet"));
+            }
+            Err(e) => self.fail(format!("{from}: {e}")),
+        }
+    }
+
+    // What the keys and buttons do.
+
+    fn act(&mut self, a: Act) {
+        self.message.0.clear();
+        let field = |e: &mut Self, ask, text: &str| {
+            e.ask = Some(ask);
+            e.field = Field::new(text);
+        };
+        match a {
+            Act::Save => self.save(),
+            Act::Find => {
+                let chosen = self.text.selected().map(|(a, b)| String::from(&self.text.text[a..b]));
+                field(self, Ask::Find, chosen.as_deref().filter(|t| t.len() < 100 && !t.contains('\n')).unwrap_or(""));
+            }
+            Act::Open => {
+                let folder = self.path.rfind('/').map_or(String::from(HOME), |i| String::from(&self.path[..=i]));
+                field(self, Ask::Open, &folder);
+            }
+            Act::SaveAs => {
+                let path = if self.path.is_empty() { format!("{HOME}documents/new text.txt") } else { self.path.clone() };
+                self.ask = Some(Ask::SaveAs);
+                self.field = Field::renaming(&path, false);
+            }
+            Act::No => {
+                if let Some(Ask::Kept(p)) = self.ask.take() {
+                    self.os.delete(&p);
+                }
+            }
+            Act::Yes => self.answer(),
+        }
+    }
+
+    fn answer(&mut self) {
+        let Some(ask) = self.ask.take() else { return };
+        let typed = String::from(self.field.text.trim());
+        match ask {
+            Ask::Find => {
+                if !typed.is_empty() && !self.text.find(&self.field.text) {
+                    self.fail(format!("no {typed} here"));
+                }
+                self.ask = Some(ask);
+                self.show_cursor();
+            }
+            Ask::Open if self.changed() => self.ask = Some(Ask::Drop(typed)),
+            Ask::Drop(p) => {
+                if let Some(k) = self.kept_in.take() {
+                    self.os.delete(&k);
+                }
+                self.open(&p);
+            }
+            Ask::Open => self.open(&typed),
+            Ask::SaveAs => {
+                let path = if typed.starts_with('/') { typed } else { format!("{HOME}{typed}") };
+                if path.ends_with('/') || self.os.is_folder(&path) {
+                    self.fail(String::from("that is a folder: a name is missing"));
+                    self.ask = Some(Ask::SaveAs);
+                } else if path != self.path && self.os.size(&path).is_some() {
+                    self.ask = Some(Ask::Replace(path));
+                } else {
+                    self.save_as(path);
+                }
+            }
+            Ask::Replace(p) => self.save_as(p),
+            Ask::Kept(p) => self.take_back(p),
+        }
+    }
+
+    fn typing_in_field(&self) -> bool {
+        matches!(self.ask, Some(Ask::Find | Ask::Open | Ask::SaveAs))
+    }
+
+    fn key(&mut self, k: u32) {
+        const SAVE: u32 = key::ctrl('s');
+        const OPEN: u32 = key::ctrl('o');
+        const FIND: u32 = key::ctrl('f');
+        match k {
+            SAVE => return self.act(Act::Save),
+            OPEN => return self.act(Act::Open),
+            FIND if self.ask != Some(Ask::Find) => return self.act(Act::Find),
+            _ => {}
+        }
+        if self.ask.is_some() {
+            match k {
+                key::ENTER | FIND => {
+                    if let Some(a) = self.enter_says() {
+                        self.act(a);
+                    }
+                }
+                // The question about what was not saved comes back.
+                key::ESCAPE => self.ask = None,
+                _ if self.typing_in_field() => {
+                    self.field.key(k);
+                }
+                _ => {}
+            }
+            return;
+        }
+        self.text_key(k);
+        self.show_cursor();
+    }
+
+    fn text_key(&mut self, k: u32) {
+        const ALL: u32 = key::ctrl('a');
+        const COPY: u32 = key::ctrl('c');
+        const CUT: u32 = key::ctrl('x');
+        const PASTE: u32 = key::ctrl('v');
+        const UNDO: u32 = key::ctrl('z');
+        const REDO: u32 = key::ctrl('y');
+        let shift = self.os.shift();
+        let page = self.fits() as isize - 1;
+        self.message.0.clear();
+        match k {
+            key::LEFT => self.text.left(shift),
+            key::RIGHT => self.text.right(shift),
+            key::UP => self.text.rows_down(-1, shift),
+            key::DOWN => self.text.rows_down(1, shift),
+            key::PAGE_UP => self.text.rows_down(-page, shift),
+            key::PAGE_DOWN => self.text.rows_down(page, shift),
+            key::HOME => self.text.edge(false, shift),
+            key::END => self.text.edge(true, shift),
+            key::BACKSPACE => self.text.delete(false),
+            key::DELETE => self.text.delete(true),
+            key::ENTER => self.text.enter(),
+            key::TAB => self.text.insert("    "),
+            ALL => self.text.choose_all(),
+            COPY | CUT => {
+                let Some((a, b)) = self.text.selected() else { return self.fail(String::from("nothing is selected")) };
+                if !self.os.clip_set(&self.text.text[a..b]) {
+                    self.fail(String::from("too much for the clipboard: 64 KiB at once"));
+                } else if k == CUT {
+                    self.text.delete(false);
+                }
+            }
+            PASTE => {
+                let clip = self.os.clip_get().unwrap_or_default().replace("\r\n", "\n");
+                self.type_in(&clip);
+            }
+            UNDO => {
+                if !self.text.undo() {
+                    self.say(String::from("nothing more to undo"));
+                }
+            }
+            REDO => {
+                if !self.text.redo() {
+                    self.say(String::from("nothing to redo"));
+                }
+            }
+            _ => {
+                if let Some(c) = char::from_u32(k).filter(|c| !c.is_control() && k < 0x100 || k > 0x107) {
+                    self.type_in(c.encode_utf8(&mut [0; 4]));
+                }
+            }
+        }
+    }
+
+    fn type_in(&mut self, s: &str) {
+        if self.text.text.len() + s.len() > SIZE_MAX as usize {
+            return self.fail(String::from("a text here is 2 MiB at most"));
+        }
+        self.text.insert(s);
+    }
+
+    fn show_cursor(&mut self) {
+        let row = self.text.row_of(self.text.cursor);
+        self.top = self.top.clamp((row + 1).saturating_sub(self.fits()), row);
+    }
+
+    fn place_at(&self, x: i32, y: i32) -> usize {
+        let a = self.area();
+        let row = self.top as i32 + (y - a.y - 4).div_euclid(CELL_H);
+        let col = ((x - a.x - MARGIN).max(0) * 2 / CELL_W + 1) / 2;
+        self.text.place(row.max(0) as usize, col as usize)
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        self.dragging = false;
+        if let Some((_, a, ..)) = self.buttons().into_iter().find(|(r, ..)| r.contains(x, y)) {
+            return self.act(a);
+        }
+        let r = self.field_area();
+        if self.typing_in_field() && r.contains(x, y) {
+            return self.field.click(x, r);
+        }
+        if !self.area().contains(x, y) {
+            return;
+        }
+        if self.typing_in_field() {
+            self.ask = None;
+        }
+        let (at, now) = (self.place_at(x, y), self.os.time_ms());
+        if self.clicked.1 == at && now - self.clicked.0 < DOUBLE_MS && self.clicked.0 > 0 {
+            self.text.choose_word(at);
+            self.clicked.0 = 0;
+            return;
+        }
+        self.clicked = (now, at);
+        let shift = self.os.shift();
+        self.text.go(at, shift);
+        self.dragging = true;
+    }
+
+    fn wheel(&mut self, n: i32) {
+        self.top = self.top.saturating_add_signed(3 * n as isize).min(self.text.row_count().saturating_sub(self.fits()));
+    }
+
+    // How it looks.
+
+    fn strip_text(&self) -> String {
+        match &self.ask {
+            Some(Ask::Find) => String::from("find"),
+            Some(Ask::Open) => String::from("open"),
+            Some(Ask::SaveAs) => String::from("save as"),
+            Some(Ask::Replace(p)) => format!("{p} is there already: replace it?"),
+            Some(Ask::Drop(_)) => String::from("this text is not saved: drop it?"),
+            Some(Ask::Kept(_)) => String::from("the last changes here were not saved: take them back?"),
+            None => String::new(),
+        }
+    }
+
+    fn draw_text(&self, c: &mut Canvas) {
+        let a = self.area();
+        c.fill(Rect::new(0, a.y, self.w, a.h), look::BG);
+        c.set_clip(a);
+        let sel = self.text.selected().unwrap_or((0, 0));
+        let at = self.text.row_of(self.text.cursor);
+        for i in self.top..self.text.row_count().min(self.top + self.fits() + 1) {
+            let y = a.y + 4 + (i - self.top) as i32 * CELL_H;
+            let x = |col: usize| a.x + MARGIN + col as i32 * CELL_W;
+            for (k, ch, col, w) in self.text.cells(i) {
+                let chosen = k >= sel.0 && k < sel.1;
+                if chosen {
+                    c.fill(Rect::new(x(col), y, w as i32 * CELL_W, CELL_H), look::CHOSEN);
+                }
+                let (ch, colour) = if ch.is_control() && ch != '\t' { ('?', look::GREY) } else { (ch, look::TEXT) };
+                if !ch.is_whitespace() {
+                    c.text(x(col), y, ch.encode_utf8(&mut [0; 4]), if chosen { look::PANEL } else { colour }, 1, false);
+                }
+            }
+            if i == at {
+                c.fill(Rect::new(x(self.text.col(self.text.cursor)), y, 2, CELL_H), self.accent);
+            }
+        }
+        c.set_clip(c.bounds());
+        let (all, fits) = (self.text.row_count() as i32, self.fits() as i32);
+        if all > fits {
+            let h = (a.h * fits / all).max(24);
+            let y = a.y + ((a.h - h) as i64 * self.top as i64 / (all - fits) as i64) as i32;
+            c.fill(Rect::new(a.right() + 2, y.min(a.bottom() - h), jui::SCROLLBAR - 4, h), look::LINE);
+        }
+    }
+}
+
+impl<O: Os> jui::App for Edit<O> {
+    fn event(&mut self, e: Event) -> Next {
+        match e {
+            Event::Key(k) => self.key(k),
+            Event::Click { x, y } => self.click(x, y),
+            Event::Drag { x, y } if self.dragging => {
+                let at = self.place_at(x, y);
+                self.text.go(at, true);
+                self.show_cursor();
+            }
+            Event::Wheel(n) => self.wheel(n),
+            Event::Close => self.keep(),
+            _ => return Next::Same,
+        }
+        Next::Redraw
+    }
+
+    fn tick(&mut self) -> Next {
+        if self.os.time_ms().saturating_sub(self.kept_at) >= KEEP_MS {
+            self.keep();
+        }
+        Next::Same
+    }
+
+    fn draw(&mut self, c: &mut Canvas) {
+        c.fill(c.bounds(), look::PANEL);
+        self.draw_text(c);
+        c.line_h(0, 39, self.w, look::DARK_LINE);
+        let buttons = self.buttons();
+        let name = if self.path.is_empty() { "new text" } else { &self.path };
+        let room = buttons.iter().filter(|b| b.0.y == 6).map(|b| b.0.x).min().unwrap_or(self.w) - 60;
+        let end = c.text(14, 12, &fit_left(name, room), look::TEXT, 1, false);
+        if self.changed() {
+            c.fill(Rect::new(14 + end.max(text_width(&fit_left(name, room), 1)).min(room) + 10, 17, 7, 7), self.accent);
+        }
+        let s = self.strip();
+        if s.h > 0 {
+            c.fill(s, look::BLACK);
+            c.fill(Rect::new(0, s.y, s.w, 1), self.accent);
+            c.text(16, s.y + 14, &fit(&self.strip_text(), s.w - 236), look::TEXT, 1, false);
+            if self.typing_in_field() {
+                self.field.draw(c, self.field_area(), true, self.accent);
+            }
+        }
+        for (r, _, label, kind) in buttons {
+            button(c, r, label, kind, self.accent);
+        }
+        let y = self.h - 24;
+        c.line_h(0, y, self.w, look::DARK_LINE);
+        let (line, col) = self.text.line_col();
+        let place = format!("line {line} · column {col}");
+        let (text, wrong) = &self.message;
+        let left = if !text.is_empty() {
+            text.as_str()
+        } else if self.changed() {
+            "not saved"
+        } else {
+            "ctrl+s saves · ctrl+z undoes · ctrl+f finds"
+        };
+        c.text(14, y + 5, &fit(left, self.w - text_width(&place, 1) - 40), if *wrong { self.accent } else { look::DIM }, 1, false);
+        c.text(self.w - 14 - text_width(&place, 1), y + 5, &place, look::GREY, 1, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jui::App;
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Fake {
+        files: BTreeMap<String, Vec<u8>>,
+        clip: String,
+        now: u64,
+        shift: bool,
+    }
+
+    impl Os for Fake {
+        fn size(&mut self, path: &str) -> Option<u32> {
+            self.files.get(path).map(|f| f.len() as u32)
+        }
+        fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+            self.files.get(path).cloned()
+        }
+        fn write(&mut self, path: &str, data: &[u8]) -> bool {
+            let ok = !path.starts_with("/jiro/system");
+            if ok {
+                self.files.insert(path.into(), data.into());
+            }
+            ok
+        }
+        fn delete(&mut self, path: &str) {
+            self.files.remove(path);
+        }
+        fn is_folder(&mut self, path: &str) -> bool {
+            self.files.keys().any(|f| f.starts_with(&format!("{}/", path.trim_end_matches('/'))))
+        }
+        fn clip_set(&mut self, text: &str) -> bool {
+            self.clip = text.into();
+            true
+        }
+        fn clip_get(&mut self) -> Option<String> {
+            Some(self.clip.clone())
+        }
+        fn time_ms(&mut self) -> u64 {
+            self.now
+        }
+        fn shift(&mut self) -> bool {
+            self.shift
+        }
+    }
+
+    fn open(files: &[(&str, &str)], path: &str) -> Edit<Fake> {
+        let files = files.iter().map(|(p, t)| (String::from(*p), t.as_bytes().to_vec())).collect();
+        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::ROSE)
+    }
+
+    impl Edit<Fake> {
+        fn keys(&mut self, s: &str) {
+            for c in s.chars() {
+                self.event(Event::Key(if c == '\n' { key::ENTER } else { c as u32 }));
+            }
+        }
+        fn ctrl(&mut self, c: char) {
+            self.event(Event::Key(key::ctrl(c)));
+        }
+        fn file(&self, path: &str) -> Option<&str> {
+            self.os.files.get(path).map(|b| std::str::from_utf8(b).unwrap())
+        }
+        fn press(&mut self, a: Act) {
+            let r = self.buttons().into_iter().find(|b| b.1 == a).unwrap().0;
+            self.event(Event::Click { x: r.x + 3, y: r.y + 3 });
+        }
+        fn paint(&mut self) {
+            let (w, h) = (self.w, self.h);
+            let mut px = vec![0u32; (w * h) as usize];
+            self.draw(&mut Canvas::new(&mut px, w, h));
+        }
+    }
+
+    const NOTES: &str = "/jiro/home/notes.txt";
+
+    #[test]
+    fn a_file_is_changed_and_saved() {
+        let mut e = open(&[(NOTES, "one\r\ntwo\r\n")], "notes.txt");
+        e.keys("x\n");
+        assert!(e.changed());
+        e.ctrl('s');
+        assert_eq!((e.file(NOTES), e.changed()), (Some("x\r\none\r\ntwo\r\n"), false));
+        e.ctrl('z');
+        assert!(e.changed());
+        e.ctrl('y');
+        assert!(!e.changed(), "the saved text again");
+        // Shift selects; cut and paste.
+        e.os.shift = true;
+        e.event(Event::Key(key::DOWN));
+        e.os.shift = false;
+        e.ctrl('x');
+        assert_eq!((e.os.clip.as_str(), e.text.text.as_str()), ("one\n", "x\ntwo\n"));
+        e.ctrl('v');
+        assert_eq!(e.text.text, "x\none\ntwo\n");
+        e.paint();
+    }
+
+    #[test]
+    fn what_is_not_saved_is_kept_and_offered() {
+        let mut e = open(&[(NOTES, "old")], NOTES);
+        e.keys("new ");
+        e.tick();
+        assert_eq!(e.os.files.len(), 1, "not yet");
+        e.event(Event::Close);
+        let kept = "/jiro/home/notes.txt.unsaved";
+        assert_eq!((e.file(NOTES), e.file(kept)), (Some("old"), Some("new old")));
+        // Escape: asked again the next time. Closing leaves both files.
+        let mut e = Edit::new(e.os, NOTES, 860, 600, 0);
+        assert!(e.ask == Some(Ask::Kept(kept.into())));
+        e.paint();
+        e.event(Event::Close);
+        let mut e = Edit::new(e.os, NOTES, 860, 600, 0);
+        e.keys("\n");
+        assert_eq!((e.text.text.as_str(), e.changed(), e.file(kept)), ("new old", true, Some("new old")));
+        e.ctrl('s');
+        assert_eq!((e.file(NOTES), e.file(kept)), (Some("new old"), None));
+        // Kept in time; undone by hand, it goes.
+        e.keys("!");
+        e.os.now = 9000;
+        e.tick();
+        assert_eq!(e.file(kept), Some("!new old"));
+        e.ctrl('z');
+        e.os.now = 19000;
+        e.tick();
+        assert_eq!(e.file(kept), None);
+    }
+
+    #[test]
+    fn a_new_text_asks_its_name_and_never_replaces_unasked() {
+        let mut e = open(&[(NOTES, "mine"), ("/jiro/home/documents/a", "")], "");
+        e.keys("hello");
+        e.ctrl('s');
+        assert!(e.ask == Some(Ask::SaveAs));
+        e.field = Field::new("/jiro/home/documents");
+        e.keys("\n");
+        assert!(e.ask == Some(Ask::SaveAs), "a folder");
+        e.field = Field::new("notes.txt");
+        e.keys("\n\n");
+        assert_eq!((e.file(NOTES), e.changed()), (Some("mine"), true), "Enter keeps the old one");
+        e.act(Act::SaveAs);
+        e.field = Field::new("notes.txt");
+        e.keys("\n");
+        e.press(Act::Yes);
+        assert_eq!((e.file(NOTES), e.path.as_str(), e.changed()), (Some("hello"), NOTES, false));
+    }
+
+    #[test]
+    fn files_that_are_no_text_and_jiros_own() {
+        let mut e = open(&[("/jiro/home/x", "a\0b"), ("/jiro/system/startup.txt", "s")], "x");
+        assert!(e.message.1 && e.path.is_empty());
+        e.open("/jiro/system/startup.txt");
+        e.keys("z");
+        e.ctrl('s');
+        assert!(e.message.1 && e.changed());
+        e.event(Event::Close);
+        assert_eq!(e.file("/jiro/home/startup.txt.unsaved"), Some("zs"));
+    }
+
+    #[test]
+    fn opening_another_asks_first() {
+        let mut e = open(&[(NOTES, "a"), ("/jiro/home/b", "b")], NOTES);
+        e.keys("x");
+        e.ctrl('o');
+        e.field = Field::new("b");
+        e.keys("\n\n");
+        assert_eq!(e.text.text, "xa", "Enter keeps it");
+        e.ctrl('o');
+        e.field = Field::new("b");
+        e.keys("\n");
+        e.press(Act::Yes);
+        assert_eq!((e.text.text.as_str(), e.path.as_str()), ("b", "/jiro/home/b"));
+    }
+
+    #[test]
+    fn the_mouse_and_a_long_text() {
+        let long: String = (0..200).map(|i| format!("line {i}\n")).collect();
+        let mut e = open(&[(NOTES, &long)], NOTES);
+        let at = |col: i32, row: i32| Event::Click { x: MARGIN + col * CELL_W + 1, y: 44 + row * CELL_H + 1 };
+        e.event(at(2, 1));
+        e.event(at(2, 1));
+        assert_eq!(e.text.selected(), Some((7, 11)), "a word by two clicks");
+        e.event(at(0, 0));
+        e.event(Event::Drag { x: MARGIN + 4 * CELL_W, y: 50 });
+        assert_eq!(e.text.selected(), Some((0, 4)));
+        e.event(Event::Wheel(5));
+        assert_eq!(e.top, 15);
+        e.keys("X");
+        assert_eq!(e.top, 0, "typing shows the cursor");
+        for _ in 0..20 {
+            e.event(Event::Key(key::PAGE_DOWN));
+        }
+        assert_eq!(e.top + e.fits(), e.text.row_count());
+        e.ctrl('f');
+        e.keys("LINE 7\n");
+        assert_eq!(e.text.line_col(), (8, 7));
+        e.paint();
+    }
+}

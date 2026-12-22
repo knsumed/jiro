@@ -93,6 +93,7 @@ impl Jyu {
         // SAFETY: fresh frames, only used here.
         let kept = unsafe { core::slice::from_raw_parts_mut(at as *mut u8, PIPE) };
         fs::set_pause(&PAUSE);
+        fs::set_holders(&crate::lx::opens::HOLDERS);
         let mut shell = Shell::new();
         shell.set_memory_only(disk::files().disk().in_memory());
         Jyu {
@@ -321,6 +322,8 @@ impl Fg {
         self.paused_at = now;
         sched::yield_now();
         hajime::poll();
+        disk::next_due(None);
+        disk::poll();
         ui::poll();
         while let Some(scancode) = irq::next_scancode() {
             let key = self.keys.feed(scancode);
@@ -330,8 +333,8 @@ impl Fg {
             let theirs = crate::compositor::scancode(scancode);
             match key {
                 _ if theirs => {}
-                Some(Key::CtrlC) => self.stopped = true,
                 Some(k) if ui::key(k) => {}
+                Some(Key::CtrlC) => self.stopped = true,
                 Some(k) if self.pending_len < MAX_PENDING => {
                     self.pending[self.pending_len] = k;
                     self.pending_len += 1;
@@ -452,7 +455,9 @@ impl Fg {
                 let theirs = crate::compositor::scancode(scancode);
                 match key {
                     _ if theirs => {}
-                    Some(Key::CtrlC) if !ui::key(Key::CtrlC) => {
+                    // Ctrl+C too, to a jiro program with the keys.
+                    Some(k) if ui::key(k) => {}
+                    Some(Key::CtrlC) => {
                         // A Linux program that catches SIGINT gets it; a
                         // second Ctrl+C within 2 s stops it all the same.
                         let now = sched::now_ms();
@@ -461,7 +466,6 @@ impl Fg {
                         }
                         self.last_ctrl_c = Some(now);
                     }
-                    Some(k) if ui::key(k) => {}
                     Some(k) if crate::lx::tty::key(id, k) => {}
                     Some(k) if self.pending_len < MAX_PENDING => {
                         self.pending[self.pending_len] = k;

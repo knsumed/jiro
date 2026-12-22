@@ -344,14 +344,14 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", GREY, &a.font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
         let r = menu.app_row(i);
-        let on = hover == Some(Row::App(i)) && !item.later();
+        let on = hover == Some(Row::App(i));
         if on {
             c.fill(r, ROW_HOVER);
         }
-        let (fg, note_fg) = if item.later() { (GREY, GREY) } else { (if on { TEXT_BRIGHT } else { TEXT }, DIM) };
-        c.mask(x0 + 16, r.y + 7, &a.menu[i], if item.later() { GREY } else { DIM }, 255);
+        let fg = if on { TEXT_BRIGHT } else { TEXT };
+        c.mask(x0 + 16, r.y + 7, &a.menu[i], DIM, 255);
         c.text(x0 + 46, r.y + 8, name, fg, &a.font);
-        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, note_fg, &a.font);
+        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, DIM, &a.font);
         if d.bar.is_pinned(*item) {
             pin_mark(c, r.right() - 24, r.y + 10, GREY);
         }

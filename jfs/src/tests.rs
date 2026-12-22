@@ -193,7 +193,8 @@ fn too_many_files() {
 fn names_checked() {
     let mut v = fresh(DEFAULT_SECTORS);
     assert_eq!(v.write("/jiro/a\tb", b""), Err(Error::BadName));
-    assert_eq!(v.write("/jiro/caf\u{e9}", b""), Err(Error::BadName));
+    assert_eq!(v.write("/jiro/a\u{85}b", b""), Err(Error::BadName));
+    v.write("/jiro/caf\u{e9}", b"").unwrap();
     assert_eq!(v.write("/jiro/..", b""), Err(Error::BadName));
     assert!(valid_name("lib+gtk@3,0 x.so") && !valid_name(&"n".repeat(256)) && valid_name(&"n".repeat(255)));
     assert_eq!(v.write(&format!("/jiro/{}", "n".repeat(250)), b""), Err(Error::TooLong));

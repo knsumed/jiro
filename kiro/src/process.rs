@@ -20,6 +20,7 @@ use kiro::tasks::Outcome;
 use crate::console;
 use crate::{netdev, sound, ui};
 use crate::hajime;
+use crate::lx::opens;
 use crate::{arch, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
@@ -56,9 +57,10 @@ pub const SYS_RENAME: u64 = 31;
 pub const SYS_READ_AT: u64 = 32;
 pub const SYS_APPEND: u64 = 33;
 pub const SYS_LAUNCH: u64 = 34;
+pub const SYS_FULL_PATH: u64 = 35;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
-const HEAP_MAX: u64 = 64 << 20;
+const HEAP_MAX: u64 = 256 << 20;
 const FAIL: u64 = u64::MAX; // -1
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
 
@@ -175,7 +177,8 @@ struct Tree;
 
 impl Tree {
     /// Change `c`, on a stick or on jfs.
-    fn change(c: Change, f: impl FnOnce(&mut disk::Files) -> Result<(), jfs::Error>) -> Result<(), jfs::Error> {
+    fn change(c: Change, path: &str, f: impl FnOnce(&mut disk::Files) -> Result<(), jfs::Error>) -> Result<(), jfs::Error> {
+        fs::touched(path);
         match kiro::fs::media_change(c) {
             Some(r) => r,
             None => f(disk::files()),
@@ -224,13 +227,13 @@ impl Files for Tree {
     }
 
     fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error> {
-        let r = Tree::change(Change::Put(path, offset, data), |f| Files::put(f, path, offset, data));
+        let r = Tree::change(Change::Put(path, offset, data), path, |f| Files::put(f, path, offset, data));
         disk::changed();
         r
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
-        let r = Tree::change(Change::Append(path, data), |f| Files::append(f, path, data));
+        let r = Tree::change(Change::Append(path, data), path, |f| Files::append(f, path, data));
         disk::changed();
         r
     }
@@ -241,19 +244,20 @@ impl Files for Tree {
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
-        Tree::change(Change::Write(path, data), |f| Files::create(f, path, data))
+        Tree::change(Change::Write(path, data), path, |f| Files::create(f, path, data))
     }
 
     fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error> {
-        Tree::change(Change::Folder(path), |f| Files::make_folder(f, path))
+        Tree::change(Change::Folder(path), path, |f| Files::make_folder(f, path))
     }
 
     fn delete(&mut self, path: &str) -> Result<(), jfs::Error> {
-        Tree::change(Change::Delete(path), |f| Files::delete(f, path))
+        Tree::change(Change::Delete(path), path, |f| Files::delete(f, path))
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
-        Tree::change(Change::Rename(from, to), |f| Files::rename(f, from, to))
+        fs::touched(to);
+        Tree::change(Change::Rename(from, to), from, |f| Files::rename(f, from, to))
     }
 
     fn replace(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
@@ -263,6 +267,8 @@ impl Files for Tree {
             self.delete(to)?;
             return self.rename(from, to);
         }
+        fs::touched(from);
+        fs::touched(to);
         Files::replace(disk::files(), from, to)
     }
 
@@ -476,7 +482,8 @@ fn user_path(s: &Space, addr: u64) -> Option<Path> {
     if text.is_empty() {
         return None;
     }
-    fs::resolve(&s.cwd, text).ok()
+    // What a Linux program deleted and still has open is its own.
+    fs::resolve(&s.cwd, text).ok().filter(|p| !kiro::linux::opens::is_gone(p.as_str()))
 }
 
 /// `spawn(program, args)`: the new task's id.
@@ -664,21 +671,34 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             None => FAIL,
         },
         SYS_DELETE => match user_path(s, a1) {
-            Some(p) if fs::program_may_remove(p.as_str()) => fs::change_code(files().delete(p.as_str())) as u64,
+            // A Linux program that has it open keeps it.
+            Some(p) if fs::program_may_remove(p.as_str()) => {
+                fs::change_code(if opens::park(&p).is_some() { Ok(()) } else { files().delete(p.as_str()) }) as u64
+            }
             Some(_) => fs::change_code(Err(jfs::Error::Protected)) as u64,
             None => FAIL,
         },
         SYS_RENAME => match (user_path(s, a1), user_path(s, a2)) {
             (Some(from), Some(to)) => {
-                let (from, to) = (from.as_str(), to.as_str());
-                let ok = fs::program_may_remove(from) && fs::program_may_write(to) && !fs::is_mount(to);
-                fs::change_code(if ok { files().rename(from, to) } else { Err(jfs::Error::Protected) }) as u64
+                let ok = fs::program_may_remove(from.as_str()) && fs::program_may_write(to.as_str()) && !fs::is_mount(to.as_str());
+                let done = if ok { files().rename(from.as_str(), to.as_str()) } else { Err(jfs::Error::Protected) };
+                if done.is_ok() {
+                    opens::rename(&from, &to);
+                }
+                fs::change_code(done) as u64
             }
             _ => FAIL,
         },
         SYS_READ_AT => match (user_path(s, a1), user_bytes(s, a2), u32::try_from(a3)) {
             (Some(p), Some(buf), Ok(at)) if !fs::is_private(p.as_str()) => {
                 files().read(p.as_str(), at, buf).map_or(FAIL, |n| n as u64)
+            }
+            _ => FAIL,
+        },
+        SYS_FULL_PATH => match (user_path(s, a1), user_bytes(s, a2)) {
+            (Some(p), Some(buf)) if buf.len() >= p.as_str().len() => {
+                buf[..p.as_str().len()].copy_from_slice(p.as_str().as_bytes());
+                p.as_str().len() as u64
             }
             _ => FAIL,
         },

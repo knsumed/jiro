@@ -100,6 +100,9 @@ boot() {
       -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
+# The files on the disk tools/build.sh made, and $1 more.
+disk_files() { echo $(($(find build/root ! -type d | wc -l) + ${1:-0})); }
+
 # sata_disk FILE, nvme_disk FILE: QEMU options for FILE as a SATA disk
 # (behind an AHCI controller) or as an NVMe disk.
 sata_disk() { echo "-drive if=none,id=sd,format=raw,file=$1 -device ahci,id=ahci -device ide-hd,drive=sd,bus=ahci.0"; }
@@ -247,7 +250,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 67 files"
+serial_has normal "disk: 16 MiB, $(disk_files) files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (255 at once, 10 ms turns)"
@@ -344,7 +347,8 @@ off power-restart-on
 
 # comfort: a command line longer than its row; jyu's past with Page Up and
 # the wheel, on VGA text and in its window; Alt+Tab between jyu and the
-# settings; Print Screen, whose file on the disk is the screen as it was.
+# settings; Print Screen, whose file on the disk is the screen as it was, in
+# a pictures folder made again.
 long=$(python3 -c 'print("ab" * 60)')
 # shellcheck disable=SC2046
 boot build/jiro.img past $(keys "help" "help" "echo $long") vga:past-end pgup pgup pgup pgup pgup pgup vga:past-up pgdn pgdn pgdn pgdn pgdn pgdn vga:past-down \
@@ -358,10 +362,10 @@ else echo "FAIL [past] Page Down does not come back to the end"; ok=0; fi
 screen_has past-key "jsh> y"
 cp build/jiro-disk.img build/comfort-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/comfort-disk.img boot build/jiro.img comfort $(keys "help" "help") pause1 shot:c-end pgup pause0.5 shot:c-up \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/comfort-disk.img boot build/jiro.img comfort $(keys "rm -rf pictures" "help" "help") pause1 shot:c-end pgup pause0.5 shot:c-up \
   spc backspace pause0.5 shot:c-key $(mouse 640,300 mon:mouse_move:0:0:1 pause0.5 shot:c-wheel mon:mouse_move:0:0:-1 pause0.5 shot:c-wheel-back \
     302,782 click pause1 shot:c-settings alt-tab pause0.5 shot:c-tab alt-tab pause0.5 shot:c-tab2) \
-  shot:c-screen print pause3 alt-tab $(keys "ls pictures" "rm -rf pictures") print pause3
+  shot:c-screen print pause3 alt-tab $(keys "ls pictures")
 # (the pointer is left of that part of the window)
 same_box c-end c-up 700 100 240 300 not
 same_box c-end c-key 700 100 240 380
@@ -388,9 +392,6 @@ then echo "PASS [comfort] the file is the screen"
 else echo "FAIL [comfort] the file is not the screen"; ok=0; fi
 if grep -A1 "^jsh> ls pictures" build/comfort.serial | grep -qE "screen-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.bmp"; then echo "PASS [comfort] ls shows the picture"
 else echo "FAIL [comfort] ls does not show the picture"; ok=0; fi
-n=$(grep -c "^screenshot: /jiro/home/pictures" build/comfort.serial 2>/dev/null)
-if [ "$n" = 2 ]; then echo "PASS [comfort] saved with its folder deleted too"
-else echo "FAIL [comfort] $n screenshots saved, expected 2"; ok=0; fi
 for f in past comfort; do
   if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
@@ -464,7 +465,7 @@ cp build/jiro-disk.img build/files-app-disk.img
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/jiro.img files-app \
   $(mouse 315,116 down 370,116 430,116 up pause1 shot:fa-select ctrl-shift-c e c h o spc x ctrl-shift-v ret \
     40,780 click 100,430 click pause3 shot:fa-open \
-    ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "-41") pause1 shot:fa-copied \
+    ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
     backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
     c h ret pause2 w e ctrl-c pause1 shot:fa-work \
     259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
@@ -478,6 +479,28 @@ serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt
 if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrote in /jiro/system"; ok=0
 else echo "PASS [files-app] files cannot write in /jiro/system"; fi
 if grep -q "kiro panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
+
+# edit-view: the text editor from the taskbar: lines typed, one chosen with
+# Shift, cut and pasted twice, one undone, saved under a name; what is not
+# saved comes back after a restart. Then a picture opened from files, the
+# next one, turned.
+cp build/graphics-disk.img build/edit-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/edit-disk.img boot build/jiro.img edit-view \
+  $(mouse 226,782 click pause3 shift-o n e ret t w o ret up shift-down ctrl-x ctrl-v ctrl-v ctrl-z ctrl-s pause1 \
+    t ret pause1 t h r e e pause6 shot:ed-typed \
+    150,782 click pause3 290,345 click pause1 d ret pause4 shot:vw-first right pause4 shot:vw-next r pause3 shot:vw-turned)
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/edit-disk.img boot build/jiro.img edit-kept \
+  $(keys "cd documents" "cat t.txt" "ls" "go edit t.txt") pause3 shot:ed-kept
+pixel vw-first 648 314 e8331c
+pixel_near vw-next 914 474 ffc478
+pixel_near vw-turned 710 502 ffc478
+serial_has edit-kept "One"
+serial_has edit-kept "t.txt.unsaved"
+for s in edit-view edit-kept; do
+  if grep -q "kiro panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
 
 # settings: the launcher opens the window (content at 190,97, 900x594).
 # The accent goes blue, the wallpaper becomes a picture from
@@ -551,7 +574,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 67 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, $(disk_files) files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 5c4848
@@ -565,7 +588,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 67 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 5c4848
 done
@@ -948,11 +971,11 @@ mapfile -t deep < build/many-names.txt
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/jiro.img many pause5 $(keys "ls many/f42" "cd deep" \
   "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /jiro/home" "write new.txt kept" "disk")
-serial_has many "disk: 32 MiB, 6067 files"
+serial_has many "disk: 32 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
-serial_has many "6068 files, 88 folders"
+serial_has many "$(disk_files 6002) files, 88 folders"
 # shellcheck disable=SC2046
 BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
@@ -1258,7 +1281,7 @@ if [ -f build/linux-tests/wltest ]; then
   # shellcheck disable=SC2046
   BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/jifox-test-disk.img boot build/jiro.img wayland-jifox \
     $(mouse 40,780 click 100,558 click pause8 a 40,780 click 60,657 click pause1 40,780 click 100,558 click pause5 b q)
-  for line in "jsh> go /jiro/linux/usr/bin/jifox" "wl: key 30 down" "jsh> cd /jiro/home" "wl: key 48 down"; do
+  for line in "jsh> go /jiro/linux/usr/bin/jifox" "wl: key 30 down" "wl: keys gone" "wl: key 48 down"; do
     serial_has wayland-jifox "$line"
   done
   n=$(grep -c "^wl: connected" build/wayland-jifox.serial)
@@ -1479,7 +1502,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 70 files (partition 2)"
+serial_has partition "disk: 16 MiB, $(disk_files 3) files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -1511,7 +1534,7 @@ else echo "PASS [install] the password stays out of the log"; fi
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
   $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
 serial_has installed "files: on the disk"
-serial_has installed "68 files (partition 2)"
+serial_has installed "$(disk_files 2) files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
@@ -1544,7 +1567,7 @@ for kind in sata nvme; do
   BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind \
     $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on $kind")
   serial_has installed-$kind "files: on the disk"
-  serial_has installed-$kind "68 files (partition 2)"
+  serial_has installed-$kind "$(disk_files 2) files (partition 2)"
   serial_has installed-$kind "login: ok"
   # shellcheck disable=SC2046
   BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind-2 \
@@ -1580,7 +1603,7 @@ usb_files="-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/usb-file
 cp build/jiro-disk.img build/usb-files.img
 # shellcheck disable=SC2046,SC2086
 BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/jiro.img usb-files $(keys "ls")
-serial_has usb-files "disk: 16 MiB, 67 files, on usb0"
+serial_has usb-files "disk: 16 MiB, $(disk_files) files, on usb0"
 serial_has usb-files ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 cp build/jiro-disk.img build/damaged.img
 printf 'z' | dd of=build/damaged.img bs=1 seek=1023 conv=notrunc status=none
@@ -1606,7 +1629,7 @@ serial_has install-usb "installer: done"
 # shellcheck disable=SC2046
 BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb \
   $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on usb")
-serial_has installed-usb "68 files (partition 2), on usb0"
+serial_has installed-usb "$(disk_files 2) files (partition 2), on usb0"
 serial_has installed-usb "login: ok"
 # shellcheck disable=SC2046
 BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb-2 \

@@ -39,12 +39,24 @@ pub fn make_folder<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<(), E
 }
 
 pub fn delete<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<(), Error> {
+    // A file moved from a stick: its copy is on jiro's disk for sure first.
+    if fs::is_media(path) {
+        vol.sync()?;
+    } else if let (Some(h), Some(p)) = (fs::holders(), Path::from_str(path)) {
+        if (h.park)(&p) {
+            return Ok(());
+        }
+    }
     fs::media_change(Change::Delete(path)).unwrap_or_else(|| vol.delete(path))
 }
 
 /// A rename on one disk (jfs, or one stick).
 pub fn rename<D: Disk>(from: &str, to: &str, vol: &mut Volume<'_, D>) -> Result<(), Error> {
-    fs::media_change(Change::Rename(from, to)).unwrap_or_else(|| vol.rename(from, to))
+    fs::media_change(Change::Rename(from, to)).unwrap_or_else(|| vol.rename(from, to))?;
+    if let (Some(h), Some(from), Some(to)) = (fs::holders(), Path::from_str(from), Path::from_str(to)) {
+        (h.renamed)(&from, &to);
+    }
+    Ok(())
 }
 
 /// `dir/name`.
@@ -186,7 +198,13 @@ pub fn copy_file<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volu
         let _ = delete(to.as_str(), vol);
         return Err(e);
     }
-    if there {
+    if there && !fs::is_media(dst.as_str()) {
+        // At once, whenever power is lost.
+        if let Err(e) = vol.replace(to.as_str(), dst.as_str()) {
+            let _ = delete(to.as_str(), vol);
+            return at(Err(e), dst);
+        }
+    } else if there {
         if let Err(e) = delete(dst.as_str(), vol) {
             let _ = delete(to.as_str(), vol);
             return at(Err(e), dst);
@@ -295,11 +313,31 @@ pub fn copy_tree<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volu
     }
 }
 
-/// Err unless the file `p`, below `top`, is as long below `copy`.
+/// Moves `src` to `dst` (not there yet) on another disk: a copy, then the
+/// original goes, unless a program changed something in it meanwhile.
+pub fn move_across<D: Disk>(src: &Path, dst: &Path, folder: bool, buf: &mut [u8], vol: &mut Volume<'_, D>) -> Result<(), Failed> {
+    fs::watch(Some(*src));
+    let mut r = if folder { copy_tree(src, dst, buf, vol) } else { copy_file(src, dst, buf, vol) };
+    if r.is_ok() {
+        r = match folder {
+            _ if fs::was_touched() => Err(Failed::Changed(*src)),
+            true => delete_tree(src, Some(dst), vol),
+            false => at(delete(src.as_str(), vol), src),
+        };
+    }
+    fs::watch(None);
+    r
+}
+
+/// Err unless the file `p`, below `top`, is as long below `copy`, and
+/// nothing was changed since the move began.
 fn copied<D: Disk>(p: &Path, top: &Path, copy: &Path, vol: &mut Volume<'_, D>) -> Result<(), Failed> {
     let below = &p.as_str()[top.as_str().len()..];
     let twin = at(join(copy.as_str(), below.trim_start_matches('/')), p)?;
     let size = at(info(p.as_str(), vol), p)?.size;
+    if fs::was_touched() {
+        return Err(Failed::Changed(*p));
+    }
     match info(twin.as_str(), vol) {
         Ok(i) if i.kind != Kind::Folder && i.size == size => Ok(()),
         _ => Err(Failed::Changed(*p)),

@@ -26,6 +26,7 @@ pub fn boot_unix() -> u64 {
 /// The clock was set: the time jiro started is worked out again.
 pub fn clock_moved() {
     BOOT_UNIX.store(0, Relaxed);
+    AHEAD.store(0, Relaxed);
 }
 
 pub fn mono_ns() -> u64 {

@@ -265,7 +265,6 @@ fn program_windows_are_clamped_to_the_screen() {
 
 #[test]
 fn tabi_is_in_the_menu_and_its_window_has_the_browser_launcher() {
-    assert!(!Item::Browser.later());
     let i = APPS.iter().position(|a| a.0 == Item::Browser).unwrap();
     assert_eq!((APPS[i].1, APPS[i].2), ("tabi", "web browser"));
     let mut d = d0();
@@ -280,11 +279,11 @@ fn tabi_is_in_the_menu_and_its_window_has_the_browser_launcher() {
 #[test]
 fn event_encodings() {
     use crate::keyboard::Key;
-    assert_eq!(event::key(Key::Char('a')), 1 << 32 | 97);
-    assert_eq!(event::key(Key::Escape), 1 << 32 | 27);
-    assert_eq!(event::key(Key::PageUp), 1 << 32 | 0x106);
-    assert_eq!(event::key(Key::PageDown), 1 << 32 | 0x107);
-    assert_eq!(event::key(Key::Home), 1 << 32 | 0x104);
+    assert_eq!(event::key(Key::Char('a'), true), 1 << 32 | 97);
+    assert_eq!(event::key(Key::Escape, true), 1 << 32 | 27);
+    assert_eq!(event::key(Key::PageUp, true), event::SHIFT | 1 << 32 | 0x106);
+    assert_eq!(event::key(Key::PageDown, true), event::SHIFT | 1 << 32 | 0x107);
+    assert_eq!(event::key(Key::Home, true), event::SHIFT | 1 << 32 | 0x104);
     assert_eq!(event::at(event::CLICK, 10, 20), 2 << 32 | 10 << 16 | 20);
     assert_eq!(event::at(event::RELEASE, -1, -2), 6 << 32 | 0xFFFF << 16 | 0xFFFE);
     assert_eq!(event::at(event::MOVE, 1199, 719), 7 << 32 | 1199 << 16 | 719);
@@ -319,8 +318,8 @@ fn menu_rows() {
     click(&mut d, bx, by, 0);
     let edit = APPS.iter().position(|a| a.0 == Item::Edit).unwrap();
     let (x, y) = centre(app_row(edit));
-    assert_eq!(click(&mut d, x, y, 0), Action::None, "edit is not there yet");
-    assert!(d.menu_open, "a grey row leaves the menu open");
+    assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Edit));
+    click(&mut d, bx, by, 0);
     let (x, y) = centre(place_row(0));
     assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Home));
     click(&mut d, bx, by, 0);
@@ -528,7 +527,7 @@ mod taskbar_tests {
         let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
         assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Files));
         let (x, y) = centre(launcher(&d, Slot::App(Item::Edit)));
-        assert_eq!(click(&mut d, x, y, 0), Action::None, "not there yet");
+        assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Edit));
         // Open, its launcher stands for its window.
         let f = d.add(Owner::Task(9), Kind::Files, "files", 200, 80).unwrap();
         assert_eq!(d.slots().as_slice().len(), 6);
@@ -592,7 +591,7 @@ mod taskbar_tests {
         let mut d = full();
         let (x, y) = centre(launcher(&d, Slot::App(Item::Edit)));
         right_click(&mut d, x, y);
-        assert_eq!(d.popup.unwrap().choices(), &[Choice::Unpin], "nothing to open or close");
+        assert_eq!(d.popup.unwrap().choices(), &[Choice::OpenNew, Choice::Unpin], "nothing to close");
         assert_eq!(click(&mut d, 600, 300, 0), Action::None);
         assert!(d.popup.is_none());
         right_click(&mut d, x, y);

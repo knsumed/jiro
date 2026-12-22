@@ -11,15 +11,34 @@ pub struct Field {
     pub text: String,
     /// In bytes, at a character's start.
     pub cursor: usize,
+    /// The bytes before the cursor that what is typed takes the place of.
+    chosen: usize,
 }
 
 impl Field {
     /// Holds `text`, the cursor at its end.
     pub fn new(text: &str) -> Field {
-        Field { text: String::from(text), cursor: text.len() }
+        Field { text: String::from(text), cursor: text.len(), chosen: 0 }
+    }
+
+    /// Holds the path or name `text`, its last name chosen (without the
+    /// extension, unless it is a folder's): typing gives another.
+    pub fn renaming(text: &str, folder: bool) -> Field {
+        let from = text.rfind('/').map_or(0, |i| i + 1);
+        let to = text[from..].rfind('.').filter(|&i| i > 0 && !folder).map_or(text.len(), |i| from + i);
+        Field { text: String::from(text), cursor: to, chosen: to - from }
+    }
+
+    fn drop_chosen(&mut self) -> bool {
+        let from = self.cursor - core::mem::take(&mut self.chosen).min(self.cursor);
+        let some = from < self.cursor;
+        self.text.replace_range(from..self.cursor, "");
+        self.cursor = from;
+        some
     }
 
     fn insert(&mut self, s: &str) {
+        self.drop_chosen();
         for c in s.chars().filter(|c| !c.is_control()) {
             if self.text.len() + c.len_utf8() > MAX {
                 return;
@@ -44,7 +63,11 @@ impl Field {
         const COPY: u32 = key::ctrl('c');
         const CUT: u32 = key::ctrl('x');
         const PASTE: u32 = key::ctrl('v');
+        if matches!(k, key::LEFT | key::RIGHT | key::HOME | key::END) {
+            self.chosen = 0;
+        }
         match k {
+            key::BACKSPACE | key::DELETE if self.drop_chosen() => {}
             key::LEFT => self.cursor -= self.before(),
             key::RIGHT => self.cursor += self.after(),
             key::HOME => self.cursor = 0,
@@ -82,6 +105,7 @@ impl Field {
 
     /// A click at `x` in the field drawn in `r`: the cursor goes there.
     pub fn click(&mut self, x: i32, r: Rect) {
+        self.chosen = 0;
         let n = self.skipped(r) + ((x - r.x - 6 + CELL_W / 2) / CELL_W).max(0) as usize;
         self.cursor = self.text.char_indices().nth(n).map_or(self.text.len(), |(i, _)| i);
     }
@@ -95,9 +119,13 @@ impl Field {
         c.set_clip(Rect::new(r.x + 2, r.y, r.w - 4, r.h).intersect(old));
         let (skip, y) = (self.skipped(r), r.y + (r.h - CELL_H) / 2);
         let shown: String = self.text.chars().skip(skip).take((r.w / CELL_W) as usize).collect();
+        let at = self.text[..self.cursor].chars().count() - skip;
+        if keys && self.chosen > 0 {
+            let n = self.text[self.cursor - self.chosen..self.cursor].chars().count().min(at) as i32;
+            c.fill(Rect::new(r.x + 6 + (at as i32 - n) * CELL_W, y, n * CELL_W, CELL_H), look::LINE);
+        }
         c.text(r.x + 6, y, &shown, look::TEXT, 1, false);
         if keys {
-            let at = self.text[..self.cursor].chars().count() - skip;
             c.fill(Rect::new(r.x + 6 + at as i32 * CELL_W, y, 1, CELL_H), look::TEXT);
         }
         c.set_clip(old);
@@ -123,6 +151,18 @@ mod tests {
         assert!(f.text.len() <= MAX);
         f.insert("a\nb\u{1b}");
         assert!(!f.text.contains('\n'));
+    }
+
+    #[test]
+    fn a_chosen_name_gives_way_to_what_is_typed() {
+        let mut f = Field::renaming("/jiro/home/a.b.txt", false);
+        assert!(f.key('é' as u32) && f.key('t' as u32));
+        assert_eq!(f.text, "/jiro/home/ét.txt");
+        let mut f = Field::renaming("v1.2", true);
+        assert!(f.key(key::BACKSPACE) && f.text.is_empty());
+        let mut f = Field::renaming("v1.2", false);
+        assert!(f.key(key::END) && f.key('3' as u32) && f.key(key::BACKSPACE));
+        assert_eq!(f.text, "v1.2");
     }
 
     #[test]

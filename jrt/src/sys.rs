@@ -40,6 +40,7 @@ pub const RENAME: u64 = 31;
 pub const READ_AT: u64 = 32;
 pub const APPEND: u64 = 33;
 pub const LAUNCH: u64 = 34;
+pub const FULL_PATH: u64 = 35;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -307,6 +308,16 @@ pub fn launch(path: &str, args: &str) -> Option<u32> {
         FAIL => None,
         id => Some(id as u32),
     }
+}
+
+/// `path`, from the folder this program was started in, as a path from `/`
+/// without `.` nor `..`.
+pub fn full_path(path: &str) -> Option<alloc::string::String> {
+    let p = Value::of(path.as_bytes());
+    let mut buf = Value::zeroed(256);
+    let n = unsafe { call(FULL_PATH, p.addr(), buf.addr(), 0) };
+    let bytes = buf.bytes_mut().get(..usize::try_from(n).ok()?)?;
+    core::str::from_utf8(bytes).ok().map(alloc::string::String::from)
 }
 
 /// Milliseconds since jiro started.

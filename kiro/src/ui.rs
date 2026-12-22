@@ -59,6 +59,8 @@ const FOCUS_MS: u64 = 3000;
 const TABI: &str = "/jiro/system/programs/tabi.jx";
 /// The file manager, from the menu, the taskbar and the menu's places.
 const FILES: &str = "/jiro/system/programs/files.jx";
+/// The text editor.
+const EDIT: &str = "/jiro/system/programs/edit.jx";
 /// Firefox for jiro, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/jiro/linux/usr/bin/jifox";
 
@@ -698,7 +700,7 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Open(Item::System) => launch(FILES, "/jiro/system"),
         Action::Open(Item::Settings) => prefs::open(ui, None),
         Action::Settings(section) => prefs::open(ui, Some(section)),
-        Action::Open(_) => {}
+        Action::Open(Item::Edit) => launch(EDIT, ""),
         Action::TaskbarChanged => {
             let mut out = [0u8; kiro::taskbar::FILE_MAX];
             let n = ui.desktop.bar.write(&mut out);
@@ -917,6 +919,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("paint") => Kind::Paint,
         Some("tabi") => Kind::Browser,
         Some("files") => Kind::Files,
+        Some("edit") => Kind::Edit,
         _ => Kind::App,
     };
     let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
@@ -1019,6 +1022,8 @@ fn page_key(k: Key) -> bool {
     match k {
         Key::PageUp => crate::console::look_back(HEIGHT as isize - 1),
         Key::PageDown => crate::console::look_back(1 - HEIGHT as isize),
+        // What is chosen is copied as it shows.
+        Key::Copy => return false,
         _ => {
             crate::console::screen();
             return false;
@@ -1031,7 +1036,7 @@ fn page_key(k: Key) -> bool {
 /// Programs go on behind it.
 fn lock(ui: &mut Ui) {
     // Read again: the password may have changed since the start.
-    let Some(Ok(account)) = crate::read_account(false) else {
+    let Some(account) = crate::last_account() else {
         crate::console::program_write("lock: no account, so no password to lock the screen with\n");
         return;
     };
@@ -1086,7 +1091,7 @@ pub fn key(k: Key) -> bool {
         return true;
     }
     match focused.filter(|id| !is_wl(ui, *id)).and_then(|id| app_of_window(ui, id)) {
-        Some(app) => app.events.push(event::key(k)),
+        Some(app) => app.events.push(event::key(k, kiro::keyboard::shift())),
         None if k == Key::CtrlC => return false,
         None => {}
     }

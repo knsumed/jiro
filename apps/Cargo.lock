@@ -3,12 +3,24 @@
 version = 4
 
 [[package]]
+name = "edit"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "jui",
+]
+
+[[package]]
 name = "files"
 version = "0.1.0"
 dependencies = [
  "jrt",
  "jui",
 ]
+
+[[package]]
+name = "jfs"
+version = "0.1.0"
 
 [[package]]
 name = "jrt"
@@ -20,6 +32,18 @@ version = "0.1.0"
 dependencies = [
  "jrt",
  "tabi",
+]
+
+[[package]]
+name = "jx"
+version = "0.1.0"
+
+[[package]]
+name = "kiro"
+version = "0.1.0"
+dependencies = [
+ "jfs",
+ "jx",
 ]
 
 [[package]]
@@ -39,4 +63,13 @@ version = "0.1.0"
 dependencies = [
  "jrt",
  "tabi",
+]
+
+[[package]]
+name = "view"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "jui",
+ "kiro",
 ]

@@ -206,15 +206,19 @@ impl VirtioNet {
         }
     }
 
-    /// Queues one frame; false if no buffer is free or it is too long.
-    pub fn send(&mut self, frame: &[u8]) -> bool {
+    pub fn has_room(&mut self) -> bool {
         for _ in 0..self.tx.done() {
             if let Some((i, _)) = self.tx.take() {
                 self.tx_busy[i as usize] = false;
             }
         }
+        !self.tx_busy[self.tx_next as usize]
+    }
+
+    /// Queues one frame; false if no buffer is free or it is too long.
+    pub fn send(&mut self, frame: &[u8]) -> bool {
         let i = self.tx_next;
-        if self.tx_busy[i as usize] || frame.is_empty() || frame.len() as u64 > BUF - VIRTIO_NET_HDR as u64 {
+        if !self.has_room() || frame.is_empty() || frame.len() as u64 > BUF - VIRTIO_NET_HDR as u64 {
             return false;
         }
         let buf = self.tx.buf(i);

@@ -363,6 +363,63 @@ pub fn pause<D: jfs::Disk>(vol: &mut jfs::Volume<'_, D>) -> bool {
     stop
 }
 
+/// What jsh tells the Linux programs that have a file open or mapped.
+pub struct Holders {
+    /// The file at this path is being deleted: true if it only lost its
+    /// name, as someone still holds it.
+    pub park: fn(&Path) -> bool,
+    /// The first path is now the second.
+    pub renamed: fn(&Path, &Path),
+}
+
+static HOLDERS: core::sync::atomic::AtomicPtr<Holders> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Set once by kiro at boot.
+pub fn set_holders(h: &'static Holders) {
+    HOLDERS.store(h as *const Holders as *mut Holders, core::sync::atomic::Ordering::Release);
+}
+
+pub fn holders() -> Option<&'static Holders> {
+    // SAFETY: only ever a `&'static Holders`, or null.
+    unsafe { HOLDERS.load(core::sync::atomic::Ordering::Acquire).as_ref() }
+}
+
+/// The file or folder jsh is moving to another disk, and whether a program
+/// changed something in it since.
+#[cfg(not(test))]
+static mut WATCHED: Option<(Path, bool)> = None;
+
+/// Each test, a thread, has its own.
+#[cfg(test)]
+fn watched() -> &'static mut Option<(Path, bool)> {
+    std::thread_local!(static W: *mut Option<(Path, bool)> = std::boxed::Box::into_raw(std::boxed::Box::new(None)));
+    // SAFETY: this thread's, never freed.
+    unsafe { &mut *W.with(|w| *w) }
+}
+
+#[cfg(not(test))]
+fn watched() -> &'static mut Option<(Path, bool)> {
+    // SAFETY: kiro runs one thing at a time.
+    unsafe { &mut *core::ptr::addr_of_mut!(WATCHED) }
+}
+
+pub fn watch(path: Option<Path>) {
+    *watched() = path.map(|p| (p, false));
+}
+
+/// A program changes `path`.
+pub fn touched(path: &str) {
+    if let Some((p, hit)) = watched() {
+        let (a, b) = (p.as_str(), path);
+        *hit |= is_within(b, a) || is_within(a, b);
+    }
+}
+
+/// Did a program change what is watched?
+pub fn was_touched() -> bool {
+    matches!(watched(), Some((_, true)))
+}
+
 /// Whether `path` is under `MEDIA` (or is it): never on jfs.
 pub fn is_media(path: &str) -> bool {
     path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))

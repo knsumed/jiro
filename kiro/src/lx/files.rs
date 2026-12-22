@@ -75,7 +75,11 @@ fn target_link(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Target, i
 fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result<Target, i64> {
     let p = cstr(lx, s.root, ptr, 4096)?;
     let from = base(s, lx, dirfd, p)?;
-    linux_path(&from, p, last)
+    match linux_path(&from, p, last)? {
+        // A deleted file has no name; what a descriptor names it still has.
+        Target::Jiro(t) if is_gone(t.as_str()) && !p.is_empty() && !p.starts_with(b"/proc/") => Err(-ENOENT),
+        t => Ok(t),
+    }
 }
 
 /// A Linux path (from `cwd`) in jiro's tree, links followed (`last`: the
@@ -630,7 +634,7 @@ pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> R
 /// Deletes the file (or link) at `p`; a program that still has it open or
 /// mapped keeps it.
 fn delete_file(p: &Path) -> Result<(), i64> {
-    if opens::park(p) {
+    if opens::park(p).is_some() {
         return Ok(());
     }
     files().delete(p.as_str()).map_err(errno)
@@ -672,11 +676,19 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, fl
             // shortcut: a program that has `to` open keeps it under another
             // name, so for a moment the disk has no `to`; one table write
             // for both names when power cuts there matter.
-            if to_folder || !opens::park(&to) {
+            let Some(kept) = opens::park(&to) else {
                 files().replace(from.as_str(), to.as_str()).map_err(errno)?;
                 opens::rename(&from, &to);
                 return Ok(0);
+            };
+            if let Err(e) = files().rename(from.as_str(), to.as_str()) {
+                if files().rename(kept.as_str(), to.as_str()).is_ok() {
+                    opens::rename(&kept, &to);
+                }
+                return Err(errno(e));
             }
+            opens::rename(&from, &to);
+            return Ok(0);
         }
         Err(jfs::Error::NotFound) => {}
         Err(e) => return Err(errno(e)),

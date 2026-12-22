@@ -279,7 +279,7 @@ impl<S: Sectors> Fat<S> {
     }
 
     /// What FAT entry `c` holds, as is.
-    fn value(&mut self, c: u32) -> Result<u32, Error> {
+    pub(super) fn value(&mut self, c: u32) -> Result<u32, Error> {
         let (_, o) = self.load(c)?;
         Ok(match self.l.kind {
             Kind::Fat16 => u16_at(&self.cache, o),
@@ -449,11 +449,20 @@ impl<S: Sectors> Fat<S> {
         }
         if let Some(last) = after {
             if let Err(e) = self.set(last, first) {
-                let _ = self.free_chain(first, u32::MAX);
+                self.cut(last, first);
                 return Err(e);
             }
         }
         Ok((first, prev))
+    }
+
+    /// Takes back what was linked after `last`, from `first` on. Clusters
+    /// the chain may still name are never given out again.
+    fn cut(&mut self, last: u32, first: u32) {
+        self.disk.renew();
+        if self.set(last, self.end()).is_ok() {
+            let _ = self.free_chain(first, u32::MAX);
+        }
     }
 
     fn fill_chain(&mut self, data: &[u8], first: &mut u32, prev: &mut u32) -> Result<(), Error> {
@@ -464,7 +473,11 @@ impl<S: Sectors> Fat<S> {
             if *prev == 0 {
                 *first = c;
             } else if let Err(e) = self.set(*prev, c) {
-                let _ = self.free_chain(c, n);
+                // `prev` may name them already, in one of the FATs.
+                self.disk.renew();
+                if self.set(*prev, self.end()).is_ok() {
+                    let _ = self.free_chain(c, n);
+                }
                 return Err(e);
             }
             *prev = c + n - 1;
@@ -775,8 +788,7 @@ impl<S: Sectors> Fat<S> {
         let (first, end) = self.write_chain(&data[fits..], Some(last))?;
         if let Err(err) = self.repoint(slots[n - 1], e.cluster, size) {
             if first != 0 {
-                let _ = self.set(last, self.end());
-                let _ = self.free_chain(first, u32::MAX);
+                self.cut(last, first);
             }
             return Err(err);
         }
@@ -955,7 +967,16 @@ impl<S: Sectors> Fat<S> {
         // The new name first: until the old one goes, both name it (which
         // a check of the stick mends), rather than neither.
         self.add(tdir, tname, entry)?;
-        self.unlink(&slots[..n])?;
+        self.disk.renew();
+        if let Err(err) = self.unlink(&slots[..n]) {
+            // Two names on one chain are not left: the old one stays, if it
+            // is still whole.
+            self.disk.renew();
+            if let (Ok(Some(_)), Ok(Some((_, new, m)))) = (self.locate(fdir, fname), self.locate(tdir, tname)) {
+                let _ = self.unlink(&new[..m]);
+            }
+            return Err(err);
+        }
         if e.folder && !same {
             let lba = self.at(e.cluster)?;
             self.edit(lba, |s| {

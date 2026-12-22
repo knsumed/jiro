@@ -365,15 +365,30 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
 }
 
+static mut LAST_ACCOUNT: Option<kiro::account::Account> = None;
+
+/// The account as it was last read: a disk that fails must not keep the
+/// screen from being locked.
+pub(crate) fn last_account() -> Option<kiro::account::Account> {
+    let _ = read_account(false);
+    // SAFETY: as in `read_account`.
+    unsafe { (*core::ptr::addr_of!(LAST_ACCOUNT)).clone() }
+}
+
 /// The account file: `None` if there is none, `Some(Err)` if it cannot be
 /// read or is damaged (no one gets in then).
 pub(crate) fn read_account(installed: bool) -> Option<Result<kiro::account::Account, kiro::account::Damaged>> {
     let mut buf = [0u8; kiro::account::FILE_MAX + 1];
-    match disk::files().read(kiro::account::PATH, 0, &mut buf) {
+    let account = match disk::files().read(kiro::account::PATH, 0, &mut buf) {
         Err(jfs::Error::NotFound) => kiro::account::when_missing(installed),
         Ok(n) => Some(kiro::account::parse(&buf[..n])),
         Err(_) => Some(Err(kiro::account::Damaged)),
+    };
+    if let Some(Ok(a)) = &account {
+        // SAFETY: kiro runs one thing at a time.
+        unsafe { *core::ptr::addr_of_mut!(LAST_ACCOUNT) = Some(a.clone()) };
     }
+    account
 }
 
 /// The block jiro-boot for UEFI adds after the memory map (none from the

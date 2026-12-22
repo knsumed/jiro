@@ -62,18 +62,24 @@ pub fn rename(from: &Path, to: &Path) {
     }
 }
 
-/// The file at `path` is being deleted. True if a program still has it
-/// open or mapped: then it only lost its name. Where there is no place to
-/// keep it (a USB stick, no Linux tree), false.
-pub fn park(path: &Path) -> bool {
+/// What jsh calls.
+pub static HOLDERS: fs::Holders = fs::Holders { park: |p| park(p).is_some(), renamed: rename };
+
+/// The file at `path` is being deleted. If a program still has it open or
+/// mapped, it only gets another name: this one. Where there is no place to
+/// keep it (a USB stick, no Linux tree), and for a folder, None.
+pub fn park(path: &Path) -> Option<Path> {
     static mut NUMBER: u32 = 0;
     if !held(path) || !fs::same_disk(path.as_str(), GONE) {
-        return false;
+        return None;
+    }
+    if !matches!(process::files().info(path.as_str()), Ok(i) if i.kind != jfs::Kind::Folder) {
+        return None;
     }
     // Some holders may have gone already.
     super::io::collect();
     if !held(path) {
-        return false;
+        return None;
     }
     let mut name = [0u8; GONE.len() + 8];
     name[..GONE.len()].copy_from_slice(GONE.as_bytes());
@@ -85,12 +91,10 @@ pub fn park(path: &Path) -> bool {
     for (i, d) in name[GONE.len()..].iter_mut().enumerate() {
         *d = b"0123456789abcdef"[(n >> (28 - 4 * i) & 15) as usize];
     }
-    let Some(to) = core::str::from_utf8(&name).ok().and_then(Path::from_str) else { return false };
-    if process::files().rename(path.as_str(), to.as_str()).is_err() {
-        return false;
-    }
+    let to = core::str::from_utf8(&name).ok().and_then(Path::from_str)?;
+    process::files().rename(path.as_str(), to.as_str()).ok()?;
     rename(path, &to);
-    true
+    Some(to)
 }
 
 /// A holder of `path` went: a deleted file goes with its last one.

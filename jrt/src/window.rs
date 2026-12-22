@@ -2,6 +2,7 @@
 //! its events (see `kiro/src/desktop/event.rs` for kiro's side).
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::sys::{call, Value, DRAW, EVENT, WINDOW, WINDOW_SIZE};
 
@@ -49,12 +50,22 @@ pub enum Event {
     Move { x: i32, y: i32 },
 }
 
+/// Shift was down with the last `Event::Key`, if that was an arrow, Home,
+/// End, Page Up or Page Down: they select then.
+pub fn shift() -> bool {
+    SHIFT_DOWN.load(Ordering::Relaxed)
+}
+
+static SHIFT_DOWN: AtomicBool = AtomicBool::new(false);
+/// kiro's mark in the event for it.
+const SHIFT: u64 = 1 << 63;
+
 /// An event as kiro gives it (`kind << 32 | data`); `None` for 0 and for
 /// kinds this jrt does not know.
 pub fn decode(e: u64) -> Event {
     let data = e as u32;
     let (x, y) = ((data >> 16) as u16 as i16 as i32, data as u16 as i16 as i32);
-    match e >> 32 {
+    match (e & !SHIFT) >> 32 {
         1 => Event::Key(data),
         2 => Event::Click { x, y },
         3 => Event::Close,
@@ -94,7 +105,10 @@ pub fn event() -> Event {
         // An event of a kind kiro added later: skip it.
         match decode(e) {
             Event::None => continue,
-            ev => return ev,
+            ev => {
+                SHIFT_DOWN.store(e & SHIFT != 0, Ordering::Relaxed);
+                return ev;
+            }
         }
     }
 }
@@ -173,6 +187,7 @@ mod tests {
         assert_eq!(decode(0), Event::None);
         assert_eq!(decode(1 << 32 | 97), Event::Key('a' as u32));
         assert_eq!(decode(1 << 32 | 0x107), Event::Key(key::PAGE_DOWN));
+        assert_eq!(decode(SHIFT | 1 << 32 | 0x102), Event::Key(key::LEFT));
         assert_eq!((key::ctrl('a'), key::ctrl('l'), key::ctrl('v')), (1, key::CTRL_L, 22));
         assert_eq!(decode(2 << 32 | 10 << 16 | 20), Event::Click { x: 10, y: 20 });
         assert_eq!(decode(3 << 32), Event::Close);

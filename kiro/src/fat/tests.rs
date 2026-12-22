@@ -933,3 +933,56 @@ fn a_write_that_runs_out_of_time_gives_back_what_it_took() {
     f.disk_mut().budget = None;
     assert_eq!(f.free_count(), free);
 }
+
+/// Every file and folder's chain: whole, and no cluster in two of them.
+/// How many clusters they are.
+fn chains_apart(f: &mut Fat<Sparse>, what: &str) -> u32 {
+    let mut seen = std::collections::BTreeSet::new();
+    let mut folders = vec![String::new()];
+    while let Some(at) = folders.pop() {
+        for (n, folder) in names(f, &at) {
+            let path = format!("{at}/{n}").trim_start_matches('/').to_string();
+            let e = f.find(&path).unwrap();
+            let mut c = Some(e.cluster).filter(|&c| c != 0);
+            while let Some(k) = c {
+                assert!(seen.insert(k), "{what}: cluster {k} of {path} is in two chains");
+                assert_ne!(f.value(k).unwrap(), 0, "{what}: cluster {k} of {path} is free");
+                c = f.next(k).unwrap();
+            }
+            if folder {
+                folders.push(path);
+            }
+        }
+    }
+    seen.len() as u32
+}
+
+#[test]
+fn a_change_cut_short_anywhere_gives_no_cluster_twice() {
+    for (name, _) in ALL {
+        let more = data(20_000, 5);
+        let changes = [Change::Append("big.bin", &more), Change::Rename("big.bin", "other.bin"), Change::Rename("big.bin", "photos/other.bin")];
+        for (k, c) in changes.iter().enumerate() {
+            let mut done = false;
+            for budget in 1..400 {
+                let mut f = mount(name);
+                let old = whole(&mut f, "big.bin");
+                f.disk_mut().renew();
+                f.disk_mut().budget = Some(budget);
+                let r = change(&mut f, c.clone());
+                f.disk_mut().renew();
+                f.disk_mut().budget = None;
+                let what = format!("{name}: change {k}, {budget} steps, {r:?}");
+                let mut again = Fat::mount(f.disk().clone_sparse()).map_err(|(_, e)| e).unwrap();
+                chains_apart(&mut again, &what);
+                let now = ["big.bin", "other.bin", "photos/other.bin"].into_iter().find(|p| again.find(p).is_ok()).unwrap_or_else(|| panic!("{what}: gone"));
+                assert!(whole(&mut again, now).starts_with(&old), "{what}");
+                if r.is_ok() {
+                    done = true;
+                    break;
+                }
+            }
+            assert!(done, "{name}: change {k} never ends");
+        }
+    }
+}

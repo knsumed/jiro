@@ -1,6 +1,6 @@
 //! Memory for Rust programs: a global allocator that frees.
 //!
-//! kiro's heap only grows (`alloc`, bump, at most 64 MiB a program), so jrt
+//! kiro's heap only grows (`alloc`, bump, at most 256 MiB a program), so jrt
 //! takes it in big chunks and manages them itself:
 //!
 //! - small blocks (up to 2 KiB) come in size classes, each with a list of
@@ -18,7 +18,7 @@ use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
 /// kiro's limit on a program's heap.
-pub const KIRO_HEAP_MAX: usize = 64 << 20;
+pub const KIRO_HEAP_MAX: usize = 256 << 20;
 /// What jrt takes from kiro at least, each time it needs more.
 const CHUNK: usize = 1 << 20;
 const SLAB: usize = 64 << 10;

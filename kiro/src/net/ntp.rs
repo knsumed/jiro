@@ -46,13 +46,17 @@ const BUILT: i64 = match option_env!("JIRO_BUILT") {
     None => 1_797_811_200,
 };
 
+/// A kiro does not live this long: someone lying on the network could make
+/// every certificate look too old.
+const AGE_MAX: i64 = 20 * 365 * DAY;
+
 /// What to add to the PC's clock, at `pc`, for it to say `answer` (both in
 /// seconds since 1970). None for an answer that is not believed: before
-/// this kiro was made, or more than a day before the PC's clock (a PC's
+/// this kiro was made, long after, or more than a day before the PC's clock (a PC's
 /// clock in local time is less than a day ahead; one with a flat battery is
 /// behind).
 pub fn shift(answer: i64, pc: i64) -> Option<i64> {
-    (answer >= BUILT && answer >= pc - DAY).then_some(answer - pc)
+    (answer >= BUILT && answer <= BUILT + AGE_MAX && answer >= pc - DAY).then_some(answer - pc)
 }
 
 /// What clock.txt says.

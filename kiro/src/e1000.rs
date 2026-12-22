@@ -284,17 +284,21 @@ impl E1000 {
         }
     }
 
+    pub fn has_room(&self) -> bool {
+        // The slot after the next one stays free: with the tail on the head,
+        // a full ring is an empty one to the card, which would then never
+        // send again (with no cable, the ring does fill up).
+        // SAFETY: a descriptor of our own ring.
+        unsafe { read_volatile(Self::desc(self.tx, (self.tx_next + 1) % TX_N)) }.status & DD != 0
+    }
+
     /// Queues one frame; false if the ring is full or it is too long.
     pub fn send(&mut self, frame: &[u8]) -> bool {
         let p = Self::desc(self.tx, self.tx_next);
-        // The slot after this one stays free: with the tail on the head, a
-        // full ring is an empty one to the card, which would then never
-        // send again (with no cable, the ring does fill up).
-        let next = (self.tx_next + 1) % TX_N;
-        let after = unsafe { read_volatile(Self::desc(self.tx, next)) };
-        if after.status & DD == 0 || frame.len() > BUF || frame.is_empty() {
+        if !self.has_room() || frame.len() > BUF || frame.is_empty() {
             return false;
         }
+        let next = (self.tx_next + 1) % TX_N;
         let buf = self.tx_bufs + (self.tx_next * BUF) as u64;
         // SAFETY: our own buffer, the frame fits.
         unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len()) };

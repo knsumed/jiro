@@ -226,7 +226,9 @@ fn change_password(password: &[u8]) -> bool {
     let Ok(new) = account::make(old.name(), password, salt) else { return false };
     let mut out = [0u8; account::FILE_MAX];
     let n = account::write(&new, &mut out);
+    // A disk that failed half way may have the new one all the same.
     disk::files().write(account::PATH, &out[..n]).is_ok()
+        || matches!(crate::read_account(false), Some(Ok(a)) if account::check(&a, password))
 }
 
 /// A clock tick: the pages that show the time follow it.

@@ -109,14 +109,14 @@ pub fn cover(src: &[Color], sw: u32, sh: u32, dst: &mut [Color], dw: u32, dh: u3
 
 /// The source range that destination cell `i` of `n` covers in `len`
 /// source cells starting at `start`; never empty.
-fn span(i: usize, n: usize, len: usize, start: usize) -> (usize, usize) {
+pub fn span(i: usize, n: usize, len: usize, start: usize) -> (usize, usize) {
     let a = i * len / n;
     let b = ((i + 1) * len / n).max(a + 1);
     (start + a, start + b)
 }
 
 /// The average colour of a box of `src`.
-fn average(src: &[Color], sw: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Color {
+pub fn average(src: &[Color], sw: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Color {
     if x1 == x0 + 1 && y1 == y0 + 1 {
         return src.get(y0 * sw + x0).copied().unwrap_or(0);
     }

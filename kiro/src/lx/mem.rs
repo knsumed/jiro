@@ -171,8 +171,9 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u6
     }
     let room = read_room().ok_or(Missing::Memory)?;
     let read = process::files().read(path.as_str(), from, &mut room[..(pages * PAGE) as usize]);
-    // A stick taken out: no zeros in place of its code or data.
-    if read.is_none() && kiro::fs::is_media(path.as_str()) {
+    // A stick taken out, a disk that fails: no zeros in place of its code or
+    // data.
+    if read.is_none() {
         return Err(Missing::Page);
     }
     let bytes = &room[..read.unwrap_or(0)];
@@ -465,9 +466,9 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let kind = match (shared, private_mem, file) {
         (Some((mem, gen, ro)), _, _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
         // Shared with the children to come: a memfd without a name.
-        // shortcut: when kiro has no memfd left (or for more than
-        // SIZE_MAX) children get a copy; raise memfd::MAX if one needs it.
-        (None, None, None) if fl & MAP_SHARED != 0 => match super::memfd::new_or_collect(len) {
+        // shortcut: when few memfds are left (or for more than SIZE_MAX)
+        // children get a copy; raise memfd::MAX if one needs it.
+        (None, None, None) if fl & MAP_SHARED != 0 => match super::memfd::new_unnamed(len) {
             Ok((mem, gen)) => Kind::Shared { mem, gen, base: at, ro: false },
             Err(_) => Kind::Kept,
         },

@@ -246,19 +246,19 @@ pub fn name(path: &str) -> &str {
     path.rfind('/').map_or(path, |i| &path[i + 1..])
 }
 
-/// Names: 1-255 bytes of printable ASCII (space included), no `/`, not
-/// `.` or `..`.
+/// Names: 1-255 bytes of printable characters (space included), no `/`,
+/// not `.` or `..`.
 pub fn valid_name(n: &str) -> bool {
     !n.is_empty()
         && n.len() <= MAX_NAME
         && n != "."
         && n != ".."
-        && n.bytes().all(|b| (0x20..0x7F).contains(&b) && b != b'/')
+        && n.chars().all(|c| !c.is_control() && c != '/')
 }
 
-/// Names of version 1: 1-40 bytes, and no space.
+/// Names of version 1: 1-40 bytes of ASCII, and no space.
 fn valid_name_v1(n: &str) -> bool {
-    n.len() <= V1_MAX_NAME && valid_name(n) && !n.contains(' ')
+    n.len() <= V1_MAX_NAME && valid_name(n) && n.is_ascii() && !n.contains(' ')
 }
 
 /// The table sectors `Volume::format` gives a disk of `sectors`: 1/128 of

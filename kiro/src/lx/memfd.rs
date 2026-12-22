@@ -20,11 +20,14 @@ use super::mem::{cstr, user};
 use super::{Lx, IO_MAX};
 use crate::process;
 
-pub const MAX: usize = 128;
+pub const MAX: usize = 256;
+/// Kept for those that ask for one by name (Wayland windows...).
+const NAMED: usize = 64;
 /// Most bytes one memfd may hold (256 MiB).
 pub const SIZE_MAX: u64 = 256 << 20;
-/// Most pages all memfds may hold together (512 MiB).
-const TOTAL_MAX: u64 = 128 * 1024;
+/// Most pages all memfds may hold together (2 GiB; `RESERVE` is the real
+/// limit of a smaller machine).
+const TOTAL_MAX: u64 = 512 * 1024;
 /// Free frames kiro keeps for itself.
 const RESERVE: u64 = 1024;
 /// Frame numbers in one table frame.
@@ -110,6 +113,15 @@ pub fn new_or_collect(size: u64) -> Result<(u8, u16), i64> {
         super::io::collect();
         new(size)
     })
+}
+
+/// The same for shared memory without a name: not the last ones.
+pub fn new_unnamed(size: u64) -> Result<(u8, u16), i64> {
+    let few = || mems().iter().filter(|m| m.dir == 0).count() <= NAMED;
+    if few() {
+        super::io::collect();
+    }
+    if few() { Err(-ENOMEM) } else { new_or_collect(size) }
 }
 
 /// `memfd_create`.

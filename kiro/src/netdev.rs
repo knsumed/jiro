@@ -63,6 +63,13 @@ impl Card {
         }
     }
 
+    fn has_room(&mut self) -> bool {
+        match self {
+            Card::Intel(c) => c.has_room(),
+            Card::Virtio(c) => c.has_room(),
+        }
+    }
+
     fn send(&mut self, frame: &[u8]) -> bool {
         match self {
             Card::Intel(c) => c.send(frame),
@@ -273,6 +280,10 @@ pub fn poll() {
     // This runs with interrupts off: whatever the stack wants, a bounded
     // number of frames per tick; the rest goes at the next one.
     for _ in 0..FRAMES_PER_TICK {
+        // A frame the stack made and the card did not take is lost.
+        if !card.has_room() {
+            break;
+        }
         let Some(n) = stack.transmit(now, &mut out) else { break };
         if !card.send(&out[..n]) {
             break;
