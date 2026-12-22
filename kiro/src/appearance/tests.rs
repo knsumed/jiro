@@ -34,7 +34,7 @@ fn the_look_from_the_file() {
     assert_eq!(Look::parse(b"").wall, Wall::Jiro);
     let long = format!("wallpaper /{}\n", "a".repeat(PICTURE_MAX));
     assert_eq!(Look::parse(long.as_bytes()).wall, Wall::Jiro);
-    assert_eq!(Look::parse(b"wallpaper /a b.png\n").wall, Wall::Jiro, "no spaces");
+    assert_eq!(Look::parse("wallpaper /a été.png \n".as_bytes()).picture(), "/a été.png");
     assert_eq!(Look::parse(b"wallpaper pylon\n").wall, Wall::Pylon);
 }
 

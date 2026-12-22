@@ -111,6 +111,15 @@ pub fn char_of(l: Layout, code: u8, level: Level) -> Option<char> {
     (c != '\0').then_some(c)
 }
 
+/// Whether that key's character is an accent for the letter typed next.
+pub fn is_accent(l: Layout, code: u8, level: Level) -> bool {
+    use Level::{Plain, Shift};
+    matches!(
+        (l, code, level),
+        (Layout::Fr, 0x1A, Plain | Shift) | (Layout::De, 0x0D, Plain | Shift) | (Layout::De, 0x29, Plain) | (Layout::Es, 0x1A | 0x28, Plain | Shift)
+    )
+}
+
 pub fn name(l: Layout) -> &'static str {
     LAYOUTS.iter().find(|x| x.0 == l).map_or("us", |x| x.1)
 }

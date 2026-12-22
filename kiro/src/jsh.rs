@@ -10,6 +10,7 @@ use crate::fs::{self, FsError, Path};
 use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
+use crate::latin;
 use crate::services::Name;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
@@ -234,6 +235,8 @@ pub struct Shell {
     /// The command's output goes into a pipe or a file: `ls` gives one
     /// name a line there, as on Linux.
     to_pipe: bool,
+    /// Columns of the screen.
+    pub width: usize,
     vars: Vars,
     /// The folder before the last `cd` (`cd -`).
     old: Path,
@@ -329,6 +332,25 @@ impl Write for Text {
     }
 }
 
+/// Names side by side, none cut at the end of a line.
+struct Row {
+    used: usize,
+    width: usize,
+}
+
+impl Row {
+    fn add(&mut self, out: &mut (impl Write + ?Sized), name: &str, folder: bool) -> core::fmt::Result {
+        let n = name.chars().count() + folder as usize;
+        let sep = match self.used {
+            0 => "",
+            used if used + 2 + n > self.width => "\n",
+            _ => "  ",
+        };
+        self.used = if sep == "  " { self.used + 2 + n } else { n };
+        write!(out, "{}{}{}", sep, name, if folder { "/" } else { "" })
+    }
+}
+
 fn private(out: &mut (impl Write + ?Sized), cmd: &str) -> core::fmt::Result {
     writeln!(out, "\u{1}{}: the account file is private", cmd)
 }
@@ -343,7 +365,7 @@ impl Shell {
     /// A shell in `/jiro/home`.
     pub fn new() -> Shell {
         let home = Path::from_str(fs::HOME).unwrap_or(Path::root());
-        Shell { cwd: home, memory_only: false, to_pipe: false, vars: Vars::new(), old: home, status: true }
+        Shell { cwd: home, memory_only: false, to_pipe: false, width: 80, vars: Vars::new(), old: home, status: true }
     }
 
     /// Tells `disk` that files are lost at power off.
@@ -964,6 +986,11 @@ impl Shell {
         fs::resolve(&self.cwd, p).map_err(|FsError::TooLong| Error::TooLong)
     }
 
+    /// An empty row of names; into a pipe or a file, each has its own line.
+    fn row(&self) -> Row {
+        Row { used: 0, width: if self.to_pipe { 0 } else { self.width } }
+    }
+
     fn ls<D: Disk>(&self, p: &str, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
         let path = match self.path(p) {
             Ok(path) => path,
@@ -981,14 +1008,12 @@ impl Shell {
             Err(e) => fail(out, "ls", e, p),
             Ok(info) if info.kind == Kind::File => writeln!(out, "{}", jfs::name(path.as_str())),
             Ok(_) => {
-                let mut first = true;
+                let mut row = self.row();
                 let mut show = |name: &str, folder: bool| {
                     if files::join(path.as_str(), name).is_ok_and(|p| fs::is_private(p.as_str())) {
                         return;
                     }
-                    let sep = if first { "" } else if self.to_pipe { "\n" } else { "  " };
-                    let _ = write!(out, "{}{}{}", sep, name, if folder { "/" } else { "" });
-                    first = false;
+                    let _ = row.add(out, name, folder);
                 };
                 match mounted.and_then(|m| (m.list)(path.as_str(), &mut show)) {
                     Some(Err(e)) => return fail(out, "ls", e, p),
@@ -1000,25 +1025,23 @@ impl Shell {
                         }
                     }
                 }
-                out.write_str(if first { "(empty)\n" } else { "\n" })
+                out.write_str(if row.used == 0 { "(empty)\n" } else { "\n" })
             }
         }
     }
 
     /// `ls a b ...`: the files on one line, then each folder's names.
     fn ls_many<D: Disk>(&self, args: &[&str], vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
-        let mut first = true;
+        let mut row = self.row();
         for p in args {
             match self.path(p).and_then(|path| files::info(path.as_str(), vol)) {
                 _ if self.path(p).is_ok_and(|path| fs::is_private(path.as_str())) => private(out, "ls")?,
                 Ok(i) if i.kind == Kind::Folder => {}
-                Ok(_) => {
-                    write!(out, "{}{}", if first { "" } else if self.to_pipe { "\n" } else { "  " }, p)?;
-                    first = false;
-                }
+                Ok(_) => row.add(out, p, false)?,
                 Err(e) => fail(out, "ls", e, p)?,
             }
         }
+        let mut first = row.used == 0;
         if !first {
             out.write_str("\n")?;
         }
@@ -1068,14 +1091,11 @@ impl Shell {
             if n == 0 {
                 break;
             }
-            for b in chunk[..n].iter_mut() {
-                if !(*b == b'\n' || *b == b'\t' || (0x20..0x7F).contains(b)) {
-                    *b = b'?';
-                }
-            }
-            out.write_str(core::str::from_utf8(&chunk[..n]).unwrap_or(""))?;
-            last = chunk[n - 1];
-            offset += n as u32;
+            let full = n == chunk.len();
+            let text = latin::clean(&mut chunk[..n], full);
+            out.write_str(text)?;
+            offset += text.len() as u32;
+            last = text.as_bytes()[text.len() - 1];
         }
         if last != b'\n' {
             out.write_str("\n")?;
@@ -1510,10 +1530,9 @@ impl Shell {
         let Some((prefix, n)) = self.candidates(before_cursor, vol, &mut found) else {
             return;
         };
-        let mut first = true;
+        let mut row = self.row();
         for (name, folder) in found[..n].iter().filter(|(c, _)| c.starts_with(prefix)) {
-            let _ = write!(out, "{}{}{}", if first { "" } else { "  " }, name, if *folder { "/" } else { "" });
-            first = false;
+            let _ = row.add(out, name, *folder);
         }
         let _ = out.write_str("\n");
     }

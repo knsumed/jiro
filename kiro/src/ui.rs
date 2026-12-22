@@ -23,6 +23,7 @@ use kiro::jyu::select::{Selection, TEXT_MAX};
 use kiro::keyboard::Key;
 use kiro::install::{self, Refused, State};
 use kiro::installer::{self, Installer};
+use kiro::latin;
 use kiro::login::{self, Click, Login};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
@@ -182,6 +183,9 @@ static mut GRID: (usize, usize) = (HEIGHT, WIDTH);
 static mut CURSOR: (usize, usize) = (0, 0);
 static mut CURSOR_SHOWN: (usize, usize) = (usize::MAX, 0);
 
+/// What is chosen in jyu, on its way to the clipboard.
+static mut CHOSEN: [u8; TEXT_MAX] = [0; TEXT_MAX];
+
 /// The clipboard, zeros in .bss.
 static mut CLIP: Clip = Clip::new();
 
@@ -300,14 +304,14 @@ pub fn cursor_at(row: usize, col: usize) {
 }
 
 /// A key typed for jsh by the desktop, if any.
-pub fn take_typed() -> Option<u8> {
+pub fn take_typed() -> Option<char> {
     let ui = ui()?;
     if ui.typed_at == ui.typed_len {
         return None;
     }
-    let b = ui.typed[ui.typed_at];
-    ui.typed_at += 1;
-    Some(b)
+    let c = core::str::from_utf8(&ui.typed[ui.typed_at..ui.typed_len]).ok()?.chars().next()?;
+    ui.typed_at += c.len_utf8();
+    Some(c)
 }
 
 /// Queues `s` for jsh, after a Ctrl+C (byte 3) that drops what the user
@@ -504,7 +508,7 @@ fn text_screen(c: &mut Canvas, a: &Assets) {
             let (b, attr) = (v as u8, (v >> 8) as u8);
             c.fill(Rect::new(x, y, cw, ch), colour(attr >> 4));
             let mut buf = [0u8; 4];
-            let s = if (0x20..0x7F).contains(&b) { (b as char).encode_utf8(&mut buf) } else { " " };
+            let s = latin::letter(b).encode_utf8(&mut buf);
             if k == 2 {
                 c.text_big(x, y, s, colour(attr & 0xF), &a.font);
             } else {
@@ -604,8 +608,8 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
                 (bg, fg) = (draw::HOVER, draw::BLACK);
             }
             c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
-            if (0x21..0x7F).contains(&ch) {
-                c.text(x, y, (ch as char).encode_utf8(&mut [0u8; 4]), fg, &a.font);
+            if ch > b' ' {
+                c.text(x, y, latin::letter(ch).encode_utf8(&mut [0u8; 4]), fg, &a.font);
             }
         }
     }
@@ -1157,7 +1161,7 @@ pub fn key(k: Key) -> bool {
         }
         if let Some(s) = ui.chosen {
             // SAFETY: jyu's cells, only read here.
-            clip().set(s.text(unsafe { &*addr_of_mut!(CELLS) }, grid(), &mut [0; TEXT_MAX]));
+            clip().set(s.text(unsafe { &*addr_of_mut!(CELLS) }, grid(), unsafe { &mut *addr_of_mut!(CHOSEN) }));
         }
         return true;
     }

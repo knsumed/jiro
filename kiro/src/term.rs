@@ -124,11 +124,11 @@ impl Jyu {
                 k
             } else if let Some(b) = ui::take_typed() {
                 match b {
-                    b'\n' => Key::Enter,
+                    '\n' => Key::Enter,
                     // The desktop clears the line first; nothing to clear.
-                    3 if self.editor.text().is_empty() => continue,
-                    3 => Key::CtrlC,
-                    _ => Key::Char(b as char),
+                    '\u{3}' if self.editor.text().is_empty() => continue,
+                    '\u{3}' => Key::CtrlC,
+                    c => Key::Char(c),
                 }
             } else {
                 let Some(scancode) = irq::next_scancode() else { break };
@@ -220,7 +220,7 @@ impl Jyu {
     fn end_input_row(&mut self) {
         console::prompt_hidden();
         let screen = console::screen();
-        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.len());
+        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.chars().count());
         screen.write_str("\n");
     }
 
@@ -260,7 +260,7 @@ impl Jyu {
                 self.end_input_row();
                 serial::write_str("^C\n");
                 let screen = console::screen();
-                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.len());
+                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.chars().count());
                 screen.write_str("^C\n");
                 self.editor.clear();
                 self.prompt();
@@ -280,6 +280,7 @@ impl Jyu {
         before[..n].copy_from_slice(&self.editor.text().as_bytes()[..n]);
         let before = core::str::from_utf8(&before[..n]).unwrap_or("");
         let mut buf = [0u8; MAX_LINE];
+        self.shell.width = console::screen().size().1;
         match self.shell.complete(before, disk::files(), &mut buf) {
             Completion::Unique(n) | Completion::Prefix(n) => {
                 self.editor.insert_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
@@ -302,6 +303,7 @@ impl Jyu {
         self.fg.stopped = false;
         let fg: *mut Fg = &mut self.fg;
         RUNNING.store(fg, Ordering::Relaxed);
+        self.shell.width = console::screen().size().1;
         self.shell.run_line(line, self.history, disk::files(), self.pipes, &mut Out, &mut |e, cwd, input, out, screen| {
             // SAFETY: `self.fg`, which only this and `PAUSE` use meanwhile,
             // never one inside the other.

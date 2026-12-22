@@ -38,15 +38,12 @@ impl Clip {
         self.len
     }
 
-    /// Its text for a command line, one line of printable ASCII: a space
-    /// for a new line or a control character, so what is pasted never runs
-    /// by itself, and `_` for a letter jyu does not have (not `?`, which
-    /// jsh takes for any letter).
+    /// Its text for a command line, one line: a space for a new line or a
+    /// control character, so what is pasted never runs by itself.
     pub fn line(&self) -> impl Iterator<Item = char> + '_ {
         self.text().trim_end().chars().map(|c| match c {
-            ' '..='~' => c,
             _ if c.is_whitespace() || c.is_control() => ' ',
-            _ => '_',
+            _ => c,
         })
     }
 }
@@ -83,6 +80,6 @@ mod tests {
     fn a_pasted_line_never_runs_by_itself() {
         let mut c = Box::new(Clip::new());
         c.set("rm -r a\nls\u{3}\tb \u{1b}[A\u{e9}\u{a0}c\r\n");
-        assert_eq!(c.line().collect::<String>(), "rm -r a ls  b  [A_ c");
+        assert_eq!(c.line().collect::<String>(), "rm -r a ls  b  [A\u{e9} c");
     }
 }

@@ -22,6 +22,7 @@ pub mod jsh;
 pub mod jyu;
 pub mod keyboard;
 pub mod keymap;
+pub mod latin;
 pub mod linux;
 pub mod login;
 pub mod mbr;

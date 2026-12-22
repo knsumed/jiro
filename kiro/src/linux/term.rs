@@ -12,6 +12,8 @@ const MAX_MOVE: u32 = 200;
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Term {
     state: State,
+    /// A letter cut between two writes: its first bytes.
+    pub cut: ([u8; 3], u8),
 }
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]

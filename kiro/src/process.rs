@@ -597,15 +597,17 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             // SAFETY: checked to lie in the program's mapped pages.
             let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
             let mut buf = [0u8; 128];
-            for (i, chunk) in bytes.chunks(buf.len()).enumerate() {
+            let mut at = 0;
+            while at < bytes.len() {
                 // Let the others run between pieces of a long text.
-                if i > 0 {
+                if at > 0 {
                     sched::yield_now();
                 }
-                for (d, &b) in buf.iter_mut().zip(chunk) {
-                    *d = if b == b'\n' || b == b'\t' || (0x20..0x7F).contains(&b) { b } else { b'?' };
-                }
-                output(core::str::from_utf8(&buf[..chunk.len()]).unwrap_or(""));
+                let n = (bytes.len() - at).min(buf.len());
+                buf[..n].copy_from_slice(&bytes[at..at + n]);
+                let text = kiro::latin::clean(&mut buf[..n], at + n < bytes.len());
+                output(text);
+                at += text.len();
             }
             0
         }

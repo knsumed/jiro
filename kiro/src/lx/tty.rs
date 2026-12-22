@@ -167,43 +167,47 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
 }
 
 /// What a Linux program writes to jyu: text and tabs and new lines;
-/// colour codes are dropped, other characters shown as `?`.
-/// `escape` carries a colour code cut between two calls. It may let other
-/// tasks run between pieces: `data` must be kiro's own copy.
+/// colour codes are dropped, what is not text shown as `?`.
+/// `term` carries a colour code or a letter cut between two calls. It may
+/// let other tasks run between pieces: `data` must be kiro's own copy.
 pub fn write(data: &[u8], term: &mut kiro::linux::term::Term) {
     use kiro::linux::term::Out;
     let mut buf = [0u8; 128];
-    let (mut n, mut chunks) = (0, 0);
-    let flush = |buf: &[u8], chunks: &mut u32| {
-        // A slow serial line holds the CPU: let the others run between pieces.
-        if *chunks > 0 {
-            sched::yield_now();
-        }
-        *chunks += 1;
-        process::output(core::str::from_utf8(buf).unwrap_or(""));
-    };
-    let mut put = |c: u8, n: &mut usize, chunks: &mut u32| {
+    let mut n = term.cut.1 as usize;
+    buf[..n].copy_from_slice(&term.cut.0[..n]);
+    let mut chunks = 0;
+    let mut put = |c: u8, n: &mut usize| {
         buf[*n] = c;
         *n += 1;
         if *n == buf.len() {
-            flush(&buf, chunks);
-            *n = 0;
+            flush(&mut buf, n, &mut chunks);
         }
     };
     for &b in data {
         match term.feed(b) {
-            Out::Nothing => {}
-            Out::Spaces(k) => {
-                for _ in 0..k {
-                    put(b' ', &mut n, &mut chunks);
-                }
-            }
-            Out::Byte(b'\r' | 0x80..=0xBF) => {}
-            Out::Byte(c @ (b'\n' | b'\t' | 0x20..=0x7E)) => put(c, &mut n, &mut chunks),
-            Out::Byte(_) => put(b'?', &mut n, &mut chunks),
+            Out::Nothing | Out::Byte(b'\r') => {}
+            Out::Spaces(k) => (0..k).for_each(|_| put(b' ', &mut n)),
+            Out::Byte(c) => put(c, &mut n),
         }
     }
-    if n > 0 {
-        flush(&buf[..n], &mut chunks);
+    flush(&mut buf, &mut n, &mut chunks);
+    term.cut.1 = n as u8;
+    term.cut.0[..n].copy_from_slice(&buf[..n]);
+}
+
+/// Shows the first `n` bytes of `buf`, but a letter cut at their end, which
+/// goes to its start.
+fn flush(buf: &mut [u8; 128], n: &mut usize, chunks: &mut u32) {
+    let whole = *n - kiro::latin::cut(&buf[..*n]);
+    if whole == 0 {
+        return;
     }
+    // A slow serial line holds the CPU: let the others run between pieces.
+    if *chunks > 0 {
+        sched::yield_now();
+    }
+    *chunks += 1;
+    process::output(kiro::latin::clean(&mut buf[..whole], false));
+    buf.copy_within(whole..*n, 0);
+    *n -= whole;
 }

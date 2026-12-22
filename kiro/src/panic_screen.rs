@@ -150,10 +150,10 @@ fn draw_cells() {
     let cells = unsafe { &*addr_of_mut!(CELLS) };
     for (i, &v) in cells.iter().enumerate() {
         let ch = v as u8;
-        if ch > b' ' && ch < 0x7F {
+        if ch > b' ' {
             let (row, col) = ((i / WIDTH) as i32, (i % WIDTH) as i32);
             let mut buf = [0u8; 4];
-            c.text(x0 + col * CELL_W, y0 + row * CELL_H, (ch as char).encode_utf8(&mut buf), 0xffffff, &font);
+            c.text(x0 + col * CELL_W, y0 + row * CELL_H, kiro::latin::letter(ch).encode_utf8(&mut buf), 0xffffff, &font);
         }
     }
     crate::fb::present(Rect::new(0, 0, w(), h()));

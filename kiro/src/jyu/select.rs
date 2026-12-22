@@ -1,9 +1,11 @@
 //! What the mouse chose in jyu's window, to copy it (Ctrl+Shift+C).
 
+use crate::latin;
 use crate::screen::{Cells, MAX_COLS, MAX_ROWS};
 
-/// Room for all of the screen's text, a new line after each row.
-pub const TEXT_MAX: usize = (MAX_COLS + 1) * MAX_ROWS;
+/// Room for all of the screen's text, a new line after each row: up to 3
+/// bytes for a sign, 2 for a letter with an accent.
+pub const TEXT_MAX: usize = (3 * MAX_COLS + 1) * MAX_ROWS;
 
 /// The cells (row, column) from where the button went down to where the
 /// pointer is, in reading order, both in it.
@@ -26,9 +28,7 @@ impl Selection {
         for row in self.from.min(self.to).0..=last {
             let start = n;
             for col in (0..size.1).filter(|&c| self.has(row, c)) {
-                let b = cells[row * MAX_COLS + col] as u8;
-                out[n] = if (0x20..0x7F).contains(&b) { b } else { b' ' };
-                n += 1;
+                n += latin::letter(cells[row * MAX_COLS + col] as u8).encode_utf8(&mut out[n..]).len();
             }
             let full = n > start && out[n - 1] != b' ';
             while n > start && out[n - 1] == b' ' {

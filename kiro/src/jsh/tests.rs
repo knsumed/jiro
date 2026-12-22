@@ -86,6 +86,19 @@ fn ls_home() {
 }
 
 #[test]
+fn names_are_not_cut_at_the_end_of_a_row() {
+    let show = |width, names: &[(&str, bool)]| {
+        let (mut row, mut out) = (Row { used: 0, width }, String::new());
+        names.iter().for_each(|n| row.add(&mut out, n.0, n.1).unwrap());
+        out
+    };
+    let names = [("été", false), ("a", true), ("a-long-name", false), ("b", false)];
+    assert_eq!(show(7, &names), "été  a/\na-long-name\nb");
+    assert_eq!(show(6, &names[..2]), "été\na/");
+    assert_eq!(show(0, &names[1..]), "a/\na-long-name\nb");
+}
+
+#[test]
 fn ls_root_and_folder_marks() {
     assert_eq!(sh(&["ls /"]), "jiro/\n");
     assert_eq!(sh(&["ls /jiro"]), "home/  system/\n");

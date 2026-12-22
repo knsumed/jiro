@@ -140,9 +140,9 @@ impl Look {
     }
 
     /// The wallpaper becomes the picture at `path`: an absolute path, no
-    /// longer than `PICTURE_MAX`, all printable ASCII. False if not.
+    /// longer than `PICTURE_MAX`, that a line of the file holds. False if not.
     pub fn set_picture(&mut self, path: &str) -> bool {
-        let ok = path.starts_with('/') && path.len() <= PICTURE_MAX && path.bytes().all(|b| (b'!'..=b'~').contains(&b));
+        let ok = path.starts_with('/') && path.len() <= PICTURE_MAX && path.trim() == path && !path.contains(char::is_control);
         if ok {
             self.picture[..path.len()].copy_from_slice(path.as_bytes());
             self.picture_len = path.len();

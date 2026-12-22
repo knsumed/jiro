@@ -9,6 +9,7 @@ use jfs::{Disk, Error, Volume};
 
 use super::files;
 use crate::fs::{self, Path};
+use crate::latin;
 
 /// Longest line taken as one: a longer one comes in pieces.
 pub const LINE: usize = 1024;
@@ -92,15 +93,16 @@ pub fn lines<D: Disk>(src: Src<'_>, vol: &mut Volume<'_, D>, f: &mut dyn FnMut(&
     Ok(())
 }
 
-/// Writes `line` and a new line; what is not plain text shows as `?`, as
-/// `cat` shows it.
-pub fn put(out: &mut dyn Write, line: &[u8]) -> core::fmt::Result {
+/// Writes `line` and a new line; what is not text shows as `?`, as `cat`
+/// shows it.
+pub fn put(out: &mut dyn Write, mut line: &[u8]) -> core::fmt::Result {
     let mut buf = [0u8; 128];
-    for piece in line.chunks(buf.len()) {
-        for (d, &b) in buf.iter_mut().zip(piece) {
-            *d = if b == b'\t' || (0x20..0x7F).contains(&b) { b } else { b'?' };
-        }
-        out.write_str(core::str::from_utf8(&buf[..piece.len()]).unwrap_or(""))?;
+    while !line.is_empty() {
+        let n = line.len().min(buf.len());
+        buf[..n].copy_from_slice(&line[..n]);
+        let text = latin::clean(&mut buf[..n], n < line.len());
+        out.write_str(text)?;
+        line = &line[text.len()..];
     }
     out.write_str("\n")
 }

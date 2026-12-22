@@ -94,10 +94,10 @@ fn masks_clip_and_scale() {
 }
 
 fn font_file() -> Vec<u8> {
-    // 99 glyphs: each is solid in column 0 of its first row only, with
+    // 224 glyphs: each is solid in column 0 of its first row only, with
     // glyph k marked by k in column 1, so tests can tell them apart.
-    let mut f = vec![8, 0, (99 * 16) as u8, ((99 * 16) >> 8) as u8];
-    for k in 0..99u8 {
+    let mut f = vec![8, 0, 0, 14];
+    for k in 0..224u8 {
         for row in 0..16 {
             let mut line = [0u8; 8];
             if row == 0 {
@@ -128,9 +128,9 @@ fn unknown_characters_draw_the_fallback() {
     let font = Font::new(Mask::from_a8(&file));
     let mut px = Vec::new();
     let mut c = canvas(&mut px, 16, 16);
-    c.text(0, 0, "é—", FG, &font);
-    assert_eq!(c.get(1, 0), blend(BG, FG, 98));
-    assert_eq!(c.get(9, 0), blend(BG, FG, 95));
+    c.text(0, 0, "日é", FG, &font);
+    assert_eq!(c.get(1, 0), blend(BG, FG, 223));
+    assert_eq!(c.get(9, 0), blend(BG, FG, 95 + 0x69));
 }
 
 #[test]
@@ -139,11 +139,11 @@ fn look_alikes_draw_as_ascii() {
     let font = Font::new(Mask::from_a8(&file));
     let mut px = Vec::new();
     let mut c = canvas(&mut px, 56, 16);
-    // A thin space, a no-break space, the multiplication sign, quotes, a dash.
-    c.text(0, 0, "\u{2009}\u{a0}×’“–\u{202f}", FG, &font);
+    // A thin space, a no-break space, a line, a prime, two of them, a hyphen.
+    c.text(0, 0, "\u{2009}\u{a0}│′″‐\u{202f}", FG, &font);
     let at = |k: i32| c.get(k * 8 + 1, 0);
     assert_eq!((at(0), at(1), at(6)), (BG, BG, BG));
-    assert_eq!(at(2), blend(BG, FG, b'x' - 0x20));
+    assert_eq!(at(2), blend(BG, FG, b'|' - 0x20));
     assert_eq!(at(3), blend(BG, FG, b'\'' - 0x20));
     assert_eq!(at(4), blend(BG, FG, b'"' - 0x20));
     assert_eq!(at(5), blend(BG, FG, b'-' - 0x20));

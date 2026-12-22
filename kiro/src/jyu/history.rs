@@ -30,7 +30,7 @@ impl History {
             self.start = (self.start + 1) % CAPACITY;
             s
         };
-        let n = line.len().min(MAX_LINE);
+        let n = line.floor_char_boundary(MAX_LINE);
         self.lines[slot][..n].copy_from_slice(&line.as_bytes()[..n]);
         self.lens[slot] = n as u8;
     }

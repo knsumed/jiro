@@ -5,6 +5,8 @@
 //! Masks (`.a8` files in kiro/assets) give 8-bit coverage: 0 is clear,
 //! 255 is solid. The font is a mask of 8x16 cells, one glyph under the other.
 
+use crate::latin;
+
 pub type Color = u32;
 
 pub const fn rgb(r: u8, g: u8, b: u8) -> Color {
@@ -137,30 +139,12 @@ impl<'a> Font<'a> {
     }
 
     fn glyph(&self, c: char) -> Mask<'a> {
-        let c = ascii_like(c);
-        let k = match c {
-            ' '..='~' => c as usize - 0x20,
-            '—' => 95,
-            '·' => 96,
-            '…' => 97,
-            _ => 98,
+        let k = match latin::code(c) {
+            Some(b @ ..0x80) => b as usize - 0x20,
+            Some(b) => b as usize - 0x21,
+            None => 223,
         };
         self.mask.rows(k * CELL_H as usize, CELL_H as usize)
-    }
-}
-
-/// The ASCII character drawn for a common one the font lacks (programs'
-/// titles use typographic spaces, quotes and signs).
-fn ascii_like(c: char) -> char {
-    match c {
-        '\u{a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' => ' ',
-        '×' => 'x',
-        '‘' | '’' | '‚' | '′' => '\'',
-        '“' | '”' | '„' | '″' | '«' | '»' => '"',
-        '›' => '>',
-        '‹' => '<',
-        '‐' | '‑' | '‒' | '–' | '−' => '-',
-        _ => c,
     }
 }
 

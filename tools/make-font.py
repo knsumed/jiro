@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Renders DejaVu Sans Mono at 13 px into 8x16 cells for kiro:
 kiro/assets/font.a8, an 8-bit mask 8 wide and 16*N high. Glyph k is rows
-16k..16k+15: k = 0..94 for ' '..'~', then EXTRA below, then '?' again for
-characters the font does not have. Committed: the build does not run this."""
+16k..16k+15: k = 0..94 for ' '..'~', then 0x80..0xFF of Windows-1252 (as
+kiro/src/latin.rs), then '?' again for characters the font does not have. Committed: the build does not run this."""
 import struct
 import sys
 from pathlib import Path
@@ -10,11 +10,10 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
-EXTRA = "—·…"  # — · …
 W, H, BASELINE = 8, 16, 12
 
 font = ImageFont.truetype(FONT, 13)
-chars = [chr(c) for c in range(0x20, 0x7F)] + list(EXTRA) + ["?"]
+chars = [chr(c) for c in range(0x20, 0x7F)] + [bytes([b]).decode("cp1252", "ignore") or " " for b in range(0x80, 0x100)] + ["?"]
 img = Image.new("L", (W, H * len(chars)), 0)
 draw = ImageDraw.Draw(img)
 for k, ch in enumerate(chars):

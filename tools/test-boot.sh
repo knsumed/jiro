@@ -805,6 +805,31 @@ if [ -x /usr/sbin/fsck.exfat ]; then
 fi
 if grep -q "kiro panic" build/usb-exfat.serial; then echo "FAIL [usb-exfat] unexpected panic"; ok=0; fi
 
+# accents: a French keyboard (the keys are QEMU's, US ones: 2 types é,
+# bracket_left then e types ê), names with accents, in the desktop, and in
+# the PC's own text mode.
+rm -rf build/accents-root && cp -r build/root build/accents-root
+printf 'region 1\nkeyboard fr\n' > build/accents-root/jiro/system/region.txt
+rm -f build/accents.img
+jfs/target/release/mkjfs build/accents.img build/accents-root >/dev/null
+# "echo ça, fenêtre > été.txt", "ls", "cat ét" and Tab, "cat ete.txt" with
+# the first letter taken back.
+fr="e c h o spc 9 q m spc f e n bracket_left e t r e spc shift-less spc 2 t 2 shift-comma t x t ret l s ret c q t spc 2 t tab ret e c h o spc 2 2 backspace 0 ret"
+# shellcheck disable=SC2086
+BOOT_VGA=std BOOT_DISK=build/accents.img boot build/jiro.img accents $fr shot:accents
+# shellcheck disable=SC2086
+BOOT_MENU="down ret" BOOT_VGA=std BOOT_DISK=build/accents.img boot build/jiro.img accents-text $fr
+for run in accents accents-text; do
+  serial_has $run "jsh> echo ça, fenêtre > été.txt"
+  serial_has $run "jsh> cat été.txt"
+  serial_has $run "jsh> echo éà"
+done
+if tr -d '\r' <build/accents.serial | grep -A1 -x "jsh> cat été.txt" | grep -qx "ça, fenêtre"; then echo "PASS [accents] written and read back"
+else echo "FAIL [accents] not written"; ok=0; fi
+screen_has accents-text "jsh> cat été.txt"
+screen_has accents-text "ça, fenêtre"
+screen_has accents-text "éà"
+
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
 # "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
 # text. The countdown boots jiro with no key. Safe mode starts no service,

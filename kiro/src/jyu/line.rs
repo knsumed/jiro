@@ -37,28 +37,26 @@ impl LineEditor {
     pub fn handle(&mut self, key: Key, history: &History) -> Action {
         match key {
             Key::Char(c) => {
-                if !(' '..='~').contains(&c) || self.len == MAX_LINE {
+                if c.is_control() || !self.insert(c) {
                     return Action::None;
                 }
-                self.buf.copy_within(self.cursor..self.len, self.cursor + 1);
-                self.buf[self.cursor] = c as u8;
-                self.len += 1;
-                self.cursor += 1;
                 Action::Redraw
             }
             Key::Backspace if self.cursor > 0 => {
-                self.buf.copy_within(self.cursor..self.len, self.cursor - 1);
-                self.len -= 1;
-                self.cursor -= 1;
+                let to = self.before();
+                self.buf.copy_within(self.cursor..self.len, to);
+                self.len -= self.cursor - to;
+                self.cursor = to;
                 Action::Redraw
             }
             Key::Delete if self.cursor < self.len => {
-                self.buf.copy_within(self.cursor + 1..self.len, self.cursor);
-                self.len -= 1;
+                let next = self.after();
+                self.buf.copy_within(next..self.len, self.cursor);
+                self.len -= next - self.cursor;
                 Action::Redraw
             }
-            Key::Left if self.cursor > 0 => self.move_to(self.cursor - 1),
-            Key::Right if self.cursor < self.len => self.move_to(self.cursor + 1),
+            Key::Left if self.cursor > 0 => self.move_to(self.before()),
+            Key::Right if self.cursor < self.len => self.move_to(self.after()),
             Key::Home if self.cursor > 0 => self.move_to(0),
             Key::End if self.cursor < self.len => self.move_to(self.len),
             Key::Up => {
@@ -113,21 +111,41 @@ impl LineEditor {
     /// Inserts `s` at the cursor (used by completion); stops at the length limit.
     pub fn insert_str(&mut self, s: &str) {
         for c in s.chars() {
-            if self.len == MAX_LINE {
+            if !self.insert(c) {
                 break;
             }
-            self.buf.copy_within(self.cursor..self.len, self.cursor + 1);
-            self.buf[self.cursor] = c as u8;
-            self.len += 1;
-            self.cursor += 1;
         }
     }
 
+    /// `c` at the cursor, if there is room.
+    fn insert(&mut self, c: char) -> bool {
+        let n = c.len_utf8();
+        if self.len + n > MAX_LINE {
+            return false;
+        }
+        self.buf.copy_within(self.cursor..self.len, self.cursor + n);
+        c.encode_utf8(&mut self.buf[self.cursor..]);
+        self.len += n;
+        self.cursor += n;
+        true
+    }
+
+    /// Where the letter before the cursor starts.
+    fn before(&self) -> usize {
+        self.text().floor_char_boundary(self.cursor.saturating_sub(1))
+    }
+
+    /// Where the letter at the cursor ends.
+    fn after(&self) -> usize {
+        self.text().ceil_char_boundary(self.cursor + 1)
+    }
+
     pub fn text(&self) -> &str {
-        // Only printable ASCII is ever stored.
+        // Only whole letters are ever stored.
         core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
     }
 
+    /// Where the cursor is, in bytes.
     pub fn cursor(&self) -> usize {
         self.cursor
     }
@@ -136,8 +154,12 @@ impl LineEditor {
     /// where the cursor is in it. A longer line moves by half rows, so text
     /// shows around the cursor.
     pub fn shown(&self, width: usize) -> (&str, usize) {
-        let from = (self.cursor + 1).saturating_sub(width).div_ceil(width / 2) * (width / 2);
-        (&self.text()[from..self.len.min(from + width)], self.cursor - from)
+        let text = self.text();
+        let at = text[..self.cursor].chars().count();
+        let from = (at + 1).saturating_sub(width).div_ceil(width / 2) * (width / 2);
+        let byte = |text: &str, n: usize| text.char_indices().nth(n).map_or(text.len(), |(i, _)| i);
+        let shown = &text[byte(text, from)..];
+        (&shown[..byte(shown, width)], at - from)
     }
 
     /// Empties the line after a submit or a cancel.
@@ -225,6 +247,31 @@ mod tests {
             assert_eq!(&text[cursor..cursor + 1], &e.text()[at..at + 1]);
         }
         assert_eq!(e.shown(10), ("0123456789", 0));
+    }
+
+    #[test]
+    fn accents_are_one_letter() {
+        let h = hist(&[]);
+        let mut e = LineEditor::new();
+        typed(&mut e, &h, "été€");
+        assert_eq!((e.text(), e.cursor(), e.shown(10)), ("été€", 8, ("été€", 4)));
+        e.handle(Backspace, &h);
+        e.handle(Left, &h);
+        e.handle(Left, &h);
+        assert_eq!((e.text(), e.cursor()), ("été", 2));
+        e.handle(Delete, &h);
+        e.handle(Char('à'), &h);
+        assert_eq!((e.text(), e.cursor()), ("éàé", 4));
+        e.handle(Home, &h);
+        assert_eq!(e.handle(Left, &h), Action::None);
+        e.handle(Right, &h);
+        assert_eq!(e.cursor(), 2);
+        // The last letter has no room for its second byte.
+        e.clear();
+        typed(&mut e, &h, &"é".repeat(MAX_LINE));
+        assert_eq!(e.text(), "é".repeat(MAX_LINE / 2));
+        let (text, at) = e.shown(10);
+        assert!(text.chars().count() <= 10 && at <= 10);
     }
 
     #[test]

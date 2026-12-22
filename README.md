@@ -165,6 +165,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![An exFAT stick read and written in jsh (M45)](docs/m45-exfat.png)
 
+- **M46** done: **accents in jyu**: the letters of western Europe (`kiro/src/latin.rs`, those of Windows-1252: é è ê ç à ñ ü œ € and so on) are typed, shown, copied, completed with Tab and given to and taken from programs, in jyu's window, in text mode on UEFI, and in the PC's own text mode (its font has most of them; the others show without their accent). On the French, German and Spanish keyboards `^`, `¨`, `´` and `` ` `` go on the letter typed next (a space gives the accent alone), and Caps Lock gives `É` and `Ç`. Names and texts in other alphabets are kept as they are, and show as `?`. `ls` no longer cuts a name at the end of a row. Not done: accents in the password.
+
+![Accents typed on a French keyboard in jsh (M46)](docs/m46-accents.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.

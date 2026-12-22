@@ -4,6 +4,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::keymap::{self, Level};
+use crate::latin;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -71,6 +72,8 @@ pub struct Decoder {
     tabs: u8,
     logo: bool,
     print: bool,
+    /// An accent typed before its letter.
+    accent: Option<char>,
 }
 
 impl Decoder {
@@ -86,6 +89,7 @@ impl Decoder {
             tabs: 0,
             logo: false,
             print: false,
+            accent: None,
         }
     }
 
@@ -117,10 +121,16 @@ impl Decoder {
         if released {
             return None;
         }
+        self.pressed(extended, code, repeat)
+    }
+
+    fn pressed(&mut self, extended: bool, code: u8, repeat: bool) -> Option<Key> {
         let modifier = if extended { matches!(code, CTRL | ALT) } else { matches!(code, LSHIFT | RSHIFT | CTRL | CAPS | ALT) };
         if modifier {
             return None;
         }
+        // An accent goes on the letter after it; a space gives the accent.
+        let accent = self.accent.take();
 
         if extended {
             return match code {
@@ -151,6 +161,11 @@ impl Decoder {
             _ => {}
         }
         let layout = keymap::current();
+        let accented = |c| match accent {
+            Some(a) if c == ' ' || c == a => a,
+            Some(a) => latin::with_accent(a, c).unwrap_or(c),
+            None => c,
+        };
         let plain = keymap::char_of(layout, code, Level::Plain)?;
         if self.logo && plain == 'l' {
             return Some(Key::Lock);
@@ -176,12 +191,20 @@ impl Decoder {
             }
         }
         let shift = self.shift_left || self.shift_right;
-        let upper = if plain.is_ascii_alphabetic() { shift != self.caps } else { shift };
-        if upper {
-            keymap::char_of(layout, code, Level::Shift).map(Key::Char)
-        } else {
-            Some(Key::Char(plain))
+        // Caps Lock gives É where Shift gives 2.
+        let capital = Some(plain.to_uppercase()).filter(|u| self.caps && !shift && !plain.is_ascii() && u.len() == 1);
+        let capital = capital.and_then(|mut u| u.next()).filter(|&c| c != plain && latin::code(c).is_some());
+        if capital.is_some() {
+            return capital.map(Key::Char);
         }
+        let upper = if plain.is_ascii_alphabetic() { shift != self.caps } else { shift };
+        let at = if upper { Level::Shift } else { Level::Plain };
+        let c = keymap::char_of(layout, code, at)?;
+        if accent.is_none() && keymap::is_accent(layout, code, at) {
+            self.accent = Some(c);
+            return None;
+        }
+        Some(Key::Char(accented(c)))
     }
 }
 
@@ -310,5 +333,20 @@ mod tests {
         let mut d = Decoder::new();
         // US: right Alt + q types q, as before layouts.
         assert_eq!(text(&press(&mut d, &[0xE0, 0x38, 0x10, 0xE0, 0xB8])), "q");
+    }
+
+    #[test]
+    fn accents_on_a_french_keyboard() {
+        keymap::set_current(keymap::Layout::Fr);
+        let mut d = Decoder::new();
+        // é; ^ then e; ^ then space; ^ twice; ^ then z, which has none.
+        assert_eq!(text(&press(&mut d, &[0x03, 0x1A, 0x12, 0x1A, 0x39, 0x1A, 0x1A, 0x1A, 0x11])), "éê^^z");
+        // Shift and ^: ¨, then i. The Shift between them does not end it.
+        assert_eq!(text(&press(&mut d, &[LSHIFT, 0x1A, LSHIFT | 0x80, 0x17])), "ï");
+        // An arrow does; Ctrl too.
+        assert_eq!(press(&mut d, &[0x1A, 0xE0, 0x4B, 0x12]), vec![Key::Left, Key::Char('e')]);
+        // Caps Lock: É, Ê, and 2 with Shift.
+        assert_eq!(text(&press(&mut d, &[CAPS, 0x03, 0x1A, 0x12, LSHIFT, 0x03, LSHIFT | 0x80, CAPS])), "ÉÊ2");
+        keymap::set_current(keymap::Layout::Us);
     }
 }

@@ -28,15 +28,16 @@ pub fn complete(word: &str, candidates: &[&str], out: &mut [u8]) -> Completion {
         count += 1;
         shared = first.bytes().zip(m.bytes()).take(shared).take_while(|(a, b)| a == b).count();
     }
-    let rest = &first.as_bytes()[word.len()..shared];
+    // Two letters may start with the same byte.
+    let rest = &first[word.len()..first.floor_char_boundary(shared)];
     if count == 1 {
-        let n = (rest.len() + 1).min(out.len());
-        out[..n - 1].copy_from_slice(&rest[..n - 1]);
-        out[n - 1] = b' ';
-        Completion::Unique(n)
+        let n = rest.floor_char_boundary(out.len() - 1);
+        out[..n].copy_from_slice(&rest.as_bytes()[..n]);
+        out[n] = b' ';
+        Completion::Unique(n + 1)
     } else if !rest.is_empty() {
-        let n = rest.len().min(out.len());
-        out[..n].copy_from_slice(&rest[..n]);
+        let n = rest.floor_char_boundary(out.len());
+        out[..n].copy_from_slice(&rest.as_bytes()[..n]);
         Completion::Prefix(n)
     } else {
         Completion::Ambiguous
@@ -69,6 +70,14 @@ mod tests {
     fn common_prefix() {
         assert_eq!(run("h", &CMDS), (Completion::Ambiguous, "".into()));
         assert_eq!(run("h", &["history", "historian"]), (Completion::Prefix(5), "istor".into()));
+    }
+
+    #[test]
+    fn letters_stay_whole() {
+        // é and è start with the same byte.
+        assert_eq!(run("p", &["pré", "prè"]), (Completion::Prefix(1), "r".into()));
+        assert_eq!(run("pr", &["pré", "prè"]), (Completion::Ambiguous, "".into()));
+        assert_eq!(run("é", &["été"]), (Completion::Unique(4), "té ".into()));
     }
 
     #[test]

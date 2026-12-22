@@ -1,5 +1,8 @@
 //! Text screen writer over a cell buffer (VGA text layout: low byte =
-//! character, high byte = color): 80x25, or up to 240x67 in jyu's window.
+//! character, high byte = color): 80x25, or up to 240x67 in jyu's window. Characters
+//! are `latin`'s, but in the PC's own text mode (`Screen::new`).
+
+use crate::latin;
 
 pub const WIDTH: usize = 80;
 pub const HEIGHT: usize = 25;
@@ -83,18 +86,20 @@ pub struct Screen<'a> {
     col: usize,
     color: u8,
     past: Option<&'a mut Past>,
+    /// The cells are the PC's own, with its letters.
+    vga: bool,
 }
 
 impl<'a> Screen<'a> {
     /// Wraps a buffer of exactly `WIDTH * HEIGHT` cells. Color is white on black.
     pub fn new(cells: &'a mut [u16]) -> Screen<'a> {
         assert!(cells.len() == WIDTH * HEIGHT);
-        Screen { cells, stride: WIDTH, cols: WIDTH, rows: HEIGHT, row: 0, col: 0, color: 0x0F, past: None }
+        Screen { cells, stride: WIDTH, cols: WIDTH, rows: HEIGHT, row: 0, col: 0, color: 0x0F, past: None, vga: true }
     }
 
     /// A screen of `WIDTH` x `HEIGHT` that `resize` can change.
     pub fn sizable(cells: &'a mut Cells) -> Screen<'a> {
-        Screen { cells, stride: MAX_COLS, cols: WIDTH, rows: HEIGHT, row: 0, col: 0, color: 0x0F, past: None }
+        Screen { cells, stride: MAX_COLS, cols: WIDTH, rows: HEIGHT, row: 0, col: 0, color: 0x0F, past: None, vga: false }
     }
 
     /// (rows, columns).
@@ -153,7 +158,8 @@ impl<'a> Screen<'a> {
         out.fill(BLANK);
         for (r, line) in out.chunks_exact_mut(MAX_COLS).enumerate().take(self.rows) {
             for (c, v) in line.iter_mut().enumerate().take(self.cols) {
-                *v = self.get(r * self.stride + c);
+                let cell = self.get(r * self.stride + c);
+                *v = if self.vga { cell & 0xFF00 | latin::from_vga(cell as u8) as u16 } else { cell };
             }
         }
     }
@@ -177,8 +183,10 @@ impl<'a> Screen<'a> {
                         self.write_byte(b' ');
                     }
                 }
-                ' '..='~' => self.write_byte(c as u8),
-                _ => self.write_byte(b'?'),
+                _ => {
+                    let b = latin::code(c).unwrap_or(b'?');
+                    self.write_byte(if self.vga { latin::to_vga(b) } else { b });
+                }
             }
         }
     }
@@ -396,13 +404,20 @@ mod tests {
     }
 
     #[test]
-    fn non_ascii_is_replaced() {
+    fn accents_show_in_both_modes() {
         let mut cells = vec![0u16; WIDTH * HEIGHT];
         let mut s = Screen::new(&mut cells);
         s.clear();
-        s.write_str("é");
-        assert_eq!(ch(&cells, 0, 0), b'?');
-        assert_eq!(ch(&cells, 0, 1), b' ');
+        s.write_str("é日È");
+        // The PC's text mode has é (0x82) and no È.
+        let mut wide = [0; MAX_COLS * MAX_ROWS];
+        s.copy_to(&mut wide);
+        assert_eq!([0, 1, 2, 3].map(|c| ch(&cells, 0, c)), [0x82, b'?', b'E', b' ']);
+        assert_eq!([0, 1, 2].map(|c| wide[c] as u8), [0xE9, b'?', b'E']);
+        let mut s = Screen::sizable(&mut wide);
+        s.clear();
+        s.write_str("é日È€");
+        assert_eq!([0, 1, 2, 3].map(|c| wide[c] as u8), [0xE9, b'?', 0xC8, 0x80]);
     }
 
     #[test]
