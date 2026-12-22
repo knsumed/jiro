@@ -166,10 +166,10 @@ impl Stack {
         self.ping_id = self.random() as u16;
     }
 
-    /// Another card, with address `mac`: DHCP starts again on it. The
-    /// connections there are stay, and end on their own if the other side
-    /// no longer knows them.
+    /// Another card, with address `mac`: DHCP starts again on it, and the
+    /// connections on the last one end.
     pub fn new_card(&mut self, mac: Mac) {
+        self.tcp_lost();
         self.mac = mac;
         self.reply_len = 0;
         self.dhcp_again();
@@ -232,8 +232,9 @@ impl Stack {
         self.tcp_out(now, out)
     }
 
-    /// Runs the timers.
-    fn tick(&mut self, now: u64) {
+    /// Runs the timers. `transmit` does too; this is for when the card
+    /// takes no frame.
+    pub fn tick(&mut self, now: u64) {
         self.tcp_tick(now);
         self.dns_sweep(now);
         self.ping_sweep(now);

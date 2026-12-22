@@ -254,6 +254,8 @@ pub fn unwrap(kind: Kind, b: &[u8], f: &mut dyn FnMut(&[u8])) {
                 return;
             }
             let mut table = le16(b, 10).unwrap_or(0);
+            // As many frames as fit in a transfer, if they do not overlap.
+            let mut left = BUF / 60;
             // Tables are few; one that leads back to itself ends here.
             for _ in 0..4 {
                 let sum = match b.get(table..table + 4) {
@@ -263,7 +265,11 @@ pub fn unwrap(kind: Kind, b: &[u8], f: &mut dyn FnMut(&[u8])) {
                     _ => return,
                 };
                 let entries = le16(b, table + 4).unwrap_or(0).saturating_sub(8) / 4;
-                for i in 0..entries.min(BUF / 14) {
+                for i in 0..entries {
+                    if left == 0 {
+                        return;
+                    }
+                    left -= 1;
                     match (le16(b, table + 8 + 4 * i), le16(b, table + 10 + 4 * i)) {
                         (Some(at), Some(n)) if at != 0 && n > sum => frame(b.get(at..at + n - sum)),
                         _ => break,
@@ -386,7 +392,7 @@ mod tests {
                 }
                 let mut frames = 0;
                 unwrap(kind, &out[..n - (x as usize >> 4) % 90], &mut |_| frames += 1);
-                assert!(frames < 1000);
+                assert!(frames <= BUF / 44);
             }
         }
         // A table that leads to itself.

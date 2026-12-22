@@ -55,3 +55,18 @@ fn used_entries_a_device_says_it_has() {
     assert_eq!(virtq::new_used(0, 500, 8), 8, "not more than a queue");
     assert_eq!(virtq::new_used(3, 3, 8), 0);
 }
+
+#[test]
+fn realteks_cards() {
+    use super::realtek::*;
+    assert_eq!(chip(0x8168, 0x15), Some(Chip::R8168));
+    assert_eq!(chip(0x8169, 0x10), Some(Chip::R8169));
+    assert_eq!((chip(0x8139, 0x10), chip(0x8139, 0x20)), (None, Some(Chip::R8139)));
+    assert_eq!(chip(0x8125, 5), None);
+    // An 8168E, an 8168G, an 8168H, an 8102E.
+    assert_eq!([0x2C10_0000, 0x4C00_0000, 0x5410_0000, 0x34A0_0000].map(late), [false, true, true, false]);
+    assert_eq!(rx_len(Chip::R8168, WHOLE | EOR | 64), Some(60));
+    assert_eq!(rx_len(Chip::R8168, WHOLE | 1 << 21 | 64), None);
+    assert_eq!(rx_len(Chip::R8168, 1 << 29 | 64), None);
+    assert_eq!(rx_len(Chip::R8168, WHOLE), None);
+}

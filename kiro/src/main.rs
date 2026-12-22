@@ -29,6 +29,7 @@ mod mmio;
 mod power;
 mod xhci;
 mod media;
+mod r8169;
 mod rng;
 mod e1000;
 mod virtio_net;

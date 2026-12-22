@@ -1544,3 +1544,19 @@ fn clock_txt_is_read_and_written() {
     assert_eq!(ntp::Choice::parse(long.as_bytes()), ntp::Choice::new());
     assert_eq!(ntp::Choice::parse(b"clock 1\nserver \xc3\n"), ntp::Choice::new());
 }
+
+/// Another card, or none left: what was open ends, and DHCP starts again
+/// with the new address.
+#[test]
+fn another_card() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    let new = [2, 0, 0, 0, 0, 1];
+    st.new_card(new);
+    assert_eq!(st.config(), None);
+    assert_eq!(st.recv(c.s, &mut [0; 8], 0), Poll::Ready(Err(Error::Closed)));
+    assert_eq!(st.send(c.s, b"x", 0), Err(Error::Closed));
+    let out = drain(&mut st, 0);
+    assert_eq!(out.len(), 1, "one DISCOVER, and no RST");
+    assert_eq!(out[0][6..12], new);
+}

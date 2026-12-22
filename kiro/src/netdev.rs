@@ -1,5 +1,5 @@
-//! The network: the card (`e1000.rs` for Intel's, `virtio_net.rs` in virtual
-//! machines) and the protocol stack (`kiro::net`). A phone or an adapter on
+//! The network: the card (`e1000.rs` for Intel's, `r8169.rs` for Realtek's,
+//! `virtio_net.rs` in virtual machines) and the protocol stack (`kiro::net`). A phone or an adapter on
 //! USB (`xhci::net`) takes the card's place while it is plugged in.
 //!
 //! The timer moves frames between them every tick; the network syscalls
@@ -26,6 +26,7 @@ use kiro::tls::{self, Client};
 use kiro::x509;
 
 use crate::e1000::E1000;
+use crate::r8169::R8169;
 use crate::virtio_net::VirtioNet;
 use crate::xhci::net as usb;
 use crate::{arch::irq, sched};
@@ -39,6 +40,7 @@ const WAIT_MS: u64 = 20_000;
 /// The card kiro found.
 pub enum Card {
     Intel(E1000),
+    Realtek(R8169),
     Virtio(VirtioNet),
     /// On USB: which one, its address and its driver's name.
     Usb(u32, [u8; 6], &'static str),
@@ -48,6 +50,7 @@ impl Card {
     pub fn mac(&self) -> [u8; 6] {
         match self {
             Card::Intel(c) => c.mac(),
+            Card::Realtek(c) => c.mac(),
             Card::Virtio(c) => c.mac(),
             Card::Usb(_, mac, _) => *mac,
         }
@@ -57,6 +60,7 @@ impl Card {
     pub fn name(&self) -> &'static str {
         match self {
             Card::Intel(c) => c.name(),
+            Card::Realtek(c) => c.name(),
             Card::Virtio(_) => "virtio-net",
             Card::Usb(_, _, name) => name,
         }
@@ -65,6 +69,7 @@ impl Card {
     fn receive(&mut self, f: impl FnMut(&[u8])) {
         match self {
             Card::Intel(c) => c.receive(f),
+            Card::Realtek(c) => c.receive(f),
             Card::Virtio(c) => c.receive(f),
             Card::Usb(..) => usb::receive(f),
         }
@@ -73,6 +78,7 @@ impl Card {
     fn has_room(&mut self) -> bool {
         match self {
             Card::Intel(c) => c.has_room(),
+            Card::Realtek(c) => c.has_room(),
             Card::Virtio(c) => c.has_room(),
             Card::Usb(..) => usb::has_room(),
         }
@@ -81,6 +87,7 @@ impl Card {
     fn send(&mut self, frame: &[u8]) -> bool {
         match self {
             Card::Intel(c) => c.send(frame),
+            Card::Realtek(c) => c.send(frame),
             Card::Virtio(c) => c.send(frame),
             Card::Usb(..) => usb::send(frame),
         }
@@ -90,7 +97,7 @@ impl Card {
 /// The card in use, and the PC's own while one on USB is.
 static mut CARD: Option<Card> = None;
 static mut OWN: Option<Card> = None;
-/// The stack is there: from the first card on, also with none left.
+/// The stack is there, from boot on: with no card too, as one may come.
 static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
 static mut OWNERS: [u32; SOCKETS] = [0; SOCKETS];
@@ -214,35 +221,18 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
     if let Ok(n) = crate::disk::files().read(ntp::PATH, 0, &mut text) {
         clock().0 = ntp::Choice::parse(&text[..n.min(text.len())]);
     }
-    let e = match E1000::init(frames, ram) {
-        Some(c) => Card::Intel(c),
-        None => Card::Virtio(VirtioNet::init(frames)?),
-    };
-    let (mac, name) = (e.mac(), e.name());
-    start(e);
-    Some((name, mac))
-}
-
-/// From now on the stack is on card `c`.
-fn start(c: Card) {
-    match stack() {
-        Some(st) => {
-            st.new_card(c.mac());
-            clock().1.restart(st);
-        }
-        None => {
-            let mut seed = [0u8; 32];
-            crate::rng::bytes(&mut seed);
-            unsafe {
-                Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), c.mac(), seed);
-                *addr_of_mut!(READY) = true;
-            }
-        }
-    }
+    let e = E1000::init(frames, ram).map(Card::Intel);
+    let e = e.or_else(|| R8169::init(frames).map(Card::Realtek));
+    let e = e.or_else(|| VirtioNet::init(frames).map(Card::Virtio));
+    let said = e.as_ref().map(|c| (c.name(), c.mac()));
+    let mut seed = [0u8; 32];
+    crate::rng::bytes(&mut seed);
     unsafe {
-        *addr_of_mut!(CARD) = Some(c);
-        *addr_of_mut!(SAID) = false;
+        Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), said.map_or([0; 6], |c| c.1), seed);
+        *addr_of_mut!(READY) = true;
+        *addr_of_mut!(CARD) = e;
     }
+    said
 }
 
 /// Takes the network device that was plugged into USB, or lets go of the
@@ -261,14 +251,12 @@ fn look() {
     *cur = None;
     let next = there.map(|(n, mac, name)| Card::Usb(n, mac, name)).or_else(|| own.take());
     let _ = writeln!(log, "network: now {}", next.as_ref().map_or("none", |c| c.name()));
-    match next {
-        Some(c) => start(c),
-        None => {
-            if let Some(st) = stack() {
-                st.new_card([0; 6]);
-            }
-        }
+    if let Some(st) = stack() {
+        st.new_card(next.as_ref().map_or([0; 6], |c| c.mac()));
+        clock().1.restart(st);
     }
+    *cur = next;
+    unsafe { *addr_of_mut!(SAID) = false };
 }
 
 pub fn present() -> bool {
@@ -335,6 +323,8 @@ pub fn poll() {
             (false, None) => crate::lx::inet::datagram(r.lport, r.src, r.sport, data),
         }
     }
+    // Whatever the card takes: what waits too long must end.
+    stack.tick(now);
     let mut out = [0u8; 1514];
     // This runs with interrupts off: whatever the stack wants, a bounded
     // number of frames per tick; the rest goes at the next one.
@@ -343,7 +333,7 @@ pub fn poll() {
         if card.as_mut().is_some_and(|c| !c.has_room()) {
             break;
         }
-        // With no card left it goes nowhere: what is still open ends.
+        // With no card it goes nowhere.
         let Some(n) = stack.transmit(now, &mut out) else { break };
         if card.as_mut().is_some_and(|c| !c.send(&out[..n])) {
             break;

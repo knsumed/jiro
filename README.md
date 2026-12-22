@@ -177,6 +177,8 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![jiro on the network of a USB device (M48)](docs/m48-usb-net.png)
 
+- **M49** done: **Realtek's network cards** (`kiro/src/r8169.rs`): the RTL8111, 8168 and 8169 of most PCs with no Intel port, and the 100 megabit 810x. The rings and frames are tried in QEMU on its RTL8139C+, which takes the same descriptors; what only the gigabit chips have (their start, the PHY) follows what Linux does and has not been tried on a real card yet. The RTL8125 (2.5 gigabit) is not known.
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.
@@ -310,7 +312,7 @@ The look comes from the mockup `docs/mockups/desktop.html`. kiro draws it itself
 - **A stick of its own:** `dd if=build/jiro.iso of=/dev/sdX bs=4M` (this erases the stick).
 - **A CD or a virtual machine:** the ISO also boots as a CD; in QEMU: `qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512`.
 
-The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: network cards other than Intel's (e1000, e1000e, igb) and USB ones, such as Realtek's and Intel's I225 and I226, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
+The files of `/jiro` are loaded into RAM: what you change is lost at power off, until jiro is installed. What is known to be missing on real PCs: 2.5 gigabit network cards (Realtek's RTL8125, Intel's I225 and I226), wi-fi, and the refresh rate, which stays the one the firmware chose. Secure Boot must be off, as `BOOTX64.EFI` is not signed.
 
 `tools/test-boot.sh` boots the UEFI loader, the ISO as a CD and as a USB stick in QEMU with OVMF (`BOOT_EFI=fat|cd|usb`), and the `usb` and `usb-hub` sessions check the USB keyboard and mouse with the PS/2 controller off, on the PC's ports and behind hubs.
 

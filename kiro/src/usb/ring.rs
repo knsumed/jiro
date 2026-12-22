@@ -17,6 +17,7 @@ pub const TYPE_ADDRESS_DEVICE: u32 = 11;
 pub const TYPE_CONFIGURE_ENDPOINT: u32 = 12;
 pub const TYPE_EVALUATE_CONTEXT: u32 = 13;
 pub const TYPE_RESET_ENDPOINT: u32 = 14;
+pub const TYPE_STOP_ENDPOINT: u32 = 15;
 pub const TYPE_SET_TR_DEQUEUE: u32 = 16;
 pub const TYPE_TRANSFER_EVENT: u32 = 32;
 pub const TYPE_COMMAND_DONE: u32 = 33;

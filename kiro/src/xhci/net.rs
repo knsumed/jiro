@@ -10,6 +10,11 @@ use super::*;
 const RX: usize = 32;
 const TX: usize = 16;
 const PAGES: usize = (RX + TX) * BUF / PAGE as usize;
+/// Polls (0.1 ms each) a device has to be set up, all its answers
+/// together: everything else waits meanwhile.
+const SETUP_POLLS: u64 = 10_000;
+/// How long (ms) a device may take no frame while there are some for it.
+const STUCK_MS: u64 = 10_000;
 
 pub struct Net {
     /// Which device this is, of all plugged in since boot.
@@ -31,7 +36,10 @@ pub struct Net {
     /// The next transfer to come.
     head: usize,
     count: u16,
-    /// A transfer failed: not used until it is plugged in again.
+    /// Since when it has taken no frame, with no room for more.
+    full: Option<u64>,
+    /// A transfer failed, or it is stuck: not used until it is plugged in
+    /// again.
     dead: bool,
 }
 
@@ -46,6 +54,13 @@ impl Net {
         wr(db + 4 * self.slot as u64, self.dci_in);
     }
 
+    /// Queues the first transfers.
+    pub fn start(&mut self, db: u64) {
+        for i in 0..RX {
+            self.listen(db, i);
+        }
+    }
+
     /// Event `t` of its slot.
     pub fn handle(&mut self, t: Trb) {
         if t.param == 0 {
@@ -58,6 +73,7 @@ impl Net {
         } else if t.endpoint() == self.dci_out {
             let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
             *at = 0;
+            self.full = None;
         } else {
             return;
         }
@@ -66,21 +82,32 @@ impl Net {
 }
 
 impl Xhci {
-    /// As `control`; one the device refuses leaves endpoint 0 stopped, and
-    /// this starts it again.
+    /// As `control`; one the device refuses leaves endpoint 0 halted, one
+    /// it does not answer leaves it waiting: this starts it again. Nothing
+    /// is asked once the device took too long.
     fn ask(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
+        if self.late() {
+            return false;
+        }
         if self.control(ep0, slot, packet, data) {
             return true;
         }
         let target = slot << 24 | 1 << 16;
-        let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target));
+        if self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_none() {
+            let _ = self.command(Trb::new(ring::TYPE_STOP_ENDPOINT, 0, 0, target));
+        }
         let _ = self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, ep0.next(), 0, target));
         false
+    }
+
+    fn late(&self) -> bool {
+        self.total.wrapping_sub(self.net_from) > SETUP_POLLS
     }
 
     /// A network device in one of the configurations after the first (the
     /// first is for the maker's own driver in many adapters).
     pub(super) fn find_net(&mut self, ep0: &mut Ring, slot: u32, buf: u64) -> Option<net::Found> {
+        self.net_from = self.total;
         clear(buf, 18);
         if !self.ask(ep0, slot, setup(0x80, 6, 0x0100, 0, 18), Some((buf, 18))) {
             return None;
@@ -93,13 +120,19 @@ impl Xhci {
         })
     }
 
+    /// There is no network device yet, or one that no longer works.
+    pub(super) fn net_free(&self) -> bool {
+        self.net.as_ref().is_none_or(|n| n.dead)
+    }
+
     /// Network device `f` in `slot`: configured, told to start, and
     /// listened to.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn net(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: net::Found, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
-        if self.net.is_some() {
+        if !self.net_free() {
             return None;
         }
+        self.net_from = self.total;
         let (dci_in, dci_out) = (f.bulk_in.0 as u32 * 2 + 1, f.bulk_out.0 as u32 * 2);
         let (mem_in, mem_out) = (self.page_for(frames, slot)?, self.page_for(frames, slot)?);
         let mut pages = [0; PAGES];
@@ -164,11 +197,13 @@ impl Xhci {
             tx: [0; TX],
             head: 0,
             count: 0,
+            full: None,
             dead: false,
         };
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
-        for i in 0..RX {
-            n.listen(self.db, i);
+        // At boot, once all is looked at: until then events are dropped.
+        if self.running {
+            n.start(self.db);
         }
         self.net = Some(n);
         Some(())
@@ -190,6 +225,9 @@ impl Xhci {
                 if let Some(ok) = rndis::answer(kind, &a) {
                     return ok.then_some(a);
                 }
+            }
+            if self.late() {
+                break;
             }
             delay(20);
         }
@@ -237,7 +275,13 @@ pub fn receive(mut f: impl FnMut(&[u8])) {
 }
 
 pub fn has_room() -> bool {
-    both().and_then(|(x, _)| x.net.as_ref()).is_some_and(|n| n.tx.contains(&0))
+    let Some(n) = both().and_then(|(x, _)| x.net.as_mut()) else { return false };
+    if n.tx.contains(&0) {
+        return true;
+    }
+    let now = sched::now_ms();
+    n.dead |= now - *n.full.get_or_insert(now) > STUCK_MS;
+    false
 }
 
 /// Sends `frame`: false if there is no room for it.

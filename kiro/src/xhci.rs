@@ -168,6 +168,8 @@ struct Xhci {
     disks: [Option<Disk>; MAX_DISKS],
     hubs: [Option<Hub>; MAX_HUBS],
     net: Option<net::Net>,
+    /// `total` when the network device was first asked something.
+    net_from: u64,
     /// A hub said some of its ports changed.
     hub_event: bool,
     /// Set once boot is done: events for keyboards and mice that come
@@ -373,6 +375,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
         net: None,
+        net_from: 0,
         hub_event: false,
         running: false,
         polls: 0,
@@ -398,6 +401,9 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     }
     for h in x.hubs.iter_mut().flatten() {
         queue_hub(&x.db, h);
+    }
+    if let Some(n) = x.net.as_mut() {
+        n.start(x.db);
     }
     // What boot saw is done with: later changes are new. A port with
     // something on it that kiro has no slot for (plugged in while boot
@@ -546,15 +552,19 @@ impl Xhci {
             Some(_) if into => 3,
             Some(_) => 2,
         };
-        ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | trt << 16));
+        // Refused, it ends at any of its TRBs.
+        let mut early = [ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | trt << 16)); 2];
         if let Some((buf, len)) = data {
-            ep0.push(Trb::new(ring::TYPE_DATA, buf, len as u32, (into as u32) << 16));
+            early[1] = ep0.push(Trb::new(ring::TYPE_DATA, buf, len as u32, (into as u32) << 16));
         }
         let status_in = data.is_none() || !into;
         let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
         wr(self.db + 4 * slot as u64, 1);
-        self.wait(self.patience(), None, |t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)
-            .is_some_and(|t| t.code() == 1 || t.code() == 13)
+        self.wait(self.patience(), None, |t| {
+            let good = t.code() == 1 || t.code() == 13;
+            t.kind() == ring::TYPE_TRANSFER_EVENT && (t.param == at || early.contains(&t.param) && !good)
+        })
+        .is_some_and(|t| t.code() == 1 || t.code() == 13)
     }
 
     /// Tells the controller of the bulk endpoints, in and out, of the
@@ -865,7 +875,10 @@ impl Xhci {
         let attach = matches!(action, Action::Attach | Action::Again);
         // A port that keeps failing waits its turn, its change kept for
         // then; and after too many pages kept, nothing more is taken.
-        if attach && k < MAX_PORTS && now < self.quiet_until[k] && action == Action::Attach {
+        if attach && k < MAX_PORTS && now < self.quiet_until[k] {
+            while let Some(slot) = self.slots.on_root(n) {
+                self.drop_slot(frames, slot);
+            }
             return Plugged::Later;
         }
         wr(p, hotplug::ack(v));
@@ -963,7 +976,9 @@ impl Xhci {
         if lan.is_none() && known.is_none() {
             lan = self.find_net(&mut ep0, slot, buf);
         }
-        if let Some(f) = lan {
+        // One that is also something else is that if there is a network
+        // device already.
+        if let Some(f) = lan.filter(|_| known.is_none() || self.net_free()) {
             return self.net(frames, at, slot, f, input, ep0, buf);
         }
         let (config, iface) = known?;

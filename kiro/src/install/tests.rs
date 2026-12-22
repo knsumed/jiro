@@ -232,6 +232,8 @@ fn before_an_update() -> (Shared, Volume<'static, MemDisk>) {
     src.write("/jiro/system/region.txt", b"keyboard fr\n").unwrap();
     src.make_folder("/jiro/linux").unwrap();
     src.make_link("/jiro/linux/bin", b"usr/bin").unwrap();
+    src.make_folder("/jiro/system/services").unwrap();
+    src.write("/jiro/system/services/tick.txt", b"start boot\n").unwrap();
     (disk, src)
 }
 
@@ -265,6 +267,7 @@ fn an_update_keeps_what_is_the_users() {
         assert_eq!(read_all(&mut v, "/jiro/system/version.txt"), b"2\n");
         assert_eq!(read_all(&mut v, "/jiro/system/region.txt"), b"keyboard fr\n");
         assert_eq!(read_all(&mut v, "/jiro/linux/bin"), b"usr/bin");
+        assert_eq!(read_all(&mut v, "/jiro/system/services/tick.txt"), b"start boot\n", "it had no services");
     }
     // The new kiro is in the EFI partition too.
     let new = data(24000, 20);
@@ -278,7 +281,7 @@ fn an_update_keeps_what_is_the_users() {
 #[test]
 fn an_update_goes_round_what_is_in_its_way() {
     let (disk, mut src) = before_an_update();
-    for f in ["/jiro/linux/lib", "/jiro/linux/lib/sub", "/jiro/linux/opt", "/jiro/linux/etc", "/jiro/system/services", "/jiro/linux/z"] {
+    for f in ["/jiro/linux/lib", "/jiro/linux/lib/sub", "/jiro/linux/opt", "/jiro/linux/etc", "/jiro/linux/z"] {
         src.make_folder(f).unwrap();
     }
     for f in ["/jiro/linux/lib/sub/x", "/jiro/linux/opt/y", "/jiro/linux/etc/passwd", "/jiro/linux/etc/other", "/jiro/system/services/clock.txt", "/jiro/linux/z/last"] {

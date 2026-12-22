@@ -641,6 +641,14 @@ impl Stack {
         }
     }
 
+    /// The network is gone: every connection ends at once, and whoever
+    /// holds one is told.
+    pub(super) fn tcp_lost(&mut self) {
+        for t in self.socks.iter_mut().filter(|t| !matches!(t.c.state, State::Free | State::Dead)) {
+            t.fail(Error::Closed);
+        }
+    }
+
     pub(super) fn tcp_tick(&mut self, now: u64) {
         for i in 0..SOCKETS {
             if let Some(r) = self.socks[i].tick(now) {

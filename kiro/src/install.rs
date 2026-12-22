@@ -159,15 +159,15 @@ fn skipped(path: &str) -> bool {
 }
 
 /// Whether an update puts `path` in `v`: jiro's own files, not the
-/// settings and services `v` has.
-fn updated<T: Disk>(path: &str, v: &Volume<T>) -> bool {
+/// settings `v` has; the services if it had no folder for them.
+fn updated<T: Disk>(path: &str, services: bool, v: &Volume<T>) -> bool {
     let Some(name) = path.strip_prefix("/jiro/system/") else {
         let users = matches!(path, "/jiro/linux/etc/passwd" | "/jiro/linux/etc/group") && v.info(path).is_ok();
         return (path.starts_with("/jiro/linux/") || path == "/jiro/linux") && !users;
     };
     // One the user deleted does not come back.
     if name.starts_with("services/") {
-        return v.info("/jiro/system/services").is_err();
+        return services;
     }
     let setting = name.ends_with(".txt") && !name.contains('/') && !matches!(name, "about.txt" | "version.txt");
     !skipped(path) && !(setting && v.info(path).is_ok())
@@ -198,6 +198,8 @@ pub struct Job<'t, W: Disk, T: Disk> {
     vol: Option<Volume<'t, T>>,
     /// The new account; None for an update.
     account: Option<Account>,
+    /// An update that puts the services too.
+    services: bool,
     files: esp::Files,
     phase: Phase,
     state: State,
@@ -261,6 +263,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             target: Some((target, table)),
             vol: None,
             account: Some(account),
+            services: true,
             files,
             phase: Phase::Esp,
             state: State::Working,
@@ -294,9 +297,10 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         // Room for what grows, and for the biggest file beside the old one.
         let (mut more, mut biggest, mut new) = (0, 0, 0);
         let mut w = Walk::new();
+        let services = v.info("/jiro/system/services").is_err();
         while let Some(kind) = w.next(src) {
             let p = w.item();
-            if !updated(p, &v) {
+            if !updated(p, services, &v) {
                 continue;
             }
             if in_the_way(p, kind, &v) {
@@ -316,7 +320,8 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             }
         }
         // shortcut: free sectors that are not in a row count too, so on a
-        // disk in many pieces it can still stop, and say the disk is full.
+        // disk in many pieces it can still stop, and say the disk is full
+        // (or that there are too many files, on a disk with a small table).
         let u = v.usage();
         let entries = (u.files + u.folders) as usize + new + 1;
         if more + biggest > (u.sectors - u.used) as u64 || entries > jfs::MAX_ENTRIES {
@@ -327,6 +332,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             target: None,
             vol: Some(v),
             account: None,
+            services,
             files,
             phase: Phase::Copy,
             state: State::Working,
@@ -447,7 +453,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         let next = self.walk.next(src);
         if let (true, Some(kind)) = (update, next) {
             let p = self.walk.item();
-            if !updated(p, v) {
+            if !updated(p, self.services, v) {
                 return Ok(());
             }
             if in_the_way(p, kind, v) {

@@ -1813,12 +1813,13 @@ serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
 if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
 
-# net-e1000e, net-igb, net-virtio: the other cards kiro knows, on the same
+# net-e1000e, net-igb, net-virtio, net-rtl8139: the other cards kiro knows, on the same
 # network: an address, a ping and a file from the host.
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
 web=$!
 sleep 1
-for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net; do
+for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net rtl8139:rtl8139; do
   model=${card%%:*} name=${card#*:} s=net-${name%%-*}
   # shellcheck disable=SC2046
   BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/jiro.img "$s" $(keys "net" "run ping 10.0.2.2" \
@@ -1858,6 +1859,14 @@ serial_has usb-net "bytes saved in back.txt"
 if [ "$(grep -c "address: 10.0.2.15" build/usb-net.serial)" = 2 ]; then echo "PASS [usb-net] the first card is back"
 else echo "FAIL [usb-net] the first card is not back"; ok=0; fi
 if grep -q "kiro panic" build/usb-net.serial; then echo "FAIL [usb-net] unexpected panic"; ok=0; fi
+# The only card, there from the start, with a keyboard looked at after it.
+# shellcheck disable=SC2046
+BOOT_WAIT=4 BOOT_EXTRA="-netdev user,id=n1 -device qemu-xhci,id=xhci -device usb-net,bus=xhci.0,port=1,netdev=n1 -device usb-kbd,bus=xhci.0,port=2" \
+  boot build/jiro.img usb-net-only $(keys "net" "run ping 10.0.2.2") pause4
+serial_has usb-net-only "network: none"
+serial_has usb-net-only "network: now USB (RNDIS)"
+serial_has usb-net-only "address: 10.0.2.15"
+serial_has usb-net-only "4 of 4 answered"
 
 # net-clock: a PC whose clock says 2020 takes the time from a server on the
 # host (clock.txt), once believed and once not (2019, before kiro was made).

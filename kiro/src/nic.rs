@@ -1,5 +1,6 @@
 //! Network cards, what does not touch the hardware: which Intel family a
-//! card is and where its registers are, and the virtqueues of virtio-net.
+//! card is and where its registers are, Realtek's chips and descriptors, and
+//! the virtqueues of virtio-net.
 
 /// Intel gigabit cards: all take the same legacy descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +78,66 @@ impl Family {
             _ => 1 << 1,
         };
         (v & done != 0).then_some((v >> 16) as u16)
+    }
+}
+
+/// Realtek's cards: which are alike, and the bits of a descriptor.
+pub mod realtek {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Chip {
+        /// The 8139C+ (100 megabit, QEMU's).
+        R8139,
+        /// On PCI.
+        R8169,
+        /// On PCI Express: RTL8111, 8168, 8411, and the 810x (100 megabit).
+        R8168,
+    }
+
+    /// The chip of card `device` (vendor 0x10EC), revision `rev`, if kiro
+    /// knows it.
+    pub fn chip(device: u16, rev: u8) -> Option<Chip> {
+        match device {
+            // Older 8139s have no descriptors.
+            0x8139 if rev >= 0x20 => Some(Chip::R8139),
+            0x8167 | 0x8169 => Some(Chip::R8169),
+            0x8168 | 0x8161 | 0x8162 | 0x8136 | 0x2502 | 0x2600 => Some(Chip::R8168),
+            _ => None,
+        }
+    }
+
+    impl Chip {
+        pub fn name(self) -> &'static str {
+            match self {
+                Chip::R8139 => "rtl8139",
+                Chip::R8169 => "rtl8169",
+                Chip::R8168 => "rtl8168",
+            }
+        }
+
+        /// The register that tells the card there are frames to send.
+        pub fn poll(self) -> u16 {
+            if self == Chip::R8139 { 0xD9 } else { 0x38 }
+        }
+    }
+
+    /// Whether a chip on PCI Express is an 8168G or later (its version is
+    /// in TX_CONFIG): they start another way.
+    pub fn late(tx_config: u32) -> bool {
+        (0x4C0..0x600).contains(&(tx_config >> 20 & 0xFCF))
+    }
+
+    /// The descriptor is the card's; it is the last of its ring; the frame
+    /// starts, and ends, in it.
+    pub const OWN: u32 = 1 << 31;
+    pub const EOR: u32 = 1 << 30;
+    pub const WHOLE: u32 = 0b11 << 28;
+
+    /// The length of the frame a receive descriptor says came, without its
+    /// CRC; None for a part of one, or a bad one.
+    pub fn rx_len(chip: Chip, bits: u32) -> Option<usize> {
+        let bad = if chip == Chip::R8139 { 1 << 20 } else { 1 << 21 };
+        let len = (bits & 0x1FFF) as usize;
+        (bits & WHOLE == WHOLE && bits & bad == 0 && len >= 18).then(|| len - 4)
     }
 }
 
