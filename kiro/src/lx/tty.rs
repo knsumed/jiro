@@ -49,6 +49,13 @@ pub fn set_foreground(id: Option<u32>) {
     i.listening = false;
 }
 
+/// jyu's window has another size: the program in the foreground hears it.
+pub fn resized() {
+    if let Some(group) = sched::group_of(input().owner) {
+        super::signal::window_resized(group);
+    }
+}
+
 /// The line being typed for the program when it ended: back to jsh, to
 /// go on with (never run by itself). Lines already entered but not read
 /// were meant for the program (a password, say) and are dropped. Call

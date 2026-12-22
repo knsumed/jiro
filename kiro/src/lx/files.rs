@@ -268,6 +268,29 @@ fn set_pos(lx: &mut Lx, fd: i64, to: u64) {
     }
 }
 
+/// A file in memory that holds `text`, to read from its start.
+pub fn text(text: &[u8]) -> Result<Fd, i64> {
+    let (id, gen) = super::memfd::new_unnamed(text.len() as u64)?;
+    let mut piece = [0u8; 512];
+    for (i, part) in text.chunks(512).enumerate() {
+        let piece = &mut piece[..part.len()];
+        piece.copy_from_slice(part);
+        if super::memfd::copy(id, gen, i as u64 * 512, piece, true) < part.len() {
+            return Err(-ENOMEM);
+        }
+    }
+    Ok(Fd::Mem { id, gen, pos: 0, ro: true })
+}
+
+/// The Linux program `id`, just started, reads `from` as its standard
+/// input.
+pub fn set_input(id: u32, from: Fd) {
+    let Some(at) = sched::slot_of(id).map(sched::linux_of).filter(|&at| at != 0) else { return };
+    if let Some(fd) = super::signal::lx_at(at).fds.get(0) {
+        *fd = from;
+    }
+}
+
 pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<u64>) -> Result<i64, i64> {
     let len = len.min(IO_MAX);
     let root = s.root;
@@ -902,7 +925,10 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
     };
     match req {
         0x5401 => put(&termios()),
-        0x5413 => put(&winsize(kiro::screen::HEIGHT as u16, kiro::screen::WIDTH as u16)),
+        0x5413 => {
+            let (rows, cols) = crate::console::screen().size();
+            put(&winsize(rows as u16, cols as u16))
+        }
         0x540F => put(&(sched::current_group() as i32).to_le_bytes()),
         0x5402..=0x5404 | 0x5410 | 0x5414 | 0x5421 => Ok(0),
         _ => Err(-ENOTTY),

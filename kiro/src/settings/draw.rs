@@ -557,7 +557,7 @@ fn gcd(a: i32, b: i32) -> i32 {
 
 fn sound(p: &mut Page, v: &View) {
     let Some(card) = v.facts.sound else {
-        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", " - kiro knows the AC'97 so far.");
+        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", " - kiro knows HD Audio and the AC'97 so far.");
         p.foot("", "output 0 of 0");
         return;
     };
@@ -576,7 +576,7 @@ fn sound(p: &mut Page, v: &View) {
     p.row(ROWS_Y + 160, "input", false);
     p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), "none", false);
     p.text(CX, ROWS_Y + 198, "no microphone driver yet", GREY);
-    p.foot("AC'97 · 48 kHz · 16-bit stereo", "output 1 of 1");
+    p.foot("48 kHz · 16-bit stereo", "output 1 of 1");
 }
 
 fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {

@@ -765,7 +765,7 @@ fn a_window_can_be_retitled_and_resized() {
     assert_eq!((w.frame.x, w.frame.y), (at.x, at.y));
     // Never past what the screen holds, never under the minimum.
     let (bw, bh) = d.resize(id, 100_000, 100_000).unwrap();
-    assert!(bw <= APP_MAX_W && bh <= APP_MAX_H);
+    assert!(bw < super::w() && bh < super::h());
     assert_eq!(d.resize(id, 1, 1), Some((APP_MIN_W, APP_MIN_H)));
     assert_eq!(d.resize(999, 10, 10), None);
 }
@@ -781,4 +781,29 @@ fn late_windows_come_in_front_once_and_only_from_jyu() {
         assert!(f.allow(g, true));
     }
     assert!(f.allow(7, true), "eight programs later, the oldest turn is forgotten");
+}
+
+#[test]
+fn a_window_fills_the_screen_and_comes_back() {
+    let mut d = d0();
+    let id = d.add(Owner::Task(3), Kind::App, "edit", 400, 300).unwrap();
+    let before = d.get(id).unwrap().frame;
+    let max = |d: &Desktop| centre(d.get(id).unwrap().buttons()[1]);
+    let (x, y) = max(&d);
+    assert_eq!(click(&mut d, x, y, 1000), Action::None, "it did not say it can");
+    d.set_sizable(id);
+    let Action::Size { id: got, w: fw, h: fh, full: true } = click(&mut d, x, y, 5000) else { panic!() };
+    assert!(got == id && fw > 1200 && fh > 700 && d.asked(id) == Some((fw, fh)));
+    assert_eq!(d.get(id).unwrap().frame, before, "until its owner follows");
+    // A size of its own meanwhile changes nothing of that but the place.
+    assert_eq!(d.resize(id, fw, fh), Some((fw, fh)));
+    let f = d.get(id).unwrap().frame;
+    assert_eq!((f.x, f.y, f.w), (0, 0, w()));
+    assert_eq!(d.asked(id), None);
+    // Two clicks on the title: back where it was.
+    assert_eq!(click(&mut d, 300, 10, 9000), Action::None);
+    assert_eq!(click(&mut d, 300, 10, 9800), Action::None, "too slow");
+    assert_eq!(click(&mut d, 300, 10, 10000), Action::Size { id, w: 400, h: 300, full: false });
+    d.resize(id, 400, 300);
+    assert_eq!(d.get(id).unwrap().frame, before);
 }

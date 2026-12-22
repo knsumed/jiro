@@ -36,7 +36,8 @@ struct Sh {
 
 impl Sh {
     fn new() -> Sh {
-        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), pipes: Box::new(Pipes { a: [0; PIPE], b: [0; PIPE], c: [0; PIPE], spans: [(0, 0); SORT_LINES], names: [0; NAMES], copy: [0; COPY] }) }
+        Sh { shell: Shell::new(), vol: volume(), history: Box::new(History::new()), // SAFETY: all zeros is ready to use.
+            pipes: unsafe { Box::new_zeroed().assume_init() } }
     }
 
     /// The line's output, and the last thing asked of the screen side.
@@ -45,7 +46,7 @@ impl Sh {
         let mut last = Effect::None;
         // As jyu does: the line is kept before it runs.
         self.history.push(line);
-        self.shell.run_line(line, &mut self.history, &mut self.vol, &mut self.pipes, &mut out, &mut |e, _, _, _| {
+        self.shell.run_line(line, &mut self.history, &mut self.vol, &mut self.pipes, &mut out, &mut |e, _, _, _, _| {
             last = e;
             true
         });
@@ -769,14 +770,14 @@ fn output_goes_to_files() {
 #[test]
 fn pipes_hold_so_much() {
     let mut sh = Sh::new();
-    let big: Vec<u8> = (0..3000u32).flat_map(|i| format!("line {i}\n").into_bytes()).collect();
+    let big: Vec<u8> = (0..30000u32).flat_map(|i| format!("line {i}\n").into_bytes()).collect();
     sh.vol.write("/jiro/home/big.txt", &big).unwrap();
-    assert_eq!(sh.out(&["wc -l big.txt"]), "   3000 big.txt\n");
-    assert_eq!(sh.out(&["tail -n 1 big.txt"]), "line 2999\n");
+    assert_eq!(sh.out(&["wc -l big.txt"]), "  30000 big.txt\n");
+    assert_eq!(sh.out(&["tail -n 1 big.txt"]), "line 29999\n");
     let out = sh.out(&["cat big.txt | tail -n 1"]);
-    assert!(out.starts_with("jsh: more than 16 KiB went through |"), "{out}");
-    assert_eq!(sh.out(&["sort big.txt"]), "sort: more than 16 KiB or 2048 lines\n");
-    assert_eq!(sh.out(&["echo x | run hello"]), "run: a program can't read from | or < yet\n");
+    assert!(out.starts_with("jsh: more than 256 KiB went through |"), "{out}");
+    assert_eq!(sh.out(&["sort big.txt"]), "sort: more than 256 KiB or 16384 lines\n");
+    assert_eq!(sh.out(&["echo x | run hello"]), "run: a jiro program can't read from | or <\n");
     assert_eq!(sh.out(&["go hello > f.txt"]), "go: use run: go keeps nothing of what a program shows\n");
     assert!(matches!(sh.run("run hello | count").0, Effect::Run(_)));
 }
@@ -1080,7 +1081,7 @@ fn a_file_moved_from_a_stick_is_on_the_disk_before_the_stick_loses_it() {
         s.vol.disk().read(lba, &mut sector).unwrap();
         raw.write(lba, &sector).unwrap();
     }
-    let mut again = Volume::mount(raw, Box::leak(jfs::Table::boxed())).unwrap();
+    let again = Volume::mount(raw, Box::leak(jfs::Table::boxed())).unwrap();
     assert_eq!(again.info("/jiro/home/big").map(|i| i.size), Ok(300_000));
 }
 

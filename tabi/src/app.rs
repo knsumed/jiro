@@ -179,6 +179,20 @@ impl Browser {
         }
     }
 
+    /// The window is `w` x `h` now: the pages are laid out again.
+    pub fn resize(&mut self, w: i32, h: i32) {
+        (self.w, self.h) = (w, h);
+        let area = self.layout().page;
+        for tab in &mut self.tabs {
+            let Some(doc) = &mut tab.doc else { continue };
+            let before = doc.page.height.max(1);
+            doc.page = layout::layout(&doc.dom, &doc.styles, area.w - chrome::SCROLLBAR);
+            // About the same place in the text.
+            let at = tab.scroll as i64 * doc.page.height as i64 / before as i64;
+            tab.scroll = (at as i32).clamp(0, (doc.page.height - area.h).max(0));
+        }
+    }
+
     pub fn layout(&self) -> Layout {
         Layout::new(self.w, self.h, self.tabs.len())
     }

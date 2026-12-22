@@ -175,6 +175,9 @@ struct Surface {
     xdg: u32,
     role_obj: u32,
     role: Role,
+    /// A toplevel: the size the user wants it at (0, 0: its own), and
+    /// whether that fills the screen.
+    wanted: (i32, i32, bool),
     /// A configure was sent; `acked` once the client answered.
     configured: bool,
     acked: bool,
@@ -219,6 +222,7 @@ impl Default for Surface {
             xdg: 0,
             role_obj: 0,
             role: Role::None,
+            wanted: (0, 0, false),
             configured: false,
             acked: false,
             window: 0,
@@ -1008,10 +1012,14 @@ impl Client {
             if self.objects.get(s.role_obj).is_some_and(|o| o.version >= 5) {
                 self.send(s.role_obj, xdg_toplevel::EV_WM_CAPABILITIES, &[Arg::Array(&[])]);
             }
-            let states = xdg_toplevel::STATE_ACTIVATED.to_le_bytes();
-            // A first size that fits the screen; later the client's own.
-            let (w, h) = if s.window == 0 { self.first_size } else { (0, 0) };
-            self.send(s.role_obj, xdg_toplevel::EV_CONFIGURE, &[Arg::Int(w), Arg::Int(h), Arg::Array(&states)]);
+            let mut states = [0; 8];
+            states[..4].copy_from_slice(&xdg_toplevel::STATE_ACTIVATED.to_le_bytes());
+            states[4..].copy_from_slice(&xdg_toplevel::STATE_MAXIMIZED.to_le_bytes());
+            // A first size that fits the screen; later the client's own, or
+            // the one the user wants.
+            let (w, h) = if s.window == 0 { self.first_size } else { (s.wanted.0, s.wanted.1) };
+            let states = &states[..if s.wanted.2 { 8 } else { 4 }];
+            self.send(s.role_obj, xdg_toplevel::EV_CONFIGURE, &[Arg::Int(w), Arg::Int(h), Arg::Array(states)]);
         }
         if s.role == Role::Popup {
             let (w, h) = (s.geom[2], s.geom[3]);
@@ -1429,6 +1437,14 @@ impl Client {
     /// The windows of this client.
     pub fn windows(&self) -> impl Iterator<Item = u32> + '_ {
         self.surfaces.iter().filter(|s| s.window != 0).map(|s| s.window)
+    }
+
+    /// The user wants window `win` at `w` x `h`.
+    pub fn size(&mut self, win: u32, w: i32, h: i32, full: bool) {
+        if let Some(i) = self.surfaces.iter().position(|s| s.window == win && s.role == Role::Toplevel) {
+            self.surfaces[i].wanted = (w, h, full);
+            self.configure(i);
+        }
     }
 
     /// The user asked window `win` to close.

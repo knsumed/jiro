@@ -41,6 +41,7 @@ pub const READ_AT: u64 = 32;
 pub const APPEND: u64 = 33;
 pub const LAUNCH: u64 = 34;
 pub const FULL_PATH: u64 = 35;
+pub const RESIZE: u64 = 36;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;

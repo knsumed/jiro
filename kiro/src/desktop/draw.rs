@@ -318,8 +318,10 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     c.set_clip(clip.intersect(w.title_text()));
     c.text(t.x + 22, t.y + 4, w.title.as_str(), if focused { TEXT } else { DIM }, &a.font);
     c.set_clip(clip);
-    let [min, _, close] = w.buttons();
-    for (b, m) in [(min, &a.buttons[0]), (close, &a.buttons[2])] {
+    for (i, (b, m)) in w.buttons().into_iter().zip(&a.buttons).enumerate() {
+        if i == 1 && !w.sizable {
+            continue;
+        }
         c.mask(b.x + 4, b.y + 4, m, if focused { TEXT } else { DIM }, 255);
     }
     c.fill(w.content(), BLACK);

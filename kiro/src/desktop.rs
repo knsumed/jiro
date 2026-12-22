@@ -159,6 +159,20 @@ pub struct Window {
     /// Border included.
     pub frame: Rect,
     pub minimized: bool,
+    /// Its owner can draw it at another size: it may fill the screen.
+    pub sizable: bool,
+    /// It fills the screen: its frame before.
+    before: Option<Rect>,
+    /// The frame its owner was asked to fill.
+    asked: Option<Rect>,
+}
+
+/// Two clicks on a title bar within this many ms fill the screen.
+const DOUBLE_MS: u64 = 500;
+
+/// What a frame leaves inside.
+fn inside(frame: Rect) -> (i32, i32) {
+    (frame.w - 2, frame.h - TITLE_H - 3)
 }
 
 impl Window {
@@ -427,6 +441,9 @@ pub enum Action {
     Wheel { id: u32, dz: i32 },
     /// The close button: the owner decides (`remove` takes the window away).
     Close(u32),
+    /// The maximize button: the owner is asked to draw `id` at this size
+    /// (`resize` then), all the screen's (`full`) or the one before.
+    Size { id: u32, w: i32, h: i32, full: bool },
     Open(Item),
     /// The login screen, until the password is given.
     Lock,
@@ -456,6 +473,8 @@ pub struct Desktop {
     drag: Option<Drag>,
     /// The window whose content the left button went down in.
     held: Option<u32>,
+    /// The last click on a title bar: which one, and when.
+    title_click: (u32, u64),
     left: bool,
     right: bool,
     pub pointer: (i32, i32),
@@ -495,6 +514,7 @@ impl Desktop {
             hover: None,
             drag: None,
             held: None,
+            title_click: (0, 0),
             left: false,
             right: false,
             pointer: (w() / 2, h() / 2),
@@ -632,7 +652,7 @@ impl Desktop {
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
-        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false });
+        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, sizable: false, before: None, asked: None });
         self.order[self.count] = slot;
         self.count += 1;
         let frame = self.clamped(frame);
@@ -647,12 +667,44 @@ impl Desktop {
     /// no larger than the work area (the screen less the taskbar) holds,
     /// and never under the minimum.
     pub fn app_size(&self, w: i64, h: i64) -> Option<(i32, i32)> {
-        if !(APP_MIN_W as i64..=APP_MAX_W as i64).contains(&w) || !(APP_MIN_H as i64..=APP_MAX_H as i64).contains(&h) {
-            return None;
-        }
-        let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
-        let (fit_w, fit_h) = (work.w - 2, work.h - TITLE_H - 3);
-        Some(((w as i32).min(fit_w).max(APP_MIN_W), (h as i32).min(fit_h).max(APP_MIN_H)))
+        let sizes = (APP_MIN_W as i64..=APP_MAX_W as i64).contains(&w) && (APP_MIN_H as i64..=APP_MAX_H as i64).contains(&h);
+        sizes.then(|| self.fit(w as i32, h as i32))
+    }
+
+    /// Where a window that fills the screen goes.
+    fn work(&self) -> Rect {
+        taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work
+    }
+
+    /// Content `w` x `h`, less if the screen is smaller.
+    fn fit(&self, w: i32, h: i32) -> (i32, i32) {
+        let (fit_w, fit_h) = inside(self.work());
+        (w.min(fit_w).max(APP_MIN_W), h.min(fit_h).max(APP_MIN_H))
+    }
+
+    /// `id` may fill the screen: its owner follows `Action::Size`.
+    pub fn set_sizable(&mut self, id: u32) {
+        let Some(slot) = self.slot(id) else { return };
+        let w = self.windows[slot].as_mut().unwrap();
+        w.sizable = true;
+        let bar = w.title_bar();
+        self.damage(bar);
+    }
+
+    /// The size `id`'s owner was asked to draw it at.
+    pub fn asked(&self, id: u32) -> Option<(i32, i32)> {
+        self.get(id).and_then(|w| w.asked).map(inside)
+    }
+
+    fn toggle_full(&mut self, id: u32) -> Action {
+        let work = self.work();
+        let Some(slot) = self.slot(id) else { return Action::None };
+        let win = self.windows[slot].as_mut().unwrap();
+        let full = win.before.is_none();
+        let to = win.before.unwrap_or(work);
+        win.asked = Some(to);
+        let (w, h) = inside(to);
+        Action::Size { id, w, h, full }
     }
 
     /// The wheel turned `dz` clicks (positive down) with the pointer where
@@ -803,12 +855,17 @@ impl Desktop {
     /// top left corner stays. Returns the size it got.
     pub fn resize(&mut self, id: u32, w: i32, h: i32) -> Option<(i32, i32)> {
         let slot = self.slot(id)?;
-        let (w, h) = self.app_size(w.clamp(APP_MIN_W, APP_MAX_W) as i64, h.clamp(APP_MIN_H, APP_MAX_H) as i64)?;
+        let (w, h) = self.fit(w, h);
         let old = self.windows[slot].unwrap();
-        let frame = self.clamped(Rect::new(old.frame.x, old.frame.y, w + 2, h + TITLE_H + 3));
+        // As asked: there, too.
+        let asked = old.asked.filter(|&a| inside(a) == (w, h));
+        let frame = self.clamped(asked.unwrap_or(Rect::new(old.frame.x, old.frame.y, w + 2, h + TITLE_H + 3)));
         if frame != old.frame {
             self.damage(old.area());
-            self.windows[slot].as_mut().unwrap().frame = frame;
+            let new = self.windows[slot].as_mut().unwrap();
+            new.frame = frame;
+            new.asked = None;
+            new.before = asked.and(if old.before.is_some() { None } else { Some(old.frame) });
             self.damage(self.windows[slot].unwrap().area());
         }
         Some((w, h))
@@ -858,11 +915,11 @@ impl Desktop {
 
     /// The pointer is at `x, y` (clamped to the screen) with the left and
     /// right buttons up or down, at `now` ms.
-    pub fn pointer(&mut self, x: i32, y: i32, left: bool, right: bool, _now: u64) -> Action {
+    pub fn pointer(&mut self, x: i32, y: i32, left: bool, right: bool, now: u64) -> Action {
         let (x, y) = (x.clamp(0, w() - 1), y.clamp(0, h() - 1));
         let shown = self.shown();
         let launchers = self.slots().n;
-        let action = self.pointer_at(x, y, left, right);
+        let action = self.pointer_at(x, y, left, right, now);
         // A hiding taskbar comes out at its edge and goes when left.
         if self.bar.visibility != Visibility::Always {
             let l = taskbar::layout(&self.bar, w(), h(), true, 0);
@@ -910,7 +967,7 @@ impl Desktop {
         }
     }
 
-    fn pointer_at(&mut self, x: i32, y: i32, left: bool, right: bool) -> Action {
+    fn pointer_at(&mut self, x: i32, y: i32, left: bool, right: bool, now: u64) -> Action {
         self.pointer = (x, y);
         let pressed = left && !self.left;
         let released = !left && self.left;
@@ -965,10 +1022,10 @@ impl Desktop {
             }
             return Action::None;
         }
-        self.press(x, y)
+        self.press(x, y, now)
     }
 
-    fn press(&mut self, x: i32, y: i32) -> Action {
+    fn press(&mut self, x: i32, y: i32, now: u64) -> Action {
         if let Some(p) = self.popup {
             if let Some(i) = p.row_at(x, y) {
                 return self.choose(p, p.choices()[i]);
@@ -1006,7 +1063,7 @@ impl Desktop {
         let hit = self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().copied();
         if let Some(w) = hit {
             self.raise(w.id);
-            let [min, _max, close] = w.buttons();
+            let [min, max, close] = w.buttons();
             if close.contains(x, y) {
                 return Action::Close(w.id);
             }
@@ -1015,6 +1072,12 @@ impl Desktop {
                 return Action::None;
             }
             if w.title_bar().contains(x, y) {
+                let twice = self.title_click.0 == w.id && now.saturating_sub(self.title_click.1) < DOUBLE_MS;
+                self.title_click = if twice { (0, 0) } else { (w.id, now) };
+                if w.sizable && (twice || max.contains(x, y)) {
+                    self.title_click = (0, 0);
+                    return self.toggle_full(w.id);
+                }
                 self.drag = Some(Drag { id: w.id, dx: x - w.frame.x, dy: y - w.frame.y });
                 return Action::None;
             }

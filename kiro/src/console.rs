@@ -12,7 +12,7 @@ use core::fmt;
 use core::ptr::addr_of_mut;
 
 use kiro::memory::PAGE;
-use kiro::screen::{Past, Screen, HEIGHT, WIDTH};
+use kiro::screen::{Cells, Past, Screen, MAX_COLS, MAX_ROWS};
 
 use crate::{cursor, process, sched, serial};
 
@@ -23,7 +23,8 @@ static mut REDRAW: bool = false;
 /// How many rows back the screen shows (0: the end, as usual), and then
 /// what the end looks like.
 static mut UP: usize = 0;
-static mut END: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
+static mut END: Cells = [0; MAX_COLS * MAX_ROWS];
+static mut OLD: Cells = [0; MAX_COLS * MAX_ROWS];
 
 /// Takes over the screen (which shows the boot log). Call once.
 pub fn init(mut screen: Screen<'static>) {
@@ -63,19 +64,41 @@ pub fn look_back(by: isize) {
     if to == 0 {
         return;
     }
-    let mut old = [0u16; WIDTH * HEIGHT];
-    screen.view(to, &mut old);
+    // SAFETY: only here, and nothing here waits.
+    let old = unsafe { &mut *addr_of_mut!(OLD) };
+    screen.view(to, old);
     unsafe {
         screen.view(0, &mut *addr_of_mut!(END));
         *addr_of_mut!(UP) = to;
     }
-    screen.show(&old);
+    screen.show(old);
     cursor::hide();
 }
 
 fn shown() -> &'static mut Screen<'static> {
     // SAFETY: set once at boot; borrows are short (see the module notes).
     unsafe { (*addr_of_mut!(SCREEN)).as_mut().expect("console::init not called") }
+}
+
+/// jyu's window has room for `rows` x `cols` now.
+pub fn resize(rows: usize, cols: usize) {
+    let screen = screen();
+    if screen.size() == (rows, cols) {
+        return;
+    }
+    over_prompt(screen);
+    screen.resize(rows, cols);
+}
+
+/// jsh's prompt, if it shows, goes: `screen` is written where it was, and
+/// jsh shows it again under that.
+fn over_prompt(screen: &mut Screen) {
+    if let Some(row) = unsafe { (*addr_of_mut!(PROMPT_ROW)).take() } {
+        screen.set_position(row, 0);
+        screen.clear_to_end_of_row();
+        unsafe { *addr_of_mut!(REDRAW) = true };
+        sched::wake_output();
+    }
 }
 
 /// Command output: to the screen and to COM1.
@@ -110,12 +133,7 @@ pub fn program_write(s: &str) {
         return;
     }
     let screen = screen();
-    if let Some(row) = unsafe { (*addr_of_mut!(PROMPT_ROW)).take() } {
-        screen.set_position(row, 0);
-        screen.clear_to_end_of_row();
-        unsafe { *addr_of_mut!(REDRAW) = true };
-        sched::wake_output();
-    }
+    over_prompt(screen);
     screen.write_str(s);
     serial::write_str(s);
 }

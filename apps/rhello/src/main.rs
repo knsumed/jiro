@@ -88,6 +88,8 @@ fn show() -> i64 {
                 Event::Drag { x, y } => println!("rhello: drag {} {}", x, y),
                 Event::Release { x, y } => println!("rhello: release {} {}", x, y),
                 Event::Move { x, y } => println!("rhello: move {} {}", x, y),
+                // It never says it is `sizable`.
+                Event::Size { .. } => {}
                 Event::Wheel(n) => println!("rhello: wheel {}", n),
                 Event::Close => {
                     println!("rhello: close");

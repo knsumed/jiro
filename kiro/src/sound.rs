@@ -1,4 +1,4 @@
-//! Sound: the card (`ac97.rs`) and the streams of programs (`kiro::mixer`).
+//! Sound: the card (`azalia.rs`, `ac97.rs`) and the streams of programs (`kiro::mixer`).
 //!
 //! The timer fills the card from the mixer; the `sound` syscall fills the
 //! streams. Both run in kiro with interrupts off, never in the middle of
@@ -11,15 +11,21 @@ use kiro::mixer::{Streams, MAX_STREAMS};
 use kiro::tasks::Outcome;
 
 use crate::ac97::Ac97;
+use crate::azalia::Azalia;
 
 /// Samples a stream holds: half a second.
 const RING: usize = 8192;
 
-static mut CARD: Option<Ac97> = None;
+enum Card {
+    Hda(Azalia),
+    Ac97(Ac97),
+}
+
+static mut CARD: Option<Card> = None;
 static mut STREAMS: Option<Streams<'static>> = None;
 static mut VOLUME: u8 = 80;
 
-fn card() -> Option<&'static mut Ac97> {
+fn card() -> Option<&'static mut Card> {
     unsafe { (*addr_of_mut!(CARD)).as_mut() }
 }
 
@@ -27,31 +33,41 @@ fn streams() -> Option<&'static mut Streams<'static>> {
     unsafe { (*addr_of_mut!(STREAMS)).as_mut() }
 }
 
-/// Looks for a sound card. True if there is one, ready to play.
-pub fn init(frames: &mut FrameAllocator) -> bool {
-    let Some(ac97) = Ac97::init(frames) else { return false };
-    let Some(rings) = frames.alloc_contiguous((MAX_STREAMS * RING / 4096) as u64) else { return false };
+/// Looks for a sound card. Its name if there is one, ready to play.
+pub fn init(frames: &mut FrameAllocator) -> Option<&'static str> {
+    let card = match Azalia::init(frames) {
+        Some(c) => Card::Hda(c),
+        None => Card::Ac97(Ac97::init(frames)?),
+    };
+    let rings = frames.alloc_contiguous((MAX_STREAMS * RING / 4096) as u64)?;
     let rings: [&'static mut [u8]; MAX_STREAMS] = core::array::from_fn(|i| {
         // SAFETY: frames just taken for the rings, one slice each, for ever.
         unsafe { core::slice::from_raw_parts_mut((rings as usize + i * RING) as *mut u8, RING) }
     });
     unsafe {
         *addr_of_mut!(STREAMS) = Some(Streams::new(rings));
-        *addr_of_mut!(CARD) = Some(ac97);
+        *addr_of_mut!(CARD) = Some(card);
     }
     tick();
-    true
+    name()
 }
 
-pub fn present() -> bool {
-    card().is_some()
+pub fn name() -> Option<&'static str> {
+    Some(match card()? {
+        Card::Hda(_) => "HD Audio",
+        Card::Ac97(_) => "AC'97",
+    })
 }
 
 /// Every timer tick: keep the card playing the mix.
 pub fn tick() {
     let (Some(card), Some(streams)) = (card(), streams()) else { return };
     let volume = unsafe { VOLUME };
-    card.tick(|buf| streams.mix(buf, volume));
+    let mix = |buf: &mut [i16]| streams.mix(buf, volume);
+    match card {
+        Card::Hda(c) => c.tick(mix),
+        Card::Ac97(c) => c.tick(mix),
+    }
 }
 
 /// Queues what fits of `data` for task `task`. `None` if there is no card

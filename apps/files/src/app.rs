@@ -709,6 +709,10 @@ impl<O: Os> jui::App for Files<O> {
         Next::Same
     }
 
+    fn resize(&mut self, w: i32, h: i32) {
+        (self.w, self.h) = (w, h);
+    }
+
     fn draw(&mut self, c: &mut Canvas) {
         // The rows' room changes with the question's row.
         self.list.wheel(0, self.entries.len(), self.list_area());

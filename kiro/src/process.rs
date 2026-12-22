@@ -58,6 +58,7 @@ pub const SYS_READ_AT: u64 = 32;
 pub const SYS_APPEND: u64 = 33;
 pub const SYS_LAUNCH: u64 = 34;
 pub const SYS_FULL_PATH: u64 = 35;
+pub const SYS_RESIZE: u64 = 36;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -695,6 +696,7 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             }
             _ => FAIL,
         },
+        SYS_RESIZE => if ui::resize_window(sched::current_id(), a1, a2) { 0 } else { FAIL },
         SYS_FULL_PATH => match (user_path(s, a1), user_bytes(s, a2)) {
             (Some(p), Some(buf)) if buf.len() >= p.as_str().len() => {
                 buf[..p.as_str().len()].copy_from_slice(p.as_str().as_bytes());

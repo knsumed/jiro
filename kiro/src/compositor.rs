@@ -395,6 +395,14 @@ pub fn pointer(win: u32, what: Pointer, x: i32, y: i32) {
     flush(c);
 }
 
+/// The maximize button of window `win`: its client is asked to draw it at
+/// `w` x `h`.
+pub fn size(win: u32, w: i32, h: i32, full: bool) {
+    let Some(c) = owner(win) else { return };
+    client(&state().conns[c as usize]).size(win, w, h, full);
+    flush(c);
+}
+
 /// The user closed window `win`: its client is asked to. Asked twice, it
 /// is cut off (a program that ignores the close button loses its windows).
 pub fn close(win: u32) {

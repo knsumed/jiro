@@ -74,9 +74,9 @@ const MAX_WORDS: usize = 32;
 /// Most words given to a command once `*` and `?` stand for names.
 const MAX_ARGV: usize = 64;
 /// What one pipe (`|`, `>`, `<`) holds.
-pub const PIPE: usize = 16384;
+pub const PIPE: usize = 256 << 10;
 /// Most lines `sort` sorts.
-pub const SORT_LINES: usize = 2048;
+pub const SORT_LINES: usize = 16384;
 /// Room for the names `*` and `?` stand for in one command.
 const NAMES: usize = 4096;
 /// What a copy moves at a time: each piece costs a table write and a
@@ -424,7 +424,7 @@ impl Shell {
         vol: &mut Volume<'_, D>,
         pipes: &mut Pipes,
         out: &mut impl Write,
-        effects: &mut dyn FnMut(Effect, &str, &mut dyn Write, bool) -> bool,
+        effects: &mut dyn FnMut(Effect, &str, Option<&[u8]>, &mut dyn Write, bool) -> bool,
     ) {
         // `history` ends with this line: `!!` is the one before.
         let last = history.len().checked_sub(2).and_then(|i| history.get(i));
@@ -512,7 +512,7 @@ impl Shell {
         history: &History,
         vol: &mut Volume<'_, D>,
         screen: &mut impl Write,
-        effects: &mut dyn FnMut(Effect, &str, &mut dyn Write, bool) -> bool,
+        effects: &mut dyn FnMut(Effect, &str, Option<&[u8]>, &mut dyn Write, bool) -> bool,
     ) -> bool {
         let Pipes { a, b, c, spans, names, copy } = pipes;
         let mut said = Watch::new(screen, None);
@@ -533,11 +533,11 @@ impl Shell {
             self.to_pipe = false;
             let done = match effect {
                 Effect::None => true,
-                // What `run` shows can go on (the screen side keeps it), but
-                // a program reads the keys, not a pipe; `go` keeps nothing.
-                Effect::Run(_) | Effect::Go(_) if input.is_some() => {
+                // A Linux program reads what came instead of the keys; jiro's
+                // own read neither. `go` keeps nothing of what they show.
+                Effect::Run(p) | Effect::Go(p) if input.is_some() && p.linux.is_none() => {
                     let first = words.split_whitespace().next().unwrap_or("");
-                    let _ = writeln!(w, "{}{}: a program can't read from | or < yet", ERR, first);
+                    let _ = writeln!(w, "{}{}: a jiro program can't read from | or <", ERR, first);
                     false
                 }
                 Effect::Go(_) if capture => {
@@ -546,7 +546,7 @@ impl Shell {
                     false
                 }
                 Effect::ClearScreen if capture => true,
-                e => effects(e, self.cwd(), &mut w, !capture),
+                e => effects(e, self.cwd(), input, &mut w, !capture),
             };
             done && !w.bad
         };

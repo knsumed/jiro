@@ -87,6 +87,9 @@ pub trait App {
         Next::Same
     }
 
+    /// The window is `w` x `h` now; `draw` comes next.
+    fn resize(&mut self, w: i32, h: i32);
+
     /// Draws all of the window.
     fn draw(&mut self, c: &mut Canvas);
 }
@@ -99,8 +102,9 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
         jrt::println!("{}: needs the desktop, and room for a window", title);
         return 1;
     }
+    jrt::window::sizable();
     let mut px = jrt::window::Pixels::for_window();
-    let (w, h) = (px.width() as i32, px.height() as i32);
+    let (mut w, mut h) = (px.width() as i32, px.height() as i32);
     let mut app = make(w, h, accent());
     let mut next = Next::Redraw;
     loop {
@@ -120,6 +124,15 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
                 Event::Close => {
                     app.event(e);
                     return 0;
+                }
+                Event::Size { w: nw, h: nh } => {
+                    if jrt::window::resize(nw, nh) {
+                        px = jrt::window::Pixels::new(nw, nh);
+                        (w, h) = (nw as i32, nh as i32);
+                        app.resize(w, h);
+                        next = Next::Redraw;
+                    }
+                    continue;
                 }
                 _ => {}
             }

@@ -564,3 +564,22 @@ fn style_sheets_are_loaded_once_until_a_reload() {
     }
     assert_eq!(b.sheets.len(), 8);
 }
+
+#[test]
+fn a_larger_window_lays_the_page_out_again() {
+    let (mut b, mut h) = (browser(), Fake::default());
+    h.page("https://long.example/", &format!("<p>{}</p>", "some words ".repeat(4000)));
+    b.go(&mut h, "long.example");
+    b.wheel(100);
+    let (tall, down) = (b.doc().unwrap().page.height, b.tabs[0].scroll);
+    let (w, high) = (b.w, b.h);
+    b.resize(w * 2, high);
+    let now = b.doc().unwrap().page.height;
+    assert!(now < tall * 2 / 3 && b.tabs[0].scroll < down && b.tabs[0].scroll > 0);
+    let mut px = vec![0u32; (w * 2 * high) as usize];
+    chrome::draw(&b, &mut px);
+    assert_ne!(px[px.len() - 1], 0);
+    assert_eq!(h.asked.len(), 1, "nothing loaded again");
+    b.resize(w, high);
+    assert_eq!(b.doc().unwrap().page.height, tall);
+}

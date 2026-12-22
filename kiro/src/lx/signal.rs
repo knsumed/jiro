@@ -289,7 +289,7 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
 }
 
 /// The Linux program at `at` (an `Lx`).
-fn lx_at(at: u64) -> &'static mut Lx {
+pub fn lx_at(at: u64) -> &'static mut Lx {
     // SAFETY: a live entry of the pool (the caller found it on a live task).
     unsafe { &mut *(at as *mut Lx) }
 }
@@ -488,6 +488,15 @@ pub fn interrupt(id: u32) -> bool {
     }
     send(at, None, Info::kernel(pend::SIGINT), true);
     true
+}
+
+/// SIGWINCH for the Linux programs of `group`.
+pub fn window_resized(group: u32) {
+    sched::each_in_group(group, |_, _, at| {
+        if at != 0 {
+            send(at, None, Info::kernel(pend::SIGWINCH), true);
+        }
+    });
 }
 
 /// What waits for the running thread and it does not block.

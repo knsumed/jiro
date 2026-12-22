@@ -1,9 +1,9 @@
 //! What the mouse chose in jyu's window, to copy it (Ctrl+Shift+C).
 
-use crate::screen::{HEIGHT, WIDTH};
+use crate::screen::{Cells, MAX_COLS, MAX_ROWS};
 
 /// Room for all of the screen's text, a new line after each row.
-pub const TEXT_MAX: usize = (WIDTH + 1) * HEIGHT;
+pub const TEXT_MAX: usize = (MAX_COLS + 1) * MAX_ROWS;
 
 /// The cells (row, column) from where the button went down to where the
 /// pointer is, in reading order, both in it.
@@ -18,15 +18,15 @@ impl Selection {
         (self.from.min(self.to)..=self.from.max(self.to)).contains(&(row, col))
     }
 
-    /// Its text from the screen's `cells`: no spaces at the end of a row,
+    /// Its text from the screen's `cells`, `size` (rows, columns) of them: no spaces at the end of a row,
     /// and no new line after a full row (a long line goes on below it).
-    pub fn text<'a>(&self, cells: &[u16; WIDTH * HEIGHT], out: &'a mut [u8; TEXT_MAX]) -> &'a str {
-        let last = self.from.max(self.to).0.min(HEIGHT - 1);
+    pub fn text<'a>(&self, cells: &Cells, size: (usize, usize), out: &'a mut [u8; TEXT_MAX]) -> &'a str {
+        let last = self.from.max(self.to).0.min(size.0 - 1);
         let mut n = 0;
         for row in self.from.min(self.to).0..=last {
             let start = n;
-            for col in (0..WIDTH).filter(|&c| self.has(row, c)) {
-                let b = cells[row * WIDTH + col] as u8;
+            for col in (0..size.1).filter(|&c| self.has(row, c)) {
+                let b = cells[row * MAX_COLS + col] as u8;
                 out[n] = if (0x20..0x7F).contains(&b) { b } else { b' ' };
                 n += 1;
             }
@@ -46,13 +46,14 @@ impl Selection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::screen::{HEIGHT, WIDTH};
 
     #[test]
     fn copies_what_is_chosen() {
-        let mut cells = [0x0F20u16; WIDTH * HEIGHT];
+        let mut cells = [0x0F20u16; MAX_COLS * MAX_ROWS];
         let mut put = |row: usize, s: &str| {
             for (c, b) in s.bytes().enumerate() {
-                cells[row * WIDTH + c] = 0x0F00 | b as u16;
+                cells[row * MAX_COLS + c] = 0x0F00 | b as u16;
             }
         };
         put(1, "jsh> ls");
@@ -60,7 +61,7 @@ mod tests {
         put(4, &"x".repeat(WIDTH));
         put(5, "yz");
         let mut out = [0; TEXT_MAX];
-        let mut text = |from, to| Selection { from, to }.text(&cells, &mut out).to_string();
+        let mut text = |from, to| Selection { from, to }.text(&cells, (HEIGHT, WIDTH), &mut out).to_string();
         assert_eq!(text((2, 0), (2, 8)), "notes.txt");
         assert_eq!(text((2, 8), (2, 0)), "notes.txt", "dragged to the left");
         assert_eq!(text((1, 5), (3, 10)), "ls\nnotes.txt  pictures/\n");

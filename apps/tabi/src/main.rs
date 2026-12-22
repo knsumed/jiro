@@ -137,6 +137,7 @@ fn main(args: &str) -> i64 {
         println!("tabi: needs the desktop");
         return 1;
     }
+    window::sizable();
     let mut host = Jiro { px: Pixels::for_window(), accent: accent() };
     let (w, h) = (host.px.width() as i32, host.px.height() as i32);
     let mut b = Browser::new(w, h, host.accent);
@@ -160,6 +161,11 @@ fn main(args: &str) -> i64 {
                 Event::Key(k) => b.key(&mut host, k),
                 Event::Click { x, y } => b.click(&mut host, x, y),
                 Event::Wheel(n) => b.wheel(n),
+                Event::Size { w, h } if window::resize(w, h) => {
+                    host.px = Pixels::new(w, h);
+                    b.resize(w as i32, h as i32);
+                    Action::Redraw
+                }
                 _ => Action::Nothing,
             };
             match a {

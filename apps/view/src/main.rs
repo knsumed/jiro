@@ -265,6 +265,10 @@ impl jui::App for View {
         Next::Redraw
     }
 
+    fn resize(&mut self, w: i32, h: i32) {
+        (self.w, self.h) = (w, h);
+    }
+
     fn draw(&mut self, c: &mut Canvas) {
         c.fill(c.bounds(), look::BLACK);
         let a = self.area();

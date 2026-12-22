@@ -16,6 +16,7 @@ mod process;
 mod sched;
 mod serial;
 mod ac97;
+mod azalia;
 mod pci;
 mod sound;
 mod hajime;
@@ -213,9 +214,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
     arch::pic::init();
     sched::init();
-    let has_sound = sound::init(process::frames());
-    if has_sound {
-        let _ = writeln!(log, "sound: AC'97, 48000 Hz");
+    let sound_card = sound::init(process::frames());
+    let has_sound = sound_card.is_some();
+    if let Some(name) = sound_card {
+        let _ = writeln!(log, "sound: {name}, 48000 Hz");
     } else {
         let _ = writeln!(log, "sound: no sound card");
     }

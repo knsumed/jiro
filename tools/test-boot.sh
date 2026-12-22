@@ -45,10 +45,13 @@ boot() {
   local img=$1 name=$2; shift 2
   rm -f "build/$name.serial" "build/$name.vga" "build/$name.ppm"
   local drives=(-drive "format=raw,file=$img,index=0")
-  # BOOT_SOUND=FILE.wav: an AC'97 card whose sound is recorded in FILE.
+  # BOOT_SOUND=FILE.wav: an AC'97 card (BOOT_SOUND_CARD=hda: HD Audio)
+  # whose sound is recorded in FILE.
   if [ -n "${BOOT_SOUND:-}" ]; then
     rm -f "$BOOT_SOUND"
-    drives+=(-audiodev "wav,id=snd,path=$BOOT_SOUND" -device AC97,audiodev=snd)
+    drives+=(-audiodev "wav,id=snd,path=$BOOT_SOUND")
+    if [ "${BOOT_SOUND_CARD:-}" = hda ]; then drives+=(-device intel-hda -device hda-output,audiodev=snd)
+    else drives+=(-device AC97,audiodev=snd); fi
   fi
   # BOOT_EFI: start with the UEFI firmware (OVMF) from "fat" (the folder
   # build/esp as a disk), "cd" (build/jiro.iso as a CD) or "usb" (the same
@@ -499,6 +502,27 @@ pixel_near vw-turned 710 502 ffc478
 serial_has edit-kept "One"
 serial_has edit-kept "t.txt.unsaved"
 for s in edit-view edit-kept; do
+  if grep -q "kiro panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+
+# full: jyu fills the screen with two clicks on its title, more columns and
+# rows for jsh and for Linux programs; edit with its button; both come back.
+cp build/graphics-disk.img build/full-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/full-disk.img boot build/jiro.img full \
+  $(mouse 600,70 dclick l s ret pause1 shot:full-jyu 600,12 dclick shot:full-back \
+    226,782 click pause3 1022,135 click pause1 h i pause1 shot:full-edit 1248,13 click pause1 shot:full-less)
+# The terminal's own corner, then the room its window had.
+pixel full-jyu 40 700 000000
+pixel full-jyu 200 13 1a1313
+pixel full-back 40 700 232323
+pixel full-back 340 205 000000
+# The editor from one side of the screen to the other, then as it was.
+pixel full-edit 1100 10 1a1313
+pixel full-edit 200 13 1a1313
+pixel full-less 100 700 232323
+pixel full-less 230 135 1a1313
+for s in full; do
   if grep -q "kiro panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
@@ -1097,6 +1121,17 @@ if python3 tools/check-sound.py build/sound.wav 440:400-600 660+880:4000-5000 30
 else cat build/sound.check; ok=0; fi
 if grep -q "kiro panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
 
+# sound-hda: the same with an HD Audio card, as PCs have.
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_SOUND=build/sound-hda.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/jiro-disk.img boot build/jiro.img sound-hda \
+  $(keys "run beep 440 500") pause1 $(keys "go beep 660 4500" "run beep 880 1000") pause2 \
+  $(keys "run beep 300 5000") pause1 ctrl-c pause1 $(keys "run tune c e g") pause1
+serial_has sound-hda "sound: HD Audio, 48000 Hz"
+if python3 tools/check-sound.py build/sound-hda.wav 440:400-600 660+880:4000-5000 300:300-3000 \
+     262+330+392:600-900 > build/sound-hda.check; then cat build/sound-hda.check
+else cat build/sound-hda.check; ok=0; fi
+if grep -q "kiro panic" build/sound-hda.serial 2>/dev/null; then echo "FAIL [sound-hda] unexpected panic"; ok=0; fi
+
 # hostile: programs that attack the kernel, on their own disk.
 rm -rf build/hostile-root && cp -r build/root build/hostile-root
 hp=build/hostile-root/jiro/system/programs
@@ -1172,7 +1207,7 @@ jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
   "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals" "run kill" "run links") pause5 $(keys "run rusty") pause2 \
-  $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
+  $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
   $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
@@ -1180,7 +1215,7 @@ for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "program exited
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
   "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" \
-  "ABC" "JIRO" "upper: end" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
+  "ABC" "JIRO" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \
   "hello from linux: argc=2 argv[1]=d HOME=/jiro/home" "run: noloader: the loader this program needs is not on jiro" \

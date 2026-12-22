@@ -24,7 +24,9 @@ use crate::{arch, arch::irq, cursor, disk, hajime, process, serial, sound, ui};
 
 const PROMPT: &str = "jsh> ";
 /// Characters of the input line (and the cursor) on its row.
-const SHOWN: usize = kiro::screen::WIDTH - PROMPT.len();
+fn shown_max() -> usize {
+    console::screen().size().1 - PROMPT.len()
+}
 /// Keys typed while a program runs, kept for after it.
 const MAX_PENDING: usize = 64;
 
@@ -207,7 +209,7 @@ impl Jyu {
         let screen = console::screen();
         screen.set_position(self.prompt_row, 0);
         screen.write_str(PROMPT);
-        let (text, at) = self.editor.shown(SHOWN);
+        let (text, at) = self.editor.shown(shown_max());
         screen.write_str(text);
         screen.clear_to_end_of_row();
         cursor::move_to(self.prompt_row, PROMPT.len() + at);
@@ -218,7 +220,7 @@ impl Jyu {
     fn end_input_row(&mut self) {
         console::prompt_hidden();
         let screen = console::screen();
-        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(SHOWN).0.len());
+        screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.len());
         screen.write_str("\n");
     }
 
@@ -258,7 +260,7 @@ impl Jyu {
                 self.end_input_row();
                 serial::write_str("^C\n");
                 let screen = console::screen();
-                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(SHOWN).0.len());
+                screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.len());
                 screen.write_str("^C\n");
                 self.editor.clear();
                 self.prompt();
@@ -300,10 +302,10 @@ impl Jyu {
         self.fg.stopped = false;
         let fg: *mut Fg = &mut self.fg;
         RUNNING.store(fg, Ordering::Relaxed);
-        self.shell.run_line(line, self.history, disk::files(), self.pipes, &mut Out, &mut |e, cwd, out, screen| {
+        self.shell.run_line(line, self.history, disk::files(), self.pipes, &mut Out, &mut |e, cwd, input, out, screen| {
             // SAFETY: `self.fg`, which only this and `PAUSE` use meanwhile,
             // never one inside the other.
-            unsafe { (*fg).effect(e, cwd, out, screen) }
+            unsafe { (*fg).effect(e, cwd, input, out, screen) }
         });
         RUNNING.store(core::ptr::null_mut(), Ordering::Relaxed);
     }
@@ -347,7 +349,7 @@ impl Fg {
 
     /// Does what jsh asks of the screen side, writing to `out` (the
     /// screen when `screen`). Whether it went well.
-    fn effect(&mut self, effect: Effect, cwd: &str, out: &mut dyn Write, screen: bool) -> bool {
+    fn effect(&mut self, effect: Effect, cwd: &str, input: Option<&[u8]>, out: &mut dyn Write, screen: bool) -> bool {
         match effect {
             Effect::None => {}
             Effect::ClearScreen => {
@@ -358,15 +360,15 @@ impl Fg {
                     past.clear();
                 }
             }
-            Effect::Run(program) => return self.start(program, false, cwd, (!screen).then_some(out)),
-            Effect::Go(program) => return self.start(program, true, cwd, None),
+            Effect::Run(program) => return self.start(program, false, cwd, input, (!screen).then_some(out)),
+            Effect::Go(program) => return self.start(program, true, cwd, input, None),
             Effect::Tasks => sched::list(&mut &mut *out),
             Effect::Services => hajime::list(&mut &mut *out),
             Effect::Volume(v) => {
                 if let Some(v) = v {
                     sound::set_volume(v);
                 }
-                let card = if sound::present() { "" } else { " (no sound card)" };
+                let card = if sound::name().is_some() { "" } else { " (no sound card)" };
                 let _ = writeln!(out, "volume: {}%{}", sound::volume(), card);
             }
             Effect::Net => return net_out(out),
@@ -398,11 +400,23 @@ impl Fg {
 
     /// Starts `program`; in the foreground, waits for it. Whether it
     /// started (and, in the foreground, ended well).
+    /// `input`: what a Linux program reads instead of the keys.
     /// `into`: where what it shows goes, instead of the screen.
-    fn start(&mut self, program: Program, background: bool, cwd: &str, into: Option<&mut dyn Write>) -> bool {
+    fn start(&mut self, program: Program, background: bool, cwd: &str, input: Option<&[u8]>, into: Option<&mut dyn Write>) -> bool {
         let cmd = if background { "go" } else { "run" };
         let cwd = Path::from_str(cwd).unwrap_or(Path::root());
-        let _ = match sched::spawn(&program, &cwd, background) {
+        let given = match input.map(crate::lx::files::text).transpose() {
+            Ok(given) => given,
+            Err(_) => {
+                let _ = writeln!(Out, "{}: not enough memory", cmd);
+                return false;
+            }
+        };
+        let spawned = sched::spawn(&program, &cwd, background);
+        if let (Ok(id), Some(given)) = (&spawned, given) {
+            crate::lx::files::set_input(*id, given);
+        }
+        let _ = match spawned {
             Err(SpawnError::TooMany) => writeln!(Out, "{}: too many programs running", cmd),
             Err(SpawnError::OutOfMemory) => writeln!(Out, "{}: not enough memory", cmd),
             Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),

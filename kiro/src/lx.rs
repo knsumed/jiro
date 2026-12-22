@@ -10,7 +10,7 @@
 mod compat;
 mod epoll;
 mod event;
-mod files;
+pub mod files;
 pub mod inet;
 pub mod io;
 mod mapped;

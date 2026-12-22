@@ -1,8 +1,15 @@
-//! Text screen writer over an 80x25 cell buffer (VGA text layout:
-//! low byte = character, high byte = color).
+//! Text screen writer over a cell buffer (VGA text layout: low byte =
+//! character, high byte = color): 80x25, or up to 240x67 in jyu's window.
 
 pub const WIDTH: usize = 80;
 pub const HEIGHT: usize = 25;
+
+/// The most jyu's window shows, at any size.
+pub const MAX_COLS: usize = 240;
+pub const MAX_ROWS: usize = 67;
+/// The cells of a screen that can change its size (`Screen::sizable`):
+/// `MAX_COLS` a row, whatever shows.
+pub type Cells = [u16; MAX_COLS * MAX_ROWS];
 
 /// The colour that stands for jiro's accent (red, 0xe8331c, in `PALETTE`):
 /// the jyu window draws it in the accent chosen in the settings.
@@ -23,13 +30,16 @@ pub fn nearest(c: u32, n: usize) -> u8 {
     (0..n).min_by_key(|&i| dist(PALETTE[i])).unwrap_or(0) as u8
 }
 
+/// An empty cell: a space, white on black.
+const BLANK: u16 = 0x0F20;
+
 /// How many rows that scrolled away `Past` keeps.
 pub const PAST: usize = 1000;
 
 /// The last rows that scrolled off the top of the screen. All zeros is an
 /// empty one.
 pub struct Past {
-    rows: [[u16; WIDTH]; PAST],
+    rows: [[u16; MAX_COLS]; PAST],
     /// Where the next row goes.
     next: usize,
     len: usize,
@@ -37,6 +47,7 @@ pub struct Past {
 
 impl Past {
     fn push(&mut self, row: impl Iterator<Item = u16>) {
+        let row = row.chain(core::iter::repeat(BLANK));
         for (to, v) in self.rows[self.next].iter_mut().zip(row) {
             *to = v;
         }
@@ -45,7 +56,7 @@ impl Past {
     }
 
     /// Row `i`, 0 being the newest.
-    pub fn row(&self, i: usize) -> Option<&[u16; WIDTH]> {
+    pub fn row(&self, i: usize) -> Option<&[u16; MAX_COLS]> {
         (i < self.len).then(|| &self.rows[(self.next + PAST - 1 - i) % PAST])
     }
 
@@ -64,6 +75,10 @@ impl Past {
 
 pub struct Screen<'a> {
     cells: &'a mut [u16],
+    /// Cells from one row to the next.
+    stride: usize,
+    cols: usize,
+    rows: usize,
     row: usize,
     col: usize,
     color: u8,
@@ -74,7 +89,33 @@ impl<'a> Screen<'a> {
     /// Wraps a buffer of exactly `WIDTH * HEIGHT` cells. Color is white on black.
     pub fn new(cells: &'a mut [u16]) -> Screen<'a> {
         assert!(cells.len() == WIDTH * HEIGHT);
-        Screen { cells, row: 0, col: 0, color: 0x0F, past: None }
+        Screen { cells, stride: WIDTH, cols: WIDTH, rows: HEIGHT, row: 0, col: 0, color: 0x0F, past: None }
+    }
+
+    /// A screen of `WIDTH` x `HEIGHT` that `resize` can change.
+    pub fn sizable(cells: &'a mut Cells) -> Screen<'a> {
+        Screen { cells, stride: MAX_COLS, cols: WIDTH, rows: HEIGHT, row: 0, col: 0, color: 0x0F, past: None }
+    }
+
+    /// (rows, columns).
+    pub fn size(&self) -> (usize, usize) {
+        (self.rows, self.cols)
+    }
+
+    /// Another size, for a `sizable` one: the row written on stays in
+    /// sight. What a narrower screen cuts comes back on a wider one.
+    pub fn resize(&mut self, rows: usize, cols: usize) {
+        let (rows, cols) = (rows.clamp(1, self.cells.len() / self.stride), cols.clamp(1, self.stride));
+        while self.row >= rows {
+            self.scroll();
+            self.row -= 1;
+        }
+        // Rows that were out of sight.
+        for i in self.rows.min(rows) * self.stride..self.rows.max(rows) * self.stride {
+            self.set(i, BLANK);
+        }
+        (self.rows, self.cols) = (rows, cols);
+        self.col = self.col.min(cols);
     }
 
     /// From now on, rows that scroll away go to `past`.
@@ -86,34 +127,39 @@ impl<'a> Screen<'a> {
         self.past.as_deref_mut()
     }
 
-    /// Copies the cells, `up` rows further back, to `out` (same size).
+    /// Copies the cells, `up` rows further back, to `out` (as many cells).
     pub fn view(&self, up: usize, out: &mut [u16]) {
-        for (r, line) in out.chunks_exact_mut(WIDTH).enumerate() {
+        for (r, line) in out.chunks_exact_mut(self.stride).enumerate().take(self.rows) {
             match self.past.as_ref().filter(|_| r < up).and_then(|p| p.row(up - r - 1)) {
-                Some(row) => line.copy_from_slice(row),
+                Some(row) => line.copy_from_slice(&row[..self.stride]),
                 None => {
                     for (c, v) in line.iter_mut().enumerate() {
-                        *v = self.get(r.saturating_sub(up) * WIDTH + c);
+                        *v = self.get(r.saturating_sub(up) * self.stride + c);
                     }
                 }
             }
         }
     }
 
-    /// Puts `cells` (same size) on the screen as they are.
+    /// Puts `cells` (as many) on the screen as they are.
     pub fn show(&mut self, cells: &[u16]) {
-        for (i, &v) in cells.iter().take(self.cells.len()).enumerate() {
+        for (i, &v) in cells.iter().take(self.rows * self.stride).enumerate() {
             self.set(i, v);
         }
     }
 
-    /// Copies the cells to `out` (same size).
-    pub fn copy_to(&self, out: &mut [u16]) {
-        out.copy_from_slice(self.cells);
+    /// Copies what shows to the cells of a `sizable` screen.
+    pub fn copy_to(&self, out: &mut Cells) {
+        out.fill(BLANK);
+        for (r, line) in out.chunks_exact_mut(MAX_COLS).enumerate().take(self.rows) {
+            for (c, v) in line.iter_mut().enumerate().take(self.cols) {
+                *v = self.get(r * self.stride + c);
+            }
+        }
     }
 
     pub fn clear(&mut self) {
-        for i in 0..WIDTH * HEIGHT {
+        for i in 0..self.stride * self.rows {
             self.put(i, b' ');
         }
         self.row = 0;
@@ -149,28 +195,28 @@ impl<'a> Screen<'a> {
 
     /// Moves where the next character goes (clamped to the screen).
     pub fn set_position(&mut self, row: usize, col: usize) {
-        self.row = row.min(HEIGHT - 1);
-        self.col = col.min(WIDTH);
+        self.row = row.min(self.rows - 1);
+        self.col = col.min(self.cols);
     }
 
     /// Blanks the current row from the current column to its end.
     pub fn clear_to_end_of_row(&mut self) {
-        for c in self.col.min(WIDTH)..WIDTH {
-            self.put(self.row * WIDTH + c, b' ');
+        for c in self.col..self.stride {
+            self.put(self.row * self.stride + c, b' ');
         }
     }
 
     fn write_byte(&mut self, b: u8) {
-        if self.col == WIDTH {
+        if self.col == self.cols {
             self.newline();
         }
-        self.put(self.row * WIDTH + self.col, b);
+        self.put(self.row * self.stride + self.col, b);
         self.col += 1;
     }
 
     fn newline(&mut self) {
         self.col = 0;
-        if self.row + 1 < HEIGHT {
+        if self.row + 1 < self.rows {
             self.row += 1;
         } else {
             self.scroll();
@@ -179,14 +225,15 @@ impl<'a> Screen<'a> {
 
     fn scroll(&mut self) {
         if let Some(past) = self.past.take() {
-            past.push((0..WIDTH).map(|i| self.get(i)));
+            past.push((0..self.stride).map(|i| self.get(i)));
             self.past = Some(past);
         }
-        for i in 0..WIDTH * (HEIGHT - 1) {
-            let v = self.get(i + WIDTH);
+        let last = self.stride * (self.rows - 1);
+        for i in 0..last {
+            let v = self.get(i + self.stride);
             self.set(i, v);
         }
-        for i in WIDTH * (HEIGHT - 1)..WIDTH * HEIGHT {
+        for i in last..last + self.stride {
             self.put(i, b' ');
         }
     }
@@ -222,6 +269,34 @@ mod tests {
 
     fn row_text(cells: &[u16], row: usize) -> String {
         (0..WIDTH).map(|c| ch(cells, row, c) as char).collect::<String>().trim_end().to_string()
+    }
+
+    #[test]
+    fn another_size() {
+        let mut cells = Box::new([0u16; MAX_COLS * MAX_ROWS]);
+        let mut past: Box<Past> = unsafe { Box::new_zeroed().assume_init() };
+        let mut s = Screen::sizable(&mut cells);
+        s.keep_past(&mut past);
+        s.clear();
+        s.resize(40, 120);
+        for i in 0..40 {
+            s.write_str(&format!("{}{i}", if i > 0 { "\n" } else { "" }));
+        }
+        s.write_str(&"x".repeat(110));
+        assert_eq!((s.size(), s.position()), ((40, 120), (39, 112)));
+        // Smaller: the last row stays, the first ones go to the past.
+        s.resize(25, 80);
+        assert_eq!((s.position(), s.past().unwrap().len()), ((24, 80), 15));
+        s.write_str("y\n");
+        assert_eq!(s.position(), (24, 0));
+        // Larger again: nothing old under it.
+        s.resize(1000, 1000);
+        assert_eq!((s.size(), s.position()), ((MAX_ROWS, MAX_COLS), (24, 0)));
+        let line = |cells: &[u16], r: usize| cells[r * MAX_COLS..(r + 1) * MAX_COLS].iter().map(|&v| v as u8 as char).collect::<String>().trim_end().to_string();
+        assert_eq!(line(&cells[..], 0), "17");
+        assert_eq!(line(&cells[..], 22), format!("39{}", "x".repeat(110)));
+        assert_eq!(line(&cells[..], 23), "y");
+        assert!((24..MAX_ROWS).all(|r| line(&cells[..], r).is_empty()));
     }
 
     #[test]
