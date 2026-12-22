@@ -1226,7 +1226,7 @@ impl Shell {
                     let _ = writeln!(out, "\u{1}{}: won't delete {} and all it holds", typed, p);
                     return;
                 }
-                match files::delete_tree(&path, vol) {
+                match files::delete_tree(&path, None, vol) {
                     Ok(()) => Ok(()),
                     Err(e) => {
                         failed(out, typed, e);
@@ -1355,7 +1355,7 @@ impl Shell {
         let copied = if info.kind == Kind::Folder { files::copy_tree(&src, &dst, buf, vol) } else { files::copy_file(&src, &dst, buf, vol) };
         let r = match copied {
             Err(e) => Err(e),
-            Ok(()) if info.kind == Kind::Folder => files::delete_tree(&src, vol),
+            Ok(()) if info.kind == Kind::Folder => files::delete_tree(&src, Some(&dst), vol),
             Ok(()) => files::delete(src.as_str(), vol).map_err(|e| files::Failed::At(e, src)),
         };
         if let Err(e) = r {
@@ -1605,10 +1605,12 @@ fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> cor
 }
 
 /// Says what went wrong; after Ctrl+C the end of the line does.
-fn failed(out: &mut impl Write, cmd: &str, f: files::Failed) {
-    if let files::Failed::At(e, path) = f {
-        let _ = fail(out, cmd, e, path.as_str());
-    }
+fn failed(out: &mut (impl Write + ?Sized), cmd: &str, f: files::Failed) {
+    let _ = match f {
+        files::Failed::At(e, path) => fail(out, cmd, e, path.as_str()),
+        files::Failed::Changed(path) => writeln!(out, "\u{1}{}: {} was changed meanwhile", cmd, path.as_str()),
+        files::Failed::Stopped => Ok(()),
+    };
 }
 
 mod files;

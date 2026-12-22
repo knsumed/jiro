@@ -267,8 +267,8 @@ impl Shell {
             if info.kind == Kind::Folder {
                 match files::walk(&path, vol, &mut show) {
                     Ok(()) => {}
-                    Err(files::Failed::At(e, at)) => fail(out, typed, e, at.as_str())?,
                     Err(files::Failed::Stopped) => break,
+                    Err(e) => super::failed(out, typed, e),
                 }
             }
             if stop {

@@ -28,8 +28,8 @@ pub trait Sectors {
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()>;
     /// How many there are.
     fn count(&self) -> u32;
-    /// A change is done but for giving back what it no longer uses, which
-    /// may take as long again: a limit on its time starts anew.
+    /// A change is done, or failed, but for giving back what is not used,
+    /// which may take as long again: a limit on its time starts anew.
     fn renew(&mut self) {}
 }
 

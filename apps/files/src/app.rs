@@ -1,0 +1,958 @@
+//! What the window does: the open folder, the keys, the clicks, the
+//! questions.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jui::{key, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
+
+use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
+use crate::work::{Job, Verb};
+use crate::{draw, Os};
+
+/// How often the folder is read again: a program may have saved there.
+const REFRESH_MS: u64 = 2000;
+/// A folder of more things than this is only read again when changed here.
+const REFRESH_MAX: usize = 500;
+/// Letters typed closer than this find a name together.
+const TYPING_MS: u64 = 1000;
+/// The bytes shown of a chosen text.
+const PREVIEW: usize = 2048;
+pub const PREVIEW_COLS: usize = 26;
+const PREVIEW_ROWS: usize = 9;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+    /// Read when the row first shows (None inside: it has none).
+    pub size: Option<Option<u32>>,
+}
+
+impl Entry {
+    pub fn kind(&self) -> Kind {
+        Kind::of(&self.name, self.folder)
+    }
+}
+
+/// What the right side says of the chosen thing.
+#[derive(Default)]
+pub struct Details {
+    pub path: String,
+    /// The first lines of a text.
+    pub lines: Vec<String>,
+    /// How many things a folder holds.
+    pub items: Option<usize>,
+    pub kind: &'static str,
+}
+
+/// A question at the bottom of the window.
+pub enum Ask {
+    NewFolder(Field),
+    /// Path `.1` gets another name.
+    Rename(Field, String),
+    /// Delete path `.0` (a folder if `.1`); the outlined button is yes if `.2`.
+    Delete(String, bool, bool),
+    Run(String, bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    Back,
+    Up,
+    NewFolder,
+    Open,
+    Rename,
+    Copy,
+    Cut,
+    Paste,
+    Delete,
+    Yes,
+    No,
+}
+
+pub struct Files<O: Os> {
+    pub os: O,
+    pub w: i32,
+    pub h: i32,
+    pub accent: u32,
+    pub folder: String,
+    back: Vec<String>,
+    /// The left side: a label and a folder; a title when the folder is "".
+    pub places: Vec<(String, String)>,
+    pub entries: Vec<Entry>,
+    pub list: List,
+    pub details: Details,
+    pub ask: Option<Ask>,
+    pub job: Option<Job>,
+    /// The path to move with the next paste.
+    cut: Option<String>,
+    /// What just happened; true if it went wrong.
+    pub message: (String, bool),
+    typed: (String, u64),
+    read_at: u64,
+}
+
+fn read(os: &mut impl Os, folder: &str) -> Option<Vec<Entry>> {
+    let entry = |n: &String| match n.strip_suffix('/') {
+        Some(n) => Entry { name: String::from(n), folder: true, size: Some(None) },
+        None => Entry { name: n.clone(), folder: false, size: None },
+    };
+    let mut all: Vec<Entry> = os.list(folder)?.iter().map(entry).collect();
+    // Folders first; programs' own (`.tabi`) after the user's.
+    all.sort_by_cached_key(|e| (!e.folder, e.name.starts_with('.'), e.name.to_lowercase()));
+    Some(all)
+}
+
+/// The start of `text`, long lines cut into rows of `cols` characters.
+fn first_lines(text: &str, cols: usize, rows: usize) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.lines().take(rows) {
+        let chars: Vec<char> = line.replace('\t', "    ").chars().collect();
+        if chars.is_empty() {
+            out.push(String::new());
+        }
+        out.extend(chars.chunks(cols).map(|c| c.iter().collect::<String>()));
+    }
+    out.truncate(rows);
+    out
+}
+
+impl<O: Os> Files<O> {
+    pub fn new(os: O, start: &str, w: i32, h: i32, accent: u32) -> Files<O> {
+        let mut f = Files {
+            os,
+            w,
+            h,
+            accent,
+            folder: String::from(HOME),
+            back: Vec::new(),
+            places: Vec::new(),
+            entries: Vec::new(),
+            list: List::new(26),
+            details: Details::default(),
+            ask: None,
+            job: None,
+            cut: None,
+            message: (String::new(), false),
+            typed: (String::new(), 0),
+            read_at: 0,
+        };
+        let start = if start == "/" { start } else { start.trim_end_matches('/') };
+        f.go(HOME, false);
+        if start != HOME {
+            f.go(start, false);
+        }
+        f
+    }
+
+    // Where things are.
+
+    pub fn toolbar(&self) -> Rect {
+        Rect::new(0, 0, self.w, 40)
+    }
+
+    pub fn status(&self) -> Rect {
+        Rect::new(0, self.h - 24, self.w, 24)
+    }
+
+    /// The question's row; empty with none.
+    pub fn strip(&self) -> Rect {
+        let h = if self.ask.is_some() || self.job.is_some() { 44 } else { 0 };
+        Rect::new(0, self.h - 24 - h, self.w, h)
+    }
+
+    pub fn places_area(&self) -> Rect {
+        Rect::new(0, 40, 176, self.strip().y - 40)
+    }
+
+    /// The right side; empty in a narrow window.
+    pub fn details_area(&self) -> Rect {
+        let w = if self.w >= 760 { 256 } else { 0 };
+        Rect::new(self.w - w, 40, w, self.strip().y - 40)
+    }
+
+    pub fn list_area(&self) -> Rect {
+        Rect::new(176, 66, self.w - 176 - self.details_area().w, self.strip().y - 66)
+    }
+
+    pub fn place_row(&self, i: usize) -> Rect {
+        Rect::new(1, 48 + i as i32 * 30, 174, 30)
+    }
+
+    pub fn field_area(&self) -> Rect {
+        let s = self.strip();
+        Rect::new(116, s.y + 9, (s.w - 116 - 212).min(480), 26)
+    }
+
+    /// The folders of the path on the top row, each with where it goes.
+    pub fn crumbs(&self) -> Vec<(Rect, String, String)> {
+        let mut all: Vec<(Rect, String, String)> = Vec::new();
+        let mut x = 0;
+        let mut path = String::new();
+        for name in core::iter::once("/").chain(self.folder.split('/').filter(|n| !n.is_empty())) {
+            path = if name == "/" { String::from("/") } else { join(&path, name) };
+            let name = jui::fit(name, 280);
+            let w = jui::text_width(&name, 1) + 8;
+            all.push((Rect::new(x, 8, w, 24), name, path.clone()));
+            x += w + CELL_W;
+        }
+        // The last ones, when they do not all fit.
+        let bar = self.path_bar();
+        let mut from = 0;
+        while from + 1 < all.len() && x - all[from].0.x > bar.w - 12 {
+            from += 1;
+        }
+        let shift = bar.x + 6 - all[from].0.x;
+        all.drain(from..).map(|(r, n, p)| (r.offset(shift, 0), n, p)).collect()
+    }
+
+    pub fn path_bar(&self) -> Rect {
+        Rect::new(80, 6, self.w - 80 - 116, 28)
+    }
+
+    /// All the buttons there are now.
+    pub fn buttons(&self) -> Vec<(Rect, Act, &'static str, Button)> {
+        let on = |yes: bool| if yes { Button::Plain } else { Button::Off };
+        let mut b = Vec::from([
+            (Rect::new(8, 6, 30, 28), Act::Back, "<", on(!self.back.is_empty())),
+            (Rect::new(42, 6, 30, 28), Act::Up, "^", on(self.folder != "/")),
+            (Rect::new(self.w - 108, 6, 100, 28), Act::NewFolder, "new folder", Button::Plain),
+        ]);
+        let d = self.details_area();
+        if d.w > 0 {
+            let chosen = !self.entries.is_empty();
+            let at = |col: i32, row: i32| Rect::new(d.x + 16 + col * 116, d.bottom() - 108 + row * 32, 108, 26);
+            b.push((at(0, 0), Act::Open, "open", if chosen { Button::Main } else { Button::Off }));
+            b.push((at(1, 0), Act::Rename, "rename", on(chosen)));
+            b.push((at(0, 1), Act::Copy, "copy", on(chosen)));
+            b.push((at(1, 1), Act::Cut, "cut", on(chosen)));
+            b.push((at(0, 2), Act::Paste, "paste", Button::Plain));
+            b.push((at(1, 2), Act::Delete, "delete", on(chosen)));
+        }
+        let s = self.strip();
+        let (first, second) = (Rect::new(s.right() - 204, s.y + 9, 94, 26), Rect::new(s.right() - 104, s.y + 9, 94, 26));
+        let main = |yes: bool| if yes { Button::Main } else { Button::Plain };
+        if self.job.is_some() {
+            b.push((second, Act::No, "stop", Button::Plain));
+            return b;
+        }
+        let (yes, no, on_yes) = match self.ask {
+            None => return b,
+            Some(Ask::NewFolder(_)) => ("make", "cancel", true),
+            Some(Ask::Rename(..)) => ("rename", "cancel", true),
+            Some(Ask::Delete(_, _, yes)) => ("delete", "keep", yes),
+            Some(Ask::Run(_, yes)) => ("run", "not now", yes),
+        };
+        b.push((first, Act::Yes, yes, main(on_yes)));
+        b.push((second, Act::No, no, main(!on_yes)));
+        b
+    }
+
+    // The folder.
+
+    pub fn chosen(&self) -> Option<&Entry> {
+        self.entries.get(self.list.at)
+    }
+
+    /// The chosen thing's path.
+    fn path(&self) -> Option<String> {
+        Some(join(&self.folder, &self.chosen()?.name))
+    }
+
+    fn say(&mut self, text: String) {
+        self.message = (text, false);
+    }
+
+    fn fail(&mut self, text: String) {
+        self.message = (text, true);
+    }
+
+    /// Opens `folder`; `back` if the back button should come back here.
+    fn go(&mut self, folder: &str, back: bool) {
+        let Some(entries) = read(&mut self.os, folder) else {
+            self.fail(format!("{folder} could not be opened"));
+            return;
+        };
+        let old = core::mem::replace(&mut self.folder, String::from(folder));
+        self.entries = entries;
+        self.list = List::new(26);
+        // Going up: the folder one comes from is chosen.
+        if split(&old).0 == folder {
+            self.choose(split(&old).1);
+        }
+        if back && old != folder {
+            self.back.push(old);
+        }
+        self.read_places();
+        self.typed.0.clear();
+        self.read_at = self.os.time_ms();
+    }
+
+    fn choose(&mut self, name: &str) {
+        if let Some(i) = self.entries.iter().position(|e| e.name == name) {
+            self.list.choose(i, self.entries.len(), self.list_area());
+        }
+    }
+
+    fn read_places(&mut self) {
+        let place = |name: &str, path: &str| (String::from(name), String::from(path));
+        let mut p = Vec::from([place(">places", ""), place("home", HOME)]);
+        for name in ["downloads", "documents", "pictures"] {
+            let path = join(HOME, name);
+            if self.os.list(&path).is_some() {
+                p.push(place(name, &path));
+            }
+        }
+        let sticks = self.os.list(STICKS).unwrap_or_default();
+        if !sticks.is_empty() {
+            p.push(place(">sticks", ""));
+            p.extend(sticks.iter().map(|s| s.trim_end_matches('/')).map(|s| place(s, &join(STICKS, s))));
+        }
+        p.extend([place(">jiro", ""), place("system", "/jiro/system"), place("all files", "/")]);
+        self.places = p;
+    }
+
+    /// Reads the folder again. True if something changed.
+    fn refresh(&mut self) -> bool {
+        self.read_at = self.os.time_ms();
+        let places = core::mem::take(&mut self.places);
+        self.read_places();
+        let Some(entries) = read(&mut self.os, &self.folder.clone()) else {
+            // A stick taken out, or a folder deleted by another program.
+            let gone = format!("{} is no longer there", self.folder);
+            self.back.clear();
+            self.go(HOME, false);
+            self.fail(gone);
+            return true;
+        };
+        let old = core::mem::replace(&mut self.entries, entries);
+        if let Some(name) = old.get(self.list.at).map(|e| e.name.clone()) {
+            self.choose(&name);
+        }
+        let (count, area) = (self.entries.len(), self.list_area());
+        self.list.wheel(0, count, area);
+        self.list.at = self.list.at.min(count.saturating_sub(1));
+        self.read_sizes();
+        let same = self.places == places
+            && old.len() == count
+            && old.iter().zip(&self.entries).all(|(a, b)| a.name == b.name && a.folder == b.folder && (b.size.is_none() || a.size == b.size));
+        if !same {
+            self.details.path.clear();
+        }
+        !same
+    }
+
+    /// The sizes of the rows that show.
+    fn read_sizes(&mut self) {
+        let rows: Vec<usize> = self.list.rows(self.entries.len(), self.list_area()).map(|(i, _)| i).chain([self.list.at]).collect();
+        for i in rows {
+            if let Some(e) = self.entries.get_mut(i) {
+                if e.size.is_none() {
+                    e.size = Some(self.os.size(&join(&self.folder, &e.name)));
+                }
+            }
+        }
+    }
+
+    fn read_details(&mut self) {
+        let Some(path) = self.path() else {
+            self.details = Details::default();
+            return;
+        };
+        if self.details.path == path {
+            return;
+        }
+        let mut kind = self.entries[self.list.at].kind();
+        let mut d = Details { path, ..Details::default() };
+        match kind {
+            Kind::Folder => d.items = self.os.list(&d.path).map(|l| l.len()),
+            Kind::Page | Kind::Text | Kind::Other => {
+                let start = self.os.read_at(&d.path, 0, PREVIEW).unwrap_or_default();
+                if kinds::is_text(&start) {
+                    if kind == Kind::Other && !start.is_empty() {
+                        kind = Kind::Text;
+                    }
+                    d.lines = first_lines(&String::from_utf8_lossy(&start), PREVIEW_COLS, PREVIEW_ROWS);
+                }
+            }
+            _ => {}
+        }
+        d.kind = kind.name();
+        self.details = d;
+    }
+
+    // What the keys and buttons do.
+
+    fn act(&mut self, a: Act) {
+        self.message.0.clear();
+        let path = self.path();
+        match (a, path) {
+            (Act::Back, _) => {
+                if let Some(f) = self.back.pop() {
+                    self.go(&f, false);
+                }
+            }
+            (Act::Up, _) if self.folder != "/" => {
+                let up = String::from(split(&self.folder).0);
+                self.go(&up, true);
+            }
+            (Act::NewFolder, _) => self.ask = Some(Ask::NewFolder(Field::new(""))),
+            (Act::Paste, _) => self.paste(),
+            (Act::Yes, _) => self.answer(),
+            (Act::No, _) => self.ask = None,
+            (Act::Open, Some(p)) => self.open(p),
+            (Act::Rename, Some(p)) => {
+                let name = split(&p).1;
+                let mut field = Field::new(name);
+                // Before the ending: that one mostly stays.
+                field.cursor = name.rfind('.').filter(|&i| i > 0 && !self.entries[self.list.at].folder).unwrap_or(name.len());
+                self.ask = Some(Ask::Rename(field, p));
+            }
+            (Act::Copy | Act::Cut, Some(p)) => {
+                let name = String::from(split(&p).1);
+                if !self.os.clip_set(&p) {
+                    return self.fail(format!("{name} could not be copied"));
+                }
+                self.say(format!("{name}: open a folder and paste"));
+                self.cut = (a == Act::Cut).then_some(p);
+            }
+            (Act::Delete, Some(p)) => self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false)),
+            _ => {}
+        }
+    }
+
+    fn open(&mut self, path: String) {
+        let name = String::from(split(&path).1);
+        let mut kind = self.entries[self.list.at].kind();
+        if kind == Kind::Folder {
+            return self.go(&path, true);
+        }
+        if kind == Kind::Program {
+            // A stick may come from anyone.
+            if !same_disk(&path, "/") {
+                return self.fail(String::from("a program does not run from a stick: copy it to jiro first"));
+            }
+            self.ask = Some(Ask::Run(path, false));
+            return;
+        }
+        if kind == Kind::Other && self.os.read_at(&path, 0, PREVIEW).is_some_and(|b| kinds::is_text(&b)) {
+            kind = Kind::Text;
+        }
+        let Some(opener) = kind.opener() else {
+            return self.fail(format!("jiro has nothing that opens {name} yet"));
+        };
+        let program = kinds::program_path(opener);
+        if self.os.size(&program).is_none() {
+            self.fail(format!("{opener} opens this, and it is not on this jiro yet"));
+        } else if self.os.launch(&program, &kinds::argument(kind, &path)) {
+            self.say(format!("{name}: opened in {opener}"));
+        } else {
+            self.fail(format!("{opener} could not start"));
+        }
+    }
+
+    /// The path in the clipboard is copied here (from this window or
+    /// another), or moved if it was cut here.
+    fn paste(&mut self) {
+        let clip = self.os.clip_get().unwrap_or_default();
+        let from = clip.trim_end_matches(['\n', '/']);
+        if !from.starts_with('/') {
+            return self.fail(String::from("no file to paste: copy one first"));
+        }
+        let name = String::from(split(from).1);
+        let move_it = self.cut.as_deref() == Some(from);
+        if move_it && split(from).0 == self.folder {
+            return self.fail(format!("{name} is already here"));
+        }
+        if move_it && same_disk(from, &self.folder) {
+            let taken: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
+            let new = free_name(&name, &taken);
+            let done = self.os.rename(from, &join(&self.folder, &new));
+            self.cut = None;
+            return self.changed(done, &new, format!("moved {name}"));
+        }
+        match Job::copy(&mut self.os, from, &self.folder, move_it) {
+            Ok(job) => {
+                self.cut = None;
+                self.job = Some(job);
+            }
+            Err(e) => self.fail(format!("{name}: {e}")),
+        }
+    }
+
+    /// After a change: `name` is chosen, or the error said.
+    fn changed(&mut self, done: Result<(), i64>, name: &str, what: String) {
+        match done {
+            Ok(()) => {
+                self.refresh();
+                self.choose(name);
+                self.say(what);
+            }
+            Err(e) => self.fail(format!("{name}: {}", jrt::sys::error_text(e))),
+        }
+    }
+
+    /// Yes to the question, or Enter in its field.
+    fn answer(&mut self) {
+        match self.ask.take() {
+            Some(Ask::NewFolder(f)) => {
+                if let Some(e) = name_error(&f.text) {
+                    self.fail(String::from(e));
+                    self.ask = Some(Ask::NewFolder(f));
+                    return;
+                }
+                let done = self.os.make_folder(&join(&self.folder, &f.text));
+                self.changed(done, &f.text, format!("made {}", f.text));
+            }
+            Some(Ask::Rename(f, path)) => {
+                let (folder, old) = split(&path);
+                if f.text == old {
+                    return;
+                }
+                if let Some(e) = name_error(&f.text) {
+                    self.fail(String::from(e));
+                    self.ask = Some(Ask::Rename(f, path));
+                    return;
+                }
+                let done = self.os.rename(&path, &join(folder, &f.text));
+                self.changed(done, &f.text, format!("{old} is now {}", f.text));
+            }
+            Some(Ask::Delete(path, ..)) => self.job = Some(Job::delete(&path)),
+            Some(Ask::Run(path, _)) => {
+                let name = String::from(split(&path).1);
+                if self.os.launch(&path, "") {
+                    self.say(format!("{name}: started"));
+                } else {
+                    self.fail(format!("{name} could not start"));
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn ask_key(&mut self, k: u32) {
+        match (&mut self.ask, k) {
+            (_, key::ESCAPE) => self.act(Act::No),
+            (Some(Ask::NewFolder(_) | Ask::Rename(..)), key::ENTER) => self.act(Act::Yes),
+            (Some(Ask::NewFolder(f) | Ask::Rename(f, _)), _) => {
+                f.key(k);
+            }
+            (Some(Ask::Delete(_, _, yes) | Ask::Run(_, yes)), key::ENTER) => {
+                let a = if *yes { Act::Yes } else { Act::No };
+                self.act(a);
+            }
+            (Some(Ask::Delete(_, _, yes) | Ask::Run(_, yes)), key::LEFT | key::RIGHT | key::TAB) => *yes = !*yes,
+            _ => {}
+        }
+    }
+
+    fn key(&mut self, k: u32) {
+        const NEW: u32 = key::ctrl('n');
+        const RENAME: u32 = key::ctrl('r');
+        const COPY: u32 = key::ctrl('c');
+        const CUT: u32 = key::ctrl('x');
+        const PASTE: u32 = key::ctrl('v');
+        if self.list.key(k, self.entries.len(), self.list_area()) {
+            return;
+        }
+        match k {
+            key::ENTER => self.act(Act::Open),
+            key::BACKSPACE => self.act(Act::Up),
+            key::DELETE => self.act(Act::Delete),
+            NEW => self.act(Act::NewFolder),
+            RENAME => self.act(Act::Rename),
+            COPY => self.act(Act::Copy),
+            CUT => self.act(Act::Cut),
+            PASTE => self.act(Act::Paste),
+            _ => {
+                if let Some(c) = char::from_u32(k).filter(|c| !c.is_control()) {
+                    self.find(c);
+                }
+            }
+        }
+    }
+
+    /// A letter chooses the first name that starts with what was typed.
+    fn find(&mut self, c: char) {
+        let now = self.os.time_ms();
+        if now - self.typed.1 > TYPING_MS {
+            self.typed.0.clear();
+        }
+        self.typed.0.extend(c.to_lowercase());
+        self.typed.1 = now;
+        if let Some(i) = self.entries.iter().position(|e| e.name.to_lowercase().starts_with(&self.typed.0)) {
+            self.list.choose(i, self.entries.len(), self.list_area());
+        }
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        if let Some((_, a, _, look)) = self.buttons().into_iter().find(|(r, ..)| r.contains(x, y)) {
+            if look != Button::Off {
+                if a != Act::Yes {
+                    self.ask = None;
+                }
+                self.act(a);
+            }
+            return;
+        }
+        let r = self.field_area();
+        if self.strip().contains(x, y) {
+            if let Some(Ask::NewFolder(f) | Ask::Rename(f, _)) = &mut self.ask {
+                f.click(x, r);
+            }
+            return;
+        }
+        // Elsewhere: the question is dropped.
+        self.ask = None;
+        if let Some(i) = (0..self.places.len()).find(|&i| self.place_row(i).contains(x, y)) {
+            let path = self.places[i].1.clone();
+            if !path.is_empty() {
+                self.message.0.clear();
+                self.go(&path, true);
+            }
+        } else if let Some((.., path)) = self.crumbs().into_iter().find(|(r, ..)| r.contains(x, y)) {
+            self.message.0.clear();
+            self.go(&path, true);
+        } else if self.list_area().contains(x, y) {
+            let now = self.os.time_ms();
+            if let Some((_, true)) = self.list.click(x, y, now, self.entries.len(), self.list_area()) {
+                self.act(Act::Open);
+            }
+        }
+    }
+
+    fn end_job(&mut self, done: Result<(), &'static str>) {
+        let Some(job) = self.job.take() else { return };
+        self.refresh();
+        if job.verb != Verb::Delete {
+            self.choose(&job.name);
+        }
+        let done_word = match job.verb {
+            Verb::Copy => "copied",
+            Verb::Move => "moved",
+            Verb::Delete => "deleted",
+        };
+        match done {
+            Ok(()) => self.say(format!("{done_word} {}", job.name)),
+            Err(e) => {
+                job.stop(&mut self.os);
+                self.refresh();
+                self.fail(String::from(e));
+            }
+        }
+    }
+
+    /// The question or the work in the bottom row.
+    pub fn strip_text(&self) -> String {
+        if let Some(j) = &self.job {
+            let verb = match j.verb {
+                Verb::Copy => "copying",
+                Verb::Move => "moving",
+                Verb::Delete => return format!("deleting {}", j.name),
+            };
+            return format!("{verb} {}: {}", j.name, size_text(j.bytes.min(u32::MAX as u64) as u32));
+        }
+        match &self.ask {
+            Some(Ask::NewFolder(_)) => String::from("new folder"),
+            Some(Ask::Rename(..)) => String::from("new name"),
+            Some(Ask::Delete(p, true, _)) => format!("delete the folder {} and all that is in it?", split(p).1),
+            Some(Ask::Delete(p, false, _)) => format!("delete {}? it does not come back", split(p).1),
+            Some(Ask::Run(p, _)) => format!("run the program {}?", split(p).1),
+            None => String::new(),
+        }
+    }
+}
+
+impl<O: Os> jui::App for Files<O> {
+    fn event(&mut self, e: Event) -> Next {
+        if self.job.is_some() {
+            // Only stopping it.
+            let no = self.buttons().iter().find(|b| b.1 == Act::No).map(|b| b.0);
+            let stop = match e {
+                Event::Key(k) => k == key::ESCAPE,
+                Event::Click { x, y } => no.is_some_and(|r| r.contains(x, y)),
+                Event::Close => true,
+                _ => false,
+            };
+            if stop {
+                self.end_job(Err("stopped"));
+                return Next::Redraw;
+            }
+            return Next::Same;
+        }
+        match e {
+            Event::Key(k) if self.ask.is_some() => self.ask_key(k),
+            Event::Key(k) => self.key(k),
+            Event::Click { x, y } => self.click(x, y),
+            Event::Wheel(n) => self.list.wheel(n, self.entries.len(), self.list_area()),
+            _ => return Next::Same,
+        }
+        Next::Redraw
+    }
+
+    fn tick(&mut self) -> Next {
+        let start = self.os.time_ms();
+        while let Some(job) = &mut self.job {
+            match job.step(&mut self.os) {
+                Ok(true) if self.os.time_ms() - start < 50 => continue,
+                Ok(true) => {}
+                Ok(false) => self.end_job(Ok(())),
+                Err(e) => self.end_job(Err(e)),
+            }
+            return Next::Redraw;
+        }
+        if start - self.read_at > REFRESH_MS && self.entries.len() <= REFRESH_MAX && self.refresh() {
+            return Next::Redraw;
+        }
+        Next::Same
+    }
+
+    fn draw(&mut self, c: &mut Canvas) {
+        // The rows' room changes with the question's row.
+        self.list.wheel(0, self.entries.len(), self.list_area());
+        self.read_sizes();
+        self.read_details();
+        draw::draw(self, c);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fake::Fake;
+    use jui::App;
+
+    const W: i32 = 960;
+    const H: i32 = 600;
+
+    fn files() -> Files<Fake> {
+        let mut os = Fake::with(&[
+            "/jiro/", "/jiro/home/", "/jiro/home/.tabi/", "/jiro/home/documents/", "/jiro/home/Zoo/", "/jiro/home/b.txt=bee", "/jiro/home/a b.html=<p>",
+            "/jiro/home/song.wav=RIFF", "/jiro/home/game.jx=JX", "/jiro/home/README=read me", "/jiro/home/x.bin=\u{1}", "/jiro/home/pic.png=P",
+            "/jiro/usb/", "/jiro/usb/usb0/", "/jiro/usb/usb0/bad.jx=JX", "/jiro/system/", "/jiro/system/version.txt=1",
+            "/jiro/system/programs/", "/jiro/system/programs/tabi.jx=", "/jiro/system/programs/play.jx=", "/jiro/system/programs/edit.jx=",
+        ]);
+        os.now = 10_000;
+        Files::new(os, HOME, W, H, 0xd0778a)
+    }
+
+    fn names(f: &Files<Fake>) -> Vec<&str> {
+        f.entries.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    fn keys(f: &mut Files<Fake>, all: &[u32]) {
+        for &k in all {
+            f.event(Event::Key(k));
+        }
+    }
+
+    fn text(f: &mut Files<Fake>, s: &str) {
+        for c in s.chars() {
+            f.event(Event::Key(c as u32));
+        }
+    }
+
+    fn open(f: &mut Files<Fake>, name: &str) {
+        f.choose(name);
+        f.event(Event::Key(key::ENTER));
+    }
+
+    fn press(f: &mut Files<Fake>, a: Act) {
+        let r = f.buttons().into_iter().find(|b| b.1 == a).unwrap().0;
+        f.event(Event::Click { x: r.x + 3, y: r.y + 3 });
+    }
+
+    fn work(f: &mut Files<Fake>) {
+        while f.job.is_some() {
+            f.tick();
+        }
+    }
+
+    #[test]
+    fn folders_first_then_names() {
+        let mut f = files();
+        assert_eq!(names(&f), ["documents", "Zoo", ".tabi", "a b.html", "b.txt", "game.jx", "pic.png", "README", "song.wav", "x.bin"]);
+        // Letters find a name; a pause starts another word.
+        text(&mut f, "so");
+        assert_eq!(f.chosen().unwrap().name, "song.wav");
+        f.os.now += 5000;
+        text(&mut f, "R");
+        assert_eq!(f.chosen().unwrap().name, "README");
+        // Down into a folder, up again: it is chosen, and back knows both.
+        open(&mut f, "Zoo");
+        assert_eq!((f.folder.as_str(), f.entries.len()), ("/jiro/home/Zoo", 0));
+        keys(&mut f, &[key::ENTER, key::DELETE, key::ctrl('c')]);
+        assert!(f.ask.is_none() && f.os.clip.is_empty(), "nothing chosen, nothing done");
+        keys(&mut f, &[key::BACKSPACE]);
+        assert_eq!((f.folder.as_str(), f.chosen().unwrap().name.as_str()), (HOME, "Zoo"));
+        press(&mut f, Act::Back);
+        assert_eq!(f.folder, "/jiro/home/Zoo");
+    }
+
+    #[test]
+    fn opens_each_kind_with_its_program() {
+        let mut f = files();
+        for n in ["a b.html", "b.txt", "song.wav", "README"] {
+            open(&mut f, n);
+        }
+        let p = |n: &str| kinds::program_path(n);
+        let want = [
+            (p("tabi"), "file:///jiro/home/a%20b.html"),
+            (p("edit"), "/jiro/home/b.txt"),
+            (p("play"), "/jiro/home/song.wav"),
+            (p("edit"), "/jiro/home/README"),
+        ];
+        assert_eq!(f.os.started, want.map(|(a, b)| (a, String::from(b))));
+        // Not a kind it knows; a program that is not there.
+        open(&mut f, "x.bin");
+        assert!(f.message.1 && f.message.0.contains("nothing that opens x.bin"));
+        open(&mut f, "pic.png");
+        assert!(f.message.1 && f.message.0.starts_with("view "));
+        assert_eq!(f.os.started.len(), 4);
+    }
+
+    #[test]
+    fn programs_run_after_asking_and_not_from_a_stick() {
+        let mut f = files();
+        open(&mut f, "game.jx");
+        keys(&mut f, &[key::ENTER]);
+        assert!(f.os.started.is_empty() && f.ask.is_none(), "enter twice runs nothing");
+        open(&mut f, "game.jx");
+        keys(&mut f, &[key::TAB, key::ENTER]);
+        assert_eq!(f.os.started, [("/jiro/home/game.jx".into(), "".into())]);
+        f.go("/jiro/usb/usb0", true);
+        open(&mut f, "bad.jx");
+        assert!(f.ask.is_none() && f.message.1);
+    }
+
+    #[test]
+    fn new_folder_rename_delete() {
+        let mut f = files();
+        keys(&mut f, &[key::ctrl('n')]);
+        text(&mut f, "a/b");
+        keys(&mut f, &[key::ENTER]);
+        assert!(f.ask.is_some() && f.message.1, "a bad name is asked again");
+        keys(&mut f, &[key::BACKSPACE, key::BACKSPACE, key::ENTER]);
+        assert!(f.os.has("/jiro/home/a") && f.chosen().unwrap().name == "a");
+        // The name of something else: refused, nothing lost.
+        keys(&mut f, &[key::ctrl('r'), key::BACKSPACE]);
+        text(&mut f, "Zoo");
+        keys(&mut f, &[key::ENTER]);
+        assert!(f.message.1 && f.os.has("/jiro/home/a"));
+        // A file keeps its ending: the cursor is before it.
+        f.choose("b.txt");
+        keys(&mut f, &[key::ctrl('r')]);
+        text(&mut f, "ee");
+        keys(&mut f, &[key::ENTER]);
+        assert_eq!(f.os.text("/jiro/home/bee.txt"), "bee");
+        assert_eq!(f.chosen().unwrap().name, "bee.txt");
+        // Delete asks, and Enter alone keeps.
+        keys(&mut f, &[key::DELETE, key::ENTER]);
+        assert!(f.os.has("/jiro/home/bee.txt"));
+        press(&mut f, Act::Delete);
+        press(&mut f, Act::Yes);
+        work(&mut f);
+        assert!(!f.os.has("/jiro/home/bee.txt") && !names(&f).contains(&"bee.txt"));
+    }
+
+    #[test]
+    fn copy_cut_paste() {
+        let mut f = files();
+        f.choose("b.txt");
+        keys(&mut f, &[key::ctrl('c'), key::ctrl('v')]);
+        assert_eq!(f.os.clip, "/jiro/home/b.txt");
+        work(&mut f);
+        assert_eq!(f.os.text("/jiro/home/b 2.txt"), "bee");
+        // Cut, and pasted on the same disk.
+        f.choose("b.txt");
+        keys(&mut f, &[key::ctrl('x'), key::ctrl('v')]);
+        assert!(f.message.1, "already here");
+        open(&mut f, "documents");
+        keys(&mut f, &[key::ctrl('v')]);
+        assert!(f.job.is_none() && !f.os.has("/jiro/home/b.txt"));
+        assert_eq!(f.os.text("/jiro/home/documents/b.txt"), "bee");
+        // To a stick: copied, then deleted.
+        keys(&mut f, &[key::ctrl('x')]);
+        f.go("/jiro/usb/usb0", true);
+        keys(&mut f, &[key::ctrl('v')]);
+        work(&mut f);
+        assert!(f.os.has("/jiro/usb/usb0/b.txt") && !f.os.has("/jiro/home/documents/b.txt"));
+        // Words in the clipboard are no file.
+        f.os.clip = "hello".into();
+        keys(&mut f, &[key::ctrl('v')]);
+        assert!(f.message.1 && f.job.is_none());
+    }
+
+    #[test]
+    fn jiros_own_folder_says_no() {
+        let mut f = files();
+        f.go("/jiro/system", true);
+        keys(&mut f, &[key::ctrl('n'), 'a' as u32, key::ENTER]);
+        assert!(f.message.1 && f.message.0.contains("jiro keeps that"));
+        f.choose("version.txt");
+        keys(&mut f, &[key::DELETE, key::LEFT, key::ENTER]);
+        work(&mut f);
+        assert!(f.message.1 && f.os.has("/jiro/system/version.txt"));
+    }
+
+    #[test]
+    fn sees_what_others_change() {
+        let mut f = files();
+        let mut px = vec![0u32; (W * H) as usize];
+        f.draw(&mut Canvas::new(&mut px, W, H));
+        f.choose("README");
+        f.os.now += 3000;
+        assert_eq!(f.tick(), Next::Same);
+        f.os.append("/jiro/home/a.txt", b"new").unwrap();
+        f.os.now += 3000;
+        assert_eq!(f.tick(), Next::Redraw);
+        assert_eq!(f.chosen().unwrap().name, "README");
+        // A stick taken out while it is open.
+        f.go("/jiro/usb/usb0", true);
+        f.os.delete("/jiro/usb/usb0/bad.jx").unwrap();
+        f.os.delete("/jiro/usb/usb0").unwrap();
+        f.os.now += 3000;
+        assert_eq!(f.tick(), Next::Redraw);
+        assert!(f.folder == HOME && f.message.1);
+    }
+
+    #[test]
+    fn a_text_starts_like_this() {
+        assert_eq!(first_lines("abcdef\n\n\tx\nlast", 5, 4), ["abcde", "f", "", "    x"]);
+        assert!(first_lines("", 5, 4).is_empty());
+    }
+
+    #[test]
+    fn clicks_and_small_windows() {
+        let mut f = files();
+        // Two clicks on the second row open it.
+        let r = f.list_area();
+        for _ in 0..2 {
+            f.event(Event::Click { x: r.x + 50, y: r.y + 30 });
+        }
+        assert_eq!(f.folder, "/jiro/home/Zoo");
+        let crumb = f.crumbs().into_iter().find(|c| c.1 == "jiro").unwrap().0;
+        f.event(Event::Click { x: crumb.x + 2, y: crumb.y + 2 });
+        assert_eq!(f.folder, "/jiro");
+        let i = f.places.iter().position(|p| p.0 == "usb0").unwrap();
+        let r = f.place_row(i);
+        f.event(Event::Click { x: r.x + 2, y: r.y + 2 });
+        assert_eq!(f.folder, "/jiro/usb/usb0");
+        // A click beside a question drops it.
+        keys(&mut f, &[key::DELETE]);
+        f.event(Event::Click { x: 400, y: 300 });
+        assert!(f.ask.is_none() && f.os.has("/jiro/usb/usb0/bad.jx"));
+        // Draws in any size, with any path.
+        let deep = format!("/jiro/{}", ["a long name of a folder"; 9].join("/"));
+        for (w, h) in [(960, 600), (640, 400), (300, 160), (120, 16)] {
+            f.w = w;
+            f.h = h;
+            f.folder = deep.clone();
+            f.act(Act::NewFolder);
+            f.draw(&mut Canvas::new(&mut vec![0; (w * h) as usize], w, h));
+            assert!(!f.crumbs().is_empty());
+        }
+    }
+}

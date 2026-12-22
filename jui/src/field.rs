@@ -1,0 +1,144 @@
+//! A line of text being typed, with its cursor: a name, words to find.
+
+use alloc::string::String;
+
+use crate::{key, look, Canvas, Rect, CELL_H, CELL_W};
+
+/// The most a field holds, in bytes.
+const MAX: usize = 1000;
+
+pub struct Field {
+    pub text: String,
+    /// In bytes, at a character's start.
+    pub cursor: usize,
+}
+
+impl Field {
+    /// Holds `text`, the cursor at its end.
+    pub fn new(text: &str) -> Field {
+        Field { text: String::from(text), cursor: text.len() }
+    }
+
+    fn insert(&mut self, s: &str) {
+        for c in s.chars().filter(|c| !c.is_control()) {
+            if self.text.len() + c.len_utf8() > MAX {
+                return;
+            }
+            self.text.insert(self.cursor, c);
+            self.cursor += c.len_utf8();
+        }
+    }
+
+    fn before(&self) -> usize {
+        self.text[..self.cursor].chars().next_back().map_or(0, char::len_utf8)
+    }
+
+    fn after(&self) -> usize {
+        self.text[self.cursor..].chars().next().map_or(0, char::len_utf8)
+    }
+
+    /// Characters, arrows, Home, End, Backspace, Delete, and Ctrl+C, X
+    /// (all of the text) and V. True if `k` was one of them: Enter, Tab and
+    /// Escape are the app's.
+    pub fn key(&mut self, k: u32) -> bool {
+        const COPY: u32 = key::ctrl('c');
+        const CUT: u32 = key::ctrl('x');
+        const PASTE: u32 = key::ctrl('v');
+        match k {
+            key::LEFT => self.cursor -= self.before(),
+            key::RIGHT => self.cursor += self.after(),
+            key::HOME => self.cursor = 0,
+            key::END => self.cursor = self.text.len(),
+            key::BACKSPACE if self.cursor > 0 => {
+                self.cursor -= self.before();
+                self.text.remove(self.cursor);
+            }
+            key::DELETE if self.cursor < self.text.len() => {
+                self.text.remove(self.cursor);
+            }
+            key::BACKSPACE | key::DELETE => {}
+            COPY | CUT => {
+                if jrt::sys::clip_set(&self.text) && k == CUT {
+                    *self = Field::new("");
+                }
+            }
+            PASTE => self.insert(&jrt::sys::clip_get().unwrap_or_default()),
+            key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN => return false,
+            _ if k < 0x20 => return false,
+            _ => match char::from_u32(k) {
+                Some(c) => self.insert(c.encode_utf8(&mut [0; 4])),
+                None => return false,
+            },
+        }
+        true
+    }
+
+    /// The characters left out before the first one shown in `r`, so that
+    /// the cursor shows.
+    fn skipped(&self, r: Rect) -> usize {
+        let fit = ((r.w - 12) / CELL_W).max(1) as usize;
+        (self.text[..self.cursor].chars().count() + 1).saturating_sub(fit)
+    }
+
+    /// A click at `x` in the field drawn in `r`: the cursor goes there.
+    pub fn click(&mut self, x: i32, r: Rect) {
+        let n = self.skipped(r) + ((x - r.x - 6 + CELL_W / 2) / CELL_W).max(0) as usize;
+        self.cursor = self.text.char_indices().nth(n).map_or(self.text.len(), |(i, _)| i);
+    }
+
+    /// Draws it in `r` (24 pixels high or more), with the cursor and an
+    /// accent outline if it gets the keys.
+    pub fn draw(&self, c: &mut Canvas, r: Rect, keys: bool, accent: u32) {
+        c.fill(r, look::BLACK);
+        c.frame(r, if keys { accent } else { look::LINE });
+        let old = c.clip;
+        c.set_clip(Rect::new(r.x + 2, r.y, r.w - 4, r.h).intersect(old));
+        let (skip, y) = (self.skipped(r), r.y + (r.h - CELL_H) / 2);
+        let shown: String = self.text.chars().skip(skip).take((r.w / CELL_W) as usize).collect();
+        c.text(r.x + 6, y, &shown, look::TEXT, 1, false);
+        if keys {
+            let at = self.text[..self.cursor].chars().count() - skip;
+            c.fill(Rect::new(r.x + 6 + at as i32 * CELL_W, y, 1, CELL_H), look::TEXT);
+        }
+        c.set_clip(old);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_and_moving() {
+        let mut f = Field::new("été.txt");
+        f.cursor = f.text.find('.').unwrap();
+        for k in ['s' as u32, key::LEFT, key::LEFT, key::BACKSPACE, key::HOME, key::DELETE, 'E' as u32, key::BACKSPACE, key::BACKSPACE] {
+            assert!(f.key(k));
+        }
+        assert_eq!((f.text.as_str(), f.cursor), ("és.txt", 0));
+        assert!(f.key(key::END) && f.key(key::RIGHT) && f.key(key::DELETE));
+        assert_eq!(f.cursor, f.text.len());
+        assert!(!f.key(key::ENTER) && !f.key(key::ESCAPE) && !f.key(key::UP));
+        f.insert(&"é".repeat(MAX));
+        assert!(f.text.len() <= MAX);
+        f.insert("a\nb\u{1b}");
+        assert!(!f.text.contains('\n'));
+    }
+
+    #[test]
+    fn a_long_text_scrolls_to_the_cursor() {
+        // Ten characters fit.
+        let r = Rect::new(0, 0, 92, 24);
+        let mut f = Field::new("0123456789abcdef");
+        assert_eq!(f.skipped(r), 7);
+        f.click(6 + 8 * 3, r);
+        assert_eq!(f.cursor, 10, "the third character shown is 9");
+        f.cursor = 2;
+        assert_eq!(f.skipped(r), 0);
+        f.click(500, r);
+        assert_eq!(f.cursor, 16);
+        let mut px = [0u32; 100 * 24];
+        f.draw(&mut Canvas::new(&mut px, 100, 24), r, true, 0xd0778a);
+        assert_eq!(px[0], 0xd0778a);
+    }
+}

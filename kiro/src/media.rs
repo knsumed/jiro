@@ -287,9 +287,9 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
     let t = crate::rtc::now();
     f.set_time(fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32));
     let r = f.change(c).map_err(error);
-    // Out of the stick's cache, so that it can be taken out after.
-    let _ = f.disk().0.flush();
-    r
+    // Out of the stick's cache, so that it can be taken out after. Err if
+    // it is gone or stuck: `move` must not delete the first one then.
+    r.and(f.disk().0.flush().map_err(|_| jfs::Error::Io))
 }
 
 static MOUNTED: Mounted = Mounted { info, list, read, more, change };

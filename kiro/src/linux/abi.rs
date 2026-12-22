@@ -254,6 +254,8 @@ pub const O_WRONLY: u32 = 1;
 pub const O_RDWR: u32 = 2;
 pub const O_CREAT: u32 = 0o100;
 pub const O_EXCL: u32 = 0o200;
+/// `renameat2`: fail if the new name exists (`mv -n`, `mv -i`).
+pub const RENAME_NOREPLACE: u32 = 1;
 pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;

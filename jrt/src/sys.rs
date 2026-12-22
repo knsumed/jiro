@@ -32,6 +32,14 @@ pub const NET_STATUS: u64 = 23;
 pub const CONNECT_TLS: u64 = 24;
 pub const WINDOW_SIZE: u64 = 25;
 pub const LIST: u64 = 26;
+pub const CLIP_SET: u64 = 27;
+pub const CLIP_GET: u64 = 28;
+pub const MAKE_FOLDER: u64 = 29;
+pub const DELETE: u64 = 30;
+pub const RENAME: u64 = 31;
+pub const READ_AT: u64 = 32;
+pub const APPEND: u64 = 33;
+pub const LAUNCH: u64 = 34;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -210,6 +218,95 @@ pub fn write_file(path: &str, data: &[u8]) -> bool {
     let p = Value::of(path.as_bytes());
     let d = Value::of(data);
     unsafe { call(WRITE_FILE, p.addr(), d.addr(), data.len() as u64) == 0 }
+}
+
+/// 0, or an error's code (`error_text`).
+fn change(r: u64) -> Result<(), i64> {
+    if r == 0 { Ok(()) } else { Err(r as i64) }
+}
+
+/// What a code of `make_folder`, `delete`, `rename` or `append` means
+/// (they are kiro's: `change_code` in kiro/src/fs.rs).
+pub fn error_text(code: i64) -> &'static str {
+    match code {
+        -2 => "it is no longer there",
+        -3 => "that name is taken",
+        -4 => "the disk cannot hold that name",
+        -5 => "the name is too long",
+        -6 => "the disk is full",
+        -7 => "the folder is not empty",
+        -8 => "a folder cannot go into itself",
+        -9 => "jiro keeps that as it is",
+        _ => "the disk gave an error",
+    }
+}
+
+pub fn make_folder(path: &str) -> Result<(), i64> {
+    let p = Value::of(path.as_bytes());
+    change(unsafe { call(MAKE_FOLDER, p.addr(), 0, 0) })
+}
+
+/// Deletes a file, or an empty folder.
+pub fn delete(path: &str) -> Result<(), i64> {
+    let p = Value::of(path.as_bytes());
+    change(unsafe { call(DELETE, p.addr(), 0, 0) })
+}
+
+/// Gives a file or a folder another path on the same disk (a stick is a
+/// disk of its own), never over what is there.
+pub fn rename(from: &str, to: &str) -> Result<(), i64> {
+    let (f, t) = (Value::of(from.as_bytes()), Value::of(to.as_bytes()));
+    change(unsafe { call(RENAME, f.addr(), t.addr(), 0) })
+}
+
+/// Reads at most `n` bytes of a file from `offset` on: fewer at its end,
+/// `None` if it cannot be read.
+pub fn read_at(path: &str, offset: u32, n: usize) -> Option<Vec<u8>> {
+    let p = Value::of(path.as_bytes());
+    let mut buf = Value::zeroed(n);
+    let got = unsafe { call(READ_AT, p.addr(), buf.addr(), offset as u64) };
+    if got > n as u64 {
+        return None;
+    }
+    Some(buf.bytes_mut()[..got as usize].to_vec())
+}
+
+/// Adds `data` at the end of a file, made if it is not there.
+pub fn append(path: &str, data: &[u8]) -> Result<(), i64> {
+    let (p, d) = (Value::of(path.as_bytes()), Value::of(data));
+    change(unsafe { call(APPEND, p.addr(), d.addr(), 0) })
+}
+
+/// Puts `text` in the clipboard. False past 64 KiB, and while the
+/// program's window does not have the keys.
+pub fn clip_set(text: &str) -> bool {
+    let t = Value::of(text.as_bytes());
+    unsafe { call(CLIP_SET, t.addr(), 0, 0) == 0 }
+}
+
+/// The clipboard's text; `None` while the program's window does not have
+/// the keys.
+pub fn clip_get() -> Option<alloc::string::String> {
+    // kiro never holds more than this.
+    let mut buf = Value::zeroed(64 << 10);
+    let n = unsafe { call(CLIP_GET, buf.addr(), 0, 0) };
+    if n > buf.len() as u64 {
+        return None;
+    }
+    core::str::from_utf8(&buf.bytes_mut()[..n as usize]).ok().map(alloc::string::String::from)
+}
+
+/// Starts the program at `path` for the user, on its own: its window comes
+/// in front, it stays when this program ends, and there is nothing to
+/// wait for. Its arguments: `args` (256 bytes at most), as they are, so a
+/// path with spaces stays one. `None` while this program's window does not
+/// have the keys, and if there is no such program.
+pub fn launch(path: &str, args: &str) -> Option<u32> {
+    let (p, a) = (Value::of(path.as_bytes()), Value::of(args.as_bytes()));
+    match unsafe { call(LAUNCH, p.addr(), a.addr(), 0) } {
+        FAIL => None,
+        id => Some(id as u32),
+    }
 }
 
 /// Milliseconds since jiro started.

@@ -1,0 +1,10 @@
+[package]
+name = "jui"
+version = "0.1.0"
+edition = "2021"
+description = "jui: the look and the parts jiro's own apps share (window loop, list, text field, buttons)"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../jrt" }
+tabi = { path = "../tabi" }

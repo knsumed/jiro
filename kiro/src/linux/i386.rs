@@ -171,6 +171,7 @@ pub fn call(n: u32) -> Option<Call> {
         330 => Same(292), // dup3
         331 => Same(293), // pipe2
         340 => Same(302), // prlimit64 (64-bit limits)
+        344 => Same(306), // syncfs
         353 => Same(316), // renameat2
         355 => Same(318), // getrandom
         356 => Same(319), // memfd_create

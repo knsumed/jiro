@@ -18,6 +18,8 @@ use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use kiro::desktop::{self, event, Action, Desktop, Item, Kind, Owner, Window};
 use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
 use kiro::account::{self, Account};
+use kiro::clip::Clip;
+use kiro::jyu::select::{Selection, TEXT_MAX};
 use kiro::keyboard::Key;
 use kiro::install::{self, Refused, State};
 use kiro::installer::{self, Installer};
@@ -55,6 +57,8 @@ const MAX_APPS: usize = desktop::MAX_WINDOWS;
 const FOCUS_MS: u64 = 3000;
 /// The browser, run from the menu.
 const TABI: &str = "/jiro/system/programs/tabi.jx";
+/// The file manager, from the menu, the taskbar and the menu's places.
+const FILES: &str = "/jiro/system/programs/files.jx";
 /// Firefox for jiro, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/jiro/linux/usr/bin/jifox";
 
@@ -159,6 +163,10 @@ struct Ui {
     late_front: desktop::LateFront,
     /// The task `go jifox` started (0: none yet).
     browser: u32,
+    /// The cell of jyu's window the button went down on, and what a drag
+    /// from there chose.
+    pressed: (usize, usize),
+    chosen: Option<Selection>,
 }
 
 /// In .bss: `init` fills it and sets UI_SET.
@@ -169,6 +177,15 @@ static mut CELLS: [u16; WIDTH * HEIGHT] = [0x0F20; WIDTH * HEIGHT];
 static mut SHOWN: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
 static mut CURSOR: (usize, usize) = (0, 0);
 static mut CURSOR_SHOWN: (usize, usize) = (usize::MAX, 0);
+
+/// The clipboard, zeros in .bss.
+static mut CLIP: Clip = Clip::new();
+
+pub fn clip() -> &'static mut Clip {
+    // SAFETY: kiro code is never interrupted by another task, and no one
+    // keeps it across a switch.
+    unsafe { &mut *addr_of_mut!(CLIP) }
+}
 
 fn ui() -> Option<&'static mut Ui> {
     if !UI_SET.load(core::sync::atomic::Ordering::Relaxed) {
@@ -235,6 +252,8 @@ pub fn init(
         text: text_only,
         late_front: desktop::LateFront::default(),
         browser: 0,
+        pressed: (0, 0),
+        chosen: None,
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);
@@ -421,6 +440,10 @@ fn cells_changed(ui: &mut Ui) {
         let last = (first..WIDTH).rev().find(|&c| cells[line + c] != shown[line + c]).unwrap();
         changed = changed.union(cell_rect(row, first, last - first + 1));
         shown[line..line + WIDTH].copy_from_slice(&cells[line..line + WIDTH]);
+        if ui.chosen.is_some_and(|s| (first..=last).any(|c| s.has(row, c))) {
+            // Other text is there now.
+            choose(ui, None);
+        }
     }
     let (cursor, cursor_shown) = unsafe { (*addr_of_mut!(CURSOR), &mut *addr_of_mut!(CURSOR_SHOWN)) };
     if cursor != *cursor_shown {
@@ -515,11 +538,12 @@ fn render(ui: &mut Ui, r: Rect) {
     }
     let assets = &ui.assets;
     let focused = ui.desktop.focused();
+    let chosen = ui.chosen;
     let apps = &ui.apps;
     let me = &*ui;
     draw::draw(&mut back, &ui.desktop, assets, &status, &mut |w, c| {
         if Some(w.id) == me.jyu {
-            jyu_content(c, w, assets, focused == Some(w.id));
+            jyu_content(c, w, assets, focused == Some(w.id), chosen);
         } else if Some(w.id) == me.prefs.win {
             prefs::draw(me, c, w.content());
         } else if let Some(app) = apps.iter().flatten().find(|a| a.win == Some(w.id)) {
@@ -529,7 +553,7 @@ fn render(ui: &mut Ui, r: Rect) {
     });
 }
 
-fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
+fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Option<Selection>) {
     let origin = w.content();
     let clip = c.clip();
     let cells = unsafe { &*addr_of_mut!(CELLS) };
@@ -544,10 +568,13 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
             let (ch, attr) = (v as u8, (v >> 8) as u8);
             let x = origin.x + PAD_X + col as i32 * CELL_W;
             let y = origin.y + PAD_Y + row as i32 * CELL_H;
-            let bg = colour(attr >> 4);
+            let mut bg = colour(attr >> 4);
             let mut fg = colour(attr & 0xF);
             if prompt && col < PROMPT.len() && attr == 0x0F {
                 fg = 0x8f8f8f;
+            }
+            if chosen.is_some_and(|s| s.has(row, col)) {
+                (bg, fg) = (draw::HOVER, draw::BLACK);
             }
             c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
             if (0x21..0x7F).contains(&ch) {
@@ -568,9 +595,29 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool) {
     c.text(origin.right() - 8 - 5 * CELL_W, sy + 3, "80x25", 0x8a8a8a, &a.font);
 }
 
+/// What is chosen in jyu's window is now `s`.
+fn choose(ui: &mut Ui, s: Option<Selection>) {
+    if ui.chosen != s {
+        ui.chosen = s;
+        if let Some(id) = ui.jyu {
+            ui.desktop.content_changed(id, Rect::new(0, 0, JYU_W, JYU_H));
+        }
+    }
+}
+
 fn act(ui: &mut Ui, action: Action) {
     match action {
         Action::None => {}
+        Action::Click { id, x, y } | Action::DragTo { id, x, y } if Some(id) == ui.jyu => {
+            let cell = |v: i32, size: i32, n: usize| ((v / size).max(0) as usize).min(n - 1);
+            let at = (cell(y - PAD_Y, CELL_H, HEIGHT), cell(x - PAD_X, CELL_W, WIDTH));
+            if let Action::Click { .. } = action {
+                ui.pressed = at;
+                choose(ui, None);
+            } else if ui.chosen.is_some() || at != ui.pressed {
+                choose(ui, Some(Selection { from: ui.pressed, to: at }));
+            }
+        }
         Action::Click { id, x, y } | Action::DragTo { id, x, y } if ui.prefs.win == Some(id) => {
             prefs::pointer(ui, x, y, matches!(action, Action::DragTo { .. }));
         }
@@ -647,14 +694,8 @@ fn act(ui: &mut Ui, action: Action) {
             open_jyu(ui);
             type_for_jsh(ui, "go tabi\n");
         }
-        Action::Open(Item::Home) => {
-            open_jyu(ui);
-            type_for_jsh(ui, "cd /jiro/home\nls\n");
-        }
-        Action::Open(Item::System) => {
-            open_jyu(ui);
-            type_for_jsh(ui, "cd /jiro/system\nls\n");
-        }
+        Action::Open(Item::Files | Item::Home) => launch(FILES, "/jiro/home"),
+        Action::Open(Item::System) => launch(FILES, "/jiro/system"),
         Action::Open(Item::Settings) => prefs::open(ui, None),
         Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(_) => {}
@@ -672,6 +713,16 @@ fn act(ui: &mut Ui, action: Action) {
             open_jyu(ui);
             crate::console::program_write("shut down: not supported on this machine\n");
         }
+    }
+}
+
+/// Starts a program from the menu or the taskbar, without jsh: it may be
+/// waiting for another one.
+fn launch(program: &str, args: &str) {
+    if process::launch(program, args).is_none() {
+        crate::console::program_write("desktop: cannot start ");
+        crate::console::program_write(program);
+        crate::console::program_write("\n");
     }
 }
 
@@ -865,6 +916,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let kind = match sched::program_of(task) {
         Some("paint") => Kind::Paint,
         Some("tabi") => Kind::Browser,
+        Some("files") => Kind::Files,
         _ => Kind::App,
     };
     let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
@@ -947,7 +999,11 @@ pub fn shortcut(k: Key) -> bool {
     }
     match (k, &mut ui) {
         (Key::PrintScreen, Some(_)) => shot::take(),
-        (Key::AltTab(n), Some(ui)) if !ui.text => ui.desktop.next_window(n as usize),
+        (Key::AltTab(n), Some(ui)) if !ui.text => {
+            ui.desktop.next_window(n as usize);
+            // Now, not at the next `poll`: keys already waiting are for it.
+            compositor::focus(ui.desktop.focused());
+        }
         (Key::Lock, Some(ui)) => lock(ui),
         (Key::PrintScreen | Key::AltTab(_) | Key::Lock, _) => {}
         (_, Some(ui)) if !ui.text => {
@@ -984,6 +1040,8 @@ fn lock(ui: &mut Ui) {
         login.toggle_session();
     }
     ui.gate = Some(Gate::Login(login, Some(account)));
+    // Not known yet after a start in text mode.
+    ui.desktop.can_lock = true;
     // A button held now is not a click on the login.
     ui.button = true;
     ui.prefs.s.password.done("");
@@ -993,25 +1051,44 @@ fn lock(ui: &mut Ui) {
     crate::serial::write_str("login: locked\n");
 }
 
+/// Task `id`'s window has the keys: only then may the program use the
+/// clipboard or start another one for the user.
+pub fn has_keys(id: u32) -> bool {
+    ui().is_some_and(|ui| {
+        let focused = if ui.gate.is_some() || ui.text { None } else { ui.desktop.focused() };
+        focused.is_some() && app_of_task(ui, id).is_some_and(|a| a.win == focused)
+    })
+}
+
 /// A key typed on the desktop: false if it is jsh's (jyu has the focus, or
 /// there is no desktop), true if it went to the focused program, or
 /// nowhere: jsh, unseen, must not run what is typed at another window.
-/// Ctrl+C always stays with jsh, so the user can stop a program.
+/// Ctrl+C goes to a jiro program (it copies there); from any other window it
+/// stops the program jsh waits for.
 pub fn key(k: Key) -> bool {
     let Some(ui) = ui() else { return false };
     if ui.gate.is_some() {
         gate_key(ui, k);
         return true;
     }
-    if k == Key::CtrlC || ui.text {
+    if ui.text {
         return false;
     }
     let focused = ui.desktop.focused();
     if focused.is_some() && focused == ui.jyu {
-        return false;
+        if k != Key::Copy {
+            return false;
+        }
+        if let Some(s) = ui.chosen {
+            // SAFETY: jyu's cells, only read here.
+            clip().set(s.text(unsafe { &*addr_of_mut!(CELLS) }, &mut [0; TEXT_MAX]));
+        }
+        return true;
     }
-    if let Some(app) = focused.and_then(|id| app_of_window(ui, id)) {
-        app.events.push(event::key(k));
+    match focused.filter(|id| !is_wl(ui, *id)).and_then(|id| app_of_window(ui, id)) {
+        Some(app) => app.events.push(event::key(k)),
+        None if k == Key::CtrlC => return false,
+        None => {}
     }
     true
 }

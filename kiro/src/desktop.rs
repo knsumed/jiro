@@ -123,6 +123,7 @@ pub enum Kind {
     Settings,
     /// tabi, the web browser.
     Browser,
+    Files,
 }
 
 #[derive(Clone, Copy)]
@@ -208,12 +209,12 @@ pub enum Item {
 impl Item {
     /// Not there yet: shown in grey, does nothing.
     pub fn later(self) -> bool {
-        matches!(self, Item::Files | Item::Edit)
+        matches!(self, Item::Edit)
     }
 }
 
 pub const APPS: [(Item, &str, &str); 6] = [
-    (Item::Files, "files", "later"),
+    (Item::Files, "files", "your files"),
     (Item::Jyu, "jyu", "jsh sessions"),
     (Item::Paint, "paint", "draw"),
     (Item::Edit, "edit", "later"),
@@ -333,6 +334,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::App => None,
         Kind::Settings => Some(Item::Settings),
         Kind::Browser => Some(Item::Browser),
+        Kind::Files => Some(Item::Files),
     }
 }
 

@@ -428,12 +428,12 @@ unsafe impl<S: Source> GlobalAlloc for Heap<S> {
     }
 }
 
-#[cfg(not(test))]
+#[cfg(target_os = "none")]
 #[global_allocator]
 static HEAP: Heap<Kiro> = Heap::new(Kiro::new());
 
 /// The program's memory use.
-#[cfg(not(test))]
+#[cfg(target_os = "none")]
 pub fn stats() -> Stats {
     HEAP.stats()
 }

@@ -1,0 +1,10 @@
+[package]
+name = "files"
+version = "0.1.0"
+edition = "2021"
+description = "files: jiro's file manager"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }

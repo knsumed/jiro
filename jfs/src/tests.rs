@@ -738,20 +738,27 @@ fn scan_reads_every_file() {
 // ---- power cuts ----
 
 /// A disk that keeps what is asked of it: sectors written (`Some`) and
-/// flushes (`None`), in order; and counts the reads.
+/// flushes (`None`), in order; and counts the reads. It refuses once `left`
+/// is 0.
 struct Recorder {
     disk: MemDisk,
     log: Vec<Option<(u32, [u8; SECTOR])>>,
     reads: u32,
+    left: usize,
 }
 
 impl Recorder {
     fn new(bytes: Vec<u8>) -> Recorder {
-        Recorder { disk: MemDisk { bytes }, log: Vec::new(), reads: 0 }
+        Recorder { disk: MemDisk { bytes }, log: Vec::new(), reads: 0, left: usize::MAX }
     }
 
     fn flushes(&self) -> usize {
         self.log.iter().filter(|o| o.is_none()).count()
+    }
+
+    fn work(&mut self) -> Result<(), Error> {
+        self.left = self.left.checked_sub(1).ok_or(Error::Io)?;
+        Ok(())
     }
 }
 
@@ -764,10 +771,12 @@ impl Disk for Recorder {
         self.disk.read(lba, buf)
     }
     fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.work()?;
         self.log.push(Some((lba, *buf)));
         self.disk.write(lba, buf)
     }
     fn flush(&mut self) -> Result<(), Error> {
+        self.work()?;
         self.log.push(None);
         Ok(())
     }
@@ -1074,6 +1083,53 @@ fn appends_wait_for_sync() {
     v.disk.log.clear();
     v.delete("/jiro/next").unwrap();
     assert!(matches!(v.disk.log[..], [Some((1, _)), None]));
+}
+
+/// A disk that refuses for a while in the middle of a change: `sync` does
+/// what is left, and until then no sector the table on the disk still names
+/// is written over, whenever power is lost.
+#[test]
+fn a_save_the_disk_refused_is_not_forgotten() {
+    type Change = fn(&mut Volume<Recorder>) -> Result<(), Error>;
+    let saves: [Change; 3] = [
+        |v| v.write("/jiro/doc", &[2; 2000]),
+        |v| v.append("/jiro/doc", &[1; 2000]),
+        |v| v.write("/jiro/new", b"").and(v.replace("/jiro/new", "/jiro/doc")),
+    ];
+    // What takes the sectors `doc` had: a new file, or `log`, growing.
+    let next: [Change; 2] = [|v| v.write("/jiro/other", &[8; 900]), |v| v.append("/jiro/log", &[8; 900])];
+    let mut v = Volume::mount(Recorder::new(fresh(1000).disk.bytes), table()).unwrap();
+    v.write("/jiro/log", &[8; 100]).unwrap();
+    v.write("/jiro/doc", &[1; 1000]).unwrap();
+    v.write("/jiro/end", b"end").unwrap();
+    let base = v.disk.disk.bytes;
+    let (t, scratch) = (table(), table());
+    let mut failed = 0;
+    for save in saves {
+        for change in next {
+            for left in 0..12 {
+                let mut v = Volume::mount(Recorder::new(base.clone()), &mut *t).unwrap();
+                v.disk.left = left;
+                if save(&mut v).is_ok() {
+                    continue;
+                }
+                failed += 1;
+                let size = v.info("/jiro/doc").unwrap().size;
+                assert!(size == 1000 || v.unsynced(), "forgotten");
+                assert!(size == 1000 || v.sync().is_err());
+                v.disk.left = usize::MAX;
+                change(&mut v).unwrap();
+                power_cuts(&base, &v.disk.log, &mut Rnd(1), &mut |bytes| {
+                    let mut w = Volume::mount(MemDisk { bytes }, &mut *scratch).unwrap();
+                    let doc = read_all(&mut w, "/jiro/doc");
+                    assert!([0, 1000, 2000, 3000].contains(&doc.len()) && !doc.contains(&8), "after {left} writes");
+                });
+                v.sync().unwrap();
+                assert_eq!(Volume::mount(MemDisk { bytes: v.disk.disk.bytes }, &mut *scratch).unwrap().info("/jiro/doc").unwrap().size, size);
+            }
+        }
+    }
+    assert!(failed > 20, "{failed}");
 }
 
 /// Two big files that grow in turn: one that must move goes where it can

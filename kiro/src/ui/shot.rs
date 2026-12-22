@@ -33,6 +33,8 @@ fn save(path: &str) -> Result<(), &'static str> {
     let file = Frames::take(n as u64).ok_or("not enough memory")?;
     let out = file.bytes(n);
     bmp::write(back.pixels(), w, out);
+    // The user may have deleted it; if it is there, this does nothing.
+    let _ = disk::files().make_folder(PICTURES);
     disk::files().write(path, out).map_err(|e| match e {
         jfs::Error::DiskFull => "the disk is full",
         _ => "the disk said no",

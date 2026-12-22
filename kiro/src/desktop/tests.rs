@@ -317,8 +317,9 @@ fn menu_rows() {
     assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Paint));
     assert!(!d.menu_open);
     click(&mut d, bx, by, 0);
-    let (x, y) = centre(app_row(0));
-    assert_eq!(click(&mut d, x, y, 0), Action::None, "files is not there yet");
+    let edit = APPS.iter().position(|a| a.0 == Item::Edit).unwrap();
+    let (x, y) = centre(app_row(edit));
+    assert_eq!(click(&mut d, x, y, 0), Action::None, "edit is not there yet");
     assert!(d.menu_open, "a grey row leaves the menu open");
     let (x, y) = centre(place_row(0));
     assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Home));
@@ -525,7 +526,15 @@ mod taskbar_tests {
         let (x, y) = centre(launcher(&d, Slot::App(Item::Paint)));
         assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Paint));
         let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
+        assert_eq!(click(&mut d, x, y, 0), Action::Open(Item::Files));
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Edit)));
         assert_eq!(click(&mut d, x, y, 0), Action::None, "not there yet");
+        // Open, its launcher stands for its window.
+        let f = d.add(Owner::Task(9), Kind::Files, "files", 200, 80).unwrap();
+        assert_eq!(d.slots().as_slice().len(), 6);
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
+        click(&mut d, x, y, 0);
+        assert!(d.get(f).unwrap().minimized);
     }
 
     #[test]
@@ -581,7 +590,7 @@ mod taskbar_tests {
     #[test]
     fn a_click_outside_closes_a_popup() {
         let mut d = full();
-        let (x, y) = centre(launcher(&d, Slot::App(Item::Files)));
+        let (x, y) = centre(launcher(&d, Slot::App(Item::Edit)));
         right_click(&mut d, x, y);
         assert_eq!(d.popup.unwrap().choices(), &[Choice::Unpin], "nothing to open or close");
         assert_eq!(click(&mut d, 600, 300, 0), Action::None);

@@ -10,6 +10,9 @@ use crate::paint::{text_width, Canvas, Rect};
 
 /// Key codes from the window (kiro's, as jrt passes them on).
 pub mod keys {
+    pub const CTRL_C: u32 = 3;
+    pub const CTRL_V: u32 = 22;
+    pub const CTRL_X: u32 = 24;
     pub const BACKSPACE: u32 = 8;
     pub const TAB: u32 = 9;
     pub const ENTER: u32 = 10;
@@ -173,7 +176,7 @@ pub fn fit_left(s: &str, w: i32) -> String {
 }
 
 /// Text cut to `w` pixels, with "…" when it does not fit.
-fn fit(s: &str, w: i32) -> String {
+pub fn fit(s: &str, w: i32) -> String {
     if text_width(s, 1) <= w {
         return String::from(s);
     }

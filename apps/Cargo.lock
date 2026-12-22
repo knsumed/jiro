@@ -3,8 +3,24 @@
 version = 4
 
 [[package]]
+name = "files"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "jui",
+]
+
+[[package]]
 name = "jrt"
 version = "0.1.0"
+
+[[package]]
+name = "jui"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "tabi",
+]
 
 [[package]]
 name = "rhello"

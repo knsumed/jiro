@@ -55,6 +55,11 @@ pub trait Host {
     fn log(&mut self, line: &str);
     /// Shows `text` in the status row now, while a page loads.
     fn status(&mut self, text: &str);
+    /// Puts `text` in the clipboard, and gives what it holds.
+    fn copy(&mut self, _text: &str) {}
+    fn pasted(&mut self) -> String {
+        String::new()
+    }
 }
 
 /// Where tabi keeps its own files.
@@ -997,6 +1002,46 @@ impl Browser {
         Action::Redraw
     }
 
+    /// Ctrl+C, X and V: all the text of the address row or the field with
+    /// the keys, or a page's address.
+    fn clipboard(&mut self, host: &mut dyn Host, k: u32) -> Action {
+        use chrome::keys::*;
+        let address = self.doc().map(|d| d.address.clone()).unwrap_or_default();
+        let (lines, secret) = match self.focus {
+            Focus::Field(n) => match self.doc().map(|d| (d.dom.name(n) == Some("textarea"), d.dom.attr(n, "type"))) {
+                Some((area, t)) => (area, t.is_some_and(|t| t.eq_ignore_ascii_case("password"))),
+                None => (false, false),
+            },
+            _ => (false, false),
+        };
+        let text = match self.focus {
+            Focus::Page if k == CTRL_C => {
+                host.copy(&address);
+                return Action::Nothing;
+            }
+            Focus::Page => return Action::Nothing,
+            Focus::Address => &mut self.typed,
+            Focus::Field(_) => &mut self.field,
+        };
+        if k == CTRL_V {
+            // The page's own address, as a click left it there, makes room.
+            if self.focus == Focus::Address && *text == address {
+                text.clear();
+            }
+            let room = 4000usize.saturating_sub(text.len());
+            let new = host.pasted();
+            let new = &new[..new.floor_char_boundary(room)];
+            text.extend(new.chars().filter(|&c| !c.is_control() || (c == '\n' && lines)));
+        } else if !secret {
+            host.copy(text);
+            if k == CTRL_X {
+                text.clear();
+            }
+        }
+        self.show_field();
+        Action::Redraw
+    }
+
     pub fn key(&mut self, host: &mut dyn Host, k: u32) -> Action {
         use chrome::keys::*;
         if k == CTRL_L {
@@ -1013,6 +1058,9 @@ impl Browser {
             self.leave_field();
             self.focus = Focus::Page;
             return Action::Redraw;
+        }
+        if matches!(k, CTRL_C | CTRL_X | CTRL_V) {
+            return self.clipboard(host, k);
         }
         match self.focus {
             Focus::Address => match k {

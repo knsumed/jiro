@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #define CHECK(c, what) do { if (!(c)) { printf("files: failed: %s (errno %d)\n", what, errno); return 1; } } while (0)
@@ -63,6 +64,10 @@ int main(void) {
     CHECK(f, "fopen beside");
     fprintf(f, "saved\n");
     fclose(f);
+    /* renameat2 with NOREPLACE (mv -n) and EXCHANGE: musl has no function. */
+    CHECK(syscall(SYS_renameat2, AT_FDCWD, "/jiro/home/lx.tmp", AT_FDCWD, p, 1) == -1 && errno == EEXIST, "not over a file");
+    CHECK(syscall(SYS_renameat2, AT_FDCWD, "/jiro/home/lx.tmp", AT_FDCWD, p, 2) == -1 && errno == EINVAL, "no exchange");
+    CHECK(stat(p, &st) == 0 && st.st_size == 27, "still there after both");
     CHECK(rename("/jiro/home/lx.tmp", p) == 0, "rename over a file");
     CHECK(access("/jiro/home/lx.tmp", F_OK) == -1 && errno == ENOENT, "gone after rename over");
     memset(buf, 0, sizeof buf);

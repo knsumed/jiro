@@ -914,3 +914,22 @@ fn any_part_of_a_file_in_pieces() {
         }
     }
 }
+
+#[test]
+fn a_write_that_runs_out_of_time_gives_back_what_it_took() {
+    // Free clusters come one by one between used ones: many commands.
+    let (mut d, l) = empty(8);
+    let mixed = [[0; 4], 0x0FFF_FFFFu32.to_le_bytes()].concat().repeat(64);
+    for k in 1..=4 {
+        d.put(l.fat + k, 0, &mixed);
+        d.put(l.fat + l.fat_size + k, 0, &mixed);
+    }
+    d.put(1, 492, &128u32.to_le_bytes());
+    let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
+    let free = f.free_count();
+    f.disk_mut().renew();
+    f.disk_mut().budget = Some(200);
+    assert_eq!(change(&mut f, Change::Write("big", &data(1 << 20, 3))), Err(Error::Io));
+    f.disk_mut().budget = None;
+    assert_eq!(f.free_count(), free);
+}

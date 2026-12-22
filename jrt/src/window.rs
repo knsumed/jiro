@@ -21,6 +21,12 @@ pub mod key {
     pub const END: u32 = 0x105;
     pub const PAGE_UP: u32 = 0x106;
     pub const PAGE_DOWN: u32 = 0x107;
+
+    /// The code of Ctrl and `letter` (`a` to `z`). Ctrl+H, I and J are
+    /// `BACKSPACE`, `TAB` and `ENTER`: leave them.
+    pub const fn ctrl(letter: char) -> u32 {
+        letter as u32 & 0x1F
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +173,7 @@ mod tests {
         assert_eq!(decode(0), Event::None);
         assert_eq!(decode(1 << 32 | 97), Event::Key('a' as u32));
         assert_eq!(decode(1 << 32 | 0x107), Event::Key(key::PAGE_DOWN));
+        assert_eq!((key::ctrl('a'), key::ctrl('l'), key::ctrl('v')), (1, key::CTRL_L, 22));
         assert_eq!(decode(2 << 32 | 10 << 16 | 20), Event::Click { x: 10, y: 20 });
         assert_eq!(decode(3 << 32), Event::Close);
         assert_eq!(decode(4 << 32 | 1199 << 16 | 719), Event::Drag { x: 1199, y: 719 });

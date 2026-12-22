@@ -540,6 +540,9 @@ pub struct Volume<'t, D: Disk> {
     data_dirty: bool,
     /// Something is not on the disk for sure until `sync`.
     unsynced: bool,
+    /// The disk refused a save: its table may still name sectors that are
+    /// free here.
+    failed: bool,
 }
 
 impl<'t, D: Disk> Volume<'t, D> {
@@ -576,7 +579,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
         disk.write(0, &sb)?;
         t.clear();
-        let mut v = Volume { disk, t, sectors, version: 2, table, data_dirty: false, unsynced: false };
+        let mut v = Volume { disk, t, sectors, version: 2, table, data_dirty: false, unsynced: false, failed: false };
         v.add(Entry::new(Kind::Folder, 0, 0, ROOT).unwrap())?;
         v.save()?;
         Ok(v)
@@ -591,7 +594,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             return Err(Error::NotJfs);
         }
         t.clear();
-        let mut v = Volume { disk, t, sectors, version, table, data_dirty: false, unsynced: false };
+        let mut v = Volume { disk, t, sectors, version, table, data_dirty: false, unsynced: false, failed: false };
         match version {
             1 => v.load_v1()?,
             _ => v.load_v2()?,
@@ -788,12 +791,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// sure (every other change does it at once).
     pub fn sync(&mut self) -> Result<(), Error> {
         if self.unsynced {
-            match self.version {
-                // Its appends save the table at once.
-                1 => self.disk.flush()?,
-                _ => self.save()?,
-            }
-            self.unsynced = false;
+            self.save()?;
         }
         Ok(())
     }
@@ -1033,6 +1031,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             return Err(Error::IsAFolder);
         }
         let new_size = u32::try_from(e.size as u64 + data.len() as u64).map_err(|_| Error::DiskFull)?;
+        self.settle()?;
         let (old_secs, new_secs) = (e.sectors(), sectors_for(new_size));
         let in_place =
             e.start != 0 && !self.t.shared(i) && self.is_free(e.start + old_secs, new_secs - old_secs, i);
@@ -1378,8 +1377,17 @@ impl<'t, D: Disk> Volume<'t, D> {
             })
     }
 
+    /// Before free sectors are written: a save the disk refused is done.
+    fn settle(&mut self) -> Result<(), Error> {
+        if self.failed {
+            self.save()?;
+        }
+        Ok(())
+    }
+
     /// First free run of `n` sectors (0 for an empty file).
-    fn alloc(&self, n: u32) -> Result<u32, Error> {
+    fn alloc(&mut self, n: u32) -> Result<u32, Error> {
+        self.settle()?;
         if n == 0 {
             return Ok(0);
         }
@@ -1454,6 +1462,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// Writes what changed in the table, after the data it names, and
     /// flushes the disk (which may write sectors in any order until then).
     fn save(&mut self) -> Result<(), Error> {
+        (self.unsynced, self.failed) = (true, true);
         if self.data_dirty {
             self.disk.flush()?;
             self.data_dirty = false;
@@ -1463,7 +1472,7 @@ impl<'t, D: Disk> Volume<'t, D> {
             _ => self.save_v2()?,
         }
         self.disk.flush()?;
-        self.unsynced = false;
+        (self.unsynced, self.failed) = (false, false);
         Ok(())
     }
 

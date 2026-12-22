@@ -13,6 +13,7 @@ struct Fake {
     asked: Vec<String>,
     bodies: Vec<String>,
     log: Vec<String>,
+    clip: String,
 }
 
 impl Fake {
@@ -56,6 +57,12 @@ impl Host for Fake {
         self.log.push(line.to_string());
     }
     fn status(&mut self, _: &str) {}
+    fn copy(&mut self, text: &str) {
+        self.clip = text.to_string();
+    }
+    fn pasted(&mut self) -> String {
+        self.clip.clone()
+    }
 }
 
 fn browser() -> Browser {
@@ -208,6 +215,44 @@ fn forms_send_get_and_post() {
     assert_eq!(h.asked.last().unwrap(), "https://f.test/post");
     assert_eq!(h.bodies.last().unwrap(), "who=tabi&go=send");
     assert_eq!(b.doc().unwrap().title, "posted");
+}
+
+#[test]
+fn copy_and_paste() {
+    use chrome::keys::*;
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page("https://f.test/", "<title>f</title><input name=q value=''><input type=password name=p value='hush'><textarea name=t>a</textarea>");
+    h.page("https://g.test/", "<title>g</title>");
+    b.go(&mut h, "f.test");
+    b.key(&mut h, CTRL_C);
+    assert_eq!(h.clip, "https://f.test/", "a page gives its address");
+    // A click on the address row leaves the address there: pasting one
+    // takes its place.
+    let l = b.layout();
+    b.click(&mut h, l.address.x + 200, l.address.y + 5);
+    h.clip = "https://g.test/\n".into();
+    b.key(&mut h, CTRL_V);
+    assert_eq!(b.typed, "https://g.test/");
+    b.key(&mut h, 'x' as u32);
+    b.key(&mut h, CTRL_X);
+    assert_eq!((h.clip.as_str(), b.typed.as_str()), ("https://g.test/x", ""));
+    b.key(&mut h, ESCAPE);
+    let inputs = b.doc().unwrap().dom.elements_named("input");
+    b.control_click(&mut h, inputs[0]);
+    h.clip = "two\nlines".into();
+    b.key(&mut h, CTRL_V);
+    assert_eq!(b.field, "twolines");
+    b.control_click(&mut h, inputs[1]);
+    b.key(&mut h, CTRL_C);
+    assert_eq!(h.clip, "two\nlines", "a password is not copied");
+    let area = b.doc().unwrap().dom.elements_named("textarea")[0];
+    b.control_click(&mut h, area);
+    b.key(&mut h, CTRL_V);
+    assert_eq!(b.field, "atwo\nlines");
+    h.clip = "é".repeat(3000);
+    b.key(&mut h, CTRL_V);
+    assert!(b.field.len() <= 4000);
 }
 
 #[test]

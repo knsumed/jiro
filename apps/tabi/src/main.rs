@@ -96,6 +96,14 @@ impl Host for Jiro {
         out
     }
 
+    fn copy(&mut self, text: &str) {
+        jrt::sys::clip_set(text);
+    }
+
+    fn pasted(&mut self) -> String {
+        jrt::sys::clip_get().unwrap_or_default()
+    }
+
     fn log(&mut self, line: &str) {
         println!("{}", line);
     }

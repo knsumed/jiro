@@ -121,7 +121,16 @@ pub enum SpawnError {
 /// Starts `program` in a new task, child of the current one; it runs when
 /// its turn comes. `background`: jsh reports how it ends.
 pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
-    let (slot, id) = table().spawn(current(), program.name(), background).ok_or(SpawnError::TooMany)?;
+    spawn_under(current(), program, cwd, background)
+}
+
+/// Starts `program` as jsh's own (as `go` does), whoever asks.
+pub fn launch(program: &Program, cwd: &Path) -> Result<u32, SpawnError> {
+    spawn_under(JSH, program, cwd, true)
+}
+
+fn spawn_under(parent: usize, program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
+    let (slot, id) = table().spawn(parent, program.name(), background).ok_or(SpawnError::TooMany)?;
     table().set_started(slot, now_ms());
     let s = &mut slots()[slot];
     match process::load(program, cwd) {

@@ -8,6 +8,8 @@
 //!   (more than kiro's 64 MiB heap: memory must be used again).
 //! - `run rhello https HOST PORT` (or `http`): GET / and the reply's size
 //!   and first line.
+//! - `run rhello guard`: tries what kiro must refuse: jiro's own files, and
+//!   the clipboard and starting programs with no window.
 //! - `run rhello panic`: panics (the message, then exit code 101).
 #![no_std]
 #![no_main]
@@ -34,9 +36,10 @@ fn main(args: &str) -> i64 {
                 1
             }
         },
+        Some("guard") => guard(),
         Some("panic") => panic!("rhello: asked to panic"),
         Some(other) => {
-            println!("rhello: what is {}? (alloc, https HOST PORT, panic)", other);
+            println!("rhello: what is {}? (alloc, https HOST PORT, guard, panic)", other);
             1
         }
     }
@@ -119,6 +122,33 @@ fn alloc_check() -> i64 {
     let st = jrt::heap::stats();
     println!("rhello: {} MiB taken and given back, {} KiB from kiro", total >> 20, st.from_kiro >> 10);
     println!("rhello: alloc ok");
+    0
+}
+
+fn guard() -> i64 {
+    use jrt::sys;
+    let theirs = "/jiro/system/version.txt";
+    let mine = "/jiro/home/guard.txt";
+    let refused = [
+        ("delete", sys::delete(theirs).is_err()),
+        ("delete home", sys::delete("/jiro/home").is_err()),
+        ("rename", sys::rename(theirs, mine).is_err()),
+        ("rename into", sys::append(mine, b"x").is_ok() && sys::rename(mine, "/jiro/system/programs/guard.jx").is_err()),
+        ("folder", sys::make_folder("/jiro/system/../system/guard").is_err()),
+        ("append", sys::append(theirs, b"x").is_err()),
+        ("account", sys::read_at("/jiro/system/account.txt", 0, 16).is_none()),
+        ("clip set", !sys::clip_set("x")),
+        ("clip get", sys::clip_get().is_none()),
+        ("launch", sys::launch("/jiro/system/programs/hello.jx", "").is_none()),
+    ];
+    let _ = sys::delete(mine);
+    for (what, ok) in refused {
+        if !ok {
+            println!("rhello: guard: {} went through", what);
+            return 1;
+        }
+    }
+    println!("rhello: guard ok");
     0
 }
 

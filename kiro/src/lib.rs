@@ -5,6 +5,7 @@ pub mod account;
 pub mod acpi;
 pub mod appearance;
 pub mod bootinfo;
+pub mod clip;
 pub mod clock;
 pub mod crypto;
 pub mod desktop;

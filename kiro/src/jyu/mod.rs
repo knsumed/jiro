@@ -4,3 +4,4 @@
 pub mod complete;
 pub mod history;
 pub mod line;
+pub mod select;

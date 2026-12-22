@@ -362,6 +362,8 @@ impl<S: Sectors> Fat<S> {
     /// Frees the chain from `first`, as far as it goes as a chain, and
     /// `most` clusters at most.
     fn free_chain(&mut self, first: u32, most: u32) -> Result<(), Error> {
+        // Also after a change that failed for its time.
+        self.disk.renew();
         let per = self.per_sector();
         let mut c = first;
         // The FAT sector whose freed entries are not written yet.
@@ -729,7 +731,6 @@ impl<S: Sectors> Fat<S> {
         }
         if let Some((e, ..)) = old {
             if held > 0 {
-                self.disk.renew();
                 self.free_chain(e.cluster, held)?;
             }
         }
@@ -893,7 +894,6 @@ impl<S: Sectors> Fat<S> {
         if held == 0 {
             return Ok(());
         }
-        self.disk.renew();
         self.free_chain(e.cluster, held)
     }
 

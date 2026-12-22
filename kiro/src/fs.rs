@@ -108,6 +108,30 @@ pub fn program_may_write(path: &str) -> bool {
     !matches!(rest, Some(r) if r.is_empty() || r.starts_with('/'))
 }
 
+/// Programs may delete or move any file or folder they may write, but
+/// jiro's own folders and where the sticks are.
+pub fn program_may_remove(path: &str) -> bool {
+    program_may_write(path) && !has_private(path) && !is_jiro_folder(path) && !is_mount(path)
+}
+
+/// What a program gets for a change of the files: 0, or a negative code
+/// (their texts: `error_text` in jrt/src/sys.rs).
+pub fn change_code(r: Result<(), jfs::Error>) -> i64 {
+    use jfs::Error::*;
+    match r {
+        Ok(()) => 0,
+        Err(NotFound | NotAFolder) => -2,
+        Err(Exists) => -3,
+        Err(BadName) => -4,
+        Err(TooLong) => -5,
+        Err(DiskFull | TableFull) => -6,
+        Err(NotEmpty) => -7,
+        Err(IntoItself) => -8,
+        Err(Protected) => -9,
+        Err(_) => -1,
+    }
+}
+
 /// A folder's things for a program (`list`): one line per thing, `name`
 /// or `name/` for a folder, as many whole lines as fit in `buf`; returns
 /// the length all the lines need (past `buf.len()`, the program asks again
@@ -203,6 +227,20 @@ mod tests {
         assert!(program_may_write("/jiro/home/notes.txt"));
         assert!(program_may_write("/jiro/systems.txt"));
         assert!(program_may_write("/jiro/system2/x"));
+    }
+
+    #[test]
+    fn programs_may_not_remove_jiros_folders() {
+        for p in ["/", "/jiro", "/jiro/home", "/jiro/linux", "/jiro/system", "/jiro/system/account.txt", "/jiro/system/a/b",
+            "/jiro/usb", "/jiro/usb/usb0"] {
+            assert!(!program_may_remove(p), "{p}");
+        }
+        for p in ["/jiro/home/a", "/jiro/home/downloads", "/jiro/usb/usb0/a"] {
+            assert!(program_may_remove(p), "{p}");
+        }
+        assert_eq!(change_code(Ok(())), 0);
+        assert_eq!(change_code(Err(jfs::Error::Protected)), -9);
+        assert_eq!(change_code(Err(jfs::Error::Io)), -1);
     }
 
     fn ok(cwd: &Path, path: &str) -> String {

@@ -869,6 +869,8 @@ std::thread_local! {
     static USB: std::cell::RefCell<Option<Usb>> = const { std::cell::RefCell::new(None) };
     static STOP_IN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LOOKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// What a program deletes on the stick, at which look.
+    static GONE_IN: std::cell::Cell<Option<(usize, &'static str)>> = const { std::cell::Cell::new(None) };
 }
 
 fn with_usb<T>(path: &str, f: impl FnOnce(&mut Usb) -> T) -> Option<T> {
@@ -929,6 +931,10 @@ fn on_usb(name: &str) -> Option<Vec<u8>> {
 fn stop_in(n: usize) {
     static PAUSE: fs::Pause = fs::Pause(|| {
         LOOKS.set(LOOKS.get() + 1);
+        if let Some((n, path)) = GONE_IN.get().filter(|g| g.0 == LOOKS.get()) {
+            GONE_IN.set(None);
+            USB.with_borrow_mut(|u| u.as_mut().unwrap().files.remove(path)).unwrap_or_else(|| panic!("no {path} at {n}"));
+        }
         STOP_IN.get() != 0 && LOOKS.get() >= STOP_IN.get()
     });
     fs::set_pause(&PAUSE);
@@ -1015,4 +1021,48 @@ fn ctrl_c_stops_long_commands_and_their_line() {
     stop_in(0);
     assert_eq!(s.out(&["ls many", "ls"]), "c\nbig  many/  notes.txt  welcome.txt\n");
     assert_eq!(s.out(&["rm -r many", "ls"]), "big  notes.txt  welcome.txt\n");
+}
+
+#[test]
+fn a_file_deleted_while_it_is_copied_is_not_made_without_its_start() {
+    let mut s = Sh::new();
+    plug(1 << 20);
+    s.vol.write("/jiro/home/big", &bytes(300_000)).unwrap();
+    stop_in(0);
+    GONE_IN.set(Some((2, "/jiro/usb/usb0/big")));
+    assert_eq!(s.out(&["mv big /jiro/usb/usb0"]), "mv: not found: /jiro/usb/usb0/big\n");
+    assert_eq!(on_usb("big"), None);
+    assert_eq!(s.vol.info("/jiro/home/big").map(|i| i.size), Ok(300_000), "the first one is kept");
+    // Exactly as many bytes as go at a time.
+    s.vol.write("/jiro/home/even", &bytes(2 * COPY)).unwrap();
+    assert_eq!(s.out(&["cp even /jiro/usb/usb0"]), "");
+    assert!(on_usb("even") == Some(bytes(2 * COPY)));
+}
+
+#[test]
+fn a_move_keeps_what_came_since_its_copy() {
+    let mut s = Sh::new();
+    s.out(&["mkdir from", "mkdir from/in", "echo a > from/in/a", "echo b > from/b", "mkdir to", "mkdir to/in", "echo a > to/in/a", "echo b > to/b"]);
+    s.out(&["echo new > from/in/new"]);
+    let path = |p| Path::from_str(p).unwrap();
+    let (from, to) = (path("/jiro/home/from"), path("/jiro/home/to"));
+    assert!(matches!(files::delete_tree(&from, Some(&to), &mut s.vol), Err(files::Failed::Changed(p)) if p == path("/jiro/home/from/in/new")));
+    assert_eq!(s.out(&["cat from/in/new", "echo new > to/in/new"]), "new\n");
+    assert!(files::delete_tree(&from, Some(&to), &mut s.vol).is_ok());
+    assert_eq!(s.out(&["ls"]), "notes.txt  to/  welcome.txt\n");
+}
+
+#[test]
+fn names_that_go_during_a_walk_hide_no_others() {
+    let mut s = Sh::new();
+    s.out(&["mkdir w", "mkdir w/b", "echo x > w/a", "echo x > w/b/x", "echo x > w/c", "echo x > w/d"]);
+    let mut batch = files::Batch::new();
+    let w = Path::from_str("/jiro/home/w").unwrap();
+    batch.fill(&w, None, &mut s.vol).unwrap();
+    assert_eq!((batch.get(0), batch.get(1)), (Some(("a", false)), Some(("b", true))));
+    s.out(&["rm w/a"]);
+    batch.fill(&w, Path::from_str("/jiro/home/w/b").as_ref(), &mut s.vol).unwrap();
+    assert_eq!((batch.get(0), batch.get(1), batch.get(2)), (Some(("c", false)), Some(("d", false)), None));
+    s.out(&["rm -r w/b"]);
+    assert!(matches!(batch.fill(&w, Path::from_str("/jiro/home/w/b").as_ref(), &mut s.vol), Err(files::Failed::Changed(_))));
 }

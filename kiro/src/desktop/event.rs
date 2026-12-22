@@ -26,17 +26,20 @@ pub const RELEASE: u64 = 6;
 pub const MOVE: u64 = 7;
 
 /// The codes keys have for programs: characters as themselves, then
-/// Backspace 8, Tab 9, Enter 10, Ctrl+L 12, Escape 27, Delete 127, and
-/// the keys with no character from 0x100.
+/// Backspace 8, Tab 9, Enter 10, Escape 27, Delete 127, Ctrl and a letter
+/// 1 to 26 (so Ctrl+H, I, J are Backspace, Tab, Enter, as in terminals),
+/// and the keys with no character from 0x100.
 pub fn key_code(k: Key) -> u64 {
     match k {
         Key::Char(c) => c as u64,
         Key::Enter => 10,
         Key::Backspace => 8,
         Key::Tab => 9,
-        Key::CtrlC => 3,
+        Key::CtrlC | Key::Copy => 3,
         Key::CtrlL => 12,
         Key::CtrlD => 4,
+        Key::Paste => 22,
+        Key::Ctrl(c) => c as u64 & 0x1F,
         Key::Escape => 27,
         Key::Delete => 127,
         Key::Up => 0x100,

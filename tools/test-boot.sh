@@ -247,7 +247,7 @@ serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
 serial_has normal "programs: on"
-serial_has normal "disk: 16 MiB, 66 files"
+serial_has normal "disk: 16 MiB, 67 files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (255 at once, 10 ms turns)"
@@ -281,7 +281,6 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img g
   $(mouse 40,780 click shot:g-menu 900,300 click shot:g-closed-menu \
     500,70 down 350,170 up pause1 shot:g-moved \
     803,170 click shot:g-gone 40,780 click 100,462 click pause1 shot:g-back \
-    $(keys "xyz") 40,780 click 60,657 click pause1 shot:g-home \
     $(keys "run winbad") pause1 \
     40,780 click 100,494 click pause3 353,268 click 360,268 down 380,280 up pause1 shot:g-paint \
     501,135 click pause1 shot:g-paint-closed \
@@ -305,9 +304,6 @@ pixel g-gone 400 300 000000 not
 pixel g-gone 150 157 5c4848 not
 pixel g-back 300 57 5c4848
 pixel g-back 400 300 000000
-serial_has graphics "jsh> cd /jiro/home"
-if grep -q "xyzcd" build/graphics.serial; then echo "FAIL [graphics] a desktop command joined a half-typed line"; ok=0
-else echo "PASS [graphics] desktop commands start on a clean line"; fi
 for line in "draw-before -1" "too-small -1" "too-wide -1" "too-high -1" "negative -1" "narrow -1" "jyu-title -1" "ok 0" "second -1" \
   "short -1" "full 0" "event 0" "winbad done"; do
   serial_has graphics "$line"
@@ -365,7 +361,7 @@ cp build/jiro-disk.img build/comfort-disk.img
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/comfort-disk.img boot build/jiro.img comfort $(keys "help" "help") pause1 shot:c-end pgup pause0.5 shot:c-up \
   spc backspace pause0.5 shot:c-key $(mouse 640,300 mon:mouse_move:0:0:1 pause0.5 shot:c-wheel mon:mouse_move:0:0:-1 pause0.5 shot:c-wheel-back \
     302,782 click pause1 shot:c-settings alt-tab pause0.5 shot:c-tab alt-tab pause0.5 shot:c-tab2) \
-  shot:c-screen print pause3 alt-tab $(keys "ls pictures")
+  shot:c-screen print pause3 alt-tab $(keys "ls pictures" "rm -rf pictures") print pause3
 # (the pointer is left of that part of the window)
 same_box c-end c-up 700 100 240 300 not
 same_box c-end c-key 700 100 240 380
@@ -392,6 +388,9 @@ then echo "PASS [comfort] the file is the screen"
 else echo "FAIL [comfort] the file is not the screen"; ok=0; fi
 if grep -A1 "^jsh> ls pictures" build/comfort.serial | grep -qE "screen-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.bmp"; then echo "PASS [comfort] ls shows the picture"
 else echo "FAIL [comfort] ls does not show the picture"; ok=0; fi
+n=$(grep -c "^screenshot: /jiro/home/pictures" build/comfort.serial 2>/dev/null)
+if [ "$n" = 2 ]; then echo "PASS [comfort] saved with its folder deleted too"
+else echo "FAIL [comfort] $n screenshots saved, expected 2"; ok=0; fi
 for f in past comfort; do
   if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
@@ -400,18 +399,18 @@ done
 # content is at 193,148 (320x200). Keys (a, Escape, Page Up, Page Down),
 # a move, a click and its release, a drag, the wheel both ways, then q.
 # Then 200 MiB taken and freed 1 MiB at a time (kiro's heap is 64 MiB), a
-# panic, and a jiro-lang program still runs. The jiro menu's tabi starts
-# tabi.
+# panic, what kiro must refuse, and a jiro-lang program still runs. The
+# jiro menu's tabi starts tabi.
 python3 tools/test-make-jx.py || ok=0
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img rust $(keys "run rhello") pause2 a esc pgup pgdn \
   $(mouse 203,168 pause1 click 208,170 down 213,178 up pause1 mon:mouse_move:0:0:1 pause1 mon:mouse_move:0:0:-1 pause1 \
-    shot:rust-window q pause1 $(keys "run rhello alloc") pause5 $(keys "run rhello panic" "run count") \
+    shot:rust-window q pause1 $(keys "run rhello alloc") pause5 $(keys "run rhello panic" "run rhello guard" "run count") \
     40,780 click 100,558 click pause10 shot:rust-menu)
 serial_has rust "mouse: PS/2 with a wheel"
 for line in "rhello: window 320x200" "rhello: key 97" "rhello: key 27" "rhello: key 262" "rhello: key 263" \
   "rhello: move 10 20" "rhello: click 10 20" "rhello: release 10 20" "rhello: click 15 22" "rhello: drag 20 30" \
-  "rhello: release 20 30" "rhello: wheel -1" "rhello: wheel 1" "rhello: key 113" "rhello: alloc ok" \
+  "rhello: release 20 30" "rhello: wheel -1" "rhello: wheel 1" "rhello: key 113" "rhello: alloc ok" "rhello: guard ok" \
   "panic: rhello: asked to panic at rhello/src/main.rs:" "1 4 9 16 25"; do
   serial_has rust "$line"
 done
@@ -455,6 +454,30 @@ pixel tb-round-popup 640 764 5c4848
 pixel tb-round-popup 150 639 5c4848
 pixel tb-round-popup 94 639 5c4848 not
 pixel tb-round-popup 300 709 2e2020
+
+# files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
+# Then files from the jiro menu: a folder made, a file copied into it and
+# renamed, one deleted, a sound opened, jiro's own folder refused. jsh sees
+# it, and the path files copied is pasted in jyu.
+cp build/jiro-disk.img build/files-app-disk.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/jiro.img files-app \
+  $(mouse 315,116 down 370,116 430,116 up pause1 shot:fa-select ctrl-shift-c e c h o spc x ctrl-shift-v ret \
+    40,780 click 100,430 click pause3 shot:fa-open \
+    ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "-41") pause1 shot:fa-copied \
+    backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
+    c h ret pause2 w e ctrl-c pause1 shot:fa-work \
+    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
+  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /jiro/system" "ls")
+serial_has files-app "xjiro 0.1 - kiro"
+pixel fa-select 340 110 b39a8e
+serial_has files-app "Welcome to jiro 0.1."
+serial_has files-app "notes-41.txt"
+serial_has files-app "play: no sound card"
+serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/  welcome.txt"
+if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrote in /jiro/system"; ok=0
+else echo "PASS [files-app] files cannot write in /jiro/system"; fi
+if grep -q "kiro panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
 
 # settings: the launcher opens the window (content at 190,97, 900x594).
 # The accent goes blue, the wallpaper becomes a picture from
@@ -528,7 +551,7 @@ serial_has uefi "installer: closed"
 serial_has uefi "jiro-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
-serial_has uefi "disk: in memory, 66 files (changes are lost at power off)"
+serial_has uefi "disk: in memory, 67 files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 5c4848
@@ -542,7 +565,7 @@ for how in cd usb; do
   # shellcheck disable=SC2046
   BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
   serial_has "iso-$how" "jiro-boot (UEFI)"
-  serial_has "iso-$how" "disk: in memory, 66 files (changes are lost at power off)"
+  serial_has "iso-$how" "disk: in memory, 67 files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 5c4848
 done
@@ -1456,7 +1479,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
   $(keys "cat /jiro/home/p.txt")
-serial_has partition "disk: 16 MiB, 69 files (partition 2)"
+serial_has partition "disk: 16 MiB, 70 files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
@@ -1557,7 +1580,7 @@ usb_files="-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/usb-file
 cp build/jiro-disk.img build/usb-files.img
 # shellcheck disable=SC2046,SC2086
 BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/jiro.img usb-files $(keys "ls")
-serial_has usb-files "disk: 16 MiB, 66 files, on usb0"
+serial_has usb-files "disk: 16 MiB, 67 files, on usb0"
 serial_has usb-files ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 cp build/jiro-disk.img build/damaged.img
 printf 'z' | dd of=build/damaged.img bs=1 seek=1023 conv=notrunc status=none

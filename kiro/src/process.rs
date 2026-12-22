@@ -48,6 +48,14 @@ pub const SYS_NET_STATUS: u64 = 23;
 pub const SYS_CONNECT_TLS: u64 = 24;
 pub const SYS_WINDOW_SIZE: u64 = 25;
 pub const SYS_LIST: u64 = 26;
+pub const SYS_CLIP_SET: u64 = 27;
+pub const SYS_CLIP_GET: u64 = 28;
+pub const SYS_MAKE_FOLDER: u64 = 29;
+pub const SYS_DELETE: u64 = 30;
+pub const SYS_RENAME: u64 = 31;
+pub const SYS_READ_AT: u64 = 32;
+pub const SYS_APPEND: u64 = 33;
+pub const SYS_LAUNCH: u64 = 34;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 64 << 20;
@@ -481,6 +489,17 @@ fn spawn(s: &Space, name: u64, args: u64) -> Option<u32> {
     sched::spawn(&program, &s.cwd, false).ok()
 }
 
+/// Starts the program at `path` for the user: jsh's, as with `go`, so its
+/// window comes in front and no one has to wait for it.
+pub fn launch(path: &str, args: &str) -> Option<u32> {
+    let home = Path::from_str(fs::HOME)?;
+    let mut program = jsh::find_program(&home, path, disk::files()).ok()?;
+    if !program.set_args(args) {
+        return None;
+    }
+    sched::launch(&program, &home).ok()
+}
+
 /// `sound(b, n)`: queues all of it, waiting while the stream is full.
 fn play(mut data: &[u8]) -> u64 {
     let total = data.len() as u64;
@@ -627,6 +646,51 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 let folder = p.as_str();
                 fs::list_lines(folder, buf, |f| files().list(folder, f)).map_or(FAIL, |n| n as u64)
             }
+            _ => FAIL,
+        },
+        SYS_CLIP_SET => match user_text(s, a1) {
+            Some(text) if ui::has_keys(sched::current_id()) && ui::clip().set(text) => 0,
+            _ => FAIL,
+        },
+        SYS_CLIP_GET => match user_bytes(s, a1) {
+            Some(buf) if ui::has_keys(sched::current_id()) => ui::clip().read(buf) as u64,
+            _ => FAIL,
+        },
+        SYS_MAKE_FOLDER => match user_path(s, a1) {
+            Some(p) if fs::program_may_write(p.as_str()) && !fs::is_mount(p.as_str()) => {
+                fs::change_code(files().make_folder(p.as_str())) as u64
+            }
+            Some(_) => fs::change_code(Err(jfs::Error::Protected)) as u64,
+            None => FAIL,
+        },
+        SYS_DELETE => match user_path(s, a1) {
+            Some(p) if fs::program_may_remove(p.as_str()) => fs::change_code(files().delete(p.as_str())) as u64,
+            Some(_) => fs::change_code(Err(jfs::Error::Protected)) as u64,
+            None => FAIL,
+        },
+        SYS_RENAME => match (user_path(s, a1), user_path(s, a2)) {
+            (Some(from), Some(to)) => {
+                let (from, to) = (from.as_str(), to.as_str());
+                let ok = fs::program_may_remove(from) && fs::program_may_write(to) && !fs::is_mount(to);
+                fs::change_code(if ok { files().rename(from, to) } else { Err(jfs::Error::Protected) }) as u64
+            }
+            _ => FAIL,
+        },
+        SYS_READ_AT => match (user_path(s, a1), user_bytes(s, a2), u32::try_from(a3)) {
+            (Some(p), Some(buf), Ok(at)) if !fs::is_private(p.as_str()) => {
+                files().read(p.as_str(), at, buf).map_or(FAIL, |n| n as u64)
+            }
+            _ => FAIL,
+        },
+        SYS_APPEND => match (user_path(s, a1), user_bytes(s, a2)) {
+            (Some(p), Some(buf)) if fs::program_may_write(p.as_str()) => fs::change_code(files().append(p.as_str(), buf)) as u64,
+            (Some(_), Some(_)) => fs::change_code(Err(jfs::Error::Protected)) as u64,
+            _ => FAIL,
+        },
+        // Only from the window with the keys: a program in the background
+        // cannot bring windows in front of the user's.
+        SYS_LAUNCH => match (user_path(s, a1), user_text(s, a2)) {
+            (Some(p), Some(args)) if ui::has_keys(sched::current_id()) => launch(p.as_str(), args).map_or(FAIL, |id| id as u64),
             _ => FAIL,
         },
         SYS_CONNECT => net_result(match user_text(s, a1) {

@@ -78,7 +78,7 @@ fn hand_over(i: &mut Input, with_newline: bool) {
 /// program that reads the keyboard (jsh keeps the key).
 pub fn key(id: u32, k: Key) -> bool {
     let i = input();
-    if i.owner == 0 || i.owner != id || !i.listening {
+    if i.owner == 0 || i.owner != id || !i.listening || k == Key::Copy {
         return false;
     }
     match k {
@@ -107,6 +107,11 @@ pub fn key(id: u32, k: Key) -> bool {
                 screen.set_position(row, col - 1);
                 screen.write_str(" ");
                 screen.set_position(row, col - 1);
+            }
+        }
+        Key::Paste => {
+            for c in crate::ui::clip().line() {
+                key(id, Key::Char(c));
             }
         }
         Key::Enter => {

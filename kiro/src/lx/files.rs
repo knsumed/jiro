@@ -636,7 +636,11 @@ fn delete_file(p: &Path) -> Result<(), i64> {
     files().delete(p.as_str()).map_err(errno)
 }
 
-pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) -> Result<i64, i64> {
+pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, flags: u32) -> Result<i64, i64> {
+    // Two names cannot change places here (RENAME_EXCHANGE).
+    if flags & !RENAME_NOREPLACE != 0 {
+        return Err(-EINVAL);
+    }
     let from = writable(target_link(s, lx, d1, p1)?)?;
     let to = writable(target_link(s, lx, d2, p2)?)?;
     if from == to {
@@ -656,6 +660,7 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64) ->
     match files().info(to.as_str()) {
         // The same file of a stick, in other letters.
         Ok(_) if same => {}
+        Ok(_) if flags & RENAME_NOREPLACE != 0 => return Err(-EEXIST),
         Ok(i) => {
             let to_folder = i.kind == jfs::Kind::Folder;
             if to_folder && !from_folder {

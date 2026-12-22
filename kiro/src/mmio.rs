@@ -15,8 +15,16 @@ const SPAN: u64 = 0x100_0000;
 static mut NEXT: u64 = MMIO_VIRT;
 
 /// Maps `len` bytes of device memory at `phys`; the kernel address of
-/// `phys`, or None if the window is full or a table cannot be made.
+/// `phys`, or None if the CPU has no such address, the window is full or a
+/// table cannot be made.
 pub fn map(frames: &mut FrameAllocator, phys: u64, len: u64) -> Option<u64> {
+    map_as(frames, phys, len, WRITABLE | NO_CACHE)
+}
+
+fn map_as(frames: &mut FrameAllocator, phys: u64, len: u64, flags: u64) -> Option<u64> {
+    if phys.checked_add(len)? > 1 << arch::phys_bits() {
+        return None;
+    }
     let start = phys & !(PAGE - 1);
     let pages = (phys - start + len).div_ceil(PAGE);
     let next = unsafe { &mut *addr_of_mut!(NEXT) };
@@ -26,7 +34,7 @@ pub fn map(frames: &mut FrameAllocator, phys: u64, len: u64) -> Option<u64> {
     let mut tables = PageTables::from_root(process::kernel_root());
     for k in 0..pages {
         tables
-            .map(&mut process::Identity, frames, *next + k * PAGE, start + k * PAGE, WRITABLE | NO_CACHE)
+            .map(&mut process::Identity, frames, *next + k * PAGE, start + k * PAGE, flags)
             .ok()?;
     }
     let virt = *next + (phys - start);
@@ -34,14 +42,12 @@ pub fn map(frames: &mut FrameAllocator, phys: u64, len: u64) -> Option<u64> {
     Some(virt)
 }
 
-/// `f` on the `len` bytes at `phys`, mapped only for it.
+/// `f` on the `len` bytes at `phys`, mapped only for it. They are memory, so
+/// cached: a megabyte of tables read byte by byte uncached is felt at boot.
 pub fn peek<R>(frames: &mut FrameAllocator, phys: u64, len: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    if len > SPAN || phys.checked_add(len)? > 1 << arch::phys_bits() {
-        return None;
-    }
     let next = unsafe { *addr_of_mut!(NEXT) };
     // SAFETY: mapped just now, `len` bytes from there.
-    let r = map(frames, phys, len).map(|v| f(unsafe { core::slice::from_raw_parts(v as *const u8, len as usize) }));
+    let r = map_as(frames, phys, len, 0).map(|v| f(unsafe { core::slice::from_raw_parts(v as *const u8, len as usize) }));
     let mut tables = PageTables::from_root(process::kernel_root());
     let mut page = next;
     while page < (next + (phys % PAGE + len).div_ceil(PAGE) * PAGE).min(MMIO_VIRT + SPAN) {

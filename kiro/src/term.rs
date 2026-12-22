@@ -222,6 +222,14 @@ impl Jyu {
     }
 
     fn on_key(&mut self, key: Key) {
+        if key == Key::Paste {
+            for c in ui::clip().line() {
+                self.editor.handle(Key::Char(c), self.history);
+            }
+            self.tabs = 0;
+            self.redraw();
+            return;
+        }
         let action = self.editor.handle(key, self.history);
         if action != Action::Complete {
             self.tabs = 0;
@@ -444,7 +452,7 @@ impl Fg {
                 let theirs = crate::compositor::scancode(scancode);
                 match key {
                     _ if theirs => {}
-                    Some(Key::CtrlC) => {
+                    Some(Key::CtrlC) if !ui::key(Key::CtrlC) => {
                         // A Linux program that catches SIGINT gets it; a
                         // second Ctrl+C within 2 s stops it all the same.
                         let now = sched::now_ms();

@@ -75,7 +75,8 @@ macro_rules! println {
     ($($t:tt)*) => { $crate::sys::print_fmt(format_args!("{}\n", format_args!($($t)*))) };
 }
 
-#[cfg(not(test))]
+// Only on jiro: the host tests of programs link the host's own.
+#[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {
     use core::fmt::Write;

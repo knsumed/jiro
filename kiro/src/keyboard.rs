@@ -28,6 +28,12 @@ pub enum Key {
     AltTab(u8),
     /// Super (the logo key) + L: lock the screen.
     Lock,
+    /// Ctrl and any other letter (`a` to `z`).
+    Ctrl(char),
+    /// Ctrl+Shift+C and Ctrl+Shift+V: jyu's copy and paste, where Ctrl+C
+    /// stops a program.
+    Copy,
+    Paste,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -141,10 +147,14 @@ impl Decoder {
         }
         // Ctrl first: Ctrl+C stops a program even with AltGr down.
         if self.ctrl {
+            let shift = self.shift_left || self.shift_right;
             return match plain {
+                'c' if shift => Some(Key::Copy),
+                'v' if shift => Some(Key::Paste),
                 'c' => Some(Key::CtrlC),
                 'l' => Some(Key::CtrlL),
                 'd' => Some(Key::CtrlD),
+                'a'..='z' => Some(Key::Ctrl(plain)),
                 _ => None,
             };
         }
@@ -261,6 +271,19 @@ mod tests {
         assert_eq!(press(&mut d, &[0x38, 0x0F, 0xB8]), vec![Key::AltTab(1)], "counted from Alt again");
         // Super + L, then l alone; the keypad's * is no Print Screen.
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x26, 0xE0, 0xDB, 0x26, 0x37]), vec![Key::Lock, Key::Char('l'), Key::Char('*')]);
+    }
+
+    #[test]
+    fn ctrl_and_the_other_letters() {
+        let mut d = Decoder::new();
+        // Ctrl + s, v, 1, then with Shift + c, v, s.
+        let keys = press(&mut d, &[LCTRL, 0x1F, 0x2F, 0x02, LSHIFT, 0x2E, 0x2F, 0x1F]);
+        assert_eq!(keys, vec![Key::Ctrl('s'), Key::Ctrl('v'), Key::Copy, Key::Paste, Key::Ctrl('s')]);
+        // The letter is the layout's: the key of the US's q types a here.
+        crate::keymap::set_current(crate::keymap::Layout::Fr);
+        let keys = press(&mut Decoder::new(), &[LCTRL, 0x10]);
+        crate::keymap::set_current(crate::keymap::Layout::Us);
+        assert_eq!(keys, vec![Key::Ctrl('a')]);
     }
 
     #[test]

@@ -129,6 +129,8 @@ struct Disk {
     /// Which disk this is, of all plugged in since boot.
     gen: u32,
     slot: u32,
+    /// The root port it is on, or behind.
+    root: u32,
     ep0: Ring,
     dci_in: u32,
     dci_out: u32,
@@ -480,12 +482,14 @@ impl Xhci {
         if self.hot { WAIT_HOT_MS } else { WAIT_MS }
     }
 
-    /// The next event that `want` accepts, for up to about `ms`; others go
-    /// to the keyboards and mice once boot is done.
-    fn wait(&mut self, ms: u32, mut want: impl FnMut(&Trb) -> bool) -> Option<Trb> {
+    /// The next event that `want` accepts, for up to about `ms` (or until
+    /// root port `port` is empty: what was on it may never answer); others
+    /// go to the keyboards and mice once boot is done.
+    fn wait(&mut self, ms: u32, port: Option<u32>, mut want: impl FnMut(&Trb) -> bool) -> Option<Trb> {
         let mut got = None;
         let mut any = false;
         let mut polls = 0;
+        let port = port.map(|n| self.port(n));
         until(ms, || {
             polls += 1;
             while let Some(t) = self.events.next() {
@@ -497,7 +501,7 @@ impl Xhci {
                     any |= self.handle(t, sched::now_ms());
                 }
             }
-            got.is_some()
+            got.is_some() || port.is_some_and(|p| rd(p) & hotplug::CONNECTED == 0)
         });
         if any {
             sched::wake_key();
@@ -511,7 +515,7 @@ impl Xhci {
     fn command(&mut self, trb: Trb) -> Option<Trb> {
         let at = self.commands.push(trb);
         wr(self.db, 0);
-        match self.wait(self.patience(), |t| t.kind() == ring::TYPE_COMMAND_DONE && t.param == at) {
+        match self.wait(self.patience(), None, |t| t.kind() == ring::TYPE_COMMAND_DONE && t.param == at) {
             Some(t) => (t.code() == 1).then_some(t),
             None => {
                 self.abort();
@@ -545,7 +549,7 @@ impl Xhci {
         let status_in = data.is_none() || !into;
         let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
         wr(self.db + 4 * slot as u64, 1);
-        self.wait(self.patience(), |t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)
+        self.wait(self.patience(), None, |t| t.kind() == ring::TYPE_TRANSFER_EVENT && t.param == at)
             .is_some_and(|t| t.code() == 1 || t.code() == 13)
     }
 
@@ -584,6 +588,7 @@ impl Xhci {
         let mut d = Disk {
             gen: 0,
             slot,
+            root: at.root,
             ep0,
             dci_in,
             dci_out,
@@ -646,7 +651,7 @@ impl Xhci {
         wr(self.db + 4 * d.slot as u64, dci);
         // A stall, or fewer bytes than asked, can end it at any of its TRBs.
         let mut part = 0;
-        let t = self.wait(ms, |t| {
+        let t = self.wait(ms, Some(d.root), |t| {
             let k = at.iter().position(|&a| a != 0 && a == t.param);
             part = k.unwrap_or(0) as u32;
             t.kind() == ring::TYPE_TRANSFER_EVENT && k.is_some()
