@@ -677,7 +677,7 @@ impl Desktop {
     }
 
     /// Content `w` x `h`, less if the screen is smaller.
-    fn fit(&self, w: i32, h: i32) -> (i32, i32) {
+    pub fn fit(&self, w: i32, h: i32) -> (i32, i32) {
         let (fit_w, fit_h) = inside(self.work());
         (w.min(fit_w).max(APP_MIN_W), h.min(fit_h).max(APP_MIN_H))
     }
@@ -857,9 +857,10 @@ impl Desktop {
         let slot = self.slot(id)?;
         let (w, h) = self.fit(w, h);
         let old = self.windows[slot].unwrap();
-        // As asked: there, too.
-        let asked = old.asked.filter(|&a| inside(a) == (w, h));
-        let frame = self.clamped(asked.unwrap_or(Rect::new(old.frame.x, old.frame.y, w + 2, h + TITLE_H + 3)));
+        // As asked: there, too, also if it took a slightly other size.
+        let asked = old.asked;
+        let at = asked.unwrap_or(old.frame);
+        let frame = self.clamped(Rect::new(at.x, at.y, w + 2, h + TITLE_H + 3));
         if frame != old.frame {
             self.damage(old.area());
             let new = self.windows[slot].as_mut().unwrap();

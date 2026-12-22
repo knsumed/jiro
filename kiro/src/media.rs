@@ -1,11 +1,11 @@
 //! USB sticks' files, under `/jiro/usb`: each USB disk kiro does
-//! not keep jiro's own files on, with a FAT16 or FAT32 file system, is
+//! not keep jiro's own files on, with a FAT16, FAT32 or exFAT file system, is
 //! `/jiro/usb/usb0`, then `usb1`, ... in the order they are mounted (a name
 //! is never given twice). A stick is looked at when something under
 //! `/jiro/usb` is (never from the timer), and forgotten when it is taken
 //! out.
 
-use kiro::fat::{self, Fat};
+use kiro::fat::{self, Exfat, Fat};
 use kiro::fs::{self, Mounted, MEDIA};
 
 use crate::xhci::{self, UsbDisk, MAX_DISKS};
@@ -51,6 +51,45 @@ impl fat::Sectors for Stick {
     }
 }
 
+/// A stick's file system.
+#[allow(clippy::large_enum_variant)]
+enum Volume {
+    Fat(Fat<Stick>),
+    Exfat(Exfat<Stick>),
+}
+
+/// `$do` on the file system in `$v`, whichever it is.
+macro_rules! on {
+    ($v:expr, $f:ident => $do:expr) => {
+        match $v {
+            Volume::Fat($f) => $do,
+            Volume::Exfat($f) => $do,
+        }
+    };
+}
+
+impl Volume {
+    fn mount(disk: Stick) -> Result<Volume, fat::Error> {
+        match Fat::mount(disk) {
+            Ok(f) => Ok(Volume::Fat(f)),
+            Err((disk, fat::Error::NotFat)) => Exfat::mount(disk).map(Volume::Exfat).map_err(|(_, e)| e),
+            Err((_, e)) => Err(e),
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Volume::Fat(f) if f.kind() == fat::Kind::Fat32 => "FAT32",
+            Volume::Fat(_) => "FAT16",
+            Volume::Exfat(_) => "exFAT",
+        }
+    }
+
+    fn disk(&self) -> &Stick {
+        on!(self, f => f.disk())
+    }
+}
+
 /// Tries to mount a stick that failed to read: it may still be waking up.
 const TRIES: u8 = 3;
 
@@ -58,8 +97,8 @@ const TRIES: u8 = 3;
 enum Place {
     Empty,
     /// Mounted as `usb<n>`.
-    Mounted(Fat<Stick>, u32),
-    /// Looked at, and not FAT (or the disk jiro's files are on, or one
+    Mounted(Volume, u32),
+    /// Looked at, and not FAT nor exFAT (or the disk jiro's files are on, or one
     /// jiro was put on), or still unreadable after `TRIES`.
     Not(UsbDisk),
     /// Unreadable so far: tried that many times.
@@ -125,21 +164,20 @@ fn refresh() {
         *place = match now {
             None => Place::Empty,
             Some(d) if jiro.is_some_and(|j| j.same(&d)) => Place::Not(d),
-            Some(d) => match Fat::mount(Stick(d, xhci::polls())) {
+            Some(d) => match Volume::mount(Stick(d, xhci::polls())) {
                 Ok(f) => {
                     d.keep();
                     // SAFETY: as `places`.
                     let n = unsafe { NEXT };
                     unsafe { NEXT = n.wrapping_add(1) };
-                    let kind = if f.kind() == fat::Kind::Fat32 { "FAT32" } else { "FAT16" };
                     let mut log = crate::serial::Serial;
                     let _ = core::fmt::Write::write_fmt(
                         &mut log,
-                        format_args!("usb: {} is {}, in {}/{}\n", d.name(), kind, MEDIA, Name::new(n).as_str()),
+                        format_args!("usb: {} is {}, in {}/{}\n", d.name(), f.kind(), MEDIA, Name::new(n).as_str()),
                     );
                     Place::Mounted(f, n)
                 }
-                Err((_, fat::Error::Io)) if tried + 1 < TRIES => Place::Again(d, tried + 1),
+                Err(fat::Error::Io) if tried + 1 < TRIES => Place::Again(d, tried + 1),
                 Err(_) => Place::Not(d),
             },
         };
@@ -159,7 +197,7 @@ pub fn forget(disk: &UsbDisk) {
 
 /// The stick named at the start of `rest` ("usb0/..."), and what follows;
 /// its look begins now.
-fn stick(rest: &str) -> Result<(&'static mut Fat<Stick>, &str), jfs::Error> {
+fn stick(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
     let (name, inner) = rest.split_once('/').unwrap_or((rest, ""));
     refresh();
     places()
@@ -169,7 +207,7 @@ fn stick(rest: &str) -> Result<(&'static mut Fat<Stick>, &str), jfs::Error> {
             _ => None,
         })
         .map(|f| {
-            f.disk_mut().1 = xhci::polls();
+            on!(&mut *f, f => f.disk_mut().1 = xhci::polls());
             (f, inner)
         })
         .ok_or(jfs::Error::NotFound)
@@ -210,7 +248,7 @@ fn info(path: &str) -> Option<Result<jfs::Info, jfs::Error>> {
         return Some(Ok(jfs::Info { kind: jfs::Kind::Folder, size: 0 }));
     }
     Some(stick(rest).and_then(|(f, inner)| {
-        let e = f.find(inner).map_err(error)?;
+        let e = on!(f, f => f.find(inner)).map_err(error)?;
         let kind = if e.folder { jfs::Kind::Folder } else { jfs::Kind::File };
         Ok(jfs::Info { kind, size: e.size })
     }))
@@ -227,7 +265,7 @@ fn list(path: &str, out: &mut dyn FnMut(&str, bool)) -> Option<Result<(), jfs::E
         }
         return Some(Ok(()));
     }
-    Some(stick(rest).and_then(|(f, inner)| f.list(inner, &mut |name, folder| out(name, folder)).map_err(error)))
+    Some(stick(rest).and_then(|(f, inner)| on!(f, f => f.list(inner, out)).map_err(error)))
 }
 
 fn read(path: &str, offset: u32, buf: &mut [u8]) -> Option<Result<usize, jfs::Error>> {
@@ -235,7 +273,7 @@ fn read(path: &str, offset: u32, buf: &mut [u8]) -> Option<Result<usize, jfs::Er
     if rest.is_empty() {
         return Some(Err(jfs::Error::IsAFolder));
     }
-    Some(stick(rest).and_then(|(f, inner)| f.read(inner, offset, buf).map_err(error)))
+    Some(stick(rest).and_then(|(f, inner)| on!(f, f => f.read(inner, offset, buf)).map_err(error)))
 }
 
 /// `usb` in `/jiro`, while a stick is there.
@@ -285,8 +323,12 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
     };
     let (f, _) = stick(name)?;
     let t = crate::rtc::now();
-    f.set_time(fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32));
-    let r = f.change(c).map_err(error);
+    let now = fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32);
+    let r = on!(&mut *f, f => {
+        f.set_time(now);
+        f.change(c)
+    })
+    .map_err(error);
     // Out of the stick's cache, so that it can be taken out after. Err if
     // it is gone or stuck: `move` must not delete the first one then.
     r.and(f.disk().0.flush().map_err(|_| jfs::Error::Io))

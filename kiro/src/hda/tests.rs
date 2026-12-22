@@ -157,6 +157,25 @@ fn loops_screens_and_dead_codecs_give_nothing() {
     f.params.insert((210, P_PIN), 1 << 4);
     f.config.insert(210, 0);
     let _ = set_up(&mut f);
+    // Every node an audio group with as many pins, none that leads anywhere.
+    struct Endless(u32);
+    impl Codec for Endless {
+        fn ask(&mut self, node: u8, verb: u32) -> Option<u32> {
+            self.0 += 1;
+            Some(match (verb & 0xFFF00, verb & 0xFF) {
+                (PARAMETER, P_NODES) => 2 << 16 | 253,
+                (PARAMETER, P_GROUP) => 1,
+                (PARAMETER, P_WIDGET) => PIN << 20,
+                (PARAMETER, P_PIN) => 1 << 4,
+                (PARAMETER, P_CONNECTIONS) => 4,
+                (CONNECTION, _) => 0x0102_0304 * (node as u32 | 1),
+                _ => 0,
+            })
+        }
+    }
+    let mut f = Endless(0);
+    assert!(set_up(&mut f).is_none());
+    assert!(f.0 < 20_000, "{} questions", f.0);
     for n in 0..120 {
         let mut f = laptop();
         f.dies_after = Some(n);

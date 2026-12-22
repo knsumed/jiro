@@ -40,15 +40,15 @@ impl<'a> Change<'a> {
     }
 }
 
-const ATTR_FOLDER: u8 = 0x10;
-const ATTR_FILE: u8 = 0x20;
+pub(super) const ATTR_FOLDER: u8 = 0x10;
+pub(super) const ATTR_FILE: u8 = 0x20;
 /// Characters a long name may not hold (and none below a space).
 const NOT_IN_NAMES: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 /// Short names tried for one long name ("NAME~1" to "NAME~99").
 const ALIASES: u32 = 99;
 
 /// Whether FAT can hold `name` as a long name.
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !matches!(name, "." | "..")
         && !name.ends_with(['.', ' '])
@@ -187,11 +187,11 @@ fn long_entries(name: &str, short: &[u8; 11], out: &mut [[u8; 32]; SLOTS_MAX]) -
     parts
 }
 
-fn put16(e: &mut [u8], at: usize, v: u32) {
+pub(super) fn put16(e: &mut [u8], at: usize, v: u32) {
     e[at..at + 2].copy_from_slice(&(v as u16).to_le_bytes());
 }
 
-fn put32(e: &mut [u8], at: usize, v: u32) {
+pub(super) fn put32(e: &mut [u8], at: usize, v: u32) {
     e[at..at + 4].copy_from_slice(&v.to_le_bytes());
 }
 

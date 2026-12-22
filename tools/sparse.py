@@ -6,7 +6,7 @@ in sectors (u32).
   sparse.py pack IMAGE OUT          an image, kept sparse
   sparse.py unpack SPARSE IMAGE     back to a whole image
   sparse.py disk mbr|gpt PART OUT   a disk holding PART at sector 2048, with
-                                    an MBR (type 0x0E) or a GPT (Microsoft
+                                    an MBR (type 0x0E, 0x07 for exFAT) or a GPT (Microsoft
                                     basic data) partition table
 """
 import struct
@@ -43,7 +43,8 @@ def unpack(path, out):
 def mbr(part):
     count = len(part) // SECTOR
     disk = bytearray((START + count) * SECTOR)
-    e = struct.pack("<B3sB3sII", 0, b"\0\0\0", 0x0E, b"\0\0\0", START, count)
+    kind = 0x07 if part[3:11] == b"EXFAT   " else 0x0E
+    e = struct.pack("<B3sB3sII", 0, b"\0\0\0", kind, b"\0\0\0", START, count)
     disk[446:462] = e
     disk[510:512] = b"\x55\xaa"
     disk[START * SECTOR:] = part

@@ -249,14 +249,22 @@ impl Text {
         self.replace(a, b, s);
     }
 
+    /// The rows for a window of `cols` columns.
+    pub fn set_cols(&mut self, cols: usize) {
+        if cols != self.cols {
+            self.cols = cols;
+            self.rows = rows_of(&self.text, cols);
+            self.goal = None;
+        }
+    }
+
     /// A new line that starts with the spaces of this one.
-    pub fn enter(&mut self) {
+    pub fn new_line(&self) -> String {
         let at = self.selected().map_or(self.cursor, |s| s.0);
         let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
         let line = &self.text[start..at];
         let spaces = line.len() - line.trim_start_matches([' ', '\t']).len();
-        let new = alloc::format!("\n{}", &line[..spaces]);
-        self.insert(&new);
+        alloc::format!("\n{}", &line[..spaces])
     }
 
     /// Backspace, or Delete if `ahead`.
@@ -373,7 +381,7 @@ mod tests {
         t.delete(false);
         assert_eq!(t.text, "  let = 1;\nEte");
         t.go(10, false);
-        t.enter();
+        t.insert(&t.new_line());
         assert_eq!(t.text, "  let = 1;\n  \nEte");
         t.delete(true);
         assert_eq!(t.text, "  let = 1;\n  Ete");

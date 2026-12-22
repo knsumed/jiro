@@ -1,6 +1,8 @@
 use super::*;
 use std::collections::BTreeMap;
 
+mod exfat;
+
 /// A disk from a sparse image (tools/sparse.py): sectors not in it read
 /// as zeros.
 #[derive(Clone)]
@@ -370,11 +372,14 @@ fn change(f: &mut Fat<Sparse>, c: Change) -> Result<(), Error> {
 
 /// The volume, from its first sector, as a file the real tools can look at.
 fn dump(f: &Fat<Sparse>, name: &str) -> std::path::PathBuf {
+    dump_from(f.disk(), start(name), name)
+}
+
+/// As `dump`, of the volume from sector `first` of `d`.
+fn dump_from(d: &Sparse, first: u32, name: &str) -> std::path::PathBuf {
     use std::io::{Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
-    let d = f.disk();
-    let first = start(name);
     let path = std::env::temp_dir().join(format!("kiro-fat-{}-{}-{name}.img", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut out = std::fs::File::create(&path).unwrap();
     out.set_len((d.count - first) as u64 * SECTOR as u64).unwrap();

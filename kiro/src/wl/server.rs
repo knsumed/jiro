@@ -728,6 +728,7 @@ impl Client {
                     s.window = 0;
                     s.configured = false;
                     s.acked = false;
+                    s.wanted = (0, 0, false);
                     if win != 0 {
                         host.close(win);
                     }
@@ -1076,6 +1077,7 @@ impl Client {
             t.window = 0;
             t.configured = false;
             t.acked = false;
+            t.wanted = (0, 0, false);
             return;
         }
         let Some(r) = self.root(i) else {

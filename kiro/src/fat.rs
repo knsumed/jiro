@@ -8,8 +8,10 @@
 
 #[cfg(test)]
 mod tests;
+mod exfat;
 mod write;
 
+pub use exfat::Exfat;
 pub use write::{date_time, Change};
 
 pub const SECTOR: usize = 512;
@@ -180,10 +182,11 @@ const BASIC_DATA: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x
 /// GPT entries looked at.
 const GPT_ENTRIES: u32 = 128;
 
-/// Where the file system is on the disk: (first sector, sectors).
-fn find<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR]) -> Result<(u32, u32), Error> {
+/// Where the file system is on the disk: (first sector, sectors). `whole`:
+/// `s0`, the first sector, is its own; `types`: its MBR partition types.
+fn find<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR], whole: bool, types: &[u8]) -> Result<(u32, u32), Error> {
     let count = disk.count();
-    if layout(s0, 0, count).is_ok() {
+    if whole {
         return Ok((0, count));
     }
     if s0[510] != 0x55 || s0[511] != 0xAA {
@@ -196,7 +199,7 @@ fn find<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR]) -> Result<(u32, u32), Error
         if e[4] == 0xEE {
             return gpt(disk);
         }
-        if MBR_FAT.contains(&e[4]) && inside(start as u64, n as u64) {
+        if types.contains(&e[4]) && inside(start as u64, n as u64) {
             return Ok((start, n));
         }
     }
@@ -300,19 +303,25 @@ impl Long {
             return None;
         }
         let end = self.units.iter().position(|&u| u == 0 || u == 0xFFFF).unwrap_or(self.units.len());
-        let mut n = 0;
-        for c in char::decode_utf16(self.units[..end].iter().copied()) {
-            let c = c.unwrap_or('?');
-            let c = if c.is_control() || c == '/' { '?' } else { c };
-            let w = c.len_utf8();
-            if n + w > NAME_MAX {
-                return None;
-            }
-            c.encode_utf8(&mut out[n..]);
-            n += w;
-        }
-        (n > 0).then_some(n)
+        utf8(&self.units[..end], out)
     }
+}
+
+/// A name in UTF-16, in UTF-8 into `out`: its length, if there is one and
+/// it fits.
+fn utf8(units: &[u16], out: &mut [u8; NAME_MAX]) -> Option<usize> {
+    let mut n = 0;
+    for c in char::decode_utf16(units.iter().copied()) {
+        let c = c.unwrap_or('?');
+        let c = if c.is_control() || c == '/' { '?' } else { c };
+        let w = c.len_utf8();
+        if n + w > NAME_MAX {
+            return None;
+        }
+        c.encode_utf8(&mut out[n..]);
+        n += w;
+    }
+    (n > 0).then_some(n)
 }
 
 /// The 8.3 name of `e` ("NAME.EXT"), lowercased where its flags say so.
@@ -385,7 +394,8 @@ impl<S: Sectors> Fat<S> {
         if disk.read(0, &mut s0).is_err() {
             return Err((disk, Error::Io));
         }
-        let found = find(&mut disk, &s0).and_then(|(start, n)| {
+        let count = disk.count();
+        let found = find(&mut disk, &s0, layout(&s0, 0, count).is_ok(), &MBR_FAT).and_then(|(start, n)| {
             let mut s = [0; SECTOR];
             disk.read(start, &mut s).map_err(|_| Error::Io)?;
             layout(&s, start, n)

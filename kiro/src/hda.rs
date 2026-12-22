@@ -150,14 +150,14 @@ struct Search<'a, C: Codec> {
     /// the index and 1.
     set: [u8; 256],
     /// Nodes still looked at, in all: a broken codec must not hold the boot.
-    left: u32,
+    left: &'a mut u32,
 }
 
 impl<C: Codec> Search<'_, C> {
     fn way(&mut self, node: u8, way: &mut Way) -> Option<bool> {
         let kind = widget_kind(parameter(self.c, node, P_WIDGET)?);
-        self.left = self.left.saturating_sub(1);
-        if self.left == 0 || way.n == DEPTH || way.steps[..way.n].iter().any(|s| s.0 == node) {
+        *self.left = self.left.saturating_sub(1);
+        if *self.left == 0 || way.n == DEPTH || way.steps[..way.n].iter().any(|s| s.0 == node) {
             return Some(false);
         }
         let at = way.n;
@@ -229,10 +229,12 @@ impl<C: Codec> Search<'_, C> {
 /// switch with GPIO pins, are left out; add them when a PC needs it.
 pub fn set_up(c: &mut impl Codec) -> Option<Outs> {
     let (from, to) = under(c, 0)?;
+    // For the whole codec, whatever it says it holds.
+    let mut left = 2000;
     for group in from..to {
-        if parameter(c, group, P_GROUP)? & 0xFF == 1 {
+        if left > 0 && parameter(c, group, P_GROUP)? & 0xFF == 1 {
             c.ask(group, POWER)?;
-            if let Some(outs) = set_up_group(c, group) {
+            if let Some(outs) = set_up_group(c, group, &mut left) {
                 return Some(outs);
             }
         }
@@ -240,14 +242,18 @@ pub fn set_up(c: &mut impl Codec) -> Option<Outs> {
     None
 }
 
-fn set_up_group(c: &mut impl Codec, group: u8) -> Option<Outs> {
+fn set_up_group(c: &mut impl Codec, group: u8, left: &mut u32) -> Option<Outs> {
     let mut outs = Outs { all: [None; MAX_PINS], plugged: false };
     let mut n = 0;
     let (from, to) = under(c, group)?;
-    let mut s = Search { c, set: [0; 256], left: 2000 };
+    let mut s = Search { c, set: [0; 256], left };
     // Speakers choose their way first.
     for wanted in [Kind::Speaker, Kind::LineOut, Kind::Headphones] {
         for pin in from..to {
+            if *s.left == 0 {
+                break;
+            }
+            *s.left -= 1;
             let caps = parameter(s.c, pin, P_WIDGET)?;
             // Not a pin, or a digital one.
             if widget_kind(caps) != PIN || caps & 1 << 9 != 0 || n == MAX_PINS {

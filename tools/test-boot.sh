@@ -779,6 +779,32 @@ if [ "$(grep -c "hello from a FAT stick" build/usb-stick.serial)" = 3 ]; then ec
 else echo "FAIL [usb-stick] not read again as usb1, or gone after mv"; ok=0; fi
 if grep -q "kiro panic" build/usb-stick.serial; then echo "FAIL [usb-stick] unexpected panic"; ok=0; fi
 
+# usb-exfat: an exFAT stick (made by mkfs.exfat and exfat-fuse,
+# tools/make-exfat-fixtures.sh), as those over 32 GiB are: read, written,
+# and found sound by fsck.exfat after.
+python3 tools/sparse.py unpack kiro/src/fat/fixtures/exfat.sparse build/exfat.img
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
+  -drive if=none,id=stick,format=raw,file=build/exfat.img" \
+  boot build/jiro.img usb-exfat pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
+  $(keys "cd /jiro/usb/usb0" "ls" "cat hello.txt" "ls photos" "cp /jiro/system/programs/tabi.jx browser.jx" "echo from jiro > note.txt" "add note.txt twice" \
+    "make trip" "mv note.txt trip/a-longer-name-than-before.txt" "cat trip/a-longer-name-than-before.txt" "rm big.bin" "cp -r trip /jiro/home" "ls /jiro/home/trip" "ls") \
+  pause3 shot:usb-exfat pause1 mon:device_del:s1 pause2 $(keys "ls /jiro/usb")
+serial_has usb-exfat "usb: usb0 is exFAT, in /jiro/usb/usb0"
+serial_has usb-exfat "hello from an exFAT stick"
+serial_has usb-exfat "été à Paris.txt"
+serial_has usb-exfat "a-longer-name-than-before.txt"
+if tr -d '\r' <build/usb-exfat.serial | grep -A1 -x "from jiro" | grep -qx "twice"; then echo "PASS [usb-exfat] written and read back"
+else echo "FAIL [usb-exfat] not written"; ok=0; fi
+if tr -d '\r' <build/usb-exfat.serial | grep browser.jx | grep trip/ | grep -vq big.bin; then echo "PASS [usb-exfat] copied, made and deleted"
+else echo "FAIL [usb-exfat] not copied, made or deleted"; ok=0; fi
+serial_has usb-exfat "(empty)"
+if [ -x /usr/sbin/fsck.exfat ]; then
+  if /usr/sbin/fsck.exfat -n build/exfat.img >build/usb-exfat.fsck 2>&1 && grep -q ": clean. directories 3, files 6" build/usb-exfat.fsck; then echo "PASS [usb-exfat] fsck.exfat finds it sound"
+  else echo "FAIL [usb-exfat] fsck.exfat: $(cat build/usb-exfat.fsck)"; ok=0; fi
+fi
+if grep -q "kiro panic" build/usb-exfat.serial; then echo "FAIL [usb-exfat] unexpected panic"; ok=0; fi
+
 # kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
 # "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
 # text. The countdown boots jiro with no key. Safe mode starts no service,

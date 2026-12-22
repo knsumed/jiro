@@ -15,6 +15,8 @@ const HOME: &str = "/jiro/home/";
 const SIZE_MAX: u32 = 2 << 20;
 /// What is not saved is kept this often.
 const KEEP_MS: u64 = 5000;
+/// Kept files of one text, in one place.
+const KEPT_MAX: usize = 9;
 const DOUBLE_MS: u64 = 500;
 /// Left of the text.
 const MARGIN: i32 = 12;
@@ -59,6 +61,9 @@ pub struct Edit<O: Os> {
     kept_at: u64,
     /// The kept file, if there is one.
     kept_in: Option<String>,
+    /// Kept files deleted here: another window may make them again, so this
+    /// one takes other names.
+    gone: Vec<String>,
     top: usize,
     ask: Option<Ask>,
     /// What is typed at Find, Open and SaveAs.
@@ -69,11 +74,14 @@ pub struct Edit<O: Os> {
 }
 
 /// Where what is not saved of `path` may be: beside it, or at home (from a
-/// stick that is full, or from jiro's own folder).
-fn kept_paths(path: &str) -> [String; 2] {
-    let name = path.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("new text");
-    let beside = if path.is_empty() { format!("{HOME}{name}.unsaved") } else { format!("{path}.unsaved") };
-    [beside, format!("{HOME}{name}.unsaved")]
+/// stick that is full, or from jiro's own folder) under its whole path, so
+/// that two files of one name are not taken for each other. Each has a few
+/// names: what another window or an earlier time kept is never written over.
+fn kept_paths(path: &str) -> impl Iterator<Item = String> {
+    let beside = if path.is_empty() { format!("{HOME}new text") } else { String::from(path) };
+    let home = format!("{HOME}{}", path.trim_start_matches('/').replace('/', "_"));
+    let places = if path.is_empty() { Vec::from([beside]) } else { Vec::from([beside, home]) };
+    places.into_iter().flat_map(|p| (1..=KEPT_MAX).map(move |n| if n == 1 { format!("{p}.unsaved") } else { format!("{p}.unsaved{n}") }))
 }
 
 impl<O: Os> Edit<O> {
@@ -90,6 +98,7 @@ impl<O: Os> Edit<O> {
             kept: 0,
             kept_at: 0,
             kept_in: None,
+            gone: Vec::new(),
             top: 0,
             ask: None,
             field: Field::new(""),
@@ -215,12 +224,15 @@ impl<O: Os> Edit<O> {
             }
         }
         self.path = path;
-        self.kept_in = None;
+        // The text this one took the place of was dropped.
+        if let Some(p) = self.kept_in.take() {
+            self.os.delete(&p);
+        }
         self.look_for_kept();
     }
 
     fn look_for_kept(&mut self) {
-        if let Some(p) = kept_paths(&self.path).into_iter().find(|p| self.os.size(p).is_some()) {
+        if let Some(p) = kept_paths(&self.path).find(|p| self.os.size(p).is_some()) {
             self.ask = Some(Ask::Kept(p));
         }
     }
@@ -261,7 +273,12 @@ impl<O: Os> Edit<O> {
     fn keep(&mut self) {
         self.kept_at = self.os.time_ms();
         // Until the question about an older one is answered, that one stays.
-        if self.text.state == self.kept || matches!(self.ask, Some(Ask::Kept(_))) {
+        if matches!(self.ask, Some(Ask::Kept(_))) {
+            return;
+        }
+        // (Another window may have deleted it.)
+        let there = self.kept_in.as_ref().is_none_or(|p| self.os.size(p).is_some());
+        if self.text.state == self.kept && there {
             return;
         }
         if !self.changed() {
@@ -273,9 +290,9 @@ impl<O: Os> Edit<O> {
         }
         let b = self.bytes();
         let old = self.kept_in.clone();
-        let places = old.into_iter().chain(kept_paths(&self.path));
-        for p in places {
-            if self.os.write(&p, &b) {
+        for p in old.iter().cloned().chain(kept_paths(&self.path)) {
+            let mine = old.as_ref() == Some(&p);
+            if (mine || !self.gone.contains(&p) && self.os.size(&p).is_none()) && self.os.write(&p, &b) {
                 self.kept = self.text.state;
                 self.kept_in = Some(p);
                 return;
@@ -290,8 +307,17 @@ impl<O: Os> Edit<O> {
                 self.text.insert(&t);
                 self.text.go(0, false);
                 self.top = 0;
-                self.kept = self.text.state;
-                self.kept_in = Some(from);
+                // Kept again before that file goes: another window may be the
+                // one that keeps it, and makes it again.
+                self.kept_in = None;
+                self.keep();
+                if self.kept_in.is_some() {
+                    self.os.delete(&from);
+                    self.gone.push(from);
+                } else {
+                    self.kept = self.text.state;
+                    self.kept_in = Some(from);
+                }
                 self.say(String::from("this is not saved yet"));
             }
             Err(e) => self.fail(format!("{from}: {e}")),
@@ -324,6 +350,9 @@ impl<O: Os> Edit<O> {
             Act::No => {
                 if let Some(Ask::Kept(p)) = self.ask.take() {
                     self.os.delete(&p);
+                    self.gone.push(p);
+                    // There may be more.
+                    self.look_for_kept();
                 }
             }
             Act::Yes => self.answer(),
@@ -342,12 +371,7 @@ impl<O: Os> Edit<O> {
                 self.show_cursor();
             }
             Ask::Open if self.changed() => self.ask = Some(Ask::Drop(typed)),
-            Ask::Drop(p) => {
-                if let Some(k) = self.kept_in.take() {
-                    self.os.delete(&k);
-                }
-                self.open(&p);
-            }
+            Ask::Drop(p) => self.open(&p),
             Ask::Open => self.open(&typed),
             Ask::SaveAs => {
                 let path = if typed.starts_with('/') { typed } else { format!("{HOME}{typed}") };
@@ -386,7 +410,8 @@ impl<O: Os> Edit<O> {
                         self.act(a);
                     }
                 }
-                // The question about what was not saved comes back.
+                // The question about what was not saved comes back the next
+                // time; what is typed now is kept elsewhere.
                 key::ESCAPE => self.ask = None,
                 _ if self.typing_in_field() => {
                     self.field.key(k);
@@ -420,8 +445,8 @@ impl<O: Os> Edit<O> {
             key::END => self.text.edge(true, shift),
             key::BACKSPACE => self.text.delete(false),
             key::DELETE => self.text.delete(true),
-            key::ENTER => self.text.enter(),
-            key::TAB => self.text.insert("    "),
+            key::ENTER => self.type_in(&self.text.new_line()),
+            key::TAB => self.type_in("    "),
             ALL => self.text.choose_all(),
             COPY | CUT => {
                 let Some((a, b)) = self.text.selected() else { return self.fail(String::from("nothing is selected")) };
@@ -454,7 +479,9 @@ impl<O: Os> Edit<O> {
     }
 
     fn type_in(&mut self, s: &str) {
-        if self.text.text.len() + s.len() > SIZE_MAX as usize {
+        // As the file is: with a \r on each line, if it has them.
+        let size = |t: &str| t.len() + if self.crlf { t.matches('\n').count() } else { 0 };
+        if size(&self.text.text) + size(s) > SIZE_MAX as usize {
             return self.fail(String::from("a text here is 2 MiB at most"));
         }
         self.text.insert(s);
@@ -576,6 +603,8 @@ impl<O: Os> jui::App for Edit<O> {
 
     fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
+        self.text.set_cols(self.cols());
+        self.show_cursor();
     }
 
     fn draw(&mut self, c: &mut Canvas) {
@@ -735,7 +764,9 @@ mod tests {
         e.event(Event::Close);
         let mut e = Edit::new(e.os, NOTES, 860, 600, 0);
         e.keys("\n");
-        assert_eq!((e.text.text.as_str(), e.changed(), e.file(kept)), ("new old", true, Some("new old")));
+        assert_eq!((e.text.text.as_str(), e.changed(), e.file(kept)), ("new old", true, None));
+        let kept = "/jiro/home/notes.txt.unsaved2";
+        assert_eq!(e.file(kept), Some("new old"));
         e.ctrl('s');
         assert_eq!((e.file(NOTES), e.file(kept)), (Some("new old"), None));
         // Kept in time; undone by hand, it goes.
@@ -747,6 +778,76 @@ mod tests {
         e.os.now = 19000;
         e.tick();
         assert_eq!(e.file(kept), None);
+    }
+
+    /// Nothing kept by another window, or before, is ever lost.
+    #[test]
+    fn what_others_kept_stays() {
+        // The question put off, then typing goes on.
+        let kept = "/jiro/home/notes.txt.unsaved";
+        let mut e = open(&[(NOTES, "old"), (kept, "earlier")], NOTES);
+        e.event(Event::Key(key::ESCAPE));
+        e.keys("new ");
+        e.event(Event::Close);
+        assert_eq!((e.file(kept), e.file(&format!("{kept}2"))), (Some("earlier"), Some("new old")));
+        // One after the other is offered; taken back, it is kept elsewhere
+        // before it goes, for a window that still has it.
+        let mut e = Edit::new(e.os, NOTES, 860, 600, 0);
+        e.press(Act::No);
+        assert!(e.ask == Some(Ask::Kept(format!("{kept}2"))));
+        e.press(Act::Yes);
+        assert_eq!((e.text.text.as_str(), e.file(kept), e.file(&format!("{kept}2")), e.file(&format!("{kept}3"))), ("new old", None, None, Some("new old")));
+
+        // Two texts without a name; the second is taken for the first, and
+        // deletes it: the first is kept again.
+        let mut a = open(&[], "");
+        a.keys("A");
+        a.event(Event::Close);
+        let mut b = Edit::new(core::mem::take(&mut a.os), "", 860, 600, 0);
+        b.press(Act::No);
+        b.keys("B");
+        b.event(Event::Close);
+        a.os = b.os;
+        a.event(Event::Close);
+        assert!(["A", "B"].iter().all(|t| a.os.files.values().any(|f| f == t.as_bytes())), "{:?}", a.os.files);
+
+        // The same name in another folder is another file.
+        let e = open(&[("/jiro/home/a", "1"), ("/jiro/home/a.unsaved", "2"), ("/jiro/home/docs/a", "3")], "docs/a");
+        assert!(e.ask.is_none());
+
+        // What is not dropped after all is still kept.
+        let mut e = open(&[(NOTES, "old"), ("/jiro/home/docs/a", "3")], NOTES);
+        e.keys("new ");
+        e.event(Event::Close);
+        e.ctrl('o');
+        e.field = Field::new("docs");
+        e.keys("\n");
+        e.press(Act::Yes);
+        assert_eq!((e.text.text.as_str(), e.file(kept)), ("new old", Some("new old")));
+    }
+
+    #[test]
+    fn long_lines_follow_the_window() {
+        let mut e = open(&[(NOTES, &"word ".repeat(100))], NOTES);
+        let rows = e.text.row_count();
+        e.resize(1700, 900);
+        assert!(e.text.row_count() < rows);
+        e.resize(860, 600);
+        assert_eq!(e.text.row_count(), rows);
+        assert!(e.text.cells(0).all(|c| c.2 + c.3 <= e.cols() + 1));
+    }
+
+    #[test]
+    fn a_text_fits_in_its_file() {
+        let line = "x".repeat(1022) + "\r\n";
+        let mut e = open(&[(NOTES, &line.repeat(2048))], NOTES);
+        e.keys("\n");
+        e.event(Event::Key(key::TAB));
+        assert!(e.message.1 && !e.changed());
+        e.event(Event::Key(key::DELETE));
+        e.event(Event::Key(key::DELETE));
+        e.keys("\n");
+        assert_eq!(e.bytes().len(), SIZE_MAX as usize);
     }
 
     #[test]
@@ -777,7 +878,7 @@ mod tests {
         e.ctrl('s');
         assert!(e.message.1 && e.changed());
         e.event(Event::Close);
-        assert_eq!(e.file("/jiro/home/startup.txt.unsaved"), Some("zs"));
+        assert_eq!(e.file("/jiro/home/jiro_system_startup.txt.unsaved"), Some("zs"));
     }
 
     #[test]

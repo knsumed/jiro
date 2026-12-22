@@ -795,7 +795,6 @@ fn a_window_fills_the_screen_and_comes_back() {
     let Action::Size { id: got, w: fw, h: fh, full: true } = click(&mut d, x, y, 5000) else { panic!() };
     assert!(got == id && fw > 1200 && fh > 700 && d.asked(id) == Some((fw, fh)));
     assert_eq!(d.get(id).unwrap().frame, before, "until its owner follows");
-    // A size of its own meanwhile changes nothing of that but the place.
     assert_eq!(d.resize(id, fw, fh), Some((fw, fh)));
     let f = d.get(id).unwrap().frame;
     assert_eq!((f.x, f.y, f.w), (0, 0, w()));
@@ -804,6 +803,16 @@ fn a_window_fills_the_screen_and_comes_back() {
     assert_eq!(click(&mut d, 300, 10, 9000), Action::None);
     assert_eq!(click(&mut d, 300, 10, 9800), Action::None, "too slow");
     assert_eq!(click(&mut d, 300, 10, 10000), Action::Size { id, w: 400, h: 300, full: false });
+    d.resize(id, 400, 300);
+    assert_eq!(d.get(id).unwrap().frame, before);
+    // One that takes a slightly smaller size goes there too, and comes back.
+    let (x, y) = max(&d);
+    assert_eq!(click(&mut d, x, y, 20000), Action::Size { id, w: fw, h: fh, full: true });
+    d.resize(id, fw - 6, fh - 6);
+    let f = d.get(id).unwrap().frame;
+    assert_eq!((f.x, f.y, f.w), (0, 0, w() - 6));
+    let (x, y) = max(&d);
+    assert_eq!(click(&mut d, x, y, 30000), Action::Size { id, w: 400, h: 300, full: false });
     d.resize(id, 400, 300);
     assert_eq!(d.get(id).unwrap().frame, before);
 }

@@ -161,6 +161,10 @@ tools/test-jl.sh      # the jiro-lang compiler: stage 1 against stage 0, the fix
 
 ![jyu over the whole screen (M44)](docs/m44-full.png)
 
+- **M45** done: **exFAT sticks**, what sticks and memory cards over 32 GiB come with (`kiro/src/fat/exfat.rs`, from scratch): on the whole stick, or in an MBR or GPT partition, read and written like FAT ones in `/jiro/usb`, with names in any alphabet, their capitals taken from the stick's own table. A change marks the stick dirty while it goes on, as Windows and Linux do, writes the data first, and frees what is no longer used last. The tests read images made by the real `mkfs.exfat` and exfat-fuse (`tools/make-exfat-fixtures.sh`), have `fsck.exfat` check what kiro writes, cut every change after each sector and each step, damage the images in 3,000 ways, and use a stick of 1 TiB. A security review of M42 to M44 found no hole; what it found is mended: edit could write over unsaved text kept by another window or an earlier time, `rm -r` of the folder where deleted open files are kept went round and round, a Linux window that did not take the exact size asked lost its buttons, and a maximized one stood still when memory was short. Not yet: files over 4 GiB (they are listed, moved and deleted, not read), a check or repair of a stick, NTFS.
+
+![An exFAT stick read and written in jsh (M45)](docs/m45-exfat.png)
+
 ![jifox: Firefox on jiro's desktop (M20)](docs/m20-jifox.png)
 
 - **kumi**, the boot menu of jiro-boot (`docs/mockups/kumi.html`): jiro, jiro in text mode, in safe mode, a disk check, the firmware's settings (UEFI), reboot, power off (UEFI). See below.

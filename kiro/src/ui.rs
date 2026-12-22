@@ -613,7 +613,7 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
     if focused && row < rows && col < cols {
         let x = origin.x + PAD_X + col as i32 * CELL_W;
         let y = origin.y + PAD_Y + row as i32 * CELL_H;
-        c.fill(Rect::new(x, y + CELL_H - 3, CELL_W + 1, 2), 0xffffff);
+        c.fill(Rect::new(x, y + CELL_H - 3, CELL_W, 2), 0xffffff);
     }
     // The status line.
     let sy = origin.bottom() - STATUS_H;
@@ -860,9 +860,10 @@ pub fn wl_show(win: u32, w: i32, h: i32, layers: &[kiro::wl::server::Layer], mut
     let Some(slot) = ui.apps.iter().position(|a| matches!(a, Some(a) if a.wl && a.win == Some(win))) else { return false };
     let app = ui.apps[slot].as_mut().unwrap();
     if (w, h) != (app.w, app.h) && w > 0 && h > 0 {
-        let Some((w, h)) = ui.desktop.resize(win, w, h) else { return false };
+        let (w, h) = ui.desktop.fit(w, h);
         if (w, h) != (app.w, app.h) {
             let Some((pixels, pages)) = pixels_for(w, h) else { return false };
+            ui.desktop.resize(win, w, h);
             app.free();
             (app.pixels, app.pages, app.w, app.h) = (pixels, pages, w, h);
             dirty = Rect::new(0, 0, w, h);

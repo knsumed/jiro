@@ -614,6 +614,22 @@ fn a_new_window_is_offered_a_size_that_fits() {
 }
 
 #[test]
+fn a_window_made_again_is_not_told_it_fills_the_screen() {
+    let mut s = window_session();
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(BUF), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    let win = s.host.shown.last().unwrap().0;
+    s.c.size(win, 1200, 700, true);
+    s.read();
+    s.take();
+    // Unmapped, then committed again: a first size, and no more than active.
+    s.req(SURF, wl_surface::REQ_ATTACH, &[Arg::Object(0), Arg::Int(0), Arg::Int(0)], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    s.req(SURF, wl_surface::REQ_COMMIT, &[], &[]);
+    assert_eq!(s.has(xdg_toplevel::ID, xdg_toplevel::EV_CONFIGURE).unwrap().arrays, [xdg_toplevel::STATE_ACTIVATED.to_le_bytes()]);
+}
+
+#[test]
 fn a_viewport_shows_part_of_the_buffer() {
     let mut s = window_session();
     let g = s.global(wp_viewporter::ID);

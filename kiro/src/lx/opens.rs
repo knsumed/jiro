@@ -70,7 +70,9 @@ pub static HOLDERS: fs::Holders = fs::Holders { park: |p| park(p).is_some(), ren
 /// keep it (a USB stick, no Linux tree), and for a folder, None.
 pub fn park(path: &Path) -> Option<Path> {
     static mut NUMBER: u32 = 0;
-    if !held(path) || !fs::same_disk(path.as_str(), GONE) {
+    // One kept already goes for good: `rm -r` of the folder they are kept in
+    // would find it again and again.
+    if is_gone(path.as_str()) || !held(path) || !fs::same_disk(path.as_str(), GONE) {
         return None;
     }
     if !matches!(process::files().info(path.as_str()), Ok(i) if i.kind != jfs::Kind::Folder) {
