@@ -2076,6 +2076,53 @@ if grep -qE '^tabi: [1-9][0-9]* files hold "welcome"' build/tabi.serial; then ec
 else echo "FAIL [tabi] jiro search found nothing"; ok=0; fi
 if grep -q "kiro panic\|^panic:" build/tabi.serial; then echo "FAIL [tabi] unexpected panic"; ok=0; fi
 
+# early-keys: keys typed while kiro starts do not leave the keyboard dead
+# (text mode: the desktop's mouse start hides it). A large table, for a
+# long start.
+jfs/target/release/mkjfs --free 40 --table 65535 build/early-disk.img build/root >/dev/null
+# shellcheck disable=SC2046
+BOOT_MENU="ret $(printf 'x %.0s' $(seq 20))" BOOT_DISK=build/early-disk.img boot build/jiro.img early-keys pause5 ret $(keys "version")
+serial_has early-keys "jsh> version"
+
+# flat: Flatpak applications (apps/flat), from the small repository of
+# tests/net/flat over HTTPS: found, installed with the runtime (a delta,
+# and a large file by itself), there after a restart, removed. With
+# Flathub's keys, the same repository is refused.
+t=kiro/src/x509/testdata
+for c in leaf inter; do openssl x509 -inform der -in "$t/$c.der"; done > build/flat-chain.pem
+p_flat=$(free_port)
+python3 tests/net/flat/server.py "$p_flat" build/flat-chain.pem "$t/leaf.key" >/dev/null 2>&1 &
+flat_server=$!
+for keys_of in test flathub; do
+  rm -rf build/flat-root && cp -r build/root build/flat-root
+  cp "$t/root.pem" build/flat-root/jiro/system/certs.pem
+  if [ "$keys_of" = test ]; then sed "s/PORT/$p_flat/" tests/net/flat/test.flatpakrepo
+  else sed "s|^Url=.*|Url=https://10.0.2.2:$p_flat/|" root/jiro/system/flathub.flatpakrepo; fi \
+    > build/flat-root/jiro/system/flathub.flatpakrepo
+  jfs/target/release/mkjfs --free 24 "build/flat-$keys_of.img" build/flat-root >/dev/null
+done
+hello=/jiro/flat/app/org.jiro.Hello
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat $(keys \
+  "run flat find hello" "run flat install org.jiro.Hello") pause10 $(keys "run flat install org.jiro.Hello") pause3
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat-after $(keys \
+  "run flat list" "find $hello" "run flat remove org.jiro.Hello" "find /jiro/flat")
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_DISK=build/flat-flathub.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat-keys $(keys \
+  "run flat install org.jiro.Hello" "ls /jiro") pause3
+kill "$flat_server" 2>/dev/null
+serial_has flat "app/org.jiro.Hello/x86_64/stable: installed"
+serial_has flat "app/org.jiro.Hello/x86_64/stable: up to date"
+serial_has flat-after "org.jiro.Hello  (runtime/org.jiro.Platform/x86_64/25.08)"
+serial_has flat-after "files/bin/hi"
+serial_has flat-after "org.jiro.Hello: removed"
+serial_has flat-after "org.jiro.Platform 25.08: removed, nothing needs it"
+if grep -qx "/jiro/flat/runtime/.*" build/flat-after.serial; then echo "FAIL [flat-after] the runtime left something"; ok=0; fi
+serial_has flat-keys "flat: the repository's signature is not good: nothing was installed"
+if grep -q "kiro panic\|^panic:" build/flat.serial build/flat-after.serial build/flat-keys.serial; then
+  echo "FAIL [flat] unexpected panic"; ok=0; fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

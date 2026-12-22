@@ -19,6 +19,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flat"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "kiro",
+]
+
+[[package]]
 name = "jfs"
 version = "0.1.0"
 

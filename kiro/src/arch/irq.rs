@@ -144,10 +144,36 @@ pub fn push_mouse_byte(b: u8) {
     }
 }
 
+/// Takes a key's byte from the controller; false if it has none (or a
+/// mouse's: that one is dropped).
+fn take_scancode() -> bool {
+    // SAFETY: the PS/2 controller's status, then its data.
+    let status = unsafe { inb(0x64) };
+    if status & 1 == 0 {
+        return false;
+    }
+    let b = unsafe { inb(0x60) };
+    if status & 0x20 == 0 {
+        push_scancode(b);
+    }
+    true
+}
+
+/// Takes what was typed before the interrupts were set up: a byte left in
+/// the controller keeps its line up, and no key would come any more. Call
+/// with interrupts off, after `pic::init`.
+pub fn keys_before() {
+    for _ in 0..QUEUE_SIZE {
+        if !take_scancode() {
+            break;
+        }
+    }
+}
+
 #[no_mangle]
 extern "C" fn kiro_irq_keyboard() {
     // Runs with interrupts off (interrupt gate).
-    push_scancode(unsafe { inb(0x60) });
+    take_scancode();
     pic::eoi();
     crate::sched::wake_key();
 }

@@ -59,6 +59,7 @@ pub const SYS_APPEND: u64 = 33;
 pub const SYS_LAUNCH: u64 = 34;
 pub const SYS_FULL_PATH: u64 = 35;
 pub const SYS_RESIZE: u64 = 36;
+pub const SYS_MAKE_LINK: u64 = 37;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -672,6 +673,11 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             }
             Some(_) => fs::change_code(Err(jfs::Error::Protected)) as u64,
             None => FAIL,
+        },
+        SYS_MAKE_LINK => match (user_path(s, a1), user_bytes(s, a2)) {
+            (Some(p), Some(to)) if fs::program_may_write(p.as_str()) => fs::change_code(files().make_link(p.as_str(), to)) as u64,
+            (Some(_), Some(_)) => fs::change_code(Err(jfs::Error::Protected)) as u64,
+            _ => FAIL,
         },
         SYS_DELETE => match user_path(s, a1) {
             // A Linux program that has it open keeps it.

@@ -1,0 +1,506 @@
+//! A Flatpak repository (OSTree's `archive-z2`), and what is installed
+//! from it in `/jiro/flat`:
+//!
+//! ```text
+//! app/ID/active                  the commit in use, in hex
+//! app/ID/COMMIT/files, metadata  its files (COMMIT: the first 12 digits)
+//! runtime/NAME/BRANCH/...        the same
+//! ```
+//!
+//! Trust: the repository's keys, which come with jiro, sign the summary;
+//! the summary gives each name its commit's SHA-256, the commit its
+//! folders', and a folder its files'. All is checked before it is written.
+
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use jrt::sys::error_text;
+use kiro::image::inflate;
+use kiro::sha256::{digest, Sha256};
+
+use crate::gv::Value;
+use crate::pgp::{self, Key};
+use crate::xz;
+
+pub const FLAT: &str = "/jiro/flat";
+const DAMAGED: &str = "the repository sent something damaged";
+/// The most one download may take, or give once unpacked.
+/// shortcut: a file is held in memory whole, packed and unpacked; past
+/// this, unpack it straight to the disk.
+const MAX: usize = 100 << 20;
+/// The most files and folders in one application or runtime.
+const MAX_THINGS: usize = 200_000;
+/// Bytes written at once: kiro does nothing else meanwhile.
+const CHUNK: usize = 1 << 20;
+
+type Hash = [u8; 32];
+type Done<T> = Result<T, String>;
+
+/// jiro, as flat uses it (the tests have another).
+pub trait Host {
+    /// The file at `path` in the repository; None if it has none.
+    fn get(&mut self, path: &str, max: usize) -> Done<Option<Vec<u8>>>;
+    fn read(&mut self, path: &str) -> Option<Vec<u8>>;
+    /// A folder's things, with a `/` after folders; None if it is not one.
+    fn list(&mut self, folder: &str) -> Option<Vec<String>>;
+    /// Creates or replaces a file, all at once.
+    fn write(&mut self, path: &str, data: &[u8]) -> bool;
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64>;
+    fn make_folder(&mut self, path: &str) -> Result<(), i64>;
+    fn make_link(&mut self, path: &str, to: &str) -> Result<(), i64>;
+    fn delete(&mut self, path: &str) -> Result<(), i64>;
+    fn say(&mut self, line: &str);
+}
+
+/// What a `.flatpakrepo` file says: the address and the keys.
+pub fn remote(text: &str) -> Option<(&str, Vec<Key>)> {
+    let value = |name| text.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
+    let key = value("GPGKey=")?;
+    let mut block = alloc::vec![0; key.len()];
+    let n = kiro::x509::pem::decode(key.as_bytes(), &mut block)?;
+    let keys = pgp::keys(&block[..n]);
+    (!keys.is_empty()).then_some((value("Url=")?, keys))
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn hash(v: Option<Value>) -> Done<Hash> {
+    v.and_then(|v| v.bytes.try_into().ok()).ok_or(DAMAGED.into())
+}
+
+/// The folder a static delta from nothing to `commit` is in.
+fn delta(commit: &Hash) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+_";
+    let mut name = String::from("deltas/");
+    for i in 0..43 {
+        if i == 2 {
+            name.push('/');
+        }
+        let (at, bit) = (i * 6 / 8, i * 6 % 8);
+        let two = (commit[at] as usize) << 8 | commit.get(at + 1).copied().unwrap_or(0) as usize;
+        name.push(DIGITS[two >> (10 - bit) & 63] as char);
+    }
+    name
+}
+
+/// `runtime/NAME/x86_64/BRANCH` and the like as a folder of `/jiro/flat`.
+fn folder(name: &str) -> Option<String> {
+    let mut parts = name.split('/');
+    let (kind, id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+    if arch != "x86_64" || parts.next().is_some() || !valid(id) || !valid(branch) {
+        return None;
+    }
+    match kind {
+        "app" => Some(format!("{FLAT}/app/{id}")),
+        "runtime" => Some(format!("{FLAT}/runtime/{id}/{branch}")),
+        _ => None,
+    }
+}
+
+/// True for a name that is one name of a path too.
+fn valid(id: &str) -> bool {
+    !id.starts_with('.') && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// The runtime an application's metadata names.
+fn runtime_of(metadata: &str) -> Option<String> {
+    metadata.lines().find_map(|l| l.strip_prefix("runtime=")).map(|r| format!("runtime/{}", r.trim()))
+}
+
+/// The summary of what the repository has for x86_64, its signature checked.
+fn summary(host: &mut dyn Host, keys: &[Key]) -> Done<Vec<u8>> {
+    const NONE: &str = "the repository has no signed summary";
+    // Changed between the two downloads, they do not match.
+    for _ in 0..3 {
+        let index = host.get("summary.idx", MAX)?.ok_or(NONE)?;
+        let sigs = host.get("summary.idx.sig", MAX)?.ok_or(NONE)?;
+        let sigs = Value::new("a{sv}", &sigs).get("ostree.gpgsigs", "aay");
+        if !sigs.is_some_and(|s| s.iter().any(|s| pgp::signed(&index, s.bytes, keys))) {
+            continue;
+        }
+        let ours = Value::new("(a{s(ayaaya{sv})}a{sv})", &index)
+            .at(0)
+            .and_then(|all| all.iter().find(|e| e.at(0).and_then(|k| k.str()) == Some("x86_64")))
+            .and_then(|e| e.at(1));
+        let want = hash(ours.and_then(|o| o.at(0)))?;
+        let packed = host.get(&format!("summaries/{}.gz", hex(&want)), MAX)?.ok_or(DAMAGED)?;
+        return gunzip(&packed).filter(|s| digest(s) == want).ok_or(DAMAGED.into());
+    }
+    Err("the repository's signature is not good: nothing was installed".into())
+}
+
+/// Unpacks a gzip file with a plain header.
+fn gunzip(b: &[u8]) -> Option<Vec<u8>> {
+    let size = u32::from_le_bytes(b.get(b.len().checked_sub(4)?..)?.try_into().ok()?) as usize;
+    if !b.starts_with(&[0x1F, 0x8B, 8, 0]) || size > MAX {
+        return None;
+    }
+    inflated(b.get(10..)?, size)
+}
+
+fn inflated(b: &[u8], size: usize) -> Option<Vec<u8>> {
+    let mut out = alloc::vec![0; size];
+    (inflate::deflate(b.iter().copied(), &mut out) == Ok(size)).then_some(out)
+}
+
+/// What the summary has under a name.
+struct Entry<'a> {
+    commit: Hash,
+    /// Bytes to download, about.
+    size: u64,
+    metadata: &'a str,
+}
+
+fn refs(summary: &[u8]) -> impl Iterator<Item = (&str, Value<'_>)> {
+    let all = Value::new("(a(s(taya{sv}))a{sv})", summary).at(0);
+    all.into_iter().flat_map(|a| a.iter()).filter_map(|e| Some((e.at(0)?.str()?, e.at(1)?)))
+}
+
+fn entry<'a>(summary: &'a [u8], name: &str) -> Option<Entry<'a>> {
+    let v = refs(summary).find(|(n, _)| *n == name)?.1;
+    let data = v.at(2)?.get("xa.data", "(tts)")?;
+    Some(Entry { commit: hash(v.at(1)).ok()?, size: data.at(1)?.u64()?.swap_bytes(), metadata: data.at(2)?.str()? })
+}
+
+/// `find`: the applications whose name has `text` in it.
+pub fn find(host: &mut dyn Host, keys: &[Key], text: &str) -> Done<()> {
+    let s = summary(host, keys)?;
+    let text = text.to_ascii_lowercase();
+    let mut none = true;
+    for (name, _) in refs(&s) {
+        let id = name.strip_prefix("app/").and_then(|n| n.strip_suffix("/x86_64/stable"));
+        if let Some(id) = id.filter(|id| id.to_ascii_lowercase().contains(&text)) {
+            host.say(id);
+            none = false;
+        }
+    }
+    if none { Err(format!("no application has '{text}' in its name")) } else { Ok(()) }
+}
+
+/// `install`: an application and its runtime, or their newer versions.
+pub fn install(host: &mut dyn Host, keys: &[Key], id: &str) -> Done<()> {
+    let s = summary(host, keys)?;
+    let name = format!("app/{id}/x86_64/stable");
+    let app = entry(&s, &name).ok_or_else(|| format!("no application is named {id}: try 'run flat find TEXT'"))?;
+    let runtime = runtime_of(app.metadata).ok_or(DAMAGED)?;
+    let its = entry(&s, &runtime).ok_or_else(|| format!("{id} needs {runtime}, which is not there"))?;
+    for (name, e) in [(&runtime, its), (&name, app)] {
+        let folder = folder(name).ok_or(DAMAGED)?;
+        bring(host, name, &folder, &e)?;
+    }
+    Ok(())
+}
+
+/// Puts `name` in `folder`, unless it is there; the version before goes
+/// once the new one is whole.
+fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry) -> Done<()> {
+    let commit = hex(&e.commit);
+    let active = format!("{folder}/active");
+    if host.read(&active).as_deref() == Some(commit.as_bytes()) {
+        host.say(&format!("{name}: up to date"));
+        return Ok(());
+    }
+    host.say(&format!("{name}: {} MB to download", e.size.div_ceil(1_000_000)));
+    let new = format!("{folder}/{}", &commit[..12]);
+    // What a try that was cut left.
+    clear(host, &new)?;
+    let mut b = Bring { host, folder: &new, trees: BTreeMap::new(), files: None, got: 0, size: e.size, said: 0 };
+    let done = b.all(&e.commit).and_then(|()| if host.write(&active, commit.as_bytes()) { Ok(()) } else { Err("the disk is full".into()) });
+    if let Err(e) = done {
+        let _ = clear(host, &new);
+        return Err(e);
+    }
+    for old in host.list(folder).unwrap_or_default() {
+        if old.strip_suffix('/').is_some_and(|o| o != &commit[..12]) {
+            clear(host, &format!("{folder}/{}", old.trim_end_matches('/')))?;
+        }
+    }
+    host.say(&format!("{name}: installed"));
+    Ok(())
+}
+
+/// Deletes a file or a folder and all in it, if it is there.
+fn clear(host: &mut dyn Host, path: &str) -> Done<()> {
+    for name in host.list(path).unwrap_or_default() {
+        clear(host, &format!("{path}/{}", name.trim_end_matches('/')))?;
+    }
+    match host.delete(path) {
+        Ok(()) | Err(-2) => Ok(()),
+        Err(code) => Err(format!("{path}: {}", error_text(code))),
+    }
+}
+
+/// The names in a folder of folders.
+fn folders(host: &mut dyn Host, path: &str) -> Vec<String> {
+    let all = host.list(path).unwrap_or_default();
+    all.iter().filter_map(|n| n.strip_suffix('/')).map(String::from).collect()
+}
+
+/// The runtime of an installed application; None if it is not installed.
+fn installed(host: &mut dyn Host, id: &str) -> Option<String> {
+    let commit = String::from_utf8(host.read(&format!("{FLAT}/app/{id}/active"))?).ok()?;
+    let metadata = host.read(&format!("{FLAT}/app/{id}/{}/metadata", commit.get(..12)?))?;
+    runtime_of(core::str::from_utf8(&metadata).ok()?)
+}
+
+pub fn list(host: &mut dyn Host) {
+    let apps = folders(host, &format!("{FLAT}/app"));
+    let mut none = true;
+    for id in apps {
+        if let Some(runtime) = installed(host, &id) {
+            host.say(&format!("{id}  ({runtime})"));
+            none = false;
+        }
+    }
+    if none {
+        host.say("nothing is installed");
+    }
+}
+
+/// `remove`: an application, and the runtimes no other one needs.
+pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
+    let at = format!("{FLAT}/app/{id}");
+    if !valid(id) || host.list(&at).is_none() {
+        return Err(format!("{id} is not installed"));
+    }
+    clear(host, &at)?;
+    host.say(&format!("{id}: removed"));
+    let apps = folders(host, &format!("{FLAT}/app"));
+    let used: Vec<_> = apps.iter().filter_map(|id| folder(&installed(host, id)?)).collect();
+    let runtimes = format!("{FLAT}/runtime");
+    for name in folders(host, &runtimes) {
+        for branch in folders(host, &format!("{runtimes}/{name}")) {
+            let at = format!("{runtimes}/{name}/{branch}");
+            if !used.contains(&at) {
+                clear(host, &at)?;
+                host.say(&format!("{name} {branch}: removed, nothing needs it"));
+            }
+        }
+        // Refused while a branch is in it.
+        let _ = host.delete(&format!("{runtimes}/{name}"));
+    }
+    Ok(())
+}
+
+/// One download: a commit's files into `folder`.
+struct Bring<'a> {
+    host: &'a mut dyn Host,
+    folder: &'a str,
+    trees: BTreeMap<Hash, Vec<u8>>,
+    /// The files not there yet, and where they go; None before the folders
+    /// are made.
+    files: Option<BTreeMap<Hash, Vec<String>>>,
+    got: u64,
+    size: u64,
+    said: u64,
+}
+
+impl Bring<'_> {
+    fn all(&mut self, commit: &Hash) -> Done<()> {
+        const COMMIT: &str = "(a{sv}aya(say)sstayay)";
+        let delta = delta(commit);
+        // A repository may have no delta: each file is then one download.
+        let head = self.get(&format!("{delta}/superblock"))?.unwrap_or_default();
+        let head = Value::new("(a{sv}tayay(a{sv}aya(say)sstayay)aya(uayttay)a(yaytt))", &head);
+        let mut body = head.at(4).map_or(Vec::new(), |c| c.bytes.to_vec());
+        if digest(&body) != *commit {
+            body = self.object(commit, "commit")?;
+        }
+        let root = hash(Value::new(COMMIT, &body).at(6))?;
+        for (i, part) in head.at(6).into_iter().flat_map(|p| p.iter()).enumerate() {
+            let packed = self.get(&format!("{delta}/{i}"))?.ok_or(DAMAGED)?;
+            let room = part.at(3).and_then(|n| n.u64()).unwrap_or(0) as usize;
+            let part = part.at(4).ok_or(DAMAGED)?.bytes;
+            let data = match packed.split_first().ok_or(DAMAGED)? {
+                (0, b) => b.to_vec(),
+                (b'x', b) => xz::unxz(b, room, MAX).ok_or(DAMAGED)?,
+                _ => return Err(DAMAGED.into()),
+            };
+            drop(packed);
+            self.part(&data, part, &root)?;
+        }
+        self.make_folders(&root)?;
+        // What the delta left out: the large files.
+        while let Some((hash, _)) = self.files.as_ref().and_then(|f| f.first_key_value()) {
+            let hash = *hash;
+            self.packed(&hash)?;
+        }
+        Ok(())
+    }
+
+    fn get(&mut self, path: &str) -> Done<Option<Vec<u8>>> {
+        let b = self.host.get(path, MAX)?;
+        self.got += b.as_ref().map_or(0, |b| b.len() as u64);
+        let part = (self.got * 20).checked_div(self.size).unwrap_or(0).min(20);
+        if part > self.said {
+            self.said = part;
+            self.host.say(&format!("  {} %", part * 5));
+        }
+        Ok(b)
+    }
+
+    /// An object that is stored as it is, its hash checked.
+    fn object(&mut self, hash: &Hash, kind: &str) -> Done<Vec<u8>> {
+        let name = hex(hash);
+        let b = self.get(&format!("objects/{}/{}.{kind}", &name[..2], &name[2..]))?;
+        b.filter(|b| digest(b) == *hash).ok_or(DAMAGED.into())
+    }
+
+    /// Makes the commit's folders, and notes where its files go.
+    fn make_folders(&mut self, root: &Hash) -> Done<()> {
+        if self.files.is_some() {
+            return Ok(());
+        }
+        for (i, _) in self.folder.match_indices('/').skip(2).chain([(self.folder.len(), "")]) {
+            self.folder_at(&self.folder[..i])?;
+        }
+        let mut files = BTreeMap::<_, Vec<_>>::new();
+        let mut todo = alloc::vec![(*root, String::from(self.folder))];
+        let mut things = 0;
+        while let Some((hash_, at)) = todo.pop() {
+            let tree = match self.trees.get(&hash_) {
+                Some(t) => t.clone(),
+                None => self.object(&hash_, "dirtree")?,
+            };
+            let tree = Value::new("(a(say)a(sayay))", &tree);
+            let path = |v: Value| {
+                let name = v.at(0).and_then(|n| n.str()).filter(|n| jfs_name(n)).ok_or(DAMAGED)?;
+                Ok::<_, String>(format!("{at}/{name}"))
+            };
+            let (inside, below) = (tree.at(0).ok_or(DAMAGED)?, tree.at(1).ok_or(DAMAGED)?);
+            things += inside.len() + below.len();
+            if things > MAX_THINGS {
+                return Err("it has too many files".into());
+            }
+            for f in inside.iter() {
+                files.entry(hash(f.at(1))?).or_default().push(path(f)?);
+            }
+            for f in below.iter() {
+                let path = path(f)?;
+                self.folder_at(&path)?;
+                todo.push((hash(f.at(1))?, path));
+            }
+        }
+        self.trees.clear();
+        self.files = Some(files);
+        Ok(())
+    }
+
+    fn folder_at(&mut self, path: &str) -> Done<()> {
+        match self.host.make_folder(path) {
+            Ok(()) | Err(-3) => Ok(()),
+            Err(code) => Err(format!("{path}: {}", error_text(code))),
+        }
+    }
+
+    /// Takes the objects out of a delta's part. What it says is not
+    /// trusted: each object is checked by its hash.
+    fn part(&mut self, data: &[u8], objects: &[u8], root: &Hash) -> Done<()> {
+        let v = Value::new("(a(uuu)aa(ayay)ayay)", data);
+        let (Some(modes), Some(xattrs), Some(data), Some(ops)) = (v.at(0), v.at(1), v.at(2), v.at(3)) else {
+            return Err(DAMAGED.into());
+        };
+        let (data, mut ops) = (data.bytes, ops.bytes);
+        for object in objects.chunks_exact(33) {
+            let hash: Hash = object[1..].try_into().unwrap();
+            // The one operation a delta from nothing has; what another
+            // one makes is downloaded by itself.
+            match ops.split_first() {
+                Some((b'S', rest)) => ops = rest,
+                _ => return Ok(()),
+            }
+            let mut number = || {
+                let n = ops.iter().position(|b| b & 0x80 == 0).filter(|n| *n < 9).ok_or(DAMAGED)? + 1;
+                let v = ops[..n].iter().rev().fold(0, |v, b| v << 7 | (b & 0x7F) as usize);
+                ops = &ops[n..];
+                Ok::<_, String>(v)
+            };
+            // A file's owner and mode come first, then its attributes.
+            let like = if object[0] == 1 { Some((modes.at(number()?), xattrs.at(number()?))) } else { None };
+            let (size, at) = (number()?, number()?);
+            let bytes = at.checked_add(size).and_then(|end| data.get(at..end)).ok_or(DAMAGED)?;
+            match like {
+                Some((mode, xattrs)) => {
+                    self.make_folders(root)?;
+                    let (mode, xattrs) = (mode.ok_or(DAMAGED)?, xattrs.ok_or(DAMAGED)?);
+                    self.file(&hash, mode.bytes, xattrs.bytes, bytes)?;
+                }
+                None if object[0] == 2 && digest(bytes) == hash => {
+                    self.trees.insert(hash, bytes.to_vec());
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Downloads a file by itself: a header with its size, then its
+    /// content, deflated.
+    fn packed(&mut self, hash: &Hash) -> Done<()> {
+        let name = hex(hash);
+        let b = self.get(&format!("objects/{}/{}.filez", &name[..2], &name[2..]))?.ok_or(DAMAGED)?;
+        let n = b.first_chunk().map_or(0, |n| u32::from_be_bytes(*n) as usize);
+        let (Some(head), Some(rest)) = (b.get(8..8 + n), b.get(8 + n..)) else { return Err(DAMAGED.into()) };
+        let v = Value::new("(tuuuusa(ayay))", head);
+        let (Some(size), Some(to), Some(xattrs)) = (v.at(0).and_then(|n| n.u64()), v.at(5).and_then(|s| s.str()), v.at(6))
+        else {
+            return Err(DAMAGED.into());
+        };
+        let size = size.swap_bytes();
+        if size > MAX as u64 {
+            return Err(format!("it has a file of {} MB: too large for flat", size / 1_000_000));
+        }
+        let content = if to.is_empty() { inflated(rest, size as usize).ok_or(DAMAGED)? } else { to.as_bytes().to_vec() };
+        self.file(hash, &head[8..20], xattrs.bytes, &content)
+    }
+
+    /// Checks a file, and writes it everywhere it goes. `ids`: its owner,
+    /// group and mode; `content`: what is in it, or what a link names.
+    fn file(&mut self, hash: &Hash, ids: &[u8], xattrs: &[u8], content: &[u8]) -> Done<()> {
+        let Some(paths) = self.files.as_mut().and_then(|f| f.remove(hash)) else { return Ok(()) };
+        let link = match u32::from_be_bytes(ids[8..12].try_into().unwrap()) & 0o170000 {
+            0o100000 => false,
+            0o120000 => true,
+            _ => return Err(DAMAGED.into()),
+        };
+        let (to, content) = if link { (content, &[][..]) } else { (&[][..], content) };
+        // Its hash is that of a header, (uuuusa(ayay)) after its size, and
+        // the content.
+        let mut head = Vec::from(ids);
+        head.extend_from_slice(&[0; 4]);
+        head.extend_from_slice(to);
+        head.push(0);
+        let end = head.len();
+        head.extend_from_slice(xattrs);
+        let z = if end + xattrs.len() < 0xFF { 1 } else { 2 };
+        head.extend_from_slice(&end.to_le_bytes()[..z]);
+        let mut sha = Sha256::new();
+        sha.update(&(head.len() as u32).to_be_bytes());
+        sha.update(&[0; 4]);
+        sha.update(&head);
+        sha.update(content);
+        if sha.finish() != *hash {
+            return Err(DAMAGED.into());
+        }
+        for path in paths {
+            let done = if link {
+                let to = core::str::from_utf8(to).map_err(|_| DAMAGED)?;
+                self.host.make_link(&path, to)
+            } else {
+                let (first, rest) = content.split_at(content.len().min(CHUNK));
+                self.host.append(&path, first).and_then(|()| rest.chunks(CHUNK).try_for_each(|c| self.host.append(&path, c)))
+            };
+            done.map_err(|code| format!("{path}: {}", error_text(code)))?;
+        }
+        Ok(())
+    }
+}
+
+/// True for a name that names something in its own folder.
+fn jfs_name(n: &str) -> bool {
+    !n.is_empty() && n != "." && n != ".." && !n.contains('/')
+}

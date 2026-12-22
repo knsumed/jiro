@@ -42,6 +42,7 @@ pub const APPEND: u64 = 33;
 pub const LAUNCH: u64 = 34;
 pub const FULL_PATH: u64 = 35;
 pub const RESIZE: u64 = 36;
+pub const MAKE_LINK: u64 = 37;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -246,6 +247,13 @@ pub fn error_text(code: i64) -> &'static str {
 pub fn make_folder(path: &str) -> Result<(), i64> {
     let p = Value::of(path.as_bytes());
     change(unsafe { call(MAKE_FOLDER, p.addr(), 0, 0) })
+}
+
+/// Makes the symbolic link `path`, naming `to` (as it is: Linux programs
+/// follow it, jiro's own see a file).
+pub fn make_link(path: &str, to: &str) -> Result<(), i64> {
+    let (p, t) = (Value::of(path.as_bytes()), Value::of(to.as_bytes()));
+    change(unsafe { call(MAKE_LINK, p.addr(), t.addr(), 0) })
 }
 
 /// Deletes a file, or an empty folder.

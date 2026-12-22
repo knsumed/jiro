@@ -215,6 +215,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::idt::set_handler(IRQ_BASE + 7, spurious_master);
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
     arch::pic::init();
+    arch::irq::keys_before();
     sched::init();
     let sound_card = sound::init(process::frames());
     let has_sound = sound_card.is_some();

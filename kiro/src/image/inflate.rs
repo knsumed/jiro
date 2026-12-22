@@ -123,6 +123,15 @@ pub fn zlib(src: impl Iterator<Item = u8>, out: &mut [u8]) -> Result<usize, Erro
     if cmf & 15 != 8 || cmf >> 4 > 7 || (cmf << 8 | flg) % 31 != 0 || flg & 0x20 != 0 {
         return Err(Error::Damaged);
     }
+    blocks(s, out)
+}
+
+/// Inflates bare deflate blocks (RFC 1951), as `zlib` does.
+pub fn deflate(src: impl Iterator<Item = u8>, out: &mut [u8]) -> Result<usize, Error> {
+    blocks(Bits { src, buf: 0, cnt: 0 }, out)
+}
+
+fn blocks<I: Iterator<Item = u8>>(mut s: Bits<I>, out: &mut [u8]) -> Result<usize, Error> {
     let mut pos = 0;
     loop {
         let last = s.get(1)?;

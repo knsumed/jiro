@@ -1,0 +1,11 @@
+[package]
+name = "flat"
+version = "0.1.0"
+edition = "2021"
+description = "flat: installs Flatpak applications from Flathub"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../../jrt" }
+# Its hashes, RSA, inflate and base64.
+kiro = { path = "../../kiro" }

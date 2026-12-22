@@ -1,0 +1,301 @@
+use std::collections::BTreeMap;
+use std::process::Command;
+
+use crate::repo::{self, Host};
+use crate::{answer, pgp, xz, Answer};
+
+const FLATHUB: &str = include_str!("../../../root/jiro/system/flathub.flatpakrepo");
+
+#[derive(Debug, PartialEq)]
+enum Thing {
+    Folder,
+    File(Vec<u8>),
+    Link(String),
+}
+
+/// A repository in a folder of the host, or at an address, and a disk.
+struct Fake {
+    from: String,
+    disk: BTreeMap<String, Thing>,
+    said: Vec<String>,
+    asked: Vec<String>,
+    /// Changes what is downloaded.
+    spoil: fn(&str, &mut Vec<u8>),
+}
+
+impl Fake {
+    fn new(from: &str) -> Fake {
+        let disk = BTreeMap::from([("/jiro".into(), Thing::Folder)]);
+        Fake { from: from.into(), disk, said: vec![], asked: vec![], spoil: |_, _| () }
+    }
+
+    fn put(&mut self, path: &str, t: Thing) -> Result<(), i64> {
+        let parent = &path[..path.rfind('/').unwrap()];
+        assert_eq!(self.disk.get(parent), Some(&Thing::Folder), "{path}");
+        assert!(path.len() <= 255, "{path}");
+        if self.disk.contains_key(path) {
+            return Err(-3);
+        }
+        self.disk.insert(path.into(), t);
+        Ok(())
+    }
+
+    fn file(&self, end: &str) -> &Thing {
+        self.disk.iter().find(|(p, _)| p.ends_with(end)).unwrap_or_else(|| panic!("no {end}")).1
+    }
+}
+
+impl Host for Fake {
+    fn get(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
+        self.asked.push(path.into());
+        let mut b = if self.from.starts_with("https:") {
+            let out = Command::new("curl").args(["-sSf", "--retry", "5", &format!("{}{path}", self.from)]).output().unwrap();
+            out.status.success().then_some(out.stdout)
+        } else {
+            std::fs::read(format!("{}/{path}", self.from)).ok()
+        };
+        if let Some(b) = &mut b {
+            (self.spoil)(path, b);
+            assert!(b.len() <= max);
+        }
+        Ok(b)
+    }
+
+    fn read(&mut self, path: &str) -> Option<Vec<u8>> {
+        match self.disk.get(path)? {
+            Thing::File(b) => Some(b.clone()),
+            _ => None,
+        }
+    }
+
+    fn list(&mut self, folder: &str) -> Option<Vec<String>> {
+        let Some(Thing::Folder) = self.disk.get(folder) else { return None };
+        let start = format!("{folder}/");
+        let inside = self.disk.range(start.clone()..).take_while(|(p, _)| p.starts_with(&start));
+        Some(
+            inside
+                .filter(|(p, _)| !p[start.len()..].contains('/'))
+                .map(|(p, t)| p[start.len()..].to_string() + if *t == Thing::Folder { "/" } else { "" })
+                .collect(),
+        )
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        self.disk.remove(path);
+        self.put(path, Thing::File(data.to_vec())).is_ok()
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
+        if let Some(Thing::File(b)) = self.disk.get_mut(path) {
+            b.extend_from_slice(data);
+            return Ok(());
+        }
+        self.put(path, Thing::File(data.to_vec()))
+    }
+
+    fn make_folder(&mut self, path: &str) -> Result<(), i64> {
+        self.put(path, Thing::Folder)
+    }
+
+    fn make_link(&mut self, path: &str, to: &str) -> Result<(), i64> {
+        self.put(path, Thing::Link(to.into()))
+    }
+
+    fn delete(&mut self, path: &str) -> Result<(), i64> {
+        match self.list(path) {
+            Some(l) if !l.is_empty() => Err(-7),
+            _ => self.disk.remove(path).map(|_| ()).ok_or(-2),
+        }
+    }
+
+    fn say(&mut self, line: &str) {
+        self.said.push(line.into());
+    }
+}
+
+/// Flathub's own summary, as it was one day.
+#[test]
+fn flathubs_signature_is_good() {
+    let (url, keys) = repo::remote(FLATHUB).unwrap();
+    assert_eq!((url, keys.len()), ("https://dl.flathub.org/repo/", 2));
+    let index = include_bytes!("testdata/summary.idx");
+    let sigs = include_bytes!("testdata/summary.idx.sig");
+    let sigs = crate::gv::Value::new("a{sv}", sigs).get("ostree.gpgsigs", "aay").unwrap();
+    let sig = sigs.at(0).unwrap().bytes;
+    assert!(pgp::signed(index, sig, &keys));
+    assert!(!pgp::signed(&index[1..], sig, &keys));
+    assert!(!pgp::signed(index, sig, &keys[..1]), "the other key signed");
+    assert!(!pgp::signed(index, sig, &[]));
+    for i in 0..sig.len() {
+        let mut bad = sig.to_vec();
+        bad[i] ^= 1;
+        pgp::signed(index, &bad, &keys);
+        assert!(!pgp::signed(index, &sig[..i], &keys));
+    }
+}
+
+/// Random bytes, then text that repeats, packed by xz.
+#[test]
+fn xz_unpacks() {
+    let mut x = 1u32;
+    let mut want: Vec<u8> = (0..200_000)
+        .map(|_| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 24) as u8
+        })
+        .collect();
+    for i in 0..60_000 {
+        want.extend_from_slice(format!("line {} of {}\n", i * 7, i / 3).as_bytes());
+    }
+    for level in ["-0", "-9e", "--lzma2=lc=0,lp=2,pb=1"] {
+        let dir = std::env::temp_dir().join(format!("flat-xz-{}{level}", std::process::id()));
+        std::fs::write(&dir, &want).unwrap();
+        let out = Command::new("xz").args(["-c", "-T1", level]).arg(&dir).output().unwrap();
+        std::fs::remove_file(&dir).unwrap();
+        assert!(out.status.success());
+        let packed = out.stdout;
+        assert!(xz::unxz(&packed, 0, want.len()).unwrap() == want, "{level}");
+        assert!(xz::unxz(&packed, want.len(), want.len() - 1).is_none());
+        for cut in (0..packed.len() - 64).step_by(5003) {
+            assert!(xz::unxz(&packed[..cut], 0, want.len()).is_none());
+        }
+        for i in (0..packed.len()).step_by(4999) {
+            let mut bad = packed.clone();
+            bad[i] ^= 0x55;
+            let _ = xz::unxz(&bad, 0, want.len());
+        }
+    }
+}
+
+#[test]
+fn answers_are_read() {
+    let a = |t: &str| answer(t.replace('\n', "\r\n").as_bytes());
+    assert_eq!(a("HTTP/1.1 200 OK\nContent-Length: 12"), Some(Answer { status: 200, size: 12, keep: true }));
+    assert_eq!(a("HTTP/1.1 404 No\ncontent-length:0\nConnection: Close"), Some(Answer { status: 404, size: 0, keep: false }));
+    assert_eq!(a("HTTP/1.0 200 OK\ncontent-length: 1").unwrap().keep, false);
+    assert_eq!(a("HTTP/1.1 200 OK\nTransfer-Encoding: chunked"), None);
+    assert_eq!(a("HTTP/1.1 200 OK\ncontent-length: -1"), None);
+    assert_eq!(a("hello"), None);
+}
+
+const REPO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/net/flat");
+
+fn mini() -> (Fake, Vec<pgp::Key>) {
+    let text = std::fs::read_to_string(format!("{REPO}/test.flatpakrepo")).unwrap();
+    (Fake::new(&format!("{REPO}/repo")), repo::remote(&text).unwrap().1)
+}
+
+/// The repository of tests/net/flat (tools/make-flat-repo.sh).
+#[test]
+fn installs_and_removes() {
+    let (mut h, keys) = mini();
+    repo::find(&mut h, &keys, "HELLO").unwrap();
+    assert_eq!(h.said, ["org.jiro.Hello"]);
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    assert_eq!(*h.file("/files/bin/hello"), Thing::File(b"#!/bin/sh\necho hello from a flatpak\n".to_vec()));
+    assert_eq!(*h.file("/files/bin/hi"), Thing::Link("hello".into()));
+    assert_eq!(h.file("/files/share/one"), h.file("/files/share/two"));
+    assert_eq!(*h.file("/files/share/empty"), Thing::File(vec![]));
+    let Thing::File(big) = h.file("25.08/active") else { panic!() };
+    assert_eq!(big.len(), 64);
+    // The large file is not in the delta.
+    let Thing::File(big) = h.file("/files/lib/big") else { panic!() };
+    assert_eq!(big.len(), 5 << 20);
+    assert!(h.asked.iter().any(|a| a.ends_with(".filez")));
+    // Again: nothing to do.
+    let n = h.disk.len();
+    h.said.clear();
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    assert!(h.said.iter().all(|s| s.ends_with("up to date")) && h.disk.len() == n);
+    h.said.clear();
+    repo::list(&mut h);
+    assert_eq!(h.said, ["org.jiro.Hello  (runtime/org.jiro.Platform/x86_64/25.08)"]);
+    // An older version goes, and what a cut try left.
+    h.write("/jiro/flat/app/org.jiro.Hello/active", b"0123456789abcdef");
+    h.make_folder("/jiro/flat/app/org.jiro.Hello/0123456789ab").unwrap();
+    h.write("/jiro/flat/app/org.jiro.Hello/0123456789ab/old", b"");
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    assert_eq!(h.disk.len(), n);
+    assert!(repo::remove(&mut h, "../app").is_err());
+    assert!(repo::remove(&mut h, "org.jiro.Other").is_err());
+    repo::remove(&mut h, "org.jiro.Hello").unwrap();
+    assert!(h.disk.values().all(|t| *t == Thing::Folder), "{:?}", h.disk.keys());
+    assert!(repo::install(&mut h, &keys, "org.jiro.Other").unwrap_err().contains("no application"));
+}
+
+/// With no delta, every object is a download.
+#[test]
+fn installs_with_no_delta() {
+    let (mut with, keys) = mini();
+    repo::install(&mut with, &keys, "org.jiro.Hello").unwrap();
+    let (mut h, _) = mini();
+    h.spoil = |path, b| {
+        if path.starts_with("deltas/") {
+            b.clear();
+        }
+    };
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    assert!(h.disk == with.disk);
+}
+
+/// Anything changed on the way is refused, and leaves nothing.
+#[test]
+fn nothing_changed_gets_in() {
+    fn flip(path: &str, b: &mut [u8], what: &str) {
+        if path.starts_with(what) || path.ends_with(what) {
+            let n = b.len();
+            // A file's owner; elsewhere the middle.
+            b[if what == ".filez" { 20 } else { n / 2 }] ^= 1;
+        }
+    }
+    let spoils: [fn(&str, &mut Vec<u8>); 5] = [
+        |p, b| flip(p, b, "summary.idx"),
+        |p, b| flip(p, b, "summary.idx.sig"),
+        |p, b| flip(p, b, "summaries/"),
+        |p, b| flip(p, b, "/0"),
+        |p, b| flip(p, b, ".filez"),
+    ];
+    let (mut good, keys) = mini();
+    repo::install(&mut good, &keys, "org.jiro.Hello").unwrap();
+    for (i, spoil) in spoils.into_iter().enumerate() {
+        let (mut h, keys) = mini();
+        h.spoil = spoil;
+        match repo::install(&mut h, &keys, "org.jiro.Hello") {
+            // A folder damaged in a delta is downloaded by itself.
+            Ok(()) => assert!(i == 3 && h.disk == good.disk, "{i}"),
+            Err(e) => {
+                assert!(e.contains(if i < 2 { "signature" } else { "damaged" }), "{i}: {e}");
+                let partial = h.disk.iter().find(|(p, t)| **t != Thing::Folder && !p.starts_with("/jiro/flat/runtime/"));
+                assert!(partial.is_none(), "{i}: {partial:?}");
+            }
+        }
+    }
+    // Another repository's keys.
+    let (mut h, _) = mini();
+    let keys = repo::remote(FLATHUB).unwrap().1;
+    assert!(repo::install(&mut h, &keys, "org.jiro.Hello").unwrap_err().contains("signature"));
+}
+
+/// A real application and its runtime, from Flathub: `FLAT_APP=... cargo
+/// test --release -p flat --target x86_64-unknown-linux-gnu -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn installs_from_flathub() {
+    let (url, keys) = repo::remote(FLATHUB).unwrap();
+    let mut h = Fake::new(url);
+    let id = std::env::var("FLAT_APP").unwrap_or("org.gnome.Calculator".into());
+    let start = std::time::Instant::now();
+    let done = repo::install(&mut h, &keys, &id);
+    println!("{}\n{done:?} in {:?}", h.said.join("\n"), start.elapsed());
+    let count = |f: fn(&Thing) -> bool| h.disk.values().filter(|t| f(t)).count();
+    println!(
+        "{} files, {} links, {} folders, {} MB, longest path {}, {} downloads",
+        count(|t| matches!(t, Thing::File(_))),
+        count(|t| matches!(t, Thing::Link(_))),
+        count(|t| *t == Thing::Folder),
+        h.disk.values().map(|t| if let Thing::File(b) = t { b.len() } else { 0 }).sum::<usize>() / 1_000_000,
+        h.disk.keys().map(|p| p.len()).max().unwrap(),
+        h.asked.len(),
+    );
+    done.unwrap();
+}

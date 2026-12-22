@@ -31,7 +31,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 
 /// Decodes padded base64, skipping whitespace; None for any other
 /// character, misplaced padding, nonzero leftover bits, or no room.
-fn decode(text: &[u8], out: &mut [u8]) -> Option<usize> {
+pub fn decode(text: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut n = 0;
     let mut quad = 0u32;
     let mut have = 0;
