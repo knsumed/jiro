@@ -391,9 +391,10 @@ pub fn someone_watches() -> bool {
     WATCHERS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// `what` happened to `path`: the programs that watch it hear of it.
+/// `what` happened to `path`: its times change, and the programs that watch
+/// it hear of it.
 pub fn did(path: &str, what: Did) {
-    if let Some(h) = holders().filter(|_| someone_watches()) {
+    if let Some(h) = holders() {
         (h.did)(path, what);
     }
 }

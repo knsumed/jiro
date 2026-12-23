@@ -55,6 +55,8 @@ struct Slot {
     /// any selector there (another one's must not reach it).
     ds_sel: u16,
     es_sel: u16,
+    /// What it used of the CPU, in cycles (`charge`).
+    cycles: u64,
 }
 
 #[repr(C, align(16))]
@@ -75,7 +77,7 @@ const FPU_CLEAN: Fx = {
 static mut TABLE: Table = Table::new();
 // `fpu` is made clean when a task starts; all zeros here keeps the table out
 // of kiro's image.
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0 }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, cycles: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 /// The last program that ran: the turns go on from it after jsh's.
 static mut LAST: usize = JSH;
@@ -142,7 +144,7 @@ fn spawn_under(parent: usize, name: &str, background: bool, load: impl FnOnce() 
         Ok(space) => {
             s.fpu = FPU_CLEAN;
             (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
-            (s.ds_sel, s.es_sel) = (gdt::USER_DATA, gdt::USER_DATA);
+            (s.ds_sel, s.es_sel, s.cycles) = (gdt::USER_DATA, gdt::USER_DATA, 0);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
             s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp, space.compat) };
             s.space = Some(space);
@@ -183,6 +185,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
     s.fs_base = fs_base;
     s.gs_base = gs_base;
+    s.cycles = 0;
     // SAFETY: the slot's own kernel stack, unused while the slot was free.
     s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
     s.space = Some(space);
@@ -227,25 +230,88 @@ pub fn wake_slot(slot: usize) {
     table().wake(slot);
 }
 
-/// The running task (a Linux thread of the program whose main thread is
-/// task `leader`) waits for a child of it: `id` or any. `None`: a signal
-/// came first (`interrupted` said so before it would block).
-pub fn wait_child(leader: u32, id: Option<u32>, block: bool, interrupted: fn() -> bool) -> Option<WaitChild> {
-    loop {
-        // Again each time: the main thread may have ended meanwhile.
-        let Some(parent) = table().find_live(leader) else { return Some(WaitChild::NoChild) };
-        match table().wait_child(parent, current(), id, false) {
-            WaitChild::Running if block => {
-                if interrupted() {
-                    return None;
-                }
-                if let WaitChild::Blocked = table().wait_child(parent, current(), id, true) {
-                    schedule();
-                }
-            }
-            other => return Some(other),
-        }
+/// A child that ended of the program whose main thread is task `leader`
+/// (`Table::wait_child`).
+pub fn wait_child(leader: u32, keep: bool, pick: &mut dyn FnMut(usize, u32) -> bool) -> WaitChild {
+    // Looked for each time: the main thread may have ended meanwhile.
+    table().find_live(leader).map_or(WaitChild::NoChild, |parent| table().wait_child(parent, keep, pick))
+}
+
+/// The running thread of that program waits until something happens to a
+/// child of it, or it is woken.
+pub fn block_for_child(leader: u32) {
+    if let Some(parent) = table().find_live(leader) {
+        table().block(current(), Wake { child: Some(parent), ..Wake::default() });
+        schedule();
     }
+}
+
+pub fn wake_parent(parent: usize) {
+    table().wake_parent(parent);
+}
+
+/// The slot of task `id`, also when it ended and nobody waited for it yet.
+pub fn any_slot(id: u32) -> Option<usize> {
+    table().find(id)
+}
+
+/// The id, the group, the parent's slot and the name of the task in `slot`.
+pub fn id_of(slot: usize) -> u32 {
+    table().get(slot).id
+}
+
+pub fn group_in(slot: usize) -> u32 {
+    table().get(slot).group
+}
+
+pub fn parent_slot(slot: usize) -> usize {
+    table().get(slot).parent
+}
+
+pub fn name_of(slot: usize) -> &'static str {
+    table().get(slot).name()
+}
+
+/// When the running task's turn (or the part counted last) started, and
+/// when the clock did, in cycles.
+static mut SINCE: u64 = 0;
+static mut FIRST: u64 = 0;
+
+fn tsc() -> u64 {
+    // SAFETY: RDTSC is in every x86_64 CPU.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+/// Adds what the running task used of the CPU since the last time.
+fn charge() {
+    let now = tsc();
+    // SAFETY: kiro runs one task at a time.
+    unsafe {
+        slots()[current()].cycles += now.saturating_sub(SINCE);
+        SINCE = now;
+    }
+}
+
+/// The cycles the task in `slot` ran.
+pub fn cycles(slot: usize) -> u64 {
+    if slot == current() {
+        charge();
+    }
+    slots()[slot].cycles
+}
+
+/// The same, and none are left (it is ending).
+pub fn take_cycles(slot: usize) -> u64 {
+    let c = cycles(slot);
+    slots()[slot].cycles = 0;
+    c
+}
+
+/// Cycles as ns, by what the clock of the ticks says of all of them.
+pub fn cycles_ns(c: u64) -> u64 {
+    // SAFETY: as above.
+    let all = tsc().saturating_sub(unsafe { FIRST }).max(1);
+    (c as u128 * now_ms() as u128 * 1_000_000 / all as u128) as u64
 }
 
 fn live(slot: usize) -> bool {
@@ -323,6 +389,7 @@ pub fn replace_space(new: Space, name: &str) -> Space {
 /// Runs the next ready task (the current one if it is the only one), or
 /// sleeps until an interrupt makes one ready. Interrupts must be off.
 fn schedule() {
+    charge();
     loop {
         let cur = current();
         if cur != JSH {
@@ -335,6 +402,9 @@ fn schedule() {
             return;
         }
         irq::wait();
+        // Nobody's time.
+        // SAFETY: kiro runs one task at a time.
+        unsafe { SINCE = tsc() };
     }
 }
 
@@ -607,6 +677,9 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
+    if linux_of(slot) != 0 {
+        crate::lx::jobs::ending(slot, crate::lx::signal::lx_at(linux_of(slot)));
+    }
     if let Some(space) = slots()[slot].space.take() {
         // Threads share their program's space: the last one frees it.
         if space.linux == 0 || crate::lx::release(space.linux) {
@@ -727,4 +800,6 @@ pub fn init() {
     // SAFETY: drops the old translations of the guard pages.
     unsafe { arch::load_cr3(arch::cr3()) };
     pit::init();
+    // SAFETY: nothing else runs yet.
+    unsafe { (FIRST, SINCE) = (tsc(), tsc()) };
 }

@@ -1,5 +1,5 @@
 //! Threads and processes of Linux programs: `clone`, `fork`, `execve`,
-//! `wait4`, `exit`, and `futex`, which threads wait on.
+//! `exit`, and `futex`, which threads wait on.
 //!
 //! A thread is a kiro task sharing its program's page tables and `Lx`. A
 //! forked process shares its parent's pages; each is copied when one of
@@ -8,12 +8,13 @@
 use core::ptr::addr_of_mut;
 
 use kiro::fs::{self, Path};
-use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
+use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, EMFILE, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
 use kiro::linux::elf;
+use kiro::linux::fds::Fd;
 use kiro::linux::view::View;
 use kiro::linux::{MAX_PAGES, PAGE};
 use kiro::memory::paging::PageTables;
-use kiro::tasks::{Outcome, WaitChild, MAX_TASKS};
+use kiro::tasks::{Outcome, MAX_TASKS};
 
 use super::mem::{self, cstr, user};
 use super::Lx;
@@ -25,6 +26,7 @@ use crate::sched::{self, SpawnError};
 /// the others.
 const APART_TASKS: usize = 160;
 const CLONE_VM: u64 = 0x100;
+const CLONE_PIDFD: u64 = 0x1000;
 const CLONE_THREAD: u64 = 0x1_0000;
 const CLONE_SETTLS: u64 = 0x8_0000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
@@ -191,7 +193,8 @@ fn spawn_error(e: SpawnError) -> i64 {
     }
 }
 
-pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
+/// `clone`; with CLONE_PIDFD, a file for the new process goes to `pidfd`.
+pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> Result<i64, i64> {
     let (flags, stack, ptid, ctid, tls) = (a[0], a[1], a[2], a[3], a[4]);
     // FS must hold a user address: kiro loads it at every switch.
     if flags & CLONE_SETTLS != 0 && tls >= 0x8000_0000_0000 {
@@ -203,12 +206,25 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
     if lx.view.is_some() && sched::group_size(sched::current_group()) >= APART_TASKS {
         return Err(-EAGAIN);
     }
+    if flags & CLONE_PIDFD != 0 {
+        user(lx, s.root, pidfd, 4, true).ok_or(-EFAULT)?;
+        if flags & CLONE_THREAD != 0 || (flags & CLONE_PARENT_SETTID != 0 && pidfd == ptid) {
+            return Err(-EINVAL);
+        }
+        // Room for it, looked for before there is a child.
+        let n = lx.fds.open(Fd::Null, true).ok_or(-EMFILE)?;
+        lx.fds.close(n);
+    }
     if flags & CLONE_THREAD == 0 {
         // A new process, even with CLONE_VM (vfork, posix_spawn): a copy.
         let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
         let id = fork(s, lx, r, stack, if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 }, tls)?;
         if flags & CLONE_PARENT_SETTID != 0 {
             put_u32(lx, s.root, ptid, id as u32)?;
+        }
+        if flags & CLONE_PIDFD != 0 {
+            let n = lx.fds.open(Fd::Pid { id: id as u32, nonblock: false }, true).ok_or(-EMFILE)?;
+            put_u32(lx, s.root, pidfd, n as u32)?;
         }
         return Ok(id);
     }
@@ -245,30 +261,30 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
         clear_tid()[slot] = ctid;
     }
     super::signal::started(slot, sched::current_slot(), true);
+    super::jobs::started(slot, sched::current_slot());
     Ok(id as i64)
 }
 
 /// `clone3(args, size)`, as glibc starts threads: `clone` with the
 /// arguments in a `struct clone_args` (the stack given by its base and
-/// size). Nothing past `tls` is taken (no pidfd, set_tid or cgroup).
+/// size). Nothing past `tls` is taken (no set_tid or cgroup).
 pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
-    const CLONE_PIDFD: u64 = 0x1000;
     if a[1] < 64 || a[1] > 4096 {
         return Err(-EINVAL);
     }
     let b = user(lx, s.root, a[0], a[1], false).ok_or(-EFAULT)?;
     let w = |k: usize| u64::from_le_bytes(b[k * 8..k * 8 + 8].try_into().unwrap());
-    // `pidfd` (field 1) only counts with CLONE_PIDFD; glibc fills it anyway.
     let (flags, child_tid, parent_tid, exit_signal, stack, stack_size, tls) = (w(0), w(2), w(3), w(4), w(5), w(6), w(7));
     // What it asks past what kiro keeps must be zero.
-    if b[64..].iter().any(|&x| x != 0) || flags & CLONE_PIDFD != 0 || exit_signal > 64 || flags & 0xff != 0 {
+    let pidfd = w(1);
+    if b[64..].iter().any(|&x| x != 0) || exit_signal > 64 || flags & 0xff != 0 {
         return Err(-EINVAL);
     }
     if (stack == 0) != (stack_size == 0) {
         return Err(-EINVAL);
     }
     let top = if stack == 0 { 0 } else { stack.checked_add(stack_size).ok_or(-EINVAL)? };
-    clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0])
+    clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0], pidfd)
 }
 
 /// A new process: a copy of the calling one.
@@ -305,6 +321,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
             child.leader = id;
             clear_tid()[slot] = ctid;
             super::signal::started(slot, sched::current_slot(), false);
+            super::jobs::started(slot, leader);
             Ok(id as i64)
         }
         Err(e) => {
@@ -490,11 +507,13 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     let nlx = unsafe { &mut *(new.linux as *mut Lx) };
     // SAFETY: two distinct `Lx`; copied in place (too big for the stack).
     unsafe { core::ptr::copy_nonoverlapping(core::ptr::addr_of!(lx.fds), core::ptr::addr_of_mut!(nlx.fds), 1) };
+    super::locks::exec(lx);
     nlx.fds.close_on_exec();
     super::signal::exec(lx, nlx);
     super::io::collect();
     nlx.leader = lx.leader;
     nlx.group = lx.group;
+    super::jobs::exec(nlx);
     clear_tid()[sched::current_slot()] = 0;
     sched::stop_siblings(s.linux, Outcome::Stopped);
     let name = ps.rsplit('/').next().unwrap_or(ps);
@@ -514,67 +533,17 @@ const ZERO: Regs = Regs {
 };
 
 /// The `wait4` status of a child that ended with `o`.
-fn status(o: Outcome) -> (u32, bool) {
+pub fn status(o: Outcome) -> u32 {
     match o {
-        Outcome::Exited(c) => (((c & 0xff) as u32) << 8, true),
-        Outcome::Crashed { name: "invalid opcode", .. } => (4, false),
-        Outcome::Crashed { name: "divide error", .. } => (8, false),
-        Outcome::Crashed { .. } => (11, false),
-        Outcome::OutOfMemory | Outcome::Stopped => (9, false),
-        Outcome::Killed(sig) => (sig & 0x7f, false),
+        Outcome::Exited(c) => ((c & 0xff) as u32) << 8,
+        Outcome::Crashed { name: "invalid opcode", .. } => 4,
+        Outcome::Crashed { name: "divide error", .. } => 8,
+        Outcome::Crashed { .. } => 11,
+        Outcome::OutOfMemory | Outcome::Stopped => 9,
+        Outcome::Killed(sig) => sig & 0x7f,
     }
 }
 
 pub fn getppid(lx: &Lx) -> i64 {
     sched::slot_of(lx.leader).map_or(1, sched::parent_id) as i64
-}
-
-fn reap(lx: &Lx, pid: Option<u32>, nohang: bool) -> Result<Option<(u32, Outcome)>, i64> {
-    match sched::wait_child(lx.leader, pid, !nohang, super::signal::interrupted) {
-        None => Err(-EINTR),
-        Some(WaitChild::Done(id, o)) => Ok(Some((id, o))),
-        Some(WaitChild::Running | WaitChild::Blocked) => Ok(None),
-        Some(WaitChild::NoChild) => Err(-ECHILD),
-    }
-}
-
-pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let pid = a[0] as i32;
-    let pid = (pid > 0).then_some(pid as u32);
-    if a[1] != 0 {
-        user(lx, root, a[1], 4, true).ok_or(-EFAULT)?;
-    }
-    if a[3] != 0 {
-        user(lx, root, a[3], 144, true).ok_or(-EFAULT)?.fill(0);
-    }
-    let Some((id, o)) = reap(lx, pid, a[2] & 1 != 0)? else { return Ok(0) };
-    if a[1] != 0 {
-        put_u32(lx, root, a[1], status(o).0)?;
-    }
-    Ok(id as i64)
-}
-
-pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let pid = match a[0] {
-        0 | 2 => None,
-        1 => Some(a[1] as u32),
-        _ => return Err(-EINVAL),
-    };
-    if a[3] & 4 == 0 {
-        return Err(-EINVAL); // only WEXITED
-    }
-    if a[2] != 0 {
-        user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.fill(0);
-    }
-    let Some((id, o)) = reap(lx, pid, a[3] & 1 != 0)? else { return Ok(0) };
-    if a[2] != 0 {
-        let (st, exited) = status(o);
-        let info = user(lx, root, a[2], 128, true).ok_or(-EFAULT)?;
-        info[0..4].copy_from_slice(&17u32.to_le_bytes()); // SIGCHLD
-        info[8..12].copy_from_slice(&(if exited { 1u32 } else { 2 }).to_le_bytes());
-        info[16..20].copy_from_slice(&id.to_le_bytes());
-        info[20..24].copy_from_slice(&abi::UID.to_le_bytes());
-        info[24..28].copy_from_slice(&(if exited { st >> 8 } else { st }).to_le_bytes());
-    }
-    Ok(0)
 }

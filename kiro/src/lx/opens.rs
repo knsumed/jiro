@@ -10,7 +10,7 @@ use kiro::linux::opens::{is_gone, moved, Opens, Set, GONE};
 use kiro::linux::vma::{Kind, Vma};
 use kiro::linux::PAGE;
 
-use super::mapped;
+use super::{mapped, shared};
 use crate::process;
 
 /// The table, in frames taken when the first file is opened.
@@ -49,14 +49,18 @@ pub fn get(i: u16) -> &'static mut Open {
 /// Does a program have the file at `path` open or mapped (as far as the
 /// last `collect` knows)?
 fn held(path: &Path) -> bool {
-    table().is_some_and(|t| t.used().any(|o| o.path == *path)) || mapped::paths().any(|p| *p == *path)
+    is_open(path) || mapped::paths().chain(shared::paths()).any(|p| *p == *path)
+}
+
+pub fn is_open(path: &Path) -> bool {
+    table().is_some_and(|t| t.used().any(|o| o.path == *path))
 }
 
 /// Gives `to` as the new name of `from` to those who hold it or, for a
 /// folder, what is in it.
 pub fn rename(from: &Path, to: &Path) {
     let opened = table().into_iter().flat_map(|t| t.used().map(|o| &mut o.path));
-    for p in opened.chain(mapped::paths()) {
+    for p in opened.chain(mapped::paths()).chain(shared::paths()) {
         if let Some(new) = moved(p, from, to) {
             *p = new;
         }
@@ -108,11 +112,11 @@ pub fn dropped(path: &Path) {
 }
 
 /// Must closing `fd` look for what nobody holds any more? A deleted file
-/// goes at once, and one written is told to those who watch it; the entry
-/// of any other waits for the next `collect`.
+/// goes at once, so do the locks held by one, and one written is told to
+/// those who watch it; the entry of any other waits for the next `collect`.
 pub fn to_collect(fd: &Fd) -> bool {
     fd.collected()
-        || matches!(fd, Fd::File { open } | Fd::Dir { open } if is_gone(get(*open).path.as_str()) || (fs::someone_watches() && written(get(*open))))
+        || matches!(fd, Fd::File { open } | Fd::Dir { open } if is_gone(get(*open).path.as_str()) || super::locks::held_by(*open) || (fs::someone_watches() && written(get(*open))))
 }
 
 fn written(o: &Open) -> bool {
@@ -126,7 +130,8 @@ pub fn is_gone_area(v: &Vma) -> bool {
 
 /// Frees the entries no descriptor names.
 pub fn sweep(seen: &Set) {
-    while let Some(o) = table().and_then(|t| t.free_unseen(seen)) {
+    while let Some((i, o)) = table().and_then(|t| t.free_unseen(seen)) {
+        super::locks::freed(i);
         if written(&o) {
             fs::did(o.path.as_str(), Did::Closed);
         }

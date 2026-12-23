@@ -7,6 +7,7 @@
 //! with `syscall` (`arch::syscall64`); kiro answers with Linux numbers and
 //! structures over jiro's files, clock and screen.
 
+mod attrs;
 pub mod bus;
 mod compat;
 mod epoll;
@@ -14,6 +15,8 @@ mod event;
 pub mod files;
 pub mod inet;
 pub mod io;
+pub mod jobs;
+mod locks;
 mod mapped;
 pub mod mem;
 pub mod memfd;
@@ -22,6 +25,7 @@ mod netconf;
 pub mod notify;
 pub mod opens;
 mod pipe;
+mod shared;
 mod proc;
 pub mod signal;
 pub mod sock;
@@ -54,8 +58,9 @@ pub struct Lx {
     pub fds: Fds,
     pub brk_start: u64,
     pub brk: u64,
-    /// Memory pages it holds.
+    /// Memory pages it holds, and the most it ever did.
     pub pages: u64,
+    pub peak: u64,
     pub exe: Path,
     /// What it sees as `/`; None: jiro's Linux tree, and `/jiro`.
     pub view: Option<&'static View>,
@@ -155,6 +160,7 @@ pub fn ended(slot: usize) {
     proc::ended(slot);
     signal::ended(slot);
     io::unwatch(slot);
+    locks::unwatch(slot);
 }
 
 /// Most bytes one read or write moves (a program asking more gets less).
@@ -470,7 +476,7 @@ fn first_call(lx: &mut Lx) {
 /// registers `r`, for calls that start or replace threads).
 fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64 {
     match n {
-        nr::CLONE => result(proc::clone(s, lx, r, a)),
+        nr::CLONE => result(proc::clone(s, lx, r, a, a[2])),
         nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
@@ -482,6 +488,7 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
         nr::RT_SIGPENDING => signal::pending(lx, s.root, a),
         nr::RT_SIGTIMEDWAIT => signal::timed_wait(lx, s.root, a),
         nr::KILL | nr::TKILL | nr::TGKILL => signal::kill(lx, n, a),
+        nr::RT_SIGQUEUEINFO | nr::RT_TGSIGQUEUEINFO => result(signal::queue(lx, s.root, n, a)),
         nr::SETITIMER => signal::itimer(lx, s.root, a[0], a[1], a[2]),
         nr::GETITIMER => signal::itimer(lx, s.root, a[0], 0, a[1]),
         nr::ALARM => signal::alarm(lx, a[0]),
@@ -571,16 +578,11 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32)),
         nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
         nr::CLOSE => {
-            epoll::forget(lx, a[0] as i64);
-            let collected = lx.fds.get(a[0] as i64).is_some_and(|f| opens::to_collect(f));
-            if lx.fds.close(a[0] as i64) {
-                if collected {
-                    io::collect();
-                }
-                0
-            } else {
-                -abi::EBADF
+            let there = lx.fds.get(a[0] as i64).is_some();
+            if files::let_go(lx, a[0] as i64) {
+                io::collect();
             }
+            if there { 0 } else { -abi::EBADF }
         }
         nr::CLOSE_RANGE => result(close_range(lx, a[0], a[1], a[2])),
         nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
@@ -691,12 +693,22 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::TIMERFD_SETTIME => result(event::settime(lx, root, a[0] as i64, a[1], a[2], a[3])),
         nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),
         nr::FSYNC | nr::FDATASYNC | nr::SYNCFS => if lx.fds.get(a[0] as i64).is_some() { result(files::sync()) } else { -abi::EBADF },
-        nr::CHMOD | nr::FCHMOD | nr::FCHMODAT => 0,
-        nr::CHOWN | nr::LCHOWN | nr::FCHOWN | nr::FCHOWNAT | nr::UTIMENSAT => 0,
-        nr::FADVISE64 | nr::FLOCK => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
-        // jfs has no links: programs fall back (Firefox locks its profile with fcntl).
+        nr::CHMOD => result(attrs::chmod(s, lx, abi::AT_FDCWD, a[0], a[1], 0)),
+        nr::FCHMOD => result(attrs::chmod(s, lx, a[0] as i32 as i64, 0, a[1], 0)),
+        nr::FCHMODAT => result(attrs::chmod(s, lx, a[0] as i32 as i64, a[1], a[2], 0)),
+        nr::FCHMODAT2 => result(attrs::chmod(s, lx, a[0] as i32 as i64, a[1], a[2], a[3])),
+        nr::CHOWN => result(attrs::chown(s, lx, abi::AT_FDCWD, a[0], [a[1], a[2]], 0)),
+        nr::LCHOWN => result(attrs::chown(s, lx, abi::AT_FDCWD, a[0], [a[1], a[2]], abi::AT_SYMLINK_NOFOLLOW)),
+        nr::FCHOWN => result(attrs::chown(s, lx, a[0] as i32 as i64, 0, [a[1], a[2]], 0)),
+        nr::FCHOWNAT => result(attrs::chown(s, lx, a[0] as i32 as i64, a[1], [a[2], a[3]], a[4])),
+        nr::UTIMENSAT => result(attrs::utimens(s, lx, a[0] as i32 as i64, a[1], a[2], a[3])),
+        nr::UTIME => result(attrs::utime(s, lx, abi::AT_FDCWD, a[0], a[1], false)),
+        nr::UTIMES => result(attrs::utime(s, lx, abi::AT_FDCWD, a[0], a[1], true)),
+        nr::FUTIMESAT => result(attrs::utime(s, lx, a[0] as i32 as i64, a[1], a[2], true)),
+        nr::FLOCK => result(locks::flock(lx, a[0] as i64, a[1])),
         nr::SYMLINK => result(files::symlink(s, lx, a[0], abi::AT_FDCWD, a[1])),
         nr::SYMLINKAT => result(files::symlink(s, lx, a[0], a[1] as i32 as i64, a[2])),
+        // jfs has no hard links: programs copy instead (git, tar).
         nr::LINK | nr::LINKAT => -abi::EPERM,
         nr::STATFS => result(files::statfs(s, lx, Some(a[0]), 0, a[1])),
         nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
@@ -709,7 +721,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::PPOLL => result(files::ppoll(lx, root, a[0], a[1], a[2])),
         nr::SELECT => result(files::select(lx, root, a, false)),
         nr::PSELECT6 => result(files::select(lx, root, a, true)),
-        nr::UMASK => 0o022,
+        nr::UMASK => attrs::umask(lx, a[0]),
 
         nr::BRK => mem::brk(lx, root, a[0]) as i64,
         nr::MMAP => result(mem::mmap(lx, root, a)),
@@ -730,9 +742,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::GETPID => lx.leader as i64,
         nr::GETTID => sched::current_id() as i64,
         nr::GETPPID => proc::getppid(lx),
-        nr::WAIT4 => result(proc::wait4(lx, root, a)),
-        nr::WAITID => result(proc::waitid(lx, root, a)),
-        _ => misc::call(s, lx, n, a).unwrap_or_else(|| missing(lx, n)),
+        _ => jobs::call(s, lx, n, a).unwrap_or_else(|| missing(lx, n)),
     }
 }
 
@@ -829,9 +839,7 @@ fn close_range(lx: &mut Lx, first: u64, last: u64, flags: u64) -> Result<i64, i6
         if flags & CLOEXEC != 0 {
             lx.fds.set_cloexec(n, true);
         } else {
-            epoll::forget(lx, n);
-            collected |= lx.fds.get(n).is_some_and(|f| opens::to_collect(f));
-            lx.fds.close(n);
+            collected |= files::let_go(lx, n);
         }
     }
     if collected {

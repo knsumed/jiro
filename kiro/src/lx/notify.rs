@@ -107,6 +107,10 @@ fn wake(id: u8) {
 
 /// `path` changed (`fs::did`).
 pub fn did(path: &str, did: Did) {
+    super::attrs::changed(path, did);
+    if !fs::someone_watches() {
+        return;
+    }
     let Some(t) = table() else { return };
     let did = match did {
         // Deleted, but kept for who has it open (`opens::park`).

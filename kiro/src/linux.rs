@@ -8,9 +8,12 @@
 //! loader, the system calls and the faults are in `lx.rs` (kiro binary).
 
 pub mod abi;
+pub mod attrs;
 pub mod elf;
 pub mod fds;
 pub mod i386;
+pub mod jobs;
+pub mod locks;
 pub mod notify;
 pub mod opens;
 pub mod pending;

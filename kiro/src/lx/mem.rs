@@ -2,7 +2,7 @@
 //! `brk`, `mmap`, `munmap`, `mprotect`, and checked access to it for the
 //! system calls.
 
-use kiro::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM, EPERM};
+use kiro::linux::abi::{EACCES, EBADF, EEXIST, EFAULT, EINVAL, ENODEV, ENOMEM, EPERM, O_ACCMODE, O_RDONLY, O_RDWR, O_WRONLY};
 use kiro::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fd;
 use kiro::linux::vma::{Kind, Vma, VmaError};
@@ -79,6 +79,7 @@ fn map_unfilled(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
         return Err(());
     }
     lx.pages += 1 + before.saturating_sub(fa.free_count());
+    lx.peak = lx.peak.max(lx.pages);
     Ok(frame)
 }
 
@@ -176,6 +177,7 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u6
     if read.is_none() {
         return Err(Missing::Page);
     }
+    super::shared::read(&path, from as u64, &mut room[..read.unwrap_or(0)]);
     let bytes = &room[..read.unwrap_or(0)];
     for k in 0..pages {
         let part = bytes.get((k * PAGE) as usize..).unwrap_or(&[]);
@@ -438,14 +440,23 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
                 None
             }
             Some(Fd::File { open }) => {
-                let super::opens::Open { path, flags, .. } = super::opens::get(*open);
-                if fl & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
-                    return Err(-ENODEV);
-                }
-                if *flags & kiro::linux::abi::O_ACCMODE == kiro::linux::abi::O_WRONLY {
+                let super::opens::Open { path, flags, .. } = *super::opens::get(*open);
+                let access = flags & O_ACCMODE;
+                let (write, is_shared) = (prot & PROT_WRITE != 0, fl & MAP_SHARED != 0);
+                if access == O_WRONLY || (is_shared && write && access == O_RDONLY) {
                     return Err(-EACCES);
                 }
-                Some(*path)
+                // One only read shows the file as it is now, unless a
+                // program that writes it has it mapped too.
+                let mut file = Some(path);
+                if is_shared && (access == O_RDWR || super::shared::of(&path).is_some()) {
+                    match super::shared::map(&path) {
+                        Ok((id, gen)) => (shared, file) = (Some((id, gen, access == O_RDONLY)), None),
+                        Err(e) if write => return Err(e),
+                        Err(_) => {}
+                    }
+                }
+                file
             }
             Some(_) => return Err(-ENODEV),
             None => return Err(-EBADF),
@@ -490,9 +501,9 @@ pub fn munmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// `mremap`: smaller in place; a range that is not all mapped is EFAULT
-/// (programs probe their stack this way); growing is refused (ENOMEM),
-/// and malloc then copies.
+/// `mremap`: smaller or larger in place, or (MREMAP_MAYMOVE) somewhere
+/// else, with its pages. A range that is not all mapped is EFAULT (programs
+/// probe their stack this way).
 pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     const MAYMOVE: u64 = 1;
     const FIXED: u64 = 2;
@@ -503,15 +514,67 @@ pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         return Err(-EINVAL);
     }
     if !in_user(old, old_len) || !in_areas(lx, old, old_len) {
-        return Err(-kiro::linux::abi::EFAULT);
+        return Err(-EFAULT);
     }
-    if flags & FIXED != 0 || new_len > old_len {
-        return Err(-ENOMEM);
+    let fixed = (flags & FIXED != 0).then_some(a[4]);
+    if let Some(to) = fixed {
+        if to % PAGE != 0 || !in_user(to, new_len) || (to < old + old_len && old < to + new_len) {
+            return Err(-EINVAL);
+        }
     }
     if new_len < old_len {
         unmap(lx, root, old + new_len, old_len - new_len)?;
     }
-    Ok(old as i64)
+    let len = old_len.min(new_len);
+    if fixed.is_none() && new_len <= old_len {
+        return Ok(old as i64);
+    }
+    // What grows or moves is one area.
+    let v = lx.vmas.find(old).filter(|v| old + len <= v.end).ok_or(-EFAULT)?;
+    if v.kind == Kind::Image {
+        return Err(-ENOMEM);
+    }
+    if fixed.is_none() && old + len == v.end && in_user(old, new_len) && !lx.vmas.all().iter().any(|o| o.start < old + new_len && v.end < o.end) {
+        lx.vmas.add(v.end, new_len - len, v.prot, v.kind).map_err(vma_err)?;
+        return Ok(old as i64);
+    }
+    if flags & MAYMOVE == 0 {
+        return Err(-ENOMEM);
+    }
+    let to = match fixed {
+        Some(to) => {
+            unmap(lx, root, to, new_len)?;
+            to
+        }
+        None => lx.vmas.free_range(new_len).ok_or(-ENOMEM)?,
+    };
+    lx.vmas.add(to, new_len, v.prot, v.kind.moved(to.wrapping_sub(old))).map_err(vma_err)?;
+    let moved = move_pages(lx, root, old, to, len);
+    // Those left behind go with their area (none, if all moved).
+    let gone = lx.vmas.remove(old, len, |_, _| {}).map_err(vma_err);
+    if moved.is_err() || gone.is_err() {
+        sched::end_process(Outcome::OutOfMemory);
+    }
+    flush();
+    Ok(to as i64)
+}
+
+/// The pages of `[from, from + len)` are at `to` now.
+fn move_pages(lx: &mut Lx, root: u64, from: u64, to: u64, len: u64) -> Result<(), ()> {
+    let mut t = PageTables::from_root(root);
+    let mut at = from;
+    while let Some(page) = t.next_mapped(&mut Identity, at, from + len) {
+        let fa = process::frames();
+        let f = t.entry_flags(&mut Identity, page)[3] & (USER | WRITABLE | BORROWED);
+        let frame = page_down(t.translate(&mut Identity, page).ok_or(())?);
+        let before = fa.free_count();
+        t.map(&mut Identity, fa, page - from + to, frame, f).map_err(|_| ())?;
+        t.unmap_entry(&mut Identity, page);
+        let taken = before.saturating_sub(fa.free_count());
+        lx.pages = (lx.pages + taken).saturating_sub(t.prune(&mut Identity, fa, page));
+        at = page + PAGE;
+    }
+    Ok(())
 }
 
 /// `mincore(addr, len, vec)`: one byte per page, 1 if it is in memory
@@ -534,14 +597,18 @@ pub fn mincore(lx: &mut Lx, root: u64, addr: u64, len: u64, vec: u64) -> Result<
 
 /// `madvise`. `MADV_DONTNEED` and `MADV_FREE` let the pages of private
 /// anonymous memory go: the next touch finds zeros, as Linux (allocators
-/// such as mozjemalloc count on them). Pages that must keep their bytes
-/// stay (images, files, memfds, copies, shared memory). Other advice
-/// changes nothing here.
+/// such as mozjemalloc count on them), or the file's bytes again for a
+/// mapped file (`MADV_DONTNEED`). Pages that must keep their bytes stay
+/// (images, memfds, copies, shared memory). `MADV_POPULATE_*` touches them
+/// all now; other advice changes nothing here.
 pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Result<i64, i64> {
     const DONTNEED: u64 = 4;
     const FREE: u64 = 8;
+    const POPULATE_READ: u64 = 22;
+    const POPULATE_WRITE: u64 = 23;
     let len = page_up(len).ok_or(-EINVAL)?;
-    if addr % PAGE != 0 || !in_user(addr, len.max(PAGE)) {
+    // Not MADV_REMOVE, nor MADV_WIPEONFORK (18), which kiro would not do.
+    if addr % PAGE != 0 || !in_user(addr, len.max(PAGE)) || !matches!(advice, 0..=4 | FREE | 10..=17 | 19..=25) {
         return Err(-EINVAL);
     }
     if len == 0 {
@@ -556,18 +623,29 @@ pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Resu
         while at < end {
             let Some(v) = lx.vmas.find(at) else { break };
             let to = v.end.min(end);
-            if matches!(v.kind, Kind::Anon | Kind::Brk | Kind::Stack) {
+            if matches!(v.kind, Kind::Anon | Kind::Brk | Kind::Stack) || (advice == DONTNEED && matches!(v.kind, Kind::File { .. })) {
                 free_pages(lx, root, at, to - at);
             }
             at = to;
         }
         flush();
     }
+    if advice == POPULATE_READ || advice == POPULATE_WRITE {
+        user(lx, root, addr, len, advice == POPULATE_WRITE).ok_or(-EFAULT)?;
+    }
     Ok(0)
 }
 
+/// `mlock` and `mlock2`, `munlock`: nothing is ever put on disk to make
+/// room, so everything is locked.
+pub fn mlock(lx: &Lx, addr: u64, len: u64) -> Result<i64, i64> {
+    let start = page_down(addr);
+    let end = addr.checked_add(len).and_then(page_up).ok_or(-EINVAL)?;
+    if start < end && !in_areas(lx, start, end - start) { Err(-ENOMEM) } else { Ok(0) }
+}
+
 /// Is every page of `addr..addr+len` in some area (whatever it allows)?
-fn in_areas(lx: &Lx, addr: u64, len: u64) -> bool {
+pub fn in_areas(lx: &Lx, addr: u64, len: u64) -> bool {
     let mut at = addr;
     while at < addr + len {
         match lx.vmas.find(at) {

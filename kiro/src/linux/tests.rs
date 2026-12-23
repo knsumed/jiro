@@ -175,6 +175,11 @@ fn linux_paths_are_in_jiro_linux() {
     assert_eq!(at("/lib/libc.musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1", "the C library is the loader");
     assert_eq!(at("/usr/lib/libc.musl-x86_64.so.1"), "/jiro/linux/lib/ld-musl-x86_64.so.1");
     assert_eq!(abi::path(&cwd, b"/dev/null"), Ok(Target::Null));
+    let up = |from: &str, p: &str| abi::path(&Path::from_str(from).unwrap(), p.as_bytes());
+    assert_eq!(up("/jiro/linux", ".."), Ok(Target::Jiro(Path::from_str("/jiro/linux").unwrap())), "above / is /");
+    assert_eq!(up("/jiro/linux/usr", ".."), Ok(Target::Jiro(Path::from_str("/jiro/linux").unwrap())));
+    assert_eq!(up("/jiro", ".."), Ok(Target::Jiro(Path::from_str("/jiro/linux").unwrap())));
+    assert_eq!(up("/jiro/linux/dev", "null"), Ok(Target::Null));
     let long = format!("/{}", "a".repeat(crate::fs::MAX_PATH - 1));
     assert_eq!(abi::path(&cwd, long.as_bytes()), Err(-abi::ENAMETOOLONG), "too long once in /jiro/linux");
 }
@@ -267,8 +272,8 @@ fn open_files_go_with_their_last_descriptor() {
     assert_eq!(o.add(&p(0), 0), None, "full");
     let mut seen = [!0; opens::MAX / 64];
     seen[1] = !0b101;
-    assert_eq!(o.free_unseen(&seen).map(|o| o.path), Some(p(64)));
-    assert_eq!(o.free_unseen(&seen).map(|o| o.path), Some(p(66)));
+    assert_eq!(o.free_unseen(&seen).map(|o| (o.0, o.1.path)), Some((64, p(64))));
+    assert_eq!(o.free_unseen(&seen).map(|o| (o.0, o.1.path)), Some((66, p(66))));
     assert!(o.free_unseen(&seen).is_none());
     assert_eq!(o.used().count(), opens::MAX - 2);
     assert_eq!(o.add(&p(7), 0), Some(64));
@@ -330,6 +335,18 @@ fn fds_above_the_first_ones_are_all_seen() {
     assert_eq!(f.all().count(), 3);
     assert_eq!(f.dup(0, Some(5), false), Some(5));
     assert_eq!(f.all().count(), 4);
+}
+
+#[test]
+fn fds_as_many_as_the_limit() {
+    let mut f = Fds::new();
+    f.set_limit(5);
+    assert_eq!((f.open(Fd::Null, false), f.open(Fd::Null, false), f.open(Fd::Null, false)), (Some(3), Some(4), None));
+    f.set_limit(2);
+    assert!(f.get(4).is_some(), "those open stay");
+    assert_eq!(f.dup(4, None, false), None);
+    f.set_limit(usize::MAX);
+    assert_eq!(f.limit(), crate::linux::fds::MAX_FDS);
 }
 
 #[test]

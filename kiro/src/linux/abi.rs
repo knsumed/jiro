@@ -202,6 +202,51 @@ pub mod nr {
     pub const IOPRIO_GET: u64 = 252;
     pub const PREADV2: u64 = 327;
     pub const PWRITEV2: u64 = 328;
+    pub const SPLICE: u64 = 275;
+    pub const TEE: u64 = 276;
+    pub const SYNC_FILE_RANGE: u64 = 277;
+    pub const VMSPLICE: u64 = 278;
+    pub const COPY_FILE_RANGE: u64 = 326;
+    pub const SENDFILE: u64 = 40;
+    pub const OPENAT2: u64 = 437;
+    pub const PIDFD_OPEN: u64 = 434;
+    pub const PIDFD_SEND_SIGNAL: u64 = 424;
+    pub const PIDFD_GETFD: u64 = 438;
+    pub const CREAT: u64 = 85;
+    pub const SETRLIMIT: u64 = 160;
+    pub const GETCPU: u64 = 309;
+    pub const SCHED_SETATTR: u64 = 314;
+    pub const SCHED_GETATTR: u64 = 315;
+    pub const SCHED_RR_GET_INTERVAL: u64 = 148;
+    pub const UTIME: u64 = 132;
+    pub const UTIMES: u64 = 235;
+    pub const FUTIMESAT: u64 = 261;
+    pub const PERSONALITY: u64 = 135;
+    pub const MLOCKALL: u64 = 151;
+    pub const MUNLOCKALL: u64 = 152;
+    pub const MLOCK2: u64 = 325;
+    pub const SETREUID: u64 = 113;
+    pub const SETREGID: u64 = 114;
+    pub const SETGROUPS: u64 = 116;
+    pub const SETFSUID: u64 = 122;
+    pub const SETFSGID: u64 = 123;
+    pub const CAPSET: u64 = 126;
+    pub const GET_ROBUST_LIST: u64 = 274;
+    pub const MKNOD: u64 = 133;
+    pub const MKNODAT: u64 = 259;
+    pub const READAHEAD: u64 = 187;
+    pub const RT_SIGQUEUEINFO: u64 = 129;
+    pub const RT_TGSIGQUEUEINFO: u64 = 297;
+    pub const SENDMMSG: u64 = 307;
+    pub const RECVMMSG: u64 = 299;
+    pub const EXECVEAT: u64 = 322;
+    pub const FCHMODAT2: u64 = 452;
+    pub const TIMER_CREATE: u64 = 222;
+    pub const TIMER_SETTIME: u64 = 223;
+    pub const TIMER_GETTIME: u64 = 224;
+    pub const TIMER_GETOVERRUN: u64 = 225;
+    pub const TIMER_DELETE: u64 = 226;
+    pub const CLOCK_SETTIME: u64 = 227;
 }
 
 pub const EPERM: i64 = 1;
@@ -233,7 +278,9 @@ pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
 pub const EPIPE: i64 = 32;
 pub const ERANGE: i64 = 34;
+pub const EDEADLK: i64 = 35;
 pub const ENAMETOOLONG: i64 = 36;
+pub const ENOLCK: i64 = 37;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
 pub const EOVERFLOW: i64 = 75;
@@ -308,6 +355,10 @@ pub fn device(p: &str) -> Option<Target> {
 /// Turns a Linux path into what it names: jiro's own tree (`/jiro/home/a`),
 /// the Linux tree (`/etc/fonts` is `/jiro/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
+    // From a folder of the Linux tree as the program sees it: `..` of its
+    // `/` is `/` (`df` climbs until nothing changes), and `null` in /dev is
+    // the device.
+    let cwd = &Path::from_str(shown(cwd.as_str())).unwrap_or(*cwd);
     let mut full = fs::resolve(cwd, text(p)?).map_err(|_| -ENAMETOOLONG)?;
     if let Some(t) = device(full.as_str()) {
         return Ok(t);

@@ -223,6 +223,10 @@ impl crate::process::Files for Files {
         Volume::append(self, path, data)
     }
 
+    fn shrink(&mut self, path: &str, size: u32) -> Result<(), jfs::Error> {
+        Volume::shrink(self, path, size)
+    }
+
     fn sync(&mut self) -> Result<(), jfs::Error> {
         Volume::sync(self)
     }

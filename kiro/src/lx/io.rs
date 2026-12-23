@@ -158,6 +158,7 @@ pub fn collect() {
     for _ in 0..2 {
         let s = seen();
         let freed = sock::sweep(&s);
+        super::shared::sweep(&s);
         inet::sweep(&s);
         pipe::sweep(&s);
         epoll::sweep(&s);
@@ -201,6 +202,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Notify { id, gen, .. } => notify::events(id, gen),
         Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
+        Fd::Pid { id, .. } => if super::jobs::is_over(id) { POLLIN } else { 0 },
         Fd::Free => POLLNVAL,
         _ => POLLIN | POLLOUT,
     }
@@ -229,6 +231,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Timer { id, .. } => event::watch_timer(id),
         Fd::Notify { id, .. } => notify::watch(id),
         Fd::Signals { mask, .. } => signal::watch(mask),
+        Fd::Pid { .. } => super::jobs::watch(),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
     }
@@ -252,6 +255,7 @@ pub fn unwatch(slot: usize) {
     notify::ended(slot);
     signal::unwatch(slot);
     epoll::ended(slot);
+    super::jobs::unwatch(slot);
 }
 
 /// Blocks the running task until something it watches changes, or

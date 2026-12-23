@@ -181,7 +181,7 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         Fd::Epoll { id, .. } | Fd::Event { id, .. } | Fd::Timer { id, .. } | Fd::Notify { id, .. } => {
             Ok(Meta { kind: Kind::File, size: 0, ino: 0x4000 + id as u64, writable: true, rdev: 0, mtime: super::misc::boot_unix() })
         }
-        Fd::Signals { .. } => Ok(Meta { kind: Kind::File, size: 0, ino: 0x5000, writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
+        Fd::Signals { .. } | Fd::Pid { .. } => Ok(Meta { kind: Kind::File, size: 0, ino: 0x5000, writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Free => Err(-EBADF),
     }
 }
@@ -320,7 +320,7 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Timer { id, gen, nonblock } => super::event::read_timer(lx, root, id, gen, nonblock, buf, len),
         Fd::Notify { id, gen, nonblock } => super::notify::read(lx, root, id, gen, nonblock, buf, len),
         Fd::Signals { mask, nonblock } => super::notify::read_signals(lx, root, mask, nonblock, buf, len),
-        Fd::Epoll { .. } => Err(-EINVAL),
+        Fd::Epoll { .. } | Fd::Pid { .. } => Err(-EINVAL),
         Fd::Null => Ok(0),
         Fd::Zero => {
             user(lx, root, buf, len, true).ok_or(-EFAULT)?.fill(0);
@@ -394,7 +394,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             return Ok(n);
         }
         Fd::Event { id, gen, nonblock } => return super::event::write_event(lx, root, id, gen, nonblock, buf, len),
-        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } => return Err(-EINVAL),
+        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } => return Err(-EINVAL),
         _ => {}
     }
     let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -417,7 +417,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
-        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } => Err(-EBADF),
         Fd::File { open } => {
             let Open { path, pos, flags } = *opens::get(open);
             if flags & O_ACCMODE == O_RDONLY {
@@ -476,17 +476,23 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
 
 pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u64, x: bool) -> Result<i64, i64> {
     let empty = ptr == 0 || cstr(lx, s.root, ptr, 4096)?.is_empty();
-    let m = if empty && flags & AT_EMPTY_PATH != 0 {
-        fd_meta(s, lx, dirfd)?
+    let (m, at) = if empty && flags & AT_EMPTY_PATH != 0 {
+        let at = match lx.fds.get(dirfd) {
+            Some(Fd::File { open } | Fd::Dir { open }) => Some(opens::get(*open).path),
+            _ if dirfd == AT_FDCWD => Some(s.cwd),
+            _ => None,
+        };
+        (fd_meta(s, lx, dirfd)?, at)
     } else {
         let t = target_at(s, lx, dirfd, ptr, flags & AT_SYMLINK_NOFOLLOW == 0)?;
-        meta(lx, t)?
+        (meta(lx, t)?, if let Target::Jiro(p) = t { Some(p) } else { None })
     };
-    if x {
-        user(lx, s.root, buf, 256, true).ok_or(-EFAULT)?.copy_from_slice(&statx(&m));
-    } else {
-        user(lx, s.root, buf, 144, true).ok_or(-EFAULT)?.copy_from_slice(&kiro::linux::abi::stat(&m));
+    let (mut old, mut new) = (kiro::linux::abi::stat(&m), statx(&m));
+    let b: &mut [u8] = if x { &mut new } else { &mut old };
+    if let Some(p) = at {
+        super::attrs::tell(&p, b);
     }
+    user(lx, s.root, buf, b.len() as u64, true).ok_or(-EFAULT)?.copy_from_slice(b);
     Ok(0)
 }
 
@@ -842,16 +848,25 @@ pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<
     }
 }
 
+/// Closes file `fd`. True: `io::collect` must look for what nobody holds.
+pub fn let_go(lx: &mut Lx, fd: i64) -> bool {
+    super::epoll::forget(lx, fd);
+    let Some(f) = lx.fds.get(fd).copied() else { return false };
+    super::locks::closed(lx, &f);
+    let collected = opens::to_collect(&f);
+    lx.fds.close(fd);
+    collected
+}
+
 pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<i64, i64> {
     lx.fds.get(old).ok_or(-EBADF)?;
     if old == new {
         return if plain { Ok(new) } else { Err(-EINVAL) };
     }
-    if !(0..MAX_FDS as i64).contains(&new) {
+    if !(0..lx.fds.limit() as i64).contains(&new) {
         return Err(-EBADF);
     }
-    super::epoll::forget(lx, new);
-    let collected = lx.fds.get(new).is_some_and(|f| opens::to_collect(f));
+    let collected = let_go(lx, new);
     let r = lx.fds.dup(old, Some(new), flags & O_CLOEXEC as u64 != 0).ok_or(-EBADF);
     if collected {
         super::io::collect();
@@ -860,18 +875,13 @@ pub fn dup2(lx: &mut Lx, old: i64, new: i64, flags: u64, plain: bool) -> Result<
 }
 
 pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64, i64> {
+    if let Some(r) = super::locks::fcntl(lx, root, fd, cmd, arg) {
+        return r;
+    }
     let f = *lx.fds.get(fd).ok_or(-EBADF)?;
     match cmd {
-        // F_GETLK, F_OFD_GETLK: one user and no locks kept, so nothing is
-        // ever in the way (l_type F_UNLCK).
-        5 | 36 => {
-            let lock = super::mem::user(lx, root, arg, 32, true).ok_or(-EFAULT)?;
-            lock[..2].copy_from_slice(&2u16.to_le_bytes());
-            Ok(0)
-        }
-        // F_OFD_SETLK, F_OFD_SETLKW: granted, as F_SETLK(W) below.
-        37 | 38 => Ok(0),
-        0 | 1030 => lx.fds.open_from(f, (arg as usize).min(MAX_FDS), cmd == 1030).ok_or(-EMFILE),
+        0 | 1030 if arg as usize >= lx.fds.limit() => Err(-EINVAL),
+        0 | 1030 => lx.fds.open_from(f, arg as usize, cmd == 1030).ok_or(-EMFILE),
         1 => Ok(lx.fds.cloexec(fd).unwrap_or(false) as i64),
         2 => {
             lx.fds.set_cloexec(fd, arg & 1 != 0);
@@ -880,7 +890,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
         3 => Ok(match f {
             Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND)) as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
-            Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
+            Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
             _ => O_RDWR as i64,
         }),
@@ -890,14 +900,13 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
                     let flags = &mut opens::get(*open).flags;
                     *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND);
                 }
-                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. }) => {
+                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
                 _ => {}
             }
             Ok(0)
         }
-        6 | 7 => Ok(0),
         // F_ADD_SEALS, F_GET_SEALS
         1033 | 1034 => match f {
             Fd::Mem { id, gen, .. } if cmd == 1033 => {

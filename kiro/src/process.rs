@@ -89,6 +89,8 @@ pub trait Files {
     fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error>;
     /// Adds `data` at the end of a file (made if missing).
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error>;
+    /// Cuts a file to its first `size` bytes.
+    fn shrink(&mut self, path: &str, size: u32) -> Result<(), jfs::Error>;
     /// Returns once what `put` and `append` wrote is on the disk for sure.
     fn sync(&mut self) -> Result<(), jfs::Error>;
     /// Creates or replaces a file.
@@ -256,6 +258,16 @@ impl Files for Tree {
         if was.is_none() {
             fs::did(path, Did::Made { folder: false });
         }
+        fs::did(path, Did::Wrote);
+        Ok(())
+    }
+
+    fn shrink(&mut self, path: &str, size: u32) -> Result<(), jfs::Error> {
+        if kiro::fs::is_media(path) {
+            return Err(jfs::Error::Protected);
+        }
+        fs::touched(path);
+        Files::shrink(disk::files(), path, size)?;
         fs::did(path, Did::Wrote);
         Ok(())
     }

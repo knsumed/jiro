@@ -32,6 +32,9 @@ pub const SI_KERNEL: i32 = 0x80;
 /// `si_code` of SIGCHLD: the child exited, or a signal ended it.
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
+/// A signal stopped it, or it goes on (`SA_NOCLDSTOP`: not told).
+pub const CLD_STOPPED: i32 = 5;
+pub const CLD_CONTINUED: i32 = 6;
 
 /// What a signal does when the program asked nothing for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +95,10 @@ pub struct Info {
     /// The sender's process id (or the child's, for SIGCHLD).
     pub pid: u32,
     pub uid: u32,
-    /// SIGCHLD: the child's exit code or the signal that ended it.
-    pub status: i32,
+    /// SIGCHLD: the child's exit code or the signal that ended it. Else
+    /// `si_value`, what `sigqueue` gives with a signal (as 64 bits: the
+    /// 32 after a `si_status` are padding).
+    pub status: i64,
 }
 
 impl Info {
@@ -115,7 +120,7 @@ impl Info {
         b[8..12].copy_from_slice(&self.code.to_le_bytes());
         b[16..20].copy_from_slice(&self.pid.to_le_bytes());
         b[20..24].copy_from_slice(&self.uid.to_le_bytes());
-        b[24..28].copy_from_slice(&self.status.to_le_bytes());
+        b[24..32].copy_from_slice(&self.status.to_le_bytes());
         b
     }
 
@@ -129,7 +134,10 @@ impl Info {
         b[8..12].copy_from_slice(&self.code.to_le_bytes());
         b[12..16].copy_from_slice(&self.pid.to_le_bytes());
         b[16..20].copy_from_slice(&self.uid.to_le_bytes());
-        b[40..44].copy_from_slice(&self.status.to_le_bytes());
+        // `ssi_status`, and `ssi_int` and `ssi_ptr`: one of them is meant.
+        b[40..44].copy_from_slice(&self.status.to_le_bytes()[..4]);
+        b[44..48].copy_from_slice(&self.status.to_le_bytes()[..4]);
+        b[48..56].copy_from_slice(&self.status.to_le_bytes());
         b
     }
 }

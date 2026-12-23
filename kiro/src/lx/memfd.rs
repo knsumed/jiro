@@ -181,6 +181,12 @@ pub fn frame(id: u8, gen: u16, n: u64, take: bool) -> Option<u64> {
         return None;
     }
     let f = process::user_frame()?;
+    // SAFETY: a frame of its own, just taken.
+    let page = unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(f), PAGE as usize) };
+    if !super::shared::load(id, gen, n, page) {
+        process::frames().free(f);
+        return None;
+    }
     table(tf)[i] = f;
     m.pages += 1;
     *total() += 1;
@@ -197,8 +203,25 @@ pub fn resize(id: u8, gen: u16, to: u64) -> Result<(), i64> {
     if (to < m.size && m.seals & SEAL_SHRINK != 0) || (to > m.size && m.seals & SEAL_GROW != 0) {
         return Err(-EPERM);
     }
-    m.size = to;
+    let was = core::mem::replace(&mut m.size, to);
+    if to < was {
+        // What was past the end is zeros if it grows again.
+        clear(id, gen, to, was);
+    }
     Ok(())
+}
+
+/// Zeros for the bytes from `from` to `to`, of the pages there are.
+pub fn clear(id: u8, gen: u16, from: u64, to: u64) {
+    let mut at = from;
+    while at < to {
+        let n = (PAGE - at % PAGE).min(to - at);
+        if let Some(f) = frame(id, gen, at / PAGE, false) {
+            // SAFETY: the memfd's own frame, inside it.
+            unsafe { core::ptr::write_bytes(process::frame_ptr(f).add((at % PAGE) as usize), 0, n as usize) };
+        }
+        at += n;
+    }
 }
 
 /// `F_ADD_SEALS`; `writable_maps` tells whether some program maps it

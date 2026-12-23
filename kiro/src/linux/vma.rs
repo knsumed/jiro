@@ -61,6 +61,17 @@ impl Kind {
         }
     }
 
+    /// The same for an area `by` bytes further (wrapping).
+    pub fn moved(self, by: u64) -> Kind {
+        let at = |base: u64| base.wrapping_add(by);
+        match self {
+            Kind::Shared { mem, gen, base, ro } => Kind::Shared { mem, gen, base: at(base), ro },
+            Kind::Private { mem, gen, base } => Kind::Private { mem, gen, base: at(base) },
+            Kind::File { file, base } => Kind::File { file, base: at(base) },
+            k => k,
+        }
+    }
+
     /// The memfd this area shows, shared or private.
     pub fn memfd(&self) -> Option<(u8, u16)> {
         match *self {

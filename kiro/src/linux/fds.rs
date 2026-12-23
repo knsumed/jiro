@@ -39,6 +39,9 @@ pub enum Fd {
     Notify { id: u8, gen: u16, nonblock: bool },
     /// The signals of `mask` sent to whoever reads it (`signalfd`).
     Signals { mask: u64, nonblock: bool },
+    /// The process with this id (`pidfd_open`), for as long as one likes:
+    /// ids are never used again.
+    Pid { id: u32, nonblock: bool },
 }
 
 impl Fd {
@@ -77,6 +80,8 @@ pub struct Fds {
     /// One past the highest number ever open: looking through every
     /// program's files stops there.
     top: usize,
+    /// New ones are numbered below this (RLIMIT_NOFILE).
+    limit: usize,
 }
 
 impl Default for Fds {
@@ -92,7 +97,7 @@ impl Fds {
         all[0].fd = Fd::Tty;
         all[1].fd = Fd::Tty;
         all[2].fd = Fd::Tty;
-        Fds { all, top: 3 }
+        Fds { all, top: 3, limit: MAX_FDS }
     }
 
     /// `new`, in place: 24 KiB are too much for the kernel stack.
@@ -105,6 +110,16 @@ impl Fds {
             core::ptr::addr_of_mut!((*at).all[i]).write(Entry { fd, cloexec: false });
         }
         core::ptr::addr_of_mut!((*at).top).write(3);
+        core::ptr::addr_of_mut!((*at).limit).write(MAX_FDS);
+    }
+
+    /// Those open past it stay.
+    pub fn set_limit(&mut self, n: usize) {
+        self.limit = n.min(MAX_FDS);
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     fn index(n: i64) -> Option<usize> {
@@ -113,7 +128,7 @@ impl Fds {
 
     /// Takes the lowest free number at or above `from`.
     pub fn open_from(&mut self, fd: Fd, from: usize, cloexec: bool) -> Option<i64> {
-        let i = (from..MAX_FDS).find(|i| self.all[*i].fd == Fd::Free)?;
+        let i = (from..self.limit).find(|i| self.all[*i].fd == Fd::Free)?;
         self.all[i] = Entry { fd, cloexec };
         self.top = self.top.max(i + 1);
         Some(i as i64)

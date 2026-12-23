@@ -137,11 +137,10 @@ pub enum Ended {
 /// The answer to `wait_child`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitChild {
-    /// This child had ended (its slot is now free).
-    Done(u32, Outcome),
-    /// The waiter is now blocked until a child ends.
-    Blocked,
-    /// Children live, none has ended, and the waiter would not block.
+    /// The child in this slot, with this id, had ended (its slot is now
+    /// free, unless it was to be kept).
+    Done(usize, u32, Outcome),
+    /// Children live, none has ended.
     Running,
     /// No such child.
     NoChild,
@@ -305,11 +304,7 @@ impl Table {
         let thread = self.tasks[slot].thread;
         self.tasks[slot].state = State::Ended(outcome);
         if !thread {
-            for t in self.tasks.iter_mut() {
-                if matches!(t.state, State::Blocked(w) if w.child == Some(parent)) {
-                    t.state = State::Ready;
-                }
-            }
+            self.wake_parent(parent);
         }
         let mut collected = false;
         for t in self.tasks.iter_mut() {
@@ -354,30 +349,32 @@ impl Table {
         WaitNow::Blocked
     }
 
-    /// A Linux `wait4`: `waiter` waits for a child of `parent` (its main
-    /// thread): `id`, or any. Threads are not children.
-    pub fn wait_child(&mut self, parent: usize, waiter: usize, id: Option<u32>, block: bool) -> WaitChild {
-        let mut live = false;
+    /// A Linux `wait4`: a child of `parent` (a main thread) that ended,
+    /// among those `pick` says (by slot and id). It is let go, or stays to
+    /// be waited for again (`keep`). Threads are not children.
+    pub fn wait_child(&mut self, parent: usize, keep: bool, pick: &mut dyn FnMut(usize, u32) -> bool) -> WaitChild {
+        let mut answer = WaitChild::NoChild;
         for s in 1..MAX_TASKS {
             let t = &self.tasks[s];
-            if t.state == State::Free || t.parent != parent || t.thread || s == parent || id.is_some_and(|i| i != t.id) {
+            if t.state == State::Free || t.parent != parent || t.thread || s == parent || !pick(s, t.id) {
                 continue;
             }
             if let State::Ended(outcome) = t.state {
                 let id = t.id;
-                self.tasks[s] = Task::FREE;
-                return WaitChild::Done(id, outcome);
+                if !keep {
+                    self.tasks[s] = Task::FREE;
+                }
+                return WaitChild::Done(s, id, outcome);
             }
-            live = true;
+            answer = WaitChild::Running;
         }
-        if !live {
-            WaitChild::NoChild
-        } else if block {
-            self.block(waiter, Wake { child: Some(parent), ..Wake::default() });
-            WaitChild::Blocked
-        } else {
-            WaitChild::Running
-        }
+        answer
+    }
+
+    /// Something happened to a child of `parent`: its threads that wait for
+    /// one (`Wake::child`) look again.
+    pub fn wake_parent(&mut self, parent: usize) {
+        self.wake_if(|w| w.child == Some(parent));
     }
 
     /// The live tasks started by `slot`, by its children and so on, each
@@ -670,7 +667,7 @@ mod tests {
         let (th, _) = t.spawn_thread(p, "p").unwrap();
         t.set_ready(th);
         assert_eq!(t.get(th).group, t.get(p).group);
-        assert_eq!(t.wait_child(p, p, None, false), WaitChild::NoChild, "a thread is no child");
+        assert_eq!(t.wait_child(p, false, &mut |_, _| true), WaitChild::NoChild, "a thread is no child");
         let mut out = [0; MAX_TASKS];
         assert_eq!(t.descendants(p, &mut out), 1, "but stopping p stops it");
         assert_eq!(t.end(th, Outcome::Exited(0)), Ended::Collected);
@@ -685,17 +682,18 @@ mod tests {
         t.set_ready(th);
         let (a, aid) = ready(&mut t, p, "a", false);
         let (b, bid) = ready(&mut t, p, "b", false);
-        assert_eq!(t.wait_child(p, th, None, false), WaitChild::Running);
-        assert_eq!(t.wait_child(p, th, None, true), WaitChild::Blocked);
-        assert_eq!(t.get(th).state, State::Blocked(Wake { child: Some(p), ..Wake::default() }));
+        assert_eq!(t.wait_child(p, false, &mut |_, _| true), WaitChild::Running);
+        t.block(th, Wake { child: Some(p), ..Wake::default() });
         assert_eq!(t.end(b, Outcome::Exited(4)), Ended::Kept);
         assert_eq!(t.get(th).state, State::Ready, "a child's end wakes the waiting thread");
-        assert_eq!(t.wait_child(p, th, Some(aid), false), WaitChild::Running, "a is still running");
-        assert_eq!(t.wait_child(p, th, None, false), WaitChild::Done(bid, Outcome::Exited(4)));
+        assert_eq!(t.wait_child(p, false, &mut |_, id| id == aid), WaitChild::Running, "a is still running");
+        for keep in [true, false] {
+            assert_eq!(t.wait_child(p, keep, &mut |_, _| true), WaitChild::Done(b, bid, Outcome::Exited(4)));
+        }
         assert_eq!(t.get(b).state, State::Free);
         t.end(a, Outcome::Stopped);
-        assert_eq!(t.wait_child(p, p, Some(aid), true), WaitChild::Done(aid, Outcome::Stopped));
-        assert_eq!(t.wait_child(p, p, None, true), WaitChild::NoChild);
+        assert_eq!(t.wait_child(p, false, &mut |s, id| (s, id) == (a, aid)), WaitChild::Done(a, aid, Outcome::Stopped));
+        assert_eq!(t.wait_child(p, false, &mut |_, _| true), WaitChild::NoChild);
         assert_eq!(t.get(p).state, State::Ready);
     }
 
