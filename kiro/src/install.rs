@@ -63,6 +63,9 @@ pub enum Refused {
     TooSmall,
     NoBootFiles,
     BootFilesTooBig,
+    /// An update of a disk whose EFI partition, of the older size, is too
+    /// small for this jiro-boot and kiro.
+    SmallBoot,
     /// An update of a disk with no jiro kiro can read.
     NoJiro,
     /// An update of a jfs 1: it writes its whole table in place, where a
@@ -182,14 +185,19 @@ fn in_the_way<T: Disk>(path: &str, kind: Kind, v: &Volume<T>) -> bool {
     })
 }
 
-/// The sizes of jiro-boot and kiro in `src`.
-fn boot_files<S: Disk>(src: &Volume<S>) -> Result<esp::Files, Refused> {
+/// The sizes of jiro-boot and kiro in `src`, for an EFI partition of
+/// `sectors`.
+fn boot_files<S: Disk>(src: &Volume<S>, sectors: u32) -> Result<esp::Files, Refused> {
     let size = |p| match src.info(p) {
         Ok(i) if i.kind == Kind::File && i.size > 0 => Ok(i.size),
         _ => Err(Refused::NoBootFiles),
     };
-    let files = esp::Files { efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)? };
-    if files.fit() { Ok(files) } else { Err(Refused::BootFilesTooBig) }
+    let files = esp::Files { sectors, efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)? };
+    match files.fit() {
+        true => Ok(files),
+        false if sectors == mbr::OLD_ESP_SECTORS => Err(Refused::SmallBoot),
+        false => Err(Refused::BootFilesTooBig),
+    }
 }
 
 pub struct Job<'t, W: Disk, T: Disk> {
@@ -241,7 +249,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         if whole.sectors() < mbr::MIN_SECTORS {
             return Err(Refused::TooSmall);
         }
-        let files = boot_files(src)?;
+        let files = boot_files(src, mbr::ESP_SECTORS)?;
         let esp_end = esp::used(&files);
         // Count what will be copied, for the bar.
         let (mut total, mut files_total) = (esp_end as u64 + 3, 0);
@@ -257,6 +265,11 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                 Kind::File => {}
                 Kind::Link => total += 1,
             }
+        }
+        // Said now, not once the disk is erased.
+        let jfs = target.sectors();
+        if total - esp_end as u64 + jfs::default_table(jfs) as u64 > jfs as u64 {
+            return Err(Refused::TooSmall);
         }
         Ok(Job {
             whole,
@@ -281,8 +294,11 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
 
     /// A job putting jiro's files of `src` on `whole`, whose jfs partition
     /// `target` has a jiro: what is the user's stays.
-    pub fn update<S: Disk>(whole: W, target: T, table: &'t mut Table, src: &Volume<S>) -> Result<Self, Refused> {
-        let files = boot_files(src)?;
+    pub fn update<S: Disk>(mut whole: W, target: T, table: &'t mut Table, src: &Volume<S>) -> Result<Self, Refused> {
+        let mut table0 = [0u8; SECTOR];
+        whole.read(0, &mut table0).map_err(|_| Refused::NoJiro)?;
+        let esp_sectors = mbr::esp_sectors(&table0, whole.sectors()).ok_or(Refused::NoJiro)?;
+        let files = boot_files(src, esp_sectors)?;
         let mut v = Volume::mount(target, table).map_err(|_| Refused::NoJiro)?;
         if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
             return Err(Refused::NoJiro);

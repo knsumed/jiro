@@ -1,5 +1,5 @@
 ; jiro-boot stage 2 — loaded at 0x8000 by stage 1, with dl = the boot drive.
-; Shows kumi, the boot menu (80x25 text), then enables A20, loads kiro (KIRO_SECTORS sectors from LBA 5) to 1 MiB, reads
+; Shows kumi, the boot menu (80x25 text), then enables A20, loads kiro (KIRO_SECTORS sectors from LBA 5) to 32 MiB, reads
 ; the memory map, builds page tables (identity map of the first 1 GiB with
 ; 2 MiB pages), switches to 64-bit long mode and jumps to kiro.
 ;
@@ -12,13 +12,13 @@ org 0x8000
 PML4 equ 0x80000
 PDPT equ 0x81000
 PD   equ 0x82000
-KIRO equ 0x100000
+KIRO equ 0x2000000              ; kiro/linker.ld
 STACK_TOP equ 0x80000
 BOOT_INFO equ 0x5000
 BUFFER_SEG equ 0x1000
 CHUNK equ 64                    ; sectors per read: 32 KiB
 %ifndef KIRO_SECTORS            ; given by tools/build.sh, a multiple of CHUNK
-%define KIRO_SECTORS 6144
+%define KIRO_SECTORS 32768       ; 16 MiB, the most (the count is 16 bits)
 %endif
 ; kumi: the countdown (1 to 9 s) and the entry it boots. A settings page
 ; will change them; constants for now.
@@ -51,7 +51,7 @@ stage2:
     and al, 0xFE
     out 0x92, al
 
-    ; kiro, CHUNK sectors at a time, copied from the buffer to 1 MiB up.
+    ; kiro, CHUNK sectors at a time, copied from the buffer to 32 MiB up.
     mov edi, KIRO
     mov word [left], KIRO_SECTORS
 .load:

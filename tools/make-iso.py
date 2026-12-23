@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Builds build/jiro.iso, with nothing but Python.
 
-The ISO holds an EFI system image (FAT16, 32 MiB) with EFI/BOOT/BOOTX64.EFI,
+The ISO holds an EFI system image (FAT16, 32 MiB or more) with EFI/BOOT/BOOTX64.EFI,
 JIRO/KIRO.BIN and JIRO/DISK.IMG. Three ways lead to it:
   - El Torito: a CD, or Ventoy, gives the firmware the image as a volume;
   - ISO 9660: the same three files are in the CD's own tree (their extents
@@ -18,12 +18,9 @@ import sys
 
 SECTOR = 512
 CD = 2048
-FAT_SECTORS = 65532            # 32 MiB less 2 KiB: the BPB's 16-bit count
 CLUSTER = 4                    # sectors: 2 KiB, one CD sector
 RESERVED = 4
-FAT_SIZE = 64                  # sectors per FAT: 16384 entries
 ROOT_ENTRIES = 512
-DATA = RESERVED + 2 * FAT_SIZE + ROOT_ENTRIES * 32 // SECTOR   # 164: 2048-aligned
 
 
 def short(name):
@@ -40,9 +37,20 @@ def entry(name11, attr, cluster, size):
 
 
 class Fat:
-    def __init__(self):
-        self.img = bytearray(FAT_SECTORS * SECTOR)
-        self.fat = [0] * (FAT_SIZE * SECTOR // 2)
+    def __init__(self, sizes):
+        """An empty image, with room for files of `sizes` and 3 folders."""
+        need = 3 + sum(max(1, -(-n // (CLUSTER * SECTOR))) for n in sizes)
+        if need > 65524:
+            sys.exit("make-iso: the files are too big for FAT16")
+        # Sectors per FAT (64: 16384 entries), even: the clusters start at a
+        # CD sector.
+        self.fat_size = max(64, -(-(need + 2) // 512) * 2)
+        self.data = RESERVED + 2 * self.fat_size + ROOT_ENTRIES * 32 // SECTOR
+        # 32 MiB less 2 KiB: what 16-bit counts can say, here and in the CD's
+        # boot catalog.
+        self.sectors = max(65532, self.data + need * CLUSTER)
+        self.img = bytearray(self.sectors * SECTOR)
+        self.fat = [0] * (self.fat_size * SECTOR // 2)
         self.fat[0], self.fat[1] = 0xFFF8, 0xFFFF
         self.next = 2
         self.root = []
@@ -51,12 +59,10 @@ class Fat:
     def clusters(self, data):
         n = max(1, -(-len(data) // (CLUSTER * SECTOR)))
         first = self.next
-        if first + n - 2 > (FAT_SECTORS - DATA) // CLUSTER:
-            sys.exit("make-iso: the files do not fit in the EFI image")
         for c in range(first, first + n):
             self.fat[c] = c + 1 if c < first + n - 1 else 0xFFFF
         self.next += n
-        at = (DATA + (first - 2) * CLUSTER) * SECTOR
+        at = (self.data + (first - 2) * CLUSTER) * SECTOR
         self.img[at:at + len(data)] = data
         return first
 
@@ -88,10 +94,10 @@ class Fat:
                 entries.append(entry(short(name), 0x20, c, len(v)))
         blob = b"".join(entries)
         if cluster is None:
-            at = (RESERVED + 2 * FAT_SIZE) * SECTOR
+            at = (RESERVED + 2 * self.fat_size) * SECTOR
             assert len(blob) <= ROOT_ENTRIES * 32
         else:
-            at = (DATA + (cluster - 2) * CLUSTER) * SECTOR
+            at = (self.data + (cluster - 2) * CLUSTER) * SECTOR
             assert len(blob) <= CLUSTER * SECTOR
         self.img[at:at + len(blob)] = blob
 
@@ -101,21 +107,24 @@ class Fat:
         boot[0:3] = b"\xEB\x3C\x90"
         boot[3:62] = struct.pack(
             "<8sHBHBHHBHHHII B B B I 11s 8s",
-            b"JIRO    ", SECTOR, CLUSTER, RESERVED, 2, ROOT_ENTRIES, FAT_SECTORS, 0xF8, FAT_SIZE,
-            32, 64, 0, 0, 0x80, 0, 0x29, 0x4A49524F, b"JIRO       ", b"FAT16   ")
+            b"JIRO    ", SECTOR, CLUSTER, RESERVED, 2, ROOT_ENTRIES, self.sectors if self.sectors < 65536 else 0, 0xF8,
+            self.fat_size, 32, 64, 0, self.sectors if self.sectors >= 65536 else 0, 0x80, 0, 0x29, 0x4A49524F, b"JIRO       ", b"FAT16   ")
         boot[510:512] = b"\x55\xAA"
         self.img[0:SECTOR] = boot
         fat = struct.pack("<%dH" % len(self.fat), *self.fat)
         for k in range(2):
-            at = (RESERVED + k * FAT_SIZE) * SECTOR
+            at = (RESERVED + k * self.fat_size) * SECTOR
             self.img[at:at + len(fat)] = fat
         return bytes(self.img)
 
 
 def read_fat(img, path):
     """Reads a file back from the image, the way a firmware would."""
+    fat_size = struct.unpack_from("<H", img, 22)[0]
+    first = RESERVED + 2 * fat_size + ROOT_ENTRIES * 32 // SECTOR
+
     def chain(c):
-        fat = struct.unpack_from("<%dH" % (FAT_SIZE * SECTOR // 2), img, RESERVED * SECTOR)
+        fat = struct.unpack_from("<%dH" % (fat_size * SECTOR // 2), img, RESERVED * SECTOR)
         while c < 0xFFF8:
             yield c
             c = fat[c]
@@ -128,10 +137,10 @@ def read_fat(img, path):
             yield e[0:11], e[11], struct.unpack_from("<H", e, 26)[0], struct.unpack_from("<I", e, 28)[0]
 
     def cluster_bytes(c):
-        at = (DATA + (c - 2) * CLUSTER) * SECTOR
+        at = (first + (c - 2) * CLUSTER) * SECTOR
         return img[at:at + CLUSTER * SECTOR]
 
-    blob = img[(RESERVED + 2 * FAT_SIZE) * SECTOR:DATA * SECTOR]
+    blob = img[(RESERVED + 2 * fat_size) * SECTOR:first * SECTOR]
     parts = path.split("/")
     for i, p in enumerate(parts):
         found = [e for e in entries(blob) if e[0] == short(p)]
@@ -168,7 +177,7 @@ def record(name, lba, size, folder):
 
 
 def iso(out, efi, kiro, disk):
-    fat = Fat()
+    fat = Fat([len(efi), len(kiro), len(disk)])
     fat.add("EFI/BOOT/BOOTX64.EFI", efi)
     fat.add("JIRO/KIRO.BIN", kiro)
     fat.add("JIRO/DISK.IMG", disk)
@@ -185,7 +194,7 @@ def iso(out, efi, kiro, disk):
 
     def in_image(data):
         c, size = fat.placed[id(data)]
-        return IMG + (DATA * SECTOR) // CD + (c - 2), size
+        return IMG + (fat.data * SECTOR) // CD + (c - 2), size
 
     folders = {
         ROOT: [record(b"\x00", ROOT, CD, True), record(b"\x01", ROOT, CD, True),
@@ -255,7 +264,8 @@ def iso(out, efi, kiro, disk):
         out_b[lba * CD:lba * CD + len(blob)] = blob
 
     # El Torito catalog: a validation entry for EFI, and the image as the
-    # default entry (no emulation).
+    # default entry (no emulation). Its count of sectors is 16 bits: 1 says
+    # "to the end of the CD" (UEFI specification, 13.3.2.1).
     val = bytearray(32)
     val[0], val[1] = 1, 0xEF
     val[4:28] = b"JIRO".ljust(24, b"\x00")
@@ -263,7 +273,7 @@ def iso(out, efi, kiro, disk):
     s = sum(struct.unpack("<16H", bytes(val))) & 0xFFFF
     val[28:30] = struct.pack("<H", (-s) & 0xFFFF)
     assert sum(struct.unpack("<16H", bytes(val))) & 0xFFFF == 0
-    default = struct.pack("<BBHBBHI20x", 0x88, 0, 0, 0, 0, len(image) // SECTOR, IMG)
+    default = struct.pack("<BBHBBHI20x", 0x88, 0, 0, 0, 0, len(image) // SECTOR if len(image) // SECTOR < 65536 else 1, IMG)
     out_b[CAT * CD:CAT * CD + 64] = bytes(val) + default
     out_b[IMG * CD:IMG * CD + len(image)] = image
 

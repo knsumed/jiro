@@ -4,10 +4,13 @@ fn data(n: usize, seed: u8) -> Vec<u8> {
     (0..n).map(|i| (i as u32 * 7 + seed as u32 * 13 + (i >> 9) as u32) as u8).collect()
 }
 
-fn image(efi: &[u8], kiro: &[u8]) -> Vec<u8> {
-    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
+const OLD: u32 = 32768;
+const NEW: u32 = 49152;
+
+fn image(sectors: u32, efi: &[u8], kiro: &[u8]) -> Vec<u8> {
+    let f = Files { sectors, efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
     assert!(f.fit());
-    let mut img = Vec::with_capacity(SECTORS as usize * SECTOR);
+    let mut img = Vec::with_capacity(sectors as usize * SECTOR);
     let mut read = |which: File, offset: u32, out: &mut [u8; SECTOR]| {
         let src = if which == File::Efi { efi } else { kiro };
         let at = offset as usize;
@@ -15,7 +18,7 @@ fn image(efi: &[u8], kiro: &[u8]) -> Vec<u8> {
         out.fill(0xEE); // garbage past the end must be cleaned up by `sector`
         out[..n].copy_from_slice(&src[at..at + n]);
     };
-    for lba in 0..SECTORS {
+    for lba in 0..sectors {
         img.extend_from_slice(&sector(lba, &f, &mut read));
     }
     img
@@ -65,7 +68,7 @@ fn read_back(img: &[u8], path: &str) -> Option<Vec<u8>> {
 fn the_files_read_back_exactly() {
     let efi = data(13_000, 1);
     let kiro = data(200_001, 2);
-    let img = image(&efi, &kiro);
+    let img = image(OLD, &efi, &kiro);
     assert_eq!(&img[54..62], b"FAT16   ");
     assert_eq!(&img[510..512], &[0x55, 0xAA]);
     assert_eq!(u16_at(&img, 19), 32768);
@@ -87,7 +90,7 @@ fn the_files_read_back_exactly() {
 #[test]
 fn files_of_whole_clusters_and_tiny_ones() {
     for (e, k) in [(2048, 4096), (1, 1), (0, 10), (2049, 2047)] {
-        let img = image(&data(e, 3), &data(k, 4));
+        let img = image(NEW, &data(e, 3), &data(k, 4));
         assert_eq!(read_back(&img, "EFI/BOOT/BOOTX64.EFI").unwrap().len(), e);
         assert_eq!(read_back(&img, "JIRO/KIRO.BIN").unwrap(), data(k, 4));
     }
@@ -95,15 +98,40 @@ fn files_of_whole_clusters_and_tiny_ones() {
 
 #[test]
 fn too_much_does_not_fit() {
-    assert!(Files { efi_len: 13_000, kiro_len: 393_216 }.fit());
-    assert!(!Files { efi_len: 13_000, kiro_len: 17 << 20 }.fit());
+    let fit = |sectors, efi_len, kiro_len| Files { sectors, efi_len, kiro_len }.fit();
+    assert!(fit(OLD, 13_000, 393_216));
+    // The largest kiro, with a jiro-boot of 1 MiB.
+    assert!(fit(NEW, 1 << 20, 16 << 20));
+    assert!(!fit(OLD, 13_000, 16 << 20));
+    for sectors in [OLD, NEW] {
+        assert!(!fit(sectors, 13_000, 24 << 20));
+        assert!(!fit(sectors, 13_000, u32::MAX));
+        // To the last cluster: 3 folders and 1 for the loader.
+        let f = Files { sectors, efi_len: 1, kiro_len: 1 };
+        let last = ((sectors - f.data()) / CLUSTER - 4) * CLUSTER_BYTES;
+        assert!(fit(sectors, 1, last) && !fit(sectors, 1, last + 1));
+        let full = Files { kiro_len: last, ..f };
+        assert_eq!(used(&full), f.data() + (sectors - f.data()) / CLUSTER * CLUSTER);
+    }
+}
+
+/// kiro of 16 MiB in the partition of today, and one of 15 in the older.
+#[test]
+fn a_big_kiro_reads_back() {
+    for (sectors, len) in [(NEW, 16 << 20), (OLD, 15 << 20)] {
+        let (efi, kiro) = (data(300_000, 5), data(len, 6));
+        let img = image(sectors, &efi, &kiro);
+        assert_eq!(u16_at(&img, 19) as u32, sectors);
+        assert!(read_back(&img, "JIRO/KIRO.BIN").unwrap() == kiro);
+        assert!(read_back(&img, "EFI/BOOT/BOOTX64.EFI").unwrap() == efi);
+    }
 }
 
 #[test]
 fn past_the_used_sectors_all_is_zero() {
     let (efi, kiro) = (data(3000, 1), data(70000, 2));
-    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
-    let img = image(&efi, &kiro);
+    let f = Files { sectors: NEW, efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
+    let img = image(NEW, &efi, &kiro);
     let end = used(&f) as usize * SECTOR;
     assert!(img[end..].iter().all(|&b| b == 0));
     let last = end - CLUSTER_BYTES as usize;

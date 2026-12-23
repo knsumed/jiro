@@ -27,6 +27,7 @@
 #     programs through the socket API)
 # 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
 #     the disk check, on BIOS and UEFI
+# 17. big-kiro: a kiro of 10 MiB, by BIOS, by UEFI, installed, and updated
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
 # after the last key (seconds, default 1); BOOT_TIMEOUT how long QEMU may run
@@ -118,6 +119,8 @@ send() {
       pause*) sleep "${k#pause}" ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
+      # until:NAME:TEXT: waits for TEXT ('.' for spaces) on the serial line
+      until:*) k=${k#until:}; for _ in $(seq 600); do grep -q "${k#*:}" "build/${k%%:*}.serial" 2>/dev/null && break; sleep 0.1; done ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
@@ -2166,6 +2169,70 @@ for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: r
 done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+
+# big-kiro: a kiro of 10 MiB (feature big-kiro: 8 MiB more, which it checks
+# itself at boot) started by the BIOS jiro-boot, in text mode too, from an
+# ISO on UEFI, installed, and put by an update on a disk whose EFI partition
+# is of the older 16 MiB: the account and the user's file stay.
+IMG=build/jiro-big.img KIRO_FEATURES=big-kiro tools/build.sh >/dev/null || { echo "FAIL: big build"; exit 1; }
+rm -rf build/big-root && cp -r build/root build/big-root
+mkdir -p build/big-root/jiro/system/boot
+cp build/kiro.bin build/big-root/jiro/system/boot/kiro.bin
+cp build/esp/EFI/BOOT/BOOTX64.EFI build/big-root/jiro/system/boot/bootx64.efi
+jfs/target/release/mkjfs build/big-disk.img build/big-root >/dev/null
+python3 tools/make-iso.py build/big.iso build/esp/EFI/BOOT/BOOTX64.EFI build/kiro.bin build/big-disk.img
+rm -rf build/big-root build/target-big.img && truncate -s 64M build/target-big.img
+BOOT_VGA=std boot build/jiro-big.img big-kiro until:big-kiro:jyu:.ready
+BOOT_MENU="down ret" boot build/jiro-big.img big-kiro-text until:big-kiro-text:jyu:.ready pause1 h e l p ret
+big_disk() { echo "-drive format=raw,file=build/$1.img,if=ide,index=1"; }
+password="j i r o minus t e s t"
+# BOOT_EFI=other: UEFI, with the disks of BOOT_EXTRA alone.
+# shellcheck disable=SC2046,SC2086
+BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-cdrom build/big.iso $(big_disk target-big)" \
+  boot build/jiro.img big-kiro-install until:big-kiro-install:jyu:.ready pause3 \
+  tab right tab right right ret ret pause1 p a o tab $password tab $password ret \
+  until:big-kiro-install:installer:.done
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(big_disk target-big)" boot build/jiro.img big-kiro-installed \
+  until:big-kiro-installed:jyu:.ready pause3 $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept" "rm /jiro/system/programs/paint.jx")
+# The same jfs behind an EFI partition of 16 MiB with nothing in it.
+python3 -c '
+import struct
+d = bytearray(open("build/target-big.img", "rb").read())
+esp, jfs = struct.unpack_from("<I", d, 458)[0], struct.unpack_from("<I", d, 470)[0]
+assert (esp, jfs) == (49152, 51200)
+old = bytearray(len(d))
+old[:512] = d[:512]
+struct.pack_into("<I", old, 458, 32768)
+struct.pack_into("<II", old, 470, 34816, len(d) // 512 - 34816)
+old[34816 * 512:34816 * 512 + len(d) - jfs * 512] = d[jfs * 512:]
+open("build/target-old.img", "wb").write(old)'
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-cdrom build/big.iso $(big_disk target-old)" \
+  boot build/jiro.img big-kiro-update until:big-kiro-update:jyu:.ready pause3 ret pause1 ret \
+  until:big-kiro-update:installer:.done
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(big_disk target-old)" boot build/jiro.img big-kiro-updated \
+  until:big-kiro-updated:jyu:.ready pause3 $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt" "ls /jiro/system/programs")
+for s in big-kiro big-kiro-text big-kiro-install big-kiro-installed big-kiro-update big-kiro-updated; do
+  serial_has $s "big-kiro: 8 MiB as built"
+  serial_has $s "jyu: ready"
+  if grep -q "kiro panic\|^panic:" build/$s.serial; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+serial_has big-kiro "screen: 1280x800"
+serial_has big-kiro-text "kumi: text mode"
+serial_has big-kiro-text "jsh> help"
+serial_has big-kiro-install "installer: done"
+serial_has big-kiro-installed "files: on the disk"
+serial_has big-kiro-installed "login: ok"
+serial_has big-kiro-update "installer: jiro is on ata0"
+serial_has big-kiro-update "installer: update"
+serial_has big-kiro-update "installer: done"
+serial_has big-kiro-updated "files: on the disk"
+serial_has big-kiro-updated "login: ok"
+serial_has big-kiro-updated "kept"
+serial_has big-kiro-updated "paint.jx"
+rm -f build/big.iso build/big-disk.img build/jiro-big.img build/target-big.img build/target-old.img
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

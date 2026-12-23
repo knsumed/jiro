@@ -2,7 +2,7 @@
 //! volume it was started from (or any volume that has them, as when Ventoy
 //! starts it), keeps the firmware's screen, shows kumi, the boot menu, on
 //! it (src/kumi.rs), leaves the firmware, and enters
-//! kiro the way the BIOS jiro-boot does: kiro at 1 MiB, the boot info at
+//! kiro the way the BIOS jiro-boot does: kiro at 32 MiB, the boot info at
 //! 0x5000 (plus the blocks of kiro/src/bootinfo.rs at 0x5800 and 0x5840), the first
 //! 1 GiB identity-mapped, the stack top at 0x80000.
 #![no_std]
@@ -377,7 +377,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let (fb, w, h, stride, format) = screen;
     let kiro = match l.read(fs, KIRO_PATH, 2, MAP_LIMIT) {
         Ok(k) if k.1 <= KIRO_MAX => k,
-        Ok(_) => return l.fail("KIRO.BIN is larger than 3 MiB"),
+        Ok(_) => return l.fail("KIRO.BIN is larger than 16 MiB"),
         Err(e) => return l.fail(e),
     };
     // No DISK.IMG: an installed jiro, whose files are on the disk itself.
@@ -421,8 +421,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         if unsafe { ((*l.bs).get_memory_map)(&mut size, buf, &mut key, &mut desc_size, &mut version) } != SUCCESS {
             return l.fail("cannot read the memory map");
         }
-        if tries == 0 && !kiro_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
-            return l.fail("the memory kiro needs (below 524 KiB, and 1 to 5 MiB) is in use by the firmware");
+        if tries == 0 && !kiro_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken, kiro_end(kiro.1)) {
+            return l.fail("the memory kiro needs (below 524 KiB, and from 32 MiB) is in use by the firmware");
         }
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
             break size;
@@ -437,7 +437,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     unsafe { core::arch::asm!("cli") };
     let mut list = [EMPTY; 512];
     let map = descriptors(buf, map_len, desc_size, &mut list);
-    if !kiro_memory_free(&map, &taken) {
+    if !kiro_memory_free(&map, &taken, kiro_end(kiro.1)) {
         serial("jiro-boot: kiro's memory taken after leaving the firmware\n");
         loop {
             unsafe { core::arch::asm!("hlt") };
@@ -494,7 +494,7 @@ unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u6
     core::ptr::copy_nonoverlapping(tables.as_ptr(), TABLES as *mut u64, tables.len());
     core::ptr::copy_nonoverlapping(GDT_ENTRIES.as_ptr(), GDT as *mut u64, GDT_ENTRIES.len());
     // kiro.
-    write_bytes(KIRO as *mut u8, 0, (KIRO_END - KIRO) as usize);
+    write_bytes(KIRO as *mut u8, 0, (kiro_end(kiro.1) - KIRO) as usize);
     core::ptr::copy_nonoverlapping(kiro.0 as *const u8, KIRO as *mut u8, kiro.1 as usize);
     // The trampoline, in low memory: kiro's tables map only the first GiB.
     let start = core::ptr::addr_of!(trampoline_start) as *const u8;

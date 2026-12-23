@@ -57,20 +57,34 @@ fn free_map() -> [Descriptor; 3] {
 #[test]
 fn kiro_memory_must_be_free() {
     let map = free_map();
-    assert!(kiro_memory_free(&map, &[(0x7000_0000, 0x10000)]));
-    assert!(!kiro_memory_free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
-    assert!(!kiro_memory_free(&map, &[(0x400000, 0x1000)]), "a buffer where kiro goes");
-    assert!(kiro_memory_free(&map, &[(KIRO_END, 0x1000)]), "just past kiro");
-    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), d(7, 0x100000, 0x3F00)], &[]), "firmware memory");
-    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(7, 0x100000, 0x3F00)], &[]), "a hole");
-    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x100), d(0, 0x200000, 0x10), d(7, 0x210000, 0x3000)], &[]), "firmware memory at 2 MiB");
-    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x300)], &[]), "not enough above 1 MiB");
-    assert!(kiro_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, 0x100000, 0x400)], &[]));
+    let end = kiro_end(3 << 20);
+    assert_eq!(end, 0x2B0_0000);
+    let free = |map: &[Descriptor], taken: &[(u64, u64)]| kiro_memory_free(map, taken, end);
+    assert!(free(&map, &[(0x7000_0000, 0x10000)]));
+    assert!(!free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
+    assert!(!free(&map, &[(0x240_0000, 0x1000)]), "a buffer where kiro goes");
+    assert!(free(&map, &[(end, 0x1000), (KIRO - 0x1000, 0x1000)]), "just around kiro");
+    let low = d(7, 0, 0xA0);
+    assert!(!free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), map[2]], &[]), "firmware memory");
+    assert!(!free(&[d(7, 0, 0x50), map[2]], &[]), "a hole");
+    assert!(!free(&[low, d(7, 0x100000, 0x2000), d(0, 0x210_0000, 0x10), d(7, 0x211_0000, 0x3000)], &[]), "firmware memory at 33 MiB");
+    assert!(!free(&[low, d(7, 0x100000, 0x2900)], &[]), "not enough above 32 MiB");
+    assert!(free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, KIRO, 0xB00)], &[]));
+}
+
+/// The map of QEMU's firmware for Secure Boot, as jiro-boot reads it: its
+/// own memory reaches 26 MiB, below kiro. A bigger kiro needs more.
+#[test]
+fn firmware_memory_below_kiro_does_not_matter() {
+    let map = [d(7, 0, 0xA0), d(7, 0x100000, 0x700), d(10, 0x80_0000, 0x1210), d(7, 0x1A1_0000, 0x1DF0), d(0, 0x380_0000, 1)];
+    assert!(kiro_memory_free(&map, &[], kiro_end(KIRO_MAX)));
+    assert!(!kiro_memory_free(&map, &[], kiro_end(KIRO_MAX) + 1));
 }
 
 #[test]
 fn kiro_fits_its_space() {
-    assert!(KIRO_MAX <= KIRO_END - KIRO);
+    assert_eq!(kiro_end(1), KIRO + 4096 + KIRO_BSS_MAX);
+    assert!(kiro_end(KIRO_MAX) <= MAP_LIMIT);
     assert!(LOW_END <= 0x9F000 && STACK_TOP <= TABLES);
 }
 

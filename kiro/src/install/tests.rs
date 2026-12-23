@@ -133,7 +133,7 @@ fn installs_jiro_on_a_disk() {
 
     // The EFI partition is what `esp` makes, up to its last used sector.
     let (efi, kiro) = (data(3000, 1), data(20000, 2));
-    let files = esp::Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
+    let files = esp::Files { sectors: mbr::ESP_SECTORS, efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
     let mut read = |which: esp::File, offset: u32, out: &mut [u8; SECTOR]| {
         let f = if which == esp::File::Efi { &efi } else { &kiro };
         let at = offset as usize;
@@ -366,4 +366,70 @@ fn an_update_needs_a_jiro_and_room() {
     assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoRoom));
     v.delete(account::PATH).unwrap();
     assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoJiro));
+}
+
+/// The disk of `before_an_update` as it was when the EFI partition was of
+/// 16 MiB, and where its jfs starts.
+fn as_installed_before(disk: &Shared) -> (Shared, u32) {
+    let start = mbr::ESP_START + mbr::OLD_ESP_SECTORS;
+    let old = Shared::disk(mbr::MIN_SECTORS);
+    {
+        let (from, mut to) = (disk.bytes.borrow(), old.bytes.borrow_mut());
+        to[..SECTOR].copy_from_slice(&from[..SECTOR]);
+        for (at, v) in [(458, mbr::OLD_ESP_SECTORS), (470, start), (474, mbr::MIN_SECTORS - start)] {
+            to[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let jfs = &from[mbr::JFS_START as usize * SECTOR..];
+        to[start as usize * SECTOR..][..jfs.len()].copy_from_slice(jfs);
+    }
+    (old, start)
+}
+
+#[test]
+fn a_disk_with_the_older_efi_partition_is_updated_in_place() {
+    let (disk, mut src) = before_an_update();
+    let (old, start) = as_installed_before(&disk);
+    let table0 = old.bytes.borrow()[..SECTOR].to_vec();
+    let mut job = Job::update(old.clone(), old.part(start), leak_table(), &src).unwrap();
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    let mut v = Volume::mount(old.part(start), leak_table()).unwrap();
+    all_is_kept(&mut v);
+    assert_eq!(read_all(&mut v, KIRO_PATH), data(24000, 20));
+    let bytes = old.bytes.borrow();
+    assert_eq!(bytes[..SECTOR], table0[..], "the table stays");
+    // Its FAT still says 16 MiB, and has the new kiro.
+    let esp = &bytes[mbr::ESP_START as usize * SECTOR..start as usize * SECTOR];
+    assert_eq!(esp[19..21], (mbr::OLD_ESP_SECTORS as u16).to_le_bytes());
+    assert!(esp.windows(SECTOR).step_by(SECTOR).any(|w| w == &data(24000, 20)[..SECTOR]));
+}
+
+#[test]
+fn a_kiro_too_big_for_the_older_efi_partition_is_refused() {
+    let (disk, _) = before_an_update();
+    let (old, start) = as_installed_before(&disk);
+    let mut src = Volume::format(MemDisk::new(40000), leak_table()).unwrap();
+    for f in ["/jiro/home", "/jiro/system", "/jiro/system/boot"] {
+        src.make_folder(f).unwrap();
+    }
+    src.write(EFI_PATH, &data(250_000, 1)).unwrap();
+    src.reserve(KIRO_PATH, 16 << 20).unwrap();
+    let before = old.bytes.borrow().clone();
+    assert_eq!(Job::update(old.clone(), old.part(start), leak_table(), &src).err(), Some(Refused::SmallBoot));
+    assert!(*old.bytes.borrow() == before, "nothing is written");
+    assert!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).is_ok());
+}
+
+#[test]
+fn files_the_disk_cannot_hold_are_refused_before_it_is_erased() {
+    let mut src = Volume::format(MemDisk::new(100_000), leak_table()).unwrap();
+    for f in ["/jiro/home", "/jiro/system", "/jiro/system/boot"] {
+        src.make_folder(f).unwrap();
+    }
+    src.write(EFI_PATH, &data(3000, 1)).unwrap();
+    src.write(KIRO_PATH, &data(20000, 2)).unwrap();
+    src.reserve("/jiro/home/big", 40 << 20).unwrap();
+    let disk = Shared::disk(mbr::MIN_SECTORS);
+    let job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src);
+    assert_eq!(job.err(), Some(Refused::TooSmall));
+    assert!(disk.bytes.borrow().iter().all(|&b| b == 0xAB));
 }

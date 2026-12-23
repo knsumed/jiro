@@ -1319,6 +1319,7 @@ fn refused(r: Refused) -> &'static str {
         Refused::TooSmall => "the disk is too small",
         Refused::NoBootFiles => "the boot files are missing",
         Refused::BootFilesTooBig => "the boot files are too big",
+        Refused::SmallBoot => "its boot partition is too small for this jiro",
         Refused::NoJiro => "the jiro on the disk is damaged",
         Refused::OldJfs => "this jiro's file system is too old to update",
         Refused::NoRoom => "the disk is too full: free some room in jiro first",
@@ -1361,9 +1362,11 @@ fn install_step(ui: &mut Ui) {
             i.clear_passwords();
             // The disk chosen: the installer lists them in the order found.
             let chosen = blk.iter().flatten().nth(i.chosen()).copied();
+            // A jiro to update stays where it is.
+            let start = chosen.filter(|_| updates).and_then(disk::jiro_start).unwrap_or(kiro::mbr::JFS_START);
             let started = match (made, chosen) {
                 // The table's memory is taken only for an install that goes.
-                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(kiro::mbr::JFS_START)) {
+                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(start)) {
                     Some(table) => {
                         // What a USB disk held is no longer there to read.
                         if let crate::block::Blk::Usb(d) = &blk {
@@ -1371,7 +1374,6 @@ fn install_step(ui: &mut Ui) {
                             d.keep();
                         }
                         let n = blk.sectors();
-                        let start = kiro::mbr::JFS_START;
                         let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };
                         match account {
                             Some(account) => install::Job::new(Drive::Whole(blk), target, table, account, disk::files()),
