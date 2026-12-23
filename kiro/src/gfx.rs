@@ -6,6 +6,7 @@
 //! 255 is solid. The font is a mask of 8x16 cells, one glyph under the other.
 
 use crate::latin;
+use crate::screen::{self, Cell};
 
 pub type Color = u32;
 
@@ -127,24 +128,81 @@ impl<'a> Mask<'a> {
 pub const CELL_W: i32 = 8;
 pub const CELL_H: i32 = 16;
 
-/// The 8x16 font from tools/make-font.py.
+/// The 8x16 font from tools/make-font.py: the letters of `latin` (a mask
+/// each), and the other characters of terminals, 4 bits a pixel.
 #[derive(Clone, Copy)]
 pub struct Font<'a> {
     mask: Mask<'a>,
+    more: &'a [u8],
 }
+
+/// The pixels of one glyph.
+pub const GLYPH: usize = (CELL_W * CELL_H) as usize;
 
 impl<'a> Font<'a> {
     pub fn new(mask: Mask<'a>) -> Font<'a> {
-        Font { mask }
+        Font { mask, more: &[] }
     }
 
-    fn glyph(&self, c: char) -> Mask<'a> {
+    /// With the characters of an `.a4` file: how many, their codes in
+    /// order (u16, little-endian), and `GLYPH` / 2 bytes for each.
+    pub fn with(self, more: &'a [u8]) -> Font<'a> {
+        Font { more, ..self }
+    }
+
+    fn more(&self, c: char) -> Option<&'a [u8]> {
+        let c = u16::try_from(c as u32).ok()?;
+        let (n, rest) = self.more.split_first_chunk::<2>()?;
+        let n = u16::from_le_bytes(*n) as usize;
+        let (codes, _) = rest.get(..2 * n)?.as_chunks::<2>();
+        let k = codes.binary_search_by_key(&c, |b| u16::from_le_bytes(*b)).ok()?;
+        rest.get(2 * n + k * GLYPH / 2..)?.get(..GLYPH / 2)
+    }
+
+    /// `c`, or a `?`. `room`: for one that is not a mask in the file.
+    fn glyph<'b>(&self, c: char, room: &'b mut [u8; GLYPH]) -> Mask<'b>
+    where
+        'a: 'b,
+    {
         let k = match latin::code(c) {
             Some(b @ ..0x80) => b as usize - 0x20,
             Some(b) => b as usize - 0x21,
-            None => 223,
+            None => {
+                if let Some(packed) = self.more(c) {
+                    for (to, b) in room.chunks_exact_mut(2).zip(packed) {
+                        (to[0], to[1]) = ((b & 15) * 17, (b >> 4) * 17);
+                    }
+                    return Mask { w: CELL_W as usize, h: CELL_H as usize, a: room };
+                }
+                223
+            }
         };
         self.mask.rows(k * CELL_H as usize, CELL_H as usize)
+    }
+
+    /// What cell `c` of a terminal shows, but its colours.
+    pub fn cell(&self, c: &Cell) -> [u8; GLYPH] {
+        let mut room = [0; GLYPH];
+        let mut out = [0; GLYPH];
+        let glyph = self.glyph(c.ch(), &mut room);
+        let (w, bold) = (CELL_W as usize, c.has(screen::BOLD));
+        if !c.has(screen::TAIL) && glyph.a.len() == GLYPH {
+            for (y, line) in out.chunks_exact_mut(w).enumerate() {
+                let from = &glyph.a[y * w..(y + 1) * w];
+                // Leaning: the top to the right, the foot to the left.
+                let lean = if c.has(screen::ITALIC) { 2 - y as isize / 5 } else { 0 };
+                let at = |x: isize| usize::try_from(x - lean).ok().and_then(|x| from.get(x)).copied().unwrap_or(0);
+                for (x, v) in line.iter_mut().enumerate() {
+                    *v = at(x as isize).max(if bold { at(x as isize - 1) } else { 0 });
+                }
+            }
+        }
+        for (flag, y) in [(screen::UNDERLINE, 14), (screen::STRIKE, 8)] {
+            if c.has(flag) {
+                out[y * w..(y + 1) * w].fill(255);
+            }
+        }
+        out
     }
 }
 
@@ -359,7 +417,7 @@ impl<'a> Canvas<'a> {
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
         let mut x = x;
         for ch in s.chars() {
-            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 1, false);
+            self.mask_scaled(x, y, &font.glyph(ch, &mut [0; GLYPH]), c, 255, 1, false);
             x += CELL_W;
         }
         x
@@ -369,7 +427,7 @@ impl<'a> Canvas<'a> {
     pub fn text_2x(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
         let mut x = x;
         for ch in s.chars() {
-            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, true);
+            self.mask_scaled(x, y, &font.glyph(ch, &mut [0; GLYPH]), c, 255, 2, true);
             x += 2 * CELL_W;
         }
         x
@@ -379,7 +437,7 @@ impl<'a> Canvas<'a> {
     pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
         let mut x = x;
         for ch in s.chars() {
-            self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, false);
+            self.mask_scaled(x, y, &font.glyph(ch, &mut [0; GLYPH]), c, 255, 2, false);
             x += 2 * CELL_W;
         }
         x

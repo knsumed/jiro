@@ -23,6 +23,7 @@ pub mod notify;
 pub mod opens;
 mod pipe;
 mod proc;
+pub mod pty;
 pub mod signal;
 pub mod sock;
 pub mod tty;
@@ -67,6 +68,12 @@ pub struct Lx {
     pub leader: u32,
     /// The jsh task it belongs to (its own processes share the memory cap).
     pub group: u32,
+    /// Its process group and its session, by the process that started each,
+    /// and the session's terminal (`pty`: its number and generation; none:
+    /// generation 0).
+    pub pgid: u32,
+    pub sid: u32,
+    pub tty: (u8, u16),
     /// System calls already reported as missing (numbers below 512).
     warned: [u64; 8],
     /// What it asked for each signal (`rt_sigaction`), shared by its threads.
@@ -75,6 +82,9 @@ pub struct Lx {
     pub pending: kiro::linux::pending::Pending,
     /// SIGSTOP (or another stop signal) holds it until SIGCONT.
     pub stopped: bool,
+    /// What its parent has not been told yet (`wait4`): the signal that
+    /// stopped it, or `signal::GOES_ON`; 0: nothing.
+    pub told: u8,
     /// When its real timer (`alarm`, `setitimer`) rings, in kiro's ms (0:
     /// off), and again every `alarm_every` ms after (0: once).
     pub alarm_at: u64,
@@ -184,7 +194,7 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     let env: [&[u8]; 8] = [
         b"HOME=/jiro/home",
         b"PATH=/jiro/system/programs",
-        b"TERM=linux",
+        b"TERM=xterm-256color",
         b"USER=jiro",
         b"LANG=C.UTF-8",
         &pwd[..4 + c.len()],
@@ -463,6 +473,9 @@ fn first_call(lx: &mut Lx) {
     if lx.leader == 0 {
         lx.leader = sched::current_id();
         lx.group = sched::current_group();
+        // What jsh starts is a session, with jyu for its terminal.
+        (lx.pgid, lx.sid) = (lx.group, lx.group);
+        lx.tty = (pty::JYU, pty::gen_of(pty::JYU).unwrap_or(0));
     }
 }
 

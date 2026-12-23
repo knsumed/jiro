@@ -8,14 +8,16 @@
 use core::ptr::addr_of_mut;
 
 use kiro::fs::{self, Path};
-use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
+use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, EPERM, ESRCH, ETIMEDOUT};
 use kiro::linux::elf;
+use kiro::linux::pending::{CLD_CONTINUED, CLD_EXITED, CLD_KILLED, CLD_STOPPED, SIGCONT};
 use kiro::linux::view::View;
 use kiro::linux::{MAX_PAGES, PAGE};
 use kiro::memory::paging::PageTables;
 use kiro::tasks::{Outcome, WaitChild, MAX_TASKS};
 
 use super::mem::{self, cstr, user};
+use super::signal::GOES_ON;
 use super::Lx;
 use crate::arch::syscall64::Regs;
 use crate::process::{self, Identity, LoadError, Space};
@@ -54,6 +56,14 @@ fn waiters() -> &'static mut [Waiter; MAX_TASKS] {
 
 fn clear_tid() -> &'static mut [u64; MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(CLEAR_TID) }
+}
+
+/// The group of the program that was in each slot last: it can still be
+/// waited for by it.
+static mut GROUPS: [u32; MAX_TASKS] = [0; MAX_TASKS];
+
+pub fn note_group(slot: usize, pgid: u32) {
+    unsafe { (*addr_of_mut!(GROUPS))[slot] = pgid };
 }
 
 pub fn ended(slot: usize) {
@@ -284,7 +294,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     child.pages = 0;
     // Nothing waits for the child yet, and timers are not inherited.
     child.pending = kiro::linux::pending::Pending::NONE;
-    child.stopped = false;
+    (child.stopped, child.told) = (false, 0);
     (child.alarm_at, child.alarm_every) = (0, 0);
     let Some(root) = process::new_root() else {
         super::destroy(at);
@@ -529,52 +539,165 @@ pub fn getppid(lx: &Lx) -> i64 {
     sched::slot_of(lx.leader).map_or(1, sched::parent_id) as i64
 }
 
-fn reap(lx: &Lx, pid: Option<u32>, nohang: bool) -> Result<Option<(u32, Outcome)>, i64> {
-    match sched::wait_child(lx.leader, pid, !nohang, super::signal::interrupted) {
-        None => Err(-EINTR),
-        Some(WaitChild::Done(id, o)) => Ok(Some((id, o))),
-        Some(WaitChild::Running | WaitChild::Blocked) => Ok(None),
-        Some(WaitChild::NoChild) => Err(-ECHILD),
+/// What to wait for, as `wait4` says it: children that stopped or go on
+/// too, and whether to wait at all.
+const WNOHANG: u64 = 1;
+const WSTOPPED: u64 = 2;
+const WCONTINUED: u64 = 8;
+
+/// Which children: any, this one, or those of a group.
+#[derive(Clone, Copy)]
+enum Which {
+    Any,
+    One(u32),
+    Group(u32),
+}
+
+impl Which {
+    fn has(self, slot: usize, id: u32) -> bool {
+        match self {
+            Which::Any => true,
+            Which::One(i) => i == id,
+            Which::Group(g) => match sched::linux_of(slot) {
+                // SAFETY: only read here.
+                0 => unsafe { (*addr_of_mut!(GROUPS))[slot] == g },
+                at => super::signal::lx_at(at).pgid == g,
+            },
+        }
     }
 }
 
+/// What happened to the child `reap` found: its `wait4` status, and
+/// SIGCHLD's code for it and what it says with it.
+struct News {
+    id: u32,
+    status: u32,
+    code: i32,
+    value: i32,
+}
+
+fn reap(lx: &Lx, which: Which, options: u64) -> Result<Option<News>, i64> {
+    let mut block = false;
+    loop {
+        match sched::wait_child(lx.leader, &|slot, id| which.has(slot, id), block) {
+            WaitChild::Done(id, o) => {
+                let (status, exited) = status(o);
+                let (code, value) = if exited { (CLD_EXITED, status >> 8) } else { (CLD_KILLED, status) };
+                return Ok(Some(News { id, status, code, value: value as i32 }));
+            }
+            WaitChild::NoChild => return Err(-ECHILD),
+            WaitChild::Running | WaitChild::Blocked => {}
+        }
+        let me = sched::slot_of(lx.leader);
+        for (_, c) in super::all_mut() {
+            let goes_on = c.told == GOES_ON;
+            if c.told == 0 || options & if goes_on { WCONTINUED } else { WSTOPPED } == 0 {
+                continue;
+            }
+            let slot = sched::slot_of(c.leader);
+            if slot.map(sched::parent_slot) != me || !slot.is_some_and(|s| which.has(s, c.leader)) {
+                continue;
+            }
+            let sig = core::mem::take(&mut c.told) as u32;
+            return Ok(Some(if goes_on {
+                News { id: c.leader, status: 0xFFFF, code: CLD_CONTINUED, value: SIGCONT as i32 }
+            } else {
+                News { id: c.leader, status: sig << 8 | 0x7F, code: CLD_STOPPED, value: sig as i32 }
+            }));
+        }
+        if options & WNOHANG != 0 {
+            return Ok(None);
+        }
+        if super::signal::interrupted() {
+            return Err(-EINTR);
+        }
+        block = true;
+    }
+}
+
+/// `setpgid(pid, pgid)`: a process, or a child of it, joins a group of its
+/// session, or starts one.
+pub fn setpgid(lx: &mut Lx, pid: u64, pgid: u64) -> Result<i64, i64> {
+    let (pid, pgid) = (pid as i32, pgid as i32);
+    if pgid < 0 {
+        return Err(-EINVAL);
+    }
+    let pid = if pid == 0 { lx.leader } else { pid as u32 };
+    let pgid = if pgid == 0 { pid } else { pgid as u32 };
+    let slot = sched::slot_of(pid).ok_or(-ESRCH)?;
+    let at = sched::linux_of(slot);
+    if at == 0 || pid != lx.leader && Some(sched::parent_slot(slot)) != sched::slot_of(lx.leader) {
+        return Err(-ESRCH);
+    }
+    let it = super::signal::lx_at(at);
+    if it.sid != lx.sid || it.sid == it.leader || pgid != pid && !super::signal::in_session(pgid, lx.sid) {
+        return Err(-EPERM);
+    }
+    it.pgid = pgid;
+    Ok(0)
+}
+
+/// `setsid`: a session of its own, with no terminal.
+pub fn setsid(lx: &mut Lx) -> Result<i64, i64> {
+    if super::all().any(|l| l.pgid == lx.leader) {
+        return Err(-EPERM);
+    }
+    (lx.sid, lx.pgid, lx.tty) = (lx.leader, lx.leader, (0, 0));
+    Ok(lx.leader as i64)
+}
+
+/// `getsid` and `getpgid`, of itself or of a program jsh started with it.
+pub fn group_of(lx: &Lx, pid: u64, session: bool) -> Result<i64, i64> {
+    let of = |l: &Lx| if session { l.sid } else { l.pgid } as i64;
+    if pid == 0 {
+        return Ok(of(lx));
+    }
+    super::all().find(|l| l.leader == pid as u32 && l.group == lx.group).map(of).ok_or(-ESRCH)
+}
+
 pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let pid = a[0] as i32;
-    let pid = (pid > 0).then_some(pid as u32);
+    let which = match a[0] as i32 {
+        -1 => Which::Any,
+        0 => Which::Group(lx.pgid),
+        pid @ 1.. => Which::One(pid as u32),
+        group => Which::Group(group.unsigned_abs()),
+    };
     if a[1] != 0 {
         user(lx, root, a[1], 4, true).ok_or(-EFAULT)?;
     }
     if a[3] != 0 {
         user(lx, root, a[3], 144, true).ok_or(-EFAULT)?.fill(0);
     }
-    let Some((id, o)) = reap(lx, pid, a[2] & 1 != 0)? else { return Ok(0) };
+    let Some(news) = reap(lx, which, a[2])? else { return Ok(0) };
     if a[1] != 0 {
-        put_u32(lx, root, a[1], status(o).0)?;
+        put_u32(lx, root, a[1], news.status)?;
     }
-    Ok(id as i64)
+    Ok(news.id as i64)
 }
 
 pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let pid = match a[0] {
-        0 | 2 => None,
-        1 => Some(a[1] as u32),
+    let which = match a[0] {
+        0 => Which::Any,
+        1 => Which::One(a[1] as u32),
+        2 => Which::Group(if a[1] == 0 { lx.pgid } else { a[1] as u32 }),
         _ => return Err(-EINVAL),
     };
     if a[3] & 4 == 0 {
-        return Err(-EINVAL); // only WEXITED
+        // shortcut: waiting for stops alone is refused; `reap` can skip
+        // those that ended if a program asks.
+        return Err(-EINVAL);
     }
     if a[2] != 0 {
         user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.fill(0);
     }
-    let Some((id, o)) = reap(lx, pid, a[3] & 1 != 0)? else { return Ok(0) };
+    let Some(news) = reap(lx, which, a[3])? else { return Ok(0) };
     if a[2] != 0 {
-        let (st, exited) = status(o);
         let info = user(lx, root, a[2], 128, true).ok_or(-EFAULT)?;
         info[0..4].copy_from_slice(&17u32.to_le_bytes()); // SIGCHLD
-        info[8..12].copy_from_slice(&(if exited { 1u32 } else { 2 }).to_le_bytes());
-        info[16..20].copy_from_slice(&id.to_le_bytes());
+        info[8..12].copy_from_slice(&news.code.to_le_bytes());
+        info[16..20].copy_from_slice(&news.id.to_le_bytes());
         info[20..24].copy_from_slice(&abi::UID.to_le_bytes());
-        info[24..28].copy_from_slice(&(if exited { st >> 8 } else { st }).to_le_bytes());
+        info[24..28].copy_from_slice(&news.value.to_le_bytes());
     }
     Ok(0)
 }

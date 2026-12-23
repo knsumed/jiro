@@ -139,11 +139,11 @@ fn look_alikes_draw_as_ascii() {
     let font = Font::new(Mask::from_a8(&file));
     let mut px = Vec::new();
     let mut c = canvas(&mut px, 56, 16);
-    // A thin space, a no-break space, a line, a prime, two of them, a hyphen.
-    c.text(0, 0, "\u{2009}\u{a0}│′″‐\u{202f}", FG, &font);
+    // A thin space, a no-break space, a minus, a prime, two of them, a hyphen.
+    c.text(0, 0, "\u{2009}\u{a0}−′″‐\u{202f}", FG, &font);
     let at = |k: i32| c.get(k * 8 + 1, 0);
     assert_eq!((at(0), at(1), at(6)), (BG, BG, BG));
-    assert_eq!(at(2), blend(BG, FG, b'|' - 0x20));
+    assert_eq!(at(2), blend(BG, FG, b'-' - 0x20));
     assert_eq!(at(3), blend(BG, FG, b'\'' - 0x20));
     assert_eq!(at(4), blend(BG, FG, b'"' - 0x20));
     assert_eq!(at(5), blend(BG, FG, b'-' - 0x20));
@@ -305,4 +305,49 @@ fn update_finds_what_changed() {
     data.fill(255);
     assert_eq!(update(&mut px, 5, &data), Rect::new(0, 0, 5, 4));
     assert!(px.iter().all(|&p| p == 0xFFFFFF));
+}
+
+#[test]
+fn the_characters_of_terminals() {
+    let more = include_bytes!("../../assets/font-more.a4");
+    let font = Font::new(Mask::from_a8(include_bytes!("../../assets/font.a8"))).with(more);
+    let row = |c: &[u8; GLYPH], y: usize| c[y * 8..(y + 1) * 8].to_vec();
+    let of = |s: &str| font.cell(&cell_of(s));
+    // Lines reach the sides of their cell: they join the next one.
+    assert_eq!(row(&of("─"), 7), [255; 8]);
+    assert!((0..16).all(|y| of("│")[y * 8 + 3] == 255));
+    assert_eq!(row(&of("┌"), 7), [0, 0, 0, 255, 255, 255, 255, 255]);
+    assert_eq!(of("█"), [255; GLYPH]);
+    let fallback = of("\u{e000}");
+    assert_eq!(fallback, of("日"));
+    for c in "ĀłαΩЖщ←→⇒≤√●✓⣿╬╭▒№₽".chars() {
+        assert_ne!(of(c.encode_utf8(&mut [0; 4])), fallback, "{c}");
+    }
+    // Cut short: the first font's `?`, and no panic.
+    for n in 0..200 {
+        Font::new(Mask::EMPTY).with(&more[..n]).cell(&cell_of("─"));
+    }
+}
+
+#[test]
+fn weights_and_lines_of_a_cell() {
+    let font = Font::new(Mask::from_a8(include_bytes!("../../assets/font.a8")));
+    let plain = cell_of("l");
+    let with = |flag| {
+        let mut c = plain;
+        c.flags(flag, 0);
+        font.cell(&c)
+    };
+    let ink = |c: [u8; GLYPH]| c.iter().map(|&v| v as u32).sum::<u32>();
+    let l = font.cell(&plain);
+    assert!(ink(with(screen::BOLD)) > ink(l) && with(screen::ITALIC) != l);
+    assert_eq!(with(screen::UNDERLINE)[14 * 8..15 * 8], [255; 8]);
+    assert_eq!(with(screen::STRIKE)[8 * 8..9 * 8], [255; 8]);
+    assert_eq!(with(screen::TAIL), [0; GLYPH]);
+}
+
+fn cell_of(s: &str) -> Cell {
+    let mut cells: Box<screen::Cells> = vec![Cell::default(); screen::MAX_COLS * screen::MAX_ROWS].try_into().unwrap();
+    screen::Screen::sizable(&mut cells).write_str(s);
+    cells[0]
 }

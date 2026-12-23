@@ -79,7 +79,7 @@ pub struct Backdrop {
 impl Assets {
     pub fn load() -> Assets {
         Assets {
-            font: Font::new(asset!("font")),
+            font: Font::new(asset!("font")).with(include_bytes!("../../assets/font-more.a4")),
             menu: [
                 asset!("menu-files"),
                 asset!("menu-jyu"),

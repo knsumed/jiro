@@ -54,9 +54,9 @@ fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
     }
 }
 
-/// N, for `/proc/self/fd/N`.
+/// N, for `/proc/self/fd/N`, or `/dev/fd/N`.
 fn proc_fd(p: &[u8]) -> Option<i64> {
-    let n = p.strip_prefix(b"/proc/self/fd/")?;
+    let n = p.strip_prefix(b"/proc/self/fd/").or_else(|| p.strip_prefix(b"/dev/fd/"))?;
     if n.is_empty() || n.len() > 6 || !n.iter().all(u8::is_ascii_digit) {
         return None;
     }
@@ -132,6 +132,10 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
         Target::Zero => dev(0x105),
         Target::Random => dev(0x109),
         Target::Tty => dev(0x500),
+        Target::Console => dev(0x501),
+        Target::Ptmx => dev(0x502),
+        Target::Pts(n) if super::pty::exists(lx, n) => dev(0x8800 + n as u64),
+        Target::Pts(_) => Err(-ENOENT),
         Target::Jiro(p) => {
             let ps = p.as_str();
             if fs::is_private(ps) {
@@ -166,7 +170,12 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         return meta(lx, Target::Jiro(s.cwd));
     }
     match *lx.fds.get(fd).ok_or(-EBADF)? {
-        Fd::Tty => meta(lx, Target::Tty),
+        Fd::Pty { master: true, .. } => meta(lx, Target::Ptmx),
+        f @ (Fd::Tty | Fd::Pty { .. }) => match super::pty::number(&f) {
+            // Its name may be gone, not the file.
+            Some(n) => Ok(Meta { ino: 0x8800 + n as u64, rdev: 0x8800 + n as u64, ..meta(lx, Target::Tty)? }),
+            None => meta(lx, Target::Console),
+        },
         Fd::Null => meta(lx, Target::Null),
         Fd::Zero => meta(lx, Target::Zero),
         Fd::Random => meta(lx, Target::Random),
@@ -220,7 +229,10 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
         Target::Null => Fd::Null,
         Target::Zero => Fd::Zero,
         Target::Random => Fd::Random,
-        Target::Tty => Fd::Tty,
+        Target::Tty => super::pty::open_own(lx, flags as u64)?,
+        Target::Console => Fd::Tty,
+        Target::Ptmx => super::pty::open_master(lx, flags as u64)?,
+        Target::Pts(n) => super::pty::open_slave(lx, n, flags as u64)?,
         Target::Jiro(p) => {
             let ps = p.as_str();
             if fs::is_private(ps) {
@@ -300,8 +312,8 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
     let len = len.min(IO_MAX);
     let root = s.root;
     match *lx.fds.get(fd).ok_or(-EBADF)? {
-        Fd::Tty if at.is_some() => Err(-ESPIPE),
-        Fd::Tty => super::tty::read(lx, root, buf, len),
+        Fd::Tty | Fd::Pty { .. } if at.is_some() => Err(-ESPIPE),
+        f @ (Fd::Tty | Fd::Pty { .. }) => super::pty::read(lx, root, &f, buf, len),
         Fd::Pipe { .. } if at.is_some() => Err(-ESPIPE),
         Fd::Pipe { write: true, .. } => Err(-EBADF),
         Fd::Pipe { id, gen, nonblock, .. } => super::pipe::read(lx, root, id, gen, nonblock, buf, len),
@@ -378,6 +390,8 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
     let len = len.min(IO_MAX);
     let f = *lx.fds.get(fd).ok_or(-EBADF)?;
     match f {
+        Fd::Tty | Fd::Pty { .. } if at.is_some() => return Err(-ESPIPE),
+        Fd::Tty | Fd::Pty { .. } => return super::pty::write(lx, root, &f, buf, len),
         Fd::Pipe { .. } if at.is_some() => return Err(-ESPIPE),
         Fd::Pipe { write: false, .. } => return Err(-EBADF),
         Fd::Pipe { id, gen, nonblock, .. } => return super::pipe::write(lx, root, id, gen, nonblock, buf, len),
@@ -399,24 +413,8 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
     }
     let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
     match f {
-        Fd::Tty if at.is_some() => Err(-ESPIPE),
-        Fd::Tty => {
-            // jyu lets other tasks run while it writes, and one of them may
-            // unmap the buffer: copy it a piece at a time, checked each time.
-            let mut done = 0;
-            let mut piece = [0u8; 1024];
-            while done < len {
-                let n = (len - done).min(piece.len() as u64);
-                let src = user(lx, root, buf + done, n, false).ok_or(-EFAULT)?;
-                piece[..n as usize].copy_from_slice(src);
-                super::tty::write(&piece[..n as usize]);
-                done += n;
-            }
-            let _ = data;
-            Ok(len as i64)
-        }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
-        Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
+        Fd::Tty | Fd::Pty { .. } | Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
         Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } => Err(-EBADF),
         Fd::File { open } => {
             let Open { path, pos, flags } = *opens::get(open);
@@ -751,6 +749,20 @@ pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size
         user(lx, s.root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&b[..n]);
         return Ok(n as i64);
     }
+    // Which file a terminal is (`ttyname`).
+    if let Some(f) = proc_fd(p).and_then(|n| lx.fds.get(n)).filter(|f| matches!(f, Fd::Tty | Fd::Pty { .. })) {
+        use core::fmt::Write;
+        let mut name = kiro::settings::draw::Buf::<16>::new();
+        let _ = match (super::pty::number(f), f) {
+            (Some(n), _) => write!(name, "/dev/pts/{n}"),
+            (None, Fd::Pty { master: true, .. }) => write!(name, "/dev/ptmx"),
+            _ => write!(name, "/dev/console"),
+        };
+        let b = name.as_str().as_bytes();
+        let n = b.len().min(size as usize);
+        user(lx, s.root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&b[..n]);
+        return Ok(n as i64);
+    }
     let Target::Jiro(at) = target_link(s, lx, dirfd, ptr)? else { return Err(-EINVAL) };
     if fs::is_private(at.as_str()) {
         return Err(-ENOENT);
@@ -882,6 +894,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
+            Fd::Pty { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             _ => O_RDWR as i64,
         }),
         4 => {
@@ -893,6 +906,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
                 Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
+                Some(t @ (Fd::Tty | Fd::Pty { .. })) => *t = super::pty::unblocked(*t, arg & 0o4000 != 0),
                 _ => {}
             }
             Ok(0)
@@ -939,23 +953,8 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
         }
         _ => {}
     }
-    if *lx.fds.get(fd).ok_or(-EBADF)? != Fd::Tty {
-        return Err(-ENOTTY);
-    }
-    let mut put = |bytes: &[u8]| -> Result<i64, i64> {
-        user(lx, root, arg, bytes.len() as u64, true).ok_or(-EFAULT)?.copy_from_slice(bytes);
-        Ok(0)
-    };
-    match req {
-        0x5401 => put(&termios()),
-        0x5413 => {
-            let (rows, cols) = crate::console::screen().size();
-            put(&winsize(rows as u16, cols as u16))
-        }
-        0x540F => put(&(sched::current_group() as i32).to_le_bytes()),
-        0x5402..=0x5404 | 0x5410 | 0x5414 | 0x5421 => Ok(0),
-        _ => Err(-ENOTTY),
-    }
+    let f = *lx.fds.get(fd).ok_or(-EBADF)?;
+    super::pty::ioctl(lx, root, fd, &f, req, arg)
 }
 
 /// `poll`: waits until one of the files is ready, or `timeout` ms (none:

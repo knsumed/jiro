@@ -209,6 +209,7 @@ pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
 pub const EINTR: i64 = 4;
 pub const EIO: i64 = 5;
+pub const ENXIO: i64 = 6;
 pub const E2BIG: i64 = 7;
 pub const ENOEXEC: i64 = 8;
 pub const EBADF: i64 = 9;
@@ -278,7 +279,14 @@ pub enum Target {
     Null,
     Zero,
     Random,
+    /// The terminal the program belongs to.
     Tty,
+    /// jyu itself.
+    Console,
+    /// `/dev/ptmx`: opening it makes a pseudo-terminal.
+    Ptmx,
+    /// `/dev/pts/N`.
+    Pts(u8),
 }
 
 /// Where the Linux tree is: a Linux path outside /jiro names a thing in
@@ -301,7 +309,14 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/zero" => Some(Target::Zero),
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
         "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
-        _ => None,
+        "/dev/console" => Some(Target::Console),
+        "/dev/ptmx" | "/dev/pts/ptmx" => Some(Target::Ptmx),
+        _ => {
+            let n = p.strip_prefix("/dev/pts/")?;
+            // One name each: `7`, not `07` or `+7`.
+            let digits = n.bytes().all(|b| b.is_ascii_digit()) && (n.len() == 1 || !n.starts_with('0'));
+            n.parse().ok().filter(|_| digits).map(Target::Pts)
+        }
     }
 }
 
@@ -533,18 +548,6 @@ pub fn uname() -> [u8; 390] {
     for (i, f) in fields.iter().enumerate() {
         b[i * 65..i * 65 + f.len()].copy_from_slice(f);
     }
-    b
-}
-
-/// `struct termios` of jyu: a line at a time, with echo.
-pub fn termios() -> [u8; 36] {
-    let mut b = [0u8; 36];
-    put32(&mut b, 0, 0x100 | 0x400); // ICRNL IXON
-    put32(&mut b, 4, 0x1 | 0x4); // OPOST ONLCR
-    put32(&mut b, 8, 0xf | 0x30 | 0x80); // B38400 CS8 CREAD
-    put32(&mut b, 12, 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x8000); // ISIG ICANON ECHO ECHOE ECHOK IEXTEN
-    // c_cc: VINTR ^C, VQUIT ^\, VERASE DEL, VKILL ^U, VEOF ^D, VTIME 0, VMIN 1.
-    b[17..24].copy_from_slice(&[3, 28, 127, 21, 4, 0, 1]);
     b
 }
 

@@ -4,10 +4,16 @@ use crate::arch::outb;
 use kiro::screen::{MAX_ROWS, WIDTH};
 
 static mut AT: (usize, usize) = (0, 0);
+/// The program in front wants none.
+static mut HIDDEN: bool = false;
+
+pub fn set_hidden(hidden: bool) {
+    unsafe { HIDDEN = hidden };
+}
 
 pub fn move_to(row: usize, col: usize) {
     unsafe { AT = (row, col) };
-    place(row, col);
+    show();
 }
 
 /// Off the screen, until the next `move_to` or `show`.
@@ -17,7 +23,7 @@ pub fn hide() {
 
 /// Back where `move_to` last put it.
 pub fn show() {
-    let (row, col) = unsafe { AT };
+    let (row, col) = unsafe { if HIDDEN { (MAX_ROWS, 0) } else { AT } };
     place(row, col);
 }
 

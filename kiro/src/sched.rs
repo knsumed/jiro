@@ -228,24 +228,27 @@ pub fn wake_slot(slot: usize) {
 }
 
 /// The running task (a Linux thread of the program whose main thread is
-/// task `leader`) waits for a child of it: `id` or any. `None`: a signal
-/// came first (`interrupted` said so before it would block).
-pub fn wait_child(leader: u32, id: Option<u32>, block: bool, interrupted: fn() -> bool) -> Option<WaitChild> {
-    loop {
-        // Again each time: the main thread may have ended meanwhile.
-        let Some(parent) = table().find_live(leader) else { return Some(WaitChild::NoChild) };
-        match table().wait_child(parent, current(), id, false) {
-            WaitChild::Running if block => {
-                if interrupted() {
-                    return None;
-                }
-                if let WaitChild::Blocked = table().wait_child(parent, current(), id, true) {
-                    schedule();
-                }
-            }
-            other => return Some(other),
-        }
+/// task `leader`) waits for a child of it that `which` takes (its slot and
+/// id). `Blocked`: something changed, or a signal came; look again.
+pub fn wait_child(leader: u32, which: &dyn Fn(usize, u32) -> bool, block: bool) -> WaitChild {
+    // Again each time: the main thread may have ended meanwhile.
+    let Some(parent) = table().find_live(leader) else { return WaitChild::NoChild };
+    let r = table().wait_child(parent, current(), which, block);
+    if let WaitChild::Blocked = r {
+        schedule();
     }
+    r
+}
+
+/// A child of the task in `slot` changed: whoever waits for one looks
+/// again.
+pub fn wake_parent(slot: usize) {
+    table().wake_parent(slot);
+}
+
+/// The slot of the task that started the one in `slot` (jsh's: 0).
+pub fn parent_slot(slot: usize) -> usize {
+    table().get(slot).parent
 }
 
 fn live(slot: usize) -> bool {
@@ -508,12 +511,6 @@ pub fn gs_base() -> u64 {
     slots()[current()].gs_base
 }
 
-/// The running program waits for a key (or for jsh to hand it a line).
-pub fn wait_key() {
-    table().block(current(), Wake { key: true, ..Wake::default() });
-    schedule();
-}
-
 pub fn wake_key() {
     table().wake_key();
 }
@@ -604,7 +601,7 @@ pub fn end_process(outcome: Outcome) -> ! {
 fn finish(slot: usize, outcome: Outcome) -> bool {
     // A Linux process (not a thread) ends: its parent hears it (SIGCHLD).
     if linux_of(slot) != 0 && !table().get(slot).thread {
-        crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
+        crate::lx::signal::child_ended(slot, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
     if let Some(space) = slots()[slot].space.take() {

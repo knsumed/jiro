@@ -1,0 +1,43 @@
+# The programs tools/make-term.sh takes to try jyu as a terminal: editors, a
+# pager, a monitor, a multiplexer, shells and Python, from Alpine Linux
+# (tools/linux-root.py).
+root vim
+data vim-common
+root nano
+root htop
+root less
+root tmux
+root bash
+root busybox
+root python3
+# What tmux says it is to the programs inside.
+data ncurses-terminfo-base
+# packages (written by tools/linux-root.py --latest)
+branch v3.25
+pkg main bash 5.3.9-r2 8c82fc6267127e862a54a3217599e00071cae762035565a425771bda80bc6e53
+pkg main busybox 1.38.0-r13 c052b732278c0ddae64ae49c1e1c0c0243a2657402a3dbd2028d6e75f24b1c8b
+pkg main htop 3.5.3-r0 ce24ac198c72e15fe5ff5f6a6d04fae27ec0d3e928b85defb997b1066894cb89
+pkg main less 710-r0 208c3636630f201ebad4e3c9aa16fa6f11bbd316dc8ad07c88a35226616759dd
+pkg main libbz2 1.0.8-r6 054648db79954c365dd7013697e0c33b065dece1d1cf70119e58f8ec5a11d840
+pkg main libcrypto3 3.5.10-r0 9c3030ec11ed1e93de79ed2075e2621d3f40595581df91fe75935d70b68a7b1a
+pkg main libevent 2.1.13-r0 f7318c096784be4f8ceffee8e223fa74119a5261143dc591c95bd4eaed8d4d0c
+pkg main libexpat 2.11.0-r0 1d397c489b4790fd35ff5d697882d5dfb3b91dc8d28b214812db36f7505760f6
+pkg main libffi 3.8.3-r0 85f6ea7727424c3f9102b5f5809c8b191e211471ff60c765877427c44f38ec36
+pkg main libgcc 15.2.0-r9 fa47fc50c5b1e8d99a4419203b64042d8c022e2d51d53c3770e3931a0ee68c16
+pkg main libncursesw 6.6_p20261114-r0 8b587a65d09ecbd5d83ad02bec88eaacf7c7420539bf4a8597b42c541216dceb
+pkg main libpanelw 6.6_p20261114-r0 da2afccec5890bf43a38973209ce60bc029d9aabdf06c91b651e7eb87652c7b0
+pkg main libssl3 3.5.10-r0 6a470f7a398d115425f2e0393408f5e13e6eba2eebb11091f488e51c91e5d5da
+pkg main libstdc++ 15.2.0-r9 f4929ec367086be137ccf13149faae1675e3a6d5affaa9ed3bb21d8202c3f37f
+pkg main mpdecimal 4.0.1-r0 9e3153644bab4d6efff4fbe41ba872852034706bd0b14dca6b6936746af59d11
+pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664
+pkg main nano 9.4-r0 09e1b1c95edc3a7d960601ff8e734da4f23e3d76cc6d4875527f30448017740e
+pkg main ncurses-terminfo-base 6.6_p20261114-r0 6649525d0ab6e6e0654b7a91b06295e72b97e79cd9b875280680f6fc6a687f4b
+pkg main pixman 0.46.4-r0 821b1678eb356644615e25ba4306dc70caa57620064e77d1e2b7358299fdb492
+pkg main python3 3.14.11-r0 e7fe22b174ace85288bbd03a67a639f0bc3aab121950666f4afb8a2d13fbb6e2
+pkg main readline 8.3.3-r1 066658219a8e18f88abefff0dd71d44fabf30b65acb5ed28de03d56edc1d117a
+pkg main sqlite-libs 3.54.1-r1 043c7afb6f3397f4d21f11cb5ddcd00de36a9b2d82477c73dee37b46b9bad236
+pkg main tmux 3.8a-r0 76b8723f2d9fcc8a96c9b3766f7b8f2593f00c3fe9d5d56a601055c0e571ea92
+pkg community vim 9.2.1547-r0 560b49533762575b583ddb60be6f820eaba84a5f7d99dba3590313e60f25b88a
+pkg community vim-common 9.2.1547-r0 0ab85e93169f7f9692e8aac3b01bc8c1b5d964bacbf75e3363307c89f1697151
+pkg main xz-libs 5.8.5-r0 b83186e63e847012ac95f2edd34e61ccf8a6e117079902d576df775846884d5b
+pkg main zlib 1.4-r0 c81f2e580754a6bebb9b3a17034082d35cfa275723d5a27c47e8bfdfab18aca7

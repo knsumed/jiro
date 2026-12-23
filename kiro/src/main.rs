@@ -65,6 +65,9 @@ extern "C" {
     static mut __bss_end: u8;
 }
 
+/// The boot log where there is no VGA text buffer (UEFI), until jyu has it.
+static mut EARLY: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
+
 /// Both outputs at once, for the boot log.
 struct Log<'a>(Screen<'a>);
 
@@ -92,9 +95,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let extra = boot_extra(boot_info);
     let start = boot_start(boot_info);
-    // On UEFI there is no VGA text buffer: the log waits in RAM cells until
-    // the desktop shows them.
-    let mut log = Log(if extra.fb.is_some() { ui::screen((0, 0)) } else { screen() });
+    // On UEFI there is no VGA text buffer: the log waits in RAM until the
+    // desktop shows it.
+    // SAFETY: only used here.
+    let mut log = Log(if extra.fb.is_some() { Screen::new(unsafe { &mut *core::ptr::addr_of_mut!(EARLY) }) } else { screen() });
     log.0.clear();
     let _ = write!(log, "jiro\njiro 0.1 - kiro\n");
     let _ = writeln!(log, "idt: on");
@@ -271,9 +275,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let graphics = if text && !in_cells {
         (false, false)
     } else {
-        ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0), gate, text)
+        ui::init(process::frames(), regions, extra.fb, &log.0, gate, text)
     };
-    if graphics.0 && !in_cells {
+    if graphics.0 {
         log.0 = ui::screen(log.0.position());
     }
     let (w, h) = kiro::desktop::size();

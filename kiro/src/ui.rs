@@ -1,4 +1,4 @@
-//! The desktop on the graphics screen. jyu's 80x25 cells live in RAM and
+//! The desktop on the graphics screen. jyu's cells live in RAM and
 //! are drawn in the jyu window; the mouse moves the pointer; the taskbar
 //! shows the clock and the volume.
 //!
@@ -16,19 +16,19 @@ use core::ptr::addr_of_mut;
 
 use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use kiro::desktop::{self, event, Action, Desktop, Item, Kind, Owner, Window};
-use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
+use kiro::gfx::{Canvas, Color, Mask, Rect, CELL_H, CELL_W};
 use kiro::account::{self, Account};
 use kiro::clip::Clip;
 use kiro::jyu::select::{Selection, TEXT_MAX};
+use kiro::jyu::vt::{Point, Shape};
 use kiro::keyboard::Key;
 use kiro::install::{self, Refused, State};
 use kiro::installer::{self, Installer};
-use kiro::latin;
 use kiro::login::{self, Click, Login};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
-use kiro::screen::{Cells, Screen, HEIGHT, MAX_COLS, MAX_ROWS, WIDTH};
+use kiro::screen::{Cell, Cells, Colour, Screen, HEIGHT, MAX_COLS, MAX_ROWS, STRIKE, UNDERLINE, WIDTH};
 
 use crate::arch::{irq, ps2mouse};
 use crate::block::Blk;
@@ -50,7 +50,8 @@ const PAD_Y: i32 = 10;
 const STATUS_H: i32 = 21;
 const JYU_W: i32 = WIDTH as i32 * CELL_W + 2 * PAD_X;
 const JYU_H: i32 = HEIGHT as i32 * CELL_H + 2 * PAD_Y + STATUS_H;
-const PROMPT: &[u8] = b"jsh> ";
+const PROMPT: &str = "jsh> ";
+const TITLE: &str = "jyu — jsh";
 /// Program windows: at most this many (their sizes: `Desktop::app_size`).
 const MAX_APPS: usize = desktop::MAX_WINDOWS;
 /// A window opened later than this after jsh started its program goes
@@ -176,13 +177,30 @@ struct Ui {
 /// In .bss: `init` fills it and sets UI_SET.
 static mut UI: core::mem::MaybeUninit<Ui> = core::mem::MaybeUninit::uninit();
 static UI_SET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// jyu's screen cells, and what the window shows of them.
-static mut CELLS: Cells = [0; MAX_COLS * MAX_ROWS];
-static mut SHOWN: Cells = [0; MAX_COLS * MAX_ROWS];
+/// jyu's screen cells, and what the window shows of them (in frames of
+/// their own, set by `init`).
+static mut CELLS: *mut Cells = core::ptr::null_mut();
+static mut SHOWN: *mut Cells = core::ptr::null_mut();
 /// How many of them show: (rows, columns).
 static mut GRID: (usize, usize) = (HEIGHT, WIDTH);
 static mut CURSOR: (usize, usize) = (0, 0);
 static mut CURSOR_SHOWN: (usize, usize) = (usize::MAX, 0);
+
+fn cells() -> &'static Cells {
+    // SAFETY: called with a `Ui`, which `init` makes after them; the console
+    // writes them, never at the same time.
+    unsafe { &*CELLS }
+}
+
+/// The cells changed since the last `poll`.
+static NEW: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A program wrote on jyu's screen: `poll` is to draw it soon.
+pub fn cells_written() {
+    if ui().is_some() && !NEW.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        sched::wake_jsh();
+    }
+}
 
 /// What is chosen in jyu, on its way to the clipboard.
 static mut CHOSEN: [u8; TEXT_MAX] = [0; TEXT_MAX];
@@ -205,25 +223,30 @@ fn ui() -> Option<&'static mut Ui> {
 }
 
 /// Switches to graphics if there is a framebuffer (`given` by jiro-boot,
-/// or the adapter); `text` is the boot log so far, when it is in the VGA
-/// text buffer (`None`: it is already in `screen`'s cells). Returns
-/// (graphics on, mouse found). With graphics on, the boot log goes on in
-/// `screen`: the VGA text buffer is gone. `text_only`: the text session
-/// from the start (kumi's text mode), with no desktop.
+/// or the adapter); `text` is the boot log so far. Returns (graphics on,
+/// mouse found). With graphics on, the boot log goes on in `screen`: the
+/// VGA text buffer is gone. `text_only`: the text session from the start
+/// (kumi's text mode), with no desktop.
 pub fn init(
     frames: &mut FrameAllocator,
     ram: &[kiro::memory::MemRegion],
     given: Option<kiro::bootinfo::Framebuffer>,
-    text: Option<&Screen>,
+    text: &Screen,
     gate: Option<Gate>,
     text_only: bool,
 ) -> (bool, bool) {
-    if let Some(text) = text {
-        // SAFETY: nothing else uses CELLS yet.
-        text.copy_to(unsafe { &mut *addr_of_mut!(CELLS) });
-    }
     if !fb::init(frames, ram, given) {
         return (false, false);
+    }
+    // SAFETY: fresh, identity-mapped frames nobody else has; a cell of
+    // zeros is an empty one.
+    unsafe {
+        let pages = (core::mem::size_of::<Cells>() as u64).div_ceil(PAGE);
+        for at in [addr_of_mut!(CELLS), addr_of_mut!(SHOWN)] {
+            *at = frames.alloc_contiguous(pages).expect("no memory for the screen") as *mut Cells;
+            core::ptr::write_bytes(*at, 0, 1);
+        }
+        text.copy_to(&mut *CELLS);
     }
     let has_mouse = ps2mouse::init();
     if has_mouse {
@@ -236,7 +259,7 @@ pub fn init(
         desktop.set_bar(kiro::taskbar::Config::parse(&saved[..n]));
     }
     desktop.can_lock = matches!(gate, Some(Gate::Login(_, Some(_))));
-    let jyu = desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
+    let jyu = desktop.add(Owner::Jyu, Kind::Jyu, TITLE, JYU_W, JYU_H);
     if let Some(id) = jyu {
         desktop.set_sizable(id);
     }
@@ -293,9 +316,9 @@ pub fn active() -> bool {
 /// jyu's screen in graphics mode: the RAM cells, with the next character
 /// at `row, col`. Call once.
 pub fn screen((row, col): (usize, usize)) -> Screen<'static> {
-    // SAFETY: called once; the console uses CELLS from now on (and `poll`
-    // reads it, never at the same time).
-    let mut s = Screen::sizable(unsafe { &mut *addr_of_mut!(CELLS) });
+    // SAFETY: called once, after `init`; the console uses CELLS from now on
+    // (and `poll` reads it, never at the same time).
+    let mut s = Screen::sizable(unsafe { &mut *CELLS });
     s.set_position(row, col);
     s
 }
@@ -303,6 +326,7 @@ pub fn screen((row, col): (usize, usize)) -> Screen<'static> {
 /// The cursor moved (graphics mode).
 pub fn cursor_at(row: usize, col: usize) {
     unsafe { *addr_of_mut!(CURSOR) = (row, col) };
+    cells_written();
 }
 
 /// A key typed for jsh by the desktop, if any.
@@ -351,6 +375,9 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     }
     if !ui.pending.is_empty() {
         due = due.min(ui.last_frame + FRAME_MS);
+    }
+    if NEW.load(core::sync::atomic::Ordering::Relaxed) {
+        due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
     if let Some(t) = compositor::next_due() {
         due = due.min(t);
@@ -417,7 +444,15 @@ pub fn poll() {
     install_step(ui);
     compositor::poll(now);
     compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
-    cells_changed(ui);
+    crate::lx::tty::focus(ui.gate.is_none() && (ui.text || ui.jyu.is_some() && ui.desktop.focused() == ui.jyu));
+    // At most once a frame: a program may write much faster than that.
+    if now >= ui.last_frame + FRAME_MS && crate::console::held().is_none() {
+        NEW.store(false, core::sync::atomic::Ordering::Relaxed);
+        cells_changed(ui);
+    }
+    if let (Some(id), Some(title)) = (ui.jyu, crate::console::vt().take_title()) {
+        ui.desktop.set_title(id, if title.is_empty() { TITLE } else { title });
+    }
     let damage = ui.desktop.take_damage();
     ui.pending = ui.pending.union(damage);
     let mut copy = Rect::EMPTY;
@@ -446,7 +481,8 @@ pub fn poll() {
 /// Marks the cells that changed since they were drawn.
 fn cells_changed(ui: &mut Ui) {
     let Some(id) = ui.jyu else { return };
-    let (cells, shown) = unsafe { (&*addr_of_mut!(CELLS), &mut *addr_of_mut!(SHOWN)) };
+    // SAFETY: only used here and in `set_grid`, in short pieces.
+    let (cells, shown) = (cells(), unsafe { &mut *SHOWN });
     let (rows, cols) = grid();
     let mut changed = Rect::EMPTY;
     for row in 0..rows {
@@ -495,7 +531,7 @@ fn text_screen(c: &mut Canvas, a: &Assets) {
     let clip = c.clip();
     c.fill(clip, 0);
     let (k, o) = text_frame();
-    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    let cells = cells();
     let (cw, ch) = (CELL_W * k, CELL_H * k);
     for row in 0..rows {
         let y = o.y + row as i32 * ch;
@@ -507,21 +543,39 @@ fn text_screen(c: &mut Canvas, a: &Assets) {
             if x >= clip.right() || x + cw <= clip.x {
                 continue;
             }
-            let v = cells[row * MAX_COLS + col];
-            let (b, attr) = (v as u8, (v >> 8) as u8);
-            c.fill(Rect::new(x, y, cw, ch), colour(attr >> 4));
-            let mut buf = [0u8; 4];
-            let s = latin::letter(b).encode_utf8(&mut buf);
-            if k == 2 {
-                c.text_big(x, y, s, colour(attr & 0xF), &a.font);
-            } else {
-                c.text(x, y, s, colour(attr & 0xF), &a.font);
-            }
+            let cell = &cells[row * MAX_COLS + col];
+            draw_cell(c, a, (x, y), k, cell, cell.colours(colour));
         }
     }
     let (row, col) = unsafe { *addr_of_mut!(CURSOR) };
     if row < rows && col < cols {
-        c.fill(Rect::new(o.x + col as i32 * cw, o.y + (row as i32 + 1) * ch - 3 * k, cw, 2 * k), 0xffffff);
+        draw_cursor(c, a, (o.x + col as i32 * cw, o.y + row as i32 * ch), k, &cells[row * MAX_COLS + col]);
+    }
+}
+
+/// `cell` at `x, y`, `k` times as large, in the colours `fg` and `bg`.
+fn draw_cell(c: &mut Canvas, a: &Assets, (x, y): (i32, i32), k: i32, cell: &Cell, (fg, bg): (Color, Color)) {
+    c.fill(Rect::new(x, y, CELL_W * k, CELL_H * k), bg);
+    if cell.ch() == ' ' && !cell.has(UNDERLINE | STRIKE) {
+        return;
+    }
+    let glyph = Mask { w: CELL_W as usize, h: CELL_H as usize, a: &a.font.cell(cell) };
+    if k == 2 {
+        c.mask_2x(x, y, &glyph, fg, 255);
+    } else {
+        c.mask(x, y, &glyph, fg, 255);
+    }
+}
+
+/// The cursor on `cell`, in the shape the program asked for.
+fn draw_cursor(c: &mut Canvas, a: &Assets, (x, y): (i32, i32), k: i32, cell: &Cell) {
+    match crate::console::vt().shape {
+        Shape::Underline => c.fill(Rect::new(x, y + (CELL_H - 3) * k, CELL_W * k, 2 * k), 0xffffff),
+        Shape::Bar => c.fill(Rect::new(x, y, 2 * k, CELL_H * k), 0xffffff),
+        Shape::Block => {
+            let (fg, bg) = cell.colours(colour);
+            draw_cell(c, a, (x, y), k, cell, if bg == 0xffffff { (bg, fg) } else { (bg, 0xffffff) });
+        }
     }
 }
 
@@ -536,7 +590,7 @@ fn set_grid(rows: usize, cols: usize) {
     crate::console::resize(rows, cols);
     unsafe {
         *addr_of_mut!(GRID) = (rows, cols);
-        (*addr_of_mut!(SHOWN)).fill(0);
+        (*SHOWN).fill(Cell::BLANK);
     }
     crate::lx::tty::resized();
 }
@@ -544,6 +598,12 @@ fn set_grid(rows: usize, cols: usize) {
 /// Cells `col..col + n` of `row`, in content coordinates.
 fn cell_rect(row: usize, col: usize, n: usize) -> Rect {
     Rect::new(PAD_X + col as i32 * CELL_W, PAD_Y + row as i32 * CELL_H, n as i32 * CELL_W, CELL_H)
+}
+
+/// The cell (row, column) at `x, y` of jyu's content, or the nearest.
+fn cell_at(x: i32, y: i32) -> (usize, usize) {
+    let of = |v: i32, size: i32, n: usize| ((v / size).max(0) as usize).min(n - 1);
+    (of(y - PAD_Y, CELL_H, grid().0), of(x - PAD_X, CELL_W, grid().1))
 }
 
 fn render(ui: &mut Ui, r: Rect) {
@@ -590,37 +650,32 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
     let (rows, cols) = grid();
     let origin = w.content();
     let clip = c.clip();
-    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    let cells = cells();
     let local = clip.offset(-origin.x, -origin.y);
     let in_rows = ((local.y - PAD_Y).max(0) / CELL_H) as usize..(((local.bottom() - PAD_Y + CELL_H - 1) / CELL_H).max(0) as usize).min(rows);
     let in_cols = ((local.x - PAD_X).max(0) / CELL_W) as usize..(((local.right() - PAD_X + CELL_W - 1) / CELL_W).max(0) as usize).min(cols);
     for row in in_rows {
         let line = &cells[row * MAX_COLS..(row + 1) * MAX_COLS];
-        let prompt = line.iter().take(PROMPT.len()).map(|&v| v as u8).eq(PROMPT.iter().copied());
+        let prompt = line.iter().take(PROMPT.len()).map(Cell::ch).eq(PROMPT.chars());
         for col in in_cols.clone() {
-            let v = line[col];
-            let (ch, attr) = (v as u8, (v >> 8) as u8);
+            let cell = &line[col];
             let x = origin.x + PAD_X + col as i32 * CELL_W;
             let y = origin.y + PAD_Y + row as i32 * CELL_H;
-            let mut bg = colour(attr >> 4);
-            let mut fg = colour(attr & 0xF);
-            if prompt && col < PROMPT.len() && attr == 0x0F {
+            let (mut fg, mut bg) = cell.colours(colour);
+            if prompt && col < PROMPT.len() && (cell.fg, cell.bg) == (Colour::DEFAULT, Colour::DEFAULT) {
                 fg = 0x8f8f8f;
             }
             if chosen.is_some_and(|s| s.has(row, col)) {
                 (bg, fg) = (draw::HOVER, draw::BLACK);
             }
-            c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
-            if ch > b' ' {
-                c.text(x, y, latin::letter(ch).encode_utf8(&mut [0u8; 4]), fg, &a.font);
-            }
+            draw_cell(c, a, (x, y), 1, cell, (fg, bg));
         }
     }
     let (row, col) = unsafe { *addr_of_mut!(CURSOR) };
     if focused && row < rows && col < cols {
         let x = origin.x + PAD_X + col as i32 * CELL_W;
         let y = origin.y + PAD_Y + row as i32 * CELL_H;
-        c.fill(Rect::new(x, y + CELL_H - 3, CELL_W, 2), 0xffffff);
+        draw_cursor(c, a, (x, y), 1, &cells[row * MAX_COLS + col]);
     }
     // The status line.
     let sy = origin.bottom() - STATUS_H;
@@ -668,10 +723,20 @@ fn act(ui: &mut Ui, action: Action) {
         Action::None => {}
         // A button pressed as the window came up is not an answer.
         Action::Click { id, .. } if Some(id) != ui.jyu && !is_wl(ui, id) && ui.front.too_soon(sched::now_ms()) => {}
-        Action::Click { id, x, y } | Action::DragTo { id, x, y } if Some(id) == ui.jyu => {
-            let cell = |v: i32, size: i32, n: usize| ((v / size).max(0) as usize).min(n - 1);
-            let at = (cell(y - PAD_Y, CELL_H, grid().0), cell(x - PAD_X, CELL_W, grid().1));
-            if let Action::Click { .. } = action {
+        Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } | Action::Move { id, x, y } if Some(id) == ui.jyu => {
+            let at = cell_at(x, y);
+            let what = match action {
+                Action::Click { .. } => Point::Down,
+                Action::DragTo { .. } => Point::Drag,
+                Action::Release { .. } => Point::Up,
+                _ => Point::Move,
+            };
+            if crate::lx::tty::point(what, at) {
+                if what == Point::Down {
+                    choose(ui, None);
+                }
+            } else if matches!(what, Point::Up | Point::Move) {
+            } else if let Action::Click { .. } = action {
                 ui.pressed = at;
                 choose(ui, None);
             } else if ui.chosen.is_some() || at != ui.pressed {
@@ -711,7 +776,14 @@ fn act(ui: &mut Ui, action: Action) {
                 app.events.push_move(event::at(event::MOVE, x, y));
             }
         }
-        Action::Wheel { id, dz } if Some(id) == ui.jyu => crate::console::look_back(-3 * dz as isize),
+        Action::Wheel { id, dz } if Some(id) == ui.jyu => {
+            let (px, py) = ui.desktop.pointer;
+            let o = ui.desktop.get(id).map_or(Rect::EMPTY, |w| w.content());
+            let at = cell_at(px - o.x, py - o.y);
+            if !crate::lx::tty::point(Point::Wheel(dz < 0), at) {
+                crate::console::look_back(-3 * dz as isize);
+            }
+        }
         Action::Wheel { id, dz } => {
             if let Some(app) = app_of_window(ui, id) {
                 app.events.push(event::wheel(dz));
@@ -801,7 +873,7 @@ fn open_jyu(ui: &mut Ui) {
     match ui.jyu {
         Some(id) => ui.desktop.raise(id),
         None => {
-            ui.jyu = ui.desktop.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", JYU_W, JYU_H);
+            ui.jyu = ui.desktop.add(Owner::Jyu, Kind::Jyu, TITLE, JYU_W, JYU_H);
             if let Some(id) = ui.jyu {
                 ui.desktop.set_sizable(id);
             }
@@ -1144,9 +1216,11 @@ pub fn shortcut(k: Key) -> bool {
     true
 }
 
-/// Page Up and Page Down in jyu; any other key goes back to the end.
+/// Page Up and Page Down in jyu; any other key goes back to the end. With
+/// Shift only, while a program reads the keys as they come.
 fn page_key(k: Key) -> bool {
     match k {
+        Key::PageUp | Key::PageDown if !kiro::keyboard::shift() && crate::lx::tty::takes_keys() => return false,
         Key::PageUp => crate::console::look_back(grid().0 as isize - 1),
         Key::PageDown => crate::console::look_back(1 - grid().0 as isize),
         // What is chosen is copied as it shows.
@@ -1213,8 +1287,8 @@ pub fn key(k: Key) -> bool {
             return false;
         }
         if let Some(s) = ui.chosen {
-            // SAFETY: jyu's cells, only read here.
-            clip().set(s.text(unsafe { &*addr_of_mut!(CELLS) }, grid(), unsafe { &mut *addr_of_mut!(CHOSEN) }));
+            // SAFETY: only used here.
+            clip().set(s.text(cells(), grid(), unsafe { &mut *addr_of_mut!(CHOSEN) }));
         }
         return true;
     }

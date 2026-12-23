@@ -92,9 +92,10 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     let me = sched::current_id() as i64;
     Some(match n {
         nr::UNAME => put(lx, root, a[0], &abi::uname()),
-        nr::GETPGRP | nr::SETSID => me,
-        nr::GETPGID | nr::GETSID => me,
-        nr::SETPGID => 0,
+        nr::GETPGRP => lx.pgid as i64,
+        nr::GETPGID | nr::GETSID => super::result(super::proc::group_of(lx, a[0], n == nr::GETSID)),
+        nr::SETSID => super::result(super::proc::setsid(lx)),
+        nr::SETPGID => super::result(super::proc::setpgid(lx, a[0], a[1])),
         nr::GETUID | nr::GETGID | nr::GETEUID | nr::GETEGID => abi::UID as i64,
         nr::SET_ROBUST_LIST => 0,
         nr::RSEQ => -abi::ENOSYS,
