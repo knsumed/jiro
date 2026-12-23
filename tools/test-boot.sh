@@ -2167,6 +2167,50 @@ done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
+# virtio-blk, virtio-scsi: jiro's files on the disks of virtual machines,
+# through the modern registers and the legacy ports. A program is copied in
+# one boot, and is the same in the next and on the disk itself; then the
+# disk is taken away (every command fails) and jiro goes on without it.
+disk_kind() {
+  local name=$1 on=$2 opts=$3 boots=("" "-again" "-gone")
+  cp build/jiro-disk.img "build/disk-$name.img"
+  opts="-drive if=none,id=dk,format=raw,file=build/disk-$name.img $opts"
+  # shellcheck disable=SC2046
+  BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="$opts" boot build/jiro.img "disk-$name" \
+    $(keys "copy /jiro/system/programs/jlc.jx /jiro/home/k.jx" "write /jiro/home/k.txt kept on $name") pause3
+  # shellcheck disable=SC2046
+  BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="$opts" boot build/jiro.img "disk-$name-again" \
+    $(keys "cat /jiro/home/k.txt" "run same /jiro/home/k.jx /jiro/system/programs/jlc.jx" "disk") pause2
+  # shellcheck disable=SC2046
+  BOOT_DISK=none BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="$opts" boot build/jiro.img "disk-$name-gone" \
+    $(keys "ls") mon:drive_del:dk pause1 $(keys "cat /jiro/system/source/jlc.jl" "write /jiro/home/x.txt no") pause1 $(keys "help") pause1
+  serial_has "disk-$name" "files, on $on"
+  serial_has "disk-$name-again" "kept on $name"
+  serial_has "disk-$name-again" "same"
+  if python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(0 if d.count(f) == 2 else 1)' \
+    "build/disk-$name.img" build/jlc3.jx
+  then echo "PASS [disk-$name] the copy is on the disk as written"
+  else echo "FAIL [disk-$name] the copy is not on the disk as written"; ok=0; fi
+  serial_has "disk-$name-gone" "read error"
+  serial_has "disk-$name-gone" "tasks"
+  for b in "${boots[@]}"; do
+    if grep -q "kiro panic\|^panic:" "build/disk-$name$b.serial"; then echo "FAIL [disk-$name$b] unexpected panic"; ok=0; fi
+  done
+}
+disk_kind virtio virtio0 "-device virtio-blk-pci,drive=dk"
+disk_kind virtio-legacy virtio0 "-device virtio-blk-pci,drive=dk,disable-modern=on,disable-legacy=off"
+disk_kind virtio-scsi scsi0 "-device virtio-scsi-pci -device scsi-hd,drive=dk,scsi-id=5,lun=3"
+disk_kind virtio-scsi-legacy scsi0 "-device virtio-scsi-pci,disable-modern=on,disable-legacy=off -device scsi-hd,drive=dk"
+
+# pvscsi, mptsas, megasas, ufs: the same behind VMware's controller, LSI's
+# (VMware's "LSI Logic SAS"), both kinds of MegaRAID, and on UFS, whose
+# blocks are 4096 bytes.
+disk_kind pvscsi scsi0 "-device pvscsi -device scsi-hd,drive=dk,scsi-id=2"
+disk_kind mptsas scsi0 "-device mptsas1068 -device scsi-hd,drive=dk,scsi-id=2"
+disk_kind megasas scsi0 "-device megasas -device scsi-hd,drive=dk"
+disk_kind megasas2 scsi0 "-device megasas-gen2 -device scsi-hd,drive=dk,scsi-id=3"
+disk_kind ufs scsi0 "-device ufs,id=u -device ufs-lu,bus=u,drive=dk"
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

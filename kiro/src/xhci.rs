@@ -17,6 +17,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::storage::scsi;
 use kiro::usb::hotplug::{self, Action, Slots};
 use kiro::usb::hub::{self, Class};
 use kiro::usb::{self, hid, msc};
@@ -144,9 +145,7 @@ struct Disk {
     page: u64,
     data: [u64; DATA_PAGES],
     tag: u32,
-    sectors: u32,
-    model: [u8; 25],
-    model_len: usize,
+    is: scsi::Disk,
     /// Transfers that were slow, while it was not kept.
     slow: u32,
     /// Files on it are in use: it may take its time.
@@ -482,6 +481,26 @@ fn setup(kind: u8, request: u8, value: u16, index: u16, len: u16) -> u64 {
     kind as u64 | (request as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (len as u64) << 48
 }
 
+/// A disk being looked at: what `scsi::identify` asks goes to it.
+struct Probe<'a> {
+    x: &'a mut Xhci,
+    d: &'a mut Disk,
+}
+
+impl scsi::Unit for Probe<'_> {
+    fn ask(&mut self, cdb: &[u8], out: &mut [u8]) -> Result<(), ()> {
+        let r = self.x.scsi(self.d, cdb, (!out.is_empty()).then_some((true, out.len() as u32)));
+        // SAFETY: the disk's first data page; answers are far shorter.
+        unsafe { core::ptr::copy_nonoverlapping(self.d.data[0] as *const u8, out.as_mut_ptr(), out.len()) };
+        r
+    }
+
+    fn pause(&mut self) -> bool {
+        delay(100);
+        !self.d.failed
+    }
+}
+
 impl Xhci {
     fn port(&self, n: u32) -> u64 {
         self.op + 0x400 + 0x10 * (n as u64 - 1)
@@ -591,7 +610,7 @@ impl Xhci {
     }
 
     /// A USB disk in `slot`, configured: its bulk endpoints, then SCSI asks
-    /// what it is and how big. Kept if it is a disk of 512-byte sectors.
+    /// what it is and how big. Kept if it is a disk kiro can use.
     #[allow(clippy::too_many_arguments)]
     fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, iface: hub::Interface, input: u64, ep0: Ring, found: &mut Found) -> Option<()> {
         let free = self.disks.iter().position(|d| d.is_none())?;
@@ -619,38 +638,12 @@ impl Xhci {
             page,
             data,
             tag: 0,
-            sectors: 0,
-            model: [0; 25],
-            model_len: 0,
+            is: scsi::Disk::NONE,
             slow: 0,
             kept: false,
             failed: false,
         };
-        self.scsi(&mut d, &msc::INQUIRY, Some((true, msc::INQUIRY_LEN as u32))).ok()?;
-        let reply = unsafe { core::slice::from_raw_parts(data[0] as *const u8, msc::INQUIRY_LEN as usize) };
-        if !msc::is_disk(reply) {
-            return None;
-        }
-        d.model_len = msc::model(reply, &mut d.model);
-        // A disk just plugged in first says so (unit attention), or that
-        // it is getting ready.
-        let mut ready = false;
-        for _ in 0..5 {
-            if self.scsi(&mut d, &msc::TEST_UNIT_READY, None).is_ok() {
-                ready = true;
-                break;
-            }
-            if d.failed {
-                return None;
-            }
-            let _ = self.scsi(&mut d, &msc::REQUEST_SENSE, Some((true, 18)));
-            delay(100);
-        }
-        if !ready {
-            return None;
-        }
-        self.scsi(&mut d, &msc::READ_CAPACITY, Some((true, 8))).ok()?;
-        d.sectors = msc::sectors(unsafe { core::slice::from_raw_parts(data[0] as *const u8, 8) })?;
+        d.is = scsi::identify(&mut Probe { x: self, d: &mut d }, true)?;
         d.gen = self.next_gen;
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         self.disks[free] = Some(d);
@@ -1434,9 +1427,7 @@ pub fn tick(now: u64) {
 pub struct UsbDisk {
     index: usize,
     gen: u32,
-    sectors: u32,
-    model: [u8; 25],
-    model_len: usize,
+    is: scsi::Disk,
 }
 
 #[derive(Debug)]
@@ -1455,7 +1446,7 @@ pub fn disks() -> impl Iterator<Item = UsbDisk> {
     let x = unsafe { (*addr_of_mut!(XHCI)).as_ref() };
     x.into_iter().flat_map(|x| x.disks.iter().enumerate()).filter_map(|(index, d)| {
         let d = d.as_ref()?;
-        Some(UsbDisk { index, gen: d.gen, sectors: d.sectors, model: d.model, model_len: d.model_len })
+        Some(UsbDisk { index, gen: d.gen, is: d.is })
     })
 }
 
@@ -1474,11 +1465,15 @@ impl UsbDisk {
     }
 
     pub fn sectors(&self) -> u32 {
-        self.sectors
+        self.is.sectors
+    }
+
+    pub fn shift(&self) -> u8 {
+        self.is.shift
     }
 
     pub fn model(&self) -> &str {
-        core::str::from_utf8(&self.model[..self.model_len]).unwrap_or("USB disk")
+        self.is.model()
     }
 
     /// Runs `f` with the controller and this disk, taken out while it runs.
@@ -1509,7 +1504,7 @@ impl UsbDisk {
     /// Whether `len` bytes from sector `lba` are whole sectors of the disk.
     fn holds(&self, lba: u32, len: usize) -> Result<(), IoError> {
         let end = lba as u64 + (len / msc::SECTOR as usize) as u64;
-        if !len.is_multiple_of(msc::SECTOR as usize) || lba >= self.sectors || end > self.sectors as u64 {
+        if !len.is_multiple_of(msc::SECTOR as usize) || lba >= self.is.sectors || end > self.is.sectors as u64 {
             return Err(IoError);
         }
         Ok(())
@@ -1517,12 +1512,12 @@ impl UsbDisk {
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors), `MANY`
     /// bytes a command.
-    pub fn read_many(&self, mut lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, mut lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
         self.holds(lba, buf.len())?;
         for part in buf.chunks_mut(MANY) {
             let n = part.len() as u32 / msc::SECTOR;
             self.with(|x, d| {
-                x.scsi(d, &msc::read10(lba, n as u16), Some((true, part.len() as u32)))?;
+                x.scsi(d, &msc::read10(lba >> self.is.shift, (n >> self.is.shift) as u16), Some((true, part.len() as u32)))?;
                 for (to, &from) in part.chunks_mut(PAGE as usize).zip(&d.data) {
                     // SAFETY: one of the disk's own pages, a page at most.
                     unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to.as_mut_ptr(), to.len()) };
@@ -1534,17 +1529,17 @@ impl UsbDisk {
         Ok(())
     }
 
-    /// Writes `buf` (whole sectors) from sector `lba` on, as `read_many`.
-    pub fn write_many(&self, mut lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    /// Writes `buf` (whole sectors) from sector `lba` on, as `read`.
+    pub fn write(&self, mut lba: u32, buf: &[u8]) -> Result<(), IoError> {
         self.holds(lba, buf.len())?;
         for part in buf.chunks(MANY) {
             let n = part.len() as u32 / msc::SECTOR;
             self.with(|x, d| {
                 for (from, &to) in part.chunks(PAGE as usize).zip(&d.data) {
-                    // SAFETY: as in `read_many`.
+                    // SAFETY: as in `read`.
                     unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), to as *mut u8, from.len()) };
                 }
-                x.scsi(d, &msc::write10(lba, n as u16), Some((false, part.len() as u32)))
+                x.scsi(d, &msc::write10(lba >> self.is.shift, (n >> self.is.shift) as u16), Some((false, part.len() as u32)))
             })?;
             lba += n;
         }

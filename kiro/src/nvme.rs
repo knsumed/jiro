@@ -1,5 +1,5 @@
 //! NVMe disks (PCI class 01:08:02): namespace 1 of the first controller,
-//! when its blocks are 512 bytes. Polled; an admin queue pair and one I/O
+//! when its blocks are 512 to 4096 bytes. Polled; an admin queue pair and one I/O
 //! queue pair of `QUEUE` entries, one command at a time, up to `MAX_RUN`
 //! blocks each, through frames of kiro's (`kiro::storage::nvme`).
 
@@ -8,8 +8,9 @@ use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering::Relaxed};
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::storage::health::{self, Health};
 use kiro::storage::nvme::*;
-use kiro::storage::{model_str, runs, sectors32, MAX_RUN, SECTOR};
+use kiro::storage::{model_str, runs, wide, MAX_RUN, SECTOR};
 
 use crate::arch::outb;
 use crate::{mmio, pci};
@@ -47,6 +48,9 @@ pub struct Nvme {
     /// How long the controller may take to stop or to be ready, in µs.
     limit: u64,
     sectors: u32,
+    /// The size of its blocks (`wide::shift`), and whether it frees them.
+    shift: u8,
+    frees: bool,
     model: [u8; 40],
 }
 
@@ -102,7 +106,7 @@ impl Nvme {
         }
         dev.enable_memory_and_dma();
         let regs = mmio::map(frames, phys, 0x2000)?;
-        let mut d = Nvme { regs, stride: 0, sq: [0; 2], cq: [0; 2], buf: 0, list: 0, max_run: 1, limit: 0, sectors: 0, model: [b' '; 40] };
+        let mut d = Nvme { regs, stride: 0, sq: [0; 2], cq: [0; 2], buf: 0, list: 0, max_run: 1, limit: 0, sectors: 0, shift: 0, frees: false, model: [b' '; 40] };
         let caps = caps(d.rd64(CAP));
         if !caps.nvm || !caps.page_4k || caps.max_entries < QUEUE as u32 || regs_len(caps.stride) > 0x2000 {
             return None;
@@ -125,13 +129,14 @@ impl Nvme {
         let page = unsafe { &*(d.buf as *const [u8; 4096]) };
         d.model = ctrl_model(page);
         d.max_run = max_run(page);
+        d.frees = deallocates(page);
         d.submit(0, identify(2, 0, NSID, d.buf)).ok()?;
         let page = unsafe { &*(d.buf as *const [u8; 4096]) };
-        let Some(n) = ns_sectors(page) else {
-            crate::serial::write_str("nvme: namespace 1 has no 512-byte blocks, not used\n");
+        let Some((n, shift)) = ns_blocks(page) else {
+            crate::serial::write_str("nvme: namespace 1 has blocks kiro cannot use\n");
             return None;
         };
-        d.sectors = sectors32(n);
+        (d.sectors, d.shift) = (wide::sectors(n, shift), shift);
         Some(d)
     }
 
@@ -209,6 +214,26 @@ impl Nvme {
         self.sectors
     }
 
+    pub fn shift(&self) -> u8 {
+        self.shift
+    }
+
+    /// Most sectors one `discard` takes; 0: it frees none.
+    pub fn frees(&self) -> u32 {
+        // 1 GiB, so that each takes a bounded time.
+        if self.frees { 1 << 21 } else { 0 }
+    }
+
+    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+        unsafe { write_volatile(self.buf as *mut [u8; 16], range(lba as u64 >> self.shift, n >> self.shift)) };
+        self.submit(1, deallocate(4, NSID, self.buf))
+    }
+
+    pub fn health(&self) -> Option<Health> {
+        self.submit(0, log(5, 2, self.buf)).ok()?;
+        Some(health::nvme(unsafe { &*(self.buf as *const [u8; 512]) }))
+    }
+
     pub fn model(&self) -> &str {
         model_str(&self.model)
     }
@@ -217,7 +242,7 @@ impl Nvme {
     pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), self.max_run).ok_or(IoError)? {
             let part = &mut buf[part];
-            self.submit(1, rw(1, false, NSID, at, part.len() / SECTOR, self.buf, self.list))?;
+            self.submit(1, rw(1, false, NSID, at, part.len() / SECTOR, self.shift, self.buf, self.list))?;
             unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, part.as_mut_ptr(), part.len()) };
         }
         Ok(())
@@ -228,7 +253,7 @@ impl Nvme {
         for (at, part) in runs(self.sectors, lba, buf.len(), self.max_run).ok_or(IoError)? {
             let part = &buf[part];
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buf as *mut u8, part.len()) };
-            self.submit(1, rw(2, true, NSID, at, part.len() / SECTOR, self.buf, self.list))?;
+            self.submit(1, rw(2, true, NSID, at, part.len() / SECTOR, self.shift, self.buf, self.list))?;
         }
         Ok(())
     }

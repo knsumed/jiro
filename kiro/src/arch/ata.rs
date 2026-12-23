@@ -4,11 +4,14 @@
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
-use kiro::storage::{runs, MAX_RUN, SECTOR};
+use kiro::storage::ahci::{SMART, SMART_DATA, SMART_LBA, SMART_LIMITS, SMART_ON, SMART_STATUS, SMART_WELL};
+use kiro::storage::health::{self, Health};
+use kiro::storage::{ata_extras, ata_shift, runs, MAX_RUN, SECTOR};
 
 use super::{inb, insw, inw, outb, outsw};
 
 const DATA: u16 = 0x1F0;
+const FEATURE: u16 = 0x1F1;
 const COUNT: u16 = 0x1F2;
 const LBA_LOW: u16 = 0x1F3;
 const LBA_MID: u16 = 0x1F4;
@@ -46,6 +49,7 @@ pub struct Ata {
     sectors: u32,
     /// The model, as the disk names itself (IDENTIFY words 27-46).
     model: [u8; 40],
+    smart: bool,
 }
 
 #[derive(Debug)]
@@ -119,7 +123,7 @@ impl Ata {
                 *w = inw(DATA);
             }
             let sectors = (words[60] as u32 | (words[61] as u32) << 16).min(MAX_LBA28 - 1);
-            if sectors == 0 {
+            if sectors == 0 || ata_shift(&words) != Some(0) {
                 return None;
             }
             // Two characters a word, the first in the high byte.
@@ -129,7 +133,7 @@ impl Ata {
                 model[2 * i] = if hi.is_ascii_graphic() { hi } else { b' ' };
                 model[2 * i + 1] = if lo.is_ascii_graphic() { lo } else { b' ' };
             }
-            Some(Ata { sectors, model })
+            Some(Ata { sectors, model, smart: ata_extras(&words).1 })
         }
     }
 
@@ -156,6 +160,31 @@ impl Ata {
             outb(STATUS, cmd);
         }
         Ok(())
+    }
+
+    /// SMART command `feature`, which reads `n` sectors: 0 or 1.
+    fn smart(&self, feature: u8, n: usize) -> Result<[u8; SECTOR], IoError> {
+        io_ready()?;
+        unsafe { outb(FEATURE, feature) };
+        self.command(SMART_LBA as u32, n, SMART)?;
+        delay();
+        let s = io_ready()?;
+        let mut out = [0u8; SECTOR];
+        if n > 0 {
+            wants_data(s)?;
+            unsafe { insw(DATA, &mut out) };
+        }
+        if s & (ERR | DF) != 0 { Err(IoError) } else { Ok(out) }
+    }
+
+    pub fn health(&self) -> Option<Health> {
+        if !self.smart {
+            return None;
+        }
+        self.smart(SMART_ON, 0).ok()?;
+        self.smart(SMART_STATUS, 0).ok()?;
+        let well = unsafe { [inb(LBA_MID), inb(LBA_HIGH)] } == SMART_WELL;
+        health::ata(&self.smart(SMART_DATA, 1).ok()?, self.smart(SMART_LIMITS, 1).ok().as_ref(), well)
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).

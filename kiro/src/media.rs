@@ -29,7 +29,7 @@ impl fat::Sectors for Stick {
     fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
         for (i, part) in buf.chunks_mut(xhci::MANY).enumerate() {
             self.spend()?;
-            self.0.read_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.read(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
@@ -37,7 +37,7 @@ impl fat::Sectors for Stick {
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
         for (i, part) in buf.chunks(xhci::MANY).enumerate() {
             self.spend()?;
-            self.0.write_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.write(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }

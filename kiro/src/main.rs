@@ -10,6 +10,9 @@ mod disk;
 mod block;
 mod ahci;
 mod nvme;
+mod regs;
+mod scsi;
+mod virtio_disk;
 mod fb;
 mod panic_screen;
 mod process;
@@ -314,26 +317,11 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         ps2_mouse: graphics.1,
         usb: usb.is_some(),
         usb_mice: usb.as_ref().map_or(0, |f| f.mice as u32),
-        disk_driver: match on.or(first) {
-            Some(block::Blk::Ata(_)) => "ATA",
-            Some(block::Blk::Sata(_)) => "AHCI",
-            Some(block::Blk::Nvme(_)) => "NVMe",
-            Some(block::Blk::Usb(_)) => "USB storage",
-            None => "",
-        },
+        disk_driver: on.or(first).map_or("", |b| b.driver()),
         sound: has_sound,
         disk: match mounted {
             disk::Mounted::Disk => on.map_or("?", |b| b.name()),
-            disk::Mounted::Partition => match on.map(|b| b.name()) {
-                Some("nvme0") => "nvme0, partition 2",
-                Some("sata0") => "sata0, partition 2",
-                Some("sata1") => "sata1, partition 2",
-                Some("sata2") => "sata2, partition 2",
-                Some("sata3") => "sata3, partition 2",
-                Some("usb0") => "usb0, partition 2",
-                Some("usb1") => "usb1, partition 2",
-                _ => "ata0, partition 2",
-            },
+            disk::Mounted::Partition => on.map_or("?", |b| b.part_name()),
             _ => "in memory",
         },
         user,
