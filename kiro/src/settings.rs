@@ -62,7 +62,7 @@ pub const SECTIONS: [(Section, &str, &str); 13] = [
     (Section::Account, "account", "who uses this jiro"),
     (Section::Keyboard, "keyboard & mouse", "what the keys type"),
     (Section::DateTime, "date & time", "the clock and the time zone"),
-    (Section::Power, "power", "restart or turn off"),
+    (Section::Power, "power", "restart, turn off, the battery"),
     (Section::Services, "services", "what hajime runs"),
     (Section::About, "about", "this jiro"),
 ];
@@ -129,6 +129,7 @@ pub struct Facts<'a> {
     pub disk_used: u64,
     pub disk_total: u64,
     pub uptime_ms: u64,
+    pub power: crate::acpi::devices::State,
 }
 
 /// The settings as they are now, which the pages show.

@@ -1,6 +1,7 @@
 //! The taskbar's settings, kept in `/jiro/system/taskbar.txt`, and where
 //! its parts go on the screen (docs/mockups/taskbar.html): the jiro button,
-//! the launchers, the volume, the clock and show desktop, on any edge.
+//! the launchers, the volume, the battery (when there is one), the clock and
+//! show desktop, on any edge.
 //!
 //! ```text
 //! taskbar 1
@@ -307,6 +308,8 @@ pub struct Layout {
     pub shown: bool,
     pub jiro: Rect,
     pub volume: Option<Rect>,
+    /// No one's choice: there when the machine has one.
+    pub battery: Option<Rect>,
     pub clock: Option<Rect>,
     pub show_desktop: Option<Rect>,
     /// Where windows go: the screen, less a taskbar that always shows.
@@ -331,12 +334,14 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         shown: shown || c.visibility == Visibility::Always,
         jiro: Rect::EMPTY,
         volume: None,
+        battery: None,
         clock: None,
         show_desktop: None,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
     };
+    let battery = crate::battery::shown().is_some();
     let inner = l.inner();
     let n = launchers as i32;
     let row = (n * (LAUNCHER + LAUNCHER_GAP) - LAUNCHER_GAP).max(0);
@@ -351,6 +356,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         };
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
         l.clock = take(c.clock, CLOCK_H_VERTICAL);
+        l.battery = take(battery, crate::battery::WIDGET_H_VERTICAL);
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.end = y;
         l.first = l.jiro.bottom() + FIRST_GAP;
@@ -368,6 +374,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         };
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
         l.clock = take(c.clock, CLOCK_W);
+        l.battery = take(battery, crate::battery::WIDGET_W);
         l.volume = take(c.volume, VOLUME_W);
         l.end = x;
         l.first = l.jiro.right() + FIRST_GAP;

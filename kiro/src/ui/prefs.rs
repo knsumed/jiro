@@ -243,6 +243,13 @@ pub fn tick(ui: &mut Ui) {
     }
 }
 
+/// The battery or the temperature changed.
+pub fn power_changed(ui: &mut Ui) {
+    if ui.prefs.s.section == Section::Power {
+        redraw(ui);
+    }
+}
+
 /// The user's pictures, by name.
 fn find_pictures(ui: &mut Ui) {
     let mut names = [("", jfs::Kind::File); 64];
@@ -303,6 +310,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         disk_used: usage.used as u64 * 512,
         disk_total: usage.sectors as u64 * 512,
         uptime_ms: sched::now_ms(),
+        power: crate::power::state(),
     };
     let mut svc = [Service { name: Name::EMPTY, running: false, at_boot: false, state: "" }; MAX_SERVICES];
     let n = services(&mut svc);

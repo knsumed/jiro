@@ -20,6 +20,7 @@ fn facts() -> Facts<'static> {
         disk_used: 3 << 20,
         disk_total: 64 << 20,
         uptime_ms: 754_000,
+        power: Default::default(),
     }
 }
 

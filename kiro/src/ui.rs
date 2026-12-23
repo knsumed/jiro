@@ -28,6 +28,7 @@ use kiro::login::{self, Click, Login};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
 use kiro::mouse::Decoder;
+use kiro::powerbox::{self, Answer, PowerBox};
 use kiro::screen::{Cells, Screen, HEIGHT, MAX_COLS, MAX_ROWS, WIDTH};
 
 use crate::arch::{irq, ps2mouse};
@@ -171,6 +172,8 @@ struct Ui {
     /// from there chose.
     pressed: (usize, usize),
     chosen: Option<Selection>,
+    /// What the power button or an empty battery asks, over the rest.
+    power: Option<PowerBox>,
 }
 
 /// In .bss: `init` fills it and sets UI_SET.
@@ -267,6 +270,7 @@ pub fn init(
         browser: 0,
         pressed: (0, 0),
         chosen: None,
+        power: None,
     };
     unsafe {
         (*addr_of_mut!(RUN)).write(Run::None);
@@ -342,6 +346,7 @@ pub fn started(id: u32, path: &str) {
 
 /// When `poll` wants to run again, merged with `other`.
 pub fn next_due(other: Option<u64>) -> Option<u64> {
+    let other = crate::power::next_due(other);
     let Some(ui) = ui() else {
         return other;
     };
@@ -360,6 +365,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 
 /// Mouse, clock, jyu's cells, and drawing what changed.
 pub fn poll() {
+    crate::power::poll();
     let Some(ui) = ui() else {
         while irq::next_mouse_byte().is_some() {}
         return;
@@ -373,9 +379,15 @@ pub fn poll() {
         if ui.text {
             continue;
         }
-        if ui.gate.is_some() {
+        if ui.gate.is_some() || ui.power.is_some() {
             let (x, y) = ((x + p.dx as i32).clamp(0, desktop::w() - 1), (y + p.dy as i32).clamp(0, desktop::h() - 1));
             ui.desktop.pointer = (x, y);
+            if let Some(b) = &mut ui.power {
+                let answer = b.pointer(x, y, p.left);
+                ui.button = p.left;
+                power_answer(ui, answer);
+                continue;
+            }
             let pressed = p.left && !ui.button;
             ui.button = p.left;
             if pressed {
@@ -409,6 +421,10 @@ pub fn poll() {
             }
         }
     }
+    if let Some((true, answer)) = ui.power.as_mut().map(|b| b.tick(now)) {
+        ui.desktop.damage(powerbox::area());
+        power_answer(ui, answer);
+    }
     if sound::volume() != ui.volume {
         ui.volume = sound::volume();
         let r = ui.desktop.volume_rect();
@@ -416,7 +432,7 @@ pub fn poll() {
     }
     install_step(ui);
     compositor::poll(now);
-    compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
+    compositor::focus(if ui.gate.is_some() || ui.power.is_some() { None } else { ui.desktop.focused() });
     cells_changed(ui);
     let damage = ui.desktop.take_damage();
     ui.pending = ui.pending.union(damage);
@@ -549,22 +565,30 @@ fn cell_rect(row: usize, col: usize, n: usize) -> Rect {
 fn render(ui: &mut Ui, r: Rect) {
     let mut back = fb::back();
     back.set_clip(r);
+    render_below(ui, &mut back);
+    if let Some(b) = &ui.power {
+        back.set_clip(r);
+        b.draw(&mut back, &ui.assets);
+    }
+}
+
+fn render_below(ui: &mut Ui, back: &mut Canvas) {
     let status = Status {
         time: core::str::from_utf8(&ui.time).unwrap_or("--:--"),
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
     };
     if ui.text {
-        text_screen(&mut back, &ui.assets);
+        text_screen(back, &ui.assets);
         return;
     }
     match &ui.gate {
         Some(Gate::Login(l, _)) => {
-            login::draw(&mut back, &ui.assets, l);
+            login::draw(back, &ui.assets, l);
             return;
         }
         Some(Gate::Installer(i, _)) => {
-            installer::draw(&mut back, &ui.assets, i);
+            installer::draw(back, &ui.assets, i);
             return;
         }
         None => {}
@@ -574,7 +598,7 @@ fn render(ui: &mut Ui, r: Rect) {
     let chosen = ui.chosen;
     let apps = &ui.apps;
     let me = &*ui;
-    draw::draw(&mut back, &ui.desktop, assets, &status, &mut |w, c| {
+    draw::draw(back, &ui.desktop, assets, &status, &mut |w, c| {
         if Some(w.id) == me.jyu {
             jyu_content(c, w, assets, focused == Some(w.id), chosen);
         } else if Some(w.id) == me.prefs.win {
@@ -1122,6 +1146,12 @@ pub fn secret() -> bool {
 pub fn shortcut(k: Key) -> bool {
     let mut ui = ui();
     if let Some(ui) = &mut ui {
+        if let Some(b) = &mut ui.power {
+            let answer = b.key(k);
+            ui.desktop.damage(powerbox::area());
+            power_answer(ui, answer);
+            return true;
+        }
         if ui.gate.is_some() {
             gate_key(ui, k);
             return true;
@@ -1181,6 +1211,82 @@ fn lock(ui: &mut Ui) {
     prefs::backdrop(ui);
     ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
     crate::serial::write_str("login: locked\n");
+}
+
+/// What the box over the rest was told.
+fn power_answer(ui: &mut Ui, answer: Answer) {
+    match answer {
+        Answer::Wait => return,
+        Answer::Close => {}
+        Answer::Restart => restart(),
+        Answer::ShutDown => {
+            shut_down();
+            crate::console::program_write("shut down: not supported on this machine\n");
+        }
+    }
+    // Closed, or still on.
+    ui.power = None;
+    ui.desktop.damage(powerbox::area());
+    compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
+}
+
+fn power_open(ui: &mut Ui, b: PowerBox) {
+    // What the mouse holds is let go: its release will be the box's.
+    let (x, y) = ui.desktop.pointer;
+    if ui.gate.is_none() {
+        let action = ui.desktop.pointer(x, y, false, false, sched::now_ms());
+        act(ui, action);
+    }
+    ui.power = Some(b);
+    compositor::focus(None);
+    ui.desktop.damage(powerbox::area());
+}
+
+/// The computer's own power button: the choice, or off at once if there is
+/// no desktop to show it on, or if it is there already.
+pub fn power_button() {
+    match ui() {
+        // Half an install helps no one.
+        Some(_) if !matches!(run(), Run::None) => crate::serial::write_str("power: not while installing\n"),
+        Some(ui) if !ui.text && !ui.power.is_some_and(|b| b.asks()) => power_open(ui, PowerBox::button(sched::now_ms())),
+        _ => shut_down(),
+    }
+}
+
+pub fn battery_low(percent: u8) {
+    match ui() {
+        Some(ui) if !ui.text => {
+            if ui.power.is_none() {
+                power_open(ui, PowerBox::low(percent));
+            }
+        }
+        _ => {
+            use core::fmt::Write;
+            let mut line = kiro::settings::draw::Buf::<64>::new();
+            let _ = writeln!(line, "\nbattery: {percent}% left, nearly empty");
+            crate::console::program_write(line.as_str());
+        }
+    }
+}
+
+/// The lid was closed: whoever opens it gives the password, if there is one.
+pub fn lid_closed() {
+    if let Some(ui) = ui() {
+        if ui.gate.is_none() && !ui.text && ui.desktop.can_lock {
+            lock(ui);
+        }
+    }
+}
+
+/// The battery, the mains or the temperature changed; `bar`: also what the
+/// taskbar shows.
+pub fn power_changed(bar: bool) {
+    let Some(ui) = ui() else { return };
+    prefs::power_changed(ui);
+    if bar {
+        let r = ui.desktop.layout().bar;
+        ui.desktop.damage(r);
+    }
 }
 
 /// Task `id`'s window has the keys: only then may the program use the

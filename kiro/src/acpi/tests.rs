@@ -118,3 +118,45 @@ fn hostile_tables_are_refused() {
     put(&mut m, 0x10_0000, &sealed(b"XSDT", &list));
     assert_eq!(read(&mut m, at).unwrap().pm1a, 0x1804);
 }
+
+#[test]
+fn the_code_and_the_events() {
+    let mut m = machine(244, DSDT);
+    let mut f = fadt_body(244);
+    let mut set = |at: usize, b: &[u8]| f[at - 36..at - 36 + b.len()].copy_from_slice(b);
+    set(36, &0x13_0000u32.to_le_bytes());
+    set(56, &0x1800u32.to_le_bytes());
+    // The second GPE block only by its generic address; no second PM1.
+    set(80, &0x1820u32.to_le_bytes());
+    set(232, &[IN_PORTS, 32, 0, 0]);
+    set(236, &0x1880u64.to_le_bytes());
+    set(88, &[4, 2, 0, 4, 16, 8, 0x10]);
+    put(&mut m, 0x11_0000, &sealed(b"FACP", &f));
+    let mut ecdt = vec![0; 30];
+    (ecdt[0], ecdt[12]) = (IN_PORTS, IN_PORTS);
+    ecdt[4..12].copy_from_slice(&0x66u64.to_le_bytes());
+    ecdt[16..24].copy_from_slice(&0x62u64.to_le_bytes());
+    put(&mut m, 0x14_0000, &sealed(b"SSDT", b"one"));
+    put(&mut m, 0x14_1000, &sealed(b"SSDT", b"two"));
+    put(&mut m, 0x14_2000, &sealed(b"ECDT", &ecdt));
+    let mut list = |m: &mut Mem, at: &[u64]| put(m, 0x10_0000, &sealed(b"XSDT", &at.iter().flat_map(|a| a.to_le_bytes()).collect::<Vec<u8>>()));
+    // One of them listed twice, and one that is not there.
+    list(&mut m, &[0x14_0000, 0x11_0000, 0x14_1000, 0x14_0000, 0x15_0000, 0x14_2000]);
+    let mut code = [0; CODE_TABLES];
+    let (n, e) = find_code(&mut m, 0xF_5AD0, &mut code).unwrap();
+    assert_eq!(code[..n], [0x12_0000, 0x14_0000, 0x14_1000]);
+    let b = |port, len| Block { port, len };
+    assert_eq!(e, Events { pm1: [b(0x1800, 2), b(0, 0)], gpe: [b(0x1820, 8), b(0x1880, 4)], gpe1_base: 16, button: true, facs: 0x13_0000, ec: Some((0x62, 0x66)) });
+    assert_eq!(code_table(&mut m, code[1], |t| t[36..].to_vec()), Some(b"one".to_vec()));
+    assert_eq!(code_table(&mut m, 0x11_0000, |_| ()), None, "a FADT has no code");
+    // More than there is room for, all of them there.
+    for i in 0..100 {
+        put(&mut m, 0x15_0000 + i * 64, &sealed(b"SSDT", &[i as u8]));
+    }
+    let many: Vec<u64> = (0..100).map(|i| 0x15_0000 + i * 64).chain([0x11_0000]).collect();
+    list(&mut m, &many);
+    assert_eq!(find_code(&mut m, 0xF_5AD0, &mut code).unwrap().0, CODE_TABLES);
+    // Without a FADT there is nothing to load.
+    list(&mut m, &[0x14_0000]);
+    assert_eq!(find_code(&mut m, 0xF_5AD0, &mut code), None);
+}

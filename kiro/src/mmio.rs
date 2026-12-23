@@ -45,9 +45,19 @@ fn map_as(frames: &mut FrameAllocator, phys: u64, len: u64, flags: u64) -> Optio
 /// `f` on the `len` bytes at `phys`, mapped only for it. They are memory, so
 /// cached: a megabyte of tables read byte by byte uncached is felt at boot.
 pub fn peek<R>(frames: &mut FrameAllocator, phys: u64, len: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    let next = unsafe { *addr_of_mut!(NEXT) };
     // SAFETY: mapped just now, `len` bytes from there.
-    let r = map_as(frames, phys, len, 0).map(|v| f(unsafe { core::slice::from_raw_parts(v as *const u8, len as usize) }));
+    briefly(frames, phys, len, 0, |v| f(unsafe { core::slice::from_raw_parts(v as *const u8, len as usize) }))
+}
+
+/// The same with where they are mapped, to write there too. What the
+/// firmware set decides if they are cached: device registers are not.
+pub fn poke<R>(frames: &mut FrameAllocator, phys: u64, len: u64, f: impl FnOnce(u64) -> R) -> Option<R> {
+    briefly(frames, phys, len, WRITABLE, f)
+}
+
+fn briefly<R>(frames: &mut FrameAllocator, phys: u64, len: u64, flags: u64, f: impl FnOnce(u64) -> R) -> Option<R> {
+    let next = unsafe { *addr_of_mut!(NEXT) };
+    let r = map_as(frames, phys, len, flags).map(f);
     let mut tables = PageTables::from_root(process::kernel_root());
     let mut page = next;
     while page < (next + (phys % PAGE + len).div_ceil(PAGE) * PAGE).min(MMIO_VIRT + SPAN) {

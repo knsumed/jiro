@@ -159,6 +159,19 @@ fn code_without_end_is_stopped() {
 }
 
 #[test]
+fn a_length_that_ends_too_early() {
+    let mut h = Bare::new();
+    // A buffer, a method, a processor and a loop shorter than what they
+    // begin with; what is good before and after them is there.
+    for bad in [&b"\x08BUFF\x11\x02\x0B\x01\x00\xFF"[..], b"\x14\x05METH\x00", b"\x5B\x83\x05CPU0\x00\x00\x00\x00\x00\x00", b"\xA2\x02\x0B\x01\x00"] {
+        let t = [b"\x08GOOD\x01", bad, b"\x08LAST\x01"].concat();
+        let m = loaded(&[&table(&t)], &mut h);
+        assert!(m.skipped > 0 && m.find("GOOD").is_some(), "{bad:?}");
+        assert!(["BUFF", "METH", "CPU0"].iter().all(|n| m.find(n).is_none()), "{bad:?}");
+    }
+}
+
+#[test]
 fn a_call_goes_on_where_it_was_left() {
     let mut h = Bare::new();
     let mut m = loaded(&[OPS], &mut h);

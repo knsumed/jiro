@@ -586,6 +586,8 @@ impl<'a> Machine<'a> {
             }
             Ctl::Op { op, base, start, end } => match exec::signature(op).unwrap_or(b"").get(self.nv - base as usize + (end != 0) as usize) {
                 Some(&want) => self.operand(want, h),
+                // Its length lies: what it takes goes past it.
+                None if end != 0 && self.pc > end as usize => Err(Error::Code),
                 None => {
                     self.nc = top;
                     self.exec(op, base as usize, start as usize, end as usize, h).inspect_err(|_| {

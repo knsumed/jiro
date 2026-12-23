@@ -524,6 +524,8 @@ fn net_command() {
     let mut s = Sh::new();
     assert_eq!(s.run("net").0, Effect::Net);
     assert_eq!(s.run("net now"), (Effect::None, "usage: net\n".into()));
+    assert_eq!(s.run("battery").0, Effect::Battery);
+    assert_eq!(s.run("battery 5"), (Effect::None, "usage: battery\n".into()));
 }
 
 #[test]

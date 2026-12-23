@@ -15,10 +15,10 @@ use crate::services::Name;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 39] = [
+pub const COMMANDS: [&str; 40] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "set", "unset", "whoami", "hostname", "date", "disk", "volume", "net", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "volume", "net", "battery", "clear", "about", "jfetch", "history",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
@@ -223,6 +223,8 @@ pub enum Effect {
     Volume(Option<u8>),
     /// Show the network: the card and the addresses.
     Net,
+    /// Show the battery, the mains, the temperature and the lid.
+    Battery,
     /// Show jfetch: what jsh found, and what kiro knows.
     Jfetch(jfetch::Local),
     /// Show the day, the time, or both (`date`, `time`).
@@ -284,6 +286,7 @@ const HELP: &str = "commands:
   disk                 disk size and use
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
+  battery              the battery, the mains and the temperature
   clear                clear the screen
   about                about jiro
   jfetch               this jiro at a glance (also neofetch, fastfetch)
@@ -925,6 +928,8 @@ impl Shell {
             ("volume", ..) => out.write_str("\u{1}usage: volume [0-100]\n"),
             ("net", None, _) => return Effect::Net,
             ("net", ..) => out.write_str("\u{1}usage: net\n"),
+            ("battery", None, _) => return Effect::Battery,
+            ("battery", ..) => out.write_str("\u{1}usage: battery\n"),
             ("clear", ..) => return Effect::ClearScreen,
             ("jfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
             ("set", None, _) => [("HOME", fs::HOME), ("PATH", fs::PROGRAMS_FOLDER), ("PWD", self.cwd()), ("SHELL", "jsh")]

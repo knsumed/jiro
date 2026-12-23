@@ -380,6 +380,7 @@ impl Fg {
                 let _ = writeln!(out, "volume: {}%{}", sound::volume(), card);
             }
             Effect::Net => return net_out(out),
+            Effect::Battery => return kiro::battery::report(&crate::power::state(), out),
             Effect::Clock { date, time } => {
                 let now = crate::rtc::now();
                 let (d, t) = (now.date(), now.time());

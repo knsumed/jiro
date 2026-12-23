@@ -354,6 +354,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if gone > 0 {
         let _ = writeln!(log, "linux: emptied /tmp ({} files)", gone);
     }
+    // Safe mode runs none of the machine's own code.
+    if start != Start::Safe {
+        power::start(&mut log, regions, extra.rsdp);
+    }
     hajime::boot(&mut log, start == Start::Safe);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);
