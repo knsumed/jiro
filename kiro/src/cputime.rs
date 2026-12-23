@@ -40,11 +40,10 @@ impl Clock {
     /// The ns since the last call.
     fn lap(&mut self) -> u64 {
         let now = crate::rng::tsc();
-        // Never past what the multiplication holds (an hour and more); no PC
-        // of 64 bits counts slower than 1 GHz.
+        // Never past what the multiplication holds (an hour and more).
         let cycles = now.saturating_sub(self.last).min(1 << 44);
         self.last = now;
-        cycles * 1_000_000 / self.rate.max(1_000_000)
+        (cycles * 1_000_000).checked_div(self.rate).unwrap_or(0)
     }
 
     /// The time since the last call was `slot`'s: spent in kiro, or not.

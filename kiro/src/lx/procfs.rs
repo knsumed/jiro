@@ -381,7 +381,11 @@ pub fn read(path: &str, from: u64, out: &mut [u8]) -> Result<usize, i64> {
     let view = viewer();
     // It was there when opened: the process ended since.
     let f = found(view, path).map_err(|_| -ESRCH)?;
-    let mut w = Window::new(from, out);
+    // As Linux: a page at a time of those that take looking at memory, so
+    // that nobody waits long for kiro.
+    let long = matches!(f.node.what, What::File(File::Maps | File::Smaps | File::SmapsRollup));
+    let most = if long { out.len().min(PAGE as usize) } else { out.len() };
+    let mut w = Window::new(from, &mut out[..most]);
     match f.node.what {
         What::Text(t) => w.raw(t.as_bytes()),
         What::Number(n) => {
@@ -586,12 +590,15 @@ fn maps(w: &mut Window, view: Option<&View>, what: File, slot: usize, its: Optio
     let areas = its.map_or(&[][..], |l| l.vmas.all());
     if what == File::SmapsRollup {
         let (Some(first), Some(last)) = (areas.first(), areas.last()) else { return };
-        let mut all = Tally::default();
-        for v in areas {
-            all.add(&tally_area(s.root, v));
-        }
         rollup(w, first.start, last.end);
-        return tally(w, &all);
+        if !w.passes(TALLY_LEN) {
+            let mut all = Tally::default();
+            for v in areas {
+                all.add(&tally_area(s.root, v));
+            }
+            tally(w, &all);
+        }
+        return;
     }
     for v in areas {
         if w.full() {
