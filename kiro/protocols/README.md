@@ -7,6 +7,9 @@ here unchanged:
 - `xdg-shell.xml`, `xdg-decoration-unstable-v1.xml` and `viewporter.xml` — from
   wayland-protocols.
 
+`kde-server-decoration.xml` is jiro's own description of KDE's older protocol
+(GTK knows no other to leave the window's frame to the desktop).
+
 kiro does not use them at run time: `kiro/build.rs` reads every `*.xml`
 here when kiro is built and turns it into the tables of `kiro/src/wl/proto.rs`
 (interfaces, opcodes, argument types, enum values).

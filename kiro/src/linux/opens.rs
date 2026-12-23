@@ -50,12 +50,12 @@ impl Opens {
     }
 
     /// Frees one entry that no descriptor names (it is not in `seen`), and
-    /// gives its path; `None` when there is none left.
-    pub fn free_unseen(&mut self, seen: &Set) -> Option<Path> {
+    /// gives what it was; `None` when there is none left.
+    pub fn free_unseen(&mut self, seen: &Set) -> Option<Open> {
         let w = (0..seen.len()).find(|&w| self.used[w] & !seen[w] != 0)?;
         let bit = (self.used[w] & !seen[w]).trailing_zeros() as usize;
         self.used[w] &= !(1 << bit);
-        Some(self.all[w * 64 + bit].path)
+        Some(self.all[w * 64 + bit])
     }
 }
 

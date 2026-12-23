@@ -121,19 +121,24 @@ pub enum SpawnError {
 /// Starts `program` in a new task, child of the current one; it runs when
 /// its turn comes. `background`: jsh reports how it ends.
 pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
-    spawn_under(current(), program, cwd, background)
+    spawn_under(current(), program.name(), background, || process::load(program, cwd))
+}
+
+/// Starts what `load` loads in a new task, child of the current one.
+pub fn spawn_loaded(name: &str, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
+    spawn_under(current(), name, false, load)
 }
 
 /// Starts `program` as jsh's own (as `go` does), whoever asks.
 pub fn launch(program: &Program, cwd: &Path) -> Result<u32, SpawnError> {
-    spawn_under(JSH, program, cwd, true)
+    spawn_under(JSH, program.name(), true, || process::load(program, cwd))
 }
 
-fn spawn_under(parent: usize, program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
-    let (slot, id) = table().spawn(parent, program.name(), background).ok_or(SpawnError::TooMany)?;
+fn spawn_under(parent: usize, name: &str, background: bool, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
+    let (slot, id) = table().spawn(parent, name, background).ok_or(SpawnError::TooMany)?;
     table().set_started(slot, now_ms());
     let s = &mut slots()[slot];
-    match process::load(program, cwd) {
+    match load() {
         Ok(space) => {
             s.fpu = FPU_CLEAN;
             (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
@@ -195,6 +200,14 @@ pub fn slot_of(id: u32) -> Option<usize> {
     table().find_live(id)
 }
 
+/// Did the task `above` start task `id`, itself or through others?
+pub fn descends(id: u32, above: u32) -> bool {
+    let (Some(slot), Some(above)) = (slot_of(id), slot_of(above)) else { return false };
+    let mut below = [0; MAX_TASKS];
+    let n = table().descendants(above, &mut below);
+    below[..n].contains(&slot)
+}
+
 /// The id of the task jsh started the running one under.
 pub fn current_group() -> u32 {
     table().get(current()).group
@@ -211,6 +224,17 @@ pub fn parent_id(slot: usize) -> u32 {
 pub fn block(until: Option<u64>) {
     table().block(current(), Wake { until, ..Wake::default() });
     schedule();
+}
+
+/// The same, or until its task `id` ends.
+pub fn block_for(id: u32, until: u64) {
+    table().block(current(), Wake { until: Some(until), task: Some(id), ..Wake::default() });
+    schedule();
+}
+
+/// Did task `id`, which the running one started, end?
+pub fn has_ended(id: u32) -> bool {
+    table().find(id).is_none_or(|s| matches!(table().get(s).state, State::Ended(_)))
 }
 
 pub fn wake_slot(slot: usize) {
@@ -605,6 +629,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     crate::sound::ended(t.id, outcome);
     crate::netdev::ended(t.id);
+    crate::lx::bus::ended(t.id);
     crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
     let ended = table().end(slot, outcome);

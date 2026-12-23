@@ -11,11 +11,13 @@ pub mod abi;
 pub mod elf;
 pub mod fds;
 pub mod i386;
+pub mod notify;
 pub mod opens;
 pub mod pending;
 pub mod signal;
 pub mod stack;
 pub mod term;
+pub mod view;
 pub mod vma;
 
 #[cfg(test)]

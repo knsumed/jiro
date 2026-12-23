@@ -61,6 +61,11 @@ pub const SYS_FULL_PATH: u64 = 35;
 pub const SYS_RESIZE: u64 = 36;
 pub const SYS_MAKE_LINK: u64 = 37;
 pub const SYS_ALONE: u64 = 38;
+pub const SYS_RUN_APART: u64 = 39;
+pub const SYS_BUS_NEXT: u64 = 40;
+pub const SYS_BUS_SEND: u64 = 41;
+pub const SYS_SHOW: u64 = 42;
+pub const SYS_ENDED: u64 = 43;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -175,10 +180,16 @@ pub(crate) fn files() -> &'static mut dyn Files {
 }
 
 use kiro::fat::Change;
+use kiro::linux::notify::Did;
 
 struct Tree;
 
 impl Tree {
+    /// What `path` is, if some program wants to hear of changes.
+    fn watched(&mut self, path: &str) -> Option<jfs::Kind> {
+        if fs::someone_watches() { self.info(path).ok().map(|i| i.kind) } else { None }
+    }
+
     /// Change `c`, on a stick or on jfs.
     fn change(c: Change, path: &str, f: impl FnOnce(&mut disk::Files) -> Result<(), jfs::Error>) -> Result<(), jfs::Error> {
         fs::touched(path);
@@ -232,13 +243,17 @@ impl Files for Tree {
     fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error> {
         let r = Tree::change(Change::Put(path, offset, data), path, |f| Files::put(f, path, offset, data));
         disk::changed();
-        r
+        r?;
+        fs::did(path, Did::Wrote);
+        Ok(())
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
         let r = Tree::change(Change::Append(path, data), path, |f| Files::append(f, path, data));
         disk::changed();
-        r
+        r?;
+        fs::did(path, Did::Wrote);
+        Ok(())
     }
 
     fn sync(&mut self) -> Result<(), jfs::Error> {
@@ -247,20 +262,41 @@ impl Files for Tree {
     }
 
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
-        Tree::change(Change::Write(path, data), path, |f| Files::create(f, path, data))
+        let was = self.watched(path);
+        Tree::change(Change::Write(path, data), path, |f| Files::create(f, path, data))?;
+        if was.is_none() {
+            fs::did(path, Did::Made { folder: false });
+        }
+        if was.is_some() || !data.is_empty() {
+            fs::did(path, Did::Wrote);
+        }
+        // A whole file written at once is finished (a Linux program makes
+        // it empty, and closes it later).
+        if !data.is_empty() {
+            fs::did(path, Did::Closed);
+        }
+        Ok(())
     }
 
     fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error> {
-        Tree::change(Change::Folder(path), path, |f| Files::make_folder(f, path))
+        Tree::change(Change::Folder(path), path, |f| Files::make_folder(f, path))?;
+        fs::did(path, Did::Made { folder: true });
+        Ok(())
     }
 
     fn delete(&mut self, path: &str) -> Result<(), jfs::Error> {
-        Tree::change(Change::Delete(path), path, |f| Files::delete(f, path))
+        let folder = self.watched(path) == Some(jfs::Kind::Folder);
+        Tree::change(Change::Delete(path), path, |f| Files::delete(f, path))?;
+        fs::did(path, Did::Deleted { folder });
+        Ok(())
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
         fs::touched(to);
-        Tree::change(Change::Rename(from, to), from, |f| Files::rename(f, from, to))
+        let folder = self.watched(from) == Some(jfs::Kind::Folder);
+        Tree::change(Change::Rename(from, to), from, |f| Files::rename(f, from, to))?;
+        fs::did(from, Did::Renamed { to, folder });
+        Ok(())
     }
 
     fn replace(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
@@ -272,7 +308,10 @@ impl Files for Tree {
         }
         fs::touched(from);
         fs::touched(to);
-        Files::replace(disk::files(), from, to)
+        let folder = self.watched(from) == Some(jfs::Kind::Folder);
+        Files::replace(disk::files(), from, to)?;
+        fs::did(from, Did::Renamed { to, folder });
+        Ok(())
     }
 
     fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {
@@ -280,7 +319,9 @@ impl Files for Tree {
         if kiro::fs::is_media(path) {
             return Err(jfs::Error::Protected);
         }
-        Files::make_link(disk::files(), path, target)
+        Files::make_link(disk::files(), path, target)?;
+        fs::did(path, Did::Made { folder: false });
+        Ok(())
     }
 }
 
@@ -705,6 +746,28 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             }
             _ => FAIL,
         },
+        SYS_RUN_APART => user_text(s, a1)
+            .and_then(|text| {
+                let run = text.lines().find_map(|l| l.strip_prefix("run\t"))?;
+                sched::spawn_loaded(jfs::name(run), || crate::lx::load_apart(text)).ok()
+            })
+            .map_or(FAIL, |id| id as u64),
+        // `connection << 32 | bytes`, -1 when nothing came in `a2 >> 32` ms,
+        // -2 when task `a2` ended.
+        SYS_BUS_NEXT => match user_bytes(s, a1) {
+            Some(buf) if !buf.is_empty() => match crate::lx::bus::next(buf, sched::now_ms() + (a2 >> 32), a2 as u32) {
+                crate::lx::bus::Next::Bytes(i, n) => (i as u64) << 32 | n as u64,
+                crate::lx::bus::Next::Late => FAIL,
+                crate::lx::bus::Next::Ended => FAIL - 1,
+            },
+            _ => FAIL,
+        },
+        SYS_BUS_SEND => user_bytes(s, a2).and_then(|b| crate::lx::bus::send(a1 as usize, b)).map_or(FAIL, |n| n as u64),
+        SYS_SHOW => match (u32::try_from(a1), user_path(s, a2)) {
+            (Ok(task), Some(p)) if crate::lx::show(task, &p) => 0,
+            _ => FAIL,
+        },
+        SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
         SYS_ALONE => sched::alone() as u64,
         SYS_RESIZE => if ui::resize_window(sched::current_id(), a1, a2) { 0 } else { FAIL },
         SYS_FULL_PATH => match (user_path(s, a1), user_bytes(s, a2)) {
@@ -719,10 +782,11 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             (Some(_), Some(_)) => fs::change_code(Err(jfs::Error::Protected)) as u64,
             _ => FAIL,
         },
-        // Only from the window with the keys: a program in the background
-        // cannot bring windows in front of the user's.
+        // Only from the window with the keys, or for a program this one
+        // started that has them: a program in the background cannot bring
+        // windows in front of the user's.
         SYS_LAUNCH => match (user_path(s, a1), user_text(s, a2)) {
-            (Some(p), Some(args)) if ui::has_keys(sched::current_id()) => launch(p.as_str(), args).map_or(FAIL, |id| id as u64),
+            (Some(p), Some(args)) if ui::has_keys(sched::current_id()) || ui::child_has_keys() => launch(p.as_str(), args).map_or(FAIL, |id| id as u64),
             _ => FAIL,
         },
         SYS_CONNECT => net_result(match user_text(s, a1) {

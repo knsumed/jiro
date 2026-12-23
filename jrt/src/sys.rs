@@ -44,6 +44,11 @@ pub const FULL_PATH: u64 = 35;
 pub const RESIZE: u64 = 36;
 pub const MAKE_LINK: u64 = 37;
 pub const ALONE: u64 = 38;
+pub const RUN_APART: u64 = 39;
+pub const BUS_NEXT: u64 = 40;
+pub const BUS_SEND: u64 = 41;
+pub const SHOW: u64 = 42;
+pub const ENDED: u64 = 43;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -311,7 +316,8 @@ pub fn clip_get() -> Option<alloc::string::String> {
 /// in front, it stays when this program ends, and there is nothing to
 /// wait for. Its arguments: `args` (256 bytes at most), as they are, so a
 /// path with spaces stays one. `None` while this program's window does not
-/// have the keys, and if there is no such program.
+/// have the keys, nor one of a program it started, and if there is no
+/// such program.
 pub fn launch(path: &str, args: &str) -> Option<u32> {
     let (p, a) = (Value::of(path.as_bytes()), Value::of(args.as_bytes()));
     match unsafe { call(LAUNCH, p.addr(), a.addr(), 0) } {
@@ -357,6 +363,81 @@ pub fn spawn(program: &str, args: &str) -> Option<u32> {
 /// not change the same files as another of itself.
 pub fn alone() -> bool {
     unsafe { call(ALONE, 0, 0, 0) == 1 }
+}
+
+/// Starts a Linux program that sees only what `plan` shows it
+/// (`kiro::linux::view`): its task number.
+pub fn run_apart(plan: &str) -> Option<u32> {
+    let p = Value::of(plan.as_bytes());
+    match unsafe { call(RUN_APART, p.addr(), 0, 0) } {
+        FAIL => None,
+        id => Some(id as u32),
+    }
+}
+
+/// What `Bus::next` gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusEvent<'a> {
+    /// Bytes from a connection.
+    Bytes(u32, &'a [u8]),
+    /// A connection is over; its number may come again for another.
+    Closed(u32),
+    /// The program ended: `wait` gives its code.
+    Ended,
+    /// Nothing in time.
+    Late,
+}
+
+/// The bus of a program started with `run_apart` and a `bus` line: what it
+/// says there, and the answers.
+pub struct Bus {
+    buf: Value,
+}
+
+impl Bus {
+    pub fn new() -> Bus {
+        Bus { buf: Value::zeroed(16 << 10) }
+    }
+
+    /// Waits at most `ms` for something, or for `task` to end.
+    pub fn next(&mut self, task: u32, ms: u32) -> BusEvent<'_> {
+        let r = unsafe { call(BUS_NEXT, self.buf.addr(), (ms as u64) << 32 | task as u64, 0) };
+        match (r, r as u32 as usize) {
+            (FAIL, _) => BusEvent::Late,
+            (r, _) if r == FAIL - 1 => BusEvent::Ended,
+            (r, 0) => BusEvent::Closed((r >> 32) as u32),
+            (r, n) => BusEvent::Bytes((r >> 32) as u32, &self.buf.bytes_mut()[..n]),
+        }
+    }
+
+    /// Sends what there is room for: how many bytes; `None` if the
+    /// connection is over.
+    pub fn send(&self, conn: u32, data: &[u8]) -> Option<usize> {
+        let d = Value::of(data);
+        match unsafe { call(BUS_SEND, conn as u64, d.addr(), 0) } {
+            FAIL => None,
+            n => Some(n as usize),
+        }
+    }
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Lets the program of `task`, started with a `bus`, see and change the
+/// file or folder at `path`.
+pub fn show(task: u32, path: &str) -> bool {
+    let p = Value::of(path.as_bytes());
+    unsafe { call(SHOW, task as u64, p.addr(), 0) == 0 }
+}
+
+/// Did task `task`, which this program started, end? `wait` then does not
+/// wait.
+pub fn has_ended(task: u32) -> bool {
+    unsafe { call(ENDED, task as u64, 0, 0) == 1 }
 }
 
 /// Waits for a task this program started: its exit code; -2 if it

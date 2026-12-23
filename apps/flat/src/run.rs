@@ -1,0 +1,239 @@
+//! `run flat run ID`: starts an installed application, kept apart from the
+//! rest of jiro by kiro (`kiro::linux::view`). It sees its own files as
+//! `/app`, its runtime as `/usr`, a folder of its own as the rest, and of
+//! the user's files only what its metadata asks for, and those named on the
+//! line.
+//!
+//! Its folder, `/jiro/flat/data/ID`, stays when the application is removed.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::repo::{self, folders, in_use, Host, FLAT};
+
+const HOME: &str = "/jiro/home";
+const STICKS: &str = "/jiro/usb";
+/// `flatpak-spawn` asks Flatpak's service on D-Bus to start a program kept
+/// further apart (GNOME's image loaders, which come as programs). There is
+/// no service here: it runs in the application's own place.
+const SPAWN: &str = "#!/bin/sh
+while [ \"${1#--}\" != \"$1\" ]; do shift; done
+exec \"$@\"
+";
+
+type Done<T> = Result<T, String>;
+
+/// The value of `key` in a section of a metadata file.
+pub fn value<'a>(text: &'a str, section: &str, key: &str) -> Option<&'a str> {
+    pairs(text, section).find(|(k, _)| *k == key).map(|(_, v)| v)
+}
+
+fn pairs<'a>(text: &'a str, section: &str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    let mut on = false;
+    let section = String::from(section);
+    text.lines().filter_map(move |l| {
+        if let Some(name) = l.strip_prefix('[') {
+            on = name.trim_end().strip_suffix(']') == Some(section.as_str());
+        }
+        l.split_once('=').filter(|_| on).map(|(k, v)| (k.trim(), v.trim()))
+    })
+}
+
+fn has(list: &str, what: &str) -> bool {
+    list.split(';').any(|w| w == what)
+}
+
+/// An installed application by its whole name, or by the last part of it
+/// (`mousepad`).
+fn called(host: &mut dyn Host, id: &str) -> Option<String> {
+    let mut all = folders(host, &format!("{FLAT}/app"));
+    all.retain(|a| in_use(host, &format!("{FLAT}/app/{a}")).is_some());
+    let like = |a: &&String| a.rsplit('.').next().is_some_and(|l| l.eq_ignore_ascii_case(id));
+    if let Some(a) = all.iter().find(|a| *a == id) {
+        return Some(a.clone());
+    }
+    let mut like = all.iter().filter(like);
+    like.next().filter(|_| like.next().is_none()).cloned()
+}
+
+/// The folder of the version in use in `folder`, and its metadata.
+fn version(host: &mut dyn Host, folder: &str) -> Option<(String, String)> {
+    let at = format!("{folder}/{}", &in_use(host, folder)?.0[..12]);
+    let metadata = String::from_utf8(host.read(&format!("{at}/metadata"))?).ok()?;
+    Some((at, metadata))
+}
+
+/// The user's folders the application asks for, as `(folder, it may write)`.
+fn asked(filesystems: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for f in filesystems.split(';') {
+        let (name, how) = f.split_once(':').unwrap_or((f, "rw"));
+        let to = match name {
+            "home" => HOME.into(),
+            "host" => {
+                out.push((STICKS.into(), how != "ro"));
+                HOME.into()
+            }
+            _ => {
+                let (top, rest) = name.split_once('/').map_or((name, ""), |(t, r)| (t, r));
+                let top = match top {
+                    "~" => "",
+                    "xdg-desktop" => "/desktop",
+                    "xdg-documents" => "/documents",
+                    "xdg-download" => "/downloads",
+                    "xdg-music" => "/music",
+                    "xdg-pictures" => "/pictures",
+                    "xdg-videos" => "/videos",
+                    // The rest is not something jiro has.
+                    _ => continue,
+                };
+                if rest.split('/').any(|n| n == "..") {
+                    continue;
+                }
+                format!("{HOME}{top}/{rest}").trim_end_matches('/').into()
+            }
+        };
+        out.push((to, how != "ro"));
+    }
+    out
+}
+
+fn make_folders(host: &mut dyn Host, path: &str) -> Done<()> {
+    for (i, _) in path.match_indices('/').skip(2).chain([(path.len(), "")]) {
+        match host.make_folder(&path[..i]) {
+            Ok(()) | Err(-3) => {}
+            Err(code) => return Err(format!("{}: {}", &path[..i], jrt::sys::error_text(code))),
+        }
+    }
+    Ok(())
+}
+
+/// Gets `id` ready to start, and says how: what kiro reads
+/// (`jrt::sys::run_apart`). `full` gives a file's whole path.
+pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
+    let id = called(host, id).ok_or_else(|| format!("{id} is not installed: try 'run flat list'"))?;
+    let damaged = || format!("{id} is damaged: remove it, then install it again");
+    let (app, its) = version(host, &format!("{FLAT}/app/{id}")).ok_or_else(damaged)?;
+    let name = repo::runtime_of(&its).ok_or_else(damaged)?;
+    let (runtime, base) = repo::folder(&name).and_then(|f| version(host, &f)).ok_or_else(damaged)?;
+    let context = |key| value(&its, "Context", key).unwrap_or("");
+    let sockets = context("sockets");
+    if !has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11")) {
+        return Err(format!("{id} needs X11, which jiro does not have"));
+    }
+
+    // Its folder, and what programs look for in it.
+    let root = format!("{FLAT}/data/{id}");
+    for f in ["app", "usr", "tmp", "etc", "dev/shm", "run/user/1000", "var/data", "var/config", "var/cache", "var/state", "var/tmp", "jiro/home"] {
+        make_folders(host, &format!("{root}/{f}"))?;
+    }
+    // Where kiro keeps a deleted file that is still open.
+    make_folders(host, "/jiro/linux/tmp")?;
+    for name in ["bin", "lib", "lib64", "sbin"] {
+        let _ = host.make_link(&format!("{root}/{name}"), &format!("usr/{name}"));
+    }
+    for name in host.list(&format!("{runtime}/files/etc")).unwrap_or_default() {
+        let name = name.trim_end_matches('/');
+        let _ = host.make_link(&format!("{root}/etc/{name}"), &format!("/usr/etc/{name}"));
+    }
+    let net = has(context("shared"), "network");
+    let info = format!(
+        "[Application]\nname={id}\nruntime={name}\n\n[Instance]\napp-path=/app\nruntime-path=/usr\nflatpak-version=1.16.0\n\n[Context]\nshared={}\nsockets={sockets}\nfilesystems={}\n",
+        context("shared"),
+        context("filesystems")
+    );
+    let files = [
+        (".flatpak-info", info.as_str()),
+        (".flatpak-spawn", SPAWN),
+        ("etc/passwd", "jiro:x:1000:1000:jiro:/jiro/home:/bin/sh\n"),
+        ("etc/group", "jiro:x:1000:\n"),
+        ("etc/machine-id", "6a69726f6a69726f6a69726f6a69726f\n"),
+    ];
+    for (name, text) in files {
+        if !host.write(&format!("{root}/{name}"), text.as_bytes()) {
+            return Err("the disk is full".into());
+        }
+    }
+
+    // GTK 3 does not read the portal's colour scheme. The application may
+    // have changed this since.
+    let gtk = format!("{root}/var/config/gtk-3.0");
+    make_folders(host, &gtk)?;
+    if host.read(&format!("{gtk}/settings.ini")).is_none() {
+        host.write(&format!("{gtk}/settings.ini"), b"[Settings]\ngtk-application-prefer-dark-theme=1\n");
+    }
+
+    let mut out = format!("root\t{root}\nsee\t/app\t{app}/files\nsee\t/usr\t{runtime}/files\nsee\t/usr/bin/flatpak-spawn\t{root}/.flatpak-spawn\n");
+    let mut line = |parts: &[&str]| {
+        out.push_str(&parts.join("\t"));
+        out.push('\n');
+    };
+    if net {
+        line(&["net"]);
+    }
+    line(&["bus"]);
+    if has(sockets, "wayland") {
+        line(&["see", "/run/user/1000/wayland-0", "/jiro/run/wayland-0"]);
+    }
+    let mut open = Vec::new();
+    for (folder, write) in asked(context("filesystems")) {
+        if host.list(&folder).is_some() {
+            line(&[if write { "open" } else { "see" }, &folder, &folder]);
+            open.push(folder);
+        }
+    }
+    let command = value(&its, "Application", "command").ok_or_else(damaged)?;
+    let places = [String::from("/app/bin"), "/usr/bin".into()];
+    let command = match command.starts_with('/') {
+        true => command.into(),
+        false => {
+            let real = [format!("{app}/files/bin"), format!("{runtime}/files/bin")];
+            let at = (0..2).find(|&i| host.list(&real[i]).is_some_and(|l| l.iter().any(|n| n == command))).ok_or_else(damaged)?;
+            format!("{}/{command}", places[at])
+        }
+    };
+    line(&["run", &command]);
+    for a in args {
+        // A file is named by its whole path, and shown to it.
+        let Some(path) = full(a) else {
+            line(&["arg", a]);
+            continue;
+        };
+        if !open.iter().any(|o| path.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/'))) {
+            line(&["file", &path, &path]);
+        }
+        line(&["arg", &path]);
+    }
+    // The application's own come last: they win.
+    let env = [
+        ("HOME", HOME),
+        ("USER", "jiro"),
+        ("LOGNAME", "jiro"),
+        ("SHELL", "/bin/sh"),
+        ("LANG", "C.UTF-8"),
+        ("PATH", "/app/bin:/usr/bin"),
+        ("LD_LIBRARY_PATH", "/app/lib"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+        ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+        ("WAYLAND_DISPLAY", "wayland-0"),
+        ("XDG_SESSION_TYPE", "wayland"),
+        ("XDG_DATA_HOME", "/var/data"),
+        ("XDG_CONFIG_HOME", "/var/config"),
+        ("XDG_CACHE_HOME", "/var/cache"),
+        ("XDG_STATE_HOME", "/var/state"),
+        ("XDG_DATA_DIRS", "/app/share:/usr/share"),
+        ("XDG_CONFIG_DIRS", "/app/etc/xdg:/etc/xdg"),
+        ("container", "flatpak"),
+        ("FLATPAK_ID", id.as_str()),
+    ];
+    let mut all: Vec<(&str, &str)> = env.into();
+    for (k, v) in pairs(&base, "Environment").chain(pairs(&its, "Environment")) {
+        all.retain(|(name, _)| *name != k);
+        all.push((k, v));
+    }
+    for (k, v) in all.iter().filter(|(_, v)| !v.is_empty()) {
+        line(&["env", &format!("{k}={v}")]);
+    }
+    Ok(out)
+}

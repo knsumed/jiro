@@ -1,0 +1,10 @@
+[package]
+name = "choose"
+version = "0.1.0"
+edition = "2021"
+description = "choose: the window where a file is chosen for another program"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }

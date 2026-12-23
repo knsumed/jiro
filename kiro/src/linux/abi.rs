@@ -1,6 +1,7 @@
 //! What Linux programs and kiro say to each other: system call numbers,
 //! error numbers, the structures they pass, and Linux paths.
 
+use super::view::{self, View};
 use crate::fs::{self, Path};
 
 /// System call numbers (x86_64).
@@ -137,6 +138,8 @@ pub mod nr {
     pub const TIMERFD_SETTIME: u64 = 286;
     pub const TIMERFD_GETTIME: u64 = 287;
     pub const ACCEPT4: u64 = 288;
+    pub const SIGNALFD: u64 = 282;
+    pub const SIGNALFD4: u64 = 289;
     pub const EVENTFD2: u64 = 290;
     pub const EPOLL_CREATE1: u64 = 291;
     pub const MEMFD_CREATE: u64 = 319;
@@ -182,6 +185,7 @@ pub mod nr {
     pub const SYNC: u64 = 162;
     pub const SCHED_SETAFFINITY: u64 = 203;
     pub const FADVISE64: u64 = 221;
+    pub const INOTIFY_INIT: u64 = 253;
     pub const INOTIFY_ADD_WATCH: u64 = 254;
     pub const INOTIFY_RM_WATCH: u64 = 255;
     pub const FCHOWNAT: u64 = 260;
@@ -281,23 +285,32 @@ pub enum Target {
 /// here (`/usr/lib/x.so` is `/jiro/linux/usr/lib/x.so`).
 pub const LINUX_ROOT: &str = "/jiro/linux";
 
+/// A path a program gave, as text.
+pub fn text(p: &[u8]) -> Result<&str, i64> {
+    match p.len() {
+        0 => Err(-ENOENT),
+        1..=fs::MAX_PATH => core::str::from_utf8(p).map_err(|_| -ENOENT),
+        _ => Err(-ENAMETOOLONG),
+    }
+}
+
+/// The device a Linux path names, if it is one.
+pub fn device(p: &str) -> Option<Target> {
+    match p {
+        "/dev/null" => Some(Target::Null),
+        "/dev/zero" => Some(Target::Zero),
+        "/dev/urandom" | "/dev/random" => Some(Target::Random),
+        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
+        _ => None,
+    }
+}
+
 /// Turns a Linux path into what it names: jiro's own tree (`/jiro/home/a`),
 /// the Linux tree (`/etc/fonts` is `/jiro/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
-    if p.is_empty() {
-        return Err(-ENOENT);
-    }
-    if p.len() > fs::MAX_PATH {
-        return Err(-ENAMETOOLONG);
-    }
-    let s = core::str::from_utf8(p).map_err(|_| -ENOENT)?;
-    let mut full = fs::resolve(cwd, s).map_err(|_| -ENAMETOOLONG)?;
-    match full.as_str() {
-        "/dev/null" => return Ok(Target::Null),
-        "/dev/zero" => return Ok(Target::Zero),
-        "/dev/urandom" | "/dev/random" => return Ok(Target::Random),
-        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => return Ok(Target::Tty),
-        _ => {}
+    let mut full = fs::resolve(cwd, text(p)?).map_err(|_| -ENAMETOOLONG)?;
+    if let Some(t) = device(full.as_str()) {
+        return Ok(t);
     }
     let own = full.as_str().strip_prefix("/jiro").is_some_and(|r| r.is_empty() || r.starts_with('/'));
     if !own {
@@ -324,13 +337,13 @@ pub const MAX_LINKS: usize = 40;
 /// a link. `last`: follow a link that is the last name too (not for
 /// `lstat`, `readlink`, `unlink`, `rename`, `O_NOFOLLOW`...). A link names
 /// a Linux path: absolute in the Linux tree, or relative to its folder.
-pub fn follow(cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut [u8]) -> Option<usize>) -> Result<Target, i64> {
-    let mut t = path(cwd, p)?;
+pub fn follow(view: Option<&View>, cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut [u8]) -> Option<usize>) -> Result<Target, i64> {
+    let mut t = view::path(view, cwd, p)?;
     let mut hops = 0;
     'path: loop {
         let Target::Jiro(full) = t else { return Ok(t) };
         let s = full.as_str();
-        let mut end = 0;
+        let mut end = view.map_or(0, |v| v.outside(s));
         while end < s.len() {
             end = s[end + 1..].find('/').map_or(s.len(), |k| end + 1 + k);
             if end == s.len() && !last {
@@ -348,7 +361,8 @@ pub fn follow(cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut 
             // As the program would write it: a relative link starts from
             // its folder (seen from the Linux tree, so `..` stays in it),
             // then the rest of the path.
-            let folder = if to[0] == b'/' { "" } else { shown(jfs::parent(&s[..end])) };
+            let folder = view::shown(view, jfs::parent(&s[..end]));
+            let folder = if to[0] == b'/' { "" } else { folder.as_str() };
             let rest = &s[end..];
             let mut next = [0u8; fs::MAX_PATH];
             let mut len = 0;
@@ -356,7 +370,7 @@ pub fn follow(cwd: &Path, p: &[u8], last: bool, link: &mut dyn FnMut(&str, &mut 
                 next.get_mut(len..len + part.len()).ok_or(-ENAMETOOLONG)?.copy_from_slice(part);
                 len += part.len();
             }
-            t = path(cwd, &next[..len])?;
+            t = view::path(view, cwd, &next[..len])?;
             continue 'path;
         }
         return Ok(t);

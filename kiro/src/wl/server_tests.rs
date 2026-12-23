@@ -393,6 +393,17 @@ fn decorations_are_jiros() {
     s.req(40, zxdg_decoration_manager_v1::REQ_GET_TOPLEVEL_DECORATION, &[Arg::NewId(41), Arg::Object(TOP)], &[]);
     let c = s.has(zxdg_toplevel_decoration_v1::ID, zxdg_toplevel_decoration_v1::EV_CONFIGURE).unwrap();
     assert_eq!(c.uints, vec![zxdg_toplevel_decoration_v1::MODE_SERVER_SIDE]);
+    // KDE's protocol, for GTK: told when bound, and for each window.
+    let g = s.global(org_kde_kwin_server_decoration_manager::ID);
+    s.bind(g, org_kde_kwin_server_decoration_manager::ID, 1, 42);
+    let d = s.has(org_kde_kwin_server_decoration_manager::ID, org_kde_kwin_server_decoration_manager::EV_DEFAULT_MODE).unwrap();
+    assert_eq!(d.uints, vec![org_kde_kwin_server_decoration_manager::MODE_SERVER]);
+    s.req(42, org_kde_kwin_server_decoration_manager::REQ_CREATE, &[Arg::NewId(43), Arg::Object(SURF)], &[]);
+    assert!(s.has(org_kde_kwin_server_decoration::ID, org_kde_kwin_server_decoration::EV_MODE).is_some());
+    s.take();
+    s.req(43, org_kde_kwin_server_decoration::REQ_REQUEST_MODE, &[Arg::Uint(1)], &[]);
+    let m = s.has(org_kde_kwin_server_decoration::ID, org_kde_kwin_server_decoration::EV_MODE).unwrap();
+    assert_eq!(m.uints, vec![1]);
 }
 
 #[test]

@@ -2,6 +2,9 @@
 //! environment and the auxiliary vector (what the program learns about
 //! itself and the machine), with their strings above.
 
+/// Most arguments, and most environment lines.
+pub const MAX_STRINGS: usize = 256;
+
 pub const AT_NULL: u64 = 0;
 pub const AT_PHDR: u64 = 3;
 pub const AT_PHENT: u64 = 4;
@@ -49,8 +52,8 @@ pub fn build_sized(top: u64, args: &[&[u8]], env: &[&[u8]], aux: &[(u64, u64)], 
     // A word of nothing on top, then the random bytes and the strings.
     at -= 16;
     let random_at = put(&mut at, random, false)?;
-    let mut arg_at = [0u64; 64];
-    let mut env_at = [0u64; 64];
+    let mut arg_at = [0u64; MAX_STRINGS];
+    let mut env_at = [0u64; MAX_STRINGS];
     if args.len() > arg_at.len() || env.len() > env_at.len() {
         return None;
     }

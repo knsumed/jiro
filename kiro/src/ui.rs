@@ -805,6 +805,14 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
     Some((pixels, pages))
 }
 
+/// Does `task` belong to the program whose window has the keys (jsh
+/// started both as one)? A dialog it opens comes in front.
+fn beside_the_keys(ui: &Ui, task: u32) -> bool {
+    let win = ui.desktop.focused();
+    let with = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).and_then(|a| sched::group_of(a.task));
+    with.is_some() && with == sched::group_of(task)
+}
+
 /// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
 /// window's id (made to fit the screen; `wl_show` tells the size).
 pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
@@ -815,10 +823,11 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     let (pixels, pages) = pixels_for(w, h)?;
     // In front: a program just started, or (once, while jyu has the focus)
     // the one jsh waits for, or Firefox: Wine's windows and its come long
-    // after they start.
+    // after they start; and another window of the program with the keys (a
+    // dialog).
     let jyu_focused = ui.desktop.focused().and_then(|f| ui.desktop.get(f)).is_some_and(|w| w.owner == Owner::Jyu);
     let waited = sched::jsh_foreground_group(task).or(sched::group_of(task).filter(|&g| g == ui.browser));
-    let front = sched::started_by_jsh_within(task, FOCUS_MS) || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused));
+    let front = sched::started_by_jsh_within(task, FOCUS_MS) || beside_the_keys(ui, task) || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused));
     let added = if front {
         ui.desktop.add(Owner::Task(task), Kind::App, title, w, h)
     } else {
@@ -952,7 +961,7 @@ fn reserved_title(title: &str) -> bool {
 /// screen, a second window, a size out of range, a title starting with
 /// "jyu", or no room. A window larger than the screen holds is made
 /// smaller (`window_size` tells). The window takes the keys only if jsh
-/// started the program a moment ago.
+/// started the program a moment ago, or if its program has them.
 pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
     let Some(ui) = ui() else { return false };
     if app_of_task(ui, task).is_some() || reserved_title(title) {
@@ -970,7 +979,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("edit") => Kind::Edit,
         _ => Kind::App,
     };
-    let added = if sched::started_by_jsh_within(task, FOCUS_MS) {
+    let added = if sched::started_by_jsh_within(task, FOCUS_MS) || beside_the_keys(ui, task) {
         ui.desktop.add(Owner::Task(task), kind, title, w, h)
     } else {
         ui.desktop.add_behind(Owner::Task(task), kind, title, w, h)
@@ -1147,6 +1156,14 @@ pub fn has_keys(id: u32) -> bool {
         let focused = if ui.gate.is_some() || ui.text { None } else { ui.desktop.focused() };
         focused.is_some() && app_of_task(ui, id).is_some_and(|a| a.win == focused)
     })
+}
+
+/// Is the window with the keys one of a program the running one started
+/// (`flat`, for its application)?
+pub fn child_has_keys() -> bool {
+    let win = ui().and_then(|ui| if ui.gate.is_some() || ui.text { None } else { ui.desktop.focused() });
+    let task = win.and_then(|w| ui()?.apps.iter().flatten().find(|a| a.win == Some(w)).map(|a| a.task));
+    task.is_some_and(|t| sched::descends(t, sched::current_id()))
 }
 
 /// A key typed on the desktop: false if it is jsh's (jyu has the focus, or

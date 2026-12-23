@@ -151,6 +151,9 @@ pub fn call(n: u32) -> Option<Call> {
         256 => Same(232), // epoll_wait
         258 => Same(218), // set_tid_address
         270 => Same(234), // tgkill
+        291 => Same(253), // inotify_init
+        292 => Same(254), // inotify_add_watch
+        293 => Same(255), // inotify_rm_watch
         295 => Same(257), // openat
         296 => Same(258), // mkdirat
         298 => Same(260), // fchownat
@@ -164,12 +167,15 @@ pub fn call(n: u32) -> Option<Call> {
         311 => Same(273), // set_robust_list
         318 => Same(309), // getcpu
         319 => Same(281), // epoll_pwait
+        321 => Same(282), // signalfd
         322 => Same(283), // timerfd_create
         323 => Same(284), // eventfd
+        327 => Same(289), // signalfd4
         328 => Same(290), // eventfd2
         329 => Same(291), // epoll_create1
         330 => Same(292), // dup3
         331 => Same(293), // pipe2
+        332 => Same(294), // inotify_init1
         340 => Same(302), // prlimit64 (64-bit limits)
         344 => Same(306), // syncfs
         353 => Same(316), // renameat2

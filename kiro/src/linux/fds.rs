@@ -35,6 +35,10 @@ pub enum Fd {
     Event { id: u8, gen: u16, nonblock: bool },
     /// A clock that rings (`timerfd_create`).
     Timer { id: u8, gen: u16, nonblock: bool },
+    /// Files and folders watched for changes (`inotify_init`).
+    Notify { id: u8, gen: u16, nonblock: bool },
+    /// The signals of `mask` sent to whoever reads it (`signalfd`).
+    Signals { mask: u64, nonblock: bool },
 }
 
 impl Fd {
@@ -56,7 +60,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. }
+            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. }
         )
     }
 }

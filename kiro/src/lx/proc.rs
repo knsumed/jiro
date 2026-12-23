@@ -7,9 +7,10 @@
 
 use core::ptr::addr_of_mut;
 
-use kiro::fs;
+use kiro::fs::{self, Path};
 use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
 use kiro::linux::elf;
+use kiro::linux::view::View;
 use kiro::linux::{MAX_PAGES, PAGE};
 use kiro::memory::paging::PageTables;
 use kiro::tasks::{Outcome, WaitChild, MAX_TASKS};
@@ -334,7 +335,7 @@ fn copy_pages(from: &mut Lx, from_root: u64, to: &mut Lx, to_root: u64) -> Resul
 
 /// Most bytes of arguments and environment `execve` takes.
 const ARGS_MAX: usize = 32 << 10;
-const ARGC_MAX: usize = 64;
+const ARGC_MAX: usize = kiro::linux::stack::MAX_STRINGS;
 
 /// Arguments of `execve` while the old program goes. kiro runs one call
 /// at a time and none of this waits, so one buffer is enough.
@@ -368,14 +369,50 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
     Err(-E2BIG)
 }
 
-pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i64, i64> {
-    // From another thread it would have to take the main thread's place.
-    if sched::current_id() != lx.leader {
-        return Err(-EAGAIN);
+/// `text`, kept where a new program can be filled from it: the next call
+/// of this or of `execve` writes over it.
+pub fn keep(text: &str) -> Option<&'static str> {
+    // SAFETY: see ARGS.
+    let buf = unsafe { (*addr_of_mut!(ARGS)).get_mut(..text.len()) }?;
+    buf.copy_from_slice(text.as_bytes());
+    core::str::from_utf8(buf).ok()
+}
+
+/// The first line of a script: the program that runs it, and the one
+/// argument it may give.
+pub struct Script {
+    line: [u8; fs::MAX_PATH],
+    /// Where the program's name ends, and the line (0: not a script).
+    name: usize,
+    len: usize,
+}
+
+impl Script {
+    pub const NONE: Script = Script { line: [0; fs::MAX_PATH], name: 0, len: 0 };
+
+    /// The arguments of the script `p` as its program gets them: its own
+    /// name, the line's argument, the script's, then the rest.
+    pub fn args<'a>(&'a self, p: &'a [u8], args: &mut [&'a [u8]], argc: usize) -> Result<usize, i64> {
+        if self.len == 0 {
+            return Ok(argc);
+        }
+        let given = self.line[self.name..self.len].trim_ascii();
+        let first: &[&[u8]] = if given.is_empty() { &[&self.line[..self.name], p] } else { &[&self.line[..self.name], given, p] };
+        let kept = argc.max(1) - 1;
+        let n = first.len() + kept;
+        if n > args.len() {
+            return Err(-E2BIG);
+        }
+        args.copy_within(1..1 + kept, first.len());
+        args[..first.len()].copy_from_slice(first);
+        Ok(n)
     }
-    let root = s.root;
-    let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
-    let abi::Target::Jiro(path) = super::files::linux_path(&s.cwd, p, true)? else { return Err(-EACCES) };
+}
+
+/// The program at `p`, checked: its file and headers. For a script they are
+/// those of the program that runs it, and `script` says how.
+pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -> Result<(Path, elf::Image), i64> {
+    let abi::Target::Jiro(path) = super::files::linux_path(view, cwd, p, true)? else { return Err(-EACCES) };
     let ps = path.as_str();
     if fs::is_private(ps) {
         return Err(-EACCES);
@@ -387,10 +424,41 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     // SAFETY: see ARGS.
     let head = unsafe { &mut *addr_of_mut!(HEAD) };
     let n = process::files().read(ps, 0, head).ok_or(-ENOEXEC)?;
+    // A script run by a script is refused, or it could go on for ever.
+    if let (Some(line), 0) = (head[..n].strip_prefix(b"#!"), script.len) {
+        let line = line.split(|b| *b == b'\n').next().unwrap_or(b"").trim_ascii();
+        script.line.get_mut(..line.len()).ok_or(-ENOEXEC)?.copy_from_slice(line);
+        script.len = line.len();
+        script.name = line.iter().position(u8::is_ascii_whitespace).unwrap_or(line.len());
+        if script.name == 0 {
+            return Err(-ENOEXEC);
+        }
+        let (name, at) = (script.line, script.name);
+        return program(view, cwd, &name[..at], script);
+    }
     let img = elf::parse(&head[..n], info.size as u64).map_err(|_| -ENOEXEC)?;
-    if img.interp.is_some() && super::loader(ps, &img, &s.cwd).is_none() {
+    if img.interp.is_some() && super::loader(ps, &img, cwd, view).is_none() {
         return Err(-ENOEXEC);
     }
+    Ok((path, img))
+}
+
+pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i64, i64> {
+    // From another thread it would have to take the main thread's place.
+    if sched::current_id() != lx.leader {
+        return Err(-EAGAIN);
+    }
+    let root = s.root;
+    let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
+    // Its memory is not there any more when the new program is filled.
+    let mut called = [0u8; fs::MAX_PATH + 1];
+    let called = &mut called[..p.len()];
+    called.copy_from_slice(p);
+    let p: &[u8] = called;
+    let mut script = Script::NONE;
+    let (path, img) = program(lx.view, &s.cwd, p, &mut script)?;
+    let ps = path.as_str();
+    // SAFETY: see ARGS.
     let buf = unsafe { &mut *addr_of_mut!(ARGS) };
     let mut used = 0;
     let mut argv = [(0, 0); ARGC_MAX];
@@ -406,7 +474,8 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     for i in 0..envc {
         env[i] = &buf[envp[i].0..envp[i].0 + envp[i].1];
     }
-    let new = super::load_args(&path, &img, &s.cwd, &args[..argc], &env[..envc]).map_err(|e| match e {
+    let argc = script.args(p, &mut args, argc)?;
+    let new = super::load_args(&path, &img, &s.cwd, &args[..argc], &env[..envc], lx.view).map_err(|e| match e {
         LoadError::OutOfMemory => -ENOMEM,
         LoadError::ReadError => -ENOEXEC,
     })?;

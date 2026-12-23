@@ -13,12 +13,14 @@
 use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::{self, *};
+use kiro::fs::MAX_PATH;
 use kiro::linux::fds::Fd;
+use kiro::linux::view::{self, View};
 use kiro::tasks::Slots;
 
 use super::io::{Seen, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLRDHUP};
 use super::mem::user;
-use super::{Lx, IO_MAX};
+use super::{bus, Lx, IO_MAX};
 use crate::{compositor, process, sched};
 
 /// Unix sockets in all (Wine's server holds one for each program and
@@ -30,7 +32,7 @@ const RING_PAGES: u64 = (RING as u64) / 4096;
 const QUEUE: usize = 32;
 /// Connections waiting for `accept`.
 const BACKLOG: usize = 8;
-/// Longest name (`sun_path`).
+/// Longest name a program gives (`sun_path`).
 pub const NAME_MAX: usize = 108;
 /// Free frames kiro keeps for itself.
 const RESERVE: u64 = 1024;
@@ -48,6 +50,7 @@ const MSG_CTRUNC: u32 = 0x8;
 const MSG_TRUNC: u64 = 0x20;
 const SOL_SOCKET: u64 = 1;
 const SCM_RIGHTS: u32 = 1;
+const SCM_CREDENTIALS: u32 = 2;
 /// The most iovecs one call may name, as Linux (Firefox sends up to 256).
 const UIO_MAXIOV: u64 = 1024;
 
@@ -70,15 +73,22 @@ pub enum Peer {
 
 #[derive(Clone, Copy)]
 pub struct Name {
-    bytes: [u8; NAME_MAX],
+    /// A jiro path, or an abstract name.
+    bytes: [u8; MAX_PATH],
     len: usize,
+    /// Whose abstract name it is: programs with a view have their own.
+    scope: usize,
 }
 
 impl Name {
-    const EMPTY: Name = Name { bytes: [0; NAME_MAX], len: 0 };
+    const EMPTY: Name = Name { bytes: [0; MAX_PATH], len: 0, scope: 0 };
 
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes[..self.len]
+    }
+
+    fn is(&self, other: &Name) -> bool {
+        self.as_bytes() == other.as_bytes() && self.scope == other.scope
     }
 }
 
@@ -345,13 +355,17 @@ fn name_of(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, addr: u64, len: u64) ->
     if raw[0] == 0 {
         name.bytes[..raw.len()].copy_from_slice(raw);
         name.len = raw.len();
+        name.scope = lx.view.map_or(0, |v| v as *const View as usize);
         return Ok(name);
     }
     let end = raw.iter().position(|b| *b == 0).unwrap_or(raw.len());
     let mut copy = [0u8; NAME_MAX];
     copy[..end].copy_from_slice(&raw[..end]);
+    if lx.view.is_some_and(|v| v.is_bus(cwd, &copy[..end])) {
+        return Ok(BUS);
+    }
     // The compositor's name is its own, whatever links say.
-    if let Ok(abi::Target::Jiro(p)) = abi::path(cwd, &copy[..end]) {
+    if let Ok(abi::Target::Jiro(p)) = view::path(lx.view, cwd, &copy[..end]) {
         if p.as_str() == compositor::SOCKET {
             let b = compositor::SOCKET.as_bytes();
             name.bytes[..b.len()].copy_from_slice(b);
@@ -359,28 +373,33 @@ fn name_of(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, addr: u64, len: u64) ->
             return Ok(name);
         }
     }
-    let p = match super::files::linux_path(cwd, &copy[..end], true)? {
+    let p = match super::files::linux_path(lx.view, cwd, &copy[..end], true)? {
         abi::Target::Jiro(p) => p,
         _ => return Err(-EADDRINUSE),
     };
     let b = p.as_str().as_bytes();
-    if b.len() > NAME_MAX {
-        return Err(-ENAMETOOLONG);
-    }
     name.bytes[..b.len()].copy_from_slice(b);
     name.len = b.len();
     Ok(name)
 }
 
+/// The bus of the program's view (no name on disk is it).
+const BUS: Name = {
+    let mut n = Name::EMPTY;
+    n.bytes[1] = b'/';
+    n.len = 2;
+    n
+};
+
 /// `bind`.
 pub fn bind(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, fd: i64, addr: u64, len: u64) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, fd)?;
     let name = name_of(lx, root, cwd, addr, len)?;
-    if name.as_bytes() == compositor::SOCKET.as_bytes() || socks().iter().any(|s| s.state != State::Free && s.name.as_bytes() == name.as_bytes()) {
+    if name.as_bytes() == compositor::SOCKET.as_bytes() || name.is(&BUS) || socks().iter().any(|s| s.state != State::Free && s.name.is(&name)) {
         return Err(-EADDRINUSE);
     }
     // A name on disk is put where the program may write.
-    if name.bytes[0] != 0 && !core::str::from_utf8(name.as_bytes()).is_ok_and(super::files::may_change) {
+    if name.bytes[0] != 0 && !core::str::from_utf8(name.as_bytes()).is_ok_and(|p| super::files::may_change(lx.view, p)) {
         return Err(-EACCES);
     }
     let s = get(id, gen)?;
@@ -422,9 +441,19 @@ pub fn connect(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, fd: i64, addr: u64,
         s.peer = Peer::Compositor(c);
         return Ok(0);
     }
+    if let Some(v) = lx.view.filter(|_| name.is(&BUS)) {
+        give_ring(id)?;
+        let other = alloc(State::Fresh, true, v.bus)?;
+        if let Err(e) = bus::connect(v, other.0, other.1) {
+            free(other.0 as usize);
+            return Err(e);
+        }
+        pair((id, gen), other);
+        return Ok(0);
+    }
     let l = socks()
         .iter()
-        .position(|s| s.state == State::Listening && s.name.as_bytes() == name.as_bytes())
+        .position(|s| s.state == State::Listening && s.name.is(&name))
         .ok_or(if name.bytes[0] == 0 { -ECONNREFUSED } else { -ENOENT })?;
     if socks()[l].nback == BACKLOG {
         return Err(-EAGAIN);
@@ -520,6 +549,39 @@ pub fn deliver(id: u8, gen: u16, data: &[u8], fds: &[Fd]) -> Option<usize> {
     s.len += n;
     wake(s);
     Some(n)
+}
+
+/// Bytes sent to socket `id`, which kiro reads for a jiro program: 0 at
+/// the end, `None` if there are none yet. Files sent with them are dropped.
+pub fn take(id: u8, gen: u16, out: &mut [u8]) -> Option<usize> {
+    let Ok(s) = get(id, gen) else { return Some(0) };
+    if s.len == 0 {
+        return s.eof.then_some(0);
+    }
+    let n = s.len.min(out.len());
+    let r = ring(s);
+    for (k, b) in out[..n].iter_mut().enumerate() {
+        *b = r[(s.start + k) % RING];
+    }
+    if s.nfds > 0 {
+        s.nfds = 0;
+        super::io::dirty();
+    }
+    s.start = (s.start + n) % RING;
+    s.len -= n;
+    s.read += n as u64;
+    wake(s);
+    super::io::collect_if_needed();
+    Some(n)
+}
+
+/// Sends `data` from socket `id`, as far as the other end has room.
+pub fn give(id: u8, gen: u16, data: &[u8]) -> usize {
+    match get(id, gen).map(|s| s.peer) {
+        Ok(Peer::Sock(p, pg)) => deliver(p, pg, data, &[]).unwrap_or(0),
+        // It hung up: `take` says so.
+        _ => data.len(),
+    }
 }
 
 /// The compositor hung up on client socket `id`.
@@ -935,6 +997,13 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
                 fds[nfds] = i32::from_le_bytes(body[k * 4..k * 4 + 4].try_into().unwrap());
                 nfds += 1;
             }
+        } else if level as u64 == SOL_SOCKET && ty == SCM_CREDENTIALS {
+            // Who it is (D-Bus says so): nobody here asks to be told
+            // (`SO_PASSCRED`), only a lie is refused.
+            let who = user(lx, root, ctl + at + 16, 12, false).ok_or(-EFAULT)?;
+            if clen != 28 || who[4..8] != abi::UID.to_le_bytes() || who[8..12] != abi::UID.to_le_bytes() {
+                return Err(-EPERM);
+            }
         } else {
             return Err(-EINVAL);
         }
@@ -1084,9 +1153,16 @@ pub fn name(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, peer: bool) -
         (true, Peer::Sock(p, pg)) => get(p, pg).map(|o| o.name).unwrap_or(Name::EMPTY),
         (true, Peer::None) => return Err(-ENOTCONN),
     };
+    let mut name = name;
+    if let (Some(v), false) = (lx.view, name.len == 0 || name.bytes[0] == 0) {
+        let p = v.shown(core::str::from_utf8(name.as_bytes()).unwrap_or("/"));
+        let b = p.as_str().as_bytes();
+        name.bytes[..b.len()].copy_from_slice(b);
+        name.len = b.len();
+    }
     let l = user(lx, root, alen, 4, true).ok_or(-EFAULT)?;
     let have = u32::from_le_bytes(l[..4].try_into().unwrap()) as usize;
-    let mut full = [0u8; 2 + NAME_MAX + 1];
+    let mut full = [0u8; 2 + MAX_PATH + 1];
     full[..2].copy_from_slice(&(AF_UNIX as u16).to_le_bytes());
     full[2..2 + name.len].copy_from_slice(name.as_bytes());
     let size = 2 + name.len + if name.len > 0 && name.bytes[0] != 0 { 1 } else { 0 };

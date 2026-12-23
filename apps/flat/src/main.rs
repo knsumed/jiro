@@ -1,9 +1,11 @@
 //! flat: installs Flatpak applications from Flathub, signatures checked,
-//! into /jiro/flat. (Running them is not here yet.)
+//! into /jiro/flat, and runs them.
 //!
 //! - `run flat find TEXT`: the applications with TEXT in their name.
 //! - `run flat install ID`: an application and the runtime it needs; again
 //!   for its newer version.
+//! - `run flat run ID [ARGUMENTS]`: starts it (`run.rs`); `run flat run
+//!   mousepad` will do.
 //! - `run flat list`, `run flat remove ID`.
 //!
 //! The repository and its keys are in /jiro/system/flathub.flatpakrepo,
@@ -24,9 +26,13 @@ use alloc::vec::Vec;
 use jrt::net::{self, Conn};
 use jrt::sys;
 
+mod bus;
+mod dbus;
+mod desk;
 mod gv;
 mod pgp;
 mod repo;
+mod run;
 #[cfg(test)]
 mod tests;
 mod xz;
@@ -35,7 +41,7 @@ mod xz;
 jrt::entry!(main);
 
 const REPO: &str = "/jiro/system/flathub.flatpakrepo";
-const USAGE: &str = "usage: run flat find TEXT, run flat install ID, run flat list, run flat remove ID";
+const USAGE: &str = "usage: run flat find TEXT, run flat install ID, run flat run ID, run flat list, run flat remove ID";
 /// The most the head of an answer may take.
 const HEAD: usize = 16 << 10;
 
@@ -49,6 +55,18 @@ fn main(args: &str) -> i64 {
         ["list"] => {
             repo::list(&mut jiro);
             Ok(())
+        }
+        ["run", id, ref rest @ ..] => {
+            // A file's name may have spaces: then it is all there is.
+            let line = args.trim_start()["run".len()..].trim_start()[id.len()..].trim();
+            let full = |a: &str| sys::file_size(a).and_then(|_| sys::full_path(a));
+            let whole = [line];
+            let rest = if !line.is_empty() && full(line).is_some() { &whole[..] } else { rest };
+            match run::plan(&mut jiro, id, rest, &full).map(|plan| desk::run(&plan)) {
+                Ok(Some(code)) => return code,
+                Ok(None) => Err("it could not start".into()),
+                Err(e) => Err(e),
+            }
         }
         ["remove", id] => repo::remove(&mut jiro, id),
         ["find" | "install", what] => jiro.remote().and_then(|keys| match words[0] {

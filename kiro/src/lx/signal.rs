@@ -37,11 +37,13 @@ struct Thread {
     saved: Option<u64>,
     /// The signals it waits for in `rt_sigtimedwait` (blocked, but wanted).
     waiting: u64,
+    /// The signals a `signalfd` it waits on gives (`poll`, `epoll`).
+    watched: u64,
     /// Held by a stop signal until SIGCONT.
     parked: bool,
 }
 
-const FRESH: Thread = Thread { mask: 0, alt: AltStack::OFF, pending: Pending::NONE, saved: None, waiting: 0, parked: false };
+const FRESH: Thread = Thread { mask: 0, alt: AltStack::OFF, pending: Pending::NONE, saved: None, waiting: 0, watched: 0, parked: false };
 
 static mut THREADS: [Thread; MAX_TASKS] = [FRESH; MAX_TASKS];
 
@@ -366,6 +368,13 @@ fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
         Some(t) => threads()[t].pending.add(info),
         None => lx.pending.add(info),
     }
+    // Those who wait for it on a `signalfd`.
+    super::io::changed();
+    sched::each_thread(at, |t| {
+        if threads()[t].watched & sig::bit(n) != 0 {
+            sched::wake_slot(t);
+        }
+    });
     // SIGKILL reaches a thread whatever it blocks.
     if let Some(t) = taker.or(slot.filter(|_| n == sig::SIGKILL)) {
         sched::wake_slot(t);
@@ -503,6 +512,26 @@ pub fn window_resized(group: u32) {
 fn deliverable(lx: &Lx) -> u64 {
     let t = &threads()[sched::current_slot()];
     (t.pending.set() | lx.pending.set()) & !t.mask
+}
+
+/// Does a signal of `mask` wait for the running thread or its program?
+pub fn ready(lx: &Lx, mask: u64) -> bool {
+    (threads()[sched::current_slot()].pending.set() | lx.pending.set()) & mask != 0
+}
+
+/// Takes one (a `signalfd` read).
+pub fn take(lx: &mut Lx, mask: u64) -> Option<Info> {
+    threads()[sched::current_slot()].pending.take(mask).or_else(|| lx.pending.take(mask))
+}
+
+/// The running thread wants to hear of the signals of `mask`, until it no
+/// longer waits (`unwatch`).
+pub fn watch(mask: u64) {
+    threads()[sched::current_slot()].watched |= mask;
+}
+
+pub fn unwatch(slot: usize) {
+    threads()[slot].watched = 0;
 }
 
 /// Should the call the running thread waits in end (EINTR)? A signal it

@@ -118,6 +118,20 @@ impl Info {
         b[24..28].copy_from_slice(&self.status.to_le_bytes());
         b
     }
+
+    /// The size of what `to_signalfd` gives.
+    pub const FD_SIZE: usize = 128;
+
+    /// `signalfd_siginfo`, as a `signalfd` reads it.
+    pub fn to_signalfd(&self) -> [u8; Self::FD_SIZE] {
+        let mut b = [0; Self::FD_SIZE];
+        b[0..4].copy_from_slice(&self.sig.to_le_bytes());
+        b[8..12].copy_from_slice(&self.code.to_le_bytes());
+        b[12..16].copy_from_slice(&self.pid.to_le_bytes());
+        b[16..20].copy_from_slice(&self.uid.to_le_bytes());
+        b[40..44].copy_from_slice(&self.status.to_le_bytes());
+        b
+    }
 }
 
 /// How many senders a thread or process remembers at once (more signals

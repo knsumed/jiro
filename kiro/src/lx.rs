@@ -7,6 +7,7 @@
 //! with `syscall` (`arch::syscall64`); kiro answers with Linux numbers and
 //! structures over jiro's files, clock and screen.
 
+pub mod bus;
 mod compat;
 mod epoll;
 mod event;
@@ -18,6 +19,7 @@ pub mod mem;
 pub mod memfd;
 pub mod misc;
 mod netconf;
+pub mod notify;
 pub mod opens;
 mod pipe;
 mod proc;
@@ -34,6 +36,7 @@ use kiro::linux::abi::{self, nr};
 use kiro::linux::elf::{self, Image, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fds;
 use kiro::linux::stack::*;
+use kiro::linux::view::View;
 use kiro::linux::vma::{Kind, Vmas};
 use kiro::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP};
 use kiro::tasks::MAX_TASKS;
@@ -54,6 +57,8 @@ pub struct Lx {
     /// Memory pages it holds.
     pub pages: u64,
     pub exe: Path,
+    /// What it sees as `/`; None: jiro's Linux tree, and `/jiro`.
+    pub view: Option<&'static View>,
     /// Its folder (each thread's `Space` has a copy).
     pub cwd: Path,
     /// Tasks using it: its threads.
@@ -187,15 +192,70 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
         crate::compositor::RUNTIME_DIR_ENV,
         b"WAYLAND_DISPLAY=wayland-0",
     ];
-    load_args(&program.path, img, cwd, &args[..argc], &env)
+    load_args(&program.path, img, cwd, &args[..argc], &env, None)
+}
+
+/// The views in use: each is a program's (and its children's) that no
+/// other program's `Lx` names once they ended.
+static mut VIEWS: [View; 16] = [const { View::EMPTY }; 16];
+
+/// Loads a Linux program kept apart, as `text` says (`View::read`; then
+/// `env NAME=VALUE`, `run PATH` and `arg TEXT` lines).
+pub fn load_apart(text: &str) -> Result<Space, LoadError> {
+    let text = proc::keep(text).ok_or(LoadError::OutOfMemory)?;
+    let slot = (0..16).find(|&i| {
+        // SAFETY: kiro runs one task at a time.
+        let at = unsafe { addr_of_mut!(VIEWS[i]) } as *const View;
+        !all().any(|l| l.view.is_some_and(|v| core::ptr::eq(v, at)))
+    });
+    // SAFETY: no program names it any more, and kiro runs one task at a time.
+    let view = unsafe {
+        let at = &mut *addr_of_mut!(VIEWS[slot.ok_or(LoadError::OutOfMemory)?]);
+        at.read(text).ok_or(LoadError::ReadError)?;
+        if at.bus != 0 {
+            at.bus = sched::current_id();
+        }
+        &*at
+    };
+    let mut args: [&[u8]; MAX_STRINGS] = [b""; MAX_STRINGS];
+    let mut env: [&[u8]; MAX_STRINGS] = [b""; MAX_STRINGS];
+    let (mut argc, mut envc) = (1, 0);
+    for (what, value) in text.lines().filter_map(|l| l.split_once('\t')) {
+        let (list, n) = match what {
+            "run" => {
+                args[0] = value.as_bytes();
+                continue;
+            }
+            "arg" => (&mut args, &mut argc),
+            "env" => (&mut env, &mut envc),
+            _ => continue,
+        };
+        *list.get_mut(*n).ok_or(LoadError::OutOfMemory)? = value.as_bytes();
+        *n += 1;
+    }
+    let cwd = view.jiro(&Path::root()).map_err(|_| LoadError::ReadError)?;
+    let name = args[0];
+    let mut script = proc::Script::NONE;
+    let (path, img) = proc::program(Some(view), &cwd, name, &mut script).map_err(|_| LoadError::ReadError)?;
+    let argc = script.args(name, &mut args, argc).map_err(|_| LoadError::OutOfMemory)?;
+    load_args(&path, &img, &cwd, &args[..argc], &env[..envc], Some(view))
+}
+
+/// Shows jiro path `path` to the programs task `task` runs, at the same
+/// place: they may change it. Only for who answers on their bus.
+pub fn show(task: u32, path: &Path) -> bool {
+    let Some(v) = sched::slot_of(task).map(sched::linux_of).filter(|at| *at != 0).and_then(|at| signal::lx_at(at).view) else { return false };
+    let folder = process::files().info(path.as_str()).is_ok_and(|i| i.kind == jfs::Kind::Folder);
+    v.bus == sched::current_id() && v.show(path, folder)
 }
 
 /// Loads the program at `path` (its headers in `img`) in a new address
 /// space, with `args` and `env` on its stack.
-pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]]) -> Result<Space, LoadError> {
+pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]], view: Option<&'static View>) -> Result<Space, LoadError> {
     let at = new_lx(path, cwd).ok_or(LoadError::OutOfMemory)?;
     // SAFETY: just made.
     let lx = unsafe { &mut *(at as *mut Lx) };
+    lx.view = view;
     let Some(root) = process::new_root() else {
         destroy(at);
         return Err(LoadError::OutOfMemory);
@@ -266,7 +326,7 @@ fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image) -> Result<(), Load
 }
 
 /// The loader a dynamically linked program names, read and checked.
-pub fn loader(path: &str, img: &Image, cwd: &Path) -> Option<(Path, Image)> {
+pub fn loader(path: &str, img: &Image, cwd: &Path, view: Option<&View>) -> Option<(Path, Image)> {
     let (off, len) = img.interp?;
     let mut name = [0u8; elf::INTERP_MAX as usize];
     let name = &mut name[..len as usize];
@@ -274,7 +334,7 @@ pub fn loader(path: &str, img: &Image, cwd: &Path) -> Option<(Path, Image)> {
         return None;
     }
     let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    let abi::Target::Jiro(p) = files::linux_path(cwd, &name[..end], true).ok()? else { return None };
+    let abi::Target::Jiro(p) = files::linux_path(view, cwd, &name[..end], true).ok()? else { return None };
     if kiro::fs::is_private(p.as_str()) {
         return None;
     }
@@ -302,7 +362,7 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     };
     map_image(lx, root, path.as_str(), img)?;
     let (entry, base) = if img.interp.is_some() {
-        let (lp, lib) = loader(path.as_str(), img, cwd).ok_or(LoadError::ReadError)?;
+        let (lp, lib) = loader(path.as_str(), img, cwd, lx.view).ok_or(LoadError::ReadError)?;
         map_image(lx, root, lp.as_str(), &lib)?;
         (lib.entry, if lx.compat { INTERP32_BASE } else { INTERP_BASE })
     } else {
@@ -541,6 +601,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MEMFD_CREATE => result(memfd::create(lx, root, a[0], a[1])),
 
         // IPv4 sockets.
+        nr::SOCKET if a[0] == inet::AF_INET && lx.view.is_some_and(|v| !v.net) => -abi::EACCES,
         nr::SOCKET if a[0] == inet::AF_INET => result(inet::socket(lx, a[1], a[2])),
         nr::BIND if inet::is(lx, a[0]) => result(inet::bind(lx, root, a[0] as i64, a[1], a[2])),
         nr::LISTEN if inet::is(lx, a[0]) => result(inet::listen(lx, a[0] as i64)),
@@ -608,6 +669,12 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         }
         nr::EVENTFD => result(event::eventfd(lx, a[0], 0)),
         nr::EVENTFD2 => result(event::eventfd(lx, a[0], a[1])),
+        nr::SIGNALFD => result(notify::signalfd(lx, root, a[0] as i64, a[1], a[2], 0)),
+        nr::SIGNALFD4 => result(notify::signalfd(lx, root, a[0] as i64, a[1], a[2], a[3])),
+        nr::INOTIFY_INIT => result(notify::init(lx, 0)),
+        nr::INOTIFY_INIT1 => result(notify::init(lx, a[0])),
+        nr::INOTIFY_ADD_WATCH => result(notify::add(s, lx, a)),
+        nr::INOTIFY_RM_WATCH => result(notify::remove(lx, a[0] as i64, a[1] as i32)),
         nr::TIMERFD_CREATE => result(event::timerfd(lx, a[0], a[1])),
         nr::TIMERFD_SETTIME => result(event::settime(lx, root, a[0] as i64, a[1], a[2], a[3])),
         nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),

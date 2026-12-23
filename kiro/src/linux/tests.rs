@@ -135,7 +135,7 @@ fn links_are_followed() {
             buf[..to.len()].copy_from_slice(to.as_bytes());
             Some(to.len())
         };
-        match abi::follow(&cwd, p.as_bytes(), last, &mut link) {
+        match abi::follow(None, &cwd, p.as_bytes(), last, &mut link) {
             Ok(Target::Jiro(p)) => Ok(p.as_str().to_string()),
             Ok(other) => panic!("{:?}", other),
             Err(e) => Err(e),
@@ -267,9 +267,9 @@ fn open_files_go_with_their_last_descriptor() {
     assert_eq!(o.add(&p(0), 0), None, "full");
     let mut seen = [!0; opens::MAX / 64];
     seen[1] = !0b101;
-    assert_eq!(o.free_unseen(&seen), Some(p(64)));
-    assert_eq!(o.free_unseen(&seen), Some(p(66)));
-    assert_eq!(o.free_unseen(&seen), None);
+    assert_eq!(o.free_unseen(&seen).map(|o| o.path), Some(p(64)));
+    assert_eq!(o.free_unseen(&seen).map(|o| o.path), Some(p(66)));
+    assert!(o.free_unseen(&seen).is_none());
     assert_eq!(o.used().count(), opens::MAX - 2);
     assert_eq!(o.add(&p(7), 0), Some(64));
 }
@@ -309,6 +309,7 @@ fn fds_whose_close_others_may_hear() {
         Fd::Epoll { id, gen },
         Fd::Event { id, gen, nonblock },
         Fd::Timer { id, gen, nonblock },
+        Fd::Notify { id, gen, nonblock },
     ];
     assert!(some.iter().all(|f| f.collected()));
 }
@@ -450,7 +451,7 @@ fn start_stack_layout() {
     assert_eq!((w32(esp + 20), w32(esp + 24), w32(esp + 28)), (0, AT_PAGESZ, 4096));
     assert_eq!(w32(esp + 32), AT_RANDOM);
     assert_eq!(o32[(w32(esp + 36) - b32) as usize..][..16], random);
-    let many: Vec<&[u8]> = (0..65).map(|_| b"x" as &[u8]).collect();
+    let many: Vec<&[u8]> = (0..=stack::MAX_STRINGS).map(|_| b"x" as &[u8]).collect();
     assert_eq!(stack::build(STACK_TOP, &many, &[], &[], &random, &mut out), None);
 }
 
@@ -627,4 +628,92 @@ fn moves_right_become_spaces() {
     assert_eq!(show(b"\x1b[2;5Cx"), b"  x", "the first number counts");
     assert_eq!(show(b"\x1b[99999C").len(), 200, "bounded");
     assert_eq!(show(b"\x1b[31mred\x1b[0m \x1b(Bplain"), b"red plain", "colours and charsets dropped");
+}
+
+/// A program kept apart names only what it is shown.
+#[test]
+fn a_view_shows_only_its_places() {
+    use super::view::{self, View};
+    let parse = |text: &str| {
+        let mut v = View::EMPTY;
+        v.read(text).map(|_| v)
+    };
+    let text = "root\t/jiro/flat/data/a\nsee\t/app\t/jiro/flat/app/a/1/files\nsee\t/usr\t/jiro/flat/runtime/r/files\n\
+        open\t/jiro/home\t/jiro/home\nfile\t/jiro/usb/usb0/a b.txt\t/jiro/usb/usb0/a b.txt\nnet\nrun\t/app/bin/a\n";
+    let v = parse(text).unwrap();
+    assert!(v.net);
+    let root = Path::from_str("/jiro/flat/data/a").unwrap();
+    let links = [
+        ("/jiro/flat/data/a/lib", "usr/lib"),
+        ("/jiro/flat/data/a/out", "../../../../jiro/system/x"),
+        ("/jiro/flat/runtime/r/files/lib/up", "../../../../../../jiro/linux/x"),
+        ("/jiro/flat/runtime/r/files/lib/abs", "/jiro/flat/app/other"),
+        ("/jiro/home/l", "/etc/passwd"),
+        // Above what is shown: never looked at.
+        ("/jiro/flat", "/nowhere"),
+    ];
+    let at = |cwd: &Path, p: &str, last: bool| {
+        let mut link = |at: &str, buf: &mut [u8]| {
+            let (_, to) = links.iter().find(|(l, _)| *l == at)?;
+            buf[..to.len()].copy_from_slice(to.as_bytes());
+            Some(to.len())
+        };
+        match abi::follow(Some(&v), cwd, p.as_bytes(), last, &mut link).unwrap() {
+            Target::Jiro(p) => p.as_str().to_string(),
+            other => format!("{other:?}"),
+        }
+    };
+    let its = |p: &str| at(&root, p, true);
+    for (p, to) in [
+        ("/", "/jiro/flat/data/a"),
+        ("tmp/x", "/jiro/flat/data/a/tmp/x"),
+        ("/app/bin/a", "/jiro/flat/app/a/1/files/bin/a"),
+        ("/lib/x.so", "/jiro/flat/runtime/r/files/lib/x.so"),
+        ("/lib/up", "/jiro/flat/data/a/jiro/linux/x"),
+        ("/lib/abs", "/jiro/flat/data/a/jiro/flat/app/other"),
+        ("/out", "/jiro/flat/data/a/jiro/system/x"),
+        ("/application", "/jiro/flat/data/a/application"),
+        ("/../../jiro/system/account.txt", "/jiro/flat/data/a/jiro/system/account.txt"),
+        ("/jiro/linux/tmp/x", "/jiro/flat/data/a/jiro/linux/tmp/x"),
+        ("/jiro/home/x", "/jiro/home/x"),
+        ("/jiro/home/l", "/jiro/flat/data/a/etc/passwd"),
+        ("/jiro/homes", "/jiro/flat/data/a/jiro/homes"),
+        ("/jiro/usb/usb0/a b.txt", "/jiro/usb/usb0/a b.txt"),
+        ("/jiro/usb/usb0/b", "/jiro/flat/data/a/jiro/usb/usb0/b"),
+        ("/dev/null", "Null"),
+    ] {
+        assert_eq!(its(p), to, "{p}");
+    }
+    assert_eq!(at(&root, "/lib", false), "/jiro/flat/data/a/lib");
+    // From one of its folders, and back to what it calls it.
+    let lib = Path::from_str("/jiro/flat/runtime/r/files/lib").unwrap();
+    assert_eq!(at(&lib, "../bin/x", true), "/jiro/flat/runtime/r/files/bin/x");
+    assert_eq!(at(&lib, "../../tmp", true), "/jiro/flat/data/a/tmp");
+    for (p, name) in [("/jiro/flat/runtime/r/files", "/usr"), ("/jiro/flat/data/a", "/"), ("/jiro/flat/data/a/tmp", "/tmp"), ("/jiro/home/x", "/jiro/home/x"), ("/jiro/system", "/")] {
+        assert_eq!(view::shown(Some(&v), p).as_str(), name);
+    }
+    for p in ["/jiro/flat/data/a/x", "/jiro/home/x", "/jiro/usb/usb0/a b.txt"] {
+        assert!(v.may_change(p), "{p}");
+    }
+    for p in ["/jiro/flat/data/a", "/jiro/home", "/jiro/flat/app/a/1/files/x", "/jiro/flat/runtime/r/files", "/jiro/flat/data/b", "/jiro/system/x"] {
+        assert!(!v.may_change(p), "{p}");
+    }
+    // Shown while it runs: a file, then a folder; never what holds the
+    // account.
+    let p = |s: &str| Path::from_str(s).unwrap();
+    assert!(v.show(&p("/jiro/usb/usb0/c"), false) && v.show(&p("/jiro/d"), true) && v.show(&p("/jiro/home/x"), false));
+    assert_eq!(its("/jiro/usb/usb0/c"), "/jiro/usb/usb0/c");
+    assert!(v.may_change("/jiro/usb/usb0/c") && v.may_change("/jiro/d/e") && !v.may_change("/jiro/d"));
+    assert!(!v.show(&p("/jiro/system"), true) && !v.show(&Path::root(), true));
+    assert_eq!((0..99).filter(|i| v.show(&p(&format!("/jiro/f{i}")), false)).count(), view::MOUNTS - 6);
+    assert_eq!(v.bus, 0);
+    assert!(!v.is_bus(&root, view::BUS.as_bytes()));
+    let b = parse("root\t/jiro/flat/data/a\nbus\n").unwrap();
+    assert!(b.is_bus(&root, b"/run/user/../user/1000/bus") && b.is_bus(&root, b"run/user/1000/bus"));
+    assert!(!b.is_bus(&root, b"/run/user/1000/wayland-0"));
+    assert!(v.open("/jiro/home") && !v.open("/jiro/flat/app/a/1/files"));
+    for bad in ["", "root\t/", "root\t/jiro", "root\t/a/../b", "see\t/app\t/x", "root\t/a\nsee\t/app", "root\t/a\nopen\t/x\t/jiro/system", "root\t/a\nopen\t/\t/b",
+        "root\t/a\nfile\t/x\t/jiro/system/account.txt"] {
+        assert!(parse(bad).is_none(), "{bad:?}");
+    }
 }

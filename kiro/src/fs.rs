@@ -2,6 +2,8 @@
 //! (jfs); this module only turns what the user types into a normalized
 //! absolute path.
 
+use crate::linux::notify::Did;
+
 pub const HOME: &str = "/jiro/home";
 /// Longest path in bytes (as jfs), and most names in one path.
 pub const MAX_PATH: usize = jfs::MAX_PATH;
@@ -25,6 +27,10 @@ pub struct Path {
 }
 
 impl Path {
+    /// No path yet: all zeros, so a table of them takes no room in kiro's
+    /// file.
+    pub const NONE: Path = Path { buf: [0; MAX_PATH], len: 0 };
+
     pub fn root() -> Path {
         let mut p = Path { buf: [0; MAX_PATH], len: 1 };
         p.buf[0] = b'/';
@@ -370,6 +376,26 @@ pub struct Holders {
     pub park: fn(&Path) -> bool,
     /// The first path is now the second.
     pub renamed: fn(&Path, &Path),
+    /// See `did`.
+    pub did: fn(&str, Did),
+}
+
+/// Does a program watch files or folders (`inotify`)?
+static WATCHERS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+pub fn tell_changes(yes: bool) {
+    WATCHERS.store(yes, core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn someone_watches() -> bool {
+    WATCHERS.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// `what` happened to `path`: the programs that watch it hear of it.
+pub fn did(path: &str, what: Did) {
+    if let Some(h) = holders().filter(|_| someone_watches()) {
+        (h.did)(path, what);
+    }
 }
 
 static HOLDERS: core::sync::atomic::AtomicPtr<Holders> = core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());

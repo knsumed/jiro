@@ -10,6 +10,7 @@ use jfs::{Disk, Error, Kind, Volume};
 
 use crate::fat::Change;
 use crate::fs::{self, Path};
+use crate::linux::notify::Did;
 
 /// What `path` is: on a stick, or on jfs.
 pub fn info<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<jfs::Info, Error> {
@@ -26,16 +27,38 @@ pub fn read<D: Disk>(path: &str, offset: u32, buf: &mut [u8], vol: &mut Volume<'
     }
 }
 
+/// What `path` is, if some program wants to hear of changes.
+fn watched<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Option<Kind> {
+    if fs::someone_watches() { info(path, vol).ok().map(|i| i.kind) } else { None }
+}
+
+/// The file at `path` (`was`: what was there) has what it was given.
+fn written(path: &str, was: Option<Kind>) {
+    if was.is_none() {
+        fs::did(path, Did::Made { folder: false });
+    }
+    fs::did(path, Did::Wrote);
+    fs::did(path, Did::Closed);
+}
+
 pub fn write<D: Disk>(path: &str, data: &[u8], vol: &mut Volume<'_, D>) -> Result<(), Error> {
-    fs::media_change(Change::Write(path, data)).unwrap_or_else(|| vol.write(path, data))
+    let was = watched(path, vol);
+    fs::media_change(Change::Write(path, data)).unwrap_or_else(|| vol.write(path, data))?;
+    written(path, was);
+    Ok(())
 }
 
 pub fn append<D: Disk>(path: &str, data: &[u8], vol: &mut Volume<'_, D>) -> Result<(), Error> {
-    fs::media_change(Change::Append(path, data)).unwrap_or_else(|| vol.append(path, data))
+    let was = watched(path, vol);
+    fs::media_change(Change::Append(path, data)).unwrap_or_else(|| vol.append(path, data))?;
+    written(path, was);
+    Ok(())
 }
 
 pub fn make_folder<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<(), Error> {
-    fs::media_change(Change::Folder(path)).unwrap_or_else(|| vol.make_folder(path))
+    fs::media_change(Change::Folder(path)).unwrap_or_else(|| vol.make_folder(path))?;
+    fs::did(path, Did::Made { folder: true });
+    Ok(())
 }
 
 pub fn delete<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<(), Error> {
@@ -47,12 +70,17 @@ pub fn delete<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Result<(), Error>
             return Ok(());
         }
     }
-    fs::media_change(Change::Delete(path)).unwrap_or_else(|| vol.delete(path))
+    let folder = watched(path, vol) == Some(Kind::Folder);
+    fs::media_change(Change::Delete(path)).unwrap_or_else(|| vol.delete(path))?;
+    fs::did(path, Did::Deleted { folder });
+    Ok(())
 }
 
 /// A rename on one disk (jfs, or one stick).
 pub fn rename<D: Disk>(from: &str, to: &str, vol: &mut Volume<'_, D>) -> Result<(), Error> {
+    let folder = watched(from, vol) == Some(Kind::Folder);
     fs::media_change(Change::Rename(from, to)).unwrap_or_else(|| vol.rename(from, to))?;
+    fs::did(from, Did::Renamed { to, folder });
     if let (Some(h), Some(from), Some(to)) = (fs::holders(), Path::from_str(from), Path::from_str(to)) {
         (h.renamed)(&from, &to);
     }

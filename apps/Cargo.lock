@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "choose"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "jui",
+]
+
+[[package]]
 name = "edit"
 version = "0.1.0"
 dependencies = [
@@ -23,6 +31,7 @@ name = "flat"
 version = "0.1.0"
 dependencies = [
  "jrt",
+ "jui",
  "kiro",
 ]
 

@@ -13,7 +13,7 @@ use kiro::linux::fds::Fd;
 use kiro::linux::opens;
 use kiro::linux::vma::Kind;
 
-use super::{epoll, event, inet, mapped, memfd, pipe, sock, Lx};
+use super::{bus, epoll, event, inet, mapped, memfd, notify, pipe, signal, sock, Lx};
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
@@ -32,6 +32,7 @@ pub struct Seen {
     eps: u64,
     events: u64,
     timers: u64,
+    notify: u64,
     opens: opens::Set,
     mapped: [u64; mapped::MAX / 64],
 }
@@ -57,6 +58,7 @@ impl Seen {
             Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
             Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.events), id as usize),
             Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.timers), id as usize),
+            Fd::Notify { id, gen, .. } if notify::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.notify), id as usize),
             _ => {}
         }
     }
@@ -93,6 +95,9 @@ impl Seen {
     pub fn event(&self, id: usize) -> bool {
         has(&[self.events], id)
     }
+    pub fn notify(&self, id: usize) -> bool {
+        has(&[self.notify], id)
+    }
     pub fn timer(&self, id: usize) -> bool {
         has(&[self.timers], id)
     }
@@ -113,7 +118,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: 0, timers: 0,
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: 0, timers: 0, notify: 0,
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {
@@ -131,6 +136,7 @@ fn seen() -> Seen {
     }
     inet::mark(&mut seen);
     compositor::mark(&mut seen);
+    bus::mark(&mut seen);
     // What the sockets held carry, and what those carry...: until nothing
     // new is found (each round finds another socket, or ends).
     loop {
@@ -156,6 +162,7 @@ pub fn collect() {
         pipe::sweep(&s);
         epoll::sweep(&s);
         event::sweep(&s);
+        notify::sweep(&s);
         memfd::sweep(&s);
         super::opens::sweep(&s.opens);
         mapped::sweep(|i| has(&s.mapped, i));
@@ -177,6 +184,7 @@ pub fn alive(f: &Fd) -> bool {
         Fd::Epoll { id, gen } => epoll::gen_of(id) == Some(gen),
         Fd::Event { id, gen, .. } => event::event_gen(id) == Some(gen),
         Fd::Timer { id, gen, .. } => event::timer_gen(id) == Some(gen),
+        Fd::Notify { id, gen, .. } => notify::gen_of(id) == Some(gen),
         _ => true,
     }
 }
@@ -190,6 +198,8 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Inet { id, gen, .. } => inet::events(id, gen),
         Fd::Event { id, gen, .. } => event::event_events(id, gen),
         Fd::Timer { id, gen, .. } => event::timer_events(id, gen),
+        Fd::Notify { id, gen, .. } => notify::events(id, gen),
+        Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
         Fd::Free => POLLNVAL,
         _ => POLLIN | POLLOUT,
@@ -217,6 +227,8 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Inet { id, .. } => inet::watch(id),
         Fd::Event { id, .. } => event::watch_event(id),
         Fd::Timer { id, .. } => event::watch_timer(id),
+        Fd::Notify { id, .. } => notify::watch(id),
+        Fd::Signals { mask, .. } => signal::watch(mask),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
     }
@@ -237,6 +249,8 @@ pub fn unwatch(slot: usize) {
     sock::ended(slot);
     inet::ended(slot);
     event::ended(slot);
+    notify::ended(slot);
+    signal::unwatch(slot);
     epoll::ended(slot);
 }
 

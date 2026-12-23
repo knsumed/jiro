@@ -2,8 +2,9 @@
 //! and what happens to those deleted or renamed meanwhile.
 
 use kiro::fs::{self, Path};
-use kiro::linux::abi::ENFILE;
+use kiro::linux::abi::{ENFILE, O_ACCMODE, O_RDONLY};
 use kiro::linux::fds::Fd;
+use kiro::linux::notify::Did;
 pub use kiro::linux::opens::Open;
 use kiro::linux::opens::{is_gone, moved, Opens, Set, GONE};
 use kiro::linux::vma::{Kind, Vma};
@@ -63,7 +64,7 @@ pub fn rename(from: &Path, to: &Path) {
 }
 
 /// What jsh calls.
-pub static HOLDERS: fs::Holders = fs::Holders { park: |p| park(p).is_some(), renamed: rename };
+pub static HOLDERS: fs::Holders = fs::Holders { park: |p| park(p).is_some(), renamed: rename, did: super::notify::did };
 
 /// The file at `path` is being deleted. If a program still has it open or
 /// mapped, it only gets another name: this one. Where there is no place to
@@ -107,9 +108,15 @@ pub fn dropped(path: &Path) {
 }
 
 /// Must closing `fd` look for what nobody holds any more? A deleted file
-/// goes at once; the entry of any other waits for the next `collect`.
+/// goes at once, and one written is told to those who watch it; the entry
+/// of any other waits for the next `collect`.
 pub fn to_collect(fd: &Fd) -> bool {
-    fd.collected() || matches!(fd, Fd::File { open } | Fd::Dir { open } if is_gone(get(*open).path.as_str()))
+    fd.collected()
+        || matches!(fd, Fd::File { open } | Fd::Dir { open } if is_gone(get(*open).path.as_str()) || (fs::someone_watches() && written(get(*open))))
+}
+
+fn written(o: &Open) -> bool {
+    o.flags & O_ACCMODE != O_RDONLY
 }
 
 /// Is `v` an area of a deleted file?
@@ -119,7 +126,10 @@ pub fn is_gone_area(v: &Vma) -> bool {
 
 /// Frees the entries no descriptor names.
 pub fn sweep(seen: &Set) {
-    while let Some(path) = table().and_then(|t| t.free_unseen(seen)) {
-        dropped(&path);
+    while let Some(o) = table().and_then(|t| t.free_unseen(seen)) {
+        if written(&o) {
+            fs::did(o.path.as_str(), Did::Closed);
+        }
+        dropped(&o.path);
     }
 }

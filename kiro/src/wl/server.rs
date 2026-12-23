@@ -8,7 +8,8 @@
 //! - wl_compositor, wl_surface, wl_region, wl_callback (frame callbacks);
 //! - wl_shm with ARGB8888 and XRGB8888 pools in memfds;
 //! - xdg_wm_base: toplevels become jiro windows (jiro draws the frame,
-//!   so xdg-decoration answers "server side"); popups (menus) and
+//!   so xdg-decoration and KDE's older protocol answer "server side");
+//!   popups (menus) and
 //!   subsurfaces are drawn in their toplevel's window, as layers on it,
 //!   cut to the window; the window is the toplevel's window geometry;
 //! - wl_seat with a pointer and a keyboard (an XKB keymap from kiro): the
@@ -107,7 +108,7 @@ pub trait Host {
 }
 
 /// The globals: name (index + 1), interface, the version handled here.
-pub const GLOBALS: [(u16, u32); 9] = [
+pub const GLOBALS: [(u16, u32); 10] = [
     (wl_compositor::ID, 5),
     (wl_subcompositor::ID, 1),
     (wl_shm::ID, 1),
@@ -117,6 +118,7 @@ pub const GLOBALS: [(u16, u32); 9] = [
     (xdg_wm_base::ID, 5),
     (zxdg_decoration_manager_v1::ID, 1),
     (wp_viewporter::ID, 1),
+    (org_kde_kwin_server_decoration_manager::ID, 1),
 ];
 
 fn offered(i: usize) -> u32 {
@@ -751,6 +753,16 @@ impl Client {
             (zxdg_toplevel_decoration_v1::ID, zxdg_toplevel_decoration_v1::REQ_SET_MODE | zxdg_toplevel_decoration_v1::REQ_UNSET_MODE) => {
                 self.send(object, zxdg_toplevel_decoration_v1::EV_CONFIGURE, &[Arg::Uint(zxdg_toplevel_decoration_v1::MODE_SERVER_SIDE)]);
             }
+            (org_kde_kwin_server_decoration_manager::ID, org_kde_kwin_server_decoration_manager::REQ_CREATE) => {
+                let id = a.new_id(0).unwrap_or(0);
+                self.send(id, org_kde_kwin_server_decoration::EV_MODE, &[Arg::Uint(org_kde_kwin_server_decoration::MODE_SERVER)]);
+            }
+            (org_kde_kwin_server_decoration::ID, org_kde_kwin_server_decoration::REQ_REQUEST_MODE) => {
+                // GTK asks again, for ever, until it has what it asked for:
+                // told yes, even if jiro's bar stays.
+                let mode = a.uint(0).unwrap_or(org_kde_kwin_server_decoration::MODE_SERVER);
+                self.send(object, org_kde_kwin_server_decoration::EV_MODE, &[Arg::Uint(mode)]);
+            }
             (wp_viewporter::ID, wp_viewporter::REQ_GET_VIEWPORT) => {
                 let id = a.new_id(0).unwrap_or(0);
                 let Some(i) = a.object(1).and_then(|s| self.surface_index(s)) else {
@@ -834,6 +846,10 @@ impl Client {
             wl_shm::ID => {
                 self.send(id, wl_shm::EV_FORMAT, &[Arg::Uint(wl_shm::FORMAT_ARGB8888)]);
                 self.send(id, wl_shm::EV_FORMAT, &[Arg::Uint(wl_shm::FORMAT_XRGB8888)]);
+            }
+            org_kde_kwin_server_decoration_manager::ID => {
+                let server = org_kde_kwin_server_decoration_manager::MODE_SERVER;
+                self.send(id, org_kde_kwin_server_decoration_manager::EV_DEFAULT_MODE, &[Arg::Uint(server)]);
             }
             wl_seat::ID => {
                 let caps = wl_seat::CAPABILITY_POINTER | wl_seat::CAPABILITY_KEYBOARD;

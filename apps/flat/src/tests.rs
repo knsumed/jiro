@@ -340,4 +340,15 @@ fn installs_from_flathub() {
         h.asked.len(),
     );
     done.unwrap();
+    // To make a disk of it (mkjfs --links).
+    if let Ok(out) = std::env::var("FLAT_OUT") {
+        for (path, t) in &h.disk {
+            let to = format!("{out}{path}");
+            match t {
+                Thing::Folder => std::fs::create_dir_all(&to).unwrap(),
+                Thing::File(b) => std::fs::write(&to, b).unwrap(),
+                Thing::Link(l) => std::os::unix::fs::symlink(l, &to).unwrap(),
+            }
+        }
+    }
 }

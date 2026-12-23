@@ -88,7 +88,7 @@ fn delta(commit: &Hash) -> String {
 }
 
 /// `runtime/NAME/x86_64/BRANCH` and the like as a folder of `/jiro/flat`.
-fn folder(name: &str) -> Option<String> {
+pub fn folder(name: &str) -> Option<String> {
     let mut parts = name.split('/');
     let (kind, id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     if arch != "x86_64" || parts.next().is_some() || !valid(id) || !valid(branch) {
@@ -107,7 +107,7 @@ fn valid(id: &str) -> bool {
 }
 
 /// The runtime an application's metadata names.
-fn runtime_of(metadata: &str) -> Option<String> {
+pub fn runtime_of(metadata: &str) -> Option<String> {
     metadata.lines().find_map(|l| l.strip_prefix("runtime=")).map(|r| format!("runtime/{}", r.trim()))
 }
 
@@ -231,7 +231,7 @@ fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry) -> Done<()> {
 }
 
 /// The commit in use in `folder`, and its date.
-fn in_use(host: &mut dyn Host, folder: &str) -> Option<(String, u64)> {
+pub fn in_use(host: &mut dyn Host, folder: &str) -> Option<(String, u64)> {
     let active = String::from_utf8(host.read(&format!("{folder}/active"))?).ok()?;
     let (commit, date) = active.split_once(' ')?;
     (commit.len() == 64 && commit.is_ascii()).then_some((commit.into(), date.parse().ok()?))
@@ -266,7 +266,7 @@ fn clear(host: &mut dyn Host, path: &str) -> Done<()> {
 }
 
 /// The names in a folder of folders.
-fn folders(host: &mut dyn Host, path: &str) -> Vec<String> {
+pub fn folders(host: &mut dyn Host, path: &str) -> Vec<String> {
     let all = host.list(path).unwrap_or_default();
     all.iter().filter_map(|n| n.strip_suffix('/')).map(String::from).collect()
 }
