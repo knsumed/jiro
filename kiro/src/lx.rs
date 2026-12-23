@@ -10,8 +10,10 @@
 mod attrs;
 pub mod bus;
 mod compat;
+mod copy;
 mod epoll;
 mod event;
+mod fifo;
 pub mod files;
 pub mod inet;
 pub mod io;
@@ -25,10 +27,11 @@ mod netconf;
 pub mod notify;
 pub mod opens;
 mod pipe;
-mod shared;
 mod proc;
+mod shared;
 pub mod signal;
 pub mod sock;
+mod timers;
 pub mod tty;
 
 use core::fmt::Write;
@@ -480,7 +483,8 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
         nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
         nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
-        nr::EXECVE => result(proc::execve(s, lx, r, a)),
+        nr::EXECVE => result(proc::execve(s, lx, r, abi::AT_FDCWD, [a[0], a[1], a[2], 0, 0, 0])),
+        nr::EXECVEAT => result(proc::execve(s, lx, r, a[0] as i32 as i64, [a[1], a[2], a[3], a[4], 0, 0])),
         nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
         nr::RT_SIGACTION => signal::action(lx, s.root, a),
         nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
@@ -521,9 +525,10 @@ fn finish(r: &mut Regs, again: u64, n: u64, a: [u64; 6]) {
 fn broken_pipe_signals(n: u64, a: [u64; 6]) -> bool {
     const MSG_NOSIGNAL: u64 = 0x4000;
     match n {
-        nr::WRITE | nr::WRITEV | nr::PWRITE64 | nr::PWRITEV | nr::PWRITEV2 => true,
+        nr::WRITE | nr::WRITEV | nr::PWRITE64 | nr::PWRITEV | nr::PWRITEV2 | nr::SENDFILE | nr::SPLICE | nr::TEE | nr::VMSPLICE => true,
         nr::SENDTO => a[3] & MSG_NOSIGNAL == 0,
         nr::SENDMSG => a[2] & MSG_NOSIGNAL == 0,
+        nr::SENDMMSG => a[3] & MSG_NOSIGNAL == 0,
         _ => false,
     }
 }
@@ -572,11 +577,20 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::PWRITE64 => result(files::write(lx, root, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None)),
         nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, None)),
-        // preadv2/pwritev2 with offset -1 use the file offset; flags are hints.
-        nr::PREADV | nr::PREADV2 => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, (a[3] as i64 != -1 || n == nr::PREADV).then_some(a[3]))),
-        nr::PWRITEV | nr::PWRITEV2 => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, (a[3] as i64 != -1 || n == nr::PWRITEV).then_some(a[3]))),
-        nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32)),
-        nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32)),
+        nr::PREADV | nr::PWRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], n == nr::PWRITEV, Some(a[3]))),
+        nr::PREADV2 | nr::PWRITEV2 => result(files::vector2(s, lx, a, n == nr::PWRITEV2)),
+        nr::SENDFILE => result(copy::sendfile(s, lx, a[0] as i32 as i64, a[1] as i32 as i64, a[2], a[3])),
+        nr::COPY_FILE_RANGE => result(copy::copy_file_range(s, lx, a)),
+        nr::SPLICE => result(copy::splice(s, lx, a)),
+        nr::TEE => result(copy::tee(s, lx, a[0] as i32 as i64, a[1] as i32 as i64, a[2], a[3])),
+        nr::VMSPLICE => result(copy::vmsplice(s, lx, a[0] as i32 as i64, a[1], a[2], a[3])),
+        nr::SYNC_FILE_RANGE | nr::READAHEAD | nr::FADVISE64 => result(copy::hint(lx, n, a)),
+        nr::OPEN => result(files::open(s, lx, abi::AT_FDCWD, a[0], a[1] as u32, a[2])),
+        nr::OPENAT => result(files::open(s, lx, a[0] as i32 as i64, a[1], a[2] as u32, a[3])),
+        nr::OPENAT2 => result(files::openat2(s, lx, a)),
+        nr::CREAT => result(files::open(s, lx, abi::AT_FDCWD, a[0], abi::O_CREAT | abi::O_WRONLY | abi::O_TRUNC, a[1])),
+        nr::MKNOD => result(files::mknod(s, lx, abi::AT_FDCWD, a[0], a[1])),
+        nr::MKNODAT => result(files::mknod(s, lx, a[0] as i32 as i64, a[1], a[2])),
         nr::CLOSE => {
             let there = lx.fds.get(a[0] as i64).is_some();
             if files::let_go(lx, a[0] as i64) {
@@ -587,11 +601,11 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::CLOSE_RANGE => result(close_range(lx, a[0], a[1], a[2])),
         nr::PIPE => result(pipe::create(lx, root, a[0], 0)),
         nr::PIPE2 => result(pipe::create(lx, root, a[0], a[1])),
-        nr::STAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, false)),
-        nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], abi::AT_SYMLINK_NOFOLLOW, false)),
-        nr::FSTAT => result(files::stat(s, lx, a[0] as i32 as i64, 0, a[1], abi::AT_EMPTY_PATH, false)),
-        nr::NEWFSTATAT => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[2], a[3], false)),
-        nr::STATX => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[4], a[2], true)),
+        nr::STAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], 0, None)),
+        nr::LSTAT => result(files::stat(s, lx, abi::AT_FDCWD, a[0], a[1], abi::AT_SYMLINK_NOFOLLOW, None)),
+        nr::FSTAT => result(files::stat(s, lx, a[0] as i32 as i64, 0, a[1], abi::AT_EMPTY_PATH, None)),
+        nr::NEWFSTATAT => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[2], a[3], None)),
+        nr::STATX => result(files::stat(s, lx, a[0] as i32 as i64, a[1], a[4], a[2], Some(a[3]))),
         nr::LSEEK => result(files::lseek(lx, a[0] as i64, a[1] as i64, a[2])),
         nr::ACCESS => result(files::access(s, lx, abi::AT_FDCWD, a[0], a[1])),
         nr::FACCESSAT | nr::FACCESSAT2 => result(files::access(s, lx, a[0] as i32 as i64, a[1], a[2])),
@@ -599,8 +613,8 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::GETCWD => result(files::getcwd(s, lx, a[0], a[1])),
         nr::CHDIR => result(files::chdir(s, lx, a[0])),
         nr::FCHDIR => result(files::fchdir(s, lx, a[0] as i64)),
-        nr::MKDIR => result(files::mkdir(s, lx, abi::AT_FDCWD, a[0])),
-        nr::MKDIRAT => result(files::mkdir(s, lx, a[0] as i32 as i64, a[1])),
+        nr::MKDIR => result(files::mkdir(s, lx, abi::AT_FDCWD, a[0], a[1])),
+        nr::MKDIRAT => result(files::mkdir(s, lx, a[0] as i32 as i64, a[1], a[2])),
         nr::UNLINK => result(files::unlink(s, lx, abi::AT_FDCWD, a[0], 0)),
         nr::RMDIR => result(files::unlink(s, lx, abi::AT_FDCWD, a[0], abi::AT_REMOVEDIR)),
         nr::UNLINKAT => result(files::unlink(s, lx, a[0] as i32 as i64, a[1], a[2])),
@@ -648,6 +662,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
             io::collect_if_needed();
             r
         }
+        nr::SENDMMSG | nr::RECVMMSG => result(many(s, lx, n, a)),
         nr::SHUTDOWN => result(sock::shutdown(lx, a[0] as i64, a[1])),
         nr::GETSOCKNAME => result(sock::name(lx, root, a[0] as i64, a[1], a[2], false)),
         nr::GETPEERNAME => result(sock::name(lx, root, a[0] as i64, a[1], a[2], true)),
@@ -663,9 +678,9 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::EPOLL_CTL => result(epoll::ctl(lx, root, a[0] as i64, a[1], a[2] as i32 as i64, a[3])),
         nr::EPOLL_WAIT | nr::EPOLL_PWAIT => {
             let t = (a[3] as i32 >= 0).then_some(a[3] as i32 as u64);
-            let r = result(epoll::wait(lx, root, a[0] as i64, a[1], a[2] as i32 as u64, t));
-            io::unwatch(sched::current_slot());
-            r
+            // (Old programs leave anything in the arguments `epoll_wait` lacks.)
+            let mask = if n == nr::EPOLL_PWAIT { a[4] } else { 0 };
+            result(signal::masked(lx, root, mask, a[5], |lx| epoll::wait(lx, root, a[0] as i64, a[1], a[2] as i32 as u64, t)))
         }
         nr::EPOLL_PWAIT2 => {
             let t = if a[3] == 0 {
@@ -677,9 +692,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
                     None => return -abi::EFAULT,
                 }
             };
-            let r = result(epoll::wait(lx, root, a[0] as i64, a[1], a[2] as i32 as u64, t));
-            io::unwatch(sched::current_slot());
-            r
+            result(signal::masked(lx, root, a[4], a[5], |lx| epoll::wait(lx, root, a[0] as i64, a[1], a[2] as i32 as u64, t)))
         }
         nr::EVENTFD => result(event::eventfd(lx, a[0], 0)),
         nr::EVENTFD2 => result(event::eventfd(lx, a[0], a[1])),
@@ -692,7 +705,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::TIMERFD_CREATE => result(event::timerfd(lx, a[0], a[1])),
         nr::TIMERFD_SETTIME => result(event::settime(lx, root, a[0] as i64, a[1], a[2], a[3])),
         nr::TIMERFD_GETTIME => result(event::gettime(lx, root, a[0] as i64, a[1])),
-        nr::FSYNC | nr::FDATASYNC | nr::SYNCFS => if lx.fds.get(a[0] as i64).is_some() { result(files::sync()) } else { -abi::EBADF },
+        nr::FSYNC | nr::FDATASYNC | nr::SYNCFS => result(files::sync(lx, Some(a[0] as i32 as i64))),
         nr::CHMOD => result(attrs::chmod(s, lx, abi::AT_FDCWD, a[0], a[1], 0)),
         nr::FCHMOD => result(attrs::chmod(s, lx, a[0] as i32 as i64, 0, a[1], 0)),
         nr::FCHMODAT => result(attrs::chmod(s, lx, a[0] as i32 as i64, a[1], a[2], 0)),
@@ -708,8 +721,8 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FLOCK => result(locks::flock(lx, a[0] as i64, a[1])),
         nr::SYMLINK => result(files::symlink(s, lx, a[0], abi::AT_FDCWD, a[1])),
         nr::SYMLINKAT => result(files::symlink(s, lx, a[0], a[1] as i32 as i64, a[2])),
-        // jfs has no hard links: programs copy instead (git, tar).
-        nr::LINK | nr::LINKAT => -abi::EPERM,
+        nr::LINK => result(files::link(s, lx, abi::AT_FDCWD, a[0], abi::AT_FDCWD, a[1], 0)),
+        nr::LINKAT => result(files::link(s, lx, a[0] as i32 as i64, a[1], a[2] as i32 as i64, a[3], a[4])),
         nr::STATFS => result(files::statfs(s, lx, Some(a[0]), 0, a[1])),
         nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
@@ -718,9 +731,10 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FCNTL => result(files::fcntl(lx, root, a[0] as i64, a[1], a[2])),
         nr::IOCTL => result(files::ioctl(lx, root, a[0] as i64, a[1], a[2])),
         nr::POLL => result(files::poll(lx, root, a[0], a[1], (a[2] as i32 >= 0).then_some(a[2] as i32 as u64))),
-        nr::PPOLL => result(files::ppoll(lx, root, a[0], a[1], a[2])),
+        nr::PPOLL => result(files::ppoll(lx, root, a)),
         nr::SELECT => result(files::select(lx, root, a, false)),
         nr::PSELECT6 => result(files::select(lx, root, a, true)),
+        nr::TIMER_CREATE..=nr::TIMER_DELETE => result(timers::call(lx, root, n, a)),
         nr::UMASK => attrs::umask(lx, a[0]),
 
         nr::BRK => mem::brk(lx, root, a[0]) as i64,
@@ -744,6 +758,40 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::GETPPID => proc::getppid(lx),
         _ => jobs::call(s, lx, n, a).unwrap_or_else(|| missing(lx, n)),
     }
+}
+
+/// `sendmmsg` and `recvmmsg`: as many calls of the other as there are
+/// messages (`struct mmsghdr`), until one fails.
+fn many(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Result<i64, i64> {
+    const HEADER: u64 = 64;
+    const DONTWAIT: u64 = 0x40;
+    const WAITFORONE: u64 = 0x10000;
+    let root = s.root;
+    let until = if n == nr::RECVMMSG && a[4] != 0 {
+        let b: [u8; 16] = mem::user(lx, root, a[4], 16, false).ok_or(-abi::EFAULT)?.try_into().unwrap();
+        Some(sched::now_ms().saturating_add(abi::read_timespec(&b).ok_or(-abi::EINVAL)?.div_ceil(1_000_000)))
+    } else {
+        None
+    };
+    let mut flags = a[3] & !WAITFORONE;
+    let mut done = 0;
+    while done < a[2].min(1024) {
+        let at = a[1].checked_add(done * HEADER).ok_or(-abi::EFAULT)?;
+        let r = call(s, lx, if n == nr::SENDMMSG { nr::SENDMSG } else { nr::RECVMSG }, [a[0], at, flags, 0, 0, 0]);
+        if r < 0 {
+            return if done > 0 { Ok(done as i64) } else { Err(r) };
+        }
+        mem::user(lx, root, at + 56, 4, true).ok_or(-abi::EFAULT)?.copy_from_slice(&(r as u32).to_le_bytes());
+        done += 1;
+        if a[3] & WAITFORONE != 0 {
+            flags |= DONTWAIT;
+        }
+        // (As Linux: the time is looked at only after a message.)
+        if until.is_some_and(|u| u <= sched::now_ms()) {
+            break;
+        }
+    }
+    Ok(done as i64)
 }
 
 /// A system call kiro does not have yet: `-ENOSYS`, and a line on the
@@ -775,10 +823,19 @@ impl Write for Serial {
 /// Where Linux programs keep what is not to last (Firefox's profile).
 const TMP: &str = "/jiro/linux/tmp";
 
-/// Empties the Linux tree's /tmp at start: what programs left there is
-/// gone after a restart. Returns how many things went.
+/// What programs share by name (`shm_open`, `sem_open`).
+const SHM: &str = "/jiro/linux/dev/shm";
+
+/// Empties the Linux tree's /tmp and /dev/shm at start: what programs left
+/// there is gone after a restart. Returns how many things went.
 pub fn empty_tmp() -> usize {
-    empty(TMP, 0)
+    let disk = crate::disk::files();
+    if disk.info(abi::LINUX_ROOT).is_ok() {
+        // There already, mostly.
+        let _ = disk.make_folder(jfs::parent(SHM));
+        let _ = disk.make_folder(SHM);
+    }
+    empty(TMP, 0) + empty(SHM, 0)
 }
 
 fn empty(folder: &str, depth: u32) -> usize {

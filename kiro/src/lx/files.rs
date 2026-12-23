@@ -15,12 +15,15 @@ use super::{Lx, IO_MAX};
 use crate::process::{self, Space};
 use crate::{rng, sched};
 
-/// Most bytes a hole made by writing past the end may span: filling it
-/// takes disk writes with everything else waiting.
-const HOLE_MAX: u64 = 1 << 20;
-/// Zeros for filling holes, a piece at a time (16 pieces at most).
+/// Most bytes a hole made by writing past the end may span: jfs has none,
+/// zeros are written.
+const HOLE_MAX: u64 = 1 << 30;
+/// Zeros for filling holes, a piece at a time.
 static ZEROS: [u8; 64 << 10] = [0; 64 << 10];
-/// Most bytes `truncate` keeps when it shortens a file.
+/// Other tasks get a turn each time so many bytes were written.
+const TURN: u64 = 1 << 20;
+/// Most bytes `truncate` keeps when it shortens a file of a stick, which
+/// is written again.
 const SHRINK_MAX: u64 = 1 << 20;
 
 pub fn errno(e: jfs::Error) -> i64 {
@@ -43,7 +46,7 @@ fn files() -> &'static mut dyn process::Files {
 }
 
 /// The folder a relative path starts from.
-fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
+pub fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
     if p.first() == Some(&b'/') || dirfd == AT_FDCWD {
         return Ok(s.cwd);
     }
@@ -54,9 +57,14 @@ fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
     }
 }
 
-/// N, for `/proc/self/fd/N`.
+/// N, for `/proc/self/fd/N` and its other names in /dev.
 fn proc_fd(p: &[u8]) -> Option<i64> {
-    let n = p.strip_prefix(b"/proc/self/fd/")?;
+    let n = match p {
+        b"/dev/stdin" => b"0",
+        b"/dev/stdout" => b"1",
+        b"/dev/stderr" => b"2",
+        _ => p.strip_prefix(b"/proc/self/fd/").or(p.strip_prefix(b"/dev/fd/"))?,
+    };
     if n.is_empty() || n.len() > 6 || !n.iter().all(u8::is_ascii_digit) {
         return None;
     }
@@ -78,7 +86,7 @@ fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result
     let from = base(s, lx, dirfd, p)?;
     match linux_path(lx.view, &from, p, last)? {
         // A deleted file has no name; what a descriptor names it still has.
-        Target::Jiro(t) if is_gone(t.as_str()) && !p.is_empty() && !p.starts_with(b"/proc/") => Err(-ENOENT),
+        Target::Jiro(t) if is_gone(t.as_str()) && !p.is_empty() && !p.starts_with(b"/proc/") && !p.starts_with(b"/dev/") => Err(-ENOENT),
         t => Ok(t),
     }
 }
@@ -140,6 +148,9 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
             let i = match files().info(ps) {
                 Ok(i) => i,
                 Err(e) => {
+                    if super::fifo::named(ps) {
+                        return Ok(Meta { kind: Kind::Fifo, size: 0, ino: ino(ps.as_bytes()), writable: true, rdev: 0, mtime: super::misc::boot_unix() });
+                    }
                     // A socket's name lives with the socket, not on the disk.
                     let ino = super::sock::named(ps).ok_or(errno(e))?;
                     return Ok(Meta { kind: Kind::Socket, size: 0, ino, writable: true, rdev: 0, mtime: super::misc::boot_unix() });
@@ -186,7 +197,8 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
     }
 }
 
-pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Result<i64, i64> {
+/// `open`: `mode` is for a file it makes.
+pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u64) -> Result<i64, i64> {
     let name = cstr(lx, s.root, ptr, 4096)?;
     if let Some(r) = super::netconf::open(lx, name, flags) {
         return r;
@@ -248,14 +260,21 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
                     if changes {
                         writable(lx, t)?;
                     }
+                    super::attrs::may(&p, [4, 2, 6, 0][acc as usize])?;
                     if flags & O_TRUNC != 0 && acc != O_RDONLY {
                         files().create(ps, &[]).map_err(errno)?;
+                        super::shared::resized(&p);
                     }
                     Fd::File { open: opens::new(&p, flags)? }
+                }
+                Err(jfs::Error::NotFound) if super::fifo::named(ps) => {
+                    super::attrs::may(&p, [4, 2, 6, 0][acc as usize])?;
+                    return if excl { Err(-EEXIST) } else { super::fifo::open(lx, ps, flags) };
                 }
                 Err(jfs::Error::NotFound) if flags & O_CREAT != 0 => {
                     writable(lx, t)?;
                     files().create(ps, &[]).map_err(errno)?;
+                    super::attrs::made(lx, &p, mode);
                     Fd::File { open: opens::new(&p, flags)? }
                 }
                 Err(e) => return Err(errno(e)),
@@ -265,7 +284,7 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
     lx.fds.open(fd, flags & O_CLOEXEC != 0).ok_or(-EMFILE)
 }
 
-fn set_pos(lx: &mut Lx, fd: i64, to: u64) {
+pub fn set_pos(lx: &mut Lx, fd: i64, to: u64) {
     match lx.fds.get(fd) {
         Some(Fd::File { open }) => opens::get(*open).pos = to,
         Some(Fd::Mem { pos, .. }) => *pos = to,
@@ -342,6 +361,7 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
                 Ok(f) => files().read(path.as_str(), f, dest).ok_or(-EIO)?,
                 Err(_) => 0,
             };
+            super::shared::read(&path, from, &mut dest[..n]);
             if at.is_none() {
                 set_pos(lx, fd, from + n as u64);
             }
@@ -351,27 +371,64 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
     }
 }
 
-/// Writes `data` at `at` in the file `path`, growing it as needed.
-fn write_at(path: &str, at: u64, data: &[u8]) -> Result<(), i64> {
-    let size = files().info(path).map_err(errno)?.size as u64;
-    let end = at.checked_add(data.len() as u64).ok_or(-EFBIG)?;
-    if end > u32::MAX as u64 || at > size + HOLE_MAX {
+/// Writes `data` at `at` in the file at `path`, which has all the bytes
+/// before.
+fn write_at(path: &Path, at: u64, data: &[u8]) -> Result<(), i64> {
+    let p = path.as_str();
+    let size = files().info(p).map_err(errno)?.size as u64;
+    if at.checked_add(data.len() as u64).is_none_or(|end| end > u32::MAX as u64) || at > size {
         return Err(-EFBIG);
     }
-    let mut size_now = size;
-    while size_now < at {
-        let n = (at - size_now).min(ZEROS.len() as u64);
-        files().append(path, &ZEROS[..n as usize]).map_err(errno)?;
-        size_now += n;
-    }
-    let inside = size_now.saturating_sub(at).min(data.len() as u64) as usize;
+    let inside = (size - at).min(data.len() as u64) as usize;
     if inside > 0 {
-        files().put(path, at as u32, &data[..inside]).map_err(errno)?;
+        files().put(p, at as u32, &data[..inside]).map_err(errno)?;
     }
     if inside < data.len() {
-        files().append(path, &data[inside..]).map_err(errno)?;
+        files().append(p, &data[inside..]).map_err(errno)?;
     }
+    super::shared::wrote(path, at, data);
     Ok(())
+}
+
+/// Makes a file `to` bytes long, with zeros, if it is shorter. Other tasks
+/// have their turns meanwhile, so `path` tells each time where it is now
+/// (`None`: no longer open). It is as it was if that fails.
+fn grow(to: u64, mut path: impl FnMut() -> Option<Path>) -> Result<(), i64> {
+    let size_of = |p: &Path| files().info(p.as_str()).map(|i| i.size as u64).map_err(errno);
+    let p = path().ok_or(-EBADF)?;
+    let was = size_of(&p)?;
+    if to > u32::MAX as u64 || to > was + HOLE_MAX {
+        return Err(-EFBIG);
+    }
+    let mut turn = 0;
+    loop {
+        let p = path().ok_or(-EBADF)?;
+        let size = size_of(&p)?;
+        if size >= to {
+            super::shared::resized(&p);
+            return Ok(());
+        }
+        let n = (to - size).min(ZEROS.len() as u64);
+        let mut r = files().append(p.as_str(), &ZEROS[..n as usize]).map_err(errno);
+        turn += n;
+        if r.is_ok() && turn >= TURN {
+            turn = 0;
+            if super::signal::interrupted() {
+                r = Err(-EINTR);
+            } else {
+                sched::yield_now();
+            }
+        }
+        if let Err(e) = r {
+            let _ = files().shrink(p.as_str(), was as u32);
+            return Err(e);
+        }
+    }
+}
+
+/// `grow`, for the file open as `fd`.
+fn grow_fd(lx: &mut Lx, fd: i64, open: u16, to: u64) -> Result<(), i64> {
+    grow(to, || matches!(lx.fds.get(fd), Some(Fd::File { open: o }) if *o == open).then(|| opens::get(open).path))
 }
 
 pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64>) -> Result<i64, i64> {
@@ -397,7 +454,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } => return Err(-EINVAL),
         _ => {}
     }
-    let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
+    let mut data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
     match f {
         Fd::Tty if at.is_some() => Err(-ESPIPE),
         Fd::Tty => {
@@ -412,7 +469,6 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
                 super::tty::write(&piece[..n as usize]);
                 done += n;
             }
-            let _ = data;
             Ok(len as i64)
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
@@ -429,7 +485,13 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
                 None if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
                 None => pos,
             };
-            write_at(p, to, data)?;
+            let mut path = path;
+            if to > files().info(p).map_err(errno)?.size as u64 && len > 0 {
+                grow_fd(lx, fd, open, to)?;
+                path = opens::get(open).path;
+                data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
+            }
+            write_at(&path, to, data)?;
             if at.is_none() {
                 set_pos(lx, fd, to + len);
             }
@@ -439,7 +501,6 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
     }
 }
 
-/// `readv` and `writev`.
 /// `readv`/`writev`, and with `at` `preadv`/`pwritev` (the file offset is
 /// left as it is).
 pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bool, pos: Option<u64>) -> Result<i64, i64> {
@@ -474,9 +535,51 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
     Ok(total)
 }
 
-pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u64, x: bool) -> Result<i64, i64> {
-    let empty = ptr == 0 || cstr(lx, s.root, ptr, 4096)?.is_empty();
-    let (m, at) = if empty && flags & AT_EMPTY_PATH != 0 {
+/// `preadv2` and `pwritev2` (`flags` RWF_*).
+pub fn vector2(s: &mut Space, lx: &mut Lx, a: [u64; 6], out: bool) -> Result<i64, i64> {
+    const SYNC: u64 = 2 | 4;
+    const NOWAIT: u64 = 8;
+    const APPEND: u64 = 0x10;
+    let (fd, flags) = (a[0] as i64, a[5]);
+    // (RWF_HIPRI, 1, is for disks polled by programs.)
+    if flags & !(1 | SYNC | NOWAIT | if out { APPEND } else { 0 }) != 0 {
+        return Err(-EOPNOTSUPP);
+    }
+    let f = *lx.fds.get(fd).ok_or(-EBADF)?;
+    let mut pos = (a[3] as i64 != -1).then_some(a[3]);
+    if flags & NOWAIT != 0 && super::io::of(lx, &f, 0) & if out { super::io::POLLOUT } else { super::io::POLLIN } == 0 {
+        return Err(-EAGAIN);
+    }
+    if flags & APPEND != 0 {
+        if let Fd::File { open } = f {
+            let end = files().info(opens::get(open).path.as_str()).map_err(errno)?.size as u64;
+            if pos.is_none() {
+                set_pos(lx, fd, end);
+            }
+            pos = pos.map(|_| end);
+        }
+    }
+    let n = vector(s, lx, fd, a[1], a[2], out, pos)?;
+    if out && flags & SYNC != 0 {
+        sync(lx, Some(fd))?;
+    }
+    Ok(n)
+}
+
+/// `stat` and its like; `x`: `statx`, asked for `mask`.
+pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u64, x: Option<u64>) -> Result<i64, i64> {
+    const NO_AUTOMOUNT: u64 = 0x800;
+    const SYNC_TYPE: u64 = 0x6000;
+    let known = AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH | NO_AUTOMOUNT | if x.is_some() { SYNC_TYPE } else { 0 };
+    if flags & !known != 0 || flags & SYNC_TYPE == SYNC_TYPE || x.is_some_and(|m| m & 1 << 31 != 0) {
+        return Err(-EINVAL);
+    }
+    let x = x.is_some();
+    let name = if ptr == 0 { &b""[..] } else { cstr(lx, s.root, ptr, 4096)? };
+    let empty = name.is_empty();
+    let (m, at) = if let Some(n) = proc_fd(name).filter(|_| flags & AT_SYMLINK_NOFOLLOW == 0) {
+        (fd_meta(s, lx, n).map_err(|_| -ENOENT)?, None)
+    } else if empty && flags & AT_EMPTY_PATH != 0 {
         let at = match lx.fds.get(dirfd) {
             Some(Fd::File { open } | Fd::Dir { open }) => Some(opens::get(*open).path),
             _ if dirfd == AT_FDCWD => Some(s.cwd),
@@ -506,8 +609,12 @@ pub fn statfs(s: &mut Space, lx: &mut Lx, path: Option<u64>, fd: i64, buf: u64) 
         None => fd_meta(s, lx, fd)?,
     };
     let mut b = [0u8; 120];
+    let u = crate::disk::files().usage();
+    let (all, free) = (u.sectors as u64 / 8, (u.sectors - u.used) as u64 / 8);
+    let names = (u.files + u.folders) as u64;
+    let most = jfs::max_entries(u.sectors) as u64;
     let fields: [(usize, u64); 9] =
-        [(0, 0xEF53), (8, 4096), (16, 1 << 20), (24, 1 << 19), (32, 1 << 19), (40, 1 << 16), (48, 1 << 15), (64, 255), (72, 4096)];
+        [(0, 0xEF53), (8, 4096), (16, all), (24, free), (32, free), (40, most), (48, most.saturating_sub(names)), (64, 255), (72, 4096)];
     for (at, v) in fields {
         b[at..at + 8].copy_from_slice(&v.to_le_bytes());
     }
@@ -515,16 +622,27 @@ pub fn statfs(s: &mut Space, lx: &mut Lx, path: Option<u64>, fd: i64, buf: u64) 
     Ok(0)
 }
 
+/// Where `lseek` counts from: `pos` is the file's offset, `size` its size.
+/// No file here has holes: `SEEK_DATA` is where one asks, `SEEK_HOLE` the
+/// end.
+fn seek_from(whence: u64, off: i64, pos: u64, size: u64) -> Result<(i64, i64), i64> {
+    Ok(match whence {
+        0 => (0, off),
+        1 => (pos as i64, off),
+        2 => (size as i64, off),
+        3 | 4 if off < 0 || off as u64 >= size => return Err(-ENXIO),
+        3 => (0, off),
+        4 => (size as i64, 0),
+        _ => return Err(-EINVAL),
+    })
+}
+
 pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
     match lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::File { open } => {
             let Open { path, pos, .. } = opens::get(*open);
-            let from = match whence {
-                0 => 0,
-                1 => *pos as i64,
-                2 => files().info(path.as_str()).map_err(errno)?.size as i64,
-                _ => return Err(-EINVAL),
-            };
+            let size = files().info(path.as_str()).map_err(errno)?.size as u64;
+            let (from, off) = seek_from(whence, off, *pos, size)?;
             let to = from.checked_add(off).filter(|t| *t >= 0).ok_or(-EINVAL)?;
             *pos = to as u64;
             Ok(to)
@@ -534,12 +652,7 @@ pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
             Ok(0)
         }
         Fd::Mem { id, gen, pos, .. } => {
-            let from = match whence {
-                0 => 0,
-                1 => *pos as i64,
-                2 => super::memfd::size(*id, *gen).unwrap_or(0) as i64,
-                _ => return Err(-EINVAL),
-            };
+            let (from, off) = seek_from(whence, off, *pos, super::memfd::size(*id, *gen).unwrap_or(0))?;
             let to = from.checked_add(off).filter(|t| *t >= 0).ok_or(-EINVAL)?;
             *pos = to as u64;
             Ok(to)
@@ -550,10 +663,19 @@ pub fn lseek(lx: &mut Lx, fd: i64, off: i64, whence: u64) -> Result<i64, i64> {
 }
 
 pub fn access(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, mode: u64) -> Result<i64, i64> {
+    if mode & !7 != 0 {
+        return Err(-EINVAL);
+    }
+    if let Some(n) = proc_fd(cstr(lx, s.root, ptr, 4096)?) {
+        return lx.fds.get(n).map(|_| 0).ok_or(-ENOENT);
+    }
     let t = target(s, lx, dirfd, ptr)?;
     let m = meta(lx, t)?;
     if mode & 2 != 0 && !m.writable {
         return Err(-EACCES);
+    }
+    if let Target::Jiro(p) = t {
+        super::attrs::may(&p, mode as u16)?;
     }
     Ok(0)
 }
@@ -569,12 +691,12 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
     };
     let out = user(lx, root, buf, len.min(IO_MAX), true).ok_or(-EFAULT)?;
     let (mut used, mut index, mut full) = (0usize, 0u32, false);
-    let mut add = |name: &[u8], kind: Kind| {
+    let mut add = |name: &[u8], ino: u64, kind: Kind| {
         if full {
             return;
         }
         if index >= from {
-            match dirent64(&mut out[used..], ino(name), index as u64 + 1, kind, name) {
+            match dirent64(&mut out[used..], ino, index as u64 + 1, kind, name) {
                 Some(n) => used += n,
                 None => {
                     full = true;
@@ -584,9 +706,9 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         }
         index += 1;
     };
-    add(b".", Kind::Dir);
-    add(b"..", Kind::Dir);
     let dir = folder.as_str();
+    add(b".", ino(dir.as_bytes()), Kind::Dir);
+    add(b"..", ino(jfs::parent(dir).as_bytes()), Kind::Dir);
     files().list(dir, &mut |name, is_folder| {
         let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
         let parts = [dir.as_bytes(), b"/", name.as_bytes()];
@@ -599,9 +721,11 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         let whole = core::str::from_utf8(&whole[..n]).unwrap_or("");
         let whole = if dir == "/" { &whole[1..] } else { whole };
         if !fs::is_private(whole) && !is_gone(whole) {
-            add(name.as_bytes(), if is_folder { Kind::Dir } else { Kind::File });
+            let link = !is_folder && files().info(whole).is_ok_and(|i| i.kind == jfs::Kind::Link);
+            add(name.as_bytes(), ino(whole.as_bytes()), if is_folder { Kind::Dir } else if link { Kind::Link } else { Kind::File });
         }
     });
+    super::fifo::list(dir, |name| add(name.as_bytes(), 1, Kind::Fifo));
     if used == 0 && full {
         return Err(-EINVAL);
     }
@@ -647,13 +771,36 @@ pub fn fchdir(s: &mut Space, lx: &mut Lx, fd: i64) -> Result<i64, i64> {
     }
 }
 
-pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<i64, i64> {
+pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, mode: u64) -> Result<i64, i64> {
     let t = target_link(s, lx, dirfd, ptr)?;
     if !matches!(t, Target::Jiro(_)) {
         return Err(-EEXIST);
     }
     let p = writable(lx, t)?;
     files().make_folder(p.as_str()).map_err(errno)?;
+    super::attrs::made(lx, &p, mode);
+    Ok(0)
+}
+
+/// `mknodat`: empty files and named pipes.
+pub fn mknod(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, mode: u64) -> Result<i64, i64> {
+    const FIFO: u64 = 0o010000;
+    const FILE: u64 = 0o100000;
+    let kind = mode & 0o170000;
+    if !matches!(kind, 0 | FIFO | FILE) {
+        return Err(-EPERM);
+    }
+    let t = target_link(s, lx, dirfd, ptr)?;
+    if meta(lx, t).is_ok() {
+        return Err(-EEXIST);
+    }
+    let p = writable(lx, t)?;
+    if kind == FIFO {
+        super::fifo::make(&p)?;
+    } else {
+        files().create(p.as_str(), &[]).map_err(errno)?;
+    }
+    super::attrs::made(lx, &p, mode);
     Ok(0)
 }
 
@@ -662,7 +809,7 @@ pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> R
     let p = writable(lx, t)?;
     let folder = match files().info(p.as_str()) {
         Ok(i) => i.kind == jfs::Kind::Folder,
-        Err(_) if flags & AT_REMOVEDIR == 0 && super::sock::unname(p.as_str()) => return Ok(0),
+        Err(_) if flags & AT_REMOVEDIR == 0 && (super::fifo::unname(p.as_str()) || super::sock::unname(p.as_str())) => return Ok(0),
         Err(e) => return Err(errno(e)),
     };
     match (folder, flags & AT_REMOVEDIR != 0) {
@@ -671,6 +818,29 @@ pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> R
         (true, true) => files().delete(p.as_str()).map(|_| 0).map_err(errno),
         (false, false) => delete_file(&p).map(|_| 0),
     }
+}
+
+/// `link`/`linkat`. jfs has no hard links: programs copy instead (git,
+/// tar). In /dev/shm the file only takes the new name, and an empty one is
+/// left to be deleted, which is what `sem_open` makes a link for.
+pub fn link(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, flags: u64) -> Result<i64, i64> {
+    const FOLLOW: u64 = 0x400;
+    if flags & !(FOLLOW | AT_EMPTY_PATH) != 0 {
+        return Err(-EINVAL);
+    }
+    let from = if flags & FOLLOW != 0 { target(s, lx, d1, p1)? } else { target_link(s, lx, d1, p1)? };
+    let to = target_link(s, lx, d2, p2)?;
+    meta(lx, from)?;
+    if meta(lx, to).is_ok() {
+        return Err(-EEXIST);
+    }
+    let (from, to) = (writable(lx, from)?, writable(lx, to)?);
+    if ![from, to].iter().all(|p| p.as_str().starts_with(super::SHM) && p.as_str().as_bytes().get(super::SHM.len()) == Some(&b'/')) {
+        return Err(-EPERM);
+    }
+    files().rename(from.as_str(), to.as_str()).map_err(errno)?;
+    opens::rename(&from, &to);
+    files().create(from.as_str(), &[]).map(|_| 0).map_err(errno)
 }
 
 /// Deletes the file (or link) at `p`; a program that still has it open or
@@ -683,8 +853,7 @@ fn delete_file(p: &Path) -> Result<(), i64> {
 }
 
 pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, flags: u32) -> Result<i64, i64> {
-    // Two names cannot change places here (RENAME_EXCHANGE).
-    if flags & !RENAME_NOREPLACE != 0 {
+    if !matches!(flags, 0 | RENAME_NOREPLACE | RENAME_EXCHANGE) {
         return Err(-EINVAL);
     }
     let from = target_link(s, lx, d1, p1)?;
@@ -699,10 +868,16 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, fl
     if !fs::same_disk(from.as_str(), to.as_str()) {
         return Err(-EXDEV);
     }
+    if files().info(to.as_str()).is_err() && super::fifo::rename(from.as_str(), &to) {
+        return Ok(0);
+    }
     let from_folder = files().info(from.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
     let same = fs::same_path(from.as_str(), to.as_str());
     if !same && fs::is_within(to.as_str(), from.as_str()) {
         return Err(-EINVAL);
+    }
+    if flags & RENAME_EXCHANGE != 0 {
+        return exchange(&from, &to);
     }
     // Linux replaces what `to` names.
     match files().info(to.as_str()) {
@@ -742,8 +917,40 @@ pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, fl
     Ok(0)
 }
 
-/// `fsync` and `fdatasync`, `syncfs`, and for all files `sync` and `msync`.
-pub fn sync() -> Result<i64, i64> {
+/// Two files or folders change places.
+/// shortcut: three names given in a row; if power goes in between, one of
+/// the two is found as `NAME.swap`. One table write for both when a program
+/// counts on it (none of the package managers here do).
+fn exchange(a: &Path, b: &Path) -> Result<i64, i64> {
+    files().info(b.as_str()).map_err(errno)?;
+    if fs::is_within(a.as_str(), b.as_str()) {
+        return Err(-EINVAL);
+    }
+    let mut name = [0u8; fs::MAX_PATH + 5];
+    let n = a.as_str().len();
+    name[..n].copy_from_slice(a.as_str().as_bytes());
+    name[n..n + 5].copy_from_slice(b".swap");
+    let aside = core::str::from_utf8(&name[..n + 5]).ok().and_then(Path::from_str).ok_or(-ENAMETOOLONG)?;
+    let go = |from: &Path, to: &Path| {
+        files().rename(from.as_str(), to.as_str()).map_err(errno)?;
+        opens::rename(from, to);
+        Ok(0)
+    };
+    go(a, &aside)?;
+    go(b, a).or_else(|e: i64| go(&aside, a).and(Err(e)))?;
+    go(&aside, b).or_else(|e| go(a, b).and(go(&aside, a)).and(Err(e)))
+}
+
+/// `fsync` and `fdatasync`, `sync_file_range` and `syncfs` (`fd`), and for
+/// all files `sync`.
+pub fn sync(lx: &mut Lx, fd: Option<i64>) -> Result<i64, i64> {
+    let path = match fd.map(|n| lx.fds.get(n).ok_or(-EBADF)).transpose()? {
+        Some(Fd::File { open }) => Some(opens::get(*open).path),
+        Some(Fd::Mem { .. }) => return Ok(0),
+        None | Some(Fd::Dir { .. }) => None,
+        _ => return Err(-EINVAL),
+    };
+    super::shared::write_back(path.as_ref())?;
     files().sync().map(|_| 0).map_err(errno)
 }
 
@@ -787,13 +994,22 @@ pub fn symlink(s: &mut Space, lx: &mut Lx, to: u64, dirfd: i64, ptr: u64) -> Res
     Ok(0)
 }
 
-fn truncate(p: &str, len: u64) -> Result<i64, i64> {
-    let size = files().info(p).map_err(errno)?.size as u64;
-    if len > size {
-        write_at(p, len, &[])?;
+/// Cuts the file at `path` to `len` bytes, if it is longer.
+fn shorten(path: &Path, len: u64) -> Result<i64, i64> {
+    let p = path.as_str();
+    let info = files().info(p).map_err(errno)?;
+    if info.kind == jfs::Kind::Folder {
+        return Err(-EISDIR);
+    }
+    let size = info.size as u64;
+    if len >= size {
+        return Ok(0);
+    }
+    if !fs::is_media(p) {
+        files().shrink(p, len as u32).map_err(errno)?;
     } else if len == 0 {
         files().create(p, &[]).map_err(errno)?;
-    } else if len < size {
+    } else {
         if len > SHRINK_MAX {
             return Err(-EFBIG);
         }
@@ -808,23 +1024,33 @@ fn truncate(p: &str, len: u64) -> Result<i64, i64> {
         process::frames().free_contiguous(at, pages);
         r?;
     }
+    super::shared::resized(path);
     Ok(0)
 }
 
 pub fn truncate_path(s: &mut Space, lx: &mut Lx, ptr: u64, len: u64) -> Result<i64, i64> {
     let p = target(s, lx, AT_FDCWD, ptr)?;
     let p = writable(lx, p)?;
-    truncate(p.as_str(), len)
+    super::attrs::may(&p, 2)?;
+    if len > i64::MAX as u64 {
+        return Err(-EINVAL);
+    }
+    shorten(&p, len)?;
+    grow(len, || Some(p)).map(|_| 0)
 }
 
 pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
+    if len > i64::MAX as u64 {
+        return Err(-EINVAL);
+    }
     match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::File { open } => {
-            let Open { path, flags, .. } = opens::get(open);
-            if *flags & O_ACCMODE == O_RDONLY {
-                return Err(-EBADF);
+            let Open { path, flags, .. } = *opens::get(open);
+            if flags & O_ACCMODE == O_RDONLY {
+                return Err(-EINVAL);
             }
-            truncate(path.as_str(), len)
+            shorten(&path, len)?;
+            grow_fd(lx, fd, open, len).map(|_| 0)
         }
         Fd::Mem { ro: true, .. } => Err(-EINVAL),
         Fd::Mem { id, gen, .. } => super::memfd::resize(id, gen, len).map(|_| 0),
@@ -832,20 +1058,130 @@ pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
     }
 }
 
-/// `fallocate`: memfds grow; files are left as they are.
+/// `fallocate`: room for `len` bytes from `off` on (the file grows), or
+/// zeros there. Space past the end is not kept for later (KEEP_SIZE alone:
+/// EOPNOTSUPP), nor is a piece cut out or put in.
 pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<i64, i64> {
+    const KEEP_SIZE: u64 = 1;
+    const PUNCH_HOLE: u64 = 2;
+    const ZERO_RANGE: u64 = 0x10;
+    if off > i64::MAX as u64 || len > i64::MAX as u64 || len == 0 {
+        return Err(-EINVAL);
+    }
+    let zeros = match mode {
+        0 => false,
+        ZERO_RANGE => true,
+        m if m == PUNCH_HOLE | KEEP_SIZE || m == ZERO_RANGE | KEEP_SIZE => true,
+        _ => return Err(-EOPNOTSUPP),
+    };
+    let grows = mode & KEEP_SIZE == 0;
+    let end = off + len;
     match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::Mem { ro: true, .. } => Err(-EBADF),
-        Fd::Mem { id, gen, .. } if mode == 0 => {
-            let end = off.checked_add(len).ok_or(-EFBIG)?;
-            if end > super::memfd::size(id, gen).unwrap_or(0) {
+        Fd::Mem { id, gen, .. } => {
+            if super::memfd::no_writes(super::memfd::seals(id, gen)) {
+                return Err(-EPERM);
+            }
+            let size = super::memfd::size(id, gen).unwrap_or(0);
+            if zeros {
+                super::memfd::clear(id, gen, off, end.min(size));
+            }
+            if grows && end > size {
                 super::memfd::resize(id, gen, end)?;
             }
             Ok(0)
         }
-        Fd::Mem { .. } | Fd::File { .. } => Err(-EOPNOTSUPP),
+        Fd::File { open } => {
+            if opens::get(open).flags & O_ACCMODE == O_RDONLY {
+                return Err(-EBADF);
+            }
+            let (mut at, mut turn) = (off, 0);
+            while zeros {
+                // Asked again each time, as in `grow`.
+                if !matches!(lx.fds.get(fd), Some(Fd::File { open: o }) if *o == open) {
+                    return Err(-EBADF);
+                }
+                let path = opens::get(open).path;
+                let n = end.min(files().info(path.as_str()).map_err(errno)?.size as u64).saturating_sub(at).min(ZEROS.len() as u64);
+                if n == 0 {
+                    break;
+                }
+                write_at(&path, at, &ZEROS[..n as usize])?;
+                (at, turn) = (at + n, turn + n);
+                if turn >= TURN {
+                    turn = 0;
+                    if super::signal::interrupted() {
+                        return Err(-EINTR);
+                    }
+                    sched::yield_now();
+                }
+            }
+            if grows { grow_fd(lx, fd, open, end).map(|_| 0) } else { Ok(0) }
+        }
+        Fd::Pipe { .. } => Err(-ESPIPE),
         _ => Err(-ENODEV),
     }
+}
+
+/// `openat2(dirfd, path, how, size)`.
+pub fn openat2(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
+    const SIZE: u64 = 24;
+    const CREATES: u64 = O_CREAT as u64 | 0o20000000;
+    const NO_XDEV: u64 = 1;
+    const NO_MAGICLINKS: u64 = 2;
+    const NO_SYMLINKS: u64 = 4;
+    const BENEATH: u64 = 8;
+    const IN_ROOT: u64 = 0x10;
+    const CACHED: u64 = 0x20;
+    if a[3] < SIZE {
+        return Err(-EINVAL);
+    }
+    if a[3] > kiro::linux::PAGE {
+        return Err(-E2BIG);
+    }
+    let b = user(lx, s.root, a[2], a[3], false).ok_or(-EFAULT)?;
+    if b[SIZE as usize..].iter().any(|b| *b != 0) {
+        return Err(-E2BIG);
+    }
+    let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
+    let (flags, mode, resolve) = (w(0), w(8), w(16));
+    // The O_* flags there are.
+    if flags & !0o37777703 != 0 || mode & !0o7777 != 0 || (mode != 0 && flags & CREATES == 0) {
+        return Err(-EINVAL);
+    }
+    if resolve & !(NO_XDEV | NO_MAGICLINKS | NO_SYMLINKS | BENEATH | IN_ROOT | CACHED) != 0 || resolve & (BENEATH | IN_ROOT) == BENEATH | IN_ROOT {
+        return Err(-EINVAL);
+    }
+    if resolve & CACHED != 0 {
+        return Err(-EAGAIN);
+    }
+    if resolve & IN_ROOT != 0 {
+        return Err(-EOPNOTSUPP);
+    }
+    let dirfd = a[0] as i32 as i64;
+    if resolve & (NO_SYMLINKS | BENEATH) != 0 {
+        let p = cstr(lx, s.root, a[1], 4096)?;
+        let from = base(s, lx, dirfd, p)?;
+        let (mut links, mut out) = (false, p.first() == Some(&b'/'));
+        let last = flags & O_NOFOLLOW as u64 == 0;
+        let t = follow(lx.view, &from, p, last, &mut |at, buf| {
+            let n = link_of(at, buf)?;
+            links = true;
+            out |= buf[0] == b'/';
+            Some(n)
+        });
+        if links && resolve & NO_SYMLINKS != 0 {
+            return Err(-ELOOP);
+        }
+        if resolve & BENEATH != 0 {
+            out |= climbs(p) || !matches!(t, Ok(Target::Jiro(t)) if fs::is_within(t.as_str(), from.as_str()));
+            t?;
+            if out {
+                return Err(-EXDEV);
+            }
+        }
+    }
+    open(s, lx, dirfd, a[1], flags as u32, mode)
 }
 
 /// Closes file `fd`. True: `io::collect` must look for what nobody holds.
@@ -888,7 +1224,8 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
             Ok(0)
         }
         3 => Ok(match f {
-            Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND)) as i64,
+            Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)) as i64,
+            Fd::Mem { ro: true, .. } => O_RDONLY as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
@@ -898,7 +1235,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
             match lx.fds.get(fd) {
                 Some(Fd::File { open }) => {
                     let flags = &mut opens::get(*open).flags;
-                    *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND);
+                    *flags = (*flags & !(O_APPEND | O_NONBLOCK)) | (arg as u32 & (O_APPEND | O_NONBLOCK));
                 }
                 Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
@@ -907,6 +1244,11 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
             }
             Ok(0)
         }
+        // F_SETPIPE_SZ, F_GETPIPE_SZ
+        1031 | 1032 => match f {
+            Fd::Pipe { id, gen, .. } => super::pipe::size(id, gen, (cmd == 1031).then_some(arg)),
+            _ => Err(-EBADF),
+        },
         // F_ADD_SEALS, F_GET_SEALS
         1033 | 1034 => match f {
             Fd::Mem { id, gen, .. } if cmd == 1033 => {
@@ -1015,8 +1357,7 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
     }
 }
 
-/// `select` (a `timeval`) and `pselect6` (a `timespec`; its signal mask
-/// is not applied): `poll` with bit sets of up to `MAX_FDS` files. The
+/// `select` (a `timeval`) and `pselect6` (a `timespec`): `poll` with bit sets of up to `MAX_FDS` files. The
 /// time left is not written back.
 pub fn select(lx: &mut Lx, root: u64, a: [u64; 6], spec: bool) -> Result<i64, i64> {
     let n = a[0] as i32;
@@ -1038,7 +1379,13 @@ pub fn select(lx: &mut Lx, root: u64, a: [u64; 6], spec: bool) -> Result<i64, i6
             }
         }
     };
-    let r = select_inner(lx, root, n as usize, [a[1], a[2], a[3]], timeout);
+    // `pselect6`'s sixth argument: where its signal mask is, and its size.
+    let mut mask = [0u64; 2];
+    if spec && a[5] != 0 {
+        let b = user(lx, root, a[5], 16, false).ok_or(-EFAULT)?;
+        mask = [0, 8].map(|k| u64::from_le_bytes(b[k..k + 8].try_into().unwrap()));
+    }
+    let r = super::signal::masked(lx, root, mask[0], mask[1], |lx| select_inner(lx, root, n as usize, [a[1], a[2], a[3]], timeout));
     super::io::unwatch(sched::current_slot());
     r
 }
@@ -1104,13 +1451,13 @@ fn select_inner(lx: &mut Lx, root: u64, n: usize, sets: [u64; 3], timeout: Optio
     }
 }
 
-/// `ppoll`: `poll` with a `timespec` (null: forever).
-pub fn ppoll(lx: &mut Lx, root: u64, fds: u64, n: u64, ts: u64) -> Result<i64, i64> {
+/// `ppoll`: `poll` with a `timespec` (null: forever) and a signal mask.
+pub fn ppoll(lx: &mut Lx, root: u64, [fds, n, ts, mask, size, _]: [u64; 6]) -> Result<i64, i64> {
     let timeout = if ts == 0 {
         None
     } else {
         let b: [u8; 16] = user(lx, root, ts, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
         Some(read_timespec(&b).ok_or(-EINVAL)?.div_ceil(1_000_000))
     };
-    poll(lx, root, fds, n, timeout)
+    super::signal::masked(lx, root, mask, size, |lx| poll(lx, root, fds, n, timeout))
 }

@@ -30,8 +30,8 @@ pub struct Seen {
     inets: [u64; 2],
     mems: [u64; memfd::MAX / 64],
     eps: u64,
-    events: u64,
-    timers: u64,
+    events: [u64; event::MAX / 64],
+    timers: [u64; event::MAX / 64],
     notify: u64,
     opens: opens::Set,
     mapped: [u64; mapped::MAX / 64],
@@ -56,8 +56,8 @@ impl Seen {
             Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
             Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
             Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
-            Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.events), id as usize),
-            Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.timers), id as usize),
+            Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(&mut self.events, id as usize),
+            Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(&mut self.timers, id as usize),
             Fd::Notify { id, gen, .. } if notify::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.notify), id as usize),
             _ => {}
         }
@@ -93,13 +93,13 @@ impl Seen {
         has(&[self.eps], id)
     }
     pub fn event(&self, id: usize) -> bool {
-        has(&[self.events], id)
+        has(&self.events, id)
     }
     pub fn notify(&self, id: usize) -> bool {
         has(&[self.notify], id)
     }
     pub fn timer(&self, id: usize) -> bool {
-        has(&[self.timers], id)
+        has(&self.timers, id)
     }
 }
 
@@ -118,7 +118,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: 0, timers: 0, notify: 0,
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0,
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {

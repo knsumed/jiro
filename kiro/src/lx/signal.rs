@@ -480,6 +480,12 @@ pub fn kill_one(lx: &Lx, id: u32, thread: Option<Option<u32>>, n: u64, info: Opt
 }
 
 /// kiro sends `info` to the program whose main thread is in `slot`.
+/// A timer of the program at `at` rang, for its thread in `slot` if one is
+/// named.
+pub fn ring(at: u64, slot: Option<usize>, info: Info) {
+    send(at, slot, info, false);
+}
+
 pub fn send_to(slot: usize, info: Info) {
     send(sched::linux_of(slot), None, info, false);
 }
@@ -833,6 +839,7 @@ pub fn tick(now: u64) {
             send(at, None, Info::kernel(pend::SIGALRM), false);
         }
     }
+    super::timers::tick(now);
 }
 
 /// `rt_sigreturn`: the thread goes on as the frame below `r.rsp` says (its

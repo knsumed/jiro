@@ -13,7 +13,7 @@ use super::misc::{mono_ns, real_ns};
 use super::Lx;
 use crate::sched;
 
-const MAX: usize = 64;
+pub const MAX: usize = 128;
 const NONBLOCK: u64 = 0o4000;
 const CLOEXEC: u64 = 0o2000000;
 const SEMAPHORE: u64 = 1;

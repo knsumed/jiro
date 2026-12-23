@@ -159,7 +159,10 @@ pub fn msync(lx: &Lx, addr: u64, len: u64, flags: u64) -> Result<i64, i64> {
             }
         }
     }
-    if some && flags & SYNC != 0 { files::sync() } else { Ok(0) }
+    if some && flags & SYNC != 0 {
+        process::files().sync().map_err(files::errno)?;
+    }
+    Ok(0)
 }
 
 /// Forgets the files nobody maps any more, once they have what was

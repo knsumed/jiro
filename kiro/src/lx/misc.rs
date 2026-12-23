@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use kiro::clock;
-use kiro::linux::abi::{self, nr, EFAULT, EINVAL, EPERM, ESRCH};
+use kiro::linux::abi::{self, nr, EFAULT, EINVAL, EPERM};
 
 use super::mem::user;
 use super::{Lx, IO_MAX};
@@ -93,7 +93,12 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::UNAME => put(lx, root, a[0], &abi::uname()),
         nr::GETUID | nr::GETGID | nr::GETEUID | nr::GETEGID => abi::UID as i64,
         nr::SET_ROBUST_LIST => 0,
-        nr::RSEQ => -abi::ENOSYS,
+        // Not here: C libraries do without the first, libuv without io_uring
+        // (its three calls).
+        nr::RSEQ | 425..=427 => -abi::ENOSYS,
+        // No list is walked when a thread ends without its locks: the C
+        // library asks only for its own.
+        nr::GET_ROBUST_LIST => -EPERM,
         nr::ARCH_PRCTL => match a[0] {
             // ARCH_SET_FS: only user addresses (a bad one would fault in kiro).
             0x1002 if a[1] < 0x8000_0000_0000 => {
@@ -167,6 +172,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 sleep_ns(lx, root, ns, if a[1] & 1 != 0 { 0 } else { a[3] })
             }
         },
+        // GRND_NONBLOCK, GRND_RANDOM, GRND_INSECURE (not the last two at once).
+        nr::GETRANDOM if a[2] & !7 != 0 || a[2] & 6 == 6 => -EINVAL,
         nr::GETRANDOM => match user(lx, root, a[0], a[1].min(IO_MAX), true) {
             Some(d) => {
                 rng::bytes(d);
@@ -181,11 +188,17 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         // No sandbox here: a program that wants one goes on without.
         nr::SECCOMP => -EINVAL,
         // One processor: every barrier is already there.
-        nr::MEMBARRIER => match a[0] {
-            0 => 1 | 8 | 16, // QUERY: GLOBAL, PRIVATE_EXPEDITED, REGISTER_PRIVATE_EXPEDITED
-            1 | 8 | 16 => 0,
-            _ => -EINVAL,
-        },
+        nr::MEMBARRIER => {
+            // GLOBAL, GLOBAL_EXPEDITED, PRIVATE_EXPEDITED, its SYNC_CORE, and
+            // the calls that register for them.
+            const ALL: u64 = 0x7f;
+            match a[0] {
+                _ if a[1] != 0 => -EINVAL,
+                0 => ALL as i64,
+                c if c & ALL == c && c.is_power_of_two() => 0,
+                _ => -EINVAL,
+            }
+        }
         // No I/O priorities: the default (best effort, level 4), as Linux.
         nr::IOPRIO_GET => 0x4004,
         nr::IOPRIO_SET => 0,
@@ -201,14 +214,50 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::SETUID | nr::SETGID | nr::SETRESUID | nr::SETRESGID => {
             if [a[0], a[1], a[2]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
         }
-        nr::GETGROUPS => 0,
-        nr::CAPGET => {
-            if a[1] != 0 { put(lx, root, a[1], &[0u8; 24]) } else { 0 }
+        nr::SETREUID | nr::SETREGID => {
+            if [a[0], a[1]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
         }
+        // They return what it was, whether it changed or not.
+        nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
+        nr::GETGROUPS => 0,
+        nr::SETGROUPS => -EPERM,
+        nr::CAPGET | nr::CAPSET => (|| {
+            // The version tells how long the sets are: 32 bits, or 64.
+            const VERSIONS: [u32; 3] = [0x1998_0330, 0x2007_1026, 0x2008_0522];
+            let Some(b) = user(lx, root, a[0], 8, true) else { return -EFAULT };
+            let version = u32::from_le_bytes(b[..4].try_into().unwrap());
+            if !VERSIONS.contains(&version) {
+                b[..4].copy_from_slice(&VERSIONS[2].to_le_bytes());
+                return if n == nr::CAPGET && a[1] == 0 { 0 } else { -EINVAL };
+            }
+            if a[1] == 0 {
+                return if n == nr::CAPGET { 0 } else { -EFAULT };
+            }
+            let len = if version == VERSIONS[0] { 12 } else { 24 };
+            if n == nr::CAPGET {
+                return put(lx, root, a[1], &[0u8; 24][..len]);
+            }
+            // None may be taken; to give up those there are not is fine.
+            match user(lx, root, a[1], len as u64, false) {
+                Some(sets) if sets.iter().all(|b| *b == 0) => 0,
+                Some(_) => -EPERM,
+                None => -EFAULT,
+            }
+        })(),
+        // PER_LINUX, or only asked for.
+        nr::PERSONALITY => if a[0] == 0 || a[0] as u32 == u32::MAX { 0 } else { -EINVAL },
         // No extended attributes on jfs (Wine asks for DOS ones).
         nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
-        nr::MLOCK | nr::MUNLOCK => 0,
-        nr::MSYNC | nr::SYNC => super::files::sync().unwrap_or_else(|e| e),
+        nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCK2 if a[2] > 1 => -EINVAL,
+        nr::MLOCK2 => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCKALL if a[0] == 0 || a[0] > 7 => -EINVAL,
+        nr::MLOCKALL | nr::MUNLOCKALL => 0,
+        nr::MSYNC => super::result(super::shared::msync(lx, a[0], a[1], a[2])),
+        // It always succeeds.
+        nr::SYNC => super::files::sync(lx, None).map_or(0, |_| 0),
+        // Only an account that may: nobody.
+        nr::CLOCK_SETTIME => -EPERM,
         _ => return None,
     })
 }

@@ -444,6 +444,7 @@ pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -
     if info.kind == jfs::Kind::Folder {
         return Err(-EACCES);
     }
+    super::attrs::may(&path, 1)?;
     // SAFETY: see ARGS.
     let head = unsafe { &mut *addr_of_mut!(HEAD) };
     let n = process::files().read(ps, 0, head).ok_or(-ENOEXEC)?;
@@ -466,10 +467,13 @@ pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -
     Ok((path, img))
 }
 
-pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i64, i64> {
+pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6]) -> Result<i64, i64> {
     // From another thread it would have to take the main thread's place.
     if sched::current_id() != lx.leader {
         return Err(-EAGAIN);
+    }
+    if a[3] & !(abi::AT_EMPTY_PATH | abi::AT_SYMLINK_NOFOLLOW) != 0 {
+        return Err(-EINVAL);
     }
     let root = s.root;
     let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
@@ -477,9 +481,24 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     let mut called = [0u8; fs::MAX_PATH + 1];
     let called = &mut called[..p.len()];
     called.copy_from_slice(p);
-    let p: &[u8] = called;
+    let mut p: &[u8] = called;
+    let (mut from, open) = (s.cwd, if a[3] & abi::AT_EMPTY_PATH != 0 && p.is_empty() { lx.fds.get(dirfd).copied() } else { None });
+    let its = if let Some(Fd::File { open }) = open { Some(kiro::linux::view::shown(lx.view, super::opens::get(open).path.as_str())) } else { None };
+    if let Some(its) = &its {
+        // The file `dirfd` is.
+        p = its.as_str().as_bytes();
+    } else {
+        from = super::files::base(s, lx, dirfd, p)?;
+    }
+    if a[3] & abi::AT_SYMLINK_NOFOLLOW != 0 {
+        if let abi::Target::Jiro(l) = super::files::linux_path(lx.view, &from, p, false)? {
+            if process::files().info(l.as_str()).is_ok_and(|i| i.kind == jfs::Kind::Link) {
+                return Err(-abi::ELOOP);
+            }
+        }
+    }
     let mut script = Script::NONE;
-    let (path, img) = program(lx.view, &s.cwd, p, &mut script)?;
+    let (path, img) = program(lx.view, &from, p, &mut script)?;
     let ps = path.as_str();
     // SAFETY: see ARGS.
     let buf = unsafe { &mut *addr_of_mut!(ARGS) };
@@ -514,6 +533,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     nlx.leader = lx.leader;
     nlx.group = lx.group;
     super::jobs::exec(nlx);
+    super::timers::exec(nlx.leader);
     clear_tid()[sched::current_slot()] = 0;
     sched::stop_siblings(s.linux, Outcome::Stopped);
     let name = ps.rsplit('/').next().unwrap_or(ps);

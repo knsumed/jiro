@@ -144,13 +144,11 @@ pub fn flock(lx: &mut Lx, fd: i64, op: u64) -> Result<i64, i64> {
 }
 
 const GETLK: u64 = 5;
-const SETLK: u64 = 6;
 const SETLKW: u64 = 7;
 const OFD_GETLK: u64 = 36;
-const OFD_SETLK: u64 = 37;
 const OFD_SETLKW: u64 = 38;
 
-/// `fcntl`'s lock commands; `None` if `cmd` is none of them.
+/// `fcntl`'s lock commands (GETLK, SETLK and SETLKW, in this order); `None` if `cmd` is none of them.
 pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Option<Result<i64, i64>> {
     // An i386 program's F_GETLK64... take 64-bit offsets, the others 32-bit
     // ones, in its own layout.

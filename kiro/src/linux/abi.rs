@@ -250,6 +250,7 @@ pub mod nr {
 }
 
 pub const EPERM: i64 = 1;
+pub const ENXIO: i64 = 6;
 pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
 pub const EINTR: i64 = 4;
@@ -307,6 +308,9 @@ pub const O_CREAT: u32 = 0o100;
 pub const O_EXCL: u32 = 0o200;
 /// `renameat2`: fail if the new name exists (`mv -n`, `mv -i`).
 pub const RENAME_NOREPLACE: u32 = 1;
+/// The two names change places.
+pub const RENAME_EXCHANGE: u32 = 2;
+pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
@@ -347,9 +351,22 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/null" => Some(Target::Null),
         "/dev/zero" => Some(Target::Zero),
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
-        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
+        "/dev/tty" => Some(Target::Tty),
         _ => None,
     }
+}
+
+/// Does the path `p` leave, on its way, the folder it starts from (`..`)?
+pub fn climbs(p: &[u8]) -> bool {
+    let mut depth = 0i32;
+    p.split(|b| *b == b'/').any(|name| {
+        match name {
+            b"" | b"." => {}
+            b".." => depth -= 1,
+            _ => depth += 1,
+        }
+        depth < 0
+    })
 }
 
 /// Turns a Linux path into what it names: jiro's own tree (`/jiro/home/a`),
@@ -433,7 +450,7 @@ pub const WAYLAND_SOCKET: &str = "/jiro/run/wayland-0";
 pub const RUNTIME_DIR: &str = "/jiro/run";
 
 /// May a Linux program change `p` (a jiro path)? In the Linux tree only
-/// its own places: /tmp, /var, /run, /home, /root; the programs and
+/// its own places: /tmp, /var, /run, /home, /root, /dev/shm; the programs and
 /// libraries stay as they came. Nor the compositor's socket or its folder:
 /// a link there would send every Wayland program to another. Nor the files
 /// kept for who still has them open.
@@ -445,7 +462,7 @@ pub fn linux_may_write(p: &str) -> bool {
         Some("") => false,
         Some(r) if r.starts_with('/') => {
             let top = r[1..].split('/').next().unwrap_or("");
-            matches!(top, "tmp" | "var" | "run" | "home" | "root") && r.len() > top.len() + 1
+            r.starts_with("/dev/shm/") || matches!(top, "tmp" | "var" | "run" | "home" | "root") && r.len() > top.len() + 1
         }
         _ => true,
     }
