@@ -249,9 +249,13 @@ impl Files for Tree {
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        let was = self.watched(path);
         let r = Tree::change(Change::Append(path, data), path, |f| Files::append(f, path, data));
         disk::changed();
         r?;
+        if was.is_none() {
+            fs::did(path, Did::Made { folder: false });
+        }
         fs::did(path, Did::Wrote);
         Ok(())
     }
@@ -752,10 +756,10 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 sched::spawn_loaded(jfs::name(run), || crate::lx::load_apart(text)).ok()
             })
             .map_or(FAIL, |id| id as u64),
-        // `connection << 32 | bytes`, -1 when nothing came in `a2 >> 32` ms,
-        // -2 when task `a2` ended.
+        // `connection << 32 | bytes`, -1 when nothing came in `a2` ms,
+        // -2 when nothing is left of what it runs apart.
         SYS_BUS_NEXT => match user_bytes(s, a1) {
-            Some(buf) if !buf.is_empty() => match crate::lx::bus::next(buf, sched::now_ms() + (a2 >> 32), a2 as u32) {
+            Some(buf) if !buf.is_empty() => match crate::lx::bus::next(buf, sched::now_ms() + a2) {
                 crate::lx::bus::Next::Bytes(i, n) => (i as u64) << 32 | n as u64,
                 crate::lx::bus::Next::Late => FAIL,
                 crate::lx::bus::Next::Ended => FAIL - 1,
@@ -763,8 +767,8 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_BUS_SEND => user_bytes(s, a2).and_then(|b| crate::lx::bus::send(a1 as usize, b)).map_or(FAIL, |n| n as u64),
-        SYS_SHOW => match (u32::try_from(a1), user_path(s, a2)) {
-            (Ok(task), Some(p)) if crate::lx::show(task, &p) => 0,
+        SYS_SHOW => match user_path(s, a1) {
+            Some(p) if crate::lx::show(&p) => 0,
             _ => FAIL,
         },
         SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
@@ -778,7 +782,13 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_APPEND => match (user_path(s, a1), user_bytes(s, a2)) {
-            (Some(p), Some(buf)) if fs::program_may_write(p.as_str()) => fs::change_code(files().append(p.as_str(), buf)) as u64,
+            (Some(p), Some(buf)) if fs::program_may_write(p.as_str()) => {
+                let r = files().append(p.as_str(), buf);
+                if r.is_ok() {
+                    fs::did(p.as_str(), Did::Closed);
+                }
+                fs::change_code(r) as u64
+            }
             (Some(_), Some(_)) => fs::change_code(Err(jfs::Error::Protected)) as u64,
             _ => FAIL,
         },

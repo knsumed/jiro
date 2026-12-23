@@ -62,7 +62,7 @@ impl Opens {
 /// `path` after `from` got the name `to`: itself, or what was in it.
 /// `None` if it was elsewhere (or is too long now).
 pub fn moved(path: &Path, from: &Path, to: &Path) -> Option<Path> {
-    let rest = path.as_str().strip_prefix(from.as_str()).filter(|r| r.is_empty() || r.starts_with('/'))?;
+    let rest = crate::fs::is_within(path.as_str(), from.as_str()).then(|| &path.as_str()[from.as_str().len()..])?;
     let mut buf = [0u8; crate::fs::MAX_PATH];
     let to = to.as_str().as_bytes();
     let end = to.len() + rest.len();

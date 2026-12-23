@@ -33,9 +33,6 @@ const TOP: &str = "/jiro";
 const TABI: &str = "/jiro/system/programs/tabi.jx";
 const ROW: i32 = CELL_H + 8;
 const PAD: i32 = 10;
-/// The window may come while the user types or clicks elsewhere: what comes
-/// this soon is not an answer.
-const SOON_MS: u64 = 700;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Want {
@@ -50,6 +47,8 @@ trait Os {
     /// The names in a folder, a `/` after a folder's.
     fn list(&mut self, folder: &str) -> Option<Vec<String>>;
     fn answer(&mut self, path: &str);
+    /// Is the question still there?
+    fn asked(&mut self) -> bool;
     /// Opens a link; false if it could not.
     fn open_link(&mut self, link: &str) -> bool;
     fn time_ms(&mut self) -> u64;
@@ -72,8 +71,8 @@ struct Choose<O: Os> {
     note: String,
     /// The path the user was told is there already.
     warned: String,
-    /// When the window came.
-    since: u64,
+    /// Looks for the question now and then.
+    ticks: u32,
     w: i32,
     h: i32,
     accent: u32,
@@ -84,11 +83,10 @@ fn joined(folder: &str, name: &str) -> String {
 }
 
 impl<O: Os> Choose<O> {
-    fn new(mut os: O, Asked { want, who, title, at, name }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
+    fn new(os: O, Asked { want, who, title, at, name }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
         let (list, name) = (List::new(ROW), Field::renaming(name, false));
         let who = if title.is_empty() { who.into() } else { format!("{who}: {title}") };
-        let since = os.time_ms();
-        let mut c = Choose { os, since, want, who, folder: at.into(), names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
+        let mut c = Choose { os, ticks: 0, want, who, folder: at.into(), names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
         // A program cannot lead the user to what is hidden.
         if want != Want::Link && (at.contains("/.") || !c.go(at)) {
             c.go(HOME);
@@ -214,7 +212,6 @@ impl<O: Os> jui::App for Choose<O> {
     fn event(&mut self, e: Event) -> Next {
         let (area, count) = (self.area(), self.names.len());
         match e {
-            Event::Key(key::ENTER) | Event::Click { .. } if self.os.time_ms() - self.since < SOON_MS => Next::Same,
             // Nothing to choose in: only the buttons.
             Event::Key(k) if self.want == Want::Link && ![key::ENTER, key::ESCAPE].contains(&k) => Next::Same,
             Event::Close | Event::Key(key::ESCAPE) => self.cancel(),
@@ -252,6 +249,12 @@ impl<O: Os> jui::App for Choose<O> {
             }
             _ => Next::Same,
         }
+    }
+
+    /// Nobody asks any more (the application ended, or changed its mind).
+    fn tick(&mut self) -> Next {
+        self.ticks = (self.ticks + 1) % 50;
+        if self.ticks == 0 && !self.os.asked() { Next::Quit } else { Next::Same }
     }
 
     fn resize(&mut self, w: i32, h: i32) {
@@ -315,7 +318,13 @@ impl Os for Kiro {
     }
 
     fn answer(&mut self, path: &str) {
-        jrt::sys::write_file(&self.file, path.as_bytes());
+        if self.asked() {
+            jrt::sys::write_file(&self.file, path.as_bytes());
+        }
+    }
+
+    fn asked(&mut self) -> bool {
+        jrt::sys::file_size(&self.file).is_some()
     }
 
     fn open_link(&mut self, link: &str) -> bool {
@@ -378,7 +387,7 @@ mod tests {
     struct Fake {
         said: Option<String>,
         opened: Option<String>,
-        time: u64,
+        gone: bool,
     }
 
     impl Os for Fake {
@@ -403,9 +412,12 @@ mod tests {
             true
         }
 
+        fn asked(&mut self) -> bool {
+            !self.gone
+        }
+
         fn time_ms(&mut self) -> u64 {
-            self.time += SOON_MS;
-            self.time
+            0
         }
     }
 
@@ -462,10 +474,11 @@ mod tests {
         let mut c = window(Want::Link, "https://a.b/", "");
         assert_eq!(keys(&mut c, &[key::ENTER]), Next::Quit);
         assert_eq!(c.os.opened.as_deref(), Some("https://a.b/"));
-        // Enter, meant for the window before.
+        // Nobody asks any more.
         let mut c = window(Want::Link, "https://a.b/", "");
-        c.since = c.os.time + 1;
-        assert_eq!((keys(&mut c, &[key::ENTER]), &c.os.opened), (Next::Same, &None));
+        assert!((0..100).all(|_| c.tick() == Next::Same));
+        c.os.gone = true;
+        assert!((0..100).any(|_| c.tick() == Next::Quit));
     }
 
     #[test]

@@ -232,6 +232,7 @@ pub fn copy_file<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volu
             let _ = delete(to.as_str(), vol);
             return at(Err(e), dst);
         }
+        fs::did(to.as_str(), Did::Renamed { to: dst.as_str(), folder: false });
     } else if there {
         if let Err(e) = delete(dst.as_str(), vol) {
             let _ = delete(to.as_str(), vol);
@@ -264,7 +265,11 @@ fn copy_pieces<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volume
     if !fs::is_media(src.as_str()) && !fs::is_media(dst.as_str()) {
         match vol.share(dst.as_str(), src.as_str()) {
             Err(Error::Protected) => {}
-            r => return at(r, dst),
+            r => {
+                at(r, dst)?;
+                written(dst.as_str(), None);
+                return Ok(());
+            }
         }
     }
     let mut done = 0u32;

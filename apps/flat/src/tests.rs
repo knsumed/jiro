@@ -371,6 +371,14 @@ fn an_application_is_started_apart() {
     assert!(!has(&plan, "net") && !plan.contains("wayland-0\t") && !plan.contains("open\t"));
     assert_eq!(h.disk[&format!("{root}/lib")], Thing::Link("usr/lib".into()));
 
+    // Downloads go where the user sees them; Electron keeps things here.
+    assert!(matches!(&h.disk[&format!("{root}/var/config/user-dirs.dirs")], Thing::File(b) if String::from_utf8_lossy(b).contains("XDG_DOWNLOAD_DIR=\"$HOME/downloads\"\n")));
+    assert_eq!(h.disk[&format!("{root}/run/user/1000/app/org.jiro.Hello")], Thing::Folder);
+    // Beside a file it can save.
+    let deep = |a: &str| Some(format!("/jiro/home/documents/x/{a}"));
+    run::plan(&mut h, "hello", &["a.txt"], &deep).unwrap();
+    assert_eq!(h.disk[&format!("{root}/jiro/home/documents/x")], Thing::Folder);
+
     // What the metadata asks for.
     let at = h.disk.keys().find(|k| k.contains("/app/org.jiro.Hello/") && k.ends_with("/metadata")).unwrap().clone();
     let base = String::from_utf8(h.read(&at).unwrap()).unwrap();

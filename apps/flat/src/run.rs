@@ -99,9 +99,9 @@ fn asked(filesystems: &str) -> Vec<(String, bool)> {
     out
 }
 
-fn make_folders(host: &mut dyn Host, path: &str) -> Done<()> {
+pub fn make_folders(path: &str, mut make: impl FnMut(&str) -> Result<(), i64>) -> Done<()> {
     for (i, _) in path.match_indices('/').skip(2).chain([(path.len(), "")]) {
-        match host.make_folder(&path[..i]) {
+        match make(&path[..i]) {
             Ok(()) | Err(-3) => {}
             Err(code) => return Err(format!("{}: {}", &path[..i], jrt::sys::error_text(code))),
         }
@@ -126,10 +126,11 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     // Its folder, and what programs look for in it.
     let root = format!("{FLAT}/data/{id}");
     for f in ["app", "usr", "tmp", "etc", "dev/shm", "run/user/1000", "var/data", "var/config", "var/cache", "var/state", "var/tmp", "jiro/home"] {
-        make_folders(host, &format!("{root}/{f}"))?;
+        make_folders(&format!("{root}/{f}"), |p| host.make_folder(p))?;
     }
+    make_folders(&format!("{root}/run/user/1000/app/{id}"), |p| host.make_folder(p))?;
     // Where kiro keeps a deleted file that is still open.
-    make_folders(host, "/jiro/linux/tmp")?;
+    make_folders("/jiro/linux/tmp", |p| host.make_folder(p))?;
     for name in ["bin", "lib", "lib64", "sbin"] {
         let _ = host.make_link(&format!("{root}/{name}"), &format!("usr/{name}"));
     }
@@ -159,11 +160,24 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     // GTK 3 does not read the portal's colour scheme. The application may
     // have changed this since.
     let gtk = format!("{root}/var/config/gtk-3.0");
-    make_folders(host, &gtk)?;
+    make_folders(&gtk, |p| host.make_folder(p))?;
     if host.read(&format!("{gtk}/settings.ini")).is_none() {
         host.write(&format!("{gtk}/settings.ini"), b"[Settings]\ngtk-application-prefer-dark-theme=1\n");
     }
 
+    // Where the user's folders are: by default they have a capital, and what
+    // is saved there would only be the application's.
+    let dirs: String = ["desktop", "documents", "downloads", "music", "pictures", "videos"]
+        .iter()
+        .map(|d| format!("XDG_{}_DIR=\"$HOME/{d}\"\n", if *d == "downloads" { "DOWNLOAD".into() } else { d.to_uppercase() }))
+        .collect();
+    host.write(&format!("{root}/var/config/user-dirs.dirs"), dirs.as_bytes());
+
+    // The folders a thing shown is in are there too: a program looks at them,
+    // and saves by way of a new file beside the old one.
+    let around = |host: &mut dyn Host, path: &str| {
+        let _ = make_folders(&format!("{root}{}", path.rsplit_once('/').map_or("", |(up, _)| up)), |p| host.make_folder(p));
+    };
     let mut out = format!("root\t{root}\nsee\t/app\t{app}/files\nsee\t/usr\t{runtime}/files\nsee\t/usr/bin/flatpak-spawn\t{root}/.flatpak-spawn\n");
     let mut line = |parts: &[&str]| {
         out.push_str(&parts.join("\t"));
@@ -179,6 +193,7 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     let mut open = Vec::new();
     for (folder, write) in asked(context("filesystems")) {
         if host.list(&folder).is_some() {
+            around(host, &folder);
             line(&[if write { "open" } else { "see" }, &folder, &folder]);
             open.push(folder);
         }
@@ -201,6 +216,7 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
             continue;
         };
         if !open.iter().any(|o| path.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/'))) {
+            around(host, &path);
             line(&["file", &path, &path]);
         }
         line(&["arg", &path]);

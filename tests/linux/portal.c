@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <time.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -80,6 +81,9 @@ static char *answer(int *kind, int *n) {
     return b;
 }
 
+static volatile int interrupted;
+static void on_int(int s) { (void)s; interrupted = 1; }
+
 int main(int argc, char **argv) {
     struct stat st;
     int kind, n;
@@ -103,7 +107,19 @@ int main(int argc, char **argv) {
     int f = open(argv[1], O_RDWR);
     CHECK(f >= 0 && read(f, b, 60) == 6 && !strcmp(b, "given\n"), "the file given");
     CHECK(write(f, "back\n", 5) == 5 && close(f) == 0, "write it");
+    /* Saved as many programs do: a new file beside it takes its place. */
+    char new[300];
+    snprintf(new, sizeof new, "%s.new", argv[1]);
+    f = open(new, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    CHECK(f >= 0 && write(f, "saved beside\n", 13) == 13 && close(f) == 0 && rename(new, argv[1]) == 0, "save beside it");
+    CHECK(realpath(argv[1], new) && !strcmp(new, argv[1]), "its whole path");
     printf("portal: apart\n");
+    if (argc > 2 && !strcmp(argv[2], "wait")) {
+        signal(SIGINT, on_int);
+        for (int i = 0; i < 100 && !interrupted; i++) nanosleep(&(struct timespec){ 0, 100000000 }, 0);
+        printf("portal: %s\n", interrupted ? "caught ctrl+c" : "no ctrl+c");
+        return 0;
+    }
 
     struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "/run/user/1000/bus" };
     bus = socket(AF_UNIX, SOCK_STREAM, 0);
@@ -126,6 +142,19 @@ int main(int argc, char **argv) {
     CHECK(r && kind == 3, "nobody there");
 
     if (argc > 2) {
+        /* One it takes back: its window goes. */
+        str(body, &nbody, "");
+        str(body, &nbody, "Never mind");
+        u32(body, &nbody, 0);
+        align(body, &nbody, 8);
+        call(desk, path, "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}");
+        r = answer(&kind, &n);
+        CHECK(r && kind == 2 && strstr(r + 4, "/request/"), "a request");
+        char request[200];
+        strcpy(request, r + 4);
+        call(desk, request, "org.freedesktop.portal.Request", "Close", "");
+        r = answer(&kind, &n);
+        CHECK(r && kind == 2, "close it");
         str(body, &nbody, "");
         str(body, &nbody, "http://10.0.2.2:1/");
         u32(body, &nbody, 0);
@@ -160,5 +189,12 @@ int main(int argc, char **argv) {
     /* The other files stay out of sight. */
     CHECK(stat("/jiro/home/other.txt", &st) == -1 && stat("/jiro/system", &st) == -1, "nothing more");
     printf("portal: ok\n");
+    /* What it leaves behind keeps its bus. */
+    fflush(stdout);
+    if (fork()) return 0;
+    sleep(1);
+    call("org.freedesktop.DBus", "/", "org.freedesktop.DBus.Peer", "Ping", "");
+    r = answer(&kind, &n);
+    printf("portal: left behind %d\n", r ? kind : -1);
     return 0;
 }

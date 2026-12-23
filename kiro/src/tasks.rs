@@ -78,8 +78,6 @@ pub struct Wake {
     pub until: Option<u64>,
     /// The task with this id ended (`wait`: the sleeper gets its outcome).
     pub task: Option<u32>,
-    /// The same, but its outcome stays, for a `wait` later.
-    pub over: Option<u32>,
     /// A child of the task in this slot ended (a Linux `wait4`).
     pub child: Option<usize>,
 }
@@ -314,7 +312,6 @@ impl Table {
             }
         }
         let mut collected = false;
-        self.wake_if(|w| w.over == Some(id));
         for t in self.tasks.iter_mut() {
             if matches!(t.state, State::Blocked(w) if w.task == Some(id)) {
                 t.state = State::Ready;
@@ -550,17 +547,6 @@ mod tests {
         assert_eq!(t.wait(p, cid), WaitNow::Done(Outcome::Exited(3)));
         assert_eq!(t.get(c).state, State::Free);
         assert_eq!(t.wait(p, cid), WaitNow::NoSuchTask, "collected once only");
-    }
-
-    #[test]
-    fn who_only_looks_leaves_the_outcome() {
-        let mut t = Table::new();
-        let (p, _) = ready(&mut t, JSH, "parent", false);
-        let (c, cid) = ready(&mut t, p, "child", false);
-        t.block(p, Wake { over: Some(cid), ..Wake::default() });
-        assert_eq!(t.end(c, Outcome::Exited(4)), Ended::Kept);
-        assert_eq!(t.get(p).state, State::Ready);
-        assert_eq!(t.wait(p, cid), WaitNow::Done(Outcome::Exited(4)));
     }
 
     #[test]

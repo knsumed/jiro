@@ -80,6 +80,10 @@ pub fn add(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     if mask & ONLYDIR != 0 && !folder {
         return Err(-ENOTDIR);
     }
+    if !fs::someone_watches() {
+        // A file closed before is not news.
+        io::collect();
+    }
     let wd = t.add(id, &p, mask)?;
     fs::tell_changes(true);
     Ok(wd as i64)

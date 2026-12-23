@@ -241,12 +241,24 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
     load_args(&path, &img, &cwd, &args[..argc], &env[..envc], Some(view))
 }
 
-/// Shows jiro path `path` to the programs task `task` runs, at the same
-/// place: they may change it. Only for who answers on their bus.
-pub fn show(task: u32, path: &Path) -> bool {
-    let Some(v) = sched::slot_of(task).map(sched::linux_of).filter(|at| *at != 0).and_then(|at| signal::lx_at(at).view) else { return false };
+/// Shows `path` too to what the running program runs apart, and answers for.
+pub fn show(path: &Path) -> bool {
+    let me = sched::current_id();
+    let Some(v) = all().find_map(|l| l.view.filter(|v| v.bus == me)) else { return false };
     let folder = process::files().info(path.as_str()).is_ok_and(|i| i.kind == jfs::Kind::Folder);
-    v.bus == sched::current_id() && v.show(path, folder)
+    v.show(path, folder)
+}
+
+/// Is anything left of what task `id` runs apart?
+pub fn answers(id: u32) -> bool {
+    all().any(|l| l.view.is_some_and(|v| v.bus == id))
+}
+
+/// The jiro program that answers for the desktop to the program in `slot`,
+/// if that one is kept apart; else 0.
+pub fn answered_by(slot: usize) -> u32 {
+    let at = sched::linux_of(slot);
+    if at == 0 { 0 } else { signal::lx_at(at).view.map_or(0, |v| v.bus) }
 }
 
 /// Loads the program at `path` (its headers in `img`) in a new address

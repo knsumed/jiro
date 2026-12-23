@@ -107,6 +107,39 @@ impl LateFront {
     }
 }
 
+/// Which window has the keys, and since when. A program kept apart can put a
+/// window over another, or take one away, just before the user presses Enter
+/// or the button: for a moment, that is not for the window which comes up.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Front {
+    win: Option<u32>,
+    /// A program kept apart is behind it (it, or one of its group).
+    apart: bool,
+    since: u64,
+    wary: bool,
+}
+
+/// How long that is.
+const SOON_MS: u64 = 700;
+
+impl Front {
+    pub fn has(&self, win: Option<u32>) -> bool {
+        self.win == win
+    }
+
+    /// `win` has the keys at `now`.
+    pub fn is(&mut self, win: Option<u32>, apart: bool, now: u64) {
+        if !self.has(win) {
+            *self = Front { win, apart, since: now, wary: apart || self.apart };
+        }
+    }
+
+    /// Is what the user does not yet for this window?
+    pub fn too_soon(&self, now: u64) -> bool {
+        self.wary && now - self.since < SOON_MS
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {
     Jyu,

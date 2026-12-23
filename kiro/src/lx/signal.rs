@@ -495,15 +495,35 @@ pub fn reaps_children(slot: usize) -> bool {
 }
 
 /// Ctrl+C for the foreground task `id`: true if it is a Linux program that
-/// catches SIGINT (it got it); false: jsh stops it.
+/// has something to do with SIGINT (it got it); false: jsh stops it. When
+/// it is a jiro program (`flat`), the Linux programs it runs are asked.
 pub fn interrupt(id: u32) -> bool {
     let Some(slot) = sched::slot_of(id) else { return false };
     let at = sched::linux_of(slot);
-    if at == 0 || !lx_at(at).actions[(pend::SIGINT - 1) as usize].catches() {
-        return false;
+    if at != 0 {
+        let wants = wants_interrupt(at);
+        if wants {
+            send(at, None, Info::kernel(pend::SIGINT), true);
+        }
+        return wants;
     }
-    send(at, None, Info::kernel(pend::SIGINT), true);
-    true
+    let mut any = false;
+    sched::each_in_group(id, |slot, _, at| any |= at != 0 && !sched::is_thread(slot) && wants_interrupt(at));
+    if any {
+        sched::each_in_group(id, |slot, _, at| {
+            if at != 0 && !sched::is_thread(slot) {
+                send(at, None, Info::kernel(pend::SIGINT), true);
+            }
+        });
+    }
+    any
+}
+
+/// It catches SIGINT, or blocks it everywhere: it reads it (`signalfd`).
+fn wants_interrupt(at: u64) -> bool {
+    let mut blocked = true;
+    sched::each_thread(at, |t| blocked &= threads()[t].mask & sig::bit(pend::SIGINT) != 0);
+    blocked || lx_at(at).actions[(pend::SIGINT - 1) as usize].catches()
 }
 
 /// SIGWINCH for the Linux programs of `group`.

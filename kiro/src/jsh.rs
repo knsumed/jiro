@@ -1435,18 +1435,20 @@ impl Shell {
     }
 }
 
-/// Finds the program `p` from folder `cwd`: the path as given, with `.jx`
-/// added, then the same in /jiro/system/programs. Its header is checked.
+/// Finds the program `p` from folder `cwd`: a plain name is first one of
+/// /jiro/system/programs, so nothing put in the user's folders passes for a
+/// program of jiro; then the path as given. Each as it is, then with `.jx`
+/// added. Its header is checked.
 pub fn find_program<D: Disk>(cwd: &Path, p: &str, vol: &mut Volume<'_, D>) -> Result<Program, RunError> {
     {
         let mut first_error = None;
         for k in 0..4 {
             let mut t = Text::new();
             let built = match k {
-                0 => t.write_str(p),
-                1 => write!(t, "{}.jx", p),
-                2 if !p.contains('/') => write!(t, "{}/{}", fs::PROGRAMS_FOLDER, p),
-                3 if !p.contains('/') => write!(t, "{}/{}.jx", fs::PROGRAMS_FOLDER, p),
+                0 if !p.contains('/') => write!(t, "{}/{}", fs::PROGRAMS_FOLDER, p),
+                1 if !p.contains('/') => write!(t, "{}/{}.jx", fs::PROGRAMS_FOLDER, p),
+                2 => t.write_str(p),
+                3 => write!(t, "{}.jx", p),
                 _ => continue,
             };
             if built.is_err() {

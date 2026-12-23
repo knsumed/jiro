@@ -8,7 +8,8 @@ use kiro::settings::draw::Buf;
 
 use super::prefs::Frames;
 use crate::console::ProgramOut;
-use crate::{disk, fb, rtc};
+use crate::process;
+use crate::{fb, rtc};
 
 // shortcut: BMP (3 bytes a pixel), until kiro has a deflate encoder for PNG
 pub fn take() {
@@ -34,8 +35,8 @@ fn save(path: &str) -> Result<(), &'static str> {
     let out = file.bytes(n);
     bmp::write(back.pixels(), w, out);
     // The user may have deleted it; if it is there, this does nothing.
-    let _ = disk::files().make_folder(PICTURES);
-    disk::files().write(path, out).map_err(|e| match e {
+    let _ = process::files().make_folder(PICTURES);
+    process::files().create(path, out).map_err(|e| match e {
         jfs::Error::DiskFull => "the disk is full",
         _ => "the disk said no",
     })

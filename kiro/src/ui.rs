@@ -164,6 +164,7 @@ struct Ui {
     text: bool,
     /// Late windows of foreground programs already let in front.
     late_front: desktop::LateFront,
+    front: desktop::Front,
     /// The task `go jifox` started (0: none yet).
     browser: u32,
     /// The cell of jyu's window the button went down on, and what a drag
@@ -262,6 +263,7 @@ pub fn init(
         prefs: prefs::Prefs::new(),
         text: text_only,
         late_front: desktop::LateFront::default(),
+        front: desktop::Front::default(),
         browser: 0,
         pressed: (0, 0),
         chosen: None,
@@ -388,6 +390,7 @@ pub fn poll() {
             act(ui, action);
         }
     }
+    look_front(ui);
     if now >= ui.next_clock {
         ui.next_clock = now + CLOCK_MS;
         let utc = rtc::utc();
@@ -639,9 +642,32 @@ fn choose(ui: &mut Ui, s: Option<Selection>) {
     }
 }
 
+/// Is a program kept apart in the group of `task`?
+fn is_apart(task: u32) -> bool {
+    let mut any = false;
+    if let Some(group) = sched::group_of(task) {
+        sched::each_in_group(group, |slot, _, _| any |= crate::lx::answered_by(slot) != 0);
+    }
+    any
+}
+
+/// Looks which window has the keys: before what the user does goes to it,
+/// and whenever a program changes its windows.
+fn look_front(ui: &mut Ui) {
+    let win = ui.desktop.focused();
+    if ui.front.has(win) {
+        return;
+    }
+    let apart = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).is_some_and(|a| is_apart(a.task));
+    ui.front.is(win, apart, sched::now_ms());
+}
+
 fn act(ui: &mut Ui, action: Action) {
+    look_front(ui);
     match action {
         Action::None => {}
+        // A button pressed as the window came up is not an answer.
+        Action::Click { id, .. } if Some(id) != ui.jyu && !is_wl(ui, id) && ui.front.too_soon(sched::now_ms()) => {}
         Action::Click { id, x, y } | Action::DragTo { id, x, y } if Some(id) == ui.jyu => {
             let cell = |v: i32, size: i32, n: usize| ((v / size).max(0) as usize).min(n - 1);
             let at = (cell(y - PAD_Y, CELL_H, grid().0), cell(x - PAD_X, CELL_W, grid().1));
@@ -809,9 +835,16 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
 /// started; another window of the program with the keys (a dialog); and
 /// once, while jyu has the focus, for the one jsh waits for, or Firefox:
 /// Wine's windows and its come long after they start.
+///
+/// Never one of a program kept apart over the question it asked.
 fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
     let win = ui.desktop.focused();
-    let with = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).and_then(|a| sched::group_of(a.task));
+    let app = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win));
+    let with = app.and_then(|a| sched::group_of(a.task));
+    let apart = sched::slot_of(task).is_some_and(|s| crate::lx::answered_by(s) != 0);
+    if apart && with == sched::group_of(task) && app.is_some_and(|a| !a.wl) {
+        return false;
+    }
     let jyu_focused = win.and_then(|f| ui.desktop.get(f)).is_some_and(|w| w.owner == Owner::Jyu);
     let waited = sched::jsh_foreground_group(task).or(sched::group_of(task).filter(|&g| g == ui.browser));
     sched::started_by_jsh_within(task, FOCUS_MS)
@@ -841,6 +874,7 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     };
     ui.desktop.set_sizable(win);
     ui.apps[slot] = Some(App { task, wl: true, win: Some(win), w, h, pixels, pages, events: event::Queue::default() });
+    look_front(ui);
     Some(win)
 }
 
@@ -854,6 +888,7 @@ pub fn wl_close(win: u32) {
             app.free();
         }
     }
+    look_front(ui);
 }
 
 pub fn wl_retitle(win: u32, title: &str) {
@@ -1171,6 +1206,7 @@ pub fn key(k: Key) -> bool {
     if ui.text {
         return false;
     }
+    look_front(ui);
     let focused = ui.desktop.focused();
     if focused.is_some() && focused == ui.jyu {
         if k != Key::Copy {
@@ -1182,7 +1218,9 @@ pub fn key(k: Key) -> bool {
         }
         return true;
     }
+    let soon = ui.front.too_soon(sched::now_ms());
     match focused.filter(|id| !is_wl(ui, *id)).and_then(|id| app_of_window(ui, id)) {
+        Some(_) if k == Key::Enter && soon => {}
         Some(app) => app.events.push(event::key(k, kiro::keyboard::shift())),
         None if k == Key::CtrlC => return false,
         None => {}

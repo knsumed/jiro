@@ -46,6 +46,15 @@ pub struct Choice {
     pub at: Option<String>,
 }
 
+/// How a request ends, as the portal says it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    Done = 0,
+    /// The user did not want to.
+    Refused = 1,
+    Failed = 2,
+}
+
 /// Where an answer goes: the program, and the request it was given.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Back {
@@ -77,6 +86,9 @@ pub struct Bus {
     waiting: Vec<Back>,
     /// The accent colour of the desktop, 0xRRGGBB.
     pub accent: u32,
+    /// It has the network: GLib then asks the portal how it is, and through
+    /// what to go.
+    pub net: bool,
 }
 
 type Answer = Result<Vec<Val>, (&'static str, String)>;
@@ -264,6 +276,11 @@ impl Bus {
                 }
                 self.bus_call(m)
             }
+            "org.freedesktop.portal.Request" if m.member == "Close" => {
+                let name = self.clients[i].name.clone();
+                self.waiting.retain(|b| b.to != name || b.request != m.path);
+                Ok(vec![])
+            }
             _ if m.path != DESK_PATH => unknown(&m.path),
             _ => {
                 let before = self.asks.len();
@@ -282,6 +299,8 @@ impl Bus {
             "FileChooser" => Some(3),
             "OpenURI" => Some(3),
             "Settings" => Some(2),
+            "NetworkMonitor" if self.net => Some(3),
+            "ProxyResolver" if self.net => Some(1),
             _ => None,
         };
         let v = m.text(0).filter(|_| !bus).and_then(version);
@@ -415,6 +434,13 @@ impl Bus {
                 };
                 self.ask(i, m, |back| Ask::Choose { back, what })
             }
+            // shortcut: always said to be there, until kiro tells flat when a
+            // cable is pulled; what the application tries then fails.
+            ("NetworkMonitor", "GetAvailable" | "CanReach") if self.net => Ok(vec![Val::B(true)]),
+            ("NetworkMonitor", "GetMetered") if self.net => Ok(vec![Val::B(false)]),
+            ("NetworkMonitor", "GetConnectivity") if self.net => Ok(vec![Val::u(4)]),
+            ("NetworkMonitor", "GetStatus") if self.net => Ok(vec![Val::dict(vec![("available", Val::B(true)), ("metered", Val::B(false)), ("connectivity", Val::u(4))])]),
+            ("ProxyResolver", "Lookup") if self.net => Ok(vec![Val::A("s".into(), vec![Val::s("direct://")])]),
             (_, what) => unknown(what),
         }
     }
@@ -436,13 +462,17 @@ impl Bus {
         Ok(vec![Val::S('o', request)])
     }
 
-    /// What the user did: `file` chosen, or done with nothing to give;
-    /// `ok` false: they did not want to.
-    pub fn answer(&mut self, back: &Back, ok: bool, file: Option<&str>) {
+    /// Does the application still want this answer?
+    pub fn waits(&self, back: &Back) -> bool {
+        self.waiting.contains(back)
+    }
+
+    /// What the user did: `file` chosen, or done with nothing to give.
+    pub fn answer(&mut self, back: &Back, end: End, file: Option<&str>) {
         let Some(at) = self.waiting.iter().position(|b| b == back) else { return };
         self.waiting.remove(at);
         let results = file.map(|f| ("uris", Val::A("s".into(), vec![Val::s(&uri(f))])));
-        let body = vec![Val::u(if ok { 0 } else { 1 }), Val::dict(results.into_iter().collect())];
+        let body = vec![Val::u(end as u32), Val::dict(results.into_iter().collect())];
         self.signal(DESK, &back.request, "org.freedesktop.portal.Request", "Response", &back.to, body);
     }
 }
@@ -544,13 +574,13 @@ mod tests {
         assert_eq!(ask(&mut b, 0, m)[0].body, [Val::S('o', request.clone())]);
         let Some(Ask::Choose { back, what }) = b.asks.pop() else { panic!() };
         assert_eq!(what, Choice { title: "Save".into(), save: Some("a.txt".into()), folder: false, at: None });
-        b.answer(&back, true, Some("/jiro/home/é b.txt"));
+        b.answer(&back, End::Done, Some("/jiro/home/é b.txt"));
         let got = heard(&mut b, 0);
         assert_eq!((&*got[0].path, &*got[0].member, &*got[0].to), (&*request, "Response", &*me));
         assert_eq!(got[0].body[0], Val::u(0));
         assert_eq!(got[0].body[1].get("uris"), Some(&Val::A("s".into(), vec![Val::s("file:///jiro/home/%C3%A9%20b.txt")])));
         // Once only.
-        b.answer(&back, false, None);
+        b.answer(&back, End::Refused, None);
         assert!(heard(&mut b, 0).is_empty());
         // Not without end.
         let link = || call(PORTAL, DESK_PATH, "org.freedesktop.portal.OpenURI.OpenURI", vec![Val::s(""), Val::s("https://a.b/"), Val::dict(vec![])]);
@@ -559,6 +589,15 @@ mod tests {
         }
         assert_eq!(ask(&mut b, 0, link())[0].kind, ERROR);
         assert_eq!(b.asks.len(), ASKS);
+        // It does not want to know any more: that one makes room.
+        let Some(Ask::Link { back, .. }) = b.asks.pop() else { panic!() };
+        let close = || call(PORTAL, &back.request, "org.freedesktop.portal.Request.Close", vec![]);
+        joined(&mut b, 1);
+        ask(&mut b, 1, close());
+        assert!(b.waits(&back), "another's");
+        assert_eq!(ask(&mut b, 0, close())[0].kind, RETURN);
+        assert!(!b.waits(&back));
+        assert_eq!(ask(&mut b, 0, link())[0].kind, RETURN);
     }
 
     #[test]
@@ -574,6 +613,19 @@ mod tests {
         assert_eq!(all[0].body[0].get("org.gnome.desktop.interface"), None);
         let one = Val::X('d', 1f64.to_bits());
         assert!(matches!(all[0].body[0].get("org.freedesktop.appearance").unwrap().get("accent-color"), Some(Val::Struct(c)) if c[0] == one));
+    }
+
+    #[test]
+    fn the_network_only_if_it_has_it() {
+        for net in [false, true] {
+            let mut b = Bus { net, ..Bus::default() };
+            joined(&mut b, 0);
+            let m = call(PORTAL, DESK_PATH, "org.freedesktop.portal.ProxyResolver.Lookup", vec![Val::s("https://a.b/")]);
+            let direct = [Val::A("s".into(), vec![Val::s("direct://")])];
+            assert_eq!(ask(&mut b, 0, m)[0].body == direct, net);
+            let m = call(PORTAL, DESK_PATH, "org.freedesktop.portal.NetworkMonitor.GetStatus", vec![]);
+            assert_eq!(ask(&mut b, 0, m)[0].kind == ERROR, !net);
+        }
     }
 
     #[test]

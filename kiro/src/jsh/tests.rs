@@ -424,6 +424,16 @@ fn programs_are_found_from_any_folder() {
     assert_eq!(p.path.as_str(), "/jiro/system/programs/hello.jx");
     let p = find_program(&cwd, "programs/hello", &mut v).ok().unwrap();
     assert_eq!(p.name(), "hello");
+    // One of the same name, put in the user's folder, does not pass for it.
+    let mut hello = vec![0; v.info("/jiro/system/programs/hello.jx").unwrap().size as usize];
+    v.read("/jiro/system/programs/hello.jx", 0, &mut hello).unwrap();
+    for name in ["hello", "hello.jx", "mine.jx"] {
+        v.write(&format!("/jiro/home/{name}"), &hello).unwrap();
+    }
+    let home = Path::from_str(fs::HOME).unwrap();
+    for (name, path) in [("hello", "/jiro/system/programs/hello.jx"), ("./hello", "/jiro/home/hello"), ("mine", "/jiro/home/mine.jx")] {
+        assert_eq!(find_program(&home, name, &mut v).ok().unwrap().path.as_str(), path);
+    }
     assert!(matches!(find_program(&cwd, "about.txt", &mut v), Err(RunError::NotAProgram)));
 }
 

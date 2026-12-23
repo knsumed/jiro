@@ -26,6 +26,8 @@ pub const SOCKET: &str = kiro::linux::abi::WAYLAND_SOCKET;
 pub const RUNTIME_DIR_ENV: &[u8] = b"XDG_RUNTIME_DIR=/jiro/run";
 
 const MAX_CLIENTS: usize = 8;
+/// Of those, an application kept apart may have.
+const APART_CLIENTS: usize = 4;
 /// Frame callbacks are answered at most this often: as often as the
 /// desktop is drawn (`ui`'s FRAME_MS).
 const FRAME_MS: u64 = 20;
@@ -241,6 +243,11 @@ fn load_keymap(symbols: &str) -> Option<(u8, u16, u32)> {
 /// The client's number, `None` if there is no room.
 pub fn connect(sock: u8, gen: u16, task: u32) -> Option<u8> {
     let st = state();
+    let flat = |task| sched::slot_of(task).map_or(0, crate::lx::answered_by);
+    let its = flat(task);
+    if its != 0 && st.conns.iter().filter(|c| c.used && flat(c.task) == its).count() >= APART_CLIENTS {
+        return None;
+    }
     let i = st.conns.iter().position(|c| !c.used)?;
     let frames = process::frames().alloc_contiguous(pages())?;
     // SAFETY: frames just taken, `pages()` of them.

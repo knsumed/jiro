@@ -771,6 +771,26 @@ fn a_window_can_be_retitled_and_resized() {
 }
 
 #[test]
+fn an_answer_is_not_for_a_window_that_just_came_up() {
+    let mut f = Front::default();
+    f.is(Some(1), false, 1000);
+    assert!(!f.too_soon(1000), "programs that are not kept apart");
+    // The application's window, the question over it, and again after the
+    // application covered the question.
+    f.is(Some(2), true, 2000);
+    f.is(Some(3), true, 5000);
+    assert!(f.too_soon(5600) && !f.too_soon(5700));
+    f.is(Some(2), true, 6000);
+    f.is(Some(3), true, 9000);
+    f.is(Some(3), true, 9500);
+    assert!(f.too_soon(9600) && !f.too_soon(9700));
+    // What was below an application's window.
+    f.is(Some(2), true, 10000);
+    f.is(Some(1), false, 11000);
+    assert!(f.too_soon(11100));
+}
+
+#[test]
 fn late_windows_come_in_front_once_and_only_from_jyu() {
     let mut f = LateFront::default();
     assert!(!f.allow(7, false), "another window has the keys");

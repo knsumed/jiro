@@ -48,14 +48,13 @@ pub fn connect(view: &View, sock: u8, gen: u16) -> Result<(), i64> {
 pub enum Next {
     /// So many bytes of this connection; 0: it is over, and its number free.
     Bytes(usize, usize),
-    /// The task named ended.
+    /// Nothing is left of the application.
     Ended,
     Late,
 }
 
-/// What comes next for the running program, until `until`; `child` is a
-/// task it started.
-pub fn next(buf: &mut [u8], until: u64, child: u32) -> Next {
+/// What comes next for the running program, until `until`.
+pub fn next(buf: &mut [u8], until: u64) -> Next {
     static mut LAST: usize = 0;
     let me = sched::current_id();
     loop {
@@ -76,7 +75,7 @@ pub fn next(buf: &mut [u8], until: u64, child: u32) -> Next {
             }
             return Next::Bytes(i, n);
         }
-        if sched::has_ended(child) {
+        if !super::answers(me) {
             return Next::Ended;
         }
         if sched::now_ms() >= until {
@@ -85,7 +84,7 @@ pub fn next(buf: &mut [u8], until: u64, child: u32) -> Next {
         for c in conns().iter().filter(|c| c.task == me) {
             sock::watch(c.sock);
         }
-        sched::block_for(child, until);
+        sched::block(Some(until));
         io::unwatch(sched::current_slot());
     }
 }

@@ -1290,11 +1290,11 @@ open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals" "run kill" "run links" "run notify") pause5 $(keys "run rusty") pause2 \
+BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run ./hello a b" \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify") pause5 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
-  pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
+  pause3 $(keys "run memory hog") pause10 $(keys "run ./hello again" "run attack hole" "run attack tables") pause5 \
   $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
@@ -2147,18 +2147,25 @@ cp build/linux-tests/upper "$apart/runtime/org.jiro.Platform/25.08/$v/files/bin/
 cp build/linux-tests/portal "$apart/app/org.jiro.Portal/$v/files/bin/portal"
 printf '#!/usr/bin/upper\n' > "$apart/app/org.jiro.Hello/$v/files/bin/hello"
 for f in secret other zz; do echo "$f text" > "build/apart-root/jiro/home/$f.txt"; done
-echo given > build/apart-root/jiro/home/given.txt
+echo given > build/apart-root/jiro/home/documents/given.txt
+# Put there by an application that may write in the user's folder: they do
+# not pass for jiro's.
+for f in choose choose.jx flat flat.jx; do cp build/root/jiro/system/programs/hello.jx "build/apart-root/jiro/home/$f"; done
 jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart $(keys "run flat run portal given.txt") pause4 \
-  pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t shot:apart-save ret pause3 \
-  $(keys "cat given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart $(keys "run flat run portal documents/given.txt") pause4 \
+  pgdn pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t pause1 shot:apart-save ret pause3 \
+  $(keys "cat documents/given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
   esc pause2 $(keys "ls /jiro/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link ret pause4 shot:apart-tabi
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
+  $(keys "ls /jiro/flat" "tasks") pause1
 for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: read zz text" "portal: chosen file:///jiro/home/new.txt" \
-  "portal: ok" "back" "saved apart" "THROUGH A SCRIPT" "portal: failed: chosen" "portal: link 0" "app/  data/  runtime/"; do
+  "portal: ok" "saved beside" "saved apart" "portal: left behind 2" "THROUGH A SCRIPT" "portal: failed: chosen" "portal: link 0" "app/  data/  runtime/"; do
   serial_has apart "$line"
 done
-if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+serial_has apart-int "portal: caught ctrl+c"
+if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

@@ -21,6 +21,9 @@ use crate::arch::syscall64::Regs;
 use crate::process::{self, Identity, LoadError, Space};
 use crate::sched::{self, SpawnError};
 
+/// Tasks a program kept apart may have, with its threads: it leaves some to
+/// the others.
+const APART_TASKS: usize = 160;
 const CLONE_VM: u64 = 0x100;
 const CLONE_THREAD: u64 = 0x1_0000;
 const CLONE_SETTLS: u64 = 0x8_0000;
@@ -196,6 +199,9 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
     }
     if flags & CLONE_PARENT_SETTID != 0 {
         user(lx, s.root, ptid, 4, true).ok_or(-EFAULT)?;
+    }
+    if lx.view.is_some() && sched::group_size(sched::current_group()) >= APART_TASKS {
+        return Err(-EAGAIN);
     }
     if flags & CLONE_THREAD == 0 {
         // A new process, even with CLONE_VM (vfork, posix_spawn): a copy.

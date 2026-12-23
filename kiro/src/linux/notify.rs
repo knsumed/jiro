@@ -5,6 +5,7 @@
 //! Not told: a file opened, read, or closed without a change, and changes
 //! of its attributes.
 
+use crate::fs::same_path;
 use super::abi::{EINVAL, ENOSPC};
 use super::opens::moved;
 use crate::fs::Path;
@@ -144,7 +145,7 @@ impl Table {
             return Err(-EINVAL);
         }
         let kept = mask & (ALL | ONESHOT);
-        if let Some(w) = self.watches.iter_mut().find(|w| w.list == id + 1 && w.path == *path) {
+        if let Some(w) = self.watches.iter_mut().find(|w| w.list == id + 1 && same_path(w.path.as_str(), path.as_str())) {
             w.mask = if mask & MASK_ADD != 0 { w.mask | kept } else { kept };
             return Ok(w.wd);
         }
@@ -177,8 +178,8 @@ impl Table {
                 continue;
             }
             let (bits, name) = match w.path.as_str() {
-                p if p == path => (own, ""),
-                p if p == folder => (bits, name),
+                p if same_path(p, path) => (own, ""),
+                p if same_path(p, folder) => (bits, name),
                 _ => continue,
             };
             if w.mask & bits & ALL != 0 {
@@ -193,7 +194,7 @@ impl Table {
     /// The watches of `path` itself end.
     fn gone(&mut self, path: &str) {
         for i in 0..WATCHES {
-            if self.watches[i].list != 0 && self.watches[i].path.as_str() == path {
+            if self.watches[i].list != 0 && same_path(self.watches[i].path.as_str(), path) {
                 self.end(i);
             }
         }
@@ -211,8 +212,10 @@ impl Table {
             }
             Did::Renamed { to, folder } => {
                 // What had the name `to` is gone.
-                self.tell(to, DELETE_SELF, 0, 0);
-                self.gone(to);
+                if !same_path(path, to) {
+                    self.tell(to, DELETE_SELF, 0, 0);
+                    self.gone(to);
+                }
                 self.cookie = self.cookie.wrapping_add(1).max(1);
                 self.tell(path, 0, MOVED_FROM | dir(folder), self.cookie);
                 self.tell(to, 0, MOVED_TO | dir(folder), self.cookie);
@@ -317,6 +320,20 @@ mod tests {
             (dir, MOVED_FROM, ".tmp".to_string()), (dir, MOVED_TO, "x".to_string()),
         ]);
         assert_eq!(t.remove(id, file), Err(-EINVAL));
+    }
+
+    #[test]
+    fn on_a_stick_case_does_not_matter() {
+        let (mut t, id) = (table(), 0);
+        t.open();
+        t.add(id, &Path::from_str("/jiro/usb/usb0/Notes.txt").unwrap(), ALL).unwrap();
+        t.happened("/jiro/usb/usb0/notes.txt", Did::Wrote);
+        assert!(t.waiting(id) > 0);
+        // A new case for its name is not its end.
+        t.happened("/jiro/usb/usb0/Notes.txt", Did::Renamed { to: "/jiro/usb/usb0/NOTES.txt", folder: false });
+        assert!(t.any());
+        t.happened("/jiro/usb/usb0/notes.TXT", Did::Deleted { folder: false });
+        assert!(!t.any());
     }
 
     #[test]

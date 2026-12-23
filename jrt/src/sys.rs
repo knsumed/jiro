@@ -398,9 +398,10 @@ impl Bus {
         Bus { buf: Value::zeroed(16 << 10) }
     }
 
-    /// Waits at most `ms` for something, or for `task` to end.
-    pub fn next(&mut self, task: u32, ms: u32) -> BusEvent<'_> {
-        let r = unsafe { call(BUS_NEXT, self.buf.addr(), (ms as u64) << 32 | task as u64, 0) };
+    /// Waits at most `ms` for something, or for all that is left of the
+    /// application to end.
+    pub fn next(&mut self, ms: u32) -> BusEvent<'_> {
+        let r = unsafe { call(BUS_NEXT, self.buf.addr(), ms as u64, 0) };
         match (r, r as u32 as usize) {
             (FAIL, _) => BusEvent::Late,
             (r, _) if r == FAIL - 1 => BusEvent::Ended,
@@ -426,11 +427,11 @@ impl Default for Bus {
     }
 }
 
-/// Lets the program of `task`, started with a `bus`, see and change the
-/// file or folder at `path`.
-pub fn show(task: u32, path: &str) -> bool {
+/// Lets the application this program runs apart, with a `bus`, see and change
+/// the file or folder at `path`.
+pub fn show(path: &str) -> bool {
     let p = Value::of(path.as_bytes());
-    unsafe { call(SHOW, task as u64, p.addr(), 0) == 0 }
+    unsafe { call(SHOW, p.addr(), 0, 0) == 0 }
 }
 
 /// Did task `task`, which this program started, end? `wait` then does not

@@ -218,12 +218,6 @@ pub fn block(until: Option<u64>) {
     schedule();
 }
 
-/// The same, or until its task `id` ends.
-pub fn block_for(id: u32, until: u64) {
-    table().block(current(), Wake { until: Some(until), over: Some(id), ..Wake::default() });
-    schedule();
-}
-
 /// Did task `id`, which the running one started, end?
 pub fn has_ended(id: u32) -> bool {
     table().find(id).is_none_or(|s| matches!(table().get(s).state, State::Ended(_)))
@@ -270,6 +264,11 @@ pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
             f(slot);
         }
     }
+}
+
+/// How many tasks `group` has, those ended and not waited for too.
+pub fn group_size(group: u32) -> usize {
+    table().used().filter(|(_, t)| t.group == group).count()
 }
 
 /// Each live task of `group`: its slot, id and Linux state (0: none).
@@ -607,6 +606,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     if linux_of(slot) != 0 && !table().get(slot).thread {
         crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
     }
+    let flat = crate::lx::answered_by(slot);
     if let Some(space) = slots()[slot].space.take() {
         // Threads share their program's space: the last one frees it.
         if space.linux == 0 || crate::lx::release(space.linux) {
@@ -622,6 +622,16 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     crate::sound::ended(t.id, outcome);
     crate::netdev::ended(t.id);
     crate::lx::bus::ended(t.id);
+    // What it ran apart does not go on without it; and it waits for all of
+    // that to end.
+    for s in 1..MAX_TASKS {
+        if s != slot && s != current() && live(s) && crate::lx::answered_by(s) == t.id {
+            let _ = finish(s, Outcome::Stopped);
+        }
+    }
+    if let Some(s) = table().find_live(flat).filter(|_| flat != 0) {
+        table().wake(s);
+    }
     crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
     let ended = table().end(slot, outcome);
