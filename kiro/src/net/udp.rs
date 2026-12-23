@@ -1,7 +1,7 @@
 //! UDP for programs: the ports they hold, datagrams that came for those
 //! ports (the kernel takes them with `udp_take` after each frame), and
-//! datagrams waiting for their next hop to go out. One datagram fits one frame: kiro
-//! neither fragments nor reassembles.
+//! datagrams waiting for their next hop to go out. One datagram fits one
+//! frame: kiro neither fragments nor reassembles.
 
 use super::ip::Hop;
 use super::wire;

@@ -590,7 +590,7 @@ impl Stack {
         wire::put(out, at + 24, &[OPT_FROM, 1]);
         wire::put(out, at + 26, &self.mac);
         let (dst, dst_mac) = mac.map_or((about.solicited(), about.solicited().group_mac()), |m| (about, m));
-        let src = self.from(about, now).or(self.six.link()).unwrap_or(Addr::ANY);
+        let src = self.from(about, now).or(self.addrs6().next()).unwrap_or(Addr::ANY);
         wire::put_icmp_hops(out, &Route { src_mac: self.mac, dst_mac, src, dst }, 32, 255)
     }
 

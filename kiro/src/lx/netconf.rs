@@ -1,9 +1,8 @@
 //! The files Linux programs read to find the network, made from what kiro
-//! knows: `/etc/resolv.conf` names the name servers DHCP gave and IPv6's
-//! routers advertise, and
-//! `/etc/hosts` says who localhost is. Each open gets a fresh read-only
-//! copy in memory (a sealed memfd). Everything is in `open`, so that it
-//! can move wherever Linux paths end up.
+//! knows: `/etc/resolv.conf` names the name servers DHCP gave and IPv6
+//! routers advertise, and `/etc/hosts` says who localhost is. Each open
+//! gets a fresh read-only copy in memory (a sealed memfd). Everything is
+//! in `open`, so that it can move wherever Linux paths end up.
 
 use kiro::linux::abi::{EACCES, EMFILE, O_ACCMODE, O_CLOEXEC, O_RDONLY};
 use kiro::linux::fds::Fd;
