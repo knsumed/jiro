@@ -85,7 +85,7 @@ impl Xhci {
     /// As `control`; one the device refuses leaves endpoint 0 halted, one
     /// it does not answer leaves it waiting: this starts it again. Nothing
     /// is asked once the device took too long.
-    fn ask(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
+    pub(super) fn ask(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
         if self.late() {
             return false;
         }

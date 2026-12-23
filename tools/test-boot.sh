@@ -2167,6 +2167,48 @@ done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
+# usb-audio: a USB sound card (QEMU's: class 1, full speed) plugged in while
+# an AC'97 plays: the sound goes to it, its own volume is the volume, and the
+# AC'97 is back once it is out. Then one that is the only card, on a hub.
+rm -f build/usb-audio-usb.wav
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_SOUND=build/usb-audio.wav BOOT_EXTRA="-device qemu-xhci,id=xhci -audiodev wav,id=snd2,path=build/usb-audio-usb.wav" \
+  boot build/jiro.img usb-audio $(keys "run beep 440 500") pause1 \
+  mon:device_add:usb-audio,bus=xhci.0,port=1,audiodev=snd2,id=u1 pause3 $(keys "run beep 660 500") pause1 \
+  $(keys "volume 20" "run beep 550 500") pause1 $(keys "volume 0" "run beep 990 500" "volume 80" "run beep 880 4000") pause1 \
+  mon:device_del:u1 pause4 $(keys "run beep 300 500")
+serial_has usb-audio "sound: AC'97, 48000 Hz"
+serial_has usb-audio "sound: now USB audio"
+serial_has usb-audio "sound: now AC'97"
+for check in "usb-audio.wav 440:400-600 880:2000-4000 300:400-600" "usb-audio-usb.wav 660:400-600 550:400-600 880:300-2500"; do
+  # shellcheck disable=SC2086
+  if python3 tools/check-sound.py build/$check > build/usb-audio.check; then cat build/usb-audio.check
+  else cat build/usb-audio.check; ok=0; fi
+done
+if python3 - <<'PY'
+import sys, wave
+import numpy as np
+w = wave.open("build/usb-audio-usb.wav")
+d = np.abs(np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16)[::2].astype(int))
+loud = np.nonzero(d > 800)[0]
+# The first two sounds: each starts after a silence.
+a, b = loud[0], loud[np.nonzero(np.diff(loud) > 7000)[0][0] + 1]
+one, two = d[a:a + 20000].max(), d[b:b + 20000].max()
+print(f"at 80%: {one}, at 20%: {two}")
+# QEMU's card goes in a straight line from -128 dB to +8: with -1.94 dB and
+# -13.98 dB, a ratio of 1.106.
+sys.exit(0 if 1.09 < one / two < 1.12 else 1)
+PY
+then echo "PASS [usb-audio] its own volume"; else echo "FAIL [usb-audio] its own volume"; ok=0; fi
+rm -f build/usb-audio-usb.wav
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_EXTRA="-device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=1 -device usb-kbd,bus=xhci.0,port=1.1 -audiodev wav,id=snd2,path=build/usb-audio-usb.wav -device usb-audio,bus=xhci.0,port=1.2,audiodev=snd2" \
+  boot build/jiro.img usb-audio-only $(keys "run beep 440 3000") pause2
+serial_has usb-audio-only "sound: USB audio, 48000 Hz"
+if python3 tools/check-sound.py build/usb-audio-usb.wav 440:2900-3100 > build/usb-audio.check; then cat build/usb-audio.check
+else cat build/usb-audio.check; ok=0; fi
+if grep -q "kiro panic" build/usb-audio.serial build/usb-audio-only.serial; then echo "FAIL [usb-audio] unexpected panic"; ok=0; fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

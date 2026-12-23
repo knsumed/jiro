@@ -1,7 +1,7 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks (mass
 //! storage, `kiro::usb::msc`), up to 64 KiB at a time through pages of
-//! their own; and one network device (`net`). Keyboards, mice and hubs plugged in after boot, into the
+//! their own; one network device (`net`) and one sound card (`audio`). Keyboards, mice and hubs plugged in after boot, into the
 //! PC's own ports or a hub's, are taken when the timer sees the port
 //! change (a hub says so on its status change endpoint), and let go of
 //! when unplugged (their slot and pages given back); so are USB disks
@@ -25,6 +25,7 @@ use kiro::usb::ring::{self, Events, Ring, Trb};
 use crate::arch::{irq, outb};
 use crate::{mmio, pci, sched};
 
+pub mod audio;
 pub mod net;
 
 const MAX_DEVICES: usize = 8;
@@ -53,6 +54,9 @@ const SLOW_POLLS: u32 = 1000;
 const SLOW_MAX: u32 = 8;
 const BAD_PROBES_MAX: u32 = 2;
 const TYPE_DISABLE_SLOT: u32 = 10;
+/// Events the controller has room for.
+const EVENT_PAGES: u64 = 4;
+const EVENTS: usize = EVENT_PAGES as usize * ring::LEN;
 /// Root ports whose failures are counted (others get no back-off).
 const MAX_PORTS: usize = 64;
 /// How long kiro waits for the controller or a device, at boot and for
@@ -168,6 +172,7 @@ struct Xhci {
     disks: [Option<Disk>; MAX_DISKS],
     hubs: [Option<Hub>; MAX_HUBS],
     net: Option<net::Net>,
+    audio: Option<audio::Audio>,
     /// `total` when the network device was first asked something.
     net_from: u64,
     /// A hub said some of its ports changed.
@@ -345,13 +350,16 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     let commands = unsafe { Ring::new(cmd as *mut Trb, cmd) };
     wr64(op + 0x18, cmd | 1);
 
-    let ev = page(frames)?;
+    // 128 ms of a high-speed sound card's microphone. A segment is in one
+    // 64 KiB: pages for twice as much less one have it.
+    let ev = frames.alloc_contiguous(2 * EVENT_PAGES - 1)?.next_multiple_of(EVENT_PAGES * PAGE);
+    unsafe { core::ptr::write_bytes(ev as *mut u8, 0, (EVENT_PAGES * PAGE) as usize) };
     let erst = page(frames)?;
     unsafe {
         write_volatile(erst as *mut u64, ev);
-        write_volatile((erst + 8) as *mut u32, ring::LEN as u32);
+        write_volatile((erst + 8) as *mut u32, EVENTS as u32);
     }
-    let events = unsafe { Events::new(ev as *const Trb, ev) };
+    let events = unsafe { Events::new(ev as *const Trb, ev, EVENTS) };
     wr(ir + 8, 1);
     wr64(ir + 0x18, events.dequeue());
     wr64(ir + 0x10, erst);
@@ -375,6 +383,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
         net: None,
+        audio: None,
         net_from: 0,
         hub_event: false,
         running: false,
@@ -846,6 +855,9 @@ impl Xhci {
         if self.net.as_ref().is_some_and(|n| n.slot == slot) {
             self.net = None;
         }
+        if self.audio.as_ref().is_some_and(|a| a.slot == slot) {
+            self.audio = None;
+        }
         let done = self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24)).is_some();
         // A slot the controller still has keeps its context where it was.
         if done {
@@ -974,6 +986,9 @@ impl Xhci {
         let mut lan = usb::net::find(desc);
         let known = hub::interface(desc);
         if lan.is_none() && known.is_none() {
+            if let Some(f) = self.find_audio(&mut ep0, slot, buf, speed) {
+                return self.audio(frames, at, slot, f, input, ep0, buf);
+            }
             lan = self.find_net(&mut ep0, slot, buf);
         }
         // One that is also something else is that if there is a network
@@ -1310,6 +1325,10 @@ impl Xhci {
         }
         if let Some(n) = self.net.as_mut().filter(|n| n.slot == t.slot()) {
             n.handle(t);
+            return false;
+        }
+        if let Some(a) = self.audio.as_mut().filter(|a| a.slot == t.slot()) {
+            a.handle(self.db, t, now);
             return false;
         }
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {

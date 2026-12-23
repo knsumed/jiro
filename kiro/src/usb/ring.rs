@@ -11,6 +11,7 @@ pub const TYPE_NORMAL: u32 = 1;
 pub const TYPE_SETUP: u32 = 2;
 pub const TYPE_DATA: u32 = 3;
 pub const TYPE_STATUS: u32 = 4;
+pub const TYPE_ISOCH: u32 = 5;
 pub const TYPE_LINK: u32 = 6;
 pub const TYPE_ENABLE_SLOT: u32 = 9;
 pub const TYPE_ADDRESS_DEVICE: u32 = 11;
@@ -125,19 +126,20 @@ pub fn transfer(bufs: &[u64], len: u32, mps: u32) -> impl Iterator<Item = Trb> +
     })
 }
 
-/// The event ring: one segment of `LEN` TRBs the controller writes.
+/// The event ring: one segment of `len` TRBs the controller writes.
 pub struct Events {
     base: *const Trb,
     phys: u64,
+    len: usize,
     index: usize,
     cycle: bool,
 }
 
 impl Events {
     /// # Safety
-    /// `base` holds `LEN` zeroed TRBs for as long as the ring is used.
-    pub unsafe fn new(base: *const Trb, phys: u64) -> Events {
-        Events { base, phys, index: 0, cycle: true }
+    /// `base` holds `len` zeroed TRBs for as long as the ring is used.
+    pub unsafe fn new(base: *const Trb, phys: u64, len: usize) -> Events {
+        Events { base, phys, len, index: 0, cycle: true }
     }
 
     /// The next event, if the controller wrote one.
@@ -147,7 +149,7 @@ impl Events {
             return None;
         }
         self.index += 1;
-        if self.index == LEN {
+        if self.index == self.len {
             self.index = 0;
             self.cycle = !self.cycle;
         }
@@ -213,7 +215,7 @@ mod tests {
     #[test]
     fn events_are_read_while_the_cycle_matches() {
         let mut mem = vec![Trb::default(); LEN];
-        let mut e = unsafe { Events::new(mem.as_ptr(), 0x2000) };
+        let mut e = unsafe { Events::new(mem.as_ptr(), 0x2000, LEN) };
         assert_eq!(e.next(), None);
         mem[0] = Trb::new(TYPE_COMMAND_DONE, 0, 1 << 24, 1 | 3 << 24);
         let t = e.next().unwrap();
