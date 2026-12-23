@@ -1464,10 +1464,6 @@ impl UsbDisk {
         NAMES[self.index]
     }
 
-    pub fn index(&self) -> usize {
-        self.index
-    }
-
     /// Whether `other` is this very disk (not one plugged in in its place).
     pub fn same(&self, other: &UsbDisk) -> bool {
         self.index == other.index && self.gen == other.gen

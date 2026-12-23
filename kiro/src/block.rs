@@ -48,6 +48,14 @@ impl Blk {
         matches!(self, Blk::Usb(_))
     }
 
+    /// Whether `other` is this very disk.
+    pub fn same(&self, other: &Blk) -> bool {
+        match (self, other) {
+            (Blk::Usb(a), Blk::Usb(b)) => a.same(b),
+            _ => self.name() == other.name(),
+        }
+    }
+
     /// Its name in the logs and the settings.
     pub fn name(&self) -> &'static str {
         match self {
@@ -114,6 +122,13 @@ pub fn targets() -> &'static [Option<Blk>] {
     // SAFETY: filled once by `detect`, at boot, then only read.
     let f = unsafe { &*addr_of_mut!(FOUND) };
     &f.targets[..f.n_targets]
+}
+
+/// The disks there were at boot.
+pub fn found() -> &'static [Option<Blk>] {
+    // SAFETY: as `targets`.
+    let f = unsafe { &*addr_of_mut!(FOUND) };
+    &f.disks[..f.n]
 }
 
 /// The disks, the first time looked for, in order: NVMe, SATA, ATA.

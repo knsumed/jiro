@@ -6,8 +6,11 @@ in sectors (u32).
   sparse.py pack IMAGE OUT          an image, kept sparse
   sparse.py unpack SPARSE IMAGE     back to a whole image
   sparse.py disk mbr|gpt PART OUT   a disk holding PART at sector 2048, with
-                                    an MBR (type 0x0E, 0x07 for exFAT) or a GPT (Microsoft
-                                    basic data) partition table
+                                    an MBR (type 0x0E, 0x07 for exFAT and NTFS) or a GPT
+                                    (Microsoft basic data) partition table
+  sparse.py logical PART IMAGE      a whole image of a disk holding PART in
+                                    an MBR's logical partition, after a small
+                                    empty one
 """
 import struct
 import sys
@@ -43,7 +46,7 @@ def unpack(path, out):
 def mbr(part):
     count = len(part) // SECTOR
     disk = bytearray((START + count) * SECTOR)
-    kind = 0x07 if part[3:11] == b"EXFAT   " else 0x0E
+    kind = 0x07 if part[3:11] in (b"EXFAT   ", b"NTFS    ") else 0x0E
     e = struct.pack("<B3sB3sII", 0, b"\0\0\0", kind, b"\0\0\0", START, count)
     disk[446:462] = e
     disk[510:512] = b"\x55\xaa"
@@ -71,6 +74,29 @@ def gpt(part):
     return disk
 
 
+def table(*entries):
+    s = b"".join(struct.pack("<B3sB3sII", 0, b"\0\0\0", kind, b"\0\0\0", start, n) for kind, start, n in entries)
+    return bytes(446) + s.ljust(64, b"\0") + b"\x55\xaa"
+
+
+def logical(part, out):
+    count = len(part) // SECTOR
+    with open(out, "wb") as f:
+        f.truncate((3 * START + count) * SECTOR)
+        # The extended partition from START on: a table for each logical one.
+        for lba, s in [
+            (0, table((0x05, START, 2 * START + count))),
+            (START, table((0x83, 64, 64), (0x05, START, START + count))),
+            (2 * START, table((0x07, START, count))),
+        ]:
+            f.seek(lba * SECTOR)
+            f.write(s)
+        for at in range(0, len(part), 65536):
+            if any(part[at:at + 65536]):
+                f.seek(3 * START * SECTOR + at)
+                f.write(part[at:at + 65536])
+
+
 def main():
     a = sys.argv[1:]
     if a[:1] == ["pack"]:
@@ -80,6 +106,8 @@ def main():
     elif a[:1] == ["disk"] and a[1] in ("mbr", "gpt"):
         part = open(a[2], "rb").read()
         pack(mbr(part) if a[1] == "mbr" else gpt(part), a[3])
+    elif a[:1] == ["logical"]:
+        logical(open(a[1], "rb").read(), a[2])
     else:
         sys.exit(__doc__)
 
