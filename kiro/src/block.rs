@@ -48,6 +48,14 @@ impl Blk {
         matches!(self, Blk::Usb(_))
     }
 
+    /// Whether `other` is this very disk.
+    pub fn same(&self, other: &Blk) -> bool {
+        match (self, other) {
+            (Blk::Usb(a), Blk::Usb(b)) => a.same(b),
+            _ => self.name() == other.name(),
+        }
+    }
+
     /// Its name in the logs and the settings.
     pub fn name(&self) -> &'static str {
         match self {

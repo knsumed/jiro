@@ -205,7 +205,7 @@ impl<S: Sectors> Exfat<S> {
             return Err((disk, Error::Io));
         }
         let mine = |s: &[u8; SECTOR]| &s[3..11] == b"EXFAT   ";
-        let found = super::find(&mut disk, &s, mine(&s), &[0x07]).and_then(|(start, count)| {
+        let found = super::find(&mut disk, mine(&s), &[0x07]).and_then(|(start, count)| {
             disk.read(start, &mut s).map_err(|_| Error::Io)?;
             if !mine(&s) || s[510] != 0x55 || s[511] != 0xAA || s[108] != 9 || s[109] > 16 || s[110] != 1 {
                 return Err(Error::NotFat);

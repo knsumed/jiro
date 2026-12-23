@@ -11,6 +11,8 @@ mod tests;
 mod exfat;
 mod write;
 
+use crate::parts;
+
 pub use exfat::Exfat;
 pub use write::{date_time, Change};
 
@@ -54,6 +56,8 @@ pub enum Error {
     IntoItself,
     /// A write past the end of the file (`put`).
     Outside,
+    /// kiro only reads this file system.
+    ReadOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -179,62 +183,26 @@ impl Layout {
 const MBR_FAT: [u8; 5] = [0x04, 0x06, 0x0B, 0x0C, 0x0E];
 /// GPT's Microsoft basic data partition, as stored.
 const BASIC_DATA: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
-/// GPT entries looked at.
-const GPT_ENTRIES: u32 = 128;
 
 /// Where the file system is on the disk: (first sector, sectors). `whole`:
-/// `s0`, the first sector, is its own; `types`: its MBR partition types.
-fn find<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR], whole: bool, types: &[u8]) -> Result<(u32, u32), Error> {
-    let count = disk.count();
+/// the first sector is its own; `types`: its MBR partition types.
+fn find<S: Sectors>(disk: &mut S, whole: bool, types: &[u8]) -> Result<(u32, u32), Error> {
     if whole {
-        return Ok((0, count));
+        return Ok((0, disk.count()));
     }
-    if s0[510] != 0x55 || s0[511] != 0xAA {
-        return Err(Error::NotFat);
-    }
-    let inside = |start: u64, n: u64| start > 0 && n > 0 && start + n <= count as u64;
-    for i in 0..4 {
-        let e = &s0[446 + 16 * i..462 + 16 * i];
-        let (start, n) = (u32_at(e, 8), u32_at(e, 12));
-        if e[4] == 0xEE {
-            return gpt(disk);
+    let mut found = None;
+    parts::each(disk, &mut |p| {
+        let ours = match p.kind {
+            parts::Kind::Mbr(t) => types.contains(&t),
+            parts::Kind::Gpt(t) => t == BASIC_DATA,
+        };
+        if ours {
+            found = Some((p.start, p.sectors));
         }
-        if types.contains(&e[4]) && inside(start as u64, n as u64) {
-            return Ok((start, n));
-        }
-    }
-    Err(Error::NotFat)
-}
-
-fn gpt<S: Sectors>(disk: &mut S) -> Result<(u32, u32), Error> {
-    let count = disk.count() as u64;
-    let mut s = [0; SECTOR];
-    disk.read(1, &mut s).map_err(|_| Error::Io)?;
-    if &s[..8] != b"EFI PART" {
-        return Err(Error::NotFat);
-    }
-    let at = u32_at(&s, 72) as u64 | (u32_at(&s, 76) as u64) << 32;
-    let (n, size) = (u32_at(&s, 80), u32_at(&s, 84));
-    if !(128..=SECTOR as u32).contains(&size) || !size.is_power_of_two() || at < 2 || at >= count {
-        return Err(Error::NotFat);
-    }
-    let per = SECTOR as u32 / size;
-    for i in 0..n.min(GPT_ENTRIES) {
-        if i % per == 0 {
-            let lba = at + (i / per) as u64;
-            if lba >= count {
-                break;
-            }
-            disk.read(lba as u32, &mut s).map_err(|_| Error::Io)?;
-        }
-        let e = &s[((i % per) * size) as usize..];
-        let first = u32_at(e, 32) as u64 | (u32_at(e, 36) as u64) << 32;
-        let last = u32_at(e, 40) as u64 | (u32_at(e, 44) as u64) << 32;
-        if e[..16] == BASIC_DATA && first > 0 && last >= first && last < count {
-            return Ok((first as u32, (last - first + 1) as u32));
-        }
-    }
-    Err(Error::NotFat)
+        !ours
+    })
+    .map_err(|_| Error::Io)?;
+    found.ok_or(Error::NotFat)
 }
 
 /// A folder's 32-byte entry, as read.
@@ -395,7 +363,7 @@ impl<S: Sectors> Fat<S> {
             return Err((disk, Error::Io));
         }
         let count = disk.count();
-        let found = find(&mut disk, &s0, layout(&s0, 0, count).is_ok(), &MBR_FAT).and_then(|(start, n)| {
+        let found = find(&mut disk, layout(&s0, 0, count).is_ok(), &MBR_FAT).and_then(|(start, n)| {
             let mut s = [0; SECTOR];
             disk.read(start, &mut s).map_err(|_| Error::Io)?;
             layout(&s, start, n)
