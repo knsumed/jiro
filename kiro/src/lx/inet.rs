@@ -449,7 +449,7 @@ fn wait(id: u8, until: Option<u64>) -> Result<(), i64> {
 }
 
 /// When a call that waits gives up: its timeout from now, if it has one.
-fn deadline(ms: u64) -> Option<u64> {
+pub(super) fn deadline(ms: u64) -> Option<u64> {
     (ms != 0).then(|| sched::now_ms().saturating_add(ms))
 }
 
@@ -1168,7 +1168,7 @@ fn int_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u32, i64> {
 }
 
 /// Reads a `timeval` option value, in ms.
-fn time_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u64, i64> {
+pub(super) fn time_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u64, i64> {
     if len < 16 {
         return Err(-EINVAL);
     }

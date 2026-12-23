@@ -20,6 +20,7 @@ use kiro::tasks::Slots;
 
 use super::io::{Seen, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLRDHUP};
 use super::mem::user;
+use super::inet::{deadline, time_opt};
 use super::{bus, Lx, IO_MAX};
 use crate::{compositor, process, sched};
 
@@ -115,6 +116,8 @@ struct Sock {
     nback: usize,
     /// Task slots waiting for it to change.
     waiters: Slots,
+    /// Most ms a call waits to receive and to send (0: no limit).
+    limits: [u64; 2],
     /// The Linux process id of who made it (for `SO_PEERCRED`).
     pid: u32,
     /// `SOCK_STREAM`, `SOCK_DGRAM` or `SOCK_SEQPACKET`.
@@ -144,6 +147,7 @@ const EMPTY: Sock = Sock {
     backlog: [(0, 0); BACKLOG],
     nback: 0,
     waiters: Slots::EMPTY,
+    limits: [0; 2],
     pid: 0,
     ty: 0,
     bounds: [0; QUEUE],
@@ -474,6 +478,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
     if flags & !(SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 {
         return Err(-EINVAL);
     }
+    let until = deadline(get(id, gen)?.limits[0]);
     loop {
         let s = get(id, gen)?;
         if s.state != State::Listening {
@@ -495,7 +500,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id)?;
+        wait(id, until)?;
     }
 }
 
@@ -513,14 +518,20 @@ fn put_family(lx: &mut Lx, root: u64, addr: u64, alen: u64) -> Result<(), i64> {
     Ok(())
 }
 
+/// Err(EAGAIN): the time a call waits is over.
+fn late(until: Option<u64>) -> Result<(), i64> {
+    if until.is_some_and(|t| sched::now_ms() >= t) { Err(-EAGAIN) } else { Ok(()) }
+}
+
 /// Err(EINTR): a signal came first.
-fn wait(id: u8) -> Result<(), i64> {
+fn wait(id: u8, until: Option<u64>) -> Result<(), i64> {
     if super::signal::interrupted() {
         return Err(-kiro::linux::abi::EINTR);
     }
+    late(until)?;
     let me = sched::current_slot();
     socks()[id as usize].waiters.add(me);
-    sched::block(None);
+    sched::block(until);
     socks()[id as usize].waiters.remove(me);
     Ok(())
 }
@@ -660,6 +671,7 @@ fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64
     if total > RING {
         return Err(-EMSGSIZE);
     }
+    let until = deadline(get(id, gen)?.limits[1]);
     loop {
         let s = get(id, gen)?;
         if s.state != State::Connected {
@@ -704,9 +716,10 @@ fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64
         if super::signal::interrupted() {
             return Err(-EINTR);
         }
+        late(until)?;
         let me = sched::current_slot();
         o.waiters.add(me);
-        sched::block(None);
+        sched::block(until);
         if let Ok(o) = get(p, pg) {
             o.waiters.remove(me);
         }
@@ -723,6 +736,7 @@ fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64
 fn recv_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, flags: u64, files: Option<&mut ([Fd; QUEUE], usize)>) -> Result<(i64, bool), i64> {
     let (id, gen, nonblock) = of(lx, fd)?;
     let nonblock = nonblock || flags & MSG_DONTWAIT != 0;
+    let until = deadline(get(id, gen)?.limits[0]);
     loop {
         let s = get(id, gen)?;
         if s.state != State::Connected {
@@ -782,7 +796,7 @@ fn recv_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, flags: u64, files: Opti
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id)?;
+        wait(id, until)?;
     }
 }
 
@@ -793,6 +807,7 @@ fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags:
     let len = len.min(IO_MAX) as usize;
     let files = travellers(lx, fds)?;
     let files = &files[..fds.len()];
+    let until = deadline(get(id, gen)?.limits[1]);
     let mut done = 0;
     loop {
         let s = get(id, gen)?;
@@ -842,9 +857,12 @@ fn send(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, fds: &[i32], flags:
                 if super::signal::interrupted() {
                     return if done > 0 { Ok(done as i64) } else { Err(-EINTR) };
                 }
+                if let Err(e) = late(until) {
+                    return if done > 0 { Ok(done as i64) } else { Err(e) };
+                }
                 let me = sched::current_slot();
                 get(p, pg)?.waiters.add(me);
-                sched::block(None);
+                sched::block(until);
                 if let Ok(o) = get(p, pg) {
                     o.waiters.remove(me);
                 }
@@ -866,6 +884,7 @@ fn recv(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, flags: u64, files: 
     let (id, gen, nonblock) = of(lx, fd)?;
     let nonblock = nonblock || flags & MSG_DONTWAIT != 0;
     let len = len.min(IO_MAX) as usize;
+    let until = deadline(get(id, gen)?.limits[0]);
     loop {
         let s = get(id, gen)?;
         if s.state != State::Connected {
@@ -916,7 +935,7 @@ fn recv(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, flags: u64, files: 
         if nonblock {
             return Err(-EAGAIN);
         }
-        wait(id)?;
+        wait(id, until)?;
     }
 }
 
@@ -1172,33 +1191,55 @@ pub fn name(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, peer: bool) -
     Ok(0)
 }
 
+/// `setsockopt`: the time limits; the others change nothing here.
+pub fn setsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let (id, gen, _) = of(lx, a[0] as i64)?;
+    match (a[1], a[2]) {
+        (SOL_SOCKET, 20) => get(id, gen)?.limits[0] = time_opt(lx, root, a[3], a[4])?,
+        (SOL_SOCKET, 21) => get(id, gen)?.limits[1] = time_opt(lx, root, a[3], a[4])?,
+        (SOL_SOCKET, _) => {}
+        _ => return Err(-EOPNOTSUPP),
+    }
+    Ok(0)
+}
+
 /// `getsockopt`: the few options programs ask.
 pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, a[0] as i64)?;
     let s = get(id, gen)?;
     if a[1] != SOL_SOCKET {
-        return Err(-ENOPROTOOPT);
+        return Err(-EOPNOTSUPP);
     }
-    let mut v = [0u8; 12];
-    let size = match a[2] {
+    let mut v = [0u8; 16];
+    let int = |x: u32| [x, 0, 0, 0];
+    let (words, size) = match a[2] {
         // SO_TYPE, SO_ERROR, SO_SNDBUF, SO_RCVBUF, SO_ACCEPTCONN
-        3 => { v[..4].copy_from_slice(&(s.ty as u32).to_le_bytes()); 4 }
-        4 => 4,
-        7 | 8 => { v[..4].copy_from_slice(&(RING as u32).to_le_bytes()); 4 }
-        30 => { v[..4].copy_from_slice(&((s.state == State::Listening) as u32).to_le_bytes()); 4 }
+        3 => (int(s.ty as u32), 4),
+        4 => (int(0), 4),
+        7 | 8 => (int(RING as u32), 4),
+        30 => (int((s.state == State::Listening) as u32), 4),
+        // SO_PROTOCOL, SO_DOMAIN
+        38 => (int(0), 4),
+        39 => (int(AF_UNIX as u32), 4),
+        // SO_RCVTIMEO, SO_SNDTIMEO: a `timeval`
+        n @ (20 | 21) => {
+            let ms = s.limits[n as usize - 20];
+            let sec = ms / 1000;
+            ([sec as u32, (sec >> 32) as u32, (ms % 1000) as u32 * 1000, 0], 16)
+        }
         // SO_PEERCRED: the peer's process (the compositor is kiro: 0).
         17 => {
             let pid = match s.peer {
                 Peer::Sock(p, pg) => get(p, pg).map_or(0, |o| o.pid),
                 _ => 0,
             };
-            v[..4].copy_from_slice(&pid.to_le_bytes());
-            v[4..8].copy_from_slice(&abi::UID.to_le_bytes());
-            v[8..12].copy_from_slice(&abi::UID.to_le_bytes());
-            12
+            ([pid, abi::UID, abi::UID, 0], 12)
         }
         _ => return Err(-ENOPROTOOPT),
     };
+    for (b, w) in v.chunks_mut(4).zip(words) {
+        b.copy_from_slice(&w.to_le_bytes());
+    }
     let l = user(lx, root, a[4], 4, true).ok_or(-EFAULT)?;
     let have = (u32::from_le_bytes(l[..4].try_into().unwrap()) as usize).min(size);
     l.copy_from_slice(&(have as u32).to_le_bytes());

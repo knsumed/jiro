@@ -17,8 +17,9 @@ use super::Lx;
 use crate::{process, sched};
 
 const MAX: usize = 64;
-/// As many as a frame holds.
-const ENTRIES: usize = PAGE as usize / size_of::<Entry>();
+/// Frames of a list, and as many entries as they hold.
+const FRAMES: u64 = 2;
+const ENTRIES: usize = (FRAMES * PAGE) as usize / size_of::<Entry>();
 const CLOEXEC: u64 = 0o2000000;
 const ADD: u64 = 1;
 const DEL: u64 = 2;
@@ -32,8 +33,11 @@ const DEPTH: u32 = 2;
 
 #[derive(Clone, Copy)]
 struct Entry {
-    /// -1: free.
+    /// -1: free. The number it was added under, and what it names: the
+    /// list may be shared (fork) with a program that closed its own copy,
+    /// or where the number means something else.
     fd: i32,
+    file: Fd,
     events: u32,
     data: u64,
     /// Edge-triggered: what was ready when last looked at, and
@@ -44,7 +48,7 @@ struct Entry {
 
 #[derive(Clone, Copy)]
 struct Ep {
-    /// The frame its entries are in (0: free).
+    /// The frames its entries are in (0: free).
     list: u64,
     gen: u16,
     /// Tasks waiting on the list: an entry added or armed again while
@@ -52,12 +56,12 @@ struct Ep {
     waiters: Slots,
 }
 
-const FREE: Entry = Entry { fd: -1, events: 0, data: 0, last: 0, stamp: 0 };
+const FREE: Entry = Entry { fd: -1, file: Fd::Free, events: 0, data: 0, last: 0, stamp: 0 };
 static mut EPS: [Ep; MAX] = [Ep { list: 0, gen: 0, waiters: Slots::EMPTY }; MAX];
 
 impl Ep {
     fn list(&mut self) -> &'static mut [Entry; ENTRIES] {
-        // SAFETY: a frame of its own, filled in `create`, while it is used.
+        // SAFETY: frames of its own, filled in `create`, while it is used.
         unsafe { &mut *(self.list as *mut [Entry; ENTRIES]) }
     }
 }
@@ -82,8 +86,8 @@ pub fn create(lx: &mut Lx, flags: u64) -> Result<i64, i64> {
     let id = eps().iter().position(|e| e.list == 0).ok_or(-EMFILE)?;
     let e = &mut eps()[id];
     let gen = e.gen.wrapping_add(1);
-    *e = Ep { list: process::frames().alloc().ok_or(-ENOMEM)?, gen, waiters: Slots::EMPTY };
-    // SAFETY: its frame, just taken: nothing in it is read before.
+    *e = Ep { list: process::frames().alloc_contiguous(FRAMES).ok_or(-ENOMEM)?, gen, waiters: Slots::EMPTY };
+    // SAFETY: its frames, just taken: nothing in it is read before.
     unsafe { (e.list as *mut Entry).cast::<[Entry; ENTRIES]>().write([FREE; ENTRIES]) };
     lx.fds.open(Fd::Epoll { id: id as u8, gen }, flags & CLOEXEC != 0).ok_or_else(|| {
         io::collect();
@@ -112,7 +116,7 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
         if (tid, tg) == (id, gen) {
             return Err(-EINVAL);
         }
-        if get(tid, tg).is_some_and(|t| t.list().iter().any(|x| x.fd >= 0 && matches!(lx.fds.get(x.fd as i64), Some(Fd::Epoll { .. })))) {
+        if get(tid, tg).is_some_and(|t| t.list().iter().any(|x| matches!(x.file, Fd::Epoll { .. }))) {
             return Err(-ELOOP);
         }
     }
@@ -127,17 +131,17 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
     };
     let e = get(id, gen).ok_or(-EBADF)?;
     let list = e.list();
-    let at = list.iter().position(|x| x.fd == fd as i32);
+    let at = list.iter().position(|x| x.fd == fd as i32 && x.file.same(&target));
     match (op, at) {
         (ADD, Some(_)) => Err(-EEXIST),
         (ADD, None) => {
             let free = list.iter().position(|x| x.fd < 0).ok_or(-ENOSPC)?;
-            list[free] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
+            list[free] = Entry { fd: fd as i32, file: target, events, data, last: 0, stamp: 0 };
             wake(e);
             Ok(0)
         }
         (MOD, Some(i)) => {
-            list[i] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
+            list[i] = Entry { fd: fd as i32, file: target, events, data, last: 0, stamp: 0 };
             wake(e);
             Ok(0)
         }
@@ -166,8 +170,17 @@ pub fn ended(slot: usize) {
     }
 }
 
-/// File `fd` of `lx` closed: its lists forget it (a later file with the
-/// same number is not the one they watched).
+/// What entry `x` watches, as `lx` has it now if it does. `None`: nobody
+/// has it open any more.
+fn file(lx: &mut Lx, x: &Entry) -> Option<Fd> {
+    match lx.fds.get(x.fd as i64) {
+        Some(f) if f.same(&x.file) => Some(*f),
+        _ => io::held(&x.file).then_some(x.file),
+    }
+}
+
+/// `lx` closed its file `fd`: its lists forget it if nobody else has it
+/// (a later file with the same number is not the one they watched).
 pub fn forget(lx: &mut Lx, fd: i64) {
     // Each list once (a program may hold many copies of one: dup), and
     // only live ones: at most MAX.
@@ -183,7 +196,7 @@ pub fn forget(lx: &mut Lx, fd: i64) {
     }
     for &(id, gen) in &lists[..n] {
         if let Some(e) = get(id, gen) {
-            for x in e.list().iter_mut().filter(|x| x.fd == fd as i32) {
+            for x in e.list().iter_mut().filter(|x| x.fd == fd as i32 && !io::held(&x.file)) {
                 *x = FREE;
             }
         }
@@ -201,7 +214,10 @@ fn ready(lx: &mut Lx, id: u8, gen: u16, depth: u32, look: bool, mut f: impl FnMu
         if x.fd < 0 || x.events & !(ONESHOT | EDGE) == 0 {
             continue;
         }
-        let Some(file) = lx.fds.get(x.fd as i64).copied() else { continue };
+        let Some(file) = file(lx, &x) else {
+            list[i] = FREE;
+            continue;
+        };
         let r = io::of(lx, &file, depth + 1) as u16 as u32 & (x.events | ERR_HUP);
         if x.events & EDGE != 0 {
             let news = r & !x.last != 0 || (r != 0 && x.stamp != io::changes());
@@ -239,7 +255,7 @@ pub fn watch(lx: &mut Lx, id: u8, gen: u16, depth: u32) {
     e.waiters.add(sched::current_slot());
     let list = e.list();
     for x in list.iter().filter(|x| x.fd >= 0) {
-        if let Some(f) = lx.fds.get(x.fd as i64).copied() {
+        if let Some(f) = file(lx, x) {
             io::watch(lx, &f, depth + 1);
         }
     }
@@ -252,7 +268,7 @@ pub fn deadline(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> Option<u64> {
     let list = get(id, gen)?.list();
     let mut at = None;
     for x in list.iter().filter(|x| x.fd >= 0) {
-        if let Some(f) = lx.fds.get(x.fd as i64).copied() {
+        if let Some(f) = file(lx, x) {
             at = io::earlier(at, io::deadline(lx, &f, depth + 1));
         }
     }
@@ -306,7 +322,7 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
 pub fn sweep(seen: &Seen) {
     for (id, e) in eps().iter_mut().enumerate() {
         if e.list != 0 && !seen.ep(id) {
-            process::frames().free(core::mem::take(&mut e.list));
+            process::frames().free_contiguous(core::mem::take(&mut e.list), FRAMES);
         }
     }
 }

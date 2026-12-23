@@ -7,6 +7,11 @@ pub const PAGE: u64 = 4096;
 /// Where kiro sees the memory past its identity map (kernel half, 2 MiB
 /// pages): `PHYS_BASE + address`.
 pub const PHYS_BASE: u64 = 0xFFFF_8000_0000_0000;
+/// Addresses kiro leaves out of its identity map, where Linux and Windows
+/// programs that can't be moved expect to be (0x400000 on): each program
+/// has its own pages there. The memory that lies there goes to programs,
+/// as the memory past the identity map does. Whole 2 MiB, in the first GiB.
+pub const WINDOW: core::ops::Range<u64> = 0x40_0000..0x400_0000;
 
 /// One entry of the BIOS (E820) memory map, as jiro-boot stores it.
 #[repr(C)]

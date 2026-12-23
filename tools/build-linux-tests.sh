@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Linux test programs of tests/linux into OUT (default
 # build/linux-tests): C with musl-gcc -static-pie, and a Rust one with std.
-# "fixed" is a build jiro refuses; "dynamic", "dl" and libgreet.so are
+# "fixed" is linked at 0x400000, "low" where kiro is; "dynamic", "dl" and libgreet.so are
 # linked against musl's libc.so (jiro has it in /jiro/linux/lib).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,6 +11,7 @@ for src in tests/linux/*.c; do
   musl-gcc -static-pie -O2 -Wall -o "$out/$(basename "$src" .c)" "$src"
 done
 musl-gcc -static -no-pie -O2 -o "$out/fixed" tests/linux/hello.c
+musl-gcc -static -no-pie -O2 -Wl,-Ttext-segment=0x100000 -o "$out/low" tests/linux/hello.c
 musl-gcc -O2 -o "$out/dynamic" tests/linux/hello.c
 musl-gcc -O2 -fPIC -shared -o "$out/libgreet.so" tests/linux/dynamic/greet.c
 musl-gcc -O2 -Wall -o "$out/dl" tests/linux/dynamic/dl.c

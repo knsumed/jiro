@@ -49,9 +49,9 @@ fn a_short_map_is_not_cut() {
     assert_eq!(regions(&map, &mut out), 64);
 }
 
-/// Free memory below 636 KiB and from 1 MiB to 64 MiB.
+/// Free memory below 636 KiB and from 1 MiB to 72 MiB.
 fn free_map() -> [Descriptor; 3] {
-    [d(7, 0, 0x9F), d(6, 0x9F000, 0x61), d(7, 0x100000, 0x3F00)]
+    [d(7, 0, 0x9F), d(6, 0x9F000, 0x61), d(7, 0x100000, 0x4700)]
 }
 
 #[test]
@@ -59,13 +59,14 @@ fn kiro_memory_must_be_free() {
     let map = free_map();
     assert!(kiro_memory_free(&map, &[(0x7000_0000, 0x10000)]));
     assert!(!kiro_memory_free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
-    assert!(!kiro_memory_free(&map, &[(0x400000, 0x1000)]), "a buffer where kiro goes");
-    assert!(kiro_memory_free(&map, &[(KIRO_END, 0x1000)]), "just past kiro");
-    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), d(7, 0x100000, 0x3F00)], &[]), "firmware memory");
-    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(7, 0x100000, 0x3F00)], &[]), "a hole");
-    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x100), d(0, 0x200000, 0x10), d(7, 0x210000, 0x3000)], &[]), "firmware memory at 2 MiB");
-    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x300)], &[]), "not enough above 1 MiB");
-    assert!(kiro_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, 0x100000, 0x400)], &[]));
+    assert!(!kiro_memory_free(&map, &[(0x3F0000, 0x1000)]), "a buffer where kiro goes");
+    assert!(kiro_memory_free(&map, &[(KIRO_END, 0x1000), (BSS_END, 0x1000)]), "just past kiro");
+    assert!(!kiro_memory_free(&map, &[(BSS_END - 0x1000, 0x2000)]), "a buffer where its zeroed data goes");
+    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), d(7, 0x100000, 0x4700)], &[]), "firmware memory");
+    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(7, 0x100000, 0x4700)], &[]), "a hole");
+    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x100), d(0, 0x200000, 0x10), d(7, 0x210000, 0x5000)], &[]), "firmware memory at 2 MiB");
+    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x3F00)], &[]), "not enough above 1 MiB");
+    assert!(kiro_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, 0x100000, 0x300), d(7, BSS, 0x400)], &[]));
 }
 
 #[test]

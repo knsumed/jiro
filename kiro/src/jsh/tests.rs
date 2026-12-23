@@ -440,8 +440,12 @@ fn programs_are_found_from_any_folder() {
 #[test]
 fn linux_programs_are_found_and_checked() {
     let mut v = volume();
-    // An ELF header for x86_64, linked at a fixed address (ET_EXEC).
-    let mut elf = vec![0u8; 64];
+    // An ELF header for x86_64, linked where kiro is (ET_EXEC), its one load
+    // at 1 MiB.
+    let mut elf = vec![0u8; 120];
+    for (at, v) in [(32, 64), (54, 56), (56, 1), (64, 1), (80, 0x10_0000), (96, 120), (104, 120)] {
+        elf[at..at + 4].copy_from_slice(&u32::to_le_bytes(v));
+    }
     elf[..6].copy_from_slice(b"\x7fELF\x02\x01");
     elf[16] = 2;
     elf[18] = 62;
@@ -451,7 +455,7 @@ fn linux_programs_are_found_and_checked() {
     assert_eq!(e, crate::linux::elf::ElfError::FixedAddress);
     let mut s = Sh::new();
     s.vol.write("/jiro/home/fixed", &elf).unwrap();
-    assert_eq!(s.run("run fixed").1, "run: fixed: this program wants a fixed address (build it with -static-pie)\n");
+    assert_eq!(s.run("run fixed").1, "run: fixed: this program wants a fixed address jiro does not have (build it with -static-pie)\n");
 }
 
 #[test]

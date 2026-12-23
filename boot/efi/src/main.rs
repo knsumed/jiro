@@ -386,6 +386,9 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Err(MISSING) => (0, 0),
         Err(e) => return l.fail(e),
     };
+    if files.1 != 0 && files.0 < BSS_END {
+        return l.fail("not enough memory for DISK.IMG"); // kiro sees it only past there
+    }
     serial("screen ");
     serial_num(w as u64);
     serial("x");
@@ -422,7 +425,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
             return l.fail("cannot read the memory map");
         }
         if tries == 0 && !kiro_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
-            return l.fail("the memory kiro needs (below 524 KiB, and 1 to 5 MiB) is in use by the firmware");
+            return l.fail("the memory kiro needs (below 524 KiB, 1 to 4 MiB and 64 to 68 MiB) is in use by the firmware");
         }
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
             break size;

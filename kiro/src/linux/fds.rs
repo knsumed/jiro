@@ -45,6 +45,24 @@ pub enum Fd {
 }
 
 impl Fd {
+    /// Are they the same open file (two programs', or two numbers')?
+    pub fn same(&self, other: &Fd) -> bool {
+        use Fd::*;
+        match (self, other) {
+            (Pipe { id, gen, write, .. }, Pipe { id: i, gen: g, write: w, .. }) => (id, gen, write) == (i, g, w),
+            (Sock { id, gen, .. }, Sock { id: i, gen: g, .. })
+            | (Inet { id, gen, .. }, Inet { id: i, gen: g, .. })
+            | (Mem { id, gen, .. }, Mem { id: i, gen: g, .. })
+            | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
+            | (Timer { id, gen, .. }, Timer { id: i, gen: g, .. })
+            | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. }) => (id, gen) == (i, g),
+            (Pid { id, .. }, Pid { id: i, .. }) => id == i,
+            // One is told from another by nothing here.
+            (Signals { .. }, Signals { .. }) => true,
+            _ => self == other,
+        }
+    }
+
     /// May this file travel to another program over a socket? Unix sockets
     /// and epoll lists may not: a socket holding itself would never go
     /// away. IPv4 sockets carry no files, so they may.

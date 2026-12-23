@@ -12,7 +12,7 @@ use core::ptr::addr_of_mut;
 use kiro::fs::{self, Path};
 use kiro::jsh::{self, Program};
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::paging::{PageTables, PhysMem, PRESENT, USER, WRITABLE};
+use kiro::memory::paging::{PageTables, PhysMem, HUGE_PAGE, PRESENT, USER, WRITABLE};
 use kiro::memory::PAGE;
 use kiro::net::Error as NetError;
 use kiro::tasks::Outcome;
@@ -109,8 +109,8 @@ pub trait Files {
 struct Kernel {
     frames: FrameAllocator,
     root: u64,
-    /// PDPT[0] of the kernel's tables, shared by every program.
-    shared: u64,
+    /// The page directory of kiro's first GiB: every program has a copy.
+    directory: u64,
 }
 
 /// Physical memory through the identity map.
@@ -153,11 +153,17 @@ pub enum LoadError {
 }
 
 /// Hands kiro's memory to the program loader. Call once, after paging is on.
-pub fn init(frames: FrameAllocator, tables: PageTables) {
+pub fn init(mut frames: FrameAllocator, mut tables: PageTables) {
     let root = tables.root();
+    // Page tables for all that kiro may map later (`mmio`, `fb`): programs
+    // see it through these, not through their copy of the directory.
+    for virt in (crate::mmio::MMIO_VIRT..kiro::linux::USER_LOW).step_by(HUGE_PAGE as usize) {
+        tables.map(&mut Identity, &mut frames, virt, 0, 0).expect("no frame for page tables");
+        tables.unmap_entry(&mut Identity, virt);
+    }
     let pdpt = Identity.table(root)[0] & ADDR_MASK;
-    let shared = Identity.table(pdpt)[0];
-    unsafe { *addr_of_mut!(KERNEL) = Some(Kernel { frames, root, shared }) };
+    let directory = Identity.table(pdpt)[0] & ADDR_MASK;
+    unsafe { *addr_of_mut!(KERNEL) = Some(Kernel { frames, root, directory }) };
 }
 
 fn kernel() -> &'static mut Kernel {
@@ -367,7 +373,7 @@ pub(crate) fn zeroed_frame() -> Option<u64> {
 
 /// Maps one fresh zeroed user page at `virt` in the space at `root`.
 fn map_zeroed(root: u64, virt: u64) -> bool {
-    let Some(frame) = zeroed_frame() else { return false };
+    let Some(frame) = user_frame() else { return false };
     let fa = frames();
     if PageTables::from_root(root).map(&mut Identity, fa, virt, frame, USER | WRITABLE).is_err() {
         fa.free(frame);
@@ -435,16 +441,19 @@ pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
     }
 }
 
-/// New page tables for a program: its own PML4 and PDPT, with kiro's
-/// first GiB (pages only kiro may use) shared.
+/// New page tables for a program: its own down to the directory of the first
+/// GiB, which holds kiro's page tables (pages only kiro may use) but for
+/// `memory::WINDOW`, the program's.
 pub fn new_root() -> Option<u64> {
-    let root = zeroed_frame()?;
-    let Some(pdpt) = zeroed_frame() else {
-        frames().free(root);
+    let fa = frames();
+    if fa.free_count() < 3 {
         return None;
-    };
+    }
+    let (root, pdpt, directory) = (zeroed_frame()?, zeroed_frame()?, fa.alloc()?);
+    let kiro = *Identity.table(kernel().directory);
+    *Identity.table(directory) = kiro;
     Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
-    Identity.table(pdpt)[0] = kernel().shared;
+    Identity.table(pdpt)[0] = directory | PRESENT | WRITABLE | USER;
     // kiro's view of high memory (no USER right).
     let half = kiro::memory::paging::KERNEL_HALF;
     Identity.table(root)[half] = Identity.table(kernel().root)[half];

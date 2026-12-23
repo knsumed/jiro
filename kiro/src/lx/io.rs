@@ -175,6 +175,11 @@ pub fn collect() {
     inet::wake_all();
 }
 
+/// Does a program have `f` open, or a socket carry it?
+pub fn held(f: &Fd) -> bool {
+    super::all().any(|lx| lx.fds.all().any(|(o, _)| o.same(f))) || sock::carries(|o| o.same(f))
+}
+
 /// Is `f` still the object it named (not freed, its id not taken again)?
 pub fn alive(f: &Fd) -> bool {
     match *f {

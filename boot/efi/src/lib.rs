@@ -9,10 +9,13 @@ pub mod kumi;
 pub const BOOT_INFO: u64 = 0x5000;
 pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "JIRO"
 pub const MAX_REGIONS: usize = 64;
-/// kiro, loaded and entered here (as by the BIOS stage 2). Its code, data
-/// and zeroed data take [KIRO, KIRO_END) (kiro/linker.ld).
+/// kiro, loaded and entered here (as by the BIOS stage 2). Its code and
+/// data take [KIRO, KIRO_END), its zeroed data [BSS, BSS_END)
+/// (kiro/linker.ld).
 pub const KIRO: u64 = 0x10_0000;
-pub const KIRO_END: u64 = 0x50_0000;
+pub const KIRO_END: u64 = 0x40_0000;
+pub const BSS: u64 = 0x400_0000;
+pub const BSS_END: u64 = 0x440_0000;
 /// The largest KIRO.BIN.
 pub const KIRO_MAX: u64 = 3 * 1024 * 1024;
 /// Page tables kiro starts with: PML4, PDPT, PD.
@@ -113,11 +116,11 @@ fn merge(map: &[Descriptor], out: &mut [Region; MAX_REGIONS], mut n: usize, keep
     (n, false)
 }
 
-/// True if [LOW_START, LOW_END) and [KIRO, KIRO_END) are all memory kiro
-/// may use, and none of it is in `taken` (start, length): the loader's own
-/// code, stack and buffers.
+/// True if [LOW_START, LOW_END), [KIRO, KIRO_END) and [BSS, BSS_END) are
+/// all memory kiro may use, and none of it is in `taken` (start, length): the
+/// loader's own code, stack and buffers.
 pub fn kiro_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
-    free(map, taken, LOW_START, LOW_END) && free(map, taken, KIRO, KIRO_END)
+    free(map, taken, LOW_START, LOW_END) && free(map, taken, KIRO, KIRO_END) && free(map, taken, BSS, BSS_END)
 }
 
 fn free(map: &[Descriptor], taken: &[(u64, u64)], start: u64, end: u64) -> bool {

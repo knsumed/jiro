@@ -6,7 +6,7 @@ use kiro::linux::abi::{EACCES, EBADF, EEXIST, EFAULT, EINVAL, ENODEV, ENOMEM, EP
 use kiro::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use kiro::linux::fds::Fd;
 use kiro::linux::vma::{Kind, Vma, VmaError};
-use kiro::linux::{page_down, page_up, BRK_MAX, MAX_PAGES, MMAP_END, PAGE, USER_LOW};
+use kiro::linux::{in_user, page_down, page_up, BRK_MAX, MAX_PAGES, MMAP_END, PAGE};
 use kiro::memory::paging::{PageTables, BORROWED, USER, WRITABLE};
 use kiro::tasks::Outcome;
 
@@ -361,14 +361,6 @@ pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
     want
 }
 
-/// The end of the program's half: Linux's (47 bits, less a page).
-const USER_TOP: u64 = 0x7FFF_FFFF_F000;
-
-/// Is `[addr, addr + len)` somewhere a program may put memory?
-fn in_user(addr: u64, len: u64) -> bool {
-    addr >= USER_LOW && addr.checked_add(len).is_some_and(|e| e <= USER_TOP)
-}
-
 fn vma_err(e: VmaError) -> i64 {
     match e {
         VmaError::Bad => -EINVAL,
@@ -472,7 +464,11 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         unmap(lx, root, addr, len)?;
         addr
     } else {
-        lx.vmas.free_range(len).ok_or(-ENOMEM)?
+        // Where it would like it, if that is free.
+        let hint = page_down(addr);
+        let top = if lx.compat { 1 << 32 } else { MMAP_END };
+        let free = || in_user(hint, len) && hint + len <= top && lx.vmas.all().iter().all(|v| v.end <= hint || v.start >= hint + len);
+        if hint != 0 && free() { hint } else { lx.vmas.free_range(len).ok_or(-ENOMEM)? }
     };
     let kind = match (shared, private_mem, file) {
         (Some((mem, gen, ro)), _, _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },

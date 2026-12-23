@@ -45,7 +45,7 @@ use kiro::linux::fds::Fds;
 use kiro::linux::stack::*;
 use kiro::linux::view::View;
 use kiro::linux::vma::{Kind, Vmas};
-use kiro::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP};
+use kiro::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP, USER_LOW};
 use kiro::tasks::MAX_TASKS;
 
 use crate::arch::syscall64::Regs;
@@ -364,8 +364,9 @@ pub fn loader(path: &str, img: &Image, cwd: &Path, view: Option<&View>) -> Optio
     let n = process::files().read(p.as_str(), 0, &mut head)?;
     let base = if img.bits32 { INTERP32_BASE } else { INTERP_BASE };
     let lib = elf::parse_at(&head[..n], size as u64, base).ok()?;
-    // The same kind as the program, and (i386) below its stack.
-    let fits = lib.bits32 == img.bits32 && (!img.bits32 || lib.end <= INTERP32_END);
+    // The same kind as the program, one that can be moved, and (i386) below
+    // its stack.
+    let fits = lib.entry >= base && lib.bits32 == img.bits32 && (!img.bits32 || lib.end <= INTERP32_END);
     (lib.interp.is_none() && fits).then_some((p, lib))
 }
 
@@ -396,7 +397,8 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
             page += PAGE;
         }
     }
-    lx.brk_start = page_up(img.end).ok_or(LoadError::ReadError)?;
+    // `brk` has little room in the window: programs there have it above.
+    lx.brk_start = page_up(img.end).ok_or(LoadError::ReadError)?.max(USER_LOW);
     lx.brk = lx.brk_start;
 
     // The stack: its top pages now, for the start stack; the rest when used.
@@ -667,11 +669,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::GETSOCKNAME => result(sock::name(lx, root, a[0] as i64, a[1], a[2], false)),
         nr::GETPEERNAME => result(sock::name(lx, root, a[0] as i64, a[1], a[2], true)),
         nr::GETSOCKOPT => result(sock::getsockopt(lx, root, a)),
-        nr::SETSOCKOPT => match lx.fds.get(a[0] as i64) {
-            Some(kiro::linux::fds::Fd::Sock { .. }) => 0,
-            Some(_) => -abi::ENOTSOCK,
-            None => -abi::EBADF,
-        },
+        nr::SETSOCKOPT => result(sock::setsockopt(lx, root, a)),
 
         nr::EPOLL_CREATE => if a[0] as i32 <= 0 { -abi::EINVAL } else { result(epoll::create(lx, 0)) },
         nr::EPOLL_CREATE1 => result(epoll::create(lx, a[0])),

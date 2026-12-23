@@ -7,7 +7,7 @@ use core::ptr::addr_of_mut;
 
 use jfs::{Disk, Error, Table, Volume, SECTOR};
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::{inside, MemRegion, IMAGE, PAGE};
+use kiro::memory::{inside, MemRegion, IMAGE, PAGE, WINDOW};
 
 use crate::block::Blk;
 use kiro::sectors::{slots_for, Cache, Set, MIN_SLOTS};
@@ -350,9 +350,9 @@ pub fn files() -> &'static mut Files {
 
 /// Mounts the image `files` (address, length) from jiro-boot, or else
 /// the first of `disks` with jfs, or makes a RAM disk with the standard
-/// folders; and the disk mounted. The image must
-/// end below `limit` (where kiro's map ends) and lie inside one region the
-/// map marks as the boot image.
+/// folders; and the disk mounted. The image must lie where kiro sees it
+/// (past the programs' `WINDOW`, and below `limit`, where kiro's map ends)
+/// and inside one region the map marks as the boot image.
 pub fn mount(
     frames: &mut FrameAllocator,
     files: Option<(u64, u64)>,
@@ -361,7 +361,7 @@ pub fn mount(
     limit: u64,
 ) -> (&'static mut Files, Mounted, Option<Blk>) {
     if let Some((base, len)) = files {
-        let fits = base != 0
+        let fits = base >= WINDOW.end
             && base % SECTOR as u64 == 0
             && base.checked_add(len).is_some_and(|end| end <= limit)
             && inside(map, IMAGE, base, len);

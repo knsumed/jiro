@@ -83,7 +83,7 @@ fn elf_i386_programs_are_read() {
     assert_eq!(img.loads()[1].prot, PROT_READ | PROT_EXEC);
     assert_eq!(img.interp, Some((0x300, 0x14)));
     assert!(!elf::parse(&header(3, None), SIZE).unwrap().bits32);
-    assert_eq!(elf::parse(&header32(2, 3), SIZE), Err(ElfError::FixedAddress));
+    assert_eq!(elf::parse(&header32(2, 3), SIZE), Err(ElfError::FixedAddress), "at address 0");
     assert_eq!(elf::parse(&header32(3, 62), SIZE), Err(ElfError::NotX86_64), "a 32-bit x86_64 header");
     assert_eq!(elf::parse(&header32(3, 40), SIZE), Err(ElfError::NotX86_64), "ARM");
     assert_eq!(elf::parse(&header32(3, 3)[..51], SIZE), Err(ElfError::NotElf));
@@ -189,6 +189,8 @@ fn linux_programs_write_only_their_places() {
     assert!(abi::linux_may_write("/jiro/linux/tmp/a"));
     assert!(abi::linux_may_write("/jiro/linux/var/lib/x"));
     assert!(abi::linux_may_write("/jiro/home/a"));
+    assert!(abi::linux_may_write("/jiro/linux/dev/shm/sem.a"));
+    assert!(!abi::linux_may_write("/jiro/linux/dev/shm") && !abi::linux_may_write("/jiro/linux/dev/a"));
     assert!(!abi::linux_may_write("/jiro/linux/tmp"), "not the folder itself");
     assert!(!abi::linux_may_write("/jiro/linux"));
     assert!(!abi::linux_may_write("/jiro/linux/usr/lib/libxul.so"));
@@ -280,6 +282,16 @@ fn open_files_go_with_their_last_descriptor() {
 }
 
 #[test]
+fn paths_that_leave_their_folder() {
+    for p in ["", "a", "a/..", "a/../b", "./a//b/../..", "...", "..a/b"] {
+        assert!(!abi::climbs(p.as_bytes()), "{p}");
+    }
+    for p in ["..", "../a", "a/../..", "a/../../a", ".//..", "a/b/../../../a/b"] {
+        assert!(abi::climbs(p.as_bytes()), "{p}");
+    }
+}
+
+#[test]
 fn renamed_paths_follow() {
     let p = |s: &str| Path::from_str(s).unwrap();
     let moved = |path, from, to| opens::moved(&p(path), &p(from), &p(to)).map(|p| p.as_str().to_string());
@@ -289,6 +301,19 @@ fn renamed_paths_follow() {
     assert_eq!(moved("/a", "/a/b", "/d"), None);
     let long = format!("/{}", "x".repeat(crate::fs::MAX_PATH - 2));
     assert_eq!(moved("/a/b", "/a", &long), None, "too long");
+}
+
+#[test]
+fn the_same_open_file() {
+    let read = Fd::Pipe { id: 1, gen: 2, write: false, nonblock: false };
+    assert!(read.same(&Fd::Pipe { id: 1, gen: 2, write: false, nonblock: true }));
+    assert!(!read.same(&Fd::Pipe { id: 1, gen: 2, write: true, nonblock: false }), "its other end");
+    assert!(!read.same(&Fd::Pipe { id: 1, gen: 3, write: false, nonblock: false }), "a later pipe");
+    let sock = Fd::Sock { id: 1, gen: 2, nonblock: false };
+    assert!(sock.same(&Fd::Sock { id: 1, gen: 2, nonblock: true }));
+    assert!(!sock.same(&Fd::Inet { id: 1, gen: 2, nonblock: false }));
+    assert!(Fd::File { open: 4 }.same(&Fd::File { open: 4 }) && !Fd::File { open: 4 }.same(&Fd::Dir { open: 4 }));
+    assert!(!read.same(&Fd::Free));
 }
 
 #[test]
@@ -359,6 +384,35 @@ fn fds_close_on_exec() {
     assert!(f.get(p).is_none());
     assert_eq!(f.get(q), Some(&mut Fd::Null));
     assert_eq!(f.all().count(), 4);
+}
+
+/// A program linked at its address goes there, if that is not kiro's.
+#[test]
+fn elf_at_a_fixed_address() {
+    let at = |base: u64| {
+        let mut b = header(2, None);
+        let moved = |b: &mut [u8], at: usize| {
+            let v = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()).wrapping_add(base);
+            b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        };
+        moved(&mut b, 24);
+        for i in 0..u16::from_le_bytes([b[56], b[57]]) as usize {
+            moved(&mut b, 64 + i * 56 + 16);
+        }
+        elf::parse(&b, SIZE)
+    };
+    for base in [0x40_0000, 0x200_0000, USER_LOW, 0x7000_0000_0000] {
+        let img = at(base).unwrap();
+        assert_eq!((img.entry, img.loads()[0].vaddr), (base + 0x1040, base));
+        assert!(img.end > base && img.end < base + 0x10000);
+    }
+    for base in [0, 0x10_0000, 0x3F_F000, 0x3FF_F000, 0x400_0000, USER_LOW - PAGE] {
+        assert_eq!(at(base), Err(ElfError::FixedAddress), "{base:#x}");
+    }
+    for base in [MMAP_BASE, 1 << 63, u64::MAX - 0x2000] {
+        assert_eq!(at(base), Err(ElfError::Bad), "{base:#x}");
+    }
+    assert!(in_user(0x40_0000, 0x3C0_0000) && !in_user(0x40_0000, 0x3C0_1000) && !in_user(0x200_0000, u64::MAX));
 }
 
 #[test]
@@ -526,6 +580,16 @@ fn vmas_add_split_and_find() {
     }
     assert_eq!(w.add(MMAP_BASE + 0x1000_0000, 0x1000, RW, Kind::Anon), Err(VmaError::Full));
     assert_eq!(w.remove(MMAP_BASE + 0x1000 * 4 + 0x0, 0x1000, |_, _| {}), Ok(()));
+}
+
+/// An area `mremap` moved shows the same part of what it maps.
+#[test]
+fn moved_areas_show_the_same() {
+    let k = Kind::Shared { mem: 3, gen: 9, base: 0x7000_0000, ro: false };
+    let by = 0x5000u64.wrapping_sub(0x7000_1000);
+    assert_eq!(k.moved(by).futex_key(1, 0x5010), k.futex_key(1, 0x7000_1010));
+    assert_eq!(k.moved(by).moved(by.wrapping_neg()), k);
+    assert_eq!(Kind::Anon.moved(by), Kind::Anon);
 }
 
 #[test]

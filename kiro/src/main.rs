@@ -39,16 +39,13 @@ use core::fmt::Write;
 
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::paging::{PageTables, WRITABLE};
-use kiro::memory::{MemRegion, PAGE, USABLE};
+use kiro::memory::{MemRegion, PAGE, USABLE, WINDOW};
 use kiro::bootinfo::Start;
 use kiro::screen::{Screen, HEIGHT, WIDTH};
 
 const VGA: *mut u16 = 0xB8000 as *mut u16;
 const BOOT_MAGIC: u32 = 0x4A49524F; // "JIRO"
 const MAX_REGIONS: usize = 64;
-/// Frames below 5 MiB hold kiro (at 1 MiB, see linker.ld), its first
-/// stack, the boot tables and VGA.
-const FRAME_FLOOR: u64 = 0x50_0000;
 /// kiro maps at most the first 944 MiB of physical memory; above are the
 /// device registers (`mmio`, 16 MiB) and the framebuffer (`fb`, 64 MiB).
 const MAP_LIMIT: u64 = mmio::MMIO_VIRT;
@@ -83,6 +80,13 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let start = core::ptr::addr_of_mut!(__bss_start);
         let end = core::ptr::addr_of_mut!(__bss_end);
         core::ptr::write_bytes(start, 0, end as usize - start as usize);
+        // Without memory there, nothing below works.
+        if !memory_map(boot_info).iter().any(|r| r.kind == USABLE && r.base.saturating_add(r.len) > end as u64) {
+            let _ = screen().write_str("jiro needs 96 MiB of memory");
+            loop {
+                core::arch::asm!("cli", "hlt");
+            }
+        }
     }
     serial::init();
     arch::gdt::init();
@@ -110,7 +114,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let regions = memory_map(boot_info);
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
-    let mut frames = FrameAllocator::new(regions, FRAME_FLOOR, MAP_LIMIT);
+    // Below its zeroed data are kiro (at 1 MiB, see linker.ld), its first
+    // stack, the boot tables, VGA and the programs' `WINDOW`.
+    let floor = (&raw const __bss_end as u64).next_multiple_of(PAGE);
+    let mut frames = FrameAllocator::new(regions, floor, MAP_LIMIT);
 
     let mut mem = process::Identity;
     let mut tables = PageTables::new(&mut mem, &mut frames).expect("no frame for page tables");
@@ -118,19 +125,23 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     // Page 0 stays unmapped so that null pointer accesses fault.
     let mut page = PAGE;
     while page < limit {
+        if page == WINDOW.start {
+            page = WINDOW.end;
+        }
         tables
             .map(&mut mem, &mut frames, page, page, WRITABLE)
             .expect("cannot map memory");
         page += PAGE;
     }
-    // Memory past the identity map: programs' pages, which kiro reaches
+    // Memory outside the identity map: programs' pages, which kiro reaches
     // through 2 MiB pages at PHYS_BASE.
     const HUGE: u64 = kiro::memory::paging::HUGE_PAGE;
     let mut high = [MemRegion { base: 0, len: 0, kind: 0, attrs: 0 }; 64];
     let mut n = 0;
-    for r in regions.iter().filter(|r| r.kind == USABLE) {
-        let start = r.base.max(limit).div_ceil(HUGE) * HUGE;
-        let end = r.base.saturating_add(r.len) / HUGE * HUGE;
+    let usable_in = |w: core::ops::Range<u64>| regions.iter().filter(|r| r.kind == USABLE).map(move |r| (r, w.clone()));
+    for (r, w) in usable_in(WINDOW).chain(usable_in(limit..u64::MAX)) {
+        let start = r.base.max(w.start).div_ceil(HUGE) * HUGE;
+        let end = r.base.saturating_add(r.len).min(w.end) / HUGE * HUGE;
         if start >= end || n == high.len() {
             continue;
         }
@@ -150,7 +161,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
             n += 1;
         }
     }
-    frames.set_high(FrameAllocator::new(&high[..n], limit, u64::MAX), kiro::memory::PHYS_BASE);
+    frames.set_high(FrameAllocator::new(&high[..n], 0, u64::MAX), kiro::memory::PHYS_BASE, (WINDOW.end, limit));
     unsafe { arch::load_cr3(tables.root()) };
     // One byte per frame counts the programs sharing it (`fork`).
     let counts = frames.max_phys().div_ceil(PAGE);

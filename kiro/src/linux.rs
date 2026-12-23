@@ -7,6 +7,8 @@
 //! screen. This module holds the pure pieces, tested on the host; the
 //! loader, the system calls and the faults are in `lx.rs` (kiro binary).
 
+use crate::memory::WINDOW;
+
 pub mod abi;
 pub mod attrs;
 pub mod elf;
@@ -27,8 +29,11 @@ pub mod vma;
 mod tests;
 
 pub const PAGE: u64 = 4096;
-/// The lowest address a program may use: kiro keeps the first GiB.
+/// Where a program's memory starts: kiro keeps the first GiB, but for
+/// `memory::WINDOW`.
 pub const USER_LOW: u64 = 0x4000_0000;
+/// The end of the program's half: Linux's (47 bits, less a page).
+pub const USER_TOP: u64 = 0x7FFF_FFFF_F000;
 /// Where a program's image goes (its address 0): where Linux puts PIE
 /// programs. What lies between `USER_LOW` and here stays free for programs
 /// that place their memory themselves (Wine keeps it for Windows').
@@ -62,6 +67,12 @@ pub const INTERP32_END: u64 = STACK32_TOP - STACK_SIZE;
 
 /// Most pages of memory one Linux program may hold (2 GiB).
 pub const MAX_PAGES: u64 = 512 * 1024;
+
+/// Is `[addr, addr + len)` somewhere a program may put memory?
+pub fn in_user(addr: u64, len: u64) -> bool {
+    let within = |start, end| addr >= start && addr.checked_add(len).is_some_and(|e| e <= end);
+    within(USER_LOW, USER_TOP) || within(WINDOW.start, WINDOW.end)
+}
 
 pub fn page_down(a: u64) -> u64 {
     a & !(PAGE - 1)

@@ -400,6 +400,10 @@ fn grow(to: u64, mut path: impl FnMut() -> Option<Path>) -> Result<(), i64> {
     if to > u32::MAX as u64 || to > was + HOLE_MAX {
         return Err(-EFBIG);
     }
+    let u = crate::disk::files().usage();
+    if !fs::is_media(p.as_str()) && to.saturating_sub(was) > (u.sectors - u.used) as u64 * 512 {
+        return Err(-ENOSPC);
+    }
     let mut turn = 0;
     loop {
         let p = path().ok_or(-EBADF)?;
@@ -1186,11 +1190,11 @@ pub fn openat2(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
 
 /// Closes file `fd`. True: `io::collect` must look for what nobody holds.
 pub fn let_go(lx: &mut Lx, fd: i64) -> bool {
-    super::epoll::forget(lx, fd);
     let Some(f) = lx.fds.get(fd).copied() else { return false };
     super::locks::closed(lx, &f);
     let collected = opens::to_collect(&f);
     lx.fds.close(fd);
+    super::epoll::forget(lx, fd);
     collected
 }
 
