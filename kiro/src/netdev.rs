@@ -176,7 +176,15 @@ fn clock_answer(time: i64) {
     let _ = write!(log, "clock: {} says {} {} UTC, ", c.server(), text(&date), text(&hour));
     let _ = match ntp::shift(time, crate::rtc::cmos().unix()) {
         Some(s) => {
+            let before = crate::rtc::utc().unix();
             crate::rtc::set_shift(s);
+            // Not for the seconds every PC's clock loses.
+            if (time - before).abs() >= 60 {
+                let d = crate::rtc::now();
+                let mut now = kiro::settings::draw::Buf::<64>::new();
+                let _ = write!(now, "{} {}, from {}", text(&d.date()), text(&d.time()), c.server());
+                crate::ui::notes::own("the clock was set", now.as_str(), "");
+            }
             *said = "set from the network";
             writeln!(log, "{} s from this PC's clock: set", s)
         }

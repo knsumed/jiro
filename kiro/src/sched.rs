@@ -621,7 +621,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     crate::sound::ended(t.id, outcome);
     crate::netdev::ended(t.id);
-    crate::lx::bus::ended(t.id);
+    let session = crate::lx::bus::ended(t.id) && outcome == Outcome::Exited(0);
     // What it ran apart does not go on without it; and it waits for all of
     // that to end.
     for s in 1..MAX_TASKS {
@@ -638,7 +638,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     if ended == Ended::Kept && crate::lx::signal::reaps_children(t.parent) {
         table().release(slot);
     }
-    if ended == Ended::Report && !service {
+    if ended == Ended::Report && !service && !session {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());
         let _ = match outcome {

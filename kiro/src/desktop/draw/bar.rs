@@ -43,6 +43,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     jiro_button(c, d, a, l, rounded);
     launchers(c, d, a, l);
     widgets(c, a, s, l);
+    crate::notify::draw::bell(c, l.bell, s.news, d.bar.quiet, s.list);
     if let Some(u) = under {
         let mut border = [line; 4];
         border[jiro_corner] = accent();
@@ -246,7 +247,7 @@ fn target_name(d: &Desktop, t: Target) -> &str {
 }
 
 /// A box drawn over the rest: shadow, border, corners.
-fn panel(c: &mut Canvas, d: &Desktop, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
+pub fn panel(c: &mut Canvas, d: &Desktop, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
     let shade = shadow(c, r, d.bar.edge);
     let under = d.bar.rounded.then(|| Under::save(c, r, radius, ALL));
     c.fill(r, PANEL);
@@ -301,7 +302,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
 }
 
 /// Two or more buttons in a row, one chosen.
-fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+pub fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     c.fill(r, if on { HOVER } else { BLACK });
     c.frame(r, if on { HOVER } else { DARK_LINE });
     let x = r.x + (r.w - text.len() as i32 * CELL_W) / 2;
@@ -318,7 +319,7 @@ fn radio(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     c.text(r.x + 22, r.y + (r.h - CELL_H) / 2, text, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
 }
 
-fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+pub fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     let b = Rect::new(r.x, r.y + (r.h - 14) / 2, 14, 14);
     c.fill(b, BLACK);
     c.frame(b, LINE);

@@ -132,7 +132,7 @@ fn ends_now(only: Option<usize>) -> (bool, bool) {
         }
     }
     // An end on its way to a program over a socket is open too.
-    super::sock::carries(note);
+    let _ = super::sock::carries(&mut note) || super::bus::carries(&mut note);
     (r, w)
 }
 
@@ -290,6 +290,21 @@ pub fn write(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64,
             return if done > 0 { Ok(done as i64) } else { Err(e) };
         }
     }
+}
+
+/// What pipe `id` has room for of `data`, from kiro.
+pub fn put(id: u8, gen: u16, data: &[u8]) -> usize {
+    let id = id as usize;
+    let Ok(p) = same(id, gen) else { return 0 };
+    let n = data.len().min(SIZE - p.len);
+    let r = ring(&p);
+    for (k, b) in data[..n].iter().enumerate() {
+        r[(p.start + p.len + k) % SIZE] = *b;
+    }
+    let q = &mut pipes()[id];
+    q.len += n;
+    wake(q);
+    n
 }
 
 /// `poll` events of a pipe end: POLLIN, POLLOUT, POLLERR, POLLHUP.

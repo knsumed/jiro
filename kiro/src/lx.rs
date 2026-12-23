@@ -181,7 +181,7 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     pwd[..4].copy_from_slice(b"PWD=");
     let c = cwd.as_str().as_bytes();
     pwd[4..4 + c.len()].copy_from_slice(c);
-    let env: [&[u8]; 8] = [
+    let env: [&[u8]; 9] = [
         b"HOME=/jiro/home",
         b"PATH=/jiro/system/programs",
         b"TERM=linux",
@@ -191,6 +191,8 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
         // Where the Wayland compositor answers.
         crate::compositor::RUNTIME_DIR_ENV,
         b"WAYLAND_DISPLAY=wayland-0",
+        // And the desktop's message bus.
+        bus::SESSION_ENV,
     ];
     load_args(&program.path, img, cwd, &args[..argc], &env, None)
 }

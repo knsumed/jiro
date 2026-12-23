@@ -527,6 +527,18 @@ fn net_command() {
 }
 
 #[test]
+fn notify_command() {
+    let mut s = Sh::new();
+    let is = |e, a: &str, b: &str, u| matches!(e, Effect::Notify { title, text, urgent } if title.as_str() == a && text.as_str() == b && urgent == u);
+    assert!(is(s.run("notify hello").0, "hello", "", false));
+    assert!(is(s.run("notify \"the build\" is  done").0, "the build", "is done", false));
+    assert!(is(s.run("notify -u fire").0, "fire", "", true));
+    for bad in ["notify", "notify -u", "notify \"\""] {
+        assert_eq!(s.run(bad), (Effect::None, "usage: notify [-u] <title> [text]\n".into()));
+    }
+}
+
+#[test]
 fn volume_command() {
     let mut s = Sh::new();
     assert_eq!(s.run("volume").0, Effect::Volume(None));

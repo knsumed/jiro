@@ -1,0 +1,18 @@
+[package]
+name = "desk"
+version = "0.1.0"
+edition = "2021"
+description = "desk: the message bus of Linux programs, and the desktop that answers on it"
+license = "MIT"
+
+# It only calls the library.
+[[bin]]
+name = "desk"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }
+# Its calendar.
+kiro = { path = "../../kiro" }

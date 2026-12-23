@@ -26,9 +26,6 @@ use alloc::vec::Vec;
 use jrt::net::{self, Conn};
 use jrt::sys;
 
-mod bus;
-mod dbus;
-mod desk;
 mod gv;
 mod pgp;
 mod repo;
@@ -62,7 +59,7 @@ fn main(args: &str) -> i64 {
             let full = |a: &str| sys::file_size(a).and_then(|_| sys::full_path(a));
             let whole = [line];
             let rest = if !line.is_empty() && full(line).is_some() { &whole[..] } else { rest };
-            match run::plan(&mut jiro, id, rest, &full).map(|plan| desk::run(&plan)) {
+            match run::plan(&mut jiro, id, rest, &full).map(|plan| run::start(&plan)) {
                 Ok(Some(code)) => return code,
                 Ok(None) => Err("it could not start".into()),
                 Err(e) => Err(e),

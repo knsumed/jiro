@@ -8,6 +8,16 @@ version = "0.1.0"
 dependencies = [
  "jrt",
  "jui",
+ "kiro",
+]
+
+[[package]]
+name = "desk"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "jui",
+ "kiro",
 ]
 
 [[package]]
@@ -30,8 +40,8 @@ dependencies = [
 name = "flat"
 version = "0.1.0"
 dependencies = [
+ "desk",
  "jrt",
- "jui",
  "kiro",
 ]
 

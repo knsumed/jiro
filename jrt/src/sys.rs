@@ -49,6 +49,13 @@ pub const BUS_NEXT: u64 = 40;
 pub const BUS_SEND: u64 = 41;
 pub const SHOW: u64 = 42;
 pub const ENDED: u64 = 43;
+pub const NOTIFY: u64 = 52;
+pub const NOTIFY_NEXT: u64 = 53;
+pub const KEEP_SCREEN: u64 = 54;
+pub const SCREENSHOT: u64 = 55;
+pub const BUS_FILE: u64 = 56;
+pub const RANDOM: u64 = 57;
+pub const DATE: u64 = 58;
 
 /// kiro's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -425,6 +432,81 @@ impl Default for Bus {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The path of the first file bus connection `conn` sent that was not used
+/// yet, and whether the program may change it. None: there is none, or it is
+/// a pipe or such.
+pub fn bus_file(conn: u32) -> Option<(alloc::string::String, bool)> {
+    let mut buf = Value::zeroed(4096);
+    match unsafe { call(BUS_FILE, conn as u64, buf.addr(), 0) } {
+        FAIL => None,
+        n => Some((core::str::from_utf8(buf.bytes_mut().get(..n as u32 as usize)?).ok()?.into(), n >> 32 != 0)),
+    }
+}
+
+/// Writes `data` to that file, a pipe or a socket, and closes it: how much
+/// it took.
+pub fn bus_file_write(conn: u32, data: &[u8]) -> usize {
+    let d = Value::of(data);
+    match unsafe { call(BUS_FILE, conn as u64 | 1 << 32, d.addr(), 0) } {
+        FAIL => 0,
+        n => n as usize,
+    }
+}
+
+/// Closes that file. False: there is none.
+pub fn bus_file_close(conn: u32) -> bool {
+    let d = Value::of(&[0]);
+    unsafe { call(BUS_FILE, conn as u64 | 2 << 32, d.addr(), 0) != FAIL }
+}
+
+/// Shows a notification, as `text` says (`kiro::notify`: `title`, a tab, and
+/// it; and the same for `text`, `button`, `ms`...): its number. None: too
+/// many came from this program.
+pub fn notify(text: &str) -> Option<u32> {
+    let t = Value::of(text.as_bytes());
+    match unsafe { call(NOTIFY, t.addr(), 0, 0) } {
+        FAIL => None,
+        id => Some(id as u32),
+    }
+}
+
+/// What became of one of this program's notifications: its number, and 1 (it
+/// showed long enough), 2 (the user closed it), 3 (the program did), 4 (newer
+/// ones took its place), 16 and 17 (its buttons) or 18 (the rest of it was
+/// clicked). Does not wait.
+pub fn notify_next() -> Option<(u32, u8)> {
+    match unsafe { call(NOTIFY_NEXT, 0, 0, 0) } {
+        FAIL => None,
+        n => Some(((n >> 8) as u32, n as u8)),
+    }
+}
+
+/// Keeps the screen from locking by itself (or no more), until this program
+/// ends. Whether it is locked now.
+pub fn keep_screen(on: bool) -> bool {
+    unsafe { call(KEEP_SCREEN, on as u64, 0, 0) == 1 }
+}
+
+/// Saves a picture of the screen; its path.
+pub fn screenshot() -> Option<alloc::string::String> {
+    let mut buf = Value::zeroed(256);
+    match unsafe { call(SCREENSHOT, buf.addr(), 0, 0) } {
+        FAIL => None,
+        n => core::str::from_utf8(buf.bytes_mut().get(..n as usize)?).ok().map(Into::into),
+    }
+}
+
+/// `N` bytes nobody can guess.
+pub fn random<const N: usize>() -> Option<[u8; N]> {
+    let mut buf = Value::zeroed(N);
+    (unsafe { call(RANDOM, buf.addr(), 0, 0) } == 0).then(|| buf.bytes_mut().try_into().ok()).flatten()
+}
+
+/// Seconds since 1970, by the clock on the wall.
+pub fn date() -> i64 {
+    unsafe { call(DATE, 0, 0, 0) as i64 }
 }
 
 /// Lets the application this program runs apart, with a `bus`, see and change

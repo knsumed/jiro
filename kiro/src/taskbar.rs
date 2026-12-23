@@ -11,6 +11,7 @@
 //! widgets label clock
 //! pinned jyu files paint edit browser settings
 //! corners square
+//! notifications quiet        (only while it is do not disturb)
 //! ```
 
 use crate::desktop::{Item, APPS};
@@ -40,6 +41,8 @@ pub const CLOCK_W: i32 = 104;
 pub const CLOCK_H_VERTICAL: i32 = 40;
 pub const VOLUME_H_VERTICAL: i32 = 36;
 pub const SHOW_DESKTOP: i32 = 10;
+/// The bell of the notifications, along the taskbar.
+pub const BELL: i32 = 34;
 /// What is left of a hidden taskbar: a line on the screen's edge.
 pub const HIDDEN: i32 = 2;
 pub const EDIT_W: i32 = 600;
@@ -88,6 +91,8 @@ pub struct Config {
     pub show_desktop: bool,
     /// Rounded corners on windows, menus and the taskbar.
     pub rounded: bool,
+    /// Do not disturb: only urgent notifications show.
+    pub quiet: bool,
     pinned: [Item; MAX_PINNED],
     count: usize,
 }
@@ -128,6 +133,7 @@ impl Config {
             clock: true,
             show_desktop: false,
             rounded: false,
+            quiet: false,
             pinned: [Item::Jyu, Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings],
             count: MAX_PINNED,
         }
@@ -248,6 +254,7 @@ impl Config {
                     Some("rounded") => c.rounded = true,
                     _ => {}
                 },
+                "notifications" => c.quiet = words.next() == Some("quiet"),
                 "pinned" => {
                     c.count = 0;
                     for item in words.filter_map(app_named) {
@@ -292,6 +299,9 @@ impl Config {
             put(file_name(item));
         }
         put(if self.rounded { "\ncorners rounded\n" } else { "\ncorners square\n" });
+        if self.quiet {
+            put("notifications quiet\n");
+        }
         n
     }
 }
@@ -309,6 +319,7 @@ pub struct Layout {
     pub volume: Option<Rect>,
     pub clock: Option<Rect>,
     pub show_desktop: Option<Rect>,
+    pub bell: Rect,
     /// Where windows go: the screen, less a taskbar that always shows.
     pub work: Rect,
     first: i32,
@@ -333,6 +344,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         volume: None,
         clock: None,
         show_desktop: None,
+        bell: Rect::EMPTY,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
@@ -352,6 +364,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
         l.clock = take(c.clock, CLOCK_H_VERTICAL);
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
+        l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.end = y;
         l.first = l.jiro.bottom() + FIRST_GAP;
         if c.centred {
@@ -369,6 +382,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
         l.clock = take(c.clock, CLOCK_W);
         l.volume = take(c.volume, VOLUME_W);
+        l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
         l.end = x;
         l.first = l.jiro.right() + FIRST_GAP;
         if c.centred {

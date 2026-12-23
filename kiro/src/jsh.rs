@@ -11,14 +11,17 @@ use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::latin;
+use crate::notify::Line;
 use crate::services::Name;
+use crate::settings::draw::Buf;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 39] = [
+pub const COMMANDS: [&str; 40] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
     "set", "unset", "whoami", "hostname", "date", "disk", "volume", "net", "clear", "about", "jfetch", "history",
+    "notify",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
@@ -223,6 +226,8 @@ pub enum Effect {
     Volume(Option<u8>),
     /// Show the network: the card and the addresses.
     Net,
+    /// Show a notification.
+    Notify { title: Line<96>, text: Line<256>, urgent: bool },
     /// Show jfetch: what jsh found, and what kiro knows.
     Jfetch(jfetch::Local),
     /// Show the day, the time, or both (`date`, `time`).
@@ -284,6 +289,7 @@ const HELP: &str = "commands:
   disk                 disk size and use
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
+  notify <title> [text]  show a notification (-u: it stays until clicked)
   clear                clear the screen
   about                about jiro
   jfetch               this jiro at a glance (also neofetch, fastfetch)
@@ -925,6 +931,20 @@ impl Shell {
             ("volume", ..) => out.write_str("\u{1}usage: volume [0-100]\n"),
             ("net", None, _) => return Effect::Net,
             ("net", ..) => out.write_str("\u{1}usage: net\n"),
+            ("notify", ..) => {
+                let urgent = arg == Some("-u");
+                let mut words = args.iter().skip(urgent as usize);
+                let title = Line::new(words.next().unwrap_or(&""), false);
+                let mut text = Buf::<512>::new();
+                for w in words {
+                    let _ = write!(text, "{} ", w);
+                }
+                let text = Line::new(text.as_str(), false);
+                if !title.is_empty() {
+                    return Effect::Notify { title, text, urgent };
+                }
+                out.write_str("\u{1}usage: notify [-u] <title> [text]\n")
+            }
             ("clear", ..) => return Effect::ClearScreen,
             ("jfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
             ("set", None, _) => [("HOME", fs::HOME), ("PATH", fs::PROGRAMS_FOLDER), ("PWD", self.cwd()), ("SHELL", "jsh")]
@@ -1630,7 +1650,7 @@ fn failed(out: &mut (impl Write + ?Sized), cmd: &str, f: files::Failed) {
 
 mod files;
 mod line;
-mod text;
+pub mod text;
 mod tools;
 mod vars;
 

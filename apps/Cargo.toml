@@ -1,7 +1,7 @@
 # jiro's programs written in Rust: tools/build-apps.sh builds each member
 # and turns it into /jiro/system/programs/<name>.jx.
 [workspace]
-members = ["edit", "files", "flat", "choose", "rhello", "tabi", "view"]
+members = ["edit", "files", "flat", "desk", "choose", "rhello", "tabi", "view"]
 resolver = "2"
 
 [profile.release]

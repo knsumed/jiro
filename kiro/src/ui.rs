@@ -37,8 +37,10 @@ use crate::compositor::{self, Pointer};
 use crate::power::{restart, shut_down};
 use crate::{fb, process, rtc, sched, sound};
 
+pub mod idle;
+pub mod notes;
 mod prefs;
-mod shot;
+pub mod shot;
 pub use prefs::{set_hardware, Hardware};
 
 /// Redraws at most this often (pointer moves are drawn at once).
@@ -352,7 +354,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if !ui.pending.is_empty() {
         due = due.min(ui.last_frame + FRAME_MS);
     }
-    if let Some(t) = compositor::next_due() {
+    for t in [compositor::next_due(), notes::next_due(ui)].into_iter().flatten() {
         due = due.min(t);
     }
     Some(other.map_or(due, |o| o.min(due)))
@@ -370,6 +372,7 @@ pub fn poll() {
         let Some(p) = ui.mouse.feed(b) else { continue };
         let (x, y) = ui.desktop.pointer;
         moved = true;
+        idle::touched();
         if ui.text {
             continue;
         }
@@ -381,6 +384,9 @@ pub fn poll() {
             if pressed {
                 gate_click(ui, x, y);
             }
+            continue;
+        }
+        if notes::pointer(ui, x + p.dx as i32, y + p.dy as i32, p.left, p.dz as i32) {
             continue;
         }
         let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, p.right, now);
@@ -415,6 +421,8 @@ pub fn poll() {
         ui.desktop.damage(r);
     }
     install_step(ui);
+    notes::poll(ui, now);
+    idle::poll(ui, now);
     compositor::poll(now);
     compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
     cells_changed(ui);
@@ -549,10 +557,13 @@ fn cell_rect(row: usize, col: usize, n: usize) -> Rect {
 fn render(ui: &mut Ui, r: Rect) {
     let mut back = fb::back();
     back.set_clip(r);
+    let (news, list) = notes::news();
     let status = Status {
         time: core::str::from_utf8(&ui.time).unwrap_or("--:--"),
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
+        news,
+        list,
     };
     if ui.text {
         text_screen(&mut back, &ui.assets);
@@ -584,6 +595,7 @@ fn render(ui: &mut Ui, r: Rect) {
             c.image(r.x, r.y, app.w, app.h, app.pixels());
         }
     });
+    notes::draw(&mut back, assets, &ui.desktop);
 }
 
 fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Option<Selection>) {
@@ -1093,6 +1105,8 @@ pub fn next_event(task: u32) -> u64 {
 
 /// Task `task` ended: its window goes.
 pub fn task_ended(task: u32) {
+    notes::ended(task);
+    idle::ended(task);
     let Some(ui) = ui() else { return };
     for slot in ui.apps.iter_mut() {
         if matches!(slot, Some(a) if a.task == task && !a.wl) {
@@ -1120,6 +1134,7 @@ pub fn secret() -> bool {
 /// Print Screen, Alt+Tab, Super+L, and the pages of jyu's past. True if `k`
 /// was one.
 pub fn shortcut(k: Key) -> bool {
+    idle::touched();
     let mut ui = ui();
     if let Some(ui) = &mut ui {
         if ui.gate.is_some() {
@@ -1128,7 +1143,7 @@ pub fn shortcut(k: Key) -> bool {
         }
     }
     match (k, &mut ui) {
-        (Key::PrintScreen, Some(_)) => shot::take(),
+        (Key::PrintScreen, Some(_)) => drop(shot::take()),
         (Key::AltTab(n), Some(ui)) if !ui.text => {
             ui.desktop.next_window(n as usize);
             // Now, not at the next `poll`: keys already waiting are for it.

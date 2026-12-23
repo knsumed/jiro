@@ -395,7 +395,7 @@ const BUS: Name = {
 pub fn bind(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, fd: i64, addr: u64, len: u64) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, fd)?;
     let name = name_of(lx, root, cwd, addr, len)?;
-    if name.as_bytes() == compositor::SOCKET.as_bytes() || name.is(&BUS) || socks().iter().any(|s| s.state != State::Free && s.name.is(&name)) {
+    if [compositor::SOCKET, abi::SESSION_BUS].iter().any(|s| name.as_bytes() == s.as_bytes()) || name.is(&BUS) || socks().iter().any(|s| s.state != State::Free && s.name.is(&name)) {
         return Err(-EADDRINUSE);
     }
     // A name on disk is put where the program may write.
@@ -441,10 +441,11 @@ pub fn connect(lx: &mut Lx, root: u64, cwd: &kiro::fs::Path, fd: i64, addr: u64,
         s.peer = Peer::Compositor(c);
         return Ok(0);
     }
-    if let Some(v) = lx.view.filter(|_| name.is(&BUS)) {
+    if name.is(&BUS) || lx.view.is_none() && name.as_bytes() == abi::SESSION_BUS.as_bytes() {
+        let task = lx.view.map_or_else(bus::session, |v| v.bus);
         give_ring(id)?;
-        let other = alloc(State::Fresh, true, v.bus)?;
-        if let Err(e) = bus::connect(v, other.0, other.1) {
+        let other = alloc(State::Fresh, true, task)?;
+        if let Err(e) = bus::connect(task, other.0, other.1) {
             free(other.0 as usize);
             return Err(e);
         }
@@ -552,8 +553,8 @@ pub fn deliver(id: u8, gen: u16, data: &[u8], fds: &[Fd]) -> Option<usize> {
 }
 
 /// Bytes sent to socket `id`, which kiro reads for a jiro program: 0 at
-/// the end, `None` if there are none yet. Files sent with them are dropped.
-pub fn take(id: u8, gen: u16, out: &mut [u8]) -> Option<usize> {
+/// the end, `None` if there are none yet. `file` gets those sent with them.
+pub fn take(id: u8, gen: u16, out: &mut [u8], mut file: impl FnMut(Fd)) -> Option<usize> {
     let Ok(s) = get(id, gen) else { return Some(0) };
     if s.len == 0 {
         return s.eof.then_some(0);
@@ -563,10 +564,13 @@ pub fn take(id: u8, gen: u16, out: &mut [u8]) -> Option<usize> {
     for (k, b) in out[..n].iter_mut().enumerate() {
         *b = r[(s.start + k) % RING];
     }
-    if s.nfds > 0 {
-        s.nfds = 0;
-        super::io::dirty();
+    // They came in order.
+    let came = s.fds[..s.nfds].iter().take_while(|f| f.1 < s.read + n as u64).count();
+    for (f, _) in &s.fds[..came] {
+        file(*f);
     }
+    s.fds.copy_within(came..s.nfds, 0);
+    s.nfds -= came;
     s.start = (s.start + n) % RING;
     s.len -= n;
     s.read += n as u64;

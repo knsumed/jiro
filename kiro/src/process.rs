@@ -66,6 +66,13 @@ pub const SYS_BUS_NEXT: u64 = 40;
 pub const SYS_BUS_SEND: u64 = 41;
 pub const SYS_SHOW: u64 = 42;
 pub const SYS_ENDED: u64 = 43;
+pub const SYS_NOTIFY: u64 = 52;
+pub const SYS_NOTIFY_NEXT: u64 = 53;
+pub const SYS_KEEP_SCREEN: u64 = 54;
+pub const SYS_SCREENSHOT: u64 = 55;
+pub const SYS_BUS_FILE: u64 = 56;
+pub const SYS_RANDOM: u64 = 57;
+pub const SYS_DATE: u64 = 58;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -771,6 +778,29 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             Some(p) if crate::lx::show(&p) => 0,
             _ => FAIL,
         },
+        SYS_NOTIFY => user_text(s, a1).and_then(|t| ui::notes::send(sched::current_id(), t)).map_or(FAIL, |id| id as u64),
+        SYS_NOTIFY_NEXT => ui::notes::next_event(sched::current_id()).unwrap_or(FAIL),
+        // 1 while the screen is locked.
+        SYS_KEEP_SCREEN => ui::idle::keep(sched::current_id(), a1 != 0) as u64,
+        SYS_SCREENSHOT => match user_bytes(s, a1).filter(|b| b.len() >= 64 && ui::active()).and_then(|b| Some((b, ui::shot::take()?))) {
+            Some((buf, path)) => {
+                let path = path.as_str().as_bytes();
+                buf[..path.len()].copy_from_slice(path);
+                path.len() as u64
+            }
+            None => FAIL,
+        },
+        // The files that came with a connection's bytes (`lx::bus`).
+        SYS_BUS_FILE => user_bytes(s, a2).and_then(|b| crate::lx::bus::file(a1 as u32 as usize, (a1 >> 32) as u32, b)).map_or(FAIL, |n| n as u64),
+        SYS_RANDOM => match user_bytes(s, a1).filter(|b| b.len() <= 4096) {
+            Some(b) => {
+                crate::rng::bytes(b);
+                0
+            }
+            None => FAIL,
+        },
+        // Seconds since 1970, by the clock on the wall.
+        SYS_DATE => crate::rtc::now().unix() as u64,
         SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
         SYS_ALONE => sched::alone() as u64,
         SYS_RESIZE => if ui::resize_window(sched::current_id(), a1, a2) { 0 } else { FAIL },

@@ -48,7 +48,7 @@ fn screen() -> Vec<Color> {
 
 fn render(px: &mut [Color], d: &Desktop, clip: Rect) {
     let a = Assets::load();
-    let s = Status { time: "14:32", date: "2026-12-16", volume: 80 };
+    let s = Status { time: "14:32", date: "2026-12-16", volume: 80, news: false, list: false };
     let mut c = Canvas::new(px, w() as usize, h() as usize);
     c.set_clip(clip);
     draw(&mut c, d, &a, &s, &mut |_, c| {
@@ -166,7 +166,7 @@ fn preview() {
     let (x, y) = (app_row(1).x + 100, app_row(1).y + 10);
     d.pointer(x, y, false, false, 0);
     let a = Assets::load();
-    let s = Status { time: "14:32", date: "2026-12-16", volume: 80 };
+    let s = Status { time: "14:32", date: "2026-12-16", volume: 80, news: false, list: false };
     let mut px = screen();
     let mut c = Canvas::new(&mut px, w() as usize, h() as usize);
     draw(&mut c, &d, &a, &s, &mut |w, c| {
@@ -197,7 +197,7 @@ fn a_full_hd_desktop_draws() {
     let mut d = desk();
     d.add(Owner::Jyu, Kind::Jyu, "jyu — jsh", 664, 441).unwrap();
     let mut c = Canvas::new(&mut px, 1920, 1080);
-    draw(&mut c, &d, &a, &Status { time: "12:00", date: "2026-12-16", volume: 80 }, &mut |_, _| {});
+    draw(&mut c, &d, &a, &Status { time: "12:00", date: "2026-12-16", volume: 80, news: false, list: false }, &mut |_, _| {});
     assert_eq!(px[1044 * 1920 + 960], LINE, "taskbar top line");
     assert!(!px.contains(&0x123456), "every pixel drawn");
     set_size(W, H);
@@ -225,7 +225,7 @@ fn what_a_window_hides_is_not_drawn() {
         let mut px = screen();
         let mut c = Canvas::new(&mut px, w() as usize, h() as usize);
         c.set_clip(top.inset(20));
-        draw(&mut c, &d, &Assets::load(), &Status { time: "", date: "", volume: 0 }, &mut |_, _| drawn += 1);
+        draw(&mut c, &d, &Assets::load(), &Status { time: "", date: "", volume: 0, news: false, list: false }, &mut |_, _| drawn += 1);
         assert_eq!(drawn, 1, "only the window on top");
     }
 }

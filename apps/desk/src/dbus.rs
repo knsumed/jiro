@@ -298,6 +298,8 @@ pub struct Message {
     pub error: String,
     pub to: String,
     pub from: String,
+    /// How many files came with it.
+    pub files: u32,
     pub body: Vec<Val>,
 }
 
@@ -327,6 +329,7 @@ impl Message {
             let [Val::Y(code), Val::V(_, v)] = &f[..] else { return None };
             match (code, &**v) {
                 (5, Val::I(_, n)) => m.answers = *n,
+                (9, Val::I(_, n)) => m.files = *n,
                 (1, Val::S('o', s)) | (2..=7, Val::S('s', s)) | (8, Val::S('g', s)) => {
                     let place = match code {
                         1 => &mut m.path,
@@ -339,7 +342,7 @@ impl Message {
                     };
                     *place = s.clone();
                 }
-                (1..=8, _) => return None,
+                (1..=9, _) => return None,
                 _ => {}
             }
         }
