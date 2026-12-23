@@ -254,6 +254,11 @@ pub fn answers(id: u32) -> bool {
     all().any(|l| l.view.is_some_and(|v| v.bus == id))
 }
 
+/// Does something kept apart use `folder`, or a thing in it?
+pub fn in_use(folder: &str) -> bool {
+    all().any(|l| l.view.is_some_and(|v| v.uses(folder)))
+}
+
 /// The jiro program that answers for the desktop to the program in `slot`,
 /// if that one is kept apart; else 0.
 pub fn answered_by(slot: usize) -> u32 {

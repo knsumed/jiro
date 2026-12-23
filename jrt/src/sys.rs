@@ -359,9 +359,16 @@ pub fn spawn(program: &str, args: &str) -> Option<u32> {
 }
 
 /// True if this program is not running a second time: for one that must
-/// not change the same files as another of itself.
+/// not change the same files as another of itself. Those that only wait for
+/// what they run apart do not count.
 pub fn alone() -> bool {
     unsafe { call(ALONE, 0, 0, 0) == 1 }
+}
+
+/// True if nothing run apart sees `folder` or a thing in it.
+pub fn unused(folder: &str) -> bool {
+    let p = Value::of(folder.as_bytes());
+    unsafe { call(ALONE, p.addr(), 0, 0) == 1 }
 }
 
 /// Starts a Linux program that sees only what `plan` shows it

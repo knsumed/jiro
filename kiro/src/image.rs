@@ -73,6 +73,13 @@ pub fn info(bytes: &[u8]) -> Result<Info, Error> {
 
 /// Decodes into `out` (row after row, w*h pixels); `scratch` must be at least info.scratch bytes.
 pub fn decode(bytes: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<Info, Error> {
+    let info = decode_alpha(bytes, scratch, out)?;
+    out[..info.w as usize * info.h as usize].iter_mut().for_each(|p| *p &= 0xFF_FFFF);
+    Ok(info)
+}
+
+/// The same, with each pixel's opacity in its top byte (premultiplied).
+pub fn decode_alpha(bytes: &[u8], scratch: &mut [u8], out: &mut [u32]) -> Result<Info, Error> {
     let info = info(bytes)?;
     let out = out.get_mut(..info.w as usize * info.h as usize).ok_or(Error::NoRoom)?;
     let scratch = scratch.get_mut(..info.scratch).ok_or(Error::NoRoom)?;
@@ -80,6 +87,9 @@ pub fn decode(bytes: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<Inf
         Format::Png => png::decode(bytes, scratch, out)?,
         Format::Bmp => bmp::decode(bytes, out)?,
         Format::Jpeg => jpeg::decode(bytes, scratch, out)?,
+    }
+    if info.format != Format::Png {
+        out.iter_mut().for_each(|p| *p |= 0xFF << 24);
     }
     Ok(info)
 }
@@ -115,22 +125,23 @@ pub fn span(i: usize, n: usize, len: usize, start: usize) -> (usize, usize) {
     (start + a, start + b)
 }
 
-/// The average colour of a box of `src`.
+/// The average colour (and opacity) of a box of `src`.
 pub fn average(src: &[Color], sw: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Color {
     if x1 == x0 + 1 && y1 == y0 + 1 {
         return src.get(y0 * sw + x0).copied().unwrap_or(0);
     }
-    let mut sum = [0u64; 3];
+    let mut sum = [0u64; 4];
     for y in y0..y1 {
         for &p in src.get(y * sw + x0..y * sw + x1).unwrap_or(&[]) {
             sum[0] += (p >> 16 & 0xFF) as u64;
             sum[1] += (p >> 8 & 0xFF) as u64;
             sum[2] += (p & 0xFF) as u64;
+            sum[3] += (p >> 24) as u64;
         }
     }
     let n = ((x1 - x0) * (y1 - y0)) as u64;
     let c = |s: u64| ((s + n / 2) / n) as u32;
-    c(sum[0]) << 16 | c(sum[1]) << 8 | c(sum[2])
+    c(sum[3]) << 24 | c(sum[0]) << 16 | c(sum[1]) << 8 | c(sum[2])
 }
 
 /// The most memory one picture may take while it is decoded: the file,

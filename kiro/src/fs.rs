@@ -391,8 +391,13 @@ pub fn someone_watches() -> bool {
     WATCHERS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// `what` happened to `path`: the programs that watch it hear of it.
+/// `what` happened to `path`: the programs that watch it hear of it, and
+/// the jiro menu.
 pub fn did(path: &str, what: Did) {
+    let to = if let Did::Renamed { to, .. } = what { to } else { path };
+    if [path, to].iter().any(|p| is_within(p, crate::launchers::FOLDER)) {
+        crate::launchers::changed();
+    }
     if let Some(h) = holders().filter(|_| someone_watches()) {
         (h.did)(path, what);
     }

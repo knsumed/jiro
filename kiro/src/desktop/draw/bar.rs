@@ -123,11 +123,13 @@ fn launchers(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout) {
         } else {
             IDLE
         };
-        let icon = match s {
-            Slot::App(item) => &a.menu[APPS.iter().position(|p| p.0 == item).unwrap_or(0)],
-            Slot::Window(_) => &a.bar[2],
-        };
-        c.mask(r.x + (r.w - icon.w as i32) / 2, r.y + (r.h - icon.h as i32) / 2, icon, fg, 255);
+        match s {
+            Slot::App(item) => app_icon(c, a, item, r, fg),
+            Slot::Window(_) => {
+                let icon = &a.bar[2];
+                c.mask(r.x + (r.w - icon.w as i32) / 2, r.y + (r.h - icon.h as i32) / 2, icon, fg, 255);
+            }
+        }
         if running {
             c.fill(l.mark(r, active), if active { accent() } else { GREY });
         }

@@ -24,6 +24,17 @@ pub fn blend(bg: Color, fg: Color, a: u8) -> Color {
     mix(16) | mix(8) | mix(0)
 }
 
+/// Premultiplied `s` (0xAARRGGBB) over `d`.
+pub fn over(s: u32, d: Color) -> Color {
+    let a = s >> 24;
+    if a == 255 {
+        return s & 0x00FF_FFFF;
+    }
+    let k = 255 - a;
+    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
+    ch(16) | ch(8) | ch(0)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,
@@ -387,6 +398,15 @@ impl<'a> Canvas<'a> {
 
     /// `px` (`w` x `h` pixels, row after row) with its top-left at `x, y`.
     pub fn image(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[Color]) {
+        self.image_rows(x, y, w, h, px, |to, from| to.copy_from_slice(from));
+    }
+
+    /// The same with premultiplied pixels, over what is there.
+    pub fn icon(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[u32]) {
+        self.image_rows(x, y, w, h, px, |to, from| to.iter_mut().zip(from).for_each(|(d, &s)| *d = over(s, *d)));
+    }
+
+    fn image_rows(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[Color], put: impl Fn(&mut [Color], &[Color])) {
         if w <= 0 || h <= 0 || px.len() < (w * h) as usize {
             return;
         }
@@ -394,7 +414,7 @@ impl<'a> Canvas<'a> {
         for py in r.y..r.bottom() {
             let from = ((py - y) * w + (r.x - x)) as usize;
             let at = (py * self.stride + r.x) as usize;
-            self.px[at..at + r.w as usize].copy_from_slice(&px[from..from + r.w as usize]);
+            put(&mut self.px[at..at + r.w as usize], &px[from..from + r.w as usize]);
         }
     }
 

@@ -642,6 +642,9 @@ fn a_view_shows_only_its_places() {
         open\t/jiro/home\t/jiro/home\nfile\t/jiro/usb/usb0/a b.txt\t/jiro/usb/usb0/a b.txt\nnet\nrun\t/app/bin/a\n";
     let v = parse(text).unwrap();
     assert!(v.net);
+    for (folder, used) in [("/jiro/flat", true), ("/jiro/flat/app/a/1", true), ("/jiro/flat/app/a/10", false), ("/jiro/flat/app/a/1/f", false), ("/jiro/flat/data/a", true)] {
+        assert_eq!(v.uses(folder), used, "{folder}");
+    }
     let root = Path::from_str("/jiro/flat/data/a").unwrap();
     let links = [
         ("/jiro/flat/data/a/lib", "usr/lib"),

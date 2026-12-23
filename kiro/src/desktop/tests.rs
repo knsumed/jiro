@@ -836,3 +836,66 @@ fn a_window_fills_the_screen_and_comes_back() {
     d.resize(id, 400, 300);
     assert_eq!(d.get(id).unwrap().frame, before);
 }
+
+#[test]
+fn listed_programs_are_in_the_menu_and_on_the_taskbar() {
+    use crate::launchers::tests::{file, load};
+    let names: Vec<_> = (0..10).map(|i| format!("org.app{i}")).collect();
+    let files: Vec<_> = names.iter().map(|n| (n.as_str(), file(n, "flat run x"))).collect();
+    let files: Vec<_> = files.iter().map(|(n, f)| (*n, f.as_str())).collect();
+    let mut d = Desktop::new();
+    let alone = d.menu().0;
+    load(&files);
+    d.listed_changed();
+    assert_eq!((alone.w, d.menu().0.w), (MENU_W + LIST_W, MENU_W + 2 * LIST_W), "a column more");
+    // The store, then the programs; the second column too.
+    let (x, y) = centre(d.layout().jiro);
+    for (row, item) in [(0, Item::Store), (10, listed(10).unwrap())] {
+        click(&mut d, x, y, 0);
+        let (x, y) = centre(d.menu().listed_row(row));
+        assert_eq!(click(&mut d, x, y, 0), Action::Open(item));
+        assert!(!d.menu_open);
+    }
+    // Pinned from its right-click menu, and written down by its name.
+    let last = listed(10).unwrap();
+    click(&mut d, x, y, 0);
+    let (x, y) = centre(d.menu().listed_row(10));
+    right_click(&mut d, x, y);
+    let (x, y) = centre(d.popup.unwrap().row(1));
+    assert_eq!(click(&mut d, x, y, 0), Action::TaskbarChanged);
+    let mut out = [0; taskbar::FILE_MAX];
+    let n = d.bar.write(&mut out);
+    assert!(Config::parse(&out[..n]).is_pinned(last));
+    assert!(core::str::from_utf8(&out[..n]).unwrap().contains(" settings org.app9\n"));
+    // Its window is its launcher's, until its file is gone.
+    let Item::Listed(l) = last else { panic!() };
+    let id = d.add(Owner::Task(5), Kind::Listed(l), "x", 200, 200).unwrap();
+    assert_eq!(d.slots().as_slice().len(), 7);
+    assert_eq!(d.slot_windows(Slot::App(last)).count(), 1);
+    load(&files[..9]);
+    assert!(d.listed_changed(), "pinned no more");
+    assert_eq!(d.slots().as_slice()[6], Slot::Window(id));
+    assert!(!d.listed_changed());
+}
+
+#[test]
+fn what_is_installed_fits_every_screen_and_edge() {
+    use crate::launchers::tests::{file, load};
+    let names: Vec<_> = (0..36).map(|i| format!("org.app{i}")).collect();
+    let files: Vec<_> = names.iter().map(|n| (n.as_str(), file(n, "flat run x"))).collect();
+    load(&files.iter().map(|(n, f)| (*n, f.as_str())).collect::<Vec<_>>());
+    for (w, h) in [(MIN_W as i32, MIN_H as i32), (W, H)] {
+        set_size(w, h);
+        for (edge, _) in taskbar::EDGES {
+            let mut d = Desktop::new();
+            d.bar.edge = edge;
+            let m = d.menu();
+            assert!(m.0.w > MENU_W && m.0.intersect(d.work()) == m.0, "{w} {edge:?}");
+            for i in 0..=36 {
+                let r = m.listed_row(i);
+                assert!(r.is_empty() || (r.intersect(m.0) == r && r.bottom() <= m.footer().y), "{w} {edge:?} {i}");
+            }
+        }
+    }
+    set_size(W, H);
+}

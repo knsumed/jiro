@@ -16,7 +16,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use kiro::desktop::{self, event, Action, Desktop, Item, Kind, Owner, Window};
-use kiro::gfx::{Canvas, Color, Rect, CELL_H, CELL_W};
+use kiro::gfx::{over, Canvas, Color, Rect, CELL_H, CELL_W};
 use kiro::account::{self, Account};
 use kiro::clip::Clip;
 use kiro::jyu::select::{Selection, TEXT_MAX};
@@ -24,6 +24,7 @@ use kiro::keyboard::Key;
 use kiro::install::{self, Refused, State};
 use kiro::installer::{self, Installer};
 use kiro::latin;
+use kiro::launchers;
 use kiro::login::{self, Click, Login};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
@@ -62,6 +63,8 @@ const TABI: &str = "/jiro/system/programs/tabi.jx";
 const FILES: &str = "/jiro/system/programs/files.jx";
 /// The text editor.
 const EDIT: &str = "/jiro/system/programs/edit.jx";
+/// Finds and installs applications.
+const STORE: &str = "/jiro/system/programs/store.jx";
 /// Firefox for jiro, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/jiro/linux/usr/bin/jifox";
 
@@ -230,6 +233,7 @@ pub fn init(
         crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
     }
     let mut desktop = Desktop::new();
+    read_launchers();
     // The taskbar as it was left.
     let mut saved = [0u8; kiro::taskbar::FILE_MAX];
     if let Ok(n) = disk::files().read(kiro::taskbar::PATH, 0, &mut saved) {
@@ -413,6 +417,12 @@ pub fn poll() {
         ui.volume = sound::volume();
         let r = ui.desktop.volume_rect();
         ui.desktop.damage(r);
+    }
+    if launchers::take_changed() {
+        read_launchers();
+        if ui.desktop.listed_changed() {
+            save_taskbar(ui);
+        }
     }
     install_step(ui);
     compositor::poll(now);
@@ -770,13 +780,13 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Open(Item::Settings) => prefs::open(ui, None),
         Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(Item::Edit) => launch(EDIT, ""),
-        Action::TaskbarChanged => {
-            let mut out = [0u8; kiro::taskbar::FILE_MAX];
-            let n = ui.desktop.bar.write(&mut out);
-            if disk::files().write(kiro::taskbar::PATH, &out[..n]).is_err() {
-                crate::console::program_write("taskbar: settings not saved\n");
+        Action::Open(Item::Store) => launch(STORE, ""),
+        Action::Open(Item::Listed(i)) => {
+            if let Some((program, args)) = launchers::run(i) {
+                launch(program, args);
             }
         }
+        Action::TaskbarChanged => save_taskbar(ui),
         Action::Lock => lock(ui),
         Action::Restart => restart(),
         Action::ShutDown => {
@@ -785,6 +795,28 @@ fn act(ui: &mut Ui, action: Action) {
             crate::console::program_write("shut down: not supported on this machine\n");
         }
     }
+}
+
+fn save_taskbar(ui: &Ui) {
+    let mut out = [0u8; kiro::taskbar::FILE_MAX];
+    let n = ui.desktop.bar.write(&mut out);
+    if disk::files().write(kiro::taskbar::PATH, &out[..n]).is_err() {
+        crate::console::program_write("taskbar: settings not saved\n");
+    }
+}
+
+/// What `/jiro/menu` lists.
+fn read_launchers() {
+    launchers::reload(
+        |each| {
+            let _ = process::Files::list(disk::files(), launchers::FOLDER, &mut |name, folder| {
+                if !folder {
+                    each(name);
+                }
+            });
+        },
+        |path, buf| disk::files().read(path, 0, buf).ok(),
+    );
 }
 
 /// Starts a program from the menu or the taskbar, without jsh: it may be
@@ -852,6 +884,11 @@ fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
         || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused))
 }
 
+/// A window of a program started from a launcher is that launcher's.
+fn listed_kind(task: u32) -> Kind {
+    sched::group_of(task).and_then(launchers::of_group).map_or(Kind::App, Kind::Listed)
+}
+
 /// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
 /// window's id (made to fit the screen; `wl_show` tells the size).
 pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
@@ -861,9 +898,9 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
     let (pixels, pages) = pixels_for(w, h)?;
     let added = if comes_in_front(ui, task) {
-        ui.desktop.add(Owner::Task(task), Kind::App, title, w, h)
+        ui.desktop.add(Owner::Task(task), listed_kind(task), title, w, h)
     } else {
-        ui.desktop.add_behind(Owner::Task(task), Kind::App, title, w, h)
+        ui.desktop.add_behind(Owner::Task(task), listed_kind(task), title, w, h)
     };
     let Some(win) = added else {
         let frames = process::frames();
@@ -975,17 +1012,6 @@ fn draw_layer(px: &mut [u32], aw: i32, clip: Rect, l: &kiro::wl::server::Layer, 
     }
 }
 
-/// Premultiplied `s` over `d`.
-fn over(s: u32, d: u32) -> u32 {
-    let a = s >> 24;
-    if a == 255 {
-        return s & 0x00FF_FFFF;
-    }
-    let k = 255 - a;
-    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
-    ch(16) | ch(8) | ch(0)
-}
-
 /// Titles a program may not use: they would pass for jyu.
 fn reserved_title(title: &str) -> bool {
     title.trim_start().get(..3).is_some_and(|t| t.eq_ignore_ascii_case("jyu"))
@@ -1011,7 +1037,8 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("tabi") => Kind::Browser,
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
-        _ => Kind::App,
+        Some("store") => Kind::Store,
+        _ => listed_kind(task),
     };
     let added = if comes_in_front(ui, task) {
         ui.desktop.add(Owner::Task(task), kind, title, w, h)

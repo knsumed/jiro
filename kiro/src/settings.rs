@@ -412,6 +412,9 @@ pub fn corners_seg(rounded: bool) -> Rect {
 
 pub const PIN_HEAD: i32 = 24;
 pub const PIN_ROW: i32 = 22;
+/// shortcut: the rest are moved and unpinned on the taskbar itself (edit
+/// mode), until the page scrolls.
+pub const PINS_SHOWN: usize = 6;
 
 /// The pinned table, and its row `i`.
 pub fn pin_table(n: usize) -> Rect {
@@ -489,7 +492,7 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
             .or_else(|| first(FRONTS.len(), &front_seg, &Hit::Front))
             .or_else(|| first(v.pictures.len().min(MAX_PICTURES), &picture_row, &Hit::Picture)),
         Section::Taskbar => {
-            let n = v.bar.pinned().len();
+            let n = v.bar.pinned().len().min(PINS_SHOWN);
             first(EDGES.len(), &edge_seg, &Hit::Edge)
                 .or_else(|| size_track().inset(-6).contains(x, y).then_some(Hit::Size))
                 .or_else(|| first(VISIBILITIES.len(), &visibility_row, &Hit::Visibility))

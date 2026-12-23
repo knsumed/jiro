@@ -1,5 +1,6 @@
 //! PNG: every colour type at every depth, not interlaced. Alpha is laid
-//! over black; a palette's alpha comes from tRNS. CRCs are not checked.
+//! over black, and kept in the pixel's top byte; a palette's alpha comes
+//! from tRNS. CRCs are not checked.
 
 use super::{be32, check_size, inflate, take, Error, Format, Info};
 use crate::gfx::{rgb, Color};
@@ -168,28 +169,23 @@ fn over(c: u32, a: u32) -> u8 {
 
 fn pixel(hd: &Header, row: &[u8], x: usize, palette: &[u8], alpha: &[u8]) -> Color {
     let s = |c: usize| sample(row, x * hd.channels + c, hd.depth);
+    let of = |p: [u32; 3], a: u32| a << 24 | rgb(over(p[0], a), over(p[1], a), over(p[2], a));
     let grey = |v: u32| if hd.depth < 8 { (v * 255 / ((1 << hd.depth) - 1)) as u8 } else { v as u8 };
     match hd.color {
         0 => {
             let g = grey(s(0));
-            rgb(g, g, g)
+            of([g as u32; 3], 255)
         }
-        2 => rgb(s(0) as u8, s(1) as u8, s(2) as u8),
+        2 => of([s(0), s(1), s(2)], 255),
         3 => {
             let i = s(0) as usize;
             let a = alpha.get(i).copied().unwrap_or(255) as u32;
             match palette.get(i * 3..i * 3 + 3) {
-                Some(p) => rgb(over(p[0] as u32, a), over(p[1] as u32, a), over(p[2] as u32, a)),
+                Some(p) => of([p[0] as u32, p[1] as u32, p[2] as u32], a),
                 None => 0,
             }
         }
-        4 => {
-            let g = over(s(0), s(1));
-            rgb(g, g, g)
-        }
-        _ => {
-            let a = s(3);
-            rgb(over(s(0), a), over(s(1), a), over(s(2), a))
-        }
+        4 => of([s(0); 3], s(1)),
+        _ => of([s(0), s(1), s(2)], s(3)),
     }
 }

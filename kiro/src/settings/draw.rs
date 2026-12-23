@@ -476,13 +476,16 @@ fn taskbar_page(p: &mut Page, v: &View) {
     p.segments(&[corners_seg(false), corners_seg(true)], &["square", "rounded"], bar.rounded as usize, true);
 
     p.row(y(6), "pinned", false);
-    let pinned = bar.pinned();
+    let pinned = &bar.pinned()[..bar.pinned().len().min(PINS_SHOWN)];
     let t = pin_table(pinned.len());
     let order_x = pin_button(0, 0).x - t.x;
     p.table(t, &[(12, "app"), (120, "what"), (order_x, "order")]);
     for (i, item) in pinned.iter().enumerate() {
         let r = pin_row(i);
-        let (_, name, what) = crate::desktop::APPS.iter().find(|a| a.0 == *item).copied().unwrap_or(crate::desktop::APPS[0]);
+        let what = crate::desktop::APPS.iter().find(|a| a.0 == *item).map_or("installed", |a| a.2);
+        // Cut before the next column.
+        let name = crate::desktop::task_name(*item);
+        let name = &name[..name.char_indices().nth(13).map_or(name.len(), |(i, _)| i)];
         p.text(r.x + 12, r.y + 3, name, TEXT_BRIGHT);
         p.text(r.x + 120, r.y + 3, what, GREY);
         for k in 0..3 {
@@ -514,7 +517,8 @@ fn taskbar_page(p: &mut Page, v: &View) {
     if pinned.is_empty() {
         p.text(t.x + 12, t.y + 30, "nothing pinned: right-click an app in the jiro menu", GREY);
     }
-    p.foot("changes apply at once", "");
+    let more = if bar.pinned().len() > PINS_SHOWN { "the other launchers: right-click the taskbar, edit" } else { "changes apply at once" };
+    p.foot(more, "");
     p.button(foot_button(RESET_W), "reset to default", false);
 }
 

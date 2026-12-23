@@ -1,0 +1,84 @@
+//! What an application asks for in its metadata, in plain words: what jiro
+//! gives it (`run.rs`), and what it asks for that jiro does not have.
+
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use kiro::sha256::digest;
+
+use crate::run::{asked, has, value, HOME, STICKS};
+
+/// What Flatpak calls things that are not on jiro, and what they are.
+const NOT_HERE: [(&str, &str, &str); 8] = [
+    ("sockets", "pulseaudio", "sound"),
+    ("sockets", "cups", "printers"),
+    ("sockets", "system-bus", "the system's services"),
+    ("sockets", "session-bus", "the other programs' messages"),
+    ("sockets", "ssh-auth", "your SSH keys"),
+    ("devices", "all", "the machine's devices"),
+    ("devices", "dri", "the graphics card"),
+    ("devices", "input", "game controllers"),
+];
+
+fn context<'a>(metadata: &'a str, key: &str) -> &'a str {
+    value(metadata, "Context", key).unwrap_or("")
+}
+
+fn network(metadata: &str) -> bool {
+    has(context(metadata, "shared"), "network")
+}
+
+fn files(metadata: &str) -> Vec<(String, bool)> {
+    asked(context(metadata, "filesystems"))
+}
+
+const NETWORK: &str = "use the network and the internet";
+
+fn line(folder: &str, write: bool) -> String {
+    let how = if write { "read, change and delete" } else { "read" };
+    match folder {
+        HOME => format!("{how} all your files"),
+        STICKS => format!("{how} the files on USB sticks"),
+        f => format!("{how} your files in {}", f.strip_prefix(HOME).unwrap_or(f).trim_start_matches('/')),
+    }
+}
+
+/// What it may do once installed; each reads after "it can".
+pub fn given(metadata: &str) -> Vec<String> {
+    more("", metadata)
+}
+
+/// What `new` may do that `old` may not.
+pub fn more(old: &str, new: &str) -> Vec<String> {
+    let had = files(old);
+    let mut out = Vec::new();
+    if network(new) && !network(old) {
+        out.push(NETWORK.into());
+    }
+    for (folder, write) in files(new) {
+        let within = |f: &str| folder.strip_prefix(f).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+        let line = line(&folder, write);
+        if !had.iter().any(|(f, w)| within(f) && *w >= write) && !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// What it asks for that it will not have.
+pub fn missing(metadata: &str) -> Vec<&'static str> {
+    NOT_HERE.iter().filter(|(key, what, _)| has(context(metadata, key), what)).map(|n| n.2).collect()
+}
+
+/// Why it cannot run on jiro, if so.
+pub fn cannot_run(metadata: &str) -> Option<&'static str> {
+    let sockets = context(metadata, "sockets");
+    (!has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11"))).then_some("it needs X11, which jiro does not have")
+}
+
+/// Says in a few letters what the metadata is: the store shows one, `install`
+/// must get the same.
+pub fn mark(metadata: &str) -> String {
+    digest(metadata.as_bytes())[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
