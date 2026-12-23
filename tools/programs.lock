@@ -24,6 +24,7 @@ root bash
 root binutils
 root file
 data musl-dev
+data libgcc-static
 data ca-certificates-bundle
 # packages (written by tools/linux-root.py --latest)
 branch v3.25
@@ -55,6 +56,7 @@ pkg main libcurl 8.24.0-r0 9d5fac45f2cf4828a57a82f92abd01af839316e1060d1e1ed3178
 pkg main libexpat 2.11.0-r0 1d397c489b4790fd35ff5d697882d5dfb3b91dc8d28b214812db36f7505760f6
 pkg main libffi 3.8.3-r0 85f6ea7727424c3f9102b5f5809c8b191e211471ff60c765877427c44f38ec36
 pkg main libgcc 15.2.0-r9 fa47fc50c5b1e8d99a4419203b64042d8c022e2d51d53c3770e3931a0ee68c16
+pkg main libgcc-static 15.2.0-r9 a1afacfc4b1c678f14a1597aa5dc9a68a934ccbcacfb2ec7789a5dffd8f29eae
 pkg main libidn2 2.3.8-r0 a94195a91e5b8fabdd36d15512c105ac57e4ed4e5f17fe9df9a640ab9912d119
 pkg main libmagic 5.48-r0 314efce49ce84bb2252acae71d558321a323a241ed1c60977aade312fde0e475
 pkg main libncursesw 6.6_p20261114-r0 8b587a65d09ecbd5d83ad02bec88eaacf7c7420539bf4a8597b42c541216dceb

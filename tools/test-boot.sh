@@ -116,6 +116,8 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
+      # until:WORD: up to 40 minutes, for WORD on the serial line
+      until:*) for _ in $(seq 2400); do grep -qF -e "${k#until:}" -e "kiro panic" -e "program exited" "build/$name.serial" && break; sleep 1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
@@ -1291,18 +1293,18 @@ rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run ./hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify") pause5 $(keys "run rusty") pause2 \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify" "run calls") pause8 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
-  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
+  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed f" "run low" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run ./hello again" "run attack hole" "run attack tables") pause5 \
   $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
-  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" \
+  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" "calls: ok" "calls: run by its descriptor: yes" \
   "ABC" "JIRO" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
-  "run: fixed: this program wants a fixed address (build it with -static-pie)" \
+  "hello from linux: argc=2 argv[1]=f HOME=/jiro/home" "run: low: this program wants a fixed address jiro does not have (build it with -static-pie)" \
   "hello from linux: argc=2 argv[1]=d HOME=/jiro/home" "run: noloader: the loader this program needs is not on jiro" \
   "greet: hello jiro, from a shared library" "dl: ok (7 14)" \
   "memory: taking all I can" "run: not enough memory" \
@@ -1323,7 +1325,7 @@ BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img b
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
   "procs: ok (sum 1001000)" "share: ok" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
-  "memory: big ok (1536 MiB)" "memory: 1102 MiB more for programs" \
+  "memory: big ok (1536 MiB)" "memory: 1162 MiB more for programs" \
   "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
   "threads: timer ok" "attack2: pollmem ok" \
   "program crashed: page fault at" "linux: emptied /tmp (2 files)"; do
@@ -2166,6 +2168,33 @@ for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: r
 done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+
+# programs-linux: the programs of everyday (python, git, gcc, make, node,
+# perl, sqlite, tar, rsync, coreutils...), as Alpine Linux builds them
+# (tools/programs.lock, fetched once), at work: tests/linux/programs.
+if [ ! -d build/programs/root ]; then
+  python3 tools/linux-root.py tools/programs.lock build/programs/new >/dev/null 2>&1 && mv build/programs/new build/programs/root
+fi
+if [ -d build/programs/root ]; then
+  rm -rf build/programs-root && cp -r build/root build/programs-root
+  cp -alf build/programs/root/. build/programs-root/jiro/linux/
+  ln -sf bash build/programs-root/jiro/linux/bin/sh
+  cp -r tests/linux/programs build/programs-root/jiro/home/
+  jfs/target/release/mkjfs --links --free 300 build/programs.img build/programs-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=2500 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/programs.img boot build/jiro.img programs-linux \
+    $(keys "run /jiro/linux/bin/bash programs/run.sh") until:all-done pause3 $(keys "tasks")
+  rm -rf build/programs.img build/programs-root
+  for t in $(sed -n 's/^t \([a-z]*\) .*/\1/p' tests/linux/programs/run.sh); do serial_has programs-linux "ok: $t"; done
+  if grep -qF "not supported" build/programs-linux.serial; then echo "FAIL [programs-linux] a call is missing"; ok=0
+  else echo "PASS [programs-linux] no missing call"; fi
+  n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/programs-linux.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+  if [ "$n" = 1 ]; then echo "PASS [programs-linux] no task left behind"
+  else echo "FAIL [programs-linux] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
+  if grep -q "kiro panic" build/programs-linux.serial 2>/dev/null; then echo "FAIL [programs-linux] unexpected panic"; ok=0; fi
+else
+  echo "SKIP [programs-linux] the packages of tools/programs.lock could not be fetched"
+fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
