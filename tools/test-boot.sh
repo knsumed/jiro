@@ -33,7 +33,7 @@
 # in all (seconds, default 90). BOOT_MENU: the keys for kumi, the boot menu,
 # typed once jiro-boot says on COM1 that it shows it (default "ret": jiro at
 # once; "" lets the countdown run); the other keys start some seconds later,
-# once kiro is up.
+# once kiro says that jyu is ready.
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -93,6 +93,8 @@ boot() {
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
     sleep "$start"
+    # On a busy machine kiro may need longer; the keys would be lost.
+    for _ in $(seq 200); do grep -aq "jyu: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
