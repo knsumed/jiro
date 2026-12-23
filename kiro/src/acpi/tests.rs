@@ -139,7 +139,7 @@ fn the_code_and_the_events() {
     put(&mut m, 0x14_0000, &sealed(b"SSDT", b"one"));
     put(&mut m, 0x14_1000, &sealed(b"SSDT", b"two"));
     put(&mut m, 0x14_2000, &sealed(b"ECDT", &ecdt));
-    let mut list = |m: &mut Mem, at: &[u64]| put(m, 0x10_0000, &sealed(b"XSDT", &at.iter().flat_map(|a| a.to_le_bytes()).collect::<Vec<u8>>()));
+    let list = |m: &mut Mem, at: &[u64]| put(m, 0x10_0000, &sealed(b"XSDT", &at.iter().flat_map(|a| a.to_le_bytes()).collect::<Vec<u8>>()));
     // One of them listed twice, and one that is not there.
     list(&mut m, &[0x14_0000, 0x11_0000, 0x14_1000, 0x14_0000, 0x15_0000, 0x14_2000]);
     let mut code = [0; CODE_TABLES];

@@ -26,6 +26,7 @@ fn in_words() {
     assert_eq!(d(Battery { left: u32::MAX, discharging: false, ..b }), "there, but it does not say how full it is");
     assert_eq!(said(|s| amounts(&b, s)), "2500 of 5000 mAh, 5200 when new, 77 cycles");
     assert_eq!(said(|s| amounts(&Battery { amps: false, full: 0, cycles: 0, ..b }, s)), "2500 mWh, 5200 when new");
+    assert_eq!(said(|s| amounts(&Battery { left: u32::MAX, ..b }, s)), "5200 mAh when new");
     assert_eq!([said(|s| degrees(524, s)), said(|s| degrees(526, s))], ["52 °C", "53 °C"]);
 }
 

@@ -136,13 +136,14 @@ pub fn describe(b: &Battery, out: &mut impl Write) -> Result {
     out.write_str(if b.charging { "" } else { " left" })
 }
 
-/// "4000 of 5000 mAh, 5200 when new, 77 cycles".
+/// "4000 of 5000 mAh, 5200 when new, 77 cycles", of these what is known.
 pub fn amounts(b: &Battery, out: &mut impl Write) -> Result {
     let unit = if b.amps { "mAh" } else { "mWh" };
-    match (b.percent(), b.full) {
-        (Some(_), 0) => write!(out, "{} {unit}", b.left)?,
-        (Some(_), full) => write!(out, "{} of {full} {unit}", b.left)?,
-        _ => {}
+    match (b.percent(), b.full, b.design) {
+        (Some(_), 0, _) => write!(out, "{} {unit}", b.left)?,
+        (Some(_), full, _) => write!(out, "{} of {full} {unit}", b.left)?,
+        (None, _, 0) => return Ok(()),
+        (None, _, design) => return write!(out, "{design} {unit} when new"),
     }
     if b.design != 0 {
         write!(out, ", {} when new", b.design)?;
