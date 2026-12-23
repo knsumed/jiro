@@ -91,7 +91,7 @@ impl Ac97 {
             outw(nam + MASTER_VOLUME, 0x0000); // 0 dB, not muted
             outw(nam + PCM_VOLUME, 0x0808); // 0 dB
             outw(nam + RECORD_SELECT, 0); // the microphone, both sides
-            outw(nam + RECORD_GAIN, 0); // 0 dB, not muted
+            outw(nam + RECORD_GAIN, 0x0808); // +12 dB (for QEMU, 0 is silence)
             outb(nabm + PO_CONTROL, CONTROL_RESET);
             if !(0..1_000_000).any(|_| inb(nabm + PO_CONTROL) & CONTROL_RESET == 0) {
                 return None;

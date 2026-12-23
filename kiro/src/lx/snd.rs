@@ -364,6 +364,7 @@ pub fn pcm(lx: &mut Lx, root: u64, fd: i64, r: u64, at: u64) -> Result<i64, i64>
     // Its times are the program's clock's: the day's, or since the start.
     let ahead = if s.s.clock == 0 { misc::real_ns() - now } else { 0 };
     let time = |ns| ns + ahead;
+    let late = if s.s.runs() && !s.s.capture { LATE } else { 0 };
     match r {
         req::VERSION => return put(lx, root, at, &PCM_VERSION.to_le_bytes()),
         req::INFO => pcm_info(arg(lx, root, at)?, s.s.capture, if s.s.capture { id as u32 - PLAYS as u32 } else { id as u32 }),
@@ -376,10 +377,9 @@ pub fn pcm(lx: &mut Lx, root: u64, fd: i64, r: u64, at: u64) -> Result<i64, i64>
             drop_ring(s);
         }
         req::SW_PARAMS => s.s.rules(arg(lx, root, at)?)?,
-        req::STATUS | req::STATUS_EXT => s.s.status(arg(lx, root, at)?, if s.s.capture { 0 } else { LATE }, time),
+        req::STATUS | req::STATUS_EXT => s.s.status(arg(lx, root, at)?, late, time),
         req::DELAY => {
             s.s.check()?;
-            let late = if s.s.capture || s.s.state != State::Running { 0 } else { LATE };
             return put(lx, root, at, &(s.s.waiting() + late).to_le_bytes());
         }
         req::HWSYNC => s.s.check()?,

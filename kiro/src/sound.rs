@@ -113,6 +113,10 @@ pub fn tick() {
         Some(Card::Ac97(c)) => c.record(own, snd::hear),
         None => {}
     }
+    // The microphone was taken out: programs hear nothing, but they go on.
+    if listen && !hears() {
+        snd::hear(&[0; 2 * OUT_RATE / 100]);
+    }
     if on_usb != unsafe { ON_USB } {
         unsafe { ON_USB = on_usb };
         let _ = writeln!(Serial, "sound: now {}", name().unwrap_or("none"));

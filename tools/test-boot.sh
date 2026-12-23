@@ -2134,10 +2134,10 @@ tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/apart-root && cp -r build/root build/apart-root
 apart=build/apart-root/jiro/flat
 c=$(printf '%064d' 0); v=${c:0:12}
-for at in app/org.jiro.Portal app/org.jiro.Hello runtime/org.jiro.Platform/25.08; do
+for at in app/org.jiro.Portal app/org.jiro.Hello app/org.jiro.Loud app/org.jiro.Quiet runtime/org.jiro.Platform/25.08; do
   mkdir -p "$apart/$at/$v/files/bin" "$apart/$at/$v/files/lib" && printf '%s 1' "$c" > "$apart/$at/active"
 done
-for a in Portal:portal Hello:hello; do
+for a in Portal:portal Hello:hello Loud:snd Quiet:snd; do
   printf '[Application]\nname=org.jiro.%s\nruntime=org.jiro.Platform/x86_64/25.08\ncommand=%s\n' "${a%:*}" "${a#*:}" \
     > "$apart/app/org.jiro.${a%:*}/$v/metadata"
 done
@@ -2145,6 +2145,9 @@ printf '[Runtime]\nname=org.jiro.Platform\n' > "$apart/runtime/org.jiro.Platform
 echo small > "$apart/runtime/org.jiro.Platform/25.08/$v/files/lib/small"
 cp build/linux-tests/upper "$apart/runtime/org.jiro.Platform/25.08/$v/files/bin/upper"
 cp build/linux-tests/portal "$apart/app/org.jiro.Portal/$v/files/bin/portal"
+# Only one of these asks for sound.
+printf '[Context]\nsockets=pulseaudio;\n' >> "$apart/app/org.jiro.Loud/$v/metadata"
+for a in Loud Quiet; do cp build/linux-tests/snd "$apart/app/org.jiro.$a/$v/files/bin/snd"; done
 printf '#!/usr/bin/upper\n' > "$apart/app/org.jiro.Hello/$v/files/bin/hello"
 for f in secret other zz; do echo "$f text" > "build/apart-root/jiro/home/$f.txt"; done
 echo given > build/apart-root/jiro/home/documents/given.txt
@@ -2158,13 +2161,15 @@ BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart $(k
   $(keys "cat documents/given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
   esc pause2 $(keys "ls /jiro/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link ret pause4 shot:apart-tabi
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
-  $(keys "ls /jiro/flat" "tasks") pause1
+BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/apart.wav BOOT_DISK=build/apart.img boot build/jiro.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
+  $(keys "ls /jiro/flat" "tasks" "run flat run loud play") pause3 $(keys "run flat run quiet play") pause2
 for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: read zz text" "portal: chosen file:///jiro/home/new.txt" \
   "portal: ok" "saved beside" "saved apart" "portal: left behind 2" "THROUGH A SCRIPT" "portal: failed: chosen" "portal: link 0" "app/  data/  runtime/"; do
   serial_has apart "$line"
 done
 serial_has apart-int "portal: caught ctrl+c"
+serial_has apart-int "snd: mapped ok"
+serial_has apart-int "snd: failed: stream (errno 2)"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
 # usb-audio: a USB sound card (QEMU's: class 1, full speed) plugged in while
@@ -2208,6 +2213,96 @@ serial_has usb-audio-only "sound: USB audio, 48000 Hz"
 if python3 tools/check-sound.py build/usb-audio-usb.wav 440:2900-3100 > build/usb-audio.check; then cat build/usb-audio.check
 else cat build/usb-audio.check; ok=0; fi
 if grep -q "kiro panic" build/usb-audio.serial build/usb-audio-only.serial; then echo "FAIL [usb-audio] unexpected panic"; ok=0; fi
+
+# alsa: /dev/snd: a program that maps its ring, the volume, calls with
+# nonsense (tests/linux/snd.c); then Alpine's own aplay and amixer
+# (tools/alsa.lock): other rates and formats through alsa-lib, the card
+# itself mapped, two at once.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/alsa-root && cp -r build/root build/alsa-root
+cp build/linux-tests/snd build/alsa-root/jiro/home/
+python3 - build/alsa-root/jiro/home <<'PY'
+import math, sys, wave
+for name, hz, rate, channels, size in [("a", 523, 44100, 2, 2), ("b", 700, 48000, 2, 2), ("c", 900, 16000, 1, 3)]:
+    w = wave.open(f"{sys.argv[1]}/{name}.wav", "wb")
+    w.setparams((channels, size, rate, 0, "NONE", ""))
+    top = 12000 << 8 * (size - 2)
+    w.writeframes(b"".join(int(top * math.sin(2 * math.pi * hz * i / rate)).to_bytes(size, "little", signed=True) * channels for i in range(rate)))
+PY
+if python3 tools/linux-root.py tools/alsa.lock build/alsa-tools --flat >/dev/null 2>&1; then alsa=1; cp -r build/alsa-tools/. build/alsa-root/jiro/linux/
+else alsa=0; echo "SKIP [alsa] aplay, arecord: no packages (offline?)"; fi
+jfs/target/release/mkjfs build/alsa.img build/alsa-root >/dev/null
+bin=/jiro/linux/usr/bin
+line=(); sounds="440:950-1050 440+660:950-1100"
+if [ $alsa = 1 ]; then
+  line=($(keys "run $bin/aplay -l" "run $bin/aplay a.wav") pause2 $(keys "run $bin/aplay c.wav") pause2 $(keys "run $bin/aplay -M -D hw:0 b.wav") pause2
+    $(keys "run $bin/amixer sset Master 35%" "volume"))
+  sounds+=" 523:950-1050 900:950-1050 700:950-1050"
+fi
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_SOUND=build/alsa.wav BOOT_DISK=build/alsa.img boot build/jiro.img alsa $(keys "run ./snd play") pause2 $(keys "run ./snd two") pause2 "${line[@]}" $(keys "run ./snd") pause6
+for l in "snd: mapped ok" "snd: volume ok" "snd: hostile ok"; do serial_has alsa "$l"; done
+if [ $alsa = 1 ]; then
+  for l in "card 0: jiro [AC'97], device 0: AC'97 [AC'97]" "Mono: Playback 35 [35%]" "volume: 35%"; do serial_has alsa "$l"; done
+fi
+# shellcheck disable=SC2086
+if python3 tools/check-sound.py build/alsa.wav $sounds > build/alsa.check; then cat build/alsa.check
+else cat build/alsa.check; ok=0; fi
+if grep -q "kiro panic\|snd: failed" build/alsa.serial; then echo "FAIL [alsa] a panic, or a check"; ok=0; fi
+
+# record: the microphone of an AC'97, then the line input and the microphone
+# of an HD Audio card, hear 600 Hz: arecord writes it (through alsa-lib, at
+# 8 kHz too, and mapped), and aplay plays it on a USB card.
+if [ -x build/alsa-tools/usr/bin/arecord ] && command -v pulseaudio >/dev/null; then
+  bin=/jiro/linux/usr/bin
+  tools/make-pulse.sh "$PWD/build/pulse" 600 2>/dev/null & pulse=$!
+  pa=server=unix:$PWD/build/pulse/pulse,in.name=tone.monitor,out.name=out,in.latency=10000,out.latency=10000
+  for card in "ac97 -device AC97," "line -device intel-hda -device hda-duplex," "micro -device intel-hda -device hda-micro,"; do
+    n=record-${card%% *}
+    rm -f "build/$n.wav"; cp build/alsa.img build/record.img
+    # shellcheck disable=SC2046
+    BOOT_TIMEOUT=150 BOOT_WAIT=2 BOOT_DISK=build/record.img BOOT_EXTRA="-audiodev pa,id=pa,$pa ${card#* }audiodev=pa -device qemu-xhci,id=xhci -audiodev wav,id=snd2,path=build/$n.wav -device usb-audio,bus=xhci.0,audiodev=snd2" \
+      boot build/jiro.img "$n" $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 $(keys "run $bin/arecord -d 1 -f S16_LE 2.wav") pause2 \
+      $(keys "run $bin/arecord -M -D hw:0 -f S16_LE -r 48000 -c 2 -d 1 3.wav") pause2 $(keys "run $bin/aplay 1.wav 2.wav") pause4 $(keys "run $bin/aplay 3.wav") pause1
+    if python3 tools/check-sound.py "build/$n.wav" 600:2900-3300 600:950-1050 > build/record.check; then sed "s/\[sound\]/[$n]/" build/record.check
+    else sed "s/\[sound\]/[$n]/" build/record.check; ok=0; fi
+    if grep -q "kiro panic" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+  done
+  kill $pulse; wait $pulse 2>/dev/null; rm -rf build/pulse build/record.img
+else echo "SKIP [record] needs aplay (the part alsa) and pulseaudio on the host"; fi
+
+# headset: tests/usb/headset.py plugs headsets in that QEMU has not: audio
+# class 1 at 44 100 Hz and 24 bits, class 2 at high speed and 32 bits, both
+# with clocks of their own (feedback), a volume in dB and a microphone. Each
+# is pulled out while a program records from it: it hears silence, and ends
+# as it would have.
+if [ -x build/alsa-tools/usr/bin/arecord ]; then
+  bin=/jiro/linux/usr/bin
+  for kind in one two; do
+    n=headset-$kind; rm -f build/headset.sock
+    cp build/alsa.img build/headset.img
+    PYTHONUNBUFFERED=1 python3 tests/usb/headset.py $kind build/headset.sock "build/$n.wav" > "build/$n.log" & headset=$!
+    # shellcheck disable=SC2046
+    BOOT_WAIT=3 BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -device usb-redir,bus=xhci.0,chardev=c,id=hs" \
+      boot build/jiro.img "$n" pause1 $(keys "run $bin/aplay b.wav") pause2 $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 \
+      $(keys "volume 50" "run $bin/aplay 1.wav") pause3 $(keys "run $bin/arecord -d 4 -f S16_LE -r 48000 -c 2 2.wav") pause1 mon:device_del:hs pause5 $(keys "where")
+    wait $headset
+    serial_has "$n" "sound: now USB audio"
+    serial_has "$n" "sound: now none"
+    for l in "volume -1.94 dB" "volume -6.02 dB" "interface 2 setting 1" "interface 2 setting 0" "$([ $kind = one ] && echo "rate 44100" || echo "rate 48000")"; do
+      if grep -qF -- "$l" "build/$n.log"; then echo "PASS [$n] the headset was told '$l'"; else echo "FAIL [$n] the headset was not told '$l'"; ok=0; fi
+    done
+    # As many frames as its clock takes: 43.95 a ms, 6.0125 in 125 us.
+    if grep -qE "^fed $([ $kind = one ] && echo '43\.9[45]' || echo '6\.01')[0-9]* frames a packet, [0-9]+ packets, 0 odd" "build/$n.log"; then
+      echo "PASS [$n] $(tail -1 "build/$n.log")"; else echo "FAIL [$n] $(tail -1 "build/$n.log")"; ok=0; fi
+    if python3 tools/check-sound.py "build/$n.wav" 700:950-1050 "$([ $kind = one ] && echo 500 || echo 700):1900-2100" > build/headset.check; then sed "s/\[sound\]/[$n]/" build/headset.check
+    else sed "s/\[sound\]/[$n]/" build/headset.check; ok=0; fi
+    if grep -q "kiro panic" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+    if [ "$(tail -c 200 "build/$n.serial" | grep -c "/jiro/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on after the headset is out"
+    else echo "FAIL [$n] jsh did not come back after the headset is out"; ok=0; fi
+  done
+  rm -f build/headset.sock build/headset.img
+else echo "SKIP [headset] needs aplay (the part alsa)"; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
