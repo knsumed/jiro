@@ -14,6 +14,7 @@ pub mod i386;
 pub mod notify;
 pub mod opens;
 pub mod pending;
+pub mod procfs;
 pub mod signal;
 pub mod stack;
 pub mod term;

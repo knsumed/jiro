@@ -22,6 +22,7 @@
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
+# 17. procfs: /proc, /sys and /dev, by a test and by ps, top, lsof...
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
 # 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
 #     programs through the socket API)
@@ -2166,6 +2167,67 @@ for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: r
 done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+
+# procfs: /proc, /sys and /dev: our test (tests/linux/proc.c), then programs
+# that read them, unmodified, from Alpine (tools/make-procps.sh): ps, top,
+# free, uptime, lsof... of procps-ng, and busybox's own.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/procfs-root && cp -r build/root build/procfs-root
+mkdir -p build/procfs-root/jiro/home/linux && cp build/linux-tests/proc build/procfs-root/jiro/home/linux/
+[ -d build/procps/root ] || tools/make-procps.sh >/dev/null 2>&1 || rm -rf build/procps/root
+[ ! -d build/procps/root ] || cp -r build/procps/root/. build/procfs-root/jiro/linux/
+jfs/target/release/mkjfs build/procfs.img build/procfs-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_WAIT=5 BOOT_DISK=build/procfs.img boot build/jiro.img procfs $(keys "cd linux" "run proc x") pause8 $(keys "tasks")
+serial_has procfs "proc: by /dev/stdout"
+serial_has procfs "proc: ok"
+serial_has procfs "proc: run again by /proc/self/exe"
+if grep -q "kiro panic\|not supported" build/procfs.serial; then echo "FAIL [procfs] a panic, or a missing call"; ok=0; fi
+if [ -d build/procps/root ]; then
+  # sleep, the first program, is what the others look at.
+  b=/jiro/linux/bin u=/jiro/linux/usr/bin
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 BOOT_WAIT=3 BOOT_DISK=build/procfs.img boot build/jiro.img procps $(keys "go $b/busybox sleep 1000") pause2 \
+    $(keys "run $b/ps aux") pause3 $(keys "run $b/ps -eo pid,ppid,stat,comm,args") pause3 $(keys "run $u/top -b -n 1") pause4 \
+    $(keys "run $u/free -k") pause2 $(keys "run $u/uptime") pause2 $(keys "run $u/pgrep -a busybox") pause2 $(keys "run $u/pmap 1") pause2 \
+    $(keys "run $u/lsof -n -p 1") pause6 $(keys "run /jiro/linux/sbin/sysctl kernel.osrelease") pause2 \
+    $(keys "run $b/busybox ps") pause2 $(keys "run $b/busybox top -b -n 1") pause2 $(keys "run $b/busybox lsof") pause2 \
+    $(keys "run $b/busybox netstat -anu") pause2 $(keys "run $b/busybox route -n") pause2 $(keys "run $b/busybox pstree -p") pause2 \
+    $(keys "run $b/busybox df / /proc") pause2 $(keys "run $b/busybox ls -l /proc/1") pause2 \
+    $(keys "run $b/busybox dd if=/dev/zero of=/dev/full count=1") pause2
+  # A line that REGEX is all of, and what it shows.
+  while IFS='~' read -r what line; do
+    if grep -qxE -- "$line" build/procps.serial 2>/dev/null; then echo "PASS [procps] $what"
+    else echo "FAIL [procps] $what: no line '$line'"; ok=0; fi
+  done <<'EOF'
+ps lists what sleeps~jiro +1 +[0-9.]+ +[0-9.]+ +[0-9]{4,} +[0-9]{3,} tty +Ss +[0-9:]+ +0:00 busybox sleep.*
+ps lists itself, running~jiro +[0-9]+ .* Rs\+ +[0-9:]+ +0:00 ps aux
+ps reads whole command lines~ +1 +0 Ss +busybox +busybox sleep 1000
+top counts tasks~Tasks: 2 total, 1 running, 1 sleep.*
+top shares out the CPU~%Cpu\(s\): +[0-9.]+ us, +[0-9.]+ sy, .* +[1-9][0-9.]* id, .*
+top lists itself~ +[0-9]+ jiro +20 +0 +[0-9]+ +[0-9]+ +0 R .* top *
+free counts memory~Mem: +12[0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
+uptime~ [0-9:]+ up [0-9]+ min, .*load average: 0\.[0-9]+, 0\.[0-9]+, 0\.[0-9]+
+pgrep finds by name~1 busybox sleep 1000
+pmap shows its libraries~0000[0-9a-f]+ +[0-9]+K r-x-- ld-musl-x86_64\.so\.1
+lsof names its program~busybox +1 jiro +txt +REG +0,1 +[0-9]+ +[0-9]+ /bin/busybox
+lsof names what is mapped~busybox +1 jiro +mem +REG +0,1 +[0-9]+ +[0-9]+ /lib/ld-musl-x86_64\.so\.1
+lsof names what is open~busybox +1 jiro +0u +CHR +5,0 .* /dev/tty
+sysctl~kernel\.osrelease = 6\.1\.0-jiro
+busybox ps~ +1 jiro +0:00 busybox sleep 1000
+busybox top~ +1 +0 jiro +S +[0-9]+ +1% +0 +0% busybox sleep 1000
+busybox lsof~1	/bin/busybox	0	/dev/tty
+busybox netstat~Proto Recv-Q Send-Q .*
+busybox route~0\.0\.0\.0 +10\.0\.2\.2 +0\.0\.0\.0 +UG .* eth0
+busybox pstree~busybox\(1\)
+busybox df, the disk as it is~jfs +[0-9]{4,5} .* /
+busybox ls follows links~lrwx.* exe -> /bin/busybox
+/dev/full~dd: error writing '/dev/full': No space left on device
+EOF
+  if grep -q "kiro panic" build/procps.serial; then echo "FAIL [procps] unexpected panic"; ok=0; fi
+else
+  echo "SKIP [procps] no build/procps/root (tools/make-procps.sh needs the network)"
+fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

@@ -80,6 +80,11 @@ fn get(id: u8, gen: u16) -> Option<&'static mut Mem> {
     mems().get_mut(id as usize).filter(|m| m.dir != 0 && m.gen == gen)
 }
 
+/// Pages all memfds hold.
+pub fn pages() -> u64 {
+    *total()
+}
+
 /// The current generation of memfd `id`, if it is in use.
 pub fn gen_of(id: u8) -> Option<u16> {
     mems().get(id as usize).filter(|m| m.dir != 0).map(|m| m.gen)

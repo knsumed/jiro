@@ -10,6 +10,7 @@ use core::ptr::addr_of_mut;
 use kiro::fs::{self, Path};
 use kiro::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
 use kiro::linux::elf;
+use kiro::linux::fds::Fd;
 use kiro::linux::view::View;
 use kiro::linux::{MAX_PAGES, PAGE};
 use kiro::memory::paging::PageTables;
@@ -245,6 +246,7 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
         clear_tid()[slot] = ctid;
     }
     super::signal::started(slot, sched::current_slot(), true);
+    super::procfs::started(slot);
     Ok(id as i64)
 }
 
@@ -305,6 +307,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
             child.leader = id;
             clear_tid()[slot] = ctid;
             super::signal::started(slot, sched::current_slot(), false);
+            super::procfs::started(slot);
             Ok(id as i64)
         }
         Err(e) => {
@@ -418,7 +421,12 @@ impl Script {
 /// The program at `p`, checked: its file and headers. For a script they are
 /// those of the program that runs it, and `script` says how.
 pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -> Result<(Path, elf::Image), i64> {
-    let abi::Target::Jiro(path) = super::files::linux_path(view, cwd, p, true)? else { return Err(-EACCES) };
+    let path = match super::files::linux_path(view, cwd, p, true)? {
+        abi::Target::Jiro(p) => p,
+        // Named by a file it has open (`fexecve`).
+        abi::Target::Fd(Fd::File { open }) => super::opens::get(open).path,
+        _ => return Err(-EACCES),
+    };
     let ps = path.as_str();
     if fs::is_private(ps) {
         return Err(-EACCES);
@@ -495,7 +503,9 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     super::io::collect();
     nlx.leader = lx.leader;
     nlx.group = lx.group;
+    nlx.oom_score_adj = lx.oom_score_adj;
     clear_tid()[sched::current_slot()] = 0;
+    super::procfs::ended(sched::current_slot());
     sched::stop_siblings(s.linux, Outcome::Stopped);
     let name = ps.rsplit('/').next().unwrap_or(ps);
     let old = sched::replace_space(new, name);
@@ -514,7 +524,7 @@ const ZERO: Regs = Regs {
 };
 
 /// The `wait4` status of a child that ended with `o`.
-fn status(o: Outcome) -> (u32, bool) {
+pub fn status(o: Outcome) -> (u32, bool) {
     match o {
         Outcome::Exited(c) => (((c & 0xff) as u32) << 8, true),
         Outcome::Crashed { name: "invalid opcode", .. } => (4, false),

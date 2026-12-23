@@ -90,7 +90,7 @@ fn rdrand() -> Option<u64> {
     None
 }
 
-fn tsc() -> u64 {
+pub fn tsc() -> u64 {
     // SAFETY: RDTSC is in every x86_64 CPU.
     unsafe { core::arch::x86_64::_rdtsc() }
 }

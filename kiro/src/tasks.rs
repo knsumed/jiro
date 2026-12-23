@@ -414,6 +414,11 @@ impl Table {
         self.tasks[slot].result.take()
     }
 
+    /// How many tasks were ever started: the last one's id.
+    pub fn started(&self) -> u32 {
+        self.next_id - 1
+    }
+
     /// Tasks in use, by slot.
     pub fn used(&self) -> impl Iterator<Item = (usize, &Task)> {
         self.tasks.iter().enumerate().filter(|(_, t)| t.state != State::Free)

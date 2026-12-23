@@ -1314,6 +1314,14 @@ pub fn unname(path: &str) -> bool {
     found
 }
 
+/// Calls `f` with each socket: does it listen, is it connected, its type
+/// and its name.
+pub fn each(mut f: impl FnMut(u8, bool, bool, u8, &[u8])) {
+    for (i, s) in socks().iter().enumerate().filter(|(_, s)| s.state != State::Free) {
+        f(i as u8, s.state == State::Listening, s.state == State::Connected, s.ty, s.name.as_bytes());
+    }
+}
+
 /// `fstat` of a socket: its inode number.
 pub fn ino(id: u8) -> u64 {
     0x2000 + id as u64

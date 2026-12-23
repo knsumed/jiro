@@ -144,6 +144,14 @@ pub struct Space {
     pub cwd: Path,
 }
 
+impl Space {
+    /// Where the memory of a `.jx` program is: its image, its stack, its
+    /// heap.
+    pub fn areas(&self) -> [(u64, u64); 3] {
+        [(jx::BASE, self.image_end), (self.stack_bottom, jx::STACK_TOP), (HEAP, self.heap_end)]
+    }
+}
+
 pub enum LoadError {
     OutOfMemory,
     /// The program file could not be read.
@@ -632,6 +640,7 @@ fn net_result(r: Result<u64, NetError>) -> u64 {
 
 #[no_mangle]
 extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    let _kiro = crate::cputime::enter();
     let Some(s) = sched::current_space() else { return FAIL };
     if s.linux != 0 {
         sched::crashed("jiro system call from a Linux program", 0, 0);

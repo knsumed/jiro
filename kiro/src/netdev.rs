@@ -19,6 +19,7 @@ use core::mem::MaybeUninit;
 use core::ptr::addr_of_mut;
 
 use kiro::clock::DateTime;
+use kiro::linux::procfs::Traffic;
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::MemRegion;
 use kiro::net::{ntp, Config, Error, Ip, Poll, Socket, Stack};
@@ -294,6 +295,18 @@ pub fn tcp_connect(ip: Ip, port: u16) -> Result<Socket, Error> {
     st.connect(ip, port, sched::now_ms())
 }
 
+/// Bytes and frames received, and sent, since boot.
+static mut TRAFFIC: Traffic = [0; 4];
+
+pub fn traffic() -> &'static mut Traffic {
+    unsafe { &mut *addr_of_mut!(TRAFFIC) }
+}
+
+/// The address of the card in use, if there is one.
+pub fn mac() -> Option<[u8; 6]> {
+    card().map(|c| c.mac())
+}
+
 /// The most frames one timer tick sends.
 const FRAMES_PER_TICK: usize = 64;
 
@@ -306,6 +319,8 @@ pub fn poll() {
     let mut arrived = |f: &[u8]| {
         let head = f.get(..8).map_or(0, |h| u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]));
         crate::rng::stir(head ^ f.len() as u64, true);
+        let t = traffic();
+        (t[0], t[1]) = (t[0] + f.len() as u64, t[1] + 1);
         stack.receive(f, now)
     };
     if let Some(card) = card.as_mut() {
@@ -338,6 +353,8 @@ pub fn poll() {
         if card.as_mut().is_some_and(|c| !c.send(&out[..n])) {
             break;
         }
+        let t = traffic();
+        (t[2], t[3]) = (t[2] + n as u64, t[3] + 1);
     }
     crate::lx::inet::changed();
     let said = unsafe { &mut *addr_of_mut!(SAID) };

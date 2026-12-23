@@ -128,12 +128,26 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::SYSINFO => {
             let f = process::frames();
             let (high_free, high) = f.high_counts();
-            let info = abi::sysinfo(sched::now_ms() / 1000, (f.total_count() + high) * 4096, (f.free_count() + high_free) * 4096, 1);
+            let tasks = sched::tasks().count() as u16;
+            let mut info = abi::sysinfo(sched::now_ms() / 1000, (f.total_count() + high) * 4096, (f.free_count() + high_free) * 4096, tasks);
+            // The loads: in 1/65536 here.
+            for (i, load) in crate::cputime::load().0.iter().enumerate() {
+                info[8 + i * 8..16 + i * 8].copy_from_slice(&(load << 5).to_le_bytes());
+            }
             put(lx, root, a[0], &info)
         }
         nr::CLOCK_GETTIME => match a[0] {
             0 | 5 | 8 | 11 => put(lx, root, a[1], &abi::timespec(real_ns())),
-            1..=4 | 6 | 7 | 9 => put(lx, root, a[1], &abi::timespec(mono_ns())),
+            // CPU time: the program's, the thread's.
+            2 => {
+                let t = super::procfs::cpu(lx);
+                put(lx, root, a[1], &abi::timespec(t[0] + t[1]))
+            }
+            3 => {
+                let t = crate::cputime::of(sched::current_slot());
+                put(lx, root, a[1], &abi::timespec(t[0] + t[1]))
+            }
+            1 | 4 | 6 | 7 | 9 => put(lx, root, a[1], &abi::timespec(mono_ns())),
             _ => -EINVAL,
         },
         nr::CLOCK_GETRES => {
@@ -204,8 +218,16 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::PRCTL => match a[0] {
             1 | 4 | 8 | 38 => 0,                 // PDEATHSIG, SET_DUMPABLE, SET_KEEPCAPS, NO_NEW_PRIVS
             3 => 1,                              // GET_DUMPABLE
-            15 => 0,                             // SET_NAME
-            16 => put(lx, root, a[1], b"jiro\0"), // GET_NAME
+            // SET_NAME: the first 15 bytes.
+            15 => match super::mem::cstr(lx, root, a[1], 15) {
+                Err(e) if e == -EFAULT => e,
+                name => {
+                    let name = name.ok().or_else(|| user(lx, root, a[1], 15, false).map(|b| &*b));
+                    super::procfs::rename(sched::current_slot(), name.unwrap_or(b""));
+                    0
+                }
+            },
+            16 => put(lx, root, a[1], &super::procfs::name(sched::current_slot())), // GET_NAME
             _ => -EINVAL,                        // SET_VMA, SET_SECCOMP...
         },
         // No sandbox here: a program that wants one goes on without.
@@ -233,6 +255,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
             0
         }
+        // They answer what it was, and it never changes.
+        nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
         nr::SETUID | nr::SETGID | nr::SETRESUID | nr::SETRESGID => {
             if [a[0], a[1], a[2]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
         }
@@ -241,16 +265,30 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             if a[1] != 0 { put(lx, root, a[1], &[0u8; 24]) } else { 0 }
         }
         nr::GETRUSAGE => {
+            let t = match a[0] as i32 {
+                0 => super::procfs::cpu(lx),
+                -1 => {
+                    let t = super::procfs::cpu(lx);
+                    [t[2], t[3], 0, 0]
+                }
+                1 => crate::cputime::of(sched::current_slot()),
+                _ => return Some(-EINVAL),
+            };
             let mut r = [0u8; 144];
-            let t = sched::now_ms();
-            r[0..8].copy_from_slice(&(t / 1000).to_le_bytes());
-            r[8..16].copy_from_slice(&((t % 1000) * 1000).to_le_bytes());
+            for (i, ns) in t[..2].iter().enumerate() {
+                r[i * 16..i * 16 + 8].copy_from_slice(&(ns / 1_000_000_000).to_le_bytes());
+                r[i * 16 + 8..i * 16 + 16].copy_from_slice(&(ns % 1_000_000_000 / 1000).to_le_bytes());
+            }
             put(lx, root, a[1], &r)
         }
-        // The program's time and its children's: kiro counts none of it
-        // apart; the answer is the clock in ticks of 1/100 s.
+        // The program's time and its children's, and as an answer the
+        // clock: all in ticks of 1/100 s.
         nr::TIMES => {
-            if a[0] != 0 && put(lx, root, a[0], &[0u8; 32]) != 0 {
+            let mut b = [0u8; 32];
+            for (i, ns) in super::procfs::cpu(lx).iter().enumerate() {
+                b[i * 8..i * 8 + 8].copy_from_slice(&(ns / 10_000_000).to_le_bytes());
+            }
+            if a[0] != 0 && put(lx, root, a[0], &b) != 0 {
                 return Some(-EFAULT);
             }
             (sched::now_ms() / 10) as i64
@@ -263,13 +301,19 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     })
 }
 
-fn rlimit(lx: &mut Lx, root: u64, res: u64, at: u64) -> i64 {
-    let (cur, max) = match res {
-        3 => (kiro::linux::STACK_SIZE, kiro::linux::STACK_SIZE),
-        7 => (kiro::linux::fds::MAX_FDS as u64, kiro::linux::fds::MAX_FDS as u64),
-        2 | 9 => (kiro::linux::MAX_PAGES * 4096, kiro::linux::MAX_PAGES * 4096),
-        _ => (u64::MAX, u64::MAX),
+/// What a program may have of `res` (`RLIMIT_...`): now, and at most.
+pub fn limit(res: u64) -> (u64, u64) {
+    let all = match res {
+        3 => kiro::linux::STACK_SIZE,
+        7 => kiro::linux::fds::MAX_FDS as u64,
+        2 | 9 => kiro::linux::MAX_PAGES * 4096,
+        _ => u64::MAX,
     };
+    (all, all)
+}
+
+fn rlimit(lx: &mut Lx, root: u64, res: u64, at: u64) -> i64 {
+    let (cur, max) = limit(res);
     let mut b = [0u8; 16];
     b[..8].copy_from_slice(&cur.to_le_bytes());
     b[8..].copy_from_slice(&max.to_le_bytes());

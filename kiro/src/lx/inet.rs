@@ -21,6 +21,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::*;
 use kiro::linux::fds::Fd;
+use kiro::linux::procfs;
 use kiro::net::{Error, Ip, Poll, Socket};
 
 use super::io::{self, Seen, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
@@ -1431,6 +1432,28 @@ pub fn sweep(seen: &Seen) {
 pub fn wake_all() {
     for s in all().iter_mut().filter(|s| s.state != State::Free) {
         wake(s);
+    }
+}
+
+/// Calls `f` with each socket, as `/proc/net` tells of it.
+pub fn each(mut f: impl FnMut(u8, &procfs::Inet)) {
+    for (i, s) in all().iter().enumerate().filter(|(_, s)| s.state != State::Free) {
+        let info = match s.state {
+            State::Net(sock) => netdev::stack_now().and_then(|(n, _)| n.info(sock)),
+            _ => None,
+        };
+        // What the stack holds, or what is here.
+        let (local, remote, waiting) = info.as_ref().map_or((s.local, s.peer, if s.tcp { s.len } else { 0 }), |i| (i.local, i.remote, i.unread));
+        let state = match (s.state, info.map(|i| (i.state, i.peer_done))) {
+            (State::Listening, _) => procfs::LISTEN,
+            (State::Net(_), Some((Poll::Pending, _))) => procfs::SYN_SENT,
+            (State::Net(_), Some((Poll::Ready(Ok(())), true))) | (State::Local(None), _) => procfs::CLOSE_WAIT,
+            (State::Net(_), Some((Poll::Ready(Ok(())), _))) | (State::Local(_), _) => procfs::ESTABLISHED,
+            // A UDP socket that sends to one place is "connected".
+            (State::Fresh, _) if !s.tcp && s.peer.1 != 0 => procfs::ESTABLISHED,
+            _ => procfs::CLOSED,
+        };
+        f(i as u8, &procfs::Inet { tcp: s.tcp, local, remote, state, waiting, ino: ino(i as u8) });
     }
 }
 

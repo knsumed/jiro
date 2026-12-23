@@ -1,6 +1,7 @@
 //! What Linux programs and kiro say to each other: system call numbers,
 //! error numbers, the structures they pass, and Linux paths.
 
+use super::procfs;
 use super::view::{self, View};
 use crate::fs::{self, Path};
 
@@ -158,6 +159,8 @@ pub mod nr {
     pub const XATTR_FIRST: u64 = 188;
     pub const XATTR_LAST: u64 = 199;
     pub const SETUID: u64 = 105;
+    pub const SETFSUID: u64 = 122;
+    pub const SETFSGID: u64 = 123;
     pub const SETGID: u64 = 106;
     pub const GETGROUPS: u64 = 115;
     pub const SETRESUID: u64 = 117;
@@ -210,6 +213,7 @@ pub const ESRCH: i64 = 3;
 pub const EINTR: i64 = 4;
 pub const EIO: i64 = 5;
 pub const E2BIG: i64 = 7;
+pub const ENXIO: i64 = 6;
 pub const ENOEXEC: i64 = 8;
 pub const EBADF: i64 = 9;
 pub const ECHILD: i64 = 10;
@@ -278,7 +282,12 @@ pub enum Target {
     Null,
     Zero,
     Random,
+    Full,
     Tty,
+    /// A path in /proc, /sys or /dev, which kiro makes up (`procfs`).
+    Made(Path),
+    /// What a link in a `/proc/PID/fd` leads to: an open file.
+    Fd(super::fds::Fd),
 }
 
 /// Where the Linux tree is: a Linux path outside /jiro names a thing in
@@ -294,22 +303,31 @@ pub fn text(p: &[u8]) -> Result<&str, i64> {
     }
 }
 
-/// The device a Linux path names, if it is one.
+/// What a Linux path names, if it is a device or another thing kiro makes.
 pub fn device(p: &str) -> Option<Target> {
+    if !procfs::is_made(p) {
+        return None;
+    }
     match p {
         "/dev/null" => Some(Target::Null),
         "/dev/zero" => Some(Target::Zero),
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
-        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
-        _ => None,
+        "/dev/full" => Some(Target::Full),
+        "/dev/tty" => Some(Target::Tty),
+        _ => Path::from_str(p).map(Target::Made),
     }
+}
+
+/// What a path kept by kiro (an open file's, a program's folder) names.
+pub fn kept(p: Path) -> Target {
+    if procfs::is_made(p.as_str()) { Target::Made(p) } else { Target::Jiro(p) }
 }
 
 /// Turns a Linux path into what it names: jiro's own tree (`/jiro/home/a`),
 /// the Linux tree (`/etc/fonts` is `/jiro/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
     let mut full = fs::resolve(cwd, text(p)?).map_err(|_| -ENAMETOOLONG)?;
-    if let Some(t) = device(full.as_str()) {
+    if let Some(t) = device(shown(full.as_str())) {
         return Ok(t);
     }
     let own = full.as_str().strip_prefix("/jiro").is_some_and(|r| r.is_empty() || r.starts_with('/'));
@@ -341,12 +359,17 @@ pub fn follow(view: Option<&View>, cwd: &Path, p: &[u8], last: bool, link: &mut 
     let mut t = view::path(view, cwd, p)?;
     let mut hops = 0;
     'path: loop {
-        let Target::Jiro(full) = t else { return Ok(t) };
+        let (full, made) = match t {
+            Target::Jiro(p) => (p, false),
+            Target::Made(p) => (p, true),
+            _ => return Ok(t),
+        };
         let s = full.as_str();
-        let mut end = view.map_or(0, |v| v.outside(s));
+        let mut end = view.filter(|_| !made).map_or(0, |v| v.outside(s));
         while end < s.len() {
             end = s[end + 1..].find('/').map_or(s.len(), |k| end + 1 + k);
-            if end == s.len() && !last {
+            // An open file is not its path: it may have none.
+            if end == s.len() && (!last || made && procfs::is_fd(s)) {
                 break;
             }
             let mut to = [0u8; fs::MAX_PATH];
@@ -431,18 +454,33 @@ pub struct Meta {
     pub ino: u64,
     /// May the program write it?
     pub writable: bool,
+    /// A device's number. For a file or a folder kiro makes (`procfs`), not
+    /// 0 either: the number of the tree it is in (`st_dev`).
     pub rdev: u64,
     /// Seconds since 1970.
     pub mtime: u64,
 }
 
 impl Meta {
+    /// `st_dev`: jiro's files are all in 1.
+    fn tree(&self) -> u64 {
+        if self.rdev != 0 && self.kind != Kind::Char { self.rdev } else { 1 }
+    }
+
+    fn rdev(&self) -> u64 {
+        if self.kind == Kind::Char { self.rdev } else { 0 }
+    }
+
     pub fn mode(&self) -> u32 {
         let w = if self.writable { 0o200 } else { 0 };
         // jiro has one account: what it may change is its own alone (Wine's
         // server wants its folder closed to others); the rest is read-only
         // for all.
-        let own = if self.writable { 0o700 } else { 0o555 };
+        let own = match (self.writable, self.tree() != 1 && self.kind == Kind::File) {
+            (false, false) => 0o555,
+            (true, false) => 0o700,
+            (writable, true) => if writable { 0o644 } else { 0o444 },
+        };
         match self.kind {
             Kind::File => 0o100000 | own,
             Kind::Dir => 0o040000 | own,
@@ -467,13 +505,13 @@ pub const UID: u32 = 1000;
 /// `struct stat`.
 pub fn stat(m: &Meta) -> [u8; 144] {
     let mut b = [0u8; 144];
-    put64(&mut b, 0, 1); // st_dev
+    put64(&mut b, 0, m.tree());
     put64(&mut b, 8, m.ino);
     put64(&mut b, 16, if m.kind == Kind::Dir { 2 } else { 1 });
     put32(&mut b, 24, m.mode());
     put32(&mut b, 28, UID);
     put32(&mut b, 32, UID);
-    put64(&mut b, 40, m.rdev);
+    put64(&mut b, 40, m.rdev());
     put64(&mut b, 48, m.size);
     put64(&mut b, 56, 4096);
     put64(&mut b, 64, m.size.div_ceil(512));
@@ -498,9 +536,9 @@ pub fn statx(m: &Meta) -> [u8; 256] {
     for at in [64, 80, 96, 112] {
         put64(&mut b, at, m.mtime);
     }
-    put32(&mut b, 128, (m.rdev >> 8) as u32);
-    put32(&mut b, 132, (m.rdev & 0xff) as u32);
-    put32(&mut b, 140, 1);
+    put32(&mut b, 128, (m.rdev() >> 8) as u32);
+    put32(&mut b, 132, (m.rdev() & 0xff) as u32);
+    put32(&mut b, 140, m.tree() as u32);
     b
 }
 
@@ -526,10 +564,25 @@ pub fn dirent64(buf: &mut [u8], ino: u64, off: u64, kind: Kind, name: &[u8]) -> 
     Some(len)
 }
 
+macro_rules! release {
+    () => {
+        "6.1.0-jiro"
+    };
+}
+macro_rules! version {
+    () => {
+        "#1 jiro M17"
+    };
+}
+/// What `/proc` says of `uname`'s words, each a line.
+pub const RELEASE_LINE: &str = concat!(release!(), "\n");
+pub const VERSION_NAME_LINE: &str = concat!(version!(), "\n");
+pub const VERSION_LINE: &str = concat!("Linux version ", release!(), " (jiro@jiro) (rustc) ", version!(), "\n");
+
 /// `struct utsname`.
 pub fn uname() -> [u8; 390] {
     let mut b = [0u8; 390];
-    let fields: [&[u8]; 6] = [b"Linux", b"jiro", b"6.1.0-jiro", b"#1 jiro M17", b"x86_64", b"(none)"];
+    let fields: [&[u8]; 6] = [b"Linux", b"jiro", release!().as_bytes(), version!().as_bytes(), b"x86_64", b"(none)"];
     for (i, f) in fields.iter().enumerate() {
         b[i * 65..i * 65 + f.len()].copy_from_slice(f);
     }

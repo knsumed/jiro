@@ -23,6 +23,8 @@ pub mod notify;
 pub mod opens;
 mod pipe;
 mod proc;
+mod procfs;
+mod shm;
 pub mod signal;
 pub mod sock;
 pub mod tty;
@@ -82,6 +84,18 @@ pub struct Lx {
     /// An i386 program: its memory stays below 4 GiB, it calls kiro with
     /// `int 0x80` (`compat`).
     pub compat: bool,
+    /// Its loader, if it has one.
+    loader: Path,
+    /// Where each load of its image starts, and in the file; then the same
+    /// for its loader (0: none).
+    loads: [(u64, u64); 2 * elf::MAX_LOADS],
+    /// Where the texts of its arguments and its environment are, one after
+    /// another, each ended by a 0.
+    args: (u64, u64),
+    env: (u64, u64),
+    /// Kept for who reads it back: kiro ends the program that asks for the
+    /// memory that is not there.
+    oom_score_adj: i16,
 }
 
 const LX_PAGES: u64 = (core::mem::size_of::<Lx>() as u64).div_ceil(PAGE);
@@ -153,6 +167,7 @@ pub fn release(at: u64) -> bool {
 /// The task in `slot` ended or was stopped: it waits for nothing anymore.
 pub fn ended(slot: usize) {
     proc::ended(slot);
+    procfs::ended(slot);
     signal::ended(slot);
     io::unwatch(slot);
 }
@@ -288,6 +303,7 @@ pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[
 /// Gives back what `new_lx` took for the program's state (and the pipes,
 /// sockets and memfds only it held).
 pub fn destroy(at: u64) {
+    let view = signal::lx_at(at).view;
     let kept = pool().iter().filter(|e| e.0 != 0 && !e.1).count();
     if let Some(e) = pool().iter_mut().find(|e| e.0 == at) {
         e.1 = false;
@@ -296,15 +312,20 @@ pub fn destroy(at: u64) {
             e.0 = 0;
         }
     }
+    if let Some(v) = view.filter(|v| !all().any(|l| l.view.is_some_and(|o| core::ptr::eq(o, *v)))) {
+        shm::forget(v);
+    }
     io::collect();
 }
 
-/// Maps the loads of `img` (from the file at `path`) and records them.
-fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image) -> Result<(), LoadError> {
+/// Maps the loads of `img` (from the file at `path`; `lib`: the loader)
+/// and records them.
+fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image, lib: bool) -> Result<(), LoadError> {
     let oom = |_| LoadError::OutOfMemory;
     let (mut prev_end, mut prev_prot) = (0, 0);
-    for l in img.loads() {
+    for (i, l) in img.loads().iter().enumerate() {
         let start = page_down(l.vaddr);
+        lx.loads[i + if lib { elf::MAX_LOADS } else { 0 }] = (start, l.offset.saturating_sub(l.vaddr - start));
         let end = page_up(l.vaddr + l.memsz).ok_or(LoadError::ReadError)?;
         let mut page = start;
         while page < end {
@@ -372,10 +393,11 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     } else {
         (STACK_TOP, 8)
     };
-    map_image(lx, root, path.as_str(), img)?;
+    map_image(lx, root, path.as_str(), img, false)?;
     let (entry, base) = if img.interp.is_some() {
         let (lp, lib) = loader(path.as_str(), img, cwd, lx.view).ok_or(LoadError::ReadError)?;
-        map_image(lx, root, lp.as_str(), &lib)?;
+        map_image(lx, root, lp.as_str(), &lib, true)?;
+        lx.loader = lp;
         (lib.entry, if lx.compat { INTERP32_BASE } else { INTERP_BASE })
     } else {
         (img.entry, 0)
@@ -423,6 +445,17 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
     let mut random = [0u8; 16];
     crate::rng::bytes(&mut random);
     let rsp = build_sized(stack_top, args, env, &aux, &random, out, word).ok_or(LoadError::OutOfMemory)?;
+    // The first word is how many arguments there are, the next where the
+    // first one is.
+    if !args.is_empty() {
+        let at = (rsp + word - (stack_top - START)) as usize;
+        let mut first = [0u8; 8];
+        first[..word as usize].copy_from_slice(&out[at..at + word as usize]);
+        let first = u64::from_le_bytes(first);
+        let len = |list: &[&[u8]]| list.iter().map(|s| s.len() as u64 + 1).sum::<u64>();
+        lx.args = (first, first + len(args));
+        lx.env = (lx.args.1, lx.args.1 + len(env));
+    }
     Ok((entry, rsp))
 }
 
@@ -442,6 +475,7 @@ extern "C" fn kiro_linux_syscall(r: &mut Regs) {
     let Some((s, lx)) = current() else {
         sched::crashed("Linux system call from a jiro program", r.rip, 0);
     };
+    let _kiro = crate::cputime::enter();
     first_call(lx);
     let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
     let n = r.rax;
@@ -694,10 +728,10 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::CHMOD | nr::FCHMOD | nr::FCHMODAT => 0,
         nr::CHOWN | nr::LCHOWN | nr::FCHOWN | nr::FCHOWNAT | nr::UTIMENSAT => 0,
         nr::FADVISE64 | nr::FLOCK => if lx.fds.get(a[0] as i64).is_some() { 0 } else { -abi::EBADF },
-        // jfs has no links: programs fall back (Firefox locks its profile with fcntl).
         nr::SYMLINK => result(files::symlink(s, lx, a[0], abi::AT_FDCWD, a[1])),
         nr::SYMLINKAT => result(files::symlink(s, lx, a[0], a[1] as i32 as i64, a[2])),
-        nr::LINK | nr::LINKAT => -abi::EPERM,
+        nr::LINK => result(shm::link(s, lx, abi::AT_FDCWD, a[0], abi::AT_FDCWD, a[1])),
+        nr::LINKAT => result(shm::link(s, lx, a[0] as i32 as i64, a[1], a[2] as i32 as i64, a[3])),
         nr::STATFS => result(files::statfs(s, lx, Some(a[0]), 0, a[1])),
         nr::FSTATFS => result(files::statfs(s, lx, None, a[0] as i64, a[1])),
         nr::DUP => lx.fds.dup(a[0] as i64, None, false).ok_or(if lx.fds.get(a[0] as i64).is_some() { -abi::EMFILE } else { -abi::EBADF }).unwrap_or_else(|e| e),
