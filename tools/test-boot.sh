@@ -118,6 +118,8 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
+      # until:TEXT: wait (30 s at most) for TEXT on COM1, ':' for spaces
+      until:*) for _ in $(seq 300); do grep -aqF "$(echo "${k#until:}" | tr ':' ' ')" "build/$name.serial" && break; sleep 0.1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
@@ -1434,7 +1436,7 @@ if [ -d build/vulkan/root ]; then
   # shellcheck disable=SC2046
   BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/jiro.img vulkan \
     $(keys "run /jiro/linux/usr/bin/vulkaninfo --summary") pause8 \
-    $(keys "run /jiro/linux/usr/bin/vkcube --wsi wayland --c 100") pause15 shot:vk-1 pause3 shot:vk-2 pause45 \
+    $(keys "run /jiro/linux/usr/bin/vkcube --wsi wayland --c 100") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause45 \
     $(keys "tasks")
   for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
     "Selected GPU 0: llvmpipe"; do
@@ -1879,7 +1881,7 @@ web=$!
 sleep 1
 # shellcheck disable=SC2046
 BOOT_WAIT=4 BOOT_EXTRA="-netdev user,id=n1 -device e1000,netdev=n1 -netdev user,id=n2,net=10.0.3.0/24 -device qemu-xhci,id=xhci" \
-  boot build/jiro.img usb-net $(keys "net") pause1 \
+  boot build/jiro.img usb-net until:gateway $(keys "net") pause1 \
   mon:device_add:usb-net,bus=xhci.0,port=1,netdev=n2,id=u1 pause6 $(keys "net" "run ping 10.0.3.2") pause4 shot:usb-net-jyu \
   $(keys "run get http://10.0.3.2:$port/hello.txt" "run get http://10.0.3.2:$port/big.txt big.txt") pause10 \
   mon:device_del:u1 pause4 $(keys "run get http://10.0.2.2:$port/hello.txt back.txt" "net")
