@@ -10,6 +10,9 @@ use crate::fs::{self, Path};
 /// Folders and files one view may show.
 pub const MOUNTS: usize = 32;
 
+/// Where the user's files are.
+const USERS: [&str; 2] = [fs::HOME, "/jiro/usb"];
+
 /// Where the program finds its message bus, if it has one.
 pub const BUS: &str = "/run/user/1000/bus";
 
@@ -116,10 +119,10 @@ impl View {
     }
 
     /// Shows jiro path `p` too, at the same place, to be changed: a file, or
-    /// a folder with what is in it. False: it may not be, or there is no
-    /// room.
+    /// a folder with what is in it. False: it is not the user's (jiro's own
+    /// folders are never given, whatever was clicked), or there is no room.
     pub fn show(&self, p: &Path, folder: bool) -> bool {
-        if fs::has_private(p.as_str()) || p.as_str() == "/" {
+        if !USERS.iter().any(|f| within(p.as_str(), f).is_some()) {
             return false;
         }
         let right = if folder { Right::Open } else { Right::File };

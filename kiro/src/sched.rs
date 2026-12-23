@@ -200,14 +200,6 @@ pub fn slot_of(id: u32) -> Option<usize> {
     table().find_live(id)
 }
 
-/// Did the task `above` start task `id`, itself or through others?
-pub fn descends(id: u32, above: u32) -> bool {
-    let (Some(slot), Some(above)) = (slot_of(id), slot_of(above)) else { return false };
-    let mut below = [0; MAX_TASKS];
-    let n = table().descendants(above, &mut below);
-    below[..n].contains(&slot)
-}
-
 /// The id of the task jsh started the running one under.
 pub fn current_group() -> u32 {
     table().get(current()).group

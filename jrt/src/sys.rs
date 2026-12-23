@@ -316,8 +316,7 @@ pub fn clip_get() -> Option<alloc::string::String> {
 /// in front, it stays when this program ends, and there is nothing to
 /// wait for. Its arguments: `args` (256 bytes at most), as they are, so a
 /// path with spaces stays one. `None` while this program's window does not
-/// have the keys, nor one of a program it started, and if there is no
-/// such program.
+/// have the keys, and if there is no such program.
 pub fn launch(path: &str, args: &str) -> Option<u32> {
     let (p, a) = (Value::of(path.as_bytes()), Value::of(args.as_bytes()));
     match unsafe { call(LAUNCH, p.addr(), a.addr(), 0) } {

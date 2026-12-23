@@ -1157,14 +1157,6 @@ pub fn has_keys(id: u32) -> bool {
     })
 }
 
-/// Is the window with the keys one of a program the running one started
-/// (`flat`, for its application)?
-pub fn child_has_keys() -> bool {
-    let win = ui().and_then(|ui| if ui.gate.is_some() || ui.text { None } else { ui.desktop.focused() });
-    let task = win.and_then(|w| ui()?.apps.iter().flatten().find(|a| a.win == Some(w)).map(|a| a.task));
-    task.is_some_and(|t| sched::descends(t, sched::current_id()))
-}
-
 /// A key typed on the desktop: false if it is jsh's (jyu has the focus, or
 /// there is no desktop), true if it went to the focused program, or
 /// nowhere: jsh, unseen, must not run what is typed at another window.

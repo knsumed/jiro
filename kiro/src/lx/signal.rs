@@ -385,7 +385,9 @@ fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
 
 /// `kill(pid, sig)`, `tkill(tid, sig)` and `tgkill(tgid, tid, sig)` from
 /// the running program (`lx`): only to tasks jsh started under the same
-/// task as it (its own processes, and what they started).
+/// task as it (its own processes, and what they started). A program kept
+/// apart reaches no jiro program: `flat`, which answers for the desktop, and
+/// the window where the user chooses are in its group.
 pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     let (pid, signal, tgid) = match n {
         abi::nr::TGKILL => (a[1] as i32 as i64, a[2], Some(a[0] as i32 as i64)),
@@ -406,6 +408,9 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         let at = sched::linux_of(slot);
         if at == 0 {
             // A jiro program: only signals that end it do something.
+            if lx.view.is_some() {
+                return -abi::EPERM;
+            }
             if !thread && signal != 0 && pend::default_of(signal) == pend::Default::Term {
                 let _ = sched::stop(pid as u32);
             }
@@ -431,8 +436,10 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     let (mut nt, mut nj) = (0, 0);
     sched::each_in_group(group, |slot, id, at| {
         if at == 0 {
-            jiro[nj] = id;
-            nj += 1;
+            if lx.view.is_none() {
+                jiro[nj] = id;
+                nj += 1;
+            }
         } else if !sched::is_thread(slot) && !(pid == -1 && at == mine) && !targets[..nt].contains(&at) {
             targets[nt] = at;
             nt += 1;

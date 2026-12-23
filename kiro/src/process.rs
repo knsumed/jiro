@@ -782,11 +782,10 @@ extern "C" fn kiro_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             (Some(_), Some(_)) => fs::change_code(Err(jfs::Error::Protected)) as u64,
             _ => FAIL,
         },
-        // Only from the window with the keys, or for a program this one
-        // started that has them: a program in the background cannot bring
-        // windows in front of the user's.
+        // Only from the window with the keys: a program in the background
+        // cannot bring windows in front of the user's.
         SYS_LAUNCH => match (user_path(s, a1), user_text(s, a2)) {
-            (Some(p), Some(args)) if ui::has_keys(sched::current_id()) || ui::child_has_keys() => launch(p.as_str(), args).map_or(FAIL, |id| id as u64),
+            (Some(p), Some(args)) if ui::has_keys(sched::current_id()) => launch(p.as_str(), args).map_or(FAIL, |id| id as u64),
             _ => FAIL,
         },
         SYS_CONNECT => net_result(match user_text(s, a1) {

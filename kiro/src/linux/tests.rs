@@ -701,11 +701,13 @@ fn a_view_shows_only_its_places() {
     // Shown while it runs: a file, then a folder; never what holds the
     // account.
     let p = |s: &str| Path::from_str(s).unwrap();
-    assert!(v.show(&p("/jiro/usb/usb0/c"), false) && v.show(&p("/jiro/d"), true) && v.show(&p("/jiro/home/x"), false));
+    assert!(v.show(&p("/jiro/usb/usb0/c"), false) && v.show(&p("/jiro/usb/d"), true) && v.show(&p("/jiro/home/x"), false));
     assert_eq!(its("/jiro/usb/usb0/c"), "/jiro/usb/usb0/c");
-    assert!(v.may_change("/jiro/usb/usb0/c") && v.may_change("/jiro/d/e") && !v.may_change("/jiro/d"));
-    assert!(!v.show(&p("/jiro/system"), true) && !v.show(&Path::root(), true));
-    assert_eq!((0..99).filter(|i| v.show(&p(&format!("/jiro/f{i}")), false)).count(), view::MOUNTS - 6);
+    assert!(v.may_change("/jiro/usb/usb0/c") && v.may_change("/jiro/usb/d/e") && !v.may_change("/jiro/usb/d"));
+    for no in ["/", "/jiro", "/jiro/system", "/jiro/flat", "/jiro/flat/app/a", "/jiro/linux", "/jiro/linux/tmp/x", "/jiro/homes"] {
+        assert!(!v.show(&p(no), true) && !v.show(&p(no), false), "{no}");
+    }
+    assert_eq!((0..99).filter(|i| v.show(&p(&format!("/jiro/usb/f{i}")), false)).count(), view::MOUNTS - 6);
     assert_eq!(v.bus, 0);
     assert!(!v.is_bus(&root, view::BUS.as_bytes()));
     let b = parse("root\t/jiro/flat/data/a\nbus\n").unwrap();

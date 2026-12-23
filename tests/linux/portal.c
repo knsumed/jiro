@@ -4,6 +4,7 @@
  * chooses). It speaks D-Bus by hand. MIT. */
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -82,7 +83,7 @@ static char *answer(int *kind, int *n) {
 int main(int argc, char **argv) {
     struct stat st;
     int kind, n;
-    CHECK(argc == 2, "arguments");
+    CHECK(argc >= 2, "arguments");
     CHECK(stat("/app/bin/portal", &st) == 0 && stat("/usr/lib/small", &st) == 0, "its own files");
     CHECK(getenv("FLATPAK_ID") && stat("/.flatpak-info", &st) == 0, "it knows where it is");
     CHECK(open("/app/bin/portal", O_WRONLY) == -1 && open("/usr/new", O_WRONLY | O_CREAT, 0644) == -1, "those do not change");
@@ -93,6 +94,10 @@ int main(int argc, char **argv) {
     CHECK(open("/tmp/l", O_RDONLY) == -1, "a link out");
     CHECK(link("/app/bin/portal", "/tmp/hard") == -1, "a second name for a file it only sees");
     CHECK(socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EACCES, "the network");
+    /* flat, which started it, and its windows are not its to stop. */
+    CHECK(kill(getppid(), SIGTERM) == -1 && errno == EPERM, "stop flat");
+    kill(-1, SIGTERM);
+    CHECK(kill(getppid(), 0) == -1 && errno == EPERM, "flat goes on");
     /* The file named on the line. */
     char b[64] = { 0 };
     int f = open(argv[1], O_RDWR);
@@ -120,6 +125,16 @@ int main(int argc, char **argv) {
     r = answer(&kind, &n);
     CHECK(r && kind == 3, "nobody there");
 
+    if (argc > 2) {
+        str(body, &nbody, "");
+        str(body, &nbody, "http://10.0.2.2:1/");
+        u32(body, &nbody, 0);
+        align(body, &nbody, 8);
+        call(desk, path, "org.freedesktop.portal.OpenURI", "OpenURI", "ssa{sv}");
+        while ((r = message(&kind, &n)) && !(kind == 4 && memmem(got, r - got, "Response", 8)));
+        printf("portal: link %d\n", r ? r[0] : -1);
+        return 0;
+    }
     for (int save = 0; save < 2; save++) {
         str(body, &nbody, "");
         str(body, &nbody, save ? "Save it" : "Open one");

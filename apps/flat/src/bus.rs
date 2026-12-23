@@ -22,9 +22,10 @@ const GUID: &str = "6a69726f6a69726f6a69726f6a69726f";
 const ERR: &str = "org.freedesktop.DBus.Error.";
 /// Bytes kept for a program that does not read them, before it is cut off.
 const LATE: usize = 4 << 20;
-/// Names one program may have, and things it may ask of the user together.
+/// Names one program may have, the longest one, and things it may ask of the user together.
 const NAMES: usize = 32;
-const ASKS: usize = 4;
+const NAME: usize = 255;
+pub const ASKS: usize = 4;
 
 /// What the application asks of the user, with how to answer (`answer`).
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +126,9 @@ impl Bus {
                 }
                 _ => "ERROR\r\n".into(),
             };
+            if c.output.len() >= LATE {
+                return false;
+            }
             c.output.extend(answer.bytes());
         }
         loop {
@@ -301,7 +305,7 @@ impl Bus {
             ("RemoveMatch", Some(_)) => Ok(vec![]),
             ("RequestName", Some(name)) => {
                 let owner = self.owner(name);
-                if name.starts_with(':') || matches!(name, DBUS | PORTAL) || self.clients[i].names.len() == NAMES {
+                if name.starts_with(':') || name.len() > NAME || matches!(name, DBUS | PORTAL) || self.clients[i].names.len() == NAMES {
                     Err(("AccessDenied", "that name cannot be had".into()))
                 } else if let Some(o) = owner {
                     // Already the owner, or it exists.
@@ -590,5 +594,17 @@ mod tests {
         joined(&mut b, 0);
         assert!(!b.receive(0, &[0; 32]));
         assert!(!b.receive(1, &[b'a'; 5000]));
+        // Lines without end, whose answers it does not read.
+        assert!((0..100).any(|_| !b.receive(2, &b"\r\n".repeat(50_000))));
+        b.closed(2);
+        // A name too long; a signature that is no signature.
+        let long = "a.".repeat(200);
+        let m = call(DBUS, "/", &format!("{DBUS}.RequestName"), vec![Val::s(&long), Val::u(0)]);
+        joined(&mut b, 3);
+        assert_eq!(ask(&mut b, 3, m)[0].kind, ERROR);
+        let mut m = call(DBUS, "/", &format!("{DBUS}.GetId"), vec![Val::u(1)]).write();
+        let at = m.windows(4).position(|w| w == [8, 1, b'g', 0]).unwrap();
+        m[at + 2] = b's';
+        assert!(!b.receive(3, &m));
     }
 }

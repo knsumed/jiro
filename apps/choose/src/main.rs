@@ -2,9 +2,12 @@
 //! (`flat` starts it for the applications it runs).
 //!
 //! `run choose FILE`: FILE says what is wanted, a line for each: `open`,
-//! `save` or `folder`; the window's title; the folder to start in; a new
-//! file's name. The path chosen takes its place; FILE is empty if the user
-//! did not want to choose.
+//! `save`, `folder` or `link`; who asks; what for, in its own words; the
+//! folder to start in, or the link; a new file's name. The path chosen takes
+//! its place; FILE is empty if the user did not want to choose. A link is
+//! opened in tabi if they say so.
+//!
+//! Only the user's own files are offered: kiro gives no others.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p choose --target x86_64-unknown-linux-gnu`
@@ -17,22 +20,29 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jui::{button, fit, fit_left, key, look, Button, Canvas, Event, Field, List, Next, Rect, CELL_H};
+use jui::{button, fit, fit_left, key, look, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
 
 #[cfg(not(test))]
 jrt::entry!(main);
 
 const HOME: &str = "/jiro/home";
-/// What the user has is in it.
+const STICKS: &str = "/jiro/usb";
+/// The two are in it; nothing else in it is shown.
 const TOP: &str = "/jiro";
+#[cfg_attr(test, allow(dead_code))]
+const TABI: &str = "/jiro/system/programs/tabi.jx";
 const ROW: i32 = CELL_H + 8;
 const PAD: i32 = 10;
+/// The window may come while the user types or clicks elsewhere: what comes
+/// this soon is not an answer.
+const SOON_MS: u64 = 700;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Want {
     Open,
     Save,
     Folder,
+    Link,
 }
 
 /// jiro as the window sees it (the tests have their own).
@@ -40,14 +50,21 @@ trait Os {
     /// The names in a folder, a `/` after a folder's.
     fn list(&mut self, folder: &str) -> Option<Vec<String>>;
     fn answer(&mut self, path: &str);
+    /// Opens a link; false if it could not.
+    fn open_link(&mut self, link: &str) -> bool;
     fn time_ms(&mut self) -> u64;
 }
 
 struct Choose<O: Os> {
     os: O,
     want: Want,
+    /// Who asks, and what for.
+    who: String,
+    /// The folder shown; the link.
     folder: String,
     names: Vec<String>,
+    /// Those not shown too: a new file must not fall on one.
+    all: Vec<String>,
     list: List,
     /// The name to save under.
     name: Field,
@@ -55,6 +72,8 @@ struct Choose<O: Os> {
     note: String,
     /// The path the user was told is there already.
     warned: String,
+    /// When the window came.
+    since: u64,
     w: i32,
     h: i32,
     accent: u32,
@@ -65,10 +84,13 @@ fn joined(folder: &str, name: &str) -> String {
 }
 
 impl<O: Os> Choose<O> {
-    fn new(os: O, want: Want, at: &str, name: &str, (w, h): (i32, i32), accent: u32) -> Self {
+    fn new(mut os: O, Asked { want, who, title, at, name }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
         let (list, name) = (List::new(ROW), Field::renaming(name, false));
-        let mut c = Choose { os, want, folder: HOME.into(), names: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
-        if !c.go(at) {
+        let who = if title.is_empty() { who.into() } else { format!("{who}: {title}") };
+        let since = os.time_ms();
+        let mut c = Choose { os, since, want, who, folder: at.into(), names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
+        // A program cannot lead the user to what is hidden.
+        if want != Want::Link && (at.contains("/.") || !c.go(at)) {
             c.go(HOME);
         }
         c
@@ -77,19 +99,27 @@ impl<O: Os> Choose<O> {
     /// Shows `folder`; false if it is none.
     fn go(&mut self, folder: &str) -> bool {
         let folder = if folder == "/" { TOP } else { folder.trim_end_matches('/') };
-        let Some(mut names) = self.os.list(folder) else { return false };
+        let inside = |top: &str| folder.strip_prefix(top).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+        if folder != TOP && !inside(HOME) && !inside(STICKS) {
+            return false;
+        }
+        let Some(all) = self.os.list(folder) else { return false };
+        let mut names = all.clone();
         names.retain(|n| !n.starts_with('.') && (n.ends_with('/') || self.want != Want::Folder));
+        if folder == TOP {
+            names.retain(|n| n == "home/" || n == "usb/");
+        }
         names.sort_by_key(|n| (!n.ends_with('/'), n.to_lowercase()));
         if folder != TOP {
             names.insert(0, "../".into());
         }
-        (self.folder, self.names, self.list) = (folder.into(), names, List::new(ROW));
+        (self.folder, self.names, self.all, self.list) = (folder.into(), names, all, List::new(ROW));
         self.note.clear();
         true
     }
 
     fn area(&self) -> Rect {
-        let top = PAD + ROW;
+        let top = PAD + 2 * ROW;
         Rect::new(PAD, top, self.w - 2 * PAD, self.h - top - 3 * PAD - 2 * (ROW + 6))
     }
 
@@ -134,6 +164,15 @@ impl<O: Os> Choose<O> {
             },
             Want::Open if row.is_empty() || row.ends_with('/') => return if row.is_empty() { Next::Same } else { self.enter(&row) },
             Want::Open => joined(&self.folder, &row),
+            Want::Link => {
+                let ok = self.os.open_link(&self.folder);
+                self.os.answer(if ok { &self.folder } else { "" });
+                return Next::Quit;
+            }
+            Want::Save if self.folder == TOP => {
+                self.note = "open a folder first".into();
+                return Next::Redraw;
+            }
             Want::Save => {
                 let name = self.name.text.trim();
                 if name.is_empty() || name == "." || name == ".." || name.contains('/') {
@@ -141,11 +180,13 @@ impl<O: Os> Choose<O> {
                     return Next::Redraw;
                 }
                 let path = joined(&self.folder, name);
-                if self.names.iter().any(|n| n.strip_suffix('/') == Some(name)) {
+                // On a stick, "A" and "a" are the same file.
+                let same = |n: &str| n == name || (path.starts_with(STICKS) && n.to_lowercase() == name.to_lowercase());
+                if self.all.iter().any(|n| n.strip_suffix('/').is_some_and(same)) {
                     self.note = format!("{name} is a folder");
                     return Next::Redraw;
                 }
-                if self.names.iter().any(|n| n == name) && self.warned != path {
+                if self.all.iter().any(|n| same(n)) && self.warned != path {
                     self.note = format!("{name} is there already: Save again to replace it");
                     self.warned = path;
                     return Next::Redraw;
@@ -173,9 +214,12 @@ impl<O: Os> jui::App for Choose<O> {
     fn event(&mut self, e: Event) -> Next {
         let (area, count) = (self.area(), self.names.len());
         match e {
+            Event::Key(key::ENTER) | Event::Click { .. } if self.os.time_ms() - self.since < SOON_MS => Next::Same,
+            // Nothing to choose in: only the buttons.
+            Event::Key(k) if self.want == Want::Link && ![key::ENTER, key::ESCAPE].contains(&k) => Next::Same,
             Event::Close | Event::Key(key::ESCAPE) => self.cancel(),
             // Where a name is typed, Enter is for it.
-            Event::Key(key::ENTER) if self.want == Want::Save => self.done(),
+            Event::Key(key::ENTER) if matches!(self.want, Want::Save | Want::Link) => self.done(),
             Event::Key(key::ENTER) => self.open_row(),
             Event::Key(key::BACKSPACE) if self.want != Want::Save => self.enter("../"),
             Event::Key(k @ (key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN)) => {
@@ -216,9 +260,19 @@ impl<O: Os> jui::App for Choose<O> {
 
     fn draw(&mut self, c: &mut Canvas) {
         c.fill(c.bounds(), look::PANEL);
-        c.text(PAD, PAD, &fit_left(&self.folder, self.w - 2 * PAD), look::DIM, 1, false);
+        c.text(PAD, PAD, &fit(&self.who, self.w - 2 * PAD), look::TEXT, 1, false);
         let area = self.area();
         c.fill(area, look::BG);
+        if self.want == Want::Link {
+            // All of it: its end may matter.
+            let wide = ((area.w - 2 * PAD) / CELL_W).max(1) as usize;
+            for (i, line) in self.folder.as_bytes().chunks(wide).enumerate() {
+                let line = core::str::from_utf8(line).unwrap_or("?");
+                c.text(area.x + PAD, area.y + PAD + i as i32 * ROW, line, look::TEXT, 1, false);
+            }
+        } else {
+            c.text(PAD, PAD + ROW, &fit_left(&self.folder, self.w - 2 * PAD), look::DIM, 1, false);
+        }
         for (i, r) in self.list.rows(self.names.len(), area) {
             if r.bottom() > area.bottom() {
                 break;
@@ -240,7 +294,7 @@ impl<O: Os> jui::App for Choose<O> {
         }
         let [main, cancel] = self.buttons();
         let label = match self.want {
-            Want::Open => "Open",
+            Want::Open | Want::Link => "Open",
             Want::Save => "Save",
             Want::Folder => "Choose",
         };
@@ -264,21 +318,35 @@ impl Os for Kiro {
         jrt::sys::write_file(&self.file, path.as_bytes());
     }
 
+    fn open_link(&mut self, link: &str) -> bool {
+        jrt::sys::launch(TABI, link).is_some()
+    }
+
     fn time_ms(&mut self) -> u64 {
         jrt::sys::time_ms()
     }
 }
 
-/// What the file asks for: the kind, title, folder and name.
-fn asked(text: &str) -> Option<(Want, &str, &str, &str)> {
+/// What the file asks for.
+#[derive(Clone, Copy)]
+struct Asked<'a> {
+    want: Want,
+    who: &'a str,
+    title: &'a str,
+    at: &'a str,
+    name: &'a str,
+}
+
+fn asked(text: &str) -> Option<Asked<'_>> {
     let mut l = text.lines();
     let want = match l.next()? {
         "open" => Want::Open,
         "save" => Want::Save,
         "folder" => Want::Folder,
+        "link" => Want::Link,
         _ => return None,
     };
-    Some((want, l.next()?, l.next()?, l.next().unwrap_or("")))
+    Some(Asked { want, who: l.next()?, title: l.next()?, at: l.next()?, name: l.next().unwrap_or("") })
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -287,12 +355,18 @@ fn main(file: &str) -> i64 {
     let mut b = Vec::new();
     jrt::sys::read_file(&file, &mut b);
     let text = String::from_utf8(b).unwrap_or_default();
-    let Some((want, title, at, name)) = asked(&text) else {
+    let Some(asked) = asked(&text) else {
         jrt::println!("choose: other programs start it, to ask for a file");
         return 1;
     };
-    let title = if title.is_empty() { "choose a file" } else { title };
-    jui::run(title, 640, 440, |w, h, accent| Choose::new(Kiro { file }, want, at, name, (w, h), accent))
+    // jiro's words: the program's are inside, after its name.
+    let title = match asked.want {
+        Want::Open => "open a file",
+        Want::Save => "save a file",
+        Want::Folder => "choose a folder",
+        Want::Link => "open a link",
+    };
+    jui::run(title, 640, 440, |w, h, accent| Choose::new(Kiro { file }, asked, (w, h), accent))
 }
 
 #[cfg(test)]
@@ -303,13 +377,17 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         said: Option<String>,
+        opened: Option<String>,
+        time: u64,
     }
 
     impl Os for Fake {
         fn list(&mut self, folder: &str) -> Option<Vec<String>> {
             let names: &[&str] = match folder {
-                "/jiro" => &["home/", "usb/"],
+                "/jiro" => &["flat/", "home/", "system/", "usb/"],
                 "/jiro/home" => &["b.txt", ".x", "A.txt", "docs/"],
+                "/jiro/usb" | "/jiro/usb/usb0" => &["NOTES.TXT", "usb0/"],
+                "/jiro/flat" | "/jiro/home/.tabi" => &["app/"],
                 "/jiro/home/docs" => &[],
                 _ => return None,
             };
@@ -320,13 +398,19 @@ mod tests {
             self.said = Some(path.into());
         }
 
+        fn open_link(&mut self, link: &str) -> bool {
+            self.opened = Some(link.into());
+            true
+        }
+
         fn time_ms(&mut self) -> u64 {
-            0
+            self.time += SOON_MS;
+            self.time
         }
     }
 
     fn window(want: Want, at: &str, name: &str) -> Choose<Fake> {
-        Choose::new(Fake::default(), want, at, name, (640, 440), 0)
+        Choose::new(Fake::default(), Asked { want, who: "org.x", title: "Pick", at, name }, (640, 440), 0)
     }
 
     fn keys(c: &mut Choose<Fake>, keys: &[u32]) -> Next {
@@ -341,16 +425,47 @@ mod tests {
         assert_eq!((&*c.folder, c.names.len()), ("/jiro/home/docs", 1));
         keys(&mut c, &[key::BACKSPACE, key::BACKSPACE]);
         assert_eq!((&*c.folder, &c.names[..]), ("/jiro", &["home/".into(), "usb/".into()][..]));
-        // usb/ cannot be read here: it says so, and stays.
-        keys(&mut c, &[key::DOWN, key::ENTER]);
+        // A folder that cannot be read: it says so, and stays.
+        c.enter("gone/");
         assert_eq!((&*c.folder, c.note.is_empty()), ("/jiro", false));
-        assert_eq!(keys(&mut c, &[key::UP, key::ENTER, key::DOWN, key::DOWN, key::ENTER]), Next::Quit);
+        assert_eq!(keys(&mut c, &[key::ENTER, key::DOWN, key::DOWN, key::ENTER]), Next::Quit);
         assert_eq!(c.os.said.as_deref(), Some("/jiro/home/A.txt"));
         let mut c = window(Want::Folder, "/jiro/home/", "");
         assert_eq!(c.names, ["../", "docs/"]);
         c.event(Event::Key(key::DOWN));
         assert_eq!(c.done(), Next::Quit);
         assert_eq!(c.os.said.as_deref(), Some("/jiro/home/docs"));
+    }
+
+    #[test]
+    fn only_the_users_files() {
+        assert_eq!(window(Want::Open, "", "").who, "org.x: Pick");
+        for at in ["/jiro/flat", "/jiro/home/.tabi", "/jiro/home/../flat", "/", ""] {
+            let c = window(Want::Folder, at, "");
+            assert!(c.folder == HOME || c.folder == TOP, "{at}");
+        }
+        assert!(!window(Want::Open, "", "").go("/jiro/system"));
+        // On a stick, in any case; and what is hidden.
+        for (at, name) in [("/jiro/usb/usb0", "notes.txt"), (HOME, ".x")] {
+            let mut c = window(Want::Save, at, name);
+            assert_eq!((c.done(), c.note.contains("already")), (Next::Redraw, true));
+        }
+        assert_eq!(window(Want::Save, TOP, "x").done(), Next::Redraw);
+    }
+
+    #[test]
+    fn a_link_opens_if_they_say_so() {
+        let mut c = window(Want::Link, "https://a.b/", "");
+        assert_eq!(keys(&mut c, &[key::DOWN, key::BACKSPACE, 'a' as u32]), Next::Same);
+        assert_eq!(keys(&mut c, &[key::ESCAPE]), Next::Quit);
+        assert_eq!((c.os.said.as_deref(), &c.os.opened), (Some(""), &None));
+        let mut c = window(Want::Link, "https://a.b/", "");
+        assert_eq!(keys(&mut c, &[key::ENTER]), Next::Quit);
+        assert_eq!(c.os.opened.as_deref(), Some("https://a.b/"));
+        // Enter, meant for the window before.
+        let mut c = window(Want::Link, "https://a.b/", "");
+        c.since = c.os.time + 1;
+        assert_eq!((keys(&mut c, &[key::ENTER]), &c.os.opened), (Next::Same, &None));
     }
 
     #[test]

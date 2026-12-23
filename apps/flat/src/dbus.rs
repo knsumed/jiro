@@ -327,7 +327,7 @@ impl Message {
             let [Val::Y(code), Val::V(_, v)] = &f[..] else { return None };
             match (code, &**v) {
                 (5, Val::I(_, n)) => m.answers = *n,
-                (1..=8, Val::S(_, s)) => {
+                (1, Val::S('o', s)) | (2..=7, Val::S('s', s)) | (8, Val::S('g', s)) => {
                     let place = match code {
                         1 => &mut m.path,
                         2 => &mut m.interface,
@@ -339,6 +339,7 @@ impl Message {
                     };
                     *place = s.clone();
                 }
+                (1..=8, _) => return None,
                 _ => {}
             }
         }

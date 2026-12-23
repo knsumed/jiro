@@ -2127,7 +2127,7 @@ if grep -q "kiro panic\|^panic:" build/flat.serial build/flat-after.serial build
 
 # apart: a Flatpak application (tests/linux/portal.c) run by flat: it sees
 # its own files and the one named, not the user's others nor the network;
-# on its bus, the settings, a file the user opens and one they save, each in
+# on its bus, the settings, a file the user opens, one they save and a link, in
 # the window of choose (the second comes behind: one window in front for
 # each program jsh waits for). A script as the command (org.jiro.Hello).
 tools/build-linux-tests.sh build/linux-tests >/dev/null
@@ -2153,9 +2153,9 @@ jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart $(keys "run flat run portal given.txt") pause4 \
   pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t shot:apart-save ret pause3 \
   $(keys "cat given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
-  esc pause2 $(keys "ls /jiro/flat")
+  esc pause2 $(keys "ls /jiro/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link ret pause4 shot:apart-tabi
 for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: read zz text" "portal: chosen file:///jiro/home/new.txt" \
-  "portal: ok" "back" "saved apart" "THROUGH A SCRIPT" "portal: failed: chosen" "app/  data/  runtime/"; do
+  "portal: ok" "back" "saved apart" "THROUGH A SCRIPT" "portal: failed: chosen" "portal: link 0" "app/  data/  runtime/"; do
   serial_has apart "$line"
 done
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
