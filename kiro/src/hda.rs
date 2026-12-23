@@ -9,8 +9,10 @@ pub trait Codec {
     fn ask(&mut self, node: u8, verb: u32) -> Option<u32>;
 }
 
-/// The stream the converters play, and its shape: 48 kHz, 16-bit, stereo.
+/// The stream the converters play, the one they record, and their shape:
+/// 48 kHz, 16-bit, stereo.
 pub const STREAM: u8 = 1;
+pub const STREAM_IN: u8 = 2;
 pub const FORMAT: u16 = 0x0011;
 
 const PARAMETER: u32 = 0xF0000;
@@ -34,6 +36,7 @@ const P_CONNECTIONS: u32 = 0x0E;
 const P_AMP_OUT: u32 = 0x12;
 
 const DAC: u32 = 0;
+const ADC: u32 = 1;
 const MIXER: u32 = 2;
 const SELECTOR: u32 = 3;
 const PIN: u32 = 4;
@@ -43,6 +46,7 @@ const DEPTH: usize = 6;
 const MAX_PINS: usize = 8;
 const OUT_ON: u32 = 0x40;
 const HEADPHONES_ON: u32 = 0x80;
+const IN_ON: u32 = 0x20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -154,7 +158,9 @@ struct Search<'a, C: Codec> {
 }
 
 impl<C: Codec> Search<'_, C> {
-    fn way(&mut self, node: u8, way: &mut Way) -> Option<bool> {
+    /// From `node` against the sound: from a pin to a DAC, or from an ADC to
+    /// the pin `mic`.
+    fn way(&mut self, node: u8, mic: Option<u8>, way: &mut Way) -> Option<bool> {
         let kind = widget_kind(parameter(self.c, node, P_WIDGET)?);
         *self.left = self.left.saturating_sub(1);
         if *self.left == 0 || way.n == DEPTH || way.steps[..way.n].iter().any(|s| s.0 == node) {
@@ -163,10 +169,10 @@ impl<C: Codec> Search<'_, C> {
         let at = way.n;
         way.steps[at] = (node, 0);
         way.n += 1;
-        if kind == DAC {
+        if mic.map_or(kind == DAC, |m| node == m) {
             return Some(true);
         }
-        if matches!(kind, MIXER | SELECTOR) || (kind == PIN && at == 0) {
+        if matches!(kind, MIXER | SELECTOR) || (matches!(kind, PIN | ADC) && at == 0) {
             let h = heard(self.c, node)?;
             for (i, &next) in h.nodes[..h.n].iter().enumerate() {
                 let set = self.set[node as usize];
@@ -174,7 +180,7 @@ impl<C: Codec> Search<'_, C> {
                     continue;
                 }
                 way.steps[at].1 = i as u8;
-                if self.way(next, way)? {
+                if self.way(next, mic, way)? {
                     return Some(true);
                 }
             }
@@ -185,14 +191,16 @@ impl<C: Codec> Search<'_, C> {
 
     /// Wakes, chooses and opens all of `way`.
     fn open(&mut self, way: &Way, group: u8) -> Option<()> {
-        for &(node, index) in &way.steps[..way.n] {
+        let records = widget_kind(parameter(self.c, way.steps[0].0, P_WIDGET)?) == ADC;
+        for (i, &(node, index)) in way.steps[..way.n].iter().enumerate() {
             let caps = parameter(self.c, node, P_WIDGET)?;
             let kind = widget_kind(caps);
             // It has a power state of its own.
             if caps & 1 << 10 != 0 {
                 self.c.ask(node, POWER)?;
             }
-            if kind != DAC {
+            // A microphone's pin, the last, hears nothing itself.
+            if kind != DAC && !(records && i == way.n - 1) {
                 self.set[node as usize] = index + 1;
                 if kind != MIXER && heard(self.c, node)?.n > 1 {
                     self.c.ask(node, SELECT | index as u32)?;
@@ -207,14 +215,20 @@ impl<C: Codec> Search<'_, C> {
                 // A selector or a pin with one input amplifier has it at 0.
                 let which = if kind == MIXER { index as u32 & 0xF } else { 0 };
                 self.c.ask(node, SET_AMP | 0x7000 | which << 8 | gain)?;
+                // What else is mixed there is not to be recorded.
+                if records && kind == MIXER {
+                    for other in (0..heard(self.c, node)?.n as u32).take(16).filter(|o| *o != which) {
+                        self.c.ask(node, SET_AMP | 0x7080 | other << 8)?;
+                    }
+                }
             }
             if caps & 1 << 2 != 0 {
                 let gain = parameter(self.c, owner, P_AMP_OUT)? & 0x7F;
                 self.c.ask(node, SET_AMP | 0xB000 | gain)?;
             }
-            if kind == DAC {
+            if matches!(kind, DAC | ADC) {
                 self.c.ask(node, SET_FORMAT | FORMAT as u32)?;
-                self.c.ask(node, CONVERTER | (STREAM as u32) << 4)?;
+                self.c.ask(node, CONVERTER | (if records { STREAM_IN } else { STREAM } as u32) << 4)?;
             }
         }
         Some(())
@@ -271,7 +285,7 @@ fn set_up_group(c: &mut impl Codec, group: u8, left: &mut u32) -> Option<Outs> {
                 continue;
             }
             let mut way = Way { steps: [(0, 0); DEPTH], n: 0 };
-            if !s.way(pin, &mut way)? {
+            if !s.way(pin, None, &mut way)? {
                 continue;
             }
             s.open(&way, group)?;
@@ -287,6 +301,114 @@ fn set_up_group(c: &mut impl Codec, group: u8, left: &mut u32) -> Option<Outs> {
         }
     }
     (n > 0).then_some(outs)
+}
+
+/// A pin that hears: how much it is preferred, and whether it can say that
+/// something is plugged in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct In {
+    pub pin: u8,
+    /// More is better, once something is in it: the microphone of a
+    /// headset, the PC's own, another socket.
+    liked: u8,
+    senses: bool,
+    /// The voltage a microphone wants, for the pin's control.
+    volts: u32,
+}
+
+/// What a codec records from.
+pub struct Ins {
+    group: u8,
+    all: [Option<In>; MAX_PINS],
+    now: Option<u8>,
+}
+
+impl Ins {
+    /// The pins that hear of the codec's first audio group, not opened yet.
+    /// None if it has none, or no way to record.
+    ///
+    /// shortcut: the microphones of laptops made since about 2019 often hang
+    /// on a signal processor beside the codec, which needs its maker's
+    /// program: they stay silent, a headset or a USB one does not.
+    pub fn find(c: &mut impl Codec) -> Option<Ins> {
+        let (from, to) = under(c, 0)?;
+        let group = (from..to).find(|&g| parameter(c, g, P_GROUP).is_some_and(|v| v & 0xFF == 1))?;
+        let mut ins = Ins { group, all: [None; MAX_PINS], now: None };
+        let mut n = 0;
+        let (from, to) = under(c, group)?;
+        for pin in from..to {
+            if n == MAX_PINS || widget_kind(parameter(c, pin, P_WIDGET)?) != PIN {
+                continue;
+            }
+            let (can, config) = (parameter(c, pin, P_PIN)?, c.ask(pin, PIN_CONFIG)?);
+            let socket = config >> 30 != 2;
+            let liked = match config >> 20 & 0xF {
+                0xA if socket => 6,
+                0xA => 4,
+                8 => 2,
+                _ => continue,
+            };
+            if can & 1 << 5 == 0 || config >> 30 == 1 {
+                continue;
+            }
+            // 80 % of the supply if it has it, else half.
+            let volts = match can >> 8 & 0xFF {
+                _ if liked == 2 => 0,
+                v if v & 1 << 4 != 0 => 4,
+                v if v & 1 << 1 != 0 => 1,
+                _ => 0,
+            };
+            ins.all[n] = Some(In { pin, liked, senses: socket && can & 1 << 2 != 0 && config & 1 << 8 == 0, volts });
+            n += 1;
+        }
+        (n > 0).then_some(ins)
+    }
+
+    /// The pin that is listened to.
+    pub fn now(&self) -> Option<u8> {
+        self.now
+    }
+
+    /// Listens to the best pin there is now: one with something in it, or
+    /// that cannot say. None if the codec does not answer any more, or has
+    /// no way from any.
+    pub fn follow(&mut self, c: &mut impl Codec) -> Option<()> {
+        let mut order = self.all;
+        for i in order.iter_mut() {
+            if let Some(p) = i {
+                let empty = p.senses && c.ask(p.pin, PIN_SENSE)? >> 31 == 0;
+                // The PC's own before a socket that may be empty.
+                p.liked = if empty { 0 } else if p.senses || p.liked == 4 { p.liked } else { p.liked / 2 };
+            }
+        }
+        order.sort_unstable_by_key(|i| core::cmp::Reverse(i.map(|p| p.liked)));
+        for p in order.into_iter().flatten() {
+            if self.now == Some(p.pin) || self.open(c, p)? {
+                self.now = Some(p.pin);
+                return Some(());
+            }
+        }
+        None
+    }
+
+    fn open(&self, c: &mut impl Codec, p: In) -> Option<bool> {
+        let mut left = 2000;
+        let (from, to) = under(c, self.group)?;
+        c.ask(self.group, POWER)?;
+        let mut s = Search { c, set: [0; 256], left: &mut left };
+        for adc in from..to {
+            if widget_kind(parameter(s.c, adc, P_WIDGET)?) != ADC {
+                continue;
+            }
+            let mut way = Way { steps: [(0, 0); DEPTH], n: 0 };
+            if s.way(adc, Some(p.pin), &mut way)? {
+                s.open(&way, self.group)?;
+                s.c.ask(p.pin, PIN_CONTROL | IN_ON | p.volts)?;
+                return Some(true);
+            }
+        }
+        Some(false)
+    }
 }
 
 #[cfg(test)]

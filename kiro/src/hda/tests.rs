@@ -182,3 +182,70 @@ fn loops_screens_and_dead_codecs_give_nothing() {
         let _ = set_up(&mut f);
     }
 }
+
+/// The laptop's microphones: its own (18) behind the first ADC's selector,
+/// the socket's (24) and a line in (26) in the mixer of the second.
+fn ears() -> Fake {
+    let mut f = laptop();
+    f.widget(8, ADC, 1 << 1 | 1 << 3, &[34]);
+    f.params.insert((8, P_AMP_IN), 0x17);
+    f.widget(9, ADC, 0, &[35]);
+    f.widget(34, SELECTOR, 0, &[26, 18]);
+    f.widget(35, MIXER, 1 << 1, &[12, 24, 26]);
+    f.pin(18, &[], 0xA);
+    f.config.insert(18, 2 << 30 | 0xA << 20);
+    f.pin(26, &[], 8);
+    for (pin, volts) in [(18, 0), (24, 0x12), (26, 0x12)] {
+        f.params.insert((pin, P_PIN), 1 << 5 | 1 << 2 | volts << 8);
+    }
+    f
+}
+
+#[test]
+fn a_laptop_hears_by_its_best_microphone() {
+    let mut f = ears();
+    let mut ins = Ins::find(&mut f).unwrap();
+    assert_eq!(ins.all.iter().flatten().count(), 3);
+    ins.follow(&mut f).unwrap();
+    assert_eq!(ins.now(), Some(18), "its own: nothing is plugged in");
+    assert!(f.did(8, SET_FORMAT | 0x11) && f.did(8, CONVERTER | 0x20) && f.did(8, SET_AMP | 0x7017));
+    assert!(f.did(34, SELECT | 1) && f.did(18, PIN_CONTROL | 0x20));
+    // Still the same: nothing is said again.
+    f.said.clear();
+    ins.follow(&mut f).unwrap();
+    assert!(f.said.is_empty());
+    // A headset: the way through the mixer, all else there silent.
+    f.sense.insert(24, 1 << 31);
+    ins.follow(&mut f).unwrap();
+    assert_eq!(ins.now(), Some(24));
+    assert!(f.did(35, SET_AMP | 0x7100) && f.did(35, SET_AMP | 0x7080) && f.did(35, SET_AMP | 0x7280) && !f.did(35, SET_AMP | 0x7180));
+    assert!(f.did(9, CONVERTER | 0x20) && f.did(24, PIN_CONTROL | 0x24));
+    f.sense.clear();
+    ins.follow(&mut f).unwrap();
+    assert_eq!(ins.now(), Some(18));
+    // What plays was left alone.
+    assert!(!f.said.iter().any(|v| [2, 3, 13, 20, 33].contains(&v.0)));
+}
+
+#[test]
+fn a_socket_that_cannot_say_is_better_than_nothing() {
+    let mut f = Fake::new(2, 4);
+    f.widget(4, ADC, 0, &[5]);
+    f.pin(5, &[], 8);
+    f.params.insert((5, P_PIN), 1 << 5);
+    let mut ins = Ins::find(&mut f).unwrap();
+    ins.follow(&mut f).unwrap();
+    assert_eq!(ins.now(), Some(5), "QEMU's line in");
+    assert!(f.did(5, PIN_CONTROL | 0x20));
+    // No way to it; no microphone; a codec that stops.
+    f.widget(4, ADC, 0, &[]);
+    assert!(Ins::find(&mut f).unwrap().follow(&mut f).is_none());
+    assert!(Ins::find(&mut Fake::new(2, 4)).is_none());
+    for n in 0..60 {
+        let mut f = ears();
+        f.dies_after = Some(n);
+        if let Some(mut i) = Ins::find(&mut f) {
+            let _ = i.follow(&mut f);
+        }
+    }
+}

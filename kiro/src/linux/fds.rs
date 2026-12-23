@@ -39,6 +39,11 @@ pub enum Fd {
     Notify { id: u8, gen: u16, nonblock: bool },
     /// The signals of `mask` sent to whoever reads it (`signalfd`).
     Signals { mask: u64, nonblock: bool },
+    /// A stream of sound, played or recorded (`/dev/snd/pcmC0D0p`).
+    Pcm { id: u8, gen: u16, nonblock: bool },
+    /// The sound card's controls (`/dev/snd/controlC0`): the volume the
+    /// program was last told, if it wants to hear of it.
+    Ctl { seen: Option<u8>, nonblock: bool },
 }
 
 impl Fd {
@@ -60,7 +65,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. }
+            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. }
         )
     }
 }

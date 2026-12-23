@@ -561,6 +561,11 @@ fn controller() -> Option<&'static mut Xhci> {
     unsafe { (*addr_of_mut!(XHCI)).as_mut() }
 }
 
+/// Is there a microphone on USB?
+pub fn hears() -> bool {
+    controller().is_some_and(|x| x.audio.as_ref().is_some_and(|a| a.input.is_some()))
+}
+
 /// Every timer tick: keeps the sound card playing what `mix` gives, 48 000
 /// frames a second at the volume it is told. False if there is none.
 pub fn play(volume: u8, mix: impl FnMut(&mut [i16], u8)) -> bool {

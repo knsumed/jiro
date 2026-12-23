@@ -186,6 +186,10 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     if net {
         line(&["net"]);
     }
+    // As Flatpak: who may use PulseAudio may use the sound card.
+    if has(sockets, "pulseaudio") || has(context("devices"), "all") {
+        line(&["sound"]);
+    }
     line(&["bus"]);
     if has(sockets, "wayland") {
         line(&["see", "/run/user/1000/wayland-0", "/jiro/run/wayland-0"]);

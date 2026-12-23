@@ -219,6 +219,7 @@ pub const EACCES: i64 = 13;
 pub const ELOOP: i64 = 40;
 pub const EFAULT: i64 = 14;
 pub const EEXIST: i64 = 17;
+pub const ENXIO: i64 = 6;
 pub const ENODEV: i64 = 19;
 pub const EXDEV: i64 = 18;
 pub const ENOTDIR: i64 = 20;
@@ -237,6 +238,7 @@ pub const ENAMETOOLONG: i64 = 36;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
 pub const EOVERFLOW: i64 = 75;
+pub const EBADFD: i64 = 77;
 pub const ENOTSOCK: i64 = 88;
 pub const EDESTADDRREQ: i64 = 89;
 pub const EPROTOTYPE: i64 = 91;
@@ -279,6 +281,15 @@ pub enum Target {
     Zero,
     Random,
     Tty,
+    Snd(Snd),
+}
+
+/// The files of `/dev/snd`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snd {
+    Control,
+    Play,
+    Record,
 }
 
 /// Where the Linux tree is: a Linux path outside /jiro names a thing in
@@ -301,6 +312,9 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/zero" => Some(Target::Zero),
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
         "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
+        "/dev/snd/controlC0" => Some(Target::Snd(Snd::Control)),
+        "/dev/snd/pcmC0D0p" => Some(Target::Snd(Snd::Play)),
+        "/dev/snd/pcmC0D0c" => Some(Target::Snd(Snd::Record)),
         _ => None,
     }
 }

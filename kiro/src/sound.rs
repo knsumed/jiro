@@ -15,6 +15,7 @@ use kiro::tasks::Outcome;
 
 use crate::ac97::Ac97;
 use crate::azalia::Azalia;
+use crate::lx::snd;
 use crate::serial::Serial;
 use crate::xhci::audio as usb;
 
@@ -70,11 +71,30 @@ pub fn name() -> Option<&'static str> {
     })
 }
 
-/// Every timer tick: keep the card playing the mix.
+/// Is there a microphone: one on USB, or the PC's?
+pub fn hears() -> bool {
+    usb::hears()
+        || match card() {
+            Some(Card::Hda(c)) => c.hears(),
+            Some(Card::Ac97(_)) => true,
+            None => false,
+        }
+}
+
+/// What the card that plays, or the one that records, is called.
+pub fn card_name(records: bool) -> &'static str {
+    if records && usb::hears() { "USB audio" } else { name().unwrap_or("jiro") }
+}
+
+/// Every timer tick: keep the card playing the mix, and give programs what
+/// the microphone hears.
 pub fn tick() {
     let Some(streams) = streams() else { return };
     let volume = unsafe { VOLUME };
-    let mut mix = |buf: &mut [i16], volume| streams.mix(buf, volume);
+    let mut mix = |buf: &mut [i16], volume| {
+        streams.mix(buf, volume);
+        snd::play(buf, volume);
+    };
     let on_usb = usb::play(volume, &mut mix);
     // The PC's own card goes on, silent, to be ready when the other leaves.
     let own = |buf: &mut [i16]| if on_usb { buf.fill(0) } else { mix(buf, volume) };
@@ -83,6 +103,14 @@ pub fn tick() {
         Some(Card::Ac97(c)) => c.tick(own),
         // Nothing hears the programs, but they go on.
         None if !on_usb => mix(&mut [0; 2 * OUT_RATE / 100], volume),
+        None => {}
+    }
+    let listen = snd::listening();
+    // A headset's microphone comes before the PC's.
+    let own = !usb::record(listen, snd::hear) && listen;
+    match card() {
+        Some(Card::Hda(c)) => c.record(own, snd::hear),
+        Some(Card::Ac97(c)) => c.record(own, snd::hear),
         None => {}
     }
     if on_usb != unsafe { ON_USB } {
@@ -117,4 +145,5 @@ pub fn volume() -> u8 {
 
 pub fn set_volume(v: u8) {
     unsafe { VOLUME = v.min(100) };
+    snd::volume_changed();
 }

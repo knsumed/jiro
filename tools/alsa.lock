@@ -1,0 +1,13 @@
+# aplay, arecord and amixer, and what they load, from Alpine Linux
+# (tools/linux-root.py): for the test of /dev/snd.
+root alsa-utils
+# packages (written by tools/linux-root.py --latest)
+branch v3.25
+pkg main alsa-lib 1.2.16.1-r0 ab350a0544927eefb087ae7f13a08a5ae4ea5cd00e086de19bb5dc1a4fb33f1b
+pkg main alsa-utils 1.2.16-r0 c9d78b47d69cbdde67770e18f04576aa65d8345eee5b7f0e64a8238cdb1705d4
+pkg main fftw-single-libs 3.3.11-r0 5e73c36fbc4e2e6fba4288101f0ba898712aa4455a89015bf73463b6f664242a
+pkg main libformw 6.6_p20261114-r0 ff91c2cbc2e699631e7cfba52e6330fbbb5d9b8a000fc072653e58aaf1f7340b
+pkg main libmenuw 6.6_p20261114-r0 0aa5a7375daa500f00d8bf27c2cd33c13cba6183a7e2dedecd3c70ae480a24df
+pkg main libncursesw 6.6_p20261114-r0 8b587a65d09ecbd5d83ad02bec88eaacf7c7420539bf4a8597b42c541216dceb
+pkg main libpanelw 6.6_p20261114-r0 da2afccec5890bf43a38973209ce60bc029d9aabdf06c91b651e7eb87652c7b0
+pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664

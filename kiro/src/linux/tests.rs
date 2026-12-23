@@ -310,6 +310,7 @@ fn fds_whose_close_others_may_hear() {
         Fd::Event { id, gen, nonblock },
         Fd::Timer { id, gen, nonblock },
         Fd::Notify { id, gen, nonblock },
+        Fd::Pcm { id, gen, nonblock },
     ];
     assert!(some.iter().all(|f| f.collected()));
 }
@@ -641,7 +642,11 @@ fn a_view_shows_only_its_places() {
     let text = "root\t/jiro/flat/data/a\nsee\t/app\t/jiro/flat/app/a/1/files\nsee\t/usr\t/jiro/flat/runtime/r/files\n\
         open\t/jiro/home\t/jiro/home\nfile\t/jiro/usb/usb0/a b.txt\t/jiro/usb/usb0/a b.txt\nnet\nrun\t/app/bin/a\n";
     let v = parse(text).unwrap();
-    assert!(v.net);
+    assert!(v.net && !v.sound);
+    let home = Path::from_str("/jiro/home").unwrap();
+    assert_eq!(view::path(Some(&v), &home, b"/dev/snd/pcmC0D0c"), Err(-abi::ENOENT), "no microphone unless it is said");
+    let heard = parse("root\t/jiro/flat/data/a\nsound\n").unwrap();
+    assert_eq!(view::path(Some(&heard), &home, b"/dev/snd/pcmC0D0c"), Ok(Target::Snd(super::abi::Snd::Record)));
     let root = Path::from_str("/jiro/flat/data/a").unwrap();
     let links = [
         ("/jiro/flat/data/a/lib", "usr/lib"),
