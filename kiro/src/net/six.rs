@@ -383,7 +383,7 @@ impl Stack {
         // The last halves kept for groups of machines (RFC 5453) are left.
         let id = loop {
             let id = self.random();
-            if id != 0 && id >> 24 != 0x0200_5eff_fe && id >> 7 != 0x01fb_ffff_ffff_ffff {
+            if id != 0 && id >> 24 != 0x02_005e_fffe && id >> 7 != 0x01fb_ffff_ffff_ffff {
                 break id;
             }
         };

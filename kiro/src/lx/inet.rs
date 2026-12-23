@@ -366,7 +366,7 @@ fn addr_in(lx: &mut Lx, root: u64, s: &Inet, addr: u64, len: u64) -> Result<Opti
     match u16::from_le_bytes([a[0], a[1]]) as u64 {
         0 => Ok(None),
         // A UDP socket for both takes IPv4's too, as on Linux.
-        AF_INET if s.v6 && (s.tcp || s.only6) => Err(-EAFNOSUPPORT),
+        AF_INET if s.v6 && (s.tcp || s.only6) => Err(if len < 24 { -EINVAL } else { -EAFNOSUPPORT }),
         AF_INET if len >= 16 => Ok(Some((Ip::v4([a[4], a[5], a[6], a[7]]), port(a)))),
         // The scope at the end was not always there.
         AF_INET6 if s.v6 && len >= 24 => Ok(Some((Ip(a[8..24].try_into().unwrap()), port(a)))),

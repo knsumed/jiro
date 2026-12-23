@@ -97,7 +97,9 @@ static void local(void) {
     // Addresses: too short, of the other family, not ours.
     struct sockaddr_in f4 = four("127.0.0.1", 0);
     if (!bind(l, (void *)&any, 23) || errno != EINVAL) fail("a short sockaddr_in6");
-    if (!bind(l, (void *)&f4, sizeof f4) || errno != EAFNOSUPPORT) fail("bind to an IPv4 address");
+    if (!bind(l, (void *)&f4, sizeof f4) || errno != EINVAL) fail("bind to an IPv4 address, too short");
+    a = six("::", 0), a.sin6_family = AF_INET;
+    if (!bind(l, (void *)&a, sizeof a) || errno != EAFNOSUPPORT) fail("bind to an IPv4 address");
     if (!bind(f, (void *)&any, sizeof any) || errno != EAFNOSUPPORT) fail("an IPv6 address for an IPv4 socket");
     a = six("2001:db8::99", 0);
     if (!bind(l, (void *)&a, sizeof a) || errno != EADDRNOTAVAIL) fail("an address that is not ours");
@@ -127,7 +129,7 @@ static void local(void) {
     close(c);
     c = sock6(SOCK_STREAM, 1);
     if (!connect(c, (void *)&mapped, sizeof mapped) || errno != ENETUNREACH) fail("a mapped address with IPV6_V6ONLY");
-    if (!connect(c, (void *)&to4, sizeof to4) || errno != EAFNOSUPPORT) fail("a sockaddr_in for TCP over IPv6");
+    if (!connect(c, (void *)&to4, sizeof to4) || errno != EINVAL) fail("a sockaddr_in for TCP over IPv6");
     close(c), close(l), close(f);
 
     // Datagrams, answered to where they came from.
