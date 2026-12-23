@@ -46,10 +46,16 @@ fn seed(n: u64) -> Seed {
 fn drain(s: &mut Stack, now: u64) -> Vec<Vec<u8>> {
     let mut out = [0u8; FRAME];
     let mut v = Vec::new();
+    let mut n6 = 0;
     while let Some(n) = s.transmit(now, &mut out) {
         assert!((60..=FRAME).contains(&n));
-        v.push(out[..n].to_vec());
-        assert!(v.len() < 200, "transmit never ends");
+        // What IPv6 says by itself is for `tests6`.
+        if out[12..14] == wire::ETH_IP6.to_be_bytes() {
+            n6 += 1;
+        } else {
+            v.push(out[..n].to_vec());
+        }
+        assert!(v.len() + n6 < 200, "transmit never ends");
     }
     v
 }
@@ -74,7 +80,7 @@ fn parse(f: &[u8]) -> Out {
     match ip.proto {
         wire::UDP => {
             let u = wire::udp(&ip).expect("good UDP checksum");
-            Out::Udp { dst_mac: e.dst, src: ip.src, dst: ip.dst, sport: u.sport, dport: u.dport, data: u.data.to_vec() }
+            Out::Udp { dst_mac: e.dst, src: ip.src.as_v4().unwrap(), dst: ip.dst.as_v4().unwrap(), sport: u.sport, dport: u.dport, data: u.data.to_vec() }
         }
         wire::TCP => {
             assert_eq!(e.dst, GW_MAC);
@@ -83,7 +89,7 @@ fn parse(f: &[u8]) -> Out {
         }
         wire::ICMP => {
             assert_eq!(wire::fold(wire::sum(0, ip.data)), 0, "good ICMP checksum");
-            Out::Icmp { dst_mac: e.dst, dst: ip.dst, data: ip.data.to_vec() }
+            Out::Icmp { dst_mac: e.dst, dst: ip.dst.as_v4().unwrap(), data: ip.data.to_vec() }
         }
         _ => Out::Other,
     }
@@ -97,7 +103,7 @@ fn udp_frame(src_mac: Mac, src: Ip, sport: u16, dst: Ip, dport: u16, data: &[u8]
     let mut f = vec![0u8; FRAME];
     f[wire::UDP_DATA..wire::UDP_DATA + data.len()].copy_from_slice(data);
     let dst_mac = if dst == [255; 4] { wire::BROADCAST } else { MAC };
-    let n = wire::put_udp(&mut f, &Route { src_mac, dst_mac, src, dst }, sport, dport, data.len());
+    let n = wire::put_udp(&mut f, &Route { src_mac, dst_mac, src: src.into(), dst: dst.into() }, sport, dport, data.len());
     f.truncate(n);
     f
 }
@@ -314,7 +320,7 @@ fn echo(kind: u8, id: u16, seq: u16, dst: Ip, data: &[u8]) -> Vec<u8> {
     f[at + 6..at + 8].copy_from_slice(&seq.to_be_bytes());
     f[at + 8..at + 8 + data.len()].copy_from_slice(data);
     let dst_mac = if dst == [255; 4] { wire::BROADCAST } else { MAC };
-    let n = wire::put_icmp(&mut f, &Route { src_mac: GW_MAC, dst_mac, src: GW, dst }, 8 + data.len());
+    let n = wire::put_icmp(&mut f, &Route { src_mac: GW_MAC, dst_mac, src: GW.into(), dst: dst.into() }, 8 + data.len());
     f.truncate(n);
     f
 }
@@ -468,11 +474,11 @@ fn dns_a_record() {
     answer_to(&mut s, port, &wrong, 150);
     assert_eq!(s.lookup_poll(slot, 150), Poll::Pending, "wrong id");
     answer_to(&mut s, port, &reply(&q, 0, 1, &record(&[0xc0, 12], 1, &[93, 184, 216, 34])), 160);
-    assert_eq!(s.lookup_poll(slot, 170), Poll::Ready(Ok([93, 184, 216, 34])));
+    assert_eq!(s.lookup_poll(slot, 170), Poll::Ready(Ok([93, 184, 216, 34].into())));
     // A dotted address needs no lookup.
     let slot = s.lookup("10.0.2.2", 200).unwrap();
     assert!(sent(&mut s, 200).is_empty());
-    assert_eq!(s.lookup_poll(slot, 200), Poll::Ready(Ok(GW)));
+    assert_eq!(s.lookup_poll(slot, 200), Poll::Ready(Ok(GW.into())));
 }
 
 #[test]
@@ -489,7 +495,7 @@ fn dns_cname_then_a() {
     let cname = record(&[0xc0, 12], 5, &[3, b'c', b'd', b'n', 0xc0, 12 + 4]);
     let recs = [other, a, cname].concat();
     answer_to(&mut s, port, &reply(&q, 0, 3, &recs), 10);
-    assert_eq!(s.lookup_poll(slot, 20), Poll::Ready(Ok([1, 2, 3, 4])));
+    assert_eq!(s.lookup_poll(slot, 20), Poll::Ready(Ok([1, 2, 3, 4].into())));
 }
 
 #[test]
@@ -570,7 +576,7 @@ fn seg_head(h: &TcpHead, data: &[u8]) -> Vec<u8> {
     let mut f = vec![0u8; FRAME];
     let at = wire::tcp_data_at(h);
     f[at..at + data.len()].copy_from_slice(data);
-    let n = wire::put_tcp(&mut f, &Route { src_mac: GW_MAC, dst_mac: MAC, src: GW, dst: IP }, h, data.len());
+    let n = wire::put_tcp(&mut f, &Route { src_mac: GW_MAC, dst_mac: MAC, src: GW.into(), dst: IP.into() }, h, data.len());
     f.truncate(n);
     f
 }
@@ -979,7 +985,7 @@ fn fix_tcp(f: &mut [u8]) {
     f[50..52].fill(0);
     let src: Ip = f[26..30].try_into().unwrap();
     let dst: Ip = f[30..34].try_into().unwrap();
-    let ck = wire::fold(wire::sum(wire::pseudo(src, dst, wire::TCP, end - 34), &f[34..end]));
+    let ck = wire::fold(wire::sum(wire::pseudo(src.into(), dst.into(), wire::TCP, end - 34), &f[34..end]));
     f[50..52].copy_from_slice(&ck.to_be_bytes());
 }
 
@@ -1049,7 +1055,7 @@ fn short_and_lying_frames_are_dropped() {
         st.receive(f, 20);
     }
     assert_eq!(st.recv(c.s, &mut [0; 8], 20), Poll::Ready(Ok(4)));
-    assert_eq!(st.lookup_poll(slot, 20), Poll::Ready(Ok([1, 2, 3, 4])));
+    assert_eq!(st.lookup_poll(slot, 20), Poll::Ready(Ok([1, 2, 3, 4].into())));
     assert_eq!(drain(&mut st, 20).len(), 2, "an echo reply and an ACK");
 }
 
@@ -1066,7 +1072,7 @@ fn ip_header_checksum_of_a_known_packet() {
     assert_eq!(wire::fold(wire::sum(0, &h)), 0xb861);
     // put_ip writes the same header.
     let mut f = [0u8; FRAME];
-    let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1], dst: [192, 168, 0, 199] };
+    let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1].into(), dst: [192, 168, 0, 199].into() };
     wire::put_ip(&mut f, &r, wire::UDP, 0x73 - 20);
     h[10..12].copy_from_slice(&[0xb8, 0x61]);
     assert_eq!(&f[14..34], &h);
@@ -1075,7 +1081,7 @@ fn ip_header_checksum_of_a_known_packet() {
 #[test]
 fn udp_and_tcp_checksums_of_known_packets() {
     // Checksums worked out independently (Python) for these segments.
-    let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1], dst: [192, 168, 0, 199] };
+    let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1].into(), dst: [192, 168, 0, 199].into() };
     let mut f = [0u8; FRAME];
     f[wire::UDP_DATA..wire::UDP_DATA + 5].copy_from_slice(b"jiro!");
     wire::put_udp(&mut f, &r, 1024, 53, 5);
@@ -1307,13 +1313,13 @@ fn tcp_info_peek_and_shutdown() {
     let mut st = bound();
     let s = st.connect(GW, PORT, 0).unwrap();
     let i = st.info(s).unwrap();
-    assert_eq!((i.state, i.unread, i.room, i.remote), (Poll::Pending, 0, 0, (GW, PORT)));
+    assert_eq!((i.state, i.unread, i.room, i.remote), (Poll::Pending, 0, 0, (GW.into(), PORT)));
     drain(&mut st, 0);
     st.abort(s);
     drain(&mut st, 0);
     let c = open(&mut st, 0);
     let i = st.info(c.s).unwrap();
-    assert_eq!((i.state, i.room, i.local, i.peer_done), (Poll::Ready(Ok(())), tcp::SND_SIZE, (IP, c.lport), false));
+    assert_eq!((i.state, i.room, i.local, i.peer_done), (Poll::Ready(Ok(())), tcp::SND_SIZE, (IP.into(), c.lport), false));
     st.receive(&seg(c.lport, c.peer, c.seq, ACK | PSH, 65535, b"abcdef"), 2);
     let mut b = [0u8; 4];
     assert_eq!(st.peek(c.s, &mut b), 4);
@@ -1377,10 +1383,10 @@ fn udp_ports_send_and_receive() {
     st.receive(&udp_frame(GW_MAC, GW, 7, IP, p, b"echo back"), 31);
     st.receive(&udp_frame(GW_MAC, GW, 7, IP, 4444, b"nobody"), 32);
     let mut b = [0u8; 4];
-    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, src: DNS, sport: 53, len: 6 }));
+    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, dst: IP.into(), src: DNS.into(), sport: 53, len: 6 }));
     assert_eq!(&b, b"answ", "cut to the buffer");
     let mut b = [0u8; 64];
-    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, src: GW, sport: 7, len: 9 }));
+    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, dst: IP.into(), src: GW.into(), sport: 7, len: 9 }));
     assert_eq!(st.udp_take(&mut b), None);
     // Closed: nothing more is kept for it, and the port is free again.
     st.receive(&udp_frame(GW_MAC, GW, 7, IP, p, b"late"), 33);

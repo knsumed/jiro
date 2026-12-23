@@ -209,8 +209,13 @@ fn main() {
         exit(2);
     }
 
-    // host[:port][/path]
+    // host[:port][/path]; an IPv6 address is in [ ]
     let mut i: int = from;
+    if url[i] == '[' {
+        while i < len(url) && url[i] != ']' {
+            i = i + 1;
+        }
+    }
     while i < len(url) && url[i] != '/' && url[i] != ':' {
         i = i + 1;
     }

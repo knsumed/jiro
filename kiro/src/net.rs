@@ -1,7 +1,8 @@
-//! The network stack, with no hardware: Ethernet II, ARP, IPv4, ICMP echo,
-//! UDP (for kiro's DHCP and DNS clients, and ports programs hold) and TCP
-//! (client side only). Frames come in through `Stack::receive` and go out
-//! through `Stack::transmit`, one per call; time is the caller's
+//! The network stack, with no hardware: Ethernet II, ARP, IPv4, IPv6 and its
+//! neighbour discovery, ICMP echo, UDP (for kiro's DHCP and DNS clients, and
+//! ports programs hold) and TCP, both sides. Frames come in through
+//! `Stack::receive` and go out through `Stack::transmit`, one per call, but
+//! for those to this machine, which come back in; time is the caller's
 //! milliseconds. Everything is fixed-size: no
 //! allocator. Hostile frames are dropped quietly: every read is checked.
 //!
@@ -16,20 +17,25 @@
 
 use crate::sha256::Sha256;
 
+mod addr;
 mod arp;
 mod dhcp;
 mod dns;
 mod ip;
 pub mod ntp;
+mod six;
 mod tcp;
 mod udp;
 pub mod wire;
 
-pub use tcp::{Buffer, Info, BUF as TCP_BUF, RCV_SIZE as TCP_RCV, SND_SIZE as TCP_SND};
+pub use addr::{clash, hears, Addr};
+pub use tcp::{Buffer, Info, Listener, BUF as TCP_BUF, RCV_SIZE as TCP_RCV, SND_SIZE as TCP_SND};
 pub use udp::{Received, MAX as UDP_MAX};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests6;
 
 pub type Ip = [u8; 4];
 pub type Mac = [u8; 6];
@@ -42,6 +48,8 @@ pub const FRAME: usize = MTU + 14;
 /// A lookup or ping whose answer nobody has asked for in this long is
 /// freed: the task that started it was stopped. Tasks wait 20 s at most.
 const ABANDON_MS: u64 = 30_000;
+/// Frames to this machine that `transmit` brings back in one call.
+const OWN_FRAMES: usize = 64;
 
 /// What DHCP gave us.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,6 +124,7 @@ pub struct Stack {
     cfg: Config,
     dhcp: dhcp::Client,
     arp: arp::Cache,
+    six: six::Six,
     /// One reply (ARP or echo) waiting to go out; 0: none.
     reply: [u8; FRAME],
     reply_len: usize,
@@ -125,6 +134,7 @@ pub struct Stack {
     ping_seq: u16,
     socks: [tcp::Tcb; tcp::SOCKETS],
     rsts: [tcp::Rst; tcp::SOCKETS],
+    listeners: [tcp::Listening; tcp::LISTENERS],
     /// The socket that sends first next time, so that none starves.
     turn: usize,
     /// UDP ports programs hold (0: free), and datagrams in and out.
@@ -172,12 +182,18 @@ impl Stack {
         self.tcp_lost();
         self.mac = mac;
         self.reply_len = 0;
+        self.six.forget();
         self.dhcp_again();
     }
 
     /// The address DHCP gave us, once it has.
     pub fn config(&self) -> Option<Config> {
         self.bound.then_some(self.cfg)
+    }
+
+    /// There is a way out, of either kind.
+    pub fn online(&self, now: u64) -> bool {
+        self.bound || self.online6(now)
     }
 
     /// Parses a dotted address such as `10.0.2.2`.
@@ -198,13 +214,22 @@ impl Stack {
     /// The next frame to send, if any, in `out`; call until None.
     pub fn transmit(&mut self, now_ms: u64, out: &mut [u8; FRAME]) -> Option<usize> {
         self.tick(now_ms);
-        let n = self.next_frame(now_ms, &mut out[..])?;
-        if n < 60 {
-            // Ethernet's minimum frame.
-            out[n..60].fill(0);
-            return Some(60);
+        // Two ends on this machine may keep each other busy: the rest goes
+        // at the next call.
+        for _ in 0..OWN_FRAMES {
+            let n = self.next_frame(now_ms, &mut out[..])?;
+            if out[..6] == self.mac {
+                self.take(&out[..n], now_ms, true);
+                continue;
+            }
+            if n < 60 {
+                // Ethernet's minimum frame.
+                out[n..60].fill(0);
+                return Some(60);
+            }
+            return Some(n);
         }
-        Some(n)
+        None
     }
 
     fn next_frame(&mut self, now: u64, out: &mut [u8]) -> Option<usize> {
@@ -218,6 +243,9 @@ impl Stack {
             return Some(n);
         }
         if let Some(n) = self.dhcp_out(now, out) {
+            return Some(n);
+        }
+        if let Some(n) = self.six_out(now, out) {
             return Some(n);
         }
         if let Some(n) = self.dns_out(now, out) {
@@ -235,6 +263,7 @@ impl Stack {
     /// Runs the timers. `transmit` does too; this is for when the card
     /// takes no frame.
     pub fn tick(&mut self, now: u64) {
+        self.six_tick(now);
         self.tcp_tick(now);
         self.dns_sweep(now);
         self.ping_sweep(now);
@@ -265,13 +294,14 @@ impl Stack {
     }
 
     fn port_used(&self, p: u16) -> bool {
-        self.socks.iter().any(|t| t.uses(p)) || self.lookups.iter().any(|l| l.uses(p)) || self.udp_uses(p)
+        self.socks.iter().any(|t| t.uses(p)) || self.listeners.iter().any(|l| l.port == p) || self.lookups.iter().any(|l| l.uses(p)) || self.udp_uses(p)
     }
 
-    /// True if `ip` can be sent to: not zero, loopback, multicast or a
-    /// broadcast address.
-    fn unicast(&self, ip: Ip) -> bool {
-        ip != [0; 4] && ip[0] != 127 && ip[0] < 224 && ip != self.subnet_broadcast()
+    /// True if `a` can be one machine's: not zero, multicast or a broadcast
+    /// address.
+    fn unicast(&self, a: Addr) -> bool {
+        let v4 = |ip: Ip| ip[0] < 224 && !(self.bound && ip == self.subnet_broadcast());
+        !a.unspecified() && !a.multicast() && a.as_v4().is_none_or(v4)
     }
 
     fn subnet_broadcast(&self) -> Ip {

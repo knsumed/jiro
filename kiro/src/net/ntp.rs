@@ -13,7 +13,7 @@
 //! they like, and a clock moved back makes an expired certificate good
 //! again: `shift` says how far an answer may move the clock.
 
-use super::{wire, Error, Ip, Poll, Received, Stack};
+use super::{wire, Addr, Error, Poll, Received, Stack};
 
 pub const PATH: &str = "/jiro/system/clock.txt";
 pub const FILE_MAX: usize = 128;
@@ -137,7 +137,7 @@ enum State {
     /// The server's name is being looked up, in this slot.
     Looking(u8),
     /// Asked `ip` from our port `lport`; `sent` is the question's number.
-    Asked { ip: Ip, lport: u16, sent: u64, until: u64 },
+    Asked { ip: Addr, lport: u16, sent: u64, until: u64 },
 }
 
 pub struct Client {
@@ -172,7 +172,7 @@ impl Client {
     /// Asks `c`'s server when it is time to; called at every tick.
     pub fn step(&mut self, c: &Choice, st: &mut Stack, now: u64) {
         let next = match self.state {
-            State::Idle if !c.on || now < self.next_at || st.config().is_none() => return,
+            State::Idle if !c.on || now < self.next_at || !st.online(now) => return,
             State::Idle => st.lookup(c.server(), now).map(State::Looking),
             State::Looking(slot) => match st.lookup_poll(slot, now) {
                 Poll::Pending => return,
@@ -210,7 +210,7 @@ impl Client {
 /// Sends the question to `ip`:`port`: all zeros but the version (4), the
 /// mode (3, a client) and, for the time it is sent, a random number: the
 /// server gives it back, and it does not tell it our clock.
-fn ask(st: &mut Stack, ip: Ip, port: u16, now: u64) -> Result<State, Error> {
+fn ask(st: &mut Stack, ip: Addr, port: u16, now: u64) -> Result<State, Error> {
     let sent = st.random();
     let mut m = [0u8; LEN];
     m[0] = 4 << 3 | 3;

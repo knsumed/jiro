@@ -1,14 +1,18 @@
-//! IPv4 sockets for Linux programs (`AF_INET`): TCP connections and UDP
-//! datagrams over kiro's own stack (`kiro::net`, through `netdev`), and
-//! both inside kiro for 127.0.0.1.
+//! IPv4 and IPv6 sockets for Linux programs (`AF_INET`, `AF_INET6`): TCP
+//! connections and UDP datagrams over kiro's own stack (`kiro::net`,
+//! through `netdev`), and both inside kiro for 127.0.0.1 and ::1.
 //!
 //! A TCP socket that connects to another host is a socket of the stack,
 //! whose rings hold the bytes. One that connects to 127.0.0.1 (or to
-//! jiro's own address) meets a listening socket of a Linux program here:
-//! each end then gets a 16 KiB ring of its own, as Unix sockets do. Only
-//! such connections are accepted: kiro's TCP does not take connections
-//! from other hosts. A UDP socket holds a port in the stack; datagrams for
-//! it wait in its ring, 8 at most, each in one frame (1472 bytes).
+//! one of jiro's own addresses) meets a listening socket of a Linux
+//! program here: each end then gets a 16 KiB ring of its own, as Unix
+//! sockets do. A listening socket also listens in the stack, for other
+//! hosts and jiro's own programs. A UDP socket holds a port in the stack;
+//! datagrams for it wait in its ring, 8 at most, each in one frame (1472
+//! bytes).
+//!
+//! An IPv4 address is `::ffff:a.b.c.d` inside (`kiro::net::Addr`), as an
+//! IPv6 socket for both sees it (RFC 3493, 3.7).
 //!
 //! The stack runs on the timer (`netdev::poll`); after each poll,
 //! `changed` wakes the tasks waiting on a socket whose readiness moved.
@@ -21,7 +25,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::linux::abi::*;
 use kiro::linux::fds::Fd;
-use kiro::net::{Error, Ip, Poll, Socket};
+use kiro::net::{clash, hears, Addr as Ip, Error, Listener, Poll, Socket};
 
 use super::io::{self, Seen, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
 use super::mem::user;
@@ -42,10 +46,11 @@ const DGRAM: usize = kiro::net::UDP_MAX;
 const BACKLOG: usize = 8;
 /// Free frames kiro keeps for itself.
 const RESERVE: u64 = 1024;
-/// How long a call waits for DHCP to give jiro its address.
+/// How long a call waits for jiro to have an address.
 const DHCP_MS: u64 = 5000;
 
 pub const AF_INET: u64 = 2;
+pub const AF_INET6: u64 = 10;
 const SOCK_STREAM: u64 = 1;
 const SOCK_DGRAM: u64 = 2;
 const SOCK_NONBLOCK: u64 = 0o4000;
@@ -53,6 +58,8 @@ const SOCK_CLOEXEC: u64 = 0o2000000;
 const IPPROTO_IP: u64 = 0;
 const IPPROTO_TCP: u64 = 6;
 const IPPROTO_UDP: u64 = 17;
+const IPPROTO_IPV6: u64 = 41;
+const IPV6_V6ONLY: u64 = 26;
 const SOL_SOCKET: u64 = 1;
 const MSG_PEEK: u64 = 0x2;
 const MSG_TRUNC: u64 = 0x20;
@@ -78,8 +85,7 @@ const OPT_BROADCAST: u32 = 8;
 const OPT_REUSEPORT: u32 = 16;
 
 type Addr = (Ip, u16);
-const ANY: Addr = ([0; 4], 0);
-const LOOPBACK: Ip = [127, 0, 0, 1];
+const ANY: Addr = (Ip::ANY, 0);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum State {
@@ -88,8 +94,9 @@ enum State {
     Fresh,
     /// A connection through the stack: its socket there.
     Net(Socket),
-    /// Waiting for loopback connections.
-    Listening,
+    /// Waiting for connections: from this machine in `backlog`, others in
+    /// the stack.
+    Listening(Listener),
     /// A loopback connection, and its other end (None: gone).
     Local(Option<(u8, u16)>),
     /// The connection is over; `err` may tell why, once.
@@ -100,6 +107,9 @@ enum State {
 struct Inet {
     state: State,
     tcp: bool,
+    /// `AF_INET6`, and then only that (`IPV6_V6ONLY`).
+    v6: bool,
+    only6: bool,
     gen: u16,
     /// The address it is bound to (port 0: none yet).
     local: Addr,
@@ -136,6 +146,8 @@ struct Inet {
 const EMPTY: Inet = Inet {
     state: State::Free,
     tcp: false,
+    v6: false,
+    only6: false,
     gen: 0,
     local: ANY,
     peer: ANY,
@@ -203,9 +215,34 @@ fn other(s: &Inet) -> Option<&'static mut Inet> {
     }
 }
 
-/// Is `ip` this machine: 127.x.x.x, 0.0.0.0, or the address DHCP gave?
+impl Inet {
+    /// Any address, for its family.
+    fn any(&self) -> Ip {
+        if self.v6 { Ip::ANY } else { Ip::ANY4 }
+    }
+
+    /// Can it send to `to`? Not to IPv4 if it is for IPv6 only, or has an
+    /// address of the other kind.
+    fn reaches(&self, to: Ip) -> Result<(), i64> {
+        let own = self.local.0;
+        let no = to.is_v4() && self.only6 || !own.unspecified() && own.is_v4() != to.is_v4();
+        if no { Err(-ENETUNREACH) } else { Ok(()) }
+    }
+}
+
+/// Is `ip` this machine?
 fn is_local(ip: Ip) -> bool {
-    ip[0] == 127 || ip == [0; 4] || netdev::config().is_some_and(|c| c.ip == ip)
+    ip.unspecified() || netdev::stack_now().is_some_and(|(st, _)| st.ours(ip))
+}
+
+/// Where a program that sends to `to` means: to any address is to this
+/// machine.
+fn aim(to: Addr) -> Addr {
+    match to.0 {
+        Ip::ANY => (Ip::LOCAL, to.1),
+        Ip::ANY4 => (Ip::LOCAL4, to.1),
+        _ => to,
+    }
 }
 
 fn errno(e: Error) -> i64 {
@@ -219,8 +256,8 @@ fn errno(e: Error) -> i64 {
     }
 }
 
-/// A free socket.
-fn alloc(tcp: bool, with_ring: bool) -> Result<(u8, u16), i64> {
+/// A free socket, of the family and with the options of `like`.
+fn alloc(tcp: bool, with_ring: bool, like: &Inet) -> Result<(u8, u16), i64> {
     let used = all().iter().filter(|s| s.state != State::Free && s.tcp == tcp).count();
     if used >= if tcp { TCP_MAX } else { UDP_MAX } {
         return Err(-ENOMEM);
@@ -228,7 +265,7 @@ fn alloc(tcp: bool, with_ring: bool) -> Result<(u8, u16), i64> {
     let id = all().iter().position(|s| s.state == State::Free).ok_or(-ENOMEM)?;
     let s = &mut all()[id];
     let gen = s.gen.wrapping_add(1);
-    *s = Inet { state: State::Fresh, tcp, gen, ..EMPTY };
+    *s = Inet { state: State::Fresh, tcp, gen, v6: like.v6, only6: like.only6, opts: like.opts, ..EMPTY };
     if with_ring {
         if let Err(e) = give_ring(s) {
             s.state = State::Free;
@@ -251,6 +288,11 @@ fn free(id: usize) {
                 st.close(sock, now);
             }
         }
+        State::Listening(door) => {
+            if let Some((st, _)) = netdev::stack_now() {
+                st.unlisten(door);
+            }
+        }
         State::Local(_) => {
             if let Some(o) = other(&s) {
                 o.eof = true;
@@ -260,7 +302,7 @@ fn free(id: usize) {
         }
         _ => {}
     }
-    if s.in_stack {
+    if s.in_stack && !shared(id, s.local.1) {
         if let Some((st, _)) = netdev::stack_now() {
             st.udp_close(s.local.1);
         }
@@ -285,7 +327,7 @@ fn open_fd(lx: &mut Lx, id: u8, gen: u16, flags: u64) -> Result<i64, i64> {
     }
 }
 
-/// Is file `fd` an IPv4 socket?
+/// Is file `fd` one of these sockets?
 pub fn is(lx: &mut Lx, fd: u64) -> bool {
     matches!(lx.fds.get(fd as i64), Some(Fd::Inet { .. }))
 }
@@ -298,8 +340,8 @@ fn of(lx: &mut Lx, fd: i64) -> Result<(u8, u16, bool), i64> {
     }
 }
 
-/// `socket(AF_INET, ...)`.
-pub fn socket(lx: &mut Lx, ty: u64, proto: u64) -> Result<i64, i64> {
+/// `socket(AF_INET, ...)` and `socket(AF_INET6, ...)`.
+pub fn socket(lx: &mut Lx, domain: u64, ty: u64, proto: u64) -> Result<i64, i64> {
     if ty & !(SOCK_NONBLOCK | SOCK_CLOEXEC | 0xf) != 0 {
         return Err(-EINVAL);
     }
@@ -309,27 +351,34 @@ pub fn socket(lx: &mut Lx, ty: u64, proto: u64) -> Result<i64, i64> {
         (SOCK_STREAM | SOCK_DGRAM, _) => return Err(-EPROTONOSUPPORT),
         _ => return Err(-EPROTONOSUPPORT),
     };
-    let (id, gen) = alloc(tcp, !tcp)?;
+    let (id, gen) = alloc(tcp, !tcp, &Inet { v6: domain == AF_INET6, ..EMPTY })?;
     open_fd(lx, id, gen, ty)
 }
 
-/// The address in a `sockaddr_in` (`AF_UNSPEC` reads as None).
-fn addr_in(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<Option<Addr>, i64> {
+/// The address for a socket like `s` in a `sockaddr_in` or `sockaddr_in6`
+/// (`AF_UNSPEC` reads as None).
+fn addr_in(lx: &mut Lx, root: u64, s: &Inet, addr: u64, len: u64) -> Result<Option<Addr>, i64> {
     if len < 2 {
         return Err(-EINVAL);
     }
-    let a = user(lx, root, addr, len.min(16), false).ok_or(-EFAULT)?;
+    let a = user(lx, root, addr, len.min(28), false).ok_or(-EFAULT)?;
+    let port = |a: &[u8]| u16::from_be_bytes([a[2], a[3]]);
     match u16::from_le_bytes([a[0], a[1]]) as u64 {
         0 => Ok(None),
-        AF_INET if len >= 16 => Ok(Some(([a[4], a[5], a[6], a[7]], u16::from_be_bytes([a[2], a[3]])))),
+        // A UDP socket for both takes IPv4's too, as on Linux.
+        AF_INET if s.v6 && (s.tcp || s.only6) => Err(-EAFNOSUPPORT),
+        AF_INET if len >= 16 => Ok(Some((Ip::v4([a[4], a[5], a[6], a[7]]), port(a)))),
+        // The scope at the end was not always there.
+        AF_INET6 if s.v6 && len >= 24 => Ok(Some((Ip(a[8..24].try_into().unwrap()), port(a)))),
         AF_INET => Err(-EINVAL),
+        AF_INET6 if s.v6 => Err(-EINVAL),
         _ => Err(-EAFNOSUPPORT),
     }
 }
 
-/// Writes `a` as a `sockaddr_in` at `addr`, cut to the length at `alen`,
-/// which becomes 16.
-fn put_addr(lx: &mut Lx, root: u64, addr: u64, alen: u64, a: Addr) -> Result<(), i64> {
+/// Writes `a` at `addr` as a `sockaddr_in`, or for an IPv6 socket a
+/// `sockaddr_in6`, cut to the length at `alen`, which becomes the whole one.
+fn put_addr(lx: &mut Lx, root: u64, addr: u64, alen: u64, a: Addr, v6: bool) -> Result<(), i64> {
     if alen == 0 {
         return Ok(());
     }
@@ -338,28 +387,48 @@ fn put_addr(lx: &mut Lx, root: u64, addr: u64, alen: u64, a: Addr) -> Result<(),
     if (have as i32) < 0 {
         return Err(-EINVAL);
     }
-    l.copy_from_slice(&16u32.to_le_bytes());
-    let mut b = [0u8; 16];
-    b[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+    let mut b = [0u8; 28];
     b[2..4].copy_from_slice(&a.1.to_be_bytes());
-    b[4..8].copy_from_slice(&a.0);
-    let n = have.min(16);
+    let size = if v6 {
+        b[0] = AF_INET6 as u8;
+        b[8..24].copy_from_slice(&a.0 .0);
+        // The link it is on: the card, after "lo".
+        b[24] = if a.0.link_local() { 2 } else { 0 };
+        28
+    } else {
+        b[0] = AF_INET as u8;
+        b[4..8].copy_from_slice(&a.0.as_v4().unwrap_or([0; 4]));
+        16
+    };
+    l.copy_from_slice(&(size as u32).to_le_bytes());
+    let n = have.min(size);
     user(lx, root, addr, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&b[..n]);
     Ok(())
 }
 
-/// Is TCP or UDP port `port` taken by another socket here?
-fn port_taken(tcp: bool, port: u16, except: usize) -> bool {
-    all().iter().enumerate().any(|(i, s)| i != except && s.state != State::Free && s.tcp == tcp && s.local.1 == port)
+/// Does another UDP socket here have `port` in the stack too?
+fn shared(id: usize, port: u16) -> bool {
+    all().iter().enumerate().any(|(i, s)| i != id && s.state != State::Free && s.in_stack && s.local.1 == port)
+}
+
+/// Is `ip`:`port` taken for socket `id` by another one here? As on Linux,
+/// two for different addresses share a port, and with `SO_REUSEADDR` a
+/// server may start again while its old connections go on.
+fn port_taken(id: usize, ip: Ip, port: u16) -> bool {
+    let me = &all()[id];
+    all().iter().enumerate().any(|(i, s)| {
+        let again = s.tcp && s.opts & me.opts & OPT_REUSEADDR != 0 && !matches!(s.state, State::Listening(_));
+        i != id && s.state != State::Free && s.tcp == me.tcp && s.local.1 == port && !again && clash((s.local.0, s.only6), (ip, me.only6))
+    })
 }
 
 /// A free port from 49152 up, for a socket with none.
-fn ephemeral(tcp: bool) -> u16 {
+fn ephemeral() -> u16 {
     loop {
         let mut r = [0u8; 2];
         crate::rng::bytes(&mut r);
         let p = 49152 + u16::from_le_bytes(r) % 16384;
-        if !port_taken(tcp, p, MAX) {
+        if !all().iter().any(|s| s.state != State::Free && s.local.1 == p) {
             return p;
         }
     }
@@ -368,20 +437,20 @@ fn ephemeral(tcp: bool) -> u16 {
 /// Gives socket `id` its port: `port`, or a free one if 0. A UDP port is
 /// also taken in the stack, so that datagrams for it come here.
 fn take_port(id: usize, ip: Ip, port: u16) -> Result<(), i64> {
-    let s = &mut all()[id];
-    let tcp = s.tcp;
-    if port != 0 && port_taken(tcp, port, id) {
+    if port != 0 && port_taken(id, ip, port) {
         return Err(-EADDRINUSE);
     }
     let mut port = port;
-    if !tcp {
+    if !all()[id].tcp {
         if let Some((st, _)) = netdev::stack_now() {
-            port = st.udp_open(port).map_err(|_| -EADDRINUSE)?;
+            if port == 0 || !shared(id, port) {
+                port = st.udp_open(port).map_err(|_| -EADDRINUSE)?;
+            }
             all()[id].in_stack = true;
         }
     }
     if port == 0 {
-        port = ephemeral(tcp);
+        port = ephemeral();
     }
     all()[id].local = (ip, port);
     Ok(())
@@ -390,11 +459,14 @@ fn take_port(id: usize, ip: Ip, port: u16) -> Result<(), i64> {
 /// `bind`.
 pub fn bind(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, fd)?;
-    let a = addr_in(lx, root, addr, len)?.ok_or(-EAFNOSUPPORT)?;
+    let s = get(id, gen)?;
+    let a = addr_in(lx, root, s, addr, len)?.ok_or(-EAFNOSUPPORT)?;
+    if s.v6 && s.only6 && a.0.is_v4() {
+        return Err(-EINVAL);
+    }
     if !is_local(a.0) {
         return Err(-EADDRNOTAVAIL);
     }
-    let s = get(id, gen)?;
     if s.local.1 != 0 || s.state != State::Fresh {
         return Err(-EINVAL);
     }
@@ -402,7 +474,7 @@ pub fn bind(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i64,
     Ok(0)
 }
 
-/// `listen`: for connections from this machine only.
+/// `listen`.
 pub fn listen(lx: &mut Lx, fd: i64) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, fd)?;
     let s = get(id, gen)?;
@@ -410,26 +482,30 @@ pub fn listen(lx: &mut Lx, fd: i64) -> Result<i64, i64> {
         return Err(-EOPNOTSUPP);
     }
     match s.state {
-        State::Listening => Ok(0),
+        State::Listening(_) => Ok(0),
         State::Fresh => {
             if s.local.1 == 0 {
-                take_port(id as usize, [0; 4], 0)?;
+                take_port(id as usize, s.any(), 0)?;
             }
-            get(id, gen)?.state = State::Listening;
+            let s = get(id, gen)?;
+            let (st, _) = netdev::stack_now().ok_or(-ENETUNREACH)?;
+            s.state = State::Listening(st.listen(s.local.0, s.only6, s.local.1).map_err(|_| -EADDRINUSE)?);
             Ok(0)
         }
         _ => Err(-EINVAL),
     }
 }
 
-/// Waits (with DHCP's time at most) for jiro to have an address.
-fn configured() -> Result<(), i64> {
-    if !netdev::present() {
-        return Err(-ENETUNREACH);
-    }
+/// Waits (with DHCP's time at most) for a way to `to`: for one over IPv6
+/// only while that starts, as many networks have none.
+fn configured(to: Ip) -> Result<(), i64> {
     let until = sched::now_ms() + DHCP_MS;
-    while netdev::config().is_none() {
-        if sched::now_ms() >= until {
+    loop {
+        let (st, now) = netdev::stack_now().ok_or(-ENETUNREACH)?;
+        if st.from(to, now).is_some() {
+            return Ok(());
+        }
+        if !netdev::present() || now >= until || !to.is_v4() && !st.starting6() {
             return Err(-ENETUNREACH);
         }
         if super::signal::interrupted() {
@@ -437,7 +513,6 @@ fn configured() -> Result<(), i64> {
         }
         sched::sleep(20);
     }
-    Ok(())
 }
 
 /// The running task waits for socket `id` (and the other end of a
@@ -456,8 +531,8 @@ fn deadline(ms: u64) -> Option<u64> {
 /// `connect`.
 pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i64, i64> {
     let (id, gen, nonblock) = of(lx, fd)?;
-    let to = addr_in(lx, root, addr, len)?;
     let s = get(id, gen)?;
+    let to = addr_in(lx, root, s, addr, len)?.map(aim);
     if !s.tcp {
         return udp_connect(id, gen, to);
     }
@@ -472,8 +547,9 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
             };
         }
         State::Local(_) => return Err(-EISCONN),
-        State::Listening | State::Free => return Err(-EINVAL),
+        State::Listening(_) | State::Free => return Err(-EINVAL),
     }
+    s.reaches(to.0)?;
     if to.1 == 0 {
         return Err(-ECONNREFUSED);
     }
@@ -482,7 +558,7 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
     if is_local(to.0) {
         return local_connect(id, gen, to);
     }
-    configured()?;
+    configured(to.0)?;
     let sock = netdev::tcp_connect(to.0, to.1).map_err(errno)?;
     let s = get(id, gen)?;
     s.state = State::Net(sock);
@@ -514,26 +590,21 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
 fn local_connect(id: u8, gen: u16, to: Addr) -> Result<i64, i64> {
     let l = all()
         .iter()
-        .position(|s| {
-            let ip = s.local.0;
-            s.tcp && s.state == State::Listening && s.local.1 == to.1 && (ip == [0; 4] || ip == to.0 || to.0 == [0; 4] && ip[0] == 127)
-        })
+        .position(|s| s.tcp && matches!(s.state, State::Listening(_)) && s.local.1 == to.1 && hears(s.local.0, s.only6, to.0))
         .ok_or(-ECONNREFUSED)?;
     if all()[l].nback == BACKLOG {
         return Err(-ECONNREFUSED);
     }
     give_ring(get(id, gen)?)?;
     if get(id, gen)?.local.1 == 0 {
-        let ip = if to.0 == [0; 4] { LOOPBACK } else { to.0 };
-        take_port(id as usize, ip, 0)?;
+        take_port(id as usize, to.0, 0)?;
     }
-    let (a, ag) = alloc(true, true)?;
+    let (a, ag) = alloc(true, true, &all()[l])?;
     let me = get(id, gen)?;
-    let my_addr = (if me.local.0 == [0; 4] { if to.0 == [0; 4] { LOOPBACK } else { to.0 } } else { me.local.0 }, me.local.1);
-    let server_ip = if to.0 == [0; 4] { LOOPBACK } else { to.0 };
-    (me.state, me.peer, me.local) = (State::Local(Some((a, ag))), (server_ip, to.1), my_addr);
+    let my_addr = (if me.local.0.unspecified() { to.0 } else { me.local.0 }, me.local.1);
+    (me.state, me.peer, me.local) = (State::Local(Some((a, ag))), to, my_addr);
     let n = &mut all()[a as usize];
-    (n.state, n.local, n.peer) = (State::Local(Some((id, gen))), (server_ip, to.1), my_addr);
+    (n.state, n.local, n.peer) = (State::Local(Some((id, gen))), to, my_addr);
     let ls = &mut all()[l];
     ls.backlog[ls.nback] = (a, ag);
     ls.nback += 1;
@@ -551,16 +622,13 @@ fn udp_connect(id: u8, gen: u16, to: Option<Addr>) -> Result<i64, i64> {
     if to.1 == 0 {
         return Err(-EINVAL);
     }
-    let local = is_local(to.0);
-    if !local {
-        configured()?;
-    }
+    get(id, gen)?.reaches(to.0)?;
+    configured(to.0)?;
     let s = get(id, gen)?;
     if s.local.1 == 0 {
-        take_port(id as usize, [0; 4], 0)?;
+        take_port(id as usize, s.any(), 0)?;
     }
-    let s = get(id, gen)?;
-    s.peer = if to.0 == [0; 4] { (LOOPBACK, to.1) } else { to };
+    get(id, gen)?.peer = to;
     Ok(0)
 }
 
@@ -573,9 +641,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
     let until = deadline(get(id, gen)?.rcv_ms);
     loop {
         let s = get(id, gen)?;
-        if s.state != State::Listening {
-            return Err(-EINVAL);
-        }
+        let State::Listening(door) = s.state else { return Err(-EINVAL) };
         if s.nback > 0 {
             let (n, ng) = s.backlog[0];
             s.backlog.copy_within(1..s.nback, 0);
@@ -583,7 +649,16 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
             let Ok(c) = get(n, ng) else { continue };
             let peer = c.peer;
             let fd = open_fd(lx, n, ng, flags)?;
-            put_addr(lx, root, addr, alen, peer)?;
+            put_addr(lx, root, addr, alen, peer, c.v6)?;
+            return Ok(fd);
+        }
+        if let Some((st, _)) = netdev::stack_now().filter(|(st, _)| st.can_accept(door)) {
+            let (n, ng) = alloc(true, false, s)?;
+            let Some((sock, i)) = st.accept(door).and_then(|k| Some((k, st.info(k)?))) else { continue };
+            let c = get(n, ng)?;
+            (c.state, c.local, c.peer, c.opened) = (State::Net(sock), i.local, i.remote, true);
+            let fd = open_fd(lx, n, ng, flags)?;
+            put_addr(lx, root, addr, alen, i.remote, c.v6)?;
             return Ok(fd);
         }
         if nonblock {
@@ -648,7 +723,7 @@ fn tcp_recv(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, 
     loop {
         let s = get(id, gen)?;
         let n = match s.state {
-            State::Fresh | State::Listening | State::Free => return Err(-ENOTCONN),
+            State::Fresh | State::Listening(_) | State::Free => return Err(-ENOTCONN),
             State::Over if done > 0 => return Ok(done as i64),
             State::Over if !s.opened => return Err(take_err(id, gen).unwrap_or(-ENOTCONN)),
             State::Over => return take_err(id, gen).map_or(Ok(0), Err),
@@ -741,7 +816,7 @@ fn tcp_send(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, 
     loop {
         let s = get(id, gen)?;
         let sent = match s.state {
-            State::Fresh | State::Listening | State::Free => return Err(-ENOTCONN),
+            State::Fresh | State::Listening(_) | State::Free => return Err(-ENOTCONN),
             State::Over => return take_err(id, gen).map_or(Err(-EPIPE), Err),
             _ if s.shut_wr => return Err(-EPIPE),
             _ if done == len => return Ok(done as i64),
@@ -807,8 +882,8 @@ fn queue(s: &mut Inet, from: Addr, data: &[u8]) {
     let r = ring(s);
     r[at..at + 2].copy_from_slice(&(data.len() as u16).to_le_bytes());
     r[at + 2..at + 4].copy_from_slice(&from.1.to_le_bytes());
-    r[at + 4..at + 8].copy_from_slice(&from.0);
-    r[at + 8..at + 8 + data.len()].copy_from_slice(data);
+    r[at + 4..at + 20].copy_from_slice(&from.0 .0);
+    r[at + 20..at + 20 + data.len()].copy_from_slice(data);
     s.len += 1;
     wake(s);
 }
@@ -821,17 +896,18 @@ fn first(s: &Inet) -> Option<(Addr, &'static [u8])> {
     let at = s.head * SLOT;
     let r = ring(s);
     let n = (u16::from_le_bytes([r[at], r[at + 1]]) as usize).min(DGRAM);
-    let from = ([r[at + 4], r[at + 5], r[at + 6], r[at + 7]], u16::from_le_bytes([r[at + 2], r[at + 3]]));
-    Some((from, &r[at + 8..at + 8 + n]))
+    let from = (Ip(r[at + 4..at + 20].try_into().unwrap()), u16::from_le_bytes([r[at + 2], r[at + 3]]));
+    Some((from, &r[at + 20..at + 20 + n]))
 }
 
-/// A datagram came from the network for UDP port `port`.
-pub fn datagram(port: u16, src: Ip, sport: u16, data: &[u8]) {
-    let hit = all().iter_mut().find(|s| s.state == State::Fresh && !s.tcp && s.local.1 == port);
-    if let Some(s) = hit {
-        if s.peer.1 == 0 || s.peer == (src, sport) {
-            queue(s, (src, sport), data);
-        }
+/// A datagram came to `to` from `from`: for the socket connected there,
+/// else one bound to that address, else one for any.
+pub fn datagram(to: Addr, from: Addr, data: &[u8]) {
+    let fits = |s: &&mut Inet| {
+        s.state == State::Fresh && !s.tcp && s.local.1 == to.1 && hears(s.local.0, s.only6, to.0) && (s.peer.1 == 0 || s.peer == from)
+    };
+    if let Some(s) = all().iter_mut().filter(fits).max_by_key(|s| (s.peer.1 != 0, !s.local.0.unspecified())) {
+        queue(s, from, data);
     }
 }
 
@@ -843,7 +919,7 @@ fn udp_send(id: u8, gen: u16, nonblock: bool, to: Option<Addr>, data: &[u8]) -> 
         return Err(-EPIPE);
     }
     let to = match to {
-        Some(t) => t,
+        Some(t) => aim(t),
         None if s.peer.1 != 0 => s.peer,
         None => return Err(-EDESTADDRREQ),
     };
@@ -853,26 +929,25 @@ fn udp_send(id: u8, gen: u16, nonblock: bool, to: Option<Addr>, data: &[u8]) -> 
     if data.len() > DGRAM {
         return Err(-EMSGSIZE);
     }
+    s.reaches(to.0)?;
     if s.local.1 == 0 {
-        take_port(id as usize, [0; 4], 0)?;
+        take_port(id as usize, s.any(), 0)?;
     }
-    let s = get(id, gen)?;
+    let own = get(id, gen)?.local;
     if is_local(to.0) {
-        let from_ip = if to.0[0] == 127 || to.0 == [0; 4] { LOOPBACK } else { to.0 };
-        let from = (from_ip, s.local.1);
-        let hit = all().iter_mut().find(|o| o.state == State::Fresh && !o.tcp && o.local.1 == to.1);
-        if let Some(o) = hit {
-            if o.peer.1 == 0 || o.peer.1 == from.1 {
-                queue(o, from, data);
-            }
-        }
+        datagram(to, (if own.0.unspecified() { to.0 } else { own.0 }, own.1), data);
         return Ok(data.len() as i64);
     }
-    let port = s.local.1;
-    configured()?;
+    if own.0.loopback() {
+        return Err(-EINVAL);
+    }
+    configured(to.0)?;
     loop {
         let (st, now) = netdev::stack_now().ok_or(-ENETUNREACH)?;
-        match st.udp_send(port, to.0, to.1, data, now) {
+        if data.len() > st.udp_max(to.0, now) {
+            return Err(-EMSGSIZE);
+        }
+        match st.udp_send_from(own, to, data, now) {
             Ok(()) => {
                 netdev::poll();
                 return Ok(data.len() as i64);
@@ -955,7 +1030,7 @@ fn recv(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, flags: u64, addr: u
     let n = whole.min(len as usize);
     user(lx, root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&d[..n]);
     if addr != 0 {
-        put_addr(lx, root, addr, alen, from)?;
+        put_addr(lx, root, addr, alen, from, get(id, gen)?.v6)?;
     }
     let cut = whole > n;
     Ok((if flags & MSG_TRUNC != 0 { whole as i64 } else { n as i64 }, cut))
@@ -964,7 +1039,7 @@ fn recv(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, flags: u64, addr: u
 /// `sendto`.
 pub fn sendto(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, a[0] as i64)?;
-    let to = if a[4] != 0 && !get(id, gen)?.tcp { addr_in(lx, root, a[4], a[5])? } else { None };
+    let to = if a[4] != 0 && !get(id, gen)?.tcp { addr_in(lx, root, get(id, gen)?, a[4], a[5])? } else { None };
     if a[4] != 0 && to.is_none() && !get(id, gen)?.tcp {
         return Err(-EAFNOSUPPORT);
     }
@@ -990,7 +1065,7 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
         return Err(-EMSGSIZE);
     }
     let tcp = get(id, gen)?.tcp;
-    let to = if name != 0 && !tcp { Some(addr_in(lx, root, name, namelen)?.ok_or(-EAFNOSUPPORT)?) } else { None };
+    let to = if name != 0 && !tcp { Some(addr_in(lx, root, get(id, gen)?, name, namelen)?.ok_or(-EAFNOSUPPORT)?) } else { None };
     if tcp {
         let mut total = 0i64;
         for i in 0..iovlen {
@@ -1077,7 +1152,7 @@ pub fn recvmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
             out_flags |= MSG_TRUNC as u32;
         }
         if name != 0 {
-            put_addr(lx, root, name, msg + 8, from)?;
+            put_addr(lx, root, name, msg + 8, from, get(id, gen)?.v6)?;
         }
         if flags & MSG_TRUNC != 0 { whole as i64 } else { at as i64 }
     };
@@ -1128,6 +1203,7 @@ pub fn shutdown(lx: &mut Lx, fd: i64, how: u64) -> Result<i64, i64> {
 pub fn name(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, peer: bool) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, fd)?;
     let s = get(id, gen)?;
+    let v6 = s.v6;
     let a = if peer {
         match s.state {
             State::Net(sock) => {
@@ -1147,15 +1223,15 @@ pub fn name(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, peer: bool) -
     } else {
         let mut a = s.local;
         // Sending somewhere picks the address it goes from.
-        if a.0 == [0; 4] && s.peer.1 != 0 && a.1 != 0 {
-            a.0 = if is_local(s.peer.0) { s.peer.0 } else { netdev::config().map_or([0; 4], |c| c.ip) };
+        if a.0.unspecified() && s.peer.1 != 0 && a.1 != 0 {
+            a.0 = netdev::stack_now().and_then(|(st, now)| st.from(s.peer.0, now)).unwrap_or(a.0);
         }
         a
     };
     if alen == 0 {
         return Err(-EFAULT);
     }
-    put_addr(lx, root, addr, alen, a)?;
+    put_addr(lx, root, addr, alen, a, v6)?;
     Ok(0)
 }
 
@@ -1221,6 +1297,19 @@ pub fn setsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         // IP_TTL, IP_RECVERR, IP_MTU_DISCOVER, IP_PKTINFO...: taken.
         (IPPROTO_IP, _) => Ok(0),
         (IPPROTO_UDP, _) if !get(id, gen)?.tcp => Ok(0),
+        (IPPROTO_IPV6, IPV6_V6ONLY) if get(id, gen)?.v6 => {
+            let on = int_opt(lx, root, val, len)? != 0;
+            let s = get(id, gen)?;
+            if s.local.1 != 0 {
+                return Err(-EINVAL);
+            }
+            s.only6 = on;
+            Ok(0)
+        }
+        // IPV6_JOIN_GROUP: kiro gives programs no multicast.
+        (IPPROTO_IPV6, 20) => Err(-ENODEV),
+        // IPV6_UNICAST_HOPS, IPV6_TCLASS, IPV6_RECVPKTINFO...: taken.
+        (IPPROTO_IPV6, _) if get(id, gen)?.v6 => Ok(0),
         _ => Err(-ENOPROTOOPT),
     }
 }
@@ -1258,13 +1347,15 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         (SOL_SOCKET, 13) => 8, // SO_LINGER: off
         (SOL_SOCKET, 20) => time(&mut v, s.rcv_ms),
         (SOL_SOCKET, 21) => time(&mut v, s.snd_ms),
-        (SOL_SOCKET, 30) => int(&mut v, (s.state == State::Listening) as u32),
+        (SOL_SOCKET, 30) => int(&mut v, matches!(s.state, State::Listening(_)) as u32),
         (SOL_SOCKET, 38) => int(&mut v, if s.tcp { IPPROTO_TCP as u32 } else { IPPROTO_UDP as u32 }),
-        (SOL_SOCKET, 39) => int(&mut v, AF_INET as u32),
+        (SOL_SOCKET, 39) => int(&mut v, if s.v6 { AF_INET6 } else { AF_INET } as u32),
         (IPPROTO_TCP, 1) if s.tcp => int(&mut v, bit(OPT_NODELAY)),
         (IPPROTO_TCP, 2) if s.tcp => int(&mut v, 1460),
         (IPPROTO_IP, 1) => int(&mut v, s.tos),
         (IPPROTO_IP, 2) => int(&mut v, 64),
+        (IPPROTO_IPV6, IPV6_V6ONLY) if s.v6 => int(&mut v, s.only6 as u32),
+        (IPPROTO_IPV6, 16) if s.v6 => int(&mut v, 64),
         _ => return Err(-ENOPROTOOPT),
     };
     let l = user(lx, root, a[4], 4, true).ok_or(-EFAULT)?;
@@ -1323,8 +1414,8 @@ pub fn events(id: u8, gen: u16) -> i16 {
                 e |= POLLIN;
             }
         }
-        State::Listening => {
-            if s.nback > 0 {
+        State::Listening(door) => {
+            if s.nback > 0 || netdev::stack_now().is_some_and(|(st, _)| st.can_accept(door)) {
                 e |= POLLIN;
             }
         }
@@ -1409,7 +1500,7 @@ pub fn changed() {
 
 /// Marks what the sockets hold: loopback connections waiting for `accept`.
 pub fn mark(seen: &mut Seen) {
-    for s in all().iter().filter(|s| s.state == State::Listening) {
+    for s in all().iter().filter(|s| matches!(s.state, State::Listening(_))) {
         for &(b, bg) in &s.backlog[..s.nback] {
             if gen_of(b) == Some(bg) {
                 seen.inet(b as usize);

@@ -147,7 +147,7 @@ impl Stack {
             }
         }
         m[o] = 255;
-        let r = Route { src_mac: self.mac, dst_mac: wire::BROADCAST, src: ours, dst: [255; 4] };
+        let r = Route { src_mac: self.mac, dst_mac: wire::BROADCAST, src: ours.into(), dst: [255; 4].into() };
         Some(wire::put_udp(out, &r, 68, 67, MIN_LEN))
     }
 
