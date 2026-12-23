@@ -1,10 +1,15 @@
-//! The few things kiro takes from the ACPI tables: how to turn the machine
-//! off (the PM1 control ports and the `_S5_` sleep types) and how to reset
-//! it. There is no AML interpreter: `_S5_` is found by its bytes.
+//! The few things kiro takes from the ACPI tables by itself: how to turn
+//! the machine off (the PM1 control ports and the `_S5_` sleep types, found
+//! by their bytes) and how to reset it, where it tells its events, and
+//! which tables have code. `aml` runs that code, `devices` knows from it
+//! about the battery, the lid and the buttons.
 //!
 //! The tables are the firmware's: every length is checked against the
 //! table's, every table by its checksum.
 
+pub mod aml;
+pub mod devices;
+pub mod ec;
 #[cfg(test)]
 mod tests;
 
@@ -82,8 +87,9 @@ fn table<R>(mem: &mut impl Phys, at: u64, f: impl FnOnce(&[u8]) -> R) -> Option<
     mem.peek(at, len, |t| sums_to_zero(t).then(|| f(t)))?
 }
 
-/// What the tables from the RSDP at `rsdp` say; `None` with no FADT.
-pub fn read(mem: &mut impl Phys, rsdp: u64) -> Option<Power> {
+/// `f` with the place and the name of each table the RSDP at `rsdp` leads
+/// to, but for those only the FADT knows.
+fn each<M: Phys>(mem: &mut M, rsdp: u64, mut f: impl FnMut(&mut M, u64, &[u8; 4])) -> Option<()> {
     // The XSDT (ACPI 2 and later) has 64-bit pointers, the RSDT 32-bit ones.
     let (rsdt, xsdt) = mem.peek(rsdp, 36, |b| {
         let ok = b.starts_with(b"RSD PTR ") && b.get(..20).is_some_and(sums_to_zero);
@@ -94,34 +100,122 @@ pub fn read(mem: &mut impl Phys, rsdp: u64) -> Option<Power> {
         Some(n) => (xsdt, 8, n),
         None => (rsdt, 4, table(mem, rsdt, |t| count(t, 4))?),
     };
-    let mut power = None;
-    let mut dsdt = 0;
-    let mut off = None;
     for i in 0..n.min(256) {
         let entry = HEADER as usize + i * size;
         let Some(at) = table(mem, root, |t| if size == 8 { u64_at(t, entry) } else { u32_at(t, entry) as u64 }) else { break };
-        table(mem, at, |t| match &t[..4] {
-            b"FACP" => {
-                power = Some(fadt(t));
-                let x = u64_at(t, 140);
-                dsdt = if x != 0 { x } else { u32_at(t, 40) as u64 };
-            }
-            b"SSDT" if off.is_none() => off = soft_off(t),
-            _ => {}
-        });
+        if let Some(name) = table(mem, at, |t| bytes::<4>(t, 0)) {
+            f(mem, at, &name);
+        }
     }
+    Some(())
+}
+
+/// What the tables from the RSDP at `rsdp` say; `None` with no FADT.
+pub fn read(mem: &mut impl Phys, rsdp: u64) -> Option<Power> {
+    let mut power = None;
+    let mut dsdt = 0;
+    let mut off = None;
+    each(mem, rsdp, |mem, at, name| match name {
+        b"FACP" => (power, dsdt) = table(mem, at, |t| (Some(fadt(t)), either(t, 40, 140))).unwrap_or((None, 0)),
+        b"SSDT" if off.is_none() => off = table(mem, at, soft_off).flatten(),
+        _ => {}
+    })?;
     let mut power: Power = power?;
     power.off = table(mem, dsdt, soft_off).flatten().or(off);
     Some(power)
 }
 
+/// An address the FADT has in two sizes: the long one, if it is there.
+fn either(t: &[u8], old: usize, new: usize) -> u64 {
+    match u64_at(t, new) {
+        0 => u32_at(t, old) as u64,
+        x => x,
+    }
+}
+
+/// An I/O port the FADT has as a number and as a generic address.
+fn port(t: &[u8], old: usize, new: usize) -> u16 {
+    match (u32_at(t, old), bytes::<1>(t, new)[0]) {
+        (0, IN_PORTS) => u16::try_from(u64_at(t, new + 4)).unwrap_or(0),
+        (p, _) => u16::try_from(p).unwrap_or(0),
+    }
+}
+
+/// A block of event registers: as many status bytes as enable bytes after
+/// them (0: there is none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Block {
+    pub port: u16,
+    pub len: u16,
+}
+
+/// Where the machine tells that something happened.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Events {
+    pub pm1: [Block; 2],
+    pub gpe: [Block; 2],
+    /// The number of the second block's first event.
+    pub gpe1_base: u16,
+    /// The power button is in the PM1 registers, not a device.
+    pub button: bool,
+    /// The FACS, where the lock shared with the firmware is (0: none).
+    pub facs: u64,
+    /// The embedded controller's ports, data and command, for a machine
+    /// that says them before its code can run.
+    pub ec: Option<(u16, u16)>,
+}
+
+const FLAG_BUTTON_DEVICE: u32 = 1 << 4;
+
+fn events(t: &[u8]) -> Events {
+    let half = |port: u16, len: usize| Block { port, len: if port == 0 { 0 } else { bytes::<1>(t, len)[0] as u16 / 2 } };
+    Events {
+        pm1: [half(port(t, 56, 148), 88), half(port(t, 60, 160), 88)],
+        gpe: [half(port(t, 80, 220), 92), half(port(t, 84, 232), 93)],
+        gpe1_base: bytes::<1>(t, 94)[0] as u16,
+        button: u32_at(t, 112) & FLAG_BUTTON_DEVICE == 0,
+        facs: either(t, 36, 132),
+        ec: None,
+    }
+}
+
+/// The most tables with code taken.
+pub const CODE_TABLES: usize = 64;
+
+/// Finds the tables with code, into `code` in the order they are loaded, the
+/// DSDT first: how many, and the events.
+pub fn find_code(mem: &mut impl Phys, rsdp: u64, code: &mut [u64; CODE_TABLES]) -> Option<(usize, Events)> {
+    let (mut found, mut ec) = (None, None);
+    let mut n = 1;
+    each(mem, rsdp, |mem, at, name| match name {
+        b"FACP" => found = table(mem, at, |t| (events(t), either(t, 40, 140))),
+        b"SSDT" if n < CODE_TABLES && !code[1..n].contains(&at) => {
+            code[n] = at;
+            n += 1;
+        }
+        b"ECDT" => ec = table(mem, at, |t| ec_ports(t)).flatten(),
+        _ => {}
+    })?;
+    let (mut events, dsdt) = found?;
+    code[0] = dsdt;
+    events.ec = ec;
+    Some((n, events))
+}
+
+/// The ports an ECDT gives: control and status first, then data.
+fn ec_ports(t: &[u8]) -> Option<(u16, u16)> {
+    let port = |at: usize| (bytes::<1>(t, at)[0] == IN_PORTS).then(|| u16::try_from(u64_at(t, at + 4)).ok()).flatten();
+    Some((port(48)?, port(36)?))
+}
+
+/// `f` on the whole table at `at`, if it is a good one with code.
+pub fn code_table<R>(mem: &mut impl Phys, at: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+    table(mem, at, |t| (t.starts_with(b"DSDT") || t.starts_with(b"SSDT")).then(|| f(t)))?
+}
+
 fn fadt(t: &[u8]) -> Power {
     // A generic address: space, width, offset, access, then the address.
     let generic = |at: usize| (bytes::<1>(t, at)[0], u64_at(t, at + 4));
-    let port = |old: usize, new: usize| match (u32_at(t, old), generic(new)) {
-        (0, (IN_PORTS, p)) => u16::try_from(p).unwrap_or(0),
-        (p, _) => u16::try_from(p).unwrap_or(0),
-    };
     let value = bytes::<1>(t, 128)[0];
     let reset = match generic(116) {
         _ if u32_at(t, 112) & FLAG_RESET == 0 => None,
@@ -132,7 +226,7 @@ fn fadt(t: &[u8]) -> Power {
     };
     // shortcut: PM1 only, add the sleep control register if a machine with
     // "hardware-reduced" ACPI (some tablets) must turn off.
-    Power { pm1a: port(64, 172), pm1b: port(68, 184), off: None, smi_cmd: u16::try_from(u32_at(t, 48)).unwrap_or(0), enable: bytes::<1>(t, 52)[0], reset }
+    Power { pm1a: port(t, 64, 172), pm1b: port(t, 68, 184), off: None, smi_cmd: u16::try_from(u32_at(t, 48)).unwrap_or(0), enable: bytes::<1>(t, 52)[0], reset }
 }
 
 /// The two sleep types of the first good `Name (_S5_, Package () {a, b…})`.
