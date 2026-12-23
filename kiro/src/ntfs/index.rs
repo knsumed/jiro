@@ -131,14 +131,22 @@ impl<S: Sectors> Ntfs<'_, S> {
         if kept {
             return Ok(i);
         }
-        let mut b = [0; BLOCK];
-        let b = &mut b[..dir.block];
-        self.read_at(&dir.blocks.ok_or(Error::Broken)?, vcn as u64 * dir.step as u64, b)?;
+        let (s, pos) = (dir.blocks.ok_or(Error::Broken)?, vcn as u64 * dir.step as u64);
+        if pos + dir.block as u64 > s.size.min(s.written) {
+            return Err(Error::Broken);
+        }
+        let mut done = 0;
+        while done < dir.block {
+            // (Two records may each tell of a part of it.)
+            self.load_runs(&s, pos + done as u64)?;
+            let b = &mut self.m.blocks[i][done..dir.block];
+            done += piece(&mut self.disk, self.l.cluster, &self.m.runs, pos + done as u64, b)?;
+        }
+        let b = &mut self.m.blocks[i][..dir.block];
         fixup(b, b"INDX")?;
         if u64_at(b, 16) != vcn as u64 {
             return Err(Error::Broken);
         }
-        self.m.blocks[i][..dir.block].copy_from_slice(b);
         self.blocks.set(i, (dir.n, vcn));
         Ok(i)
     }

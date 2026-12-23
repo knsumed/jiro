@@ -8,6 +8,7 @@
 //! (never from the timer), and forgotten when it is taken out.
 
 use core::fmt::Write;
+use core::mem::MaybeUninit;
 
 use kiro::fat::{self, Error, Exfat, Fat, Sectors, SECTOR};
 use kiro::fs::{self, Mounted, MEDIA};
@@ -247,7 +248,8 @@ const MAX_PLACES: usize = 16;
 /// Tries to look at a disk that failed to read: it may still be waking up.
 const TRIES: u8 = 3;
 
-static mut PLACES: [Option<Place>; MAX_PLACES] = [const { None }; MAX_PLACES];
+/// Filled by `init`: `None` is not all zeros, and would be in kiro's file.
+static mut PLACES: MaybeUninit<[Option<Place>; MAX_PLACES]> = MaybeUninit::uninit();
 /// The disks looked at, and how many more tries each gets.
 static mut LOOKED: [Option<(Blk, u8)>; block::MAX] = [None; block::MAX];
 /// The number of the next stick mounted: a name is never given again, so
@@ -255,8 +257,9 @@ static mut LOOKED: [Option<(Blk, u8)>; block::MAX] = [None; block::MAX];
 static mut NEXT: u32 = 0;
 
 fn places() -> &'static mut [Option<Place>; MAX_PLACES] {
-    // SAFETY: kiro runs one thing at a time, and the timer never comes here.
-    unsafe { &mut *core::ptr::addr_of_mut!(PLACES) }
+    // SAFETY: `init` ran, kiro runs one thing at a time, and the timer never
+    // comes here.
+    unsafe { (*core::ptr::addr_of_mut!(PLACES)).assume_init_mut() }
 }
 
 fn looked() -> &'static mut [Option<(Blk, u8)>; block::MAX] {
@@ -509,5 +512,10 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
 static MOUNTED: Mounted = Mounted { info, list, read, more, change };
 
 pub fn init() {
+    // SAFETY: at boot, once, before `places` is called.
+    unsafe {
+        let p = core::ptr::addr_of_mut!(PLACES) as *mut Option<Place>;
+        (0..MAX_PLACES).for_each(|i| p.add(i).write(None));
+    }
     fs::set_mounted(&MOUNTED);
 }

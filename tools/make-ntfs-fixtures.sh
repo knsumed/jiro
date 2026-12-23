@@ -49,7 +49,7 @@ os.remove("gone.bin")
 # Holes.
 with open("holes.bin", "wb") as f:
     f.write(b"start")
-    f.seek(3 << 20)
+    f.seek(1 << 20)
     f.write(b"end")
 # A folder whose files are compressed.
 os.mkdir("packed")

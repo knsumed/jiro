@@ -125,11 +125,7 @@ pub fn parts<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR], f: &mut dyn FnMut(Part
                 }
             }
             0 => {}
-            _ if inside(start as u64, n as u64) => {
-                if !f(Part { n: i as u8 + 1, start, sectors: n, kind: Type::Mbr(kind) }) {
-                    return Ok(());
-                }
-            }
+            _ if inside(start as u64, n as u64) && !f(Part { n: i as u8 + 1, start, sectors: n, kind: Type::Mbr(kind) }) => return Ok(()),
             _ => {}
         }
     }

@@ -95,9 +95,9 @@ fn pieces() -> Vec<u8> {
 }
 
 fn holes() -> Vec<u8> {
-    let mut b = vec![0; (3 << 20) + 3];
+    let mut b = vec![0; (1 << 20) + 3];
     b[..5].copy_from_slice(b"start");
-    b[3 << 20..].copy_from_slice(b"end");
+    b[1 << 20..].copy_from_slice(b"end");
     b
 }
 

@@ -262,6 +262,15 @@ fn piece<S: Sectors, const N: usize>(disk: &mut S, cluster: u32, runs: &Runs<N>,
     Ok(n)
 }
 
+/// Reads all of `buf` from `pos` on, in the clusters `runs` tells.
+fn pieces<S: Sectors, const N: usize>(disk: &mut S, cluster: u32, runs: &Runs<N>, pos: u64, buf: &mut [u8]) -> Result<(), Error> {
+    let mut done = 0;
+    while done < buf.len() {
+        done += piece(disk, cluster, runs, pos + done as u64, &mut buf[done..])?;
+    }
+    Ok(())
+}
+
 /// Puts back the last two bytes of each sector of `b`, a record or a block
 /// of a folder: on the disk they all are one number, so that one written
 /// in part is known. Err for one that is not `magic`, or not whole.
@@ -391,14 +400,12 @@ impl<'a, S: Sectors> Ntfs<'a, S> {
     /// The volume's own capital letters.
     fn read_upcase(&mut self) -> Result<(), Error> {
         let s = self.open(UPCASE, DATA)?.filter(|s| s.size == 2 * 65536).ok_or(Error::Broken)?;
-        for half in 0..2 {
-            let mut b = [0u8; SECTOR];
-            for k in 0..65536 / SECTOR {
-                let first = half * 65536 + k * SECTOR;
-                self.read_at(&s, first as u64, &mut b)?;
-                for (u, b) in self.m.upcase[first / 2..].iter_mut().zip(b.chunks_exact(2)) {
-                    *u = u16_at(b, 0);
-                }
+        self.load_runs(&s, 0)?;
+        let b = &mut self.m.packed;
+        for (i, half) in self.m.upcase.chunks_mut(UNIT_MAX / 2).enumerate() {
+            pieces(&mut self.disk, self.l.cluster, &self.m.runs, (i * UNIT_MAX) as u64, b)?;
+            for (u, b) in half.iter_mut().zip(b.chunks_exact(2)) {
+                *u = u16_at(b, 0);
             }
         }
         Ok(())
@@ -411,17 +418,12 @@ impl<'a, S: Sectors> Ntfs<'a, S> {
             return Ok(i);
         }
         let size = self.l.record;
-        let mut pos = n as u64 * size as u64;
+        let pos = n as u64 * size as u64;
         if pos + size as u64 > self.mft_size {
             return Err(Error::Broken);
         }
-        let mut done = 0;
-        while done < size {
-            let k = piece(&mut self.disk, self.l.cluster, &self.m.mft, pos, &mut self.m.records[i][done..size])?;
-            done += k;
-            pos += k as u64;
-        }
         let r = &mut self.m.records[i][..size];
+        pieces(&mut self.disk, self.l.cluster, &self.m.mft, pos, r)?;
         fixup(r, b"FILE")?;
         if u16_at(r, 22) & 1 == 0 {
             return Err(Error::Broken);
@@ -467,10 +469,7 @@ impl<'a, S: Sectors> Ntfs<'a, S> {
             if size > LIST_MAX {
                 return Err(Error::Broken);
             }
-            let mut done = 0;
-            while done < size {
-                done += piece(&mut self.disk, self.l.cluster, &self.m.runs, done as u64, &mut self.m.list[done..size])?;
-            }
+            pieces(&mut self.disk, self.l.cluster, &self.m.runs, 0, &mut self.m.list[..size])?;
         }
         self.list_of = Some((n, size));
         Ok(Some(size))
@@ -536,7 +535,8 @@ impl<'a, S: Sectors> Ntfs<'a, S> {
             return Ok(Some(s));
         }
         (s.size, s.written) = (u64_at(a, 48), u64_at(a, 56));
-        if flags & 0xFF != 0 {
+        // (A folder may have the flag for the files to be made in it.)
+        if flags & 0xFF != 0 && kind == DATA {
             // Only LZNT1 has a number, 1.
             s.unit = 1u32.checked_shl(u16_at(a, 34) as u32).and_then(|c| c.checked_mul(self.l.cluster)).unwrap_or(0);
             if flags & 0xFF != 1 || s.unit <= self.l.cluster || s.unit as usize > UNIT_MAX {
