@@ -6,7 +6,7 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use kiro::notify::draw::{self, Hit};
-use kiro::notify::{Line, Notes, Refused};
+use kiro::notify::{Line, Notes};
 use kiro::settings::draw::Buf;
 
 use super::*;
@@ -67,13 +67,7 @@ pub fn send(task: u32, text: &str) -> Option<u32> {
         });
     }
     let name = if task == 0 { "jsh" } else { sched::program_of(task).unwrap_or("?") };
-    let sent = notes().send(task, name, crate::lx::bus::serves(task), text, rtc::now().time(), sched::now_ms());
-    if let Err(why) = sent {
-        let why = if why == Refused::TooMany { "too many" } else { "not one" };
-        let _ = writeln!(crate::serial::Serial, "notification: from {}: refused, {}", name, why);
-        return None;
-    }
-    let id = sent.ok()?;
+    let id = notes().send(task, name, crate::lx::bus::serves(task), text, rtc::now().time(), sched::now_ms()).ok()?;
     let n = notes().all().iter().find(|n| n.id == id)?;
     let title = if n.title.is_empty() { &n.text.as_str()[..n.text.as_str().find('\n').unwrap_or(n.text.as_str().len())] } else { n.title.as_str() };
     if !active() || ui().is_some_and(|ui| ui.text) {
@@ -220,6 +214,7 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
     }
     v.hover = None;
     damage(ui);
+    crate::lx::bus::wake();
     true
 }
 

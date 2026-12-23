@@ -464,7 +464,7 @@ fn main(file: &str) -> i64 {
         Want::Several => "open files",
         Want::File => "open this file",
         Want::Where => "show where this file is",
-        Want::Picture => "take a picture of the screen",
+        Want::Picture => "take a picture",
         Want::Save => "save a file",
         Want::Folder => "choose a folder",
         Want::Link => "open a link",

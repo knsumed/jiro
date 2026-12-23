@@ -25,6 +25,7 @@
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
 # 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
 #     programs through the socket API)
+# 17. notify: toasts, the bell's list, D-Bus notifications and the portal
 # 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
 #     the disk check, on BIOS and UEFI
 # Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
@@ -1915,13 +1916,14 @@ for t in "" 1546300800; do
   rm -f build/clock-disk.img
   jfs/target/release/mkjfs build/clock-disk.img build/clock-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_WAIT=2 BOOT_DISK=build/clock-disk.img BOOT_EXTRA="-nic user,model=e1000 -rtc base=2020-01-01" boot build/jiro.img "$s" \
+  BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/clock-disk.img BOOT_EXTRA="-nic user,model=e1000 -rtc base=2020-01-01" boot build/jiro.img "$s" \
     $(keys "net")
   kill "$sntp" 2>/dev/null
 done
 serial_has net-clock "clock: 10.0.2.2 says $(date -u +%Y-%m-%d) "
 if grep -qE "^clock: .*, [0-9]{9} s from this PC's clock: set" build/net-clock.serial; then echo "PASS [net-clock] the clock is set"
 else echo "FAIL [net-clock] the clock is not set"; ok=0; fi
+serial_has net-clock "notification: jiro: the clock was set"
 serial_has net-clock-old "clock: 10.0.2.2 says 2019-01-01 00:00 UTC, too far back: not used"
 
 # inet: a Linux program on the network through the socket API
@@ -2166,6 +2168,80 @@ for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: r
 done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+
+# notify: notifications: jsh's, a Linux program's by D-Bus on the bus every
+# one has (tests/linux/desktop.c: its button pressed; one that sends without
+# end is held back), kiro's own (a screenshot, a stick plugged in, a disk
+# nearly full); the list behind the bell, and do not disturb. The same
+# program kept apart: the portal's notifications, the screen kept on, the
+# trash, a secret, a picture of the screen, two files at once and one to open.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/notify-root && cp -r build/root build/notify-root
+nr=build/notify-root/jiro
+cp build/linux-tests/desktop "$nr/home/desktop.elf"
+c=$(printf '%064d' 0); v=${c:0:12}
+for at in app/org.jiro.Desktop runtime/org.jiro.Platform/25.08; do
+  mkdir -p "$nr/flat/$at/$v/files/bin" && printf '%s 1' "$c" > "$nr/flat/$at/active"
+done
+printf '[Application]\nname=org.jiro.Desktop\nruntime=org.jiro.Platform/x86_64/25.08\ncommand=desktop\n[Context]\nfilesystems=xdg-documents\n' \
+  > "$nr/flat/app/org.jiro.Desktop/$v/metadata"
+printf '[Runtime]\nname=org.jiro.Platform\n' > "$nr/flat/runtime/org.jiro.Platform/25.08/$v/metadata"
+cp build/linux-tests/desktop "$nr/flat/app/org.jiro.Desktop/$v/files/bin/desktop"
+mkdir -p "$nr/home/documents"
+for f in documents/old documents/given zz1 zz2; do echo "$f text" > "$nr/home/$f.txt"; done
+rm -f build/notify-disk.img
+jfs/target/release/mkjfs --free 24 build/notify-disk.img build/notify-root >/dev/null
+cp build/notify-disk.img build/notify-apart.img
+press="mon:mouse_button:1 mon:mouse_button:0 pause1"
+# (the bell is at 1159,781; its list has "do not disturb" at 838,746)
+# shellcheck disable=SC2046,SC2086
+BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=240 BOOT_DISK=build/notify-disk.img boot build/jiro.img notify shot:n-before \
+  $(keys "notify \"Hello there\" from jsh") pause1 shot:n-toast pause7 shot:n-after \
+  $(keys "run desktop.elf notify") pause3 shot:n-buttons $(mouse 1190,733 click) pause1 \
+  $(keys "run desktop.elf flood") pause9 print pause2 shot:n-shot \
+  mon:mouse_move:-31:48 $press shot:n-list mon:mouse_move:-160:-17 mon:mouse_move:-161:-18 $press mon:mouse_move:161:18 mon:mouse_move:160:17 $press shot:n-quiet \
+  $(keys "notify hidden" "notify -u fire") pause1 shot:n-urgent $(keys "cat /jiro/system/taskbar.txt" "notify") pause30 $(keys "tasks") pause1
+# On a text screen, a line.
+# shellcheck disable=SC2046
+boot build/jiro.img notify-text $(keys "notify hello there")
+screen_has notify-text "jsh: hello"
+# A stick, and a disk with no room.
+rm -f build/notify-full.img && head -c 8M /dev/urandom > "$nr/home/big.bin"
+jfs/target/release/mkjfs --free 0 build/notify-full.img build/notify-root >/dev/null
+python3 tools/sparse.py unpack kiro/src/fat/fixtures/fat32.sparse build/stick.img
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/notify-full.img BOOT_EXTRA="-device qemu-xhci,id=xhci -drive if=none,id=stick,format=raw,file=build/stick.img" \
+  boot build/jiro.img notify-full pause3 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 $(mouse 1120,733 click) pause3
+# The windows of the second question on come behind: a click brings them.
+# shellcheck disable=SC2046,SC2086
+BOOT_VGA=std BOOT_WAIT=3 BOOT_TIMEOUT=180 BOOT_DISK=build/notify-apart.img boot build/jiro.img notify-apart \
+  $(keys "run flat run desktop") pause3 shot:n-portal $(mouse 1100,730 click pause3 shot:n-ask ret pause3 230,560 click) \
+  pgdn pgdn spc up spc pause1 shot:n-marked ret pause3 $press shot:n-open ret pause3 shot:n-edit
+for line in "notification: jsh: Hello there" "notification: tester: A question" "desktop: pressed no" "desktop: closed 2" \
+  "desktop: flood held back" "notification: jiro: screenshot saved" "notification: jsh: hidden" "notifications quiet" "usage: notify"; do
+  serial_has notify "$line"
+done
+if grep -q "^notification: tester: again" build/notify.serial && [ "$(grep -c "^notification: tester: again" build/notify.serial)" -lt 30 ]; then echo "PASS [notify] a flood is held back"
+else echo "FAIL [notify] a flood is not held back"; ok=0; fi
+# Nobody is on the bus any more: what answered there ended, without a word.
+if grep -q "desk  \|desk done" build/notify.serial; then echo "FAIL [notify] the bus's program stays, or says it ends"; ok=0
+else echo "PASS [notify] the bus's program came and went"; fi
+serial_has notify-full "notification: jiro: the disk is nearly full"
+serial_has notify-full "notification: jiro: USB stick plugged in"
+for line in "notification: org.jiro.Desktop: From the portal" "desktop: action" "desktop: portal" "desktop: picture" \
+  "desktop: file file:///jiro/home/zz1.txt" "desktop: file file:///jiro/home/zz2.txt" "desktop: ok"; do
+  serial_has notify-apart "$line"
+done
+if grep -q "kiro panic\|^panic:\|desktop: failed" build/notify*.serial; then echo "FAIL [notify] a panic, or a check"; ok=0; fi
+# A toast comes in its corner, goes, and leaves the rest as it was.
+same_box n-before n-toast 968 660 300 96 not
+same_box n-before n-after 968 400 300 356
+same_box n-before n-toast 0 660 960 80
+# Do not disturb: "fire" alone, though the list was open.
+pixel n-list 1000 600 181010
+same_box n-before n-quiet 968 400 300 356
+same_box n-before n-urgent 968 400 300 250
+same_box n-before n-urgent 968 660 300 96 not
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

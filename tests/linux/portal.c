@@ -17,69 +17,7 @@
 
 #define CHECK(c, what) do { if (!(c)) { printf("portal: failed: %s (errno %d)\n", what, errno); return 1; } } while (0)
 
-static int bus;
-static uint32_t serial;
-static char body[1024], got[65536];
-static int nbody;
-
-static void align(char *b, int *n, int to) { while (*n % to) b[(*n)++] = 0; }
-static void u32(char *b, int *n, uint32_t v) { align(b, n, 4); memcpy(b + *n, &v, 4); *n += 4; }
-static void str(char *b, int *n, const char *s) { u32(b, n, strlen(s)); strcpy(b + *n, s); *n += strlen(s) + 1; }
-
-static void field(char *b, int *n, int code, char type, const char *s) {
-    align(b, n, 8);
-    b[(*n)++] = code;
-    b[(*n)++] = 1;
-    b[(*n)++] = type;
-    b[(*n)++] = 0;
-    if (type == 'g') { b[(*n)++] = strlen(s); strcpy(b + *n, s); *n += strlen(s) + 1; }
-    else str(b, n, s);
-}
-
-/* Calls a method with `body` of type `sig`. */
-static void call(const char *to, const char *path, const char *iface, const char *name, const char *sig) {
-    char m[2048] = { 'l', 1, 0, 1 };
-    int n = 4;
-    u32(m, &n, nbody);
-    u32(m, &n, ++serial);
-    n += 4;
-    field(m, &n, 1, 'o', path);
-    field(m, &n, 6, 's', to);
-    field(m, &n, 2, 's', iface);
-    field(m, &n, 3, 's', name);
-    if (*sig) field(m, &n, 8, 'g', sig);
-    uint32_t len = n - 16;
-    memcpy(m + 12, &len, 4);
-    align(m, &n, 8);
-    memcpy(m + n, body, nbody);
-    write(bus, m, n + nbody);
-    nbody = 0;
-}
-
-static int all(char *b, int n) {
-    for (int k, at = 0; at < n; at += k) if ((k = read(bus, b + at, n - at)) <= 0) return 0;
-    return 1;
-}
-
-/* The next message into `got`: its body (its size in *n), its kind in *kind. */
-static char *message(int *kind, int *n) {
-    uint32_t len, fields;
-    if (!all(got, 16)) return 0;
-    memcpy(&len, got + 4, 4);
-    memcpy(&fields, got + 12, 4);
-    int head = (16 + fields + 7) & ~7;
-    if (head + len > sizeof got || !all(got + 16, head + len - 16)) return 0;
-    *kind = got[1];
-    *n = len;
-    return got + head;
-}
-
-/* The answer to the last call. */
-static char *answer(int *kind, int *n) {
-    char *b;
-    do b = message(kind, n); while (b && *kind == 4);
-    return b;
-}
+#include "dbus.h"
 
 static volatile int interrupted;
 static void on_int(int s) { (void)s; interrupted = 1; }
