@@ -39,7 +39,7 @@ fn input() -> &'static mut Input {
     unsafe { &mut *addr_of_mut!(INPUT) }
 }
 
-/// The Linux program `id` is in the foreground (or none is).
+/// The program `id` is in the foreground (or none is).
 pub fn set_foreground(id: Option<u32>) {
     let i = input();
     i.owner = id.unwrap_or(0);

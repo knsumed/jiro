@@ -1291,7 +1291,7 @@ rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals" "run kill" "run links") pause5 $(keys "run rusty") pause2 \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run files" "run more" "run signals" "run kill" "run links" "run notify") pause5 $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run hello again" "run attack hole" "run attack tables") pause5 \
@@ -1299,7 +1299,7 @@ BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img b
 for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
-  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" \
+  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" \
   "ABC" "JIRO" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \
@@ -2124,6 +2124,41 @@ if grep -qx "/jiro/flat/runtime/.*" build/flat-after.serial; then echo "FAIL [fl
 serial_has flat-keys "flat: the repository's signature is not good: nothing was installed"
 if grep -q "kiro panic\|^panic:" build/flat.serial build/flat-after.serial build/flat-keys.serial; then
   echo "FAIL [flat] unexpected panic"; ok=0; fi
+
+# apart: a Flatpak application (tests/linux/portal.c) run by flat: it sees
+# its own files and the one named, not the user's others nor the network;
+# on its bus, the settings, a file the user opens and one they save, each in
+# the window of choose (the second comes behind: one window in front for
+# each program jsh waits for). A script as the command (org.jiro.Hello).
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/apart-root && cp -r build/root build/apart-root
+apart=build/apart-root/jiro/flat
+c=$(printf '%064d' 0); v=${c:0:12}
+for at in app/org.jiro.Portal app/org.jiro.Hello runtime/org.jiro.Platform/25.08; do
+  mkdir -p "$apart/$at/$v/files/bin" "$apart/$at/$v/files/lib" && printf '%s 1' "$c" > "$apart/$at/active"
+done
+for a in Portal:portal Hello:hello; do
+  printf '[Application]\nname=org.jiro.%s\nruntime=org.jiro.Platform/x86_64/25.08\ncommand=%s\n' "${a%:*}" "${a#*:}" \
+    > "$apart/app/org.jiro.${a%:*}/$v/metadata"
+done
+printf '[Runtime]\nname=org.jiro.Platform\n' > "$apart/runtime/org.jiro.Platform/25.08/$v/metadata"
+echo small > "$apart/runtime/org.jiro.Platform/25.08/$v/files/lib/small"
+cp build/linux-tests/upper "$apart/runtime/org.jiro.Platform/25.08/$v/files/bin/upper"
+cp build/linux-tests/portal "$apart/app/org.jiro.Portal/$v/files/bin/portal"
+printf '#!/usr/bin/upper\n' > "$apart/app/org.jiro.Hello/$v/files/bin/hello"
+for f in secret other zz; do echo "$f text" > "build/apart-root/jiro/home/$f.txt"; done
+echo given > build/apart-root/jiro/home/given.txt
+jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart $(keys "run flat run portal given.txt") pause4 \
+  pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t shot:apart-save ret pause3 \
+  $(keys "cat given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
+  esc pause2 $(keys "ls /jiro/flat")
+for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: read zz text" "portal: chosen file:///jiro/home/new.txt" \
+  "portal: ok" "back" "saved apart" "THROUGH A SCRIPT" "portal: failed: chosen" "app/  data/  runtime/"; do
+  serial_has apart "$line"
+done
+if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

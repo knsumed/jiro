@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 
 use crate::repo::{self, Host};
-use crate::{answer, pgp, xz, Answer};
+use crate::{answer, pgp, run, xz, Answer};
 
 const FLATHUB: &str = include_str!("../../../root/jiro/system/flathub.flatpakrepo");
 
@@ -351,4 +351,44 @@ fn installs_from_flathub() {
             }
         }
     }
+}
+
+#[test]
+fn an_application_is_started_apart() {
+    let (mut h, keys) = mini();
+    repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
+    let full = |a: &str| a.ends_with(".txt").then(|| format!("/jiro/home/{a}"));
+    // By the last part of its name.
+    let plan = run::plan(&mut h, "hello", &["-x", "a.txt"], &full).unwrap();
+    let has = |plan: &str, l: &str| plan.lines().any(|p| p == l);
+    let root = "/jiro/flat/data/org.jiro.Hello";
+    assert_eq!(plan.lines().next(), Some(&*format!("root\t{root}")));
+    assert!(plan.contains("see\t/app\t/jiro/flat/app/org.jiro.Hello/") && plan.contains("see\t/usr\t/jiro/flat/runtime/org.jiro.Platform/25.08/"));
+    for l in ["bus", "run\t/app/bin/hello", "arg\t-x", "file\t/jiro/home/a.txt\t/jiro/home/a.txt", "arg\t/jiro/home/a.txt", "env\tFLATPAK_ID=org.jiro.Hello"] {
+        assert!(has(&plan, l), "{l}");
+    }
+    // It asked for nothing else: it gets nothing else.
+    assert!(!has(&plan, "net") && !plan.contains("wayland-0\t") && !plan.contains("open\t"));
+    assert_eq!(h.disk[&format!("{root}/lib")], Thing::Link("usr/lib".into()));
+
+    // What the metadata asks for.
+    let at = h.disk.keys().find(|k| k.contains("/app/org.jiro.Hello/") && k.ends_with("/metadata")).unwrap().clone();
+    let base = String::from_utf8(h.read(&at).unwrap()).unwrap();
+    for f in ["/jiro/home", "/jiro/home/documents", "/jiro/home/downloads"] {
+        let _ = h.make_folder(f);
+    }
+    let mut with = |context: &str| {
+        h.write(&at, format!("{base}\n[Context]\n{context}\n\n[Environment]\nLANG=fr\n").as_bytes());
+        run::plan(&mut h, "org.jiro.Hello", &["a.txt"], &full)
+    };
+    let plan = with("shared=network;ipc;\nsockets=x11;wayland;\nfilesystems=xdg-documents;xdg-download:ro;xdg-run/x;/etc;xdg-documents/../..;").unwrap();
+    for l in ["net", "see\t/run/user/1000/wayland-0\t/jiro/run/wayland-0", "open\t/jiro/home/documents\t/jiro/home/documents", "see\t/jiro/home/downloads\t/jiro/home/downloads", "env\tLANG=fr"] {
+        assert!(has(&plan, l), "{l}");
+    }
+    assert_eq!(plan.lines().filter(|l| l.starts_with("open\t")).count(), 1);
+    assert_eq!(plan.matches("env\tLANG=").count(), 1);
+    // Its folder already has the file named.
+    assert!(!with("filesystems=home;").unwrap().contains("file\t"));
+    assert!(with("sockets=x11;").unwrap_err().contains("X11"));
+    assert!(run::plan(&mut h, "org.jiro.None", &[], &full).is_err());
 }

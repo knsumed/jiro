@@ -433,7 +433,9 @@ impl Fg {
                 return writeln!(Out, "[{}] {}", id, program.name()).is_ok();
             }
             Ok(id) => {
-                crate::lx::tty::set_foreground(program.linux.is_some().then_some(id));
+                // Also for a jiro program: a Linux one it starts (`flat`)
+                // may read them.
+                crate::lx::tty::set_foreground(Some(id));
                 if into.is_some() {
                     process::keep_start(self.kept, id);
                 }

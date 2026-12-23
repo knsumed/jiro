@@ -228,7 +228,7 @@ pub fn block(until: Option<u64>) {
 
 /// The same, or until its task `id` ends.
 pub fn block_for(id: u32, until: u64) {
-    table().block(current(), Wake { until: Some(until), task: Some(id), ..Wake::default() });
+    table().block(current(), Wake { until: Some(until), over: Some(id), ..Wake::default() });
     schedule();
 }
 
