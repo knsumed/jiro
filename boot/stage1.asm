@@ -1,6 +1,6 @@
-; jiro-boot stage 1 — the 512-byte boot sector.
+; arcane-boot stage 1 — the 512-byte boot sector.
 ; Loads stage 2 (LBA 1-4) to 0x8000 and jumps to it with dl = the boot
-; drive; stage 2 loads kiro. On a disk error prints "E" and halts.
+; drive; stage 2 loads jinxed. On a disk error prints "E" and halts.
 bits 16
 org 0x7C00
 

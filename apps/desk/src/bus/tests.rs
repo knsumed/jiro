@@ -2,7 +2,7 @@ use super::*;
 use alloc::rc::Rc;
 use core::cell::RefCell;
 
-/// What was asked of kiro, and what it has.
+/// What was asked of jinxed, and what it has.
 #[derive(Default)]
 struct Has {
     said: Vec<String>,
@@ -162,11 +162,11 @@ fn a_file_is_chosen() {
     assert_eq!(ask(&mut b, 0, m)[0].body, [Val::S('o', request.clone())]);
     let Some(Ask::Choose { back, what }) = b.asks.pop() else { panic!() };
     assert_eq!(what, Choice { title: "Save".into(), save: Some("a.txt".into()), ..Choice::default() });
-    b.answer(&back, End::Done, vec![("uris", Val::A("s".into(), vec![Val::s(&uri("/jiro/home/é b.txt"))]))]);
+    b.answer(&back, End::Done, vec![("uris", Val::A("s".into(), vec![Val::s(&uri("/arcane/home/é b.txt"))]))]);
     let got = heard(&mut b, 0);
     assert_eq!((&*got[0].path, &*got[0].member, &*got[0].to), (&*request, "Response", &*me));
     assert_eq!(got[0].body[0], Val::u(0));
-    assert_eq!(got[0].body[1].get("uris"), Some(&Val::A("s".into(), vec![Val::s("file:///jiro/home/%C3%A9%20b.txt")])));
+    assert_eq!(got[0].body[1].get("uris"), Some(&Val::A("s".into(), vec![Val::s("file:///arcane/home/%C3%A9%20b.txt")])));
     // Once only.
     b.answer(&back, End::Refused, vec![]);
     assert!(heard(&mut b, 0).is_empty());
@@ -189,7 +189,7 @@ fn a_file_is_chosen() {
 }
 
 #[test]
-fn the_settings_are_jiros() {
+fn the_settings_are_arcanes() {
     let mut b = new();
     b.accent = 0xff0000;
     joined(&mut b, 0);
@@ -281,12 +281,12 @@ fn notifications() {
     has.0.borrow_mut().full = true;
     assert_eq!(ask(&mut b, 0, notify("Fox", 0, "a", &[], vec![], -1))[0].error, format!("{ERR}LimitsExceeded"));
     assert_eq!(ask(&mut b, 0, call(NOTES, "/", &format!("{NOTES}.Notify"), vec![Val::u(1)]))[0].error, format!("{ERR}InvalidArgs"));
-    // As long as they like: kiro is given what it reads.
+    // As long as they like: jinxed is given what it reads.
     has.0.borrow_mut().full = false;
     let long = "é\n".repeat(20_000);
     ask(&mut b, 0, notify(&long, 0, &long, &["x", &long, "y", &long], vec![], -1));
     assert!(has.0.borrow().said.last().unwrap().len() <= 4096);
-    // For an application kept apart, its name is what jiro knows.
+    // For an application kept apart, its name is what arcane knows.
     let (mut b, has) = with("org.x");
     joined(&mut b, 0);
     ask(&mut b, 0, notify("Your bank", 0, "a", &[], vec![], -1));
@@ -327,7 +327,7 @@ fn the_screen_is_kept_on() {
     let got = ask(&mut b, 0, portal("Inhibit", vec![Val::s(""), Val::u(12), options()]));
     let request = format!("{DESK_PATH}/request/1_1/k");
     assert_eq!((&got[0].body[..], &*got[1].member, &got[1].body[0]), (&[Val::S('o', request.clone())][..], "Response", &Val::u(0)));
-    // Not for what jiro never does by itself.
+    // Not for what arcane never does by itself.
     ask(&mut b, 0, portal("Inhibit", vec![Val::s(""), Val::u(4), Val::dict(vec![])]));
     let cookie = ask(&mut b, 0, call(SAVER, "/ScreenSaver", &format!("{SAVER}.Inhibit"), vec![Val::s("a"), Val::s("b")])).remove(0).body.remove(0);
     assert_eq!(has.0.borrow().said, ["keep true", "keep true"]);
@@ -390,7 +390,7 @@ fn files_that_come_with_a_message() {
     joined(&mut b, 1);
     assert_eq!(send(&mut b, call(":1.2", "/", "a.b.C", vec![]), 1)[0].error, format!("{ERR}NotSupported"));
     assert!(!b.receive(0, &files(portal("Trash.TrashFile", vec![]), 17)));
-    // Those not kept apart have no secret of jiro's.
+    // Those not kept apart have no secret of arcane's.
     let (mut b, _) = with("");
     joined(&mut b, 0);
     assert_eq!(ask(&mut b, 0, portal("Secret.RetrieveSecret", vec![Val::I('h', 0), Val::dict(vec![])]))[0].kind, ERROR);

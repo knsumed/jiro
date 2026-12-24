@@ -29,10 +29,10 @@ int main(int argc, char **argv) {
     CHECK(stat("/app/bin/portal", &st) == 0 && stat("/usr/lib/small", &st) == 0, "its own files");
     CHECK(getenv("FLATPAK_ID") && stat("/.flatpak-info", &st) == 0, "it knows where it is");
     CHECK(open("/app/bin/portal", O_WRONLY) == -1 && open("/usr/new", O_WRONLY | O_CREAT, 0644) == -1, "those do not change");
-    const char *no[] = { "/jiro/home/secret.txt", "/jiro/system", "/jiro/flat", "/jiro/linux", "../../../home/secret.txt",
-                         "/proc/self/root/jiro/home/secret.txt", "/app/../../../../home/secret.txt" };
+    const char *no[] = { "/arcane/home/secret.txt", "/arcane/system", "/arcane/flat", "/arcane/linux", "../../../home/secret.txt",
+                         "/proc/self/root/arcane/home/secret.txt", "/app/../../../../home/secret.txt" };
     for (unsigned i = 0; i < sizeof no / sizeof *no; i++) CHECK(stat(no[i], &st) == -1, no[i]);
-    CHECK(symlink("/jiro/home/secret.txt", "/tmp/l") == 0 || errno == EEXIST, "symlink");
+    CHECK(symlink("/arcane/home/secret.txt", "/tmp/l") == 0 || errno == EEXIST, "symlink");
     CHECK(open("/tmp/l", O_RDONLY) == -1, "a link out");
     CHECK(link("/app/bin/portal", "/tmp/hard") == -1, "a second name for a file it only sees");
     CHECK(socket(AF_INET, SOCK_STREAM, 0) == -1 && errno == EACCES, "the network");
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
         close(f);
     }
     /* The other files stay out of sight. */
-    CHECK(stat("/jiro/home/other.txt", &st) == -1 && stat("/jiro/system", &st) == -1, "nothing more");
+    CHECK(stat("/arcane/home/other.txt", &st) == -1 && stat("/arcane/system", &st) == -1, "nothing more");
     printf("portal: ok\n");
     /* What it leaves behind keeps its bus. */
     fflush(stdout);

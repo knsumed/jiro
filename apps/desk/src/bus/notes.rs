@@ -6,7 +6,7 @@ use super::*;
 /// What a request keeps, at most: more are refused.
 const MOST: usize = 64;
 
-/// kiro's numbers for what became of a notification (`kiro::notify`).
+/// jinxed's numbers for what became of a notification (`jinxed::notify`).
 const PRESSED: u8 = 16;
 const BODY: u8 = 18;
 
@@ -28,7 +28,7 @@ pub(super) struct Keep {
     by: Val,
 }
 
-/// kiro takes a line for each thing.
+/// jinxed takes a line for each thing.
 fn line(out: &mut String, what: &str, value: &str) {
     for l in value.split(['\n', '\r']) {
         *out += &format!("{what}\t{}\n", l.replace('\t', " "));
@@ -39,7 +39,7 @@ fn line(out: &mut String, what: &str, value: &str) {
 }
 
 impl Bus {
-    /// Sends one to kiro; `old` is the one it takes the place of.
+    /// Sends one to jinxed; `old` is the one it takes the place of.
     fn note(&mut self, i: usize, what: String, app: &str, old: u32, tag: Option<String>, says: [Option<(String, Vec<Val>)>; 3]) -> Result<u32, (&'static str, String)> {
         let app = if self.app.is_empty() { app } else { &self.app };
         let mut text = String::new();
@@ -48,7 +48,7 @@ impl Bus {
             text += &format!("replace\t{old}\n");
         }
         text += &what;
-        // What kiro reads at most.
+        // What jinxed reads at most.
         let mut end = text.len().min(4096);
         while !text.is_char_boundary(end) {
             end -= 1;
@@ -67,7 +67,7 @@ impl Bus {
     pub(super) fn notifications(&mut self, i: usize, m: &Message) -> Answer {
         match &*m.member {
             "GetCapabilities" => Ok(vec![Val::A("s".into(), ["actions", "body", "persistence"].map(Val::s).into())]),
-            "GetServerInformation" => Ok(["jiro", "jiro", "1", "1.2"].map(Val::s).into()),
+            "GetServerInformation" => Ok(["arcane", "arcane", "1", "1.2"].map(Val::s).into()),
             "CloseNotification" => {
                 let Some(Val::I('u', id)) = m.body.first() else { return Err(wrong()) };
                 self.desk.close_notification(*id);
@@ -76,7 +76,7 @@ impl Bus {
             "Notify" => {
                 let [Val::S('s', app), Val::I('u', old), Val::S('s', _), Val::S('s', title), Val::S('s', body), Val::A(_, actions), hints @ Val::A(..), Val::I('i', ms)] = &m.body[..] else { return Err(wrong()) };
                 let mut text = String::new();
-                // Less than 0: as kiro likes.
+                // Less than 0: as jinxed likes.
                 if let ms @ 0.. = *ms as i32 {
                     text += &format!("ms\t{ms}\n");
                 }
@@ -148,7 +148,7 @@ impl Bus {
         }
     }
 
-    /// kiro says what became of notification `id`.
+    /// jinxed says what became of notification `id`.
     pub fn happened(&mut self, id: u32, what: u8) {
         let Some(at) = self.notes.iter().position(|n| n.id == id) else { return };
         let Note { to, tag, says, .. } = &self.notes[at];

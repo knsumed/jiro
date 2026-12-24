@@ -1,5 +1,0 @@
-Welcome to jiro 0.1.
-You are in jsh, the jiro shell, inside the jyu terminal.
-Try: ls, cat notes.txt, cd /jiro/system, where, run hello, help.
-Your files are kept on the disk: write, add, make, move, delete.
-Tab completes commands and paths; Up and Down recall commands.

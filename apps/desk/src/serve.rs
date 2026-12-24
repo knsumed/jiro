@@ -1,4 +1,4 @@
-//! Runs a bus (`bus.rs`) with kiro's part of it, and does what the programs
+//! Runs a bus (`bus.rs`) with jinxed's part of it, and does what the programs
 //! on it ask of the user, in the window of `choose`: a file, a link to open
 //! (`choose` starts what opens it), a picture of the screen.
 
@@ -9,23 +9,23 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use jrt::sys::{self, BusEvent};
-use kiro::clock::DateTime;
+use jinxed::clock::DateTime;
 
 use crate::bus::{uri, Ask, Back, Bus, Choice, Desk, End, ASKS};
 use crate::dbus::Val;
 use crate::make_folders;
 
-const CHOOSE: &str = "/jiro/system/programs/choose.jx";
+const CHOOSE: &str = "/arcane/system/programs/choose.jx";
 /// How often what the user chose is looked for, and whether the screen is
 /// locked, if someone asks.
 const LOOK_MS: u32 = 100;
 const LOCK_MS: u32 = 1000;
-/// The longest link it opens: what kiro gives a program as arguments.
+/// The longest link it opens: what jinxed gives a program as arguments.
 const LINK: usize = 255;
 /// How long the window of a question takes to go from the screen.
 const GONE_MS: u64 = 200;
-const HOME: &str = "/jiro/home";
-const TRASH: &str = "/jiro/home/.local/share/Trash";
+const HOME: &str = "/arcane/home";
+const TRASH: &str = "/arcane/home/.local/share/Trash";
 const SECRET: usize = 64;
 
 /// Whose bus it is.
@@ -58,11 +58,11 @@ enum What {
     Shot,
 }
 
-struct Kiro {
+struct Jinxed {
     root: Option<String>,
 }
 
-impl Desk for Kiro {
+impl Desk for Jinxed {
     fn notify(&mut self, text: &str) -> Option<u32> {
         sys::notify(text)
     }
@@ -106,7 +106,7 @@ impl Desk for Kiro {
 /// Moves `path` to the trash, as freedesktop.org's "Trash specification"
 /// lays it out: the thing in `files`, where it came from in `info`.
 fn trash(path: &str) -> Option<()> {
-    // A stick has no trash of jiro's, and what is in the trash stays.
+    // A stick has no trash of arcane's, and what is in the trash stays.
     let name = path.strip_prefix(HOME)?.strip_prefix('/').filter(|p| !p.starts_with(".local/share/Trash"))?.rsplit('/').next()?;
     let make = |f: &str| make_folders(&format!("{TRASH}/{f}"), sys::make_folder).ok();
     make("files")?;
@@ -150,7 +150,7 @@ fn free_name(name: &str, taken: &[String]) -> String {
 /// Answers on the bus until nothing is left of who is on it.
 pub fn serve(app: &App) {
     let mut wire = sys::Bus::new();
-    let mut bus = Bus::new(Box::new(Kiro { root: app.root.clone() }), &app.id);
+    let mut bus = Bus::new(Box::new(Jinxed { root: app.root.clone() }), &app.id);
     bus.accent = jui::accent();
     bus.net = app.net;
     let mut shown: Vec<Shown> = Vec::new();
@@ -328,7 +328,7 @@ mod tests {
         for (name, free) in [("a.txt", "a 3.txt"), ("b", "b 2"), (".x", ".x 2"), ("c.txt", "c.txt")] {
             assert_eq!(free_name(name, &taken), free);
         }
-        let info = trash_info("/jiro/home/é b.txt", 0);
-        assert_eq!(info, "[Trash Info]\nPath=/jiro/home/%C3%A9%20b.txt\nDeletionDate=1970-01-01T00:00:00\n");
+        let info = trash_info("/arcane/home/é b.txt", 0);
+        assert_eq!(info, "[Trash Info]\nPath=/arcane/home/%C3%A9%20b.txt\nDeletionDate=1970-01-01T00:00:00\n");
     }
 }

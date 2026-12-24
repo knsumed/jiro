@@ -1,6 +1,6 @@
 //! desk: the message bus (D-Bus) of Linux programs, and the desktop that
 //! answers on it: notifications, files to choose, links to open, the screen
-//! kept on. `flat` uses it for the application it runs; kiro starts the
+//! kept on. `flat` uses it for the application it runs; jinxed starts the
 //! program `desk` for all the others, when the first of them asks.
 //!
 //! Tests run on the host:

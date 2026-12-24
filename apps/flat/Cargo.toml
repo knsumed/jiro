@@ -10,4 +10,4 @@ jrt = { path = "../../jrt" }
 # The bus of the application it runs.
 desk = { path = "../desk" }
 # Its hashes, RSA, inflate and base64.
-kiro = { path = "../../kiro" }
+jinxed = { path = "../../jinxed" }

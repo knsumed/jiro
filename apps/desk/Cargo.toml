@@ -15,4 +15,4 @@ test = false
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its calendar.
-kiro = { path = "../../kiro" }
+jinxed = { path = "../../jinxed" }

@@ -9,4 +9,4 @@ license = "MIT"
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its file name patterns.
-kiro = { path = "../../kiro" }
+jinxed = { path = "../../jinxed" }

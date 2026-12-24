@@ -1,7 +1,7 @@
 // tune [notes]: plays notes, a quarter of a second each. A note is a letter
 // from C to B (or c to b), then # for sharp, then the octave (4 by
 // default): `C E G C5`.
-// `-` is a rest. With no notes it plays the jiro tune.
+// `-` is a rest. With no notes it plays the arcane tune.
 
 const RATE: int = 16000;
 const NOTE: int = 4000;

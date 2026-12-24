@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """make-jx.py ELF OUT.jx [--stack N]: a static x86_64 ELF (a Rust program
-linked by jrt/link.ld) as a jiro program.
+linked by jrt/link.ld) as an arcane program.
 
 The ELF's loadable segments are laid out where they ask to be, from
 jx::BASE: the image holds everything up to the end of the last bytes in

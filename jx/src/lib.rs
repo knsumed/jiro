@@ -1,4 +1,4 @@
-//! `.jx` — the jiro program format, version 1.
+//! `.jx` — the arcane program format, version 1.
 //!
 //! A 32-byte header followed by the image. The image is loaded at [`BASE`],
 //! followed by `zero_size` zeroed bytes; execution starts at `BASE + entry`

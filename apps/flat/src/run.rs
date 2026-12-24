@@ -1,10 +1,10 @@
 //! `run flat run ID`: starts an installed application, kept apart from the
-//! rest of jiro by kiro (`kiro::linux::view`). It sees its own files as
+//! rest of arcane by jinxed (`jinxed::linux::view`). It sees its own files as
 //! `/app`, its runtime as `/usr`, a folder of its own as the rest, and of
 //! the user's files only what its metadata asks for, and those named on the
 //! line.
 //!
-//! Its folder, `/jiro/flat/data/ID`, stays when the application is removed.
+//! Its folder, `/arcane/flat/data/ID`, stays when the application is removed.
 
 use alloc::format;
 use alloc::string::String;
@@ -16,8 +16,8 @@ use jrt::sys;
 
 use crate::repo::{self, folders, in_use, Host, FLAT};
 
-const HOME: &str = "/jiro/home";
-const STICKS: &str = "/jiro/usb";
+const HOME: &str = "/arcane/home";
+const STICKS: &str = "/arcane/usb";
 /// `flatpak-spawn` asks Flatpak's service on D-Bus to start a program kept
 /// further apart (GNOME's image loaders, which come as programs). There is
 /// no service here: it runs in the application's own place.
@@ -89,7 +89,7 @@ fn asked(filesystems: &str) -> Vec<(String, bool)> {
                     "xdg-music" => "/music",
                     "xdg-pictures" => "/pictures",
                     "xdg-videos" => "/videos",
-                    // The rest is not something jiro has.
+                    // The rest is not something arcane has.
                     _ => continue,
                 };
                 if rest.split('/').any(|n| n == "..") {
@@ -121,7 +121,7 @@ pub fn start(plan: &str) -> Option<i64> {
     Some(sys::wait(task))
 }
 
-/// Gets `id` ready to start, and says how: what kiro reads
+/// Gets `id` ready to start, and says how: what jinxed reads
 /// (`jrt::sys::run_apart`). `full` gives a file's whole path.
 pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
     let id = called(host, id).ok_or_else(|| format!("{id} is not installed: try 'run flat list'"))?;
@@ -132,17 +132,17 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     let context = |key| value(&its, "Context", key).unwrap_or("");
     let sockets = context("sockets");
     if !has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11")) {
-        return Err(format!("{id} needs X11, which jiro does not have"));
+        return Err(format!("{id} needs X11, which arcane does not have"));
     }
 
     // Its folder, and what programs look for in it.
     let root = format!("{FLAT}/data/{id}");
-    for f in ["app", "usr", "tmp", "etc", "dev/shm", "run/user/1000", "var/data", "var/config", "var/cache", "var/state", "var/tmp", "jiro/home"] {
+    for f in ["app", "usr", "tmp", "etc", "dev/shm", "run/user/1000", "var/data", "var/config", "var/cache", "var/state", "var/tmp", "arcane/home"] {
         make_folders(&format!("{root}/{f}"), |p| host.make_folder(p))?;
     }
     make_folders(&format!("{root}/run/user/1000/app/{id}"), |p| host.make_folder(p))?;
-    // Where kiro keeps a deleted file that is still open.
-    make_folders("/jiro/linux/tmp", |p| host.make_folder(p))?;
+    // Where jinxed keeps a deleted file that is still open.
+    make_folders("/arcane/linux/tmp", |p| host.make_folder(p))?;
     for name in ["bin", "lib", "lib64", "sbin"] {
         let _ = host.make_link(&format!("{root}/{name}"), &format!("usr/{name}"));
     }
@@ -159,8 +159,8 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     let files = [
         (".flatpak-info", info.as_str()),
         (".flatpak-spawn", SPAWN),
-        ("etc/passwd", "jiro:x:1000:1000:jiro:/jiro/home:/bin/sh\n"),
-        ("etc/group", "jiro:x:1000:\n"),
+        ("etc/passwd", "arcane:x:1000:1000:arcane:/arcane/home:/bin/sh\n"),
+        ("etc/group", "arcane:x:1000:\n"),
         ("etc/machine-id", "6a69726f6a69726f6a69726f6a69726f\n"),
     ];
     for (name, text) in files {
@@ -200,7 +200,7 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     }
     line(&["bus"]);
     if has(sockets, "wayland") {
-        line(&["see", "/run/user/1000/wayland-0", "/jiro/run/wayland-0"]);
+        line(&["see", "/run/user/1000/wayland-0", "/arcane/run/wayland-0"]);
     }
     let mut open = Vec::new();
     for (folder, write) in asked(context("filesystems")) {
@@ -236,8 +236,8 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     // The application's own come last: they win.
     let env = [
         ("HOME", HOME),
-        ("USER", "jiro"),
-        ("LOGNAME", "jiro"),
+        ("USER", "arcane"),
+        ("LOGNAME", "arcane"),
         ("SHELL", "/bin/sh"),
         ("LANG", "C.UTF-8"),
         ("PATH", "/app/bin:/usr/bin"),

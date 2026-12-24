@@ -1,5 +1,5 @@
 //! flat: installs Flatpak applications from Flathub, signatures checked,
-//! into /jiro/flat, and runs them.
+//! into /arcane/flat, and runs them.
 //!
 //! - `run flat find TEXT`: the applications with TEXT in their name.
 //! - `run flat install ID`: an application and the runtime it needs; again
@@ -8,7 +8,7 @@
 //!   mousepad` will do.
 //! - `run flat list`, `run flat remove ID`.
 //!
-//! The repository and its keys are in /jiro/system/flathub.flatpakrepo,
+//! The repository and its keys are in /arcane/system/flathub.flatpakrepo,
 //! Flathub's own file.
 //!
 //! Tests run on the host:
@@ -37,7 +37,7 @@ mod xz;
 #[cfg(not(test))]
 jrt::entry!(main);
 
-const REPO: &str = "/jiro/system/flathub.flatpakrepo";
+const REPO: &str = "/arcane/system/flathub.flatpakrepo";
 const USAGE: &str = "usage: run flat find TEXT, run flat install ID, run flat run ID, run flat list, run flat remove ID";
 /// The most the head of an answer may take.
 const HEAD: usize = 16 << 10;
@@ -45,12 +45,12 @@ const HEAD: usize = 16 << 10;
 #[cfg_attr(test, allow(dead_code))]
 fn main(args: &str) -> i64 {
     let words: Vec<_> = args.split_whitespace().collect();
-    let mut jiro = Jiro { host: String::new(), port: 443, base: String::new(), conn: None };
+    let mut arcane = Arcane { host: String::new(), port: 443, base: String::new(), conn: None };
     let done = match words[..] {
         // Two would write and delete the same files.
         ["install" | "remove", _] if !sys::alone() => Err("flat is already at work".into()),
         ["list"] => {
-            repo::list(&mut jiro);
+            repo::list(&mut arcane);
             Ok(())
         }
         ["run", id, ref rest @ ..] => {
@@ -59,16 +59,16 @@ fn main(args: &str) -> i64 {
             let full = |a: &str| sys::file_size(a).and_then(|_| sys::full_path(a));
             let whole = [line];
             let rest = if !line.is_empty() && full(line).is_some() { &whole[..] } else { rest };
-            match run::plan(&mut jiro, id, rest, &full).map(|plan| run::start(&plan)) {
+            match run::plan(&mut arcane, id, rest, &full).map(|plan| run::start(&plan)) {
                 Ok(Some(code)) => return code,
                 Ok(None) => Err("it could not start".into()),
                 Err(e) => Err(e),
             }
         }
-        ["remove", id] => repo::remove(&mut jiro, id),
-        ["find" | "install", what] => jiro.remote().and_then(|keys| match words[0] {
-            "find" => repo::find(&mut jiro, &keys, what),
-            _ => repo::install(&mut jiro, &keys, what),
+        ["remove", id] => repo::remove(&mut arcane, id),
+        ["find" | "install", what] => arcane.remote().and_then(|keys| match words[0] {
+            "find" => repo::find(&mut arcane, &keys, what),
+            _ => repo::install(&mut arcane, &keys, what),
         }),
         _ => Err(USAGE.into()),
     };
@@ -81,7 +81,7 @@ fn main(args: &str) -> i64 {
     }
 }
 
-struct Jiro {
+struct Arcane {
     host: String,
     port: u16,
     /// The repository's folder on the site, with a `/` at its end.
@@ -100,7 +100,7 @@ impl From<i64> for Failed {
     }
 }
 
-impl Jiro {
+impl Arcane {
     fn remote(&mut self) -> Result<Vec<pgp::Key>, String> {
         let bad = || format!("{REPO} is missing or damaged");
         let mut text = Vec::new();
@@ -118,7 +118,7 @@ impl Jiro {
             Some(c) => c,
             None => net::connect(&self.host, self.port, true)?,
         };
-        let ask = format!("GET {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: jiro-flat\r\n\r\n", self.base, self.host);
+        let ask = format!("GET {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: arcane-flat\r\n\r\n", self.base, self.host);
         conn.send(ask.as_bytes())?;
         let mut piece = alloc::vec![0; HEAD];
         let mut got = Vec::new();
@@ -180,7 +180,7 @@ fn answer(head: &[u8]) -> Option<Answer> {
     (a.size != usize::MAX).then_some(a)
 }
 
-impl repo::Host for Jiro {
+impl repo::Host for Arcane {
     fn get(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
         let mut tries = 0;
         loop {

@@ -120,12 +120,12 @@ int main(int argc, char **argv) {
     portal("Inhibit", "Inhibit", "sua{sv}");
     CHECK((r = hear("Response")) && r[0] == 0, "the screen kept on");
 
-    int f = open("/jiro/home/documents/old.txt", O_RDONLY);
+    int f = open("/arcane/home/documents/old.txt", O_RDONLY);
     CHECK(f >= 0, "a file for the trash");
     give(f);
     portal("Trash", "TrashFile", "h");
     CHECK((r = answer(&kind, &n)) && kind == 2 && r[0] == 1, "the trash");
-    CHECK(access("/jiro/home/documents/old.txt", F_OK) == -1, "it is gone");
+    CHECK(access("/arcane/home/documents/old.txt", F_OK) == -1, "it is gone");
     f = open("/app/bin/desktop", O_RDONLY);
     give(f);
     portal("Trash", "TrashFile", "h");
@@ -188,8 +188,8 @@ int main(int argc, char **argv) {
     }
     CHECK(files == 2, "two of them");
 
-    /* One opened in jiro's own program. */
-    f = open("/jiro/home/documents/given.txt", O_RDONLY);
+    /* One opened in arcane's own program. */
+    f = open("/arcane/home/documents/given.txt", O_RDONLY);
     CHECK(f >= 0, "a file to open");
     str(body, &nbody, "");
     give(f);

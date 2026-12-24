@@ -1,5 +1,5 @@
 /* What the M18 security review found, played again: each attack must now
-   fail or end only its own program, and leave jiro running. MIT. */
+   fail or end only its own program, and leave arcane running. MIT. */
 #include <errno.h>
 #include <poll.h>
 #include <pthread.h>
@@ -11,7 +11,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* A new process whose FS base is not a user address: kiro would fault
+/* A new process whose FS base is not a user address: jinxed would fault
    loading it at the next switch. */
 static int tls(void) {
     long r = syscall(SYS_clone, SIGCHLD | 0x80000 /* CLONE_SETTLS */, 0, 0, 0, 0x8000000000000000UL);

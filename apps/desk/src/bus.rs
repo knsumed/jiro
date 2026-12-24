@@ -6,7 +6,7 @@
 //!
 //! The portal has files to choose, links and files to open, notifications,
 //! the screen kept on, pictures of it, a trash, a secret for each
-//! application, and the settings: dark, as jiro is.
+//! application, and the settings: dark, as arcane is.
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -41,7 +41,7 @@ const FILES: u32 = 16;
 const FILTERS: usize = 16;
 const MANY: usize = 64;
 
-/// What the bus does at once, without asking the user: kiro's part (the
+/// What the bus does at once, without asking the user: jinxed's part (the
 /// tests have their own).
 pub trait Desk {
     /// Shows a notification (`jrt::sys::notify`).
@@ -171,7 +171,7 @@ fn endings(mime: &str) -> &'static [&'static str] {
         "text/html" => &["*.html", "*.htm"],
         "application/pdf" => &["*.pdf"],
         "application/zip" => &["*.zip"],
-        // shortcut: all files, until a type jiro does not know matters.
+        // shortcut: all files, until a type arcane does not know matters.
         _ => &["*"],
     }
 }
@@ -341,7 +341,7 @@ impl Bus {
             }
         } else if m.files > 0 {
             // shortcut: they stop here, until two programs on one bus need
-            // to give each other files (kiro would have to send them on).
+            // to give each other files (jinxed would have to send them on).
             self.reply(i, &m, Err(("NotSupported", "files go to the desktop only".into())));
         } else if let Some(to) = self.owner(&m.to) {
             self.post(to, &m);
@@ -579,7 +579,7 @@ impl Bus {
             ("Inhibit", "Inhibit") => {
                 let flags = m.body.get(1).ok_or_else(wrong)?;
                 let back = self.request(i, m);
-                // 8: idle. jiro does not end a session, or sleep, by itself.
+                // 8: idle. arcane does not end a session, or sleep, by itself.
                 if matches!(flags, Val::I('u', f) if f & 8 != 0) {
                     self.keep(i, Val::S('o', back.request.clone()))?;
                 }
@@ -619,7 +619,7 @@ impl Bus {
                 let back = self.request(i, m);
                 self.at_once(back, if given { End::Done } else { End::Failed }, vec![])
             }
-            // Who the user is stays theirs; and jiro has no mail program.
+            // Who the user is stays theirs; and arcane has no mail program.
             ("Account", "GetUserInformation") => {
                 let back = self.request(i, m);
                 self.at_once(back, End::Refused, vec![])
@@ -662,7 +662,7 @@ impl Bus {
                 };
                 self.ask(i, m, |back| Ask::Choose { back, what })
             }
-            // shortcut: always said to be there, until kiro tells flat when a
+            // shortcut: always said to be there, until jinxed tells flat when a
             // cable is pulled; what the application tries then fails.
             ("NetworkMonitor", "GetAvailable" | "CanReach") if self.net => Ok(vec![Val::B(true)]),
             ("NetworkMonitor", "GetMetered") if self.net => Ok(vec![Val::B(false)]),
@@ -717,7 +717,7 @@ impl Bus {
         let to = self.clients[i].name.clone();
         let token = m.body.iter().find_map(|v| v.get("handle_token")).and_then(Val::str).map(String::from);
         let token = token.filter(|t| is_token(t));
-        let token = token.unwrap_or_else(|| format!("jiro{}", self.next_serial()));
+        let token = token.unwrap_or_else(|| format!("arcane{}", self.next_serial()));
         let request = format!("{DESK_PATH}/request/{}/{token}", to[1..].replace('.', "_"));
         Back { to, request }
     }
