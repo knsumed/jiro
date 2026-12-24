@@ -3157,7 +3157,7 @@ again="usb:mute=gone pause0.5 usb:mute=back pause0.5"
 # shellcheck disable=SC2046,SC2086
 BOOT_WAIT=0 BOOT_EXTRA="-trace pckbd_kbd_write_data -D build/ps2.trace -device piix3-usb-uhci,id=u $(usb_redir deaf bus=u.0,port=2) $(usb_redir mute)" \
   boot build/arcane.img usb-mute caps_lock pause1 caps_lock pause1 caps_lock pause1 caps_lock pause1 $(keys "echo it types") \
-  mon:device_add:usb-redir,chardev=c-mute,bus=u.0,port=1,id=m until:port:1:: pause1 $again pause0.5 $again pause0.5 $again
+  mon:device_add:usb-redir,chardev=c-mute,bus=u.0,port=1,id=m until:port:1 pause1 $again pause0.5 $again pause0.5 $again
 kill "$usb_pid"
 serial_has usb-mute "usb: UHCI, 2 ports, 1 keyboards"
 serial_has usb-mute "jsh> echo it types"
