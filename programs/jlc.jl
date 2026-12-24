@@ -1,4 +1,4 @@
-// jlc - the jiro-lang compiler, stage 1, written in jiro-lang.
+// jlc - the jinx-lang compiler, stage 1, written in jinx-lang.
 //
 //   jlc <input.jl> <output.jx>
 //

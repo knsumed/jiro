@@ -1,4 +1,4 @@
-//! tabi on jiro: the window, the network and the disk for the engine in
+//! tabi on arcane: the window, the network and the disk for the engine in
 //! the `tabi` crate (`tabi::app::Browser`).
 //!
 //! - `run tabi`: the start page.
@@ -21,19 +21,19 @@ use tabi::url::Url;
 
 jrt::entry!(main);
 
-/// The accent when appearance.txt names none (jiro's red).
+/// The accent when appearance.txt names none (arcane's red).
 const RED: u32 = 0xe8331c;
 
-/// jiro as tabi's engine sees it.
-struct Jiro {
+/// arcane as tabi's engine sees it.
+struct Arcane {
     px: Pixels,
     accent: u32,
 }
 
-impl Host for Jiro {
+impl Host for Arcane {
     fn fetch(&mut self, url: &Url, request: &[u8]) -> Result<Vec<u8>, FetchError> {
         let fail = |code: i64| FetchError { code, text: String::from(jrt::net::error_text(code)) };
-        // TLS, always: kiro checks the certificate for this host.
+        // TLS, always: jinxed checks the certificate for this host.
         let conn = jrt::net::connect(&url.host, url.port, true).map_err(fail)?;
         conn.send(request).map_err(fail)?;
         let limit = MAX_BODY + MAX_HEADER;
@@ -115,10 +115,10 @@ impl Host for Jiro {
     }
 }
 
-/// The accent from /jiro/system/appearance.txt (`accent rrggbb`).
+/// The accent from /arcane/system/appearance.txt (`accent rrggbb`).
 fn accent() -> u32 {
     let mut b = Vec::new();
-    if !jrt::sys::read_file("/jiro/system/appearance.txt", &mut b) {
+    if !jrt::sys::read_file("/arcane/system/appearance.txt", &mut b) {
         return RED;
     }
     let text = String::from_utf8_lossy(&b);
@@ -138,7 +138,7 @@ fn main(args: &str) -> i64 {
         return 1;
     }
     window::sizable();
-    let mut host = Jiro { px: Pixels::for_window(), accent: accent() };
+    let mut host = Arcane { px: Pixels::for_window(), accent: accent() };
     let (w, h) = (host.px.width() as i32, host.px.height() as i32);
     let mut b = Browser::new(w, h, host.accent);
     chrome::draw(&b, host.px.px());

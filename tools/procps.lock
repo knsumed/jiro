@@ -1,6 +1,6 @@
 # procps: ps, top, free, uptime (procps-ng), lsof and busybox, unmodified
 # programs that read /proc, from Alpine Linux (tools/linux-root.py), for
-# the test of kiro's /proc and /sys (tools/test-boot.sh procfs).
+# the test of jinxed's /proc and /sys (tools/test-boot.sh procfs).
 root procps-ng
 root lsof
 root busybox

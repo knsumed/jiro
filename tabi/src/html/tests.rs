@@ -780,7 +780,7 @@ const DDG: &str = include_str!("../../tests/fixtures/ddg-html.html");
 fn duckduckgo_like_results_page() {
     let dom = parse(DDG.as_bytes(), Some("utf-8"));
     check(&dom);
-    assert_eq!(dom.title().as_deref(), Some("jiro os at DuckDuckGo"));
+    assert_eq!(dom.title().as_deref(), Some("arcane os at DuckDuckGo"));
 
     // Head: metas, the stylesheet, no stray text.
     let head = dom.elements_named("head")[0];
@@ -800,13 +800,13 @@ fn duckduckgo_like_results_page() {
         .filter(|&a| dom.element(a).unwrap().has_class("result__a"))
         .collect();
     assert_eq!(results.len(), 3);
-    assert_eq!(dom.text_content(results[0]), "jiro — a hobby OS written from scratch");
+    assert_eq!(dom.text_content(results[0]), "arcane — a hobby OS written from scratch");
     let href = dom.attr(results[0], "href").unwrap();
-    assert_eq!(href, "//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fjiro&rut=abc");
+    assert_eq!(href, "//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Farcane&rut=abc");
     let page = Url::parse("https://html.duckduckgo.com/html/").unwrap();
     assert_eq!(
         page.join(href).unwrap().to_string(),
-        "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fjiro&rut=abc"
+        "https://duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Farcane&rut=abc"
     );
     assert_eq!(dom.text_content(results[2]), "Café & crème: l\u{2019}OS");
     // Each result is a div.result holding an h2 holding the link.
@@ -823,7 +823,7 @@ fn duckduckgo_like_results_page() {
         .filter(|&a| dom.element(a).unwrap().has_class("result__snippet"))
         .collect();
     assert_eq!(snippets.len(), 3);
-    assert_eq!(dom.text_content(snippets[0]), "jiro is a hobby operating system for x86-64.");
+    assert_eq!(dom.text_content(snippets[0]), "arcane is a hobby operating system for x86-64.");
     for &b in &dom.elements_named("b") {
         assert!(matches!(dom.name(dom.parent(b).unwrap()), Some("a" | "td")));
         assert_eq!(dom.children(b).len(), 1);
@@ -849,14 +849,14 @@ fn duckduckgo_like_results_page() {
     assert_eq!(dom.attr(button, "name"), Some("b"));
     let (m, a, q) = submission(&dom, header.node, Some(button));
     assert_eq!((m.as_str(), a.as_str()), ("POST", "/html/"));
-    assert_eq!(q, "q=jiro+os&b=&kl=fr-fr&df=");
+    assert_eq!(q, "q=arcane+os&b=&kl=fr-fr&df=");
     let next = &f[2];
     let (_, _, q) = submission(&dom, next.node, next.default_button());
-    assert_eq!(q, "q=jiro+os&s=10&nextParams=&v=l&o=json&dc=11&api=d.js&vqd=4-1234&kl=wt-wt");
+    assert_eq!(q, "q=arcane+os&s=10&nextParams=&v=l&o=json&dc=11&api=d.js&vqd=4-1234&kl=wt-wt");
     // GET version, as the app would build it.
     let page = Url::parse("https://html.duckduckgo.com/html/?q=old").unwrap();
-    let target = page.join(&a).unwrap().with_query("q=jiro+os");
-    assert_eq!(target.to_string(), "https://html.duckduckgo.com/html/?q=jiro+os");
+    let target = page.join(&a).unwrap().with_query("q=arcane+os");
+    assert_eq!(target.to_string(), "https://html.duckduckgo.com/html/?q=arcane+os");
 
     // The stray </div> near the end did not swallow the footer.
     let footer = dom.descendants(DOCUMENT).into_iter().find(|&n| dom.attr(n, "id") == Some("footer")).unwrap();

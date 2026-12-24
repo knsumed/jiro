@@ -2,11 +2,11 @@
 name = "view"
 version = "0.1.0"
 edition = "2021"
-description = "view: jiro's picture viewer"
+description = "view: arcane's picture viewer"
 license = "MIT"
 
 [dependencies]
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its picture decoders, as for the wallpaper.
-kiro = { path = "../../kiro" }
+jinxed = { path = "../../jinxed" }

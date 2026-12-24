@@ -9,4 +9,4 @@ license = "MIT"
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its hashes, RSA, inflate and base64.
-kiro = { path = "../../kiro" }
+jinxed = { path = "../../jinxed" }

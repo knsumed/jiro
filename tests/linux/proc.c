@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-/* /proc, /sys and /dev of kiro, as C libraries and tools use them: read at
+/* /proc, /sys and /dev of jinxed, as C libraries and tools use them: read at
  * any offset, listed in small pieces, their types, what they say of this
  * program, its children and its sockets, shared memory with a name. MIT. */
 #include <arpa/inet.h>
@@ -115,7 +115,7 @@ static void about_me(char **argv) {
     CHECK(n == (int)(strlen(argv[0]) + strlen(argv[1]) + 2) && !strcmp(p, argv[0]) && !strcmp(p + strlen(p) + 1, argv[1]), "cmdline");
     CHECK(pread(fd, p, 3, 1) == 3 && !memcmp(p, argv[0] + 1, 3) && pread(fd, p, 3, 1 << 30) == 0, "cmdline, from the middle");
     close(fd);
-    CHECK(!strncmp(slurp("/proc/self/environ", 5), "HOME=/jiro/home", 16), "environ");
+    CHECK(!strncmp(slurp("/proc/self/environ", 5), "HOME=/arcane/home", 16), "environ");
     CHECK(readlink("/proc/self/exe", to, 255) > 0 && stat(to, &a) == 0 && stat("/proc/self/exe", &b) == 0 && a.st_ino == b.st_ino, "exe");
     CHECK(getcwd(p, sizeof p) && memset(to, 0, 256) && readlink("/proc/self/cwd", to, 255) > 0 && !strcmp(p, to), "cwd");
     CHECK(fails(open("/proc/self/exe", O_RDONLY | O_NOFOLLOW), ELOOP), "a link not followed");
@@ -144,10 +144,10 @@ static void about_me(char **argv) {
 static void files(void) {
     char p[64], to[256] = { 0 };
     struct stat a, b;
-    int fd = open("/jiro/home/proc-test.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
+    int fd = open("/arcane/home/proc-test.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
     CHECK(fd >= 0 && write(fd, "abcdef", 6) == 6 && lseek(fd, 4, SEEK_SET) == 4, "a file");
     snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
-    CHECK(readlink(p, to, 255) == 24 && !strcmp(to, "/jiro/home/proc-test.txt"), "what an open file is");
+    CHECK(readlink(p, to, 255) == 24 && !strcmp(to, "/arcane/home/proc-test.txt"), "what an open file is");
     CHECK(kind(p) == S_IFLNK && stat(p, &a) == 0 && fstat(fd, &b) == 0 && a.st_ino == b.st_ino && a.st_size == 6, "stat through it");
     int again = open(p, O_RDONLY);
     CHECK(read(again, to, 9) == 6 && close(again) == 0, "opened again, from its start");
@@ -157,7 +157,7 @@ static void files(void) {
     CHECK(n == listed("/dev/fd/", 4096), "the open files");
     close(fd);
     CHECK(fails(open(p, O_RDONLY), ENOENT) && listed("/proc/self/fd", 64) == n - 1, "one less");
-    unlink("/jiro/home/proc-test.txt");
+    unlink("/arcane/home/proc-test.txt");
     int e[2];
     CHECK(pipe(e) == 0 && write(e[1], "through", 7) == 7, "a pipe");
     snprintf(p, sizeof p, "/dev/fd/%d", e[0]);

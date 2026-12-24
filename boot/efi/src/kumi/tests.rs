@@ -9,7 +9,7 @@ fn the_entries() {
     let m = Menu::new(true, &Config::DEFAULT);
     assert_eq!(
         labels(&m),
-        ["jiro", "jiro (text mode)", "jiro (safe mode)", "check the disk", "UEFI firmware settings", "reboot", "power off"]
+        ["arcane", "arcane (text mode)", "arcane (safe mode)", "check the disk", "UEFI firmware settings", "reboot", "power off"]
     );
     assert_eq!(m.sel, 0);
     let m = Menu::new(false, &Config::DEFAULT);
@@ -37,18 +37,18 @@ fn keys_move_round_and_stop_the_countdown() {
 fn the_countdown_boots_the_default() {
     let mut m = Menu::new(false, &Config::DEFAULT);
     let mut buf = [0; 64];
-    assert_eq!(m.countdown(&mut buf), "jiro boots in 5 s");
+    assert_eq!(m.countdown(&mut buf), "arcane boots in 5 s");
     for left in [4, 3, 2, 1] {
         assert_eq!(m.second(), None);
-        assert_eq!(m.countdown(&mut buf), format!("jiro boots in {} s", left));
+        assert_eq!(m.countdown(&mut buf), format!("arcane boots in {} s", left));
     }
-    assert_eq!(m.second(), Some(Entry::Jiro));
+    assert_eq!(m.second(), Some(Entry::Arcane));
     m.key(Key::Down);
     assert_eq!(m.countdown(&mut buf), "countdown stopped");
     // The default stays the default when another entry is chosen.
     let mut m = Menu::new(false, &Config { default: Entry::Safe, wait: 12 });
     assert_eq!(m.sel, 2);
-    assert_eq!(m.countdown(&mut buf), "jiro (safe mode) boots in 12 s");
+    assert_eq!(m.countdown(&mut buf), "arcane (safe mode) boots in 12 s");
     for _ in 0..11 {
         assert_eq!(m.second(), None);
     }
@@ -56,9 +56,9 @@ fn the_countdown_boots_the_default() {
 }
 
 #[test]
-fn options_for_kiro() {
+fn options_for_jinxed() {
     assert_eq!(&MAGIC.to_le_bytes(), b"KUMI");
-    let o: Vec<_> = [Entry::Jiro, Entry::Text, Entry::Safe, Entry::Check, Entry::Firmware, Entry::Reboot, Entry::PowerOff]
+    let o: Vec<_> = [Entry::Arcane, Entry::Text, Entry::Safe, Entry::Check, Entry::Firmware, Entry::Reboot, Entry::PowerOff]
         .iter()
         .map(|e| e.option())
         .collect();
@@ -70,7 +70,7 @@ fn the_config_file() {
     assert_eq!(Config::parse(b""), Config::DEFAULT);
     assert_eq!(Config::parse(b"# kumi\ndefault text\nwait 3\n"), Config { default: Entry::Text, wait: 3 });
     assert_eq!(Config::parse(b"default  check \r\nwait 0"), Config { default: Entry::Check, wait: 0 });
-    assert_eq!(Config::parse(b"default reboot\nwait 900\n"), Config { default: Entry::Jiro, wait: 60 }, "not an entry kiro starts; too long");
+    assert_eq!(Config::parse(b"default reboot\nwait 900\n"), Config { default: Entry::Arcane, wait: 60 }, "not an entry jinxed starts; too long");
     assert_eq!(Config::parse(b"wait soon\ncolour red\n\xff\xfe"), Config::DEFAULT);
 }
 

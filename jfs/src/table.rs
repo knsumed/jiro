@@ -1,9 +1,9 @@
 //! The file table as text: one line per entry.
 //!
 //! ```text
-//! folder /jiro
-//! file 81 120 /jiro/home/welcome.txt
-//! link 90 10 /jiro/linux/root/.wine/dosdevices/c:
+//! folder /arcane
+//! file 81 120 /arcane/home/welcome.txt
+//! link 90 10 /arcane/linux/root/.wine/dosdevices/c:
 //! ```
 //!
 //! The path is the rest of the line, so it may hold spaces.

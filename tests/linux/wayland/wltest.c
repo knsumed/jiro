@@ -1,7 +1,7 @@
 // A Wayland client with the real libwayland-client: a window, frames,
 // the keymap, keys and the pointer. It prints what it gets ("wl: ...");
 // q or the window's close button ends it; "wltest stubborn" ignores the
-// close button (jiro cuts it off when it is clicked twice). Under the name
+// close button (arcane cuts it off when it is clicked twice). Under the name
 // jifox its window comes late, as Firefox's does.
 #define _GNU_SOURCE
 #include <errno.h>

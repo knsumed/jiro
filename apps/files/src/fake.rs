@@ -63,7 +63,7 @@ impl Os for Fake {
     }
 
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
-        if path.starts_with("/jiro/system") {
+        if path.starts_with("/arcane/system") {
             return Err(-9);
         }
         let file = self.things.entry(path.into()).or_insert(Some(Vec::new())).as_mut().ok_or(-1)?;
@@ -75,7 +75,7 @@ impl Os for Fake {
     }
 
     fn make_folder(&mut self, path: &str) -> Result<(), i64> {
-        if path.starts_with("/jiro/system") {
+        if path.starts_with("/arcane/system") {
             return Err(-9);
         }
         if self.has(path) {
@@ -86,7 +86,7 @@ impl Os for Fake {
     }
 
     fn delete(&mut self, path: &str) -> Result<(), i64> {
-        if path.starts_with("/jiro/system") {
+        if path.starts_with("/arcane/system") {
             return Err(-9);
         }
         if !self.inside(path).is_empty() {
@@ -96,7 +96,7 @@ impl Os for Fake {
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), i64> {
-        if from.starts_with("/jiro/system") {
+        if from.starts_with("/arcane/system") {
             return Err(-9);
         }
         if self.has(to) {
