@@ -5,8 +5,8 @@ fn d(kind: u32, start: u64, pages: u64) -> Descriptor {
 }
 
 #[test]
-fn firmware_memory_becomes_kiros() {
-    let map = [d(7, 0, 0xA0), d(6, 0xA0000, 0x60), d(3, 0x100000, 0x100), d(4, 0x200000, 0x100), d(7, 0x300000, 0x1000), d(9, 0x1300000, 1), d(JIRO_MEMORY, 0x1301000, 1024)];
+fn firmware_memory_becomes_jinxeds() {
+    let map = [d(7, 0, 0xA0), d(6, 0xA0000, 0x60), d(3, 0x100000, 0x100), d(4, 0x200000, 0x100), d(7, 0x300000, 0x1000), d(9, 0x1300000, 1), d(ARCANE_MEMORY, 0x1301000, 1024)];
     let mut out = [Region::default(); MAX_REGIONS];
     let n = regions(&map, &mut out);
     assert_eq!(
@@ -34,7 +34,7 @@ fn a_long_map_keeps_the_usable_memory() {
 #[test]
 fn a_long_map_keeps_the_image_first() {
     let mut map: Vec<Descriptor> = (0..200u64).map(|i| d(if i % 2 == 0 { 7 } else { 0 }, i * 0x10000, 16)).collect();
-    map.push(d(JIRO_MEMORY, 0x200_0000, 1024));
+    map.push(d(ARCANE_MEMORY, 0x200_0000, 1024));
     let mut out = [Region::default(); MAX_REGIONS];
     let n = regions(&map, &mut out);
     assert_eq!(n, MAX_REGIONS);
@@ -55,36 +55,36 @@ fn free_map() -> [Descriptor; 3] {
 }
 
 #[test]
-fn kiro_memory_must_be_free() {
+fn jinxed_memory_must_be_free() {
     let map = free_map();
-    let end = kiro_end(3 << 20);
+    let end = jinxed_end(3 << 20);
     assert_eq!(end, 0x2B0_0000);
-    let free = |map: &[Descriptor], taken: &[(u64, u64)]| kiro_memory_free(map, taken, end);
+    let free = |map: &[Descriptor], taken: &[(u64, u64)]| jinxed_memory_free(map, taken, end);
     assert!(free(&map, &[(0x7000_0000, 0x10000)]));
     assert!(!free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
-    assert!(!free(&map, &[(0x240_0000, 0x1000)]), "a buffer where kiro goes");
-    assert!(free(&map, &[(end, 0x1000), (KIRO - 0x1000, 0x1000)]), "just around kiro");
+    assert!(!free(&map, &[(0x240_0000, 0x1000)]), "a buffer where jinxed goes");
+    assert!(free(&map, &[(end, 0x1000), (JINXED - 0x1000, 0x1000)]), "just around jinxed");
     let low = d(7, 0, 0xA0);
     assert!(!free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), map[2]], &[]), "firmware memory");
     assert!(!free(&[d(7, 0, 0x50), map[2]], &[]), "a hole");
     assert!(!free(&[low, d(7, 0x100000, 0x2000), d(0, 0x210_0000, 0x10), d(7, 0x211_0000, 0x3000)], &[]), "firmware memory at 33 MiB");
     assert!(!free(&[low, d(7, 0x100000, 0x2900)], &[]), "not enough above 32 MiB");
-    assert!(free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, KIRO, 0xB00)], &[]));
+    assert!(free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, JINXED, 0xB00)], &[]));
 }
 
-/// The map of QEMU's firmware for Secure Boot, as jiro-boot reads it: its
-/// own memory reaches 26 MiB, below kiro. A bigger kiro needs more.
+/// The map of QEMU's firmware for Secure Boot, as arcane-boot reads it: its
+/// own memory reaches 26 MiB, below jinxed. A bigger jinxed needs more.
 #[test]
-fn firmware_memory_below_kiro_does_not_matter() {
+fn firmware_memory_below_jinxed_does_not_matter() {
     let map = [d(7, 0, 0xA0), d(7, 0x100000, 0x700), d(10, 0x80_0000, 0x1210), d(7, 0x1A1_0000, 0x1DF0), d(0, 0x380_0000, 1)];
-    assert!(kiro_memory_free(&map, &[], kiro_end(KIRO_MAX)));
-    assert!(!kiro_memory_free(&map, &[], kiro_end(KIRO_MAX) + 1));
+    assert!(jinxed_memory_free(&map, &[], jinxed_end(JINXED_MAX)));
+    assert!(!jinxed_memory_free(&map, &[], jinxed_end(JINXED_MAX) + 1));
 }
 
 #[test]
-fn kiro_fits_its_space() {
-    assert_eq!(kiro_end(1), KIRO + 4096 + KIRO_BSS_MAX);
-    assert!(kiro_end(KIRO_MAX) <= MAP_LIMIT);
+fn jinxed_fits_its_space() {
+    assert_eq!(jinxed_end(1), JINXED + 4096 + JINXED_BSS_MAX);
+    assert!(jinxed_end(JINXED_MAX) <= MAP_LIMIT);
     assert!(LOW_END <= 0x9F000 && STACK_TOP <= TABLES);
 }
 

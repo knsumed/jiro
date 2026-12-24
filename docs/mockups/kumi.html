@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kumi boot menu</title>
-<meta name="claude:search" content="Mock-up of kumi, the boot menu of jiro-boot: a flat light grey-beige screen with a short monospace list of boot entries, the chosen one in dark red, a quiet countdown, and a large dithered drawing of the jiro logo tangled in cables on the right. Use the arrow keys and Enter to boot an entry; a toggle shows the same menu in 80x25 text mode. Like a minimal GRUB screen.">
+<meta name="claude:search" content="Mock-up of kumi, the boot menu of arcane-boot: a flat light grey-beige screen with a short monospace list of boot entries, the chosen one in dark red, a quiet countdown, and a large dithered drawing of the arcane logo tangled in cables on the right. Use the arrow keys and Enter to boot an entry; a toggle shows the same menu in 80x25 text mode. Like a minimal GRUB screen.">
 <style>
 :root{
   --paper:#d4d4cb; --ink:#2b2b28; --dim:#7a7a71; --red:#7a1f1f; --blue:#1f2c8f; --sigred:#a4161a;
@@ -60,7 +60,7 @@ li.sel{color:var(--red)}
 <div class="screen" id="screen" aria-label="kumi boot menu" tabindex="-1">
   <canvas id="pic" width="840" height="900" aria-hidden="true"></canvas>
   <div class="menu">
-    <p class="ttl">kumi <span>· jiro-boot 0.1</span></p>
+    <p class="ttl">kumi <span>· arcane-boot 0.1</span></p>
     <ol id="list" role="listbox" aria-label="Boot entries"></ol>
     <p class="cd" id="cd" aria-live="polite"></p>
     <button class="pn" id="pn" type="button" title="The boot picture is yours: pick any image in Settings › Boot menu">picture: <span id="picname">default</span> — change in Settings › Boot menu</button>
@@ -74,7 +74,7 @@ li.sel{color:var(--red)}
 
 <script>
 {
-/* ---- shared jiro picture code: ordered (Bayer 8x8) dither ---- */
+/* ---- shared arcane picture code: ordered (Bayer 8x8) dither ---- */
 const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
 const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
 function ditherRamp(out,src,ramp){
@@ -95,7 +95,7 @@ function ditherNear(out,src,pal,spread){
   }
   g.putImageData(d,0,0);const o=out.getContext('2d');o.imageSmoothingEnabled=false;o.clearRect(0,0,out.width,out.height);o.drawImage(src,0,0,out.width,out.height);
 }
-function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white mask */
+function logoMask(size){ /* the arcane logo (docs/logo/arcane-logo.svg) as a white mask */
   const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
   g.scale(size/276,size/276);g.translate(-230,-230);g.strokeStyle=g.fillStyle='#fff';g.lineCap=g.lineJoin='round';
   g.lineWidth=22;g.beginPath();g.arc(368,357,53,0,7);g.stroke();g.clearRect(361.5,390,13,40);
@@ -107,7 +107,7 @@ function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white m
 function paint(mask,fill){const c=document.createElement('canvas');c.width=mask.width;c.height=mask.height;const g=c.getContext('2d');g.drawImage(mask,0,0);g.globalCompositeOperation='source-in';g.fillStyle=fill(g,c.width);g.fillRect(0,0,c.width,c.height);return c}
 function cover(g,img,w,h){const s=Math.max(w/img.width,h/img.height);g.drawImage(img,(w-img.width*s)/2,(h-img.height*s)/2,img.width*s,img.height*s)}
 
-/* ---- default kumi picture: the jiro logo, half dark red half black, tangled in cables ---- */
+/* ---- default kumi picture: the arcane logo, half dark red half black, tangled in cables ---- */
 const PX=2,W=840/PX,H=900/PX,PAL=['#d4d4cb','#b9b9ae','#f3f2ec','#7a1f1f','#4e1414','#161616'];
 const pic=document.getElementById('pic');
 function cable(g,pts,w,c){g.strokeStyle=c;g.lineWidth=w;g.lineCap='round';g.beginPath();g.moveTo(pts[0],pts[1]);for(let i=2;i<pts.length;i+=6)g.bezierCurveTo(...pts.slice(i,i+6));g.stroke()}
@@ -148,12 +148,12 @@ addEventListener('resize',fit);fit();
 
 /* ---- menu ---- */
 const E=[
- ['jiro','kiro 0.1 · jiro-boot: loading /boot/kiro …\nkiro: memory 8192 MiB, 4 cpus\nkiro: starting jiro'],
- ['jiro (text mode)','kiro 0.1 · jiro-boot: loading /boot/kiro, text console …\nkiro: starting jsh on tty1'],
- ['jiro (safe mode)','kiro 0.1 · jiro-boot: safe mode, no drivers beyond the basics …\nkiro: starting jiro (safe)'],
- ['jiro, previous kernel','kiro 0.0.9 · jiro-boot: loading /boot/kiro.old …\nkiro: starting jiro'],
- ['check the disk','jiro-boot: checking disk0 …\n  journal  ok\n  files    ok  (14 210 checked)\n  clean'],
- ['UEFI firmware settings','jiro-boot: restarting into firmware settings …']
+ ['arcane','jinxed 0.1 · arcane-boot: loading /boot/jinxed …\njinxed: memory 8192 MiB, 4 cpus\njinxed: starting arcane'],
+ ['arcane (text mode)','jinxed 0.1 · arcane-boot: loading /boot/jinxed, text console …\njinxed: starting jsh on tty1'],
+ ['arcane (safe mode)','jinxed 0.1 · arcane-boot: safe mode, no drivers beyond the basics …\njinxed: starting arcane (safe)'],
+ ['arcane, previous kernel','jinxed 0.0.9 · arcane-boot: loading /boot/jinxed.old …\njinxed: starting arcane'],
+ ['check the disk','arcane-boot: checking disk0 …\n  journal  ok\n  files    ok  (14 210 checked)\n  clean'],
+ ['UEFI firmware settings','arcane-boot: restarting into firmware settings …']
 ];
 let sel=0,left=5,ticking=true,busy=false,text=false;
 const $=id=>document.getElementById(id),list=$('list'),cd=$('cd'),veil=$('veil'),txt=$('txt');
@@ -164,7 +164,7 @@ function render(){
   cd.textContent=cdText();
   /* 80x25 text mode: 25 rows, plain characters, no picture */
   const pad=(s,n=80)=>s.padEnd(n).slice(0,n),R=Array(25).fill(pad(''));const row=(r,html)=>R[r]=html;
-  row(2,'   <span class="w">kumi</span> <span class="g">· jiro-boot 0.1</span>');
+  row(2,'   <span class="w">kumi</span> <span class="g">· arcane-boot 0.1</span>');
   E.forEach((e,i)=>row(5+i,'      '+(i===sel?`<span class="s">${esc(e[0])}</span>`:esc(e[0]))));
   row(13,'      <span class="g">'+cdText()+'</span>');
   row(14,'      <span class="g">↑ ↓ choose · enter boot · picture hidden in text mode</span>');

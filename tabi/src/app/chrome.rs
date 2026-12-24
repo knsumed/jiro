@@ -8,7 +8,7 @@ use alloc::string::String;
 use super::{Browser, Focus, Popup};
 use crate::paint::{text_width, Canvas, Rect};
 
-/// Key codes from the window (kiro's, as jrt passes them on).
+/// Key codes from the window (jinxed's, as jrt passes them on).
 pub mod keys {
     pub const CTRL_C: u32 = 3;
     pub const CTRL_V: u32 = 22;
@@ -110,8 +110,8 @@ pub fn shield_switch() -> Rect {
     Rect::new(SHIELD_W - 12 - 72, 96, 72, 24)
 }
 
-/// The tabi logo (jiro's mark, 40x40), drawn on the start page.
-static LOGO: &[u8] = include_bytes!("../../../kiro/assets/logo-40.a8");
+/// The tabi logo (arcane's mark, 40x40), drawn on the start page.
+static LOGO: &[u8] = include_bytes!("../../../jinxed/assets/logo-40.a8");
 
 fn mask(cv: &mut Canvas, x: i32, y: i32, m: &[u8], c: u32) {
     if m.len() < 4 {
@@ -267,9 +267,9 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
         (false, None) => (String::from("start"), String::new()),
         (false, Some(d)) => match &d.url {
             _ if d.address == "about:start" => (String::from("start"), String::new()),
-            _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { "jiro search" }), d.title.clone()),
+            _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { "arcane search" }), d.title.clone()),
             Some(u) => web_address(u, &d.address),
-            None => (String::from("jiro"), d.address.clone()),
+            None => (String::from("arcane"), d.address.clone()),
         },
     };
     let mut x = l.address.x + 8;

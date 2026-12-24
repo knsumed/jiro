@@ -1,4 +1,4 @@
-# Programs run on jiro: no OS under them, no SSE (kiro keeps only the x87
+# Programs run on arcane: no OS under them, no SSE (jinxed keeps only the x87
 # registers between tasks), code at a fixed address (jrt's link.ld, found
 # through jrt's build script), nothing relocated when loaded.
 [build]

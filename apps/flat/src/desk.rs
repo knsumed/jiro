@@ -13,9 +13,9 @@ use crate::bus::{Ask, Back, Bus, Choice, End, ASKS};
 use crate::repo::FLAT;
 
 /// How often what the user chose is looked for.
-const CHOOSE: &str = "/jiro/system/programs/choose.jx";
+const CHOOSE: &str = "/arcane/system/programs/choose.jx";
 const LOOK_MS: u32 = 100;
-/// The longest link it opens: what kiro gives a program as arguments.
+/// The longest link it opens: what jinxed gives a program as arguments.
 const LINK: usize = 255;
 
 /// A question on the screen: its answer comes in the file named.

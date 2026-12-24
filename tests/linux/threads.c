@@ -1,4 +1,4 @@
-/* Threads on jiro: pthreads, a mutex, a condition variable, join, thread
+/* Threads on arcane: pthreads, a mutex, a condition variable, join, thread
  * ids, and exit from a thread taking the whole program down. MIT. */
 #include <poll.h>
 #include <pthread.h>

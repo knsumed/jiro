@@ -1,0 +1,39 @@
+[package]
+name = "jinxed"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "jinxed"
+path = "src/lib.rs"
+
+[dependencies]
+jx = { path = "../jx" }
+jfs = { path = "../jfs" }
+
+[dev-dependencies]
+jfs = { path = "../jfs", features = ["std"] }
+
+[[bin]]
+name = "jinxed"
+path = "src/main.rs"
+test = false
+bench = false
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+opt-level = 2
+lto = true
+codegen-units = 1
+
+[features]
+panic-test = []
+# jinxed with 8 MiB more, checked at boot (src/big.rs): a test of the loaders.
+big-jinxed = []
+# Every Linux system call on the serial line, as strace would (slow).
+lx-trace = ["lx-sample"]
+# Only the samples of where the running task is (cheap).
+lx-sample = []

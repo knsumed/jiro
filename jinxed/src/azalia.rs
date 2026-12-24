@@ -1,0 +1,281 @@
+//! Intel HD Audio controllers (every PC since 2005; QEMU `-device
+//! intel-hda -device hda-output`): sound out only, 48 000 frames a second,
+//! 16-bit, left and right. The codecs behind it are `jinxed::hda`'s.
+//!
+//! As the AC'97 (`ac97.rs`), the card plays a ring of 32 buffers of 10 ms by
+//! itself and the timer fills the next ones. It never stops: what it played
+//! is made silent, so a late jinxed is heard as silence, not as an echo.
+
+use core::ptr::{read_volatile, write_volatile};
+
+use jinxed::hda::{self, Codec, Outs, FORMAT, STREAM};
+use jinxed::memory::frames::FrameAllocator;
+
+use crate::arch::outb;
+use crate::{mmio, pci};
+
+const BUFFERS: u32 = 32;
+const FRAMES: usize = 480;
+const BUFFER_BYTES: u32 = FRAMES as u32 * 4;
+/// Buffers filled beyond the one that plays.
+const AHEAD: u32 = 4;
+/// Ticks between two looks at the headphone socket.
+const LOOK: u32 = 50;
+
+// Controller registers.
+const CAPS: u64 = 0x00;
+const CONTROL: u64 = 0x08;
+const CODECS: u64 = 0x0E;
+const INTERRUPTS: u64 = 0x20;
+const CORB: u64 = 0x40;
+const RIRB: u64 = 0x50;
+const STREAMS: u64 = 0x80;
+const STREAM_LEN: u64 = 0x20;
+
+// In the page of our tables.
+const LIST_AT: u64 = 0;
+const CORB_AT: u64 = 1024;
+const RIRB_AT: u64 = 2048;
+
+fn delay_us(us: u32) {
+    for _ in 0..us {
+        unsafe { outb(0x80, 0) };
+    }
+}
+
+fn until(us: u32, mut f: impl FnMut() -> bool) -> bool {
+    (0..us).any(|_| f() || {
+        delay_us(1);
+        false
+    })
+}
+
+/// Sends what is at `at` out of the CPU's cache: some controllers read and
+/// write memory without asking it.
+fn flush(at: u64, len: u64) {
+    for line in (at & !63..at + len).step_by(64) {
+        // SAFETY: our own memory, mapped.
+        unsafe { core::arch::asm!("clflush [{}]", in(reg) line, options(nostack, preserves_flags)) };
+    }
+    unsafe { core::arch::asm!("mfence", options(nostack, preserves_flags)) };
+}
+
+/// The controller, and the codec it talks to.
+struct Link {
+    regs: u64,
+    /// Our page of tables, then the buffers.
+    base: u64,
+    codec: u32,
+    /// Entries in the ring of commands, and of answers.
+    corb: u32,
+    rirb: u32,
+}
+
+impl Link {
+    fn r8(&self, at: u64) -> u8 {
+        // SAFETY: a register of the mapped card.
+        unsafe { read_volatile((self.regs + at) as *const u8) }
+    }
+    fn r16(&self, at: u64) -> u16 {
+        unsafe { read_volatile((self.regs + at) as *const u16) }
+    }
+    fn r32(&self, at: u64) -> u32 {
+        unsafe { read_volatile((self.regs + at) as *const u32) }
+    }
+    fn w8(&self, at: u64, v: u8) {
+        unsafe { write_volatile((self.regs + at) as *mut u8, v) }
+    }
+    fn w16(&self, at: u64, v: u16) {
+        unsafe { write_volatile((self.regs + at) as *mut u16, v) }
+    }
+    fn w32(&self, at: u64, v: u32) {
+        unsafe { write_volatile((self.regs + at) as *mut u32, v) }
+    }
+
+    /// Out of reset, with its two rings running. The codecs there are, a
+    /// bit each.
+    fn start(&mut self) -> Option<u16> {
+        self.w32(CONTROL, 0);
+        if !until(10_000, || self.r32(CONTROL) & 1 == 0) {
+            return None;
+        }
+        delay_us(200);
+        self.w32(CONTROL, 1);
+        if !until(10_000, || self.r32(CONTROL) & 1 != 0) {
+            return None;
+        }
+        // The codecs have 521 µs to say they are there.
+        delay_us(2000);
+        self.w32(INTERRUPTS, 0);
+        self.corb = self.ring(CORB, self.base + CORB_AT);
+        self.rirb = self.ring(RIRB, self.base + RIRB_AT);
+        self.w16(CORB + 8, 0);
+        // The read pointer to 0: some say it is done, some never do.
+        self.w16(CORB + 10, 0x8000);
+        until(1000, || self.r16(CORB + 10) & 0x8000 != 0);
+        self.w16(CORB + 10, 0);
+        until(1000, || self.r16(CORB + 10) & 0x8000 == 0);
+        self.w16(RIRB + 8, 0x8000);
+        self.w16(RIRB + 10, 1);
+        self.w8(CORB + 12, 2);
+        // Bit 0 too, though no interrupt comes: QEMU goes on to the next
+        // command only once the answer's mark is taken away.
+        self.w8(RIRB + 12, 3);
+        Some(self.r16(CODECS) & 0x7FFF)
+    }
+
+    /// Stops the ring at `at`, puts it in memory at `mem`; its entries.
+    fn ring(&self, at: u64, mem: u64) -> u32 {
+        self.w8(at + 12, 0);
+        until(1000, || self.r8(at + 12) & 2 == 0);
+        self.w32(at, mem as u32);
+        self.w32(at + 4, (mem >> 32) as u32);
+        let size = self.r8(at + 14);
+        let (code, entries) = match size >> 4 {
+            c if c & 4 != 0 => (2, 256),
+            c if c & 2 != 0 => (1, 16),
+            c if c & 1 != 0 => (0, 2),
+            _ => (size & 3, 256),
+        };
+        self.w8(at + 14, size & !3 | code);
+        entries
+    }
+}
+
+impl Codec for Link {
+    fn ask(&mut self, node: u8, verb: u32) -> Option<u32> {
+        let had = self.r16(RIRB + 8) as u32 % self.rirb;
+        let at = (self.r16(CORB + 8) as u32 + 1) % self.corb;
+        let slot = self.base + CORB_AT + at as u64 * 4;
+        // SAFETY: an entry of our ring.
+        unsafe { write_volatile(slot as *mut u32, self.codec << 28 | (node as u32) << 20 | verb & 0xF_FFFF) };
+        flush(slot, 4);
+        self.w16(CORB + 8, at as u16);
+        if !until(2000, || self.r16(RIRB + 8) as u32 % self.rirb != had) {
+            return None;
+        }
+        let slot = self.base + RIRB_AT + ((had + 1) % self.rirb) as u64 * 8;
+        flush(slot, 8);
+        let answer = unsafe { read_volatile(slot as *const u32) };
+        self.w8(RIRB + 13, 0b101);
+        Some(answer)
+    }
+}
+
+pub struct Azalia {
+    link: Link,
+    /// Registers of the stream that plays.
+    stream: u64,
+    /// The next buffer to fill, and the next to make silent.
+    next: u32,
+    played: u32,
+    outs: Outs,
+    /// Ticks to the next look at the sockets; None once the codec was
+    /// silent.
+    look: Option<u32>,
+}
+
+impl Azalia {
+    /// The first controller with something to listen to behind it: a PC
+    /// often has another one, for its screens.
+    pub fn init(frames: &mut FrameAllocator) -> Option<Azalia> {
+        // A page of tables, then the buffers.
+        let mut base = None;
+        for dev in pci::devices().filter(|d| matches!(d.class(), (4, 3, _))) {
+            let Some(phys) = dev.memory_bar(0) else { continue };
+            let at = match base {
+                Some(at) => at,
+                None => *base.insert(frames.alloc_contiguous(16)?),
+            };
+            let Some(regs) = mmio::map(frames, phys, 0x1000) else { continue };
+            // SAFETY: the frames just taken; no card uses them yet.
+            unsafe { core::ptr::write_bytes(at as *mut u8, 0, 16 * 4096) };
+            dev.enable_memory_and_dma();
+            let mut link = Link { regs, base: at, codec: 0, corb: 256, rirb: 256 };
+            if let Some(codecs) = link.start() {
+                for codec in (0..15).filter(|c| codecs & 1 << c != 0) {
+                    link.codec = codec;
+                    if let Some(outs) = hda::set_up(&mut link) {
+                        return Azalia::play(link, outs);
+                    }
+                }
+            }
+            // It must not read our memory any more.
+            link.w32(CONTROL, 0);
+            until(10_000, || link.r32(CONTROL) & 1 == 0);
+        }
+        None
+    }
+
+    /// Starts the first output stream: silence, until `tick`.
+    fn play(link: Link, outs: Outs) -> Option<Azalia> {
+        let caps = link.r16(CAPS) as u64;
+        if caps >> 12 == 0 {
+            return None;
+        }
+        let stream = STREAMS + (caps >> 8 & 0xF) * STREAM_LEN;
+        link.w8(stream, 0);
+        until(1000, || link.r8(stream) & 2 == 0);
+        link.w8(stream, 1);
+        until(1000, || link.r8(stream) & 1 != 0);
+        link.w8(stream, 0);
+        if !until(1000, || link.r8(stream) & 1 == 0) {
+            return None;
+        }
+        let list = link.base + LIST_AT;
+        for i in 0..BUFFERS as u64 {
+            let e = (list + i * 16) as *mut u32;
+            let at = link.base + 4096 + i * BUFFER_BYTES as u64;
+            // SAFETY: an entry of our list.
+            unsafe {
+                *e = at as u32;
+                *e.add(1) = (at >> 32) as u32;
+                *e.add(2) = BUFFER_BYTES;
+                *e.add(3) = 0;
+            }
+        }
+        flush(link.base, 16 * 4096);
+        link.w32(stream + 0x18, list as u32);
+        link.w32(stream + 0x1C, (list >> 32) as u32);
+        link.w32(stream + 0x08, BUFFERS * BUFFER_BYTES);
+        link.w16(stream + 0x0C, BUFFERS as u16 - 1);
+        link.w16(stream + 0x12, FORMAT);
+        link.w8(stream + 2, STREAM << 4);
+        link.w8(stream, 2);
+        Some(Azalia { link, stream, next: 1, played: 0, outs, look: Some(LOOK) })
+    }
+
+    fn buffer(&self, i: u32) -> &'static mut [i16] {
+        let at = self.link.base + 4096 + (i * BUFFER_BYTES) as u64;
+        // SAFETY: one of our buffers, which the card does not play now.
+        unsafe { core::slice::from_raw_parts_mut(at as *mut i16, FRAMES * 2) }
+    }
+
+    fn sent(&self, i: u32) {
+        flush(self.link.base + 4096 + (i * BUFFER_BYTES) as u64, BUFFER_BYTES as u64);
+    }
+
+    /// Called on every timer tick: silence behind what plays, `mix` before.
+    pub fn tick(&mut self, mut mix: impl FnMut(&mut [i16])) {
+        let now = self.link.r32(self.stream + 4) / BUFFER_BYTES % BUFFERS;
+        while self.played != now {
+            self.buffer(self.played).fill(0);
+            self.sent(self.played);
+            self.played = (self.played + 1) % BUFFERS;
+        }
+        // Behind the card: from the next one on.
+        if (self.next + BUFFERS - now) % BUFFERS > AHEAD + 1 || self.next == now {
+            self.next = (now + 1) % BUFFERS;
+        }
+        while (self.next + BUFFERS - now) % BUFFERS <= AHEAD {
+            mix(self.buffer(self.next));
+            self.sent(self.next);
+            self.next = (self.next + 1) % BUFFERS;
+        }
+        self.look = match self.look {
+            Some(0) => self.outs.follow(&mut self.link).map(|()| LOOK),
+            Some(n) => Some(n - 1),
+            None => None,
+        };
+    }
+}

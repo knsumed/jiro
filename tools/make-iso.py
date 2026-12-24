@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Builds build/jiro.iso, with nothing but Python.
+"""Builds build/arcane.iso, with nothing but Python.
 
 The ISO holds an EFI system image (FAT16, 32 MiB or more) with EFI/BOOT/BOOTX64.EFI,
-JIRO/KIRO.BIN and JIRO/DISK.IMG. Three ways lead to it:
+ARCANE/JINXED.BIN and ARCANE/DISK.IMG. Three ways lead to it:
   - El Torito: a CD, or Ventoy, gives the firmware the image as a volume;
   - ISO 9660: the same three files are in the CD's own tree (their extents
     point into the image, so nothing is stored twice), for firmware or
@@ -11,7 +11,7 @@ JIRO/KIRO.BIN and JIRO/DISK.IMG. Three ways lead to it:
     to a USB stick boots too.
 UEFI only: there is no BIOS boot code on the ISO.
 
-    tools/make-iso.py OUT.iso BOOTX64.EFI KIRO.BIN DISK.IMG
+    tools/make-iso.py OUT.iso BOOTX64.EFI JINXED.BIN DISK.IMG
 """
 import struct
 import sys
@@ -107,8 +107,8 @@ class Fat:
         boot[0:3] = b"\xEB\x3C\x90"
         boot[3:62] = struct.pack(
             "<8sHBHBHHBHHHII B B B I 11s 8s",
-            b"JIRO    ", SECTOR, CLUSTER, RESERVED, 2, ROOT_ENTRIES, self.sectors if self.sectors < 65536 else 0, 0xF8,
-            self.fat_size, 32, 64, 0, self.sectors if self.sectors >= 65536 else 0, 0x80, 0, 0x29, 0x4A49524F, b"JIRO       ", b"FAT16   ")
+            b"ARCANE  ", SECTOR, CLUSTER, RESERVED, 2, ROOT_ENTRIES, self.sectors if self.sectors < 65536 else 0, 0xF8,
+            self.fat_size, 32, 64, 0, self.sectors if self.sectors >= 65536 else 0, 0x80, 0, 0x29, 0x4A49524F, b"ARCANE     ", b"FAT16   ")
         boot[510:512] = b"\x55\xAA"
         self.img[0:SECTOR] = boot
         fat = struct.pack("<%dH" % len(self.fat), *self.fat)
@@ -176,19 +176,19 @@ def record(name, lba, size, folder):
     return bytes([len(r)]) + r[1:]
 
 
-def iso(out, efi, kiro, disk):
-    fat = Fat([len(efi), len(kiro), len(disk)])
+def iso(out, efi, jinxed, disk):
+    fat = Fat([len(efi), len(jinxed), len(disk)])
     fat.add("EFI/BOOT/BOOTX64.EFI", efi)
-    fat.add("JIRO/KIRO.BIN", kiro)
-    fat.add("JIRO/DISK.IMG", disk)
+    fat.add("ARCANE/JINXED.BIN", jinxed)
+    fat.add("ARCANE/DISK.IMG", disk)
     image = fat.build()
-    for path, data in [("EFI/BOOT/BOOTX64.EFI", efi), ("JIRO/KIRO.BIN", kiro), ("JIRO/DISK.IMG", disk)]:
+    for path, data in [("EFI/BOOT/BOOTX64.EFI", efi), ("ARCANE/JINXED.BIN", jinxed), ("ARCANE/DISK.IMG", disk)]:
         if read_fat(image, path) != data:
             sys.exit("make-iso: %s reads back wrong from the EFI image" % path)
 
     # Sectors: 16 PVD, 17 El Torito, 18 end, 19-20 path tables, 21 root,
-    # 22 EFI, 23 EFI/BOOT, 24 JIRO, 25 boot catalog, 26.. the EFI image.
-    PVD, BR, TERM, PATH_L, PATH_M, ROOT, D_EFI, D_BOOT, D_JIRO, CAT, IMG = range(16, 27)
+    # 22 EFI, 23 EFI/BOOT, 24 ARCANE, 25 boot catalog, 26.. the EFI image.
+    PVD, BR, TERM, PATH_L, PATH_M, ROOT, D_EFI, D_BOOT, D_ARCANE, CAT, IMG = range(16, 27)
     img_sectors = len(image) // CD
     total = IMG + img_sectors
 
@@ -199,18 +199,18 @@ def iso(out, efi, kiro, disk):
     folders = {
         ROOT: [record(b"\x00", ROOT, CD, True), record(b"\x01", ROOT, CD, True),
                record(b"BOOT.CAT;1", CAT, CD, False), record(b"EFI", D_EFI, CD, True),
-               record(b"EFI.IMG;1", IMG, len(image), False), record(b"JIRO", D_JIRO, CD, True)],
+               record(b"EFI.IMG;1", IMG, len(image), False), record(b"ARCANE", D_ARCANE, CD, True)],
         D_EFI: [record(b"\x00", D_EFI, CD, True), record(b"\x01", ROOT, CD, True),
                 record(b"BOOT", D_BOOT, CD, True)],
         D_BOOT: [record(b"\x00", D_BOOT, CD, True), record(b"\x01", D_EFI, CD, True),
                  record(b"BOOTX64.EFI;1", *in_image(efi), False)],
-        D_JIRO: [record(b"\x00", D_JIRO, CD, True), record(b"\x01", ROOT, CD, True),
-                 record(b"DISK.IMG;1", *in_image(disk), False), record(b"KIRO.BIN;1", *in_image(kiro), False)],
+        D_ARCANE: [record(b"\x00", D_ARCANE, CD, True), record(b"\x01", ROOT, CD, True),
+                 record(b"DISK.IMG;1", *in_image(disk), False), record(b"JINXED.BIN;1", *in_image(jinxed), False)],
     }
 
     def path_table(big):
         f = ">" if big else "<"
-        rows = [(b"\x00", ROOT, 1), (b"EFI", D_EFI, 1), (b"JIRO", D_JIRO, 1), (b"BOOT", D_BOOT, 2)]
+        rows = [(b"\x00", ROOT, 1), (b"EFI", D_EFI, 1), (b"ARCANE", D_ARCANE, 1), (b"BOOT", D_BOOT, 2)]
         t = b""
         for name, lba, parent in rows:
             t += bytes([len(name), 0]) + struct.pack(f + "IH", lba, parent) + name + (b"\x00" if len(name) % 2 else b"")
@@ -228,8 +228,8 @@ def iso(out, efi, kiro, disk):
 
     pvd = bytearray(CD)
     pvd[0:7] = b"\x01CD001\x01"
-    pvd[8:40] = b"JIRO".ljust(32)
-    pvd[40:72] = b"JIRO".ljust(32)
+    pvd[8:40] = b"ARCANE".ljust(32)
+    pvd[40:72] = b"ARCANE".ljust(32)
     pvd[80:88] = both32(total)
     pvd[120:124] = both16(1)
     pvd[124:128] = both16(1)
@@ -240,7 +240,7 @@ def iso(out, efi, kiro, disk):
     pvd[156:190] = record(b"\x00", ROOT, CD, True)
     for at, n in [(190, 128), (318, 128), (446, 128), (574, 128), (702, 37), (739, 37), (776, 37)]:
         pvd[at:at + n] = b" " * n
-    pvd[574:574 + 7] = b"JIRO.ISO"[:7]
+    pvd[574:574 + 7] = b"ARCANE.ISO"[:7]
     for at in (813, 830):
         pvd[at:at + 17] = DATE17
     for at in (847, 864):
@@ -268,7 +268,7 @@ def iso(out, efi, kiro, disk):
     # "to the end of the CD" (UEFI specification, 13.3.2.1).
     val = bytearray(32)
     val[0], val[1] = 1, 0xEF
-    val[4:28] = b"JIRO".ljust(24, b"\x00")
+    val[4:28] = b"ARCANE".ljust(24, b"\x00")
     val[30:32] = b"\x55\xAA"
     s = sum(struct.unpack("<16H", bytes(val))) & 0xFFFF
     val[28:30] = struct.pack("<H", (-s) & 0xFFFF)
@@ -278,7 +278,7 @@ def iso(out, efi, kiro, disk):
     out_b[IMG * CD:IMG * CD + len(image)] = image
 
     # Read the ISO 9660 tree back.
-    for folder, name, data in [(D_BOOT, b"BOOTX64.EFI;1", efi), (D_JIRO, b"KIRO.BIN;1", kiro), (D_JIRO, b"DISK.IMG;1", disk)]:
+    for folder, name, data in [(D_BOOT, b"BOOTX64.EFI;1", efi), (D_ARCANE, b"JINXED.BIN;1", jinxed), (D_ARCANE, b"DISK.IMG;1", disk)]:
         blob = out_b[folder * CD:(folder + 1) * CD]
         i = 0
         found = None

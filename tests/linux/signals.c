@@ -125,7 +125,7 @@ static void once(void) {
     ud2();
 }
 
-// Linux's user code and stack segments (kiro keeps the program's own,
+// Linux's user code and stack segments (jinxed keeps the program's own,
 // whatever the frame says).
 #define CSGSFS (0x33ULL | 0x2bULL << 48)
 
