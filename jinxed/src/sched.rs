@@ -784,11 +784,19 @@ pub fn list(out: &mut impl Write) {
     }
 }
 
+/// Tasks there can be, jsh too.
+pub fn most() -> usize {
+    table().most
+}
+
 /// Takes every task's kernel stack, then starts the clock. Call once,
 /// after `process::init`, the IDT and the PIC.
 pub fn init() {
     // All now: later the never-used memory they need may all be handed out.
-    for s in slots().iter_mut().skip(1) {
+    // An eighth of the memory at most, or a PC with little has none left.
+    let most = (process::frames().total_count() / (8 * KSTACK_PAGES)).clamp(64, MAX_TASKS as u64) as usize;
+    table().most = most;
+    for s in slots()[1..most].iter_mut() {
         s.kstack = process::frames().alloc_contiguous(KSTACK_PAGES).expect("no memory for task stacks");
         // The identity map is every space's (PDPT[0]): one change for all.
         let mut tables = jinxed::memory::paging::PageTables::from_root(arch::cr3());

@@ -161,6 +161,8 @@ pub enum WaitNow {
 
 pub struct Table {
     tasks: [Task; MAX_TASKS],
+    /// Slots from here on stay free: the PC has no memory for their stacks.
+    pub most: usize,
     next_id: u32,
     /// Tasks that waited and can go on, and did not run since.
     woken: Slots,
@@ -187,7 +189,7 @@ impl Table {
         tasks[JSH].name[1] = b's';
         tasks[JSH].name[2] = b'h';
         tasks[JSH].name_len = 3;
-        Table { tasks, next_id: INIT + 1, woken: Slots::EMPTY, last: JSH, early: false, owed: false }
+        Table { tasks, most: MAX_TASKS, next_id: INIT + 1, woken: Slots::EMPTY, last: JSH, early: false, owed: false }
     }
 
     pub fn get(&self, slot: usize) -> &Task {
@@ -197,7 +199,7 @@ impl Table {
     /// Takes a free slot for a new task, not yet ready to run (see
     /// `set_ready` and `release`).
     pub fn spawn(&mut self, parent: usize, name: &str, background: bool) -> Option<(usize, u32)> {
-        let slot = (1..MAX_TASKS).find(|&s| self.tasks[s].state == State::Free)?;
+        let slot = (1..self.most).find(|&s| self.tasks[s].state == State::Free)?;
         let id = self.next_id;
         self.next_id += 1;
         let n = name.len().min(NAME_MAX);
@@ -787,6 +789,13 @@ mod tests {
         let (p, _) = ready(&mut t, JSH, "p", false);
         t.set_name(p, "sh");
         assert_eq!(t.get(p).name(), "sh");
+    }
+
+    #[test]
+    fn no_more_than_the_memory_allows() {
+        let mut t = Table::new();
+        t.most = 3;
+        assert_eq!([0; 3].map(|_| t.spawn(JSH, "p", true).map(|s| s.0)), [Some(1), Some(2), None]);
     }
 
     #[test]

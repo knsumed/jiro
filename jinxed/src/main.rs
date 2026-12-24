@@ -355,7 +355,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         },
         user,
     });
-    let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", jinxed::tasks::MAX_TASKS - 1);
+    let _ = writeln!(log, "tasks: on ({} at once, 10 ms turns)", sched::most() - 1);
     let layout = jinxed::keymap::current();
     let label = jinxed::keymap::LAYOUTS.iter().find(|l| l.0 == layout).map_or("?", |l| l.2);
     let _ = writeln!(log, "keyboard: on ({})", label);

@@ -278,7 +278,7 @@ serial_has normal "programs: on"
 serial_has normal "disk: $(disk_mib) MiB, $(disk_files) files"
 serial_has normal "hajime: no service started at boot"
 serial_has normal "sound: no sound card"
-serial_has normal "tasks: on (255 at once, 10 ms turns)"
+serial_has normal " at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 serial_has normal "screen: text 80x25"
 if grep -q "jinxed panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
