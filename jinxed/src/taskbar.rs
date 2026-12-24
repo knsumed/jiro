@@ -10,13 +10,14 @@
 //! visibility always
 //! launchers left
 //! widgets label clock
-//! pinned jyu files paint edit browser settings
+//! pinned jyu files paint edit browser settings org.gnome.Calculator
 //! corners square
 //! ```
 
 use crate::appearance::glass;
 use crate::desktop::{Item, APPS, TITLE_MAX};
 use crate::gfx::Rect;
+use crate::launchers;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -25,8 +26,9 @@ pub const PATH: &str = "/arcane/system/taskbar.txt";
 pub const MIN_SIZE: i32 = 32;
 pub const MAX_SIZE: i32 = 64;
 pub const DEFAULT_SIZE: i32 = 36;
-pub const MAX_PINNED: usize = APPS.len();
-pub const FILE_MAX: usize = 256;
+pub const MAX_PINNED: usize = 12;
+/// Room for `MAX_PINNED` launchers with the longest names.
+pub const FILE_MAX: usize = 256 + MAX_PINNED * (launchers::ID_MAX + 1);
 
 /// A launcher's length along the taskbar, and the gap between two.
 pub const LAUNCHER: i32 = 36;
@@ -102,7 +104,11 @@ impl Default for Config {
 
 /// The name of an app in the file and in the menu, if it is one.
 pub fn app_name(item: Item) -> Option<&'static str> {
-    APPS.iter().find(|a| a.0 == item).map(|a| a.1)
+    match item {
+        Item::Store => Some("store"),
+        Item::Listed(l) => launchers::name(l),
+        _ => APPS.iter().find(|a| a.0 == item).map(|a| a.1),
+    }
 }
 
 /// An app's name in the file: the menu's, but tabi is "browser", as it
@@ -110,12 +116,14 @@ pub fn app_name(item: Item) -> Option<&'static str> {
 fn file_name(item: Item) -> &'static str {
     match item {
         Item::Browser => "browser",
+        Item::Listed(l) => launchers::id(l).unwrap_or(""),
         _ => app_name(item).unwrap_or(""),
     }
 }
 
 fn app_named(name: &str) -> Option<Item> {
-    APPS.iter().map(|a| a.0).find(|&item| file_name(item) == name || app_name(item) == Some(name))
+    let own = APPS.iter().map(|a| a.0).chain([Item::Store]);
+    own.into_iter().find(|&item| file_name(item) == name || app_name(item) == Some(name)).or_else(|| launchers::find(name).map(Item::Listed))
 }
 
 impl Config {
@@ -130,8 +138,12 @@ impl Config {
             clock: true,
             show_desktop: false,
             rounded: false,
-            pinned: [Item::Jyu, Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings],
-            count: MAX_PINNED,
+            pinned: {
+                let mut p = [Item::Jyu; MAX_PINNED];
+                (p[1], p[2], p[3], p[4], p[5]) = (Item::Files, Item::Paint, Item::Edit, Item::Browser, Item::Settings);
+                p
+            },
+            count: 6,
         }
     }
 

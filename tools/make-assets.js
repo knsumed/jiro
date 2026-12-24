@@ -23,6 +23,7 @@ const P20 = {
   browser: '<circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2 2.2 3 4.7 3 7.5s-1 5.3-3 7.5c-2-2.2-3-4.7-3-7.5s1-5.3 3-7.5z"/>',
   settings: '<path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><rect x="11" y="4" width="4" height="4"/><rect x="5" y="12" width="4" height="4"/>',
   app: '<rect x="2" y="3.5" width="16" height="13"/><path d="M2 7.5h16"/>',
+  store: '<path d="M3.5 7h13v10h-13z"/><path d="M7 10V6a3 3 0 0 1 6 0v4"/>',
   paint: '<path d="M3 17c2.5 0 4-1 4-3.2L15.5 5.3l-1.8-1.8L5.2 12C3 12 3 14.5 3 17z"/><path d="M12.5 4.7l2.8 2.8"/>',
 };
 

@@ -46,6 +46,7 @@ pub struct Assets {
     pub font: Font<'static>,
     /// files, jyu, paint, edit, browser, settings (the order of `APPS`).
     pub menu: [Mask<'static>; 6],
+    pub store: Mask<'static>,
     /// jyu, paint, app (the order of `Kind`).
     pub bar: [Mask<'static>; 3],
     pub logo_24: Mask<'static>,
@@ -91,6 +92,7 @@ impl Assets {
                 asset!("menu-browser"),
                 asset!("menu-settings"),
             ],
+            store: asset!("menu-store"),
             bar: [asset!("bar-jyu"), asset!("bar-paint"), asset!("bar-app")],
             logo_24: asset!("logo-24"),
             logo_40: asset!("logo-40"),
@@ -308,6 +310,27 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     c.fill(w.content(), BLACK);
 }
 
+/// `item`'s icon in the middle of `r`: arcane's own in `colour`, a listed
+/// program's in its colours; on glass, `size` wide.
+fn app_icon(c: &mut Canvas, a: &Assets, item: Item, r: Rect, colour: Color, size: i32) {
+    let square = |n: i32| Rect::new(r.x + (r.w - n) / 2, r.y + (r.h - n) / 2, n, n);
+    let listed = if let Item::Listed(l) = item { launchers::icon(l) } else { None };
+    if let Some(px) = listed {
+        crate::glass::icon(c, px, launchers::ICON, square(if a.glass().is_some() { size } else { 24 }));
+        return;
+    }
+    if let Some(k) = a.glass() {
+        let r = square(size);
+        k.icons[liquid::icon_of(item)].draw(c, r.x, r.y, size);
+        return;
+    }
+    let m = match item {
+        Item::Store => &a.store,
+        _ => APPS.iter().position(|p| p.0 == item).map_or(&a.bar[2], |i| &a.menu[i]),
+    };
+    c.mask(r.x + (r.w - m.w as i32) / 2, r.y + (r.h - m.h as i32) / 2, m, colour, 255);
+}
+
 fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     let hover = d.hover;
     let menu = d.menu();
@@ -355,6 +378,34 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         c.text(r.right() - 40 - font.width(note), r.y + 8, note, dim, &font);
         if d.bar.is_pinned(*item) {
             pin_mark(c, r.right() - 24, r.y + 10, grey);
+        }
+    }
+    // What is installed, beside them.
+    let first = menu.listed_row(0);
+    c.text(first.x + 16, first.y - LABEL_H + 2, "installed", grey, &font);
+    for x in (first.x..m.right()).step_by(LIST_W as usize) {
+        let r = Rect::new(x - 1, hy + MENU_HEADER_H, 1, menu.footer().y - hy - MENU_HEADER_H);
+        match glass {
+            Some(_) => liquid::line(c, r),
+            None => c.fill(r, DARK_LINE),
+        }
+    }
+    for (i, item) in (0..).map_while(|i| Some((i, listed(i)?))) {
+        let r = menu.listed_row(i);
+        if r.is_empty() {
+            break;
+        }
+        let on = hover == Some(Row::Listed(i));
+        if on {
+            lit(c, r);
+        }
+        app_icon(c, a, item, Rect::new(r.x + 12, r.y, 26, r.h), dim, 24);
+        let clip = c.clip();
+        c.set_clip(clip.intersect(Rect::new(r.x, r.y, r.w - 28, r.h)));
+        c.text(r.x + 46, r.y + 8, task_name(item), if on { TEXT_BRIGHT } else { TEXT }, &font);
+        c.set_clip(clip);
+        if d.bar.is_pinned(item) {
+            pin_mark(c, r.right() - 20, r.y + 10, grey);
         }
     }
     // Places.

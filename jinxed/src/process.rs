@@ -597,7 +597,10 @@ pub fn launch(path: &str, args: &str) -> Option<u32> {
     if !program.set_args(args) {
         return None;
     }
-    sched::launch(&program, &home).ok()
+    let id = sched::launch(&program, &home).ok()?;
+    jinxed::launchers::started(path, args, id);
+    ui::launched(id);
+    Some(id)
 }
 
 /// `sound(b, n)`: queues all of it, waiting while the stream is full.
@@ -827,6 +830,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             _ => FAIL,
         },
         SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
+        SYS_ALONE if a1 != 0 => user_path(s, a1).is_some_and(|p| !crate::lx::in_use(p.as_str())) as u64,
         SYS_ALONE => sched::alone() as u64,
         SYS_RESIZE => if ui::resize_window(sched::current_id(), a1, a2) { 0 } else { FAIL },
         SYS_FULL_PATH => match (user_path(s, a1), user_bytes(s, a2)) {

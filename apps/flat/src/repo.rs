@@ -21,11 +21,14 @@ use jinxed::image::inflate;
 use jinxed::sha256::{digest, Sha256};
 
 use crate::gv::Value;
+use crate::menu;
 use crate::pgp::{self, Key};
+use crate::run::{locales, version};
+use crate::wants;
 use crate::xz;
 
 pub const FLAT: &str = "/arcane/flat";
-const DAMAGED: &str = "the repository sent something damaged";
+pub const DAMAGED: &str = "the repository sent something damaged";
 /// The most one download may take, or give once unpacked.
 /// shortcut: a file is held in memory whole, packed and unpacked; past
 /// this, unpack it straight to the disk.
@@ -52,6 +55,12 @@ pub trait Host {
     fn make_link(&mut self, path: &str, to: &str) -> Result<(), i64>;
     fn delete(&mut self, path: &str) -> Result<(), i64>;
     fn say(&mut self, line: &str);
+    /// `got` of about `size` bytes are there; more comes now.
+    fn at(&mut self, _got: u64, _size: u64) {}
+    /// No application that runs sees anything of `folder`.
+    fn unused(&mut self, _folder: &str) -> bool {
+        true
+    }
 }
 
 /// What a `.flatpakrepo` file says: the address and the keys.
@@ -64,8 +73,19 @@ pub fn remote(text: &str) -> Option<(&str, Vec<Key>)> {
     (!keys.is_empty()).then_some((value("Url=")?, keys))
 }
 
-fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn unhex(s: &str) -> Option<Hash> {
+    let mut out = [0; 32];
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(out)
 }
 
 fn hash(v: Option<Value>) -> Done<Hash> {
@@ -102,7 +122,7 @@ pub fn folder(name: &str) -> Option<String> {
 }
 
 /// True for a name that is one name of a path too.
-fn valid(id: &str) -> bool {
+pub fn valid(id: &str) -> bool {
     !id.starts_with('.') && !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
@@ -112,7 +132,7 @@ pub fn runtime_of(metadata: &str) -> Option<String> {
 }
 
 /// The summary of what the repository has for x86_64, its signature checked.
-fn summary(host: &mut dyn Host, keys: &[Key]) -> Done<Vec<u8>> {
+pub fn summary(host: &mut dyn Host, keys: &[Key]) -> Done<Vec<u8>> {
     const NONE: &str = "the repository has no signed summary";
     // Changed between the two downloads, they do not match.
     for _ in 0..3 {
@@ -147,14 +167,24 @@ fn inflated(b: &[u8], size: usize) -> Option<Vec<u8>> {
     (inflate::deflate(b.iter().copied(), &mut out) == Ok(size)).then_some(out)
 }
 
+/// The commit the summary has under a name.
+pub fn commit(summary: &[u8], name: &str) -> Option<Hash> {
+    hash(refs(summary).find(|(n, _)| *n == name)?.1.at(1)).ok()
+}
+
+/// The applications the summary has.
+pub fn applications(summary: &[u8]) -> impl Iterator<Item = &str> {
+    refs(summary).filter_map(|(name, _)| name.strip_prefix("app/")?.strip_suffix("/x86_64/stable"))
+}
+
 /// What the summary has under a name.
-struct Entry<'a> {
-    commit: Hash,
+pub struct Entry<'a> {
+    pub commit: Hash,
     /// When it was made, in seconds since 1970.
-    date: u64,
+    pub date: u64,
     /// Bytes to download, about.
-    size: u64,
-    metadata: &'a str,
+    pub size: u64,
+    pub metadata: &'a str,
 }
 
 fn refs(summary: &[u8]) -> impl Iterator<Item = (&str, Value<'_>)> {
@@ -162,7 +192,7 @@ fn refs(summary: &[u8]) -> impl Iterator<Item = (&str, Value<'_>)> {
     all.into_iter().flat_map(|a| a.iter()).filter_map(|e| Some((e.at(0)?.str()?, e.at(1)?)))
 }
 
-fn entry<'a>(summary: &'a [u8], name: &str) -> Option<Entry<'a>> {
+pub fn entry<'a>(summary: &'a [u8], name: &str) -> Option<Entry<'a>> {
     let v = refs(summary).find(|(n, _)| *n == name)?.1;
     let more = v.at(2)?;
     let data = more.get("xa.data", "(tts)")?;
@@ -175,37 +205,85 @@ pub fn find(host: &mut dyn Host, keys: &[Key], text: &str) -> Done<()> {
     let s = summary(host, keys)?;
     let text = text.to_ascii_lowercase();
     let mut none = true;
-    for (name, _) in refs(&s) {
-        let id = name.strip_prefix("app/").and_then(|n| n.strip_suffix("/x86_64/stable"));
-        if let Some(id) = id.filter(|id| id.to_ascii_lowercase().contains(&text)) {
-            host.say(id);
-            none = false;
-        }
+    for id in applications(&s).filter(|id| id.to_ascii_lowercase().contains(&text)) {
+        host.say(id);
+        none = false;
     }
     if none { Err(format!("no application has '{text}' in its name")) } else { Ok(()) }
 }
 
 /// `install`: an application and its runtime, or their newer versions.
-pub fn install(host: &mut dyn Host, keys: &[Key], id: &str) -> Done<()> {
+/// `shown`: what the user was told it asks for (`wants::mark`); it must be
+/// what it asks for still.
+pub fn install(host: &mut dyn Host, keys: &[Key], id: &str, shown: Option<&str>) -> Done<()> {
     let s = summary(host, keys)?;
+    if let (Some(shown), Some(e)) = (shown, entry(&s, &format!("app/{id}/x86_64/stable"))) {
+        if wants::mark(e.metadata) != shown {
+            return Err(format!("{id} has a new version, which may ask for something else: look at it again"));
+        }
+    }
+    put(host, &s, id).and(prune(host))
+}
+
+/// `update`: every installed application, its runtime and translations. One
+/// that would get more than it had waits for the user to install it again.
+pub fn update(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
+    let s = summary(host, keys)?;
+    let mut failed = 0;
+    for id in folders(host, &format!("{FLAT}/app")) {
+        let Some((_, now)) = version(host, &format!("{FLAT}/app/{id}")) else { continue };
+        let more = entry(&s, &format!("app/{id}/x86_64/stable")).map_or(Vec::new(), |e| wants::more(&now, e.metadata));
+        let done = if more.is_empty() {
+            put(host, &s, &id)
+        } else {
+            Err(format!("its new version also wants to {}: install it again to agree", more.join(", ")))
+        };
+        if let Err(e) = done {
+            host.say(&format!("{id}: {e}"));
+            failed += 1;
+        }
+    }
+    prune(host)?;
+    match failed {
+        0 => Ok(()),
+        1 => Err("one application was not updated".into()),
+        n => Err(format!("{n} applications were not updated")),
+    }
+}
+
+/// Puts in place what the summary has of `id` and all it needs.
+pub(crate) fn put(host: &mut dyn Host, s: &[u8], id: &str) -> Done<()> {
     let name = format!("app/{id}/x86_64/stable");
-    let app = entry(&s, &name).ok_or_else(|| format!("no application is named {id}: try 'run flat find TEXT'"))?;
+    let app = entry(s, &name).ok_or_else(|| format!("no application is named {id}: try 'run flat find TEXT'"))?;
     let runtime = runtime_of(app.metadata).ok_or(DAMAGED)?;
-    let its = entry(&s, &runtime).ok_or_else(|| format!("{id} needs {runtime}, which is not there"))?;
-    for (name, e) in [(&runtime, its), (&name, app)] {
-        let folder = folder(name).ok_or(DAMAGED)?;
-        bring(host, name, &folder, &e)?;
+    let its = entry(s, &runtime).ok_or_else(|| format!("{id} needs {runtime}, which is not there"))?;
+    let both = [(&runtime, its), (&name, app)];
+    for (name, e) in &both {
+        bring(host, name, &folder(name).ok_or(DAMAGED)?, e, None)?;
+    }
+    menu::write(host, id);
+    // arcane speaks English: only another language has something to add.
+    let language = menu::language(host).0;
+    for (name, _) in both.iter().flat_map(|(name, e)| locales(name, e.metadata)).filter(|_| language != "en") {
+        if let (Some(at), Some(e)) = (folder(&name), entry(s, &name)) {
+            // The application is there without it: the next update tries again.
+            if let Err(why) = bring(host, &name, &at, &e, Some(language)) {
+                host.say(&format!("{name}: {why}"));
+            }
+        }
     }
     Ok(())
 }
 
 /// Puts `name` in `folder`, unless it is there; the version before goes
-/// once the new one is whole.
-fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry) -> Done<()> {
+/// once the new one is whole. `language`: only that one's folder of a set
+/// of translations.
+fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry, language: Option<&str>) -> Done<()> {
     let commit = hex(&e.commit);
     let active = format!("{folder}/active");
     if let Some((now, date)) = in_use(host, folder) {
-        if now == commit {
+        let whole = |l| host.list(&format!("{folder}/{}/files/{l}", &commit[..12])).is_some();
+        if now == commit && language.is_none_or(whole) {
             host.say(&format!("{name}: up to date"));
             return clear_old(host, folder, &commit);
         }
@@ -214,12 +292,26 @@ fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry) -> Done<()> {
             return Err(format!("the repository only has a version of {name} older than yours: nothing was changed"));
         }
     }
-    host.say(&format!("{name}: {} MB to download", e.size.div_ceil(1_000_000)));
+    // Its size is that of all the languages.
+    let size = if language.is_some() { 0 } else { e.size };
+    host.say(&match language {
+        Some(l) => format!("{name}: only '{l}'"),
+        None => format!("{name}: {} MB to download", size.div_ceil(1_000_000)),
+    });
     let new = format!("{folder}/{}", &commit[..12]);
+    // The same translations, for another language.
+    if !host.unused(&new) {
+        return Err("an application that runs uses it: close it, then update".into());
+    }
     // What a try that was cut left.
     clear(host, &new)?;
-    let mut b = Bring { host, folder: &new, trees: BTreeMap::new(), files: None, got: 0, size: e.size, said: 0 };
+    let mut b = Bring { language, ..Bring::new(host, &new, size) };
     let done = b.all(&e.commit).and_then(|()| {
+        // What the user was shown comes from the summary, what it gets from
+        // this file.
+        if host.read(&format!("{new}/metadata")).as_deref() != Some(e.metadata.as_bytes()) {
+            return Err(format!("{name} asks for something else than the repository says: it was not installed"));
+        }
         if host.write(&active, format!("{commit} {}", e.date).as_bytes()) { Ok(()) } else { Err("the disk is full".into()) }
     });
     if let Err(e) = done {
@@ -240,8 +332,10 @@ pub fn in_use(host: &mut dyn Host, folder: &str) -> Option<(String, u64)> {
 /// Deletes the versions in `folder` other than `commit`.
 fn clear_old(host: &mut dyn Host, folder: &str, commit: &str) -> Done<()> {
     for old in folders(host, folder) {
-        if old != commit[..12] {
-            clear(host, &format!("{folder}/{old}"))?;
+        let old = format!("{folder}/{old}");
+        // One that runs keeps its files: they go another time.
+        if !old.ends_with(&commit[..12]) && host.unused(&old) {
+            clear(host, &old)?;
         }
     }
     Ok(())
@@ -272,10 +366,21 @@ pub fn folders(host: &mut dyn Host, path: &str) -> Vec<String> {
 }
 
 /// The runtime of an installed application; None if it is not installed.
-fn installed(host: &mut dyn Host, id: &str) -> Option<String> {
-    let (commit, _) = in_use(host, &format!("{FLAT}/app/{id}"))?;
-    let metadata = host.read(&format!("{FLAT}/app/{id}/{}/metadata", &commit[..12]))?;
-    runtime_of(core::str::from_utf8(&metadata).ok()?)
+pub fn installed(host: &mut dyn Host, id: &str) -> Option<String> {
+    runtime_of(&version(host, &format!("{FLAT}/app/{id}"))?.1)
+}
+
+/// The folders of what an installed application needs.
+fn needs(host: &mut dyn Host, id: &str) -> Vec<String> {
+    let Some((_, its)) = version(host, &format!("{FLAT}/app/{id}")) else { return Vec::new() };
+    let mut names: Vec<_> = locales(&format!("app/{id}/x86_64/stable"), &its).into_iter().map(|l| l.0).collect();
+    if let Some(runtime) = runtime_of(&its) {
+        if let Some((_, base)) = folder(&runtime).and_then(|f| version(host, &f)) {
+            names.extend(locales(&runtime, &base).into_iter().map(|l| l.0));
+        }
+        names.push(runtime);
+    }
+    names.iter().filter_map(|n| folder(n)).collect()
 }
 
 pub fn list(host: &mut dyn Host) {
@@ -298,15 +403,25 @@ pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
     if !valid(id) || host.list(&at).is_none() {
         return Err(format!("{id} is not installed"));
     }
+    if !host.unused(&at) {
+        return Err(format!("{id} is running: close it first"));
+    }
+    menu::forget(host, id, &[]);
     forget(host, &at)?;
     host.say(&format!("{id}: removed"));
+    prune(host)
+}
+
+/// Deletes the runtimes and translations no application needs. What one that
+/// runs still uses goes another time.
+fn prune(host: &mut dyn Host) -> Done<()> {
     let apps = folders(host, &format!("{FLAT}/app"));
-    let used: Vec<_> = apps.iter().filter_map(|id| folder(&installed(host, id)?)).collect();
+    let used: Vec<_> = apps.iter().flat_map(|id| needs(host, id)).collect();
     let runtimes = format!("{FLAT}/runtime");
     for name in folders(host, &runtimes) {
         for branch in folders(host, &format!("{runtimes}/{name}")) {
             let at = format!("{runtimes}/{name}/{branch}");
-            if !used.contains(&at) {
+            if !used.contains(&at) && host.unused(&at) {
                 forget(host, &at)?;
                 host.say(&format!("{name} {branch}: removed, nothing needs it"));
             }
@@ -318,24 +433,55 @@ pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
 }
 
 /// One download: a commit's files into `folder`.
-struct Bring<'a> {
+pub struct Bring<'a> {
     host: &'a mut dyn Host,
     folder: &'a str,
     trees: BTreeMap<Hash, Vec<u8>>,
     /// The files not there yet, and where they go; None before the folders
     /// are made.
     files: Option<BTreeMap<Hash, Vec<String>>>,
+    /// Only this folder of `files`, and `metadata`.
+    language: Option<&'a str>,
     got: u64,
     size: u64,
     said: u64,
 }
 
-impl Bring<'_> {
+/// A file as it comes by itself, checked.
+pub struct Loose {
+    link: bool,
+    /// What is in it, or what a link names.
+    pub content: Vec<u8>,
+}
+
+const COMMIT: &str = "(a{sv}aya(say)sstayay)";
+const TREE: &str = "(a(say)a(sayay))";
+
+impl<'a> Bring<'a> {
+    pub fn new(host: &'a mut dyn Host, folder: &'a str, size: u64) -> Bring<'a> {
+        Bring { host, folder, trees: BTreeMap::new(), files: None, language: None, got: 0, size, said: 0 }
+    }
+
+    /// The folder a commit is of.
+    pub fn root(&mut self, commit: &Hash) -> Done<Hash> {
+        hash(Value::new(COMMIT, &self.object(commit, "commit")?).at(6))
+    }
+
+    /// What is in the folder `tree`: its files (`what` 0) or folders (1).
+    pub fn names(&mut self, tree: &Hash, what: usize) -> Done<BTreeMap<String, Hash>> {
+        let tree = self.object(tree, "dirtree")?;
+        let all = Value::new(TREE, &tree).at(what).ok_or(DAMAGED)?;
+        all.iter().map(|e| Ok((e.at(0).and_then(|n| n.str()).ok_or(DAMAGED)?.into(), hash(e.at(1))?))).collect()
+    }
+
+    pub fn child(&mut self, tree: &Hash, what: usize, name: &str) -> Done<Option<Hash>> {
+        Ok(self.names(tree, what)?.remove(name))
+    }
+
     fn all(&mut self, commit: &Hash) -> Done<()> {
-        const COMMIT: &str = "(a{sv}aya(say)sstayay)";
         let delta = delta(commit);
         // A repository may have no delta: each file is then one download.
-        let head = self.get(&format!("{delta}/superblock"))?.unwrap_or_default();
+        let head = if self.language.is_some() { None } else { self.get(&format!("{delta}/superblock"))? }.unwrap_or_default();
         let head = Value::new("(a{sv}tayay(a{sv}aya(say)sstayay)aya(uayttay)a(yaytt))", &head);
         let mut body = head.at(4).map_or(Vec::new(), |c| c.bytes.to_vec());
         if digest(&body) != *commit {
@@ -364,6 +510,7 @@ impl Bring<'_> {
     }
 
     fn get(&mut self, path: &str) -> Done<Option<Vec<u8>>> {
+        self.host.at(self.got, self.size);
         let b = self.host.get(path, MAX)?;
         self.got += b.as_ref().map_or(0, |b| b.len() as u64);
         let part = (self.got * 20).checked_div(self.size).unwrap_or(0).min(20);
@@ -397,7 +544,7 @@ impl Bring<'_> {
                 Some(t) => t.clone(),
                 None => self.object(&hash_, "dirtree")?,
             };
-            let tree = Value::new("(a(say)a(sayay))", &tree);
+            let tree = Value::new(TREE, &tree);
             let mut names = BTreeSet::new();
             let mut path = |v: Value| {
                 let name = v.at(0).and_then(|n| n.str()).filter(|n| one_name(n) && names.insert(String::from(*n))).ok_or(DAMAGED)?;
@@ -408,14 +555,32 @@ impl Bring<'_> {
             if things > MAX_THINGS {
                 return Err("it has too many files".into());
             }
+            let start = self.folder.len() + 1;
+            let language = self.language;
+            let wanted = |path: &str| {
+                let mut parts = path[start..].split('/');
+                language.is_none_or(|l| matches!(parts.next(), Some("files" | "metadata")) && parts.next().is_none_or(|p| p == l))
+            };
             for f in inside.iter() {
-                files.entry(hash(f.at(1))?).or_default().push(path(f)?);
+                let path = path(f)?;
+                if wanted(&path) {
+                    files.entry(hash(f.at(1))?).or_default().push(path);
+                }
             }
             for f in below.iter() {
                 let path = path(f)?;
+                if !wanted(&path) {
+                    continue;
+                }
                 self.folder_at(&path)?;
                 todo.push((hash(f.at(1))?, path));
             }
+        }
+        // There, though the repository may have nothing in it: it was
+        // looked for.
+        if let Some(l) = self.language {
+            self.folder_at(&format!("{}/files", self.folder))?;
+            self.folder_at(&format!("{}/files/{l}", self.folder))?;
         }
         self.trees.clear();
         self.files = Some(files);
@@ -470,9 +635,14 @@ impl Bring<'_> {
         Ok(())
     }
 
+    fn packed(&mut self, hash: &Hash) -> Done<()> {
+        let f = self.loose(hash)?;
+        self.place(hash, f.link, &f.content)
+    }
+
     /// Downloads a file by itself: a header with its size, then its
     /// content, deflated.
-    fn packed(&mut self, hash: &Hash) -> Done<()> {
+    pub fn loose(&mut self, hash: &Hash) -> Done<Loose> {
         let name = hex(hash);
         let b = self.get(&format!("objects/{}/{}.filez", &name[..2], &name[2..]))?.ok_or(DAMAGED)?;
         let n = b.first_chunk().map_or(0, |n| u32::from_be_bytes(*n) as usize);
@@ -487,44 +657,23 @@ impl Bring<'_> {
             return Err(format!("it has a file of {} MB: too large for flat", size / 1_000_000));
         }
         let content = if to.is_empty() { inflated(rest, size as usize).ok_or(DAMAGED)? } else { to.as_bytes().to_vec() };
-        self.file(hash, &head[8..20], xattrs.bytes, &content)
+        Ok(Loose { link: checked(hash, &head[8..20], xattrs.bytes, &content)?, content })
     }
 
-    /// Checks a file, and writes it everywhere it goes. `ids`: its owner,
-    /// group and mode; `content`: what is in it, or what a link names.
+    /// Checks a file, and writes it everywhere it goes.
     fn file(&mut self, hash: &Hash, ids: &[u8], xattrs: &[u8], content: &[u8]) -> Done<()> {
-        let Some(paths) = self.files.as_mut().and_then(|f| f.remove(hash)) else { return Ok(()) };
-        let link = match u32::from_be_bytes(ids[8..12].try_into().unwrap()) & 0o170000 {
-            0o100000 => false,
-            0o120000 => true,
-            _ => return Err(DAMAGED.into()),
-        };
-        let (to, content) = if link { (content, &[][..]) } else { (&[][..], content) };
-        // Its hash is that of a header, (uuuusa(ayay)) after its size, and
-        // the content.
-        let mut head = Vec::from(ids);
-        head.extend_from_slice(&[0; 4]);
-        head.extend_from_slice(to);
-        head.push(0);
-        let end = head.len();
-        head.extend_from_slice(xattrs);
-        let z = match end + xattrs.len() {
-            0..=0xFE => 1,
-            0xFF..=0xFFFD => 2,
-            _ => 4,
-        };
-        head.extend_from_slice(&end.to_le_bytes()[..z]);
-        let mut sha = Sha256::new();
-        sha.update(&(head.len() as u32).to_be_bytes());
-        sha.update(&[0; 4]);
-        sha.update(&head);
-        sha.update(content);
-        if sha.finish() != *hash {
-            return Err(DAMAGED.into());
+        if !self.files.as_ref().is_some_and(|f| f.contains_key(hash)) {
+            return Ok(());
         }
-        for path in paths {
+        let link = checked(hash, ids, xattrs, content)?;
+        self.place(hash, link, content)
+    }
+
+    /// Writes a checked file, or makes a link to `content`.
+    fn place(&mut self, hash: &Hash, link: bool, content: &[u8]) -> Done<()> {
+        for path in self.files.as_mut().and_then(|f| f.remove(hash)).unwrap_or_default() {
             let done = if link {
-                let to = core::str::from_utf8(to).map_err(|_| DAMAGED)?;
+                let to = core::str::from_utf8(content).map_err(|_| DAMAGED)?;
                 self.host.make_link(&path, to)
             } else {
                 let (first, rest) = content.split_at(content.len().min(CHUNK));
@@ -534,6 +683,37 @@ impl Bring<'_> {
         }
         Ok(())
     }
+}
+
+/// Is this the file `hash` names? `ids`: its owner, group and mode;
+/// `content`: what is in it, or what a link names (true: it is one).
+fn checked(hash: &Hash, ids: &[u8], xattrs: &[u8], content: &[u8]) -> Done<bool> {
+    let link = match u32::from_be_bytes(ids[8..12].try_into().unwrap()) & 0o170000 {
+        0o100000 => false,
+        0o120000 => true,
+        _ => return Err(DAMAGED.into()),
+    };
+    let (to, content) = if link { (content, &[][..]) } else { (&[][..], content) };
+    // Its hash is that of a header, (uuuusa(ayay)) after its size, and the
+    // content.
+    let mut head = Vec::from(ids);
+    head.extend_from_slice(&[0; 4]);
+    head.extend_from_slice(to);
+    head.push(0);
+    let end = head.len();
+    head.extend_from_slice(xattrs);
+    let z = match end + xattrs.len() {
+        0..=0xFE => 1,
+        0xFF..=0xFFFD => 2,
+        _ => 4,
+    };
+    head.extend_from_slice(&end.to_le_bytes()[..z]);
+    let mut sha = Sha256::new();
+    sha.update(&(head.len() as u32).to_be_bytes());
+    sha.update(&[0; 4]);
+    sha.update(&head);
+    sha.update(content);
+    if sha.finish() == *hash { Ok(link) } else { Err(DAMAGED.into()) }
 }
 
 /// True for a name that names something in its own folder.

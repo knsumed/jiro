@@ -16,7 +16,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::desktop::draw::{self, Assets, Status, POINTER_H, POINTER_W};
 use jinxed::desktop::{self, event, Action, Desktop, Item, Kind, Owner, Window};
-use jinxed::gfx::{Canvas, Color, Mask, Rect, CELL_H, CELL_W};
+use jinxed::gfx::{over, Canvas, Color, Mask, Rect, CELL_H, CELL_W};
 use jinxed::account::{self, Account};
 use jinxed::clip::Clip;
 use jinxed::jyu::select::{Selection, TEXT_MAX};
@@ -24,6 +24,7 @@ use jinxed::jyu::vt::{Point, Shape};
 use jinxed::keyboard::Key;
 use jinxed::install::{self, Refused, State};
 use jinxed::installer::{self, Installer};
+use jinxed::launchers;
 use jinxed::login::{self, Click, Login};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::PAGE;
@@ -63,6 +64,8 @@ const TABI: &str = "/arcane/system/programs/tabi.jx";
 const FILES: &str = "/arcane/system/programs/files.jx";
 /// The text editor.
 const EDIT: &str = "/arcane/system/programs/edit.jx";
+/// Finds and installs applications.
+const STORE: &str = "/arcane/system/programs/store.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -262,6 +265,7 @@ pub fn init(
         crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
     }
     let mut desktop = Desktop::new();
+    read_launchers();
     // The taskbar as it was left.
     let mut saved = [0u8; jinxed::taskbar::FILE_MAX];
     if let Ok(n) = disk::files().read(jinxed::taskbar::PATH, 0, &mut saved) {
@@ -369,6 +373,13 @@ fn type_for_jsh(ui: &mut Ui, s: &str) {
     sched::wake_key();
 }
 
+/// The user started task `id` from the desktop, or from a program's window.
+pub fn launched(id: u32) {
+    if let Some(ui) = ui() {
+        ui.late_front.launched(id);
+    }
+}
+
 /// jsh started the program at `path` in the background, as task `id`.
 pub fn started(id: u32, path: &str) {
     if let (Some(ui), JIFOX) = (ui(), path) {
@@ -440,6 +451,10 @@ pub fn poll() {
             }
             continue;
         }
+        if p.left && !ui.button {
+            ui.late_front.busy();
+        }
+        ui.button = p.left;
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
         act(ui, action);
         other_buttons(ui, p.buttons() & !1);
@@ -478,6 +493,12 @@ pub fn poll() {
         ui.volume = sound::volume();
         let r = ui.desktop.volume_rect();
         ui.desktop.damage(r);
+    }
+    if launchers::take_changed() {
+        read_launchers();
+        if ui.desktop.listed_changed() {
+            save_taskbar(ui);
+        }
     }
     install_step(ui);
     compositor::poll(now);
@@ -938,13 +959,13 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Open(Item::Settings) => prefs::open(ui, None),
         Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(Item::Edit) => launch(EDIT, ""),
-        Action::TaskbarChanged => {
-            let mut out = [0u8; jinxed::taskbar::FILE_MAX];
-            let n = ui.desktop.bar.write(&mut out);
-            if disk::files().write(jinxed::taskbar::PATH, &out[..n]).is_err() {
-                crate::console::program_write("taskbar: settings not saved\n");
+        Action::Open(Item::Store) => launch(STORE, ""),
+        Action::Open(Item::Listed(i)) => {
+            if let Some((program, args)) = launchers::run(i) {
+                launch(program, args);
             }
         }
+        Action::TaskbarChanged => save_taskbar(ui),
         Action::Lock => lock(ui),
         Action::Restart => restart(),
         Action::ShutDown => {
@@ -953,6 +974,33 @@ fn act(ui: &mut Ui, action: Action) {
             crate::console::program_write("shut down: not supported on this machine\n");
         }
     }
+}
+
+fn save_taskbar(ui: &Ui) {
+    let mut out = [0u8; jinxed::taskbar::FILE_MAX];
+    let n = ui.desktop.bar.write(&mut out);
+    if disk::files().write(jinxed::taskbar::PATH, &out[..n]).is_err() {
+        crate::console::program_write("taskbar: settings not saved\n");
+    }
+}
+
+/// What `/arcane/menu` lists.
+fn read_launchers() {
+    // At the start the taskbar is read after this: its file says what is
+    // pinned.
+    let mut bar = [0u8; jinxed::taskbar::FILE_MAX];
+    let n = disk::files().read(jinxed::taskbar::PATH, 0, &mut bar).unwrap_or(0);
+    launchers::reload(
+        |id| bar[..n].split(u8::is_ascii_whitespace).any(|w| w == id.as_bytes()),
+        |each| {
+            let _ = process::Files::list(disk::files(), launchers::FOLDER, &mut |name, folder| {
+                if !folder {
+                    each(name);
+                }
+            });
+        },
+        |path, buf| disk::files().read(path, 0, buf).ok(),
+    );
 }
 
 /// Starts a program from the menu or the taskbar, without jsh: it may be
@@ -1002,7 +1050,8 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
 /// Does a new window of `task` come in front? Yes for a program just
 /// started; another window of the program with the keys (a dialog); and
 /// once, while jyu has the focus, for the one jsh waits for, or Firefox:
-/// Wine's windows and its come long after they start.
+/// Wine's windows and its come long after they start. And what the user
+/// started from the desktop, if they wait for it.
 ///
 /// Never one of a program kept apart over the question it asked.
 fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
@@ -1017,7 +1066,13 @@ fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
     let waited = sched::jsh_foreground_group(task).or(sched::group_of(task).filter(|&g| g == ui.browser));
     sched::started_by_jsh_within(task, FOCUS_MS)
         || (with.is_some() && with == sched::group_of(task))
+        || sched::group_of(task).is_some_and(|g| ui.late_front.awaited(g))
         || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused))
+}
+
+/// A window of a program started from a launcher is that launcher's.
+fn listed_kind(task: u32) -> Kind {
+    sched::group_of(task).and_then(launchers::of_group).map_or(Kind::App, Kind::Listed)
 }
 
 /// A Wayland client of task `task` maps a toplevel of `w` x `h`: its
@@ -1029,9 +1084,9 @@ pub fn wl_open(task: u32, title: &str, w: i32, h: i32) -> Option<u32> {
     let (w, h) = ui.desktop.app_size(w.clamp(desktop::APP_MIN_W, desktop::APP_MAX_W) as i64, h.clamp(desktop::APP_MIN_H, desktop::APP_MAX_H) as i64)?;
     let (pixels, pages) = pixels_for(w, h)?;
     let added = if comes_in_front(ui, task) {
-        ui.desktop.add(Owner::Task(task), Kind::App, title, w, h)
+        ui.desktop.add(Owner::Task(task), listed_kind(task), title, w, h)
     } else {
-        ui.desktop.add_behind(Owner::Task(task), Kind::App, title, w, h)
+        ui.desktop.add_behind(Owner::Task(task), listed_kind(task), title, w, h)
     };
     let Some(win) = added else {
         let frames = process::frames();
@@ -1143,17 +1198,6 @@ fn draw_layer(px: &mut [u32], aw: i32, clip: Rect, l: &jinxed::wl::server::Layer
     }
 }
 
-/// Premultiplied `s` over `d`.
-fn over(s: u32, d: u32) -> u32 {
-    let a = s >> 24;
-    if a == 255 {
-        return s & 0x00FF_FFFF;
-    }
-    let k = 255 - a;
-    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
-    ch(16) | ch(8) | ch(0)
-}
-
 /// Titles a program may not use: they would pass for jyu.
 fn reserved_title(title: &str) -> bool {
     title.trim_start().get(..3).is_some_and(|t| t.eq_ignore_ascii_case("jyu"))
@@ -1179,7 +1223,8 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("tabi") => Kind::Browser,
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
-        _ => Kind::App,
+        Some("store") => Kind::Store,
+        _ => listed_kind(task),
     };
     let added = if comes_in_front(ui, task) {
         ui.desktop.add(Owner::Task(task), kind, title, w, h)
@@ -1473,6 +1518,7 @@ pub fn key(k: Key) -> bool {
     if ui.text {
         return false;
     }
+    ui.late_front.busy();
     look_front(ui);
     let focused = ui.desktop.focused();
     if focused.is_some() && focused == ui.jyu {

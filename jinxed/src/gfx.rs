@@ -26,6 +26,17 @@ pub fn blend(bg: Color, fg: Color, a: u8) -> Color {
     mix(16) | mix(8) | mix(0)
 }
 
+/// Premultiplied `s` (0xAARRGGBB) over `d`.
+pub fn over(s: u32, d: Color) -> Color {
+    let a = s >> 24;
+    if a == 255 {
+        return s & 0x00FF_FFFF;
+    }
+    let k = 255 - a;
+    let ch = |sh: u32| (((s >> sh) & 255) + (((d >> sh) & 255) * k + 127) / 255).min(255) << sh;
+    ch(16) | ch(8) | ch(0)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
     pub x: i32,

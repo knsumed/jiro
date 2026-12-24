@@ -323,7 +323,7 @@ pixel g-start 300 57 54486a
 colours_in g-start 970 0 310 760 232323 48b4dc c9b98f
 pixel g-start 100 600 232323
 pixel g-menu 200 319 161020
-pixel g-menu 399 500 54486a
+pixel g-menu 599 500 54486a
 pixel g-closed-menu 200 319 161020 not
 pixel g-moved 150 157 54486a
 pixel g-moved 300 57 54486a not
@@ -3640,6 +3640,67 @@ else
 fi
 if grep -q "jinxed panic" build/terminal*.serial; then echo "FAIL [terminal] a panic"; ok=0; fi
 rm -rf build/terminal-root build/terminal.img
+
+# store: installed applications in the desktop, from the same repository
+# (tests/net/flat/window.c is one): found and installed in the window of
+# store, started from the menu in the user's language, pinned, not removed
+# while it runs, given files by files; the next day updated, but for what
+# asks for more, then removed, from the menu and the taskbar too.
+t=jinxed/src/x509/testdata
+for c in leaf inter; do openssl x509 -inform der -in "$t/$c.der"; done > build/store-chain.pem
+p_store=$(free_port)
+rm -rf build/store-root && cp -r build/root build/store-root
+cp "$t/root.pem" build/store-root/arcane/system/certs.pem
+sed "s/PORT/$p_store/" tests/net/flat/test.flatpakrepo > build/store-root/arcane/system/flathub.flatpakrepo
+printf 'region 1\nlanguage french\nkeyboard us\ntimezone UTC\n' > build/store-root/arcane/system/region.txt
+echo paper > "build/store-root/arcane/home/my paper.pdf"
+echo words > build/store-root/arcane/home/plain.txt
+# A word of its .desktop file that names a file of the user stays a word.
+echo secret > "build/store-root/arcane/home/two words"
+jfs/target/release/mkjfs --free 40 build/store.img build/store-root >/dev/null
+python3 tests/net/flat/server.py "$p_store" build/store-chain.pem "$t/leaf.key" >/dev/null 2>&1 &
+store_server=$!
+# The menu, store in it; Hello's page, Install; Bonjour in the menu, pinned
+# from its button; Remove, twice. files: the paper opens in it, the text when
+# asked.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store $(mouse \
+  40,780 click 450,430 click pause6 shot:store-list 300,285 click pause1 880,225 click pause15 shot:store-in \
+  40,780 click pause1 shot:store-menu 450,462 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
+  880,400 click 880,225 click 880,225 click pause4 340,782 click pause1 453,167 click pause1 \
+  150,782 click pause4 m y ret pause5 150,782 click p l a ctrl-o ret pause5 112,782 click) \
+  $(keys "cat /arcane/system/taskbar.txt" "run flat install org.jiro.Greedy") pause8
+kill "$store_server" 2>/dev/null; wait "$store_server" 2>/dev/null
+python3 tests/net/flat/server.py "$p_store" build/store-chain.pem "$t/leaf.key" newer >/dev/null 2>&1 &
+store_server=$!
+# Update all; Bonjour from the taskbar; Hello's page, Remove twice; the menu.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store-next $(mouse \
+  shot:store-pinned 40,780 click 450,430 click pause8 882,172 click pause12 shot:store-updated 112,782 click 640,400) \
+  $(keys "ls /arcane/menu" "run flat update") pause4 $(mouse 340,782 click pause5 453,167 click pause1 \
+  378,782 click pause1 300,285 click pause1 880,225 click 880,225 click pause6 shot:store-gone 112,782 click 640,400) \
+  $(keys "echo left:" "ls /arcane/menu" "ls /arcane/flat/app" "cat /arcane/system/taskbar.txt") pause1 $(mouse 40,780 click pause1 shot:store-end)
+kill "$store_server" 2>/dev/null
+for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "window: plateforme" "window: closed" \
+  "[--menu] [two words] [/arcane/home/my paper.pdf]" "[--menu] [two words] [/arcane/home/plain.txt]" \
+  "pinned jyu files paint edit browser settings org.jiro.Hello" "app/org.jiro.Greedy/x86_64/stable: installed"; do serial_has store "$line"; done
+for line in "org.jiro.Greedy: its new version also wants to read, change and delete all your files: install it again to agree" \
+  "app/org.jiro.Hello/x86_64/stable: up to date" "window: shown"; do serial_has store-next "$line"; done
+# The picture: in the list, in the menu, on the taskbar; its window.
+for at in "store-list 237 288" "store-menu 425 462" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
+  # shellcheck disable=SC2086
+  pixel $at 2a6fb0
+done
+for at in "store-end 425 462" "store-end 340 782"; do
+  # shellcheck disable=SC2086
+  pixel $at 2a6fb0 not
+done
+# What it was in the menu goes with its new version, all of it when removed.
+if grep -q "^org.jiro.Greedy  org.jiro.Hello$" build/store-next.serial; then echo "PASS [store-next] an old entry went"
+else echo "FAIL [store-next] the menu's folder after the update"; ok=0; fi
+if sed '1,/^left:/d' build/store-next.serial | grep -q "Hello"; then echo "FAIL [store-next] something is left of what was removed"; ok=0
+else echo "PASS [store-next] nothing left of what was removed"; fi
+if grep -q "jinxed panic\|^panic:" build/store.serial build/store-next.serial; then echo "FAIL [store] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

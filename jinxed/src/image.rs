@@ -310,18 +310,19 @@ fn average_of(src: &[Color], sw: usize, (x0, x1): (usize, usize), (y0, y1): (usi
     if x1 == x0 + 1 && y1 == y0 + 1 {
         return src.get(y0 * sw + x0).map_or(0, |&p| f(p));
     }
-    let mut sum = [0u64; 3];
+    let mut sum = [0u64; 4];
     for y in y0..y1 {
         for &p in src.get(y * sw + x0..y * sw + x1).unwrap_or(&[]) {
             let p = f(p);
             sum[0] += (p >> 16 & 0xFF) as u64;
             sum[1] += (p >> 8 & 0xFF) as u64;
             sum[2] += (p & 0xFF) as u64;
+            sum[3] += (p >> 24) as u64;
         }
     }
     let n = ((x1 - x0) * (y1 - y0)) as u64;
     let c = |s: u64| ((s + n / 2) / n) as u32;
-    c(sum[0]) << 16 | c(sum[1]) << 8 | c(sum[2])
+    c(sum[3]) << 24 | c(sum[0]) << 16 | c(sum[1]) << 8 | c(sum[2])
 }
 
 /// The most memory one picture may take while it is decoded: the file,

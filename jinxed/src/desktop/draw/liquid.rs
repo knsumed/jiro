@@ -22,11 +22,19 @@ const LINE_A: u8 = 34;
 const ROW_A: u8 = 40;
 
 /// The files of the icons in `ICONS`: the apps in the order of `APPS`, any
-/// other program, then the menu's places.
+/// other program, the menu's places, then the store.
 pub const ICONS: &str = "/arcane/system/icons/";
-pub const ICON_NAMES: [&str; 9] = ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system"];
+pub const ICON_NAMES: [&str; 10] = ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store"];
 /// Behind the glass, until the user has another wallpaper.
 pub const PICTURE: &str = "/arcane/system/wallpaper.jpg";
+
+/// Which of them is `item`'s.
+pub fn icon_of(item: Item) -> usize {
+    match item {
+        Item::Store => ICON_NAMES.len() - 1,
+        _ => APPS.iter().position(|p| p.0 == item).unwrap_or(APPS.len()),
+    }
+}
 
 /// What glass needs: the icons, and room to work in.
 pub struct Kit {
@@ -148,7 +156,7 @@ pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Unde
 
 /// An app's name starts with a capital; anything else is as it is.
 fn title_font(title: &str) -> Font<'static> {
-    let app = title == "view" || APPS.iter().any(|p| title.strip_prefix(p.1).is_some_and(|r| r.is_empty() || r.starts_with(" — ")));
+    let app = title == "view" || title == "store" || APPS.iter().any(|p| title.strip_prefix(p.1).is_some_and(|r| r.is_empty() || r.starts_with(" — ")));
     Font::of(if app { STRONG.capital() } else { STRONG })
 }
 
@@ -213,7 +221,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
         }
     }
     if l.shown && !l.bar.inset(-glass::SHADOW - 6).intersect(c.clip()).is_empty() {
-        dock(c, d, k, l);
+        dock(c, d, a, k, l);
     }
     if let Some((name, r)) = d.tip() {
         k.pane(c, r, &Pane { r, radius: 12, bezel: 8, depth: 8, soft: 4, tint: NIGHT, opacity: 170, light: 160 });
@@ -221,7 +229,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
     }
 }
 
-fn dock(c: &mut Canvas, d: &Desktop, k: &Kit, l: &Layout) {
+fn dock(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, l: &Layout) {
     let r = l.bar;
     glass::shadow(c, r, DOCK_R, 100);
     k.pane(c, r, &Pane { r, radius: DOCK_R, bezel: 24, depth: 28, soft: 1, tint: WHITE, opacity: 30, light: 243 });
@@ -229,10 +237,6 @@ fn dock(c: &mut Canvas, d: &Desktop, k: &Kit, l: &Layout) {
     let pinned = d.bar.pinned().len();
     for (i, &s) in d.slots().as_slice().iter().enumerate() {
         let r = l.launcher(i);
-        let icon = match s {
-            Slot::App(item) => APPS.iter().position(|p| p.0 == item).unwrap_or(APPS.len()),
-            Slot::Window(_) => APPS.len(),
-        };
         let mut size = r.w;
         let (mut x, mut y) = (r.x, r.y);
         if d.moving() == Some(i) {
@@ -247,7 +251,10 @@ fn dock(c: &mut Canvas, d: &Desktop, k: &Kit, l: &Layout) {
                 Edge::Right => (x - GROW, y - GROW / 2),
             };
         }
-        k.icons[icon].draw(c, x, y, size);
+        match s {
+            Slot::App(item) => app_icon(c, a, item, Rect::new(x, y, size, size), WHITE, size),
+            Slot::Window(_) => k.icons[APPS.len()].draw(c, x, y, size),
+        }
         if d.slot_windows(s).count() > 0 {
             let active = focused.is_some() && d.slot_windows(s).any(|w| Some(w.id) == focused);
             let m = l.mark(r, active);

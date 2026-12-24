@@ -12,6 +12,7 @@ pub mod event;
 
 use crate::appearance::glass;
 use crate::gfx::Rect;
+use crate::launchers;
 use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
 
 /// The screen size jinxed starts with (QEMU's adapter), and the limits.
@@ -104,9 +105,30 @@ pub const APP_MAX_H: i32 = 720;
 pub struct LateFront {
     used: [u32; 8],
     next: usize,
+    /// What the user started from the desktop last (0: none), if they did
+    /// nothing else since: they wait for it, however long it takes.
+    launched: u32,
 }
 
 impl LateFront {
+    pub fn launched(&mut self, group: u32) {
+        self.launched = group;
+    }
+
+    /// The user typed or clicked: a window must not take what comes next.
+    pub fn busy(&mut self) {
+        self.launched = 0;
+    }
+
+    /// May a window of `group` come in front, as what the user started last?
+    pub fn awaited(&mut self, group: u32) -> bool {
+        let yes = group != 0 && group == self.launched;
+        if yes {
+            self.launched = 0;
+        }
+        yes
+    }
+
     /// May a window of the foreground program `group` come in front now
     /// (`jyu_focused`: jyu's window has the focus)? Counts the turn.
     pub fn allow(&mut self, group: u32, jyu_focused: bool) -> bool {
@@ -170,6 +192,10 @@ pub enum Kind {
     Browser,
     Files,
     Edit,
+    /// The window that finds and installs applications.
+    Store,
+    /// Of a program started from this launcher (`launchers`).
+    Listed(u8),
 }
 
 #[derive(Clone, Copy)]
@@ -285,6 +311,9 @@ pub enum Item {
     Settings,
     Home,
     System,
+    Store,
+    /// A program listed in the menu besides these (`launchers`).
+    Listed(u8),
 }
 
 pub const APPS: [(Item, &str, &str); 6] = [
@@ -305,6 +334,10 @@ pub const LABEL_H: i32 = 22;
 pub const MENU_FOOTER_H: i32 = 52;
 const APPS_H: i32 = 10 + LABEL_H + APPS.len() as i32 * APP_ROW_H + 6;
 const PLACES_H: i32 = 1 + 8 + LABEL_H + PLACES.len() as i32 * PLACE_ROW_H + 8;
+/// Beside them, columns of what is installed: the store, then the listed
+/// programs.
+pub const LIST_W: i32 = 200;
+const LIST_ROWS: i32 = (APPS_H + PLACES_H - 10 - LABEL_H) / APP_ROW_H;
 pub const MENU_H: i32 = 1 + MENU_HEADER_H + 1 + APPS_H + PLACES_H + 1 + MENU_FOOTER_H;
 
 /// Rows of the menu that can be clicked.
@@ -312,6 +345,8 @@ pub const MENU_H: i32 = 1 + MENU_HEADER_H + 1 + APPS_H + PLACES_H + 1 + MENU_FOO
 pub enum Row {
     App(usize),
     Place(usize),
+    /// The store, then `launchers::order()`.
+    Listed(usize),
     Lock,
     Restart,
     ShutDown,
@@ -331,6 +366,14 @@ impl Menu {
         let m = self.0;
         let top = m.y + 1 + MENU_HEADER_H + 1 + APPS_H + 1 + 8 + LABEL_H;
         Rect::new(m.x, top + i as i32 * PLACE_ROW_H, MENU_W - 1, PLACE_ROW_H)
+    }
+
+    /// Row `i` of what is installed; empty when it does not fit.
+    pub fn listed_row(&self, i: usize) -> Rect {
+        let (col, row) = (i as i32 / LIST_ROWS, i as i32 % LIST_ROWS);
+        let r = self.app_row(row as usize);
+        let x = r.x + MENU_W + col * LIST_W;
+        if x + LIST_W > self.0.right() { Rect::EMPTY } else { Rect::new(x, r.y, LIST_W - 1, r.h) }
     }
 
     pub fn footer(&self) -> Rect {
@@ -359,6 +402,7 @@ impl Menu {
         match row {
             Row::App(i) => self.app_row(i),
             Row::Place(i) => self.place_row(i),
+            Row::Listed(i) => self.listed_row(i),
             Row::Lock => self.lock_button(),
             Row::Restart => self.footer_buttons()[0],
             Row::ShutDown => self.footer_buttons()[1],
@@ -366,8 +410,16 @@ impl Menu {
     }
 
     pub fn row_at(&self, x: i32, y: i32) -> Option<Row> {
-        let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place));
+        let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place)).chain((0..=launchers::order().len()).map(Row::Listed));
         rows.chain([Row::Lock, Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
+    }
+}
+
+/// What `Row::Listed(i)` opens.
+pub fn listed(i: usize) -> Option<Item> {
+    match i {
+        0 => Some(Item::Store),
+        _ => launchers::order().get(i - 1).map(|&l| Item::Listed(l)),
     }
 }
 
@@ -410,6 +462,8 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::Browser => Some(Item::Browser),
         Kind::Files => Some(Item::Files),
         Kind::Edit => Some(Item::Edit),
+        Kind::Store => Some(Item::Store),
+        Kind::Listed(l) => Some(Item::Listed(l)),
     }
 }
 
@@ -417,7 +471,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
     Slot(Slot),
-    /// An app in the arcane menu.
+    /// An app in the arcane menu, or a listed program.
     MenuApp(Item),
     /// The taskbar, between launchers.
     Bar,
@@ -748,6 +802,28 @@ impl Desktop {
         self.damage(Rect::new(0, 0, w(), h()));
     }
 
+    /// The listed programs changed: those which are gone are pinned no more
+    /// (true if one was: the taskbar's file changes).
+    pub fn listed_changed(&mut self) -> bool {
+        let gone = |item| taskbar::app_name(item).is_none();
+        for w in self.windows.iter_mut().flatten() {
+            if item_of(w.kind).is_some_and(gone) {
+                w.kind = Kind::App;
+            }
+        }
+        self.set_popup(None);
+        self.hover = None;
+        self.moving = None;
+        let mut bar = self.bar;
+        while let Some(&item) = bar.pinned().iter().find(|&&i| gone(i)) {
+            bar.unpin(item);
+        }
+        let changed = bar != self.bar;
+        // Draws everything again: the menu may be another size.
+        self.set_bar(bar);
+        changed
+    }
+
     /// The launchers: pinned apps, then running windows that are not.
     pub fn slots(&self) -> Slots {
         let mut s = Slots { s: [Slot::Window(0); MAX_SLOTS], n: 0 };
@@ -792,7 +868,10 @@ impl Desktop {
     }
 
     pub fn menu(&self) -> Menu {
-        Menu(self.layout().menu(MENU_W, MENU_H))
+        let l = self.layout();
+        let fit = (w() - if l.vertical() { l.bar.w } else { 0 } - MENU_W) / LIST_W;
+        let columns = (1 + launchers::order().len() as i32 + LIST_ROWS - 1) / LIST_ROWS;
+        Menu(l.menu(MENU_W + columns.min(fit) * LIST_W, MENU_H))
     }
 
     pub fn edit_box(&self) -> EditBox {
@@ -1261,6 +1340,7 @@ impl Desktop {
                 let action = match m.row_at(x, y) {
                     Some(Row::App(i)) => Action::Open(APPS[i].0),
                     Some(Row::Place(i)) => Action::Open(PLACES[i].0),
+                    Some(Row::Listed(i)) => listed(i).map_or(Action::None, Action::Open),
                     Some(Row::Lock) if self.can_lock => Action::Lock,
                     Some(Row::Restart) => Action::Restart,
                     Some(Row::ShutDown) => Action::ShutDown,
@@ -1349,8 +1429,12 @@ impl Desktop {
         }
         if self.menu_open {
             let m = self.menu();
-            if let Some(Row::App(i)) = m.row_at(x, y) {
-                let item = APPS[i].0;
+            let item = match m.row_at(x, y) {
+                Some(Row::App(i)) => Some(APPS[i].0),
+                Some(Row::Listed(i)) => listed(i),
+                _ => None,
+            };
+            if let Some(item) = item {
                 let pin = if self.bar.is_pinned(item) { Choice::Unpin } else { Choice::Pin };
                 let mut p = Popup::new(Target::MenuApp(item), &[Choice::Open, pin], None);
                 p.rect = on_screen(Rect::new(x, y, p.rect.w, p.rect.h));
@@ -1411,14 +1495,14 @@ impl Desktop {
             (Choice::Pin, Some(item)) => {
                 self.bar.pin(item);
                 self.damage_bar();
-                self.damage_menu_row(item);
+                self.damage_menu();
                 Action::TaskbarChanged
             }
             (Choice::Unpin, Some(item)) => {
                 self.bar.unpin(item);
                 self.hover_launcher = None;
                 self.damage_bar();
-                self.damage_menu_row(item);
+                self.damage_menu();
                 Action::TaskbarChanged
             }
             (Choice::Close, _) => match p.target {
@@ -1440,12 +1524,10 @@ impl Desktop {
         }
     }
 
-    fn damage_menu_row(&mut self, item: Item) {
-        if let Some(i) = APPS.iter().position(|a| a.0 == item) {
-            if self.menu_open {
-                let r = self.menu().app_row(i);
-                self.damage(r);
-            }
+    fn damage_menu(&mut self) {
+        if self.menu_open {
+            let m = self.menu().0;
+            self.damage(m);
         }
     }
 

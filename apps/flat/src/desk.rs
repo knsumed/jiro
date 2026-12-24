@@ -33,7 +33,7 @@ pub fn run(plan: &str) -> Option<i64> {
     // Its own folder has its name; what it says of itself is not shown.
     let id = plan.lines().next()?.rsplit('/').next()?;
     let root = plan.lines().next()?.strip_prefix("root\t")?;
-    if sys::alone() {
+    if sys::alone() && sys::unused(FLAT) {
         // Questions of one that was stopped.
         for f in sys::list(FLAT).unwrap_or_default().iter().filter(|f| f.starts_with("ask-")) {
             let _ = sys::delete(&format!("{FLAT}/{f}"));

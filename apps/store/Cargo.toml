@@ -1,0 +1,13 @@
+[package]
+name = "store"
+version = "0.1.0"
+edition = "2021"
+description = "store: the window where applications are found and installed"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }
+# What is offered and installed; it runs apart for the downloads.
+flat = { path = "../flat" }
+jinxed = { path = "../../jinxed" }

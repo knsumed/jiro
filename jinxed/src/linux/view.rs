@@ -173,6 +173,11 @@ impl View {
         .unwrap_or(Path::root())
     }
 
+    /// Does the program see `folder`, or a thing in it?
+    pub fn uses(&self, folder: &str) -> bool {
+        self.all().map(|m| m.to).chain([self.root]).any(|p| within(p.as_str(), folder).is_some())
+    }
+
     /// How much of arcane path `p` leads to what the program sees: no link is
     /// looked for there.
     pub fn outside(&self, p: &str) -> usize {

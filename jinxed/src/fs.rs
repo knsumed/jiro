@@ -395,8 +395,12 @@ pub fn someone_watches() -> bool {
 }
 
 /// `what` happened to `path`: its times change, and the programs that watch
-/// it hear of it.
+/// it hear of it, and the arcane menu.
 pub fn did(path: &str, what: Did) {
+    let to = if let Did::Renamed { to, .. } = what { to } else { path };
+    if [path, to].iter().any(|p| is_within(p, crate::launchers::FOLDER)) {
+        crate::launchers::changed();
+    }
     if let Some(h) = holders() {
         (h.did)(path, what);
     }

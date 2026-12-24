@@ -342,27 +342,33 @@ impl Icon {
 
     /// Draws it `size` pixels wide (at most `ICON`) at `x, y`.
     pub fn draw(&self, c: &mut Canvas, x: i32, y: i32, size: i32) {
-        let size = size.clamp(1, ICON as i32);
-        let area = Rect::new(x, y, size, size).intersect(c.clip());
-        for py in area.y..area.bottom() {
-            let (y0, y1) = crate::image::span((py - y) as usize, size as usize, ICON, 0);
-            let row = c.row_mut(py);
-            for px in area.x..area.right() {
-                let (x0, x1) = crate::image::span((px - x) as usize, size as usize, ICON, 0);
-                let mut sum = [0u32; 4];
-                for sy in y0..y1 {
-                    for &p in &self.px[sy * ICON + x0..sy * ICON + x1] {
-                        for (k, s) in sum.iter_mut().enumerate() {
-                            *s += p >> (8 * k) & 0xFF;
-                        }
+        icon(c, self.px, ICON, Rect::new(x, y, size, size));
+    }
+}
+
+/// Draws `from`, `n` x `n` premultiplied pixels, in the square `r` (no wider
+/// than that when it is to look good).
+pub fn icon(c: &mut Canvas, from: &[u32], n: usize, r: Rect) {
+    let size = r.w.max(1) as usize;
+    let area = Rect::new(r.x, r.y, r.w, r.w).intersect(c.clip());
+    for py in area.y..area.bottom() {
+        let (y0, y1) = crate::image::span((py - r.y) as usize, size, n, 0);
+        let row = c.row_mut(py);
+        for px in area.x..area.right() {
+            let (x0, x1) = crate::image::span((px - r.x) as usize, size, n, 0);
+            let mut sum = [0u32; 4];
+            for sy in y0..y1 {
+                for &p in &from[sy * n + x0..sy * n + x1] {
+                    for (k, s) in sum.iter_mut().enumerate() {
+                        *s += p >> (8 * k) & 0xFF;
                     }
                 }
-                let n = ((x1 - x0) * (y1 - y0)) as u32;
-                let bare = 255 - sum[3] / n;
-                let out = &mut row[px as usize];
-                let ch = |k: usize| (sum[k] / n + ((*out >> (8 * k) & 0xFF) * bare + 127) / 255).min(255) << (8 * k);
-                *out = ch(2) | ch(1) | ch(0);
             }
+            let n = ((x1 - x0) * (y1 - y0)) as u32;
+            let bare = 255 - sum[3] / n;
+            let out = &mut row[px as usize];
+            let ch = |k: usize| (sum[k] / n + ((*out >> (8 * k) & 0xFF) * bare + 127) / 255).min(255) << (8 * k);
+            *out = ch(2) | ch(1) | ch(0);
         }
     }
 }

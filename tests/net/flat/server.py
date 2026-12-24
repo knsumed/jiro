@@ -1,6 +1,7 @@
 """The Flatpak repository of flat's boot test, over HTTPS (TLS 1.3),
 connections kept open. CHAIN: the certificate, then the CAs between it and
-the root. Usage: server.py PORT CHAIN KEY"""
+the root. With "newer", the summary of a later day.
+Usage: server.py PORT CHAIN KEY [newer]"""
 import http.server
 import ssl
 import sys
@@ -12,6 +13,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def __init__(self, *a, **k):
         super().__init__(*a, directory=str(Path(__file__).resolve().parent / "repo"), **k)
+
+    def translate_path(self, path):
+        p = super().translate_path(path)
+        return p.replace("/repo/summar", "/newer/summar") if len(sys.argv) > 4 else p
 
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler)

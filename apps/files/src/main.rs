@@ -22,6 +22,7 @@ mod draw;
 #[cfg(test)]
 mod fake;
 mod kinds;
+mod mime;
 mod work;
 
 #[cfg(not(test))]

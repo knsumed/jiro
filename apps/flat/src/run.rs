@@ -10,10 +10,12 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use crate::menu;
 use crate::repo::{self, folders, in_use, Host, FLAT};
+use crate::wants;
 
-const HOME: &str = "/arcane/home";
-const STICKS: &str = "/arcane/usb";
+pub const HOME: &str = "/arcane/home";
+pub const STICKS: &str = "/arcane/usb";
 /// `flatpak-spawn` asks Flatpak's service on D-Bus to start a program kept
 /// further apart (GNOME's image loaders, which come as programs). There is
 /// no service here: it runs in the application's own place.
@@ -40,7 +42,21 @@ fn pairs<'a>(text: &'a str, section: &str) -> impl Iterator<Item = (&'a str, &'a
     })
 }
 
-fn has(list: &str, what: &str) -> bool {
+/// The translations that go with an application or a runtime (`name`, as
+/// the repository calls it): their name there, and the folder of `name`'s
+/// files each language's folder goes in.
+pub fn locales<'a>(name: &str, metadata: &'a str) -> Vec<(String, &'a str)> {
+    let sections = metadata.lines().filter_map(|l| l.strip_prefix("[Extension ")?.trim_end().strip_suffix(']'));
+    let branch = name.rsplit('/').next().unwrap_or("");
+    let each = |s: &&'a str| {
+        let section = format!("Extension {s}");
+        let folder = value(metadata, &section, "directory").filter(|d| !d.split('/').any(|n| matches!(n, "" | "." | "..")) && !d.contains('\t'))?;
+        Some((format!("runtime/{s}/x86_64/{}", value(metadata, &section, "version").unwrap_or(branch)), folder))
+    };
+    sections.filter(|s| s.ends_with(".Locale")).filter_map(|s| each(&s)).collect()
+}
+
+pub fn has(list: &str, what: &str) -> bool {
     list.split(';').any(|w| w == what)
 }
 
@@ -58,14 +74,14 @@ fn called(host: &mut dyn Host, id: &str) -> Option<String> {
 }
 
 /// The folder of the version in use in `folder`, and its metadata.
-fn version(host: &mut dyn Host, folder: &str) -> Option<(String, String)> {
+pub fn version(host: &mut dyn Host, folder: &str) -> Option<(String, String)> {
     let at = format!("{folder}/{}", &in_use(host, folder)?.0[..12]);
     let metadata = String::from_utf8(host.read(&format!("{at}/metadata"))?).ok()?;
     Some((at, metadata))
 }
 
 /// The user's folders the application asks for, as `(folder, it may write)`.
-fn asked(filesystems: &str) -> Vec<(String, bool)> {
+pub fn asked(filesystems: &str) -> Vec<(String, bool)> {
     let mut out = Vec::new();
     for f in filesystems.split(';') {
         let (name, how) = f.split_once(':').unwrap_or((f, "rw"));
@@ -112,6 +128,20 @@ pub fn make_folders(path: &str, mut make: impl FnMut(&str) -> Result<(), i64>) -
 /// Gets `id` ready to start, and says how: what jinxed reads
 /// (`jrt::sys::run_apart`). `full` gives a file's whole path.
 pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
+    plan_of(host, id, None, args, full)
+}
+
+/// The same for `entry` of the menu, with the `file` the user chose. Of what
+/// its `.desktop` file says nothing else is shown to it, though it may name
+/// a file: its author wrote that, not the user.
+pub fn plan_open(host: &mut dyn Host, entry: &str, file: Option<&str>, full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
+    let (id, command, args) = menu::how(host, entry, file).ok_or_else(|| format!("{entry} is not in the arcane menu"))?;
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    plan_of(host, &id, command.as_deref(), &args, &|a| full(a).filter(|_| file == Some(a)))
+}
+
+/// `command`: another of its programs than the one its metadata names.
+fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
     let id = called(host, id).ok_or_else(|| format!("{id} is not installed: try 'run flat list'"))?;
     let damaged = || format!("{id} is damaged: remove it, then install it again");
     let (app, its) = version(host, &format!("{FLAT}/app/{id}")).ok_or_else(damaged)?;
@@ -119,8 +149,8 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     let (runtime, base) = repo::folder(&name).and_then(|f| version(host, &f)).ok_or_else(damaged)?;
     let context = |key| value(&its, "Context", key).unwrap_or("");
     let sockets = context("sockets");
-    if !has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11")) {
-        return Err(format!("{id} needs X11, which arcane does not have"));
+    if let Some(why) = wants::cannot_run(&its) {
+        return Err(format!("{id} does not start: {why}"));
     }
 
     // Its folder, and what programs look for in it.
@@ -179,6 +209,18 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
         let _ = make_folders(&format!("{root}{}", path.rsplit_once('/').map_or("", |(up, _)| up)), |p| host.make_folder(p));
     };
     let mut out = format!("root\t{root}\nsee\t/app\t{app}/files\nsee\t/usr\t{runtime}/files\nsee\t/usr/bin/flatpak-spawn\t{root}/.flatpak-spawn\n");
+    let (language, locale) = menu::language(host);
+    let mut spoken = false;
+    let its_ref = format!("app/{id}/x86_64/stable");
+    for (of, metadata, place) in [(&name, &base, "/usr"), (&its_ref, &its, "/app")] {
+        for (extension, folder) in locales(of, metadata) {
+            let at = repo::folder(&extension).and_then(|f| version(host, &f)).map(|(at, _)| format!("{at}/files/{language}"));
+            if let Some(at) = at.filter(|at| host.list(at).is_some_and(|l| !l.is_empty())) {
+                out.push_str(&format!("see\t{place}/{folder}/{language}\t{at}\n"));
+                spoken |= place == "/usr";
+            }
+        }
+    }
     let mut line = |parts: &[&str]| {
         out.push_str(&parts.join("\t"));
         out.push('\n');
@@ -206,7 +248,7 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
             open.push(folder);
         }
     }
-    let command = value(&its, "Application", "command").ok_or_else(damaged)?;
+    let command = command.or(value(&its, "Application", "command")).ok_or_else(damaged)?;
     let places = [String::from("/app/bin"), "/usr/bin".into()];
     let command = match command.starts_with('/') {
         true => command.into(),
@@ -235,7 +277,8 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
         ("USER", "arcane"),
         ("LOGNAME", "arcane"),
         ("SHELL", "/bin/sh"),
-        ("LANG", "C.UTF-8"),
+        // With no such locale, programs would not even know UTF-8.
+        ("LANG", if spoken { locale } else { "C.UTF-8" }),
         ("PATH", "/app/bin:/usr/bin"),
         ("LD_LIBRARY_PATH", "/app/lib"),
         ("XDG_RUNTIME_DIR", "/run/user/1000"),
