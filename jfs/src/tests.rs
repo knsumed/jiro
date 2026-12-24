@@ -1575,7 +1575,8 @@ fn a_file_that_grows_where_it_is_leaves_nothing() {
     let mut v = fresh(20000);
     v.write("/arcane/log", b"x").unwrap();
     v.write("/arcane/big", &vec![1; BIG as usize * SECTOR]).unwrap();
-    // The first append may move it to the middle of the disk.
+    v.write("/arcane/next", b"x").unwrap();
+    // It moves to the middle of the free room, far from the log.
     v.append("/arcane/big", b"x").unwrap();
     v.sync().unwrap();
     let (at, free) = (v.data_start() as usize * SECTOR, 0xEE);
