@@ -164,12 +164,12 @@ pub fn hub_acks(change: u16) -> impl Iterator<Item = u16> {
 pub const FORGET_MS: u64 = 60_000;
 
 /// A port's failures in a row after an attach at `now`: none if it took a
-/// keyboard or a mouse (`input`), else one more, counted from 0 again a
+/// keyboard, a mouse or a sound card (`light`), else one more, counted from 0 again a
 /// minute after its last wait ended (`quiet_until`). A disk counts as a
 /// failure: looking at one stops everything for a while, so a stick that
 /// plugs itself in again and again backs off too.
-pub fn count(fails: u32, quiet_until: u64, now: u64, input: bool) -> u32 {
-    if input {
+pub fn count(fails: u32, quiet_until: u64, now: u64, light: bool) -> u32 {
+    if light {
         return 0;
     }
     let base = if now >= quiet_until.saturating_add(FORGET_MS) { 0 } else { fails };

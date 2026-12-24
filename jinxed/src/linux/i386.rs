@@ -63,6 +63,7 @@ pub const ARCH_PRCTL: u32 = 384;
 pub const CLONE3: u32 = 435;
 pub const EXECVE: u32 = 11;
 pub const GETTIMEOFDAY: u32 = 78;
+pub const IOCTL: u32 = 54;
 
 /// The i386 call `n`: `None` if jinxed does not know it.
 pub fn call(n: u32) -> Option<Call> {
@@ -71,7 +72,7 @@ pub fn call(n: u32) -> Option<Call> {
         EXIT | WAITPID | TIME | LSEEK | OLD_MMAP | SOCKETCALL | SETITIMER | GETITIMER | WAIT4 | SIGRETURN | CLONE | LLSEEK | NEWSELECT | READV | WRITEV
         | NANOSLEEP | RT_SIGRETURN | RT_SIGACTION | RT_SIGTIMEDWAIT | PREAD64 | PWRITE64 | SIGALTSTACK | UGETRLIMIT | MMAP2 | TRUNCATE64
         | FTRUNCATE64 | STAT64 | LSTAT64 | FSTAT64 | FUTEX | SET_THREAD_AREA | GET_THREAD_AREA | FADVISE64 | CLOCK_GETTIME | CLOCK_GETRES
-        | CLOCK_NANOSLEEP | FSTATAT64 | PPOLL | SENDMSG | RECVMSG | ARCH_PRCTL | CLONE3 | EXECVE | GETTIMEOFDAY => Own,
+        | CLOCK_NANOSLEEP | FSTATAT64 | PPOLL | SENDMSG | RECVMSG | ARCH_PRCTL | CLONE3 | EXECVE | GETTIMEOFDAY | IOCTL => Own,
         2 => Same(57),    // fork
         3 => Same(0),     // read
         4 => Same(1),     // write
@@ -93,7 +94,6 @@ pub fn call(n: u32) -> Option<Call> {
         41 => Same(32),   // dup
         42 => Same(22),   // pipe
         45 => Same(12),   // brk
-        54 => Same(16),   // ioctl
         55 => Same(72),   // fcntl
         57 => Same(109),  // setpgid
         60 => Same(95),   // umask

@@ -5,7 +5,8 @@
 //! yields, sleeps, waits, or ends (cooperative). A program in ring 3 gets a
 //! 10 ms slice: the timer then moves it to the back of the queue, so a loop
 //! that never calls jinxed can't freeze arcane. jsh goes before the programs
-//! when it has something to do.
+//! when it has something to do, and the programs that waited for something
+//! before those that did not.
 //!
 //! Task 0 is jsh: the boot thread, on the boot stack, with the kernel's page
 //! tables. All of this runs with interrupts off, except while idle.
@@ -77,8 +78,6 @@ static mut TABLE: Table = Table::new();
 // of jinxed's image.
 static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
-/// The last program that ran: the turns go on from it after jsh's.
-static mut LAST: usize = JSH;
 static mut TICKS: u64 = 0;
 
 fn table() -> &'static mut Table {
@@ -325,10 +324,7 @@ pub fn replace_space(new: Space, name: &str) -> Space {
 fn schedule() {
     loop {
         let cur = current();
-        if cur != JSH {
-            unsafe { LAST = cur };
-        }
-        if let Some(next) = table().next_task(cur, unsafe { LAST }) {
+        if let Some(next) = table().next_task(cur) {
             if next != cur {
                 switch_to(cur, next);
             }
@@ -457,6 +453,7 @@ pub fn on_tick(from_program: bool) {
     table().tick(now_ms());
     crate::lx::signal::tick(now_ms());
     if from_program {
+        table().slice_over();
         schedule();
     }
 }

@@ -393,6 +393,8 @@ fn an_application_is_started_apart() {
     for l in ["net", "see\t/run/user/1000/wayland-0\t/arcane/run/wayland-0", "open\t/arcane/home/documents\t/arcane/home/documents", "see\t/arcane/home/downloads\t/arcane/home/downloads", "env\tLANG=fr"] {
         assert!(has(&plan, l), "{l}");
     }
+    assert!(!has(&plan, "sound") && has(&with("sockets=wayland;pulseaudio;").unwrap(), "sound"));
+    let plan = with("shared=network;ipc;\nsockets=x11;wayland;\nfilesystems=xdg-documents;xdg-download:ro;xdg-run/x;/etc;xdg-documents/../..;").unwrap();
     assert_eq!(plan.lines().filter(|l| l.starts_with("open\t")).count(), 1);
     assert_eq!(plan.matches("env\tLANG=").count(), 1);
     // Its folder already has the file named.

@@ -2,7 +2,7 @@
 //! `brk`, `mmap`, `munmap`, `mprotect`, and checked access to it for the
 //! system calls.
 
-use jinxed::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM, EPERM};
+use jinxed::linux::abi::{EACCES, EBADF, EEXIST, EINVAL, ENODEV, ENOMEM, ENXIO, EPERM};
 use jinxed::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use jinxed::linux::fds::Fd;
 use jinxed::linux::vma::{Kind, Vma, VmaError};
@@ -419,6 +419,16 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         None
     } else {
         match lx.fds.get(fd) {
+            // A sound's ring. What is at the other places can be asked for
+            // (SYNC_PTR).
+            Some(Fd::Pcm { id, gen, .. }) => {
+                let (mem, gen) = super::snd::ring(*id, *gen).filter(|_| off == 0 && fl & MAP_SHARED != 0).ok_or(-ENXIO)?;
+                if super::memfd::size(mem, gen).is_none_or(|size| len > size) {
+                    return Err(-EINVAL);
+                }
+                shared = Some((mem, gen, false));
+                None
+            }
             Some(Fd::Mem { id, gen, ro, .. }) => {
                 let (id, gen, ro) = (*id, *gen, *ro);
                 if off.checked_add(len).is_none_or(|e| e > super::memfd::SIZE_MAX) {

@@ -45,6 +45,8 @@ pub struct View {
     n: Cell<usize>,
     /// It may use the network.
     pub net: bool,
+    /// It may play sound and listen to the microphone.
+    pub sound: bool,
     /// The task that answers on its bus (any, from `read`); 0: it has none.
     pub bus: u32,
 }
@@ -73,15 +75,15 @@ fn whole(p: &str) -> Option<Path> {
 }
 
 impl View {
-    pub const EMPTY: View = View { root: Path::NONE, mounts: [const { Cell::new(NOTHING) }; MOUNTS], n: Cell::new(0), net: false, bus: 0 };
+    pub const EMPTY: View = View { root: Path::NONE, mounts: [const { Cell::new(NOTHING) }; MOUNTS], n: Cell::new(0), net: false, sound: false, bus: 0 };
 
     /// Reads what `flat` asks for, one thing a line, its parts between
     /// tabs: `root PATH`, then `see AT PATH`, `open AT PATH`,
-    /// `file AT PATH`, `net` and `bus`. Other lines are for who starts the
+    /// `file AT PATH`, `net`, `sound` and `bus`. Other lines are for who starts the
     /// program. None: a line is wrong, or shows what no program may see. In
     /// place: a view is too big for jinxed's stack.
     pub fn read(&mut self, text: &str) -> Option<()> {
-        (self.n, self.net, self.bus) = (Cell::new(0), false, 0);
+        (self.n, self.net, self.sound, self.bus) = (Cell::new(0), false, false, 0);
         let path = |p: Option<&str>| whole(p?).filter(|p| !fs::has_private(p.as_str()));
         let mut lines = text.lines();
         self.root = path(lines.next()?.strip_prefix("root\t"))?;
@@ -93,6 +95,10 @@ impl View {
                 "file" => Right::File,
                 "net" => {
                     self.net = true;
+                    continue;
+                }
+                "sound" => {
+                    self.sound = true;
                     continue;
                 }
                 "bus" => {
@@ -186,6 +192,7 @@ pub fn path(view: Option<&View>, cwd: &Path, p: &[u8]) -> Result<abi::Target, i6
     let s = abi::text(p)?;
     let full = fs::resolve(&v.shown(cwd.as_str()), s).map_err(|_| -ENAMETOOLONG)?;
     match abi::device(full.as_str()) {
+        Some(abi::Target::Snd(_)) if !v.sound => Err(-abi::ENOENT),
         Some(t) => Ok(t),
         None => v.arcane(&full).map(abi::Target::Arcane),
     }

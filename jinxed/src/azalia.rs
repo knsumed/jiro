@@ -1,14 +1,16 @@
 //! Intel HD Audio controllers (every PC since 2005; QEMU `-device
-//! intel-hda -device hda-output`): sound out only, 48 000 frames a second,
-//! 16-bit, left and right. The codecs behind it are `jinxed::hda`'s.
+//! intel-hda -device hda-duplex`): sound out and the microphone, 48 000
+//! frames a second, 16-bit, left and right. The codecs behind it are
+//! `jinxed::hda`'s.
 //!
 //! As the AC'97 (`ac97.rs`), the card plays a ring of 32 buffers of 10 ms by
 //! itself and the timer fills the next ones. It never stops: what it played
-//! is made silent, so a late jinxed is heard as silence, not as an echo.
+//! is made silent, so a late jinxed is heard as silence, not as an echo. The
+//! microphone fills a ring of its own, only while a program listens.
 
 use core::ptr::{read_volatile, write_volatile};
 
-use jinxed::hda::{self, Codec, Outs, FORMAT, STREAM};
+use jinxed::hda::{self, Codec, Ins, Outs, FORMAT, STREAM, STREAM_IN};
 use jinxed::memory::frames::FrameAllocator;
 
 use crate::arch::outb;
@@ -142,6 +144,41 @@ impl Link {
     }
 }
 
+impl Link {
+    /// Stream `stream` out of reset, with the 32 buffers after the page
+    /// `base`, for the converters of `tag`. Not started.
+    fn stream(&self, stream: u64, base: u64, tag: u8) -> Option<()> {
+        self.w8(stream, 0);
+        until(1000, || self.r8(stream) & 2 == 0);
+        self.w8(stream, 1);
+        until(1000, || self.r8(stream) & 1 != 0);
+        self.w8(stream, 0);
+        if !until(1000, || self.r8(stream) & 1 == 0) {
+            return None;
+        }
+        let list = base + LIST_AT;
+        for i in 0..BUFFERS as u64 {
+            let e = (list + i * 16) as *mut u32;
+            let at = base + 4096 + i * BUFFER_BYTES as u64;
+            // SAFETY: an entry of our list.
+            unsafe {
+                *e = at as u32;
+                *e.add(1) = (at >> 32) as u32;
+                *e.add(2) = BUFFER_BYTES;
+                *e.add(3) = 0;
+            }
+        }
+        flush(base, 16 * 4096);
+        self.w32(stream + 0x18, list as u32);
+        self.w32(stream + 0x1C, (list >> 32) as u32);
+        self.w32(stream + 0x08, BUFFERS * BUFFER_BYTES);
+        self.w16(stream + 0x0C, BUFFERS as u16 - 1);
+        self.w16(stream + 0x12, FORMAT);
+        self.w8(stream + 2, tag << 4);
+        Some(())
+    }
+}
+
 impl Codec for Link {
     fn ask(&mut self, node: u8, verb: u32) -> Option<u32> {
         let had = self.r16(RIRB + 8) as u32 % self.rirb;
@@ -173,6 +210,17 @@ pub struct Azalia {
     /// Ticks to the next look at the sockets; None once the codec was
     /// silent.
     look: Option<u32>,
+    mic: Option<Mic>,
+}
+
+/// What it records with.
+struct Mic {
+    ins: Ins,
+    /// Its page of the list, then its buffers.
+    base: u64,
+    /// The next buffer to read, and the ticks to the next look at the
+    /// sockets; None: it does not record now.
+    on: Option<(u32, u32)>,
 }
 
 impl Azalia {
@@ -196,7 +244,9 @@ impl Azalia {
                 for codec in (0..15).filter(|c| codecs & 1 << c != 0) {
                     link.codec = codec;
                     if let Some(outs) = hda::set_up(&mut link) {
-                        return Azalia::play(link, outs);
+                        let mut card = Azalia::play(link, outs)?;
+                        card.mic = card.find_mic(frames);
+                        return Some(card);
                     }
                 }
             }
@@ -214,35 +264,66 @@ impl Azalia {
             return None;
         }
         let stream = STREAMS + (caps >> 8 & 0xF) * STREAM_LEN;
-        link.w8(stream, 0);
-        until(1000, || link.r8(stream) & 2 == 0);
-        link.w8(stream, 1);
-        until(1000, || link.r8(stream) & 1 != 0);
-        link.w8(stream, 0);
-        if !until(1000, || link.r8(stream) & 1 == 0) {
+        link.stream(stream, link.base, STREAM)?;
+        link.w8(stream, 2);
+        Some(Azalia { link, stream, next: 1, played: 0, outs, look: Some(LOOK), mic: None })
+    }
+
+    fn find_mic(&mut self, frames: &mut FrameAllocator) -> Option<Mic> {
+        // Its first stream is one that records.
+        if self.link.r16(CAPS) >> 8 & 0xF == 0 {
             return None;
         }
-        let list = link.base + LIST_AT;
-        for i in 0..BUFFERS as u64 {
-            let e = (list + i * 16) as *mut u32;
-            let at = link.base + 4096 + i * BUFFER_BYTES as u64;
-            // SAFETY: an entry of our list.
-            unsafe {
-                *e = at as u32;
-                *e.add(1) = (at >> 32) as u32;
-                *e.add(2) = BUFFER_BYTES;
-                *e.add(3) = 0;
-            }
+        let ins = Ins::find(&mut self.link)?;
+        let base = frames.alloc_contiguous(16)?;
+        // SAFETY: the frames just taken.
+        unsafe { core::ptr::write_bytes(base as *mut u8, 0, 16 * 4096) };
+        Some(Mic { ins, base, on: None })
+    }
+
+    /// Is there a microphone?
+    pub fn hears(&self) -> bool {
+        self.mic.is_some()
+    }
+
+    /// Every timer tick: `hear` gets what the microphone heard since the
+    /// last one, if a program listens.
+    pub fn record(&mut self, listen: bool, hear: impl FnMut(&[i16])) {
+        if self.listen(listen, hear).is_none() {
+            // The codec, or the stream, does not answer any more.
+            self.link.w8(STREAMS, 0);
+            self.mic = None;
         }
-        flush(link.base, 16 * 4096);
-        link.w32(stream + 0x18, list as u32);
-        link.w32(stream + 0x1C, (list >> 32) as u32);
-        link.w32(stream + 0x08, BUFFERS * BUFFER_BYTES);
-        link.w16(stream + 0x0C, BUFFERS as u16 - 1);
-        link.w16(stream + 0x12, FORMAT);
-        link.w8(stream + 2, STREAM << 4);
-        link.w8(stream, 2);
-        Some(Azalia { link, stream, next: 1, played: 0, outs, look: Some(LOOK) })
+    }
+
+    fn listen(&mut self, listen: bool, mut hear: impl FnMut(&[i16])) -> Option<()> {
+        let Some(mic) = self.mic.as_mut() else { return Some(()) };
+        let link = &mut self.link;
+        let Some((mut next, look)) = mic.on.filter(|_| listen) else {
+            if listen {
+                mic.ins.follow(link)?;
+                link.stream(STREAMS, mic.base, STREAM_IN)?;
+                link.w8(STREAMS, 2);
+                mic.on = Some((0, LOOK));
+            } else if mic.on.take().is_some() {
+                link.w8(STREAMS, 0);
+            }
+            return Some(());
+        };
+        let now = link.r32(STREAMS + 4) / BUFFER_BYTES % BUFFERS;
+        while next != now {
+            let at = mic.base + 4096 + (next * BUFFER_BYTES) as u64;
+            // The CPU may still have what was there before.
+            flush(at, BUFFER_BYTES as u64);
+            // SAFETY: one of its buffers, which the card does not fill now.
+            hear(unsafe { core::slice::from_raw_parts(at as *const i16, FRAMES * 2) });
+            next = (next + 1) % BUFFERS;
+        }
+        if look == 0 {
+            mic.ins.follow(link)?;
+        }
+        mic.on = Some((next, look.checked_sub(1).unwrap_or(LOOK)));
+        Some(())
     }
 
     fn buffer(&self, i: u32) -> &'static mut [i16] {
