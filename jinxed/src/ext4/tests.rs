@@ -282,7 +282,6 @@ fn paths_and_errors() {
     assert_eq!(v.read("hello.txt", 16, &mut [0; 9]), Ok(0));
     assert_eq!(v.read("hello.txt", u32::MAX, &mut [0; 9]), Ok(0));
     assert_eq!(v.read("hello.txt", 0, &mut []), Ok(0));
-    assert_eq!(v.change(Change::Write("hello.txt", b"x")), Err(Error::ReadOnly));
     // A link up leads there, but is not named: a copy of `links` ends.
     assert_eq!(v.find("links/up/links/up/hello.txt").unwrap().size, 16);
     let mut names = Vec::new();

@@ -2951,7 +2951,7 @@ d[446:462] = struct.pack("<B3xB3xII", 0, 6, 256, len(p) // 4096); d[510:512] = b
 # shellcheck disable=SC2046
 BOOT_EXTRA="-device qemu-xhci -drive if=none,id=st,format=raw,file=build/stick-4k.img -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=st,logical_block_size=4096,physical_block_size=4096" \
   boot build/arcane.img stick-4k $(keys "ls /arcane/usb/usb0" "run same /arcane/usb/usb0/pair.jl /arcane/system/source/pair.jl" "cat /arcane/system/source/jlc.jl > /arcane/usb/usb0/jlc.jl") pause1
-serial_has stick-4k "usb: usb0 is FAT16, in /arcane/usb/usb0"
+serial_has stick-4k "usb: usb0 partition 1 is FAT16, in /arcane/usb/usb0"
 serial_has stick-4k "same"
 dd if=build/stick-4k.img of=build/part-4k.img bs=1M skip=1 status=none
 if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/part-4k.img ::jlc.jl - | cmp -s - programs/jlc.jl && fsck.fat -n build/part-4k.img >/dev/null
@@ -3357,7 +3357,7 @@ serial_has ext4 "disk: sata0 partition 5 is ext2, in /arcane/usb/sata0p5 (read o
 serial_has ext4 "disk: nvme0 is ext2, in /arcane/usb/nvme0 (read only)"
 serial_has ext4 "disk: nvme0 could not be read, tried again at the next look"
 serial_has ext4 "disk: sata0 partition 3 is ext4, not opened: its blocks are larger than 4 KiB"
-serial_has ext4 "usb: usb0 is FAT32, in /arcane/usb/usb0"
+serial_has ext4 "usb: usb0 partition 1 is FAT32, in /arcane/usb/usb0"
 serial_has ext4 "usb: usb0 partition 2 is ext4, in /arcane/usb/usb1 (read only)"
 # The one read at the second try is mounted after.
 serial_has ext4 "sata0p1/  sata0p5/  nvme0/"
@@ -3394,6 +3394,94 @@ else echo "FAIL [ext4] the disks were written to"; ok=0; fi
 if grep -q "jinxed panic" build/ext4.serial; then echo "FAIL [ext4] unexpected panic"; ok=0; fi
 else echo "SKIP [ext4] no mkfs.ext4 (e2fsprogs)"
 fi
+
+# ntfs: disks from Windows, read only (made by mkntfs and ntfs-3g,
+# tools/make-ntfs-fixtures.sh): a stick plugged in after boot; the GPT
+# partition of a SATA disk, with the smallest clusters; the logical
+# partition of an NVMe disk with 2300 files in a folder, which is made here
+# when ntfs-3g is; and a stick locked by BitLocker (its first sector is all
+# jinxed looks at). Files in pieces, with holes and compressed are copied to
+# arcane's disk, and compared there.
+python3 tools/sparse.py unpack jinxed/src/ntfs/fixtures/ntfs.sparse build/ntfs.img
+python3 tools/sparse.py unpack jinxed/src/ntfs/fixtures/ntfs-gpt.sparse build/ntfs-gpt.img
+cp build/ntfs.img build/ntfs2.img
+python3 -c 'f = open("build/ntfs-locked.img", "wb"); f.write(b"\xeb\x58\x90-FVE-FS-".ljust(510, b"\0") + b"\x55\xaa"); f.truncate(8 << 20)'
+[ -f build/ntfs-big.img ] || tools/make-ntfs-fixtures.sh big build/ntfs-big.img >/dev/null 2>&1
+ntfs_big="" ntfs_nvme=""
+if [ -f build/ntfs-big.img ]; then
+  cp --sparse=always build/ntfs-big.img build/ntfs-nvme.img
+  ntfs_nvme=$(nvme_disk build/ntfs-nvme.img)
+  ntfs_big=$(keys "clear" "cd /arcane/usb/nvme0p6" "ls many | wc -l" "ls many | tail -n 1" "cat many/1234*" "cat a/b/c/d/e/f/deep.txt" "cp pieces.bin /arcane/home/big-pieces.bin")
+else echo "SKIP [ntfs] the large disk: no mkntfs or ntfs-3g here"; fi
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
+  $(sata_disk build/ntfs-gpt.img) $ntfs_nvme -drive if=none,id=stick,format=raw,file=build/ntfs.img \
+  -drive if=none,id=stick2,format=raw,file=build/ntfs2.img -drive if=none,id=locked,format=raw,file=build/ntfs-locked.img" \
+  boot build/arcane.img ntfs pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
+  $(keys "ls /arcane/usb" "cd /arcane/usb/usb0" "ls" "cat HELLO.TXT" "ls photos" "cat links/summer" "ls many | wc -l" "cat packed/text.txt | wc -l" \
+    "cat packed/text.txt | tail -n 1" "cat wof.exe") pause1 vga:ntfs-read \
+  $(keys "clear" "echo no > hello.txt" "echo new > new.txt" "mkdir folder" "rm hello.txt" "mv hello.txt bye.txt" "ls") pause1 vga:ntfs-only \
+  $(keys "clear" "cp big.bin pieces.bin holes.bin /arcane/home" "cp packed/noise.bin /arcane/home" "cp -r Links /arcane/home/links" "ls /arcane/home/links" \
+    "cat /arcane/home/links/gone" "cat /arcane/home/links/Pictures" "cat /arcane/home/links/hello" "cd links/pictures" "ls" "cd /arcane/home") \
+  pause2 vga:ntfs-copy $ntfs_big pause2 vga:ntfs-big \
+  $(keys "clear" "cd /arcane/usb/sata0p1" "ls" "cat links/hello" "cat packed/text.txt | tail -n 1" "cp packed/noise.bin /arcane/home/noise2.bin") pause2 vga:ntfs-sata \
+  mon:device_del:s1 pause2 $(keys "clear" "cat /arcane/usb/usb0/hello.txt" "ls /arcane/usb") \
+  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=locked,id=s2 pause3 $(keys "ls /arcane/usb/usb1" "cat /arcane/usb/usb1/locked-by-BitLocker.txt") \
+  mon:device_del:s2 pause2 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s3 pause3 $(keys "cat /arcane/usb/usb2/links/hello")
+serial_has ntfs "usb: usb0 is NTFS, in /arcane/usb/usb0 (read only)"
+serial_has ntfs "disk: sata0 partition 1 is NTFS, in /arcane/usb/sata0p1 (read only)"
+screen_has ntfs-read "hello from an NTFS disk"
+serial_has ntfs "été à Paris.txt"
+screen_has ntfs-read "summer"
+screen_has ntfs-read "     70"
+screen_has ntfs-read "   5000"
+screen_has ntfs-read "line 4999: the quick brown fox"
+screen_has ntfs-read "cat: disk error"
+screen_has ntfs-only "rm: can't change hello.txt"
+screen_has ntfs-only "mkdir: can't change folder"
+screen_has ntfs-copy "D:\\gone\\far"
+screen_has ntfs-copy "C:\\Photos"
+screen_has ntfs-copy "hello from an NTFS disk"
+screen_has ntfs-sata "hello from an NTFS disk"
+screen_has ntfs-sata "line 4999: the quick brown fox"
+if [ -n "$ntfs_nvme" ]; then
+  serial_has ntfs "disk: nvme0 partition 6 is NTFS, in /arcane/usb/nvme0p6 (read only)"
+  screen_has ntfs-big "   2300"
+  screen_has ntfs-big "2299 - a name long enough to fill the blocks of its folder.txt"
+  screen_has ntfs-big "file 1234"
+  screen_has ntfs-big "deep"
+fi
+serial_has ntfs "cat: not found: /arcane/usb/usb0/hello.txt"
+serial_has ntfs "usb: usb0 is locked by BitLocker, in /arcane/usb/usb1"
+serial_has ntfs "This disk is encrypted by BitLocker"
+serial_has ntfs "usb: usb0 is NTFS, in /arcane/usb/usb2 (read only)"
+# jfs keeps a file's sectors one after the other. (big.bin is copied twice:
+# as itself, and through a link to it.)
+if python3 - "$ntfs_nvme" <<'PY'
+import sys
+disk = open("build/test-disk.img", "rb").read()
+x, noise = 1, bytearray()
+for i in range(40000):
+    x = (x * 1103515245 + 12345) & 0x7FFFFFFF
+    noise.append(x >> 16 & 0xFF)
+noise = bytes(noise) + bytes(200000) + b"tail"
+files = {
+    "big.bin": (bytes((i * 7 + i // 512) & 0xFF for i in range(70000)), 2),
+    "pieces.bin": (b"".join(bytes((j * 13 + i) & 0xFF for j in range(512)) + bytes(3584) for i in range(90)), 1),
+    "holes.bin": (b"start" + bytes((1 << 20) - 5) + b"end", 1),
+    "noise.bin": (noise, 2),
+}
+if sys.argv[1]:
+    files["big-pieces.bin"] = (b"".join(bytes([i & 0xFF]) * 512 for i in range(1600)), 1)
+bad = [n for n, (want, times) in files.items() if disk.count(want) != times]
+sys.exit("not whole: " + " ".join(bad) if bad else 0)
+PY
+then echo "PASS [ntfs] the copies are what was on the disks"
+else echo "FAIL [ntfs] the copies are not what was on the disks"; ok=0; fi
+python3 tools/sparse.py unpack jinxed/src/ntfs/fixtures/ntfs-gpt.sparse build/ntfs-was.img
+if cmp -s build/ntfs.img build/ntfs2.img && cmp -s build/ntfs-gpt.img build/ntfs-was.img && { [ -z "$ntfs_nvme" ] || cmp -s build/ntfs-big.img build/ntfs-nvme.img; }; then echo "PASS [ntfs] nothing was written on them"
+else echo "FAIL [ntfs] a disk was changed"; ok=0; fi
+if grep -q "jinxed panic" build/ntfs.serial; then echo "FAIL [ntfs] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

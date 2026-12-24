@@ -1,10 +1,10 @@
 //! The files that are not on jfs, under `/arcane/usb`: each USB stick and SD
-//! card jinxed does not keep arcane's own files on, with a FAT16, FAT32 or
-//! exFAT file system, is `/arcane/usb/usb0`, then `usb1`, ... in the order
-//! they are mounted (a name is never given twice), and so is each of its
-//! partitions with a file system jinxed only reads (`Volume::read_only`).
-//! Those of the disks inside the PC are there under the disk's name and
-//! their number: `sata0p2`. A stick is looked at when something under
+//! card jinxed does not keep arcane's own files on, or each of its partitions,
+//! with a FAT16, FAT32 or exFAT file system, or one jinxed only reads (ext2 to
+//! 4, NTFS), is `/arcane/usb/usb0`, then `usb1`, ... in the order they are
+//! mounted (a name is never given twice). On the disks inside the PC only
+//! what jinxed never writes to is taken, under the disk's name and the
+//! partition's number: `sata0p2`. A stick is looked at when something under
 //! `/arcane/usb` is (never from the timer), and forgotten when it is taken
 //! out; the disks inside, the first time only. What other systems keep closed
 //! to others on those, programs do not get (`closed`); jsh does.
@@ -13,11 +13,13 @@ use core::fmt::Write;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
-use jinxed::ext4::{self, Ext4};
+use jinxed::ext4::{Ext4, Why};
 use jinxed::fat::{self, Exfat, Fat};
 use jinxed::fs::{self, Mounted, MEDIA};
 use jinxed::memory::PAGE;
+use jinxed::ntfs::{self, Ntfs};
 use jinxed::parts;
+use jinxed::volume::{self, Kind};
 
 use crate::block::{self, Blk};
 use crate::process::frames;
@@ -133,12 +135,63 @@ impl AsMut<[u8]> for Memory {
     }
 }
 
+/// A volume encrypted by BitLocker: one file is there, which says so.
+struct Locked(Part);
+
+struct Entry {
+    folder: bool,
+    size: u32,
+}
+
+impl Locked {
+    const FILE: &'static str = "locked-by-BitLocker.txt";
+    const TEXT: &'static str = "This disk is encrypted by BitLocker: arcane cannot read what is on it.\n\
+        To use it here, turn BitLocker off for it on the Windows PC it comes from.\n";
+
+    fn find(&self, path: &str) -> Result<Entry, fat::Error> {
+        match path.trim_matches('/') {
+            "" => Ok(Entry { folder: true, size: 0 }),
+            p if p.eq_ignore_ascii_case(Self::FILE) => Ok(Entry { folder: false, size: Self::TEXT.len() as u32 }),
+            _ => Err(fat::Error::NotFound),
+        }
+    }
+
+    fn list(&self, path: &str, f: &mut dyn FnMut(&str, bool)) -> Result<(), fat::Error> {
+        if !self.find(path)?.folder {
+            return Err(fat::Error::NotAFolder);
+        }
+        f(Self::FILE, false);
+        Ok(())
+    }
+
+    fn read(&self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, fat::Error> {
+        if self.find(path)?.folder {
+            return Err(fat::Error::IsAFolder);
+        }
+        let rest = Self::TEXT.as_bytes().get(offset as usize..).unwrap_or(&[]);
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        Ok(n)
+    }
+
+    fn disk(&self) -> &Part {
+        &self.0
+    }
+
+    fn disk_mut(&mut self) -> &mut Part {
+        &mut self.0
+    }
+}
+
 /// A file system jinxed knows.
 #[allow(clippy::large_enum_variant)]
 enum Volume {
     Fat(Fat<Part>),
     Exfat(Exfat<Part>),
     Ext4(Ext4<Part, Memory>),
+    /// With the memory it uses.
+    Ntfs { v: Ntfs<'static, Part>, _memory: Memory },
+    Locked(Locked),
 }
 
 /// `$do` on the file system in `$v`, whichever it is.
@@ -148,25 +201,34 @@ macro_rules! on {
             Volume::Fat($f) => $do,
             Volume::Exfat($f) => $do,
             Volume::Ext4($f) => $do,
+            Volume::Ntfs { v: $f, .. } => $do,
+            Volume::Locked($f) => $do,
         }
     };
 }
 
 impl Volume {
-    /// What sticks come with, on the whole of `disk` or in the first
-    /// partition that has it.
-    fn stick(disk: Part) -> Result<Volume, fat::Error> {
-        match Fat::mount(disk) {
-            Ok(f) => Ok(Volume::Fat(f)),
-            Err((disk, fat::Error::NotFat)) => Exfat::mount(disk).map(Volume::Exfat).map_err(|(_, e)| e),
-            Err((_, e)) => Err(e),
-        }
-    }
-
-    /// What other systems keep on their disks, in `part` itself; jinxed only
-    /// reads it.
-    fn read_only(part: Part) -> Result<Volume, ext4::Why> {
-        Ext4::mount(part, Memory::take).map(Volume::Ext4)
+    /// The file system in `part` itself. FAT and exFAT only on sticks and
+    /// cards: jinxed writes to those. `files`: the table says so.
+    fn mount(part: Part, files: bool) -> Result<Volume, Why> {
+        let mut s = [0; fat::SECTOR];
+        fat::Sectors::read(&mut { part }, 0, &mut s).map_err(|_| Why::Io)?;
+        let removable = part.disk.removable();
+        let found = match volume::kind(&s, part.sectors).filter(|_| files) {
+            Some(Kind::Fat) if removable => Fat::mount(part).map(Volume::Fat).map_err(|(_, e)| e),
+            Some(Kind::Exfat) if removable => Exfat::mount(part).map(Volume::Exfat).map_err(|(_, e)| e),
+            Some(Kind::Ntfs) => {
+                // Too little memory now: tried again, as what does not read.
+                let memory = Memory::take(size_of::<ntfs::Memory>()).ok_or(Why::Io)?;
+                // SAFETY: zeros are a `ntfs::Memory`, in frames only this
+                // volume has, and which go when it does.
+                let m = unsafe { &mut *(memory.at as *mut ntfs::Memory) };
+                Ntfs::mount(part, m).map(|v| Volume::Ntfs { v, _memory: memory })
+            }
+            Some(Kind::BitLocker) => Ok(Volume::Locked(Locked(part))),
+            _ => return Ext4::mount(part, Memory::take).map(Volume::Ext4),
+        };
+        found.map_err(|e| if e == fat::Error::Io { Why::Io } else { Why::NotExt4 })
     }
 
     fn kind(&self) -> &'static str {
@@ -175,6 +237,8 @@ impl Volume {
             Volume::Fat(_) => "FAT16",
             Volume::Exfat(_) => "exFAT",
             Volume::Ext4(f) => f.kind(),
+            Volume::Ntfs { .. } => "NTFS",
+            Volume::Locked(_) => "locked by BitLocker",
         }
     }
 
@@ -201,13 +265,12 @@ enum Look {
     Again(Blk, u8),
 }
 
-/// Volumes of other systems mounted from one disk; more are not looked at.
+/// Volumes mounted from one disk; more are not looked at.
 const PER_DISK: usize = 16;
-/// Volumes mounted at once: for each stick or card what it comes with, at its
-/// index, then the others: no disk takes another's place.
+/// Volumes mounted at once: no disk takes another's place.
 fn most() -> usize {
     let inside = block::targets().iter().flatten().filter(|d| !d.removable()).count();
-    MAX_DISKS + PER_DISK * (MAX_DISKS + inside)
+    PER_DISK * (MAX_DISKS + inside)
 }
 
 static mut LOOKS: [Look; MAX_DISKS] = [const { Look::Empty }; MAX_DISKS];
@@ -303,7 +366,7 @@ fn add(free: &mut Option<(Volume, Name)>, v: Volume, place: Place) {
 /// goes past one more place that cannot be read, no further, as a broken
 /// disk may take long for each.
 fn open(disk: Blk, tried: u8) -> Result<(), ()> {
-    let (sticks, others) = volumes().split_at_mut(MAX_DISKS);
+    let volumes = volumes();
     let whole = Part { disk, start: 0, sectors: disk.sectors(), since: waited() };
     let mut failed = 0;
     let mut unread = |n: u32| {
@@ -312,21 +375,11 @@ fn open(disk: Blk, tried: u8) -> Result<(), ()> {
         failed += 1;
         if failed > tried { Err(()) } else { Ok(()) }
     };
-    if disk.removable() {
-        let own = &mut sticks[place(&disk)];
-        if own.is_none() {
-            match Volume::stick(whole) {
-                Ok(v) => add(own, v, Place(disk, 0)),
-                Err(fat::Error::Io) => unread(0)?,
-                Err(_) => {}
-            }
-        }
-    }
-    // Mounts `part`; whether there is something of another system in it.
-    let mut look = |part: Part, n: u32| {
+    // Mounts `part`; whether there is a file system in it.
+    let mut look = |part: Part, n: u32, files: bool| {
         let place = Place(disk, n);
         let mut mounted = 0;
-        for (v, _) in others.iter().flatten().filter(|(v, _)| v.disk().same(&disk)) {
+        for (v, _) in volumes.iter().flatten().filter(|(v, _)| v.disk().same(&disk)) {
             let there = v.part();
             if there.start == part.start {
                 return Ok(true);
@@ -337,35 +390,35 @@ fn open(disk: Blk, tried: u8) -> Result<(), ()> {
             }
             mounted += 1;
         }
-        match Volume::read_only(Part { since: waited(), ..part }) {
-            Ok(v) => match others.iter_mut().find(|v| v.is_none()) {
+        match Volume::mount(Part { since: waited(), ..part }, files) {
+            Ok(v) => match volumes.iter_mut().find(|v| v.is_none()) {
                 Some(free) if mounted < PER_DISK => add(free, v, place),
                 _ => {
                     let _ = writeln!(crate::serial::Serial, "{place} is {}, not opened: {PER_DISK} of its disk are", v.kind());
                 }
             },
-            Err(ext4::Why::Io) => {
+            Err(Why::Io) => {
                 unread(n)?;
                 return Ok(false);
             }
-            Err(ext4::Why::Refused(why)) => {
+            Err(Why::Refused(why)) => {
                 let _ = writeln!(crate::serial::Serial, "{place} is ext4, not opened: {why}");
             }
-            Err(ext4::Why::NotExt4) => return Ok(false),
+            Err(Why::NotExt4) => return Ok(false),
         }
         Ok(true)
     };
-    if !look(whole, 0)? {
+    if !look(whole, 0, true)? {
         // All of the table first: mounting takes its own time.
-        let (mut found, mut n) = ([(0, 0, 0); parts::MOST], 0);
+        let (mut found, mut n) = ([(0, 0, 0, false); parts::MOST], 0);
         let table = Part { since: waited(), ..whole };
         let read = parts::each(&mut { table }, &mut |p| {
-            found[n] = (p.number, p.start, p.sectors);
+            found[n] = (p.number, p.start, p.sectors, volume::holds_files(p.kind));
             n += 1;
             n < found.len()
         });
-        for &(n, start, sectors) in &found[..n] {
-            look(Part { start, sectors, ..whole }, n)?;
+        for &(n, start, sectors, files) in &found[..n] {
+            look(Part { start, sectors, ..whole }, n, files)?;
         }
         if read.is_err() {
             unread(0)?;
@@ -422,6 +475,8 @@ pub fn mounted(mut f: impl FnMut(&str, &'static str)) {
             Volume::Fat(_) => "vfat",
             Volume::Exfat(_) => "exfat",
             Volume::Ext4(_) => "ext4",
+            Volume::Ntfs { .. } => "ntfs3",
+            Volume::Locked(_) => continue,
         };
         f(name.as_str(), kind);
     }
@@ -436,7 +491,7 @@ pub fn forget(disk: &Blk) {
 
 /// The volume named at the start of `rest` ("usb0/..."), and what follows;
 /// its look begins now.
-fn volume(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
+fn named(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
     let (name, inner) = rest.split_once('/').unwrap_or((rest, ""));
     refresh();
     let (v, _) = volumes().iter_mut().flatten().find(|(_, n)| n.as_str() == name).ok_or(jfs::Error::NotFound)?;
@@ -464,7 +519,6 @@ fn error(e: fat::Error) -> jfs::Error {
         fat::Error::Full => jfs::Error::DiskFull,
         fat::Error::BadName => jfs::Error::BadName,
         fat::Error::IntoItself => jfs::Error::IntoItself,
-        fat::Error::ReadOnly => jfs::Error::Protected,
         _ => jfs::Error::Io,
     }
 }
@@ -472,7 +526,7 @@ fn error(e: fat::Error) -> jfs::Error {
 /// Whether programs may not have `path`: on a disk inside the PC, where it
 /// is another system's, and that system does not let everyone read it.
 pub fn closed(path: &str) -> bool {
-    match under(path).filter(|rest| !rest.is_empty()).map(volume) {
+    match under(path).filter(|rest| !rest.is_empty()).map(named) {
         Some(Ok((Volume::Ext4(f), inner))) if !f.disk().disk.removable() => {
             !matches!(f.open_to_all(inner), Ok(true) | Err(fat::Error::NotFound | fat::Error::NotAFolder))
         }
@@ -490,7 +544,7 @@ fn info(path: &str) -> Option<Result<jfs::Info, jfs::Error>> {
     if rest.is_empty() {
         return Some(Ok(jfs::Info { kind: jfs::Kind::Folder, size: 0 }));
     }
-    Some(volume(rest).and_then(|(f, inner)| {
+    Some(named(rest).and_then(|(f, inner)| {
         let (folder, size) = on!(f, f => f.find(inner).map(|e| (e.folder, e.size))).map_err(error)?;
         let kind = if folder { jfs::Kind::Folder } else { jfs::Kind::File };
         Ok(jfs::Info { kind, size })
@@ -506,7 +560,7 @@ fn list(path: &str, out: &mut dyn FnMut(&str, bool)) -> Option<Result<(), jfs::E
         }
         return Some(Ok(()));
     }
-    Some(volume(rest).and_then(|(f, inner)| on!(f, f => f.list(inner, out)).map_err(error)))
+    Some(named(rest).and_then(|(f, inner)| on!(f, f => f.list(inner, out)).map_err(error)))
 }
 
 fn read(path: &str, offset: u32, buf: &mut [u8]) -> Option<Result<usize, jfs::Error>> {
@@ -514,7 +568,7 @@ fn read(path: &str, offset: u32, buf: &mut [u8]) -> Option<Result<usize, jfs::Er
     if rest.is_empty() {
         return Some(Err(jfs::Error::IsAFolder));
     }
-    Some(volume(rest).and_then(|(f, inner)| on!(f, f => f.read(inner, offset, buf)).map_err(error)))
+    Some(named(rest).and_then(|(f, inner)| on!(f, f => f.read(inner, offset, buf)).map_err(error)))
 }
 
 /// `usb` in `/arcane`, while there is something in it.
@@ -562,13 +616,20 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
             Rename(inner, to)
         }
     };
-    let (f, _) = volume(name)?;
+    let (f, _) = named(name)?;
     let t = crate::rtc::now();
     let now = fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32);
-    let r = on!(&mut *f, f => {
-        f.set_time(now);
-        f.change(c)
-    })
+    let r = match f {
+        Volume::Fat(f) => {
+            f.set_time(now);
+            f.change(c)
+        }
+        Volume::Exfat(f) => {
+            f.set_time(now);
+            f.change(c)
+        }
+        _ => return Err(jfs::Error::Protected),
+    }
     .map_err(error);
     // Out of the stick's cache, so that it can be taken out after. Err if
     // it is gone or stuck: `move` must not delete the first one then.

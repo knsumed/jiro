@@ -915,11 +915,14 @@ fn plug(room: usize) {
         info: |p| {
             with_usb(p, |u| match u.files.get(p) {
                 Some(f) => Ok(jfs::Info { kind: Kind::File, size: f.len() as u32 }),
-                None if fs::is_mount(p) => Ok(jfs::Info { kind: Kind::Folder, size: 0 }),
+                None if fs::is_mount(p) || u.files.keys().any(|k| k.starts_with(&format!("{p}/"))) => Ok(jfs::Info { kind: Kind::Folder, size: 0 }),
                 None => Err(Error::NotFound),
             })
         },
-        list: |_, _| None,
+        list: |p, f| with_usb(p, |u| {
+            u.files.keys().filter_map(|k| k.strip_prefix(p)?.strip_prefix('/')).for_each(|n| f(n, false));
+            Ok(())
+        }),
         read: |p, at, buf| {
             with_usb(p, |u| {
                 let f = u.files.get(p).ok_or(Error::NotFound)?;
@@ -999,6 +1002,18 @@ fn a_copy_on_the_disk_takes_no_room_and_is_its_own() {
     let mut got = vec![0; 300_010];
     assert_eq!(s.vol.read("/arcane/home/big", 0, &mut got), Ok(300_000));
     assert!(got[..300_000] == big, "not changed through its copy");
+}
+
+#[test]
+fn a_copy_of_a_folder_with_a_name_no_path_holds_says_so() {
+    let mut s = Sh::new();
+    plug(1 << 20);
+    let put = |n: &str| USB.with_borrow_mut(|u| u.as_mut().unwrap().files.insert(format!("/arcane/usb/usb0/d/{n}"), vec![1]));
+    put("a");
+    assert_eq!(s.out(&["cp -r /arcane/usb/usb0/d all", "ls all"]), "a\n");
+    put(&"\u{65E5}".repeat(90));
+    let said = s.out(&["cp -r /arcane/usb/usb0/d more"]);
+    assert!(said.contains("cp: ") && said.contains("too long"), "{said:?}");
 }
 
 #[test]

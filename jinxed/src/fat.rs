@@ -61,8 +61,6 @@ pub enum Error {
     IntoItself,
     /// A write past the end of the file (`put`).
     Outside,
-    /// jinxed only reads this file system.
-    ReadOnly,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,9 +186,9 @@ impl Layout {
 }
 
 /// MBR partition types of FAT16 and FAT32.
-const MBR_FAT: [u8; 5] = [0x04, 0x06, 0x0B, 0x0C, 0x0E];
+pub(crate) const MBR_FAT: [u8; 5] = [0x04, 0x06, 0x0B, 0x0C, 0x0E];
 /// GPT's Microsoft basic data partition, as stored.
-const BASIC_DATA: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
+pub(crate) const BASIC_DATA: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7];
 
 /// Where the file system is on the disk: (first sector, sectors). `whole`:
 /// the first sector is its own; `types`: its MBR partition types.
@@ -285,13 +283,13 @@ impl Long {
 
 /// A name in UTF-16, in UTF-8 into `out`: its length, if there is one and
 /// it fits.
-fn utf8(units: &[u16], out: &mut [u8; NAME_MAX]) -> Option<usize> {
+pub(crate) fn utf8(units: &[u16], out: &mut [u8]) -> Option<usize> {
     let mut n = 0;
     for c in char::decode_utf16(units.iter().copied()) {
         let c = c.unwrap_or('?');
         let c = if c.is_control() || c == '/' { '?' } else { c };
         let w = c.len_utf8();
-        if n + w > NAME_MAX {
+        if n + w > out.len() {
             return None;
         }
         c.encode_utf8(&mut out[n..]);

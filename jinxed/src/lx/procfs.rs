@@ -673,7 +673,7 @@ fn mounts(w: &mut Window, view: Option<&View>, info: bool) {
             let mut p = Window::new(0, &mut b);
             let _ = write!(p, "/arcane/usb/{name}");
             let len = p.count();
-            one(&Mount { at: core::str::from_utf8(&b[..len]).unwrap_or(""), kind, source: name, dev: 1, writable: kind != "ext4" });
+            one(&Mount { at: core::str::from_utf8(&b[..len]).unwrap_or(""), kind, source: name, dev: 1, writable: !matches!(kind, "ext4" | "ntfs3") });
         }),
     }
 }

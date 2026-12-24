@@ -687,11 +687,12 @@ impl<S: Sectors> Exfat<S> {
         if !dir.folder() {
             return Err(Error::NotAFolder);
         }
-        let (mut units, mut name) = ([0; 255], [0; NAME_MAX]);
+        let (mut units, mut name) = ([0; 255], [0; 3 * 255]);
         self.walk(&dir, &mut |set| {
             let n = set.units(&mut units);
             let text = utf8(&units[..n], &mut name).and_then(|n| core::str::from_utf8(&name[..n]).ok());
-            // No name, or one a path cannot hold.
+            // Longer than a path can be is said too: what copies the folder
+            // is to know of it.
             if let Some(text) = text.filter(|t| !matches!(*t, "." | "..")) {
                 f(text, set.folder());
             }

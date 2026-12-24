@@ -14,7 +14,7 @@
 mod tests;
 mod journal;
 
-use crate::fat::{Change, Error, Sectors, SECTOR};
+use crate::fat::{Error, Sectors, SECTOR};
 use journal::Replay;
 
 /// Sectors of the superblock: 1024 bytes, 1024 from the volume's start.
@@ -487,12 +487,6 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
 
     pub fn disk_mut(&mut self) -> &mut S {
         &mut self.disk
-    }
-
-    pub fn set_time(&mut self, _: (u16, u16)) {}
-
-    pub fn change(&mut self, _: Change) -> Result<(), Error> {
-        Err(Error::ReadOnly)
     }
 
     fn spend(&mut self) -> Result<(), Error> {
