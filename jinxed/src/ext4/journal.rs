@@ -237,7 +237,8 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
                 break;
             }
             let kind = be32(b, 4);
-            let sound = self.sound(j, log, k, if kind == COMMIT { 16 } else { bs - 4 });
+            // Once in doubt it stays so: no more work for the others.
+            let sound = kind != COMMIT && doubt || self.sound(j, log, k, if kind == COMMIT { 16 } else { bs - 4 });
             at = log.after(at);
             left -= 1;
             match kind {

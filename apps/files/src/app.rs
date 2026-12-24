@@ -926,7 +926,8 @@ mod tests {
     fn installed_applications_open_what_they_say() {
         let mut f = files();
         for (path, text) in [
-            ("/arcane/menu/a.Pdf", "menu 1\napp a.Pdf\nname Papers\nrun flat open a.Pdf\nopens application/pdf image/png\n"),
+            // Its picture comes first, as flat writes it.
+            ("/arcane/menu/a.Pdf", format!("menu 1\napp a.Pdf\nname Papers\nrun flat open a.Pdf\n{}opens application/pdf image/png\n", format!("{}\n", "0".repeat(384)).repeat(48)).as_str()),
             ("/arcane/menu/b.Draw", "menu 1\nname Draw\nopens image/png\n"),
             ("/arcane/menu/c.Game", "menu 1\nname Game\n"),
             ("/arcane/home/my paper.pdf", "text, by chance"),

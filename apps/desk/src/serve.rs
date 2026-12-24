@@ -131,9 +131,10 @@ fn trash_info(path: &str, now: i64) -> String {
     format!("[Trash Info]\nPath={}\nDeletionDate={}T{}:{:02}\n", &uri(path)["file://".len()..], text(&day), text(&time), d.second)
 }
 
-/// `name`, or with a number before its ending if it is one of `taken`.
+/// `name`, or with a number before its ending if it is one of `taken` (on a
+/// stick, "A" and "a" are the same file).
 fn free_name(name: &str, taken: &[String]) -> String {
-    let is_taken = |n: &str| taken.iter().any(|t| t.trim_end_matches('/') == n);
+    let is_taken = |n: &str| taken.iter().any(|t| t.trim_end_matches('/').to_lowercase() == n.to_lowercase());
     let (stem, end) = match name.rfind('.') {
         Some(at) if at > 0 => name.split_at(at),
         _ => (name, ""),
@@ -315,12 +316,17 @@ fn chosen(s: &Shown) -> Option<Option<String>> {
     if !sys::has_ended(s.task) {
         return None;
     }
-    let done = sys::wait(s.task) == 0;
+    let code = sys::wait(s.task);
     let mut b = Vec::new();
     sys::read_file(&s.file, &mut b);
     let _ = sys::delete(&s.file);
+    // The yes to a picture is not in the file, where the program that asks
+    // could write it, but in how choose ends.
+    if matches!(s.what, What::Shot) {
+        return Some((code == 2).then(String::new));
+    }
     // Still the question, if it was stopped.
-    Some(String::from_utf8(b).ok().filter(|p| done && !p.is_empty()))
+    Some(String::from_utf8(b).ok().filter(|p| code == 0 && !p.is_empty()))
 }
 
 #[cfg(test)]
@@ -330,7 +336,7 @@ mod tests {
     #[test]
     fn names_that_are_free() {
         let taken: Vec<String> = ["a.txt", "a 2.txt", "b/", ".x"].map(String::from).into();
-        for (name, free) in [("a.txt", "a 3.txt"), ("b", "b 2"), (".x", ".x 2"), ("c.txt", "c.txt")] {
+        for (name, free) in [("a.txt", "a 3.txt"), ("b", "b 2"), (".x", ".x 2"), ("c.txt", "c.txt"), ("A.TXT", "A 3.TXT")] {
             assert_eq!(free_name(name, &taken), free);
         }
         let info = trash_info("/arcane/home/é b.txt", 0);

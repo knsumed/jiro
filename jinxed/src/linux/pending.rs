@@ -176,11 +176,11 @@ impl Pending {
         }
     }
 
-    /// The timer whose signal is `i` rings again: if the last one still
+    /// The timer whose signal is `i` rings again (`uid` rings more than once): if the last one still
     /// waits, that one counts it (`si_overrun`), and tells how many.
     pub fn again(&mut self, i: &Info) -> Option<u32> {
         let e = self.info.iter_mut().find(|e| (e.sig, e.code, e.pid) == (i.sig, i.code, i.pid))?;
-        e.uid = e.uid.saturating_add(1).min(i32::MAX as u32);
+        e.uid = e.uid.saturating_add(i.uid).saturating_add(1).min(i32::MAX as u32);
         Some(e.uid)
     }
 

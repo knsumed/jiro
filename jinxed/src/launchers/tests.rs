@@ -25,6 +25,23 @@ fn load_pinned(pinned: &str, files: &[(&str, &str)]) {
     );
 }
 
+/// Nor may one bear a name of the menu's own rows, as they are shown.
+#[test]
+fn the_menus_own_names_are_not_given() {
+    let one = |name: &str| {
+        load(&[("org.a.A", &file(name, "flat run org.a.A"))]);
+        String::from(super::name(find("org.a.A").unwrap()).unwrap())
+    };
+    assert_eq!((one("Settings"), one("Alpha")), ("org.a.A".into(), "Alpha".into()));
+    lang::set(1);
+    let french = lang::tr("settings");
+    let capital: String = french.chars().flat_map(char::to_uppercase).collect();
+    let said = (one(french), one(&capital), one("Settings"));
+    lang::set(0);
+    assert_ne!(french, "settings");
+    assert_eq!(said, ("org.a.A".into(), "org.a.A".into(), "org.a.A".into()));
+}
+
 #[test]
 fn launchers_are_read_sorted_and_keep_their_places() {
     let b = file("Beta", "flat run org.b.B");

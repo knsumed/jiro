@@ -73,6 +73,9 @@ trait Os {
     /// The names in a folder, a `/` after a folder's.
     fn list(&mut self, folder: &str) -> Option<Vec<String>>;
     fn answer(&mut self, path: &str);
+    /// Yes to a picture: said by how choose ends, not in the file, which
+    /// the program that asks may write.
+    fn agree(&mut self);
     /// Is the question still there?
     fn asked(&mut self) -> bool;
     /// Starts one of arcane's programs; false if it could not.
@@ -214,7 +217,10 @@ impl<O: Os> Choose<O> {
             Want::Several if !self.marked.is_empty() => self.marked.join("\n"),
             Want::Open | Want::Several if row.is_empty() || row.ends_with('/') => return if row.is_empty() { Next::Same } else { self.enter(&row) },
             Want::Open | Want::Several => joined(&self.folder, &row),
-            Want::Picture => "yes".into(),
+            Want::Picture => {
+                self.os.agree();
+                return Next::Quit;
+            }
             Want::Link | Want::File | Want::Where => {
                 let (program, with) = match self.want {
                     Want::Link => ("tabi", self.folder.clone()),
@@ -429,6 +435,10 @@ impl Os for Jinxed {
         }
     }
 
+    fn agree(&mut self) {
+        jrt::sys::exit(2)
+    }
+
     fn asked(&mut self) -> bool {
         jrt::sys::file_size(&self.file).is_some()
     }
@@ -521,6 +531,10 @@ mod tests {
 
         fn answer(&mut self, path: &str) {
             self.said = Some(path.into());
+        }
+
+        fn agree(&mut self) {
+            self.said = Some("yes".into());
         }
 
         fn open(&mut self, program: &str, with: &str) -> bool {

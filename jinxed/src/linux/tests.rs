@@ -324,6 +324,15 @@ fn the_same_open_file() {
     assert!(!sock.same(&Fd::Inet { id: 1, gen: 2, nonblock: false }));
     assert!(Fd::File { open: 4 }.same(&Fd::File { open: 4 }) && !Fd::File { open: 4 }.same(&Fd::Dir { open: 4 }));
     assert!(!read.same(&Fd::Free));
+    // What was read of it since changes nothing (an epoll list kept it).
+    let pad = Fd::Input { id: 1, gen: 2, seen: 0, nonblock: true, mono: false };
+    assert!(pad.same(&Fd::Input { id: 1, gen: 2, seen: 9, nonblock: false, mono: true }));
+    assert!(!pad.same(&Fd::Input { id: 1, gen: 3, seen: 0, nonblock: true, mono: false }));
+    assert!(Fd::Ctl { seen: None, nonblock: false }.same(&Fd::Ctl { seen: Some(3), nonblock: true }));
+    assert!(Fd::Pcm { id: 1, gen: 2, nonblock: false }.same(&Fd::Pcm { id: 1, gen: 2, nonblock: true }));
+    let end = |id, master, nonblock| Fd::Pty { id, gen: 2, master, nonblock };
+    assert!(end(1, true, false).same(&end(1, true, true)) && !end(1, true, false).same(&end(1, false, false)));
+    assert!(Fd::Tty.same(&end(0, false, true)) && !Fd::Tty.same(&end(1, false, true)));
 }
 
 #[test]

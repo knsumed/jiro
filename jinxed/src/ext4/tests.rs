@@ -414,6 +414,62 @@ fn what_is_open_to_all() {
     }
 }
 
+/// A journal whose blocks are all one, that names a block and whose checksum
+/// is wrong, does not keep jinxed at it: the sum is looked at once.
+#[test]
+fn a_journal_of_one_wrong_block_ends_soon() {
+    const BS: usize = 4096;
+    const LONG: u32 = 1 << 22;
+    let t = Temp::new("loop");
+    let dir = t.0.join("files");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("a"), pattern(3, 90_000)).unwrap();
+    let Some(img) = make(&t, &dir, "32M", &["-t", "ext4", "-b", "4096", "-O", "^metadata_csum,^extents,^64bit"]) else { return };
+    let (cmds, data) = (t.0.join("cmds"), t.0.join("data"));
+    std::fs::write(&data, vec![0x55; BS]).unwrap();
+    std::fs::write(&cmds, std::format!("jo -c -v 3\njw -b 5000 {}\njc\n", data.display())).unwrap();
+    run("debugfs", &["-w", "-f", cmds.to_str().unwrap(), img.to_str().unwrap()]).unwrap();
+    let mut b = std::fs::read(&img).unwrap();
+    // Inode 8, whose map is made to lead to X only.
+    let ino = u32_at(&b, BS + 8) as usize * BS + 7 * u16::from_le_bytes([b[SUPER + 0x58], b[SUPER + 0x59]]) as usize;
+    let log = u32_at(&b, ino + 40) as usize * BS;
+    assert_eq!(b[log..][..4], [0xC0, 0x3B, 0x39, 0x98]);
+    let x = u32_at(&b, ino + 40 + 4);
+    let maps = [x + 1, x + 2, x + 3];
+    let mut to = x;
+    for m in maps {
+        b[m as usize * BS..][..BS].copy_from_slice(&to.to_le_bytes().repeat(BS / 4));
+        to = m;
+    }
+    for (k, to) in [x; 11].into_iter().chain(maps).enumerate() {
+        b[ino + 44 + 4 * k..][..4].copy_from_slice(&to.to_le_bytes());
+    }
+    b[ino + 4..][..4].fill(0);
+    b[ino + 108..][..4].copy_from_slice(&((LONG as u64 * BS as u64 >> 32) as u32).to_le_bytes());
+    // Its superblock: as long, from block 1, with checksums.
+    b[log + 16..][..4].copy_from_slice(&LONG.to_be_bytes());
+    b[log + 28..][..4].copy_from_slice(&1u32.to_be_bytes());
+    b[log + 4..][..4].copy_from_slice(&4u32.to_be_bytes());
+    b[log + 40..][..4].copy_from_slice(&0x10u32.to_be_bytes());
+    b[log + 0xFC..][..4].fill(0);
+    let sum = crc(!0, &b[log..][..SUPER]);
+    b[log + 0xFC..][..4].copy_from_slice(&sum.to_be_bytes());
+    // X: a descriptor of its first transaction, with one block.
+    let seq: [u8; 4] = b[log + 24..][..4].try_into().unwrap();
+    let d = &mut b[x as usize * BS..][..BS];
+    d.fill(0);
+    d[..4].copy_from_slice(&[0xC0, 0x3B, 0x39, 0x98]);
+    d[7] = 1;
+    d[8..12].copy_from_slice(&seq);
+    d[12..20].copy_from_slice(&[0, 0, 0x13, 0x88, 0, 0, 0, 8]);
+    let began = std::time::Instant::now();
+    let said = mount(&b).map(|_| ());
+    let took = began.elapsed();
+    assert!(took.as_secs() < 3, "{took:?} {said:?}");
+    // It was walked: not refused for its form.
+    assert_eq!(said, Err(Why::Refused("it is damaged")));
+}
+
 /// Journals written by debugfs: what `after` holds that `before` does not,
 /// as transactions.
 #[test]

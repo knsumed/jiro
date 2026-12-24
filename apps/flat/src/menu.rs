@@ -20,8 +20,9 @@ use crate::run::value;
 const LANGUAGES: [(&str, &str); 5] =
     [("en", "C.UTF-8"), ("fr", "fr_FR.UTF-8"), ("es", "es_ES.UTF-8"), ("de", "de_DE.UTF-8"), ("ja", "ja_JP.UTF-8")];
 
-/// The most types of files an entry keeps, in bytes.
-const TYPES: usize = 9 << 10;
+/// The most types of files an entry keeps, in bytes: with the picture before
+/// them it is no longer than jinxed and files read.
+const TYPES: usize = 5 << 10;
 
 /// The user's language (`fr`), and its locale.
 pub fn language(host: &mut dyn Host) -> (&'static str, &'static str) {

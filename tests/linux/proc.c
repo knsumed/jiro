@@ -187,7 +187,7 @@ static void devices(void) {
     fd = open("/dev/stdout", O_WRONLY);
     CHECK(fd >= 0 && write(fd, "proc: by /dev/stdout\n", 21) == 21 && close(fd) == 0, "/dev/stdout");
     CHECK(statfs("/proc/self", &f) == 0 && f.f_type == 0x9fa0 && statfs("/sys", &f) == 0 && f.f_type == 0x62656572, "statfs");
-    CHECK(listed("/proc", 128) > 14 && listed("/proc", 4096) > 14 && listed("/dev", 64) == 16 && listed("/sys", 64) == 6, "listed");
+    CHECK(listed("/proc", 128) > 14 && listed("/proc", 4096) > 14 && listed("/dev", 64) == 18 && listed("/sys", 64) == 6, "listed");
     CHECK(listed("/proc/self", 70) > 20 && listed("/sys/devices/system/cpu/cpu0/topology", 64) > 5 && listed("/sys/class/net/lo", 64) == 10, "deeper");
     int top = 0;
     DIR *d = opendir("/");

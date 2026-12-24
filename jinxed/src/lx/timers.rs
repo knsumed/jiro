@@ -67,10 +67,10 @@ pub fn tick(now: u64) {
         }
         let info = Info { sig: t.sig, code: SI_TIMER, pid: id as u32, uid: t.over as u32, status: t.value };
         match t.thread {
-            0 => signal::ring(at, None, info),
+            0 => t.over = signal::ring(at, None, info) as u64,
             who => {
                 if let Some(slot) = sched::slot_of(who).filter(|&s| sched::linux_of(s) == at) {
-                    signal::ring(at, Some(slot), info);
+                    t.over = signal::ring(at, Some(slot), info) as u64;
                 }
             }
         }

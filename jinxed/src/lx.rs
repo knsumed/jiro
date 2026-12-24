@@ -264,6 +264,10 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
         let at = &mut *addr_of_mut!(VIEWS[slot.ok_or(LoadError::OutOfMemory)?]);
         at.read(text).ok_or(LoadError::ReadError)?;
         if at.bus != 0 {
+            // Who answers for the desktop may see the screen.
+            if !sched::ours() {
+                return Err(LoadError::ReadError);
+            }
             at.bus = sched::current_id();
         }
         &*at
@@ -566,7 +570,7 @@ fn first_call(lx: &mut Lx) {
         lx.leader = sched::current_id();
         lx.group = sched::current_group();
         // What jsh starts is a session, with jyu for its terminal.
-        lx.tty = (pty::JYU, pty::gen_of(pty::JYU).unwrap_or(0));
+        lx.tty = (pty::JYU, pty::jyu().and_then(|_| pty::gen_of(pty::JYU)).unwrap_or(0));
     }
 }
 

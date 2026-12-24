@@ -71,10 +71,15 @@ impl Fd {
             | (Mem { id, gen, .. }, Mem { id: i, gen: g, .. })
             | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
             | (Timer { id, gen, .. }, Timer { id: i, gen: g, .. })
-            | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. }) => (id, gen) == (i, g),
+            | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. })
+            | (Pcm { id, gen, .. }, Pcm { id: i, gen: g, .. })
+            | (Input { id, gen, .. }, Input { id: i, gen: g, .. }) => (id, gen) == (i, g),
+            (Pty { id, gen, master, .. }, Pty { id: i, gen: g, master: m, .. }) => (id, gen, master) == (i, g, m),
+            // `F_SETFL` turns jyu's into one with a mark of its own.
+            (Tty, Pty { id: 0, .. }) | (Pty { id: 0, .. }, Tty) => true,
             (Pid { id, .. }, Pid { id: i, .. }) => id == i,
             // One is told from another by nothing here.
-            (Signals { .. }, Signals { .. }) => true,
+            (Signals { .. }, Signals { .. }) | (Ctl { .. }, Ctl { .. }) => true,
             _ => self == other,
         }
     }

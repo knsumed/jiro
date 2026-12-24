@@ -669,10 +669,20 @@ pub fn mincore(lx: &mut Lx, root: u64, addr: u64, len: u64, vec: u64) -> Result<
     if !in_user(addr, len.max(PAGE)) || (len > 0 && !in_areas(lx, addr, len)) {
         return Err(-ENOMEM);
     }
-    let pages = len / PAGE;
-    let out = user(lx, root, vec, pages, true).ok_or(-jinxed::linux::abi::EFAULT)?;
-    for (k, b) in out.iter_mut().enumerate() {
-        *b = mapped(root, addr + k as u64 * PAGE) as u8;
+    // A part at a time, the others going on between: it may be a TiB.
+    const PART: u64 = 4096;
+    for first in (0..len / PAGE).step_by(PART as usize) {
+        let (at, n) = (addr + first * PAGE, PART.min(len / PAGE - first));
+        if first > 0 {
+            sched::yield_now();
+            if !in_areas(lx, at, n * PAGE) {
+                return Err(-ENOMEM);
+            }
+        }
+        let out = user(lx, root, vec + first, n, true).ok_or(-jinxed::linux::abi::EFAULT)?;
+        for (k, b) in out.iter_mut().enumerate() {
+            *b = mapped(root, at + k as u64 * PAGE) as u8;
+        }
     }
     Ok(0)
 }

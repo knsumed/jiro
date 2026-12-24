@@ -1676,6 +1676,8 @@ fn apply_region(ui: &mut Ui, r: &jinxed::region::Region) -> bool {
     if lang::current() == before {
         return kept;
     }
+    // Their names may be the menu's own in this one.
+    jinxed::launchers::changed();
     ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
     for app in ui.apps.iter_mut().flatten().filter(|a| !a.wl) {
         app.events.push_sure(event::WORDS << 32);

@@ -7,7 +7,8 @@
 //! partition's number: `sata0p2`. A stick is looked at when something under
 //! `/arcane/usb` is (never from the timer), and forgotten when it is taken
 //! out; the disks inside, the first time only. What other systems keep closed
-//! to others on those, programs do not get (`closed`); jsh does.
+//! to others on those, programs do not get (`closed`), and nothing of NTFS but
+//! arcane's own programs; jsh does.
 
 use core::fmt::Write;
 use core::mem::MaybeUninit;
@@ -422,7 +423,11 @@ fn open(disk: Blk, tried: u8) -> Result<(), ()> {
             n += 1;
             n < found.len()
         });
-        for &(n, start, sectors, files) in &found[..n] {
+        for (i, &(n, start, sectors, files)) in found[..n].iter().enumerate() {
+            // One place under many names is looked at once.
+            if found[..i].iter().any(|e| start < e.1 + e.2 && e.1 < start + sectors) {
+                continue;
+            }
             look(Part { start, sectors, ..whole }, n, files)?;
         }
         if read.is_err() {
@@ -535,6 +540,9 @@ pub fn closed(path: &str) -> bool {
         Some(Ok((Volume::Ext4(f), inner))) if !f.disk().disk.removable() => {
             !matches!(f.open_to_all(inner), Ok(true) | Err(fat::Error::NotFound | fat::Error::NotAFolder))
         }
+        // What Windows keeps to one user is not read here: only what comes with
+        // arcane has these.
+        Some(Ok((Volume::Ntfs { v, .. }, _))) => !v.disk().disk.removable() && !crate::sched::ours(),
         _ => false,
     }
 }

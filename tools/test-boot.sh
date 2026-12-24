@@ -2213,6 +2213,7 @@ echo given > build/apart-root/arcane/home/documents/given.txt
 # Put there by an application that may write in the user's folder: they do
 # not pass for arcane's.
 for f in choose choose.jx flat flat.jx; do cp build/root/arcane/system/programs/hello.jx "build/apart-root/arcane/home/$f"; done
+nasm -f bin -i tests/hostile/ -o build/apart-root/arcane/home/serves.jx tests/hostile/apart.asm
 jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart $(keys "run flat run portal documents/given.txt") pause4 \
@@ -2221,12 +2222,13 @@ BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart $
   esc pause2 $(keys "ls /arcane/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link tab ret pause4 shot:apart-tabi
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/apart.wav BOOT_DISK=build/apart.img boot build/arcane.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
-  $(keys "ls /arcane/flat" "tasks" "run flat run loud play") pause3 $(keys "run flat run quiet play") pause2
+  $(keys "ls /arcane/flat" "tasks" "run serves.jx" "run flat run loud play") pause3 $(keys "run flat run quiet play") pause2
 for line in "portal: apart" "portal: chosen file:///arcane/home/zz.txt" "portal: read zz text" "portal: chosen file:///arcane/home/new.txt" \
   "portal: ok" "saved beside" "saved apart" "portal: left behind 2" "THROUGH A SCRIPT" "portal: failed: chosen" "portal: link 0" "app/  data/  runtime/"; do
   serial_has apart "$line"
 done
 serial_has apart-int "portal: caught ctrl+c"
+serial_has apart-int "apart: only without the desktop"
 serial_has apart-int "snd: mapped ok"
 serial_has apart-int "snd: failed: stream (errno 2)"
 if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
@@ -2795,7 +2797,7 @@ if [ -d build/procps/root ]; then
     if grep -qxE -- "$line" build/procps.serial 2>/dev/null; then echo "PASS [procps] $what"
     else echo "FAIL [procps] $what: no line '$line'"; ok=0; fi
   done <<'EOF'
-ps lists what sleeps~arcane +2 +[0-9.]+ +[0-9.]+ +[0-9]{4,} +[0-9]{3,} tty +Ss +[0-9:]+ +0:00 busybox sleep.*
+ps lists what sleeps~arcane +2 +[0-9.]+ +[0-9.]+ +[0-9]{4,} +[0-9]{3,} console +Ss +[0-9:]+ +0:00 busybox sleep.*
 ps lists itself, running~arcane +[0-9]+ .* Rs\+ +[0-9:]+ +0:00 ps aux
 ps reads whole command lines~ +2 +1 Ss +busybox +busybox sleep 1000
 top counts tasks~Tasks: 3 total, 1 running, 2 sleep.*
@@ -2807,11 +2809,11 @@ pgrep finds by name~2 busybox sleep 1000
 pmap shows its libraries~0000[0-9a-f]+ +[0-9]+K r-x-- ld-musl-x86_64\.so\.1
 lsof names its program~busybox +2 arcane +txt +REG +0,1 +[0-9]+ +[0-9]+ /bin/busybox
 lsof names what is mapped~busybox +2 arcane +mem +REG +0,1 +[0-9]+ +[0-9]+ /lib/ld-musl-x86_64\.so\.1
-lsof names what is open~busybox +2 arcane +0u +CHR +5,0 .* /dev/tty
+lsof names what is open~busybox +2 arcane +0u +CHR +5,1 .* /dev/console
 sysctl~kernel\.osrelease = 6\.1\.0-arcane
 busybox ps~ +2 arcane +0:00 busybox sleep 1000
 busybox top~ +2 +1 arcane +S +[0-9]+ +1% +0 +0% busybox sleep 1000
-busybox lsof~2	/bin/busybox	0	/dev/tty
+busybox lsof~2	/bin/busybox	0	/dev/console
 busybox netstat~Proto Recv-Q Send-Q .*
 busybox route~0\.0\.0\.0 +10\.0\.2\.2 +0\.0\.0\.0 +UG .* eth0
 busybox pstree, from jsh~jsh\(1\)-\+-busybox\(2\)

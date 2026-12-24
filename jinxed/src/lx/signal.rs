@@ -541,13 +541,18 @@ pub fn kill_one(lx: &Lx, id: u32, thread: Option<Option<u32>>, n: u64, info: Opt
     Ok(0)
 }
 
-/// jinxed sends `info` to the program whose main thread is in `slot`.
 /// A timer of the program at `at` rang, for its thread in `slot` if one is
-/// named.
-pub fn ring(at: u64, slot: Option<usize>, info: Info) {
+/// named: how many rings its signal stands for, besides one.
+pub fn ring(at: u64, slot: Option<usize>, info: Info) -> u32 {
+    let waiting = slot.map_or(&mut lx_at(at).pending, |s| &mut threads()[s].pending);
+    if let Some(over) = waiting.again(&info) {
+        return over;
+    }
     send(at, slot, info, false);
+    info.uid
 }
 
+/// jinxed sends `info` to the program whose main thread is in `slot`.
 pub fn send_to(slot: usize, info: Info) {
     send(sched::linux_of(slot), None, info, false);
 }

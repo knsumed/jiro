@@ -59,6 +59,8 @@ struct Slot {
     /// any selector there (another one's must not reach it).
     ds_sel: u16,
     es_sel: u16,
+    /// Its program came with arcane.
+    ours: bool,
 }
 
 #[repr(C, align(16))]
@@ -79,7 +81,7 @@ const FPU_CLEAN: Fx = {
 static mut TABLE: Table = Table::new();
 // `fpu` is made clean when a task starts; all zeros here keeps the table out
 // of jinxed's image.
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0 }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, ours: false }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -123,27 +125,37 @@ pub enum SpawnError {
 /// Starts `program` in a new task, child of the current one; it runs when
 /// its turn comes. `background`: jsh reports how it ends.
 pub fn spawn(program: &Program, cwd: &Path, background: bool) -> Result<u32, SpawnError> {
-    spawn_under(current(), program.name(), background, || process::load(program, cwd))
+    spawn_under(current(), program.name(), background, comes_with(program), || process::load(program, cwd))
 }
 
 /// Starts what `load` loads in a new task, child of the current one.
 pub fn spawn_loaded(name: &str, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
-    spawn_under(current(), name, false, load)
+    spawn_under(current(), name, false, false, load)
 }
 
 /// Starts `program` as jsh's own (as `go` does), whoever asks.
 pub fn launch(program: &Program, cwd: &Path) -> Result<u32, SpawnError> {
-    spawn_under(JSH, program.name(), true, || process::load(program, cwd))
+    spawn_under(JSH, program.name(), true, comes_with(program), || process::load(program, cwd))
 }
 
-fn spawn_under(parent: usize, name: &str, background: bool, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
+/// Is it one of arcane's own? No program can write in their folder.
+fn comes_with(program: &Program) -> bool {
+    jfs::parent(program.path.as_str()) == jinxed::fs::PROGRAMS_FOLDER
+}
+
+/// Did the running task's program come with arcane?
+pub fn ours() -> bool {
+    slots()[current()].ours
+}
+
+fn spawn_under(parent: usize, name: &str, background: bool, ours: bool, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
     let (slot, id) = table().spawn(parent, name, background).ok_or(SpawnError::TooMany)?;
     table().set_started(slot, now_ms());
     cputime::fresh(slot);
     let s = &mut slots()[slot];
     match load() {
         Ok(space) => {
-            s.fpu = FPU_CLEAN;
+            (s.fpu, s.ours) = (FPU_CLEAN, ours);
             (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
             (s.ds_sel, s.es_sel) = (gdt::USER_DATA, gdt::USER_DATA);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
@@ -187,6 +199,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
     s.fs_base = fs_base;
     s.gs_base = gs_base;
+    s.ours = false;
     // SAFETY: the slot's own kernel stack, unused while the slot was free.
     s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
     s.space = Some(space);

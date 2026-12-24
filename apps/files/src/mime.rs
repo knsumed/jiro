@@ -10,7 +10,7 @@ use crate::Os;
 
 const MENU: &str = "/arcane/menu";
 /// The most of an entry that is read (`FILE_MAX` in jinxed/src/launchers.rs).
-const ENTRY: usize = 16 << 10;
+const ENTRY: usize = 24 << 10;
 
 /// Endings, and the names of the type (each program knows its own), the
 /// usual one first.

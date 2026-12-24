@@ -793,6 +793,10 @@ fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64
             let mut off = 0;
             for i in 0..bufs.count() {
                 let (b, l) = bufs.at(lx, root, i)?;
+                // Another thread may have changed the lengths since.
+                if l > (total - off) as u64 {
+                    return Err(-EFAULT);
+                }
                 if l == 0 {
                     continue;
                 }
@@ -803,6 +807,9 @@ fn send_msg(lx: &mut Lx, root: u64, fd: i64, bufs: Bufs, fds: &[i32], flags: u64
                     r[(o.start + o.len + off + k) % RING] = *c;
                 }
                 off += l as usize;
+            }
+            if off != total {
+                return Err(-EFAULT);
             }
             let o = get(p, pg)?;
             let r = ring(o);
@@ -1241,7 +1248,8 @@ pub fn recvmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
         if len == 0 {
             continue;
         }
-        let f = if total == 0 || flags & MSG_WAITALL != 0 { flags } else { flags | MSG_DONTWAIT };
+        // No wait with files in hand: nothing else keeps them open.
+        let f = if (total == 0 || flags & MSG_WAITALL != 0) && got.1 == 0 { flags } else { flags | MSG_DONTWAIT };
         match recv(lx, root, fd, base, len, f, Some(&mut got), if flags & MSG_PEEK != 0 { total as usize } else { 0 }) {
             Ok(n) => {
                 total += n;

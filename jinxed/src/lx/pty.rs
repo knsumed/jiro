@@ -175,7 +175,8 @@ fn key(view: Option<&View>) -> usize {
 /// front there.
 pub fn told(lx: &Lx) -> Option<(u64, i64)> {
     let (id, gen) = lx.tty;
-    let t = term(id).filter(|_| gen != 0 && gen_of(id) == Some(gen))?;
+    // jyu's stays the terminal of one that is no longer in front.
+    let t = term(id).filter(|_| gen != 0 && (id == JYU || gen_of(id) == Some(gen)))?;
     Some((if id == JYU { 0x501 } else { 0x8800 + id as u64 - 1 }, t.tty.group as i64))
 }
 
