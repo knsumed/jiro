@@ -42,7 +42,7 @@ int main(void) {
     CHECK(read_all("/tmp/lk2/dir/up", buf, sizeof buf) == 6 && strcmp(buf, "arcane") == 0, "read through two links");
     CHECK(chdir("/tmp/lk2/dir") == 0, "chdir through a link");
     memset(buf, 0, sizeof buf);
-    CHECK(read_all("up", buf, sizeof buf) == 4, "relative path from there");
+    CHECK(read_all("up", buf, sizeof buf) == 6, "relative path from there");
     CHECK(chdir("/") == 0, "chdir back");
     CHECK(open("/tmp/lk/a", O_RDONLY | O_NOFOLLOW) == -1 && errno == ELOOP, "O_NOFOLLOW");
     CHECK(open("/tmp/lk/a", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST, "O_EXCL on a link");
