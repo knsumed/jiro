@@ -84,7 +84,7 @@ impl From<Error> for Why {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub folder: bool,
-    /// The first 4 GiB only: what jinxed's files can be.
+    /// 4 GiB - 1 for more, which `read` refuses.
     pub size: u32,
 }
 
@@ -370,11 +370,13 @@ struct Trail {
     /// holds would never end.
     seen: [u32; DEEP],
     m: usize,
+    /// A folder passed through does not let others in.
+    shut: bool,
 }
 
 impl Trail {
     fn new() -> Trail {
-        Trail { up: [ROOT; DEEP], n: 1, seen: [ROOT; DEEP], m: 1 }
+        Trail { up: [ROOT; DEEP], n: 1, seen: [ROOT; DEEP], m: 1, shut: false }
     }
 
     fn passed(&self, ino: u32) -> bool {
@@ -502,10 +504,9 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
         self.l.ro & RO_CSUM != 0
     }
 
-    /// Where block `b` is on the disk, and whether it is a copy in the
-    /// journal whose first four bytes were taken out.
-    fn place(&self, b: u32) -> Option<(u32, bool)> {
-        self.replay.as_ref().and_then(|r| r.find(b))
+    /// Whether the newest copy of block `b` is in the journal.
+    fn moved(&self, b: u32) -> bool {
+        self.replay.as_ref().is_some_and(|r| r.find(b).is_some())
     }
 
     /// Block `b` in memory: its slot.
@@ -520,11 +521,15 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
         }
         let i = (0..SLOTS).min_by_key(|&i| self.slots[i].used).unwrap_or(0);
         self.slots[i] = EMPTY;
-        let (at, escaped) = self.place(b).unwrap_or((b, false));
+        let copy = self.replay.as_ref().and_then(|r| r.find(b));
+        let at = copy.map_or(b, |c| c.place);
         let bs = self.l.bs as usize;
         let buf = &mut self.cache.as_mut()[i * bs..][..bs];
         self.disk.read(at * (self.l.bs / SECTOR as u32), buf).map_err(|_| Error::Io)?;
-        if escaped {
+        if copy.is_some_and(|c| !c.sound(buf)) {
+            return Err(Error::Broken);
+        }
+        if copy.is_some_and(|c| c.escaped) {
             buf[..4].copy_from_slice(&journal::MAGIC.to_be_bytes());
         }
         self.slots[i] = Slot { block: Some(b), sound: 0, used: self.clock };
@@ -701,7 +706,7 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
                 done += run;
                 continue;
             }
-            if self.place(b).is_some() {
+            if self.moved(b) {
                 let k = self.load(b)?;
                 let n = run.min(bs - o);
                 buf[done..done + n].copy_from_slice(&self.bytes(k)[o..o + n]);
@@ -710,7 +715,7 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
             }
             // Up to the next block that is in the journal.
             let plain = match self.replay {
-                Some(_) => (1..n).take_while(|&k| (k as usize * bs) < o + run && self.place(b + k).is_none()).count() + 1,
+                Some(_) => (1..n).take_while(|&k| (k as usize * bs) < o + run && !self.moved(b + k)).count() + 1,
                 None => n as usize,
             };
             let to = &mut to[..run.min(plain * bs - o)];
@@ -806,6 +811,7 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
             if !here.folder() {
                 return Err(Error::NotAFolder);
             }
+            trail.shut |= here.mode & 1 == 0;
             match part {
                 b"." => continue,
                 b".." => {
@@ -883,6 +889,13 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
         Ok(Entry { folder: i.folder(), size: if i.folder() { 0 } else { i.size.min(u32::MAX as u64) as u32 } })
     }
 
+    /// Whether anyone may read `path`, as Linux has it for who is neither
+    /// its owner nor in its group.
+    pub fn open_to_all(&mut self, path: &str) -> Result<bool, Error> {
+        let (i, trail) = self.look(path)?;
+        Ok(!trail.shut && i.mode & 4 != 0)
+    }
+
     /// Calls `f(name, is_folder)` for each file and folder in folder
     /// `path`, and each link to one. Not named: what cannot be opened
     /// (devices, links to nothing), a link back to a folder on the way
@@ -918,11 +931,14 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
     }
 
     /// Reads file `path` from `offset` into `buf`: the bytes read (0 at
-    /// its end).
+    /// its end). None of a file over 4 GiB, whose end could not be asked for.
     pub fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Result<usize, Error> {
         let (i, _) = self.look(path)?;
         if i.folder() {
             return Err(Error::IsAFolder);
+        }
+        if i.size > u32::MAX as u64 {
+            return Err(Error::Broken);
         }
         self.content(&i, offset as u64, buf)
     }

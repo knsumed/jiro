@@ -291,8 +291,8 @@ fn paths_and_errors() {
     assert_eq!(names, ["again", "fast", "folder", "out", "root", "slow"]);
 }
 
-/// A file of more than 4 GiB shows its first 4 GiB, and a large hole costs
-/// nothing.
+/// A file of more than 4 GiB is named, not read (what reads it could not
+/// ask for its end), and a large hole costs nothing.
 #[test]
 fn large_files() {
     let t = Temp::new("large");
@@ -303,17 +303,24 @@ fn large_files() {
     f.set_len(5 << 30).unwrap();
     f.write_all_at(b"near the end", (4 << 30) - 100).unwrap();
     f.write_all_at(b"past it", (4 << 30) + 100).unwrap();
+    let f = std::fs::File::create(dir.join("most")).unwrap();
+    f.set_len(u32::MAX as u64).unwrap();
+    f.write_all_at(b"near the end", (4 << 30) - 100).unwrap();
     for way in [&["-t", "ext4"][..], &["-t", "ext4", "-b", "1024"], &["-t", "ext2", "-b", "1024"], &["-t", "ext2", "-b", "4096"]] {
         let Some(img) = make(&t, &dir, "16M", way) else { return };
         let mut v = mount(&std::fs::read(&img).unwrap()).unwrap();
         assert_eq!(v.find("large"), Ok(Entry { folder: false, size: u32::MAX }));
         let mut buf = vec![1; 1 << 20];
         v.disk_mut().left = Some(40);
-        assert_eq!(v.read("large", 1 << 31, &mut buf), Ok(buf.len()));
+        for at in [0, 1 << 31, u32::MAX] {
+            assert_eq!(v.read("large", at, &mut buf), Err(Error::Broken));
+        }
+        assert_eq!(v.find("most").unwrap().size, u32::MAX);
+        assert_eq!(v.read("most", 1 << 31, &mut buf), Ok(buf.len()));
         assert!(buf.iter().all(|&b| b == 0));
-        assert_eq!(v.read("large", 0xFFFF_FFFF - 99, &mut buf), Ok(buf.len()), "{way:?}");
+        assert_eq!(v.read("most", u32::MAX - 99, &mut buf), Ok(99), "{way:?}");
         assert_eq!(&buf[..12], b"near the end");
-        assert_eq!(&buf[200..207], b"past it");
+        assert_eq!(v.read("most", u32::MAX, &mut buf), Ok(0));
     }
 }
 
@@ -344,6 +351,67 @@ fn a_volume_taken_out_reads_from_its_journal() {
         old[SUPER + 0x3FC..][..4].copy_from_slice(&sum.to_le_bytes());
         let mut v = mount(&old).unwrap();
         assert!(all(&mut v).map_or(true, |got| got != want), "{name}");
+    }
+}
+
+/// A copy in the journal that is damaged is not read as good, also where
+/// nothing but the journal's own checksum tells: a file's data.
+#[test]
+fn damaged_copies_in_a_journal_are_seen() {
+    let mut image = fixture("dirty-journal");
+    let mut v = mount(&image).unwrap();
+    let (i, _) = v.look("new/data.bin").unwrap();
+    let (b, _) = v.map(&i, 3).unwrap();
+    let copy = v.replay.as_ref().unwrap().find(b).unwrap();
+    image[copy.place as usize * v.l.bs as usize + 77] ^= 4;
+    let mut v = mount(&image).unwrap();
+    assert_eq!(whole(&mut v, "new/data.bin", 1024), Err(Error::Broken));
+    assert!(whole(&mut v, "new/magic.bin", 1024).is_ok());
+}
+
+/// More finished transactions than one look may cost otherwise.
+#[test]
+fn a_journal_of_many_transactions() {
+    let t = Temp::new("busy");
+    let dir = t.0.join("files");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+    let Some(img) = make(&t, &dir, "160M", &["-t", "ext4", "-b", "1024", "-J", "size=64"]) else { return };
+    let i = img.to_str().unwrap();
+    let (block, script) = (t.0.join("block"), t.0.join("cmds"));
+    std::fs::write(&block, [0x55; 1024]).unwrap();
+    // One no file has.
+    let write = format!("jw -b 150000 {}\n", block.to_str().unwrap());
+    std::fs::write(&script, format!("jo -c -v 3\n{}jc\n", write.repeat(17_000))).unwrap();
+    run("debugfs", &["-w", "-f", script.to_str().unwrap(), i]).unwrap();
+    let mut v = mount(&std::fs::read(&img).unwrap()).unwrap_or_else(|e| panic!("{e:?}"));
+    assert!(v.moved(150000));
+    assert_eq!(whole(&mut v, "a.txt", 100).unwrap(), b"one\n");
+}
+
+/// Who may read what, for those who do not own it.
+#[test]
+fn what_is_open_to_all() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = Temp::new("modes");
+    let dir = t.0.join("files");
+    for d in ["home/me/.ssh", "home/in", "etc"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    for f in ["home/me/.ssh/key.pub", "home/in/note", "etc/shadow", "etc/fstab"] {
+        std::fs::write(dir.join(f), "x\n").unwrap();
+    }
+    std::os::unix::fs::symlink("../home/me/.ssh/key.pub", dir.join("etc/link")).unwrap();
+    for (p, mode) in [("", 0o755), ("home", 0o755), ("home/me", 0o755), ("home/me/.ssh", 0o700), ("home/me/.ssh/key.pub", 0o644), ("home/in", 0o711),
+        ("home/in/note", 0o644), ("etc", 0o755), ("etc/shadow", 0o640), ("etc/fstab", 0o644)] {
+        std::fs::set_permissions(dir.join(p), std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let Some(img) = make(&t, &dir, "2M", &["-t", "ext4"]) else { return };
+    let mut v = mount(&std::fs::read(&img).unwrap()).unwrap();
+    for (p, open) in [("", true), ("home/me", true), ("home/me/.ssh", false), ("home/me/.ssh/key.pub", false), ("home/me/.ssh/../../in/note", false),
+        ("home/in", false), ("home/in/note", true), ("etc/shadow", false), ("etc/fstab", true), ("etc/link", false)] {
+        assert_eq!(v.open_to_all(p), Ok(open), "{p}");
+        assert!(v.find(p).is_ok(), "{p}");
     }
 }
 
@@ -410,7 +478,7 @@ fn journals_made_by_debugfs() {
         // Revoked after, or with it: the block on the disk is the good one.
         let image = journal(&[put("junk", &changed, &junk), format!("jw -r {} /dev/null", list(&changed))]);
         let mut v = mount(&image).unwrap();
-        assert_eq!(v.place(last as u32), None);
+        assert!(!v.moved(last as u32));
         assert!(all(&mut v).unwrap().contains_key("b.txt"), "{name}: as before");
         let image = journal(&[format!("jw -r {} /dev/null", list(&changed)), whole.clone()]);
         same(&all(&mut mount(&image).unwrap()).unwrap(), &want, &format!("{name}, revoked before"));
@@ -564,17 +632,17 @@ fn damage_is_never_worse_than_an_error() {
 #[test]
 fn the_table_of_a_journal() {
     let n = 50_000;
-    let mut r = Replay(vec![0u8; 2 * n * 12]);
+    let mut r = Replay { table: vec![0u8; 2 * n * 16], seed: None };
     for b in 0..n as u32 {
-        r.add(1000 + b, 7, 1 + b).unwrap();
+        r.add(1000 + b, 7, 1 + b, 0).unwrap();
     }
-    assert!((0..n as u32).all(|b| r.find(1000 + b) == Some((1 + b, false))));
-    assert_eq!((r.find(999), r.find(1000 + n as u32)), (None, None));
+    assert!((0..n as u32).all(|b| r.find(1000 + b).is_some_and(|c| c.place == 1 + b && !c.escaped)));
+    assert!(r.find(999).is_none() && r.find(1000 + n as u32).is_none());
     // The same place first for each: the hash is a multiplication by an odd
     // number, which can be undone.
     let back = (0..5).fold(0x9E37_79B1u32, |x, _| x.wrapping_mul(2u32.wrapping_sub(0x9E37_79B1u32.wrapping_mul(x))));
-    let mut r = Replay(vec![0u8; 2 * n * 12]);
-    let r = (0..n as u32 / 4).map(|h| h.wrapping_mul(back)).filter(|b| *b < 1 << 31).try_for_each(|b| r.add(b, 7, 1));
+    let mut r = Replay { table: vec![0u8; 2 * n * 16], seed: None };
+    let r = (0..n as u32 / 4).map(|h| h.wrapping_mul(back)).filter(|b| *b < 1 << 31).try_for_each(|b| r.add(b, 7, 1, 0));
     assert_eq!(r, Err(Error::Broken));
 }
 

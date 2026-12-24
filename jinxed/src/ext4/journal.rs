@@ -24,49 +24,72 @@ const SAME_UUID: u32 = 0x2;
 const LAST: u32 = 0x8;
 
 /// Bytes of one entry of `Replay`: block + 1 (0: none), transaction, place
-/// (0: revoked; top bit: escaped).
-const ENTRY: usize = 12;
+/// (0: revoked; top bit: escaped), checksum.
+const ENTRY: usize = 16;
 /// Entries looked at for one block, and blocks a journal may name (the
 /// largest Linux makes has 262,144): more is a journal made to take long.
 const PROBES: usize = 256;
 const MOST: usize = 1 << 20;
+/// Blocks of the longest journal read (mke2fs makes none over 10,240,000).
+const LONGEST: u32 = 1 << 24;
 const TOP: u32 = 1 << 31;
 
 fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
 
+/// The newest copy of a block.
+#[derive(Clone, Copy)]
+pub(super) struct Copy {
+    pub(super) place: u32,
+    /// Its first four bytes were taken out: a journal's own blocks begin so.
+    pub(super) escaped: bool,
+    seq: u32,
+    /// Its checksum, and what it begins with, when the journal has them.
+    sum: Option<(u32, u32)>,
+}
+
+impl Copy {
+    /// Whether `b`, read from its place, is what was written there.
+    pub(super) fn sound(&self, b: &[u8]) -> bool {
+        self.sum.is_none_or(|(sum, seed)| crc(crc(seed, &self.seq.to_be_bytes()), b) == sum)
+    }
+}
+
 /// The blocks with a newer copy in the journal, by hash, in memory twice as
 /// large as they need.
-pub(super) struct Replay<M>(pub(super) M);
+pub(super) struct Replay<M> {
+    pub(super) table: M,
+    /// What the copies' checksums begin with, if they have one.
+    pub(super) seed: Option<u32>,
+}
 
 impl<M: AsRef<[u8]> + AsMut<[u8]>> Replay<M> {
     /// Where `block` is, or the free entry it would take, if near enough.
     fn at(&self, block: u32) -> Option<usize> {
-        let t = self.0.as_ref();
+        let t = self.table.as_ref();
         let n = t.len() / ENTRY;
         let first = ((block.wrapping_mul(0x9E37_79B1) as u64 * n as u64) >> 32) as usize;
         (first..n).chain(0..first).take(PROBES).map(|k| k * ENTRY).find(|&k| matches!(u32_at(t, k), 0) || u32_at(t, k) == block + 1)
     }
 
-    pub(super) fn find(&self, block: u32) -> Option<(u32, bool)> {
-        let k = self.at(block)?;
-        match (u32_at(self.0.as_ref(), k), u32_at(self.0.as_ref(), k + 8)) {
-            (0, _) | (_, 0) => None,
-            (_, place) => Some((place & !TOP, place & TOP != 0)),
-        }
+    pub(super) fn find(&self, block: u32) -> Option<Copy> {
+        let e = &self.table.as_ref()[self.at(block)?..][..ENTRY];
+        let place = u32_at(e, 8);
+        let there = u32_at(e, 0) != 0 && place != 0;
+        there.then(|| Copy { place: place & !TOP, escaped: place & TOP != 0, seq: u32_at(e, 4), sum: self.seed.map(|s| (u32_at(e, 12), s)) })
     }
 
-    /// Transaction `seq` has a copy of `block` at `place`, or revokes the
-    /// ones before (0). In the order of the journal.
-    pub(super) fn add(&mut self, block: u32, seq: u32, place: u32) -> Result<(), Error> {
+    /// Transaction `seq` has a copy of `block` at `place`, whose checksum is
+    /// `sum`, or revokes the ones before (0). In the order of the journal.
+    pub(super) fn add(&mut self, block: u32, seq: u32, place: u32, sum: u32) -> Result<(), Error> {
         let k = self.at(block).ok_or(Error::Broken)?;
-        let e = &mut self.0.as_mut()[k..k + ENTRY];
+        let e = &mut self.table.as_mut()[k..k + ENTRY];
         // Revoked by the same transaction: its own copy too.
         if place != 0 && u32_at(e, 0) != 0 && u32_at(e, 8) == 0 && u32_at(e, 4) == seq {
             return Ok(());
         }
-        for (to, v) in e.chunks_exact_mut(4).zip([block + 1, seq, place]) {
+        for (to, v) in e.chunks_exact_mut(4).zip([block + 1, seq, place, sum]) {
             to.copy_from_slice(&v.to_le_bytes());
         }
         Ok(())
@@ -121,18 +144,24 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
         // First how much there is, and where it ends: the last transaction
         // may be there in part.
         let mut n = 0usize;
-        let end = self.transactions(&j, &log, None, &mut |_, _, _| {
+        let end = self.transactions(&j, &log, None, &mut |_, _, _, _| {
             n += 1;
-            Ok(())
-        })?;
-        if n == 0 {
-            return Ok(None);
-        }
+            if n > MOST { Err(Error::Broken) } else { Ok(()) }
+        });
         if n > MOST {
             return Err(Why::Refused("its journal is too large"));
         }
-        let mut r = Replay(take(2 * n * ENTRY).ok_or(Why::Refused("there is too little memory for its journal"))?);
-        self.transactions(&j, &log, Some(end), &mut |block, seq, place| r.add(block, seq, place))?;
+        let end = end?;
+        if n == 0 {
+            return Ok(None);
+        }
+        let table = take(2 * n * ENTRY).ok_or(Why::Refused("there is too little memory for its journal"))?;
+        let mut r = Replay { table, seed: (log.features & J_CSUM_V3 != 0).then_some(log.seed) };
+        // As long again: a limit on the time of a look starts anew.
+        self.disk.renew();
+        self.transactions(&j, &log, Some(end), &mut |block, seq, place, sum| r.add(block, seq, place, sum))?;
+        self.disk.renew();
+        self.work = WORK;
         Ok(Some(r))
     }
 
@@ -166,14 +195,28 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
             return Ok(None);
         }
         let inside = log.first > 0 && (log.first..log.end).contains(&log.start) && log.end as u64 * self.l.bs as u64 <= j.size;
-        if inside { Ok(Some(log)) } else { Err(broken) }
+        match inside {
+            true if log.end > LONGEST => Err(Why::Refused("its journal is too large")),
+            true => Ok(Some(log)),
+            false => Err(broken),
+        }
     }
 
-    /// Calls `f(block, transaction, place)` for each block the finished
+    /// Whether the checksum of block `b` of the journal, in slot `k`, is
+    /// right, kept at `at`: found once while it stays there, as a journal
+    /// may be one block over and over.
+    fn sound(&mut self, j: &Inode, log: &Log, k: usize, at: usize) -> bool {
+        if self.slots[k].sound != j.ino && log.sound(self.bytes(k), at) {
+            self.slots[k].sound = j.ino;
+        }
+        self.slots[k].sound == j.ino
+    }
+
+    /// Calls `f(block, transaction, place, checksum)` for each block the finished
     /// transactions name, `place` 0 for one revoked; up to transaction
     /// `until`, or the last one finished: the number after it. Without
     /// `until`, `f` is also called for the one that is not finished.
-    fn transactions(&mut self, j: &Inode, log: &Log, until: Option<u32>, f: &mut dyn FnMut(u32, u32, u32) -> Result<(), Error>) -> Result<u32, Error> {
+    fn transactions(&mut self, j: &Inode, log: &Log, until: Option<u32>, f: &mut dyn FnMut(u32, u32, u32, u32) -> Result<(), Error>) -> Result<u32, Error> {
         let bs = self.l.bs as usize;
         let sums = log.features & J_CSUM_V3 != 0;
         // Where the entries of a block end: before its checksum.
@@ -183,19 +226,23 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
         let mut doubt = false;
         // The ring is gone round once at most.
         let mut left = log.end - log.first;
+        // This walk has its own bound; what is left to limit is finding
+        // where the journal's blocks are.
+        self.work = WORK.max(left);
         while left > 0 && until != Some(seq) {
-            self.spend()?;
             let here = at;
             let k = self.in_log(j, here)?;
             let b = self.bytes(k);
             if be32(b, 0) != MAGIC || be32(b, 8) != seq {
                 break;
             }
+            let kind = be32(b, 4);
+            let sound = self.sound(j, log, k, if kind == COMMIT { 16 } else { bs - 4 });
             at = log.after(at);
             left -= 1;
-            match be32(b, 4) {
+            match kind {
                 DESCRIPTOR => {
-                    doubt |= !log.sound(b, bs - 4);
+                    doubt |= !sound;
                     let size = if sums { 16 } else { 4 + log.wide() };
                     let mut o = 12;
                     while o + size <= full && left > 0 {
@@ -203,13 +250,13 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
                         let k = self.in_log(j, here)?;
                         let t = &self.bytes(k)[o..o + size];
                         let flags = if sums { be32(t, 4) } else { u16::from_be_bytes([t[6], t[7]]) as u32 };
-                        let (block, high) = (be32(t, 0), if size > 8 { be32(t, 8) } else { 0 });
+                        let (block, high, sum) = (be32(t, 0), if size > 8 { be32(t, 8) } else { 0 }, if sums { be32(t, 12) } else { 0 });
                         let (place, _) = self.map(j, at)?;
                         if !doubt {
                             if high != 0 || block >= TOP || place == 0 {
                                 return Err(Error::Broken);
                             }
-                            f(block, seq, place | if flags & ESCAPED != 0 { TOP } else { 0 })?;
+                            f(block, seq, place | if flags & ESCAPED != 0 { TOP } else { 0 }, sum)?;
                         }
                         at = log.after(at);
                         left -= 1;
@@ -220,21 +267,20 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
                     }
                 }
                 REVOKE => {
-                    doubt |= !log.sound(b, bs - 4);
+                    doubt |= !sound;
+                    let b = self.bytes(k);
                     let end = (be32(b, 12) as usize).min(full);
                     for o in (16..end).step_by(log.wide()) {
                         if doubt || o + log.wide() > end {
                             break;
                         }
                         // One past the end of any volume is no one's.
-                        if let Some(block) = log.number(b, o) {
-                            f(block, seq, 0)?;
-                        }
+                        f(log.number(b, o).unwrap_or(TOP - 1), seq, 0, 0)?;
                     }
                 }
                 COMMIT => {
                     // Half written: not finished.
-                    if !log.sound(b, 16) {
+                    if !sound {
                         break;
                     }
                     if doubt {
