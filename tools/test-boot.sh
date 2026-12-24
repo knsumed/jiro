@@ -119,13 +119,8 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
-<<<<<<< HEAD
-      # until:WORD: up to 40 minutes, for WORD on the serial line
-      until:*) for _ in $(seq 2400); do grep -qF -e "${k#until:}" -e "jinxed panic" -e "program exited" "build/$name.serial" && break; sleep 1; done ;;
-=======
-      # until:TEXT: wait (30 s at most) for TEXT on COM1, ':' for spaces
-      until:*) for _ in $(seq 300); do grep -aqF "$(echo "${k#until:}" | tr ':' ' ')" "build/$name.serial" && break; sleep 0.1; done ;;
->>>>>>> main
+      # until:TEXT: wait (BOOT_UNTIL seconds at most, or 30) for TEXT on COM1, ':' for spaces
+      until:*) for _ in $(seq $((${BOOT_UNTIL:-30} * 10))); do grep -aqF -e "$(echo "${k#until:}" | tr ':' ' ')" -e "jinxed panic" "build/$name.serial" && break; sleep 0.1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
@@ -2190,7 +2185,7 @@ if [ -d build/programs/root ]; then
   cp -r tests/linux/programs build/programs-root/arcane/home/
   jfs/target/release/mkjfs --links --free 300 build/programs.img build/programs-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_TIMEOUT=2500 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/programs.img boot build/arcane.img programs-linux \
+  BOOT_TIMEOUT=2500 BOOT_UNTIL=2400 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/programs.img boot build/arcane.img programs-linux \
     $(keys "run /arcane/linux/bin/bash programs/run.sh") until:all-done pause3 $(keys "tasks")
   rm -rf build/programs.img build/programs-root
   for t in $(sed -n 's/^t \([a-z]*\) .*/\1/p' tests/linux/programs/run.sh); do serial_has programs-linux "ok: $t"; done
