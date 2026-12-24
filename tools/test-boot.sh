@@ -1672,7 +1672,7 @@ BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/arcane.img partition $(keys
 # shellcheck disable=SC2046
 BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/arcane.img partition2 $(keys "arcane-test") pause4 \
   $(keys "cat /arcane/home/p.txt")
-serial_has partition "disk: $(disk_mib) MiB, $(disk_files 3) files (partition 2)"
+serial_has partition "disk: $(disk_mib) MiB, $(disk_files 2) files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
