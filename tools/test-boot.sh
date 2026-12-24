@@ -164,6 +164,12 @@ serial_has() {
   else echo "FAIL [$1] serial lacks '$2'"; ok=0; fi
 }
 
+# serial_lacks NAME PATTERN
+serial_lacks() {
+  if grep -qae "$2" "build/$1.serial"; then echo "FAIL [$1] serial has '$2'"; ok=0
+  else echo "PASS [$1] serial lacks '$2'"; fi
+}
+
 # mouse STEPS...: steps for boot. "X,Y" moves the pointer there (it starts
 # at the middle of the screen, 640,400), "click", "dclick", "down", "up";
 # anything else is passed on.
@@ -2197,7 +2203,10 @@ if [ -n "$term" ]; then
     $(keys "run /arcane/linux/usr/bin/nano new.txt") pause4 a b c pause1 vga:term-nano ctrl-x pause1 n pause1 \
     $(keys "run /arcane/linux/usr/bin/less sixty.txt") pause3 spc pause1 vga:term-less up pause1 vga:term-less2 q pause1 \
     $(keys "run /arcane/linux/usr/bin/htop") pause5 vga:term-htop q pause1 \
-    $(keys "run /arcane/linux/usr/bin/python3") pause12 $(keys "6*7") up pause1 backspace 8 ret pause1 vga:term-python ctrl-d pause2 \
+    $(keys "run /arcane/linux/usr/bin/python3") pause12 $(keys "6*7") up pause1 backspace 8 ret pause1 vga:term-python \
+    $(keys "import os; os.system('sleep 100')") pause2 ctrl-c pause1 $(keys "'still ' + 'here'") pause1 vga:term-python2 ctrl-d pause2 \
+    $(keys "run /arcane/linux/bin/bash -c 'sleep 100; echo not this'") pause2 ctrl-c pause1 $(keys "echo first was enough") \
+    $(keys "run /arcane/linux/bin/bash term.sh deaf") pause2 ctrl-c ctrl-c pause1 ctrl-backslash pause1 $(keys "echo typed for it") ctrl-alt-c pause1 $(keys "echo stopped at last") pause1 vga:term-deaf \
     $(keys "run /arcane/linux/usr/bin/tmux") pause8 $(keys "tty") ctrl-b shift-5 pause2 $(keys "tty") pause1 vga:term-tmux ctrl-b d pause2 vga:term-end
   screen_has term-bash "xterm-256color 42"
   screen_has term-bash "[1]+  Stopped                    sleep 100"
@@ -2216,6 +2225,13 @@ if [ -n "$term" ]; then
   screen_has term-python "42"
   screen_has term-python ">>> 6*8"
   screen_has term-python "48"
+  # Ctrl+C ends what Python runs, not Python; and what bash waits for.
+  screen_has term-python2 "'still here'"
+  screen_has term-deaf "first was enough"
+  serial_lacks terminal-text "^not this"
+  # Two do nothing to one that ignores it and waits for keys; Ctrl+Alt+C does.
+  screen_has term-deaf "stopped at last"
+  serial_lacks terminal-text "^typed for it"
   screen_has term-tmux "/dev/pts/0                              │/dev/pts/1"
   screen_has term-end "[detached (from session 0)]"
   # shellcheck disable=SC2046
@@ -2250,6 +2266,7 @@ sys.exit(0 if len(set(seen.values())) == len(set(text)) else 1)'
   # The wheel moves less, that never asked for the mouse.
   same_box term-top term-wheel 313 93 300 160 not
   for line in "device $'\\E[?62;22c'" "place $'\\E[3;7R'" "size $'\\E[8;25;80t'" "paste $'\\E[?2004;2\$y'" "sync $'\\E[?2026;2\$y'" "clipboard ''" "43 156"; do serial_has terminal-desktop "$line"; done
+  serial_lacks terminal-desktop "^behind heard it"
   if tr -d '\r' < build/terminal-desktop.serial | grep -A1 "^jsh> cat clicked.txt" | grep -qx "line 7 of sixty"; then echo "PASS [terminal-desktop] a click moved vim's cursor"
   else echo "FAIL [terminal-desktop] a click did not move vim's cursor"; ok=0; fi
 else

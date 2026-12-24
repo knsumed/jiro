@@ -235,9 +235,69 @@ static void session(void) {
     if (!WIFSIGNALED(st) || WTERMSIG(st) != SIGHUP) fail("SIGHUP");
 }
 
+// A pipeline whose first program is over before the second one joins it.
+static void pipeline(void) {
+    int st;
+    pid_t a = fork(), b;
+    if (!a) _exit(3);
+    // Over, and not waited for.
+    usleep(200000);
+    if (setpgid(a, a)) fail("setpgid of one that ended");
+    b = fork();
+    if (!b) {
+        if (setpgid(0, a)) _exit(1);
+        for (;;) pause();
+    }
+    if (setpgid(b, a) || getpgid(b) != a) fail("joining the group of one that ended");
+    signal(SIGTTOU, SIG_IGN);
+    if (tcsetpgrp(0, a) || tcsetpgrp(0, getpgrp())) fail("that group in front");
+    if (waitpid(-a, &st, 0) != a || WEXITSTATUS(st) != 3) fail("waiting for that group");
+    if (kill(-a, SIGKILL) || waitpid(-a, &st, 0) != b) fail("the rest of the group");
+    if (setpgid(0, a) != -1 || errno != EPERM) fail("a group that is gone");
+}
+
+// What a program leaves stopped: in its own group it is nobody's concern, in
+// one of its own it hears SIGHUP.
+static void left_behind(void) {
+    for (int own = 0; own < 2; own++) {
+        int st, p[2];
+        char c = 0;
+        if (pipe(p)) return fail("pipe");
+        got = 0;
+        catch(SIGHUP);
+        pid_t mid = fork();
+        if (!mid) {
+            pid_t low = fork();
+            if (!low) {
+                if (own) setpgid(0, 0);
+                raise(SIGSTOP);
+                usleep(100000);
+                if (write(p[1], got == SIGHUP ? "h" : "-", 1) != 1) _exit(1);
+                _exit(0);
+            }
+            if (waitpid(low, &st, WUNTRACED) != low) _exit(1);
+            // The other one goes on by hand, once this one is gone.
+            if (!own && !fork()) {
+                usleep(200000);
+                kill(low, SIGCONT);
+                _exit(0);
+            }
+            _exit(0);
+        }
+        waitpid(mid, &st, 0);
+        if (!(ready(p[0], 3000) & POLLIN) || read(p[0], &c, 1) != 1 || c != (own ? 'h' : '-')) fail(own ? "SIGHUP to a job left stopped" : "a helper left stopped");
+        usleep(50000);
+        if (got) fail("SIGHUP to the group of one that ended");
+        close(p[0]);
+        close(p[1]);
+    }
+}
+
 // What a shell does: jobs in groups of their own, in front and behind.
 static void shell(void) {
     int st;
+    pipeline();
+    left_behind();
     signal(SIGTTOU, SIG_IGN);
     signal(SIGTSTP, SIG_IGN);
     pid_t j = fork();
@@ -298,8 +358,46 @@ static void jobs(void) {
     close(m);
 }
 
+// Tabs typed and rubbed out, 1 MiB in one call: the others still run.
+static void flood(void) {
+    int m, s, st;
+    if (openpty(&m, &s, 0, 0, 0)) return fail("openpty");
+    got = 0;
+    catch(SIGTERM);
+    static char b[1 << 20];
+    memset(b, '\t', sizeof b);
+    for (size_t i = 4095; i < sizeof b; i += 4096) b[i] = 025;
+    pid_t p = fork();
+    if (!p) {
+        long worst = 0, at = ms_now();
+        while (!got) {
+            usleep(1000);
+            long now = ms_now();
+            if (now - at > worst) worst = now - at;
+            at = now;
+        }
+        _exit(worst > 250);
+    }
+    usleep(20000);
+    fcntl(m, F_SETFL, O_NONBLOCK);
+    static char echo[65536];
+    long end = ms_now() + 20000;
+    for (size_t n = 0; n < sizeof b && ms_now() < end;) {
+        ssize_t r = write(m, b + n, sizeof b - n);
+        // Linux takes it in pieces, and wants what it echoed read.
+        if (r > 0) n += r;
+        while (read(m, echo, sizeof echo) > 0) {}
+    }
+    if (ms_now() >= end) fail("a flood");
+    kill(p, SIGTERM);
+    if (waitpid(p, &st, 0) != p || st) fail("the others during a flood");
+    close(m);
+    close(s);
+}
+
 int main(void) {
     lines();
+    flood();
     many();
     session();
     jobs();

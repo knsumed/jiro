@@ -1,5 +1,5 @@
 # What jyu draws for programs, as a picture (tools/test-boot.sh looks at its
-# pixels) and as answers. Run by bash: term.sh colours | ask | resized
+# pixels) and as answers. Run by bash: term.sh colours | ask | resized | deaf
 e=$'\e'
 case $1 in
 colours)
@@ -38,9 +38,17 @@ ask)
     stty "$old"
     ;;
 resized)
-    # The window's new size, once it has one.
-    trap 'stty size; exit' WINCH
+    # The window's new size, once it has one; a job behind does not hear it.
+    set -m
+    (trap 'echo behind heard it' WINCH; while :; do sleep 0.2; done) &
+    trap 'sleep 0.5; stty size; kill %1; exit' WINCH
     echo waiting
     while :; do read -rsn1 -t 1; done
+    ;;
+deaf)
+    # Nothing a key sends ends it, and it waits for keys.
+    trap '' INT QUIT TSTP
+    echo deaf
+    while :; do read -rsn1; done
     ;;
 esac

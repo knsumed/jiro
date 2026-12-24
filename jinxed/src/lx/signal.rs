@@ -346,15 +346,21 @@ fn tell_parent(lx: &Lx, code: i32, status: i32) {
 /// Is no one left to let the processes of group `pgid` go on if a key stops
 /// them: a parent in the same session and in another group (a shell)?
 pub fn orphaned(pgid: u32, sid: u32) -> bool {
-    !super::all().filter(|l| l.pgid == pgid && l.sid == sid).any(|l| {
-        let at = sched::slot_of(l.leader).map_or(0, |s| sched::linux_of(sched::parent_slot(s)));
-        at != 0 && lx_at(at).sid == sid && lx_at(at).pgid != pgid
-    })
+    !super::all().any(|l| l.pgid == pgid && l.sid == sid && guardian(l).is_some())
 }
 
-/// Is there a group `pgid` in session `sid`?
+/// The slot of the parent of `l`, if it is one that could let it go on.
+fn guardian(l: &Lx) -> Option<usize> {
+    let slot = sched::parent_slot(sched::slot_of(l.leader)?);
+    let at = sched::linux_of(slot);
+    (at != 0 && lx_at(at).sid == l.sid && lx_at(at).pgid != l.pgid).then_some(slot)
+}
+
+/// Is there a group `pgid` in session `sid`? One of programs that ended and
+/// were not waited for yet counts: a shell still fills it.
 pub fn in_session(pgid: u32, sid: u32) -> bool {
-    pgid != 0 && super::all().any(|l| l.pgid == pgid && l.sid == sid)
+    let gone = |s| super::proc::gone(s).is_some_and(|g| g.pgid == pgid && g.sid == sid);
+    pgid != 0 && (super::all().any(|l| l.pgid == pgid && l.sid == sid) || (0..MAX_TASKS).any(gone))
 }
 
 /// Sends `sig` to the processes of group `pgid` (from a terminal: no one
@@ -547,14 +553,21 @@ pub fn raise(n: u32) {
 /// its parent, if a Linux program, gets SIGCHLD.
 pub fn child_ended(slot: usize, child: u32, outcome: Outcome) {
     let lx = lx_at(sched::linux_of(slot));
-    super::proc::note_group(slot, lx.pgid);
+    super::proc::note_gone(slot, lx);
     super::pty::left(lx);
-    // What it left stopped has no one to let it go on.
+    // Killed while it was stopped: it is not a stopped one it leaves.
+    lx.stopped = false;
+    // A group with stopped programs that only this one could let go on,
+    // from another group, or as the child of a program there.
     let mut left = [0u32; MAX_TASKS];
     let mut n = 0;
-    for l in super::all().filter(|l| l.stopped && l.sid == lx.sid && sched::slot_of(l.leader).map(sched::parent_slot) == Some(slot)) {
-        left[n] = l.pgid;
-        n += 1;
+    for l in super::all().filter(|l| guardian(l).is_some_and(|g| g == slot || l.leader == lx.leader)) {
+        let same = |o: &&Lx| o.pgid == l.pgid && o.sid == l.sid;
+        let kept = super::all().filter(same).any(|o| o.leader != lx.leader && guardian(o).is_some_and(|g| g != slot));
+        if !kept && !left[..n].contains(&l.pgid) && super::all().filter(same).any(|o| o.stopped) {
+            left[n] = l.pgid;
+            n += 1;
+        }
     }
     for &pgid in &left[..n] {
         to_group(pgid, pend::SIGHUP, false);
@@ -582,18 +595,18 @@ pub fn reaps_children(slot: usize) -> bool {
     at != 0 && lx_at(at).actions[(pend::SIGCHLD - 1) as usize].reaps()
 }
 
-/// Ctrl+C for the foreground task `id`: true if it is a Linux program that
-/// has something to do with SIGINT (it got it); false: jsh stops it. When
-/// it is an arcane program (`flat`), the Linux programs it runs are asked.
+/// Ctrl+C for the foreground task `id`. A Linux program gets SIGINT with
+/// its whole group, whatever each does with it. When it is an arcane
+/// program (`flat`), the Linux programs it runs get it, if one has something
+/// to do with it. False: nobody got it, jsh stops the task.
 pub fn interrupt(id: u32) -> bool {
     let Some(slot) = sched::slot_of(id) else { return false };
     let at = sched::linux_of(slot);
     if at != 0 {
-        let wants = wants_interrupt(at);
-        if wants {
-            send(at, None, Info::kernel(pend::SIGINT), true);
-        }
-        return wants;
+        // 0: it has not called jinxed yet, and may never do.
+        let pgid = lx_at(at).pgid;
+        to_group(pgid, pend::SIGINT, true);
+        return pgid != 0;
     }
     let mut any = false;
     sched::each_in_group(id, |slot, _, at| any |= at != 0 && !sched::is_thread(slot) && wants_interrupt(at));
@@ -612,15 +625,6 @@ fn wants_interrupt(at: u64) -> bool {
     let mut blocked = true;
     sched::each_thread(at, |t| blocked &= threads()[t].mask & sig::bit(pend::SIGINT) != 0);
     blocked || lx_at(at).actions[(pend::SIGINT - 1) as usize].catches()
-}
-
-/// SIGWINCH for the Linux programs of `group`.
-pub fn window_resized(group: u32) {
-    sched::each_in_group(group, |_, _, at| {
-        if at != 0 {
-            send(at, None, Info::kernel(pend::SIGWINCH), true);
-        }
-    });
 }
 
 /// What waits for the running thread and it does not block.

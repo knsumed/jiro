@@ -58,12 +58,26 @@ fn clear_tid() -> &'static mut [u64; MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(CLEAR_TID) }
 }
 
-/// The group of the program that was in each slot last: it can still be
-/// waited for by it.
-static mut GROUPS: [u32; MAX_TASKS] = [0; MAX_TASKS];
+/// A program that ended, until its parent waits for it: its group is there
+/// as long, and it can still be moved to another one.
+#[derive(Clone, Copy)]
+pub struct Gone {
+    id: u32,
+    pub pgid: u32,
+    pub sid: u32,
+}
 
-pub fn note_group(slot: usize, pgid: u32) {
-    unsafe { (*addr_of_mut!(GROUPS))[slot] = pgid };
+static mut GONE: [Gone; MAX_TASKS] = [Gone { id: 0, pgid: 0, sid: 0 }; MAX_TASKS];
+
+pub fn note_gone(slot: usize, lx: &Lx) {
+    // SAFETY: jinxed runs one task at a time; so in `gone`.
+    unsafe { (*addr_of_mut!(GONE))[slot] = Gone { id: lx.leader, pgid: lx.pgid, sid: lx.sid } };
+}
+
+/// The one in `slot`, if there is one.
+pub fn gone(slot: usize) -> Option<&'static mut Gone> {
+    let g = unsafe { &mut (*addr_of_mut!(GONE))[slot] };
+    (sched::ended_id(slot) == Some(g.id)).then_some(g)
 }
 
 pub fn ended(slot: usize) {
@@ -560,8 +574,7 @@ impl Which {
             Which::Any => true,
             Which::One(i) => i == id,
             Which::Group(g) => match sched::linux_of(slot) {
-                // SAFETY: only read here.
-                0 => unsafe { (*addr_of_mut!(GROUPS))[slot] == g },
+                0 => gone(slot).is_some_and(|it| it.pgid == g),
                 at => super::signal::lx_at(at).pgid == g,
             },
         }
@@ -625,16 +638,21 @@ pub fn setpgid(lx: &mut Lx, pid: u64, pgid: u64) -> Result<i64, i64> {
     }
     let pid = if pid == 0 { lx.leader } else { pid as u32 };
     let pgid = if pgid == 0 { pid } else { pgid as u32 };
-    let slot = sched::slot_of(pid).ok_or(-ESRCH)?;
-    let at = sched::linux_of(slot);
-    if at == 0 || pid != lx.leader && Some(sched::parent_slot(slot)) != sched::slot_of(lx.leader) {
+    let slot = sched::slot_of(pid).or_else(|| (0..MAX_TASKS).find(|&s| sched::ended_id(s) == Some(pid))).ok_or(-ESRCH)?;
+    if pid != lx.leader && Some(sched::parent_slot(slot)) != sched::slot_of(lx.leader) {
         return Err(-ESRCH);
     }
-    let it = super::signal::lx_at(at);
-    if it.sid != lx.sid || it.sid == it.leader || pgid != pid && !super::signal::in_session(pgid, lx.sid) {
+    let (sid, group) = match sched::linux_of(slot) {
+        0 => gone(slot).map(|it| (it.sid, &mut it.pgid)).ok_or(-ESRCH)?,
+        at => {
+            let it = super::signal::lx_at(at);
+            (it.sid, &mut it.pgid)
+        }
+    };
+    if sid != lx.sid || sid == pid || pgid != pid && !super::signal::in_session(pgid, lx.sid) {
         return Err(-EPERM);
     }
-    it.pgid = pgid;
+    *group = pgid;
     Ok(0)
 }
 

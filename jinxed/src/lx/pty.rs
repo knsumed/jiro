@@ -12,7 +12,7 @@ use core::ptr::addr_of_mut;
 use jinxed::linux::abi::{winsize, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EIO, EMFILE, ENOENT, ENOMEM, ENOSPC, ENOTTY, ENXIO, EPERM, O_CLOEXEC};
 use jinxed::linux::fds::Fd;
 use jinxed::linux::pending::{SIGCONT, SIGHUP, SIGTTIN, SIGTTOU, SIGWINCH};
-use jinxed::linux::tty::{Termios, Tty, TERMIOS, TERMIOS2};
+use jinxed::linux::tty::{Termios, Tty, COOKED, TERMIOS, TERMIOS2};
 use jinxed::memory::PAGE;
 use jinxed::tasks::Slots;
 
@@ -398,6 +398,10 @@ pub fn read(lx: &mut Lx, root: u64, f: &Fd, buf: u64, len: u64) -> Result<i64, i
     }
 }
 
+/// Pieces written since the others last ran, by all calls: `writev` makes
+/// many.
+static mut PIECES: u32 = 0;
+
 pub fn write(lx: &mut Lx, root: u64, f: &Fd, buf: u64, len: u64) -> Result<i64, i64> {
     let e = end(f).ok_or(-EBADF)?;
     user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -417,8 +421,13 @@ pub fn write(lx: &mut Lx, root: u64, f: &Fd, buf: u64, len: u64) -> Result<i64, 
             },
             Ok(k) => {
                 done += k as u64;
-                if e.id == JYU && done < len {
-                    // A full screen takes a while: the others run between.
+                // SAFETY: one CPU, and jinxed is not preempted.
+                let pieces = unsafe { &mut *addr_of_mut!(PIECES) };
+                *pieces += 1;
+                // A full screen takes a while, and so do lines typed and
+                // rubbed out: the others run between.
+                if *pieces >= 16 || e.id == JYU && done < len {
+                    *pieces = 0;
                     sched::yield_now();
                 }
             }
@@ -524,8 +533,8 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, f: &Fd, req: u64, arg: u64) -> Res
         return match req {
             _ if e.id != JYU => Err(-EIO),
             // It is a terminal, though not for this one to change.
-            0x5401 => give(lx, &Tty::new().termios().to_bytes()[..TERMIOS]),
-            0x802C_542A => give(lx, &Tty::new().termios().to_bytes()),
+            0x5401 => give(lx, &COOKED.to_bytes()[..TERMIOS]),
+            0x802C_542A => give(lx, &COOKED.to_bytes()),
             0x5402..=0x5404 | 0x402C_542B..=0x402C_542D | 0x5421 => Ok(0),
             _ => Err(-ENOTTY),
         };

@@ -4,12 +4,14 @@
 //! jsh reads the keys while it waits for that program and hands them here.
 //! They are its own until the program first asks the terminal for something:
 //! before, they are typed ahead for jsh. Ctrl+C is told apart (`ctrl_c`),
-//! so a program that does not answer can always be stopped.
+//! and Ctrl+Alt+C never comes here: jsh stops the program, whatever it does
+//! with its signals and its terminal.
 
 use core::ptr::addr_of_mut;
 
 use jinxed::jyu::vt::{Mods, Mouse, Point};
 use jinxed::keyboard::{self, Key};
+use jinxed::linux::pending::SIGWINCH;
 use jinxed::memory::PAGE;
 
 use super::{pty, signal};
@@ -72,8 +74,8 @@ pub fn takes_keys() -> bool {
 
 /// jyu's window has another size: the program in front hears it.
 pub fn resized() {
-    if let Some(group) = sched::group_of(front().owner) {
-        signal::window_resized(group);
+    if let Some(t) = pty::jyu() {
+        signal::to_group(t.tty.group, SIGWINCH, false);
     }
 }
 
@@ -128,7 +130,8 @@ pub fn key(id: u32, k: Key) -> bool {
 /// False: jsh is to stop it.
 pub fn ctrl_c(id: u32, since: Option<u64>) -> bool {
     let f = front();
-    let t = pty::jyu().filter(|_| f.owner == id && f.listening);
+    // A shell may put a job in front and never read a key.
+    let t = pty::jyu().filter(|t| f.owner == id && (f.listening || t.tty.group != f.owner));
     let Some(t) = t else { return since.is_none_or(|t| t >= 2000) && signal::interrupt(id) };
     if !t.tty.signals(3) {
         // A byte like another; but one that waits unread for 2 s is for a

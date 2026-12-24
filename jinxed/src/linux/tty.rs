@@ -63,7 +63,7 @@ pub struct Termios {
 }
 
 /// A line at a time, with echo: how every terminal starts.
-const COOKED: Termios = Termios {
+pub const COOKED: Termios = Termios {
     iflag: ICRNL | IXON | IUTF8,
     oflag: OPOST | ONLCR,
     cflag: 0xF | 0x30 | 0x80, // B38400 CS8 CREAD
@@ -130,9 +130,10 @@ pub struct Tty {
     literal: bool,
     /// Output is held (Ctrl+S).
     pub held: bool,
-    /// The column output is at, and where the line being typed began.
+    /// The column output is at.
     column: usize,
-    line_column: usize,
+    /// How many cells each tab in `typed` took when it was echoed.
+    tabs: [u8; ROOM],
 }
 
 impl Tty {
@@ -150,7 +151,7 @@ impl Tty {
             literal: false,
             held: false,
             column: 0,
-            line_column: 0,
+            tabs: [0; ROOM],
         }
     }
 
@@ -311,11 +312,12 @@ impl Tty {
         if self.termios.canonical() && self.len >= ROOM - 1 {
             return;
         }
-        if self.len == self.ready {
-            self.line_column = self.column;
-        }
+        let (place, from) = (self.place(self.len), self.column);
         self.push(b, false);
         self.echo(b, out);
+        // shortcut: a wide letter counts for one column, so a tab after it is
+        // rubbed out a cell off; decode what is written if that shows.
+        self.tabs[place] = self.column.saturating_sub(from) as u8;
     }
 
     fn echo(&mut self, b: u8, out: &mut dyn FnMut(&[u8])) {
@@ -355,34 +357,13 @@ impl Tty {
             return self.echo(key, out);
         }
         let cells = match core::str::from_utf8(&letter[..n]).ok().and_then(|s| s.chars().next()) {
-            Some('\t') => self.column.saturating_sub(self.typed_to()),
+            Some('\t') => self.tabs[self.place(self.len)] as usize,
             Some(c) if c.is_control() => 2 * self.on(ECHOCTL) as usize,
             Some(c) => width(c),
             None => 1,
         };
         for _ in 0..cells {
             self.output(b"\x08 \x08", out);
-        }
-    }
-
-    /// The column the line being typed ends at.
-    fn typed_to(&self) -> usize {
-        let mut column = self.line_column;
-        for i in self.ready..self.len {
-            column = self.after(self.typed[self.place(i)], column);
-        }
-        column
-    }
-
-    /// The column after `b` is echoed at `column`.
-    fn after(&self, b: u8, column: usize) -> usize {
-        match b {
-            b'\t' => (column / 8 + 1) * 8,
-            _ if b.is_ascii_control() => column + 2 * self.on(ECHOCTL) as usize,
-            // shortcut: a wide letter counts for one, so a tab after it is
-            // rubbed out one cell short; decode the line if that shows.
-            0x80..=0xBF => column,
-            _ => column + 1,
         }
     }
 
@@ -547,6 +528,22 @@ mod tests {
         t.t.output(b"\x1b> ", &mut |_| {});
         assert_eq!(t.types("a\t\x01").0, "a\t^A");
         assert_eq!(t.types("\x7f\x7f\x7f").0, "\x08 \x08".repeat(2 + 5 + 1));
+        // Each its own cells: from 2 to 8, to 16, then past a letter.
+        assert_eq!(t.types("\t\tab\t\x15").0, "\t\tab\t".to_string() + &"\x08 \x08".repeat(6 + 8 + 2 + 6));
+    }
+
+    #[test]
+    fn a_line_of_tabs_goes_at_once() {
+        // 1 MiB of them: walking the line for each tab would take minutes
+        // here (and jinxed is not preempted meanwhile).
+        let mut t = Tty::new();
+        let at = std::time::Instant::now();
+        for _ in 0..256 {
+            (1..ROOM).for_each(|_| _ = t.input(b'\t', &mut |_| {}));
+            t.input(21, &mut |_| {});
+            assert_eq!((t.len, t.column), (0, 0));
+        }
+        assert!(at.elapsed().as_secs() < 5, "{:?}", at.elapsed());
     }
 
     #[test]

@@ -200,6 +200,12 @@ pub fn slot_of(id: u32) -> Option<usize> {
     table().find_live(id)
 }
 
+/// The id of the task in `slot`, if it ended and was not waited for yet.
+pub fn ended_id(slot: usize) -> Option<u32> {
+    let t = table().get(slot);
+    matches!(t.state, State::Ended(_)).then_some(t.id)
+}
+
 /// The id of the task jsh started the running one under.
 pub fn current_group() -> u32 {
     table().get(current()).group
