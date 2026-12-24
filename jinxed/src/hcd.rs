@@ -30,6 +30,8 @@ mod uhci;
 pub const MAX_BUSES: usize = 8;
 /// How often (ms) the root ports are looked at.
 const LOOK_MS: u64 = 100;
+/// Errors in a row past which an interrupt endpoint is given up.
+const ERRORS_MAX: u8 = 8;
 /// Where in a device's page a hub's status change report goes.
 const HUB_REPORT: u64 = 0x800;
 /// Where in the bus's page a setup packet goes, and a keyboard's lights.
@@ -86,7 +88,9 @@ struct Ear {
     toggle: bool,
     /// Waiting for a report.
     on: bool,
-    /// It stalled or broke: not listened to again.
+    /// Reports in a row that did not come whole.
+    errors: u8,
+    /// It stalled, or broke too often: not listened to again.
     dead: bool,
 }
 
@@ -210,7 +214,14 @@ impl Old {
         self.polls = polls;
         // SAFETY: as in `disk_places`.
         unsafe { POLLS = POLLS.wrapping_add(polls as u64) };
-        end.unwrap_or(End::Broken)
+        let end = end.unwrap_or(End::Broken);
+        if end == End::Broken && t.pipe.split() && !port.is_some_and(|n| self.gone(n)) {
+            let mut hub = Pipe { addr: t.pipe.tt.0, endpoint: 0, into: false, speed: hub::HIGH, mps: 64, tt: (0, 0) };
+            for packet in t.pipe.forget() {
+                self.control(&mut hub, 0, packet, None);
+            }
+        }
+        end
     }
 
     /// What the interrupt endpoints said: true if an input did.
@@ -222,7 +233,7 @@ impl Old {
             e.on = false;
             match (end, e.whose) {
                 (End::Done(got, toggle), whose) => {
-                    e.toggle = toggle;
+                    (e.toggle, e.errors) = (toggle, 0);
                     // SAFETY: its own part of the device's page, `len`
                     // bytes, `got` being no more.
                     let report = unsafe { core::slice::from_raw_parts(e.buf as *const u8, got.min(e.len) as usize) };
@@ -232,6 +243,12 @@ impl Old {
                     } else if let Some(h) = self.hubs.iter_mut().flatten().find(|h| h.slot == e.slot) {
                         self.state.hub_event |= h.said(report);
                     }
+                    self.listen(i, &mut e);
+                }
+                // Noise on the wire, maybe: a device that is gone says no
+                // more the next times either.
+                (End::Broken, _) if e.errors < ERRORS_MAX => {
+                    e.errors += 1;
                     self.listen(i, &mut e);
                 }
                 (_, For::Input(n, ..)) => {
@@ -283,6 +300,7 @@ impl Old {
                 len: input::room(n, mps, (PART as u32).min(pipe::EAR_PACKETS * mps)),
                 toggle: false,
                 on: false,
+                errors: 0,
                 dead: false,
             });
         }
@@ -350,7 +368,7 @@ impl Old {
                     let free = x.ears.iter().position(|e| e.is_none())?;
                     let len = Hub::<Old>::report_len(info, mps);
                     let pipe = Pipe { endpoint, into: true, mps, ..ep0 };
-                    x.ears[free] = Some(Ear { whose: For::Hub, slot, pipe, buf: buf + HUB_REPORT, len, toggle: false, on: false, dead: false });
+                    x.ears[free] = Some(Ear { whose: For::Hub, slot, pipe, buf: buf + HUB_REPORT, len, toggle: false, on: false, errors: 0, dead: false });
                     Some(())
                 });
                 Some(ear)

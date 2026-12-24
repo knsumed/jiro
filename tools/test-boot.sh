@@ -2285,7 +2285,7 @@ sdl=/usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0
 if [ -d build/glibc-root ] && [ -e "$sdl" ]; then
   rm -rf build/sdl-root && cp -r build/root build/sdl-root
   cp -r build/glibc-root/. build/sdl-root/arcane/linux/
-  ldd "$sdl" | awk '$2 == "=>" && $3 ~ /^\// {print $3}' | xargs -I{} cp -Ln {} build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
+  ldd "$sdl" | awk '$2 == "=>" && $3 ~ /^\// {print $3}' | xargs -I{} cp -L {} build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
   cp -L "$sdl" build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
   gcc -O2 -Wall -Wl,--allow-shlib-undefined -o build/sdl-root/arcane/home/sdl tests/usb/sdl.c "$sdl"
   rm -f build/sdl-disk.img
@@ -2297,7 +2297,7 @@ if [ -d build/glibc-root ] && [ -e "$sdl" ]; then
     boot build/arcane.img usb-sdl $(keys "run sdl") pause8 mon:device_add:usb-redir,chardev=c-xbox,bus=x.0,port=1,id=xb pause3 \
     usb:xbox=001400100000$zero$zero usb:xbox=00140000ff00ff7f0080ff7f$zero usb:xbox=001400000000$zero$zero pause1 mon:device_del:xb pause2 $(keys "echo still here")
   kill "$usb_pid"
-  for line in "sdl: 0 at first" "sdl: Xbox 360 Controller" "sdl: A down" "sdl: A up" "sdl: left stick at 32767" "sdl: left stick at 0" "sdl: taken out" "still here"; do
+  for line in "sdl: 0 at first" "sdl: X360 Controller" "sdl: A down" "sdl: A up" "sdl: left stick at 32767" "sdl: left stick at 0" "sdl: taken out" "still here"; do
     serial_has usb-sdl "$line"
   done
   if grep -q "jinxed panic" build/usb-sdl.serial; then echo "FAIL [usb-sdl] unexpected panic"; ok=0; fi

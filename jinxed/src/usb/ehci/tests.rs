@@ -56,7 +56,9 @@ fn a_control_transfer() {
     assert_eq!(look(&v), Some(End::Done(55, true)));
     v[1][2] |= HALTED;
     assert_eq!(look(&v), Some(End::Stall));
-    v[1][2] = v[1][2] & !TRIES | 8;
+    v[1][2] |= 8;
+    assert_eq!(look(&v), Some(End::Stall), "refused at the second try");
+    v[1][2] &= !TRIES;
     assert_eq!(look(&v), Some(End::Broken));
 }
 

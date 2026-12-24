@@ -367,3 +367,11 @@ fn commands_of_a_disk() {
     assert_eq!(run(&[stall], true, 512, Status::Passed).0, Status::Lost);
     assert_eq!(run(&[Ok(31), Ok(512), Ok(12)], true, 512, Status::Passed).0, Status::Lost, "a short status");
 }
+
+#[test]
+fn a_hub_forgets_a_split() {
+    let p = pipe::Pipe { addr: 5, endpoint: 0, into: false, speed: hub::FULL, mps: 64, tt: (2, 3) };
+    assert_eq!(p.forget().collect::<Vec<_>>(), [0x0000_0001_0050_0823, 0x0000_0001_8050_0823], "both ways");
+    let p = pipe::Pipe { endpoint: 2, into: true, ..p };
+    assert_eq!(p.forget().collect::<Vec<_>>(), [0x0000_0001_9052_0823]);
+}

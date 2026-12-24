@@ -2,7 +2,7 @@
 //! are asked for. Unlike an xHCI one, each is told with every transfer
 //! which device it is for and how to reach it.
 
-use super::hub;
+use super::{hub, setup};
 
 /// An endpoint, and the way to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,5 +74,15 @@ impl Pipe {
     /// Its packets have to be split by a hub on the way.
     pub fn split(&self) -> bool {
         self.speed != hub::HIGH && self.tt.0 != 0
+    }
+
+    /// The requests for the hub to forget a split of this control or bulk
+    /// endpoint that did not end: until then it may do no other (USB 2,
+    /// 11.24.2.3). Which way a control one went, it is not told.
+    pub fn forget(&self) -> impl Iterator<Item = u64> {
+        let what = self.endpoint as u16 & 0xF | (self.addr as u16 & 0x7F) << 4 | if self.endpoint == 0 { 0 } else { 2 << 11 };
+        let (control, into) = (self.endpoint == 0, self.into);
+        // Hubs start with one translator for all ports: number 1.
+        [false, true].into_iter().filter(move |&w| control || w == into).map(move |w| setup(0x23, 8, what | (w as u16) << 15, 1, 0))
     }
 }

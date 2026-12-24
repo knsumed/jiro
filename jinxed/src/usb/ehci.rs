@@ -21,8 +21,9 @@ const PART: u32 = 4 * 4096;
 
 const ACTIVE: u32 = 1 << 7;
 const HALTED: u32 = 1 << 6;
-/// A buffer that did not keep up, babble, too many errors, a split missed.
-const ERRORS: u32 = 0x3C;
+/// A buffer that did not keep up, babble, a split missed. That one of the
+/// three tries failed (bit 3) stays after another went well.
+const ERRORS: u32 = 0x34;
 const TRIES: u32 = 3 << 10;
 const TOGGLE: u32 = 1 << 31;
 
