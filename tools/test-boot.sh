@@ -2254,6 +2254,7 @@ BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/ext4-disk.img BOOT_EXTRA="-machine
 serial_has ext4 "disk: sata0 partition 1 is ext4, in /arcane/usb/sata0p1 (read only)"
 serial_has ext4 "disk: sata0 partition 5 is ext2, in /arcane/usb/sata0p5 (read only)"
 serial_has ext4 "disk: nvme0 is ext2, in /arcane/usb/nvme0 (read only)"
+serial_has ext4 "disk: nvme0 could not be read, tried again at the next look"
 serial_has ext4 "disk: sata0 partition 3 is ext4, not opened: its blocks are larger than 4 KiB"
 serial_has ext4 "usb: usb0 is FAT32, in /arcane/usb/usb0"
 serial_has ext4 "usb: usb0 partition 2 is ext4, in /arcane/usb/usb1 (read only)"

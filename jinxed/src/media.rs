@@ -275,9 +275,8 @@ fn open(disk: Blk, tried: u8) -> Result<(), ()> {
     let whole = Part { disk, start: 0, sectors: disk.sectors(), since: waited() };
     let mut failed = 0;
     let mut unread = |n: u32| {
-        if tried + 1 == TRIES {
-            let _ = writeln!(crate::serial::Serial, "{} could not be read", Place(disk, n));
-        }
+        let next = if tried + 1 < TRIES { ", tried again at the next look" } else { "" };
+        let _ = writeln!(crate::serial::Serial, "{} could not be read{next}", Place(disk, n));
         failed += 1;
         if failed > tried { Err(()) } else { Ok(()) }
     };
