@@ -19,7 +19,7 @@ pub const ROWS: &[Row] = &[
     ["settings", "paramètres", "ajustes", "Einstellungen"],
     ["system settings", "réglages du système", "ajustes del sistema", "Systemeinstellungen"],
     ["applications", "applications", "aplicaciones", "Anwendungen"],
-    ["places", "emplacements", "lugares", "Orte"],
+    ["places", "lieux", "lugares", "Orte"],
     ["home", "mes fichiers", "mis archivos", "meine Dateien"],
     ["system", "système", "sistema", "System"],
     ["lock", "verrouiller", "bloquear", "sperren"],
@@ -253,7 +253,7 @@ pub const ROWS: &[Row] = &[
     ["memory", "mémoire", "memoria", "Speicher"],
     ["screen", "écran", "pantalla", "Bildschirm"],
     ["boot", "démarrage", "arranque", "Start"],
-    ["uptime", "en marche depuis", "encendido hace", "läuft seit"],
+    ["uptime", "allumé depuis", "encendido hace", "läuft seit"],
     ["made with care, line by line", "fait avec soin, ligne par ligne", "hecho con cuidado, línea a línea", "mit Sorgfalt gemacht, Zeile für Zeile"],
     // The login.
     ["picture: ", "image : ", "imagen: ", "Bild: "],

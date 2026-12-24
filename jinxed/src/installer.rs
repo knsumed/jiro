@@ -722,7 +722,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
             c.fill(Rect::new(r.right() - 16 - 6, r.y + 13, 6, 6), accent());
             (BLACK, BLACK)
         } else if me < i.step {
-            c.text(r.right() - 16 - 2 * CELL_W, ty, t!("ok"), DIM, &a.font);
+            c.text(r.right() - 8 - 2 * CELL_W, ty, t!("ok"), DIM, &a.font);
             (DIM, TEXT_BRIGHT)
         } else {
             (GREY, GREY)
