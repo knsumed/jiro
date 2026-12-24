@@ -63,7 +63,7 @@ impl fmt::Display for StartError {
             StartError::Bad(e) => say!(f, "bad file: {}", e),
             StartError::NoProgram(RunError::NotAProgram) => f.write_str(t!("run: not a program")),
             StartError::NoProgram(RunError::Fs(_)) => f.write_str(t!("run: program not found")),
-            StartError::NoProgram(RunError::Linux(e)) => write!(f, "run: {}", e.message()),
+            StartError::NoProgram(RunError::Linux(e)) => say!(f, "{}: {}", "run", e.message()),
             StartError::ArgsTooLong => f.write_str(t!("run: arguments too long")),
             StartError::Spawn(SpawnError::TooMany) => f.write_str(t!("too many programs running")),
             StartError::Spawn(SpawnError::OutOfMemory) => f.write_str(t!("not enough memory")),
@@ -151,7 +151,7 @@ pub fn boot(out: &mut impl Write, safe: bool) {
         match read(name) {
             Ok(s) if !s.boot => continue,
             Err(e) => {
-                let _ = writeln!(out, "hajime: {}: {}", name.as_str(), e);
+                let _ = sayln!(out, "{}: {}: {}", "hajime", name.as_str(), e);
                 continue;
             }
             Ok(_) => {}
@@ -179,7 +179,7 @@ pub fn start_command(name: Name, out: &mut impl Write) {
         Status::Running(id) => sayln!(out, "start: {} is already running (task {})", name.as_str(), id),
         _ => match start(name, true) {
             Ok(id) => sayln!(out, "{} started (task {})", name.as_str(), id),
-            Err(e) => writeln!(out, "start: {}: {}", name.as_str(), e),
+            Err(e) => sayln!(out, "{}: {}: {}", "start", name.as_str(), e),
         },
     };
 }

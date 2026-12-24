@@ -9,6 +9,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use crate::repo::{self, folders, in_use, Host, FLAT};
 
@@ -103,7 +104,7 @@ pub fn make_folders(path: &str, mut make: impl FnMut(&str) -> Result<(), i64>) -
     for (i, _) in path.match_indices('/').skip(2).chain([(path.len(), "")]) {
         match make(&path[..i]) {
             Ok(()) | Err(-3) => {}
-            Err(code) => return Err(format!("{}: {}", &path[..i], jrt::sys::error_text(code))),
+            Err(code) => return Err(text!("{}: {}", &path[..i], jrt::sys::error_text(code))),
         }
     }
     Ok(())
@@ -112,15 +113,15 @@ pub fn make_folders(path: &str, mut make: impl FnMut(&str) -> Result<(), i64>) -
 /// Gets `id` ready to start, and says how: what jinxed reads
 /// (`jrt::sys::run_apart`). `full` gives a file's whole path.
 pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
-    let id = called(host, id).ok_or_else(|| format!("{id} is not installed: try 'run flat list'"))?;
-    let damaged = || format!("{id} is damaged: remove it, then install it again");
+    let id = called(host, id).ok_or_else(|| text!("{} is not installed: try 'run flat list'", id))?;
+    let damaged = || text!("{} is damaged: remove it, then install it again", id);
     let (app, its) = version(host, &format!("{FLAT}/app/{id}")).ok_or_else(damaged)?;
     let name = repo::runtime_of(&its).ok_or_else(damaged)?;
     let (runtime, base) = repo::folder(&name).and_then(|f| version(host, &f)).ok_or_else(damaged)?;
     let context = |key| value(&its, "Context", key).unwrap_or("");
     let sockets = context("sockets");
     if !has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11")) {
-        return Err(format!("{id} needs X11, which arcane does not have"));
+        return Err(text!("{} needs X11, which arcane does not have", id));
     }
 
     // Its folder, and what programs look for in it.
@@ -153,7 +154,7 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     ];
     for (name, text) in files {
         if !host.write(&format!("{root}/{name}"), text.as_bytes()) {
-            return Err("the disk is full".into());
+            return Err(t!("the disk is full").into());
         }
     }
 
@@ -221,13 +222,22 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
         }
         line(&["arg", &path]);
     }
+    // The user's language, where the runtime has its locale (without it glibc
+    // would leave UTF-8); its name alone still serves GLib, KDE and others.
+    let (locale, spoken) = match lang::LANGUAGES[lang::current()].2 {
+        "en_US" => ("C.UTF-8".into(), None),
+        l if host.list(&format!("{runtime}/files/lib/locale")).is_some_and(|all| all.iter().any(|n| n.trim_end_matches('/') == format!("{l}.utf8"))) => {
+            (format!("{l}.UTF-8"), Some(&l[..2]))
+        }
+        l => ("C.UTF-8".into(), Some(&l[..2])),
+    };
     // The application's own come last: they win.
     let env = [
         ("HOME", HOME),
         ("USER", "arcane"),
         ("LOGNAME", "arcane"),
         ("SHELL", "/bin/sh"),
-        ("LANG", "C.UTF-8"),
+        ("LANG", &locale),
         ("PATH", "/app/bin:/usr/bin"),
         ("LD_LIBRARY_PATH", "/app/lib"),
         ("XDG_RUNTIME_DIR", "/run/user/1000"),
@@ -244,6 +254,7 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
         ("FLATPAK_ID", id.as_str()),
     ];
     let mut all: Vec<(&str, &str)> = env.into();
+    all.extend(spoken.map(|l| ("LANGUAGE", l)));
     for (k, v) in pairs(&base, "Environment").chain(pairs(&its, "Environment")) {
         all.retain(|(name, _)| *name != k);
         all.push((k, v));

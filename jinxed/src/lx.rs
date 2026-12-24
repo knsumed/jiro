@@ -38,6 +38,7 @@ use jinxed::linux::fds::Fds;
 use jinxed::linux::stack::*;
 use jinxed::linux::view::View;
 use jinxed::linux::vma::{Kind, Vmas};
+use jinxed::settings::draw::Buf;
 use jinxed::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP};
 use jinxed::tasks::MAX_TASKS;
 
@@ -181,18 +182,29 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     pwd[..4].copy_from_slice(b"PWD=");
     let c = cwd.as_str().as_bytes();
     pwd[4..4 + c.len()].copy_from_slice(c);
-    let env: [&[u8]; 8] = [
+    // The user's language: musl takes any name, glibc only a locale it has
+    // (without one it would leave UTF-8). The short name still serves GLib,
+    // KDE and others that read it themselves.
+    let locale = lang::LANGUAGES[lang::current()].2;
+    let (mut full, mut short, mut folder) = (Buf::<16>::new(), Buf::<16>::new(), Buf::<48>::new());
+    let _ = write!(folder, "/arcane/linux/usr/lib/locale/{}.utf8", locale);
+    let english = lang::current() == 0;
+    let known = !english && (uses_musl(program.path.as_str(), img) || process::files().info(folder.as_str()).is_ok());
+    let _ = write!(full, "LANG={}.UTF-8", if known { locale } else { "C" });
+    let _ = write!(short, "LANGUAGE={}", &locale[..2]);
+    let env: [&[u8]; 9] = [
         b"HOME=/arcane/home",
         b"PATH=/arcane/system/programs",
         b"TERM=linux",
         b"USER=arcane",
-        b"LANG=C.UTF-8",
+        full.as_str().as_bytes(),
         &pwd[..4 + c.len()],
         // Where the Wayland compositor answers.
         crate::compositor::RUNTIME_DIR_ENV,
         b"WAYLAND_DISPLAY=wayland-0",
+        short.as_str().as_bytes(),
     ];
-    load_args(&program.path, img, cwd, &args[..argc], &env, None)
+    load_args(&program.path, img, cwd, &args[..argc], &env[..if english { 8 } else { 9 }], None)
 }
 
 /// The views in use: each is a program's (and its children's) that no
@@ -337,16 +349,25 @@ fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image) -> Result<(), Load
     Ok(())
 }
 
-/// The loader a dynamically linked program names, read and checked.
-pub fn loader(path: &str, img: &Image, cwd: &Path, view: Option<&View>) -> Option<(Path, Image)> {
+/// The name of the loader a dynamically linked program asks for.
+fn loader_name<'n>(path: &str, img: &Image, name: &'n mut [u8; elf::INTERP_MAX as usize]) -> Option<&'n [u8]> {
     let (off, len) = img.interp?;
-    let mut name = [0u8; elf::INTERP_MAX as usize];
     let name = &mut name[..len as usize];
     if process::files().read(path, off as u32, name) != Some(name.len()) {
         return None;
     }
-    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    let abi::Target::Arcane(p) = files::linux_path(view, cwd, &name[..end], true).ok()? else { return None };
+    name.split(|&b| b == 0).next()
+}
+
+fn uses_musl(path: &str, img: &Image) -> bool {
+    loader_name(path, img, &mut [0; elf::INTERP_MAX as usize]).is_some_and(|n| n.starts_with(b"/lib/ld-musl"))
+}
+
+/// The loader a dynamically linked program names, read and checked.
+pub fn loader(path: &str, img: &Image, cwd: &Path, view: Option<&View>) -> Option<(Path, Image)> {
+    let mut name = [0u8; elf::INTERP_MAX as usize];
+    let name = loader_name(path, img, &mut name)?;
+    let abi::Target::Arcane(p) = files::linux_path(view, cwd, name, true).ok()? else { return None };
     if jinxed::fs::is_private(p.as_str()) {
         return None;
     }

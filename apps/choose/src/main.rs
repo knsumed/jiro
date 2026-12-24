@@ -19,6 +19,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jui::{button, fit, fit_left, key, look, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
 
@@ -85,7 +86,7 @@ fn joined(folder: &str, name: &str) -> String {
 impl<O: Os> Choose<O> {
     fn new(os: O, Asked { want, who, title, at, name }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
         let (list, name) = (List::new(ROW), Field::renaming(name, false));
-        let who = if title.is_empty() { who.into() } else { format!("{who}: {title}") };
+        let who = if title.is_empty() { who.into() } else { text!("{}: {}", who, title) };
         let mut c = Choose { os, ticks: 0, want, who, folder: at.into(), names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
         // A program cannot lead the user to what is hidden.
         if want != Want::Link && (at.contains("/.") || !c.go(at)) {
@@ -138,7 +139,7 @@ impl<O: Os> Choose<O> {
             joined(&self.folder, name)
         };
         if !self.go(&to) {
-            self.note = "this folder cannot be opened".into();
+            self.note = t!("this folder cannot be opened").into();
         }
         Next::Redraw
     }
@@ -168,24 +169,24 @@ impl<O: Os> Choose<O> {
                 return Next::Quit;
             }
             Want::Save if self.folder == TOP => {
-                self.note = "open a folder first".into();
+                self.note = t!("open a folder first").into();
                 return Next::Redraw;
             }
             Want::Save => {
                 let name = self.name.text.trim();
                 if name.is_empty() || name == "." || name == ".." || name.contains('/') {
-                    self.note = "give the file a name, without /".into();
+                    self.note = t!("give the file a name, without /").into();
                     return Next::Redraw;
                 }
                 let path = joined(&self.folder, name);
                 // On a stick, "A" and "a" are the same file.
                 let same = |n: &str| n == name || (path.starts_with(STICKS) && n.to_lowercase() == name.to_lowercase());
                 if self.all.iter().any(|n| n.strip_suffix('/').is_some_and(same)) {
-                    self.note = format!("{name} is a folder");
+                    self.note = text!("{} is a folder", name);
                     return Next::Redraw;
                 }
                 if self.all.iter().any(|n| same(n)) && self.warned != path {
-                    self.note = format!("{name} is there already: Save again to replace it");
+                    self.note = text!("{} is there already: Save again to replace it", name);
                     self.warned = path;
                     return Next::Redraw;
                 }
@@ -297,12 +298,12 @@ impl<O: Os> jui::App for Choose<O> {
         }
         let [main, cancel] = self.buttons();
         let label = match self.want {
-            Want::Open | Want::Link => "Open",
-            Want::Save => "Save",
-            Want::Folder => "Choose",
+            Want::Open | Want::Link => t!("Open"),
+            Want::Save => t!("Save"),
+            Want::Folder => t!("Choose"),
         };
         button(c, main, label, Button::Main, self.accent);
-        button(c, cancel, "Cancel", Button::Plain, self.accent);
+        button(c, cancel, t!("Cancel"), Button::Plain, self.accent);
         c.text(PAD, main.y + 7, &fit(&self.note, cancel.x - 2 * PAD), look::DIM, 1, false);
     }
 }
@@ -365,15 +366,15 @@ fn main(file: &str) -> i64 {
     jrt::sys::read_file(&file, &mut b);
     let text = String::from_utf8(b).unwrap_or_default();
     let Some(asked) = asked(&text) else {
-        jrt::println!("choose: other programs start it, to ask for a file");
+        jrt::println!("{}", text!("choose: other programs start it, to ask for a file"));
         return 1;
     };
     // arcane's words: the program's are inside, after its name.
     let title = match asked.want {
-        Want::Open => "open a file",
-        Want::Save => "save a file",
-        Want::Folder => "choose a folder",
-        Want::Link => "open a link",
+        Want::Open => t!("open a file"),
+        Want::Save => t!("save a file"),
+        Want::Folder => t!("choose a folder"),
+        Want::Link => t!("open a link"),
     };
     jui::run(title, 640, 440, |w, h, accent| Choose::new(Jinxed { file }, asked, (w, h), accent))
 }

@@ -398,5 +398,13 @@ fn an_application_is_started_apart() {
     // Its folder already has the file named.
     assert!(!with("filesystems=home;").unwrap().contains("file\t"));
     assert!(with("sockets=x11;").unwrap_err().contains("X11"));
+    // The user's language: its locale when the runtime has it.
+    lang::set(2);
+    h.write(&at, base.as_bytes());
+    let speaks = |h: &mut Fake| run::plan(h, "org.jiro.Hello", &[], &full).unwrap().lines().filter(|l| l.starts_with("env\tLANG")).map(String::from).collect::<Vec<_>>();
+    assert_eq!(speaks(&mut h), ["env\tLANG=C.UTF-8", "env\tLANGUAGE=es"]);
+    let runtime = plan.lines().find_map(|l| l.strip_prefix("see\t/usr\t")).unwrap();
+    run::make_folders(&format!("{runtime}/lib/locale/es_ES.utf8"), |p| h.make_folder(p)).unwrap();
+    assert_eq!(speaks(&mut h), ["env\tLANG=es_ES.UTF-8", "env\tLANGUAGE=es"]);
     assert!(run::plan(&mut h, "org.jiro.None", &[], &full).is_err());
 }

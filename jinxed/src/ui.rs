@@ -1062,6 +1062,10 @@ pub fn resize_window(task: u32, w: u64, h: u64) -> bool {
         ui.desktop.set_sizable(win);
         return true;
     }
+    // The size it has: only to draw again (`event::WORDS`).
+    if app_of_task(ui, task).is_some_and(|a| (a.w as u64, a.h as u64) == (w, h)) {
+        return true;
+    }
     let Some((w, h)) = ui.desktop.asked(win).filter(|&(aw, ah)| (aw as u64, ah as u64) == (w, h)) else { return false };
     let Some((pixels, pages)) = pixels_for(w, h) else { return false };
     ui.desktop.resize(win, w, h);

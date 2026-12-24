@@ -7,3 +7,7 @@ license = "MIT"
 build = "build.rs"
 
 [dependencies]
+lang = { path = "../lang", features = ["alloc"] }
+
+[dev-dependencies]
+lang = { path = "../lang", features = ["alloc", "std"] }

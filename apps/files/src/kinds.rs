@@ -3,6 +3,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use lang::{t, text};
 
 pub const HOME: &str = "/arcane/home";
 /// Each stick's files are in a folder of it.
@@ -39,13 +40,13 @@ impl Kind {
 
     pub fn name(self) -> &'static str {
         match self {
-            Kind::Folder => "folder",
-            Kind::Page => "web page",
-            Kind::Picture => "picture",
-            Kind::Sound => "sound",
-            Kind::Text => "text",
-            Kind::Program => "program",
-            Kind::Other => "file",
+            Kind::Folder => t!("folder"),
+            Kind::Page => t!("web page"),
+            Kind::Picture => t!("picture"),
+            Kind::Sound => t!("sound"),
+            Kind::Text => t!("text"),
+            Kind::Program => t!("program"),
+            Kind::Other => t!("file"),
         }
     }
 
@@ -95,29 +96,29 @@ pub fn size_text(n: u32) -> String {
     let unit = |shift: u32, name: &str| {
         let rounded = |by: u64| (n as u64 * by + (1 << (shift - 1))) >> shift;
         let tenths = rounded(10);
-        if tenths < 100 { format!("{}.{} {name}", tenths / 10, tenths % 10) } else { format!("{} {name}", rounded(1)) }
+        if tenths < 100 { format!("{}{}{} {name}", tenths / 10, lang::point(), tenths % 10) } else { format!("{} {name}", rounded(1)) }
     };
     match n {
-        0..=1023 => format!("{n} B"),
+        0..=1023 => text!("{} B", n),
         // From 1023.5 KiB on it would say 1024 KiB.
-        1024..=1_048_063 => unit(10, "KiB"),
-        1_048_064..=1_073_217_535 => unit(20, "MiB"),
-        _ => unit(30, "GiB"),
+        1024..=1_048_063 => unit(10, t!("KiB")),
+        1_048_064..=1_073_217_535 => unit(20, t!("MiB")),
+        _ => unit(30, t!("GiB")),
     }
 }
 
 /// Why `name` cannot name a file or a folder.
 pub fn name_error(name: &str) -> Option<&'static str> {
     if name.is_empty() {
-        Some("type a name")
+        Some(t!("type a name"))
     } else if name == "." || name == ".." {
-        Some("that name stands for a folder")
+        Some(t!("that name stands for a folder"))
     } else if name.contains('/') {
-        Some("a name has no / in it")
+        Some(t!("a name has no / in it"))
     } else if name.len() > 255 {
-        Some("the name is too long")
+        Some(t!("the name is too long"))
     } else if name.starts_with(' ') || name.ends_with(' ') {
-        Some("a name does not start or end with a space")
+        Some(t!("a name does not start or end with a space"))
     } else {
         None
     }

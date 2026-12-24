@@ -58,8 +58,16 @@ macro_rules! entry {
 
 /// Runs `main` with the program's arguments, then exits with its result.
 pub fn start(main: fn(&str) -> i64) -> ! {
+    speak();
     let code = main(sys::args());
     sys::exit(code)
+}
+
+/// Takes the language the user chose (`lang`).
+pub fn speak() {
+    let mut file = alloc::vec::Vec::new();
+    sys::read_file("/arcane/system/region.txt", &mut file);
+    lang::set(lang::in_region(&file));
 }
 
 /// Prints formatted text (no allocation).

@@ -4,6 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jui::{button, fit, fit_left, key, look, text_width, Button, Canvas, Event, Field, Next, Rect, CELL_H, CELL_W};
 
@@ -145,7 +146,9 @@ impl<O: Os> Edit<O> {
 
     fn field_area(&self) -> Rect {
         let s = self.strip();
-        Rect::new(92, s.y + 9, (s.w - 92 - 212).min(560), 26)
+        let x = (text_width(&self.strip_text(), 1) + 24).max(92);
+        let end = self.buttons().iter().find(|b| b.1 == Act::Yes).map_or(s.w, |b| b.0.x);
+        Rect::new(x, s.y + 9, (end - 8 - x).min(560), 26)
     }
 
     fn fits(&self) -> usize {
@@ -159,7 +162,7 @@ impl<O: Os> Edit<O> {
     fn buttons(&self) -> Vec<(Rect, Act, &'static str, Button)> {
         let mut b = Vec::new();
         let mut x = self.w - 8;
-        for (a, label) in [(Act::Find, "find"), (Act::SaveAs, "save as"), (Act::Save, "save"), (Act::Open, "open")] {
+        for (a, label) in [(Act::Find, t!("find")), (Act::SaveAs, t!("save as")), (Act::Save, t!("save")), (Act::Open, t!("open"))] {
             let w = text_width(label, 1) + 24;
             x -= w + 6;
             let main = a == Act::Save && self.changed();
@@ -167,19 +170,20 @@ impl<O: Os> Edit<O> {
         }
         let (yes, no) = match &self.ask {
             None => return b,
-            Some(Ask::Find) => ("next", "done"),
-            Some(Ask::Open) => ("open", "cancel"),
-            Some(Ask::SaveAs) => ("save", "cancel"),
-            Some(Ask::Replace(_)) => ("replace", "cancel"),
-            Some(Ask::Drop(_)) => ("drop", "cancel"),
-            Some(Ask::Kept(_)) => ("take back", "delete"),
+            Some(Ask::Find) => (t!("next"), t!("done")),
+            Some(Ask::Open) => (t!("open"), t!("cancel")),
+            Some(Ask::SaveAs) => (t!("save"), t!("cancel")),
+            Some(Ask::Replace(_)) => (t!("replace"), t!("cancel")),
+            Some(Ask::Drop(_)) => (t!("drop"), t!("cancel")),
+            Some(Ask::Kept(_)) => (t!("take back"), t!("delete")),
         };
         // Enter never drops what someone wrote.
         let main = self.enter_says();
         let look = |a| if main == Some(a) { Button::Main } else { Button::Plain };
         let s = self.strip();
-        b.push((Rect::new(s.right() - 204, s.y + 9, 94, 26), Act::Yes, yes, look(Act::Yes)));
-        b.push((Rect::new(s.right() - 104, s.y + 9, 94, 26), Act::No, no, look(Act::No)));
+        let (first, second) = jui::answers(s, yes, no);
+        b.push((first, Act::Yes, yes, look(Act::Yes)));
+        b.push((second, Act::No, no, look(Act::No)));
         b
     }
 
@@ -212,10 +216,10 @@ impl<O: Os> Edit<O> {
     /// The text of a file, and whether its lines end in `\r\n`.
     fn read(&mut self, path: &str) -> Result<(String, bool), &'static str> {
         if self.os.size(path).is_some_and(|n| n > SIZE_MAX) {
-            return Err("it is bigger than 2 MiB");
+            return Err(t!("it is bigger than 2 MiB"));
         }
-        let b = self.os.read(path).ok_or("it could not be read")?;
-        let text = String::from_utf8(b).ok().filter(|t| !t.contains('\0')).ok_or("it is not a text")?;
+        let b = self.os.read(path).ok_or(t!("it could not be read"))?;
+        let text = String::from_utf8(b).ok().filter(|t| !t.contains('\0')).ok_or(t!("it is not a text"))?;
         // One line without its \r and the file stays as it is, \r shown.
         let crlf = text.contains("\r\n") && text.matches('\n').count() == text.matches("\r\n").count();
         Ok((if crlf { text.replace("\r\n", "\n") } else { text }, crlf))
@@ -224,10 +228,10 @@ impl<O: Os> Edit<O> {
     fn open(&mut self, path: &str) {
         let path = if path.starts_with('/') { String::from(path) } else { format!("{HOME}{path}") };
         if self.os.is_folder(&path) {
-            return self.fail(format!("{path} is a folder"));
+            return self.fail(text!("{} is a folder", path));
         }
         if self.os.size(&path).is_none() {
-            self.say(String::from("a new file: the first save makes it"));
+            self.say(String::from(t!("a new file: the first save makes it")));
             self.crlf = false;
             self.set(String::new());
         } else {
@@ -236,7 +240,7 @@ impl<O: Os> Edit<O> {
                     self.crlf = crlf;
                     self.set(t);
                 }
-                Err(e) => return self.fail(format!("{path} was not opened: {e}")),
+                Err(e) => return self.fail(text!("{} was not opened: {}", path, e)),
             }
         }
         self.path = path;
@@ -263,14 +267,14 @@ impl<O: Os> Edit<O> {
         }
         let b = self.bytes();
         if !self.os.write(&self.path, &b) {
-            let why = if self.path.starts_with("/arcane/system") { "arcane keeps its own files as they are" } else { "the disk said no, or is full" };
-            return self.fail(format!("not saved: {why}"));
+            let why = if self.path.starts_with("/arcane/system") { t!("arcane keeps its own files as they are") } else { t!("the disk said no, or is full") };
+            return self.fail(text!("not saved: {}", why));
         }
         self.saved = self.text.state;
         if let Some(p) = self.kept_in.take() {
             self.os.delete(&p);
         }
-        self.say(String::from("saved"));
+        self.say(String::from(t!("saved")));
     }
 
     fn save_as(&mut self, path: String) {
@@ -334,9 +338,9 @@ impl<O: Os> Edit<O> {
                     self.kept = self.text.state;
                     self.kept_in = Some(from);
                 }
-                self.say(String::from("this is not saved yet"));
+                self.say(String::from(t!("this is not saved yet")));
             }
-            Err(e) => self.fail(format!("{from}: {e}")),
+            Err(e) => self.fail(text!("{}: {}", from, e)),
         }
     }
 
@@ -381,7 +385,7 @@ impl<O: Os> Edit<O> {
         match ask {
             Ask::Find => {
                 if !typed.is_empty() && !self.text.find(&self.field.text) {
-                    self.fail(format!("no {typed} here"));
+                    self.fail(text!("no {} here", typed));
                 }
                 self.ask = Some(ask);
                 self.show_cursor();
@@ -392,7 +396,7 @@ impl<O: Os> Edit<O> {
             Ask::SaveAs => {
                 let path = if typed.starts_with('/') { typed } else { format!("{HOME}{typed}") };
                 if path.ends_with('/') || self.os.is_folder(&path) {
-                    self.fail(String::from("that is a folder: a name is missing"));
+                    self.fail(String::from(t!("that is a folder: a name is missing")));
                     self.ask = Some(Ask::SaveAs);
                 } else if path != self.path && self.os.size(&path).is_some() {
                     self.ask = Some(Ask::Replace(path));
@@ -465,9 +469,9 @@ impl<O: Os> Edit<O> {
             key::TAB => self.type_in("    "),
             ALL => self.text.choose_all(),
             COPY | CUT => {
-                let Some((a, b)) = self.text.selected() else { return self.fail(String::from("nothing is selected")) };
+                let Some((a, b)) = self.text.selected() else { return self.fail(String::from(t!("nothing is selected"))) };
                 if !self.os.clip_set(&self.text.text[a..b]) {
-                    self.fail(String::from("too much for the clipboard: 64 KiB at once"));
+                    self.fail(String::from(t!("too much for the clipboard: 64 KiB at once")));
                 } else if k == CUT {
                     self.text.delete(false);
                 }
@@ -478,12 +482,12 @@ impl<O: Os> Edit<O> {
             }
             UNDO => {
                 if !self.text.undo() {
-                    self.say(String::from("nothing more to undo"));
+                    self.say(String::from(t!("nothing more to undo")));
                 }
             }
             REDO => {
                 if !self.text.redo() {
-                    self.say(String::from("nothing to redo"));
+                    self.say(String::from(t!("nothing to redo")));
                 }
             }
             _ => {
@@ -498,7 +502,7 @@ impl<O: Os> Edit<O> {
         // As the file is: with a \r on each line, if it has them.
         let size = |t: &str| t.len() + if self.crlf { t.matches('\n').count() } else { 0 };
         if size(&self.text.text) + size(s) > SIZE_MAX as usize {
-            return self.fail(String::from("a text here is 2 MiB at most"));
+            return self.fail(String::from(t!("a text here is 2 MiB at most")));
         }
         self.text.insert(s);
     }
@@ -550,12 +554,12 @@ impl<O: Os> Edit<O> {
 
     fn strip_text(&self) -> String {
         match &self.ask {
-            Some(Ask::Find) => String::from("find"),
-            Some(Ask::Open) => String::from("open"),
-            Some(Ask::SaveAs) => String::from("save as"),
-            Some(Ask::Replace(p)) => format!("{p} is there already: replace it?"),
-            Some(Ask::Drop(_)) => String::from("this text is not saved: drop it?"),
-            Some(Ask::Kept(_)) => String::from("the last changes here were not saved: take them back?"),
+            Some(Ask::Find) => String::from(t!("find")),
+            Some(Ask::Open) => String::from(t!("open")),
+            Some(Ask::SaveAs) => String::from(t!("save as")),
+            Some(Ask::Replace(p)) => text!("{} is there already: replace it?", p),
+            Some(Ask::Drop(_)) => String::from(t!("this text is not saved: drop it?")),
+            Some(Ask::Kept(_)) => String::from(t!("the last changes here were not saved: take them back?")),
             None => String::new(),
         }
     }
@@ -628,7 +632,7 @@ impl<O: Os> jui::App for Edit<O> {
         self.draw_text(c);
         c.line_h(0, 39, self.w, look::DARK_LINE);
         let buttons = self.buttons();
-        let name = if self.path.is_empty() { "new text" } else { &self.path };
+        let name = if self.path.is_empty() { t!("new text") } else { &self.path };
         let room = buttons.iter().filter(|b| b.0.y == 6).map(|b| b.0.x).min().unwrap_or(self.w) - 60;
         let end = c.text(14, 12, &fit_left(name, room), look::TEXT, 1, false);
         if self.changed() {
@@ -638,7 +642,7 @@ impl<O: Os> jui::App for Edit<O> {
         if s.h > 0 {
             c.fill(s, look::BLACK);
             c.fill(Rect::new(0, s.y, s.w, 1), self.accent);
-            c.text(16, s.y + 14, &fit(&self.strip_text(), s.w - 236), look::TEXT, 1, false);
+            c.text(16, s.y + 14, &fit(&self.strip_text(), buttons.iter().find(|b| b.1 == Act::Yes).map_or(s.w, |b| b.0.x) - 32), look::TEXT, 1, false);
             if self.typing_in_field() {
                 self.field.draw(c, self.field_area(), true, self.accent);
             }
@@ -649,14 +653,14 @@ impl<O: Os> jui::App for Edit<O> {
         let y = self.h - 24;
         c.line_h(0, y, self.w, look::DARK_LINE);
         let (line, col) = self.text.line_col();
-        let place = format!("line {line} · column {col}");
+        let place = text!("line {} · column {}", line, col);
         let (text, wrong) = &self.message;
         let left = if !text.is_empty() {
             text.as_str()
         } else if self.changed() {
-            "not saved"
+            t!("not saved")
         } else {
-            "ctrl+s saves · ctrl+z undoes · ctrl+f finds"
+            t!("ctrl+s saves · ctrl+z undoes · ctrl+f finds")
         };
         c.text(14, y + 5, &fit(left, self.w - text_width(&place, 1) - 40), if *wrong { self.accent } else { look::DIM }, 1, false);
         c.text(self.w - 14 - text_width(&place, 1), y + 5, &place, look::GREY, 1, false);
@@ -741,6 +745,26 @@ mod tests {
     }
 
     const NOTES: &str = "/arcane/home/notes.txt";
+
+    #[test]
+    fn the_words_fit_in_every_language() {
+        for l in 0..4 {
+            lang::set(l);
+            let mut e = Edit::new(Fake::default(), "", 860, 600, 0);
+            for ask in [None, Some(Ask::Find), Some(Ask::Open), Some(Ask::SaveAs), Some(Ask::Replace("/arcane/home/a.txt".into())), Some(Ask::Drop("".into())), Some(Ask::Kept("".into()))] {
+                e.ask = ask;
+                let all = e.buttons();
+                for (i, (r, a, label, _)) in all.iter().enumerate() {
+                    assert!(text_width(label, 1) + 8 <= r.w, "{label:?}");
+                    assert!(all[..i].iter().all(|b| b.0.intersect(*r).is_empty()), "{a:?}");
+                }
+                if let Some(yes) = all.iter().find(|b| b.1 == Act::Yes) {
+                    assert!(16 + text_width(&e.strip_text(), 1) < yes.0.x, "{}", e.strip_text());
+                }
+                assert!(!e.typing_in_field() || e.field_area().w > 300, "{l}");
+            }
+        }
+    }
 
     #[test]
     fn a_file_is_changed_and_saved() {

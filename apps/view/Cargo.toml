@@ -6,7 +6,11 @@ description = "view: arcane's picture viewer"
 license = "MIT"
 
 [dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its picture decoders, as for the wallpaper.
 jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

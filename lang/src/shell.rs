@@ -290,6 +290,8 @@ pub const ROWS: &[Row] = &[
     ["copy", "copier", "copiar", "kopieren"],
     ["not enough memory", "pas assez de mémoire", "no hay memoria suficiente", "nicht genug Speicher"],
     ["disk error", "erreur de disque", "error de disco", "Laufwerksfehler"],
+    ["{}: {}", "{} : {}", "{}: {}", "{}: {}"],
+    ["{}: {}: {}", "{} : {} : {}", "{}: {}: {}", "{}: {}: {}"],
     ["not a folder", "pas un dossier", "no es una carpeta", "kein Ordner"],
     ["already exists", "existe déjà", "ya existe", "gibt es schon"],
     ["bad name", "nom incorrect", "nombre incorrecto", "ungültiger Name"],

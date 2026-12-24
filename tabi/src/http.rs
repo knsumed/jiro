@@ -112,7 +112,16 @@ pub fn request(method: &str, url: &Url, body: Option<&[u8]>, content_type: Optio
     out.extend_from_slice(USER_AGENT.as_bytes());
     out.extend_from_slice(
         b"\r\nAccept: text/html,application/xhtml+xml,text/plain;q=0.9,text/css;q=0.8,*/*;q=0.5\r\n\
-          Accept-Language: en, fr;q=0.8, *;q=0.5\r\nAccept-Encoding: identity\r\nSec-GPC: 1\r\nConnection: close\r\n",
+          Accept-Language: ",
+    );
+    out.extend_from_slice(match lang::current() {
+        1 => b"fr, en;q=0.8, *;q=0.5",
+        2 => b"es, en;q=0.8, *;q=0.5",
+        3 => b"de, en;q=0.8, *;q=0.5",
+        _ => b"en, fr;q=0.8, *;q=0.5",
+    });
+    out.extend_from_slice(
+        b"\r\nAccept-Encoding: identity\r\nSec-GPC: 1\r\nConnection: close\r\n",
     );
     if body.is_some() || m == "POST" || m == "PUT" {
         let body = body.unwrap_or(&[]);

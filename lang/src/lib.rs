@@ -21,7 +21,7 @@ use core::fmt::{self, Display, Write};
 mod apps;
 mod desk;
 pub mod shell;
-mod web;
+pub mod web;
 
 /// A text in English, French, Spanish and German.
 pub type Row = [&'static str; 4];
@@ -166,6 +166,11 @@ pub fn date(iso: [u8; 10]) -> [u8; 10] {
     };
     let [a, b, c, d, _, m, n, _, x, y] = iso;
     [x, y, sep, m, n, sep, a, b, c, d]
+}
+
+/// What stands between units and tenths.
+pub fn point() -> char {
+    if current() == 0 { '.' } else { ',' }
 }
 
 pub trait Say: Write {

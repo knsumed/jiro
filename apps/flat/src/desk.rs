@@ -5,6 +5,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::text;
 
 use jrt::sys::{self, BusEvent};
 
@@ -96,7 +97,7 @@ pub fn run(plan: &str) -> Option<i64> {
                     if sys::show(p) {
                         End::Done
                     } else {
-                        jrt::println!("flat: {p} could not be opened to {id}: start it again (it may have too many files open)");
+                        jrt::println!("{}", text!("flat: {} could not be opened to {}: start it again (it may have too many files open)", p, id));
                         End::Failed
                     }
                 }

@@ -583,3 +583,27 @@ fn a_larger_window_lays_the_page_out_again() {
     b.resize(w, high);
     assert_eq!(b.doc().unwrap().page.height, tall);
 }
+
+#[test]
+fn its_window_and_pages_are_in_every_language() {
+    let mut h = Fake::default();
+    for l in 0..4 {
+        lang::set(l);
+        let mut b = Browser::new(1200, 720, 0x48b4dc);
+        b.open(&mut h, "about:start", false);
+        let text = b.doc().unwrap().dom.text_content(0);
+        let place = ["EasyList and EasyPrivacy", "EasyList et EasyPrivacy", "EasyList y EasyPrivacy", "EasyList und EasyPrivacy"][l];
+        assert!(text.contains(place), "{text}");
+        assert_eq!(b.doc().unwrap().title, ["start", "accueil", "inicio", "Start"][l]);
+        // The switch's words fit in its halves, its label beside it.
+        let sw = chrome::shield_switch();
+        for w in [&lang::web::ON, &lang::web::OFF] {
+            assert!(crate::paint::text_width(lang::pick(w), 1) + 8 <= sw.w / 2);
+        }
+        assert!(12 + crate::paint::text_width(lang::t!("block on this site"), 1) + 8 < sw.x);
+        assert!(b.layout().shield.w >= 36 + crate::paint::text_width(&lang::text!("{} blocked", 99), 1));
+    }
+    lang::set(1);
+    let sent = crate::http::request("GET", &Url::parse("https://a.test/").unwrap(), None, None);
+    assert!(String::from_utf8(sent).unwrap().contains("\r\nAccept-Language: fr, en;q=0.8, *;q=0.5\r\nAccept-Encoding: identity\r\n"));
+}

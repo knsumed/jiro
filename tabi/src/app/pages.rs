@@ -6,6 +6,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{pick, t, text, told, web};
 
 /// What any of our pages starts with: the arcane look.
 fn head(title: &str, accent: u32) -> String {
@@ -63,44 +64,55 @@ pub struct Today {
 /// The start page: the logo (drawn by the app over the `logo` box), the
 /// search switch and box, the places, and what the blocker did today.
 pub fn start(accent: u32, ddg: bool, today: Today, rules: usize, recent: &[(String, String)]) -> String {
-    let mut s = head("start", accent);
+    let mut s = head(pick(&web::START), accent);
     s.push_str("<div id=logo style=\"height: 64px\"></div>");
-    s.push_str("<p class=dim style=\"text-align: center\">the arcane web browser</p>");
-    s.push_str("<p class=label>&gt;search with</p>");
+    s.push_str(&format!("<p class=dim style=\"text-align: center\">{}</p>", t!("the arcane web browser")));
+    s.push_str(&format!("<p class=label>{}</p>", escape(t!(">search with"))));
     // The switch: two links to the same page with the other engine.
     if ddg {
-        s.push_str("<p><span class=accent>[x] DuckDuckGo</span> &nbsp; <a href=\"about:start?engine=arcane\">[ ] arcane search</a></p>");
+        s.push_str(&format!("<p><span class=accent>[x] DuckDuckGo</span> &nbsp; <a href=\"about:start?engine=arcane\">[ ] {}</a></p>", t!("arcane search")));
     } else {
-        s.push_str("<p><a href=\"about:start?engine=ddg\">[ ] DuckDuckGo</a> &nbsp; <span class=accent>[x] arcane search</span></p>");
+        s.push_str(&format!("<p><a href=\"about:start?engine=ddg\">[ ] DuckDuckGo</a> &nbsp; <span class=accent>[x] {}</span></p>", t!("arcane search")));
     }
     let engine = if ddg { "ddg" } else { "arcane" };
     s.push_str(&format!(
         "<form action=\"about:search\" method=get><input type=hidden name=engine value={}>\
-<input type=search name=q size=60 placeholder=\"search, or type an address\"> \
-<input type=submit value=\"search &gt;\"></form>",
-        engine
+<input type=search name=q size=60 placeholder=\"{}\"> \
+<input type=submit value=\"{} &gt;\"></form>",
+        engine,
+        t!("search, or type an address"),
+        t!("search")
     ));
-    s.push_str("<p class=dim>DuckDuckGo searches the whole web. You see its results on its own page.<br>\
-arcane search looks in your files, in /arcane/home.</p>");
-    s.push_str("<div class=box><span class=label>&gt;places</span><br>\
-<a href=\"/arcane/home/welcome.txt\">welcome</a> &nbsp; \
-<a href=\"/arcane/home/notes.txt\">notes</a> &nbsp; \
+    s.push_str(&format!(
+        "<p class=dim>{}<br>{}</p>",
+        t!("DuckDuckGo searches the whole web. You see its results on its own page."),
+        t!("arcane search looks in your files, in /arcane/home.")
+    ));
+    s.push_str(&format!(
+        "<div class=box><span class=label>{}</span><br>\
+<a href=\"/arcane/home/welcome.txt\">{}</a> &nbsp; \
+<a href=\"/arcane/home/notes.txt\">{}</a> &nbsp; \
 <a href=\"https://wiki.osdev.org/\">OSDev Wiki</a> &nbsp; \
-<a href=\"https://www.wikipedia.org/\">Wikipedia</a></div>");
+<a href=\"https://www.wikipedia.org/\">Wikipedia</a></div>",
+        escape(t!(">places")),
+        t!("welcome"),
+        t!("notes")
+    ));
     let blocked = today.ads + today.trackers + today.popups;
     s.push_str(&format!(
-        "<div class=box><span class=label>&gt;blocked today</span><br>\
-<h1>{}</h1> <span class=dim>on {} pages</span><br>\
-ads {} &middot; trackers {} &middot; pop-ups {}</div>",
-        blocked, today.pages, today.ads, today.trackers, today.popups
+        "<div class=box><span class=label>{}</span><br><h1>{}</h1> <span class=dim>{}</span><br>{}</div>",
+        escape(t!(">blocked today")),
+        blocked,
+        told!("on {} pages", today.pages),
+        told!("ads {} · trackers {} · pop-ups {}", today.ads, today.trackers, today.popups)
     ));
     s.push_str(&format!(
-        "<div class=box><span class=label>&gt;blocker rules</span><br>EasyList and EasyPrivacy: {} rules. \
-Only secure (https) sites are opened.</div>",
-        rules
+        "<div class=box><span class=label>{}</span><br>{}</div>",
+        escape(t!(">blocker rules")),
+        told!("EasyList and EasyPrivacy: {} rules. Only secure (https) sites are opened.", rules)
     ));
     if !recent.is_empty() {
-        s.push_str("<div class=box><span class=label>&gt;recent</span><br>");
+        s.push_str(&format!("<div class=box><span class=label>{}</span><br>", escape(t!(">recent"))));
         for (title, url) in recent.iter().take(5) {
             s.push_str(&format!(
                 "<a href=\"{}\">{}</a><br><span class=dim>{}</span><br>",
@@ -126,27 +138,32 @@ pub fn results(accent: u32, query: &str, found: &[Found]) -> String {
     let mut s = head(query, accent);
     s.push_str(&format!(
         "<form action=\"about:search\" method=get><input type=hidden name=engine value=arcane>\
-<input type=search name=q size=60 value=\"{}\"> <input type=submit value=\"search\"></form>",
-        escape(query)
+<input type=search name=q size=60 value=\"{}\"> <input type=submit value=\"{}\"></form>",
+        escape(query),
+        t!("search")
     ));
-    let n = found.len();
-    s.push_str(&format!("<p class=dim>{} result{} &middot; from your files in /arcane/home</p>", n, if n == 1 { "" } else { "s" }));
+    let count = match found.len() {
+        1 => text!("1 result · from your files in /arcane/home"),
+        n => text!("{} results · from your files in /arcane/home", n),
+    };
+    s.push_str(&format!("<p class=dim>{}</p>", count));
     for f in found {
         s.push_str(&format!(
-            "<div class=result><span class=tag>file</span> <span class=dim>{}</span><br>\
-<a href=\"{}\">{}</a><br><span class=dim>&ldquo;{}&rdquo;</span></div>",
+            "<div class=result><span class=tag>{}</span> <span class=dim>{}</span><br>\
+<a href=\"{}\">{}</a><br><span class=dim>{}</span></div>",
+            t!("file"),
             escape(&f.path),
             escape(&crate::url::encode_path(&f.path)),
             escape(f.path.rsplit('/').next().unwrap_or(&f.path)),
-            escape(&f.line)
+            told!("“{}”", escape(&f.line))
         ));
     }
-    s.push_str(&format!(
-        "<div class=box>Not what you need? Ask the whole web: \
-<a href=\"about:search?engine=ddg&amp;q={}\">search &ldquo;{}&rdquo; on DuckDuckGo</a></div>",
+    let link = format!(
+        "<a href=\"about:search?engine=ddg&amp;q={}\">{}</a>",
         escape(&crate::url::encode_query(query)),
-        escape(query)
-    ));
+        told!("search “{}” on DuckDuckGo", escape(query))
+    );
+    s.push_str(&format!("<div class=box>{}</div>", told!("Not what you need? Ask the whole web: {}", link)));
     s.push_str(FOOT);
     s
 }
@@ -163,14 +180,13 @@ pub fn error(accent: u32, title: &str, what: &str, address: &str) -> String {
 
 /// The page shown after a file was saved instead of shown.
 pub fn saved(accent: u32, path: &str, from: &str, bytes: usize) -> String {
-    let mut s = head("download", accent);
-    s.push_str("<h1>downloaded</h1>");
+    let mut s = head(t!("download"), accent);
+    let link = format!("<a href=\"{0}\">{0}</a>", escape(path));
     s.push_str(&format!(
-        "<p>{} bytes saved in <a href=\"{}\">{}</a></p><p class=dim>from {}</p>",
-        bytes,
-        escape(path),
-        escape(path),
-        escape(from)
+        "<h1>{}</h1><p>{}</p><p class=dim>{}</p>",
+        t!("downloaded"),
+        told!("{} bytes saved in {}", bytes, link),
+        told!("from {}", escape(from))
     ));
     s.push_str(FOOT);
     s
@@ -181,7 +197,7 @@ pub fn folder(accent: u32, folder: &str, files: &[String]) -> String {
     let mut s = head(folder, accent);
     s.push_str(&format!("<h1>{}</h1>", escape(folder)));
     if files.is_empty() {
-        s.push_str("<p class=dim>nothing here yet</p>");
+        s.push_str(&format!("<p class=dim>{}</p>", t!("nothing here yet")));
     }
     for f in files {
         let name = f.strip_prefix(folder).map_or(f.as_str(), |n| n.trim_start_matches('/'));
@@ -205,24 +221,24 @@ pub fn text(accent: u32, path: &str, body: &str) -> String {
 pub fn about(accent: u32, rules: usize, memory: usize, allowed: &[String]) -> String {
     let mut s = head("about tabi", accent);
     s.push_str("<h1>tabi 0.1</h1>");
-    s.push_str("<p>The arcane web browser, written from scratch for arcane: its own HTML, CSS and layout, \
-no JavaScript, no cookies, and only secure (https) sites.</p>");
-    s.push_str(
-        "<div class=box><span class=label>&gt;firefox based</span><br>\
-tabi keeps Firefox's privacy defaults: HTTPS-Only mode, Mozilla's list of trusted certificates, \
-Global Privacy Control (Sec-GPC: 1), query stripping (fbclid, gclid, utm_... are removed from \
-links), no Referer sent, and the filter lists of uBlock Origin, the blocker Firefox recommends. \
-Sites see tabi as Firefox.</div>",
-    );
     s.push_str(&format!(
-        "<div class=box><span class=label>&gt;blocker</span><br>{} rules from EasyList, EasyPrivacy \
-and uBlock Origin ({} KiB in memory). Lists: /arcane/system/blocker.</div>",
-        rules,
-        memory / 1024
+        "<p>{}</p>",
+        t!("The arcane web browser, written from scratch for arcane: its own HTML, CSS and layout, no JavaScript, no cookies, and only secure (https) sites.")
+    ));
+    s.push_str(&format!(
+        "<div class=box><span class=label>{}</span><br>{}</div>",
+        escape(t!(">firefox based")),
+        t!("tabi keeps Firefox's privacy defaults: HTTPS-Only mode, Mozilla's list of trusted certificates, Global Privacy Control (Sec-GPC: 1), query stripping (fbclid, gclid, utm_... are removed from links), no Referer sent, and the filter lists of uBlock Origin, the blocker Firefox recommends. Sites see tabi as Firefox.")
+    ));
+    s.push_str(&format!(
+        "<div class=box><span class=label>{}</span><br>{}</div>",
+        escape(t!(">blocker")),
+        told!("{} rules from EasyList, EasyPrivacy and uBlock Origin ({} KiB in memory). Lists: /arcane/system/blocker.", rules, memory / 1024)
     ));
     let list: Vec<String> = allowed.iter().map(|h| escape(h)).collect();
     s.push_str(&format!(
-        "<div class=box><span class=label>&gt;sites with the blocker off</span><br>{}</div>",
+        "<div class=box><span class=label>{}</span><br>{}</div>",
+        escape(t!(">sites with the blocker off")),
         if list.is_empty() { String::from("none") } else { list.join("<br>") }
     ));
     s.push_str(FOOT);

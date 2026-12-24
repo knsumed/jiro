@@ -1,8 +1,8 @@
 //! Copying and deleting, in small steps so that the window stays alive.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jrt::sys::error_text;
 
@@ -54,14 +54,14 @@ impl Job {
     /// Copies (or moves, to another disk) `from` into `folder`, under a name
     /// that is free there.
     pub fn copy(os: &mut dyn Os, from: &str, folder: &str, move_it: bool) -> Result<Job, &'static str> {
-        let taken = os.list(folder).ok_or("this folder is no longer there")?;
+        let taken = os.list(folder).ok_or(t!("this folder is no longer there"))?;
         let is_folder = os.list(from).is_some();
         if !is_folder && os.size(from).is_none() {
-            return Err("what you copied is no longer there");
+            return Err(t!("what you copied is no longer there"));
         }
         // It would copy its own copy for ever.
         if is_folder && is_in(folder, from) {
-            return Err("a folder cannot go into itself");
+            return Err(t!("a folder cannot go into itself"));
         }
         let name = free_name(split(from).1, &taken);
         let (from, to) = (String::from(from), join(folder, &name));
@@ -78,10 +78,10 @@ impl Job {
     /// copied before stays, what was to be moved is not deleted.
     pub fn step(&mut self, os: &mut dyn Os) -> Result<bool, String> {
         let Some(step) = self.todo.pop() else { return Ok(false) };
-        let about = |path: &str, e: &str| format!("{}: {e}", split(path).1);
+        let about = |path: &str, e: &str| text!("{}: {}", split(path).1, e);
         match step {
             Step::CopyFolder(from, to) => {
-                let inside = os.list(&from).ok_or_else(|| about(&from, "it could not be read"))?;
+                let inside = os.list(&from).ok_or_else(|| about(&from, t!("it could not be read")))?;
                 os.make_folder(&to).map_err(|e| about(&from, error_text(e)))?;
                 self.copied.push((from.clone(), None));
                 for name in inside.iter().rev() {
@@ -97,7 +97,7 @@ impl Job {
                 }
                 let copied = match os.read_at(&from, at, CHUNK) {
                     Some(b) => os.append(&to, &b).map(|()| b.len()).map_err(error_text),
-                    None => Err("it could not be read"),
+                    None => Err(t!("it could not be read")),
                 };
                 match copied {
                     Ok(n) => {

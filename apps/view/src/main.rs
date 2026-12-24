@@ -14,6 +14,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jui::{button, fit, key, look, text_width, Button, Canvas, Event, Next, Rect};
 use jinxed::image;
@@ -142,7 +143,8 @@ impl View {
         let on = if matches!(self.shown, Some(Ok(_))) { Button::Plain } else { Button::Off };
         let mut b = Vec::from([(Rect::new(8, y, 30, 28), Act::Back, "<", many), (Rect::new(42, y, 30, 28), Act::Next, ">", many)]);
         let mut x = self.w - 8;
-        for (a, label, w) in [(Act::Turn, "turn", 56), (Act::Fit, "fit", 48), (Act::More, "+", 30), (Act::Less, "-", 30)] {
+        for (a, label) in [(Act::Turn, t!("turn")), (Act::Fit, t!("fit")), (Act::More, "+"), (Act::Less, "-")] {
+            let w = if label.len() == 1 { 30 } else { text_width(label, 1) + 24 };
             b.push((Rect::new(x - w, y, w, 28), a, label, on));
             x -= w + 4;
         }
@@ -260,7 +262,7 @@ impl jui::App for View {
             return Next::Same;
         }
         let path = format!("{}/{}", self.folder, self.names[self.at]);
-        let read = (self.read)(&path).ok_or("the file could not be read");
+        let read = (self.read)(&path).ok_or(t!("the file could not be read"));
         self.shown = Some(read.and_then(|b| Picture::decode(&b)));
         Next::Redraw
     }
@@ -274,9 +276,9 @@ impl jui::App for View {
         let a = self.area();
         let name = self.names.get(self.at).map_or("", |n| n.as_str());
         let (middle, right) = match &self.shown {
-            _ if self.names.is_empty() => (format!("no picture in {}", self.folder), String::new()),
-            None => (String::from("opening..."), String::new()),
-            Some(Err(e)) => (format!("{name}: {e}"), String::new()),
+            _ if self.names.is_empty() => (text!("no picture in {}", self.folder), String::new()),
+            None => (String::from(t!("opening...")), String::new()),
+            Some(Err(e)) => (text!("{}: {}", name, e), String::new()),
             Some(Ok(p)) => {
                 let r = self.place(p);
                 p.draw(c, a, r);
@@ -287,11 +289,12 @@ impl jui::App for View {
         c.text((a.w - text_width(&middle, 1)).max(0) / 2, a.h / 2 - 8, &middle, look::DIM, 1, false);
         c.fill(Rect::new(0, a.h, self.w, 40), look::PANEL);
         c.line_h(0, a.h, self.w, look::DARK_LINE);
-        let edge = self.w - 200 - text_width(&right, 1);
+        let buttons = self.buttons();
+        let edge = buttons.last().map_or(self.w, |b| b.0.x) - 16 - text_width(&right, 1);
         c.text(edge, a.h + 13, &right, look::GREY, 1, false);
-        let count = if self.names.len() > 1 { format!("  {} of {}", self.at + 1, self.names.len()) } else { String::new() };
+        let count = if self.names.len() > 1 { format!("  {}", text!("{} of {}", self.at + 1, self.names.len())) } else { String::new() };
         c.text(86, a.h + 13, &fit(&format!("{name}{count}"), edge - 100), look::TEXT, 1, false);
-        for (r, _, label, kind) in self.buttons() {
+        for (r, _, label, kind) in buttons {
             button(c, r, label, kind, self.accent);
         }
     }
@@ -352,6 +355,16 @@ mod tests {
         let (w, h) = (v.w, v.h);
         v.draw(&mut Canvas::new(&mut px, w, h));
         px
+    }
+
+    #[test]
+    fn the_words_fit_in_every_language() {
+        for l in 0..4 {
+            lang::set(l);
+            for (r, _, label, _) in view("/p/big.bmp").buttons() {
+                assert!(text_width(label, 1) + 8 <= r.w, "{label:?}");
+            }
+        }
     }
 
     #[test]

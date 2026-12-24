@@ -23,6 +23,7 @@ extern crate alloc;
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::text;
 
 pub use jrt::window::{key, Event};
 pub use tabi::app::chrome::{fit, fit_left};
@@ -99,7 +100,7 @@ pub trait App {
 /// Returns the program's exit code.
 pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32) -> A) -> i64 {
     if !jrt::window::open(w, h, title) {
-        jrt::println!("{}: needs the desktop, and room for a window", title);
+        jrt::println!("{}", text!("{}: needs the desktop, and room for a window", title));
         return 1;
     }
     jrt::window::sizable();
@@ -157,6 +158,14 @@ pub enum Button {
     Main,
     /// Cannot be used now.
     Off,
+}
+
+/// Where the two answers to a question go, at the right end of its row
+/// `strip`: 94 wide, more where the words need it.
+pub fn answers(strip: Rect, yes: &str, no: &str) -> (Rect, Rect) {
+    let wide = |s| (text_width(s, 1) + 16).max(94);
+    let no = Rect::new(strip.right() - 10 - wide(no), strip.y + 9, wide(no), 26);
+    (Rect::new(no.x - 6 - wide(yes), no.y, wide(yes), 26), no)
 }
 
 pub fn button(c: &mut Canvas, r: Rect, label: &str, kind: Button, accent: u32) {

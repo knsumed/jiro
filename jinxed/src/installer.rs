@@ -612,7 +612,7 @@ pub fn field(n: i32) -> Rect {
 
 fn size_text(sectors: u32, out: &mut [u8; 16]) -> usize {
     let mib = sectors as u64 / 2048;
-    let (n, unit) = if mib >= 10 * 1024 { (mib / 1024, b" GiB") } else { (mib, b" MiB") };
+    let (n, unit) = if mib >= 10 * 1024 { (mib / 1024, t!("GiB")) } else { (mib, t!("MiB")) };
     let mut digits = [0u8; 10];
     let mut k = 0;
     let mut v = n;
@@ -627,7 +627,8 @@ fn size_text(sectors: u32, out: &mut [u8; 16]) -> usize {
     for i in 0..k {
         out[i] = digits[k - 1 - i];
     }
-    out[k..k + 4].copy_from_slice(unit);
+    out[k] = b' ';
+    out[k + 1..k + 4].copy_from_slice(unit.as_bytes());
     k + 4
 }
 

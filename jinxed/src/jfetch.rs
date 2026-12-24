@@ -277,14 +277,14 @@ impl Display for Size {
         if b >= GIB {
             let (whole, tenth) = (b / GIB, b % GIB * 10 / GIB);
             if tenth == 0 || whole >= 10 {
-                write!(out, "{} GiB", whole)
+                write!(out, "{} {}", whole, t!("GiB"))
             } else {
-                write!(out, "{}.{} GiB", whole, tenth)
+                write!(out, "{}{}{} {}", whole, lang::point(), tenth, t!("GiB"))
             }
         } else if b >= MIB {
-            write!(out, "{} MiB", b / MIB)
+            write!(out, "{} {}", b / MIB, t!("MiB"))
         } else {
-            write!(out, "{} KiB", b.div_ceil(KIB))
+            write!(out, "{} {}", b.div_ceil(KIB), t!("KiB"))
         }
     }
 }

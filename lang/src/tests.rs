@@ -3,8 +3,11 @@ use std::collections::HashSet;
 use std::string::{String, ToString};
 use std::vec::Vec;
 
+/// English words with a second meaning, outside the tables.
+const AGAIN: [&Row; 4] = [&web::START, &web::BLOCKED, &web::ON, &web::OFF];
+
 fn rows() -> impl Iterator<Item = &'static Row> {
-    TABLES.iter().flat_map(|t| t.iter()).chain([&shell::HELP])
+    TABLES.iter().flat_map(|t| t.iter()).chain([&shell::HELP]).chain(AGAIN)
 }
 
 /// The numbers of a text's arguments, in order: `{}` counts up.
@@ -31,7 +34,7 @@ fn every_text_is_once_and_in_every_language() {
     let mut seen = HashSet::new();
     let ends = |s: &str| (s.starts_with(' '), s.starts_with('\n'), s.starts_with(','), s.ends_with(' '), s.ends_with('\n'));
     for row in rows() {
-        assert!(seen.insert(row[0]), "twice: {:?}", row[0]);
+        assert!(seen.insert(row[0]) || AGAIN.contains(&row), "twice: {:?}", row[0]);
         for s in row {
             assert!(!s.is_empty(), "no text for {:?}", row[0]);
             assert_eq!(holes(s), holes(row[0]), "{s:?}");

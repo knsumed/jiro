@@ -792,7 +792,7 @@ impl Shell {
                 }
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),
                 Err(RunError::NotAProgram) => bad!(out, "{}: not a program: {}", cmd, p),
-                Err(RunError::Linux(e)) => writeln!(out, "\u{1}{}: {}: {}", cmd, p, e.message()),
+                Err(RunError::Linux(e)) => bad!(out, "{}: {}: {}", cmd, p, e.message()),
             },
             ("tasks", ..) => return Effect::Tasks,
             ("stop", None, _) => bad!(out, "usage: stop <task|service>"),
@@ -1562,7 +1562,7 @@ fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> cor
         Error::IntoItself => return bad!(out, "{}: can't move a folder into itself", cmd),
         Error::Io | Error::NotJfs | Error::BadTable => return bad!(out, "{}: disk error", cmd),
     };
-    writeln!(out, "\u{1}{}: {}: {}", cmd, what, path)
+    bad!(out, "{}: {}: {}", cmd, what, path)
 }
 
 /// Says what went wrong; after Ctrl+C the end of the line does.

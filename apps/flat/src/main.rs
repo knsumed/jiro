@@ -22,6 +22,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jrt::net::{self, Conn};
 use jrt::sys;
@@ -41,7 +42,6 @@ mod xz;
 jrt::entry!(main);
 
 const REPO: &str = "/arcane/system/flathub.flatpakrepo";
-const USAGE: &str = "usage: run flat find TEXT, run flat install ID, run flat run ID, run flat list, run flat remove ID";
 /// The most the head of an answer may take.
 const HEAD: usize = 16 << 10;
 
@@ -51,7 +51,7 @@ fn main(args: &str) -> i64 {
     let mut arcane = Arcane { host: String::new(), port: 443, base: String::new(), conn: None };
     let done = match words[..] {
         // Two would write and delete the same files.
-        ["install" | "remove", _] if !sys::alone() => Err("flat is already at work".into()),
+        ["install" | "remove", _] if !sys::alone() => Err(t!("flat is already at work").into()),
         ["list"] => {
             repo::list(&mut arcane);
             Ok(())
@@ -64,7 +64,7 @@ fn main(args: &str) -> i64 {
             let rest = if !line.is_empty() && full(line).is_some() { &whole[..] } else { rest };
             match run::plan(&mut arcane, id, rest, &full).map(|plan| desk::run(&plan)) {
                 Ok(Some(code)) => return code,
-                Ok(None) => Err("it could not start".into()),
+                Ok(None) => Err(t!("it could not start").into()),
                 Err(e) => Err(e),
             }
         }
@@ -73,12 +73,17 @@ fn main(args: &str) -> i64 {
             "find" => repo::find(&mut arcane, &keys, what),
             _ => repo::install(&mut arcane, &keys, what),
         }),
-        _ => Err(USAGE.into()),
+        _ => Err(t!("usage: run flat find TEXT, run flat install ID, run flat run ID, run flat list, run flat remove ID").into()),
     };
     match done {
         Ok(()) => 0,
         Err(e) => {
-            jrt::println!("flat: {}", e);
+            let e = match e.as_str() {
+                repo::DAMAGED => t!(repo::DAMAGED),
+                repo::UNSIGNED => t!(repo::UNSIGNED),
+                e => e,
+            };
+            jrt::println!("{}", text!("flat: {}", e));
             1
         }
     }
@@ -105,7 +110,7 @@ impl From<i64> for Failed {
 
 impl Arcane {
     fn remote(&mut self) -> Result<Vec<pgp::Key>, String> {
-        let bad = || format!("{REPO} is missing or damaged");
+        let bad = || text!("{} is missing or damaged", REPO);
         let mut text = Vec::new();
         sys::read_file(REPO, &mut text);
         let (url, keys) = core::str::from_utf8(&text).ok().and_then(repo::remote).ok_or_else(bad)?;
@@ -135,9 +140,9 @@ impl Arcane {
             }
             got.extend_from_slice(&piece[..n]);
         };
-        let head = answer(&got[..end]).ok_or(Failed("the site's answer makes no sense".into(), false))?;
+        let head = answer(&got[..end]).ok_or(Failed(t!("the site's answer makes no sense").into(), false))?;
         if head.size > max {
-            return Err(Failed(format!("a file of {} MB is too large for flat", head.size / 1_000_000), false));
+            return Err(Failed(text!("a file of {} MB is too large for flat", head.size / 1_000_000), false));
         }
         let mut body = Vec::with_capacity(head.size);
         body.extend_from_slice(&got[end + 4..]);
@@ -155,7 +160,7 @@ impl Arcane {
         match head.status {
             200 => Ok(Some(body)),
             404 => Ok(None),
-            s => Err(Failed(format!("the site answered {s} for {path}"), s >= 500 || s == 429)),
+            s => Err(Failed(text!("the site answered {} for {}", s, path), s >= 500 || s == 429)),
         }
     }
 }
@@ -194,7 +199,7 @@ impl repo::Host for Arcane {
                     sys::sleep(tries * 2000);
                     tries += 1;
                 }
-                Err(Failed(why, _)) => return Err(format!("{}: {why}", self.host)),
+                Err(Failed(why, _)) => return Err(text!("{}: {}", self.host, why)),
             }
         }
     }

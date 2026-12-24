@@ -1135,3 +1135,17 @@ fn names_that_go_during_a_walk_hide_no_others() {
     s.out(&["rm -r w/b"]);
     assert!(matches!(batch.fill(&w, Path::from_str("/arcane/home/w/b").as_ref(), &mut s.vol), Err(files::Failed::Changed(_))));
 }
+
+#[test]
+fn it_speaks_the_language_chosen() {
+    let mut sh = Sh::new();
+    lang::set(1);
+    assert_eq!(sh.out(&["cat nothing"]), "cat : introuvable : nothing\n");
+    assert_eq!(sh.out(&["nonsense"]), "commande inconnue : nonsense - tapez help\n");
+    assert_eq!(sh.out(&["cat"]), "usage : cat <fichier>\n");
+    assert!(sh.out(&["help"]).starts_with("commandes :\n"));
+    // The commands and what they keep stay the same.
+    assert_eq!(sh.out(&["echo été > e.txt", "cat e.txt"]), "été\n");
+    lang::set(3);
+    assert_eq!(sh.out(&["cat nothing"]), "cat: nicht gefunden: nothing\n");
+}

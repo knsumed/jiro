@@ -7,6 +7,7 @@
 //! takes a pointer and a length.
 
 use alloc::vec::Vec;
+use lang::t;
 
 pub const PRINT: u64 = 1;
 pub const EXIT: u64 = 2;
@@ -238,15 +239,15 @@ fn change(r: u64) -> Result<(), i64> {
 /// (they are jinxed's: `change_code` in jinxed/src/fs.rs).
 pub fn error_text(code: i64) -> &'static str {
     match code {
-        -2 => "it is no longer there",
-        -3 => "that name is taken",
-        -4 => "the disk cannot hold that name",
-        -5 => "the name is too long",
-        -6 => "the disk is full",
-        -7 => "the folder is not empty",
-        -8 => "a folder cannot go into itself",
-        -9 => "arcane keeps that as it is",
-        _ => "the disk gave an error",
+        -2 => t!("it is no longer there"),
+        -3 => t!("that name is taken"),
+        -4 => t!("the disk cannot hold that name"),
+        -5 => t!("the name is too long"),
+        -6 => t!("the disk is full"),
+        -7 => t!("the folder is not empty"),
+        -8 => t!("a folder cannot go into itself"),
+        -9 => t!("arcane keeps that as it is"),
+        _ => t!("the disk gave an error"),
     }
 }
 

@@ -385,12 +385,13 @@ fn apply(ui: &mut Ui, e: Effect) {
         }
         Effect::TestSound => test_sound(),
         Effect::Region(r) => {
-            super::apply_region(ui, &r);
             let mut out = [0u8; jinxed::region::FILE_MAX];
             let n = r.write(&mut out);
             if disk::files().write(jinxed::region::PATH, &out[..n]).is_err() {
                 ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
+            // After the file: the programs told of a new language read it.
+            super::apply_region(ui, &r);
             let mut log = crate::serial::Serial;
             let _ = writeln!(log, "settings: region {} {}", jinxed::keymap::name(r.keyboard), r.zone_name());
             ui.next_clock = 0;
