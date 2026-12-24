@@ -54,8 +54,11 @@ fn base(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8]) -> Result<Path, i64> {
     }
 }
 
-/// N, for `/proc/self/fd/N`, or `/dev/fd/N`.
+/// N, for `/proc/self/fd/N`, or `/dev/fd/N` and those with names.
 fn proc_fd(p: &[u8]) -> Option<i64> {
+    if let Some(n) = [&b"/dev/stdin"[..], b"/dev/stdout", b"/dev/stderr"].iter().position(|&d| d == p) {
+        return Some(n as i64);
+    }
     let n = p.strip_prefix(b"/proc/self/fd/").or_else(|| p.strip_prefix(b"/dev/fd/"))?;
     if n.is_empty() || n.len() > 6 || !n.iter().all(u8::is_ascii_digit) {
         return None;

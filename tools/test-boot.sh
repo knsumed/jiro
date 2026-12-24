@@ -134,7 +134,7 @@ names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicol
          "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus", "\"": "shift-apostrophe",
          "'"'"'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "\\": "backslash",
          "|": "shift-backslash", ";": "semicolon", "*": "shift-8", "$": "shift-4", "%": "shift-5", "!": "shift-1",
-         "~": "shift-grave_accent", "{": "shift-bracket_left", "}": "shift-bracket_right"}
+         "~": "shift-grave_accent", "(": "shift-9", ")": "shift-0", "{": "shift-bracket_left", "}": "shift-bracket_right"}
 key = lambda c: names.get(c, "shift-" + c.lower() if c.isupper() else c)
 print(" ".join(" ".join(key(c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }

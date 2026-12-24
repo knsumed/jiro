@@ -196,7 +196,7 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     pwd[4..4 + c.len()].copy_from_slice(c);
     let env: [&[u8]; 8] = [
         b"HOME=/jiro/home",
-        b"PATH=/jiro/system/programs",
+        b"PATH=/usr/bin:/bin:/jiro/system/programs",
         b"TERM=xterm-256color",
         b"USER=jiro",
         b"LANG=C.UTF-8",

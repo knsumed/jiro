@@ -315,7 +315,7 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/null" => Some(Target::Null),
         "/dev/zero" => Some(Target::Zero),
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
-        "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
+        "/dev/tty" => Some(Target::Tty),
         "/dev/console" => Some(Target::Console),
         "/dev/ptmx" | "/dev/pts/ptmx" => Some(Target::Ptmx),
         _ => {
