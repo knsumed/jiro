@@ -1293,11 +1293,11 @@ import sys
 b = open(sys.argv[1], "rb").read().replace(b"/lib/ld-musl-x86_64.so.1", b"/lib/ld-nope-x86_64.so.1")
 open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
-jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
+jfs/target/release/mkjfs --free 40 build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=180 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify" "run calls") pause14 \
-  $(keys "go mapped") pause3 $(keys "echo new words > mapped.txt") pause1 $(keys "echo and more >> mapped.txt") pause3 $(keys "cat mapped.txt") \
+BOOT_TIMEOUT=240 BOOT_UNTIL=60 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify" "run calls") until:run:by:its:descriptor pause2 \
+  $(keys "go mapped") until:file:mapped $(keys "echo new words > mapped.txt") pause1 $(keys "echo and more >> mapped.txt") pause3 $(keys "cat mapped.txt") \
   $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "arcane") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed f" "run low" "run dynamic d" "run noloader" "run dl") \

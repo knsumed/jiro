@@ -553,9 +553,11 @@ static void memory(void) {
     unsigned char in[2048];
     OK(madvise(m, 8 << 20, 22) == 0 && mincore(m, 8 << 20, in) == 0 && in[0] & in[2047] & 1);
     NO(madvise(m, 4096, 23), EINVAL);
-    OK(ftruncate(b, 4096) == 0);
-    NO(madvise(m, 8192, 22), EFAULT);
-    munmap(m, 8 << 20), close(b), close(f), unlink("b");
+    munmap(m, 8 << 20);
+    m = mmap(0, 16384, PROT_READ, MAP_SHARED, f, 0); // of 10000 bytes
+    OK(madvise(m, 12288, 22) == 0);
+    NO(madvise(m, 16384, 22), EFAULT);
+    munmap(m, 16384), close(b), close(f), unlink("b");
     // What another thread writes while a file grows stays.
     f = file("a", "", 0);
     pthread_t t;

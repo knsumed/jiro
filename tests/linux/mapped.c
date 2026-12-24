@@ -21,7 +21,7 @@ int main(void) {
     if (f < 0 || write(f, old, sizeof old) != sizeof old) return printf("mapped: cannot write\n"), 1;
     volatile char *m = mmap(0, sizeof old, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
     if (m == MAP_FAILED || m[0] != 'o' || m[8191] != 'o') return printf("mapped: cannot map\n"), 1;
-    printf("mapped: ready\n");
+    printf("mapped: file mapped\n");
     fflush(stdout);
     if (!sees(m, "new words\n") || !sees(m, "new words\nand more\n")) return 1;
     m[0] = 'N';
