@@ -1,7 +1,7 @@
 //! NVMe disks (PCI class 01:08:02): namespace 1 of the first controller,
-//! when its blocks are 512 to 4096 bytes. Polled; an admin queue pair and one I/O
-//! queue pair of `QUEUE` entries, one command at a time, up to `MAX_RUN`
-//! blocks each, through frames of kiro's (`kiro::storage::nvme`).
+//! when its blocks are 512 to 4096 bytes. Polled; an admin queue pair and
+//! one I/O queue pair of `QUEUE` entries, one command at a time, up to
+//! `MAX_RUN` sectors each, through frames of kiro's (`kiro::storage::nvme`).
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU8, Ordering::Relaxed};

@@ -225,8 +225,8 @@ impl Ahci {
     }
 
     /// Sends `command` (with its `feature`) on `count` blocks at block `lba`,
-    /// `len` bytes through the buffer (none for a flush), and waits until the disk is done. A command past its time
-    /// limit resets the disk.
+    /// `len` bytes through the buffer (none for a flush), and waits until the
+    /// disk is done. A command past its time limit resets the disk.
     fn command(&self, command: u8, feature: u8, lba: u64, count: u16, len: usize, write: bool) -> Result<(), IoError> {
         if FAILED[self.index as usize].load(Relaxed) {
             return Err(IoError);

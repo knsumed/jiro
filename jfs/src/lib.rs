@@ -71,6 +71,8 @@ const SPARE: usize = 1024;
 /// Sectors a file must have to move to the middle of the free room when it
 /// cannot grow where it is (1 MiB).
 const BIG: u32 = 2048;
+/// Runs of free sectors one save tells the disk of.
+const DISCARDS: usize = 256;
 /// Sectors copied or read at once.
 const RUN: usize = 8;
 /// Bytes of the table read, or cleared, at once.
@@ -1783,8 +1785,13 @@ impl<'t, D: Disk> Volume<'t, D> {
 
     /// Tells the disk which sectors files left, now that its table names
     /// them no more: those no file has.
+    ///
+    /// shortcut: `DISCARDS` runs a save, so that files left far apart on a
+    /// full disk hold nothing up; the disk is never told of the others: tell
+    /// it of all free sectors now and then when SSDs get slow from it.
     fn discard_left(&mut self) {
         let (lo, hi) = core::mem::take(&mut self.t.left);
+        let mut runs = 0;
         let (mut at, hi) = (lo.max(self.data_start()), hi.min(self.sectors));
         let t = &*self.t;
         let from = t.by_start[..t.extents].partition_point(|&k| t.entries[k as usize].start < at);
@@ -1792,9 +1799,10 @@ impl<'t, D: Disk> Volume<'t, D> {
             let start = t.entries[t.by_start[k] as usize].start.min(hi);
             if start > at {
                 self.disk.discard(at, start - at);
+                runs += 1;
             }
             at = at.max(t.end_of(k));
-            if at >= hi {
+            if at >= hi || runs == DISCARDS {
                 return;
             }
         }

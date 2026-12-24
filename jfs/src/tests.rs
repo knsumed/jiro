@@ -1569,3 +1569,22 @@ fn sectors_no_file_has_any_more_are_discarded_and_no_others() {
     assert_eq!(v.disk.bytes[at + 16 * SECTOR..at + 24 * SECTOR].iter().filter(|&&b| b == 3).count(), 0);
     assert_eq!(read_all(&mut v, "/jiro/c"), data(4, 9));
 }
+
+#[test]
+fn a_save_tells_the_disk_of_no_more_than_so_many_runs() {
+    let mut v = fresh(8192);
+    let n = DISCARDS + 50;
+    for i in 0..2 * n {
+        v.write(&format!("/jiro/{i}"), &[7; SECTOR]).unwrap();
+    }
+    // Every second file goes, all in one save: as many runs as files.
+    v.t.left = (0, 0);
+    for i in (0..2 * n).step_by(2) {
+        let k = v.lookup(&format!("/jiro/{i}")).unwrap();
+        v.t.unlink_extent(k);
+    }
+    v.discard_left();
+    let at = v.data_start() as usize * SECTOR;
+    let told = (0..2 * n).filter(|i| v.disk.bytes[at + i * SECTOR] == 0).count();
+    assert_eq!(told, DISCARDS);
+}
