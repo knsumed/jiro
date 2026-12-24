@@ -1,5 +1,5 @@
 # What jyu draws for programs, as a picture (tools/test-boot.sh looks at its
-# pixels) and as answers. Run by bash: term.sh colours | ask
+# pixels) and as answers. Run by bash: term.sh colours | ask | resized
 e=$'\e'
 case $1 in
 colours)
@@ -36,5 +36,11 @@ ask)
     # The clipboard is not given away, nor taken.
     ask clipboard "$e]52;c;?$e\\" "\\"
     stty "$old"
+    ;;
+resized)
+    # The window's new size, once it has one.
+    trap 'stty size; exit' WINCH
+    echo waiting
+    while :; do read -rsn1 -t 1; done
     ;;
 esac

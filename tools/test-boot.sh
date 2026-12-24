@@ -2224,7 +2224,8 @@ if [ -n "$term" ]; then
     $(keys "clear" "run /arcane/linux/bin/bash term.sh colours") pause3 \
     shot:term-colours spc pause1 $(keys "run /arcane/linux/bin/bash term.sh ask") pause6 \
     $(keys "run /arcane/linux/usr/bin/vim -S mouse.vim sixty.txt") pause8 $(mouse 400,200 click) $(keys ":.w! clicked.txt" ":q") pause1 $(keys "cat clicked.txt" "run /arcane/linux/usr/bin/less sixty.txt") pause3 \
-    shot:term-top mon:mouse_move:0:0:-1 pause1 shot:term-wheel q pause1
+    shot:term-top mon:mouse_move:0:0:-1 pause1 shot:term-wheel q pause1 \
+    $(keys "run /arcane/linux/bin/bash term.sh resized") pause3 $(mouse 1174,270 click) pause3
   # Two rows of the boot log, pasted into bash: marked, so not run.
   if tr -d '\r' < build/terminal-desktop.serial | grep -qx "two rows"; then echo "PASS [terminal-desktop] pasted as one text"
   else echo "FAIL [terminal-desktop] pasted rows were not one text"; ok=0; fi
@@ -2248,7 +2249,7 @@ sys.exit(0 if len(set(seen.values())) == len(set(text)) else 1)'
   else echo "FAIL [term-colours] Greek and Cyrillic letters look alike"; ok=0; fi
   # The wheel moves less, that never asked for the mouse.
   same_box term-top term-wheel 313 93 300 160 not
-  for line in "device $'\\E[?62;22c'" "place $'\\E[3;7R'" "size $'\\E[8;25;80t'" "paste $'\\E[?2004;2\$y'" "sync $'\\E[?2026;2\$y'" "clipboard ''"; do serial_has terminal-desktop "$line"; done
+  for line in "device $'\\E[?62;22c'" "place $'\\E[3;7R'" "size $'\\E[8;25;80t'" "paste $'\\E[?2004;2\$y'" "sync $'\\E[?2026;2\$y'" "clipboard ''" "43 156"; do serial_has terminal-desktop "$line"; done
   if tr -d '\r' < build/terminal-desktop.serial | grep -A1 "^jsh> cat clicked.txt" | grep -qx "line 7 of sixty"; then echo "PASS [terminal-desktop] a click moved vim's cursor"
   else echo "FAIL [terminal-desktop] a click did not move vim's cursor"; ok=0; fi
 else
