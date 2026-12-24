@@ -1295,8 +1295,10 @@ open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify" "run calls") pause8 $(keys "run rusty") pause2 \
+BOOT_TIMEOUT=180 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify" "run calls") pause14 \
+  $(keys "go mapped") pause3 $(keys "echo new words > mapped.txt") pause1 $(keys "echo and more >> mapped.txt") pause3 $(keys "cat mapped.txt") \
+  $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "arcane") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed f" "run low" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run ./hello again" "run attack hole" "run attack tables") pause5 \
@@ -1304,7 +1306,7 @@ BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img b
 for line in "hello from linux: argc=3 argv[1]=a HOME=/arcane/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-arcane on arcane" "files: ok" "rust: ok (1 args" \
-  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" "calls: ok" "calls: run by its descriptor: yes" \
+  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" "calls: ok" "calls: run by its descriptor: yes" "mapped: ok" "New words" \
   "ABC" "ARCANE" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from an arcane program" "program crashed: arcane system call from a Linux program" \
   "hello from linux: argc=2 argv[1]=f HOME=/arcane/home" "run: low: this program wants a fixed address arcane does not have (build it with -static-pie)" \

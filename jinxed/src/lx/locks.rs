@@ -94,9 +94,14 @@ pub fn exec(lx: &Lx) {
     }
 }
 
-/// Gives (`Some`: to write or to read) or takes back (`None`) a lock, once
+/// Who the locks of `lx` count for.
+fn by(lx: &Lx) -> u64 {
+    lx.view.map_or(0, |v| core::ptr::from_ref(v) as u64)
+}
+
+/// Gives or takes back (`lock`) a lock on the file open as `fd`, once
 /// nothing is in its way.
-fn set(want: Lock, lock: bool, wait: bool) -> Result<i64, i64> {
+fn set(lx: &mut Lx, fd: i64, want: Lock, lock: bool, wait: bool) -> Result<i64, i64> {
     let me = sched::current_slot();
     if lock {
         while let Some(l) = locks().conflict(&want, same(want.file)) {
@@ -111,6 +116,10 @@ fn set(want: Lock, lock: bool, wait: bool) -> Result<i64, i64> {
             let r = super::signal::block(None);
             unwatch(me);
             r?;
+            // Another thread may have closed it: nobody would drop the lock.
+            if !matches!(lx.fds.get(fd), Some(Fd::File { open } | Fd::Dir { open }) if *open == want.file) {
+                return Err(-EBADF);
+            }
         }
     }
     locks().set(&want, lock, same(want.file))?;
@@ -133,14 +142,14 @@ pub fn flock(lx: &mut Lx, fd: i64, op: u64) -> Result<i64, i64> {
         // Only one could ever hold it: given.
         _ => return Ok(0),
     };
-    let want = Lock { owner: Owner::Flock(open), file: open, write: write.unwrap_or(false), start: 0, last: END };
+    let want = Lock { owner: Owner::Flock(open), file: open, write: write.unwrap_or(false), start: 0, last: END, by: by(lx) };
     // As on Linux, changing one's kind gives it back first.
     if let Some(w) = write {
         if locks().all().iter().any(|l| l.owner == want.owner && l.write != w) {
-            set(want, false, false)?;
+            set(lx, fd, want, false, false)?;
         }
     }
-    set(want, write.is_some(), op & NB == 0)
+    set(lx, fd, want, write.is_some(), op & NB == 0)
 }
 
 const GETLK: u64 = 5;
@@ -203,7 +212,7 @@ fn posix(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64, wide: bool) -> Res
         _ => return Err(-EINVAL),
     };
     let owner = if ofd { Owner::Open(open) } else { Owner::Process(lx.leader) };
-    let want = Lock { owner, file: open, write: write.unwrap_or(false), start: from, last };
+    let want = Lock { owner, file: open, write: write.unwrap_or(false), start: from, last, by: by(lx) };
     if matches!(cmd, GETLK | OFD_GETLK) {
         match locks().conflict(&want, same(open)) {
             None => b[..2].copy_from_slice(&2u16.to_le_bytes()),
@@ -229,5 +238,5 @@ fn posix(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64, wide: bool) -> Res
     if (write == Some(true) && access == O_RDONLY) || (write == Some(false) && access == O_WRONLY) {
         return Err(-EBADF);
     }
-    set(want, write.is_some(), matches!(cmd, SETLKW | OFD_SETLKW))
+    set(lx, fd, want, write.is_some(), matches!(cmd, SETLKW | OFD_SETLKW))
 }

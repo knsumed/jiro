@@ -228,6 +228,7 @@ pub fn sweep(seen: &Seen) {
                 process::frames().free(f);
             }
             pipes()[id] = Pipe { gen: p.gen, ..FREE };
+            super::fifo::freed(id as u8, p.gen);
         }
         wake(&p);
     }
@@ -250,7 +251,8 @@ pub fn new() -> Result<(u8, u16), i64> {
         return Err(-ENOMEM);
     }
     let buf = process::frames().alloc().ok_or(-ENOMEM)?;
-    let gen = pipes()[id].gen.wrapping_add(1);
+    // (0: no pipe, for `fifo`.)
+    let gen = pipes()[id].gen.wrapping_add(1).max(1);
     pipes()[id] = Pipe { size: SIZE_MAX, gen, ..FREE };
     pipes()[id].bufs[0] = buf;
     Ok((id as u8, gen))

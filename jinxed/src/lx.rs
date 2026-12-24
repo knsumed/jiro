@@ -28,7 +28,7 @@ pub mod notify;
 pub mod opens;
 mod pipe;
 mod proc;
-mod shared;
+pub mod shared;
 pub mod signal;
 pub mod sock;
 mod timers;
@@ -572,6 +572,9 @@ fn trace_call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) {
 
 fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     let root = s.root;
+    if files::only_path(lx, n, a) {
+        return -abi::EBADF;
+    }
     match n {
         nr::READ => result(files::read(s, lx, a[0] as i64, a[1], a[2], None)),
         nr::WRITE => result(files::write(lx, root, a[0] as i64, a[1], a[2], None)),

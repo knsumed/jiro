@@ -277,6 +277,7 @@ pub fn changed() {
 
 /// Syncs the files when it is time. Called by jsh's task.
 pub fn poll() {
+    crate::lx::shared::poll();
     // SAFETY: as in `changed`.
     let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
     if at.is_some_and(|t| t <= crate::sched::now_ms()) {
@@ -289,7 +290,8 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     changed();
     // SAFETY: as in `changed`.
     let at = unsafe { SYNC_AT };
-    at.into_iter().chain(other).min()
+    let now = crate::lx::shared::due().then(crate::sched::now_ms);
+    at.into_iter().chain(other).chain(now).min()
 }
 
 /// Where the files' table lives, and its table sectors: frames taken at

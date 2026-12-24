@@ -327,6 +327,12 @@ pub fn linux_of(slot: usize) -> u64 {
     if live(slot) { slots()[slot].space.map_or(0, |s| s.linux) } else { 0 }
 }
 
+/// The page tables of the Linux program whose state is at `linux`.
+pub fn root_of(linux: u64) -> Option<u64> {
+    let slot = (1..MAX_TASKS).find(|&s| linux != 0 && linux_of(s) == linux)?;
+    slots()[slot].space.map(|s| s.root)
+}
+
 /// Each live thread (slot) of the Linux program whose state is at `linux`.
 pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
     for slot in 1..MAX_TASKS {

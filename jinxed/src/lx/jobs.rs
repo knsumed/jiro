@@ -233,7 +233,7 @@ pub fn process(lx: &Lx, pid: u64) -> Result<usize, i64> {
 }
 
 /// The CPU time, in ns, of the program whose main thread is in `leader`.
-fn cpu(leader: usize) -> u64 {
+pub fn cpu(leader: usize) -> u64 {
     let mut sum = at(leader).used;
     sched::each_thread(sched::linux_of(leader), |s| sum += sched::cpu(s));
     sum

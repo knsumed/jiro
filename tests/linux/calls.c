@@ -36,7 +36,7 @@
 
 // What the host's musl does not have yet.
 struct open_how { unsigned long long flags, mode, resolve; };
-enum { RESOLVE_NO_SYMLINKS = 4, RESOLVE_BENEATH = 8, NOREPLACE = 1, EXCHANGE = 2 };
+enum { RESOLVE_NO_MAGICLINKS = 2, RESOLVE_NO_SYMLINKS = 4, RESOLVE_BENEATH = 8, NOREPLACE = 1, EXCHANGE = 2 };
 #define preadv2_(f, v, n, at, flags) syscall(SYS_preadv2, f, v, n, (long)(at), 0L, flags)
 #define pwritev2_(f, v, n, at, flags) syscall(SYS_pwritev2, f, v, n, (long)(at), 0L, flags)
 #define renameat2_(d, a, e, b, flags) syscall(SYS_renameat2, d, a, e, b, flags)
@@ -234,6 +234,36 @@ static void names(void) {
     h = (struct open_how){.flags = O_RDONLY, .resolve = 1 << 20};
     NO(syscall(SYS_openat2, AT_FDCWD, "b", &h, sizeof h), EINVAL);
     NO(syscall(SYS_openat2, AT_FDCWD, "b", &h, 8), EINVAL);
+    // `..` after a link leaves the folder the link leads to.
+    OK(mkdir("o", 0700) == 0 && mkdir("o/in", 0700) == 0 && close(open("o/secret", O_WRONLY | O_CREAT, 0600)) == 0);
+    OK(symlink("../o/in", "d/ml") == 0 && mkdir("d/sub", 0700) == 0 && symlink("sub", "d/s") == 0);
+    OK((f = open("d/ml/../secret", O_RDONLY)) >= 0 && close(f) == 0);
+    h.resolve = RESOLVE_NO_SYMLINKS;
+    NO(syscall(SYS_openat2, d, "ml/../secret", &h, sizeof h), ELOOP);
+    h.resolve = RESOLVE_BENEATH;
+    NO(syscall(SYS_openat2, d, "ml/../secret", &h, sizeof h), EXDEV);
+    NO(syscall(SYS_openat2, d, "/dev/null", &h, sizeof h), EXDEV);
+    OK((f = syscall(SYS_openat2, d, "s/../new", &h, sizeof h)) >= 0 && close(f) == 0);
+    h.resolve = RESOLVE_NO_MAGICLINKS;
+    char self[40];
+    sprintf(self, "/proc/self/fd/%d", d);
+    NO(syscall(SYS_openat2, AT_FDCWD, self, &h, sizeof h), ELOOP);
+    unlink("d/ml"), unlink("d/s"), rmdir("d/sub"), unlink("o/secret"), rmdir("o/in"), rmdir("o");
+    // O_PATH: only a place
+    f = file("p", "text", 4), close(f);
+    f = open("p", O_PATH | O_RDWR | O_TRUNC);
+    OK(f >= 0 && size(f) == 4 && fcntl(f, F_GETFL) & O_PATH);
+    NO(read(f, got, 4), EBADF);
+    NO(write(f, "x", 1), EBADF);
+    NO(lseek(f, 0, SEEK_SET), EBADF);
+    NO(ftruncate(f, 0), EBADF);
+    NO(mmap(0, 4096, PROT_READ, MAP_PRIVATE, f, 0), EBADF);
+    NO(flock(f, LOCK_SH), EBADF);
+    sprintf(self, "/proc/self/fd/%d", f);
+    int whole = open(self, O_RDWR);
+    OK(whole >= 0 && read(whole, got, 9) == 4 && close(whole) == 0 && chmod("p", 0) == 0);
+    NO(open(self, O_RDONLY), EACCES);
+    close(f), unlink("p");
     // A pipe with a name
     OK(mkfifo("fifo", 0600) == 0 && stat("fifo", &st) == 0 && S_ISFIFO(st.st_mode));
     NO(mkfifo("fifo", 0600), EEXIST);
@@ -273,8 +303,17 @@ static void names(void) {
     unlink("d/new"), rmdir("d"), unlink("l"), unlink("root"), unlink("b"), unlink("c");
 }
 
+static void *waits(void *at) { return flock(*(int *)at, LOCK_EX), (void *)0; }
+
 static void locks(void) {
     int f = file("a", buf, 100), st;
+    // Closed by a thread while another waits to lock it: nobody has the lock.
+    int g = open("a", O_RDWR), h = open("a", O_RDWR), closed = g;
+    pthread_t t;
+    OK(flock(h, LOCK_EX) == 0 && pthread_create(&t, 0, waits, &closed) == 0);
+    usleep(100000);
+    OK(close(g) == 0 && close(open("a", O_RDONLY)) == 0 && close(h) == 0 && pthread_join(t, 0) == 0);
+    OK((h = open("a", O_RDWR)) >= 0 && flock(h, LOCK_EX | LOCK_NB) == 0 && close(h) == 0);
     struct flock l = {F_WRLCK, SEEK_SET, 10, 20, 0};
     OK(fcntl(f, F_SETLK, &l) == 0 && flock(f, LOCK_EX) == 0);
     if (fork() == 0) {
@@ -412,6 +451,31 @@ static void jobs(void) {
         _exit(setrlimit(RLIMIT_NOFILE, &rl) == 0 && errno == EMFILE ? (last > 20 && dup(0) == -1 && close(5) == 0 && dup(0) == 5 ? 9 : 2) : 1);
     }
     OK(waitpid(child, &st, 0) == child && WEXITSTATUS(st) == 9);
+    child = fork();
+    if (child == 0) {
+        rang = bad = 0;
+        signal(SIGXFSZ, count);
+        int f = file("a", "", 0);
+        struct rlimit most = {1000, 1000};
+        OK(setrlimit(RLIMIT_FSIZE, &most) == 0 && write(f, buf, 2000) == 1000 && rang == 0);
+        NO(write(f, buf, 1), EFBIG);
+        NO(ftruncate(f, 1001), EFBIG);
+        OK(rang == 2 && ftruncate(f, 10) == 0 && size(f) == 10);
+        most.rlim_cur = most.rlim_max = 1;
+        OK(setrlimit(RLIMIT_NPROC, &most) == 0);
+        NO(fork(), EAGAIN);
+        most.rlim_cur = most.rlim_max = 64 << 20;
+        OK(setrlimit(RLIMIT_AS, &most) == 0 && mmap(0, 1 << 20, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED);
+        NO(mmap(0, 65 << 20, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0), ENOMEM);
+        signal(SIGXCPU, count);
+        most.rlim_cur = 1, most.rlim_max = 2;
+        OK(setrlimit(RLIMIT_CPU, &most) == 0);
+        while (rang == 2) {}
+        OK(clock() >= CLOCKS_PER_SEC * 9 / 10);
+        if (bad) _exit(1);
+        for (;;) {} // killed at the hard limit
+    }
+    OK(waitpid(child, &st, 0) == child && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
     cpu_set_t cpus;
     OK(sched_getaffinity(0, sizeof cpus, &cpus) == 0 && CPU_COUNT(&cpus) >= 1 && sched_setaffinity(0, sizeof cpus, &cpus) == 0);
     CPU_ZERO(&cpus);
@@ -432,6 +496,12 @@ static void jobs(void) {
     struct tms tms;
     for (volatile int i = 0; i < 30000000; i++) {}
     OK(clock() > c0 && times(&tms) != (clock_t)-1 && getrusage(RUSAGE_SELF, &ru) == 0 && (ru.ru_utime.tv_sec || ru.ru_utime.tv_usec));
+}
+
+static void *early(void *at) {
+    int f = *(int *)at;
+    while (size(f) < 200) usleep(1000);
+    return pwrite(f, "early", 5, 100) == 5 ? at : 0;
 }
 
 static void memory(void) {
@@ -456,6 +526,45 @@ static void memory(void) {
     munmap(r, 10000), munmap(m, 10000), close(f);
     f = open("a", O_RDONLY);
     OK(pread(f, got, 5, 200) == 5 && !memcmp(got, "child", 5) && size(f) == 10000);
+    close(f);
+    // Written, saved, written again; and mapped again in its own place.
+    f = open("a", O_RDWR);
+    m = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, f, 0);
+    OK(m[5000] == buf[5000] && (m[5000] = '1') && msync(m, 8192, MS_SYNC) == 0 && (m[5000] = '2'));
+    OK(mmap(m, 8192, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, f, 0) == m && m[5000] == '2' && (m[5001] = '3'));
+    int b = file("b", buf, 8192);
+    OK(mmap(m, 8192, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, b, 0) == m && m[5000] == buf[5000] && (m[5000] = '4'));
+    OK(pread(f, got, 2, 5000) == 2 && !memcmp(got, "23", 2) && munmap(m, 8192) == 0);
+    OK(pread(b, got, 1, 5000) == 1 && got[0] == '4');
+    // 8 MiB left by a program that ended
+    OK(ftruncate(b, 8 << 20) == 0);
+    c = fork();
+    if (c == 0) {
+        m = mmap(0, 8 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, b, 0);
+        for (int i = 0; i < 8 << 20; i += 4096) memcpy(m + i, &i, sizeof i);
+        _exit(0);
+    }
+    waitpid(c, 0, 0);
+    int sum = 0;
+    for (int i = 0, v; i < 8 << 20; i += 4096) sum += pread(b, &v, sizeof v, i) == sizeof v && v == i;
+    OK(sum == 2048);
+    // MADV_POPULATE_READ, MADV_POPULATE_WRITE
+    m = mmap(0, 8 << 20, PROT_READ, MAP_SHARED, b, 0);
+    unsigned char in[2048];
+    OK(madvise(m, 8 << 20, 22) == 0 && mincore(m, 8 << 20, in) == 0 && in[0] & in[2047] & 1);
+    NO(madvise(m, 4096, 23), EINVAL);
+    OK(ftruncate(b, 4096) == 0);
+    NO(madvise(m, 8192, 22), EFAULT);
+    munmap(m, 8 << 20), close(b), close(f), unlink("b");
+    // What another thread writes while a file grows stays.
+    f = file("a", "", 0);
+    pthread_t t;
+    signal(SIGALRM, count);
+    struct itimerval often = {{0, 10000}, {0, 10000}}, never = {0};
+    OK(pthread_create(&t, 0, early, &f) == 0 && setitimer(ITIMER_REAL, &often, 0) == 0);
+    while (fallocate(f, 0, 0, 12 << 20) && errno == EINTR) {}
+    setitimer(ITIMER_REAL, &never, 0);
+    OK(pthread_join(t, 0) == 0 && size(f) == 12 << 20 && pread(f, got, 5, 100) == 5 && !memcmp(got, "early", 5));
     close(f);
     // mremap keeps what is there, wherever it goes.
     m = mmap(0, 9 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

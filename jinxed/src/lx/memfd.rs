@@ -32,6 +32,9 @@ const TOTAL_MAX: u64 = 512 * 1024;
 const RESERVE: u64 = 1024;
 /// Frame numbers in one table frame.
 const PER_TABLE: u64 = 512;
+/// In a page's entry: a program wrote it since it was last on the disk
+/// (only in a `tracked` one).
+const DIRTY: u64 = 1;
 
 pub const SEAL_SEAL: u32 = 1;
 pub const SEAL_SHRINK: u32 = 2;
@@ -58,9 +61,13 @@ struct Mem {
     gen: u16,
     /// Holds jinxed itself keeps (compositor pools, keymaps).
     kept: u16,
+    /// Its pages are a file's (`shared`): the first write to each is told.
+    tracked: bool,
+    /// How many of them are `DIRTY`.
+    dirty: u32,
 }
 
-static mut MEMS: [Mem; MAX] = [Mem { dir: 0, size: 0, pages: 0, seals: 0, gen: 0, kept: 0 }; MAX];
+static mut MEMS: [Mem; MAX] = [Mem { dir: 0, size: 0, pages: 0, seals: 0, gen: 0, kept: 0, tracked: false, dirty: 0 }; MAX];
 static mut TOTAL: u64 = 0;
 
 fn mems() -> &'static mut [Mem; MAX] {
@@ -85,7 +92,7 @@ pub fn gen_of(id: u8) -> Option<u16> {
     mems().get(id as usize).filter(|m| m.dir != 0).map(|m| m.gen)
 }
 
-fn room(n: u64) -> bool {
+pub fn room(n: u64) -> bool {
     *total() + n <= TOTAL_MAX && process::frames().free_count() >= RESERVE + n
 }
 
@@ -103,7 +110,7 @@ pub fn new(size: u64) -> Result<(u8, u16), i64> {
     *total() += 1;
     let m = &mut mems()[id];
     let gen = m.gen.wrapping_add(1);
-    *m = Mem { dir, size, pages: 1, seals: 0, gen, kept: 0 };
+    *m = Mem { dir, size, pages: 1, seals: 0, gen, kept: 0, tracked: false, dirty: 0 };
     Ok((id as u8, gen))
 }
 
@@ -175,7 +182,7 @@ pub fn frame(id: u8, gen: u16, n: u64, take: bool) -> Option<u64> {
     }
     let f = table(tf)[i];
     if f != 0 {
-        return Some(f);
+        return Some(f & !DIRTY);
     }
     if !take || n * PAGE >= m.size || !room(1) {
         return None;
@@ -191,6 +198,67 @@ pub fn frame(id: u8, gen: u16, n: u64, take: bool) -> Option<u64> {
     m.pages += 1;
     *total() += 1;
     Some(f)
+}
+
+/// Memfd `id` shows a file from now on, and stays until `drop`.
+pub fn track(id: u8, gen: u16) {
+    if let Some(m) = get(id, gen) {
+        (m.tracked, m.kept) = (true, m.kept + 1);
+    }
+}
+
+/// Must the first write to one of its pages be told (`mark`)?
+pub fn tracked(id: u8, gen: u16) -> bool {
+    get(id, gen).is_some_and(|m| m.tracked)
+}
+
+/// Page `n`, if it is in memory, was written by a program (`dirty`), or is
+/// as the disk has it.
+pub fn mark(id: u8, gen: u16, n: u64, dirty: bool) {
+    let Some(m) = get(id, gen).filter(|_| n < SIZE_MAX / PAGE) else { return };
+    let tf = table(m.dir)[(n / PER_TABLE) as usize];
+    if tf == 0 {
+        return;
+    }
+    let e = &mut table(tf)[(n % PER_TABLE) as usize];
+    if *e == 0 || (*e & DIRTY != 0) == dirty {
+        return;
+    }
+    *e ^= DIRTY;
+    if dirty { m.dirty += 1 } else { m.dirty -= 1 }
+}
+
+/// The first page from `from` on that is `mark`ed dirty.
+pub fn next_dirty(id: u8, gen: u16, from: u64) -> Option<u64> {
+    let m = get(id, gen).filter(|m| m.dirty > 0)?;
+    let mut n = from;
+    while n < SIZE_MAX / PAGE {
+        let tf = table(m.dir)[(n / PER_TABLE) as usize];
+        if tf == 0 {
+            n = (n / PER_TABLE + 1) * PER_TABLE;
+            continue;
+        }
+        if table(tf)[(n % PER_TABLE) as usize] & DIRTY != 0 {
+            return Some(n);
+        }
+        n += 1;
+    }
+    None
+}
+
+/// Its pages go, whatever they hold (no program may have one mapped).
+pub fn empty(id: u8, gen: u16) {
+    let Some(m) = get(id, gen) else { return };
+    let mut gone = 0;
+    for &tf in table(m.dir).iter().filter(|t| **t != 0) {
+        for f in table(tf).iter_mut().filter(|f| **f != 0) {
+            process::frames().free(core::mem::take(f) & !DIRTY);
+            gone += 1;
+        }
+    }
+    m.pages -= gone;
+    m.dirty = 0;
+    *total() = total().saturating_sub(gone);
 }
 
 /// Changes the memfd's size (`ftruncate`, `fallocate`, a write past its
@@ -336,12 +404,12 @@ pub fn sweep(seen: &Seen) {
         let fa = process::frames();
         for &tf in table(m.dir).iter().filter(|t| **t != 0) {
             for &f in table(tf).iter().filter(|f| **f != 0) {
-                fa.free(f);
+                fa.free(f & !DIRTY);
             }
             fa.free(tf);
         }
         fa.free(m.dir);
         *total() = total().saturating_sub(m.pages);
-        *m = Mem { dir: 0, size: 0, pages: 0, seals: 0, gen: m.gen, kept: 0 };
+        *m = Mem { dir: 0, size: 0, pages: 0, seals: 0, gen: m.gen, kept: 0, tracked: false, dirty: 0 };
     }
 }

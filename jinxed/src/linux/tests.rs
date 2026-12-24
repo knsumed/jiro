@@ -291,11 +291,15 @@ fn open_files_go_with_their_last_descriptor() {
 #[test]
 fn paths_that_leave_their_folder() {
     for p in ["", "a", "a/..", "a/../b", "./a//b/../..", "...", "..a/b"] {
-        assert!(!abi::climbs(p.as_bytes()), "{p}");
+        assert!(!abi::leaves("/top", "/top", p.as_bytes()), "{p}");
     }
     for p in ["..", "../a", "a/../..", "a/../../a", ".//..", "a/b/../../../a/b"] {
-        assert!(abi::climbs(p.as_bytes()), "{p}");
+        assert!(abi::leaves("/top", "/top", p.as_bytes()), "{p}");
     }
+    // From further in, as after a link; and from elsewhere.
+    assert!(!abi::leaves("/top", "/top/a/b", b"../../c") && abi::leaves("/top", "/top/a/b", b"../../../top/c"));
+    assert!(abi::leaves("/top", "/topper", b"x") && abi::leaves("/top", "/", b"top/x") && abi::leaves("/top", "/top/a", b"/top/b"));
+    assert!(!abi::leaves("/", "/a", b"..") && abi::leaves("/", "/a", b"../.."));
 }
 
 #[test]

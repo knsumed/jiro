@@ -11,6 +11,7 @@ use jinxed::fs::{self, Path};
 use jinxed::linux::abi::{self, E2BIG, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, EMFILE, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
 use jinxed::linux::elf;
 use jinxed::linux::fds::Fd;
+use jinxed::linux::jobs::RLIMIT_NPROC;
 use jinxed::linux::view::View;
 use jinxed::linux::{MAX_PAGES, PAGE};
 use jinxed::memory::paging::PageTables;
@@ -193,6 +194,13 @@ fn spawn_error(e: SpawnError) -> i64 {
     }
 }
 
+/// Are there as many Linux threads (all one user's) as the program's
+/// RLIMIT_NPROC lets it have?
+fn crowded(lx: &Lx) -> bool {
+    let most = super::jobs::of(lx).limits[RLIMIT_NPROC][0];
+    most < MAX_TASKS as u64 && (1..MAX_TASKS).filter(|&s| sched::linux_of(s) != 0).count() as u64 >= most
+}
+
 /// `clone`; with CLONE_PIDFD, a file for the new process goes to `pidfd`.
 pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> Result<i64, i64> {
     let (flags, stack, ptid, ctid, tls) = (a[0], a[1], a[2], a[3], a[4]);
@@ -236,6 +244,9 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
         if flags & flag != 0 {
             user(lx, s.root, at, 4, true).ok_or(-EFAULT)?;
         }
+    }
+    if crowded(lx) {
+        return Err(-EAGAIN);
     }
     let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
     let mut regs = *r;
@@ -290,6 +301,9 @@ pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, 
 /// A new process: a copy of the calling one.
 /// The copy goes on with stack `stack` (0: the caller's).
 pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>) -> Result<i64, i64> {
+    if crowded(lx) {
+        return Err(-EAGAIN);
+    }
     let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
     let at = super::new_lx(&lx.exe, &lx.cwd).ok_or(-EAGAIN)?;
     // SAFETY: a fresh `Lx` of the pool; `lx` is another one.

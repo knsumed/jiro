@@ -5,6 +5,7 @@
 use jinxed::linux::abi::{EACCES, EBADF, EEXIST, EFAULT, EINVAL, ENODEV, ENOMEM, EPERM, O_ACCMODE, O_RDONLY, O_RDWR, O_WRONLY};
 use jinxed::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use jinxed::linux::fds::Fd;
+use jinxed::linux::jobs::{RLIMIT_AS, RLIMIT_DATA};
 use jinxed::linux::vma::{Kind, Vma, VmaError};
 use jinxed::linux::{in_user, page_down, page_up, BRK_MAX, MAX_PAGES, MMAP_END, PAGE};
 use jinxed::memory::paging::{PageTables, BORROWED, USER, WRITABLE};
@@ -90,7 +91,7 @@ fn map_borrowed(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, f:
     if super::group_pages(lx) + 3 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
         return Err(Missing::Memory);
     }
-    let frame = super::memfd::frame(mem, gen, n, true).ok_or(Missing::Page)?;
+    let frame = super::memfd::frame(mem, gen, n, true).ok_or_else(|| if super::memfd::room(2) { Missing::Page } else { Missing::Memory })?;
     let fa = process::frames();
     let before = fa.free_count();
     PageTables::from_root(root).map(&mut Identity, fa, page, frame, f | BORROWED).map_err(|_| Missing::Memory)?;
@@ -108,13 +109,21 @@ fn own_copy(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, prot: 
 
 /// The program writes page `page` of area `v`, mapped but read-only: a
 /// page shared by `fork`, or one of a private memfd area that shows the
-/// memfd's own. It gets its copy now (copy on write). False if `page` is
-/// neither.
+/// memfd's own. It gets its copy now (copy on write). Or a page of a file
+/// mapped shared: `shared` must write it back. False if `page` is none of
+/// these.
 fn copy_on_write(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<bool, Missing> {
     let mut t = PageTables::from_root(root);
     let e = t.entry_flags(&mut Identity, page)[3];
     if v.prot & PROT_WRITE == 0 || e & WRITABLE != 0 {
         return Ok(false);
+    }
+    // A file's page, written for the first time since the disk has it.
+    if let Some((mem, gen, n)) = v.kind.shared_page(page).filter(|p| super::memfd::tracked(p.0, p.1)) {
+        super::memfd::mark(mem, gen, n, true);
+        set_flags(root, page, flags(v.prot));
+        arch::invlpg(page);
+        return Ok(true);
     }
     if e & BORROWED == 0 {
         let fa = process::frames();
@@ -152,7 +161,12 @@ fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma, write: bool) -> Result<(), Mi
         return own_copy(lx, root, page, mem, gen, n, v.prot);
     }
     match v.kind.shared_page(page) {
-        Some((mem, gen, n)) => map_borrowed(lx, root, page, mem, gen, n, flags(v.prot)),
+        Some((mem, gen, n)) if super::memfd::tracked(mem, gen) && !write => map_borrowed(lx, root, page, mem, gen, n, flags(v.prot) & !WRITABLE),
+        Some((mem, gen, n)) => {
+            map_borrowed(lx, root, page, mem, gen, n, flags(v.prot))?;
+            super::memfd::mark(mem, gen, n, super::memfd::tracked(mem, gen));
+            Ok(())
+        }
         None => map_page(lx, root, page, flags(v.prot)).map(|_| ()).map_err(|_| Missing::Memory),
     }
 }
@@ -177,7 +191,6 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u6
     if read.is_none() {
         return Err(Missing::Page);
     }
-    super::shared::read(&path, from as u64, &mut room[..read.unwrap_or(0)]);
     let bytes = &room[..read.unwrap_or(0)];
     for k in 0..pages {
         let part = bytes.get((k * PAGE) as usize..).unwrap_or(&[]);
@@ -226,6 +239,35 @@ fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
         lx.pages = lx.pages.saturating_sub(tables);
         at = page + PAGE;
     }
+}
+
+/// The areas that show memfd `id`, of every program, with its tables.
+fn areas_of(id: u8, gen: u16) -> impl Iterator<Item = (&'static mut Lx, u64, Vma, u64)> {
+    super::all_mut().filter_map(|(at, _)| Some((at, sched::root_of(at)?))).flat_map(move |(at, root)| {
+        super::signal::lx_at(at).vmas.all().iter().filter_map(move |v| match v.kind {
+            Kind::Shared { mem, gen: g, base, .. } if (mem, g) == (id, gen) => Some((super::signal::lx_at(at), root, *v, base)),
+            _ => None,
+        })
+    })
+}
+
+/// Pages `pages` of memfd `id` may only be read, till a program writes them
+/// again (`copy_on_write`).
+pub fn protect_shared(id: u8, gen: u16, pages: &[u64]) {
+    for (_, root, v, base) in areas_of(id, gen) {
+        for page in pages.iter().map(|n| base.wrapping_add(n * PAGE)).filter(|p| (v.start..v.end).contains(p)) {
+            set_flags(root, page, flags(v.prot) & !WRITABLE);
+        }
+    }
+    flush();
+}
+
+/// No program has a page of memfd `id` any more, till it touches it again.
+pub fn unmap_shared(id: u8, gen: u16) {
+    for (lx, root, v, _) in areas_of(id, gen) {
+        free_pages(lx, root, v.start, v.end - v.start);
+    }
+    flush();
 }
 
 /// A page fault in a Linux program: true if it touched memory it may use
@@ -347,7 +389,7 @@ pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
     }
     let (old_end, new_end) = (page_up(lx.brk).unwrap_or(lx.brk), page_up(want).unwrap_or(want));
     if new_end > old_end {
-        if lx.vmas.add(old_end, new_end - old_end, PROT_READ | PROT_WRITE, Kind::Brk).is_err() {
+        if !may_grow(lx, new_end - old_end, true, (0, 0)) || lx.vmas.add(old_end, new_end - old_end, PROT_READ | PROT_WRITE, Kind::Brk).is_err() {
             return lx.brk;
         }
     } else if new_end < old_end {
@@ -400,13 +442,33 @@ fn unmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<(), i64> {
     Ok(())
 }
 
+/// May the program have `len` bytes of areas more (`own`: private ones it
+/// writes), in place of what is in `over`, by its RLIMIT_AS and RLIMIT_DATA?
+/// (As it starts they tell the memory there is, which counts pages touched.)
+fn may_grow(lx: &Lx, len: u64, own: bool, over: (u64, u64)) -> bool {
+    let full = |which: usize, own_only: bool| {
+        let most = super::jobs::of(lx).limits[which][0];
+        let counts = |v: &&Vma| !own_only || (v.prot & PROT_WRITE != 0 && !matches!(v.kind, Kind::Shared { .. } | Kind::Stack));
+        most < MAX_PAGES * PAGE && {
+            let has: u64 = lx.vmas.all().iter().filter(counts).map(|v| v.end - v.start - v.end.min(over.1).saturating_sub(v.start.max(over.0))).sum();
+            has + len > most
+        }
+    };
+    !(full(RLIMIT_AS, false) || own && full(RLIMIT_DATA, true))
+}
+
 pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let (addr, len, prot, fl, fd, off) = (a[0], a[1], (a[2] & 7) as u8, a[3], a[4] as i32 as i64, a[5]);
     if len == 0 || off % PAGE != 0 {
         return Err(-EINVAL);
     }
     let len = page_up(len).filter(|l| *l <= MMAP_END).ok_or(-ENOMEM)?;
-    // What the pages hold: zeros, a file read now, or a memfd.
+    if fl & (MAP_SHARED | MAP_ANONYMOUS) == MAP_SHARED {
+        super::shared::room();
+    }
+    // What the pages hold: zeros, a file read now, or a memfd. A file mapped
+    // shared: `to_share`, and whether only to read, and whether it must be.
+    let mut to_share = None;
     let mut shared = None;
     let mut private_mem = None;
     let file = if fl & MAP_ANONYMOUS != 0 {
@@ -440,21 +502,20 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
                 }
                 // One only read shows the file as it is now, unless a
                 // program that writes it has it mapped too.
-                let mut file = Some(path);
-                if is_shared && (access == O_RDWR || super::shared::of(&path).is_some()) {
-                    match super::shared::map(&path) {
-                        Ok((id, gen)) => (shared, file) = (Some((id, gen, access == O_RDONLY)), None),
-                        Err(e) if write => return Err(e),
-                        Err(_) => {}
-                    }
+                if is_shared && (access == O_RDWR || super::shared::of(path.as_str()).is_some()) {
+                    to_share = Some((path, access == O_RDONLY, write));
                 }
-                file
+                Some(path)
             }
             Some(_) => return Err(-ENODEV),
             None => return Err(-EBADF),
         }
     };
-    let at = if fl & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+    let fixed = fl & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0;
+    if !may_grow(lx, len, prot & PROT_WRITE != 0 && fl & MAP_SHARED == 0, if fixed { (addr, addr.saturating_add(len)) } else { (0, 0) }) {
+        return Err(-ENOMEM);
+    }
+    let at = if fixed {
         if addr % PAGE != 0 || !in_user(addr, len) {
             return Err(-EINVAL);
         }
@@ -470,6 +531,14 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         let free = || in_user(hint, len) && hint + len <= top && lx.vmas.all().iter().all(|v| v.end <= hint || v.start >= hint + len);
         if hint != 0 && free() { hint } else { lx.vmas.free_range(len).ok_or(-ENOMEM)? }
     };
+    // Only now: what `unmap` frees is what no area names yet.
+    if let Some((path, ro, must)) = to_share {
+        match super::shared::map(&path) {
+            Ok((id, gen)) => shared = Some((id, gen, ro)),
+            Err(e) if must => return Err(e),
+            Err(_) => {}
+        }
+    }
     let kind = match (shared, private_mem, file) {
         (Some((mem, gen, ro)), _, _) => Kind::Shared { mem, gen, base: at.wrapping_sub(off), ro },
         // Shared with the children to come: a memfd without a name.
@@ -493,6 +562,9 @@ pub fn munmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<i64, i64> {
     if addr % PAGE != 0 || len == 0 || !in_user(addr, len) {
         return Err(-EINVAL);
     }
+    // Here, where others can have their turns, not when nobody maps it. (A
+    // disk that refuses is tried again then.)
+    let _ = super::shared::settle(lx, addr, addr + len);
     unmap(lx, root, addr, len)?;
     Ok(0)
 }
@@ -527,7 +599,7 @@ pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     }
     // What grows or moves is one area.
     let v = lx.vmas.find(old).filter(|v| old + len <= v.end).ok_or(-EFAULT)?;
-    if v.kind == Kind::Image {
+    if v.kind == Kind::Image || !may_grow(lx, new_len - len, v.prot & PROT_WRITE != 0 && v.kind.shared_page(old).is_none(), (0, 0)) {
         return Err(-ENOMEM);
     }
     if fixed.is_none() && old + len == v.end && in_user(old, new_len) && !lx.vmas.all().iter().any(|o| o.start < old + new_len && v.end < o.end) {
@@ -627,9 +699,31 @@ pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Resu
         flush();
     }
     if advice == POPULATE_READ || advice == POPULATE_WRITE {
-        user(lx, root, addr, len, advice == POPULATE_WRITE).ok_or(-EFAULT)?;
+        populate(lx, root, addr, len, advice == POPULATE_WRITE)?;
     }
     Ok(0)
+}
+
+/// Touches the pages of `addr..addr+len`; others get a turn after each MiB.
+fn populate(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Result<(), i64> {
+    for (k, page) in (addr..addr + len).step_by(PAGE as usize).enumerate() {
+        if k % 256 == 255 {
+            sched::yield_now();
+        }
+        let v = lx.vmas.find(page).ok_or(-ENOMEM)?;
+        if !jinxed::linux::elf::may_touch(v.prot, write) {
+            return Err(-EINVAL);
+        }
+        let done = if !mapped(root, page) {
+            fill(lx, root, page, v, write)
+        } else if write {
+            copy_on_write(lx, root, page, v).map(|_| ())
+        } else {
+            Ok(())
+        };
+        done.map_err(|m| if m == Missing::Memory { -ENOMEM } else { -EFAULT })?;
+    }
+    Ok(())
 }
 
 /// `mlock` and `mlock2`, `munlock`: nothing is ever put on disk to make
@@ -676,9 +770,10 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     let mut at = addr;
     while let Some(page) = t.next_mapped(&mut Identity, at, addr + len) {
         // A private area's page that still shows the memfd, or one shared
-        // by a fork, stays read-only: writing it makes the copy.
+        // by a fork, stays read-only: writing it makes the copy. So does a
+        // file's: writing it is told.
         let shown = if t.entry_flags(&mut Identity, page)[3] & BORROWED != 0 {
-            lx.vmas.find(page).is_some_and(|v| v.kind.private_page(page).is_some())
+            lx.vmas.find(page).is_some_and(|v| v.kind.private_page(page).is_some() || v.kind.shared_page(page).is_some_and(|p| super::memfd::tracked(p.0, p.1)))
         } else {
             t.translate(&mut Identity, page).is_some_and(|f| process::frames().is_shared(f))
         };

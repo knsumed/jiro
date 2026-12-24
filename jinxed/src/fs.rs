@@ -378,6 +378,9 @@ pub struct Holders {
     pub renamed: fn(&Path, &Path),
     /// See `did`.
     pub did: fn(&str, Did),
+    /// The file at this path has these bytes more at its end, or (None) was
+    /// written anew.
+    pub changed: fn(&str, Option<&[u8]>),
 }
 
 /// Does a program watch files or folders (`inotify`)?

@@ -68,7 +68,7 @@ pub fn rename(from: &Path, to: &Path) {
 }
 
 /// What jsh calls.
-pub static HOLDERS: fs::Holders = fs::Holders { park: |p| park(p).is_some(), renamed: rename, did: super::notify::did };
+pub static HOLDERS: fs::Holders = fs::Holders { park: |p| park(p).is_some(), renamed: rename, did: super::notify::did, changed: shared::changed };
 
 /// The file at `path` is being deleted. If a program still has it open or
 /// mapped, it only gets another name: this one. Where there is no place to

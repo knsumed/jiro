@@ -7,6 +7,8 @@ use jinxed::fs::{self, Path};
 use jinxed::linux::abi::*;
 use jinxed::linux::fds::{Fd, MAX_FDS};
 use jinxed::linux::opens::is_gone;
+use jinxed::linux::jobs::RLIMIT_FSIZE;
+use jinxed::linux::pending::SIGXFSZ;
 use jinxed::linux::view::{shown, View};
 
 use super::mem::{cstr, user};
@@ -82,11 +84,16 @@ pub fn target_link(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Targe
 }
 
 fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result<Target, i64> {
+    target_as(s, lx, dirfd, ptr, last, 0)
+}
+
+/// The same, found as `resolve` (`openat2`) says.
+fn target_as(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool, resolve: u64) -> Result<Target, i64> {
     let p = cstr(lx, s.root, ptr, 4096)?;
     let from = base(s, lx, dirfd, p)?;
     // A name that ends in a slash is a folder's, also through a link.
     let slash = p.len() > 1 && p.ends_with(b"/");
-    match linux_path(lx.view, &from, p, last || slash)? {
+    match walk(lx.view, &from, p, last || slash, resolve)? {
         Target::Arcane(t) if slash && files().info(t.as_str()).is_ok_and(|i| i.kind != jfs::Kind::Folder) => Err(-ENOTDIR),
         t if slash && !matches!(t, Target::Arcane(_)) => Err(-ENOTDIR),
         // A deleted file has no name; what a descriptor names it still has.
@@ -98,18 +105,46 @@ fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result
 /// A Linux path (from `cwd`) in arcane's tree, links followed (`last`: the
 /// last name too).
 pub fn linux_path(view: Option<&View>, cwd: &Path, p: &[u8], last: bool) -> Result<Target, i64> {
-    let mut link = |at: &str, buf: &mut [u8]| link_of(at, buf);
+    walk(view, cwd, p, last, 0)
+}
+
+/// The same; `resolve`: NO_SYMLINKS refuses links, BENEATH any step out of
+/// `cwd`.
+fn walk(view: Option<&View>, cwd: &Path, p: &[u8], last: bool, resolve: u64) -> Result<Target, i64> {
+    let refused = core::cell::Cell::new(None);
+    let step = |at: &str, p: &[u8]| {
+        if resolve & BENEATH != 0 && leaves(cwd.as_str(), at, p) {
+            refused.set(refused.get().or(Some(-EXDEV)));
+        }
+    };
+    let mut link = |at: &str, buf: &mut [u8]| {
+        let n = link_of(at, buf)?;
+        if resolve & NO_SYMLINKS != 0 {
+            refused.set(refused.get().or(Some(-ELOOP)));
+        }
+        step(jfs::parent(at), &buf[..n]);
+        Some(n)
+    };
+    let mut to = |from: &Path, p: &[u8], last: bool| {
+        step(from.as_str(), p);
+        let t = follow(view, from, p, last, &mut link);
+        refused.get().map_or(t, Err)
+    };
     // `..` after a name leaves the folder that name leads to, which a link
     // may have elsewhere.
     let (mut from, mut p) = (*cwd, jinxed::linux::abi::text(p)?.as_bytes());
     while let Some(k) = up(p) {
-        let Target::Arcane(at) = follow(view, &from, &p[..k], true, &mut link)? else { return Err(-ENOTDIR) };
+        let Target::Arcane(at) = to(&from, &p[..k], true)? else { return Err(-ENOTDIR) };
         if files().info(at.as_str()).is_ok_and(|i| i.kind != jfs::Kind::Folder) {
             return Err(-ENOTDIR);
         }
         (from, p) = (at, &p[k + 1..]);
     }
-    follow(view, &from, p, last, &mut link)
+    match to(&from, p, last)? {
+        Target::Arcane(t) if resolve & BENEATH != 0 && !fs::is_within(t.as_str(), cwd.as_str()) => Err(-EXDEV),
+        t if resolve & BENEATH != 0 && !matches!(t, Target::Arcane(_)) => Err(-EXDEV),
+        t => Ok(t),
+    }
 }
 
 /// What the link `at` names, if it is one.
@@ -216,27 +251,51 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
 
 /// `open`: `mode` is for a file it makes.
 pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u64) -> Result<i64, i64> {
+    open_as(s, lx, dirfd, ptr, flags, mode, 0)
+}
+
+/// What O_PATH may come with; Linux forgets the rest, how to open it too.
+const WITH_PATH: u32 = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
+
+/// `open`, the path found as `resolve` (`openat2`) says.
+fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u64, resolve: u64) -> Result<i64, i64> {
+    let flags = if flags & O_PATH != 0 { flags & WITH_PATH } else { flags };
     let name = cstr(lx, s.root, ptr, 4096)?;
+    if resolve & BENEATH != 0 && name.first() == Some(&b'/') {
+        return Err(-EXDEV);
+    }
     if let Some(r) = super::netconf::open(lx, name, flags) {
         return r;
     }
     // /proc/self/fd/N opens what N is (a memfd shared again, often): here
     // it is N again, with the same offset.
     if let Some(n) = cstr(lx, s.root, ptr, 64).ok().and_then(proc_fd) {
+        if resolve & (NO_MAGICLINKS | NO_SYMLINKS) != 0 {
+            return Err(-ELOOP);
+        }
         let cloexec = flags & O_CLOEXEC != 0;
         let f = match *lx.fds.get(n).ok_or(-ENOENT)? {
             Fd::Mem { id, gen, ro, .. } => Fd::Mem { id, gen, pos: 0, ro: ro || flags & O_ACCMODE == O_RDONLY },
             Fd::File { open } => {
                 let Open { path, flags: was, .. } = *opens::get(open);
-                Fd::File { open: opens::new(&path, if was & O_ACCMODE == O_RDONLY { was } else { flags })? }
+                let acc = flags & O_ACCMODE;
+                if acc != O_RDONLY && was & O_ACCMODE == O_RDONLY {
+                    writable(lx, Target::Arcane(path))?;
+                }
+                super::attrs::may(&path, if flags & O_PATH != 0 { 0 } else { [4, 2, 6, 0][acc as usize] })?;
+                Fd::File { open: opens::new(&path, flags)? }
             }
-            Fd::Dir { open } => Fd::Dir { open: opens::new(&opens::get(open).path.clone(), flags)? },
+            Fd::Dir { open } => {
+                let path = opens::get(open).path;
+                super::attrs::may(&path, if flags & O_PATH != 0 { 0 } else { 4 })?;
+                Fd::Dir { open: opens::new(&path, flags)? }
+            }
             f => f,
         };
         return lx.fds.open(f, cloexec).ok_or(-EMFILE);
     }
     let excl_new = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
-    let t = target_at(s, lx, dirfd, ptr, flags & O_NOFOLLOW == 0 && !excl_new)?;
+    let t = target_as(s, lx, dirfd, ptr, flags & O_NOFOLLOW == 0 && !excl_new, resolve)?;
     if let Target::Arcane(p) = t {
         if let Ok(i) = files().info(p.as_str()) {
             if i.kind == jfs::Kind::Link {
@@ -284,13 +343,12 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: 
                     super::attrs::may(&p, if flags & O_PATH != 0 { 0 } else { [4, 2, 6, 0][acc as usize] })?;
                     if flags & O_TRUNC != 0 && acc != O_RDONLY {
                         files().create(ps, &[]).map_err(errno)?;
-                        super::shared::resized(&p);
                     }
                     Fd::File { open: opens::new(&p, flags)? }
                 }
                 Err(jfs::Error::NotFound) if super::fifo::named(ps) => {
                     super::attrs::may(&p, [4, 2, 6, 0][acc as usize])?;
-                    return if excl { Err(-EEXIST) } else if flags & O_DIRECTORY != 0 { Err(-ENOTDIR) } else { super::fifo::open(lx, ps, flags) };
+                    return if excl { Err(-EEXIST) } else if flags & O_DIRECTORY != 0 { Err(-ENOTDIR) } else { super::fifo::open(lx, ps, if flags & O_PATH != 0 { flags | O_NONBLOCK } else { flags }) };
                 }
                 Err(jfs::Error::NotFound) if flags & O_CREAT != 0 => {
                     if cstr(lx, s.root, ptr, 4096)?.ends_with(b"/") {
@@ -385,7 +443,6 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
                 Ok(f) => files().read(path.as_str(), f, dest).ok_or(-EIO)?,
                 Err(_) => 0,
             };
-            super::shared::read(&path, from, &mut dest[..n]);
             if at.is_none() {
                 set_pos(lx, fd, from + n as u64);
             }
@@ -410,13 +467,13 @@ fn write_at(path: &Path, at: u64, data: &[u8]) -> Result<(), i64> {
     if inside < data.len() {
         files().append(p, &data[inside..]).map_err(errno)?;
     }
-    super::shared::wrote(path, at, data);
     Ok(())
 }
 
 /// Makes a file `to` bytes long, with zeros, if it is shorter. Other tasks
 /// have their turns meanwhile, so `path` tells each time where it is now
-/// (`None`: no longer open). It is as it was if that fails.
+/// (`None`: no longer open). It is as it was if that fails before they had
+/// one: after, what is there may be theirs.
 fn grow(to: u64, mut path: impl FnMut() -> Option<Path>) -> Result<(), i64> {
     let size_of = |p: &Path| files().info(p.as_str()).map(|i| i.size as u64).map_err(errno);
     let p = path().ok_or(-EBADF)?;
@@ -428,30 +485,43 @@ fn grow(to: u64, mut path: impl FnMut() -> Option<Path>) -> Result<(), i64> {
     if !fs::is_media(p.as_str()) && to.saturating_sub(was) > (u.sectors - u.used) as u64 * 512 {
         return Err(-ENOSPC);
     }
-    let mut turn = 0;
+    let (mut turn, mut alone) = (0, true);
     loop {
         let p = path().ok_or(-EBADF)?;
         let size = size_of(&p)?;
         if size >= to {
-            super::shared::resized(&p);
             return Ok(());
         }
         let n = (to - size).min(ZEROS.len() as u64);
-        let mut r = files().append(p.as_str(), &ZEROS[..n as usize]).map_err(errno);
-        turn += n;
-        if r.is_ok() && turn >= TURN {
-            turn = 0;
-            if super::signal::interrupted() {
-                r = Err(-EINTR);
-            } else {
-                sched::yield_now();
+        if let Err(e) = files().append(p.as_str(), &ZEROS[..n as usize]) {
+            if alone {
+                let _ = files().shrink(p.as_str(), was as u32);
             }
+            return Err(errno(e));
         }
-        if let Err(e) = r {
-            let _ = files().shrink(p.as_str(), was as u32);
-            return Err(e);
+        turn += n;
+        if turn >= TURN {
+            (turn, alone) = (0, false);
+            sched::yield_now();
         }
     }
+}
+
+/// How many of `len` bytes from `at` on the program's RLIMIT_FSIZE lets a
+/// file have: at least one, or it hears of it (SIGXFSZ).
+fn allowed(lx: &Lx, at: u64, len: u64) -> Result<u64, i64> {
+    let most = super::jobs::of(lx).limits[RLIMIT_FSIZE][0];
+    if at >= most && len > 0 {
+        super::signal::raise(SIGXFSZ);
+        return Err(-EFBIG);
+    }
+    Ok(len.min(most - at.min(most)))
+}
+
+/// May the file at `path` be made `to` bytes long (`allowed`)?
+fn may_reach(lx: &Lx, path: &Path, to: u64) -> Result<(), i64> {
+    let size = files().info(path.as_str()).map_err(errno)?.size as u64;
+    if to > size { allowed(lx, to - 1, 1).map(|_| ()) } else { Ok(()) }
 }
 
 /// `grow`, for the file open as `fd`.
@@ -513,6 +583,8 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
                 None if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
                 None => pos,
             };
+            let len = allowed(lx, to, len)?;
+            data = &mut data[..len as usize];
             let mut path = path;
             if to > files().info(p).map_err(errno)?.size as u64 && len > 0 {
                 grow_fd(lx, fd, open, to)?;
@@ -832,7 +904,7 @@ pub fn mknod(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, mode: u64) -> Res
     }
     let p = placed(lx, t)?;
     if kind == FIFO {
-        super::fifo::make(&p)?;
+        super::fifo::make(lx, &p)?;
     } else {
         files().create(p.as_str(), &[]).map_err(errno)?;
     }
@@ -1064,7 +1136,6 @@ fn shorten(path: &Path, len: u64) -> Result<i64, i64> {
         process::frames().free_contiguous(at, pages);
         r?;
     }
-    super::shared::resized(path);
     Ok(0)
 }
 
@@ -1075,6 +1146,7 @@ pub fn truncate_path(s: &mut Space, lx: &mut Lx, ptr: u64, len: u64) -> Result<i
     if len > i64::MAX as u64 {
         return Err(-EINVAL);
     }
+    may_reach(lx, &p, len)?;
     shorten(&p, len)?;
     grow(len, || Some(p)).map(|_| 0)
 }
@@ -1089,6 +1161,7 @@ pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
             if flags & O_ACCMODE == O_RDONLY {
                 return Err(-EINVAL);
             }
+            may_reach(lx, &path, len)?;
             shorten(&path, len)?;
             grow_fd(lx, fd, open, len).map(|_| 0)
         }
@@ -1135,6 +1208,10 @@ pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<
             if opens::get(open).flags & O_ACCMODE == O_RDONLY {
                 return Err(-EBADF);
             }
+            if grows {
+                let path = opens::get(open).path;
+                may_reach(lx, &path, end)?;
+            }
             let (mut at, mut turn) = (off, 0);
             while zeros {
                 // Asked again each time, as in `grow`.
@@ -1168,9 +1245,6 @@ pub fn openat2(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     const SIZE: u64 = 24;
     const CREATES: u64 = O_CREAT as u64 | 0o20000000;
     const NO_XDEV: u64 = 1;
-    const NO_MAGICLINKS: u64 = 2;
-    const NO_SYMLINKS: u64 = 4;
-    const BENEATH: u64 = 8;
     const IN_ROOT: u64 = 0x10;
     const CACHED: u64 = 0x20;
     if a[3] < SIZE {
@@ -1186,7 +1260,7 @@ pub fn openat2(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
     let (flags, mode, resolve) = (w(0), w(8), w(16));
     // The O_* flags there are.
-    if flags & !0o37777703 != 0 || mode & !0o7777 != 0 || (mode != 0 && flags & CREATES == 0) {
+    if flags & !0o37777703 != 0 || mode & !0o7777 != 0 || (mode != 0 && flags & CREATES == 0) || (flags & O_PATH as u64 != 0 && flags & !(WITH_PATH as u64) != 0) {
         return Err(-EINVAL);
     }
     if resolve & !(NO_XDEV | NO_MAGICLINKS | NO_SYMLINKS | BENEATH | IN_ROOT | CACHED) != 0 || resolve & (BENEATH | IN_ROOT) == BENEATH | IN_ROOT {
@@ -1199,29 +1273,26 @@ pub fn openat2(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
         return Err(-EOPNOTSUPP);
     }
     let dirfd = a[0] as i32 as i64;
-    if resolve & (NO_SYMLINKS | BENEATH) != 0 {
-        let p = cstr(lx, s.root, a[1], 4096)?;
-        let from = base(s, lx, dirfd, p)?;
-        let (mut links, mut out) = (false, p.first() == Some(&b'/'));
-        let last = flags & O_NOFOLLOW as u64 == 0;
-        let t = follow(lx.view, &from, p, last, &mut |at, buf| {
-            let n = link_of(at, buf)?;
-            links = true;
-            out |= buf[0] == b'/';
-            Some(n)
-        });
-        if links && resolve & NO_SYMLINKS != 0 {
-            return Err(-ELOOP);
-        }
-        if resolve & BENEATH != 0 {
-            out |= climbs(p) || !matches!(t, Ok(Target::Arcane(t)) if fs::is_within(t.as_str(), from.as_str()));
-            t?;
-            if out {
-                return Err(-EXDEV);
-            }
-        }
-    }
-    open(s, lx, dirfd, a[1], flags as u32, mode)
+    open_as(s, lx, dirfd, a[1], flags as u32, mode, resolve)
+}
+
+/// Does call `n` need more of a file it names by number than its place, all
+/// O_PATH gives (EBADF)?
+pub fn only_path(lx: &mut Lx, n: u64, a: [u64; 6]) -> bool {
+    let numbers = match n {
+        nr::READ | nr::WRITE | nr::PREAD64 | nr::PWRITE64 | nr::READV | nr::WRITEV | nr::PREADV | nr::PWRITEV | nr::PREADV2 | nr::PWRITEV2 => &a[..1],
+        nr::LSEEK | nr::GETDENTS64 | nr::FTRUNCATE | nr::FALLOCATE | nr::IOCTL | nr::FLOCK | nr::FCHMOD | nr::FCHOWN => &a[..1],
+        nr::FSYNC | nr::FDATASYNC | nr::SYNCFS | nr::SYNC_FILE_RANGE | nr::FADVISE64 | nr::READAHEAD => &a[..1],
+        // F_SETFL and the locks (12 to 14: an i386 program's).
+        nr::FCNTL if matches!(a[1], 4..=7 | 12..=14 | 36..=38) => &a[..1],
+        nr::UTIMENSAT if a[1] == 0 => &a[..1],
+        nr::SENDFILE => &a[..2],
+        nr::COPY_FILE_RANGE | nr::SPLICE => &[a[0], a[2]][..],
+        nr::EPOLL_CTL => &a[2..3],
+        nr::MMAP if a[3] & 0x20 == 0 => &a[4..5],
+        _ => return false,
+    };
+    numbers.iter().any(|fd| matches!(lx.fds.get(*fd as i32 as i64), Some(Fd::File { open } | Fd::Dir { open }) if opens::get(*open).flags & O_PATH != 0))
 }
 
 /// Closes file `fd`. True: `io::collect` must look for what nobody holds.
@@ -1264,11 +1335,11 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
             Ok(0)
         }
         3 => Ok(match f {
-            Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND | O_NONBLOCK)) as i64,
+            Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH)) as i64,
             Fd::Mem { ro: true, .. } => O_RDONLY as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
-            Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
+            Fd::Dir { open } => (O_RDONLY | O_DIRECTORY | opens::get(open).flags & O_PATH) as i64,
             _ => O_RDWR as i64,
         }),
         4 => {

@@ -49,6 +49,7 @@ fn delay_ms(ms: u32) {
 /// What programs wrote is on the disk, not in its cache, before the power
 /// goes.
 fn flush() {
+    crate::lx::shared::write_all();
     let _ = disk::files().sync();
 }
 

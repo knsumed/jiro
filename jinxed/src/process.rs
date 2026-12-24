@@ -20,7 +20,7 @@ use jinxed::tasks::Outcome;
 use crate::console;
 use crate::{netdev, sound, ui};
 use crate::hajime;
-use crate::lx::opens;
+use crate::lx::{opens, shared};
 use crate::{arch, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
@@ -218,10 +218,12 @@ impl Files for Tree {
     }
 
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
-        match jinxed::fs::mounted().and_then(|m| (m.read)(path, offset, buf)) {
+        let n = match jinxed::fs::mounted().and_then(|m| (m.read)(path, offset, buf)) {
             Some(r) => r.ok(),
             None => Files::read(disk::files(), path, offset, buf),
-        }
+        }?;
+        shared::read(path, offset as u64, &mut buf[..n]);
+        Some(n)
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> bool {
@@ -253,6 +255,7 @@ impl Files for Tree {
         let r = Tree::change(Change::Put(path, offset, data), path, |f| Files::put(f, path, offset, data));
         disk::changed();
         r?;
+        shared::wrote(path, offset as u64, data);
         fs::did(path, Did::Wrote);
         Ok(())
     }
@@ -262,6 +265,7 @@ impl Files for Tree {
         let r = Tree::change(Change::Append(path, data), path, |f| Files::append(f, path, data));
         disk::changed();
         r?;
+        shared::changed(path, Some(data));
         if was.is_none() {
             fs::did(path, Did::Made { folder: false });
         }
@@ -275,6 +279,7 @@ impl Files for Tree {
         }
         fs::touched(path);
         Files::shrink(disk::files(), path, size)?;
+        shared::resized(path);
         fs::did(path, Did::Wrote);
         Ok(())
     }
@@ -287,6 +292,7 @@ impl Files for Tree {
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
         let was = self.watched(path);
         Tree::change(Change::Write(path, data), path, |f| Files::create(f, path, data))?;
+        shared::changed(path, None);
         if was.is_none() {
             fs::did(path, Did::Made { folder: false });
         }

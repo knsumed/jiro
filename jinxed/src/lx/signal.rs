@@ -16,6 +16,7 @@ use core::ptr::addr_of_mut;
 use jinxed::linux::abi::{self, EAGAIN, EFAULT, EINTR, EINVAL, EPERM, ESRCH};
 use jinxed::linux::pending::{self as pend, Effect, Info, Pending};
 use jinxed::linux::i386;
+use jinxed::linux::jobs::RLIMIT_CPU;
 use jinxed::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_SIZE};
 use jinxed::tasks::{Outcome, MAX_TASKS};
 
@@ -852,6 +853,14 @@ pub fn tick(now: u64) {
             if rings <= now {
                 lx.itimers[which].0 = if every == 0 { 0 } else { now + every };
                 send(at, None, Info::kernel(sig), false);
+            }
+        }
+        // (Its `Job` is the main thread's.)
+        if lx.leader != 0 {
+            if let Some(slot) = sched::slot_of(lx.leader).filter(|&s| super::jobs::at(s).limits[RLIMIT_CPU][0] != u64::MAX) {
+                if let Some(sig) = super::jobs::at(slot).over_cpu(super::jobs::cpu(slot)) {
+                    send(at, None, Info::kernel(sig), false);
+                }
             }
         }
     }

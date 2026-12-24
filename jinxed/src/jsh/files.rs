@@ -32,8 +32,12 @@ fn watched<D: Disk>(path: &str, vol: &mut Volume<'_, D>) -> Option<Kind> {
     if fs::someone_watches() { info(path, vol).ok().map(|i| i.kind) } else { None }
 }
 
-/// The file at `path` (`was`: what was there) has what it was given.
-fn written(path: &str, was: Option<Kind>) {
+/// The file at `path` (`was`: what was there) has what it was given:
+/// `added` at its end, or all of it.
+fn written(path: &str, was: Option<Kind>, added: Option<&[u8]>) {
+    if let Some(h) = fs::holders() {
+        (h.changed)(path, added);
+    }
     if was.is_none() {
         fs::did(path, Did::Made { folder: false });
     }
@@ -44,14 +48,14 @@ fn written(path: &str, was: Option<Kind>) {
 pub fn write<D: Disk>(path: &str, data: &[u8], vol: &mut Volume<'_, D>) -> Result<(), Error> {
     let was = watched(path, vol);
     fs::media_change(Change::Write(path, data)).unwrap_or_else(|| vol.write(path, data))?;
-    written(path, was);
+    written(path, was, None);
     Ok(())
 }
 
 pub fn append<D: Disk>(path: &str, data: &[u8], vol: &mut Volume<'_, D>) -> Result<(), Error> {
     let was = watched(path, vol);
     fs::media_change(Change::Append(path, data)).unwrap_or_else(|| vol.append(path, data))?;
-    written(path, was);
+    written(path, was, Some(data));
     Ok(())
 }
 
@@ -233,6 +237,9 @@ pub fn copy_file<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volu
             return at(Err(e), dst);
         }
         fs::did(to.as_str(), Did::Renamed { to: dst.as_str(), folder: false });
+        if let Some(h) = fs::holders() {
+            (h.changed)(dst.as_str(), None);
+        }
     } else if there {
         if let Err(e) = delete(dst.as_str(), vol) {
             let _ = delete(to.as_str(), vol);
@@ -267,7 +274,7 @@ fn copy_pieces<D: Disk>(src: &Path, dst: &Path, buf: &mut [u8], vol: &mut Volume
             Err(Error::Protected) => {}
             r => {
                 at(r, dst)?;
-                written(dst.as_str(), None);
+                written(dst.as_str(), None, None);
                 return Ok(());
             }
         }

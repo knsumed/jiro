@@ -5,10 +5,19 @@
 
 use super::abi::{EACCES, EINVAL, EPERM, ESRCH};
 use super::fds::MAX_FDS;
+use super::pending::SIGXCPU;
+use super::signal::SIGKILL;
 use super::{MAX_PAGES, PAGE, STACK_SIZE};
 
 pub const LIMITS: usize = 16;
+/// The limits that jinxed applies; the others are only kept, given back and
+/// inherited (a stack has always `STACK_SIZE`, there are no core files).
+pub const RLIMIT_CPU: usize = 0;
+pub const RLIMIT_FSIZE: usize = 1;
+pub const RLIMIT_DATA: usize = 2;
+pub const RLIMIT_NPROC: usize = 6;
 pub const RLIMIT_NOFILE: usize = 7;
+pub const RLIMIT_AS: usize = 9;
 const INFINITY: u64 = u64::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +53,11 @@ impl Job {
     /// Task `id`, that no Linux program started: alone in `group`.
     pub const fn new(id: u32, group: u32) -> Job {
         let mut limits = [[INFINITY; 2]; LIMITS];
-        limits[2] = [MAX_PAGES * PAGE; 2]; // RLIMIT_DATA
+        limits[RLIMIT_DATA] = [MAX_PAGES * PAGE; 2];
         limits[3] = [STACK_SIZE; 2];
         limits[4] = [0; 2]; // no core files
         limits[RLIMIT_NOFILE] = [MAX_FDS as u64; 2];
-        limits[9] = [MAX_PAGES * PAGE; 2]; // RLIMIT_AS
+        limits[RLIMIT_AS] = [MAX_PAGES * PAGE; 2];
         limits[13] = [0; 2]; // RLIMIT_NICE, RLIMIT_RTPRIO: no priorities to have
         limits[14] = [0; 2];
         Job {
@@ -66,6 +75,20 @@ impl Job {
     pub fn waited(&mut self, c: &Job) {
         self.children += c.used + c.children;
         self.children_peak = self.children_peak.max(c.peak).max(c.children_peak);
+    }
+
+    /// It used `ns` of CPU time: the signal its RLIMIT_CPU sends now, SIGXCPU
+    /// each second past the soft limit and SIGKILL at the hard one.
+    pub fn over_cpu(&mut self, ns: u64) -> Option<u32> {
+        let (secs, l) = (ns / 1_000_000_000, &mut self.limits[RLIMIT_CPU]);
+        if secs >= l[1] {
+            return Some(SIGKILL);
+        }
+        if secs < l[0] {
+            return None;
+        }
+        l[0] = secs + 1;
+        Some(SIGXCPU)
     }
 
     /// `setrlimit`: a program may lower a limit, never raise its ceiling.
@@ -184,6 +207,15 @@ mod tests {
         assert_eq!(j.set_limit(RLIMIT_NOFILE, [20, 20]), Ok(()));
         assert_eq!(j.set_limit(RLIMIT_NOFILE, [20, 21]), Err(-EPERM));
         assert_eq!(j.set_limit(0, [u64::MAX, u64::MAX]), Ok(()));
+    }
+
+    #[test]
+    fn time_used_up() {
+        const S: u64 = 1_000_000_000;
+        let mut j = Job::new(1, 1);
+        assert_eq!(j.over_cpu(u64::MAX), None, "no limit");
+        j.set_limit(RLIMIT_CPU, [2, 4]).unwrap();
+        assert_eq!([2 * S - 1, 2 * S, 2 * S + 1, 3 * S, 4 * S].map(|t| j.over_cpu(t)), [None, Some(SIGXCPU), None, Some(SIGXCPU), Some(SIGKILL)]);
     }
 
     #[test]

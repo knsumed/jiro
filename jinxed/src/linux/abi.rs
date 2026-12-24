@@ -357,9 +357,17 @@ pub fn device(p: &str) -> Option<Target> {
     }
 }
 
-/// Does the path `p` leave, on its way, the folder it starts from (`..`)?
-pub fn climbs(p: &[u8]) -> bool {
-    let mut depth = 0i32;
+/// How `openat2` may find a path (`RESOLVE_*`).
+pub const NO_MAGICLINKS: u64 = 2;
+pub const NO_SYMLINKS: u64 = 4;
+pub const BENEATH: u64 = 8;
+
+/// Does the path `p`, from folder `at`, leave folder `top` on its way?
+pub fn leaves(top: &str, at: &str, p: &[u8]) -> bool {
+    if p.first() == Some(&b'/') || !fs::is_within(at, top) {
+        return true;
+    }
+    let mut depth = at[top.len()..].split('/').filter(|n| !n.is_empty()).count() as i32;
     p.split(|b| *b == b'/').any(|name| {
         match name {
             b"" | b"." => {}

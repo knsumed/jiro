@@ -8,6 +8,8 @@
 use super::abi::{EDEADLK, EINVAL, ENOLCK, EOVERFLOW};
 
 pub const MAX: usize = 1024;
+/// Most of them the programs of one `by` may have.
+pub const APART_MAX: usize = 256;
 /// The last byte a lock may reach (`l_len` 0: to the end, however far).
 pub const END: u64 = i64::MAX as u64;
 
@@ -36,6 +38,8 @@ pub struct Lock {
     pub write: bool,
     pub start: u64,
     pub last: u64,
+    /// The programs kept apart it counts for (0: those that are not).
+    pub by: u64,
 }
 
 pub struct Locks {
@@ -43,7 +47,7 @@ pub struct Locks {
     n: usize,
 }
 
-const FREE: Lock = Lock { owner: Owner::Nobody, file: 0, write: false, start: 0, last: 0 };
+const FREE: Lock = Lock { owner: Owner::Nobody, file: 0, write: false, start: 0, last: 0, by: 0 };
 
 impl Locks {
     pub const fn new() -> Locks {
@@ -76,7 +80,8 @@ impl Locks {
     pub fn set(&mut self, cut: &Lock, lock: bool, same: impl Fn(u16) -> bool) -> Result<(), i64> {
         // One around all of it becomes two; and there is the new one.
         let around = self.all().iter().any(|l| l.owner == cut.owner && l.start < cut.start && cut.last < l.last && same(l.file));
-        if self.n + lock as usize + around as usize > MAX {
+        let more = lock as usize + around as usize;
+        if self.n + more > MAX || cut.by != 0 && self.all().iter().filter(|l| l.by == cut.by).count() + more > APART_MAX {
             return Err(-ENOLCK);
         }
         let mut new = *cut;
@@ -177,13 +182,28 @@ mod tests {
     const B: Owner = Owner::Process(2);
 
     fn lock(owner: Owner, write: bool, start: u64, last: u64) -> Lock {
-        Lock { owner, file: 0, write, start, last }
+        Lock { owner, file: 0, write, start, last, by: 0 }
     }
 
     fn held(t: &Locks, owner: Owner) -> Vec<(bool, u64, u64)> {
         let mut v: Vec<_> = t.all().iter().filter(|l| l.owner == owner).map(|l| (l.write, l.start, l.last)).collect();
         v.sort_by_key(|l| l.1);
         v
+    }
+
+    #[test]
+    fn programs_kept_apart_leave_locks_to_the_others() {
+        let mut t = Locks::new();
+        let mut apart = 0;
+        while t.set(&Lock { by: 7, ..lock(A, true, apart * 2, apart * 2) }, true, |_| true).is_ok() {
+            apart += 1;
+        }
+        assert_eq!(apart, APART_MAX as u64);
+        // One in the middle would make two of one; giving some back does not.
+        assert_eq!(t.set(&Lock { by: 7, ..lock(A, true, 0, 2) }, false, |_| true), Ok(()));
+        for k in 0..(MAX - APART_MAX) as u64 {
+            assert_eq!(t.set(&lock(B, true, 10_000 + k * 2, 10_000 + k * 2), true, |_| true), Ok(()));
+        }
     }
 
     #[test]

@@ -11,11 +11,13 @@ use super::{files, io, pipe, Lx};
 use crate::process;
 
 const MAX: usize = 32;
+/// Most of them where a program kept apart may make some.
+const APART_MAX: usize = 8;
 
 #[derive(Clone, Copy)]
 struct Fifo {
     path: Path,
-    /// Its pipe, while some end of it is open.
+    /// Its pipe, while some end of it is open (`gen` 0: none is).
     id: u8,
     gen: u16,
 }
@@ -48,10 +50,17 @@ pub fn list(folder: &str, mut f: impl FnMut(&str)) {
     }
 }
 
-pub fn make(path: &Path) -> Result<(), i64> {
+pub fn make(lx: &Lx, path: &Path) -> Result<(), i64> {
     process::files().info(jfs::parent(path.as_str())).map_err(files::errno)?;
-    if named(path.as_str()) {
+    // Those whose folder is gone give their place.
+    for p in all().iter().flatten().map(|f| f.path) {
+        named(p.as_str());
+    }
+    if find(path.as_str()).is_some() {
         return Err(-EEXIST);
+    }
+    if lx.view.is_some_and(|v| all().iter().flatten().filter(|f| v.open(f.path.as_str())).count() >= APART_MAX) {
+        return Err(-ENOSPC);
     }
     *all().iter_mut().find(|f| f.is_none()).ok_or(-ENOSPC)? = Some(Fifo { path: *path, id: 0, gen: 0 });
     Ok(())
@@ -60,6 +69,13 @@ pub fn make(path: &Path) -> Result<(), i64> {
 /// The name of the one whose pipe this is.
 pub fn path_of(id: u8, gen: u16) -> Option<Path> {
     all().iter().flatten().find(|f| f.gen != 0 && (f.id, f.gen) == (id, gen)).map(|f| f.path)
+}
+
+/// This pipe is no more: its numbers may be another's one day.
+pub fn freed(id: u8, gen: u16) {
+    for f in all().iter_mut().flatten().filter(|f| (f.id, f.gen) == (id, gen)) {
+        f.gen = 0;
+    }
 }
 
 /// `unlink`: those who have it open keep it. False: there is none.
