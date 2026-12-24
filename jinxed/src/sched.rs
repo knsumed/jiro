@@ -336,6 +336,16 @@ pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
     }
 }
 
+/// The other threads of the running program are in folder `cwd` now, too.
+pub fn share_cwd(cwd: &jinxed::fs::Path) {
+    let me = current();
+    each_thread(linux_of(me), |slot| {
+        if let Some(s) = slots()[slot].space.as_mut().filter(|_| slot != me) {
+            s.cwd = *cwd;
+        }
+    });
+}
+
 /// How many tasks `group` has, those ended and not waited for too.
 pub fn group_size(group: u32) -> usize {
     table().used().filter(|(_, t)| t.group == group).count()

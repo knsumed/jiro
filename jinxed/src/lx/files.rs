@@ -266,6 +266,9 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: 
                     if acc != O_RDONLY {
                         return Err(-EISDIR);
                     }
+                    if flags & O_PATH == 0 {
+                        super::attrs::may(&p, 4)?;
+                    }
                     Fd::Dir { open: opens::new(&p, flags)? }
                 }
                 Ok(_) => {
@@ -278,7 +281,7 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: 
                     if changes {
                         writable(lx, t)?;
                     }
-                    super::attrs::may(&p, [4, 2, 6, 0][acc as usize])?;
+                    super::attrs::may(&p, if flags & O_PATH != 0 { 0 } else { [4, 2, 6, 0][acc as usize] })?;
                     if flags & O_TRUNC != 0 && acc != O_RDONLY {
                         files().create(ps, &[]).map_err(errno)?;
                         super::shared::resized(&p);
@@ -785,6 +788,7 @@ fn enter(s: &mut Space, lx: &Lx, t: Target) -> Result<i64, i64> {
     match (t, meta(lx, t)?.kind) {
         (Target::Arcane(p), Kind::Dir) => {
             s.cwd = p;
+            sched::share_cwd(&p);
             Ok(0)
         }
         _ => Err(-ENOTDIR),

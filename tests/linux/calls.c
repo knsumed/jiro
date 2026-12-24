@@ -522,6 +522,25 @@ static void packets(void) {
     close(s[0]), close(s[1]);
 }
 
+// A thread sees the folder its program goes to after the thread started.
+static void *looks(void *at) {
+    char c;
+    return (void *)(long)(read(*(int *)at, &c, 1) == 1 && access("inside", F_OK) == 0 && chdir("..") == 0);
+}
+
+static void one_folder(void) {
+    int p[2];
+    pthread_t t;
+    void *seen = 0;
+    OK(pipe(p) == 0 && mkdir("room", 0755) == 0 && pthread_create(&t, 0, looks, p) == 0);
+    OK(chdir("room") == 0 && close(file("inside", "", 0)) == 0 && write(p[1], "x", 1) == 1);
+    OK(pthread_join(t, &seen) == 0 && seen && access("room/inside", F_OK) == 0);
+    // One that may not be read
+    OK(chmod("room", 0300) == 0 && access("room/inside", F_OK) == 0);
+    NO(open("room", O_RDONLY | O_DIRECTORY), EACCES);
+    unlink("room/inside"), rmdir("room"), close(p[0]), close(p[1]);
+}
+
 // `..` is the parent of where a name leads.
 static void up_again(void) {
     struct stat a, b;
@@ -636,7 +655,7 @@ int main(int argc, char **argv) {
     int self = open(argv[0], O_RDONLY | O_CLOEXEC);
     if (!mkdtemp(dir) || chdir(dir)) return printf("calls: no folder (errno %d)\n", errno), 1;
     for (size_t i = 0; i < sizeof buf; i++) buf[i] = 'a' + i * 7 % 26 + (i >> 9) % 4;
-    copies(), places(), names(), locks(), jobs(), memory(), packets(), up_again(), unix_sockets();
+    copies(), places(), names(), locks(), jobs(), memory(), packets(), up_again(), one_folder(), unix_sockets();
     unlink("a");
     chdir("/"), rmdir(dir);
     if (bad) return printf("calls: %d wrong\n", bad), 1;
