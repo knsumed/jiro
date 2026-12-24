@@ -5,6 +5,7 @@
 // /usr write is allowed there and reported).
 #define _GNU_SOURCE
 #include <errno.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <sched.h>
 #include <fcntl.h>
@@ -168,6 +169,36 @@ int main(void) {
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru) != 0) return fail("getrusage");
     if (setpriority(PRIO_PROCESS, 0, 0) != 0) return fail("setpriority");
+
+    // Reads and writes in pieces: what came is not kept waiting, messages
+    // stay whole, and what was written is no error.
+    int vp[2], vs[2];
+    char v1[4], v2[100];
+    struct iovec vin[2] = { { v1, 4 }, { v2, 100 } }, vout[2] = { { "head", 4 }, { "body", 4 } };
+    if (pipe(vp) != 0 || write(vp[1], "four", 4) != 4 || readv(vp[0], vin, 2) != 4) return fail("readv of what is there");
+    if (syscall(SYS_pwritev2, vp[1], vout, 2, -1L, -1L, 2) != 8) return fail("synced writev on a pipe");
+    close(vp[0]), close(vp[1]);
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET, 0, vs) != 0 || writev(vs[0], vout, 2) != 8 || write(vs[0], "next", 4) != 4) return fail("writev of a message");
+    if (readv(vs[1], vin, 2) != 8 || memcmp(v1, "head", 4) != 0 || memcmp(v2, "body", 4) != 0) return fail("readv of a message");
+    if (readv(vs[1], vin, 2) != 4 || memcmp(v1, "next", 4) != 0) return fail("readv of the next message");
+    close(vs[0]), close(vs[1]);
+    int us = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in ua = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t ul = sizeof ua;
+    if (bind(us, (void *)&ua, ul) != 0 || getsockname(us, (void *)&ua, &ul) != 0 || connect(us, (void *)&ua, ul) != 0) return fail("udp to itself");
+    if (writev(us, vout, 2) != 8 || readv(us, vin, 2) != 8 || memcmp(v2, "body", 4) != 0) return fail("a datagram in pieces");
+    close(us);
+    int vf = open("/tmp/pieces", O_CREAT | O_RDWR | O_TRUNC, 0644);
+    if (vf < 0 || write(vf, "0123", 4) != 4) return fail("write pieces");
+    close(vf);
+    vf = open("/tmp/pieces", O_RDONLY);
+    if (syscall(SYS_pwritev2, vf, vout, 2, -1L, -1L, 16) != -1 || errno != EBADF || lseek(vf, 0, SEEK_CUR) != 0) return fail("refused append");
+    struct iovec bad[2] = { { "x", 1 }, { (void *)16, 4 } };
+    close(vf);
+    vf = open("/tmp/pieces", O_RDWR);
+    if (writev(vf, bad, 2) != 1 || syscall(SYS_pwritev2, vf, vout, 2, -1L, -1L, 16) != 8 || lseek(vf, 0, SEEK_CUR) != 12) return fail("append in pieces");
+    close(vf);
+    unlink("/tmp/pieces");
 
     // The Linux tree: libraries stay, /tmp is the program's.
     int f = open("/tmp/more.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);

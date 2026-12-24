@@ -195,7 +195,8 @@ pub fn file_size(path: &str) -> Option<u32> {
 pub fn read_file(path: &str, out: &mut Vec<u8>) -> bool {
     let Some(size) = file_size(path) else { return false };
     let p = Value::of(path.as_bytes());
-    let mut buf = Value::zeroed(size as usize);
+    // One more byte: filled, the file grew meanwhile.
+    let mut buf = Value::zeroed(size as usize + 1);
     let n = unsafe { call(READ_FILE, p.addr(), buf.addr(), 0) };
     if n == FAIL || n > size as u64 {
         return false;

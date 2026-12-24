@@ -42,6 +42,8 @@ struct High {
     /// jinxed's identity map: the frames outside it are its own.
     jinxed: (u64, u64),
     total: u64,
+    /// The end of the last range at the start.
+    top: u64,
 }
 
 impl High {
@@ -79,6 +81,22 @@ impl High {
         Some(self.ranges[i].1)
     }
 
+    /// As `FrameAllocator::gather`: programs gave most of it back page by
+    /// page.
+    fn gather(&mut self, n: u64, map: &mut [u64]) -> bool {
+        if self.top / PAGE > map.len() as u64 * 64 || n > self.free_count() {
+            return false;
+        }
+        while let Some(f) = self.alloc() {
+            map[(f / PAGE / 64) as usize] |= 1 << (f / PAGE % 64);
+        }
+        self.cur = 0;
+        let (mut ranges, mut count) = (self.ranges, 0);
+        runs(map, n, &mut ranges, &mut count, |f| self.free(f));
+        (self.ranges, self.count, self.next) = (ranges, count, ranges[0].0);
+        count > 0
+    }
+
     /// `size` bytes from `alloc_run` go back whole, if they were the last
     /// taken from their range.
     fn free_run(&mut self, at: u64, size: u64) -> bool {
@@ -101,6 +119,31 @@ impl High {
             }
         }
         n
+    }
+}
+
+/// The runs of at least `n` frames of `map` (a bit each, left all 0) go in
+/// `ranges`, `count` of them; the other frames to `free`.
+fn runs(map: &mut [u64], n: u64, ranges: &mut [(u64, u64); MAX_RANGES], count: &mut usize, mut free: impl FnMut(u64)) {
+    let bits = map.len() as u64 * 64;
+    let mut at = 0;
+    while at < bits {
+        if map[(at / 64) as usize] == 0 {
+            at = (at / 64 + 1) * 64;
+            continue;
+        }
+        let start = at;
+        while at < bits && map[(at / 64) as usize] & 1 << (at % 64) != 0 {
+            map[(at / 64) as usize] &= !(1 << (at % 64));
+            at += 1;
+        }
+        if at - start >= n && *count < MAX_RANGES {
+            ranges[*count] = (start * PAGE, at * PAGE);
+            *count += 1;
+        } else {
+            (start..at).for_each(|f| free(f * PAGE));
+        }
+        at += 1;
     }
 }
 
@@ -247,27 +290,10 @@ impl FrameAllocator {
         while let Some(f) = self.alloc() {
             map[(f / PAGE / 64) as usize] |= 1 << (f / PAGE % 64);
         }
-        (self.count, self.cur) = (0, 0);
-        let is_free = |map: &[u64], f: u64| f < bits && map[(f / 64) as usize] & 1 << (f % 64) != 0;
-        let mut at = 0;
-        while at < bits {
-            if map[(at / 64) as usize] == 0 {
-                at = (at / 64 + 1) * 64;
-                continue;
-            }
-            let start = at;
-            while is_free(map, at) {
-                map[(at / 64) as usize] &= !(1 << (at % 64));
-                at += 1;
-            }
-            if at - start >= n && self.count < MAX_RANGES {
-                self.ranges[self.count] = (start * PAGE, at * PAGE);
-                self.count += 1;
-            } else {
-                (start..at).for_each(|f| self.free(f * PAGE));
-            }
-            at += 1;
-        }
+        self.cur = 0;
+        let (mut ranges, mut count) = (self.ranges, 0);
+        runs(map, n, &mut ranges, &mut count, |f| self.free(f));
+        (self.ranges, self.count) = (ranges, count);
         self.next = self.ranges[0].0;
         self.count > 0
     }
@@ -312,6 +338,7 @@ impl FrameAllocator {
             offset,
             jinxed,
             total: high.total,
+            top: high.ranges[..high.count].iter().map(|r| r.1).max().unwrap_or(0),
         });
     }
 
@@ -327,7 +354,9 @@ impl FrameAllocator {
     /// `n` frames in a row that only jinxed's own code reaches (no device):
     /// from high memory if it has them. Reach them with `user_offset`.
     pub fn alloc_big(&mut self, n: u64) -> Option<u64> {
-        let high = n.checked_mul(PAGE).and_then(|size| self.high.as_mut()?.alloc_run(size));
+        let high = n.checked_mul(PAGE).zip(self.high.as_mut()).and_then(|(size, h)| {
+            h.alloc_run(size).or_else(|| gather::with_map(|map| h.gather(n, map)).then(|| h.alloc_run(size))?)
+        });
         high.or_else(|| self.alloc_contiguous(n))
     }
 
@@ -512,6 +541,23 @@ mod tests {
         assert_eq!(fa.alloc_user(), Some(0x1_0000_1000));
         assert_eq!(fa.alloc_user(), Some(0x1_1000_0000));
         assert_eq!(fa.alloc_user(), Some(MIB + 2 * PAGE), "nothing twice");
+    }
+
+    #[test]
+    fn high_pages_programs_gave_back_make_a_run() {
+        let mut fa = FrameAllocator::new(&[r(64 * MIB, 4 * PAGE, USABLE)], 0, u64::MAX);
+        fa.set_high(FrameAllocator::new(&[r(2 * MIB, 8 * PAGE, USABLE)], 0, u64::MAX), 0, (64 * MIB, 128 * MIB));
+        let all: Vec<u64> = (0..8).map(|_| fa.alloc_user().unwrap()).collect();
+        for &f in all.iter().rev().filter(|&&f| f != all[2]) {
+            fa.free(f);
+        }
+        assert_eq!(fa.alloc_big(4), Some(all[4]));
+        assert_eq!(fa.high_counts().0, 3);
+        assert_eq!(fa.alloc_big(4), Some(64 * MIB), "low, when there is no run");
+        let mut left: Vec<u64> = (0..3).map(|_| fa.alloc_user().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, [all[0], all[1], all[3]]);
+        assert_eq!(fa.alloc_user(), None);
     }
 
     #[test]

@@ -667,38 +667,56 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
     if count > 1024 {
         return Err(-EINVAL);
     }
-    // The open file, and which of its table's: `fd` may be another's after a
-    // turn of the program's other threads.
+    // The open file, and which of its table's: `fd` may be another's once a
+    // part had to wait or the program's other threads ran.
     let which = |lx: &mut Lx| lx.fds.get(fd).map(|f| (*f, if let Fd::File { open } = *f { opens::get(open).gen } else { 0 }));
     let first = which(lx).ok_or(-EBADF)?;
+    user(lx, s.root, iov, count * 16, false).ok_or(-EFAULT)?;
+    // Sockets that keep messages apart: all of it is one.
+    let whole = match first.0 {
+        Fd::Sock { .. } if pos.is_none() => super::sock::vector(lx, s.root, fd, iov, count, out)?,
+        Fd::Inet { .. } if pos.is_none() => super::inet::vector(lx, s.root, fd, iov, count, out)?,
+        _ => None,
+    };
+    if let Some(n) = whole {
+        return Ok(n);
+    }
     let (mut total, mut turn) = (0i64, 0);
     for i in 0..count {
         // The others go on between: it may be a GiB in all.
         if turn >= IO_MAX {
             turn = 0;
             sched::yield_now();
-            if !which(lx).is_some_and(|(f, gen)| f.same(&first.0) && gen == first.1) {
+        }
+        if total > 0 {
+            // What came is not kept waiting for more of it.
+            if !which(lx).is_some_and(|(f, gen)| f.same(&first.0) && gen == first.1)
+                || !out && super::io::of(lx, &first.0, 0) & super::io::POLLIN == 0
+            {
                 break;
             }
         }
-        let at = iov.checked_add(i * 16).ok_or(-EFAULT)?;
-        let entry = user(lx, s.root, at, 16, false).ok_or(-EFAULT)?;
-        let base = u64::from_le_bytes(entry[0..8].try_into().unwrap());
-        let len = u64::from_le_bytes(entry[8..16].try_into().unwrap());
-        if len == 0 {
-            continue;
-        }
-        let mut off = pos.map(|a| a + total as u64);
-        if let (true, Fd::File { open }) = (append, first.0) {
-            let end = files().info(opens::get(open).path.as_str()).map_err(errno)?.size as u64;
-            match off {
-                Some(_) => off = Some(end),
-                None => set_pos(lx, fd, end),
+        let mut part = || {
+            let entry = user(lx, s.root, iov + i * 16, 16, false).ok_or(-EFAULT)?;
+            let base = u64::from_le_bytes(entry[0..8].try_into().unwrap());
+            let len = u64::from_le_bytes(entry[8..16].try_into().unwrap());
+            if len == 0 {
+                return Ok((0, 0));
             }
-        }
-        let r = if out { write(lx, s.root, fd, base, len, off) } else { read(s, lx, fd, base, len, off) };
-        match r {
-            Ok(n) => {
+            let mut off = pos.map(|a| a + total as u64);
+            let mut end = None;
+            if let (true, Fd::File { open }) = (append, first.0) {
+                end = Some(files().info(opens::get(open).path.as_str()).map_err(errno)?.size as u64);
+                off = end;
+            }
+            let n = if out { write(lx, s.root, fd, base, len, off)? } else { read(s, lx, fd, base, len, off)? };
+            if let (Some(end), None) = (end, pos) {
+                set_pos(lx, fd, end + n as u64);
+            }
+            Ok((n, len))
+        };
+        match part() {
+            Ok((n, len)) => {
                 (total, turn) = (total + n, turn + n as u64);
                 if (n as u64) < len {
                     break;
@@ -727,8 +745,9 @@ pub fn vector2(s: &mut Space, lx: &mut Lx, a: [u64; 6], out: bool) -> Result<i64
         return Err(-EAGAIN);
     }
     let n = vector(s, lx, fd, a[1], a[2], out, pos, flags & APPEND != 0)?;
-    if out && flags & SYNC != 0 {
-        sync(lx, Some(fd))?;
+    // (All files are synced at once: `fd` may be another's by now.)
+    if out && flags & SYNC != 0 && matches!(f, Fd::File { .. }) {
+        sync(lx, None)?;
     }
     Ok(n)
 }

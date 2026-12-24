@@ -485,9 +485,10 @@ pub fn new_root() -> Option<u64> {
     *Identity.table(directory) = jinxed;
     Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
     Identity.table(pdpt)[0] = directory | PRESENT | WRITABLE | USER;
-    // jinxed's view of high memory (no USER right).
+    // jinxed's view of high memory (no USER right), all of it.
     let half = jinxed::memory::paging::KERNEL_HALF;
-    Identity.table(root)[half] = Identity.table(kernel().root)[half];
+    let all = *Identity.table(kernel().root);
+    Identity.table(root)[half..].copy_from_slice(&all[half..]);
     Some(root)
 }
 

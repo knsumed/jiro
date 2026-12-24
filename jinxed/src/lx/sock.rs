@@ -1098,6 +1098,24 @@ pub fn read(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, 
     r
 }
 
+/// `readv` and `writev` on a socket that keeps messages apart: one message.
+/// None: not such a socket.
+pub fn vector(lx: &mut Lx, root: u64, fd: i64, iov: u64, count: u64, out: bool) -> Result<Option<i64>, i64> {
+    if !is_msgs(lx, fd)? {
+        return Ok(None);
+    }
+    let bufs = Bufs::Iov(iov, count);
+    if bufs.total(lx, root)? == 0 {
+        return Ok(Some(0));
+    }
+    if out {
+        return send_msg(lx, root, fd, bufs, &[], 0, None).map(Some);
+    }
+    let r = recv_msg(lx, root, fd, bufs, 0, None, &mut { Name::EMPTY });
+    super::io::collect_if_needed();
+    r.map(|r| Some(r.0))
+}
+
 pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, i64> {
     if is_msgs(lx, fd)? {
         return send_msg(lx, root, fd, Bufs::One(buf, len), &[], 0, None);

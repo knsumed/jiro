@@ -1114,8 +1114,13 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
         }
         return Ok(total);
     }
-    // One datagram from all the pieces.
     let mut d = [0u8; DGRAM];
+    let n = gather(lx, root, iov, iovlen, &mut d)?;
+    udp_send(id, gen, nonblock || flags & MSG_DONTWAIT != 0, to, &d[..n])
+}
+
+/// One datagram, in `d`, from all the pieces: its size.
+fn gather(lx: &mut Lx, root: u64, iov: u64, iovlen: u64, d: &mut [u8; DGRAM]) -> Result<usize, i64> {
     let mut n = 0usize;
     for i in 0..iovlen {
         let v: [u8; 16] = user(lx, root, iov + i * 16, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
@@ -1126,7 +1131,38 @@ pub fn sendmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
         d[n..n + len as usize].copy_from_slice(user(lx, root, base, len, false).ok_or(-EFAULT)?);
         n += len as usize;
     }
-    udp_send(id, gen, nonblock || flags & MSG_DONTWAIT != 0, to, &d[..n])
+    Ok(n)
+}
+
+/// `d` into the pieces: how much of it had room.
+fn scatter(lx: &mut Lx, root: u64, iov: u64, iovlen: u64, d: &[u8]) -> Result<usize, i64> {
+    let mut at = 0usize;
+    for i in 0..iovlen {
+        if at == d.len() {
+            break;
+        }
+        let v: [u8; 16] = user(lx, root, iov + i * 16, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
+        let (base, len) = (u64_at(&v, 0), u64_at(&v, 8));
+        let n = (len as usize).min(d.len() - at);
+        user(lx, root, base, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&d[at..at + n]);
+        at += n;
+    }
+    Ok(at)
+}
+
+/// `readv` and `writev` on a UDP socket: one datagram. None: TCP.
+pub fn vector(lx: &mut Lx, root: u64, fd: i64, iov: u64, count: u64, out: bool) -> Result<Option<i64>, i64> {
+    let (id, gen, nonblock) = of(lx, fd)?;
+    if get(id, gen)?.tcp {
+        return Ok(None);
+    }
+    let mut d = [0u8; DGRAM];
+    if out {
+        let n = gather(lx, root, iov, count, &mut d)?;
+        return if n == 0 { Ok(Some(0)) } else { udp_send(id, gen, nonblock, None, &d[..n]).map(Some) };
+    }
+    let (whole, _) = udp_recv(id, gen, nonblock, &mut d, 0)?;
+    scatter(lx, root, iov, count, &d[..whole]).map(|n| Some(n as i64))
 }
 
 /// `recvmsg`: into the iovecs (for UDP, one datagram, with who sent it).
@@ -1163,17 +1199,7 @@ pub fn recvmsg(lx: &mut Lx, root: u64, fd: i64, msg: u64, flags: u64) -> Result<
     } else {
         let mut d = [0u8; DGRAM];
         let (whole, from) = udp_recv(id, gen, nonblock, &mut d, flags)?;
-        let mut at = 0usize;
-        for i in 0..iovlen {
-            if at == whole {
-                break;
-            }
-            let v: [u8; 16] = user(lx, root, iov + i * 16, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
-            let (base, len) = (u64_at(&v, 0), u64_at(&v, 8));
-            let n = (len as usize).min(whole - at);
-            user(lx, root, base, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&d[at..at + n]);
-            at += n;
-        }
+        let at = scatter(lx, root, iov, iovlen, &d[..whole])?;
         if at < whole {
             out_flags |= MSG_TRUNC as u32;
         }
