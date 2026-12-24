@@ -2171,6 +2171,37 @@ done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
+# languages: French chosen in settings is seen at once: the window, the menu,
+# the date, the program already open and what jsh says; the commands and the
+# log stay the same, and Linux programs are told. It is there after a restart.
+rm -rf build/lang-root && cp -r build/root build/lang-root
+musl-gcc -O2 -o build/lang-root/arcane/system/programs/lang-musl tests/linux/lang.c
+musl-gcc -O2 -static-pie -o build/lang-root/arcane/system/programs/lang-static tests/linux/lang.c
+rm -f build/lang-disk.img
+jfs/target/release/mkjfs build/lang-disk.img build/lang-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lang-disk.img boot build/arcane.img languages \
+  $(keys "cat nothing" "run lang-musl") pause1 $(mouse 40,780 click 100,430 click pause4 640,200 shot:l-files \
+    302,782 click pause1 240,409 click pause1 shot:l-english 844,245 click pause4 shot:l-french \
+    40,780 click pause1 shot:l-menu 40,780 click pause1 1078,82 click pause1 shot:l-files-fr)
+serial_has languages "cat: not found: nothing"
+serial_has languages "LANG=C.UTF-8 LANGUAGE=-"
+serial_has languages "settings: region"
+same_box l-english l-french 200 240 190 400 not
+same_box l-english l-french 1150 775 120 20 not
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lang-disk.img boot build/arcane.img languages2 \
+  $(keys "cat nothing" "help" "run lang-musl" "run lang-static" "cat /arcane/system/region.txt")
+serial_has languages2 "cat : introuvable : nothing"
+serial_has languages2 "commandes :"
+serial_has languages2 "LANG=fr_FR.UTF-8 LANGUAGE=fr"
+serial_has languages2 "LANG=C.UTF-8 LANGUAGE=fr"
+serial_has languages2 "language french"
+serial_has languages2 "jyu: ready - type help"
+for s in languages languages2; do
+  if grep -q "jinxed panic\|panic:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"
