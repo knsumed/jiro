@@ -244,7 +244,7 @@ static void serve(int port, int n) {
         int c = accept(l, (void *)&peer, &len);
         if (c < 0) fail("accept");
         if (read(c, b, sizeof b) > 0) {
-            int k = snprintf(b, sizeof b, "HTTP/1.0 200 OK\r\n\r\nserved by jiro to %s\n", text(&peer));
+            int k = snprintf(b, sizeof b, "HTTP/1.0 200 OK\r\n\r\nserved by arcane to %s\n", text(&peer));
             if (write(c, b, k) != k) fail("the page");
         }
         shutdown(c, SHUT_WR);

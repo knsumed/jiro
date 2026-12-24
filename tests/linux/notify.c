@@ -1,5 +1,5 @@
 /* Changes in folders told by inotify, and signals read from a descriptor,
- * by a Linux program on jiro (passes on Linux too). MIT. */
+ * by a Linux program on arcane (passes on Linux too). MIT. */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

@@ -1,41 +1,41 @@
-//! The parts of jiro-boot for UEFI that are plain computation, tested on
-//! the host: the memory map kiro gets, the check that the memory kiro
+//! The parts of arcane-boot for UEFI that are plain computation, tested on
+//! the host: the memory map jinxed gets, the check that the memory jinxed
 //! lives in is free, the choice of screen mode, and kumi, the boot menu.
 #![cfg_attr(not(test), no_std)]
 
 pub mod kumi;
 
-/// kiro's boot info: magic, count, then up to `MAX_REGIONS` regions.
+/// jinxed's boot info: magic, count, then up to `MAX_REGIONS` regions.
 pub const BOOT_INFO: u64 = 0x5000;
-pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "JIRO"
+pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "ARCANE"
 pub const MAX_REGIONS: usize = 64;
-/// kiro, loaded and entered here (as by the BIOS stage 2). Its code, data
-/// and zeroed data take [KIRO, KIRO_END) (kiro/linker.ld).
-pub const KIRO: u64 = 0x10_0000;
-pub const KIRO_END: u64 = 0x50_0000;
-/// The largest KIRO.BIN.
-pub const KIRO_MAX: u64 = 3 * 1024 * 1024;
-/// Page tables kiro starts with: PML4, PDPT, PD.
+/// jinxed, loaded and entered here (as by the BIOS stage 2). Its code, data
+/// and zeroed data take [JINXED, JINXED_END) (jinxed/linker.ld).
+pub const JINXED: u64 = 0x10_0000;
+pub const JINXED_END: u64 = 0x50_0000;
+/// The largest JINXED.BIN.
+pub const JINXED_MAX: u64 = 3 * 1024 * 1024;
+/// Page tables jinxed starts with: PML4, PDPT, PD.
 pub const TABLES: u64 = 0x80000;
-/// kiro's first stack: down from here.
+/// jinxed's first stack: down from here.
 pub const STACK_TOP: u64 = 0x80000;
-/// The code that switches to kiro's page tables, and its GDT.
+/// The code that switches to jinxed's page tables, and its GDT.
 pub const TRAMPOLINE: u64 = 0x8000;
 pub const GDT: u64 = 0x8F00;
-/// What kiro needs in low memory: [LOW_START, LOW_END).
+/// What jinxed needs in low memory: [LOW_START, LOW_END).
 pub const LOW_START: u64 = 0x1000;
 pub const LOW_END: u64 = TABLES + 0x3000;
-/// kiro maps only the memory below this (kiro/src/mmio.rs).
+/// jinxed maps only the memory below this (jinxed/src/mmio.rs).
 pub const MAP_LIMIT: u64 = 0x3B00_0000;
-/// Pages the loader keeps for kiro (the jfs image): reserved for kiro.
-pub const JIRO_MEMORY: u32 = 0x8000_0001;
+/// Pages the loader keeps for jinxed (the jfs image): reserved for jinxed.
+pub const ARCANE_MEMORY: u32 = 0x8000_0001;
 
-/// Kinds of region, as in the BIOS (E820) map kiro reads.
+/// Kinds of region, as in the BIOS (E820) map jinxed reads.
 pub const USABLE: u32 = 1;
 pub const RESERVED: u32 = 2;
 pub const ACPI: u32 = 3;
 pub const NVS: u32 = 4;
-/// The jfs image (kiro/src/memory/mod.rs: IMAGE).
+/// The jfs image (jinxed/src/memory/mod.rs: IMAGE).
 pub const IMAGE: u32 = 0x4A;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -56,20 +56,20 @@ pub struct Descriptor {
 }
 
 /// What a UEFI memory type becomes once the firmware is gone: loader and
-/// boot services memory and free memory are kiro's.
+/// boot services memory and free memory are jinxed's.
 pub fn kind_of(uefi: u32) -> u32 {
     match uefi {
         1..=4 | 7 => USABLE,
         9 => ACPI,
         10 => NVS,
-        JIRO_MEMORY => IMAGE,
+        ARCANE_MEMORY => IMAGE,
         _ => RESERVED,
     }
 }
 
-/// The map for kiro: neighbours of one kind merged. If more than
+/// The map for jinxed: neighbours of one kind merged. If more than
 /// `MAX_REGIONS` remain, only the boot image and the usable memory are
-/// kept (kiro uses nothing else), the image first, then as much usable
+/// kept (jinxed uses nothing else), the image first, then as much usable
 /// memory as fits.
 pub fn regions(map: &[Descriptor], out: &mut [Region; MAX_REGIONS]) -> usize {
     let (n, overflow) = merge(map, out, 0, |_| true);
@@ -113,11 +113,11 @@ fn merge(map: &[Descriptor], out: &mut [Region; MAX_REGIONS], mut n: usize, keep
     (n, false)
 }
 
-/// True if [LOW_START, LOW_END) and [KIRO, KIRO_END) are all memory kiro
+/// True if [LOW_START, LOW_END) and [JINXED, JINXED_END) are all memory jinxed
 /// may use, and none of it is in `taken` (start, length): the loader's own
 /// code, stack and buffers.
-pub fn kiro_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
-    free(map, taken, LOW_START, LOW_END) && free(map, taken, KIRO, KIRO_END)
+pub fn jinxed_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
+    free(map, taken, LOW_START, LOW_END) && free(map, taken, JINXED, JINXED_END)
 }
 
 fn free(map: &[Descriptor], taken: &[(u64, u64)], start: u64, end: u64) -> bool {
@@ -148,7 +148,7 @@ const fn usable(m: &Mode) -> bool {
 }
 
 /// The mode to use: the one the firmware chose (usually the screen's own
-/// size) if kiro can draw on it, else the largest usable one up to
+/// size) if jinxed can draw on it, else the largest usable one up to
 /// 3840x2400, else the largest usable one.
 pub fn pick_mode(modes: &[Mode], current: usize) -> Option<usize> {
     if modes.get(current).is_some_and(usable) {
@@ -160,7 +160,7 @@ pub fn pick_mode(modes: &[Mode], current: usize) -> Option<usize> {
     ok().filter(fits).max_by_key(area).or_else(|| ok().min_by_key(area))
 }
 
-/// kiro's first page tables, for `TABLES`: the first 1 GiB identity-mapped
+/// jinxed's first page tables, for `TABLES`: the first 1 GiB identity-mapped
 /// with 2 MiB pages, as the BIOS stage 2 makes them. 3 pages of u64.
 pub fn page_tables(t: &mut [u64; 3 * 512]) {
     t.fill(0);
@@ -171,7 +171,7 @@ pub fn page_tables(t: &mut [u64; 3 * 512]) {
     }
 }
 
-/// The GDT kiro starts with: null, 64-bit code (0x08), data (0x10).
+/// The GDT jinxed starts with: null, 64-bit code (0x08), data (0x10).
 pub const GDT_ENTRIES: [u64; 3] = [0, 0x00AF_9A00_0000_FFFF, 0x00CF_9200_0000_FFFF];
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-/* A Linux program on jiro: its arguments, environment and exit code. MIT. */
+/* A Linux program on arcane: its arguments, environment and exit code. MIT. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>

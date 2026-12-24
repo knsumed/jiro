@@ -1,0 +1,5 @@
+Welcome to arcane 0.1.
+You are in jsh, the arcane shell, inside the jyu terminal.
+Try: ls, cat notes.txt, cd /arcane/system, where, run hello, help.
+Your files are kept on the disk: write, add, make, move, delete.
+Tab completes commands and paths; Up and Down recall commands.

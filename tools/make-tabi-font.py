@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Renders DejaVu Sans Mono at 13 px into 8x16 cells for tabi, the web
 browser: tabi/assets/font.a8, an 8-bit coverage mask 8 wide and 16*N high
-(two u16 little-endian, width and height, then the bytes), as kiro's font.
+(two u16 little-endian, width and height, then the bytes), as jinxed's font.
 
 Glyph k is rows 16k..16k+15, in this order:
   0..94     ' '..'~'                    (ASCII)

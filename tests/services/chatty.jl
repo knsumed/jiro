@@ -1,4 +1,4 @@
-// Writes about 42 KiB, more than a log holds: kiro must move the log to
+// Writes about 42 KiB, more than a log holds: jinxed must move the log to
 // chatty.old.txt and start a new one.
 fn main() {
     let mut i: int = 0;

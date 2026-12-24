@@ -15,7 +15,7 @@ names say what they do:
 
 The machines answer pings, HTTP on port 80 ("hello over ipv6 from ADDR";
 /big: 300 KB), and on port 9 tell how much they were sent. The first
-address jiro tries is taken. A datagram "tcp PORT" or "udp PORT" to port 7
+address arcane tries is taken. A datagram "tcp PORT" or "udp PORT" to port 7
 of the router makes it call that port of the sender. All that it sees is
 checked (checksums, hop limits), and said in LOG.
 """
@@ -30,7 +30,7 @@ sock.bind(("127.0.0.1", ours))
 
 IP = ipaddress.ip_address
 RMAC = bytes.fromhex("525600000002")
-R6, DNS6, R4, JIRO4 = IP("fe80::2"), IP("2001:db8:6::53"), IP("10.9.0.2"), IP("10.9.0.15")
+R6, DNS6, R4, ARCANE4 = IP("fe80::2"), IP("2001:db8:6::53"), IP("10.9.0.2"), IP("10.9.0.15")
 LINK = ipaddress.ip_network("2001:db8:6::/64")
 LIVE, DEAD, REFUSES, SMALL = (IP("2001:db8:77::" + x) for x in ("80", "dead", "81", "1300"))
 LIVE4 = IP("203.0.113.80")
@@ -39,7 +39,7 @@ NAMES = {"both.test": (LIVE4, LIVE), "v4.test": (LIVE4, None), "v6.test": (None,
 OURS = {R6, DNS6, R4, LIVE, REFUSES, SMALL, LIVE4}
 FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
 
-mac = b"\xff" * 6  # jiro's
+mac = b"\xff" * 6  # arcane's
 said = set()
 
 
@@ -145,7 +145,7 @@ def dhcp(m):
         return
     options = bytes([53, 1, 2 if kind == 1 else 5, 54, 4]) + R4.packed + bytes([51, 4, 0, 0, 14, 16, 1, 4, 255, 255, 255, 0, 3, 4]) + R4.packed
     options += bytes([6, 4]) + R4.packed + b"\xff"
-    reply = b"\x02" + m[1:4] + m[4:8] + bytes(8) + JIRO4.packed + bytes(8) + m[28:44] + bytes(192) + m[236:240] + options
+    reply = b"\x02" + m[1:4] + m[4:8] + bytes(8) + ARCANE4.packed + bytes(8) + m[28:44] + bytes(192) + m[236:240] + options
     udp(R4, 67, IP("255.255.255.255"), 68, reply)
 
 
@@ -180,7 +180,7 @@ class Conn:
 
     def input(self, seq, ack, flags, window, data, mss):
         if flags & RST:
-            say("tcp: reset by jiro", self.peer[1], "unlooked for" if self.client is None else "")
+            say("tcp: reset by arcane", self.peer[1], "unlooked for" if self.client is None else "")
             return True
         if flags & SYN:
             self.rcv, self.mss = seq + 1, min(mss or 536, 1440 if self.own[0].version == 6 else 1460)
@@ -212,7 +212,7 @@ class Conn:
         kind = "ipv%d" % self.own[0].version
         if self.client is not None:
             if end:
-                say("called jiro over", kind + ":", self.got.decode())
+                say("called arcane over", kind + ":", self.got.decode())
                 self.fin = True
         elif self.own[1] == 9 and end:
             self.out, self.fin = b"%d bytes, sum %d" % (len(self.got), sum(self.got)), True
@@ -272,14 +272,14 @@ def ip_in(src, dst, proto, hops, data, whole):
         elif dport == 7:
             what, port = body.decode().split()
             me = LIVE if src.version == 6 else LIVE4
-            say("jiro says", what, "over ipv%d" % src.version)
+            say("arcane says", what, "over ipv%d" % src.version)
             if what == "tcp":
                 own = (me, 40000 + len(conns))
                 conns[own + (src, int(port))] = Conn(own, (src, int(port)), b"hello from the network\n")
             else:
                 udp(me, 4000, src, int(port), b"datagram from the network")
         elif dport == 4000:
-            say("jiro answers a datagram over ipv%d:" % src.version, body.decode())
+            say("arcane answers a datagram over ipv%d:" % src.version, body.decode())
 
 
 next_advert = time.time() + 5

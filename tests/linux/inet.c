@@ -1,4 +1,4 @@
-// IPv4 for Linux programs on kiro's network stack: names (/etc/hosts,
+// IPv4 for Linux programs on jinxed's network stack: names (/etc/hosts,
 // /etc/resolv.conf, DNS through getaddrinfo), a non-blocking TCP connect
 // to a web server on the host and its reply through poll and epoll, a
 // refused connection, UDP to an echo server on the host, 127.0.0.1 (UDP
@@ -48,19 +48,19 @@ static const char *text(struct sockaddr_in *a) {
 // Names: /etc/hosts, /etc/resolv.conf, and DNS if NAME is given.
 static void names(const char *name) {
     struct addrinfo hints = {.ai_family = AF_INET, .ai_socktype = SOCK_STREAM}, *r;
-    int e = getaddrinfo("jiro", "80", &hints, &r);
+    int e = getaddrinfo("arcane", "80", &hints, &r);
     if (e) {
-        printf("inet: getaddrinfo jiro: %s\n", gai_strerror(e));
+        printf("inet: getaddrinfo arcane: %s\n", gai_strerror(e));
         exit(1);
     }
-    if (strcmp(text((struct sockaddr_in *)r->ai_addr), "127.0.0.1")) fail("jiro is 127.0.0.1 in /etc/hosts");
+    if (strcmp(text((struct sockaddr_in *)r->ai_addr), "127.0.0.1")) fail("arcane is 127.0.0.1 in /etc/hosts");
     freeaddrinfo(r);
     // AI_ADDRCONFIG: musl tries a UDP socket of each family, connected to
     // its loopback address.
     struct addrinfo cfg = {.ai_flags = AI_ADDRCONFIG, .ai_socktype = SOCK_STREAM};
-    e = getaddrinfo("jiro", "80", &cfg, &r);
+    e = getaddrinfo("arcane", "80", &cfg, &r);
     if (e) {
-        printf("inet: getaddrinfo jiro with AI_ADDRCONFIG: %s\n", gai_strerror(e));
+        printf("inet: getaddrinfo arcane with AI_ADDRCONFIG: %s\n", gai_strerror(e));
         exit(1);
     }
     if (r->ai_family != AF_INET || r->ai_next) fail("AI_ADDRCONFIG gives one IPv4 address");

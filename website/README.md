@@ -1,6 +1,6 @@
-# jiro website
+# arcane website
 
-A one-page static site for jiro, in the look of the OS itself (colours, font,
+A one-page static site for arcane, in the look of the OS itself (colours, font,
 1-px borders, `>label` headings and the wallpaper of `docs/mockups/desktop.html`).
 
 Open `index.html` in a browser; nothing to build. Any static host works

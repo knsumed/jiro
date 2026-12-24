@@ -155,9 +155,9 @@ mod tests {
 
     #[test]
     fn a_chosen_name_gives_way_to_what_is_typed() {
-        let mut f = Field::renaming("/jiro/home/a.b.txt", false);
+        let mut f = Field::renaming("/arcane/home/a.b.txt", false);
         assert!(f.key('é' as u32) && f.key('t' as u32));
-        assert_eq!(f.text, "/jiro/home/ét.txt");
+        assert_eq!(f.text, "/arcane/home/ét.txt");
         let mut f = Field::renaming("v1.2", true);
         assert!(f.key(key::BACKSPACE) && f.text.is_empty());
         let mut f = Field::renaming("v1.2", false);
@@ -178,7 +178,7 @@ mod tests {
         f.click(500, r);
         assert_eq!(f.cursor, 16);
         let mut px = [0u32; 100 * 24];
-        f.draw(&mut Canvas::new(&mut px, 100, 24), r, true, 0xd0778a);
-        assert_eq!(px[0], 0xd0778a);
+        f.draw(&mut Canvas::new(&mut px, 100, 24), r, true, 0x48b4dc);
+        assert_eq!(px[0], 0x48b4dc);
     }
 }
