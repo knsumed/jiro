@@ -509,7 +509,7 @@ mod tests {
         let image = &jx[jx::HEADER_SIZE..];
         assert_eq!(image.len(), h.image_size as usize);
         assert_eq!(image[0], 0xE8, "entry starts with `call main`");
-        let mut text = 11u64.to_le_bytes().to_vec();
+        let mut text = 13u64.to_le_bytes().to_vec();
         text.extend_from_slice(b"Hello arcane\n");
         let at = image.windows(text.len()).position(|w| w == text).expect("text in data");
         assert_eq!(at % 8, 0);

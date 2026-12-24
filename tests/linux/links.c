@@ -22,7 +22,7 @@ int main(void) {
     struct stat st;
     mkdir("/tmp/lk", 0755);
     int fd = open("/tmp/lk/real.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    CHECK(fd >= 0 && write(fd, "arcane", 4) == 4, "write the file");
+    CHECK(fd >= 0 && write(fd, "arcane", 6) == 6, "write the file");
     close(fd);
     mkdir("/tmp/lk/dir", 0755);
 
@@ -34,15 +34,15 @@ int main(void) {
     CHECK(readlink("/tmp/lk/a", buf, sizeof buf) == 8 && memcmp(buf, "real.txt", 8) == 0, "readlink");
     CHECK(readlink("/tmp/lk/real.txt", buf, sizeof buf) == -1 && errno == EINVAL, "readlink of a file");
     CHECK(lstat("/tmp/lk/a", &st) == 0 && S_ISLNK(st.st_mode) && st.st_size == 8, "lstat sees the link");
-    CHECK(stat("/tmp/lk/a", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 4, "stat sees the file");
+    CHECK(stat("/tmp/lk/a", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 6, "stat sees the file");
     CHECK(fstatat(AT_FDCWD, "/tmp/lk/a", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode), "fstatat nofollow");
     memset(buf, 0, sizeof buf);
-    CHECK(read_all("/tmp/lk/a", buf, sizeof buf) == 4 && strcmp(buf, "arcane") == 0, "read through the link");
+    CHECK(read_all("/tmp/lk/a", buf, sizeof buf) == 6 && strcmp(buf, "arcane") == 0, "read through the link");
     memset(buf, 0, sizeof buf);
-    CHECK(read_all("/tmp/lk2/dir/up", buf, sizeof buf) == 4 && strcmp(buf, "arcane") == 0, "read through two links");
+    CHECK(read_all("/tmp/lk2/dir/up", buf, sizeof buf) == 6 && strcmp(buf, "arcane") == 0, "read through two links");
     CHECK(chdir("/tmp/lk2/dir") == 0, "chdir through a link");
     memset(buf, 0, sizeof buf);
-    CHECK(read_all("up", buf, sizeof buf) == 4, "relative path from there");
+    CHECK(read_all("up", buf, sizeof buf) == 6, "relative path from there");
     CHECK(chdir("/") == 0, "chdir back");
     CHECK(open("/tmp/lk/a", O_RDONLY | O_NOFOLLOW) == -1 && errno == ELOOP, "O_NOFOLLOW");
     CHECK(open("/tmp/lk/a", O_WRONLY | O_CREAT | O_EXCL, 0644) == -1 && errno == EEXIST, "O_EXCL on a link");
@@ -56,7 +56,7 @@ int main(void) {
     CHECK(rename("/tmp/lk/a", "/tmp/lk/b") == 0, "rename a link");
     CHECK(readlink("/tmp/lk/b", buf, sizeof buf) == 8, "renamed link still a link");
     CHECK(unlink("/tmp/lk/b") == 0, "unlink a link");
-    CHECK(stat("/tmp/lk/real.txt", &st) == 0 && st.st_size == 4, "the file stays");
+    CHECK(stat("/tmp/lk/real.txt", &st) == 0 && st.st_size == 6, "the file stays");
 
     struct utsname u;
     if (uname(&u) == 0 && strstr(u.release, "arcane")) {
