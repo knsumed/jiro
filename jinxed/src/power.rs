@@ -10,7 +10,7 @@ use jinxed::acpi::aml::{self, Machine};
 use jinxed::acpi::devices::{Devices, Event, State};
 use jinxed::acpi::{self, Power, Reset};
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::{MemRegion, PAGE, USABLE};
+use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
 use crate::arch::{self, inb, inl, inw, irq, outb, outl, outw};
 use crate::{disk, mmio, process, rtc, sched, serial, ui};
@@ -67,7 +67,7 @@ fn is_ours(port: u16) -> bool {
 
 impl aml::Host for Hardware {
     fn memory(&mut self, at: u64, size: usize, write: Option<u64>) -> Option<u64> {
-        let end = at.checked_add(size as u64)?;
+        at.checked_add(size as u64)?;
         let Some(v) = write else {
             return mmio::peek(process::frames(), at, size as u64, |b| {
                 // SAFETY: `b` is `size` bytes long. Volatile and in one
@@ -82,8 +82,7 @@ impl aml::Host for Hardware {
                 }
             });
         };
-        let ram = unsafe { *addr_of_mut!(RAM) };
-        if ram.iter().any(|r| r.kind == USABLE && at < r.base.saturating_add(r.len) && r.base < end) {
+        if overlaps_ram(unsafe { *addr_of_mut!(RAM) }, at, size as u64) {
             return None;
         }
         // SAFETY: `size` bytes mapped just now, none of them jinxed's.
@@ -120,12 +119,19 @@ impl aml::Host for Hardware {
     }
 
     fn delay(&mut self, us: u32) {
-        for i in 1..=us {
-            // SAFETY: as in `delay_ms`.
-            unsafe { outb(0x80, 0) };
-            if i % 1000 == 0 {
-                irq::window();
+        // Of all calls together: a wait for the controller is many short ones.
+        static mut CLOSED: u32 = 0;
+        for _ in 0..us {
+            // SAFETY: as in `delay_ms`; jinxed runs one thing at a time.
+            unsafe {
+                outb(0x80, 0);
+                CLOSED += 1;
+                if CLOSED < 1000 {
+                    continue;
+                }
+                CLOSED = 0;
             }
+            irq::window();
         }
     }
 
@@ -135,13 +141,13 @@ impl aml::Host for Hardware {
         sched::now_ms() * 10_000
     }
 
-    fn lock(&mut self, take: bool) {
-        use core::sync::atomic::{AtomicU32, Ordering::AcqRel};
+    fn lock(&mut self, take: bool) -> bool {
+        use core::sync::atomic::{AtomicU32, Ordering::AcqRel, Ordering::Acquire};
         const PENDING: u32 = 1;
         const OWNED: u32 = 2;
         let at = unsafe { *addr_of_mut!(GLOBAL_LOCK) };
         if at == 0 {
-            return;
+            return true;
         }
         // SAFETY: the FACS, 4-aligned and mapped for good in `start`; the
         // firmware changes it with locked operations too.
@@ -153,17 +159,19 @@ impl aml::Host for Hardware {
                 // The firmware waits: GBL_RLS tells it.
                 unsafe { outw(p.pm1a, inw(p.pm1a) | 1 << 2) };
             }
-            return;
+            return true;
         }
-        // 100 ms, then without it: a firmware that forgot it holds no one.
+        // 100 ms, then the firmware keeps it.
         for _ in 0..10_000 {
-            let was = word.fetch_or(PENDING, AcqRel);
-            if was & OWNED == 0 {
-                word.store(was & !PENDING | OWNED, core::sync::atomic::Ordering::Release);
-                return;
+            // Both bits in one go, as ACPI asks: the firmware may take it
+            // between two. Owned already: jinxed waits for it.
+            let next = |was| Some(if was & OWNED == 0 { was & !PENDING | OWNED } else { was | PENDING });
+            if word.fetch_update(AcqRel, Acquire, next).is_ok_and(|was| was & OWNED == 0) {
+                return true;
             }
             self.delay(10);
         }
+        false
     }
 }
 

@@ -17,6 +17,8 @@ struct Controller {
     slow: u32,
     wait: u32,
     dead: bool,
+    /// It takes what it is sent, has an event, and gives nothing.
+    mute: bool,
 }
 
 /// The machine `laptop.asl` is the table of.
@@ -30,20 +32,21 @@ struct Laptop {
     sio_at: u8,
     sio: [u8; 256],
     banks: [[u8; 2]; 4],
-    locks: i32,
+    /// Time it made jinxed wait, in µs.
+    held: u64,
 }
 
 impl Laptop {
     fn new() -> Laptop {
         let mut l = Laptop {
             bare: Bare::new(),
-            ec: Controller { ram: [[0; 256]; 2], command: 0, at: None, out: None, events: vec![], slow: 0, wait: 0, dead: false },
+            ec: Controller { ram: [[0; 256]; 2], command: 0, at: None, out: None, events: vec![], slow: 0, wait: 0, dead: false, mute: false },
             pci_at: 0,
             pci: [[0; 256]; 3],
             sio_at: 0,
             sio: [0; 256],
             banks: [[0xFF; 2]; 4],
-            locks: 0,
+            held: 0,
         };
         l.pci[0][0x0E] = 0x81;
         l.pci[0][0x19] = 3;
@@ -70,6 +73,9 @@ impl Laptop {
         let e = &mut self.ec;
         if e.dead {
             return 2;
+        }
+        if e.mute {
+            return 0x20;
         }
         let bank = e.ram[0][0x10] as usize & 1;
         match (data, write) {
@@ -101,12 +107,16 @@ impl Laptop {
         }
     }
 
+    /// As jinxed's main loop: no sooner than `next` says, which is later than
+    /// now, or nothing else would run.
     fn poll(&mut self, d: &mut Devices, ms: u64) -> Vec<Event> {
         let mut told = vec![];
         let end = self.bare.us / 1000 + ms;
         while self.bare.us / 1000 <= end {
-            told.extend(d.poll(self.bare.us / 1000, self));
-            self.bare.us += 1000;
+            let now = self.bare.us / 1000;
+            told.extend(d.poll(now, self));
+            assert!(d.next() > now);
+            self.bare.us = self.bare.us.max(d.next() * 1000);
         }
         told
     }
@@ -169,14 +179,14 @@ impl Host for Laptop {
         })
     }
     fn delay(&mut self, us: u32) {
+        self.held += us as u64;
         self.bare.delay(us);
     }
     fn ticks(&mut self) -> u64 {
         self.bare.ticks()
     }
-    fn lock(&mut self, take: bool) {
-        self.locks += if take { 1 } else { -1 };
-        assert!((0..=1).contains(&self.locks));
+    fn lock(&mut self, take: bool) -> bool {
+        self.bare.lock(take)
     }
 }
 
@@ -222,7 +232,7 @@ fn a_laptop_starts_as_its_table_says() {
     d.machine.call(toggle, &[], &mut l).unwrap();
     assert_eq!(l.pci[2][0x62], 0);
     // The lid switch is lifted only by its own bit.
-    assert_eq!(l.locks, 0);
+    assert_eq!(l.bare.locks, 0);
     // Through an index: only the bits named change.
     l.sio[0x30] = 0xFF;
     l.sio[0x60..0x62].copy_from_slice(&[0x03, 0xF8]);
@@ -270,7 +280,7 @@ fn both_batteries_the_mains_and_the_heat() {
     l.ec.ram[0][4] = 95;
     l.poll(&mut d, READ_MS + 1000);
     assert_eq!(d.state().temperature, Some(950));
-    assert_eq!(l.locks, 0);
+    assert_eq!(l.bare.locks, 0);
 }
 
 #[test]
@@ -304,6 +314,9 @@ fn buttons_and_the_lid() {
     l.bare.ports[PM1 as usize + 1] = 1;
     assert_eq!(l.poll(&mut d, 500), [Event::PowerButton]);
     assert_eq!(l.bare.ports[PM1 as usize + 1], 0);
+    // Both tell the same press: it is one.
+    l.ec.events = vec![0x54];
+    assert_eq!(l.poll(&mut d, 600), []);
     l.ec.events = vec![0x54];
     assert_eq!(l.poll(&mut d, 500), [Event::PowerButton]);
     // The lid, by a general event whose method clears nothing itself.
@@ -346,6 +359,58 @@ fn a_controller_that_does_not_answer() {
     l.ec.ram[0][4] = 60;
     l.poll(&mut d, READ_MS + 5000);
     assert_eq!(d.state().temperature, Some(600));
+    // Nor one whose method does not even sleep; the lid is still seen.
+    l.ec.events = vec![0x99, 0x2A].repeat(50_000);
+    l.ec.ram[0][4] = 70;
+    l.ec.ram[0][0] ^= 1;
+    l.bare.ports[GPE as usize + 3] = 0x20;
+    assert_eq!(l.poll(&mut d, READ_MS + 5000), [Event::Lid { open: false }]);
+    assert_eq!(d.state().temperature, Some(700));
+}
+
+#[test]
+fn a_controller_that_takes_commands_and_gives_nothing() {
+    let mut l = Laptop::new();
+    let mut d = started(&mut l);
+    l.poll(&mut d, 1000);
+    l.ec.mute = true;
+    let held = l.held;
+    l.poll(&mut d, 60_000);
+    assert!(l.held - held < 600_000, "it is left alone soon: {} µs", l.held - held);
+    // It is asked now and then, and may come back.
+    l.ec.mute = false;
+    l.poll(&mut d, READ_MS + 1000);
+    assert_eq!((d.state().battery().unwrap().percent(), d.state().lid_open), (Some(85), Some(true)));
+}
+
+#[test]
+fn what_is_not_answered_is_asked_again() {
+    // The very first `_STA` fails.
+    let mut l = Laptop::new();
+    let mut d = started(&mut l);
+    l.ec.dead = true;
+    d.poll(l.bare.us / 1000, &mut l);
+    l.ec.dead = false;
+    l.poll(&mut d, READ_MS + 1000);
+    assert_eq!(d.state().batteries[0].percent(), Some(80));
+    // Then every one of the lid, `_STA`, `_BIF` and `_BIX`: what was known stays.
+    let before = *d.state();
+    for bit in [HERE, INFO, HERE + 1, INFO + 1, LID] {
+        d.took(bit, Val::None, &mut l);
+    }
+    assert_eq!(*d.state(), before);
+    assert!(d.old[0], "the other method is next");
+    l.poll(&mut d, READ_MS + 1000);
+    assert_eq!(*d.state(), before);
+    // Numbers not known yet when asked first.
+    let mut l = Laptop::new();
+    l.battery(0, [0; 8], b"");
+    let mut d = started(&mut l);
+    l.poll(&mut d, 1000);
+    assert_eq!(d.state().batteries[0].percent(), None);
+    l.battery(0, [5200, 5000, 11100, 0, 2, 1500, 4000, 12000], b"");
+    l.poll(&mut d, READ_MS + 1000);
+    assert_eq!(d.state().batteries[0].percent(), Some(80));
 }
 
 #[test]
@@ -361,6 +426,13 @@ fn numbers_that_mean_nothing() {
     s.batteries[0] = Battery { here: true, left: UNKNOWN, ..Battery::default() };
     let all = s.battery().unwrap();
     assert_eq!((all.percent(), all.rate), (Some(50), u32::MAX));
+    // One that does not say what it still holds beside one that does.
+    let a = Battery { here: true, design: 5000, left: 500, ..Battery::default() };
+    let known = Battery { full: 5000, ..a };
+    for (one, two) in [(a, known), (known, a)] {
+        let s = State { batteries: [one, two, Battery::default()], ..State::default() };
+        assert_eq!(s.battery().unwrap().percent(), Some(10));
+    }
     assert_eq!(two_ports(&[0x47, 1, 0x62, 0, 0x62, 0, 1, 1, 0x47, 1, 0x66, 0, 0x66, 0, 1, 1, 0x79, 0]), Some((0x62, 0x66)));
     assert_eq!(two_ports(&[0x86, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x4B, 0x62, 0, 1, 0x4B, 0x66, 0, 1]), Some((0x62, 0x66)));
     for bad in [&b""[..], &[0x47], &[0x79, 0, 0x47, 0, 0, 0, 0, 0], &[0xFF, 0xFF, 0xFF], &[0x00; 9]] {

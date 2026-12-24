@@ -7,11 +7,15 @@ pub struct Bare {
     pub memory: Vec<u8>,
     pub ports: Vec<u8>,
     pub us: u64,
+    /// Accesses to memory; who has the lock shared with the firmware.
+    pub count: u32,
+    pub firmware: bool,
+    pub locks: i32,
 }
 
 impl Bare {
     pub fn new() -> Bare {
-        Bare { memory: vec![0; 0x1_0000], ports: vec![0; 0x1_0000], us: 0 }
+        Bare { memory: vec![0; 0x1_0000], ports: vec![0; 0x1_0000], us: 0, count: 0, firmware: false, locks: 0 }
     }
 }
 
@@ -27,6 +31,7 @@ fn piece(m: &mut [u8], at: usize, size: usize, write: Option<u64>) -> Option<u64
 
 impl Host for Bare {
     fn memory(&mut self, at: u64, size: usize, write: Option<u64>) -> Option<u64> {
+        self.count += 1;
         piece(&mut self.memory, usize::try_from(at).ok()?, size, write)
     }
     fn port(&mut self, at: u16, size: usize, write: Option<u32>) -> Option<u32> {
@@ -38,7 +43,15 @@ impl Host for Bare {
     fn ticks(&mut self) -> u64 {
         self.us * 10
     }
-    fn lock(&mut self, _: bool) {}
+    fn lock(&mut self, take: bool) -> bool {
+        if self.firmware {
+            assert!(take, "it is not jinxed's to give back");
+            return false;
+        }
+        self.locks += if take { 1 } else { -1 };
+        assert!((0..=1).contains(&self.locks));
+        true
+    }
 }
 
 pub fn arena(code: usize) -> &'static mut [u64] {
@@ -156,6 +169,34 @@ fn code_without_end_is_stopped() {
     assert!(!m.add(&[0; 35]) && !m.add(&[0; 47]) && m.add(&[0; 46]));
     assert!(Machine::new(&mut [0; 100], 10).is_none());
     assert!(Machine::new(&mut [], CODE_MAX + 1).is_none());
+}
+
+#[test]
+fn one_write_of_a_field_makes_so_many_accesses() {
+    let mut h = Bare::new();
+    let mut m = loaded(&[include_bytes!("../fixtures/index.aml")], &mut h);
+    assert!(m.skipped == 1 && m.find("MORE").is_none());
+    let mut count = |name: &str| {
+        h.count = 0;
+        let node = m.find(name).unwrap();
+        (m.call(node, &[], &mut h), h.count)
+    };
+    assert_eq!(count("WLNG"), (Ok(Val::Int(1)), 65535));
+    let (r, n) = count("WMNY");
+    assert!(r == Err(Error::Bounds) && n <= 1 << 17, "{r:?} {n}");
+}
+
+#[test]
+fn a_lock_the_firmware_keeps() {
+    let mut h = Bare::new();
+    let mut m = loaded(&[include_bytes!("../fixtures/index.aml")], &mut h);
+    let (field, acquire) = (m.find("WLCK").unwrap(), m.find("ACQU").unwrap());
+    h.firmware = true;
+    assert_eq!(m.call(field, &[], &mut h), Err(Error::Region));
+    assert_eq!((h.memory[0], m.call(acquire, &[], &mut h)), (0, Ok(Val::Int(7))));
+    h.firmware = false;
+    assert_eq!(m.call(field, &[], &mut h), Ok(Val::Int(1)));
+    assert_eq!((h.memory[0], m.call(acquire, &[], &mut h), h.locks), (5, Ok(Val::Int(1)), 0));
 }
 
 #[test]

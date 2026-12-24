@@ -381,10 +381,10 @@ impl Machine<'_> {
             // One call runs at a time: a mutex is always free, but for the
             // one the firmware takes too.
             0x5B23 | 0x5B27 => {
-                if Some(self.node_of(a(self, 0))?) == self.names.child(ROOT, b"_GL_") {
-                    self.global_lock(op == 0x5B23, h);
-                }
-                Val::Int(0)
+                let shared = Some(self.node_of(a(self, 0))?) == self.names.child(ROOT, b"_GL_");
+                // What `Acquire` gives: true if the wait was in vain.
+                let late = shared && !self.global_lock(op == 0x5B23, h);
+                self.truth(late)
             }
             0x5B24 | 0x5B25 | 0x5B26 => {
                 let node = self.node_of(a(self, 0))?;
@@ -608,12 +608,14 @@ impl Machine<'_> {
         Ok(Val::Int(self.mask))
     }
 
-    /// The lock the firmware takes too, once for all who want it.
-    pub(super) fn global_lock(&mut self, take: bool, h: &mut impl Host) {
-        let before = self.locked;
-        self.locked = if take { before.saturating_add(1) } else { before.saturating_sub(1) };
-        if (before == 0) != (self.locked == 0) {
-            h.lock(take);
+    /// The lock the firmware takes too, once for all who want it. False if
+    /// it did not come: then there is nothing to give back.
+    pub(super) fn global_lock(&mut self, take: bool, h: &mut impl Host) -> bool {
+        let after = if take { self.locked.saturating_add(1) } else { self.locked.saturating_sub(1) };
+        if (self.locked == 0) != (after == 0) && !h.lock(take) {
+            return false;
         }
+        self.locked = after;
+        true
     }
 }

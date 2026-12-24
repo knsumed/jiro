@@ -21,8 +21,12 @@ const LOOK_MS: u64 = 200;
 const READ_MS: u64 = 15_000;
 /// Time the devices may take at boot in all, in units of 100 ns: 4 s.
 const BOOT_TIME: u64 = 40_000_000;
-/// The same event again and again, with no pause: it is broken.
+/// The same event again and again, with no pause: it is broken. As many of
+/// the controller's, and it waits for the next look like all the rest.
 const STORM: u32 = 50;
+/// A power button press the machine tells twice (in the chipset and by a
+/// method, or as it goes down and up) is one, for so many ms.
+const PRESS_MS: u64 = 1000;
 
 pub const BATTERIES: usize = 3;
 const ZONES: usize = 6;
@@ -94,9 +98,14 @@ pub struct Battery {
 }
 
 impl Battery {
+    /// What it holds when full, or held when new if that is not known.
+    fn capacity(&self) -> u32 {
+        if self.full != 0 { self.full } else { self.design }
+    }
+
     /// `None` when the machine does not say enough.
     pub fn percent(&self) -> Option<u8> {
-        let full = if self.full != 0 { self.full } else { self.design };
+        let full = self.capacity();
         (self.here && full != 0 && self.left != UNKNOWN).then(|| (self.left as u64 * 100 / full as u64).min(100) as u8)
     }
 
@@ -104,7 +113,7 @@ impl Battery {
     pub fn minutes(&self) -> Option<u32> {
         let much = match (self.discharging, self.charging) {
             (true, _) => self.left,
-            (_, true) => self.full.saturating_sub(self.left),
+            (_, true) => self.capacity().saturating_sub(self.left),
             _ => return None,
         };
         let m = (much as u64 * 60).checked_div(self.rate as u64)?;
@@ -132,8 +141,8 @@ impl State {
         let here = || self.batteries.iter().enumerate().filter(|(_, b)| b.here);
         let (first, mut sum) = here().find(|(_, b)| b.percent().is_some()).or(here().next()).map(|(i, b)| (i, *b))?;
         for (_, b) in here().filter(|(i, b)| *i != first && b.amps == sum.amps && b.percent().is_some()) {
+            sum.full = sum.capacity().saturating_add(b.capacity());
             sum.design = sum.design.saturating_add(b.design);
-            sum.full = sum.full.saturating_add(b.full);
             sum.left = sum.left.saturating_add(b.left).min(UNKNOWN - 1);
             sum.rate = sum.rate.saturating_add(b.rate);
             sum.charging |= b.charging;
@@ -179,18 +188,26 @@ pub struct Devices<'a> {
     /// General events that have a method.
     known: [u8; 32],
     storm: u32,
+    /// Events of the controller since it last had none.
+    queries: u32,
     job: Job,
-    /// When the method that sleeps goes on; when to look at the events, and
+    /// When there is more to do for what is `due` or runs; when to look at the events, and
     /// to read everything again.
     wake: u64,
     look: u64,
     regular: u64,
     due: u32,
+    /// Bits of `due` that got no answer: asked again with the regular ones.
+    again: u32,
+    /// The batteries whose `_BIX` failed: `_BIF` is asked first.
+    old: [bool; BATTERIES],
     /// An event was seen to: what is due comes before the next one, or a
     /// controller that always has one more would keep it from being read.
     turn: bool,
     state: State,
     pressed: bool,
+    /// Until then a press is still the last one.
+    same_press: u64,
     lid_told: Option<bool>,
     warned: bool,
 }
@@ -210,14 +227,18 @@ impl<'a> Devices<'a> {
             controller: ROOT,
             known: [0; 32],
             storm: 0,
+            queries: 0,
             job: Job::Idle,
             wake: 0,
             look: 0,
             regular: 0,
             turn: false,
             due: bits(HERE, BATTERIES) | 1 << LID,
+            again: 0,
+            old: [false; BATTERIES],
             state: State::default(),
             pressed: false,
+            same_press: 0,
             lid_told: None,
             warned: false,
         }
@@ -403,9 +424,13 @@ impl<'a> Devices<'a> {
                 }
             }
         }
+        // One slice, then the rest of jinxed has its turn: `next` is never now.
         if self.job == Job::Idle {
+            self.wake = now + 1;
             self.next_job(now, h);
-        } else if now >= self.wake {
+        }
+        if self.job != Job::Idle && now >= self.wake {
+            self.wake = now + 1;
             match self.machine.run(SLICE, h) {
                 Run::More => {}
                 Run::Sleep(ms) => self.wake = now + ms as u64,
@@ -414,29 +439,29 @@ impl<'a> Devices<'a> {
             }
             self.notes();
         }
-        self.tell()
+        self.tell(now)
     }
 
-    /// When `poll` has something to do again.
+    /// When `poll` has something to do again: always later than when it was
+    /// last called.
     pub fn next(&self) -> u64 {
-        match self.job {
-            Job::Idle if self.due == 0 => self.look,
-            Job::Idle => 0,
-            _ => self.wake,
-        }
+        if self.job == Job::Idle && self.due == 0 { self.wake.max(self.look) } else { self.wake }
     }
 
     fn next_job(&mut self, now: u64, h: &mut impl Host) {
         self.turn &= self.due != 0;
         if now >= self.look && !self.turn {
             self.look = now + LOOK_MS;
-            if self.controller != ROOT {
+            // After too many, the others are looked at first.
+            if self.controller != ROOT && self.queries < STORM {
                 let query = self.machine.ec.as_mut().and_then(|ec| ec.event(h));
+                self.queries += 1;
                 let hex = |d: u8| b"0123456789ABCDEF"[d as usize & 15];
                 if let Some(node) = query.and_then(|q| self.machine.child(self.controller, &[b'_', b'Q', hex(q >> 4), hex(q)])) {
                     return self.start(Job::Query, node, now, h);
                 }
             }
+            self.queries = 0;
             if let Some(n) = self.waiting_gpe(h) {
                 self.storm += 1;
                 let method = self.gpe_method(self.machine.find("_GPE").unwrap_or(ROOT), n);
@@ -454,7 +479,11 @@ impl<'a> Devices<'a> {
         }
         if now >= self.regular {
             self.regular = now + READ_MS;
-            self.due |= REGULAR;
+            self.due |= REGULAR | core::mem::take(&mut self.again);
+            // One that stopped answering may only have been busy.
+            if let Some(ec) = &mut self.machine.ec {
+                ec.try_again();
+            }
         }
         while self.due != 0 {
             let bit = self.due.trailing_zeros() as usize;
@@ -479,7 +508,9 @@ impl<'a> Devices<'a> {
             SUPPLY => (self.supply, &[b"_PSR"]),
             ZONE..READS => (self.zones[bit - ZONE], &[b"_TMP"]),
             STATE..SUPPLY if self.state.batteries[bit - STATE].here => (self.batteries[bit - STATE], &[b"_BST"]),
-            INFO..STATE if self.state.batteries[bit - INFO].here => (self.batteries[bit - INFO], &[b"_BIX", b"_BIF"]),
+            INFO..STATE if self.state.batteries[bit - INFO].here => {
+                (self.batteries[bit - INFO], if self.old[bit - INFO] { &[b"_BIF", b"_BIX"] } else { &[b"_BIX", b"_BIF"] })
+            }
             HERE..INFO => (self.batteries[bit], &[b"_STA"]),
             _ => (ROOT, &[]),
         };
@@ -497,10 +528,15 @@ impl<'a> Devices<'a> {
     }
 
     /// The answer to what bit `bit` of `due` asked (`None`: there is none).
+    /// What seldom changes stays as it was without one, and is asked again
+    /// later; the charge, the mains and the heat are then not known.
     fn took(&mut self, bit: usize, v: Val, h: &mut impl Host) {
         let m = &mut self.machine;
         match bit {
-            LID => self.state.lid_open = m.as_int(v, h).map(|v| v != 0),
+            LID => match m.as_int(v, h) {
+                Some(v) => self.state.lid_open = Some(v != 0),
+                None => self.again |= 1 << LID,
+            },
             SUPPLY => self.state.mains = m.as_int(v, h).map(|v| v & 1 != 0),
             ZONE..READS => {
                 // Tenths of a kelvin; no machine is colder than ice or
@@ -536,17 +572,32 @@ impl<'a> Devices<'a> {
                 let first = long as usize;
                 let mut at = |i: usize| m.int_at(v, i, h).filter(|&v| v < UNKNOWN as u64).unwrap_or(0) as u32;
                 let (amps, design, full, cycles) = (at(first) == 1, at(first + 1), at(first + 2), if long { at(8) } else { 0 });
-                let mut model = Text::default();
-                let _ = model.write_str(m.text_at(v, if long { 16 } else { 9 }, h));
-                let b = &mut self.state.batteries[i];
-                *b = Battery { amps, design, full, cycles, model, ..*b };
+                if design | full == 0 {
+                    // The other of the two methods at once, then not before
+                    // the next round.
+                    self.old[i] = !self.old[i];
+                    *(if self.old[i] { &mut self.due } else { &mut self.again }) |= 1 << bit;
+                } else {
+                    let mut model = Text::default();
+                    let _ = model.write_str(m.text_at(v, if long { 16 } else { 9 }, h));
+                    let b = &mut self.state.batteries[i];
+                    *b = Battery { amps, design, full, cycles, model, ..*b };
+                }
                 self.due |= 1 << (STATE + i);
             }
             _ => {
                 // With no `_STA`, it is always there.
                 let node = self.batteries[bit];
-                let other = if node != ROOT && m.child(node, b"_STA").is_none() { 0x10 } else { 0 };
-                let there = m.as_int(v, h).unwrap_or(other) & 0x10 != 0;
+                let there = if node == ROOT {
+                    false
+                } else if m.child(node, b"_STA").is_none() {
+                    true
+                } else if let Some(v) = m.as_int(v, h) {
+                    v & 0x10 != 0
+                } else {
+                    self.again |= 1 << bit;
+                    return;
+                };
                 let b = &mut self.state.batteries[bit];
                 if there != b.here {
                     *b = Battery { here: there, left: UNKNOWN, ..Battery::default() };
@@ -583,8 +634,9 @@ impl<'a> Devices<'a> {
     }
 
     /// The next thing to tell, once.
-    fn tell(&mut self) -> Option<Event> {
-        if core::mem::take(&mut self.pressed) {
+    fn tell(&mut self, now: u64) -> Option<Event> {
+        if core::mem::take(&mut self.pressed) && now >= self.same_press {
+            self.same_press = now + PRESS_MS;
             return Some(Event::PowerButton);
         }
         // How it is at first is no event, unless something waits for it.

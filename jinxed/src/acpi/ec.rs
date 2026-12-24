@@ -25,6 +25,7 @@ const DEAF: u8 = 5;
 pub struct Ec {
     pub data: u16,
     pub command: u16,
+    /// Waits in vain since its last answer: that it takes commands is none.
     silent: u8,
 }
 
@@ -33,16 +34,20 @@ impl Ec {
         Ec { data, command, silent: 0 }
     }
 
+    /// One more command for a controller given up on.
+    pub fn try_again(&mut self) {
+        self.silent = self.silent.min(DEAF - 1);
+    }
+
     /// Waits until `bits` of the status are `want`.
     fn wait(&mut self, bits: u32, want: u32, h: &mut impl Host) -> Option<()> {
         for _ in 0..TRIES {
             if h.port(self.command, 1, None)? & bits == want {
-                self.silent = 0;
                 return Some(());
             }
             h.delay(10);
         }
-        self.silent += 1;
+        self.silent = self.silent.saturating_add(1);
         None
     }
 
@@ -67,6 +72,7 @@ impl Ec {
 
     fn answer(&mut self, h: &mut impl Host) -> Option<u8> {
         self.wait(OUT_FULL, OUT_FULL, h)?;
+        self.silent = 0;
         h.port(self.data, 1, None).map(|v| v as u8)
     }
 

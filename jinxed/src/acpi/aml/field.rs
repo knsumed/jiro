@@ -12,8 +12,10 @@ pub(super) const REGION: usize = 5;
 /// the bank.
 const LIST: usize = 5;
 
-/// The longest field, in bits: 64 KiB.
+/// The longest field, in bits: 64 KiB; the pieces one read or write may
+/// take, those it goes through counted: nothing else runs meanwhile.
 const FIELD_MAX: u32 = 1 << 19;
+const PIECES: u32 = 1 << 17;
 /// A field reached through another, and so on.
 const THROUGH: u8 = 4;
 
@@ -79,7 +81,9 @@ impl Machine<'_> {
             0x5B86 => matches!((list[2], list[3]), (Val::Field { .. }, Val::Field { .. })),
             _ => matches!(list[1], Val::Region(_)) && (op == 0x5B81 || matches!(list[2], Val::Field { .. })),
         };
-        if !good {
+        // What chooses is a number: a longer one is written again for each
+        // piece of what it chooses for.
+        if !good || matches!(list[2], Val::Field { len: 65.., .. }) {
             return Err(Error::Type);
         }
         let cells = self.mem.new_cells(LIST)?;
@@ -196,13 +200,25 @@ impl Machine<'_> {
         }
         let lock = list != NONE && self.cell(list, 0)? & LOCK != 0;
         if lock {
-            self.global_lock(true, h);
+            self.global_lock(true, h).then_some(()).ok_or(Error::Region)?;
+        }
+        if self.through == 0 {
+            self.pieces = 0;
         }
         self.through += 1;
         let mut r = Ok(());
         let mut unit = at / (8 * size) * (8 * size);
         while r.is_ok() && unit < at + len as usize {
-            self.steps += 1;
+            self.steps = self.steps.saturating_add(1);
+            self.pieces += 1;
+            if self.steps > STEPS || self.pieces > PIECES {
+                r = Err(if self.steps > STEPS { Error::TooLong } else { Error::Bounds });
+                break;
+            }
+            if self.pieces % 512 == 0 {
+                // The clock goes on.
+                h.ticks();
+            }
             r = f(self, list, size, unit, h);
             unit += 8 * size;
         }

@@ -32,8 +32,9 @@ pub trait Host {
     fn delay(&mut self, us: u32);
     /// Time, in units of 100 ns.
     fn ticks(&mut self) -> u64;
-    /// The lock shared with the firmware (`\_GL`).
-    fn lock(&mut self, take: bool);
+    /// Takes the lock shared with the firmware (`\_GL`), or gives it back:
+    /// false if the firmware keeps it.
+    fn lock(&mut self, take: bool) -> bool;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -190,6 +191,8 @@ pub struct Machine<'a> {
     nested: u8,
     /// Fields read or written to reach another (`field`).
     through: u8,
+    /// Pieces of fields since the last one read or written for itself.
+    pieces: u32,
     /// How often the global lock was taken.
     locked: u32,
     /// Statements of the tables left out because something is wrong in them.
@@ -233,6 +236,7 @@ impl<'a> Machine<'a> {
             loading: false,
             nested: 0,
             through: 0,
+            pieces: 0,
             locked: 0,
             skipped: 0,
             notes: [(0, 0); NOTES],
