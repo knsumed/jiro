@@ -1363,15 +1363,13 @@ fn install_step(ui: &mut Ui) {
             let chosen = blk.iter().flatten().nth(i.chosen()).copied();
             let started = match (made, chosen) {
                 // The table's memory is taken only for an install that goes.
-                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(kiro::mbr::JFS_START)) {
+                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(kiro::mbr::jfs_start(blk.shift()))) {
                     Some(table) => {
-                        // What a USB disk held is no longer there to read.
-                        if let crate::block::Blk::Usb(d) = &blk {
-                            crate::media::forget(d);
-                            d.keep();
-                        }
+                        // What a stick or card held is no longer there to read.
+                        crate::media::forget(&blk);
+                        blk.keep();
                         let n = blk.sectors();
-                        let start = kiro::mbr::JFS_START;
+                        let start = kiro::mbr::jfs_start(blk.shift());
                         let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };
                         match account {
                             Some(account) => install::Job::new(Drive::Whole(blk), target, table, account, disk::files()),

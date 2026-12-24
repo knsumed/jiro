@@ -20,13 +20,14 @@ use kiro::memory::{device_memory_ok, MemRegion, PAGE};
 use kiro::storage::scsi;
 use kiro::usb::hotplug::{self, Action, Slots};
 use kiro::usb::hub::{self, Class};
-use kiro::usb::{self, hid, msc};
+use kiro::usb::{self, hid, msc, uas::Uas};
 use kiro::usb::ring::{self, Events, Ring, Trb};
 
 use crate::arch::{irq, outb};
 use crate::{mmio, pci, sched};
 
 pub mod net;
+mod uas;
 
 const MAX_DEVICES: usize = 8;
 /// Hubs whose ports are watched after boot.
@@ -146,6 +147,8 @@ struct Disk {
     data: [u64; DATA_PAGES],
     tag: u32,
     is: scsi::Disk,
+    /// It speaks UAS, not the bulk-only transport.
+    uas: Option<uas::Wire>,
     /// Transfers that were slow, while it was not kept.
     slow: u32,
     /// Files on it are in use: it may take its time.
@@ -155,11 +158,42 @@ struct Disk {
     failed: bool,
 }
 
+/// A bulk endpoint, for the controller: `start` is its ring, or what lists
+/// its streams.
+struct Pipe {
+    dci: u32,
+    mps: u32,
+    burst: u32,
+    start: u64,
+    streams: bool,
+}
+
+impl Pipe {
+    fn plain(dci: u32, mps: u32, ring: &Ring) -> Pipe {
+        Pipe { dci, mps, burst: 0, start: ring.phys() | 1, streams: false }
+    }
+}
+
+impl Disk {
+    /// The last transfer took `polls`. A slow one counts against a disk that
+    /// is not kept.
+    fn took(&mut self, polls: u32) {
+        if polls > SLOW_POLLS && !self.kept {
+            self.slow += 1;
+            if self.slow >= SLOW_MAX {
+                self.failed = true;
+            }
+        }
+    }
+}
+
 struct Xhci {
     op: u64,
     db: u64,
     ir: u64,
     ctx: u64,
+    /// It has streams (USB 3 disks that speak UAS want them).
+    streams: bool,
     commands: Ring,
     events: Events,
     dcbaa: u64,
@@ -367,6 +401,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         db,
         ir,
         ctx,
+        streams: hcc1 >> 12 & 0xF != 0,
         commands,
         events,
         dcbaa,
@@ -481,6 +516,9 @@ fn setup(kind: u8, request: u8, value: u16, index: u16, len: u16) -> u64 {
     kind as u64 | (request as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (len as u64) << 48
 }
 
+/// An endpoint's context index and packet size.
+type Pair = (u32, u32);
+
 /// A disk being looked at: what `scsi::identify` asks goes to it.
 struct Probe<'a> {
     x: &'a mut Xhci,
@@ -489,7 +527,15 @@ struct Probe<'a> {
 
 impl scsi::Unit for Probe<'_> {
     fn ask(&mut self, cdb: &[u8], out: &mut [u8]) -> Result<(), ()> {
-        let r = self.x.scsi(self.d, cdb, (!out.is_empty()).then_some((true, out.len() as u32)));
+        let data = (!out.is_empty()).then_some((true, out.len() as u32));
+        if self.d.uas.is_some() {
+            let n = (self.x.uas(self.d, cdb, data)? as usize).min(out.len());
+            out[n..].fill(0);
+            // SAFETY: as below.
+            unsafe { core::ptr::copy_nonoverlapping(self.d.data[0] as *const u8, out.as_mut_ptr(), n) };
+            return Ok(());
+        }
+        let r = self.x.scsi(self.d, cdb, data);
         // SAFETY: the disk's first data page; answers are far shorter.
         unsafe { core::ptr::copy_nonoverlapping(self.d.data[0] as *const u8, out.as_mut_ptr(), out.len()) };
         r
@@ -586,23 +632,27 @@ impl Xhci {
         .is_some_and(|t| t.code() == 1 || t.code() == 13)
     }
 
-    /// Tells the controller of the bulk endpoints, in and out, of the
-    /// device at `at` in `slot`: their context index, packet size and ring.
-    fn bulk_pair(&mut self, at: At, slot: u32, input: u64, into: (u32, u32, &Ring), out: (u32, u32, &Ring)) -> Option<()> {
+    /// Tells the controller of the bulk endpoints of the device at `at` in
+    /// `slot`, in place of those in `gone` (a bit for each index).
+    fn bulk_pipes(&mut self, at: At, slot: u32, input: u64, gone: u32, pipes: &[Pipe]) -> Option<()> {
         let c = self.ctx;
         unsafe {
             core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
             let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
-            w(4, 1 | 1 << into.0 | 1 << out.0);
-            w(c, at.route | at.speed << 20 | into.0.max(out.0) << 27);
+            w(0, gone);
+            w(4, pipes.iter().fold(1, |bits, p| bits | 1 << p.dci));
+            w(c, at.route | at.speed << 20 | pipes.iter().map(|p| p.dci).max()? << 27);
             w(c + 4, at.root << 16);
             w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
             // Bulk IN is type 6, bulk OUT type 2.
-            for (kind, (dci, mps, ring)) in [(6, into), (2, out)] {
-                let e = c * (dci as u64 + 1);
-                w(e + 4, 3 << 1 | kind << 3 | mps << 16);
-                w(e + 8, ring.phys() as u32 | 1);
-                w(e + 12, (ring.phys() >> 32) as u32);
+            for p in pipes {
+                let e = c * (p.dci as u64 + 1);
+                let kind = if p.dci & 1 == 1 { 6 } else { 2 };
+                // Streams: a plain list of 4.
+                w(e, if p.streams { 1 << 15 | 1 << 10 } else { 0 });
+                w(e + 4, 3 << 1 | kind << 3 | p.burst << 8 | p.mps << 16);
+                w(e + 8, p.start as u32);
+                w(e + 12, (p.start >> 32) as u32);
                 w(e + 16, 512);
             }
         }
@@ -610,12 +660,13 @@ impl Xhci {
     }
 
     /// A USB disk in `slot`, configured: its bulk endpoints, then SCSI asks
-    /// what it is and how big. Kept if it is a disk kiro can use.
+    /// what it is and how big. Kept if it is a disk kiro can use; if not,
+    /// `ep0` is given back. `fast`: it speaks UAS there; `gone`: the
+    /// endpoints an earlier try left.
     #[allow(clippy::too_many_arguments)]
-    fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, iface: hub::Interface, input: u64, ep0: Ring, found: &mut Found) -> Option<()> {
+    fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, pipes: (Pair, Pair), fast: Option<Uas>, input: u64, gone: u32, ep0: &mut Option<Ring>, found: &mut Found) -> Option<()> {
         let free = self.disks.iter().position(|d| d.is_none())?;
-        let ((n_in, mps_in), (n_out, mps_out)) = (iface.bulk_in?, iface.bulk_out?);
-        let (dci_in, dci_out) = (n_in as u32 * 2 + 1, n_out as u32 * 2);
+        let ((dci_in, mps_in), (dci_out, mps_out)) = pipes;
         let (mem_in, mem_out, page) = (self.page_for(frames, slot)?, self.page_for(frames, slot)?, self.page_for(frames, slot)?);
         let mut data = [0; DATA_PAGES];
         for p in data.iter_mut() {
@@ -623,12 +674,23 @@ impl Xhci {
         }
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
-        self.bulk_pair(at, slot, input, (dci_in, mps_in, &ring_in), (dci_out, mps_out, &ring_out))?;
+        let wire = match fast {
+            Some(u) => {
+                let (command, status) = (self.page_for(frames, slot)?, self.page_for(frames, slot)?);
+                let w = unsafe { uas::Wire::new(u, Ring::new(command as *mut Trb, command), Ring::new(status as *mut Trb, status)) };
+                self.bulk_pipes(at, slot, input, gone, &w.pipes(page, &ring_in, &ring_out))?;
+                Some(w)
+            }
+            None => {
+                self.bulk_pipes(at, slot, input, gone, &[Pipe::plain(dci_in, mps_in, &ring_in), Pipe::plain(dci_out, mps_out, &ring_out)])?;
+                None
+            }
+        };
         let mut d = Disk {
             gen: 0,
             slot,
             root: at.root,
-            ep0,
+            ep0: ep0.take()?,
             dci_in,
             dci_out,
             ring_in,
@@ -639,11 +701,16 @@ impl Xhci {
             data,
             tag: 0,
             is: scsi::Disk::NONE,
+            uas: wire,
             slow: 0,
             kept: false,
             failed: false,
         };
-        d.is = scsi::identify(&mut Probe { x: self, d: &mut d }, true)?;
+        let Some(is) = scsi::identify(&mut Probe { x: self, d: &mut d }, fast.is_none()) else {
+            *ep0 = Some(d.ep0);
+            return None;
+        };
+        d.is = is;
         d.gen = self.next_gen;
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         self.disks[free] = Some(d);
@@ -653,8 +720,7 @@ impl Xhci {
 
     /// One bulk transfer of `len` bytes on disk `d`, over `bufs` (pages, but
     /// for a short one), for up to about `ms`: the bytes moved, or the
-    /// completion code (0: it did not end). A slow one counts against a
-    /// disk that is not kept.
+    /// completion code (0: it did not end).
     fn bulk(&mut self, d: &mut Disk, into: bool, bufs: &[u64], len: u32, ms: u32) -> Result<u32, u32> {
         let (dci, mps, ring) = if into { (d.dci_in, d.mps_in, &mut d.ring_in) } else { (d.dci_out, d.mps_out, &mut d.ring_out) };
         let mut at = [0; DATA_PAGES];
@@ -669,12 +735,7 @@ impl Xhci {
             part = k.unwrap_or(0) as u32;
             t.kind() == ring::TYPE_TRANSFER_EVENT && k.is_some()
         });
-        if self.polls > SLOW_POLLS && !d.kept {
-            d.slow += 1;
-            if d.slow >= SLOW_MAX {
-                d.failed = true;
-            }
-        }
+        d.took(self.polls);
         match t {
             Some(t) if t.code() == 1 || t.code() == 13 => {
                 Ok((len.min((part + 1) * ring::PART)).saturating_sub(t.status & 0xFF_FFFF))
@@ -706,14 +767,14 @@ impl Xhci {
         if d.failed {
             return Err(());
         }
+        if d.uas.is_some() {
+            let n = self.uas(d, cdb, data)?;
+            return if n == data.map_or(0, |d| d.1) { Ok(()) } else { Err(()) };
+        }
         d.tag = d.tag.wrapping_add(1);
         let (into, len) = data.unwrap_or((false, 0));
         let cbw = msc::cbw(d.tag, len, into, cdb);
-        let ms = match d.kept {
-            false => self.patience(),
-            true if cdb[0] == msc::SYNC_CACHE[0] => WAIT_SYNC_MS,
-            true => WAIT_KEPT_MS,
-        };
+        let ms = self.how_long(d, cdb);
         let data = d.data;
         unsafe {
             core::ptr::copy_nonoverlapping(cbw.as_ptr(), (d.page + CBW_AT) as *mut u8, cbw.len());
@@ -965,7 +1026,8 @@ impl Xhci {
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
         let mut lan = usb::net::find(desc);
-        let known = hub::interface(desc);
+        let fast = usb::uas::find(desc, speed, self.streams);
+        let known = hub::interface(desc).or(fast.map(|_| (desc[5], hub::Interface::DISK)));
         if lan.is_none() && known.is_none() {
             lan = self.find_net(&mut ep0, slot, buf);
         }
@@ -989,7 +1051,27 @@ impl Xhci {
             if self.bad_probes >= BAD_PROBES_MAX && !self.running {
                 return None;
             }
-            let kept = self.disk(frames, at, slot, iface, input, ep0, found);
+            let mut ep0 = Some(ep0);
+            let mut kept = None;
+            let mut gone = 0;
+            if let Some(u) = fast {
+                // The setting with the old pipes is the one it starts in.
+                let other = u.setting != 0;
+                if !other || self.control(ep0.as_mut()?, slot, setup(1, 11, u.setting as u16, u.interface as u16, 0), None) {
+                    let pipes = ((u.data_in.dci, u.data_in.mps), (u.data_out.dci, u.data_out.mps));
+                    kept = self.disk(frames, at, slot, pipes, Some(u), input, 0, &mut ep0, found);
+                }
+                // Many disks say they speak UAS and do not do it well: the
+                // old way then.
+                if kept.is_none() && other {
+                    self.control(ep0.as_mut()?, slot, setup(1, 11, 0, u.interface as u16, 0), None);
+                    gone = [u.command, u.status, u.data_in, u.data_out].iter().fold(0, |bits, p| bits | 1 << p.dci);
+                }
+            }
+            if let (None, Some((n_in, mps_in)), Some((n_out, mps_out))) = (kept, iface.bulk_in, iface.bulk_out) {
+                let pipes = ((n_in as u32 * 2 + 1, mps_in), (n_out as u32 * 2, mps_out));
+                kept = self.disk(frames, at, slot, pipes, None, input, gone, &mut ep0, found);
+            }
             if kept.is_none() && !self.running {
                 self.bad_probes += 1;
             }
@@ -1544,6 +1626,20 @@ impl UsbDisk {
             lba += n;
         }
         Ok(())
+    }
+
+    /// Most sectors one `discard` takes; 0: it frees none.
+    pub fn frees(&self) -> u32 {
+        self.is.unmap.min(u32::MAX >> self.is.shift) << self.is.shift
+    }
+
+    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+        let (cdb, list) = scsi::unmap(lba >> self.is.shift, n >> self.is.shift);
+        self.with(|x, d| {
+            // SAFETY: one of the disk's own pages.
+            unsafe { core::ptr::copy_nonoverlapping(list.as_ptr(), d.data[0] as *mut u8, list.len()) };
+            x.scsi(d, &cdb, Some((false, list.len() as u32)))
+        })
     }
 
     pub fn flush(&self) -> Result<(), IoError> {

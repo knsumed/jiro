@@ -182,13 +182,14 @@ fn in_the_way<T: Disk>(path: &str, kind: Kind, v: &Volume<T>) -> bool {
     })
 }
 
-/// The sizes of jiro-boot and kiro in `src`.
-fn boot_files<S: Disk>(src: &Volume<S>) -> Result<esp::Files, Refused> {
+/// The sizes of jiro-boot and kiro in `src`, for a disk of blocks of
+/// `512 << shift` bytes.
+fn boot_files<S: Disk>(src: &Volume<S>, shift: u8) -> Result<esp::Files, Refused> {
     let size = |p| match src.info(p) {
         Ok(i) if i.kind == Kind::File && i.size > 0 => Ok(i.size),
         _ => Err(Refused::NoBootFiles),
     };
-    let files = esp::Files { efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)? };
+    let files = esp::Files { efi_len: size(EFI_PATH)?, kiro_len: size(KIRO_PATH)?, shift };
     if files.fit() { Ok(files) } else { Err(Refused::BootFilesTooBig) }
 }
 
@@ -230,7 +231,7 @@ fn why(e: Error) -> &'static str {
 
 impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     /// A job writing `whole` (the disk) whose jfs partition is `target`
-    /// (from `mbr::JFS_START` to the end), with the files of `src`.
+    /// (from `mbr::jfs_start` to the end), with the files of `src`.
     pub fn new<S: Disk>(
         whole: W,
         target: T,
@@ -241,7 +242,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         if whole.sectors() < mbr::MIN_SECTORS {
             return Err(Refused::TooSmall);
         }
-        let files = boot_files(src)?;
+        let files = boot_files(src, whole.block_shift())?;
         let esp_end = esp::used(&files);
         // Count what will be copied, for the bar.
         let (mut total, mut files_total) = (esp_end as u64 + 3, 0);
@@ -282,7 +283,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     /// A job putting jiro's files of `src` on `whole`, whose jfs partition
     /// `target` has a jiro: what is the user's stays.
     pub fn update<S: Disk>(whole: W, target: T, table: &'t mut Table, src: &Volume<S>) -> Result<Self, Refused> {
-        let files = boot_files(src)?;
+        let files = boot_files(src, whole.block_shift())?;
         let mut v = Volume::mount(target, table).map_err(|_| Refused::NoJiro)?;
         if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
             return Err(Refused::NoJiro);
@@ -391,7 +392,12 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                     if let Some(e) = failed {
                         return Err(why(e));
                     }
-                    self.whole.write(mbr::ESP_START + lba, &s).map_err(why)?;
+                    // Many at a time: one by one is slow on most disks.
+                    let at = (lba - self.esp_next) as usize % (CHUNK / SECTOR);
+                    self.buf[at * SECTOR..][..SECTOR].copy_from_slice(&s);
+                    if (at + 1) * SECTOR == CHUNK || lba + 1 == end {
+                        self.whole.write_many(mbr::ESP_START + lba - at as u32, &self.buf[..(at + 1) * SECTOR]).map_err(why)?;
+                    }
                 }
                 self.done += (end - self.esp_next) as u64;
                 self.esp_next = end;
@@ -423,7 +429,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             Phase::Table => {
                 let v = self.vol.as_mut().ok_or("cannot write jfs")?;
                 v.disk().flush().map_err(why)?;
-                let t = mbr::table(self.whole.sectors());
+                let t = mbr::table(self.whole.sectors(), self.whole.block_shift());
                 self.whole.write(0, &t).map_err(why)?;
                 self.whole.flush().map_err(why)?;
                 self.done += 1;

@@ -1,5 +1,5 @@
 //! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
-//! disk, those of virtual machines (virtio), SCSI ones, the USB disks, in
+//! disk, those of virtual machines (virtio), SCSI ones, SD cards and eMMC, the USB disks, in
 //! that order. Looked for once, at boot (the USB
 //! ones by `xhci::init`, which runs first).
 
@@ -13,7 +13,7 @@ use kiro::storage::{wide, SECTOR};
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
 use crate::nvme::Nvme;
-use crate::{scsi, virtio_disk};
+use crate::{scsi, sdhci, virtio_disk};
 use crate::xhci::UsbDisk;
 
 #[derive(Clone, Copy)]
@@ -23,6 +23,7 @@ pub enum Blk {
     Nvme(Nvme),
     Virtio(virtio_disk::Disk),
     Scsi(scsi::Disk),
+    Sd(sdhci::Disk),
     Usb(UsbDisk),
 }
 
@@ -38,13 +39,14 @@ macro_rules! on {
             Blk::Nvme($d) => $do,
             Blk::Virtio($d) => $do,
             Blk::Scsi($d) => $do,
+            Blk::Sd($d) => $do,
             Blk::Usb($d) => $do,
         }
     };
 }
 
 /// The names of the disks, as the settings show the one jiro is on.
-const PARTS: [&str; 22] = [
+const PARTS: [&str; 24] = [
     "nvme0, partition 2",
     "sata0, partition 2",
     "sata1, partition 2",
@@ -63,6 +65,8 @@ const PARTS: [&str; 22] = [
     "scsi5, partition 2",
     "scsi6, partition 2",
     "scsi7, partition 2",
+    "sd0, partition 2",
+    "sd1, partition 2",
     "usb0, partition 2",
     "usb1, partition 2",
     "usb2, partition 2",
@@ -77,7 +81,7 @@ impl Blk {
     /// The sectors in one of its blocks, as a power of two.
     pub fn shift(&self) -> u8 {
         match self {
-            Blk::Ata(_) => 0,
+            Blk::Ata(_) | Blk::Sd(_) => 0,
             Blk::Sata(d) => d.shift(),
             Blk::Nvme(d) => d.shift(),
             Blk::Virtio(d) => d.shift(),
@@ -90,9 +94,29 @@ impl Blk {
         on!(self, d => d.model())
     }
 
-    /// A disk that can be plugged in by anyone near the PC (USB).
+    /// A disk that can be plugged in by anyone near the PC (USB, SD cards).
     pub fn removable(&self) -> bool {
-        matches!(self, Blk::Usb(_))
+        match self {
+            Blk::Usb(_) => true,
+            Blk::Sd(d) => !d.emmc(),
+            _ => false,
+        }
+    }
+
+    /// Whether `other` is this very stick or card (not one put in its place).
+    pub fn same(&self, other: &Blk) -> bool {
+        match (self, other) {
+            (Blk::Usb(a), Blk::Usb(b)) => a.same(b),
+            (Blk::Sd(a), Blk::Sd(b)) => a.same(b),
+            _ => false,
+        }
+    }
+
+    /// The files on this disk are used from now on: it may take its time.
+    pub fn keep(&self) {
+        if let Blk::Usb(d) = self {
+            d.keep();
+        }
     }
 
     /// Its name in the logs and the settings.
@@ -103,6 +127,7 @@ impl Blk {
             Blk::Nvme(_) => "nvme0",
             Blk::Virtio(d) => d.name(),
             Blk::Scsi(d) => d.name(),
+            Blk::Sd(d) => d.name(),
             Blk::Usb(d) => d.name(),
         }
     }
@@ -120,6 +145,7 @@ impl Blk {
             Blk::Nvme(_) => "NVMe",
             Blk::Virtio(_) => "virtio-blk",
             Blk::Scsi(d) => d.driver(),
+            Blk::Sd(d) => if d.emmc() { "eMMC" } else { "SD card" },
             Blk::Usb(_) => "USB storage",
         }
     }
@@ -151,11 +177,13 @@ impl Blk {
     /// and lasts longer. Only a hint: what fails is left.
     pub fn discard(&self, lba: u32, n: u32) {
         let most = match self {
-            Blk::Ata(_) | Blk::Usb(_) => 0,
+            Blk::Ata(_) => 0,
+            Blk::Usb(d) => d.frees(),
             Blk::Sata(d) => d.frees(),
             Blk::Nvme(d) => d.frees(),
             Blk::Virtio(d) => d.frees(),
             Blk::Scsi(d) => d.frees(),
+            Blk::Sd(d) => d.frees(),
         };
         let shift = self.shift();
         let most = most >> shift << shift;
@@ -164,11 +192,13 @@ impl Blk {
         while n > 0 {
             let now = n.min(most);
             let done = match self {
-                Blk::Ata(_) | Blk::Usb(_) => return,
+                Blk::Ata(_) => return,
+                Blk::Usb(d) => d.discard(lba, now).is_ok(),
                 Blk::Sata(d) => d.discard(lba, now).is_ok(),
                 Blk::Nvme(d) => d.discard(lba, now).is_ok(),
                 Blk::Virtio(d) => d.discard(lba, now).is_ok(),
                 Blk::Scsi(d) => d.discard(lba, now).is_ok(),
+                Blk::Sd(d) => d.discard(lba, now).is_ok(),
             };
             if !done {
                 return;
@@ -248,6 +278,10 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
         scsi::Disk::detect(frames, ram, &mut scsi);
         for d in scsi.into_iter().flatten() {
             add(Blk::Scsi(d));
+        }
+        sdhci::init(frames, ram);
+        for d in sdhci::disks() {
+            add(Blk::Sd(d));
         }
         for d in crate::xhci::disks() {
             add(Blk::Usb(d));

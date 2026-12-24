@@ -141,6 +141,25 @@ impl Disk for Drive {
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
         }
     }
+
+    fn block_shift(&self) -> u8 {
+        match self {
+            Drive::Whole(d) | Drive::Part { blk: d, .. } => d.shift(),
+            Drive::Ram(_) | Drive::Image(_) => 0,
+        }
+    }
+
+    fn discard(&mut self, lba: u32, n: u32) {
+        match self {
+            Drive::Whole(d) => d.discard(lba, n),
+            Drive::Part { blk, start, sectors } => {
+                if let Ok(lba) = in_part(*start, *sectors, lba, n as usize * SECTOR) {
+                    blk.discard(lba, n);
+                }
+            }
+            Drive::Ram(_) | Drive::Image(_) => {}
+        }
+    }
 }
 
 /// The disk's sectors read lately (kiro uses one disk): reading a sector
@@ -387,9 +406,7 @@ pub fn mount(
         }
         match try_mount(blk, frames) {
             Ok((v, how)) => {
-                if let Blk::Usb(d) = &blk {
-                    d.keep();
-                }
+                blk.keep();
                 found = Some((v, how, blk));
                 break;
             }
@@ -438,7 +455,7 @@ fn mount_drive(mut drive: Drive, frames: &mut FrameAllocator) -> Result<Files, M
 fn partition(blk: Blk) -> Option<Drive> {
     let mut sector0 = [0u8; SECTOR];
     blk.read(0, &mut sector0).ok()?;
-    let (start, sectors) = kiro::mbr::find_jfs(&sector0, blk.sectors())?;
+    let (start, sectors) = kiro::mbr::find_jfs(&sector0, blk.sectors(), blk.shift())?;
     Some(Drive::Part { blk, start, sectors })
 }
 
@@ -448,8 +465,8 @@ pub fn has_jiro(blk: Blk) -> bool {
     let mut s = [0u8; SECTOR];
     let Some(Drive::Part { start, .. }) = partition(blk) else { return false };
     let first = 446..462;
-    let ours = blk.read(0, &mut s).is_ok() && s[first.clone()] == kiro::mbr::table(blk.sectors())[first];
-    ours && start == kiro::mbr::JFS_START && blk.read(start, &mut s).is_ok() && s.starts_with(b"jfs ")
+    let ours = blk.read(0, &mut s).is_ok() && s[first.clone()] == kiro::mbr::table(blk.sectors(), blk.shift())[first];
+    ours && start == kiro::mbr::jfs_start(blk.shift()) && blk.read(start, &mut s).is_ok() && s.starts_with(b"jfs ")
 }
 
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -506,10 +523,10 @@ pub fn check(out: &mut impl core::fmt::Write) {
     };
 }
 
-/// The USB disk jiro's files are on, if they are on one.
-pub fn usb_disk() -> Option<crate::xhci::UsbDisk> {
+/// The disk jiro's files are on, if they are on one.
+pub fn jiro_disk() -> Option<Blk> {
     match files().disk() {
-        Drive::Whole(Blk::Usb(d)) | Drive::Part { blk: Blk::Usb(d), .. } => Some(*d),
+        Drive::Whole(d) | Drive::Part { blk: d, .. } => Some(*d),
         _ => None,
     }
 }

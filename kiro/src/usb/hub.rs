@@ -36,6 +36,11 @@ pub struct Interface {
     pub bulk_out: Option<(u8, u32)>,
 }
 
+impl Interface {
+    /// A disk with no pipes of the bulk-only transport (`usb::uas`).
+    pub const DISK: Interface = Interface { class: Class::Storage, number: 0, endpoint: None, bulk_in: None, bulk_out: None };
+}
+
 /// The configuration descriptor `desc` (with its interfaces and
 /// endpoints): its value, and the first boot keyboard, boot mouse or hub
 /// interface with its interrupt IN endpoint.

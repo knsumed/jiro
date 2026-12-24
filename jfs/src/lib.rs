@@ -122,6 +122,14 @@ pub trait Disk {
     fn flush(&mut self) -> Result<(), Error> {
         Ok(())
     }
+    /// The size of the disk's own blocks, `512 << block_shift` bytes, which
+    /// its partition table counts in.
+    fn block_shift(&self) -> u8 {
+        0
+    }
+    /// What the `n` sectors from `lba` on hold is no longer of use: the disk
+    /// may forget it. Only a hint: nothing says whether it did.
+    fn discard(&mut self, _lba: u32, _n: u32) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -291,6 +299,9 @@ pub struct Table {
     extents: usize,
     /// No run of `run_len(j)` free sectors starts before `free_from[j]`.
     free_from: [u32; FITS],
+    /// Files left sectors from the first of these to the second since the
+    /// last save (and maybe not all of those).
+    left: (u32, u32),
     /// The paths, in any order; those of entries that are gone or renamed
     /// stay until the room is needed (`pack`).
     paths: &'static mut [u8],
@@ -373,6 +384,7 @@ impl Table {
                 count: 0,
                 extents: 0,
                 free_from: [0; FITS],
+                left: (0, 0),
                 paths_end: 0,
                 dirty_list: [0; DIRTY_LIST],
                 dirty_count: 0,
@@ -400,6 +412,7 @@ impl Table {
         self.count = 0;
         self.extents = 0;
         self.free_from.fill(0);
+        self.left = (0, 0);
         self.paths_end = 0;
         self.first.fill(0);
         self.used.fill(0);
@@ -568,6 +581,8 @@ impl Table {
 
     fn unlink_extent(&mut self, i: usize) {
         if let Some(k) = self.extent_pos(i) {
+            let (start, end) = (self.entries[i].start, self.end_of(k));
+            self.left = if self.left.1 == 0 { (start, end) } else { (self.left.0.min(start), self.left.1.max(end)) };
             self.by_start.copy_within(k + 1..self.extents, k);
             self.extents -= 1;
             // The free run starts where the file before it ends.
@@ -1762,7 +1777,30 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
         self.disk.flush()?;
         (self.unsynced, self.failed) = (false, false);
+        self.discard_left();
         Ok(())
+    }
+
+    /// Tells the disk which sectors files left, now that its table names
+    /// them no more: those no file has.
+    fn discard_left(&mut self) {
+        let (lo, hi) = core::mem::take(&mut self.t.left);
+        let (mut at, hi) = (lo.max(self.data_start()), hi.min(self.sectors));
+        let t = &*self.t;
+        let from = t.by_start[..t.extents].partition_point(|&k| t.entries[k as usize].start < at);
+        for k in from.saturating_sub(1)..t.extents {
+            let start = t.entries[t.by_start[k] as usize].start.min(hi);
+            if start > at {
+                self.disk.discard(at, start - at);
+            }
+            at = at.max(t.end_of(k));
+            if at >= hi {
+                return;
+            }
+        }
+        if at < hi {
+            self.disk.discard(at, hi - at);
+        }
     }
 
     /// Rewrites the whole table (text, ended by a zero byte).

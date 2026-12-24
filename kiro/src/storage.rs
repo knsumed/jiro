@@ -7,6 +7,7 @@ pub mod megasas;
 pub mod mpt;
 pub mod pvscsi;
 pub mod scsi;
+pub mod sd;
 pub mod ufs;
 pub mod virtio;
 pub mod wide;
@@ -19,12 +20,6 @@ pub const SECTOR: usize = 512;
 
 /// Most sectors in one command to a disk (64 KiB).
 pub const MAX_RUN: usize = 128;
-
-/// A sector count as kiro keeps it (jfs and the MBR count in 32 bits): a
-/// larger disk shows its first 2 TiB.
-pub fn sectors32(n: u64) -> u32 {
-    n.min(u32::MAX as u64) as u32
-}
 
 /// The commands that move `len` bytes (whole sectors) from sector `lba` on:
 /// for each, its first sector and which of the bytes, `most` sectors at

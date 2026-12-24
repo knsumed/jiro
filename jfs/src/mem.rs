@@ -39,4 +39,8 @@ impl Disk for MemDisk {
         self.bytes[at..at + SECTOR].copy_from_slice(buf);
         Ok(())
     }
+
+    fn discard(&mut self, lba: u32, n: u32) {
+        self.bytes[lba as usize * SECTOR..][..n as usize * SECTOR].fill(0);
+    }
 }

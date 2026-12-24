@@ -4,10 +4,11 @@ fn data(n: usize, seed: u8) -> Vec<u8> {
     (0..n).map(|i| (i as u32 * 7 + seed as u32 * 13 + (i >> 9) as u32) as u8).collect()
 }
 
-fn image(efi: &[u8], kiro: &[u8]) -> Vec<u8> {
-    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
+fn image(efi: &[u8], kiro: &[u8], shift: u8) -> Vec<u8> {
+    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32, shift };
+    let sectors = f.shape().sectors;
     assert!(f.fit());
-    let mut img = Vec::with_capacity(SECTORS as usize * SECTOR);
+    let mut img = Vec::with_capacity(sectors as usize * SECTOR);
     let mut read = |which: File, offset: u32, out: &mut [u8; SECTOR]| {
         let src = if which == File::Efi { efi } else { kiro };
         let at = offset as usize;
@@ -15,7 +16,7 @@ fn image(efi: &[u8], kiro: &[u8]) -> Vec<u8> {
         out.fill(0xEE); // garbage past the end must be cleaned up by `sector`
         out[..n].copy_from_slice(&src[at..at + n]);
     };
-    for lba in 0..SECTORS {
+    for lba in 0..sectors {
         img.extend_from_slice(&sector(lba, &f, &mut read));
     }
     img
@@ -65,7 +66,7 @@ fn read_back(img: &[u8], path: &str) -> Option<Vec<u8>> {
 fn the_files_read_back_exactly() {
     let efi = data(13_000, 1);
     let kiro = data(200_001, 2);
-    let img = image(&efi, &kiro);
+    let img = image(&efi, &kiro, 0);
     assert_eq!(&img[54..62], b"FAT16   ");
     assert_eq!(&img[510..512], &[0x55, 0xAA]);
     assert_eq!(u16_at(&img, 19), 32768);
@@ -87,7 +88,7 @@ fn the_files_read_back_exactly() {
 #[test]
 fn files_of_whole_clusters_and_tiny_ones() {
     for (e, k) in [(2048, 4096), (1, 1), (0, 10), (2049, 2047)] {
-        let img = image(&data(e, 3), &data(k, 4));
+        let img = image(&data(e, 3), &data(k, 4), 0);
         assert_eq!(read_back(&img, "EFI/BOOT/BOOTX64.EFI").unwrap().len(), e);
         assert_eq!(read_back(&img, "JIRO/KIRO.BIN").unwrap(), data(k, 4));
     }
@@ -95,17 +96,29 @@ fn files_of_whole_clusters_and_tiny_ones() {
 
 #[test]
 fn too_much_does_not_fit() {
-    assert!(Files { efi_len: 13_000, kiro_len: 393_216 }.fit());
-    assert!(!Files { efi_len: 13_000, kiro_len: 17 << 20 }.fit());
+    assert!(Files { efi_len: 13_000, kiro_len: 393_216, shift: 0 }.fit());
+    assert!(!Files { efi_len: 13_000, kiro_len: 17 << 20, shift: 0 }.fit());
 }
 
 #[test]
 fn past_the_used_sectors_all_is_zero() {
     let (efi, kiro) = (data(3000, 1), data(70000, 2));
-    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32 };
-    let img = image(&efi, &kiro);
+    let f = Files { efi_len: efi.len() as u32, kiro_len: kiro.len() as u32, shift: 0 };
+    let img = image(&efi, &kiro, 0);
     let end = used(&f) as usize * SECTOR;
     assert!(img[end..].iter().all(|&b| b == 0));
-    let last = end - CLUSTER_BYTES as usize;
+    let last = end - NARROW.cluster_bytes() as usize;
     assert!(img[last..end].iter().any(|&b| b != 0), "the last used cluster holds kiro");
+}
+
+#[test]
+fn a_disk_of_4096_byte_blocks_has_a_fat_that_counts_in_them() {
+    let (efi, kiro) = (data(13_000, 1), data(200_001, 2));
+    let img = image(&efi, &kiro, 3);
+    assert_eq!((u16_at(&img, 11), img[13], u16_at(&img, 19)), (4096, 1, 8192));
+    assert_eq!(read_back(&img, "EFI/BOOT/BOOTX64.EFI").unwrap(), efi);
+    assert_eq!(read_back(&img, "JIRO/KIRO.BIN").unwrap(), kiro);
+    let clusters = (WIDE.sectors - WIDE.data()) / WIDE.cluster;
+    assert!((4085..65525).contains(&clusters), "FAT16");
+    assert!((clusters + 2) * 2 <= FAT_SIZE * SECTOR as u32, "its FAT holds them");
 }

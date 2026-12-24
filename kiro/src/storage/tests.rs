@@ -26,8 +26,6 @@ fn ata_identity_with_and_without_48_bit_addresses() {
     // 48-bit: the 28-bit words say at most 2^28 - 1.
     let (n, _) = ata_identity(&identify("big", 0x0FFF_FFFF, Some(1 << 33)));
     assert_eq!(n, 1 << 33);
-    assert_eq!(sectors32(n), u32::MAX, "a 4 TiB disk shows its first 2 TiB");
-    assert_eq!(sectors32(1000), 1000);
 }
 
 #[test]

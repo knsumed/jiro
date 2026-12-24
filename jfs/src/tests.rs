@@ -136,7 +136,7 @@ fn write_never_overwrites_live_data() {
     let mut v = fresh(DEFAULT_SECTORS);
     v.write("/jiro/f", b"one").unwrap();
     v.write("/jiro/f", b"two").unwrap();
-    assert!(v.disk.sector(v.data_start()).starts_with(b"one"));
+    assert!(!v.disk.sector(v.data_start()).starts_with(b"two"));
     assert!(v.disk.sector(v.data_start() + 1).starts_with(b"two"));
 }
 
@@ -1546,4 +1546,26 @@ fn a_big_file_stays_out_of_a_table_that_may_have_grown() {
     v.write("/jiro/next", b"next").unwrap();
     v.sectors = 0;
     assert_eq!(v.append("/jiro/big", &[2; 5000]), Err(Error::DiskFull));
+}
+
+#[test]
+fn sectors_no_file_has_any_more_are_discarded_and_no_others() {
+    let mut v = fresh(4096);
+    let data = |b: u8, n: usize| vec![b; n * SECTOR];
+    for (name, b) in [("a", 1), ("b", 2), ("c", 3)] {
+        v.write(&format!("/jiro/{name}"), &data(b, 8)).unwrap();
+    }
+    v.share("/jiro/also", "/jiro/b").unwrap();
+    let at = v.data_start() as usize * SECTOR;
+    let held = |v: &Volume<MemDisk>| [0, 8, 16].map(|k| v.disk.bytes[at + k * SECTOR]);
+    assert_eq!(held(&v), [1, 2, 3]);
+    v.delete("/jiro/b").unwrap();
+    assert_eq!(held(&v), [1, 2, 3], "another name has it");
+    v.delete("/jiro/a").unwrap();
+    v.delete("/jiro/also").unwrap();
+    assert_eq!(held(&v), [0, 0, 3]);
+    // Replaced: the old sectors go, the new ones stay.
+    v.write("/jiro/c", &data(4, 9)).unwrap();
+    assert_eq!(v.disk.bytes[at + 16 * SECTOR..at + 24 * SECTOR].iter().filter(|&&b| b == 3).count(), 0);
+    assert_eq!(read_all(&mut v, "/jiro/c"), data(4, 9));
 }

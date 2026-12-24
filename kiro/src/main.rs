@@ -12,6 +12,7 @@ mod ahci;
 mod nvme;
 mod regs;
 mod scsi;
+mod sdhci;
 mod virtio_disk;
 mod fb;
 mod panic_screen;

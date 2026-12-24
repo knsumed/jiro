@@ -3,19 +3,43 @@
 //! geometry as the image `tools/make-iso.py` puts on jiro.iso. Each sector
 //! is computed on its own, so the installer writes it without holding the
 //! partition in memory.
+//!
+//! On a disk of larger blocks (`wide::shift` above 0) the firmware wants the
+//! file system to count in them: clusters of 4096 bytes then, and 32 MiB,
+//! as FAT16 has 4085 clusters or more.
+
+use crate::mbr;
 
 #[cfg(test)]
 mod tests;
 
 pub const SECTOR: usize = 512;
-pub const SECTORS: u32 = 32768;
-const CLUSTER: u32 = 4;
-const RESERVED: u32 = 4;
+/// All in sectors of 512 bytes, whatever the disk's blocks.
+struct Shape {
+    sectors: u32,
+    cluster: u32,
+    reserved: u32,
+}
+
+const NARROW: Shape = Shape { sectors: mbr::ESP_SECTORS, cluster: 4, reserved: 4 };
+const WIDE: Shape = Shape { sectors: mbr::WIDE_ESP_SECTORS, cluster: 8, reserved: 8 };
 const FAT_SIZE: u32 = 32;
 const ROOT_ENTRIES: u32 = 512;
-const ROOT: u32 = RESERVED + 2 * FAT_SIZE;
-const DATA: u32 = ROOT + ROOT_ENTRIES * 32 / SECTOR as u32;
-const CLUSTER_BYTES: u32 = CLUSTER * SECTOR as u32;
+
+impl Shape {
+    fn root(&self) -> u32 {
+        self.reserved + 2 * FAT_SIZE
+    }
+
+    fn data(&self) -> u32 {
+        self.root() + ROOT_ENTRIES * 32 / SECTOR as u32
+    }
+
+    fn cluster_bytes(&self) -> u32 {
+        self.cluster * SECTOR as u32
+    }
+}
+
 const LAST: u16 = 0xFFFF;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,15 +48,12 @@ pub enum File {
     Kiro,
 }
 
-/// The sizes of the two files.
+/// The sizes of the two files, and of the disk's blocks (`wide::shift`).
 #[derive(Clone, Copy, Debug)]
 pub struct Files {
     pub efi_len: u32,
     pub kiro_len: u32,
-}
-
-fn clusters(len: u32) -> u32 {
-    len.div_ceil(CLUSTER_BYTES).max(1)
+    pub shift: u8,
 }
 
 /// Where everything is, in clusters, as make-iso.py places it: the folders
@@ -47,25 +68,35 @@ struct Layout {
 }
 
 impl Files {
+    fn shape(&self) -> &'static Shape {
+        if self.shift == 0 { &NARROW } else { &WIDE }
+    }
+
+    fn clusters(&self, len: u32) -> u32 {
+        len.div_ceil(self.shape().cluster_bytes()).max(1)
+    }
+
     fn layout(&self) -> Layout {
         let efi_dir = 2;
         let boot_dir = 3;
         let efi = 4;
-        let jiro_dir = efi + clusters(self.efi_len);
+        let jiro_dir = efi + self.clusters(self.efi_len);
         let kiro = jiro_dir + 1;
-        Layout { efi_dir, boot_dir, efi, jiro_dir, kiro, end: kiro + clusters(self.kiro_len) }
+        Layout { efi_dir, boot_dir, efi, jiro_dir, kiro, end: kiro + self.clusters(self.kiro_len) }
     }
 
     /// True if both files fit in the partition.
     pub fn fit(&self) -> bool {
-        self.layout().end - 2 <= (SECTORS - DATA) / CLUSTER
+        let g = self.shape();
+        self.layout().end - 2 <= (g.sectors - g.data()) / g.cluster
     }
 }
 
 /// The sectors of the partition that hold anything (from 0): the rest is
 /// free space, which the installer need not write.
 pub fn used(f: &Files) -> u32 {
-    DATA + (f.layout().end - 2) * CLUSTER
+    let g = f.shape();
+    g.data() + (f.layout().end - 2) * g.cluster
 }
 
 fn entry(out: &mut [u8], name: &[u8; 11], attr: u8, cluster: u32, size: u32) {
@@ -83,18 +114,18 @@ fn entry(out: &mut [u8], name: &[u8; 11], attr: u8, cluster: u32, size: u32) {
 const DIR: u8 = 0x10;
 const ARCHIVE: u8 = 0x20;
 
-fn boot_sector() -> [u8; SECTOR] {
+fn boot_sector(g: &Shape, shift: u8) -> [u8; SECTOR] {
     let mut b = [0u8; SECTOR];
     b[0..3].copy_from_slice(&[0xEB, 0x3C, 0x90]);
     b[3..11].copy_from_slice(b"JIRO    ");
-    b[11..13].copy_from_slice(&(SECTOR as u16).to_le_bytes());
-    b[13] = CLUSTER as u8;
-    b[14..16].copy_from_slice(&(RESERVED as u16).to_le_bytes());
+    b[11..13].copy_from_slice(&((SECTOR as u16) << shift).to_le_bytes());
+    b[13] = (g.cluster >> shift) as u8;
+    b[14..16].copy_from_slice(&((g.reserved >> shift) as u16).to_le_bytes());
     b[16] = 2;
     b[17..19].copy_from_slice(&(ROOT_ENTRIES as u16).to_le_bytes());
-    b[19..21].copy_from_slice(&(SECTORS as u16).to_le_bytes());
+    b[19..21].copy_from_slice(&((g.sectors >> shift) as u16).to_le_bytes());
     b[21] = 0xF8;
-    b[22..24].copy_from_slice(&(FAT_SIZE as u16).to_le_bytes());
+    b[22..24].copy_from_slice(&((FAT_SIZE >> shift) as u16).to_le_bytes());
     b[24..26].copy_from_slice(&32u16.to_le_bytes());
     b[26..28].copy_from_slice(&64u16.to_le_bytes());
     b[36] = 0x80;
@@ -110,7 +141,7 @@ fn boot_sector() -> [u8; SECTOR] {
 /// The FAT entry for cluster `c`.
 fn fat(l: &Layout, f: &Files, c: u32) -> u16 {
     let chain = |first: u32, len: u32| {
-        let n = clusters(len);
+        let n = f.clusters(len);
         (first..first + n).contains(&c).then(|| if c + 1 < first + n { (c + 1) as u16 } else { LAST })
     };
     match c {
@@ -121,32 +152,33 @@ fn fat(l: &Layout, f: &Files, c: u32) -> u16 {
     }
 }
 
-/// Sector `lba` (0 to `SECTORS - 1`) of the partition. `read(file, offset,
+/// Sector `lba` (of 512 bytes, from 0) of the partition. `read(file, offset,
 /// out)` fills `out` with the file's bytes from `offset` (what is past the
 /// end of the file is zeroed here).
 pub fn sector(lba: u32, f: &Files, read: &mut dyn FnMut(File, u32, &mut [u8; SECTOR])) -> [u8; SECTOR] {
-    let l = f.layout();
+    let (l, g) = (f.layout(), f.shape());
+    let (root, data) = (g.root(), g.data());
     let mut s = [0u8; SECTOR];
     if lba == 0 {
-        return boot_sector();
+        return boot_sector(g, f.shift);
     }
-    if (RESERVED..ROOT).contains(&lba) {
-        let first = (lba - RESERVED) % FAT_SIZE * (SECTOR as u32 / 2);
+    if (g.reserved..root).contains(&lba) {
+        let first = (lba - g.reserved) % FAT_SIZE * (SECTOR as u32 / 2);
         for (i, e) in s.chunks_exact_mut(2).enumerate() {
             e.copy_from_slice(&fat(&l, f, first + i as u32).to_le_bytes());
         }
         return s;
     }
-    if lba == ROOT {
+    if lba == root {
         entry(&mut s[0..32], b"EFI        ", DIR, l.efi_dir, 0);
         entry(&mut s[32..64], b"JIRO       ", DIR, l.jiro_dir, 0);
         return s;
     }
-    if lba < DATA || lba >= SECTORS {
+    if lba < data || lba >= g.sectors {
         return s;
     }
-    let c = 2 + (lba - DATA) / CLUSTER;
-    let within = (lba - DATA) % CLUSTER;
+    let c = 2 + (lba - data) / g.cluster;
+    let within = (lba - data) % g.cluster;
     let folder = |s: &mut [u8; SECTOR], me: u32, parent: u32, name: &[u8; 11], attr: u8, at: u32, size: u32| {
         if within == 0 {
             entry(&mut s[0..32], b".          ", DIR, me, 0);
@@ -155,7 +187,7 @@ pub fn sector(lba: u32, f: &Files, read: &mut dyn FnMut(File, u32, &mut [u8; SEC
         }
     };
     let file = |s: &mut [u8; SECTOR], which: File, first: u32, len: u32, read: &mut dyn FnMut(File, u32, &mut [u8; SECTOR])| {
-        let offset = (c - first) * CLUSTER_BYTES + within * SECTOR as u32;
+        let offset = (c - first) * g.cluster_bytes() + within * SECTOR as u32;
         if offset < len {
             read(which, offset, s);
             let valid = (len - offset) as usize;

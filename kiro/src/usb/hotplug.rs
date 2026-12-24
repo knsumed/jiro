@@ -6,7 +6,7 @@
 pub const MAX_SLOTS: usize = 16;
 /// Pages one slot may hold: contexts, rings and buffers (24 of them for a
 /// network device's).
-pub const MAX_PAGES: usize = 30;
+pub const MAX_PAGES: usize = 46;
 
 #[derive(Clone, Copy)]
 struct Entry {
