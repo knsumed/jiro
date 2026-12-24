@@ -6,7 +6,7 @@ set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
-printf 'arcane checks this message.\n' > msg.txt
+printf 'jiro checks this message.\n' > msg.txt
 
 # RSA: modulus as raw big-endian bytes (the exponent is 65537), then
 # PKCS#1 v1.5 and PSS signatures with each hash.
