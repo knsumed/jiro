@@ -398,7 +398,9 @@ fn mend(px: &mut [u8], at: usize, stride: usize, c: &[i16; 16]) {
     }
     let turn = |v: [i32; 4]| {
         let (a, b) = (v[0] + v[2], v[0] - v[2]);
-        let (sin, cos) = (|v: i32| v * 35468 >> 16, |v: i32| v + (v * 20091 >> 16));
+        // Two coefficients of a hostile file add up to more than 16 bits.
+        let times = |v: i32, by: i64| (v as i64 * by >> 16) as i32;
+        let (sin, cos) = (|v: i32| times(v, 35468), |v: i32| v + times(v, 20091));
         let (c, d) = (sin(v[1]) - cos(v[3]), cos(v[1]) + sin(v[3]));
         [a + d, b + c, b - c, a - d]
     };

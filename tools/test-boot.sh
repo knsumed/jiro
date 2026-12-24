@@ -389,15 +389,14 @@ import io, re, sys
 from PIL import Image
 disk, shot = open(sys.argv[1], "rb").read(), Image.open(sys.argv[2]).convert("RGB")
 w, h = shot.size
-n = 54 + (w * 3 + 3) // 4 * 4 * h
-at = disk.index(b"BM" + n.to_bytes(4, "little"))
-file = Image.open(io.BytesIO(disk[at:at + n])).convert("RGB")
+at = disk.index(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + w.to_bytes(4, "big") + h.to_bytes(4, "big"))
+file = Image.open(io.BytesIO(disk[at:])).convert("RGB")
 # The clock may have moved on; the pointer is not in the file.
 box = (0, 0, w, 740)
 sys.exit(0 if file.size == (w, h) and file.crop(box).tobytes() == shot.crop(box).tobytes() else 1)' build/comfort-disk.img build/c-screen.ppm
 then echo "PASS [comfort] the file is the screen"
 else echo "FAIL [comfort] the file is not the screen"; ok=0; fi
-if grep -A1 "^jsh> ls pictures" build/comfort.serial | grep -qE "screen-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.bmp"; then echo "PASS [comfort] ls shows the picture"
+if grep -A1 "^jsh> ls pictures" build/comfort.serial | grep -qE "screen-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.png"; then echo "PASS [comfort] ls shows the picture"
 else echo "FAIL [comfort] ls does not show the picture"; ok=0; fi
 for f in past comfort; do
   if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
@@ -2053,6 +2052,7 @@ if grep -qE "^tabi: [0-9]{6} blocker rules" build/tabi.serial; then echo "PASS [
 else echo "FAIL [tabi] no blocker rules"; ok=0; fi
 for line in "tabi: loaded https://10.0.2.2:$p_site/ 200" "tabi: blocked https://10.0.2.2:$p_site/css/ads-top.css" \
   "tabi: loaded https://10.0.2.2:$p_site/second.html 200" "tabi: loaded https://10.0.2.2:$p_site/search?q=arcane 200" \
+  "tabi: picture https://10.0.2.2:$p_site/dot.svg 24x24" \
   "tabi: failed https://10.0.2.2:$p_plain/" "tabi: failed https://10.0.2.2:$p_bad/"; do
   serial_has tabi "$line"
 done
@@ -2170,6 +2170,52 @@ for line in "portal: apart" "portal: chosen file:///arcane/home/zz.txt" "portal:
 done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+
+# pictures: a drawing 24 groups deep as the wallpaper (the kernel's stack
+# holds), then view and tabi with a GIF, a WebP (red for a while, then blue
+# for good) and an SVG; one is damaged, which harms nothing.
+rm -rf build/pics-root; cp -r build/root build/pics-root
+python3 - build/pics-root/arcane/home/pictures <<'PY'
+import sys
+from pathlib import Path
+from PIL import Image
+to = Path(sys.argv[1])
+to.mkdir(exist_ok=True)
+frames = [Image.new("RGB", (200, 100), c) for c in ("#ff0000", "#0000ff")]
+frames[0].save(to / "a.gif", save_all=True, append_images=frames[1:], duration=[14000, 100])
+frames[0].save(to / "b.webp", save_all=True, append_images=frames[1:], duration=[14000, 100], loop=1, lossless=True)
+Image.new("RGBA", (200, 100), (255, 0, 0, 128)).save(to / "c.webp", quality=90)
+(to / "bad.gif").write_bytes((to / "a.gif").read_bytes()[:60])
+deep = "<g opacity='.99' clip-path='url(#c)' stroke-dasharray='9 1'>" * 23
+(to / "deep.svg").write_text(
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 80'><clipPath id='c'><path d='M0 0h128v80H0z'/></clipPath>"
+    "<path d='M0 0h128v80H0z' fill='#204060'/>" + deep + "<path d='M0 0h64v80H0z' fill='url(#g)'/>" + "</g>" * 23 +
+    "<linearGradient id='g'><stop stop-color='#fff'/><stop offset='1' stop-color='#fff'/></linearGradient></svg>")
+(to / "draw.svg").write_text(
+    "<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><circle cx='50' cy='50' r='50' fill='#00c000'/></svg>")
+(to / "page.html").write_text(
+    "<body style='margin:0;background:#fff'>" + "".join(f"<div><img src={n}></div>" for n in ("a.gif", "b.webp", "c.webp", "draw.svg", "bad.gif")))
+PY
+printf 'accent 48b4dc\nwallpaper /arcane/home/pictures/deep.svg\n' > build/pics-root/arcane/system/appearance.txt
+jfs/target/release/mkjfs build/pics.img build/pics-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/pics.img boot build/arcane.img pictures $(keys "run view pictures/a.gif") pause5 shot:pics-gif pause12 shot:pics-gif-end \
+  esc pause1 $(keys "run view pictures/draw.svg") pause4 shot:pics-svg esc pause1 $(keys "run view pictures/bad.gif") pause3 shot:pics-bad \
+  esc pause1 $(keys "run tabi /arcane/home/pictures/page.html") pause8 shot:pics-tabi pause14 shot:pics-tabi-end
+serial_has pictures "wallpaper: /arcane/home/pictures/deep.svg (1280x800)"
+pixel pics-gif 1240 60 204060
+pixel pics-gif 720 380 ff0000
+pixel pics-gif-end 720 380 0000ff
+pixel pics-svg 400 400 00c000
+for i in "100 140" "100 240"; do
+  # shellcheck disable=SC2086
+  pixel pics-tabi $i ff0000
+  # shellcheck disable=SC2086
+  pixel pics-tabi-end $i 0000ff
+done
+pixel pics-tabi 128 470 00c000
+serial_has pictures "tabi: picture /arcane/home/pictures/c.webp 200x100"
+if grep -q "jinxed panic\|^panic:" build/pictures.serial; then echo "FAIL [pictures] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

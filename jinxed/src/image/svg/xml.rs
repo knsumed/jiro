@@ -15,7 +15,7 @@ pub struct Tag<'a> {
     pub end: usize,
 }
 
-fn find(b: &[u8], at: usize, what: &[u8]) -> Option<usize> {
+pub fn find(b: &[u8], at: usize, what: &[u8]) -> Option<usize> {
     b.get(at..)?.windows(what.len()).position(|w| w == what).map(|i| at + i)
 }
 
@@ -85,7 +85,13 @@ impl<'a> Tag<'a> {
 
     /// The name of the element it refers to.
     pub fn href(&self) -> Option<&'a [u8]> {
-        self.attr(b"href").or_else(|| self.attr(b"xlink:href"))?.strip_prefix(b"#")
+        let mut found = None;
+        self.each(|n, v| {
+            if n == b"href" || n.ends_with(b":href") {
+                found = Some(v);
+            }
+        });
+        found?.strip_prefix(b"#")
     }
 }
 
@@ -180,7 +186,7 @@ impl Numbers<'_> {
     }
 
     /// The next number if there is one here.
-    pub fn next(&mut self) -> Option<f32> {
+    pub fn next(&mut self) -> Option<f64> {
         self.skip();
         let s = self.0;
         let digits = |at: usize| s[at.min(s.len())..].iter().take_while(|c| c.is_ascii_digit()).count();
@@ -205,7 +211,7 @@ impl Numbers<'_> {
             }
         }
         self.0 = &s[n..];
-        let v: f32 = core::str::from_utf8(&s[..n]).ok()?.parse().ok()?;
+        let v: f64 = core::str::from_utf8(&s[..n]).ok()?.parse().ok()?;
         Some(v.clamp(-1e9, 1e9))
     }
 
@@ -219,7 +225,7 @@ impl Numbers<'_> {
 }
 
 /// A length in pixels; one in percent is of `whole`.
-pub fn length(s: &[u8], whole: f32) -> Option<f32> {
+pub fn length(s: &[u8], whole: f64) -> Option<f64> {
     let mut n = Numbers(s);
     let v = n.next()?;
     let unit = match n.0 {
@@ -250,7 +256,7 @@ pub fn colour(s: &[u8]) -> Option<u32> {
     }
     if let Some(open) = s.iter().position(|&c| c == b'(') {
         let mut n = Numbers(&s[open + 1..]);
-        let mut part = |whole: f32, percent: f32| {
+        let mut part = |whole: f64, percent: f64| {
             let v = n.next()?;
             n.skip();
             // Newer lists have a slash before the alpha.
@@ -267,7 +273,7 @@ pub fn colour(s: &[u8]) -> Option<u32> {
             let (h, s, l) = (part(1.0, 360.0)?, part(0.01, 1.0)?.clamp(0.0, 1.0), part(0.01, 1.0)?.clamp(0.0, 1.0));
             // CSS Color 4: each part goes up and down with the hue.
             let reach = s * if l < 0.5 { l } else { 1.0 - l };
-            [0.0, 8.0, 4.0].map(|n: f32| {
+            [0.0, 8.0, 4.0].map(|n: f64| {
                 let k = (n + h / 30.0) % 12.0;
                 let k = if k < 0.0 { k + 12.0 } else { k };
                 (l - reach * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0

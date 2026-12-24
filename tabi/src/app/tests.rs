@@ -14,6 +14,7 @@ struct Fake {
     bodies: Vec<String>,
     log: Vec<String>,
     clip: String,
+    now: u64,
 }
 
 impl Fake {
@@ -57,6 +58,9 @@ impl Host for Fake {
         self.log.push(line.to_string());
     }
     fn status(&mut self, _: &str) {}
+    fn now(&mut self) -> u64 {
+        self.now
+    }
     fn copy(&mut self, text: &str) {
         self.clip = text.to_string();
     }
@@ -582,4 +586,87 @@ fn a_larger_window_lays_the_page_out_again() {
     assert_eq!(h.asked.len(), 1, "nothing loaded again");
     b.resize(w, high);
     assert_eq!(b.doc().unwrap().page.height, tall);
+}
+
+/// Lets the browser do all its work between events.
+fn idle(b: &mut Browser, h: &mut Fake) {
+    for _ in 0..50 {
+        b.tick(h);
+    }
+}
+
+fn pictures(d: &Doc) -> Vec<(i32, i32)> {
+    d.page.items.iter().filter_map(|i| if let Item::Image { w, h, .. } = i { Some((*w, *h)) } else { None }).collect()
+}
+
+const SVG: &str = "<svg xmlns='http://www.w3.org/2000/svg' width='40' height='20'><path d='M0 0h20v20H0z' fill='red'/></svg>";
+
+#[test]
+fn pictures_come_after_the_page() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.page(
+        "https://a.test/",
+        "<body style='margin:0;background:#00ff00'><img src=/p.svg><img src='/p.svg#x' width=10><img src=/ads/x.gif width=50 height=50>\
+         <img src=/none.png width=30 height=30><img src='data:image/gif;base64,R0lGODlhAQABAIAAAP8AAAAAACwAAAAAAQABAAACAkQBADs' height=8>",
+    );
+    h.reply("https://a.test/p.svg", &format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", SVG.len(), SVG));
+    b.blocker.add_list("/ads/", ListKind::Ads);
+    b.go(&mut h, "a.test");
+    assert_eq!(h.asked, ["https://a.test/"], "the page shows first");
+    idle(&mut b, &mut h);
+    assert_eq!(h.asked[1..], ["https://a.test/p.svg", "https://a.test/none.png"]);
+    let d = b.doc().unwrap();
+    assert_eq!((d.stats.ads, pictures(d)), (1, vec![(40, 20), (10, 5), (30, 30), (8, 8)]));
+    let mut px = vec![0u32; 1000 * 700];
+    chrome::draw(&b, &mut px);
+    let page = b.layout().page;
+    let at = |x: i32, y: i32| px[((page.y + y) * 1000 + page.x + x) as usize];
+    // Red, the page through what is see-through, the small one below it,
+    // the box of the one that did not come, the one inside the page.
+    assert_eq!([at(5, 25), at(25, 25), at(42, 28), at(48, 28), at(55, 20), at(84, 28)], [0xFF0000, 0xFF00, 0xFF0000, 0xFF00, 0xF2F2F2, 0xFF0000]);
+}
+
+#[test]
+fn pictures_of_the_disk_are_for_its_own_pages() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    h.files.insert("/arcane/home/a b/p.svg".into(), SVG.into());
+    h.files.insert("/arcane/home/a b/x.html".into(), b"<img src=p.svg><img src=https://a.test/y.png>".to_vec());
+    h.page("https://a.test/", "<img src=file:///arcane/home/a%20b/p.svg>");
+    b.open(&mut h, "/arcane/home/a b/x.html", true);
+    idle(&mut b, &mut h);
+    assert_eq!(pictures(b.doc().unwrap()), [(40, 20)]);
+    assert!(h.asked.is_empty());
+    b.go(&mut h, "a.test");
+    idle(&mut b, &mut h);
+    assert_eq!((pictures(b.doc().unwrap()).len(), h.asked.len()), (0, 1));
+}
+
+#[test]
+fn a_moving_picture_moves_and_the_text_stays() {
+    let mut b = browser();
+    let mut h = Fake::default();
+    // Red for 50 ms, then blue for ever.
+    let gif = b"GIF89a\x01\0\x01\0\x91\0\0\xff\0\0\0\0\xff\0\0\0\0\0\0\
+        !\xf9\x04\x04\x05\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0!\xf9\x04\x04\x05\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02\x4c\x01\0;";
+    h.files.insert("/m.gif".into(), gif.to_vec());
+    h.files.insert("/x.html".into(), format!("<img src=m.gif><p>one{}<p>here{}", "<br>x".repeat(50), "<br>y".repeat(90)).into_bytes());
+    b.open(&mut h, "/x.html", true);
+    let y = |b: &Browser| b.doc().unwrap().page.items.iter().find_map(|i| if let Item::Text { text, y, .. } = i { (text == "here").then_some(*y) } else { None });
+    let from = y(&b).unwrap();
+    b.tabs[0].scroll = from;
+    idle(&mut b, &mut h);
+    assert!(y(&b).unwrap() > from);
+    assert_eq!(b.tabs[0].scroll, y(&b).unwrap());
+    // Out of sight it waits.
+    h.now = 60;
+    assert_eq!(b.tick(&mut h), Action::Nothing);
+    b.tabs[0].scroll = 0;
+    let n = b.doc().unwrap().dom.elements_named("img")[0];
+    assert_eq!(b.doc().unwrap().pictures.pixels(n).unwrap().0, [0xFFFF0000]);
+    assert_eq!(b.tick(&mut h), Action::Redraw);
+    assert_eq!(b.doc().unwrap().pictures.pixels(n).unwrap().0, [0xFF0000FF]);
+    h.now = 1000;
+    assert_eq!(b.tick(&mut h), Action::Nothing);
 }

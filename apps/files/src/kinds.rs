@@ -28,7 +28,7 @@ impl Kind {
         let Some((_, end)) = name.rsplit_once('.') else { return Kind::Other };
         match end.to_ascii_lowercase().as_str() {
             "html" | "htm" => Kind::Page,
-            "png" | "jpg" | "jpeg" | "bmp" => Kind::Picture,
+            "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "svg" | "ico" | "cur" | "qoi" | "tif" | "tiff" => Kind::Picture,
             "wav" => Kind::Sound,
             "jx" => Kind::Program,
             "txt" | "md" | "jl" | "rs" | "c" | "h" | "py" | "js" | "css" | "json" | "toml" | "csv" | "log" | "conf" | "ini"
@@ -178,6 +178,7 @@ mod tests {
         for (name, kind, opener) in [
             ("a.HTML", Kind::Page, Some("tabi")),
             ("a.b.jpeg", Kind::Picture, Some("view")),
+            ("a.WebP", Kind::Picture, Some("view")),
             ("chime.wav", Kind::Sound, Some("play")),
             ("notes.txt", Kind::Text, Some("edit")),
             ("snake.jx", Kind::Program, None),

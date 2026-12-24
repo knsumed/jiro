@@ -8,7 +8,8 @@ license = "MIT"
 [features]
 std = []
 
-[dev-dependencies]
+[dependencies]
+jinxed = { path = "../jinxed" }
 
 [profile.release]
 panic = "abort"

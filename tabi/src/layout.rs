@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 use crate::dom::{Dom, Element, NodeId, NodeKind, DOCUMENT};
 use crate::font::{CELL_H, CELL_W};
 use crate::paint::{text_width, Rect};
+use crate::pictures::Pictures;
 use crate::style::{Align, Display, Length, ListStyle, Style, BOTTOM, LEFT, RIGHT, TOP};
 
 mod inline;
@@ -89,8 +90,8 @@ pub enum Item {
         underline: bool,
         strike: bool,
     },
-    /// An image tabi does not load: a framed box with its alt text.
-    Image { x: i32, y: i32, w: i32, h: i32, alt: String },
+    /// The picture of `node`; without it, a framed box with its alt text.
+    Image { x: i32, y: i32, w: i32, h: i32, alt: String, node: NodeId },
     /// A form control holding `text` (the value, the selected option, the
     /// button's label; a placeholder, greyed, when `placeholder`).
     Control {
@@ -258,10 +259,16 @@ impl Page {
 /// missing entry counts as the initial style) for a page `width` pixels
 /// wide.
 pub fn layout(dom: &Dom, styles: &[Style], width: i32) -> Page {
+    layout_with(dom, styles, &Pictures::default(), width)
+}
+
+/// The same, with the sizes of the pictures that came.
+pub fn layout_with(dom: &Dom, styles: &[Style], pictures: &Pictures, width: i32) -> Page {
     let width = width.clamp(CELL_W, 16384);
     let mut e = Engine {
         dom,
         styles,
+        pictures,
         page: Page::new(width),
         blocks: Vec::new(),
         ctx: Vec::new(),
@@ -414,6 +421,7 @@ struct Block {
 struct Engine<'a> {
     dom: &'a Dom,
     styles: &'a [Style],
+    pictures: &'a Pictures,
     page: Page,
     blocks: Vec<Block>,
     ctx: Vec<Ctx>,
@@ -670,7 +678,7 @@ impl<'a> Engine<'a> {
                 return;
             }
             "img" => {
-                self.image(e, &st);
+                self.image(n, e, &st);
                 return;
             }
             "input" | "button" | "select" | "textarea" => {

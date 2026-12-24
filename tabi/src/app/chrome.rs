@@ -312,7 +312,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
         Some(d) => {
             let view = Rect::new(l.page.x, l.page.y, l.page.w - SCROLLBAR, l.page.h);
             cv.set_clip(view);
-            d.page.paint(&mut cv, t.scroll, (view.x, view.y));
+            d.page.paint_with(&mut cv, &d.pictures, t.scroll, (view.x, view.y));
             if d.address == "about:start" {
                 if let Some(y) = d.page.anchor("logo") {
                     let lx = view.x + (view.w - 40 - 8 - 5 * 16) / 2;

@@ -215,6 +215,9 @@ fn clear(out: &mut [Color], w: usize, part: [usize; 4]) {
 /// The colour `p` (with its alpha) laid over the opaque `back`.
 pub fn over(p: Color, back: Color) -> Color {
     let a = p >> 24;
+    if a == 255 {
+        return p & !OPAQUE;
+    }
     let c = |s: u32| ((p >> s & 0xFF) * a + (back >> s & 0xFF) * (255 - a) + 127) / 255 << s;
     c(16) | c(8) | c(0)
 }
@@ -241,6 +244,8 @@ impl Plain for u16 {}
 impl Plain for i16 {}
 impl Plain for u32 {}
 impl Plain for i32 {}
+impl Plain for [i32; 2] {}
+impl Plain for [f64; 2] {}
 
 /// Takes `n` values from the front of `scratch`, holding whatever was
 /// there. Costs at most `room::<T>(n)` bytes.
@@ -291,14 +296,24 @@ pub fn span(i: usize, n: usize, len: usize, start: usize) -> (usize, usize) {
     (start + a, start + b)
 }
 
-/// The average colour of a box of `src`.
+/// The average colour of a box of `src`, with no regard to alpha.
 pub fn average(src: &[Color], sw: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Color {
+    average_of(src, sw, (x0, x1), (y0, y1), |p| p)
+}
+
+/// The average colour of a box of `src` laid over the opaque `back`.
+pub fn average_over(src: &[Color], sw: usize, x: (usize, usize), y: (usize, usize), back: Color) -> Color {
+    average_of(src, sw, x, y, |p| over(p, back))
+}
+
+fn average_of(src: &[Color], sw: usize, (x0, x1): (usize, usize), (y0, y1): (usize, usize), f: impl Fn(Color) -> Color) -> Color {
     if x1 == x0 + 1 && y1 == y0 + 1 {
-        return src.get(y0 * sw + x0).copied().unwrap_or(0);
+        return src.get(y0 * sw + x0).map_or(0, |&p| f(p));
     }
     let mut sum = [0u64; 3];
     for y in y0..y1 {
         for &p in src.get(y * sw + x0..y * sw + x1).unwrap_or(&[]) {
+            let p = f(p);
             sum[0] += (p >> 16 & 0xFF) as u64;
             sum[1] += (p >> 8 & 0xFF) as u64;
             sum[2] += (p & 0xFF) as u64;

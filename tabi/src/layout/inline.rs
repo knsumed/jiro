@@ -346,10 +346,10 @@ impl<'a> Engine<'a> {
     }
 
     /// The box of an `<img>`: from its width/height (attributes or style),
-    /// at most 400x300 and the line's width `cw` (None when measuring:
-    /// percentages then count as unset); None when there is nothing to show
-    /// (no size and no alt text).
-    pub(super) fn image_box(&self, e: &Element, st: &Style, cw: Option<i32>) -> Option<(i32, i32, String)> {
+    /// or its own once it came, at most the line's width `cw` (None when
+    /// measuring: percentages then count as unset) and, until it came,
+    /// 400x300; None when there is nothing to show (no size, no alt text).
+    pub(super) fn image_box(&self, n: NodeId, e: &Element, st: &Style, cw: Option<i32>) -> Option<(i32, i32, String)> {
         let alt = collapsed(e.attr("alt").unwrap_or(""), 200);
         let resolve = |l: Length| match (l, cw) {
             (Length::Px(p), _) => Some(p),
@@ -363,24 +363,28 @@ impl<'a> Engine<'a> {
         let w = len(st.width, e.attr("width"));
         let h = len(st.height, e.attr("height"));
         let alt_w = text_width(&alt, 1) + 8;
+        let came = self.pictures.size(n);
+        let scaled = |a: i32, of: i32, to: i32| (a as i64 * to as i64 / of.max(1) as i64).clamp(1, 100_000) as i32;
         let (mut w, mut h) = match (w, h) {
             (Some(w), Some(h)) => (w, h),
+            (w, h) if came.is_some() => {
+                let (nw, nh) = came.unwrap_or_default();
+                (w.or(h.map(|h| scaled(h, nh, nw))).unwrap_or(nw), h.or(w.map(|w| scaled(w, nw, nh))).unwrap_or(nh))
+            }
             (Some(w), None) => (w, if alt.is_empty() { w } else { 20 }),
             (None, Some(h)) => (if alt.is_empty() { h } else { alt_w }, h),
             (None, None) if alt.is_empty() => return None,
             (None, None) => (alt_w, 20),
         };
-        let max_w = match cw {
-            Some(cw) => 400.min(cw.max(16)),
-            None => 400,
-        };
+        let (most_w, most_h) = if came.is_some() { (i32::MAX, i32::MAX) } else { (400, 300) };
+        let max_w = most_w.min(cw.unwrap_or(most_w).max(16));
         if w > max_w {
             h = (h as i64 * max_w as i64 / w.max(1) as i64) as i32;
             w = max_w;
         }
-        if h > 300 {
-            w = (w as i64 * 300 / h.max(1) as i64) as i32;
-            h = 300;
+        if h > most_h {
+            w = (w as i64 * most_h as i64 / h.max(1) as i64) as i32;
+            h = most_h;
         }
         if w <= 0 || h <= 0 {
             return None;
@@ -388,10 +392,10 @@ impl<'a> Engine<'a> {
         Some((w, h, alt))
     }
 
-    pub(super) fn image(&mut self, e: &Element, st: &Style) {
+    pub(super) fn image(&mut self, n: NodeId, e: &Element, st: &Style) {
         let bi = self.cur();
         let cw = self.blocks[bi].w;
-        let Some((w, h, alt)) = self.image_box(e, st, Some(cw)) else {
+        let Some((w, h, alt)) = self.image_box(n, e, st, Some(cw)) else {
             self.inline_anchor(bi, e);
             return;
         };
@@ -399,7 +403,7 @@ impl<'a> Engine<'a> {
         self.inline_anchor(bi, e);
         let anchors_end = self.page.anchors.len();
         if !st.hidden {
-            self.push(Item::Image { x: 0, y: 0, w, h, alt });
+            self.push(Item::Image { x: 0, y: 0, w, h, alt, node: n });
             let c = self.ctx.last().copied();
             if let Some(c) = c.filter(|c| c.link != NO_LINK) {
                 self.page.hits.push(HitBox { r: Rect::new(0, 0, w, h), node: c.link_node, href: c.link, control: false });

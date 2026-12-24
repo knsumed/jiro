@@ -222,27 +222,34 @@ pub fn write_scratch(w: usize, h: usize) -> usize {
 pub fn write(px: &[Color], w: usize, scratch: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
     let (h, row) = (px.len() / w.max(1), w * 3 + 1);
     let (raw, work) = scratch.split_at_mut_checked(h * row).ok_or(Error::NoRoom)?;
-    for y in 0..h {
-        let at = |x: usize, y: usize, c: usize| (px[y * w + x] >> (16 - 8 * c)) as u8;
-        // The filter whose bytes are nearest to zero packs best, mostly.
-        let filtered = |f: u8, x: usize, c: usize| {
-            let a = if x > 0 { at(x - 1, y, c) } else { 0 };
-            let b = if y > 0 { at(x, y - 1, c) } else { 0 };
-            let guess = match f {
-                0 => 0,
-                1 => a,
-                2 => b,
-                _ => paeth(a, b, if x > 0 && y > 0 { at(x - 1, y - 1, c) } else { 0 }),
-            };
-            at(x, y, c).wrapping_sub(guess)
+    let bytes = |p: Color| p.to_be_bytes();
+    for (y, line) in raw.chunks_exact_mut(row).enumerate() {
+        let cur = &px[y * w..][..w];
+        let up = if y > 0 { &px[(y - 1) * w..][..w] } else { &[] };
+        // The bytes left when filter `f` guesses from the pixels around.
+        let filtered = |f: u8, each: &mut dyn FnMut([u8; 3])| {
+            let (mut a, mut c) = ([0; 4], [0; 4]);
+            for (x, &p) in cur.iter().enumerate() {
+                let (p, b) = (bytes(p), up.get(x).map_or([0; 4], |&p| bytes(p)));
+                each([1, 2, 3].map(|i| p[i].wrapping_sub(match f {
+                    0 => 0,
+                    1 => a[i],
+                    2 => b[i],
+                    _ => paeth(a[i], b[i], c[i]),
+                })));
+                (a, c) = (p, b);
+            }
         };
-        let cost = |f: u8| (0..w).flat_map(|x| [0, 1, 2].map(|c| (filtered(f, x, c) as i8).unsigned_abs() as u64)).sum::<u64>();
-        let best = [0, 1, 2, 4].into_iter().min_by_key(|&f| cost(f)).unwrap_or(0);
-        let line = &mut raw[y * row..(y + 1) * row];
+        // The one whose bytes are nearest to zero packs best, mostly.
+        let cost = |f: &u8| {
+            let mut sum = 0;
+            filtered(*f, &mut |b| sum += b.iter().map(|&b| (b as i8).unsigned_abs() as u64).sum::<u64>());
+            sum
+        };
+        let best = [0, 1, 2, 4].into_iter().min_by_key(cost).unwrap_or(0);
         line[0] = best;
-        for (i, b) in line[1..].iter_mut().enumerate() {
-            *b = filtered(best, i / 3, i % 3);
-        }
+        let mut to = line[1..].chunks_exact_mut(3);
+        filtered(best, &mut |b| to.next().into_iter().for_each(|t| t.copy_from_slice(&b)));
     }
     let mut n = 0;
     let mut put = |b: &[u8]| {

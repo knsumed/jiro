@@ -1,6 +1,6 @@
 //! JPEG: Huffman-coded, 8-bit samples, baseline or progressive; greyscale,
 //! YCbCr or RGB, CMYK or YCCK, with any sampling factors. Scratch holds one
-//! row of MCUs, a plane per component. When one scan does not hold all of
+//! row of MCUs and the line before it, a plane per component. When one scan does not hold all of
 //! the picture, it also holds every coefficient until the last scan.
 
 use super::inflate::Huffman;
@@ -255,7 +255,7 @@ impl Jpeg {
         let (mut planes, mut blocks) = (0, 0);
         for c in &mut self.comps[..self.n] {
             (c.off, c.pw) = (planes, across * c.h * 8);
-            planes += c.pw * c.v * 8;
+            planes += c.pw * (c.v * 8 + 1);
             c.bw = (self.w * c.h).div_ceil(8 * self.hmax);
             c.bh = (self.h * c.v).div_ceil(8 * self.vmax);
             (c.first, c.across) = (blocks, across * c.h);
@@ -447,7 +447,8 @@ pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Err
     }
     let mut bits = Bits { data: b, at, buf: 0, cnt: 0, padded: 0 };
     let mut todo = j.restart;
-    for (my, rows) in out.chunks_mut(j.w * 8 * j.vmax).enumerate() {
+    let down = j.mcus().1;
+    for my in 0..down {
         for mx in 0..j.mcus().0 {
             if once {
                 j.maybe_restart(&mut bits, &mut todo);
@@ -466,29 +467,47 @@ pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Err
                                 blk[ZIGZAG[i] as usize] = dequant(v as i32, j.qt[c.tq][i]);
                             }
                         }
-                        let at = c.off + by * 8 * c.pw + (mx * c.h + bx) * 8;
+                        let at = c.off + (by * 8 + 1) * c.pw + (mx * c.h + bx) * 8;
                         idct(&blk, planes.get_mut(at..).ok_or(Error::NoRoom)?, c.pw);
                     }
                 }
             }
         }
-        colour(&j, planes, rows);
+        // The last line waits for the next row, for the chroma it shares.
+        let high = 8 * j.vmax;
+        let top = (my * high).saturating_sub(1);
+        let end = if my + 1 == down { j.h } else { (my + 1) * high - 1 };
+        if my == 0 {
+            for c in &j.comps[..j.n] {
+                planes.copy_within(c.off + c.pw..c.off + 2 * c.pw, c.off);
+            }
+        }
+        colour(&j, planes, out.get_mut(top * j.w..end * j.w).ok_or(Error::NoRoom)?, (my == 0) as usize);
+        for c in &j.comps[..j.n] {
+            let last = c.off + c.v * 8 * c.pw;
+            planes.copy_within(last..last + c.pw, c.off);
+        }
     }
     Ok(())
 }
 
-/// Turns the planes of a row of MCUs into pixels. Chroma at half size is
-/// stretched between neighbouring samples, as libjpeg does, within the row;
-/// other sizes repeat theirs.
-fn colour(j: &Jpeg, planes: &[u8], rows: &mut [Color]) {
+/// Turns the planes of a row of MCUs into pixels, from line `top` of them on
+/// (0 is the one before the row). Chroma at half size is
+/// stretched between neighbouring samples, as libjpeg does;
+/// other sizes repeat theirs, both ways.
+fn colour(j: &Jpeg, planes: &[u8], rows: &mut [Color], top: usize) {
     // Without Adobe's word, three components named R, G and B are that.
     let rgb_already = j.n == 3 && j.adobe.map_or(j.comps[..3].iter().map(|c| c.id).eq(*b"RGB"), |a| a == 0);
     for (y, line) in rows.chunks_exact_mut(j.w).enumerate() {
         for (x, px) in line.iter_mut().enumerate() {
             let s = |k: usize| {
                 let c = &j.comps[k];
-                let (x0, x1) = near(x, c.h, j.hmax, c.pw);
-                let (y0, y1) = near(y, c.v, j.vmax, c.v * 8);
+                let smooth = c.h * 2 >= j.hmax && c.v * 2 >= j.vmax;
+                let (x0, x1) = near(x, c.h, j.hmax, c.pw, smooth);
+                // Counted from a whole MCU above, which has the line before.
+                let (y0, y1) = near(y + top + 8 * j.vmax - 1, c.v, j.vmax, c.v * 16, smooth);
+                let above = c.v * 8 - 1;
+                let (y0, y1) = (y0 - above, y1 - above);
                 let at = |x, y| planes.get(c.off + y * c.pw + x).copied().unwrap_or(0) as i32;
                 (9 * at(x0, y0) + 3 * (at(x1, y0) + at(x0, y1)) + at(x1, y1) + 8) >> 4
             };
@@ -518,10 +537,10 @@ fn colour(j: &Jpeg, planes: &[u8], rows: &mut [Color]) {
 
 /// The sample nearest to full-size position `i` and the next nearest, of
 /// `len` samples, when there are `f` for every `max` pixels; the same one
-/// twice unless they are halved.
-fn near(i: usize, f: usize, max: usize, len: usize) -> (usize, usize) {
+/// twice unless they are halved and `smooth`.
+fn near(i: usize, f: usize, max: usize, len: usize, smooth: bool) -> (usize, usize) {
     let s = i * f / max;
-    match (f * 2 == max, i % 2) {
+    match (smooth && f * 2 == max, i % 2) {
         (false, _) => (s, s),
         (true, 0) => (s, s.saturating_sub(1)),
         _ => (s, (s + 1).min(len - 1)),

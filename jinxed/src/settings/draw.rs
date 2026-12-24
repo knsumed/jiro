@@ -413,7 +413,7 @@ fn appearance(p: &mut Page, v: &View) {
 
     p.row(y(3), "your pictures", false);
     if v.pictures.is_empty() {
-        p.text(CX, y(3) + 10, "none yet: put .png, .jpg or .bmp files", TEXT_BRIGHT);
+        p.text(CX, y(3) + 10, "none yet: put .png, .jpg, .svg... files", TEXT_BRIGHT);
         p.text(CX, y(3) + 30, "in /arcane/home/pictures, then come back here", DIM);
     } else {
         p.text(CX, y(3) + 10, "in /arcane/home/pictures: click one to use it", DIM);

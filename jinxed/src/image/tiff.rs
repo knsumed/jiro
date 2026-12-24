@@ -20,7 +20,8 @@ impl File<'_> {
     /// A list of numbers in the directory: value `i` of tag `tag`, if there.
     fn tag(&self, tag: usize, i: usize) -> Result<Option<usize>, Error> {
         let dir = self.number(4, 4)?;
-        for e in 0..self.number(dir, 2)? {
+        // Real ones have some dozens; each strip looks through them again.
+        for e in 0..self.number(dir, 2)?.min(512) {
             let at = dir + 2 + 12 * e;
             if self.number(at, 2)? != tag {
                 continue;

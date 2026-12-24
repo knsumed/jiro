@@ -24,7 +24,8 @@ use crate::css;
 use crate::dom::{Dom, NodeId};
 use crate::html;
 use crate::http::{self, HttpError, Response};
-use crate::layout::{self, Page};
+use crate::layout::{self, Item, Page};
+use crate::pictures::{self, Pictures, Source};
 use crate::url::{self, Input, Url};
 
 pub use chrome::Layout;
@@ -55,6 +56,10 @@ pub trait Host {
     fn log(&mut self, line: &str);
     /// Shows `text` in the status row now, while a page loads.
     fn status(&mut self, text: &str);
+    /// Milliseconds since some moment, for the pictures that move.
+    fn now(&mut self) -> u64 {
+        0
+    }
     /// Puts `text` in the clipboard, and gives what it holds.
     fn copy(&mut self, _text: &str) {}
     fn pasted(&mut self) -> String {
@@ -85,6 +90,7 @@ pub struct Doc {
     pub url: Option<Url>,
     pub dom: Dom,
     pub page: Page,
+    pub pictures: Pictures,
     pub stats: PageStats,
     pub secure: bool,
     pub title: String,
@@ -99,6 +105,13 @@ pub struct Tab {
     pub at: usize,
     pub doc: Option<Doc>,
     pub scroll: i32,
+}
+
+impl Doc {
+    fn relayout(&mut self, width: i32) {
+        self.page = layout::layout_with(&self.dom, &self.styles, &self.pictures, width);
+        self.pictures.changed = true;
+    }
 }
 
 impl Tab {
@@ -186,7 +199,7 @@ impl Browser {
         for tab in &mut self.tabs {
             let Some(doc) = &mut tab.doc else { continue };
             let before = doc.page.height.max(1);
-            doc.page = layout::layout(&doc.dom, &doc.styles, area.w - chrome::SCROLLBAR);
+            doc.relayout(area.w - chrome::SCROLLBAR);
             // About the same place in the text.
             let at = tab.scroll as i64 * doc.page.height as i64 / before as i64;
             tab.scroll = (at as i32).clamp(0, (doc.page.height - area.h).max(0));
@@ -423,13 +436,25 @@ impl Browser {
             });
             v
         };
-        let styles = css::compute(&dom, &sheets, &hidden);
+        let mut styles = css::compute(&dom, &sheets, &hidden);
+        let pictures = Pictures::of(&dom, |n, src| {
+            let pu = u.join(src)?.upgraded().without_fragment();
+            let req = Request { url: &pu.to_string(), page_host: &u.host, kind: Kind::Image };
+            let (Verdict::Block { rule }, cat) = self.blocker.check_detailed(&req) else { return pu.is_secure().then_some(Source::Web(pu)) };
+            stats.add(cat.unwrap_or(Category::Ad));
+            host.log(&format!("tabi: blocked {} ({})", pu, rule));
+            // No box where an advert was.
+            if let Some(st) = styles.get_mut(n as usize) {
+                st.display = crate::style::Display::None;
+            }
+            None
+        });
         let page = layout::layout(&dom, &styles, width);
         let title = dom.title().filter(|t| !t.is_empty()).unwrap_or_else(|| u.host.clone());
         let blocked = stats.blocked();
         host.log(&format!("tabi: loaded {} {} {} blocked={}", u, resp.status, resp.body.len(), blocked));
         let status = format!("done · {} blocked{}", blocked, if page.truncated { " · the page was too long, its end is not shown" } else { "" });
-        Doc { address: u.to_string(), url: Some(u), dom, page, stats, secure: true, title, status, styles }
+        Doc { address: u.to_string(), url: Some(u), dom, page, pictures, stats, secure: true, title, status, styles }
     }
 
     fn keep_sheet(&mut self, address: String, text: String) {
@@ -552,6 +577,7 @@ impl Browser {
             url: None,
             dom,
             page,
+            pictures: Pictures::default(),
             stats: PageStats::default(),
             secure: false,
             title,
@@ -622,6 +648,9 @@ impl Browser {
             d.title = path.rsplit('/').next().unwrap_or(path).to_string();
         }
         d.status = String::from("done · an arcane file");
+        // A page of arcane's own disk shows pictures of the disk only.
+        let base = Url::parse(&format!("file://{}", url::encode_path(path)));
+        d.pictures = Pictures::of(&d.dom, |_, src| base.as_ref()?.join(src).filter(|u| u.scheme == "file").map(|u| Source::File(url::percent_decode(&u.path))));
         d
     }
 
@@ -649,6 +678,66 @@ impl Browser {
             }
         }
         out
+    }
+
+    /// Work in small pieces between events: one picture of the page in
+    /// front is fetched or made ready, and those that move do.
+    pub fn tick(&mut self, host: &mut dyn Host) -> Action {
+        let now = host.now();
+        let area = self.layout().page;
+        let scroll = self.tab().scroll;
+        let used: usize = self.tabs.iter().filter_map(|t| t.doc.as_ref()).map(|d| d.pictures.bytes()).sum();
+        let room = pictures::MAX_BYTES.saturating_sub(used);
+        let Some(doc) = self.tab_mut().doc.as_mut() else { return Action::Nothing };
+        if doc.pictures.make(&doc.page, room, now) | doc.pictures.step(&doc.page, scroll, scroll.saturating_add(area.h), now) {
+            return Action::Redraw;
+        }
+        let Some((i, src)) = doc.pictures.wanted() else { return Action::Nothing };
+        let page_host = doc.url.as_ref().map_or(String::new(), |u| u.host.clone());
+        let (name, file) = match src {
+            Source::Data(b) => (String::from("data:"), Ok(b)),
+            Source::File(path) => {
+                let file = host.read(&path).ok_or(String::from("no such file"));
+                (path, file)
+            }
+            Source::Web(u) => (
+                u.to_string(),
+                match self.get(host, u, "GET", None, Kind::Image, &page_host) {
+                    Ok((_, r)) if r.status == 200 => Ok(r.body),
+                    Ok((_, r)) => Err(format!("status {}", r.status)),
+                    Err((_, title, _)) => Err(title),
+                },
+            ),
+        };
+        let Some(doc) = self.tab_mut().doc.as_mut() else { return Action::Nothing };
+        let came = file.and_then(|f| if f.len() > room { Err("too many pictures".into()) } else { doc.pictures.arrived(i, f).map_err(String::from) });
+        match came {
+            Ok((w, h)) => {
+                host.log(&format!("tabi: picture {} {}x{}", name, w, h));
+                self.keep_place(area.w - chrome::SCROLLBAR);
+            }
+            Err(why) => {
+                doc.pictures.failed(i);
+                host.log(&format!("tabi: no picture {} ({})", name, why));
+            }
+        }
+        Action::Redraw
+    }
+
+    /// Lays the page out again with the same text at the top.
+    fn keep_place(&mut self, width: i32) {
+        let tab = self.tab_mut();
+        let Some(doc) = tab.doc.as_mut() else { return };
+        let texts = |p: &Page| p.items.iter().filter_map(|i| if let Item::Text { y, .. } = i { Some(*y) } else { None }).collect::<Vec<_>>();
+        let before = texts(&doc.page);
+        let top = before.iter().position(|&y| y >= tab.scroll).filter(|_| tab.scroll > 0);
+        doc.relayout(width);
+        if let Some((old, new)) = top.and_then(|k| Some((before[k], *texts(&doc.page).get(k)?))) {
+            tab.scroll += new - old;
+        }
+        let max = self.max_scroll();
+        let tab = self.tab_mut();
+        tab.scroll = tab.scroll.clamp(0, max);
     }
 
     pub fn back(&mut self, host: &mut dyn Host) -> Action {
@@ -965,7 +1054,7 @@ impl Browser {
             if doc.styles.len() < doc.dom.len() {
                 doc.styles.resize(doc.dom.len(), crate::style::Style::INITIAL);
             }
-            doc.page = layout::layout(&doc.dom, &doc.styles, width);
+            doc.relayout(width);
         }
     }
 

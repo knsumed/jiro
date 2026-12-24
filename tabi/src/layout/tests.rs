@@ -558,7 +558,7 @@ fn images_are_framed_boxes() {
         .items
         .iter()
         .filter_map(|i| match i {
-            Item::Image { x, y, w, h, alt } => Some((*x, *y, *w, *h, alt.clone())),
+            Item::Image { x, y, w, h, alt, .. } => Some((*x, *y, *w, *h, alt.clone())),
             _ => None,
         })
         .collect();
