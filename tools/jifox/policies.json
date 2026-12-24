@@ -83,6 +83,7 @@
       "privacy.globalprivacycontrol.enabled": { "Value": true, "Status": "default" },
       "dom.security.https_only_mode": { "Value": true, "Status": "locked" },
       "media.peerconnection.ice.default_address_only": { "Value": true, "Status": "default" },
+      "media.getusermedia.audio.max_channels": { "Value": 2, "Status": "default" },
       "geo.enabled": { "Value": false, "Status": "default" },
       "browser.startup.homepage": { "Value": "https://duckduckgo.com/", "Status": "default" },
       "browser.startup.page": { "Value": 1, "Status": "default" },
