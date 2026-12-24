@@ -1,6 +1,8 @@
-//! The network: the card (`e1000.rs` for Intel's, `r8169.rs` for Realtek's,
-//! `virtio_net.rs` in virtual machines) and the protocol stack (`jinxed::net`). A phone or an adapter on
-//! USB (`xhci::net`) takes the card's place while it is plugged in.
+//! The network: the cards (`e1000.rs` for Intel's, `r8169.rs` for Realtek's,
+//! `virtio_net.rs` in virtual machines, `nics/` for the others) and the
+//! protocol stack (`jinxed::net`), on one card at a time: one with a cable. A
+//! phone or an adapter on USB (`xhci::net`) takes its place while it is
+//! plugged in.
 //!
 //! The timer moves frames between them every tick; the network syscalls
 //! start an operation, then sleep a tick at a time until it is done. Both
@@ -22,10 +24,13 @@ use jinxed::clock::DateTime;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::net::{ntp, Config, Error, Ip, Poll, Socket, Stack};
+use jinxed::nic::{choose, Link};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
 
 use crate::e1000::E1000;
+use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip::Tulip, vmxnet3::Vmxnet3};
+use crate::pci;
 use crate::r8169::R8169;
 use crate::virtio_net::VirtioNet;
 use crate::xhci::net as usb;
@@ -37,23 +42,58 @@ const SOCKETS: usize = 4;
 /// How long a program waits for a connection or a reply, at most.
 const WAIT_MS: u64 = 20_000;
 
-/// The card jinxed found.
+/// A card, by its driver.
 pub enum Card {
     Intel(E1000),
     Realtek(R8169),
     Virtio(VirtioNet),
+    Vmware(Vmxnet3),
+    Realtek100(R8139),
+    Intel100(I8255x),
+    Amd(Pcnet),
+    Dec(Tulip),
+    Ne2k(Ne2k),
     /// On USB: which one, its address and its driver's name.
     Usb(u32, [u8; 6], &'static str),
 }
 
-impl Card {
-    pub fn mac(&self) -> [u8; 6] {
-        match self {
-            Card::Intel(c) => c.mac(),
-            Card::Realtek(c) => c.mac(),
-            Card::Virtio(c) => c.mac(),
-            Card::Usb(_, mac, _) => *mac,
+/// `$do` with the driver of `$card` as `$c`, or `$usb`.
+macro_rules! driver {
+    ($card:expr, $c:ident => $do:expr, $usb:expr) => {
+        match $card {
+            Card::Intel($c) => $do,
+            Card::Realtek($c) => $do,
+            Card::Virtio($c) => $do,
+            Card::Vmware($c) => $do,
+            Card::Realtek100($c) => $do,
+            Card::Intel100($c) => $do,
+            Card::Amd($c) => $do,
+            Card::Dec($c) => $do,
+            Card::Ne2k($c) => $do,
+            Card::Usb(..) => $usb,
         }
+    };
+}
+
+impl Card {
+    /// The driver that takes `dev`, started, if jinxed has one.
+    fn take(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Card> {
+        let c = E1000::init(dev, frames, ram).map(Card::Intel);
+        let c = c.or_else(|| R8139::init(dev, frames).map(Card::Realtek100));
+        let c = c.or_else(|| R8169::init(dev, frames, ram).map(Card::Realtek));
+        let c = c.or_else(|| VirtioNet::init(dev, frames).map(Card::Virtio));
+        let c = c.or_else(|| Vmxnet3::init(dev, frames, ram).map(Card::Vmware));
+        let c = c.or_else(|| I8255x::init(dev, frames).map(Card::Intel100));
+        let c = c.or_else(|| Pcnet::init(dev, frames).map(Card::Amd));
+        let c = c.or_else(|| Tulip::init(dev, frames).map(Card::Dec));
+        c.or_else(|| Ne2k::init(dev, frames).map(Card::Ne2k))
+    }
+
+    pub fn mac(&self) -> [u8; 6] {
+        if let Card::Usb(_, mac, _) = self {
+            return *mac;
+        }
+        driver!(self, c => c.mac(), [0; 6])
     }
 
     /// Its driver's name.
@@ -62,41 +102,92 @@ impl Card {
             Card::Intel(c) => c.name(),
             Card::Realtek(c) => c.name(),
             Card::Virtio(_) => "virtio-net",
+            Card::Vmware(_) => "vmxnet3",
+            Card::Realtek100(_) => "rtl8139",
+            Card::Intel100(_) => "i8255x",
+            Card::Amd(_) => "pcnet",
+            Card::Dec(_) => "tulip",
+            Card::Ne2k(_) => "ne2000",
             Card::Usb(_, _, name) => name,
         }
     }
 
+    /// What it says of its link; one on USB is taken to have one.
+    fn link(&mut self) -> Link {
+        driver!(self, c => c.link().into(), Link::Up)
+    }
+
     fn receive(&mut self, f: impl FnMut(&[u8])) {
-        match self {
-            Card::Intel(c) => c.receive(f),
-            Card::Realtek(c) => c.receive(f),
-            Card::Virtio(c) => c.receive(f),
-            Card::Usb(..) => usb::receive(f),
-        }
+        driver!(self, c => c.receive(f), usb::receive(f))
     }
 
     fn has_room(&mut self) -> bool {
-        match self {
-            Card::Intel(c) => c.has_room(),
-            Card::Realtek(c) => c.has_room(),
-            Card::Virtio(c) => c.has_room(),
-            Card::Usb(..) => usb::has_room(),
-        }
+        driver!(self, c => c.has_room(), usb::has_room())
     }
 
     fn send(&mut self, frame: &[u8]) -> bool {
-        match self {
-            Card::Intel(c) => c.send(frame),
-            Card::Realtek(c) => c.send(frame),
-            Card::Virtio(c) => c.send(frame),
-            Card::Usb(..) => usb::send(frame),
-        }
+        driver!(self, c => c.send(frame), usb::send(frame))
     }
 }
 
-/// The card in use, and the PC's own while one on USB is.
-static mut CARD: Option<Card> = None;
-static mut OWN: Option<Card> = None;
+/// What went through a card since it was found: frames and bytes.
+#[derive(Clone, Copy, Default)]
+pub struct Traffic {
+    pub frames: u64,
+    pub bytes: u64,
+}
+
+impl Traffic {
+    fn add(&mut self, frame: &[u8]) {
+        self.frames += 1;
+        self.bytes += frame.len() as u64;
+    }
+}
+
+/// A card, its link when last looked at, and its traffic.
+pub struct Nic {
+    pub card: Card,
+    pub link: Link,
+    pub received: Traffic,
+    pub sent: Traffic,
+}
+
+impl Nic {
+    fn new(mut card: Card) -> Nic {
+        let link = card.link();
+        Nic { card, link, received: Traffic::default(), sent: Traffic::default() }
+    }
+
+    /// Whether it may have a cable.
+    pub fn up(&self) -> bool {
+        self.link != Link::Down
+    }
+
+    fn receive(&mut self, mut f: impl FnMut(&[u8])) {
+        let n = &mut self.received;
+        self.card.receive(|b| {
+            n.add(b);
+            f(b)
+        });
+    }
+
+    fn send(&mut self, frame: &[u8]) -> bool {
+        let done = self.card.send(frame);
+        if done {
+            self.sent.add(frame);
+        }
+        done
+    }
+}
+
+/// The PC's cards, then (in place `USB`) the one on USB; which is in use;
+/// and when their links are looked at next.
+const USB: usize = 4;
+static mut NICS: [Option<Nic>; USB + 1] = [const { None }; USB + 1];
+static mut NOW: Option<usize> = None;
+static mut LOOK_AT: u64 = 0;
+/// Between two looks at the links, in ms.
+const LINK_MS: u64 = 500;
 /// The stack is there, from boot on: with no card too, as one may come.
 static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
@@ -129,8 +220,19 @@ static mut HANDSHAKES: usize = 0;
 static mut PEM: [u8; 64 * 1024] = [0; 64 * 1024];
 static mut DER: [u8; 48 * 1024] = [0; 48 * 1024];
 
-fn card() -> Option<&'static mut Card> {
-    unsafe { (*addr_of_mut!(CARD)).as_mut() }
+fn nics() -> &'static mut [Option<Nic>; USB + 1] {
+    unsafe { &mut *addr_of_mut!(NICS) }
+}
+
+/// The card in use.
+fn card() -> Option<&'static mut Nic> {
+    nics()[unsafe { *addr_of_mut!(NOW) }?].as_mut()
+}
+
+/// Each card found, and whether it is the one in use.
+pub fn cards() -> impl Iterator<Item = (&'static Nic, bool)> {
+    let now = unsafe { *addr_of_mut!(NOW) };
+    nics().iter().enumerate().filter_map(move |(i, n)| Some((n.as_ref()?, now == Some(i))))
 }
 
 /// The stack, once a card was found.
@@ -212,50 +314,81 @@ fn client(i: usize) -> &'static mut Client {
     unsafe { &mut *(addr_of_mut!(CLIENTS) as *mut Client).add(i) }
 }
 
-/// Looks for a network card; its MAC address if there is one, ready.
-/// The first card jinxed knows (an Intel one first), with the stack on it:
-/// its driver's name and MAC address.
+/// Starts the network cards jinxed knows, with the stack on one of them (one
+/// with a link if there is): its driver's name and MAC address.
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static str, [u8; 6])> {
     // With no card too: the settings show it, and write it again.
     let mut text = [0u8; ntp::FILE_MAX];
     if let Ok(n) = crate::disk::files().read(ntp::PATH, 0, &mut text) {
         clock().0 = ntp::Choice::parse(&text[..n.min(text.len())]);
     }
-    let e = E1000::init(frames, ram).map(Card::Intel);
-    let e = e.or_else(|| R8169::init(frames).map(Card::Realtek));
-    let e = e.or_else(|| VirtioNet::init(frames).map(Card::Virtio));
-    let said = e.as_ref().map(|c| (c.name(), c.mac()));
+    let found = pci::devices().filter(|d| d.class().0 == 2).filter_map(|d| Card::take(d, frames, ram));
+    for (place, c) in nics()[..USB].iter_mut().zip(found) {
+        *place = Some(Nic::new(c));
+    }
+    let now = choose(&links(), None);
+    unsafe { *addr_of_mut!(NOW) = now };
+    let said = card().map(|c| (c.card.name(), c.card.mac()));
     let mut seed = [0u8; 32];
     crate::rng::bytes(&mut seed);
     unsafe {
         Stack::init_in_place((*addr_of_mut!(STACK)).as_mut_ptr(), said.map_or([0; 6], |c| c.1), seed);
         *addr_of_mut!(READY) = true;
-        *addr_of_mut!(CARD) = e;
     }
     said
 }
 
-/// Takes the network device that was plugged into USB, or lets go of the
-/// one that was taken out.
-fn look() {
-    let used = card().and_then(|c| if let Card::Usb(n, ..) = c { Some(*n) } else { None });
+fn links() -> [Option<Link>; USB + 1] {
+    core::array::from_fn(|i| nics()[i].as_ref().map(|n| n.link))
+}
+
+/// Looks at what is plugged into USB, and twice a second at the cables:
+/// the network goes through the card that has one (`nic::choose`), and
+/// starts again when it comes back.
+fn look(now: u64) {
+    let used = nics()[USB].as_ref().and_then(|n| if let Card::Usb(k, ..) = n.card { Some(k) } else { None });
     let there = usb::card();
-    if used == there.map(|c| c.0) {
+    let moved = used != there.map(|c| c.0);
+    let next_look = unsafe { &mut *addr_of_mut!(LOOK_AT) };
+    if !moved && now < *next_look {
+        return;
+    }
+    *next_look = now + LINK_MS;
+    if moved {
+        nics()[USB] = there.map(|(k, mac, name)| Nic::new(Card::Usb(k, mac, name)));
+    }
+    let was_up = card().is_some_and(|c| c.up());
+    for n in nics().iter_mut().flatten() {
+        n.link = n.card.link();
+    }
+    let in_use = unsafe { &mut *addr_of_mut!(NOW) };
+    let next = choose(&links(), *in_use);
+    let other = next != *in_use || moved && next == Some(USB);
+    *in_use = next;
+    let c = card();
+    let up = c.as_ref().is_some_and(|c| c.up());
+    if !other && up == was_up {
         return;
     }
     let mut log = crate::serial::Serial;
-    let (cur, own) = unsafe { (&mut *addr_of_mut!(CARD), &mut *addr_of_mut!(OWN)) };
-    if used.is_none() {
-        *own = cur.take();
+    let name = c.as_ref().map_or("none", |c| c.card.name());
+    let _ = match (other, up || c.is_none()) {
+        (true, _) => writeln!(log, "network: now {}", name),
+        (false, true) => writeln!(log, "network: {}, cable in", name),
+        (false, false) => writeln!(log, "network: {}, no cable", name),
+    };
+    let Some(st) = stack() else { return };
+    if other {
+        let mac = c.map_or([0; 6], |c| {
+            // What came while it was not in use is old.
+            c.card.receive(|_| {});
+            c.card.mac()
+        });
+        st.new_card(mac);
+    } else {
+        st.new_link();
     }
-    *cur = None;
-    let next = there.map(|(n, mac, name)| Card::Usb(n, mac, name)).or_else(|| own.take());
-    let _ = writeln!(log, "network: now {}", next.as_ref().map_or("none", |c| c.name()));
-    if let Some(st) = stack() {
-        st.new_card(next.as_ref().map_or([0; 6], |c| c.mac()));
-        clock().1.restart(st);
-    }
-    *cur = next;
+    clock().1.restart(st);
     unsafe { *addr_of_mut!(SAID) = false };
 }
 
@@ -265,7 +398,7 @@ pub fn present() -> bool {
 
 /// The card's driver, "" for none.
 pub fn driver() -> &'static str {
-    card().map_or("", |c| c.name())
+    card().map_or("", |c| c.card.name())
 }
 
 pub fn config() -> Option<Config> {
@@ -299,10 +432,10 @@ const FRAMES_PER_TICK: usize = 64;
 
 /// Every timer tick, and while a syscall waits: frames in, frames out.
 pub fn poll() {
-    look();
+    let now = sched::now_ms();
+    look(now);
     let Some(stack) = stack() else { return };
     let mut card = card();
-    let now = sched::now_ms();
     let mut arrived = |f: &[u8]| {
         let head = f.get(..8).map_or(0, |h| u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]));
         crate::rng::stir(head ^ f.len() as u64, true);
@@ -330,7 +463,7 @@ pub fn poll() {
     // number of frames per tick; the rest goes at the next one.
     for _ in 0..FRAMES_PER_TICK {
         // A frame the stack made and the card did not take is lost.
-        if card.as_mut().is_some_and(|c| !c.has_room()) {
+        if card.as_mut().is_some_and(|c| !c.up() || !c.card.has_room()) {
             break;
         }
         // With no card it goes nowhere.

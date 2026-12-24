@@ -8,7 +8,9 @@ fn intel_families() {
     assert_eq!(intel_family(0x15B8), Some(Family::E1000e), "an I219-V");
     assert_eq!(intel_family(0x10C9), Some(Family::Igb), "QEMU's igb, the 82576");
     assert_eq!(intel_family(0x1539), Some(Family::Igb), "an I211");
-    assert_eq!(intel_family(0x15F3), None, "an I225: another driver");
+    assert_eq!(intel_family(0x15F3), Some(Family::Igc), "an I225-V");
+    assert_eq!(intel_family(0x125C), Some(Family::Igc), "an I226-V");
+    assert_eq!(intel_family(0x10FB), None, "an 82599, 10 gigabit");
     assert_eq!(intel_family(0), None);
 }
 
@@ -62,13 +64,44 @@ fn realteks_cards() {
     assert_eq!(chip(0x8168, 0x15), Some(Chip::R8168));
     assert_eq!(chip(0x8169, 0x10), Some(Chip::R8169));
     assert_eq!((chip(0x8139, 0x10), chip(0x8139, 0x20)), (None, Some(Chip::R8139)));
-    assert_eq!(chip(0x8125, 5), None);
+    assert_eq!((chip(0x8125, 5), chip(0x8126, 1), chip(0x8127, 1)), (Some(Chip::R8125), Some(Chip::R8125), None));
     // An 8168E, E-VL, G, H and M, and an 8102E.
     let v = [0x2C10_0000, 0x2C80_0000, 0x4C00_0000, 0x5410_0000, 0xEC00_0000, 0x34A0_0000].map(version);
     assert_eq!(v.map(late), [false, false, true, true, true, false]);
     assert_eq!(v.map(kept), [false, true, true, true, true, false]);
+    let v = [0x6090_0000, 0x6410_0000, 0x6490_0000, 0x6C90_0000, 0x5410_0000].map(version);
+    assert_eq!(v.map(fast), [true, true, true, false, false], "an 8125, 8125B, 8126, 8127 and 8168H");
+    assert_eq!(v.map(late), [true; 5]);
+    assert_eq!((fast_setup(v[0])[3].2, fast_setup(v[1])[3].2), (0x0300, 0x0200));
+    assert_eq!((fast_rx(v[0]), fast_rx(v[1])), (0x4000_070A, 0x4000_0F0A));
     assert_eq!(rx_len(Chip::R8168, WHOLE | EOR | 64), Some(60));
     assert_eq!(rx_len(Chip::R8168, WHOLE | 1 << 21 | 64), None);
     assert_eq!(rx_len(Chip::R8168, 1 << 29 | 64), None);
     assert_eq!(rx_len(Chip::R8168, WHOLE), None);
+}
+
+#[test]
+fn the_card_to_use() {
+    let (up, unknown, down, none) = (Some(Link::Up), Some(Link::Unknown), Some(Link::Down), None);
+    // The last place is USB's.
+    assert_eq!(choose(&[none, none, none], None), None);
+    assert_eq!(choose(&[], Some(3)), None);
+    assert_eq!(choose(&[down, down, none], None), Some(0), "no link: the first");
+    assert_eq!(choose(&[down, down, none], Some(1)), Some(1), "or the one in use");
+    assert_eq!(choose(&[down, up, none], Some(0)), Some(1));
+    assert_eq!(choose(&[up, up, none], Some(1)), Some(1), "it stays while it has a link");
+    assert_eq!(choose(&[up, up, up], Some(1)), Some(2), "USB comes first");
+    assert_eq!(choose(&[down, down, none], Some(2)), Some(0), "it was taken out");
+    assert_eq!(choose(&[none, up, none], Some(0)), Some(1));
+    assert_eq!(choose(&[up, none, none], Some(9)), Some(0));
+    assert_eq!(choose(&[unknown, up, none], Some(0)), Some(1), "a cable for sure, even over the one in use");
+    assert_eq!(choose(&[unknown, up, none], None), Some(1));
+    assert_eq!(choose(&[down, unknown, none], Some(0)), Some(1), "perhaps a cable");
+    assert_eq!(choose(&[unknown, unknown, none], Some(1)), Some(1));
+}
+
+#[test]
+fn addresses_of_cards() {
+    assert!(is_card([0x52, 0x54, 0, 0x12, 0x34, 0x56]));
+    assert!(!is_card([0; 6]) && !is_card([0xFF; 6]) && !is_card([1, 0, 0x5E, 0, 0, 1]));
 }

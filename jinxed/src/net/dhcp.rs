@@ -3,9 +3,8 @@
 //! the subnet mask, the router and the first name server. From half of the
 //! lease on it asks to keep the address (a broadcast REQUEST, so any server
 //! of the network may answer); a NAK, or the end of the lease, starts again
-//! from nothing.
-//! shortcut: the cable is not watched, so on another network the address
-//! changes when the lease ends; needs the link state from the drivers.
+//! from nothing, and so does the cable coming back (`Stack::new_link`): it
+//! may be in another network.
 
 use super::wire::{self, Route};
 use super::{Config, Ip, Stack};
@@ -152,7 +151,7 @@ impl Stack {
     }
 
     /// Without an address again: a new DISCOVER at once. Connections made
-    /// before wait for the next address, and time out if it is another one.
+    /// before wait for the next address, and end if it is another one.
     pub(super) fn dhcp_again(&mut self) {
         let xid = self.random() as u32;
         self.dhcp.start(xid);
@@ -193,6 +192,10 @@ impl Stack {
                 let mask = if sane { o.mask } else { [255, 255, 255, 0] };
                 // A server could name the broadcast address or ourselves.
                 let other = |ip: Ip| if host(ip) && ip != yiaddr { ip } else { [0; 4] };
+                // The other ends know connections by the old address.
+                if self.cfg.ip != yiaddr {
+                    self.tcp_lost();
+                }
                 self.cfg = Config { ip: yiaddr, mask, gateway: other(o.router), dns: other(o.dns) };
                 self.bound = true;
             }

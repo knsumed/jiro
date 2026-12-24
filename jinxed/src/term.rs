@@ -584,7 +584,11 @@ impl Paint for Painted<'_> {
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = writeln!(out, "{}network: no card (jinxed knows Intel's e1000, e1000e and igb, Realtek's rtl8169 and rtl8168, virtio-net, and phones and adapters on USB)", ERR);
+        let _ = writeln!(
+            out,
+            "{}network: no card (jinxed knows most of Intel's and Realtek's, virtio-net, vmxnet3, pcnet, tulip, NE2000 on PCI, and phones and adapters on USB)",
+            ERR
+        );
         return false;
     }
     let _ = match netdev::config() {
@@ -597,7 +601,19 @@ fn net_out(out: &mut dyn Write) -> bool {
             IpText(c.gateway),
             IpText(c.dns)
         ),
+        None if netdev::cards().any(|(n, used)| used && !n.up()) => writeln!(out, "network: {}, no cable", netdev::driver()),
         None => writeln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
     };
+    for (n, used) in netdev::cards() {
+        if !used {
+            let [a, b, c, d, e, f] = n.card.mac();
+            let link = if n.up() { "not used" } else { "no cable" };
+            let _ = writeln!(out, "also:    {}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, {}", n.card.name(), a, b, c, d, e, f, link);
+            continue;
+        }
+        for (what, t) in [("received", n.received), ("sent", n.sent)] {
+            let _ = writeln!(out, "{}: {} frames, {} KiB", what, t.frames, t.bytes.div_ceil(1024));
+        }
+    }
     true
 }

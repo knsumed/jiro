@@ -24,7 +24,8 @@
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
 # 14. net, inet, tls, tabi: the network (arcane's programs, then Linux
-#     programs through the socket API)
+#     programs through the socket API); net-cards, net-cable: every card
+#     QEMU has, the cable pulled, two cards
 # 15. kumi: the boot menu of arcane-boot, its countdown, text mode, safe mode,
 #     the disk check, on BIOS and UEFI
 # Each boot gets a fresh copy of build/arcane-disk.img unless BOOT_DISK names a
@@ -1886,8 +1887,8 @@ port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); p
 python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
 web=$!
 sleep 1
-for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net rtl8139:rtl8139; do
-  model=${card%%:*} name=${card#*:} s=net-${name%%-*}
+for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net rtl8139:rtl8139c+; do
+  model=${card%%:*} name=${card#*:} s=net-${model%%-*}
   # shellcheck disable=SC2046
   BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/arcane.img "$s" $(keys "net" "run ping 10.0.2.2" \
     "run get http://10.0.2.2:$port/hello.txt")
@@ -2199,6 +2200,87 @@ for line in "portal: apart" "portal: chosen file:///arcane/home/zz.txt" "portal:
 done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+
+# net-cards: the less common cards QEMU has, each with an address, a ping, a
+# short file and one of 3 MB, more than any of their rings holds. QEMU's
+# rtl8139 is a C+: a test jinxed (old-8139) drives it as the older ones.
+IMG=build/arcane-8139.img JINXED_FEATURES=old-8139 tools/build.sh >/dev/null || { echo "FAIL: old-8139 build"; exit 1; }
+port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+mkdir -p build/net-cards-web && cp tests/net/hello.txt build/net-cards-web/
+head -c 3000000 /dev/zero | tr '\0' 'j' > build/net-cards-web/big.txt
+python3 -m http.server "$port" --bind 127.0.0.1 --directory build/net-cards-web >/dev/null 2>&1 &
+web=$!
+sleep 1
+for card in rtl8139:rtl8139 pcnet:pcnet vmxnet3:vmxnet3 tulip:tulip i82559er:i8255x ne2k_pci:ne2000; do
+  model=${card%%:*} name=${card#*:} s=net-card-${card%%:*} img=build/arcane.img
+  [ "$model" = rtl8139 ] && img=build/arcane-8139.img
+  # shellcheck disable=SC2046
+  BOOT_WAIT=2 BOOT_EXTRA="-nic user,model=$model" boot $img "$s" $(keys "run ping 10.0.2.2" \
+    "run get http://10.0.2.2:$port/hello.txt" "run get http://10.0.2.2:$port/big.txt big.txt") pause12 $(keys "net")
+  serial_has "$s" "network: $name, 52:54:00:12:34:56"
+  serial_has "$s" "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
+  serial_has "$s" "4 of 4 answered"
+  serial_has "$s" "hello from the host"
+  serial_has "$s" "3000000 bytes saved in big.txt"
+  if grep -qE "^received: 2[0-9]{3} frames, 3[0-9]{3} KiB" "build/$s.serial"; then echo "PASS [$s] what came is counted"
+  else echo "FAIL [$s] what came is not counted"; ok=0; fi
+  if grep -q "jinxed panic" "build/$s.serial"; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+done
+kill "$web" 2>/dev/null
+
+# net-cable: the cable pulled and put back while a file comes slowly: it is
+# seen, the address is asked for again and the file goes on. Then two cards:
+# the network goes to the one that has a cable, and stays there; one that
+# cannot tell; and one that the firmware left off.
+for model in e1000 igb virtio-net-pci rtl8139 pcnet vmxnet3; do
+  s=net-cable-$model
+  port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+  python3 tests/net/slow.py "$port" &
+  web=$!
+  sleep 1
+  # shellcheck disable=SC2046
+  BOOT_WAIT=2 BOOT_EXTRA="-netdev user,id=n1 -device $model,netdev=n1,id=c1" boot build/arcane.img "$s" \
+    pause1 $(keys "go get http://10.0.2.2:$port/ slow.txt") pause2 mon:set_link:c1:off pause2 $(keys "net") \
+    mon:set_link:c1:on pause14 $(keys "net")
+  kill "$web" 2>/dev/null
+  # On its own line it is what `net` says; before, the log.
+  if [ "$(grep -c ", no cable" "build/$s.serial")" = 2 ]; then echo "PASS [$s] the cable is seen out"
+  else echo "FAIL [$s] the cable is not seen out"; ok=0; fi
+  serial_has "$s" ", cable in"
+  if [ "$(grep -c "^network: 10.0.2.15, gateway" "build/$s.serial")" = 2 ]; then echo "PASS [$s] DHCP twice"
+  else echo "FAIL [$s] not DHCP twice"; ok=0; fi
+  serial_has "$s" "200000 bytes saved in slow.txt"
+  serial_has "$s" "address: 10.0.2.15"
+done
+# shellcheck disable=SC2046
+BOOT_WAIT=2 BOOT_EXTRA="-netdev user,id=n1 -device e1000,netdev=n1,id=c1 -netdev user,id=n2,net=10.0.3.0/24 -device pcnet,netdev=n2,id=c2" \
+  boot build/arcane.img net-two $(keys "net") mon:set_link:c1:off pause4 $(keys "net" "run ping 10.0.3.2") pause1 \
+  mon:set_link:c1:on pause2 $(keys "net") mon:set_link:c2:off pause4 $(keys "net" "run ping 10.0.2.2")
+serial_has net-two "network: e1000, 52:54:00:12:34:56"
+serial_has net-two "also:    pcnet, 52:54:00:12:34:57, not used"
+serial_has net-two "network: now pcnet"
+serial_has net-two "also:    e1000, 52:54:00:12:34:56, no cable"
+serial_has net-two "address: 10.0.3.15"
+serial_has net-two "answer from 10.0.3.2 in "
+serial_has net-two "also:    e1000, 52:54:00:12:34:56, not used"
+serial_has net-two "network: now e1000"
+serial_has net-two "also:    pcnet, 52:54:00:12:34:57, no cable"
+serial_has net-two "answer from 10.0.2.2 in "
+# A card that cannot tell its link gives way to one with a cable, and takes over from one without.
+# shellcheck disable=SC2046
+BOOT_WAIT=2 BOOT_EXTRA="-netdev user,id=n1 -device ne2k_pci,netdev=n1 -netdev user,id=n2,net=10.0.3.0/24 -device e1000,netdev=n2,id=c2" \
+  boot build/arcane.img net-unsure $(keys "net" "run ping 10.0.3.2") mon:set_link:c2:off pause4 $(keys "net" "run ping 10.0.2.2")
+serial_has net-unsure "also:    ne2000, 52:54:00:12:34:56, not used"
+serial_has net-unsure "answer from 10.0.3.2 in "
+serial_has net-unsure "network: now ne2000"
+serial_has net-unsure "also:    e1000, 52:54:00:12:34:57, no cable"
+serial_has net-unsure "answer from 10.0.2.2 in "
+# A card whose I/O ports the firmware left off, as UEFI may: the monitor
+# clears its PCI command register while the menu waits.
+BOOT_WAIT=3 BOOT_EXTRA="-netdev user,id=n1 -device pcnet,netdev=n1,addr=0x10" BOOT_MENU="mon:o:/w:0xcf8:0x80008004 mon:o:/w:0xcfc:0 ret" boot build/arcane.img net-off
+serial_has net-off "network: pcnet, 52:54:00:12:34:56"
+serial_has net-off "network: 10.0.2.15, gateway 10.0.2.2"
+if grep -q "jinxed panic" build/net-two.serial build/net-unsure.serial build/net-off.serial build/net-cable-*.serial; then echo "FAIL [net-cable] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

@@ -1,17 +1,21 @@
 //! Realtek's gigabit cards (RTL8169, and the RTL8111/8168 and RTL810x of
 //! most PCs with no Intel port), and the RTL8139C+, which takes the same
 //! descriptors and is what QEMU has to try this with. Through the I/O
-//! ports, which all of them have. No interrupts: `receive` is called from
-//! the timer. The RTL8125 (2.5 gigabit) is another card.
+//! ports, which all of them have, but for the RTL8125 and RTL8126 (2.5 and
+//! 5 gigabit), whose registers go past them. No interrupts: `receive` is
+//! called from the timer. Those two were never tried: QEMU has none.
+//! shortcut: their PHY runs without Realtek's patches, so its fastest speed
+//! may not hold on some boards; needs their firmware files.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::PAGE;
+use jinxed::memory::{MemRegion, PAGE};
 use jinxed::nic::realtek::{self, rx_len, Chip, EOR, OWN, WHOLE};
+use jinxed::nic::wires;
 
-use crate::arch::{inb, inl, inw, outb, outl, outw};
+use crate::nics::{delay_us, map, until, zeroed, Regs};
 use crate::pci;
 
 const TX_RING: u16 = 0x20;
@@ -20,6 +24,9 @@ const RESET: u8 = 1 << 4;
 const RX_TX_ON: u8 = 1 << 3 | 1 << 2;
 const INT_MASK: u16 = 0x3C;
 const INT_STATUS: u16 = 0x3E;
+/// The same on the RTL8125, 32 bits each.
+const FAST_MASK: u16 = 0x38;
+const FAST_STATUS: u16 = 0x3C;
 const TX_CONFIG: u16 = 0x40;
 const RX_CONFIG: u16 = 0x44;
 /// Config registers are written between `UNLOCK` and 0.
@@ -28,6 +35,9 @@ const UNLOCK: u8 = 0xC0;
 const CONFIG2: u16 = 0x53;
 const CONFIG5: u16 = 0x56;
 const PHY: u16 = 0x60;
+/// The 8139C+'s copy of its PHY's status, and the others' own.
+const OLD_LINK: u16 = 0x64;
+const LINK: u16 = 0x6C;
 const POWER: u16 = 0x6F;
 const MAC_OCP: u16 = 0xB0;
 const PHY_OCP: u16 = 0xB8;
@@ -37,6 +47,9 @@ const CPLUS: u16 = 0xE0;
 const RX_RING: u16 = 0xE4;
 const TX_MAX: u16 = 0xEC;
 const MISC: u16 = 0xF0;
+/// The RTL8125's: which queue a frame goes to, and how many there are.
+const SPREAD: u16 = 0x4500;
+const QUEUES: u16 = 0x4800;
 /// In MISC: nothing is received.
 const RX_GATE: u32 = 1 << 19;
 
@@ -54,7 +67,7 @@ struct Desc {
 
 pub struct R8169 {
     chip: Chip,
-    io: u16,
+    regs: Regs,
     rx_n: usize,
     rx: u64,
     rx_bufs: u64,
@@ -65,80 +78,63 @@ pub struct R8169 {
     mac: [u8; 6],
 }
 
-fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
-
-/// Waits up to about 20 ms for `f`.
-fn until(mut f: impl FnMut() -> bool) -> bool {
-    (0..200).any(|_| {
-        f() || {
-            delay_us(100);
-            false
-        }
-    })
-}
-
-fn zeroed(frames: &mut FrameAllocator, pages: u64) -> Option<u64> {
-    let at = frames.alloc_contiguous(pages)?;
-    unsafe { core::ptr::write_bytes(at as *mut u8, 0, (pages * PAGE) as usize) };
-    Some(at)
-}
-
 /// The end of a ring of `n` is marked in its last descriptor.
 fn end(i: usize, n: usize) -> u32 {
     if i + 1 == n { EOR } else { 0 }
 }
 
 impl R8169 {
-    // SAFETY (all six): ports of the card's own I/O BAR.
     fn r8(&self, r: u16) -> u8 {
-        unsafe { inb(self.io + r) }
+        self.regs.r8(r)
     }
     fn w8(&self, r: u16, v: u8) {
-        unsafe { outb(self.io + r, v) }
+        self.regs.w8(r, v)
     }
     fn r16(&self, r: u16) -> u16 {
-        unsafe { inw(self.io + r) }
+        self.regs.r16(r)
     }
     fn w16(&self, r: u16, v: u16) {
-        unsafe { outw(self.io + r, v) }
+        self.regs.w16(r, v)
     }
     fn r32(&self, r: u16) -> u32 {
-        unsafe { inl(self.io + r) }
+        self.regs.r32(r)
     }
     fn w32(&self, r: u16, v: u32) {
-        unsafe { outl(self.io + r, v) }
+        self.regs.w32(r, v)
     }
 
     fn desc(ring: u64, i: usize) -> *mut Desc {
         (ring + (i * 16) as u64) as *mut Desc
     }
 
-    /// Finds the first card jinxed knows, resets it and starts both rings.
-    pub fn init(frames: &mut FrameAllocator) -> Option<R8169> {
-        let (dev, chip) = pci::devices().find_map(|d| {
-            let (v, id) = d.vendor_device();
-            Some((d, realtek::chip(id, d.read(8) as u8).filter(|_| v == 0x10EC)?))
-        })?;
-        let io = dev.io_bar(0)?;
-        // Its ports only: until it is reset, it may still write where the
-        // firmware had its rings.
-        dev.write(4, dev.read(4) & 0xFFFF & !0b100 | 1);
+    /// Takes the card, resets it and starts both rings.
+    pub fn init(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<R8169> {
+        let (v, id) = dev.vendor_device();
+        let chip = realtek::chip(id, dev.read(8) as u8).filter(|_| v == 0x10EC)?;
+        let fast = chip == Chip::R8125;
+        let regs = if fast { Regs::Mem(map(&dev, 2, 0x5000, frames, ram)?) } else { Regs::Io(dev.io_bar(0)?) };
+        // Its registers only: until it is reset, it may still write where
+        // the firmware had its rings.
+        dev.write(4, dev.read(4) & 0xFFFF & !0b100 | if fast { 0b10 } else { 1 });
+        let version = if fast || chip == Chip::R8168 { realtek::version(regs.r32(TX_CONFIG)) } else { 0 };
+        if fast && !realtek::fast(version) {
+            return None;
+        }
         let rx_n = if chip == Chip::R8139 { 64 } else { 256 };
         let rx = zeroed(frames, 1)?;
         let rx_bufs = zeroed(frames, (rx_n * BUF) as u64 / PAGE)?;
         let tx = zeroed(frames, 1)?;
         let tx_bufs = zeroed(frames, (TX_N * BUF) as u64 / PAGE)?;
-        let c = R8169 { chip, io, rx_n, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: core::array::from_fn(|i| unsafe { inb(io + i as u16) }) };
+        let c = R8169 { chip, regs, rx_n, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: core::array::from_fn(|i| regs.r8(i as u16)) };
         if c.mac == [0; 6] || c.mac == [0xFF; 6] {
             return None;
         }
-        let version = if chip == Chip::R8168 { realtek::version(c.r32(TX_CONFIG)) } else { 0 };
         let late = realtek::late(version);
-        c.w16(INT_MASK, 0);
+        if fast {
+            c.w32(FAST_MASK, 0);
+        } else {
+            c.w16(INT_MASK, 0);
+        }
         if realtek::kept(version) {
             c.take_back(late);
         }
@@ -146,9 +142,12 @@ impl R8169 {
         if !until(|| c.r8(COMMAND) & RESET == 0) {
             return None;
         }
-        dev.enable_io_and_dma();
+        dev.write(4, dev.read(4) & 0xFFFF | 0b100);
         c.w8(LOCK, UNLOCK);
-        if chip == Chip::R8168 {
+        if fast {
+            c.set_up(version);
+        }
+        if fast || chip == Chip::R8168 {
             // No sleeping link, which some boards get wrong; and the PHY
             // awake, as Windows may have left it off.
             c.w8(CONFIG2, c.r8(CONFIG2) & !(1 << 7));
@@ -173,6 +172,8 @@ impl R8169 {
         c.w16(CPLUS, if chip == Chip::R8139 { cplus | 0b11 } else { cplus });
         if chip != Chip::R8139 {
             c.w16(RX_MAX, BUF as u16);
+        }
+        if !fast && chip != Chip::R8139 {
             c.w8(TX_MAX, if late { 0x27 } else { 0x3F });
         }
         // The high halves first.
@@ -187,7 +188,7 @@ impl R8169 {
         // must not hand frames over before they are whole.
         let (tx_more, rx_more) = if late { (1 << 7, 0b11 << 14 | 1 << 11) } else { (0, 7 << 13) };
         c.w32(TX_CONFIG, 3 << 24 | 7 << 8 | tx_more);
-        c.w32(RX_CONFIG, rx_more | 7 << 8 | 1 << 3 | 1 << 1);
+        c.w32(RX_CONFIG, if fast { realtek::fast_rx(version) } else { rx_more | 7 << 8 | 1 << 3 | 1 << 1 });
         if late {
             c.w32(MISC, c.r32(MISC) & !RX_GATE);
         }
@@ -206,13 +207,42 @@ impl R8169 {
         self.w8(COMMAND, self.r8(COMMAND) & !(RX_TX_ON | 1 << 7));
         delay_us(1000);
         self.w8(MCU, self.r8(MCU) & !(1 << 7));
-        for (clear, set) in [(1 << 14, 0), (0, 1 << 15)] {
-            const LISTS: u32 = 0xE8DE;
-            self.w32(MAC_OCP, LISTS << 15);
-            let v = self.r32(MAC_OCP) & 0xFFFF & !clear | set;
-            self.w32(MAC_OCP, 1 << 31 | LISTS << 15 | v);
-            until(|| self.r8(MCU) & 1 << 1 != 0);
+        const LISTS: u16 = 0xE8DE;
+        let ready = || until(|| self.r8(MCU) & 1 << 1 != 0);
+        self.behind(LISTS, 1 << 14, 0);
+        ready();
+        if self.chip == Chip::R8125 {
+            // When its buffer is empty, and when it is full.
+            for (r, v) in [(0xC0AA, 0x07D0), (0xC0A6, 0x0150), (0xC01E, 0x5555)] {
+                self.behind(r, 0xFFFF, v);
+            }
+        } else {
+            self.behind(LISTS, 0, 1 << 15);
         }
+        ready();
+    }
+
+    /// Clears then sets bits of a register behind MAC_OCP.
+    fn behind(&self, r: u16, clear: u16, set: u16) {
+        let at = (r as u32) << 15;
+        self.w32(MAC_OCP, at);
+        let v = self.r32(MAC_OCP) as u16 & !clear | set;
+        self.w32(MAC_OCP, 1 << 31 | at | v as u32);
+    }
+
+    /// What an RTL8125 or RTL8126 needs before it starts.
+    fn set_up(&self, version: u32) {
+        self.w32(SPREAD, 0);
+        self.w16(QUEUES, self.r16(QUEUES) & !(0b111 << 2));
+        for (r, clear, set) in realtek::fast_setup(version) {
+            self.behind(r, clear, set);
+        }
+        // Its table of addresses, emptied by an edge.
+        self.behind(0xEB54, 0, 1);
+        delay_us(1);
+        self.behind(0xEB54, 1, 0);
+        // Receive descriptors of the old kind there too.
+        self.w8(0xD8, self.r8(0xD8) & !(1 << 1));
     }
 
     /// Turns the PHY on, and has it find the link's speed, if it is not.
@@ -243,6 +273,23 @@ impl R8169 {
         self.chip.name()
     }
 
+    pub fn link(&self) -> bool {
+        match self.chip {
+            Chip::R8139 => wires::link(self.r16(OLD_LINK)),
+            _ => self.r8(LINK) & 1 << 1 != 0,
+        }
+    }
+
+    /// Tells the card there are frames to send.
+    fn poke(&self) {
+        let (r, v) = self.chip.poll();
+        if self.chip == Chip::R8125 {
+            self.w16(r, v as u16);
+        } else {
+            self.w8(r, v);
+        }
+    }
+
     /// Hands each frame received since the last call to `f`, at most a
     /// ring of them.
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
@@ -264,11 +311,15 @@ impl R8169 {
             self.rx_next = (i + 1) % self.rx_n;
         }
         // What it had to say of a full ring is over.
-        self.w16(INT_STATUS, 0xFFFF);
+        if self.chip == Chip::R8125 {
+            self.w32(FAST_STATUS, u32::MAX);
+        } else {
+            self.w16(INT_STATUS, 0xFFFF);
+        }
         // Told of two frames too close, it may have missed the second.
         let last = Self::desc(self.tx, (self.tx_next + TX_N - 1) % TX_N);
         if unsafe { read_volatile(last) }.bits & OWN != 0 {
-            self.w8(self.chip.poll(), 1 << 6);
+            self.poke();
         }
     }
 
@@ -295,7 +346,7 @@ impl R8169 {
         }
         fence(Ordering::SeqCst);
         self.tx_next = (i + 1) % TX_N;
-        self.w8(self.chip.poll(), 1 << 6);
+        self.poke();
         true
     }
 }

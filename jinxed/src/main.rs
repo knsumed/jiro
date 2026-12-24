@@ -34,6 +34,7 @@ mod rng;
 mod e1000;
 mod virtio_net;
 mod netdev;
+mod nics;
 
 use core::fmt::Write;
 
