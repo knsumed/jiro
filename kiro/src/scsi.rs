@@ -187,7 +187,7 @@ impl Disk {
     pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.is.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &mut buf[part];
-            let blocks = part.len() / SECTOR >> self.is.shift;
+            let blocks = (part.len() / SECTOR) >> self.is.shift;
             let n = self.at.run(&scsi::read10((at >> self.is.shift) as u32, blocks as u16), part.len() as u32, false)?;
             if n != part.len() as u32 {
                 return Err(IoError);
@@ -201,7 +201,7 @@ impl Disk {
     pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.is.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &buf[part];
-            let blocks = part.len() / SECTOR >> self.is.shift;
+            let blocks = (part.len() / SECTOR) >> self.is.shift;
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.at.host.buf().0 as *mut u8, part.len()) };
             let n = self.at.run(&scsi::write10((at >> self.is.shift) as u32, blocks as u16), part.len() as u32, true)?;
             if n != part.len() as u32 {

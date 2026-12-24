@@ -298,7 +298,7 @@ impl Ahci {
     pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &mut buf[part];
-            self.command(READ_DMA_EXT, 0, at >> self.shift, (part.len() / SECTOR >> self.shift) as u16, part.len(), false)?;
+            self.command(READ_DMA_EXT, 0, at >> self.shift, ((part.len() / SECTOR) >> self.shift) as u16, part.len(), false)?;
             unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, part.as_mut_ptr(), part.len()) };
         }
         Ok(())
@@ -309,7 +309,7 @@ impl Ahci {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &buf[part];
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buf as *mut u8, part.len()) };
-            self.command(WRITE_DMA_EXT, 0, at >> self.shift, (part.len() / SECTOR >> self.shift) as u16, part.len(), true)?;
+            self.command(WRITE_DMA_EXT, 0, at >> self.shift, ((part.len() / SECTOR) >> self.shift) as u16, part.len(), true)?;
         }
         Ok(())
     }

@@ -2180,7 +2180,7 @@ disk_kind() {
     $(keys "cat /jiro/system/source/jlc.jl > /jiro/home/k.jl" "write /jiro/home/k.txt kept on $name") pause3
   # shellcheck disable=SC2046
   BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="$opts" boot build/jiro.img "disk-$name-again" \
-    $(keys "cat /jiro/home/k.txt" "run same /jiro/home/k.jl /jiro/system/source/jlc.jl" "disk") pause2
+    $(keys "cat /jiro/home/k.txt" "run same /jiro/home/k.jl /jiro/system/source/jlc.jl" "disk" "smart") pause2
   # The first sector of pair.jl cannot be read; then no sector can.
   python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); print(f"""[inject-error]
 event = "read_aio"
@@ -2195,6 +2195,7 @@ once = "off" """)' "build/disk-$name.img" programs/pair.jl > "build/disk-$name.b
   serial_has "disk-$name" "files, on $on"
   serial_has "disk-$name-again" "kept on $name"
   serial_has "disk-$name-again" "same"
+  case $name in *4k) serial_has "disk-$name-again" "in blocks of 4096" ;; esac
   if python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(0 if d.count(f) == 2 else 1)' \
     "build/disk-$name.img" programs/jlc.jl
   then echo "PASS [disk-$name] the copy is on the disk as written"
@@ -2220,6 +2221,8 @@ disk_kind virtio-scsi-legacy scsi0 "-device virtio-scsi-pci,disable-modern=on,di
 # (QEMU's cards never say that a sector is bad: only the card that is gone
 # is an error. Its eMMC cannot be plugged into a PC: not tested here.)
 disk_kind sd sd0 "-device sdhci-pci -device sd-card,drive=dk" 1
+# One of version 1, behind a controller with no ADMA2.
+disk_kind sd-old sd0 "-device sdhci-pci,capareg=0x057034b4 -device sd-card,drive=dk,spec_version=1" 1
 rm -f build/card.img build/card2.img
 if ! PATH="$PATH:/usr/sbin" command -v mkfs.exfat mkfs.fat mcopy >/dev/null; then echo "SKIP [card] no mkfs.fat, mkfs.exfat or mcopy here"; else
 PATH="$PATH:/usr/sbin"
@@ -2259,11 +2262,11 @@ disk_kind ufs scsi0 "-device ufs,id=u -device ufs-lu,bus=u,drive=dk"
 # blocks.
 disk_kind uas usb0 "-device qemu-xhci -device usb-uas,id=uas -device scsi-hd,bus=uas.0,drive=dk"
 disk_kind uas-usb2 usb0 "-device qemu-xhci,p3=0 -device usb-uas,id=uas -device scsi-hd,bus=uas.0,drive=dk"
-disk_kind usb-4k usb0 "-device qemu-xhci -device usb-storage,drive=dk,logical_block_size=4096,physical_block_size=4096"
+disk_kind usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=dk,logical_block_size=4096,physical_block_size=4096"
 disk_kind nvme-4k nvme0 "-device nvme,serial=jiro0,drive=dk,logical_block_size=4096,physical_block_size=4096"
 
 # stick-4k: a USB stick of 4096-byte blocks, whose partition table and FAT
-# count in them.
+# count in them. (QEMU's usb-storage always says 512: usb-bot does not.)
 if ! PATH="$PATH:/usr/sbin" command -v mkfs.fat mcopy >/dev/null; then echo "SKIP [stick-4k] no mkfs.fat or mcopy here"; else
 PATH="$PATH:/usr/sbin"
 rm -f build/part-4k.img build/stick-4k.img
@@ -2272,7 +2275,7 @@ mcopy -i build/part-4k.img programs/pair.jl ::pair.jl
 python3 -c 'import struct; p = open("build/part-4k.img", "rb").read(); d = bytearray(1 << 20)
 d[446:462] = struct.pack("<B3xB3xII", 0, 6, 256, len(p) // 4096); d[510:512] = b"\x55\xaa"; open("build/stick-4k.img", "wb").write(d + p)'
 # shellcheck disable=SC2046
-BOOT_EXTRA="-device qemu-xhci -drive if=none,id=st,format=raw,file=build/stick-4k.img -device usb-storage,drive=st,logical_block_size=4096,physical_block_size=4096" \
+BOOT_EXTRA="-device qemu-xhci -drive if=none,id=st,format=raw,file=build/stick-4k.img -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=st,logical_block_size=4096,physical_block_size=4096" \
   boot build/jiro.img stick-4k $(keys "ls /jiro/usb/usb0" "run same /jiro/usb/usb0/pair.jl /jiro/system/source/pair.jl" "cat /jiro/system/source/jlc.jl > /jiro/usb/usb0/jlc.jl") pause1
 serial_has stick-4k "usb: usb0 is FAT16, in /jiro/usb/usb0"
 serial_has stick-4k "same"
@@ -2317,9 +2320,10 @@ serial_has smart-ata "health:       good"
 # install-virtio, install-4k, install-usb-4k, install-sd: jiro.iso puts jiro
 # on a virtual machine's disk, on an NVMe and a USB disk of 4096-byte blocks
 # (the firmware counts in them), and on an SD card; then each starts by
-# itself, twice.
+# itself, twice. (The test machine's firmware does not start from SD cards:
+# kiro comes from jiro.img there, and finds the card's files.)
 install_on() {
-  local name=$1 on=$2 opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
+  local name=$1 on=$2 from=${4-extra} opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
   rm -f "build/target-$name.img" && truncate -s 64M "build/target-$name.img"
   # shellcheck disable=SC2046
   BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
@@ -2328,13 +2332,14 @@ install_on() {
   serial_has "install-$name" "installer: $on, 64 MiB"
   serial_has "install-$name" "installer: done"
   # shellcheck disable=SC2046
-  BOOT_EFI=extra BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/jiro.img "installed-$name" \
+  BOOT_EFI=$from BOOT_DISK=none BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/jiro.img "installed-$name" \
     $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on $name")
   # shellcheck disable=SC2046
-  BOOT_EFI=extra BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/jiro.img "installed-$name-2" \
-    $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt")
+  BOOT_EFI=$from BOOT_DISK=none BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/jiro.img "installed-$name-2" \
+    $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt" "smart")
   serial_has "installed-$name" "$(disk_files 2) files (partition 2), on $on"
   serial_has "installed-$name-2" "kept on $name"
+  case $name in *4k) serial_has "installed-$name-2" "in blocks of 4096" ;; esac
   if grep -q "kiro panic\|^panic:" "build/install-$name.serial" "build/installed-$name.serial" "build/installed-$name-2.serial"; then
     echo "FAIL [install-$name] unexpected panic"; ok=0
   fi
@@ -2342,8 +2347,8 @@ install_on() {
 }
 install_on virtio virtio0 "-device virtio-blk-pci,drive=it"
 install_on 4k nvme0 "-device nvme,serial=jiro0,drive=it,logical_block_size=4096,physical_block_size=4096"
-install_on usb-4k usb0 "-device qemu-xhci -device usb-storage,drive=it,logical_block_size=4096,physical_block_size=4096"
-install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it"
+install_on usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=it,logical_block_size=4096,physical_block_size=4096"
+install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it" ""
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

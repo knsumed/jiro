@@ -585,7 +585,8 @@ impl Paint for Painted<'_> {
 fn smart_out(out: &mut dyn Write) -> bool {
     let mut good = None;
     for d in crate::block::disks().iter().flatten() {
-        let _ = writeln!(out, "{}: {}, {}, {} MiB", d.name(), d.driver(), d.model(), d.sectors() / 2048);
+        let _ = write!(out, "{}: {}, {}, {} MiB", d.name(), d.driver(), d.model(), d.sectors() / 2048);
+        let _ = if d.shift() > 0 { writeln!(out, " in blocks of {}", 512 << d.shift()) } else { writeln!(out) };
         let health = d.health();
         good = Some(good.unwrap_or(true) && health.is_none_or(|h| h.good));
         let _ = match health {

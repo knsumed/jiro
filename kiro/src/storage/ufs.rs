@@ -53,7 +53,7 @@ pub fn entry(version: u32, packet: u64, data: bool, write: bool) -> [u32; 8] {
         0,
         packet as u32,
         (packet >> 32) as u32,
-        (ANSWER as u32 / 4) << 16 | ANSWER_LEN as u32 / 4,
+        (ANSWER as u32 / 4) << 16 | (ANSWER_LEN as u32 / 4),
         (PIECE as u32 / 4) << 16 | data as u32,
     ]
 }

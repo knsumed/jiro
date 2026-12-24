@@ -60,6 +60,7 @@ pub fn port_enable(id: u32) -> [u32; 3] {
 
 /// SCSI IO, request `id`: `cdb` to a target's unit, `len` bytes at `data`
 /// read or written.
+#[allow(clippy::too_many_arguments)]
 pub fn scsi_io(id: u32, target: u8, lun: u16, cdb: &[u8], data: u32, len: u32, write: bool, sense: u32) -> [u32; 14] {
     let mut m = [0u32; 14];
     let n = cdb.len().min(16);

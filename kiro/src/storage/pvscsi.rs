@@ -41,6 +41,7 @@ pub fn setup(state: u64, requests: u64, completions: u64) -> [u32; 132] {
 
 /// Request `id` (not 0): `cdb` to a target's unit, `len` bytes at `data`
 /// read or written.
+#[allow(clippy::too_many_arguments)]
 pub fn request(id: u32, target: u8, lun: u16, cdb: &[u8], data: u64, len: u32, write: bool, sense: u64) -> [u8; REQUEST_LEN as usize] {
     let mut r = [0u8; REQUEST_LEN as usize];
     r[..4].copy_from_slice(&id.to_le_bytes());

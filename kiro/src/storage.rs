@@ -346,8 +346,9 @@ pub mod nvme {
     }
 
     /// Reads (or writes) `n` sectors (1 to `MAX_RUN`, whole blocks of
-    /// `shift`) at sector `lba` of namespace `nsid`, to (or from) the pages in a row at `buf`; `list` is a page
-    /// with `prp_list(buf)`.
+    /// `shift`) at sector `lba` of namespace `nsid`, to (or from) the pages
+    /// in a row at `buf`; `list` is a page with `prp_list(buf)`.
+    #[allow(clippy::too_many_arguments)]
     pub fn rw(cid: u16, write: bool, nsid: u32, lba: u64, n: usize, shift: u8, buf: u64, list: u64) -> Sqe {
         let lba = lba >> shift;
         let mut e = sqe(if write { IO_WRITE } else { IO_READ }, cid, nsid, buf);
