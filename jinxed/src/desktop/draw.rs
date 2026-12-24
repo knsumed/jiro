@@ -9,6 +9,7 @@ use super::dither::{self, Grey};
 use super::*;
 use crate::appearance::Wall;
 use crate::gfx::{Canvas, Color, Font, Mask, CELL_H, CELL_W};
+use lang::{t, tr};
 use round::{Under, ALL};
 
 /// How round windows and the arcane menu are, with rounded corners.
@@ -306,6 +307,11 @@ fn border(focused: bool) -> Color {
     if focused { LINE } else { DARK_LINE }
 }
 
+/// A window's title: arcane's own programs have a name in each language.
+pub(super) fn title(w: &Window) -> &str {
+    if w.kind == Kind::App { w.title.as_str() } else { tr(w.title.as_str()) }
+}
+
 /// A thin border, the title bar with its dot, title, minimize and close.
 fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     let f = w.frame;
@@ -316,7 +322,7 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     c.fill(Rect::new(t.x + 9, t.y + 9, 7, 7), if focused { accent() } else { LINE });
     let clip = c.clip();
     c.set_clip(clip.intersect(w.title_text()));
-    c.text(t.x + 22, t.y + 4, w.title.as_str(), if focused { TEXT } else { DIM }, &a.font);
+    c.text(t.x + 22, t.y + 4, title(w), if focused { TEXT } else { DIM }, &a.font);
     c.set_clip(clip);
     for (i, (b, m)) in w.buttons().into_iter().zip(&a.buttons).enumerate() {
         if i == 1 && !w.sizable {
@@ -343,7 +349,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     c.text(x0 + 70, hy + 32, "jinxed 0.1", DIM, &a.font);
     c.fill(Rect::new(m.x, hy + MENU_HEADER_H, m.w - 1, 1), DARK_LINE);
     // Applications: name, and what it is on the right.
-    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", GREY, &a.font);
+    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, t!("applications"), GREY, &a.font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
         let r = menu.app_row(i);
         let on = hover == Some(Row::App(i));
@@ -352,8 +358,9 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         }
         let fg = if on { TEXT_BRIGHT } else { TEXT };
         c.mask(x0 + 16, r.y + 7, &a.menu[i], DIM, 255);
-        c.text(x0 + 46, r.y + 8, name, fg, &a.font);
-        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, DIM, &a.font);
+        c.text(x0 + 46, r.y + 8, tr(name), fg, &a.font);
+        let note = tr(note);
+        c.text(r.right() - 40 - gfx::width(note), r.y + 8, note, DIM, &a.font);
         if d.bar.is_pinned(*item) {
             pin_mark(c, r.right() - 24, r.y + 10, GREY);
         }
@@ -361,7 +368,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     // Places.
     let py = menu.place_row(0).y - LABEL_H - 8 - 1;
     c.fill(Rect::new(m.x, py, m.w - 1, 1), DARK_LINE);
-    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", GREY, &a.font);
+    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, t!("places"), GREY, &a.font);
     for (i, (_, name)) in PLACES.iter().enumerate() {
         let r = menu.place_row(i);
         let on = hover == Some(Row::Place(i));
@@ -369,7 +376,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
             c.fill(r, ROW_HOVER);
         }
         c.text(x0 + 20, r.y + 7, "/", DIM, &a.font);
-        c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+        c.text(x0 + 46, r.y + 7, tr(name), if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     }
     // Footer: lock, restart and shut down, as plain links.
     let f = menu.footer();
@@ -379,9 +386,9 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     if on {
         c.fill(lock, ROW_HOVER);
     }
-    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { GREY } else if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+    c.text(lock.x + 12, lock.y + 6, t!("lock"), if !d.can_lock { GREY } else if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     let [restart, shut] = menu.footer_buttons();
-    for (r, label, icon, row) in [(restart, "restart", &a.restart, Row::Restart), (shut, "shut down", &a.shutdown, Row::ShutDown)] {
+    for (r, label, icon, row) in [(restart, t!("restart"), &a.restart, Row::Restart), (shut, t!("shut down"), &a.shutdown, Row::ShutDown)] {
         let on = hover == Some(row);
         if on {
             c.fill(r, ROW_HOVER);

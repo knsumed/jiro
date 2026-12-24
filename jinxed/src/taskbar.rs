@@ -14,7 +14,8 @@
 //! ```
 
 use crate::desktop::{Item, APPS};
-use crate::gfx::Rect;
+use crate::gfx::{self, Rect};
+use lang::tr;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -546,9 +547,9 @@ impl EditBox {
         let r = self.row(row);
         let mut x = r.x + EDIT_CONTROLS;
         for l in &labels[..i] {
-            x += 22 + 8 * l.len() as i32 + 18;
+            x += 22 + gfx::width(tr(l)) + 18;
         }
-        Rect::new(x, r.y + 8, 22 + 8 * labels[i].len() as i32, 20)
+        Rect::new(x, r.y + 8, 22 + gfx::width(tr(labels[i])), 20)
     }
 
     pub fn visibility(&self, i: usize) -> Rect {

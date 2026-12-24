@@ -3,6 +3,9 @@
 
 use super::round::{Under, Which, ALL};
 use super::*;
+use crate::settings::draw::Buf;
+use core::fmt::Write;
+use lang::say;
 use crate::taskbar::{
     Edge, EditBox, Layout, EDGES, EDIT_FOOTER, EDIT_HEADER, VISIBILITIES, VISIBILITY_NAMES, WIDGETS,
 };
@@ -193,13 +196,13 @@ fn widgets(c: &mut Canvas, a: &Assets, s: &Status, l: &Layout) {
 
 fn label(c: Choice) -> &'static str {
     match c {
-        Choice::Open => "open",
-        Choice::OpenNew => "open new window",
-        Choice::Pin => "pin to taskbar",
-        Choice::Unpin => "unpin from taskbar",
-        Choice::Close => "close",
-        Choice::Edit => "edit taskbar…",
-        Choice::ShowDesktop => "show desktop",
+        Choice::Open => t!("open"),
+        Choice::OpenNew => t!("open new window"),
+        Choice::Pin => t!("pin to taskbar"),
+        Choice::Unpin => t!("unpin from taskbar"),
+        Choice::Close => t!("close"),
+        Choice::Edit => t!("edit taskbar…"),
+        Choice::ShowDesktop => t!("show desktop"),
     }
 }
 
@@ -239,9 +242,9 @@ fn glyph(c: &mut Canvas, x: i32, y: i32, ch: Choice, fg: Color) {
 /// What a right-click menu's header says.
 fn target_name(d: &Desktop, t: Target) -> &str {
     match t {
-        Target::Slot(Slot::App(item)) | Target::MenuApp(item) => task_name(item),
-        Target::Slot(Slot::Window(id)) => d.get(id).map_or("window", |w| w.title.as_str()),
-        Target::Bar => "taskbar",
+        Target::Slot(Slot::App(item)) | Target::MenuApp(item) => tr(task_name(item)),
+        Target::Slot(Slot::Window(id)) => d.get(id).map_or(t!("window"), title),
+        Target::Bar => t!("taskbar"),
     }
 }
 
@@ -259,13 +262,9 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
     let (under, shade) = panel(c, d, r, POPUP_R);
     let clip = c.clip();
     c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
-    let mut head = [0u8; 40];
-    let name = target_name(d, p.target);
-    let n = name.len().min(head.len() - 1);
-    head[0] = b'>';
-    head[1..1 + n].copy_from_slice(&name.as_bytes()[..n]);
-    let head = core::str::from_utf8(&head[..1 + n]).unwrap_or(">");
-    c.text(r.x + 12, r.y + POPUP_PAD + 4, head, DIM, &a.font);
+    let mut head = Buf::<64>::new();
+    let _ = write!(head, ">{}", target_name(d, p.target));
+    c.text(r.x + 12, r.y + POPUP_PAD + 4, head.as_str(), DIM, &a.font);
     c.set_clip(clip);
     if let Some(s) = p.sep {
         let y = p.row(s).y - POPUP_SEP + 4;
@@ -282,16 +281,10 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
         c.text(row.x + 33, row.y + 6, label(ch), fg, &a.font);
         if let (Choice::Close, Target::Slot(s)) = (ch, p.target) {
             let n = d.slot_windows(s).count();
-            let note = if n == 1 { "1 window" } else { "windows" };
-            let mut buf = [0u8; 12];
-            let note = if n > 1 && n < 10 {
-                buf[0] = b'0' + n as u8;
-                buf[1..9].copy_from_slice(b" windows");
-                core::str::from_utf8(&buf[..9]).unwrap_or(note)
-            } else {
-                note
-            };
-            let x = row.right() - 12 - note.len() as i32 * CELL_W;
+            let mut buf = Buf::<24>::new();
+            let _ = if n == 1 { say!(buf, "1 window") } else { say!(buf, "{} windows", n) };
+            let note = buf.as_str();
+            let x = row.right() - 12 - gfx::width(note);
             c.text(x, row.y + 6, note, GREY, &a.font);
         }
     }
@@ -304,7 +297,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
 fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     c.fill(r, if on { HOVER } else { BLACK });
     c.frame(r, if on { HOVER } else { DARK_LINE });
-    let x = r.x + (r.w - text.len() as i32 * CELL_W) / 2;
+    let x = r.x + (r.w - gfx::width(text)) / 2;
     c.text(x, r.y + (r.h - CELL_H) / 2, text, if on { BLACK } else { TEXT }, &a.font);
 }
 
@@ -337,16 +330,16 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     let (under, shade) = panel(c, d, r, BAR_R);
     c.fill(Rect::new(r.x, r.y, r.w, 2), accent());
     let hy = r.y + 2 + (EDIT_HEADER - CELL_H) / 2;
-    c.text(r.x + 16, hy, ">edit taskbar", TEXT_BRIGHT, &a.font);
-    let hint = "drag a launcher to move it";
-    c.text(r.right() - 16 - hint.len() as i32 * CELL_W, hy, hint, DIM, &a.font);
+    c.text(r.x + 16, hy, t!(">edit taskbar"), TEXT_BRIGHT, &a.font);
+    let hint = t!("drag a launcher to move it");
+    c.text(r.right() - 16 - gfx::width(hint), hy, hint, DIM, &a.font);
     c.fill(Rect::new(r.x + 1, r.y + 2 + EDIT_HEADER - 1, r.w - 2, 1), DARK_LINE);
     for (i, name) in EDIT_ROWS.iter().enumerate() {
         let row = e.row(i as i32);
-        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, name, DIM, &a.font);
+        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, tr(name), DIM, &a.font);
     }
     for (i, (edge, name)) in EDGES.iter().enumerate() {
-        segment(c, a, e.edge(i), name, cfg.edge == *edge);
+        segment(c, a, e.edge(i), tr(name), cfg.edge == *edge);
     }
     // The height slider.
     let t = e.track();
@@ -361,28 +354,28 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     c.text(t.right() + 14, t.y - 1, core::str::from_utf8(&px).unwrap_or(""), TEXT, &a.font);
     c.text(t.x - 32, t.y - 1, "32", GREY, &a.font);
     for (i, (v, _)) in VISIBILITIES.iter().enumerate() {
-        radio(c, a, e.visibility(i), VISIBILITY_NAMES[i], cfg.visibility == *v);
+        radio(c, a, e.visibility(i), tr(VISIBILITY_NAMES[i]), cfg.visibility == *v);
     }
-    segment(c, a, e.align(0), "left", !cfg.centred);
-    segment(c, a, e.align(1), "centre", cfg.centred);
+    segment(c, a, e.align(0), t!("left"), !cfg.centred);
+    segment(c, a, e.align(1), t!("centre"), cfg.centred);
     let on = [cfg.label, cfg.volume, cfg.clock, cfg.show_desktop];
     for (i, (_, name)) in WIDGETS.iter().enumerate() {
-        check(c, a, e.widget(i), name, on[i]);
+        check(c, a, e.widget(i), tr(name), on[i]);
     }
-    segment(c, a, e.corners(0), "square", !cfg.rounded);
-    segment(c, a, e.corners(1), "rounded", cfg.rounded);
+    segment(c, a, e.corners(0), t!("square"), !cfg.rounded);
+    segment(c, a, e.corners(1), t!("rounded"), cfg.rounded);
     // Footer.
     let fy = r.bottom() - EDIT_FOOTER;
     c.fill(Rect::new(r.x + 1, fy, r.w - 2, 1), DARK_LINE);
-    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, "right-click a launcher to unpin it", DIM, &a.font);
+    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, t!("right-click a launcher to unpin it"), DIM, &a.font);
     let more = e.more();
     c.fill(more, BLACK);
     c.frame(more, DARK_LINE);
-    c.text(more.x + 6, more.y + 6, "more settings…", GREY, &a.font);
+    c.text(more.x + 6, more.y + 6, t!("more settings…"), GREY, &a.font);
     let done = e.done();
     c.fill(done, BLACK);
     c.frame(done, accent());
-    c.text(done.x + (done.w - 4 * CELL_W) / 2, done.y + 6, "done", TEXT_BRIGHT, &a.font);
+    c.text(done.x + (done.w - gfx::width(t!("done"))) / 2, done.y + 6, t!("done"), TEXT_BRIGHT, &a.font);
     if let Some(u) = under {
         u.restore(c, [accent(), accent(), LINE, LINE], shade);
     }

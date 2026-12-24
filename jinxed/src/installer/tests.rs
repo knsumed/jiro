@@ -383,3 +383,52 @@ fn letters_beyond_ascii_are_refused_out_loud() {
     assert_eq!(i.error(), None, "the next key clears it");
     assert_eq!(i.password(), b"Mx");
 }
+
+#[test]
+fn every_step_fits_in_every_language() {
+    let a = Assets::load();
+    let mut px = vec![0; (W * H) as usize];
+    set_size(W, H);
+    let mut show = |i: &Installer| {
+        crate::gfx::tests::texts::fit(&format!("{:?}", i.step()), &[window()], || {
+            draw(&mut Canvas::new(&mut px, W as usize, H as usize), &a, i)
+        });
+    };
+    let mut i = installer(disk());
+    i.step = Step::Region;
+    i.set_time(DateTime { year: 2026, month: 12, day: 16, hour: 14, minute: 32, second: 0 });
+    for l in 0..LANGUAGES.len() {
+        i.region.language = l;
+        i.region.keyboard = LAYOUTS[l].0;
+        show(&i);
+    }
+    show(&Installer { step: Step::Disk, ..Installer::new(&[]) });
+    show(&Installer { step: Step::Disk, ..Installer::new(&[Target::new("ata0", 1, "small")]) });
+    i.step = Step::Disk;
+    show(&i);
+    let mut old = disk().unwrap();
+    old.arcane = true;
+    let mut up = installer(Some(old));
+    show(&up);
+    up.keep = false;
+    show(&up);
+    up.keep = true;
+    for (step, mut i) in [(Step::Install, up), (Step::Install, installer(disk()))] {
+        i.step = step;
+        i.working(3, 100, Phase::Table, (1234, 5678), Some(12));
+        show(&i);
+        for why in ["the disk is too full: free some room in arcane first", "this arcane's file system is too old to update", "the boot files are too big", "cannot copy the files", "the keyboard layout was not saved"] {
+            i.fail(why);
+            show(&i);
+        }
+        i.failed = None;
+        i.finished();
+        show(&i);
+    }
+    i.step = Step::Account;
+    for e in [None, Some(BAD_NAME), Some(BAD_PASSWORD), Some(DIFFERENT), Some(NOT_ASCII)] {
+        i.error = e;
+        show(&i);
+    }
+    crate::gfx::tests::texts::all_fit();
+}

@@ -8,9 +8,9 @@
 //! timezone Europe/Paris
 //! ```
 //!
-//! arcane speaks English for now: the other languages are kept for when it
-//! speaks them. The CMOS clock is taken as UTC, and the time zone gives the
-//! time shown, summer time included.
+//! The language is lang's: what it speaks now is what everyone sees. The CMOS
+//! clock is taken as UTC, and the time zone gives the time shown, summer time
+//! included.
 
 use crate::clock::DateTime;
 use crate::keymap::{self, Layout};
@@ -21,15 +21,7 @@ mod tests;
 pub const PATH: &str = "/arcane/system/region.txt";
 pub const FILE_MAX: usize = 128;
 
-/// Languages: the name in the file, what the installer shows, and whether
-/// arcane speaks it yet.
-pub const LANGUAGES: [(&str, &str, bool); 5] = [
-    ("english", "English", true),
-    ("french", "French", false),
-    ("spanish", "Spanish", false),
-    ("german", "German", false),
-    ("japanese", "Japanese", false),
-];
+pub use lang::LANGUAGES;
 
 /// When summer time starts and ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,11 +246,9 @@ pub fn set_zone(z: usize) {
     ZONE.store(z.min(ZONES.len() - 1), core::sync::atomic::Ordering::Relaxed);
 }
 
-static LANGUAGE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
 /// Makes `r` the region jinxed uses: its language, keyboard and time zone.
 pub fn apply(r: &Region) {
-    LANGUAGE.store(r.language.min(LANGUAGES.len() - 1), core::sync::atomic::Ordering::Relaxed);
+    lang::set(r.language);
     keymap::set_current(r.keyboard);
     set_zone(r.zone);
 }
@@ -266,7 +256,7 @@ pub fn apply(r: &Region) {
 /// The region in use now (as `apply` last set it).
 pub fn current() -> Region {
     let mut r = Region::new();
-    r.language = LANGUAGE.load(core::sync::atomic::Ordering::Relaxed);
+    r.language = lang::current();
     r.keyboard = keymap::current();
     r.zone = zone();
     r

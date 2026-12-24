@@ -127,6 +127,11 @@ impl<'a> Mask<'a> {
 pub const CELL_W: i32 = 8;
 pub const CELL_H: i32 = 16;
 
+/// How wide `s` is drawn, in pixels.
+pub fn width(s: &str) -> i32 {
+    s.chars().count() as i32 * CELL_W
+}
+
 /// The 8x16 font from tools/make-font.py.
 #[derive(Clone, Copy)]
 pub struct Font<'a> {
@@ -357,6 +362,8 @@ impl<'a> Canvas<'a> {
     /// `s` with the top-left of its first cell at `x, y`. Returns the x
     /// after the last character.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        #[cfg(test)]
+        tests::texts::drawn(Rect::new(x, y, width(s), CELL_H), s);
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch), c, 255, 1, false);
@@ -367,6 +374,8 @@ impl<'a> Canvas<'a> {
 
     /// `s` twice as large, with scanlines. Returns the x after it.
     pub fn text_2x(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        #[cfg(test)]
+        tests::texts::drawn(Rect::new(x, y, 2 * width(s), 2 * CELL_H), s);
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, true);
@@ -377,6 +386,8 @@ impl<'a> Canvas<'a> {
 
     /// `s` twice as large, solid. Returns the x after it.
     pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        #[cfg(test)]
+        tests::texts::drawn(Rect::new(x, y, 2 * width(s), 2 * CELL_H), s);
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch), c, 255, 2, false);
@@ -452,4 +463,4 @@ pub fn isqrt(n: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

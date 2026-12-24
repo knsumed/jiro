@@ -10,8 +10,9 @@ pub mod dither;
 pub mod draw;
 pub mod event;
 
-use crate::gfx::Rect;
+use crate::gfx::{self, Rect};
 use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
+use lang::t;
 
 /// The screen size jinxed starts with (QEMU's adapter), and the limits.
 pub const W: i32 = 1280;
@@ -309,8 +310,8 @@ impl Menu {
     pub fn footer_buttons(&self) -> [Rect; 2] {
         let f = self.footer();
         let y = f.y + 12;
-        let shut_w = 12 + 12 + 8 + 9 * 8 + 12;
-        let restart_w = 12 + 12 + 8 + 7 * 8 + 12;
+        let shut_w = 12 + 12 + 8 + gfx::width(t!("shut down")) + 12;
+        let restart_w = 12 + 12 + 8 + gfx::width(t!("restart")) + 12;
         let shut = Rect::new(f.x + MENU_W - 16 - shut_w, y, shut_w, 28);
         let restart = Rect::new(shut.x - 8 - restart_w, y, restart_w, 28);
         [restart, shut]
@@ -319,7 +320,7 @@ impl Menu {
     /// "lock", on the left of the footer.
     pub fn lock_button(&self) -> Rect {
         let f = self.footer();
-        Rect::new(f.x + 4, f.y + 12, 12 + 4 * 8 + 12, 28)
+        Rect::new(f.x + 4, f.y + 12, 12 + gfx::width(t!("lock")) + 12, 28)
     }
 
     pub fn row_rect(&self, row: Row) -> Rect {
