@@ -713,7 +713,7 @@ fn services(p: &mut Page, v: &View) {
 fn about(p: &mut Page, v: &View) {
     let f = v.facts;
     let (ox, oy) = (p.o.x, p.o.y);
-    p.c.mask(ox + PX, oy + ROWS_Y - 2, &p.a.logo_40, WHITE, 255);
+    p.c.mask(ox + PX, oy + ROWS_Y - 2, &p.a.logo_40, accent(), 255);
     p.c.text_2x(ox + PX + 56, oy + ROWS_Y - 4, "arcane 0.1", WHITE, &p.a.font);
     p.text(PX + 56, ROWS_Y + 28, "an operating system written from scratch", DIM);
     p.fill(Rect::new(PX, ROWS_Y + 56, PR - PX, 1), DARK_LINE);

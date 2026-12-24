@@ -243,7 +243,7 @@ mod tests {
         let mut d = Decoder::new();
         // j i r o space 0 . 1
         let keys = press(&mut d, &[0x24, 0x17, 0x13, 0x18, 0x39, 0x0B, 0x34, 0x02]);
-        assert_eq!(text(&keys), "arcane 0.1");
+        assert_eq!(text(&keys), "jiro 0.1");
         assert_eq!(press(&mut d, &[0x1C, 0x0E, 0x0F]), vec![Key::Enter, Key::Backspace, Key::Tab]);
     }
 

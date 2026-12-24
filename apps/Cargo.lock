@@ -30,14 +30,22 @@ dependencies = [
 name = "flat"
 version = "0.1.0"
 dependencies = [
+ "jinxed",
  "jrt",
  "jui",
- "jinxed",
 ]
 
 [[package]]
 name = "jfs"
 version = "0.1.0"
+
+[[package]]
+name = "jinxed"
+version = "0.1.0"
+dependencies = [
+ "jfs",
+ "jx",
+]
 
 [[package]]
 name = "jrt"
@@ -54,14 +62,6 @@ dependencies = [
 [[package]]
 name = "jx"
 version = "0.1.0"
-
-[[package]]
-name = "jinxed"
-version = "0.1.0"
-dependencies = [
- "jfs",
- "jx",
-]
 
 [[package]]
 name = "rhello"
@@ -96,7 +96,7 @@ dependencies = [
 name = "view"
 version = "0.1.0"
 dependencies = [
+ "jinxed",
  "jrt",
  "jui",
- "jinxed",
 ]
