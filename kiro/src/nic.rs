@@ -1,6 +1,31 @@
 //! Network cards, what does not touch the hardware: which Intel family a
 //! card is and where its registers are, Realtek's chips and descriptors, and
-//! the virtqueues of virtio-net.
+//! the virtqueues of virtio-net; the other cards each have a file. And of
+//! several cards, the one to use.
+
+pub mod i8255x;
+pub mod ne2k;
+pub mod pcnet;
+pub mod r8139;
+pub mod tulip;
+pub mod vmxnet3;
+pub mod wires;
+
+/// Whether `mac` can be one card's address: not empty, nor a group's.
+pub fn is_card(mac: [u8; 6]) -> bool {
+    mac != [0; 6] && mac[0] & 1 == 0
+}
+
+/// Which card to use, of those there (each with its link, up or not) and
+/// the one in use: what is plugged into USB (the last place) comes first,
+/// then the one in use while it has a link, the first one that has, and
+/// when none does the one in use, or the first.
+pub fn choose(links: &[Option<bool>], now: Option<usize>) -> Option<usize> {
+    let there = |i: &usize| links.get(*i).is_some_and(|l| l.is_some());
+    let up = |i: &usize| links.get(*i) == Some(&Some(true));
+    let usb = links.len().checked_sub(1).filter(there);
+    usb.or(now.filter(up)).or_else(|| (0..links.len()).find(up)).or(now.filter(there)).or_else(|| (0..links.len()).find(there))
+}
 
 /// Intel gigabit cards: all take the same legacy descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -11,6 +36,8 @@ pub enum Family {
     E1000e,
     /// 82575, 82576, 82580, I350, I210 and I211 (many desktop boards).
     Igb,
+    /// I225 and I226, 2.5 gigabit (boards from 2020 on).
+    Igc,
 }
 
 const E1000_IDS: [u16; 5] = [0x100E, 0x100F, 0x1004, 0x1008, 0x100C];
@@ -30,6 +57,10 @@ const IGB_IDS: [u16; 21] = [
     0x1533, 0x1536, 0x157B, // I210
     0x1539, // I211
 ];
+const IGC_IDS: [u16; 14] = [
+    0x15F2, 0x15F3, 0x15F7, 0x15F8, 0x3100, 0x3101, 0x0D9F, 0x5502, // I225, I220 and I221
+    0x125B, 0x125C, 0x125D, 0x3102, 0x5503, 0x125E, // I226
+];
 
 /// The family of Intel card `device` (vendor 0x8086), if kiro knows it.
 pub fn intel_family(device: u16) -> Option<Family> {
@@ -39,6 +70,8 @@ pub fn intel_family(device: u16) -> Option<Family> {
         Some(Family::E1000e)
     } else if IGB_IDS.contains(&device) {
         Some(Family::Igb)
+    } else if IGC_IDS.contains(&device) {
+        Some(Family::Igc)
     } else {
         None
     }
@@ -50,7 +83,13 @@ impl Family {
             Family::E1000 => "e1000",
             Family::E1000e => "e1000e",
             Family::Igb => "igb",
+            Family::Igc => "igc",
         }
+    }
+
+    /// Whether the card takes the advanced descriptors (82575 and later).
+    pub fn advanced(self) -> bool {
+        matches!(self, Family::Igb | Family::Igc)
     }
 
     /// Where the registers of receive queue 0 start (RDBAL; RDBAH, RDLEN,
@@ -58,7 +97,7 @@ impl Family {
     /// queue 0. igb has no copies at the old addresses.
     pub fn queues(self) -> (u64, u64) {
         match self {
-            Family::Igb => (0xC000, 0xE000),
+            Family::Igb | Family::Igc => (0xC000, 0xE000),
             _ => (0x2800, 0x3800),
         }
     }
@@ -91,16 +130,20 @@ pub mod realtek {
         R8169,
         /// On PCI Express: RTL8111, 8168, 8411, and the 810x (100 megabit).
         R8168,
+        /// 2.5 and 5 gigabit: RTL8125 and RTL8126 (also Killer's E3000 and
+        /// E5000).
+        R8125,
     }
 
-    /// The chip of card `device` (vendor 0x10EC), revision `rev`, if kiro
-    /// knows it.
+    /// The chip of card `device` (vendor 0x10EC), revision `rev`, if it has
+    /// descriptors kiro knows.
     pub fn chip(device: u16, rev: u8) -> Option<Chip> {
         match device {
-            // Older 8139s have no descriptors.
+            // Older 8139s have none: `r8139`.
             0x8139 if rev >= 0x20 => Some(Chip::R8139),
             0x8167 | 0x8169 => Some(Chip::R8169),
             0x8168 | 0x8161 | 0x8162 | 0x8136 | 0x2502 | 0x2600 => Some(Chip::R8168),
+            0x8125 | 0x8126 | 0x3000 | 0x5000 => Some(Chip::R8125),
             _ => None,
         }
     }
@@ -108,15 +151,21 @@ pub mod realtek {
     impl Chip {
         pub fn name(self) -> &'static str {
             match self {
-                Chip::R8139 => "rtl8139",
+                Chip::R8139 => "rtl8139c+",
                 Chip::R8169 => "rtl8169",
                 Chip::R8168 => "rtl8168",
+                Chip::R8125 => "rtl8125",
             }
         }
 
-        /// The register that tells the card there are frames to send.
-        pub fn poll(self) -> u16 {
-            if self == Chip::R8139 { 0xD9 } else { 0x38 }
+        /// The register that tells the card there are frames to send, and
+        /// what to write in it.
+        pub fn poll(self) -> (u16, u8) {
+            match self {
+                Chip::R8139 => (0xD9, 1 << 6),
+                Chip::R8125 => (0x90, 1),
+                _ => (0x38, 1 << 6),
+            }
         }
     }
 
@@ -134,6 +183,46 @@ pub mod realtek {
     /// 8168E-VL, 8402, 8168F or 8411, and the late ones.
     pub fn kept(v: u32) -> bool {
         matches!(v, 0x2C8 | 0x440 | 0x480..=0x488) || late(v)
+    }
+
+    /// The first RTL8125, and the RTL8125B, by their version.
+    const V8125A: u32 = 0x609;
+    const V8125B: u32 = 0x641;
+
+    /// Whether version `v` is a 2.5 or 5 gigabit chip kiro knows: RTL8125,
+    /// 8125B, 8126, 8125BP and 8125D (not the 10 gigabit 8127).
+    pub fn fast(v: u32) -> bool {
+        matches!(v, 0x608 | V8125A | V8125B | 0x649 | 0x64A | 0x681 | 0x688 | 0x689)
+    }
+
+    /// What such a chip has to have in its registers behind `MAC_OCP`
+    /// before it starts: the register, the bits cleared, those set. One
+    /// queue each way, old descriptors, and how its buffers fill, as
+    /// OpenBSD's rge(4) documents them.
+    pub fn fast_setup(v: u32) -> [(u16, u16, u16); 15] {
+        [
+            (0xC140, 0xFFFF, 0xFFFF),
+            (0xC142, 0xFFFF, 0xFFFF),
+            (0xEB58, 0x0001, 0),
+            (0xE614, 0x0700, if v == V8125B { 0x0200 } else { 0x0300 }),
+            (0xE63E, 0x0C30, 0x0020),
+            (0xC0B4, 0, 0x000C),
+            (0xEB6A, 0x00FF, 0x0033),
+            (0xEB50, 0x03E0, 0x0040),
+            (0xE056, 0x00F0, 0),
+            (0xE040, 0x1000, 0),
+            (0xEA1C, 0x0007, 0x0001),
+            (0xE052, 0x0088, 0x0060),
+            (0xD430, 0x0FFF, 0x045F),
+            (0xE080, 0x0002, 0),
+            (0xE098, 0xFFFF, 0xC302),
+        ]
+    }
+
+    /// Its RX_CONFIG: frames for this card and for all, bursts of any
+    /// length, eight descriptors fetched at a time.
+    pub fn fast_rx(v: u32) -> u32 {
+        8 << 27 | 7 << 8 | 1 << 3 | 1 << 1 | if v <= V8125A { 0 } else { 1 << 11 }
     }
 
     /// The descriptor is the card's; it is the last of its ring; the frame
@@ -216,8 +305,10 @@ pub mod virtq {
 
 /// The header virtio-net puts before each frame (no merged buffers).
 pub const VIRTIO_NET_HDR: usize = 10;
-/// The one feature kiro takes from virtio-net: it says its MAC address.
+/// The features kiro takes from virtio-net: it says its MAC address, and
+/// whether its link is up.
 pub const VIRTIO_NET_F_MAC: u32 = 1 << 5;
+pub const VIRTIO_NET_F_STATUS: u32 = 1 << 16;
 
 #[cfg(test)]
 mod tests;

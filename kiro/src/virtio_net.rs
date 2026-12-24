@@ -10,9 +10,10 @@ use core::sync::atomic::{fence, Ordering};
 use kiro::memory::frames::FrameAllocator;
 use kiro::memory::PAGE;
 use kiro::nic::virtq::{self, Layout};
-use kiro::nic::{VIRTIO_NET_F_MAC, VIRTIO_NET_HDR};
+use kiro::nic::{VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR};
 
 use crate::arch::{inb, inl, inw, outb, outl, outw};
+use crate::nics::zeroed;
 use crate::pci;
 
 // Legacy registers, from the I/O BAR (32 ports).
@@ -23,8 +24,9 @@ const QUEUE_SIZE: u16 = 0x0C;
 const QUEUE_SELECT: u16 = 0x0E;
 const QUEUE_NOTIFY: u16 = 0x10;
 const STATUS: u16 = 0x12;
-/// The device's own fields (its MAC address first), with MSI-X off.
+/// The device's own fields, with MSI-X off: its MAC address, then its link.
 const CONFIG: u16 = 0x14;
+const LINK: u16 = CONFIG + 6;
 
 const ACKNOWLEDGE: u8 = 1;
 const DRIVER: u8 = 2;
@@ -126,12 +128,6 @@ impl Queue {
     }
 }
 
-fn zeroed(frames: &mut FrameAllocator, pages: u64) -> Option<u64> {
-    let at = frames.alloc_contiguous(pages)?;
-    unsafe { core::ptr::write_bytes(at as *mut u8, 0, (pages * PAGE) as usize) };
-    Some(at)
-}
-
 pub struct VirtioNet {
     io: u16,
     rx: Queue,
@@ -140,28 +136,33 @@ pub struct VirtioNet {
     tx_busy: [bool; MAX_N as usize],
     tx_next: u16,
     mac: [u8; 6],
+    /// It says whether its link is up.
+    status: bool,
 }
 
 impl VirtioNet {
-    /// Finds the first virtio-net card (legacy or transitional), resets it
-    /// and starts both queues.
-    pub fn init(frames: &mut FrameAllocator) -> Option<VirtioNet> {
-        let dev = pci::devices().find(|d| d.vendor_device() == (0x1AF4, 0x1000))?;
+    /// Takes a virtio-net card (legacy or transitional), resets it and
+    /// starts both queues.
+    pub fn init(dev: pci::Device, frames: &mut FrameAllocator) -> Option<VirtioNet> {
+        if dev.vendor_device() != (0x1AF4, 0x1000) {
+            return None;
+        }
         let io = dev.io_bar(0)?;
         // All 32 ports must be below 0x10000.
         io.checked_add(PORTS)?;
         dev.enable_io_and_dma();
-        unsafe {
+        let has = unsafe {
             outb(io + STATUS, 0);
             outb(io + STATUS, ACKNOWLEDGE);
             outb(io + STATUS, ACKNOWLEDGE | DRIVER);
             let has = inl(io + FEATURES);
-            outl(io + GUEST_FEATURES, has & VIRTIO_NET_F_MAC);
+            outl(io + GUEST_FEATURES, has & (VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS));
             if has & VIRTIO_NET_F_MAC == 0 {
                 outb(io + STATUS, FAILED);
                 return None;
             }
-        }
+            has
+        };
         let (Some(rx), Some(tx)) = (Queue::new(io, frames, 0), Queue::new(io, frames, 1)) else {
             unsafe { outb(io + STATUS, FAILED) };
             return None;
@@ -170,7 +171,7 @@ impl VirtioNet {
         for (i, b) in mac.iter_mut().enumerate() {
             *b = unsafe { inb(io + CONFIG + i as u16) };
         }
-        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; MAX_N as usize], tx_next: 0, mac };
+        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; MAX_N as usize], tx_next: 0, mac, status: has & VIRTIO_NET_F_STATUS != 0 };
         for i in 0..card.rx.n {
             card.rx.set_desc(i, (BUF - VIRTIO_NET_HDR as u64) as u32, virtq::WRITE);
             card.rx.offer(i);
@@ -184,6 +185,10 @@ impl VirtioNet {
 
     pub fn mac(&self) -> [u8; 6] {
         self.mac
+    }
+
+    pub fn link(&self) -> bool {
+        !self.status || unsafe { inw(self.io + LINK) } & 1 != 0
     }
 
     /// Hands each frame received since the last call to `f`.

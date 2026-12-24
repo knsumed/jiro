@@ -1,22 +1,26 @@
 //! Intel gigabit network cards: the 8254x ("e1000", QEMU's default and
 //! older PCs), the 82574 and I217-I219 ("e1000e", most PCs with an Intel
-//! port since 2013) and the 82576, I210 and I211 ("igb"). All take the same
-//! legacy descriptors: a receive ring of 256 and a transmit ring of 64,
+//! port since 2013), the 82576, I210 and I211 ("igb") and the I225 and I226
+//! ("igc"). The first two take the legacy descriptors, the others the
+//! advanced ones: a receive ring of 256 and a transmit ring of 64,
 //! with 2 KiB buffers, in frames; no interrupts: `netdev` asks for frames on
 //! every timer tick, so the receive ring holds all that comes in between.
+//! The igc cards were never tried: QEMU has none, only igb's, whose
+//! registers and descriptors they share.
 
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{fence, Ordering};
 
 use kiro::memory::frames::FrameAllocator;
-use kiro::memory::{device_memory_ok, MemRegion, PAGE};
+use kiro::memory::{MemRegion, PAGE};
 use kiro::nic::{self, Family};
 
-use crate::arch::outb;
-use crate::{mmio, pci};
+use crate::nics::{delay_us, map, until, zeroed};
+use crate::pci;
 
 const CTRL: u64 = 0x0000;
 const STATUS: u64 = 0x0008;
+const EECD: u64 = 0x0010;
 const EERD: u64 = 0x0014;
 const MDIC: u64 = 0x0020;
 const IMC: u64 = 0x00D8;
@@ -42,6 +46,14 @@ const RAH: u64 = 0x5404;
 const CTRL_ASDE: u32 = 1 << 5;
 const CTRL_SLU: u32 = 1 << 6;
 const CTRL_RST: u32 = 1 << 26;
+/// igc: no more reads and writes of memory, which STATUS says it is done
+/// with; the reset of all of the card, and in EECD, its EEPROM read again.
+const CTRL_QUIET: u32 = 1 << 2;
+const STATUS_BUSY: u32 = 1 << 19;
+const CTRL_DEV_RST: u32 = 1 << 29;
+const EECD_READ: u32 = 1 << 9;
+/// In STATUS: the link is up.
+const STATUS_LINK: u32 = 1 << 1;
 /// Receive: on, broadcasts, 2 KiB buffers, CRC taken off.
 const RCTL_ON: u32 = 1 << 1 | 1 << 15 | 1 << 26;
 /// Transmit: on, short packets padded, collision values for full duplex.
@@ -62,6 +74,8 @@ const EOP: u8 = 1 << 1;
 const CMD_EOP: u8 = 1;
 const CMD_IFCS: u8 = 1 << 1;
 const CMD_RS: u8 = 1 << 3;
+/// An advanced descriptor to send: its kind, and that it is one.
+const ADVANCED: u32 = 0b11 << 20 | 1 << 29;
 
 /// A receive or transmit descriptor (the legacy layout): the buffer, its
 /// length, and the bits the card and kiro hand each other.
@@ -93,18 +107,6 @@ pub struct E1000 {
     mac: [u8; 6],
 }
 
-fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
-
-fn zeroed(frames: &mut FrameAllocator, pages: u64) -> Option<u64> {
-    let at = frames.alloc_contiguous(pages)?;
-    unsafe { core::ptr::write_bytes(at as *mut u8, 0, (pages * PAGE) as usize) };
-    Some(at)
-}
-
 impl E1000 {
     fn rd(&self, r: u64) -> u32 {
         unsafe { read_volatile((self.regs + r) as *const u32) }
@@ -118,18 +120,12 @@ impl E1000 {
         (ring + (i * 16) as u64) as *mut Desc
     }
 
-    /// Finds the first card of `IDS`, resets it and starts both rings.
-    pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<E1000> {
-        let (dev, family) = pci::devices().find_map(|d| {
-            let (v, id) = d.vendor_device();
-            Some((d, nic::intel_family(id).filter(|_| v == 0x8086)?))
-        })?;
-        let (phys, size) = dev.memory_bar_sized(0)?;
-        if size < 0x20000 || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {
-            return None;
-        }
+    /// Takes the card, resets it and starts both rings.
+    pub fn init(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<E1000> {
+        let (v, id) = dev.vendor_device();
+        let family = nic::intel_family(id).filter(|_| v == 0x8086)?;
+        let regs = map(&dev, 0, 0x20000, frames, ram)?;
         dev.enable_memory_and_dma();
-        let regs = mmio::map(frames, phys, 0x20000)?;
         let rx = zeroed(frames, 1)?;
         let rx_bufs = zeroed(frames, (RX_N * BUF) as u64 / PAGE)?;
         let tx = zeroed(frames, 1)?;
@@ -138,7 +134,11 @@ impl E1000 {
         let mut card = E1000 { family, regs, rq, tq, rx, rx_bufs, rx_next: 0, tx, tx_bufs, tx_next: 0, mac: [0; 6] };
 
         card.wr(IMC, u32::MAX);
-        card.wr(CTRL, card.rd(CTRL) | CTRL_RST);
+        if family == Family::Igc {
+            card.wr(CTRL, card.rd(CTRL) | CTRL_QUIET);
+            until(|| card.rd(STATUS) & STATUS_BUSY == 0);
+        }
+        card.wr(CTRL, card.rd(CTRL) | if family == Family::Igc { CTRL_DEV_RST } else { CTRL_RST });
         delay_us(2000);
         for _ in 0..1000 {
             if card.rd(CTRL) & CTRL_RST == 0 {
@@ -146,8 +146,11 @@ impl E1000 {
             }
             delay_us(100);
         }
+        if family == Family::Igc {
+            until(|| card.rd(EECD) & EECD_READ != 0);
+        }
         card.wr(IMC, u32::MAX);
-        card.wr(CTRL, (card.rd(CTRL) | CTRL_SLU | CTRL_ASDE) & !CTRL_RST);
+        card.wr(CTRL, (card.rd(CTRL) | CTRL_SLU | CTRL_ASDE) & !(CTRL_RST | CTRL_QUIET));
         if family == Family::Igb {
             // The reset may take the link down: the PHY negotiates again.
             card.phy_write(0, BMCR_AUTONEG | BMCR_RESTART);
@@ -165,7 +168,7 @@ impl E1000 {
         card.wr(rq + BAH, (rx >> 32) as u32);
         card.wr(rq + LEN, (RX_N * 16) as u32);
         card.wr(rq + HEAD, 0);
-        if family == Family::Igb {
+        if family.advanced() {
             // 2 KiB buffers, advanced descriptors of one buffer; then the
             // queue is turned on before its tail moves.
             card.wr(rq + SRRCTL, 2 | SRRCTL_ADVANCED);
@@ -184,7 +187,7 @@ impl E1000 {
         card.wr(tq + LEN, (TX_N * 16) as u32);
         card.wr(tq + HEAD, 0);
         card.wr(tq + TAIL, 0);
-        if family == Family::Igb {
+        if family.advanced() {
             card.enable(tq + DCTL);
         }
         card.wr(TCTL, TCTL_ON);
@@ -204,7 +207,7 @@ impl E1000 {
         }
     }
 
-    /// Turns on a queue (igb), and waits up to 10 ms for the card to say so.
+    /// Turns on a queue (igb, igc), and waits up to 10 ms for the card to say so.
     fn enable(&self, dctl: u64) {
         self.wr(dctl, self.rd(dctl) | DCTL_ENABLE);
         for _ in 0..100 {
@@ -252,12 +255,16 @@ impl E1000 {
         self.family.name()
     }
 
+    pub fn link(&self) -> bool {
+        self.rd(STATUS) & STATUS_LINK != 0
+    }
+
     /// Hands each frame received since the last call to `f`, at most `RX_N`.
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {
         for _ in 0..RX_N {
             let p = Self::desc(self.rx, self.rx_next);
             let buf = self.rx_bufs + (self.rx_next * BUF) as u64;
-            let (done, len, ok) = if self.family == Family::Igb {
+            let (done, len, ok) = if self.family.advanced() {
                 // Written back: status and errors, then the length.
                 let w = unsafe { read_volatile((p as u64 + 8) as *const u64) };
                 let (staterr, len) = (w as u32, (w >> 32) as u16);
@@ -303,8 +310,18 @@ impl E1000 {
         // SAFETY: our own buffer, the frame fits.
         unsafe { core::ptr::copy_nonoverlapping(frame.as_ptr(), buf as *mut u8, frame.len()) };
         // The address is kiro's again: what the card wrote back is not used.
-        let d = Desc { addr: buf, len: frame.len() as u16, a: 0, b: CMD_EOP | CMD_IFCS | CMD_RS, status: 0, errors: 0, special: 0 };
-        unsafe { write_volatile(p, d) };
+        let command = CMD_EOP | CMD_IFCS | CMD_RS;
+        if self.family.advanced() {
+            let (len, status) = (frame.len() as u32, (p as u64 + 12) as *mut u32);
+            unsafe {
+                write_volatile(p as *mut u64, buf);
+                write_volatile((p as u64 + 8) as *mut u32, (command as u32) << 24 | ADVANCED | len);
+                write_volatile(status, len << 14);
+            }
+        } else {
+            let d = Desc { addr: buf, len: frame.len() as u16, a: 0, b: command, status: 0, errors: 0, special: 0 };
+            unsafe { write_volatile(p, d) };
+        }
         self.tx_next = next;
         self.wr(self.tq + TAIL, self.tx_next as u32);
         true

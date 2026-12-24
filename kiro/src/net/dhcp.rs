@@ -3,9 +3,8 @@
 //! the subnet mask, the router and the first name server. From half of the
 //! lease on it asks to keep the address (a broadcast REQUEST, so any server
 //! of the network may answer); a NAK, or the end of the lease, starts again
-//! from nothing.
-//! shortcut: the cable is not watched, so on another network the address
-//! changes when the lease ends; needs the link state from the drivers.
+//! from nothing, and so does the cable coming back (`Stack::new_link`): it
+//! may be in another network.
 
 use super::wire::{self, Route};
 use super::{Config, Ip, Stack};

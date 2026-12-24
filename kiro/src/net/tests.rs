@@ -1560,3 +1560,25 @@ fn another_card() {
     assert_eq!(out.len(), 1, "one DISCOVER, and no RST");
     assert_eq!(out[0][6..12], new);
 }
+
+/// The cable out and in again: a new DISCOVER, and what was open goes on
+/// once the address is the same.
+#[test]
+fn the_cable_comes_back() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.new_link();
+    assert_eq!((st.config(), st.send(c.s, b"x", 0)), (None, Ok(1)));
+    let out = sent(&mut st, 0);
+    assert_eq!(out.len(), 1, "nothing of the connection yet");
+    let (kind, xid, _) = dhcp_sent(&out[0]);
+    assert_eq!(kind, 1, "DISCOVER");
+    st.receive(&dhcp_msg(xid, 2), 0);
+    sent(&mut st, 0);
+    st.receive(&dhcp_msg(xid, 5), 0);
+    assert_eq!(st.config().map(|c| c.ip), Some(IP));
+    // The router's address is asked for again: this may be another one.
+    let out = sent(&mut st, 0);
+    assert!(matches!(&out[..], [Out::Arp(_, a)] if a.tpa == GW), "{out:?}");
+    assert_eq!(st.recv(c.s, &mut [0; 8], 0), Poll::Pending, "still open");
+}
