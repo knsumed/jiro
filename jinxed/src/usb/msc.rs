@@ -6,7 +6,7 @@ pub const CBW_LEN: usize = 31;
 pub const CSW_LEN: usize = 13;
 const CBW_SIGNATURE: u32 = 0x4342_5355;
 const CSW_SIGNATURE: u32 = 0x5342_5355;
-/// The only sector size jinxed takes.
+/// jinxed's sector, whatever the disk's blocks are.
 pub const SECTOR: u32 = 512;
 
 /// The wrapper of command `cdb`, tagged `tag`, moving `len` bytes, read
@@ -65,15 +65,6 @@ pub fn read10(lba: u32, n: u16) -> [u8; 10] {
 
 pub fn write10(lba: u32, n: u16) -> [u8; 10] {
     rw10(0x2A, lba, n)
-}
-
-/// The sectors READ CAPACITY gives: None unless they are of 512 bytes, or
-/// past what a READ(10) reaches.
-pub fn sectors(b: &[u8]) -> Option<u32> {
-    let b = b.get(..8)?;
-    let last = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-    let size = u32::from_be_bytes([b[4], b[5], b[6], b[7]]);
-    (size == SECTOR).then_some(last)?.checked_add(1)
 }
 
 /// Whether INQUIRY says it is a disk (not a CD drive or a card reader's

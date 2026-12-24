@@ -207,7 +207,7 @@ impl<S: Sectors> Exfat<S> {
         let mine = |s: &[u8; SECTOR]| &s[3..11] == b"EXFAT   ";
         let found = super::find(&mut disk, &s, mine(&s), &[0x07]).and_then(|(start, count)| {
             disk.read(start, &mut s).map_err(|_| Error::Io)?;
-            if !mine(&s) || s[510] != 0x55 || s[511] != 0xAA || s[108] != 9 || s[109] > 16 || s[110] != 1 {
+            if !mine(&s) || s[510] != 0x55 || s[511] != 0xAA || !(9..=12).contains(&s[108]) || s[109] > 16 - (s[108] - 9) || s[110] != 1 {
                 return Err(Error::NotFat);
             }
             Ok((start, count))
@@ -216,13 +216,16 @@ impl<S: Sectors> Exfat<S> {
             Ok(f) => f,
             Err(e) => return Err((disk, e)),
         };
+        // The volume's own sectors, up to 4096 bytes, that it counts in.
+        let k = s[108] - 9;
+        let count = count >> k;
         let spc = 1u32 << s[109];
         let (fat, fat_size, heap, clusters, root) = (u32_at(&s, 80), u32_at(&s, 84), u32_at(&s, 88), u32_at(&s, 92), u32_at(&s, 96));
         let good = fat >= 24
             && fat as u64 + fat_size as u64 <= heap as u64
             && u64_at(&s, 72) <= count as u64
             && heap as u64 + clusters as u64 * spc as u64 <= u64_at(&s, 72)
-            && clusters as u64 + 2 <= fat_size as u64 * LINKS as u64;
+            && clusters as u64 + 2 <= (fat_size as u64 * LINKS as u64) << k;
         if !good {
             return Err((disk, Error::NotFat));
         }
@@ -230,9 +233,9 @@ impl<S: Sectors> Exfat<S> {
         let mut v = Exfat {
             disk,
             start,
-            fat: start + fat,
-            heap: start + heap,
-            spc,
+            fat: start + (fat << k),
+            heap: start + (heap << k),
+            spc: spc << k,
             clusters,
             root,
             bitmap: none,

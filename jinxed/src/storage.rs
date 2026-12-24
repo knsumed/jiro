@@ -2,20 +2,24 @@
 //! SATA disks behind an AHCI controller and of NVMe disks, and what their
 //! IDENTIFY answers say (the drivers are in the bin: `ahci.rs`, `nvme.rs`).
 
+pub mod health;
+pub mod megasas;
+pub mod mpt;
+pub mod pvscsi;
+pub mod scsi;
+pub mod sd;
+pub mod ufs;
+pub mod virtio;
+pub mod wide;
+
 #[cfg(test)]
 mod tests;
 
-/// jinxed's sector, and the only block size it uses.
+/// jinxed's sector: disks of larger blocks go through `wide`.
 pub const SECTOR: usize = 512;
 
 /// Most sectors in one command to a disk (64 KiB).
 pub const MAX_RUN: usize = 128;
-
-/// A sector count as jinxed keeps it (jfs and the MBR count in 32 bits): a
-/// larger disk shows its first 2 TiB.
-pub fn sectors32(n: u64) -> u32 {
-    n.min(u32::MAX as u64) as u32
-}
 
 /// The commands that move `len` bytes (whole sectors) from sector `lba` on:
 /// for each, its first sector and which of the bytes, `most` sectors at
@@ -52,6 +56,40 @@ pub fn ata_identity(words: &[u16; 256]) -> (u64, [u8; 40]) {
         model[2 * i + 1] = printable(lo);
     }
     (sectors, model)
+}
+
+/// The size of the disk's blocks (`wide::shift`), from the same answer;
+/// None if jinxed does not take it.
+pub fn ata_shift(words: &[u16; 256]) -> Option<u8> {
+    // Word 106 is only believed with its top bits 01; bit 12: more than 512
+    // bytes, as many words as 117 and 118 say.
+    if words[106] >> 14 != 1 || words[106] & 1 << 12 == 0 {
+        return Some(0);
+    }
+    wide::shift((words[117] as u32 | (words[118] as u32) << 16).checked_mul(2)?)
+}
+
+/// Whether the disk frees blocks (TRIM), and whether it watches its own
+/// health (SMART).
+pub fn ata_extras(words: &[u16; 256]) -> (bool, bool) {
+    (words[169] & 1 != 0, words[82] & 1 != 0 && words[83] >> 14 == 1)
+}
+
+/// Most blocks in one TRIM: 64 ranges of 65535.
+pub const TRIM_MAX: u32 = 64 * 65535;
+
+/// The ranges of a TRIM of the `n` blocks from `lba` on.
+pub fn trim_list(mut lba: u64, mut n: u32) -> [u8; SECTOR] {
+    let mut s = [0u8; SECTOR];
+    for e in s.chunks_exact_mut(8) {
+        let now = n.min(65535);
+        if now == 0 {
+            break;
+        }
+        e.copy_from_slice(&(lba & 0xFFFF_FFFF_FFFF | (now as u64) << 48).to_le_bytes());
+        (lba, n) = (lba + now as u64, n - now);
+    }
+    s
 }
 
 /// A model as text, spaces trimmed.
@@ -115,6 +153,22 @@ pub mod ahci {
     pub const READ_DMA_EXT: u8 = 0x25;
     pub const WRITE_DMA_EXT: u8 = 0x35;
     pub const FLUSH_CACHE_EXT: u8 = 0xEA;
+    pub const TRIM: u8 = 0x06;
+    pub const SMART: u8 = 0xB0;
+    /// SMART's own commands, and the LBA that goes with them: the health
+    /// data, its limits, turn it on, and "are you failing", whose answer is
+    /// another LBA when it is not.
+    pub const SMART_DATA: u8 = 0xD0;
+    pub const SMART_LIMITS: u8 = 0xD1;
+    pub const SMART_ON: u8 = 0xD8;
+    pub const SMART_STATUS: u8 = 0xDA;
+    pub const SMART_LBA: u64 = 0xC2_4F00;
+
+    /// Where the disk's last answer (a D2H Register FIS) puts bits 8 to 23
+    /// of its LBA, in the port's page: 0x4F and 0xC2 after `SMART_STATUS`
+    /// from a disk that is well.
+    pub const PAGE_ANSWER_LBA: u64 = PAGE_FB + 0x40 + 5;
+    pub const SMART_WELL: [u8; 2] = [0x4F, 0xC2];
 
     /// Where jinxed puts a port's structures in its page: the command list
     /// (1 KiB, aligned to 1 KiB), the received FISes (256 bytes, aligned to
@@ -134,14 +188,15 @@ pub mod ahci {
     }
 
     /// A Register FIS, host to device, for `command` on `count` sectors at
-    /// `lba` (48-bit, LBA mode).
-    pub fn h2d_fis(command: u8, lba: u64, count: u16) -> [u8; 20] {
+    /// `lba` (48-bit, LBA mode); some commands have `feature`s.
+    pub fn h2d_fis(command: u8, feature: u8, lba: u64, count: u16) -> [u8; 20] {
         let l = lba.to_le_bytes();
         let [c0, c1] = count.to_le_bytes();
         let mut f = [0u8; 20];
         f[0] = 0x27; // Register FIS, host to device
         f[1] = 0x80; // a command, not the control register
         f[2] = command;
+        f[3] = feature;
         f[4..7].copy_from_slice(&l[0..3]);
         f[7] = if command == IDENTIFY { 0 } else { 0x40 };
         f[8..11].copy_from_slice(&l[3..6]);
@@ -167,7 +222,7 @@ pub mod nvme {
     //! NVMe 1.4: the controller's registers (BAR 0), the commands jinxed
     //! sends and the completions it reads.
 
-    use super::MAX_RUN;
+    use super::{wide, MAX_RUN};
 
     pub const CAP: u64 = 0x00;
     pub const CC: u64 = 0x14;
@@ -183,10 +238,12 @@ pub mod nvme {
 
     pub const ADMIN_CREATE_SQ: u8 = 0x01;
     pub const ADMIN_CREATE_CQ: u8 = 0x05;
+    pub const ADMIN_LOG: u8 = 0x02;
     pub const ADMIN_IDENTIFY: u8 = 0x06;
     pub const IO_FLUSH: u8 = 0x00;
     pub const IO_WRITE: u8 = 0x01;
     pub const IO_READ: u8 = 0x02;
+    pub const IO_DATASET: u8 = 0x09;
 
     /// Entries in each of jinxed's queues (admin and I/O).
     pub const QUEUE: u16 = 16;
@@ -261,10 +318,39 @@ pub mod nvme {
         e
     }
 
-    /// Reads (or writes) `n` blocks (1 to `MAX_RUN`) at `lba` of namespace
-    /// `nsid`, to (or from) the pages in a row at `buf`; `list` is a page
-    /// with `prp_list(buf)`.
-    pub fn rw(cid: u16, write: bool, nsid: u32, lba: u64, n: usize, buf: u64, list: u64) -> Sqe {
+    /// The first 512 bytes of log page `log` (2: the disk's health) to `prp`.
+    pub fn log(cid: u16, log: u8, prp: u64) -> Sqe {
+        let mut e = sqe(ADMIN_LOG, cid, u32::MAX, prp);
+        e[10] = log as u32 | (512 / 4 - 1) << 16;
+        e
+    }
+
+    /// Frees the blocks of the one range at `prp` (`range`).
+    pub fn deallocate(cid: u16, nsid: u32, prp: u64) -> Sqe {
+        let mut e = sqe(IO_DATASET, cid, nsid, prp);
+        e[11] = 1 << 2;
+        e
+    }
+
+    pub fn range(lba: u64, n: u32) -> [u8; 16] {
+        let mut r = [0u8; 16];
+        r[4..8].copy_from_slice(&n.to_le_bytes());
+        r[8..].copy_from_slice(&lba.to_le_bytes());
+        r
+    }
+
+    /// Whether the controller takes `deallocate` (ONCS, from IDENTIFY
+    /// CONTROLLER).
+    pub fn deallocates(page: &[u8; 4096]) -> bool {
+        page[520] & 1 << 2 != 0
+    }
+
+    /// Reads (or writes) `n` sectors (1 to `MAX_RUN`, whole blocks of
+    /// `shift`) at sector `lba` of namespace `nsid`, to (or from) the pages
+    /// in a row at `buf`; `list` is a page with `prp_list(buf)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn rw(cid: u16, write: bool, nsid: u32, lba: u64, n: usize, shift: u8, buf: u64, list: u64) -> Sqe {
+        let lba = lba >> shift;
         let mut e = sqe(if write { IO_WRITE } else { IO_READ }, cid, nsid, buf);
         // The second pointer: the second page, or the list of the pages
         // after the first.
@@ -277,7 +363,7 @@ pub mod nvme {
         e[9] = (second >> 32) as u32;
         e[10] = lba as u32;
         e[11] = (lba >> 32) as u32;
-        e[12] = n as u32 - 1;
+        e[12] = (n as u32 >> shift) - 1;
         e
     }
 
@@ -286,7 +372,7 @@ pub mod nvme {
         core::array::from_fn(|i| buf + (i as u64 + 1) * 4096)
     }
 
-    /// The most blocks jinxed moves in one command, from byte 77 (MDTS) of
+    /// The most sectors jinxed moves in one command, from byte 77 (MDTS) of
     /// IDENTIFY CONTROLLER: 4 KiB pages as a power of two, 0 for no limit.
     pub fn max_run(page: &[u8; 4096]) -> usize {
         match page[77] {
@@ -315,10 +401,11 @@ pub mod nvme {
         m
     }
 
-    /// The namespace's size in blocks, if its blocks (the format in use)
-    /// are 512 bytes with no metadata; None for other formats, a format
-    /// past the ones it lists (NLBAF), or a namespace of no blocks.
-    pub fn ns_sectors(page: &[u8; 4096]) -> Option<u64> {
+    /// The namespace's size in blocks and their size (`wide::shift`), if the
+    /// format in use is one jinxed takes, with no metadata; None for other
+    /// formats, a format past the ones it lists (NLBAF), or a namespace of
+    /// no blocks.
+    pub fn ns_blocks(page: &[u8; 4096]) -> Option<(u64, u8)> {
         let nsze = u64::from_le_bytes(page[0..8].try_into().ok()?);
         let flbas = page[26];
         let index = (flbas & 0xF) as usize | (((flbas >> 5) & 0x3) as usize * 16);
@@ -327,6 +414,7 @@ pub mod nvme {
         }
         let f = &page[128 + 4 * index..][..4];
         let metadata = u16::from_le_bytes([f[0], f[1]]);
-        (f[2] == 9 && metadata == 0 && nsze > 0).then_some(nsze)
+        let shift = wide::shift(1u32.checked_shl(f[2] as u32)?)?;
+        (metadata == 0 && nsze > 0).then_some((nsze, shift))
     }
 }

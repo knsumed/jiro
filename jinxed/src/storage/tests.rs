@@ -26,8 +26,6 @@ fn ata_identity_with_and_without_48_bit_addresses() {
     // 48-bit: the 28-bit words say at most 2^28 - 1.
     let (n, _) = ata_identity(&identify("big", 0x0FFF_FFFF, Some(1 << 33)));
     assert_eq!(n, 1 << 33);
-    assert_eq!(sectors32(n), u32::MAX, "a 4 TiB disk shows its first 2 TiB");
-    assert_eq!(sectors32(1000), 1000);
 }
 
 #[test]
@@ -65,12 +63,12 @@ mod ahci_ {
 
     #[test]
     fn a_read_fis() {
-        let f = h2d_fis(READ_DMA_EXT, 0x12_3456_789A, 1);
+        let f = h2d_fis(READ_DMA_EXT, 0, 0x12_3456_789A, 1);
         assert_eq!(f[..4], [0x27, 0x80, 0x25, 0]);
         assert_eq!(f[4..8], [0x9A, 0x78, 0x56, 0x40]);
         assert_eq!(f[8..11], [0x34, 0x12, 0]);
         assert_eq!(f[12..14], [1, 0]);
-        let id = h2d_fis(IDENTIFY, 0, 0);
+        let id = h2d_fis(IDENTIFY, 0, 0, 0);
         assert_eq!(id[7], 0, "IDENTIFY has no LBA");
     }
 
@@ -91,6 +89,31 @@ mod ahci_ {
         assert!(PAGE_CLB + 32 <= PAGE_FB && PAGE_FB + 256 <= PAGE_TABLE);
         assert!(PAGE_TABLE + 0x90 <= PAGE_BUF && PAGE_BUF + 512 <= 4096);
     }
+}
+
+#[test]
+fn ata_blocks_and_extras() {
+    let mut w = identify("x", 131072, None);
+    assert_eq!((ata_shift(&w), ata_extras(&w)), (Some(0), (false, false)));
+    // 4096-byte sectors behind 512-byte ones (512e), then alone (4Kn).
+    w[106] = 0x6003;
+    assert_eq!(ata_shift(&w), Some(0));
+    (w[106], w[117]) = (0x5000, 2048);
+    assert_eq!(ata_shift(&w), Some(3));
+    w[118] = 0xFFFF;
+    assert_eq!(ata_shift(&w), None);
+    (w[169], w[82], w[83]) = (1, 1, 0x4000);
+    assert_eq!(ata_extras(&w), (true, true));
+    assert_eq!(ata_shift(&[0xFFFF; 256]), Some(0));
+}
+
+#[test]
+fn trim_ranges() {
+    let l = trim_list(5, 65536);
+    assert_eq!(l[..8], (5u64 | 65535 << 48).to_le_bytes());
+    assert_eq!(l[8..16], (65540u64 | 1 << 48).to_le_bytes());
+    assert_eq!(l[16..], [0; 496]);
+    assert_eq!(trim_list(0, TRIM_MAX)[504..], (63u64 * 65535 | 65535 << 48).to_le_bytes());
 }
 
 mod nvme_ {
@@ -115,12 +138,12 @@ mod nvme_ {
 
     #[test]
     fn commands() {
-        let e = rw(7, true, 1, 0x1_0000_0002, 1, 0xABC000, 0xDEF000);
+        let e = rw(7, true, 1, 0x1_0000_0002, 1, 0, 0xABC000, 0xDEF000);
         assert_eq!(e[0], 0x01 | 7 << 16);
         assert_eq!((e[1], e[6], e[7]), (1, 0xABC000, 0));
         assert_eq!((e[10], e[11], e[12]), (2, 1, 0));
         assert_eq!((e[8], e[9]), (0, 0), "one page needs no second pointer");
-        assert_eq!(rw(1, false, 1, 0, 1, 0, 0)[0] & 0xFF, 0x02);
+        assert_eq!(rw(1, false, 1, 0, 1, 0, 0, 0)[0] & 0xFF, 0x02);
         let i = identify(3, 1, 0, 0x5000);
         assert_eq!((i[0], i[10]), (0x06 | 3 << 16, 1));
         let cq = create_cq(4, 1, 16, 0x6000);
@@ -128,13 +151,19 @@ mod nvme_ {
         let sq = create_sq(5, 1, 16, 0x7000, 1);
         assert_eq!((sq[0] & 0xFF, sq[10], sq[11]), (0x01, 15 << 16 | 1, 1 << 16 | 1));
         assert_eq!(flush(6, 1)[..2], [6 << 16, 1]);
+        let e = rw(7, true, 1, 128, 16, 3, 0xABC000, 0);
+        assert_eq!((e[10], e[12], e[8]), (16, 1, 0xABD000), "blocks of 4096 bytes");
+        let l = log(8, 2, 0x5000);
+        assert_eq!((l[0], l[1], l[10]), (0x02 | 8 << 16, u32::MAX, 127 << 16 | 2));
+        assert_eq!((deallocate(9, 1, 0x5000)[0] as u8, deallocate(9, 1, 0x5000)[11]), (9, 4));
+        assert_eq!(range(2, 3), [0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
     fn runs_of_blocks() {
         let (buf, list) = (0x1_2345_0000, 0x1_2346_0000);
         let run = |n| {
-            let e = rw(1, false, 1, 0, n, buf, list);
+            let e = rw(1, false, 1, 0, n, 0, buf, list);
             (e[12] as usize + 1, e[8] as u64 | (e[9] as u64) << 32)
         };
         assert_eq!(run(8), (8, 0));
@@ -178,27 +207,30 @@ mod nvme_ {
     }
 
     #[test]
-    fn namespaces_of_512_byte_blocks_only() {
-        assert_eq!(ns_sectors(&ns(131072, 0, &[(0, 9)])), Some(131072));
-        assert_eq!(ns_sectors(&ns(131072, 1, &[(0, 9), (1, 12)])), None, "4 KiB blocks");
-        assert_eq!(ns_sectors(&ns(131072, 1, &[(0, 12), (1, 9)])), Some(131072));
-        assert_eq!(ns_sectors(&ns(0, 0, &[(0, 9)])), None, "no blocks");
+    fn namespaces_and_their_blocks() {
+        assert_eq!(ns_blocks(&ns(131072, 0, &[(0, 9)])), Some((131072, 0)));
+        assert_eq!(ns_blocks(&ns(16384, 1, &[(0, 9), (1, 12)])), Some((16384, 3)), "4 KiB blocks");
+        assert_eq!(ns_blocks(&ns(131072, 1, &[(0, 12), (1, 9)])), Some((131072, 0)));
+        for lbads in [0, 8, 13, 32, 255] {
+            assert_eq!(ns_blocks(&ns(131072, 0, &[(0, lbads)])), None);
+        }
+        assert_eq!(ns_blocks(&ns(0, 0, &[(0, 9)])), None, "no blocks");
         // Format 17: the high bits of FLBAS (bits 5-6).
         let mut p = ns(8, 1 | 1 << 5, &[(17, 9)]);
         p[25] = 17; // NLBAF: formats 0 to 17
-        assert_eq!(ns_sectors(&p), Some(8));
+        assert_eq!(ns_blocks(&p), Some((8, 0)));
         p[25] = 16;
-        assert_eq!(ns_sectors(&p), None, "a format past NLBAF");
+        assert_eq!(ns_blocks(&p), None, "a format past NLBAF");
     }
 
     #[test]
     fn namespaces_with_metadata_are_not_used() {
         let mut p = ns(64, 0, &[(0, 9)]);
         p[128] = 8; // MS: 8 bytes of metadata a block
-        assert_eq!(ns_sectors(&p), None);
+        assert_eq!(ns_blocks(&p), None);
         let mut p = ns(64, 1 << 4, &[(0, 9)]);
         p[129] = 1; // 256 bytes, at the end of each block
-        assert_eq!(ns_sectors(&p), None);
+        assert_eq!(ns_blocks(&p), None);
     }
 
     #[test]

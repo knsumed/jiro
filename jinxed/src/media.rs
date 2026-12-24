@@ -1,4 +1,4 @@
-//! USB sticks' files, under `/arcane/usb`: each USB disk jinxed does
+//! USB sticks' and SD cards' files, under `/arcane/usb`: each one jinxed does
 //! not keep arcane's own files on, with a FAT16, FAT32 or exFAT file system, is
 //! `/arcane/usb/usb0`, then `usb1`, ... in the order they are mounted (a name
 //! is never given twice). A stick is looked at when something under
@@ -8,20 +8,29 @@
 use jinxed::fat::{self, Exfat, Fat};
 use jinxed::fs::{self, Mounted, MEDIA};
 
-use crate::xhci::{self, UsbDisk, MAX_DISKS};
+use crate::block::Blk;
+use crate::{sdhci, xhci};
+
+/// Sticks and cards there may be at once.
+const MAX_DISKS: usize = xhci::MAX_DISKS + sdhci::MAX_SLOTS;
 
 /// What one look at a stick may cost (polls of about 0.1 ms, about 5 s):
 /// a stick that answers slowly, or a file system made to be walked for
 /// long, cannot stop arcane for more. Past it, the look fails.
 const BUDGET: u64 = 50_000;
 
-/// A USB disk, as FAT sees it, and when the look at it began.
-struct Stick(UsbDisk, u64);
+/// What waiting for sticks and cards cost so far, in polls as above.
+fn polls() -> u64 {
+    xhci::polls().wrapping_add(sdhci::polls())
+}
+
+/// A stick or card, as FAT sees it, and when the look at it began.
+struct Stick(Blk, u64);
 
 impl Stick {
     /// Err once this look cost too much.
     fn spend(&self) -> Result<(), ()> {
-        if xhci::polls().wrapping_sub(self.1) > BUDGET { Err(()) } else { Ok(()) }
+        if polls().wrapping_sub(self.1) > BUDGET { Err(()) } else { Ok(()) }
     }
 }
 
@@ -29,7 +38,7 @@ impl fat::Sectors for Stick {
     fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
         for (i, part) in buf.chunks_mut(xhci::MANY).enumerate() {
             self.spend()?;
-            self.0.read_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.read(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
@@ -37,17 +46,21 @@ impl fat::Sectors for Stick {
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
         for (i, part) in buf.chunks(xhci::MANY).enumerate() {
             self.spend()?;
-            self.0.write_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.write(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
     fn renew(&mut self) {
-        self.1 = xhci::polls();
+        self.1 = polls();
     }
 
     fn count(&self) -> u32 {
         self.0.sectors()
+    }
+
+    fn shift(&self) -> u8 {
+        self.0.shift()
     }
 }
 
@@ -100,9 +113,9 @@ enum Place {
     Mounted(Volume, u32),
     /// Looked at, and not FAT nor exFAT (or the disk arcane's files are on, or one
     /// arcane was put on), or still unreadable after `TRIES`.
-    Not(UsbDisk),
+    Not(Blk),
     /// Unreadable so far: tried that many times.
-    Again(UsbDisk, u8),
+    Again(Blk, u8),
 }
 
 static mut PLACES: [Place; MAX_DISKS] = [const { Place::Empty }; MAX_DISKS];
@@ -142,11 +155,20 @@ impl Name {
     }
 }
 
-/// Matches the places to the USB disks plugged in now.
+/// The stick or card in place `i` now.
+fn now(i: usize) -> Option<Blk> {
+    match i.checked_sub(xhci::MAX_DISKS) {
+        None => xhci::disks().find(|d| d.index() == i).map(Blk::Usb),
+        Some(slot) => sdhci::disks().find(|d| d.index() == slot && !d.emmc()).map(Blk::Sd),
+    }
+}
+
+/// Matches the places to the sticks and cards there now.
 fn refresh() {
-    let arcane = crate::disk::usb_disk();
+    sdhci::refresh();
+    let arcane = crate::disk::arcane_disk();
     for (i, place) in places().iter_mut().enumerate() {
-        let now = xhci::disks().find(|d| d.index() == i);
+        let now = now(i);
         let same = match (&*place, &now) {
             (Place::Mounted(f, _), Some(d)) => f.disk().0.same(d),
             (Place::Not(old), Some(d)) => old.same(d),
@@ -164,7 +186,7 @@ fn refresh() {
         *place = match now {
             None => Place::Empty,
             Some(d) if arcane.is_some_and(|j| j.same(&d)) => Place::Not(d),
-            Some(d) => match Volume::mount(Stick(d, xhci::polls())) {
+            Some(d) => match Volume::mount(Stick(d, polls())) {
                 Ok(f) => {
                     d.keep();
                     // SAFETY: as `places`.
@@ -173,7 +195,7 @@ fn refresh() {
                     let mut log = crate::serial::Serial;
                     let _ = core::fmt::Write::write_fmt(
                         &mut log,
-                        format_args!("usb: {} is {}, in {}/{}\n", d.name(), f.kind(), MEDIA, Name::new(n).as_str()),
+                        format_args!("{}: {} is {}, in {}/{}\n", if matches!(d, Blk::Usb(_)) { "usb" } else { "card" }, d.name(), f.kind(), MEDIA, Name::new(n).as_str()),
                     );
                     Place::Mounted(f, n)
                 }
@@ -195,7 +217,7 @@ pub fn mounted(mut f: impl FnMut(&str, &'static str)) {
 }
 
 /// Forgets what was on `disk`: arcane is being put on it.
-pub fn forget(disk: &UsbDisk) {
+pub fn forget(disk: &Blk) {
     for place in places().iter_mut() {
         if let Place::Mounted(f, _) = place {
             if f.disk().0.same(disk) {
@@ -217,7 +239,7 @@ fn stick(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
             _ => None,
         })
         .map(|f| {
-            on!(&mut *f, f => f.disk_mut().1 = xhci::polls());
+            on!(&mut *f, f => f.disk_mut().1 = polls());
             (f, inner)
         })
         .ok_or(jfs::Error::NotFound)

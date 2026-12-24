@@ -145,7 +145,7 @@ impl Xhci {
         if !self.control(ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
             return None;
         }
-        self.bulk_pair(at, slot, input, (dci_in, f.bulk_in.1, &ring_in), (dci_out, f.bulk_out.1, &ring_out))?;
+        self.bulk_pipes(at, slot, input, 0, &[Pipe::plain(dci_in, f.bulk_in.1, &ring_in), Pipe::plain(dci_out, f.bulk_out.1, &ring_out)])?;
         let control = f.control as u16;
         let mut layout = Layout::PLAIN;
         if f.kind == Kind::Ncm {

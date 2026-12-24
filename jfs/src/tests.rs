@@ -136,7 +136,7 @@ fn write_never_overwrites_live_data() {
     let mut v = fresh(DEFAULT_SECTORS);
     v.write("/arcane/f", b"one").unwrap();
     v.write("/arcane/f", b"two").unwrap();
-    assert!(v.disk.sector(v.data_start()).starts_with(b"one"));
+    assert!(!v.disk.sector(v.data_start()).starts_with(b"two"));
     assert!(v.disk.sector(v.data_start() + 1).starts_with(b"two"));
 }
 
@@ -1582,4 +1582,100 @@ fn a_big_file_stays_out_of_a_table_that_may_have_grown() {
     v.write("/arcane/next", b"next").unwrap();
     v.sectors = 0;
     assert_eq!(v.append("/arcane/big", &[2; 5000]), Err(Error::DiskFull));
+}
+
+#[test]
+fn sectors_no_file_has_any_more_are_discarded_and_no_others() {
+    let mut v = fresh(4096);
+    let data = |b: u8, n: usize| vec![b; n * SECTOR];
+    for (name, b) in [("a", 1), ("b", 2), ("c", 3)] {
+        v.write(&format!("/arcane/{name}"), &data(b, 8)).unwrap();
+    }
+    v.share("/arcane/also", "/arcane/b").unwrap();
+    let at = v.data_start() as usize * SECTOR;
+    let held = |v: &Volume<MemDisk>| [0, 8, 16].map(|k| v.disk.bytes[at + k * SECTOR]);
+    assert_eq!(held(&v), [1, 2, 3]);
+    v.delete("/arcane/b").unwrap();
+    assert_eq!(held(&v), [1, 2, 3], "another name has it");
+    v.delete("/arcane/a").unwrap();
+    v.delete("/arcane/also").unwrap();
+    assert_eq!(held(&v), [0, 0, 3]);
+    // Replaced: the old sectors go, the new ones stay.
+    v.write("/arcane/c", &data(4, 9)).unwrap();
+    assert_eq!(v.disk.bytes[at + 16 * SECTOR..at + 24 * SECTOR].iter().filter(|&&b| b == 3).count(), 0);
+    assert_eq!(read_all(&mut v, "/arcane/c"), data(4, 9));
+}
+
+#[test]
+fn a_file_that_grows_where_it_is_leaves_nothing() {
+    let mut v = fresh(20000);
+    v.write("/arcane/log", b"x").unwrap();
+    v.write("/arcane/big", &vec![1; BIG as usize * SECTOR]).unwrap();
+    v.write("/arcane/next", b"x").unwrap();
+    // It moves to the middle of the free room, far from the log.
+    v.append("/arcane/big", b"x").unwrap();
+    v.sync().unwrap();
+    let (at, free) = (v.data_start() as usize * SECTOR, 0xEE);
+    v.disk.bytes[at..].iter_mut().filter(|b| **b == 0).for_each(|b| *b = free);
+    let marked = |v: &Volume<MemDisk>| v.disk.bytes.chunks(SECTOR).filter(|s| s.iter().all(|&b| b == free)).count();
+    let before = marked(&v);
+    for _ in 0..3 {
+        v.append("/arcane/log", b"x").unwrap();
+        v.append("/arcane/big", b"x").unwrap();
+        v.sync().unwrap();
+    }
+    assert_eq!(marked(&v), before);
+    // Nor does it take the place of what is freed next.
+    v.append("/arcane/log", b"x").unwrap();
+    v.delete("/arcane/big").unwrap();
+    assert_eq!(marked(&v), before);
+    assert!(!v.disk.bytes[at..].chunks(SECTOR).any(|s| s.iter().all(|&b| b == 1)), "the file's sectors are free");
+}
+
+#[test]
+fn a_save_tells_the_disk_of_no_more_than_so_much() {
+    let mut v = fresh(8192);
+    let n = DISCARDS + 50;
+    for i in 0..2 * n {
+        v.write(&format!("/arcane/{i}"), &[7; SECTOR]).unwrap();
+    }
+    // Every second file goes, all in one save: as many runs as files.
+    for i in (0..2 * n).step_by(2) {
+        let path = format!("/arcane/{i}");
+        let (k, pos) = (v.lookup(&path).unwrap(), v.t.rank(path.as_bytes()).unwrap());
+        v.remove(k, pos);
+    }
+    v.save().unwrap();
+    let at = v.data_start() as usize * SECTOR;
+    let told = (0..2 * n).filter(|i| v.disk.bytes[at + i * SECTOR] == 0).count();
+    assert_eq!(told, DISCARDS);
+}
+
+/// A disk of zeros that counts the sectors it is told are free.
+struct Sparse(u32, u64);
+
+impl Disk for Sparse {
+    fn sectors(&self) -> u32 {
+        self.0
+    }
+    fn read(&mut self, _: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        buf.fill(0);
+        Ok(())
+    }
+    fn write(&mut self, _: u32, _: &[u8; SECTOR]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn discard(&mut self, _: u32, n: u32) {
+        self.1 += n as u64;
+    }
+}
+
+#[test]
+fn a_save_frees_no_more_than_so_many_sectors() {
+    let mut v = Volume::format_with(Sparse(u32::MAX, 0), Table::leaked(16), 16).unwrap();
+    v.t.leave(1000, u32::MAX - 5);
+    v.save().unwrap();
+    assert_eq!(v.disk.1, DISCARD_MOST as u64);
+    v.save().unwrap();
+    assert_eq!(v.disk.1, DISCARD_MOST as u64, "once");
 }

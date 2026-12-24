@@ -119,7 +119,7 @@ fn installs_arcane_on_a_disk() {
     let mut first = [0u8; SECTOR];
     disk.clone().read(0, &mut first).unwrap();
     let n = mbr::MIN_SECTORS;
-    assert_eq!(mbr::find_jfs(&first, n), Some((mbr::JFS_START, n - mbr::JFS_START)));
+    assert_eq!(mbr::find_jfs(&first, n, 0), Some((mbr::JFS_START, n - mbr::JFS_START)));
     let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
     for (path, len, seed) in FILES {
         assert_eq!(read_all(&mut v, path), data(len, seed), "{path}");
@@ -133,7 +133,7 @@ fn installs_arcane_on_a_disk() {
 
     // The EFI partition is what `esp` makes, up to its last used sector.
     let (efi, jinxed) = (data(3000, 1), data(20000, 2));
-    let files = esp::Files { sectors: mbr::ESP_SECTORS, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32 };
+    let files = esp::Files { sectors: mbr::ESP_SECTORS, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32, shift: 0 };
     let mut read = |which: esp::File, offset: u32, out: &mut [u8; SECTOR]| {
         let f = if which == esp::File::Efi { &efi } else { &jinxed };
         let at = offset as usize;
@@ -205,7 +205,7 @@ fn a_stopped_install_never_starts_without_the_account() {
     // an installed arcane, and its jfs already has the account.
     let mut first = [0u8; SECTOR];
     disk.clone().read(0, &mut first).unwrap();
-    assert_eq!(mbr::find_jfs(&first, mbr::MIN_SECTORS), None);
+    assert_eq!(mbr::find_jfs(&first, mbr::MIN_SECTORS, 0), None);
     let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
     let a = account::parse(&read_all(&mut v, account::PATH)).unwrap();
     assert!(account::check(&a, b"arcane-test"));
@@ -410,7 +410,7 @@ fn an_install_stopped_over_the_older_layout_leaves_no_arcane() {
     let first = || {
         let mut s = [0u8; SECTOR];
         old.clone().read(0, &mut s).unwrap();
-        mbr::esp_sectors(&s, mbr::MIN_SECTORS)
+        mbr::esp_sectors(&s, mbr::MIN_SECTORS, 0)
     };
     let mut job = Job::new(old.clone(), old.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
     assert_eq!(first(), Some(mbr::OLD_ESP_SECTORS));

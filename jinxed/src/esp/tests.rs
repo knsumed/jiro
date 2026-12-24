@@ -6,9 +6,11 @@ fn data(n: usize, seed: u8) -> Vec<u8> {
 
 const OLD: u32 = 32768;
 const NEW: u32 = 49152;
+const WIDE: u32 = 65536;
 
 fn image(sectors: u32, efi: &[u8], jinxed: &[u8]) -> Vec<u8> {
-    let f = Files { sectors, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32 };
+    let shift = if sectors == WIDE { 3 } else { 0 };
+    let f = Files { sectors, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32, shift };
     assert!(f.fit());
     let mut img = Vec::with_capacity(sectors as usize * SECTOR);
     let mut read = |which: File, offset: u32, out: &mut [u8; SECTOR]| {
@@ -98,20 +100,20 @@ fn files_of_whole_clusters_and_tiny_ones() {
 
 #[test]
 fn too_much_does_not_fit() {
-    let fit = |sectors, efi_len, jinxed_len| Files { sectors, efi_len, jinxed_len }.fit();
+    let fit = |sectors, efi_len, jinxed_len| Files { sectors, efi_len, jinxed_len, shift: (sectors == WIDE) as u8 * 3 }.fit();
     assert!(fit(OLD, 13_000, 393_216));
     // The largest jinxed, with an arcane-boot of 1 MiB.
     assert!(fit(NEW, 1 << 20, 16 << 20));
     assert!(!fit(OLD, 13_000, 16 << 20));
-    for sectors in [OLD, NEW] {
-        assert!(!fit(sectors, 13_000, 24 << 20));
+    assert!(!fit(NEW, 13_000, 24 << 20));
+    for sectors in [OLD, NEW, WIDE] {
         assert!(!fit(sectors, 13_000, u32::MAX));
         // To the last cluster: 3 folders and 1 for the loader.
-        let f = Files { sectors, efi_len: 1, jinxed_len: 1 };
-        let last = ((sectors - f.data()) / CLUSTER - 4) * CLUSTER_BYTES;
+        let f = Files { sectors, efi_len: 1, jinxed_len: 1, shift: (sectors == WIDE) as u8 * 3 };
+        let last = ((sectors - f.data()) / f.cluster() - 4) * f.cluster_bytes();
         assert!(fit(sectors, 1, last) && !fit(sectors, 1, last + 1));
         let full = Files { jinxed_len: last, ..f };
-        assert_eq!(used(&full), f.data() + (sectors - f.data()) / CLUSTER * CLUSTER);
+        assert_eq!(used(&full), f.data() + (sectors - f.data()) / f.cluster() * f.cluster());
     }
 }
 
@@ -130,10 +132,23 @@ fn a_big_jinxed_reads_back() {
 #[test]
 fn past_the_used_sectors_all_is_zero() {
     let (efi, jinxed) = (data(3000, 1), data(70000, 2));
-    let f = Files { sectors: NEW, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32 };
+    let f = Files { sectors: NEW, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32, shift: 0 };
     let img = image(NEW, &efi, &jinxed);
     let end = used(&f) as usize * SECTOR;
     assert!(img[end..].iter().all(|&b| b == 0));
-    let last = end - CLUSTER_BYTES as usize;
+    let last = end - f.cluster_bytes() as usize;
     assert!(img[last..end].iter().any(|&b| b != 0), "the last used cluster holds jinxed");
+}
+
+#[test]
+fn a_disk_of_4096_byte_blocks_has_a_fat_that_counts_in_them() {
+    let (efi, jinxed) = (data(13_000, 1), data(200_001, 2));
+    let img = image(WIDE, &efi, &jinxed);
+    assert_eq!((u16_at(&img, 11), img[13], u16_at(&img, 19)), (4096, 1, 8192));
+    assert_eq!(read_back(&img, "EFI/BOOT/BOOTX64.EFI").unwrap(), efi);
+    assert_eq!(read_back(&img, "ARCANE/JINXED.BIN").unwrap(), jinxed);
+    let f = Files { sectors: WIDE, efi_len: 1, jinxed_len: 1, shift: 3 };
+    let clusters = (WIDE - f.data()) / f.cluster();
+    assert!((4085..65525).contains(&clusters), "FAT16");
+    assert!((clusters + 2) * 2 <= f.fat_size() * SECTOR as u32, "its FAT holds them");
 }

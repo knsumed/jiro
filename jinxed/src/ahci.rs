@@ -9,7 +9,8 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
 use jinxed::storage::ahci::*;
-use jinxed::storage::{ata_identity, model_str, runs, sectors32, MAX_RUN, SECTOR};
+use jinxed::storage::health::{self, Health};
+use jinxed::storage::{ata_extras, ata_identity, ata_shift, model_str, runs, trim_list, wide, MAX_RUN, SECTOR, TRIM_MAX};
 
 use crate::arch::outb;
 use crate::{mmio, pci};
@@ -42,6 +43,11 @@ pub struct Ahci {
     /// Which of jinxed's SATA disks (0 to MAX_DISKS - 1).
     index: u8,
     sectors: u32,
+    /// The size of its blocks (`wide::shift`), and whether it frees them and
+    /// watches its health.
+    shift: u8,
+    frees: bool,
+    smart: bool,
     model: [u8; 40],
 }
 
@@ -152,11 +158,11 @@ impl Ahci {
 
     /// Starts the port on `page` and asks the disk who it is.
     fn identify(port: u64, page: u64, index: u8) -> Result<Ahci, NoDisk> {
-        let mut disk = Ahci { port, page, buf: page + PAGE_BUF, index, sectors: 0, model: [b' '; 40] };
+        let mut disk = Ahci { port, page, buf: page + PAGE_BUF, index, sectors: 0, shift: 0, frees: false, smart: false, model: [b' '; 40] };
         if !disk.start(TIMEOUT_US) {
             return Err(NoDisk::Stuck);
         }
-        match disk.command(IDENTIFY, 0, 1, false) {
+        match disk.command(IDENTIFY, 0, 0, 0, SECTOR, false) {
             Ok(()) => {}
             Err(_) if FAILED[index as usize].swap(false, Relaxed) => return Err(NoDisk::Stuck),
             Err(_) => return Err(NoDisk::Skip),
@@ -167,7 +173,9 @@ impl Ahci {
             *w = unsafe { read_volatile(buf.add(i)) };
         }
         let (n, model) = ata_identity(&words);
-        disk.sectors = sectors32(n);
+        disk.shift = ata_shift(&words).ok_or(NoDisk::Skip)?;
+        disk.sectors = wide::sectors(n, disk.shift);
+        (disk.frees, disk.smart) = ata_extras(&words);
         disk.model = model;
         if disk.sectors == 0 {
             return Err(NoDisk::Skip);
@@ -216,10 +224,10 @@ impl Ahci {
         }
     }
 
-    /// Sends `command` on `n` sectors at `lba` (in the buffer; none for a
-    /// flush), and waits until the disk is done. A command past its time
-    /// limit resets the disk.
-    fn command(&self, command: u8, lba: u64, n: usize, write: bool) -> Result<(), IoError> {
+    /// Sends `command` (with its `feature`) on `count` blocks at block `lba`,
+    /// `len` bytes through the buffer (none for a flush), and waits until the
+    /// disk is done. A command past its time limit resets the disk.
+    fn command(&self, command: u8, feature: u8, lba: u64, count: u16, len: usize, write: bool) -> Result<(), IoError> {
         if FAILED[self.index as usize].load(Relaxed) {
             return Err(IoError);
         }
@@ -230,11 +238,10 @@ impl Ahci {
             return Err(IoError);
         }
         let table = self.page + PAGE_TABLE;
-        let bytes = (n * SECTOR) as u32;
-        let count = if command == IDENTIFY { 0 } else { n as u16 };
-        let fis = h2d_fis(command, lba, count);
+        let bytes = len as u32;
+        let fis = h2d_fis(command, feature, lba, count);
         let mut h = header(write, table);
-        if n == 0 {
+        if len == 0 {
             h[0] &= 0xFFFF; // no PRD
         }
         let hp = (self.page + PAGE_CLB) as *mut u32;
@@ -247,7 +254,7 @@ impl Ahci {
             for (i, b) in fis.iter().enumerate() {
                 write_volatile(fp.add(i), *b);
             }
-            if n > 0 {
+            if len > 0 {
                 let pp = (table + 0x80) as *mut u32;
                 for (i, v) in prd(self.buf, bytes).iter().enumerate() {
                     write_volatile(pp.add(i), *v);
@@ -268,7 +275,7 @@ impl Ahci {
             return Err(IoError);
         }
         // The bytes moved: all, or the buffer holds older ones.
-        if n > 0 && unsafe { read_volatile(hp.add(1)) } != bytes {
+        if len > 0 && unsafe { read_volatile(hp.add(1)) } != bytes {
             return Err(IoError);
         }
         Ok(())
@@ -291,7 +298,7 @@ impl Ahci {
     pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &mut buf[part];
-            self.command(READ_DMA_EXT, at, part.len() / SECTOR, false)?;
+            self.command(READ_DMA_EXT, 0, at >> self.shift, ((part.len() / SECTOR) >> self.shift) as u16, part.len(), false)?;
             unsafe { core::ptr::copy_nonoverlapping(self.buf as *const u8, part.as_mut_ptr(), part.len()) };
         }
         Ok(())
@@ -302,12 +309,41 @@ impl Ahci {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &buf[part];
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buf as *mut u8, part.len()) };
-            self.command(WRITE_DMA_EXT, at, part.len() / SECTOR, true)?;
+            self.command(WRITE_DMA_EXT, 0, at >> self.shift, ((part.len() / SECTOR) >> self.shift) as u16, part.len(), true)?;
         }
         Ok(())
     }
 
     pub fn flush(&self) -> Result<(), IoError> {
-        self.command(FLUSH_CACHE_EXT, 0, 0, false)
+        self.command(FLUSH_CACHE_EXT, 0, 0, 0, 0, false)
+    }
+
+    pub fn shift(&self) -> u8 {
+        self.shift
+    }
+
+    /// Most sectors one `discard` takes; 0: it frees none.
+    pub fn frees(&self) -> u32 {
+        if self.frees { TRIM_MAX } else { 0 }
+    }
+
+    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+        let list = trim_list(lba as u64 >> self.shift, n >> self.shift);
+        unsafe { write_volatile(self.buf as *mut [u8; SECTOR], list) };
+        self.command(TRIM, 1, 0, 1, SECTOR, true)
+    }
+
+    pub fn health(&self) -> Option<Health> {
+        if !self.smart {
+            return None;
+        }
+        self.command(SMART, SMART_ON, SMART_LBA, 0, 0, false).ok()?;
+        self.command(SMART, SMART_STATUS, SMART_LBA, 0, 0, false).ok()?;
+        let well = unsafe { read_volatile((self.page + PAGE_ANSWER_LBA) as *const [u8; 2]) } == SMART_WELL;
+        let page = |feature| {
+            self.command(SMART, feature, SMART_LBA, 1, SECTOR, false).ok()?;
+            Some(unsafe { read_volatile(self.buf as *const [u8; SECTOR]) })
+        };
+        health::ata(&page(SMART_DATA)?, page(SMART_LIMITS).as_ref(), well)
     }
 }

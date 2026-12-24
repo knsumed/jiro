@@ -382,7 +382,7 @@ fn large(gib: u32) -> Sparse {
     let map = clusters.div_ceil(8);
     let map_clusters = map.div_ceil(spc * 512);
     let up = 2 + map_clusters;
-    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None };
+    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
     d.put(0, 3, b"EXFAT   ");
     d.put(0, 72, &(count as u64).to_le_bytes());
     for (at, v) in [(80, fat), (84, fat_size), (88, heap), (92, clusters), (96, up + 1)] {
@@ -457,4 +457,27 @@ fn a_folder_with_no_cluster_is_empty() {
     f.list("z", &mut |_, _| panic!("nothing in it")).unwrap();
     f.change(Change::Write("z/a", b"x")).unwrap();
     assert_eq!(whole(&mut f, "z/a"), b"x");
+}
+
+#[test]
+fn a_volume_that_counts_in_4096_byte_sectors() {
+    let mut d = image("exfat");
+    let s = d.get(0);
+    // The same volume, said in larger sectors.
+    d.put(0, 72, &(131072u64 / 8).to_le_bytes());
+    for at in [80, 84, 88] {
+        assert_eq!(u32_at(&s, at) % 8, 0);
+        d.put(0, at, &(u32_at(&s, at) / 8).to_le_bytes());
+    }
+    d.put(0, 108, &[12, s[109] - 3]);
+    let mut f = open(d.clone_sparse());
+    assert_eq!(whole(&mut f, "pieces.bin"), pieces());
+    f.change(Change::Folder("in")).unwrap();
+    f.change(Change::Write("in/a long name.txt", &big())).unwrap();
+    assert_eq!(whole(&mut f, "in/a long name.txt"), big());
+    assert_eq!(f.apart("4096-byte sectors"), 0);
+    for lie in [[8, 0], [13, 0], [12, 14], [255, 255], [9, 3]] {
+        d.put(0, 108, &lie);
+        assert!(Exfat::mount(d.clone_sparse()).is_err(), "{lie:?}");
+    }
 }

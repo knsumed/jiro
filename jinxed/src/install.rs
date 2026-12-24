@@ -189,13 +189,13 @@ fn in_the_way<T: Disk>(path: &str, kind: Kind, v: &Volume<T>) -> bool {
 }
 
 /// The sizes of arcane-boot and jinxed in `src`, for an EFI partition of
-/// `sectors`.
-fn boot_files<S: Disk>(src: &Volume<S>, sectors: u32) -> Result<esp::Files, Refused> {
+/// `sectors` on a disk of blocks of `512 << shift` bytes.
+fn boot_files<S: Disk>(src: &Volume<S>, sectors: u32, shift: u8) -> Result<esp::Files, Refused> {
     let size = |p| match src.info(p) {
         Ok(i) if i.kind == Kind::File && i.size > 0 => Ok(i.size),
         _ => Err(Refused::NoBootFiles),
     };
-    let files = esp::Files { sectors, efi_len: size(EFI_PATH)?, jinxed_len: size(JINXED_PATH)? };
+    let files = esp::Files { sectors, efi_len: size(EFI_PATH)?, jinxed_len: size(JINXED_PATH)?, shift };
     match files.fit() {
         true => Ok(files),
         false if sectors == mbr::OLD_ESP_SECTORS => Err(Refused::SmallBoot),
@@ -241,7 +241,7 @@ fn why(e: Error) -> &'static str {
 
 impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     /// A job writing `whole` (the disk) whose jfs partition is `target`
-    /// (from `mbr::JFS_START` to the end), with the files of `src`.
+    /// (from `mbr::jfs_start` to the end), with the files of `src`.
     pub fn new<S: Disk>(
         whole: W,
         target: T,
@@ -252,7 +252,8 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         if whole.sectors() < mbr::MIN_SECTORS {
             return Err(Refused::TooSmall);
         }
-        let files = boot_files(src, mbr::ESP_SECTORS)?;
+        let shift = whole.block_shift();
+        let files = boot_files(src, mbr::jfs_start(shift) - mbr::ESP_START, shift)?;
         let esp_end = esp::used(&files);
         // Count what will be copied, for the bar.
         let (mut total, mut files_total) = (esp_end as u64 + 3, 0);
@@ -300,8 +301,9 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     pub fn update<S: Disk>(mut whole: W, target: T, table: &'t mut Table, src: &Volume<S>) -> Result<Self, Refused> {
         let mut table0 = [0u8; SECTOR];
         whole.read(0, &mut table0).map_err(|_| Refused::NoArcane)?;
-        let esp_sectors = mbr::esp_sectors(&table0, whole.sectors()).ok_or(Refused::NoArcane)?;
-        let files = boot_files(src, esp_sectors)?;
+        let shift = whole.block_shift();
+        let esp_sectors = mbr::esp_sectors(&table0, whole.sectors(), shift).ok_or(Refused::NoArcane)?;
+        let files = boot_files(src, esp_sectors, shift)?;
         let mut v = Volume::mount(target, table).map_err(|e| if e == Error::OldRoot { Refused::Jiro } else { Refused::NoArcane })?;
         if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
             return Err(Refused::NoArcane);
@@ -416,7 +418,12 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                     if let Some(e) = failed {
                         return Err(why(e));
                     }
-                    self.whole.write(mbr::ESP_START + lba, &s).map_err(why)?;
+                    // Many at a time: one by one is slow on most disks.
+                    let at = (lba - self.esp_next) as usize % (CHUNK / SECTOR);
+                    self.buf[at * SECTOR..][..SECTOR].copy_from_slice(&s);
+                    if (at + 1) * SECTOR == CHUNK || lba + 1 == end {
+                        self.whole.write_many(mbr::ESP_START + lba - at as u32, &self.buf[..(at + 1) * SECTOR]).map_err(why)?;
+                    }
                 }
                 self.done += (end - self.esp_next) as u64;
                 self.esp_next = end;
@@ -448,7 +455,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             Phase::Table => {
                 let v = self.vol.as_mut().ok_or("cannot write jfs")?;
                 v.disk().flush().map_err(why)?;
-                let t = mbr::table(self.whole.sectors());
+                let t = mbr::table(self.whole.sectors(), self.whole.block_shift());
                 self.whole.write(0, &t).map_err(why)?;
                 self.whole.flush().map_err(why)?;
                 self.done += 1;

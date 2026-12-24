@@ -161,15 +161,6 @@ mod sticks {
     }
 
     #[test]
-    fn capacities() {
-        // 64 MiB of 512-byte sectors: the last is 131071.
-        assert_eq!(sectors(&[0, 1, 0xFF, 0xFF, 0, 0, 2, 0]), Some(131072));
-        assert_eq!(sectors(&[0, 0, 0x7F, 0xFF, 0, 0, 0x10, 0]), None, "4 KiB sectors");
-        assert_eq!(sectors(&[0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 2, 0]), None, "past READ(10)");
-        assert_eq!(sectors(&[0, 0, 2]), None);
-    }
-
-    #[test]
     fn inquiry_names() {
         let mut b = [b' '; 36];
         b[0] = 0;

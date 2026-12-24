@@ -17,6 +17,7 @@ fn facts() -> Facts<'static> {
         memory_used: 42 << 20,
         memory_total: 512 << 20,
         disk: "ata0",
+        health: "good · 35 °C",
         disk_used: 3 << 20,
         disk_total: 64 << 20,
         uptime_ms: 754_000,

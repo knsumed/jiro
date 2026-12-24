@@ -1,16 +1,20 @@
 //! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
-//! disk, the USB disks, in that order. Looked for once, at boot (the USB
-//! ones by `xhci::init`, which runs first).
+//! disk, those of virtual machines (virtio), SCSI ones, SD cards and eMMC,
+//! the USB disks, in that order. Looked for once, at boot (the USB ones by
+//! `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
-use jinxed::storage::SECTOR;
+use jinxed::storage::health::Health;
+use jinxed::storage::{wide, SECTOR};
 
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
 use crate::nvme::Nvme;
+use crate::{scsi, sdhci, virtio_disk};
 use crate::xhci::UsbDisk;
 
 #[derive(Clone, Copy)]
@@ -18,34 +22,106 @@ pub enum Blk {
     Ata(Ata),
     Sata(Ahci),
     Nvme(Nvme),
+    Virtio(virtio_disk::Disk),
+    Scsi(scsi::Disk),
+    Sd(sdhci::Disk),
     Usb(UsbDisk),
 }
 
 #[derive(Debug)]
 pub struct IoError;
 
+/// `$do` on the driver's disk in `$b`, whichever it is.
+macro_rules! on {
+    ($b:expr, $d:ident => $do:expr) => {
+        match $b {
+            Blk::Ata($d) => $do,
+            Blk::Sata($d) => $do,
+            Blk::Nvme($d) => $do,
+            Blk::Virtio($d) => $do,
+            Blk::Scsi($d) => $do,
+            Blk::Sd($d) => $do,
+            Blk::Usb($d) => $do,
+        }
+    };
+}
+
+/// Most sectors a disk is told of at once (1 GiB), so that each command
+/// takes a bounded time, whatever the disk says it takes.
+const DISCARD_MOST: u32 = 1 << 21;
+
+/// The names of the disks, as the settings show the one arcane is on.
+const PARTS: [&str; 24] = [
+    "nvme0, partition 2",
+    "sata0, partition 2",
+    "sata1, partition 2",
+    "sata2, partition 2",
+    "sata3, partition 2",
+    "ata0, partition 2",
+    "virtio0, partition 2",
+    "virtio1, partition 2",
+    "virtio2, partition 2",
+    "virtio3, partition 2",
+    "scsi0, partition 2",
+    "scsi1, partition 2",
+    "scsi2, partition 2",
+    "scsi3, partition 2",
+    "scsi4, partition 2",
+    "scsi5, partition 2",
+    "scsi6, partition 2",
+    "scsi7, partition 2",
+    "sd0, partition 2",
+    "sd1, partition 2",
+    "usb0, partition 2",
+    "usb1, partition 2",
+    "usb2, partition 2",
+    "usb3, partition 2",
+];
+
 impl Blk {
     pub fn sectors(&self) -> u32 {
+        on!(self, d => d.sectors())
+    }
+
+    /// The sectors in one of its blocks, as a power of two.
+    pub fn shift(&self) -> u8 {
         match self {
-            Blk::Ata(d) => d.sectors(),
-            Blk::Sata(d) => d.sectors(),
-            Blk::Nvme(d) => d.sectors(),
-            Blk::Usb(d) => d.sectors(),
+            Blk::Ata(_) | Blk::Sd(_) => 0,
+            Blk::Sata(d) => d.shift(),
+            Blk::Nvme(d) => d.shift(),
+            Blk::Virtio(d) => d.shift(),
+            Blk::Scsi(d) => d.shift(),
+            Blk::Usb(d) => d.shift(),
         }
     }
 
     pub fn model(&self) -> &str {
+        on!(self, d => d.model())
+    }
+
+    /// A disk that can be plugged in by anyone near the PC (USB, SD cards).
+    pub fn removable(&self) -> bool {
         match self {
-            Blk::Ata(d) => d.model(),
-            Blk::Sata(d) => d.model(),
-            Blk::Nvme(d) => d.model(),
-            Blk::Usb(d) => d.model(),
+            Blk::Usb(_) => true,
+            Blk::Sd(d) => !d.emmc(),
+            _ => false,
         }
     }
 
-    /// A disk that can be plugged in by anyone near the PC (USB).
-    pub fn removable(&self) -> bool {
-        matches!(self, Blk::Usb(_))
+    /// Whether `other` is this very stick or card (not one put in its place).
+    pub fn same(&self, other: &Blk) -> bool {
+        match (self, other) {
+            (Blk::Usb(a), Blk::Usb(b)) => a.same(b),
+            (Blk::Sd(a), Blk::Sd(b)) => a.same(b),
+            _ => false,
+        }
+    }
+
+    /// The files on this disk are used from now on: it may take its time.
+    pub fn keep(&self) {
+        if let Blk::Usb(d) = self {
+            d.keep();
+        }
     }
 
     /// Its name in the logs and the settings.
@@ -54,42 +130,110 @@ impl Blk {
             Blk::Ata(_) => "ata0",
             Blk::Sata(d) => d.name(),
             Blk::Nvme(_) => "nvme0",
+            Blk::Virtio(d) => d.name(),
+            Blk::Scsi(d) => d.name(),
+            Blk::Sd(d) => d.name(),
             Blk::Usb(d) => d.name(),
         }
     }
 
+    /// "sata0, partition 2".
+    pub fn part_name(&self) -> &'static str {
+        PARTS.iter().find(|p| p.split(',').next() == Some(self.name())).unwrap_or(&PARTS[0])
+    }
+
+    /// What drives it, for the settings.
+    pub fn driver(&self) -> &'static str {
+        match self {
+            Blk::Ata(_) => "ATA",
+            Blk::Sata(_) => "AHCI",
+            Blk::Nvme(_) => "NVMe",
+            Blk::Virtio(_) => "virtio-blk",
+            Blk::Scsi(d) => d.driver(),
+            Blk::Sd(d) => if d.emmc() { "eMMC" } else { "SD card" },
+            Blk::Usb(d) => if d.uas { "USB (UAS)" } else { "USB storage" },
+        }
+    }
+
+    /// Reads whole blocks.
+    fn read_blocks(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+        on!(self, d => d.read(lba, buf).map_err(|_| IoError))
+    }
+
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
     pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
-        match self {
-            Blk::Ata(d) => d.read(lba, buf).map_err(|_| IoError),
-            Blk::Sata(d) => d.read(lba, buf).map_err(|_| IoError),
-            Blk::Nvme(d) => d.read(lba, buf).map_err(|_| IoError),
-            Blk::Usb(d) => d.read_many(lba, buf).map_err(|_| IoError),
-        }
+        wide::read(self.shift(), lba, buf, |lba, buf| self.read_blocks(lba, buf))
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
     pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
-        match self {
-            Blk::Ata(d) => d.write(lba, buf).map_err(|_| IoError),
-            Blk::Sata(d) => d.write(lba, buf).map_err(|_| IoError),
-            Blk::Nvme(d) => d.write(lba, buf).map_err(|_| IoError),
-            Blk::Usb(d) => d.write_many(lba, buf).map_err(|_| IoError),
-        }
+        wide::write(self.shift(), lba, buf, |lba, io| match io {
+            wide::Io::Read(buf) => self.read_blocks(lba, buf),
+            wide::Io::Write(buf) => on!(self, d => d.write(lba, buf).map_err(|_| IoError)),
+        })
     }
 
     pub fn flush(&self) -> Result<(), IoError> {
+        on!(self, d => d.flush().map_err(|_| IoError))
+    }
+
+    /// Tells the disk that nothing in the `n` sectors from `lba` on is used
+    /// any more (TRIM), if it wants to know: an SSD that does writes faster
+    /// and lasts longer. Only a hint: what fails is left, and a disk that
+    /// failed one is told no more.
+    pub fn discard(&self, lba: u32, n: u32) {
+        static REFUSED: AtomicU32 = AtomicU32::new(0);
+        let bit = 1 << PARTS.iter().position(|&p| p == self.part_name()).unwrap_or(0);
+        if REFUSED.load(Relaxed) & bit != 0 {
+            return;
+        }
+        let most = match self {
+            Blk::Ata(_) => 0,
+            Blk::Usb(d) => d.frees(),
+            Blk::Sata(d) => d.frees(),
+            Blk::Nvme(d) => d.frees(),
+            Blk::Virtio(d) => d.frees(),
+            Blk::Scsi(d) => d.frees(),
+            Blk::Sd(d) => d.frees(),
+        };
+        let shift = self.shift();
+        let most = most.min(DISCARD_MOST) >> shift << shift;
+        let end = lba.saturating_add(n).min(self.sectors());
+        let Some((mut lba, mut n)) = wide::inside(shift, lba, end.saturating_sub(lba)).filter(|_| most > 0) else { return };
+        while n > 0 {
+            let now = n.min(most);
+            let done = match self {
+                Blk::Ata(_) => return,
+                Blk::Usb(d) => d.discard(lba, now).is_ok(),
+                Blk::Sata(d) => d.discard(lba, now).is_ok(),
+                Blk::Nvme(d) => d.discard(lba, now).is_ok(),
+                Blk::Virtio(d) => d.discard(lba, now).is_ok(),
+                Blk::Scsi(d) => d.discard(lba, now).is_ok(),
+                Blk::Sd(d) => d.discard(lba, now).is_ok(),
+            };
+            if !done {
+                REFUSED.fetch_or(bit, Relaxed);
+                return;
+            }
+            (lba, n) = (lba + now, n - now);
+        }
+    }
+
+    /// What the disk says of its own health; None: it does not.
+    pub fn health(&self) -> Option<Health> {
         match self {
-            Blk::Ata(d) => d.flush().map_err(|_| IoError),
-            Blk::Sata(d) => d.flush().map_err(|_| IoError),
-            Blk::Nvme(d) => d.flush().map_err(|_| IoError),
-            Blk::Usb(d) => d.flush().map_err(|_| IoError),
+            Blk::Ata(d) => d.health(),
+            Blk::Sata(d) => d.health(),
+            Blk::Nvme(d) => d.health(),
+            _ => None,
         }
     }
 }
 
-/// Disks jinxed keeps: one NVMe, the SATA ones, one ATA, the USB ones.
-pub const MAX: usize = 2 + crate::ahci::MAX_DISKS + crate::xhci::MAX_DISKS;
+/// Disks jinxed keeps: one NVMe and one ATA, and the most of each other kind.
+pub const MAX: usize = PARTS.len();
+// The installer offers them all.
+const _: () = assert!(MAX == jinxed::installer::MAX_TARGETS);
 
 struct Found {
     looked: bool,
@@ -123,7 +267,7 @@ pub fn targets() -> &'static [Option<Blk>] {
     &f.targets[..f.n_targets]
 }
 
-/// The disks, the first time looked for, in order: NVMe, SATA, ATA.
+/// The disks, the first time looked for, in the order of `PARTS`.
 pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Option<Blk>] {
     // SAFETY: at boot, before any task, and then only read.
     let f = unsafe { &mut *addr_of_mut!(FOUND) };
@@ -145,6 +289,20 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
         }
         if let Some(d) = Ata::detect() {
             add(Blk::Ata(d));
+        }
+        let mut virtio = [None; virtio_disk::MAX_DISKS];
+        virtio_disk::Disk::detect(frames, ram, &mut virtio);
+        for d in virtio.into_iter().flatten() {
+            add(Blk::Virtio(d));
+        }
+        let mut scsi = [None; scsi::MAX_DISKS];
+        scsi::Disk::detect(frames, ram, &mut scsi);
+        for d in scsi.into_iter().flatten() {
+            add(Blk::Scsi(d));
+        }
+        sdhci::init(frames, ram);
+        for d in sdhci::disks() {
+            add(Blk::Sd(d));
         }
         for d in crate::xhci::disks() {
             add(Blk::Usb(d));

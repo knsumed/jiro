@@ -141,6 +141,25 @@ impl Disk for Drive {
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
         }
     }
+
+    fn block_shift(&self) -> u8 {
+        match self {
+            Drive::Whole(d) | Drive::Part { blk: d, .. } => d.shift(),
+            Drive::Ram(_) | Drive::Image(_) => 0,
+        }
+    }
+
+    fn discard(&mut self, lba: u32, n: u32) {
+        match self {
+            Drive::Whole(d) => d.discard(lba, n),
+            Drive::Part { blk, start, sectors } => {
+                if let Ok(lba) = in_part(*start, *sectors, lba, n as usize * SECTOR) {
+                    blk.discard(lba, n);
+                }
+            }
+            Drive::Ram(_) | Drive::Image(_) => {}
+        }
+    }
 }
 
 /// The disk's sectors read lately (jinxed uses one disk): reading a sector
@@ -393,9 +412,7 @@ pub fn mount(
         }
         match try_mount(blk, frames) {
             Ok((v, how)) => {
-                if let Blk::Usb(d) = &blk {
-                    d.keep();
-                }
+                blk.keep();
                 found = Some((v, how, blk));
                 break;
             }
@@ -444,7 +461,7 @@ fn mount_drive(mut drive: Drive, frames: &mut FrameAllocator) -> Result<Files, M
 fn partition(blk: Blk) -> Option<Drive> {
     let mut sector0 = [0u8; SECTOR];
     blk.read(0, &mut sector0).ok()?;
-    let (start, sectors) = jinxed::mbr::find_jfs(&sector0, blk.sectors())?;
+    let (start, sectors) = jinxed::mbr::find_jfs(&sector0, blk.sectors(), blk.shift())?;
     Some(Drive::Part { blk, start, sectors })
 }
 
@@ -460,7 +477,7 @@ pub fn has_arcane(blk: Blk) -> bool {
 pub fn arcane_start(blk: Blk) -> Option<u32> {
     let mut sector0 = [0u8; SECTOR];
     blk.read(0, &mut sector0).ok()?;
-    jinxed::mbr::esp_sectors(&sector0, blk.sectors()).map(|n| jinxed::mbr::ESP_START + n)
+    jinxed::mbr::esp_sectors(&sector0, blk.sectors(), blk.shift()).map(|n| jinxed::mbr::ESP_START + n)
 }
 
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -517,10 +534,10 @@ pub fn check(out: &mut impl core::fmt::Write) {
     };
 }
 
-/// The USB disk arcane's files are on, if they are on one.
-pub fn usb_disk() -> Option<crate::xhci::UsbDisk> {
+/// The disk arcane's files are on, if they are on one.
+pub fn arcane_disk() -> Option<Blk> {
     match files().disk() {
-        Drive::Whole(Blk::Usb(d)) | Drive::Part { blk: Blk::Usb(d), .. } => Some(*d),
+        Drive::Whole(d) | Drive::Part { blk: d, .. } => Some(*d),
         _ => None,
     }
 }

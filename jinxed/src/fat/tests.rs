@@ -17,6 +17,8 @@ struct Sparse {
     /// they fail until `renew`.
     asked: u32,
     budget: Option<u32>,
+    /// Its own blocks (`Sectors::shift`).
+    shift: u8,
 }
 
 impl Sparse {
@@ -27,7 +29,7 @@ impl Sparse {
             let lba = u32::from_le_bytes(rec[..4].try_into().unwrap());
             sectors.insert(lba, rec[4..].try_into().unwrap());
         }
-        Sparse { count, sectors, reads: 0, writes: 0, broken: None, asked: 0, budget: None }
+        Sparse { count, sectors, reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 }
     }
 
     fn put(&mut self, lba: u32, at: usize, bytes: &[u8]) {
@@ -36,7 +38,7 @@ impl Sparse {
     }
 
     fn clone_sparse(&self) -> Sparse {
-        Sparse { count: self.count, sectors: self.sectors.clone(), reads: 0, writes: 0, broken: self.broken, asked: 0, budget: None }
+        Sparse { count: self.count, sectors: self.sectors.clone(), reads: 0, writes: 0, broken: self.broken, asked: 0, budget: None, shift: self.shift }
     }
 
     fn get(&self, lba: u32) -> [u8; SECTOR] {
@@ -82,6 +84,10 @@ impl Sectors for Sparse {
 
     fn count(&self) -> u32 {
         self.count
+    }
+
+    fn shift(&self) -> u8 {
+        self.shift
     }
 }
 
@@ -181,7 +187,7 @@ fn errors() {
 
 #[test]
 fn what_is_not_fat() {
-    let blank = Sparse { count: 1000, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None };
+    let blank = Sparse { count: 1000, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
     assert_eq!(Fat::mount(blank).err().map(|e| e.1), Some(Error::NotFat));
     // A boot sector that says 4096-byte sectors.
     let mut d = fixture("fat32");
@@ -834,7 +840,7 @@ fn folders_that_hold_the_root_or_a_folder_above_are_broken() {
 /// An empty FAT32 stick of `gib` GiB with 4 KiB clusters, and its layout.
 fn empty(gib: u32) -> (Sparse, Layout) {
     let count = gib * 2 * 1024 * 1024;
-    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None };
+    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
     d.put(0, 0, &[0xEB, 0x58, 0x90]);
     d.put(0, 11, &512u16.to_le_bytes());
     d.put(0, 13, &[8, 32, 0, 2]);
@@ -989,5 +995,52 @@ fn a_change_cut_short_anywhere_gives_no_cluster_twice() {
             }
             assert!(done, "{name}: change {k} never ends");
         }
+    }
+}
+
+/// A stick of 4096-byte blocks, whose table counts in them, with what the
+/// PC's own `mkfs` makes of `mib` MiB; None without that tool.
+fn wide_stick(mkfs: &str, args: &[&str], mib: u32, kind: u8) -> Option<Sparse> {
+    let tool = tool(mkfs)?;
+    let mut d = Sparse { count: 2048 + mib * 2048, shift: 3, ..Sparse::new(&[0; 4]) };
+    let img = dump_from(&d, 2048, mkfs);
+    let out = std::process::Command::new(tool).args(args).arg(&img).output().unwrap();
+    assert!(out.status.success(), "{mkfs}: {}", String::from_utf8_lossy(&out.stderr));
+    let bytes = std::fs::read(&img).unwrap();
+    std::fs::remove_file(img).unwrap();
+    for (lba, s) in (2048..).zip(bytes.chunks(SECTOR)).filter(|(_, s)| s.iter().any(|&b| b != 0)) {
+        d.sectors.insert(lba, s.try_into().unwrap());
+    }
+    d.put(0, 446 + 4, &[kind]);
+    d.put(0, 446 + 8, &256u32.to_le_bytes());
+    d.put(0, 446 + 12, &(mib * 256).to_le_bytes());
+    d.put(0, 510, &[0x55, 0xAA]);
+    Some(d)
+}
+
+#[test]
+fn sticks_of_4096_byte_blocks() {
+    for (mib, bits, want) in [(40, "16", Kind::Fat16), (300, "32", Kind::Fat32)] {
+        let Some(d) = wide_stick("mkfs.fat", &["-S", "4096", "-s", "1", "-F", bits], mib, 0x0C) else { return };
+        let mut f = Fat::mount(d).map_err(|(_, e)| e).unwrap();
+        assert_eq!(f.kind(), want);
+        change(&mut f, Change::Folder("in")).unwrap();
+        change(&mut f, Change::Write("in/a long name.txt", &big())).unwrap();
+        assert_eq!(whole(&mut f, "in/a long name.txt"), big());
+        let img = dump_from(f.disk(), 2048, "wide");
+        let out = std::process::Command::new(tool("fsck.fat").unwrap()).arg("-n").arg(&img).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        std::fs::remove_file(img).unwrap();
+    }
+}
+
+#[test]
+fn sector_sizes_that_lie() {
+    let d = fixture("fat32");
+    for size in [0u16, 1, 511, 513, 1024, 4096, 8192, 32768, 65535] {
+        let mut s = d.get(0);
+        s[11..13].copy_from_slice(&size.to_le_bytes());
+        // It ends, and a volume larger than the disk is not believed.
+        assert_eq!(layout(&s, 0, d.count), Err(Error::NotFat), "{size}");
     }
 }

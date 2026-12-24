@@ -30,6 +30,11 @@ pub trait Sectors {
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()>;
     /// How many there are.
     fn count(&self) -> u32;
+    /// The size of the disk's own blocks (`wide::shift`), which its
+    /// partition table counts in.
+    fn shift(&self) -> u8 {
+        0
+    }
     /// A change is done, or failed, but for giving back what is not used,
     /// which may take as long again: a limit on its time starts anew.
     fn renew(&mut self) {}
@@ -104,10 +109,12 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 /// The layout the boot sector `s` describes, for a volume of `count`
 /// sectors from sector `start` of the disk.
 pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error> {
-    if s[510] != 0x55 || s[511] != 0xAA || !matches!(s[0], 0xEB | 0xE9) || u16_at(s, 11) != SECTOR as u32 {
+    if s[510] != 0x55 || s[511] != 0xAA || !matches!(s[0], 0xEB | 0xE9) {
         return Err(Error::NotFat);
     }
-    let spc = s[13] as u32;
+    // The volume's own sectors, up to 4096 bytes, that it counts in.
+    let k = crate::storage::wide::shift(u16_at(s, 11)).ok_or(Error::NotFat)?;
+    let spc = (s[13] as u32) << k;
     let (reserved, fats, root_entries) = (u16_at(s, 14), s[16] as u32, u16_at(s, 17));
     if !spc.is_power_of_two() || reserved == 0 || !(1..=2).contains(&fats) {
         return Err(Error::NotFat);
@@ -120,10 +127,11 @@ pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error>
         0 => u32_at(s, 32),
         n => n,
     };
-    if fat_size == 0 || total > count {
+    if fat_size == 0 || total > count >> k || fat_size > count >> k {
         return Err(Error::NotFat);
     }
-    let root_sectors = (root_entries * 32).div_ceil(SECTOR as u32);
+    let (reserved, fat_size, total) = (reserved << k, fat_size << k, total << k);
+    let root_sectors = (root_entries * 32).div_ceil((SECTOR as u32) << k) << k;
     let data = reserved as u64 + fats as u64 * fat_size as u64 + root_sectors as u64;
     if data >= total as u64 {
         return Err(Error::NotFat);
@@ -155,7 +163,7 @@ pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error>
         fats,
         fat_size,
         fsinfo: match (kind, u16_at(s, 48)) {
-            (Kind::Fat32, n) if n > 0 && n < reserved => Some(start + n),
+            (Kind::Fat32, n) if n > 0 && n << k < reserved => Some(start + (n << k)),
             _ => None,
         },
     };
@@ -192,7 +200,8 @@ fn find<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR], whole: bool, types: &[u8]) 
     if s0[510] != 0x55 || s0[511] != 0xAA {
         return Err(Error::NotFat);
     }
-    let inside = |start: u64, n: u64| start > 0 && n > 0 && start + n <= count as u64;
+    let k = disk.shift();
+    let inside = |start: u64, n: u64| start > 0 && n > 0 && (start + n) << k <= count as u64;
     for i in 0..4 {
         let e = &s0[446 + 16 * i..462 + 16 * i];
         let (start, n) = (u32_at(e, 8), u32_at(e, 12));
@@ -200,16 +209,17 @@ fn find<S: Sectors>(disk: &mut S, s0: &[u8; SECTOR], whole: bool, types: &[u8]) 
             return gpt(disk);
         }
         if types.contains(&e[4]) && inside(start as u64, n as u64) {
-            return Ok((start, n));
+            return Ok((start << k, n << k));
         }
     }
     Err(Error::NotFat)
 }
 
 fn gpt<S: Sectors>(disk: &mut S) -> Result<(u32, u32), Error> {
-    let count = disk.count() as u64;
+    let k = disk.shift();
+    let count = disk.count() as u64 >> k;
     let mut s = [0; SECTOR];
-    disk.read(1, &mut s).map_err(|_| Error::Io)?;
+    disk.read(1 << k, &mut s).map_err(|_| Error::Io)?;
     if &s[..8] != b"EFI PART" {
         return Err(Error::NotFat);
     }
@@ -221,8 +231,8 @@ fn gpt<S: Sectors>(disk: &mut S) -> Result<(u32, u32), Error> {
     let per = SECTOR as u32 / size;
     for i in 0..n.min(GPT_ENTRIES) {
         if i % per == 0 {
-            let lba = at + (i / per) as u64;
-            if lba >= count {
+            let lba = (at << k) + (i / per) as u64;
+            if lba >= count << k {
                 break;
             }
             disk.read(lba as u32, &mut s).map_err(|_| Error::Io)?;
@@ -231,7 +241,7 @@ fn gpt<S: Sectors>(disk: &mut S) -> Result<(u32, u32), Error> {
         let first = u32_at(e, 32) as u64 | (u32_at(e, 36) as u64) << 32;
         let last = u32_at(e, 40) as u64 | (u32_at(e, 44) as u64) << 32;
         if e[..16] == BASIC_DATA && first > 0 && last >= first && last < count {
-            return Ok((first as u32, (last - first + 1) as u32));
+            return Ok(((first as u32) << k, ((last - first + 1) as u32) << k));
         }
     }
     Err(Error::NotFat)

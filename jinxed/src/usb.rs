@@ -8,6 +8,7 @@ pub mod iso;
 pub mod msc;
 pub mod net;
 pub mod ring;
+pub mod uas;
 
 #[cfg(test)]
 mod tests;

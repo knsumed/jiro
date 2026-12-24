@@ -137,12 +137,34 @@ fn several_disks_and_the_one_chosen() {
 }
 
 #[test]
-fn at_most_four_disks_and_their_rows_fit() {
+fn many_disks_are_shown_four_at_a_time() {
     let t = Target::new("sata0", mbr::MIN_SECTORS, "X");
-    let i = Installer::new(&[t; 6]);
-    assert_eq!(i.targets().len(), MAX_TARGETS);
+    assert_eq!(Installer::new(&[t; MAX_TARGETS + 6]).targets().len(), MAX_TARGETS);
+    let mut disks = [t; 9];
+    disks[8] = Target::new("usb0", mbr::MIN_SECTORS, "Y");
+    disks[8].arcane = true;
+    let mut i = Installer::new(&disks);
+    typed(&mut i, "\n");
+    let click = |i: &mut Installer, r: Rect| i.click(r.x + 20, r.y + r.h / 2);
+    click(&mut i, disk_row(2));
+    assert_eq!((i.chosen(), i.shown()), (2, 0..4));
+    click(&mut i, disk_head());
+    assert_eq!((i.chosen(), i.shown()), (4, 4..8));
+    click(&mut i, disk_row(3));
+    assert_eq!(i.chosen(), 7);
+    i.key(Key::Down);
+    assert_eq!((i.target().map(|t| t.name), i.shown()), (Some("usb0"), 8..9));
+    click(&mut i, disk_row(3));
+    assert_eq!(i.chosen(), 8, "nothing in that row");
+    assert!(i.updates());
+    click(&mut i, keep_box(1));
+    assert!(!i.updates());
+    screen(1280, 800, &i);
+    set_size(W, H);
+    click(&mut i, disk_head());
+    assert_eq!(i.chosen(), 0, "round again");
     // The warning: 16 below the list's frame, one line high, above the foot.
-    let warning_end = disk_row(MAX_TARGETS - 1).bottom() + 2 + 16 + crate::gfx::CELL_H;
+    let warning_end = disk_row(DISK_ROWS - 1).bottom() + 2 + 16 + crate::gfx::CELL_H;
     assert!(warning_end <= next_button().y - 14, "the warning fits under the list");
     assert!(disk_row(0).bottom() <= disk_row(1).y);
 }

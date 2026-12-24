@@ -381,6 +381,7 @@ impl Fg {
             }
             Effect::Net => return net_out(out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
+            Effect::Smart => return smart_out(out),
             Effect::Clock { date, time } => {
                 let now = crate::rtc::now();
                 let (d, t) = (now.date(), now.time());
@@ -578,6 +579,26 @@ impl Paint for Painted<'_> {
         };
         console::screen().set_color(attr);
     }
+}
+
+/// `smart`: each disk, and what it says of its health. Whether there is a
+/// disk, and none is failing.
+fn smart_out(out: &mut dyn Write) -> bool {
+    let mut good = None;
+    for d in crate::block::disks() {
+        let _ = write!(out, "{}: {}, {}, {} MiB", d.name(), d.driver(), d.model(), d.sectors() / 2048);
+        let _ = if d.shift() > 0 { writeln!(out, " in blocks of {}", 512 << d.shift()) } else { writeln!(out) };
+        let health = d.health();
+        good = Some(good.unwrap_or(true) && health.is_none_or(|h| h.good));
+        let _ = match health {
+            Some(h) => h.write(out),
+            None => writeln!(out, "  says nothing of its health"),
+        };
+    }
+    if good.is_none() {
+        let _ = writeln!(out, "{}smart: no disk", ERR);
+    }
+    good.unwrap_or(false)
 }
 
 /// `net`: the card, then the addresses from DHCP (or that they are
