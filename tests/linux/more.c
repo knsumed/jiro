@@ -92,7 +92,8 @@ int main(void) {
     // More words with it than any use has: refused at once.
     static char words[1 << 20];
     struct msghdr big = { .msg_iov = iv200, .msg_iovlen = 1, .msg_control = words, .msg_controllen = sizeof words };
-    if (sendmsg(sp[0], &big, 0) != -1 || errno != ENOBUFS) return fail("sendmsg control too long");
+    // (musl refuses it by itself.)
+    if (syscall(SYS_sendmsg, sp[0], &big, 0) != -1 || errno != ENOBUFS) return fail("sendmsg control too long");
     // Random bytes come in pieces, all of them.
     if (getrandom(words, sizeof words, 0) != (ssize_t)sizeof words) return fail("getrandom 1 MiB");
     int zeros = 0;

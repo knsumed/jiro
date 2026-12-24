@@ -657,21 +657,29 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
     }
 }
 
-/// `readv`/`writev`, and with `at` `preadv`/`pwritev` (the file offset is
-/// left as it is).
-pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bool, pos: Option<u64>) -> Result<i64, i64> {
+/// `readv`/`writev`, and with `pos` `preadv`/`pwritev` (the file offset is
+/// left as it is). `append` (`RWF_APPEND`): each part goes to the end the
+/// file has then.
+pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bool, pos: Option<u64>, append: bool) -> Result<i64, i64> {
     if pos.is_some_and(|a| a > i64::MAX as u64) {
         return Err(-EINVAL);
     }
     if count > 1024 {
         return Err(-EINVAL);
     }
+    // The open file, and which of its table's: `fd` may be another's after a
+    // turn of the program's other threads.
+    let which = |lx: &mut Lx| lx.fds.get(fd).map(|f| (*f, if let Fd::File { open } = *f { opens::get(open).gen } else { 0 }));
+    let first = which(lx).ok_or(-EBADF)?;
     let (mut total, mut turn) = (0i64, 0);
     for i in 0..count {
         // The others go on between: it may be a GiB in all.
         if turn >= IO_MAX {
             turn = 0;
             sched::yield_now();
+            if !which(lx).is_some_and(|(f, gen)| f.same(&first.0) && gen == first.1) {
+                break;
+            }
         }
         let at = iov.checked_add(i * 16).ok_or(-EFAULT)?;
         let entry = user(lx, s.root, at, 16, false).ok_or(-EFAULT)?;
@@ -680,7 +688,14 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
         if len == 0 {
             continue;
         }
-        let off = pos.map(|a| a + total as u64);
+        let mut off = pos.map(|a| a + total as u64);
+        if let (true, Fd::File { open }) = (append, first.0) {
+            let end = files().info(opens::get(open).path.as_str()).map_err(errno)?.size as u64;
+            match off {
+                Some(_) => off = Some(end),
+                None => set_pos(lx, fd, end),
+            }
+        }
         let r = if out { write(lx, s.root, fd, base, len, off) } else { read(s, lx, fd, base, len, off) };
         match r {
             Ok(n) => {
@@ -707,20 +722,11 @@ pub fn vector2(s: &mut Space, lx: &mut Lx, a: [u64; 6], out: bool) -> Result<i64
         return Err(-EOPNOTSUPP);
     }
     let f = *lx.fds.get(fd).ok_or(-EBADF)?;
-    let mut pos = (a[3] as i64 != -1).then_some(a[3]);
+    let pos = (a[3] as i64 != -1).then_some(a[3]);
     if flags & NOWAIT != 0 && super::io::of(lx, &f, 0) & if out { super::io::POLLOUT } else { super::io::POLLIN } == 0 {
         return Err(-EAGAIN);
     }
-    if flags & APPEND != 0 {
-        if let Fd::File { open } = f {
-            let end = files().info(opens::get(open).path.as_str()).map_err(errno)?.size as u64;
-            if pos.is_none() {
-                set_pos(lx, fd, end);
-            }
-            pos = pos.map(|_| end);
-        }
-    }
-    let n = vector(s, lx, fd, a[1], a[2], out, pos)?;
+    let n = vector(s, lx, fd, a[1], a[2], out, pos, flags & APPEND != 0)?;
     if out && flags & SYNC != 0 {
         sync(lx, Some(fd))?;
     }

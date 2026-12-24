@@ -283,6 +283,8 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
                 args[0] = value.as_bytes();
                 continue;
             }
+            // It could not read one of Windows' own (`media::closed`).
+            "arg" if crate::media::windows(value) => return Err(LoadError::ReadError),
             "arg" => (&mut args, &mut argc),
             "env" => (&mut env, &mut envc),
             _ => continue,
@@ -684,9 +686,9 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::WRITE => result(files::write(lx, root, a[0] as i64, a[1], a[2], None)),
         nr::PREAD64 => result(files::read(s, lx, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::PWRITE64 => result(files::write(lx, root, a[0] as i64, a[1], a[2], Some(a[3]))),
-        nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None)),
-        nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, None)),
-        nr::PREADV | nr::PWRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], n == nr::PWRITEV, Some(a[3]))),
+        nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None, false)),
+        nr::WRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], true, None, false)),
+        nr::PREADV | nr::PWRITEV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], n == nr::PWRITEV, Some(a[3]), false)),
         nr::PREADV2 | nr::PWRITEV2 => result(files::vector2(s, lx, a, n == nr::PWRITEV2)),
         nr::SENDFILE => result(copy::sendfile(s, lx, a[0] as i32 as i64, a[1] as i32 as i64, a[2], a[3])),
         nr::COPY_FILE_RANGE => result(copy::copy_file_range(s, lx, a)),

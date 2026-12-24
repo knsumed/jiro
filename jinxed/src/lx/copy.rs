@@ -256,7 +256,7 @@ pub fn vmsplice(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, flags
     if flags & NONBLOCK != 0 && io::of(lx, &f, 0) == 0 {
         return Err(-EAGAIN);
     }
-    files::vector(s, lx, fd, iov, count, write, None)
+    files::vector(s, lx, fd, iov, count, write, None, false)
 }
 
 /// `sync_file_range`, `readahead` and `fadvise64`: `flags` is a set for

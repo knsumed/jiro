@@ -96,6 +96,8 @@ fn work(arcane: &mut Arcane, words: &[&str], args: &str) -> Result<(), String> {
             };
             match run::start(&plan?) {
                 Some(code) => sys::exit(code),
+                // jinxed keeps such a file from it (or something else is wrong).
+                None if rest.iter().any(|a| full(a).is_some_and(|p| p.starts_with(run::STICKS))) => Err(t!("it could not start: a file on Windows' partition must first be copied to your folder").into()),
                 None => Err(t!("it could not start").into()),
             }
         }

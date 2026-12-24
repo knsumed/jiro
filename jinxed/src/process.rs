@@ -577,21 +577,29 @@ fn user_text(s: &Space, addr: u64) -> Option<&'static str> {
 }
 
 /// Reads the file at `path` from `at` on, a MiB at a time, the others going
-/// on between: how many bytes, or `FAIL`. (The program's memory stays: it
-/// has no threads.)
+/// on between: how many bytes, or `FAIL`, also when the file got another
+/// size meanwhile: half a file must not pass for all of it. (The program's
+/// memory stays: it has no threads.)
+/// shortcut: a file written anew at the same size meanwhile is not noticed;
+/// compare its place on the disk if a program must know.
 fn read_all(path: &str, at: u32, buf: &mut [u8]) -> u64 {
     const PART: usize = 1 << 20;
+    let size = || files().size(path);
+    let was = size();
     let mut done = 0;
     loop {
         let end = buf.len().min(done + PART);
         let Some(n) = at.checked_add(done as u32).and_then(|at| files().read(path, at, &mut buf[done..end])) else {
-            return if done > 0 { done as u64 } else { FAIL };
+            return FAIL;
         };
         done += n;
         if done < end || done == buf.len() {
             return done as u64;
         }
         sched::yield_now();
+        if size() != was {
+            return FAIL;
+        }
     }
 }
 
