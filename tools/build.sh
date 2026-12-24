@@ -32,7 +32,7 @@ tools/build-apps.sh build/root/jiro/system/programs
 # (MIT), also its loader: Linux programs linked against musl find it as
 # /lib/ld-musl-x86_64.so.1.
 lr=build/root/jiro/linux
-mkdir -p $lr/lib $lr/usr/lib $lr/usr/share/licences $lr/tmp $lr/etc
+mkdir -p $lr/lib $lr/usr/lib $lr/usr/share/licences $lr/tmp $lr/etc $lr/dev/input
 cp /usr/lib/x86_64-linux-musl/libc.so $lr/lib/ld-musl-x86_64.so.1
 cp /usr/share/doc/musl/copyright $lr/usr/share/licences/musl.txt
 # Who the user is, for programs that look it up (getpwuid, getgrouplist:

@@ -298,7 +298,8 @@ fn which_files_may_travel() {
 
 #[test]
 fn fds_whose_close_others_may_hear() {
-    let none = [Fd::Free, Fd::Tty, Fd::Null, Fd::Zero, Fd::Random, Fd::Dir { open: 0 }, Fd::File { open: 0 }];
+    let none = [Fd::Free, Fd::Tty, Fd::Null, Fd::Zero, Fd::Random, Fd::Dir { open: 0 }, Fd::File { open: 0 },
+        Fd::Input { id: 0, gen: 1, seen: 0, nonblock: false, mono: false }];
     assert!(none.iter().all(|f| !f.collected()));
     let (id, gen, nonblock) = (0, 1, false);
     let some = [
@@ -685,6 +686,11 @@ fn a_view_shows_only_its_places() {
         assert_eq!(its(p), to, "{p}");
     }
     assert_eq!(at(&root, "/lib", false), "/jiro/flat/data/a/lib");
+    // Gamepads: only if it is shown their folder.
+    let pad = |v: &View| view::path(Some(v), &root, b"/dev/input/event1");
+    assert_eq!(pad(&v), Err(-abi::ENOENT));
+    assert_eq!(pad(&parse(&format!("{text}see\t/dev/input\t{}\n", abi::PADS)).unwrap()), Ok(Target::Pad(1)));
+    assert_eq!([abi::device("/dev/input/event0"), abi::device("/dev/input/event10"), abi::device("/dev/input/mice")], [Some(Target::Pad(0)), None, None]);
     // From one of its folders, and back to what it calls it.
     let lib = Path::from_str("/jiro/flat/runtime/r/files/lib").unwrap();
     assert_eq!(at(&lib, "../bin/x", true), "/jiro/flat/runtime/r/files/bin/x");

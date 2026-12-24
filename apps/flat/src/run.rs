@@ -186,6 +186,10 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     if net {
         line(&["net"]);
     }
+    if has(context("devices"), "all") || has(context("devices"), "input") {
+        // Gamepads.
+        line(&["see", "/dev/input", "/jiro/linux/dev/input"]);
+    }
     line(&["bus"]);
     if has(sockets, "wayland") {
         line(&["see", "/run/user/1000/wayland-0", "/jiro/run/wayland-0"]);

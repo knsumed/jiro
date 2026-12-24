@@ -186,6 +186,8 @@ pub fn path(view: Option<&View>, cwd: &Path, p: &[u8]) -> Result<abi::Target, i6
     let s = abi::text(p)?;
     let full = fs::resolve(&v.shown(cwd.as_str()), s).map_err(|_| -ENAMETOOLONG)?;
     match abi::device(full.as_str()) {
+        // Gamepads, if it is shown their folder.
+        Some(abi::Target::Pad(_)) if !v.jiro(&full).is_ok_and(|p| within(p.as_str(), abi::PADS).is_some()) => Err(-abi::ENOENT),
         Some(t) => Ok(t),
         None => v.jiro(&full).map(abi::Target::Jiro),
     }

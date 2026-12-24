@@ -6,6 +6,7 @@
 use core::ptr::addr_of_mut;
 
 use kiro::keyboard;
+use kiro::linux::notify::Did;
 use kiro::usb::hid::{Input, Interface, Kind, Out};
 use kiro::usb::pad::{Id, Pad};
 use kiro::usb::setup;
@@ -146,8 +147,11 @@ pub fn describe(i: &Interface, who: Who, buf: u64, ask: Ask) -> Option<(u8, What
             k += 1;
         }
         let s = state();
-        if let (true, Some(p)) = (d[1] == 3 && k > 0, s.slots[n as usize].pad) {
-            s.pads[p as usize].rename(&name[..k]);
+        if let Some(p) = s.slots[n as usize].pad {
+            if d[1] == 3 && k > 0 {
+                s.pads[p as usize].rename(&name[..k]);
+            }
+            crate::lx::pad::plugged(p, Did::Made { folder: false });
         }
     }
     got
@@ -186,6 +190,7 @@ pub fn detach(n: u8, now: u64) {
     if let Some(k) = slot.pad.take() {
         s.pads[k as usize].used = false;
         crate::lx::pad::changed();
+        crate::lx::pad::plugged(k, Did::Deleted { folder: false });
     }
 }
 
@@ -205,6 +210,7 @@ pub fn lights(n: u8) -> Option<(u8, [u8; 8], usize)> {
 pub fn tick(now: u64) {
     crate::xhci::tick(now);
     crate::hcd::tick(now);
+    crate::vinput::tick();
     let s = state();
     let mut any = false;
     for slot in s.slots.iter_mut().filter(|s| s.used) {

@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""USB input devices QEMU has none of, for tools/test-boot.sh: gamepads, a
+keyboard that sends one bit a key, media keys, a mouse with five buttons and
+two wheels, a touch screen. Each is behind a socket that QEMU's `usb-redir`
+connects to (the usbredir protocol, 0.7, with the two extensions it
+wants on xHCI: packet sizes, and ids of 64 bits).
+
+  devices.py FOLDER NAME...   listens on FOLDER/NAME.sock for each device;
+      a line "NAME=HEX" added to FOLDER/say makes it send that report (from
+      its second interface with "NAME:2=HEX"), "NAME=gone" unplugs it. What
+      is written to it (a keyboard's lights) goes to FOLDER/NAME.log.
+  devices.py type TEXT        prints the reports of "keys" that type TEXT and
+      Enter, as words for test-boot.sh's send.
+"""
+import os, socket, struct, sys, threading, time
+
+def h(s): return bytes.fromhex(s)
+
+# A gamepad as most HID ones are: two sticks, a hat, 12 buttons; report 1.
+PAD = h("05010905a1018501" "0901a10009300931093209351500 26ff00 75089504 8102c0"
+        "0939 1500 2507 3500 463b01 6514 7504 9501 8142"
+        "0509 1901 290c 1500 2501 7501 950c 8102 c0")
+# Keys as a set of bits, after the modifiers; the lights are report 1.
+NKRO = h("05010906a1018501" "050719e029e71500250175019508 8102"
+         "190029671500250175019568 8102" "0508190129039503 9102 95059101 c0")
+# Media keys: one usage at a time, report 2; and a volume wheel's bits, 3.
+MEDIA = h("050c0901a1018502 1500 269c02 1900 2a9c02 7510 9501 8100 c0")
+# 5 buttons, X and Y in 16 bits, a wheel, and a wheel sideways.
+MOUSE = h("05010902a1010901a100" "0509190129051500250195057501 8102 95017503 8101"
+          "0501 0930 0931 160180 26ff7f 7510 9502 8106" "0938 1581 257f 7508 9501 8106"
+          "050c 0a3802 9501 8106 c0c0")
+# One finger: on the glass, and where.
+TOUCH = h("050d0904a1010922a102" "0942 1500 2501 7501 9501 8102 95078103"
+          "0501 0930 150026ff0f 7510 9501 8102 0931 8102 c0c0")
+
+# Class, subclass, protocol, report descriptor (None: not HID), packet size.
+FACES = {
+    "xbox": (0x045E, 0x028E, "Controller", [(0xFF, 0x5D, 0x01, None, 32)]),
+    "pad": (0x0079, 0x0011, "Test Gamepad", [(3, 0, 0, PAD, 64)]),
+    "keys": (0x1209, 0x0001, "Keyboard", [(3, 1, 1, NKRO, 32), (3, 0, 0, MEDIA, 8)]),
+    "mouse": (0x1209, 0x0002, "Mouse", [(3, 1, 2, MOUSE, 8)]),
+    "touch": (0x1209, 0x0003, "Screen", [(3, 0, 0, TOUCH, 64)]),
+}
+
+class Device(threading.Thread):
+    def __init__(self, folder, name):
+        super().__init__(daemon=True)
+        self.name, self.log = name, open(f"{folder}/{name}.log", "w", buffering=1)
+        self.vendor, self.product, self.text, self.faces = FACES[name]
+        path = f"{folder}/{name}.sock"
+        if os.path.exists(path): os.unlink(path)
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(path)
+        self.server.listen(1)
+        self.sock, self.lock = None, threading.Lock()
+
+    def put(self, kind, body, id=0):
+        with self.lock:
+            if self.sock: self.sock.sendall(struct.pack("<IIQ" if kind else "<III", kind, len(body), id) + body)
+
+    def descriptor(self, kind, index):
+        if kind == 1:
+            return struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0, 0, 0, 64, self.vendor, self.product, 0x0114, 1, 2, 0, 1)
+        if kind == 2:
+            out = b""
+            for i, (c, s, p, hid, mps) in enumerate(self.faces):
+                out += struct.pack("<BBBBBBBBB", 9, 4, i, 0, 1, c, s, p, 0)
+                if hid: out += struct.pack("<BBHBBBH", 9, 0x21, 0x111, 0, 1, 0x22, len(hid))
+                else: out += h("112100010125811400000000130208 0000".replace(" ", ""))
+                out += struct.pack("<BBBBHB", 7, 5, 0x81 + i, 3, mps, 4)
+            return struct.pack("<BBHBBBBB", 9, 2, 9 + len(out), len(self.faces), 1, 0, 0x80, 50) + out
+        if kind == 3:
+            text = {0: "\u0409", 1: "jiro tests", 2: self.text}.get(index)
+            if text: return struct.pack("<BB", 2 + 2 * len(text), 3) + text.encode("utf-16-le")
+        return None
+
+    def control(self, id, body):
+        ep, req, typ, _, value, index, length = struct.unpack("<BBBBHHH", body[:10])
+        data, answer, status = body[10:], b"", 0
+        if typ & 0x80 and req == 6:
+            if typ == 0x81: answer = self.faces[index][3] if value >> 8 == 0x22 and index < len(self.faces) else None
+            else: answer = self.descriptor(value >> 8, value & 0xFF)
+        elif typ == 0x21 and req in (9, 10, 11):
+            if req == 9: self.log.write(f"report {value & 0xFF}: {data.hex()}\n")
+        else: answer = None
+        if answer is None: answer, status = b"", 4
+        answer = answer[:length]
+        done = len(answer) if typ & 0x80 else len(data)
+        self.put(100, struct.pack("<BBBBHHH", ep, req, typ, status, value, index, done) + answer, id)
+
+    def run(self):
+        while True:
+            sock, _ = self.server.accept()
+            self.sock = sock
+            self.put(0, b"jiro tests".ljust(64, b"\0") + struct.pack("<I", 1 << 4 | 1 << 5))
+            n = len(self.faces)
+            pad = lambda b, fill=0: bytes(b) + bytes([fill]) * (32 - len(b))
+            self.put(4, struct.pack("<I", n) + pad(range(n)) + b"".join(pad([f[k] for f in self.faces]) for k in range(3)))
+            types, every, face, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
+            types[0] = types[16] = 0
+            for i in range(n): types[17 + i], every[17 + i], face[17 + i], mps[17 + i] = 3, 4, i, self.faces[i][4]
+            self.put(5, bytes(types + every + face) + struct.pack("<32H", *mps))
+            self.put(1, struct.pack("<BBBBHH", 1, 0, 0, 0, self.vendor, self.product))
+            try:
+                # Its greeting still has the short ids.
+                self.read(struct.unpack("<III", self.read(12))[1])
+                while True:
+                    kind, length, id = struct.unpack("<IIQ", self.read(16))
+                    body = self.read(length)
+                    if kind == 6: self.put(8, bytes([0, body[0]]), id)
+                    elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
+                    elif kind in (15, 16): self.put(17, bytes([0, body[0]]), id)
+                    elif kind == 100: self.control(id, body)
+                    elif kind == 103:
+                        self.log.write(f"out {body[4:].hex()}\n")
+                        self.put(103, body[:4], id)
+            except (EOFError, OSError):
+                self.sock = None
+
+    def read(self, n):
+        out = b""
+        while len(out) < n:
+            more = self.sock.recv(n - len(out))
+            if not more: raise EOFError
+            out += more
+        return out
+
+    def say(self, face, what):
+        if what == "gone": self.put(2, b"")
+        else:
+            data = h(what)
+            self.put(103, struct.pack("<BBH", 0x81 + face, 0, len(data)) + data)
+
+if sys.argv[1] == "type":
+    usages = {" ": 0x2C, ".": 0x37, "/": 0x38, "\n": 0x28, "0": 0x27, "^": 0x39}
+    for c in sys.argv[2] + "\n":
+        u = usages.get(c) or (4 + ord(c) - ord("a") if c.isalpha() else 0x1E + ord(c) - ord("1"))
+        print(f"usb:keys=0100{(1 << u).to_bytes(13, 'little').hex()} usb:keys=0100{'00' * 13}", end=" ")
+    sys.exit()
+folder, names = sys.argv[1], sys.argv[2:]
+os.makedirs(folder, exist_ok=True)
+open(f"{folder}/say", "w").close()
+devices = {n: Device(folder, n) for n in names}
+for d in devices.values(): d.start()
+with open(f"{folder}/say") as f:
+    while True:
+        line = f.readline()
+        if not line:
+            time.sleep(0.02)
+            continue
+        name, _, what = line.partition("=")
+        name, _, face = name.partition(":")
+        devices[name].say(int(face or 1) - 1, what.strip())

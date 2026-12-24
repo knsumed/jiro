@@ -279,7 +279,12 @@ pub enum Target {
     Zero,
     Random,
     Tty,
+    /// Gamepad N.
+    Pad(u8),
 }
+
+/// The folder gamepads are in (`/dev/input`), as `event0` and up.
+pub const PADS: &str = "/jiro/linux/dev/input";
 
 /// Where the Linux tree is: a Linux path outside /jiro names a thing in
 /// here (`/usr/lib/x.so` is `/jiro/linux/usr/lib/x.so`).
@@ -301,7 +306,10 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/zero" => Some(Target::Zero),
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
         "/dev/tty" | "/dev/stdin" | "/dev/stdout" | "/dev/stderr" => Some(Target::Tty),
-        _ => None,
+        _ => match p.strip_prefix("/dev/input/event")?.as_bytes() {
+            [n @ b'0'..=b'9'] => Some(Target::Pad(n - b'0')),
+            _ => None,
+        },
     }
 }
 

@@ -132,6 +132,8 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
         Target::Zero => dev(0x105),
         Target::Random => dev(0x109),
         Target::Tty => dev(0x500),
+        Target::Pad(n) if super::pad::there(n) => dev(0xD40 + n as u64),
+        Target::Pad(_) => Err(-ENOENT),
         Target::Jiro(p) => {
             let ps = p.as_str();
             if fs::is_private(ps) {
@@ -170,6 +172,7 @@ fn fd_meta(s: &Space, lx: &mut Lx, fd: i64) -> Result<Meta, i64> {
         Fd::Null => meta(lx, Target::Null),
         Fd::Zero => meta(lx, Target::Zero),
         Fd::Random => meta(lx, Target::Random),
+        Fd::Input { id, .. } => meta(lx, Target::Pad(id)),
         Fd::File { open } | Fd::Dir { open } => meta(lx, Target::Jiro(opens::get(open).path)),
         Fd::Pipe { id, write, .. } => Ok(Meta { kind: Kind::Fifo, size: 0, ino: 0x1000 + id as u64, writable: write, rdev: 0, mtime: super::misc::boot_unix() }),
         Fd::Sock { id, .. } => Ok(Meta { kind: Kind::Socket, size: 0, ino: super::sock::ino(id), writable: true, rdev: 0, mtime: super::misc::boot_unix() }),
@@ -221,6 +224,7 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
         Target::Zero => Fd::Zero,
         Target::Random => Fd::Random,
         Target::Tty => Fd::Tty,
+        Target::Pad(n) => super::pad::open(n, flags)?,
         Target::Jiro(p) => {
             let ps = p.as_str();
             if fs::is_private(ps) {
@@ -320,6 +324,7 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Timer { id, gen, nonblock } => super::event::read_timer(lx, root, id, gen, nonblock, buf, len),
         Fd::Notify { id, gen, nonblock } => super::notify::read(lx, root, id, gen, nonblock, buf, len),
         Fd::Signals { mask, nonblock } => super::notify::read_signals(lx, root, mask, nonblock, buf, len),
+        Fd::Input { .. } => super::pad::read(lx, root, fd, buf, len),
         Fd::Epoll { .. } => Err(-EINVAL),
         Fd::Null => Ok(0),
         Fd::Zero => {
@@ -394,7 +399,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             return Ok(n);
         }
         Fd::Event { id, gen, nonblock } => return super::event::write_event(lx, root, id, gen, nonblock, buf, len),
-        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } => return Err(-EINVAL),
+        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Input { .. } => return Err(-EINVAL),
         _ => {}
     }
     let data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -417,7 +422,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         }
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Dir { .. } | Fd::Pipe { .. } => Err(-EBADF),
-        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Input { .. } => Err(-EBADF),
         Fd::File { open } => {
             let Open { path, pos, flags } = *opens::get(open);
             if flags & O_ACCMODE == O_RDONLY {
@@ -596,6 +601,11 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
             add(name.as_bytes(), if is_folder { Kind::Dir } else { Kind::File });
         }
     });
+    if dir == PADS {
+        for n in (0..crate::input::MAX_PADS as u8).filter(|&n| super::pad::there(n)) {
+            add(&[b'e', b'v', b'e', b'n', b't', b'0' + n], Kind::Char);
+        }
+    }
     if used == 0 && full {
         return Err(-EINVAL);
     }
@@ -880,7 +890,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
         3 => Ok(match f {
             Fd::File { open } => (opens::get(open).flags & (O_ACCMODE | O_APPEND)) as i64,
             Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY } | if nonblock { 0o4000 } else { 0 }) as i64,
-            Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
+            Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Input { nonblock, .. } => (O_RDWR | if nonblock { 0o4000 } else { 0 }) as i64,
             Fd::Dir { .. } => (O_RDONLY | O_DIRECTORY) as i64,
             _ => O_RDWR as i64,
         }),
@@ -890,7 +900,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
                     let flags = &mut opens::get(*open).flags;
                     *flags = (*flags & !O_APPEND) | (arg as u32 & O_APPEND);
                 }
-                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. }) => {
+                Some(Fd::Pipe { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Input { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
                 _ => {}
@@ -917,6 +927,7 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
     const FIONBIO: u64 = 0x5421;
     match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::Inet { .. } => return super::inet::ioctl(lx, root, fd, req, arg),
+        Fd::Input { .. } => return super::pad::ioctl(lx, root, fd, req, arg),
         Fd::Pipe { id, gen, .. } | Fd::Sock { id, gen, .. } if req == FIONREAD => {
             let n = match *lx.fds.get(fd).unwrap() {
                 Fd::Pipe { .. } => super::pipe::queued(id, gen),

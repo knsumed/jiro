@@ -52,6 +52,15 @@ fn extended(sc: u8) -> u32 {
     }
 }
 
+/// The scancode of Linux code `code`, and whether it is an extended one.
+pub fn scancode(code: u32) -> Option<(bool, u8)> {
+    match code {
+        0 => None,
+        1..=0x58 => Some((false, code as u8)),
+        _ => (0..0x80).find(|&sc| extended(sc) == code).map(|sc| (true, sc)),
+    }
+}
+
 fn modifier(code: u32) -> u32 {
     match code {
         42 | 54 => SHIFT,

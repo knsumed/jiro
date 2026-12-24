@@ -39,6 +39,9 @@ pub enum Fd {
     Notify { id: u8, gen: u16, nonblock: bool },
     /// The signals of `mask` sent to whoever reads it (`signalfd`).
     Signals { mask: u64, nonblock: bool },
+    /// Gamepad `id`, whose first `seen` events were read; told in the time
+    /// since boot if `mono`.
+    Input { id: u8, gen: u16, seen: u32, nonblock: bool, mono: bool },
 }
 
 impl Fd {

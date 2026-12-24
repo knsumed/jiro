@@ -29,6 +29,7 @@ mod mmio;
 mod power;
 mod usbbus;
 mod usbdisk;
+mod vinput;
 mod xhci;
 mod hcd;
 mod input;
@@ -180,6 +181,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let mut usb = [None; 1 + hcd::MAX_BUSES];
     usb[0] = xhci::init(process::frames(), regions).map(|f| ("xHCI", f));
     hcd::init(process::frames(), regions, |i, name, f| usb[1 + i] = Some((name, f)));
+    let virtual_inputs = vinput::init(process::frames(), regions);
     let disks = block::detect(process::frames(), regions);
     let first = disks.iter().flatten().next().copied();
     let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
@@ -290,7 +292,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         _ => writeln!(log, "screen: text 80x25"),
     };
     let usb_mice = usb.iter().flatten().map(|(_, f)| f.mice).sum();
-    if usb_mice > 0 {
+    if usb_mice > 0 || virtual_inputs.is_some_and(|f| f.mice > 0) {
         ui::mouse_plugged();
     }
     for (name, f) in usb.iter().flatten() {
@@ -298,6 +300,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     if usb.iter().all(|u| u.is_none()) {
         let _ = writeln!(log, "usb: none");
+    }
+    if let Some(f) = virtual_inputs {
+        let _ = writeln!(log, "input: virtio, {} keyboards, {} mice", f.keyboards, f.mice);
     }
     let net = netdev::init(process::frames(), regions);
     let _ = match net {

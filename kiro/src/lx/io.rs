@@ -13,7 +13,7 @@ use kiro::linux::fds::Fd;
 use kiro::linux::opens;
 use kiro::linux::vma::Kind;
 
-use super::{bus, epoll, event, inet, mapped, memfd, notify, pipe, signal, sock, Lx};
+use super::{bus, epoll, event, inet, mapped, memfd, notify, pad, pipe, signal, sock, Lx};
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
@@ -200,6 +200,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Timer { id, gen, .. } => event::timer_events(id, gen),
         Fd::Notify { id, gen, .. } => notify::events(id, gen),
         Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
+        Fd::Input { id, gen, seen, .. } => pad::events(id, gen, seen),
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
         Fd::Free => POLLNVAL,
         _ => POLLIN | POLLOUT,
@@ -229,6 +230,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Timer { id, .. } => event::watch_timer(id),
         Fd::Notify { id, .. } => notify::watch(id),
         Fd::Signals { mask, .. } => signal::watch(mask),
+        Fd::Input { .. } => pad::watch(),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
     }
@@ -251,6 +253,7 @@ pub fn unwatch(slot: usize) {
     event::ended(slot);
     notify::ended(slot);
     signal::unwatch(slot);
+    pad::ended(slot);
     epoll::ended(slot);
 }
 
