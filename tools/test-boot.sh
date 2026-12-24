@@ -1288,12 +1288,14 @@ serial_has hostile "x87 kept"
 n=$(grep -cE "^\[[0-9]+\] x87 done$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [hostile] no 'x87 done'"; ok=0; fi
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
-if [ "$n" -ge 254 ] && [ "$n" -le 255 ]; then echo "PASS [hostile] swarm fills the table ($n)"
-else echo "FAIL [hostile] swarm listed $n times, expected 254 or 255"; ok=0; fi
+# As many as the memory lets jinxed have (255 at most), told at the start.
+most=$(sed -n 's/^tasks: on (\([0-9]*\) at once.*/\1/p' build/hostile.serial); most=${most:-0}
+if [ "$most" -ge 100 ] && [ "$n" -ge $((most - 1)) ] && [ "$n" -le "$most" ]; then echo "PASS [hostile] swarm fills the table ($n)"
+else echo "FAIL [hostile] swarm listed $n times, expected $most or one less"; ok=0; fi
 if sed -n '/^jsh> stop 2/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
 then echo "FAIL [hostile] swarm copies left after stop"; ok=0
 else echo "PASS [hostile] stop ends every copy of swarm"; fi
-serial_has hostile "bomb: table full at depth 254"
+serial_has hostile "bomb: table full at depth $((most - 1))"
 serial_has hostile "bomb: every copy ended"
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +bomb$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 0 ]; then echo "PASS [hostile] no task left behind by bomb"
