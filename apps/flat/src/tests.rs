@@ -4,7 +4,7 @@ use std::process::Command;
 use crate::repo::{self, Host};
 use crate::{answer, pgp, run, xz, Answer};
 
-const FLATHUB: &str = include_str!("../../../root/jiro/system/flathub.flatpakrepo");
+const FLATHUB: &str = include_str!("../../../root/arcane/system/flathub.flatpakrepo");
 
 #[derive(Debug, PartialEq)]
 enum Thing {
@@ -27,7 +27,7 @@ struct Fake {
 
 impl Fake {
     fn new(from: &str) -> Fake {
-        let disk = BTreeMap::from([("/jiro".into(), Thing::Folder)]);
+        let disk = BTreeMap::from([("/arcane".into(), Thing::Folder)]);
         Fake { from: from.into(), disk, said: vec![], asked: vec![], deletes: usize::MAX, spoil: |_, _| () }
     }
 
@@ -217,9 +217,9 @@ fn installs_and_removes() {
     repo::list(&mut h);
     assert_eq!(h.said, ["org.jiro.Hello  (runtime/org.jiro.Platform/x86_64/25.08)"]);
     // An older version goes, and what a cut try left.
-    h.write("/jiro/flat/app/org.jiro.Hello/active", format!("{:064} 1", 7).as_bytes());
-    h.make_folder("/jiro/flat/app/org.jiro.Hello/000000000000").unwrap();
-    h.write("/jiro/flat/app/org.jiro.Hello/000000000000/old", b"");
+    h.write("/arcane/flat/app/org.jiro.Hello/active", format!("{:064} 1", 7).as_bytes());
+    h.make_folder("/arcane/flat/app/org.jiro.Hello/000000000000").unwrap();
+    h.write("/arcane/flat/app/org.jiro.Hello/000000000000/old", b"");
     repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
     assert_eq!(h.disk.len(), n);
     assert!(repo::remove(&mut h, "../app").is_err());
@@ -255,12 +255,12 @@ fn no_older_version_comes_back() {
     let (mut h, keys) = mini();
     repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
     let whole = h.disk.len();
-    let old = "/jiro/flat/app/org.jiro.Hello/ffffffffffff";
+    let old = "/arcane/flat/app/org.jiro.Hello/ffffffffffff";
     h.make_folder(old).unwrap();
     repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
     assert_eq!(h.disk.len(), whole);
     h.make_folder(old).unwrap();
-    h.write("/jiro/flat/app/org.jiro.Hello/active", format!("{} 99999999999", "f".repeat(64)).as_bytes());
+    h.write("/arcane/flat/app/org.jiro.Hello/active", format!("{} 99999999999", "f".repeat(64)).as_bytes());
     assert!(repo::install(&mut h, &keys, "org.jiro.Hello").unwrap_err().contains("older"));
     assert!(h.disk.contains_key(old));
 }
@@ -307,7 +307,7 @@ fn nothing_changed_gets_in() {
             Ok(()) => assert!(i == 3 && h.disk == good.disk, "{i}"),
             Err(e) => {
                 assert!(e.contains(if i < 2 { "signature" } else { "damaged" }), "{i}: {e}");
-                let partial = h.disk.iter().find(|(p, t)| **t != Thing::Folder && !p.starts_with("/jiro/flat/runtime/"));
+                let partial = h.disk.iter().find(|(p, t)| **t != Thing::Folder && !p.starts_with("/arcane/flat/runtime/"));
                 assert!(partial.is_none(), "{i}: {partial:?}");
             }
         }
@@ -357,14 +357,14 @@ fn installs_from_flathub() {
 fn an_application_is_started_apart() {
     let (mut h, keys) = mini();
     repo::install(&mut h, &keys, "org.jiro.Hello").unwrap();
-    let full = |a: &str| a.ends_with(".txt").then(|| format!("/jiro/home/{a}"));
+    let full = |a: &str| a.ends_with(".txt").then(|| format!("/arcane/home/{a}"));
     // By the last part of its name.
     let plan = run::plan(&mut h, "hello", &["-x", "a.txt"], &full).unwrap();
     let has = |plan: &str, l: &str| plan.lines().any(|p| p == l);
-    let root = "/jiro/flat/data/org.jiro.Hello";
+    let root = "/arcane/flat/data/org.jiro.Hello";
     assert_eq!(plan.lines().next(), Some(&*format!("root\t{root}")));
-    assert!(plan.contains("see\t/app\t/jiro/flat/app/org.jiro.Hello/") && plan.contains("see\t/usr\t/jiro/flat/runtime/org.jiro.Platform/25.08/"));
-    for l in ["bus", "run\t/app/bin/hello", "arg\t-x", "file\t/jiro/home/a.txt\t/jiro/home/a.txt", "arg\t/jiro/home/a.txt", "env\tFLATPAK_ID=org.jiro.Hello"] {
+    assert!(plan.contains("see\t/app\t/arcane/flat/app/org.jiro.Hello/") && plan.contains("see\t/usr\t/arcane/flat/runtime/org.jiro.Platform/25.08/"));
+    for l in ["bus", "run\t/app/bin/hello", "arg\t-x", "file\t/arcane/home/a.txt\t/arcane/home/a.txt", "arg\t/arcane/home/a.txt", "env\tFLATPAK_ID=org.jiro.Hello"] {
         assert!(has(&plan, l), "{l}");
     }
     // It asked for nothing else: it gets nothing else.
@@ -375,14 +375,14 @@ fn an_application_is_started_apart() {
     assert!(matches!(&h.disk[&format!("{root}/var/config/user-dirs.dirs")], Thing::File(b) if String::from_utf8_lossy(b).contains("XDG_DOWNLOAD_DIR=\"$HOME/downloads\"\n")));
     assert_eq!(h.disk[&format!("{root}/run/user/1000/app/org.jiro.Hello")], Thing::Folder);
     // Beside a file it can save.
-    let deep = |a: &str| Some(format!("/jiro/home/documents/x/{a}"));
+    let deep = |a: &str| Some(format!("/arcane/home/documents/x/{a}"));
     run::plan(&mut h, "hello", &["a.txt"], &deep).unwrap();
-    assert_eq!(h.disk[&format!("{root}/jiro/home/documents/x")], Thing::Folder);
+    assert_eq!(h.disk[&format!("{root}/arcane/home/documents/x")], Thing::Folder);
 
     // What the metadata asks for.
     let at = h.disk.keys().find(|k| k.contains("/app/org.jiro.Hello/") && k.ends_with("/metadata")).unwrap().clone();
     let base = String::from_utf8(h.read(&at).unwrap()).unwrap();
-    for f in ["/jiro/home", "/jiro/home/documents", "/jiro/home/downloads"] {
+    for f in ["/arcane/home", "/arcane/home/documents", "/arcane/home/downloads"] {
         let _ = h.make_folder(f);
     }
     let mut with = |context: &str| {
@@ -390,7 +390,7 @@ fn an_application_is_started_apart() {
         run::plan(&mut h, "org.jiro.Hello", &["a.txt"], &full)
     };
     let plan = with("shared=network;ipc;\nsockets=x11;wayland;\nfilesystems=xdg-documents;xdg-download:ro;xdg-run/x;/etc;xdg-documents/../..;").unwrap();
-    for l in ["net", "see\t/run/user/1000/wayland-0\t/jiro/run/wayland-0", "open\t/jiro/home/documents\t/jiro/home/documents", "see\t/jiro/home/downloads\t/jiro/home/downloads", "env\tLANG=fr"] {
+    for l in ["net", "see\t/run/user/1000/wayland-0\t/arcane/run/wayland-0", "open\t/arcane/home/documents\t/arcane/home/documents", "see\t/arcane/home/downloads\t/arcane/home/downloads", "env\tLANG=fr"] {
         assert!(has(&plan, l), "{l}");
     }
     assert!(!has(&plan, "sound") && has(&with("sockets=wayland;pulseaudio;").unwrap(), "sound"));

@@ -4,10 +4,10 @@
 use alloc::format;
 use alloc::string::String;
 
-pub const HOME: &str = "/jiro/home";
+pub const HOME: &str = "/arcane/home";
 /// Each stick's files are in a folder of it.
-pub const STICKS: &str = "/jiro/usb";
-const PROGRAMS: &str = "/jiro/system/programs";
+pub const STICKS: &str = "/arcane/usb";
+const PROGRAMS: &str = "/arcane/system/programs";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -157,13 +157,13 @@ pub fn split(path: &str) -> (&str, &str) {
     }
 }
 
-/// Whether jiro keeps `path` where it is, with all it holds: its own
-/// folders (as kiro's `is_jiro_folder`), and a stick as a whole.
-pub fn is_jiros(path: &str) -> bool {
+/// Whether arcane keeps `path` where it is, with all it holds: its own
+/// folders (as jinxed's `is_arcane_folder`), and a stick as a whole.
+pub fn is_arcanes(path: &str) -> bool {
     path.split('/').filter(|n| !n.is_empty()).count() < 3 || path.strip_prefix(STICKS).is_some_and(|r| !r[1..].contains('/'))
 }
 
-/// Whether two paths are on the same disk: jiro's, or one stick.
+/// Whether two paths are on the same disk: arcane's, or one stick.
 pub fn same_disk(a: &str, b: &str) -> bool {
     let stick = |p: &str| p.strip_prefix(STICKS).and_then(|r| r.strip_prefix('/')).map(|r| String::from(r.split('/').next().unwrap_or("")));
     stick(a) == stick(b)
@@ -187,8 +187,8 @@ mod tests {
             assert_eq!((Kind::of(name, false), Kind::of(name, false).opener()), (kind, opener), "{name}");
         }
         assert_eq!(Kind::of("site.html", true), Kind::Folder);
-        assert_eq!(argument(Kind::Page, "/jiro/home/été 1#.html"), "file:///jiro/home/%C3%A9t%C3%A9%201%23.html");
-        assert_eq!(argument(Kind::Text, "/jiro/home/a b.txt"), "/jiro/home/a b.txt");
+        assert_eq!(argument(Kind::Page, "/arcane/home/été 1#.html"), "file:///arcane/home/%C3%A9t%C3%A9%201%23.html");
+        assert_eq!(argument(Kind::Text, "/arcane/home/a b.txt"), "/arcane/home/a b.txt");
     }
 
     #[test]
@@ -225,11 +225,11 @@ mod tests {
     fn paths() {
         assert_eq!((join("/", "a").as_str(), join("/a", "b").as_str()), ("/a", "/a/b"));
         assert_eq!((split("/a/b"), split("/a"), split("/")), (("/a", "b"), ("/", "a"), ("/", "")));
-        for p in ["/", "/jiro", "/jiro/home", "/jiro/linux", "/jiro/usb", "/jiro/usb/usb0"] {
-            assert!(is_jiros(p), "{p}");
+        for p in ["/", "/arcane", "/arcane/home", "/arcane/linux", "/arcane/usb", "/arcane/usb/usb0"] {
+            assert!(is_arcanes(p), "{p}");
         }
-        assert!(!is_jiros("/jiro/home/a") && !is_jiros("/jiro/usb/usb0/a"));
-        assert!(same_disk("/jiro/home/a", "/jiro/b") && same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb0"));
-        assert!(!same_disk("/jiro/usb/usb0/a", "/jiro/usb/usb1/a") && !same_disk("/jiro/usb/usb0/a", "/jiro/home"));
+        assert!(!is_arcanes("/arcane/home/a") && !is_arcanes("/arcane/usb/usb0/a"));
+        assert!(same_disk("/arcane/home/a", "/arcane/b") && same_disk("/arcane/usb/usb0/a", "/arcane/usb/usb0"));
+        assert!(!same_disk("/arcane/usb/usb0/a", "/arcane/usb/usb1/a") && !same_disk("/arcane/usb/usb0/a", "/arcane/home"));
     }
 }

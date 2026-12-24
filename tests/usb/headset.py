@@ -190,7 +190,7 @@ class Headset:
             self.send(CONTROL, head + (a or b"" if rtype & 0x80 else b""), id)
 
     def run(self):
-        self.send(HELLO, b"jiro headset".ljust(64, b"\0") + struct.pack("<I", CAPS))
+        self.send(HELLO, b"arcane headset".ljust(64, b"\0") + struct.pack("<I", CAPS))
         while True:
             now = time.monotonic()
             if self.next < now - 1:

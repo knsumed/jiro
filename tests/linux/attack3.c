@@ -1,6 +1,6 @@
 /* M21: what 32-bit support opened. Each attack must end only its own
-   program (or fail), and leave jiro running. Prints "attack3: ok". The
-   selectors are jiro's (Linux's differ): on Linux this test fails. MIT. */
+   program (or fail), and leave arcane running. Prints "attack3: ok". The
+   selectors are arcane's (Linux's differ): on Linux this test fails. MIT. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -23,7 +23,7 @@ static void int80(void) {
     __asm__ volatile("mov $20, %%eax; int $0x80" ::: "rax", "memory");
 }
 
-/* Compatibility mode by hand, then `syscall` there (kiro's CSTAR). */
+/* Compatibility mode by hand, then `syscall` there (jinxed's CSTAR). */
 static void compat_syscall(void) {
     __asm__ volatile(
         "lea 1f(%%rip), %%rax\n"
@@ -41,7 +41,7 @@ static void empty_tls(void) {
     __asm__ volatile("mov $0x43, %%eax; mov %%eax, %%gs" ::: "rax", "memory");
 }
 
-/* Selectors kiro must load again after a switch: a data one in FS, the
+/* Selectors jinxed must load again after a switch: a data one in FS, the
    32-bit code one in GS. The child goes on and exits by itself. */
 static void odd_selectors(void) {
     __asm__ volatile("mov $0x3b, %%eax; mov %%eax, %%gs" ::: "rax", "memory");

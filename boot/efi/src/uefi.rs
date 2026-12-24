@@ -1,5 +1,5 @@
-//! The few UEFI tables and protocols jiro-boot uses (UEFI 2.x, x86_64).
-//! Fields jiro-boot does not call are plain `usize`, kept for the layout.
+//! The few UEFI tables and protocols arcane-boot uses (UEFI 2.x, x86_64).
+//! Fields arcane-boot does not call are plain `usize`, kept for the layout.
 #![allow(dead_code)]
 
 use core::ffi::c_void;

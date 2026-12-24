@@ -1,4 +1,4 @@
-/* A Windows program with a window, for jiro's Wine test: it paints a
+/* A Windows program with a window, for arcane's Wine test: it paints a
  * coloured band and a line of text, says so, and closes itself after a
  * few seconds (or when a key is pressed in it). "window.exe keep N" only
  * starts Wine's desktop (explorer) and keeps it N seconds: Wine waits 10
@@ -29,7 +29,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
         DeleteObject(red);
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(0x20, 0x20, 0x20));
-        const char *t = "Hello from Windows, on jiro";
+        const char *t = "Hello from Windows, on arcane";
         TextOutA(dc, 24, 72, t, lstrlenA(t));
         EndPaint(w, &ps);
         if (!painted++) {
@@ -66,9 +66,9 @@ int main(int argc, char **argv)
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleA(NULL);
     c.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-    c.lpszClassName = "jiro-test";
+    c.lpszClassName = "arcane-test";
     if (!RegisterClassA(&c)) { printf("win: class failed %lu\n", GetLastError()); return 1; }
-    HWND w = CreateWindowExA(0, "jiro-test", "Windows on jiro", WS_OVERLAPPEDWINDOW,
+    HWND w = CreateWindowExA(0, "arcane-test", "Windows on arcane", WS_OVERLAPPEDWINDOW,
                              CW_USEDEFAULT, CW_USEDEFAULT, 420, 200, NULL, NULL, c.hInstance, NULL);
     if (!w) { printf("win: window failed %lu\n", GetLastError()); return 1; }
     ShowWindow(w, SW_SHOW);

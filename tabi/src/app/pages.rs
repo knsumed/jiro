@@ -1,13 +1,13 @@
 //! tabi's own pages, written as HTML and drawn by the engine like any
-//! other page: the start page, jiro search results, errors, downloads, and
-//! "about tabi". Their colours follow the jiro desktop (dark, monospace,
+//! other page: the start page, arcane search results, errors, downloads, and
+//! "about tabi". Their colours follow the arcane desktop (dark, monospace,
 //! the accent for what matters).
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// What any of our pages starts with: the jiro look.
+/// What any of our pages starts with: the arcane look.
 fn head(title: &str, accent: u32) -> String {
     format!(
         "<!DOCTYPE html><html><head><title>{}</title><style>\
@@ -65,15 +65,15 @@ pub struct Today {
 pub fn start(accent: u32, ddg: bool, today: Today, rules: usize, recent: &[(String, String)]) -> String {
     let mut s = head("start", accent);
     s.push_str("<div id=logo style=\"height: 64px\"></div>");
-    s.push_str("<p class=dim style=\"text-align: center\">the jiro web browser</p>");
+    s.push_str("<p class=dim style=\"text-align: center\">the arcane web browser</p>");
     s.push_str("<p class=label>&gt;search with</p>");
     // The switch: two links to the same page with the other engine.
     if ddg {
-        s.push_str("<p><span class=accent>[x] DuckDuckGo</span> &nbsp; <a href=\"about:start?engine=jiro\">[ ] jiro search</a></p>");
+        s.push_str("<p><span class=accent>[x] DuckDuckGo</span> &nbsp; <a href=\"about:start?engine=arcane\">[ ] arcane search</a></p>");
     } else {
-        s.push_str("<p><a href=\"about:start?engine=ddg\">[ ] DuckDuckGo</a> &nbsp; <span class=accent>[x] jiro search</span></p>");
+        s.push_str("<p><a href=\"about:start?engine=ddg\">[ ] DuckDuckGo</a> &nbsp; <span class=accent>[x] arcane search</span></p>");
     }
-    let engine = if ddg { "ddg" } else { "jiro" };
+    let engine = if ddg { "ddg" } else { "arcane" };
     s.push_str(&format!(
         "<form action=\"about:search\" method=get><input type=hidden name=engine value={}>\
 <input type=search name=q size=60 placeholder=\"search, or type an address\"> \
@@ -81,10 +81,10 @@ pub fn start(accent: u32, ddg: bool, today: Today, rules: usize, recent: &[(Stri
         engine
     ));
     s.push_str("<p class=dim>DuckDuckGo searches the whole web. You see its results on its own page.<br>\
-jiro search looks in your files, in /jiro/home.</p>");
+arcane search looks in your files, in /arcane/home.</p>");
     s.push_str("<div class=box><span class=label>&gt;places</span><br>\
-<a href=\"/jiro/home/welcome.txt\">welcome</a> &nbsp; \
-<a href=\"/jiro/home/notes.txt\">notes</a> &nbsp; \
+<a href=\"/arcane/home/welcome.txt\">welcome</a> &nbsp; \
+<a href=\"/arcane/home/notes.txt\">notes</a> &nbsp; \
 <a href=\"https://wiki.osdev.org/\">OSDev Wiki</a> &nbsp; \
 <a href=\"https://www.wikipedia.org/\">Wikipedia</a></div>");
     let blocked = today.ads + today.trackers + today.popups;
@@ -115,22 +115,22 @@ Only secure (https) sites are opened.</div>",
     s
 }
 
-/// One hit of jiro search.
+/// One hit of arcane search.
 pub struct Found {
     pub path: String,
     pub line: String,
 }
 
-/// jiro search's results, and the way to the whole web.
+/// arcane search's results, and the way to the whole web.
 pub fn results(accent: u32, query: &str, found: &[Found]) -> String {
     let mut s = head(query, accent);
     s.push_str(&format!(
-        "<form action=\"about:search\" method=get><input type=hidden name=engine value=jiro>\
+        "<form action=\"about:search\" method=get><input type=hidden name=engine value=arcane>\
 <input type=search name=q size=60 value=\"{}\"> <input type=submit value=\"search\"></form>",
         escape(query)
     ));
     let n = found.len();
-    s.push_str(&format!("<p class=dim>{} result{} &middot; from your files in /jiro/home</p>", n, if n == 1 { "" } else { "s" }));
+    s.push_str(&format!("<p class=dim>{} result{} &middot; from your files in /arcane/home</p>", n, if n == 1 { "" } else { "s" }));
     for f in found {
         s.push_str(&format!(
             "<div class=result><span class=tag>file</span> <span class=dim>{}</span><br>\
@@ -205,7 +205,7 @@ pub fn text(accent: u32, path: &str, body: &str) -> String {
 pub fn about(accent: u32, rules: usize, memory: usize, allowed: &[String]) -> String {
     let mut s = head("about tabi", accent);
     s.push_str("<h1>tabi 0.1</h1>");
-    s.push_str("<p>The jiro web browser, written from scratch for jiro: its own HTML, CSS and layout, \
+    s.push_str("<p>The arcane web browser, written from scratch for arcane: its own HTML, CSS and layout, \
 no JavaScript, no cookies, and only secure (https) sites.</p>");
     s.push_str(
         "<div class=box><span class=label>&gt;firefox based</span><br>\
@@ -216,7 +216,7 @@ Sites see tabi as Firefox.</div>",
     );
     s.push_str(&format!(
         "<div class=box><span class=label>&gt;blocker</span><br>{} rules from EasyList, EasyPrivacy \
-and uBlock Origin ({} KiB in memory). Lists: /jiro/system/blocker.</div>",
+and uBlock Origin ({} KiB in memory). Lists: /arcane/system/blocker.</div>",
         rules,
         memory / 1024
     ));
