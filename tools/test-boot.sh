@@ -20,6 +20,7 @@
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
+# 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 17. procfs: /proc, /sys and /dev, by a test and by ps, top, lsof...
@@ -123,8 +124,8 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
-      # until:TEXT: wait (60 s at most) for TEXT on COM1, ':' for spaces
-      until:*) for _ in $(seq 600); do grep -aqF "$(echo "${k#until:}" | tr ':' ' ')" "build/$name.serial" && break; sleep 0.1; done ;;
+      # until:TEXT: wait (BOOT_UNTIL seconds at most, or 60) for TEXT on COM1, ':' for spaces
+      until:*) for _ in $(seq $((${BOOT_UNTIL:-60} * 10))); do grep -aqF -e "$(echo "${k#until:}" | tr ':' ' ')" -e "jinxed panic" "build/$name.serial" && break; sleep 0.1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
@@ -1324,21 +1325,23 @@ import sys
 b = open(sys.argv[1], "rb").read().replace(b"/lib/ld-musl-x86_64.so.1", b"/lib/ld-nope-x86_64.so.1")
 open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
-jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
+jfs/target/release/mkjfs --free 40 build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
-  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify") pause5 $(keys "run rusty") pause2 \
+BOOT_TIMEOUT=240 BOOT_UNTIL=60 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
+  "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify" "run calls") until:run:by:its:descriptor pause2 \
+  $(keys "go mapped") until:file:mapped $(keys "echo new words > mapped.txt") pause1 $(keys "echo and more >> mapped.txt") pause3 $(keys "cat mapped.txt") \
+  $(keys "run rusty") pause2 \
   $(keys "run upper" "abc" "arcane") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
-  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
+  $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed f" "run low" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run ./hello again" "run attack hole" "run attack tables") pause5 \
   $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
 for line in "hello from linux: argc=3 argv[1]=a HOME=/arcane/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
   "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-arcane on arcane" "files: ok" "rust: ok (1 args" \
-  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" \
+  "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" "calls: ok" "calls: run by its descriptor: yes" "mapped: ok" "New words" \
   "ABC" "ARCANE" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
   "program crashed: Linux system call from an arcane program" "program crashed: arcane system call from a Linux program" \
-  "run: fixed: this program wants a fixed address (build it with -static-pie)" \
+  "hello from linux: argc=2 argv[1]=f HOME=/arcane/home" "run: low: this program wants a fixed address arcane does not have (build it with -static-pie)" \
   "hello from linux: argc=2 argv[1]=d HOME=/arcane/home" "run: noloader: the loader this program needs is not on arcane" \
   "greet: hello arcane, from a shared library" "dl: ok (7 14)" \
   "memory: taking all I can" "run: not enough memory" \
@@ -1359,7 +1362,7 @@ BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img b
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
   "procs: ok (sum 1001000)" "share: ok" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
-  "memory: big ok (1536 MiB)" "memory: 1102 MiB more for programs" \
+  "memory: big ok (1536 MiB)" "memory: 1162 MiB more for programs" \
   "attack2: tls ok (errno 22)" "attack2: parent stopped, child goes on" "attack2: unmapwrite ok" \
   "threads: timer ok" "attack2: pollmem ok" \
   "program crashed: page fault at" "linux: emptied /tmp (2 files)"; do
@@ -2377,16 +2380,18 @@ if cmp build/target-jiro.img build/target-jiro2.img; then echo "PASS [big-jinxed
 else echo "FAIL [big-jinxed-jiro] the disk changed"; ok=0; fi
 # arcane-boot says why it does not start: no RAM where jinxed goes (BIOS), a
 # jinxed linked for 1 MiB as before (UEFI).
-BOOT_EXTRA="-m 40" boot build/arcane.img big-jinxed-ram
-serial_has big-jinxed-ram "not enough memory: arcane needs 64 MiB"
-screen_has big-jinxed-ram "not enough memory: arcane needs 64 MiB"
-BOOT_EXTRA="-m 64" boot build/arcane-big.img big-jinxed-64
-serial_has big-jinxed-64 "big-jinxed: 8 MiB as built"
+BOOT_EXTRA="-m 72" boot build/arcane.img big-jinxed-ram
+serial_has big-jinxed-ram "not enough memory: arcane needs 96 MiB"
+screen_has big-jinxed-ram "not enough memory: arcane needs 96 MiB"
+BOOT_EXTRA="-m 96" boot build/arcane.img big-jinxed-96
+serial_has big-jinxed-96 "jsh> "
+BOOT_EXTRA="-m 128" boot build/arcane-big.img big-jinxed-128
+serial_has big-jinxed-128 "big-jinxed: 8 MiB as built"
 rm -rf build/other-esp && mkdir -p build/other-esp/EFI/BOOT build/other-esp/ARCANE
 cp build/esp/EFI/BOOT/BOOTX64.EFI build/other-esp/EFI/BOOT/
 python3 -c '
 d = bytearray(open("build/esp/ARCANE/JINXED.BIN", "rb").read())
-assert d[2:16] == b"JINXED" + (0x2000000).to_bytes(8, "little")
+assert d[2:16] == b"JINXED" + (0x4000000).to_bytes(8, "little")
 d[8:16] = (0x100000).to_bytes(8, "little")
 open("build/other-esp/ARCANE/JINXED.BIN", "wb").write(d)'
 BOOT_EFI=other BOOT_VGA=std BOOT_EXTRA="-drive format=raw,file=fat:rw:build/other-esp" boot build/arcane.img big-jinxed-other
@@ -2804,6 +2809,32 @@ EOF
   if grep -q "jinxed panic" build/procps.serial; then echo "FAIL [procps] unexpected panic"; ok=0; fi
 else
   echo "SKIP [procps] no build/procps/root (tools/make-procps.sh needs the network)"
+
+# programs-linux: the programs of everyday (python, git, gcc, make, node,
+# perl, sqlite, tar, rsync, coreutils...), as Alpine Linux builds them
+# (tools/programs.lock, fetched once), at work: tests/linux/programs.
+if [ ! -d build/programs/root ]; then
+  python3 tools/linux-root.py tools/programs.lock build/programs/new >/dev/null 2>&1 && mv build/programs/new build/programs/root
+fi
+if [ -d build/programs/root ]; then
+  rm -rf build/programs-root && cp -r build/root build/programs-root
+  cp -alf build/programs/root/. build/programs-root/arcane/linux/
+  ln -sf bash build/programs-root/arcane/linux/bin/sh
+  cp -r tests/linux/programs build/programs-root/arcane/home/
+  jfs/target/release/mkjfs --links --free 300 build/programs.img build/programs-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=2500 BOOT_UNTIL=2400 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/programs.img boot build/arcane.img programs-linux \
+    $(keys "run /arcane/linux/bin/bash programs/run.sh") until:all-done pause3 $(keys "tasks")
+  rm -rf build/programs.img build/programs-root
+  for t in $(sed -n 's/^t \([a-z]*\) .*/\1/p' tests/linux/programs/run.sh); do serial_has programs-linux "ok: $t"; done
+  if grep -qF "not supported" build/programs-linux.serial; then echo "FAIL [programs-linux] a call is missing"; ok=0
+  else echo "PASS [programs-linux] no missing call"; fi
+  n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/programs-linux.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
+  if [ "$n" = 1 ]; then echo "PASS [programs-linux] no task left behind"
+  else echo "FAIL [programs-linux] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
+  if grep -q "jinxed panic" build/programs-linux.serial 2>/dev/null; then echo "FAIL [programs-linux] unexpected panic"; ok=0; fi
+else
+  echo "SKIP [programs-linux] the packages of tools/programs.lock could not be fetched"
 fi
 
 # nonet: no card at all.

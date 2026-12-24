@@ -378,6 +378,9 @@ pub struct Holders {
     pub renamed: fn(&Path, &Path),
     /// See `did`.
     pub did: fn(&str, Did),
+    /// The file at this path has these bytes more at its end, or (None) was
+    /// written anew.
+    pub changed: fn(&str, Option<&[u8]>),
 }
 
 /// Does a program watch files or folders (`inotify`)?
@@ -391,9 +394,10 @@ pub fn someone_watches() -> bool {
     WATCHERS.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// `what` happened to `path`: the programs that watch it hear of it.
+/// `what` happened to `path`: its times change, and the programs that watch
+/// it hear of it.
 pub fn did(path: &str, what: Did) {
-    if let Some(h) = holders().filter(|_| someone_watches()) {
+    if let Some(h) = holders() {
         (h.did)(path, what);
     }
 }

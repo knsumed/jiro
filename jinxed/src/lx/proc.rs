@@ -1,5 +1,5 @@
 //! Threads and processes of Linux programs: `clone`, `fork`, `execve`,
-//! `wait4`, `exit`, and `futex`, which threads wait on.
+//! `exit`, and `futex`, which threads wait on.
 //!
 //! A thread is a jinxed task sharing its program's page tables and `Lx`. A
 //! forked process shares its parent's pages; each is copied when one of
@@ -8,13 +8,14 @@
 use core::ptr::addr_of_mut;
 
 use jinxed::fs::{self, Path};
-use jinxed::linux::abi::{self, E2BIG, EACCES, EAGAIN, ECHILD, EFAULT, EINTR, EINVAL, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
+use jinxed::linux::abi::{self, E2BIG, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, EMFILE, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
 use jinxed::linux::elf;
 use jinxed::linux::fds::Fd;
+use jinxed::linux::jobs::RLIMIT_NPROC;
 use jinxed::linux::view::View;
 use jinxed::linux::{MAX_PAGES, PAGE};
 use jinxed::memory::paging::PageTables;
-use jinxed::tasks::{Outcome, WaitChild, MAX_TASKS};
+use jinxed::tasks::{Outcome, MAX_TASKS};
 
 use super::mem::{self, cstr, user};
 use super::Lx;
@@ -26,6 +27,7 @@ use crate::sched::{self, SpawnError};
 /// the others.
 const APART_TASKS: usize = 160;
 const CLONE_VM: u64 = 0x100;
+const CLONE_PIDFD: u64 = 0x1000;
 const CLONE_THREAD: u64 = 0x1_0000;
 const CLONE_SETTLS: u64 = 0x8_0000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
@@ -192,7 +194,15 @@ fn spawn_error(e: SpawnError) -> i64 {
     }
 }
 
-pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
+/// Are there as many Linux threads (all one user's) as the program's
+/// RLIMIT_NPROC lets it have?
+fn crowded(lx: &Lx) -> bool {
+    let most = super::jobs::of(lx).limits[RLIMIT_NPROC][0];
+    most < MAX_TASKS as u64 && (1..MAX_TASKS).filter(|&s| sched::linux_of(s) != 0).count() as u64 >= most
+}
+
+/// `clone`; with CLONE_PIDFD, a file for the new process goes to `pidfd`.
+pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> Result<i64, i64> {
     let (flags, stack, ptid, ctid, tls) = (a[0], a[1], a[2], a[3], a[4]);
     // FS must hold a user address: jinxed loads it at every switch.
     if flags & CLONE_SETTLS != 0 && tls >= 0x8000_0000_0000 {
@@ -204,12 +214,25 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
     if lx.view.is_some() && sched::group_size(sched::current_group()) >= APART_TASKS {
         return Err(-EAGAIN);
     }
+    if flags & CLONE_PIDFD != 0 {
+        user(lx, s.root, pidfd, 4, true).ok_or(-EFAULT)?;
+        if flags & CLONE_THREAD != 0 || (flags & CLONE_PARENT_SETTID != 0 && pidfd == ptid) {
+            return Err(-EINVAL);
+        }
+        // Room for it, looked for before there is a child.
+        let n = lx.fds.open(Fd::Null, true).ok_or(-EMFILE)?;
+        lx.fds.close(n);
+    }
     if flags & CLONE_THREAD == 0 {
         // A new process, even with CLONE_VM (vfork, posix_spawn): a copy.
         let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
         let id = fork(s, lx, r, stack, if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 }, tls)?;
         if flags & CLONE_PARENT_SETTID != 0 {
             put_u32(lx, s.root, ptid, id as u32)?;
+        }
+        if flags & CLONE_PIDFD != 0 {
+            let n = lx.fds.open(Fd::Pid { id: id as u32, nonblock: false }, true).ok_or(-EMFILE)?;
+            put_u32(lx, s.root, pidfd, n as u32)?;
         }
         return Ok(id);
     }
@@ -221,6 +244,9 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
         if flags & flag != 0 {
             user(lx, s.root, at, 4, true).ok_or(-EFAULT)?;
         }
+    }
+    if crowded(lx) {
+        return Err(-EAGAIN);
     }
     let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
     let mut regs = *r;
@@ -246,36 +272,38 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i
         clear_tid()[slot] = ctid;
     }
     super::signal::started(slot, sched::current_slot(), true);
-    super::procfs::started(slot);
+    super::jobs::started(slot, sched::current_slot());
     Ok(id as i64)
 }
 
 /// `clone3(args, size)`, as glibc starts threads: `clone` with the
 /// arguments in a `struct clone_args` (the stack given by its base and
-/// size). Nothing past `tls` is taken (no pidfd, set_tid or cgroup).
+/// size). Nothing past `tls` is taken (no set_tid or cgroup).
 pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, i64> {
-    const CLONE_PIDFD: u64 = 0x1000;
     if a[1] < 64 || a[1] > 4096 {
         return Err(-EINVAL);
     }
     let b = user(lx, s.root, a[0], a[1], false).ok_or(-EFAULT)?;
     let w = |k: usize| u64::from_le_bytes(b[k * 8..k * 8 + 8].try_into().unwrap());
-    // `pidfd` (field 1) only counts with CLONE_PIDFD; glibc fills it anyway.
     let (flags, child_tid, parent_tid, exit_signal, stack, stack_size, tls) = (w(0), w(2), w(3), w(4), w(5), w(6), w(7));
     // What it asks past what jinxed keeps must be zero.
-    if b[64..].iter().any(|&x| x != 0) || flags & CLONE_PIDFD != 0 || exit_signal > 64 || flags & 0xff != 0 {
+    let pidfd = w(1);
+    if b[64..].iter().any(|&x| x != 0) || exit_signal > 64 || flags & 0xff != 0 {
         return Err(-EINVAL);
     }
     if (stack == 0) != (stack_size == 0) {
         return Err(-EINVAL);
     }
     let top = if stack == 0 { 0 } else { stack.checked_add(stack_size).ok_or(-EINVAL)? };
-    clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0])
+    clone(s, lx, r, [flags | exit_signal, top, parent_tid, child_tid, tls, 0], pidfd)
 }
 
 /// A new process: a copy of the calling one.
 /// The copy goes on with stack `stack` (0: the caller's).
 pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>) -> Result<i64, i64> {
+    if crowded(lx) {
+        return Err(-EAGAIN);
+    }
     let leader = sched::slot_of(lx.leader).ok_or(-EAGAIN)?;
     let at = super::new_lx(&lx.exe, &lx.cwd).ok_or(-EAGAIN)?;
     // SAFETY: a fresh `Lx` of the pool; `lx` is another one.
@@ -287,7 +315,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     // Nothing waits for the child yet, and timers are not inherited.
     child.pending = jinxed::linux::pending::Pending::NONE;
     child.stopped = false;
-    (child.alarm_at, child.alarm_every) = (0, 0);
+    child.itimers = [(0, 0); 3];
     let Some(root) = process::new_root() else {
         super::destroy(at);
         return Err(-ENOMEM);
@@ -307,7 +335,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
             child.leader = id;
             clear_tid()[slot] = ctid;
             super::signal::started(slot, sched::current_slot(), false);
-            super::procfs::started(slot);
+            super::jobs::started(slot, leader);
             Ok(id as i64)
         }
         Err(e) => {
@@ -438,6 +466,7 @@ pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -
     if info.kind == jfs::Kind::Folder {
         return Err(-EACCES);
     }
+    super::attrs::may(&path, 1)?;
     // SAFETY: see ARGS.
     let head = unsafe { &mut *addr_of_mut!(HEAD) };
     let n = process::files().read(ps, 0, head).ok_or(-ENOEXEC)?;
@@ -460,10 +489,13 @@ pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -
     Ok((path, img))
 }
 
-pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i64, i64> {
+pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6]) -> Result<i64, i64> {
     // From another thread it would have to take the main thread's place.
     if sched::current_id() != lx.leader {
         return Err(-EAGAIN);
+    }
+    if a[3] & !(abi::AT_EMPTY_PATH | abi::AT_SYMLINK_NOFOLLOW) != 0 {
+        return Err(-EINVAL);
     }
     let root = s.root;
     let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
@@ -471,9 +503,24 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     let mut called = [0u8; fs::MAX_PATH + 1];
     let called = &mut called[..p.len()];
     called.copy_from_slice(p);
-    let p: &[u8] = called;
+    let mut p: &[u8] = called;
+    let (mut from, open) = (s.cwd, if a[3] & abi::AT_EMPTY_PATH != 0 && p.is_empty() { lx.fds.get(dirfd).copied() } else { None });
+    let its = if let Some(Fd::File { open }) = open { Some(jinxed::linux::view::shown(lx.view, super::opens::get(open).path.as_str())) } else { None };
+    if let Some(its) = &its {
+        // The file `dirfd` is.
+        p = its.as_str().as_bytes();
+    } else {
+        from = super::files::base(s, lx, dirfd, p)?;
+    }
+    if a[3] & abi::AT_SYMLINK_NOFOLLOW != 0 {
+        if let abi::Target::Arcane(l) = super::files::linux_path(lx.view, &from, p, false)? {
+            if process::files().info(l.as_str()).is_ok_and(|i| i.kind == jfs::Kind::Link) {
+                return Err(-abi::ELOOP);
+            }
+        }
+    }
     let mut script = Script::NONE;
-    let (path, img) = program(lx.view, &s.cwd, p, &mut script)?;
+    let (path, img) = program(lx.view, &from, p, &mut script)?;
     let ps = path.as_str();
     // SAFETY: see ARGS.
     let buf = unsafe { &mut *addr_of_mut!(ARGS) };
@@ -501,14 +548,16 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i
     let nlx = unsafe { &mut *(new.linux as *mut Lx) };
     // SAFETY: two distinct `Lx`; copied in place (too big for the stack).
     unsafe { core::ptr::copy_nonoverlapping(core::ptr::addr_of!(lx.fds), core::ptr::addr_of_mut!(nlx.fds), 1) };
+    super::locks::exec(lx);
     nlx.fds.close_on_exec();
     super::signal::exec(lx, nlx);
     super::io::collect();
     nlx.leader = lx.leader;
     nlx.group = lx.group;
     nlx.oom_score_adj = lx.oom_score_adj;
+    super::jobs::exec(nlx);
+    super::timers::exec(nlx.leader);
     clear_tid()[sched::current_slot()] = 0;
-    super::procfs::ended(sched::current_slot());
     sched::stop_siblings(s.linux, Outcome::Stopped);
     let name = ps.rsplit('/').next().unwrap_or(ps);
     let old = sched::replace_space(new, name);
@@ -527,67 +576,17 @@ const ZERO: Regs = Regs {
 };
 
 /// The `wait4` status of a child that ended with `o`.
-pub fn status(o: Outcome) -> (u32, bool) {
+pub fn status(o: Outcome) -> u32 {
     match o {
-        Outcome::Exited(c) => (((c & 0xff) as u32) << 8, true),
-        Outcome::Crashed { name: "invalid opcode", .. } => (4, false),
-        Outcome::Crashed { name: "divide error", .. } => (8, false),
-        Outcome::Crashed { .. } => (11, false),
-        Outcome::OutOfMemory | Outcome::Stopped => (9, false),
-        Outcome::Killed(sig) => (sig & 0x7f, false),
+        Outcome::Exited(c) => ((c & 0xff) as u32) << 8,
+        Outcome::Crashed { name: "invalid opcode", .. } => 4,
+        Outcome::Crashed { name: "divide error", .. } => 8,
+        Outcome::Crashed { .. } => 11,
+        Outcome::OutOfMemory | Outcome::Stopped => 9,
+        Outcome::Killed(sig) => sig & 0x7f,
     }
 }
 
 pub fn getppid(lx: &Lx) -> i64 {
     sched::slot_of(lx.leader).map_or(1, sched::parent_id) as i64
-}
-
-fn reap(lx: &Lx, pid: Option<u32>, nohang: bool) -> Result<Option<(u32, Outcome)>, i64> {
-    match sched::wait_child(lx.leader, pid, !nohang, super::signal::interrupted) {
-        None => Err(-EINTR),
-        Some(WaitChild::Done(id, o)) => Ok(Some((id, o))),
-        Some(WaitChild::Running | WaitChild::Blocked) => Ok(None),
-        Some(WaitChild::NoChild) => Err(-ECHILD),
-    }
-}
-
-pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let pid = a[0] as i32;
-    let pid = (pid > 0).then_some(pid as u32);
-    if a[1] != 0 {
-        user(lx, root, a[1], 4, true).ok_or(-EFAULT)?;
-    }
-    if a[3] != 0 {
-        user(lx, root, a[3], 144, true).ok_or(-EFAULT)?.fill(0);
-    }
-    let Some((id, o)) = reap(lx, pid, a[2] & 1 != 0)? else { return Ok(0) };
-    if a[1] != 0 {
-        put_u32(lx, root, a[1], status(o).0)?;
-    }
-    Ok(id as i64)
-}
-
-pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let pid = match a[0] {
-        0 | 2 => None,
-        1 => Some(a[1] as u32),
-        _ => return Err(-EINVAL),
-    };
-    if a[3] & 4 == 0 {
-        return Err(-EINVAL); // only WEXITED
-    }
-    if a[2] != 0 {
-        user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.fill(0);
-    }
-    let Some((id, o)) = reap(lx, pid, a[3] & 1 != 0)? else { return Ok(0) };
-    if a[2] != 0 {
-        let (st, exited) = status(o);
-        let info = user(lx, root, a[2], 128, true).ok_or(-EFAULT)?;
-        info[0..4].copy_from_slice(&17u32.to_le_bytes()); // SIGCHLD
-        info[8..12].copy_from_slice(&(if exited { 1u32 } else { 2 }).to_le_bytes());
-        info[16..20].copy_from_slice(&id.to_le_bytes());
-        info[20..24].copy_from_slice(&abi::UID.to_le_bytes());
-        info[24..28].copy_from_slice(&(if exited { st >> 8 } else { st }).to_le_bytes());
-    }
-    Ok(0)
 }

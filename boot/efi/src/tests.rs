@@ -51,7 +51,7 @@ fn a_short_map_is_not_cut() {
 
 #[test]
 fn a_jinxed_made_for_another_place_is_refused() {
-    let mut head = *b"\xEB\x0EJINXED\0\0\0\x02\0\0\0\0code";
+    let mut head = *b"\xEB\x0EJINXED\0\0\0\x04\0\0\0\0code";
     assert!(jinxed_head(&head));
     assert!(!jinxed_head(&head[..15]));
     head[11] = 0; // 1 MiB, as before
@@ -61,26 +61,26 @@ fn a_jinxed_made_for_another_place_is_refused() {
     assert!(!jinxed_head(&[]));
 }
 
-/// Free memory below 636 KiB and from 1 MiB to 64 MiB.
+/// Free memory below 636 KiB and from 1 MiB to 96 MiB.
 fn free_map() -> [Descriptor; 3] {
-    [d(7, 0, 0x9F), d(6, 0x9F000, 0x61), d(7, 0x100000, 0x3F00)]
+    [d(7, 0, 0x9F), d(6, 0x9F000, 0x61), d(7, 0x100000, 0x5F00)]
 }
 
 #[test]
 fn jinxed_memory_must_be_free() {
     let map = free_map();
     let end = jinxed_end(3 << 20);
-    assert_eq!(end, 0x2B0_0000);
+    assert_eq!(end, 0x4B0_0000);
     let free = |map: &[Descriptor], taken: &[(u64, u64)]| jinxed_memory_free(map, taken, end);
     assert!(free(&map, &[(0x7000_0000, 0x10000)]));
     assert!(!free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
-    assert!(!free(&map, &[(0x240_0000, 0x1000)]), "a buffer where jinxed goes");
+    assert!(!free(&map, &[(0x440_0000, 0x1000)]), "a buffer where jinxed goes");
     assert!(free(&map, &[(end, 0x1000), (JINXED - 0x1000, 0x1000)]), "just around jinxed");
     let low = d(7, 0, 0xA0);
     assert!(!free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), map[2]], &[]), "firmware memory");
     assert!(!free(&[d(7, 0, 0x50), map[2]], &[]), "a hole");
-    assert!(!free(&[low, d(7, 0x100000, 0x2000), d(0, 0x210_0000, 0x10), d(7, 0x211_0000, 0x3000)], &[]), "firmware memory at 33 MiB");
-    assert!(!free(&[low, d(7, 0x100000, 0x2900)], &[]), "not enough above 32 MiB");
+    assert!(!free(&[low, d(7, 0x100000, 0x4000), d(0, 0x410_0000, 0x10), d(7, 0x411_0000, 0x3000)], &[]), "firmware memory at 65 MiB");
+    assert!(!free(&[low, d(7, 0x100000, 0x4900)], &[]), "not enough above 64 MiB");
     assert!(free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, JINXED, 0xB00)], &[]));
 }
 
@@ -88,7 +88,7 @@ fn jinxed_memory_must_be_free() {
 /// own memory reaches 26 MiB, below jinxed. A bigger jinxed needs more.
 #[test]
 fn firmware_memory_below_jinxed_does_not_matter() {
-    let map = [d(7, 0, 0xA0), d(7, 0x100000, 0x700), d(10, 0x80_0000, 0x1210), d(7, 0x1A1_0000, 0x1DF0), d(0, 0x380_0000, 1)];
+    let map = [d(7, 0, 0xA0), d(7, 0x100000, 0x700), d(10, 0x80_0000, 0x1210), d(7, 0x1A1_0000, 0x1DF0), d(0, 0x380_0000, 1), d(7, 0x380_1000, 0x1FFF)];
     assert!(jinxed_memory_free(&map, &[], jinxed_end(JINXED_MAX)));
     assert!(!jinxed_memory_free(&map, &[], jinxed_end(JINXED_MAX) + 1));
 }

@@ -21,7 +21,7 @@ pub struct FrameAllocator {
     freed_count: usize,
     /// Frames it had at the start.
     total: u64,
-    /// Memory above jinxed's identity map, for programs' pages only.
+    /// Memory outside jinxed's identity map, for programs' pages only.
     high: Option<High>,
     /// By frame number: how many programs hold the frame besides the first
     /// (`fork` shares pages until one writes). Empty: no frame is shared.
@@ -39,12 +39,16 @@ struct High {
     freed: u64,
     freed_count: u64,
     offset: u64,
-    /// Where it starts: frames from here on are its own.
-    from: u64,
+    /// jinxed's identity map: the frames outside it are its own.
+    jinxed: (u64, u64),
     total: u64,
 }
 
 impl High {
+    fn has(&self, frame: u64) -> bool {
+        !(self.jinxed.0..self.jinxed.1).contains(&frame)
+    }
+
     fn alloc(&mut self) -> Option<u64> {
         if self.freed != NONE {
             let f = self.freed;
@@ -147,14 +151,6 @@ impl FrameAllocator {
         fa.next = if fa.count > 0 { fa.ranges[0].0 } else { 0 };
         fa.total = fa.free_count();
         fa
-    }
-
-    /// Keeps the memory of jinxed itself, [start, end), out. Called before any
-    /// frame is given.
-    pub fn set_aside(&mut self, start: u64, end: u64) {
-        self.subtract(align_down(start), align_up(end));
-        self.next = if self.count > 0 { self.ranges[0].0 } else { 0 };
-        self.total = self.free_count();
     }
 
     fn subtract(&mut self, rs: u64, re: u64) {
@@ -283,10 +279,10 @@ impl FrameAllocator {
         }
     }
 
-    /// Adds the frames of `high` (built over memory past this allocator's
-    /// own) for programs' pages; jinxed reaches them at `frame + offset`.
-    pub fn set_high(&mut self, high: FrameAllocator, offset: u64) {
-        let from = if high.count > 0 { high.ranges[0].0 } else { u64::MAX };
+    /// Adds the frames of `high` (built over memory outside `jinxed`, where
+    /// this allocator's own are) for programs' pages; jinxed reaches them at
+    /// `frame + offset`.
+    pub fn set_high(&mut self, high: FrameAllocator, offset: u64, jinxed: (u64, u64)) {
         self.high = Some(High {
             ranges: high.ranges,
             count: high.count,
@@ -295,7 +291,7 @@ impl FrameAllocator {
             freed: NONE,
             freed_count: 0,
             offset,
-            from,
+            jinxed,
             total: high.total,
         });
     }
@@ -312,7 +308,7 @@ impl FrameAllocator {
     /// What to add to a frame from `alloc_user` to reach it (0: identity).
     pub fn user_offset(&self, frame: u64) -> u64 {
         match &self.high {
-            Some(h) if frame >= h.from => h.offset,
+            Some(h) if h.has(frame) => h.offset,
             _ => 0,
         }
     }
@@ -356,7 +352,7 @@ impl FrameAllocator {
             *n -= 1;
             return;
         }
-        if let Some(h) = self.high.as_mut().filter(|h| frame >= h.from) {
+        if let Some(h) = self.high.as_mut().filter(|h| h.has(frame)) {
             h.free(frame);
             return;
         }
@@ -456,8 +452,8 @@ mod tests {
     #[test]
     fn high_memory_is_for_programs() {
         let mut fa = FrameAllocator::new(&[r(MIB, 4 * PAGE, USABLE)], 0, u64::MAX);
-        let regions = [r(MIB, 4 * PAGE, USABLE), r(0x1_0000_0000, 2 * PAGE, USABLE)];
-        fa.set_high(FrameAllocator::new(&regions, 0x8000_0000, u64::MAX), 0xFFFF_8000_0000_0000);
+        let regions = [r(0x1_0000_0000, 2 * PAGE, USABLE)];
+        fa.set_high(FrameAllocator::new(&regions, 0, u64::MAX), 0xFFFF_8000_0000_0000, (MIB, 0x8000_0000));
         assert_eq!(fa.high_counts(), (2, 2));
         let a = fa.alloc_user().unwrap();
         assert_eq!(a, 0x1_0000_0000);
@@ -471,6 +467,7 @@ mod tests {
         assert_eq!(fa.high_counts().0, 1, "a high frame goes back up");
         assert_eq!(fa.free_count(), 2);
         assert_eq!(fa.alloc_user(), Some(a));
+        assert_eq!((fa.user_offset(0), fa.user_offset(MIB)), (0xFFFF_8000_0000_0000, 0), "below too");
     }
 
     #[test]
@@ -569,18 +566,6 @@ mod tests {
         assert_eq!(fa.free_count(), 3);
         assert_eq!(fa.alloc(), Some(a));
         assert_eq!(fa.free_count(), 2);
-    }
-
-    #[test]
-    fn jinxeds_own_memory_is_set_aside() {
-        let mut fa = FrameAllocator::new(&[r(MIB, 8 * PAGE, USABLE)], 0, u64::MAX);
-        fa.set_aside(MIB + 2 * PAGE, MIB + 4 * PAGE + 1);
-        assert_eq!((fa.free_count(), fa.total_count()), (5, 5));
-        let got: Vec<u64> = core::iter::from_fn(|| fa.alloc()).map(|f| (f - MIB) / PAGE).collect();
-        assert_eq!(got, [0, 1, 5, 6, 7]);
-        let mut fa = FrameAllocator::new(&[r(MIB, 8 * PAGE, USABLE)], 0, u64::MAX);
-        fa.set_aside(0, 2 * MIB);
-        assert_eq!((fa.alloc(), fa.total_count()), (None, 0));
     }
 
     #[test]

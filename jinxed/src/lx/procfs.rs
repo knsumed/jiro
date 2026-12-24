@@ -10,6 +10,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::fs::{self, Path};
 use jinxed::linux::abi::*;
+use jinxed::linux::attrs;
 use jinxed::linux::elf::{MAX_LOADS, PROT_EXEC, PROT_WRITE};
 use jinxed::linux::fds::{Fd, MAX_FDS};
 use jinxed::linux::opens::{self as table, is_gone};
@@ -19,70 +20,21 @@ use jinxed::linux::view::{shown, View};
 use jinxed::linux::vma::{Kind as Area, Vma};
 use jinxed::linux::{page_down, PAGE};
 use jinxed::memory::paging::{PageTables, BORROWED};
-use jinxed::tasks::{self, State, JSH, MAX_TASKS};
+use jinxed::tasks::{self, State, JSH};
 
-use super::{files, memfd, misc, opens, shm, signal, snd, Lx};
-use crate::cputime::{self, Spent};
+use super::{files, jobs, memfd, misc, opens, shm, signal, snd, Lx};
+use crate::cputime;
 use crate::process::{self, Identity};
 use crate::{block, media, netdev, rng, sched};
 
 type Row = &'static tasks::Task;
 
-/// The names tasks gave themselves (`prctl`, `comm`): 15 bytes and a 0.
-/// Empty: the program's name.
-static mut NAMES: [[u8; 16]; MAX_TASKS] = [[0; 16]; MAX_TASKS];
-
-fn names() -> &'static mut [[u8; 16]; MAX_TASKS] {
-    // SAFETY: jinxed runs one task at a time.
-    unsafe { &mut *addr_of_mut!(NAMES) }
-}
-
-/// The name of the task in `slot`, ended by a 0.
-pub fn name(slot: usize) -> [u8; 16] {
-    let mut b = names()[slot];
-    if b[0] == 0 {
-        if let Some((_, t)) = sched::tasks().find(|t| t.0 == slot) {
-            let n = t.name().len().min(15);
-            b[..n].copy_from_slice(&t.name().as_bytes()[..n]);
-        }
-    }
-    b
-}
-
 fn trimmed(b: &[u8; 16]) -> &[u8] {
     &b[..b.iter().position(|c| *c == 0).unwrap_or(16)]
 }
 
-pub fn rename(slot: usize, to: &[u8]) {
-    let mut b = [0; 16];
-    let n = to.iter().position(|c| *c == 0).unwrap_or(to.len()).min(15);
-    b[..n].copy_from_slice(&to[..n]);
-    names()[slot] = b;
-}
-
-/// The running task made the one in `slot`, which has its name.
-pub fn started(slot: usize) {
-    names()[slot] = names()[sched::current_slot()];
-}
-
-/// The task in `slot` ended, or runs another program.
-pub fn ended(slot: usize) {
-    names()[slot] = [0; 16];
-}
-
 fn at(lx: &Lx) -> u64 {
     lx as *const Lx as u64
-}
-
-/// The CPU time of all the program's threads.
-pub fn cpu(lx: &Lx) -> Spent {
-    let mut all = [0; 4];
-    sched::each_thread(at(lx), |slot| {
-        for (a, b) in all.iter_mut().zip(cputime::of(slot)) {
-            *a += b;
-        }
-    });
-    all
 }
 
 fn linux(slot: usize) -> Option<&'static Lx> {
@@ -177,7 +129,7 @@ pub fn meta(path: &str) -> Result<Meta, i64> {
         _ => (Kind::File, false),
     };
     let mtime = f.task.map_or(0, |t| t.1.started / 1000) + misc::boot_unix();
-    Ok(Meta { kind, size: 0, ino: files::ino(path.as_bytes()), writable, rdev: place(path).0, mtime })
+    Ok(Meta { kind, size: 0, ino: attrs::ino(path) as u64, writable, rdev: place(path).0, mtime })
 }
 
 /// The open file that the link at `path` leads to.
@@ -344,7 +296,13 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
             file(w, view, opens::get(open).path.as_str());
             Ok(())
         }
-        Fd::Pipe { .. } => write!(w, "pipe:[{ino}]"),
+        Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } => match super::fifo::path_of(id, gen) {
+            Some(p) => {
+                file(w, view, p.as_str());
+                Ok(())
+            }
+            None => write!(w, "pipe:[{ino}]"),
+        },
         Fd::Sock { .. } | Fd::Inet { .. } => write!(w, "socket:[{ino}]"),
         Fd::Mem { id, gen, .. } => match shm::name_of(id, gen) {
             Some(name) => write!(w, "/dev/shm/{name}"),
@@ -354,6 +312,7 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
         Fd::Event { .. } => write!(w, "anon_inode:[eventfd]"),
         Fd::Timer { .. } => write!(w, "anon_inode:[timerfd]"),
         Fd::Notify { .. } => write!(w, "anon_inode:inotify"),
+        Fd::Pid { .. } => write!(w, "anon_inode:[pidfd]"),
         Fd::Signals { .. } => write!(w, "anon_inode:[signalfd]"),
         Fd::Free => Ok(()),
     };
@@ -366,7 +325,7 @@ pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     match f.node.what {
         // As Linux: a program names its own threads only.
         What::File(File::Comm) if super::current().is_none_or(|(_, lx)| linux(main_of(slot, t)).is_none_or(|l| at(l) != at(lx))) => return Err(-EINVAL),
-        What::File(File::Comm) => rename(slot, data.strip_suffix(b"\n").unwrap_or(data)),
+        What::File(File::Comm) => jobs::rename(slot, data.strip_suffix(b"\n").unwrap_or(data)),
         What::File(File::OomScoreAdj) => {
             let to = score(data).ok_or(-EINVAL)?;
             let at = Some(sched::linux_of(slot)).filter(|at| *at != 0).ok_or(-EACCES)?;
@@ -415,7 +374,7 @@ fn of_task(w: &mut Window, view: Option<&View>, what: File, slot: usize, t: Row,
         File::Cgroup => w.raw(b"0::/\n"),
         File::Cmdline => cmdline(w, slot, its),
         File::Comm => {
-            w.raw(trimmed(&name(slot)));
+            w.raw(trimmed(&jobs::name(slot)));
             w.raw(b"\n");
         }
         File::Environ => {
@@ -436,7 +395,10 @@ fn of_task(w: &mut Window, view: Option<&View>, what: File, slot: usize, t: Row,
                 let _ = writeln!(w, "pos:\t{pos}\nflags:\t0{:o}\nmnt_id:\t1\nino:\t{m}", files::open_flags(fd) | cloexec);
             }
         }
-        File::Limits => limits(w, misc::limit),
+        File::Limits => limits(w, |which| {
+            let [now, most] = jobs::at(main_of(slot, t)).limits[which as usize];
+            (now, most)
+        }),
         File::Maps | File::Smaps | File::SmapsRollup => maps(w, view, what, t.id),
         File::MountInfo => mounts(w, view, true),
         File::Mounts => mounts(w, view, false),
@@ -445,7 +407,7 @@ fn of_task(w: &mut Window, view: Option<&View>, what: File, slot: usize, t: Row,
             let _ = writeln!(w, "{}", its.map_or(0, |l| l.oom_score_adj));
         }
         File::Stat | File::Status | File::Statm => {
-            let name = name(slot);
+            let name = jobs::name(slot);
             let t = told(view, slot, t, trimmed(&name), f.whole);
             match what {
                 File::Stat => procfs::stat(w, &t),
@@ -493,14 +455,17 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
         tty: (t.id == 0 || !crate::hajime::is_service(t.group)).then(|| sched::jsh_foreground_group(t.id).map_or(-1, |g| g as i64)),
         threads: threads.max(1),
         started: t.started,
-        cpu: match its {
-            Some(l) if whole => cpu(l),
-            _ => cputime::of(slot),
+        cpu: if its.is_some() && whole {
+            let (own, children) = (jobs::cpu(main), jobs::at(main).children);
+            [own[0], own[1], children[0], children[1]]
+        } else {
+            let own = cputime::of(slot);
+            [own[0], own[1], 0, 0]
         },
         mem: memory_told(slot, its),
         signals: sets,
         files: if its.is_some() { MAX_FDS as u32 } else { 0 },
-        exit: if let State::Ended(o) = t.state { super::proc::status(o).0 } else { 0 },
+        exit: if let State::Ended(o) = t.state { super::proc::status(o) } else { 0 },
     }
 }
 
@@ -562,7 +527,7 @@ fn cmdline(w: &mut Window, slot: usize, its: Option<&Lx>) {
         Some(l) => memory_of(w, slot, l.args),
         None if sched::space_of(slot).is_some() => {
             // A .jx program keeps its arguments its own way: its name.
-            w.raw(trimmed(&name(slot)));
+            w.raw(trimmed(&jobs::name(slot)));
             w.raw(b"\0");
         }
         None => {}
@@ -654,9 +619,14 @@ fn area_of(w: &mut Window, view: Option<&View>, l: &Lx, v: &Vma) {
         }
         Area::Stack => a.name = "[stack]",
         Area::Brk => a.name = "[heap]",
+        // A file mapped shared: its pages are a memfd's.
+        Area::Shared { mem, gen, base, .. } if super::shared::path(mem, gen).is_some() => {
+            from = super::shared::path(mem, gen);
+            a.offset = v.start.wrapping_sub(base);
+        }
         _ => {}
     }
-    if let Some((id, gen)) = v.kind.memfd() {
+    if let Some((id, gen)) = v.kind.memfd().filter(|_| from.is_none()) {
         let base = if let Area::Shared { base, .. } | Area::Private { base, .. } = v.kind { base } else { 0 };
         (a.dev, a.ino, a.offset) = (SHM_DEV, files::memory(id, gen).ino, v.start.wrapping_sub(base));
         let mut b = [0u8; 80];
@@ -669,7 +639,7 @@ fn area_of(w: &mut Window, view: Option<&View>, l: &Lx, v: &Vma) {
     }
     if let Some(p) = from {
         let name = shown(view, p.as_str());
-        (a.dev, a.ino, a.name, a.gone) = (1, files::ino(p.as_str().as_bytes()), name.as_str(), is_gone(p.as_str()));
+        (a.dev, a.ino, a.name, a.gone) = (1, attrs::ino(p.as_str()) as u64, name.as_str(), is_gone(p.as_str()));
         return area(w, &a);
     }
     area(w, &a);

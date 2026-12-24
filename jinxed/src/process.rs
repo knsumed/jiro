@@ -12,7 +12,7 @@ use core::ptr::addr_of_mut;
 use jinxed::fs::{self, Path};
 use jinxed::jsh::{self, Program};
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::paging::{PageTables, PhysMem, PRESENT, USER, WRITABLE};
+use jinxed::memory::paging::{PageTables, PhysMem, HUGE_PAGE, PRESENT, USER, WRITABLE};
 use jinxed::memory::PAGE;
 use jinxed::net::Error as NetError;
 use jinxed::tasks::Outcome;
@@ -20,7 +20,7 @@ use jinxed::tasks::Outcome;
 use crate::console;
 use crate::{netdev, sound, ui};
 use crate::hajime;
-use crate::lx::opens;
+use crate::lx::{opens, shared};
 use crate::{arch, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
@@ -89,6 +89,8 @@ pub trait Files {
     fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error>;
     /// Adds `data` at the end of a file (made if missing).
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error>;
+    /// Cuts a file to its first `size` bytes.
+    fn shrink(&mut self, path: &str, size: u32) -> Result<(), jfs::Error>;
     /// Returns once what `put` and `append` wrote is on the disk for sure.
     fn sync(&mut self) -> Result<(), jfs::Error>;
     /// Creates or replaces a file.
@@ -107,8 +109,8 @@ pub trait Files {
 struct Kernel {
     frames: FrameAllocator,
     root: u64,
-    /// PDPT[0] of the kernel's tables, shared by every program.
-    shared: u64,
+    /// The page directory of jinxed's first GiB: every program has a copy.
+    directory: u64,
 }
 
 /// Physical memory through the identity map.
@@ -159,11 +161,17 @@ pub enum LoadError {
 }
 
 /// Hands jinxed's memory to the program loader. Call once, after paging is on.
-pub fn init(frames: FrameAllocator, tables: PageTables) {
+pub fn init(mut frames: FrameAllocator, mut tables: PageTables) {
     let root = tables.root();
+    // Page tables for all that jinxed may map later (`mmio`, `fb`): programs
+    // see it through these, not through their copy of the directory.
+    for virt in (crate::mmio::MMIO_VIRT..jinxed::linux::USER_LOW).step_by(HUGE_PAGE as usize) {
+        tables.map(&mut Identity, &mut frames, virt, 0, 0).expect("no frame for page tables");
+        tables.unmap_entry(&mut Identity, virt);
+    }
     let pdpt = Identity.table(root)[0] & ADDR_MASK;
-    let shared = Identity.table(pdpt)[0];
-    unsafe { *addr_of_mut!(KERNEL) = Some(Kernel { frames, root, shared }) };
+    let directory = Identity.table(pdpt)[0] & ADDR_MASK;
+    unsafe { *addr_of_mut!(KERNEL) = Some(Kernel { frames, root, directory }) };
 }
 
 fn kernel() -> &'static mut Kernel {
@@ -193,9 +201,10 @@ use jinxed::linux::notify::Did;
 struct Tree;
 
 impl Tree {
-    /// What `path` is, if some program wants to hear of changes.
+    /// What `path` is before a change. On a stick, only if some program wants
+    /// to hear of changes: it may have to be read.
     fn watched(&mut self, path: &str) -> Option<jfs::Kind> {
-        if fs::someone_watches() { self.info(path).ok().map(|i| i.kind) } else { None }
+        if fs::someone_watches() || !jinxed::fs::is_media(path) { self.info(path).ok().map(|i| i.kind) } else { None }
     }
 
     /// Change `c`, on a stick or on jfs.
@@ -217,10 +226,12 @@ impl Files for Tree {
     }
 
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
-        match jinxed::fs::mounted().and_then(|m| (m.read)(path, offset, buf)) {
+        let n = match jinxed::fs::mounted().and_then(|m| (m.read)(path, offset, buf)) {
             Some(r) => r.ok(),
             None => Files::read(disk::files(), path, offset, buf),
-        }
+        }?;
+        shared::read(path, offset as u64, &mut buf[..n]);
+        Some(n)
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> bool {
@@ -252,6 +263,7 @@ impl Files for Tree {
         let r = Tree::change(Change::Put(path, offset, data), path, |f| Files::put(f, path, offset, data));
         disk::changed();
         r?;
+        shared::wrote(path, offset as u64, data);
         fs::did(path, Did::Wrote);
         Ok(())
     }
@@ -261,9 +273,21 @@ impl Files for Tree {
         let r = Tree::change(Change::Append(path, data), path, |f| Files::append(f, path, data));
         disk::changed();
         r?;
+        shared::changed(path, Some(data));
         if was.is_none() {
             fs::did(path, Did::Made { folder: false });
         }
+        fs::did(path, Did::Wrote);
+        Ok(())
+    }
+
+    fn shrink(&mut self, path: &str, size: u32) -> Result<(), jfs::Error> {
+        if jinxed::fs::is_media(path) {
+            return Err(jfs::Error::Protected);
+        }
+        fs::touched(path);
+        Files::shrink(disk::files(), path, size)?;
+        shared::resized(path);
         fs::did(path, Did::Wrote);
         Ok(())
     }
@@ -276,6 +300,7 @@ impl Files for Tree {
     fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
         let was = self.watched(path);
         Tree::change(Change::Write(path, data), path, |f| Files::create(f, path, data))?;
+        shared::changed(path, None);
         if was.is_none() {
             fs::did(path, Did::Made { folder: false });
         }
@@ -363,7 +388,7 @@ pub(crate) fn zeroed_frame() -> Option<u64> {
 
 /// Maps one fresh zeroed user page at `virt` in the space at `root`.
 fn map_zeroed(root: u64, virt: u64) -> bool {
-    let Some(frame) = zeroed_frame() else { return false };
+    let Some(frame) = user_frame() else { return false };
     let fa = frames();
     if PageTables::from_root(root).map(&mut Identity, fa, virt, frame, USER | WRITABLE).is_err() {
         fa.free(frame);
@@ -431,16 +456,19 @@ pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
     }
 }
 
-/// New page tables for a program: its own PML4 and PDPT, with jinxed's
-/// first GiB (pages only jinxed may use) shared.
+/// New page tables for a program: its own down to the directory of the first
+/// GiB, which holds jinxed's page tables (pages only jinxed may use) but for
+/// `memory::WINDOW`, the program's.
 pub fn new_root() -> Option<u64> {
-    let root = zeroed_frame()?;
-    let Some(pdpt) = zeroed_frame() else {
-        frames().free(root);
+    let fa = frames();
+    if fa.free_count() < 3 {
         return None;
-    };
+    }
+    let (root, pdpt, directory) = (zeroed_frame()?, zeroed_frame()?, fa.alloc()?);
+    let jinxed = *Identity.table(kernel().directory);
+    *Identity.table(directory) = jinxed;
     Identity.table(root)[0] = pdpt | PRESENT | WRITABLE | USER;
-    Identity.table(pdpt)[0] = kernel().shared;
+    Identity.table(pdpt)[0] = directory | PRESENT | WRITABLE | USER;
     // jinxed's view of high memory (no USER right).
     let half = jinxed::memory::paging::KERNEL_HALF;
     Identity.table(root)[half] = Identity.table(kernel().root)[half];

@@ -228,25 +228,46 @@ pub fn wake_slot(slot: usize) {
     table().wake(slot);
 }
 
-/// The running task (a Linux thread of the program whose main thread is
-/// task `leader`) waits for a child of it: `id` or any. `None`: a signal
-/// came first (`interrupted` said so before it would block).
-pub fn wait_child(leader: u32, id: Option<u32>, block: bool, interrupted: fn() -> bool) -> Option<WaitChild> {
-    loop {
-        // Again each time: the main thread may have ended meanwhile.
-        let Some(parent) = table().find_live(leader) else { return Some(WaitChild::NoChild) };
-        match table().wait_child(parent, current(), id, false) {
-            WaitChild::Running if block => {
-                if interrupted() {
-                    return None;
-                }
-                if let WaitChild::Blocked = table().wait_child(parent, current(), id, true) {
-                    schedule();
-                }
-            }
-            other => return Some(other),
-        }
+/// A child that ended of the program whose main thread is task `leader`
+/// (`Table::wait_child`).
+pub fn wait_child(leader: u32, keep: bool, pick: &mut dyn FnMut(usize, u32) -> bool) -> WaitChild {
+    // Looked for each time: the main thread may have ended meanwhile.
+    table().find_live(leader).map_or(WaitChild::NoChild, |parent| table().wait_child(parent, keep, pick))
+}
+
+/// The running thread of that program waits until something happens to a
+/// child of it, or it is woken.
+pub fn block_for_child(leader: u32) {
+    if let Some(parent) = table().find_live(leader) {
+        table().block(current(), Wake { child: Some(parent), ..Wake::default() });
+        schedule();
     }
+}
+
+pub fn wake_parent(parent: usize) {
+    table().wake_parent(parent);
+}
+
+/// The slot of task `id`, also when it ended and nobody waited for it yet.
+pub fn any_slot(id: u32) -> Option<usize> {
+    table().find(id)
+}
+
+/// The id, the group, the parent's slot and the name of the task in `slot`.
+pub fn id_of(slot: usize) -> u32 {
+    table().get(slot).id
+}
+
+pub fn group_in(slot: usize) -> u32 {
+    table().get(slot).group
+}
+
+pub fn parent_slot(slot: usize) -> usize {
+    table().get(slot).parent
+}
+
+pub fn name_of(slot: usize) -> &'static str {
+    table().get(slot).name()
 }
 
 fn live(slot: usize) -> bool {
@@ -258,6 +279,12 @@ pub fn linux_of(slot: usize) -> u64 {
     if live(slot) { slots()[slot].space.map_or(0, |s| s.linux) } else { 0 }
 }
 
+/// The page tables of the Linux program whose state is at `linux`.
+pub fn root_of(linux: u64) -> Option<u64> {
+    let slot = (1..MAX_TASKS).find(|&s| linux != 0 && linux_of(s) == linux)?;
+    slots()[slot].space.map(|s| s.root)
+}
+
 /// Each live thread (slot) of the Linux program whose state is at `linux`.
 pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
     for slot in 1..MAX_TASKS {
@@ -265,6 +292,16 @@ pub fn each_thread(linux: u64, mut f: impl FnMut(usize)) {
             f(slot);
         }
     }
+}
+
+/// The other threads of the running program are in folder `cwd` now, too.
+pub fn share_cwd(cwd: &jinxed::fs::Path) {
+    let me = current();
+    each_thread(linux_of(me), |slot| {
+        if let Some(s) = slots()[slot].space.as_mut().filter(|_| slot != me) {
+            s.cwd = *cwd;
+        }
+    });
 }
 
 /// How many tasks `group` has, those ended and not waited for too.
@@ -609,7 +646,9 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
-    cputime::ended(slot, table().get(slot).parent, table().get(slot).thread);
+    if linux_of(slot) != 0 {
+        crate::lx::jobs::ending(slot, crate::lx::signal::lx_at(linux_of(slot)));
+    }
     if let Some(space) = slots()[slot].space.take() {
         // Threads share their program's space: the last one frees it.
         if space.linux == 0 || crate::lx::release(space.linux) {

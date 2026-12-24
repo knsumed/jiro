@@ -205,15 +205,58 @@ pub mod nr {
     pub const IOPRIO_GET: u64 = 252;
     pub const PREADV2: u64 = 327;
     pub const PWRITEV2: u64 = 328;
+    pub const SPLICE: u64 = 275;
+    pub const TEE: u64 = 276;
+    pub const SYNC_FILE_RANGE: u64 = 277;
+    pub const VMSPLICE: u64 = 278;
+    pub const COPY_FILE_RANGE: u64 = 326;
+    pub const SENDFILE: u64 = 40;
+    pub const OPENAT2: u64 = 437;
+    pub const PIDFD_OPEN: u64 = 434;
+    pub const PIDFD_SEND_SIGNAL: u64 = 424;
+    pub const PIDFD_GETFD: u64 = 438;
+    pub const CREAT: u64 = 85;
+    pub const SETRLIMIT: u64 = 160;
+    pub const GETCPU: u64 = 309;
+    pub const SCHED_SETATTR: u64 = 314;
+    pub const SCHED_GETATTR: u64 = 315;
+    pub const SCHED_RR_GET_INTERVAL: u64 = 148;
+    pub const UTIME: u64 = 132;
+    pub const UTIMES: u64 = 235;
+    pub const FUTIMESAT: u64 = 261;
+    pub const PERSONALITY: u64 = 135;
+    pub const MLOCKALL: u64 = 151;
+    pub const MUNLOCKALL: u64 = 152;
+    pub const MLOCK2: u64 = 325;
+    pub const SETREUID: u64 = 113;
+    pub const SETREGID: u64 = 114;
+    pub const SETGROUPS: u64 = 116;
+    pub const CAPSET: u64 = 126;
+    pub const GET_ROBUST_LIST: u64 = 274;
+    pub const MKNOD: u64 = 133;
+    pub const MKNODAT: u64 = 259;
+    pub const READAHEAD: u64 = 187;
+    pub const RT_SIGQUEUEINFO: u64 = 129;
+    pub const RT_TGSIGQUEUEINFO: u64 = 297;
+    pub const SENDMMSG: u64 = 307;
+    pub const RECVMMSG: u64 = 299;
+    pub const EXECVEAT: u64 = 322;
+    pub const FCHMODAT2: u64 = 452;
+    pub const TIMER_CREATE: u64 = 222;
+    pub const TIMER_SETTIME: u64 = 223;
+    pub const TIMER_GETTIME: u64 = 224;
+    pub const TIMER_GETOVERRUN: u64 = 225;
+    pub const TIMER_DELETE: u64 = 226;
+    pub const CLOCK_SETTIME: u64 = 227;
 }
 
 pub const EPERM: i64 = 1;
+pub const ENXIO: i64 = 6;
 pub const ENOENT: i64 = 2;
 pub const ESRCH: i64 = 3;
 pub const EINTR: i64 = 4;
 pub const EIO: i64 = 5;
 pub const E2BIG: i64 = 7;
-pub const ENXIO: i64 = 6;
 pub const ENOEXEC: i64 = 8;
 pub const EBADF: i64 = 9;
 pub const ECHILD: i64 = 10;
@@ -237,7 +280,9 @@ pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
 pub const EPIPE: i64 = 32;
 pub const ERANGE: i64 = 34;
+pub const EDEADLK: i64 = 35;
 pub const ENAMETOOLONG: i64 = 36;
+pub const ENOLCK: i64 = 37;
 pub const ENOSYS: i64 = 38;
 pub const ENOTEMPTY: i64 = 39;
 pub const EOVERFLOW: i64 = 75;
@@ -265,11 +310,15 @@ pub const O_CREAT: u32 = 0o100;
 pub const O_EXCL: u32 = 0o200;
 /// `renameat2`: fail if the new name exists (`mv -n`, `mv -i`).
 pub const RENAME_NOREPLACE: u32 = 1;
+/// The two names change places.
+pub const RENAME_EXCHANGE: u32 = 2;
+pub const O_NONBLOCK: u32 = 0o4000;
 pub const O_NOFOLLOW: u32 = 0o400000;
 pub const O_TRUNC: u32 = 0o1000;
 pub const O_APPEND: u32 = 0o2000;
 pub const O_DIRECTORY: u32 = 0o200000;
 pub const O_CLOEXEC: u32 = 0o2000000;
+pub const O_PATH: u32 = 0o10000000;
 
 pub const AT_FDCWD: i64 = -100;
 pub const AT_SYMLINK_NOFOLLOW: u64 = 0x100;
@@ -336,9 +385,49 @@ pub fn kept(p: Path) -> Target {
     if procfs::is_made(p.as_str()) { Target::Made(p) } else { Target::Arcane(p) }
 }
 
+/// How `openat2` may find a path (`RESOLVE_*`).
+pub const NO_MAGICLINKS: u64 = 2;
+pub const NO_SYMLINKS: u64 = 4;
+pub const BENEATH: u64 = 8;
+
+/// Does the path `p`, from folder `at`, leave folder `top` on its way?
+pub fn leaves(top: &str, at: &str, p: &[u8]) -> bool {
+    if p.first() == Some(&b'/') || !fs::is_within(at, top) {
+        return true;
+    }
+    let mut depth = at[top.len()..].split('/').filter(|n| !n.is_empty()).count() as i32;
+    p.split(|b| *b == b'/').any(|name| {
+        match name {
+            b"" | b"." => {}
+            b".." => depth -= 1,
+            _ => depth += 1,
+        }
+        depth < 0
+    })
+}
+
+/// Where the slash is before the first `..` that comes after a name.
+pub fn up(p: &[u8]) -> Option<usize> {
+    let (mut at, mut named) = (0, false);
+    for name in p.split(|b| *b == b'/') {
+        match name {
+            b"" | b"." => {}
+            b".." if named => return Some(at - 1),
+            b".." => {}
+            _ => named = true,
+        }
+        at += name.len() + 1;
+    }
+    None
+}
+
 /// Turns a Linux path into what it names: arcane's own tree (`/arcane/home/a`),
 /// the Linux tree (`/etc/fonts` is `/arcane/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {
+    // From a folder of the Linux tree as the program sees it: `..` of its
+    // `/` is `/` (`df` climbs until nothing changes), and `null` in /dev is
+    // the device.
+    let cwd = &Path::from_str(shown(cwd.as_str())).unwrap_or(*cwd);
     let mut full = fs::resolve(cwd, text(p)?).map_err(|_| -ENAMETOOLONG)?;
     if let Some(t) = device(shown(full.as_str())) {
         return Ok(t);

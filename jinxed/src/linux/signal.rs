@@ -22,6 +22,7 @@ pub const NSIG: u32 = 64;
 pub const SIG_DFL: u64 = 0;
 pub const SIG_IGN: u64 = 1;
 
+pub const SA_NOCLDSTOP: u64 = 1;
 pub const SA_NOCLDWAIT: u64 = 2;
 pub const SA_SIGINFO: u64 = 4;
 pub const SA_ONSTACK: u64 = 0x0800_0000;
@@ -181,7 +182,8 @@ pub struct Fault {
     pub error: u64,
     pub cr2: u64,
     /// `si_status` (a child's exit code or signal, for SIGCHLD).
-    pub status: i32,
+    /// Or `si_value` (a `sigqueue`).
+    pub status: i64,
 }
 
 const SI_KERNEL: i32 = 0x80;
@@ -280,7 +282,7 @@ pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: 
     out[INFO..INFO + 4].copy_from_slice(&(f.sig as i32).to_le_bytes());
     out[INFO + 8..INFO + 12].copy_from_slice(&f.code.to_le_bytes());
     put(out, INFO + 16, f.addr);
-    out[INFO + 24..INFO + 28].copy_from_slice(&f.status.to_le_bytes());
+    out[INFO + 24..INFO + 32].copy_from_slice(&f.status.to_le_bytes());
     let at = (p.fp - p.frame) as usize;
     out[at..at + FP_SIZE as usize].copy_from_slice(fx);
 }

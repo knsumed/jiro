@@ -9,9 +9,8 @@ use jinxed::tasks::MAX_TASKS;
 
 use crate::sched;
 
-/// CPU time in ns: a task's own code, jinxed for it, and the same for its
-/// children that ended.
-pub type Spent = [u64; 4];
+/// CPU time in ns: a task's own code, and jinxed for it.
+pub type Spent = [u64; 2];
 
 struct Clock {
     spent: [Spent; MAX_TASKS],
@@ -29,7 +28,7 @@ struct Clock {
 }
 
 static mut CLOCK: Clock =
-    Clock { spent: [[0; 4]; MAX_TASKS], total: [0; 2], idle: 0, start: 0, last: 0, rate: 0, switches: 0, load: Load([0; 3]) };
+    Clock { spent: [[0; 2]; MAX_TASKS], total: [0; 2], idle: 0, start: 0, last: 0, rate: 0, switches: 0, load: Load([0; 3]) };
 
 fn clock() -> &'static mut Clock {
     // SAFETY: jinxed runs one thing at a time, with interrupts off.
@@ -99,22 +98,7 @@ pub fn idle(sleep: impl FnOnce()) {
 
 /// A new task in `slot`.
 pub fn fresh(slot: usize) {
-    clock().spent[slot] = [0; 4];
-}
-
-/// The task in `slot` ended. A thread's time stays with its program, a
-/// program's goes to the one that started it.
-pub fn ended(slot: usize, parent: usize, thread: bool) {
-    if slot == sched::current_slot() {
-        clock().charge(slot, true);
-    }
-    let its = clock().spent[slot];
-    let to = &mut clock().spent[parent];
-    if thread {
-        (to[0], to[1]) = (to[0] + its[0], to[1] + its[1]);
-    } else {
-        (to[2], to[3]) = (to[2] + its[0] + its[2], to[3] + its[1] + its[3]);
-    }
+    clock().spent[slot] = [0; 2];
 }
 
 /// What the task in `slot` has used.

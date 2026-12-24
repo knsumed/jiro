@@ -7,7 +7,7 @@ use core::ptr::addr_of_mut;
 
 use jfs::{Disk, Error, Table, Volume, SECTOR};
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::{inside, MemRegion, IMAGE, PAGE};
+use jinxed::memory::{inside, MemRegion, IMAGE, PAGE, WINDOW};
 
 use crate::block::Blk;
 use jinxed::sectors::{slots_for, Cache, Set, MIN_SLOTS};
@@ -223,6 +223,10 @@ impl crate::process::Files for Files {
         Volume::append(self, path, data)
     }
 
+    fn shrink(&mut self, path: &str, size: u32) -> Result<(), jfs::Error> {
+        Volume::shrink(self, path, size)
+    }
+
     fn sync(&mut self) -> Result<(), jfs::Error> {
         Volume::sync(self)
     }
@@ -273,6 +277,7 @@ pub fn changed() {
 
 /// Syncs the files when it is time. Called by jsh's task.
 pub fn poll() {
+    crate::lx::shared::poll();
     // SAFETY: as in `changed`.
     let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
     if at.is_some_and(|t| t <= crate::sched::now_ms()) {
@@ -285,7 +290,8 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     changed();
     // SAFETY: as in `changed`.
     let at = unsafe { SYNC_AT };
-    at.into_iter().chain(other).min()
+    let now = crate::lx::shared::due().then(crate::sched::now_ms);
+    at.into_iter().chain(other).chain(now).min()
 }
 
 /// Where the files' table lives, and its table sectors: frames taken at
@@ -346,9 +352,9 @@ pub fn files() -> &'static mut Files {
 
 /// Mounts the image `files` (address, length) from arcane-boot, or else
 /// the first of `disks` with jfs, or makes a RAM disk with the standard
-/// folders; and the disk mounted. The image must
-/// end below `limit` (where jinxed's map ends) and lie inside one region the
-/// map marks as the boot image.
+/// folders; and the disk mounted. The image must lie where jinxed sees it
+/// (past the programs' `WINDOW`, and below `limit`, where jinxed's map ends)
+/// and inside one region the map marks as the boot image.
 pub fn mount(
     frames: &mut FrameAllocator,
     files: Option<(u64, u64)>,
@@ -357,7 +363,7 @@ pub fn mount(
     limit: u64,
 ) -> (&'static mut Files, Mounted, Option<Blk>) {
     if let Some((base, len)) = files {
-        let fits = base != 0
+        let fits = base >= WINDOW.end
             && base % SECTOR as u64 == 0
             && base.checked_add(len).is_some_and(|end| end <= limit)
             && inside(map, IMAGE, base, len);

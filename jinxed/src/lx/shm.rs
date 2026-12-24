@@ -9,9 +9,7 @@ use jinxed::linux::fds::Fd;
 use jinxed::linux::procfs::{self, Node, What};
 use jinxed::linux::view::View;
 
-use super::files::target_link;
 use super::{memfd, Lx};
-use crate::process::Space;
 
 /// Names at once, and the longest one.
 const MAX: usize = 64;
@@ -151,12 +149,8 @@ pub fn rename(view: Option<&View>, from: &str, to: &str, replace: bool) -> Resul
 }
 
 /// `link`: a second name for shared memory, which is how `sem_open` makes a
-/// semaphore appear all at once. jfs has no such names: for a file,
-/// programs fall back (Firefox locks its profile with fcntl).
-pub fn link(s: &Space, lx: &mut Lx, d1: i64, from: u64, d2: i64, to: u64) -> Result<i64, i64> {
-    let (from, to) = (target_link(s, lx, d1, from)?, target_link(s, lx, d2, to)?);
-    let (Target::Made(from), Target::Made(to)) = (from, to) else { return Err(-EPERM) };
-    let (from, to) = (name_in(from.as_str()).ok_or(-EPERM)?, name_in(to.as_str()).ok_or(-EPERM)?);
+/// semaphore appear all at once.
+pub fn link(lx: &Lx, from: &str, to: &str) -> Result<i64, i64> {
     let (id, gen) = get(lx.view, from).ok_or(-ENOENT)?;
     if get(lx.view, to).is_some() {
         return Err(-EEXIST);

@@ -863,7 +863,7 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
         let mut after = model.clone();
         // Pairs of names of which one is always there.
         let mut either = Vec::new();
-        let r = match rnd.below(12) {
+        let r = match rnd.below(13) {
             0 | 1 => v.make_folder(&new).map(|_| drop(after.insert(new, None))),
             2..=4 => v.append(&file, &data).inspect(|_| added = file.clone()).map(|_| after.entry(file).or_insert(Some(vec![])).as_mut().unwrap().extend(&data)),
             5 => v.delete(&file).map(|_| drop(after.remove(&file))),
@@ -892,6 +892,10 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
                 let c = after.remove(&file).unwrap();
                 after.insert(other.clone(), c);
             }),
+            12 => {
+                let n = after.get(&file).and_then(|c| c.as_ref()).map_or(0, |c| rnd.below(c.len() + 1));
+                v.shrink(&file, n as u32).map(|_| after.get_mut(&file).unwrap().as_mut().unwrap().truncate(n))
+            }
             10 => v.share(&new, &file).map(|_| drop(after.insert(new, model[&file].clone()))),
             _ => v.write(&new, &data).map(|_| drop(after.insert(new, Some(data)))),
         };
@@ -944,6 +948,38 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
     }
     std::eprintln!("{cuts} power cuts, {repaired} repaired, {renames} folders renamed, {replaced} files replaced");
     assert!(repaired > 50 && renames > 20 && replaced > 5, "{repaired} {renames} {replaced}");
+}
+
+#[test]
+fn a_file_cut_shorter() {
+    let mut v = Volume::format(MemDisk::new(400), table()).unwrap();
+    let data: Vec<u8> = (0..5000).map(|i| i as u8).collect();
+    let all = |v: &mut Volume<MemDisk>, p: &str| {
+        let mut b = vec![0; v.info(p).unwrap().size as usize];
+        v.read(p, 0, &mut b).unwrap();
+        b
+    };
+    v.write("/arcane/a", &data).unwrap();
+    v.write("/arcane/after", b"x").unwrap();
+    v.share("/arcane/b", "/arcane/a").unwrap();
+    // One that shares its sectors: the other keeps its own.
+    v.shrink("/arcane/a", 700).unwrap();
+    v.append("/arcane/a", b"end").unwrap();
+    assert_eq!(all(&mut v, "/arcane/a"), [&data[..700], b"end"].concat());
+    assert_eq!(all(&mut v, "/arcane/b"), data);
+    v.shrink("/arcane/b", 9000).unwrap();
+    assert_eq!(all(&mut v, "/arcane/b"), data, "longer: nothing to cut");
+    let used = v.usage().used;
+    v.shrink("/arcane/b", 1).unwrap();
+    assert_eq!(v.usage().used, used - 9);
+    v.shrink("/arcane/b", 0).unwrap();
+    v.append("/arcane/b", b"new").unwrap();
+    assert_eq!(all(&mut v, "/arcane/b"), b"new");
+    assert_eq!(v.shrink("/arcane", 0), Err(Error::IsAFolder));
+    assert_eq!(v.shrink("/arcane/none", 0), Err(Error::NotFound));
+    let disk = v.disk.bytes.clone();
+    let mut v = Volume::mount(MemDisk { bytes: disk }, table()).unwrap();
+    assert_eq!((all(&mut v, "/arcane/a").len(), all(&mut v, "/arcane/b").len()), (703, 3));
 }
 
 /// Two lines that change places, each in the sector the other leaves.

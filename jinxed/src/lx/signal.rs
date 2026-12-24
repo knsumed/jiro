@@ -16,6 +16,7 @@ use core::ptr::addr_of_mut;
 use jinxed::linux::abi::{self, EAGAIN, EFAULT, EINTR, EINVAL, EPERM, ESRCH};
 use jinxed::linux::pending::{self as pend, Effect, Info, Pending};
 use jinxed::linux::i386;
+use jinxed::linux::jobs::RLIMIT_CPU;
 use jinxed::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_SIZE};
 use jinxed::tasks::{Outcome, MAX_TASKS};
 
@@ -79,7 +80,7 @@ pub fn exec(old: &Lx, new: &mut Lx) {
     // What waited for the old program waits for the new one; so does its
     // timer.
     new.pending = old.pending;
-    (new.alarm_at, new.alarm_every) = (old.alarm_at, old.alarm_every);
+    new.itimers = old.itimers;
 }
 
 /// `rt_sigaction(signal, act, oldact, sigsetsize)`.
@@ -320,6 +321,14 @@ fn stop_or_cont(at: u64, lx: &mut Lx, n: u32) {
                 sched::wake_slot(t);
             }
         });
+        super::jobs::told(at, 0);
+    }
+}
+
+fn stop(at: u64, lx: &mut Lx, n: u32) {
+    if !lx.stopped {
+        lx.stopped = true;
+        super::jobs::told(at, n);
     }
 }
 
@@ -363,8 +372,8 @@ fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
             return;
         }
         Effect::Stop if n == sig::SIGSTOP || !blocked_everywhere => {
-            lx.stopped = true;
             // Its threads stop on their way back to user mode.
+            stop(at, lx, n);
             return;
         }
         _ => {}
@@ -402,38 +411,17 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         return -EINVAL;
     }
     let signal = signal as u32;
-    let group = sched::current_group();
     let thread = n != abi::nr::KILL;
     let info = Info { sig: signal, code: if thread { pend::SI_TKILL } else { pend::SI_USER }, pid: lx.leader, uid: abi::UID, status: 0 };
     if thread || pid > 0 {
         if pid <= 0 || tgid.is_some_and(|g| g <= 0) {
             return -EINVAL;
         }
-        let Some(slot) = sched::slot_of(pid as u32).filter(|_| sched::group_of(pid as u32) == Some(group)) else { return -ESRCH };
-        let at = sched::linux_of(slot);
-        if at == 0 {
-            // An arcane program: only signals that end it do something.
-            if lx.view.is_some() {
-                return -abi::EPERM;
-            }
-            if !thread && signal != 0 && pend::default_of(signal) == pend::Default::Term {
-                let _ = sched::stop(pid as u32);
-            }
-            return if thread { -ESRCH } else { 0 };
-        }
-        if tgid.is_some_and(|g| lx_at(at).leader as i64 != g) {
-            return -ESRCH;
-        }
-        if signal != 0 {
-            send(at, thread.then_some(slot), info, true);
-        }
-        return 0;
+        return super::result(kill_one(lx, pid as u32, thread.then_some(tgid.map(|g| g as u32)), signal as u64, Some(info)));
     }
-    // A group: 0 and -group are the caller's, -1 everything it may reach
-    // but itself.
-    if pid != 0 && pid != -1 && pid != -(group as i64) {
-        return -ESRCH;
-    }
+    // A group: 0 is the caller's; -1 everything it may reach but itself.
+    let group = sched::current_group();
+    let of = if pid == 0 { super::jobs::of(lx).pgid } else { (-pid) as u32 };
     let mine = sched::linux_of(sched::current_slot());
     let mut found = false;
     let mut targets = [0u64; MAX_TASKS];
@@ -441,11 +429,11 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     let (mut nt, mut nj) = (0, 0);
     sched::each_in_group(group, |slot, id, at| {
         if at == 0 {
-            if lx.view.is_none() {
+            if lx.view.is_none() && (pid == -1 || of == group) {
                 arcane[nj] = id;
                 nj += 1;
             }
-        } else if !sched::is_thread(slot) && !(pid == -1 && at == mine) && !targets[..nt].contains(&at) {
+        } else if !sched::is_thread(slot) && (if pid == -1 { at != mine } else { super::jobs::at(slot).pgid == of }) && !targets[..nt].contains(&at) {
             targets[nt] = at;
             nt += 1;
         }
@@ -462,6 +450,70 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         }
     }
     if found || nj > 0 { 0 } else { -ESRCH }
+}
+
+/// Sends signal `n` to process `id`, or (`thread`: maybe of that process)
+/// to that thread only. `info`: what comes with it.
+pub fn kill_one(lx: &Lx, id: u32, thread: Option<Option<u32>>, n: u64, info: Option<Info>) -> Result<i64, i64> {
+    if n > sig::NSIG as u64 {
+        return Err(-EINVAL);
+    }
+    let n = n as u32;
+    let info = info.unwrap_or(Info { sig: n, code: pend::SI_USER, pid: lx.leader, uid: abi::UID, status: 0 });
+    let slot = super::jobs::process(lx, id as u64)?;
+    let at = sched::linux_of(slot);
+    if at == 0 {
+        // Over, but its parent does not know yet.
+        if sched::has_ended(id) {
+            return if thread.is_some() { Err(-ESRCH) } else { Ok(0) };
+        }
+        // An arcane program: only signals that end it do something.
+        if lx.view.is_some() {
+            return Err(-EPERM);
+        }
+        if thread.is_none() && n != 0 && pend::default_of(n) == pend::Default::Term {
+            let _ = sched::stop(id);
+        }
+        return if thread.is_some() { Err(-ESRCH) } else { Ok(0) };
+    }
+    if thread.flatten().is_some_and(|g| lx_at(at).leader != g) {
+        return Err(-ESRCH);
+    }
+    if n != 0 {
+        send(at, thread.map(|_| slot), info, true);
+    }
+    Ok(0)
+}
+
+/// jinxed sends `info` to the program whose main thread is in `slot`.
+/// A timer of the program at `at` rang, for its thread in `slot` if one is
+/// named.
+pub fn ring(at: u64, slot: Option<usize>, info: Info) {
+    send(at, slot, info, false);
+}
+
+pub fn send_to(slot: usize, info: Info) {
+    send(sched::linux_of(slot), None, info, false);
+}
+
+/// The `siginfo_t` at `ptr` a program gives with signal `n` (`sigqueue`)
+/// to process `id`: another one may not be told `kill` or jinxed sent it.
+pub fn given(lx: &mut Lx, root: u64, ptr: u64, n: u64, id: u32) -> Result<Info, i64> {
+    let b = user(lx, root, ptr, 128, false).ok_or(-EFAULT)?;
+    let w = |k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap());
+    let info = Info { sig: n as u32, code: w(8), pid: w(16) as u32, uid: w(20) as u32, status: i64::from_le_bytes(b[24..32].try_into().unwrap()) };
+    if id != lx.leader && (info.code >= 0 || info.code == pend::SI_TKILL) { Err(-EPERM) } else { Ok(info) }
+}
+
+/// `rt_sigqueueinfo(tgid, sig, info)` and `rt_tgsigqueueinfo(tgid, tid,
+/// sig, info)`.
+pub fn queue(lx: &mut Lx, root: u64, n: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let (id, thread, signal, ptr) = if n == abi::nr::RT_SIGQUEUEINFO { (a[0], None, a[1], a[2]) } else { (a[1], Some(Some(a[0] as u32)), a[2], a[3]) };
+    if id as i32 <= 0 || (a[0] as i32) <= 0 {
+        return Err(-EINVAL);
+    }
+    let info = given(lx, root, ptr, signal, id as u32)?;
+    kill_one(lx, id as u32, thread, signal, Some(info))
 }
 
 /// The running thread raises `sig` against itself (SIGPIPE on a broken
@@ -482,14 +534,23 @@ pub fn child_ended(parent_slot: usize, child: u32, outcome: Outcome) {
         return;
     }
     let (code, status) = match outcome {
-        Outcome::Exited(c) => (pend::CLD_EXITED, c as i32),
-        Outcome::Killed(s) => (pend::CLD_KILLED, s as i32),
+        Outcome::Exited(c) => (pend::CLD_EXITED, c & 0xff),
+        Outcome::Killed(s) => (pend::CLD_KILLED, s as i64),
         Outcome::Crashed { name: "invalid opcode", .. } => (pend::CLD_KILLED, 4),
         Outcome::Crashed { name: "divide error", .. } => (pend::CLD_KILLED, 8),
         Outcome::Crashed { .. } => (pend::CLD_KILLED, 11),
         Outcome::OutOfMemory | Outcome::Stopped => (pend::CLD_KILLED, 9),
     };
     send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status }, false);
+}
+
+/// A child of the program in `parent` stopped, or goes on (`info`): told
+/// unless it asked not to be.
+pub fn child_stopped(parent: usize, info: Info) {
+    let at = sched::linux_of(parent);
+    if at != 0 && lx_at(at).actions[(pend::SIGCHLD - 1) as usize].flags & sig::SA_NOCLDSTOP == 0 {
+        send(at, None, info, false);
+    }
 }
 
 /// Is the task in `slot` a Linux program that lets its children go
@@ -605,7 +666,7 @@ pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
         match pend::effect(&action, n) {
             Effect::Ignore | Effect::Cont => continue,
             Effect::Stop => {
-                lx.stopped = true;
+                stop(sched::linux_of(slot), lx, n);
                 continue;
             }
             Effect::Term => sched::end_process(Outcome::Killed(n)),
@@ -646,6 +707,30 @@ pub fn suspend(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
     t.mask = set & !sig::UNBLOCKABLE;
     while block(None).is_ok() {}
     -EINTR
+}
+
+/// Makes the call `f` of the running thread with the signal mask at `at`
+/// (0: its own), as `ppoll`, `pselect` and `epoll_pwait` do. The old mask is
+/// back at once, or after the handler of the signal that ended the call.
+pub fn masked(lx: &mut Lx, root: u64, at: u64, size: u64, f: impl FnOnce(&mut Lx) -> Result<i64, i64>) -> Result<i64, i64> {
+    if at == 0 {
+        return f(lx);
+    }
+    if size != SET_SIZE {
+        return Err(-EINVAL);
+    }
+    let set = u64::from_le_bytes(user(lx, root, at, 8, false).ok_or(-EFAULT)?.try_into().unwrap());
+    let slot = sched::current_slot();
+    let old = threads()[slot].mask;
+    threads()[slot].mask = set & !sig::UNBLOCKABLE;
+    let r = f(lx);
+    let t = &mut threads()[slot];
+    if r == Err(-EINTR) {
+        t.saved = Some(old);
+    } else {
+        t.mask = old;
+    }
+    r
 }
 
 /// `rt_sigpending(set, size)`: the signals waiting (blocked) for the thread.
@@ -703,15 +788,24 @@ pub fn timed_wait(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
     }
 }
 
-const ITIMER_REAL: u64 = 0;
+/// What each of the three timers sends: ITIMER_REAL, ITIMER_VIRTUAL (the
+/// program's own time) and ITIMER_PROF (and jinxed's for it).
+/// shortcut: the last two count the same, both times together, until jinxed
+/// tells them apart.
+const RINGS: [u32; 3] = [pend::SIGALRM, pend::SIGVTALRM, pend::SIGPROF];
 
-/// `setitimer(ITIMER_REAL, new, old)` and `getitimer` (`new` 0): the real
-/// timer that sends SIGALRM. Other timers are not kept.
+/// The clock of timer `which` of `lx`, in ms.
+fn itimer_now(lx: &Lx, which: usize, now: u64) -> u64 {
+    if which == 0 { now } else { super::jobs::cpu_ns(lx, false) / 1_000_000 }
+}
+
+/// `setitimer(which, new, old)` and `getitimer` (`new` 0).
 pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
     if which > 2 {
         return -EINVAL;
     }
-    let now = sched::now_ms();
+    let which = which as usize;
+    let now = itimer_now(lx, which, sched::now_ms());
     let set = if new != 0 {
         let Some(b) = user(lx, root, new, 32, false) else { return -EFAULT };
         let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
@@ -724,7 +818,8 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
         None
     };
     if old != 0 {
-        let (every, left) = if which == ITIMER_REAL && lx.alarm_at != 0 { (lx.alarm_every, lx.alarm_at.saturating_sub(now).max(1)) } else { (0, 0) };
+        let (at, every) = lx.itimers[which];
+        let (every, left) = if at != 0 { (every, at.saturating_sub(now).max(1)) } else { (0, 0) };
         let mut b = [0u8; 32];
         for (k, ms) in [every, left].into_iter().enumerate() {
             b[k * 16..k * 16 + 8].copy_from_slice(&(ms / 1000).to_le_bytes());
@@ -735,9 +830,8 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
             None => return -EFAULT,
         }
     }
-    if let (Some((every, value)), ITIMER_REAL) = (set, which) {
-        lx.alarm_at = if value == 0 { 0 } else { now + value };
-        lx.alarm_every = every;
+    if let Some((every, value)) = set {
+        lx.itimers[which] = (if value == 0 { 0 } else { now + value }, every);
     }
     0
 }
@@ -746,20 +840,36 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
 /// left.
 pub fn alarm(lx: &mut Lx, secs: u64) -> i64 {
     let now = sched::now_ms();
-    let left = if lx.alarm_at == 0 { 0 } else { lx.alarm_at.saturating_sub(now).div_ceil(1000).max(1) };
-    lx.alarm_at = if secs == 0 { 0 } else { now + secs.min(1 << 32) * 1000 };
-    lx.alarm_every = 0;
+    let at = lx.itimers[0].0;
+    let left = if at == 0 { 0 } else { at.saturating_sub(now).div_ceil(1000).max(1) };
+    lx.itimers[0] = (if secs == 0 { 0 } else { now + secs.min(1 << 32) * 1000 }, 0);
     left as i64
 }
 
-/// The clock is at `now` (ms): programs whose timer rings get SIGALRM.
+/// The clock is at `now` (ms): programs whose timer rings get its signal.
 pub fn tick(now: u64) {
     for (at, lx) in super::all_mut() {
-        if lx.alarm_at != 0 && lx.alarm_at <= now && lx.leader != 0 {
-            lx.alarm_at = if lx.alarm_every == 0 { 0 } else { now + lx.alarm_every };
-            send(at, None, Info::kernel(pend::SIGALRM), false);
+        for (which, sig) in RINGS.into_iter().enumerate() {
+            let (rings, every) = lx.itimers[which];
+            if rings == 0 || lx.leader == 0 {
+                continue;
+            }
+            let now = itimer_now(lx, which, now);
+            if rings <= now {
+                lx.itimers[which].0 = if every == 0 { 0 } else { now + every };
+                send(at, None, Info::kernel(sig), false);
+            }
+        }
+        // (Its `Job` is the main thread's.)
+        if lx.leader != 0 {
+            if let Some(slot) = sched::slot_of(lx.leader).filter(|&s| super::jobs::at(s).limits[RLIMIT_CPU][0] != u64::MAX) {
+                if let Some(sig) = super::jobs::at(slot).over_cpu(super::jobs::cpu(slot).iter().sum()) {
+                    send(at, None, Info::kernel(sig), false);
+                }
+            }
         }
     }
+    super::timers::tick(now);
 }
 
 /// `rt_sigreturn`: the thread goes on as the frame below `r.rsp` says (its

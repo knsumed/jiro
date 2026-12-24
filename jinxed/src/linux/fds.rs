@@ -24,6 +24,8 @@ pub enum Fd {
     /// One end of pipe `id` (its writing end if `write`); `gen` tells it
     /// from a later pipe that reuses the id.
     Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
+    /// Both ends of one at once: a named pipe opened to read and write.
+    Fifo { id: u8, gen: u16, nonblock: bool },
     /// A Unix socket (`id` in jinxed's table of sockets).
     Sock { id: u8, gen: u16, nonblock: bool },
     /// An IPv4 socket, TCP or UDP (`id` in jinxed's table of them).
@@ -46,9 +48,31 @@ pub enum Fd {
     /// The sound card's controls (`/dev/snd/controlC0`): the volume the
     /// program was last told, if it wants to hear of it.
     Ctl { seen: Option<u8>, nonblock: bool },
+    /// The process with this id (`pidfd_open`), for as long as one likes:
+    /// ids are never used again.
+    Pid { id: u32, nonblock: bool },
 }
 
 impl Fd {
+    /// Are they the same open file (two programs', or two numbers')?
+    pub fn same(&self, other: &Fd) -> bool {
+        use Fd::*;
+        match (self, other) {
+            (Pipe { id, gen, write, .. }, Pipe { id: i, gen: g, write: w, .. }) => (id, gen, write) == (i, g, w),
+            (Fifo { id, gen, .. }, Fifo { id: i, gen: g, .. })
+            | (Sock { id, gen, .. }, Sock { id: i, gen: g, .. })
+            | (Inet { id, gen, .. }, Inet { id: i, gen: g, .. })
+            | (Mem { id, gen, .. }, Mem { id: i, gen: g, .. })
+            | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
+            | (Timer { id, gen, .. }, Timer { id: i, gen: g, .. })
+            | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. }) => (id, gen) == (i, g),
+            (Pid { id, .. }, Pid { id: i, .. }) => id == i,
+            // One is told from another by nothing here.
+            (Signals { .. }, Signals { .. }) => true,
+            _ => self == other,
+        }
+    }
+
     /// May this file travel to another program over a socket? Unix sockets
     /// and epoll lists may not: a socket holding itself would never go
     /// away. IPv4 sockets carry no files, so they may.
@@ -67,7 +91,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. }
+            Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. }
         )
     }
 }
@@ -84,6 +108,8 @@ pub struct Fds {
     /// One past the highest number ever open: looking through every
     /// program's files stops there.
     top: usize,
+    /// New ones are numbered below this (RLIMIT_NOFILE).
+    limit: usize,
 }
 
 impl Default for Fds {
@@ -99,7 +125,7 @@ impl Fds {
         all[0].fd = Fd::Tty;
         all[1].fd = Fd::Tty;
         all[2].fd = Fd::Tty;
-        Fds { all, top: 3 }
+        Fds { all, top: 3, limit: MAX_FDS }
     }
 
     /// `new`, in place: 24 KiB are too much for the kernel stack.
@@ -112,6 +138,16 @@ impl Fds {
             core::ptr::addr_of_mut!((*at).all[i]).write(Entry { fd, cloexec: false });
         }
         core::ptr::addr_of_mut!((*at).top).write(3);
+        core::ptr::addr_of_mut!((*at).limit).write(MAX_FDS);
+    }
+
+    /// Those open past it stay.
+    pub fn set_limit(&mut self, n: usize) {
+        self.limit = n.min(MAX_FDS);
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit
     }
 
     fn index(n: i64) -> Option<usize> {
@@ -120,7 +156,7 @@ impl Fds {
 
     /// Takes the lowest free number at or above `from`.
     pub fn open_from(&mut self, fd: Fd, from: usize, cloexec: bool) -> Option<i64> {
-        let i = (from..MAX_FDS).find(|i| self.all[*i].fd == Fd::Free)?;
+        let i = (from..self.limit).find(|i| self.all[*i].fd == Fd::Free)?;
         self.all[i] = Entry { fd, cloexec };
         self.top = self.top.max(i + 1);
         Some(i as i64)

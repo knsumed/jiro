@@ -2,10 +2,11 @@
 //!
 //! Position-independent programs (ET_DYN), for x86_64 or for i386 (32-bit,
 //! run in compatibility mode): they go at `BASE` and relocate themselves,
-//! or their loader does. Programs linked at a fixed address want the low
-//! memory jinxed lives in.
+//! or their loader does. Programs linked at a fixed address (ET_EXEC) go
+//! there, if a program may have memory there: most want 0x400000 on, which
+//! `memory::WINDOW` holds.
 
-use super::{BASE, BASE32, IMAGE_MAX};
+use super::{in_user, page_down, BASE, BASE32, IMAGE_MAX, MMAP32_BASE, MMAP_BASE, PAGE};
 
 pub const MAX_LOADS: usize = 8;
 const MAX_PHNUM: usize = 32;
@@ -46,7 +47,7 @@ impl ElfError {
         match self {
             ElfError::NotElf => "not a Linux program",
             ElfError::NotX86_64 => "this Linux program is not for x86_64 or i386",
-            ElfError::FixedAddress => "this program wants a fixed address (build it with -static-pie)",
+            ElfError::FixedAddress => "this program wants a fixed address arcane does not have (build it with -static-pie)",
             ElfError::Dynamic => "the loader this program needs is not on arcane",
             ElfError::Bad => "this Linux program is damaged",
         }
@@ -54,7 +55,7 @@ impl ElfError {
 }
 
 /// One piece of the file to put in memory. Addresses are where it goes
-/// (with `BASE` added).
+/// (with `BASE` added, unless the program is linked at its address).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Load {
     pub offset: u64,
@@ -110,7 +111,7 @@ pub fn is_elf(head: &[u8]) -> bool {
 pub const INTERP_MAX: u64 = 128;
 
 /// Reads a program's headers; its image goes at `BASE` (`BASE32` for an
-/// i386 one, below 4 GiB).
+/// i386 one, below 4 GiB), or where it was linked.
 pub fn parse(head: &[u8], file_size: u64) -> Result<Image, ElfError> {
     parse_at(head, file_size, if head.get(4) == Some(&1) { BASE32 } else { BASE })
 }
@@ -127,11 +128,11 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
         (1, 1) if u16_at(head, 18) == EM_386 => true,
         _ => return Err(ElfError::NotX86_64),
     };
-    match u16_at(head, 16) {
-        ET_EXEC => return Err(ElfError::FixedAddress),
-        ET_DYN => {}
+    let (base, most) = match u16_at(head, 16) {
+        ET_EXEC => (0, if bits32 { MMAP32_BASE } else { MMAP_BASE }),
+        ET_DYN => (base, IMAGE_MAX),
         _ => return Err(ElfError::Bad),
-    }
+    };
     // The header's fields: where each is in either class.
     let (entry, phoff, phentsize, phnum, phent) = if bits32 {
         (u32_at(head, 24) as u64, u32_at(head, 28) as u64, u16_at(head, 42) as usize, u16_at(head, 44) as usize, PHENT32)
@@ -188,7 +189,7 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
         }
         let file_end = l.offset.checked_add(l.filesz).ok_or(ElfError::Bad)?;
         let mem_end = l.vaddr.checked_add(l.memsz).ok_or(ElfError::Bad)?;
-        if l.filesz > l.memsz || file_end > file_size || mem_end > IMAGE_MAX {
+        if l.filesz > l.memsz || file_end > file_size || mem_end > most {
             return Err(ElfError::Bad);
         }
         // In order, and apart.
@@ -201,6 +202,15 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
         img.loads[img.nloads] = l;
         img.nloads += 1;
         img.end = mem_end;
+        if base == 0 {
+            let start = page_down(l.vaddr);
+            if !in_user(start, mem_end.next_multiple_of(PAGE) - start) {
+                return Err(ElfError::FixedAddress);
+            }
+            if mem_end - img.loads[0].vaddr > IMAGE_MAX {
+                return Err(ElfError::Bad);
+            }
+        }
     }
     if img.nloads == 0 || entry >= img.end {
         return Err(ElfError::Bad);

@@ -1314,6 +1314,30 @@ impl<'t, D: Disk> Volume<'t, D> {
         self.save()
     }
 
+    /// Cuts the file at `path` to its first `size` bytes; one no longer
+    /// than that stays as it is.
+    pub fn shrink(&mut self, path: &str, size: u32) -> Result<(), Error> {
+        let i = self.lookup(path)?;
+        let e = self.t.entries[i];
+        if e.kind != Kind::File {
+            return Err(Error::IsAFolder);
+        }
+        if size >= e.size {
+            return Ok(());
+        }
+        let n = sectors_for(size);
+        let start = if n > 0 && self.t.shared(i) {
+            let to = self.alloc(n)?;
+            self.copy_sectors(e.start, to, n)?;
+            to
+        } else {
+            self.settle()?;
+            if n > 0 { e.start } else { 0 }
+        };
+        self.set_extent(i, start, size)?;
+        self.save()
+    }
+
     pub fn make_folder(&mut self, path: &str) -> Result<(), Error> {
         if self.find_existing(path)?.is_some() {
             return Err(Error::Exists);

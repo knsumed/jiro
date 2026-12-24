@@ -2,7 +2,7 @@
 //! volume it was started from (or any volume that has them, as when Ventoy
 //! starts it), keeps the firmware's screen, shows kumi, the boot menu, on
 //! it (src/kumi.rs), leaves the firmware, and enters
-//! jinxed the way the BIOS arcane-boot does: jinxed at 32 MiB, the boot info at
+//! jinxed the way the BIOS arcane-boot does: jinxed at 64 MiB, the boot info at
 //! 0x5000 (plus the blocks of jinxed/src/bootinfo.rs at 0x5800 and 0x5840), the first
 //! 1 GiB identity-mapped, the stack top at 0x80000.
 #![no_std]
@@ -390,6 +390,9 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Err(MISSING) => (0, 0),
         Err(e) => return l.fail(e),
     };
+    if files.1 != 0 && files.0 < JINXED {
+        return l.fail("not enough memory for DISK.IMG"); // jinxed sees it only past there
+    }
     serial("screen ");
     serial_num(w as u64);
     serial("x");
@@ -426,7 +429,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
             return l.fail("cannot read the memory map");
         }
         if tries == 0 && !jinxed_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken, jinxed_end(jinxed.1)) {
-            return l.fail("the memory jinxed needs (below 524 KiB, and from 32 MiB) is in use by the firmware");
+            return l.fail("the memory jinxed needs (below 524 KiB, and from 64 MiB) is in use by the firmware");
         }
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
             break size;

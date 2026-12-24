@@ -10,7 +10,7 @@ pub const BOOT_INFO: u64 = 0x5000;
 pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "ARCANE"
 pub const MAX_REGIONS: usize = 64;
 /// jinxed, loaded and entered here (as by the BIOS stage 2; jinxed/linker.ld).
-pub const JINXED: u64 = 0x200_0000;
+pub const JINXED: u64 = 0x400_0000;
 /// The largest JINXED.BIN.
 pub const JINXED_MAX: u64 = 16 << 20;
 /// The most zeroed data jinxed has past what is in JINXED.BIN.

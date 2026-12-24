@@ -1,6 +1,6 @@
 ; arcane-boot stage 2 — loaded at 0x8000 by stage 1, with dl = the boot drive.
 ; Shows kumi, the boot menu (80x25 text), then enables A20, reads the memory
-; map, loads jinxed (JINXED_SECTORS sectors from LBA 5) to 32 MiB, builds page tables (identity map of the first 1 GiB with
+; map, loads jinxed (JINXED_SECTORS sectors from LBA 5) to 64 MiB, builds page tables (identity map of the first 1 GiB with
 ; 2 MiB pages), switches to 64-bit long mode and jumps to jinxed.
 ;
 ; The BIOS reads only below 1 MiB, so jinxed comes 32 KiB at a time into a
@@ -12,7 +12,7 @@ org 0x8000
 PML4 equ 0x80000
 PDPT equ 0x81000
 PD   equ 0x82000
-JINXED equ 0x2000000              ; jinxed/linker.ld
+JINXED equ 0x4000000              ; jinxed/linker.ld
 STACK_TOP equ 0x80000
 BOOT_INFO equ 0x5000
 BUFFER_SEG equ 0x1000
@@ -103,7 +103,7 @@ stage2:
     jmp halt
 
 .load_jinxed:
-    ; jinxed, CHUNK sectors at a time, copied from the buffer to 32 MiB up.
+    ; jinxed, CHUNK sectors at a time, copied from the buffer to 64 MiB up.
     mov edi, JINXED
     mov word [left], JINXED_SECTORS
 .load:
@@ -446,7 +446,7 @@ last_tick: dw 0
 cursor: dw 0
 
 msg: db "arcane-boot", 13, 10, 0
-s_no_ram: db "not enough memory: arcane needs 64 MiB", 13, 10, 0
+s_no_ram: db "not enough memory: arcane needs 96 MiB", 13, 10, 0
 boot_drive: db 0
 left: dw 0
 

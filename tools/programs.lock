@@ -1,0 +1,100 @@
+# The Linux programs of everyday that tools/test-boot.sh runs in arcane (its
+# "programs-linux" part), from Alpine Linux (tools/linux-root.py).
+root python3
+root git
+root gcc
+root make
+root nodejs
+root perl
+root lua5.4
+root sqlite
+root tar
+root gzip
+root xz
+root zstd
+root findutils
+root grep
+root sed
+root gawk
+root coreutils
+root diffutils
+root rsync
+root openssl
+root bash
+root binutils
+root file
+data musl-dev
+data libgcc-static
+data ca-certificates-bundle
+# packages (written by tools/linux-root.py --latest)
+branch v3.25
+pkg main acl-libs 2.3.2-r1 79fad7b687687b3e7f59af25ea11fbef1e6c68f03f76623bba531c5e841fd4e2
+pkg main ada-libs 4.1.1-r0 a58d8e83b8311bf5a703aa5acdafc130ed2680c81cda27c582b62f066d6293a0
+pkg main bash 5.3.9-r2 8c82fc6267127e862a54a3217599e00071cae762035565a425771bda80bc6e53
+pkg main binutils 2.45.1-r1 b654eb77cca70812ea7c4fe1797f6b3bbf1dbfa94f5496144afa1cd373b15f13
+pkg main brotli-libs 1.2.1-r0 c67ba30081a2718359e979d9985e5c2cc361eab02ec050d8a24e74ead74e44e4
+pkg main c-ares 1.34.9-r0 704193543b3545becd01384efb4f0fea7daf6ee4a636d4120f27e4f904bd9a51
+pkg main ca-certificates-bundle 20261020-r0 71e9b0df65600594dd5d68b623990ac5fee3612d586baefbe77bdd71e9f91248
+pkg main coreutils 9.11-r3 12dab874065bec2b480ab925d2f0066ac166ff9c3c4123f9cb4fe3591772325e
+pkg main diffutils 3.12-r0 4a4bdb91be1151a5a74ababfed06a54c4139e00c2084de042354ba5a08139335
+pkg main file 5.48-r0 e6a970a657e0f766b0004e78a77a1b24ebb2ab04834570f88646edff96c4c807
+pkg main findutils 4.11.0-r2 207e619605e8be4521c3ffecb74b6e05819a5718e7163fcddc62d5f014c24d84
+pkg main gawk 5.3.2-r2 99b292fd28bc87e2319573fc26fa9febefc45e29c4f4a6abb5bfefc48cbf6c86
+pkg main gcc 15.2.0-r9 5ddc7e643557f363e2b033108e81ba93b32ec82fc2887cae7394e456723a5f84
+pkg main git 2.56.1-r0 e67afa2053e54794f80d4cde76f5a1003413f0f6a6bc4f4b8e3f1ea8ba70ed04
+pkg main gmp 6.3.0-r4 2f453d0d7f508170a311cd49bf23024eb36079c2626919fd0d251918d64cde98
+pkg main grep 3.12-r0 6ed309e9b768de203ae8656789caa90315042f81d3da9c51d1ac4781d303268c
+pkg main gzip 1.15-r0 fccac79822e81cc63e2e8e5ee8ff5abee777eb0b613bceaba18fa322e094e64d
+pkg main hdrhistogram-c 0.12.1-r0 d1746ccb4e6684e6a83742dc680f7d27c6556f33eb005c5136e3fbb02e5ff44b
+pkg main icu-libs 78.3-r0 dc44561d30ae4a3b67c4b474f41479917a635b065729efe519a3027fafdd4fb0
+pkg main isl25 0.25-r2 f70a092fc3fbdf7efd96310530a51ad06b15542ffb64bad0b6a872497368cc95
+pkg main jansson 2.15.1-r0 510b7e602c913e4a1a1957b764b1191003d49132cad82adf4e3980dd277d9376
+pkg main libattr 2.5.2-r2 67a721a274cf582aff55dd645a29b5cef092033ea680aeb7be63923ecf997f11
+pkg main libbz2 1.0.8-r6 054648db79954c365dd7013697e0c33b065dece1d1cf70119e58f8ec5a11d840
+pkg main libcrypto3 3.5.10-r0 9c3030ec11ed1e93de79ed2075e2621d3f40595581df91fe75935d70b68a7b1a
+pkg main libcurl 8.24.0-r0 9d5fac45f2cf4828a57a82f92abd01af839316e1060d1e1ed3178648100f4281
+pkg main libexpat 2.11.0-r0 1d397c489b4790fd35ff5d697882d5dfb3b91dc8d28b214812db36f7505760f6
+pkg main libffi 3.8.3-r0 85f6ea7727424c3f9102b5f5809c8b191e211471ff60c765877427c44f38ec36
+pkg main libgcc 15.2.0-r9 fa47fc50c5b1e8d99a4419203b64042d8c022e2d51d53c3770e3931a0ee68c16
+pkg main libgcc-static 15.2.0-r9 a1afacfc4b1c678f14a1597aa5dc9a68a934ccbcacfb2ec7789a5dffd8f29eae
+pkg main libidn2 2.3.8-r0 a94195a91e5b8fabdd36d15512c105ac57e4ed4e5f17fe9df9a640ab9912d119
+pkg main libmagic 5.48-r0 314efce49ce84bb2252acae71d558321a323a241ed1c60977aade312fde0e475
+pkg main libncursesw 6.6_p20261114-r0 8b587a65d09ecbd5d83ad02bec88eaacf7c7420539bf4a8597b42c541216dceb
+pkg main libpanelw 6.6_p20261114-r0 da2afccec5890bf43a38973209ce60bc029d9aabdf06c91b651e7eb87652c7b0
+pkg main libpsl 0.21.5-r3 de8ff95a0a92d8820ec6fc35c8d4f70ed5e3bbedb6d7d2454d77f79d5bb778e3
+pkg main libssl3 3.5.10-r0 6a470f7a398d115425f2e0393408f5e13e6eba2eebb11091f488e51c91e5d5da
+pkg main libstdc++ 15.2.0-r9 f4929ec367086be137ccf13149faae1675e3a6d5affaa9ed3bb21d8202c3f37f
+pkg main libunistring 1.4.2-r0 395e8f8778d969718746266339546d9333afec1129993b732f3bacb7ab5254e7
+pkg main libxxhash 0.8.3-r1 0e0e467b193c3f1adc86576db00873b862af1183c40a01672a3056b73ccfdeaf
+pkg main llhttp 9.4.4-r0 f4ef3515682bd3e8016025a396906d8713a31b6a7e15cb406440200a318e358e
+pkg main lua5.4 5.4.9-r0 e05841ee0f120f07984d333c58c4460568f5faa585aff509b7f8683559df2d00
+pkg main lua5.4-libs 5.4.9-r0 77c8a9f89ef0792a8863c83b7f3224d7a6a3a62494c13599e274552e6426caac
+pkg main lz4-libs 1.10.0-r1 fa9a17f0881ea53b8023db58ecfead825a425422649e159dde078c4a0c34b37d
+pkg main make 4.4.1-r4 34b7947c646fffeb8a1aabe41d223e8b195f64c96cd12fea2bb376d09e2b989c
+pkg main mpc1 1.3.1-r1 9ed0cea03ed6ffbda84f5a34d53652cd75e2f24af3afb3c398a3d89e93ba4f51
+pkg main mpdecimal 4.0.1-r0 9e3153644bab4d6efff4fbe41ba872852034706bd0b14dca6b6936746af59d11
+pkg main mpfr4 4.2.2-r0 63c36cd475bad2a18d1fc17b96156e31058e3af9f3f66804772847e22ff71bca
+pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664
+pkg main musl-dev 1.2.6-r7 4919412b97031273abfb67a863b51a93b3cdbd7e76e8740d73a9409660c4843d
+pkg main nghttp2-libs 1.71.0-r0 3e542df1d06b72257c820bf02651de589fe05403bcf2420319ffe2afcd032810
+pkg main nodejs 26.15.1-r0 55ee2b47764667d80b05c3dc5b8da3e5ebf5e91040ee2184e90e33a344fef4b1
+pkg main openssl 3.5.10-r0 40819d892e70710bf458c42c9d53acefd942c2a1dd72bd413cd9a328c0599c03
+pkg main pcre2 10.49-r0 84902f21a0c62429d59e06e5a1f572619eee7da3770c07070bdb66dea395b85c
+pkg main perl 5.44.0-r0 1044bcba623ec3eebbfdb99411146f699aa7d194f0788b62dec51b200206f021
+pkg main popt 1.19-r4 40364d9bb427a5932910cbde17d2bee9d1578f86305105ececea0d2b885e5a43
+pkg main python3 3.14.11-r0 e7fe22b174ace85288bbd03a67a639f0bc3aab121950666f4afb8a2d13fbb6e2
+pkg main readline 8.3.3-r1 066658219a8e18f88abefff0dd71d44fabf30b65acb5ed28de03d56edc1d117a
+pkg main rsync 3.5.2-r1 56068c317dbb2fa189c60569046323f3113fb54d0121aff67b7317a8ac0d6036
+pkg main sed 4.10-r0 1e18edb2d9744e997c799a88ac96ed8fd178a9d526d687404a19fb2eca3974eb
+pkg main simdjson 5.2.0-r0 e43caec072eda380388c088fdef84d27d6288b74a2d94e3140e8dcdae9e91edb
+pkg main simdutf 9.4.0-r0 b7cae5bf505f43a0bb93e729eaa25d5bd21b7b379e59748cda4d123183836652
+pkg main skalibs-libs 2.16.0.0-r0 b4b6f7995ace8e7601651a35a3619255122e4809cfc52d6eef89630b28b6491c
+pkg main sqlite 3.54.1-r1 6f6d6fbb5ce1c86d2341937de4c87427afbc20b9c93bbed5e65372f4e9bad27b
+pkg main sqlite-libs 3.54.1-r1 043c7afb6f3397f4d21f11cb5ddcd00de36a9b2d82477c73dee37b46b9bad236
+pkg main tar 1.35-r5 9e0d7979506f3ffb878fd2d668b530e97ba8f1a8683830e4c46d6a9483426c13
+pkg main utmps-libs 0.1.3.4-r1 84a4cf01527cc6101ab9a20fb22f4667d7b0f25e00d93b139a5713cf04cac94d
+pkg main xz 5.8.5-r0 700aabbf527fd9e0b80fb261c693fdd6eb58c832ec8fe3de3e48fd056544026b
+pkg main xz-libs 5.8.5-r0 b83186e63e847012ac95f2edd34e61ccf8a6e117079902d576df775846884d5b
+pkg main zlib 1.4-r0 c81f2e580754a6bebb9b3a17034082d35cfa275723d5a27c47e8bfdfab18aca7
+pkg main zstd 1.6.0-r1 50dce25a757e87d69696295e18f7f6359579167bee520c52412855f47c3ffc73
+pkg main zstd-libs 1.6.0-r1 caf4a298cda1f30b9c538dc51cd6871993f4595d2e05c95d611dab305a713b7b

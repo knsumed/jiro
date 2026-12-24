@@ -30,8 +30,8 @@ pub struct Seen {
     inets: [u64; 2],
     mems: [u64; memfd::MAX / 64],
     eps: u64,
-    events: u64,
-    timers: u64,
+    events: [u64; event::MAX / 64],
+    timers: [u64; event::MAX / 64],
     notify: u64,
     snd: u64,
     opens: opens::Set,
@@ -52,13 +52,13 @@ impl Seen {
     pub fn mark(&mut self, f: &Fd) {
         match *f {
             Fd::File { open } | Fd::Dir { open } => bit(&mut self.opens, open as usize),
-            Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(&mut self.pipes, id as usize),
+            Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(&mut self.pipes, id as usize),
             Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(&mut self.socks, id as usize),
             Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
             Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
             Fd::Epoll { id, gen } if epoll::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.eps), id as usize),
-            Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.events), id as usize),
-            Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(core::slice::from_mut(&mut self.timers), id as usize),
+            Fd::Event { id, gen, .. } if event::event_gen(id) == Some(gen) => bit(&mut self.events, id as usize),
+            Fd::Timer { id, gen, .. } if event::timer_gen(id) == Some(gen) => bit(&mut self.timers, id as usize),
             Fd::Notify { id, gen, .. } if notify::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.notify), id as usize),
             Fd::Pcm { id, gen, .. } if snd::gen_of(id) == Some(gen) => bit(core::slice::from_mut(&mut self.snd), id as usize),
             _ => {}
@@ -95,7 +95,7 @@ impl Seen {
         has(&[self.eps], id)
     }
     pub fn event(&self, id: usize) -> bool {
-        has(&[self.events], id)
+        has(&self.events, id)
     }
     pub fn notify(&self, id: usize) -> bool {
         has(&[self.notify], id)
@@ -104,7 +104,7 @@ impl Seen {
         has(&[self.snd], id)
     }
     pub fn timer(&self, id: usize) -> bool {
-        has(&[self.timers], id)
+        has(&self.timers, id)
     }
 }
 
@@ -123,7 +123,7 @@ pub fn collect_if_needed() {
 
 fn seen() -> Seen {
     let mut seen = Seen {
-        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: 0, timers: 0, notify: 0, snd: 0,
+        pipes: [0; 4], socks: [0; 2], inets: [0; 2], mems: [0; memfd::MAX / 64], eps: 0, events: [0; event::MAX / 64], timers: [0; event::MAX / 64], notify: 0, snd: 0,
         opens: [0; opens::MAX / 64], mapped: [0; mapped::MAX / 64],
     };
     for lx in super::all() {
@@ -163,6 +163,7 @@ pub fn collect() {
     for _ in 0..2 {
         let s = seen();
         let freed = sock::sweep(&s);
+        super::shared::sweep(&s);
         inet::sweep(&s);
         pipe::sweep(&s);
         epoll::sweep(&s);
@@ -181,10 +182,16 @@ pub fn collect() {
     inet::wake_all();
 }
 
+/// Does a program have `f` open, or a socket carry it? (A look at every
+/// file of every program: once a call, not once a file.)
+pub fn held(f: &Fd) -> bool {
+    super::all().any(|lx| lx.fds.all().any(|(o, _)| o.same(f))) || sock::carries(|o| o.same(f))
+}
+
 /// Is `f` still the object it named (not freed, its id not taken again)?
 pub fn alive(f: &Fd) -> bool {
     match *f {
-        Fd::Pipe { id, gen, .. } => pipe::gen_of(id) == Some(gen),
+        Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } => pipe::gen_of(id) == Some(gen),
         Fd::Sock { id, gen, .. } => sock::gen_of(id) == Some(gen),
         Fd::Inet { id, gen, .. } => inet::gen_of(id) == Some(gen),
         Fd::Mem { id, gen, .. } => memfd::gen_of(id) == Some(gen),
@@ -202,6 +209,7 @@ pub fn alive(f: &Fd) -> bool {
 pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
     match *f {
         Fd::Pipe { id, gen, write, .. } => pipe::events(id, gen, write),
+        Fd::Fifo { id, gen, .. } => pipe::events(id, gen, false) | pipe::events(id, gen, true),
         Fd::Sock { id, gen, .. } => sock::events(id, gen),
         Fd::Inet { id, gen, .. } => inet::events(id, gen),
         Fd::Event { id, gen, .. } => event::event_events(id, gen),
@@ -211,6 +219,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Ctl { seen, .. } => snd::volume_events(seen),
         Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
+        Fd::Pid { id, .. } => if super::jobs::is_over(id) { POLLIN } else { 0 },
         Fd::Free => POLLNVAL,
         _ => POLLIN | POLLOUT,
     }
@@ -232,7 +241,7 @@ pub fn changes() -> u32 {
 /// The running task wants to hear when file `f` changes.
 pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
     match *f {
-        Fd::Pipe { id, .. } => pipe::watch(id),
+        Fd::Pipe { id, .. } | Fd::Fifo { id, .. } => pipe::watch(id),
         Fd::Sock { id, .. } => sock::watch(id),
         Fd::Inet { id, .. } => inet::watch(id),
         Fd::Event { id, .. } => event::watch_event(id),
@@ -241,6 +250,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Pcm { id, .. } => snd::watch(id),
         Fd::Ctl { .. } => snd::watch_volume(),
         Fd::Signals { mask, .. } => signal::watch(mask),
+        Fd::Pid { .. } => super::jobs::watch(),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
     }
@@ -265,6 +275,7 @@ pub fn unwatch(slot: usize) {
     snd::ended(slot);
     signal::unwatch(slot);
     epoll::ended(slot);
+    super::jobs::unwatch(slot);
 }
 
 /// Blocks the running task until something it watches changes, or

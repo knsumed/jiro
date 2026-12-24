@@ -83,7 +83,7 @@ fn elf_i386_programs_are_read() {
     assert_eq!(img.loads()[1].prot, PROT_READ | PROT_EXEC);
     assert_eq!(img.interp, Some((0x300, 0x14)));
     assert!(!elf::parse(&header(3, None), SIZE).unwrap().bits32);
-    assert_eq!(elf::parse(&header32(2, 3), SIZE), Err(ElfError::FixedAddress));
+    assert_eq!(elf::parse(&header32(2, 3), SIZE), Err(ElfError::FixedAddress), "at address 0");
     assert_eq!(elf::parse(&header32(3, 62), SIZE), Err(ElfError::NotX86_64), "a 32-bit x86_64 header");
     assert_eq!(elf::parse(&header32(3, 40), SIZE), Err(ElfError::NotX86_64), "ARM");
     assert_eq!(elf::parse(&header32(3, 3)[..51], SIZE), Err(ElfError::NotElf));
@@ -157,6 +157,13 @@ fn links_are_followed() {
 }
 
 #[test]
+fn where_a_path_goes_up_again() {
+    for (p, k) in [("a/..", Some(1)), ("/a/b/../c", Some(4)), ("../a//../b", Some(5)), ("../../a", None), ("/..", None), ("a/..b/...", None), ("", None), ("./..", None)] {
+        assert_eq!(abi::up(p.as_bytes()), k, "{p}");
+    }
+}
+
+#[test]
 fn linux_paths_are_in_arcane_linux() {
     let cwd = Path::from_str("/arcane/home").unwrap();
     let at = |p: &str| match abi::path(&cwd, p.as_bytes()) {
@@ -174,6 +181,11 @@ fn linux_paths_are_in_arcane_linux() {
     assert_eq!(at("/lib/libc.musl-x86_64.so.1"), "/arcane/linux/lib/ld-musl-x86_64.so.1", "the C library is the loader");
     assert_eq!(at("/usr/lib/libc.musl-x86_64.so.1"), "/arcane/linux/lib/ld-musl-x86_64.so.1");
     assert_eq!(abi::path(&cwd, b"/dev/null"), Ok(Target::Null));
+    let up = |from: &str, p: &str| abi::path(&Path::from_str(from).unwrap(), p.as_bytes());
+    assert_eq!(up("/arcane/linux", ".."), Ok(Target::Arcane(Path::from_str("/arcane/linux").unwrap())), "above / is /");
+    assert_eq!(up("/arcane/linux/usr", ".."), Ok(Target::Arcane(Path::from_str("/arcane/linux").unwrap())));
+    assert_eq!(up("/arcane", ".."), Ok(Target::Arcane(Path::from_str("/arcane/linux").unwrap())));
+    assert_eq!(up("/arcane/linux/dev", "null"), Ok(Target::Null));
     let long = format!("/{}", "a".repeat(crate::fs::MAX_PATH - 1));
     assert_eq!(abi::path(&cwd, long.as_bytes()), Err(-abi::ENAMETOOLONG), "too long once in /arcane/linux");
 }
@@ -183,6 +195,7 @@ fn linux_programs_write_only_their_places() {
     assert!(abi::linux_may_write("/arcane/linux/tmp/a"));
     assert!(abi::linux_may_write("/arcane/linux/var/lib/x"));
     assert!(abi::linux_may_write("/arcane/home/a"));
+    assert!(!abi::linux_may_write("/arcane/linux/dev/a"));
     assert!(!abi::linux_may_write("/arcane/linux/tmp"), "not the folder itself");
     assert!(!abi::linux_may_write("/arcane/linux"));
     assert!(!abi::linux_may_write("/arcane/linux/usr/lib/libxul.so"));
@@ -266,11 +279,25 @@ fn open_files_go_with_their_last_descriptor() {
     assert_eq!(o.add(&p(0), 0), None, "full");
     let mut seen = [!0; opens::MAX / 64];
     seen[1] = !0b101;
-    assert_eq!(o.free_unseen(&seen).map(|o| o.path), Some(p(64)));
-    assert_eq!(o.free_unseen(&seen).map(|o| o.path), Some(p(66)));
+    assert_eq!(o.free_unseen(&seen).map(|o| (o.0, o.1.path)), Some((64, p(64))));
+    assert_eq!(o.free_unseen(&seen).map(|o| (o.0, o.1.path)), Some((66, p(66))));
     assert!(o.free_unseen(&seen).is_none());
     assert_eq!(o.used().count(), opens::MAX - 2);
     assert_eq!(o.add(&p(7), 0), Some(64));
+}
+
+#[test]
+fn paths_that_leave_their_folder() {
+    for p in ["", "a", "a/..", "a/../b", "./a//b/../..", "...", "..a/b"] {
+        assert!(!abi::leaves("/top", "/top", p.as_bytes()), "{p}");
+    }
+    for p in ["..", "../a", "a/../..", "a/../../a", ".//..", "a/b/../../../a/b"] {
+        assert!(abi::leaves("/top", "/top", p.as_bytes()), "{p}");
+    }
+    // From further in, as after a link; and from elsewhere.
+    assert!(!abi::leaves("/top", "/top/a/b", b"../../c") && abi::leaves("/top", "/top/a/b", b"../../../top/c"));
+    assert!(abi::leaves("/top", "/topper", b"x") && abi::leaves("/top", "/", b"top/x") && abi::leaves("/top", "/top/a", b"/top/b"));
+    assert!(!abi::leaves("/", "/a", b"..") && abi::leaves("/", "/a", b"../.."));
 }
 
 #[test]
@@ -283,6 +310,19 @@ fn renamed_paths_follow() {
     assert_eq!(moved("/a", "/a/b", "/d"), None);
     let long = format!("/{}", "x".repeat(crate::fs::MAX_PATH - 2));
     assert_eq!(moved("/a/b", "/a", &long), None, "too long");
+}
+
+#[test]
+fn the_same_open_file() {
+    let read = Fd::Pipe { id: 1, gen: 2, write: false, nonblock: false };
+    assert!(read.same(&Fd::Pipe { id: 1, gen: 2, write: false, nonblock: true }));
+    assert!(!read.same(&Fd::Pipe { id: 1, gen: 2, write: true, nonblock: false }), "its other end");
+    assert!(!read.same(&Fd::Pipe { id: 1, gen: 3, write: false, nonblock: false }), "a later pipe");
+    let sock = Fd::Sock { id: 1, gen: 2, nonblock: false };
+    assert!(sock.same(&Fd::Sock { id: 1, gen: 2, nonblock: true }));
+    assert!(!sock.same(&Fd::Inet { id: 1, gen: 2, nonblock: false }));
+    assert!(Fd::File { open: 4 }.same(&Fd::File { open: 4 }) && !Fd::File { open: 4 }.same(&Fd::Dir { open: 4 }));
+    assert!(!read.same(&Fd::Free));
 }
 
 #[test]
@@ -333,6 +373,18 @@ fn fds_above_the_first_ones_are_all_seen() {
 }
 
 #[test]
+fn fds_as_many_as_the_limit() {
+    let mut f = Fds::new();
+    f.set_limit(5);
+    assert_eq!((f.open(Fd::Null, false), f.open(Fd::Null, false), f.open(Fd::Null, false)), (Some(3), Some(4), None));
+    f.set_limit(2);
+    assert!(f.get(4).is_some(), "those open stay");
+    assert_eq!(f.dup(4, None, false), None);
+    f.set_limit(usize::MAX);
+    assert_eq!(f.limit(), crate::linux::fds::MAX_FDS);
+}
+
+#[test]
 fn fds_close_on_exec() {
     let mut f = Fds::new();
     let p = f.open(Fd::Pipe { id: 3, gen: 1, write: true, nonblock: false }, true).unwrap();
@@ -342,6 +394,35 @@ fn fds_close_on_exec() {
     assert!(f.get(p).is_none());
     assert_eq!(f.get(q), Some(&mut Fd::Null));
     assert_eq!(f.all().count(), 4);
+}
+
+/// A program linked at its address goes there, if that is not jinxed's.
+#[test]
+fn elf_at_a_fixed_address() {
+    let at = |base: u64| {
+        let mut b = header(2, None);
+        let moved = |b: &mut [u8], at: usize| {
+            let v = u64::from_le_bytes(b[at..at + 8].try_into().unwrap()).wrapping_add(base);
+            b[at..at + 8].copy_from_slice(&v.to_le_bytes());
+        };
+        moved(&mut b, 24);
+        for i in 0..u16::from_le_bytes([b[56], b[57]]) as usize {
+            moved(&mut b, 64 + i * 56 + 16);
+        }
+        elf::parse(&b, SIZE)
+    };
+    for base in [0x40_0000, 0x200_0000, USER_LOW, 0x7000_0000_0000] {
+        let img = at(base).unwrap();
+        assert_eq!((img.entry, img.loads()[0].vaddr), (base + 0x1040, base));
+        assert!(img.end > base && img.end < base + 0x10000);
+    }
+    for base in [0, 0x10_0000, 0x3F_F000, 0x3FF_F000, 0x400_0000, USER_LOW - PAGE] {
+        assert_eq!(at(base), Err(ElfError::FixedAddress), "{base:#x}");
+    }
+    for base in [MMAP_BASE, 1 << 63, u64::MAX - 0x2000] {
+        assert_eq!(at(base), Err(ElfError::Bad), "{base:#x}");
+    }
+    assert!(in_user(0x40_0000, 0x3C0_0000) && !in_user(0x40_0000, 0x3C0_1000) && !in_user(0x200_0000, u64::MAX));
 }
 
 #[test]
@@ -509,6 +590,16 @@ fn vmas_add_split_and_find() {
     }
     assert_eq!(w.add(MMAP_BASE + 0x1000_0000, 0x1000, RW, Kind::Anon), Err(VmaError::Full));
     assert_eq!(w.remove(MMAP_BASE + 0x1000 * 4 + 0x0, 0x1000, |_, _| {}), Ok(()));
+}
+
+/// An area `mremap` moved shows the same part of what it maps.
+#[test]
+fn moved_areas_show_the_same() {
+    let k = Kind::Shared { mem: 3, gen: 9, base: 0x7000_0000, ro: false };
+    let by = 0x5000u64.wrapping_sub(0x7000_1000);
+    assert_eq!(k.moved(by).futex_key(1, 0x5010), k.futex_key(1, 0x7000_1010));
+    assert_eq!(k.moved(by).moved(by.wrapping_neg()), k);
+    assert_eq!(Kind::Anon.moved(by), Kind::Anon);
 }
 
 #[test]

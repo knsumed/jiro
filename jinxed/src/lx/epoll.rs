@@ -6,17 +6,21 @@
 
 use core::ptr::addr_of_mut;
 
-use jinxed::linux::abi::{EBADF, EEXIST, EFAULT, EINVAL, ELOOP, EMFILE, ENOENT, ENOMEM, EPERM};
+use jinxed::linux::abi::{EBADF, EEXIST, EFAULT, EINVAL, ELOOP, EMFILE, ENOENT, ENOMEM, ENOSPC, EPERM};
 use jinxed::linux::fds::Fd;
+use jinxed::linux::PAGE;
 use jinxed::tasks::Slots;
 
 use super::io::{self, Seen};
 use super::mem::user;
+use super::pipe::Pass;
 use super::Lx;
-use crate::sched;
+use crate::{process, sched};
 
-const MAX: usize = 32;
-const ENTRIES: usize = 64;
+const MAX: usize = 64;
+/// Frames of a list, and as many entries as they hold.
+const FRAMES: u64 = 2;
+const ENTRIES: usize = (FRAMES * PAGE) as usize / size_of::<Entry>();
 const CLOEXEC: u64 = 0o2000000;
 const ADD: u64 = 1;
 const DEL: u64 = 2;
@@ -30,8 +34,11 @@ const DEPTH: u32 = 2;
 
 #[derive(Clone, Copy)]
 struct Entry {
-    /// -1: free.
+    /// -1: free. The number it was added under, and what it names: the
+    /// list may be shared (fork) with a program that closed its own copy,
+    /// or where the number means something else.
     fd: i32,
+    file: Fd,
     events: u32,
     data: u64,
     /// Edge-triggered: what was ready when last looked at, and
@@ -42,27 +49,34 @@ struct Entry {
 
 #[derive(Clone, Copy)]
 struct Ep {
-    used: bool,
+    /// The frames its entries are in (0: free).
+    list: u64,
     gen: u16,
-    list: [Entry; ENTRIES],
     /// Tasks waiting on the list: an entry added or armed again while
     /// they wait must wake them (they watch only the files it had).
     waiters: Slots,
 }
 
-const FREE: Entry = Entry { fd: -1, events: 0, data: 0, last: 0, stamp: 0 };
-static mut EPS: [Ep; MAX] = [Ep { used: false, gen: 0, list: [FREE; ENTRIES], waiters: Slots::EMPTY }; MAX];
+const FREE: Entry = Entry { fd: -1, file: Fd::Free, events: 0, data: 0, last: 0, stamp: 0 };
+static mut EPS: [Ep; MAX] = [Ep { list: 0, gen: 0, waiters: Slots::EMPTY }; MAX];
+
+impl Ep {
+    fn list(&mut self) -> &'static mut [Entry; ENTRIES] {
+        // SAFETY: frames of its own, filled in `create`, while it is used.
+        unsafe { &mut *(self.list as *mut [Entry; ENTRIES]) }
+    }
+}
 
 fn eps() -> &'static mut [Ep; MAX] {
     unsafe { &mut *addr_of_mut!(EPS) }
 }
 
 fn get(id: u8, gen: u16) -> Option<&'static mut Ep> {
-    eps().get_mut(id as usize).filter(|e| e.used && e.gen == gen)
+    eps().get_mut(id as usize).filter(|e| e.list != 0 && e.gen == gen)
 }
 
 pub fn gen_of(id: u8) -> Option<u16> {
-    eps().get(id as usize).filter(|e| e.used).map(|e| e.gen)
+    eps().get(id as usize).filter(|e| e.list != 0).map(|e| e.gen)
 }
 
 /// `epoll_create1`.
@@ -70,10 +84,12 @@ pub fn create(lx: &mut Lx, flags: u64) -> Result<i64, i64> {
     if flags & !CLOEXEC != 0 {
         return Err(-EINVAL);
     }
-    let id = eps().iter().position(|e| !e.used).ok_or(-ENOMEM)?;
+    let id = eps().iter().position(|e| e.list == 0).ok_or(-EMFILE)?;
     let e = &mut eps()[id];
     let gen = e.gen.wrapping_add(1);
-    *e = Ep { used: true, gen, list: [FREE; ENTRIES], waiters: Slots::EMPTY };
+    *e = Ep { list: process::frames().alloc_contiguous(FRAMES).ok_or(-ENOMEM)?, gen, waiters: Slots::EMPTY };
+    // SAFETY: its frames, just taken: nothing in it is read before.
+    unsafe { (e.list as *mut Entry).cast::<[Entry; ENTRIES]>().write([FREE; ENTRIES]) };
     lx.fds.open(Fd::Epoll { id: id as u8, gen }, flags & CLOEXEC != 0).ok_or_else(|| {
         io::collect();
         -EMFILE
@@ -101,7 +117,7 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
         if (tid, tg) == (id, gen) {
             return Err(-EINVAL);
         }
-        if get(tid, tg).is_some_and(|t| t.list.iter().any(|x| x.fd >= 0 && matches!(lx.fds.get(x.fd as i64), Some(Fd::Epoll { .. })))) {
+        if get(tid, tg).is_some_and(|t| t.list().iter().any(|x| matches!(x.file, Fd::Epoll { .. }))) {
             return Err(-ELOOP);
         }
     }
@@ -115,22 +131,31 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
         (u32::from_le_bytes(b[..4].try_into().unwrap()), u64::from_le_bytes(b[4..12].try_into().unwrap()))
     };
     let e = get(id, gen).ok_or(-EBADF)?;
-    let at = e.list.iter().position(|x| x.fd == fd as i32);
+    let list = e.list();
+    let at = list.iter().position(|x| x.fd == fd as i32 && x.file.same(&target));
     match (op, at) {
         (ADD, Some(_)) => Err(-EEXIST),
         (ADD, None) => {
-            let free = e.list.iter().position(|x| x.fd < 0).ok_or(-ENOMEM)?;
-            e.list[free] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
+            let mut free = list.iter().position(|x| x.fd < 0);
+            if free.is_none() {
+                let _pass = Pass::begin();
+                for x in list.iter_mut().filter(|x| file(lx, x).is_none()) {
+                    *x = FREE;
+                }
+                free = list.iter().position(|x| x.fd < 0);
+            }
+            let free = free.ok_or(-ENOSPC)?;
+            list[free] = Entry { fd: fd as i32, file: target, events, data, last: 0, stamp: 0 };
             wake(e);
             Ok(0)
         }
         (MOD, Some(i)) => {
-            e.list[i] = Entry { fd: fd as i32, events, data, last: 0, stamp: 0 };
+            list[i] = Entry { fd: fd as i32, file: target, events, data, last: 0, stamp: 0 };
             wake(e);
             Ok(0)
         }
         (DEL, Some(i)) => {
-            e.list[i] = FREE;
+            list[i] = FREE;
             Ok(0)
         }
         (MOD | DEL, None) => Err(-ENOENT),
@@ -154,9 +179,24 @@ pub fn ended(slot: usize) {
     }
 }
 
-/// File `fd` of `lx` closed: its lists forget it (a later file with the
-/// same number is not the one they watched).
-pub fn forget(lx: &mut Lx, fd: i64) {
+/// What entry `x` watches, as `lx` has it now if it does. `None`: nobody
+/// has it open any more. In a `Pass`: it may ask for the ends of pipes.
+fn file(lx: &mut Lx, x: &Entry) -> Option<Fd> {
+    let open = match (lx.fds.get(x.fd as i64), x.file) {
+        (Some(f), _) if f.same(&x.file) => return Some(*f),
+        (_, Fd::Pipe { id, gen, write, .. }) => super::pipe::held(id, gen, write),
+        _ => io::alive(&x.file),
+    };
+    open.then_some(x.file)
+}
+
+/// `lx` closed its file `fd`, `f`: its lists forget it if nobody else has
+/// it. Only for files jinxed keeps nothing of: `file` tells of the others.
+pub fn forget(lx: &mut Lx, fd: i64, f: &Fd) {
+    if f.collected() || matches!(f, Fd::File { .. } | Fd::Dir { .. }) {
+        return;
+    }
+    let mut held = None;
     // Each list once (a program may hold many copies of one: dup), and
     // only live ones: at most MAX.
     let mut lists = [(0u8, 0u16); MAX];
@@ -171,8 +211,10 @@ pub fn forget(lx: &mut Lx, fd: i64) {
     }
     for &(id, gen) in &lists[..n] {
         if let Some(e) = get(id, gen) {
-            for x in e.list.iter_mut().filter(|x| x.fd == fd as i32) {
-                *x = FREE;
+            for x in e.list().iter_mut().filter(|x| x.fd == fd as i32 && x.file.same(f)) {
+                if !*held.get_or_insert_with(|| io::held(f)) {
+                    *x = FREE;
+                }
             }
         }
     }
@@ -183,16 +225,22 @@ pub fn forget(lx: &mut Lx, fd: i64) {
 /// what each edge-triggered entry has now.
 fn ready(lx: &mut Lx, id: u8, gen: u16, depth: u32, look: bool, mut f: impl FnMut(usize, u32) -> bool) {
     let Some(e) = get(id, gen) else { return };
-    let list = e.list;
-    for (i, x) in list.iter().enumerate().filter(|(_, x)| x.fd >= 0 && x.events & !(ONESHOT | EDGE) != 0) {
-        let Some(file) = lx.fds.get(x.fd as i64).copied() else { continue };
+    let list = e.list();
+    let _pass = Pass::begin();
+    for i in 0..ENTRIES {
+        let x = list[i];
+        if x.fd < 0 || x.events & !(ONESHOT | EDGE) == 0 {
+            continue;
+        }
+        let Some(file) = file(lx, &x) else {
+            list[i] = FREE;
+            continue;
+        };
         let r = io::of(lx, &file, depth + 1) as u16 as u32 & (x.events | ERR_HUP);
         if x.events & EDGE != 0 {
             let news = r & !x.last != 0 || (r != 0 && x.stamp != io::changes());
             if look {
-                if let Some(e) = get(id, gen) {
-                    e.list[i].last = r;
-                }
+                list[i].last = r;
             }
             if !news {
                 continue;
@@ -223,9 +271,10 @@ pub fn watch(lx: &mut Lx, id: u8, gen: u16, depth: u32) {
     }
     let Some(e) = get(id, gen) else { return };
     e.waiters.add(sched::current_slot());
-    let list = e.list;
+    let list = e.list();
+    let _pass = Pass::begin();
     for x in list.iter().filter(|x| x.fd >= 0) {
-        if let Some(f) = lx.fds.get(x.fd as i64).copied() {
+        if let Some(f) = file(lx, x) {
             io::watch(lx, &f, depth + 1);
         }
     }
@@ -235,10 +284,11 @@ pub fn deadline(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> Option<u64> {
     if depth >= DEPTH {
         return None;
     }
-    let list = get(id, gen)?.list;
+    let list = get(id, gen)?.list();
+    let _pass = Pass::begin();
     let mut at = None;
     for x in list.iter().filter(|x| x.fd >= 0) {
-        if let Some(f) = lx.fds.get(x.fd as i64).copied() {
+        if let Some(f) = file(lx, x) {
             at = io::earlier(at, io::deadline(lx, &f, depth + 1));
         }
     }
@@ -259,25 +309,22 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
     loop {
         let mut got = [(0usize, 0u32); ENTRIES];
         let mut n = 0;
-        let pass = super::pipe::Pass::begin();
         ready(lx, id, gen, 0, true, |i, r| {
             got[n] = (i, r);
             n += 1;
             (n as u64) < max
         });
-        drop(pass);
         if n > 0 {
-            let e = get(id, gen).ok_or(-EBADF)?;
-            let mut bytes = [0u8; ENTRIES * 12];
-            for (k, &(i, r)) in got[..n].iter().enumerate() {
-                bytes[k * 12..k * 12 + 4].copy_from_slice(&r.to_le_bytes());
-                bytes[k * 12 + 4..k * 12 + 12].copy_from_slice(&e.list[i].data.to_le_bytes());
-                e.list[i].stamp = io::changes();
-                if e.list[i].events & ONESHOT != 0 {
-                    e.list[i].events = ONESHOT; // off until `EPOLL_CTL_MOD`
+            let bytes = user(lx, root, out, n as u64 * 12, true).ok_or(-EFAULT)?;
+            let list = get(id, gen).ok_or(-EBADF)?.list();
+            for (b, &(i, r)) in bytes.chunks_exact_mut(12).zip(&got[..n]) {
+                b[..4].copy_from_slice(&r.to_le_bytes());
+                b[4..].copy_from_slice(&list[i].data.to_le_bytes());
+                list[i].stamp = io::changes();
+                if list[i].events & ONESHOT != 0 {
+                    list[i].events = ONESHOT; // off until `EPOLL_CTL_MOD`
                 }
             }
-            user(lx, root, out, n as u64 * 12, true).ok_or(-EFAULT)?.copy_from_slice(&bytes[..n * 12]);
             return Ok(n as i64);
         }
         if until.is_some_and(|u| u <= sched::now_ms()) {
@@ -292,8 +339,8 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
 /// Frees the lists nothing holds.
 pub fn sweep(seen: &Seen) {
     for (id, e) in eps().iter_mut().enumerate() {
-        if e.used && !seen.ep(id) {
-            e.used = false;
+        if e.list != 0 && !seen.ep(id) {
+            process::frames().free_contiguous(core::mem::take(&mut e.list), FRAMES);
         }
     }
 }

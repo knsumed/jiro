@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use jinxed::clock;
-use jinxed::linux::abi::{self, nr, EFAULT, EINVAL, EPERM, ESRCH};
+use jinxed::linux::abi::{self, nr, EFAULT, EINVAL, EPERM};
 
 use super::mem::user;
 use super::{Lx, IO_MAX};
@@ -89,15 +89,16 @@ fn sleep_ns(lx: &mut Lx, root: u64, ns: u64, rem: u64) -> i64 {
 
 pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     let root = s.root;
-    let me = sched::current_id() as i64;
     Some(match n {
         nr::UNAME => put(lx, root, a[0], &abi::uname()),
-        nr::GETPGRP | nr::SETSID => me,
-        nr::GETPGID | nr::GETSID => me,
-        nr::SETPGID => 0,
         nr::GETUID | nr::GETGID | nr::GETEUID | nr::GETEGID => abi::UID as i64,
         nr::SET_ROBUST_LIST => 0,
-        nr::RSEQ => -abi::ENOSYS,
+        // Not here: C libraries do without the first, libuv without io_uring
+        // (its three calls).
+        nr::RSEQ | 425..=427 => -abi::ENOSYS,
+        // No list is walked when a thread ends without its locks: the C
+        // library asks only for its own.
+        nr::GET_ROBUST_LIST => -EPERM,
         nr::ARCH_PRCTL => match a[0] {
             // ARCH_SET_FS: only user addresses (a bad one would fault in jinxed).
             0x1002 if a[1] < 0x8000_0000_0000 => {
@@ -115,16 +116,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             0x1004 => put(lx, root, a[1], &sched::gs_base().to_le_bytes()),
             _ => -EINVAL,
         },
-        nr::GETRLIMIT => rlimit(lx, root, a[0], a[1]),
-        nr::PRLIMIT64 => {
-            if a[0] != 0 && a[0] as i64 != me {
-                -ESRCH
-            } else if a[3] != 0 {
-                rlimit(lx, root, a[1], a[3])
-            } else {
-                0
-            }
-        }
         nr::SYSINFO => {
             let f = process::frames();
             let (high_free, high) = f.high_counts();
@@ -138,20 +129,17 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         nr::CLOCK_GETTIME => match a[0] {
             0 | 5 | 8 | 11 => put(lx, root, a[1], &abi::timespec(real_ns())),
-            // CPU time: the program's, the thread's.
-            2 => {
-                let t = super::procfs::cpu(lx);
-                put(lx, root, a[1], &abi::timespec(t[0] + t[1]))
-            }
-            3 => {
-                let t = crate::cputime::of(sched::current_slot());
-                put(lx, root, a[1], &abi::timespec(t[0] + t[1]))
-            }
             1 | 4 | 6 | 7 | 9 => put(lx, root, a[1], &abi::timespec(mono_ns())),
-            _ => -EINVAL,
+            2 | 3 => put(lx, root, a[1], &abi::timespec(super::jobs::cpu_ns(lx, a[0] == 3))),
+            c => match super::jobs::clock_of(lx, c) {
+                Some(ns) => put(lx, root, a[1], &abi::timespec(ns)),
+                None => -EINVAL,
+            },
         },
         nr::CLOCK_GETRES => {
-            if a[1] == 0 {
+            if a[0] > 11 && super::jobs::clock_of(lx, a[0]).is_none() {
+                -EINVAL
+            } else if a[1] == 0 {
                 0
             } else {
                 put(lx, root, a[1], &abi::timespec(10_000_000))
@@ -194,6 +182,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 sleep_ns(lx, root, ns, if a[1] & 1 != 0 { 0 } else { a[3] })
             }
         },
+        // GRND_NONBLOCK, GRND_RANDOM, GRND_INSECURE (not the last two at once).
+        nr::GETRANDOM if a[2] & !7 != 0 || a[2] & 6 == 6 => -EINVAL,
         nr::GETRANDOM => match user(lx, root, a[0], a[1].min(IO_MAX), true) {
             Some(d) => {
                 rng::bytes(d);
@@ -205,47 +195,23 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             sched::yield_now();
             0
         }
-        nr::SCHED_GETAFFINITY => {
-            if a[1] < 8 {
-                -EINVAL
-            } else {
-                match put(lx, root, a[2], &1u64.to_le_bytes()) {
-                    0 => 8,
-                    e => e,
-                }
-            }
-        }
-        nr::PRCTL => match a[0] {
-            1 | 4 | 8 | 38 => 0,                 // PDEATHSIG, SET_DUMPABLE, SET_KEEPCAPS, NO_NEW_PRIVS
-            3 => 1,                              // GET_DUMPABLE
-            // SET_NAME: the first 15 bytes.
-            15 => match super::mem::cstr(lx, root, a[1], 15) {
-                Err(e) if e == -EFAULT => e,
-                name => {
-                    let name = name.ok().or_else(|| user(lx, root, a[1], 15, false).map(|b| &*b));
-                    super::procfs::rename(sched::current_slot(), name.unwrap_or(b""));
-                    0
-                }
-            },
-            16 => put(lx, root, a[1], &super::procfs::name(sched::current_slot())), // GET_NAME
-            _ => -EINVAL,                        // SET_VMA, SET_SECCOMP...
-        },
         // No sandbox here: a program that wants one goes on without.
         nr::SECCOMP => -EINVAL,
         // One processor: every barrier is already there.
-        nr::MEMBARRIER => match a[0] {
-            0 => 1 | 8 | 16, // QUERY: GLOBAL, PRIVATE_EXPEDITED, REGISTER_PRIVATE_EXPEDITED
-            1 | 8 | 16 => 0,
-            _ => -EINVAL,
-        },
-        nr::GETPRIORITY => 20,
+        nr::MEMBARRIER => {
+            // GLOBAL, GLOBAL_EXPEDITED, PRIVATE_EXPEDITED, its SYNC_CORE, and
+            // the calls that register for them.
+            const ALL: u64 = 0x7f;
+            match a[0] {
+                _ if a[1] != 0 => -EINVAL,
+                0 => ALL as i64,
+                c if c & ALL == c && c.is_power_of_two() => 0,
+                _ => -EINVAL,
+            }
+        }
         // No I/O priorities: the default (best effort, level 4), as Linux.
         nr::IOPRIO_GET => 0x4004,
         nr::IOPRIO_SET => 0,
-        nr::SETPRIORITY | nr::SCHED_SETPARAM | nr::SCHED_SETSCHEDULER | nr::SCHED_SETAFFINITY => 0,
-        nr::SCHED_GETSCHEDULER => 0,
-        nr::SCHED_GETPARAM => put(lx, root, a[1], &[0u8; 4]),
-        nr::SCHED_GET_PRIORITY_MAX | nr::SCHED_GET_PRIORITY_MIN => 0,
         nr::GETRESUID | nr::GETRESGID => {
             let id = abi::UID.to_le_bytes();
             for at in [a[0], a[1], a[2]] {
@@ -255,67 +221,58 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
             0
         }
-        // They answer what it was, and it never changes.
-        nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
-        nr::SETUID | nr::SETGID | nr::SETRESUID | nr::SETRESGID => {
+        nr::SETUID | nr::SETGID => if a[0] as u32 == abi::UID { 0 } else if a[0] as i32 == -1 { -EINVAL } else { -EPERM },
+        nr::SETRESUID | nr::SETRESGID => {
             if [a[0], a[1], a[2]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
         }
+        nr::SETREUID | nr::SETREGID => {
+            if [a[0], a[1]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
+        }
+        // They return what it was, whether it changed or not.
+        nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
         nr::GETGROUPS => 0,
-        nr::CAPGET => {
-            if a[1] != 0 { put(lx, root, a[1], &[0u8; 24]) } else { 0 }
-        }
-        nr::GETRUSAGE => {
-            let t = match a[0] as i32 {
-                0 => super::procfs::cpu(lx),
-                -1 => {
-                    let t = super::procfs::cpu(lx);
-                    [t[2], t[3], 0, 0]
-                }
-                1 => crate::cputime::of(sched::current_slot()),
-                _ => return Some(-EINVAL),
-            };
-            let mut r = [0u8; 144];
-            for (i, ns) in t[..2].iter().enumerate() {
-                r[i * 16..i * 16 + 8].copy_from_slice(&(ns / 1_000_000_000).to_le_bytes());
-                r[i * 16 + 8..i * 16 + 16].copy_from_slice(&(ns % 1_000_000_000 / 1000).to_le_bytes());
+        nr::SETGROUPS => -EPERM,
+        nr::CAPGET | nr::CAPSET => (|| {
+            // The version tells how long the sets are: 32 bits, or 64.
+            const VERSIONS: [u32; 3] = [0x1998_0330, 0x2007_1026, 0x2008_0522];
+            let Some(b) = user(lx, root, a[0], 8, true) else { return -EFAULT };
+            let version = u32::from_le_bytes(b[..4].try_into().unwrap());
+            if !VERSIONS.contains(&version) {
+                b[..4].copy_from_slice(&VERSIONS[2].to_le_bytes());
+                return if n == nr::CAPGET && a[1] == 0 { 0 } else { -EINVAL };
             }
-            put(lx, root, a[1], &r)
-        }
-        // The program's time and its children's, and as an answer the
-        // clock: all in ticks of 1/100 s.
-        nr::TIMES => {
-            let mut b = [0u8; 32];
-            for (i, ns) in super::procfs::cpu(lx).iter().enumerate() {
-                b[i * 8..i * 8 + 8].copy_from_slice(&(ns / 10_000_000).to_le_bytes());
+            if a[1] == 0 {
+                return if n == nr::CAPGET { 0 } else { -EFAULT };
             }
-            if a[0] != 0 && put(lx, root, a[0], &b) != 0 {
-                return Some(-EFAULT);
+            let len = if version == VERSIONS[0] { 12 } else { 24 };
+            if n == nr::CAPGET {
+                return put(lx, root, a[1], &[0u8; 24][..len]);
             }
-            (sched::now_ms() / 10) as i64
-        }
+            // None may be taken; to give up those there are not is fine.
+            match user(lx, root, a[1], len as u64, false) {
+                Some(sets) if sets.iter().all(|b| *b == 0) => 0,
+                Some(_) => -EPERM,
+                None => -EFAULT,
+            }
+        })(),
+        // What only root may do, which nobody is here: syslog, vhangup,
+        // pivot_root, chroot, acct to setdomainname, iopl, ioperm, modules,
+        // kexec, open_by_handle_at, setns, bpf.
+        103 | 153 | 155 | 161 | 163..=173 | 175 | 176 | 246 | 304 | 308 | 313 | 320 | 321 => -EPERM,
+        // PER_LINUX, or only asked for.
+        nr::PERSONALITY => if a[0] == 0 || a[0] as u32 == u32::MAX { 0 } else { -EINVAL },
         // No extended attributes on jfs (Wine asks for DOS ones).
         nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
-        nr::MLOCK | nr::MUNLOCK => 0,
-        nr::MSYNC | nr::SYNC => super::files::sync().unwrap_or_else(|e| e),
+        nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCK2 if a[2] > 1 => -EINVAL,
+        nr::MLOCK2 => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCKALL if a[0] == 0 || a[0] > 7 => -EINVAL,
+        nr::MLOCKALL | nr::MUNLOCKALL => 0,
+        nr::MSYNC => super::result(super::shared::msync(lx, a[0], a[1], a[2])),
+        // It always succeeds.
+        nr::SYNC => super::files::sync(lx, None).map_or(0, |_| 0),
+        // Only an account that may: nobody.
+        nr::CLOCK_SETTIME => -EPERM,
         _ => return None,
     })
-}
-
-/// What a program may have of `res` (`RLIMIT_...`): now, and at most.
-pub fn limit(res: u64) -> (u64, u64) {
-    let all = match res {
-        3 => jinxed::linux::STACK_SIZE,
-        7 => jinxed::linux::fds::MAX_FDS as u64,
-        2 | 9 => jinxed::linux::MAX_PAGES * 4096,
-        _ => u64::MAX,
-    };
-    (all, all)
-}
-
-fn rlimit(lx: &mut Lx, root: u64, res: u64, at: u64) -> i64 {
-    let (cur, max) = limit(res);
-    let mut b = [0u8; 16];
-    b[..8].copy_from_slice(&cur.to_le_bytes());
-    b[8..].copy_from_slice(&max.to_le_bytes());
-    put(lx, root, at, &b)
 }

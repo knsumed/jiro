@@ -33,14 +33,17 @@ static int hole(void) {
     int fd = open("/arcane/home/hole.bin", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     unsigned long long t = __rdtsc();
     errno = 0;
-    long r = pwrite(fd, "x", 1, 64 << 20);
+    long r = pwrite(fd, "x", 1, 2l << 30);
     double s = since(t);
     if (r != -1 || errno != EFBIG || s > 1) { printf("attack: hole took %.1f s (r=%ld errno=%d)\n", s, r, errno); return 1; }
+    /* More than the disk has: none of it stays. */
+    struct stat st;
+    r = pwrite(fd, "x", 1, 1000 << 20);
+    if (r != -1 || errno != ENOSPC || fstat(fd, &st) || st.st_size) { printf("attack: hole kept (r=%ld errno=%d)\n", r, errno); return 1; }
     t = __rdtsc();
     r = pwrite(fd, "x", 1, 512 << 10);
     s = since(t);
     close(fd);
-    struct stat st;
     stat("/arcane/home/hole.bin", &st);
     unlink("/arcane/home/hole.bin");
     if (r != 1 || st.st_size != (512 << 10) + 1 || s > 2) { printf("attack: small hole failed (%.1f s)\n", s); return 1; }

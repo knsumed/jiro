@@ -68,7 +68,6 @@ const MSG_DONTWAIT: u64 = 0x40;
 const MSG_WAITALL: u64 = 0x100;
 const POLLERR: i16 = 0x8;
 const FIONREAD: u64 = 0x541B;
-const FIONBIO: u64 = 0x5421;
 
 // Error numbers only sockets give.
 
@@ -531,7 +530,7 @@ fn wait(id: u8, until: Option<u64>) -> Result<(), i64> {
 }
 
 /// When a call that waits gives up: its timeout from now, if it has one.
-fn deadline(ms: u64) -> Option<u64> {
+pub(super) fn deadline(ms: u64) -> Option<u64> {
     (ms != 0).then(|| sched::now_ms().saturating_add(ms))
 }
 
@@ -1255,7 +1254,7 @@ fn int_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u32, i64> {
 }
 
 /// Reads a `timeval` option value, in ms.
-fn time_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u64, i64> {
+pub(super) fn time_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u64, i64> {
     if len < 16 {
         return Err(-EINVAL);
     }
@@ -1403,7 +1402,7 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     Ok(0)
 }
 
-/// `ioctl`: bytes waiting (`FIONREAD`), non-blocking (`FIONBIO`).
+/// `ioctl`: bytes waiting (`FIONREAD`).
 pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, fd)?;
     match req {
@@ -1416,13 +1415,6 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
                 _ => 0,
             };
             user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&(n as u32).to_le_bytes());
-            Ok(0)
-        }
-        FIONBIO => {
-            let on = u32::from_le_bytes(user(lx, root, arg, 4, false).ok_or(-EFAULT)?.try_into().unwrap()) != 0;
-            if let Some(Fd::Inet { nonblock, .. }) = lx.fds.get(fd) {
-                *nonblock = on;
-            }
             Ok(0)
         }
         _ => Err(-ENOTTY),
