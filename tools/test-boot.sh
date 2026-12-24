@@ -2208,7 +2208,7 @@ if [ -d build/procps/root ]; then
 ps lists what sleeps~arcane +2 +[0-9.]+ +[0-9.]+ +[0-9]{4,} +[0-9]{3,} tty +Ss +[0-9:]+ +0:00 busybox sleep.*
 ps lists itself, running~arcane +[0-9]+ .* Rs\+ +[0-9:]+ +0:00 ps aux
 ps reads whole command lines~ +2 +1 Ss +busybox +busybox sleep 1000
-top counts tasks~Tasks: 2 total, 1 running, 1 sleep.*
+top counts tasks~Tasks: 3 total, 1 running, 2 sleep.*
 top shares out the CPU~%Cpu\(s\): +[0-9.]+ us, +[0-9.]+ sy, .* +[1-9][0-9.]* id, .*
 top lists itself~ +[0-9]+ arcane +20 +0 +[0-9]+ +[0-9]+ +0 R .* top *
 free counts memory~Mem: +12[0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
@@ -2224,7 +2224,7 @@ busybox top~ +2 +1 arcane +S +[0-9]+ +1% +0 +0% busybox sleep 1000
 busybox lsof~2	/bin/busybox	0	/dev/tty
 busybox netstat~Proto Recv-Q Send-Q .*
 busybox route~0\.0\.0\.0 +10\.0\.2\.2 +0\.0\.0\.0 +UG .* eth0
-busybox pstree~busybox\(1\)
+busybox pstree, from jsh~jsh\(1\)-\+-busybox\(2\)
 busybox df, the disk as it is~jfs +[0-9]{4,5} .* /
 busybox mv moves a file to /dev/shm~-rw.* moved
 busybox df, the room of /dev/shm~shm +[0-9]{5,} .* /dev/shm

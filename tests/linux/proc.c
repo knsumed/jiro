@@ -150,7 +150,7 @@ static void files(void) {
     int fd = open("/arcane/home/proc-test.txt", O_RDWR | O_CREAT | O_TRUNC, 0644);
     CHECK(fd >= 0 && write(fd, "abcdef", 6) == 6 && lseek(fd, 4, SEEK_SET) == 4, "a file");
     snprintf(p, sizeof p, "/proc/self/fd/%d", fd);
-    CHECK(readlink(p, to, 255) == 24 && !strcmp(to, "/arcane/home/proc-test.txt"), "what an open file is");
+    CHECK(readlink(p, to, 255) == 26 && !strcmp(to, "/arcane/home/proc-test.txt"), "what an open file is");
     CHECK(kind(p) == S_IFLNK && stat(p, &a) == 0 && fstat(fd, &b) == 0 && a.st_ino == b.st_ino && a.st_size == 6, "stat through it");
     int again = open(p, O_RDONLY);
     CHECK(read(again, to, 9) == 6 && close(again) == 0, "opened again, from its start");
@@ -314,24 +314,24 @@ static void shared_names(void) {
     CHECK(sum == 0 && munmap(m, big) == 0 && unlink("/dev/shm/a") == 0 && close(fd) == 0, "only zeros");
 }
 
-/* smaps_rollup while the program maps much: right, and others get their
- * turn meanwhile. */
+/* smaps_rollup of a program that maps much: counted in several goes. */
 static void counted(void) {
     enum { N = 1200 };
     long big = 64 << 20, rss, pss;
     int fd = memfd_create("counted", 0), e[2];
     CHECK(ftruncate(fd, N * 4096) == 0 && pipe(e) == 0, "memfd_create");
-    char *m = mmap(0, big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    /* Not as its neighbours, or it would be one area with them. */
+    char *m = mmap(0, big, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     char *s = mmap(0, N * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     memset(m, 1, big);
     memset(s, 1, N * 4096);
+    CHECK(strstr(slurp("/proc/self/smaps", 4096), "Rss:               65536 kB"), "smaps");
     for (int i = 0; i < N; i += 2) CHECK(mprotect(s + i * 4096, 4096, PROT_READ) == 0, "pieces");
     int pid = fork();
     if (pid == 0) { close(e[1]); read(e[0], all, 1); _exit(0); }
     CHECK(sscanf(strstr(slurp("/proc/self/smaps_rollup", 4096), "Rss:"), "Rss: %ld kB Pss: %ld kB", &rss, &pss) == 2, "rollup");
     /* Shared with the child: half of each. */
     CHECK(rss > (64 << 10) + N * 4 && rss < (64 << 10) + N * 4 + 4096 && pss > rss / 2 - 1024 && pss < rss / 2 + 1024, "what it holds");
-    CHECK(strstr(slurp("/proc/self/smaps", 4096), "Rss:               65536 kB"), "smaps");
     close(e[0]);
     close(e[1]);
     waitpid(pid, 0, 0);
