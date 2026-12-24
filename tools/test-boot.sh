@@ -20,6 +20,7 @@
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
+# 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through kiro's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
@@ -1052,7 +1053,7 @@ serial_has many "disk: 32 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
-serial_has many "$(disk_files 6002) files, 88 folders"
+serial_has many "$(disk_files 6002) files, 90 folders"
 # shellcheck disable=SC2046
 BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
