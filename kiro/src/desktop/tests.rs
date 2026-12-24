@@ -801,6 +801,14 @@ fn late_windows_come_in_front_once_and_only_from_jyu() {
         assert!(f.allow(g, true));
     }
     assert!(f.allow(7, true), "eight programs later, the oldest turn is forgotten");
+    // What was started from the desktop, wherever the keys are: once, and
+    // not over what the user went on to do.
+    assert!(!f.awaited(0) && !f.awaited(20));
+    f.launched(20);
+    assert!(!f.awaited(21) && f.awaited(20) && !f.awaited(20));
+    f.launched(20);
+    f.busy();
+    assert!(!f.awaited(20));
 }
 
 #[test]

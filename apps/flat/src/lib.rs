@@ -60,22 +60,20 @@ pub fn main(args: &str) -> i64 {
     if job {
         words.remove(0);
     }
-    let mut jiro = Jiro { host: String::new(), port: 443, base: String::new(), conn: None, job: None, at: (0, 0) };
+    let mut jiro = Jiro::new();
+    jiro.job = job.then_some((String::new(), 0, 0));
     let done = match words[..] {
         // Two would write and delete the same files.
         ["install" | "remove" | "update" | "refresh", ..] if !sys::alone() => Err("flat is already at work".into()),
-        _ if job => {
-            jiro.job = Some((String::new(), 0, 0));
-            let done = work(&mut jiro, &words, args);
-            jiro.tell(&done.as_ref().map_or_else(|e| format!("failed {e}"), |()| "done".into()), 100);
-            return done.is_err() as i64;
-        }
         _ => work(&mut jiro, &words, args),
     };
+    jiro.tell(&done.as_ref().map_or_else(|e| format!("failed {e}"), |()| "done".into()), 100);
     match done {
         Ok(()) => 0,
         Err(e) => {
-            jrt::println!("flat: {}", e);
+            if !job {
+                jrt::println!("flat: {}", e);
+            }
             1
         }
     }
@@ -117,7 +115,8 @@ fn work(jiro: &mut Jiro, words: &[&str], args: &str) -> Result<(), String> {
     }
 }
 
-struct Jiro {
+/// jiro itself, and the repository's site.
+pub struct Jiro {
     host: String,
     port: u16,
     /// The repository's folder on the site, with a `/` at its end.
@@ -142,6 +141,10 @@ impl From<i64> for Failed {
 }
 
 impl Jiro {
+    pub fn new() -> Jiro {
+        Jiro { host: String::new(), port: 443, base: String::new(), conn: None, job: None, at: (0, 0) }
+    }
+
     /// Writes how the job goes.
     fn tell(&mut self, what: &str, percent: u64) {
         if let Some((said, part, when)) = &mut self.job {

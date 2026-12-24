@@ -443,7 +443,7 @@ fn installed_applications_are_in_the_menu() {
     let entry = h.text("/jiro/menu/org.jiro.Hello");
     let lines: Vec<_> = entry.lines().collect();
     assert_eq!(lines[..5], ["menu 1", "app org.jiro.Hello", "name Hello", "run flat open org.jiro.Hello", "icon"]);
-    assert_eq!(lines[29..], ["opens text/plain application/x-jiro-hello"]);
+    assert_eq!(lines[29..], ["opens text/plain application/pdf"]);
     // Clear at the edge, its colour in the middle.
     assert!(lines[5].starts_with("00000000") && lines[17].contains("ff2a6fb0"));
     // kiro reads it.

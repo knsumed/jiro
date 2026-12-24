@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 use jui::{key, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
 
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
+use crate::mime::{self, App};
 use crate::work::{Job, Verb};
 use crate::{draw, Os};
 
@@ -55,6 +56,8 @@ pub enum Ask {
     /// Delete path `.0` (a folder if `.1`); the outlined button is yes if `.2`.
     Delete(String, bool, bool),
     Run(String, bool),
+    /// Open path `.0` with one of the applications, `.2` now.
+    With(String, Vec<App>, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,6 +66,7 @@ pub enum Act {
     Up,
     NewFolder,
     Open,
+    OpenWith,
     Rename,
     Copy,
     Cut,
@@ -86,6 +90,9 @@ pub struct Files<O: Os> {
     pub details: Details,
     pub ask: Option<Ask>,
     pub job: Option<Job>,
+    /// The installed applications that open files, and the names they are of.
+    apps: Vec<App>,
+    menu: Vec<String>,
     /// The path to move with the next paste.
     cut: Option<String>,
     /// What just happened; true if it went wrong.
@@ -134,6 +141,8 @@ impl<O: Os> Files<O> {
             details: Details::default(),
             ask: None,
             job: None,
+            apps: Vec::new(),
+            menu: Vec::new(),
             cut: None,
             message: (String::new(), false),
             typed: (String::new(), 0),
@@ -230,6 +239,9 @@ impl<O: Os> Files<O> {
             b.push((at(1, 1), Act::Cut, "cut", on(chosen)));
             b.push((at(0, 2), Act::Paste, "paste", Button::Plain));
             b.push((at(1, 2), Act::Delete, "delete", on(chosen)));
+            if !self.with().is_empty() {
+                b.push((Rect::new(d.x + 16, d.bottom() - 140, 224, 26), Act::OpenWith, "open with...", Button::Plain));
+            }
         }
         let s = self.strip();
         let (first, second) = (Rect::new(s.right() - 204, s.y + 9, 94, 26), Rect::new(s.right() - 104, s.y + 9, 94, 26));
@@ -244,6 +256,7 @@ impl<O: Os> Files<O> {
             Some(Ask::Rename(..)) => ("rename", "cancel", true),
             Some(Ask::Delete(_, _, yes)) => ("delete", "keep", yes),
             Some(Ask::Run(_, yes)) => ("run", "not now", yes),
+            Some(Ask::With(_, ref apps, _)) => ("open", if apps.len() > 1 { "another" } else { "cancel" }, true),
         };
         b.push((first, Act::Yes, yes, main(on_yes)));
         b.push((second, Act::No, no, main(!on_yes)));
@@ -254,6 +267,12 @@ impl<O: Os> Files<O> {
 
     pub fn chosen(&self) -> Option<&Entry> {
         self.entries.get(self.list.at)
+    }
+
+    /// The applications that open the chosen file.
+    fn with(&self) -> Vec<App> {
+        let file = self.chosen().filter(|e| !e.folder);
+        file.map_or(Vec::new(), |e| self.apps.iter().filter(|a| a.opens(&e.name)).cloned().collect())
     }
 
     /// The chosen thing's path.
@@ -309,6 +328,11 @@ impl<O: Os> Files<O> {
         if !sticks.is_empty() {
             p.push(place(">sticks", ""));
             p.extend(sticks.iter().map(|s| s.trim_end_matches('/')).map(|s| place(s, &join(STICKS, s))));
+        }
+        let menu = mime::entries(&mut self.os);
+        if menu != self.menu {
+            self.apps = mime::read(&mut self.os, &menu);
+            self.menu = menu;
         }
         p.extend([place(">jiro", ""), place("system", "/jiro/system"), place("all files", "/")]);
         self.places = p;
@@ -401,8 +425,18 @@ impl<O: Os> Files<O> {
             (Act::NewFolder, _) => self.ask = Some(Ask::NewFolder(Field::new(""))),
             (Act::Paste, _) => self.paste(),
             (Act::Yes, _) => self.answer(),
-            (Act::No, _) => self.ask = None,
+            (Act::No, _) => match &mut self.ask {
+                Some(Ask::With(_, apps, i)) if apps.len() > 1 => *i = (*i + 1) % apps.len(),
+                _ => self.ask = None,
+            },
             (Act::Open, Some(p)) => self.open(p),
+            (Act::OpenWith, Some(p)) => {
+                let apps = self.with();
+                if apps.is_empty() {
+                    return self.fail(format!("no installed application says it opens {}", split(&p).1));
+                }
+                self.ask = Some(Ask::With(p, apps, 0));
+            }
             (Act::Rename, Some(p)) => {
                 let field = Field::renaming(split(&p).1, self.entries[self.list.at].folder);
                 self.ask = Some(Ask::Rename(field, p));
@@ -436,6 +470,9 @@ impl<O: Os> Files<O> {
             self.ask = Some(Ask::Run(path, false));
             return;
         }
+        if let Some(app) = self.with().first().filter(|_| kind == Kind::Other) {
+            return self.open_with(&path, app);
+        }
         if kind == Kind::Other && self.os.read_at(&path, 0, PREVIEW).is_some_and(|b| kinds::is_text(&b)) {
             kind = Kind::Text;
         }
@@ -449,6 +486,15 @@ impl<O: Os> Files<O> {
             self.say(format!("{name}: opened in {opener}"));
         } else {
             self.fail(format!("{opener} could not start"));
+        }
+    }
+
+    /// Opens a file with an installed application.
+    fn open_with(&mut self, path: &str, app: &App) {
+        if self.os.launch(&kinds::program_path("flat"), &format!("open {} {path}", app.entry)) {
+            self.say(format!("{}: opened in {}", split(path).1, app.name));
+        } else {
+            self.fail(format!("{} could not start", app.name));
         }
     }
 
@@ -518,6 +564,7 @@ impl<O: Os> Files<O> {
                 let done = self.os.rename(&path, &join(folder, &f.text));
                 self.changed(done, &f.text, format!("{old} is now {}", f.text));
             }
+            Some(Ask::With(path, apps, i)) => self.open_with(&path, &apps[i]),
             Some(Ask::Delete(path, ..)) => self.job = Some(Job::delete(&path)),
             Some(Ask::Run(path, _)) => {
                 let name = String::from(split(&path).1);
@@ -533,8 +580,9 @@ impl<O: Os> Files<O> {
 
     fn ask_key(&mut self, k: u32) {
         match (&mut self.ask, k) {
-            (_, key::ESCAPE) => self.act(Act::No),
-            (Some(Ask::NewFolder(_) | Ask::Rename(..)), key::ENTER) => self.act(Act::Yes),
+            (_, key::ESCAPE) => self.ask = None,
+            (Some(Ask::NewFolder(_) | Ask::Rename(..) | Ask::With(..)), key::ENTER) => self.act(Act::Yes),
+            (Some(Ask::With(..)), key::LEFT | key::RIGHT | key::TAB) => self.act(Act::No),
             (Some(Ask::NewFolder(f) | Ask::Rename(f, _)), _) => {
                 f.key(k);
             }
@@ -553,6 +601,7 @@ impl<O: Os> Files<O> {
         const COPY: u32 = key::ctrl('c');
         const CUT: u32 = key::ctrl('x');
         const PASTE: u32 = key::ctrl('v');
+        const WITH: u32 = key::ctrl('o');
         if self.list.key(k, self.entries.len(), self.list_area()) {
             return;
         }
@@ -565,6 +614,7 @@ impl<O: Os> Files<O> {
             COPY => self.act(Act::Copy),
             CUT => self.act(Act::Cut),
             PASTE => self.act(Act::Paste),
+            WITH => self.act(Act::OpenWith),
             _ => {
                 if let Some(c) = char::from_u32(k).filter(|c| !c.is_control()) {
                     self.find(c);
@@ -589,7 +639,7 @@ impl<O: Os> Files<O> {
     fn click(&mut self, x: i32, y: i32) {
         if let Some((_, a, _, look)) = self.buttons().into_iter().find(|(r, ..)| r.contains(x, y)) {
             if look != Button::Off {
-                if a != Act::Yes {
+                if a != Act::Yes && a != Act::No {
                     self.ask = None;
                 }
                 self.act(a);
@@ -660,6 +710,7 @@ impl<O: Os> Files<O> {
             Some(Ask::Delete(p, true, _)) => format!("delete the folder {} and all that is in it?", split(p).1),
             Some(Ask::Delete(p, false, _)) => format!("delete {}? it does not come back", split(p).1),
             Some(Ask::Run(p, _)) => format!("run the program {}?", split(p).1),
+            Some(Ask::With(p, apps, i)) => format!("open {} with {}?", split(p).1, apps[*i].name),
             None => String::new(),
         }
     }
@@ -815,6 +866,39 @@ mod tests {
         open(&mut f, "pic.png");
         assert!(f.message.1 && f.message.0.starts_with("view "));
         assert_eq!(f.os.started.len(), 4);
+    }
+
+    #[test]
+    fn installed_applications_open_what_they_say() {
+        let mut f = files();
+        for (path, text) in [
+            ("/jiro/menu/a.Pdf", "menu 1\napp a.Pdf\nname Papers\nrun flat open a.Pdf\nopens application/pdf image/png\n"),
+            ("/jiro/menu/b.Draw", "menu 1\nname Draw\nopens image/png\n"),
+            ("/jiro/menu/c.Game", "menu 1\nname Game\n"),
+            ("/jiro/home/my paper.pdf", "text, by chance"),
+        ] {
+            f.os.append(path, text.as_bytes()).unwrap();
+        }
+        f.os.make_folder("/jiro/menu").unwrap();
+        f.os.now += 3000;
+        f.tick();
+        let flat = |a: &str| (kinds::program_path("flat"), String::from(a));
+        open(&mut f, "my paper.pdf");
+        assert_eq!(f.os.started, [flat("open a.Pdf /jiro/home/my paper.pdf")]);
+        // One jiro opens itself: asked for, and with the second one.
+        f.choose("pic.png");
+        press(&mut f, Act::OpenWith);
+        assert_eq!(f.strip_text(), "open pic.png with Papers?");
+        press(&mut f, Act::No);
+        assert_eq!(f.strip_text(), "open pic.png with Draw?");
+        keys(&mut f, &[key::TAB, key::TAB, key::ENTER]);
+        assert_eq!(f.os.started[1], flat("open b.Draw /jiro/home/pic.png"));
+        keys(&mut f, &[key::ctrl('o'), key::ESCAPE]);
+        assert!(f.ask.is_none() && f.os.started.len() == 2);
+        f.choose("song.wav");
+        assert!(!f.buttons().iter().any(|b| b.1 == Act::OpenWith));
+        keys(&mut f, &[key::ctrl('o')]);
+        assert!(f.ask.is_none() && f.message.1);
     }
 
     #[test]

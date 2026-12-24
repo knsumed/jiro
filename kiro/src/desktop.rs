@@ -93,9 +93,30 @@ pub const APP_MAX_H: i32 = 720;
 pub struct LateFront {
     used: [u32; 8],
     next: usize,
+    /// What the user started from the desktop last (0: none), if they did
+    /// nothing else since: they wait for it, however long it takes.
+    launched: u32,
 }
 
 impl LateFront {
+    pub fn launched(&mut self, group: u32) {
+        self.launched = group;
+    }
+
+    /// The user typed or clicked: a window must not take what comes next.
+    pub fn busy(&mut self) {
+        self.launched = 0;
+    }
+
+    /// May a window of `group` come in front, as what the user started last?
+    pub fn awaited(&mut self, group: u32) -> bool {
+        let yes = group != 0 && group == self.launched;
+        if yes {
+            self.launched = 0;
+        }
+        yes
+    }
+
     /// May a window of the foreground program `group` come in front now
     /// (`jyu_focused`: jyu's window has the focus)? Counts the turn.
     pub fn allow(&mut self, group: u32, jyu_focused: bool) -> bool {

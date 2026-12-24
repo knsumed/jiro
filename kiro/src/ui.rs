@@ -337,6 +337,13 @@ fn type_for_jsh(ui: &mut Ui, s: &str) {
     sched::wake_key();
 }
 
+/// The user started task `id` from the desktop, or from a program's window.
+pub fn launched(id: u32) {
+    if let Some(ui) = ui() {
+        ui.late_front.launched(id);
+    }
+}
+
 /// jsh started the program at `path` in the background, as task `id`.
 pub fn started(id: u32, path: &str) {
     if let (Some(ui), JIFOX) = (ui(), path) {
@@ -387,6 +394,10 @@ pub fn poll() {
             }
             continue;
         }
+        if p.left && !ui.button {
+            ui.late_front.busy();
+        }
+        ui.button = p.left;
         let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, p.right, now);
         act(ui, action);
         if p.dz != 0 {
@@ -866,7 +877,8 @@ fn pixels_for(w: i32, h: i32) -> Option<(u64, u64)> {
 /// Does a new window of `task` come in front? Yes for a program just
 /// started; another window of the program with the keys (a dialog); and
 /// once, while jyu has the focus, for the one jsh waits for, or Firefox:
-/// Wine's windows and its come long after they start.
+/// Wine's windows and its come long after they start. And what the user
+/// started from the desktop, if they wait for it.
 ///
 /// Never one of a program kept apart over the question it asked.
 fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
@@ -881,6 +893,7 @@ fn comes_in_front(ui: &mut Ui, task: u32) -> bool {
     let waited = sched::jsh_foreground_group(task).or(sched::group_of(task).filter(|&g| g == ui.browser));
     sched::started_by_jsh_within(task, FOCUS_MS)
         || (with.is_some() && with == sched::group_of(task))
+        || sched::group_of(task).is_some_and(|g| ui.late_front.awaited(g))
         || waited.is_some_and(|g| ui.late_front.allow(g, jyu_focused))
 }
 
@@ -1233,6 +1246,7 @@ pub fn key(k: Key) -> bool {
     if ui.text {
         return false;
     }
+    ui.late_front.busy();
     look_front(ui);
     let focused = ui.desktop.focused();
     if focused.is_some() && focused == ui.jyu {

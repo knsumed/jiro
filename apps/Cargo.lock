@@ -71,6 +71,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "store"
+version = "0.1.0"
+dependencies = [
+ "flat",
+ "jrt",
+ "jui",
+ "kiro",
+]
+
+[[package]]
 name = "tabi"
 version = "0.1.0"
 

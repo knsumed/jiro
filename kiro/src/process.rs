@@ -554,6 +554,7 @@ pub fn launch(path: &str, args: &str) -> Option<u32> {
     }
     let id = sched::launch(&program, &home).ok()?;
     kiro::launchers::started(path, args, id);
+    ui::launched(id);
     Some(id)
 }
 

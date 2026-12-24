@@ -29,7 +29,7 @@ printf '[Application]\nname=org.jiro.Greedy\nruntime=org.jiro.Platform/x86_64/25
 printf '#!/bin/sh\necho hello from a flatpak\n' > Hello/files/bin/hello
 chmod +x Hello/files/bin/hello
 ln -s hello Hello/files/bin/hi
-musl-gcc -static -Os -s -Wall -o Hello/files/bin/window "$source/window.c"
+musl-gcc -static-pie -Os -s -Wall -o Hello/files/bin/window "$source/window.c"
 cp Hello/files/bin/window Greedy/files/bin/greedy
 seq 1 2000 > Hello/files/share/one
 cp Hello/files/share/one Hello/files/share/two
@@ -62,7 +62,7 @@ desktop() {
 }
 desktop org.jiro.Hello Hello 'Name[fr]=Bonjour
 Exec=/usr/bin/flatpak run --branch=stable --arch=x86_64 --command=window --file-forwarding org.jiro.Hello --menu "two words" @@ %f @@
-MimeType=text/plain;application/x-jiro-hello;'
+MimeType=text/plain;application/pdf;'
 desktop org.jiro.Hello.quick 'Hello, quickly' 'Exec=/usr/bin/flatpak run --command=window org.jiro.Hello quick'
 desktop org.jiro.Hello.hidden 'Not listed' 'NoDisplay=true
 Exec=/usr/bin/flatpak run --command=window org.jiro.Hello hidden'

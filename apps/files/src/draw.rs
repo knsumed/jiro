@@ -235,7 +235,7 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     c.fill(Rect::new(area.x, area.y, 1, area.h), look::DARK_LINE);
     let x = area.x + 16;
     let w = area.w - 32;
-    c.set_clip(Rect::new(area.x, area.y, area.w, area.h - 116));
+    c.set_clip(Rect::new(area.x, area.y, area.w, area.h - 148));
     c.text(x, area.y + 15, ">details", look::GREY, 1, false);
     let mut y = area.y + 41;
     if let Some(e) = f.chosen() {
