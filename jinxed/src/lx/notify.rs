@@ -4,7 +4,7 @@
 use core::ptr::null_mut;
 
 use jinxed::fs;
-use jinxed::linux::abi::{Target, EAGAIN, EFAULT, EINVAL, EMFILE, ENOENT, ENOTDIR, EBADF};
+use jinxed::linux::abi::{Target, PADS, EAGAIN, EFAULT, EINVAL, EMFILE, ENOENT, ENOTDIR, EBADF};
 use jinxed::linux::fds::Fd;
 use jinxed::linux::notify::{Did, Table, DONT_FOLLOW, LISTS, ONLYDIR};
 use jinxed::linux::opens::is_gone;
@@ -75,7 +75,12 @@ pub fn add(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     let at = jinxed::linux::abi::AT_FDCWD;
     let what = if mask & DONT_FOLLOW != 0 { target_link(s, lx, at, a[1])? } else { target(s, lx, at, a[1])? };
     // Nothing happens to a device.
-    let Target::Arcane(p) = what else { return Err(-ENOENT) };
+    let p = match what {
+        Target::Arcane(p) => p,
+        // Gamepads come and go there (`pad::plugged`).
+        Target::Made(p) if p.as_str() == "/dev/input" => fs::Path::from_str(PADS).ok_or(-ENOENT)?,
+        _ => return Err(-ENOENT),
+    };
     let folder = process::files().info(p.as_str()).map_err(errno)?.kind == jfs::Kind::Folder;
     if mask & ONLYDIR != 0 && !folder {
         return Err(-ENOTDIR);

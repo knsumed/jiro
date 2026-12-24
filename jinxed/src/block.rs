@@ -14,8 +14,8 @@ use jinxed::storage::{wide, SECTOR};
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
 use crate::nvme::Nvme;
+use crate::usbdisk::UsbDisk;
 use crate::{scsi, sdhci, virtio_disk};
-use crate::xhci::UsbDisk;
 
 #[derive(Clone, Copy)]
 pub enum Blk {
@@ -304,7 +304,7 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
         for d in sdhci::disks() {
             add(Blk::Sd(d));
         }
-        for d in crate::xhci::disks() {
+        for d in crate::usbdisk::disks() {
             add(Blk::Usb(d));
         }
         for b in f.disks[..f.n].iter().flatten() {

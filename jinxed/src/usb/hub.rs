@@ -141,6 +141,7 @@ pub fn hub_info(d: &[u8]) -> Option<HubInfo> {
 }
 
 // Hub class requests (USB 2.0, 11.24).
+pub const PORT_ENABLE: u16 = 1;
 pub const PORT_RESET: u16 = 4;
 pub const PORT_POWER: u16 = 8;
 pub const C_PORT_CONNECTION: u16 = 16;

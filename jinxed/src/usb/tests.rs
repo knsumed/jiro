@@ -318,3 +318,66 @@ mod hub_hotplug {
         assert_eq!(hub_acks(0x1F).count(), 5);
     }
 }
+
+/// A disk for `msc::transact`: what each bulk transfer comes to, in turn.
+struct Script(Vec<Result<u32, msc::Fault>>, Vec<&'static str>);
+
+impl msc::Transport for Script {
+    fn bulk(&mut self, part: msc::Part, into: bool, _: u32) -> Result<u32, msc::Fault> {
+        self.1.push(match (part, into) {
+            (msc::Part::Command, false) => "cbw",
+            (msc::Part::Data, true) => "in",
+            (msc::Part::Data, false) => "out",
+            (msc::Part::Status, true) => "csw",
+            _ => "?",
+        });
+        self.0.remove(0)
+    }
+
+    fn unstall(&mut self, into: bool) -> bool {
+        self.1.push(if into { "clear in" } else { "clear out" });
+        true
+    }
+}
+
+#[test]
+fn commands_of_a_disk() {
+    use msc::{Fault, Status};
+    let run = |script: &[Result<u32, Fault>], into, len, says: Status| {
+        let mut t = Script(script.to_vec(), vec![]);
+        (msc::transact(&mut t, into, len, |_| says), t.1.join(" "))
+    };
+    let (stall, lost) = (Err(Fault::Stall), Err(Fault::Lost));
+    assert_eq!(run(&[Ok(31), Ok(512), Ok(13)], true, 512, Status::Passed), (Status::Passed, "cbw in csw".into()));
+    assert_eq!(run(&[Ok(31), Ok(13)], false, 0, Status::Failed), (Status::Failed, "cbw csw".into()));
+    assert_eq!(run(&[Ok(31), Ok(100), Ok(13)], true, 512, Status::Passed).0, Status::Failed, "short");
+    assert_eq!(run(&[Ok(31), stall, Ok(13)], false, 512, Status::Passed), (Status::Failed, "cbw out clear out csw".into()));
+    assert_eq!(run(&[Ok(31), stall, stall, Ok(13)], true, 512, Status::Lost), (Status::Lost, "cbw in clear in csw clear in csw".into()));
+    assert_eq!(run(&[Ok(31), Ok(512), stall, stall], true, 512, Status::Passed).0, Status::Lost, "twice");
+    assert_eq!(run(&[Ok(31), lost], true, 512, Status::Passed), (Status::Lost, "cbw in".into()));
+    assert_eq!(run(&[stall], true, 512, Status::Passed).0, Status::Lost);
+    assert_eq!(run(&[Ok(31), Ok(512), Ok(12)], true, 512, Status::Passed).0, Status::Lost, "a short status");
+}
+
+#[test]
+fn a_hub_forgets_a_split() {
+    let p = pipe::Pipe { addr: 5, endpoint: 0, into: false, speed: hub::FULL, mps: 64, tt: (2, 3) };
+    assert_eq!(p.forget().collect::<Vec<_>>(), [0x0000_0001_0050_0823, 0x0000_0001_8050_0823], "both ways");
+    let p = pipe::Pipe { endpoint: 2, into: true, ..p };
+    assert_eq!(p.forget().collect::<Vec<_>>(), [0x0000_0001_9052_0823]);
+}
+
+#[test]
+fn bulk_in_parts() {
+    let bufs: Vec<u64> = (1..=16).map(|i| i * 0x10000).collect();
+    let parts = |len, most| pipe::parts(&bufs, len, most).map(|(b, n)| (b[0], b.len(), n)).collect::<Vec<_>>();
+    let most = |mps| uhci::most(&pipe::Pipe { addr: 1, endpoint: 1, into: true, speed: hub::FULL, mps, tt: (0, 0) });
+    assert_eq!(parts(36, most(32)), [(0x10000, 1, 36)], "an INQUIRY, and nothing empty after it");
+    assert_eq!(parts(32768, most(32)), [(0x10000, 8, 32768)]);
+    assert_eq!(parts(32769, most(32)), [(0x10000, 8, 32768), (0x90000, 1, 1)]);
+    assert_eq!(parts(65536, most(8)).len(), 8);
+    assert_eq!(parts(65536, most(64)), [(0x10000, 16, 65536)]);
+    assert_eq!(parts(u32::MAX, pipe::MAX), [(0x10000, 16, 65536)], "no more than there are pages");
+    assert_eq!(parts(0, pipe::MAX), []);
+    assert_eq!(parts(5000, 0), [(0x10000, 1, 4096), (0x20000, 1, 904)]);
+}

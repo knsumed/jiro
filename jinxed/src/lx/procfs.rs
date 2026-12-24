@@ -238,6 +238,15 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
                 }
             }
         }
+        More::Pads => {
+            let shown = view.is_none_or(|v| v.pads());
+            for n in (from as u8..10).filter(|n| shown && super::pad::there(*n)) {
+                let name = [b'e', b'v', b'e', b'n', b't', b'0' + n];
+                if !add(core::str::from_utf8(&name).unwrap_or(""), Kind::Char, MORE + n as u64) {
+                    break;
+                }
+            }
+        }
         More::Shm => {
             for (i, name) in shm::list(view).filter(|(i, _)| *i as u64 >= from) {
                 if !add(name, Kind::File, MORE + i as u64) {
@@ -292,6 +301,7 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
         Fd::Full => write!(w, "/dev/full"),
         Fd::Pcm { id, .. } => write!(w, "/dev/snd/pcmC0D0{}", if snd::what(id) == Snd::Record { "c" } else { "p" }),
         Fd::Ctl { .. } => write!(w, "/dev/snd/controlC0"),
+        Fd::Input { id, .. } => write!(w, "/dev/input/event{id}"),
         Fd::File { open } | Fd::Dir { open } => {
             file(w, view, opens::get(open).path.as_str());
             Ok(())

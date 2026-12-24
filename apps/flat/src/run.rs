@@ -190,6 +190,10 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     if has(sockets, "pulseaudio") || has(context("devices"), "all") {
         line(&["sound"]);
     }
+    if has(context("devices"), "all") || has(context("devices"), "input") {
+        // Gamepads.
+        line(&["see", "/dev/input", "/arcane/linux/dev/input"]);
+    }
     line(&["bus"]);
     if has(sockets, "wayland") {
         line(&["see", "/run/user/1000/wayland-0", "/arcane/run/wayland-0"]);

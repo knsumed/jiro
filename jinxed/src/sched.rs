@@ -490,7 +490,7 @@ pub fn on_tick(from_program: bool) {
     cputime::tick(now_ms());
     crate::sound::tick();
     crate::serial::drain();
-    crate::xhci::tick(now_ms());
+    crate::input::tick(now_ms());
     crate::netdev::poll();
     table().tick(now_ms());
     crate::lx::signal::tick(now_ms());

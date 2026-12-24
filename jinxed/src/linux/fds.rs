@@ -51,6 +51,9 @@ pub enum Fd {
     /// The process with this id (`pidfd_open`), for as long as one likes:
     /// ids are never used again.
     Pid { id: u32, nonblock: bool },
+    /// Gamepad `id`, whose first `seen` events were read; told in the time
+    /// since boot if `mono`.
+    Input { id: u8, gen: u16, seen: u32, nonblock: bool, mono: bool },
 }
 
 impl Fd {

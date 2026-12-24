@@ -335,6 +335,8 @@ pub enum Target {
     Full,
     Tty,
     Snd(Snd),
+    /// Gamepad N.
+    Pad(u8),
     /// A path in /proc, /sys or /dev, which jinxed makes up (`procfs`).
     Made(Path),
     /// What a link in a `/proc/PID/fd` leads to: an open file.
@@ -348,6 +350,9 @@ pub enum Snd {
     Play,
     Record,
 }
+
+/// The folder gamepads are in (`/dev/input`), as `event0` and up.
+pub const PADS: &str = "/arcane/linux/dev/input";
 
 /// Where the Linux tree is: a Linux path outside /arcane names a thing in
 /// here (`/usr/lib/x.so` is `/arcane/linux/usr/lib/x.so`).
@@ -376,7 +381,10 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/snd/controlC0" => Some(Target::Snd(Snd::Control)),
         "/dev/snd/pcmC0D0p" => Some(Target::Snd(Snd::Play)),
         "/dev/snd/pcmC0D0c" => Some(Target::Snd(Snd::Record)),
-        _ => Path::from_str(p).map(Target::Made),
+        _ => match p.strip_prefix("/dev/input/event").map(str::as_bytes) {
+            Some([n @ b'0'..=b'9']) => Some(Target::Pad(n - b'0')),
+            _ => Path::from_str(p).map(Target::Made),
+        },
     }
 }
 

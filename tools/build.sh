@@ -32,7 +32,7 @@ tools/build-apps.sh build/root/arcane/system/programs
 # (MIT), also its loader: Linux programs linked against musl find it as
 # /lib/ld-musl-x86_64.so.1.
 lr=build/root/arcane/linux
-mkdir -p $lr/lib $lr/usr/lib $lr/usr/share/licences $lr/tmp $lr/etc
+mkdir -p $lr/lib $lr/usr/lib $lr/usr/share/licences $lr/tmp $lr/etc $lr/dev/input
 cp /usr/lib/x86_64-linux-musl/libc.so $lr/lib/ld-musl-x86_64.so.1
 cp /usr/share/doc/musl/copyright $lr/usr/share/licences/musl.txt
 # Who the user is, for programs that look it up (getpwuid, getgrouplist:
@@ -40,6 +40,9 @@ cp /usr/share/doc/musl/copyright $lr/usr/share/licences/musl.txt
 # program the user and group 1000.
 printf 'root:x:0:0:root:/root:/sbin/nologin\narcane:x:1000:1000:arcane:/arcane/home:/bin/sh\n' > $lr/etc/passwd
 printf 'root:x:0:\narcane:x:1000:\n' > $lr/etc/group
+# As in a container (systemd's CONTAINER_INTERFACE): there is no udev here,
+# so SDL looks for gamepads in /dev/input itself.
+mkdir -p $lr/run/host && echo arcane > $lr/run/host/container-manager
 # Wayland: libwayland-client and two of weston's programs, from the Alpine
 # packages pinned in tools/wayland.lock (fetched by tools/update-wayland.sh;
 # without network the disk goes without them).

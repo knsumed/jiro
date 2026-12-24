@@ -389,8 +389,8 @@ fn an_application_is_started_apart() {
         h.write(&at, format!("{base}\n[Context]\n{context}\n\n[Environment]\nLANG=fr\n").as_bytes());
         run::plan(&mut h, "org.jiro.Hello", &["a.txt"], &full)
     };
-    let plan = with("shared=network;ipc;\nsockets=x11;wayland;\nfilesystems=xdg-documents;xdg-download:ro;xdg-run/x;/etc;xdg-documents/../..;").unwrap();
-    for l in ["net", "see\t/run/user/1000/wayland-0\t/arcane/run/wayland-0", "open\t/arcane/home/documents\t/arcane/home/documents", "see\t/arcane/home/downloads\t/arcane/home/downloads", "env\tLANG=fr"] {
+    let plan = with("shared=network;ipc;\nsockets=x11;wayland;\ndevices=dri;input;\nfilesystems=xdg-documents;xdg-download:ro;xdg-run/x;/etc;xdg-documents/../..;").unwrap();
+    for l in ["net", "see\t/dev/input\t/arcane/linux/dev/input", "see\t/run/user/1000/wayland-0\t/arcane/run/wayland-0", "open\t/arcane/home/documents\t/arcane/home/documents", "see\t/arcane/home/downloads\t/arcane/home/downloads", "env\tLANG=fr"] {
         assert!(has(&plan, l), "{l}");
     }
     assert!(!has(&plan, "sound") && has(&with("sockets=wayland;pulseaudio;").unwrap(), "sound"));
@@ -398,7 +398,7 @@ fn an_application_is_started_apart() {
     assert_eq!(plan.lines().filter(|l| l.starts_with("open\t")).count(), 1);
     assert_eq!(plan.matches("env\tLANG=").count(), 1);
     // Its folder already has the file named.
-    assert!(!with("filesystems=home;").unwrap().contains("file\t"));
+    assert!(!with("filesystems=home;\ndevices=dri;").unwrap().contains("file\t"));
     assert!(with("sockets=x11;").unwrap_err().contains("X11"));
     assert!(run::plan(&mut h, "org.jiro.None", &[], &full).is_err());
 }

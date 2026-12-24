@@ -26,6 +26,7 @@ pub mod misc;
 mod netconf;
 pub mod notify;
 pub mod opens;
+pub mod pad;
 mod pipe;
 mod proc;
 mod procfs;

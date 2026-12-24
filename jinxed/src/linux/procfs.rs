@@ -113,6 +113,8 @@ pub enum More {
     Nets,
     Disks,
     Shm,
+    /// Gamepads: `event0` and up.
+    Pads,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,6 +360,7 @@ const DISK: &[Entry] = &[
 const DEV: &[Entry] = &[
     ("fd", What::Link(Link::To("/proc/self/fd"))),
     ("full", What::Device),
+    ("input", What::Dir(&[], More::Pads)),
     ("null", What::Device),
     ("random", What::Device),
     ("shm", What::Dir(&[], More::Shm)),
@@ -416,6 +419,10 @@ pub fn find(path: &str) -> Option<Node<'_>> {
                 More::Fds | More::FdInfos => {
                     node.fd = number(part).filter(|n| (*n as usize) < MAX_FDS)?;
                     if more == More::Fds { What::Link(Link::Fd) } else { What::File(File::FdInfo) }
+                }
+                More::Pads => {
+                    node.fd = part.strip_prefix("event").and_then(number).filter(|n| *n < 10)?;
+                    What::Device
                 }
                 More::Nets | More::Disks | More::Shm => {
                     node.name = part;

@@ -131,6 +131,10 @@ send() {
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
+      # usb:NAME=HEX: device NAME of tests/usb/devices.py sends this;
+      # qmp:EVENT: tests/usb/qmp.py's
+      usb:*) echo "${k#usb:}" >> build/usbdev/say; sleep 0.15 ;;
+      qmp:*) python3 tests/usb/qmp.py build/qmp.sock "${k#qmp:}" >&2 ;;
       *) echo "sendkey $k"; sleep 0.15 ;;
     esac
   done
@@ -3042,6 +3046,231 @@ for i in 1 2 3 4 5 6; do many+=" -drive if=none,id=m$i,driver=null-co,size=64M,r
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$many" boot build/arcane.img install-many tab right tab right right ret pause1 \
   down down down down down pause1 shot:install-many
 for i in 0 5; do serial_has install-many "installer: scsi$i, 64 MiB"; done
+
+# old_usb NAME DEVICES...: arcane on an older USB controller, whose bus is u.0,
+# with DEVICES, and a keyboard on its first port. It types, the mouse opens the menu, the keyboard is taken
+# out and another types; then a FAT32 stick is plugged into port STICK, read
+# and written (a big file too), and taken out.
+old_usb() {
+  local name=$1 kbd=${KBD:-usb-kbd}; shift
+  python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse "build/$name.img"
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_TIMEOUT=200 BOOT_EXTRA="-machine pc,i8042=off $* -device $kbd,bus=u.0,port=1,id=k1 \
+    -drive if=none,id=stick,format=raw,file=build/$name.img" \
+    boot build/arcane.img "$name" $(keys "ls") $(mouse 40,780 click "shot:$name-menu") esc pause1 \
+    mon:device_del:k1 pause2 "mon:device_add:$kbd,bus=u.0,port=1,id=k2" pause2 $(keys "cat notes.txt") \
+    "mon:device_add:usb-storage,bus=u.0,port=${STICK:-2.1},drive=stick,id=s1" pause4 $(keys "cat /arcane/usb/usb0/hello.txt" \
+    "cp /arcane/system/programs/tabi.jx /arcane/usb/usb0" "cp /arcane/usb/usb0/tabi.jx back.jx" "ls") pause8 mon:device_del:s1 pause2 $(keys "ls /arcane/usb")
+  serial_has "$name" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+  serial_has "$name" "arcane is written from scratch: no Linux, Unix or BSD inside."
+  serial_has "$name" "hello from a FAT stick"
+  serial_has "$name" "back.jx"
+  pixel "$name-menu" 200 319 161020
+  if ! command -v mtype >/dev/null 2>&1; then echo "SKIP [$name] the stick is not read again: no mtools"
+  elif MTOOLS_SKIP_CHECK=1 mtype -i "build/$name.img" ::tabi.jx | cmp -s - build/root/arcane/system/programs/tabi.jx; then echo "PASS [$name] a big file is whole on the stick"
+  else echo "FAIL [$name] the big file is not whole on the stick"; ok=0; fi
+  if grep -q "jinxed panic" "build/$name.serial"; then echo "FAIL [$name] unexpected panic"; ok=0; fi
+  rm -f "build/$name.img"
+}
+
+# usb-uhci: a UHCI controller (Intel's and VIA's USB 1), nothing else.
+old_usb usb-uhci -device piix3-usb-uhci,id=u -device usb-hub,bus=u.0,port=2 -device usb-mouse,bus=u.0,port=2.3
+serial_has usb-uhci "usb: UHCI, 2 ports, 1 keyboards, 1 mice, 1 hubs"
+serial_has usb-uhci "usb: UHCI port 1 unplugged"
+serial_has usb-uhci "usb: UHCI port 1: 1 keyboards, 0 mice, 0 hubs"
+serial_has usb-uhci "usb: UHCI port 2.1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
+serial_has usb-uhci "usb: UHCI port 2.1 unplugged"
+
+# usb-ohci: an OHCI one (the other makers').
+old_usb usb-ohci -device pci-ohci,id=u -device usb-hub,bus=u.0,port=2 -device usb-mouse,bus=u.0,port=2.3
+serial_has usb-ohci "usb: OHCI, 3 ports, 1 keyboards, 1 mice, 1 hubs"
+serial_has usb-ohci "usb: OHCI port 2.1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
+serial_has usb-ohci "usb: OHCI port 2.1 unplugged"
+
+# usb-ehci: an EHCI one alone, with high-speed devices in its own ports.
+STICK=3 old_usb usb-ehci -device usb-ehci,id=u -device usb-mouse,bus=u.0,port=2
+serial_has usb-ehci "usb: EHCI, 6 ports, 1 keyboards, 1 mice, 0 hubs"
+serial_has usb-ehci "usb: EHCI port 1 unplugged"
+serial_has usb-ehci "usb: EHCI port 3: 0 keyboards, 0 mice, 0 hubs, 1 disks"
+
+# usb-ich9: an EHCI controller with its UHCI companions, as in PCs from 2003
+# to 2010: the full-speed keyboard and hub are left to the companions, at
+# boot and after; the stick is the EHCI one's.
+KBD=usb-kbd,usb_version=1 STICK=3 old_usb usb-ich9 -device ich9-usb-ehci1,id=u,multifunction=on,addr=0x1d.7 \
+  -device ich9-usb-uhci1,masterbus=u.0,firstport=0,multifunction=on,addr=0x1d.0 -device ich9-usb-uhci2,masterbus=u.0,firstport=2,addr=0x1d.1 \
+  -device ich9-usb-uhci3,masterbus=u.0,firstport=4,addr=0x1d.2 -device usb-hub,bus=u.0,port=2 -device usb-mouse,bus=u.0,port=2.3
+serial_has usb-ich9 "usb: EHCI, 6 ports, 0 keyboards, 0 mice, 0 hubs"
+serial_has usb-ich9 "usb: UHCI, 2 ports, 1 keyboards, 1 mice, 1 hubs"
+serial_has usb-ich9 "usb: UHCI port 1: 1 keyboards, 0 mice, 0 hubs"
+serial_has usb-ich9 "usb: EHCI port 3: 0 keyboards, 0 mice, 0 hubs, 1 disks"
+
+# usb_devices NAME...: starts tests/usb/devices.py with them; usb_redir NAME:
+# QEMU's option for each, on "bus=...,port=..." given after.
+usb_devices() {
+  python3 tests/usb/devices.py build/usbdev "$@" &
+  usb_pid=$!
+  for _ in $(seq 50); do [ -e "build/usbdev/${*: -1}.sock" ] && break; sleep 0.1; done
+  sleep 0.2
+}
+usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-device usb-redir,chardev=c-$1,id=$1,$2}"; }
+
+# The socket tests/usb/qmp.py talks to.
+qmp() { echo "-qmp unix:build/qmp.sock,server=on,wait=off"; }
+
+# usb-refused: devices arcane has no use for, before a keyboard, on each of
+# the older controllers and on a hub: they must not answer in its place.
+# Then a keyboard that does not take its lights is told of them once; one
+# that says nothing costs little, and less and less often; and the PS/2
+# keyboard's lights are set at the start, whatever the firmware left.
+mkdir -p build/mtp
+# shellcheck disable=SC2046
+BOOT_EXTRA="-machine pc,i8042=off \
+  -device piix3-usb-uhci,id=u -device usb-ccid,bus=u.0,port=1 -device usb-hub,bus=u.0,port=2 \
+  -device usb-ccid,bus=u.0,port=2.1 -device usb-kbd,bus=u.0,port=2.2 \
+  -device pci-ohci,id=o -device usb-ccid,bus=o.0,port=1 -device usb-kbd,bus=o.0,port=2 \
+  -device usb-ehci,id=e -device usb-mtp,rootdir=$PWD/build/mtp,bus=e.0,port=1 -device usb-kbd,bus=e.0,port=2" \
+  boot build/arcane.img usb-refused $(keys "echo it types")
+for line in "usb: UHCI, 2 ports, 1 keyboards, 0 mice, 1 hubs" "usb: OHCI, 3 ports, 1 keyboards" "usb: EHCI, 6 ports, 1 keyboards" "jsh> echo it types"; do
+  serial_has usb-refused "$line"
+done
+rm -rf build/mtp build/ps2.trace
+usb_devices deaf mute
+again="usb:mute=gone pause0.5 usb:mute=back pause0.5"
+# shellcheck disable=SC2046,SC2086
+BOOT_WAIT=0 BOOT_EXTRA="-trace pckbd_kbd_write_data -D build/ps2.trace -device piix3-usb-uhci,id=u $(usb_redir deaf bus=u.0,port=2) $(usb_redir mute)" \
+  boot build/arcane.img usb-mute caps_lock pause1 caps_lock pause1 caps_lock pause1 caps_lock pause1 $(keys "echo it types") \
+  mon:device_add:usb-redir,chardev=c-mute,bus=u.0,port=1,id=m until:port:1:: pause1 $again pause0.5 $again pause0.5 $again
+kill "$usb_pid"
+serial_has usb-mute "usb: UHCI, 2 ports, 1 keyboards"
+serial_has usb-mute "jsh> echo it types"
+# count NAME OP GOT WANT WHAT: a number compared as `[` does
+count() { if [ "$3" "$2" "$4" ]; then echo "PASS [$1] $5: $3"; else echo "FAIL [$1] $5: $3, not $2 $4"; ok=0; fi; }
+count usb-mute -eq "$(grep -c "21 09" build/usbdev/deaf.log)" 1 "times the deaf keyboard was told of its lights"
+count usb-mute -eq "$(grep -c "UHCI port 1: 1 keyboards" build/usb-mute.serial)" 3 "tries of the mute one before it waits"
+if grep -m1 -A1 "data 0xed" build/ps2.trace | grep -q "data 0x00"; then echo "PASS [usb-mute] the PS/2 lights are set at the start"
+else echo "FAIL [usb-mute] the PS/2 lights are left as they were"; ok=0; fi
+if grep -q "jinxed panic" build/usb-refused.serial build/usb-mute.serial; then echo "FAIL [usb-refused] unexpected panic"; ok=0; fi
+
+# usb-pads: gamepads, which Linux programs read in /dev/input (tests/usb/pad.c):
+# a wired Xbox 360 one on xHCI; then, for an i386 program that waits for one
+# to come, a HID one on a UHCI controller, taken out at the end.
+rm -rf build/pad-root && cp -r build/root build/pad-root
+headers="-idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu"
+# shellcheck disable=SC2086
+musl-gcc -static-pie -O2 -Wall $headers -o build/pad-root/arcane/home/pad tests/usb/pad.c
+second=pad32
+gcc -m32 -static-pie -O2 -Wall -o build/pad-root/arcane/home/pad32 tests/usb/pad.c 2>/dev/null || { echo "SKIP [usb-pads] no i386 program: no gcc -m32"; second=pad; }
+rm -f build/pad-disk.img
+jfs/target/release/mkjfs build/pad-disk.img build/pad-root >/dev/null
+usb_devices xbox pad
+zero=0000000000000000
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_DISK=build/pad-disk.img BOOT_EXTRA="-device qemu-xhci,id=x -device piix3-usb-uhci,id=u $(usb_redir xbox bus=x.0,port=1) $(usb_redir pad)" \
+  boot build/arcane.img usb-pads $(keys "run pad") pause2 usb:xbox=001400100000$zero$zero usb:xbox=00140000ff00ff7f0080ff7f$zero \
+  usb:xbox=001401000000$zero$zero usb:xbox=001410000000$zero$zero pause1 mon:device_del:xbox pause2 \
+  $(keys "ls /arcane/linux/dev/input" "run $second") pause2 mon:device_add:usb-redir,chardev=c-pad,bus=u.0,port=1,id=hp pause3 \
+  usb:pad=01ff8080800200 usb:pad=01008080801800 usb:pad=01008080800801 pause1 usb:pad=gone pause2 $(keys "echo still here")
+kill "$usb_pid"
+for line in "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 1 gamepads" "pad: event0 is 'Controller' (1), 045e:028e, 11 buttons, 8 axes" \
+  "pad: x 0 in -32768..32767" "pad: button 130 = 1" "pad: button 130 = 0" "pad: axis 2 = 255" "pad: axis 0 = 32767" "pad: axis 1 = 32767" "pad: axis 4 = -1" \
+  "pad: axis 11 = -1" "pad: button 13b = 1" "usb: port 5 unplugged" "pad: none yet" "usb: UHCI port 1: 0 keyboards, 0 mice, 0 hubs, 1 gamepads" \
+  "pad: inotify says event0" "pad: event0 is 'Test Gamepad' (1), 0079:0011, 12 buttons, 6 axes" "pad: axis 0 = 255" "pad: axis 10 = 1" "pad: axis 10 = 0" \
+  "pad: button 134 = 1" "pad: gone" "still here"; do
+  serial_has usb-pads "$line"
+done
+if [ "$(grep -c "^pad: done" build/usb-pads.serial)" = 2 ]; then echo "PASS [usb-pads] both programs ended"
+else echo "FAIL [usb-pads] a program did not end"; ok=0; fi
+if grep "jinxed panic\|pad: events before\|pad: half\|pad: a \|pad: answers\|pad: not an\|pad: nothing" build/usb-pads.serial; then echo "FAIL [usb-pads] a panic, or a wrong answer"; ok=0; fi
+rm -rf build/pad-root build/pad-disk.img
+
+# usb-sdl: the SDL 2 library itself (the host's, from Ubuntu, with what it
+# needs) finds the Xbox pad when it is plugged in, knows its buttons by its
+# ids, and hears it go: as games do (tests/usb/sdl.c).
+[ -d build/glibc-root ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
+sdl=/usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0
+if [ -d build/glibc-root ] && [ -e "$sdl" ]; then
+  rm -rf build/sdl-root && cp -r build/root build/sdl-root
+  cp -r build/glibc-root/. build/sdl-root/arcane/linux/
+  ldd "$sdl" | awk '$2 == "=>" && $3 ~ /^\// {print $3}' | xargs -I{} cp -L {} build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
+  cp -L "$sdl" build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
+  gcc -O2 -Wall -Wl,--allow-shlib-undefined -o build/sdl-root/arcane/home/sdl tests/usb/sdl.c "$sdl"
+  rm -f build/sdl-disk.img
+  jfs/target/release/mkjfs build/sdl-disk.img build/sdl-root >/dev/null
+  usb_devices xbox
+  zero=0000000000000000
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=150 BOOT_DISK=build/sdl-disk.img BOOT_EXTRA="-m 1G -device qemu-xhci,id=x $(usb_redir xbox)" \
+    boot build/arcane.img usb-sdl $(keys "run sdl") pause8 mon:device_add:usb-redir,chardev=c-xbox,bus=x.0,port=1,id=xb pause3 \
+    usb:xbox=001400100000$zero$zero usb:xbox=00140000ff00ff7f0080ff7f$zero usb:xbox=001400000000$zero$zero pause1 mon:device_del:xb pause2 $(keys "echo still here")
+  kill "$usb_pid"
+  for line in "sdl: 0 at first" "sdl: X360 Controller" "sdl: A down" "sdl: A up" "sdl: left stick at 32767" "sdl: left stick at 0" "sdl: taken out" "still here"; do
+    serial_has usb-sdl "$line"
+  done
+  if grep -q "jinxed panic" build/usb-sdl.serial; then echo "FAIL [usb-sdl] unexpected panic"; ok=0; fi
+  rm -rf build/sdl-root build/sdl-disk.img
+else echo "SKIP [usb-sdl] no SDL 2 or 32-bit glibc on the host (libsdl2-2.0-0, tools/bootstrap.sh)"; fi
+
+# usb-inputs: what the report descriptors tell: a keyboard that sends a bit a
+# key (three at once), its lights, its volume keys; a mouse's side button and
+# sideways wheel, in a Linux window; a touch screen opens the menu. Then the
+# PS/2 mouse's side buttons.
+usb_devices keys mouse touch
+rm -rf build/inputs-root && cp -r build/root build/inputs-root
+[ -f build/linux-tests/wltest ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
+[ -f build/linux-tests/wltest ] && cp build/linux-tests/wltest build/inputs-root/arcane/home/
+rm -f build/inputs-disk.img
+jfs/target/release/mkjfs build/inputs-disk.img build/inputs-root >/dev/null
+type() { python3 tests/usb/devices.py type "$1"; }
+none=00000000000000000000000000
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_MENU=pause5 BOOT_VGA=std BOOT_SOUND=build/usb-inputs.wav BOOT_DISK=build/inputs-disk.img BOOT_EXTRA="-m 1G -machine pc,i8042=off -device qemu-xhci,id=x \
+  $(usb_redir keys bus=x.0,port=1) $(usb_redir mouse bus=x.0,port=2) $(usb_redir touch bus=x.0,port=3)" \
+  boot build/arcane.img usb-inputs $(type "volume 50") usb:keys:2=02e900 usb:keys:2=020000 usb:keys:2=02e900 usb:keys:2=020000 $(type "volume") pause1 \
+  $(type "echo ^big^ small") usb:keys=0100c001000000000000000000$(printf 0000) usb:keys=0100$none $(type "") pause1 \
+  $(type "run wltest") pause4 usb:mouse=00acfe6aff0000 usb:mouse=08000000000000 usb:mouse=00000000000000 usb:mouse=00000000000001 pause1 $(type "q") pause2 \
+  usb:touch=018000990f usb:touch=008000990f pause1 shot:usb-inputs-menu
+kill "$usb_pid"
+serial_has usb-inputs "usb: xHCI, 8 ports, 1 keyboards, 2 mice, 0 hubs"
+serial_has usb-inputs "volume: 60%"
+serial_has usb-inputs "BIG small"
+serial_has usb-inputs "edc"
+if grep -q "report 1: 0102" build/usbdev/keys.log && grep -q "report 1: 0100" build/usbdev/keys.log; then echo "PASS [usb-inputs] the caps lock light"
+else echo "FAIL [usb-inputs] the caps lock light: $(tr '\n' ' ' <build/usbdev/keys.log)"; ok=0; fi
+if [ -f build/linux-tests/wltest ]; then
+  serial_has usb-inputs "wl: button 0x113"
+  serial_has usb-inputs "wl: axis 1 10"
+else echo "SKIP [usb-inputs] the mouse in a window: no wltest"; fi
+pixel usb-inputs-menu 200 319 161020
+if grep -q "jinxed panic" build/usb-inputs.serial; then echo "FAIL [usb-inputs] unexpected panic"; ok=0; fi
+if [ -f build/linux-tests/wltest ]; then
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_DISK=build/inputs-disk.img BOOT_EXTRA="-m 1G $(qmp)" boot build/arcane.img ps2-buttons $(keys "run wltest") pause4 $(mouse 300,250) \
+    qmp:btn=side qmp:btn=extra qmp:btn=wheel-down pause1 q
+  for line in "mouse: PS/2 with a wheel" "wl: button 0x113" "wl: button 0x114" "wl: axis 0 10"; do serial_has ps2-buttons "$line"; done
+fi
+rm -rf build/inputs-root build/inputs-disk.img build/usb-inputs.wav
+
+# tablets: absolute pointers, as virtual machines give: a USB one on EHCI
+# and a virtio one; Wacom's, which is a mouse until told otherwise; a virtio
+# keyboard and mouse.
+tablet() { # NAME DEVICES...
+  local name=$1; shift
+  # shellcheck disable=SC2046
+  BOOT_MENU=pause5 BOOT_VGA=std BOOT_EXTRA="$(qmp) $*" boot build/arcane.img "$name" pause1 qmp:abs=40,780 qmp:btn=left pause1 "shot:$name-menu" esc pause1 $(keys "ls")
+  pixel "$name-menu" 200 319 161020
+  serial_has "$name" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+}
+tablet usb-tablet -device usb-ehci,id=u -device usb-tablet,bus=u.0
+serial_has usb-tablet "usb: EHCI, 6 ports, 0 keyboards, 1 mice, 0 hubs"
+tablet wacom -device qemu-xhci -device usb-wacom-tablet
+serial_has wacom "usb: xHCI, 8 ports, 0 keyboards, 1 mice, 0 hubs"
+tablet virtio-tablet -machine pc,i8042=off -device virtio-keyboard-pci -device virtio-tablet-pci
+serial_has virtio-tablet "input: virtio, 1 keyboards, 1 mice"
+# shellcheck disable=SC2046
+BOOT_MENU=pause5 BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device virtio-keyboard-pci -device virtio-mouse-pci" \
+  boot build/arcane.img virtio-mouse $(keys "ls") $(mouse 40,780 click shot:virtio-mouse-menu)
+serial_has virtio-mouse "input: virtio, 1 keyboards, 1 mice"
+pixel virtio-mouse-menu 200 319 161020
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

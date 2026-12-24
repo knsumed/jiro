@@ -5,6 +5,7 @@ use jinxed::net::Mac;
 use jinxed::usb::net::{self, rndis, Kind, Layout, BUF};
 
 use super::*;
+use crate::usbbus::next_gen;
 
 /// Transfers waiting for frames, and frames on their way out, two in a page.
 const RX: usize = 32;
@@ -134,10 +135,10 @@ impl Xhci {
         }
         self.net_from = self.total;
         let (dci_in, dci_out) = (f.bulk_in.0 as u32 * 2 + 1, f.bulk_out.0 as u32 * 2);
-        let (mem_in, mem_out) = (self.page_for(frames, slot)?, self.page_for(frames, slot)?);
+        let (mem_in, mem_out) = (self.state.page_for(frames, slot)?, self.state.page_for(frames, slot)?);
         let mut pages = [0; PAGES];
         for p in pages.iter_mut() {
-            *p = self.page_for(frames, slot)?;
+            *p = self.state.page_for(frames, slot)?;
         }
         let ring_in = unsafe { Ring::new(mem_in as *mut Trb, mem_in) };
         let ring_out = unsafe { Ring::new(mem_out as *mut Trb, mem_out) };
@@ -182,7 +183,7 @@ impl Xhci {
             self.ask(ep0, slot, setup(0x21, 0x43, 0xE, control, 0), None);
         }
         let mut n = Net {
-            gen: self.next_gen,
+            gen: next_gen(),
             slot,
             kind: f.kind,
             layout,
@@ -200,9 +201,8 @@ impl Xhci {
             full: None,
             dead: false,
         };
-        self.next_gen = self.next_gen.wrapping_add(1).max(1);
         // At boot, once all is looked at: until then events are dropped.
-        if self.running {
+        if self.state.running {
             n.start(self.db);
         }
         self.net = Some(n);

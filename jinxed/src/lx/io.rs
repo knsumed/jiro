@@ -13,7 +13,7 @@ use jinxed::linux::fds::Fd;
 use jinxed::linux::opens;
 use jinxed::linux::vma::Kind;
 
-use super::{bus, epoll, event, inet, mapped, memfd, notify, pipe, signal, snd, sock, Lx};
+use super::{bus, epoll, event, inet, mapped, memfd, notify, pad, pipe, signal, snd, sock, Lx};
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
@@ -218,6 +218,7 @@ pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
         Fd::Pcm { id, gen, .. } => snd::events(id, gen),
         Fd::Ctl { seen, .. } => snd::volume_events(seen),
         Fd::Signals { mask, .. } => if signal::ready(lx, mask) { POLLIN } else { 0 },
+        Fd::Input { id, gen, seen, .. } => pad::events(id, gen, seen),
         Fd::Epoll { id, gen } => epoll::events(lx, id, gen, depth),
         Fd::Pid { id, .. } => if super::jobs::is_over(id) { POLLIN } else { 0 },
         Fd::Free => POLLNVAL,
@@ -251,6 +252,7 @@ pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
         Fd::Ctl { .. } => snd::watch_volume(),
         Fd::Signals { mask, .. } => signal::watch(mask),
         Fd::Pid { .. } => super::jobs::watch(),
+        Fd::Input { .. } => pad::watch(),
         Fd::Epoll { id, gen } => epoll::watch(lx, id, gen, depth),
         _ => {}
     }
@@ -274,6 +276,7 @@ pub fn unwatch(slot: usize) {
     notify::ended(slot);
     snd::ended(slot);
     signal::unwatch(slot);
+    pad::ended(slot);
     epoll::ended(slot);
     super::jobs::unwatch(slot);
 }

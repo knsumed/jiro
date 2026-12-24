@@ -46,6 +46,60 @@ pub fn csw(b: &[u8], tag: u32) -> Status {
     }
 }
 
+/// The bulk endpoints of a disk, on whichever controller.
+pub trait Transport {
+    /// One part of a command: `Command` out, `Data` into or out of the
+    /// disk's pages, or `Status` in, of `len` bytes. The bytes moved.
+    fn bulk(&mut self, part: Part, into: bool, len: u32) -> Result<u32, Fault>;
+    /// Starts a stalled endpoint again. False if that failed.
+    fn unstall(&mut self, into: bool) -> bool;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Command,
+    Data,
+    Status,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The device refused: its endpoint has to be started again.
+    Stall,
+    /// It did not end, or broke.
+    Lost,
+}
+
+/// One command, its wrapper ready: out it goes, then `len` bytes of data,
+/// `into` the PC or not, and the status, which `status` reads. A device
+/// may stall the data (a sector it cannot read) or the status: the
+/// endpoint is cleared and the status read (again).
+pub fn transact<T: Transport>(t: &mut T, into: bool, len: u32, status: impl Fn(&T) -> Status) -> Status {
+    if t.bulk(Part::Command, false, CBW_LEN as u32).is_err() {
+        return Status::Lost;
+    }
+    let mut short = false;
+    if len > 0 {
+        match t.bulk(Part::Data, into, len) {
+            Ok(n) => short = n != len,
+            Err(Fault::Stall) if t.unstall(into) => short = true,
+            Err(_) => return Status::Lost,
+        }
+    }
+    let end = match t.bulk(Part::Status, true, CSW_LEN as u32) {
+        Err(Fault::Stall) if t.unstall(true) => t.bulk(Part::Status, true, CSW_LEN as u32),
+        r => r,
+    };
+    if end != Ok(CSW_LEN as u32) {
+        return Status::Lost;
+    }
+    match status(t) {
+        // Fewer bytes than asked: the command failed, whatever it says.
+        Status::Passed if short => Status::Failed,
+        s => s,
+    }
+}
+
 pub const TEST_UNIT_READY: [u8; 6] = [0; 6];
 pub const INQUIRY_LEN: u16 = 36;
 pub const INQUIRY: [u8; 6] = [0x12, 0, 0, 0, INQUIRY_LEN as u8, 0];

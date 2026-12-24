@@ -9,10 +9,10 @@ use jinxed::fat::{self, Exfat, Fat};
 use jinxed::fs::{self, Mounted, MEDIA};
 
 use crate::block::Blk;
-use crate::{sdhci, xhci};
+use crate::{sdhci, usbdisk};
 
 /// Sticks and cards there may be at once.
-const MAX_DISKS: usize = xhci::MAX_DISKS + sdhci::MAX_SLOTS;
+const MAX_DISKS: usize = usbdisk::MAX_DISKS + sdhci::MAX_SLOTS;
 
 /// What one look at a stick may cost (polls of about 0.1 ms, about 5 s):
 /// a stick that answers slowly, or a file system made to be walked for
@@ -21,7 +21,7 @@ const BUDGET: u64 = 50_000;
 
 /// What waiting for sticks and cards cost so far, in polls as above.
 fn polls() -> u64 {
-    xhci::polls().wrapping_add(sdhci::polls())
+    usbdisk::polls().wrapping_add(sdhci::polls())
 }
 
 /// A stick or card, as FAT sees it, and when the look at it began.
@@ -36,17 +36,17 @@ impl Stick {
 
 impl fat::Sectors for Stick {
     fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
-        for (i, part) in buf.chunks_mut(xhci::MANY).enumerate() {
+        for (i, part) in buf.chunks_mut(usbdisk::MANY).enumerate() {
             self.spend()?;
-            self.0.read(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.read(lba + (i * (usbdisk::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
-        for (i, part) in buf.chunks(xhci::MANY).enumerate() {
+        for (i, part) in buf.chunks(usbdisk::MANY).enumerate() {
             self.spend()?;
-            self.0.write(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.write(lba + (i * (usbdisk::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
@@ -157,8 +157,8 @@ impl Name {
 
 /// The stick or card in place `i` now.
 fn now(i: usize) -> Option<Blk> {
-    match i.checked_sub(xhci::MAX_DISKS) {
-        None => xhci::disks().find(|d| d.index() == i).map(Blk::Usb),
+    match i.checked_sub(usbdisk::MAX_DISKS) {
+        None => usbdisk::disks().find(|d| d.index() == i).map(Blk::Usb),
         Some(slot) => sdhci::disks().find(|d| d.index() == slot && !d.emmc()).map(Blk::Sd),
     }
 }

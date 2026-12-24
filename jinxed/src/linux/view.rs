@@ -75,6 +75,11 @@ fn whole(p: &str) -> Option<Path> {
 }
 
 impl View {
+    /// Whether it is shown the folder gamepads are in.
+    pub fn pads(&self) -> bool {
+        Path::from_str("/dev/input").is_some_and(|p| self.arcane(&p).is_ok_and(|p| within(p.as_str(), abi::PADS).is_some()))
+    }
+
     pub const EMPTY: View = View { root: Path::NONE, mounts: [const { Cell::new(NOTHING) }; MOUNTS], n: Cell::new(0), net: false, sound: false, bus: 0 };
 
     /// Reads what `flat` asks for, one thing a line, its parts between
@@ -204,6 +209,8 @@ pub fn path(view: Option<&View>, cwd: &Path, p: &[u8]) -> Result<abi::Target, i6
     let full = fs::resolve(&v.shown(cwd.as_str()), s).map_err(|_| -ENAMETOOLONG)?;
     match abi::device(full.as_str()) {
         Some(abi::Target::Snd(_)) if !v.sound => Err(-abi::ENOENT),
+        // Gamepads, if it is shown their folder.
+        Some(abi::Target::Pad(_)) if !v.pads() => Err(-abi::ENOENT),
         Some(t) => Ok(t),
         None => v.arcane(&full).map(abi::Target::Arcane),
     }

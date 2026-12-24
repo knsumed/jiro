@@ -134,7 +134,7 @@ struct Level {
 pub struct Audio {
     pub slot: u32,
     /// Out while the device is asked something: its packets still end.
-    ep0: Option<Ring>,
+    pub(super) ep0: Option<Ring>,
     buf: u64,
     control: u8,
     out: Option<Out>,
@@ -243,11 +243,11 @@ impl Xhci {
             let packets = (AHEAD_US / us).min(each * DATA).min(iso::ROOM);
             let mut pages = [0; DATA];
             for p in pages.iter_mut().take(packets.div_ceil(each)) {
-                *p = x.page_for(frames, slot)?;
+                *p = x.state.page_for(frames, slot)?;
             }
-            let rings = [x.page_for(frames, slot)?, x.page_for(frames, slot)?];
+            let rings = [x.state.page_for(frames, slot)?, x.state.page_for(frames, slot)?];
             if let Some(e) = s.feedback {
-                ears = Some((e, x.page_for(frames, slot)?, x.page_for(frames, slot)?));
+                ears = Some((e, x.state.page_for(frames, slot)?, x.state.page_for(frames, slot)?));
             }
             Some(Way {
                 s,

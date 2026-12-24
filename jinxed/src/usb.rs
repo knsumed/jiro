@@ -1,17 +1,28 @@
 //! USB: what does not touch the hardware (the xHCI driver is in the bin).
 
 pub mod audio;
+pub mod ehci;
 pub mod hid;
 pub mod hotplug;
 pub mod hub;
 pub mod iso;
 pub mod msc;
 pub mod net;
+pub mod ohci;
+pub mod pad;
+pub mod pipe;
+pub mod report;
 pub mod ring;
 pub mod uas;
+pub mod uhci;
 
 #[cfg(test)]
 mod tests;
+
+/// A setup packet: request type, request, value, index, length.
+pub fn setup(kind: u8, request: u8, value: u16, index: u16, len: u16) -> u64 {
+    kind as u64 | (request as u64) << 8 | (value as u64) << 16 | (index as u64) << 32 | (len as u64) << 48
+}
 
 /// Scratchpad buffers jinxed hands a controller at most (one page of
 /// pointers).
@@ -56,6 +67,11 @@ impl InFlight {
     /// Records the TRB just queued.
     pub fn queued(&mut self, trb: u64) {
         self.trb = Some(trb);
+    }
+
+    /// Nothing was queued, or it ended.
+    pub fn none(&self) -> bool {
+        self.trb.is_none()
     }
 
     /// True if an event for `trb` ends the transfer in flight (then none is).

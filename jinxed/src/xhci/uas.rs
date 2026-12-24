@@ -1,11 +1,12 @@
 //! A command on a disk that speaks USB Attached SCSI (`jinxed::usb::uas`).
 
-use jinxed::storage::scsi::{self, Outcome, TRIES};
-use jinxed::usb::msc;
+use jinxed::storage::scsi::Outcome;
 use jinxed::usb::ring::{self, Ring, Trb};
 use jinxed::usb::uas::{self, Said, Uas, COMMAND_LEN, STATUS_LEN, TAG};
 
-use super::{delay, wr, Disk, Pipe, Xhci, CBW_AT, CSW_AT, DATA_PAGES};
+use super::{Pipe, Wires, Xhci};
+use crate::usbbus::wr;
+use crate::usbdisk::{CBW_AT, CSW_AT, DATA_PAGES};
 
 /// Where in a disk's page the lists of streams are, one after the other:
 /// four each, the fewest there can be, of 16 bytes.
@@ -52,28 +53,10 @@ impl Wire {
 }
 
 impl Xhci {
-    /// SCSI command `cdb` on disk `d`, as `scsi`, asked again if the disk
-    /// was not ready for it: the bytes moved.
-    pub(super) fn uas(&mut self, d: &mut Disk, cdb: &[u8], data: Option<(bool, u32)>) -> Result<u32, Outcome> {
-        for _ in 0..TRIES {
-            if d.failed {
-                return Err(Outcome::Failed);
-            }
-            match self.uas_once(d, cdb, data) {
-                Some((Outcome::Good, n)) => return Ok(n),
-                Some((Outcome::Again, _)) => delay(100),
-                Some((o, _)) => return Err(o),
-                None => d.failed = true,
-            }
-        }
-        Err(if d.failed { Outcome::Failed } else { Outcome::Again })
-    }
-
-    /// One try. None: the disk is lost.
-    fn uas_once(&mut self, d: &mut Disk, cdb: &[u8], data: Option<(bool, u32)>) -> Option<(Outcome, u32)> {
-        let ms = self.how_long(d, cdb);
+    /// `Bulk::uas`, on the disk with these pipes.
+    pub(super) fn uas(&mut self, d: &mut Wires, page: u64, bufs: &[u64; DATA_PAGES], cdb: &[u8], data: Option<(bool, u32)>, ms: u32) -> Option<(Outcome, u32)> {
         let (into, len) = data.unwrap_or((false, 0));
-        let (slot, status, page, bufs) = (d.slot, d.page + CSW_AT, d.page, d.data);
+        let (slot, status) = (d.slot, page + CSW_AT);
         let w = d.uas.as_mut()?;
         let (pipe, ring) = if into { (w.u.data_in, &mut d.ring_in) } else { (w.u.data_out, &mut d.ring_out) };
         unsafe {
@@ -85,7 +68,7 @@ impl Xhci {
         let one = |at: u64, len: usize| Trb::new(ring::TYPE_NORMAL, at, len as u32, 1 << 5 | 1 << 2);
         let send = |ring: &mut Ring, bell: u32| {
             let mut sent = [0u64; DATA_PAGES];
-            for (at, t) in sent.iter_mut().zip(ring::transfer(&bufs, len, pipe.mps)) {
+            for (at, t) in sent.iter_mut().zip(ring::transfer(bufs, len, pipe.mps)) {
                 *at = ring.push(t);
             }
             wr(db, bell);
@@ -140,16 +123,7 @@ impl Xhci {
             self.command(Trb::new(ring::TYPE_STOP_ENDPOINT, 0, 0, target))?;
             self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, next, stream, target))?;
         }
-        d.took(slow);
+        self.polls = slow;
         Some((outcome, moved.unwrap_or(0)))
-    }
-
-    /// How long command `cdb` may take on disk `d`, in ms.
-    pub(super) fn how_long(&self, d: &Disk, cdb: &[u8]) -> u32 {
-        match d.kept {
-            false => self.patience(),
-            true if [msc::SYNC_CACHE[0], scsi::UNMAP].contains(&cdb[0]) => super::WAIT_SYNC_MS,
-            true => super::WAIT_KEPT_MS,
-        }
     }
 }

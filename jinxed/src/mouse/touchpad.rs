@@ -1,0 +1,235 @@
+//! Synaptics touchpads in their absolute mode with finger widths (Synaptics
+//! PS/2 TouchPad Interfacing Guide): where the finger is, 80 times a
+//! second, in 6 bytes. jinxed makes of it what a mouse says: one finger moves
+//! the pointer, two turn the wheels, and a tap is a click (with two
+//! fingers, the right button's).
+
+use super::{Decoder, Packet};
+
+/// What `E8`, four times 0, then `E9` gives in the second byte.
+pub const MAGIC: u8 = 0x47;
+/// Absolute, 80 packets a second, with widths.
+pub const MODE: u8 = 0xC1;
+
+/// A finger is on the pad from this pressure on, and off it below the other.
+const ON: u8 = 30;
+const OFF: u8 = 25;
+/// Units (about 85 a mm) for one pixel, and for one click of a wheel.
+const PIXEL: i32 = 4;
+const CLICK: i32 = 200;
+/// A tap: shorter than this many ms, and within this many units.
+const TAP_MS: u64 = 200;
+const TAP_FAR: i32 = 200;
+
+/// The answers to the queries for what it can do: finger widths and two
+/// fingers at once; and a pointing stick behind it.
+pub fn can(caps: [u8; 3]) -> (bool, bool) {
+    let extended = caps[0] & 0x80 != 0 && caps[1] == MAGIC;
+    (extended && caps[2] & 2 != 0, extended && caps[2] & 0x80 != 0)
+}
+
+pub struct Touchpad {
+    bytes: [u8; 6],
+    n: usize,
+    /// Fingers on it (2: two or more), and where the first is.
+    fingers: u8,
+    at: (i32, i32),
+    /// Units moved and not yet told of.
+    rest: (i32, i32),
+    /// This touch: since when, how far in all, and the most fingers.
+    since: u64,
+    far: i32,
+    most: u8,
+    /// The pointing stick behind it, its buttons, and the pad's own.
+    stick: Decoder,
+    stick_buttons: u8,
+    pad_buttons: u8,
+}
+
+impl Touchpad {
+    pub const fn new() -> Touchpad {
+        Touchpad {
+            bytes: [0; 6],
+            n: 0,
+            fingers: 0,
+            at: (0, 0),
+            rest: (0, 0),
+            since: 0,
+            far: 0,
+            most: 0,
+            stick: Decoder::new(0),
+            stick_buttons: 0,
+            pad_buttons: 0,
+        }
+    }
+
+    /// One byte from the pad, at `now` ms; a packet once six have come and
+    /// say something. Bytes 0 and 3 have bits that are always the same:
+    /// they find the start of a packet again after a lost byte.
+    pub fn feed(&mut self, b: u8, now: u64) -> Option<Packet> {
+        let fits = match self.n {
+            0 => b & 0xC8 == 0x80,
+            3 => b & 0xC8 == 0xC0,
+            _ => true,
+        };
+        if !fits {
+            self.n = 0;
+            return None;
+        }
+        self.bytes[self.n] = b;
+        self.n += 1;
+        if self.n < 6 {
+            return None;
+        }
+        self.n = 0;
+        let b = self.bytes;
+        let w = (b[0] & 0x30) >> 2 | (b[0] & 4) >> 1 | (b[3] & 4) >> 2;
+        if w == 3 {
+            // A packet of the stick's, in three of the six.
+            let mut p = [b[1], b[4], b[5]].into_iter().filter_map(|b| self.stick.feed(b)).last()?;
+            self.stick_buttons = p.buttons();
+            p.set_buttons(self.stick_buttons | self.pad_buttons);
+            return Some(p);
+        }
+        let x = b[4] as i32 | (b[1] as i32 & 0x0F) << 8 | (b[3] as i32 & 0x10) << 8;
+        let y = b[5] as i32 | (b[1] as i32 & 0xF0) << 4 | (b[3] as i32 & 0x20) << 7;
+        let z = b[2];
+        // A pad that is one large button says so as a middle one.
+        let mut buttons = b[0] & 3 | (b[0] ^ b[3]) & 1;
+        let fingers = match (z, self.fingers) {
+            (0..OFF, _) | (OFF..ON, 0) => 0,
+            // Widths 0 and 1 are two fingers, and three or more.
+            _ => 1 + (w < 2) as u8,
+        };
+        let mut p = Packet::default();
+        if fingers != self.fingers {
+            if self.fingers == 0 {
+                (self.since, self.far, self.most) = (now, 0, 0);
+            } else if fingers == 0 && now.saturating_sub(self.since) < TAP_MS && self.far < TAP_FAR {
+                // Let go of by the next packet: they go on for a second.
+                buttons |= self.most;
+            }
+            // The place jumps to another finger: no move.
+            self.fingers = fingers;
+            self.most = self.most.max(fingers);
+            self.rest = (0, 0);
+        } else if fingers > 0 {
+            let (dx, dy) = (x - self.at.0, self.at.1 - y);
+            self.far += dx.abs() + dy.abs();
+            let unit = if fingers == 1 { PIXEL } else { CLICK };
+            let take = |rest: &mut i32, d: i32| {
+                *rest += d;
+                let n = *rest / unit;
+                *rest -= n * unit;
+                n
+            };
+            let (mx, my) = (take(&mut self.rest.0, dx), take(&mut self.rest.1, dy));
+            if fingers == 1 {
+                (p.dx, p.dy) = (mx as i16, my as i16);
+            } else {
+                // What is under the fingers follows them.
+                (p.dh, p.dz) = (-mx as i8, -my as i8);
+            }
+        }
+        self.at = (x, y);
+        let same = buttons == self.pad_buttons;
+        self.pad_buttons = buttons;
+        p.set_buttons(buttons | self.stick_buttons);
+        (!same || p.dx != 0 || p.dy != 0 || p.dz != 0 || p.dh != 0).then_some(p)
+    }
+}
+
+impl Default for Touchpad {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A packet of the pad: fingers at (x, y), pressure z, width w.
+    fn packet(x: u32, y: u32, z: u8, w: u8, buttons: u8) -> [u8; 6] {
+        [
+            0x80 | (w & 0xC) << 2 | (w & 2) << 1 | buttons,
+            (y >> 4 & 0xF0) as u8 | (x >> 8 & 0xF) as u8,
+            z,
+            0xC0 | (y >> 7 & 0x20) as u8 | (x >> 8 & 0x10) as u8 | (w & 1) << 2 | buttons,
+            x as u8,
+            y as u8,
+        ]
+    }
+
+    fn feed(t: &mut Touchpad, b: &[u8], now: u64) -> Option<Packet> {
+        b.iter().filter_map(|&b| t.feed(b, now)).last()
+    }
+
+    #[test]
+    fn a_finger_moves_the_pointer() {
+        let mut t = Touchpad::new();
+        assert_eq!(feed(&mut t, &packet(4100, 3000, 60, 5, 0), 0), None, "where it lands is no move");
+        let p = feed(&mut t, &packet(4141, 2979, 60, 5, 0), 300).unwrap();
+        assert_eq!((p.dx, p.dy), (10, 5));
+        assert_eq!(feed(&mut t, &packet(4144, 2979, 60, 5, 0), 312).unwrap().dx, 1, "what was left counts");
+        assert_eq!(feed(&mut t, &packet(1000, 1000, 0, 0, 0), 330), None, "lifted after 330 ms: no tap");
+        assert_eq!(feed(&mut t, &packet(9, 9, 28, 5, 0), 340), None, "a light touch");
+    }
+
+    #[test]
+    fn taps_and_buttons() {
+        let mut t = Touchpad::new();
+        for (w, button) in [(5, 1), (0, 2)] {
+            feed(&mut t, &packet(3000, 3000, 60, w, 0), 1000);
+            assert_eq!(feed(&mut t, &packet(0, 0, 0, 0, 0), 1100).unwrap().buttons(), button);
+            assert_eq!(feed(&mut t, &packet(0, 0, 0, 0, 0), 1112).unwrap().buttons(), 0);
+        }
+        assert_eq!(feed(&mut t, &packet(0, 0, 0, 0, 2), 1200).unwrap().buttons(), 2);
+        // The pad itself pressed: the bit differs in the two bytes.
+        let mut b = packet(0, 0, 0, 0, 0);
+        b[3] |= 1;
+        assert_eq!(feed(&mut t, &b, 1300).unwrap().buttons(), 1);
+    }
+
+    #[test]
+    fn two_fingers_scroll() {
+        let mut t = Touchpad::new();
+        feed(&mut t, &packet(3000, 3000, 60, 5, 0), 0);
+        assert_eq!(feed(&mut t, &packet(4000, 2000, 60, 0, 0), 12), None, "the other finger's place");
+        let p = feed(&mut t, &packet(4000, 2450, 60, 0, 0), 24).unwrap();
+        assert_eq!((p.dz, p.dh, p.dx, p.dy), (2, 0, 0, 0), "fingers up: further down the page");
+        let p = feed(&mut t, &packet(4210, 2450, 60, 0, 0), 36).unwrap();
+        assert_eq!((p.dz, p.dh), (0, -1));
+    }
+
+    #[test]
+    fn the_stick_and_lost_bytes() {
+        let mut t = Touchpad::new();
+        assert_eq!(feed(&mut t, &[0x84, 0x09, 0, 0xC4, 3, 4], 0), Some(Packet { left: true, dx: 3, dy: -4, ..Packet::default() }));
+        assert_eq!(feed(&mut t, &packet(0, 0, 0, 0, 2), 5).unwrap().buttons(), 3, "both");
+        t.feed(0x80, 0);
+        t.feed(0, 0);
+        // Two bytes short: found again at the next first byte.
+        feed(&mut t, &packet(3000, 3000, 60, 5, 0), 100);
+        feed(&mut t, &packet(3000, 3000, 60, 5, 0), 112);
+        assert_eq!(feed(&mut t, &packet(3040, 3000, 60, 5, 0), 400).unwrap().dx, 10);
+    }
+
+    #[test]
+    fn what_it_can_do() {
+        assert_eq!(can([0x80, 0x47, 0x82]), (true, true));
+        assert_eq!(can([0x80, 0x47, 0x00]), (false, false));
+        assert_eq!(can([0x00, 0x47, 0x82]), (false, false), "none of it without the first bit");
+        assert_eq!(can([0x80, 0x00, 0xFF]), (false, false));
+    }
+
+    #[test]
+    fn any_bytes() {
+        let mut t = Touchpad::new();
+        let mut seed = 7u32;
+        for i in 0..200_000 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            t.feed((seed >> 24) as u8, i);
+        }
+    }
+}

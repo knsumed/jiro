@@ -27,7 +27,6 @@ use jinxed::latin;
 use jinxed::login::{self, Click, Login};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::PAGE;
-use jinxed::mouse::Decoder;
 use jinxed::powerbox::{self, Answer, PowerBox};
 use jinxed::screen::{Cells, Screen, HEIGHT, MAX_COLS, MAX_ROWS, WIDTH};
 
@@ -144,7 +143,10 @@ struct Ui {
     button: bool,
     desktop: Desktop,
     assets: Assets,
-    mouse: Decoder,
+    mouse: ps2mouse::Pointer,
+    /// The buttons but the left one that are down, and in which window the
+    /// last was pressed.
+    others: (u8, u32),
     has_mouse: bool,
     jyu: Option<u32>,
     pointer_drawn: Rect,
@@ -210,7 +212,7 @@ fn ui() -> Option<&'static mut Ui> {
 /// Switches to graphics if there is a framebuffer (`given` by arcane-boot,
 /// or the adapter); `text` is the boot log so far, when it is in the VGA
 /// text buffer (`None`: it is already in `screen`'s cells). Returns
-/// (graphics on, mouse found). With graphics on, the boot log goes on in
+/// (graphics on, the PS/2 mouse's name). With graphics on, the boot log goes on in
 /// `screen`: the VGA text buffer is gone. `text_only`: the text session
 /// from the start (kumi's text mode), with no desktop.
 pub fn init(
@@ -220,15 +222,16 @@ pub fn init(
     text: Option<&Screen>,
     gate: Option<Gate>,
     text_only: bool,
-) -> (bool, bool) {
+) -> (bool, &'static str) {
     if let Some(text) = text {
         // SAFETY: nothing else uses CELLS yet.
         text.copy_to(unsafe { &mut *addr_of_mut!(CELLS) });
     }
     if !fb::init(frames, ram, given) {
-        return (false, false);
+        return (false, "none");
     }
-    let has_mouse = ps2mouse::init();
+    let mouse = ps2mouse::init();
+    let (has_mouse, name) = (!matches!(mouse, ps2mouse::Pointer::None), mouse.name());
     if has_mouse {
         crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
     }
@@ -249,7 +252,8 @@ pub fn init(
         button: false,
         desktop,
         assets: Assets::load(),
-        mouse: Decoder::with_wheel(ps2mouse::four_bytes()),
+        mouse,
+        others: (0, 0),
         has_mouse,
         jyu,
         pointer_drawn: Rect::EMPTY,
@@ -280,10 +284,11 @@ pub fn init(
     if let Some(ui) = self::ui() {
         prefs::init(ui);
     }
-    (true, has_mouse)
+    (true, name)
 }
 
-/// A USB mouse was found: show the pointer even with no PS/2 mouse.
+/// A USB or virtio mouse was found: show the pointer even with no PS/2
+/// mouse.
 pub fn mouse_plugged() {
     if let Some(ui) = ui() {
         ui.has_mouse = true;
@@ -367,20 +372,30 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 pub fn poll() {
     crate::power::poll();
     let Some(ui) = ui() else {
-        while irq::next_mouse_byte().is_some() {}
+        while irq::next_mouse_byte().is_some() || irq::next_packet().is_some() {}
         return;
     };
     let now = sched::now_ms();
     let mut moved = false;
-    while let Some(b) = irq::next_mouse_byte() {
-        let Some(p) = ui.mouse.feed(b) else { continue };
-        let (x, y) = ui.desktop.pointer;
+    loop {
+        let p = match irq::next_mouse_byte() {
+            Some(b) => ui.mouse.feed(b, now),
+            None => {
+                let Some(p) = irq::next_packet() else { break };
+                Some(p)
+            }
+        };
+        let Some(p) = p else { continue };
+        let (x, y) = match p.at {
+            Some((x, y)) => (across(x, desktop::w()), across(y, desktop::h())),
+            None => (ui.desktop.pointer.0 + p.dx as i32, ui.desktop.pointer.1 + p.dy as i32),
+        };
         moved = true;
         if ui.text {
             continue;
         }
         if ui.gate.is_some() || ui.power.is_some() {
-            let (x, y) = ((x + p.dx as i32).clamp(0, desktop::w() - 1), (y + p.dy as i32).clamp(0, desktop::h() - 1));
+            let (x, y) = (x.clamp(0, desktop::w() - 1), y.clamp(0, desktop::h() - 1));
             ui.desktop.pointer = (x, y);
             if let Some(b) = &mut ui.power {
                 let answer = b.pointer(x, y, p.left);
@@ -395,11 +410,15 @@ pub fn poll() {
             }
             continue;
         }
-        let action = ui.desktop.pointer(x + p.dx as i32, y + p.dy as i32, p.left, p.right, now);
+        let action = ui.desktop.pointer(x, y, p.left, p.right, now);
         act(ui, action);
+        other_buttons(ui, p.buttons() & !1);
         if p.dz != 0 {
             let action = ui.desktop.wheel(p.dz as i32);
             act(ui, action);
+        }
+        if let (true, Some((id, ..))) = (p.dh != 0, ui.desktop.under()) {
+            compositor::pointer(id, Pointer::Wheel(p.dh as i32, true), 0, 0);
         }
     }
     look_front(ui);
@@ -463,6 +482,35 @@ pub fn poll() {
             draw::pointer(&mut fb::front(), px, py);
             ui.pointer_drawn = pointer;
         }
+    }
+}
+
+/// A tablet's place (0 to 0xFFFF) on a screen of `size` pixels.
+fn across(v: u16, size: i32) -> i32 {
+    (v as i64 * (size as i64 - 1) / 0xFFFF) as i32
+}
+
+/// The buttons but the left one, `now` the ones down: for Linux programs'
+/// windows. One let go of is told to the window it was pressed in.
+fn other_buttons(ui: &mut Ui, now: u8) {
+    for n in 1..5u8 {
+        let bit = 1 << n;
+        if (ui.others.0 ^ now) & bit == 0 {
+            continue;
+        }
+        let under = ui.desktop.under();
+        if now & bit == 0 {
+            let (x, y) = under.filter(|u| u.0 == ui.others.1).map_or((0, 0), |u| (u.1, u.2));
+            compositor::pointer(ui.others.1, Pointer::Button(n, false), x, y);
+        } else if let Some((id, x, y)) = under.filter(|u| is_wl(ui, u.0)) {
+            ui.others.1 = id;
+            ui.desktop.raise(id);
+            compositor::pointer(id, Pointer::Button(n, true), x, y);
+        } else {
+            // Of no use here: letting go of it is not either.
+            continue;
+        }
+        ui.others.0 ^= bit;
     }
 }
 
@@ -727,13 +775,13 @@ fn act(ui: &mut Ui, action: Action) {
         }
         Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } | Action::Move { id, x, y } if is_wl(ui, id) => {
             let what = match action {
-                Action::Click { .. } => Pointer::Down,
-                Action::Release { .. } => Pointer::Up,
+                Action::Click { .. } => Pointer::Button(0, true),
+                Action::Release { .. } => Pointer::Button(0, false),
                 _ => Pointer::Move,
             };
             compositor::pointer(id, what, x, y);
         }
-        Action::Wheel { id, dz } if is_wl(ui, id) => compositor::pointer(id, Pointer::Wheel(dz), 0, 0),
+        Action::Wheel { id, dz } if is_wl(ui, id) => compositor::pointer(id, Pointer::Wheel(dz, false), 0, 0),
         Action::Close(id) if is_wl(ui, id) => compositor::close(id),
         Action::Click { id, x, y } | Action::DragTo { id, x, y } | Action::Release { id, x, y } => {
             let kind = match action {
@@ -1167,12 +1215,19 @@ pub fn secret() -> bool {
     })
 }
 
-/// The keys that no program gets, whichever window has the focus: all of
+/// The keys that no program gets, whichever window has the focus: the
+/// volume's (there and gone even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
 /// Print Screen, Alt+Tab, Super+L, and the pages of jyu's past. True if `k`
 /// was one.
 pub fn shortcut(k: Key) -> bool {
     let mut ui = ui();
+    if matches!(k, Key::VolumeUp | Key::VolumeDown | Key::Mute) {
+        if let Some(ui) = ui {
+            prefs::volume_key(ui, k);
+        }
+        return true;
+    }
     if let Some(ui) = &mut ui {
         if let Some(b) = &mut ui.power {
             let answer = b.key(k);

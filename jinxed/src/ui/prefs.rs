@@ -293,6 +293,30 @@ fn change_password(password: &[u8]) -> bool {
         || matches!(crate::read_account(false), Some(Ok(a)) if account::check(&a, password))
 }
 
+fn mute(ui: &mut Ui, on: bool) {
+    if on {
+        ui.prefs.before = sound::volume();
+        sound::set_volume(0);
+    } else {
+        sound::set_volume(ui.prefs.before);
+    }
+    ui.prefs.muted = on;
+}
+
+/// One of the keyboard's volume keys.
+pub fn volume_key(ui: &mut Ui, k: Key) {
+    const STEP: u8 = 5;
+    if k == Key::Mute {
+        mute(ui, !ui.prefs.muted);
+        return;
+    }
+    if ui.prefs.muted {
+        mute(ui, false);
+    }
+    let v = sound::volume();
+    sound::set_volume(if k == Key::VolumeUp { v.saturating_add(STEP).min(100) } else { v.saturating_sub(STEP) });
+}
+
 /// A clock tick: the pages that show the time follow it.
 pub fn tick(ui: &mut Ui) {
     if matches!(ui.prefs.s.section, Section::DateTime | Section::About) {
@@ -456,15 +480,7 @@ fn apply(ui: &mut Ui, e: Effect) {
             ui.prefs.muted = false;
             sound::set_volume(v);
         }
-        Effect::Mute(on) => {
-            if on {
-                ui.prefs.before = sound::volume();
-                sound::set_volume(0);
-            } else {
-                sound::set_volume(ui.prefs.before);
-            }
-            ui.prefs.muted = on;
-        }
+        Effect::Mute(on) => mute(ui, on),
         Effect::TestSound => test_sound(),
         Effect::Region(r) => {
             jinxed::region::apply(&r);
