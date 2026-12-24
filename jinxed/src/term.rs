@@ -601,13 +601,13 @@ fn net_out(out: &mut dyn Write) -> bool {
             IpText(c.gateway),
             IpText(c.dns)
         ),
-        None if netdev::cards().any(|(n, used)| used && !n.up) => writeln!(out, "network: {}, no cable", netdev::driver()),
+        None if netdev::cards().any(|(n, used)| used && !n.up()) => writeln!(out, "network: {}, no cable", netdev::driver()),
         None => writeln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
     };
     for (n, used) in netdev::cards() {
         if !used {
             let [a, b, c, d, e, f] = n.card.mac();
-            let link = if n.up { "not used" } else { "no cable" };
+            let link = if n.up() { "not used" } else { "no cable" };
             let _ = writeln!(out, "also:    {}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}, {}", n.card.name(), a, b, c, d, e, f, link);
             continue;
         }

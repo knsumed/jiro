@@ -24,9 +24,17 @@ pub const END: u32 = 1 << 31;
 /// How the card works: Intel's own defaults, but for frames of its simple
 /// kind, no address put in by the card, short frames filled up, and full
 /// duplex when the PHY says so.
-pub const CONFIG: [u8; 22] = [
+const CONFIG: [u8; 22] = [
     22, 8, 0, 0, 0, 0, 0x32, 0x07, 0x01, 0, 0x2E, 0, 0x60, 0, 0xF2, 0x48, 0, 0x40, 0xF2, 0x80, 0x3F, 0x05,
 ];
+
+/// The same for a card with a PHY on its MII bus or, on the first cards at
+/// 10 Mb/s, a plain serial chip there.
+pub fn config(phy: bool) -> [u8; 22] {
+    let mut c = CONFIG;
+    c[8] = phy as u8;
+    c
+}
 
 /// The length of the frame in a receive block, from its first and fourth
 /// words, once it is done; None for a bad one.
@@ -45,6 +53,12 @@ mod tests {
     fn cards() {
         assert!([0x1229, 0x1209, 0x2449, 0x1050, 0x27DC].map(known).iter().all(|&k| k));
         assert!([0x100E, 0x10D3, 0, 0x122A].map(known).iter().all(|&k| !k));
+    }
+
+    #[test]
+    fn plugs() {
+        assert_eq!(config(true), CONFIG);
+        assert_eq!((config(false)[8], &config(false)[9..]), (0, &CONFIG[9..]));
     }
 
     #[test]

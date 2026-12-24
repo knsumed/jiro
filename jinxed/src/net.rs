@@ -176,7 +176,7 @@ impl Stack {
     }
 
     /// The cable was pulled, or put back: DHCP starts again. Connections go
-    /// on if the address is still the same.
+    /// on if the address is still the same, and end if it is another.
     pub fn new_link(&mut self) {
         self.reply_len = 0;
         self.dhcp_again();

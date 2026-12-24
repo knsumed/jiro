@@ -4,7 +4,7 @@
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::nic::ne2k::{self, next, END, RX, TX};
-use jinxed::nic::is_card;
+use jinxed::nic::{is_card, Link};
 
 use super::{delay_us, until, zeroed, Regs, BUF};
 use crate::pci;
@@ -138,9 +138,9 @@ impl Ne2k {
         self.mac
     }
 
-    /// It says nothing of its link: taken to have one.
-    pub fn link(&self) -> bool {
-        true
+    /// It says nothing of its link.
+    pub fn link(&self) -> Link {
+        Link::Unknown
     }
 
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {

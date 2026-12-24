@@ -10,7 +10,7 @@ use core::sync::atomic::{fence, Ordering};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::PAGE;
 use jinxed::nic::virtq::{self, Layout};
-use jinxed::nic::{VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR};
+use jinxed::nic::{Link, VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR};
 
 use crate::arch::{inb, inl, inw, outb, outl, outw};
 use crate::nics::zeroed;
@@ -187,8 +187,11 @@ impl VirtioNet {
         self.mac
     }
 
-    pub fn link(&self) -> bool {
-        !self.status || unsafe { inw(self.io + LINK) } & 1 != 0
+    pub fn link(&self) -> Link {
+        if !self.status {
+            return Link::Unknown;
+        }
+        (unsafe { inw(self.io + LINK) } & 1 != 0).into()
     }
 
     /// Hands each frame received since the last call to `f`.

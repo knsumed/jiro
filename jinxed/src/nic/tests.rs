@@ -82,7 +82,7 @@ fn realteks_cards() {
 
 #[test]
 fn the_card_to_use() {
-    let (up, down, none) = (Some(true), Some(false), None);
+    let (up, unknown, down, none) = (Some(Link::Up), Some(Link::Unknown), Some(Link::Down), None);
     // The last place is USB's.
     assert_eq!(choose(&[none, none, none], None), None);
     assert_eq!(choose(&[], Some(3)), None);
@@ -94,6 +94,10 @@ fn the_card_to_use() {
     assert_eq!(choose(&[down, down, none], Some(2)), Some(0), "it was taken out");
     assert_eq!(choose(&[none, up, none], Some(0)), Some(1));
     assert_eq!(choose(&[up, none, none], Some(9)), Some(0));
+    assert_eq!(choose(&[unknown, up, none], Some(0)), Some(1), "a cable for sure, even over the one in use");
+    assert_eq!(choose(&[unknown, up, none], None), Some(1));
+    assert_eq!(choose(&[down, unknown, none], Some(0)), Some(1), "perhaps a cable");
+    assert_eq!(choose(&[unknown, unknown, none], Some(1)), Some(1));
 }
 
 #[test]

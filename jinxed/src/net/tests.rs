@@ -1582,3 +1582,20 @@ fn the_cable_comes_back() {
     assert!(matches!(&out[..], [Out::Arp(_, a)] if a.tpa == GW), "{out:?}");
     assert_eq!(st.recv(c.s, &mut [0; 8], 0), Poll::Pending, "still open");
 }
+
+/// Or it was put in another network: what was open ends, as the other ends
+/// only know the old address.
+#[test]
+fn the_cable_comes_back_elsewhere() {
+    let mut st = bound();
+    let c = open(&mut st, 0);
+    st.new_link();
+    let (_, xid, _) = dhcp_sent(&sent(&mut st, 0)[0]);
+    let other = [10, 0, 2, 77];
+    st.receive(&dhcp_msg_with(xid, 2, other, GW, DNS), 0);
+    sent(&mut st, 0);
+    assert_eq!(st.recv(c.s, &mut [0; 8], 0), Poll::Pending);
+    st.receive(&dhcp_msg_with(xid, 5, other, GW, DNS), 0);
+    assert_eq!(st.config().map(|c| c.ip), Some(other));
+    assert_eq!(st.recv(c.s, &mut [0; 8], 0), Poll::Ready(Err(Error::Closed)));
+}

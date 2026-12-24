@@ -16,15 +16,28 @@ pub fn is_card(mac: [u8; 6]) -> bool {
     mac != [0; 6] && mac[0] & 1 == 0
 }
 
-/// Which card to use, of those there (each with its link, up or not) and
-/// the one in use: what is plugged into USB (the last place) comes first,
-/// then the one in use while it has a link, the first one that has, and
-/// when none does the one in use, or the first.
-pub fn choose(links: &[Option<bool>], now: Option<usize>) -> Option<usize> {
-    let there = |i: &usize| links.get(*i).is_some_and(|l| l.is_some());
-    let up = |i: &usize| links.get(*i) == Some(&Some(true));
-    let usb = links.len().checked_sub(1).filter(there);
-    usb.or(now.filter(up)).or_else(|| (0..links.len()).find(up)).or(now.filter(there)).or_else(|| (0..links.len()).find(there))
+/// What a card says of its cable, the worst first; some cannot tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Link {
+    Down,
+    Unknown,
+    Up,
+}
+
+impl From<bool> for Link {
+    fn from(up: bool) -> Link {
+        if up { Link::Up } else { Link::Down }
+    }
+}
+
+/// Which card to use, of those there and the one in use: what is plugged
+/// into USB (the last place) comes first, then the best link: the one in
+/// use if it has it, or else the first.
+pub fn choose(links: &[Option<Link>], now: Option<usize>) -> Option<usize> {
+    let best = links.iter().flatten().max()?;
+    let good = |i: &usize| links.get(*i) == Some(&Some(*best));
+    let usb = links.len().checked_sub(1).filter(|&i| links[i].is_some());
+    usb.or(now.filter(good)).or_else(|| (0..links.len()).find(good))
 }
 
 /// Intel gigabit cards: all take the same legacy descriptors.

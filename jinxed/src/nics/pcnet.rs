@@ -47,6 +47,9 @@ impl Pcnet {
             return None;
         }
         let regs = Regs::Io(dev.io_bar(0)?);
+        // Its registers answer, even if the firmware left it off; no DMA
+        // before the reset.
+        dev.write(4, dev.read(4) & 0xFFFF & !0b100 | 1);
         let mac = core::array::from_fn(|i| regs.r8(i as u16));
         if !is_card(mac) {
             return None;

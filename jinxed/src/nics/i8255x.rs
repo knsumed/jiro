@@ -5,8 +5,8 @@
 use core::sync::atomic::{fence, Ordering};
 
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::nic::i8255x::{self, rx_len, ADDRESS, CONFIG, CONFIGURE, DONE, END, OK, PAUSE, TRANSMIT};
-use jinxed::nic::{is_card, wires};
+use jinxed::nic::i8255x::{self, config, rx_len, ADDRESS, CONFIGURE, DONE, END, OK, PAUSE, TRANSMIT};
+use jinxed::nic::{is_card, wires, Link};
 
 use super::{delay_us, until, Dma, Regs, BUF};
 use crate::pci;
@@ -46,7 +46,8 @@ const NONE: u32 = u32::MAX;
 
 pub struct I8255x {
     regs: Regs,
-    phy: u8,
+    /// None: a 10 megabit card, which does not say its link.
+    phy: Option<u8>,
     rx: Dma,
     rx_next: usize,
     tx: Dma,
@@ -78,19 +79,19 @@ impl I8255x {
         }
         let mut c = I8255x {
             regs,
-            phy: 0,
+            phy: None,
             rx: Dma::new(frames, RX_N * BUF)?,
             rx_next: 0,
             tx: Dma::new(frames, TX_N * BUF)?,
             tx_next: 0,
             mac,
         };
-        // Usually 1; none for the first cards at 10 Mb/s.
-        c.phy = (1..32).chain([0]).find(|&p| wires::is_phy(c.mdio(p, wires::BMSR))).unwrap_or(1);
+        // Usually 1.
+        c.phy = (1..32).chain([0]).find(|&p| wires::is_phy(c.mdio(p, wires::BMSR)));
         // Every address is counted from 0.
         c.command(BASE, 0);
         c.command(RX_BASE, 0);
-        if !c.set(CONFIGURE, &CONFIG) || !c.set(ADDRESS, &mac) {
+        if !c.set(CONFIGURE, &config(c.phy.is_some())) || !c.set(ADDRESS, &mac) {
             regs.w32(PORT, 0);
             return None;
         }
@@ -159,8 +160,8 @@ impl I8255x {
         self.mac
     }
 
-    pub fn link(&self) -> bool {
-        wires::link(self.mdio(self.phy, wires::BMSR))
+    pub fn link(&self) -> Link {
+        self.phy.map_or(Link::Unknown, |p| wires::link(self.mdio(p, wires::BMSR)).into())
     }
 
     pub fn receive(&mut self, mut f: impl FnMut(&[u8])) {

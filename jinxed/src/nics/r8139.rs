@@ -24,8 +24,15 @@ const RX_EMPTY: u8 = 1;
 const RX_READ: u16 = 0x38;
 const INT_MASK: u16 = 0x3C;
 const INT_STATUS: u16 = 0x3E;
+/// In INT_STATUS: it gave up on a frame.
+const TX_ERROR: u16 = 1 << 3;
 const TX_CONFIG: u16 = 0x40;
 const RX_CONFIG: u16 = 0x44;
+/// Bursts of 1 KiB, the usual gap between frames.
+const TX_SETUP: u32 = 3 << 24 | 6 << 8;
+/// It gave up after 16 collisions, and sends nothing more until told this:
+/// it tries that frame again, then goes on.
+const TX_AGAIN: u32 = 1;
 const PHY_STATUS: u16 = 0x64;
 
 const TX_N: usize = 4;
@@ -79,7 +86,7 @@ impl R8139 {
         // whole frames, for this card and for all, 32 KiB of them, and a
         // frame at the ring's end goes on past it.
         r.w8(COMMAND, RX_TX_ON);
-        r.w32(TX_CONFIG, 3 << 24 | 6 << 8);
+        r.w32(TX_CONFIG, TX_SETUP);
         r.w32(RX_CONFIG, 7 << 13 | 2 << 11 | 6 << 8 | 1 << 7 | 1 << 3 | 1 << 1);
         true
     }
@@ -112,8 +119,12 @@ impl R8139 {
                 }
             }
         }
-        // What it had to say of a full ring is over.
-        self.regs.w16(INT_STATUS, 0xFFFF);
+        let said = self.regs.r16(INT_STATUS);
+        if said & TX_ERROR != 0 {
+            self.regs.w32(TX_CONFIG, TX_SETUP | TX_AGAIN);
+        }
+        // What it had to say, of that or of a full ring, is over.
+        self.regs.w16(INT_STATUS, said);
     }
 
     pub fn has_room(&self) -> bool {

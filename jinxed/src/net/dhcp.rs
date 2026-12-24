@@ -151,7 +151,7 @@ impl Stack {
     }
 
     /// Without an address again: a new DISCOVER at once. Connections made
-    /// before wait for the next address, and time out if it is another one.
+    /// before wait for the next address, and end if it is another one.
     pub(super) fn dhcp_again(&mut self) {
         let xid = self.random() as u32;
         self.dhcp.start(xid);
@@ -192,6 +192,10 @@ impl Stack {
                 let mask = if sane { o.mask } else { [255, 255, 255, 0] };
                 // A server could name the broadcast address or ourselves.
                 let other = |ip: Ip| if host(ip) && ip != yiaddr { ip } else { [0; 4] };
+                // The other ends know connections by the old address.
+                if self.cfg.ip != yiaddr {
+                    self.tcp_lost();
+                }
                 self.cfg = Config { ip: yiaddr, mask, gateway: other(o.router), dns: other(o.dns) };
                 self.bound = true;
             }

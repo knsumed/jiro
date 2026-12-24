@@ -24,7 +24,7 @@ use jinxed::clock::DateTime;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::net::{ntp, Config, Error, Ip, Poll, Socket, Stack};
-use jinxed::nic::choose;
+use jinxed::nic::{choose, Link};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
 
@@ -112,9 +112,9 @@ impl Card {
         }
     }
 
-    /// Whether it has a link; one on USB is taken to have one.
-    fn link(&mut self) -> bool {
-        driver!(self, c => c.link(), true)
+    /// What it says of its link; one on USB is taken to have one.
+    fn link(&mut self) -> Link {
+        driver!(self, c => c.link().into(), Link::Up)
     }
 
     fn receive(&mut self, f: impl FnMut(&[u8])) {
@@ -144,18 +144,23 @@ impl Traffic {
     }
 }
 
-/// A card, whether its link was up when last looked at, and its traffic.
+/// A card, its link when last looked at, and its traffic.
 pub struct Nic {
     pub card: Card,
-    pub up: bool,
+    pub link: Link,
     pub received: Traffic,
     pub sent: Traffic,
 }
 
 impl Nic {
     fn new(mut card: Card) -> Nic {
-        let up = card.link();
-        Nic { card, up, received: Traffic::default(), sent: Traffic::default() }
+        let link = card.link();
+        Nic { card, link, received: Traffic::default(), sent: Traffic::default() }
+    }
+
+    /// Whether it may have a cable.
+    pub fn up(&self) -> bool {
+        self.link != Link::Down
     }
 
     fn receive(&mut self, mut f: impl FnMut(&[u8])) {
@@ -333,8 +338,8 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
     said
 }
 
-fn links() -> [Option<bool>; USB + 1] {
-    core::array::from_fn(|i| nics()[i].as_ref().map(|n| n.up))
+fn links() -> [Option<Link>; USB + 1] {
+    core::array::from_fn(|i| nics()[i].as_ref().map(|n| n.link))
 }
 
 /// Looks at what is plugged into USB, and twice a second at the cables:
@@ -352,16 +357,16 @@ fn look(now: u64) {
     if moved {
         nics()[USB] = there.map(|(k, mac, name)| Nic::new(Card::Usb(k, mac, name)));
     }
-    let was_up = card().is_some_and(|c| c.up);
+    let was_up = card().is_some_and(|c| c.up());
     for n in nics().iter_mut().flatten() {
-        n.up = n.card.link();
+        n.link = n.card.link();
     }
     let in_use = unsafe { &mut *addr_of_mut!(NOW) };
     let next = choose(&links(), *in_use);
     let other = next != *in_use || moved && next == Some(USB);
     *in_use = next;
     let c = card();
-    let up = c.as_ref().is_some_and(|c| c.up);
+    let up = c.as_ref().is_some_and(|c| c.up());
     if !other && up == was_up {
         return;
     }
@@ -458,7 +463,7 @@ pub fn poll() {
     // number of frames per tick; the rest goes at the next one.
     for _ in 0..FRAMES_PER_TICK {
         // A frame the stack made and the card did not take is lost.
-        if card.as_mut().is_some_and(|c| !c.up || !c.card.has_room()) {
+        if card.as_mut().is_some_and(|c| !c.up() || !c.card.has_room()) {
             break;
         }
         // With no card it goes nowhere.
