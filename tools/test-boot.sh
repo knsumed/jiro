@@ -148,7 +148,7 @@ names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicol
          "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus", "\"": "shift-apostrophe",
          "'"'"'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "\\": "backslash",
          "|": "shift-backslash", ";": "semicolon", "*": "shift-8", "$": "shift-4", "%": "shift-5", "!": "shift-1",
-         "[": "bracket_left", "]": "bracket_right", "~": "shift-grave_accent", "{": "shift-bracket_left", "}": "shift-bracket_right"}
+         "[": "bracket_left", "]": "bracket_right", "~": "shift-grave_accent", "(": "shift-9", ")": "shift-0", "{": "shift-bracket_left", "}": "shift-bracket_right"}
 key = lambda c: names.get(c, "shift-" + c.lower() if c.isupper() else c)
 print(" ".join(" ".join(key(c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
@@ -172,6 +172,12 @@ screen_starts() {
 serial_has() {
   if grep -qF -- "$2" "build/$1.serial" 2>/dev/null; then echo "PASS [$1] serial has '$2'"
   else echo "FAIL [$1] serial lacks '$2'"; ok=0; fi
+}
+
+# serial_lacks NAME PATTERN
+serial_lacks() {
+  if grep -qae "$2" "build/$1.serial"; then echo "FAIL [$1] serial has '$2'"; ok=0
+  else echo "PASS [$1] serial lacks '$2'"; fi
 }
 
 # mouse STEPS...: steps for boot. "X,Y" moves the pointer there (it starts
@@ -1090,7 +1096,7 @@ serial_has many "disk: 32 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/arcane/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
-serial_has many "$(disk_files 6002) files, 88 folders"
+serial_has many "$(disk_files 6002) files, $(($(find build/root -mindepth 1 -type d | wc -l) + 66)) folders"
 # shellcheck disable=SC2046
 BOOT_DISK=build/many-disk.img boot build/arcane.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
@@ -3536,6 +3542,104 @@ jfs/target/release/mkjfs build/pics.img build/pics-root >/dev/null
 BOOT_VGA=std BOOT_WAIT=8 BOOT_DISK=build/pics.img boot build/arcane.img pictures-trap $(keys "run view pictures/draw.svg") pause4 shot:pics-trap
 serial_has pictures-trap "wallpaper: /arcane/home/pictures/trap.svg: the picture is too big"
 pixel pics-trap 400 400 00c000
+
+# terminal: jyu as an xterm for Linux programs, and pseudo-terminals. Our own
+# tests first (ptys, jobs, timers; colours, letters and answers), then, with
+# Alpine's packages (tools/make-term.sh), unmodified bash, vim, nano, less,
+# htop, Python and tmux, by the text on the PC's text screen, and by the mouse
+# on the desktop.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/terminal-root && cp -r build/root build/terminal-root
+tp=build/terminal-root/arcane/home/linux
+mkdir -p "$tp" && cp build/linux-tests/pty build/linux-tests/ptimer tests/linux/term.sh "$tp/"
+for i in $(seq 60); do echo "line $i of sixty"; done > "$tp/sixty.txt"
+echo "set mouse=a" > "$tp/mouse.vim"
+term=
+if [ -d build/term/root/usr/bin ] || tools/make-term.sh >/dev/null 2>&1; then term=1; cp -a build/term/root/. build/terminal-root/arcane/linux/; fi
+rm -f build/terminal.img
+jfs/target/release/mkjfs --links --free 32 build/terminal.img build/terminal-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_DISK=build/terminal.img BOOT_WAIT=3 boot build/arcane.img terminal $(keys "cd linux" "run ptimer") pause5 $(keys "run pty") pause25
+for line in "ptimer: ok" "pty: ok"; do serial_has terminal "$line"; done
+if [ -n "$term" ]; then
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=300 BOOT_EXTRA="-m 1G" BOOT_DISK=build/terminal.img boot build/arcane.img terminal-text $(keys "cd linux" "run /arcane/linux/bin/bash") pause4 \
+    $(keys "echo \$TERM \$((6*7))" "sleep 100") pause1 ctrl-z pause1 $(keys "jobs" "fg") pause1 ctrl-c pause1 $(keys "echo ended \$?" "stty size" "exit") pause2 vga:term-bash \
+    $(keys "run /arcane/linux/usr/bin/vim new.txt") pause8 i $(keys "hello from vim") esc pause1 vga:term-vim $(keys ":wq") pause2 vga:term-after $(keys "cat new.txt") \
+    $(keys "run /arcane/linux/usr/bin/nano new.txt") pause4 a b c pause1 vga:term-nano ctrl-x pause1 n pause1 \
+    $(keys "run /arcane/linux/usr/bin/less sixty.txt") pause3 spc pause1 vga:term-less up pause1 vga:term-less2 q pause1 \
+    $(keys "run /arcane/linux/usr/bin/htop") pause5 vga:term-htop q pause1 \
+    $(keys "run /arcane/linux/usr/bin/python3") pause12 $(keys "6*7") up pause1 backspace 8 ret pause1 vga:term-python \
+    $(keys "import os; os.system('sleep 100')") pause2 ctrl-c pause1 $(keys "'still ' + 'here'") pause1 vga:term-python2 ctrl-d pause2 \
+    $(keys "run /arcane/linux/bin/bash -c 'sleep 100; echo not this'") pause2 ctrl-c pause1 $(keys "echo first was enough") \
+    $(keys "run /arcane/linux/bin/bash term.sh deaf") pause2 ctrl-c ctrl-c pause1 ctrl-backslash pause1 $(keys "echo typed for it") ctrl-alt-c pause1 $(keys "echo stopped at last") pause1 vga:term-deaf \
+    $(keys "run /arcane/linux/usr/bin/tmux") pause8 $(keys "tty") ctrl-b shift-5 pause2 $(keys "tty") pause1 vga:term-tmux ctrl-b d pause2 vga:term-end
+  screen_has term-bash "xterm-256color 42"
+  screen_has term-bash "[1]+  Stopped                    sleep 100"
+  screen_has term-bash "ended 130"
+  screen_has term-bash "25 80"
+  screen_has term-vim "hello from vim"
+  screen_has term-vim "~"
+  # The screen it covered is there again.
+  screen_has term-after "ended 130"
+  serial_has terminal-text "hello from vim"
+  screen_has term-nano "  GNU nano 9.4                        new.txt                         Modified"
+  screen_has term-nano "abchello from vim"
+  screen_has term-less "line 48 of sixty"
+  screen_has term-less2 "line 24 of sixty"
+  screen_has term-htop "F1Help  F2Setup F3SearchF4FilterF5Tree  F6SortByF7Nice -F8Nice +F9Kill  F10Quit"
+  screen_has term-python "42"
+  screen_has term-python ">>> 6*8"
+  screen_has term-python "48"
+  # Ctrl+C ends what Python runs, not Python; and what bash waits for.
+  screen_has term-python2 "'still here'"
+  screen_has term-deaf "first was enough"
+  serial_lacks terminal-text "^not this"
+  # Two do nothing to one that ignores it and waits for keys; Ctrl+Alt+C does.
+  screen_has term-deaf "stopped at last"
+  serial_lacks terminal-text "^typed for it"
+  screen_has term-tmux "/dev/pts/0                              │/dev/pts/1"
+  screen_has term-end "[detached (from session 0)]"
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_DISK=build/terminal.img boot build/arcane.img terminal-desktop $(keys "cd linux") $(mouse 316,262 down 416,278 up 640,400) ctrl-shift-c \
+    $(keys "run /arcane/linux/bin/bash") pause4 c a s e spc shift-apostrophe ctrl-shift-v pause1 $(keys "\" in *\$'\\n'*) echo two rows;; esac" "exit") pause1 \
+    $(keys "clear" "run /arcane/linux/bin/bash term.sh colours") pause3 \
+    shot:term-colours spc pause1 $(keys "run /arcane/linux/bin/bash term.sh ask") pause6 \
+    $(keys "run /arcane/linux/usr/bin/vim -S mouse.vim sixty.txt") pause8 $(mouse 400,200 click) $(keys ":.w! clicked.txt" ":q") pause1 $(keys "cat clicked.txt" "run /arcane/linux/usr/bin/less sixty.txt") pause3 \
+    shot:term-top mon:mouse_move:0:0:-1 pause1 shot:term-wheel q pause1 \
+    $(keys "run /arcane/linux/bin/bash term.sh resized") pause3 $(mouse 1174,270 click) pause3
+  # Two rows of the boot log, pasted into bash: marked, so not run.
+  if tr -d '\r' < build/terminal-desktop.serial | grep -qx "two rows"; then echo "PASS [terminal-desktop] pasted as one text"
+  else echo "FAIL [terminal-desktop] pasted rows were not one text"; ok=0; fi
+  # The row of blocks: true colour in two spellings, one of the 256, a green
+  # of the 16; the letters over it are on their own rows.
+  for spot in "340 123456" "404 abcdef" "468 ff8700" "532 20aa40"; do pixel term-colours ${spot% *} 118 "${spot#* }"; done
+  # A frame, a red block in it; inverse; the bar that is the cursor.
+  pixel term-colours 340 132 e6e6e6
+  pixel term-colours 324 150 aa2020
+  pixel term-colours 397 215 e6e6e6
+  pixel term-colours 346 246 ffffff
+  # Greek and Cyrillic letters are drawn, each its own way.
+  if python3 -c '
+import sys
+from PIL import Image
+row = Image.open("build/term-colours.ppm").convert("L").crop((313, 189, 313 + 8 * 20, 205))
+text = "Αλφα Ωμέγα Привет Ёж"
+seen = {c: row.crop((8 * i, 0, 8 * i + 8, 16)).tobytes() for i, c in enumerate(text)}
+sys.exit(0 if len(set(seen.values())) == len(set(text)) else 1)'
+  then echo "PASS [term-colours] Greek and Cyrillic letters"
+  else echo "FAIL [term-colours] Greek and Cyrillic letters look alike"; ok=0; fi
+  # The wheel moves less, that never asked for the mouse.
+  same_box term-top term-wheel 313 93 300 160 not
+  for line in "device $'\\E[?62;22c'" "place $'\\E[3;7R'" "size $'\\E[8;25;80t'" "paste $'\\E[?2004;2\$y'" "sync $'\\E[?2026;2\$y'" "clipboard ''" "43 156"; do serial_has terminal-desktop "$line"; done
+  serial_lacks terminal-desktop "^behind heard it"
+  if tr -d '\r' < build/terminal-desktop.serial | grep -A1 "^jsh> cat clicked.txt" | grep -qx "line 7 of sixty"; then echo "PASS [terminal-desktop] a click moved vim's cursor"
+  else echo "FAIL [terminal-desktop] a click did not move vim's cursor"; ok=0; fi
+else
+  echo "SKIP [terminal] no Alpine packages (offline?): vim, nano, less, htop, Python and tmux not tried"
+fi
+if grep -q "jinxed panic" build/terminal*.serial; then echo "FAIL [terminal] a panic"; ok=0; fi
+rm -rf build/terminal-root build/terminal.img
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")

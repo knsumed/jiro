@@ -24,6 +24,7 @@ pub mod procfs;
 pub mod signal;
 pub mod stack;
 pub mod term;
+pub mod tty;
 pub mod view;
 pub mod vma;
 

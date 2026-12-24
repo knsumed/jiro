@@ -98,7 +98,11 @@ fn found<'a>(view: Option<&View>, path: &'a str) -> Result<Found<'a>, i64> {
     let known = match path.strip_prefix("/sys/").map(|p| (p.starts_with("block/"), p.starts_with("class/net/"))) {
         Some((true, _)) => disk(view, node.name).is_some(),
         Some((_, true)) => node.name == "lo" || card(view) && node.name == CARD,
-        _ => !matches!(node.what, What::Shm) || shm::get(view, node.name).is_some(),
+        _ => match node.what {
+            What::Shm => shm::get(view, node.name).is_some(),
+            What::Terminal => super::pty::exists(view, node.fd as u8),
+            _ => true,
+        },
     };
     if known { Ok(f) } else { Err(-ENOENT) }
 }
@@ -182,7 +186,7 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
         let kind = match what {
             What::Dir(..) => Kind::Dir,
             What::Link(_) => Kind::Link,
-            What::Device => Kind::Char,
+            What::Device | What::Terminal => Kind::Char,
             _ => Kind::File,
         };
         if !add(name, kind, i as u64) {
@@ -234,6 +238,13 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
         More::Disks => {
             for (i, d) in block::disks().enumerate().filter(|_| view.is_none()).skip(from as usize) {
                 if !add(d.name(), Kind::Dir, MORE + i as u64) {
+                    break;
+                }
+            }
+        }
+        More::Terminals => {
+            for n in (from as u32..256).filter(|n| super::pty::exists(view, *n as u8)) {
+                if !numbered(n, Kind::Char) {
                     break;
                 }
             }
@@ -294,7 +305,12 @@ fn file(w: &mut Window, view: Option<&View>, path: &str) {
 fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
     let ino = files::meta_fd(f).map_or(0, |m| m.ino);
     let _ = match f {
-        Fd::Tty => write!(w, "/dev/tty"),
+        // Which file a terminal is (`ttyname`).
+        Fd::Tty | Fd::Pty { .. } => match (super::pty::number(&f), f) {
+            (Some(n), _) => write!(w, "/dev/pts/{n}"),
+            (None, Fd::Pty { master: true, .. }) => write!(w, "/dev/ptmx"),
+            _ => write!(w, "/dev/console"),
+        },
         Fd::Null => write!(w, "/dev/null"),
         Fd::Zero => write!(w, "/dev/zero"),
         Fd::Random => write!(w, "/dev/urandom"),
@@ -450,6 +466,7 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
             _ => sets[4] |= 1 << i,
         }
     }
+    let group = if t.group == 0 { id(t) } else { t.group };
     procfs::Task {
         id: id(t),
         leader,
@@ -461,8 +478,12 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
             State::Ready => b'R',
             _ => b'S',
         },
-        group: if t.group == 0 { id(t) } else { t.group },
-        tty: (t.id == 0 || !crate::hajime::is_service(t.group)).then(|| sched::jsh_foreground_group(t.id).map_or(-1, |g| g as i64)),
+        group: if its.is_some() { jobs::at(main).pgid } else { group },
+        session: if its.is_some() { jobs::at(main).sid } else { group },
+        tty: match its {
+            Some(l) => super::pty::told(l),
+            None => (t.id == 0 || !crate::hajime::is_service(t.group)).then(|| (procfs::TTY, sched::jsh_foreground_group(t.id).map_or(-1, |g| g as i64))),
+        },
         threads: threads.max(1),
         started: t.started,
         cpu: if its.is_some() && whole {

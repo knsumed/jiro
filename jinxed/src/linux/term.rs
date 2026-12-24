@@ -1,5 +1,6 @@
-//! What Linux programs write to jyu: the escape sequences terminals know,
-//! as far as jyu, a stream of lines, can show them.
+//! What Linux programs write to a terminal, where there is only a stream of
+//! lines to keep it: COM1, the logs of services, a pipe or a file of jsh's
+//! (`jyu::vt` is the terminal itself).
 //!
 //! A CSI sequence (`ESC [`, parameters, a final letter) is dropped, except
 //! a move right (`ESC [ n C`), which becomes `n` spaces: Wine's console
@@ -28,6 +29,9 @@ enum State {
     /// Inside `ESC [`: the first number given so far (None: no digit
     /// yet), and whether a `;` came (later numbers don't count).
     Csi { first: Option<u32>, more: bool },
+    /// Inside a string for the terminal (`ESC ]`, `ESC P`: a title, say),
+    /// up to BEL, or ESC and one more byte.
+    Str,
 }
 
 /// What one byte gives.
@@ -48,11 +52,22 @@ impl Term {
                 self.state = State::Esc;
                 Out::Nothing
             }
+            // A bell, a step back: no text.
+            State::Text if matches!(b, 0x07 | 0x08) => Out::Nothing,
             State::Text => Out::Byte(b),
+            State::Str => {
+                self.state = match b {
+                    0x07 | 0x18 | 0x1A => State::Text,
+                    0x1B => State::EscMore,
+                    _ => State::Str,
+                };
+                Out::Nothing
+            }
             State::Esc => {
                 self.state = match b {
                     b'[' => State::Csi { first: None, more: false },
                     0x20..=0x2F => State::EscMore,
+                    b']' | b'P' | b'_' | b'^' | b'X' => State::Str,
                     _ => State::Text,
                 };
                 Out::Nothing
@@ -68,7 +83,7 @@ impl Term {
                     Out::Nothing
                 }
                 b'0'..=b'9' | b'?' | b'<'..=b'>' | 0x20..=0x2F => Out::Nothing,
-                b';' => {
+                b';' | b':' => {
                     self.state = State::Csi { first, more: true };
                     Out::Nothing
                 }

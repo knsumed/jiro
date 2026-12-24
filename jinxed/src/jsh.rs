@@ -254,7 +254,7 @@ const HELP: &str = "commands:
   cat <file>           show a file
   cd [path]            change folder (no path: /arcane/home)
   where                show the current folder
-  run <program>        run a program and wait for it (Ctrl+C stops it)
+  run <program>        run a program and wait (Ctrl+C or Ctrl+Alt+C stops it)
   go <program>         start a program and keep typing while it runs
   tasks                programs running now
   stop <task|service>  stop a program (its number in tasks) or a service

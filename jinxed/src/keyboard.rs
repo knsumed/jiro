@@ -32,8 +32,11 @@ pub enum Key {
     AltTab(u8),
     /// Super (the logo key) + L: lock the screen.
     Lock,
-    /// Ctrl and any other letter (`a` to `z`).
+    /// Ctrl and any other letter (`a` to `z`), or one of `[ \ ] _ /` and space.
     Ctrl(char),
+    /// F1 to F12.
+    F(u8),
+    Insert,
     /// Ctrl+Shift+C and Ctrl+Shift+V: jyu's copy and paste, where Ctrl+C
     /// stops a program.
     Copy,
@@ -80,6 +83,17 @@ pub fn lights() -> u8 {
 }
 
 static LIGHTS: AtomicU8 = AtomicU8::new(0);
+/// The left Alt, and Ctrl, are down.
+pub fn alt() -> bool {
+    ALT_DOWN.load(Ordering::Relaxed)
+}
+
+pub fn ctrl() -> bool {
+    CTRL_DOWN.load(Ordering::Relaxed)
+}
+
+static ALT_DOWN: AtomicBool = AtomicBool::new(false);
+static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 
 /// For a password, `^` and `` ` `` are characters like the others: what is
 /// typed does not show, and a password has no accents.
@@ -152,6 +166,8 @@ impl Decoder {
         }
         LIGHTS.store(self.caps as u8 * CAPS_LOCK | self.num as u8 * NUM_LOCK, Ordering::Relaxed);
         SHIFT.store(self.shift_left || self.shift_right, Ordering::Relaxed);
+        ALT_DOWN.store(self.alt, Ordering::Relaxed);
+        CTRL_DOWN.store(self.ctrl, Ordering::Relaxed);
         if released {
             return None;
         }
@@ -184,6 +200,7 @@ impl Decoder {
                 0x4F => Some(Key::End),
                 0x49 => Some(Key::PageUp),
                 0x51 => Some(Key::PageDown),
+                0x52 => Some(Key::Insert),
                 0x53 => Some(Key::Delete),
                 0x1C => Some(Key::Enter), // keypad Enter
                 PRINT if !repeat => Some(Key::PrintScreen),
@@ -203,6 +220,9 @@ impl Decoder {
             }
             TAB => return Some(Key::Tab),
             0x1C => return Some(Key::Enter),
+            0x3B..=0x44 => return Some(Key::F(code - 0x3A)),
+            0x57 | 0x58 => return Some(Key::F(code - 0x57 + 11)),
+            0x39 if self.ctrl => return Some(Key::Ctrl(' ')),
             _ => {}
         }
         let layout = keymap::current();
@@ -218,6 +238,11 @@ impl Decoder {
         // Ctrl first: Ctrl+C stops a program even with AltGr down.
         if self.ctrl {
             let shift = self.shift_left || self.shift_right;
+            // The signs terminals have: where the layout puts them.
+            let at = if self.altgr { Level::AltGr } else if shift { Level::Shift } else { Level::Plain };
+            if let Some(c @ ('[' | '\\' | ']' | '_' | '/')) = keymap::char_of(layout, code, at) {
+                return Some(Key::Ctrl(c));
+            }
             return match plain {
                 'c' if shift => Some(Key::Copy),
                 'v' if shift => Some(Key::Paste),
@@ -345,7 +370,7 @@ mod tests {
         let keys = press(&mut d, &[0x10, 0x11, 0x02, LSHIFT, 0x02, LSHIFT | 0x80, 0xE0, 0x38, 0x0B, 0xE0, 0xB8, 0x0B, 0x56]);
         crate::keymap::set_current(crate::keymap::Layout::Us);
         assert_eq!(text(&keys), "az&1@à<");
-        // Back to US, and a left Alt types nothing.
+        // Back to US, and a left Alt changes nothing (`alt` tells).
         assert_eq!(text(&press(&mut d, &[0x38, 0x10, 0xB8, 0x10])), "qq");
     }
 
@@ -368,6 +393,15 @@ mod tests {
         assert_eq!(press(&mut d, &[0x38, 0x0F, 0xB8]), vec![Key::AltTab(1)], "counted from Alt again");
         // Super + L, then l alone; the keypad's * is no Print Screen.
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x26, 0xE0, 0xDB, 0x26, 0x37]), vec![Key::Lock, Key::Char('l'), Key::Char('*')]);
+    }
+
+    #[test]
+    fn keys_for_terminals() {
+        let mut d = Decoder::new();
+        assert_eq!(press(&mut d, &[0x3B, 0x44, 0x57, 0x58, 0xE0, 0x52]), vec![Key::F(1), Key::F(10), Key::F(11), Key::F(12), Key::Insert]);
+        // Ctrl + [ \ ] / space, then - with and without Shift.
+        let keys = press(&mut d, &[LCTRL, 0x1A, 0x2B, 0x1B, 0x35, 0x39, 0x0C, LSHIFT, 0x0C]);
+        assert_eq!(keys, ['[', '\\', ']', '/', ' ', '_'].map(Key::Ctrl));
     }
 
     #[test]

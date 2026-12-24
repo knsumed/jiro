@@ -665,6 +665,19 @@ fn abi_structures() {
 
     let home = Path::from_str("/arcane/home").unwrap();
     assert_eq!(abi::path(&home, b"/dev/null"), Ok(Target::Null));
+    for (name, is) in [
+        ("/dev/tty", Some(Target::Tty)),
+        ("/dev/console", Some(Target::Console)),
+        ("/dev/pts/ptmx", Some(Target::Ptmx)),
+        ("/dev/pts/0", Some(Target::Pts(0))),
+        ("/dev/pts/255", Some(Target::Pts(255))),
+    ] {
+        assert_eq!(abi::device(name), is, "{name}");
+    }
+    for name in ["/dev/pts/256", "/dev/pts/07", "/dev/pts/+7", "/dev/pts/7/x"] {
+        assert!(matches!(abi::device(name), Some(Target::Made(_))), "{name}");
+        assert!(crate::linux::procfs::find(name).is_none(), "{name}");
+    }
     assert_eq!(abi::path(&home, b"a.txt"), Ok(Target::Arcane(Path::from_str("/arcane/home/a.txt").unwrap())));
     assert_eq!(abi::path(&home, b"../.."), Ok(Target::Arcane(Path::from_str("/arcane/linux").unwrap())), "/ is the Linux tree");
     assert_eq!(abi::path(&home, &[b'a'; 300]), Err(-abi::ENAMETOOLONG));
@@ -715,6 +728,8 @@ fn moves_right_become_spaces() {
         out
     };
     // What Wine's console writes for "win: ok".
+    // Titles, questions and the like go whole, whatever is in them.
+    assert_eq!(show(b"a\x1b]2;title\x07b\x1b]52;c;?\x1b\\c\x1bP+q43\x1b\\d\x1b[48:2::1:2:3me\x08\x07"), b"abcde");
     assert_eq!(show(b"\x1b[?25lw\x1b[?25hin:\x1b[?25l\x1b[K\x1b[1C\x1b[?25hok"), b"win: ok");
     assert_eq!(show(b"a\x1b[Cb\x1b[3Cc"), b"a b   c", "no number: one");
     assert_eq!(show(b"\x1b[2;5Cx"), b"  x", "the first number counts");

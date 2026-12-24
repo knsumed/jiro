@@ -484,10 +484,12 @@ impl Fg {
                     // Ctrl+C too, to an arcane program with the keys.
                     Some(k) if ui::key(k) => {}
                     Some(Key::CtrlC) => {
-                        // A Linux program that catches SIGINT gets it; a
-                        // second Ctrl+C within 2 s stops it all the same.
+                        // A Linux program that catches SIGINT gets it, or
+                        // the key itself; a second Ctrl+C within 2 s stops
+                        // one that does not wait for keys all the same, and
+                        // Ctrl+Alt+C any program, at once.
                         let now = sched::now_ms();
-                        if self.last_ctrl_c.is_some_and(|t| now - t < 2000) || !crate::lx::signal::interrupt(id) {
+                        if keyboard::alt() || !crate::lx::tty::ctrl_c(id, self.last_ctrl_c.map(|t| now - t)) {
                             let _ = sched::stop(id);
                         }
                         self.last_ctrl_c = Some(now);
@@ -502,6 +504,7 @@ impl Fg {
             }
         };
         let mut out = Out;
+        console::terminal_reset();
         if console::screen().position().1 != 0 {
             let _ = out.write_str("\n");
         }
@@ -513,7 +516,8 @@ impl Fg {
             }
             Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
             Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
-            Outcome::Stopped => writeln!(out, "program stopped"),
+            // 2: SIGINT, from Ctrl+C.
+            Outcome::Stopped | Outcome::Killed(2) => writeln!(out, "program stopped"),
             Outcome::Killed(sig) => writeln!(out, "program killed by signal {}", sig),
         };
         outcome == Outcome::Exited(0)

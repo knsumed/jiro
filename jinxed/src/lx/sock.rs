@@ -702,7 +702,7 @@ fn travellers(lx: &mut Lx, fds: &[i32]) -> Result<[Fd; 28], i64> {
         if !f.may_travel() {
             return Err(-EINVAL);
         }
-        files[k] = f;
+        files[k] = super::pty::handed(f);
     }
     Ok(files)
 }

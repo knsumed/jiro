@@ -641,6 +641,15 @@ pub fn keep_end() -> (usize, bool) {
     unsafe { (*core::ptr::addr_of_mut!(KEPT)).take() }.map_or((0, false), |k| (k.len, k.over))
 }
 
+/// Does what the running program writes show on the screen (not in a log,
+/// nor in what `keep_start` keeps)?
+pub(crate) fn on_screen() -> bool {
+    // SAFETY: see KEPT.
+    let kept = unsafe { &*core::ptr::addr_of!(KEPT) };
+    let me = sched::current_id();
+    !hajime::is_service(me) && !kept.as_ref().is_some_and(|k| sched::jsh_foreground_group(me) == Some(k.group))
+}
+
 /// A program's output: to its log if it is a service, kept if jsh asked
 /// (shortcut: what it writes to stderr is kept too, as tty::write does not
 /// tell them apart), else on screen.

@@ -77,6 +77,7 @@ pub fn exec(old: &Lx, new: &mut Lx) {
         *n = if o.handler == sig::SIG_IGN { Action { handler: sig::SIG_IGN, ..Action::default() } } else { Action::default() };
     }
     threads()[sched::current_slot()].alt = AltStack::OFF;
+    new.tty = old.tty;
     // What waited for the old program waits for the new one; so does its
     // timer.
     new.pending = old.pending;
@@ -325,10 +326,65 @@ fn stop_or_cont(at: u64, lx: &mut Lx, n: u32) {
     }
 }
 
+/// Stop signal `n` for the program. One from its terminal does nothing when
+/// no one is left to let it go on.
 fn stop(at: u64, lx: &mut Lx, n: u32) {
+    if n != sig::SIGSTOP && orphaned(lx.pgid(), lx.sid()) {
+        return;
+    }
     if !lx.stopped {
         lx.stopped = true;
         super::jobs::told(at, n);
+    }
+}
+
+/// Is no one left to let the processes of group `pgid` go on if a key stops
+/// them: a parent in the same session and in another group (a shell)?
+pub fn orphaned(pgid: u32, sid: u32) -> bool {
+    !super::all().any(|l| l.pgid() == pgid && l.sid() == sid && guardian(l).is_some())
+}
+
+/// The slot of the parent of `l`, if it is one that could let it go on.
+fn guardian(l: &Lx) -> Option<usize> {
+    let slot = sched::parent_slot(sched::slot_of(l.leader)?);
+    let at = sched::linux_of(slot);
+    (at != 0 && lx_at(at).sid() == l.sid() && lx_at(at).pgid() != l.pgid()).then_some(slot)
+}
+
+/// Is there a group `pgid` in session `sid`? One of programs that ended and
+/// were not waited for yet counts: a shell still fills it.
+pub fn in_session(pgid: u32, sid: u32) -> bool {
+    let is = |s| (sched::linux_of(s) != 0 || sched::ended_id(s).is_some()) && !sched::is_thread(s);
+    pgid != 0 && (1..MAX_TASKS).any(|s| is(s) && super::jobs::at(s).pgid == pgid && super::jobs::at(s).sid == sid)
+}
+
+/// Sends `sig` to the processes of group `pgid` (from a terminal: no one
+/// asks if it may); `now` as for `send`.
+pub fn to_group(pgid: u32, sig: u32, now: bool) {
+    let mut targets = [0u64; MAX_TASKS];
+    let mut n = 0;
+    for (at, _) in super::all_mut().filter(|(_, l)| pgid != 0 && l.pgid() == pgid && l.leader != 0) {
+        targets[n] = at;
+        n += 1;
+    }
+    for &at in &targets[..n] {
+        send(at, None, Info::kernel(sig), now);
+    }
+}
+
+/// Does the running thread ignore `sig`, or block it?
+pub fn refuses(lx: &Lx, sig: u32) -> bool {
+    threads()[sched::current_slot()].mask & sig::bit(sig) != 0 || pend::effect(&lx.actions[(sig - 1) as usize], sig) == Effect::Ignore
+}
+
+/// The running thread waits while its program is stopped.
+pub fn park(lx: &Lx) {
+    let slot = sched::current_slot();
+    // The flag changes while others run.
+    while unsafe { core::ptr::addr_of!(lx.stopped).read_volatile() } {
+        threads()[slot].parked = true;
+        sched::block(None);
+        threads()[slot].parked = false;
     }
 }
 
@@ -336,7 +392,7 @@ fn stop(at: u64, lx: &mut Lx, n: u32) {
 /// `slot`. `now`: a signal that ends the program (default action) ends it
 /// here, unless it is the running one (it ends on its way back to user
 /// mode, as when `now` is false).
-fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
+pub fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
     let lx = lx_at(at);
     let n = info.sig;
     stop_or_cont(at, lx, n);
@@ -412,7 +468,7 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     }
     let signal = signal as u32;
     let thread = n != abi::nr::KILL;
-    let info = Info { sig: signal, code: if thread { pend::SI_TKILL } else { pend::SI_USER }, pid: lx.leader, uid: abi::UID, status: 0 };
+    let info = Info { sig: signal, code: if thread { pend::SI_TKILL } else { pend::SI_USER }, pid: lx.leader, uid: abi::UID, ..Info::default() };
     if thread || pid > 0 {
         if pid <= 0 || tgid.is_some_and(|g| g <= 0) {
             return -EINVAL;
@@ -527,9 +583,29 @@ pub fn raise(n: u32) {
 }
 
 /// The Linux program of task `child` (in `slot`) ended with `outcome`:
-/// its parent (`parent_slot`), if a Linux program, gets SIGCHLD.
-pub fn child_ended(parent_slot: usize, child: u32, outcome: Outcome) {
-    let at = sched::linux_of(parent_slot);
+/// its parent, if a Linux program, gets SIGCHLD.
+pub fn child_ended(slot: usize, child: u32, outcome: Outcome) {
+    let lx = lx_at(sched::linux_of(slot));
+    super::pty::left(lx);
+    // Killed while it was stopped: it is not a stopped one it leaves.
+    lx.stopped = false;
+    // A group with stopped programs that only this one could let go on,
+    // from another group, or as the child of a program there.
+    let mut left = [0u32; MAX_TASKS];
+    let mut n = 0;
+    for l in super::all().filter(|l| guardian(l).is_some_and(|g| g == slot || l.leader == lx.leader)) {
+        let same = |o: &&Lx| o.pgid() == l.pgid() && o.sid() == l.sid();
+        let kept = super::all().filter(same).any(|o| o.leader != lx.leader && guardian(o).is_some_and(|g| g != slot));
+        if !kept && !left[..n].contains(&l.pgid()) && super::all().filter(same).any(|o| o.stopped) {
+            left[n] = l.pgid();
+            n += 1;
+        }
+    }
+    for &pgid in &left[..n] {
+        to_group(pgid, pend::SIGHUP, false);
+        to_group(pgid, pend::SIGCONT, false);
+    }
+    let at = sched::linux_of(sched::parent_slot(slot));
     if at == 0 {
         return;
     }
@@ -560,18 +636,18 @@ pub fn reaps_children(slot: usize) -> bool {
     at != 0 && lx_at(at).actions[(pend::SIGCHLD - 1) as usize].reaps()
 }
 
-/// Ctrl+C for the foreground task `id`: true if it is a Linux program that
-/// has something to do with SIGINT (it got it); false: jsh stops it. When
-/// it is an arcane program (`flat`), the Linux programs it runs are asked.
+/// Ctrl+C for the foreground task `id`. A Linux program gets SIGINT with
+/// its whole group, whatever each does with it. When it is an arcane
+/// program (`flat`), the Linux programs it runs get it, if one has something
+/// to do with it. False: nobody got it, jsh stops the task.
 pub fn interrupt(id: u32) -> bool {
     let Some(slot) = sched::slot_of(id) else { return false };
     let at = sched::linux_of(slot);
     if at != 0 {
-        let wants = wants_interrupt(at);
-        if wants {
-            send(at, None, Info::kernel(pend::SIGINT), true);
-        }
-        return wants;
+        // 0: it has not called jinxed yet, and may never do.
+        let pgid = lx_at(at).pgid();
+        to_group(pgid, pend::SIGINT, true);
+        return pgid != 0;
     }
     let mut any = false;
     sched::each_in_group(id, |slot, _, at| any |= at != 0 && !sched::is_thread(slot) && wants_interrupt(at));
@@ -590,15 +666,6 @@ fn wants_interrupt(at: u64) -> bool {
     let mut blocked = true;
     sched::each_thread(at, |t| blocked &= threads()[t].mask & sig::bit(pend::SIGINT) != 0);
     blocked || lx_at(at).actions[(pend::SIGINT - 1) as usize].catches()
-}
-
-/// SIGWINCH for the Linux programs of `group`.
-pub fn window_resized(group: u32) {
-    sched::each_in_group(group, |_, _, at| {
-        if at != 0 {
-            send(at, None, Info::kernel(pend::SIGWINCH), true);
-        }
-    });
 }
 
 /// What waits for the running thread and it does not block.
@@ -654,11 +721,7 @@ pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
     let Some((s, lx)) = super::current() else { return };
     let slot = sched::current_slot();
     loop {
-        while lx.stopped {
-            threads()[slot].parked = true;
-            sched::block(None);
-            threads()[slot].parked = false;
-        }
+        park(lx);
         let t = &mut threads()[slot];
         let Some(info) = t.pending.take(!t.mask).or_else(|| lx.pending.take(!t.mask)) else { break };
         let n = info.sig;

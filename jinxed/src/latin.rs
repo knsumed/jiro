@@ -1,6 +1,7 @@
-//! The letters jyu and jinxed's font have: those of Windows-1252 (ASCII, the
-//! accents of western Europe, and a few signs), one byte a cell. Text is
-//! UTF-8 everywhere else; what is not in here shows as `?`.
+//! The letters jinxed's first font has, those of Windows-1252 (ASCII, the
+//! accents of western Europe, and a few signs), and those of the PC's own
+//! text mode (code page 437), one byte each. Text is UTF-8 everywhere else;
+//! `gfx::Font` has more letters, for the graphics screen.
 
 /// 0x80 to 0x9F; a space: nothing there.
 const SIGNS: [char; 32] = [
@@ -31,10 +32,6 @@ pub fn code(c: char) -> Option<u8> {
         '\u{a1}'..='\u{ff}' => c as u8,
         '′' => b'\'',
         '″' => b'"',
-        // The lines programs draw boxes and trees with.
-        '─' | '━' | '═' | '╌' | '╴' | '╶' => b'-',
-        '│' | '┃' | '║' | '╎' | '╵' | '╷' => b'|',
-        '\u{2500}'..='\u{257f}' => b'+',
         _ => 0x80 + SIGNS.iter().position(|&s| s == c)? as u8,
     })
 }
@@ -48,13 +45,51 @@ pub fn letter(b: u8) -> char {
     }
 }
 
-/// Cell `b` for the PC's text mode, and back.
-pub fn to_vga(b: u8) -> u8 {
-    if b < 0x80 { b } else { VGA[b as usize - 0x80] }
+/// 0x01 to 0x1F, then 0x7F to 0xFF, as the PC's text mode shows them.
+const PC_LOW: &str = "☺☻♥♦♣♠•◘○◙♂♀♪♫☼►◄↕‼¶§▬↨↑↓→←∟↔▲▼";
+const PC_HIGH: &str = "⌂ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐\
+└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+
+/// The PC's character for `c`, or one that looks like it.
+pub fn pc(c: char) -> u8 {
+    let c = match c {
+        ' '..='~' => return c as u8,
+        '\0' => return b' ',
+        // Its lines are light or double, its corners square.
+        '\u{2550}'..='\u{256c}' => c,
+        '━' | '┄' | '┅' | '┈' | '┉' | '╌' | '╍' | '╴' | '╶' | '╸' | '╺' | '╼' | '╾' => '─',
+        '┃' | '┆' | '┇' | '┊' | '┋' | '╎' | '╏' | '╵' | '╷' | '╹' | '╻' | '╽' | '╿' => '│',
+        '\u{250c}'..='\u{250f}' | '╭' => '┌',
+        '\u{2510}'..='\u{2513}' | '╮' => '┐',
+        '\u{2514}'..='\u{2517}' | '╰' => '└',
+        '\u{2518}'..='\u{251b}' | '╯' => '┘',
+        '\u{251c}'..='\u{2523}' => '├',
+        '\u{2524}'..='\u{252b}' => '┤',
+        '\u{252c}'..='\u{2533}' => '┬',
+        '\u{2534}'..='\u{253b}' => '┴',
+        '\u{253c}'..='\u{254b}' => '┼',
+        _ => c,
+    };
+    if let Some(i) = PC_HIGH.chars().position(|p| p == c) {
+        return 0x7F + i as u8;
+    }
+    if let Some(i) = PC_LOW.chars().position(|p| p == c) {
+        return 1 + i as u8;
+    }
+    match code(c) {
+        Some(b @ 0x80..) => VGA[b as usize - 0x80],
+        b => b.unwrap_or(b'?'),
+    }
 }
 
-pub fn from_vga(b: u8) -> u8 {
-    if b < 0x80 { b } else { VGA.iter().position(|&v| v == b).map_or(b'?', |i| i as u8 + 0x80) }
+/// What the PC's character `b` shows.
+pub fn from_pc(b: u8) -> char {
+    match b {
+        0 => ' ',
+        0x01..=0x1F => PC_LOW.chars().nth(b as usize - 1).unwrap_or(' '),
+        0x20..=0x7E => b as char,
+        _ => PC_HIGH.chars().nth(b as usize - 0x7F).unwrap_or(' '),
+    }
 }
 
 /// `accent` typed before `c`: the letter with it.
@@ -111,10 +146,15 @@ mod tests {
         for c in "éèàçùâêîôûëïüÿœŒ€ÉÈÀÇ’—«»°".chars() {
             assert_eq!(code(c).map(letter), Some(c));
         }
-        assert_eq!((code('日'), code('\u{7}'), code('│'), code('└')), (None, None, Some(b'|'), Some(b'+')));
+        assert_eq!((code('日'), code('\u{7}'), code('│')), (None, None, None));
+    }
+
+    #[test]
+    fn the_pcs_own_letters() {
+        assert_eq!((PC_LOW.chars().count(), PC_HIGH.chars().count()), (31, 129));
+        assert!((1..=255u8).all(|b| pc(from_pc(b)) == b));
         // é, è, ç, à are the PC's own; È is not.
-        assert_eq!("éèçàÈ".chars().map(|c| to_vga(code(c).unwrap())).collect::<Vec<_>>(), [0x82, 0x8A, 0x87, 0x85, b'E']);
-        assert_eq!("éèçà".chars().map(|c| from_vga(to_vga(code(c).unwrap()))).map(letter).collect::<String>(), "éèçà");
+        assert_eq!("éèçàÈ│╭┗═日Ж←".chars().map(pc).collect::<Vec<_>>(), [0x82, 0x8A, 0x87, 0x85, b'E', 0xB3, 0xDA, 0xC0, 0xCD, b'?', b'?', 0x1B]);
     }
 
     #[test]

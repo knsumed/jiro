@@ -12,6 +12,9 @@ pub enum Fd {
     Free,
     /// jyu: the screen, and the keyboard for programs started with `run`.
     Tty,
+    /// An end of terminal `id` (`lx::pty`): 0 is jyu's too, as the program
+    /// in front of generation `gen` had it.
+    Pty { id: u8, gen: u16, master: bool, nonblock: bool },
     Null,
     Zero,
     Random,
@@ -94,7 +97,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. }
+            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. }
         )
     }
 }

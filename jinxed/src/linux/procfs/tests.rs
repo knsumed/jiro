@@ -154,7 +154,8 @@ fn some_task() -> Task<'static> {
         name: b"a) R (b",
         state: b'S',
         group: 7,
-        tty: Some(7),
+        session: 6,
+        tty: Some((TTY, 7)),
         threads: 2,
         started: 12_340,
         cpu: [1_230_000_000, 450_000_000, 10_000_000, 0],
@@ -168,7 +169,7 @@ fn some_task() -> Task<'static> {
 #[test]
 fn stat_has_every_field() {
     let s = text(|w| stat(w, &some_task()));
-    assert!(s.starts_with("12 (a) R (b) S 3 7 7 1280 7 0 ") && s.ends_with('\n'), "{s}");
+    assert!(s.starts_with("12 (a) R (b) S 3 7 6 1281 7 0 ") && s.ends_with('\n'), "{s}");
     // As programs do: after the last `)`.
     let rest: Vec<&str> = s[s.rfind(')').unwrap() + 2..].split_whitespace().collect();
     assert_eq!(rest.len(), 50);

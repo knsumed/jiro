@@ -22,8 +22,8 @@ pub const PROC_DEV: u64 = 2;
 pub const SYS_DEV: u64 = 3;
 pub const DEV_DEV: u64 = 4;
 pub const SHM_DEV: u64 = 5;
-/// The program's terminal, in `stat`: /dev/tty.
-pub const TTY: u64 = 0x500;
+/// jyu, in `stat`: /dev/console.
+pub const TTY: u64 = 0x501;
 /// jinxed's one network card, whatever its driver.
 pub const CARD: &str = "eth0";
 
@@ -92,6 +92,8 @@ pub enum What {
     Number(u64),
     /// A device (`abi::device` knows which).
     Device,
+    /// `/dev/pts/N`.
+    Terminal,
     /// Shared memory with a name (`shm_open`), in /dev/shm.
     Shm,
 }
@@ -115,6 +117,8 @@ pub enum More {
     Shm,
     /// Gamepads: `event0` and up.
     Pads,
+    /// The pseudo-terminals, by number.
+    Terminals,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,10 +362,13 @@ const DISK: &[Entry] = &[
 ];
 
 const DEV: &[Entry] = &[
+    ("console", What::Device),
     ("fd", What::Link(Link::To("/proc/self/fd"))),
     ("full", What::Device),
     ("input", What::Dir(&[], More::Pads)),
     ("null", What::Device),
+    ("ptmx", What::Device),
+    ("pts", What::Dir(&[("ptmx", What::Device)], More::Terminals)),
     ("random", What::Device),
     ("shm", What::Dir(&[], More::Shm)),
     ("snd", dir(&[("controlC0", What::Device), ("pcmC0D0c", What::Device), ("pcmC0D0p", What::Device)])),
@@ -420,6 +427,10 @@ pub fn find(path: &str) -> Option<Node<'_>> {
                     node.fd = number(part).filter(|n| (*n as usize) < MAX_FDS)?;
                     if more == More::Fds { What::Link(Link::Fd) } else { What::File(File::FdInfo) }
                 }
+                More::Terminals => {
+                    node.fd = number(part).filter(|n| *n < 256)?;
+                    What::Terminal
+                }
                 More::Pads => {
                     node.fd = part.strip_prefix("event").and_then(number).filter(|n| *n < 10)?;
                     What::Device
@@ -472,8 +483,10 @@ pub struct Task<'a> {
     /// `R`, `S`, `T` or `Z`.
     pub state: u8,
     pub group: u32,
-    /// The group in the terminal's foreground; None: it has no terminal.
-    pub tty: Option<i64>,
+    pub session: u32,
+    /// Its terminal's device number and the group in front there; None: it
+    /// has no terminal.
+    pub tty: Option<(u64, i64)>,
     pub threads: u32,
     /// When it started, in ms after jinxed did.
     pub started: u64,
@@ -510,7 +523,8 @@ pub struct Memory {
 pub fn stat(w: &mut Window, t: &Task) {
     let _ = write!(w, "{} (", t.id);
     w.raw(t.name);
-    let _ = write!(w, ") {} {} {} {} {} {} 0 0 0 0 0 ", t.state as char, t.parent, t.group, t.group, if t.tty.is_some() { TTY } else { 0 }, t.tty.unwrap_or(-1));
+    let (tty, front) = t.tty.unwrap_or((0, -1));
+    let _ = write!(w, ") {} {} {} {} {tty} {front} 0 0 0 0 0 ", t.state as char, t.parent, t.group, t.session);
     for ns in t.cpu {
         let _ = write!(w, "{} ", ticks(ns));
     }

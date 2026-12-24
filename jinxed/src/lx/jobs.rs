@@ -275,20 +275,22 @@ fn setpgid(lx: &Lx, pid: u64, pgid: u64) -> Result<i64, i64> {
     let slot = process(lx, pid)?;
     let target = *at(slot);
     let pgid = if pgid == 0 { target.id } else { pgid as u32 };
-    let there = (1..MAX_TASKS).any(|s| sched::linux_of(s) != 0 && at(s).pgid == pgid && at(s).sid == target.sid);
+    let there = signal::in_session(pgid, target.sid);
     may_join(at(me), &target, sched::parent_slot(slot) == me && !sched::is_thread(slot), pgid, there)?;
     at(slot).pgid = pgid;
     Ok(0)
 }
 
-/// `setsid`: a session and a group of its own, unless it leads a group.
-fn setsid(lx: &Lx) -> Result<i64, i64> {
+/// `setsid`: a session and a group of its own, with no terminal, unless it
+/// leads a group.
+fn setsid(lx: &mut Lx) -> Result<i64, i64> {
     let id = lx.leader;
-    if (1..MAX_TASKS).any(|s| sched::linux_of(s) != 0 && at(s).pgid == id) {
+    if (1..MAX_TASKS).any(|s| sched::linux_of(s) != 0 && !sched::is_thread(s) && at(s).pgid == id) {
         return Err(-EPERM);
     }
     let j = of(lx);
     (j.pgid, j.sid) = (id, id);
+    lx.tty = (0, 0);
     Ok(id as i64)
 }
 

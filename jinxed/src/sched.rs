@@ -202,6 +202,12 @@ pub fn slot_of(id: u32) -> Option<usize> {
     table().find_live(id)
 }
 
+/// The id of the task in `slot`, if it ended and was not waited for yet.
+pub fn ended_id(slot: usize) -> Option<u32> {
+    let t = table().get(slot);
+    matches!(t.state, State::Ended(_)).then_some(t.id)
+}
+
 /// The id of the task jsh started the running one under.
 pub fn current_group() -> u32 {
     table().get(current()).group
@@ -262,6 +268,7 @@ pub fn group_in(slot: usize) -> u32 {
     table().get(slot).group
 }
 
+/// The slot of the task that started the one in `slot` (jsh's: 0).
 pub fn parent_slot(slot: usize) -> usize {
     table().get(slot).parent
 }
@@ -547,12 +554,6 @@ pub fn gs_base() -> u64 {
     slots()[current()].gs_base
 }
 
-/// The running program waits for a key (or for jsh to hand it a line).
-pub fn wait_key() {
-    table().block(current(), Wake { key: true, ..Wake::default() });
-    schedule();
-}
-
 pub fn wake_key() {
     table().wake_key();
 }
@@ -643,7 +644,7 @@ pub fn end_process(outcome: Outcome) -> ! {
 fn finish(slot: usize, outcome: Outcome) -> bool {
     // A Linux process (not a thread) ends: its parent hears it (SIGCHLD).
     if linux_of(slot) != 0 && !table().get(slot).thread {
-        crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
+        crate::lx::signal::child_ended(slot, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
     if linux_of(slot) != 0 {

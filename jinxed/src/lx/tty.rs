@@ -1,58 +1,81 @@
-//! jyu for Linux programs: what they write, and the lines typed for the
-//! one in the foreground (started with `run`).
+//! jyu for Linux programs: what they write, and the keys and the mouse for
+//! the one in front (started with `run`), through terminal `pty::JYU`.
 //!
-//! jsh reads the keys while it waits for that program and hands them
-//! here: they are shown as typed, and a line goes to the program when
-//! Enter is pressed. Ctrl+D on an empty line is the end of input; Ctrl+C
-//! still stops the program (jsh does that).
+//! jsh reads the keys while it waits for that program and hands them here.
+//! They are its own until the program first asks the terminal for something:
+//! before, they are typed ahead for jsh. Ctrl+C is told apart (`ctrl_c`),
+//! and Ctrl+Alt+C never comes here: jsh stops the program, whatever it does
+//! with its signals and its terminal.
 
 use core::ptr::addr_of_mut;
 
-use jinxed::keyboard::Key;
+use jinxed::jyu::vt::{Mods, Mouse, Point};
+use jinxed::keyboard::{self, Key};
+use jinxed::linux::pending::SIGWINCH;
+use jinxed::memory::PAGE;
 
-use super::mem::user;
-use super::Lx;
-use crate::{console, process, sched};
+use super::{pty, signal};
+use crate::{console, process, sched, serial};
 
-const LINE: usize = 256;
-const READY: usize = 1024;
-
-struct Input {
+struct Front {
     /// The task the keys are for (0: none).
     owner: u32,
-    line: [u8; LINE],
-    len: usize,
-    /// Typed lines the program has not read yet.
-    ready: [u8; READY],
-    ready_len: usize,
-    eof: bool,
-    /// The program has read the keyboard: keys are its from now on.
-    /// Before, they are typed ahead for jsh.
+    /// The program has asked its terminal for something: keys are its now.
     listening: bool,
+    /// It has read since the last Ctrl+C it got as a byte.
+    heard: bool,
+    /// jyu has the keys (the window in front of the others).
+    focused: bool,
+    /// The cell the mouse was last seen on.
+    mouse: (usize, usize),
+    /// What is pasted, in frames of its own, and how much of it is typed:
+    /// the terminal holds less than the clipboard.
+    paste: u64,
+    paste_pages: u64,
+    paste_len: usize,
+    pasted: usize,
 }
 
-static mut INPUT: Input =
-    Input { owner: 0, line: [0; LINE], len: 0, ready: [0; READY], ready_len: 0, eof: false, listening: false };
+static mut FRONT: Front =
+    Front { owner: 0, listening: false, heard: true, focused: true, mouse: (0, 0), paste: 0, paste_pages: 0, paste_len: 0, pasted: 0 };
 
-fn input() -> &'static mut Input {
+fn front() -> &'static mut Front {
     // SAFETY: jinxed is never preempted in kernel code; borrows are short.
-    unsafe { &mut *addr_of_mut!(INPUT) }
+    unsafe { &mut *addr_of_mut!(FRONT) }
 }
 
-/// The program `id` is in the foreground (or none is).
+/// The program `id` is in front (or none is).
 pub fn set_foreground(id: Option<u32>) {
-    let i = input();
-    i.owner = id.unwrap_or(0);
-    i.len = 0;
-    i.ready_len = 0;
-    i.eof = false;
-    i.listening = false;
+    let f = front();
+    (f.owner, f.listening, f.heard) = (id.unwrap_or(0), false, true);
+    drop_paste();
+    let Some(t) = pty::jyu() else { return };
+    pty::wake(t);
+    pty::renew(pty::JYU);
+    t.tty.restart();
+    (t.tty.session, t.tty.group) = (f.owner, f.owner);
 }
 
-/// jyu's window has another size: the program in the foreground hears it.
+/// Is the running program (or what started it) the one in front?
+pub fn is_front() -> bool {
+    front().owner != 0 && sched::current_group() == front().owner
+}
+
+/// The program in front asks its terminal for something.
+pub fn listens() {
+    let f = front();
+    (f.listening, f.heard) = (f.owner != 0, true);
+}
+
+/// It reads the keys as they come, not lines.
+pub fn takes_keys() -> bool {
+    front().listening && pty::jyu().is_some_and(|t| !t.tty.termios().canonical())
+}
+
+/// jyu's window has another size: the program in front hears it.
 pub fn resized() {
-    if let Some(group) = sched::group_of(input().owner) {
-        super::signal::window_resized(group);
+    if let Some(t) = pty::jyu() {
+        signal::to_group(t.tty.group, SIGWINCH, false);
     }
 }
 
@@ -61,108 +84,175 @@ pub fn resized() {
 /// were meant for the program (a password, say) and are dropped. Call
 /// before `set_foreground(None)`.
 pub fn take_unread(mut f: impl FnMut(Key)) {
-    let i = input();
-    for c in core::str::from_utf8(&i.line[..i.len]).unwrap_or("").chars() {
-        f(if c == '\t' { Key::Tab } else { Key::Char(c) });
+    if let Some(t) = pty::jyu().filter(|t| t.tty.termios().canonical()) {
+        t.tty.unread(|c| f(if c == '\t' { Key::Tab } else { Key::Char(c) }));
     }
-    i.ready_len = 0;
-    i.len = 0;
 }
 
-fn hand_over(i: &mut Input, with_newline: bool) {
-    let n = i.len.min(READY - i.ready_len);
-    i.ready[i.ready_len..i.ready_len + n].copy_from_slice(&i.line[..n]);
-    i.ready_len += n;
-    if with_newline && i.ready_len < READY {
-        i.ready[i.ready_len] = b'\n';
-        i.ready_len += 1;
+/// `bytes` are typed: how many there was room for.
+fn typed(bytes: &[u8]) -> usize {
+    let mut n = 0;
+    while let Some(t) = pty::jyu().filter(|t| n < bytes.len() && t.tty.room()) {
+        let signal = t.tty.input(bytes[n], &mut |echo| write_out(echo, &mut |_| {}));
+        n += 1;
+        if let Some(sig) = signal {
+            signal::to_group(t.tty.group, sig, true);
+        }
     }
-    i.len = 0;
-    sched::wake_key();
+    if let Some(t) = pty::jyu() {
+        pty::wake(t);
+    }
+    n
 }
 
-/// A key for the foreground program `id`; false if it is not a Linux
-/// program that reads the keyboard (jsh keeps the key).
+/// A key for the program in front, `id`; false if it is not a Linux
+/// program that uses its terminal (jsh keeps the key).
 pub fn key(id: u32, k: Key) -> bool {
-    let i = input();
-    if i.owner == 0 || i.owner != id || !i.listening || k == Key::Copy {
+    let f = front();
+    if f.owner == 0 || f.owner != id || !f.listening || k == Key::Copy {
         return false;
     }
-    match k {
-        Key::Char(c) => {
-            let mut b = [0u8; 4];
-            let s = c.encode_utf8(&mut b);
-            if i.len + s.len() <= LINE {
-                i.line[i.len..i.len + s.len()].copy_from_slice(s.as_bytes());
-                i.len += s.len();
-                console::program_write(s);
-            }
-        }
-        Key::Tab if i.len < LINE => {
-            i.line[i.len] = b'\t';
-            i.len += 1;
-            console::program_write(" ");
-        }
-        Key::Backspace if i.len > 0 => {
-            i.len -= 1;
-            while i.len > 0 && i.line[i.len] & 0xC0 == 0x80 {
-                i.len -= 1;
-            }
-            let screen = console::screen();
-            let (row, col) = screen.position();
-            if col > 0 {
-                screen.set_position(row, col - 1);
-                screen.write_str(" ");
-                screen.set_position(row, col - 1);
-            }
-        }
-        Key::Paste => {
-            for c in crate::ui::clip().line() {
-                key(id, Key::Char(c));
-            }
-        }
-        Key::Enter => {
-            console::program_write("\n");
-            hand_over(i, true);
-        }
-        Key::CtrlD if i.len == 0 => {
-            i.eof = true;
-            sched::wake_key();
-        }
-        Key::CtrlD => hand_over(i, false),
-        _ => {}
+    if k == Key::Paste {
+        paste();
+        return true;
+    }
+    // Where lines are typed, the arrows and the like do nothing.
+    if takes_keys() || matches!(k, Key::Char(_) | Key::Ctrl(_) | Key::CtrlD | Key::Enter | Key::Backspace | Key::Tab) {
+        let mods = Mods { shift: keyboard::shift(), alt: keyboard::alt(), ctrl: keyboard::ctrl() };
+        let mut b = [0; 16];
+        let n = console::vt().key(k, mods, &mut b);
+        typed(&b[..n]);
     }
     true
 }
 
-/// `read` from jyu: a typed line (blocking until there is one), or 0 at
-/// the end of input and for programs not in the foreground.
-pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
-    // The program jsh runs, and the ones it started (forks, threads).
-    let me = sched::current_group();
-    loop {
-        let i = input();
-        if i.owner != me {
-            return Ok(0);
+/// Ctrl+C for the program in front, `id`, `since` ms after the last one.
+/// False: jsh is to stop it.
+pub fn ctrl_c(id: u32, since: Option<u64>) -> bool {
+    let f = front();
+    // A shell may put a job in front and never read a key.
+    let t = pty::jyu().filter(|t| f.owner == id && (f.listening || t.tty.group != f.owner));
+    let Some(t) = t else { return since.is_none_or(|t| t >= 2000) && signal::interrupt(id) };
+    if !t.tty.signals(3) {
+        // A byte like another; but one that waits unread for 2 s is for a
+        // program that hangs.
+        if !f.heard && since.is_some_and(|t| t >= 2000) {
+            return false;
         }
-        i.listening = true;
-        if i.ready_len > 0 {
-            let n = (len as usize).min(i.ready_len);
-            let dest = user(lx, root, buf, n as u64, true).ok_or(-jinxed::linux::abi::EFAULT)?;
-            let i = input();
-            dest.copy_from_slice(&i.ready[..n]);
-            i.ready.copy_within(n..i.ready_len, 0);
-            i.ready_len -= n;
-            return Ok(n as i64);
+        f.heard = false;
+        typed(&[3]);
+        return true;
+    }
+    if t.tty.group == f.owner {
+        // One that waits for keys is there to answer, whatever it does
+        // with SIGINT.
+        let twice = since.is_some_and(|t| t < 2000) && !pty::awaited(pty::JYU);
+        if twice || !signal::interrupt(id) {
+            return false;
         }
-        if i.eof {
-            i.eof = false;
-            return Ok(0);
+        t.tty.input(3, &mut |echo| write_out(echo, &mut |_| {}));
+    } else {
+        // Another group than the program's own: a shell runs it.
+        typed(&[3]);
+    }
+    true
+}
+
+/// The mouse did `what` at cell `at` of jyu's window: true if that is for
+/// the program in front, and not for jyu.
+pub fn point(what: Point, at: (usize, usize)) -> bool {
+    if !takes_keys() || keyboard::shift() {
+        return false;
+    }
+    let vt = console::vt();
+    let mut b = [0; 16];
+    if vt.mouse == Mouse::Off {
+        let Point::Wheel(up) = what else { return false };
+        if !vt.alternate() {
+            return false;
         }
-        if super::signal::interrupted() {
-            return Err(-jinxed::linux::abi::EINTR);
+        let n = vt.key(if up { Key::Up } else { Key::Down }, Mods::default(), &mut b);
+        (0..3).for_each(|_| _ = typed(&b[..n]));
+        return true;
+    }
+    let moved = core::mem::replace(&mut front().mouse, at) != at;
+    if moved || !matches!(what, Point::Move | Point::Drag) {
+        let mods = Mods { shift: false, alt: keyboard::alt(), ctrl: keyboard::ctrl() };
+        let n = vt.point(what, at, mods, &mut b);
+        typed(&b[..n]);
+    }
+    true
+}
+
+/// jyu has the keys, or not any more.
+pub fn focus(on: bool) {
+    if core::mem::replace(&mut front().focused, on) != on && console::vt().focus && takes_keys() {
+        typed(if on { b"\x1b[I" } else { b"\x1b[O" });
+    }
+}
+
+/// The clipboard, as if typed. A program that marks pasted text gets all
+/// of it; another one gets one line, that is never entered by itself.
+fn paste() {
+    drop_paste();
+    let clip = crate::ui::clip();
+    let marked = console::vt().paste && takes_keys();
+    // The marks, or nothing longer than the text itself.
+    let room = clip.text().len() + 12;
+    let pages = (room as u64).div_ceil(PAGE);
+    let Some(at) = process::frames().alloc_contiguous(pages) else { return };
+    // SAFETY: fresh, identity-mapped frames, `room` bytes; `drop_paste`
+    // gives them back.
+    let to = unsafe {
+        core::ptr::write_bytes(at as *mut u8, 0, room);
+        core::slice::from_raw_parts_mut(at as *mut u8, room)
+    };
+    let mut n = 0;
+    let mut add = |s: &str| {
+        to[n..n + s.len()].copy_from_slice(s.as_bytes());
+        n += s.len();
+    };
+    if marked {
+        add("\x1b[200~");
+        let mut last = ' ';
+        for c in clip.text().chars() {
+            match c {
+                '\n' if last == '\r' => {}
+                '\n' | '\r' => add("\r"),
+                // Above all no ESC: it could end the marks.
+                c if c.is_control() && c != '\t' => {}
+                c => add(c.encode_utf8(&mut [0; 4])),
+            }
+            last = c;
         }
-        sched::wait_key();
+        add("\x1b[201~");
+    } else {
+        clip.line().for_each(|c| add(c.encode_utf8(&mut [0; 4])));
+    }
+    let f = front();
+    (f.paste, f.paste_pages, f.paste_len, f.pasted) = (at, pages, n, 0);
+    more();
+}
+
+/// More of what is pasted, as far as there is room.
+pub fn more() {
+    let f = front();
+    if f.paste == 0 {
+        return;
+    }
+    // SAFETY: filled by `paste`, until `drop_paste`.
+    let text = unsafe { core::slice::from_raw_parts(f.paste as *const u8, f.paste_len) };
+    f.pasted += typed(&text[f.pasted..]);
+    if f.pasted == f.paste_len {
+        drop_paste();
+    }
+}
+
+fn drop_paste() {
+    let f = front();
+    let at = core::mem::take(&mut f.paste);
+    if at != 0 {
+        process::frames().free_contiguous(at, f.paste_pages);
     }
 }
 
@@ -170,11 +260,38 @@ pub fn read(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
 /// letter may be cut between two writes.
 static mut TERM: Option<(u32, jinxed::linux::term::Term)> = None;
 
-/// What a Linux program writes to jyu: text and tabs and new lines;
-/// colour codes are dropped, what is not text shown as `?`.
-/// It may let other tasks run between pieces: `data` must be jinxed's own
-/// copy.
-pub fn write(data: &[u8]) {
+/// The running program writes `data` to jyu. What is kept of it (a
+/// service's log, `run prog | ...`) is only its text.
+pub fn show(data: &[u8]) {
+    let Some(t) = pty::jyu().filter(|_| process::on_screen()) else { return text(data, process::output) };
+    let mut answers = [0; 256];
+    let mut n = 0;
+    t.tty.output(data, &mut |b| {
+        write_out(b, &mut |a| {
+            if let Some(to) = answers.get_mut(n..n + a.len()) {
+                to.copy_from_slice(a);
+                n += a.len();
+            }
+        })
+    });
+    if takes_keys() {
+        typed(&answers[..n]);
+    }
+}
+
+/// `data` goes to the screen, and its text to COM1: not that of a
+/// full-screen program, which is no log.
+fn write_out(data: &[u8], answer: &mut dyn FnMut(&[u8])) {
+    let full = console::vt().alternate();
+    console::terminal_write(data, front().owner != 0, answer);
+    if !full && !console::vt().alternate() {
+        text(data, serial::write_str);
+    }
+}
+
+/// The text in `data`, with new lines, tabs and nothing else, goes to `to`;
+/// what is not text is shown as `?`.
+fn text(data: &[u8], to: impl Fn(&str)) {
     use jinxed::linux::term::{Out, Term};
     let me = sched::current_id();
     // SAFETY: only copied, and nothing here waits meanwhile.
@@ -182,12 +299,11 @@ pub fn write(data: &[u8]) {
     let mut buf = [0u8; 128];
     let mut n = term.cut.1 as usize;
     buf[..n].copy_from_slice(&term.cut.0[..n]);
-    let mut chunks = 0;
     let mut put = |c: u8, n: &mut usize| {
         buf[*n] = c;
         *n += 1;
         if *n == buf.len() {
-            flush(&mut buf, n, &mut chunks);
+            flush(&mut buf, n, &to);
         }
     };
     for &b in data {
@@ -197,25 +313,20 @@ pub fn write(data: &[u8]) {
             Out::Byte(c) => put(c, &mut n),
         }
     }
-    flush(&mut buf, &mut n, &mut chunks);
+    flush(&mut buf, &mut n, &to);
     term.cut.1 = n as u8;
     term.cut.0[..n].copy_from_slice(&buf[..n]);
     unsafe { *addr_of_mut!(TERM) = Some((me, term)) };
 }
 
-/// Shows the first `n` bytes of `buf`, but a letter cut at their end, which
-/// goes to its start.
-fn flush(buf: &mut [u8; 128], n: &mut usize, chunks: &mut u32) {
+/// Gives `to` the first `n` bytes of `buf`, but a letter cut at their end,
+/// which goes to its start.
+fn flush(buf: &mut [u8; 128], n: &mut usize, to: &impl Fn(&str)) {
     let whole = *n - jinxed::latin::cut(&buf[..*n]);
     if whole == 0 {
         return;
     }
-    // A slow serial line holds the CPU: let the others run between pieces.
-    if *chunks > 0 {
-        sched::yield_now();
-    }
-    *chunks += 1;
-    process::output(jinxed::latin::clean(&mut buf[..whole], false));
+    to(jinxed::latin::clean(&mut buf[..whole], false));
     buf.copy_within(whole..*n, 0);
     *n -= whole;
 }

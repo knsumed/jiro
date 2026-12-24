@@ -333,7 +333,14 @@ pub enum Target {
     Zero,
     Random,
     Full,
+    /// The terminal the program belongs to.
     Tty,
+    /// jyu itself.
+    Console,
+    /// `/dev/ptmx`: opening it makes a pseudo-terminal.
+    Ptmx,
+    /// `/dev/pts/N`.
+    Pts(u8),
     Snd(Snd),
     /// Gamepad N.
     Pad(u8),
@@ -378,13 +385,22 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/urandom" | "/dev/random" => Some(Target::Random),
         "/dev/full" => Some(Target::Full),
         "/dev/tty" => Some(Target::Tty),
+        "/dev/console" => Some(Target::Console),
+        "/dev/ptmx" | "/dev/pts/ptmx" => Some(Target::Ptmx),
         "/dev/snd/controlC0" => Some(Target::Snd(Snd::Control)),
         "/dev/snd/pcmC0D0p" => Some(Target::Snd(Snd::Play)),
         "/dev/snd/pcmC0D0c" => Some(Target::Snd(Snd::Record)),
-        _ => match p.strip_prefix("/dev/input/event").map(str::as_bytes) {
-            Some([n @ b'0'..=b'9']) => Some(Target::Pad(n - b'0')),
-            _ => Path::from_str(p).map(Target::Made),
-        },
+        _ => {
+            if let Some([n @ b'0'..=b'9']) = p.strip_prefix("/dev/input/event").map(str::as_bytes) {
+                return Some(Target::Pad(n - b'0'));
+            }
+            // One name each: `7`, not `07` or `+7`.
+            let digits = |n: &&str| n.bytes().all(|b| b.is_ascii_digit()) && (n.len() == 1 || !n.starts_with('0'));
+            match p.strip_prefix("/dev/pts/").filter(digits).and_then(|n| n.parse().ok()) {
+                Some(n) => Some(Target::Pts(n)),
+                None => Path::from_str(p).map(Target::Made),
+            }
+        }
     }
 }
 
@@ -696,18 +712,6 @@ pub fn uname() -> [u8; 390] {
     for (i, f) in fields.iter().enumerate() {
         b[i * 65..i * 65 + f.len()].copy_from_slice(f);
     }
-    b
-}
-
-/// `struct termios` of jyu: a line at a time, with echo.
-pub fn termios() -> [u8; 36] {
-    let mut b = [0u8; 36];
-    put32(&mut b, 0, 0x100 | 0x400); // ICRNL IXON
-    put32(&mut b, 4, 0x1 | 0x4); // OPOST ONLCR
-    put32(&mut b, 8, 0xf | 0x30 | 0x80); // B38400 CS8 CREAD
-    put32(&mut b, 12, 0x1 | 0x2 | 0x8 | 0x10 | 0x20 | 0x8000); // ISIG ICANON ECHO ECHOE ECHOK IEXTEN
-    // c_cc: VINTR ^C, VQUIT ^\, VERASE DEL, VKILL ^U, VEOF ^D, VTIME 0, VMIN 1.
-    b[17..24].copy_from_slice(&[3, 28, 127, 21, 4, 0, 1]);
     b
 }
 

@@ -32,6 +32,7 @@ mod proc;
 mod procfs;
 mod shm;
 pub mod shared;
+pub mod pty;
 pub mod signal;
 pub mod snd;
 pub mod sock;
@@ -79,6 +80,9 @@ pub struct Lx {
     pub leader: u32,
     /// The jsh task it belongs to (its own processes share the memory cap).
     pub group: u32,
+    /// Its session's terminal (`pty`: its number and generation; none:
+    /// generation 0).
+    pub tty: (u8, u16),
     /// System calls already reported as missing (numbers below 512).
     warned: [u64; 8],
     /// What it asked for each signal (`rt_sigaction`), shared by its threads.
@@ -208,8 +212,8 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     pwd[4..4 + c.len()].copy_from_slice(c);
     let env: [&[u8]; 8] = [
         b"HOME=/arcane/home",
-        b"PATH=/arcane/system/programs",
-        b"TERM=linux",
+        b"PATH=/usr/bin:/bin:/arcane/system/programs",
+        b"TERM=xterm-256color",
         b"USER=arcane",
         b"LANG=C.UTF-8",
         &pwd[..4 + c.len()],
@@ -504,11 +508,29 @@ extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
     finish(r, n, n, a);
 }
 
+impl Lx {
+    /// Its process group and its session, by the process that started each
+    /// (0: it has not called jinxed yet).
+    pub fn pgid(&self) -> u32 {
+        self.job().map_or(0, |j| j.pgid)
+    }
+
+    pub fn sid(&self) -> u32 {
+        self.job().map_or(0, |j| j.sid)
+    }
+
+    fn job(&self) -> Option<&'static mut jinxed::linux::jobs::Job> {
+        sched::any_slot(self.leader).filter(|_| self.leader != 0).map(jobs::at)
+    }
+}
+
 /// The first call of a program tells jinxed who it is.
 fn first_call(lx: &mut Lx) {
     if lx.leader == 0 {
         lx.leader = sched::current_id();
         lx.group = sched::current_group();
+        // What jsh starts is a session, with jyu for its terminal.
+        lx.tty = (pty::JYU, pty::gen_of(pty::JYU).unwrap_or(0));
     }
 }
 
