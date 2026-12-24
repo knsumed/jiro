@@ -1,4 +1,4 @@
-//! A Rust program with std, built for Linux, on jiro. MIT.
+//! A Rust program with std, built for Linux, on arcane. MIT.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -14,11 +14,11 @@ fn main() {
     let big: Vec<u64> = (0..1_000_000).map(|i| i * 3).collect();
     let sum: u64 = big.iter().sum();
     assert_eq!(sum, 1_499_998_500_000);
-    let path = "/jiro/home/rusty.txt";
+    let path = "/arcane/home/rusty.txt";
     std::fs::write(path, format!("pi is about {:.3}\n", std::f64::consts::PI)).unwrap();
     let back = std::fs::read_to_string(path).unwrap();
     assert_eq!(back, "pi is about 3.142\n");
-    let listed = std::fs::read_dir("/jiro/home").unwrap().filter_map(|e| e.ok()).any(|e| e.file_name() == "rusty.txt");
+    let listed = std::fs::read_dir("/arcane/home").unwrap().filter_map(|e| e.ok()).any(|e| e.file_name() == "rusty.txt");
     assert!(listed);
     std::fs::remove_file(path).unwrap();
     std::thread::sleep(Duration::from_millis(50));

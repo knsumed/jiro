@@ -17,7 +17,7 @@ cd "$work"
 for d in Hello Greedy; do mkdir -p $d/files/bin $d/files/share/app-info/{xmls,icons/flatpak/64x64} $d/export/share/applications; done
 mkdir -p run/files/{lib,share} runtime-fr/files/{fr,de} hello-fr/files/{fr,de}
 mkdir -m 700 gpg
-gpg --homedir gpg --batch --quiet --passphrase '' --quick-gen-key 'jiro flat test' rsa2048 sign never
+gpg --homedir gpg --batch --quiet --passphrase '' --quick-gen-key 'arcane flat test' rsa2048 sign never
 key=$(gpg --homedir gpg --list-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
 
 locale() { printf '\n[Extension %s.Locale]\ndirectory=share/runtime/locale\nautodelete=true\nlocale-subset=true\n' "$1"; }
@@ -81,7 +81,7 @@ info() { # NAME WHAT MORE
       was given.</p>
       <ul><li>small</li><li>&lt;blue&gt;</li></ul>
     </description>
-    <developer><name>jiro</name></developer>
+    <developer><name>arcane</name></developer>
     <icon type="cached" height="64" width="64">org.jiro.$1.png</icon>
     <bundle type="flatpak" runtime="org.jiro.Platform/x86_64/25.08">app/org.jiro.$1/x86_64/stable</bundle>
   </component>
@@ -126,7 +126,7 @@ publish "$out/newer"
 cp -r repo/deltas repo/objects "$out/repo/"
 # Only what starts from nothing is used.
 find "$out/repo/deltas" -mindepth 2 -maxdepth 2 -name '*-*' -exec rm -r {} +
-printf '[Flatpak Repo]\nTitle=jiro test\nUrl=https://10.0.2.2:PORT/\nGPGKey=%s\n' \
+printf '[Flatpak Repo]\nTitle=arcane test\nUrl=https://10.0.2.2:PORT/\nGPGKey=%s\n' \
   "$(gpg --homedir gpg --export "$key" | base64 -w0)" > "$out/test.flatpakrepo"
 gpgconf --homedir gpg --kill all
 du -sh "$out"

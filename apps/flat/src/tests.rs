@@ -4,7 +4,7 @@ use std::process::Command;
 use crate::repo::{self, Host};
 use crate::{answer, catalogue, menu, pgp, run, wants, xz, Answer};
 
-const FLATHUB: &str = include_str!("../../../root/jiro/system/flathub.flatpakrepo");
+const FLATHUB: &str = include_str!("../../../root/arcane/system/flathub.flatpakrepo");
 
 #[derive(Debug, PartialEq)]
 enum Thing {
@@ -31,7 +31,7 @@ struct Fake {
 
 impl Fake {
     fn new(from: &str) -> Fake {
-        let disk = BTreeMap::from([("/jiro".into(), Thing::Folder)]);
+        let disk = BTreeMap::from([("/arcane".into(), Thing::Folder)]);
         Fake { from: from.into(), disk, said: vec![], asked: vec![], deletes: usize::MAX, newer: false, used: "-".into(), spoil: |_, _| () }
     }
 
@@ -226,9 +226,9 @@ fn installs_and_removes() {
     repo::list(&mut h);
     assert_eq!(h.said, ["org.jiro.Hello  (runtime/org.jiro.Platform/x86_64/25.08)"]);
     // An older version goes, and what a cut try left.
-    h.write("/jiro/flat/app/org.jiro.Hello/active", format!("{:064} 1", 7).as_bytes());
-    h.make_folder("/jiro/flat/app/org.jiro.Hello/000000000000").unwrap();
-    h.write("/jiro/flat/app/org.jiro.Hello/000000000000/old", b"");
+    h.write("/arcane/flat/app/org.jiro.Hello/active", format!("{:064} 1", 7).as_bytes());
+    h.make_folder("/arcane/flat/app/org.jiro.Hello/000000000000").unwrap();
+    h.write("/arcane/flat/app/org.jiro.Hello/000000000000/old", b"");
     repo::install(&mut h, &keys, "org.jiro.Hello", None).unwrap();
     assert_eq!(h.disk.len(), n);
     assert!(repo::remove(&mut h, "../app").is_err());
@@ -264,12 +264,12 @@ fn no_older_version_comes_back() {
     let (mut h, keys) = mini();
     repo::install(&mut h, &keys, "org.jiro.Hello", None).unwrap();
     let whole = h.disk.len();
-    let old = "/jiro/flat/app/org.jiro.Hello/ffffffffffff";
+    let old = "/arcane/flat/app/org.jiro.Hello/ffffffffffff";
     h.make_folder(old).unwrap();
     repo::install(&mut h, &keys, "org.jiro.Hello", None).unwrap();
     assert_eq!(h.disk.len(), whole);
     h.make_folder(old).unwrap();
-    h.write("/jiro/flat/app/org.jiro.Hello/active", format!("{} 99999999999", "f".repeat(64)).as_bytes());
+    h.write("/arcane/flat/app/org.jiro.Hello/active", format!("{} 99999999999", "f".repeat(64)).as_bytes());
     assert!(repo::install(&mut h, &keys, "org.jiro.Hello", None).unwrap_err().contains("older"));
     assert!(h.disk.contains_key(old));
 }
@@ -316,7 +316,7 @@ fn nothing_changed_gets_in() {
             Ok(()) => assert!(i == 3 && h.disk == good.disk, "{i}"),
             Err(e) => {
                 assert!(e.contains(if i < 2 { "signature" } else { "damaged" }), "{i}: {e}");
-                let partial = h.disk.iter().find(|(p, t)| **t != Thing::Folder && !p.starts_with("/jiro/flat/runtime/"));
+                let partial = h.disk.iter().find(|(p, t)| **t != Thing::Folder && !p.starts_with("/arcane/flat/runtime/"));
                 assert!(partial.is_none(), "{i}: {partial:?}");
             }
         }
@@ -366,7 +366,7 @@ fn installs_from_flathub() {
 fn an_application_is_started_apart() {
     let (mut h, keys) = mini();
     repo::install(&mut h, &keys, "org.jiro.Hello", None).unwrap();
-    let full = |a: &str| a.ends_with(".txt").then(|| format!("/jiro/home/{a}"));
+    let full = |a: &str| a.ends_with(".txt").then(|| format!("/arcane/home/{a}"));
     // At first one that asks for nothing.
     let at = h.disk.keys().find(|k| k.contains("/app/org.jiro.Hello/") && k.ends_with("/metadata")).unwrap().clone();
     let base = String::from_utf8(h.read(&at).unwrap()).unwrap();
@@ -375,10 +375,10 @@ fn an_application_is_started_apart() {
     // By the last part of its name.
     let plan = run::plan(&mut h, "hello", &["-x", "a.txt"], &full).unwrap();
     let has = |plan: &str, l: &str| plan.lines().any(|p| p == l);
-    let root = "/jiro/flat/data/org.jiro.Hello";
+    let root = "/arcane/flat/data/org.jiro.Hello";
     assert_eq!(plan.lines().next(), Some(&*format!("root\t{root}")));
-    assert!(plan.contains("see\t/app\t/jiro/flat/app/org.jiro.Hello/") && plan.contains("see\t/usr\t/jiro/flat/runtime/org.jiro.Platform/25.08/"));
-    for l in ["bus", "run\t/app/bin/hello", "arg\t-x", "file\t/jiro/home/a.txt\t/jiro/home/a.txt", "arg\t/jiro/home/a.txt", "env\tFLATPAK_ID=org.jiro.Hello"] {
+    assert!(plan.contains("see\t/app\t/arcane/flat/app/org.jiro.Hello/") && plan.contains("see\t/usr\t/arcane/flat/runtime/org.jiro.Platform/25.08/"));
+    for l in ["bus", "run\t/app/bin/hello", "arg\t-x", "file\t/arcane/home/a.txt\t/arcane/home/a.txt", "arg\t/arcane/home/a.txt", "env\tFLATPAK_ID=org.jiro.Hello"] {
         assert!(has(&plan, l), "{l}");
     }
     // It asked for nothing else: it gets nothing else.
@@ -389,12 +389,12 @@ fn an_application_is_started_apart() {
     assert!(matches!(&h.disk[&format!("{root}/var/config/user-dirs.dirs")], Thing::File(b) if String::from_utf8_lossy(b).contains("XDG_DOWNLOAD_DIR=\"$HOME/downloads\"\n")));
     assert_eq!(h.disk[&format!("{root}/run/user/1000/app/org.jiro.Hello")], Thing::Folder);
     // Beside a file it can save.
-    let deep = |a: &str| Some(format!("/jiro/home/documents/x/{a}"));
+    let deep = |a: &str| Some(format!("/arcane/home/documents/x/{a}"));
     run::plan(&mut h, "hello", &["a.txt"], &deep).unwrap();
-    assert_eq!(h.disk[&format!("{root}/jiro/home/documents/x")], Thing::Folder);
+    assert_eq!(h.disk[&format!("{root}/arcane/home/documents/x")], Thing::Folder);
 
     // What the metadata asks for.
-    for f in ["/jiro/home", "/jiro/home/documents", "/jiro/home/downloads"] {
+    for f in ["/arcane/home", "/arcane/home/documents", "/arcane/home/downloads"] {
         let _ = h.make_folder(f);
     }
     let mut with = |context: &str| {
@@ -402,7 +402,7 @@ fn an_application_is_started_apart() {
         run::plan(&mut h, "org.jiro.Hello", &["a.txt"], &full)
     };
     let plan = with("shared=network;ipc;\nsockets=x11;wayland;\nfilesystems=xdg-documents;xdg-download:ro;xdg-run/x;/etc;xdg-documents/../..;").unwrap();
-    for l in ["net", "see\t/run/user/1000/wayland-0\t/jiro/run/wayland-0", "open\t/jiro/home/documents\t/jiro/home/documents", "see\t/jiro/home/downloads\t/jiro/home/downloads", "env\tLANG=fr"] {
+    for l in ["net", "see\t/run/user/1000/wayland-0\t/arcane/run/wayland-0", "open\t/arcane/home/documents\t/arcane/home/documents", "see\t/arcane/home/downloads\t/arcane/home/downloads", "env\tLANG=fr"] {
         assert!(has(&plan, l), "{l}");
     }
     assert_eq!(plan.lines().filter(|l| l.starts_with("open\t")).count(), 1);
@@ -425,39 +425,39 @@ impl Fake {
     }
 
     fn french(mut self) -> Fake {
-        self.make_folder("/jiro/system").unwrap();
-        self.write(kiro::region::PATH, FRENCH);
+        self.make_folder("/arcane/system").unwrap();
+        self.write(jinxed::region::PATH, FRENCH);
         self
     }
 }
 
-/// What it installs is in the jiro menu, with its picture, and starts as its
+/// What it installs is in the arcane menu, with its picture, and starts as its
 /// `.desktop` file says.
 #[test]
 fn installed_applications_are_in_the_menu() {
     let (mut h, keys) = mini();
-    h.make_folder("/jiro/menu").unwrap();
-    h.write("/jiro/menu/com.other.App", b"menu 1\napp com.other.App\nrun x\n");
+    h.make_folder("/arcane/menu").unwrap();
+    h.write("/arcane/menu/com.other.App", b"menu 1\napp com.other.App\nrun x\n");
     repo::install(&mut h, &keys, HELLO, None).unwrap();
-    assert_eq!(h.list("/jiro/menu").unwrap(), ["com.other.App", "org.jiro.Hello", "org.jiro.Hello.quick"], "not the hidden one");
-    let entry = h.text("/jiro/menu/org.jiro.Hello");
+    assert_eq!(h.list("/arcane/menu").unwrap(), ["com.other.App", "org.jiro.Hello", "org.jiro.Hello.quick"], "not the hidden one");
+    let entry = h.text("/arcane/menu/org.jiro.Hello");
     let lines: Vec<_> = entry.lines().collect();
     assert_eq!(lines[..5], ["menu 1", "app org.jiro.Hello", "name Hello", "run flat open org.jiro.Hello", "icon"]);
     assert_eq!(lines[29..], ["opens text/plain application/pdf"]);
     // Clear at the edge, its colour in the middle.
     assert!(lines[5].starts_with("00000000") && lines[17].contains("ff2a6fb0"));
-    // kiro reads it.
-    kiro::launchers::reload(|each| each(HELLO), |_, b| {
+    // jinxed reads it.
+    jinxed::launchers::reload(|each| each(HELLO), |_, b| {
         b[..entry.len()].copy_from_slice(entry.as_bytes());
         Some(entry.len())
     });
-    let i = kiro::launchers::find(HELLO).unwrap();
-    assert_eq!(kiro::launchers::run(i), Some(("/jiro/system/programs/flat.jx", "open org.jiro.Hello")));
-    assert_eq!(kiro::launchers::icon(i).unwrap()[12 * 24 + 12], 0xff2a6fb0);
+    let i = jinxed::launchers::find(HELLO).unwrap();
+    assert_eq!(jinxed::launchers::run(i), Some(("/arcane/system/programs/flat.jx", "open org.jiro.Hello")));
+    assert_eq!(jinxed::launchers::icon(i).unwrap()[12 * 24 + 12], 0xff2a6fb0);
 
     let how = |h: &mut Fake, e, f| menu::how(h, e, f).unwrap();
-    let (id, command, args) = how(&mut h, HELLO, Some("/jiro/home/a b.txt"));
-    assert_eq!((&*id, command.as_deref(), &args[..]), (HELLO, Some("window"), &["--menu".into(), "two words".into(), "/jiro/home/a b.txt".into()][..]));
+    let (id, command, args) = how(&mut h, HELLO, Some("/arcane/home/a b.txt"));
+    assert_eq!((&*id, command.as_deref(), &args[..]), (HELLO, Some("window"), &["--menu".into(), "two words".into(), "/arcane/home/a b.txt".into()][..]));
     assert_eq!(how(&mut h, "org.jiro.Hello.quick", None).2, ["quick"]);
     let plan = run::plan_of(&mut h, &id, command.as_deref(), &["x"], &|_| None).unwrap();
     assert!(plan.contains("run\t/app/bin/window\n") && plan.contains("env\tLANG=C.UTF-8\n"));
@@ -466,9 +466,9 @@ fn installed_applications_are_in_the_menu() {
     // Its new version no longer has the second one; removed, nothing.
     h.newer = true;
     repo::update(&mut h, &keys).unwrap();
-    assert_eq!(h.list("/jiro/menu").unwrap(), ["com.other.App", "org.jiro.Hello"]);
+    assert_eq!(h.list("/arcane/menu").unwrap(), ["com.other.App", "org.jiro.Hello"]);
     repo::remove(&mut h, HELLO).unwrap();
-    assert_eq!(h.list("/jiro/menu").unwrap(), ["com.other.App"]);
+    assert_eq!(h.list("/arcane/menu").unwrap(), ["com.other.App"]);
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn translations_come_with_it() {
     let (h, keys) = mini();
     let mut h = h.french();
     repo::install(&mut h, &keys, HELLO, None).unwrap();
-    assert!(h.text("/jiro/menu/org.jiro.Hello").contains("\nname Bonjour\n"));
+    assert!(h.text("/arcane/menu/org.jiro.Hello").contains("\nname Bonjour\n"));
     assert_eq!(*h.file("/files/fr/hello.txt"), Thing::File(b"bonjour\n".to_vec()));
     assert!(!h.disk.keys().any(|p| p.contains("/files/de")));
     let plan = run::plan(&mut h, "hello", &[], &|_| None).unwrap();
@@ -503,12 +503,12 @@ fn translations_come_with_it() {
     let asked = h.asked.len();
     repo::install(&mut h, &keys, HELLO, None).unwrap();
     assert_eq!(h.asked.len(), asked + 3, "the summary only");
-    h.write(kiro::region::PATH, b"region 1\nlanguage german\n");
+    h.write(jinxed::region::PATH, b"region 1\nlanguage german\n");
     assert!(run::plan(&mut h, "hello", &[], &|_| None).unwrap().contains("env\tLANG=C.UTF-8\n"));
     repo::update(&mut h, &keys).unwrap();
     assert_eq!(*h.file("/files/de/hello.txt"), Thing::File(b"hallo\n".to_vec()));
     // A language it does not have is not looked for each time.
-    h.write(kiro::region::PATH, b"region 1\nlanguage spanish\n");
+    h.write(jinxed::region::PATH, b"region 1\nlanguage spanish\n");
     repo::update(&mut h, &keys).unwrap();
     let asked = h.asked.len();
     repo::update(&mut h, &keys).unwrap();
@@ -516,10 +516,10 @@ fn translations_come_with_it() {
     // Another application keeps the runtime's; the last one takes all away.
     repo::install(&mut h, &keys, "org.jiro.Greedy", None).unwrap();
     repo::remove(&mut h, HELLO).unwrap();
-    let left = h.list("/jiro/flat/runtime").unwrap();
+    let left = h.list("/arcane/flat/runtime").unwrap();
     assert_eq!(left, ["org.jiro.Platform/", "org.jiro.Platform.Locale/"]);
     repo::remove(&mut h, "org.jiro.Greedy").unwrap();
-    assert!(h.list("/jiro/flat/runtime").unwrap().is_empty());
+    assert!(h.list("/arcane/flat/runtime").unwrap().is_empty());
     // A folder it may not name.
     let bad = |d: &str| format!("[Extension x.Locale]\ndirectory={d}\n");
     for d in ["../x", "a/../../x", "/etc", "a//b", "", "a\tb"] {
@@ -535,7 +535,7 @@ fn updates() {
     let (mut h, keys) = mini();
     repo::install(&mut h, &keys, HELLO, None).unwrap();
     repo::install(&mut h, &keys, "org.jiro.Greedy", None).unwrap();
-    let version = |h: &mut Fake, id: &str| run::version(h, &format!("/jiro/flat/app/{id}")).unwrap().0;
+    let version = |h: &mut Fake, id: &str| run::version(h, &format!("/arcane/flat/app/{id}")).unwrap().0;
     let (hello, greedy) = (version(&mut h, HELLO), version(&mut h, "org.jiro.Greedy"));
     h.newer = true;
     h.used = format!("{hello}/files");
@@ -561,7 +561,7 @@ fn updates() {
 fn the_catalogue() {
     let (h, keys) = mini();
     let mut h = h.french();
-    h.make_folder("/jiro/flat").unwrap();
+    h.make_folder("/arcane/flat").unwrap();
     catalogue::refresh(&mut h, &keys).unwrap();
     let text = h.text(catalogue::FILE);
     let all: Vec<_> = catalogue::offers(&text).collect();
@@ -572,12 +572,12 @@ fn the_catalogue() {
     let asked = h.asked.len();
     catalogue::refresh(&mut h, &keys).unwrap();
     assert_eq!(h.asked.len(), asked + 3);
-    h.write(kiro::region::PATH, b"");
+    h.write(jinxed::region::PATH, b"");
     catalogue::refresh(&mut h, &keys).unwrap();
     assert!(h.text(catalogue::FILE).contains("\tSays hello\t"));
     catalogue::icons(&mut h, &[HELLO, "org.jiro.Greedy", "none"]).unwrap();
     assert_eq!(h.list(catalogue::ICONS).unwrap(), [HELLO]);
-    assert_eq!(menu::scaled(&h.read("/jiro/flat/icons/org.jiro.Hello").unwrap(), 48).unwrap()[24 * 48 + 24], 0xff2a6fb0);
+    assert_eq!(menu::scaled(&h.read("/arcane/flat/icons/org.jiro.Hello").unwrap(), 48).unwrap()[24 * 48 + 24], 0xff2a6fb0);
     // Changed on the way.
     h.spoil = |p, b| if p.ends_with(".filez") { let n = b.len(); b[n / 2] ^= 1 };
     assert!(catalogue::icons(&mut h, &[HELLO]).unwrap_err().contains("damaged"));

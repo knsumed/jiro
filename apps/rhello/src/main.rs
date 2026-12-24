@@ -1,4 +1,4 @@
-//! rhello: the first Rust program on jiro, and the check that jrt works.
+//! rhello: the first Rust program on arcane, and the check that jrt works.
 //!
 //! - `run rhello`: a 320x200 window titled "hello rust" with a gradient; it
 //!   prints each event it gets (`rhello: key 97`, `rhello: click 10 20`,
@@ -8,7 +8,7 @@
 //!   (more than a program may take at once: memory must be used again).
 //! - `run rhello https HOST PORT` (or `http`): GET / and the reply's size
 //!   and first line.
-//! - `run rhello guard`: tries what kiro must refuse: jiro's own files, and
+//! - `run rhello guard`: tries what jinxed must refuse: arcane's own files, and
 //!   the clipboard and starting programs with no window.
 //! - `run rhello panic`: panics (the message, then exit code 101).
 #![no_std]
@@ -122,26 +122,26 @@ fn alloc_check() -> i64 {
         total += v.len();
     }
     let st = jrt::heap::stats();
-    println!("rhello: {} MiB taken and given back, {} KiB from kiro", total >> 20, st.from_kiro >> 10);
+    println!("rhello: {} MiB taken and given back, {} KiB from jinxed", total >> 20, st.from_jinxed >> 10);
     println!("rhello: alloc ok");
     0
 }
 
 fn guard() -> i64 {
     use jrt::sys;
-    let theirs = "/jiro/system/version.txt";
-    let mine = "/jiro/home/guard.txt";
+    let theirs = "/arcane/system/version.txt";
+    let mine = "/arcane/home/guard.txt";
     let refused = [
         ("delete", sys::delete(theirs).is_err()),
-        ("delete home", sys::delete("/jiro/home").is_err()),
+        ("delete home", sys::delete("/arcane/home").is_err()),
         ("rename", sys::rename(theirs, mine).is_err()),
-        ("rename into", sys::append(mine, b"x").is_ok() && sys::rename(mine, "/jiro/system/programs/guard.jx").is_err()),
-        ("folder", sys::make_folder("/jiro/system/../system/guard").is_err()),
+        ("rename into", sys::append(mine, b"x").is_ok() && sys::rename(mine, "/arcane/system/programs/guard.jx").is_err()),
+        ("folder", sys::make_folder("/arcane/system/../system/guard").is_err()),
         ("append", sys::append(theirs, b"x").is_err()),
-        ("account", sys::read_at("/jiro/system/account.txt", 0, 16).is_none()),
+        ("account", sys::read_at("/arcane/system/account.txt", 0, 16).is_none()),
         ("clip set", !sys::clip_set("x")),
         ("clip get", sys::clip_get().is_none()),
-        ("launch", sys::launch("/jiro/system/programs/hello.jx", "").is_none()),
+        ("launch", sys::launch("/arcane/system/programs/hello.jx", "").is_none()),
     ];
     let _ = sys::delete(mine);
     for (what, ok) in refused {

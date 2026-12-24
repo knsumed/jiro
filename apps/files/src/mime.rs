@@ -1,5 +1,5 @@
 //! The installed applications that open a file: what `flat` wrote in
-//! `/jiro/menu` has the types each one opens; a file's types are by its
+//! `/arcane/menu` has the types each one opens; a file's types are by its
 //! ending.
 
 use alloc::string::String;
@@ -8,8 +8,8 @@ use alloc::vec::Vec;
 use crate::kinds::{join, Kind};
 use crate::Os;
 
-const MENU: &str = "/jiro/menu";
-/// The most of an entry that is read (`FILE_MAX` in kiro/src/launchers.rs).
+const MENU: &str = "/arcane/menu";
+/// The most of an entry that is read (`FILE_MAX` in jinxed/src/launchers.rs).
 const ENTRY: usize = 16 << 10;
 
 /// Endings, and the names of the type (each program knows its own), the

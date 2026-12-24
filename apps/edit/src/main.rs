@@ -1,11 +1,11 @@
-//! edit: jiro's text editor.
+//! edit: arcane's text editor.
 //!
 //! - `run edit`: a new text.
 //! - `run edit FILE`: opens FILE, made by the first save if it is not there.
 //!
 //! What is not saved is kept beside the file (`FILE.unsaved`) every few
 //! seconds and when the window is closed, and offered at the next opening:
-//! kiro closes the window without asking.
+//! jinxed closes the window without asking.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p edit --target x86_64-unknown-linux-gnu`
@@ -23,7 +23,7 @@ mod text;
 #[cfg(not(test))]
 jrt::entry!(main);
 
-/// jiro as the app sees it (the tests have their own).
+/// arcane as the app sees it (the tests have their own).
 pub trait Os {
     fn size(&mut self, path: &str) -> Option<u32>;
     fn read(&mut self, path: &str) -> Option<Vec<u8>>;
@@ -39,9 +39,9 @@ pub trait Os {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-struct Kiro;
+struct Jinxed;
 
-impl Os for Kiro {
+impl Os for Jinxed {
     fn size(&mut self, path: &str) -> Option<u32> {
         jrt::sys::file_size(path)
     }
@@ -78,5 +78,5 @@ fn main(args: &str) -> i64 {
         "" => String::new(),
         a => jrt::sys::full_path(a).unwrap_or_default(),
     };
-    jui::run("edit", 860, 600, |w, h, accent| app::Edit::new(Kiro, &path, w, h, accent))
+    jui::run("edit", 860, 600, |w, h, accent| app::Edit::new(Jinxed, &path, w, h, accent))
 }

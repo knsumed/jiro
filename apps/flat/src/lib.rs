@@ -1,5 +1,5 @@
 //! flat: installs Flatpak applications from Flathub, signatures checked,
-//! into /jiro/flat, and runs them.
+//! into /arcane/flat, and runs them.
 //!
 //! - `run flat find TEXT`: the applications with TEXT in their name.
 //! - `run flat install ID`: an application and the runtime it needs; again
@@ -8,14 +8,14 @@
 //!   mousepad` will do.
 //! - `run flat update`: all that is installed, to its newest version.
 //! - `run flat list`, `run flat remove ID`.
-//! - `run flat open NAME [FILE]`: starts what `NAME` is in the jiro menu
+//! - `run flat open NAME [FILE]`: starts what `NAME` is in the arcane menu
 //!   (`menu.rs`), which lists what is installed.
 //!
 //! The window of `store` has it do the work: `flat job ...` says how it goes
 //! in a file (`JOB`), `flat refresh` and `flat icons` get what it shows
 //! (`catalogue.rs`).
 //!
-//! The repository and its keys are in /jiro/system/flathub.flatpakrepo,
+//! The repository and its keys are in /arcane/system/flathub.flatpakrepo,
 //! Flathub's own file.
 //!
 //! Tests run on the host:
@@ -46,11 +46,11 @@ mod tests;
 pub mod wants;
 mod xz;
 
-const REPO: &str = "/jiro/system/flathub.flatpakrepo";
+const REPO: &str = "/arcane/system/flathub.flatpakrepo";
 const USAGE: &str = "usage: run flat find TEXT, run flat install ID, run flat run ID, run flat update, run flat list, run flat remove ID";
 /// How a job goes: `doing WHAT`, `done` or `failed WHY`, then how much of
 /// it is done, in percent.
-pub const JOB: &str = "/jiro/flat/job";
+pub const JOB: &str = "/arcane/flat/job";
 /// The most the head of an answer may take.
 const HEAD: usize = 16 << 10;
 
@@ -60,14 +60,14 @@ pub fn main(args: &str) -> i64 {
     if job {
         words.remove(0);
     }
-    let mut jiro = Jiro::new();
-    jiro.job = job.then_some((String::new(), 0, 0));
+    let mut arcane = Arcane::new();
+    arcane.job = job.then_some((String::new(), 0, 0));
     let done = match words[..] {
         // Two would write and delete the same files.
         ["install" | "remove" | "update" | "refresh", ..] if !sys::alone() => Err("flat is already at work".into()),
-        _ => work(&mut jiro, &words, args),
+        _ => work(&mut arcane, &words, args),
     };
-    jiro.tell(&done.as_ref().map_or_else(|e| format!("failed {e}"), |()| "done".into()), 100);
+    arcane.tell(&done.as_ref().map_or_else(|e| format!("failed {e}"), |()| "done".into()), 100);
     match done {
         Ok(()) => 0,
         Err(e) => {
@@ -79,10 +79,10 @@ pub fn main(args: &str) -> i64 {
     }
 }
 
-fn work(jiro: &mut Jiro, words: &[&str], args: &str) -> Result<(), String> {
+fn work(arcane: &mut Arcane, words: &[&str], args: &str) -> Result<(), String> {
     match words[..] {
         ["list"] => {
-            repo::list(jiro);
+            repo::list(arcane);
             Ok(())
         }
         [how @ ("run" | "open"), id, ref rest @ ..] => {
@@ -92,31 +92,31 @@ fn work(jiro: &mut Jiro, words: &[&str], args: &str) -> Result<(), String> {
             let whole = [line];
             let rest = if !line.is_empty() && full(line).is_some() { &whole[..] } else { rest };
             let plan = if how == "run" {
-                run::plan(jiro, id, rest, &full)
+                run::plan(arcane, id, rest, &full)
             } else {
                 let file = Some(line).filter(|l| !l.is_empty());
-                let (id, command, args) = menu::how(jiro, id, file).ok_or_else(|| format!("{id} is not in the jiro menu"))?;
+                let (id, command, args) = menu::how(arcane, id, file).ok_or_else(|| format!("{id} is not in the arcane menu"))?;
                 let args: Vec<_> = args.iter().map(String::as_str).collect();
-                run::plan_of(jiro, &id, command.as_deref(), &args, &full)
+                run::plan_of(arcane, &id, command.as_deref(), &args, &full)
             };
             match desk::run(&plan?) {
                 Some(code) => sys::exit(code),
                 None => Err("it could not start".into()),
             }
         }
-        ["remove", id] => repo::remove(jiro, id),
-        ["find", what] => jiro.remote().and_then(|keys| repo::find(jiro, &keys, what)),
-        ["install", id] => jiro.remote().and_then(|keys| repo::install(jiro, &keys, id, None)),
-        ["install", id, shown] => jiro.remote().and_then(|keys| repo::install(jiro, &keys, id, Some(shown))),
-        ["update"] => jiro.remote().and_then(|keys| repo::update(jiro, &keys)),
-        ["refresh"] => jiro.remote().and_then(|keys| catalogue::refresh(jiro, &keys)),
-        ["icons", ref ids @ ..] => jiro.remote().and_then(|_| catalogue::icons(jiro, ids)),
+        ["remove", id] => repo::remove(arcane, id),
+        ["find", what] => arcane.remote().and_then(|keys| repo::find(arcane, &keys, what)),
+        ["install", id] => arcane.remote().and_then(|keys| repo::install(arcane, &keys, id, None)),
+        ["install", id, shown] => arcane.remote().and_then(|keys| repo::install(arcane, &keys, id, Some(shown))),
+        ["update"] => arcane.remote().and_then(|keys| repo::update(arcane, &keys)),
+        ["refresh"] => arcane.remote().and_then(|keys| catalogue::refresh(arcane, &keys)),
+        ["icons", ref ids @ ..] => arcane.remote().and_then(|_| catalogue::icons(arcane, ids)),
         _ => Err(USAGE.into()),
     }
 }
 
-/// jiro itself, and the repository's site.
-pub struct Jiro {
+/// arcane itself, and the repository's site.
+pub struct Arcane {
     host: String,
     port: u16,
     /// The repository's folder on the site, with a `/` at its end.
@@ -140,9 +140,9 @@ impl From<i64> for Failed {
     }
 }
 
-impl Jiro {
-    pub fn new() -> Jiro {
-        Jiro { host: String::new(), port: 443, base: String::new(), conn: None, job: None, at: (0, 0) }
+impl Arcane {
+    pub fn new() -> Arcane {
+        Arcane { host: String::new(), port: 443, base: String::new(), conn: None, job: None, at: (0, 0) }
     }
 
     /// Writes how the job goes.
@@ -186,7 +186,7 @@ impl Jiro {
             Some(c) => c,
             None => net::connect(&self.host, self.port, true)?,
         };
-        let ask = format!("GET {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: jiro-flat\r\n\r\n", self.base, self.host);
+        let ask = format!("GET {}{path} HTTP/1.1\r\nHost: {}\r\nUser-Agent: arcane-flat\r\n\r\n", self.base, self.host);
         conn.send(ask.as_bytes())?;
         let mut piece = alloc::vec![0; HEAD];
         let mut got = Vec::new();
@@ -249,7 +249,7 @@ fn answer(head: &[u8]) -> Option<Answer> {
     (a.size != usize::MAX).then_some(a)
 }
 
-impl repo::Host for Jiro {
+impl repo::Host for Arcane {
     fn get(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
         let mut tries = 0;
         loop {

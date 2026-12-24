@@ -1,0 +1,4 @@
+# A sample service. Try: start clock, then services, then
+# cat /arcane/system/logs/clock.txt, then stop clock.
+# Add "start at boot" or "restart on crash" on lines of their own.
+run clock 3600

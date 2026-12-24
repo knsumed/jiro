@@ -1,20 +1,20 @@
 // Renders the icons and the logo of docs/mockups/desktop.html into 8-bit
-// alpha masks for kiro: kiro/assets/<name>.a8 = width u16 LE, height u16 LE,
+// alpha masks for jinxed: jinxed/assets/<name>.a8 = width u16 LE, height u16 LE,
 // then width*height bytes (0 = clear, 255 = solid). White on black, so the
 // coverage is the red channel. Run with node; needs Playwright's Chromium.
 // The output is committed: the build does not run this.
-// Also the grey pictures kiro dithers in two colours (the login's and the
+// Also the grey pictures jinxed dithers in two colours (the login's and the
 // default wallpaper, drawn by the canvas code of docs/mockups/login-simple
-// and desktop-simple): kiro/assets/<name>.grey = width u16 LE, height u16
+// and desktop-simple): jinxed/assets/<name>.grey = width u16 LE, height u16
 // LE, then a zlib stream of width*height bytes (0 = black, 255 = white).
-// `node tools/make-assets.js login-jiro` makes only the ones named.
+// `node tools/make-assets.js login-arcane` makes only the ones named.
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 const zlib = require('zlib');
 
-const out = path.join(__dirname, '..', 'kiro', 'assets');
-const logoSvg = fs.readFileSync(path.join(__dirname, '..', 'docs', 'logo', 'jiro-logo.svg'), 'utf8');
+const out = path.join(__dirname, '..', 'jinxed', 'assets');
+const logoSvg = fs.readFileSync(path.join(__dirname, '..', 'docs', 'logo', 'arcane-logo.svg'), 'utf8');
 
 const P20 = {
   files: '<path d="M2 5h6l1.5 1.5H18v10H2z"/>',
@@ -76,11 +76,11 @@ function picture(glow,cables,logo){
 }`;
 const pictures = {
   // docs/mockups/login-simple.html
-  'login-jiro': `picture([170,150,230,'#2a2a2a'],
+  'login-arcane': `picture([170,150,230,'#2a2a2a'],
     [[-30,250,250,-30,7,'#808080'],[-30,268,268,-30,2,'#ffffff'],[40,330,370,0,3,'#9a9a9a'],[230,330,480,80,10,'#7a7a7a'],[250,330,480,100,2,'#e0e0e0'],[330,20,480,-40,5,'#808080']],
     {size:250,x:46,y:38,drop:18,shade:'#101010',stops:[[0,'#ffffff'],[.38,'#e2e2e2'],[.62,'#808080'],[1,'#1a1a1a']]})`,
   // docs/mockups/desktop-simple.html
-  'wall-jiro': `picture([380,110,200,'#1e1e1e'],
+  'wall-arcane': `picture([380,110,200,'#1e1e1e'],
     [[170,300,480,-10,6,'#808080'],[188,300,480,8,2,'#ffffff'],[300,300,480,140,9,'#6a6a6a'],[-20,120,140,-20,3,'#8a8a8a']],
     {size:182,x:294,y:32,drop:14,shade:'#0e0e0e',stops:[[0,'#ffffff'],[.4,'#d8d8d8'],[.65,'#808080'],[1,'#1a1a1a']]})`,
 };

@@ -1,8 +1,8 @@
-//! kiro's syscalls, and safe wrappers for them.
+//! jinxed's syscalls, and safe wrappers for them.
 //!
 //! `int 0x4A` with the number in rax and up to three arguments in rdi,
 //! rsi and rdx; the result comes back in rax, every other register as it
-//! was. Texts and byte buffers go to kiro as a pointer to a "value": a u64
+//! was. Texts and byte buffers go to jinxed as a pointer to a "value": a u64
 //! length followed by the bytes (see `Value`), except for `print`, which
 //! takes a pointer and a length.
 
@@ -50,9 +50,9 @@ pub const BUS_SEND: u64 = 41;
 pub const SHOW: u64 = 42;
 pub const ENDED: u64 = 43;
 
-/// kiro's "no": -1.
+/// jinxed's "no": -1.
 pub const FAIL: u64 = u64::MAX;
-/// kiro prints at most this much in one call.
+/// jinxed prints at most this much in one call.
 const MAX_PRINT: usize = 64 << 10;
 
 /// A raw syscall.
@@ -62,13 +62,13 @@ const MAX_PRINT: usize = 64 << 10;
 #[inline(always)]
 pub unsafe fn call(n: u64, a: u64, b: u64, c: u64) -> u64 {
     let r: u64;
-    // The interrupt switches to kiro's own stack: the program's is not
+    // The interrupt switches to jinxed's own stack: the program's is not
     // touched.
     core::arch::asm!("int 0x4a", inlateout("rax") n => r, in("rdi") a, in("rsi") b, in("rdx") c, options(nostack));
     r
 }
 
-/// A value as kiro reads it: `[len: u64][bytes]`, 8-aligned, in the
+/// A value as jinxed reads it: `[len: u64][bytes]`, 8-aligned, in the
 /// program's memory.
 pub(crate) struct Value {
     words: Vec<u64>,
@@ -98,7 +98,7 @@ impl Value {
         unsafe { core::slice::from_raw_parts_mut(self.words.as_mut_ptr().add(1) as *mut u8, n) }
     }
 
-    /// The address kiro takes.
+    /// The address jinxed takes.
     pub fn addr(&self) -> u64 {
         self.words.as_ptr() as u64
     }
@@ -151,12 +151,12 @@ impl core::fmt::Write for Buffered {
 /// Ends the program with `code`.
 pub fn exit(code: i64) -> ! {
     unsafe { call(EXIT, code as u64, 0, 0) };
-    // kiro never comes back from exit.
+    // jinxed never comes back from exit.
     loop {}
 }
 
-/// `n` zeroed bytes from kiro's heap, 8-aligned, never freed (the global
-/// allocator is built on this). kiro ends the program if its heap is full.
+/// `n` zeroed bytes from jinxed's heap, 8-aligned, never freed (the global
+/// allocator is built on this). jinxed ends the program if its heap is full.
 pub fn alloc_raw(n: usize) -> *mut u8 {
     let at = unsafe { call(ALLOC, n as u64, 0, 0) };
     (at + 8) as *mut u8
@@ -168,7 +168,7 @@ pub fn args() -> &'static str {
     if at == 0 || at == FAIL {
         return "";
     }
-    // SAFETY: kiro's args value lives on the heap until the program ends.
+    // SAFETY: jinxed's args value lives on the heap until the program ends.
     let bytes = unsafe { core::slice::from_raw_parts((at + 8) as *const u8, *(at as *const u64) as usize) };
     core::str::from_utf8(bytes).unwrap_or("")
 }
@@ -221,7 +221,7 @@ pub fn list(folder: &str) -> Option<alloc::vec::Vec<alloc::string::String>> {
     }
 }
 
-/// Creates or replaces a file. False on an error, and under /jiro/system
+/// Creates or replaces a file. False on an error, and under /arcane/system
 /// (which only jsh changes).
 pub fn write_file(path: &str, data: &[u8]) -> bool {
     let p = Value::of(path.as_bytes());
@@ -235,7 +235,7 @@ fn change(r: u64) -> Result<(), i64> {
 }
 
 /// What a code of `make_folder`, `delete`, `rename` or `append` means
-/// (they are kiro's: `change_code` in kiro/src/fs.rs).
+/// (they are jinxed's: `change_code` in jinxed/src/fs.rs).
 pub fn error_text(code: i64) -> &'static str {
     match code {
         -2 => "it is no longer there",
@@ -245,7 +245,7 @@ pub fn error_text(code: i64) -> &'static str {
         -6 => "the disk is full",
         -7 => "the folder is not empty",
         -8 => "a folder cannot go into itself",
-        -9 => "jiro keeps that as it is",
+        -9 => "arcane keeps that as it is",
         _ => "the disk gave an error",
     }
 }
@@ -256,7 +256,7 @@ pub fn make_folder(path: &str) -> Result<(), i64> {
 }
 
 /// Makes the symbolic link `path`, naming `to` (as it is: Linux programs
-/// follow it, jiro's own see a file).
+/// follow it, arcane's own see a file).
 pub fn make_link(path: &str, to: &str) -> Result<(), i64> {
     let (p, t) = (Value::of(path.as_bytes()), Value::of(to.as_bytes()));
     change(unsafe { call(MAKE_LINK, p.addr(), t.addr(), 0) })
@@ -303,7 +303,7 @@ pub fn clip_set(text: &str) -> bool {
 /// The clipboard's text; `None` while the program's window does not have
 /// the keys.
 pub fn clip_get() -> Option<alloc::string::String> {
-    // kiro never holds more than this.
+    // jinxed never holds more than this.
     let mut buf = Value::zeroed(64 << 10);
     let n = unsafe { call(CLIP_GET, buf.addr(), 0, 0) };
     if n > buf.len() as u64 {
@@ -335,7 +335,7 @@ pub fn full_path(path: &str) -> Option<alloc::string::String> {
     core::str::from_utf8(bytes).ok().map(alloc::string::String::from)
 }
 
-/// Milliseconds since jiro started.
+/// Milliseconds since arcane started.
 pub fn time_ms() -> u64 {
     unsafe { call(TIME, 0, 0, 0) }
 }
@@ -372,7 +372,7 @@ pub fn unused(folder: &str) -> bool {
 }
 
 /// Starts a Linux program that sees only what `plan` shows it
-/// (`kiro::linux::view`): its task number.
+/// (`jinxed::linux::view`): its task number.
 pub fn run_apart(plan: &str) -> Option<u32> {
     let p = Value::of(plan.as_bytes());
     match unsafe { call(RUN_APART, p.addr(), 0, 0) } {

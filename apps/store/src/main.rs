@@ -30,7 +30,7 @@ mod tests;
 jrt::entry!(main);
 
 #[cfg_attr(test, allow(dead_code))]
-const FLAT: &str = "/jiro/system/programs/flat.jx";
+const FLAT: &str = "/arcane/system/programs/flat.jx";
 /// The side of an application's picture.
 const ICON: i32 = 48;
 const ROW: i32 = ICON + 12;
@@ -40,7 +40,7 @@ const BUTTON_H: i32 = CELL_H + 14;
 /// The longest arguments a program can have.
 const ARGS: usize = 255;
 
-/// jiro as the window sees it (the tests have their own).
+/// arcane as the window sees it (the tests have their own).
 trait Os {
     fn files(&mut self) -> &mut dyn Host;
     /// Starts `flat ARGS`; `own`: it goes on when this window closes.
@@ -219,7 +219,7 @@ impl<O: Os> Store<O> {
                 }
             }
             match wants::cannot_run(e.metadata) {
-                Some(why) if mine.is_none() => say(format!("It would not start here: {why}."), look::ROSE),
+                Some(why) if mine.is_none() => say(format!("It would not start here: {why}."), look::JINX),
                 _ => mark = Some(wants::mark(e.metadata)),
             }
         } else if self.offers.is_empty() {
@@ -236,12 +236,12 @@ impl<O: Os> Store<O> {
             given.iter().for_each(|g| say(format!("- {g}"), look::DIM));
             let more = mine.zip(entry.as_ref()).map_or(Vec::new(), |(m, e)| wants::more(&m.metadata, e.metadata));
             if !more.is_empty() {
-                say("Its new version also wants to:".into(), look::ROSE);
-                more.iter().for_each(|g| say(format!("- {g}"), look::ROSE));
+                say("Its new version also wants to:".into(), look::JINX);
+                more.iter().for_each(|g| say(format!("- {g}"), look::JINX));
             }
             let missing = wants::missing(metadata);
             if !missing.is_empty() {
-                say(format!("It also asks for what jiro does not give: {}.", missing.join(", ")), look::DIM);
+                say(format!("It also asks for what arcane does not give: {}.", missing.join(", ")), look::DIM);
             }
             say(String::new(), look::DIM);
         }
@@ -472,7 +472,7 @@ impl<O: Os> Store<O> {
         for py in seen.y..seen.bottom() {
             for px_ in seen.x..seen.right() {
                 let at = (py * c.w + px_) as usize;
-                c.px[at] = kiro::gfx::over(px[((py - y) * ICON + px_ - x) as usize], c.px[at]);
+                c.px[at] = jinxed::gfx::over(px[((py - y) * ICON + px_ - x) as usize], c.px[at]);
             }
         }
     }
@@ -698,9 +698,9 @@ fn wrap(text: &str, n: usize) -> Vec<String> {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-struct Kiro(flat::Jiro);
+struct Jinxed(flat::Arcane);
 
-impl Os for Kiro {
+impl Os for Jinxed {
     fn files(&mut self) -> &mut dyn Host {
         &mut self.0
     }
@@ -724,5 +724,5 @@ impl Os for Kiro {
 
 #[cfg_attr(test, allow(dead_code))]
 fn main(_: &str) -> i64 {
-    jui::run("applications", 760, 520, |w, h, accent| Store::new(Kiro(flat::Jiro::new()), (w, h), accent))
+    jui::run("applications", 760, 520, |w, h, accent| Store::new(Jinxed(flat::Arcane::new()), (w, h), accent))
 }

@@ -1,5 +1,5 @@
-//! What installed applications add to the jiro menu: a small file in
-//! `/jiro/menu` for each `.desktop` file they export (`kiro::launchers`
+//! What installed applications add to the arcane menu: a small file in
+//! `/arcane/menu` for each `.desktop` file they export (`jinxed::launchers`
 //! reads it), with its name in the user's language, its picture and the
 //! types of files it opens. `run flat open NAME [FILE]` starts one as its
 //! `.desktop` file says.
@@ -8,9 +8,9 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use kiro::latin;
-use kiro::launchers::{valid_id, FOLDER, ICON};
-use kiro::region::{self, Region};
+use jinxed::latin;
+use jinxed::launchers::{valid_id, FOLDER, ICON};
+use jinxed::region::{self, Region};
 
 use crate::repo::{in_use, Host, FLAT};
 use crate::run::value;
@@ -29,7 +29,7 @@ pub fn language(host: &mut dyn Host) -> (&'static str, &'static str) {
     LANGUAGES.get(r.language).copied().unwrap_or(LANGUAGES[0])
 }
 
-/// Can jiro's font show all of it?
+/// Can arcane's font show all of it?
 pub fn shows(s: &str) -> bool {
     s.chars().all(|c| latin::code(c).is_some())
 }
@@ -132,7 +132,7 @@ fn icon(host: &mut dyn Host, id: &str, name: &str, at: &str) -> Option<Vec<u32>>
 
 /// A picture made `n` x `n`, premultiplied.
 pub fn scaled(file: &[u8], n: usize) -> Option<Vec<u32>> {
-    use kiro::image::{cover, decode_alpha, info};
+    use jinxed::image::{cover, decode_alpha, info};
     let i = info(file).ok().filter(|i| i.w <= 1024 && i.h <= 1024)?;
     let (mut scratch, mut px) = (alloc::vec![0; i.scratch], alloc::vec![0; (i.w * i.h) as usize]);
     decode_alpha(file, &mut scratch, &mut px).ok()?;

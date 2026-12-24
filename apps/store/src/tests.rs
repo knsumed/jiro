@@ -109,7 +109,7 @@ impl Os for Fake {
 
 fn window() -> Store<Fake> {
     let mut os = Fake::default();
-    for f in ["/jiro", "/jiro/flat", "/jiro/flat/app", "/jiro/flat/runtime", "/jiro/menu"] {
+    for f in ["/arcane", "/arcane/flat", "/arcane/flat/app", "/arcane/flat/runtime", "/arcane/menu"] {
         os.make_folder(f).unwrap();
     }
     let mut s = Store::new(os, (760, 520), 0x3a7bd5);
@@ -165,7 +165,7 @@ fn finds_shows_and_installs() {
     assert!(s.job.is_some() && press(&mut s, Action::Install) == Next::Same, "once");
     wait(&mut s);
     assert_eq!((&*s.note, s.page.as_ref().unwrap().size), ("", 0));
-    assert!(says(&s, "It can:") && s.os.disk.contains_key("/jiro/menu/org.jiro.Hello"));
+    assert!(says(&s, "It can:") && s.os.disk.contains_key("/arcane/menu/org.jiro.Hello"));
     press(&mut s, Action::Open);
     assert_eq!(s.os.started.last().unwrap(), "open org.jiro.Hello");
 
@@ -181,7 +181,7 @@ fn finds_shows_and_installs() {
     assert!(s.job.is_none() && s.mine.len() == 1);
     press(&mut s, Action::Remove);
     wait(&mut s);
-    assert!(s.mine.is_empty() && s.rows.is_empty() && !s.os.disk.contains_key("/jiro/menu/org.jiro.Hello"));
+    assert!(s.mine.is_empty() && s.rows.is_empty() && !s.os.disk.contains_key("/arcane/menu/org.jiro.Hello"));
     s.event(Event::Key(key::ESCAPE));
     assert_eq!(s.event(Event::Key(key::ESCAPE)), Next::Quit);
 }

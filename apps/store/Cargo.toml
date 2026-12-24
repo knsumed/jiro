@@ -10,4 +10,4 @@ jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # What is offered and installed; it runs apart for the downloads.
 flat = { path = "../flat" }
-kiro = { path = "../../kiro" }
+jinxed = { path = "../../jinxed" }

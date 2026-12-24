@@ -334,7 +334,7 @@ impl<O: Os> Files<O> {
             self.apps = mime::read(&mut self.os, &menu);
             self.menu = menu;
         }
-        p.extend([place(">jiro", ""), place("system", "/jiro/system"), place("all files", "/")]);
+        p.extend([place(">arcane", ""), place("system", "/arcane/system"), place("all files", "/")]);
         self.places = p;
     }
 
@@ -441,7 +441,7 @@ impl<O: Os> Files<O> {
                 let field = Field::renaming(split(&p).1, self.entries[self.list.at].folder);
                 self.ask = Some(Ask::Rename(field, p));
             }
-            (Act::Cut, Some(p)) if kinds::is_jiros(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
+            (Act::Cut, Some(p)) if kinds::is_arcanes(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
             (Act::Copy | Act::Cut, Some(p)) => {
                 let name = String::from(split(&p).1);
                 if !self.os.clip_set(&p) {
@@ -450,7 +450,7 @@ impl<O: Os> Files<O> {
                 self.say(format!("{name}: open a folder and paste"));
                 self.cut = (a == Act::Cut).then_some(p);
             }
-            (Act::Delete, Some(p)) if kinds::is_jiros(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
+            (Act::Delete, Some(p)) if kinds::is_arcanes(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
             (Act::Delete, Some(p)) => self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false)),
             _ => {}
         }
@@ -465,7 +465,7 @@ impl<O: Os> Files<O> {
         if kind == Kind::Program {
             // A stick may come from anyone.
             if !same_disk(&path, "/") {
-                return self.fail(String::from("a program does not run from a stick: copy it to jiro first"));
+                return self.fail(String::from("a program does not run from a stick: copy it to arcane first"));
             }
             self.ask = Some(Ask::Run(path, false));
             return;
@@ -477,11 +477,11 @@ impl<O: Os> Files<O> {
             kind = Kind::Text;
         }
         let Some(opener) = kind.opener() else {
-            return self.fail(format!("jiro has nothing that opens {name} yet"));
+            return self.fail(format!("arcane has nothing that opens {name} yet"));
         };
         let program = kinds::program_path(opener);
         if self.os.size(&program).is_none() {
-            self.fail(format!("{opener} opens this, and it is not on this jiro yet"));
+            self.fail(format!("{opener} opens this, and it is not on this arcane yet"));
         } else if self.os.launch(&program, &kinds::argument(kind, &path)) {
             self.say(format!("{name}: opened in {opener}"));
         } else {
@@ -784,13 +784,13 @@ mod tests {
 
     fn files() -> Files<Fake> {
         let mut os = Fake::with(&[
-            "/jiro/", "/jiro/home/", "/jiro/home/.tabi/", "/jiro/home/documents/", "/jiro/home/Zoo/", "/jiro/home/b.txt=bee", "/jiro/home/a b.html=<p>",
-            "/jiro/home/song.wav=RIFF", "/jiro/home/game.jx=JX", "/jiro/home/README=read me", "/jiro/home/x.bin=\u{1}", "/jiro/home/pic.png=P",
-            "/jiro/usb/", "/jiro/usb/usb0/", "/jiro/usb/usb0/bad.jx=JX", "/jiro/system/", "/jiro/system/version.txt=1",
-            "/jiro/system/programs/", "/jiro/system/programs/tabi.jx=", "/jiro/system/programs/play.jx=", "/jiro/system/programs/edit.jx=",
+            "/arcane/", "/arcane/home/", "/arcane/home/.tabi/", "/arcane/home/documents/", "/arcane/home/Zoo/", "/arcane/home/b.txt=bee", "/arcane/home/a b.html=<p>",
+            "/arcane/home/song.wav=RIFF", "/arcane/home/game.jx=JX", "/arcane/home/README=read me", "/arcane/home/x.bin=\u{1}", "/arcane/home/pic.png=P",
+            "/arcane/usb/", "/arcane/usb/usb0/", "/arcane/usb/usb0/bad.jx=JX", "/arcane/system/", "/arcane/system/version.txt=1",
+            "/arcane/system/programs/", "/arcane/system/programs/tabi.jx=", "/arcane/system/programs/play.jx=", "/arcane/system/programs/edit.jx=",
         ]);
         os.now = 10_000;
-        Files::new(os, HOME, W, H, 0xd0778a)
+        Files::new(os, HOME, W, H, 0x48b4dc)
     }
 
     fn names(f: &Files<Fake>) -> Vec<&str> {
@@ -837,13 +837,13 @@ mod tests {
         assert_eq!(f.chosen().unwrap().name, "README");
         // Down into a folder, up again: it is chosen, and back knows both.
         open(&mut f, "Zoo");
-        assert_eq!((f.folder.as_str(), f.entries.len()), ("/jiro/home/Zoo", 0));
+        assert_eq!((f.folder.as_str(), f.entries.len()), ("/arcane/home/Zoo", 0));
         keys(&mut f, &[key::ENTER, key::DELETE, key::ctrl('c')]);
         assert!(f.ask.is_none() && f.os.clip.is_empty(), "nothing chosen, nothing done");
         keys(&mut f, &[key::BACKSPACE]);
         assert_eq!((f.folder.as_str(), f.chosen().unwrap().name.as_str()), (HOME, "Zoo"));
         press(&mut f, Act::Back);
-        assert_eq!(f.folder, "/jiro/home/Zoo");
+        assert_eq!(f.folder, "/arcane/home/Zoo");
     }
 
     #[test]
@@ -854,10 +854,10 @@ mod tests {
         }
         let p = |n: &str| kinds::program_path(n);
         let want = [
-            (p("tabi"), "file:///jiro/home/a%20b.html"),
-            (p("edit"), "/jiro/home/b.txt"),
-            (p("play"), "/jiro/home/song.wav"),
-            (p("edit"), "/jiro/home/README"),
+            (p("tabi"), "file:///arcane/home/a%20b.html"),
+            (p("edit"), "/arcane/home/b.txt"),
+            (p("play"), "/arcane/home/song.wav"),
+            (p("edit"), "/arcane/home/README"),
         ];
         assert_eq!(f.os.started, want.map(|(a, b)| (a, String::from(b))));
         // Not a kind it knows; a program that is not there.
@@ -872,27 +872,27 @@ mod tests {
     fn installed_applications_open_what_they_say() {
         let mut f = files();
         for (path, text) in [
-            ("/jiro/menu/a.Pdf", "menu 1\napp a.Pdf\nname Papers\nrun flat open a.Pdf\nopens application/pdf image/png\n"),
-            ("/jiro/menu/b.Draw", "menu 1\nname Draw\nopens image/png\n"),
-            ("/jiro/menu/c.Game", "menu 1\nname Game\n"),
-            ("/jiro/home/my paper.pdf", "text, by chance"),
+            ("/arcane/menu/a.Pdf", "menu 1\napp a.Pdf\nname Papers\nrun flat open a.Pdf\nopens application/pdf image/png\n"),
+            ("/arcane/menu/b.Draw", "menu 1\nname Draw\nopens image/png\n"),
+            ("/arcane/menu/c.Game", "menu 1\nname Game\n"),
+            ("/arcane/home/my paper.pdf", "text, by chance"),
         ] {
             f.os.append(path, text.as_bytes()).unwrap();
         }
-        f.os.make_folder("/jiro/menu").unwrap();
+        f.os.make_folder("/arcane/menu").unwrap();
         f.os.now += 3000;
         f.tick();
         let flat = |a: &str| (kinds::program_path("flat"), String::from(a));
         open(&mut f, "my paper.pdf");
-        assert_eq!(f.os.started, [flat("open a.Pdf /jiro/home/my paper.pdf")]);
-        // One jiro opens itself: asked for, and with the second one.
+        assert_eq!(f.os.started, [flat("open a.Pdf /arcane/home/my paper.pdf")]);
+        // One arcane opens itself: asked for, and with the second one.
         f.choose("pic.png");
         press(&mut f, Act::OpenWith);
         assert_eq!(f.strip_text(), "open pic.png with Papers?");
         press(&mut f, Act::No);
         assert_eq!(f.strip_text(), "open pic.png with Draw?");
         keys(&mut f, &[key::TAB, key::TAB, key::ENTER]);
-        assert_eq!(f.os.started[1], flat("open b.Draw /jiro/home/pic.png"));
+        assert_eq!(f.os.started[1], flat("open b.Draw /arcane/home/pic.png"));
         keys(&mut f, &[key::ctrl('o'), key::ESCAPE]);
         assert!(f.ask.is_none() && f.os.started.len() == 2);
         f.choose("song.wav");
@@ -909,8 +909,8 @@ mod tests {
         assert!(f.os.started.is_empty() && f.ask.is_none(), "enter twice runs nothing");
         open(&mut f, "game.jx");
         keys(&mut f, &[key::TAB, key::ENTER]);
-        assert_eq!(f.os.started, [("/jiro/home/game.jx".into(), "".into())]);
-        f.go("/jiro/usb/usb0", true);
+        assert_eq!(f.os.started, [("/arcane/home/game.jx".into(), "".into())]);
+        f.go("/arcane/usb/usb0", true);
         open(&mut f, "bad.jx");
         assert!(f.ask.is_none() && f.message.1);
     }
@@ -923,26 +923,26 @@ mod tests {
         keys(&mut f, &[key::ENTER]);
         assert!(f.ask.is_some() && f.message.1, "a bad name is asked again");
         keys(&mut f, &[key::BACKSPACE, key::BACKSPACE, key::ENTER]);
-        assert!(f.os.has("/jiro/home/a") && f.chosen().unwrap().name == "a");
+        assert!(f.os.has("/arcane/home/a") && f.chosen().unwrap().name == "a");
         // The name of something else: refused, nothing lost.
         keys(&mut f, &[key::ctrl('r'), key::BACKSPACE]);
         text(&mut f, "Zoo");
         keys(&mut f, &[key::ENTER]);
-        assert!(f.message.1 && f.os.has("/jiro/home/a"));
+        assert!(f.message.1 && f.os.has("/arcane/home/a"));
         // A file keeps its ending: the name before it is chosen.
         f.choose("b.txt");
         keys(&mut f, &[key::ctrl('r')]);
         text(&mut f, "bee");
         keys(&mut f, &[key::ENTER]);
-        assert_eq!(f.os.text("/jiro/home/bee.txt"), "bee");
+        assert_eq!(f.os.text("/arcane/home/bee.txt"), "bee");
         assert_eq!(f.chosen().unwrap().name, "bee.txt");
         // Delete asks, and Enter alone keeps.
         keys(&mut f, &[key::DELETE, key::ENTER]);
-        assert!(f.os.has("/jiro/home/bee.txt"));
+        assert!(f.os.has("/arcane/home/bee.txt"));
         press(&mut f, Act::Delete);
         press(&mut f, Act::Yes);
         work(&mut f);
-        assert!(!f.os.has("/jiro/home/bee.txt") && !names(&f).contains(&"bee.txt"));
+        assert!(!f.os.has("/arcane/home/bee.txt") && !names(&f).contains(&"bee.txt"));
     }
 
     #[test]
@@ -950,23 +950,23 @@ mod tests {
         let mut f = files();
         f.choose("b.txt");
         keys(&mut f, &[key::ctrl('c'), key::ctrl('v')]);
-        assert_eq!(f.os.clip, "/jiro/home/b.txt");
+        assert_eq!(f.os.clip, "/arcane/home/b.txt");
         work(&mut f);
-        assert_eq!(f.os.text("/jiro/home/b 2.txt"), "bee");
+        assert_eq!(f.os.text("/arcane/home/b 2.txt"), "bee");
         // Cut, and pasted on the same disk.
         f.choose("b.txt");
         keys(&mut f, &[key::ctrl('x'), key::ctrl('v')]);
         assert!(f.message.1, "already here");
         open(&mut f, "documents");
         keys(&mut f, &[key::ctrl('v')]);
-        assert!(f.job.is_none() && !f.os.has("/jiro/home/b.txt"));
-        assert_eq!(f.os.text("/jiro/home/documents/b.txt"), "bee");
+        assert!(f.job.is_none() && !f.os.has("/arcane/home/b.txt"));
+        assert_eq!(f.os.text("/arcane/home/documents/b.txt"), "bee");
         // To a stick: copied, then deleted.
         keys(&mut f, &[key::ctrl('x')]);
-        f.go("/jiro/usb/usb0", true);
+        f.go("/arcane/usb/usb0", true);
         keys(&mut f, &[key::ctrl('v')]);
         work(&mut f);
-        assert!(f.os.has("/jiro/usb/usb0/b.txt") && !f.os.has("/jiro/home/documents/b.txt"));
+        assert!(f.os.has("/arcane/usb/usb0/b.txt") && !f.os.has("/arcane/home/documents/b.txt"));
         // Words in the clipboard are no file.
         f.os.clip = "hello".into();
         keys(&mut f, &[key::ctrl('v')]);
@@ -974,15 +974,15 @@ mod tests {
     }
 
     #[test]
-    fn jiros_own_folder_says_no() {
+    fn arcanes_own_folder_says_no() {
         let mut f = files();
-        f.go("/jiro/system", true);
+        f.go("/arcane/system", true);
         keys(&mut f, &[key::ctrl('n'), 'a' as u32, key::ENTER]);
-        assert!(f.message.1 && f.message.0.contains("jiro keeps that"));
+        assert!(f.message.1 && f.message.0.contains("arcane keeps that"));
         f.choose("version.txt");
         keys(&mut f, &[key::DELETE, key::LEFT, key::ENTER]);
         work(&mut f);
-        assert!(f.message.1 && f.os.has("/jiro/system/version.txt"));
+        assert!(f.message.1 && f.os.has("/arcane/system/version.txt"));
     }
 
     #[test]
@@ -993,14 +993,14 @@ mod tests {
         f.choose("README");
         f.os.now += 3000;
         assert_eq!(f.tick(), Next::Same);
-        f.os.append("/jiro/home/a.txt", b"new").unwrap();
+        f.os.append("/arcane/home/a.txt", b"new").unwrap();
         f.os.now += 3000;
         assert_eq!(f.tick(), Next::Redraw);
         assert_eq!(f.chosen().unwrap().name, "README");
         // A stick taken out while it is open.
-        f.go("/jiro/usb/usb0", true);
-        f.os.delete("/jiro/usb/usb0/bad.jx").unwrap();
-        f.os.delete("/jiro/usb/usb0").unwrap();
+        f.go("/arcane/usb/usb0", true);
+        f.os.delete("/arcane/usb/usb0/bad.jx").unwrap();
+        f.os.delete("/arcane/usb/usb0").unwrap();
         f.os.now += 3000;
         assert_eq!(f.tick(), Next::Redraw);
         assert!(f.folder == HOME && f.message.1);
@@ -1020,20 +1020,20 @@ mod tests {
         for _ in 0..2 {
             f.event(Event::Click { x: r.x + 50, y: r.y + 30 });
         }
-        assert_eq!(f.folder, "/jiro/home/Zoo");
-        let crumb = f.crumbs().into_iter().find(|c| c.1 == "jiro").unwrap().0;
+        assert_eq!(f.folder, "/arcane/home/Zoo");
+        let crumb = f.crumbs().into_iter().find(|c| c.1 == "arcane").unwrap().0;
         f.event(Event::Click { x: crumb.x + 2, y: crumb.y + 2 });
-        assert_eq!(f.folder, "/jiro");
+        assert_eq!(f.folder, "/arcane");
         let i = f.places.iter().position(|p| p.0 == "usb0").unwrap();
         let r = f.place_row(i);
         f.event(Event::Click { x: r.x + 2, y: r.y + 2 });
-        assert_eq!(f.folder, "/jiro/usb/usb0");
+        assert_eq!(f.folder, "/arcane/usb/usb0");
         // A click beside a question drops it.
         keys(&mut f, &[key::DELETE]);
         f.event(Event::Click { x: 400, y: 300 });
-        assert!(f.ask.is_none() && f.os.has("/jiro/usb/usb0/bad.jx"));
+        assert!(f.ask.is_none() && f.os.has("/arcane/usb/usb0/bad.jx"));
         // Draws in any size, with any path.
-        let deep = format!("/jiro/{}", ["a long name of a folder"; 9].join("/"));
+        let deep = format!("/arcane/{}", ["a long name of a folder"; 9].join("/"));
         for (w, h) in [(960, 600), (640, 400), (300, 160), (120, 16)] {
             f.w = w;
             f.h = h;

@@ -1,5 +1,5 @@
 // Renders kumi's picture and signature (docs/mockups/kumi.html) for
-// jiro-boot for UEFI, which draws them as they are, scaled by whole
+// arcane-boot for UEFI, which draws them as they are, scaled by whole
 // numbers. Run with node; needs Playwright's Chromium. The output is
 // committed: the build does not run this.
 //  boot/efi/assets/kumi-picture.bin: width u16 LE, height u16 LE, colours
@@ -22,7 +22,7 @@ function draw() {
   const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
   const PAL = ['#d4d4cb', '#b9b9ae', '#f3f2ec', '#7a1f1f', '#4e1414', '#161616'];
   const W = 420, H = 900, DY = 225;
-  // The jiro logo (docs/logo/jiro-logo.svg) as a white mask.
+  // The arcane logo (docs/logo/arcane-logo.svg) as a white mask.
   function logoMask(size) {
     const c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d');
     g.scale(size / 276, size / 276); g.translate(-230, -230); g.strokeStyle = g.fillStyle = '#fff'; g.lineCap = g.lineJoin = 'round';

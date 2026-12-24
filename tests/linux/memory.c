@@ -1,4 +1,4 @@
-/* Memory of a Linux program on jiro: malloc, mmap, munmap, mprotect, and
+/* Memory of a Linux program on arcane: malloc, mmap, munmap, mprotect, and
    what happens when it wants too much. MIT. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +60,7 @@ static int hog(void) {
     }
 }
 
-/* 1.5 GiB, every page written then checked: memory past kiro's first
+/* 1.5 GiB, every page written then checked: memory past jinxed's first
  * GiB (QEMU started with -m 2G), then given back. */
 static int big(void) {
     size_t size = (size_t)1536 << 20;

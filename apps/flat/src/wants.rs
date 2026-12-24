@@ -1,15 +1,15 @@
-//! What an application asks for in its metadata, in plain words: what jiro
-//! gives it (`run.rs`), and what it asks for that jiro does not have.
+//! What an application asks for in its metadata, in plain words: what arcane
+//! gives it (`run.rs`), and what it asks for that arcane does not have.
 
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use kiro::sha256::digest;
+use jinxed::sha256::digest;
 
 use crate::run::{asked, has, value, HOME, STICKS};
 
-/// What Flatpak calls things that are not on jiro, and what they are.
+/// What Flatpak calls things that are not on arcane, and what they are.
 const NOT_HERE: [(&str, &str, &str); 8] = [
     ("sockets", "pulseaudio", "sound"),
     ("sockets", "cups", "printers"),
@@ -71,10 +71,10 @@ pub fn missing(metadata: &str) -> Vec<&'static str> {
     NOT_HERE.iter().filter(|(key, what, _)| has(context(metadata, key), what)).map(|n| n.2).collect()
 }
 
-/// Why it cannot run on jiro, if so.
+/// Why it cannot run on arcane, if so.
 pub fn cannot_run(metadata: &str) -> Option<&'static str> {
     let sockets = context(metadata, "sockets");
-    (!has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11"))).then_some("it needs X11, which jiro does not have")
+    (!has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11"))).then_some("it needs X11, which arcane does not have")
 }
 
 /// Says in a few letters what the metadata is: the store shows one, `install`

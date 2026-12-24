@@ -1,5 +1,5 @@
 ; Puts known values in registers, makes a syscall, and checks that they come
-; back unchanged: kiro must not leave its own values in them.
+; back unchanged: jinxed must not leave its own values in them.
 %include "jx.inc"
 start:
     mov rcx, 0x1111

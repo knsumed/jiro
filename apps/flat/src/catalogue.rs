@@ -1,16 +1,16 @@
 //! What the repository offers, for the window of `store`: its applications
 //! with their names and descriptions in the user's language, made from the
 //! repository's AppStream file (signed as the rest is), in
-//! `/jiro/flat/catalogue`:
+//! `/arcane/flat/catalogue`:
 //!
 //! ```text
 //! catalogue 1 COMMIT fr
 //! ID <tab> NAME <tab> SUMMARY <tab> ICON <tab> DESCRIPTION
 //! ```
 //!
-//! ICON is the hash of its picture, kept in `/jiro/flat/icons/ID` once it
+//! ICON is the hash of its picture, kept in `/arcane/flat/icons/ID` once it
 //! was wanted. A new line in DESCRIPTION is `\r`. Beside it,
-//! `/jiro/flat/summary` is the repository's summary, for the sizes, what
+//! `/arcane/flat/summary` is the repository's summary, for the sizes, what
 //! applications ask for, and what has a newer version.
 
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -24,9 +24,9 @@ use crate::repo::{self, hex, Bring, Host, DAMAGED, FLAT};
 
 type Done<T> = Result<T, String>;
 
-pub const FILE: &str = "/jiro/flat/catalogue";
-pub const SUMMARY: &str = "/jiro/flat/summary";
-pub const ICONS: &str = "/jiro/flat/icons";
+pub const FILE: &str = "/arcane/flat/catalogue";
+pub const SUMMARY: &str = "/arcane/flat/summary";
+pub const ICONS: &str = "/arcane/flat/icons";
 /// The most a description keeps, in bytes.
 const TEXT: usize = 1500;
 

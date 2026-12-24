@@ -1,4 +1,4 @@
-/* A jiro program: one image at jx::BASE (0x4000_0000), code first, then
+/* An arcane program: one image at jx::BASE (0x4000_0000), code first, then
    read-only data, data and .bss (the zeroed bytes at the end). Nothing is
    relocated at load time: tools/make-jx.py copies the segments as they
    are and refuses anything dynamic. */

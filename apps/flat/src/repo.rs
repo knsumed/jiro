@@ -1,5 +1,5 @@
 //! A Flatpak repository (OSTree's `archive-z2`), and what is installed
-//! from it in `/jiro/flat`:
+//! from it in `/arcane/flat`:
 //!
 //! ```text
 //! app/ID/active                  the commit in use, in hex, then its date
@@ -7,7 +7,7 @@
 //! runtime/NAME/BRANCH/...        the same
 //! ```
 //!
-//! Trust: the repository's keys, which come with jiro, sign the summary;
+//! Trust: the repository's keys, which come with arcane, sign the summary;
 //! the summary gives each name its commit's SHA-256, the commit its
 //! folders', and a folder its files'. All is checked before it is written.
 
@@ -17,8 +17,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use jrt::sys::error_text;
-use kiro::image::inflate;
-use kiro::sha256::{digest, Sha256};
+use jinxed::image::inflate;
+use jinxed::sha256::{digest, Sha256};
 
 use crate::gv::Value;
 use crate::menu;
@@ -27,7 +27,7 @@ use crate::run::{locales, version};
 use crate::wants;
 use crate::xz;
 
-pub const FLAT: &str = "/jiro/flat";
+pub const FLAT: &str = "/arcane/flat";
 pub const DAMAGED: &str = "the repository sent something damaged";
 /// The most one download may take, or give once unpacked.
 /// shortcut: a file is held in memory whole, packed and unpacked; past
@@ -35,13 +35,13 @@ pub const DAMAGED: &str = "the repository sent something damaged";
 const MAX: usize = 100 << 20;
 /// The most files and folders in one application or runtime.
 const MAX_THINGS: usize = 200_000;
-/// Bytes written at once: kiro does nothing else meanwhile.
+/// Bytes written at once: jinxed does nothing else meanwhile.
 const CHUNK: usize = 1 << 20;
 
 type Hash = [u8; 32];
 type Done<T> = Result<T, String>;
 
-/// jiro, as flat uses it (the tests have another).
+/// arcane, as flat uses it (the tests have another).
 pub trait Host {
     /// The file at `path` in the repository; None if it has none.
     fn get(&mut self, path: &str, max: usize) -> Done<Option<Vec<u8>>>;
@@ -68,7 +68,7 @@ pub fn remote(text: &str) -> Option<(&str, Vec<Key>)> {
     let value = |name| text.lines().find_map(|l| l.strip_prefix(name)).map(str::trim);
     let key = value("GPGKey=")?;
     let mut block = alloc::vec![0; key.len()];
-    let n = kiro::x509::pem::decode(key.as_bytes(), &mut block)?;
+    let n = jinxed::x509::pem::decode(key.as_bytes(), &mut block)?;
     let keys = pgp::keys(&block[..n]);
     (!keys.is_empty()).then_some((value("Url=")?, keys))
 }
@@ -107,7 +107,7 @@ fn delta(commit: &Hash) -> String {
     name
 }
 
-/// `runtime/NAME/x86_64/BRANCH` and the like as a folder of `/jiro/flat`.
+/// `runtime/NAME/x86_64/BRANCH` and the like as a folder of `/arcane/flat`.
 pub fn folder(name: &str) -> Option<String> {
     let mut parts = name.split('/');
     let (kind, id, arch, branch) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
@@ -260,7 +260,7 @@ fn put(host: &mut dyn Host, s: &[u8], id: &str) -> Done<()> {
     for (name, e) in [(&runtime, its), (&name, app)] {
         let at = folder(name).ok_or(DAMAGED)?;
         bring(host, name, &at, &e, None)?;
-        // jiro speaks English: only another language has something to add.
+        // arcane speaks English: only another language has something to add.
         for (name, _) in locales(name, e.metadata).iter().filter(|_| language != "en") {
             if let (Some(at), Some(e)) = (folder(name), entry(s, name)) {
                 bring(host, name, &at, &e, Some(language))?;
