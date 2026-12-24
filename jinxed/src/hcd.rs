@@ -107,6 +107,8 @@ struct Old {
     hubs: [Option<Hub<Old>>; MAX_HUBS],
     polls: u32,
     bad_probes: u32,
+    /// The slot taken last.
+    last: u32,
 }
 
 /// A disk: which controller it is on, and its endpoints.
@@ -162,6 +164,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut
                 hubs: [const { None }; MAX_HUBS],
                 polls: 0,
                 bad_probes: 0,
+                last: 0,
             });
             n += 1;
         }
@@ -481,8 +484,11 @@ impl Bus for Old {
     }
 
     fn attach(&mut self, frames: &mut FrameAllocator, at: At, found: &mut Found) -> Option<()> {
-        // Its slot is its address too.
-        let slot = (1..=hotplug::MAX_SLOTS as u32).find(|&s| self.state.slots.take(s, at.root, at.route, at.depth))?;
+        // Its slot is its address too: that of a device that just went is
+        // the last to be given again.
+        const MAX: u32 = hotplug::MAX_SLOTS as u32;
+        let slot = (0..MAX).map(|i| (self.last + i) % MAX + 1).find(|&s| self.state.slots.take(s, at.root, at.route, at.depth))?;
+        self.last = slot;
         let kept = self.attach_slot(frames, at, slot, found);
         if kept.is_none() {
             self.drop_slot(frames, slot);
