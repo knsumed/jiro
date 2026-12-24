@@ -301,7 +301,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     // Nothing waits for the child yet, and timers are not inherited.
     child.pending = jinxed::linux::pending::Pending::NONE;
     child.stopped = false;
-    (child.alarm_at, child.alarm_every) = (0, 0);
+    child.itimers = [(0, 0); 3];
     let Some(root) = process::new_root() else {
         super::destroy(at);
         return Err(-ENOMEM);

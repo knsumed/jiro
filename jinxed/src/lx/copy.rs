@@ -143,11 +143,12 @@ const NONBLOCK: u64 = 2;
 /// SPLICE_F_MOVE, NONBLOCK, MORE, GIFT: only the second changes anything.
 const FLAGS: u64 = 15;
 
-/// The pipe `fd` is, if it is one: its id, whether it is the writing end,
-/// and whether not to wait.
-fn pipe_of(lx: &mut Lx, fd: i64, flags: u64) -> Result<Option<(u8, u16, bool, bool)>, i64> {
+/// The pipe `fd` is, if it is one: its id, whether it is the writing end
+/// (`both` if it is both), and whether not to wait.
+fn pipe_of(lx: &mut Lx, fd: i64, flags: u64, both: bool) -> Result<Option<(u8, u16, bool, bool)>, i64> {
     Ok(match *lx.fds.get(fd).ok_or(-EBADF)? {
         Fd::Pipe { id, gen, write, nonblock } => Some((id, gen, write, nonblock || flags & NONBLOCK != 0)),
+        Fd::Fifo { id, gen, nonblock } => Some((id, gen, both, nonblock || flags & NONBLOCK != 0)),
         _ => None,
     })
 }
@@ -161,7 +162,7 @@ pub fn splice(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     if len == 0 {
         return Ok(0);
     }
-    let (inp, out) = (pipe_of(lx, from, flags)?, pipe_of(lx, to, flags)?);
+    let (inp, out) = (pipe_of(lx, from, flags, false)?, pipe_of(lx, to, flags, true)?);
     if inp.is_none() && out.is_none() {
         return Err(-EINVAL);
     }
@@ -227,7 +228,7 @@ fn piece(s: &mut Space, lx: &mut Lx, buf: u64, len: u64, (from, inp, at): End, (
 
 /// `tee(in, out, len, flags)`: what is in one pipe goes to another too.
 pub fn tee(s: &mut Space, lx: &mut Lx, from: i64, to: i64, len: u64, flags: u64) -> Result<i64, i64> {
-    let (inp, out) = (pipe_of(lx, from, flags)?.ok_or(-EINVAL)?, pipe_of(lx, to, flags)?.ok_or(-EINVAL)?);
+    let (inp, out) = (pipe_of(lx, from, flags, false)?.ok_or(-EINVAL)?, pipe_of(lx, to, flags, true)?.ok_or(-EINVAL)?);
     if flags & !FLAGS != 0 || (inp.0, inp.1) == (out.0, out.1) {
         return Err(-EINVAL);
     }
@@ -244,7 +245,7 @@ pub fn tee(s: &mut Space, lx: &mut Lx, from: i64, to: i64, len: u64, flags: u64)
 /// `vmsplice(fd, iov, count, flags)`: `writev` to a pipe, or `readv` from
 /// one.
 pub fn vmsplice(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, flags: u64) -> Result<i64, i64> {
-    let (.., write, _) = pipe_of(lx, fd, flags)?.ok_or(-EBADF)?;
+    let (.., write, _) = pipe_of(lx, fd, flags, true)?.ok_or(-EBADF)?;
     if flags & !FLAGS != 0 {
         return Err(-EINVAL);
     }

@@ -170,18 +170,21 @@ fn ends_now(only: Option<usize>) -> (bool, bool) {
     let (mut r, mut w) = (false, false);
     // True: nothing more to find.
     let mut note = |fd: &Fd| {
-        if let Fd::Pipe { id: i, gen: g, write, .. } = *fd {
-            let i = i as usize;
-            if i >= MAX || pipes()[i].gen != g || only.is_some_and(|o| o != i) {
-                return false;
-            }
-            if only.is_none() {
-                let s = ends_cache();
-                let set = if write { &mut s.write } else { &mut s.read };
-                set[i / 64] |= 1 << (i % 64);
-            }
-            if write { w = true } else { r = true }
+        let (i, reads, writes) = match *fd {
+            Fd::Pipe { id, gen, write, .. } if gen_of(id) == Some(gen) => (id as usize, !write, write),
+            Fd::Fifo { id, gen, .. } if gen_of(id) == Some(gen) => (id as usize, true, true),
+            _ => return false,
+        };
+        if only.is_some_and(|o| o != i) {
+            return false;
         }
+        if only.is_none() {
+            let s = ends_cache();
+            s.read[i / 64] |= (reads as u64) << (i % 64);
+            s.write[i / 64] |= (writes as u64) << (i % 64);
+        }
+        r |= reads;
+        w |= writes;
         only.is_some() && r && w
     };
     for lx in super::all() {

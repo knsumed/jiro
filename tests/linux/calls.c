@@ -3,9 +3,11 @@
 // times and modes, names, locks, jobs, pidfds, timers, memory. Prints
 // "calls: ok" if all is well; works the same on Linux.
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
@@ -15,6 +17,7 @@
 #include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/file.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/select.h>
@@ -202,6 +205,16 @@ static void names(void) {
     OK(syscall(SYS_statx, AT_FDCWD, "d/new", 0, 0x7ff, &sx) == 0 && S_ISREG(sx.mode) && sx.nlink == 1 && (sx.mask & 0x40));
     NO(syscall(SYS_statx, AT_FDCWD, "d", 0x6000, 0, &sx), EINVAL);
     NO(fstatat(AT_FDCWD, "d", &st, 0x40000), EINVAL);
+    if (getuid() != 0) {
+        OK(chmod("d", 0500) == 0);
+        NO(unlink("d/new"), EACCES);
+        NO(rename("d/new", "new"), EACCES);
+        NO(open("d/other", O_CREAT | O_WRONLY, 0600), EACCES);
+        NO(mkdir("d/other", 0700), EACCES);
+        NO(unlink("d/none"), ENOENT);
+        OK(chmod("d", 0700) == 0);
+    }
+    NO(mkdir("/dev", 0700), EEXIST);
     // openat2
     symlink("d", "l"), symlink("/", "root");
     struct open_how h = {.flags = O_RDONLY, .resolve = RESOLVE_NO_SYMLINKS};
@@ -225,12 +238,31 @@ static void names(void) {
         int w = open("fifo", O_WRONLY);
         _exit(write(w, "through", 7) == 7 ? 0 : 1);
     }
+    NO(open("fifo", O_RDONLY | O_DIRECTORY), ENOTDIR);
     f = open("fifo", O_RDONLY);
     int status = -1, n = 0;
     for (int k; (k = read(f, got + n, 9)) > 0;) n += k;
     OK(n == 7 && !memcmp(got, "through", 7) && waitpid(c, &status, 0) == c && status == 0 && unlink("fifo") == 0);
     NO(open("fifo", O_RDONLY), ENOENT);
+    close(f);
+    OK(mkfifo("both", 0600) == 0 && (f = open("both", O_RDWR)) >= 0 && write(f, "own", 3) == 3 && read(f, got, 9) == 3);
+    struct pollfd pf = {f, POLLIN | POLLOUT, 0};
+    OK(poll(&pf, 1, 0) == 1 && pf.revents == POLLOUT && unlink("both") == 0);
+    close(f);
+    // ioctls of any file, and places in a folder
+    int one = 1, left;
+    OK((f = open("b", O_RDONLY)) >= 0 && ioctl(f, FIONBIO, &one) == 0 && fcntl(f, F_GETFL) & O_NONBLOCK);
+    OK(ioctl(f, FIONREAD, &left) == 0 && left == 1 && ioctl(f, FIOCLEX) == 0 && fcntl(f, F_GETFD) == FD_CLOEXEC);
     close(f), close(d);
+    DIR *dir = opendir(".");
+    OK(dir && readdir(dir));
+    long at = telldir(dir);
+    struct dirent *de = readdir(dir);
+    snprintf(got, sizeof got, "%s", de ? de->d_name : "");
+    while (readdir(dir)) {}
+    seekdir(dir, at);
+    OK((de = readdir(dir)) && !strcmp(de->d_name, got));
+    closedir(dir);
     struct statfs sf;
     OK(statfs(".", &sf) == 0 && sf.f_blocks > sf.f_bavail && sf.f_bavail > 0);
     unlink("d/new"), rmdir("d"), unlink("l"), unlink("root"), unlink("b"), unlink("c");
@@ -262,6 +294,8 @@ static void locks(void) {
 
 static volatile sig_atomic_t rang, value;
 static void ring(int sig, siginfo_t *i, void *c) { (void)sig, (void)c; rang++; value = i->si_code == SI_TIMER ? i->si_value.sival_int : -1; }
+
+static void count(int sig) { (void)sig, rang++; }
 
 static void jobs(void) {
     int st, p[2];
@@ -377,6 +411,18 @@ static void jobs(void) {
     OK(sched_getaffinity(0, sizeof cpus, &cpus) == 0 && CPU_COUNT(&cpus) >= 1 && sched_setaffinity(0, sizeof cpus, &cpus) == 0);
     CPU_ZERO(&cpus);
     NO(sched_setaffinity(0, sizeof cpus, &cpus), EINVAL);
+    signal(SIGVTALRM, count), signal(SIGPROF, count);
+    struct itimerval iv = {{0, 0}, {0, 50000}}, was;
+    rang = 0;
+    OK(setitimer(ITIMER_VIRTUAL, &iv, 0) == 0 && setitimer(ITIMER_PROF, &iv, 0) == 0);
+    usleep(200000);
+    OK(rang == 0 && getitimer(ITIMER_PROF, &was) == 0 && was.it_value.tv_usec > 0);
+    while (rang < 2 && clock() < 5 * CLOCKS_PER_SEC) {}
+    OK(rang == 2);
+    clockid_t mine;
+    struct timespec used;
+    OK(clock_getcpuclockid(getpid(), &mine) == 0 && clock_gettime(mine, &used) == 0 && (used.tv_sec || used.tv_nsec));
+    OK(pthread_getcpuclockid(pthread_self(), &mine) == 0 && clock_gettime(mine, &used) == 0 && (used.tv_sec || used.tv_nsec));
     clock_t c0 = clock();
     struct tms tms;
     for (volatile int i = 0; i < 30000000; i++) {}

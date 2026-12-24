@@ -74,7 +74,7 @@ pub fn exec(old: &Lx, new: &mut Lx) {
     // What waited for the old program waits for the new one; so does its
     // timer.
     new.pending = old.pending;
-    (new.alarm_at, new.alarm_every) = (old.alarm_at, old.alarm_every);
+    new.itimers = old.itimers;
 }
 
 /// `rt_sigaction(signal, act, oldact, sigsetsize)`.
@@ -782,15 +782,24 @@ pub fn timed_wait(lx: &mut Lx, root: u64, a: [u64; 6]) -> i64 {
     }
 }
 
-const ITIMER_REAL: u64 = 0;
+/// What each of the three timers sends: ITIMER_REAL, ITIMER_VIRTUAL (the
+/// program's own time) and ITIMER_PROF (and jinxed's for it).
+/// shortcut: the last two count the same, both times together, until jinxed
+/// tells them apart.
+const RINGS: [u32; 3] = [pend::SIGALRM, pend::SIGVTALRM, pend::SIGPROF];
 
-/// `setitimer(ITIMER_REAL, new, old)` and `getitimer` (`new` 0): the real
-/// timer that sends SIGALRM. Other timers are not kept.
+/// The clock of timer `which` of `lx`, in ms.
+fn itimer_now(lx: &Lx, which: usize, now: u64) -> u64 {
+    if which == 0 { now } else { super::jobs::cpu_ns(lx, false) / 1_000_000 }
+}
+
+/// `setitimer(which, new, old)` and `getitimer` (`new` 0).
 pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
     if which > 2 {
         return -EINVAL;
     }
-    let now = sched::now_ms();
+    let which = which as usize;
+    let now = itimer_now(lx, which, sched::now_ms());
     let set = if new != 0 {
         let Some(b) = user(lx, root, new, 32, false) else { return -EFAULT };
         let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
@@ -803,7 +812,8 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
         None
     };
     if old != 0 {
-        let (every, left) = if which == ITIMER_REAL && lx.alarm_at != 0 { (lx.alarm_every, lx.alarm_at.saturating_sub(now).max(1)) } else { (0, 0) };
+        let (at, every) = lx.itimers[which];
+        let (every, left) = if at != 0 { (every, at.saturating_sub(now).max(1)) } else { (0, 0) };
         let mut b = [0u8; 32];
         for (k, ms) in [every, left].into_iter().enumerate() {
             b[k * 16..k * 16 + 8].copy_from_slice(&(ms / 1000).to_le_bytes());
@@ -814,9 +824,8 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
             None => return -EFAULT,
         }
     }
-    if let (Some((every, value)), ITIMER_REAL) = (set, which) {
-        lx.alarm_at = if value == 0 { 0 } else { now + value };
-        lx.alarm_every = every;
+    if let Some((every, value)) = set {
+        lx.itimers[which] = (if value == 0 { 0 } else { now + value }, every);
     }
     0
 }
@@ -825,18 +834,25 @@ pub fn itimer(lx: &mut Lx, root: u64, which: u64, new: u64, old: u64) -> i64 {
 /// left.
 pub fn alarm(lx: &mut Lx, secs: u64) -> i64 {
     let now = sched::now_ms();
-    let left = if lx.alarm_at == 0 { 0 } else { lx.alarm_at.saturating_sub(now).div_ceil(1000).max(1) };
-    lx.alarm_at = if secs == 0 { 0 } else { now + secs.min(1 << 32) * 1000 };
-    lx.alarm_every = 0;
+    let at = lx.itimers[0].0;
+    let left = if at == 0 { 0 } else { at.saturating_sub(now).div_ceil(1000).max(1) };
+    lx.itimers[0] = (if secs == 0 { 0 } else { now + secs.min(1 << 32) * 1000 }, 0);
     left as i64
 }
 
-/// The clock is at `now` (ms): programs whose timer rings get SIGALRM.
+/// The clock is at `now` (ms): programs whose timer rings get its signal.
 pub fn tick(now: u64) {
     for (at, lx) in super::all_mut() {
-        if lx.alarm_at != 0 && lx.alarm_at <= now && lx.leader != 0 {
-            lx.alarm_at = if lx.alarm_every == 0 { 0 } else { now + lx.alarm_every };
-            send(at, None, Info::kernel(pend::SIGALRM), false);
+        for (which, sig) in RINGS.into_iter().enumerate() {
+            let (rings, every) = lx.itimers[which];
+            if rings == 0 || lx.leader == 0 {
+                continue;
+            }
+            let now = itimer_now(lx, which, now);
+            if rings <= now {
+                lx.itimers[which].0 = if every == 0 { 0 } else { now + every };
+                send(at, None, Info::kernel(sig), false);
+            }
         }
     }
     super::timers::tick(now);

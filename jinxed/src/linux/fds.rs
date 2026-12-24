@@ -22,6 +22,8 @@ pub enum Fd {
     /// One end of pipe `id` (its writing end if `write`); `gen` tells it
     /// from a later pipe that reuses the id.
     Pipe { id: u8, gen: u16, write: bool, nonblock: bool },
+    /// Both ends of one at once: a named pipe opened to read and write.
+    Fifo { id: u8, gen: u16, nonblock: bool },
     /// A Unix socket (`id` in jinxed's table of sockets).
     Sock { id: u8, gen: u16, nonblock: bool },
     /// An IPv4 socket, TCP or UDP (`id` in jinxed's table of them).
@@ -50,7 +52,8 @@ impl Fd {
         use Fd::*;
         match (self, other) {
             (Pipe { id, gen, write, .. }, Pipe { id: i, gen: g, write: w, .. }) => (id, gen, write) == (i, g, w),
-            (Sock { id, gen, .. }, Sock { id: i, gen: g, .. })
+            (Fifo { id, gen, .. }, Fifo { id: i, gen: g, .. })
+            | (Sock { id, gen, .. }, Sock { id: i, gen: g, .. })
             | (Inet { id, gen, .. }, Inet { id: i, gen: g, .. })
             | (Mem { id, gen, .. }, Mem { id: i, gen: g, .. })
             | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
@@ -81,7 +84,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pipe { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. }
+            Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. }
         )
     }
 }

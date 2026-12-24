@@ -126,10 +126,15 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             0 | 5 | 8 | 11 => put(lx, root, a[1], &abi::timespec(real_ns())),
             1 | 4 | 6 | 7 | 9 => put(lx, root, a[1], &abi::timespec(mono_ns())),
             2 | 3 => put(lx, root, a[1], &abi::timespec(super::jobs::cpu_ns(lx, a[0] == 3))),
-            _ => -EINVAL,
+            c => match super::jobs::clock_of(lx, c) {
+                Some(ns) => put(lx, root, a[1], &abi::timespec(ns)),
+                None => -EINVAL,
+            },
         },
         nr::CLOCK_GETRES => {
-            if a[1] == 0 {
+            if a[0] > 11 && super::jobs::clock_of(lx, a[0]).is_none() {
+                -EINVAL
+            } else if a[1] == 0 {
                 0
             } else {
                 put(lx, root, a[1], &abi::timespec(10_000_000))
@@ -211,7 +216,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
             0
         }
-        nr::SETUID | nr::SETGID | nr::SETRESUID | nr::SETRESGID => {
+        nr::SETUID | nr::SETGID => if a[0] as u32 == abi::UID { 0 } else if a[0] as i32 == -1 { -EINVAL } else { -EPERM },
+        nr::SETRESUID | nr::SETRESGID => {
             if [a[0], a[1], a[2]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
         }
         nr::SETREUID | nr::SETREGID => {

@@ -83,10 +83,10 @@ pub struct Lx {
     pub pending: jinxed::linux::pending::Pending,
     /// SIGSTOP (or another stop signal) holds it until SIGCONT.
     pub stopped: bool,
-    /// When its real timer (`alarm`, `setitimer`) rings, in jinxed's ms (0:
-    /// off), and again every `alarm_every` ms after (0: once).
-    pub alarm_at: u64,
-    pub alarm_every: u64,
+    /// When its three timers (`setitimer`; `alarm` is the first) ring, in ms
+    /// (0: off), and again every so many ms after (0: once): the first by
+    /// jinxed's clock, the others by the time it used the processor.
+    pub itimers: [(u64, u64); 3],
     /// An i386 program: its memory stays below 4 GiB, it calls jinxed with
     /// `int 0x80` (`compat`).
     pub compat: bool,

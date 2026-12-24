@@ -51,7 +51,7 @@ impl Seen {
     pub fn mark(&mut self, f: &Fd) {
         match *f {
             Fd::File { open } | Fd::Dir { open } => bit(&mut self.opens, open as usize),
-            Fd::Pipe { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(&mut self.pipes, id as usize),
+            Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } if pipe::gen_of(id) == Some(gen) => bit(&mut self.pipes, id as usize),
             Fd::Sock { id, gen, .. } if sock::gen_of(id) == Some(gen) => bit(&mut self.socks, id as usize),
             Fd::Inet { id, gen, .. } if inet::gen_of(id) == Some(gen) => bit(&mut self.inets, id as usize),
             Fd::Mem { id, gen, .. } => self.mem_held(id, gen),
@@ -184,7 +184,7 @@ pub fn held(f: &Fd) -> bool {
 /// Is `f` still the object it named (not freed, its id not taken again)?
 pub fn alive(f: &Fd) -> bool {
     match *f {
-        Fd::Pipe { id, gen, .. } => pipe::gen_of(id) == Some(gen),
+        Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } => pipe::gen_of(id) == Some(gen),
         Fd::Sock { id, gen, .. } => sock::gen_of(id) == Some(gen),
         Fd::Inet { id, gen, .. } => inet::gen_of(id) == Some(gen),
         Fd::Mem { id, gen, .. } => memfd::gen_of(id) == Some(gen),
@@ -201,6 +201,7 @@ pub fn alive(f: &Fd) -> bool {
 pub fn of(lx: &mut Lx, f: &Fd, depth: u32) -> i16 {
     match *f {
         Fd::Pipe { id, gen, write, .. } => pipe::events(id, gen, write),
+        Fd::Fifo { id, gen, .. } => pipe::events(id, gen, false) | pipe::events(id, gen, true),
         Fd::Sock { id, gen, .. } => sock::events(id, gen),
         Fd::Inet { id, gen, .. } => inet::events(id, gen),
         Fd::Event { id, gen, .. } => event::event_events(id, gen),
@@ -230,7 +231,7 @@ pub fn changes() -> u32 {
 /// The running task wants to hear when file `f` changes.
 pub fn watch(lx: &mut Lx, f: &Fd, depth: u32) {
     match *f {
-        Fd::Pipe { id, .. } => pipe::watch(id),
+        Fd::Pipe { id, .. } | Fd::Fifo { id, .. } => pipe::watch(id),
         Fd::Sock { id, .. } => sock::watch(id),
         Fd::Inet { id, .. } => inet::watch(id),
         Fd::Event { id, .. } => event::watch_event(id),

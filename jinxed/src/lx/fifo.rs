@@ -4,7 +4,7 @@
 use core::ptr::addr_of_mut;
 
 use jinxed::fs::Path;
-use jinxed::linux::abi::{EEXIST, EMFILE, ENOSPC, ENXIO, EOPNOTSUPP, O_ACCMODE, O_CLOEXEC, O_NONBLOCK, O_RDONLY, O_WRONLY};
+use jinxed::linux::abi::{EEXIST, EMFILE, ENOSPC, ENXIO, O_ACCMODE, O_CLOEXEC, O_NONBLOCK, O_RDWR, O_WRONLY};
 use jinxed::linux::fds::Fd;
 
 use super::{files, io, pipe, Lx};
@@ -57,6 +57,11 @@ pub fn make(path: &Path) -> Result<(), i64> {
     Ok(())
 }
 
+/// The name of the one whose pipe this is.
+pub fn path_of(id: u8, gen: u16) -> Option<Path> {
+    all().iter().flatten().find(|f| f.gen != 0 && (f.id, f.gen) == (id, gen)).map(|f| f.path)
+}
+
 /// `unlink`: those who have it open keep it. False: there is none.
 pub fn unname(path: &str) -> bool {
     find(path).is_some_and(|f| f.take().is_some())
@@ -74,15 +79,9 @@ pub fn rename(from: &str, to: &Path) -> bool {
 }
 
 /// Opens an end of the one at `path`, which is there: waits for the other
-/// end, but not with O_NONBLOCK.
-/// shortcut: not both ends in one descriptor (O_RDWR: EOPNOTSUPP); a file
-/// kind of its own when a program needs it (`exec 3<>fifo`).
+/// end, but not with O_NONBLOCK, or if it opens both (`exec 3<>fifo`).
 pub fn open(lx: &mut Lx, path: &str, flags: u32) -> Result<i64, i64> {
-    let write = match flags & O_ACCMODE {
-        O_RDONLY => false,
-        O_WRONLY => true,
-        _ => return Err(-EOPNOTSUPP),
-    };
+    let (write, both) = (flags & O_ACCMODE == O_WRONLY, flags & O_ACCMODE == O_RDWR);
     let Some(Some(f)) = find(path) else { return Err(-ENXIO) };
     let live = pipe::gen_of(f.id) == Some(f.gen);
     let nonblock = flags & O_NONBLOCK != 0;
@@ -93,11 +92,13 @@ pub fn open(lx: &mut Lx, path: &str, flags: u32) -> Result<i64, i64> {
         (f.id, f.gen) = pipe::new()?;
     }
     let (id, gen) = (f.id, f.gen);
-    let Some(fd) = lx.fds.open(Fd::Pipe { id, gen, write, nonblock }, flags & O_CLOEXEC != 0) else {
+    let end = if both { Fd::Fifo { id, gen, nonblock } } else { Fd::Pipe { id, gen, write, nonblock } };
+    let Some(fd) = lx.fds.open(end, flags & O_CLOEXEC != 0) else {
         io::collect();
         return Err(-EMFILE);
     };
-    if let Err(e) = pipe::meet(id, gen, write, nonblock) {
+    let met = if both { pipe::meet(id, gen, true, true).and(pipe::meet(id, gen, false, true)) } else { pipe::meet(id, gen, write, nonblock) };
+    if let Err(e) = met {
         files::let_go(lx, fd);
         io::collect();
         return Err(e);

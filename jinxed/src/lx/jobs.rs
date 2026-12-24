@@ -245,6 +245,17 @@ pub fn cpu_ns(lx: &Lx, thread: bool) -> u64 {
     sched::cycles_ns(if thread { sched::cycles(me) } else { cycles(sched::slot_of(lx.leader).unwrap_or(me)) })
 }
 
+/// The time a clock with a number of its own tells: how long a program ran,
+/// or one of its threads (`clock_getcpuclockid`, `pthread_getcpuclockid`).
+pub fn clock_of(lx: &Lx, clock: u64) -> Option<u64> {
+    let c = clock as i32;
+    if c >= 0 || c & 3 == 3 {
+        return None;
+    }
+    let slot = process(lx, !(c >> 3) as u64).ok()?;
+    Some(sched::cycles_ns(if c & 4 != 0 { sched::cycles(slot) } else if sched::is_thread(slot) { return None } else { cycles(slot) }))
+}
+
 fn put(lx: &mut Lx, root: u64, at: u64, bytes: &[u8]) -> Result<i64, i64> {
     user(lx, root, at, bytes.len() as u64, true).ok_or(-EFAULT)?.copy_from_slice(bytes);
     Ok(0)
