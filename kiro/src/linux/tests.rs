@@ -573,6 +573,20 @@ fn abi_structures() {
 
     let home = Path::from_str("/jiro/home").unwrap();
     assert_eq!(abi::path(&home, b"/dev/null"), Ok(Target::Null));
+    for (name, is) in [
+        ("/dev/tty", Some(Target::Tty)),
+        ("/dev/console", Some(Target::Console)),
+        ("/dev/pts/ptmx", Some(Target::Ptmx)),
+        ("/dev/pts/0", Some(Target::Pts(0))),
+        ("/dev/pts/255", Some(Target::Pts(255))),
+        ("/dev/pts/256", None),
+        ("/dev/pts/07", None),
+        ("/dev/pts/+7", None),
+        ("/dev/pts/", None),
+        ("/dev/pts/7/x", None),
+    ] {
+        assert_eq!(abi::device(name), is, "{name}");
+    }
     assert_eq!(abi::path(&home, b"a.txt"), Ok(Target::Jiro(Path::from_str("/jiro/home/a.txt").unwrap())));
     assert_eq!(abi::path(&home, b"../.."), Ok(Target::Jiro(Path::from_str("/jiro/linux").unwrap())), "/ is the Linux tree");
     assert_eq!(abi::path(&home, &[b'a'; 300]), Err(-abi::ENAMETOOLONG));

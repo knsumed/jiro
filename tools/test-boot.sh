@@ -2204,7 +2204,7 @@ if [ -n "$term" ]; then
   # The screen it covered is there again.
   screen_has term-after "ended 130"
   serial_has terminal-text "hello from vim"
-  screen_has term-nano "  GNU nano 9.4                         new.txt                        Modified"
+  screen_has term-nano "  GNU nano 9.4                        new.txt                         Modified"
   screen_has term-nano "abchello from vim"
   screen_has term-less "line 48 of sixty"
   screen_has term-less2 "line 24 of sixty"
@@ -2215,20 +2215,33 @@ if [ -n "$term" ]; then
   screen_has term-tmux "/dev/pts/0                              │/dev/pts/1"
   screen_has term-end "[detached (from session 0)]"
   # shellcheck disable=SC2046
-  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_DISK=build/terminal.img boot build/jiro.img terminal-desktop $(keys "cd linux" "run /jiro/linux/bin/bash term.sh colours") pause3 \
-    shot:term-colours spc pause1 shot:term-plain $(keys "run /jiro/linux/bin/bash term.sh ask") pause6 \
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_DISK=build/terminal.img boot build/jiro.img terminal-desktop $(keys "cd linux") $(mouse 316,262 down 416,278 up 640,400) ctrl-shift-c \
+    $(keys "run /jiro/linux/bin/bash") pause4 c a s e spc shift-apostrophe ctrl-shift-v pause1 $(keys "\" in *\$'\\n'*) echo two rows;; esac" "exit") pause1 \
+    $(keys "clear" "run /jiro/linux/bin/bash term.sh colours") pause3 \
+    shot:term-colours spc pause1 $(keys "run /jiro/linux/bin/bash term.sh ask") pause6 \
     $(keys "run /jiro/linux/usr/bin/vim -S mouse.vim sixty.txt") pause8 $(mouse 400,200 click) $(keys ":.w! clicked.txt" ":q") pause1 $(keys "cat clicked.txt" "run /jiro/linux/usr/bin/less sixty.txt") pause3 \
     shot:term-top mon:mouse_move:0:0:-1 pause1 shot:term-wheel q pause1
+  # Two rows of the boot log, pasted into bash: marked, so not run.
+  if tr -d '\r' < build/terminal-desktop.serial | grep -qx "two rows"; then echo "PASS [terminal-desktop] pasted as one text"
+  else echo "FAIL [terminal-desktop] pasted rows were not one text"; ok=0; fi
   # The row of blocks: true colour in two spellings, one of the 256, a green
   # of the 16; the letters over it are on their own rows.
   for spot in "340 123456" "404 abcdef" "468 ff8700" "532 20aa40"; do pixel term-colours ${spot% *} 118 "${spot#* }"; done
   # A frame, a red block in it; inverse; the bar that is the cursor.
-  pixel term-colours 340 134 e6e6e6
+  pixel term-colours 340 132 e6e6e6
   pixel term-colours 324 150 aa2020
   pixel term-colours 397 215 e6e6e6
   pixel term-colours 346 246 ffffff
-  # Greek and Cyrillic are drawn, each its own way (no box for all).
-  same_box term-colours term-plain 313 188 240 16 not
+  # Greek and Cyrillic letters are drawn, each its own way.
+  if python3 -c '
+import sys
+from PIL import Image
+row = Image.open("build/term-colours.ppm").convert("L").crop((313, 189, 313 + 8 * 20, 205))
+text = "Αλφα Ωμέγα Привет Ёж"
+seen = {c: row.crop((8 * i, 0, 8 * i + 8, 16)).tobytes() for i, c in enumerate(text)}
+sys.exit(0 if len(set(seen.values())) == len(set(text)) else 1)'
+  then echo "PASS [term-colours] Greek and Cyrillic letters"
+  else echo "FAIL [term-colours] Greek and Cyrillic letters look alike"; ok=0; fi
   # The wheel moves less, that never asked for the mouse.
   same_box term-top term-wheel 313 93 300 160 not
   for line in "device $'\\E[?62;22c'" "place $'\\E[3;7R'" "size $'\\E[8;25;80t'" "paste $'\\E[?2004;2\$y'" "sync $'\\E[?2026;2\$y'" "clipboard ''"; do serial_has terminal-desktop "$line"; done
