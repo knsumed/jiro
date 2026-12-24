@@ -2185,6 +2185,8 @@ sed "s/PORT/$p_store/" tests/net/flat/test.flatpakrepo > build/store-root/arcane
 printf 'region 1\nlanguage french\nkeyboard us\ntimezone UTC\n' > build/store-root/arcane/system/region.txt
 echo paper > "build/store-root/arcane/home/my paper.pdf"
 echo words > build/store-root/arcane/home/plain.txt
+# A word of its .desktop file that names a file of the user stays a word.
+echo secret > "build/store-root/arcane/home/two words"
 jfs/target/release/mkjfs --free 40 build/store.img build/store-root >/dev/null
 python3 tests/net/flat/server.py "$p_store" build/store-chain.pem "$t/leaf.key" >/dev/null 2>&1 &
 store_server=$!
