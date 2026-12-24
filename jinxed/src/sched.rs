@@ -13,6 +13,8 @@
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
+use lang::{sayln, t, tr};
+
 use jinxed::fs::Path;
 use jinxed::jsh::Program;
 use jinxed::tasks::{Ended, Outcome, State, Table, WaitChild, WaitNow, Wake, JSH, MAX_TASKS};
@@ -642,15 +644,15 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());
         let _ = match outcome {
-            Outcome::Exited(0) => writeln!(out, "done"),
-            Outcome::Exited(code) => writeln!(out, "exited with code {}", code),
+            Outcome::Exited(0) => sayln!(out, "done"),
+            Outcome::Exited(code) => sayln!(out, "exited with code {}", code),
             Outcome::Crashed { name, rip, cr2 } if name == "page fault" => {
-                writeln!(out, "crashed: page fault at {:#x} (address {:#x})", rip, cr2)
+                sayln!(out, "crashed: page fault at {} (address {})", format_args!("{:#x}", rip), format_args!("{:#x}", cr2))
             }
-            Outcome::Crashed { name, rip, .. } => writeln!(out, "crashed: {} at {:#x}", name, rip),
-            Outcome::OutOfMemory => writeln!(out, "ran out of memory"),
-            Outcome::Stopped => writeln!(out, "stopped"),
-            Outcome::Killed(sig) => writeln!(out, "killed by signal {}", sig),
+            Outcome::Crashed { name, rip, .. } => sayln!(out, "crashed: {} at {}", tr(name), format_args!("{:#x}", rip)),
+            Outcome::OutOfMemory => sayln!(out, "ran out of memory"),
+            Outcome::Stopped => sayln!(out, "stopped"),
+            Outcome::Killed(sig) => sayln!(out, "killed by signal {}", sig),
         };
         return true;
     }
@@ -673,7 +675,7 @@ pub fn stop(id: u32) -> Result<(), StopError> {
     stop_below(slot);
     let t = *table().get(slot);
     if !finish(slot, Outcome::Stopped) && t.parent != current() {
-        let _ = writeln!(ProgramOut, "[{}] {} stopped", t.id, t.name());
+        let _ = sayln!(ProgramOut, "[{}] {} stopped", t.id, t.name());
     }
     Ok(())
 }
@@ -699,18 +701,20 @@ fn stop_below(slot: usize) {
 
 /// Lists the tasks: id, what it is doing, name.
 pub fn list(out: &mut impl Write) {
-    let _ = writeln!(out, "task  state     program");
+    let (task, state) = (t!("task"), t!("state   "));
+    let (a, b) = (task.chars().count(), state.chars().count());
+    let _ = writeln!(out, "{}  {}  {}", task, state, t!("program"));
     for (slot, t) in table().used() {
         let state = match t.state {
-            _ if slot == current() => "running",
-            State::Ready => "ready",
-            State::Blocked(w) if w.until.is_some() => "sleeping",
-            State::Blocked(w) if w.task.is_some() || w.child.is_some() => "waiting",
-            State::Blocked(_) => "blocked",
-            State::Ended(_) => "ended",
+            _ if slot == current() => t!("running"),
+            State::Ready => t!("ready"),
+            State::Blocked(w) if w.until.is_some() => t!("sleeping"),
+            State::Blocked(w) if w.task.is_some() || w.child.is_some() => t!("waiting"),
+            State::Blocked(_) => t!("blocked"),
+            State::Ended(_) => t!("ended"),
             State::Free => continue,
         };
-        let _ = writeln!(out, "{:>4}  {:<8}  {}", t.id, state, t.name());
+        let _ = writeln!(out, "{:>a$}  {:<b$}  {}", t.id, state, t.name());
     }
 }
 

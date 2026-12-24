@@ -184,7 +184,7 @@ pub const ROWS: &[Row] = &[
     ["nvidia gpu", "carte nvidia", "gráfica nvidia", "Nvidia-Grafik"],
     ["in use", "utilisé", "en uso", "in Gebrauch"],
     ["planned", "prévu", "previsto", "geplant"],
-    ["not found", "non trouvé", "no encontrado", "nicht gefunden"],
+    ["not found", "introuvable", "no encontrado", "nicht gefunden"],
     ["{} in use · {} planned", "{} utilisés · {} prévus", "{} en uso · {} previstos", "{} in Gebrauch · {} geplant"],
     ["drivers are built into jinxed", "les pilotes font partie de jinxed", "los controladores son parte de jinxed", "die Treiber sind in jinxed eingebaut"],
     // The account.

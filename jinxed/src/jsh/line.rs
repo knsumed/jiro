@@ -161,6 +161,14 @@ pub fn check(line: &str) -> Result<(), Wrong> {
 /// Starts a line that says something went wrong: `Watch` sends it to the
 /// screen, never into a pipe or a file, and remembers that it was said.
 pub const ERR: char = '\u{1}';
+
+/// `sayln!` of an error.
+#[macro_export]
+macro_rules! bad {
+    ($out:expr, $s:expr $(, $a:expr)* $(,)?) => {
+        $out.write_char($crate::jsh::ERR).and_then(|()| lang::sayln!($out, $s $(, $a)*))
+    };
+}
 /// Says, with nothing shown, that a command did not go well (`search`
 /// finding nothing).
 pub const QUIET: char = '\u{2}';

@@ -2,6 +2,8 @@
 
 use core::fmt::Write;
 
+use lang::{sayln, t};
+
 use jinxed::appearance::PICTURES;
 use jinxed::image::bmp;
 use jinxed::settings::draw::Buf;
@@ -21,8 +23,8 @@ pub fn take() {
         PICTURES, now.year, now.month, now.day, now.hour, now.minute, now.second
     );
     let _ = match save(path.as_str()) {
-        Ok(()) => writeln!(ProgramOut, "screenshot: {}", path.as_str()),
-        Err(why) => writeln!(ProgramOut, "screenshot: not saved: {}", why),
+        Ok(()) => sayln!(ProgramOut, "screenshot: {}", path.as_str()),
+        Err(why) => sayln!(ProgramOut, "screenshot: not saved: {}", why),
     };
 }
 
@@ -31,13 +33,13 @@ fn save(path: &str) -> Result<(), &'static str> {
     let back = fb::back();
     let (w, h) = (back.w as usize, back.h as usize);
     let n = bmp::size(w, h);
-    let file = Frames::take(n as u64).ok_or("not enough memory")?;
+    let file = Frames::take(n as u64).ok_or(t!("not enough memory"))?;
     let out = file.bytes(n);
     bmp::write(back.pixels(), w, out);
     // The user may have deleted it; if it is there, this does nothing.
     let _ = process::files().make_folder(PICTURES);
     process::files().create(path, out).map_err(|e| match e {
-        jfs::Error::DiskFull => "the disk is full",
-        _ => "the disk said no",
+        jfs::Error::DiskFull => t!("the disk is full"),
+        _ => t!("the disk said no"),
     })
 }

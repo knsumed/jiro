@@ -5,6 +5,8 @@
 
 use core::fmt::{self, Display, Write};
 
+use lang::{say, t, tr};
+
 use crate::account::{self, MAX_NAME};
 use crate::appearance::RED;
 use crate::gfx::Color;
@@ -179,7 +181,7 @@ fn body(out: &mut impl Paint, f: &Facts, colour: bool) -> fmt::Result {
                 _ => {
                     let key = KEYS[row - 2];
                     info.paint(Style::Key);
-                    info.write_str(key)?;
+                    info.write_str(tr(key))?;
                     info.paint(Style::Dim);
                     info.write_str(":")?;
                     info.paint(Style::Text);
@@ -225,17 +227,17 @@ fn value(out: &mut impl Write, key: &str, f: &Facts) -> fmt::Result {
         "init" => out.write_str("hajime"),
         "resolution" => match f.screen {
             Some((w, h)) => write!(out, "{}x{}", w, h),
-            None => out.write_str("text 80x25"),
+            None => say!(out, "text {}", "80x25"),
         },
-        "de" => out.write_str(if graphics { "arcane desktop" } else { "none" }),
-        "theme" if f.accent == RED => out.write_str("dark / red"),
-        "theme" => write!(out, "dark / #{:06x}", f.accent & 0xFF_FFFF),
+        "de" => out.write_str(if graphics { t!("arcane desktop") } else { t!("none") }),
+        "theme" if f.accent == RED => out.write_str(t!("dark / red")),
+        "theme" => say!(out, "dark / {}", format_args!("#{:06x}", f.accent & 0xFF_FFFF)),
         "font" => out.write_str(if graphics { "dejavu sans mono 13" } else { "vga 8x16" }),
-        "cpu" if f.cpu.is_empty() => out.write_str("unknown"),
+        "cpu" if f.cpu.is_empty() => out.write_str(t!("unknown")),
         "cpu" => out.write_str(f.cpu),
         "memory" => write!(out, "{} / {}", Size(f.memory_used), Size(f.memory_total)),
         "disk" => {
-            let place = if f.disk_in_memory { " in RAM" } else { "" };
+            let place = if f.disk_in_memory { t!(" in RAM") } else { "" };
             write!(out, "{} / {} (jfs{})", Size(f.disk_used), Size(f.disk_total), place)
         }
         _ => Ok(()),

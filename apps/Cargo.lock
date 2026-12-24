@@ -45,6 +45,7 @@ version = "0.1.0"
 dependencies = [
  "jfs",
  "jx",
+ "lang",
 ]
 
 [[package]]
@@ -61,6 +62,10 @@ dependencies = [
 
 [[package]]
 name = "jx"
+version = "0.1.0"
+
+[[package]]
+name = "lang"
 version = "0.1.0"
 
 [[package]]

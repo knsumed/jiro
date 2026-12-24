@@ -8,6 +8,8 @@
 use core::fmt::{self, Write};
 use core::ptr::addr_of_mut;
 
+use lang::{key, say, sayln, t, told, tr};
+
 use jinxed::fs::{self, Path};
 use jinxed::jsh::{self, RunError};
 use jinxed::services::{self, After, Name, ParseError, Service, Services, Status, StopNow, MAX_SERVICES};
@@ -55,18 +57,18 @@ pub enum StartError {
 impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            StartError::NoFile => write!(f, "no file in {}", fs::SERVICES_FOLDER),
-            StartError::TooBig => write!(f, "its file is longer than {} bytes", FILE_MAX),
-            StartError::NotText => f.write_str("its file is not text"),
-            StartError::Bad(e) => write!(f, "bad file: {}", e),
-            StartError::NoProgram(RunError::NotAProgram) => f.write_str("run: not a program"),
-            StartError::NoProgram(RunError::Fs(_)) => f.write_str("run: program not found"),
+            StartError::NoFile => say!(f, "no file in {}", fs::SERVICES_FOLDER),
+            StartError::TooBig => say!(f, "its file is longer than {} bytes", FILE_MAX),
+            StartError::NotText => f.write_str(t!("its file is not text")),
+            StartError::Bad(e) => say!(f, "bad file: {}", e),
+            StartError::NoProgram(RunError::NotAProgram) => f.write_str(t!("run: not a program")),
+            StartError::NoProgram(RunError::Fs(_)) => f.write_str(t!("run: program not found")),
             StartError::NoProgram(RunError::Linux(e)) => write!(f, "run: {}", e.message()),
-            StartError::ArgsTooLong => f.write_str("run: arguments too long"),
-            StartError::Spawn(SpawnError::TooMany) => f.write_str("too many programs running"),
-            StartError::Spawn(SpawnError::OutOfMemory) => f.write_str("not enough memory"),
-            StartError::Spawn(SpawnError::ReadError) => f.write_str("disk error"),
-            StartError::TooMany => f.write_str("too many services"),
+            StartError::ArgsTooLong => f.write_str(t!("run: arguments too long")),
+            StartError::Spawn(SpawnError::TooMany) => f.write_str(t!("too many programs running")),
+            StartError::Spawn(SpawnError::OutOfMemory) => f.write_str(t!("not enough memory")),
+            StartError::Spawn(SpawnError::ReadError) => f.write_str(t!("disk error")),
+            StartError::TooMany => f.write_str(t!("too many services")),
         }
     }
 }
@@ -115,7 +117,7 @@ fn start(name: Name, by_hand: bool) -> Result<u32, StartError> {
         return Err(StartError::TooMany);
     };
     lines()[i].1 = 0;
-    note(&name, format_args!("started as task {}", id));
+    note(&name, told!("started as task {}", id));
     Ok(id)
 }
 
@@ -126,11 +128,11 @@ pub fn boot(out: &mut impl Write, safe: bool) {
     match files.info(fs::LOGS_FOLDER) {
         Ok(i) if i.kind == jfs::Kind::Folder => {}
         Ok(_) => {
-            let _ = writeln!(out, "hajime: {} is not a folder: no logs", fs::LOGS_FOLDER);
+            let _ = sayln!(out, "hajime: {} is not a folder: no logs", fs::LOGS_FOLDER);
         }
         Err(_) => {
             if files.make_folder(fs::LOGS_FOLDER).is_err() {
-                let _ = writeln!(out, "hajime: can't make {}: no logs", fs::LOGS_FOLDER);
+                let _ = sayln!(out, "hajime: can't make {}: no logs", fs::LOGS_FOLDER);
             }
         }
     }
@@ -141,7 +143,7 @@ pub fn boot(out: &mut impl Write, safe: bool) {
         *slot = Name::from_file(file);
     }
     if safe {
-        let _ = writeln!(out, "hajime: safe mode: no service started at boot");
+        let _ = sayln!(out, "hajime: safe mode: no service started at boot");
         return;
     }
     let mut started = 0;
@@ -157,26 +159,26 @@ pub fn boot(out: &mut impl Write, safe: bool) {
         match start(*name, true) {
             Ok(id) => {
                 started += 1;
-                let _ = writeln!(out, "hajime: {} started at boot (task {})", name.as_str(), id);
+                let _ = sayln!(out, "hajime: {} started at boot (task {})", name.as_str(), id);
             }
             Err(e) => {
-                let _ = writeln!(out, "hajime: can't start {}: {}", name.as_str(), e);
+                let _ = sayln!(out, "hajime: can't start {}: {}", name.as_str(), e);
                 services().failed_to_start(*name);
-                note(name, format_args!("can't start: {}", e));
+                note(name, told!("can't start: {}", e));
             }
         }
     }
     if started == 0 {
-        let _ = writeln!(out, "hajime: no service started at boot");
+        let _ = sayln!(out, "hajime: no service started at boot");
     }
 }
 
 /// `start <name>`
 pub fn start_command(name: Name, out: &mut impl Write) {
     let _ = match services().status(&name) {
-        Status::Running(id) => writeln!(out, "start: {} is already running (task {})", name.as_str(), id),
+        Status::Running(id) => sayln!(out, "start: {} is already running (task {})", name.as_str(), id),
         _ => match start(name, true) {
-            Ok(id) => writeln!(out, "{} started (task {})", name.as_str(), id),
+            Ok(id) => sayln!(out, "{} started (task {})", name.as_str(), id),
             Err(e) => writeln!(out, "start: {}: {}", name.as_str(), e),
         },
     };
@@ -187,13 +189,13 @@ pub fn stop_command(name: Name, out: &mut impl Write) {
     let _ = match services().stop(&name) {
         StopNow::Task(id) => {
             let _ = sched::stop(id);
-            writeln!(out, "{} stopped", name.as_str())
+            sayln!(out, "{} stopped", name.as_str())
         }
         StopNow::Done => {
-            note(&name, format_args!("stopped"));
-            writeln!(out, "{} stopped", name.as_str())
+            note(&name, t!("stopped"));
+            sayln!(out, "{} stopped", name.as_str())
         }
-        StopNow::NotRunning => writeln!(out, "stop: {} is not running", name.as_str()),
+        StopNow::NotRunning => sayln!(out, "stop: {} is not running", name.as_str()),
     };
 }
 
@@ -206,23 +208,23 @@ pub fn list(out: &mut impl Write) {
         *slot = Name::from_file(file);
     }
     if found.iter().all(Option::is_none) {
-        let _ = writeln!(out, "no services: add one in {}", fs::SERVICES_FOLDER);
+        let _ = sayln!(out, "no services: add one in {}", fs::SERVICES_FOLDER);
         return;
     }
-    let _ = writeln!(out, "service          state");
+    let _ = sayln!(out, "service          state");
     for name in found.iter().flatten() {
         let file = read(name);
         let _ = write!(out, "{:<15}  ", name.as_str());
         let _ = match (services().status(name), &file) {
             (Status::Stopped, Err(e)) => write!(out, "{}", e),
-            (Status::Stopped, Ok(_)) => write!(out, "stopped"),
-            (Status::Running(id), _) => write!(out, "running (task {})", id),
+            (Status::Stopped, Ok(_)) => say!(out, "stopped"),
+            (Status::Running(id), _) => say!(out, "running (task {})", id),
             (Status::Ended(o), _) => write!(out, "{}", Ended(o)),
-            (Status::Restarting(_), _) => write!(out, "restarting"),
-            (Status::Failed, _) => write!(out, "failed (see {}/{}.txt)", fs::LOGS_FOLDER, name.as_str()),
+            (Status::Restarting(_), _) => say!(out, "restarting"),
+            (Status::Failed, _) => say!(out, "failed (see {}/{}.txt)", fs::LOGS_FOLDER, name.as_str()),
         };
         let _ = match file {
-            Ok(s) if s.boot => writeln!(out, ", at boot"),
+            Ok(s) if s.boot => sayln!(out, ", at boot"),
             _ => writeln!(out),
         };
     }
@@ -240,13 +242,13 @@ pub fn rows(out: &mut [jinxed::settings::Service]) -> usize {
         }
         let file = read(&name);
         let (running, state) = match services().status(&name) {
-            Status::Running(_) => (true, "running"),
-            Status::Stopped if file.is_err() => (false, "broken file"),
-            Status::Stopped => (false, "stopped"),
-            Status::Ended(Outcome::Exited(0)) => (false, "done"),
-            Status::Ended(_) => (false, "ended"),
-            Status::Restarting(_) => (true, "restarting"),
-            Status::Failed => (false, "failed"),
+            Status::Running(_) => (true, key!("running")),
+            Status::Stopped if file.is_err() => (false, key!("broken file")),
+            Status::Stopped => (false, key!("stopped")),
+            Status::Ended(Outcome::Exited(0)) => (false, key!("done")),
+            Status::Ended(_) => (false, key!("ended")),
+            Status::Restarting(_) => (true, key!("restarting")),
+            Status::Failed => (false, key!("failed")),
         };
         out[k] = jinxed::settings::Service {
             name: jinxed::settings::Name::new(name.as_str()),
@@ -265,15 +267,15 @@ struct Ended(Outcome);
 impl fmt::Display for Ended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            Outcome::Exited(0) => f.write_str("done"),
-            Outcome::Exited(code) => write!(f, "exited with code {}", code),
+            Outcome::Exited(0) => f.write_str(t!("done")),
+            Outcome::Exited(code) => say!(f, "exited with code {}", code),
             Outcome::Crashed { name, rip, cr2 } if name == "page fault" => {
-                write!(f, "crashed: page fault at {:#x} (address {:#x})", rip, cr2)
+                say!(f, "crashed: page fault at {} (address {})", format_args!("{:#x}", rip), format_args!("{:#x}", cr2))
             }
-            Outcome::Crashed { name, rip, .. } => write!(f, "crashed: {} at {:#x}", name, rip),
-            Outcome::OutOfMemory => f.write_str("ran out of memory"),
-            Outcome::Stopped => f.write_str("stopped"),
-            Outcome::Killed(sig) => write!(f, "killed by signal {}", sig),
+            Outcome::Crashed { name, rip, .. } => say!(f, "crashed: {} at {}", tr(name), format_args!("{:#x}", rip)),
+            Outcome::OutOfMemory => f.write_str(t!("ran out of memory")),
+            Outcome::Stopped => f.write_str(t!("stopped")),
+            Outcome::Killed(sig) => say!(f, "killed by signal {}", sig),
         }
     }
 }
@@ -288,10 +290,10 @@ pub fn ended(id: u32, outcome: Outcome) -> bool {
     note(&name, format_args!("{}", Ended(outcome)));
     match after {
         After::Restart => {
-            note(&name, format_args!("restarting in {} s", services::RESTART_DELAY_MS / 1000));
+            note(&name, told!("restarting in {} s", services::RESTART_DELAY_MS / 1000));
             sched::wake_jsh();
         }
-        After::GiveUp => note(&name, format_args!("crashed {} times in a row: not restarted", services::MAX_CRASHES)),
+        After::GiveUp => note(&name, told!("crashed {} times in a row: not restarted", services::MAX_CRASHES)),
         After::Stay => {}
     }
     true
@@ -311,7 +313,7 @@ pub fn poll() {
         let Some(name) = services().name(i) else { continue };
         if let Err(e) = start(name, false) {
             services().failed(i);
-            note(&name, format_args!("can't restart: {}", e));
+            note(&name, told!("can't restart: {}", e));
         }
     }
 }
@@ -359,7 +361,7 @@ fn flush(i: usize, name: &Name) {
 }
 
 /// A line from jinxed in a service's log: `[12 s] started as task 3`.
-fn note(name: &Name, what: fmt::Arguments<'_>) {
+fn note(name: &Name, what: impl fmt::Display) {
     if let Some(i) = (0..MAX_SERVICES).find(|&i| services().name(i) == Some(*name)) {
         flush(i, name);
     }

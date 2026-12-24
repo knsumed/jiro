@@ -30,6 +30,8 @@ use jinxed::memory::PAGE;
 use jinxed::mouse::Decoder;
 use jinxed::screen::{Cells, Screen, HEIGHT, MAX_COLS, MAX_ROWS, WIDTH};
 
+use lang::key;
+
 use crate::arch::{irq, ps2mouse};
 use crate::block::Blk;
 use crate::disk::{self, Drive};
@@ -549,9 +551,10 @@ fn cell_rect(row: usize, col: usize, n: usize) -> Rect {
 fn render(ui: &mut Ui, r: Rect) {
     let mut back = fb::back();
     back.set_clip(r);
+    let date = lang::date(ui.date);
     let status = Status {
         time: core::str::from_utf8(&ui.time).unwrap_or("--:--"),
-        date: core::str::from_utf8(&ui.date).unwrap_or(""),
+        date: core::str::from_utf8(&date).unwrap_or(""),
         volume: ui.volume,
     };
     if ui.text {
@@ -1271,7 +1274,7 @@ fn gate_click(ui: &mut Ui, x: i32, y: i32) {
                 Some(Click::Restart) => restart(),
                 Some(Click::ShutDown) => {
                     shut_down();
-                    l.say("this machine cannot turn itself off");
+                    l.say(key!("this machine cannot turn itself off"));
                     ui.desktop.damage(login::area());
                 }
                 None => {}
@@ -1304,7 +1307,7 @@ fn installer_action(ui: &mut Ui, a: installer::Action) {
         installer::Action::Region => {
             if let Some(Gate::Installer(i, _)) = &ui.gate {
                 let r = i.region();
-                jinxed::region::apply(&r);
+                apply_region(ui, &r);
                 use core::fmt::Write as _;
                 let mut log = crate::serial::Serial;
                 let _ = writeln!(log, "region: {} {}", jinxed::keymap::name(r.keyboard), r.zone_name());
@@ -1314,14 +1317,27 @@ fn installer_action(ui: &mut Ui, a: installer::Action) {
     ui.desktop.damage(installer::area());
 }
 
+/// Applies `r`; another language is seen at once, everywhere.
+fn apply_region(ui: &mut Ui, r: &jinxed::region::Region) {
+    let before = lang::current();
+    jinxed::region::apply(r);
+    if lang::current() == before {
+        return;
+    }
+    ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
+    for app in ui.apps.iter_mut().flatten().filter(|a| !a.wl) {
+        app.events.push_sure(event::WORDS << 32);
+    }
+}
+
 fn refused(r: Refused) -> &'static str {
     match r {
-        Refused::TooSmall => "the disk is too small",
-        Refused::NoBootFiles => "the boot files are missing",
-        Refused::BootFilesTooBig => "the boot files are too big",
-        Refused::NoArcane => "the arcane on the disk is damaged",
-        Refused::OldJfs => "this arcane's file system is too old to update",
-        Refused::NoRoom => "the disk is too full: free some room in arcane first",
+        Refused::TooSmall => key!("the disk is too small"),
+        Refused::NoBootFiles => key!("the boot files are missing"),
+        Refused::BootFilesTooBig => key!("the boot files are too big"),
+        Refused::NoArcane => key!("the arcane on the disk is damaged"),
+        Refused::OldJfs => key!("this arcane's file system is too old to update"),
+        Refused::NoRoom => key!("the disk is too full: free some room in arcane first"),
     }
 }
 
@@ -1346,7 +1362,7 @@ fn install_step(ui: &mut Ui) {
             if !updates && disk::files().write(jinxed::region::PATH, &out[..n]).is_err() {
                 i.clear_passwords();
                 log_failure("the keyboard layout was not saved");
-                i.fail("the keyboard layout was not saved");
+                i.fail(key!("the keyboard layout was not saved"));
                 return;
             }
             let made = if updates {
@@ -1379,10 +1395,10 @@ fn install_step(ui: &mut Ui) {
                         }
                         .map_err(refused)
                     }
-                    None => Err("no memory for the new disk"),
+                    None => Err(key!("no memory for the new disk")),
                 },
-                (Err(_), _) => Err("the account is not valid"),
-                (Ok(_), None) => Err("no disk"),
+                (Err(_), _) => Err(key!("the account is not valid")),
+                (Ok(_), None) => Err(key!("no disk")),
             };
             match started {
                 Ok(job) => *run = Run::Going(job, sched::now_ms()),

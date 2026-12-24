@@ -11,6 +11,7 @@
 //! | 6    | release | `x << 16 \| y`: the left button went up           |
 //! | 7    | move    | `x << 16 \| y`: the pointer moved, no button down |
 //! | 8    | size    | `w << 16 \| h`: `resize` the window to that       |
+//! | 32   | words   | 0: the language changed (jrt reads the new one)   |
 //!
 //! x and y are in the window's content, 16 bits each; for release they
 //! can be outside it, so they are two's complement i16 (click, drag and
@@ -29,6 +30,7 @@ pub const WHEEL: u64 = 5;
 pub const RELEASE: u64 = 6;
 pub const MOVE: u64 = 7;
 pub const SIZE: u64 = 8;
+pub const WORDS: u64 = 32;
 
 /// The codes keys have for programs: characters as themselves, then
 /// Backspace 8, Tab 9, Enter 10, Escape 27, Delete 127, Ctrl and a letter

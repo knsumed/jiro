@@ -199,11 +199,28 @@ pub trait Say: Write {
 
 impl<W: Write + ?Sized> Say for W {}
 
+/// What `told!` makes: a text and what goes in it, to show later.
+pub struct Told<'a>(pub &'static str, pub &'a [&'a dyn Display]);
+
+impl Display for Told<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.say(self.0, self.1)
+    }
+}
+
+/// Like `format_args!`, in the language in use.
+#[macro_export]
+macro_rules! told {
+    ($s:expr $(, $a:expr)* $(,)?) => {
+        $crate::Told($crate::t!($s), &[$(&$a),*])
+    };
+}
+
 #[macro_export]
 macro_rules! t {
     ($s:expr) => {{
-        const ROW: &$crate::Row = $crate::find($s);
-        $crate::pick(ROW)
+        const ROW: $crate::Row = *$crate::find($s);
+        $crate::pick(&ROW)
     }};
 }
 

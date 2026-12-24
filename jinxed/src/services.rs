@@ -105,10 +105,10 @@ pub struct ParseError {
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.kind {
-            ParseKind::NoRun => f.write_str("no run line"),
-            ParseKind::Unknown => write!(f, "line {}: not run, start at boot or restart on crash", self.line),
-            ParseKind::TwoRuns => write!(f, "line {}: a second run line", self.line),
-            ParseKind::TooLong => write!(f, "line {}: too long", self.line),
+            ParseKind::NoRun => f.write_str(lang::t!("no run line")),
+            ParseKind::Unknown => lang::say!(f, "line {}: not run, start at boot or restart on crash", self.line),
+            ParseKind::TwoRuns => lang::say!(f, "line {}: a second run line", self.line),
+            ParseKind::TooLong => lang::say!(f, "line {}: too long", self.line),
         }
     }
 }

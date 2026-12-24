@@ -4,6 +4,9 @@
 use core::fmt::Write;
 
 use jfs::{Disk, Error, Kind, Volume};
+use lang::t;
+
+use crate::bad;
 
 use super::line::QUIET;
 use super::text::{self, Bad, Search, Sort, Sorter, Src};
@@ -115,13 +118,13 @@ impl Shell {
         }
         let g = match given(cmd, windows, argv) {
             Ok(g) => g,
-            Err(bad) => return writeln!(out, "\u{1}{}: what is {}?", typed, bad),
+            Err(bad) => return bad!(out, "{}: what is {}?", typed, bad),
         };
         if cmd == "search" && g.text.is_none() {
-            return writeln!(out, "\u{1}usage: {} <text> [file...]", typed);
+            return bad!(out, "usage: {} <text> [file...]", typed);
         }
         if g.n == 0 && input.is_none() {
-            return writeln!(out, "\u{1}usage: {} [file...] (or after |)", typed);
+            return bad!(out, "usage: {} [file...] (or after |)", typed);
         }
         let mut sorter = Sorter::new(sort_room.0, sort_room.1);
         let mut found = 0usize;
@@ -181,16 +184,16 @@ impl Shell {
                 Err(Bad::Fs(e)) => fail(out, typed, e, what)?,
                 // The end of the line says so.
                 Err(Bad::Stopped) => return Ok(()),
-                Err(Bad::Program) => writeln!(out, "\u{1}{}: {} is a program", typed, what)?,
-                Err(Bad::NotText) => writeln!(out, "\u{1}{}: {} is not text", typed, what)?,
+                Err(Bad::Program) => bad!(out, "{}: {} is a program", typed, what)?,
+                Err(Bad::NotText) => bad!(out, "{}: {} is not text", typed, what)?,
                 Err(Bad::TooBig) => {
-                    return writeln!(out, "\u{1}{}: more than {} KiB or {} lines", typed, super::PIPE / 1024, super::SORT_LINES)
+                    return bad!(out, "{}: more than {} KiB or {} lines", typed, super::PIPE / 1024, super::SORT_LINES)
                 }
             }
         }
         match cmd {
             "search" if found == 0 => out.write_char(QUIET),
-            "count" if many => counts(&g, totals, Some("total"), out),
+            "count" if many => counts(&g, totals, Some(t!("total")), out),
             "sort" => {
                 let o = Sort { reverse: g.has('r'), numbers: g.has('n'), unique: g.has('u'), fold: g.has('f') };
                 sorter.out(o, out);
@@ -215,7 +218,7 @@ impl Shell {
                 ("-name" | "-iname", Some(v)) => pattern = Some((v, t == "-iname")),
                 ("-type", Some("f")) => kind = Some(false),
                 ("-type", Some("d")) => kind = Some(true),
-                _ if t.starts_with('-') && !argv[i].quoted => return writeln!(out, "\u{1}{}: what is {}?", typed, t),
+                _ if t.starts_with('-') && !argv[i].quoted => return bad!(out, "{}: what is {}?", typed, t),
                 _ => {
                     if n < MAX_ARGV {
                         tops[n] = t;

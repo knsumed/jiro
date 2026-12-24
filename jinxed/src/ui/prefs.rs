@@ -16,6 +16,7 @@ use jinxed::image;
 use jinxed::keyboard::Key;
 use jinxed::memory::PAGE;
 use jinxed::settings::password::Ask;
+use lang::key;
 use jinxed::settings::{self, Driver, Effect, Facts, Name, Section, Service, Settings, View, MAX_PICTURES, MAX_SERVICES};
 
 use super::{act, Ui};
@@ -214,7 +215,7 @@ pub fn key(ui: &mut Ui, k: Key) -> bool {
         }
         Ask::Change => {
             let changed = change_password(p.typed());
-            p.done(if changed { "changed" } else { "not changed: the disk said no" });
+            p.done(if changed { key!("changed") } else { key!("not changed: the disk said no") });
             let _ = writeln!(crate::serial::Serial, "settings: password {}", if changed { "changed" } else { "not changed" });
         }
     }
@@ -354,7 +355,7 @@ fn apply(ui: &mut Ui, e: Effect) {
             let path = core::str::from_utf8(&path[..n]).unwrap_or("");
             let mut look = ui.prefs.look;
             if !look.set_picture(path) {
-                ui.prefs.note = Some("that name is too long for a wallpaper");
+                ui.prefs.note = Some(key!("that name is too long for a wallpaper"));
             } else {
                 match load_picture(ui, path) {
                     Ok(()) => set_look(ui, look),
@@ -384,11 +385,11 @@ fn apply(ui: &mut Ui, e: Effect) {
         }
         Effect::TestSound => test_sound(),
         Effect::Region(r) => {
-            jinxed::region::apply(&r);
+            super::apply_region(ui, &r);
             let mut out = [0u8; jinxed::region::FILE_MAX];
             let n = r.write(&mut out);
             if disk::files().write(jinxed::region::PATH, &out[..n]).is_err() {
-                ui.prefs.note = Some("not saved: the disk said no");
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
             let mut log = crate::serial::Serial;
             let _ = writeln!(log, "settings: region {} {}", jinxed::keymap::name(r.keyboard), r.zone_name());
@@ -396,7 +397,7 @@ fn apply(ui: &mut Ui, e: Effect) {
         }
         Effect::Clock(on) => {
             if !crate::netdev::set_clock(on) {
-                ui.prefs.note = Some("not saved: the disk said no");
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
             let mut log = crate::serial::Serial;
             let _ = writeln!(log, "settings: clock from the network {}", if on { "on" } else { "off" });
@@ -460,7 +461,7 @@ fn set_look(ui: &mut Ui, look: Look) {
     let mut out = [0u8; appearance::FILE_MAX];
     let n = look.write(&mut out);
     if disk::files().write(appearance::PATH, &out[..n]).is_err() {
-        ui.prefs.note = Some("not saved: the disk said no");
+        ui.prefs.note = Some(key!("not saved: the disk said no"));
     }
     let mut log = crate::serial::Serial;
     let _ = writeln!(log, "settings: accent {:06x}, wallpaper {}", look.accent, match look.wall {
@@ -505,11 +506,11 @@ impl Drop for Frames {
 /// Reads, decodes and scales the picture at `path` to the screen.
 fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
     let files = disk::files();
-    let size = files.info(path).map_err(|_| "no such picture")?.size;
+    let size = files.info(path).map_err(|_| key!("no such picture"))?.size;
     if size == 0 || size > PICTURE_FILE_MAX {
-        return Err("the picture file is too big (24 MiB at most)");
+        return Err(key!("the picture file is too big (24 MiB at most)"));
     }
-    let no_room = "not enough memory for the picture";
+    let no_room = key!("not enough memory for the picture");
     // The screen-sized copy, kept while it is the wallpaper: taken first, as
     // it stays, so what is given back below is the last taken.
     let (sw, sh) = (jinxed::desktop::w() as u32, jinxed::desktop::h() as u32);
@@ -529,7 +530,7 @@ fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
     // Dropped in reverse order: full, scratch, file.
     let file = Frames::take(size as u64).ok_or(no_room)?;
     let bytes = file.bytes(size as usize);
-    let got = files.read(path, 0, bytes).map_err(|_| "the picture could not be read")?;
+    let got = files.read(path, 0, bytes).map_err(|_| key!("the picture could not be read"))?;
     let bytes = &bytes[..got];
     let info = image::info(bytes).map_err(|e| e.message())?;
     let free = process::frames().free_count() * PAGE;

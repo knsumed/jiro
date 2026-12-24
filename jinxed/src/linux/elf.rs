@@ -44,11 +44,11 @@ pub enum ElfError {
 impl ElfError {
     pub fn message(&self) -> &'static str {
         match self {
-            ElfError::NotElf => "not a Linux program",
-            ElfError::NotX86_64 => "this Linux program is not for x86_64 or i386",
-            ElfError::FixedAddress => "this program wants a fixed address (build it with -static-pie)",
-            ElfError::Dynamic => "the loader this program needs is not on arcane",
-            ElfError::Bad => "this Linux program is damaged",
+            ElfError::NotElf => lang::t!("not a Linux program"),
+            ElfError::NotX86_64 => lang::t!("this Linux program is not for x86_64 or i386"),
+            ElfError::FixedAddress => lang::t!("this program wants a fixed address (build it with -static-pie)"),
+            ElfError::Dynamic => lang::t!("the loader this program needs is not on arcane"),
+            ElfError::Bad => lang::t!("this Linux program is damaged"),
         }
     }
 }

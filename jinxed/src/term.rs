@@ -5,9 +5,12 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
+use lang::{say, sayln, t, tr};
+
 use jinxed::fs::{self, Path, Pause};
 use jinxed::jfetch::{self, Facts, Local, Paint, Style};
-use jinxed::jsh::{Effect, Pipes, Program, Shell, ERR, PIPE};
+use jinxed::bad;
+use jinxed::jsh::{Effect, Pipes, Program, Shell, PIPE};
 use jinxed::jyu::complete::Completion;
 use jinxed::jyu::history::{History, MAX_LINE};
 use jinxed::jyu::line::{Action, LineEditor};
@@ -160,11 +163,11 @@ impl Jyu {
         let screen = console::screen();
         let line = match name {
             Some(n) => {
-                let _ = write!(screen, "arcane login: {}\npassword: ", n);
+                let _ = say!(screen, "arcane login: {}\npassword: ", n);
                 n
             }
             None => {
-                screen.write_str("arcane login: the account file is damaged - no one can log in\n");
+                screen.write_str(t!("arcane login: the account file is damaged - no one can log in\n"));
                 "(damaged)"
             }
         };
@@ -189,7 +192,7 @@ impl Jyu {
             self.prompt();
         } else {
             login.wrong(sched::now_ms());
-            screen.write_str("\nwrong password - try again\npassword: ");
+            screen.write_str(t!("\nwrong password - try again\npassword: "));
             serial::write_str("login: wrong password\n");
         }
     }
@@ -376,8 +379,8 @@ impl Fg {
                 if let Some(v) = v {
                     sound::set_volume(v);
                 }
-                let card = if sound::name().is_some() { "" } else { " (no sound card)" };
-                let _ = writeln!(out, "volume: {}%{}", sound::volume(), card);
+                let card = if sound::name().is_some() { "" } else { t!(" (no sound card)") };
+                let _ = sayln!(out, "volume: {}%{}", sound::volume(), card);
             }
             Effect::Net => return net_out(out),
             Effect::Clock { date, time } => {
@@ -397,8 +400,8 @@ impl Fg {
             Effect::Stop(id) => {
                 let _ = match sched::stop(id) {
                     Ok(()) => return true,
-                    Err(StopError::NoSuchTask) => writeln!(out, "{}stop: no task {}", ERR, id),
-                    Err(StopError::Jsh) => writeln!(out, "{}stop: jsh can't be stopped", ERR),
+                    Err(StopError::NoSuchTask) => bad!(out, "stop: no task {}", id),
+                    Err(StopError::Jsh) => bad!(out, "stop: jsh can't be stopped"),
                 };
                 return false;
             }
@@ -416,7 +419,7 @@ impl Fg {
         let given = match input.map(crate::lx::files::text).transpose() {
             Ok(given) => given,
             Err(_) => {
-                let _ = writeln!(Out, "{}: not enough memory", cmd);
+                let _ = sayln!(Out, "{}: not enough memory", cmd);
                 return false;
             }
         };
@@ -425,9 +428,9 @@ impl Fg {
             crate::lx::files::set_input(*id, given);
         }
         let _ = match spawned {
-            Err(SpawnError::TooMany) => writeln!(Out, "{}: too many programs running", cmd),
-            Err(SpawnError::OutOfMemory) => writeln!(Out, "{}: not enough memory", cmd),
-            Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),
+            Err(SpawnError::TooMany) => sayln!(Out, "{}: too many programs running", cmd),
+            Err(SpawnError::OutOfMemory) => sayln!(Out, "{}: not enough memory", cmd),
+            Err(SpawnError::ReadError) => sayln!(Out, "{}: disk error", cmd),
             Ok(id) if background => {
                 ui::started(id, program.path.as_str());
                 return writeln!(Out, "[{}] {}", id, program.name()).is_ok();
@@ -444,7 +447,7 @@ impl Fg {
                 if let Some(into) = into {
                     let _ = into.write_str(core::str::from_utf8(&self.kept[..len]).unwrap_or(""));
                     if over {
-                        let _ = writeln!(Out, "run: more than {} KiB shown; the rest was left out", PIPE / 1024);
+                        let _ = sayln!(Out, "run: more than {} KiB shown; the rest was left out", PIPE / 1024);
                     }
                 }
                 crate::lx::tty::take_unread(|k| {
@@ -505,14 +508,14 @@ impl Fg {
         }
         let _ = match outcome {
             Outcome::Exited(0) => Ok(()),
-            Outcome::Exited(code) => writeln!(out, "program exited with code {}", code),
+            Outcome::Exited(code) => sayln!(out, "program exited with code {}", code),
             Outcome::Crashed { name, rip, cr2 } if name == "page fault" => {
-                writeln!(out, "program crashed: page fault at {:#x} (address {:#x})", rip, cr2)
+                sayln!(out, "program crashed: page fault at {} (address {})", format_args!("{:#x}", rip), format_args!("{:#x}", cr2))
             }
-            Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
-            Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
-            Outcome::Stopped => writeln!(out, "program stopped"),
-            Outcome::Killed(sig) => writeln!(out, "program killed by signal {}", sig),
+            Outcome::Crashed { name, rip, .. } => sayln!(out, "program crashed: {} at {}", tr(name), format_args!("{:#x}", rip)),
+            Outcome::OutOfMemory => sayln!(out, "{}: not enough memory", "run"),
+            Outcome::Stopped => sayln!(out, "program stopped"),
+            Outcome::Killed(sig) => sayln!(out, "program killed by signal {}", sig),
         };
         outcome == Outcome::Exited(0)
     }
@@ -584,11 +587,11 @@ impl Paint for Painted<'_> {
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = writeln!(out, "{}network: no card (jinxed knows Intel's e1000, e1000e and igb, Realtek's rtl8169 and rtl8168, virtio-net, and phones and adapters on USB)", ERR);
+        let _ = bad!(out, "network: no card (jinxed knows Intel's e1000, e1000e and igb, Realtek's rtl8169 and rtl8168, virtio-net, and phones and adapters on USB)");
         return false;
     }
     let _ = match netdev::config() {
-        Some(c) => writeln!(
+        Some(c) => sayln!(
             out,
             "network: {}\naddress: {}\nmask:    {}\ngateway: {}\ndns:     {}",
             netdev::driver(),
@@ -597,7 +600,7 @@ fn net_out(out: &mut dyn Write) -> bool {
             IpText(c.gateway),
             IpText(c.dns)
         ),
-        None => writeln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
+        None => sayln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
     };
     true
 }
