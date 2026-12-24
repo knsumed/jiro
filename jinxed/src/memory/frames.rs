@@ -70,6 +70,15 @@ impl High {
         None
     }
 
+    /// `size` bytes in a row, from the end of a range.
+    fn alloc_run(&mut self, size: u64) -> Option<u64> {
+        let (cur, next) = (self.cur, self.next);
+        let from = |i: usize, start: u64| if i == cur { next } else { start };
+        let i = (cur..self.count).find(|&i| self.ranges[i].1 - from(i, self.ranges[i].0) >= size)?;
+        self.ranges[i].1 -= size;
+        Some(self.ranges[i].1)
+    }
+
     fn free(&mut self, frame: u64) {
         link::set(frame + self.offset, self.freed);
         self.freed = frame;
@@ -305,6 +314,13 @@ impl FrameAllocator {
         self.alloc()
     }
 
+    /// `n` frames in a row that only jinxed's own code reaches (no device):
+    /// from high memory if it has them. Reach them with `user_offset`.
+    pub fn alloc_big(&mut self, n: u64) -> Option<u64> {
+        let high = n.checked_mul(PAGE).and_then(|size| self.high.as_mut()?.alloc_run(size));
+        high.or_else(|| self.alloc_contiguous(n))
+    }
+
     /// What to add to a frame from `alloc_user` to reach it (0: identity).
     pub fn user_offset(&self, frame: u64) -> u64 {
         match &self.high {
@@ -468,6 +484,22 @@ mod tests {
         assert_eq!(fa.free_count(), 2);
         assert_eq!(fa.alloc_user(), Some(a));
         assert_eq!((fa.user_offset(0), fa.user_offset(MIB)), (0xFFFF_8000_0000_0000, 0), "below too");
+    }
+
+    #[test]
+    fn a_big_run_leaves_low_memory() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 4 * PAGE, USABLE)], 0, u64::MAX);
+        let regions = [r(0x1_0000_0000, 2 * PAGE, USABLE), r(0x1_1000_0000, 4 * PAGE, USABLE)];
+        fa.set_high(FrameAllocator::new(&regions, 0, u64::MAX), 0xFFFF_8000_0000_0000, (MIB, 0x8000_0000));
+        assert_eq!(fa.alloc_user(), Some(0x1_0000_0000));
+        assert_eq!(fa.alloc_big(3), Some(0x1_1000_1000), "from the end of the first with room");
+        assert_eq!(fa.high_counts().0, 2);
+        assert_eq!(fa.alloc_big(2), Some(MIB), "then low memory");
+        assert_eq!(fa.alloc_big(3), None);
+        assert_eq!(fa.alloc_big(u64::MAX), None);
+        assert_eq!(fa.alloc_user(), Some(0x1_0000_1000));
+        assert_eq!(fa.alloc_user(), Some(0x1_1000_0000));
+        assert_eq!(fa.alloc_user(), Some(MIB + 2 * PAGE), "nothing twice");
     }
 
     #[test]

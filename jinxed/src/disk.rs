@@ -318,7 +318,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 }
 
 /// Where the files' table lives, and its table sectors: frames taken at
-/// mount, for the disk's size, not jinxed's image (8 MiB of zeroed data at most).
+/// mount, for the disk's size (tens of MiB for a large one).
 static mut TABLE: Option<(u64, u32)> = None;
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
@@ -330,8 +330,8 @@ fn table(frames: &mut FrameAllocator, sectors: u32) -> Option<&'static mut Table
     if let Some((at, n)) = taken.take() {
         frames.free_contiguous(at, pages(n));
     }
-    let t = new_table(frames, sectors)?;
-    *taken = Some((core::ptr::from_mut(t) as u64, sectors));
+    let (at, t) = new_table(frames, sectors)?;
+    *taken = Some((at, sectors));
     Some(t)
 }
 
@@ -339,12 +339,16 @@ fn pages(table: u32) -> u64 {
     (Table::bytes(table) as u64).div_ceil(PAGE)
 }
 
-fn new_table(frames: &mut FrameAllocator, sectors: u32) -> Option<&'static mut Table> {
-    let at = frames.alloc_contiguous(pages(sectors))? as *mut u8;
-    // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
+/// A new table, and its first frame.
+fn new_table(frames: &mut FrameAllocator, sectors: u32) -> Option<(u64, &'static mut Table)> {
+    // No disk reads into it by itself, so it may be high: jinxed's other
+    // memory must stay low.
+    let frame = frames.alloc_big(pages(sectors))?;
+    let at = (frame + frames.user_offset(frame)) as *mut u8;
+    // SAFETY: fresh, mapped, page-aligned frames, used only here.
     unsafe {
         core::ptr::write_bytes(at, 0, (pages(sectors) * PAGE) as usize);
-        Some(Table::init(at, sectors))
+        Some((frame, Table::init(at, sectors)))
     }
 }
 
@@ -501,7 +505,7 @@ pub fn target_table(sectors: u32) -> Option<&'static mut Table> {
     let t = loop {
         match new_table(crate::process::frames(), n) {
             None if n > 4096 => n = (n / 2).max(4096),
-            t => break t?,
+            t => break t?.1,
         }
     };
     TARGET_TAKEN.store(true, Relaxed);
