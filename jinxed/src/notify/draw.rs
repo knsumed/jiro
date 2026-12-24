@@ -38,9 +38,15 @@ fn cols(w: i32) -> usize {
 
 fn toast_h(n: &Note) -> i32 {
     let lines = wrap(n.text.as_str(), cols(TOAST_W)).take(TOAST_LINES).count() as i32;
-    let title = if n.title.is_empty() { 0 } else { CELL_H + 2 };
-    let buttons = if n.buttons().next().is_some() { BUTTON_H + 8 } else { 0 };
-    8 + CELL_H + 4 + title + lines * CELL_H + buttons + 10
+    8 + CELL_H + 4 + title_h(n) + lines * CELL_H + buttons_h(n) + 10
+}
+
+fn title_h(n: &Note) -> i32 {
+    if n.title.is_empty() { 0 } else { CELL_H + 2 }
+}
+
+fn buttons_h(n: &Note) -> i32 {
+    if n.buttons().next().is_some() { BUTTON_H + 8 } else { 0 }
 }
 
 /// The toasts and where each is: from the corner of the desktop by the
@@ -79,9 +85,14 @@ pub fn toast_at(notes: &Notes, d: &Desktop, x: i32, y: i32) -> Option<Hit> {
     if cross(r).contains(x, y) {
         return Some(Hit::Close(n.id));
     }
+    Some(press_at(n, r, x, y))
+}
+
+/// What a click at `x, y` presses of `n`, which is in `r`.
+fn press_at(n: &Note, r: Rect, x: i32, y: i32) -> Hit {
     let of = n.buttons().count();
     let on = (0..of).find(|&i| button(r, i, of).contains(x, y));
-    Some(Hit::Press(n.id, on.map_or(BODY, |i| i as u8)))
+    Hit::Press(n.id, on.map_or(BODY, |i| i as u8))
 }
 
 pub fn draw_toasts(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, hover: Option<Hit>) {
@@ -99,19 +110,23 @@ pub fn draw_toasts(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, hover
             c.line(x0, x.y + 6, x1, x.y + 13, if on { TEXT_BRIGHT } else { DIM });
         }
         text(c, a, n, r.x + PAD, r.y + 8 + CELL_H + 4, cols(r.w), TOAST_LINES);
-        let of = n.buttons().count();
-        for (i, label) in n.buttons().enumerate() {
-            let b = button(r, i, of);
-            let on = hover == Some(Hit::Press(n.id, i as u8));
-            c.fill(b, if on { ROW_HOVER } else { BLACK });
-            c.frame(b, if on { LINE } else { DARK_LINE });
-            let fits = ((b.w - 8) / CELL_W) as usize;
-            let len = label.chars().count().min(fits);
-            cut(c, a, b.x + (b.w - len as i32 * CELL_W) / 2, b.y + (b.h - CELL_H) / 2, label, fits, if on { TEXT_BRIGHT } else { TEXT });
-        }
+        buttons(c, a, n, r, hover);
         if let Some(u) = under {
             u.restore(c, [LINE; 4], shade);
         }
+    }
+}
+
+fn buttons(c: &mut Canvas, a: &Assets, n: &Note, r: Rect, hover: Option<Hit>) {
+    let of = n.buttons().count();
+    for (i, label) in n.buttons().enumerate() {
+        let b = button(r, i, of);
+        let on = hover == Some(Hit::Press(n.id, i as u8));
+        c.fill(b, if on { ROW_HOVER } else { BLACK });
+        c.frame(b, if on { LINE } else { DARK_LINE });
+        let fits = ((b.w - 8) / CELL_W) as usize;
+        let len = label.chars().count().min(fits);
+        cut(c, a, b.x + (b.w - len as i32 * CELL_W) / 2, b.y + (b.h - CELL_H) / 2, label, fits, if on { TEXT_BRIGHT } else { TEXT });
     }
 }
 
@@ -148,8 +163,7 @@ pub fn list(d: &Desktop) -> Rect {
 
 fn list_h(n: &Note) -> i32 {
     let lines = wrap(n.text.as_str(), cols(LIST_W)).take(LIST_LINES).count() as i32;
-    let title = if n.title.is_empty() { 0 } else { CELL_H + 2 };
-    8 + CELL_H + 2 + title + lines * CELL_H + 9
+    8 + CELL_H + 2 + title_h(n) + lines * CELL_H + buttons_h(n) + 9
 }
 
 /// The newest first, from the `top`th on, as far as there is room.
@@ -184,7 +198,7 @@ pub fn list_at(notes: &Notes, d: &Desktop, top: usize, x: i32, y: i32) -> Option
     Some(match () {
         _ if quiet_box(r).contains(x, y) => Hit::Quiet,
         _ if clear_box(r).contains(x, y) => Hit::Clear,
-        _ => rows(notes, r, top).find(|(_, r)| r.contains(x, y)).map_or(Hit::List, |(n, _)| Hit::Press(n.id, BODY)),
+        _ => rows(notes, r, top).find(|(_, r)| r.contains(x, y)).map_or(Hit::List, |(n, r)| press_at(n, r, x, y)),
     })
 }
 
@@ -205,6 +219,7 @@ pub fn draw_list(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, top: us
         }
         head(c, a, n, row);
         text(c, a, n, row.x + PAD, row.y + 8 + CELL_H + 2, cols(LIST_W), LIST_LINES);
+        buttons(c, a, n, row, hover);
         c.fill(Rect::new(row.x, row.bottom() - 1, row.w, 1), DARK_LINE);
     }
     let (quiet, clear) = (quiet_box(r), clear_box(r));

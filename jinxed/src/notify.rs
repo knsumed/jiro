@@ -11,7 +11,7 @@
 //! button  open                    (two at most)
 //! default                         (a click on it is an answer too)
 //! urgent                          (shown whatever, until it is clicked)
-//! ms      8000                    (how long it shows; 0: until clicked)
+//! ms      8000                    (how long it shows; 0: as long as it can)
 //! replace 12                      (takes the place of that one)
 //! passing                         (not kept in the list)
 //! who     Firefox                 (for the desktop's services only)
@@ -20,6 +20,9 @@
 //! with a tab after the first word. None of it is trusted: what jinxed's font
 //! does not have is replaced, everything has a longest size, and a program
 //! that sends too many is refused.
+//!
+//! A toast that showed long enough goes to the list, where it can still be
+//! answered; one that was answered, closed or taken back is forgotten.
 
 use crate::latin;
 
@@ -39,12 +42,14 @@ const LONGEST_MS: u64 = 60_000;
 const BURST: u32 = 8;
 const BURST_ALL: u32 = 24;
 const EVERY_MS: u64 = 1000;
+const EVERY_ALL_MS: u64 = 250;
 const SENDERS: usize = 16;
 /// What waits to be heard by the programs, and by one of them.
-const EVENTS: usize = 32;
-const EVENTS_EACH: usize = 8;
+const EVENTS: usize = 4 * KEPT;
+const EVENTS_EACH: usize = KEPT;
 
-/// Why a notification is over, as D-Bus numbers it.
+/// Why a notification is over, as D-Bus numbers it (expired: only one that
+/// is not kept).
 pub const EXPIRED: u8 = 1;
 pub const DISMISSED: u8 = 2;
 pub const CLOSED: u8 = 3;
@@ -135,7 +140,9 @@ pub struct Note {
     pub title: Line<96>,
     pub text: Line<256>,
     buttons: [Line<24>; 2],
-    /// jinxed's own: the file or folder its button opens (a path as it is).
+    /// jinxed's own, and the file or folder its button opens (a path as it
+    /// is), or `window N`.
+    own: bool,
     open: Line<96>,
     /// "14:32"
     pub time: [u8; 5],
@@ -144,9 +151,9 @@ pub struct Note {
     body: bool,
     passing: bool,
     state: State,
-    /// How long it shows; 0: until it is clicked.
+    /// How long it shows, 0 being until it is clicked, and since when.
     ms: u64,
-    until: u64,
+    since: u64,
 }
 
 const NONE: Note = Note {
@@ -156,6 +163,7 @@ const NONE: Note = Note {
     title: Line::EMPTY,
     text: Line::EMPTY,
     buttons: [Line::EMPTY; 2],
+    own: false,
     open: Line::EMPTY,
     time: [0; 5],
     urgent: false,
@@ -163,12 +171,22 @@ const NONE: Note = Note {
     passing: false,
     state: State::Past,
     ms: 0,
-    until: 0,
+    since: 0,
 };
 
 impl Note {
     pub fn buttons(&self) -> impl Iterator<Item = &str> {
         self.buttons.iter().map(Line::as_str).filter(|b| !b.is_empty())
+    }
+
+    /// Whose it is: each has its share of the screen and of the list.
+    fn sender(&self) -> (u32, bool) {
+        (self.from, self.own)
+    }
+
+    /// It comes before the others.
+    fn first(&self) -> bool {
+        self.urgent || self.own
     }
 }
 
@@ -188,12 +206,12 @@ struct Sender {
 }
 
 impl Sender {
-    /// Takes one, of `burst` at most.
-    fn take(&mut self, burst: u32, now: u64) -> bool {
-        let more = now.saturating_sub(self.at) / EVERY_MS;
+    /// Takes one, of `burst` at most, with one more each `every` ms.
+    fn take(&mut self, burst: u32, every: u64, now: u64) -> bool {
+        let more = now.saturating_sub(self.at) / every;
         if more > 0 {
             self.left = burst.min(self.left.saturating_add(more.min(burst as u64) as u32));
-            self.at += more * EVERY_MS;
+            self.at += more * every;
         }
         self.left > 0 && {
             self.left -= 1;
@@ -239,7 +257,7 @@ impl Notes {
         self.all().iter().filter(|n| n.state == State::Shown)
     }
 
-    fn at(&mut self, id: u32) -> Option<usize> {
+    fn at(&self, id: u32) -> Option<usize> {
         self.all().iter().position(|n| n.id == id)
     }
 
@@ -254,7 +272,7 @@ impl Notes {
         if self.all.at == 0 {
             self.all = Sender { task: 0, left: BURST_ALL, at: now };
         }
-        self.senders[i].take(BURST, now) && self.all.take(BURST_ALL, now)
+        self.senders[i].take(BURST, EVERY_MS, now) && self.all.take(BURST_ALL, EVERY_ALL_MS, now)
     }
 
     /// `text` from the program `task`, called `name`. `service`: it speaks
@@ -294,6 +312,8 @@ impl Notes {
         }
         if note.urgent && !text.lines().any(|l| l.starts_with("ms\t")) {
             note.ms = 0;
+        } else if note.ms == 0 && !note.urgent {
+            note.ms = LONGEST_MS;
         }
         if !self.may_send(task, now) {
             return Err(Refused::TooMany);
@@ -310,7 +330,7 @@ impl Notes {
             path.n = open.len();
         }
         let buttons = [Line::new(button, false), Line::EMPTY];
-        let note = Note { who: Line::new("arcane", false), title: Line::new(title, false), text: Line::new(text, true), buttons, open: path, time, ms: SHOWS_MS, ..NONE };
+        let note = Note { who: Line::new("arcane", false), title: Line::new(title, false), text: Line::new(text, true), buttons, own: true, open: path, time, ms: SHOWS_MS, ..NONE };
         self.put(note, 0, now)
     }
 
@@ -320,7 +340,7 @@ impl Notes {
         if let Some(i) = old {
             note.id = replace;
             if self.list[i].state == State::Shown {
-                (note.state, note.until) = (State::Shown, now + note.ms);
+                (note.state, note.since) = (State::Shown, now);
                 self.list[i] = note;
                 return replace;
             }
@@ -330,12 +350,15 @@ impl Notes {
             note.id = self.last_id;
         }
         if self.n == KEPT {
-            // One that is over, else the oldest not on the screen.
-            let i = self.all().iter().position(|n| n.state == State::Past).or(self.all().iter().position(|n| n.state != State::Shown)).unwrap_or(0);
-            self.over(i, FORGOTTEN);
-            if self.n == KEPT {
-                self.forget(i);
-            }
+            // The oldest of who has the most: one that was seen, if it can
+            // be. jinxed's own wait to be seen whatever comes.
+            let i = (0..self.n).min_by_key(|&i| {
+                let n = &self.list[i];
+                let has = self.all().iter().filter(|o| o.sender() == n.sender()).count();
+                let waits = n.state == State::Waiting;
+                (waits && n.own, KEPT - has, waits && n.first(), n.state as u8)
+            });
+            self.over(i.unwrap_or(0), FORGOTTEN);
         }
         note.state = State::Waiting;
         self.list[self.n] = note;
@@ -347,6 +370,7 @@ impl Notes {
     fn forget(&mut self, i: usize) {
         self.list.copy_within(i + 1..self.n, i);
         self.n -= 1;
+        self.unread = self.unread.min(self.n as u32);
     }
 
     fn tell(&mut self, to: u32, id: u32, what: u8) {
@@ -364,25 +388,34 @@ impl Notes {
         self.ne += 1;
     }
 
-    /// The one at `i` does not show any more, for `why`.
+    /// The one at `i` goes, for `why`.
     fn over(&mut self, i: usize, why: u8) {
-        let n = &mut self.list[i];
-        if n.state == State::Past {
-            return;
-        }
-        n.state = State::Past;
-        let (from, id, passing) = (n.from, n.id, n.passing);
+        let Note { from, id, .. } = self.list[i];
         self.tell(from, id, why);
-        if passing {
-            self.forget(i);
+        self.forget(i);
+    }
+
+    /// The one at `i` does not show any more: it is in the list, if it is
+    /// kept.
+    fn hide(&mut self, i: usize) {
+        self.list[i].state = State::Past;
+        if self.list[i].passing {
+            self.over(i, EXPIRED);
         }
     }
 
     /// `task` takes back its own. False: it is over already, or another's.
     pub fn close(&mut self, task: u32, id: u32) -> bool {
-        let Some(i) = self.at(id).filter(|&i| self.list[i].from == task && self.list[i].state != State::Past) else { return false };
+        let Some(i) = self.at(id).filter(|&i| self.list[i].from == task && !self.list[i].own) else { return false };
         self.over(i, CLOSED);
         true
+    }
+
+    /// What jinxed's own were to open is gone: so are they.
+    pub fn close_own(&mut self, open: &str) {
+        while let Some(i) = self.all().iter().position(|n| n.own && n.open.as_str() == open) {
+            self.forget(i);
+        }
     }
 
     /// The user is done with one.
@@ -396,7 +429,7 @@ impl Notes {
     /// path to open, if it is one of jinxed's.
     pub fn press(&mut self, id: u32, which: u8) -> Option<Line<96>> {
         let n = self.list[self.at(id)?];
-        if n.state != State::Past && (which != BODY || n.body) {
+        if which != BODY || n.body {
             self.tell(n.from, id, PRESSED + which);
         }
         self.dismiss(id);
@@ -427,23 +460,52 @@ impl Notes {
         }
     }
 
+    /// How many toasts of the sender of `n` show.
+    fn shows(&self, n: &Note) -> usize {
+        self.shown().filter(|s| s.sender() == n.sender()).count()
+    }
+
+    /// The next to show. In turn, of what comes first and then of the rest:
+    /// whoever shows the least.
+    fn next(&self) -> Option<usize> {
+        let waiting = (0..self.n).filter(|&i| self.list[i].state == State::Waiting);
+        waiting.min_by_key(|&i| (!self.list[i].first(), self.shows(&self.list[i])))
+    }
+
+    /// When a toast goes by itself: sooner if others wait. An urgent one
+    /// stays, but only one of each sender's while another's wait.
+    fn until(&self, n: &Note) -> Option<u64> {
+        let waits = self.all().iter().any(|w| w.state == State::Waiting && (!n.urgent || w.sender() != n.sender()));
+        let kept = n.urgent && self.shown().find(|s| s.urgent && s.sender() == n.sender()).is_some_and(|s| s.id == n.id);
+        let ms = if n.ms == 0 { u64::MAX } else { n.ms };
+        let ms = if waits && !kept { ms.min(SHOWS_MS) } else { ms };
+        n.since.checked_add(ms)
+    }
+
     /// Time went by, with the toasts in sight: those that showed long
     /// enough go (not `held`, the one under the pointer), others come.
     /// `quiet`: only what is urgent shows. True if something changed.
     pub fn tick(&mut self, now: u64, quiet: bool, held: Option<u32>) -> bool {
         let mut changed = false;
-        while let Some(i) = self.all().iter().position(|n| n.state == State::Shown && n.ms > 0 && n.until <= now && held != Some(n.id)) {
-            self.over(i, EXPIRED);
+        while let Some(i) = self.all().iter().position(|n| quiet && n.state == State::Waiting && !n.urgent) {
+            self.hide(i);
+        }
+        while let Some(i) = self.all().iter().position(|n| n.state == State::Shown && held != Some(n.id) && self.until(n).is_some_and(|t| t <= now)) {
+            self.hide(i);
             changed = true;
         }
-        while let Some(i) = self.all().iter().position(|n| quiet && n.state == State::Waiting && !n.urgent) {
-            self.over(i, EXPIRED);
-        }
-        while self.shown().count() < SHOWN {
-            let waits = |urgent: bool| self.all().iter().position(|n| n.state == State::Waiting && n.urgent >= urgent);
-            let Some(i) = waits(true).or(waits(false)) else { break };
-            let n = &mut self.list[i];
-            (n.state, n.until) = (State::Shown, now + n.ms);
+        while let Some(mut i) = self.next() {
+            if self.shown().count() == SHOWN {
+                // The first urgent one of a sender, or of jinxed's, does not
+                // wait: one that is neither makes room.
+                let n = &self.list[i];
+                let room = self.shown().filter(|s| !s.first() && held != Some(s.id)).min_by_key(|s| SHOWN - self.shows(s)).map(|s| s.id);
+                let Some(at) = room.filter(|_| n.first() && self.shows(n) == 0).and_then(|id| self.at(id)) else { break };
+                let id = n.id;
+                self.hide(at);
+                i = self.at(id).unwrap_or(0);
+            }
+            (self.list[i].state, self.list[i].since) = (State::Shown, now);
             changed = true;
         }
         changed
@@ -452,7 +514,7 @@ impl Notes {
     /// When `tick` has something to do again.
     pub fn next_due(&self) -> Option<u64> {
         let waits = self.all().iter().any(|n| n.state == State::Waiting) && self.shown().count() < SHOWN;
-        if waits { Some(0) } else { self.shown().filter(|n| n.ms > 0).map(|n| n.until).min() }
+        if waits { Some(0) } else { self.shown().filter_map(|n| self.until(n)).min() }
     }
 
     /// Empties the list, and the screen.
@@ -460,8 +522,33 @@ impl Notes {
         for i in (0..self.n).rev() {
             self.over(i, DISMISSED);
         }
-        self.n = 0;
-        self.unread = 0;
+    }
+}
+
+/// The mouse button, down on something of the notifications' or on the rest
+/// of the desktop: whoever it went down on has it until it is up.
+#[derive(Default)]
+pub struct Button {
+    down: bool,
+    ours: bool,
+}
+
+impl Button {
+    pub const UP: Self = Button { down: false, ours: false };
+
+    /// The button is `down` now, the pointer on something of theirs or not:
+    /// is this for them, and did it go down just now?
+    pub fn now(&mut self, down: bool, on: bool) -> (bool, bool) {
+        let was = core::mem::replace(&mut self.down, down);
+        if !was {
+            self.ours = on;
+        }
+        (self.ours, down && !was)
+    }
+
+    /// It is down since before.
+    pub fn held(&self) -> bool {
+        self.down
     }
 }
 
