@@ -268,13 +268,13 @@ impl Long {
 
 /// A name in UTF-16, in UTF-8 into `out`: its length, if there is one and
 /// it fits.
-pub(crate) fn utf8(units: &[u16], out: &mut [u8; NAME_MAX]) -> Option<usize> {
+pub(crate) fn utf8(units: &[u16], out: &mut [u8]) -> Option<usize> {
     let mut n = 0;
     for c in char::decode_utf16(units.iter().copied()) {
         let c = c.unwrap_or('?');
         let c = if c.is_control() || c == '/' { '?' } else { c };
         let w = c.len_utf8();
-        if n + w > NAME_MAX {
+        if n + w > out.len() {
             return None;
         }
         c.encode_utf8(&mut out[n..]);

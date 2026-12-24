@@ -246,6 +246,45 @@ fn links() {
     }
 }
 
+/// The attribute of type `kind` that holds `value` itself.
+fn holds(kind: u32, name: &str, value: &[u8]) -> Vec<u8> {
+    let mut a = vec![0; 24];
+    a[..4].copy_from_slice(&kind.to_le_bytes());
+    (a[9], a[10]) = (name.len() as u8, 24);
+    a.extend(name.encode_utf16().flat_map(u16::to_le_bytes));
+    a[16..20].copy_from_slice(&(value.len() as u32).to_le_bytes());
+    a[20] = a.len() as u8;
+    a.extend(value);
+    a.resize(a.len().next_multiple_of(8), 0);
+    let len = a.len() as u32;
+    a[4..8].copy_from_slice(&len.to_le_bytes());
+    a
+}
+
+#[test]
+fn links_that_name_many_links_end() {
+    let mut v = mount(image("ntfs"));
+    let n = |v: &mut Volume, name: &str| v.find(&format!("Links/{name}")).unwrap().link.unwrap();
+    // `here` leads to where it is; each of the others 20 times to the one
+    // before: 160,000 names, on 5 levels only.
+    let chain = [("gone", "here"), ("round", "gone"), ("root", "round"), ("hello", "root")].map(|(l, to)| (n(&mut v, l), to));
+    let mft = v.l.mft[0] as usize * 4096;
+    let mut d = v.disk;
+    for (n, to) in chain {
+        let path: Vec<u8> = [to; 20].join("\\").encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let len = (path.len() as u16).to_le_bytes();
+        let head = [0x0C, 0, 0, 0xA0, 0, 0, 0, 0, 0, 0, len[0], len[1], 0, 0, len[0], len[1], 1, 0, 0, 0];
+        write_record(&mut d, mft, n, 0, &[holds(REPARSE, "", &[&head[..], &path].concat())]);
+    }
+    let mut v = mount(d);
+    // One level of them is what a path may be made of.
+    assert_eq!(v.find("Links/gone/hello.txt"), Err(Error::NotFound));
+    assert!(v.find("Links/gone").unwrap().folder);
+    let before = v.records.1;
+    assert_eq!(v.find("Links/hello/x"), Err(Error::NotFound));
+    assert!(v.records.1 - before < 10_000, "{} records asked for", v.records.1 - before);
+}
+
 /// Where the record of `path` is on the disk.
 fn record_at(v: &mut Volume, path: &str) -> usize {
     let n = v.find(path).unwrap().n;
@@ -439,55 +478,63 @@ fn everything(v: &mut Ntfs<&mut Disk>) {
 
 #[test]
 fn damaged_volumes_do_not_panic() {
-    for name in ["ntfs", "ntfs-gpt", "large"] {
-        let Some(mut d) = (if name == "large" { large() } else { Some(image(name)) }) else { continue };
-        let good = d.data.clone();
-        // The sectors that say something, but for the files' own bytes: the
-        // boot sector, records, blocks of folders.
-        let mut told: Vec<usize> = vec![0];
-        let mut at = 0;
-        while at < d.data.len() {
-            let len = match &d.data[at..at + 4] {
-                b"FILE" => 1024,
-                b"INDX" => 4096,
-                _ => 0,
-            };
-            told.extend((at..at + len).step_by(SECTOR));
-            at += len.max(SECTOR);
-        }
-        assert!(told.len() > 200, "{name}");
-        let mut m = memory();
-        let mut x = 12345u32;
-        let mut random = |n: usize| {
-            x = x.wrapping_mul(1103515245).wrapping_add(12345);
-            (x >> 8) as usize % n
-        };
-        for round in 0..250 {
-            let mut was = Vec::new();
-            // Of the boot sector only what is read; mostly few changes.
-            for _ in 0..1 + random(if round % 3 == 0 { 40 } else { 4 }) {
-                let lba = told[random(told.len())];
-                let at = lba + if lba == 0 { 11 + random(60) } else { random(SECTOR) };
-                was.push((at, d.data[at]));
-                d.data[at] = match random(4) {
-                    0 => d.data[at] ^ 1 << random(8),
-                    1 => 0,
-                    2 => 0xFF,
-                    _ => random(256) as u8,
-                };
-            }
-            d.reads = 0;
-            if let Ok(mut v) = Ntfs::mount(&mut d, &mut m) {
-                everything(&mut v);
-            }
-            assert!(d.reads < 200_000, "{name}: {round}: {} reads", d.reads);
-            for &(at, b) in was.iter().rev() {
-                d.data[at] = b;
-            }
-        }
-        // It was put back each time.
-        assert!(d.data == good, "{name}");
+    for (name, _) in ALL {
+        damage(name, &mut image(name));
     }
+    damage("split", &mut split());
+}
+
+/// Damages `d` in many ways, and puts it back.
+fn damage(name: &str, d: &mut Disk) {
+    let good = d.data.clone();
+    // The sectors that say something, but for the files' own bytes: the
+    // boot sector, records, blocks of folders.
+    let mut told: Vec<usize> = vec![0];
+    if name == "split" {
+        told.extend(LISTS.map(|c| c * 4096));
+    }
+    let mut at = 0;
+    while at < d.data.len() {
+        let len = match &d.data[at..at + 4] {
+            b"FILE" => 1024,
+            b"INDX" => 4096,
+            _ => 0,
+        };
+        told.extend((at..at + len).step_by(SECTOR));
+        at += len.max(SECTOR);
+    }
+    assert!(told.len() > 200, "{name}");
+    let mut m = memory();
+    let mut x = 12345u32;
+    let mut random = |n: usize| {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345);
+        (x >> 8) as usize % n
+    };
+    for round in 0..250 {
+        let mut was = Vec::new();
+        // Of the boot sector only what is read; mostly few changes.
+        for _ in 0..1 + random(if round % 3 == 0 { 40 } else { 4 }) {
+            let lba = told[random(told.len())];
+            let at = lba + if lba == 0 { 11 + random(60) } else { random(SECTOR) };
+            was.push((at, d.data[at]));
+            d.data[at] = match random(4) {
+                0 => d.data[at] ^ 1 << random(8),
+                1 => 0,
+                2 => 0xFF,
+                _ => random(256) as u8,
+            };
+        }
+        d.reads = 0;
+        if let Ok(mut v) = Ntfs::mount(&mut *d, &mut m) {
+            everything(&mut v);
+        }
+        assert!(d.reads < 200_000, "{name}: {round}: {} reads", d.reads);
+        for &(at, b) in was.iter().rev() {
+            d.data[at] = b;
+        }
+    }
+    // It was put back each time.
+    assert!(d.data == good, "{name}");
 }
 
 /// Writes record `n` with `attributes` one after the other, for a file
@@ -515,18 +562,182 @@ fn write_record(d: &mut Disk, mft: usize, n: u32, base: u64, attributes: &[Vec<u
 
 /// Data of `size` bytes, from cluster `vcn` on, where `pairs` say.
 fn data(vcn: u64, size: u64, pairs: &[u8]) -> Vec<u8> {
-    let mut a = vec![0; (64 + pairs.len()).next_multiple_of(8)];
-    a[..4].copy_from_slice(&DATA.to_le_bytes());
+    elsewhere(DATA, "", vcn, size, pairs)
+}
+
+/// The attribute of type `kind` whose bytes are where `pairs` say.
+fn elsewhere(kind: u32, name: &str, vcn: u64, size: u64, pairs: &[u8]) -> Vec<u8> {
+    let at = 64 + 2 * name.len();
+    let mut a = vec![0; (at + pairs.len()).next_multiple_of(8)];
+    a[..4].copy_from_slice(&kind.to_le_bytes());
+    (a[9], a[10]) = (name.len() as u8, 64);
+    for (i, u) in name.encode_utf16().enumerate() {
+        a[64 + 2 * i..][..2].copy_from_slice(&u.to_le_bytes());
+    }
     let len = a.len() as u32;
     a[4..8].copy_from_slice(&len.to_le_bytes());
     a[8] = 1;
     a[16..24].copy_from_slice(&vcn.to_le_bytes());
-    a[32] = 64;
+    a[32] = at as u8;
     for at in [40, 48, 56] {
         a[at..at + 8].copy_from_slice(&size.to_le_bytes());
     }
-    a[64..64 + pairs.len()].copy_from_slice(pairs);
+    a[at..at + pairs.len()].copy_from_slice(pairs);
     a
+}
+
+/// Where the lists of `split` are, past what the image uses.
+const LISTS: [usize; 2] = [3000, 3001];
+
+/// The volume "ntfs" with a file and a folder that have two more records
+/// each, and the list of these elsewhere.
+fn split() -> Disk {
+    let mut v = mount(image("ntfs"));
+    let mft = v.l.mft[0] as usize * 4096;
+    let mut records = Vec::new();
+    let mut lists = Vec::new();
+    // Records 12 to 15 are kept for this.
+    for (i, (path, kind, name)) in [("pieces.bin", DATA, ""), ("many", INDEX_BLOCKS, "$I30")].into_iter().enumerate() {
+        let n = v.find(path).unwrap().n;
+        let s = v.open(n, kind).unwrap().unwrap();
+        v.load_runs(&s, 0).unwrap();
+        let end = v.m.runs.end();
+        // Half of the clusters in one, half in the other, one by one.
+        let pairs = |from: u32, to: u32| {
+            let mut before = 0;
+            let mut b = Vec::new();
+            for vcn in from..to {
+                let lcn = v.m.runs.at(vcn).unwrap().0.unwrap() as i32;
+                b.extend([0x21, 1]);
+                b.extend(((lcn - before) as i16).to_le_bytes());
+                before = lcn;
+            }
+            b.push(0);
+            b
+        };
+        let parts = [(0, pairs(0, end / 2)), (end / 2, pairs(end / 2, end))];
+        let r = v.record(n).unwrap();
+        let r = v.m.records[r];
+        let mut here = Vec::new();
+        let mut list = Vec::new();
+        let mut entry = |kind: u32, name: &str, vcn: u32, n: u32| {
+            let mut e = vec![0; (26 + 2 * name.len()).next_multiple_of(8)];
+            e[..4].copy_from_slice(&kind.to_le_bytes());
+            (e[4], e[6], e[7]) = (e.len() as u8, name.len() as u8, 26);
+            e[8..12].copy_from_slice(&vcn.to_le_bytes());
+            e[16..24].copy_from_slice(&(n as u64 | 1 << 48).to_le_bytes());
+            for (i, u) in name.encode_utf16().enumerate() {
+                e[26 + 2 * i..][..2].copy_from_slice(&u.to_le_bytes());
+            }
+            list.extend(e);
+        };
+        if let Some((at, len)) = attribute(&r, INDEX_ROOT, 0).unwrap() {
+            entry(INDEX_ROOT, name, 0, n);
+            here.push(r[at..at + len].to_vec());
+        }
+        for (j, (vcn, pairs)) in parts.into_iter().enumerate() {
+            let holder = 12 + 2 * i as u32 + j as u32;
+            entry(kind, name, vcn, holder);
+            records.push((holder, n as u64 | 1 << 48, vec![elsewhere(kind, name, vcn as u64, s.size, &pairs)], false));
+        }
+        let [low, high] = (LISTS[i] as u16).to_le_bytes();
+        here.insert(0, elsewhere(LIST, "", 0, list.len() as u64, &[0x21, 1, low, high, 0]));
+        records.push((n, 0, here, !name.is_empty()));
+        lists.push((LISTS[i] * 4096, list));
+    }
+    let mut d = v.disk;
+    for (n, base, attributes, folder) in records {
+        write_record(&mut d, mft, n, base, &attributes);
+        d.data[mft + n as usize * 1024 + 22] |= 2 * folder as u8;
+    }
+    for (at, list) in lists {
+        assert!(d.data[at..at + 4096].iter().all(|&b| b == 0));
+        d.data[at..at + list.len()].copy_from_slice(&list);
+    }
+    d
+}
+
+#[test]
+fn a_file_and_a_folder_told_of_by_more_than_one_record() {
+    let want = names(&mut mount(image("ntfs")), "many");
+    let d = split();
+    let mut v = mount(d.clone());
+    for path in ["many", "pieces.bin"] {
+        let n = v.find(path).unwrap().n;
+        assert!(v.load_list(n).unwrap().is_some(), "{path}");
+    }
+    assert_eq!(names(&mut v, "many"), want);
+    for (i, n) in want.iter().enumerate() {
+        assert_eq!(whole(&mut v, &format!("many/{n}")), format!("{i}\n").into_bytes());
+    }
+    assert!(whole(&mut v, "pieces.bin") == pieces());
+    let mut b = [0; 4096];
+    for at in (0..90).rev() {
+        assert_eq!(v.read("pieces.bin", at * 4096, &mut b), Ok(4096));
+        assert!(b[..] == pieces()[at as usize * 4096..][..4096], "{at}");
+    }
+    // A record that is another file's.
+    let mft = v.l.mft[0] as usize * 4096;
+    for (n, path) in [(13, "pieces.bin"), (15, "many")] {
+        let mut d = d.clone();
+        d.data[mft + n * 1024 + 32] ^= 1;
+        let mut v = mount(d);
+        let n = v.find(path).unwrap().n;
+        let kind = if n == v.find("many").unwrap().n { INDEX_BLOCKS } else { DATA };
+        let s = v.open(n, kind).unwrap().unwrap();
+        let end = s.size - 1;
+        assert_eq!(v.read_at(&s, end, &mut [0]), Err(Error::Broken), "{path}");
+    }
+}
+
+/// Has folder `many` hold `names` alone, of the kinds given (1 for a
+/// long one, 2 for DOS' own), all of them `hello.txt`'s.
+fn renamed(names: &[(&str, u8)]) -> Volume<'static> {
+    let mut v = mount(image("ntfs"));
+    let (n, file) = (v.find("many").unwrap().n, v.find("hello.txt").unwrap().n);
+    let i = v.record(file).unwrap();
+    let reference = file as u64 | (u16_at(&v.m.records[i], 16) as u64) << 48;
+    let mut entries = Vec::new();
+    for &(name, kind) in names {
+        let name: Vec<u16> = name.encode_utf16().collect();
+        let mut e = vec![0; (16 + 66 + 2 * name.len()).next_multiple_of(8)];
+        let len = e.len() as u16;
+        e[..8].copy_from_slice(&reference.to_le_bytes());
+        e[8..10].copy_from_slice(&len.to_le_bytes());
+        (e[16 + 64], e[16 + 65]) = (name.len() as u8, kind);
+        for (i, u) in name.iter().enumerate() {
+            e[82 + 2 * i..][..2].copy_from_slice(&u.to_le_bytes());
+        }
+        entries.extend(e);
+    }
+    entries.extend([0, 0, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0, 2, 0, 0, 0]);
+    let mut root = vec![0; 32];
+    (root[0], root[4], root[9], root[12], root[16]) = (0x30, 1, 0x10, 1, 16);
+    let len = (16 + entries.len() as u32).to_le_bytes();
+    root[20..24].copy_from_slice(&len);
+    root[24..28].copy_from_slice(&len);
+    root.extend(entries);
+    let mft = v.l.mft[0] as usize * 4096;
+    let mut d = v.disk;
+    write_record(&mut d, mft, n, 0, &[holds(INDEX_ROOT, "$I30", &root)]);
+    d.data[mft + n as usize * 1024 + 22] = 3;
+    mount(d)
+}
+
+#[test]
+fn the_short_names_of_dos_are_hidden() {
+    let mut v = renamed(&[("both.txt", 3), ("long file name.txt", 1), ("LONGFI~1.TXT", 2), ("one of Linux", 0)]);
+    assert_eq!(names(&mut v, "many"), ["both.txt", "long file name.txt", "one of Linux"]);
+    assert_eq!(whole(&mut v, "many/Long File Name.txt"), b"hello from an NTFS disk\n");
+    assert_eq!(v.find("many/LONGFI~1.TXT"), Err(Error::NotFound));
+}
+
+#[test]
+fn a_name_longer_than_a_path_is_listed() {
+    // 270 bytes: a copy of the folder stops there, not in silence.
+    let long = "\u{65E5}".repeat(90);
+    let mut v = renamed(&[("a", 1), (&long, 1)]);
+    assert_eq!(names(&mut v, "many"), ["a", &long]);
 }
 
 #[test]
@@ -602,18 +813,31 @@ fn a_folder_that_goes_round_ends() {
     let mut v = mount(d);
     assert_eq!(v.list("many", &mut |_, _| ()), Err(Error::Broken));
     assert_eq!(v.find("many/a"), Err(Error::Broken));
-}
-
-/// The large disk of tools/make-ntfs-fixtures.sh, when it was made:
-/// thousands of files, a folder and a file in many pieces.
-fn large() -> Option<Disk> {
-    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/ntfs-big.img")).ok()?;
-    Some(Disk { data: data[3 * 2048 * SECTOR..].to_vec(), reads: 0 })
+    // In the second one, which the root leads to as well; the folder says
+    // it has a million blocks.
+    let size = attribute_at(&mut v, "many", INDEX_BLOCKS) + 48;
+    let mut d = v.disk;
+    d.data[size..size + 8].copy_from_slice(&(4u64 << 30).to_le_bytes());
+    d.data[first + len - 8] = 1;
+    assert_eq!(mount(d).list("many", &mut |_, _| ()), Err(Error::Broken));
 }
 
 #[test]
+fn a_folder_is_listed_with_few_reads() {
+    let mut v = mount(image("ntfs"));
+    v.find("many").unwrap();
+    v.disk.reads = 0;
+    names(&mut v, "many");
+    assert!(v.disk.reads <= 2, "{} for 5 blocks in a row", v.disk.reads);
+}
+
+/// Thousands of files, a folder and a file in many pieces.
+#[test]
+#[ignore = "needs the disk of `tools/make-ntfs-fixtures.sh big build/ntfs-big.img`"]
 fn a_large_one() {
-    let Some(d) = large() else { return };
+    let data = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../build/ntfs-big.img")).unwrap();
+    let mut d = Disk { data: data[3 * 2048 * SECTOR..].to_vec(), reads: 0 };
+    damage("large", &mut d);
     let mut v = mount(d);
     let all = names(&mut v, "many");
     assert_eq!(all.len(), 2300);

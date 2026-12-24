@@ -11,7 +11,7 @@ pub const BLOCK: usize = 4096;
 const DEPTH: usize = 12;
 /// Blocks of one folder looked at (about 7 million names), whatever it
 /// says it has.
-const BLOCKS: u64 = 1 << 18;
+pub const BLOCKS: usize = 1 << 18;
 
 /// A folder, to be looked into.
 #[derive(Clone, Copy)]
@@ -23,6 +23,8 @@ pub struct Dir {
     block: usize,
     /// What a block's number counts, in bytes.
     step: u32,
+    /// All of it is to be read: the blocks that follow one are read with it.
+    all: bool,
 }
 
 /// A name in a folder.
@@ -72,7 +74,7 @@ impl<S: Sectors> Ntfs<'_, S> {
             return Err(Error::Broken);
         }
         let step = if self.l.cluster <= block { self.l.cluster } else { SECTOR as u32 };
-        Ok(Dir { n, root, blocks, block: block as usize, step })
+        Ok(Dir { n, root, blocks, block: block as usize, step, all: false })
     }
 
     /// The entry at byte `at` of the entries of `dir`'s block `vcn`, or of
@@ -132,10 +134,24 @@ impl<S: Sectors> Ntfs<'_, S> {
             return Ok(i);
         }
         let (s, pos) = (dir.blocks.ok_or(Error::Broken)?, vcn as u64 * dir.step as u64);
-        if pos + dir.block as u64 > s.size.min(s.written) {
+        let end = s.size.min(s.written);
+        if pos + dir.block as u64 > end {
             return Err(Error::Broken);
         }
+        let ahead = |of: Option<(u32, u64, usize)>| {
+            of.filter(|&(n, from, len)| n == dir.n && from <= pos && pos + dir.block as u64 <= from + len as u64).map(|a| (pos - a.1) as usize)
+        };
+        if dir.all && ahead(self.ahead_of).is_none() {
+            self.ahead_of = None;
+            self.load_runs(&s, pos)?;
+            let b = &mut self.m.packed[..(end - pos).min(UNIT_MAX as u64) as usize];
+            self.ahead_of = Some((dir.n, pos, piece(&mut self.disk, self.l.cluster, &self.m.runs, pos, b)?));
+        }
         let mut done = 0;
+        if let Some(at) = ahead(self.ahead_of) {
+            self.m.blocks[i][..dir.block].copy_from_slice(&self.m.packed[at..at + dir.block]);
+            done = dir.block;
+        }
         while done < dir.block {
             // (Two records may each tell of a part of it.)
             self.load_runs(&s, pos + done as u64)?;
@@ -189,15 +205,15 @@ impl<S: Sectors> Ntfs<'_, S> {
     }
 
     /// Calls `f(name, is_folder)` for each thing in folder `path`, in the
-    /// order of the names.
+    /// order of the names. One may be longer than a path can be: what
+    /// copies the folder is to know of it.
     pub fn list(&mut self, path: &str, f: &mut dyn FnMut(&str, bool)) -> Result<(), Error> {
         let e = self.find(path)?;
         if !e.folder {
             return Err(Error::NotAFolder);
         }
-        let dir = self.dir(e.n)?;
-        // Each block is come to once: more, and it is a loop.
-        let mut left = dir.blocks.map_or(0, |b| b.size / dir.block as u64).min(BLOCKS);
+        let dir = Dir { all: true, ..self.dir(e.n)? };
+        self.m.seen.fill(0);
         // The blocks from the root to where it is: which, the byte the next
         // entry is at, and whether what is below that one is done.
         let mut way = [(None, 0, false); DEPTH];
@@ -206,10 +222,14 @@ impl<S: Sectors> Ntfs<'_, S> {
             let (vcn, at, done) = way[depth];
             let item = self.item(&dir, vcn, at)?;
             if let (Some(below), false) = (item.below, done) {
-                if left == 0 || depth + 1 == DEPTH {
+                // Each block is come to once: else its names would come
+                // again, and again those of the blocks below.
+                let at = below as usize * dir.step as usize;
+                let (i, bit) = (at / dir.block, 1 << (at / dir.block % 64));
+                if depth + 1 == DEPTH || at % dir.block != 0 || i >= BLOCKS || self.m.seen[i / 64] & bit != 0 {
                     return Err(Error::Broken);
                 }
-                left -= 1;
+                self.m.seen[i / 64] |= bit;
                 way[depth].2 = true;
                 depth += 1;
                 way[depth] = (Some(below), 0, false);
@@ -223,8 +243,7 @@ impl<S: Sectors> Ntfs<'_, S> {
                 continue;
             };
             way[depth] = (vcn, item.next, false);
-            let mut text = [0; crate::fat::NAME_MAX];
-            // A name no path can hold is not shown.
+            let mut text = [0; 3 * 255];
             let Some(n) = crate::fat::utf8(key.name(), &mut text).filter(|_| key.shown) else { continue };
             match core::str::from_utf8(&text[..n]) {
                 Err(_) | Ok("." | "..") => {}

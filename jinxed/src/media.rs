@@ -16,6 +16,7 @@ use jinxed::memory::PAGE;
 use jinxed::ntfs::{self, Ntfs};
 use jinxed::volume::{self, Kind, Part, Type};
 
+use crate::arch::pit;
 use crate::block::{self, Blk};
 use crate::xhci;
 
@@ -23,35 +24,35 @@ use crate::xhci;
 /// a stick that answers slowly, or a file system made to be walked for
 /// long, cannot stop arcane for more. Past it, the look fails.
 const BUDGET: u64 = 50_000;
-/// The same for a disk inside the PC, in commands to it: a few seconds, but
-/// for an old one with a head to move.
-const COMMANDS: u64 = 50_000;
+/// The same for a disk inside the PC, in ms: one with a head to move takes
+/// 10 or so to find a thing.
+const LOOK_MS: u64 = 5000;
 
 /// A disk or a part of it, as a file system sees it.
 struct Area {
     disk: Blk,
     start: u32,
     sectors: u32,
-    /// The polls when this look at it began, or the commands since.
-    spent: u64,
+    /// When this look at it began (`now`).
+    began: u64,
 }
 
 impl Area {
     fn new(disk: Blk, start: u32, sectors: u32) -> Area {
-        let mut a = Area { disk, start, sectors, spent: 0 };
+        let mut a = Area { disk, start, sectors, began: 0 };
         a.renew();
         a
     }
 
     /// Err once this look cost too much.
-    fn spend(&mut self) -> Result<(), ()> {
-        let over = if self.disk.removable() {
-            xhci::polls().wrapping_sub(self.spent) > BUDGET
-        } else {
-            self.spent += 1;
-            self.spent > COMMANDS
-        };
-        if over { Err(()) } else { Ok(()) }
+    fn spend(&self) -> Result<(), ()> {
+        let most = if self.disk.removable() { BUDGET } else { LOOK_MS * pit::cycles_per_ms() };
+        if self.now().wrapping_sub(self.began) > most { Err(()) } else { Ok(()) }
+    }
+
+    /// The polls of USB disks so far, or the CPU's own clock.
+    fn now(&self) -> u64 {
+        if self.disk.removable() { xhci::polls() } else { crate::rng::tsc() }
     }
 
     /// The disk's sector for its own sector `lba`, if `len` bytes from
@@ -84,7 +85,7 @@ impl Sectors for Area {
     }
 
     fn renew(&mut self) {
-        self.spent = if self.disk.removable() { xhci::polls() } else { 0 };
+        self.began = self.now();
     }
 
     fn count(&self) -> u32 {
@@ -313,7 +314,7 @@ fn look(disk: Blk) -> Result<(), Error> {
     }
     let (mut some, mut again) = (false, false);
     for p in parts.iter().flatten() {
-        match add(disk, p, whole.spent) {
+        match add(disk, p, whole.began) {
             Ok(()) => some = true,
             Err(Error::Io) => again = true,
             Err(_) => {}
@@ -322,9 +323,9 @@ fn look(disk: Blk) -> Result<(), Error> {
     if again && !some { Err(Error::Io) } else { Ok(()) }
 }
 
-/// Mounts what is on partition `p` of `disk`, whose look began at `spent`.
-fn add(disk: Blk, p: &Part, spent: u64) -> Result<(), Error> {
-    let mut area = Area { disk, start: p.start, sectors: p.sectors, spent };
+/// Mounts what is on partition `p` of `disk`, whose look began at `began`.
+fn add(disk: Blk, p: &Part, began: u64) -> Result<(), Error> {
+    let mut area = Area { disk, start: p.start, sectors: p.sectors, began };
     let mut s = [0; SECTOR];
     area.read(0, &mut s).map_err(|_| Error::Io)?;
     let kind = volume::kind(&s, area.sectors).ok_or(Error::NotFat)?;

@@ -10,6 +10,9 @@ const DEPTH: usize = 64;
 /// Links on the way, at most: they may lead to each other, and each takes
 /// some of jinxed's stack.
 const HOPS: u32 = 5;
+/// Names on the way in all, those that links say too, at most: a link may
+/// name many others, each of which names many.
+const NAMES: u32 = 1024;
 /// Bytes of where a link leads to, at most: Windows' own limit, and more.
 pub const TEXT_MAX: usize = 512;
 
@@ -25,13 +28,15 @@ const ELSEWHERE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 pub struct Way {
     at: [(u32, bool); DEPTH],
     n: usize,
+    /// Names gone along so far.
+    names: u32,
     /// The link the last name is, if it is one.
     pub link: Option<u32>,
 }
 
 impl Way {
     pub fn root() -> Way {
-        let mut w = Way { at: [(0, false); DEPTH], n: 0, link: None };
+        let mut w = Way { at: [(0, false); DEPTH], n: 0, names: 0, link: None };
         w.at[0] = (ROOT, true);
         w
     }
@@ -67,6 +72,10 @@ impl<S: Sectors> Ntfs<'_, S> {
     pub(super) fn walk<'p>(&mut self, way: &mut Way, names: impl Iterator<Item = &'p str>, hops: u32) -> Result<(), Error> {
         let mut names = names.filter(|n| !n.is_empty()).peekable();
         while let Some(name) = names.next() {
+            way.names += 1;
+            if way.names > NAMES {
+                return Err(Error::NotFound);
+            }
             way.link = None;
             let (n, folder) = way.here();
             if !folder {

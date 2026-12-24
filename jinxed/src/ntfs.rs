@@ -19,7 +19,7 @@ mod runs;
 mod tests;
 
 use crate::fat::{Error, Sectors, SECTOR};
-use index::BLOCK;
+use index::{BLOCK, BLOCKS};
 use links::Way;
 use runs::Runs;
 
@@ -174,8 +174,11 @@ pub struct Memory {
     runs: Runs<{ RECORD_MAX / 2 }>,
     records: [[u8; RECORD_MAX]; KEPT],
     blocks: [[u8; BLOCK]; KEPT],
+    /// A bit for each block of the folder being listed.
+    seen: [u64; BLOCKS / 64],
     list: [u8; LIST_MAX],
     unit: [u8; UNIT_MAX],
+    /// A unit as it is on the disk; or blocks of a folder read ahead.
     packed: [u8; UNIT_MAX],
 }
 
@@ -219,6 +222,9 @@ pub struct Ntfs<'a, S> {
     list_of: Option<(u32, usize)>,
     /// Whose compression unit is in `m.unit`, and which.
     unit_of: Option<(u32, u64)>,
+    /// Whose blocks are in `m.packed`, from which byte of them on, and how
+    /// many bytes.
+    ahead_of: Option<(u32, u64, usize)>,
     /// The last path found, and what it is: a file read a piece at a time
     /// is not looked for again each time.
     last: [u8; PATH_MAX],
@@ -337,6 +343,7 @@ impl<'a, S: Sectors> Ntfs<'a, S> {
             runs_of: None,
             list_of: None,
             unit_of: None,
+            ahead_of: None,
             last: [0; PATH_MAX],
             last_len: None,
             last_entry: Entry { folder: true, size: 0, n: ROOT, link: None },
@@ -603,6 +610,7 @@ impl<'a, S: Sectors> Ntfs<'a, S> {
             return Ok(());
         }
         self.unit_of = None;
+        self.ahead_of = None;
         let (first, unit) = (which * s.unit as u64, s.unit as usize);
         let (mut at, mut got) = (0, 0);
         while at < unit {
