@@ -150,6 +150,20 @@ fn a_touch_screen_is_a_pointer() {
 
 /// A keyboard with a bit for each key (report 1), six more by number
 /// (report 2, as some have beside it) and media keys (report 3).
+#[test]
+fn a_pen_that_says_how_hard_it_is_pressed() {
+    let mut i = input(Kind::Mouse, PEN_PARTNER_REPORT);
+    assert_eq!(i.longest(), 7);
+    let far = |x: u8, y: u8, b: u8, press: i8| [2, 0, x, 0, y, b, press as u8];
+    let got = packets(&mut i, &[&far(0, 0, 0, -127), &far(0x13, 0x0E, 0, 0), &far(0x13, 0x0E, 0x40, -127), &[1, 9, 9, 9]]);
+    let at = |x: u32, y: u32| Some(((x * 0xFFFF / 5040) as u16, (y * 0xFFFF / 3780) as u16));
+    assert_eq!(got, [
+        Packet { at: Some((0, 0)), ..Packet::NOTHING },
+        Packet { at: at(0x1300, 0x0E00), left: true, ..Packet::NOTHING },
+        Packet { at: at(0x1300, 0x0E00), right: true, ..Packet::NOTHING },
+    ]);
+}
+
 const NKRO: &[u8] = &[
     0x05, 1, 0x09, 6, 0xA1, 1, 0x85, 1, 0x05, 7, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 8, 0x81, 2, 0x19, 4, 0x29, 0x67, 0x95,
     0x64, 0x81, 2, 0x95, 4, 0x81, 1, 0x05, 8, 0x19, 1, 0x29, 3, 0x95, 3, 0x91, 2, 0x95, 5, 0x91, 1, 0x85, 2, 0x05, 7, 0x19, 0, 0x29, 0x65, 0x25,

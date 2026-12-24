@@ -2238,6 +2238,9 @@ usb_devices() {
 }
 usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-device usb-redir,chardev=c-$1,id=$1,$2}"; }
 
+# The socket tests/usb/qmp.py talks to.
+qmp() { echo "-qmp unix:build/qmp.sock,server=on,wait=off"; }
+
 # usb-pads: gamepads, which Linux programs read in /dev/input (tests/usb/pad.c):
 # a wired Xbox 360 one on xHCI; then, for an i386 program that waits for one
 # to come, a HID one on a UHCI controller, taken out at the end.
@@ -2272,7 +2275,8 @@ rm -rf build/pad-root build/pad-disk.img
 
 # usb-inputs: what the report descriptors tell: a keyboard that sends a bit a
 # key (three at once), its lights, its volume keys; a mouse's side button and
-# sideways wheel, in a Linux window; a touch screen opens the menu.
+# sideways wheel, in a Linux window; a touch screen opens the menu. Then the
+# PS/2 mouse's side buttons.
 usb_devices keys mouse touch
 rm -rf build/inputs-root && cp -r build/root build/inputs-root
 [ -f build/linux-tests/wltest ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
@@ -2286,13 +2290,13 @@ BOOT_TIMEOUT=150 BOOT_MENU=pause5 BOOT_VGA=std BOOT_SOUND=build/usb-inputs.wav B
   $(usb_redir keys bus=x.0,port=1) $(usb_redir mouse bus=x.0,port=2) $(usb_redir touch bus=x.0,port=3)" \
   boot build/jiro.img usb-inputs $(type "volume 50") usb:keys:2=02e900 usb:keys:2=020000 usb:keys:2=02e900 usb:keys:2=020000 $(type "volume") pause1 \
   $(type "echo ^big^ small") usb:keys=0100c001000000000000000000$(printf 0000) usb:keys=0100$none $(type "") pause1 \
-  $(type "run wltest") pause4 usb:mouse=00140014000000 usb:mouse=08000000000000 usb:mouse=00000000000000 usb:mouse=00000000000001 pause1 $(type "q") pause2 \
+  $(type "run wltest") pause4 usb:mouse=00acfe6aff0000 usb:mouse=08000000000000 usb:mouse=00000000000000 usb:mouse=00000000000001 pause1 $(type "q") pause2 \
   usb:touch=018000990f usb:touch=008000990f pause1 shot:usb-inputs-menu
 kill "$usb_pid"
 serial_has usb-inputs "usb: xHCI, 8 ports, 1 keyboards, 2 mice, 0 hubs"
 serial_has usb-inputs "volume: 60%"
 serial_has usb-inputs "BIG small"
-serial_has usb-inputs "cde"
+serial_has usb-inputs "edc"
 if grep -q "report 1: 0102" build/usbdev/keys.log && grep -q "report 1: 0100" build/usbdev/keys.log; then echo "PASS [usb-inputs] the caps lock light"
 else echo "FAIL [usb-inputs] the caps lock light: $(tr '\n' ' ' <build/usbdev/keys.log)"; ok=0; fi
 if [ -f build/linux-tests/wltest ]; then
@@ -2301,24 +2305,27 @@ if [ -f build/linux-tests/wltest ]; then
 else echo "SKIP [usb-inputs] the mouse in a window: no wltest"; fi
 pixel usb-inputs-menu 200 319 181010
 if grep -q "kiro panic" build/usb-inputs.serial; then echo "FAIL [usb-inputs] unexpected panic"; ok=0; fi
+if [ -f build/linux-tests/wltest ]; then
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_DISK=build/inputs-disk.img BOOT_EXTRA="-m 1G $(qmp)" boot build/jiro.img ps2-buttons $(keys "run wltest") pause4 $(mouse 300,250) \
+    qmp:btn=side qmp:btn=extra qmp:btn=wheel-down pause1 q
+  for line in "mouse: PS/2 with a wheel" "wl: button 0x113" "wl: button 0x114" "wl: axis 0 10"; do serial_has ps2-buttons "$line"; done
+fi
 rm -rf build/inputs-root build/inputs-disk.img build/usb-inputs.wav
 
 # tablets: absolute pointers, as virtual machines give: a USB one on EHCI
-# and a virtio one; a virtio keyboard and mouse; QEMU's Wacom tablet, which
-# moves as a mouse unless a driver of its own wakes it.
-qmp="-qmp unix:build/qmp.sock,server=on,wait=off"
+# and a virtio one; Wacom's, which is a mouse until told otherwise; a virtio
+# keyboard and mouse.
 tablet() { # NAME DEVICES...
   local name=$1; shift
   # shellcheck disable=SC2046
-  BOOT_MENU=pause5 BOOT_VGA=std BOOT_EXTRA="$qmp $*" boot build/jiro.img "$name" pause1 qmp:abs=40,780 qmp:btn=left pause1 "shot:$name-menu" esc pause1 $(keys "ls")
+  BOOT_MENU=pause5 BOOT_VGA=std BOOT_EXTRA="$(qmp) $*" boot build/jiro.img "$name" pause1 qmp:abs=40,780 qmp:btn=left pause1 "shot:$name-menu" esc pause1 $(keys "ls")
   pixel "$name-menu" 200 319 181010
   serial_has "$name" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 }
 tablet usb-tablet -device usb-ehci,id=u -device usb-tablet,bus=u.0
 serial_has usb-tablet "usb: EHCI, 6 ports, 0 keyboards, 1 mice, 0 hubs"
-# shellcheck disable=SC2046
-BOOT_VGA=std BOOT_EXTRA="-device qemu-xhci -device usb-wacom-tablet" boot build/jiro.img wacom $(mouse 40,780 click shot:wacom-menu)
-pixel wacom-menu 200 319 181010
+tablet wacom -device qemu-xhci -device usb-wacom-tablet
 serial_has wacom "usb: xHCI, 8 ports, 0 keyboards, 1 mice, 0 hubs"
 tablet virtio-tablet -machine pc,i8042=off -device virtio-keyboard-pci -device virtio-tablet-pci
 serial_has virtio-tablet "input: virtio, 1 keyboards, 1 mice"

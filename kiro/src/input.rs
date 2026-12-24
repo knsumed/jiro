@@ -7,7 +7,7 @@ use core::ptr::addr_of_mut;
 
 use kiro::keyboard;
 use kiro::linux::notify::Did;
-use kiro::usb::hid::{Input, Interface, Kind, Out};
+use kiro::usb::hid::{self, Input, Interface, Kind, Out};
 use kiro::usb::pad::{Id, Pad};
 use kiro::usb::setup;
 
@@ -130,7 +130,14 @@ pub fn describe(i: &Interface, who: Who, buf: u64, ask: Ask) -> Option<(u8, What
     }
     let id = if hid { Id { version: i.version, ..who.id } } else { who.id };
     // SAFETY: the caller's page.
-    let got = attach(i.kind, unsafe { core::slice::from_raw_parts(buf as *const u8, len) }, id);
+    let mut desc = unsafe { core::slice::from_raw_parts(buf as *const u8, len) };
+    if (id.vendor, id.product) == hid::PEN_PARTNER {
+        unsafe { (buf as *mut [u8; 2]).write([2, 2]) };
+        if ask(setup(0x21, 9, 0x0302, n, 2), Some((buf, 2))) {
+            desc = hid::PEN_PARTNER_REPORT;
+        }
+    }
+    let got = attach(i.kind, desc, id);
     if let Some((n, What { pad: true, .. })) = got {
         // What it calls itself, in English.
         const TEXT: u16 = 126;

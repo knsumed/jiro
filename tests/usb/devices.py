@@ -2,8 +2,8 @@
 """USB input devices QEMU has none of, for tools/test-boot.sh: gamepads, a
 keyboard that sends one bit a key, media keys, a mouse with five buttons and
 two wheels, a touch screen. Each is behind a socket that QEMU's `usb-redir`
-connects to (the usbredir protocol, 0.7, with the two extensions it
-wants on xHCI: packet sizes, and ids of 64 bits).
+connects to (the usbredir protocol, 0.7, with the extensions it
+wants on xHCI: packet sizes, ids of 64 bits, long transfers).
 
   devices.py FOLDER NAME...   listens on FOLDER/NAME.sock for each device;
       a line "NAME=HEX" added to FOLDER/say makes it send that report (from
@@ -92,7 +92,7 @@ class Device(threading.Thread):
         while True:
             sock, _ = self.server.accept()
             self.sock = sock
-            self.put(0, b"jiro tests".ljust(64, b"\0") + struct.pack("<I", 1 << 4 | 1 << 5))
+            self.put(0, b"jiro tests".ljust(64, b"\0") + struct.pack("<I", 0x70))
             n = len(self.faces)
             pad = lambda b, fill=0: bytes(b) + bytes([fill]) * (32 - len(b))
             self.put(4, struct.pack("<I", n) + pad(range(n)) + b"".join(pad([f[k] for f in self.faces]) for k in range(3)))
