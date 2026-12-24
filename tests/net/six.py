@@ -145,7 +145,7 @@ def dns(q):
 
 def dhcp(m):
     kind = m[m.index(b"\x35\x01", 240) + 2]
-    if kind == 3 and m[12:16] == ARCANE4.packed and time.time() < woke + 1:
+    if kind == 1 and time.time() < woke + 1:
         once("cable: dhcp is asked at once")
     if only6 or kind not in (1, 3):
         return
