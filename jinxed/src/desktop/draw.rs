@@ -341,7 +341,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     c.frame(outline, LINE);
     // Header: the logo, the name, the version.
     let hy = m.y + 1;
-    c.mask(x0 + 16, hy + 12, &a.logo_40, TEXT, 255);
+    c.mask(x0 + 16, hy + 12, &a.logo_40, accent(), 255);
     c.text(x0 + 70, hy + 14, "arcane", TEXT_BRIGHT, &a.font);
     c.text(x0 + 70, hy + 32, "jinxed 0.1", DIM, &a.font);
     c.fill(Rect::new(m.x, hy + MENU_HEADER_H, m.w - 1, 1), DARK_LINE);

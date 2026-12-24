@@ -11,7 +11,7 @@ int main(int argc, char **argv)
     DWORD n = 0;
     HANDLE f = CreateFileA("C:\\arcane-test.txt", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) { printf("win: create failed %lu\n", GetLastError()); return 1; }
-    WriteFile(f, "jinxed", 4, &n, NULL);
+    WriteFile(f, "jinxed", 6, &n, NULL);
     CloseHandle(f);
     f = CreateFileA("C:\\arcane-test.txt", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
     ReadFile(f, buf, sizeof buf - 1, &n, NULL);
