@@ -195,9 +195,9 @@ fn checksums_of_known_packets() {
     // Worked out independently (Python).
     let r = Route { src_mac: MAC, dst_mac: RMAC, src: a("2001:db8::1"), dst: a("2001:db8:0:1::c7") };
     let mut f = [0u8; FRAME];
-    f[wire::UDP_DATA..wire::UDP_DATA + 5].copy_from_slice(b"arcane!");
-    let n = wire::put_udp(&mut f, &r, 1024, 53, 5);
-    assert_eq!((n, &f[60..62]), (67, &[0xa1, 0x8b][..]));
+    f[wire::UDP_DATA..wire::UDP_DATA + 7].copy_from_slice(b"arcane!");
+    let n = wire::put_udp(&mut f, &r, 1024, 53, 7);
+    assert_eq!((n, &f[60..62]), (69, &[75, 39][..]));
     let p = wire::ipv6(wire::eth(&f[..n]).unwrap().data).unwrap();
     let u = wire::udp(&p).unwrap();
     assert_eq!((p.src, p.dst, u.sport, u.dport, u.data), (r.src, r.dst, 1024, 53, &b"arcane!"[..]));
@@ -308,12 +308,12 @@ fn an_address_comes_from_the_router() {
 fn routers_are_asked_for_later_and_later() {
     let mut s = stack(MAC, 7);
     let mut at = Vec::new();
-    for now in (0..4 * HOUR).step_by(500) {
+    for now in (0..HOUR).step_by(500) {
         at.extend(sent(&mut s, now, 133).iter().map(|_| now / 1000));
     }
     let waits: Vec<_> = at.windows(2).map(|w| w[1] - w[0]).collect();
-    assert_eq!(waits[..4], [4, 8, 16, 32]);
-    assert!(waits.windows(2).all(|w| w[0] <= w[1]) && *waits.last().unwrap() == 3600, "{waits:?}");
+    assert_eq!(waits[..5], [4, 8, 16, 32, 60]);
+    assert!(waits[4..].iter().all(|&w| w == 60), "{waits:?}");
     assert_eq!(s.addrs6().count(), 1, "the link's own address needs no router");
 }
 
@@ -540,6 +540,49 @@ fn names_have_both_kinds_of_addresses() {
     s.lookup("six.test", T + 2).unwrap();
     let f = drain(&mut s, T + 2).pop().unwrap();
     assert_eq!(f[f.len() - 4..], [0, 28, 0, 1]);
+}
+
+#[test]
+fn a_name_server_that_cannot_be_reached_is_passed_over() {
+    let v4 = |last: u8| [10, 0, 2, last];
+    let with4 = |s: &mut Stack| {
+        s.bound = true;
+        s.cfg = Config { ip: v4(15), mask: [255, 255, 255, 0], gateway: v4(2), dns: v4(3) };
+        s.arp.learn(v4(3).into(), PEER_MAC, 0, true);
+    };
+    // When each question goes, and to whom.
+    let asked = |s: &mut Stack| {
+        let slot = s.lookup("a.test", T).unwrap();
+        let (mut v, mut out) = (Vec::new(), [0u8; FRAME]);
+        for now in (T..T + 3000).step_by(10) {
+            while let Some(n) = s.transmit(now, &mut out) {
+                let e = wire::eth(&out[..n]).unwrap();
+                let Some(p) = wire::ipv4(e.data).or_else(|| wire::ipv6(e.data)) else { continue };
+                if wire::udp(&p).is_some_and(|u| u.dport == 53) {
+                    v.push((now - T, p.dst));
+                }
+            }
+        }
+        assert_eq!(s.lookup_poll(slot, T + 3000), Poll::Ready(Err(Error::TimedOut)));
+        v
+    };
+    // Its next hop says nothing: IPv4's gets its turns.
+    let mut s = up();
+    with4(&mut s);
+    assert_eq!(asked(&mut s), [(0, v4(3).into()), (1300, v4(3).into()), (2300, v4(3).into())]);
+    // No way there at all.
+    let mut s = stack(MAC, 7);
+    with4(&mut s);
+    s.six.cable_in(0);
+    s.receive(&advert(0, &[rdnss(far(), 1800)]), 0);
+    assert_eq!(asked(&mut s), [(0, v4(3).into()), (1000, v4(3).into()), (2000, v4(3).into())]);
+    // Three that can be reached: each is asked.
+    let mut s = up();
+    with4(&mut s);
+    s.receive(&advert(1800, &[rdnss(far(), 1800)]), T);
+    s.receive(&says(PEER_MAC, dns(), global(&s).unwrap()), T);
+    s.arp.learn(dns(), PEER_MAC, T, true);
+    assert_eq!(asked(&mut s), [(0, v4(3).into()), (1000, dns()), (2000, far())]);
 }
 
 // TCP and UDP between two stacks on one link.
@@ -815,6 +858,215 @@ fn datagrams() {
     l.a.udp_send(p, ll, 7, b"near", T).unwrap();
     l.run();
     assert_eq!(l.b.udp_take(&mut b).unwrap().src, l.a.addrs6().next().unwrap());
+}
+
+#[test]
+fn connections_that_began_before_a_smaller_link_was_found() {
+    // The way from a to b takes 1300 bytes; b calls a too, so that a has
+    // one that begins on each side.
+    let mut l = Link::new();
+    let (me, to) = (global(&l.a).unwrap(), global(&l.b).unwrap());
+    let (door, back) = (l.b.listen(to, false, 80).unwrap(), l.a.listen(me, false, 81).unwrap());
+    let one = l.a.connect(to, 80, l.now).unwrap();
+    l.run();
+    // These two stay half open: what a sends is held back.
+    let two = l.a.connect(to, 80, l.now).unwrap();
+    let mut held = drain(&mut l.a, l.now);
+    let three = l.b.connect(me, 81, l.now).unwrap();
+    for f in drain(&mut l.b, l.now) {
+        l.a.receive(&f, l.now);
+    }
+    held.extend(drain(&mut l.a, l.now));
+    l.a.send(one, &[1; 5000], l.now).unwrap();
+    let too_big = |l: &mut Link, f: &[u8]| {
+        let mut m = vec![2, 0, 0, 0, 0, 0, 5, 20];
+        m.extend(&f[14..400]);
+        l.a.receive(&frame(RMAC, router(), me, 64, &m), l.now);
+    };
+    let first = drain(&mut l.a, l.now).into_iter().find(|f| f.len() == FRAME).unwrap();
+    too_big(&mut l, &first);
+    assert_eq!(l.a.mtu_to(to, l.now), 1300);
+    held.iter().for_each(|f| l.b.receive(f, l.now));
+    l.largest = 0;
+    l.run();
+    let (four, five, six) = (l.b.accept(door).unwrap(), l.b.accept(door).unwrap(), l.a.accept(back).unwrap());
+    l.a.send(two, &[2; 5000], l.now).unwrap();
+    l.a.send(six, &[3; 5000], l.now).unwrap();
+    l.run();
+    assert_eq!((all(&mut l.b, four, l.now), all(&mut l.b, five, l.now)), (vec![1; 5000], vec![2; 5000]));
+    assert_eq!((all(&mut l.b, three, l.now), l.largest), (vec![3; 5000], 1314));
+    // One whose size was not lowered (the way was forgotten, then found by
+    // another) is told as well, though the size is known.
+    l.now += 600_000;
+    let late = l.a.connect(to, 80, l.now).unwrap();
+    l.run();
+    let other = l.b.accept(door).unwrap();
+    l.a.path_is(to, 1300, l.now);
+    l.a.send(late, &[4; 5000], l.now).unwrap();
+    let f = drain(&mut l.a, l.now).into_iter().find(|f| f.len() == FRAME).unwrap();
+    too_big(&mut l, &f);
+    l.largest = 0;
+    l.run();
+    assert_eq!((all(&mut l.b, other, l.now), l.largest), (vec![4; 5000], 1314));
+}
+
+#[test]
+fn what_is_said_of_datagrams_must_be_true() {
+    let mut l = Link::new();
+    let (me, to) = (global(&l.a).unwrap(), global(&l.b).unwrap());
+    l.b.udp_open(7).unwrap();
+    let door = l.b.listen(to, false, 80).unwrap();
+    let c = l.a.connect(to, 80, l.now).unwrap();
+    let p = l.a.udp_open(0).unwrap();
+    l.run();
+    l.b.accept(door).unwrap();
+    l.a.udp_send(p, to, 7, &[1; 1400], l.now).unwrap();
+    let f = drain(&mut l.a, l.now).pop().unwrap();
+    let big = |l: &mut Link, at: usize, v: u8| {
+        let mut m = vec![2, 0, 0, 0, 0, 0, 5, 20];
+        m.extend(&f[14..200]);
+        m[at] ^= v;
+        l.a.receive(&frame(RMAC, router(), me, 64, &m), l.now);
+        l.a.mtu_to(to, l.now)
+    };
+    // To another address, another port, from another port of ours.
+    for at in [8 + 39, 8 + 43, 8 + 41] {
+        assert_eq!(big(&mut l, at, 1), 1500);
+    }
+    assert_eq!(l.a.mtu_to(Addr([&to.0[..15], &[to.0[15] ^ 1]].concat().try_into().unwrap()), l.now), 1500);
+    assert_eq!(big(&mut l, 1, 0), 1300);
+    // The connection there goes on as it was.
+    l.a.send(c, &[1; 3000], l.now).unwrap();
+    l.largest = 0;
+    l.run();
+    assert_eq!(l.largest, FRAME);
+}
+
+#[test]
+fn a_card_that_takes_nothing_does_not_stop_this_machine() {
+    let mut s = up();
+    let me = global(&s).unwrap();
+    let door = s.listen(Addr::ANY, false, 8080).unwrap();
+    let (c, d) = (s.connect(me, 8080, T).unwrap(), s.connect(peer(), 80, T).unwrap());
+    s.udp_open(5000).unwrap();
+    let mut out = [0u8; FRAME];
+    s.deliver_own(T, &mut out);
+    assert_eq!((s.connected(c, T), s.connected(d, T)), (Poll::Ready(Ok(())), Poll::Pending));
+    let k = s.accept(door).unwrap();
+    s.send(c, &[5; 9000], T).unwrap();
+    s.deliver_own(T, &mut out);
+    assert_eq!(all(&mut s, k, T), [5; 9000]);
+    // What is for the wire waits for the card.
+    assert!(!sent(&mut s, T, 135).is_empty());
+}
+
+#[test]
+fn one_machine_cannot_take_every_connection() {
+    let mut s = up();
+    for _ in 12..64 {
+        let b: Box<Buffer> = vec![0u8; TCP_BUF].into_boxed_slice().try_into().unwrap();
+        s.give_buffer(Box::leak(b));
+    }
+    let me = global(&s).unwrap();
+    s.arp.learn(peer(), PEER_MAC, T, true);
+    let door = s.listen(Addr::ANY, false, 80).unwrap();
+    let mut held = Vec::new();
+    let mut last = None;
+    for i in 0..100 {
+        s.receive(&syn(peer(), me, 1000 + i, 80), T);
+        let Some(h) = drain(&mut s, T).iter().filter_map(|f| wire::tcp(&wire::ipv6(&f[14..])?)).map(|t| t.h).next_back() else { break };
+        let reply = TcpHead { sport: 1000 + i, dport: 80, seq: 101, ack: h.seq.wrapping_add(1), flags: ACK, window: 1000, mss: 0, scale: 0 };
+        s.receive(&segment(peer(), me, &reply, &[]), T);
+        held.push(s.accept(door).unwrap());
+        last = Some(reply);
+    }
+    assert_eq!(held.len(), 48);
+    let ours: Vec<_> = (0..16).map(|_| s.connect(far(), 80, T).unwrap()).collect();
+    ours.iter().for_each(|&c| s.abort(c));
+    // Those that are asked and say nothing are given up; one that answers
+    // is not, nor one nobody asks.
+    let (asked, quiet) = (*held.last().unwrap(), held[0]);
+    held[1..].iter().for_each(|&k| s.keep_alive(k, 10_000, 1000, 3));
+    let reply = last.unwrap();
+    let mut questions = Vec::new();
+    for now in (T..T + 60_000).step_by(100) {
+        for f in drain(&mut s, now) {
+            let Some(p) = wire::ipv6(&f[14..]) else { continue };
+            if p.proto == wire::ICMP6 && p.data[0] == 135 && p.data[8..24] == peer().0 {
+                s.receive(&says(PEER_MAC, peer(), me), now);
+            }
+            let Some(t) = wire::tcp(&p).filter(|t| t.h.dport == reply.sport && p.proto == wire::TCP) else { continue };
+            questions.push((now, t.h.flags, t.h.seq, t.h.ack, t.data.len()));
+            s.receive(&segment(peer(), me, &reply, &[]), now);
+        }
+    }
+    assert_eq!(questions.len(), 5, "{questions:?}");
+    assert!(questions.iter().all(|q| q.1 == ACK && q.2 == reply.ack.wrapping_sub(1) && q.3 == 101 && q.4 == 0));
+    assert_eq!((s.info(asked).unwrap().state, s.info(quiet).unwrap().state), (Poll::Ready(Ok(())), Poll::Ready(Ok(()))));
+    assert_eq!(s.info(held[1]).unwrap().state, Poll::Ready(Err(Error::TimedOut)));
+}
+
+#[test]
+fn two_stacks_say_they_are_still_there() {
+    let mut l = Link::new();
+    let to = global(&l.b).unwrap();
+    let door = l.b.listen(to, false, 80).unwrap();
+    let c = l.a.connect(to, 80, l.now).unwrap();
+    l.run();
+    let k = l.b.accept(door).unwrap();
+    l.a.keep_alive(c, 5000, 1000, 2);
+    for _ in 0..600 {
+        l.now += 100;
+        l.run();
+    }
+    assert_eq!(l.a.connected(c, l.now), Poll::Ready(Ok(())));
+    l.a.send(c, b"still", l.now).unwrap();
+    l.run();
+    assert_eq!(all(&mut l.b, k, l.now), b"still");
+}
+
+#[test]
+fn ipv6_alone_is_believed_when_dhcp_had_its_time() {
+    let mut s = up();
+    assert!(s.online(T) && !s.ready(T) && s.ready(T + 2100));
+    // The clock does not ask yet for a name that may be on IPv4 only.
+    let mut c = ntp::Client::new();
+    c.step(&ntp::Choice::new(), &mut s, T);
+    assert!(drain(&mut s, T).is_empty());
+    c.step(&ntp::Choice::new(), &mut s, T + 2100);
+    assert!(!drain(&mut s, T + 2100).is_empty());
+    s.cable_in(T + 9000);
+    drain(&mut s, T + 9000);
+    assert!(!s.ready(T + 9001));
+}
+
+#[test]
+fn the_cable_was_put_in() {
+    let mut s = up();
+    let own: Vec<_> = s.addrs6().collect();
+    // Long after boot, with a router all the time and then none.
+    let now = T + 60_000;
+    s.receive(&advert(0, &[]), now);
+    drain(&mut s, now);
+    s.cable_in(now + 100);
+    let out: Vec<_> = drain(&mut s, now + 100).iter().filter_map(|f| icmp(f)).collect();
+    let kinds: Vec<_> = out.iter().map(|m| m.4[0]).collect();
+    assert_eq!(kinds, [143, 135, 135, 133], "groups, whether our addresses are free, routers");
+    assert!(own.iter().all(|a| out.iter().any(|m| m.4[0] == 135 && m.4[8..24] == a.0)));
+    assert!(s.addrs6().next().is_none() && s.starting6());
+    // The same network: the same addresses, once nobody else had them.
+    s.receive(&usual(), now + 200);
+    drain(&mut s, now + 2000);
+    assert_eq!(s.addrs6().collect::<Vec<_>>(), own);
+    assert_eq!(s.from(far(), now + 2000), Some(own[1]));
+    // Another one: its address is used, not the old one.
+    s.cable_in(now + 3000);
+    drain(&mut s, now + 3000);
+    s.receive(&advert(1800, &[prefix("2600:77::", 0xc0, 7200, 3600)]), now + 3100);
+    for t in (3100..6000).step_by(100) {
+        drain(&mut s, now + t);
+    }
+    assert!(s.from(far(), now + 6000).unwrap().within(a("2600:77::"), 64));
 }
 
 /// `n` random numbers from a simple generator.

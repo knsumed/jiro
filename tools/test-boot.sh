@@ -1853,7 +1853,8 @@ if grep -q "jinxed panic" build/net.serial; then echo "FAIL [net] unexpected pan
 
 # net-e1000e, net-igb, net-virtio, net-rtl8139: the other cards jinxed knows, on the same
 # network: an address, a ping over IPv4 and IPv6 (whose router finds arcane
-# by multicast) and a file from the host.
+# by multicast) and a file from the host. The cable is taken out and put
+# in again before that.
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
 web=$!
@@ -1861,10 +1862,12 @@ sleep 1
 for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net rtl8139:rtl8139; do
   model=${card%%:*} name=${card#*:} s=net-${name%%-*}
   # shellcheck disable=SC2046
-  BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/arcane.img "$s" $(keys "net" "run ping 10.0.2.2" "run ping fec0::2") pause4 $(keys \
+  BOOT_WAIT=4 BOOT_EXTRA="-nic user,id=box,model=$model" boot build/arcane.img "$s" until:gateway mon:set_link:box:off pause1 mon:set_link:box:on until:cable:in pause4 $(keys "net" "run ping 10.0.2.2" "run ping fec0::2") pause4 $(keys \
     "run get http://10.0.2.2:$port/hello.txt")
   serial_has "$s" "network: $name, 52:54:00:12:34:56"
   serial_has "$s" "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
+  serial_has "$s" "network: cable out"
+  serial_has "$s" "network: cable in"
   serial_has "$s" "address: 10.0.2.15"
   serial_has "$s" "answer from 10.0.2.2 in "
   serial_has "$s" "answer from fec0::2 in "
@@ -2179,7 +2182,8 @@ if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.seri
 # passes on), TCP and UDP. ipv6-net: a whole network with IPv6 in a
 # program (tests/net/six.py, as the host may have none): an address
 # somebody has, names with one address or both, one that does not answer,
-# a smaller link on the way, calls from outside. ipv6-only: the same
+# a smaller link on the way, a machine that goes away without a word, calls
+# from outside, and the cable taken out and put in. ipv6-only: the same
 # without IPv4.
 mkdir -p build/ipv6-root && rm -rf build/ipv6-root && cp -r build/root build/ipv6-root
 musl-gcc -static-pie -O2 -o build/ipv6-root/arcane/home/inet6 tests/linux/inet6.c
@@ -2242,20 +2246,22 @@ for kind in net only; do
   BOOT_WAIT=3 BOOT_TIMEOUT=150 BOOT_DISK=build/ipv6-disk.img \
     BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
     boot build/arcane.img "$s" pause3 $(keys "net" "run ping v6.test") pause4 $(keys "run get http://both.test/" "run get http://v6.test/" \
-    "run get http://[2001:db8:77::80]/big big.txt" "${more[@]}") pause8
+    "run get http://[2001:db8:77::80]/big big.txt" "${more[@]}") pause12 \
+    mon:set_link:box:off pause8 mon:set_link:box:on pause5 $(keys "run get http://v6.test/ after.txt") pause2
   kill "$box" 2>/dev/null
   serial_has "$s" "ipv6:    2001:db8:6:"
   serial_has "$s" "dns:     2001:db8:6::53"
   serial_has "$s" "answer from v6.test in "
   serial_has "$s" "300000 bytes saved in big.txt"
-  for line in "dad: the first address is taken" "dad: another address is tried" "a router is asked for" "mld: groups are reported" \
+  serial_has "$s" "37 bytes saved in after.txt"
+  for line in "dad: the first address is taken" "dad: another address is tried" "a router is asked for" "mld: groups are reported" "cable: a router is asked for at once" \
     "http over ipv6 / Host: both.test" "http over ipv6 / Host: v6.test" "http over ipv6 /big Host: [2001:db8:77::80]"; do
     box_has "$s" "$line"
   done
   if grep "BAD" "build/$s-box.txt"; then echo "FAIL [$s] wrong packets"; ok=0; fi
   if grep -q "jinxed panic\|not supported" "build/$s.serial"; then echo "FAIL [$s] a panic or a missing call"; ok=0; fi
 done
-for line in "http over ipv4 / Host: v4.test" "dead: a SYN with no answer" "http over ipv4 / Host: dead.test" "http over ipv4 / Host: refuses.test" "small: too big, said so" \
+for line in "http over ipv4 / Host: v4.test" "dead: a SYN with no answer" "http over ipv4 / Host: dead.test" "http over ipv4 / Host: refuses.test" "small: too big, said so" "gone: asked whether it is still there" "cable: dhcp is asked at once" \
   "called arcane over ipv6: served to 2001:db8:77::80" "called arcane over ipv4: served to ::ffff:203.0.113.80" \
   "arcane answers a datagram over ipv6: thanks" "arcane answers a datagram over ipv4: thanks"; do
   box_has ipv6-net "$line"

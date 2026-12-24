@@ -127,7 +127,11 @@ struct Inet {
     /// Its UDP port is held in the stack.
     in_stack: bool,
     opts: u32,
+    /// `TCP_KEEPIDLE`, `TCP_KEEPINTVL` (seconds) and `TCP_KEEPCNT`.
+    keep: [u32; 3],
     tos: u32,
+    /// `connect` chose the address of `local`, not `bind` (UDP).
+    chosen: bool,
     /// `SO_RCVTIMEO` and `SO_SNDTIMEO`, in ms (0: none).
     rcv_ms: u64,
     snd_ms: u64,
@@ -158,7 +162,9 @@ const EMPTY: Inet = Inet {
     opened: false,
     in_stack: false,
     opts: 0,
+    keep: [7200, 75, 9],
     tos: 0,
+    chosen: false,
     rcv_ms: 0,
     snd_ms: 0,
     ring: 0,
@@ -265,7 +271,7 @@ fn alloc(tcp: bool, with_ring: bool, like: &Inet) -> Result<(u8, u16), i64> {
     let id = all().iter().position(|s| s.state == State::Free).ok_or(-ENOMEM)?;
     let s = &mut all()[id];
     let gen = s.gen.wrapping_add(1);
-    *s = Inet { state: State::Fresh, tcp, gen, v6: like.v6, only6: like.only6, opts: like.opts, ..EMPTY };
+    *s = Inet { state: State::Fresh, tcp, gen, v6: like.v6, only6: like.only6, opts: like.opts, keep: like.keep, ..EMPTY };
     if with_ring {
         if let Err(e) = give_ring(s) {
             s.state = State::Free;
@@ -568,6 +574,7 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
             s.local = i.local;
         }
     }
+    keep_alive(id, gen)?;
     // The SYN goes now, not at the next tick.
     netdev::poll();
     if nonblock {
@@ -613,12 +620,15 @@ fn local_connect(id: u8, gen: u16, to: Addr) -> Result<i64, i64> {
 }
 
 /// `connect` of a UDP socket: where it sends, and the only place it
-/// hears from (None: anywhere again).
+/// hears from (None: anywhere again). The address it sends from is chosen
+/// now and stays: the peer knows it by that.
 fn udp_connect(id: u8, gen: u16, to: Option<Addr>) -> Result<i64, i64> {
-    let Some(to) = to else {
-        get(id, gen)?.peer = ANY;
-        return Ok(0);
-    };
+    let s = get(id, gen)?;
+    if s.chosen {
+        (s.local.0, s.chosen) = (s.any(), false);
+    }
+    s.peer = ANY;
+    let Some(to) = to else { return Ok(0) };
     if to.1 == 0 {
         return Err(-EINVAL);
     }
@@ -628,7 +638,11 @@ fn udp_connect(id: u8, gen: u16, to: Option<Addr>) -> Result<i64, i64> {
     if s.local.1 == 0 {
         take_port(id as usize, s.any(), 0)?;
     }
-    get(id, gen)?.peer = to;
+    let (s, (st, now)) = (get(id, gen)?, netdev::stack_now().ok_or(-ENETUNREACH)?);
+    if s.local.0.unspecified() {
+        (s.local.0, s.chosen) = (st.from(to.0, now).ok_or(-ENETUNREACH)?, true);
+    }
+    s.peer = to;
     Ok(0)
 }
 
@@ -657,6 +671,7 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
             let Some((sock, i)) = st.accept(door).and_then(|k| Some((k, st.info(k)?))) else { continue };
             let c = get(n, ng)?;
             (c.state, c.local, c.peer, c.opened) = (State::Net(sock), i.local, i.remote, true);
+            keep_alive(n, ng)?;
             let fd = open_fd(lx, n, ng, flags)?;
             put_addr(lx, root, addr, alen, i.remote, c.v6)?;
             return Ok(fd);
@@ -1221,12 +1236,7 @@ pub fn name(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, peer: bool) -
             _ => return Err(-ENOTCONN),
         }
     } else {
-        let mut a = s.local;
-        // Sending somewhere picks the address it goes from.
-        if a.0.unspecified() && s.peer.1 != 0 && a.1 != 0 {
-            a.0 = netdev::stack_now().and_then(|(st, now)| st.from(s.peer.0, now)).unwrap_or(a.0);
-        }
-        a
+        s.local
     };
     if alen == 0 {
         return Err(-EFAULT);
@@ -1256,11 +1266,22 @@ fn time_opt(lx: &mut Lx, root: u64, at: u64, len: u64) -> Result<u64, i64> {
     Ok((sec as u64).saturating_mul(1000).saturating_add((usec as u64).div_ceil(1000)))
 }
 
+/// Tells the stack what socket `id` wants of `SO_KEEPALIVE`.
+fn keep_alive(id: u8, gen: u16) -> Result<i64, i64> {
+    let s = get(id, gen)?;
+    if let (State::Net(sock), Some((st, _))) = (s.state, netdev::stack_now()) {
+        let [after, every, times] = s.keep;
+        let after = if s.opts & OPT_KEEPALIVE != 0 { after } else { 0 };
+        st.keep_alive(sock, after as u64 * 1000, every as u64 * 1000, times as u8);
+    }
+    Ok(0)
+}
+
 /// What Linux gives for a bad timeout.
 const EDOM: i64 = 33;
 
 /// `setsockopt`: what programs set is taken; most of it changes nothing
-/// here (jinxed's TCP sends at once, has no keepalive and fixed buffers).
+/// here (jinxed's TCP sends at once and has fixed buffers).
 pub fn setsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let (id, gen, _) = of(lx, a[0] as i64)?;
     let (level, opt, val, len) = (a[1], a[2], a[3], a[4]);
@@ -1272,7 +1293,10 @@ pub fn setsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     };
     match (level, opt) {
         (SOL_SOCKET, 2) => flag(lx, OPT_REUSEADDR),
-        (SOL_SOCKET, 9) => flag(lx, OPT_KEEPALIVE),
+        (SOL_SOCKET, 9) => {
+            flag(lx, OPT_KEEPALIVE)?;
+            keep_alive(id, gen)
+        }
         (SOL_SOCKET, 6) => flag(lx, OPT_BROADCAST),
         (SOL_SOCKET, 15) => flag(lx, OPT_REUSEPORT),
         (SOL_SOCKET, 20) => {
@@ -1289,6 +1313,14 @@ pub fn setsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         (IPPROTO_TCP, 1) => flag(lx, OPT_NODELAY),
         // TCP_FASTOPEN_CONNECT: no (musl's resolver then connects first).
         (IPPROTO_TCP, 30) => Err(-ENOPROTOOPT),
+        (IPPROTO_TCP, 4..=6) if get(id, gen)?.tcp => {
+            let v = int_opt(lx, root, val, len)?;
+            if v == 0 || v > if opt == 6 { 127 } else { 32767 } {
+                return Err(-EINVAL);
+            }
+            get(id, gen)?.keep[opt as usize - 4] = v;
+            keep_alive(id, gen)
+        }
         (IPPROTO_TCP, _) if get(id, gen)?.tcp => Ok(0),
         (IPPROTO_IP, 1) => {
             get(id, gen)?.tos = int_opt(lx, root, val, len)? & 0xff;
@@ -1352,6 +1384,7 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         (SOL_SOCKET, 39) => int(&mut v, if s.v6 { AF_INET6 } else { AF_INET } as u32),
         (IPPROTO_TCP, 1) if s.tcp => int(&mut v, bit(OPT_NODELAY)),
         (IPPROTO_TCP, 2) if s.tcp => int(&mut v, 1460),
+        (IPPROTO_TCP, 4..=6) if s.tcp => int(&mut v, s.keep[a[2] as usize - 4]),
         (IPPROTO_IP, 1) => int(&mut v, s.tos),
         (IPPROTO_IP, 2) => int(&mut v, 64),
         (IPPROTO_IPV6, IPV6_V6ONLY) if s.v6 => int(&mut v, s.only6 as u32),

@@ -121,6 +121,8 @@ pub struct Stack {
     counter: u64,
     /// True once DHCP has given us `cfg`.
     bound: bool,
+    /// The card takes nothing: only what is for this machine moves.
+    shut: bool,
     cfg: Config,
     dhcp: dhcp::Client,
     arp: arp::Cache,
@@ -196,6 +198,20 @@ impl Stack {
         self.bound || self.online6(now)
     }
 
+    /// There is a way out, and no better one is about to come: with IPv6
+    /// alone, DHCP had its time (a name may have only an IPv4 address).
+    pub fn ready(&self, now: u64) -> bool {
+        self.bound || self.online6(now) && self.dhcp.late(now)
+    }
+
+    /// The cable was put in, maybe on another network: every address is
+    /// asked for again, and routers too.
+    pub fn cable_in(&mut self, now: u64) {
+        self.arp.forget();
+        self.dhcp_cable(now);
+        self.six.cable_in(now);
+    }
+
     /// Parses a dotted address such as `10.0.2.2`.
     pub fn parse_ip(s: &str) -> Option<Ip> {
         let mut ip = [0u8; 4];
@@ -232,7 +248,22 @@ impl Stack {
         None
     }
 
+    /// Moves only what this machine sends itself: for when the card takes
+    /// no frame (with no cable, its ring fills up and stays so).
+    pub fn deliver_own(&mut self, now: u64, out: &mut [u8; FRAME]) {
+        self.shut = true;
+        for _ in 0..OWN_FRAMES {
+            let Some(n) = self.next_frame(now, &mut out[..]) else { break };
+            self.take(&out[..n], now, true);
+        }
+        self.shut = false;
+    }
+
     fn next_frame(&mut self, now: u64, out: &mut [u8]) -> Option<usize> {
+        if self.shut {
+            // Only these three have frames for this machine.
+            return self.rst_out(now, out).or_else(|| self.udp_out(now, out)).or_else(|| self.tcp_out(now, out));
+        }
         if self.reply_len != 0 {
             let n = self.reply_len.min(FRAME);
             wire::put(out, 0, &self.reply[..n]);

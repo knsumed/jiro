@@ -13,6 +13,7 @@
 #include <errno.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,6 +95,14 @@ static void local(void) {
     len = sizeof a;
     if (getsockname(l, (void *)&a, &len) || len != 28 || !is(&a, "::") || a.sin6_port) fail("the address of a new socket");
 
+    // SO_KEEPALIVE's times.
+    if (getsockopt(l, IPPROTO_TCP, TCP_KEEPIDLE, &v, &len) || v != 7200) fail("TCP_KEEPIDLE is two hours at first");
+    v = 128;
+    if (!setsockopt(l, IPPROTO_TCP, TCP_KEEPCNT, &v, sizeof v) || errno != EINVAL) fail("TCP_KEEPCNT of 128");
+    v = 5;
+    if (setsockopt(l, IPPROTO_TCP, TCP_KEEPCNT, &v, sizeof v)) fail("TCP_KEEPCNT");
+    if (getsockopt(l, IPPROTO_TCP, TCP_KEEPCNT, &v, &len) || v != 5) fail("TCP_KEEPCNT of 5");
+
     // Addresses: too short, of the other family, not ours.
     struct sockaddr_in f4 = four("127.0.0.1", 0);
     if (!bind(l, (void *)&any, 23) || errno != EINVAL) fail("a short sockaddr_in6");
@@ -145,6 +154,15 @@ static void local(void) {
     if (connect(u6, (void *)&to6, sizeof to6) || send(u6, "six", 3, 0) != 3) fail("send over IPv6");
     if (recvfrom(u, b, 16, 0, (void *)&a, &len) != 3 || !is(&a, "::1") || ntohs(a.sin6_port) != port_of(u6)) fail("a datagram over IPv6");
     if (sendto(u, "back", 4, 0, (void *)&a, len) != 4 || recv(u6, b, 16, 0) != 4) fail("the answer over IPv6");
+    // connect gives it its address, and connect to nowhere takes it back.
+    len = sizeof a;
+    if (getsockname(u6, (void *)&a, &len) || !is(&a, "::1")) fail("the address connect chose");
+    int u7 = sock6(SOCK_DGRAM, 0);
+    in6 none = {.sin6_family = AF_UNSPEC};
+    if (connect(u7, (void *)&mapped, sizeof mapped) || getsockname(u7, (void *)&a, &len) || !is(&a, "::ffff:127.0.0.1")) fail("connect over IPv4");
+    if (connect(u7, (void *)&to6, sizeof to6) || getsockname(u7, (void *)&a, &len) || !is(&a, "::1")) fail("connect to another address");
+    if (connect(u7, (void *)&none, sizeof none) || getsockname(u7, (void *)&a, &len) || !is(&a, "::")) fail("connect to nowhere");
+    close(u7);
     // The one connected to the sender hears it, not the other.
     int u2 = sock6(SOCK_DGRAM, 1), v4 = socket(AF_INET, SOCK_DGRAM, 0);
     struct sockaddr_in all4 = four("0.0.0.0", port);
@@ -188,6 +206,14 @@ static void net(void) {
     snprintf(want, sizeof want, "%d bytes, sum %ld", (int)sizeof big, sum);
     for (int n = 0, k; (k = read(s, got + n, sizeof got - 1 - n)) > 0;) n += k;
     if (strcmp(got, want)) printf("inet6: '%s', not '%s'\n", got, want), exit(1);
+    close(s);
+    // One whose peer goes away without a word (six.py's /gone).
+    s = call("both.test", "80", AF_INET6, NULL);
+    int on = 1, one = 1, two = 2;
+    if (setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &on, 4) || setsockopt(s, IPPROTO_TCP, TCP_KEEPIDLE, &two, 4) ||
+        setsockopt(s, IPPROTO_TCP, TCP_KEEPINTVL, &one, 4) || setsockopt(s, IPPROTO_TCP, TCP_KEEPCNT, &two, 4)) fail("SO_KEEPALIVE");
+    if (write(s, "GET /gone HTTP/1.0\r\nHost: x\r\n\r\n", 34) != 34) fail("GET /gone");
+    if (read(s, got, sizeof got) != -1 || errno != ETIMEDOUT) fail("the end of a silent peer");
     close(s);
     int u = sock6(SOCK_DGRAM, 0);
     in6 small = six("2001:db8:77::1300", 5000), wide = six("2001:db8:77::80", 5000);

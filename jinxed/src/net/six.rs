@@ -28,6 +28,9 @@ const LINK: u8 = 0xff;
 /// The least any IPv6 link carries.
 pub const MIN_MTU: u16 = 1280;
 const HOUR_MS: u64 = 3_600_000;
+/// Between two questions to routers, at most, while there is none: one may
+/// come (with a cable that nobody watches, on USB).
+const ROUTERS_MAX_MS: u64 = 60_000;
 const DAY_MS: u64 = 24 * HOUR_MS;
 /// An address is replaced this long before it is old: the next one must be
 /// asked for.
@@ -174,6 +177,19 @@ impl Six {
     pub fn forget(&mut self) {
         // SAFETY: numbers, bools and an enum whose zero is `Free`.
         unsafe { (self as *mut Six).write_bytes(0, 1) };
+    }
+
+    /// The cable was put in, maybe on another network. Our addresses may be
+    /// somebody's there, and are not for new connections until a router
+    /// says so again.
+    pub fn cable_in(&mut self, now: u64) {
+        self.routers.iter_mut().for_each(|r| r.until = 0);
+        (self.asked, self.ask_at, self.tries) = (0, now, 0);
+        self.prefixes.iter_mut().for_each(|p| (p.new, p.tries) = (0, 0));
+        for l in self.addrs.iter_mut().filter(|l| l.is != Is::Free) {
+            (l.is, l.asked, l.at) = (Is::Trying, false, now);
+        }
+        (self.reports, self.report_at) = (2, now);
     }
 
     pub fn ours(&self, a: Addr) -> bool {
@@ -570,7 +586,7 @@ impl Stack {
         if self.six.routers.iter().all(|r| r.until == 0) && now >= self.six.ask_at {
             // Later and later: there may never be one (RFC 7559).
             let x = &mut self.six;
-            x.ask_at = now.saturating_add((ROUTERS_MS << x.asked.min(10)).min(HOUR_MS));
+            x.ask_at = now.saturating_add((ROUTERS_MS << x.asked.min(10)).min(ROUTERS_MAX_MS));
             x.asked = x.asked.saturating_add(1);
             wire::put(out, at, &[ROUTER_ASK, 0, 0, 0, 0, 0, 0, 0, OPT_FROM, 1]);
             wire::put(out, at + 10, &own);

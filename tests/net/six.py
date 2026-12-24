@@ -14,7 +14,7 @@ names say what they do:
   small.test    the way there (IPv6) takes packets of 1300 bytes
 
 The machines answer pings, HTTP on port 80 ("hello over ipv6 from ADDR";
-/big: 300 KB), and on port 9 tell how much they were sent. The first
+/big: 300 KB; /gone: not a word more, as if it had lost its power), and on port 9 tell how much they were sent. The first
 address arcane tries is taken. A datagram "tcp PORT" or "udp PORT" to port 7
 of the router makes it call that port of the sender. All that it sees is
 checked (checksums, hop limits), and said in LOG.
@@ -41,6 +41,8 @@ FIN, SYN, RST, PSH, ACK = 1, 2, 4, 8, 16
 
 mac = b"\xff" * 6  # arcane's
 said = set()
+# When a frame of arcane's came last, and the last one after a silence.
+heard = woke = 0.0
 
 
 def say(*a):
@@ -107,6 +109,8 @@ def icmp6(src, dst, hops, m):
         say("BAD: hop limit", hops, "in neighbour discovery")
     elif kind == 133:
         once("a router is asked for")
+        if time.time() < woke + 1:
+            once("cable: a router is asked for at once")
         advertise()
     elif kind == 135:
         about = IP(m[8:24])
@@ -141,6 +145,8 @@ def dns(q):
 
 def dhcp(m):
     kind = m[m.index(b"\x35\x01", 240) + 2]
+    if kind == 3 and m[12:16] == ARCANE4.packed and time.time() < woke + 1:
+        once("cable: dhcp is asked at once")
     if only6 or kind not in (1, 3):
         return
     options = bytes([53, 1, 2 if kind == 1 else 5, 54, 4]) + R4.packed + bytes([51, 4, 0, 0, 14, 16, 1, 4, 255, 255, 255, 0, 3, 4]) + R4.packed
@@ -157,7 +163,7 @@ class Conn:
         self.own, self.peer, self.client = own, peer, client
         self.una = self.next = 1000
         self.rcv, self.out, self.fin, self.window, self.mss = 0, b"", False, 0, 536
-        self.got, self.open, self.at = b"", False, 0.0
+        self.got, self.open, self.at, self.gone = b"", False, 0.0, False
         if client is not None:
             self.segment(SYN, b"")
 
@@ -179,6 +185,10 @@ class Conn:
             self.next += len(data) + last
 
     def input(self, seq, ack, flags, window, data, mss):
+        if self.gone:
+            if not flags & RST and not data and seq == self.rcv - 1:
+                once("gone: asked whether it is still there")
+            return False
         if flags & RST:
             say("tcp: reset by arcane", self.peer[1], "unlooked for" if self.client is None else "")
             return True
@@ -218,6 +228,9 @@ class Conn:
             self.out, self.fin = b"%d bytes, sum %d" % (len(self.got), sum(self.got)), True
         elif self.own[1] == 80 and b"\r\n\r\n" in self.got and not self.fin:
             path = self.got.split()[1].decode()
+            self.gone = path == "/gone"
+            if self.gone:
+                return
             say("http over", kind, path, [x for x in self.got.decode().split("\r\n") if x.startswith("Host")][0])
             body = b"x" * 300000 if path == "/big" else b"hello over %s from %s\n" % (kind.encode(), str(self.own[0]).encode())
             self.out, self.fin = b"HTTP/1.0 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body, True
@@ -288,6 +301,9 @@ while True:
         f = sock.recv(2048)
         kind, p = struct.unpack("!H", f[12:14])[0], f[14:]
         mac = f[6:12]
+        if heard and time.time() > heard + 6:
+            woke = time.time()
+        heard = time.time()
         if kind == 0x0806 and p[7] == 1 and not only6:
             asked = IP(p[24:28])
             if asked == R4:

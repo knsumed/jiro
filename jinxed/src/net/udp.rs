@@ -79,6 +79,11 @@ impl Stack {
         self.udp_ports.contains(&port)
     }
 
+    /// Did a datagram go from `own` to `peer`, among the last ones?
+    pub(super) fn udp_went(&self, own: (Addr, u16), peer: (Addr, u16)) -> bool {
+        own.1 != 0 && self.udp_uses(own.1) && self.outbox.iter().any(|d| !d.live && (d.own, d.lport) == own && (d.ip, d.rport) == peer)
+    }
+
     /// Queues `data` from our port `lport` to `ip`:`rport`.
     pub fn udp_send(&mut self, lport: u16, ip: impl Into<Addr>, rport: u16, data: &[u8], now_ms: u64) -> Result<(), Error> {
         self.udp_send_from((Addr::ANY, lport), (ip.into(), rport), data, now_ms)
@@ -93,7 +98,8 @@ impl Stack {
             return Err(Error::BadArgument);
         }
         let seq = self.udp_seq;
-        let d = self.outbox.iter_mut().find(|d| !d.live).ok_or(Error::Busy)?;
+        // The oldest place: the others still say what went (`udp_went`).
+        let d = self.outbox.iter_mut().filter(|d| !d.live).min_by_key(|d| d.seq).ok_or(Error::Busy)?;
         (d.live, d.ip, d.own, d.rport, d.lport, d.at, d.seq, d.len) = (true, ip, own, rport, lport, now_ms, seq, data.len() as u16);
         d.data[..data.len()].copy_from_slice(data);
         self.udp_seq += 1;

@@ -160,13 +160,20 @@ impl Stack {
         }
         let sent = match proto {
             wire::TCP => self.tcp_sent((src, sport), (dst, dport), seq),
-            wire::UDP => self.udp_uses(sport),
+            wire::UDP => self.udp_went((src, sport), (dst, dport)),
             _ => false,
         };
         match what {
-            Ok(mtu) if sent && mtu < self.mtu_to(dst, now) => {
-                self.path_is(dst, mtu, now);
-                self.tcp_smaller(dst, mtu);
+            Ok(mtu) if sent => {
+                if mtu < self.mtu_to(dst, now) {
+                    self.path_is(dst, mtu, now);
+                }
+                // Known already too: this connection may have begun before.
+                // What is said of a datagram, with no number in it that is
+                // hard to guess, does not touch connections.
+                if proto == wire::TCP {
+                    self.tcp_smaller(dst, self.mtu_to(dst, now));
+                }
             }
             Err(e) if sent && proto == wire::TCP => self.tcp_no_way((src, sport), (dst, dport), e),
             _ => {}
@@ -178,6 +185,9 @@ impl Stack {
         if self.ours(dst) {
             // `transmit` gives it back to us.
             return Hop::Mac(self.mac);
+        }
+        if self.shut {
+            return Hop::Wait;
         }
         let next = match dst.as_v4() {
             Some(_) if !self.bound => None,

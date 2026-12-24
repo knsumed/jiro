@@ -547,8 +547,9 @@ fn dns_retries_then_times_out() {
     let mut s = bound();
     let (slot, _, _, _) = ask(&mut s, "slow.example", 0);
     assert!(sent(&mut s, 999).is_empty());
-    assert_eq!(sent(&mut s, 1000).len(), 1, "one retry after 1 s");
-    assert!(sent(&mut s, 2500).is_empty());
+    assert_eq!(sent(&mut s, 1000).len(), 1, "again after 1 s");
+    assert_eq!(sent(&mut s, 2000).len(), 1);
+    assert!(sent(&mut s, 2900).is_empty());
     assert_eq!(s.lookup_poll(slot, 2999), Poll::Pending);
     assert_eq!(s.lookup_poll(slot, 3000), Poll::Ready(Err(Error::TimedOut)));
 }

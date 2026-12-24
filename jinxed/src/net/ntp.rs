@@ -172,7 +172,7 @@ impl Client {
     /// Asks `c`'s server when it is time to; called at every tick.
     pub fn step(&mut self, c: &Choice, st: &mut Stack, now: u64) {
         let next = match self.state {
-            State::Idle if !c.on || now < self.next_at || !st.online(now) => return,
+            State::Idle if !c.on || now < self.next_at || !st.ready(now) => return,
             State::Idle => st.lookup(c.server(), now).map(State::Looking),
             State::Looking(slot) => match st.lookup_poll(slot, now) {
                 Poll::Pending => return,

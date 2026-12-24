@@ -80,6 +80,16 @@ impl Card {
         }
     }
 
+    /// Is there a cable, with something at its other end? USB does not say.
+    fn link(&self) -> bool {
+        match self {
+            Card::Intel(c) => c.link(),
+            Card::Realtek(c) => c.link(),
+            Card::Virtio(c) => c.link(),
+            Card::Usb(..) => true,
+        }
+    }
+
     fn has_room(&mut self) -> bool {
         match self {
             Card::Intel(c) => c.has_room(),
@@ -102,6 +112,8 @@ impl Card {
 /// The card in use, and the PC's own while one on USB is.
 static mut CARD: Option<Card> = None;
 static mut OWN: Option<Card> = None;
+/// The card in use had a cable at the last tick.
+static mut LINK: bool = true;
 /// The stack is there, from boot on: with no card too, as one may come.
 static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
@@ -266,7 +278,7 @@ fn look() {
         clock().1.restart(st);
     }
     *cur = next;
-    unsafe { *addr_of_mut!(SAID) = [false; 2] };
+    unsafe { (*addr_of_mut!(SAID), *addr_of_mut!(LINK)) = ([false; 2], true) };
 }
 
 pub fn present() -> bool {
@@ -321,6 +333,15 @@ pub fn poll() {
     let Some(stack) = stack() else { return };
     let mut card = card();
     let now = sched::now_ms();
+    if let Some(up) = card.as_ref().map(|c| c.link()) {
+        let was = core::mem::replace(unsafe { &mut *addr_of_mut!(LINK) }, up);
+        if up != was {
+            let _ = writeln!(crate::serial::Serial, "network: cable {}", if up { "in" } else { "out" });
+        }
+        if up && !was {
+            stack.cable_in(now);
+        }
+    }
     let mut arrived = |f: &[u8]| {
         let head = f.get(..8).map_or(0, |h| u64::from_le_bytes([h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]]));
         crate::rng::stir(head ^ f.len() as u64, true);
@@ -352,6 +373,7 @@ pub fn poll() {
     for _ in 0..FRAMES_PER_TICK {
         // A frame the stack made and the card did not take is lost.
         if card.as_mut().is_some_and(|c| !c.has_room()) {
+            stack.deliver_own(now, &mut out);
             break;
         }
         // With no card it goes nowhere.
@@ -473,7 +495,8 @@ fn configured() -> Result<(), Error> {
     if !present() {
         return Err(Error::NoNetwork);
     }
-    wait(5000, |s, now| if s.online(now) { Poll::Ready(Ok(())) } else { Poll::Pending }, Err(Error::NoNetwork))
+    wait(5000, |s, now| if s.ready(now) { Poll::Ready(()) } else { Poll::Pending }, ());
+    if stack().is_some_and(|s| s.online(sched::now_ms())) { Ok(()) } else { Err(Error::NoNetwork) }
 }
 
 /// The same for a way to `ip`; IPv6 is only waited for while it starts.

@@ -218,6 +218,8 @@ pub mod virtq {
 pub const VIRTIO_NET_HDR: usize = 10;
 /// The one feature jinxed takes from virtio-net: it says its MAC address.
 pub const VIRTIO_NET_F_MAC: u32 = 1 << 5;
+/// It says whether there is a link, after its address.
+pub const VIRTIO_NET_F_STATUS: u32 = 1 << 16;
 
 #[cfg(test)]
 mod tests;

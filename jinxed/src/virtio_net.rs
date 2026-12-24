@@ -10,7 +10,7 @@ use core::sync::atomic::{fence, Ordering};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::PAGE;
 use jinxed::nic::virtq::{self, Layout};
-use jinxed::nic::{VIRTIO_NET_F_MAC, VIRTIO_NET_HDR};
+use jinxed::nic::{VIRTIO_NET_F_MAC, VIRTIO_NET_F_STATUS, VIRTIO_NET_HDR};
 
 use crate::arch::{inb, inl, inw, outb, outl, outw};
 use crate::pci;
@@ -140,6 +140,8 @@ pub struct VirtioNet {
     tx_busy: [bool; MAX_N as usize],
     tx_next: u16,
     mac: [u8; 6],
+    /// It says whether there is a link.
+    tells: bool,
 }
 
 impl VirtioNet {
@@ -151,17 +153,18 @@ impl VirtioNet {
         // All 32 ports must be below 0x10000.
         io.checked_add(PORTS)?;
         dev.enable_io_and_dma();
-        unsafe {
+        let tells = unsafe {
             outb(io + STATUS, 0);
             outb(io + STATUS, ACKNOWLEDGE);
             outb(io + STATUS, ACKNOWLEDGE | DRIVER);
             let has = inl(io + FEATURES);
-            outl(io + GUEST_FEATURES, has & VIRTIO_NET_F_MAC);
+            outl(io + GUEST_FEATURES, has & (VIRTIO_NET_F_MAC | VIRTIO_NET_F_STATUS));
             if has & VIRTIO_NET_F_MAC == 0 {
                 outb(io + STATUS, FAILED);
                 return None;
             }
-        }
+            has & VIRTIO_NET_F_STATUS != 0
+        };
         let (Some(rx), Some(tx)) = (Queue::new(io, frames, 0), Queue::new(io, frames, 1)) else {
             unsafe { outb(io + STATUS, FAILED) };
             return None;
@@ -170,7 +173,7 @@ impl VirtioNet {
         for (i, b) in mac.iter_mut().enumerate() {
             *b = unsafe { inb(io + CONFIG + i as u16) };
         }
-        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; MAX_N as usize], tx_next: 0, mac };
+        let mut card = VirtioNet { io, rx, tx, tx_busy: [false; MAX_N as usize], tx_next: 0, mac, tells };
         for i in 0..card.rx.n {
             card.rx.set_desc(i, (BUF - VIRTIO_NET_HDR as u64) as u32, virtq::WRITE);
             card.rx.offer(i);
@@ -184,6 +187,10 @@ impl VirtioNet {
 
     pub fn mac(&self) -> [u8; 6] {
         self.mac
+    }
+
+    pub fn link(&self) -> bool {
+        !self.tells || unsafe { inb(self.io + CONFIG + 6) } & 1 != 0
     }
 
     /// Hands each frame received since the last call to `f`.

@@ -1,6 +1,6 @@
 //! The DNS client: A and AAAA records through the name server DHCP gave or
-//! those routers advertise (IPv6), one retry after a second (with the next
-//! server, if there is one), three seconds in all. Answers follow CNAMEs inside the same
+//! those routers advertise (IPv6), again after one second and after two
+//! (each time the next server, if there are more), three seconds in all. Answers follow CNAMEs inside the same
 //! reply. Names in replies are read with compression pointers, at most 16
 //! of them, so a loop ends; anything malformed reads as "name not found".
 
@@ -12,7 +12,10 @@ use super::{Addr, Error, Poll, Stack};
 pub const SLOTS: usize = 8;
 const RETRY_MS: u64 = 1000;
 const GIVE_UP_MS: u64 = 3000;
-const SENDS: u8 = 2;
+const SENDS: u8 = 3;
+/// How long the way to the server whose turn it is may take to be found,
+/// before another is asked in its place.
+const PATIENCE_MS: u64 = 300;
 /// A name in wire form: length-prefixed labels and a 0, at most 255 bytes.
 pub const NAME: usize = 256;
 const POINTERS: usize = 16;
@@ -234,14 +237,21 @@ impl Stack {
             if l.state != ASKING || l.sends >= SENDS || now < l.next_at {
                 continue;
             }
+            let (turn, patient) = (l.sends as usize, now < l.next_at.saturating_add(PATIENCE_MS));
             let n = self.servers(now).count();
-            let Some(server) = self.servers(now).nth(l.sends as usize % n.max(1)) else { continue };
-            let Some(from) = self.from(server, now) else { continue };
-            let mac = match self.hop(server, now, out) {
-                Hop::Mac(m) => m,
-                Hop::Sent(n) => return Some(n),
-                Hop::Wait => continue,
-            };
+            let mut found = None;
+            for k in 0..n {
+                let Some(server) = self.servers(now).nth((turn + k) % n) else { break };
+                let Some(from) = self.from(server, now) else { continue };
+                match self.hop(server, now, out) {
+                    Hop::Mac(m) => found = Some((m, from, server)),
+                    Hop::Sent(n) => return Some(n),
+                    Hop::Wait if patient => {}
+                    Hop::Wait => continue,
+                }
+                break;
+            }
+            let Some((mac, from, server)) = found else { continue };
             let l = &mut self.lookups[i];
             l.sends += 1;
             l.next_at = now.saturating_add(RETRY_MS);

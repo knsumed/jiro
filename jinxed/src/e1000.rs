@@ -39,6 +39,7 @@ const MTA: u64 = 0x5200;
 const RAL: u64 = 0x5400;
 const RAH: u64 = 0x5404;
 
+const STATUS_LINK: u32 = 1 << 1;
 const CTRL_ASDE: u32 = 1 << 5;
 const CTRL_SLU: u32 = 1 << 6;
 const CTRL_RST: u32 = 1 << 26;
@@ -251,6 +252,10 @@ impl E1000 {
 
     pub fn name(&self) -> &'static str {
         self.family.name()
+    }
+
+    pub fn link(&self) -> bool {
+        self.rd(STATUS) & STATUS_LINK != 0
     }
 
     /// Hands each frame received since the last call to `f`, at most `RX_N`.

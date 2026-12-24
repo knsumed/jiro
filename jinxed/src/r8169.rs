@@ -30,6 +30,9 @@ const UNLOCK: u8 = 0xC0;
 const CONFIG2: u16 = 0x53;
 const CONFIG5: u16 = 0x56;
 const PHY: u16 = 0x60;
+/// The 8139's link is off (bit 2); the others' is on (bit 1).
+const MEDIA: u16 = 0x58;
+const PHY_STATUS: u16 = 0x6C;
 const POWER: u16 = 0x6F;
 const MAC_OCP: u16 = 0xB0;
 const PHY_OCP: u16 = 0xB8;
@@ -246,6 +249,10 @@ impl R8169 {
 
     pub fn name(&self) -> &'static str {
         self.chip.name()
+    }
+
+    pub fn link(&self) -> bool {
+        if self.chip == Chip::R8139 { self.r8(MEDIA) & 1 << 2 == 0 } else { self.r8(PHY_STATUS) & 1 << 1 != 0 }
     }
 
     /// Hands each frame received since the last call to `f`, at most a

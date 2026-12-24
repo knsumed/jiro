@@ -47,6 +47,9 @@ const RST_MS: u64 = 2000;
 /// `accept` on one, half open ones too; three times that on all.
 pub const LISTENERS: usize = 32;
 const WAITING: usize = 8;
+/// Free sockets a peer's SYN leaves to the programs here, or one machine
+/// that calls a server again and again would cut all others off.
+const KEPT: usize = 16;
 /// SYN-ACKs sent for one SYN: many come from nobody.
 const ANSWERS: u8 = 4;
 
@@ -109,6 +112,13 @@ struct Conn {
     /// When to retransmit; 0: no timer.
     rto_at: u64,
     tries: u8,
+    /// When the peer was last heard, how a silent one is asked whether it is
+    /// still there (after ms, then every ms, times; 0: it is not), how
+    /// often it was, and whether the next ACK asks.
+    heard: u64,
+    keep: (u64, u64, u8),
+    asks: u8,
+    ask: bool,
     free_at: u64,
     snd_head: usize,
     snd_len: usize,
@@ -268,10 +278,14 @@ impl Tcb {
             } else if self.fin_ready() {
                 h.flags |= FIN;
                 used = 1;
+            } else if self.c.ask {
+                // A number it has already: it must say what it has.
+                h.seq = h.seq.wrapping_sub(1);
             }
             used += len;
         }
         let c = &mut self.c;
+        c.ask = false;
         c.snd_nxt = c.snd_nxt.wrapping_add(used as u32);
         if wire::after(c.snd_nxt, c.snd_max) {
             c.snd_max = c.snd_nxt;
@@ -477,6 +491,17 @@ impl Tcb {
             self.free();
             return rst;
         }
+        let (after, every, times) = c.keep;
+        if after != 0 && c.rto_at == 0 && c.state == State::Open && now >= c.heard.saturating_add(after + every * c.asks as u64) {
+            if c.asks >= times {
+                let rst = self.rst();
+                self.fail(Error::TimedOut);
+                return Some(rst);
+            }
+            let c = &mut self.c;
+            (c.asks, c.ask, c.ack_due) = (c.asks + 1, true, c.ack_due.max(1));
+            return None;
+        }
         if c.rto_at == 0 || now < c.rto_at || c.state == State::Dead {
             return None;
         }
@@ -556,6 +581,10 @@ impl Stack {
             // The timer runs from now, even while ARP holds the SYN back.
             rto_at: now.saturating_add(RTO_MS),
             tries: 0,
+            heard: now,
+            keep: (0, 0, 0),
+            asks: 0,
+            ask: false,
             free_at: u64::MAX,
             snd_head: 0,
             snd_len: 0,
@@ -697,6 +726,15 @@ impl Stack {
         }
     }
 
+    /// A peer silent for `after` ms is asked whether it is still there, then
+    /// `times` in all, `every` ms apart; with no answer the connection is
+    /// over. `after` 0: never.
+    pub fn keep_alive(&mut self, s: Socket, after: u64, every: u64, times: u8) {
+        if let Ok(t) = self.sock(s) {
+            (t.c.keep, t.c.asks) = ((after, every, times), 0);
+        }
+    }
+
     /// Where socket `s` stands.
     pub fn info(&mut self, s: Socket) -> Option<Info> {
         let t = self.sock(s).ok()?;
@@ -800,11 +838,12 @@ impl Stack {
                 && t.c.rport == h.sport
                 && t.c.lport == h.dport
         });
-        match hit {
-            Some(t) if t.c.state == State::SynSent => t.syn_sent_in(s),
-            Some(t) if t.c.state == State::SynRcvd => t.syn_rcvd_in(s, now),
-            Some(t) => t.open_in(s, now),
-            None => self.stranger_in(ip, s, now),
+        let Some(t) = hit else { return self.stranger_in(ip, s, now) };
+        (t.c.heard, t.c.asks) = (now, 0);
+        match t.c.state {
+            State::SynSent => t.syn_sent_in(s),
+            State::SynRcvd => t.syn_rcvd_in(s, now),
+            _ => t.open_in(s, now),
         }
     }
 
@@ -820,7 +859,8 @@ impl Stack {
             let door = i as u8 + 1;
             // With no room it is dropped: the peer asks again.
             let held = |one: bool| self.socks.iter().filter(|t| t.c.state != State::Free && t.c.door != 0 && !(one && t.c.door != door)).count();
-            if held(true) < WAITING && held(false) < 3 * WAITING {
+            let free = self.socks.iter().filter(|t| t.c.state == State::Free).count();
+            if held(true) < WAITING && held(false) < 3 * WAITING && free > KEPT {
                 if let Some(new) = self.new_conn(State::SynRcvd, (ip.dst, h.dport), (ip.src, h.sport), door, now) {
                     self.socks[new.0 as usize].syn_in(h);
                 }
@@ -853,11 +893,18 @@ impl Stack {
     }
 
     /// Packets for `ip` may only have `mtu` bytes: what is on its way goes
-    /// again, in smaller segments.
+    /// again, in smaller segments. A connection that begins sends small ones
+    /// from the start.
     pub(super) fn tcp_smaller(&mut self, ip: Addr, mtu: u16) {
         let mss = mtu - 20 - if ip.is_v4() { wire::HEAD4 } else { wire::HEAD6 } as u16;
-        for t in self.socks.iter_mut().filter(|t| t.c.state == State::Open && t.c.ip == ip && t.c.peer_mss > mss) {
-            (t.c.mss, t.c.peer_mss, t.c.snd_nxt) = (mss, mss, t.c.snd_una);
+        for c in self.socks.iter_mut().map(|t| &mut t.c).filter(|c| c.ip == ip) {
+            c.mss = c.mss.min(mss);
+            if c.peer_mss > mss {
+                c.peer_mss = mss;
+                if c.state == State::Open {
+                    c.snd_nxt = c.snd_una;
+                }
+            }
         }
     }
 
