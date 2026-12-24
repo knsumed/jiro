@@ -31,6 +31,7 @@ pub use tabi::paint::{text_width, Canvas, Rect};
 
 mod field;
 mod list;
+pub mod ui;
 pub use field::Field;
 pub use list::{List, SCROLLBAR};
 
@@ -55,11 +56,15 @@ pub mod look {
     pub const JINX: u32 = 0x48b4dc;
 }
 
-/// The accent chosen in the settings (`accent rrggbb` in appearance.txt).
-pub fn accent() -> u32 {
+fn appearance() -> Vec<u8> {
     let mut b = Vec::new();
     jrt::sys::read_file("/arcane/system/appearance.txt", &mut b);
-    accent_in(&b)
+    b
+}
+
+/// The accent chosen in the settings (`accent rrggbb` in appearance.txt).
+pub fn accent() -> u32 {
+    accent_in(&appearance())
 }
 
 fn accent_in(file: &[u8]) -> u32 {
@@ -105,7 +110,9 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
     jrt::window::sizable();
     let mut px = jrt::window::Pixels::for_window();
     let (mut w, mut h) = (px.width() as i32, px.height() as i32);
-    let mut app = make(w, h, accent());
+    let look = appearance();
+    ui::set_glass(ui::glass_in(&look));
+    let mut app = make(w, h, accent_in(&look));
     let mut next = Next::Redraw;
     loop {
         match next {
@@ -160,6 +167,9 @@ pub enum Button {
 }
 
 pub fn button(c: &mut Canvas, r: Rect, label: &str, kind: Button, accent: u32) {
+    if ui::glass() {
+        return ui::button(c, r, label, kind, accent);
+    }
     c.fill(r, if kind == Button::Off { look::PANEL } else { look::BUTTON });
     c.frame(r, match kind {
         Button::Plain => look::LINE,

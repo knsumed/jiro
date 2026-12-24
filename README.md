@@ -9,7 +9,7 @@ A from-scratch operating system. Not based on Linux, Unix or BSD.
 - Language: **jinx-lang** (`jl`)
 - Target: x86_64, tested in QEMU
 
-Design: see `docs/superpowers/specs/2026-12-15-jiro-design.md`; what comes next: `docs/superpowers/specs/2026-12-16-jiro-roadmap.md`. License: MIT.
+Design: see `docs/superpowers/specs/2026-12-15-jiro-design.md`; what comes next: `docs/superpowers/specs/2026-12-16-jiro-roadmap.md`. License: MIT, but for the icons (GPL-3.0) and the font (OFL-1.1): see The desktop.
 
 ## Build and run
 
@@ -315,6 +315,14 @@ The `.jx` format: a 32-byte header (magic `JX 01 00`, entry, image size, zeroed 
 Programs can also be written in Rust, on `jrt` (`jrt/`, no dependencies): `jrt::entry!(main)` with `fn main(args: &str) -> i64`, the syscalls (`jrt::sys`), a global allocator that frees and uses memory again (`jrt::heap`, over jinxed's heap: 256 MiB at most), a panic handler (`panic: <message> at <file>:<line>`, exit code 101), the window (`jrt::window`: `open`, `size`, `Pixels`, `draw`, `event`) and the network (`jrt::net::connect(host, port, tls)`, plain or TLS 1.3). Each crate in `apps/` is built for `x86_64-unknown-none` (no SSE), linked at `0x4000_0000` by `jrt/link.ld`, and turned into `/arcane/system/programs/<name>.jx` by `tools/make-jx.py` (`tools/build-apps.sh`, called by `tools/build.sh`). Try `run rhello` on the desktop, `run rhello alloc`, or `run rhello https example.com 443`.
 
 ## The desktop
+
+![files in the glass look](docs/glass-files.png)
+
+![settings in the glass look](docs/glass-settings.png)
+
+**Liquid glass** is the look arcane starts with: a bar along the top, a dock, jyu in a glass window, glass title bars, menus and login (`jinxed/src/glass.rs` bends and blurs what is behind, on the CPU; `jinxed/src/desktop/draw/liquid.rs`), and settings and files with round groups, switches and a proportional font (`jinxed/src/mac.rs`, shared with the apps through `jui::ui`). Settings > appearance > style goes back to the flat look described below (`style classic` in `/arcane/system/appearance.txt`; `ARCANE_STYLE=classic tools/build.sh` makes such a disk). A disk without the icons gets the flat look too. edit, view, paint and tabi keep their own colours for now, and the installer is flat.
+
+Not arcane's own work, and under their own licences, kept beside them: the icons are from [WhiteSur](https://github.com/vinceliuice/WhiteSur-icon-theme) by Vince Liuice (GPL-3.0, `root/arcane/system/icons`), the font is [Inter](https://rsms.me/inter) (SIL Open Font License 1.1, `jinxed/assets/ui-font-LICENSE.txt`).
 
 The look comes from the mockup `docs/mockups/desktop.html`. jinxed draws it itself (`jinxed/src/gfx.rs`, `jinxed/src/desktop/`): the font is DejaVu Sans Mono and the icons are the mockup's, both turned into small alpha masks in `jinxed/assets` by `tools/make-font.py` and `tools/make-assets.js` (the build uses the committed files). The arcane menu opens files, jyu, paint, edit, tabi, settings and the places in `/arcane`, and has lock, restart and shut down. A double click on a desktop icon opens it.
 

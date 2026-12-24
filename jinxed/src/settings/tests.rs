@@ -259,3 +259,14 @@ fn the_accent_is_on_the_chosen_section() {
     assert_eq!(c.get(row.right() - 20, row.y + 15), JINX);
     assert_eq!(c.get(row.x + 2, row.y + 2), crate::desktop::draw::HOVER);
 }
+
+#[test]
+fn every_section_has_its_icon() {
+    let icons = include_bytes!("../../assets/settings.icons");
+    let (small, large) = (24 * 24 * 4, 48 * 48 * 4);
+    assert_eq!(icons.len(), SECTIONS.len() * (small + large));
+    // Never more colour than coverage; no two the same.
+    assert!(icons.chunks_exact(4).all(|p| p[..3].iter().all(|&v| v <= p[3])));
+    let all: Vec<&[u8]> = icons[..SECTIONS.len() * small].chunks(small).collect();
+    assert!((1..all.len()).all(|i| !all[..i].contains(&all[i])));
+}

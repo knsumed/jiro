@@ -3,6 +3,7 @@
 //! their pixel sizes).
 
 pub mod bar;
+pub mod controls;
 pub mod liquid;
 pub mod round;
 
@@ -115,6 +116,17 @@ impl Assets {
         self.kit.as_ref().filter(|_| crate::appearance::glass())
     }
 
+    /// What labels are written in: the glass look's letters, starting with
+    /// a capital, or jyu's font.
+    pub fn label(&self) -> Font<'static> {
+        if self.glass().is_some() { Font::of(crate::mac::PLAIN.capital()) } else { self.font }
+    }
+
+    /// The same for names, which are left as they are.
+    pub fn name(&self) -> Font<'static> {
+        if self.glass().is_some() { Font::of(crate::mac::PLAIN) } else { self.font }
+    }
+
     /// The copy of the login's picture (`login`) or the wallpaper's, if it
     /// is there and in the accent now.
     pub fn backdrop(&self, login: bool) -> Option<&'static [Color]> {
@@ -192,7 +204,7 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         let focused = d.focused() == Some(w.id);
         let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
         let low = match glass {
-            Some(k) => liquid::window(c, a, k, w, focused),
+            Some(k) => liquid::window(c, k, w, focused),
             None => {
                 window(c, a, w, focused);
                 None
@@ -372,6 +384,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     let outline = Rect::new(m.x - 1, m.y, m.w + 1, m.h + 1);
     let glass = a.glass();
     let (dim, grey) = liquid::greys(a);
+    let font = a.label();
     let under = (d.bar.rounded && glass.is_none()).then(|| Under::save(c, outline, WINDOW_R, ALL));
     if let Some(k) = glass {
         liquid::sheet(c, k, m, liquid::SHEET_R);
@@ -390,11 +403,11 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     // Header: the logo, the name, the version.
     let hy = m.y + 1;
     c.mask(x0 + 16, hy + 12, &a.logo_40, accent(), 255);
-    c.text(x0 + 70, hy + 14, "arcane", TEXT_BRIGHT, &a.font);
-    c.text(x0 + 70, hy + 32, "jinxed 0.1", dim, &a.font);
+    c.text(x0 + 70, hy + 14, "arcane", TEXT_BRIGHT, &font);
+    c.text(x0 + 70, hy + 32, "jinxed 0.1", dim, &font);
     line(c, hy + MENU_HEADER_H);
     // Applications: name, and what it is on the right.
-    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", grey, &a.font);
+    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", grey, &font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
         let r = menu.app_row(i);
         let on = hover == Some(Row::App(i));
@@ -406,8 +419,8 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
             Some(k) => k.icons[i].draw(c, x0 + 14, r.y + 4, 24),
             None => c.mask(x0 + 16, r.y + 7, &a.menu[i], dim, 255),
         }
-        c.text(x0 + 46, r.y + 8, name, fg, &a.font);
-        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, dim, &a.font);
+        c.text(x0 + 46, r.y + 8, name, fg, &font);
+        c.text(r.right() - 40 - font.width(note), r.y + 8, note, dim, &font);
         if d.bar.is_pinned(*item) {
             pin_mark(c, r.right() - 24, r.y + 10, grey);
         }
@@ -415,7 +428,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     // Places.
     let py = menu.place_row(0).y - LABEL_H - 8 - 1;
     line(c, py);
-    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", grey, &a.font);
+    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", grey, &font);
     for (i, (_, name)) in PLACES.iter().enumerate() {
         let r = menu.place_row(i);
         let on = hover == Some(Row::Place(i));
@@ -425,10 +438,10 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         match glass {
             Some(k) => k.icons[APPS.len() + 1 + i].draw(c, x0 + 14, r.y + 3, 24),
             None => {
-                c.text(x0 + 20, r.y + 7, "/", dim, &a.font);
+                c.text(x0 + 20, r.y + 7, "/", dim, &font);
             }
         }
-        c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+        c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &font);
     }
     // Footer: lock, restart and shut down, as plain links.
     let f = menu.footer();
@@ -438,7 +451,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     if on {
         lit(c, lock);
     }
-    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { grey } else if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { grey } else if on { TEXT_BRIGHT } else { TEXT }, &font);
     let [restart, shut] = menu.footer_buttons();
     for (r, label, icon, row) in [(restart, "restart", &a.restart, Row::Restart), (shut, "shut down", &a.shutdown, Row::ShutDown)] {
         let on = hover == Some(row);
@@ -447,7 +460,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         }
         let icon_colour = if row == Row::ShutDown { accent() } else { dim };
         c.mask(r.x + 12, r.y + 8, icon, icon_colour, 255);
-        c.text(r.x + 32, r.y + 6, label, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+        c.text(r.x + 32, r.y + 6, label, if on { TEXT_BRIGHT } else { TEXT }, &font);
     }
     if let Some(u) = under {
         u.restore(c, [LINE; 4], None);

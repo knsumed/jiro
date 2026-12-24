@@ -260,6 +260,7 @@ fn panel(c: &mut Canvas, d: &Desktop, a: &Assets, r: Rect, radius: i32) -> (Opti
 
 pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
     let (dim, grey) = liquid::greys(a);
+    let font = a.label();
     let r = p.rect;
     let (under, shade) = panel(c, d, a, r, POPUP_R);
     let clip = c.clip();
@@ -270,7 +271,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
     head[0] = b'>';
     head[1..1 + n].copy_from_slice(&name.as_bytes()[..n]);
     let head = core::str::from_utf8(&head[..1 + n]).unwrap_or(">");
-    c.text(r.x + 12, r.y + POPUP_PAD + 4, head, dim, &a.font);
+    c.text(r.x + 12, r.y + POPUP_PAD + 4, if a.glass().is_some() { name } else { head }, dim, &font);
     c.set_clip(clip);
     if let Some(s) = p.sep {
         let y = p.row(s).y - POPUP_SEP + 4;
@@ -290,7 +291,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
         }
         let fg = if on { TEXT_BRIGHT } else { TEXT };
         glyph(c, row.x + 11, row.y + 8, ch, dim);
-        c.text(row.x + 33, row.y + 6, label(ch), fg, &a.font);
+        c.text(row.x + 33, row.y + 6, label(ch), fg, &font);
         if let (Choice::Close, Target::Slot(s)) = (ch, p.target) {
             let n = d.slot_windows(s).count();
             let note = if n == 1 { "1 window" } else { "windows" };
@@ -302,8 +303,8 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
             } else {
                 note
             };
-            let x = row.right() - 12 - note.len() as i32 * CELL_W;
-            c.text(x, row.y + 6, note, grey, &a.font);
+            let x = row.right() - 12 - font.width(note);
+            c.text(x, row.y + 6, note, grey, &font);
         }
     }
     if let Some(u) = under {
@@ -313,6 +314,9 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
 
 /// Two or more buttons in a row, one chosen.
 fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+    if a.glass().is_some() {
+        return controls::segments(c, &a.label(), &[r], &[text], if on { 0 } else { 1 }, true);
+    }
     c.fill(r, if on { HOVER } else { BLACK });
     c.frame(r, if on { HOVER } else { DARK_LINE });
     let x = r.x + (r.w - text.len() as i32 * CELL_W) / 2;
@@ -320,6 +324,9 @@ fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
 }
 
 fn radio(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+    if a.glass().is_some() {
+        return controls::check(c, &a.label(), r, text, on, true);
+    }
     let (cx, cy) = (r.x + 7, r.y + r.h / 2);
     c.disc(cx, cy, 7, LINE);
     c.disc(cx, cy, 6, BLACK);
@@ -330,6 +337,9 @@ fn radio(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
 }
 
 fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+    if a.glass().is_some() {
+        return controls::check(c, &a.label(), r, text, on, false);
+    }
     let b = Rect::new(r.x, r.y + (r.h - 14) / 2, 14, 14);
     c.fill(b, BLACK);
     c.frame(b, LINE);
@@ -343,6 +353,7 @@ pub const EDIT_ROWS: [&str; 6] = ["position", "height", "visibility", "launchers
 
 pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     let (dim, grey) = liquid::greys(a);
+    let font = a.label();
     let e: EditBox = d.edit_box();
     let r = e.0;
     let cfg = &d.bar;
@@ -351,13 +362,17 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
         c.fill(Rect::new(r.x, r.y, r.w, 2), accent());
     }
     let hy = r.y + 2 + (EDIT_HEADER - CELL_H) / 2;
-    c.text(r.x + 16, hy, ">edit taskbar", TEXT_BRIGHT, &a.font);
+    c.text(r.x + 16, hy, if a.glass().is_some() { "edit taskbar" } else { ">edit taskbar" }, TEXT_BRIGHT, &font);
     let hint = "drag a launcher to move it";
-    c.text(r.right() - 16 - hint.len() as i32 * CELL_W, hy, hint, dim, &a.font);
-    c.fill(Rect::new(r.x + 1, r.y + 2 + EDIT_HEADER - 1, r.w - 2, 1), DARK_LINE);
+    c.text(r.right() - 16 - font.width(hint), hy, hint, dim, &font);
+    let line = |c: &mut Canvas, y: i32| match a.glass() {
+        Some(_) => liquid::line(c, Rect::new(r.x + 14, y, r.w - 28, 1)),
+        None => c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE),
+    };
+    line(c, r.y + 2 + EDIT_HEADER - 1);
     for (i, name) in EDIT_ROWS.iter().enumerate() {
         let row = e.row(i as i32);
-        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, name, dim, &a.font);
+        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, name, dim, &font);
     }
     for (i, (edge, name)) in EDGES.iter().enumerate() {
         segment(c, a, e.edge(i), name, cfg.edge == *edge);
@@ -366,14 +381,18 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     let t = e.track();
     let span = taskbar::MAX_SIZE - taskbar::MIN_SIZE;
     let kx = t.x + (cfg.size - taskbar::MIN_SIZE) * t.w / span;
-    c.fill(Rect::new(t.x, t.y + 6, t.w, 2), DARK_LINE);
-    c.fill(Rect::new(t.x, t.y + 6, kx - t.x, 2), accent());
-    c.fill(Rect::new(kx - 5, t.y, 10, t.h), TEXT);
+    if a.glass().is_some() {
+        controls::slider(c, t, cfg.size - taskbar::MIN_SIZE, span);
+    } else {
+        c.fill(Rect::new(t.x, t.y + 6, t.w, 2), DARK_LINE);
+        c.fill(Rect::new(t.x, t.y + 6, kx - t.x, 2), accent());
+        c.fill(Rect::new(kx - 5, t.y, 10, t.h), TEXT);
+    }
     let mut px = *b"00 px";
     px[0] = b'0' + (cfg.size / 10) as u8;
     px[1] = b'0' + (cfg.size % 10) as u8;
-    c.text(t.right() + 14, t.y - 1, core::str::from_utf8(&px).unwrap_or(""), TEXT, &a.font);
-    c.text(t.x - 32, t.y - 1, "32", grey, &a.font);
+    c.text(t.right() + 14, t.y - 1, core::str::from_utf8(&px).unwrap_or(""), TEXT, &font);
+    c.text(t.x - 32, t.y - 1, "32", grey, &font);
     for (i, (v, _)) in VISIBILITIES.iter().enumerate() {
         radio(c, a, e.visibility(i), VISIBILITY_NAMES[i], cfg.visibility == *v);
     }
@@ -387,16 +406,20 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     segment(c, a, e.corners(1), "rounded", cfg.rounded);
     // Footer.
     let fy = r.bottom() - EDIT_FOOTER;
-    c.fill(Rect::new(r.x + 1, fy, r.w - 2, 1), DARK_LINE);
-    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, "right-click a launcher to unpin it", dim, &a.font);
-    let more = e.more();
-    c.fill(more, BLACK);
-    c.frame(more, DARK_LINE);
-    c.text(more.x + 6, more.y + 6, "more settings…", grey, &a.font);
-    let done = e.done();
-    c.fill(done, BLACK);
-    c.frame(done, accent());
-    c.text(done.x + (done.w - 4 * CELL_W) / 2, done.y + 6, "done", TEXT_BRIGHT, &a.font);
+    line(c, fy);
+    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, "right-click a launcher to unpin it", dim, &font);
+    let (more, done) = (e.more(), e.done());
+    if a.glass().is_some() {
+        controls::button(c, &font, more, "more settings…", false, true);
+        controls::button(c, &font, done, "done", true, true);
+    } else {
+        c.fill(more, BLACK);
+        c.frame(more, DARK_LINE);
+        c.text(more.x + 6, more.y + 6, "more settings…", grey, &font);
+        c.fill(done, BLACK);
+        c.frame(done, accent());
+        c.text(done.x + (done.w - 4 * CELL_W) / 2, done.y + 6, "done", TEXT_BRIGHT, &font);
+    }
     if let Some(u) = under {
         u.restore(c, [accent(), accent(), LINE, LINE], shade);
     }

@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use jui::{key, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
 
+use crate::draw::Icons;
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
 use crate::work::{Job, Verb};
 use crate::{draw, Os};
@@ -92,6 +93,8 @@ pub struct Files<O: Os> {
     pub message: (String, bool),
     typed: (String, u64),
     read_at: u64,
+    /// The glass look's.
+    pub icons: Icons,
 }
 
 fn read(os: &mut impl Os, folder: &str) -> Option<Vec<Entry>> {
@@ -138,6 +141,7 @@ impl<O: Os> Files<O> {
             message: (String::new(), false),
             typed: (String::new(), 0),
             read_at: 0,
+            icons: Icons::load(),
         };
         let start = if start == "/" { start } else { start.trim_end_matches('/') };
         f.go(HOME, false);
@@ -193,8 +197,8 @@ impl<O: Os> Files<O> {
         let mut path = String::new();
         for name in core::iter::once("/").chain(self.folder.split('/').filter(|n| !n.is_empty())) {
             path = if name == "/" { String::from("/") } else { join(&path, name) };
-            let name = jui::fit(name, 280);
-            let w = jui::text_width(&name, 1) + 8;
+            let name = jui::ui::fit(name, 280);
+            let w = jui::ui::width(&name) + 8;
             all.push((Rect::new(x, 8, w, 24), name, path.clone()));
             x += w + CELL_W;
         }

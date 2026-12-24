@@ -2,12 +2,16 @@
 
 use alloc::format;
 use alloc::string::String;
+use alloc::vec::Vec;
 
+use jui::ui::{self, mac, Picture};
 use jui::{button, fit, icon, look, text_width, Canvas, Rect, CELL_H};
 
-use crate::app::{Ask, Files};
+use crate::app::{Act, Ask, Files};
 use crate::kinds::{size_text, split, Kind};
 use crate::Os;
+
+mod glass;
 
 const FOLDER: [&str; 11] = [
     ".XXXXX........",
@@ -119,6 +123,39 @@ fn picture(kind: Kind) -> &'static [&'static str] {
     }
 }
 
+/// The system's icons, small for a row and large for the details.
+pub struct Icons {
+    of: Vec<(Kind, Vec<Picture>)>,
+    home: Option<Vec<Picture>>,
+}
+
+const SMALL: usize = 20;
+const LARGE: usize = 96;
+
+impl Icons {
+    /// None with the classic look.
+    pub fn load() -> Icons {
+        if !ui::glass() {
+            return Icons { of: Vec::new(), home: None };
+        }
+        let files = [
+            (Kind::Folder, "files"),
+            (Kind::Page, "page"),
+            (Kind::Picture, "picture"),
+            (Kind::Sound, "sound"),
+            (Kind::Text, "text"),
+            (Kind::Program, "program"),
+            (Kind::Other, "other"),
+        ];
+        let of = files.into_iter().filter_map(|(k, name)| Some((k, Picture::load(name, &[SMALL, LARGE])?))).collect();
+        Icons { of, home: Picture::load("home", &[SMALL]) }
+    }
+
+    fn get(&self, kind: Kind) -> Option<&Vec<Picture>> {
+        self.of.iter().find(|i| i.0 == kind).map(|i| &i.1)
+    }
+}
+
 /// `rows` in the middle of the 16 x 16 at x, y.
 fn icon_at(c: &mut Canvas, x: i32, y: i32, rows: &[&str], colour: u32) {
     icon(c, x + (16 - rows[0].len() as i32) / 2, y + (16 - rows.len() as i32) / 2, rows, colour);
@@ -129,6 +166,9 @@ fn right(c: &mut Canvas, x: i32, y: i32, s: &str, colour: u32) {
 }
 
 pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
+    if ui::glass() {
+        return glass::draw(f, c);
+    }
     c.fill(c.bounds(), look::PANEL);
     places(f, c);
     list(f, c);

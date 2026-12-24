@@ -7,7 +7,9 @@ use crate::appearance::Wall;
 use crate::desktop::draw::{
     accent, paint_wall, Assets, BLACK, DARK_LINE, DIM, GREY, HOVER, LINE, PANEL, TEXT, TEXT_BRIGHT, WHITE,
 };
-use crate::gfx::{Canvas, CELL_H, CELL_W};
+use crate::desktop::draw::controls;
+use crate::gfx::{Canvas, Font, CELL_H, CELL_W};
+use crate::mac;
 use crate::region::LANGUAGES;
 use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
 
@@ -57,6 +59,8 @@ struct Page<'a, 'b> {
     c: &'a mut Canvas<'b>,
     a: &'a Assets,
     o: Rect,
+    /// The glass look's page: round groups, switches, Inter.
+    mac: bool,
 }
 
 impl Page<'_, '_> {
@@ -74,13 +78,32 @@ impl Page<'_, '_> {
         self.c.frame(r, col);
     }
 
+    /// Words of arcane's own.
     fn text(&mut self, x: i32, y: i32, s: &str, col: Color) -> i32 {
-        self.c.text(self.o.x + x, self.o.y + y, s, col, &self.a.font) - self.o.x
+        self.write(x, y, s, col, &self.a.label())
+    }
+
+    /// A name or a value, as it is.
+    fn raw(&mut self, x: i32, y: i32, s: &str, col: Color) -> i32 {
+        self.write(x, y, s, col, &self.a.name())
+    }
+
+    fn write(&mut self, x: i32, y: i32, s: &str, col: Color, font: &Font) -> i32 {
+        let col = if self.mac { light(col) } else { col };
+        self.c.text(self.o.x + x, self.o.y + y, s, col, font) - self.o.x
+    }
+
+    /// The round box a page's rows are in, from `y0` to `y1`.
+    fn group(&mut self, y0: i32, y1: i32) {
+        if self.mac {
+            let r = self.at(Rect::new(PX - 14, y0, PR - PX + 28, y1 - y0));
+            controls::panel(self.c, r, 10, mac::CARD, Some(mac::CARD_EDGE));
+        }
     }
 
     /// Text centred in `r`.
     fn label(&mut self, r: Rect, s: &str, col: Color) {
-        let w = s.chars().count() as i32 * CELL_W;
+        let w = self.a.label().width(s);
         self.text(r.x + (r.w - w) / 2, r.y + (r.h - CELL_H) / 2, s, col);
     }
 
@@ -92,13 +115,21 @@ impl Page<'_, '_> {
     /// A row's name, and the line above it (not above the first).
     fn row(&mut self, y: i32, name: &str, first: bool) {
         if !first {
-            self.fill(Rect::new(PX, y, PR - PX, 1), SEP);
+            let sep = if self.mac { mac::RULE } else { SEP };
+            self.fill(Rect::new(PX, y, PR - PX + if self.mac { 13 } else { 0 }, 1), sep);
         }
-        self.text(PX, y + 10, name, DIM);
+        self.text(PX, y + 10, name, if self.mac { mac::TEXT } else { DIM });
     }
 
     /// Segments side by side; `on` is lit, all greyed if not `enabled`.
     fn segments(&mut self, rects: &[Rect], names: &[&str], on: usize, enabled: bool) {
+        if self.mac {
+            let mut at = [Rect::EMPTY; 4];
+            for (a, r) in at.iter_mut().zip(rects) {
+                *a = self.at(*r);
+            }
+            return controls::segments(self.c, &self.a.label(), &at[..rects.len().min(4)], names, on, enabled);
+        }
         let (Some(first), Some(last)) = (rects.first(), rects.last()) else { return };
         let all = first.union(*last);
         for (i, (r, name)) in rects.iter().zip(names).enumerate() {
@@ -122,6 +153,10 @@ impl Page<'_, '_> {
 
     /// A square box ticked in the accent, and its words.
     fn check(&mut self, r: Rect, name: &str, on: bool) {
+        if self.mac {
+            let r = self.at(r);
+            return controls::check(self.c, &self.a.label(), r, name, on, false);
+        }
         let b = Rect::new(r.x, r.y + 3, 12, 12);
         self.fill(b, BLACK);
         self.frame(b, if on { TEXT } else { LINE });
@@ -132,6 +167,10 @@ impl Page<'_, '_> {
     }
 
     fn toggle(&mut self, r: Rect, on: bool, enabled: bool) {
+        if self.mac {
+            let r = self.at(r);
+            return controls::switch(self.c, r, on, enabled);
+        }
         self.fill(r, BLACK);
         self.frame(r, if !enabled { DARK_LINE } else if on { TEXT } else { LINE });
         let k = if on { Rect::new(r.right() - 14, r.y + 3, 11, 12) } else { Rect::new(r.x + 3, r.y + 3, 11, 12) };
@@ -142,6 +181,10 @@ impl Page<'_, '_> {
 
     /// A track filled up to `part` of `whole`, with a knob.
     fn slider(&mut self, t: Rect, part: i32, whole: i32) {
+        if self.mac {
+            let t = self.at(t);
+            return controls::slider(self.c, t, part, whole);
+        }
         self.fill(t, BLACK);
         self.frame(t, LINE);
         let w = (t.w - 4) * part.clamp(0, whole) / whole.max(1);
@@ -152,6 +195,10 @@ impl Page<'_, '_> {
     }
 
     fn button(&mut self, r: Rect, name: &str, go: bool) {
+        if self.mac {
+            let r = self.at(r);
+            return controls::button(self.c, &self.a.label(), r, name, go, true);
+        }
         self.fill(r, BLACK);
         self.frame(r, if go { accent() } else { LINE });
         self.label(r, name, if go { WHITE } else { TEXT_BRIGHT });
@@ -159,6 +206,12 @@ impl Page<'_, '_> {
 
     /// A box with a value in it, greyed if not `enabled`.
     fn field(&mut self, r: Rect, value: &str, enabled: bool) {
+        if self.mac {
+            let at = self.at(r);
+            controls::panel(self.c, at, 7, mac::FIELD, Some(mac::CARD_EDGE));
+            self.raw(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { mac::TEXT } else { mac::GREY });
+            return;
+        }
         self.fill(r, BLACK);
         self.frame(r, if enabled { LINE } else { DARK_LINE });
         self.text(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { TEXT_BRIGHT } else { OFF });
@@ -166,10 +219,15 @@ impl Page<'_, '_> {
 
     /// "< value >".
     fn selector(&mut self, r: Rect, value: &str) {
-        self.fill(r, BLACK);
-        self.frame(r, LINE);
-        self.fill(Rect::new(r.x + ARROW_W - 1, r.y + 1, 1, r.h - 2), DARK_LINE);
-        self.fill(Rect::new(r.right() - ARROW_W, r.y + 1, 1, r.h - 2), DARK_LINE);
+        if self.mac {
+            let at = self.at(r);
+            controls::panel(self.c, at, 7, mac::FIELD, Some(mac::CARD_EDGE));
+        } else {
+            self.fill(r, BLACK);
+            self.frame(r, LINE);
+            self.fill(Rect::new(r.x + ARROW_W - 1, r.y + 1, 1, r.h - 2), DARK_LINE);
+            self.fill(Rect::new(r.right() - ARROW_W, r.y + 1, 1, r.h - 2), DARK_LINE);
+        }
         let (mid, l, rr) = (r.y + r.h / 2, r.x + 12, r.right() - 12);
         self.line(l + 4, mid - 4, l, mid, TEXT_BRIGHT);
         self.line(l, mid, l + 4, mid + 4, TEXT_BRIGHT);
@@ -180,7 +238,11 @@ impl Page<'_, '_> {
 
     /// A framed note: `lead` bright, then `rest`.
     fn note(&mut self, r: Rect, lead: &str, rest: &str) {
-        self.frame(r, DARK_LINE);
+        if self.mac {
+            self.group(r.y, r.bottom());
+        } else {
+            self.frame(r, DARK_LINE);
+        }
         self.fill(Rect::new(r.x + 12, r.y + 13, 2, 6), accent());
         let x = self.text(r.x + 22, r.y + 8, lead, TEXT_BRIGHT);
         self.text(x, r.y + 8, rest, DIM);
@@ -188,9 +250,17 @@ impl Page<'_, '_> {
 
     /// A table's frame and header; the columns start at `cols`.
     fn table(&mut self, r: Rect, cols: &[(i32, &str)]) {
-        self.fill(r, BLACK);
-        self.frame(r, LINE);
-        self.fill(Rect::new(r.x, r.y + 24, r.w, 1), DARK_LINE);
+        if self.mac {
+            // As wide as a group, unless it is in one.
+            let r = if r.x == PX { Rect::new(r.x - 14, r.y, r.w + 28, r.h) } else { r };
+            let at = self.at(r);
+            controls::panel(self.c, at, 9, mac::CARD, Some(mac::CARD_EDGE));
+            self.fill(Rect::new(r.x + 1, r.y + 24, r.w - 2, 1), mac::RULE);
+        } else {
+            self.fill(r, BLACK);
+            self.frame(r, LINE);
+            self.fill(Rect::new(r.x, r.y + 24, r.w, 1), DARK_LINE);
+        }
         for (x, name) in cols {
             self.text(r.x + x, r.y + 4, name, DIM);
         }
@@ -199,6 +269,10 @@ impl Page<'_, '_> {
     /// A status dot: lit in the accent, or an empty grey square.
     fn dot(&mut self, x: i32, y: i32, lit: bool) {
         let d = Rect::new(x, y, 6, 6);
+        if self.mac {
+            let d = self.at(d.inset(-1));
+            return self.c.round(d, 4, if lit { 0x30d158 } else { mac::OFF }, 255);
+        }
         if lit {
             self.fill(d, accent());
         } else {
@@ -207,33 +281,46 @@ impl Page<'_, '_> {
     }
 
     fn foot(&mut self, left: &str, right: &str) {
-        self.fill(Rect::new(PX, FOOT_Y, PR - PX, 1), DARK_LINE);
+        if !self.mac {
+            self.fill(Rect::new(PX, FOOT_Y, PR - PX, 1), DARK_LINE);
+        }
         self.text(PX, FOOT_Y + 18, left, GREY);
-        let w = right.chars().count() as i32 * CELL_W;
+        let w = self.a.label().width(right);
         self.text(PR - w, FOOT_Y + 18, right, GREY);
     }
 
     /// "name   value" rows from `y`, 28 apart.
     fn pairs(&mut self, y: i32, rows: &[(&str, &str)]) {
+        self.group(y - 2, y + rows.len() as i32 * 28 + 2);
         for (i, (k, val)) in rows.iter().enumerate() {
             let ry = y + i as i32 * 28 + 6;
+            if self.mac && i > 0 {
+                self.fill(Rect::new(PX, ry - 6, PR - PX + 13, 1), mac::RULE);
+            }
             self.text(PX, ry, k, DIM);
-            self.text(CX, ry, val, TEXT_BRIGHT);
+            self.raw(CX, ry, val, TEXT_BRIGHT);
         }
     }
 }
 
 /// The window's content at `o` (screen coordinates).
 pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
-    c.fill(o, BLACK);
-    let mut p = Page { c, a, o };
+    let mac = a.glass().is_some();
+    c.fill(o, if mac { mac::BASE } else { BLACK });
+    let mut p = Page { c, a, o, mac };
     side(&mut p, s.section);
     let (_, name, sub) = SECTIONS.iter().find(|x| x.0 == s.section).copied().unwrap_or(SECTIONS[0]);
     let mut title = Buf::<24>::new();
     let _ = write!(title, ">{}", name);
     let (tx, ty) = (o.x + PX, o.y + PY);
-    p.c.text_2x(tx, ty, title.as_str(), WHITE, &a.font);
-    p.text(PX, PY + 2 * CELL_H + 2, sub, DIM);
+    if mac {
+        let i = SECTIONS.iter().position(|x| x.0 == s.section).unwrap_or(0);
+        tile(&mut p, i, PX - 14, PY + 2, 48);
+        p.c.text(tx + 46, ty, name, WHITE, &Font::of(mac::TITLE.capital()));
+    } else {
+        p.c.text_2x(tx, ty, title.as_str(), WHITE, &a.font);
+    }
+    p.text(if mac { PX + 46 } else { PX }, PY + 2 * CELL_H + 2, sub, DIM);
     match s.section {
         Section::Appearance => appearance(&mut p, v),
         Section::Taskbar => taskbar_page(&mut p, v),
@@ -249,6 +336,9 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Services => services(&mut p, v),
         Section::About => about(&mut p, v),
     }
+    if mac {
+        return;
+    }
     // The status line.
     p.fill(Rect::new(0, MAIN_H, W, 1), DARK_LINE);
     p.text(8, MAIN_H + 2, "jinxed · settings", DIM);
@@ -256,7 +346,33 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
     p.text(W - 8 - w, MAIN_H + 2, name, DIM);
 }
 
+/// The sections' icons, 24 then 48 pixels wide (tools/make-settings-icons.js):
+/// blue, green, red, each times the coverage, and coverage.
+const ICONS: &[u8] = include_bytes!("../../assets/settings.icons");
+
+/// The icon of section `i` at `x, y`, `size` (24 or 48) pixels wide.
+fn tile(p: &mut Page, i: usize, x: i32, y: i32, size: i32) {
+    let one = |size: i32| (size * size * 4) as usize;
+    let from = i * one(size) + if size == 24 { 0 } else { SECTIONS.len() * one(24) };
+    let at = p.at(Rect::new(x, y, size, size));
+    p.c.over(at, &ICONS[from..from + one(size)]);
+}
+
 fn side(p: &mut Page, on: Section) {
+    if p.mac {
+        p.fill(Rect::new(0, 0, SIDE_W, H), mac::SIDE);
+        p.fill(Rect::new(SIDE_W - 1, 0, 1, H), 0x101116);
+        for (i, (sec, name, _)) in SECTIONS.iter().enumerate() {
+            let r = side_row(i);
+            if *sec == on {
+                let at = p.at(Rect::new(r.x + 9, r.y + 1, r.w - 19, r.h - 2));
+                p.c.round(at, 7, mac::deep(accent()), 255);
+            }
+            tile(p, i, 16, r.y + 4, 24);
+            p.text(49, r.y + (SIDE_ROW_H - CELL_H) / 2, name, mac::TEXT);
+        }
+        return;
+    }
     p.fill(Rect::new(0, 0, SIDE_W, MAIN_H), PANEL);
     p.fill(Rect::new(SIDE_W - 1, 0, 1, MAIN_H), DARK_LINE);
     p.text(16, 16, ">settings", DIM);
@@ -362,22 +478,44 @@ fn icon(p: &mut Page, s: Section, x: i32, y: i32, col: Color, bg: Color) {
     }
 }
 
+/// The glass look's grey for one of the classic look's.
+fn light(col: Color) -> Color {
+    match col {
+        DIM => mac::DIM,
+        GREY => mac::GREY,
+        TEXT | TEXT_BRIGHT => mac::TEXT,
+        OFF | DARK_LINE => mac::OFF,
+        c => c,
+    }
+}
+
 fn appearance(p: &mut Page, v: &View) {
+    p.group(ROWS_Y - 2, row_y(&APPEARANCE_ROWS, 5));
     let look = v.look;
     let y = |i| row_y(&APPEARANCE_ROWS, i);
     p.row(y(0), "accent colour", true);
     for (i, (col, _)) in ACCENTS.iter().enumerate() {
         let r = accent_swatch(i);
-        p.fill(r, *col);
-        if *col == look.accent {
-            p.frame(r.inset(-3), HOVER);
+        let lit = *col == look.accent;
+        if p.mac {
+            let at = p.at(r);
+            if lit {
+                p.c.round(at.inset(-3), 15, mac::TEXT, 255);
+                p.c.round(at.inset(-1), 13, mac::CARD, 255);
+            }
+            p.c.round(at, 12, *col, 255);
+        } else {
+            p.fill(r, *col);
+            if lit {
+                p.frame(r.inset(-3), HOVER);
+            }
         }
     }
     let after = accent_swatch(ACCENTS.len() - 1).right() + 16;
     let x = p.text(after, y(0) + 18, accent_name(look.accent).unwrap_or("your own"), TEXT_BRIGHT);
     let mut hex = Buf::<8>::new();
     let _ = write!(hex, "#{:06x}", look.accent);
-    p.text(x + 10, y(0) + 18, hex.as_str(), GREY);
+    p.raw(x + 10, y(0) + 18, hex.as_str(), GREY);
 
     p.row(y(1), "wallpaper", false);
     for (i, (wall, name)) in WALLS.iter().enumerate() {
@@ -393,13 +531,27 @@ fn appearance(p: &mut Page, v: &View) {
         }
         p.c.set_clip(clip);
         let lit = *wall == look.wall;
-        p.frame(r, if lit { HOVER } else { OFF });
-        if lit {
-            p.frame(r.inset(-3), HOVER);
+        if p.mac {
+            if lit {
+                // A ring, with a little of the group between.
+                for (n, col) in [(4, accent()), (2, mac::CARD)] {
+                    let ring = screen.inset(-n);
+                    for side in [Rect::new(ring.x, ring.y, ring.w, n), Rect::new(ring.x, ring.bottom() - n, ring.w, n), Rect::new(ring.x, ring.y, n, ring.h), Rect::new(ring.right() - n, ring.y, n, ring.h)] {
+                        p.c.fill(side, col);
+                    }
+                    p.c.round_off(ring, 6 + n, if n == 4 { mac::CARD } else { accent() });
+                }
+            }
+            p.c.round_off(screen, 6, mac::CARD);
+        } else {
+            p.frame(r, if lit { HOVER } else { OFF });
+            if lit {
+                p.frame(r.inset(-3), HOVER);
+            }
         }
         // The name under the middle of the tile, a dot before the chosen one.
-        let x = r.x + (r.w - name.len() as i32 * CELL_W) / 2;
-        if lit {
+        let x = r.x + (r.w - p.a.label().width(name)) / 2;
+        if lit && !p.mac {
             p.fill(Rect::new(x - 10, r.bottom() + 11, 6, 6), accent());
         }
         p.text(x, r.bottom() + 6, name, if lit { TEXT_BRIGHT } else { DIM });
@@ -420,6 +572,12 @@ fn appearance(p: &mut Page, v: &View) {
         for (i, name) in v.pictures.iter().take(MAX_PICTURES).enumerate() {
             let r = picture_row(i);
             let lit = look.wall == Wall::Picture && look.picture().rsplit('/').next() == Some(name.as_str());
+            if p.mac {
+                let at = p.at(r);
+                p.c.round(at, 6, if lit { mac::deep(accent()) } else { mac::BUTTON }, if lit { 255 } else { 110 });
+                p.raw(r.x + 10, r.y + 4, name.as_str(), mac::TEXT);
+                continue;
+            }
             p.fill(r, if lit { HOVER } else { BLACK });
             p.frame(r, if lit { HOVER } else { DARK_LINE });
             p.text(r.x + 10, r.y + 4, name.as_str(), if lit { BLACK } else { TEXT_BRIGHT });
@@ -441,6 +599,7 @@ fn appearance(p: &mut Page, v: &View) {
 
 fn taskbar_page(p: &mut Page, v: &View) {
     let bar = v.bar;
+    p.group(ROWS_Y - 2, pin_table(bar.pinned().len().max(1)).bottom() + 8);
     let y = |i| row_y(&TASKBAR_ROWS, i);
     p.row(y(0), "position", true);
     let edges = [edge_seg(0), edge_seg(1), edge_seg(2), edge_seg(3)];
@@ -472,7 +631,8 @@ fn taskbar_page(p: &mut Page, v: &View) {
     }
 
     p.row(y(5), "corners", false);
-    p.segments(&[corners_seg(false), corners_seg(true)], &["square", "rounded"], bar.rounded as usize, true);
+    // Glass is always round.
+    p.segments(&[corners_seg(false), corners_seg(true)], &["square", "rounded"], (bar.rounded || p.mac) as usize, !p.mac);
 
     p.row(y(6), "pinned", false);
     let pinned = bar.pinned();
@@ -491,7 +651,12 @@ fn taskbar_page(p: &mut Page, v: &View) {
                 1 => i + 1 < pinned.len(),
                 _ => true,
             };
-            p.frame(b, if enabled { LINE } else { DARK_LINE });
+            if p.mac {
+                let at = p.at(b);
+                p.c.round(at, 5, WHITE, if enabled { 40 } else { 14 });
+            } else {
+                p.frame(b, if enabled { LINE } else { DARK_LINE });
+            }
             let col = if enabled { TEXT_BRIGHT } else { DARK_LINE };
             let (cx, cy) = (b.x + 9, b.y + 9);
             match k {
@@ -518,6 +683,8 @@ fn taskbar_page(p: &mut Page, v: &View) {
 }
 
 fn display(p: &mut Page, v: &View) {
+    p.group(ROWS_Y - 6, ROWS_Y + 114);
+    p.group(ROWS_Y + 124, ROWS_Y + 124 + 132);
     let f = v.facts;
     let (w, h) = f.screen;
     let pre = Rect::new(CX, ROWS_Y + 4, 160, 100);
@@ -526,7 +693,11 @@ fn display(p: &mut Page, v: &View) {
     p.c.set_clip(clip.intersect(screen));
     paint_wall(p.c, p.a, crate::appearance::wall(), screen);
     p.c.set_clip(clip);
-    p.frame(pre, LINE);
+    if p.mac {
+        p.c.round_off(screen, 8, mac::CARD);
+    } else {
+        p.frame(pre, LINE);
+    }
     let mut size = Buf::<16>::new();
     let _ = write!(size, "{}x{}", w, h);
     p.text(pre.right() + 20, pre.y + 30, size.as_str(), WHITE);
@@ -538,7 +709,7 @@ fn display(p: &mut Page, v: &View) {
     p.text(PX, ROWS_Y + 4, "screen 0", DIM);
 
     let ry = ROWS_Y + 124;
-    p.row(ry, "resolution", false);
+    p.row(ry, "resolution", p.mac);
     p.field(Rect::new(CX, ry + 6, 160, 26), size.as_str(), false);
     p.text(CX + 176, ry + 11, "chosen at boot by the firmware", GREY);
     p.row(ry + 44, "refresh rate", false);
@@ -560,6 +731,7 @@ fn sound(p: &mut Page, v: &View) {
         p.foot("", "output 0 of 0");
         return;
     };
+    p.group(ROWS_Y - 2, ROWS_Y + 222);
     p.row(ROWS_Y, "output device", true);
     p.field(Rect::new(CX, ROWS_Y + 6, 260, 26), card, true);
     p.row(ROWS_Y + 40, "volume", false);
@@ -571,7 +743,7 @@ fn sound(p: &mut Page, v: &View) {
     p.row(ROWS_Y + 80, "mute", false);
     p.toggle(mute_toggle(), v.muted, true);
     p.row(ROWS_Y + 120, "test", false);
-    p.button(test_button(), "> play test sound", false);
+    p.button(test_button(), if p.mac { "play test sound" } else { "> play test sound" }, false);
     p.row(ROWS_Y + 160, "input", false);
     p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), "none", false);
     p.text(CX, ROWS_Y + 198, "no microphone driver yet", GREY);
@@ -579,6 +751,7 @@ fn sound(p: &mut Page, v: &View) {
 }
 
 fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {
+    p.group(ROWS_Y - 2, ROWS_Y + 40);
     p.row(ROWS_Y, name, true);
     p.toggle(Rect::new(CX, ROWS_Y + 10, 36, 18), false, false);
     let mut rest = Buf::<80>::new();
@@ -593,9 +766,14 @@ fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {
     p.table(t, cols);
     p.label(Rect::new(t.x, t.y + 24, t.w, t.h - 24), "nothing to show", GREY);
     p.foot(empty, "");
-    p.fill(foot_button(76), BLACK);
-    p.frame(foot_button(76), DARK_LINE);
-    p.label(foot_button(76), button, OFF);
+    if p.mac {
+        let r = p.at(foot_button(76));
+        controls::button(p.c, &p.a.label(), r, button, false, false);
+    } else {
+        p.fill(foot_button(76), BLACK);
+        p.frame(foot_button(76), DARK_LINE);
+        p.label(foot_button(76), button, OFF);
+    }
 }
 
 fn drivers(p: &mut Page, v: &View) {
@@ -605,7 +783,7 @@ fn drivers(p: &mut Page, v: &View) {
     for (i, (device, driver, on)) in v.facts.drivers.iter().enumerate() {
         let ry = t.y + 25 + i as i32 * 30;
         if i > 0 {
-            p.fill(Rect::new(t.x + 1, ry, t.w - 2, 1), 0x1a1a1a);
+            p.fill(Rect::new(t.x + 1, ry, t.w - 2, 1), if p.mac { mac::RULE } else { 0x1a1a1a });
         }
         let planned = driver.is_empty();
         let col = if planned { GREY } else { TEXT_BRIGHT };
@@ -631,7 +809,8 @@ fn account(p: &mut Page, s: &Settings, v: &View) {
     p.pairs(ROWS_Y, &[("name", user), ("accounts", "one")]);
     if !v.facts.user.is_empty() {
         let f = password_field();
-        p.row(f.y - 6, "password", false);
+        p.group(f.y - 6, f.bottom() + 50);
+        p.row(f.y - 6, "password", p.mac);
         p.field(f, "", true);
         // The dots, the last ones if they do not all fit, then the cursor.
         let mut x = f.x + 12;
@@ -648,6 +827,7 @@ fn account(p: &mut Page, s: &Settings, v: &View) {
 }
 
 fn keyboard(p: &mut Page, v: &View) {
+    p.group(ROWS_Y - 2, ROWS_Y + 130);
     p.row(ROWS_Y, "layout", true);
     p.selector(selector(0), layout_label(v.region.keyboard));
     p.text(selector(0).right() + 12, selector(0).y + 6, "applies at once", GREY);
@@ -662,13 +842,18 @@ fn keyboard(p: &mut Page, v: &View) {
 }
 
 fn date_time(p: &mut Page, v: &View) {
+    p.group(ROWS_Y - 2, ROWS_Y + 130);
     p.row(ROWS_Y, "time zone", true);
     p.selector(selector(0), v.region.zone_name());
     p.row(ROWS_Y + 44, "now", false);
     let t = v.now;
     let mut time = Buf::<8>::new();
     let _ = write!(time, "{:02}:{:02}", t.hour, t.minute);
-    p.c.text_2x(p.o.x + CX, p.o.y + ROWS_Y + 50, time.as_str(), WHITE, &p.a.font);
+    if p.mac {
+        p.c.text(p.o.x + CX, p.o.y + ROWS_Y + 50, time.as_str(), WHITE, &Font::of(mac::TITLE));
+    } else {
+        p.c.text_2x(p.o.x + CX, p.o.y + ROWS_Y + 50, time.as_str(), WHITE, &p.a.font);
+    }
     let mut date = Buf::<16>::new();
     let _ = write!(date, "{}-{:02}-{:02}", t.year, t.month, t.day);
     p.text(CX + 100, ROWS_Y + 58, date.as_str(), DIM);
@@ -679,6 +864,7 @@ fn date_time(p: &mut Page, v: &View) {
 }
 
 fn power(p: &mut Page) {
+    p.group(ROWS_Y - 6, ROWS_Y + 92);
     p.row(ROWS_Y, "now", true);
     p.button(power_button(0), "restart", false);
     p.button(power_button(1), "shut down", true);
@@ -693,7 +879,10 @@ fn services(p: &mut Page, v: &View) {
     p.table(t, &[(12, "service"), (200, "state"), (360, "at boot")]);
     for (i, s) in v.services.iter().take(n).enumerate() {
         let r = service_row(i);
-        p.text(r.x + 12, r.y + 7, s.name.as_str(), TEXT_BRIGHT);
+        if p.mac && i > 0 {
+            p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), mac::RULE);
+        }
+        p.raw(r.x + 12, r.y + 7, s.name.as_str(), TEXT_BRIGHT);
         p.dot(r.x + 200, r.y + 12, s.running);
         p.text(r.x + 214, r.y + 7, s.state, if s.running { TEXT_BRIGHT } else { GREY });
         p.text(r.x + 360, r.y + 7, if s.at_boot { "yes" } else { "no" }, DIM);
@@ -709,9 +898,15 @@ fn about(p: &mut Page, v: &View) {
     let f = v.facts;
     let (ox, oy) = (p.o.x, p.o.y);
     p.c.mask(ox + PX, oy + ROWS_Y - 2, &p.a.logo_40, accent(), 255);
-    p.c.text_2x(ox + PX + 56, oy + ROWS_Y - 4, "arcane 0.1", WHITE, &p.a.font);
+    if p.mac {
+        p.c.text(ox + PX + 56, oy + ROWS_Y - 4, "arcane 0.1", WHITE, &Font::of(mac::TITLE.capital()));
+    } else {
+        p.c.text_2x(ox + PX + 56, oy + ROWS_Y - 4, "arcane 0.1", WHITE, &p.a.font);
+    }
     p.text(PX + 56, ROWS_Y + 28, "an operating system written from scratch", DIM);
-    p.fill(Rect::new(PX, ROWS_Y + 56, PR - PX, 1), DARK_LINE);
+    if !p.mac {
+        p.fill(Rect::new(PX, ROWS_Y + 56, PR - PX, 1), DARK_LINE);
+    }
     let mut mem = Buf::<32>::new();
     let _ = write!(mem, "{} MiB · {} MiB used", f.memory_total >> 20, f.memory_used >> 20);
     let mut screen = Buf::<32>::new();

@@ -5,6 +5,7 @@
 //! Masks (`.a8` files in jinxed/assets) give 8-bit coverage: 0 is clear,
 //! 255 is solid. The font is a mask of 8x16 cells, one glyph under the other.
 
+use crate::mac::{cover, Letters};
 use crate::latin;
 
 pub type Color = u32;
@@ -127,15 +128,28 @@ impl<'a> Mask<'a> {
 pub const CELL_W: i32 = 8;
 pub const CELL_H: i32 = 16;
 
-/// The 8x16 font from tools/make-font.py.
+/// The 8x16 font from tools/make-font.py, or the glass look's letters.
 #[derive(Clone, Copy)]
 pub struct Font<'a> {
     mask: Mask<'a>,
+    letters: Option<Letters>,
 }
 
 impl<'a> Font<'a> {
     pub fn new(mask: Mask<'a>) -> Font<'a> {
-        Font { mask }
+        Font { mask, letters: None }
+    }
+
+    pub const fn of(letters: Letters) -> Font<'static> {
+        Font { mask: Mask::EMPTY, letters: Some(letters) }
+    }
+
+    /// How wide `s` is.
+    pub fn width(&self, s: &str) -> i32 {
+        match &self.letters {
+            Some(l) => l.width(s),
+            None => s.chars().count() as i32 * CELL_W,
+        }
     }
 
     fn glyph(&self, c: char) -> Mask<'a> {
@@ -232,6 +246,42 @@ impl<'a> Canvas<'a> {
     }
 
     /// A 1-pixel outline just inside `r`.
+    /// `r` with round corners, covered by `c` at `a`/255.
+    pub fn round(&mut self, r: Rect, radius: i32, c: Color, a: u8) {
+        let area = r.intersect(self.clip);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let part = cover(x - r.x, y - r.y, r.w, r.h, radius) as u32 * a as u32 / 255;
+                self.put(x, y, c, part as u8);
+            }
+        }
+    }
+
+    /// A picture as large as `r` over what is there: blue, green, red (each
+    /// at most the coverage, and times it) and coverage.
+    pub fn over(&mut self, r: Rect, px: &[u8]) {
+        let area = r.intersect(self.clip);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let k = ((y - r.y) * r.w + x - r.x) as usize * 4;
+                let Some(&[b, g, red, a]) = px.get(k..k + 4) else { return };
+                let out = self.at(x, y);
+                let ch = |v: u8, shift: u32| (v as u32 + ((*out >> shift & 0xFF) * (255 - a as u32) + 127) / 255).min(255) << shift;
+                *out = ch(red, 16) | ch(g, 8) | ch(b, 0);
+            }
+        }
+    }
+
+    /// `c` on what a round corner leaves out of `r`.
+    pub fn round_off(&mut self, r: Rect, radius: i32, c: Color) {
+        let area = r.intersect(self.clip);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                self.put(x, y, c, 255 - cover(x - r.x, y - r.y, r.w, r.h, radius));
+            }
+        }
+    }
+
     pub fn frame(&mut self, r: Rect, c: Color) {
         self.fill(Rect::new(r.x, r.y, r.w, 1), c);
         self.fill(Rect::new(r.x, r.bottom() - 1, r.w, 1), c);
@@ -367,6 +417,10 @@ impl<'a> Canvas<'a> {
     /// `s` with the top-left of its first cell at `x, y`. Returns the x
     /// after the last character.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        if let Some(l) = font.letters {
+            let h = l.height() as usize;
+            return l.each(x, s, |x, m| self.mask(x + m.left, y, &Mask { w: m.w as usize, h, a: m.a }, c, 255));
+        }
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch), c, 255, 1, false);

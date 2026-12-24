@@ -113,8 +113,13 @@ impl Field {
     /// Draws it in `r` (24 pixels high or more), with the cursor and an
     /// accent outline if it gets the keys.
     pub fn draw(&self, c: &mut Canvas, r: Rect, keys: bool, accent: u32) {
-        c.fill(r, look::BLACK);
-        c.frame(r, if keys { accent } else { look::LINE });
+        if crate::ui::glass() {
+            crate::ui::round(c, r, 7, if keys { accent } else { look::LINE }, 255);
+            crate::ui::round(c, Rect::new(r.x + 1, r.y + 1, r.w - 2, r.h - 2), 6, crate::ui::mac::FIELD, 255);
+        } else {
+            c.fill(r, look::BLACK);
+            c.frame(r, if keys { accent } else { look::LINE });
+        }
         let old = c.clip;
         c.set_clip(Rect::new(r.x + 2, r.y, r.w - 4, r.h).intersect(old));
         let (skip, y) = (self.skipped(r), r.y + (r.h - CELL_H) / 2);

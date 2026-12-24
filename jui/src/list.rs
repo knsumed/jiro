@@ -85,10 +85,18 @@ impl List {
             return;
         }
         let bar = Rect::new(area.right() - SCROLLBAR, area.y, SCROLLBAR, area.h);
-        c.fill(bar, look::PANEL);
+        let glass = crate::ui::glass();
+        if !glass {
+            c.fill(bar, look::PANEL);
+        }
         let h = (area.h as i64 * self.fits(area) as i64 / count as i64).max(20) as i32;
         let y = area.y + ((area.h - h) as i64 * self.top as i64 / last) as i32;
-        c.fill(Rect::new(bar.x + 2, y, SCROLLBAR - 4, h), look::LINE);
+        let thumb = Rect::new(bar.x + 1, y, SCROLLBAR - 3, h);
+        if glass {
+            crate::ui::round(c, thumb, 2, 0xffffff, 90);
+        } else {
+            c.fill(Rect::new(bar.x + 2, y, SCROLLBAR - 4, h), look::LINE);
+        }
     }
 }
 

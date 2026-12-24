@@ -1,4 +1,4 @@
-//! The desktop in liquid glass, as in docs/liquid-glass.png: the bar
+//! The desktop in liquid glass: the bar
 //! along the top, the dock, windows with glass title bars (jyu's is glass
 //! all over), and the sheets the menus are on.
 
@@ -7,6 +7,7 @@ use core::cell::RefCell;
 use super::round::{Under, MAX_R};
 use super::*;
 use crate::glass::{self, Icon, Pane, Scratch};
+use crate::mac::STRONG;
 
 /// How round windows, jyu's window, the dock and the menu are.
 pub const APP_R: i32 = MAX_R;
@@ -87,7 +88,7 @@ pub fn row(c: &mut Canvas, r: Rect) {
 
 /// A window without its content. Returns what is under its lower corners,
 /// for `round` once the content is drawn, if it is not glass all over.
-pub fn window(c: &mut Canvas, a: &Assets, k: &Kit, w: &Window, focused: bool) -> Option<Under> {
+pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Under> {
     let f = w.frame;
     let mut low = None;
     let dark = if focused { 130 } else { 80 };
@@ -120,11 +121,18 @@ pub fn window(c: &mut Canvas, a: &Assets, k: &Kit, w: &Window, focused: bool) ->
     let t = w.title_text();
     let clip = c.clip();
     c.set_clip(clip.intersect(t));
-    let len = w.title.as_str().chars().count() as i32 * CELL_W;
+    let font = title_font(w.title.as_str());
+    let len = font.width(w.title.as_str());
     let x = (f.x + (f.w - len) / 2).max(t.x);
-    c.text(x, t.y + (t.h - CELL_H) / 2 + 1, w.title.as_str(), if focused { WHITE } else { 0xb4bed6 }, &a.font);
+    c.text(x, t.y + (t.h - CELL_H) / 2 + 1, w.title.as_str(), if focused { WHITE } else { 0xb4bed6 }, &font);
     c.set_clip(clip);
     low
+}
+
+/// An app's name starts with a capital; anything else is as it is.
+fn title_font(title: &str) -> Font<'static> {
+    let app = APPS.iter().any(|p| title.strip_prefix(p.1).is_some_and(|r| r.is_empty() || r.starts_with(" — ")));
+    Font::of(if app { STRONG.capital() } else { STRONG })
 }
 
 fn edge(focused: bool) -> Color {
@@ -162,18 +170,20 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
         c.mask(l.arcane.x + 8, 2, &a.logo_24, WHITE, 255);
         let y = (t.h - CELL_H) / 2;
         if d.bar.label {
-            c.text(l.arcane.x + 38, y, "arcane", WHITE, &a.font);
+            c.text(l.arcane.x + 38, y, "arcane", WHITE, &Font::of(STRONG.capital()));
         }
         if let Some(w) = d.focused().and_then(|id| d.get(id)) {
-            c.text(l.arcane.right() + 10, y, w.title.as_str(), 0xd5e2f5, &a.font);
+            c.text(l.arcane.right() + 10, y, w.title.as_str(), 0xd5e2f5, &title_font(w.title.as_str()));
         }
         if let Some(v) = l.volume {
             let icon = if s.volume == 0 { &a.volume_off } else { &a.volume };
             c.mask(v.x + (v.w - icon.w as i32) / 2, v.y + (v.h - icon.h as i32) / 2, icon, WHITE, 255);
         }
         if let Some(r) = l.clock {
-            let x = c.text(r.x + 10, y, s.date, 0xd5e2f5, &a.font);
-            c.text(x + CELL_W, y, s.time, WHITE, &a.font);
+            let font = a.name();
+            let x = r.right() - 12 - font.width(s.time);
+            c.text(x, y, s.time, WHITE, &font);
+            c.text(x - 10 - font.width(s.date), y, s.date, 0xd5e2f5, &font);
         }
         if let Some(r) = l.show_desktop {
             c.frame(Rect::new(r.x + 3, r.y + 8, 14, 11), WHITE);
@@ -184,7 +194,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
     }
     if let Some((name, r)) = d.tip() {
         k.pane(c, r, &Pane { r, radius: 12, bezel: 8, depth: 8, soft: 4, tint: NIGHT, opacity: 170, light: 160 });
-        c.text(r.x + 12, r.y + (r.h - CELL_H) / 2, name, WHITE, &a.font);
+        controls::label(c, &title_font(name), r, name, WHITE);
     }
 }
 

@@ -9,7 +9,8 @@ use crate::appearance::{front, Front};
 use crate::desktop::dither::{BG, SAND};
 use crate::desktop::draw::{self, accent, Assets, DIM, LINE, TEXT, TEXT_BRIGHT};
 use crate::desktop::{h, w};
-use crate::gfx::{blend, Canvas, Color, Rect, CELL_H, CELL_W};
+use crate::gfx::{blend, Canvas, Color, Font, Rect, CELL_H, CELL_W};
+use crate::mac;
 use crate::keyboard::Key;
 
 #[cfg(test)]
@@ -267,8 +268,8 @@ pub fn backdrop(c: &mut Canvas, a: &Assets) {
 }
 
 fn centred(c: &mut Canvas, r: Rect, s: &str, colour: Color, a: &Assets) {
-    let x = r.x + (r.w - s.len() as i32 * CELL_W) / 2;
-    c.text(x, r.y + (r.h - CELL_H) / 2, s, colour, &a.font);
+    let x = r.x + (r.w - a.label().width(s)) / 2;
+    c.text(x, r.y + (r.h - CELL_H) / 2, s, colour, &a.label());
 }
 
 /// Draws the screen inside the canvas's clip.
@@ -279,13 +280,13 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
         Some(_) => c.fill_alpha(n, draw::BLACK, 110),
         None => c.fill(n, 0x140e0e),
     }
-    let x = c.text(n.x + 8, n.y + 3, "picture: ", 0xb9aaa1, &a.font);
+    let x = c.text(n.x + 8, n.y + 3, "picture: ", 0xb9aaa1, &a.label());
     let (which, rest) = match front() {
         Front::Arcane => ("arcane", " - yours to change in settings > appearance"),
         Front::Wall => ("the wallpaper", " - see settings > appearance"),
     };
-    let x = c.text(x, n.y + 3, which, SAND, &a.font);
-    c.text(x, n.y + 3, rest, 0xb9aaa1, &a.font);
+    let x = c.text(x, n.y + 3, which, SAND, &a.name());
+    c.text(x, n.y + 3, rest, 0xb9aaa1, &a.name());
 
     let p = panel();
     match a.glass() {
@@ -295,17 +296,32 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
             c.frame(p, LINE);
         }
     }
-    c.text_big(p.x + PAD, p.y + PAD, "arcane", TEXT_BRIGHT, &a.font);
-    c.text(p.x + PAD, p.y + 72, "written from the first byte", DIM, &a.font);
+    let glass = a.glass().is_some();
+    let (dim, link, hint) = if glass { (0xc3cfe6, 0xe3e9f5, 0x9fb0d0) } else { (DIM, LINK, PLACEHOLDER) };
+    if glass {
+        c.text(p.x + PAD, p.y + PAD, "arcane", draw::WHITE, &Font::of(mac::TITLE.capital()));
+    } else {
+        c.text_big(p.x + PAD, p.y + PAD, "arcane", TEXT_BRIGHT, &a.font);
+    }
+    c.text(p.x + PAD, p.y + 72, "written from the first byte", dim, &a.label());
 
     let u = user_field();
-    c.fill(u, FIELD);
+    if glass {
+        c.round(u, 9, draw::WHITE, 26);
+    } else {
+        c.fill(u, FIELD);
+    }
     let name = if l.damaged { "arcane" } else { l.name() };
-    c.text(u.x + 12, u.y + (u.h - CELL_H) / 2, name, DIM, &a.font);
+    c.text(u.x + 12, u.y + (u.h - CELL_H) / 2, name, dim, &a.name());
 
     let f = field();
-    c.fill(f, FIELD);
-    c.frame(f, if l.wrong || l.damaged { accent() } else { FOCUS });
+    let ring = l.wrong || l.damaged;
+    if glass {
+        draw::controls::panel(c, f, 9, 0x14264f, Some(if ring { 0xff6b61 } else { 0x7fa6dd }));
+    } else {
+        c.fill(f, FIELD);
+        c.frame(f, if ring { accent() } else { FOCUS });
+    }
     // The dots, the last ones if they do not all fit, then the cursor.
     let room = ((f.w - 24 - 10) / DOT_STEP) as usize;
     let shown = l.len.min(room);
@@ -316,15 +332,19 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
         x += DOT_STEP;
     }
     if l.len == 0 && !l.damaged {
-        c.text(f.x + 22, mid - CELL_H / 2, "Password", PLACEHOLDER, &a.font);
+        c.text(f.x + 22, mid - CELL_H / 2, "Password", hint, &a.label());
     }
     if !l.damaged {
         c.fill(Rect::new(x + 1, mid - 8, 2, 16), TEXT);
     }
 
     let b = log_in();
-    c.fill(b, BUTTON);
-    centred(c, b, "Log in", BUTTON_TEXT, a);
+    if glass {
+        c.round(b, 9, mac::deep(accent()), 255);
+    } else {
+        c.fill(b, BUTTON);
+    }
+    centred(c, b, "Log in", if glass { draw::WHITE } else { BUTTON_TEXT }, a);
 
     let message = if l.damaged {
         "account file damaged"
@@ -333,12 +353,12 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     } else {
         l.note
     };
-    c.text(p.x + PAD, p.y + MESSAGE_Y, message, accent(), &a.font);
+    c.text(p.x + PAD, p.y + MESSAGE_Y, message, if glass { 0xffa39c } else { accent() }, &a.label());
 
     let s = session();
     let label = if l.text { "Session: jyu (text) >" } else { "Session: desktop >" };
-    c.text(s.x, s.y + 3, label, LINK, &a.font);
+    c.text(s.x, s.y + 3, label, link, &a.label());
     let [restart, shut] = buttons();
-    c.text(restart.x, restart.y + 3, "Reboot", LINK, &a.font);
-    c.text(shut.x, shut.y + 3, "Shut down", LINK, &a.font);
+    c.text(restart.x, restart.y + 3, "Reboot", link, &a.label());
+    c.text(shut.x, shut.y + 3, "Shut down", link, &a.label());
 }
