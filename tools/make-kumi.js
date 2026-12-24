@@ -22,14 +22,11 @@ function draw() {
   const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
   const PAL = ['#d4d4cb', '#b9b9ae', '#f3f2ec', '#7a1f1f', '#4e1414', '#161616'];
   const W = 420, H = 900, DY = 225;
+  const ROSE = 'M170 421 184 464 188 472 240 476 240 470 224 440 218 433 174 419Z M476 402 438 346 429 337 418 384 382 446 384 434 399 380 398 379 334 409 240 428 240 432 275 484 370 490 374 492 476 406Z M369 296 361 300 340 321 340 324 368 317Z M226 296 218 312 192 338 222 336 243 326 242 320Z M277 284 310 304 326 307 367 273 330 280 305 282 299 280 296 269 291 263 278 276Z M342 262 340 259 322 250 311 252 304 257 306 273 330 272 340 267Z M361 235 362 240 372 248 378 257 382 267 384 305 400 286 396 262 380 240Z M326 244 344 246 352 258 364 256 350 238 342 235 336 235Z M331 230 328 228 314 227 304 230 298 235 298 248 302 249 315 237Z M402 213 345 214 299 212 263 224 260 227 274 264 286 248 292 226 306 219 354 220 376 228 394 240 408 268 412 282 412 306 350 336 286 355 260 358 204 359 202 366 217 408 290 403 378 379 400 354 398 352 366 354 353 352 410 323 440 294 421 237Z M192 208 149 220 146 223 132 268 129 308 144 390 194 408 196 405 185 375 165 344 199 302 205 288 207 275 186 247 161 234 190 235 194 220Z M319 190 314 190 303 202 322 204 323 199Z M328 172 227 176 224 179 209 230 210 250 267 343 308 334 315 330 265 292 248 231 226 202 256 217 320 176 332 184 331 174Z M288 150 283 159 285 162 342 162 344 165 346 200 398 200 414 204 455 287 448 304 440 312 440 316 470 343 478 340 512 314 510 294 486 240 446 183 442 180 423 179 405 190 415 172 414 158 358 149Z';
   // The arcane logo (docs/logo/arcane-logo.svg) as a white mask.
   function logoMask(size) {
     const c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d');
-    g.scale(size / 276, size / 276); g.translate(-230, -230); g.strokeStyle = g.fillStyle = '#fff'; g.lineCap = g.lineJoin = 'round';
-    g.lineWidth = 22; g.beginPath(); g.arc(368, 357, 53, 0, 7); g.stroke(); g.clearRect(361.5, 390, 13, 40);
-    [['M298 305 L265 336 Q252 353 265 370 L298 398', 20], ['M438 305 L471 336 Q484 353 471 370 L438 398', 20], ['M352 404 V451.5 A21.5 21.5 0 0 1 309 451.5', 19], ['M384 404 V451.5 A21.5 21.5 0 0 0 427 451.5', 19]]
-      .forEach(([p, w]) => { g.lineWidth = w; g.stroke(new Path2D(p)); });
-    [[368, 357, 22], [368, 265, 13], [260, 418, 13], [476, 418, 13]].forEach(([x, y, r]) => { g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); });
+    g.scale(size/400,size/400);g.translate(-120,-120);g.fillStyle='#fff';g.fill(new Path2D(ROSE),'evenodd');
     return c;
   }
   function paint(mask, fill) { const c = document.createElement('canvas'); c.width = mask.width; c.height = mask.height; const g = c.getContext('2d'); g.drawImage(mask, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = fill(g, c.width); g.fillRect(0, 0, c.width, c.height); return c; }
@@ -42,16 +39,8 @@ function draw() {
   cable(g, [420, 120, 330, 140, 300, 200, 330, 260], 2, '#161616');
   const Z = 360, X = 60, Y = 90 + DY, m = logoMask(Z);
   g.drawImage(paint(m, () => '#b9b9ae'), X + 16, Y + 14); // flat cast shadow
-  const two = paint(m, (c, z) => { const L = c.createLinearGradient(0, 0, z, 0); L.addColorStop(0, '#7a1f1f'); L.addColorStop(.5, '#7a1f1f'); L.addColorStop(.5, '#161616'); L.addColorStop(1, '#161616'); return L; });
   g.drawImage(paint(m, () => '#f3f2ec'), X - 2, Y - 2); // light edge
-  g.drawImage(two, X, Y);
-  // Shade on the red half, dithered toward deep red.
-  const sh = paint(m, (c, z) => { const L = c.createLinearGradient(0, z * .3, 0, z); L.addColorStop(0, 'rgba(78,20,20,0)'); L.addColorStop(1, 'rgba(78,20,20,1)'); return L; });
-  g.save(); g.beginPath(); g.rect(X, Y, Z / 2, Z); g.clip(); g.drawImage(sh, X, Y); g.restore();
-  // The eye: white with a black pupil.
-  const k = Z / 276, cx = X + (368 - 230) * k, cy = Y + (357 - 230) * k;
-  g.fillStyle = '#f3f2ec'; g.beginPath(); g.arc(cx, cy, 22 * k, 0, 7); g.fill();
-  g.fillStyle = '#161616'; g.beginPath(); g.arc(cx + 4, cy + 2, 9 * k, 0, 7); g.fill();
+  g.drawImage(paint(m, () => '#161616'), X, Y);
   // Cables in front, running off the edges (the mock-up's, carried on
   // over the added rows).
   cable(g, [90, -225, 90, -150, 120, -70, 120, 0, 120, 70, 170, 60, 260, 70, 340, 80, 380, 200, 420, 210], 3, '#161616');
