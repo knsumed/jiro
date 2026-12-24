@@ -175,7 +175,10 @@ impl Audio {
                     unsafe { core::ptr::copy_nonoverlapping((e.buf + i as u64 * HEAR_ROOM) as *const u8, b.as_mut_ptr(), n) };
                     o.pace.heard(&b[..n], o.way.s.endpoint.every);
                 }
-                e.listen(db, self.slot, i, mps);
+                // While it waits for another card to leave, no one asks.
+                if o.way.on {
+                    e.listen(db, self.slot, i, mps);
+                }
                 return;
             }
         }

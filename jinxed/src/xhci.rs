@@ -3,14 +3,14 @@
 //! storage, `jinxed::usb::msc`), up to 64 KiB at a time through pages of
 //! their own; one network device (`net`), and sound cards (`audio`).
 //! Keyboards, mice and hubs plugged in after boot, into the PC's own ports
-//! or a hub's, are taken when the timer sees the port change (a hub says so on its status change endpoint), and let go of
-//! when unplugged (their slot and pages given back); so are USB disks
-//! (each with its own number, never taken for one plugged in before in
-//! its place).
-//! The controller is set up at boot; then
-//! the timer reads its event ring every tick (no interrupts) and the reports
-//! become PS/2 scancodes and mouse packets in the usual queues
-//! (`jinxed::usb::hid`), so jyu, jsh and the desktop need no change.
+//! or a hub's, are taken when the timer sees the port change (a hub says so
+//! on its status change endpoint), and let go of when unplugged (their slot
+//! and pages given back); so are USB disks (each with its own number, never
+//! taken for one plugged in before in its place).
+//! The controller is set up at boot; then the timer reads its event ring
+//! every tick (no interrupts) and the reports become PS/2 scancodes and mouse
+//! packets in the usual queues (`jinxed::usb::hid`), so jyu, jsh and the
+//! desktop need no change.
 
 use core::fmt::Write;
 use core::ptr::{addr_of_mut, read_volatile, write_volatile};

@@ -182,7 +182,8 @@ static int hostile(void) {
     while (n) close(fds[--n]);
 
     /* Every call, with places that are not the program's. */
-    static char page[8192];
+    /* What is played stays zeros: a noise would be one sound too many. */
+    static char page[8192], silence[8192];
     int fd = stream(1, 960), c = open("/dev/snd/controlC0", O_RDWR);
     CHECK(fd >= 0, "stream");
     unsigned long places[] = { 0, 1, (unsigned long)0xffff800000000000, -256, (unsigned long)0x7fffffffff00, 1 << 20 };
@@ -231,7 +232,7 @@ static int hostile(void) {
         ioctl(fd, SYNC, &s);
         ioctl(fd, _IOC(rnd() % 4, 'A', 0x40 + rnd() % 10, rnd() % 2 * 8), page);
         ioctl(fd, STATUS, page);
-        struct xfer x = { 0, rnd() % 2 ? page : (void *)(uintptr_t)(rnd() % 4096), rnd() % 2 ? rnd() % 2048 : (uint64_t)rnd() << 32 };
+        struct xfer x = { 0, rnd() % 2 ? silence : (void *)(uintptr_t)(rnd() % 4096), rnd() % 2 ? rnd() % 2048 : (uint64_t)rnd() << 32 };
         fcntl(fd, F_SETFL, O_NONBLOCK);
         CHECK(ioctl(fd, WRITEI, &x) == 0 || errno, "write");
     }
@@ -246,12 +247,12 @@ static int hostile(void) {
     CHECK((fd = stream(0, 960)) >= 0, "stream");
     pid_t pid = fork();
     if (!pid) {
-        struct xfer x = { 0, page, 2048 };
+        struct xfer x = { 0, silence, 2048 };
         ioctl(fd, WRITEI, &x);
         abort();
     }
     CHECK(waitpid(pid, 0, 0) == pid, "wait");
-    struct xfer x = { 0, page, 2048 };
+    struct xfer x = { 0, silence, 2048 };
     CHECK(!ioctl(fd, PREPARE) || errno == EBUSY, "prepare");
     CHECK(!ioctl(fd, WRITEI, &x) || errno == EPIPE, "write after a child");
     printf("snd: hostile ok\n");
