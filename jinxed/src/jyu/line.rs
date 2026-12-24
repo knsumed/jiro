@@ -196,7 +196,7 @@ mod tests {
         typed(&mut e, &h, "jirx");
         assert_eq!(e.handle(Backspace, &h), Action::Redraw);
         typed(&mut e, &h, "o");
-        assert_eq!(e.text(), "arcane");
+        assert_eq!(e.text(), "jiro");
         assert_eq!(e.cursor(), 4);
         assert_eq!(e.handle(Enter, &h), Action::Submit);
         e.clear();
@@ -212,7 +212,7 @@ mod tests {
         e.handle(Left, &h);
         e.handle(Left, &h);
         typed(&mut e, &h, "i");
-        assert_eq!(e.text(), "arcane");
+        assert_eq!(e.text(), "jiro");
         assert_eq!(e.cursor(), 2);
         e.handle(Home, &h);
         e.handle(Delete, &h);
