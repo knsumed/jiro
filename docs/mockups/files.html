@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>jiro 0.1 — files, the file manager (mockup)</title>
+<title>arcane 0.1 — files, the file manager (mockup)</title>
 <!--
-  Mockup of files, the jiro file manager, on the jiro desktop (1280x800).
+  Mockup of files, the arcane file manager, on the arcane desktop (1280x800).
   Same visual language as desktop.html, settings.html, taskbar.html and browser.html.
   Self-contained: no external fetches; every picture is drawn here in SVG.
   Three states:
@@ -206,7 +206,7 @@ if (location.hash === '#delete') document.body.className = 'delete';
 </g>
 <path d="M1205 235 L1230 266 M1256 235 L1231 266" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path>
 </svg>
-<div class="dm" style="position:absolute;right:20px;bottom:52px;text-align:right;font-size:16px;line-height:22px;color:#6a6a6a">&gt;jiro 0.1<br>&gt;kiro</div>
+<div class="dm" style="position:absolute;right:20px;bottom:52px;text-align:right;font-size:16px;line-height:22px;color:#6a6a6a">&gt;arcane 0.1<br>&gt;jinxed</div>
 
 <!-- desktop icons -->
 <div style="position:absolute;left:12px;top:18px;display:flex;flex-direction:column;gap:12px">
@@ -231,11 +231,11 @@ if (location.hash === '#delete') document.body.className = 'delete';
 <div class="bar">
 <button type="button" aria-label="Back" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M7.5 2L3.5 6l4 4"></path></svg></button>
 <button type="button" aria-label="Forward" class="nb off"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M4.5 2l4 4-4 4"></path></svg></button>
-<button type="button" aria-label="Up to /jiro/home" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 10V2.5M2.5 6L6 2.5 9.5 6"></path></svg></button>
+<button type="button" aria-label="Up to /arcane/home" class="nb ln"><svg aria-hidden="true" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M6 10V2.5M2.5 6L6 2.5 9.5 6"></path></svg></button>
 
 <nav class="path" aria-label="Path">
 <svg aria-hidden="true" width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 5h6l1.5 1.5H18v10H2z"></path></svg>
-<button type="button" class="cr ln">/</button><button type="button" class="cr ln">jiro</button><span class="sl">/</span><button type="button" class="cr ln">home</button><span class="sl">/</span><button type="button" class="cr last ln" aria-current="page"><span class="only-list">downloads</span><span class="only-grid">pictures</span></button>
+<button type="button" class="cr ln">/</button><button type="button" class="cr ln">arcane</button><span class="sl">/</span><button type="button" class="cr ln">home</button><span class="sl">/</span><button type="button" class="cr last ln" aria-current="page"><span class="only-list">downloads</span><span class="only-grid">pictures</span></button>
 </nav>
 
 <div class="find" role="searchbox" aria-label="Search"><svg aria-hidden="true" width="13" height="13"><use href="#lens"></use></svg><span class="only-list">search in downloads</span><span class="only-grid">search in pictures</span></div>
@@ -328,7 +328,7 @@ function sm(n){
   rows.forEach(function(r){
     h += '<button type="button" class="si' + (r[1] === on ? ' on' : ' ln') + '"' + (r[1] === on ? ' aria-current="page"' : '') + '>' + ic(r[0]) + '<span>' + r[1] + '</span>' + (r[2] ? '<span class="c">' + r[2] + '</span>' : '') + '</button>';
   });
-  h += '<div class="gap"></div><div class="lab">&gt;jiro</div>';
+  h += '<div class="gap"></div><div class="lab">&gt;arcane</div>';
   h += '<button type="button" class="si ln">' + ic('system') + '<span>system</span></button>';
   h += '<div class="disk"><div class="lab" style="padding:0">&gt;disk</div>' +
     '<div style="margin-top:6px;color:#e6e6e6">ata0 · jfs</div>' +
@@ -439,7 +439,7 @@ function thumb(fn, w, h){
       ['page', 'todo.txt', '2 KiB', 'text', 'today 09:10', ''],
       ['pdf', 'virtio-v1.2.pdf', '1.6 MiB', 'PDF', 'yesterday', 'no'],
       ['wav', 'kick.wav', '412 KiB', 'sound · WAV', 'yesterday', ''],
-      ['src', 'snake.jl', '9 KiB', 'jiro-lang source', '2026-12-15', '']
+      ['src', 'snake.jl', '9 KiB', 'jinx-lang source', '2026-12-15', '']
     ];
     v += '<div class="hd" role="row"><span style="flex:1">name</span><span class="c-sz">size</span><span class="c-kd">kind</span><span class="c-md on">modified &#8595;</span></div>';
     v += '<div role="grid" aria-label="downloads">';
@@ -492,7 +492,7 @@ function thumb(fn, w, h){
     } else {
       v += '<div class="ask" role="alertdialog" aria-label="Delete wallpaper-tokyo.jpg?">' +
         '<span class="bang" aria-hidden="true">!</span>' +
-        '<span class="q">delete wallpaper-tokyo.jpg?<small>it cannot be brought back · jiro has no bin</small></span>' +
+        '<span class="q">delete wallpaper-tokyo.jpg?<small>it cannot be brought back · arcane has no bin</small></span>' +
         '<button type="button" class="btn del ln">' + sm('del') + 'delete</button>' +
         '<button type="button" class="btn keep" autofocus>keep</button></div>';
     }
@@ -510,7 +510,7 @@ function thumb(fn, w, h){
     d += '<div class="kv"><span class="l">size</span><span class="v">38 KiB<small>38 912 bytes</small></span></div>';
     d += '<div class="kv"><span class="l">kind</span><span class="v">web page<small>opens in tabi · or edit</small></span></div>';
     d += '<div class="kv"><span class="l">modified</span><span class="v">2026-12-17 14:02</span></div>';
-    d += '<div class="kv"><span class="l">where</span><span class="v">/jiro/home/downloads</span></div>';
+    d += '<div class="kv"><span class="l">where</span><span class="v">/arcane/home/downloads</span></div>';
     d += '<div class="from">downloaded by <b>tabi</b> from <b>wiki.osdev.org</b>, 2026-12-17 14:02' +
       '<div class="sec"><svg width="12" height="12"><use href="#lock"></use></svg>https · certificate checked</div></div>';
     d += '<div class="acts">' +
@@ -525,7 +525,7 @@ function thumb(fn, w, h){
     d += '<div class="kv"><span class="l">size</span><span class="v">2.1 MiB<small>2 214 330 bytes</small></span></div>';
     d += '<div class="kv"><span class="l">kind</span><span class="v">picture · JPEG<small>opens in paint · can be the wallpaper</small></span></div>';
     d += '<div class="kv"><span class="l">modified</span><span class="v">2026-12-17 11:52</span></div>';
-    d += '<div class="kv"><span class="l">where</span><span class="v">/jiro/home/pictures</span></div>';
+    d += '<div class="kv"><span class="l">where</span><span class="v">/arcane/home/pictures</span></div>';
     d += '<div class="from">downloaded by <b>tabi</b> from <b>commons.wikimedia.org</b>,<br>2026-12-17 11:50; moved here<br>from downloads' +
       '<div class="sec"><svg width="12" height="12"><use href="#lock"></use></svg>https · certificate checked</div></div>';
     d += '<div class="acts">' +
@@ -540,7 +540,7 @@ function thumb(fn, w, h){
 // ---- taskbar (as taskbar.html: pinned launchers, files active) --------------------
 (function(){
   var run = {jyu: 'run', files: 'act', browser: 'run'};
-  var h = '<button type="button" aria-label="jiro menu" class="jb ln"><svg aria-hidden="true" width="24" height="24" style="color:#ffffff;flex:none"><use href="#logo"></use></svg><span>jiro</span></button>';
+  var h = '<button type="button" aria-label="arcane menu" class="jb ln"><svg aria-hidden="true" width="24" height="24" style="color:#ffffff;flex:none"><use href="#logo"></use></svg><span>arcane</span></button>';
   h += '<div class="lg" role="toolbar" aria-label="launchers">';
   ['jyu', 'files', 'paint', 'edit', 'browser', 'settings'].forEach(function(n){
     var st = run[n] || '';

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Wayland on jiro follows upstream: the compositor's tables are made from the
-# official protocol files (kiro/protocols), and Linux programs use the real
+# Wayland on arcane follows upstream: the compositor's tables are made from the
+# official protocol files (jinxed/protocols), and Linux programs use the real
 # libwayland-client. Both come from Alpine Linux packages, pinned in
 # tools/wayland.lock (branch, versions, sha256 of each .apk).
 #
@@ -8,11 +8,11 @@
 #                                      build/wayland (checked against the lock)
 #   tools/update-wayland.sh --latest   move the lock to Alpine's latest stable
 #                                      branch, fetch, copy the new protocol
-#                                      files into kiro/protocols and run kiro's
+#                                      files into jinxed/protocols and run jinxed's
 #                                      tests: then build and run test-boot.sh
 #
 # build.sh puts what build/wayland holds on the disk: the libraries in
-# /jiro/linux/usr/lib, the programs in /jiro/system/wayland, with their licences.
+# /arcane/linux/usr/lib, the programs in /arcane/system/wayland, with their licences.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 lock=tools/wayland.lock
@@ -67,12 +67,12 @@ grep '^pkg ' "$lock" | while read -r _ repo name version sum; do
 done
 
 if [ "${1:-}" = --latest ]; then
-  cp "$out/root/wayland-dev/usr/share/wayland/wayland.xml" kiro/protocols/
+  cp "$out/root/wayland-dev/usr/share/wayland/wayland.xml" jinxed/protocols/
   wp="$out/root/wayland-protocols/usr/share/wayland-protocols"
-  cp "$wp/stable/xdg-shell/xdg-shell.xml" kiro/protocols/
-  cp "$wp/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" kiro/protocols/
-  cp "$wp/stable/viewporter/viewporter.xml" kiro/protocols/
-  (cd kiro && cargo test --lib --quiet wl::)
-  echo "update-wayland: protocols updated, kiro's Wayland tests pass"
+  cp "$wp/stable/xdg-shell/xdg-shell.xml" jinxed/protocols/
+  cp "$wp/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" jinxed/protocols/
+  cp "$wp/stable/viewporter/viewporter.xml" jinxed/protocols/
+  (cd jinxed && cargo test --lib --quiet wl::)
+  echo "update-wayland: protocols updated, jinxed's Wayland tests pass"
 fi
 echo "update-wayland: $(grep -c '^pkg ' "$lock") packages of Alpine $branch in $out/root"

@@ -1,6 +1,6 @@
 //! Memory for Rust programs: a global allocator that frees.
 //!
-//! kiro's heap only grows (`alloc`, bump, at most 256 MiB a program), so jrt
+//! jinxed's heap only grows (`alloc`, bump, at most 256 MiB a program), so jrt
 //! takes it in big chunks and manages them itself:
 //!
 //! - small blocks (up to 2 KiB) come in size classes, each with a list of
@@ -9,17 +9,17 @@
 //!   a footer, so that a freed block merges with free neighbours at once;
 //!   free big blocks sit in lists by power of two of their size.
 //!
-//! Chunks that kiro gives one after another are merged into one arena, so a
-//! growing `Vec` can grow in place. Nothing is given back to kiro (it cannot
+//! Chunks that jinxed gives one after another are merged into one arena, so a
+//! growing `Vec` can grow in place. Nothing is given back to jinxed (it cannot
 //! take memory back), but everything freed is used again.
 
 use core::alloc::{GlobalAlloc, Layout};
 use core::cell::UnsafeCell;
 use core::ptr::null_mut;
 
-/// kiro's limit on a program's heap.
-pub const KIRO_HEAP_MAX: usize = 256 << 20;
-/// What jrt takes from kiro at least, each time it needs more.
+/// jinxed's limit on a program's heap.
+pub const JINXED_HEAP_MAX: usize = 256 << 20;
+/// What jrt takes from jinxed at least, each time it needs more.
 const CHUNK: usize = 1 << 20;
 const SLAB: usize = 64 << 10;
 /// The size classes of small blocks (multiples of 16, so 16-aligned).
@@ -40,21 +40,21 @@ const BINS: usize = 48;
 pub trait Source {
     /// `n` (a multiple of 8) more bytes, 8-aligned; null if there are none.
     /// Two chunks that follow each other in memory have 8 bytes between
-    /// them (kiro's length word), and those are the allocator's too.
+    /// them (jinxed's length word), and those are the allocator's too.
     fn grow(&mut self, n: usize) -> *mut u8;
 }
 
-/// kiro's `alloc` syscall, kept under its limit: past it jrt says no (and
+/// jinxed's `alloc` syscall, kept under its limit: past it jrt says no (and
 /// the program gets Rust's "memory allocation failed" panic) rather than
-/// being stopped by kiro with no word.
-pub struct Kiro {
+/// being stopped by jinxed with no word.
+pub struct Jinxed {
     taken: usize,
 }
 
-impl Source for Kiro {
+impl Source for Jinxed {
     fn grow(&mut self, n: usize) -> *mut u8 {
-        // Room for the arguments kiro put first, and its length words.
-        if self.taken + n + 8 > KIRO_HEAP_MAX - (64 << 10) {
+        // Room for the arguments jinxed put first, and its length words.
+        if self.taken + n + 8 > JINXED_HEAP_MAX - (64 << 10) {
             return null_mut();
         }
         self.taken += n + 8;
@@ -62,13 +62,13 @@ impl Source for Kiro {
     }
 }
 
-impl Kiro {
-    pub const fn new() -> Kiro {
-        Kiro { taken: 0 }
+impl Jinxed {
+    pub const fn new() -> Jinxed {
+        Jinxed { taken: 0 }
     }
 }
 
-impl Default for Kiro {
+impl Default for Jinxed {
     fn default() -> Self {
         Self::new()
     }
@@ -77,8 +77,8 @@ impl Default for Kiro {
 /// How much memory a program uses.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
-    /// Bytes taken from kiro so far.
-    pub from_kiro: usize,
+    /// Bytes taken from jinxed so far.
+    pub from_jinxed: usize,
     /// Bytes the program holds now (as it asked for them).
     pub in_use: usize,
 }
@@ -116,7 +116,7 @@ pub struct State<S: Source> {
 
 impl<S: Source> State<S> {
     pub const fn new(src: S) -> State<S> {
-        State { src, small: [0; CLASSES.len()], bins: [0; BINS], end: 0, chunk_end: 0, stats: Stats { from_kiro: 0, in_use: 0 } }
+        State { src, small: [0; CLASSES.len()], bins: [0; BINS], end: 0, chunk_end: 0, stats: Stats { from_jinxed: 0, in_use: 0 } }
     }
 
     pub fn stats(&self) -> Stats {
@@ -225,7 +225,7 @@ impl<S: Source> State<S> {
             }
         }
         let p = p as usize;
-        self.stats.from_kiro += ask;
+        self.stats.from_jinxed += ask;
         // After the arena's last chunk: the new memory starts at its end
         // marker. Else a new arena, its first block ≡ 8 mod 16.
         let joined = self.end != 0 && p == self.chunk_end + 8;
@@ -394,7 +394,7 @@ impl<S: Source> State<S> {
     }
 }
 
-/// The allocator itself: jiro programs run on one thread and nothing
+/// The allocator itself: arcane programs run on one thread and nothing
 /// interrupts them to allocate, so the state needs no lock.
 pub struct Heap<S: Source> {
     state: UnsafeCell<State<S>>,
@@ -430,7 +430,7 @@ unsafe impl<S: Source> GlobalAlloc for Heap<S> {
 
 #[cfg(target_os = "none")]
 #[global_allocator]
-static HEAP: Heap<Kiro> = Heap::new(Kiro::new());
+static HEAP: Heap<Jinxed> = Heap::new(Jinxed::new());
 
 /// The program's memory use.
 #[cfg(target_os = "none")]

@@ -2,7 +2,7 @@
 name = "jx"
 version = "0.1.0"
 edition = "2021"
-description = "The jiro program format (.jx), shared by kiro and jlc"
+description = "The arcane program format (.jx), shared by jinxed and jlc"
 
 [lib]
 path = "src/lib.rs"

@@ -1,4 +1,4 @@
-# Wine on jiro: Windows programs through Wine (its Wayland driver for
+# Wine on arcane: Windows programs through Wine (its Wayland driver for
 # windows), from Alpine Linux (tools/linux-root.py, tools/make-wine.sh).
 # The libraries Wine only loads for some programs (sound, video, OpenGL,
 # scanners, cameras, smart cards, Kerberos) are left out: Wine goes on

@@ -1,1 +1,0 @@
-jiro is written from scratch: no Linux, Unix or BSD inside.

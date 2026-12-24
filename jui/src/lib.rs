@@ -1,4 +1,4 @@
-//! jui: what jiro's own apps share, over jrt's window and tabi's canvas:
+//! jui: what arcane's own apps share, over jrt's window and tabi's canvas:
 //! the window loop (`App`, `run`), the look (`look`, `accent`), a list, a
 //! text field, buttons and small pictures.
 //!
@@ -34,38 +34,38 @@ mod list;
 pub use field::Field;
 pub use list::{List, SCROLLBAR};
 
-/// The desktop's colours (kiro/src/desktop/draw.rs).
+/// The desktop's colours (jinxed/src/desktop/draw.rs).
 pub mod look {
     pub const BLACK: u32 = 0x000000;
     /// Behind lists and text.
     pub const BG: u32 = 0x100b0b;
-    pub const PANEL: u32 = 0x181010;
-    pub const BUTTON: u32 = 0x2e2020;
+    pub const PANEL: u32 = 0x161020;
+    pub const BUTTON: u32 = 0x2c2140;
     /// Between parts of a window.
-    pub const DARK_LINE: u32 = 0x3d3030;
+    pub const DARK_LINE: u32 = 0x3a3050;
     /// Around buttons and fields.
-    pub const LINE: u32 = 0x5c4848;
+    pub const LINE: u32 = 0x54486a;
     pub const TEXT: u32 = 0xecdfd4;
-    pub const DIM: u32 = 0xa3938b;
+    pub const DIM: u32 = 0x9c93ad;
     /// What cannot be used now, and labels.
-    pub const GREY: u32 = 0x6e5f5a;
+    pub const GREY: u32 = 0x655f7a;
     /// Something chosen (a place, a page): light, with `PANEL` text.
-    pub const CHOSEN: u32 = 0xb39a8e;
+    pub const CHOSEN: u32 = 0xa99ac4;
     /// The accent when the settings name none.
-    pub const ROSE: u32 = 0xd0778a;
+    pub const JINX: u32 = 0x48b4dc;
 }
 
 /// The accent chosen in the settings (`accent rrggbb` in appearance.txt).
 pub fn accent() -> u32 {
     let mut b = Vec::new();
-    jrt::sys::read_file("/jiro/system/appearance.txt", &mut b);
+    jrt::sys::read_file("/arcane/system/appearance.txt", &mut b);
     accent_in(&b)
 }
 
 fn accent_in(file: &[u8]) -> u32 {
     let text = String::from_utf8_lossy(file);
     let colour = |v: &str| if v.len() == 6 { u32::from_str_radix(v, 16).ok() } else { None };
-    text.lines().filter_map(|l| l.trim().strip_prefix("accent ")).filter_map(|v| colour(v.trim())).next_back().unwrap_or(look::ROSE)
+    text.lines().filter_map(|l| l.trim().strip_prefix("accent ")).filter_map(|v| colour(v.trim())).next_back().unwrap_or(look::JINX)
 }
 
 /// What to do after an event or a tick.
@@ -186,8 +186,8 @@ mod tests {
 
     #[test]
     fn the_accent_is_the_settings() {
-        assert_eq!(accent_in(b""), look::ROSE);
-        assert_eq!(accent_in(b"wallpaper jiro\naccent 3a7bd5\n"), 0x3a7bd5);
-        assert_eq!(accent_in(b"accent 12\naccent red\n"), look::ROSE);
+        assert_eq!(accent_in(b""), look::JINX);
+        assert_eq!(accent_in(b"wallpaper arcane\naccent 3a7bd5\n"), 0x3a7bd5);
+        assert_eq!(accent_in(b"accent 12\naccent red\n"), look::JINX);
     }
 }

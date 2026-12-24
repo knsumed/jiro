@@ -1,11 +1,11 @@
 #!/bin/sh
-# Makes the exFAT images kiro's tests read (kiro/src/fat/fixtures), with the
+# Makes the exFAT images jinxed's tests read (jinxed/src/fat/fixtures), with the
 # real mkfs.exfat (exfatprogs) and exfat-fuse: on a whole stick, and in an
 # MBR partition with the smallest clusters. Needs root, for loop devices.
 # The committed files are what tests use; run this only to change them.
 set -eu
 cd "$(dirname "$0")/.."
-out=kiro/src/fat/fixtures
+out=jinxed/src/fat/fixtures
 tmp=$(mktemp -d)
 dev=
 trap 'umount "$tmp/m" 2>/dev/null || true; [ -z "$dev" ] || losetup -d "$dev" 2>/dev/null || true; rm -rf "$tmp"' EXIT
@@ -40,11 +40,11 @@ PY
 }
 
 truncate -s 64M "$tmp/whole.img"
-mkfs.exfat -c 4K -L JIROEX "$tmp/whole.img" >/dev/null
+mkfs.exfat -c 4K -L ARCANEEX "$tmp/whole.img" >/dev/null
 fill "$tmp/whole.img"
 python3 tools/sparse.py pack "$tmp/whole.img" "$out/exfat.sparse"
 
 truncate -s 8M "$tmp/part.img"
-mkfs.exfat -c 512 -L JIROPART "$tmp/part.img" >/dev/null
+mkfs.exfat -c 512 -L ARCANEPART "$tmp/part.img" >/dev/null
 fill "$tmp/part.img"
 python3 tools/sparse.py disk mbr "$tmp/part.img" "$out/exfat-mbr.sparse"
