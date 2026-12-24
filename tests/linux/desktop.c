@@ -201,7 +201,7 @@ int main(int argc, char **argv) {
     portal("Screenshot", "Screenshot", "sa{sv}");
     CHECK((r = hear("Response")) && r[0] == 0, "a picture");
     char *uri = memmem(r, n, "file://", 7);
-    CHECK(uri && (f = open(uri + 7, O_RDONLY)) >= 0 && read(f, b, 2) == 2 && !memcmp(b, "BM", 2), "it can read it");
+    CHECK(uri && (f = open(uri + 7, O_RDONLY)) >= 0 && read(f, b, 2) == 2 && !memcmp(b, "\x89P", 2), "it can read it");
     printf("desktop: picture\n");
     fflush(stdout);
 
