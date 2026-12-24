@@ -79,6 +79,13 @@ impl High {
         Some(self.ranges[i].1)
     }
 
+    /// `size` bytes from `alloc_run` go back whole, if they were the last
+    /// taken from their range.
+    fn free_run(&mut self, at: u64, size: u64) -> bool {
+        let r = self.ranges[..self.count].iter_mut().skip(self.cur).find(|r| r.1 == at);
+        r.map(|r| r.1 += size).is_some()
+    }
+
     fn free(&mut self, frame: u64) {
         link::set(frame + self.offset, self.freed);
         self.freed = frame;
@@ -272,10 +279,13 @@ impl FrameAllocator {
                 || self.ranges[self.cur + 1..self.count].iter().any(|&(s, e)| e - s >= size))
     }
 
-    /// Gives back `n` frames from `alloc_contiguous`. When they were the
+    /// Gives back `n` frames from `alloc_contiguous` or `alloc_big`. When they were the
     /// last ones taken, the range gets them back whole for the next run;
     /// otherwise they go back one by one.
     pub fn free_contiguous(&mut self, at: u64, n: u64) {
+        if self.high.as_mut().is_some_and(|h| h.has(at) && h.free_run(at, n * PAGE)) {
+            return;
+        }
         let last = self.cur < self.count
             && at >= self.ranges[self.cur].0
             && n.checked_mul(PAGE).and_then(|size| at.checked_add(size)) == Some(self.next);
@@ -497,6 +507,8 @@ mod tests {
         assert_eq!(fa.alloc_big(2), Some(MIB), "then low memory");
         assert_eq!(fa.alloc_big(3), None);
         assert_eq!(fa.alloc_big(u64::MAX), None);
+        fa.free_contiguous(0x1_1000_1000, 3);
+        assert_eq!(fa.alloc_big(3), Some(0x1_1000_1000), "given back whole");
         assert_eq!(fa.alloc_user(), Some(0x1_0000_1000));
         assert_eq!(fa.alloc_user(), Some(0x1_1000_0000));
         assert_eq!(fa.alloc_user(), Some(MIB + 2 * PAGE), "nothing twice");

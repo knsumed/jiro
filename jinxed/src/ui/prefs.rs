@@ -574,7 +574,8 @@ fn set_look(ui: &mut Ui, look: Look) {
     ui.desktop.damage(Rect::new(0, 0, jinxed::desktop::w(), jinxed::desktop::h()));
 }
 
-/// Frames taken for a while, given back when dropped.
+/// Frames taken for a while, given back when dropped. High ones if there
+/// are: only jinxed's own code looks at them.
 pub(super) struct Frames {
     at: u64,
     pages: u64,
@@ -583,18 +584,22 @@ pub(super) struct Frames {
 impl Frames {
     pub fn take(bytes: u64) -> Option<Frames> {
         let pages = bytes.div_ceil(PAGE).max(1);
-        let at = process::frames().alloc_contiguous(pages)?;
+        let at = process::frames().alloc_big(pages)?;
         Some(Frames { at, pages })
     }
 
+    fn start(&self) -> *mut u8 {
+        (self.at + process::frames().user_offset(self.at)) as *mut u8
+    }
+
     pub fn bytes(&self, n: usize) -> &'static mut [u8] {
-        // SAFETY: our own frames, identity-mapped, n within them.
-        unsafe { core::slice::from_raw_parts_mut(self.at as *mut u8, n.min((self.pages * PAGE) as usize)) }
+        // SAFETY: our own frames, mapped, n within them.
+        unsafe { core::slice::from_raw_parts_mut(self.start(), n.min((self.pages * PAGE) as usize)) }
     }
 
     fn colours(&self, n: usize) -> &'static mut [Color] {
         // SAFETY: as `bytes`; frames are page-aligned.
-        unsafe { core::slice::from_raw_parts_mut(self.at as *mut Color, n.min((self.pages * PAGE / 4) as usize)) }
+        unsafe { core::slice::from_raw_parts_mut(self.start().cast::<Color>(), n.min((self.pages * PAGE / 4) as usize)) }
     }
 }
 
@@ -626,6 +631,12 @@ fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The free bytes `Frames` come from, low and high.
+fn room() -> u64 {
+    let f = process::frames();
+    (f.free_count() + f.high_counts().0) * PAGE
+}
+
 /// The picture at `path`, scaled to the screen, in `screen`.
 fn decode(path: &str, screen: &mut [Color]) -> Result<(), &'static str> {
     let files = disk::files();
@@ -635,7 +646,7 @@ fn decode(path: &str, screen: &mut [Color]) -> Result<(), &'static str> {
     }
     let no_room = key!("not enough memory for the picture");
     let (sw, sh) = (jinxed::desktop::w() as u32, jinxed::desktop::h() as u32);
-    if size as u64 > process::frames().free_count() * PAGE / 2 {
+    if size as u64 > room() / 2 {
         return Err(no_room);
     }
     // Dropped in reverse order: full, scratch, file.
@@ -644,7 +655,7 @@ fn decode(path: &str, screen: &mut [Color]) -> Result<(), &'static str> {
     let got = files.read(path, 0, bytes).map_err(|_| key!("the picture could not be read"))?;
     let bytes = &bytes[..got];
     let info = image::info_filling(bytes, sw, sh).map_err(|e| e.message())?;
-    let free = process::frames().free_count() * PAGE;
+    let free = room();
     // Not for arcane's own: small enough, and all given back at the end.
     if path != PICTURE {
         image::memory(&info, size as u64, free).map_err(|e| e.message())?;
