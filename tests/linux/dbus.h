@@ -26,12 +26,14 @@ static void field(char *b, int *n, int code, char type, const char *s) {
 
 /* The file the next call takes along (-1: none). */
 static int sent = -1;
+/* Bytes of its body that the caller writes itself, after it. */
+static uint32_t more;
 
 /* Calls a method with `body` of type `sig`. */
 static void call(const char *to, const char *path, const char *iface, const char *name, const char *sig) {
     char m[8192] = { 'l', 1, 0, 1 };
     int n = 4;
-    u32(m, &n, nbody);
+    u32(m, &n, nbody + more);
     u32(m, &n, ++serial);
     n += 4;
     field(m, &n, 1, 'o', path);

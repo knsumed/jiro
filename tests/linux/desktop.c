@@ -1,8 +1,8 @@
 #define _GNU_SOURCE
 /* What a program asks of the desktop on its message bus: notifications (the
  * two ways), the screen kept on, a file for the trash, a secret, a picture of
- * the screen, files to choose. `desktop notify` and `desktop flood` run as
- * any program; the rest kept apart, by flat. It speaks D-Bus by hand. MIT. */
+ * the screen, files to choose. `desktop notify`, `flood` and `ask` run as any
+ * program; the rest kept apart, by flat. It speaks D-Bus by hand. MIT. */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -62,21 +62,62 @@ static void notify(const char *title, int buttons) {
 /* A file the bus is given; its number in the body is 0. */
 static void give(int fd) { sent = fd; u32(body, &nbody, 0); }
 
-int main(int argc, char **argv) {
-    char b[100] = { 0 };
-    const char *what = argc > 1 ? argv[1] : "";
+static int join(void) {
     const char *at = getenv("DBUS_SESSION_BUS_ADDRESS");
     CHECK(at && !strncmp(at, "unix:path=", 10), "the bus's address");
     struct sockaddr_un a = { .sun_family = AF_UNIX };
     strncpy(a.sun_path, at + 10, sizeof a.sun_path - 1);
     bus = socket(AF_UNIX, SOCK_STREAM, 0);
     CHECK(connect(bus, (void *)&a, sizeof a) == 0, "connect to the bus");
+    return 0;
+}
+
+/* Bad ones, and questions, of a program that is not kept apart. */
+static int ask(void) {
+    static char zeros[4096];
+    more = 256 * sizeof zeros;
+    u32(body, &nbody, more);
+    call("org.freedesktop.Notifications", "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify", "ay");
+    for (int i = 0; i < 256; i++)
+        for (int k, at = 0; at < 4096; at += k) CHECK((k = write(bus, zeros + at, 4096 - at)) > 0, "write a long message");
+    more = 0;
+    CHECK((r = answer(&kind, &n)) && kind == 3, "a message too long is refused");
+    notify("after a long one", 0);
+    CHECK(r && kind == 2, "and the next one is not");
+    /* Its own end of the connection goes along, and nobody told of it. */
+    int first = bus;
+    for (int i = 0; i < 20; i++) {
+        if (join()) return 1;
+        sent = bus;
+        call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "");
+        CHECK(read(bus, zeros, 1) == 0, "its connection is over");
+        close(bus);
+    }
+    bus = first;
+    printf("desktop: bad ones ended\n");
+    for (int i = 0; i < 2; i++) {
+        fflush(stdout);
+        str(body, &nbody, "");
+        str(body, &nbody, "Pick");
+        end(start(8), 8);
+        portal("FileChooser", "OpenFile", "ssa{sv}");
+        CHECK((r = hear("Response")) && r[0] == 1, "refused by the user");
+        printf("desktop: no %d\n", i + 1);
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    char b[100] = { 0 };
+    const char *what = argc > 1 ? argv[1] : "";
+    if (join()) return 1;
     CHECK(write(bus, "\0AUTH EXTERNAL 31303030\r\n", 25) == 25 && all(b, 37) && !memcmp(b, "OK ", 3), "auth");
     CHECK(write(bus, "NEGOTIATE_UNIX_FD\r\n", 19) == 19 && all(b, 15) && !memcmp(b, "AGREE_UNIX_FD\r\n", 15), "files");
     CHECK(write(bus, "BEGIN\r\n", 7) == 7, "begin");
     call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "");
     CHECK((r = answer(&kind, &n)) && kind == 2 && r[4] == ':', "hello");
 
+    if (!strcmp(what, "ask")) return ask();
     if (!strcmp(what, "flood")) {
         int shown = 0;
         for (int i = 0; i < 60; i++) {

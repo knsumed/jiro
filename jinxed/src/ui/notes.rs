@@ -6,13 +6,15 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use jinxed::notify::draw::{self, Hit};
-use jinxed::notify::{Line, Notes};
+use jinxed::notify::{Button, Line, Notes};
 use jinxed::settings::draw::Buf;
 
 use super::*;
 
 /// The pictures' program.
 const VIEW: &str = "/arcane/system/programs/view.jx";
+/// What opens a window, its number after it.
+const WINDOW: &str = "window ";
 /// How often the USB sticks, and the room on the disk, are looked at.
 const LOOK_MS: u64 = 1000;
 const ROOM_MS: u64 = 10_000;
@@ -23,9 +25,7 @@ struct View {
     open: bool,
     top: usize,
     hover: Option<Hit>,
-    left: bool,
-    /// The button went down here: until it is up, the pointer is ours.
-    held: bool,
+    button: Button,
     /// What the toasts covered when they were last drawn.
     drawn: Rect,
     /// Something changed since.
@@ -38,7 +38,7 @@ struct View {
 }
 
 static mut NOTES: Notes = Notes::new();
-static mut VIEWED: View = View { open: false, top: 0, hover: None, left: false, held: false, drawn: Rect::EMPTY, changed: false, look: 0, room: 0, sticks: None, full: false };
+static mut VIEWED: View = View { open: false, top: 0, hover: None, button: Button::UP, drawn: Rect::EMPTY, changed: false, look: 0, room: 0, sticks: None, full: false };
 
 fn notes() -> &'static mut Notes {
     // SAFETY: jinxed code is never interrupted by another task, and no one
@@ -94,6 +94,23 @@ pub fn own(title: &str, text: &str, path: &str) {
         let _ = writeln!(crate::serial::Serial, "notification: arcane: {}", title);
         changed();
     }
+}
+
+/// The window of a question a program asked opened behind the others.
+pub(super) fn waits(win: u32, title: &str) {
+    let mut open = Buf::<24>::new();
+    let _ = write!(open, "{WINDOW}{win}");
+    notes().own("a program asks", title, "look", open.as_str(), rtc::now().time(), sched::now_ms());
+    let _ = writeln!(crate::serial::Serial, "notification: arcane: a program asks: {}", title);
+    changed();
+}
+
+/// Window `win` is gone, and what told of it.
+pub(super) fn window_gone(win: u32) {
+    let mut open = Buf::<24>::new();
+    let _ = write!(open, "{WINDOW}{win}");
+    notes().close_own(open.as_str());
+    changed();
 }
 
 /// Syscall: what became of one of `task`'s, `number << 8 | what`.
@@ -153,37 +170,28 @@ fn set_open(ui: &mut Ui, open: bool) {
 pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool {
     let (x, y) = (x.clamp(0, desktop::w() - 1), y.clamp(0, desktop::h() - 1));
     let v = view();
-    let pressed = left && !v.left;
-    v.left = left;
-    if v.held {
-        v.held = left;
-        ui.desktop.pointer = (x, y);
-        return true;
-    }
-    if left && !pressed {
-        // Something of the desktop's is dragged.
-        return false;
-    }
+    let held = v.button.held();
     let hit = if v.open { draw::list_at(notes(), &ui.desktop, v.top, x, y) } else { draw::toast_at(notes(), &ui.desktop, x, y) };
+    let l = ui.desktop.layout();
+    let busy = ui.desktop.menu_open || ui.desktop.popup.is_some() || ui.desktop.editing;
+    let bell = left && hit.is_none() && l.shown && l.bell.contains(x, y) && !busy;
+    let (ours, pressed) = v.button.now(left, hit.is_some() || bell);
+    if ours {
+        ui.desktop.pointer = (x, y);
+    }
+    if held {
+        return ours;
+    }
     if hit != v.hover {
         v.hover = hit;
         damage(ui);
     }
-    let l = ui.desktop.layout();
-    let busy = ui.desktop.menu_open || ui.desktop.popup.is_some() || ui.desktop.editing;
-    if hit.is_none() && pressed && l.shown && l.bell.contains(x, y) && !busy {
-        v.held = true;
-        ui.desktop.pointer = (x, y);
-        set_open(ui, !v.open);
-        return true;
-    }
     let Some(hit) = hit else {
-        if pressed && v.open {
-            set_open(ui, false);
+        if pressed && (bell || v.open) {
+            set_open(ui, bell && !v.open);
         }
-        return false;
+        return ours;
     };
-    ui.desktop.pointer = (x, y);
     if dz != 0 && v.open {
         v.top = v.top.saturating_add_signed(3 * dz as isize).min(draw::list_end(notes(), &ui.desktop));
         damage(ui);
@@ -191,7 +199,6 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
     if !pressed {
         return true;
     }
-    v.held = true;
     match hit {
         Hit::Close(id) => notes().dismiss(id),
         Hit::Press(id, which) => {
@@ -199,7 +206,7 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
                 if v.open {
                     set_open(ui, false);
                 }
-                open(&path);
+                open(ui, &path);
             }
         }
         Hit::Quiet => {
@@ -219,7 +226,10 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
 }
 
 /// What the button of one of jinxed's own is for.
-fn open(path: &Line<96>) {
+fn open(ui: &mut Ui, path: &Line<96>) {
+    if let Some(win) = path.as_str().strip_prefix(WINDOW) {
+        return ui.desktop.raise(win.parse().unwrap_or(0));
+    }
     let folder = disk::files().info(path.as_str()).is_ok_and(|i| i.kind == jfs::Kind::File);
     launch(if folder { VIEW } else { FILES }, path.as_str());
 }

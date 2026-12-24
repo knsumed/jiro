@@ -2175,7 +2175,8 @@ if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.seri
 
 # notify: notifications: jsh's, a Linux program's by D-Bus on the bus every
 # one has (tests/linux/desktop.c: its button pressed; one that sends without
-# end is held back), jinxed's own (a screenshot, a stick plugged in, a disk
+# end is held back; one whose messages are bad, and that asks for files: its
+# window comes in front once, then a toast tells of it), jinxed's own (a screenshot, a stick plugged in, a disk
 # nearly full); the list behind the bell, and do not disturb. The same
 # program kept apart: the portal's notifications, the screen kept on, the
 # trash, a secret, a picture of the screen, two files at once and one to open.
@@ -2209,6 +2210,14 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=240 BOOT_DISK=build/notify-disk.img boot b
 # shellcheck disable=SC2046
 boot build/arcane.img notify-text $(keys "notify hello there")
 screen_has notify-text "jsh: hello"
+# Escape is for the window in front: the first question's, then the one the
+# toast's button brings.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/notify-disk.img boot build/arcane.img notify-ask \
+  $(keys "run desktop.elf ask") pause9 shot:n-first esc pause3 shot:n-behind $(mouse 1100,733 click) pause2 shot:n-look esc pause2
+for line in "desktop: bad ones ended" "desktop: no 1" "notification: arcane: a program asks: open a file" "desktop: no 2"; do
+  serial_has notify-ask "$line"
+done
 # A stick, and a disk with no room.
 rm -f build/notify-full.img && head -c 8M /dev/urandom > "$nr/home/big.bin"
 jfs/target/release/mkjfs --free 0 build/notify-full.img build/notify-root >/dev/null
@@ -2219,8 +2228,8 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/notify-full.img BOOT_EXTRA="-device qem
 # The windows of the second question on come behind: a click brings them.
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_WAIT=3 BOOT_TIMEOUT=180 BOOT_DISK=build/notify-apart.img boot build/arcane.img notify-apart \
-  $(keys "run flat run desktop") pause3 shot:n-portal $(mouse 1100,730 click pause3 shot:n-ask ret pause3 230,560 click) \
-  pgdn pgdn spc up spc pause1 shot:n-marked ret pause3 $press shot:n-open ret pause3 shot:n-edit
+  $(keys "run flat run desktop") pause3 shot:n-portal $(mouse 1100,730 click pause3 shot:n-ask tab ret pause3 230,560 click) \
+  pgdn pgdn spc up spc pause1 shot:n-marked ret pause3 $press shot:n-open tab ret pause3 shot:n-edit
 for line in "notification: jsh: Hello there" "notification: tester: A question" "desktop: pressed no" "desktop: closed 2" \
   "desktop: flood held back" "notification: arcane: screenshot saved" "notification: jsh: hidden" "notifications quiet" "usage: notify"; do
   serial_has notify "$line"

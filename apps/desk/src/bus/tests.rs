@@ -106,7 +106,7 @@ fn heard(b: &mut Bus, conn: u32) -> Vec<Message> {
 }
 
 fn joined(b: &mut Bus, conn: u32) -> String {
-    assert!(b.receive(conn, b"\0AUTH EXT") && b.receive(conn, b"ERNAL 31303030\r\nNEGOTIATE_UNIX_FD\r\n"));
+    assert!(b.receive(conn, 0, b"\0AUTH EXT") && b.receive(conn, 0, b"ERNAL 31303030\r\nNEGOTIATE_UNIX_FD\r\n"));
     let mut said = vec![];
     b.flush(|_, d| {
         said.extend_from_slice(d);
@@ -115,14 +115,14 @@ fn joined(b: &mut Bus, conn: u32) -> String {
     assert_eq!(said, format!("OK {GUID}\r\nAGREE_UNIX_FD\r\n").as_bytes());
     // The first message may come with the end of the conversation, cut.
     let hello = call(DBUS, "/org/freedesktop/DBus", "org.freedesktop.DBus.Hello", vec![]).write();
-    assert!(b.receive(conn, &[b"BEGIN\r\n", &hello[..20]].concat()) && b.receive(conn, &hello[20..]));
+    assert!(b.receive(conn, 0, &[b"BEGIN\r\n", &hello[..20]].concat()) && b.receive(conn, 0, &hello[20..]));
     let got = heard(b, conn);
     assert_eq!((got[0].kind, got[0].answers), (RETURN, 7));
     got[0].text(0).unwrap().into()
 }
 
 fn ask(b: &mut Bus, conn: u32, m: Message) -> Vec<Message> {
-    assert!(b.receive(conn, &m.write()));
+    assert!(b.receive(conn, 0, &m.write()));
     heard(b, conn)
 }
 
@@ -138,11 +138,11 @@ fn programs_find_one_another() {
     assert_eq!(ask(&mut b, 5, bus("GetNameOwner", vec![Val::s("org.x.App")]))[0].text(0), Some(&*one));
     assert_eq!(ask(&mut b, 5, bus("RequestName", vec![Val::s(PORTAL)]))[0].kind, ERROR);
     // A call goes to the owner, who sees who called; so does its answer.
-    assert!(b.receive(5, &call("org.x.App", "/a", "a.b.C", vec![Val::u(2)]).write()));
+    assert!(b.receive(5, 0, &call("org.x.App", "/a", "a.b.C", vec![Val::u(2)]).write()));
     let got = heard(&mut b, 3);
     assert_eq!((&*got[0].from, &*got[0].member, &got[0].body[..]), (&*two, "C", &[Val::u(2)][..]));
     let back = Message { kind: RETURN, serial: 1, answers: 7, to: two.clone(), ..Message::default() };
-    assert!(b.receive(3, &back.write()));
+    assert!(b.receive(3, 0, &back.write()));
     assert_eq!(heard(&mut b, 5)[0].from, one);
     assert_eq!(ask(&mut b, 3, call("org.y", "/a", "a.b.C", vec![]))[0].error, format!("{ERR}ServiceUnknown"));
     // It leaves: the one who listens hears it.
@@ -221,7 +221,7 @@ fn the_network_only_if_it_has_it() {
 #[test]
 fn who_it_is_may_come_later() {
     let mut b = new();
-    assert!(b.receive(0, b"\0AUTH\r\nAUTH EXTERNAL\r\nDATA\r\n"));
+    assert!(b.receive(0, 0, b"\0AUTH\r\nAUTH EXTERNAL\r\nDATA\r\n"));
     let mut said = vec![];
     b.flush(|_, d| {
         said.extend_from_slice(d);
@@ -234,10 +234,10 @@ fn who_it_is_may_come_later() {
 fn what_is_no_message_ends_it() {
     let mut b = new();
     joined(&mut b, 0);
-    assert!(!b.receive(0, &[0; 32]));
-    assert!(!b.receive(1, &[b'a'; 5000]));
+    assert!(!b.receive(0, 0, &[0; 32]));
+    assert!(!b.receive(1, 0, &[b'a'; 5000]));
     // Lines without end, whose answers it does not read.
-    assert!((0..100).any(|_| !b.receive(2, &b"\r\n".repeat(50_000))));
+    assert!((0..100).any(|_| !b.receive(2, 0, &b"\r\n".repeat(50_000))));
     b.closed(2);
     // A name too long; a signature that is no signature.
     let long = "a.".repeat(200);
@@ -247,7 +247,7 @@ fn what_is_no_message_ends_it() {
     let mut m = call(DBUS, "/", &format!("{DBUS}.GetId"), vec![Val::u(1)]).write();
     let at = m.windows(4).position(|w| w == [8, 1, b'g', 0]).unwrap();
     m[at + 2] = b's';
-    assert!(!b.receive(3, &m));
+    assert!(!b.receive(3, 0, &m));
 }
 
 fn notify(app: &str, old: u32, title: &str, actions: &[&str], hints: Vec<(&str, Val)>, ms: i32) -> Message {
@@ -340,7 +340,10 @@ fn the_screen_is_kept_on() {
     let session = format!("{DESK_PATH}/session/1_1/s");
     assert_eq!(got[1].body[1].get("session_handle"), Some(&Val::s(&session)));
     b.look();
-    assert!(b.watched() && heard(&mut b, 0).is_empty());
+    b.look();
+    let got = heard(&mut b, 0);
+    assert!(b.watched() && got.len() == 1, "how it is, once");
+    assert_eq!(got[0].body[1].get("screensaver-active"), Some(&Val::B(false)));
     has.0.borrow_mut().locked = true;
     b.look();
     let got = heard(&mut b, 0);
@@ -354,6 +357,78 @@ fn the_screen_is_kept_on() {
     assert_eq!(has.0.borrow().said.last().unwrap(), "keep false");
 }
 
+/// Whoever looks at the lock first, nobody misses it.
+#[test]
+fn the_lock_is_told_of() {
+    let (mut b, has) = with("");
+    joined(&mut b, 0);
+    let saver = |name: &str, body| call(SAVER, "/ScreenSaver", &format!("{SAVER}.{name}"), body);
+    let got = |b: &mut Bus, m| ask(b, 0, m).iter().map(|m| (String::from(&*m.member), m.body.clone())).collect::<Vec<_>>();
+    let active = |on| (String::from("ActiveChanged"), vec![Val::B(on)]);
+    has.0.borrow_mut().locked = true;
+    assert_eq!(got(&mut b, saver("GetActive", vec![])), [(String::new(), vec![Val::B(true)])], "nobody asked to hear of it");
+    ask(&mut b, 0, call(DBUS, "/", &format!("{DBUS}.AddMatch"), vec![Val::s("interface='org.freedesktop.ScreenSaver'")]));
+    assert!(b.watched());
+    has.0.borrow_mut().locked = false;
+    let all = got(&mut b, saver("Inhibit", vec![Val::s("a"), Val::s("b")]));
+    assert_eq!(all[0], active(false));
+    has.0.borrow_mut().locked = true;
+    assert_eq!(got(&mut b, saver("UnInhibit", all[1].1.clone()))[0], active(true));
+    b.look();
+    assert!(heard(&mut b, 0).is_empty());
+}
+
+#[test]
+fn a_message_too_long_is_refused_and_no_more() {
+    let (mut b, has) = with("");
+    joined(&mut b, 0);
+    let pixels = Val::A("y".into(), vec![Val::Y(b'l'); 1 << 20]);
+    let mut m = notify("Fox", 0, "a", &[], vec![("image-data", pixels)], -1).write();
+    m.extend(notify("Fox", 0, "short", &[], vec![], -1).write());
+    // However it is cut.
+    for piece in [16 << 10, 7001, 100] {
+        let before = has.0.borrow().said.len();
+        assert!(m.chunks(piece).all(|p| b.receive(0, 0, p)));
+        let got = heard(&mut b, 0);
+        assert_eq!((got.len(), &*got[0].error, got[0].answers, got[1].kind), (2, &*format!("{ERR}LimitsExceeded"), 7, RETURN), "{piece}");
+        assert_eq!(has.0.borrow().said.len(), before + 1);
+    }
+    // Longer than any may be, or with a start that is none.
+    let mut long = m[..64].to_vec();
+    long[4..8].copy_from_slice(&(200u32 << 20).to_le_bytes());
+    assert!(!b.receive(0, 0, &long));
+    joined(&mut b, 1);
+    long[4..8].copy_from_slice(&(2u32 << 20).to_le_bytes());
+    long[12..16].copy_from_slice(&(1u32 << 20).to_le_bytes());
+    long.resize(3 << 20, 0);
+    assert!(!long.chunks(16 << 10).all(|p| b.receive(1, 0, p)));
+}
+
+#[test]
+fn files_nobody_told_of_end_it() {
+    let hello = call(DBUS, "/", &format!("{DBUS}.GetId"), vec![]).write();
+    let auth = b"\0AUTH EXTERNAL 30\r\n";
+    let mut b = new();
+    assert!(!b.receive(0, 1, auth), "before the messages");
+    b.closed(0);
+    joined(&mut b, 1);
+    assert!(!b.receive(1, 1, &hello), "one the message does not tell of");
+    b.closed(1);
+    joined(&mut b, 2);
+    let two = files(call(PORTAL, DESK_PATH, "org.freedesktop.portal.Trash.TrashFile", vec![Val::I('h', 0)]), 2);
+    assert!(!b.receive(2, 1, &two), "one missing");
+    b.closed(2);
+    // The rest of the message may come later, but not much.
+    joined(&mut b, 3);
+    assert!(b.receive(3, 2, &two[..40]));
+    assert_eq!((b.stuck(5), b.stuck(5 + STUCK_MS - 1)), (None, None));
+    assert_eq!(b.stuck(5 + STUCK_MS), Some(3));
+    assert!(b.receive(3, 0, &two[40..]));
+    assert_eq!(b.stuck(5 + STUCK_MS), None);
+    assert!(b.receive(3, 2, &two[..40]));
+    assert_eq!(b.stuck(6 + STUCK_MS), None, "another");
+}
+
 #[test]
 fn files_that_come_with_a_message() {
     let (mut b, has) = with("org.x");
@@ -361,7 +436,7 @@ fn files_that_come_with_a_message() {
     let portal = |name: &str, body| call(PORTAL, DESK_PATH, &format!("org.freedesktop.portal.{name}"), body);
     let some = |all: &[(&str, bool)]| all.iter().map(|(p, w)| (String::from(*p), *w)).collect::<Vec<_>>();
     let send = |b: &mut Bus, m: Message, n| {
-        assert!(b.receive(0, &files(m, n)));
+        assert!(b.receive(0, n, &files(m, n)));
         heard(b, 0)
     };
     // The second of three; the rest are closed.
@@ -389,7 +464,7 @@ fn files_that_come_with_a_message() {
     // Not to another program; and not without end.
     joined(&mut b, 1);
     assert_eq!(send(&mut b, call(":1.2", "/", "a.b.C", vec![]), 1)[0].error, format!("{ERR}NotSupported"));
-    assert!(!b.receive(0, &files(portal("Trash.TrashFile", vec![]), 17)));
+    assert!(!b.receive(0, 17, &files(portal("Trash.TrashFile", vec![]), 17)));
     // Those not kept apart have no secret of arcane's.
     let (mut b, _) = with("");
     joined(&mut b, 0);

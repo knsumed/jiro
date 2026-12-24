@@ -542,13 +542,19 @@ fn user_path(s: &Space, addr: u64) -> Option<Path> {
 }
 
 /// `spawn(program, args)`: the new task's id.
-fn spawn(s: &Space, name: u64, args: u64) -> Option<u32> {
+/// `asks`: 0, or 1 more than the number of the bus connection whose program
+/// asked for it: it is then one of that program's.
+fn spawn(s: &Space, name: u64, args: u64, asks: u64) -> Option<u32> {
     let (name, args) = (user_text(s, name)?, user_text(s, args)?);
     let mut program = jsh::find_program(&s.cwd, name, disk::files()).ok()?;
     if !program.set_args(args) {
         return None;
     }
-    sched::spawn(&program, &s.cwd, false).ok()
+    let id = sched::spawn(&program, &s.cwd, false).ok()?;
+    if let Some(group) = asks.checked_sub(1).and_then(|i| crate::lx::bus::group(i as usize)) {
+        sched::set_group(id, group);
+    }
+    Some(id)
 }
 
 /// Starts the program at `path` for the user: jsh's, as with `go`, so its
@@ -763,11 +769,11 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 sched::spawn_loaded(jfs::name(run), || crate::lx::load_apart(text)).ok()
             })
             .map_or(FAIL, |id| id as u64),
-        // `connection << 32 | bytes`, -1 when nothing came in `a2` ms,
+        // `files << 40 | connection << 32 | bytes`, -1 when nothing came in `a2` ms,
         // -2 when nothing is left of what it runs apart.
         SYS_BUS_NEXT => match user_bytes(s, a1) {
             Some(buf) if !buf.is_empty() => match crate::lx::bus::next(buf, sched::now_ms() + a2) {
-                crate::lx::bus::Next::Bytes(i, n) => (i as u64) << 32 | n as u64,
+                crate::lx::bus::Next::Bytes(i, files, n) => (files as u64) << 40 | (i as u64) << 32 | n as u64,
                 crate::lx::bus::Next::Late => FAIL,
                 crate::lx::bus::Next::Ended => FAIL - 1,
             },
@@ -782,7 +788,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         SYS_NOTIFY_NEXT => ui::notes::next_event(sched::current_id()).unwrap_or(FAIL),
         // 1 while the screen is locked.
         SYS_KEEP_SCREEN => ui::idle::keep(sched::current_id(), a1 != 0) as u64,
-        SYS_SCREENSHOT => match user_bytes(s, a1).filter(|b| b.len() >= 64 && ui::active()).and_then(|b| Some((b, ui::shot::take()?))) {
+        SYS_SCREENSHOT => match user_bytes(s, a1).filter(|b| b.len() >= 64).and_then(|b| Some((b, ui::shot::take_for(sched::current_id())?))) {
             Some((buf, path)) => {
                 let path = path.as_str().as_bytes();
                 buf[..path.len()].copy_from_slice(path);
@@ -862,7 +868,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             0
         }
         SYS_TIME => sched::now_ms(),
-        SYS_SPAWN => spawn(s, a1, a2).map_or(FAIL, |id| id as u64),
+        SYS_SPAWN => spawn(s, a1, a2, a3).map_or(FAIL, |id| id as u64),
         SYS_WAIT => match u32::try_from(a1) {
             Ok(id) => sched::wait(id).map_or(FAIL, |code| code as u64),
             Err(_) => FAIL,

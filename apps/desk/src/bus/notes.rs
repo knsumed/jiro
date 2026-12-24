@@ -183,7 +183,10 @@ impl Bus {
                 self.let_go(i, by);
                 Ok(vec![])
             }
-            ("GetActive", _) => Ok(vec![Val::B(self.locked)]),
+            ("GetActive", _) => {
+                self.look();
+                Ok(vec![Val::B(self.locked)])
+            }
             (what, _) => unknown(what),
         }
     }
@@ -194,7 +197,7 @@ impl Bus {
         }
         let to = self.clients[i].name.clone();
         self.keeps.push(Keep { to, by });
-        self.locked = self.desk.keep_screen(true);
+        self.look();
         Ok(())
     }
 
@@ -209,34 +212,35 @@ impl Bus {
         let before = self.keeps.len();
         self.keeps.retain(stay);
         if self.keeps.is_empty() && before > 0 {
-            self.locked = self.desk.keep_screen(false);
+            self.look();
         }
     }
 
     pub(super) fn forget(&mut self, name: &str) {
         self.notes.retain(|n| n.to != name);
-        self.monitors.retain(|(to, _)| to != name);
+        self.monitors.retain(|(to, ..)| to != name);
         self.kept(|k| k.to != name);
     }
 
     /// Does someone want to hear when the screen locks?
     pub fn watched(&self) -> bool {
-        !self.monitors.is_empty()
+        !self.monitors.is_empty() || self.clients.iter().any(|c| c.hears_lock)
     }
 
-    /// Looks whether it is locked, and tells them.
+    /// Tells jinxed whether the screen is kept on, looks whether it is locked,
+    /// and tells them.
     pub fn look(&mut self) {
         let now = self.desk.keep_screen(!self.keeps.is_empty());
-        if now != self.locked {
-            self.locked = now;
-            for (to, session) in self.monitors.clone() {
-                self.state(&to, &session);
+        let new = core::mem::replace(&mut self.locked, now) != now;
+        if new {
+            self.signal(DESK, "/org/freedesktop/ScreenSaver", SAVER, "ActiveChanged", "", vec![Val::B(now)]);
+        }
+        for i in 0..self.monitors.len() {
+            if !core::mem::replace(&mut self.monitors[i].2, true) || new {
+                let (to, session, _) = self.monitors[i].clone();
+                let state = Val::dict(vec![("screensaver-active", Val::B(now)), ("session-state", Val::u(1))]);
+                self.signal(DESK, DESK_PATH, "org.freedesktop.portal.Inhibit", "StateChanged", &to, vec![Val::S('o', session), state]);
             }
         }
-    }
-
-    pub(super) fn state(&mut self, to: &str, session: &str) {
-        let state = Val::dict(vec![("screensaver-active", Val::B(self.locked)), ("session-state", Val::u(1))]);
-        self.signal(DESK, DESK_PATH, "org.freedesktop.portal.Inhibit", "StateChanged", to, vec![Val::S('o', session.into()), state]);
     }
 }

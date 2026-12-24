@@ -732,6 +732,7 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Close(id) if prefs::closed(ui, id) => {}
         Action::Close(id) => {
             ui.desktop.remove(id);
+            notes::window_gone(id);
             if Some(id) == ui.jyu {
                 ui.jyu = None;
             }
@@ -1037,6 +1038,9 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         }
         return false;
     };
+    if ui.desktop.focused() != Some(win) && sched::slot_of(task).is_some_and(|s| crate::lx::bus::serves(sched::parent_id(s))) {
+        notes::waits(win, title);
+    }
     let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: event::Queue::default() };
     app.pixels().fill(0);
     ui.apps[slot] = Some(app);
@@ -1113,6 +1117,7 @@ pub fn task_ended(task: u32) {
             let app = slot.take().unwrap();
             if let Some(win) = app.win {
                 ui.desktop.remove(win);
+                notes::window_gone(win);
             }
             app.free();
             sched::wake_jsh();

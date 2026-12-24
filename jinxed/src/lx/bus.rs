@@ -32,12 +32,14 @@ struct Conn {
     /// Its end of the connection.
     sock: u8,
     gen: u16,
+    /// The group of the program that connected.
+    group: u32,
     /// The first sent first.
     files: [Fd; FILES],
     n: usize,
 }
 
-const FREE: Conn = Conn { task: 0, sock: 0, gen: 0, files: [Fd::Free; FILES], n: 0 };
+const FREE: Conn = Conn { task: 0, sock: 0, gen: 0, group: 0, files: [Fd::Free; FILES], n: 0 };
 
 static mut CONNS: [Conn; MAX] = [FREE; MAX];
 
@@ -77,7 +79,7 @@ pub fn connect(task: u32, sock: u8, gen: u16) -> Result<(), i64> {
     if conns().iter().filter(|c| c.task == task).count() >= most {
         return Err(-EAGAIN);
     }
-    *conns().iter_mut().find(|c| c.task == 0).ok_or(-EAGAIN)? = Conn { task, sock, gen, ..FREE };
+    *conns().iter_mut().find(|c| c.task == 0).ok_or(-EAGAIN)? = Conn { task, sock, gen, group: sched::current_group(), ..FREE };
     sched::wake_slot(slot);
     Ok(())
 }
@@ -90,8 +92,9 @@ pub fn wake() {
 }
 
 pub enum Next {
-    /// So many bytes of this connection; 0: it is over, and its number free.
-    Bytes(usize, usize),
+    /// From this connection, so many files, and bytes; 0: it is over, and its
+    /// number free.
+    Bytes(usize, usize, usize),
     /// Nothing is left of the application; for the session, nobody came.
     Ended,
     Late,
@@ -111,7 +114,7 @@ pub fn next(buf: &mut [u8], until: u64) -> Next {
                 continue;
             }
             let c = &mut conns()[i];
-            let mut many = false;
+            let (mut many, had) = (false, c.n);
             let took = sock::take(c.sock, c.gen, buf, |f| match c.files.get_mut(c.n) {
                 Some(place) => {
                     *place = f;
@@ -123,11 +126,12 @@ pub fn next(buf: &mut [u8], until: u64) -> Next {
             let Some(n) = (if many { Some(0) } else { took }) else { continue };
             // SAFETY: as above.
             unsafe { LAST = i };
+            let files = c.n - had;
             if n == 0 {
                 conns()[i] = FREE;
                 io::collect();
             }
-            return Next::Bytes(i, n);
+            return Next::Bytes(i, files, n);
         }
         // SAFETY: as above.
         let session = unsafe { &mut *addr_of_mut!(SESSION) };
@@ -156,11 +160,24 @@ pub fn send(i: usize, data: &[u8]) -> Option<usize> {
     Some(sock::give(c.sock, c.gen, data))
 }
 
+/// The group of the program at the other end of the running program's
+/// connection `i`, if some of it is left.
+pub fn group(i: usize) -> Option<u32> {
+    let c = conns().get(i).filter(|c| c.task == sched::current_id())?;
+    (sched::group_size(c.group) > 0).then_some(c.group)
+}
+
 /// The first file connection `i` sent that was not used yet, for what `op`
 /// says. 0: the path of what it names goes in `buf`, for its length, with
 /// `1 << 32` if the program may change it; 1: `buf` is written to it (a pipe or a
 /// socket, as much as it has room for), and it is closed; 2: it is closed.
+/// 3: the connection is over, whatever it still sends.
 pub fn file(i: usize, op: u32, buf: &mut [u8]) -> Option<usize> {
+    if op == 3 {
+        *conns().get_mut(i).filter(|c| c.task == sched::current_id())? = FREE;
+        io::collect();
+        return Some(0);
+    }
     let c = conns().get_mut(i).filter(|c| c.n > 0 && c.task == sched::current_id())?;
     let f = c.files[0];
     if op == 0 {

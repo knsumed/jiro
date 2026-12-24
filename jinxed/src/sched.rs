@@ -683,6 +683,13 @@ pub fn group_of(id: u32) -> Option<u32> {
     table().find_live(id).map(|s| table().get(s).group)
 }
 
+/// Task `id` is one of `group` from now on.
+pub fn set_group(id: u32, group: u32) {
+    if let Some(slot) = table().find_live(id) {
+        table().set_group(slot, group);
+    }
+}
+
 /// Stops every task `slot` started (and what they started), each before
 /// its parent.
 fn stop_below(slot: usize) {

@@ -10,6 +10,10 @@
 //! for each; FILE is empty if the user did not want to. A link or a file is
 //! opened in what opens it if they say so.
 //!
+//! It comes up by itself, maybe under the user's hands: it takes a yes only
+//! after it had the keys for a moment, and where nothing but a yes is wanted
+//! Enter is Cancel until Tab goes to the other button.
+//!
 //! Only the user's own files are offered: jinxed gives no others.
 //!
 //! Tests run on the host:
@@ -43,6 +47,8 @@ const ROW: i32 = CELL_H + 8;
 /// Where names start after the box that marks them.
 const BOX: i32 = 30;
 const PAD: i32 = 10;
+/// How long it has the keys before it takes a yes.
+const READY_MS: u64 = 500;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Want {
@@ -73,6 +79,7 @@ trait Os {
     /// Starts one of arcane's programs; false if it could not.
     fn open(&mut self, program: &str, with: &str) -> bool;
     fn time_ms(&mut self) -> u64;
+    fn has_keys(&mut self) -> bool;
 }
 
 struct Choose<O: Os> {
@@ -99,6 +106,10 @@ struct Choose<O: Os> {
     warned: String,
     /// Looks for the question now and then.
     ticks: u32,
+    /// Since when it has the keys.
+    since: Option<u64>,
+    /// Enter is for the main button, and not for Cancel.
+    main: bool,
     w: i32,
     h: i32,
     accent: u32,
@@ -112,7 +123,7 @@ impl<O: Os> Choose<O> {
     fn new(os: O, Asked { want, who, title, at, name, filters }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
         let (list, name) = (List::new(ROW), Field::renaming(name, false));
         let who = if title.is_empty() { who.into() } else { format!("{who}: {title}") };
-        let mut c = Choose { os, ticks: 0, want, who, folder: at.into(), marked: Vec::new(), filters, filter: 0, names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
+        let mut c = Choose { os, ticks: 0, since: None, main: !want.asks(), want, who, folder: at.into(), marked: Vec::new(), filters, filter: 0, names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
         // A program cannot lead the user to what is hidden.
         if !want.asks() && (at.contains("/.") || !c.go(at)) {
             c.go(HOME);
@@ -253,6 +264,12 @@ impl<O: Os> Choose<O> {
         kinds::Kind::of(&self.folder, false)
     }
 
+    /// Did the user have the time to see it?
+    fn ready(&mut self) -> bool {
+        let now = self.os.time_ms();
+        self.since.is_some_and(|t| now.saturating_sub(t) >= READY_MS)
+    }
+
     fn cancel(&mut self) -> Next {
         self.os.answer("");
         Next::Quit
@@ -269,9 +286,15 @@ impl<O: Os> jui::App for Choose<O> {
     fn event(&mut self, e: Event) -> Next {
         let (area, count) = (self.area(), self.names.len());
         match e {
-            // Nothing to choose in: only the buttons.
-            Event::Key(k) if self.want.asks() && ![key::ENTER, key::ESCAPE].contains(&k) => Next::Same,
             Event::Close | Event::Key(key::ESCAPE) => self.cancel(),
+            Event::Key(_) | Event::Click { .. } if !self.ready() => Next::Same,
+            // Nothing to choose in: only the buttons.
+            Event::Key(key::TAB | key::LEFT | key::RIGHT) if self.want.asks() => {
+                self.main = !self.main;
+                Next::Redraw
+            }
+            Event::Key(key::ENTER) if !self.main => self.cancel(),
+            Event::Key(k) if self.want.asks() && k != key::ENTER => Next::Same,
             // Where a name is typed, Enter is for it.
             Event::Key(key::ENTER) if self.want == Want::Save || self.want.asks() || !self.marked.is_empty() => self.done(),
             Event::Key(key::ENTER) => self.open_row(),
@@ -322,6 +345,7 @@ impl<O: Os> jui::App for Choose<O> {
 
     /// Nobody asks any more (the application ended, or changed its mind).
     fn tick(&mut self) -> Next {
+        self.since = if self.os.has_keys() { self.since.or(Some(self.os.time_ms())) } else { None };
         self.ticks = (self.ticks + 1) % 50;
         if self.ticks == 0 && !self.os.asked() { Next::Quit } else { Next::Same }
     }
@@ -385,8 +409,9 @@ impl<O: Os> jui::App for Choose<O> {
             Want::Save => "Save",
             Want::Folder => "Choose",
         };
-        button(c, main, label, Button::Main, self.accent);
-        button(c, cancel, "Cancel", Button::Plain, self.accent);
+        let (yes, no) = if self.main { (Button::Main, Button::Plain) } else { (Button::Plain, Button::Main) };
+        button(c, main, label, yes, self.accent);
+        button(c, cancel, "Cancel", no, self.accent);
         c.text(PAD, main.y + 7, &fit(&self.note, cancel.x - 2 * PAD), look::DIM, 1, false);
     }
 }
@@ -417,6 +442,10 @@ impl Os for Jinxed {
 
     fn time_ms(&mut self) -> u64 {
         jrt::sys::time_ms()
+    }
+
+    fn has_keys(&mut self) -> bool {
+        jrt::sys::has_keys()
     }
 }
 
@@ -482,6 +511,8 @@ mod tests {
         said: Option<String>,
         opened: Option<String>,
         gone: bool,
+        behind: bool,
+        now: u64,
     }
 
     impl Os for Fake {
@@ -511,12 +542,50 @@ mod tests {
         }
 
         fn time_ms(&mut self) -> u64 {
-            0
+            self.now
+        }
+
+        fn has_keys(&mut self) -> bool {
+            !self.behind
         }
     }
 
     fn window(want: Want, at: &str, name: &str) -> Choose<Fake> {
-        Choose::new(Fake::default(), Asked { want, who: "org.x", title: "Pick", at, name, filters: Vec::new() }, (640, 440), 0)
+        seen(Choose::new(Fake::default(), Asked { want, who: "org.x", title: "Pick", at, name, filters: Vec::new() }, (640, 440), 0))
+    }
+
+    /// The user looked at it for long enough.
+    fn seen(mut c: Choose<Fake>) -> Choose<Fake> {
+        c.tick();
+        c.os.now += READY_MS;
+        c
+    }
+
+    #[test]
+    fn a_yes_is_meant() {
+        // Enter alone is a no; Tab goes from one button to the other.
+        for (k, said) in [(&[key::ENTER][..], ""), (&[key::TAB, key::ENTER], "yes"), (&[key::RIGHT, key::LEFT, key::ENTER], "")] {
+            let mut c = window(Want::Picture, "", "");
+            assert_eq!((keys(&mut c, k), c.os.said.as_deref()), (Next::Quit, Some(said)));
+        }
+        // What was typed, or clicked, as it came up is not for it; nor as
+        // what was over it went.
+        let click = |c: &mut Choose<Fake>| c.event(Event::Click { x: c.buttons()[0].x + 5, y: c.buttons()[0].y + 5 });
+        for want in [Want::Picture, Want::Save] {
+            let mut c = window(want, "", "new.txt");
+            c.since = None;
+            c.os.behind = true;
+            for behind in [true, false] {
+                c.os.behind = behind;
+                c.os.now += 10_000;
+                assert_eq!((click(&mut c), keys(&mut c, &[key::TAB, key::ENTER])), (Next::Same, Next::Same));
+                c.tick();
+            }
+            c.os.now += READY_MS - 1;
+            assert_eq!((click(&mut c), &c.os.said), (Next::Same, &None));
+            c.os.now += 1;
+            assert_eq!((click(&mut c), c.os.said.is_some()), (Next::Quit, true));
+        }
     }
 
     fn keys(c: &mut Choose<Fake>, keys: &[u32]) -> Next {
@@ -566,7 +635,7 @@ mod tests {
         assert_eq!(keys(&mut c, &[key::ESCAPE]), Next::Quit);
         assert_eq!((c.os.said.as_deref(), &c.os.opened), (Some(""), &None));
         let mut c = window(Want::Link, "https://a.b/", "");
-        assert_eq!(keys(&mut c, &[key::ENTER]), Next::Quit);
+        assert_eq!(keys(&mut c, &[key::TAB, key::ENTER]), Next::Quit);
         assert_eq!(c.os.opened.as_deref(), Some("/arcane/system/programs/tabi.jx https://a.b/"));
         // Nobody asks any more.
         let mut c = window(Want::Link, "https://a.b/", "");
@@ -579,7 +648,7 @@ mod tests {
     fn several_and_only_some_kinds() {
         let q = asked("several\norg.x\nPick\n\n\nText\t*.TXT\nPictures\t*.png\t*.jpg\nbad\n").unwrap();
         assert_eq!((q.want, q.filters.len(), &q.filters[1].1[..]), (Want::Several, 2, &["*.png".into(), "*.jpg".into()][..]));
-        let mut c = Choose::new(Fake::default(), q, (640, 440), 0);
+        let mut c = seen(Choose::new(Fake::default(), q, (640, 440), 0));
         assert_eq!(c.names, ["../", "docs/", "A.txt", "b.txt"]);
         // A folder has no mark; the two files get one, one by its box.
         keys(&mut c, &[key::DOWN, ' ' as u32, key::DOWN, ' ' as u32]);
@@ -606,12 +675,10 @@ mod tests {
             (Want::Where, "/arcane/home/docs/a.txt", "files.jx /arcane/home/docs"),
         ] {
             let mut c = window(want, at, "");
-            assert_eq!(keys(&mut c, &[key::ENTER]), Next::Quit);
+            assert_eq!(keys(&mut c, &[key::TAB, key::ENTER]), Next::Quit);
             assert_eq!(c.os.opened, Some(format!("/arcane/system/programs/{opened}")));
             assert_eq!(c.os.said.as_deref(), Some(at));
         }
-        let mut c = window(Want::Picture, "", "");
-        assert_eq!((keys(&mut c, &[key::ENTER]), c.os.said.as_deref(), &c.os.opened), (Next::Quit, Some("yes"), &None));
     }
 
     #[test]

@@ -167,12 +167,17 @@ pub fn serve(app: &App) {
             BusEvent::Ended => break,
             BusEvent::Late => {}
             BusEvent::Closed(c) => bus.closed(c),
-            BusEvent::Bytes(c, b) => {
-                if !bus.receive(c, b) {
+            BusEvent::Bytes(c, files, b) => {
+                if !bus.receive(c, files, b) {
                     // It speaks something else: nothing more for it.
                     bus.closed(c);
+                    sys::bus_close(c);
                 }
             }
+        }
+        while let Some(c) = bus.stuck(sys::time_ms()) {
+            bus.closed(c);
+            sys::bus_close(c);
         }
         while let Some((id, what)) = sys::notify_next() {
             bus.happened(id, what);
@@ -185,7 +190,7 @@ pub fn serve(app: &App) {
             // Counted here too: a program that connects again starts anew on the bus.
             match text.filter(|_| shown.len() < ASKS).and_then(|text| {
                 asked += 1;
-                show(app, asked, &text)
+                show(app, asked, bus.conn(&back)?, &text)
             }) {
                 Some((task, file)) => shown.push(Shown { back, task, file, what }),
                 None => bus.answer(&back, End::Failed, vec![]),
@@ -286,7 +291,7 @@ fn done(app: &App, what: &What, answer: &str) -> Option<Vec<(&'static str, Val)>
 }
 
 /// Asks the user, in a window of its own.
-fn show(app: &App, n: u32, text: &str) -> Option<(u32, String)> {
+fn show(app: &App, n: u32, conn: u32, text: &str) -> Option<(u32, String)> {
     let file = format!("{}{n}", app.questions);
     // There may be none for the programs not kept apart.
     let _ = make_folders(file.rsplit_once('/')?.0, sys::make_folder);
@@ -296,7 +301,7 @@ fn show(app: &App, n: u32, text: &str) -> Option<(u32, String)> {
     if !sys::write_file(&file, format!("{kind}\n{who}\n{rest}").as_bytes()) {
         return None;
     }
-    match sys::spawn(CHOOSE, &file) {
+    match sys::spawn_for(conn, CHOOSE, &file) {
         Some(task) => Some((task, file)),
         None => {
             let _ = sys::delete(&file);

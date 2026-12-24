@@ -207,6 +207,10 @@ impl Table {
         Some((slot, id))
     }
 
+    pub fn set_group(&mut self, slot: usize, group: u32) {
+        self.tasks[slot].group = group;
+    }
+
     pub fn set_name(&mut self, slot: usize, name: &str) {
         let n = name.len().min(NAME_MAX);
         self.tasks[slot].name[..n].copy_from_slice(&name.as_bytes()[..n]);

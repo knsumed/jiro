@@ -307,6 +307,13 @@ pub fn clip_set(text: &str) -> bool {
     unsafe { call(CLIP_SET, t.addr(), 0, 0) == 0 }
 }
 
+/// Does this program's window have the keys?
+pub fn has_keys() -> bool {
+    // Only then does jinxed give the clipboard, or how long it is.
+    let b = Value::zeroed(1);
+    unsafe { call(CLIP_GET, b.addr(), 0, 0) != FAIL }
+}
+
 /// The clipboard's text; `None` while the program's window does not have
 /// the keys.
 pub fn clip_get() -> Option<alloc::string::String> {
@@ -358,8 +365,18 @@ pub fn yield_now() {
 
 /// Starts a program (as jsh's `go` would); its task number.
 pub fn spawn(program: &str, args: &str) -> Option<u32> {
+    spawn_as(program, args, 0)
+}
+
+/// The same, for the program on bus connection `conn`, which asked for it:
+/// the window comes in front if that program has the keys.
+pub fn spawn_for(conn: u32, program: &str, args: &str) -> Option<u32> {
+    spawn_as(program, args, conn as u64 + 1)
+}
+
+fn spawn_as(program: &str, args: &str, asks: u64) -> Option<u32> {
     let (p, a) = (Value::of(program.as_bytes()), Value::of(args.as_bytes()));
-    match unsafe { call(SPAWN, p.addr(), a.addr(), 0) } {
+    match unsafe { call(SPAWN, p.addr(), a.addr(), asks) } {
         FAIL => None,
         id => Some(id as u32),
     }
@@ -384,8 +401,8 @@ pub fn run_apart(plan: &str) -> Option<u32> {
 /// What `Bus::next` gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BusEvent<'a> {
-    /// Bytes from a connection.
-    Bytes(u32, &'a [u8]),
+    /// From a connection, how many files, and the bytes they came with.
+    Bytes(u32, u32, &'a [u8]),
     /// A connection is over; its number may come again for another.
     Closed(u32),
     /// The program ended: `wait` gives its code.
@@ -412,8 +429,8 @@ impl Bus {
         match (r, r as u32 as usize) {
             (FAIL, _) => BusEvent::Late,
             (r, _) if r == FAIL - 1 => BusEvent::Ended,
-            (r, 0) => BusEvent::Closed((r >> 32) as u32),
-            (r, n) => BusEvent::Bytes((r >> 32) as u32, &self.buf.bytes_mut()[..n]),
+            (r, 0) => BusEvent::Closed((r >> 32) as u8 as u32),
+            (r, n) => BusEvent::Bytes((r >> 32) as u8 as u32, (r >> 40) as u32, &self.buf.bytes_mut()[..n]),
         }
     }
 
@@ -461,6 +478,12 @@ pub fn bus_file_close(conn: u32) -> bool {
     unsafe { call(BUS_FILE, conn as u64 | 2 << 32, d.addr(), 0) != FAIL }
 }
 
+/// Ends bus connection `conn`: its program hears so.
+pub fn bus_close(conn: u32) {
+    let d = Value::of(&[0]);
+    unsafe { call(BUS_FILE, conn as u64 | 3 << 32, d.addr(), 0) };
+}
+
 /// Shows a notification, as `text` says (`jinxed::notify`: `title`, a tab, and
 /// it; and the same for `text`, `button`, `ms`...): its number. None: too
 /// many came from this program.
@@ -489,7 +512,8 @@ pub fn keep_screen(on: bool) -> bool {
     unsafe { call(KEEP_SCREEN, on as u64, 0, 0) == 1 }
 }
 
-/// Saves a picture of the screen; its path.
+/// Saves a picture of the screen; its path. For a program whose window has
+/// the keys, or that asks the user for others (`Bus`); one a second.
 pub fn screenshot() -> Option<alloc::string::String> {
     let mut buf = Value::zeroed(256);
     match unsafe { call(SCREENSHOT, buf.addr(), 0, 0) } {

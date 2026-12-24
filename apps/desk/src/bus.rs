@@ -38,6 +38,8 @@ pub const ASKS: usize = 4;
 /// Files one message may bring; what a chooser may be given to filter by,
 /// and files to name at once.
 const FILES: u32 = 16;
+/// How long the rest of a message with files may take.
+const STUCK_MS: u64 = 30_000;
 const FILTERS: usize = 16;
 const MANY: usize = 64;
 
@@ -118,6 +120,14 @@ struct Client {
     /// It listens to signals.
     listens: bool,
     said_hello: bool,
+    /// It listens to the screen being locked.
+    hears_lock: bool,
+    /// Bytes to come of a message too long to read.
+    skip: usize,
+    /// Files that came and that no message told of yet, and since when
+    /// (`stuck`).
+    came: u32,
+    since: Option<u64>,
 }
 
 pub struct Bus {
@@ -136,8 +146,9 @@ pub struct Bus {
     ends: Vec<(Back, End, Vec<(&'static str, Val)>)>,
     notes: Vec<notes::Note>,
     keeps: Vec<notes::Keep>,
-    /// Who hears when the screen locks, and in which session.
-    monitors: Vec<(String, String)>,
+    /// Who hears when the screen locks, in which session, and whether it was
+    /// told how it is.
+    monitors: Vec<(String, String, bool)>,
     locked: bool,
     /// The accent colour of the desktop, 0xRRGGBB.
     pub accent: u32,
@@ -227,8 +238,9 @@ impl Bus {
         }
     }
 
-    /// Bytes from connection `conn`, a new one or not. False: it must end.
-    pub fn receive(&mut self, conn: u32, bytes: &[u8]) -> bool {
+    /// `files` files and bytes from connection `conn`, a new one or not.
+    /// False: it must end.
+    pub fn receive(&mut self, conn: u32, files: u32, bytes: &[u8]) -> bool {
         let i = self.clients.iter().position(|c| c.conn == conn).unwrap_or_else(|| {
             self.made += 1;
             self.clients.push(Client {
@@ -240,14 +252,21 @@ impl Bus {
                 names: vec![],
                 listens: false,
                 said_hello: false,
+                hears_lock: false,
+                skip: 0,
+                came: 0,
+                since: None,
             });
             self.clients.len() - 1
         });
-        self.clients[i].input.extend_from_slice(bytes);
+        let c = &mut self.clients[i];
+        c.came += files;
+        let bytes = skipped(&mut c.skip, bytes);
+        c.input.extend_from_slice(bytes);
         while !self.clients[i].open {
             // The conversation before messages is lines of text.
             let c = &mut self.clients[i];
-            let Some(end) = c.input.windows(2).position(|w| w == b"\r\n") else { return c.input.len() < 4096 };
+            let Some(end) = c.input.windows(2).position(|w| w == b"\r\n") else { return c.input.len() < 4096 && c.came == 0 };
             let line: Vec<u8> = c.input.drain(..end + 2).collect();
             let line = String::from_utf8_lossy(&line[..end]).to_string();
             let answer = match line.trim_start_matches('\0').split(' ').next().unwrap_or("") {
@@ -271,19 +290,57 @@ impl Bus {
         }
         loop {
             let c = &mut self.clients[i];
-            let n = match dbus::size(&c.input) {
-                Ok(Some(n)) if n <= c.input.len() => n,
-                Ok(_) => return true,
+            let read = match dbus::size(&c.input) {
+                Ok(Some(n)) if n > dbus::MAX => {
+                    // A picture in a notification, most of the time: the
+                    // program is told, and the rest does not count.
+                    let head = Message::start(&c.input);
+                    if head.is_none() && c.input.len() <= dbus::MAX {
+                        return true;
+                    }
+                    head.map(|(m, _)| {
+                        c.skip = n;
+                        let left = skipped(&mut c.skip, &c.input).to_vec();
+                        c.input = left;
+                        (m, true)
+                    })
+                }
+                Ok(Some(n)) if n <= c.input.len() => {
+                    let b: Vec<u8> = c.input.drain(..n).collect();
+                    Message::read(&b).map(|m| (m, false))
+                }
+                // Files come with the first byte of their message.
+                Ok(_) => return c.came == 0 || !c.input.is_empty(),
                 Err(()) => return false,
             };
-            let b: Vec<u8> = c.input.drain(..n).collect();
-            let Some(m) = Message::read(&b).filter(|m| m.files <= FILES) else { return false };
+            let Some((mut m, long)) = read.filter(|(m, _)| m.files <= FILES && m.files <= c.came) else { return false };
+            c.came -= m.files;
             self.files = m.files;
-            self.message(i, m);
+            if long {
+                m.from = self.clients[i].name.clone();
+                self.reply(i, &m, Err(("LimitsExceeded", "a message this long is not read".into())));
+            } else {
+                self.message(i, m);
+            }
             while self.files > 0 {
                 self.close_file(i);
             }
         }
+    }
+
+    /// A connection whose files wait for the rest of their message for too
+    /// long at `now` (in ms): it must end. Its own other end may be among
+    /// them, and then it never would.
+    pub fn stuck(&mut self, now: u64) -> Option<u32> {
+        for c in &mut self.clients {
+            c.since = if c.came == 0 { None } else { c.since.or(Some(now)) };
+        }
+        self.clients.iter().find(|c| c.since.is_some_and(|t| now.saturating_sub(t) >= STUCK_MS)).map(|c| c.conn)
+    }
+
+    /// The connection of the program `back` goes to.
+    pub fn conn(&self, back: &Back) -> Option<u32> {
+        self.clients.iter().find(|c| c.name == back.to).map(|c| c.conn)
     }
 
     /// Connection `conn` is over.
@@ -413,7 +470,7 @@ impl Bus {
             "org.freedesktop.portal.Request" | "org.freedesktop.portal.Session" if m.member == "Close" => {
                 let name = self.clients[i].name.clone();
                 self.waiting.retain(|b| b.to != name || b.request != m.path);
-                self.monitors.retain(|(to, session)| *to != name || *session != m.path);
+                self.monitors.retain(|(to, session, _)| *to != name || *session != m.path);
                 self.let_go(i, &Val::S('o', m.path.clone()));
                 Ok(vec![])
             }
@@ -462,8 +519,9 @@ impl Bus {
     fn names(&mut self, i: usize, m: &Message) -> bool {
         let me = self.clients[i].name.clone();
         let answer = match (&*m.member, m.text(0)) {
-            ("AddMatch", Some(_)) => {
+            ("AddMatch", Some(what)) => {
                 self.clients[i].listens = true;
+                self.clients[i].hears_lock |= what.contains("ScreenSaver");
                 Ok(vec![])
             }
             ("RemoveMatch", Some(_)) => Ok(vec![]),
@@ -592,7 +650,7 @@ impl Bus {
                 if self.monitors.len() == MANY {
                     return Err(("LimitsExceeded", "too many listen".into()));
                 }
-                self.monitors.push((back.to.clone(), session.clone()));
+                self.monitors.push((back.to.clone(), session.clone(), false));
                 self.at_once(back, End::Done, vec![("session_handle", Val::s(&session))])
             }
             ("Inhibit", "QueryEndResponse") => Ok(vec![]),
@@ -734,6 +792,13 @@ impl Bus {
         let body = vec![Val::u(end as u32), Val::dict(results)];
         self.signal(DESK, &back.request, "org.freedesktop.portal.Request", "Response", &back.to, body);
     }
+}
+
+/// What is left of `bytes` after the first `skip`, which counts down.
+fn skipped<'a>(skip: &mut usize, bytes: &'a [u8]) -> &'a [u8] {
+    let n = bytes.len().min(*skip);
+    *skip -= n;
+    &bytes[n..]
 }
 
 fn is_token(t: &str) -> bool {
