@@ -100,17 +100,18 @@ pub fn own(title: &str, text: &str, path: &str) {
 pub(super) fn waits(win: u32, title: &str) {
     let mut open = Buf::<24>::new();
     let _ = write!(open, "{WINDOW}{win}");
-    notes().own("a program asks", title, "look", open.as_str(), rtc::now().time(), sched::now_ms());
+    notes().question(title, open.as_str(), rtc::now().time(), sched::now_ms());
     let _ = writeln!(crate::serial::Serial, "notification: arcane: a program asks: {}", title);
     changed();
 }
 
-/// Window `win` is gone, and what told of it.
-pub(super) fn window_gone(win: u32) {
+/// Window `win` came in front, or is gone: nothing tells of it any more.
+pub(super) fn window_seen(win: u32) {
     let mut open = Buf::<24>::new();
     let _ = write!(open, "{WINDOW}{win}");
-    notes().close_own(open.as_str());
-    changed();
+    if notes().close_own(open.as_str()) {
+        changed();
+    }
 }
 
 /// Syscall: what became of one of `task`'s, `number << 8 | what`.

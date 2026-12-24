@@ -334,6 +334,15 @@ impl Notes {
         self.put(note, 0, now)
     }
 
+    /// The window `open` names, `title`, has a question of a program's, and
+    /// waits behind the others: told of whatever, until it goes.
+    pub fn question(&mut self, title: &str, open: &str, time: [u8; 5], now: u64) {
+        let id = self.own("a program asks", title, "look", open, time, now);
+        if let Some(i) = self.at(id) {
+            (self.list[i].urgent, self.list[i].ms) = (true, 0);
+        }
+    }
+
     fn put(&mut self, mut note: Note, replace: u32, now: u64) -> u32 {
         // Only its own.
         let old = self.at(replace).filter(|&i| replace != 0 && note.from != 0 && self.list[i].from == note.from);
@@ -411,11 +420,11 @@ impl Notes {
         true
     }
 
-    /// What jinxed's own were to open is gone: so are they.
-    pub fn close_own(&mut self, open: &str) {
-        while let Some(i) = self.all().iter().position(|n| n.own && n.open.as_str() == open) {
-            self.forget(i);
-        }
+    /// jinxed's own that opens `open` is not needed any more. True if there
+    /// was one.
+    pub fn close_own(&mut self, open: &str) -> bool {
+        let i = self.all().iter().position(|n| n.own && n.open.as_str() == open);
+        i.map(|i| self.forget(i)).is_some()
     }
 
     /// The user is done with one.

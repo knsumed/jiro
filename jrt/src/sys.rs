@@ -307,13 +307,6 @@ pub fn clip_set(text: &str) -> bool {
     unsafe { call(CLIP_SET, t.addr(), 0, 0) == 0 }
 }
 
-/// Does this program's window have the keys?
-pub fn has_keys() -> bool {
-    // Only then does jinxed give the clipboard, or how long it is.
-    let b = Value::zeroed(1);
-    unsafe { call(CLIP_GET, b.addr(), 0, 0) != FAIL }
-}
-
 /// The clipboard's text; `None` while the program's window does not have
 /// the keys.
 pub fn clip_get() -> Option<alloc::string::String> {

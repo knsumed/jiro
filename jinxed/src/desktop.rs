@@ -113,7 +113,8 @@ impl LateFront {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Front {
     win: Option<u32>,
-    /// A program kept apart is behind it (it, or one of its group).
+    /// A program kept apart is behind it (it, or one of its group), or it is
+    /// a question a program asked.
     apart: bool,
     since: u64,
     wary: bool,

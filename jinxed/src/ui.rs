@@ -663,6 +663,12 @@ fn is_apart(task: u32) -> bool {
     any
 }
 
+/// Is `task` what a Linux program had started on its bus, to ask the user
+/// something?
+fn is_question(task: u32) -> bool {
+    sched::slot_of(task).is_some_and(|s| crate::lx::bus::serves(sched::parent_id(s)))
+}
+
 /// Looks which window has the keys: before what the user does goes to it,
 /// and whenever a program changes its windows.
 fn look_front(ui: &mut Ui) {
@@ -670,7 +676,10 @@ fn look_front(ui: &mut Ui) {
     if ui.front.has(win) {
         return;
     }
-    let apart = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).is_some_and(|a| is_apart(a.task));
+    let apart = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).is_some_and(|a| is_apart(a.task) || is_question(a.task));
+    if let Some(win) = win {
+        notes::window_seen(win);
+    }
     ui.front.is(win, apart, sched::now_ms());
 }
 
@@ -732,7 +741,7 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Close(id) if prefs::closed(ui, id) => {}
         Action::Close(id) => {
             ui.desktop.remove(id);
-            notes::window_gone(id);
+            notes::window_seen(id);
             if Some(id) == ui.jyu {
                 ui.jyu = None;
             }
@@ -1038,7 +1047,7 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         }
         return false;
     };
-    if ui.desktop.focused() != Some(win) && sched::slot_of(task).is_some_and(|s| crate::lx::bus::serves(sched::parent_id(s))) {
+    if ui.desktop.focused() != Some(win) && is_question(task) {
         notes::waits(win, title);
     }
     let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: event::Queue::default() };
@@ -1117,7 +1126,7 @@ pub fn task_ended(task: u32) {
             let app = slot.take().unwrap();
             if let Some(win) = app.win {
                 ui.desktop.remove(win);
-                notes::window_gone(win);
+                notes::window_seen(win);
             }
             app.free();
             sched::wake_jsh();

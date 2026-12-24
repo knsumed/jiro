@@ -116,6 +116,12 @@ fn buttons_answer() {
     n.tick(0, false, None);
     n.tick(90_000, false, None);
     assert_eq!((n.shown().count(), n.press(own, BODY).unwrap().as_str()), (0, "/arcane/home/x y.bmp"));
+    // A question is told of whatever, until its window goes.
+    n.question("open a file", "window 7", T, 90_000);
+    n.tick(90_000, true, None);
+    n.tick(900_000, true, None);
+    assert_eq!(n.shown().next().unwrap().text.as_str(), "open a file");
+    assert!(!n.close_own("window 77") && n.close_own("window 7") && n.all().is_empty());
     let long = n.own("a", "", "open", &"/x".repeat(60), T, 0);
     assert_eq!(n.press(long, 0), None, "a path too long is not offered");
 }
