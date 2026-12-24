@@ -264,16 +264,16 @@ fn find_pictures(ui: &mut Ui) {
 fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
     let network = crate::netdev::driver();
     [
-        ("display", if h.gop { "GOP framebuffer" } else { "Bochs display" }, true),
-        ("keyboard", if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
-        ("mouse", if h.usb_mice > 0 { "USB HID" } else { "PS/2" }, h.ps2_mouse || h.usb_mice > 0),
-        ("usb", "xHCI", h.usb),
-        ("disk", if h.disk_driver.is_empty() { "ATA" } else { h.disk_driver }, !h.disk_driver.is_empty()),
-        ("sound", sound::name().unwrap_or("HD Audio"), h.sound),
-        ("network", if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
-        ("nvidia gpu", "", false),
-        ("wi-fi", "", false),
-        ("bluetooth", "", false),
+        (key!("display"), if h.gop { "GOP framebuffer" } else { "Bochs display" }, true),
+        (key!("keyboard"), if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
+        (key!("mouse"), if h.usb_mice > 0 { "USB HID" } else { "PS/2" }, h.ps2_mouse || h.usb_mice > 0),
+        (key!("usb"), "xHCI", h.usb),
+        (key!("disk"), if h.disk_driver.is_empty() { "ATA" } else { h.disk_driver }, !h.disk_driver.is_empty()),
+        (key!("sound"), sound::name().unwrap_or("HD Audio"), h.sound),
+        (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
+        (key!("nvidia gpu"), "", false),
+        (key!("wi-fi"), "", false),
+        (key!("bluetooth"), "", false),
     ]
 }
 
@@ -385,13 +385,9 @@ fn apply(ui: &mut Ui, e: Effect) {
         }
         Effect::TestSound => test_sound(),
         Effect::Region(r) => {
-            let mut out = [0u8; jinxed::region::FILE_MAX];
-            let n = r.write(&mut out);
-            if disk::files().write(jinxed::region::PATH, &out[..n]).is_err() {
+            if !super::apply_region(ui, &r) {
                 ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
-            // After the file: the programs told of a new language read it.
-            super::apply_region(ui, &r);
             let mut log = crate::serial::Serial;
             let _ = writeln!(log, "settings: region {} {}", jinxed::keymap::name(r.keyboard), r.zone_name());
             ui.next_clock = 0;

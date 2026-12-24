@@ -81,9 +81,9 @@ impl Jpeg {
             at += len.max(2);
             match marker {
                 0xC0 | 0xC1 => j.frame(seg)?,
-                0xC2 | 0xC6 => return Err(Error::Unsupported("progressive JPEG is not supported yet")),
-                0xC9..=0xCB | 0xCD..=0xCF => return Err(Error::Unsupported("arithmetic-coded JPEG is not supported")),
-                0xC3 | 0xC5 | 0xC7 => return Err(Error::Unsupported("lossless JPEG is not supported")),
+                0xC2 | 0xC6 => return Err(Error::Unsupported(lang::key!("progressive JPEG is not supported yet"))),
+                0xC9..=0xCB | 0xCD..=0xCF => return Err(Error::Unsupported(lang::key!("arithmetic-coded JPEG is not supported"))),
+                0xC3 | 0xC5 | 0xC7 => return Err(Error::Unsupported(lang::key!("lossless JPEG is not supported"))),
                 0xC4 => j.huffman(seg)?,
                 0xDB => j.quant(seg)?,
                 0xDD => j.restart = be16(seg, 0)? as usize,
@@ -100,11 +100,11 @@ impl Jpeg {
     /// SOF: size, components and their sampling.
     fn frame(&mut self, s: &[u8]) -> Result<(), Error> {
         if s.first() != Some(&8) {
-            return Err(Error::Unsupported("only 8-bit JPEG is supported"));
+            return Err(Error::Unsupported(lang::key!("only 8-bit JPEG is supported")));
         }
         let (h, w, n) = (be16(s, 1)? as usize, be16(s, 3)? as usize, *s.get(5).ok_or(Error::Damaged)? as usize);
         if n != 1 && n != 3 {
-            return Err(Error::Unsupported("only greyscale and YCbCr JPEG are supported"));
+            return Err(Error::Unsupported(lang::key!("only greyscale and YCbCr JPEG are supported")));
         }
         if self.n != 0 {
             return Err(Error::Damaged);
@@ -118,7 +118,7 @@ impl Jpeg {
             let c = &mut self.comps[i];
             let (h, v) = (d[1] as usize >> 4, d[1] as usize & 15);
             if !(1..=2).contains(&h) || !(1..=2).contains(&v) {
-                return Err(Error::Unsupported("this JPEG sampling is not supported"));
+                return Err(Error::Unsupported(lang::key!("this JPEG sampling is not supported")));
             }
             let one = n == 1;
             *c = Comp { id: d[0], h: if one { 1 } else { h }, v: if one { 1 } else { v }, tq: d[2] as usize & 3, ..*c };
@@ -166,7 +166,7 @@ impl Jpeg {
             return Err(Error::Damaged);
         }
         if s.first() != Some(&(self.n as u8)) {
-            return Err(Error::Unsupported("JPEG with one scan per component is not supported yet"));
+            return Err(Error::Unsupported(lang::key!("JPEG with one scan per component is not supported yet")));
         }
         for i in 0..self.n {
             let d = s.get(1 + 2 * i..3 + 2 * i).ok_or(Error::Damaged)?;

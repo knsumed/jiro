@@ -11,6 +11,7 @@ pub mod abi;
 pub mod elf;
 pub mod fds;
 pub mod i386;
+pub mod locale;
 pub mod notify;
 pub mod opens;
 pub mod pending;

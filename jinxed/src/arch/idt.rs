@@ -4,6 +4,8 @@
 
 use core::ptr::addr_of;
 
+use lang::key;
+
 /// What the stubs push, lowest address first, followed by what the CPU pushed.
 #[repr(C)]
 pub struct ExceptionFrame {
@@ -92,14 +94,14 @@ core::arch::global_asm!(
 );
 
 pub const NAMES: [&str; 32] = [
-    "divide error", "debug", "non-maskable interrupt", "breakpoint",
-    "overflow", "bound range exceeded", "invalid opcode", "device not available",
-    "double fault", "coprocessor segment overrun", "invalid TSS", "segment not present",
-    "stack-segment fault", "general protection fault", "page fault", "reserved",
-    "x87 floating-point error", "alignment check", "machine check", "SIMD floating-point error",
-    "virtualization error", "control protection error", "reserved", "reserved",
-    "reserved", "reserved", "reserved", "reserved",
-    "hypervisor injection", "VMM communication", "security exception", "reserved",
+    key!("divide error"), key!("debug"), key!("non-maskable interrupt"), key!("breakpoint"),
+    key!("overflow"), key!("bound range exceeded"), key!("invalid opcode"), key!("device not available"),
+    key!("double fault"), key!("coprocessor segment overrun"), key!("invalid TSS"), key!("segment not present"),
+    key!("stack-segment fault"), key!("general protection fault"), key!("page fault"), key!("reserved"),
+    key!("x87 floating-point error"), key!("alignment check"), key!("machine check"), key!("SIMD floating-point error"),
+    key!("virtualization error"), key!("control protection error"), key!("reserved"), key!("reserved"),
+    key!("reserved"), key!("reserved"), key!("reserved"), key!("reserved"),
+    key!("hypervisor injection"), key!("VMM communication"), key!("security exception"), key!("reserved"),
 ];
 
 fn gate(handler: u64) -> Entry {

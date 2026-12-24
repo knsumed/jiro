@@ -595,6 +595,10 @@ fn its_window_and_pages_are_in_every_language() {
         let place = ["EasyList and EasyPrivacy", "EasyList et EasyPrivacy", "EasyList y EasyPrivacy", "EasyList und EasyPrivacy"][l];
         assert!(text.contains(place), "{text}");
         assert_eq!(b.doc().unwrap().title, ["start", "accueil", "inicio", "Start"][l]);
+        b.open(&mut h, "about:tabi", false);
+        let d = b.doc().unwrap();
+        assert_eq!(d.title, ["about tabi", "à propos de tabi", "acerca de tabi", "über tabi"][l]);
+        assert!(d.dom.text_content(0).trim_end().ends_with(["none", "aucun", "ninguno", "keine"][l]), "{}", d.dom.text_content(0));
         // The switch's words fit in its halves, its label beside it.
         let sw = chrome::shield_switch();
         for w in [&lang::web::ON, &lang::web::OFF] {

@@ -583,7 +583,7 @@ impl Browser {
                 let found = self.search_files(host, &q);
                 host.log(&format!("tabi: {} files hold \"{}\"", found.len(), q));
                 let mut d = self.own_doc(&format!("about:search?engine=arcane&q={}", url::encode_query(&q)), &pages::results(self.accent, &q, &found), width);
-                d.status = text!("done · {} results", found.len());
+                d.status = text!("done · {} result{|s}", found.len());
                 d
             }
             "tabi" => self.own_doc("about:tabi", &pages::about(self.accent, self.blocker.rules(), self.blocker.memory(), &self.allowed), width),

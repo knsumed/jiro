@@ -585,7 +585,7 @@ fn sound(p: &mut Page, v: &View) {
     p.row(ROWS_Y + 120, "test", false);
     p.button(test_button(), "> play test sound", false);
     p.row(ROWS_Y + 160, "input", false);
-    p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), t!("none"), false);
+    p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), lang::pick(&lang::desk::NO_INPUT), false);
     p.text(CX, ROWS_Y + 198, "no microphone driver yet", GREY);
     p.foot("48 kHz · 16-bit stereo", t!("output 1 of 1"));
 }

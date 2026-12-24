@@ -49,7 +49,7 @@ fn header(b: &[u8]) -> Result<Header, Error> {
         return Err(Error::Damaged);
     }
     if d[12] == 1 {
-        return Err(Error::Unsupported("interlaced PNG is not supported yet"));
+        return Err(Error::Unsupported(lang::key!("interlaced PNG is not supported yet")));
     }
     let row = (w as usize * channels * depth as usize).div_ceil(8);
     Ok(Header { w: w as usize, h: h as usize, depth: depth as usize, color, channels, row })

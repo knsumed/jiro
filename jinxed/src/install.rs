@@ -221,10 +221,10 @@ fn sectors_of(bytes: u32) -> u64 {
 
 fn why(e: Error) -> &'static str {
     match e {
-        Error::Io => "cannot write the disk",
-        Error::DiskFull => "the disk is full",
-        Error::TableFull => "too many files",
-        _ => "cannot copy the files",
+        Error::Io => lang::key!("cannot write the disk"),
+        Error::DiskFull => lang::key!("the disk is full"),
+        Error::TableFull => lang::key!("too many files"),
+        _ => lang::key!("cannot copy the files"),
     }
 }
 
@@ -408,8 +408,8 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                 }
             }
             Phase::Jfs => {
-                let (t, table) = self.target.take().ok_or("cannot write jfs")?;
-                let account = self.account.as_ref().ok_or("cannot write jfs")?;
+                let (t, table) = self.target.take().ok_or(lang::key!("cannot write jfs"))?;
+                let account = self.account.as_ref().ok_or(lang::key!("cannot write jfs"))?;
                 let mut v = Volume::format(t, table).map_err(why)?;
                 v.make_folder(SYSTEM).map_err(why)?;
                 let mut text = [0u8; account::FILE_MAX];
@@ -421,7 +421,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             }
             Phase::Copy => self.copy(src)?,
             Phase::Table => {
-                let v = self.vol.as_mut().ok_or("cannot write jfs")?;
+                let v = self.vol.as_mut().ok_or(lang::key!("cannot write jfs"))?;
                 v.disk().flush().map_err(why)?;
                 let t = mbr::table(self.whole.sectors());
                 self.whole.write(0, &t).map_err(why)?;
@@ -436,14 +436,14 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     }
 
     fn copy<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
-        let v = self.vol.as_mut().ok_or("cannot write jfs")?;
+        let v = self.vol.as_mut().ok_or(lang::key!("cannot write jfs"))?;
         let update = self.account.is_none();
         if let Some((size, at)) = self.copying {
             let path = self.walk.item();
             let n = CHUNK.min((size - at) as usize);
             let got = src.read(path, at, &mut self.buf[..n]).map_err(why)?;
             if got != n {
-                return Err("cannot copy the files");
+                return Err(lang::key!("cannot copy the files"));
             }
             v.put(if update { PART } else { path }, at, &self.buf[..n]).map_err(why)?;
             self.done += sectors_of(n as u32);

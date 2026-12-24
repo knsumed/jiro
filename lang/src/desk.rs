@@ -4,6 +4,10 @@
 
 use crate::Row;
 
+/// "none" beside the sound input: another gender than the other ones, for
+/// `pick`.
+pub const NO_INPUT: Row = ["none", "aucune", "ninguna", "keiner"];
+
 pub const ROWS: &[Row] = &[
     // The menu, and names that are used everywhere.
     ["files", "fichiers", "archivos", "Dateien"],
@@ -28,8 +32,7 @@ pub const ROWS: &[Row] = &[
     // The taskbar's menus and its edit box.
     ["taskbar", "barre des tâches", "barra de tareas", "Taskleiste"],
     ["window", "fenêtre", "ventana", "Fenster"],
-    ["1 window", "1 fenêtre", "1 ventana", "1 Fenster"],
-    ["{} windows", "{} fenêtres", "{} ventanas", "{} Fenster"],
+    ["{} window{|s}", "{} fenêtre{|s}", "{} ventana{|s}", "{} Fenster"],
     ["open", "ouvrir", "abrir", "öffnen"],
     ["open new window", "nouvelle fenêtre", "abrir otra ventana", "neues Fenster"],
     ["pin to taskbar", "épingler à la barre", "fijar en la barra", "an Leiste anheften"],
@@ -108,7 +111,7 @@ pub const ROWS: &[Row] = &[
     ["gradient", "dégradé", "degradé", "Verlauf"],
     ["solid", "uni", "liso", "Farbe"],
     ["picture", "image", "imagen", "Bild"],
-    ["login picture", "accueil", "bienvenida", "Anmeldebild"],
+    ["login picture", "connexion", "inicio de sesión", "Anmeldebild"],
     ["behind the password", "derrière le mot de passe", "detrás de la contraseña", "hinter dem Passwort"],
     ["your pictures", "vos images", "sus imágenes", "Ihre Bilder"],
     ["none yet: put .png, .jpg or .bmp files", "aucune : mettez des fichiers .png, .jpg ou .bmp", "ninguna: ponga archivos .png, .jpg o .bmp", "noch keine: legen Sie .png, .jpg oder .bmp"],
@@ -185,7 +188,7 @@ pub const ROWS: &[Row] = &[
     ["in use", "utilisé", "en uso", "in Gebrauch"],
     ["planned", "prévu", "previsto", "geplant"],
     ["not found", "introuvable", "no encontrado", "nicht gefunden"],
-    ["{} in use · {} planned", "{} utilisés · {} prévus", "{} en uso · {} previstos", "{} in Gebrauch · {} geplant"],
+    ["{} in use · {} planned", "{} utilisé{|s} · {} prévu{|s}", "{} en uso · {} previsto{|s}", "{} in Gebrauch · {} geplant"],
     ["drivers are built into jinxed", "les pilotes font partie de jinxed", "los controladores son parte de jinxed", "die Treiber sind in jinxed eingebaut"],
     // The account.
     ["none (live arcane)", "aucun (arcane sans installation)", "ninguno (arcane sin instalar)", "keines (arcane ohne Installation)"],
@@ -203,7 +206,7 @@ pub const ROWS: &[Row] = &[
     ["changed", "modifié", "cambiada", "geändert"],
     ["not changed: the disk said no", "non modifié : le disque a refusé", "no cambiada: el disco lo ha rechazado", "nicht geändert: das Laufwerk lehnt ab"],
     // Keyboard, date, power, services.
-    ["layout", "touches", "teclas", "Belegung"],
+    ["layout", "disposition", "distribución", "Belegung"],
     ["applies at once", "effet immédiat", "efecto inmediato", "gilt sofort"],
     ["language", "langue", "idioma", "Sprache"],
     ["US (QWERTY)", "États-Unis (QWERTY)", "Estados Unidos (QWERTY)", "USA (QWERTY)"],
@@ -243,8 +246,8 @@ pub const ROWS: &[Row] = &[
     ["failed", "échec", "fallido", "fehlgeschlagen"],
     // About.
     ["an operating system written from scratch", "un système d’exploitation écrit en partant de zéro", "un sistema operativo escrito desde cero", "ein von Grund auf geschriebenes Betriebssystem"],
-    ["{} MiB · {} MiB used", "{} Mio · {} Mio utilisés", "{} MiB · {} MiB usados", "{} MiB · {} MiB belegt"],
-    ["{} · {} of {} MiB used", "{} · {} Mio utilisés sur {}", "{} · {} de {} MiB usados", "{} · {} von {} MiB belegt"],
+    ["{} MiB · {} MiB used", "{} Mio · {} Mio utilisé{|s}", "{} MiB · {} MiB usado{|s}", "{} MiB · {} MiB belegt"],
+    ["{} · {} of {} MiB used", "{} · {} Mio utilisé{|s} sur {}", "{} · {} de {} MiB usados", "{} · {} von {} MiB belegt"],
     ["in memory", "en mémoire", "en memoria", "im Speicher"],
     ["{} min", "{} min", "{} min", "{} min"],
     ["{} h {} min", "{} h {} min", "{} h {} min", "{} Std. {} Min."],
@@ -319,7 +322,7 @@ pub const ROWS: &[Row] = &[
     ["the arcane on the disk is damaged", "l’arcane du disque est endommagé", "el arcane del disco está dañado", "das arcane auf dem Laufwerk ist beschädigt"],
     ["this arcane's file system is too old to update", "système de fichiers trop ancien pour être mis à jour", "sistema de archivos demasiado antiguo", "das Dateisystem ist zu alt zum Aktualisieren"],
     ["the disk is too full: free some room in arcane first", "disque trop plein : libérez d’abord de la place", "disco demasiado lleno: libere espacio antes", "Laufwerk zu voll: erst in arcane Platz schaffen"],
-    ["the keyboard layout was not saved", "les touches du clavier n’ont pas été enregistrées", "no se ha guardado el teclado", "die Tastaturbelegung wurde nicht gespeichert"],
+    ["the keyboard layout was not saved", "la disposition du clavier n’a pas été enregistrée", "no se ha guardado la distribución del teclado", "die Tastaturbelegung wurde nicht gespeichert"],
     ["no memory for the new disk", "pas assez de mémoire pour le nouveau disque", "sin memoria para el disco nuevo", "kein Speicher für das neue Laufwerk"],
     ["the account is not valid", "le compte n’est pas valable", "la cuenta no es válida", "das Konto ist nicht gültig"],
     ["no disk", "aucun disque", "ningún disco", "kein Laufwerk"],

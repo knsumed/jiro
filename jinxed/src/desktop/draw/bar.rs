@@ -282,7 +282,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
         if let (Choice::Close, Target::Slot(s)) = (ch, p.target) {
             let n = d.slot_windows(s).count();
             let mut buf = Buf::<24>::new();
-            let _ = if n == 1 { say!(buf, "1 window") } else { say!(buf, "{} windows", n) };
+            let _ = say!(buf, "{} window{|s}", n);
             let note = buf.as_str();
             let x = row.right() - 12 - gfx::width(note);
             c.text(x, row.y + 6, note, GREY, &a.font);

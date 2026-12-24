@@ -146,10 +146,8 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let hint = t!("enter opens · backspace goes up");
     let left = if !text.is_empty() {
         text.clone()
-    } else if count == 1 {
-        String::from(t!("1 item"))
     } else {
-        text!("{} items", count)
+        text!("{} item{|s}", count)
     };
     c.text(10, y, &fit(&left, s.w - text_width(hint, 1) - 40), if *wrong { f.accent } else { look::DIM }, 1, false);
     right(c, s.w - 10, y, hint, look::GREY);
@@ -252,8 +250,7 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
         c.text(x, y, &fit(&e.name, w), look::TEXT, 1, true);
         y += 26;
         let size = match (e.size, d.items) {
-            (_, Some(1)) => String::from(t!("1 item")),
-            (_, Some(n)) => text!("{} items", n),
+            (_, Some(n)) => text!("{} item{|s}", n),
             (Some(Some(n)), _) => size_text(n),
             _ => String::from(t!("not known")),
         };

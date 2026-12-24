@@ -6,7 +6,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use lang::{pick, t, text, told, web};
+use lang::{pick, t, told, web};
 
 /// What any of our pages starts with: the arcane look.
 fn head(title: &str, accent: u32) -> String {
@@ -103,13 +103,13 @@ pub fn start(accent: u32, ddg: bool, today: Today, rules: usize, recent: &[(Stri
         "<div class=box><span class=label>{}</span><br><h1>{}</h1> <span class=dim>{}</span><br>{}</div>",
         escape(t!(">blocked today")),
         blocked,
-        told!("on {} pages", today.pages),
+        told!("on {} page{|s}", today.pages),
         told!("ads {} · trackers {} · pop-ups {}", today.ads, today.trackers, today.popups)
     ));
     s.push_str(&format!(
         "<div class=box><span class=label>{}</span><br>{}</div>",
         escape(t!(">blocker rules")),
-        told!("EasyList and EasyPrivacy: {} rules. Only secure (https) sites are opened.", rules)
+        told!("EasyList and EasyPrivacy: {} rule{|s}. Only secure (https) sites are opened.", rules)
     ));
     if !recent.is_empty() {
         s.push_str(&format!("<div class=box><span class=label>{}</span><br>", escape(t!(">recent"))));
@@ -142,11 +142,7 @@ pub fn results(accent: u32, query: &str, found: &[Found]) -> String {
         escape(query),
         t!("search")
     ));
-    let count = match found.len() {
-        1 => text!("1 result · from your files in /arcane/home"),
-        n => text!("{} results · from your files in /arcane/home", n),
-    };
-    s.push_str(&format!("<p class=dim>{}</p>", count));
+    s.push_str(&format!("<p class=dim>{}</p>", told!("{} result{|s} · from your files in /arcane/home", found.len())));
     for f in found {
         s.push_str(&format!(
             "<div class=result><span class=tag>{}</span> <span class=dim>{}</span><br>\
@@ -185,7 +181,7 @@ pub fn saved(accent: u32, path: &str, from: &str, bytes: usize) -> String {
     s.push_str(&format!(
         "<h1>{}</h1><p>{}</p><p class=dim>{}</p>",
         t!("downloaded"),
-        told!("{} bytes saved in {}", bytes, link),
+        told!("{} byte{|s} saved in {}", bytes, link),
         told!("from {}", escape(from))
     ));
     s.push_str(FOOT);
@@ -219,7 +215,7 @@ pub fn text(accent: u32, path: &str, body: &str) -> String {
 
 /// "about tabi".
 pub fn about(accent: u32, rules: usize, memory: usize, allowed: &[String]) -> String {
-    let mut s = head("about tabi", accent);
+    let mut s = head(t!("about tabi"), accent);
     s.push_str("<h1>tabi 0.1</h1>");
     s.push_str(&format!(
         "<p>{}</p>",
@@ -233,13 +229,13 @@ pub fn about(accent: u32, rules: usize, memory: usize, allowed: &[String]) -> St
     s.push_str(&format!(
         "<div class=box><span class=label>{}</span><br>{}</div>",
         escape(t!(">blocker")),
-        told!("{} rules from EasyList, EasyPrivacy and uBlock Origin ({} KiB in memory). Lists: /arcane/system/blocker.", rules, memory / 1024)
+        told!("{} rule{|s} from EasyList, EasyPrivacy and uBlock Origin ({} KiB in memory). Lists: /arcane/system/blocker.", rules, memory / 1024)
     ));
     let list: Vec<String> = allowed.iter().map(|h| escape(h)).collect();
     s.push_str(&format!(
         "<div class=box><span class=label>{}</span><br>{}</div>",
         escape(t!(">sites with the blocker off")),
-        if list.is_empty() { String::from("none") } else { list.join("<br>") }
+        if list.is_empty() { String::from(t!("none")) } else { list.join("<br>") }
     ));
     s.push_str(FOOT);
     s

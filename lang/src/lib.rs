@@ -19,7 +19,7 @@ pub use alloc::string::String;
 use core::fmt::{self, Display, Write};
 
 mod apps;
-mod desk;
+pub mod desk;
 pub mod shell;
 pub mod web;
 
@@ -170,17 +170,42 @@ pub fn date(iso: [u8; 10]) -> [u8; 10] {
 
 /// What stands between units and tenths.
 pub fn point() -> char {
-    if current() == 0 { '.' } else { ',' }
+    if matches!(current(), 1..=3) { ',' } else { '.' }
+}
+
+/// Whether the noun after `n` is in the singular: after 1, in French after 0
+/// too.
+fn singular(n: &dyn Display) -> bool {
+    /// Fails at the first thing written that is not in what is left of it.
+    struct Same(&'static str);
+    impl Write for Same {
+        fn write_str(&mut self, s: &str) -> fmt::Result {
+            self.0 = self.0.strip_prefix(s).ok_or(fmt::Error)?;
+            Ok(())
+        }
+    }
+    let is = |s| {
+        let mut left = Same(s);
+        write!(left, "{}", n).is_ok() && left.0.is_empty()
+    };
+    is("1") || (current() == 1 && is("0"))
 }
 
 pub trait Say: Write {
     /// `text` with its `{}` replaced by `args` one after the other, and
-    /// `{0}` to `{9}` by the one of that number.
+    /// `{0}` to `{9}` by the one of that number. `{|s}` or `{y|ies}` is what
+    /// the noun after the last number ends with: for one, for more.
     fn say(&mut self, text: &str, args: &[&dyn Display]) -> fmt::Result {
-        let (mut rest, mut next) = (text, 0);
+        let (mut rest, mut next, mut last) = (text, 0, 0);
         while let Some(at) = rest.find('{') {
             self.write_str(&rest[..at])?;
             let b = rest.as_bytes();
+            let choice = rest[at + 1..].split_once('}').and_then(|(c, after)| Some((c.split_once('|')?, after)));
+            if let Some(((one, more), after)) = choice {
+                self.write_str(if args.get(last).is_some_and(|n| singular(*n)) { one } else { more })?;
+                rest = after;
+                continue;
+            }
             let (which, len) = match (b.get(at + 1), b.get(at + 2)) {
                 (Some(b'}'), _) => {
                     next += 1;
@@ -193,6 +218,7 @@ pub trait Say: Write {
                     continue;
                 }
             };
+            last = which;
             if let Some(a) = args.get(which) {
                 write!(self, "{}", a)?;
             }

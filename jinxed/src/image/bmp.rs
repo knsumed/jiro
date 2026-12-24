@@ -21,7 +21,7 @@ struct Header<'a> {
 fn header(b: &[u8]) -> Result<Header<'_>, Error> {
     let size = le32(b, 14)? as usize;
     if size < 40 {
-        return Err(Error::Unsupported("old OS/2 BMP is not supported"));
+        return Err(Error::Unsupported(lang::key!("old OS/2 BMP is not supported")));
     }
     let (w, h) = (le32(b, 18)? as i32, le32(b, 22)? as i32);
     if w < 0 {
@@ -32,8 +32,8 @@ fn header(b: &[u8]) -> Result<Header<'_>, Error> {
     let masks = match (le32(b, 30)?, bits) {
         (0, 8 | 24 | 32) => [0xFF0000, 0xFF00, 0xFF],
         (3, 32) => [le32(b, 54)?, le32(b, 58)?, le32(b, 62)?],
-        (0 | 3, _) => return Err(Error::Unsupported("this kind of BMP is not supported")),
-        _ => return Err(Error::Unsupported("compressed BMP is not supported")),
+        (0 | 3, _) => return Err(Error::Unsupported(lang::key!("this kind of BMP is not supported"))),
+        _ => return Err(Error::Unsupported(lang::key!("compressed BMP is not supported"))),
     };
     let colors = match le32(b, 46)? as usize {
         0 => 256,

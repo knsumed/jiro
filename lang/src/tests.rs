@@ -4,7 +4,7 @@ use std::string::{String, ToString};
 use std::vec::Vec;
 
 /// English words with a second meaning, outside the tables.
-const AGAIN: [&Row; 4] = [&web::START, &web::BLOCKED, &web::ON, &web::OFF];
+const AGAIN: [&Row; 5] = [&desk::NO_INPUT, &web::START, &web::BLOCKED, &web::ON, &web::OFF];
 
 fn rows() -> impl Iterator<Item = &'static Row> {
     TABLES.iter().flat_map(|t| t.iter()).chain([&shell::HELP]).chain(AGAIN)
@@ -112,6 +112,19 @@ fn say_puts_each_argument_in_its_place() {
     assert_eq!(said("{1} then {0}", &[&1, &2]), "2 then 1");
     assert_eq!(said("{} {} {9}", &[&1]), "1  ", "too few");
     assert_eq!(said("{ {x} {", &[&1]), "{ {x} {");
+    // The noun's end follows the last number: 0 is singular in French only.
+    let ends = |l| {
+        set(l);
+        [0, 1, 2, 10].map(|n| said("{} item{|s}, {} cit{y|ies}", &[&n, &1]))
+    };
+    assert_eq!(ends(0), ["0 items, 1 city", "1 item, 1 city", "2 items, 1 city", "10 items, 1 city"]);
+    assert_eq!(ends(1)[..2], ["0 item, 1 city", "1 item, 1 city"]);
+    assert_eq!(ends(3)[0], "0 items, 1 city");
+    assert_eq!(text!("{} blocked", 0), "0 blockiert");
+    set(1);
+    assert_eq!([0, 1, 2].map(|n| text!("done · {} blocked", n)), ["terminé · 0 bloqué", "terminé · 1 bloqué", "terminé · 2 bloqués"]);
+    assert_eq!(text!("disk: {} KiB, {} KiB used, {} file{|s}, {} folder{|s}", 64, 1, 0, 2), "disque : 64 Kio, 1 Kio utilisé, 0 fichier, 2 dossiers");
+    set(0);
     assert_eq!(said("é{}é", &[&"{}"]), "é{}é", "an argument is no text");
     set(1);
     assert_eq!(told!("line {}: too long", 3).to_string(), "ligne 3 : trop longue");
@@ -127,6 +140,8 @@ fn days_and_files() {
         String::from_utf8(date(*b"2026-12-24").to_vec()).unwrap()
     };
     assert_eq!([0, 1, 2, 3, 4].map(day), ["2026-12-24", "24/12/2026", "24/12/2026", "24.12.2026", "2026-12-24"]);
+    // Japanese is shown in English, its numbers too.
+    assert_eq!([0, 1, 2, 3, 4].map(|l| { set(l); point() }), ['.', ',', ',', ',', '.']);
     assert_eq!(in_region(b"region 1\nlanguage french\nkeyboard fr\n"), 1);
     for bad in [&b""[..], b"language", b"language klingon\n", b"language \xFF\xFE", b"\nlanguage", b"xlanguage french"] {
         assert_eq!(in_region(bad), 0);

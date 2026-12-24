@@ -1368,7 +1368,7 @@ impl Shell {
         let u = vol.usage();
         sayln!(
             out,
-            "disk: {} KiB, {} KiB used, {} files, {} folders",
+            "disk: {} KiB, {} KiB used, {} file{|s}, {} folder{|s}",
             u.sectors / 2,
             u.used.div_ceil(2),
             u.files,

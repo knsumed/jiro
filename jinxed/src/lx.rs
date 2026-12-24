@@ -35,6 +35,7 @@ use jinxed::jsh::Program;
 use jinxed::linux::abi::{self, nr};
 use jinxed::linux::elf::{self, Image, PROT_READ, PROT_WRITE};
 use jinxed::linux::fds::Fds;
+use jinxed::linux::locale;
 use jinxed::linux::stack::*;
 use jinxed::linux::view::View;
 use jinxed::linux::vma::{Kind, Vmas};
@@ -165,6 +166,10 @@ fn result(r: Result<i64, i64>) -> i64 {
     r.unwrap_or_else(|e| e)
 }
 
+/// Where glibc looks for its locales: a folder each, or all in one file.
+const LOCALES: &str = "/arcane/linux/usr/lib/locale/";
+const ARCHIVE: &str = "/arcane/linux/usr/lib/locale/locale-archive";
+
 /// Loads a Linux program in a new address space, with the arguments jsh
 /// gave it.
 pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadError> {
@@ -187,9 +192,12 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
     // KDE and others that read it themselves.
     let locale = lang::LANGUAGES[lang::current()].2;
     let (mut full, mut short, mut folder) = (Buf::<16>::new(), Buf::<16>::new(), Buf::<48>::new());
-    let _ = write!(folder, "/arcane/linux/usr/lib/locale/{}.utf8", locale);
+    let _ = write!(folder, "{}{}.utf8", LOCALES, locale);
     let english = lang::current() == 0;
-    let known = !english && (uses_musl(program.path.as_str(), img) || process::files().info(folder.as_str()).is_ok());
+    let known = !english
+        && (uses_musl(program.path.as_str(), img)
+            || process::files().info(folder.as_str()).is_ok()
+            || locale::in_archive(&folder.as_str()[LOCALES.len()..], |at, b| process::files().read(ARCHIVE, at, b)));
     let _ = write!(full, "LANG={}.UTF-8", if known { locale } else { "C" });
     let _ = write!(short, "LANGUAGE={}", &locale[..2]);
     let env: [&[u8]; 9] = [
@@ -461,7 +469,7 @@ fn current() -> Option<(&'static mut Space, &'static mut Lx)> {
 #[no_mangle]
 extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
     let Some((s, lx)) = current() else {
-        sched::crashed("Linux system call from an arcane program", r.rip, 0);
+        sched::crashed(lang::key!("Linux system call from an arcane program"), r.rip, 0);
     };
     first_call(lx);
     let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];

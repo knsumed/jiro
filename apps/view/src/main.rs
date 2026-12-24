@@ -151,6 +151,16 @@ impl View {
         b
     }
 
+    /// What stands where no picture is shown.
+    fn words(&self) -> String {
+        match &self.shown {
+            _ if self.names.is_empty() => text!("no picture in {}", self.folder),
+            None => String::from(t!("opening...")),
+            Some(Err(e)) => text!("{}: {}", self.names[self.at], lang::tr(e)),
+            Some(Ok(_)) => String::new(),
+        }
+    }
+
     /// The percent that shows all of the picture, never bigger than it is.
     fn fitting(&self, (w, h): (i32, i32)) -> i32 {
         let a = self.area();
@@ -262,7 +272,7 @@ impl jui::App for View {
             return Next::Same;
         }
         let path = format!("{}/{}", self.folder, self.names[self.at]);
-        let read = (self.read)(&path).ok_or(t!("the file could not be read"));
+        let read = (self.read)(&path).ok_or(lang::key!("the file could not be read"));
         self.shown = Some(read.and_then(|b| Picture::decode(&b)));
         Next::Redraw
     }
@@ -275,17 +285,16 @@ impl jui::App for View {
         c.fill(c.bounds(), look::BLACK);
         let a = self.area();
         let name = self.names.get(self.at).map_or("", |n| n.as_str());
-        let (middle, right) = match &self.shown {
-            _ if self.names.is_empty() => (text!("no picture in {}", self.folder), String::new()),
-            None => (String::from(t!("opening...")), String::new()),
-            Some(Err(e)) => (text!("{}: {}", name, e), String::new()),
+        let right = match &self.shown {
             Some(Ok(p)) => {
                 let r = self.place(p);
                 p.draw(c, a, r);
                 let (w, h) = p.size();
-                (String::new(), format!("{w} x {h} · {}%", (r.w as i64 * 100 + w as i64 / 2) / w as i64))
+                format!("{w} x {h} · {}%", (r.w as i64 * 100 + w as i64 / 2) / w as i64)
             }
+            _ => String::new(),
         };
+        let middle = self.words();
         c.text((a.w - text_width(&middle, 1)).max(0) / 2, a.h / 2 - 8, &middle, look::DIM, 1, false);
         c.fill(Rect::new(0, a.h, self.w, 40), look::PANEL);
         c.line_h(0, a.h, self.w, look::DARK_LINE);
@@ -365,6 +374,13 @@ mod tests {
                 assert!(text_width(label, 1) + 8 <= r.w, "{label:?}");
             }
         }
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_picture_is_in_the_language_in_use() {
+        lang::set(1);
+        assert_eq!(view("/p/a.PNG").words(), "a.PNG : ce n’est pas un fichier PNG, BMP ou JPEG");
+        assert_eq!(view("/p/gone").words(), "gone : impossible de lire le fichier");
     }
 
     #[test]

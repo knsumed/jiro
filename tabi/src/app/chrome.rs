@@ -80,7 +80,7 @@ impl Layout {
         let b = |k: i32| Rect::new(8 + k * (BUTTON + 4), y, BUTTON, BUTTON);
         let menu = Rect::new(w - 8 - BUTTON, y, BUTTON, BUTTON);
         // Two digits and the word, after the icon.
-        let sw = 36 + text_width(t!("{} blocked"), 1);
+        let sw = 36 + text_width(&text!("{} blocked", 99), 1);
         let shield = Rect::new(menu.x - 8 - sw, y, sw, BUTTON);
         let ax = b(4).x;
         Layout {
@@ -366,7 +366,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
             cv.text(r.x + 12, r.y + 48, t!("this page"), DIM, 1, false);
             cv.text(r.right() - 12 - text_width(&this, 1), r.y + 48, &this, TEXT, 1, false);
             let all = b.today.ads + b.today.trackers + b.today.popups;
-            let so_far = text!("{} on {} pages", all, b.today.pages);
+            let so_far = text!("{} on {} page{|s}", all, b.today.pages);
             cv.text(r.x + 12, r.y + 68, t!("so far"), DIM, 1, false);
             cv.text(r.right() - 12 - text_width(&so_far, 1), r.y + 68, &so_far, TEXT, 1, false);
             cv.line_h(r.x, r.y + 88, r.w, LINE);
@@ -380,7 +380,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
             cv.text(sw.x + 8, sw.y + 4, pick(&web::ON), if on { BG } else { DIM }, 1, false);
             cv.text(sw.x + half + 4, sw.y + 4, pick(&web::OFF), if on { DIM } else { TEXT }, 1, false);
             cv.line_h(r.x, r.y + 132, r.w, LINE);
-            let rules = text!("{} rules · EasyList, EasyPrivacy", b.blocker.rules());
+            let rules = text!("{} rule{|s} · EasyList, EasyPrivacy", b.blocker.rules());
             cv.text(r.x + 12, r.y + 146, &fit(&rules, r.w - 24), DIM, 1, false);
         }
         None => {}
