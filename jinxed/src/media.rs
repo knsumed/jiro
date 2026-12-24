@@ -205,10 +205,13 @@ enum Look {
 const PER_DISK: usize = 16;
 /// Volumes mounted at once: for each stick or card what it comes with, at its
 /// index, then the others: no disk takes another's place.
-const MAX: usize = MAX_DISKS + PER_DISK * block::MAX;
+fn most() -> usize {
+    let inside = block::targets().iter().flatten().filter(|d| !d.removable()).count();
+    MAX_DISKS + PER_DISK * (MAX_DISKS + inside)
+}
 
 static mut LOOKS: [Look; MAX_DISKS] = [const { Look::Empty }; MAX_DISKS];
-/// `MAX` of them from `init` on, in frames of their own: there is little room
+/// `most` of them from `init` on, in frames of their own: there is little room
 /// for them in jinxed.
 static mut VOLUMES: &mut [Option<(Volume, Name)>] = &mut [];
 /// The number of the next stick mounted: a name is never given again, so
@@ -575,11 +578,12 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
 static MOUNTED: Mounted = Mounted { info, list, read, more, change };
 
 pub fn init() {
-    let bytes = size_of::<[Option<(Volume, Name)>; MAX]>() as u64;
+    let n = most();
+    let bytes = (size_of::<Option<(Volume, Name)>>() * n) as u64;
     let Some(at) = frames().alloc_contiguous(bytes.div_ceil(PAGE)) else { return };
     // SAFETY: at boot, before anything else here; fresh, identity-mapped
     // frames, never given back.
-    let all = unsafe { core::slice::from_raw_parts_mut(at as *mut MaybeUninit<Option<(Volume, Name)>>, MAX) };
+    let all = unsafe { core::slice::from_raw_parts_mut(at as *mut MaybeUninit<Option<(Volume, Name)>>, n) };
     for v in all.iter_mut() {
         v.write(None);
     }
