@@ -360,7 +360,7 @@ fn a_controller_that_does_not_answer() {
     l.poll(&mut d, READ_MS + 5000);
     assert_eq!(d.state().temperature, Some(600));
     // Nor one whose method does not even sleep; the lid is still seen.
-    l.ec.events = vec![0x99, 0x2A].repeat(50_000);
+    l.ec.events = vec![0x2A; 100_000];
     l.ec.ram[0][4] = 70;
     l.ec.ram[0][0] ^= 1;
     l.bare.ports[GPE as usize + 3] = 0x20;

@@ -191,8 +191,8 @@ pub struct Devices<'a> {
     /// Events of the controller since it last had none.
     queries: u32,
     job: Job,
-    /// When there is more to do for what is `due` or runs; when to look at the events, and
-    /// to read everything again.
+    /// When there is more to do for what is `due` or runs; when to look at
+    /// the events, and to read everything again.
     wake: u64,
     look: u64,
     regular: u64,

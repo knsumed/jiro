@@ -2226,6 +2226,12 @@ pixel battery-none 1176 780 3a3050
 BOOT_MENU="down down ret" BOOT_EXTRA="$fake" boot build/arcane.img battery-safe $(keys "battery")
 serial_has battery-safe "battery: none"
 if grep -q "^power: ACPI" build/battery-safe.serial; then echo "FAIL [battery-safe] the machine's code ran in safe mode"; ok=0; fi
+# A method that never ends holds no one up: keys, clock and programs go on.
+# shellcheck disable=SC2046
+BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/endless.aml" boot build/arcane.img battery-endless $(keys "battery" "run count")
+serial_has battery-endless "battery: "
+serial_has battery-endless "jsh> run count"
+serial_has battery-endless "1 4 9 16 25"
 # Closing the lid locks an arcane with an account (pao, password arcane-test);
 # with the login over the desktop the button asks all the same.
 rm -rf build/battery-root && cp -r build/root build/battery-root
