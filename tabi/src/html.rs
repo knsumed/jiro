@@ -4,7 +4,7 @@
 //! need. The parser never fails and never panics: any input gives a
 //! document with `html`, `head` and `body`.
 //!
-//! Limits, so a hostile page cannot exhaust jiro: elements nest at most
+//! Limits, so a hostile page cannot exhaust arcane: elements nest at most
 //! [`MAX_DEPTH`] deep (deeper ones become siblings), and a document holds at
 //! most [`MAX_NODES`] nodes (parsing stops there). Nothing here recurses.
 
@@ -23,7 +23,7 @@ pub use forms::{form_of, forms, selected_option, submission, Field, FieldKind, F
 pub const MAX_DEPTH: usize = 256;
 
 /// The most nodes in one document: with its styles and layout, about
-/// 20 MiB at worst (a program on jiro has 64 MiB).
+/// 20 MiB at worst (a program on arcane has 64 MiB).
 pub const MAX_NODES: usize = 60_000;
 
 /// Parses a page. `charset` is the one from the HTTP Content-Type, if any.

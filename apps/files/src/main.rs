@@ -1,10 +1,10 @@
-//! files: jiro's file manager. The places on the left, the open folder in
+//! files: arcane's file manager. The places on the left, the open folder in
 //! the middle, what is chosen on the right.
 //!
-//! - `run files`: opens /jiro/home.
+//! - `run files`: opens /arcane/home.
 //! - `run files FOLDER`: opens FOLDER.
 //!
-//! Every change goes through kiro, which refuses /jiro/system and jiro's
+//! Every change goes through jinxed, which refuses /arcane/system and arcane's
 //! own folders; nothing here is trusted for that.
 //!
 //! Tests run on the host:
@@ -27,7 +27,7 @@ mod work;
 #[cfg(not(test))]
 jrt::entry!(main);
 
-/// jiro as the app and its long work see it (the tests have their own).
+/// arcane as the app and its long work see it (the tests have their own).
 pub trait Os {
     /// The names in a folder, a `/` after a folder's; None if it is none.
     fn list(&mut self, folder: &str) -> Option<Vec<String>>;
@@ -47,9 +47,9 @@ pub trait Os {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-struct Kiro;
+struct Jinxed;
 
-impl Os for Kiro {
+impl Os for Jinxed {
     fn list(&mut self, folder: &str) -> Option<Vec<String>> {
         jrt::sys::list(folder)
     }
@@ -92,5 +92,5 @@ fn main(args: &str) -> i64 {
         a => jrt::sys::full_path(a),
     };
     let start = start.as_deref().unwrap_or(kinds::HOME);
-    jui::run("files", 960, 600, |w, h, accent| app::Files::new(Kiro, start, w, h, accent))
+    jui::run("files", 960, 600, |w, h, accent| app::Files::new(Jinxed, start, w, h, accent))
 }

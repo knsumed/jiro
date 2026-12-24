@@ -1,5 +1,5 @@
 // play <file.wav>: plays a sound file. WAV, PCM, 8 or 16 bits, one or two
-// channels, any rate (kiro plays 16 000 samples a second: the file is
+// channels, any rate (jinxed plays 16 000 samples a second: the file is
 // brought to that rate).
 
 const RATE: int = 16000;

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Fetches uBlock Origin's filter lists into root/jiro/system/blocker/ for
+"""Fetches uBlock Origin's filter lists into root/arcane/system/blocker/ for
 tabi, with each `!#include FILE` replaced by FILE's text (fetched from the
 same folder), as uBlock Origin does. `!#if` blocks stay: tabi reads them.
 
     python3 tools/fetch-blocker.py
 
 The lists are GPL-3.0 data (https://github.com/uBlockOrigin/uAssets);
-see root/jiro/system/blocker/README.txt. EasyList and EasyPrivacy are
+see root/arcane/system/blocker/README.txt. EasyList and EasyPrivacy are
 fetched by hand (README.txt says from where).
 """
 import os
@@ -40,7 +40,7 @@ def expand(name, depth=0):
 
 def main():
     here = os.path.dirname(os.path.abspath(__file__))
-    folder = os.path.join(here, "..", "root", "jiro", "system", "blocker")
+    folder = os.path.join(here, "..", "root", "arcane", "system", "blocker")
     for name in LISTS:
         lines = expand(name + ".txt")
         path = os.path.join(folder, f"ublock-{name}.txt")

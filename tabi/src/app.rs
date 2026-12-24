@@ -1,12 +1,12 @@
 //! The browser itself: tabs, history, the address row, the shield, and
-//! loading pages, without knowing how bytes reach it. The program on jiro
+//! loading pages, without knowing how bytes reach it. The program on arcane
 //! (`apps/tabi`) gives it a [`Host`] (network, files) and passes it the
 //! window's events; the unit tests give it a fake one.
 //!
 //! **HTTPS only.** tabi never asks its host for a plain connection: an
 //! `http://` address or link is rewritten to `https://`, a redirect to
 //! `http://` is refused, and any other scheme is not fetched. The host's
-//! `fetch` must always use TLS (the jiro program calls `connect_tls`), so
+//! `fetch` must always use TLS (the arcane program calls `connect_tls`), so
 //! a mistake here cannot reach the network in clear either.
 
 pub mod chrome;
@@ -33,7 +33,7 @@ pub use pages::Today;
 /// What the host failed to do, in words for the user.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FetchError {
-    /// kiro's code (`-8` not trusted, ...), or 0.
+    /// jinxed's code (`-8` not trusted, ...), or 0.
     pub code: i64,
     pub text: String,
 }
@@ -63,8 +63,8 @@ pub trait Host {
 }
 
 /// Where tabi keeps its own files.
-pub const STATE: &str = "/jiro/home/.tabi";
-pub const DOWNLOADS: &str = "/jiro/home/downloads";
+pub const STATE: &str = "/arcane/home/.tabi";
+pub const DOWNLOADS: &str = "/arcane/home/downloads";
 /// The most tabs at once.
 pub const MAX_TABS: usize = 8;
 /// Style sheets loaded per page, and their size.
@@ -147,7 +147,7 @@ pub struct Browser {
     /// The text field being typed in (its value without the caret).
     pub field: String,
     pub popup: Option<Popup>,
-    /// DuckDuckGo (true) or jiro search for words typed in the address row.
+    /// DuckDuckGo (true) or arcane search for words typed in the address row.
     pub ddg: bool,
     pub today: Today,
     pub recent: Vec<(String, String)>,
@@ -201,15 +201,15 @@ impl Browser {
     pub fn load_state(&mut self, host: &mut dyn Host) {
         host.status("loading the blocker rules…");
         for (path, kind) in [
-            ("/jiro/system/blocker/easylist.txt", ListKind::Ads),
-            ("/jiro/system/blocker/easyprivacy.txt", ListKind::Privacy),
+            ("/arcane/system/blocker/easylist.txt", ListKind::Ads),
+            ("/arcane/system/blocker/easyprivacy.txt", ListKind::Privacy),
             // uBlock Origin's own lists, the blocker Firefox recommends.
-            ("/jiro/system/blocker/ublock-filters.txt", ListKind::Ads),
-            ("/jiro/system/blocker/ublock-badware.txt", ListKind::Ads),
-            ("/jiro/system/blocker/ublock-privacy.txt", ListKind::Privacy),
-            ("/jiro/system/blocker/ublock-quick-fixes.txt", ListKind::Ads),
-            ("/jiro/system/blocker/ublock-unbreak.txt", ListKind::Ads),
-            ("/jiro/home/.tabi/rules.txt", ListKind::User),
+            ("/arcane/system/blocker/ublock-filters.txt", ListKind::Ads),
+            ("/arcane/system/blocker/ublock-badware.txt", ListKind::Ads),
+            ("/arcane/system/blocker/ublock-privacy.txt", ListKind::Privacy),
+            ("/arcane/system/blocker/ublock-quick-fixes.txt", ListKind::Ads),
+            ("/arcane/system/blocker/ublock-unbreak.txt", ListKind::Ads),
+            ("/arcane/home/.tabi/rules.txt", ListKind::User),
         ] {
             if let Some(b) = host.read(path) {
                 self.blocker.add_list(&String::from_utf8_lossy(&b), kind);
@@ -289,7 +289,7 @@ impl Browser {
             Input::Url(u) => u.upgraded().to_string(),
             Input::Search(q) if q.is_empty() => return,
             Input::Search(q) => {
-                format!("about:search?engine={}&q={}", if self.ddg { "ddg" } else { "jiro" }, url::encode_query(&q))
+                format!("about:search?engine={}&q={}", if self.ddg { "ddg" } else { "arcane" }, url::encode_query(&q))
             }
         };
         self.open(host, &address, true);
@@ -337,7 +337,7 @@ impl Browser {
             return self.about_doc(host, rest, width);
         }
         if address.starts_with('/') {
-            // A jiro file as the address row and the history name it.
+            // An arcane file as the address row and the history name it.
             return self.file_doc(host, address, width);
         }
         let Some(mut u) = Url::parse(address) else {
@@ -350,7 +350,7 @@ impl Browser {
             u = u.upgraded();
         }
         if !u.is_secure() {
-            return self.own_doc(address, &pages::error(self.accent, "not opened", "tabi only opens secure (https) sites and jiro files.", address), width);
+            return self.own_doc(address, &pages::error(self.accent, "not opened", "tabi only opens secure (https) sites and arcane files.", address), width);
         }
         let mut stats = PageStats::default();
         if let Verdict::Block { rule } = self.blocker.check(&Request { url: &u.without_fragment().to_string(), page_host: "", kind: Kind::Document }) {
@@ -499,13 +499,13 @@ impl Browser {
         Err((u.to_string(), "too many redirects".into(), "The site sent tabi from address to address too many times.".into()))
     }
 
-    /// Saves a file that is not a page in /jiro/home/downloads.
+    /// Saves a file that is not a page in /arcane/home/downloads.
     fn download(&mut self, host: &mut dyn Host, u: &Url, resp: &Response, width: i32) -> Doc {
         let name = u.path_only().rsplit('/').find(|s| !s.is_empty()).map(url::percent_decode).unwrap_or_else(|| "download".into());
         let name: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).take(32).collect();
         let mut name = if name.is_empty() || name.starts_with('.') { format!("download{}", name) } else { name };
         // A page from the web saved as a file must not become one of tabi's
-        // local pages (which may open jiro's files): it is kept as text.
+        // local pages (which may open arcane's files): it is kept as text.
         let lower = name.to_ascii_lowercase();
         if [".html", ".htm", ".xhtml", ".shtml"].iter().any(|e| lower.ends_with(e)) {
             name.push_str(".txt");
@@ -581,7 +581,7 @@ impl Browser {
                 self.ddg = false;
                 let found = self.search_files(host, &q);
                 host.log(&format!("tabi: {} files hold \"{}\"", found.len(), q));
-                let mut d = self.own_doc(&format!("about:search?engine=jiro&q={}", url::encode_query(&q)), &pages::results(self.accent, &q, &found), width);
+                let mut d = self.own_doc(&format!("about:search?engine=arcane&q={}", url::encode_query(&q)), &pages::results(self.accent, &q, &found), width);
                 d.status = format!("done · {} results", found.len());
                 d
             }
@@ -589,7 +589,7 @@ impl Browser {
             _ => {
                 match arg("engine").as_deref() {
                     Some("ddg") => self.ddg = true,
-                    Some("jiro") => self.ddg = false,
+                    Some("arcane") => self.ddg = false,
                     _ => {}
                 }
                 let html = pages::start(self.accent, self.ddg, self.today, self.blocker.rules(), &self.recent);
@@ -601,7 +601,7 @@ impl Browser {
         }
     }
 
-    /// A jiro file: html files as pages, others as text.
+    /// An arcane file: html files as pages, others as text.
     fn file_doc(&mut self, host: &mut dyn Host, path: &str, width: i32) -> Doc {
         let Some(bytes) = host.read(path) else {
             let path = path.trim_end_matches('/');
@@ -621,18 +621,18 @@ impl Browser {
         if d.title.is_empty() || !path.ends_with("html") {
             d.title = path.rsplit('/').next().unwrap_or(path).to_string();
         }
-        d.status = String::from("done · a jiro file");
+        d.status = String::from("done · an arcane file");
         d
     }
 
-    /// jiro search: lines of the text files under /jiro/home holding every word.
+    /// arcane search: lines of the text files under /arcane/home holding every word.
     fn search_files(&self, host: &mut dyn Host, q: &str) -> Vec<pages::Found> {
         let words: Vec<String> = q.split_whitespace().map(|w| w.to_lowercase()).collect();
         let mut out = Vec::new();
         if words.is_empty() {
             return out;
         }
-        for path in host.list("/jiro/home") {
+        for path in host.list("/arcane/home") {
             if path.starts_with(STATE) || !(path.ends_with(".txt") || path.ends_with(".jl") || path.ends_with(".html") || path.ends_with(".md")) {
                 continue;
             }
@@ -843,7 +843,7 @@ impl Browser {
 
     /// Follows a link of the current page.
     /// True when the page shown came from the web: what it links to or
-    /// sends forms to must be a web page too (https), never one of jiro's
+    /// sends forms to must be a web page too (https), never one of arcane's
     /// files or tabi's own about: pages.
     fn on_web_page(&self) -> bool {
         self.doc().is_some_and(|d| d.url.is_some())
@@ -877,7 +877,7 @@ impl Browser {
             return;
         }
         if target.scheme != "https" {
-            // A web page never opens jiro's files (nor anything not https).
+            // A web page never opens arcane's files (nor anything not https).
             host.log(&format!("tabi: refused {} from a web page", target));
             return;
         }
@@ -1153,7 +1153,7 @@ fn remove_attr(dom: &mut Dom, node: NodeId, name: &str) {
     }
 }
 
-/// The title of an error page for kiro's network error `code`.
+/// The title of an error page for jinxed's network error `code`.
 fn title_of(code: i64) -> &'static str {
     match code {
         -8 | -9 | -10 | -11 => "not a secure connection",

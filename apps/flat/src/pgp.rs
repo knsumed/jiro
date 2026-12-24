@@ -2,7 +2,7 @@
 //! RSA signatures, version 4.
 
 use alloc::vec::Vec;
-use kiro::crypto::{rsa, Hash};
+use jinxed::crypto::{rsa, Hash};
 
 pub struct Key {
     n: Vec<u8>,
@@ -46,7 +46,7 @@ fn packet<'a>(b: &mut &'a [u8]) -> Option<(u8, &'a [u8])> {
 }
 
 /// The RSA keys of a public key block, subkeys too. The block came with
-/// jiro: who signed the subkeys, and when they end, is not looked at.
+/// arcane: who signed the subkeys, and when they end, is not looked at.
 pub fn keys(mut block: &[u8]) -> Vec<Key> {
     let mut keys = Vec::new();
     while let Some((kind, mut b)) = packet(&mut block) {

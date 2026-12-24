@@ -1,9 +1,9 @@
-/* jifox: starts Firefox (from /usr/lib/firefox) the jiro way. MIT.
+/* jifox: starts Firefox (from /usr/lib/firefox) the arcane way. MIT.
  *
- * The profile lives in /tmp/jifox: what you browse is forgotten when jiro
- * stops (jiro empties /tmp at start); downloads go to /jiro/home/downloads
+ * The profile lives in /tmp/jifox: what you browse is forgotten when arcane
+ * stops (arcane empties /tmp at start); downloads go to /arcane/home/downloads
  * (policies.json) and stay. Firefox's own sandbox needs Linux
- * namespaces and seccomp, which jiro has not: kiro keeps programs apart. */
+ * namespaces and seccomp, which arcane has not: jinxed keeps programs apart. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,7 +27,7 @@ static const char *const settings[][2] = {
     {"GTK_A11Y", "none"},
     {"GSETTINGS_BACKEND", "memory"},
     // GTK's images (icons) are decoded by glycin's helper programs, which
-    // it would put in a bubblewrap sandbox: kiro has no namespaces for it.
+    // it would put in a bubblewrap sandbox: jinxed has no namespaces for it.
     {"GLYCIN_DISABLE_SANDBOX", "i-know-the-risks"},
 };
 

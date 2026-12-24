@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests stage 1 of the jiro-lang compiler (programs/jlc.jl) against stage 0
+# Tests stage 1 of the jinx-lang compiler (programs/jlc.jl) against stage 0
 # (jlc/, in Rust), on the host with build/jxrun:
 #  1. every good program compiles to the same bytes with both stages, and
 #     prints its .out file when it has one

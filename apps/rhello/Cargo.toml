@@ -2,7 +2,7 @@
 name = "rhello"
 version = "0.1.0"
 edition = "2021"
-description = "A Rust program for jiro: a window with a gradient that tells its events; also memory and HTTPS checks"
+description = "A Rust program for arcane: a window with a gradient that tells its events; also memory and HTTPS checks"
 license = "MIT"
 
 [dependencies]

@@ -1,4 +1,4 @@
-# Vulkan on jiro: the Vulkan loader, Mesa's lavapipe (Vulkan on the CPU,
+# Vulkan on arcane: the Vulkan loader, Mesa's lavapipe (Vulkan on the CPU,
 # through LLVM) and vkcube, from Alpine Linux (tools/linux-root.py).
 root vulkan-tools
 root mesa-vulkan-swrast

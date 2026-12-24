@@ -1,9 +1,9 @@
-//! jiro-boot for UEFI. Reads \JIRO\KIRO.BIN and \JIRO\DISK.IMG from the
+//! arcane-boot for UEFI. Reads \ARCANE\JINXED.BIN and \ARCANE\DISK.IMG from the
 //! volume it was started from (or any volume that has them, as when Ventoy
 //! starts it), keeps the firmware's screen, shows kumi, the boot menu, on
 //! it (src/kumi.rs), leaves the firmware, and enters
-//! kiro the way the BIOS jiro-boot does: kiro at 1 MiB, the boot info at
-//! 0x5000 (plus the blocks of kiro/src/bootinfo.rs at 0x5800 and 0x5840), the first
+//! jinxed the way the BIOS arcane-boot does: jinxed at 1 MiB, the boot info at
+//! 0x5000 (plus the blocks of jinxed/src/bootinfo.rs at 0x5800 and 0x5840), the first
 //! 1 GiB identity-mapped, the stack top at 0x80000.
 #![no_std]
 #![no_main]
@@ -13,8 +13,8 @@ mod uefi;
 use core::ffi::c_void;
 use core::ptr::{null_mut, write_bytes};
 
-use jiro_boot_efi::kumi::{self, Config, Entry, Key, Menu};
-use jiro_boot_efi::*;
+use arcane_boot_efi::kumi::{self, Config, Entry, Key, Menu};
+use arcane_boot_efi::*;
 use uefi::*;
 
 const MAGIC_EXTRA: u32 = 0x3258_494A; // "JIX2"
@@ -48,7 +48,7 @@ impl Out {
 }
 
 /// COM1, which the firmware has set up (on a PC without one, the writes go
-/// nowhere). Once kumi is on the screen, jiro-boot writes only here: the
+/// nowhere). Once kumi is on the screen, arcane-boot writes only here: the
 /// firmware's console would write over it.
 fn serial_num(mut v: u64) {
     let mut b = [0u8; 20];
@@ -106,7 +106,7 @@ fn wide(s: &str, buf: &mut [u16; 64]) -> *const u16 {
 impl Loader {
     /// Says what went wrong, waits for a key, and gives up.
     fn fail(&self, what: &str) -> Status {
-        self.out.str("jiro-boot: ");
+        self.out.str("arcane-boot: ");
         self.out.str(what);
         self.out.str("\npress a key\n");
         unsafe {
@@ -138,12 +138,12 @@ impl Loader {
         (s == SUCCESS).then_some(file)
     }
 
-    /// The volume with kiro: ours, or else the first that has it.
+    /// The volume with jinxed: ours, or else the first that has it.
     fn volume(&self) -> Option<*mut FileSystem> {
         let image: Option<*mut LoadedImage> = self.protocol(self.image, &LOADED_IMAGE);
         if let Some(li) = image {
             if let Some(fs) = self.protocol::<FileSystem>(unsafe { (*li).device_handle }, &SIMPLE_FILE_SYSTEM) {
-                if let Some(f) = self.open(fs, KIRO_PATH) {
+                if let Some(f) = self.open(fs, JINXED_PATH) {
                     unsafe { ((*f).close)(f) };
                     return Some(fs);
                 }
@@ -157,7 +157,7 @@ impl Loader {
         }
         (0..count).find_map(|i| {
             let fs = self.protocol::<FileSystem>(unsafe { *handles.add(i) }, &SIMPLE_FILE_SYSTEM)?;
-            let f = self.open(fs, KIRO_PATH)?;
+            let f = self.open(fs, JINXED_PATH)?;
             unsafe { ((*f).close)(f) };
             Some(fs)
         })
@@ -200,7 +200,7 @@ impl Loader {
     }
 
     /// Sets the screen mode and gives the framebuffer: (address, width,
-    /// height, pixels a line, kiro's format).
+    /// height, pixels a line, jinxed's format).
     fn screen(&self) -> Option<(u64, u32, u32, u32, u32)> {
         let mut p: *mut c_void = null_mut();
         if unsafe { ((*self.bs).locate_protocol)(&GRAPHICS_OUTPUT, null_mut(), &mut p) } != SUCCESS || p.is_null() {
@@ -215,7 +215,7 @@ impl Loader {
             let mut info: *mut ModeInfo = null_mut();
             if unsafe { ((*gop).query_mode)(gop, i as u32, &mut size, &mut info) } == SUCCESS && !info.is_null() {
                 let info = unsafe { &*info };
-                // UEFI: 0 = red first, 1 = blue first; kiro: 0 = blue first.
+                // UEFI: 0 = red first, 1 = blue first; jinxed: 0 = blue first.
                 let format = match info.pixel_format {
                     0 => 0,
                     1 => 1,
@@ -234,7 +234,7 @@ impl Loader {
         Some(unsafe { ((*mode).frame_buffer_base, info.width, info.height, info.pixels_per_scan_line, format) })
     }
 
-    /// \JIRO\KUMI.TXT, if it is there.
+    /// \ARCANE\KUMI.TXT, if it is there.
     fn config(&self, fs: *mut FileSystem) -> Config {
         let Some(f) = self.open(fs, kumi::CONFIG_PATH) else { return Config::DEFAULT };
         let mut buf = [0u8; 512];
@@ -322,7 +322,7 @@ impl Loader {
         s == SUCCESS && v & 1 != 0
     }
 
-    /// The entries that do not start kiro: the firmware's settings (asked
+    /// The entries that do not start jinxed: the firmware's settings (asked
     /// for through OsIndications), reboot, power off.
     fn leave(&self, e: Entry) -> Status {
         let rt = unsafe { (*self.st).runtime_services };
@@ -354,8 +354,8 @@ impl Loader {
     }
 }
 
-const KIRO_PATH: &str = "\\JIRO\\KIRO.BIN";
-const FILES_PATH: &str = "\\JIRO\\DISK.IMG";
+const JINXED_PATH: &str = "\\ARCANE\\JINXED.BIN";
+const FILES_PATH: &str = "\\ARCANE\\DISK.IMG";
 const MISSING: &str = "a file is missing";
 
 /// Room for the memory map: descriptors of up to 64 bytes.
@@ -364,24 +364,24 @@ const MAP_BYTES: usize = 64 * 512;
 #[no_mangle]
 pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let l = Loader { image, st, bs: unsafe { (*st).boot_services }, out: Out { con: unsafe { (*st).con_out } } };
-    l.out.str("jiro-boot (UEFI)\n");
+    l.out.str("arcane-boot (UEFI)\n");
     unsafe { ((*l.bs).set_watchdog_timer)(0, 0, 0, null_mut()) };
 
-    let Some(fs) = l.volume() else { return l.fail("cannot find \\JIRO\\KIRO.BIN on any volume") };
+    let Some(fs) = l.volume() else { return l.fail("cannot find \\ARCANE\\JINXED.BIN on any volume") };
     let config = l.config(fs);
     let Some(screen) = l.screen() else {
-        return l.fail("no graphics screen kiro can use (GOP, 800x600 or more)");
+        return l.fail("no graphics screen jinxed can use (GOP, 800x600 or more)");
     };
     let chosen = l.menu(&config, screen);
     let Some(option) = chosen.option() else { return l.leave(chosen) };
     let (fb, w, h, stride, format) = screen;
-    let kiro = match l.read(fs, KIRO_PATH, 2, MAP_LIMIT) {
-        Ok(k) if k.1 <= KIRO_MAX => k,
-        Ok(_) => return l.fail("KIRO.BIN is larger than 3 MiB"),
+    let jinxed = match l.read(fs, JINXED_PATH, 2, MAP_LIMIT) {
+        Ok(k) if k.1 <= JINXED_MAX => k,
+        Ok(_) => return l.fail("JINXED.BIN is larger than 3 MiB"),
         Err(e) => return l.fail(e),
     };
-    // No DISK.IMG: an installed jiro, whose files are on the disk itself.
-    let files = match l.read(fs, FILES_PATH, JIRO_MEMORY, MAP_LIMIT) {
+    // No DISK.IMG: an installed arcane, whose files are on the disk itself.
+    let files = match l.read(fs, FILES_PATH, ARCANE_MEMORY, MAP_LIMIT) {
         Ok(f) => f,
         Err(MISSING) => (0, 0),
         Err(e) => return l.fail(e),
@@ -410,7 +410,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         .map_or((0, 0), |li| unsafe { ((*li).image_base as u64, (*li).image_size) });
     let rsp: u64;
     unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp) };
-    let taken = [image_range, (kiro.0, kiro.1), files, (buf as u64, MAP_BYTES as u64), (rsp - 0x10000, 0x20000)];
+    let taken = [image_range, (jinxed.0, jinxed.1), files, (buf as u64, MAP_BYTES as u64), (rsp - 0x10000, 0x20000)];
 
     let mut key = 0usize;
     let mut desc_size = 0usize;
@@ -421,8 +421,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         if unsafe { ((*l.bs).get_memory_map)(&mut size, buf, &mut key, &mut desc_size, &mut version) } != SUCCESS {
             return l.fail("cannot read the memory map");
         }
-        if tries == 0 && !kiro_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
-            return l.fail("the memory kiro needs (below 524 KiB, and 1 to 5 MiB) is in use by the firmware");
+        if tries == 0 && !jinxed_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
+            return l.fail("the memory jinxed needs (below 524 KiB, and 1 to 5 MiB) is in use by the firmware");
         }
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
             break size;
@@ -433,17 +433,17 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         }
     };
 
-    // From here on, no firmware service; the memory is kiro's.
+    // From here on, no firmware service; the memory is jinxed's.
     unsafe { core::arch::asm!("cli") };
     let mut list = [EMPTY; 512];
     let map = descriptors(buf, map_len, desc_size, &mut list);
-    if !kiro_memory_free(&map, &taken) {
-        serial("jiro-boot: kiro's memory taken after leaving the firmware\n");
+    if !jinxed_memory_free(&map, &taken) {
+        serial("arcane-boot: jinxed's memory taken after leaving the firmware\n");
         loop {
             unsafe { core::arch::asm!("hlt") };
         }
     }
-    unsafe { enter(&map, kiro, files, (fb, w, h, stride, format), rsdp, option) }
+    unsafe { enter(&map, jinxed, files, (fb, w, h, stride, format), rsdp, option) }
 }
 
 const EMPTY: Descriptor = Descriptor { kind: 0, start: 0, pages: 0 };
@@ -463,11 +463,11 @@ fn descriptors<'a>(buf: *mut u8, size: usize, desc_size: usize, out: &'a mut [De
     &out[..n]
 }
 
-/// Writes what kiro reads, copies kiro, and jumps to it.
-unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u64, u32, u32, u32, u32), rsdp: u64, option: u32) -> ! {
+/// Writes what jinxed reads, copies jinxed, and jumps to it.
+unsafe fn enter(map: &[Descriptor], jinxed: (u64, u64), files: (u64, u64), fb: (u64, u32, u32, u32, u32), rsdp: u64, option: u32) -> ! {
     // The boot info.
     let mut regions = [Region::default(); MAX_REGIONS];
-    let n = jiro_boot_efi::regions(map, &mut regions);
+    let n = arcane_boot_efi::regions(map, &mut regions);
     let info = BOOT_INFO as *mut u8;
     write_bytes(info, 0, kumi::OFFSET as usize + 8);
     (info as *mut u32).write(BOOT_MAGIC);
@@ -493,10 +493,10 @@ unsafe fn enter(map: &[Descriptor], kiro: (u64, u64), files: (u64, u64), fb: (u6
     page_tables(&mut tables);
     core::ptr::copy_nonoverlapping(tables.as_ptr(), TABLES as *mut u64, tables.len());
     core::ptr::copy_nonoverlapping(GDT_ENTRIES.as_ptr(), GDT as *mut u64, GDT_ENTRIES.len());
-    // kiro.
-    write_bytes(KIRO as *mut u8, 0, (KIRO_END - KIRO) as usize);
-    core::ptr::copy_nonoverlapping(kiro.0 as *const u8, KIRO as *mut u8, kiro.1 as usize);
-    // The trampoline, in low memory: kiro's tables map only the first GiB.
+    // jinxed.
+    write_bytes(JINXED as *mut u8, 0, (JINXED_END - JINXED) as usize);
+    core::ptr::copy_nonoverlapping(jinxed.0 as *const u8, JINXED as *mut u8, jinxed.1 as usize);
+    // The trampoline, in low memory: jinxed's tables map only the first GiB.
     let start = core::ptr::addr_of!(trampoline_start) as *const u8;
     let end = core::ptr::addr_of!(trampoline_end) as *const u8;
     core::ptr::copy_nonoverlapping(start, TRAMPOLINE as *mut u8, end as usize - start as usize);
@@ -518,7 +518,7 @@ extern "C" {
     static trampoline_end: u8;
 }
 
-// Runs at TRAMPOLINE with kiro's GDT, rdi = kiro's page tables. Leaves the
+// Runs at TRAMPOLINE with jinxed's GDT, rdi = jinxed's page tables. Leaves the
 // CPU as the BIOS stage 2 does: no write protection in ring 0, and no
 // SMEP/SMAP, which some firmware turns on.
 core::arch::global_asm!(
@@ -541,17 +541,17 @@ core::arch::global_asm!(
     "mov rsp, {stack}",
     "mov rdi, {info}",
     "xor ebp, ebp",
-    "mov rax, {kiro}",
+    "mov rax, {jinxed}",
     "jmp rax",
     "trampoline_end:",
     stack = const STACK_TOP,
     info = const BOOT_INFO,
-    kiro = const KIRO,
+    jinxed = const JINXED,
 );
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
-    serial("jiro-boot: panic\n");
+    serial("arcane-boot: panic\n");
     loop {
         unsafe { core::arch::asm!("hlt") };
     }

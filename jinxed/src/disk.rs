@@ -1,0 +1,515 @@
+//! The arcane file system at boot: jfs on the image arcane-boot loaded into
+//! memory (from a USB stick or a CD), or on the disk (NVMe, SATA or IDE), or, when there is
+//! no usable disk, on an empty RAM disk. In memory, files are lost at power
+//! off.
+
+use core::ptr::addr_of_mut;
+
+use jfs::{Disk, Error, Table, Volume, SECTOR};
+use jinxed::memory::frames::FrameAllocator;
+use jinxed::memory::{inside, MemRegion, IMAGE, PAGE};
+
+use crate::block::Blk;
+use jinxed::sectors::{slots_for, Cache, Set, MIN_SLOTS};
+
+const RAM_FRAMES: usize = 128;
+const SECTORS_PER_FRAME: u32 = (PAGE as usize / SECTOR) as u32;
+
+/// Sectors kept in frames (identity-mapped, so used through their address).
+pub struct RamDisk {
+    frames: [u64; RAM_FRAMES],
+}
+
+impl RamDisk {
+    pub fn new(frames: &mut FrameAllocator) -> Option<RamDisk> {
+        let mut d = RamDisk { frames: [0; RAM_FRAMES] };
+        for f in d.frames.iter_mut() {
+            *f = frames.alloc()?;
+            unsafe { core::ptr::write_bytes(*f as *mut u8, 0, PAGE as usize) };
+        }
+        Some(d)
+    }
+
+    fn sectors(&self) -> u32 {
+        RAM_FRAMES as u32 * SECTORS_PER_FRAME
+    }
+
+    fn at(&self, lba: u32) -> Result<*mut u8, Error> {
+        let frame = self.frames.get((lba / SECTORS_PER_FRAME) as usize).ok_or(Error::Io)?;
+        Ok((frame + (lba % SECTORS_PER_FRAME) as u64 * SECTOR as u64) as *mut u8)
+    }
+}
+
+/// The jfs image arcane-boot loaded: `sectors` sectors at `base`
+/// (identity-mapped, outside the frames jinxed hands out).
+pub struct Image {
+    base: u64,
+    sectors: u32,
+}
+
+impl Image {
+    /// Where the `bytes` from sector `lba` on are, if inside.
+    fn at(&self, lba: u32, bytes: usize) -> Result<*mut u8, Error> {
+        let lba = in_part(0, self.sectors, lba, bytes)?;
+        Ok((self.base + lba as u64 * SECTOR as u64) as *mut u8)
+    }
+}
+
+pub enum Drive {
+    Whole(Blk),
+    /// Part of the disk: `sectors` sectors from `start` (the jfs
+    /// partition of an installed arcane).
+    Part { blk: Blk, start: u32, sectors: u32 },
+    Ram(RamDisk),
+    Image(Image),
+}
+
+impl Drive {
+    pub fn in_memory(&self) -> bool {
+        matches!(self, Drive::Ram(_) | Drive::Image(_))
+    }
+}
+
+/// The disk sector of partition sector `lba`, if the `bytes` from there on
+/// are all inside.
+fn in_part(start: u32, sectors: u32, lba: u32, bytes: usize) -> Result<u32, Error> {
+    if lba as u64 + (bytes / SECTOR) as u64 > sectors as u64 {
+        return Err(Error::Io);
+    }
+    start.checked_add(lba).ok_or(Error::Io)
+}
+
+impl Disk for Drive {
+    fn sectors(&self) -> u32 {
+        match self {
+            Drive::Whole(d) => d.sectors(),
+            Drive::Part { sectors, .. } => *sectors,
+            Drive::Ram(r) => r.sectors(),
+            Drive::Image(i) => i.sectors,
+        }
+    }
+
+    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        self.read_many(lba, buf)
+    }
+
+    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        self.write_many(lba, buf)
+    }
+
+    fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+        match self {
+            Drive::Whole(d) => cached_read(d, lba, buf),
+            Drive::Part { blk, start, sectors } => cached_read(blk, in_part(*start, *sectors, lba, buf.len())?, buf),
+            Drive::Ram(r) => {
+                for (k, s) in buf.chunks_exact_mut(SECTOR).enumerate() {
+                    let p = r.at(lba + k as u32)?;
+                    unsafe { core::ptr::copy_nonoverlapping(p, s.as_mut_ptr(), SECTOR) };
+                }
+                Ok(())
+            }
+            Drive::Image(i) => {
+                let p = i.at(lba, buf.len())?;
+                unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), buf.len()) };
+                Ok(())
+            }
+        }
+    }
+
+    fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
+        match self {
+            Drive::Whole(d) => cached_write(d, lba, buf),
+            Drive::Part { blk, start, sectors } => cached_write(blk, in_part(*start, *sectors, lba, buf.len())?, buf),
+            Drive::Ram(r) => {
+                for (k, s) in buf.chunks_exact(SECTOR).enumerate() {
+                    let p = r.at(lba + k as u32)?;
+                    unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), p, SECTOR) };
+                }
+                Ok(())
+            }
+            Drive::Image(i) => {
+                let p = i.at(lba, buf.len())?;
+                unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, buf.len()) };
+                Ok(())
+            }
+        }
+    }
+
+    fn flush(&mut self) -> Result<(), Error> {
+        match self {
+            Drive::Whole(d) | Drive::Part { blk: d, .. } => d.flush().map_err(|_| Error::Io),
+            Drive::Ram(_) | Drive::Image(_) => Ok(()),
+        }
+    }
+}
+
+/// The disk's sectors read lately (jinxed uses one disk): reading a sector
+/// from it costs much more than a copy, and programs read their files
+/// a page at a time, each read walking the path from the root again.
+static mut CACHE: Cache = Cache::none();
+
+/// Takes the frames for the cache, as many as fit the PC's memory; fewer
+/// when there are not enough in a row (or no cache).
+fn make_cache(frames: &mut FrameAllocator) {
+    let mut slots = slots_for((frames.total_count() + frames.high_counts().1) * PAGE);
+    while slots >= MIN_SLOTS {
+        let sets = slots / 2;
+        let bytes = sets * 2 * SECTOR;
+        let len = bytes + sets * size_of::<Set>();
+        if let Some(at) = frames.alloc_contiguous((len as u64).div_ceil(PAGE)) {
+            // SAFETY: fresh, identity-mapped, page-aligned frames, used only
+            // here; a `Set` of zeros is empty. At boot, before any task.
+            unsafe {
+                let tags = (at as usize + bytes) as *mut Set;
+                core::ptr::write_bytes(tags, 0, sets);
+                *addr_of_mut!(CACHE) = Cache::new(
+                    core::slice::from_raw_parts_mut(tags, sets),
+                    core::slice::from_raw_parts_mut(at as *mut u8, bytes),
+                );
+            }
+            return;
+        }
+        slots /= 2;
+    }
+}
+
+/// The cache, for one disk call.
+fn cache() -> &'static mut Cache<'static> {
+    // SAFETY: jinxed runs one task at a time and never switches in the middle
+    // of a disk call.
+    unsafe { &mut *addr_of_mut!(CACHE) }
+}
+
+fn cached_read(disk: &Blk, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+    cache().read(lba, buf, |lba, buf| disk.read(lba, buf).map_err(|_| Error::Io))
+}
+
+fn cached_write(disk: &Blk, lba: u32, buf: &[u8]) -> Result<(), Error> {
+    cache().write(lba, buf, |lba, buf| disk.write(lba, buf).map_err(|_| Error::Io))
+}
+
+pub type Files = Volume<'static, Drive>;
+
+/// What programs may do with files: the jfs volume, through its paths.
+impl crate::process::Files for Files {
+    fn size(&mut self, path: &str) -> Option<u32> {
+        match self.info(path) {
+            Ok(i) if i.kind == jfs::Kind::File => Some(i.size),
+            _ => None,
+        }
+    }
+
+    fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
+        Volume::read(self, path, offset, buf).ok()
+    }
+
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        Volume::write(self, path, data).is_ok()
+    }
+
+    fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool {
+        Volume::list(self, folder, |name, kind| f(name, kind == jfs::Kind::Folder)).is_ok()
+    }
+
+    fn info(&mut self, path: &str) -> Result<jfs::Info, jfs::Error> {
+        Volume::info(self, path)
+    }
+
+    fn put(&mut self, path: &str, offset: u32, data: &[u8]) -> Result<(), jfs::Error> {
+        Volume::put(self, path, offset, data)
+    }
+
+    fn append(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        Volume::append(self, path, data)
+    }
+
+    fn sync(&mut self) -> Result<(), jfs::Error> {
+        Volume::sync(self)
+    }
+
+    fn create(&mut self, path: &str, data: &[u8]) -> Result<(), jfs::Error> {
+        Volume::write(self, path, data)
+    }
+
+    fn make_folder(&mut self, path: &str) -> Result<(), jfs::Error> {
+        Volume::make_folder(self, path)
+    }
+
+    fn delete(&mut self, path: &str) -> Result<(), jfs::Error> {
+        Volume::delete(self, path)
+    }
+
+    fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
+        Volume::rename(self, from, to)
+    }
+
+    fn replace(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
+        Volume::replace(self, from, to)
+    }
+
+    fn make_link(&mut self, path: &str, target: &[u8]) -> Result<(), jfs::Error> {
+        Volume::make_link(self, path, target)
+    }
+}
+
+/// The longest that what was added to a file, or written inside it, waits
+/// before it is on the disk for sure.
+const SYNC_MS: u64 = 1000;
+/// How long a disk that refused is left alone: it may take seconds to fail.
+const SYNC_AGAIN_MS: u64 = 30_000;
+/// When jsh's task must do it.
+static mut SYNC_AT: Option<u64> = None;
+
+/// Has jsh sync the files soon, if there is something to sync. For a
+/// change made by another task: jsh looks by itself (`next_due`).
+pub fn changed() {
+    // SAFETY: jinxed runs one thing at a time.
+    let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
+    if at.is_none() && files().unsynced() {
+        *at = Some(crate::sched::now_ms() + SYNC_MS);
+        crate::sched::wake_jsh();
+    }
+}
+
+/// Syncs the files when it is time. Called by jsh's task.
+pub fn poll() {
+    // SAFETY: as in `changed`.
+    let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
+    if at.is_some_and(|t| t <= crate::sched::now_ms()) {
+        *at = files().sync().err().map(|_| crate::sched::now_ms() + SYNC_AGAIN_MS);
+    }
+}
+
+/// When jsh must wake to sync the files, or for `other` if that is sooner.
+pub fn next_due(other: Option<u64>) -> Option<u64> {
+    changed();
+    // SAFETY: as in `changed`.
+    let at = unsafe { SYNC_AT };
+    at.into_iter().chain(other).min()
+}
+
+/// Where the files' table lives, and its table sectors: frames taken at
+/// mount, for the disk's size, not jinxed's image (which must end below 5 MiB).
+static mut TABLE: Option<(u64, u32)> = None;
+static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
+
+/// The memory of a table of `sectors`, or None if there is not enough.
+fn table(frames: &mut FrameAllocator, sectors: u32) -> Option<&'static mut Table> {
+    // SAFETY: only `mount` calls this, at boot.
+    let taken = unsafe { &mut *addr_of_mut!(TABLE) };
+    // A failed mount gave the last one up.
+    if let Some((at, n)) = taken.take() {
+        frames.free_contiguous(at, pages(n));
+    }
+    let t = new_table(frames, sectors)?;
+    *taken = Some((core::ptr::from_mut(t) as u64, sectors));
+    Some(t)
+}
+
+fn pages(table: u32) -> u64 {
+    (Table::bytes(table) as u64).div_ceil(PAGE)
+}
+
+fn new_table(frames: &mut FrameAllocator, sectors: u32) -> Option<&'static mut Table> {
+    let at = frames.alloc_contiguous(pages(sectors))? as *mut u8;
+    // SAFETY: fresh, identity-mapped, page-aligned frames, used only here.
+    unsafe {
+        core::ptr::write_bytes(at, 0, (pages(sectors) * PAGE) as usize);
+        Some(Table::init(at, sectors))
+    }
+}
+
+/// Why the files are in memory, when they are.
+pub enum Mounted {
+    Disk,
+    /// The jfs partition of an installed arcane.
+    Partition,
+    /// The image from arcane-boot.
+    Image,
+    /// An image was given but cannot be used (not jfs, or not where jinxed
+    /// can keep it).
+    BadImage,
+    NoDisk,
+    NotJfs,
+    BadTable,
+    Unreadable,
+    /// No memory for its table.
+    NoMemory,
+}
+
+/// The files of arcane, for jsh and for programs' syscalls. `mount` must have
+/// run. Borrows are short: jinxed never switches tasks in the middle of one.
+pub fn files() -> &'static mut Files {
+    // SAFETY: written by `mount` at boot, before any task exists.
+    unsafe { (*addr_of_mut!(VOLUME)).assume_init_mut() }
+}
+
+/// Mounts the image `files` (address, length) from arcane-boot, or else
+/// the first of `disks` with jfs, or makes a RAM disk with the standard
+/// folders; and the disk mounted. The image must
+/// end below `limit` (where jinxed's map ends) and lie inside one region the
+/// map marks as the boot image.
+pub fn mount(
+    frames: &mut FrameAllocator,
+    files: Option<(u64, u64)>,
+    disks: &[Option<Blk>],
+    map: &[MemRegion],
+    limit: u64,
+) -> (&'static mut Files, Mounted, Option<Blk>) {
+    if let Some((base, len)) = files {
+        let fits = base != 0
+            && base % SECTOR as u64 == 0
+            && base.checked_add(len).is_some_and(|end| end <= limit)
+            && inside(map, IMAGE, base, len);
+        let sectors = (len / SECTOR as u64).min(u32::MAX as u64) as u32;
+        let (volume, how) = match fits {
+            true => match mount_drive(Drive::Image(Image { base, sectors }), frames) {
+                Ok(v) => (v, Mounted::Image),
+                Err(_) => (ram(frames), Mounted::BadImage),
+            },
+            false => (ram(frames), Mounted::BadImage),
+        };
+        // SAFETY: called once, at boot; VOLUME is never read before this.
+        let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
+        return (slot.write(volume), how, None);
+    }
+    // The first disk with jfs, on the whole disk or in its partition;
+    // with none, why the first one could not be used. A USB disk is not
+    // used in place of a disk inside the PC whose jfs is damaged or cannot
+    // be read: a stick someone plugged in does not become arcane's files
+    // because arcane's own disk failed.
+    let mut first = None;
+    let mut found = None;
+    let mut damaged = false;
+    for &blk in disks.iter().flatten() {
+        if damaged && blk.removable() {
+            break;
+        }
+        match try_mount(blk, frames) {
+            Ok((v, how)) => {
+                if let Blk::Usb(d) = &blk {
+                    d.keep();
+                }
+                found = Some((v, how, blk));
+                break;
+            }
+            Err(how) => {
+                damaged |= matches!(how, Mounted::Unreadable | Mounted::BadTable | Mounted::NoMemory);
+                first.get_or_insert(how);
+            }
+        }
+    }
+    let (volume, how, on) = match found {
+        Some((v, how, blk)) => (v, how, Some(blk)),
+        None => (ram(frames), first.unwrap_or(Mounted::NoDisk), None),
+    };
+    // The cache only for a disk in use (it may stay empty if memory is short).
+    if matches!(how, Mounted::Disk | Mounted::Partition) {
+        make_cache(frames);
+    }
+    // SAFETY: called once, at boot; VOLUME is never read before this.
+    let slot = unsafe { &mut *addr_of_mut!(VOLUME) };
+    (slot.write(volume), how, on)
+}
+
+/// jfs on `blk`, on the whole disk or in its jfs partition; or why not.
+fn try_mount(blk: Blk, frames: &mut FrameAllocator) -> Result<(Files, Mounted), Mounted> {
+    match mount_drive(Drive::Whole(blk), frames) {
+        Ok(v) => Ok((v, Mounted::Disk)),
+        Err(Mounted::NotJfs) => {
+            let part = partition(blk).ok_or(Mounted::NotJfs)?;
+            Ok((mount_drive(part, frames)?, Mounted::Partition))
+        }
+        Err(how) => Err(how),
+    }
+}
+
+fn mount_drive(mut drive: Drive, frames: &mut FrameAllocator) -> Result<Files, Mounted> {
+    let why = |e| match e {
+        Error::NotJfs => Mounted::NotJfs,
+        Error::Io => Mounted::Unreadable,
+        _ => Mounted::BadTable,
+    };
+    let sectors = jfs::table_sectors(&mut drive).map_err(why)?;
+    Volume::mount(drive, table(frames, sectors).ok_or(Mounted::NoMemory)?).map_err(why)
+}
+
+/// The jfs partition the disk's table names, if it has one.
+fn partition(blk: Blk) -> Option<Drive> {
+    let mut sector0 = [0u8; SECTOR];
+    blk.read(0, &mut sector0).ok()?;
+    let (start, sectors) = jinxed::mbr::find_jfs(&sector0, blk.sectors())?;
+    Some(Drive::Part { blk, start, sectors })
+}
+
+/// Whether `blk` has an arcane as the installer puts it: its two partitions
+/// (an update writes both), and a jfs in the second.
+pub fn has_arcane(blk: Blk) -> bool {
+    let mut s = [0u8; SECTOR];
+    let Some(Drive::Part { start, .. }) = partition(blk) else { return false };
+    let first = 446..462;
+    let ours = blk.read(0, &mut s).is_ok() && s[first.clone()] == jinxed::mbr::table(blk.sectors())[first];
+    ours && start == jinxed::mbr::JFS_START && blk.read(start, &mut s).is_ok() && s.starts_with(b"jfs ")
+}
+
+static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The table of the jfs the installer makes or updates on `sectors`
+/// sectors, in memory taken for it. Once per boot: None after
+/// that, or when there is no memory for it (and then it can be tried again).
+pub fn target_table(sectors: u32) -> Option<&'static mut Table> {
+    use core::sync::atomic::Ordering::Relaxed;
+    // Only jsh's task installs, so load then store races with no one.
+    if TARGET_TAKEN.load(Relaxed) {
+        return None;
+    }
+    // With little memory, a smaller table (for fewer files), down to what
+    // every disk had before.
+    let mut n = jfs::default_table(sectors);
+    let t = loop {
+        match new_table(crate::process::frames(), n) {
+            None if n > 4096 => n = (n / 2).max(4096),
+            t => break t?,
+        }
+    };
+    TARGET_TAKEN.store(true, Relaxed);
+    Some(t)
+}
+
+fn ram(frames: &mut FrameAllocator) -> Files {
+    let disk = RamDisk::new(frames).expect("no memory for the RAM disk");
+    let table = table(frames, jfs::default_table(disk.sectors())).expect("no memory for the files' table");
+    let mut v = Volume::format(Drive::Ram(disk), table).expect("cannot format the RAM disk");
+    for f in ["/arcane/home", "/arcane/system", "/arcane/system/programs"] {
+        v.make_folder(f).expect("cannot make the RAM disk folders");
+    }
+    v
+}
+
+/// kumi's "check the disk": every file read back from the disk, the
+/// unreadable ones named; reported to `out`.
+pub fn check(out: &mut impl core::fmt::Write) {
+    let mut bad = 0;
+    let scan = files().scan(|path| {
+        if bad < 10 {
+            let _ = writeln!(out, "check: cannot read {}", path);
+        }
+        bad += 1;
+    });
+    let _ = match scan {
+        Ok(s) if s.unreadable == 0 => {
+            writeln!(out, "check: {} files, {} folders, {} KiB read: all readable", s.files, s.folders, s.sectors / 2)
+        }
+        Ok(s) => writeln!(out, "check: {} files, {} folders: {} cannot be read", s.files, s.folders, s.unreadable),
+        Err(Error::Io) => writeln!(out, "check: the file table cannot be read"),
+        Err(_) => writeln!(out, "check: the file table is damaged"),
+    };
+}
+
+/// The USB disk arcane's files are on, if they are on one.
+pub fn usb_disk() -> Option<crate::xhci::UsbDisk> {
+    match files().disk() {
+        Drive::Whole(Blk::Usb(d)) | Drive::Part { blk: Blk::Usb(d), .. } => Some(*d),
+        _ => None,
+    }
+}
