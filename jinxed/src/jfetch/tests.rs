@@ -127,7 +127,7 @@ fn with_a_name() {
     let out = text(&facts());
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(&lines[1][INFO_COL..], "pao@arcane");
-    assert_eq!(&lines[2][INFO_COL..], "--------");
+    assert_eq!(&lines[2][INFO_COL..], "----------");
 }
 
 #[test]
@@ -137,7 +137,7 @@ fn without_a_name() {
     let out = text(&f);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(&lines[1][INFO_COL..], "arcane");
-    assert_eq!(&lines[2][INFO_COL..], "----");
+    assert_eq!(&lines[2][INFO_COL..], "------");
     assert!(!lines[1].contains('@'));
 }
 
