@@ -52,6 +52,8 @@ trait Controller {
     fn ack(&mut self, n: u32);
     /// Resets root port `n`, which has something on it.
     fn reset(&mut self, n: u32) -> Reset;
+    /// Root port `n` is off: what is on it hears nothing until a reset.
+    fn disable(&mut self, n: u32);
     /// The most bytes of one transfer on `p`: whole pages.
     fn most(&self, _: &Pipe) -> u32 {
         pipe::MAX
@@ -73,8 +75,9 @@ trait Controller {
 /// Who an interrupt endpoint's reports are for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum For {
-    /// Its number in `input`, and on the device; its endpoint 0.
-    Input(u8, u8, Pipe),
+    /// Its number in `input`, and on the device; its endpoint 0, for its
+    /// lights: none once it did not take them.
+    Input(u8, u8, Option<Pipe>),
     Hub,
 }
 
@@ -212,6 +215,7 @@ impl Old {
             sched::wake_key();
         }
         self.polls = polls;
+        self.state.spent = self.state.spent.saturating_add(polls);
         // SAFETY: as in `disk_places`.
         unsafe { POLLS = POLLS.wrapping_add(polls as u64) };
         let end = end.unwrap_or(End::Broken);
@@ -281,7 +285,8 @@ impl Old {
     fn inputs(&mut self, mut ep0: Pipe, slot: u32, buf: u64, all: &[Option<hid::Interface>; MAX_INTERFACES], found: &mut Found) -> Option<()> {
         // Its page is read to the last byte before the first report.
         const PART: u64 = PAGE / MAX_INTERFACES as u64;
-        let who = input::who(buf, &mut |packet, data| self.control(&mut ep0, slot, packet, data));
+        self.state.spent = 0;
+        let who = input::who(buf, &mut |packet, data| self.ask(&mut ep0, slot, packet, data));
         let mut what: Option<What> = None;
         for (k, i) in all.iter().flatten().enumerate() {
             let (endpoint, mps, _) = i.endpoint;
@@ -289,11 +294,11 @@ impl Old {
                 continue;
             }
             let Some(free) = self.ears.iter().position(|e| e.is_none()) else { break };
-            let Some((n, w)) = input::describe(i, who, buf, &mut |packet, data| self.control(&mut ep0, slot, packet, data)) else { continue };
+            let Some((n, w)) = input::describe(i, who, buf, &mut |packet, data| self.ask(&mut ep0, slot, packet, data)) else { continue };
             let so_far = what.unwrap_or_default();
             what = Some(What { keys: so_far.keys || w.keys, pointer: so_far.pointer || w.pointer, pad: so_far.pad || w.pad });
             self.ears[free] = Some(Ear {
-                whose: For::Input(n, i.number, ep0),
+                whose: For::Input(n, i.number, Some(ep0)),
                 slot,
                 pipe: Pipe { endpoint, into: true, mps, ..ep0 },
                 buf: buf + k as u64 * PART,
@@ -304,6 +309,7 @@ impl Old {
                 dead: false,
             });
         }
+        found.slow |= self.state.tired();
         found.input(what?);
         Some(())
     }
@@ -385,16 +391,22 @@ impl Old {
         }
     }
 
-    /// Tells each keyboard which of its lights are on, if that changed.
+    /// Tells each keyboard which of its lights are on, if that changed. One
+    /// that does not take it is not told again.
     fn show_lights(&mut self) {
         for i in 0..EARS {
-            let Some(Ear { whose: For::Input(n, number, mut ep0), slot, .. }) = self.ears[i].filter(|e| !e.dead) else { continue };
+            let Some(Ear { whose: For::Input(n, number, Some(mut ep0)), slot, .. }) = self.ears[i].filter(|e| !e.dead) else { continue };
             let Some((id, bytes, len)) = input::lights(n) else { continue };
             let buf = self.page + LIGHTS_AT;
             unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), buf as *mut u8, len) };
             self.state.hot = true;
-            self.control(&mut ep0, slot, setup(0x21, 9, 2 << 8 | id as u16, number as u16, len as u16), Some((buf, len as u16)));
+            let ok = self.control(&mut ep0, slot, setup(0x21, 9, 2 << 8 | id as u16, number as u16, len as u16), Some((buf, len as u16)));
             self.state.hot = false;
+            for e in self.ears.iter_mut().flatten().filter(|e| !ok && e.slot == slot) {
+                if let For::Input(_, _, ep0) = &mut e.whose {
+                    *ep0 = None;
+                }
+            }
         }
     }
 }
@@ -453,6 +465,10 @@ impl Bus for Old {
 
     fn reset_root(&mut self, n: u32) -> Reset {
         if self.gone(n) { Reset::Nothing } else { self.c.reset(n) }
+    }
+
+    fn refuse_root(&mut self, n: u32) {
+        self.c.disable(n);
     }
 
     fn control(&mut self, ep0: &mut Pipe, _: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
@@ -562,8 +578,7 @@ impl Bulk for Open<'_> {
         let (pipe, toggle) = &mut w.bulk[into as usize];
         let most = b.c.most(pipe);
         let (mut moved, mut polls) = (0, 0);
-        for part in bufs.chunks((most as u64 / PAGE) as usize) {
-            let len = (len - moved).min(part.len() as u32 * PAGE as u32);
+        for (part, len) in pipe::parts(bufs, len, most) {
             let end = b.transfer(&Transfer { pipe: *pipe, setup: None, bufs: part, len, toggle: *toggle }, ms, Some(w.root));
             polls += b.polls;
             b.polls = polls;

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """USB input devices QEMU has none of, for tools/test-boot.sh: gamepads, a
 keyboard that sends one bit a key, media keys, a mouse with five buttons and
-two wheels, a touch screen. Each is behind a socket that QEMU's `usb-redir`
+two wheels, a touch screen, and two keyboards that do not answer. Each is behind a socket that QEMU's `usb-redir`
 connects to (the usbredir protocol, 0.7, with the extensions it
 wants on xHCI: packet sizes, ids of 64 bits, long transfers).
 
   devices.py FOLDER NAME...   listens on FOLDER/NAME.sock for each device;
       a line "NAME=HEX" added to FOLDER/say makes it send that report (from
-      its second interface with "NAME:2=HEX"), "NAME=gone" unplugs it. What
-      is written to it (a keyboard's lights) goes to FOLDER/NAME.log.
+      its second interface with "NAME:2=HEX"), "NAME=gone" unplugs it and
+      "NAME=back" plugs it in again. What is written to it (a keyboard's
+      lights), and the requests it does not answer, go to FOLDER/NAME.log.
   devices.py type TEXT        prints the reports of "keys" that type TEXT and
       Enter, as words for test-boot.sh's send.
 """
@@ -40,6 +41,10 @@ FACES = {
     "keys": (0x1209, 0x0001, "Keyboard", [(3, 1, 1, NKRO, 32), (3, 0, 0, MEDIA, 8)]),
     "mouse": (0x1209, 0x0002, "Mouse", [(3, 1, 2, MOUSE, 8)]),
     "touch": (0x1209, 0x0003, "Screen", [(3, 0, 0, TOUCH, 64)]),
+    # One that does not answer when told its lights; one that says nothing
+    # at all once configured.
+    "deaf": (0x1209, 0x0004, "Deaf", [(3, 1, 1, NKRO, 32)]),
+    "mute": (0x1209, 0x0005, "Mute", [(3, 1, 1, NKRO, 32)] * 4),
 }
 
 class Device(threading.Thread):
@@ -52,7 +57,7 @@ class Device(threading.Thread):
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(path)
         self.server.listen(1)
-        self.sock, self.lock = None, threading.Lock()
+        self.sock, self.lock, self.configured = None, threading.Lock(), False
 
     def put(self, kind, body, id=0):
         with self.lock:
@@ -77,6 +82,9 @@ class Device(threading.Thread):
     def control(self, id, body):
         ep, req, typ, _, value, index, length = struct.unpack("<BBBBHHH", body[:10])
         data, answer, status = body[10:], b"", 0
+        if self.name == "mute" and self.configured or self.name == "deaf" and (typ, req) == (0x21, 9):
+            self.log.write(f"no answer to {typ:02x} {req:02x}\n")
+            return
         if typ & 0x80 and req == 6:
             if typ == 0x81: answer = self.faces[index][3] if value >> 8 == 0x22 and index < len(self.faces) else None
             else: answer = self.descriptor(value >> 8, value & 0xFF)
@@ -88,26 +96,32 @@ class Device(threading.Thread):
         done = len(answer) if typ & 0x80 else len(data)
         self.put(100, struct.pack("<BBBBHHH", ep, req, typ, status, value, index, done) + answer, id)
 
+    def plug(self):
+        self.configured = False
+        n = len(self.faces)
+        pad = lambda b, fill=0: bytes(b) + bytes([fill]) * (32 - len(b))
+        self.put(4, struct.pack("<I", n) + pad(range(n)) + b"".join(pad([f[k] for f in self.faces]) for k in range(3)))
+        types, every, face, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
+        types[0] = types[16] = 0
+        for i in range(n): types[17 + i], every[17 + i], face[17 + i], mps[17 + i] = 3, 4, i, self.faces[i][4]
+        self.put(5, bytes(types + every + face) + struct.pack("<32H", *mps))
+        self.put(1, struct.pack("<BBBBHH", 1, 0, 0, 0, self.vendor, self.product))
+
     def run(self):
         while True:
             sock, _ = self.server.accept()
             self.sock = sock
             self.put(0, b"arcane tests".ljust(64, b"\0") + struct.pack("<I", 0x70))
-            n = len(self.faces)
-            pad = lambda b, fill=0: bytes(b) + bytes([fill]) * (32 - len(b))
-            self.put(4, struct.pack("<I", n) + pad(range(n)) + b"".join(pad([f[k] for f in self.faces]) for k in range(3)))
-            types, every, face, mps = [255] * 32, [0] * 32, [0] * 32, [0] * 32
-            types[0] = types[16] = 0
-            for i in range(n): types[17 + i], every[17 + i], face[17 + i], mps[17 + i] = 3, 4, i, self.faces[i][4]
-            self.put(5, bytes(types + every + face) + struct.pack("<32H", *mps))
-            self.put(1, struct.pack("<BBBBHH", 1, 0, 0, 0, self.vendor, self.product))
+            self.plug()
             try:
                 # Its greeting still has the short ids.
                 self.read(struct.unpack("<III", self.read(12))[1])
                 while True:
                     kind, length, id = struct.unpack("<IIQ", self.read(16))
                     body = self.read(length)
-                    if kind == 6: self.put(8, bytes([0, body[0]]), id)
+                    if kind == 6:
+                        self.configured = True
+                        self.put(8, bytes([0, body[0]]), id)
                     elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
                     elif kind in (15, 16): self.put(17, bytes([0, body[0]]), id)
                     elif kind == 100: self.control(id, body)
@@ -127,6 +141,7 @@ class Device(threading.Thread):
 
     def say(self, face, what):
         if what == "gone": self.put(2, b"")
+        elif what == "back": self.plug()
         else:
             data = h(what)
             self.put(103, struct.pack("<BBH", 0x81 + face, 0, len(data)) + data)

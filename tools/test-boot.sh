@@ -2245,6 +2245,42 @@ usb_redir() { echo "-chardev socket,id=c-$1,path=build/usbdev/$1.sock ${2:+-devi
 # The socket tests/usb/qmp.py talks to.
 qmp() { echo "-qmp unix:build/qmp.sock,server=on,wait=off"; }
 
+# usb-refused: devices arcane has no use for, before a keyboard, on each of
+# the older controllers and on a hub: they must not answer in its place.
+# Then a keyboard that does not take its lights is told of them once; one
+# that says nothing costs little, and less and less often; and the PS/2
+# keyboard's lights are set at the start, whatever the firmware left.
+mkdir -p build/mtp
+serial_dev="-chardev null,id=nul0 -chardev null,id=nul1 -chardev null,id=nul2"
+# shellcheck disable=SC2046
+BOOT_EXTRA="-machine pc,i8042=off $serial_dev \
+  -device piix3-usb-uhci,id=u -device usb-serial,chardev=nul0,bus=u.0,port=1 -device usb-hub,bus=u.0,port=2 \
+  -device usb-serial,chardev=nul1,bus=u.0,port=2.1 -device usb-kbd,bus=u.0,port=2.2 \
+  -device pci-ohci,id=o -device usb-serial,chardev=nul2,bus=o.0,port=1 -device usb-kbd,bus=o.0,port=2 \
+  -device usb-ehci,id=e -device usb-mtp,rootdir=build/mtp,bus=e.0,port=1 -device usb-kbd,bus=e.0,port=2" \
+  boot build/arcane.img usb-refused $(keys "echo it types")
+for line in "usb: UHCI, 2 ports, 1 keyboards, 0 mice, 1 hubs" "usb: OHCI, 3 ports, 1 keyboards" "usb: EHCI, 6 ports, 1 keyboards" "jsh> echo it types"; do
+  serial_has usb-refused "$line"
+done
+rm -rf build/mtp build/ps2.trace
+usb_devices deaf mute
+again="usb:mute=gone pause0.5 usb:mute=back pause0.5"
+# shellcheck disable=SC2046,SC2086
+BOOT_WAIT=0 BOOT_EXTRA="-trace pckbd_kbd_write_data -D build/ps2.trace -device piix3-usb-uhci,id=u $(usb_redir deaf bus=u.0,port=2) $(usb_redir mute)" \
+  boot build/arcane.img usb-mute caps_lock pause1 caps_lock pause1 caps_lock pause1 caps_lock pause1 $(keys "echo it types") \
+  mon:device_add:usb-redir,chardev=c-mute,bus=u.0,port=1,id=m until:port:1:: pause1 $again pause0.5 $again pause0.5 $again
+kill "$usb_pid"
+serial_has usb-mute "usb: UHCI, 2 ports, 1 keyboards"
+serial_has usb-mute "jsh> echo it types"
+# count NAME OP GOT WANT WHAT: a number compared as `[` does
+count() { if [ "$3" "$2" "$4" ]; then echo "PASS [$1] $5: $3"; else echo "FAIL [$1] $5: $3, not $2 $4"; ok=0; fi; }
+count usb-mute -eq "$(grep -c "21 09" build/usbdev/deaf.log)" 1 "times the deaf keyboard was told of its lights"
+count usb-mute -eq "$(grep -c "UHCI port 1: 1 keyboards" build/usb-mute.serial)" 3 "tries of the mute one before it waits"
+count usb-mute -le "$(grep -c "no answer" build/usbdev/mute.log)" 6 "requests it was asked in them"
+if grep -A1 "data 0xed" build/ps2.trace | grep -q "data 0x00"; then echo "PASS [usb-mute] the PS/2 lights are set at the start"
+else echo "FAIL [usb-mute] the PS/2 lights are left as they were"; ok=0; fi
+if grep -q "jinxed panic" build/usb-refused.serial build/usb-mute.serial; then echo "FAIL [usb-refused] unexpected panic"; ok=0; fi
+
 # usb-pads: gamepads, which Linux programs read in /dev/input (tests/usb/pad.c):
 # a wired Xbox 360 one on xHCI; then, for an i386 program that waits for one
 # to come, a HID one on a UHCI controller, taken out at the end.

@@ -271,6 +271,11 @@ impl Controller for Ehci {
         Reset::Speed(hub::HIGH)
     }
 
+    fn disable(&mut self, n: u32) {
+        let p = self.port_at(n);
+        wr(p, rd(p) & !(CHANGES | ENABLED));
+    }
+
     fn start(&mut self, t: &Transfer) -> bool {
         self.way = 1 + if t.setup.is_some() { 0 } else { 1 + !t.pipe.into as usize };
         self.idle = false;

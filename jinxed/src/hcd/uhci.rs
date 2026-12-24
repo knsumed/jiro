@@ -96,10 +96,8 @@ impl Uhci {
         unsafe {
             outw(io + FRAME, 0);
             outl(io + LIST, list as u32);
-            outw(io + STATUS, 0xFFFF);
-            outw(io + COMMAND, RUN | CONFIGURED | LONG);
         }
-        until(100, || unsafe { inw(io + STATUS) } & HALTED == 0).then_some(u)
+        u.run().then_some(u)
     }
 
     fn queue(&self, e: usize) -> u64 {
@@ -123,11 +121,24 @@ impl Uhci {
         self.io + PORTS + 2 * (n as u16 - 1)
     }
 
-    /// Stops queue `e`: once the frame is over, nothing of it is read or
-    /// written.
+    /// Stops queue `e`: nothing of it is read or written after. The
+    /// controller stands still for that, after the packet it is at: it
+    /// writes the queue too once a packet is done, and would go on with the
+    /// next one.
     fn stop(&self, e: usize) {
+        unsafe { outw(self.io + COMMAND, CONFIGURED | LONG) };
+        until(5, || unsafe { inw(self.io + STATUS) } & HALTED != 0);
         wr(self.element(e), NONE);
-        delay(2);
+        self.run();
+    }
+
+    /// True once it runs.
+    fn run(&self) -> bool {
+        unsafe {
+            outw(self.io + STATUS, 0xFFFF);
+            outw(self.io + COMMAND, RUN | CONFIGURED | LONG);
+        }
+        until(20, || unsafe { inw(self.io + STATUS) } & HALTED == 0)
     }
 
     /// The controller writes a descriptor, then the queue: a queue that was
@@ -180,7 +191,13 @@ impl Controller for Uhci {
                 return Reset::Speed(if v & LOW != 0 { hub::LOW } else { hub::FULL });
             }
         }
+        self.disable(n);
         Reset::Nothing
+    }
+
+    fn disable(&mut self, n: u32) {
+        // Its changes stay: 0 leaves them.
+        unsafe { outw(self.port_at(n), 0) };
     }
 
     fn most(&self, p: &Pipe) -> u32 {

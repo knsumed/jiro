@@ -24,7 +24,8 @@ impl Xhci {
         all: &[Option<Interface>; MAX_INTERFACES],
         found: &mut Found,
     ) -> Option<()> {
-        let who = input::who(buf, &mut |packet, data| self.control(&mut ep0, slot, packet, data));
+        self.state.spent = 0;
+        let who = input::who(buf, &mut |packet, data| self.ask(&mut ep0, slot, packet, data));
         let c = self.ctx;
         let (mut last, mut what) = (1, What::default());
         let mut ep0 = Some(ep0);
@@ -33,7 +34,7 @@ impl Xhci {
             // Its page is read to the last byte before the first report.
             let Some(ep) = ep0.as_mut() else { break };
             let Some(free) = self.devices.iter().position(|d| d.is_none()) else { break };
-            let Some((n, w)) = input::describe(i, who, buf, &mut |packet, data| self.control(ep, slot, packet, data)) else { continue };
+            let Some((n, w)) = input::describe(i, who, buf, &mut |packet, data| self.ask(ep, slot, packet, data)) else { continue };
             let dci = num as u32 * 2 + 1;
             let ring = self.state.page_for(frames, slot).map(|m| unsafe { Ring::new(m as *mut Trb, m) });
             last = last.max(dci);
@@ -63,6 +64,7 @@ impl Xhci {
             let buf = buf + k as u64 * PART;
             self.devices[free] = Some(Device { input: n, number: i.number, slot, dci, ring, buf, len, in_flight: usb::InFlight::default(), ep0: None });
         }
+        found.slow |= self.state.tired();
         found.input(what);
         let first = self.devices.iter_mut().flatten().find(|d| d.slot == slot)?;
         first.ep0 = ep0;

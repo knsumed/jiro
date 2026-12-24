@@ -375,3 +375,18 @@ fn a_hub_forgets_a_split() {
     let p = pipe::Pipe { endpoint: 2, into: true, ..p };
     assert_eq!(p.forget().collect::<Vec<_>>(), [0x0000_0001_9052_0823]);
 }
+
+#[test]
+fn bulk_in_parts() {
+    let bufs: Vec<u64> = (1..=16).map(|i| i * 0x10000).collect();
+    let parts = |len, most| pipe::parts(&bufs, len, most).map(|(b, n)| (b[0], b.len(), n)).collect::<Vec<_>>();
+    let most = |mps| uhci::most(&pipe::Pipe { addr: 1, endpoint: 1, into: true, speed: hub::FULL, mps, tt: (0, 0) });
+    assert_eq!(parts(36, most(32)), [(0x10000, 1, 36)], "an INQUIRY, and nothing empty after it");
+    assert_eq!(parts(32768, most(32)), [(0x10000, 8, 32768)]);
+    assert_eq!(parts(32769, most(32)), [(0x10000, 8, 32768), (0x90000, 1, 1)]);
+    assert_eq!(parts(65536, most(8)).len(), 8);
+    assert_eq!(parts(65536, most(64)), [(0x10000, 16, 65536)]);
+    assert_eq!(parts(u32::MAX, pipe::MAX), [(0x10000, 16, 65536)], "no more than there are pages");
+    assert_eq!(parts(0, pipe::MAX), []);
+    assert_eq!(parts(5000, 0), [(0x10000, 1, 4096), (0x20000, 1, 904)]);
+}

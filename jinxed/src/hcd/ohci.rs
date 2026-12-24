@@ -212,6 +212,11 @@ impl Controller for Ohci {
         Reset::Speed(if v & LOW != 0 { hub::LOW } else { hub::FULL })
     }
 
+    fn disable(&mut self, n: u32) {
+        // Written, the bit that says something is there does that.
+        wr(self.port_at(n), CONNECTED);
+    }
+
     fn start(&mut self, t: &Transfer) -> bool {
         self.total = ohci::build(t, |i| self.td(i), |i, d| put(self.td(i), d));
         self.run(EARS, t, self.td(0), self.td(self.total));

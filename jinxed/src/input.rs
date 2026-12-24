@@ -31,8 +31,9 @@ struct Slot {
 struct State {
     slots: [Slot; MAX],
     pads: [Pad; MAX_PADS],
-    /// The PS/2 keyboard's lights; how often it did not take them.
-    ps2_lights: u8,
+    /// The PS/2 keyboard's lights, once it was told: they are as the
+    /// firmware left them until then. How often it did not take them.
+    ps2_lights: Option<u8>,
     ps2_fails: u8,
 }
 
@@ -40,7 +41,7 @@ struct State {
 static mut STATE: State = State {
     slots: [const { Slot { used: false, input: Input::new(), pad: None, lights: 0 } }; MAX],
     pads: [const { Pad::EMPTY }; MAX_PADS],
-    ps2_lights: 0,
+    ps2_lights: None,
     ps2_fails: 0,
 };
 
@@ -225,8 +226,8 @@ pub fn tick(now: u64) {
     }
     let on = keyboard::lights();
     // Many PCs have no PS/2 keyboard: after a few tries, none is asked.
-    if s.ps2_lights != on && s.ps2_fails < 3 {
-        s.ps2_lights = on;
+    if s.ps2_lights != Some(on) && s.ps2_fails < 3 {
+        s.ps2_lights = Some(on);
         s.ps2_fails = if ps2mouse::lights(on) { 0 } else { s.ps2_fails + 1 };
     }
     if any {

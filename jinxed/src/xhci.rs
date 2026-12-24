@@ -287,6 +287,7 @@ impl Xhci {
         }
         self.polls = polls;
         self.total = self.total.wrapping_add(polls as u64);
+        self.state.spent = self.state.spent.saturating_add(polls);
         wr64(self.ir + 0x18, self.events.dequeue());
         got
     }

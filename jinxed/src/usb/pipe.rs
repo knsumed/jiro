@@ -57,6 +57,15 @@ pub fn pieces(bufs: &[u64], len: u32, size: u32) -> impl Iterator<Item = (u64, u
     })
 }
 
+/// The transfers of at most `most` bytes (whole pages) that move `len`
+/// bytes of `bufs`: the pages of each, how long it is. None is empty.
+pub fn parts(bufs: &[u64], len: u32, most: u32) -> impl Iterator<Item = (&[u64], u32)> {
+    const PAGE: u32 = crate::memory::PAGE as u32;
+    let used = (len.div_ceil(PAGE) as usize).min(bufs.len());
+    let each = (most / PAGE).max(1) as usize;
+    bufs[..used].chunks(each).enumerate().map(move |(i, part)| (part, (len - (i * each) as u32 * PAGE).min(part.len() as u32 * PAGE)))
+}
+
 /// The toggle after `packets` packets from one with `toggle`.
 pub fn after(toggle: bool, packets: u32) -> bool {
     toggle != (packets % 2 == 1)

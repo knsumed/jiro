@@ -92,6 +92,8 @@ pub struct Found {
     pub hubs: u32,
     pub disks: u32,
     pub pads: u32,
+    /// One of the inputs was `State::tired` of: no success for the back-off.
+    pub slow: bool,
 }
 
 impl Found {
@@ -103,7 +105,7 @@ impl Found {
     }
 
     fn any_input(&self) -> bool {
-        self.keyboards + self.mice + self.pads > 0
+        self.keyboards + self.mice + self.pads > 0 && !self.slow
     }
 }
 
@@ -160,6 +162,8 @@ pub struct State {
     /// Where each slot in use is, and its pages.
     pub slots: Slots,
     pub leaked: u32,
+    /// Polls (0.1 ms each) waited for a controller since this was last 0.
+    pub spent: u32,
     /// Attaches in a row that failed on each root port, and until when
     /// the port is left alone.
     fails: [u32; MAX_PORTS],
@@ -175,6 +179,7 @@ impl State {
             hub_event: false,
             slots: Slots::new(),
             leaked: 0,
+            spent: 0,
             fails: [0; MAX_PORTS],
             quiet_until: [0; MAX_PORTS],
         }
@@ -183,6 +188,12 @@ impl State {
     /// How long a command or a device jinxed does not know well may take.
     pub fn patience(&self) -> u32 {
         if self.hot { WAIT_HOT_MS } else { WAIT_MS }
+    }
+
+    /// Whether what was waited for since `spent` was 0 is more than an input
+    /// being set up is worth: two requests that nothing answered.
+    pub fn tired(&self) -> bool {
+        self.spent >= 2 * 10 * self.patience()
     }
 
     /// A page for slot `slot`, given back with it.
@@ -287,6 +298,13 @@ pub trait Bus: Sized {
     /// A control transfer on endpoint 0 of `slot`; `data` (address,
     /// length) is read from the device for requests with bit 7 set.
     fn control(&mut self, ep0: &mut Self::Ep0, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool;
+    /// `control`, for an input being set up: no more once it took too long.
+    fn ask(&mut self, ep0: &mut Self::Ep0, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
+        !self.state().tired() && self.control(ep0, slot, packet, data)
+    }
+    /// The device on root port `n`, just reset, was not kept: it must not
+    /// answer at an address that the next one gets.
+    fn refuse_root(&mut self, _: u32) {}
     /// Addresses the device at `at` (its port just reset), and keeps it if
     /// jinxed knows it; a hub's devices are attached in turn.
     fn attach(&mut self, frames: &mut FrameAllocator, at: At, found: &mut Found) -> Option<()>;
@@ -300,13 +318,20 @@ pub trait Bus: Sized {
         self.root(n) & hotplug::CONNECTED == 0
     }
 
+    /// Attaches what is on root port `n`, just reset.
+    fn attach_root(&mut self, frames: &mut FrameAllocator, n: u32, speed: u32, found: &mut Found) {
+        if self.attach(frames, At { root: n, route: 0, depth: 0, speed, tt: (0, 0) }, found).is_none() {
+            self.refuse_root(n);
+        }
+    }
+
     /// What is plugged into the root ports at boot.
     fn first_look(&mut self, frames: &mut FrameAllocator) -> Found {
         let ports = self.root_ports();
         let mut found = Found { ports, ..Found::default() };
         for n in 1..=ports {
             if let Reset::Speed(speed) = self.reset_root(n) {
-                self.attach(frames, At { root: n, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
+                self.attach_root(frames, n, speed, &mut found);
             }
         }
         self.start_new();
@@ -415,7 +440,7 @@ pub trait Bus: Sized {
         self.state().hot = true;
         let reset = self.reset_root(n);
         if let Reset::Speed(speed) = reset {
-            let _ = self.attach(frames, At { root: n, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
+            self.attach_root(frames, n, speed, &mut found);
         }
         let s = self.state();
         s.hot = false;
@@ -538,7 +563,10 @@ pub trait Bus: Sized {
         let Some(route) = hub::route(at.route, at.depth, port) else { return Ok(()) };
         let speed = hub::port_speed(now);
         let tt = hub::tt(speed, at.speed, slot as u8, port, at.tt);
-        let _ = self.attach(frames, At { root: at.root, route, depth: at.depth + 1, speed, tt }, found);
+        if self.attach(frames, At { root: at.root, route, depth: at.depth + 1, speed, tt }, found).is_none() {
+            // As in `refuse_root`. A hub that does not is found out later.
+            self.control(ep0, slot, setup(0x23, 1, hub::PORT_ENABLE, p, 0), None);
+        }
         Ok(())
     }
 
