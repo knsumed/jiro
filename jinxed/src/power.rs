@@ -1,13 +1,19 @@
 //! Turning the machine off and starting it again, by ACPI (what
-//! `jinxed::acpi` found in its tables at boot), with older ways after it.
+//! `jinxed::acpi` found in its tables at boot), with older ways after it; and
+//! the machine under its ACPI code (`jinxed::acpi::aml`), from which jinxed
+//! knows the battery, the lid, the power button and the temperature.
 
+use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
+use jinxed::acpi::aml::{self, Machine};
+use jinxed::acpi::devices::{Devices, Event, State};
 use jinxed::acpi::{self, Power, Reset};
 use jinxed::memory::frames::FrameAllocator;
+use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
-use crate::arch::{self, inw, outb, outw};
-use crate::{disk, mmio, rtc, serial};
+use crate::arch::{self, inb, inl, inw, irq, outb, outl, outw};
+use crate::{disk, mmio, process, rtc, sched, serial, ui};
 
 /// In the PM1 control register: the chipset is in ACPI mode; the sleep
 /// type's place; sleep now.
@@ -46,6 +52,248 @@ fn delay_ms(ms: u32) {
     }
 }
 
+/// The machine as its ACPI code reaches it.
+struct Hardware;
+
+/// Its RAM, where that code may not write; and the word shared with the
+/// firmware that says who has the hardware (0: none).
+static mut RAM: &[MemRegion] = &[];
+static mut GLOBAL_LOCK: u64 = 0;
+
+/// The interrupt controllers, the timer and the keyboard are jinxed's.
+fn is_ours(port: u16) -> bool {
+    matches!(port, 0x20 | 0x21 | 0x40..=0x43 | 0x60 | 0x64 | 0xA0 | 0xA1)
+}
+
+impl aml::Host for Hardware {
+    fn memory(&mut self, at: u64, size: usize, write: Option<u64>) -> Option<u64> {
+        at.checked_add(size as u64)?;
+        let Some(v) = write else {
+            return mmio::peek(process::frames(), at, size as u64, |b| {
+                // SAFETY: `b` is `size` bytes long. Volatile and in one
+                // piece where it can be: it may be a device's register.
+                unsafe {
+                    match b.len() {
+                        2 => (b.as_ptr() as *const u16).read_volatile() as u64,
+                        4 => (b.as_ptr() as *const u32).read_volatile() as u64,
+                        8 => (b.as_ptr() as *const u64).read_volatile(),
+                        _ => b.as_ptr().read_volatile() as u64,
+                    }
+                }
+            });
+        };
+        if overlaps_ram(unsafe { *addr_of_mut!(RAM) }, at, size as u64) {
+            return None;
+        }
+        // SAFETY: `size` bytes mapped just now, none of them jinxed's.
+        mmio::poke(process::frames(), at, size as u64, |p| unsafe {
+            match size {
+                2 => (p as *mut u16).write_volatile(v as u16),
+                4 => (p as *mut u32).write_volatile(v as u32),
+                8 => (p as *mut u64).write_volatile(v),
+                _ => (p as *mut u8).write_volatile(v as u8),
+            }
+        })?;
+        Some(0)
+    }
+
+    fn port(&mut self, at: u16, size: usize, write: Option<u32>) -> Option<u32> {
+        at.checked_add(size as u16 - 1)?;
+        if (at..at + size as u16).any(is_ours) {
+            return Some(0);
+        }
+        // SAFETY: a port the machine's own code names, and not one jinxed
+        // drives the CPU with.
+        Some(unsafe {
+            match (size, write) {
+                (1, Some(v)) => outb(at, v as u8),
+                (2, Some(v)) => outw(at, v as u16),
+                (4, Some(v)) => outl(at, v),
+                (1, None) => return Some(inb(at) as u32),
+                (2, None) => return Some(inw(at) as u32),
+                (4, None) => return Some(inl(at)),
+                _ => return None,
+            }
+            0
+        })
+    }
+
+    fn delay(&mut self, us: u32) {
+        // Of all calls together: a wait for the controller is many short ones.
+        static mut CLOSED: u32 = 0;
+        for _ in 0..us {
+            // SAFETY: as in `delay_ms`; jinxed runs one thing at a time.
+            unsafe {
+                outb(0x80, 0);
+                CLOSED += 1;
+                if CLOSED < 1000 {
+                    continue;
+                }
+                CLOSED = 0;
+            }
+            irq::window();
+        }
+    }
+
+    fn ticks(&mut self) -> u64 {
+        // The clock goes on, in a loop that only waits for it.
+        irq::window();
+        sched::now_ms() * 10_000
+    }
+
+    fn lock(&mut self, take: bool) -> bool {
+        use core::sync::atomic::{AtomicU32, Ordering::AcqRel, Ordering::Acquire};
+        const PENDING: u32 = 1;
+        const OWNED: u32 = 2;
+        let at = unsafe { *addr_of_mut!(GLOBAL_LOCK) };
+        if at == 0 {
+            return true;
+        }
+        // SAFETY: the FACS, 4-aligned and mapped for good in `start`; the
+        // firmware changes it with locked operations too.
+        let word = unsafe { &*(at as *const AtomicU32) };
+        if !take {
+            let was = word.fetch_and(!(PENDING | OWNED), AcqRel);
+            let p = unsafe { *addr_of_mut!(POWER) };
+            if was & PENDING != 0 && p.pm1a != 0 {
+                // The firmware waits: GBL_RLS tells it.
+                unsafe { outw(p.pm1a, inw(p.pm1a) | 1 << 2) };
+            }
+            return true;
+        }
+        // 100 ms, then the firmware keeps it.
+        for _ in 0..10_000 {
+            // Both bits in one go, as ACPI asks: the firmware may take it
+            // between two. Owned already: jinxed waits for it.
+            let next = |was| Some(if was & OWNED == 0 { was & !PENDING | OWNED } else { was | PENDING });
+            if word.fetch_update(AcqRel, Acquire, next).is_ok_and(|was| was & OWNED == 0) {
+                return true;
+            }
+            self.delay(10);
+        }
+        false
+    }
+}
+
+/// In .bss: `start` fills it and says so.
+static mut DEVICES: core::mem::MaybeUninit<Devices<'static>> = core::mem::MaybeUninit::uninit();
+static mut STARTED: bool = false;
+
+fn devices() -> Option<&'static mut Devices<'static>> {
+    // SAFETY: written once by `start`; jinxed runs one thing at a time.
+    unsafe { STARTED.then(|| (*addr_of_mut!(DEVICES)).assume_init_mut()) }
+}
+
+/// Late at boot: loads the machine's ACPI code, and finds the devices it
+/// knows.
+pub fn start(log: &mut dyn Write, ram: &'static [MemRegion], rsdp: u64) {
+    unsafe { *addr_of_mut!(RAM) = ram };
+    let mut mem = Memory(process::frames());
+    let rsdp = if rsdp != 0 { Some(rsdp) } else { acpi::find_rsdp(&mut mem) };
+    let mut tables = [0; acpi::CODE_TABLES];
+    let Some((n, events)) = rsdp.and_then(|at| acpi::find_code(&mut mem, at, &mut tables)) else { return };
+    let len = |mem: &mut Memory, at| acpi::code_table(mem, at, |t| t.len()).unwrap_or(0);
+    let code: usize = tables[..n].iter().map(|&at| len(&mut mem, at)).sum();
+    if code == 0 || code > aml::CODE_MAX {
+        return;
+    }
+    let pages = (aml::arena_words(code) as u64 * 8).div_ceil(PAGE);
+    let Some(at) = mem.0.alloc_contiguous(pages) else {
+        let _ = writeln!(log, "power: too little memory for its ACPI code");
+        return;
+    };
+    // SAFETY: fresh frames, identity-mapped, kept for good.
+    let arena = unsafe { core::slice::from_raw_parts_mut(at as *mut u64, (pages * PAGE / 8) as usize) };
+    let Some(mut m) = Machine::new(arena, code) else { return };
+    for &at in &tables[..n] {
+        acpi::code_table(&mut mem, at, |t| m.add(t));
+    }
+    if events.facs != 0 && events.facs % 4 == 0 && acpi::Phys::peek(&mut mem, events.facs, 4, |b| b == b"FACS") == Some(true) {
+        let at = mmio::map(mem.0, events.facs + 16, 4).unwrap_or(0);
+        unsafe { *addr_of_mut!(GLOBAL_LOCK) = at };
+    }
+    // Before any of its code: the firmware then leaves the hardware to it.
+    enable();
+    m.load(&mut Hardware);
+    let (names, wrong) = (m.names(), m.skipped);
+    // SAFETY: the one place that writes it, before STARTED.
+    let d = unsafe {
+        let d = (*addr_of_mut!(DEVICES)).write(Devices::new(m, events));
+        d.init(&mut Hardware);
+        STARTED = true;
+        d
+    };
+    let _ = write!(log, "power: ACPI, {n} tables, {names} names");
+    if wrong > 0 {
+        let _ = write!(log, ", {wrong} wrong");
+    }
+    let _ = writeln!(log, "{}", if d.machine.ec.is_some() { ", an embedded controller" } else { "" });
+}
+
+pub fn state() -> State {
+    devices().map_or(State::default(), |d| *d.state())
+}
+
+pub fn next_due(other: Option<u64>) -> Option<u64> {
+    let Some(next) = devices().map(|d| d.next()) else { return other };
+    Some(other.map_or(next, |o| o.min(next)))
+}
+
+/// Looks at the events, and goes on with what is being read.
+pub fn poll() {
+    let Some(d) = devices() else { return };
+    let now = sched::now_ms();
+    if now < d.next() {
+        return;
+    }
+    let before = *d.state();
+    let event = d.poll(now, &mut Hardware);
+    let state = *d.state();
+    if state != before {
+        let shown = jinxed::battery::of(&state);
+        let new = shown != jinxed::battery::shown();
+        if new {
+            jinxed::battery::show(shown);
+        }
+        ui::power_changed(new);
+    }
+    match event {
+        Some(Event::PowerButton) => {
+            serial::write_str("power: the button\n");
+            ui::power_button();
+        }
+        Some(Event::Lid { open }) => {
+            serial::write_str(if open { "power: lid open\n" } else { "power: lid closed\n" });
+            if !open {
+                ui::lid_closed();
+            }
+        }
+        Some(Event::Low(percent)) => {
+            serial::write_str("power: battery low\n");
+            ui::battery_low(percent);
+        }
+        None => {}
+    }
+}
+
+/// Puts the chipset in ACPI mode, if it is not: its events and its power
+/// are then the system's, not the firmware's.
+fn enable() {
+    let p = unsafe { *addr_of_mut!(POWER) };
+    // SAFETY: the ports the machine's own tables name for this.
+    unsafe {
+        if p.pm1a != 0 && inw(p.pm1a) & SCI_EN == 0 && p.smi_cmd != 0 && p.enable != 0 {
+            outb(p.smi_cmd, p.enable);
+            for _ in 0..3000 {
+                if inw(p.pm1a) & SCI_EN != 0 {
+                    break;
+                }
+                delay_ms(1);
+            }
+        }
+    }
+}
+
 /// What programs wrote is on the disk, not in its cache, before the power
 /// goes.
 fn flush() {
@@ -56,20 +304,15 @@ fn flush() {
 pub fn shut_down() {
     flush();
     let p = unsafe { *addr_of_mut!(POWER) };
-    if let (Some((a, b)), true) = (p.off, p.pm1a != 0) {
-        serial::write_str("power: off, by ACPI\n");
+    // As its code says, after its methods for that; or as the bytes of its
+    // tables do.
+    let told = devices().and_then(|d| d.prepare_off(&mut Hardware));
+    if let (Some((a, b)), true) = (told.or(p.off), p.pm1a != 0) {
+        serial::write_str(if told.is_some() { "power: off, by ACPI's methods\n" } else { "power: off, by ACPI\n" });
         serial::flush();
+        enable();
         // SAFETY: the ports the machine's own tables name for this.
         unsafe {
-            if inw(p.pm1a) & SCI_EN == 0 && p.smi_cmd != 0 && p.enable != 0 {
-                outb(p.smi_cmd, p.enable);
-                for _ in 0..3000 {
-                    if inw(p.pm1a) & SCI_EN != 0 {
-                        break;
-                    }
-                    delay_ms(1);
-                }
-            }
             // The type first, then "now" too, as ACPI asks.
             for go in [0, SLP_EN] {
                 for (port, typ) in [(p.pm1a, a), (p.pm1b, b)] {

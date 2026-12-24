@@ -4,6 +4,7 @@
 pub mod account;
 pub mod acpi;
 pub mod appearance;
+pub mod battery;
 pub mod bootinfo;
 pub mod clip;
 pub mod clock;
@@ -30,6 +31,7 @@ pub mod login;
 pub mod mbr;
 pub mod memory;
 pub mod mixer;
+pub mod powerbox;
 pub mod mouse;
 pub mod net;
 pub mod nic;

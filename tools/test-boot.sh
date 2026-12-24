@@ -2483,6 +2483,92 @@ box_has ipv6-only "dns over ipv6"
 serial_has ipv6-only "get: name not found"
 serial_has ipv6-only "get: connection refused"
 
+# battery: the machine's ACPI code, with a table more that has a battery,
+# mains, a lid and a temperature (tests/acpi/qemu.asl): in jsh, in the
+# taskbar, in the settings; what they say is changed from QEMU's monitor
+# (mon:o:/1b, an I/O port). At 10 percent a box warns; the lid locks an arcane
+# with a password. The power button asks, and turns off when pressed twice,
+# or at once in text mode. Then none of it with a battery-less machine, and
+# in safe mode.
+rm -f build/battery*.ppm
+fake="-acpitable file=jinxed/src/acpi/fixtures/qemu.aml"
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=150 BOOT_EXTRA="$fake" boot build/arcane.img battery $(keys "battery") shot:battery-mains \
+  $(mouse 302,782 click pause1 290,473 click pause1 mon:o:/1b:0xb3:0x2a pause16 shot:battery-42 \
+    mon:o:/1b:0xb3:0x0a pause16 shot:battery-low ret pause1 shot:battery-low-gone \
+    1077,84 click pause1 $(keys "battery") \
+    mon:system_powerdown pause2 shot:battery-box 776,440 click pause1 shot:battery-kept \
+    mon:system_powerdown pause2 mon:system_powerdown pause4 shot:battery-on)
+serial_has battery "power: ACPI, 2 tables"
+serial_has battery "battery: 85%, charging, full in 45 min"
+serial_has battery "JX-20: 4250 of 5000 mAh, 5200 when new, 11.9 V"
+serial_has battery "mains:   plugged in"
+serial_has battery "heat:    47 °C"
+serial_has battery "lid:     open"
+serial_has battery "power: battery low"
+serial_has battery "battery: 10%, in use, 30 min left"
+serial_has battery "mains:   not plugged in"
+# Its icon, left of the clock: nearly full, then a sliver in the accent.
+colours_in battery-mains 1093 770 83 24 ecdfd4
+same_box battery-mains battery-42 1093 770 84 24 not
+same_box battery-42 battery-low 1093 770 84 24 not
+colours_in battery-low 1093 770 83 24 48b4dc
+# The settings' page, with the time that is left.
+same_box battery-42 battery-low-gone 420 230 500 60 not
+# The boxes: the button chosen, gone after the answer.
+pixel battery-low 726 425 a99ac4
+pixel battery-box 590 425 a99ac4
+pixel battery-kept 590 425 a99ac4 not
+n=$(grep -c "^power: the button" build/battery.serial 2>/dev/null)
+if [ "$n" = 3 ]; then echo "PASS [battery] the button, three times"
+else echo "FAIL [battery] the button $n times, expected 3"; ok=0; fi
+serial_has battery "power: off, by ACPI's methods"
+off battery-on
+BOOT_MENU="down ret" BOOT_VGA=std BOOT_EXTRA="$fake" boot build/arcane.img battery-text mon:o:/1b:0xb3:0x05 pause16 mon:system_powerdown pause4 shot:battery-text-on
+serial_has battery-text "battery: 5% left, nearly empty"
+serial_has battery-text "power: off, by ACPI's methods"
+off battery-text-on
+# shellcheck disable=SC2046
+BOOT_VGA=std boot build/arcane.img battery-none $(keys "battery") shot:battery-none
+serial_has battery-none "power: ACPI, 1 tables"
+serial_has battery-none "battery: none"
+pixel battery-none 1092 780 3a3050 not
+pixel battery-none 1176 780 3a3050
+# shellcheck disable=SC2046
+BOOT_MENU="down down ret" BOOT_EXTRA="$fake" boot build/arcane.img battery-safe $(keys "battery")
+serial_has battery-safe "battery: none"
+if grep -q "^power: ACPI" build/battery-safe.serial; then echo "FAIL [battery-safe] the machine's code ran in safe mode"; ok=0; fi
+# A method that never ends holds no one up: keys, clock and programs go on.
+# shellcheck disable=SC2046
+BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/endless.aml" boot build/arcane.img battery-endless $(keys "battery" "run count")
+serial_has battery-endless "battery: "
+serial_has battery-endless "jsh> run count"
+serial_has battery-endless "1 4 9 16 25"
+# Closing the lid locks an arcane with an account (pao, password arcane-test);
+# with the login over the desktop the button asks all the same.
+rm -rf build/battery-root && cp -r build/root build/battery-root
+python3 -c '
+import hashlib, sys
+salt = bytes(range(16))
+h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
+open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+  build/battery-root/arcane/system/account.txt
+rm -f build/battery-disk.img
+jfs/target/release/mkjfs build/battery-disk.img build/battery-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=120 BOOT_DISK=build/battery-disk.img BOOT_EXTRA="$fake" boot build/arcane.img battery-lid $(keys "arcane-test") pause4 \
+  mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:1 pause16 shot:battery-lid-box $(keys "help") pause6 \
+  mon:system_powerdown pause2 esc pause1 $(keys "arcane-test") pause4 $(keys "where") \
+  mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:0 pause16 mon:system_powerdown pause2 ret pause4 shot:battery-lid-on
+serial_has battery-lid "power: lid closed"
+serial_has battery-lid "login: locked"
+pixel battery-lid-box 830 230 261c38
+serial_has battery-lid "jsh> where"
+serial_has battery-lid "power: lid open"
+if grep -q "jsh> help" build/battery-lid.serial; then echo "FAIL [battery-lid] jsh ran a line behind the lock"; ok=0; fi
+off battery-lid-on
+if grep -q "jinxed panic" build/battery*.serial; then echo "FAIL [battery] unexpected panic"; ok=0; fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

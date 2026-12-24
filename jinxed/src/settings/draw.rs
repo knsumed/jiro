@@ -4,6 +4,7 @@ use core::fmt::Write;
 
 use super::*;
 use crate::appearance::Wall;
+use crate::battery;
 use crate::desktop::draw::{
     accent, paint_wall, Assets, BLACK, DARK_LINE, DIM, GREY, HOVER, LINE, PANEL, TEXT, TEXT_BRIGHT, WHITE,
 };
@@ -334,7 +335,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Account => account(&mut p, s, v),
         Section::Keyboard => keyboard(&mut p, v),
         Section::DateTime => date_time(&mut p, v),
-        Section::Power => power(&mut p),
+        Section::Power => power(&mut p, v),
         Section::Services => services(&mut p, v),
         Section::About => about(&mut p, v),
     }
@@ -867,13 +868,40 @@ fn date_time(p: &mut Page, v: &View) {
     p.foot("this PC's clock is taken as UTC, and is not changed", "");
 }
 
-fn power(p: &mut Page) {
-    p.group(ROWS_Y - 6, ROWS_Y + 92);
+fn power(p: &mut Page, v: &View) {
+    p.group(ROWS_Y - 6, ROWS_Y + 228);
     p.row(ROWS_Y, "now", true);
     p.button(power_button(0), "restart", false);
     p.button(power_button(1), "shut down", true);
     p.row(ROWS_Y + 52, "sleep", false);
     p.text(CX, ROWS_Y + 62, "coming later: needs ACPI sleep states", GREY);
+    let s = &v.facts.power;
+    p.row(ROWS_Y + 92, "battery", false);
+    let mut text = Buf::<64>::new();
+    let mut more = Buf::<64>::new();
+    if let Some(b) = s.battery() {
+        let _ = battery::describe(&b, &mut text);
+        let _ = battery::amounts(&b, &mut more);
+    } else {
+        let _ = text.write_str("none");
+    }
+    p.text(CX, ROWS_Y + 102, text.as_str(), if s.battery().is_some() { TEXT_BRIGHT } else { GREY });
+    p.text(CX, ROWS_Y + 122, more.as_str(), DIM);
+    p.row(ROWS_Y + 148, "mains", false);
+    let (mains, colour) = match s.mains {
+        Some(true) => ("plugged in", TEXT_BRIGHT),
+        Some(false) => ("not plugged in", TEXT_BRIGHT),
+        None => ("this machine does not say", GREY),
+    };
+    p.text(CX, ROWS_Y + 158, mains, colour);
+    p.row(ROWS_Y + 188, "temperature", false);
+    let mut heat = Buf::<16>::new();
+    let _ = match s.temperature {
+        Some(t) => battery::degrees(t, &mut heat),
+        None => Ok(()),
+    };
+    let known = s.temperature.is_some();
+    p.text(CX, ROWS_Y + 198, if known { heat.as_str() } else { "this machine does not say" }, if known { TEXT_BRIGHT } else { GREY });
     p.foot("unsaved work in programs is lost", "");
 }
 

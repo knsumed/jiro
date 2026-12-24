@@ -1,6 +1,7 @@
 //! The taskbar's settings, kept in `/arcane/system/taskbar.txt`, and where
 //! its parts go on the screen (docs/mockups/taskbar.html): the arcane button,
-//! the launchers, the volume, the clock and show desktop, on any edge.
+//! the launchers, the volume, the battery (when there is one), the clock and
+//! show desktop, on any edge.
 //!
 //! ```text
 //! taskbar 1
@@ -308,6 +309,8 @@ pub struct Layout {
     pub shown: bool,
     pub arcane: Rect,
     pub volume: Option<Rect>,
+    /// No one's choice: there when the machine has one.
+    pub battery: Option<Rect>,
     pub clock: Option<Rect>,
     pub show_desktop: Option<Rect>,
     /// Glass: the bar along the top, with the menu and the widgets (`bar` is
@@ -354,6 +357,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     };
     let show_desktop = take(c.show_desktop, 2 * SHOW_DESKTOP);
     let clock = take(c.clock, TOP_CLOCK_W);
+    let battery = take(crate::battery::shown().is_some(), crate::battery::WIDGET_W);
     let volume = take(c.volume, VOLUME_W);
     let shown = shown || c.visibility == Visibility::Always;
     let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
@@ -371,6 +375,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
         shown,
         arcane: Rect::new(6, 0, if c.label { ARCANE_W } else { ARCANE_W_SHORT }, TOP_H),
         volume,
+        battery,
         clock,
         show_desktop,
         top: Rect::new(0, 0, w, TOP_H),
@@ -399,6 +404,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         shown: shown || c.visibility == Visibility::Always,
         arcane: Rect::EMPTY,
         volume: None,
+        battery: None,
         clock: None,
         show_desktop: None,
         top: Rect::EMPTY,
@@ -407,6 +413,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         end: 0,
         side: LAUNCHER,
     };
+    let battery = crate::battery::shown().is_some();
     let inner = l.inner();
     let n = launchers as i32;
     let row = (n * (LAUNCHER + LAUNCHER_GAP) - LAUNCHER_GAP).max(0);
@@ -421,6 +428,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         };
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
         l.clock = take(c.clock, CLOCK_H_VERTICAL);
+        l.battery = take(battery, crate::battery::WIDGET_H_VERTICAL);
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
@@ -438,6 +446,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         };
         l.show_desktop = take(c.show_desktop, SHOW_DESKTOP);
         l.clock = take(c.clock, CLOCK_W);
+        l.battery = take(battery, crate::battery::WIDGET_W);
         l.volume = take(c.volume, VOLUME_W);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;

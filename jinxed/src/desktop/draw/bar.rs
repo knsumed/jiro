@@ -169,6 +169,10 @@ fn widgets(c: &mut Canvas, a: &Assets, s: &Status, l: &Layout) {
         let icon = if s.volume == 0 { &a.volume_off } else { &a.volume };
         c.mask(v.x + (v.w - icon.w as i32) / 2, v.y + (v.h - icon.h as i32) / 2, icon, TEXT, 255);
     }
+    if let (Some(b), Some(s)) = (l.battery, crate::battery::shown()) {
+        sep(c, b, DARK_LINE);
+        crate::battery::draw(c, a, b, l.vertical(), s);
+    }
     if let Some(k) = l.clock {
         sep(c, k, DARK_LINE);
         if l.vertical() {
