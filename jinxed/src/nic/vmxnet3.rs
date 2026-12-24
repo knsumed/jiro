@@ -15,8 +15,8 @@ const QUEUES: usize = 1024;
 const QUEUE: usize = 256;
 pub const SHARED: usize = QUEUES + 2 * QUEUE;
 
-/// Frames for this card and for all.
-const RX_MODE: u32 = 1 | 1 << 2;
+/// Frames for this card, for all, and for any group (IPv6).
+const RX_MODE: u32 = 1 | 1 << 2 | 1 << 3;
 
 /// Where the rings are.
 pub struct Rings {
@@ -97,7 +97,7 @@ mod tests {
         assert_eq!((at(0), at(8), at(16), at(20)), (0xBABE_FEE1, 1, 1, 1));
         assert_eq!((at(40), at(52), at(56)), (0x5400, 512, 1500));
         assert_eq!((b[60], b[62], b[63]), (1, 1, 1));
-        assert_eq!((b[80], b[81], b[82], at(108), at(120)), (0, 1, 0, 1, 5));
+        assert_eq!((b[80], b[81], b[82], at(108), at(120)), (0, 1, 0, 1, 13));
         // The queue to send, then the one to receive.
         assert_eq!((at(1024 + 16), at(1024 + 32), at(1024 + 56), at(1024 + 64)), (0x4000, 0x6000, 64, 64));
         assert_eq!((at(1280 + 16), at(1280 + 24), at(1280 + 32)), (0x1000, 0x2000, 0x3000));

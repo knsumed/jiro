@@ -1,15 +1,15 @@
 //! UDP for programs: the ports they hold, datagrams that came for those
 //! ports (the kernel takes them with `udp_take` after each frame), and
-//! datagrams waiting for ARP to go out. One datagram fits one frame: jinxed
-//! neither fragments nor reassembles.
+//! datagrams waiting for their next hop to go out. One datagram fits one
+//! frame: jinxed neither fragments nor reassembles.
 
 use super::ip::Hop;
 use super::wire;
-use super::{Error, Ip, Stack, MTU};
+use super::{Addr, Error, Stack, MTU};
 
 /// Ports programs may hold at once.
 pub const PORTS: usize = 32;
-/// The largest datagram: what fits in one frame.
+/// The largest datagram: what fits in one frame (20 bytes less over IPv6).
 pub const MAX: usize = MTU - 28;
 /// Datagrams that came and were not taken yet.
 pub const INBOX: usize = 16;
@@ -24,7 +24,9 @@ const DHCP_CLIENT: u16 = 68;
 pub struct Datagram {
     live: bool,
     /// The other end: where it came from, or where it goes.
-    ip: Ip,
+    ip: Addr,
+    /// This end's address.
+    own: Addr,
     rport: u16,
     lport: u16,
     /// When it was queued (outgoing) and its place in line.
@@ -39,7 +41,8 @@ pub struct Datagram {
 pub struct Received {
     /// Our port it came to.
     pub lport: u16,
-    pub src: Ip,
+    pub dst: Addr,
+    pub src: Addr,
     pub sport: u16,
     pub len: usize,
 }
@@ -76,20 +79,37 @@ impl Stack {
         self.udp_ports.contains(&port)
     }
 
+    /// Did a datagram go from `own` to `peer`, among the last ones?
+    pub(super) fn udp_went(&self, own: (Addr, u16), peer: (Addr, u16)) -> bool {
+        own.1 != 0 && self.udp_uses(own.1) && self.outbox.iter().any(|d| !d.live && (d.own, d.lport) == own && (d.ip, d.rport) == peer)
+    }
+
     /// Queues `data` from our port `lport` to `ip`:`rport`.
-    pub fn udp_send(&mut self, lport: u16, ip: Ip, rport: u16, data: &[u8], now_ms: u64) -> Result<(), Error> {
-        if !self.bound {
-            return Err(Error::NoNetwork);
-        }
-        if data.len() > MAX || rport == 0 || lport == 0 || !self.udp_uses(lport) || !self.unicast(ip) || ip == self.cfg.ip {
+    pub fn udp_send(&mut self, lport: u16, ip: impl Into<Addr>, rport: u16, data: &[u8], now_ms: u64) -> Result<(), Error> {
+        self.udp_send_from((Addr::ANY, lport), (ip.into(), rport), data, now_ms)
+    }
+
+    /// The same from one of our addresses (`Addr::ANY`: the best one).
+    pub fn udp_send_from(&mut self, own: (Addr, u16), to: (Addr, u16), data: &[u8], now_ms: u64) -> Result<(), Error> {
+        let ((own, lport), (ip, rport)) = (own, to);
+        let best = self.from(ip, now_ms).ok_or(Error::NoNetwork)?;
+        let own = if own.unspecified() { best } else { own };
+        if data.len() > self.udp_max(ip, now_ms) || rport == 0 || lport == 0 || !self.udp_uses(lport) || !self.unicast(ip) || self.ours(ip) || !self.ours(own) {
             return Err(Error::BadArgument);
         }
         let seq = self.udp_seq;
-        let d = self.outbox.iter_mut().find(|d| !d.live).ok_or(Error::Busy)?;
-        (d.live, d.ip, d.rport, d.lport, d.at, d.seq, d.len) = (true, ip, rport, lport, now_ms, seq, data.len() as u16);
+        // The oldest place: the others still say what went (`udp_went`).
+        let d = self.outbox.iter_mut().filter(|d| !d.live).min_by_key(|d| d.seq).ok_or(Error::Busy)?;
+        (d.live, d.ip, d.own, d.rport, d.lport, d.at, d.seq, d.len) = (true, ip, own, rport, lport, now_ms, seq, data.len() as u16);
         d.data[..data.len()].copy_from_slice(data);
         self.udp_seq += 1;
         Ok(())
+    }
+
+    /// The largest datagram that can go to `ip`: jinxed cuts none in pieces.
+    pub fn udp_max(&self, ip: Addr, now_ms: u64) -> usize {
+        let head = if ip.is_v4() { wire::HEAD4 } else { wire::HEAD6 };
+        self.mtu_to(ip, now_ms) as usize - head - 8
     }
 
     /// Is there room to queue a datagram?
@@ -105,11 +125,11 @@ impl Stack {
         let len = d.len as usize;
         let n = len.min(out.len());
         out[..n].copy_from_slice(&d.data[..n]);
-        Some(Received { lport: d.lport, src: d.ip, sport: d.rport, len })
+        Some(Received { lport: d.lport, dst: d.own, src: d.ip, sport: d.rport, len })
     }
 
     /// A datagram to us: kept if a program holds its port (true then).
-    pub(super) fn udp_in(&mut self, src: Ip, sport: u16, dport: u16, data: &[u8]) -> bool {
+    pub(super) fn udp_in(&mut self, src: Addr, sport: u16, dst: Addr, dport: u16, data: &[u8]) -> bool {
         if dport == 0 || !self.udp_uses(dport) {
             return false;
         }
@@ -117,22 +137,22 @@ impl Stack {
         // A full inbox drops it, as a full socket would.
         if let Some(d) = self.inbox.iter_mut().find(|d| !d.live) {
             let n = data.len().min(MAX);
-            (d.live, d.ip, d.rport, d.lport, d.seq, d.len) = (true, src, sport, dport, seq, n as u16);
+            (d.live, d.ip, d.own, d.rport, d.lport, d.seq, d.len) = (true, src, dst, sport, dport, seq, n as u16);
             d.data[..n].copy_from_slice(&data[..n]);
             self.udp_seq += 1;
         }
         true
     }
 
-    /// Drops datagrams ARP could not send in time.
+    /// Drops datagrams whose next hop did not answer in time.
     pub(super) fn udp_sweep(&mut self, now: u64) {
         for d in self.outbox.iter_mut().filter(|d| d.live && now >= d.at.saturating_add(OUT_MS)) {
             d.live = false;
         }
     }
 
-    /// The oldest datagram whose next hop is known, in `out` (or the ARP
-    /// request it needs). Datagrams to one place keep their order.
+    /// The oldest datagram whose next hop is known, in `out` (or the
+    /// question it needs). Datagrams to one place keep their order.
     pub(super) fn udp_out(&mut self, now: u64, out: &mut [u8]) -> Option<usize> {
         let mut order = [0usize; OUTBOX];
         let mut n = 0;
@@ -144,9 +164,9 @@ impl Stack {
         }
         order[..n].sort_unstable_by_key(|&i| self.outbox[i].seq);
         for &i in &order[..n] {
-            let (ip, lport, rport, len) = {
+            let (ip, own, lport, rport, len) = {
                 let d = &self.outbox[i];
-                (d.ip, d.lport, d.rport, d.len as usize)
+                (d.ip, d.own, d.lport, d.rport, d.len as usize)
             };
             let mac = match self.hop(ip, now, out) {
                 Hop::Mac(m) => m,
@@ -155,7 +175,7 @@ impl Stack {
             };
             self.outbox[i].live = false;
             wire::put(out, wire::UDP_DATA, &self.outbox[i].data[..len]);
-            return Some(wire::put_udp(out, &self.route(mac, ip), lport, rport, len));
+            return Some(wire::put_udp(out, &self.route(mac, own, ip), lport, rport, len));
         }
         None
     }

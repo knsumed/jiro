@@ -1,8 +1,8 @@
 //! The files Linux programs read to find the network, made from what jinxed
-//! knows: `/etc/resolv.conf` names the name server DHCP gave, and
-//! `/etc/hosts` says who localhost is. Each open gets a fresh read-only
-//! copy in memory (a sealed memfd). Everything is in `open`, so that it
-//! can move wherever Linux paths end up.
+//! knows: `/etc/resolv.conf` names the name servers DHCP gave and IPv6
+//! routers advertise, and `/etc/hosts` says who localhost is. Each open
+//! gets a fresh read-only copy in memory (a sealed memfd). Everything is
+//! in `open`, so that it can move wherever Linux paths end up.
 
 use jinxed::linux::abi::{EACCES, EMFILE, O_ACCMODE, O_CLOEXEC, O_RDONLY};
 use jinxed::linux::fds::Fd;
@@ -12,15 +12,24 @@ use crate::netdev::{self, IpText};
 
 /// Opens `path` if it is one of those files (None: it is not).
 pub fn open(lx: &mut Lx, path: &[u8], flags: u32) -> Option<Result<i64, i64>> {
-    let mut text = Text { b: [0; 160], n: 0 };
+    let mut text = Text { b: [0; 256], n: 0 };
     match path {
         b"/etc/resolv.conf" => {
             use core::fmt::Write;
+            text.add(b"# made by jinxed from DHCP and router advertisements\n");
+            if let Some(c) = netdev::config() {
+                let _ = writeln!(text, "nameserver {}", IpText(c.dns));
+            }
+            // libc reads three.
+            for a in netdev::stack_now().iter().flat_map(|(st, now)| st.servers6(*now)).take(2) {
+                let _ = writeln!(text, "nameserver {}", a);
+            }
             // No network yet: a server that answers nothing, quickly.
-            let dns = netdev::config().map_or([127, 0, 0, 1], |c| c.dns);
-            let _ = writeln!(text, "# made by jinxed from DHCP\nnameserver {}", IpText(dns));
+            if !text.b.windows(10).any(|w| w == b"nameserver") {
+                text.add(b"nameserver 127.0.0.1\n");
+            }
         }
-        b"/etc/hosts" => text.add(b"127.0.0.1\tlocalhost arcane\n"),
+        b"/etc/hosts" => text.add(b"127.0.0.1\tlocalhost arcane\n::1\tlocalhost ip6-localhost ip6-loopback\n"),
         _ => return None,
     }
     if flags & O_ACCMODE != O_RDONLY {
@@ -41,7 +50,7 @@ pub fn open(lx: &mut Lx, path: &[u8], flags: u32) -> Option<Result<i64, i64>> {
 }
 
 struct Text {
-    b: [u8; 160],
+    b: [u8; 256],
     n: usize,
 }
 

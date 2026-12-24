@@ -22,10 +22,10 @@ pub const PAUSE: u32 = 1 << 30;
 pub const END: u32 = 1 << 31;
 
 /// How the card works: Intel's own defaults, but for frames of its simple
-/// kind, no address put in by the card, short frames filled up, and full
-/// duplex when the PHY says so.
+/// kind, no address put in by the card, short frames filled up, full duplex
+/// when the PHY says so, and every multicast group (for IPv6).
 const CONFIG: [u8; 22] = [
-    22, 8, 0, 0, 0, 0, 0x32, 0x07, 0x01, 0, 0x2E, 0, 0x60, 0, 0xF2, 0x48, 0, 0x40, 0xF2, 0x80, 0x3F, 0x05,
+    22, 8, 0, 0, 0, 0, 0x32, 0x07, 0x01, 0, 0x2E, 0, 0x60, 0, 0xF2, 0x48, 0, 0x40, 0xF2, 0x80, 0x3F, 0x0D,
 ];
 
 /// The same for a card with a PHY on its MII bus or, on the first cards at

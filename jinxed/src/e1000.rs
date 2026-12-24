@@ -54,8 +54,9 @@ const CTRL_DEV_RST: u32 = 1 << 29;
 const EECD_READ: u32 = 1 << 9;
 /// In STATUS: the link is up.
 const STATUS_LINK: u32 = 1 << 1;
-/// Receive: on, broadcasts, 2 KiB buffers, CRC taken off.
-const RCTL_ON: u32 = 1 << 1 | 1 << 15 | 1 << 26;
+/// Receive: on, all multicast (IPv6 is found that way), broadcasts, 2 KiB
+/// buffers, CRC taken off.
+const RCTL_ON: u32 = 1 << 1 | 1 << 4 | 1 << 15 | 1 << 26;
 /// Transmit: on, short packets padded, collision values for full duplex.
 const TCTL_ON: u32 = 1 << 1 | 1 << 3 | 0x10 << 4 | 0x40 << 12;
 

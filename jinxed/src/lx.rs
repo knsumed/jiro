@@ -612,9 +612,9 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::FALLOCATE => result(files::fallocate(lx, a[0] as i64, a[1], a[2], a[3])),
         nr::MEMFD_CREATE => result(memfd::create(lx, root, a[0], a[1])),
 
-        // IPv4 sockets.
-        nr::SOCKET if a[0] == inet::AF_INET && lx.view.is_some_and(|v| !v.net) => -abi::EACCES,
-        nr::SOCKET if a[0] == inet::AF_INET => result(inet::socket(lx, a[1], a[2])),
+        // IPv4 and IPv6 sockets.
+        nr::SOCKET if matches!(a[0], inet::AF_INET | inet::AF_INET6) && lx.view.is_some_and(|v| !v.net) => -abi::EACCES,
+        nr::SOCKET if matches!(a[0], inet::AF_INET | inet::AF_INET6) => result(inet::socket(lx, a[0], a[1], a[2])),
         nr::BIND if inet::is(lx, a[0]) => result(inet::bind(lx, root, a[0] as i64, a[1], a[2])),
         nr::LISTEN if inet::is(lx, a[0]) => result(inet::listen(lx, a[0] as i64)),
         nr::CONNECT if inet::is(lx, a[0]) => result(inet::connect(lx, root, a[0] as i64, a[1], a[2])),
@@ -630,7 +630,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::GETSOCKOPT if inet::is(lx, a[0]) => result(inet::getsockopt(lx, root, a)),
         nr::SETSOCKOPT if inet::is(lx, a[0]) => result(inet::setsockopt(lx, root, a)),
 
-        // Unix sockets (and the families jinxed does not have: IPv6...).
+        // Unix sockets (and the families jinxed does not have).
         nr::SOCKET => result(sock::socket(lx, a[0], a[1], a[2])),
         nr::SOCKETPAIR => result(sock::socketpair(lx, root, a[0], a[1], a[2], a[3])),
         nr::BIND => result(sock::bind(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),

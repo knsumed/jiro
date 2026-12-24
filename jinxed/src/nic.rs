@@ -232,10 +232,10 @@ pub mod realtek {
         ]
     }
 
-    /// Its RX_CONFIG: frames for this card and for all, bursts of any
-    /// length, eight descriptors fetched at a time.
+    /// Its RX_CONFIG: frames for this card, for all and for
+    /// groups (IPv6), bursts of any length, eight descriptors fetched at a time.
     pub fn fast_rx(v: u32) -> u32 {
-        8 << 27 | 7 << 8 | 1 << 3 | 1 << 1 | if v <= V8125A { 0 } else { 1 << 11 }
+        8 << 27 | 7 << 8 | 1 << 3 | 1 << 2 | 1 << 1 | if v <= V8125A { 0 } else { 1 << 11 }
     }
 
     /// The descriptor is the card's; it is the last of its ring; the frame

@@ -40,6 +40,7 @@ const INT_MASK: u16 = 0xF;
 /// groups it listens to.
 const MAC: u16 = 0x1;
 const RX_NOW: u16 = 0x7;
+const GROUPS: u16 = 0x8;
 const DATA: u16 = 0x10;
 const RESET: u16 = 0x1F;
 
@@ -104,11 +105,14 @@ impl Ne2k {
         for i in 0..6 {
             r.w8(MAC + i, self.mac[i as usize]);
         }
+        for i in 0..8 {
+            r.w8(GROUPS + i, 0xFF);
+        }
         r.w8(RX_NOW, RX + 1);
         r.w8(COMMAND, GO | LEAVE);
         r.w8(TX_CONFIG, 0);
-        // Frames for this card and for all.
-        r.w8(RX_CONFIG, 1 << 2);
+        // Frames for this card, for all, and for groups (IPv6).
+        r.w8(RX_CONFIG, 1 << 3 | 1 << 2);
         (self.page, self.tx, self.waits) = (RX + 1, 0, None);
     }
 

@@ -429,6 +429,10 @@ fn host_addresses() {
     assert!(!names(&san, "10.0.2.256"));
     let san = with_san(&[(0x82, b"10.0.2.2")]);
     assert!(!names(&san, "10.0.2.2"));
+    // An IPv6 address, however it is written; IPv4's is not its mapped one.
+    let san = with_san(&[(0x87, &[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]), (0x87, &[127, 0, 0, 1])]);
+    assert!(names(&san, "2001:db8::1") && names(&san, "2001:DB8:0::0:1"));
+    assert!(!names(&san, "2001:db8::2") && !names(&san, "[2001:db8::1]") && !names(&san, "::1"));
     // Other kinds of names are skipped; a broken list ends the search.
     let san = with_san(&[(0x81, b"me@a.jiro"), (0xa4, b"\x30\x00"), (0x82, b"a.jiro")]);
     assert!(names(&san, "a.jiro"));

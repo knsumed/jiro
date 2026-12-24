@@ -18,6 +18,7 @@ pub mod pem;
 mod tests;
 
 pub use crate::crypto::{ecdsa::Curve, Hash};
+use crate::net::Addr;
 use der::Reader;
 
 /// A public key, as slices of the certificate.
@@ -427,7 +428,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 
 /// True if the leaf's subjectAltName names `host`: a dNSName (ASCII case
 /// ignored; `*.` as the whole left-most label stands for one label, and
-/// needs two labels after it), or for a dotted-quad host an iPAddress.
+/// needs two labels after it), or for an IP address an iPAddress.
 /// The common name is not looked at.
 pub fn names_host(leaf: &Cert, host: &str) -> bool {
     let h = host.as_bytes();
@@ -435,11 +436,11 @@ pub fn names_host(leaf: &Cert, host: &str) -> bool {
     if h.is_empty() || h.contains(&b'*') {
         return false;
     }
-    let ip = dotted_quad(h);
+    let ip = core::str::from_utf8(h).ok().and_then(Addr::parse);
     let mut r = Reader::new(leaf.san);
     while let Some((tag, v, _)) = r.read() {
         let found = match ip {
-            Some(a) => tag == IP_ADDRESS && v == a,
+            Some(a) => tag == IP_ADDRESS && a.as_v4().map_or(v == a.0, |a| v == a),
             None => tag == DNS_NAME && dns_matches(v, h),
         };
         if found {
@@ -447,20 +448,6 @@ pub fn names_host(leaf: &Cert, host: &str) -> bool {
         }
     }
     false
-}
-
-fn dotted_quad(h: &[u8]) -> Option<[u8; 4]> {
-    let mut a = [0u8; 4];
-    let mut parts = h.split(|&c| c == b'.');
-    for x in a.iter_mut() {
-        let p = parts.next()?;
-        if p.is_empty() || p.len() > 3 || !p.iter().all(u8::is_ascii_digit) {
-            return None;
-        }
-        let v = p.iter().fold(0u32, |v, &d| v * 10 + (d - b'0') as u32);
-        *x = u8::try_from(v).ok()?;
-    }
-    parts.next().is_none().then_some(a)
 }
 
 fn dns_matches(pattern: &[u8], host: &[u8]) -> bool {

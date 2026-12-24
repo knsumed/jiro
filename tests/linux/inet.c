@@ -2,7 +2,7 @@
 // /etc/resolv.conf, DNS through getaddrinfo), a non-blocking TCP connect
 // to a web server on the host and its reply through poll and epoll, a
 // refused connection, UDP to an echo server on the host, 127.0.0.1 (UDP
-// and TCP), and IPv6 refused cleanly.
+// and TCP). IPv6 is in inet6.c.
 //
 //   inet PORT UDPPORT [NAME]
 //
@@ -56,7 +56,7 @@ static void names(const char *name) {
     if (strcmp(text((struct sockaddr_in *)r->ai_addr), "127.0.0.1")) fail("arcane is 127.0.0.1 in /etc/hosts");
     freeaddrinfo(r);
     // AI_ADDRCONFIG: musl tries a UDP socket of each family, connected to
-    // its loopback address; IPv6 must fail the way it expects.
+    // its loopback address.
     struct addrinfo cfg = {.ai_flags = AI_ADDRCONFIG, .ai_socktype = SOCK_STREAM};
     e = getaddrinfo("arcane", "80", &cfg, &r);
     if (e) {
@@ -68,7 +68,8 @@ static void names(const char *name) {
     FILE *f = fopen("/etc/resolv.conf", "r");
     if (!f) fail("open /etc/resolv.conf");
     char line[128], ns[64] = "";
-    while (fgets(line, sizeof line, f)) sscanf(line, "nameserver %63s", ns);
+    while (fgets(line, sizeof line, f))
+        if (!*ns) sscanf(line, "nameserver %63s", ns);
     fclose(f);
     printf("inet: nameserver %s\n", ns);
     if (open("/etc/hosts", O_WRONLY) >= 0 || errno != EACCES) fail("/etc/hosts is read-only");
@@ -279,8 +280,6 @@ int main(int argc, char **argv) {
         printf("inet: PORT UDPPORT [NAME]\n");
         return 2;
     }
-    int s6 = socket(AF_INET6, SOCK_STREAM, 0);
-    if (s6 >= 0 || errno != EAFNOSUPPORT) fail("IPv6 refused with EAFNOSUPPORT");
     names(argc > 3 ? argv[3] : NULL);
     int bytes = http(atoi(argv[1]));
     long took = download(atoi(argv[1]));
@@ -288,6 +287,6 @@ int main(int argc, char **argv) {
     refused();
     udp(atoi(argv[2]));
     loopback();
-    printf("inet: ok (http %d bytes, refused, udp echo, loopback udp and tcp, no ipv6)\n", bytes);
+    printf("inet: ok (http %d bytes, refused, udp echo, loopback udp and tcp)\n", bytes);
     return 0;
 }

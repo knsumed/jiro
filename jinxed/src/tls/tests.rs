@@ -985,9 +985,11 @@ fn our_client_hello() {
     assert_eq!(hello[5 + 38], 32);
     assert_ne!(&hello[5 + 39..5 + 71], &[5; 32]);
     // No SNI for an address.
-    c.start("10.0.2.2", &[5; 64], 0);
-    let ip = c.output().to_vec();
-    assert_eq!(ip.len(), hello.len() - 9 - 9);
+    for ip in ["10.0.2.2", "2001:db8::1"] {
+        let mut c = new_client();
+        c.start(ip, &[5; 64], 0);
+        assert_eq!(c.output().len(), hello.len() - 9 - 9, "{ip}");
+    }
 }
 
 #[test]

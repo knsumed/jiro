@@ -73,7 +73,7 @@ fn realteks_cards() {
     assert_eq!(v.map(fast), [true, true, true, false, false], "an 8125, 8125B, 8126, 8127 and 8168H");
     assert_eq!(v.map(late), [true; 5]);
     assert_eq!((fast_setup(v[0])[3].2, fast_setup(v[1])[3].2), (0x0300, 0x0200));
-    assert_eq!((fast_rx(v[0]), fast_rx(v[1])), (0x4000_070A, 0x4000_0F0A));
+    assert_eq!((fast_rx(v[0]), fast_rx(v[1])), (0x4000_070E, 0x4000_0F0E));
     assert_eq!(rx_len(Chip::R8168, WHOLE | EOR | 64), Some(60));
     assert_eq!(rx_len(Chip::R8168, WHOLE | 1 << 21 | 64), None);
     assert_eq!(rx_len(Chip::R8168, 1 << 29 | 64), None);

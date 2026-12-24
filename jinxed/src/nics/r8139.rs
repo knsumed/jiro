@@ -28,6 +28,8 @@ const INT_STATUS: u16 = 0x3E;
 const TX_ERROR: u16 = 1 << 3;
 const TX_CONFIG: u16 = 0x40;
 const RX_CONFIG: u16 = 0x44;
+/// Which multicast groups it takes, a bit for each hash: all, for IPv6.
+const GROUPS: u16 = 0x08;
 /// Bursts of 1 KiB, the usual gap between frames.
 const TX_SETUP: u32 = 3 << 24 | 6 << 8;
 /// It gave up after 16 collisions, and sends nothing more until told this:
@@ -87,7 +89,9 @@ impl R8139 {
         // frame at the ring's end goes on past it.
         r.w8(COMMAND, RX_TX_ON);
         r.w32(TX_CONFIG, TX_SETUP);
-        r.w32(RX_CONFIG, 7 << 13 | 2 << 11 | 6 << 8 | 1 << 7 | 1 << 3 | 1 << 1);
+        r.w32(GROUPS, !0);
+        r.w32(GROUPS + 4, !0);
+        r.w32(RX_CONFIG, 7 << 13 | 2 << 11 | 6 << 8 | 1 << 7 | 1 << 3 | 1 << 2 | 1 << 1);
         true
     }
 

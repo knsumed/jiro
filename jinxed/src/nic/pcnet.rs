@@ -14,10 +14,10 @@ pub fn length(len: usize) -> u32 {
 
 /// The block the card reads at its start: no special mode, rings of
 /// 2^`rx` and 2^`tx` descriptors at `rx_at` and `tx_at`, its address, and
-/// no multicast.
+/// every multicast group (IPv6 is found that way).
 pub fn init_block(mac: [u8; 6], (rx, rx_at): (u32, u32), (tx, tx_at): (u32, u32)) -> [u32; 7] {
     let [a, b, c, d, e, f] = mac;
-    [tx << 28 | rx << 20, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, 0, 0]), 0, 0, rx_at, tx_at]
+    [tx << 28 | rx << 20, u32::from_le_bytes([a, b, c, d]), u32::from_le_bytes([e, f, 0, 0]), !0, !0, rx_at, tx_at]
 }
 
 /// The length of the frame that came, without its CRC, from the second and
@@ -40,7 +40,7 @@ mod tests {
     #[test]
     fn the_first_block() {
         let b = init_block([0x52, 0x54, 0, 0x12, 0x34, 0x56], (8, 0x10_0000), (6, 0x20_0000));
-        assert_eq!(b, [0x6080_0000, 0x1200_5452, 0x5634, 0, 0, 0x10_0000, 0x20_0000]);
+        assert_eq!(b, [0x6080_0000, 0x1200_5452, 0x5634, !0, !0, 0x10_0000, 0x20_0000]);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 // ping <host>: four echo requests, one a second, and how long each
-// answer took. The host is a name or an address like 10.0.2.2.
+// answer took. The host is a name or an address like 10.0.2.2
+// or fe80::2.
 
 fn why(code: int) -> text {
     if code == -1 { return "no network"; }

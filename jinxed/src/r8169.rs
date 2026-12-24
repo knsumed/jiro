@@ -18,6 +18,8 @@ use jinxed::nic::wires;
 use crate::nics::{delay_us, map, until, zeroed, Regs};
 use crate::pci;
 
+/// Which multicast groups to take, a bit for each hash.
+const GROUPS: u16 = 0x08;
 const TX_RING: u16 = 0x20;
 const COMMAND: u16 = 0x37;
 const RESET: u8 = 1 << 4;
@@ -188,7 +190,10 @@ impl R8169 {
         // must not hand frames over before they are whole.
         let (tx_more, rx_more) = if late { (1 << 7, 0b11 << 14 | 1 << 11) } else { (0, 7 << 13) };
         c.w32(TX_CONFIG, 3 << 24 | 7 << 8 | tx_more);
-        c.w32(RX_CONFIG, if fast { realtek::fast_rx(version) } else { rx_more | 7 << 8 | 1 << 3 | 1 << 1 });
+        // Ours, broadcasts and all multicast (IPv6 is found that way).
+        c.w32(GROUPS, !0);
+        c.w32(GROUPS + 4, !0);
+        c.w32(RX_CONFIG, if fast { realtek::fast_rx(version) } else { rx_more | 7 << 8 | 1 << 3 | 1 << 2 | 1 << 1 });
         if late {
             c.w32(MISC, c.r32(MISC) & !RX_GATE);
         }

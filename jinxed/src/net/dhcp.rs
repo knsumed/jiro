@@ -10,6 +10,8 @@ use super::wire::{self, Route};
 use super::{Config, Ip, Stack};
 
 const RETRY_MS: u64 = 2000;
+/// After this long with no address there may be no server.
+const LATE_MS: u64 = 5000;
 /// Between two REQUESTs to renew a lease, at most.
 const RENEW_MS: u64 = 60_000;
 /// The shortest lease jinxed believes, in seconds.
@@ -39,6 +41,8 @@ enum Phase {
 pub struct Client {
     phase: Phase,
     xid: u32,
+    /// When the first DISCOVER went; 0: not yet.
+    since: u64,
     next_at: u64,
     sends: u8,
     offer: Ip,
@@ -94,6 +98,7 @@ impl Client {
         *self = Client {
             phase: Phase::Selecting,
             xid,
+            since: 0,
             next_at: 0,
             sends: 0,
             offer: [0; 4],
@@ -101,6 +106,10 @@ impl Client {
             renew_at: 0,
             ends_at: 0,
         };
+    }
+
+    pub fn late(&self, now: u64) -> bool {
+        self.since != 0 && now >= self.since.saturating_add(LATE_MS)
     }
 }
 
@@ -125,6 +134,9 @@ impl Stack {
         let wait = if renew { RENEW_MS.min((d.ends_at - now) / 2).max(RETRY_MS) } else { RETRY_MS };
         d.next_at = now.saturating_add(wait);
         d.sends = d.sends.saturating_add(1);
+        if d.since == 0 {
+            d.since = now.max(1);
+        }
         let m = out.get_mut(wire::UDP_DATA..wire::UDP_DATA + MIN_LEN)?;
         m.fill(0);
         m[..4].copy_from_slice(&[1, 1, 6, 0]);
@@ -146,7 +158,7 @@ impl Stack {
             }
         }
         m[o] = 255;
-        let r = Route { src_mac: self.mac, dst_mac: wire::BROADCAST, src: ours, dst: [255; 4] };
+        let r = Route { src_mac: self.mac, dst_mac: wire::BROADCAST, src: ours.into(), dst: [255; 4].into() };
         Some(wire::put_udp(out, &r, 68, 67, MIN_LEN))
     }
 

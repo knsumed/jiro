@@ -279,7 +279,8 @@ impl Conn {
         w.u16(AES_128_GCM);
         w.put(&[1, 0]);
         let exts = w.start(2);
-        if !h.is_empty() && !is_ipv4(h) {
+        // Nor for an IPv6 address: no name has a colon.
+        if !h.is_empty() && !is_ipv4(h) && !h.contains(&b':') {
             w.u16(SERVER_NAME);
             let e = w.start(2);
             let list = w.start(2);

@@ -26,11 +26,12 @@ const INT_MASK: u16 = 0x38;
 const PINS: u16 = 0x48;
 
 /// In MODE: receive, send; full duplex; the MII port, with no test of the
-/// collision signal; a frame is sent once all of it is in the card.
+/// collision signal; a frame is sent once all of it is in the card; every
+/// multicast group (IPv6 is found that way).
 const RX_ON: u32 = 1 << 1;
 const TX_ON: u32 = 1 << 13;
 const FULL_DUPLEX: u32 = 1 << 9;
-const MII: u32 = 1 << 25 | 1 << 21 | 1 << 19 | 1 << 18;
+const MII: u32 = 1 << 25 | 1 << 21 | 1 << 19 | 1 << 18 | 1 << 7;
 
 /// PINS: the EEPROM's select, clock, and wires in and out; a read, of it.
 const SELECT: u32 = 1;

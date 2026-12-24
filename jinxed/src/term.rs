@@ -580,7 +580,7 @@ impl Paint for Painted<'_> {
 }
 
 /// `net`: the card, then the addresses from DHCP (or that they are
-/// coming). Whether there is a card.
+/// coming) and IPv6's. Whether there is a card.
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
@@ -613,6 +613,14 @@ fn net_out(out: &mut dyn Write) -> bool {
         }
         for (what, t) in [("received", n.received), ("sent", n.sent)] {
             let _ = writeln!(out, "{}: {} frames, {} KiB", what, t.frames, t.bytes.div_ceil(1024));
+        }
+    }
+    if let Some((st, now)) = netdev::stack_now() {
+        for a in st.addrs6() {
+            let _ = writeln!(out, "ipv6:    {}", a);
+        }
+        for (what, a) in st.router6(now).map(|a| ("gateway:", a)).into_iter().chain(st.servers6(now).map(|a| ("dns:    ", a))) {
+            let _ = writeln!(out, "{} {}", what, a);
         }
     }
     true

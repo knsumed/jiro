@@ -23,7 +23,7 @@ use core::ptr::addr_of_mut;
 use jinxed::clock::DateTime;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
-use jinxed::net::{ntp, Config, Error, Ip, Poll, Socket, Stack};
+use jinxed::net::{ntp, Addr, Config, Error, Poll, Socket, Stack};
 use jinxed::nic::{choose, Link};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
@@ -37,8 +37,13 @@ use crate::xhci::net as usb;
 use crate::{arch::irq, sched};
 
 /// Connections arcane programs may hold at once: who owns each, and its
-/// socket in the stack.
+/// socket in the stack, two while it is not known which one will answer.
 const SOCKETS: usize = 4;
+/// How long the answer for a name's other kind of address is waited for,
+/// and how long the first address may take before the second is tried too
+/// (RFC 8305).
+const OTHER_MS: u64 = 50;
+const NEXT_MS: u64 = 250;
 /// How long a program waits for a connection or a reply, at most.
 const WAIT_MS: u64 = 20_000;
 
@@ -192,10 +197,11 @@ const LINK_MS: u64 = 500;
 static mut READY: bool = false;
 static mut STACK: MaybeUninit<Stack> = MaybeUninit::uninit();
 static mut OWNERS: [u32; SOCKETS] = [0; SOCKETS];
-static mut SOCKS: [Socket; SOCKETS] = [Socket(0); SOCKETS];
+static mut SOCKS: [[Option<Socket>; 2]; SOCKETS] = [[None; 2]; SOCKETS];
 /// Free frames kept for jinxed when a socket slot asks for its rings.
 const RESERVE: u64 = 1024;
-static mut SAID: bool = false;
+/// The log has the IPv4 address, and the IPv6 one.
+static mut SAID: [bool; 2] = [false; 2];
 
 /// The clock from the network: what clock.txt says, the client, and what
 /// came of it, for the settings.
@@ -293,9 +299,13 @@ fn owners() -> &'static mut [u32; SOCKETS] {
     unsafe { &mut *addr_of_mut!(OWNERS) }
 }
 
-/// The stack's socket behind handle `i`.
+fn socks(i: usize) -> &'static mut [Option<Socket>; 2] {
+    unsafe { &mut (*addr_of_mut!(SOCKS))[i] }
+}
+
+/// The stack's socket behind handle `i` (one it does not have, if none).
 fn sock_of(i: usize) -> Socket {
-    unsafe { (*addr_of_mut!(SOCKS))[i] }
+    socks(i)[0].unwrap_or(Socket(u8::MAX))
 }
 
 fn secure() -> &'static mut [bool; SOCKETS] {
@@ -386,10 +396,10 @@ fn look(now: u64) {
         });
         st.new_card(mac);
     } else {
-        st.new_link();
+        st.new_link(sched::now_ms());
     }
     clock().1.restart(st);
-    unsafe { *addr_of_mut!(SAID) = false };
+    unsafe { *addr_of_mut!(SAID) = [false; 2] };
 }
 
 pub fn present() -> bool {
@@ -410,21 +420,29 @@ pub fn stack_now() -> Option<(&'static mut Stack, u64)> {
     Some((stack()?, sched::now_ms()))
 }
 
-/// Opens a TCP connection, giving the stack the rings of a socket slot
-/// first if it needs them.
-pub fn tcp_connect(ip: Ip, port: u16) -> Result<Socket, Error> {
-    let st = stack().ok_or(Error::NoNetwork)?;
-    if st.needs_buffer() {
-        let pages = (jinxed::net::TCP_BUF as u64).div_ceil(4096);
-        let f = crate::process::frames();
-        if f.free_count() >= RESERVE + pages {
-            if let Some(at) = f.alloc_contiguous(pages) {
-                // SAFETY: frames of its own, identity-mapped, kept for good.
-                st.give_buffer(unsafe { &mut *(at as *mut jinxed::net::Buffer) });
-            }
+/// Gives the stack the rings of a socket slot, if there is memory.
+fn give(st: &mut Stack) {
+    let pages = (jinxed::net::TCP_BUF as u64).div_ceil(4096);
+    let f = crate::process::frames();
+    if f.free_count() >= RESERVE + pages {
+        if let Some(at) = f.alloc_contiguous(pages) {
+            // SAFETY: frames of its own, identity-mapped, kept for good.
+            st.give_buffer(unsafe { &mut *(at as *mut jinxed::net::Buffer) });
         }
     }
+}
+
+/// Opens a TCP connection, giving the stack the rings of a socket slot
+/// first if it needs them.
+fn open(st: &mut Stack, ip: Addr, port: u16) -> Result<Socket, Error> {
+    if st.needs_buffer() {
+        give(st);
+    }
     st.connect(ip, port, sched::now_ms())
+}
+
+pub fn tcp_connect(ip: Addr, port: u16) -> Result<Socket, Error> {
+    open(stack().ok_or(Error::NoNetwork)?, ip, port)
 }
 
 /// The most frames one timer tick sends.
@@ -453,17 +471,21 @@ pub fn poll() {
         match client.answer(choice, stack, &r, data, now) {
             (_, Some(time)) => clock_answer(time),
             (true, None) => {}
-            (false, None) => crate::lx::inet::datagram(r.lport, r.src, r.sport, data),
+            (false, None) => crate::lx::inet::datagram((r.dst, r.lport), (r.src, r.sport), data),
         }
     }
     // Whatever the card takes: what waits too long must end.
     stack.tick(now);
+    if stack.listener_needs_buffer() {
+        give(stack);
+    }
     let mut out = [0u8; 1514];
     // This runs with interrupts off: whatever the stack wants, a bounded
     // number of frames per tick; the rest goes at the next one.
     for _ in 0..FRAMES_PER_TICK {
         // A frame the stack made and the card did not take is lost.
         if card.as_mut().is_some_and(|c| !c.up() || !c.card.has_room()) {
+            stack.deliver_own(now, &mut out);
             break;
         }
         // With no card it goes nowhere.
@@ -474,20 +496,25 @@ pub fn poll() {
     }
     crate::lx::inet::changed();
     let said = unsafe { &mut *addr_of_mut!(SAID) };
-    if let (false, Some(c)) = (*said, stack.config()) {
-        *said = true;
-        let mut log = crate::serial::Serial;
+    let mut log = crate::serial::Serial;
+    if let (false, Some(c)) = (said[0], stack.config()) {
+        said[0] = true;
         let _ = writeln!(log, "network: {}, gateway {}, dns {}", IpText(c.ip), IpText(c.gateway), IpText(c.dns));
+    }
+    if let (false, Some(router)) = (said[1], stack.router6(now).filter(|_| stack.online6(now))) {
+        said[1] = true;
+        for a in stack.addrs6().filter(|a| !a.link_local()) {
+            let _ = writeln!(log, "network: {}, router {}", a, router);
+        }
     }
 }
 
 /// An address as 10.0.2.15.
-pub struct IpText(pub Ip);
+pub struct IpText(pub jinxed::net::Ip);
 
 impl core::fmt::Display for IpText {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let [a, b, c, d] = self.0;
-        write!(f, "{}.{}.{}.{}", a, b, c, d)
+        Addr::v4(self.0).fmt(f)
     }
 }
 
@@ -518,24 +545,122 @@ fn wait<T>(ms: u64, mut step: impl FnMut(&mut Stack, u64) -> Poll<T>, timeout: T
     }
 }
 
-/// The address of `host`: dotted, or looked up.
-fn address(host: &str) -> Result<Ip, Error> {
-    if let Some(ip) = Stack::parse_ip(host) {
-        return Ok(ip);
+/// A host as a program gives it: an IPv6 address may be in brackets, as in
+/// a URL.
+fn bare(host: &str) -> &str {
+    host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host)
+}
+
+/// The addresses of `host`, the one to try first in front: written out, or
+/// looked up, once there is a way out.
+fn addresses(host: &str) -> Result<[Option<Addr>; 2], Error> {
+    if let Some(ip) = Addr::parse(bare(host)) {
+        reachable(ip)?;
+        return Ok([Some(ip), None]);
     }
     if host.is_empty() || host.len() > 253 {
         return Err(Error::BadArgument);
     }
-    let slot = stack().ok_or(Error::NoNetwork)?.lookup(host, sched::now_ms())?;
-    wait(WAIT_MS, |s, now| s.lookup_poll(slot, now), Err(Error::TimedOut))
+    if host.eq_ignore_ascii_case("localhost") {
+        return Ok([Some(Addr::LOCAL), Some(Addr::LOCAL4)]);
+    }
+    configured()?;
+    let st = stack().ok_or(Error::NoNetwork)?;
+    let now = sched::now_ms();
+    // One of them, or both; `lookup` asks for IPv6 when that is all there is.
+    let first = st.lookup(host, now)?;
+    let mut six = if st.config().is_some() && st.online6(now) { st.lookup6(host, now).ok() } else { None };
+    let (mut one, mut two) = (None, None);
+    let mut since = 0;
+    wait(
+        WAIT_MS,
+        |s, now| {
+            if one.is_none() {
+                if let Poll::Ready(r) = s.lookup_poll(first, now) {
+                    (one, since) = (Some(r), now);
+                }
+            }
+            if let Some(Poll::Ready(r)) = six.map(|slot| s.lookup_poll(slot, now)) {
+                (six, two) = (None, r.ok());
+            }
+            // IPv4's is waited for to its end: IPv6 may not work.
+            match one {
+                Some(r) if six.is_none() || r.is_ok() && now >= since + OTHER_MS => {
+                    if let Some(slot) = six {
+                        s.lookup_drop(slot);
+                    }
+                    Poll::Ready(match (two, r) {
+                        (Some(two), Ok(one)) if s.first6(two, now) => Ok([Some(two), Some(one)]),
+                        (Some(two), Err(_)) => Ok([Some(two), None]),
+                        (two, r) => r.map(|one| [Some(one), two]),
+                    })
+                }
+                _ => Poll::Pending,
+            }
+        },
+        Err(Error::TimedOut),
+    )
 }
 
-/// Waits for an address from DHCP (a program started right after boot).
+/// Waits for a way out (a program started right after boot).
 fn configured() -> Result<(), Error> {
     if !present() {
         return Err(Error::NoNetwork);
     }
-    wait(5000, |s, _| if s.config().is_some() { Poll::Ready(Ok(())) } else { Poll::Pending }, Err(Error::NoNetwork))
+    wait(5000, |s, now| if s.ready(now) { Poll::Ready(()) } else { Poll::Pending }, ());
+    if stack().is_some_and(|s| s.online(sched::now_ms())) { Ok(()) } else { Err(Error::NoNetwork) }
+}
+
+/// The same for a way to `ip`; IPv6 is only waited for while it starts.
+fn reachable(ip: Addr) -> Result<(), Error> {
+    let step = |s: &mut Stack, now| match s.from(ip, now) {
+        Some(_) => Poll::Ready(Ok(())),
+        None if !present() || !ip.is_v4() && !s.starting6() => Poll::Ready(Err(Error::NoNetwork)),
+        None => Poll::Pending,
+    };
+    wait(5000, step, Err(Error::NoNetwork))
+}
+
+/// Connects handle `i` to the first of `to` that answers: the second is
+/// tried when the first failed, or did not answer for `NEXT_MS`.
+fn race(i: usize, to: [Option<Addr>; 2], port: u16) -> Result<(), Error> {
+    let (mut next, mut at) = (0, 0);
+    let mut err = Error::NoNetwork;
+    let r = wait(
+        WAIT_MS,
+        |st, now| {
+            for k in 0..next {
+                let Some(s) = socks(i)[k] else { continue };
+                match st.connected(s, now) {
+                    Poll::Pending => {}
+                    Poll::Ready(Ok(())) => {
+                        socks(i).swap(0, k);
+                        return Poll::Ready(Ok(()));
+                    }
+                    Poll::Ready(Err(e)) => {
+                        st.abort(s);
+                        (socks(i)[k], err, at) = (None, e, now);
+                    }
+                }
+            }
+            if next < 2 && now >= at {
+                match to[next].map(|ip| open(st, ip, port)) {
+                    Some(Ok(s)) => (socks(i)[next], at) = (Some(s), now + NEXT_MS),
+                    Some(Err(e)) => err = e,
+                    None => {}
+                }
+                next += 1;
+            }
+            if next == 2 && *socks(i) == [None; 2] { Poll::Ready(Err(err)) } else { Poll::Pending }
+        },
+        Err(Error::TimedOut),
+    );
+    for s in socks(i).iter_mut().skip(r.is_ok() as usize) {
+        if let (Some(s), Some(st)) = (s.take(), stack()) {
+            st.abort(s);
+        }
+    }
+    r
 }
 
 /// Handle `sock` of task `task`, if it holds it.
@@ -547,22 +672,16 @@ fn owned(task: u32, sock: u64) -> Option<usize> {
 /// `connect(host, port)`: a handle, or an error.
 pub fn connect(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     let port = u16::try_from(port).ok().filter(|&p| p != 0).ok_or(Error::BadArgument)?;
-    configured()?;
     // One task may not take every socket from the others.
     if owners().iter().filter(|&&o| o == task).count() >= SOCKETS - 1 {
         return Err(Error::Busy);
     }
-    let ip = address(host)?;
+    let to = addresses(host)?;
     let i = owners().iter().position(|&o| o == 0).ok_or(Error::Busy)?;
-    let s = tcp_connect(ip, port)?;
     owners()[i] = task;
-    unsafe { (*addr_of_mut!(SOCKS))[i] = s };
+    *socks(i) = [None; 2];
     secure()[i] = false;
-    let r = wait(WAIT_MS, |st, now| st.connected(s, now), Err(Error::TimedOut));
-    if let Err(e) = r {
-        if let Some(st) = stack() {
-            st.abort(s);
-        }
+    if let Err(e) = race(i, to, port) {
         owners()[i] = 0;
         return Err(e);
     }
@@ -585,7 +704,7 @@ pub fn connect_tls(task: u32, host: &str, port: u64) -> Result<u64, Error> {
     crate::rng::bytes(&mut random);
     // SAFETY: i < SOCKETS (a handle).
     unsafe { Client::init_in_place((addr_of_mut!(CLIENTS) as *mut Client).add(i)) };
-    client(i).start(host, &random, crate::rtc::utc().unix());
+    client(i).start(bare(host), &random, crate::rtc::utc().unix());
     random.fill(0);
     secure()[i] = true;
     ended_stream()[i] = false;
@@ -824,18 +943,17 @@ pub fn close(task: u32, sock: u64) {
 
 /// `ping(host)`: the round trip in ms.
 pub fn ping(host: &str) -> Result<u64, Error> {
-    configured()?;
-    let ip = address(host)?;
+    let ip = addresses(host)?[0].ok_or(Error::NotFound)?;
     let slot = stack().ok_or(Error::NoNetwork)?.ping(ip, sched::now_ms())?;
     wait(WAIT_MS, |s, now| s.ping_poll(slot, now), Err(Error::TimedOut))
 }
 
 /// `net_status()`: 1 with an address, 0 still waiting, -1 no card.
 pub fn status() -> i64 {
-    match config() {
+    match stack() {
         _ if !present() => -1,
-        Some(_) => 1,
-        None => 0,
+        Some(st) if st.online(sched::now_ms()) => 1,
+        _ => 0,
     }
 }
 
@@ -844,7 +962,9 @@ pub fn ended(task: u32) {
     let Some(stack) = stack() else { return };
     for (i, o) in owners().iter_mut().enumerate() {
         if *o == task {
-            stack.abort(sock_of(i));
+            for s in socks(i).iter_mut().filter_map(Option::take) {
+                stack.abort(s);
+            }
             *o = 0;
             forget(i);
         }

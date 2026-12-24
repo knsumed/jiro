@@ -23,7 +23,7 @@
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
-# 14. net, inet, tls, tabi: the network (arcane's programs, then Linux
+# 14. net, inet, tls, tabi, ipv6: the network (arcane's programs, then Linux
 #     programs through the socket API); net-cards, net-cable: every card
 #     QEMU has, the cable pulled, two cards
 # 15. kumi: the boot menu of arcane-boot, its countdown, text mode, safe mode,
@@ -142,7 +142,7 @@ names = {" ": "spc", ".": "dot", "/": "slash", "-": "minus", ":": "shift-semicol
          "+": "shift-equal", "@": "shift-2", ",": "comma", "_": "shift-minus", "\"": "shift-apostrophe",
          "'"'"'": "apostrophe", ">": "shift-dot", "<": "shift-comma", "\\": "backslash",
          "|": "shift-backslash", ";": "semicolon", "*": "shift-8", "$": "shift-4", "%": "shift-5", "!": "shift-1",
-         "~": "shift-grave_accent", "{": "shift-bracket_left", "}": "shift-bracket_right"}
+         "[": "bracket_left", "]": "bracket_right", "~": "shift-grave_accent", "{": "shift-bracket_left", "}": "shift-bracket_right"}
 key = lambda c: names.get(c, "shift-" + c.lower() if c.isupper() else c)
 print(" ".join(" ".join(key(c) for c in line) + " ret" for line in sys.argv[1:]))' "$@"
 }
@@ -1883,7 +1883,9 @@ serial_has net "get: connection refused"
 if grep -q "jinxed panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
 
 # net-e1000e, net-igb, net-virtio, net-rtl8139: the other cards jinxed knows, on the same
-# network: an address, a ping and a file from the host.
+# network: an address, a ping over IPv4 and IPv6 (whose router finds arcane
+# by multicast) and a file from the host. The cable is taken out and put
+# in again before that.
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
 web=$!
@@ -1891,12 +1893,15 @@ sleep 1
 for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net rtl8139:rtl8139c+; do
   model=${card%%:*} name=${card#*:} s=net-${model%%-*}
   # shellcheck disable=SC2046
-  BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/arcane.img "$s" $(keys "net" "run ping 10.0.2.2" \
+  BOOT_WAIT=4 BOOT_EXTRA="-nic user,id=box,model=$model" boot build/arcane.img "$s" until:gateway mon:set_link:box:off pause1 mon:set_link:box:on until:cable:in pause4 $(keys "net" "run ping 10.0.2.2" "run ping fec0::2") pause4 $(keys \
     "run get http://10.0.2.2:$port/hello.txt")
   serial_has "$s" "network: $name, 52:54:00:12:34:56"
   serial_has "$s" "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
+  serial_has "$s" "network: cable out"
+  serial_has "$s" "network: cable in"
   serial_has "$s" "address: 10.0.2.15"
-  serial_has "$s" "4 of 4 answered"
+  serial_has "$s" "answer from 10.0.2.2 in "
+  serial_has "$s" "answer from fec0::2 in "
   serial_has "$s" "hello from the host"
 done
 kill "$web" 2>/dev/null
@@ -1962,8 +1967,8 @@ serial_has net-clock-old "clock: 10.0.2.2 says 2019-01-01 00:00 UTC, too far bac
 # inet: a Linux program on the network through the socket API
 # (tests/linux/inet.c): names from /etc/hosts and DNS, a non-blocking TCP
 # connect and an HTTP reply through poll and epoll, 1 MiB checked byte by
-# byte, a refused connection, UDP to an echo server on the host, 127.0.0.1,
-# and IPv6 refused. Needs the linux session's disk.
+# byte, a refused connection, UDP to an echo server on the host, 127.0.0.1.
+# Needs the linux session's disk.
 mkdir -p build/inet-www && cp tests/net/hello.txt build/inet-www/
 python3 -c 'open("build/inet-www/big.bin", "wb").write(bytes(i * 7 % 251 for i in range(1 << 20)))'
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -1985,7 +1990,7 @@ BOOT_WAIT=8 BOOT_DISK=build/linux-disk.img BOOT_EXTRA="-m 1G -nic user,model=e10
 kill "$web" "$echo_server" 2>/dev/null
 serial_has inet "inet: nameserver 10.0.2.3"
 serial_has inet "inet: 1 MiB in "
-serial_has inet "inet: ok (http 226 bytes, refused, udp echo, loopback udp and tcp, no ipv6)"
+serial_has inet "inet: ok (http 226 bytes, refused, udp echo, loopback udp and tcp)"
 # DNS goes out through QEMU to the host's name server: checked if the host
 # itself can look the name up.
 if getent hosts example.com >/dev/null 2>&1; then serial_has inet "inet: dns example.com is "
@@ -2217,12 +2222,13 @@ for card in rtl8139:rtl8139 pcnet:pcnet vmxnet3:vmxnet3 tulip:tulip i82559er:i82
   [ "$model" = rtl8139 ] && img=build/arcane-8139.img
   # shellcheck disable=SC2046
   BOOT_WAIT=2 BOOT_EXTRA="-nic user,model=$model" boot $img "$s" $(keys "run ping 10.0.2.2" \
-    "run get http://10.0.2.2:$port/hello.txt" "run get http://10.0.2.2:$port/big.txt big.txt") pause12 $(keys "net")
+    "run get http://10.0.2.2:$port/hello.txt" "run get http://10.0.2.2:$port/big.txt big.txt") pause12 $(keys "net" "run ping fec0::2") pause4
   serial_has "$s" "network: $name, 52:54:00:12:34:56"
   serial_has "$s" "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
   serial_has "$s" "4 of 4 answered"
   serial_has "$s" "hello from the host"
   serial_has "$s" "3000000 bytes saved in big.txt"
+  serial_has "$s" "answer from fec0::2 in "
   if grep -qE "^received: 2[0-9]{3} frames, 3[0-9]{3} KiB" "build/$s.serial"; then echo "PASS [$s] what came is counted"
   else echo "FAIL [$s] what came is not counted"; ok=0; fi
   if grep -q "jinxed panic" "build/$s.serial"; then echo "FAIL [$s] unexpected panic"; ok=0; fi
@@ -2381,6 +2387,101 @@ BOOT_EFI=other BOOT_VGA=std BOOT_EXTRA="-drive format=raw,file=fat:rw:build/othe
 serial_has big-jinxed-other "JINXED.BIN is of another version than this arcane-boot"
 rm -rf build/other-esp build/target-jiro.img build/target-jiro2.img
 rm -f build/big.iso build/big-disk.img build/arcane-big.img build/target-big.img build/target-old.img
+
+# ipv6: QEMU's user network has an IPv6 router (fec0::/64): an address, a
+# ping. Then a Linux server on [::] (tests/linux/inet6.c) for arcane's own
+# programs over ::1 and 127.0.0.1, and for the host (over IPv4, which QEMU
+# passes on), TCP and UDP. ipv6-net: a whole network with IPv6 in a
+# program (tests/net/six.py, as the host may have none): an address
+# somebody has, names with one address or both, one that does not answer,
+# a smaller link on the way, a machine that goes away without a word, calls
+# from outside, and the cable taken out and put in. ipv6-only: the same
+# without IPv4.
+mkdir -p build/ipv6-root && rm -rf build/ipv6-root && cp -r build/root build/ipv6-root
+musl-gcc -static-pie -O2 -o build/ipv6-root/arcane/home/inet6 tests/linux/inet6.c
+rm -f build/ipv6-disk.img
+jfs/target/release/mkjfs build/ipv6-disk.img build/ipv6-root >/dev/null
+any_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
+port=$(any_port)
+rm -f build/ipv6-host.txt build/ipv6-udp.txt
+( for _ in $(seq 90); do
+    curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/" >> build/ipv6-host.txt && [ -s build/ipv6-host.txt ] && break
+    sleep 1
+  done ) &
+host=$!
+python3 -c '
+import socket, sys, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(1)
+s.connect(("127.0.0.1", int(sys.argv[1])))
+for _ in range(90):
+    try:
+        s.send(b"over udp")
+        open("build/ipv6-udp.txt", "wb").write(s.recv(99))
+        break
+    except OSError: time.sleep(1)' "$port" &
+host="$host $!"
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_DISK=build/ipv6-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000,hostfwd=tcp:127.0.0.1:$port-:8080,hostfwd=udp:127.0.0.1:$port-:8080" \
+  boot build/arcane.img ipv6 pause2 $(keys "net" "run ping fec0::2") pause4 $(keys "run ping ::1") pause3 $(keys "run ping 2001:db8::1") pause4 \
+  $(keys "run inet6 local") pause2 $(keys "go inet6 serve 8080 4") pause6 $(keys "run get http://[::1]:8080/" "run get http://localhost:8080/" \
+  "run get http://127.0.0.1:8080/" "run get http://[::1]:8081/" "run get http://[::1/")
+# shellcheck disable=SC2086
+kill $host 2>/dev/null
+serial_has ipv6 "ipv6:    fe80::"
+serial_has ipv6 "ipv6:    fec0::"
+serial_has ipv6 "gateway: fe80::2"
+serial_has ipv6 "answer from fec0::2 in "
+serial_has ipv6 "answer from ::1 in 0 ms"
+serial_has ipv6 "inet6: local ok"
+serial_has ipv6 "served by arcane to ::1"
+serial_has ipv6 "served by arcane to ::ffff:127.0.0.1"
+serial_has ipv6 "inet6: served"
+serial_has ipv6 "get: connection refused"
+if grep -q "served by arcane to ::ffff:10.0.2.2" build/ipv6-host.txt; then echo "PASS [ipv6] the host gets a page from arcane"
+else echo "FAIL [ipv6] the host gets no page from arcane"; ok=0; fi
+if grep -q "over udp" build/ipv6-udp.txt; then echo "PASS [ipv6] the host's datagram comes back"
+else echo "FAIL [ipv6] the host's datagram does not come back"; ok=0; fi
+if grep -q "jinxed panic\|not supported" build/ipv6.serial; then echo "FAIL [ipv6] a panic or a missing call"; ok=0; fi
+# box_has NAME TEXT: tests/net/six.py saw TEXT
+box_has() {
+  if grep -qF -- "$2" "build/$1-box.txt"; then echo "PASS [$1] the network saw '$2'"
+  else echo "FAIL [$1] the network did not see '$2'"; ok=0; fi
+}
+for kind in net only; do
+  s=ipv6-$kind qport=$(any_port) bport=$(any_port)
+  python3 tests/net/six.py "$qport" "$bport" "build/$s-box.txt" "$([ $kind = only ] && echo only6)" &
+  box=$!
+  more=("run get http://v4.test/" "run get http://refuses.test/")
+  if [ $kind = net ]; then more+=("run get http://dead.test/" "run inet6 net"); fi
+  # shellcheck disable=SC2046
+  BOOT_WAIT=3 BOOT_TIMEOUT=150 BOOT_DISK=build/ipv6-disk.img \
+    BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
+    boot build/arcane.img "$s" pause3 $(keys "net" "run ping v6.test") pause4 $(keys "run get http://both.test/" "run get http://v6.test/" \
+    "run get http://[2001:db8:77::80]/big big.txt" "${more[@]}") pause12 \
+    mon:set_link:box:off pause8 mon:set_link:box:on pause5 $(keys "run get http://v6.test/ after.txt") pause2
+  kill "$box" 2>/dev/null
+  serial_has "$s" "ipv6:    2001:db8:6:"
+  serial_has "$s" "dns:     2001:db8:6::53"
+  serial_has "$s" "answer from v6.test in "
+  serial_has "$s" "300000 bytes saved in big.txt"
+  serial_has "$s" "37 bytes saved in after.txt"
+  for line in "dad: the first address is taken" "dad: another address is tried" "a router is asked for" "mld: groups are reported" "cable: a router is asked for at once" \
+    "http over ipv6 / Host: both.test" "http over ipv6 / Host: v6.test" "http over ipv6 /big Host: [2001:db8:77::80]"; do
+    box_has "$s" "$line"
+  done
+  if grep "BAD" "build/$s-box.txt"; then echo "FAIL [$s] wrong packets"; ok=0; fi
+  if grep -q "jinxed panic\|not supported" "build/$s.serial"; then echo "FAIL [$s] a panic or a missing call"; ok=0; fi
+done
+for line in "http over ipv4 / Host: v4.test" "dead: a SYN with no answer" "http over ipv4 / Host: dead.test" "http over ipv4 / Host: refuses.test" "small: too big, said so" "gone: asked whether it is still there" "cable: dhcp is asked at once" \
+  "called arcane over ipv6: served to 2001:db8:77::80" "called arcane over ipv4: served to ::ffff:203.0.113.80" \
+  "arcane answers a datagram over ipv6: thanks" "arcane answers a datagram over ipv4: thanks"; do
+  box_has ipv6-net "$line"
+done
+serial_has ipv6-net "inet6: net ok"
+box_has ipv6-only "dns over ipv6"
+serial_has ipv6-only "get: name not found"
+serial_has ipv6-only "get: connection refused"
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
