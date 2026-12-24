@@ -3693,9 +3693,9 @@ BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,mo
 kill "$store_server" 2>/dev/null
 for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "window: plateforme" "window: closed" \
   "[--menu] [two words] [/arcane/home/my paper.pdf]" "[--menu] [two words] [/arcane/home/plain.txt]" \
-  "pinned jyu files paint edit browser settings org.jiro.Hello" "app/org.jiro.Greedy/x86_64/stable: installed"; do serial_has store "$line"; done
-for line in "org.jiro.Greedy: its new version also wants to read, change and delete all your files: install it again to agree" \
-  "app/org.jiro.Hello/x86_64/stable: up to date" "window: shown"; do serial_has store-next "$line"; done
+  "pinned jyu files paint edit browser settings org.jiro.Hello" "app/org.jiro.Greedy/x86_64/stable : installé"; do serial_has store "$line"; done
+for line in "org.jiro.Greedy: sa nouvelle version veut aussi lire, modifier et supprimer tous vos fichiers : installez-la à nouveau pour accepter" \
+  "app/org.jiro.Hello/x86_64/stable : à jour" "window: shown"; do serial_has store-next "$line"; done
 # The picture: in the list, in the menu, on the taskbar; its window.
 for at in "store-list 237 288" "store-menu 425 462" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
   # shellcheck disable=SC2086
