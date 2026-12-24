@@ -317,7 +317,7 @@ fn hostile_input_does_not_panic() {
 
 #[cfg(test)]
 fn read_list(name: &str) -> std::string::String {
-    let path = format!("{}/../root/jiro/system/blocker/{}", env!("CARGO_MANIFEST_DIR"), name);
+    let path = format!("{}/../root/arcane/system/blocker/{}", env!("CARGO_MANIFEST_DIR"), name);
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 

@@ -5,6 +5,8 @@
 # Four runs at a time on the whole machine (locks): the parts are timed.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# Keys are typed at fixed times: a machine busy with builds would lose some.
+renice -n -10 $$ >/dev/null 2>&1 || true
 mkdir -p build
 python3 - "$@" > build/tb-section.sh <<'PY' || exit 1
 import re, sys

@@ -261,7 +261,7 @@ impl Conn {
         self.secret.copy_from_slice(&random[32..]);
         // The session id only has to look random: made from the random
         // bytes, it tells nothing of them.
-        self.sid = hmac(b"arcane tls session id", random);
+        self.sid = hmac(b"jiro tls session id", random);
         self.sid_len = 32;
         self.transcript = Sha256::new();
         self.phase = Phase::ServerHello;

@@ -33,7 +33,7 @@
 # in all (seconds, default 90). BOOT_MENU: the keys for kumi, the boot menu,
 # typed once arcane-boot says on COM1 that it shows it (default "ret": arcane at
 # once; "" lets the countdown run); the other keys start some seconds later,
-# once jinxed is up.
+# once jinxed says that jyu is ready.
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -93,6 +93,8 @@ boot() {
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
     sleep "$start"
+    # On a busy machine jinxed may need longer; the keys would be lost.
+    for _ in $(seq 200); do grep -aq "jyu: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
@@ -116,6 +118,8 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
+      # until:TEXT: wait (30 s at most) for TEXT on COM1, ':' for spaces
+      until:*) for _ in $(seq 300); do grep -aqF "$(echo "${k#until:}" | tr ':' ' ')" "build/$name.serial" && break; sleep 0.1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
@@ -466,7 +470,7 @@ pixel tb-round-popup 300 709 2c2140
 cp build/arcane-disk.img build/files-app-disk.img
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.img files-app \
-  $(mouse 315,116 down 370,116 430,116 up pause1 shot:fa-select ctrl-shift-c e c h o spc x ctrl-shift-v ret \
+  $(mouse 315,116 down 370,116 462,116 up pause1 shot:fa-select ctrl-shift-c e c h o spc x ctrl-shift-v ret \
     40,780 click 100,430 click pause3 shot:fa-open \
     ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
     backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
@@ -881,9 +885,9 @@ serial_has kumi-uefi "kumi: arcane (text mode)"
 serial_has kumi-uefi "screen: text 80x25 on 1280x800"
 serial_has kumi-uefi "notes.txt  pictures/  welcome.txt"
 pixel kumi-menu 5 5 d4d4cb
-pixel kumi-menu 126 203 7a1f1f
-pixel kumi-menu 900 180 7a1f1f
-pixel kumi-menu 940 180 161616
+pixel kumi-menu 119 200 7a1f1f
+pixel kumi-menu 850 180 d4d4cb
+pixel kumi-menu 650 400 161616
 pixel kumi-uefi-text 5 5 000000
 pixel kumi-uefi-text 640 764 000000
 if grep -q "jinxed panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
@@ -927,7 +931,7 @@ else echo "FAIL [keys] last screen row is '$last'"; ok=0; fi
 boot build/arcane.img shell \
   l s ret \
   c a t spc w e l tab ret \
-  c d spc slash j i r o slash s y s tab ret \
+  c d spc slash a r c a n e slash s y s tab ret \
   w h e r e ret \
   c a t spc v tab ret \
   c d spc dot dot ret \
@@ -1034,7 +1038,7 @@ for f in range(60):
 parts = ["deep"] + [f"a-long-folder-name+{k}@one,two".ljust(60, "z") for k in (1, 2, 3)]
 d = os.path.join(home, *parts)
 os.makedirs(d)
-name = "the-file-at-the-end-of-a-path-of-255-bytes".ljust(56, "y")
+name = "the-file-at-the-end-of-a-path-of-255-bytes".ljust(54, "y")
 path = "/arcane/home/" + "/".join(parts) + "/" + name
 assert len(path) == 255, len(path)
 open(os.path.join(d, name), "w").write("deep: 255 bytes of path\n")
@@ -1432,7 +1436,7 @@ if [ -d build/vulkan/root ]; then
   # shellcheck disable=SC2046
   BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/arcane.img vulkan \
     $(keys "run /arcane/linux/usr/bin/vulkaninfo --summary") pause8 \
-    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 100") pause15 shot:vk-1 pause3 shot:vk-2 pause45 \
+    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 100") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause45 \
     $(keys "tasks")
   for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
     "Selected GPU 0: llvmpipe"; do
@@ -1556,7 +1560,7 @@ serial_has login-text "arcane login: pao"
 # in and the Log in button is clicked: jyu fills the screen, no desktop.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-session-disk.img boot build/arcane.img login-session \
-  $(mouse 860,515 click shot:login-session-text j i r o minus t e s t 1000,450 click pause4) $(keys "help") shot:login-session
+  $(mouse 860,515 click shot:login-session-text a r c a n e minus t e s t 1000,450 click pause4) $(keys "help") shot:login-session
 serial_has login-session "login: ok"
 serial_has login-session "login: text session"
 serial_has login-session "jsh> help"
@@ -1636,7 +1640,7 @@ else echo "PASS [partition-noaccount] jsh runs nothing"; fi
 # disk: disk, account (pao, arcane-test), install, done. Then that disk
 # boots alone: the login, the files on the disk, and a change that stays.
 rm -f build/target.img && truncate -s 64M build/target.img
-password="j i r o minus t e s t"
+password="a r c a n e minus t e s t"
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
   boot build/arcane.img install tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
@@ -1802,7 +1806,7 @@ serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
 pixel install-choice-disk 462 330 a99ac4
 pixel install-choice-disk 462 300 000000
-if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not arcane" and not any(d[8:]) else 1)'
+if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:10] == b"not arcane" and not any(d[10:]) else 1)'
 then echo "PASS [install-choice] the NVMe disk is left as it was"
 else echo "FAIL [install-choice] the NVMe disk was written to"; ok=0; fi
 BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/arcane.img installed-choice
@@ -1879,7 +1883,7 @@ web=$!
 sleep 1
 # shellcheck disable=SC2046
 BOOT_WAIT=4 BOOT_EXTRA="-netdev user,id=n1 -device e1000,netdev=n1 -netdev user,id=n2,net=10.0.3.0/24 -device qemu-xhci,id=xhci" \
-  boot build/arcane.img usb-net $(keys "net") pause1 \
+  boot build/arcane.img usb-net until:gateway $(keys "net") pause1 \
   mon:device_add:usb-net,bus=xhci.0,port=1,netdev=n2,id=u1 pause6 $(keys "net" "run ping 10.0.3.2") pause4 shot:usb-net-jyu \
   $(keys "run get http://10.0.3.2:$port/hello.txt" "run get http://10.0.3.2:$port/big.txt big.txt") pause10 \
   mon:device_del:u1 pause4 $(keys "run get http://10.0.2.2:$port/hello.txt back.txt" "net")

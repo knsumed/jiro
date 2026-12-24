@@ -159,75 +159,75 @@ fn refuses_unknown_critical_and_version_1() {
 #[test]
 fn good_chain() {
     let chain: &[&[u8]] = &[LEAF, INTER];
-    assert_eq!(v(chain, &[ROOT], "test.arcane", NOW), Ok(()));
-    assert_eq!(v(chain, &[ROOT], "TEST.Arcane.", NOW), Ok(()));
-    assert_eq!(v(chain, &[ROOT], "a.wild.arcane", NOW), Ok(()));
+    assert_eq!(v(chain, &[ROOT], "test.jiro", NOW), Ok(()));
+    assert_eq!(v(chain, &[ROOT], "TEST.Jiro.", NOW), Ok(()));
+    assert_eq!(v(chain, &[ROOT], "a.wild.jiro", NOW), Ok(()));
     assert_eq!(v(chain, &[ROOT], "10.0.2.2", NOW), Ok(()));
-    assert_eq!(v(chain, &[ROOT], "other.arcane", NOW), Err(CertError::WrongHost));
-    assert_eq!(v(chain, &[ROOT], "wild.arcane", NOW), Err(CertError::WrongHost));
+    assert_eq!(v(chain, &[ROOT], "other.jiro", NOW), Err(CertError::WrongHost));
+    assert_eq!(v(chain, &[ROOT], "wild.jiro", NOW), Err(CertError::WrongHost));
     assert_eq!(v(chain, &[ROOT], "10.0.2.3", NOW), Err(CertError::WrongHost));
     // Among other roots.
-    assert_eq!(v(chain, &[V1ROOT, TWIN, ROOT], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(chain, &[V1ROOT, TWIN, ROOT], "test.jiro", NOW), Ok(()));
     // The real check, made truthful.
-    assert_eq!(verify(chain, &[ROOT], "test.arcane", NOW, &truthful(SIGNED)), Ok(()));
-    assert_eq!(verify(chain, &[ROOT], "test.arcane", NOW, &no), Err(CertError::Untrusted));
+    assert_eq!(verify(chain, &[ROOT], "test.jiro", NOW, &truthful(SIGNED)), Ok(()));
+    assert_eq!(verify(chain, &[ROOT], "test.jiro", NOW, &no), Err(CertError::Untrusted));
 }
 
 #[test]
 fn chain_order_and_extras() {
-    assert_eq!(v(&[LEAF, WRONGNAME, ROOT, INTER, PL0], &[ROOT], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(&[LEAF, WRONGNAME, ROOT, INTER, PL0], &[ROOT], "test.jiro", NOW), Ok(()));
     // Intermediate missing.
-    assert_eq!(v(&[LEAF], &[ROOT], "test.arcane", NOW), Err(CertError::Untrusted));
-    assert_eq!(v(&[LEAF, INTER], &[], "test.arcane", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[LEAF], &[ROOT], "test.jiro", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[LEAF, INTER], &[], "test.jiro", NOW), Err(CertError::Untrusted));
     // An intermediate trusted as a root: its dates are not checked.
-    assert_eq!(v(&[LEAF], &[INTER], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(&[LEAF], &[INTER], "test.jiro", NOW), Ok(()));
     // A twin with the right name and the wrong key, first: the search goes on.
     let t = truthful(SIGNED);
-    assert_eq!(verify(&[LEAF, TWIN, INTER], &[ROOT], "test.arcane", NOW, &t), Ok(()));
-    assert_eq!(verify(&[LEAF, TWIN], &[ROOT], "test.arcane", NOW, &t), Err(CertError::Untrusted));
-    assert_eq!(v(&[LEAF, TWIN], &[ROOT], "test.arcane", NOW), Ok(()));
+    assert_eq!(verify(&[LEAF, TWIN, INTER], &[ROOT], "test.jiro", NOW, &t), Ok(()));
+    assert_eq!(verify(&[LEAF, TWIN], &[ROOT], "test.jiro", NOW, &t), Err(CertError::Untrusted));
+    assert_eq!(v(&[LEAF, TWIN], &[ROOT], "test.jiro", NOW), Ok(()));
 }
 
 #[test]
 fn dates() {
     let chain: &[&[u8]] = &[LEAF, INTER];
-    assert_eq!(v(chain, &[ROOT], "test.arcane", Y2025), Ok(()));
-    assert_eq!(v(chain, &[ROOT], "test.arcane", Y2045), Ok(()));
-    assert_eq!(v(chain, &[ROOT], "test.arcane", Y2025 - 1), Err(CertError::Expired));
-    assert_eq!(v(chain, &[ROOT], "test.arcane", Y2045 + 1), Err(CertError::Expired));
-    assert_eq!(v(&[EXPIRED, INTER], &[ROOT], "test.arcane", NOW), Err(CertError::Expired));
+    assert_eq!(v(chain, &[ROOT], "test.jiro", Y2025), Ok(()));
+    assert_eq!(v(chain, &[ROOT], "test.jiro", Y2045), Ok(()));
+    assert_eq!(v(chain, &[ROOT], "test.jiro", Y2025 - 1), Err(CertError::Expired));
+    assert_eq!(v(chain, &[ROOT], "test.jiro", Y2045 + 1), Err(CertError::Expired));
+    assert_eq!(v(&[EXPIRED, INTER], &[ROOT], "test.jiro", NOW), Err(CertError::Expired));
     // Expired comes before the wrong name.
-    assert_eq!(v(&[EXPIRED, INTER], &[ROOT], "other.arcane", NOW), Err(CertError::Expired));
+    assert_eq!(v(&[EXPIRED, INTER], &[ROOT], "other.jiro", NOW), Err(CertError::Expired));
     // In 2020 the leaf is good but the intermediate is not yet valid.
-    assert_eq!(v(&[EXPIRED, INTER], &[ROOT], "test.arcane", JUNE_2020), Err(CertError::Expired));
+    assert_eq!(v(&[EXPIRED, INTER], &[ROOT], "test.jiro", JUNE_2020), Err(CertError::Expired));
     // An old intermediate (same name, same key) and a good one: one good path is enough.
-    assert_eq!(v(&[EXPIRED, OLD], &[ROOT], "test.arcane", JUNE_2020), Ok(()));
-    assert_eq!(v(&[LEAF, OLD], &[ROOT], "test.arcane", NOW), Err(CertError::Expired));
-    assert_eq!(v(&[LEAF, OLD, INTER], &[ROOT], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(&[EXPIRED, OLD], &[ROOT], "test.jiro", JUNE_2020), Ok(()));
+    assert_eq!(v(&[LEAF, OLD], &[ROOT], "test.jiro", NOW), Err(CertError::Expired));
+    assert_eq!(v(&[LEAF, OLD, INTER], &[ROOT], "test.jiro", NOW), Ok(()));
     let t = truthful(SIGNED);
-    assert_eq!(verify(&[LEAF, OLD, INTER], &[ROOT], "test.arcane", NOW, &t), Ok(()));
+    assert_eq!(verify(&[LEAF, OLD, INTER], &[ROOT], "test.jiro", NOW, &t), Ok(()));
     // Roots' dates are not checked: v1root ends in 2030, v1child in 2045.
-    assert_eq!(v(&[V1CHILD], &[V1ROOT], "test.arcane", Y2035), Ok(()));
-    assert_eq!(v(&[LEAF, INTER], &[ROOT], "test.arcane", Y2055 + 1), Err(CertError::Expired));
+    assert_eq!(v(&[V1CHILD], &[V1ROOT], "test.jiro", Y2035), Ok(()));
+    assert_eq!(v(&[LEAF, INTER], &[ROOT], "test.jiro", Y2055 + 1), Err(CertError::Expired));
 }
 
 #[test]
 fn ca_rules() {
-    assert_eq!(v(&[NOTCA_LEAF, NOTCA], &[ROOT], "test.arcane", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[NOTCA_LEAF, NOTCA], &[ROOT], "test.jiro", NOW), Err(CertError::Untrusted));
     // pathLen 0 with an intermediate below it.
-    assert_eq!(v(&[PL0_LEAF, PL0_BELOW, PL0], &[ROOT], "test.arcane", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[PL0_LEAF, PL0_BELOW, PL0], &[ROOT], "test.jiro", NOW), Err(CertError::Untrusted));
     // pathLen 0 right above the leaf is fine (pl0-below as a leaf has no names).
-    assert_eq!(v(&[PL0_BELOW, PL0], &[ROOT], "test.arcane", NOW), Err(CertError::WrongHost));
+    assert_eq!(v(&[PL0_BELOW, PL0], &[ROOT], "test.jiro", NOW), Err(CertError::WrongHost));
     // A not-CA certificate trusted as a root is a trust anchor all the same.
-    assert_eq!(v(&[NOTCA_LEAF], &[NOTCA], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(&[NOTCA_LEAF], &[NOTCA], "test.jiro", NOW), Ok(()));
 }
 
 #[test]
 fn version_1() {
-    assert_eq!(v(&[V1LEAF], &[V1ROOT], "test.arcane", NOW), Err(CertError::Bad));
-    assert_eq!(v(&[V1CHILD], &[V1ROOT], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(&[V1LEAF], &[V1ROOT], "test.jiro", NOW), Err(CertError::Bad));
+    assert_eq!(v(&[V1CHILD], &[V1ROOT], "test.jiro", NOW), Ok(()));
     // A version 1 intermediate is not used.
-    assert_eq!(v(&[V1CHILD, V1ROOT], &[ROOT], "test.arcane", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[V1CHILD, V1ROOT], &[ROOT], "test.jiro", NOW), Err(CertError::Untrusted));
 }
 
 #[test]
@@ -239,24 +239,24 @@ fn pss_and_p384() {
         }
         true
     };
-    assert_eq!(verify(&[PSS], &[ROOT], "test.arcane", NOW, &rec), Ok(()));
+    assert_eq!(verify(&[PSS], &[ROOT], "test.jiro", NOW, &rec), Ok(()));
     assert_eq!(seen.get(), Some(SigAlg::RsaPss(Hash::Sha256)));
-    assert_eq!(verify(&[P384, INTER], &[ROOT], "test.arcane", NOW, &truthful(SIGNED)), Ok(()));
+    assert_eq!(verify(&[P384, INTER], &[ROOT], "test.jiro", NOW, &truthful(SIGNED)), Ok(()));
 }
 
 #[test]
 fn error_order() {
-    assert_eq!(v(&[], &[ROOT], "test.arcane", NOW), Err(CertError::Bad));
-    assert_eq!(v(&[b"\x30\x00"], &[ROOT], "test.arcane", NOW), Err(CertError::Bad));
-    assert_eq!(v(&[CRITICAL, INTER], &[ROOT], "test.arcane", NOW), Err(CertError::Bad));
+    assert_eq!(v(&[], &[ROOT], "test.jiro", NOW), Err(CertError::Bad));
+    assert_eq!(v(&[b"\x30\x00"], &[ROOT], "test.jiro", NOW), Err(CertError::Bad));
+    assert_eq!(v(&[CRITICAL, INTER], &[ROOT], "test.jiro", NOW), Err(CertError::Bad));
     // Untrusted before expired and wrong name.
-    assert_eq!(v(&[EXPIRED], &[ROOT], "other.arcane", NOW), Err(CertError::Untrusted));
-    assert_eq!(v(&[WRONGNAME, INTER], &[], "test.arcane", NOW), Err(CertError::Untrusted));
-    assert_eq!(v(&[WRONGNAME, INTER], &[ROOT], "test.arcane", NOW), Err(CertError::WrongHost));
-    assert_eq!(v(&[WRONGNAME, INTER], &[ROOT], "other.arcane", NOW), Ok(()));
+    assert_eq!(v(&[EXPIRED], &[ROOT], "other.jiro", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[WRONGNAME, INTER], &[], "test.jiro", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[WRONGNAME, INTER], &[ROOT], "test.jiro", NOW), Err(CertError::WrongHost));
+    assert_eq!(v(&[WRONGNAME, INTER], &[ROOT], "other.jiro", NOW), Ok(()));
     // Garbage among the intermediates and the roots is skipped.
     let junk: &[u8] = b"\x30\x03\x02\x01\x00";
-    assert_eq!(v(&[LEAF, junk, &LEAF[..100], INTER], &[junk, ROOT], "test.arcane", NOW), Ok(()));
+    assert_eq!(v(&[LEAF, junk, &LEAF[..100], INTER], &[junk, ROOT], "test.jiro", NOW), Ok(()));
 }
 
 type CheckFn = dyn Fn(&Key, SigAlg, &[u8], &[u8]) -> bool;
@@ -273,9 +273,9 @@ fn loops_and_long_chains_are_bounded() {
     let n = Cell::new(0);
     let c = counting(&n, &yes);
     // A signed by B signed by A, and no root.
-    assert_eq!(verify(&[LOOP_LEAF, LOOP_A, LOOP_B], &[ROOT], "test.arcane", NOW, &c), Err(CertError::Untrusted));
+    assert_eq!(verify(&[LOOP_LEAF, LOOP_A, LOOP_B], &[ROOT], "test.jiro", NOW, &c), Err(CertError::Untrusted));
     assert!(n.get() <= 64, "{} checks", n.get());
-    assert_eq!(verify(&[LOOP_LEAF, LOOP_A, LOOP_B], &[LOOP_B], "test.arcane", NOW, &c), Ok(()));
+    assert_eq!(verify(&[LOOP_LEAF, LOOP_A, LOOP_B], &[LOOP_B], "test.jiro", NOW, &c), Ok(()));
 
     // Many copies of the loop: every name matches, the budget ends it.
     let mut many: Vec<&[u8]> = vec![LOOP_LEAF];
@@ -284,7 +284,7 @@ fn loops_and_long_chains_are_bounded() {
         many.push(LOOP_B);
     }
     n.set(0);
-    assert_eq!(verify(&many, &[ROOT], "test.arcane", NOW, &c), Err(CertError::Untrusted));
+    assert_eq!(verify(&many, &[ROOT], "test.jiro", NOW, &c), Err(CertError::Untrusted));
     assert!(n.get() <= 64, "{} checks", n.get());
 
     // 50 twins before the right intermediate: found within the budget.
@@ -294,19 +294,19 @@ fn loops_and_long_chains_are_bounded() {
     twins.extend(std::iter::repeat_n(TWIN, 49));
     twins.push(INTER);
     n.set(0);
-    assert_eq!(verify(&twins, &[ROOT], "test.arcane", NOW, &tc), Ok(()));
+    assert_eq!(verify(&twins, &[ROOT], "test.jiro", NOW, &tc), Ok(()));
     // 70 twins: the budget runs out first.
     let mut twins: Vec<&[u8]> = vec![LEAF];
     twins.extend(std::iter::repeat_n(TWIN, 70));
     twins.push(INTER);
     n.set(0);
-    assert_eq!(verify(&twins, &[ROOT], "test.arcane", NOW, &tc), Err(CertError::Untrusted));
+    assert_eq!(verify(&twins, &[ROOT], "test.jiro", NOW, &tc), Err(CertError::Untrusted));
     assert_eq!(n.get(), 64);
     // 50 copies of the intermediate and no root: bounded.
     let mut inters: Vec<&[u8]> = vec![LEAF];
     inters.extend(std::iter::repeat_n(INTER, 50));
     n.set(0);
-    assert_eq!(verify(&inters, &[], "test.arcane", NOW, &c), Err(CertError::Untrusted));
+    assert_eq!(verify(&inters, &[], "test.jiro", NOW, &c), Err(CertError::Untrusted));
     assert!(n.get() <= 64);
 }
 
@@ -319,19 +319,19 @@ fn at_most_six_certificates() {
             let mut m = made();
             m.issuer = name(&format!("n{}", i + 1));
             m.subject = name(&format!("n{i}"));
-            m.exts = if i == 0 { Some(vec![ext(SAN, None, &seq(&[&tlv(0x82, b"a.arcane")]))]) } else { ca() };
+            m.exts = if i == 0 { Some(vec![ext(SAN, None, &seq(&[&tlv(0x82, b"a.jiro")]))]) } else { ca() };
             build(&m)
         })
         .collect();
     let c: Vec<&[u8]> = certs.iter().map(|c| &c[..]).collect();
     // Leaf, 4 intermediates, root: 6.
-    assert_eq!(v(&c[..5], &[c[5]], "a.arcane", NOW), Ok(()));
+    assert_eq!(v(&c[..5], &[c[5]], "a.jiro", NOW), Ok(()));
     // In any order.
-    assert_eq!(v(&[c[0], c[4], c[2], c[3], c[1]], &[c[5]], "a.arcane", NOW), Ok(()));
+    assert_eq!(v(&[c[0], c[4], c[2], c[3], c[1]], &[c[5]], "a.jiro", NOW), Ok(()));
     // Leaf, 5 intermediates, root: 7.
-    assert_eq!(v(&c[..6], &[c[6]], "a.arcane", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&c[..6], &[c[6]], "a.jiro", NOW), Err(CertError::Untrusted));
     // A shorter way is found though.
-    assert_eq!(v(&c[..6], &[c[6], c[3]], "a.arcane", NOW), Ok(()));
+    assert_eq!(v(&c[..6], &[c[6], c[3]], "a.jiro", NOW), Ok(()));
 }
 
 #[test]
@@ -355,7 +355,7 @@ fn key_usage_of_intermediates() {
         m.exts = None;
         m.version = None;
         let root = build(&m);
-        v(&[&leaf, &inter], &[&root], "made.arcane", NOW)
+        v(&[&leaf, &inter], &[&root], "made.jiro", NOW)
     };
     assert_eq!(chain(None), Ok(()));
     assert_eq!(chain(Some(&[1, 0x06])), Ok(()));
@@ -418,12 +418,12 @@ fn host_names() {
 
 #[test]
 fn host_addresses() {
-    let san = with_san(&[(0x82, b"a.arcane"), (0x87, &[10, 0, 2, 2]), (0x87, &[0; 16])]);
+    let san = with_san(&[(0x82, b"a.jiro"), (0x87, &[10, 0, 2, 2]), (0x87, &[0; 16])]);
     assert!(names(&san, "10.0.2.2"));
     assert!(names(&san, "10.0.2.2."));
     assert!(!names(&san, "10.0.2.3"));
     assert!(!names(&san, "0.0.0.0"));
-    assert!(names(&san, "a.arcane"));
+    assert!(names(&san, "a.jiro"));
     // Not dotted quads: compared as names.
     assert!(!names(&san, "10.0.2"));
     assert!(!names(&san, "10.0.2.256"));
@@ -434,10 +434,10 @@ fn host_addresses() {
     assert!(names(&san, "2001:db8::1") && names(&san, "2001:DB8:0::0:1"));
     assert!(!names(&san, "2001:db8::2") && !names(&san, "[2001:db8::1]") && !names(&san, "::1"));
     // Other kinds of names are skipped; a broken list ends the search.
-    let san = with_san(&[(0x81, b"me@a.arcane"), (0xa4, b"\x30\x00"), (0x82, b"a.arcane")]);
-    assert!(names(&san, "a.arcane"));
+    let san = with_san(&[(0x81, b"me@a.jiro"), (0xa4, b"\x30\x00"), (0x82, b"a.jiro")]);
+    assert!(names(&san, "a.jiro"));
     assert!(!names(&[0x82, 0x09, b'a'], "a"));
-    assert!(!names(&[], "a.arcane"));
+    assert!(!names(&[], "a.jiro"));
 }
 
 // ---- PEM ----
@@ -544,8 +544,8 @@ fn mozilla_roots() {
     assert_eq!(parsed, 116);
     // Our chain with all of them plus ours.
     all.push(ROOT);
-    assert_eq!(v(&[LEAF, INTER], &all, "test.arcane", NOW), Ok(()));
-    assert_eq!(v(&[LEAF, INTER], &all[..117], "test.arcane", NOW), Err(CertError::Untrusted));
+    assert_eq!(v(&[LEAF, INTER], &all, "test.jiro", NOW), Ok(()));
+    assert_eq!(v(&[LEAF, INTER], &all[..117], "test.jiro", NOW), Err(CertError::Untrusted));
 }
 
 #[test]
@@ -672,7 +672,7 @@ fn made() -> Made {
         not_before: tlv(0x17, b"250101000000Z"),
         not_after: tlv(0x18, b"20450101000000Z"),
         spki: spki_of(LEAF),
-        exts: Some(vec![ext(SAN, None, &seq(&[&tlv(0x82, b"made.arcane")]))]),
+        exts: Some(vec![ext(SAN, None, &seq(&[&tlv(0x82, b"made.jiro")]))]),
         sig: tlv(0x03, &[0, 0x30, 0]),
         trailing: vec![],
     }
@@ -917,10 +917,10 @@ fn poke(d: &[u8]) {
     let _ = pem::next(d, &mut out);
     let mut c = Cert::parse(LEAF).unwrap();
     c.san = d;
-    let _ = names_host(&c, "a.arcane");
+    let _ = names_host(&c, "a.jiro");
     let _ = names_host(&c, "1.2.3.4");
-    let _ = verify(&[d, INTER], &[ROOT, d], "test.arcane", NOW, &yes);
-    let _ = verify(&[LEAF, d], &[d], "test.arcane", NOW, &yes);
+    let _ = verify(&[d, INTER], &[ROOT, d], "test.jiro", NOW, &yes);
+    let _ = verify(&[LEAF, d], &[d], "test.jiro", NOW, &yes);
 }
 
 #[test]
@@ -988,7 +988,7 @@ fn huge_lengths_and_deep_nesting() {
 
 /// `verify` with the real signature checks.
 fn real(chain: &[&[u8]], roots: &[&[u8]]) -> Result<(), CertError> {
-    verify(chain, roots, "test.arcane", NOW, &crate::tls::check)
+    verify(chain, roots, "test.jiro", NOW, &crate::tls::check)
 }
 
 #[test]
