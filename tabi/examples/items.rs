@@ -18,8 +18,8 @@ fn main() {
     let mut hidden = Vec::new();
     if let Ok(host) = std::env::var("BLOCK") {
         let mut b = tabi::blocker::Blocker::new();
-        b.add_list(&std::fs::read_to_string("../root/jiro/system/blocker/easylist.txt").unwrap(), tabi::blocker::ListKind::Ads);
-        b.add_list(&std::fs::read_to_string("../root/jiro/system/blocker/easyprivacy.txt").unwrap(), tabi::blocker::ListKind::Privacy);
+        b.add_list(&std::fs::read_to_string("../root/arcane/system/blocker/easylist.txt").unwrap(), tabi::blocker::ListKind::Ads);
+        b.add_list(&std::fs::read_to_string("../root/arcane/system/blocker/easyprivacy.txt").unwrap(), tabi::blocker::ListKind::Privacy);
         b.for_each_hidden_selector(&host, |s| if let Some(l) = css::parse_selector_list(s) { hidden.extend(l) });
         eprintln!("{} hidden selectors", hidden.len());
     }

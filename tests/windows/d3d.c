@@ -1,7 +1,7 @@
-/* A Direct3D 11 program for jiro's Wine test. It opens a window, makes a
+/* A Direct3D 11 program for arcane's Wine test. It opens a window, makes a
  * device and a swap chain (DXVK turns them into Vulkan, lavapipe draws),
  * compiles two HLSL shaders with Wine's d3dcompiler, and draws a turning
- * triangle in jiro's colours on a dark background for a few seconds.
+ * triangle in arcane's colours on a dark background for a few seconds.
  * Build with mingw:
  *   x86_64-w64-mingw32-gcc -O2 -o d3d.exe d3d.c -ld3d11 -ldxgi -ld3dcompiler_47 -luuid
  *
@@ -27,7 +27,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 }
 
 /* Three corners from the vertex number, turned by `angle`; each corner
- * has one of jiro's colours (rose, red, beige). */
+ * has one of arcane's colours (rose, red, beige). */
 static const char hlsl[] =
     "cbuffer turn : register(b0) { float angle; float aspect; float2 pad; };\n"
     "struct v2p { float4 pos : SV_Position; float4 colour : COLOR; };\n"
@@ -44,7 +44,7 @@ static const char hlsl[] =
 static ID3DBlob *compile(const char *entry, const char *target)
 {
     ID3DBlob *code = NULL, *errors = NULL;
-    if (FAILED(D3DCompile(hlsl, sizeof hlsl - 1, "jiro.hlsl", NULL, NULL, entry, target, 0, 0, &code, &errors))) {
+    if (FAILED(D3DCompile(hlsl, sizeof hlsl - 1, "arcane.hlsl", NULL, NULL, entry, target, 0, 0, &code, &errors))) {
         printf("win: d3d11 %s did not compile: %s\n", entry, errors ? (const char *)ID3D10Blob_GetBufferPointer(errors) : "?");
         return NULL;
     }
@@ -58,9 +58,9 @@ int main(int argc, char **argv)
     c.lpfnWndProc = proc;
     c.hInstance = GetModuleHandleA(NULL);
     c.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW);
-    c.lpszClassName = "jiro-d3d";
+    c.lpszClassName = "arcane-d3d";
     RegisterClassA(&c);
-    HWND w = CreateWindowExA(0, "jiro-d3d", "Direct3D 11 on jiro", WS_OVERLAPPEDWINDOW,
+    HWND w = CreateWindowExA(0, "arcane-d3d", "Direct3D 11 on arcane", WS_OVERLAPPEDWINDOW,
                              CW_USEDEFAULT, CW_USEDEFAULT, 400, 300, NULL, NULL, c.hInstance, NULL);
     if (!w) { printf("win: d3d window failed %lu\n", GetLastError()); return 1; }
     ShowWindow(w, SW_SHOW);

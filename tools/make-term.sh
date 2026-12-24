@@ -12,7 +12,7 @@ out=build/term/root
 python3 tools/linux-root.py tools/term.lock "$out" --flat ${1:+"$1"}
 # What no test opens: 40 MiB.
 rm -rf "$out"/usr/lib/python3*/{ensurepip,idlelib,test,pydoc_data} "$out"/usr/share/vim/vim*/{doc,tutor,lang,spell}
-# jiro has no /proc yet, and htop does not start without one: a still picture
+# arcane has no /proc yet, and htop does not start without one: a still picture
 # of these four, with nothing about any program.
 mkdir -p "$out/proc"
 printf 'cpu  100 0 50 9000 0 0 0 0 0 0\ncpu0 100 0 50 9000 0 0 0 0 0 0\nbtime 1700000000\n' > "$out/proc/stat"

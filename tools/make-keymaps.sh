@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Makes root/jiro/system/xkb/*.xkb, the keymaps Wayland clients get, with
+# Makes root/arcane/system/xkb/*.xkb, the keymaps Wayland clients get, with
 # xkbcomp and xkeyboard-config (package x11-xkb-utils). keys.xkb is the part
 # all layouts share (key codes, types, compatibility); us.xkb and the others
-# only the symbols: kiro sends one after the other as one keymap.
+# only the symbols: jinxed sends one after the other as one keymap.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-out=root/jiro/system/xkb
+out=root/arcane/system/xkb
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 for l in us uk:gb fr de es; do
   name=${l%:*} xkb=${l#*:}

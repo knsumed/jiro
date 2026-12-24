@@ -3,7 +3,7 @@
 #include <stdio.h>
 
 int main(void) {
-    void *h = dlopen("/jiro/home/linux/libgreet.so", RTLD_NOW);
+    void *h = dlopen("/arcane/home/linux/libgreet.so", RTLD_NOW);
     if (!h) {
         printf("dl: dlopen failed: %s\n", dlerror());
         return 1;
@@ -13,7 +13,7 @@ int main(void) {
         printf("dl: no greet\n");
         return 1;
     }
-    int a = greet("jiro"), b = greet("again");
+    int a = greet("arcane"), b = greet("again");
     printf("dl: %s (%d %d)\n", a == 7 && b == 14 ? "ok" : "wrong", a, b);
     return dlclose(h);
 }

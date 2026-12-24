@@ -1,0 +1,7 @@
+arcane - a from-scratch operating system.
+kernel: jinxed (micro-kernel)
+terminal: jyu
+shell: jsh
+file system: jfs
+language: jinx-lang (jl)
+boot loader: arcane-boot

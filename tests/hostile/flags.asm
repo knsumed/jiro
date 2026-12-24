@@ -1,5 +1,5 @@
 ; Sets the direction flag, then calls the kernel and exits with it still set.
-; kiro must clear it on every entry (it copies with rep movs).
+; jinxed must clear it on every entry (it copies with rep movs).
 %include "jx.inc"
 start:
     std

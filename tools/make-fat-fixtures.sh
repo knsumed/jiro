@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes the FAT images kiro's FAT tests read (kiro/src/fat/fixtures), with
+# Makes the FAT images jinxed's FAT tests read (jinxed/src/fat/fixtures), with
 # the real dosfstools and mtools: FAT32 on a whole stick, FAT16 in an MBR
 # partition, FAT32 in a GPT partition. Each is kept sparse (only the
 # sectors that are not all zeros) by tools/sparse.py.
@@ -7,7 +7,7 @@
 # run this only to change them.
 set -eu
 cd "$(dirname "$0")/.."
-out=kiro/src/fat/fixtures
+out=jinxed/src/fat/fixtures
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -37,7 +37,7 @@ fill() {
 
 # FAT32 on the whole stick, 40 MiB, 512-byte clusters.
 truncate -s 40M "$tmp/fat32.img"
-mkfs.fat -F 32 -s 1 -n JIROSTICK "$tmp/fat32.img" >/dev/null
+mkfs.fat -F 32 -s 1 -n ARCANESTICK "$tmp/fat32.img" >/dev/null
 fill "$tmp/fat32.img"
 fsck.fat -n "$tmp/fat32.img" >/dev/null
 python3 tools/sparse.py pack "$tmp/fat32.img" "$out/fat32.sparse"
@@ -45,7 +45,7 @@ python3 tools/sparse.py pack "$tmp/fat32.img" "$out/fat32.sparse"
 # FAT16 in the first MBR partition (type 0x0E), from sector 2048, 2 KiB
 # clusters.
 truncate -s 16M "$tmp/part.img"
-mkfs.fat -F 16 -s 4 -n JIROFAT16 "$tmp/part.img" >/dev/null
+mkfs.fat -F 16 -s 4 -n ARCANEFAT16 "$tmp/part.img" >/dev/null
 fill "$tmp/part.img"
 fsck.fat -n "$tmp/part.img" >/dev/null
 python3 tools/sparse.py disk mbr "$tmp/part.img" "$out/fat16-mbr.sparse"

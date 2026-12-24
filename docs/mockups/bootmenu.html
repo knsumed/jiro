@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>jiro-boot — boot menu mockup</title>
-<meta name="claude:search" content="Interactive mockup of jiro-boot, the boot menu of the jiro operating system, drawn full screen in a dark monospace style with a red accent and a background image. Choose an entry with the arrow keys or the mouse, watch the countdown, edit the options passed to the kiro kernel, switch to the 80x25 16-colour text-mode variant, or open the Settings page that picks the boot image and default entry. Similar to a GRUB menu, made from scratch.">
+<title>arcane-boot — boot menu mockup</title>
+<meta name="claude:search" content="Interactive mockup of arcane-boot, the boot menu of the arcane operating system, drawn full screen in a dark monospace style with a red accent and a background image. Choose an entry with the arrow keys or the mouse, watch the countdown, edit the options passed to the jinxed kernel, switch to the 80x25 16-colour text-mode variant, or open the Settings page that picks the boot image and default entry. Similar to a GRUB menu, made from scratch.">
 <style>
 :root{--ac:#e8331c;color-scheme:dark}
 *{box-sizing:border-box}
@@ -165,7 +165,7 @@ button:focus-visible,textarea:focus-visible{outline:1px solid #ffffff;outline-of
 
 <div class="wrap">
 <div class="bar" role="toolbar" aria-label="mockup controls">
-<span class="t">&gt;jiro-boot · boot menu mockup</span>
+<span class="t">&gt;arcane-boot · boot menu mockup</span>
 <div class="grp"><span>view</span><div class="seg" id="v-view">
 <button type="button" data-v="menu">boot menu</button><button type="button" data-v="text">text 80x25</button><button type="button" data-v="settings">settings</button></div></div>
 <div class="grp"><span>firmware</span><div class="seg" id="v-fw">
@@ -189,11 +189,11 @@ const VGA = ['#000000','#0000aa','#00aa00','#00aaaa','#aa0000','#aa00aa','#aa550
 
 const BASE = {screen:'auto',start:'desktop',keys:'us',services:'on',drivers:'all',serial:'off',log:'quiet',disk:'auto'};
 const ENTRIES = [
- {id:'jiro', n:'jiro', d:'desktop', o:{}},
- {id:'text', n:'jiro in text mode', d:'80x25 · jyu only', o:{screen:'text',start:'jyu'}},
- {id:'safe', n:'jiro safe mode', d:'no services · basic drivers', o:{services:'off',drivers:'basic',log:'all'}},
+ {id:'arcane', n:'arcane', d:'desktop', o:{}},
+ {id:'text', n:'arcane in text mode', d:'80x25 · jyu only', o:{screen:'text',start:'jyu'}},
+ {id:'safe', n:'arcane safe mode', d:'no services · basic drivers', o:{services:'off',drivers:'basic',log:'all'}},
  {id:'fsck', n:'check the disk (jfs)', d:'ata0 · asks before repairing', o:{start:'check',log:'all'}},
- {id:'mem', n:'memory test', d:'511 MiB · in jiro-boot'},
+ {id:'mem', n:'memory test', d:'511 MiB · in arcane-boot'},
  {g:'other systems'},
  {id:'win', n:'Windows Boot Manager', nb:'Windows', d:'ata1 · efi', db:'ata1 · boot sector'},
  {g:'this computer'},
@@ -212,10 +212,10 @@ const OPTS = [
  {k:'disk', l:'disk', v:['auto','ram'], t:{auto:'auto (ata0 · jfs)',ram:'ram disk'}}
 ];
 const IMAGES = [['horizon','horizon'],['pylon','pylon'],['sun','sun'],['wires','wires'],['grid','grid']];
-const DEFS = [['jiro','jiro'],['text','jiro in text mode'],['safe','jiro safe mode'],['win','Windows Boot Manager'],['last','the last one started']];
+const DEFS = [['arcane','arcane'],['text','arcane in text mode'],['safe','arcane safe mode'],['win','Windows Boot Manager'],['last','the last one started']];
 
 const S = {view:'menu', fw:'uefi', ac:'#e8331c', mode:'menu', sel:0, left:5000, counting:true, er:0, opts:{}, msg:'', msgT:0,
-  boot:null, shiftT:0, img:'horizon', same:false, own:null, def:'jiro', last:'jiro', secs:5, show:'always'};
+  boot:null, shiftT:0, img:'horizon', same:false, own:null, def:'arcane', last:'arcane', secs:5, show:'always'};
 
 const $ = i => document.getElementById(i);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -226,7 +226,7 @@ const name = e => S.fw === 'bios' && e.nb ? e.nb : e.n;
 const desc = e => S.fw === 'bios' && e.db ? e.db : (e.d || '');
 const editable = e => !!e.o;
 const opts = e => S.opts[e.id] || (S.opts[e.id] = Object.assign({}, BASE, e.o));
-const kline = o => 'kiro ' + OPTS.map(x => x.k + '=' + o[x.k]).join(' ');
+const kline = o => 'jinxed ' + OPTS.map(x => x.k + '=' + o[x.k]).join(' ');
 const res = () => (S.fw === 'uefi' ? 'gop' : 'vbe') + ' 1440x900';
 const defId = () => S.def === 'last' ? S.last : S.def;
 const defIdx = () => Math.max(0, items().findIndex(e => e.id === defId()));
@@ -293,11 +293,11 @@ function panelMenu(){
   const cd = S.counting
     ? '<div class="l"><span>starting <b>' + esc(name(de)) + '</b> in <b>' + secs + ' s</b></span><span>any key stops</span></div><div class="tr"><i style="width:' + pct.toFixed(1) + '%"></i></div>'
     : '<div class="l"><span>countdown stopped</span><span>enter starts <b>' + esc(name(e)) + '</b></span></div><div class="tr"></div>';
-  return '<section class="bp" aria-label="jiro-boot menu"><div class="bh">' + logo(26, 'lg-h') + '<span class="bt dm">jiro-boot</span><span class="bs">choose a system</span></div>' +
+  return '<section class="bp" aria-label="arcane-boot menu"><div class="bh">' + logo(26, 'lg-h') + '<span class="bt dm">arcane-boot</span><span class="bs">choose a system</span></div>' +
     '<div class="list" role="listbox" aria-label="systems">' + rowsHTML() + '</div>' +
     '<div class="cd">' + cd + '</div>' +
     keysHTML([['ArrowDown','↑↓','', 'choose'],['Enter','enter','', 'start'],['e','e', !editable(e), 'edit'],['Escape','esc', !S.counting, 'stop']]) +
-    '<div class="status"><span>jiro 0.1 · jiro-boot</span><span>' + S.fw + ' · ' + res() + '</span></div></section>';
+    '<div class="status"><span>arcane 0.1 · arcane-boot</span><span>' + S.fw + ' · ' + res() + '</span></div></section>';
 }
 function erowsHTML(){
   const e = items()[S.sel], o = opts(e), b = Object.assign({}, BASE, e.o);
@@ -311,27 +311,27 @@ function erowsHTML(){
 }
 function panelEdit(){
   const e = items()[S.sel];
-  return '<section class="bp" aria-label="edit options"><div class="bh">' + logo(26, 'lg-h') + '<span class="bt dm">jiro-boot</span><span class="bs">edit</span></div>' +
-    '<div class="eh"><div class="h dm">&gt;' + esc(name(e)) + '</div><div class="sub">options passed to kiro, for this boot only</div></div>' +
+  return '<section class="bp" aria-label="edit options"><div class="bh">' + logo(26, 'lg-h') + '<span class="bt dm">arcane-boot</span><span class="bs">edit</span></div>' +
+    '<div class="eh"><div class="h dm">&gt;' + esc(name(e)) + '</div><div class="sub">options passed to jinxed, for this boot only</div></div>' +
     '<div id="erows" style="padding:6px 0">' + erowsHTML() + '</div>' +
-    '<div class="kl"><label class="lab" for="kline">&gt;kiro line</label><textarea id="kline" spellcheck="false" aria-label="kiro line">' + esc(kline(opts(e))) + '</textarea></div>' +
+    '<div class="kl"><label class="lab" for="kline">&gt;jinxed line</label><textarea id="kline" spellcheck="false" aria-label="jinxed line">' + esc(kline(opts(e))) + '</textarea></div>' +
     keysHTML([['ArrowDown','↑↓','', 'option'],['ArrowRight','←→','', 'change'],['Enter','enter','', 'start'],['r','r','', 'reset'],['Escape','esc','', 'back']]) +
-    '<div class="status"><span>jiro 0.1 · jiro-boot</span><span>' + S.fw + ' · ' + res() + '</span></div></section>';
+    '<div class="status"><span>arcane 0.1 · arcane-boot</span><span>' + S.fw + ' · ' + res() + '</span></div></section>';
 }
 function panelBoot(){
   const b = S.boot, e = b.e, p = Math.min(1, (performance.now() - b.t0) / 1600), done = p >= 1;
   let h = 'starting ' + name(e), sub = '';
-  if (editable(e)) sub = 'loading kiro · 2.8 MiB · ' + kline(b.o).slice(5);
+  if (editable(e)) sub = 'loading jinxed · 2.8 MiB · ' + kline(b.o).slice(5);
   else if (e.id === 'mem') { h = 'memory test'; sub = 'pass 1 · ' + Math.round(p * 100) + '% · no errors'; }
   else if (e.id === 'win') sub = 'handing over to ' + (S.fw === 'uefi' ? '\\EFI\\Microsoft\\Boot\\bootmgfw.efi on ata1' : 'the boot sector of ata1');
   else if (e.id === 'fw') { h = 'uefi firmware settings'; sub = 'rebooting into the firmware'; }
   else if (e.id === 'reboot') { h = 'rebooting'; sub = ''; }
   else if (e.id === 'off') { h = 'power off'; sub = ''; }
   return '<div class="go-box">' + logo(64, 'lg-b') + '<div class="h dm">&gt;' + esc(h) + '</div><div class="tr"><i style="width:' + (p * 100).toFixed(1) + '%"></i></div>' +
-    '<div class="sub">' + esc(sub) + '</div><div class="nt">' + (done ? 'mockup: ' + (editable(e) ? 'kiro takes over here' : 'this is where it would stop') + '. any key or click goes back to the menu.' : '&nbsp;') + '</div></div>';
+    '<div class="sub">' + esc(sub) + '</div><div class="nt">' + (done ? 'mockup: ' + (editable(e) ? 'jinxed takes over here' : 'this is where it would stop') + '. any key or click goes back to the menu.' : '&nbsp;') + '</div></div>';
 }
 function panelShift(){
-  return '<div class="go-box">' + logo(64, 'lg-b') + '<div class="h dm">&gt;jiro</div><div class="tr"><i style="width:' + Math.min(100, (performance.now() - S.shiftT) / 25).toFixed(1) + '%"></i></div>' +
+  return '<div class="go-box">' + logo(64, 'lg-b') + '<div class="h dm">&gt;arcane</div><div class="tr"><i style="width:' + Math.min(100, (performance.now() - S.shiftT) / 25).toFixed(1) + '%"></i></div>' +
     '<div class="sub">hold shift for the menu</div><div class="nt">menu hidden: settings → boot → show the menu only when shift is held</div></div>';
 }
 function drawGfx(){
@@ -343,7 +343,7 @@ function drawGfx(){
   $('gfx').innerHTML = off ? '<div class="mid"><div class="sub" style="color:#3a3a3a">powered off · any key goes back to the menu (mockup)</div></div>' :
     (bootish ? '<svg aria-hidden="true" width="1440" height="900" style="position:absolute;inset:0"><rect width="1440" height="900" fill="url(#wpd)"/></svg>' :
     '<svg aria-hidden="true" width="1440" height="900" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice" style="position:absolute;inset:0">' + IMG(curImg()) + '</svg><div class="veil"></div>') +
-    '<div class="mid">' + p + '</div>' + (bootish ? '' : '<div class="ver dm">&gt;jiro 0.1<br>&gt;kiro</div>') +
+    '<div class="mid">' + p + '</div>' + (bootish ? '' : '<div class="ver dm">&gt;arcane 0.1<br>&gt;jinxed</div>') +
     '<svg aria-hidden="true" class="fx" width="1440" height="900" style="mix-blend-mode:screen;opacity:0.12"><rect width="1440" height="900" filter="url(#grain)"/></svg><div class="fx scan"></div>';
   if (S.mode === 'edit') {
     const t = $('kline');
@@ -360,19 +360,19 @@ function drawTxt(){
   const fill = (x, y, w, c, f, b) => put(x, y, c.repeat(w), f, b);
   const box = (x0, y0, x1, y1, f) => { put(x0, y0, '┌' + '─'.repeat(x1 - x0 - 1) + '┐', f); put(x0, y1, '└' + '─'.repeat(x1 - x0 - 1) + '┘', f); for (let y = y0 + 1; y < y1; y++) { put(x0, y, '│', f); put(x1, y, '│', f); } };
   const hints = (list) => { let x = 3; list.forEach(h => { put(x, 22, h[0], 15); x += [...h[0]].length + 1; put(x, 22, h[1], 8); x += h[1].length + 3; }); };
-  const status = () => { fill(0, 24, 80, ' ', 15, 8); put(1, 24, 'jiro 0.1 · jiro-boot', 15, 8); const r = S.fw + ' · text 80x25 · 16 colours '; put(80 - r.length, 24, r, 15, 8); };
+  const status = () => { fill(0, 24, 80, ' ', 15, 8); put(1, 24, 'arcane 0.1 · arcane-boot', 15, 8); const r = S.fw + ' · text 80x25 · 16 colours '; put(80 - r.length, 24, r, 15, 8); };
   const wrap = (s, w) => { const out = []; let l = ''; s.split(' ').forEach(t => { if ((l + ' ' + t).trim().length > w) { out.push(l); l = t; } else l = (l + ' ' + t).trim(); }); out.push(l); return out; };
 
   if (S.mode === 'boot' || S.mode === 'shift') {
     const now = performance.now();
-    if (S.mode === 'shift') { put(1, 1, 'jiro-boot 0.1', 15); put(1, 3, 'starting ' + name(items()[defIdx()]) + ' · hold shift for the menu', 7); put(1, 4, '.'.repeat(Math.min(40, Math.floor((now - S.shiftT) / 60))), A); }
+    if (S.mode === 'shift') { put(1, 1, 'arcane-boot 0.1', 15); put(1, 3, 'starting ' + name(items()[defIdx()]) + ' · hold shift for the menu', 7); put(1, 4, '.'.repeat(Math.min(40, Math.floor((now - S.shiftT) / 60))), A); }
     else {
       const e = S.boot.e, p = Math.min(1, (now - S.boot.t0) / 1600), done = p >= 1;
-      put(1, 1, 'jiro-boot 0.1', 15);
+      put(1, 1, 'arcane-boot 0.1', 15);
       const what = e.id === 'reboot' ? 'rebooting' : e.id === 'off' ? 'power off' : e.id === 'fw' ? 'rebooting into the firmware' : e.id === 'mem' ? 'memory test, pass 1' : 'starting ' + name(e);
       put(1, 3, what, 7);
       if (editable(e)) {
-        put(1, 4, 'loading kiro (2.8 MiB) ' + '.'.repeat(Math.floor(p * 30)), 7); if (done) put(55, 4, 'ok', 10);
+        put(1, 4, 'loading jinxed (2.8 MiB) ' + '.'.repeat(Math.floor(p * 30)), 7); if (done) put(55, 4, 'ok', 10);
         wrap(kline(S.boot.o), 76).forEach((l, i) => put(1, 5 + i, l, 8));
       } else if (e.id === 'mem') { put(1, 4, Math.round(p * 100) + '%  ' + '█'.repeat(Math.floor(p * 40)), A); put(1, 5, 'no errors', 8); }
       if (done) put(1, 9, 'mockup: any key goes back to the menu', 8);
@@ -381,7 +381,7 @@ function drawTxt(){
   }
 
   const it = items(), e = it[S.sel];
-  put(3, 1, 'jiro-boot', 15);
+  put(3, 1, 'arcane-boot', 15);
   const rt = S.mode === 'edit' ? 'edit · ' + name(e) : 'choose a system';
   put(77 - rt.length, 1, rt, 8);
   if (S.mode === 'menu') {
@@ -410,7 +410,7 @@ function drawTxt(){
     hints([['↑↓','choose'],['enter','start'],['e', editable(e) ? 'edit' : 'edit (not here)'],['esc','stop']]);
   } else {
     const o = opts(e), b0 = Object.assign({}, BASE, e.o);
-    put(5, 3, 'options passed to kiro, for this boot only', 8);
+    put(5, 3, 'options passed to jinxed, for this boot only', 8);
     let y = 5;
     OPTS.forEach((x, i) => {
       const on = i === S.er, ch = o[x.k] !== b0[x.k], f = on ? 0 : 7, b = on ? 7 : 0;
@@ -420,7 +420,7 @@ function drawTxt(){
       if (ch) put(74, y, '■', A, b);
       y++;
     });
-    y++; put(5, y, 'kiro line', 8); y++;
+    y++; put(5, y, 'jinxed line', 8); y++;
     wrap(kline(o), 68).forEach(l => { put(5, y, l, 15); y++; });
     box(2, 2, 77, y + 1, 8);
     hints([['↑↓','option'],['←→','change'],['enter','start'],['r','reset'],['esc','back']]);
@@ -480,22 +480,22 @@ function drawSet(){
   }).join('');
   const defs = DEFS.filter(d => !(d[0] === 'win' && false)).map(d => {
     const on = S.def === d[0], n = d[0] === 'win' && S.fw === 'bios' ? 'Windows' : d[1];
-    return '<button type="button" class="opt' + (on ? ' on' : ' ln') + '" role="option" aria-selected="' + on + '" data-def="' + d[0] + '">' + esc(n) + (d[0] === 'last' ? '<span class="t">now: ' + esc(S.last) + '</span>' : d[0] === 'jiro' ? '<span class="t">desktop</span>' : '') + '</button>';
+    return '<button type="button" class="opt' + (on ? ' on' : ' ln') + '" role="option" aria-selected="' + on + '" data-def="' + d[0] + '">' + esc(n) + (d[0] === 'last' ? '<span class="t">now: ' + esc(S.last) + '</span>' : d[0] === 'arcane' ? '<span class="t">desktop</span>' : '') + '</button>';
   }).join('');
   $('set').innerHTML =
     '<svg aria-hidden="true" width="1440" height="900" viewBox="0 0 1440 900" style="position:absolute;inset:0">' + IMG('pylon') + '</svg>' +
-    '<div class="dm" style="position:absolute;right:28px;bottom:54px;text-align:right;font-size:18px;line-height:24px;color:#6a6a6a">&gt;jiro 0.1<br>&gt;kiro</div>' +
+    '<div class="dm" style="position:absolute;right:28px;bottom:54px;text-align:right;font-size:18px;line-height:24px;color:#6a6a6a">&gt;arcane 0.1<br>&gt;jinxed</div>' +
     '<section class="win" aria-label="settings window" style="left:150px;top:40px;width:1000px">' +
     '<div class="title"><div class="n"><span aria-hidden="true" class="dot"></span>settings</div><div class="wbs">' +
     '<span class="wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1 6.5h6" stroke="#d9d9d9"/></svg></span><span class="wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><rect x="1.5" y="1.5" width="5" height="5" fill="none" stroke="#d9d9d9"/></svg></span><span class="wb"><svg aria-hidden="true" width="8" height="8" viewBox="0 0 8 8"><path d="M1.5 1.5l5 5M6.5 1.5l-5 5" stroke="#d9d9d9"/></svg></span></div></div>' +
     '<div class="main"><nav class="side" aria-label="sections"><div class="lab">&gt;settings</div>' +
     SECTIONS.map(s => { const on = s[0] === 'boot'; return '<div class="si' + (on ? ' on' : '') + '"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3">' + s[1] + '</svg><span>' + esc(s[0]) + '</span>' + (on ? '<span class="dot"></span>' : '') + '</div>'; }).join('') +
-    '</nav><div class="pane"><div class="h dm">&gt;boot</div><div class="sub">the menu jiro-boot shows when the computer starts</div>' +
+    '</nav><div class="pane"><div class="h dm">&gt;boot</div><div class="sub">the menu arcane-boot shows when the computer starts</div>' +
     '<div style="margin-top:10px">' +
     '<div class="sec first"><span class="l">boot image</span><div class="c">' +
       '<div class="row" style="margin-bottom:12px"><button type="button" class="tg' + (S.same ? ' on' : '') + '" id="s-same" role="switch" aria-checked="' + S.same + '" aria-label="same as desktop wallpaper"><i></i></button><span style="color:' + (S.same ? '#e6e6e6' : '#8a8a8a') + '">same as desktop wallpaper</span><span style="color:#5a5a5a">(pylon)</span></div>' +
       '<div class="row" style="gap:12px;align-items:flex-start">' + tiles + '</div>' +
-      '<div class="row" style="margin-top:10px"><button type="button" class="sbtn ln" id="s-pick"' + (S.same ? ' disabled' : '') + '>choose your own picture…</button><span class="hint" style="margin:0">png, jpeg or bmp from <b>/jiro/home/pictures</b></span></div>' +
+      '<div class="row" style="margin-top:10px"><button type="button" class="sbtn ln" id="s-pick"' + (S.same ? ' disabled' : '') + '>choose your own picture…</button><span class="hint" style="margin:0">png, jpeg or bmp from <b>/arcane/home/pictures</b></span></div>' +
     '</div></div>' +
     '<div class="sec"><span class="l">default entry</span><div class="c row" style="align-items:flex-start;gap:28px">' +
       '<div><div class="box" role="listbox" aria-label="default entry" style="width:300px">' + defs + '</div><div class="hint">started when the countdown ends</div></div>' +
@@ -505,9 +505,9 @@ function drawSet(){
     '<div class="sec"><span class="l">show the menu</span><div class="c"><div class="sseg" role="radiogroup" aria-label="show the menu"><button type="button" role="radio" aria-checked="' + (S.show === 'always') + '" data-show="always"' + (S.show === 'always' ? ' class="on"' : '') + '>always</button><button type="button" role="radio" aria-checked="' + (S.show === 'shift') + '" data-show="shift"' + (S.show === 'shift' ? ' class="on"' : '') + '>only when shift is held</button></div>' +
       '<div class="hint">the 80x25 text menu (bios with no graphics adapter) has no image: it uses the accent colour only</div></div></div>' +
     '</div>' +
-    '<div class="foot"><span>saved in /jiro/system/boot.txt · read by jiro-boot at the next start</span><button type="button" class="btn go ln" id="s-try">see the boot menu<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="' + S.ac + '" stroke-width="1.3"><path d="M2 5h6M5.5 2.5L8 5 5.5 7.5"/></svg></button></div>' +
-    '</div></div><div class="wstat"><span>kiro · settings</span><span>boot</span></div></section>' +
-    '<nav aria-label="Taskbar" class="tb"><div style="padding:0 14px 0 10px;border-right:1px solid #8a8a8a;display:flex;align-items:center;gap:8px;color:#ffffff">' + logo(24, 'lg-t') + '<span>jiro</span></div>' +
+    '<div class="foot"><span>saved in /arcane/system/boot.txt · read by arcane-boot at the next start</span><button type="button" class="btn go ln" id="s-try">see the boot menu<svg aria-hidden="true" width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="' + S.ac + '" stroke-width="1.3"><path d="M2 5h6M5.5 2.5L8 5 5.5 7.5"/></svg></button></div>' +
+    '</div></div><div class="wstat"><span>jinxed · settings</span><span>boot</span></div></section>' +
+    '<nav aria-label="Taskbar" class="tb"><div style="padding:0 14px 0 10px;border-right:1px solid #8a8a8a;display:flex;align-items:center;gap:8px;color:#ffffff">' + logo(24, 'lg-t') + '<span>arcane</span></div>' +
     '<div style="display:flex;align-items:center;padding:0 6px"><span class="tbtn">settings<span aria-hidden="true" style="width:5px;height:5px;background:' + S.ac + '"></span></span></div><div style="flex:1"></div>' +
     '<div style="padding:0 12px;border-left:1px solid #333333;display:flex;flex-direction:column;align-items:flex-end;justify-content:center"><span style="font-size:13px;line-height:15px;color:#e6e6e6">14:32</span><span style="font-size:10px;line-height:13px;color:#8a8a8a">2026-12-18</span></div></nav>' +
     '<svg aria-hidden="true" class="fx" width="1440" height="900" style="mix-blend-mode:screen;opacity:0.12"><rect width="1440" height="900" filter="url(#grain)"/></svg><div class="fx scan"></div>';
@@ -515,8 +515,8 @@ function drawSet(){
 
 /* ---------- chrome ---------- */
 const CAPS = {
-  menu: '<b>graphic menu</b> · jiro-boot draws it itself on the framebuffer (gop on uefi, vbe on bios), over the boot image chosen in settings → boot. ↑↓ or the mouse to choose, enter or a click to start, <b>e</b> to edit the options of a jiro entry, any key stops the countdown.',
-  text: '<b>text mode, 80x25, 16 colours</b> · what jiro-boot shows on a bios pc with no graphics adapter. no boot image here: the accent becomes the nearest of the 16 vga colours. same keys as the graphic menu.',
+  menu: '<b>graphic menu</b> · arcane-boot draws it itself on the framebuffer (gop on uefi, vbe on bios), over the boot image chosen in settings → boot. ↑↓ or the mouse to choose, enter or a click to start, <b>e</b> to edit the options of an arcane entry, any key stops the countdown.',
+  text: '<b>text mode, 80x25, 16 colours</b> · what arcane-boot shows on a bios pc with no graphics adapter. no boot image here: the accent becomes the nearest of the 16 vga colours. same keys as the graphic menu.',
   settings: '<b>settings → boot</b> · pick the boot image (or your own picture, or the desktop wallpaper), the default entry, the countdown and whether the menu shows at all. try the controls, then "see the boot menu".'
 };
 function drawChrome(){
@@ -584,7 +584,7 @@ function key(k, ev){
     else if (k === 'Home') S.sel = 0;
     else if (k === 'End') S.sel = it.length - 1;
     else if (k === 'Enter') startBoot(S.sel);
-    else if (k === 'e') { if (editable(e)) { S.mode = 'edit'; S.er = 0; S.msg = ''; } else say('nothing to pass to kiro for ' + name(e)); }
+    else if (k === 'e') { if (editable(e)) { S.mode = 'edit'; S.er = 0; S.msg = ''; } else say('nothing to pass to jinxed for ' + name(e)); }
     else if (/^[1-9]$/.test(k) && +k <= it.length && !['reboot','off'].includes(it[+k - 1].id)) S.sel = +k - 1;
     else if (k === 'Escape' && !was) say('the countdown is already stopped');
     else if (!['Shift','Control','Alt','Meta','Escape'].includes(k) && was) {}

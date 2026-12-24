@@ -146,7 +146,7 @@ impl Asm {
     pub fn mov_rdi_rax(&mut self) { self.emit(&[0x48, 0x89, 0xC7]); }
     /// For a text value in rax (address of [len: u64][bytes]): rsi = len, rdi = bytes.
     pub fn text_args(&mut self) { self.emit(&[0x48, 0x8B, 0x30, 0x48, 0x8D, 0x78, 0x08]); }
-    /// System call into kiro.
+    /// System call into jinxed.
     pub fn syscall(&mut self) { self.emit(&[0xCD, 0x4A]); }
     pub fn ud2(&mut self) { self.emit(&[0x0F, 0x0B]); }
 }

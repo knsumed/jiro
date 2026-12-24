@@ -1,5 +1,5 @@
 //! The program's window on the desktop: open it, draw its pixels, read
-//! its events (see `kiro/src/desktop/event.rs` for kiro's side).
+//! its events (see `jinxed/src/desktop/event.rs` for jinxed's side).
 
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -60,10 +60,10 @@ pub fn shift() -> bool {
 }
 
 static SHIFT_DOWN: AtomicBool = AtomicBool::new(false);
-/// kiro's mark in the event for it.
+/// jinxed's mark in the event for it.
 const SHIFT: u64 = 1 << 63;
 
-/// An event as kiro gives it (`kind << 32 | data`); `None` for 0 and for
+/// An event as jinxed gives it (`kind << 32 | data`); `None` for 0 and for
 /// kinds this jrt does not know.
 pub fn decode(e: u64) -> Event {
     let data = e as u32;
@@ -96,7 +96,7 @@ pub fn sizable() {
 }
 
 /// Takes the size of the last `Event::Size`: `Pixels` of that size are for
-/// `draw` now. False if kiro has no memory for it.
+/// `draw` now. False if jinxed has no memory for it.
 pub fn resize(w: u32, h: u32) -> bool {
     unsafe { call(RESIZE, w as u64, h as u64, 0) == 0 }
 }
@@ -118,7 +118,7 @@ pub fn event() -> Event {
         if e == 0 || e == crate::sys::FAIL {
             return Event::None;
         }
-        // An event of a kind kiro added later: skip it.
+        // An event of a kind jinxed added later: skip it.
         match decode(e) {
             Event::None => continue,
             ev => {
@@ -130,7 +130,7 @@ pub fn event() -> Event {
 }
 
 /// Pixels for the window: `w * h` of 0x00RRGGBB, row after row. jrt keeps
-/// them as kiro reads them (a length, then blue, green, red, 0 for each),
+/// them as jinxed reads them (a length, then blue, green, red, 0 for each),
 /// so drawing copies nothing.
 pub struct Pixels {
     /// Two words of length, then the pixels.
@@ -199,7 +199,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn events_from_kiro() {
+    fn events_from_jinxed() {
         assert_eq!(decode(0), Event::None);
         assert_eq!(decode(1 << 32 | 97), Event::Key('a' as u32));
         assert_eq!(decode(1 << 32 | 0x107), Event::Key(key::PAGE_DOWN));
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn pixels_are_what_kiro_reads() {
+    fn pixels_are_what_jinxed_reads() {
         let mut p = Pixels::new(3, 2);
         p.set(2, 1, 0x00e8321e);
         p.set(3, 0, 1);

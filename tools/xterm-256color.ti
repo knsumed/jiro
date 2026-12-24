@@ -1,7 +1,7 @@
 # What jyu can do, for programs that use terminfo (ncurses, vim, less): the
 # entry its TERM names. Built with tic into
-# root/jiro/linux/usr/share/terminfo, by hand (build.sh does not need tic):
-#   tic -x -o root/jiro/linux/usr/share/terminfo tools/xterm-256color.ti
+# root/arcane/linux/usr/share/terminfo, by hand (build.sh does not need tic):
+#   tic -x -o root/arcane/linux/usr/share/terminfo tools/xterm-256color.ti
 xterm-256color|jyu, as xterm with 256 colors,
 	am, bce, km, mir, msgr, xenl, npc, AX, XT, Tc,
 	colors#0x100, cols#80, it#8, lines#24, pairs#0x10000,
