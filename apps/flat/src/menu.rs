@@ -127,7 +127,8 @@ fn icon(host: &mut dyn Host, id: &str, name: &str, at: &str) -> Option<Vec<u32>>
             }
         }
     }
-    None
+    // As the repository's list shows it, if store got that one.
+    host.read(&format!("{}/{id}", crate::catalogue::ICONS)).and_then(|png| scaled(&png, ICON))
 }
 
 /// A picture made `n` x `n`, premultiplied.

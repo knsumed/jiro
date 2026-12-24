@@ -578,6 +578,13 @@ fn the_catalogue() {
     catalogue::icons(&mut h, &[HELLO, "org.jiro.Greedy", "none"]).unwrap();
     assert_eq!(h.list(catalogue::ICONS).unwrap(), [HELLO]);
     assert_eq!(menu::scaled(&h.read("/arcane/flat/icons/org.jiro.Hello").unwrap(), 48).unwrap()[24 * 48 + 24], 0xff2a6fb0);
+    // Greedy comes with no picture: the menu has the list's, if it is there.
+    repo::install(&mut h, &keys, "org.jiro.Greedy", None).unwrap();
+    assert!(!h.text("/arcane/menu/org.jiro.Greedy").contains("icon\n"));
+    let png = h.read("/arcane/flat/icons/org.jiro.Hello").unwrap();
+    h.write("/arcane/flat/icons/org.jiro.Greedy", &png);
+    repo::install(&mut h, &keys, "org.jiro.Greedy", None).unwrap();
+    assert!(h.text("/arcane/menu/org.jiro.Greedy").contains("icon\n"));
     // Changed on the way.
     h.spoil = |p, b| if p.ends_with(".filez") { let n = b.len(); b[n / 2] ^= 1 };
     assert!(catalogue::icons(&mut h, &[HELLO]).unwrap_err().contains("damaged"));
