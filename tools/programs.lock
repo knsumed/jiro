@@ -1,4 +1,4 @@
-# The Linux programs of everyday that tools/test-boot.sh runs in jiro (its
+# The Linux programs of everyday that tools/test-boot.sh runs in arcane (its
 # "programs-linux" part), from Alpine Linux (tools/linux-root.py).
 root python3
 root git

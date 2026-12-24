@@ -1,4 +1,4 @@
-/* Processes on jiro: fork, wait, exit codes, pipes both ways, exec with
+/* Processes on arcane: fork, wait, exit codes, pipes both ways, exec with
  * arguments and environment, close-on-exec, posix_spawn. MIT. */
 #include <errno.h>
 #include <fcntl.h>
@@ -21,7 +21,7 @@ static int fail(const char *what) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "child")) {
         /* Started by execve: arguments, environment, files kept or closed. */
-        const char *v = getenv("JIRO_TEST");
+        const char *v = getenv("ARCANE_TEST");
         int kept = fcntl(3, F_GETFD) >= 0, closed = fcntl(4, F_GETFD) < 0;
         printf("procs: exec ok (%s %s, env %s, kept %d, closed %d)\n", argv[2], argv[3], v ? v : "-", kept, closed);
         return 5;
@@ -153,19 +153,19 @@ int main(int argc, char **argv) {
     c = fork();
     if (c == 0) {
         char *args[] = { argv[0], "child", "two", "three", 0 };
-        char *env[] = { "JIRO_TEST=yes", 0 };
-        execve("/jiro/home/linux/procs", args, env);
+        char *env[] = { "ARCANE_TEST=yes", 0 };
+        execve("/arcane/home/linux/procs", args, env);
         _exit(98);
     }
     waitpid(c, &st, 0);
     if (WEXITSTATUS(st) != 5) return fail("exec");
-    if (execve("/jiro/home/linux/missing", argv, environ) != -1 || errno != ENOENT) return fail("exec missing");
-    if (execve("/jiro/home/welcome.txt", argv, environ) != -1 || errno != ENOEXEC) return fail("exec text");
+    if (execve("/arcane/home/linux/missing", argv, environ) != -1 || errno != ENOENT) return fail("exec missing");
+    if (execve("/arcane/home/welcome.txt", argv, environ) != -1 || errno != ENOEXEC) return fail("exec text");
 
     /* 7. posix_spawn (clone with CLONE_VM|CLONE_VFORK in musl). */
     char *hello[] = { "hello", "spawned", 0 };
     pid_t h;
-    if (posix_spawn(&h, "/jiro/home/linux/hello", 0, 0, hello, environ)) return fail("posix_spawn");
+    if (posix_spawn(&h, "/arcane/home/linux/hello", 0, 0, hello, environ)) return fail("posix_spawn");
     waitpid(h, &st, 0);
     if (WEXITSTATUS(st) != 3) return fail("spawn status");
 

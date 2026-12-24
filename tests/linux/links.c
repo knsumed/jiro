@@ -1,4 +1,4 @@
-/* Symbolic links of a Linux program on jiro (passes on Linux too). MIT. */
+/* Symbolic links of a Linux program on arcane (passes on Linux too). MIT. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -22,7 +22,7 @@ int main(void) {
     struct stat st;
     mkdir("/tmp/lk", 0755);
     int fd = open("/tmp/lk/real.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-    CHECK(fd >= 0 && write(fd, "jiro", 4) == 4, "write the file");
+    CHECK(fd >= 0 && write(fd, "arcane", 4) == 4, "write the file");
     close(fd);
     mkdir("/tmp/lk/dir", 0755);
 
@@ -37,9 +37,9 @@ int main(void) {
     CHECK(stat("/tmp/lk/a", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 4, "stat sees the file");
     CHECK(fstatat(AT_FDCWD, "/tmp/lk/a", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(st.st_mode), "fstatat nofollow");
     memset(buf, 0, sizeof buf);
-    CHECK(read_all("/tmp/lk/a", buf, sizeof buf) == 4 && strcmp(buf, "jiro") == 0, "read through the link");
+    CHECK(read_all("/tmp/lk/a", buf, sizeof buf) == 4 && strcmp(buf, "arcane") == 0, "read through the link");
     memset(buf, 0, sizeof buf);
-    CHECK(read_all("/tmp/lk2/dir/up", buf, sizeof buf) == 4 && strcmp(buf, "jiro") == 0, "read through two links");
+    CHECK(read_all("/tmp/lk2/dir/up", buf, sizeof buf) == 4 && strcmp(buf, "arcane") == 0, "read through two links");
     CHECK(chdir("/tmp/lk2/dir") == 0, "chdir through a link");
     memset(buf, 0, sizeof buf);
     CHECK(read_all("up", buf, sizeof buf) == 4, "relative path from there");
@@ -59,11 +59,11 @@ int main(void) {
     CHECK(stat("/tmp/lk/real.txt", &st) == 0 && st.st_size == 4, "the file stays");
 
     struct utsname u;
-    if (uname(&u) == 0 && strstr(u.release, "jiro")) {
-        /* jiro: no links planted in the programs' tree, none that reach
+    if (uname(&u) == 0 && strstr(u.release, "arcane")) {
+        /* arcane: no links planted in the programs' tree, none that reach
            the account file. */
         CHECK(symlink("/tmp", "/usr/lib/evil") == -1 && errno == EACCES, "symlink in /usr");
-        CHECK(symlink("/jiro/system/account.txt", "/tmp/lk/acct") == 0, "symlink to the account file");
+        CHECK(symlink("/arcane/system/account.txt", "/tmp/lk/acct") == 0, "symlink to the account file");
         CHECK(read_all("/tmp/lk/acct", buf, sizeof buf) == -1 && errno == EACCES, "account file through a link");
         unlink("/tmp/lk/acct");
     }

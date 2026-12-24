@@ -10,7 +10,7 @@ use jui::{button, fit, fit_left, key, look, text_width, Button, Canvas, Event, F
 use crate::text::Text;
 use crate::Os;
 
-const HOME: &str = "/jiro/home/";
+const HOME: &str = "/arcane/home/";
 /// The biggest file: every change goes through all of the text.
 const SIZE_MAX: u32 = 2 << 20;
 /// What is not saved is kept this often.
@@ -90,7 +90,7 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 /// Where what is not saved of `path` may be: beside it, or at home (from a
-/// stick that is full, or from jiro's own folder) under its whole path, so
+/// stick that is full, or from arcane's own folder) under its whole path, so
 /// that two files of one name are not taken for each other. Each has a few
 /// names: what another window or an earlier time kept is never written over.
 fn kept_paths(path: &str) -> impl Iterator<Item = String> {
@@ -263,7 +263,7 @@ impl<O: Os> Edit<O> {
         }
         let b = self.bytes();
         if !self.os.write(&self.path, &b) {
-            let why = if self.path.starts_with("/jiro/system") { "jiro keeps its own files as they are" } else { "the disk said no, or is full" };
+            let why = if self.path.starts_with("/arcane/system") { "arcane keeps its own files as they are" } else { "the disk said no, or is full" };
             return self.fail(format!("not saved: {why}"));
         }
         self.saved = self.text.state;
@@ -685,7 +685,7 @@ mod tests {
             self.files.get(path).cloned()
         }
         fn write(&mut self, path: &str, data: &[u8]) -> bool {
-            let ok = !path.starts_with("/jiro/system");
+            let ok = !path.starts_with("/arcane/system");
             if ok {
                 self.files.insert(path.into(), data.into());
             }
@@ -714,7 +714,7 @@ mod tests {
 
     fn open(files: &[(&str, &str)], path: &str) -> Edit<Fake> {
         let files = files.iter().map(|(p, t)| (String::from(*p), t.as_bytes().to_vec())).collect();
-        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::ROSE)
+        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::JINX)
     }
 
     impl Edit<Fake> {
@@ -740,7 +740,7 @@ mod tests {
         }
     }
 
-    const NOTES: &str = "/jiro/home/notes.txt";
+    const NOTES: &str = "/arcane/home/notes.txt";
 
     #[test]
     fn a_file_is_changed_and_saved() {
@@ -771,7 +771,7 @@ mod tests {
         e.tick();
         assert_eq!(e.os.files.len(), 1, "not yet");
         e.event(Event::Close);
-        let kept = "/jiro/home/notes.txt.unsaved";
+        let kept = "/arcane/home/notes.txt.unsaved";
         assert_eq!((e.file(NOTES), e.file(kept)), (Some("old"), Some("new old")));
         // Escape: asked again the next time. Closing leaves both files.
         let mut e = Edit::new(e.os, NOTES, 860, 600, 0);
@@ -781,7 +781,7 @@ mod tests {
         let mut e = Edit::new(e.os, NOTES, 860, 600, 0);
         e.keys("\n");
         assert_eq!((e.text.text.as_str(), e.changed(), e.file(kept)), ("new old", true, None));
-        let kept = "/jiro/home/notes.txt.unsaved2";
+        let kept = "/arcane/home/notes.txt.unsaved2";
         assert_eq!(e.file(kept), Some("new old"));
         e.ctrl('s');
         assert_eq!((e.file(NOTES), e.file(kept)), (Some("new old"), None));
@@ -799,8 +799,8 @@ mod tests {
     /// The kept file, chosen by its own name, is a file like another.
     #[test]
     fn the_kept_file_itself_is_saved_over_or_opened() {
-        let kept = "/jiro/home/notes.txt.unsaved";
-        for (act, name) in [(Act::SaveAs, kept), (Act::SaveAs, "/jiro/home/x/../Notes.txt.unsaved"), (Act::Open, kept)] {
+        let kept = "/arcane/home/notes.txt.unsaved";
+        for (act, name) in [(Act::SaveAs, kept), (Act::SaveAs, "/arcane/home/x/../Notes.txt.unsaved"), (Act::Open, kept)] {
             let mut e = open(&[(NOTES, "old")], NOTES);
             e.keys("new ");
             e.event(Event::Close);
@@ -817,7 +817,7 @@ mod tests {
     #[test]
     fn what_others_kept_stays() {
         // The question put off, then typing goes on.
-        let kept = "/jiro/home/notes.txt.unsaved";
+        let kept = "/arcane/home/notes.txt.unsaved";
         let mut e = open(&[(NOTES, "old"), (kept, "earlier")], NOTES);
         e.event(Event::Key(key::ESCAPE));
         e.keys("new ");
@@ -845,11 +845,11 @@ mod tests {
         assert!(["A", "B"].iter().all(|t| a.os.files.values().any(|f| f == t.as_bytes())), "{:?}", a.os.files);
 
         // The same name in another folder is another file.
-        let e = open(&[("/jiro/home/a", "1"), ("/jiro/home/a.unsaved", "2"), ("/jiro/home/docs/a", "3")], "docs/a");
+        let e = open(&[("/arcane/home/a", "1"), ("/arcane/home/a.unsaved", "2"), ("/arcane/home/docs/a", "3")], "docs/a");
         assert!(e.ask.is_none());
 
         // What is not dropped after all is still kept.
-        let mut e = open(&[(NOTES, "old"), ("/jiro/home/docs/a", "3")], NOTES);
+        let mut e = open(&[(NOTES, "old"), ("/arcane/home/docs/a", "3")], NOTES);
         e.keys("new ");
         e.event(Event::Close);
         e.ctrl('o');
@@ -885,11 +885,11 @@ mod tests {
 
     #[test]
     fn a_new_text_asks_its_name_and_never_replaces_unasked() {
-        let mut e = open(&[(NOTES, "mine"), ("/jiro/home/documents/a", "")], "");
+        let mut e = open(&[(NOTES, "mine"), ("/arcane/home/documents/a", "")], "");
         e.keys("hello");
         e.ctrl('s');
         assert!(e.ask == Some(Ask::SaveAs));
-        e.field = Field::new("/jiro/home/documents");
+        e.field = Field::new("/arcane/home/documents");
         e.keys("\n");
         assert!(e.ask == Some(Ask::SaveAs), "a folder");
         e.field = Field::new("notes.txt");
@@ -903,20 +903,20 @@ mod tests {
     }
 
     #[test]
-    fn files_that_are_no_text_and_jiros_own() {
-        let mut e = open(&[("/jiro/home/x", "a\0b"), ("/jiro/system/startup.txt", "s")], "x");
+    fn files_that_are_no_text_and_arcanes_own() {
+        let mut e = open(&[("/arcane/home/x", "a\0b"), ("/arcane/system/startup.txt", "s")], "x");
         assert!(e.message.1 && e.path.is_empty());
-        e.open("/jiro/system/startup.txt");
+        e.open("/arcane/system/startup.txt");
         e.keys("z");
         e.ctrl('s');
         assert!(e.message.1 && e.changed());
         e.event(Event::Close);
-        assert_eq!(e.file("/jiro/home/jiro_system_startup.txt.unsaved"), Some("zs"));
+        assert_eq!(e.file("/arcane/home/arcane_system_startup.txt.unsaved"), Some("zs"));
     }
 
     #[test]
     fn opening_another_asks_first() {
-        let mut e = open(&[(NOTES, "a"), ("/jiro/home/b", "b")], NOTES);
+        let mut e = open(&[(NOTES, "a"), ("/arcane/home/b", "b")], NOTES);
         e.keys("x");
         e.ctrl('o');
         e.field = Field::new("b");
@@ -926,7 +926,7 @@ mod tests {
         e.field = Field::new("b");
         e.keys("\n");
         e.press(Act::Yes);
-        assert_eq!((e.text.text.as_str(), e.path.as_str()), ("b", "/jiro/home/b"));
+        assert_eq!((e.text.text.as_str(), e.path.as_str()), ("b", "/arcane/home/b"));
     }
 
     #[test]

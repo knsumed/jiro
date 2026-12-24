@@ -1,9 +1,9 @@
-; jiro-boot stage 2 — loaded at 0x8000 by stage 1, with dl = the boot drive.
-; Shows kumi, the boot menu (80x25 text), then enables A20, loads kiro (KIRO_SECTORS sectors from LBA 5) to 1 MiB, reads
+; arcane-boot stage 2 — loaded at 0x8000 by stage 1, with dl = the boot drive.
+; Shows kumi, the boot menu (80x25 text), then enables A20, loads jinxed (JINXED_SECTORS sectors from LBA 5) to 1 MiB, reads
 ; the memory map, builds page tables (identity map of the first 1 GiB with
-; 2 MiB pages), switches to 64-bit long mode and jumps to kiro.
+; 2 MiB pages), switches to 64-bit long mode and jumps to jinxed.
 ;
-; The BIOS reads only below 1 MiB, so kiro comes 32 KiB at a time into a
+; The BIOS reads only below 1 MiB, so jinxed comes 32 KiB at a time into a
 ; buffer at 0x10000 and is copied up in "unreal mode": real mode with FS
 ; keeping the 4 GiB limit of a protected-mode segment.
 bits 16
@@ -12,21 +12,21 @@ org 0x8000
 PML4 equ 0x80000
 PDPT equ 0x81000
 PD   equ 0x82000
-KIRO equ 0x100000
+JINXED equ 0x100000
 STACK_TOP equ 0x80000
 BOOT_INFO equ 0x5000
 BUFFER_SEG equ 0x1000
 CHUNK equ 64                    ; sectors per read: 32 KiB
-%ifndef KIRO_SECTORS            ; given by tools/build.sh, a multiple of CHUNK
-%define KIRO_SECTORS 6144
+%ifndef JINXED_SECTORS            ; given by tools/build.sh, a multiple of CHUNK
+%define JINXED_SECTORS 6144
 %endif
 ; kumi: the countdown (1 to 9 s) and the entry it boots. A settings page
 ; will change them; constants for now.
 WAIT_SECONDS equ 5
 DEFAULT_ENTRY equ 0
 ENTRIES equ 5
-REBOOT equ 4                    ; the last entry; the others are kiro's options
-KUMI equ BOOT_INFO + 0x840      ; "KUMI", option (kiro/src/bootinfo.rs)
+REBOOT equ 4                    ; the last entry; the others are jinxed's options
+KUMI equ BOOT_INFO + 0x840      ; "KUMI", option (jinxed/src/bootinfo.rs)
 TICKS equ 0x46C                 ; the BIOS timer count, 18.2 a second
 
 stage2:
@@ -51,11 +51,11 @@ stage2:
     and al, 0xFE
     out 0x92, al
 
-    ; kiro, CHUNK sectors at a time, copied from the buffer to 1 MiB up.
-    mov edi, KIRO
-    mov word [left], KIRO_SECTORS
+    ; jinxed, CHUNK sectors at a time, copied from the buffer to 1 MiB up.
+    mov edi, JINXED
+    mov word [left], JINXED_SECTORS
 .load:
-    mov si, dap_kiro
+    mov si, dap_jinxed
     mov ah, 0x42
     mov dl, [boot_drive]
     push edi
@@ -72,15 +72,15 @@ stage2:
     add edi, 4
     dec ecx
     jnz .copy
-    add dword [dap_kiro + 8], CHUNK
+    add dword [dap_jinxed + 8], CHUNK
     sub word [left], CHUNK
     ja .load
 
-    ; BIOS memory map (E820) -> boot info at 0x5000 for kiro:
-    ; [0] magic "JIRO", [4] entry count, [8] entries of 24 bytes (max 64).
+    ; BIOS memory map (E820) -> boot info at 0x5000 for jinxed:
+    ; [0] magic "ARCANE", [4] entry count, [8] entries of 24 bytes (max 64).
     mov dword [BOOT_INFO], 0x4A49524F
     mov dword [BOOT_INFO + 4], 0
-    mov dword [BOOT_INFO + 0x800], 0 ; no UEFI block (see kiro/src/bootinfo.rs)
+    mov dword [BOOT_INFO + 0x800], 0 ; no UEFI block (see jinxed/src/bootinfo.rs)
     mov dword [KUMI], 0x494D554B
     movzx eax, byte [sel]
     mov [KUMI + 4], eax
@@ -158,8 +158,8 @@ long_mode:
     mov fs, ax
     mov gs, ax
     mov rsp, STACK_TOP
-    mov rdi, BOOT_INFO          ; first argument of kiro's _start
-    mov rax, KIRO
+    mov rdi, BOOT_INFO          ; first argument of jinxed's _start
+    mov rax, JINXED
     jmp rax
 
 bits 16
@@ -321,7 +321,7 @@ draw_list:
     jb .next
     ret
 
-; "jiro boots in 5 s", or "countdown stopped".
+; "arcane boots in 5 s", or "countdown stopped".
 draw_count:
     mov di, (12 * 80 + 6) * 2
     mov ax, 0x0720
@@ -385,14 +385,14 @@ serial:
 .done:
     ret
 
-entries: dw e_jiro, e_text, e_safe, e_check, e_reboot
-e_jiro: db "jiro", 0
-e_text: db "jiro (text mode)", 0
-e_safe: db "jiro (safe mode)", 0
+entries: dw e_arcane, e_text, e_safe, e_check, e_reboot
+e_arcane: db "arcane", 0
+e_text: db "arcane (text mode)", 0
+e_safe: db "arcane (safe mode)", 0
 e_check: db "check the disk", 0
 e_reboot: db "reboot", 0
 s_kumi: db "kumi", 0
-s_version: db " ", 0xFA, " jiro-boot 0.1", 0
+s_version: db " ", 0xFA, " arcane-boot 0.1", 0
 s_keys: db 0x18, " ", 0x19, " choose ", 0xFA, " enter boot", 0
 s_sig: db "more ", 0, "T", 0, "o", 0, " come", 0
 s_in: db " boots in ", 0
@@ -408,13 +408,13 @@ ticks: db 0
 last_tick: dw 0
 cursor: dw 0
 
-msg: db "jiro-boot", 13, 10, 0
+msg: db "arcane-boot", 13, 10, 0
 boot_drive: db 0
 left: dw 0
 
 align 4
 ; size, 0, sectors, offset, segment, lba (qword)
-dap_kiro: db 16, 0
+dap_jinxed: db 16, 0
           dw CHUNK, 0x0000, BUFFER_SEG
           dq 5
 

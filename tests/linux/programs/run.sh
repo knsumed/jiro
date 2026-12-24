@@ -1,7 +1,7 @@
 #!/bin/bash
 # Programs of everyday (tools/programs.lock) at work on small jobs: each
 # prints "ok: NAME", or "FAILED: NAME" with its status. Then "all-done". The
-# "programs-linux" session of tools/test-boot.sh runs this in jiro; it works
+# "programs-linux" session of tools/test-boot.sh runs this in arcane; it works
 # the same on Linux.
 export PATH=/usr/bin:/bin HOME=/tmp/home LANG=C.UTF-8 TZ=UTC0
 here=$(cd "$(dirname "$0")" && pwd)

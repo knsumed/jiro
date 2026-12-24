@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds Vulkan for jiro: the Vulkan loader, Mesa's lavapipe (Vulkan on the
+# Builds Vulkan for arcane: the Vulkan loader, Mesa's lavapipe (Vulkan on the
 # CPU: LLVM compiles the shaders) and vulkan-tools (vulkaninfo, vkcube), from
 # the Alpine packages pinned in tools/vulkan.lock, in build/vulkan/root.
 # build.sh does not take it (the tree is about 250 MiB); test-boot.sh puts it

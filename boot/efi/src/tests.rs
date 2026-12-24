@@ -5,8 +5,8 @@ fn d(kind: u32, start: u64, pages: u64) -> Descriptor {
 }
 
 #[test]
-fn firmware_memory_becomes_kiros() {
-    let map = [d(7, 0, 0xA0), d(6, 0xA0000, 0x60), d(3, 0x100000, 0x100), d(4, 0x200000, 0x100), d(7, 0x300000, 0x1000), d(9, 0x1300000, 1), d(JIRO_MEMORY, 0x1301000, 1024)];
+fn firmware_memory_becomes_jinxeds() {
+    let map = [d(7, 0, 0xA0), d(6, 0xA0000, 0x60), d(3, 0x100000, 0x100), d(4, 0x200000, 0x100), d(7, 0x300000, 0x1000), d(9, 0x1300000, 1), d(ARCANE_MEMORY, 0x1301000, 1024)];
     let mut out = [Region::default(); MAX_REGIONS];
     let n = regions(&map, &mut out);
     assert_eq!(
@@ -34,7 +34,7 @@ fn a_long_map_keeps_the_usable_memory() {
 #[test]
 fn a_long_map_keeps_the_image_first() {
     let mut map: Vec<Descriptor> = (0..200u64).map(|i| d(if i % 2 == 0 { 7 } else { 0 }, i * 0x10000, 16)).collect();
-    map.push(d(JIRO_MEMORY, 0x200_0000, 1024));
+    map.push(d(ARCANE_MEMORY, 0x200_0000, 1024));
     let mut out = [Region::default(); MAX_REGIONS];
     let n = regions(&map, &mut out);
     assert_eq!(n, MAX_REGIONS);
@@ -55,23 +55,23 @@ fn free_map() -> [Descriptor; 3] {
 }
 
 #[test]
-fn kiro_memory_must_be_free() {
+fn jinxed_memory_must_be_free() {
     let map = free_map();
-    assert!(kiro_memory_free(&map, &[(0x7000_0000, 0x10000)]));
-    assert!(!kiro_memory_free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
-    assert!(!kiro_memory_free(&map, &[(0x3F0000, 0x1000)]), "a buffer where kiro goes");
-    assert!(kiro_memory_free(&map, &[(KIRO_END, 0x1000), (BSS_END, 0x1000)]), "just past kiro");
-    assert!(!kiro_memory_free(&map, &[(BSS_END - 0x1000, 0x2000)]), "a buffer where its zeroed data goes");
-    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), d(7, 0x100000, 0x4700)], &[]), "firmware memory");
-    assert!(!kiro_memory_free(&[d(7, 0, 0x50), d(7, 0x100000, 0x4700)], &[]), "a hole");
-    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x100), d(0, 0x200000, 0x10), d(7, 0x210000, 0x5000)], &[]), "firmware memory at 2 MiB");
-    assert!(!kiro_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x3F00)], &[]), "not enough above 1 MiB");
-    assert!(kiro_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, 0x100000, 0x300), d(7, BSS, 0x400)], &[]));
+    assert!(jinxed_memory_free(&map, &[(0x7000_0000, 0x10000)]));
+    assert!(!jinxed_memory_free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
+    assert!(!jinxed_memory_free(&map, &[(0x3F0000, 0x1000)]), "a buffer where jinxed goes");
+    assert!(jinxed_memory_free(&map, &[(JINXED_END, 0x1000), (BSS_END, 0x1000)]), "just past jinxed");
+    assert!(!jinxed_memory_free(&map, &[(BSS_END - 0x1000, 0x2000)]), "a buffer where its zeroed data goes");
+    assert!(!jinxed_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), d(7, 0x100000, 0x4700)], &[]), "firmware memory");
+    assert!(!jinxed_memory_free(&[d(7, 0, 0x50), d(7, 0x100000, 0x4700)], &[]), "a hole");
+    assert!(!jinxed_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x100), d(0, 0x200000, 0x10), d(7, 0x210000, 0x5000)], &[]), "firmware memory at 2 MiB");
+    assert!(!jinxed_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x3F00)], &[]), "not enough above 1 MiB");
+    assert!(jinxed_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, 0x100000, 0x300), d(7, BSS, 0x400)], &[]));
 }
 
 #[test]
-fn kiro_fits_its_space() {
-    assert!(KIRO_MAX <= KIRO_END - KIRO);
+fn jinxed_fits_its_space() {
+    assert!(JINXED_MAX <= JINXED_END - JINXED);
     assert!(LOW_END <= 0x9F000 && STACK_TOP <= TABLES);
 }
 

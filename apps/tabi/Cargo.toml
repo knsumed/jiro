@@ -2,14 +2,14 @@
 name = "tabi-app"
 version = "0.1.0"
 edition = "2021"
-description = "tabi: the jiro web browser (HTTPS only, with an ad and tracker blocker)"
+description = "tabi: the arcane web browser (HTTPS only, with an ad and tracker blocker)"
 license = "MIT"
 
 [[bin]]
 name = "tabi"
 path = "src/main.rs"
 
-[package.metadata.jiro]
+[package.metadata.arcane]
 # Layout and the CSS cascade recurse over the page's tree.
 stack = 1048576
 

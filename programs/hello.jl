@@ -1,4 +1,4 @@
-// The first jiro program.
+// The first arcane program.
 fn main() {
-    print("Hello jiro\n");
+    print("Hello arcane\n");
 }
