@@ -1,6 +1,6 @@
-// jxrun: runs a jiro .jx program on a Linux x86-64 host, for the build and
-// the tests. It is a host tool, not part of jiro. The program runs natively;
-// its `int 0x4A` traps as SIGSEGV and is served here like kiro does.
+// jxrun: runs an arcane .jx program on a Linux x86-64 host, for the build and
+// the tests. It is a host tool, not part of arcane. The program runs natively;
+// its `int 0x4A` traps as SIGSEGV and is served here like jinxed does.
 //   jxrun <program.jx> [args...]   (exit code = the program's)
 #define _GNU_SOURCE
 #include <signal.h>
@@ -36,7 +36,7 @@ static uint64_t alloc(uint64_t n) {
   return at;
 }
 
-// A jiro text (address of [len][bytes]) as a C string, or NULL.
+// An arcane text (address of [len][bytes]) as a C string, or NULL.
 static char *path_of(uint64_t text, char *buf, size_t cap) {
   if (!text) return NULL;
   uint64_t len = *(uint64_t *)text;

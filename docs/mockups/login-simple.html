@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>jiro login (simple)</title>
-<meta name="claude:search" content="Mock-up of the jiro login screen: a full-screen two-colour dithered picture in pink and beige on near-black with falling glyphs, and a small dark panel on the right with a password field, a log in button, a session choice and reboot or shut down links. Type any password and press Enter to log in. The picture can be replaced with your own image.">
+<title>arcane login (simple)</title>
+<meta name="claude:search" content="Mock-up of the arcane login screen: a full-screen two-colour dithered picture in pink and beige on near-black with falling glyphs, and a small dark panel on the right with a password field, a log in button, a session choice and reboot or shut down links. Type any password and press Enter to log in. The picture can be replaced with your own image.">
 <style>
 :root{
   --bg:#232323; --rose:#d0778a; --sand:#c9b98f; --panel:rgba(38,24,24,.9); --line:#5c4848;
@@ -46,15 +46,15 @@ h1{margin:0;font:700 30px/1.1 var(--sans);letter-spacing:.01em;color:#f1e6dc}
 </head>
 <body>
 <div class="stage" id="stage">
-<div class="screen" aria-label="jiro login screen">
+<div class="screen" aria-label="arcane login screen">
   <canvas id="pic" width="1440" height="900" aria-hidden="true"></canvas>
   <canvas id="rain" width="1440" height="900" aria-hidden="true"></canvas>
 
   <form class="panel" id="panel" autocomplete="off">
     <div id="ask">
-      <h1>jiro</h1>
+      <h1>arcane</h1>
       <p class="tag">written from the first byte</p>
-      <input class="f" id="user" value="jiro" readonly aria-label="User (the only account)">
+      <input class="f" id="user" value="arcane" readonly aria-label="User (the only account)">
       <input class="f" id="pw" type="password" placeholder="Password" aria-label="Password">
       <button class="go" type="submit">Log in</button>
       <p class="msg" id="msg" role="status"></p>
@@ -65,7 +65,7 @@ h1{margin:0;font:700 30px/1.1 var(--sans);letter-spacing:.01em;color:#f1e6dc}
       </div>
     </div>
     <div id="hello" hidden>
-      <div class="hi">welcome back, jiro</div>
+      <div class="hi">welcome back, arcane</div>
       <p class="tag" id="start" style="margin-bottom:0">starting the desktop…</p>
     </div>
   </form>
@@ -78,7 +78,7 @@ h1{margin:0;font:700 30px/1.1 var(--sans);letter-spacing:.01em;color:#f1e6dc}
 
 <script>
 {
-/* ---- shared jiro picture code: ordered (Bayer 8x8) dither on a colour ramp ---- */
+/* ---- shared arcane picture code: ordered (Bayer 8x8) dither on a colour ramp ---- */
 const BAY=[0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
 const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
 function ditherRamp(out,src,ramp){
@@ -89,7 +89,7 @@ function ditherRamp(out,src,ramp){
   }
   g.putImageData(d,0,0);const o=out.getContext('2d');o.imageSmoothingEnabled=false;o.drawImage(src,0,0,out.width,out.height);
 }
-function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white mask */
+function logoMask(size){ /* the arcane logo (docs/logo/arcane-logo.svg) as a white mask */
   const c=document.createElement('canvas');c.width=c.height=size;const g=c.getContext('2d');
   g.scale(size/276,size/276);g.translate(-230,-230);g.strokeStyle=g.fillStyle='#fff';g.lineCap=g.lineJoin='round';
   g.lineWidth=22;g.beginPath();g.arc(368,357,53,0,7);g.stroke();g.clearRect(361.5,390,13,40);
@@ -101,7 +101,7 @@ function logoMask(size){ /* the jiro logo (docs/logo/jiro-logo.svg) as a white m
 function paint(mask,fill){const c=document.createElement('canvas');c.width=mask.width;c.height=mask.height;const g=c.getContext('2d');g.drawImage(mask,0,0);g.globalCompositeOperation='source-in';g.fillStyle=fill(g,c.width);g.fillRect(0,0,c.width,c.height);return c}
 function cover(g,img,w,h){const s=Math.max(w/img.width,h/img.height);g.drawImage(img,(w-img.width*s)/2,(h-img.height*s)/2,img.width*s,img.height*s)}
 
-/* ---- default login picture: the jiro logo, lit from the top left, crossed by cables ---- */
+/* ---- default login picture: the arcane logo, lit from the top left, crossed by cables ---- */
 const PX=3,W=1440/PX,H=900/PX,RAMP=['#232323','#d0778a','#c9b98f'];
 const pic=document.getElementById('pic');
 function drawDefault(){

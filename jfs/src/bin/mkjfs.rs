@@ -1,5 +1,5 @@
 //! mkjfs [options] <out.img> <folder> — makes a jfs disk image holding
-//! `<folder>`'s tree, so `<folder>/jiro/home/a.txt` becomes `/jiro/home/a.txt`.
+//! `<folder>`'s tree, so `<folder>/arcane/home/a.txt` becomes `/arcane/home/a.txt`.
 //!
 //! Options:
 //!   --sectors N   the disk's size in sectors (default: 16 MiB, or more if
@@ -105,7 +105,7 @@ fn line_len(item: &Item, start_digits: usize) -> usize {
 
 /// Table sectors the lines need, packed as jfs packs them (first fit).
 fn table_need(items: &[Item]) -> u32 {
-    let mut used: Vec<usize> = vec![13]; // folder /jiro
+    let mut used: Vec<usize> = vec![13]; // folder /arcane
     for item in items.iter().filter(|i| i.path != jfs::ROOT) {
         let n = line_len(item, 10);
         match used.iter_mut().find(|u| **u + n <= SECTOR) {
@@ -261,12 +261,12 @@ mod tests {
     fn mkjfs_copies_tree() {
         let dir = temp("tree");
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("jiro/home")).unwrap();
-        std::fs::write(dir.join("jiro/home/a.txt"), "hello").unwrap();
+        std::fs::create_dir_all(dir.join("arcane/home")).unwrap();
+        std::fs::write(dir.join("arcane/home/a.txt"), "hello").unwrap();
         let img = temp("tree.img");
         build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options::default()).unwrap();
         let mut v = mount(&img);
-        assert_eq!(read(&mut v, "/jiro/home/a.txt"), b"hello");
+        assert_eq!(read(&mut v, "/arcane/home/a.txt"), b"hello");
         assert_eq!(v.usage().sectors, DEFAULT_SECTORS);
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&img).ok();
@@ -280,22 +280,22 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = temp("links");
         let _ = std::fs::remove_dir_all(&dir);
-        let lib = dir.join("jiro/linux/usr/lib");
+        let lib = dir.join("arcane/linux/usr/lib");
         std::fs::create_dir_all(&lib).unwrap();
         std::fs::write(lib.join("libfoo.so.1.2.3"), vec![5u8; 100_000]).unwrap();
         symlink("libfoo.so.1.2.3", lib.join("libfoo.so.1")).unwrap();
         symlink("libfoo.so.1", lib.join("libfoo.so")).unwrap();
         symlink("nowhere", lib.join("broken")).unwrap();
-        symlink("lib", dir.join("jiro/linux/usr/lib64")).unwrap();
+        symlink("lib", dir.join("arcane/linux/usr/lib64")).unwrap();
         symlink("..", lib.join("up")).unwrap();
         let img = temp("links.img");
         build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options { free_mib: Some(1), ..Options::default() })
             .unwrap();
         let mut v = mount(&img);
-        assert_eq!(read(&mut v, "/jiro/linux/usr/lib/libfoo.so"), vec![5u8; 100_000]);
-        assert_eq!(read(&mut v, "/jiro/linux/usr/lib64/libfoo.so.1"), vec![5u8; 100_000]);
-        assert!(v.info("/jiro/linux/usr/lib/broken").is_err());
-        assert!(v.info("/jiro/linux/usr/lib/up").is_err());
+        assert_eq!(read(&mut v, "/arcane/linux/usr/lib/libfoo.so"), vec![5u8; 100_000]);
+        assert_eq!(read(&mut v, "/arcane/linux/usr/lib64/libfoo.so.1"), vec![5u8; 100_000]);
+        assert!(v.info("/arcane/linux/usr/lib/broken").is_err());
+        assert!(v.info("/arcane/linux/usr/lib/up").is_err());
         let data = 100_000u32.div_ceil(512);
         assert_eq!(v.usage().used, v.data_start() + data, "6 names, one content");
         std::fs::remove_dir_all(&dir).ok();
@@ -309,8 +309,8 @@ mod tests {
         use std::os::unix::fs::symlink;
         let dir = temp("keep");
         let _ = std::fs::remove_dir_all(&dir);
-        let dd = dir.join("jiro/linux/root/.wine/dosdevices");
-        std::fs::create_dir_all(dir.join("jiro/linux/root/.wine/drive_c")).unwrap();
+        let dd = dir.join("arcane/linux/root/.wine/dosdevices");
+        std::fs::create_dir_all(dir.join("arcane/linux/root/.wine/drive_c")).unwrap();
         std::fs::create_dir_all(&dd).unwrap();
         symlink("../drive_c", dd.join("c:")).unwrap();
         symlink("/", dd.join("z:")).unwrap();
@@ -318,7 +318,7 @@ mod tests {
         let img = temp("keep.img");
         build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options { links: true, ..Options::default() }).unwrap();
         let mut v = mount(&img);
-        let d = "/jiro/linux/root/.wine/dosdevices";
+        let d = "/arcane/linux/root/.wine/dosdevices";
         assert_eq!(v.info(&format!("{d}/c:")).unwrap().kind, jfs::Kind::Link);
         assert_eq!(read(&mut v, &format!("{d}/c:")), b"../drive_c");
         assert_eq!(read(&mut v, &format!("{d}/z:")), b"/");
@@ -333,15 +333,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut expect = Vec::new();
         for f in 0..30 {
-            let folder = dir.join(format!("jiro/linux/usr/share/icons/Adwaita/symbolic/legacy-{f}"));
+            let folder = dir.join(format!("arcane/linux/usr/share/icons/Adwaita/symbolic/legacy-{f}"));
             std::fs::create_dir_all(&folder).unwrap();
             for i in 0..200 {
                 let name = format!("{i}-{}+symbolic@2x,{}.svg", "n".repeat(i % 90), f);
                 std::fs::write(folder.join(&name), format!("{f} {i}")).unwrap();
-                expect.push((format!("/jiro/linux/usr/share/icons/Adwaita/symbolic/legacy-{f}/{name}"), format!("{f} {i}")));
+                expect.push((format!("/arcane/linux/usr/share/icons/Adwaita/symbolic/legacy-{f}/{name}"), format!("{f} {i}")));
             }
         }
-        std::fs::write(dir.join("jiro/big"), vec![1u8; 20 << 20]).unwrap();
+        std::fs::write(dir.join("arcane/big"), vec![1u8; 20 << 20]).unwrap();
         let img = temp("big.img");
         let summary = build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options::default()).unwrap();
         assert!(summary.contains("6001 files"), "{summary}");

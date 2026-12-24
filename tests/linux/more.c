@@ -151,7 +151,7 @@ int main(void) {
     if (f < 0 || write(f, "tmp", 3) != 3) return fail("write /tmp");
     close(f);
     unlink("/tmp/more.txt");
-    // Left behind on purpose: jiro empties /tmp at its next start.
+    // Left behind on purpose: arcane empties /tmp at its next start.
     mkdir("/tmp/left", 0700);
     f = open("/tmp/left/behind.txt", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     if (f < 0 || write(f, "gone", 4) != 4) return fail("write /tmp/left");

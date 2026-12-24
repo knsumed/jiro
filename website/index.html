@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>jiro — an operating system written from scratch</title>
-<meta name="description" content="jiro is a hobby operating system written from scratch for x86_64. Not based on Linux, Unix or BSD: its own bootloader, kernel, terminal, shell, language, file system and desktop.">
+<title>arcane — an operating system written from scratch</title>
+<meta name="description" content="arcane is a hobby operating system written from scratch for x86_64. Not based on Linux, Unix or BSD: its own bootloader, kernel, terminal, shell, language, file system and desktop.">
 <meta name="theme-color" content="#0d0d0d">
 <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
@@ -23,7 +23,7 @@
 
 <!-- the taskbar -->
 <nav class="bar" aria-label="Sections">
-<a class="bar-menu" href="#top"><svg aria-hidden="true" width="22" height="22"><use href="#logo"/></svg><span>jiro</span></a>
+<a class="bar-menu" href="#top"><svg aria-hidden="true" width="22" height="22"><use href="#logo"/></svg><span>arcane</span></a>
 <div class="bar-links">
 <a href="#about">about</a>
 <a href="#screens">screens</a>
@@ -59,8 +59,8 @@
 
 <div class="hero-in">
 <div class="hero-text">
-<svg class="hero-logo" role="img" aria-label="jiro logo"><use href="#logo"/></svg>
-<h1 class="dm">jiro</h1>
+<svg class="hero-logo" role="img" aria-label="arcane logo"><use href="#logo"/></svg>
+<h1 class="dm">arcane</h1>
 <p class="tag">An operating system written from scratch. <br>Not based on Linux, Unix or BSD.</p>
 <p class="lead">Its own bootloader, kernel, terminal, shell, programming language, file system and desktop. x86_64, tested in QEMU, and it boots on UEFI PCs from a USB stick.</p>
 <div class="btns">
@@ -69,7 +69,7 @@
 </div>
 </div>
 </div>
-<div class="hero-ver dm" aria-hidden="true">&gt;jiro 0.1<br>&gt;kiro</div>
+<div class="hero-ver dm" aria-hidden="true">&gt;arcane 0.1<br>&gt;jinxed</div>
 
 </header>
 
@@ -81,11 +81,11 @@
 <h2 class="dm">&gt;what it is</h2>
 <div class="cols">
 <div>
-<p>jiro is a hobby operating system for x86_64 PCs. Every part of it is written for jiro: nothing comes from Linux, Unix or BSD, and there is no POSIX layer underneath.</p>
-<p>It starts from its own bootloader, <b>jiro-boot</b> (BIOS and UEFI), which loads <b>kiro</b>, the kernel, written in Rust with <code>no_std</code>. On top of it run <b>jyu</b>, the terminal that replaces the tty, and <b>jsh</b>, the shell.</p>
+<p>arcane is a hobby operating system for x86_64 PCs. Every part of it is written for arcane: nothing comes from Linux, Unix or BSD, and there is no POSIX layer underneath.</p>
+<p>It starts from its own bootloader, <b>arcane-boot</b> (BIOS and UEFI), which loads <b>jinxed</b>, the kernel, written in Rust with <code>no_std</code>. On top of it run <b>jyu</b>, the terminal that replaces the tty, and <b>jsh</b>, the shell.</p>
 </div>
 <div>
-<p>Programs are written in <b>jiro-lang</b> (<code>jl</code>), jiro's own compiled language, whose compiler <b>jlc</b> compiles itself, inside jiro too. Files live on <b>jfs</b>, jiro's own file system, and <b>hajime</b>, the init, runs the services.</p>
+<p>Programs are written in <b>jinx-lang</b> (<code>jl</code>), arcane's own compiled language, whose compiler <b>jlc</b> compiles itself, inside arcane too. Files live on <b>jfs</b>, arcane's own file system, and <b>hajime</b>, the init, runs the services.</p>
 <p>There is a desktop with a taskbar, windows and a mouse, a login screen, an installer, sound, and <code>jfetch</code>. All of it under the MIT licence.</p>
 </div>
 </div>
@@ -95,27 +95,27 @@
 <section id="screens" class="sec">
 <p class="label">&gt;screens</p>
 <h2 class="dm">&gt;the real OS</h2>
-<p class="note">Screenshots of jiro running, taken from QEMU. No mockups here. Tap one to see it full size.</p>
+<p class="note">Screenshots of arcane running, taken from QEMU. No mockups here. Tap one to see it full size.</p>
 
 <div class="gallery">
 <figure class="shot wide">
-<a href="img/m11-uefi-1080p.png"><img src="img/m11-uefi-1080p.png" width="1920" height="1080" loading="lazy" alt="The jiro desktop at 1920x1080, booted through UEFI"></a>
-<figcaption><span>the desktop at 1920x1080, booted through UEFI: drawn by kiro, with jyu in a window</span><span>M11</span></figcaption>
+<a href="img/m11-uefi-1080p.png"><img src="img/m11-uefi-1080p.png" width="1920" height="1080" loading="lazy" alt="The arcane desktop at 1920x1080, booted through UEFI"></a>
+<figcaption><span>the desktop at 1920x1080, booted through UEFI: drawn by jinxed, with jyu in a window</span><span>M11</span></figcaption>
 </figure>
 <figure class="shot">
-<a href="img/m12-login.png"><img src="img/m12-login.png" width="1280" height="800" loading="lazy" alt="The jiro login screen: a password box under the logo, restart and shut down below"></a>
+<a href="img/m12-login.png"><img src="img/m12-login.png" width="1280" height="800" loading="lazy" alt="The arcane login screen: a password box under the logo, restart and shut down below"></a>
 <figcaption><span>the login screen</span><span>M12</span></figcaption>
 </figure>
 <figure class="shot">
-<a href="img/m12-installer.png"><img src="img/m12-installer.png" width="1280" height="800" loading="lazy" alt="The jiro installer, step 2 of 4: the account"></a>
+<a href="img/m12-installer.png"><img src="img/m12-installer.png" width="1280" height="800" loading="lazy" alt="The arcane installer, step 2 of 4: the account"></a>
 <figcaption><span>the installer</span><span>M12</span></figcaption>
 </figure>
 <figure class="shot">
-<a href="img/m10-paint.png"><img src="img/m10-paint.png" width="1280" height="800" loading="lazy" alt="paint, a jiro-lang program, in its own window over jyu"></a>
-<figcaption><span>paint, a jiro-lang program in a window</span><span>M10</span></figcaption>
+<a href="img/m10-paint.png"><img src="img/m10-paint.png" width="1280" height="800" loading="lazy" alt="paint, an jinx-lang program, in its own window over jyu"></a>
+<figcaption><span>paint, an jinx-lang program in a window</span><span>M10</span></figcaption>
 </figure>
 <figure class="shot">
-<a href="img/m12-jfetch.png"><img src="img/m12-jfetch.png" width="1280" height="800" loading="lazy" alt="jfetch in jyu, showing the jiro logo in ASCII and the system, in a blue accent colour"></a>
+<a href="img/m12-jfetch.png"><img src="img/m12-jfetch.png" width="1280" height="800" loading="lazy" alt="jfetch in jyu, showing the arcane logo in ASCII and the system, in a blue accent colour"></a>
 <figcaption><span>jfetch, with a blue accent colour</span><span>M12</span></figcaption>
 </figure>
 </div>
@@ -123,8 +123,8 @@
 <p class="sub">&gt;text mode</p>
 <div class="gallery small">
 <figure class="shot">
-<a href="img/m6-selfhost.png"><img src="img/m6-selfhost.png" width="720" height="400" loading="lazy" alt="jlc compiling itself inside jiro"></a>
-<figcaption><span>jlc compiles itself, inside jiro</span><span>M6</span></figcaption>
+<a href="img/m6-selfhost.png"><img src="img/m6-selfhost.png" width="720" height="400" loading="lazy" alt="jlc compiling itself inside arcane"></a>
+<figcaption><span>jlc compiles itself, inside arcane</span><span>M6</span></figcaption>
 </figure>
 <figure class="shot">
 <a href="img/m7-tasks.png"><img src="img/m7-tasks.png" width="720" height="400" loading="lazy" alt="Several programs at once: go, tasks and stop in jsh"></a>
@@ -135,8 +135,8 @@
 <figcaption><span>services, run by hajime</span><span>M8</span></figcaption>
 </figure>
 <figure class="shot wide">
-<a href="img/m1-screens.png"><img src="img/m1-screens.png" width="1456" height="400" loading="lazy" alt="The first boot log of kiro, and the red kiro panic screen after a page fault"></a>
-<figcaption><span>early days: the first boot log, and the kiro panic screen</span><span>M1</span></figcaption>
+<a href="img/m1-screens.png"><img src="img/m1-screens.png" width="1456" height="400" loading="lazy" alt="The first boot log of jinxed, and the red jinxed panic screen after a page fault"></a>
+<figcaption><span>early days: the first boot log, and the jinxed panic screen</span><span>M1</span></figcaption>
 </figure>
 </div>
 </section>
@@ -144,32 +144,32 @@
 <!-- pieces -->
 <section id="pieces" class="sec">
 <p class="label">&gt;pieces</p>
-<h2 class="dm">&gt;what jiro is made of</h2>
+<h2 class="dm">&gt;what arcane is made of</h2>
 
 <div class="term win">
 <div class="tb"><span class="sq"></span>jyu — pieces</div>
 <dl class="pieces">
-<div><dt>jiro-boot</dt><dd class="k">bootloader</dd><dd>BIOS and UEFI (<code>BOOTX64.EFI</code>). Loads kiro in 64-bit mode; on UEFI it takes the screen at its own resolution through GOP, from 800x600 to 3840x2400.</dd></div>
-<div><dt>kiro</dt><dd class="k">kernel</dd><dd>x86_64, Rust, <code>no_std</code>. Its own 4 KiB page tables, a task per program with its own address space, a 10 ms timer so every program gets its turn, syscalls on <code>int 0x4a</code>, programs in ring 3. Its own drivers: ATA disk, AC'97 sound, PS/2 and USB (xHCI) keyboard and mouse, Bochs and GOP framebuffers.</dd></div>
+<div><dt>arcane-boot</dt><dd class="k">bootloader</dd><dd>BIOS and UEFI (<code>BOOTX64.EFI</code>). Loads jinxed in 64-bit mode; on UEFI it takes the screen at its own resolution through GOP, from 800x600 to 3840x2400.</dd></div>
+<div><dt>jinxed</dt><dd class="k">kernel</dd><dd>x86_64, Rust, <code>no_std</code>. Its own 4 KiB page tables, a task per program with its own address space, a 10 ms timer so every program gets its turn, syscalls on <code>int 0x4a</code>, programs in ring 3. Its own drivers: ATA disk, AC'97 sound, PS/2 and USB (xHCI) keyboard and mouse, Bochs and GOP framebuffers.</dd></div>
 <div><dt>jyu</dt><dd class="k">terminal</dd><dd>Replaces the tty. Line editing, a 1000-line history, Tab completion, Ctrl+C, Ctrl+L, scrolling. In text mode or in a window on the desktop.</dd></div>
 <div><dt>jsh</dt><dd class="k">shell</dd><dd><code>ls cat cd where run go tasks stop write add make delete move disk services start volume</code> and more, with Tab completion of commands and paths.</dd></div>
-<div><dt>jiro-lang</dt><dd class="k">language, jl</dd><dd>A compiled language: <code>int</code>, <code>bool</code>, <code>text</code>, <code>bytes</code>, functions, globals, constants. Built-ins for files, tasks, sound and windows.</dd></div>
-<div><dt>jlc</dt><dd class="k">compiler</dd><dd>Written in jiro-lang and compiles itself to itself. The first compiler, in Rust, is kept as stage 0: both make the same bytes.</dd></div>
-<div><dt>.jx</dt><dd class="k">programs</dd><dd>The binary format: a 32-byte header (magic <code>JX 01 00</code>), then the image, loaded at <code>0x4000_0000</code>. A crashing program is stopped and jiro keeps going.</dd></div>
+<div><dt>jinx-lang</dt><dd class="k">language, jl</dd><dd>A compiled language: <code>int</code>, <code>bool</code>, <code>text</code>, <code>bytes</code>, functions, globals, constants. Built-ins for files, tasks, sound and windows.</dd></div>
+<div><dt>jlc</dt><dd class="k">compiler</dd><dd>Written in jinx-lang and compiles itself to itself. The first compiler, in Rust, is kept as stage 0: both make the same bytes.</dd></div>
+<div><dt>.jx</dt><dd class="k">programs</dd><dd>The binary format: a 32-byte header (magic <code>JX 01 00</code>), then the image, loaded at <code>0x4000_0000</code>. A crashing program is stopped and arcane keeps going.</dd></div>
 <div><dt>jfs</dt><dd class="k">file system</dd><dd>A text superblock and a plain-text file table. A write never overwrites live data: new content goes to free sectors, then the table is rewritten.</dd></div>
-<div><dt>hajime</dt><dd class="k">init</dd><dd>始め, "beginning". A service is one text file: <code>start at boot</code>, <code>restart on crash</code>, and a log in <code>/jiro/system/logs</code>.</dd></div>
-<div><dt>sound</dt><dd class="k">AC'97</dd><dd>Every program that plays gets its own stream; kiro mixes up to 8 at once. <code>beep</code>, <code>tune</code>, <code>play</code>.</dd></div>
-<div><dt>desktop</dt><dd class="k">kiro draws it</dd><dd>Wallpaper, icons, a taskbar with the jiro menu, clock and volume, windows to move, raise, minimize and close. The red can be any colour: <code>accent 3a7bd5</code>.</dd></div>
+<div><dt>hajime</dt><dd class="k">init</dd><dd>始め, "beginning". A service is one text file: <code>start at boot</code>, <code>restart on crash</code>, and a log in <code>/arcane/system/logs</code>.</dd></div>
+<div><dt>sound</dt><dd class="k">AC'97</dd><dd>Every program that plays gets its own stream; jinxed mixes up to 8 at once. <code>beep</code>, <code>tune</code>, <code>play</code>.</dd></div>
+<div><dt>desktop</dt><dd class="k">jinxed draws it</dd><dd>Wallpaper, icons, a taskbar with the arcane menu, clock and volume, windows to move, raise, minimize and close. The red can be any colour: <code>accent 3a7bd5</code>.</dd></div>
 <div><dt>login</dt><dd class="k">one account</dd><dd>The password is salted and hashed (PBKDF2-HMAC-SHA256, 200 000 rounds). Programs and jsh cannot read the account file.</dd></div>
-<div><dt>installer</dt><dd class="k">four steps</dd><dd>disk, account, install, done. Puts jiro from the USB stick on an ATA disk: an EFI partition and jfs.</dd></div>
+<div><dt>installer</dt><dd class="k">four steps</dd><dd>disk, account, install, done. Puts arcane from the USB stick on an ATA disk: an EFI partition and jfs.</dd></div>
 <div><dt>jfetch</dt><dd class="k">neofetch-like</dd><dd>The logo and the system in jyu. <code>neofetch</code> and <code>fastfetch</code> work too.</dd></div>
 </dl>
-<div class="sbar"><span>kiro · jsh</span><span>14 pieces</span></div>
+<div class="sbar"><span>jinxed · jsh</span><span>14 pieces</span></div>
 </div>
 
 <div class="cols code-cols">
 <div>
-<p class="sub">&gt;jiro-lang</p>
+<p class="sub">&gt;jinx-lang</p>
 <div class="term win">
 <div class="tb"><span class="sq"></span>programs/count.jl</div>
 <pre class="code"><span class="c">// programs/count.jl</span>
@@ -193,8 +193,8 @@
 <div>
 <p class="sub">&gt;a service</p>
 <div class="term win">
-<div class="tb"><span class="sq"></span>/jiro/system/services/clock.txt</div>
-<pre class="code"><span class="c"># /jiro/system/services/clock.txt</span>
+<div class="tb"><span class="sq"></span>/arcane/system/services/clock.txt</div>
+<pre class="code"><span class="c"># /arcane/system/services/clock.txt</span>
 run clock 3600
 start at boot
 restart on crash</pre>
@@ -206,10 +206,10 @@ restart on crash</pre>
 sectors 32768
 table 1 256
 <span class="c">--</span>
-folder /jiro
-folder /jiro/home
-file 257 60 /jiro/home/notes.txt
-file 258 271 /jiro/home/welcome.txt</pre>
+folder /arcane
+folder /arcane/home
+file 257 60 /arcane/home/notes.txt
+file 258 271 /arcane/home/welcome.txt</pre>
 </div>
 </div>
 </div>
@@ -219,15 +219,15 @@ file 258 271 /jiro/home/welcome.txt</pre>
 <section id="status" class="sec">
 <p class="label">&gt;status</p>
 <h2 class="dm">&gt;milestones</h2>
-<p class="note">jiro 0.1. Thirteen milestones done, from the first boot to an installer.</p>
+<p class="note">arcane 0.1. Thirteen milestones done, from the first boot to an installer.</p>
 <ol class="ms">
-<li><b>M0</b><span class="ok">done</span><p>jiro-boot loads kiro in 64-bit mode.</p></li>
-<li><b>M1</b><span class="ok">done</span><p>Memory map, frame allocator, kiro's own page tables, IDT and the panic screen.</p></li>
+<li><b>M0</b><span class="ok">done</span><p>arcane-boot loads jinxed in 64-bit mode.</p></li>
+<li><b>M1</b><span class="ok">done</span><p>Memory map, frame allocator, jinxed's own page tables, IDT and the panic screen.</p></li>
 <li><b>M2</b><span class="ok">done</span><p>jyu, the terminal: keyboard, line editing, history, Tab completion.</p></li>
-<li><b>M3</b><span class="ok">done</span><p>jsh, the shell, over the <code>/jiro</code> tree.</p></li>
+<li><b>M3</b><span class="ok">done</span><p>jsh, the shell, over the <code>/arcane</code> tree.</p></li>
 <li><b>M4</b><span class="ok">done</span><p>Programs: jlc stage 0 makes <code>.jx</code> files, run in ring 3 with syscalls. <em>v0.1</em></p></li>
-<li><b>M5</b><span class="ok">done</span><p>jfs on disk, with kiro's own ATA driver. Files survive reboots.</p></li>
-<li><b>M6</b><span class="ok">done</span><p>jiro-lang compiles itself, inside jiro too.</p></li>
+<li><b>M5</b><span class="ok">done</span><p>jfs on disk, with jinxed's own ATA driver. Files survive reboots.</p></li>
+<li><b>M6</b><span class="ok">done</span><p>jinx-lang compiles itself, inside arcane too.</p></li>
 <li><b>M7</b><span class="ok">done</span><p>Several programs at once, each in its own address space.</p></li>
 <li><b>M8</b><span class="ok">done</span><p>Services: hajime, a stupidly simple systemd.</p></li>
 <li><b>M9</b><span class="ok">done</span><p>Sound: AC'97, up to 8 streams mixed.</p></li>
@@ -246,12 +246,12 @@ file 258 271 /jiro/home/welcome.txt</pre>
 
 <div class="term win">
 <div class="tb"><span class="sq"></span>build and run</div>
-<pre class="code"><span class="p">$ </span>git clone https://github.com/knsumed/jiro &amp;&amp; cd jiro
+<pre class="code"><span class="p">$ </span>git clone https://github.com/knsumed/jiro &amp;&amp; cd arcane
 <span class="p">$ </span>rustup target add x86_64-unknown-none x86_64-unknown-uefi
-<span class="p">$ </span>tools/build.sh      <span class="c"># build/jiro.img, build/jiro-disk.img, build/jiro.iso</span>
+<span class="p">$ </span>tools/build.sh      <span class="c"># build/arcane.img, build/arcane-disk.img, build/arcane.iso</span>
 <span class="p">$ </span>tools/run-qemu.sh   <span class="c"># boots in a QEMU window, on the desktop</span></pre>
 </div>
-<p class="small-p"><code>JIRO_CURSES=1 tools/run-qemu.sh</code> gives jyu in text in your terminal, <code>JIRO_AUDIO=off</code> turns sound off. Your files are kept in <code>build/my-disk.img</code>; delete it to start again.</p>
+<p class="small-p"><code>ARCANE_CURSES=1 tools/run-qemu.sh</code> gives jyu in text in your terminal, <code>ARCANE_AUDIO=off</code> turns sound off. Your files are kept in <code>build/my-disk.img</code>; delete it to start again.</p>
 
 <div class="cols">
 <div>
@@ -262,9 +262,9 @@ file 258 271 /jiro/home/welcome.txt</pre>
 <span class="p">jsh&gt; </span>jfetch
 <span class="p">jsh&gt; </span>go paint
 <span class="p">jsh&gt; </span>run play chime.wav
-<span class="p">jsh&gt; </span>run jlc /jiro/system/source/hello.jl hi.jx
+<span class="p">jsh&gt; </span>run jlc /arcane/system/source/hello.jl hi.jx
 <span class="p">jsh&gt; </span>run hi
-Hello jiro
+Hello arcane
 <span class="p">jsh&gt; </span><span class="cur"></span></pre>
 </div>
 </div>
@@ -274,7 +274,7 @@ Hello jiro
 <div class="tb"><span class="sq"></span>tests</div>
 <pre class="code"><span class="p">$ </span>tools/test-boot.sh  <span class="c"># headless boot tests</span>
 <span class="p">$ </span>tools/test-jl.sh    <span class="c"># stage 1 against stage 0</span>
-<span class="p">$ </span>(cd kiro &amp;&amp; cargo test --lib \
+<span class="p">$ </span>(cd jinxed &amp;&amp; cargo test --lib \
     --target x86_64-unknown-linux-gnu)</pre>
 </div>
 </div>
@@ -282,13 +282,13 @@ Hello jiro
 
 <p class="sub">&gt;on a USB stick</p>
 <div class="usb">
-<p><code>tools/build.sh</code> also makes <code>build/jiro.iso</code>. It needs a UEFI PC with Secure Boot off; it does not boot in legacy BIOS mode.</p>
+<p><code>tools/build.sh</code> also makes <code>build/arcane.iso</code>. It needs a UEFI PC with Secure Boot off; it does not boot in legacy BIOS mode.</p>
 <ul class="dash">
-<li><b>Ventoy:</b> copy <code>build/jiro.iso</code> to the stick and pick it in the Ventoy menu.</li>
-<li><b>A stick of its own:</b> <code>dd if=build/jiro.iso of=/dev/sdX bs=4M</code> (this erases the stick).</li>
-<li><b>QEMU with UEFI:</b> <code>qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/jiro.iso -m 512</code></li>
+<li><b>Ventoy:</b> copy <code>build/arcane.iso</code> to the stick and pick it in the Ventoy menu.</li>
+<li><b>A stick of its own:</b> <code>dd if=build/arcane.iso of=/dev/sdX bs=4M</code> (this erases the stick).</li>
+<li><b>QEMU with UEFI:</b> <code>qemu-system-x86_64 -bios /usr/share/ovmf/OVMF.fd -cdrom build/arcane.iso -m 512</code></li>
 </ul>
-<p class="warn"><span class="sq"></span>Not there yet on real PCs: USB hubs, SATA and NVMe disks, network. From the stick, what you change is lost at power off until jiro is installed, and the installer only knows ATA (IDE) disks for now.</p>
+<p class="warn"><span class="sq"></span>Not there yet on real PCs: USB hubs, SATA and NVMe disks, network. From the stick, what you change is lost at power off until arcane is installed, and the installer only knows ATA (IDE) disks for now.</p>
 </div>
 </section>
 
@@ -296,16 +296,16 @@ Hello jiro
 <section id="roadmap" class="sec">
 <p class="label">&gt;roadmap</p>
 <h2 class="dm">&gt;what comes next</h2>
-<p class="note">Native first: jiro gets its own, stupidly simple versions of what Linux desktops use. Nothing below exists yet.</p>
+<p class="note">Native first: arcane gets its own, stupidly simple versions of what Linux desktops use. Nothing below exists yet.</p>
 <ol class="ms road">
 <li><b>M13</b><span class="pl">planned</span><p><strong>settings.</strong> Appearance (dark and light themes, the accent colour, fonts, text size, scale, wallpapers), display, sound, drivers, account, keyboard and mouse, date and time, power, services, about.</p></li>
-<li><b>M14–17</b><span class="pl">planned</span><p><strong>network and tabi, the web browser.</strong> A network card driver, IP, TCP, DNS, TLS, then tabi with its own small HTML/CSS engine, search with DuckDuckGo or jiro search, and an ad blocker using EasyList.</p></li>
-<li><b>disks</b><span class="pl">planned</span><p><strong>SATA (AHCI) and NVMe</strong>, so the installer can put jiro on a real PC's disk.</p></li>
-<li><b>later</b><span class="pl">planned</span><p>USB storage, Bluetooth, 3D, and a Linux compatibility layer, a separate part of kiro in the way of Fuchsia's Starnix. It never replaces the jiro parts. Then NVIDIA drivers on top of it.</p></li>
+<li><b>M14–17</b><span class="pl">planned</span><p><strong>network and tabi, the web browser.</strong> A network card driver, IP, TCP, DNS, TLS, then tabi with its own small HTML/CSS engine, search with DuckDuckGo or arcane search, and an ad blocker using EasyList.</p></li>
+<li><b>disks</b><span class="pl">planned</span><p><strong>SATA (AHCI) and NVMe</strong>, so the installer can put arcane on a real PC's disk.</p></li>
+<li><b>later</b><span class="pl">planned</span><p>USB storage, Bluetooth, 3D, and a Linux compatibility layer, a separate part of jinxed in the way of Fuchsia's Starnix. It never replaces the arcane parts. Then NVIDIA drivers on top of it.</p></li>
 </ol>
 <figure class="shot win mock">
 <div class="tb"><span class="sq"></span>tabi — mockup</div>
-<a href="img/mockup-tabi.jpg"><img src="img/mockup-tabi.jpg" width="1280" height="800" loading="lazy" alt="Mockup of tabi, the planned jiro web browser"></a>
+<a href="img/mockup-tabi.jpg"><img src="img/mockup-tabi.jpg" width="1280" height="800" loading="lazy" alt="Mockup of tabi, the planned arcane web browser"></a>
 <figcaption><span>tabi, the planned web browser: a design mockup, not a screenshot</span><span class="pl">planned</span></figcaption>
 </figure>
 </section>
@@ -314,11 +314,11 @@ Hello jiro
 
 <footer class="foot">
 <div class="foot-in">
-<a class="foot-logo" href="#top"><svg aria-hidden="true" width="28" height="28"><use href="#logo"/></svg><span>jiro</span></a>
+<a class="foot-logo" href="#top"><svg aria-hidden="true" width="28" height="28"><use href="#logo"/></svg><span>arcane</span></a>
 <p>MIT licence · <a href="https://github.com/knsumed/jiro">github.com/knsumed/jiro</a></p>
-<p class="dim">Copyright (c) 2026 the jiro authors. No cookies, no tracking, no scripts.</p>
+<p class="dim">Copyright (c) 2026 the arcane authors. No cookies, no tracking, no scripts.</p>
 </div>
-<div class="foot-ver dm" aria-hidden="true">&gt;jiro 0.1<br>&gt;kiro</div>
+<div class="foot-ver dm" aria-hidden="true">&gt;arcane 0.1<br>&gt;jinxed</div>
 </footer>
 
 </body>

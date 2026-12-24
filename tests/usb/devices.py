@@ -70,7 +70,7 @@ class Device(threading.Thread):
                 out += struct.pack("<BBBBHB", 7, 5, 0x81 + i, 3, mps, 4)
             return struct.pack("<BBHBBBBB", 9, 2, 9 + len(out), len(self.faces), 1, 0, 0x80, 50) + out
         if kind == 3:
-            text = {0: "\u0409", 1: "jiro tests", 2: self.text}.get(index)
+            text = {0: "\u0409", 1: "arcane tests", 2: self.text}.get(index)
             if text: return struct.pack("<BB", 2 + 2 * len(text), 3) + text.encode("utf-16-le")
         return None
 
@@ -92,7 +92,7 @@ class Device(threading.Thread):
         while True:
             sock, _ = self.server.accept()
             self.sock = sock
-            self.put(0, b"jiro tests".ljust(64, b"\0") + struct.pack("<I", 0x70))
+            self.put(0, b"arcane tests".ljust(64, b"\0") + struct.pack("<I", 0x70))
             n = len(self.faces)
             pad = lambda b, fill=0: bytes(b) + bytes([fill]) * (32 - len(b))
             self.put(4, struct.pack("<I", n) + pad(range(n)) + b"".join(pad([f[k] for f in self.faces]) for k in range(3)))
