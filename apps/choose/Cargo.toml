@@ -8,3 +8,5 @@ license = "MIT"
 [dependencies]
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
+# Its file name patterns.
+jinxed = { path = "../../jinxed" }

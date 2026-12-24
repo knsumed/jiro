@@ -207,6 +207,10 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
             let icon = if s.volume == 0 { &a.volume_off } else { &a.volume };
             c.mask(v.x + (v.w - icon.w as i32) / 2, v.y + (v.h - icon.h as i32) / 2, icon, WHITE, 255);
         }
+        crate::notify::draw::bell(c, l.bell, s.news, d.bar.quiet, false);
+        if s.list {
+            row(c, l.bell);
+        }
         if let (Some(r), Some(s)) = (l.battery, crate::battery::shown()) {
             crate::battery::draw(c, a, r, false, s);
         }

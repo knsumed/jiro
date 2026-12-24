@@ -38,8 +38,10 @@ use crate::compositor::{self, Pointer};
 use crate::power::{restart, shut_down};
 use crate::{fb, process, rtc, sched, sound};
 
+pub mod idle;
+pub mod notes;
 mod prefs;
-mod shot;
+pub mod shot;
 pub use prefs::{set_hardware, Hardware};
 
 /// Redraws at most this often (pointer moves are drawn at once).
@@ -403,7 +405,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if NEW.load(core::sync::atomic::Ordering::Relaxed) {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
-    if let Some(t) = compositor::next_due() {
+    for t in [compositor::next_due(), notes::next_due(ui)].into_iter().flatten() {
         due = due.min(t);
     }
     Some(other.map_or(due, |o| o.min(due)))
@@ -432,6 +434,7 @@ pub fn poll() {
             None => (ui.desktop.pointer.0 + p.dx as i32, ui.desktop.pointer.1 + p.dy as i32),
         };
         moved = true;
+        idle::touched();
         if ui.text {
             continue;
         }
@@ -455,6 +458,9 @@ pub fn poll() {
             ui.late_front.busy();
         }
         ui.button = p.left;
+        if notes::pointer(ui, x, y, p.left, p.dz as i32) {
+            continue;
+        }
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
         act(ui, action);
         other_buttons(ui, p.buttons() & !1);
@@ -501,6 +507,8 @@ pub fn poll() {
         }
     }
     install_step(ui);
+    notes::poll(ui, now);
+    idle::poll(ui, now);
     compositor::poll(now);
     let shown = ui.gate.is_none() && ui.power.is_none();
     compositor::focus(if shown { ui.desktop.focused() } else { None });
@@ -522,7 +530,7 @@ pub fn poll() {
     let mut copy = Rect::EMPTY;
     if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
         if let Some(k) = ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
-            ui.pending = ui.desktop.grow(ui.pending, |w| k.keeps(w));
+            ui.pending = ui.desktop.grow(ui.pending, &notes::panes(&ui.desktop), |w| k.keeps(w));
         }
         render(ui, ui.pending);
         copy = ui.pending;
@@ -716,10 +724,13 @@ fn render(ui: &mut Ui, r: Rect) {
 }
 
 fn render_below(ui: &mut Ui, back: &mut Canvas) {
+    let (news, list) = notes::news();
     let status = Status {
         time: core::str::from_utf8(&ui.time).unwrap_or("--:--"),
         date: core::str::from_utf8(&ui.date).unwrap_or(""),
         volume: ui.volume,
+        news,
+        list,
     };
     if ui.text {
         text_screen(back, &ui.assets);
@@ -755,6 +766,7 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
             }
         }
     });
+    notes::draw(back, assets, &ui.desktop);
 }
 
 fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Option<Selection>) {
@@ -823,6 +835,12 @@ fn is_apart(task: u32) -> bool {
     any
 }
 
+/// Is `task` what a Linux program had started on its bus, to ask the user
+/// something?
+fn is_question(task: u32) -> bool {
+    sched::slot_of(task).is_some_and(|s| crate::lx::bus::serves(sched::parent_id(s)))
+}
+
 /// Looks which window has the keys: before what the user does goes to it,
 /// and whenever a program changes its windows.
 fn look_front(ui: &mut Ui) {
@@ -830,7 +848,10 @@ fn look_front(ui: &mut Ui) {
     if ui.front.has(win) {
         return;
     }
-    let apart = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).is_some_and(|a| is_apart(a.task));
+    let apart = win.and_then(|_| ui.apps.iter().flatten().find(|a| a.win == win)).is_some_and(|a| is_apart(a.task) || is_question(a.task));
+    if let Some(win) = win {
+        notes::window_seen(win);
+    }
     ui.front.is(win, apart, sched::now_ms());
 }
 
@@ -909,6 +930,7 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Close(id) if prefs::closed(ui, id) => {}
         Action::Close(id) => {
             ui.desktop.remove(id);
+            notes::window_seen(id);
             if Some(id) == ui.jyu {
                 ui.jyu = None;
             }
@@ -1238,6 +1260,9 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         }
         return false;
     };
+    if ui.desktop.focused() != Some(win) && is_question(task) {
+        notes::waits(win, title);
+    }
     let app = App { task, wl: false, win: Some(win), w, h, pixels, pages, events: event::Queue::default() };
     app.pixels().fill(0);
     ui.apps[slot] = Some(app);
@@ -1314,12 +1339,15 @@ pub fn next_event(task: u32) -> u64 {
 
 /// Task `task` ended: its window goes.
 pub fn task_ended(task: u32) {
+    notes::ended(task);
+    idle::ended(task);
     let Some(ui) = ui() else { return };
     for slot in ui.apps.iter_mut() {
         if matches!(slot, Some(a) if a.task == task && !a.wl) {
             let app = slot.take().unwrap();
             if let Some(win) = app.win {
                 ui.desktop.remove(win);
+                notes::window_seen(win);
             }
             app.free();
             sched::wake_jsh();
@@ -1342,6 +1370,7 @@ pub fn secret() -> bool {
 /// Print Screen, Alt+Tab, Super+L, and the pages of jyu's past. True if `k`
 /// was one.
 pub fn shortcut(k: Key) -> bool {
+    idle::touched();
     let mut ui = ui();
     if matches!(k, Key::VolumeUp | Key::VolumeDown | Key::Mute) {
         if let Some(ui) = ui {
@@ -1362,7 +1391,7 @@ pub fn shortcut(k: Key) -> bool {
         }
     }
     match (k, &mut ui) {
-        (Key::PrintScreen, Some(_)) => shot::take(),
+        (Key::PrintScreen, Some(_)) => drop(shot::take()),
         (Key::AltTab(n), Some(ui)) if !ui.text => {
             ui.desktop.next_window(n as usize);
             // Now, not at the next `poll`: keys already waiting are for it.

@@ -6,6 +6,16 @@ version = 4
 name = "choose"
 version = "0.1.0"
 dependencies = [
+ "jinxed",
+ "jrt",
+ "jui",
+]
+
+[[package]]
+name = "desk"
+version = "0.1.0"
+dependencies = [
+ "jinxed",
  "jrt",
  "jui",
 ]
@@ -30,9 +40,9 @@ dependencies = [
 name = "flat"
 version = "0.1.0"
 dependencies = [
+ "desk",
  "jinxed",
  "jrt",
- "jui",
 ]
 
 [[package]]

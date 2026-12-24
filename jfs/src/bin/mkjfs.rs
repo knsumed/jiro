@@ -144,7 +144,8 @@ fn sizes(items: &[Item], o: &Options) -> Result<(u32, u32), String> {
                 table = table.max(default_table(n.min(u32::MAX as u64) as u32)).min(MAX_TABLE_SECTORS);
                 n = n.max(1 + table as u64 + data + free);
             }
-            n
+            // A disk with blocks of 4 KiB has none for a part of one.
+            n.next_multiple_of((1 << 20) / SECTOR as u64)
         }
     };
     if table < need || table > MAX_TABLE_SECTORS {
@@ -347,6 +348,7 @@ mod tests {
         assert!(summary.contains("6001 files"), "{summary}");
         let mut v = mount(&img);
         assert!(v.usage().sectors > DEFAULT_SECTORS);
+        assert_eq!(v.usage().sectors % 2048, 0);
         for (p, content) in expect.iter().step_by(13) {
             assert_eq!(read(&mut v, p), content.as_bytes());
         }

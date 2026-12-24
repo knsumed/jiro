@@ -43,7 +43,7 @@ struct Screen {
     n: u32,
 }
 
-const STATUS: Status = Status { time: "14:32", date: "2026-12-24", volume: 70 };
+const STATUS: Status = Status { time: "14:32", date: "2026-12-24", volume: 70, news: false, list: false };
 
 impl Screen {
     /// What ui.rs does when something changed.
@@ -51,7 +51,7 @@ impl Screen {
         let (damage, cells) = (d.take_damage(), d.take_cells());
         let k = self.a.kit.as_ref().unwrap();
         k.follow(d);
-        let clip = d.grow(damage.union(cells), |w| k.keeps(w));
+        let clip = d.grow(damage.union(cells), &[], |w| k.keeps(w));
         let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
         c.set_clip(clip);
         draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
@@ -164,8 +164,8 @@ fn typing_in_jyu_draws_only_the_text() {
     let k = s.a.kit.as_ref().unwrap();
     k.follow(&mut d);
     assert!(k.keeps(&w));
-    assert_eq!(d.grow(cells, |w| k.keeps(w)), cells);
-    assert_eq!(d.grow(cells, |_| false), w.frame);
+    assert_eq!(d.grow(cells, &[], |w| k.keeps(w)), cells);
+    assert_eq!(d.grow(cells, &[], |_| false), w.frame);
     set_glass(false);
 }
 

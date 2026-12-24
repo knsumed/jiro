@@ -665,7 +665,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     crate::sound::ended(t.id, outcome);
     crate::netdev::ended(t.id);
-    crate::lx::bus::ended(t.id);
+    let session = crate::lx::bus::ended(t.id) && outcome == Outcome::Exited(0);
     // What it ran apart does not go on without it; and it waits for all of
     // that to end.
     for s in 1..MAX_TASKS {
@@ -682,7 +682,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     if ended == Ended::Kept && crate::lx::signal::reaps_children(t.parent) {
         table().release(slot);
     }
-    if ended == Ended::Report && !service {
+    if ended == Ended::Report && !service && !session {
         let mut out = ProgramOut;
         let _ = write!(out, "[{}] {} ", t.id, t.name());
         let _ = match outcome {
@@ -725,6 +725,13 @@ pub fn stop(id: u32) -> Result<(), StopError> {
 /// The group of the live task `id` (the task jsh started it under).
 pub fn group_of(id: u32) -> Option<u32> {
     table().find_live(id).map(|s| table().get(s).group)
+}
+
+/// Task `id` is one of `group` from now on.
+pub fn set_group(id: u32, group: u32) {
+    if let Some(slot) = table().find_live(id) {
+        table().set_group(slot, group);
+    }
 }
 
 /// Stops every task `slot` started (and what they started), each before

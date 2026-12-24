@@ -10,6 +10,10 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use desk::make_folders;
+use desk::serve::{serve, App};
+use jrt::sys;
+
 use crate::menu;
 use crate::repo::{self, folders, in_use, Host, FLAT};
 use crate::wants;
@@ -115,14 +119,22 @@ pub fn asked(filesystems: &str) -> Vec<(String, bool)> {
     out
 }
 
-pub fn make_folders(path: &str, mut make: impl FnMut(&str) -> Result<(), i64>) -> Done<()> {
-    for (i, _) in path.match_indices('/').skip(2).chain([(path.len(), "")]) {
-        match make(&path[..i]) {
-            Ok(()) | Err(-3) => {}
-            Err(code) => return Err(format!("{}: {}", &path[..i], jrt::sys::error_text(code))),
+/// Starts what `plan` says, and answers for the desktop until all of it
+/// ended; its exit code, None if it did not start.
+pub fn start(plan: &str) -> Option<i64> {
+    // Its own folder has its name; what it says of itself is not shown.
+    let root = plan.lines().next()?.strip_prefix("root\t")?;
+    let id = root.rsplit('/').next()?;
+    if sys::alone() && sys::unused(FLAT) {
+        // Questions of one that was stopped.
+        for f in sys::list(FLAT).unwrap_or_default().iter().filter(|f| f.starts_with("ask-")) {
+            let _ = sys::delete(&format!("{FLAT}/{f}"));
         }
     }
-    Ok(())
+    let task = sys::run_apart(plan)?;
+    let net = plan.lines().any(|l| l == "net");
+    serve(&App { id: id.into(), root: Some(root.into()), questions: format!("{FLAT}/ask-{task}-"), net });
+    Some(sys::wait(task))
 }
 
 /// Gets `id` ready to start, and says how: what jinxed reads

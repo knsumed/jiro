@@ -6,8 +6,10 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// The longest message (D-Bus says 128 MiB; no desktop's is near this).
+/// The longest message that is read, and the longest there can be: one
+/// between the two is refused by its start (`Message::start`).
 pub const MAX: usize = 1 << 20;
+const LONGEST: usize = 128 << 20;
 /// How deep values may be in one another.
 const DEEP: u32 = 16;
 
@@ -298,6 +300,8 @@ pub struct Message {
     pub error: String,
     pub to: String,
     pub from: String,
+    /// How many files came with it.
+    pub files: u32,
     pub body: Vec<Val>,
 }
 
@@ -312,12 +316,27 @@ pub fn size(b: &[u8]) -> Result<Option<usize>, ()> {
     r.at = 12;
     let fields = r.number(4).ok_or(())? as usize;
     let n = (16 + fields).next_multiple_of(8) + body;
-    if fields > MAX || body > MAX || n > MAX { Err(()) } else { Ok(Some(n)) }
+    if fields > MAX || n > LONGEST { Err(()) } else { Ok(Some(n)) }
 }
 
 impl Message {
     /// Reads one whole message (`size` says where it ends).
     pub fn read(b: &[u8]) -> Option<Message> {
+        let (mut m, types, at, big) = Self::head(b)?;
+        // What is in the body counts from its start.
+        m.body = Reader { b: b.get(at..)?, at: 0, big }.values(&types, 0)?;
+        Some(m)
+    }
+
+    /// A message by its start, without its body, and how long that start is.
+    /// None: there is too little of it in `b`, or it is none.
+    pub fn start(b: &[u8]) -> Option<(Message, usize)> {
+        Self::head(b).map(|(m, _, at, _)| (m, at))
+    }
+
+    /// The types of the body too, where it starts, and how its numbers are
+    /// written.
+    fn head(b: &[u8]) -> Option<(Message, String, usize, bool)> {
         let mut r = Reader { b, at: 8, big: b.first()? == &b'B' };
         let mut m = Message { kind: *b.get(1)?, flags: *b.get(2)?, serial: r.number(4)? as u32, ..Message::default() };
         let Val::A(_, fields) = r.value("a(yv)", 0)? else { return None };
@@ -327,6 +346,7 @@ impl Message {
             let [Val::Y(code), Val::V(_, v)] = &f[..] else { return None };
             match (code, &**v) {
                 (5, Val::I(_, n)) => m.answers = *n,
+                (9, Val::I(_, n)) => m.files = *n,
                 (1, Val::S('o', s)) | (2..=7, Val::S('s', s)) | (8, Val::S('g', s)) => {
                     let place = match code {
                         1 => &mut m.path,
@@ -339,15 +359,12 @@ impl Message {
                     };
                     *place = s.clone();
                 }
-                (1..=8, _) => return None,
+                (1..=9, _) => return None,
                 _ => {}
             }
         }
         r.align(8)?;
-        // What is in the body counts from its start.
-        let mut body = Reader { b: b.get(r.at..)?, at: 0, big: r.big };
-        m.body = body.values(&types, 0)?;
-        (m.serial != 0 && (CALL..=SIGNAL).contains(&m.kind)).then_some(m)
+        (m.serial != 0 && (CALL..=SIGNAL).contains(&m.kind)).then_some((m, types, r.at, r.big))
     }
 
     pub fn write(&self) -> Vec<u8> {

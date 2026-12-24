@@ -37,6 +37,7 @@ pub mod powerbox;
 pub mod mouse;
 pub mod net;
 pub mod nic;
+pub mod notify;
 pub mod ntfs;
 pub mod parts;
 pub mod region;

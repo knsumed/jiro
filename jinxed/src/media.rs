@@ -313,10 +313,15 @@ fn place(disk: &Blk) -> usize {
     }
 }
 
+/// The sticks and cards there now, each with its place.
+pub fn plugged() -> impl Iterator<Item = (usize, Blk)> {
+    let cards = sdhci::disks().filter(|d| !d.emmc()).map(Blk::Sd);
+    usbdisk::disks().map(Blk::Usb).chain(cards).map(|d| (place(&d), d))
+}
+
 /// The stick or card in place `i` now.
 fn now(i: usize) -> Option<Blk> {
-    let cards = sdhci::disks().filter(|d| !d.emmc()).map(Blk::Sd);
-    usbdisk::disks().map(Blk::Usb).chain(cards).find(|d| place(d) == i)
+    plugged().find(|(at, _)| *at == i).map(|(_, d)| d)
 }
 
 impl Write for Name {

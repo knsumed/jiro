@@ -1,11 +1,18 @@
-//! choose: the window where the user chooses a file for another program
-//! (`flat` starts it for the applications it runs).
+//! choose: the window where the user chooses a file for another program, or
+//! says yes to what it asks (`flat` and `desk` start it for Linux programs).
 //!
 //! `run choose FILE`: FILE says what is wanted, a line for each: `open`,
-//! `save`, `folder` or `link`; who asks; what for, in its own words; the
-//! folder to start in, or the link; a new file's name. The path chosen takes
-//! its place; FILE is empty if the user did not want to choose. A link is
-//! opened in tabi if they say so.
+//! `several` (files), `save`, `folder`, `link`, `file` (to open), `where`
+//! (its folder, to show) or `picture` (of the screen); who asks; what for,
+//! in its own words; the folder to start in, the link or the file; a new
+//! file's name. Then a line for each kind of files offered: its name and its
+//! patterns, tabs between them. The path chosen takes its place, or a line
+//! for each; FILE is empty if the user did not want to. A link or a file is
+//! opened in what opens it if they say so.
+//!
+//! It comes up by itself, maybe under the user's hands: where nothing but a
+//! yes is wanted, Enter is Cancel until Tab goes to the other button (and
+//! jinxed keeps Enter and clicks from it for a moment: `desktop::Front`).
 //!
 //! Only the user's own files are offered: jinxed gives no others.
 //!
@@ -16,9 +23,16 @@
 
 extern crate alloc;
 
+// What opens a file is the same everywhere.
+#[path = "../../files/src/kinds.rs"]
+#[allow(dead_code)]
+mod kinds;
+
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+
+use jinxed::jsh::text::fits;
 
 use jui::{button, key, look, ui, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
 
@@ -29,17 +43,28 @@ const HOME: &str = "/arcane/home";
 const STICKS: &str = "/arcane/usb";
 /// The two are in it; nothing else in it is shown.
 const TOP: &str = "/arcane";
-#[cfg_attr(test, allow(dead_code))]
-const TABI: &str = "/arcane/system/programs/tabi.jx";
 const ROW: i32 = CELL_H + 8;
+/// Where names start after the box that marks them.
+const BOX: i32 = 30;
 const PAD: i32 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Want {
     Open,
+    Several,
     Save,
     Folder,
     Link,
+    File,
+    Where,
+    Picture,
+}
+
+impl Want {
+    /// Only a yes is wanted.
+    fn asks(self) -> bool {
+        matches!(self, Want::Link | Want::File | Want::Where | Want::Picture)
+    }
 }
 
 /// arcane as the window sees it (the tests have their own).
@@ -49,8 +74,8 @@ trait Os {
     fn answer(&mut self, path: &str);
     /// Is the question still there?
     fn asked(&mut self) -> bool;
-    /// Opens a link; false if it could not.
-    fn open_link(&mut self, link: &str) -> bool;
+    /// Starts one of arcane's programs; false if it could not.
+    fn open(&mut self, program: &str, with: &str) -> bool;
     fn time_ms(&mut self) -> u64;
 }
 
@@ -59,8 +84,13 @@ struct Choose<O: Os> {
     want: Want,
     /// Who asks, and what for.
     who: String,
-    /// The folder shown; the link.
+    /// The folder shown; the link, or the file.
     folder: String,
+    /// The paths marked, to be opened together.
+    marked: Vec<String>,
+    /// Kinds of files, and the one shown.
+    filters: Vec<(String, Vec<String>)>,
+    filter: usize,
     names: Vec<String>,
     /// Those not shown too: a new file must not fall on one.
     all: Vec<String>,
@@ -73,6 +103,8 @@ struct Choose<O: Os> {
     warned: String,
     /// Looks for the question now and then.
     ticks: u32,
+    /// Enter is for the main button, and not for Cancel.
+    main: bool,
     w: i32,
     h: i32,
     accent: u32,
@@ -83,12 +115,12 @@ fn joined(folder: &str, name: &str) -> String {
 }
 
 impl<O: Os> Choose<O> {
-    fn new(os: O, Asked { want, who, title, at, name }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
+    fn new(os: O, Asked { want, who, title, at, name, filters }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
         let (list, name) = (List::new(ROW), Field::renaming(name, false));
         let who = if title.is_empty() { who.into() } else { format!("{who}: {title}") };
-        let mut c = Choose { os, ticks: 0, want, who, folder: at.into(), names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
+        let mut c = Choose { os, ticks: 0, main: !want.asks(), want, who, folder: at.into(), marked: Vec::new(), filters, filter: 0, names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
         // A program cannot lead the user to what is hidden.
-        if want != Want::Link && (at.contains("/.") || !c.go(at)) {
+        if !want.asks() && (at.contains("/.") || !c.go(at)) {
             c.go(HOME);
         }
         c
@@ -103,7 +135,7 @@ impl<O: Os> Choose<O> {
         }
         let Some(all) = self.os.list(folder) else { return false };
         let mut names = all.clone();
-        names.retain(|n| !n.starts_with('.') && (n.ends_with('/') || self.want != Want::Folder));
+        names.retain(|n| !n.starts_with('.') && (n.ends_with('/') || self.want != Want::Folder && self.shows(n)));
         if folder == TOP {
             names.retain(|n| n == "home/" || n == "usb/");
         }
@@ -114,6 +146,24 @@ impl<O: Os> Choose<O> {
         (self.folder, self.names, self.all, self.list) = (folder.into(), names, all, List::new(ROW));
         self.note.clear();
         true
+    }
+
+    /// Is file `name` of the kind chosen?
+    fn shows(&self, name: &str) -> bool {
+        // Where a new file goes, all is shown: it could take the place of one.
+        self.want == Want::Save || self.filters.get(self.filter).is_none_or(|(_, p)| p.iter().any(|p| fits(p, name, true)))
+    }
+
+    /// Marks the row chosen, or no more.
+    fn mark(&mut self) -> Next {
+        let Some(n) = self.names.get(self.list.at).filter(|n| !n.ends_with('/')) else { return Next::Same };
+        let path = joined(&self.folder, n);
+        match self.marked.iter().position(|m| *m == path) {
+            Some(at) => drop(self.marked.remove(at)),
+            None => self.marked.push(path),
+        }
+        self.note = if self.marked.is_empty() { String::new() } else { format!("{} chosen", self.marked.len()) };
+        Next::Redraw
     }
 
     fn area(&self) -> Rect {
@@ -160,10 +210,18 @@ impl<O: Os> Choose<O> {
                 "" | "../" => self.folder.clone(),
                 r => joined(&self.folder, r),
             },
-            Want::Open if row.is_empty() || row.ends_with('/') => return if row.is_empty() { Next::Same } else { self.enter(&row) },
-            Want::Open => joined(&self.folder, &row),
-            Want::Link => {
-                let ok = self.os.open_link(&self.folder);
+            Want::Several if !self.marked.is_empty() => self.marked.join("\n"),
+            Want::Open | Want::Several if row.is_empty() || row.ends_with('/') => return if row.is_empty() { Next::Same } else { self.enter(&row) },
+            Want::Open | Want::Several => joined(&self.folder, &row),
+            Want::Picture => "yes".into(),
+            Want::Link | Want::File | Want::Where => {
+                let (program, with) = match self.want {
+                    Want::Link => ("tabi", self.folder.clone()),
+                    // A program is not started because another says so.
+                    Want::File if self.kind().opener().is_some() => (self.kind().opener().unwrap_or(""), kinds::argument(self.kind(), &self.folder)),
+                    _ => ("files", self.folder.rsplit_once('/').map_or("", |(up, _)| up).into()),
+                };
+                let ok = self.os.open(&kinds::program_path(program), &with);
                 self.os.answer(if ok { &self.folder } else { "" });
                 return Next::Quit;
             }
@@ -196,6 +254,11 @@ impl<O: Os> Choose<O> {
         Next::Quit
     }
 
+    /// What the file asked about is.
+    fn kind(&self) -> kinds::Kind {
+        kinds::Kind::of(&self.folder, false)
+    }
+
     fn cancel(&mut self) -> Next {
         self.os.answer("");
         Next::Quit
@@ -212,11 +275,16 @@ impl<O: Os> jui::App for Choose<O> {
     fn event(&mut self, e: Event) -> Next {
         let (area, count) = (self.area(), self.names.len());
         match e {
-            // Nothing to choose in: only the buttons.
-            Event::Key(k) if self.want == Want::Link && ![key::ENTER, key::ESCAPE].contains(&k) => Next::Same,
             Event::Close | Event::Key(key::ESCAPE) => self.cancel(),
+            // Nothing to choose in: only the buttons.
+            Event::Key(key::TAB | key::LEFT | key::RIGHT) if self.want.asks() => {
+                self.main = !self.main;
+                Next::Redraw
+            }
+            Event::Key(key::ENTER) if !self.main => self.cancel(),
+            Event::Key(k) if self.want.asks() && k != key::ENTER => Next::Same,
             // Where a name is typed, Enter is for it.
-            Event::Key(key::ENTER) if matches!(self.want, Want::Save | Want::Link) => self.done(),
+            Event::Key(key::ENTER) if self.want == Want::Save || self.want.asks() || !self.marked.is_empty() => self.done(),
             Event::Key(key::ENTER) => self.open_row(),
             Event::Key(key::BACKSPACE) if self.want != Want::Save => self.enter("../"),
             Event::Key(k @ (key::UP | key::DOWN | key::PAGE_UP | key::PAGE_DOWN)) => {
@@ -224,6 +292,7 @@ impl<O: Os> jui::App for Choose<O> {
                 self.chosen();
                 Next::Redraw
             }
+            Event::Key(k) if self.want == Want::Several && k == ' ' as u32 => self.mark(),
             Event::Key(k) if self.want == Want::Save && self.name.key(k) => Next::Redraw,
             Event::Wheel(n) => {
                 self.list.wheel(n, count, area);
@@ -237,8 +306,19 @@ impl<O: Os> jui::App for Choose<O> {
                 if cancel.contains(x, y) {
                     return self.cancel();
                 }
+                if self.want.asks() {
+                    return Next::Same;
+                }
+                if self.want != Want::Save && !self.filters.is_empty() && self.field().contains(x, y) {
+                    self.filter = (self.filter + 1) % self.filters.len();
+                    let folder = self.folder.clone();
+                    self.go(&folder);
+                    return Next::Redraw;
+                }
                 let now = self.os.time_ms();
                 match self.list.click(x, y, now, count, area) {
+                    // The box before the name.
+                    Some(_) if self.want == Want::Several && x < area.x + BOX => self.mark(),
                     Some((_, true)) => self.open_row(),
                     Some(_) => {
                         self.chosen();
@@ -271,12 +351,13 @@ impl<O: Os> jui::App for Choose<O> {
         } else {
             c.fill(area, look::BG);
         }
-        if self.want == Want::Link {
+        if self.want.asks() {
             // All of it: its end may matter.
             let wide = ((area.w - 2 * PAD) / CELL_W).max(1) as usize;
-            for (i, line) in self.folder.as_bytes().chunks(wide).enumerate() {
-                let line = core::str::from_utf8(line).unwrap_or("?");
-                c.text(area.x + PAD, area.y + PAD + i as i32 * ROW, line, look::TEXT, 1, false);
+            let what: Vec<char> = if self.want == Want::Picture { "a picture of the whole screen, as it is now".chars().collect() } else { self.folder.chars().collect() };
+            for (i, line) in what.chunks(wide).enumerate() {
+                let line: String = line.iter().collect();
+                c.text(area.x + PAD, area.y + PAD + i as i32 * ROW, &line, look::TEXT, 1, false);
             }
         } else {
             ui::text(c, PAD, PAD + ROW, &ui::fit_left(&self.folder, self.w - 2 * PAD), look::DIM);
@@ -294,7 +375,16 @@ impl<O: Os> jui::App for Choose<O> {
             }
             let name = &self.names[i];
             let colour = if name.ends_with('/') && !(on && glass) { self.accent } else { look::TEXT };
-            ui::text(c, r.x + PAD, r.y + 4, &ui::fit(name, r.w - 2 * PAD), colour);
+            let mut x = r.x + PAD;
+            if self.want == Want::Several {
+                let b = Rect::new(x, r.y + 7, 10, 10);
+                c.frame(b, look::LINE);
+                if !name.ends_with('/') && self.marked.contains(&joined(&self.folder, name)) {
+                    c.fill(b, if on && glass { look::TEXT } else { self.accent });
+                }
+                x = r.x + BOX;
+            }
+            ui::text(c, x, r.y + 4, &ui::fit(name, r.right() - PAD - x), colour);
         }
         self.list.scrollbar(c, self.names.len(), area);
         if !glass {
@@ -303,15 +393,21 @@ impl<O: Os> jui::App for Choose<O> {
         let field = self.field();
         if self.want == Want::Save {
             self.name.draw(c, field, true, self.accent);
+        } else if let Some((name, _)) = self.filters.get(self.filter).filter(|_| !self.want.asks()) {
+            let more = if self.filters.len() > 1 { " (click for others)" } else { "" };
+            button(c, field, &ui::fit(&format!("only: {name}{more}"), field.w - 2 * PAD), Button::Plain, self.accent);
         }
         let [main, cancel] = self.buttons();
         let label = match self.want {
-            Want::Open | Want::Link => "Open",
+            Want::Open | Want::Several | Want::Link | Want::File => "Open",
+            Want::Where => "Show",
+            Want::Picture => "Take it",
             Want::Save => "Save",
             Want::Folder => "Choose",
         };
-        button(c, main, label, Button::Main, self.accent);
-        button(c, cancel, "Cancel", Button::Plain, self.accent);
+        let (yes, no) = if self.main { (Button::Main, Button::Plain) } else { (Button::Plain, Button::Main) };
+        button(c, main, label, yes, self.accent);
+        button(c, cancel, "Cancel", no, self.accent);
         ui::words(c, PAD, main.y + 7, &ui::fit(&self.note, cancel.x - 2 * PAD), look::DIM);
     }
 }
@@ -336,8 +432,8 @@ impl Os for Jinxed {
         jrt::sys::file_size(&self.file).is_some()
     }
 
-    fn open_link(&mut self, link: &str) -> bool {
-        jrt::sys::launch(TABI, link).is_some()
+    fn open(&mut self, program: &str, with: &str) -> bool {
+        jrt::sys::launch(program, with).is_some()
     }
 
     fn time_ms(&mut self) -> u64 {
@@ -346,25 +442,31 @@ impl Os for Jinxed {
 }
 
 /// What the file asks for.
-#[derive(Clone, Copy)]
 struct Asked<'a> {
     want: Want,
     who: &'a str,
     title: &'a str,
     at: &'a str,
     name: &'a str,
+    filters: Vec<(String, Vec<String>)>,
 }
 
 fn asked(text: &str) -> Option<Asked<'_>> {
     let mut l = text.lines();
     let want = match l.next()? {
         "open" => Want::Open,
+        "several" => Want::Several,
+        "file" => Want::File,
+        "where" => Want::Where,
+        "picture" => Want::Picture,
         "save" => Want::Save,
         "folder" => Want::Folder,
         "link" => Want::Link,
         _ => return None,
     };
-    Some(Asked { want, who: l.next()?, title: l.next()?, at: l.next()?, name: l.next().unwrap_or("") })
+    let (who, title, at, name) = (l.next()?, l.next()?, l.next()?, l.next().unwrap_or(""));
+    let filters = l.filter_map(|l| l.split_once('\t')).map(|(name, p)| (name.into(), p.split('\t').map(String::from).collect())).collect();
+    Some(Asked { want, who, title, at, name, filters })
 }
 
 #[cfg_attr(test, allow(dead_code))]
@@ -380,6 +482,10 @@ fn main(file: &str) -> i64 {
     // arcane's words: the program's are inside, after its name.
     let title = match asked.want {
         Want::Open => "open a file",
+        Want::Several => "open files",
+        Want::File => "open this file",
+        Want::Where => "show where this file is",
+        Want::Picture => "take a picture",
         Want::Save => "save a file",
         Want::Folder => "choose a folder",
         Want::Link => "open a link",
@@ -416,8 +522,8 @@ mod tests {
             self.said = Some(path.into());
         }
 
-        fn open_link(&mut self, link: &str) -> bool {
-            self.opened = Some(link.into());
+        fn open(&mut self, program: &str, with: &str) -> bool {
+            self.opened = Some(format!("{program} {with}"));
             true
         }
 
@@ -431,11 +537,20 @@ mod tests {
     }
 
     fn window(want: Want, at: &str, name: &str) -> Choose<Fake> {
-        Choose::new(Fake::default(), Asked { want, who: "org.x", title: "Pick", at, name }, (640, 440), 0)
+        Choose::new(Fake::default(), Asked { want, who: "org.x", title: "Pick", at, name, filters: Vec::new() }, (640, 440), 0)
     }
 
     fn keys(c: &mut Choose<Fake>, keys: &[u32]) -> Next {
         keys.iter().map(|k| c.event(Event::Key(*k))).last().unwrap()
+    }
+
+    #[test]
+    fn a_yes_is_meant() {
+        // Enter alone is a no; Tab goes from one button to the other.
+        for (k, said) in [(&[key::ENTER][..], ""), (&[key::TAB, key::ENTER], "yes"), (&[key::RIGHT, key::LEFT, key::ENTER], "")] {
+            let mut c = window(Want::Picture, "", "");
+            assert_eq!((keys(&mut c, k), c.os.said.as_deref()), (Next::Quit, Some(said)));
+        }
     }
 
     #[test]
@@ -481,13 +596,50 @@ mod tests {
         assert_eq!(keys(&mut c, &[key::ESCAPE]), Next::Quit);
         assert_eq!((c.os.said.as_deref(), &c.os.opened), (Some(""), &None));
         let mut c = window(Want::Link, "https://a.b/", "");
-        assert_eq!(keys(&mut c, &[key::ENTER]), Next::Quit);
-        assert_eq!(c.os.opened.as_deref(), Some("https://a.b/"));
+        assert_eq!(keys(&mut c, &[key::TAB, key::ENTER]), Next::Quit);
+        assert_eq!(c.os.opened.as_deref(), Some("/arcane/system/programs/tabi.jx https://a.b/"));
         // Nobody asks any more.
         let mut c = window(Want::Link, "https://a.b/", "");
         assert!((0..100).all(|_| c.tick() == Next::Same));
         c.os.gone = true;
         assert!((0..100).any(|_| c.tick() == Next::Quit));
+    }
+
+    #[test]
+    fn several_and_only_some_kinds() {
+        let q = asked("several\norg.x\nPick\n\n\nText\t*.TXT\nPictures\t*.png\t*.jpg\nbad\n").unwrap();
+        assert_eq!((q.want, q.filters.len(), &q.filters[1].1[..]), (Want::Several, 2, &["*.png".into(), "*.jpg".into()][..]));
+        let mut c = Choose::new(Fake::default(), q, (640, 440), 0);
+        assert_eq!(c.names, ["../", "docs/", "A.txt", "b.txt"]);
+        // A folder has no mark; the two files get one, one by its box.
+        keys(&mut c, &[key::DOWN, ' ' as u32, key::DOWN, ' ' as u32]);
+        let (area, field) = (c.area(), c.field());
+        c.event(Event::Click { x: area.x + 15, y: area.y + 3 * ROW + 5 });
+        assert_eq!((c.marked.len(), &*c.note), (2, "2 chosen"));
+        c.event(Event::Click { x: field.x + 5, y: field.y + 5 });
+        assert_eq!(c.names, ["../", "docs/"], "no pictures");
+        assert_eq!(keys(&mut c, &[key::ENTER]), Next::Quit);
+        assert_eq!(c.os.said.as_deref(), Some("/arcane/home/A.txt\n/arcane/home/b.txt"));
+        // Marked again, no more; then the row is what opens.
+        let mut c = window(Want::Several, "", "");
+        keys(&mut c, &[key::DOWN, key::DOWN, ' ' as u32, ' ' as u32, key::ENTER]);
+        assert_eq!(c.os.said.as_deref(), Some("/arcane/home/A.txt"));
+    }
+
+    #[test]
+    fn a_file_is_opened_by_what_opens_it() {
+        for (want, at, opened) in [
+            (Want::File, "/arcane/home/a b.txt", "edit.jx /arcane/home/a b.txt"),
+            (Want::File, "/arcane/home/a b.html", "tabi.jx file:///arcane/home/a%20b.html"),
+            // Never started: shown.
+            (Want::File, "/arcane/home/x.jx", "files.jx /arcane/home"),
+            (Want::Where, "/arcane/home/docs/a.txt", "files.jx /arcane/home/docs"),
+        ] {
+            let mut c = window(want, at, "");
+            assert_eq!(keys(&mut c, &[key::TAB, key::ENTER]), Next::Quit);
+            assert_eq!(c.os.opened, Some(format!("/arcane/system/programs/{opened}")));
+            assert_eq!(c.os.said.as_deref(), Some(at));
+        }
     }
 
     #[test]

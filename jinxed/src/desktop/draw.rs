@@ -164,6 +164,9 @@ pub struct Status<'a> {
     /// "2026-12-16"
     pub date: &'a str,
     pub volume: u8,
+    /// Notifications came; their list is open.
+    pub news: bool,
+    pub list: bool,
 }
 
 /// Draws everything inside the canvas's clip. `content` draws a window's

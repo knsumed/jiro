@@ -382,6 +382,12 @@ impl Fg {
             Effect::Net => return net_out(out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
             Effect::Smart => return smart_out(out),
+            Effect::Notify { title, text, urgent } => {
+                if !ui::notes::from_jsh(title.as_str(), text.as_str(), urgent) {
+                    let _ = writeln!(out, "{}notify: too many: wait a little", ERR);
+                    return false;
+                }
+            }
             Effect::Clock { date, time } => {
                 let now = crate::rtc::now();
                 let (d, t) = (now.date(), now.time());

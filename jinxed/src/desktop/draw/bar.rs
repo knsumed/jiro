@@ -43,6 +43,7 @@ pub fn bar(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, l: &Layout) {
     arcane_button(c, d, a, l, rounded);
     launchers(c, d, a, l);
     widgets(c, a, s, l);
+    crate::notify::draw::bell(c, l.bell, s.news, d.bar.quiet, s.list);
     if let Some(u) = under {
         let mut border = [line; 4];
         border[arcane_corner] = accent();
@@ -252,7 +253,7 @@ fn target_name(d: &Desktop, t: Target) -> &str {
 }
 
 /// A box drawn over the rest: shadow, border, corners.
-fn panel(c: &mut Canvas, d: &Desktop, a: &Assets, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
+pub fn panel(c: &mut Canvas, d: &Desktop, a: &Assets, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
     if let Some(k) = a.glass() {
         liquid::sheet(c, k, r, radius + 6);
         return (None, None);
@@ -319,7 +320,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
 }
 
 /// Two or more buttons in a row, one chosen.
-fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+pub fn segment(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     if a.glass().is_some() {
         return controls::segments(c, &a.label(), &[r], &[text], if on { 0 } else { 1 }, true);
     }
@@ -342,7 +343,7 @@ fn radio(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     c.text(r.x + 22, r.y + (r.h - CELL_H) / 2, text, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
 }
 
-fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
+pub fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
     if a.glass().is_some() {
         return controls::check(c, &a.label(), r, text, on, false);
     }

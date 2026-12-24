@@ -147,7 +147,8 @@ impl LateFront {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Front {
     win: Option<u32>,
-    /// A program kept apart is behind it (it, or one of its group).
+    /// A program kept apart is behind it (it, or one of its group), or it is
+    /// a question a program asked.
     apart: bool,
     since: u64,
     wary: bool,
@@ -708,8 +709,9 @@ impl Desktop {
     }
 
     /// Glass: `r`, larger until each pane it touches is whole in it: a pane
-    /// is drawn from all that is under it. Not a window's that is `kept`.
-    pub fn grow(&self, r: Rect, kept: impl Fn(&Window) -> bool) -> Rect {
+    /// is drawn from all that is under it. Not a window's that is `kept`; also
+    /// those `over` the desktop.
+    pub fn grow(&self, r: Rect, over: &[Rect], kept: impl Fn(&Window) -> bool) -> Rect {
         let l = self.layout();
         let mut panes = [Rect::EMPTY; MAX_WINDOWS + 6];
         panes[0] = l.top;
@@ -732,7 +734,7 @@ impl Desktop {
         let screen = Rect::new(0, 0, w(), h());
         let mut r = r;
         loop {
-            let next = panes.iter().map(|p| p.intersect(screen)).filter(|p| !p.intersect(r).is_empty()).fold(r, |r, p| r.union(p));
+            let next = panes.iter().chain(over).map(|p| p.intersect(screen)).filter(|p| !p.intersect(r).is_empty()).fold(r, |r, p| r.union(p));
             if next == r {
                 return r;
             }

@@ -32,10 +32,7 @@ use alloc::vec::Vec;
 use jrt::net::{self, Conn};
 use jrt::sys;
 
-mod bus;
 pub mod catalogue;
-mod dbus;
-mod desk;
 mod gv;
 pub mod menu;
 mod pgp;
@@ -96,7 +93,7 @@ fn work(arcane: &mut Arcane, words: &[&str], args: &str) -> Result<(), String> {
             } else {
                 run::plan_open(arcane, id, Some(line).filter(|l| !l.is_empty()), &full)
             };
-            match desk::run(&plan?) {
+            match run::start(&plan?) {
                 Some(code) => sys::exit(code),
                 None => Err("it could not start".into()),
             }

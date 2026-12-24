@@ -202,6 +202,7 @@ fn linux_programs_write_only_their_places() {
     assert!(!abi::linux_may_write("/arcane/linux/lib/ld-musl-x86_64.so.1"));
     assert!(!abi::linux_may_write("/arcane/linux/tmpx/a"));
     assert!(!abi::linux_may_write("/arcane/run/wayland-0"), "the compositor's");
+    assert!(!abi::linux_may_write("/arcane/run/bus"));
     assert!(!abi::linux_may_write("/arcane/run"));
     assert!(!abi::linux_may_write("/arcane/linux/tmp/.gone-00000001"), "a deleted file someone has open");
     assert!(abi::linux_may_write("/arcane/run/pulse"));

@@ -156,7 +156,7 @@ fn finds_shows_and_installs() {
     type_in(&mut s, "HELLO");
 
     assert_eq!(s.event(Event::Key(key::ENTER)), Next::Redraw);
-    for line in ["Once installed, it can:", "- use the network and the internet", "- read your files in documents", "does not give: sound", "- <blue>"] {
+    for line in ["Once installed, it can:", "- use the network and the internet", "- read your files in documents", "does not give: PulseAudio (it may be silent)", "- <blue>"] {
         assert!(says(&s, line), "{line}");
     }
     // The application and its runtime, whose size was made small.

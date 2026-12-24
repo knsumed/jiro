@@ -8,10 +8,27 @@ use jinxed::settings::draw::Buf;
 
 use super::prefs::Frames;
 use crate::console::ProgramOut;
-use crate::process;
-use crate::{fb, rtc};
+use crate::{fb, process, rtc, sched};
 
-pub fn take() {
+/// How often programs may have one.
+const EVERY_MS: u64 = 1000;
+
+/// For a program: the one the user is in, or one that asks them (for the
+/// Linux programs). The others would see what is not theirs.
+pub fn take_for(task: u32) -> Option<Buf<64>> {
+    static mut NEXT: u64 = 0;
+    let now = sched::now_ms();
+    // SAFETY: jinxed runs one task at a time.
+    let next = unsafe { &mut *core::ptr::addr_of_mut!(NEXT) };
+    if !super::active() || !(super::has_keys(task) || crate::lx::bus::serves(task)) || now < *next {
+        return None;
+    }
+    *next = now + EVERY_MS;
+    take()
+}
+
+/// Its path, if it was saved.
+pub fn take() -> Option<Buf<64>> {
     let now = rtc::now();
     let mut path = Buf::<64>::new();
     let _ = write!(
@@ -19,10 +36,18 @@ pub fn take() {
         "{}/screen-{:04}-{:02}-{:02}-{:02}{:02}{:02}.png",
         PICTURES, now.year, now.month, now.day, now.hour, now.minute, now.second
     );
-    let _ = match save(path.as_str()) {
-        Ok(()) => writeln!(ProgramOut, "screenshot: {}", path.as_str()),
-        Err(why) => writeln!(ProgramOut, "screenshot: not saved: {}", why),
-    };
+    match save(path.as_str()) {
+        Ok(()) => {
+            let _ = writeln!(ProgramOut, "screenshot: {}", path.as_str());
+            super::notes::own("screenshot saved", jfs::name(path.as_str()), path.as_str());
+            Some(path)
+        }
+        Err(why) => {
+            let _ = writeln!(ProgramOut, "screenshot: not saved: {}", why);
+            super::notes::own("no screenshot", why, "");
+            None
+        }
+    }
 }
 
 fn save(path: &str) -> Result<(), &'static str> {

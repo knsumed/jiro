@@ -1,11 +1,14 @@
-//! The message bus of one application, and the desktop that answers on it:
-//! what `dbus-daemon` and `xdg-desktop-portal` do elsewhere. Only the
-//! application's own programs are on it, so names are given to whoever
-//! asks, and every signal goes to all who listen.
+//! The message bus of one application (or of all the programs not kept
+//! apart), and the desktop that answers on it: what `dbus-daemon`,
+//! `xdg-desktop-portal` and a notification server do elsewhere. Only
+//! programs that may do the same things are on it, so names are given to
+//! whoever asks, and every signal goes to all who listen.
 //!
-//! The portal has files to choose, links to open and the settings: dark, as
-//! arcane is.
+//! The portal has files to choose, links and files to open, notifications,
+//! the screen kept on, pictures of it, a trash, a secret for each
+//! application, and the settings: dark, as arcane is.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec;
@@ -13,7 +16,13 @@ use alloc::vec::Vec;
 
 use crate::dbus::{self, Message, Val, CALL, ERROR, RETURN, SIGNAL};
 
+mod notes;
+
 const DBUS: &str = "org.freedesktop.DBus";
+const NOTES: &str = "org.freedesktop.Notifications";
+const SAVER: &str = "org.freedesktop.ScreenSaver";
+/// The names of what answers here.
+const OURS: [&str; 5] = [DBUS, PORTAL, DESK, NOTES, SAVER];
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
 /// Who the portal is on the bus.
 const DESK: &str = ":1.0";
@@ -26,16 +35,46 @@ const LATE: usize = 4 << 20;
 const NAMES: usize = 32;
 const NAME: usize = 255;
 pub const ASKS: usize = 4;
+/// Files one message may bring; what a chooser may be given to filter by,
+/// and files to name at once.
+const FILES: u32 = 16;
+/// How long the rest of a message with files may take.
+const STUCK_MS: u64 = 30_000;
+const FILTERS: usize = 16;
+const MANY: usize = 64;
+
+/// What the bus does at once, without asking the user: jinxed's part (the
+/// tests have their own).
+pub trait Desk {
+    /// Shows a notification (`jrt::sys::notify`).
+    fn notify(&mut self, text: &str) -> Option<u32>;
+    fn close_notification(&mut self, id: u32);
+    /// Whether the screen is locked now.
+    fn keep_screen(&mut self, on: bool) -> bool;
+    /// The path of the first file connection `conn` sent that is not closed
+    /// yet, and whether the application may change it.
+    fn file(&mut self, conn: u32) -> Option<(String, bool)>;
+    /// Writes all of `data` to it, and closes it.
+    fn write_file(&mut self, conn: u32, data: &[u8]) -> bool;
+    fn close_file(&mut self, conn: u32);
+    fn trash(&mut self, path: &str) -> bool;
+    /// The application's own: always the same bytes.
+    fn secret(&mut self) -> Option<Vec<u8>>;
+}
 
 /// What the application asks of the user, with how to answer (`answer`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ask {
     /// A link to open.
     Link { back: Back, uri: String },
+    /// A file to open in what opens it, or to be shown in its folder.
+    File { back: Back, path: String, folder: bool },
     Choose { back: Back, what: Choice },
+    /// A picture of the screen.
+    Shot { back: Back },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Choice {
     pub title: String,
     /// A new file's name; None: something that is there.
@@ -44,6 +83,13 @@ pub struct Choice {
     pub folder: bool,
     /// Where to start.
     pub at: Option<String>,
+    /// More than one may be chosen.
+    pub several: bool,
+    /// Names of kinds of files, and the patterns that fit them; the first
+    /// is the one to start with.
+    pub filters: Vec<(String, Vec<String>)>,
+    /// A folder is wanted for these new files.
+    pub files: Vec<String>,
 }
 
 /// How a request ends, as the portal says it.
@@ -74,16 +120,36 @@ struct Client {
     /// It listens to signals.
     listens: bool,
     said_hello: bool,
+    /// It listens to the screen being locked.
+    hears_lock: bool,
+    /// Bytes to come of a message too long to read.
+    skip: usize,
+    /// Files that came and that no message told of yet, and since when
+    /// (`stuck`).
+    came: u32,
+    since: Option<u64>,
 }
 
-#[derive(Default)]
 pub struct Bus {
+    desk: Box<dyn Desk>,
+    /// Which application it is; "" for the programs not kept apart.
+    app: String,
     clients: Vec<Client>,
     made: u32,
     serial: u32,
     /// What it wants from the user: taken by who runs the bus.
     pub asks: Vec<Ask>,
     waiting: Vec<Back>,
+    /// Files that came with the message being answered, not used yet.
+    files: u32,
+    /// Requests that end at once: after they are told of.
+    ends: Vec<(Back, End, Vec<(&'static str, Val)>)>,
+    notes: Vec<notes::Note>,
+    keeps: Vec<notes::Keep>,
+    /// Who hears when the screen locks, in which session, and whether it was
+    /// told how it is.
+    monitors: Vec<(String, String, bool)>,
+    locked: bool,
     /// The accent colour of the desktop, 0xRRGGBB.
     pub accent: u32,
     /// It has the network: GLib then asks the portal how it is, and through
@@ -101,9 +167,80 @@ fn wrong() -> (&'static str, String) {
     ("InvalidArgs", "not what this method takes".into())
 }
 
+/// The endings of a kind of files, for those a desktop's programs ask for.
+fn endings(mime: &str) -> &'static [&'static str] {
+    match mime {
+        "image/png" => &["*.png"],
+        "image/jpeg" => &["*.jpg", "*.jpeg"],
+        "image/gif" => &["*.gif"],
+        "image/webp" => &["*.webp"],
+        "image/bmp" => &["*.bmp"],
+        "image/svg+xml" => &["*.svg"],
+        "image/*" => &["*.png", "*.jpg", "*.jpeg", "*.gif", "*.webp", "*.bmp", "*.svg", "*.tif", "*.tiff", "*.ico", "*.avif"],
+        "audio/*" => &["*.wav", "*.mp3", "*.ogg", "*.oga", "*.opus", "*.flac", "*.m4a", "*.aac"],
+        "video/*" => &["*.mp4", "*.mkv", "*.webm", "*.avi", "*.mov", "*.ogv", "*.m4v"],
+        "text/html" => &["*.html", "*.htm"],
+        "application/pdf" => &["*.pdf"],
+        "application/zip" => &["*.zip"],
+        // shortcut: all files, until a type arcane does not know matters.
+        _ => &["*"],
+    }
+}
+
+/// A `(sa(us))` of the portal: a name, then patterns (0) and types (1).
+fn filter(v: &Val) -> Option<(String, Vec<String>)> {
+    let Val::Struct(f) = v else { return None };
+    let [name, Val::A(_, all)] = &f[..] else { return None };
+    let mut patterns = Vec::new();
+    for p in all.iter().take(MANY) {
+        let Val::Struct(p) = p else { return None };
+        match &p[..] {
+            [Val::I('u', 0), glob] => patterns.push(plain(glob.str()?)),
+            [Val::I('u', 1), mime] => patterns.extend(endings(mime.str()?).iter().map(|e| String::from(*e))),
+            _ => return None,
+        }
+    }
+    Some((name.str()?.into(), patterns))
+}
+
+/// `*.[pP][nN][gG]`, how GTK writes any case, is `*.png`: case does not
+/// count here.
+fn plain(glob: &str) -> String {
+    let mut out = String::new();
+    let mut rest = glob;
+    while let Some((before, after)) = rest.split_once('[') {
+        let Some((of, after)) = after.split_once(']') else { break };
+        out += before;
+        out.extend(of.chars().next());
+        rest = after;
+    }
+    out + rest
+}
+
 impl Bus {
-    /// Bytes from connection `conn`, a new one or not. False: it must end.
-    pub fn receive(&mut self, conn: u32, bytes: &[u8]) -> bool {
+    pub fn new(desk: Box<dyn Desk>, app: &str) -> Bus {
+        Bus {
+            desk,
+            app: app.into(),
+            clients: vec![],
+            made: 0,
+            serial: 0,
+            asks: vec![],
+            waiting: vec![],
+            files: 0,
+            ends: vec![],
+            notes: vec![],
+            keeps: vec![],
+            monitors: vec![],
+            locked: false,
+            accent: 0,
+            net: false,
+        }
+    }
+
+    /// `files` files and bytes from connection `conn`, a new one or not.
+    /// False: it must end.
+    pub fn receive(&mut self, conn: u32, files: u32, bytes: &[u8]) -> bool {
         let i = self.clients.iter().position(|c| c.conn == conn).unwrap_or_else(|| {
             self.made += 1;
             self.clients.push(Client {
@@ -115,14 +252,21 @@ impl Bus {
                 names: vec![],
                 listens: false,
                 said_hello: false,
+                hears_lock: false,
+                skip: 0,
+                came: 0,
+                since: None,
             });
             self.clients.len() - 1
         });
-        self.clients[i].input.extend_from_slice(bytes);
+        let c = &mut self.clients[i];
+        c.came += files;
+        let bytes = skipped(&mut c.skip, bytes);
+        c.input.extend_from_slice(bytes);
         while !self.clients[i].open {
             // The conversation before messages is lines of text.
             let c = &mut self.clients[i];
-            let Some(end) = c.input.windows(2).position(|w| w == b"\r\n") else { return c.input.len() < 4096 };
+            let Some(end) = c.input.windows(2).position(|w| w == b"\r\n") else { return c.input.len() < 4096 && c.came == 0 };
             let line: Vec<u8> = c.input.drain(..end + 2).collect();
             let line = String::from_utf8_lossy(&line[..end]).to_string();
             let answer = match line.trim_start_matches('\0').split(' ').next().unwrap_or("") {
@@ -132,6 +276,7 @@ impl Bus {
                 "AUTH" if line.contains(" EXTERNAL") => format!("OK {GUID}\r\n"),
                 "AUTH" | "CANCEL" | "ERROR" => "REJECTED EXTERNAL\r\n".into(),
                 "DATA" => format!("OK {GUID}\r\n"),
+                "NEGOTIATE_UNIX_FD" => "AGREE_UNIX_FD\r\n".into(),
                 "BEGIN" => {
                     c.open = true;
                     continue;
@@ -145,15 +290,57 @@ impl Bus {
         }
         loop {
             let c = &mut self.clients[i];
-            let n = match dbus::size(&c.input) {
-                Ok(Some(n)) if n <= c.input.len() => n,
-                Ok(_) => return true,
+            let read = match dbus::size(&c.input) {
+                Ok(Some(n)) if n > dbus::MAX => {
+                    // A picture in a notification, most of the time: the
+                    // program is told, and the rest does not count.
+                    let head = Message::start(&c.input);
+                    if head.is_none() && c.input.len() <= dbus::MAX {
+                        return true;
+                    }
+                    head.map(|(m, _)| {
+                        c.skip = n;
+                        let left = skipped(&mut c.skip, &c.input).to_vec();
+                        c.input = left;
+                        (m, true)
+                    })
+                }
+                Ok(Some(n)) if n <= c.input.len() => {
+                    let b: Vec<u8> = c.input.drain(..n).collect();
+                    Message::read(&b).map(|m| (m, false))
+                }
+                // Files come with the first byte of their message.
+                Ok(_) => return c.came == 0 || !c.input.is_empty(),
                 Err(()) => return false,
             };
-            let b: Vec<u8> = c.input.drain(..n).collect();
-            let Some(m) = Message::read(&b) else { return false };
-            self.message(i, m);
+            let Some((mut m, long)) = read.filter(|(m, _)| m.files <= FILES && m.files <= c.came) else { return false };
+            c.came -= m.files;
+            self.files = m.files;
+            if long {
+                m.from = self.clients[i].name.clone();
+                self.reply(i, &m, Err(("LimitsExceeded", "a message this long is not read".into())));
+            } else {
+                self.message(i, m);
+            }
+            while self.files > 0 {
+                self.close_file(i);
+            }
         }
+    }
+
+    /// A connection whose files wait for the rest of their message for too
+    /// long at `now` (in ms): it must end. Its own other end may be among
+    /// them, and then it never would.
+    pub fn stuck(&mut self, now: u64) -> Option<u32> {
+        for c in &mut self.clients {
+            c.since = if c.came == 0 { None } else { c.since.or(Some(now)) };
+        }
+        self.clients.iter().find(|c| c.since.is_some_and(|t| now.saturating_sub(t) >= STUCK_MS)).map(|c| c.conn)
+    }
+
+    /// The connection of the program `back` goes to.
+    pub fn conn(&self, back: &Back) -> Option<u32> {
+        self.clients.iter().find(|c| c.name == back.to).map(|c| c.conn)
     }
 
     /// Connection `conn` is over.
@@ -161,6 +348,7 @@ impl Bus {
         let Some(i) = self.clients.iter().position(|c| c.conn == conn) else { return };
         let c = self.clients.remove(i);
         self.waiting.retain(|b| b.to != c.name);
+        self.forget(&c.name);
         for name in c.names.iter().chain([&c.name]) {
             self.owner_changed(name, &c.name, "");
         }
@@ -201,15 +389,18 @@ impl Bus {
 
     fn message(&mut self, i: usize, mut m: Message) {
         m.from = self.clients[i].name.clone();
-        let mine = matches!(&*m.to, DBUS | PORTAL | DESK);
+        let mine = OURS.contains(&&*m.to);
         if m.kind == SIGNAL {
             self.tell(&m);
         } else if mine || (m.to.is_empty() && m.kind == CALL) {
             if m.kind == CALL {
                 self.call(i, &m);
             }
+        } else if m.files > 0 {
+            // shortcut: they stop here, until two programs on one bus need
+            // to give each other files (jinxed would have to send them on).
+            self.reply(i, &m, Err(("NotSupported", "files go to the desktop only".into())));
         } else if let Some(to) = self.owner(&m.to) {
-            // Files cannot be passed on: their numbers would name nothing.
             self.post(to, &m);
         } else {
             self.reply(i, &m, Err(("ServiceUnknown", format!("nobody is called {}", m.to))));
@@ -276,11 +467,15 @@ impl Bus {
                 }
                 self.bus_call(m)
             }
-            "org.freedesktop.portal.Request" if m.member == "Close" => {
+            "org.freedesktop.portal.Request" | "org.freedesktop.portal.Session" if m.member == "Close" => {
                 let name = self.clients[i].name.clone();
                 self.waiting.retain(|b| b.to != name || b.request != m.path);
+                self.monitors.retain(|(to, session, _)| *to != name || *session != m.path);
+                self.let_go(i, &Val::S('o', m.path.clone()));
                 Ok(vec![])
             }
+            NOTES => self.notifications(i, m),
+            SAVER => self.screen_saver(i, m),
             _ if m.path != DESK_PATH => unknown(&m.path),
             _ => {
                 let before = self.asks.len();
@@ -288,6 +483,9 @@ impl Bus {
                 self.reply(i, m, answer);
                 // The request is told to the application first.
                 debug_assert!(self.asks.len() <= before + 1);
+                for (back, end, results) in core::mem::take(&mut self.ends) {
+                    self.answer(&back, end, results);
+                }
                 return;
             }
         };
@@ -299,6 +497,10 @@ impl Bus {
             "FileChooser" => Some(3),
             "OpenURI" => Some(3),
             "Settings" => Some(2),
+            "Notification" | "Trash" | "Account" | "Email" => Some(1),
+            "Inhibit" => Some(3),
+            "Screenshot" => Some(2),
+            "Secret" if !self.app.is_empty() => Some(1),
             "NetworkMonitor" if self.net => Some(3),
             "ProxyResolver" if self.net => Some(1),
             _ => None,
@@ -317,14 +519,15 @@ impl Bus {
     fn names(&mut self, i: usize, m: &Message) -> bool {
         let me = self.clients[i].name.clone();
         let answer = match (&*m.member, m.text(0)) {
-            ("AddMatch", Some(_)) => {
+            ("AddMatch", Some(what)) => {
                 self.clients[i].listens = true;
+                self.clients[i].hears_lock |= what.contains("ScreenSaver");
                 Ok(vec![])
             }
             ("RemoveMatch", Some(_)) => Ok(vec![]),
             ("RequestName", Some(name)) => {
                 let owner = self.owner(name);
-                if name.starts_with(':') || name.len() > NAME || matches!(name, DBUS | PORTAL) || self.clients[i].names.len() == NAMES {
+                if name.starts_with(':') || name.len() > NAME || OURS.contains(&name) || self.clients[i].names.len() == NAMES {
                     Err(("AccessDenied", "that name cannot be had".into()))
                 } else if let Some(o) = owner {
                     // Already the owner, or it exists.
@@ -358,7 +561,7 @@ impl Bus {
     fn bus_call(&mut self, m: &Message) -> Answer {
         let of = |name: &str| match name {
             DBUS => Some(DBUS.into()),
-            PORTAL | DESK => Some(String::from(DESK)),
+            _ if OURS.contains(&name) => Some(String::from(DESK)),
             _ => self.owner(name).map(|i| self.clients[i].name.clone()),
         };
         let nobody = |name: &str| Err(("NameHasNoOwner", format!("nobody is called {name}")));
@@ -371,7 +574,7 @@ impl Bus {
                 None => Err(("ServiceUnknown", format!("nobody is called {name}"))),
             },
             ("ListNames", _) => {
-                let mut all = vec![Val::s(DBUS), Val::s(PORTAL), Val::s(DESK)];
+                let mut all = Vec::from(OURS.map(Val::s));
                 all.extend(self.clients.iter().flat_map(|c| c.names.iter().chain([&c.name])).map(|n| Val::s(n)));
                 Ok(vec![Val::A("s".into(), all)])
             }
@@ -420,14 +623,97 @@ impl Bus {
                 let uri = String::from(m.text(1).ok_or_else(wrong)?);
                 self.ask(i, m, |back| Ask::Link { back, uri })
             }
+            ("OpenURI", "OpenFile" | "OpenDirectory") => {
+                let folder = m.member == "OpenDirectory";
+                let (path, may) = self.file(i, m.body.get(1)).ok_or_else(wrong)?;
+                // What opens it could change it.
+                if !may && m.body.get(2).and_then(|o| o.get("writable")) == Some(&Val::B(true)) {
+                    return Err(("AccessDenied", "the application cannot change it either".into()));
+                }
+                self.ask(i, m, |back| Ask::File { back, path, folder })
+            }
+            ("Screenshot", "Screenshot") => self.ask(i, m, |back| Ask::Shot { back }),
+            ("Notification", _) => self.portal_notification(i, m),
+            ("Inhibit", "Inhibit") => {
+                let flags = m.body.get(1).ok_or_else(wrong)?;
+                let back = self.request(i, m);
+                // 8: idle. arcane does not end a session, or sleep, by itself.
+                if matches!(flags, Val::I('u', f) if f & 8 != 0) {
+                    self.keep(i, Val::S('o', back.request.clone()))?;
+                }
+                self.at_once(back, End::Done, vec![])
+            }
+            ("Inhibit", "CreateMonitor") => {
+                let back = self.request(i, m);
+                let token = m.body.get(1).and_then(|o| o.get("session_handle_token")).and_then(Val::str).filter(|t| is_token(t)).ok_or_else(wrong)?;
+                let session = format!("{DESK_PATH}/session/{}/{token}", back.to[1..].replace('.', "_"));
+                if self.monitors.len() == MANY {
+                    return Err(("LimitsExceeded", "too many listen".into()));
+                }
+                self.monitors.push((back.to.clone(), session.clone(), false));
+                self.at_once(back, End::Done, vec![("session_handle", Val::s(&session))])
+            }
+            ("Inhibit", "QueryEndResponse") => Ok(vec![]),
+            ("Trash", "TrashFile") => {
+                let its = self.file(i, m.body.first()).filter(|f| f.1);
+                Ok(vec![Val::u(its.is_some_and(|(path, _)| self.desk.trash(&path)) as u32)])
+            }
+            // Nobody else has it: the programs not kept apart have a
+            // folder for theirs.
+            ("Secret", "RetrieveSecret") if !self.app.is_empty() => {
+                if !self.has_file(i, m.body.first()) {
+                    return Err(wrong());
+                }
+                let secret = self.desk.secret();
+                self.files -= 1;
+                let conn = self.clients[i].conn;
+                let given = match &secret {
+                    Some(s) => self.desk.write_file(conn, s),
+                    None => {
+                        self.desk.close_file(conn);
+                        false
+                    }
+                };
+                let back = self.request(i, m);
+                self.at_once(back, if given { End::Done } else { End::Failed }, vec![])
+            }
+            // Who the user is stays theirs; and arcane has no mail program.
+            ("Account", "GetUserInformation") => {
+                let back = self.request(i, m);
+                self.at_once(back, End::Refused, vec![])
+            }
+            ("Email", "ComposeEmail") => {
+                let back = self.request(i, m);
+                self.at_once(back, End::Failed, vec![])
+            }
+            ("FileChooser", "SaveFiles") => {
+                let title = String::from(m.text(1).ok_or_else(wrong)?);
+                let options = m.body.get(2).ok_or_else(wrong)?;
+                let Some(Val::A(_, files)) = options.get("files") else { return Err(wrong()) };
+                let files: Option<Vec<String>> = files.iter().map(|f| f.path().filter(|n| !n.is_empty() && !n.starts_with('.') && !n.contains(['/', '\n']))).collect();
+                let files = files.filter(|f| !f.is_empty() && f.len() <= MANY).ok_or_else(wrong)?;
+                let what = Choice { title, folder: true, at: options.get("current_folder").and_then(Val::path), files, ..Choice::default() };
+                self.ask(i, m, |back| Ask::Choose { back, what })
+            }
             ("FileChooser", "OpenFile" | "SaveFile") => {
                 let title = String::from(m.text(1).ok_or_else(wrong)?);
                 let options = m.body.get(2).ok_or_else(wrong)?;
                 let file = options.get("current_file").and_then(Val::path);
                 let name = options.get("current_name").and_then(Val::str).map(String::from);
                 let name = name.or_else(|| Some(file.as_ref()?.rsplit('/').next()?.into())).unwrap_or_default();
+                let mut filters: Vec<_> = match options.get("filters") {
+                    Some(Val::A(_, all)) => all.iter().take(FILTERS).filter_map(filter).collect(),
+                    _ => vec![],
+                };
+                if let Some(first) = options.get("current_filter").and_then(filter) {
+                    filters.retain(|f| *f != first);
+                    filters.insert(0, first);
+                }
                 let what = Choice {
                     title,
+                    several: options.get("multiple") == Some(&Val::B(true)),
+                    filters,
+                    files: vec![],
                     save: (m.member == "SaveFile").then_some(name),
                     folder: options.get("directory") == Some(&Val::B(true)),
                     at: options.get("current_folder").and_then(Val::path).or_else(|| Some(file.as_ref()?.rsplit_once('/')?.0.into())),
@@ -451,15 +737,47 @@ impl Bus {
         if self.waiting.len() >= ASKS {
             return Err(("LimitsExceeded", "answer the others first".into()));
         }
-        let to = self.clients[i].name.clone();
-        let token = m.body.iter().find_map(|v| v.get("handle_token")).and_then(Val::str).map(String::from);
-        let token = token.filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        let token = token.unwrap_or_else(|| format!("arcane{}", self.next_serial()));
-        let request = format!("{DESK_PATH}/request/{}/{token}", to[1..].replace('.', "_"));
-        let back = Back { to, request: request.clone() };
+        let back = self.request(i, m);
+        let request = back.request.clone();
         self.waiting.push(back.clone());
         self.asks.push(make(back));
         Ok(vec![Val::S('o', request)])
+    }
+
+    /// A request that is over as soon as it is told of.
+    fn at_once(&mut self, back: Back, end: End, results: Vec<(&'static str, Val)>) -> Answer {
+        let request = back.request.clone();
+        self.waiting.push(back.clone());
+        self.ends.push((back, end, results));
+        Ok(vec![Val::S('o', request)])
+    }
+
+    /// Is file number `at` of the message there? Those before it are closed.
+    fn has_file(&mut self, i: usize, at: Option<&Val>) -> bool {
+        let Some(&Val::I('h', n)) = at else { return false };
+        for _ in 0..n.min(self.files) {
+            self.close_file(i);
+        }
+        self.files > 0
+    }
+
+    fn file(&mut self, i: usize, at: Option<&Val>) -> Option<(String, bool)> {
+        self.has_file(i, at).then(|| self.desk.file(self.clients[i].conn)).flatten()
+    }
+
+    fn close_file(&mut self, i: usize) {
+        self.files -= 1;
+        self.desk.close_file(self.clients[i].conn);
+    }
+
+    /// The name of the request `m` makes.
+    fn request(&mut self, i: usize, m: &Message) -> Back {
+        let to = self.clients[i].name.clone();
+        let token = m.body.iter().find_map(|v| v.get("handle_token")).and_then(Val::str).map(String::from);
+        let token = token.filter(|t| is_token(t));
+        let token = token.unwrap_or_else(|| format!("arcane{}", self.next_serial()));
+        let request = format!("{DESK_PATH}/request/{}/{token}", to[1..].replace('.', "_"));
+        Back { to, request }
     }
 
     /// Does the application still want this answer?
@@ -467,18 +785,28 @@ impl Bus {
         self.waiting.contains(back)
     }
 
-    /// What the user did: `file` chosen, or done with nothing to give.
-    pub fn answer(&mut self, back: &Back, end: End, file: Option<&str>) {
+    /// What the user did, and what comes of it.
+    pub fn answer(&mut self, back: &Back, end: End, results: Vec<(&str, Val)>) {
         let Some(at) = self.waiting.iter().position(|b| b == back) else { return };
         self.waiting.remove(at);
-        let results = file.map(|f| ("uris", Val::A("s".into(), vec![Val::s(&uri(f))])));
-        let body = vec![Val::u(end as u32), Val::dict(results.into_iter().collect())];
+        let body = vec![Val::u(end as u32), Val::dict(results)];
         self.signal(DESK, &back.request, "org.freedesktop.portal.Request", "Response", &back.to, body);
     }
 }
 
+/// What is left of `bytes` after the first `skip`, which counts down.
+fn skipped<'a>(skip: &mut usize, bytes: &'a [u8]) -> &'a [u8] {
+    let n = bytes.len().min(*skip);
+    *skip -= n;
+    &bytes[n..]
+}
+
+fn is_token(t: &str) -> bool {
+    !t.is_empty() && t.len() <= NAME && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// `file://` and the path, what is not plain as `%XX`.
-fn uri(path: &str) -> String {
+pub fn uri(path: &str) -> String {
     let mut s = String::from("file://");
     for b in path.bytes() {
         if b.is_ascii_alphanumeric() || b"/-_.~".contains(&b) {
@@ -491,172 +819,4 @@ fn uri(path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn call(to: &str, path: &str, name: &str, body: Vec<Val>) -> Message {
-        let (interface, member) = name.rsplit_once('.').unwrap();
-        Message { kind: CALL, serial: 7, path: path.into(), interface: interface.into(), member: member.into(), to: to.into(), body, ..Message::default() }
-    }
-
-    /// What connection `conn` gets.
-    fn heard(b: &mut Bus, conn: u32) -> Vec<Message> {
-        let mut bytes = vec![];
-        b.flush(|c, d| {
-            if c == conn {
-                bytes.extend_from_slice(d);
-            }
-            Some(d.len())
-        });
-        let mut all = vec![];
-        while let Ok(Some(n)) = dbus::size(&bytes) {
-            all.push(Message::read(&bytes[..n]).unwrap());
-            bytes.drain(..n);
-        }
-        assert!(bytes.is_empty());
-        all
-    }
-
-    fn joined(b: &mut Bus, conn: u32) -> String {
-        assert!(b.receive(conn, b"\0AUTH EXT") && b.receive(conn, b"ERNAL 31303030\r\nNEGOTIATE_UNIX_FD\r\n"));
-        let mut said = vec![];
-        b.flush(|_, d| {
-            said.extend_from_slice(d);
-            Some(d.len())
-        });
-        assert_eq!(said, format!("OK {GUID}\r\nERROR\r\n").as_bytes());
-        // The first message may come with the end of the conversation, cut.
-        let hello = call(DBUS, "/org/freedesktop/DBus", "org.freedesktop.DBus.Hello", vec![]).write();
-        assert!(b.receive(conn, &[b"BEGIN\r\n", &hello[..20]].concat()) && b.receive(conn, &hello[20..]));
-        let got = heard(b, conn);
-        assert_eq!((got[0].kind, got[0].answers), (RETURN, 7));
-        got[0].text(0).unwrap().into()
-    }
-
-    fn ask(b: &mut Bus, conn: u32, m: Message) -> Vec<Message> {
-        assert!(b.receive(conn, &m.write()));
-        heard(b, conn)
-    }
-
-    #[test]
-    fn programs_find_one_another() {
-        let mut b = Bus::default();
-        let (one, two) = (joined(&mut b, 3), joined(&mut b, 5));
-        assert_ne!(one, two);
-        let bus = |name: &str, body| call(DBUS, "/org/freedesktop/DBus", &format!("{DBUS}.{name}"), body);
-        ask(&mut b, 5, bus("AddMatch", vec![Val::s("type='signal'")]));
-        assert_eq!(ask(&mut b, 3, bus("RequestName", vec![Val::s("org.x.App"), Val::u(4)]))[0].body, [Val::u(1)]);
-        assert_eq!(ask(&mut b, 5, bus("RequestName", vec![Val::s("org.x.App"), Val::u(4)])).last().unwrap().body, [Val::u(3)]);
-        assert_eq!(ask(&mut b, 5, bus("GetNameOwner", vec![Val::s("org.x.App")]))[0].text(0), Some(&*one));
-        assert_eq!(ask(&mut b, 5, bus("RequestName", vec![Val::s(PORTAL)]))[0].kind, ERROR);
-        // A call goes to the owner, who sees who called; so does its answer.
-        assert!(b.receive(5, &call("org.x.App", "/a", "a.b.C", vec![Val::u(2)]).write()));
-        let got = heard(&mut b, 3);
-        assert_eq!((&*got[0].from, &*got[0].member, &got[0].body[..]), (&*two, "C", &[Val::u(2)][..]));
-        let back = Message { kind: RETURN, serial: 1, answers: 7, to: two.clone(), ..Message::default() };
-        assert!(b.receive(3, &back.write()));
-        assert_eq!(heard(&mut b, 5)[0].from, one);
-        assert_eq!(ask(&mut b, 3, call("org.y", "/a", "a.b.C", vec![]))[0].error, format!("{ERR}ServiceUnknown"));
-        // It leaves: the one who listens hears it.
-        b.closed(3);
-        let got = heard(&mut b, 5);
-        assert_eq!(got[0].body, [Val::s("org.x.App"), Val::s(&one), Val::s("")]);
-        assert_eq!(got.len(), 2);
-    }
-
-    #[test]
-    fn a_file_is_chosen() {
-        let mut b = Bus::default();
-        let me = joined(&mut b, 0);
-        let options = Val::dict(vec![("handle_token", Val::s("t1")), ("current_name", Val::s("a.txt"))]);
-        let m = call(PORTAL, DESK_PATH, "org.freedesktop.portal.FileChooser.SaveFile", vec![Val::s(""), Val::s("Save"), options]);
-        let request = format!("{DESK_PATH}/request/1_1/t1");
-        assert_eq!(ask(&mut b, 0, m)[0].body, [Val::S('o', request.clone())]);
-        let Some(Ask::Choose { back, what }) = b.asks.pop() else { panic!() };
-        assert_eq!(what, Choice { title: "Save".into(), save: Some("a.txt".into()), folder: false, at: None });
-        b.answer(&back, End::Done, Some("/arcane/home/é b.txt"));
-        let got = heard(&mut b, 0);
-        assert_eq!((&*got[0].path, &*got[0].member, &*got[0].to), (&*request, "Response", &*me));
-        assert_eq!(got[0].body[0], Val::u(0));
-        assert_eq!(got[0].body[1].get("uris"), Some(&Val::A("s".into(), vec![Val::s("file:///arcane/home/%C3%A9%20b.txt")])));
-        // Once only.
-        b.answer(&back, End::Refused, None);
-        assert!(heard(&mut b, 0).is_empty());
-        // Not without end.
-        let link = || call(PORTAL, DESK_PATH, "org.freedesktop.portal.OpenURI.OpenURI", vec![Val::s(""), Val::s("https://a.b/"), Val::dict(vec![])]);
-        for _ in 0..ASKS {
-            assert_eq!(ask(&mut b, 0, link())[0].kind, RETURN);
-        }
-        assert_eq!(ask(&mut b, 0, link())[0].kind, ERROR);
-        assert_eq!(b.asks.len(), ASKS);
-        // It does not want to know any more: that one makes room.
-        let Some(Ask::Link { back, .. }) = b.asks.pop() else { panic!() };
-        let close = || call(PORTAL, &back.request, "org.freedesktop.portal.Request.Close", vec![]);
-        joined(&mut b, 1);
-        ask(&mut b, 1, close());
-        assert!(b.waits(&back), "another's");
-        assert_eq!(ask(&mut b, 0, close())[0].kind, RETURN);
-        assert!(!b.waits(&back));
-        assert_eq!(ask(&mut b, 0, link())[0].kind, RETURN);
-    }
-
-    #[test]
-    fn the_settings_are_arcanes() {
-        let mut b = Bus { accent: 0xff0000, ..Bus::default() };
-        joined(&mut b, 0);
-        let read = |name: &str, body| call(PORTAL, DESK_PATH, &format!("org.freedesktop.portal.Settings.{name}"), body);
-        let scheme = || vec![Val::s("org.freedesktop.appearance"), Val::s("color-scheme")];
-        assert_eq!(ask(&mut b, 0, read("Read", scheme()))[0].body, [Val::u(1).v().v()]);
-        assert_eq!(ask(&mut b, 0, read("ReadOne", scheme()))[0].body, [Val::u(1).v()]);
-        let all = ask(&mut b, 0, read("ReadAll", vec![Val::A("s".into(), vec![Val::s("org.freedesktop.*")])]));
-        assert_eq!(all[0].body[0].get("org.freedesktop.appearance").unwrap().get("color-scheme"), Some(&Val::u(1)));
-        assert_eq!(all[0].body[0].get("org.gnome.desktop.interface"), None);
-        let one = Val::X('d', 1f64.to_bits());
-        assert!(matches!(all[0].body[0].get("org.freedesktop.appearance").unwrap().get("accent-color"), Some(Val::Struct(c)) if c[0] == one));
-    }
-
-    #[test]
-    fn the_network_only_if_it_has_it() {
-        for net in [false, true] {
-            let mut b = Bus { net, ..Bus::default() };
-            joined(&mut b, 0);
-            let m = call(PORTAL, DESK_PATH, "org.freedesktop.portal.ProxyResolver.Lookup", vec![Val::s("https://a.b/")]);
-            let direct = [Val::A("s".into(), vec![Val::s("direct://")])];
-            assert_eq!(ask(&mut b, 0, m)[0].body == direct, net);
-            let m = call(PORTAL, DESK_PATH, "org.freedesktop.portal.NetworkMonitor.GetStatus", vec![]);
-            assert_eq!(ask(&mut b, 0, m)[0].kind == ERROR, !net);
-        }
-    }
-
-    #[test]
-    fn who_it_is_may_come_later() {
-        let mut b = Bus::default();
-        assert!(b.receive(0, b"\0AUTH\r\nAUTH EXTERNAL\r\nDATA\r\n"));
-        let mut said = vec![];
-        b.flush(|_, d| {
-            said.extend_from_slice(d);
-            Some(d.len())
-        });
-        assert_eq!(said, format!("REJECTED EXTERNAL\r\nDATA\r\nOK {GUID}\r\n").as_bytes());
-    }
-
-    #[test]
-    fn what_is_no_message_ends_it() {
-        let mut b = Bus::default();
-        joined(&mut b, 0);
-        assert!(!b.receive(0, &[0; 32]));
-        assert!(!b.receive(1, &[b'a'; 5000]));
-        // Lines without end, whose answers it does not read.
-        assert!((0..100).any(|_| !b.receive(2, &b"\r\n".repeat(50_000))));
-        b.closed(2);
-        // A name too long; a signature that is no signature.
-        let long = "a.".repeat(200);
-        let m = call(DBUS, "/", &format!("{DBUS}.RequestName"), vec![Val::s(&long), Val::u(0)]);
-        joined(&mut b, 3);
-        assert_eq!(ask(&mut b, 3, m)[0].kind, ERROR);
-        let mut m = call(DBUS, "/", &format!("{DBUS}.GetId"), vec![Val::u(1)]).write();
-        let at = m.windows(4).position(|w| w == [8, 1, b'g', 0]).unwrap();
-        m[at + 2] = b's';
-        assert!(!b.receive(3, &m));
-    }
-}
+mod tests;

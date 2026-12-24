@@ -68,6 +68,10 @@ impl Drive {
     pub fn in_memory(&self) -> bool {
         matches!(self, Drive::Ram(_) | Drive::Image(_))
     }
+
+    pub fn is_on(&self, disk: &Blk) -> bool {
+        matches!(self, Drive::Whole(b) | Drive::Part { blk: b, .. } if b.same(disk))
+    }
 }
 
 /// The disk sector of partition sector `lba`, if the `bytes` from there on
