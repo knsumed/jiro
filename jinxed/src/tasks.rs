@@ -43,6 +43,8 @@ impl Slots {
 }
 /// The slot of jsh.
 pub const JSH: usize = 0;
+/// The number Linux programs know jsh by, their `init`: no task has it.
+pub const INIT: u32 = 1;
 pub const NAME_MAX: usize = 32;
 
 /// How a task ended.
@@ -177,7 +179,7 @@ impl Table {
         tasks[JSH].name[1] = b's';
         tasks[JSH].name[2] = b'h';
         tasks[JSH].name_len = 3;
-        Table { tasks, next_id: 1 }
+        Table { tasks, next_id: INIT + 1 }
     }
 
     pub fn get(&self, slot: usize) -> &Task {
@@ -475,6 +477,7 @@ mod tests {
         assert_eq!(t.get(JSH).name(), "jsh");
         assert_eq!(t.get(JSH).id, 0);
         assert_eq!(t.used().count(), 1);
+        assert!(Table::new().spawn(JSH, "first", false).unwrap().1 > INIT, "no task has init's number");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::fs::Path;
 use jinxed::jsh::Program;
-use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake, JSH, MAX_TASKS};
+use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake, INIT, JSH, MAX_TASKS};
 
 use crate::arch::syscall64::Regs;
 use crate::arch::{self, gdt, irq, pit, switch};
@@ -208,16 +208,10 @@ pub fn current_group() -> u32 {
     table().get(current()).group
 }
 
-/// What Linux programs know jsh as: process 1, their `init`, or 0 while a
-/// task has that number.
-pub fn init_id() -> u32 {
-    if table().find(1).is_some() { 0 } else { 1 }
-}
-
 /// The id of the parent of the task in `slot`, for Linux programs.
 pub fn parent_id(slot: usize) -> u32 {
     let p = table().get(slot).parent;
-    if p == JSH { init_id() } else { table().get(p).id }
+    if p == JSH { INIT } else { table().get(p).id }
 }
 
 /// The running task waits until `wake_slot` or the time `until` (ms).

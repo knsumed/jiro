@@ -1111,14 +1111,14 @@ if grep -q "jinxed panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [se
 
 # tasks: several programs at once.
 # shellcheck disable=SC2046
-BOOT_WAIT=4 boot build/arcane.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 1" "stop 2" "tasks" \
+BOOT_WAIT=4 boot build/arcane.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 2" "stop 3" "tasks" \
   "run pair" "run spin") ctrl-c $(keys "go clock 2") w h
 serial_has tasks "Hello arcane"
 n=$(grep -c "ready     spin$" build/tasks.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [tasks] two spins listed while they run, none after stop"
 else echo "FAIL [tasks] 'ready spin' listed $n times, expected 2"; ok=0; fi
-serial_has tasks "[1] spin stopped"
 serial_has tasks "[2] spin stopped"
+serial_has tasks "[3] spin stopped"
 serial_has tasks "pair: hello gave 0, count gave 0"
 serial_has tasks "program stopped"
 serial_has tasks "clock: 2 s"
@@ -1233,7 +1233,7 @@ build/jxrun build/jlc3.jx tests/hostile/plant.jl "$hp/plant.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm" "tasks" "stop 1" "tasks" \
+BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm" "tasks" "stop 2" "tasks" \
   "go x87" "run hello" "run flags" "ls" "run regs" "run bomb" "tasks" \
   "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run plant" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
@@ -1247,7 +1247,7 @@ if [ "$n" = 1 ]; then echo "PASS [hostile] x87 ends well"; else echo "FAIL [host
 n=$(grep -cE "^ +[0-9]+  [a-z]+ +swarm$" build/hostile.serial 2>/dev/null)
 if [ "$n" -ge 254 ] && [ "$n" -le 255 ]; then echo "PASS [hostile] swarm fills the table ($n)"
 else echo "FAIL [hostile] swarm listed $n times, expected 254 or 255"; ok=0; fi
-if sed -n '/^jsh> stop 1/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
+if sed -n '/^jsh> stop 2/,/^jsh> go x87/p' build/hostile.serial | grep -qE "^ +[0-9]+  [a-z]+ +swarm$"
 then echo "FAIL [hostile] swarm copies left after stop"; ok=0
 else echo "PASS [hostile] stop ends every copy of swarm"; fi
 serial_has hostile "bomb: table full at depth 254"
@@ -2186,6 +2186,7 @@ BOOT_WAIT=5 BOOT_DISK=build/procfs.img boot build/arcane.img procfs $(keys "cd l
 serial_has procfs "proc: by /dev/stdout"
 serial_has procfs "proc: ok"
 serial_has procfs "proc: run again by /proc/self/exe"
+serial_has procfs "proc: run again by an open file"
 if grep -q "jinxed panic\|not supported" build/procfs.serial; then echo "FAIL [procfs] a panic, or a missing call"; ok=0; fi
 if [ -d build/procps/root ]; then
   # sleep, the first program, is what the others look at.
@@ -2193,38 +2194,40 @@ if [ -d build/procps/root ]; then
   # shellcheck disable=SC2046
   BOOT_TIMEOUT=240 BOOT_WAIT=3 BOOT_DISK=build/procfs.img boot build/arcane.img procps $(keys "go $b/busybox sleep 1000") pause2 \
     $(keys "run $b/ps aux") pause3 $(keys "run $b/ps -eo pid,ppid,stat,comm,args") pause3 $(keys "run $u/top -b -n 1") pause4 \
-    $(keys "run $u/free -k") pause2 $(keys "run $u/uptime") pause2 $(keys "run $u/pgrep -a busybox") pause2 $(keys "run $u/pmap 1") pause2 \
-    $(keys "run $u/lsof -n -p 1") pause6 $(keys "run /arcane/linux/sbin/sysctl kernel.osrelease") pause2 \
+    $(keys "run $u/free -k") pause2 $(keys "run $u/uptime") pause2 $(keys "run $u/pgrep -a busybox") pause2 $(keys "run $u/pmap 2") pause2 \
+    $(keys "run $u/lsof -n -p 2") pause6 $(keys "run /arcane/linux/sbin/sysctl kernel.osrelease") pause2 \
     $(keys "run $b/busybox ps") pause2 $(keys "run $b/busybox top -b -n 1") pause2 $(keys "run $b/busybox lsof") pause2 \
     $(keys "run $b/busybox netstat -anu") pause2 $(keys "run $b/busybox route -n") pause2 $(keys "run $b/busybox pstree -p") pause2 \
-    $(keys "run $b/busybox df / /proc") pause2 $(keys "run $b/busybox ls -l /proc/1") pause2 \
+    $(keys "run $b/busybox df / /proc") pause2 $(keys "run $b/busybox cp /etc/passwd /tmp/moved" "run $b/busybox mv /tmp/moved /dev/shm/" "run $b/busybox df /dev/shm") pause2 $(keys "run $b/busybox ls -l /dev/shm") pause2 $(keys "run $b/busybox ls -l /proc/2") pause2 \
     $(keys "run $b/busybox dd if=/dev/zero of=/dev/full count=1") pause2
   # A line that REGEX is all of, and what it shows.
   while IFS='~' read -r what line; do
     if grep -qxE -- "$line" build/procps.serial 2>/dev/null; then echo "PASS [procps] $what"
     else echo "FAIL [procps] $what: no line '$line'"; ok=0; fi
   done <<'EOF'
-ps lists what sleeps~arcane +1 +[0-9.]+ +[0-9.]+ +[0-9]{4,} +[0-9]{3,} tty +Ss +[0-9:]+ +0:00 busybox sleep.*
+ps lists what sleeps~arcane +2 +[0-9.]+ +[0-9.]+ +[0-9]{4,} +[0-9]{3,} tty +Ss +[0-9:]+ +0:00 busybox sleep.*
 ps lists itself, running~arcane +[0-9]+ .* Rs\+ +[0-9:]+ +0:00 ps aux
-ps reads whole command lines~ +1 +0 Ss +busybox +busybox sleep 1000
+ps reads whole command lines~ +2 +1 Ss +busybox +busybox sleep 1000
 top counts tasks~Tasks: 2 total, 1 running, 1 sleep.*
 top shares out the CPU~%Cpu\(s\): +[0-9.]+ us, +[0-9.]+ sy, .* +[1-9][0-9.]* id, .*
 top lists itself~ +[0-9]+ arcane +20 +0 +[0-9]+ +[0-9]+ +0 R .* top *
 free counts memory~Mem: +12[0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
 uptime~ [0-9:]+ up [0-9]+ min, .*load average: 0\.[0-9]+, 0\.[0-9]+, 0\.[0-9]+
-pgrep finds by name~1 busybox sleep 1000
+pgrep finds by name~2 busybox sleep 1000
 pmap shows its libraries~0000[0-9a-f]+ +[0-9]+K r-x-- ld-musl-x86_64\.so\.1
-lsof names its program~busybox +1 arcane +txt +REG +0,1 +[0-9]+ +[0-9]+ /bin/busybox
-lsof names what is mapped~busybox +1 arcane +mem +REG +0,1 +[0-9]+ +[0-9]+ /lib/ld-musl-x86_64\.so\.1
-lsof names what is open~busybox +1 arcane +0u +CHR +5,0 .* /dev/tty
+lsof names its program~busybox +2 arcane +txt +REG +0,1 +[0-9]+ +[0-9]+ /bin/busybox
+lsof names what is mapped~busybox +2 arcane +mem +REG +0,1 +[0-9]+ +[0-9]+ /lib/ld-musl-x86_64\.so\.1
+lsof names what is open~busybox +2 arcane +0u +CHR +5,0 .* /dev/tty
 sysctl~kernel\.osrelease = 6\.1\.0-arcane
-busybox ps~ +1 arcane +0:00 busybox sleep 1000
-busybox top~ +1 +0 arcane +S +[0-9]+ +1% +0 +0% busybox sleep 1000
-busybox lsof~1	/bin/busybox	0	/dev/tty
+busybox ps~ +2 arcane +0:00 busybox sleep 1000
+busybox top~ +2 +1 arcane +S +[0-9]+ +1% +0 +0% busybox sleep 1000
+busybox lsof~2	/bin/busybox	0	/dev/tty
 busybox netstat~Proto Recv-Q Send-Q .*
 busybox route~0\.0\.0\.0 +10\.0\.2\.2 +0\.0\.0\.0 +UG .* eth0
 busybox pstree~busybox\(1\)
 busybox df, the disk as it is~jfs +[0-9]{4,5} .* /
+busybox mv moves a file to /dev/shm~-rw.* moved
+busybox df, the room of /dev/shm~shm +[0-9]{5,} .* /dev/shm
 busybox ls follows links~lrwx.* exe -> /bin/busybox
 /dev/full~dd: error writing '/dev/full': No space left on device
 EOF

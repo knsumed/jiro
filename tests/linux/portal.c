@@ -113,6 +113,15 @@ int main(int argc, char **argv) {
     closedir(d);
     CHECK(seen == 1, "only itself in /proc");
     CHECK(stat("/sys/class/net/eth0", &st) == -1 && opendir("/sys/block") && stat("/sys/block/ata0", &st) == -1, "the PC's disks and network");
+    /* Names in /dev/shm: some, not all there are. */
+    int names = 0;
+    for (; names < 64; names++) {
+        snprintf(other, sizeof other, "/dev/shm/%d", names);
+        if ((n = open(other, O_RDWR | O_CREAT, 0600)) < 0) break;
+        close(n);
+    }
+    CHECK(names == 16 && errno == ENOSPC, "its share of /dev/shm");
+    while (names--) snprintf(other, sizeof other, "/dev/shm/%d", names), unlink(other);
     /* The file named on the line. */
     char b[64] = { 0 };
     int f = open(argv[1], O_RDWR);

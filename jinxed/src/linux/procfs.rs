@@ -7,7 +7,8 @@
 use core::fmt::{self, Write};
 
 use super::abi::{self, UID};
-use super::{fds::MAX_FDS, opens, vma::MAX_AREAS, PAGE, USER_LOW};
+use super::{fds::MAX_FDS, opens, vma::{Kind, Vma, MAX_AREAS}, PAGE, USER_LOW};
+use crate::memory::paging::{PageTables, PhysMem};
 use crate::tasks::MAX_TASKS;
 
 #[cfg(test)]
@@ -634,6 +635,42 @@ impl Tally {
         self.private += o.private;
         self.anon += o.anon;
     }
+}
+
+/// How many areas or page tables (2 MiB each) `tally_some` looks at.
+pub const STEP: u32 = 64;
+
+/// Adds to `all` the pages there from `at` to `to` in `areas` (in order),
+/// but only `STEP` page tables at a time, so that others get their turn
+/// whatever a program maps: where to go on, None when all are counted.
+/// `held` tells how many programs hold a page, and if it is the program's own.
+pub fn tally_some(
+    t: &PageTables, mem: &mut impl PhysMem, areas: &[Vma], mut at: u64, to: u64, all: &mut Tally, held: impl Fn(&Vma, u64) -> (u64, bool),
+) -> Option<u64> {
+    let mut left = STEP;
+    for v in &areas[areas.partition_point(|v| v.end <= at)..] {
+        at = at.max(v.start);
+        let end = v.end.min(to);
+        while at < end {
+            if left == 0 {
+                return Some(at);
+            }
+            left -= 1;
+            let Some(first) = t.next_mapped(mem, at, end) else { break };
+            let table_end = (first | (PAGE * 512 - 1)).saturating_add(1).min(end);
+            at = first;
+            while let Some(page) = t.next_mapped(mem, at, table_end) {
+                let (holders, own) = held(v, page);
+                all.page(holders, own && !matches!(v.kind, Kind::File { .. } | Kind::Image));
+                at = page + PAGE;
+            }
+            at = table_end;
+        }
+        if v.end >= to {
+            break;
+        }
+    }
+    None
 }
 
 /// How long `tally` writes (with no number past 99 GB): `smaps` passes the

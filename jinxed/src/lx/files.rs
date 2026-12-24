@@ -12,7 +12,7 @@ use jinxed::linux::view::{shown, View};
 
 use super::mem::{cstr, user};
 use super::opens::{self, Open};
-use super::{procfs as made, Lx, IO_MAX};
+use super::{procfs as made, shm, Lx, IO_MAX};
 use crate::process::{self, Space};
 use crate::{rng, sched};
 
@@ -226,6 +226,13 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32) -> Res
             Fd::Dir { open } => Fd::Dir { open: opens::new(&opens::get(open).path.clone(), flags)? },
             // It holds numbers that are its program's own.
             Fd::Epoll { .. } => return Err(-ENXIO),
+            // As Linux: what has no file behind it is not opened again.
+            Fd::Sock { .. } | Fd::Inet { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Signals { .. } => return Err(-ENXIO),
+            // The end asked for; to read and write, which jinxed's pipes
+            // have no end for, the same one.
+            Fd::Pipe { id, gen, write, .. } => {
+                Fd::Pipe { id, gen, write: if acc == O_RDWR { write } else { acc == O_WRONLY }, nonblock: flags & super::pipe::O_NONBLOCK as u32 != 0 }
+            }
             f => f,
         },
         Target::Made(p) => made::open(lx, &p, flags)?,
@@ -345,6 +352,15 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
                 return Err(-EBADF);
             }
             let from = at.unwrap_or(pos);
+            if made::is_long(path.as_str()) {
+                let mut text = [0u8; jinxed::linux::PAGE as usize];
+                let n = made::read(path.as_str(), from, &mut text[..len.min(jinxed::linux::PAGE) as usize])?;
+                user(lx, root, buf, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&text[..n]);
+                if at.is_none() {
+                    set_pos(lx, fd, from + n as u64);
+                }
+                return Ok(n as i64);
+            }
             let dest = user(lx, root, buf, len, true).ok_or(-EFAULT)?;
             let n = match u32::try_from(from) {
                 _ if is_made(path.as_str()) => made::read(path.as_str(), from, dest)?,
@@ -516,7 +532,13 @@ pub fn statfs(s: &mut Space, lx: &mut Lx, path: Option<u64>, fd: i64, buf: u64) 
     };
     meta(lx, t)?;
     let t = if let Target::Fd(Fd::File { open } | Fd::Dir { open }) = t { kept(opens::get(open).path) } else { t };
+    let memory = || {
+        let (blocks, free) = super::memfd::space();
+        (procfs::place("/dev/shm").1, blocks, free)
+    };
     let (kind, blocks, free) = match t {
+        Target::Made(p) if procfs::place(p.as_str()).0 == procfs::SHM_DEV => memory(),
+        Target::Fd(Fd::Mem { .. }) => memory(),
         Target::Made(p) => (procfs::place(p.as_str()).1, 0, 0),
         Target::Arcane(p) if fs::same_disk(p.as_str(), "/arcane") => {
             let u = crate::disk::files().usage();
@@ -709,7 +731,7 @@ pub fn mkdir(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<i64, i6
 pub fn unlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u64) -> Result<i64, i64> {
     let t = target_link(s, lx, dirfd, ptr)?;
     if let Target::Made(p) = t {
-        return made::unlink(lx, p.as_str());
+        return made::unlink(lx, p.as_str(), flags & AT_REMOVEDIR != 0);
     }
     let p = writable(lx, t)?;
     let folder = match files().info(p.as_str()) {
@@ -734,14 +756,25 @@ fn delete_file(p: &Path) -> Result<(), i64> {
     files().delete(p.as_str()).map_err(errno)
 }
 
+/// The name in /dev/shm that `t` is.
+fn shared(t: &Target) -> Option<&str> {
+    if let Target::Made(p) = t { shm::name_in(p.as_str()) } else { None }
+}
+
 pub fn rename(s: &mut Space, lx: &mut Lx, d1: i64, p1: u64, d2: i64, p2: u64, flags: u32) -> Result<i64, i64> {
     // Two names cannot change places here (RENAME_EXCHANGE).
     if flags & !RENAME_NOREPLACE != 0 {
         return Err(-EINVAL);
     }
     let from = target_link(s, lx, d1, p1)?;
-    let from = writable(lx, from)?;
     let to = target_link(s, lx, d2, p2)?;
+    match (shared(&from), shared(&to)) {
+        (Some(a), Some(b)) => return shm::rename(lx.view, a, b, flags & RENAME_NOREPLACE == 0),
+        (None, None) => {}
+        // Another disk, for mv: it copies.
+        _ => return Err(-EXDEV),
+    }
+    let from = writable(lx, from)?;
     let to = writable(lx, to)?;
     if from == to {
         return Ok(0);
@@ -865,6 +898,10 @@ fn truncate(p: &str, len: u64) -> Result<i64, i64> {
 
 pub fn truncate_path(s: &mut Space, lx: &mut Lx, ptr: u64, len: u64) -> Result<i64, i64> {
     let p = target(s, lx, AT_FDCWD, ptr)?;
+    if let Some(name) = shared(&p) {
+        let (id, gen) = shm::get(lx.view, name).ok_or(-ENOENT)?;
+        return super::memfd::resize(id, gen, len).map(|_| 0);
+    }
     let p = writable(lx, p)?;
     truncate(p.as_str(), len)
 }

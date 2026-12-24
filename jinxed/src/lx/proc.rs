@@ -424,7 +424,10 @@ pub fn program(view: Option<&View>, cwd: &Path, p: &[u8], script: &mut Script) -
     let path = match super::files::linux_path(view, cwd, p, true)? {
         abi::Target::Arcane(p) => p,
         // Named by a file it has open (`fexecve`).
-        abi::Target::Fd(Fd::File { open }) => super::opens::get(open).path,
+        abi::Target::Made(p) if jinxed::linux::procfs::is_fd(p.as_str()) => match super::procfs::fd(p.as_str())? {
+            Fd::File { open } => super::opens::get(open).path,
+            _ => return Err(-EACCES),
+        },
         _ => return Err(-EACCES),
     };
     let ps = path.as_str();

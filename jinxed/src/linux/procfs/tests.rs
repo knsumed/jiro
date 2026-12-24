@@ -220,6 +220,42 @@ fn tallies() {
 }
 
 #[test]
+fn pages_are_counted_a_part_at_a_time() {
+    use crate::linux::vma::Kind as Its;
+    use crate::memory::paging::{tests::setup, WRITABLE};
+    const TABLE: u64 = 512 * PAGE;
+    let (mut mem, mut fa, mut pt) = setup(1000);
+    let area = |start, end, kind| Vma { start, end, prot: 3, kind };
+    let areas = [
+        area(TABLE, 301 * TABLE, Its::Anon),
+        area(1 << 40, (1 << 40) + 2 * PAGE, Its::Shared { mem: 7, gen: 1, base: 1 << 40, ro: false }),
+        area(1 << 46, (1 << 47) - PAGE, Its::Stack),
+    ];
+    // One page in each table, the last one: the slowest to walk.
+    for n in 1..301 {
+        pt.map(&mut mem, &mut fa, (n + 1) * TABLE - PAGE, 0x7000, WRITABLE).unwrap();
+    }
+    pt.map(&mut mem, &mut fa, 1 << 40, 0x8000, WRITABLE).unwrap();
+    let held = |v: &Vma, _| if v.kind.memfd().is_some() { (2, false) } else { (1, true) };
+    let (mut all, mut at, mut parts) = (Tally::default(), Some(0), 0);
+    while let Some(from) = at {
+        let before = all.resident;
+        at = tally_some(&pt, &mut mem, &areas, from, u64::MAX, &mut all, held);
+        assert!(all.resident - before <= STEP as u64 * PAGE && at.is_none_or(|a| a > from), "a part is small, and goes on");
+        parts += 1;
+    }
+    assert_eq!(all, Tally { resident: 301 * PAGE, share: 300 * PAGE + PAGE / 2, shared: PAGE, private: 300 * PAGE, anon: 300 * PAGE });
+    assert_eq!(parts, 5);
+    let mut one = Tally::default();
+    assert_eq!(tally_some(&pt, &mut mem, &areas, 1 << 40, (1 << 40) + PAGE, &mut one, held), None);
+    assert_eq!(one.resident, PAGE, "only what was asked for");
+    // Areas that hold nothing count too.
+    let empty: Vec<Vma> = (0..2048).map(|n| area((1 << 41) + n * 2 * PAGE, (1 << 41) + (n * 2 + 1) * PAGE, Its::Anon)).collect();
+    assert_eq!(tally_some(&pt, &mut mem, &empty, 0, u64::MAX, &mut one, held), Some(empty[STEP as usize].start));
+    assert_eq!(tally_some(&pt, &mut mem, &[], 0, u64::MAX, &mut one, held), None);
+}
+
+#[test]
 fn limits_line_up() {
     let s = text(|w| limits(w, |r| if r == 7 { (1024, 4096) } else { (u64::MAX, u64::MAX) }));
     assert_eq!(s.lines().count(), 17);

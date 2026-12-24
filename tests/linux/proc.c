@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
@@ -105,6 +106,8 @@ static void about_me(char **argv) {
     char p[256], to[256] = { 0 };
     struct stat a, b;
     CHECK(atoi(slurp("/proc/self/stat", 1)) == getpid(), "stat, a byte at a time");
+    CHECK(getppid() == 1 && kill(getppid(), SIGTERM) == -1 && strstr(slurp("/proc/1/stat", 99), "1 (jsh) ") == all, "jsh is process 1");
+    slurp("/proc/self/stat", 1);
     CHECK(field(all, 4) == getppid() && field(all, 20) == 1, "its parent and threads");
     CHECK(strstr(slurp("/proc/self/status", 3), "\nState:\tR (running)\n"), "status");
     CHECK(!strcmp(slurp("/proc/self/comm", 100), "proc\n"), "comm");
@@ -159,12 +162,19 @@ static void files(void) {
     CHECK(fails(open(p, O_RDONLY), ENOENT) && listed("/proc/self/fd", 64) == n - 1, "one less");
     unlink("/arcane/home/proc-test.txt");
     int e[2];
-    CHECK(pipe(e) == 0 && write(e[1], "through", 7) == 7, "a pipe");
+    CHECK(pipe(e) == 0 && write(e[1], "thro", 4) == 4, "a pipe");
     snprintf(p, sizeof p, "/dev/fd/%d", e[0]);
+    again = open(p, O_WRONLY | O_NONBLOCK);
+    CHECK(write(again, "ugh", 3) == 3 && fcntl(again, F_GETFL) == (O_WRONLY | O_NONBLOCK) && close(again) == 0, "its other end");
     memset(to, 0, 256);
     close(e[1]);
     CHECK(readlink(p, to, 255) > 0 && !strncmp(to, "pipe:[", 6) && !strcmp(slurp(p, 7), "through"), "a pipe by its name");
     close(e[0]);
+    int no[] = { eventfd(0, 0), socket(AF_UNIX, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0) };
+    for (int i = 0; i < 3; i++) {
+        snprintf(p, sizeof p, "/proc/self/fd/%d", no[i]);
+        CHECK(no[i] >= 0 && fails(open(p, O_RDWR), ENXIO) && close(no[i]) == 0, "no second one of these");
+    }
 }
 
 static void devices(void) {
@@ -216,6 +226,9 @@ static void children(void) {
     snprintf(p, sizeof p, "/proc/%d/stat", pid);
     CHECK(field(slurp(p, 99), 4) == getpid() && strstr(all, "(renamed) "), "a child, and its name");
     int fd = open(p, O_RDONLY);
+    snprintf(b, sizeof b, "/proc/%d/comm", pid);
+    int its = open(b, O_WRONLY);
+    CHECK(fails(write(its, "other", 5), EINVAL) && close(its) == 0 && !strcmp(slurp(b, 99), "renamed\n"), "another program's name");
     close(e[0]);
     close(e[1]);
     while (!strstr(slurp(p, 99), ") Z ")) usleep(20000);
@@ -271,6 +284,62 @@ static void shared(void) {
     wait(0);
 }
 
+static int text(int fd, const char *want) {
+    char b[64] = { 0 };
+    return fd >= 0 && pread(fd, b, 63, 0) == (int)strlen(want) && !strcmp(b, want);
+}
+
+/* /dev/shm as a folder: its room, its names changed, its files cut. */
+static void shared_names(void) {
+    struct statfs f, g;
+    int fd = open("/dev/shm/a.tmp", O_RDWR | O_CREAT, 0600), k;
+    CHECK(write(fd, "new", 3) == 3 && statfs("/dev/shm", &f) == 0 && fstatfs(fd, &g) == 0, "statfs");
+    CHECK(f.f_type == 0x01021994 && f.f_bavail * f.f_bsize > 16 << 20 && f.f_blocks > f.f_bavail && g.f_type == f.f_type && g.f_blocks == f.f_blocks, "room in /dev/shm");
+    k = open("/dev/shm/a", O_RDWR | O_CREAT, 0600);
+    CHECK(write(k, "old one", 7) == 7, "two files");
+    CHECK(syscall(SYS_renameat2, AT_FDCWD, "/dev/shm/a.tmp", AT_FDCWD, "/dev/shm/a", 1) == -1 && errno == EEXIST, "not over another");
+    CHECK(rename("/dev/shm/a.tmp", "/dev/shm/a") == 0 && fails(open("/dev/shm/a.tmp", O_RDONLY), ENOENT) && text(k, "old one"), "over another");
+    close(k);
+    CHECK(text(k = open("/dev/shm/a", O_RDWR), "new") && close(k) == 0 && fails(rename("/dev/shm/none", "/dev/shm/a"), ENOENT), "the new one");
+    CHECK(fails(rename("/dev/shm/a", "/tmp/a"), EXDEV) && fails(rename("/tmp", "/dev/shm/b"), EXDEV), "between disks");
+    CHECK(fails(rmdir("/dev/shm/a"), ENOTDIR) && fails(rmdir("/dev/shm/b"), ENOENT), "not a folder");
+    CHECK(truncate("/dev/shm/a", 1) == 0 && text(fd, "n") && truncate("/dev/shm/a", 3) == 0 && pread(fd, all, 9, 0) == 3 && !memcmp(all, "n\0\0", 3), "cut, then longer");
+    /* 20 MiB take jinxed several goes. */
+    long big = 20 << 20, sum = 0;
+    CHECK(ftruncate(fd, big) == 0, "bigger");
+    char *m = mmap(0, big, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    memset(m, 7, big);
+    CHECK(ftruncate(fd, 0) == 0 && close(open("/dev/shm/a", O_RDWR | O_TRUNC)) == 0 && ftruncate(fd, big) == 0, "emptied, then bigger");
+    for (long i = 0; i < big; i++) sum += m[i];
+    CHECK(sum == 0 && munmap(m, big) == 0 && unlink("/dev/shm/a") == 0 && close(fd) == 0, "only zeros");
+}
+
+/* smaps_rollup while the program maps much: right, and others get their
+ * turn meanwhile. */
+static void counted(void) {
+    enum { N = 1200 };
+    long big = 64 << 20, rss, pss;
+    int fd = memfd_create("counted", 0), e[2];
+    CHECK(ftruncate(fd, N * 4096) == 0 && pipe(e) == 0, "memfd_create");
+    char *m = mmap(0, big, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char *s = mmap(0, N * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    memset(m, 1, big);
+    memset(s, 1, N * 4096);
+    for (int i = 0; i < N; i += 2) CHECK(mprotect(s + i * 4096, 4096, PROT_READ) == 0, "pieces");
+    int pid = fork();
+    if (pid == 0) { close(e[1]); read(e[0], all, 1); _exit(0); }
+    CHECK(sscanf(strstr(slurp("/proc/self/smaps_rollup", 4096), "Rss:"), "Rss: %ld kB Pss: %ld kB", &rss, &pss) == 2, "rollup");
+    /* Shared with the child: half of each. */
+    CHECK(rss > (64 << 10) + N * 4 && rss < (64 << 10) + N * 4 + 4096 && pss > rss / 2 - 1024 && pss < rss / 2 + 1024, "what it holds");
+    CHECK(strstr(slurp("/proc/self/smaps", 4096), "Rss:               65536 kB"), "smaps");
+    close(e[0]);
+    close(e[1]);
+    waitpid(pid, 0, 0);
+    munmap(m, big);
+    munmap(s, N * 4096);
+    close(fd);
+}
+
 static void sockets(void) {
     char want[64];
     struct stat s;
@@ -288,7 +357,16 @@ static void sockets(void) {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "again")) return printf("proc: run again by /proc/self/exe\n"), 0;
+    if (argc > 1 && !strcmp(argv[1], "again")) {
+        printf("proc: run again by /proc/self/exe\n");
+        fflush(stdout);
+        /* What fexecve does where there is no execveat. */
+        char p[64];
+        snprintf(p, sizeof p, "/proc/self/fd/%d", open("/proc/self/exe", O_RDONLY));
+        execl(p, "proc", "by-fd", (char *)0);
+        CHECK(0, "exec /proc/self/fd/N");
+    }
+    if (argc > 1 && !strcmp(argv[1], "by-fd")) return printf("proc: run again by an open file\n"), 0;
     CHECK(argc > 1, "an argument");
     about_me(argv);
     files();
@@ -297,6 +375,8 @@ int main(int argc, char **argv) {
     children();
     times_told();
     shared();
+    shared_names();
+    counted();
     sockets();
     pthread_t t;
     CHECK(pthread_create(&t, 0, thread, 0) == 0 && pthread_join(t, 0) == 0, "a thread");

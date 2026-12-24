@@ -325,12 +325,12 @@ impl PageTables {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::{MemRegion, USABLE};
     use super::*;
     use std::collections::HashMap;
 
-    struct FakeMem(HashMap<u64, Box<[u64; 512]>>);
+    pub struct FakeMem(HashMap<u64, Box<[u64; 512]>>);
 
     impl PhysMem for FakeMem {
         fn table(&mut self, frame: u64) -> &mut [u64; 512] {
@@ -339,7 +339,7 @@ mod tests {
         }
     }
 
-    fn setup(frames: u64) -> (FakeMem, FrameAllocator, PageTables) {
+    pub fn setup(frames: u64) -> (FakeMem, FrameAllocator, PageTables) {
         let mut mem = FakeMem(HashMap::new());
         let regions = [MemRegion { base: 0x100000, len: frames * PAGE, kind: USABLE, attrs: 0 }];
         let mut fa = FrameAllocator::new(&regions, 0, u64::MAX);

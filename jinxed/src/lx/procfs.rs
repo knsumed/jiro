@@ -100,13 +100,13 @@ fn sees(view: Option<&View>, slot: usize, t: Row) -> bool {
     view.is_none() || linux(of).is_some_and(|l| same(l.view, view))
 }
 
-/// The process number of a task (0: jsh has none).
+/// The process number of a task.
 fn id(t: Row) -> u32 {
-    if t.id == 0 { sched::init_id() } else { t.id }
+    if t.id == 0 { tasks::INIT } else { t.id }
 }
 
 fn task(view: Option<&View>, pid: u32) -> Option<(usize, Row)> {
-    sched::tasks().find(|(slot, t)| pid != 0 && id(t) == pid && sees(view, *slot, t))
+    sched::tasks().find(|(slot, t)| id(t) == pid && sees(view, *slot, t))
 }
 
 /// The slot of the main thread of the process the task in `slot` is of.
@@ -189,7 +189,7 @@ pub fn fd(path: &str) -> Result<Fd, i64> {
 /// Opens `path` (not a device, nor a link to an open file).
 pub fn open(lx: &Lx, path: &Path, flags: u32) -> Result<Fd, i64> {
     let p = path.as_str();
-    if let Some(Node { what: What::Shm, name, .. }) = procfs::find(p) {
+    if let Some(name) = shm::name_in(p) {
         return shm::open(lx, name, flags);
     }
     let f = found(lx.view, p)?;
@@ -208,10 +208,12 @@ pub fn open(lx: &Lx, path: &Path, flags: u32) -> Result<Fd, i64> {
     }
 }
 
-pub fn unlink(lx: &Lx, path: &str) -> Result<i64, i64> {
-    match procfs::find(path) {
-        Some(Node { what: What::Shm, name, .. }) => shm::unlink(lx.view, name),
-        _ => found(lx.view, path).and(Err(-EACCES)),
+/// `unlink`, or `rmdir` if `folder`.
+pub fn unlink(lx: &Lx, path: &str, folder: bool) -> Result<i64, i64> {
+    match shm::name_in(path) {
+        Some(name) if folder => Err(if shm::get(lx.view, name).is_some() { -ENOTDIR } else { -ENOENT }),
+        Some(name) => shm::unlink(lx.view, name),
+        None => found(lx.view, path).and(Err(-EACCES)),
     }
 }
 
@@ -249,7 +251,7 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
             let of = f.task.map(|(slot, t)| main_of(slot, t));
             let here = |slot: usize, t: Row| match of {
                 Some(main) => main_of(slot, t) == main,
-                None => !t.thread && id(t) != 0 && sees(view, slot, t),
+                None => !t.thread && sees(view, slot, t),
             };
             let mut last = from;
             // By number: the table is not in that order.
@@ -358,8 +360,10 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
 /// Writes `data` in the file at `path` (`open` let it).
 pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     let f = found(viewer(), path).map_err(|_| -ESRCH)?;
-    let (slot, _) = f.task.ok_or(-EINVAL)?;
+    let (slot, t) = f.task.ok_or(-EINVAL)?;
     match f.node.what {
+        // As Linux: a program names its own threads only.
+        What::File(File::Comm) if super::current().is_none_or(|(_, lx)| linux(main_of(slot, t)).is_none_or(|l| at(l) != at(lx))) => return Err(-EINVAL),
         What::File(File::Comm) => rename(slot, data.strip_suffix(b"\n").unwrap_or(data)),
         What::File(File::OomScoreAdj) => {
             let to = score(data).ok_or(-EINVAL)?;
@@ -376,16 +380,19 @@ pub fn write(path: &str, data: &[u8]) -> Result<(), i64> {
     Ok(())
 }
 
+/// Does this file take looking at much memory? Then it is read a page at a
+/// time, as in Linux, and others may run before `read` comes back: `out`
+/// must be jinxed's own.
+pub fn is_long(path: &str) -> bool {
+    matches!(procfs::find(path), Some(Node { what: What::File(File::Maps | File::Smaps | File::SmapsRollup), .. }))
+}
+
 /// The text of the file at `path` from byte `from` on, in `out`.
 pub fn read(path: &str, from: u64, out: &mut [u8]) -> Result<usize, i64> {
     let view = viewer();
     // It was there when opened: the process ended since.
     let f = found(view, path).map_err(|_| -ESRCH)?;
-    // As Linux: a page at a time of those that take looking at memory, so
-    // that nobody waits long for jinxed.
-    let long = matches!(f.node.what, What::File(File::Maps | File::Smaps | File::SmapsRollup));
-    let most = if long { out.len().min(PAGE as usize) } else { out.len() };
-    let mut w = Window::new(from, &mut out[..most]);
+    let mut w = Window::new(from, out);
     match f.node.what {
         What::Text(t) => w.raw(t.as_bytes()),
         What::Number(n) => {
@@ -428,7 +435,7 @@ fn of_task(w: &mut Window, view: Option<&View>, what: File, slot: usize, t: Row,
             }
         }
         File::Limits => limits(w, misc::limit),
-        File::Maps | File::Smaps | File::SmapsRollup => maps(w, view, what, slot, its),
+        File::Maps | File::Smaps | File::SmapsRollup => maps(w, view, what, t.id),
         File::MountInfo => mounts(w, view, true),
         File::Mounts => mounts(w, view, false),
         File::NetArp | File::NetDev | File::NetRoute | File::NetTcp | File::NetUdp | File::NetUnix => network(w, view, what),
@@ -499,12 +506,9 @@ fn memory_told(slot: usize, its: Option<&Lx>) -> Memory {
     let mut m = Memory::default();
     let Some(s) = sched::space_of(slot) else { return m };
     let Some(l) = its else {
-        // A .jx program: its pages are all its own.
-        for (start, end) in s.areas() {
-            m.size += end - start;
-            m.resident += tally_of(s.root, start, end, 1, true).resident;
-        }
-        m.data = m.size;
+        // A .jx program: its pages are all its own, and all there.
+        m.size = s.areas().iter().map(|(start, end)| end - start).sum();
+        (m.resident, m.data) = (m.size, m.size);
         return m;
     };
     m.resident = l.pages * PAGE;
@@ -563,66 +567,81 @@ fn cmdline(w: &mut Window, slot: usize, its: Option<&Lx>) {
     }
 }
 
-/// The pages of `[start, end)` that are there, for an area `holders`
-/// programs have.
-fn tally_of(root: u64, start: u64, end: u64, holders: u64, anon: bool) -> Tally {
-    let (t, mut all, mut at) = (PageTables::from_root(root), Tally::default(), start);
-    while let Some(page) = t.next_mapped(&mut Identity, at, end) {
-        // A memfd's page is no program's own: who maps it counts.
-        let own = t.entry_flags(&mut Identity, page)[3] & BORROWED == 0;
-        let held = if own { t.translate(&mut Identity, page).map_or(1, |f| process::frames().holders(f)) } else { holders };
-        all.page(held, anon && own);
-        at = page + PAGE;
+/// How many programs have each memfd in their memory.
+fn holders() -> [u16; memfd::MAX] {
+    let mut all = [0; memfd::MAX];
+    for l in super::all() {
+        let mut seen = [false; memfd::MAX];
+        for (id, _) in l.vmas.all().iter().filter_map(|v| v.kind.memfd()) {
+            if !core::mem::replace(&mut seen[id as usize], true) {
+                all[id as usize] += 1;
+            }
+        }
     }
     all
 }
 
-fn tally_area(root: u64, v: &Vma) -> Tally {
-    let holders = match v.kind.memfd() {
-        Some(m) => super::all().filter(|l| l.vmas.all().iter().any(|a| a.kind.memfd() == Some(m))).count(),
-        None => 1,
-    };
-    tally_of(root, v.start, v.end, holders as u64, !matches!(v.kind, Area::File { .. } | Area::Image))
+/// The page tables and the areas of task `id`, if it is a live Linux one.
+fn memory_at(id: u32) -> Option<(PageTables, &'static Lx)> {
+    let slot = sched::slot_of(id)?;
+    Some((PageTables::from_root(sched::space_of(slot)?.root), linux(slot)?))
 }
 
-fn maps(w: &mut Window, view: Option<&View>, what: File, slot: usize, its: Option<&Lx>) {
-    let Some(s) = sched::space_of(slot) else { return };
-    let areas = its.map_or(&[][..], |l| l.vmas.all());
+/// The pages task `id` has from `at` to `to`. Others run meanwhile: the
+/// task may end, or change its areas.
+fn counted(id: u32, at: u64, to: u64, holders: &[u16; memfd::MAX]) -> Tally {
+    let (mut all, mut next) = (Tally::default(), Some(at));
+    while let (Some(at), Some((t, l))) = (next, memory_at(id)) {
+        next = tally_some(&t, &mut Identity, l.vmas.all(), at, to, &mut all, |v, page| {
+            // A memfd's page is no program's own: who maps it counts.
+            let own = t.entry_flags(&mut Identity, page)[3] & BORROWED == 0;
+            let held = if own { t.translate(&mut Identity, page).map_or(1, |f| process::frames().holders(f)) } else { v.kind.memfd().map_or(1, |m| holders[m.0 as usize] as u64) };
+            (held, own)
+        });
+        if next.is_some() {
+            sched::yield_now();
+        }
+    }
+    all
+}
+
+fn maps(w: &mut Window, view: Option<&View>, what: File, id: u32) {
+    let Some((_, l)) = memory_at(id) else { return };
     if what == File::SmapsRollup {
-        let (Some(first), Some(last)) = (areas.first(), areas.last()) else { return };
-        rollup(w, first.start, last.end);
+        let (Some(first), Some(last)) = (l.vmas.all().first(), l.vmas.all().last()) else { return };
+        let (start, end) = (first.start, last.end);
+        rollup(w, start, end);
         if !w.passes(TALLY_LEN) {
-            let mut all = Tally::default();
-            for v in areas {
-                all.add(&tally_area(s.root, v));
-            }
-            tally(w, &all);
+            tally(w, &counted(id, start, end, &holders()));
         }
         return;
     }
-    for v in areas {
-        if w.full() {
-            return;
-        }
-        area_of(w, view, its, v);
+    let holders = if what == File::Smaps { holders() } else { [0; memfd::MAX] };
+    let mut at = 0;
+    // Looked for again each time: `counted` lets others run.
+    while let Some((_, l)) = memory_at(id).filter(|_| !w.full()) {
+        let areas = l.vmas.all();
+        let Some(v) = areas.get(areas.partition_point(|v| v.start < at)).copied() else { return };
+        at = v.end;
+        area_of(w, view, l, &v);
         if what == File::Smaps {
             let _ = writeln!(w, "{:<16}{:>8} kB", "Size:", (v.end - v.start) / 1024);
             if !w.passes(TALLY_LEN) {
-                tally(w, &tally_area(s.root, v));
+                tally(w, &counted(id, v.start, v.end, &holders));
             }
         }
     }
 }
 
 /// The line of `maps` for `v`.
-fn area_of(w: &mut Window, view: Option<&View>, its: Option<&Lx>, v: &Vma) {
+fn area_of(w: &mut Window, view: Option<&View>, l: &Lx, v: &Vma) {
     let mut a = procfs::Area { start: v.start, end: v.end, prot: v.prot, shared: matches!(v.kind, Area::Shared { .. }), ..Default::default() };
     let mut from: Option<Path> = None;
     match v.kind {
         Area::Image => {
             // The load it is of: the last one that starts before it.
-            let loads = its.iter().flat_map(|l| l.loads.iter().enumerate()).filter(|(_, l)| l.0 != 0 && l.0 <= v.start);
-            if let (Some(l), Some((i, load))) = (its, loads.max_by_key(|(_, l)| l.0)) {
+            let loads = l.loads.iter().enumerate().filter(|(_, l)| l.0 != 0 && l.0 <= v.start);
+            if let Some((i, load)) = loads.max_by_key(|(_, l)| l.0) {
                 from = Some(if i < MAX_LOADS { l.exe } else { l.loader });
                 a.offset = load.1 + (v.start - load.0);
             }
