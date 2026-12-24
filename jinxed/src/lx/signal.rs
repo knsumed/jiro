@@ -59,6 +59,11 @@ pub fn started(slot: usize, parent: usize, thread: bool) {
     threads()[slot] = Thread { mask: p.mask, alt: if thread { AltStack::OFF } else { p.alt }, ..FRESH };
 }
 
+/// The signals waiting for the task in `slot`, and those it blocks.
+pub fn of(slot: usize) -> (u64, u64) {
+    (threads()[slot].pending.set(), threads()[slot].mask)
+}
+
 /// The task in `slot` ended: the next one there starts afresh.
 pub fn ended(slot: usize) {
     threads()[slot] = FRESH;

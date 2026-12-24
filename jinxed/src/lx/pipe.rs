@@ -19,7 +19,7 @@ use crate::{process, sched};
 /// Pipes in all (Wine keeps two for each thread of each program).
 const MAX: usize = 256;
 const SIZE: usize = 4096;
-const O_NONBLOCK: u64 = 0o4000;
+pub const O_NONBLOCK: u64 = 0o4000;
 /// Free frames jinxed keeps for itself.
 const RESERVE: u64 = 1024;
 

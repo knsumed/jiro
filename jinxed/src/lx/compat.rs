@@ -25,6 +25,7 @@ extern "C" fn jinxed_linux_syscall32(r: &mut Regs) {
     if !lx.compat {
         sched::crashed("int 0x80 from a 64-bit program", r.rip, 0);
     }
+    let _jinxed = crate::cputime::enter();
     super::first_call(lx);
     // The stack segment goes back to the usual one: a program could have
     // loaded its thread data segment there, and a call that empties or

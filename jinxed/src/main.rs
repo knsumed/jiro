@@ -5,6 +5,7 @@
 
 mod arch;
 mod console;
+mod cputime;
 mod cursor;
 mod disk;
 mod block;

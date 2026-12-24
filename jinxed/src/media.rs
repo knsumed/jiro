@@ -184,6 +184,16 @@ fn refresh() {
     }
 }
 
+/// Calls `f` with the name in `/arcane/usb` of each stick mounted now, and
+/// its file system (it does not look for new ones).
+pub fn mounted(mut f: impl FnMut(&str, &'static str)) {
+    for p in places() {
+        if let Place::Mounted(v, n) = p {
+            f(Name::new(*n).as_str(), if matches!(v, Volume::Exfat(_)) { "exfat" } else { "vfat" });
+        }
+    }
+}
+
 /// Forgets what was on `disk`: arcane is being put on it.
 pub fn forget(disk: &UsbDisk) {
     for place in places().iter_mut() {

@@ -1,0 +1,19 @@
+# procps: ps, top, free, uptime (procps-ng), lsof and busybox, unmodified
+# programs that read /proc, from Alpine Linux (tools/linux-root.py), for
+# the test of jinxed's /proc and /sys (tools/test-boot.sh procfs).
+root procps-ng
+root lsof
+root busybox
+data ncurses-terminfo-base
+# packages (written by tools/linux-root.py --latest)
+branch v3.25
+pkg main busybox 1.38.0-r13 c052b732278c0ddae64ae49c1e1c0c0243a2657402a3dbd2028d6e75f24b1c8b
+pkg main libintl 1.0-r0 815a91dcb0ddedd4825485da4d155fb9f3b627ad7ce4cc22b1e7c70d0d769e8c
+pkg main libncursesw 6.6_p20261114-r0 8b587a65d09ecbd5d83ad02bec88eaacf7c7420539bf4a8597b42c541216dceb
+pkg main libproc2 4.0.7-r2 fc89cc8e315b5ca586c077d959582cde8f0c8724a4201f2b205e153f76fb5fd4
+pkg main lsof 4.99.7-r0 77c0a78bdd8d1a5e09d77a27ad7e6cf541635e3007c86c8edaaff814178ca7dc
+pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664
+pkg main ncurses-terminfo-base 6.6_p20261114-r0 6649525d0ab6e6e0654b7a91b06295e72b97e79cd9b875280680f6fc6a687f4b
+pkg main procps-ng 4.0.7-r2 0f1474d82209ce0ce2aa2815b18e4a0393c78fee9a9e230630d91d375ed7e98a
+pkg main skalibs-libs 2.16.0.0-r0 b4b6f7995ace8e7601651a35a3619255122e4809cfc52d6eef89630b28b6491c
+pkg main utmps-libs 0.1.3.4-r1 84a4cf01527cc6101ab9a20fb22f4667d7b0f25e00d93b139a5713cf04cac94d

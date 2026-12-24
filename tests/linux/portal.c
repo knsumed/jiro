@@ -2,6 +2,7 @@
 /* An application kept apart, as `flat` runs it: what it sees, what it must
  * not, and the portal on its message bus (settings, and a file the user
  * chooses). It speaks D-Bus by hand. MIT. */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
@@ -102,6 +103,25 @@ int main(int argc, char **argv) {
     CHECK(kill(getppid(), SIGTERM) == -1 && errno == EPERM, "stop flat");
     kill(-1, SIGTERM);
     CHECK(kill(getppid(), 0) == -1 && errno == EPERM, "flat goes on");
+    /* It sees no other process, by name or listed. */
+    char other[32];
+    snprintf(other, sizeof other, "/proc/%d", getppid());
+    CHECK(stat(other, &st) == -1 && errno == ENOENT && stat("/proc/1/stat", &st) == -1 && stat("/proc/self/stat", &st) == 0, "others in /proc");
+    DIR *d = opendir("/proc");
+    int seen = 0;
+    for (struct dirent *e; (e = readdir(d)); ) if (atoi(e->d_name)) seen += atoi(e->d_name) == getpid() ? 1 : 100;
+    closedir(d);
+    CHECK(seen == 1, "only itself in /proc");
+    CHECK(stat("/sys/class/net/eth0", &st) == -1 && opendir("/sys/block") && stat("/sys/block/ata0", &st) == -1, "the PC's disks and network");
+    /* Names in /dev/shm: some, not all there are. */
+    int names = 0;
+    for (; names < 64; names++) {
+        snprintf(other, sizeof other, "/dev/shm/%d", names);
+        if ((n = open(other, O_RDWR | O_CREAT, 0600)) < 0) break;
+        close(n);
+    }
+    CHECK(names == 16 && errno == ENOSPC, "its share of /dev/shm");
+    while (names--) snprintf(other, sizeof other, "/dev/shm/%d", names), unlink(other);
     /* The file named on the line. */
     char b[64] = { 0 };
     int f = open(argv[1], O_RDWR);

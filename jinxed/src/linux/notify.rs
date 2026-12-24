@@ -13,10 +13,12 @@ use crate::fs::Path;
 /// Lists (`inotify_init`) at once.
 pub const LISTS: usize = 16;
 /// Watches at once, all lists together.
-const WATCHES: usize = 512;
+pub const WATCHES: usize = 512;
 const QUEUE: usize = 4096;
 /// An event without a name.
 const HEAD: usize = 16;
+/// The most events a list holds.
+pub const EVENTS: usize = QUEUE / HEAD;
 
 const MODIFY: u32 = 0x2;
 const CLOSE_WRITE: u32 = 0x8;

@@ -46,6 +46,11 @@ pub fn get(i: u16) -> &'static mut Open {
     table().expect("a file open without a table").get(i)
 }
 
+/// How many files and folders are open.
+pub fn count() -> usize {
+    table().map_or(0, |t| t.used().count())
+}
+
 /// Does a program have the file at `path` open or mapped (as far as the
 /// last `collect` knows)?
 fn held(path: &Path) -> bool {

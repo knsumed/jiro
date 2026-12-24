@@ -80,6 +80,11 @@ fn get(id: u8, gen: u16) -> Option<&'static mut Mem> {
     mems().get_mut(id as usize).filter(|m| m.dir != 0 && m.gen == gen)
 }
 
+/// Pages all memfds hold.
+pub fn pages() -> u64 {
+    *total()
+}
+
 /// The current generation of memfd `id`, if it is in use.
 pub fn gen_of(id: u8) -> Option<u16> {
     mems().get(id as usize).filter(|m| m.dir != 0).map(|m| m.gen)
@@ -187,18 +192,48 @@ pub fn frame(id: u8, gen: u16, n: u64, take: bool) -> Option<u64> {
     Some(f)
 }
 
+/// The most bytes all may hold and how many of them are free, in pages,
+/// for `statfs`.
+pub fn space() -> (u64, u64) {
+    let free = (TOTAL_MAX - *total()).min(process::frames().free_count().saturating_sub(RESERVE));
+    (*total() + free, free)
+}
+
 /// Changes the memfd's size (`ftruncate`, `fallocate`, a write past its
-/// end), as its seals allow.
+/// end), as its seals allow. What shrinking cuts off stays (a program may
+/// map it), so it is cleared: zeros are there if it grows again. That is
+/// done `CLEAR` bytes at a time, and others run in between.
 pub fn resize(id: u8, gen: u16, to: u64) -> Result<(), i64> {
-    let m = get(id, gen).ok_or(-EINVAL)?;
+    const CLEAR: u64 = 4 << 20;
     if to > SIZE_MAX {
         return Err(-jinxed::linux::abi::EFBIG);
     }
-    if (to < m.size && m.seals & SEAL_SHRINK != 0) || (to > m.size && m.seals & SEAL_GROW != 0) {
-        return Err(-EPERM);
+    let mut from = size(id, gen).ok_or(-EINVAL)?;
+    loop {
+        // Again each time: it may be gone, or sealed.
+        let m = get(id, gen).ok_or(-EINVAL)?;
+        if (to < m.size && m.seals & SEAL_SHRINK != 0) || (to > m.size && m.seals & SEAL_GROW != 0) {
+            return Err(-EPERM);
+        }
+        let next = from.saturating_sub(CLEAR).max(to);
+        m.size = next;
+        if next >= from {
+            return Ok(());
+        }
+        // To the end of the last page, where a mapping may have written.
+        for page in next / PAGE..from.div_ceil(PAGE) {
+            if let Some(f) = frame(id, gen, page, false) {
+                let off = next.saturating_sub(page * PAGE) as usize;
+                // SAFETY: the memfd's own frame, inside it.
+                unsafe { process::frame_ptr(f).add(off).write_bytes(0, PAGE as usize - off) };
+            }
+        }
+        if next == to {
+            return Ok(());
+        }
+        from = next;
+        crate::sched::yield_now();
     }
-    m.size = to;
-    Ok(())
 }
 
 /// `F_ADD_SEALS`; `writable_maps` tells whether some program maps it

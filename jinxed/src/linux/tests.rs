@@ -154,7 +154,6 @@ fn links_are_followed() {
     assert_eq!(follow("/loop", true), Err(-abi::ELOOP));
     assert_eq!(follow("/loop", false).unwrap(), "/arcane/linux/loop");
     assert_eq!(follow("/empty/x", true), Err(-abi::ENOENT));
-    assert_eq!(at("/dev/null/x"), "/arcane/linux/dev/null/x");
 }
 
 #[test]

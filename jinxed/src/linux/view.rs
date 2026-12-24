@@ -158,6 +158,9 @@ impl View {
 
     /// What the program calls arcane path `p`.
     pub fn shown(&self, p: &str) -> Path {
+        if super::procfs::is_made(p) {
+            return Path::from_str(p).unwrap_or(Path::root());
+        }
         match self.mount(p) {
             Some((m, rest)) => joined(m.at.as_str(), rest),
             None => joined("", within(p, self.root.as_str()).unwrap_or("")),
@@ -169,6 +172,14 @@ impl View {
     /// looked for there.
     pub fn outside(&self, p: &str) -> usize {
         self.mount(p).map_or(self.root.as_str().len(), |(m, _)| m.to.as_str().len())
+    }
+
+    /// Calls `f` with each place something is shown at, and whether the
+    /// program may change it.
+    pub fn each_place(&self, mut f: impl FnMut(&str, bool)) {
+        for m in self.all() {
+            f(m.at.as_str(), m.right != Right::See);
+        }
     }
 
     /// May the program change arcane path `p`, or what is in it?

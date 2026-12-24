@@ -57,6 +57,11 @@ impl Cache {
         self.e.iter_mut().for_each(|e| e.state = FREE);
     }
 
+    /// The IPv4 addresses it knows.
+    pub fn known(&self) -> impl Iterator<Item = (Ip, Mac)> + '_ {
+        self.e.iter().filter(|e| e.state == KNOWN).filter_map(|e| Some((e.ip.as_v4()?, e.mac)))
+    }
+
     fn entry(&mut self, ip: Addr) -> Option<&mut Entry> {
         self.e.iter_mut().find(|e| e.state != FREE && e.ip == ip)
     }
@@ -160,6 +165,11 @@ impl Cache {
 }
 
 impl Stack {
+    /// The machines of our subnet it knows.
+    pub fn neighbours(&self) -> impl Iterator<Item = (Ip, Mac)> + '_ {
+        self.arp.known()
+    }
+
     pub(super) fn arp_in(&mut self, p: &[u8], now: u64) {
         let Some(a) = wire::arp(p) else { return };
         // Nobody else is at our address, and no card has a zero address.

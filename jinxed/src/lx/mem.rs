@@ -230,6 +230,7 @@ fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
 /// for the first time (now mapped), false if it must end.
 pub fn page_fault(addr: u64, error: u64) -> bool {
     let Some((s, lx)) = super::current() else { return false };
+    let _jinxed = crate::cputime::enter();
     let write = error & 2 != 0;
     let Some(v) = lx.vmas.find(addr) else { return false };
     if !jinxed::linux::elf::may_touch(v.prot, write) {
@@ -449,6 +450,9 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             }
             Some(Fd::File { open }) => {
                 let super::opens::Open { path, flags, .. } = super::opens::get(*open);
+                if jinxed::linux::procfs::is_made(path.as_str()) {
+                    return Err(-ENODEV);
+                }
                 if fl & MAP_SHARED != 0 && prot & PROT_WRITE != 0 {
                     return Err(-ENODEV);
                 }

@@ -344,6 +344,11 @@ impl FrameAllocator {
         self.shares.get((frame / PAGE) as usize).is_some_and(|n| *n > 0)
     }
 
+    /// How many programs hold `frame`.
+    pub fn holders(&self, frame: u64) -> u64 {
+        1 + self.shares.get((frame / PAGE) as usize).map_or(0, |n| *n as u64)
+    }
+
     /// Gives a frame back; it is handed out again before any new one. A
     /// shared one stays with those who still hold it.
     pub fn free(&mut self, frame: u64) {

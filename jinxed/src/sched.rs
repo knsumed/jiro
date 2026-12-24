@@ -16,11 +16,12 @@ use core::ptr::addr_of_mut;
 
 use jinxed::fs::Path;
 use jinxed::jsh::Program;
-use jinxed::tasks::{Ended, Outcome, State, Table, WaitChild, WaitNow, Wake, JSH, MAX_TASKS};
+use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake, INIT, JSH, MAX_TASKS};
 
 use crate::arch::syscall64::Regs;
 use crate::arch::{self, gdt, irq, pit, switch};
 use crate::console::ProgramOut;
+use crate::cputime;
 use crate::process::{self, LoadError, Space};
 use crate::hajime;
 
@@ -136,6 +137,7 @@ pub fn launch(program: &Program, cwd: &Path) -> Result<u32, SpawnError> {
 fn spawn_under(parent: usize, name: &str, background: bool, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
     let (slot, id) = table().spawn(parent, name, background).ok_or(SpawnError::TooMany)?;
     table().set_started(slot, now_ms());
+    cputime::fresh(slot);
     let s = &mut slots()[slot];
     match load() {
         Ok(space) => {
@@ -170,6 +172,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     let t = table();
     let (slot, id) = if thread { t.spawn_thread(parent, name) } else { t.spawn(parent, name, false) }.ok_or(SpawnError::TooMany)?;
     t.set_started(slot, now_ms());
+    cputime::fresh(slot);
     let me = &slots()[current()];
     let (gs_base, tls) = (me.gs_base, me.tls);
     let (gs_sel, fs_sel) = selectors();
@@ -204,11 +207,10 @@ pub fn current_group() -> u32 {
     table().get(current()).group
 }
 
-/// The id of the parent of the task in `slot` (1 for jsh: Linux
-/// programs expect init there).
+/// The id of the parent of the task in `slot`, for Linux programs.
 pub fn parent_id(slot: usize) -> u32 {
     let p = table().get(slot).parent;
-    if p == JSH { 1 } else { table().get(p).id }
+    if p == JSH { INIT } else { table().get(p).id }
 }
 
 /// The running task waits until `wake_slot` or the time `until` (ms).
@@ -330,11 +332,12 @@ fn schedule() {
             }
             return;
         }
-        irq::wait();
+        cputime::idle(irq::wait);
     }
 }
 
 fn switch_to(cur: usize, next: usize) {
+    cputime::switched(cur);
     let s = slots();
     let root = s[next].space.map_or(process::kernel_root(), |sp| sp.root);
     if arch::cr3() != root {
@@ -445,7 +448,9 @@ pub fn selectors() -> (u16, u16) {
 /// Timer interrupt. A program interrupted in ring 3 goes to the back of
 /// the queue.
 pub fn on_tick(from_program: bool) {
+    let _jinxed = from_program.then(cputime::enter);
     unsafe { TICKS += 1 };
+    cputime::tick(now_ms());
     crate::sound::tick();
     crate::serial::drain();
     crate::xhci::tick(now_ms());
@@ -604,6 +609,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         crate::lx::signal::child_ended(table().get(slot).parent, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
+    cputime::ended(slot, table().get(slot).parent, table().get(slot).thread);
     if let Some(space) = slots()[slot].space.take() {
         // Threads share their program's space: the last one frees it.
         if space.linux == 0 || crate::lx::release(space.linux) {
@@ -694,6 +700,25 @@ fn stop_below(slot: usize) {
     }
 }
 
+/// The tasks in use, by slot, those ended and not waited for too.
+pub fn tasks() -> impl Iterator<Item = (usize, &'static Task)> {
+    table().used()
+}
+
+/// The memory of the task in `slot` (None: jsh, or it ended).
+pub fn space_of(slot: usize) -> Option<&'static Space> {
+    slots()[slot].space.as_ref()
+}
+
+/// How many tasks want the CPU, and how many were ever started.
+pub fn running() -> usize {
+    tasks().filter(|(_, t)| t.state == State::Ready).count()
+}
+
+pub fn started() -> u32 {
+    table().started()
+}
+
 /// Lists the tasks: id, what it is doing, name.
 pub fn list(out: &mut impl Write) {
     let _ = writeln!(out, "task  state     program");
@@ -724,4 +749,5 @@ pub fn init() {
     // SAFETY: drops the old translations of the guard pages.
     unsafe { arch::load_cr3(arch::cr3()) };
     pit::init();
+    cputime::start();
 }

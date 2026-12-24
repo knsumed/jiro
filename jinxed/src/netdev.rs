@@ -445,6 +445,16 @@ pub fn tcp_connect(ip: Addr, port: u16) -> Result<Socket, Error> {
     open(stack().ok_or(Error::NoNetwork)?, ip, port)
 }
 
+/// Bytes and frames the card in use received, and sent.
+pub fn traffic() -> [u64; 4] {
+    card().map_or([0; 4], |c| [c.received.bytes, c.received.frames, c.sent.bytes, c.sent.frames])
+}
+
+/// The address of the card in use, if there is one.
+pub fn mac() -> Option<[u8; 6]> {
+    card().map(|c| c.card.mac())
+}
+
 /// The most frames one timer tick sends.
 const FRAMES_PER_TICK: usize = 64;
 

@@ -15,6 +15,8 @@ pub enum Fd {
     Null,
     Zero,
     Random,
+    /// /dev/full: zeros to read, and no room to write.
+    Full,
     /// A file: `open` is its entry in the table of open files (`opens`).
     File { open: u16 },
     /// A folder, the same.
@@ -127,6 +129,11 @@ impl Fds {
     /// The open files, with their close-on-exec mark.
     pub fn all(&self) -> impl Iterator<Item = (Fd, bool)> + '_ {
         self.all[..self.top].iter().filter(|e| e.fd != Fd::Free).map(|e| (e.fd, e.cloexec))
+    }
+
+    /// Open file `n`, to look at.
+    pub fn at(&self, n: usize) -> Option<Fd> {
+        self.all.get(n).map(|e| e.fd).filter(|f| *f != Fd::Free)
     }
 
     /// Closes every file marked close-on-exec.

@@ -108,6 +108,13 @@ fn is_arcane_stick(b: &Blk) -> bool {
     b.read(jinxed::storage::ISO_PVD_SECTOR, &mut s).is_ok() && jinxed::storage::arcane_iso(&s)
 }
 
+/// The disks found at boot.
+pub fn disks() -> impl Iterator<Item = &'static Blk> {
+    // SAFETY: filled once by `detect`, at boot, then only read.
+    let f = unsafe { &*addr_of_mut!(FOUND) };
+    f.disks[..f.n].iter().flatten()
+}
+
 /// The disks the installer offers: every disk but those that hold arcane's
 /// own ISO (the stick it was started from), in the same order.
 pub fn targets() -> &'static [Option<Blk>] {
