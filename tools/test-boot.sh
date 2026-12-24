@@ -2327,11 +2327,11 @@ serial_has smart-ata "health:       good"
 # itself, twice. (The test machine's firmware does not start from SD cards:
 # jinxed comes from arcane.img there, and finds the card's files.)
 install_on() {
-  local name=$1 on=$2 from=${4-extra} opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
+  local name=$1 on=$2 from=${4-extra} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
   rm -f "build/target-$name.img" && truncate -s 64M "build/target-$name.img"
   # shellcheck disable=SC2046
   BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
-    boot build/arcane.img "install-$name" tab right tab right right ret ret pause1 p a o tab j i r o minus t e s t tab j i r o minus t e s t \
+    boot build/arcane.img "install-$name" tab right tab right right ret ret pause1 p a o tab $pw tab $pw \
     ret pause3 pause30
   serial_has "install-$name" "installer: $on, 64 MiB"
   serial_has "install-$name" "installer: done"

@@ -1,7 +1,7 @@
 //! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
-//! disk, those of virtual machines (virtio), SCSI ones, SD cards and eMMC, the USB disks, in
-//! that order. Looked for once, at boot (the USB
-//! ones by `xhci::init`, which runs first).
+//! disk, those of virtual machines (virtio), SCSI ones, SD cards and eMMC,
+//! the USB disks, in that order. Looked for once, at boot (the USB ones by
+//! `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
 
