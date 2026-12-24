@@ -143,6 +143,7 @@ impl Arcane {
     fn tell(&mut self, what: &str, percent: u64) {
         if let Some((said, part, when)) = &mut self.job {
             (*said, *part, *when) = (what.into(), percent, sys::time_ms());
+            let _ = sys::make_folder(repo::FLAT); // not there before the first job
             sys::write_file(JOB, format!("{what}\n{percent}\n").as_bytes());
         }
     }

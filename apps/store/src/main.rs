@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use flat::catalogue::{self, Offer};
 use flat::repo::{self, Host};
 use flat::{menu, run, wants, JOB};
-use jui::{button, fit, key, look, text_width, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
+use jui::{button, key, look, ui, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
 
 #[cfg(test)]
 mod tests;
@@ -463,7 +463,11 @@ impl<O: Os> Store<O> {
 
     fn icon(&self, c: &mut Canvas, x: i32, y: i32, o: &Offer) {
         let Some(px) = self.icons.get(o.id) else {
-            c.fill(Rect::new(x, y, ICON, ICON), look::BUTTON);
+            let r = Rect::new(x, y, ICON, ICON);
+            match ui::glass() {
+                true => ui::round(c, r, ICON / 4, 0xffffff, 44),
+                false => c.fill(r, look::BUTTON),
+            }
             let first: String = o.name.chars().take(1).collect();
             c.text(x + ICON / 2 - CELL_W, y + ICON / 2 - CELL_H, &first, look::DIM, 2, false);
             return;
@@ -472,20 +476,24 @@ impl<O: Os> Store<O> {
         for py in seen.y..seen.bottom() {
             for px_ in seen.x..seen.right() {
                 let at = (py * c.w + px_) as usize;
-                c.px[at] = jinxed::gfx::over(px[((py - y) * ICON + px_ - x) as usize], c.px[at]);
+                c.px[at] = ui::over(px[((py - y) * ICON + px_ - x) as usize], c.px[at]);
             }
         }
     }
 
     fn draw_rows(&self, c: &mut Canvas) {
         let area = self.area();
-        c.fill(area, look::BG);
+        ground(c, area);
         let old = c.clip;
         c.set_clip(area);
         for (i, r) in self.list.rows(self.rows.len(), area) {
             if i == self.list.at {
-                c.fill(r, look::BUTTON);
-                c.fill(Rect::new(r.x, r.y, 3, r.h), self.accent);
+                if ui::glass() {
+                    ui::round(c, Rect::new(r.x + 4, r.y + 2, r.w - 8, r.h - 4), 8, 0xffffff, 40);
+                } else {
+                    c.fill(r, look::BUTTON);
+                    c.fill(Rect::new(r.x, r.y, 3, r.h), self.accent);
+                }
             }
             let o = &self.rows[i];
             self.icon(c, r.x + PAD, r.y + 6, o);
@@ -495,10 +503,10 @@ impl<O: Os> Store<O> {
                 Some(_) => "installed",
                 None => "",
             };
-            let end = r.right() - PAD - text_width(state, 1);
-            c.text(end, r.y + 10, state, self.accent, 1, false);
-            c.text(x, r.y + 10, &fit(o.name, end - PAD - x), look::TEXT, 1, true);
-            c.text(x, r.y + 10 + LINE, &fit(o.summary, r.right() - PAD - x), look::DIM, 1, false);
+            let end = r.right() - PAD - ui::width(state);
+            ui::words(c, end, r.y + 10, state, self.accent);
+            ui::strong(c, x, r.y + 10, &ui::fit(o.name, end - PAD - x), look::TEXT);
+            ui::text(c, x, r.y + 10 + LINE, &ui::fit(o.summary, r.right() - PAD - x), look::DIM);
         }
         c.clip = old;
         if self.rows.is_empty() {
@@ -511,23 +519,25 @@ impl<O: Os> Store<O> {
             } else {
                 "no application has these words"
             };
-            c.text(area.x + PAD, area.y + PAD, &fit(why, area.w - 2 * PAD), look::DIM, 1, false);
+            ui::words(c, area.x + PAD, area.y + PAD, &ui::fit(why, area.w - 2 * PAD), look::DIM);
         }
         self.list.scrollbar(c, self.rows.len(), area);
-        c.frame(area, look::DARK_LINE);
+        if !ui::glass() {
+            c.frame(area, look::DARK_LINE);
+        }
     }
 
     fn draw_page(&self, c: &mut Canvas, p: &Page) {
         let (area, text) = (self.area(), self.text_area());
-        c.fill(area, look::BG);
+        ground(c, area);
         self.icon(c, area.x + PAD, area.y + PAD, &p.offer);
         let x = area.x + 2 * PAD + ICON;
         let actions = self.actions();
         let end = actions.last().map_or(area.right(), |a| a.1.x) - PAD;
-        c.text(x, area.y + PAD, &fit(p.offer.name, end - x), look::TEXT, 1, true);
-        c.text(x, area.y + PAD + CELL_H, &fit(p.offer.id, end - x), look::GREY, 1, false);
+        ui::strong(c, x, area.y + PAD, &ui::fit(p.offer.name, end - x), look::TEXT);
+        ui::text(c, x, area.y + PAD + CELL_H, &ui::fit(p.offer.id, end - x), look::GREY);
         let size = if p.mark.is_none() || p.size == 0 { String::new() } else { format!("{} MB to download", p.size.div_ceil(1_000_000)) };
-        c.text(x, area.y + PAD + 2 * CELL_H, &size, look::DIM, 1, false);
+        ui::words(c, x, area.y + PAD + 2 * CELL_H, &size, look::DIM);
         for (a, r) in actions {
             let label = match a {
                 Action::Install => "Install",
@@ -544,10 +554,12 @@ impl<O: Os> Store<O> {
             button(c, r, label, kind, self.accent);
         }
         for (i, r) in p.list.rows(p.lines.len(), text).filter(|(_, r)| r.bottom() <= text.bottom()) {
-            c.text(r.x + PAD, r.y + 2, &p.lines[i].text, p.lines[i].colour, 1, false);
+            ui::text(c, r.x + PAD, r.y + 2, &p.lines[i].text, p.lines[i].colour);
         }
         p.list.scrollbar(c, p.lines.len(), text);
-        c.frame(area, look::DARK_LINE);
+        if !ui::glass() {
+            c.frame(area, look::DARK_LINE);
+        }
     }
 }
 
@@ -619,7 +631,7 @@ impl<O: Os> jui::App for Store<O> {
     }
 
     fn draw(&mut self, c: &mut Canvas) {
-        c.fill(c.bounds(), look::PANEL);
+        c.fill(c.bounds(), if ui::glass() { ui::CLEAR } else { look::PANEL });
         let [find, mine, all] = self.bar();
         match &self.page {
             Some(p) => {
@@ -629,7 +641,7 @@ impl<O: Os> jui::App for Store<O> {
             None => {
                 self.find.draw(c, find, true, self.accent);
                 if self.find.text.is_empty() {
-                    c.text(find.x + 14, find.y + 7, &fit("search for an application", find.w - 20), look::GREY, 1, false);
+                    ui::words(c, find.x + 14, find.y + 7, &ui::fit("search for an application", find.w - 20), look::GREY);
                 }
                 self.draw_rows(c);
             }
@@ -643,7 +655,7 @@ impl<O: Os> jui::App for Store<O> {
                 c.fill(Rect::new(line.x, line.y, line.w, 2), look::DARK_LINE);
                 c.fill(Rect::new(line.x, line.y, line.w * j.part / 100, 2), self.accent);
                 let what = if j.doing.is_empty() { "starting" } else { &j.doing };
-                c.text(line.x, line.y + 5, &fit(&format!("{what}  {}%", j.part), line.w), look::DIM, 1, false);
+                ui::words(c, line.x, line.y + 5, &ui::fit(&format!("{what}  {}%", j.part), line.w), look::DIM);
             }
             None => {
                 let note = if !self.note.is_empty() {
@@ -653,9 +665,18 @@ impl<O: Os> jui::App for Store<O> {
                 } else {
                     format!("{} applications, {} installed", self.offers.len(), self.mine.len())
                 };
-                c.text(line.x, line.y + 5, &fit(&note, line.w), look::DIM, 1, false);
+                ui::words(c, line.x, line.y + 5, &ui::fit(&note, line.w), look::DIM);
             }
         }
+    }
+}
+
+/// What the list, or an application's page, is on.
+fn ground(c: &mut Canvas, r: Rect) {
+    if ui::glass() {
+        ui::round(c, r, 9, ui::mac::FIELD, 150);
+    } else {
+        c.fill(r, look::BG);
     }
 }
 

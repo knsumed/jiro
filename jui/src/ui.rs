@@ -16,6 +16,13 @@ pub(crate) fn button(c: &mut Canvas, r: Rect, label: &str, kind: Button, accent:
     centred(c, r, &fit(label, r.w - 8), if kind == Button::Off { mac::OFF } else { mac::TEXT });
 }
 
+/// `p`, times its coverage already, over `back`, glass or not.
+pub fn over(p: u32, back: u32) -> u32 {
+    let bare = 255 - (p >> 24);
+    let ch = |k: u32| ((p >> k & 0xFF) + ((back >> k & 0xFF) * bare + 127) / 255).min(255) << k;
+    ((back >> 24) * bare + 127) / 255 << 24 | ch(16) | ch(8) | ch(0)
+}
+
 /// One of the system's icons at one size, each colour already times the
 /// coverage.
 pub struct Picture {
@@ -62,11 +69,8 @@ impl Picture {
         let seen = Rect::new(x, y, self.size, self.size).intersect(c.clip).intersect(c.bounds());
         for py in seen.y..seen.bottom() {
             for px in seen.x..seen.right() {
-                let p = self.px[((py - y) * self.size + px - x) as usize];
                 let out = &mut c.px[(py * c.w + px) as usize];
-                let bare = 255 - (p >> 24);
-                let ch = |k: u32| ((p >> k & 0xFF) + ((*out >> k & 0xFF) * bare + 127) / 255).min(255) << k;
-                *out = ((*out >> 24) * bare + 127) / 255 << 24 | ch(16) | ch(8) | ch(0);
+                *out = over(self.px[((py - y) * self.size + px - x) as usize], *out);
             }
         }
     }
