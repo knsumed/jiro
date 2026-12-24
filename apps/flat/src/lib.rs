@@ -94,10 +94,7 @@ fn work(arcane: &mut Arcane, words: &[&str], args: &str) -> Result<(), String> {
             let plan = if how == "run" {
                 run::plan(arcane, id, rest, &full)
             } else {
-                let file = Some(line).filter(|l| !l.is_empty());
-                let (id, command, args) = menu::how(arcane, id, file).ok_or_else(|| format!("{id} is not in the arcane menu"))?;
-                let args: Vec<_> = args.iter().map(String::as_str).collect();
-                run::plan_of(arcane, &id, command.as_deref(), &args, &full)
+                run::plan_open(arcane, id, Some(line).filter(|l| !l.is_empty()), &full)
             };
             match desk::run(&plan?) {
                 Some(code) => sys::exit(code),

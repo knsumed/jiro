@@ -25,6 +25,8 @@ struct Fake {
     newer: bool,
     /// A folder an application that runs uses.
     used: String,
+    /// What cannot be downloaded: the connection is lost there.
+    lost: String,
     /// Changes what is downloaded.
     spoil: fn(&str, &mut Vec<u8>),
 }
@@ -32,7 +34,7 @@ struct Fake {
 impl Fake {
     fn new(from: &str) -> Fake {
         let disk = BTreeMap::from([("/arcane".into(), Thing::Folder)]);
-        Fake { from: from.into(), disk, said: vec![], asked: vec![], deletes: usize::MAX, newer: false, used: "-".into(), spoil: |_, _| () }
+        Fake { from: from.into(), disk, said: vec![], asked: vec![], deletes: usize::MAX, newer: false, used: "-".into(), lost: "-".into(), spoil: |_, _| () }
     }
 
     fn put(&mut self, path: &str, t: Thing) -> Result<(), i64> {
@@ -54,6 +56,9 @@ impl Fake {
 impl Host for Fake {
     fn get(&mut self, path: &str, max: usize) -> Result<Option<Vec<u8>>, String> {
         self.asked.push(path.into());
+        if path == self.lost {
+            return Err("the connection was lost".into());
+        }
         let mut b = if self.from.starts_with("https:") {
             let out = Command::new("curl").args(["-sSf", "--retry", "5", &format!("{}{path}", self.from)]).output().unwrap();
             out.status.success().then_some(out.stdout)
@@ -447,7 +452,7 @@ fn installed_applications_are_in_the_menu() {
     // Clear at the edge, its colour in the middle.
     assert!(lines[5].starts_with("00000000") && lines[17].contains("ff2a6fb0"));
     // jinxed reads it.
-    jinxed::launchers::reload(|each| each(HELLO), |_, b| {
+    jinxed::launchers::reload(|_| false, |each| each(HELLO), |_, b| {
         b[..entry.len()].copy_from_slice(entry.as_bytes());
         Some(entry.len())
     });
@@ -459,8 +464,15 @@ fn installed_applications_are_in_the_menu() {
     let (id, command, args) = how(&mut h, HELLO, Some("/arcane/home/a b.txt"));
     assert_eq!((&*id, command.as_deref(), &args[..]), (HELLO, Some("window"), &["--menu".into(), "two words".into(), "/arcane/home/a b.txt".into()][..]));
     assert_eq!(how(&mut h, "org.jiro.Hello.quick", None).2, ["quick"]);
-    let plan = run::plan_of(&mut h, &id, command.as_deref(), &["x"], &|_| None).unwrap();
+    // Every word names a file of the user's: only the one they chose is shown
+    // to it, and the others stay as its author wrote them.
+    let full = |a: &str| Some(if a.starts_with('/') { a.into() } else { format!("/arcane/home/{a}") });
+    let plan = run::plan_open(&mut h, HELLO, Some("/arcane/home/a b.txt"), &full).unwrap();
     assert!(plan.contains("run\t/app/bin/window\n") && plan.contains("env\tLANG=C.UTF-8\n"));
+    assert!(plan.contains("arg\t--menu\narg\ttwo words\nfile\t/arcane/home/a b.txt\t/arcane/home/a b.txt\narg\t/arcane/home/a b.txt\n"));
+    assert_eq!(plan.matches("file\t").count(), 1);
+    let plan = run::plan_open(&mut h, "org.jiro.Hello.quick", None, &full).unwrap();
+    assert!(plan.contains("\narg\tquick\n") && !plan.contains("file\t"));
     assert!(menu::how(&mut h, "../x", None).is_none() && menu::how(&mut h, "org.jiro.None", None).is_none());
 
     // Its new version no longer has the second one; removed, nothing.
@@ -555,6 +567,82 @@ fn updates() {
     repo::install(&mut h, &keys, "org.jiro.Greedy", Some(&wants::mark(e.metadata))).unwrap();
     repo::update(&mut h, &keys).unwrap();
     assert!(!h.disk.contains_key(&hello) && !h.disk.contains_key(&greedy));
+}
+
+const RUNTIME: &str = "/arcane/flat/runtime";
+
+/// What it gets is what the store shows, or nothing.
+#[test]
+fn a_commit_that_asks_for_more_than_the_summary_says_is_refused() {
+    let (mut h, keys) = mini();
+    let mut s = repo::summary(&mut h, &keys).unwrap();
+    let (says, at) = (b"filesystems=xdg-documents:ro;", |s: &[u8], what: &[u8]| s.windows(what.len()).position(|w| w == what).unwrap());
+    let i = at(&s, says);
+    s[i..i + says.len()].copy_from_slice(b"filesystems=xdg-nothing-:ro;;");
+    assert!(repo::put(&mut h, &s, HELLO).unwrap_err().contains("asks for something else"));
+    assert!(h.list("/arcane/flat/app/org.jiro.Hello").unwrap().is_empty() && h.list("/arcane/menu").is_none());
+    // The runtime came first, and is of no use: the next command deletes it.
+    assert!(!h.list(RUNTIME).unwrap().is_empty());
+    repo::update(&mut h, &keys).unwrap();
+    assert!(h.list(RUNTIME).unwrap().is_empty());
+}
+
+/// The connection ends for good while the application itself comes: its
+/// runtime does not stay for nothing. While its translations do: it is
+/// installed, in the menu, and the next update gets them.
+#[test]
+fn a_lost_connection() {
+    let (h, keys) = mini();
+    let mut h = h.french();
+    repo::install(&mut h, &keys, HELLO, None).unwrap();
+    let whole = h.disk;
+    let app = h.asked.iter().filter(|a| a.ends_with("/superblock")).nth(1).unwrap().clone();
+    let (h, _) = mini();
+    let mut h = h.french();
+    h.lost = app;
+    assert!(repo::install(&mut h, &keys, HELLO, None).unwrap_err().contains("lost"));
+    assert!(h.list(RUNTIME).unwrap().is_empty());
+
+    let s = repo::summary(&mut h, &keys).unwrap();
+    let c = repo::hex(&repo::commit(&s, "runtime/org.jiro.Hello.Locale/x86_64/stable").unwrap());
+    h.lost = format!("objects/{}/{}.commit", &c[..2], &c[2..]);
+    repo::install(&mut h, &keys, HELLO, None).unwrap();
+    assert!(h.said.iter().any(|s| s == "runtime/org.jiro.Hello.Locale/x86_64/stable: the connection was lost"), "{:?}", h.said);
+    assert!(h.text("/arcane/menu/org.jiro.Hello").contains("\nname Bonjour\n"));
+    h.lost = "-".into();
+    repo::update(&mut h, &keys).unwrap();
+    assert!(h.disk == whole);
+}
+
+/// A runtime no application in use needs, but one that runs still does (its
+/// new version has another), stays until it ends; so do its translations.
+#[test]
+fn what_runs_keeps_its_runtime() {
+    let (h, keys) = mini();
+    let mut h = h.french();
+    repo::install(&mut h, &keys, HELLO, None).unwrap();
+    repo::install(&mut h, &keys, "org.jiro.Greedy", None).unwrap();
+    let old = format!("{RUNTIME}/org.jiro.Platform/24.08");
+    for f in ["", "/0123456789ab", "/0123456789ab/files"] {
+        h.make_folder(&format!("{old}{f}")).unwrap();
+    }
+    h.used = format!("{old}/0123456789ab/files");
+    repo::remove(&mut h, "org.jiro.Greedy").unwrap();
+    repo::update(&mut h, &keys).unwrap();
+    assert!(h.disk.contains_key(&h.used));
+    h.used = "-".into();
+    repo::update(&mut h, &keys).unwrap();
+    assert!(!h.disk.contains_key(&old));
+    assert_eq!(h.list(RUNTIME).unwrap(), ["org.jiro.Hello.Locale/", "org.jiro.Platform/", "org.jiro.Platform.Locale/"]);
+
+    let french = h.disk.keys().find(|p| p.contains("Platform.Locale") && p.ends_with("/files/fr")).unwrap().clone();
+    h.used = french.clone();
+    h.write(jinxed::region::PATH, b"region 1\nlanguage german\n");
+    repo::update(&mut h, &keys).unwrap();
+    assert!(h.disk.contains_key(&format!("{french}/hello.txt")));
+    h.used = "-".into();
+    repo::update(&mut h, &keys).unwrap();
+    assert!(!h.disk.contains_key(&french) && h.disk.contains_key(&french.replace("/files/fr", "/files/de")));
 }
 
 #[test]

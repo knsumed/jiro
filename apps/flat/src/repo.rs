@@ -222,7 +222,7 @@ pub fn install(host: &mut dyn Host, keys: &[Key], id: &str, shown: Option<&str>)
             return Err(format!("{id} has a new version, which may ask for something else: look at it again"));
         }
     }
-    put(host, &s, id)
+    put(host, &s, id).and(prune(host))
 }
 
 /// `update`: every installed application, its runtime and translations. One
@@ -243,6 +243,7 @@ pub fn update(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
             failed += 1;
         }
     }
+    prune(host)?;
     match failed {
         0 => Ok(()),
         1 => Err("one application was not updated".into()),
@@ -251,23 +252,26 @@ pub fn update(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
 }
 
 /// Puts in place what the summary has of `id` and all it needs.
-fn put(host: &mut dyn Host, s: &[u8], id: &str) -> Done<()> {
+pub(crate) fn put(host: &mut dyn Host, s: &[u8], id: &str) -> Done<()> {
     let name = format!("app/{id}/x86_64/stable");
     let app = entry(s, &name).ok_or_else(|| format!("no application is named {id}: try 'run flat find TEXT'"))?;
     let runtime = runtime_of(app.metadata).ok_or(DAMAGED)?;
     let its = entry(s, &runtime).ok_or_else(|| format!("{id} needs {runtime}, which is not there"))?;
+    let both = [(&runtime, its), (&name, app)];
+    for (name, e) in &both {
+        bring(host, name, &folder(name).ok_or(DAMAGED)?, e, None)?;
+    }
+    menu::write(host, id);
+    // arcane speaks English: only another language has something to add.
     let language = menu::language(host).0;
-    for (name, e) in [(&runtime, its), (&name, app)] {
-        let at = folder(name).ok_or(DAMAGED)?;
-        bring(host, name, &at, &e, None)?;
-        // arcane speaks English: only another language has something to add.
-        for (name, _) in locales(name, e.metadata).iter().filter(|_| language != "en") {
-            if let (Some(at), Some(e)) = (folder(name), entry(s, name)) {
-                bring(host, name, &at, &e, Some(language))?;
+    for (name, _) in both.iter().flat_map(|(name, e)| locales(name, e.metadata)).filter(|_| language != "en") {
+        if let (Some(at), Some(e)) = (folder(&name), entry(s, &name)) {
+            // The application is there without it: the next update tries again.
+            if let Err(why) = bring(host, &name, &at, &e, Some(language)) {
+                host.say(&format!("{name}: {why}"));
             }
         }
     }
-    menu::write(host, id);
     Ok(())
 }
 
@@ -295,10 +299,19 @@ fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry, language: Opt
         None => format!("{name}: {} MB to download", size.div_ceil(1_000_000)),
     });
     let new = format!("{folder}/{}", &commit[..12]);
+    // The same translations, for another language.
+    if !host.unused(&new) {
+        return Err("an application that runs uses it: close it, then update".into());
+    }
     // What a try that was cut left.
     clear(host, &new)?;
     let mut b = Bring { language, ..Bring::new(host, &new, size) };
     let done = b.all(&e.commit).and_then(|()| {
+        // What the user was shown comes from the summary, what it gets from
+        // this file.
+        if host.read(&format!("{new}/metadata")).as_deref() != Some(e.metadata.as_bytes()) {
+            return Err(format!("{name} asks for something else than the repository says: it was not installed"));
+        }
         if host.write(&active, format!("{commit} {}", e.date).as_bytes()) { Ok(()) } else { Err("the disk is full".into()) }
     });
     if let Err(e) = done {
@@ -396,13 +409,19 @@ pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
     menu::forget(host, id, &[]);
     forget(host, &at)?;
     host.say(&format!("{id}: removed"));
+    prune(host)
+}
+
+/// Deletes the runtimes and translations no application needs. What one that
+/// runs still uses goes another time.
+fn prune(host: &mut dyn Host) -> Done<()> {
     let apps = folders(host, &format!("{FLAT}/app"));
     let used: Vec<_> = apps.iter().flat_map(|id| needs(host, id)).collect();
     let runtimes = format!("{FLAT}/runtime");
     for name in folders(host, &runtimes) {
         for branch in folders(host, &format!("{runtimes}/{name}")) {
             let at = format!("{runtimes}/{name}/{branch}");
-            if !used.contains(&at) {
+            if !used.contains(&at) && host.unused(&at) {
                 forget(host, &at)?;
                 host.say(&format!("{name} {branch}: removed, nothing needs it"));
             }

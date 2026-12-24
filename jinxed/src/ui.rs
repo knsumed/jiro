@@ -818,7 +818,12 @@ fn save_taskbar(ui: &Ui) {
 
 /// What `/arcane/menu` lists.
 fn read_launchers() {
+    // At the start the taskbar is read after this: its file says what is
+    // pinned.
+    let mut bar = [0u8; jinxed::taskbar::FILE_MAX];
+    let n = disk::files().read(jinxed::taskbar::PATH, 0, &mut bar).unwrap_or(0);
     launchers::reload(
+        |id| bar[..n].split(u8::is_ascii_whitespace).any(|w| w == id.as_bytes()),
         |each| {
             let _ = process::Files::list(disk::files(), launchers::FOLDER, &mut |name, folder| {
                 if !folder {

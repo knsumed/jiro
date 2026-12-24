@@ -22,6 +22,8 @@ pub const FOLDER: &str = "/arcane/menu";
 /// shortcut: what comes after these is not in the menu (the store window
 /// lists everything), until the menu scrolls.
 pub const MAX: usize = 36;
+/// The most files looked at: some may not be launchers.
+const FILES: usize = 2 * MAX;
 pub const FILE_MAX: usize = 16 << 10;
 /// Icons are this wide and high.
 pub const ICON: usize = 24;
@@ -76,6 +78,7 @@ struct List {
     /// The places in the menu's order: by name.
     order: [u8; MAX],
     n: usize,
+    found: [Text<ID_MAX>; FILES],
     file: [u8; FILE_MAX],
 }
 
@@ -84,6 +87,7 @@ const EMPTY: List = List {
     at: [const { Launcher { id: Text::EMPTY, name: Text::EMPTY, run: Text::EMPTY, has_icon: false, icon: [0; ICON * ICON], group: 0, seen: false } }; MAX],
     order: [0; MAX],
     n: 0,
+    found: [Text::EMPTY; FILES],
     file: [0; FILE_MAX],
 };
 
@@ -177,17 +181,21 @@ impl Launcher {
 
 /// Reads the folder again: `names` gives each file's name to its argument,
 /// `read` fills a buffer with a file and says how much of it there is.
-pub fn reload(names: impl FnOnce(&mut dyn FnMut(&str)), mut read: impl FnMut(&str, &mut [u8]) -> Option<usize>) {
-    let List { at, order, n, file } = list();
+/// `pinned` ones and those listed already come first: when there are too
+/// many, a new one does not take their place.
+pub fn reload(pinned: impl Fn(&str) -> bool, names: impl Fn(&mut dyn FnMut(&str)), mut read: impl FnMut(&str, &mut [u8]) -> Option<usize>) {
+    let List { at, order, n, found, file } = list();
     // The names first: `read` uses the same disk as `names`.
-    let mut found = [Text::<ID_MAX>::EMPTY; MAX];
     let mut count = 0;
-    names(&mut |name| {
-        if count < MAX && valid_id(name) {
-            found[count].set(name);
-            count += 1;
-        }
-    });
+    for first in [true, false] {
+        names(&mut |name| {
+            let known = pinned(name) || at.iter().any(|l| l.id.get() == name);
+            if count < FILES && valid_id(name) && known == first {
+                found[count].set(name);
+                count += 1;
+            }
+        });
+    }
     let found = &found[..count];
     for l in at.iter_mut() {
         l.seen = false;

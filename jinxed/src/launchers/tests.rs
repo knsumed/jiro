@@ -8,7 +8,12 @@ pub(crate) fn file(name: &str, run: &str) -> String {
 
 /// Reloads from these (file name, text).
 pub(crate) fn load(files: &[(&str, &str)]) {
+    load_pinned("", files);
+}
+
+fn load_pinned(pinned: &str, files: &[(&str, &str)]) {
     reload(
+        |id| id == pinned,
         |each| files.iter().for_each(|f| each(f.0)),
         |path, buf| {
             let name = path.strip_prefix("/arcane/menu/").unwrap();
@@ -35,6 +40,28 @@ fn launchers_are_read_sorted_and_keep_their_places() {
     load(&[("org.a.A", &a)]);
     assert_eq!((find("org.b.B"), name(beta), run(beta)), (None, None, None));
     assert_eq!(order().len(), 1);
+}
+
+/// With more files than places, what is on the taskbar or listed already
+/// stays, wherever its file is in the folder.
+#[test]
+fn new_launchers_do_not_push_others_out() {
+    let x = file("x", "flat run x");
+    let names: Vec<_> = (0..FILES).map(|i| format!("org.n{i}")).collect();
+    let mut all: Vec<_> = names.iter().map(|n| (n.as_str(), x.as_str())).collect();
+    all.push(("org.last", &x));
+    // At the start: from the taskbar's file.
+    load_pinned("org.last", &all);
+    assert_eq!(order().len(), MAX);
+    let last = find("org.last").unwrap();
+    load(&all);
+    assert_eq!(find("org.last"), Some(last));
+    // Files that are not launchers take no place.
+    let notes: Vec<_> = (0..MAX).map(|i| format!("note{i}.txt")).collect();
+    let mut all: Vec<_> = notes.iter().map(|n| (n.as_str(), "hello")).collect();
+    all.push(("org.new", &x));
+    load(&all);
+    assert!(find("org.new").is_some() && order().len() == 1);
 }
 
 #[test]

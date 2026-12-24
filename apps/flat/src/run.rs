@@ -131,8 +131,17 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
     plan_of(host, id, None, args, full)
 }
 
-/// The same, with another of its programs than the one its metadata names.
-pub fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
+/// The same for `entry` of the menu, with the `file` the user chose. Of what
+/// its `.desktop` file says nothing else is shown to it, though it may name
+/// a file: its author wrote that, not the user.
+pub fn plan_open(host: &mut dyn Host, entry: &str, file: Option<&str>, full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
+    let (id, command, args) = menu::how(host, entry, file).ok_or_else(|| format!("{entry} is not in the arcane menu"))?;
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    plan_of(host, &id, command.as_deref(), &args, &|a| full(a).filter(|_| file == Some(a)))
+}
+
+/// `command`: another of its programs than the one its metadata names.
+fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
     let id = called(host, id).ok_or_else(|| format!("{id} is not installed: try 'run flat list'"))?;
     let damaged = || format!("{id} is damaged: remove it, then install it again");
     let (app, its) = version(host, &format!("{FLAT}/app/{id}")).ok_or_else(damaged)?;
