@@ -1,4 +1,4 @@
-//! How arcane looks, from `/arcane/system/appearance.txt`: the accent (the rose
+//! How arcane looks, from `/arcane/system/appearance.txt`: the accent (the blue
 //! of the pictures, the login, the window dots, the menu and every coloured
 //! line, one colour for all of them), the wallpaper, one of arcane's own or a
 //! picture of the user's, and the login's picture.
@@ -17,7 +17,7 @@ use crate::gfx::Color;
 mod tests;
 
 pub const PATH: &str = "/arcane/system/appearance.txt";
-/// arcane's rose, the accent by default.
+/// The blue of Jinx's hair, the accent by default.
 pub const JINX: Color = 0x48b4dc;
 /// The red of arcane's first desktop.
 pub const RED: Color = 0xe8331c;
@@ -63,11 +63,11 @@ pub fn parse(text: &[u8]) -> Option<Color> {
 
 /// The accents the settings offer: (colour, name).
 pub const ACCENTS: [(Color, &str); 7] = [
-    (JINX, "rose"),
+    (JINX, "jinx"),
     (RED, "red"),
     (0xd99a2b, "amber"),
     (0x5aa85a, "green"),
-    (0x2aa6ad, "teal"),
+    (0xd0778a, "rose"),
     (0x3a7bd5, "blue"),
     (0x9a5ad8, "violet"),
 ];

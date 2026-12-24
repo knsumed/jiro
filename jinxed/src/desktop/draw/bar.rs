@@ -86,7 +86,7 @@ fn arcane_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: b
         c.fill(Rect::new(j.x, j.bottom() - 1, j.w, 1), DARK_LINE);
         let x = if l.edge == Edge::Left { line.x - 1 + out } else { line.x - out };
         c.fill(Rect::new(x, j.y, 2, j.h - 1), accent());
-        c.mask(j.x + (j.w - 24) / 2, j.y + (j.h - 1 - 24) / 2, &a.logo_24, TEXT, 255);
+        c.mask(j.x + (j.w - 24) / 2, j.y + (j.h - 1 - 24) / 2, &a.logo_24, accent(), 255);
         return;
     }
     c.fill(Rect::new(j.x, j.y, j.w - 1, j.h), bg);
@@ -94,10 +94,10 @@ fn arcane_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: b
     let y = if l.edge == Edge::Bottom { line.y - out } else { line.y - 1 + out };
     c.fill(Rect::new(j.x, y, j.w - 1, 2), accent());
     if d.bar.label {
-        c.mask(j.x + 10, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
-        c.text(j.x + 42, j.y + (j.h - CELL_H) / 2, "arcane", TEXT_BRIGHT, &a.font);
+        c.mask(j.x + 6, j.y + (j.h - 24) / 2, &a.logo_24, accent(), 255);
+        c.text(j.x + 34, j.y + (j.h - CELL_H) / 2, "arcane", TEXT_BRIGHT, &a.font);
     } else {
-        c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
+        c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, accent(), 255);
     }
 }
 
