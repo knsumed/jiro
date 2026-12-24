@@ -7,7 +7,7 @@
 //! its place; FILE is empty if the user did not want to choose. A link is
 //! opened in tabi if they say so.
 //!
-//! Only the user's own files are offered: kiro gives no others.
+//! Only the user's own files are offered: jinxed gives no others.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p choose --target x86_64-unknown-linux-gnu`
@@ -25,12 +25,12 @@ use jui::{button, fit, fit_left, key, look, Button, Canvas, Event, Field, List, 
 #[cfg(not(test))]
 jrt::entry!(main);
 
-const HOME: &str = "/jiro/home";
-const STICKS: &str = "/jiro/usb";
+const HOME: &str = "/arcane/home";
+const STICKS: &str = "/arcane/usb";
 /// The two are in it; nothing else in it is shown.
-const TOP: &str = "/jiro";
+const TOP: &str = "/arcane";
 #[cfg_attr(test, allow(dead_code))]
-const TABI: &str = "/jiro/system/programs/tabi.jx";
+const TABI: &str = "/arcane/system/programs/tabi.jx";
 const ROW: i32 = CELL_H + 8;
 const PAD: i32 = 10;
 
@@ -42,7 +42,7 @@ enum Want {
     Link,
 }
 
-/// jiro as the window sees it (the tests have their own).
+/// arcane as the window sees it (the tests have their own).
 trait Os {
     /// The names in a folder, a `/` after a folder's.
     fn list(&mut self, folder: &str) -> Option<Vec<String>>;
@@ -308,11 +308,11 @@ impl<O: Os> jui::App for Choose<O> {
 }
 
 #[cfg_attr(test, allow(dead_code))]
-struct Kiro {
+struct Jinxed {
     file: String,
 }
 
-impl Os for Kiro {
+impl Os for Jinxed {
     fn list(&mut self, folder: &str) -> Option<Vec<String>> {
         jrt::sys::list(folder)
     }
@@ -368,14 +368,14 @@ fn main(file: &str) -> i64 {
         jrt::println!("choose: other programs start it, to ask for a file");
         return 1;
     };
-    // jiro's words: the program's are inside, after its name.
+    // arcane's words: the program's are inside, after its name.
     let title = match asked.want {
         Want::Open => "open a file",
         Want::Save => "save a file",
         Want::Folder => "choose a folder",
         Want::Link => "open a link",
     };
-    jui::run(title, 640, 440, |w, h, accent| Choose::new(Kiro { file }, asked, (w, h), accent))
+    jui::run(title, 640, 440, |w, h, accent| Choose::new(Jinxed { file }, asked, (w, h), accent))
 }
 
 #[cfg(test)]
@@ -393,11 +393,11 @@ mod tests {
     impl Os for Fake {
         fn list(&mut self, folder: &str) -> Option<Vec<String>> {
             let names: &[&str] = match folder {
-                "/jiro" => &["flat/", "home/", "system/", "usb/"],
-                "/jiro/home" => &["b.txt", ".x", "A.txt", "docs/"],
-                "/jiro/usb" | "/jiro/usb/usb0" => &["NOTES.TXT", "usb0/"],
-                "/jiro/flat" | "/jiro/home/.tabi" => &["app/"],
-                "/jiro/home/docs" => &[],
+                "/arcane" => &["flat/", "home/", "system/", "usb/"],
+                "/arcane/home" => &["b.txt", ".x", "A.txt", "docs/"],
+                "/arcane/usb" | "/arcane/usb/usb0" => &["NOTES.TXT", "usb0/"],
+                "/arcane/flat" | "/arcane/home/.tabi" => &["app/"],
+                "/arcane/home/docs" => &[],
                 _ => return None,
             };
             Some(names.iter().map(|n| String::from(*n)).collect())
@@ -434,31 +434,31 @@ mod tests {
         let mut c = window(Want::Open, "/nowhere", "");
         assert_eq!(c.names, ["../", "docs/", "A.txt", "b.txt"]);
         keys(&mut c, &[key::DOWN, key::ENTER]);
-        assert_eq!((&*c.folder, c.names.len()), ("/jiro/home/docs", 1));
+        assert_eq!((&*c.folder, c.names.len()), ("/arcane/home/docs", 1));
         keys(&mut c, &[key::BACKSPACE, key::BACKSPACE]);
-        assert_eq!((&*c.folder, &c.names[..]), ("/jiro", &["home/".into(), "usb/".into()][..]));
+        assert_eq!((&*c.folder, &c.names[..]), ("/arcane", &["home/".into(), "usb/".into()][..]));
         // A folder that cannot be read: it says so, and stays.
         c.enter("gone/");
-        assert_eq!((&*c.folder, c.note.is_empty()), ("/jiro", false));
+        assert_eq!((&*c.folder, c.note.is_empty()), ("/arcane", false));
         assert_eq!(keys(&mut c, &[key::ENTER, key::DOWN, key::DOWN, key::ENTER]), Next::Quit);
-        assert_eq!(c.os.said.as_deref(), Some("/jiro/home/A.txt"));
-        let mut c = window(Want::Folder, "/jiro/home/", "");
+        assert_eq!(c.os.said.as_deref(), Some("/arcane/home/A.txt"));
+        let mut c = window(Want::Folder, "/arcane/home/", "");
         assert_eq!(c.names, ["../", "docs/"]);
         c.event(Event::Key(key::DOWN));
         assert_eq!(c.done(), Next::Quit);
-        assert_eq!(c.os.said.as_deref(), Some("/jiro/home/docs"));
+        assert_eq!(c.os.said.as_deref(), Some("/arcane/home/docs"));
     }
 
     #[test]
     fn only_the_users_files() {
         assert_eq!(window(Want::Open, "", "").who, "org.x: Pick");
-        for at in ["/jiro/flat", "/jiro/home/.tabi", "/jiro/home/../flat", "/", ""] {
+        for at in ["/arcane/flat", "/arcane/home/.tabi", "/arcane/home/../flat", "/", ""] {
             let c = window(Want::Folder, at, "");
             assert!(c.folder == HOME || c.folder == TOP, "{at}");
         }
-        assert!(!window(Want::Open, "", "").go("/jiro/system"));
+        assert!(!window(Want::Open, "", "").go("/arcane/system"));
         // On a stick, in any case; and what is hidden.
-        for (at, name) in [("/jiro/usb/usb0", "notes.txt"), (HOME, ".x")] {
+        for (at, name) in [("/arcane/usb/usb0", "notes.txt"), (HOME, ".x")] {
             let mut c = window(Want::Save, at, name);
             assert_eq!((c.done(), c.note.contains("already")), (Next::Redraw, true));
         }
@@ -490,7 +490,7 @@ mod tests {
         keys(&mut c, &['c' as u32]);
         assert_eq!(c.name.text, "c.txt");
         assert_eq!(c.event(Event::Key(key::ENTER)), Next::Quit);
-        assert_eq!(c.os.said.as_deref(), Some("/jiro/home/c.txt"));
+        assert_eq!(c.os.said.as_deref(), Some("/arcane/home/c.txt"));
         for bad in ["", "a/b", "..", "docs"] {
             let mut c = window(Want::Save, "", bad);
             assert_eq!(c.done(), Next::Redraw, "{bad}");

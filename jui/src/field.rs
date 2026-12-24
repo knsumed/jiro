@@ -155,9 +155,9 @@ mod tests {
 
     #[test]
     fn a_chosen_name_gives_way_to_what_is_typed() {
-        let mut f = Field::renaming("/jiro/home/a.b.txt", false);
+        let mut f = Field::renaming("/arcane/home/a.b.txt", false);
         assert!(f.key('é' as u32) && f.key('t' as u32));
-        assert_eq!(f.text, "/jiro/home/ét.txt");
+        assert_eq!(f.text, "/arcane/home/ét.txt");
         let mut f = Field::renaming("v1.2", true);
         assert!(f.key(key::BACKSPACE) && f.text.is_empty());
         let mut f = Field::renaming("v1.2", false);

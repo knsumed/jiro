@@ -4,7 +4,7 @@
 //! asks, and every signal goes to all who listen.
 //!
 //! The portal has files to choose, links to open and the settings: dark, as
-//! jiro is.
+//! arcane is.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -434,7 +434,7 @@ impl Bus {
                 };
                 self.ask(i, m, |back| Ask::Choose { back, what })
             }
-            // shortcut: always said to be there, until kiro tells flat when a
+            // shortcut: always said to be there, until jinxed tells flat when a
             // cable is pulled; what the application tries then fails.
             ("NetworkMonitor", "GetAvailable" | "CanReach") if self.net => Ok(vec![Val::B(true)]),
             ("NetworkMonitor", "GetMetered") if self.net => Ok(vec![Val::B(false)]),
@@ -454,7 +454,7 @@ impl Bus {
         let to = self.clients[i].name.clone();
         let token = m.body.iter().find_map(|v| v.get("handle_token")).and_then(Val::str).map(String::from);
         let token = token.filter(|t| !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
-        let token = token.unwrap_or_else(|| format!("jiro{}", self.next_serial()));
+        let token = token.unwrap_or_else(|| format!("arcane{}", self.next_serial()));
         let request = format!("{DESK_PATH}/request/{}/{token}", to[1..].replace('.', "_"));
         let back = Back { to, request: request.clone() };
         self.waiting.push(back.clone());
@@ -574,11 +574,11 @@ mod tests {
         assert_eq!(ask(&mut b, 0, m)[0].body, [Val::S('o', request.clone())]);
         let Some(Ask::Choose { back, what }) = b.asks.pop() else { panic!() };
         assert_eq!(what, Choice { title: "Save".into(), save: Some("a.txt".into()), folder: false, at: None });
-        b.answer(&back, End::Done, Some("/jiro/home/é b.txt"));
+        b.answer(&back, End::Done, Some("/arcane/home/é b.txt"));
         let got = heard(&mut b, 0);
         assert_eq!((&*got[0].path, &*got[0].member, &*got[0].to), (&*request, "Response", &*me));
         assert_eq!(got[0].body[0], Val::u(0));
-        assert_eq!(got[0].body[1].get("uris"), Some(&Val::A("s".into(), vec![Val::s("file:///jiro/home/%C3%A9%20b.txt")])));
+        assert_eq!(got[0].body[1].get("uris"), Some(&Val::A("s".into(), vec![Val::s("file:///arcane/home/%C3%A9%20b.txt")])));
         // Once only.
         b.answer(&back, End::Refused, None);
         assert!(heard(&mut b, 0).is_empty());
@@ -601,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn the_settings_are_jiros() {
+    fn the_settings_are_arcanes() {
         let mut b = Bus { accent: 0xff0000, ..Bus::default() };
         joined(&mut b, 0);
         let read = |name: &str, body| call(PORTAL, DESK_PATH, &format!("org.freedesktop.portal.Settings.{name}"), body);

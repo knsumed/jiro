@@ -1,4 +1,4 @@
-// What the Wayland compositor's clients need from kiro: Unix sockets
+// What the Wayland compositor's clients need from jinxed: Unix sockets
 // (pairs, names, abstract names), files passed along them (SCM_RIGHTS),
 // memfds mapped shared between processes, epoll with eventfd, timerfd
 // and sockets. Prints "sockets: ok (...)" or the first thing wrong.
@@ -101,7 +101,7 @@ static const char *guards(int ep) {
     if (epoll_ctl(ep, EPOLL_CTL_ADD, again, &e) == 0 || errno != EINVAL) fail("epoll in itself");
     close(again);
     // The file of a waiting sendmsg is closed: on Linux it goes anyway
-    // (the call holds it), on jiro the call fails with EBADF.
+    // (the call holds it), on arcane the call fails with EBADF.
     if (socketpair(AF_UNIX, SOCK_STREAM, 0, guard_pair) < 0) fail("guard pair");
     fcntl(guard_pair[0], F_SETFL, O_NONBLOCK);
     char junk[4096] = {0};
@@ -310,8 +310,8 @@ static void selects(void) {
 }
 
 // What a hostile program must not do: many copies of one epoll list
-// (closing a file once overran kiro's list of lists), poll past its
-// files, and, on jiro, putting a link or a folder where the compositor's
+// (closing a file once overran jinxed's list of lists), poll past its
+// files, and, on arcane, putting a link or a folder where the compositor's
 // socket is, or a socket name among the programs.
 static void defences(void) {
     int ep = epoll_create1(0);
@@ -325,10 +325,10 @@ static void defences(void) {
     struct rlimit rl;
     if (getrlimit(RLIMIT_NOFILE, &rl) != 0) fail("defence rlimit");
     if (rl.rlim_cur < 1 << 20 && (syscall(SYS_poll, NULL, rl.rlim_cur + 1, 0) != -1 || errno != EINVAL)) fail("poll past the files");
-    if (access("/jiro/system", F_OK) == 0) {
-        if (symlink("/tmp/evil", "/jiro/run/wayland-0") == 0 || errno != EACCES) fail("a link for the compositor");
-        if (mkdir("/jiro/run", 0700) == 0 || errno != EACCES) fail("the compositor's folder");
-        if (rename("/jiro/run", "/jiro/run.x") == 0 || errno != EACCES) fail("moving the compositor's folder");
+    if (access("/arcane/system", F_OK) == 0) {
+        if (symlink("/tmp/evil", "/arcane/run/wayland-0") == 0 || errno != EACCES) fail("a link for the compositor");
+        if (mkdir("/arcane/run", 0700) == 0 || errno != EACCES) fail("the compositor's folder");
+        if (rename("/arcane/run", "/arcane/run.x") == 0 || errno != EACCES) fail("moving the compositor's folder");
         int s = socket(AF_UNIX, SOCK_STREAM, 0);
         struct sockaddr_un a = {.sun_family = AF_UNIX};
         strcpy(a.sun_path, "/usr/lib/evil.sock");
@@ -369,7 +369,7 @@ int main(void) {
     if (pread(m, b, 3, 4096) != 3 || memcmp(b, "new", 3)) fail("private write stays private");
     if (pwrite(m, "zzz", 3, 4096) != 3 || memcmp(pv + 4096, "New", 3)) fail("written page is a copy");
     if (pwrite(m, "q", 1, 0) != 1 || pv[0] != 'q') fail("unwritten page still shared");
-    // kiro writing for the program (a read into the page) copies it too.
+    // jinxed writing for the program (a read into the page) copies it too.
     if (pread(m, pv + 10, 3, 4096) != 3 || memcmp(pv + 10, "zzz", 3)) fail("read into private");
     if (pread(m, b, 3, 10) != 3 || memcmp(b, "zzz", 3) == 0) fail("read into private stays private");
     volatile char seen = pv[8192]; // the third page shown, before mprotect
@@ -408,7 +408,7 @@ int main(void) {
     // Files that may not travel, and no room for a file.
     int ep = epoll_create1(EPOLL_CLOEXEC);
     if (ep < 0) fail("epoll_create1");
-    // jiro refuses to send an epoll list (Linux sends it).
+    // arcane refuses to send an epoll list (Linux sends it).
     const char *eplist = "refused";
     if (send_fd(sv[0], ep, "E") == 1) {
         char byte;
@@ -429,7 +429,7 @@ int main(void) {
         close(there);
         close(pr[0]);
         // ... and sockets nobody holds that carry each other go: 100
-        // such cycles fit in jiro's 64 sockets.
+        // such cycles fit in arcane's 64 sockets.
         for (int k = 0; k < 100; k++) {
             int cy[2];
             if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, cy) != 0) fail("socketpair (cycles kept?)");
@@ -473,7 +473,7 @@ int main(void) {
     if (fork() == 0) ping(&a, sizeof a);
     serve(l, "named socket");
     struct sockaddr_un ab = {.sun_family = AF_UNIX};
-    memcpy(ab.sun_path, "\0jiro-test", 10);
+    memcpy(ab.sun_path, "\0arcane-test", 10);
     socklen_t ablen = offsetof(struct sockaddr_un, sun_path) + 10;
     int la = listen_on(&ab, ablen);
     if (fork() == 0) ping(&ab, ablen);
@@ -482,7 +482,7 @@ int main(void) {
     snprintf(none.sun_path, sizeof none.sun_path, "%s/nobody.sock", getenv("HOME"));
     int c = socket(AF_UNIX, SOCK_STREAM, 0);
     if (connect(c, (struct sockaddr *)&none, sizeof none) == 0 || errno != ENOENT) fail("connect to nobody");
-    int inet = socket(AF_INET, SOCK_STREAM, 0); // not on jiro yet
+    int inet = socket(AF_INET, SOCK_STREAM, 0); // not on arcane yet
     if (inet >= 0) close(inet);
     else if (errno != EAFNOSUPPORT) fail("AF_INET refused");
 

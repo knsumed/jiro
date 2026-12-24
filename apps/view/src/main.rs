@@ -1,8 +1,8 @@
-//! view: jiro's picture viewer (PNG, JPEG, BMP).
+//! view: arcane's picture viewer (PNG, JPEG, BMP).
 //!
 //! - `run view FILE`: shows FILE; the arrows go to the other pictures of its
 //!   folder.
-//! - `run view`: the pictures of /jiro/home/pictures.
+//! - `run view`: the pictures of /arcane/home/pictures.
 //!
 //! Tests run on the host:
 //! `cd apps && cargo test -p view --target x86_64-unknown-linux-gnu`
@@ -16,14 +16,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use jui::{button, fit, key, look, text_width, Button, Canvas, Event, Next, Rect};
-use kiro::image;
+use jinxed::image;
 
 mod exif;
 
 #[cfg(not(test))]
 jrt::entry!(main);
 
-const PICTURES: &str = "/jiro/home/pictures";
+const PICTURES: &str = "/arcane/home/pictures";
 /// The most one picture may take: what a program's heap holds, less the
 /// window's own and the file read twice.
 const MEMORY_MAX: u64 = 200 << 20;

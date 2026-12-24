@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Makes root/jiro/home/chime.wav, the sample sound for `run play chime.wav`:
+"""Makes root/arcane/home/chime.wav, the sample sound for `run play chime.wav`:
 two bell-like notes (E6, then B5), 8-bit, one channel, 16 000 samples a second."""
 import math, os, struct, wave
 
 RATE = 16000
-out = os.path.join(os.path.dirname(__file__), "..", "root", "jiro", "home", "chime.wav")
+out = os.path.join(os.path.dirname(__file__), "..", "root", "arcane", "home", "chime.wav")
 samples = []
 for hz, ms in ((1319, 300), (988, 500)):
     n = RATE * ms // 1000

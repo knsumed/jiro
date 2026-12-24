@@ -1,7 +1,7 @@
-//! jrt: what a Rust program needs to run on jiro.
+//! jrt: what a Rust program needs to run on arcane.
 //!
 //! A program is a `#![no_std]`, `#![no_main]` binary for
-//! `x86_64-unknown-none` (no SSE: kiro does not keep SSE registers
+//! `x86_64-unknown-none` (no SSE: jinxed does not keep SSE registers
 //! between tasks) linked by `link.ld` at `jx::BASE`, then turned into a
 //! `.jx` by `tools/make-jx.py`; `tools/build-apps.sh` does all of it for
 //! the crates in `apps/`.
@@ -37,7 +37,7 @@ pub const PANIC_EXIT: i64 = 101;
 #[macro_export]
 macro_rules! entry {
     ($main:path) => {
-        // kiro starts the program at its entry with rsp at the top of its
+        // jinxed starts the program at its entry with rsp at the top of its
         // stack; the call leaves the stack as functions expect it.
         core::arch::global_asm!(
             ".pushsection .text._start, \"ax\"",
@@ -75,7 +75,7 @@ macro_rules! println {
     ($($t:tt)*) => { $crate::sys::print_fmt(format_args!("{}\n", format_args!($($t)*))) };
 }
 
-// Only on jiro: the host tests of programs link the host's own.
+// Only on arcane: the host tests of programs link the host's own.
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo) -> ! {

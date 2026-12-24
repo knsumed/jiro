@@ -1,5 +1,5 @@
 // get <url> [file]: fetches a page over HTTP or HTTPS (TLS 1.3, the
-// certificate checked by kiro) and prints it, or saves it in the file.
+// certificate checked by jinxed) and prints it, or saves it in the file.
 //   get http://10.0.2.2:8000/hello.txt
 //   get https://example.com/ page.html
 
@@ -248,7 +248,7 @@ fn main() {
     n = put(req, n, "Host: ");
     n = put(req, n, host);
     n = line_end(req, n);
-    n = put(req, n, "User-Agent: jiro-get/0.2");
+    n = put(req, n, "User-Agent: arcane-get/0.2");
     n = line_end(req, n);
     n = put(req, n, "Accept-Encoding: identity");
     n = line_end(req, n);

@@ -1,8 +1,8 @@
-//! jlc — jiro-lang compiler, stage 0.
+//! jlc — jinx-lang compiler, stage 0.
 //!
-//! A scaffold written in Rust: it compiles the stage-0 subset of jiro-lang
-//! to a `.jx` program for kiro. It is replaced by a compiler written in
-//! jiro-lang itself (milestone M6).
+//! A scaffold written in Rust: it compiles the stage-0 subset of jinx-lang
+//! to a `.jx` program for jinxed. It is replaced by a compiler written in
+//! jinx-lang itself (milestone M6).
 
 pub mod ast;
 pub mod check;
@@ -33,7 +33,7 @@ impl fmt::Display for Error {
     }
 }
 
-/// Compiles jiro-lang source into the bytes of a `.jx` program.
+/// Compiles jinx-lang source into the bytes of a `.jx` program.
 pub fn compile(source: &str) -> Result<Vec<u8>, Error> {
     let tokens = lexer::lex(source)?;
     let program = parser::parse(&tokens)?;

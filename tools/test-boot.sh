@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 # Boot tests in QEMU (headless). Builds two images and checks the serial log
 # (COM1) and the VGA text screen of each:
-#  1. build/jiro.img        boots, maps memory, loads the IDT
-#  2. build/jiro-panic.img  reads address 0 and must show the panic screen
-#  3. build/jiro.img again   types keys into jyu (QEMU sendkey) and checks
+#  1. build/arcane.img        boots, maps memory, loads the IDT
+#  2. build/arcane-panic.img  reads address 0 and must show the panic screen
+#  3. build/arcane.img again   types keys into jyu (QEMU sendkey) and checks
 #     Tab completion, history (Up) and command output
-#  4. build/jiro.img again   a jsh session: ls, cat, cd, where with Tab on paths
-#  5. build/jiro.img again   runs jiro-lang programs in ring 3 (hello, count,
+#  4. build/arcane.img again   a jsh session: ls, cat, cd, where with Tab on paths
+#  5. build/arcane.img again   runs jinx-lang programs in ring 3 (hello, count,
 #     crash) and checks jsh still works after a crash
 #  6. files: write, add, make, move, cat, disk on the jfs disk; then a second
 #     boot on the same disk still has the file; then a boot with no disk;
 #     then a disk of 6000 more files and a path of 255 bytes (many)
-#  7. selfhost: jlc compiles a program, then itself, inside jiro
+#  7. selfhost: jlc compiles a program, then itself, inside arcane
 #  9. tasks: programs at the same time: go, tasks, stop, Ctrl+C, spawn and
 #     wait, and the prompt redrawn under a background program's output
 # 11. sound: beep, two at once, Ctrl+C, volume, tune, play (the recorded
@@ -20,20 +20,20 @@
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
-# 13. wayland: Linux programs' windows through kiro's Wayland compositor
+# 13. wayland: Linux programs' windows through jinxed's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
-# 14. net, inet, tls, tabi: the network (jiro's programs, then Linux
+# 14. net, inet, tls, tabi: the network (arcane's programs, then Linux
 #     programs through the socket API)
-# 15. kumi: the boot menu of jiro-boot, its countdown, text mode, safe mode,
+# 15. kumi: the boot menu of arcane-boot, its countdown, text mode, safe mode,
 #     the disk check, on BIOS and UEFI
-# Each boot gets a fresh copy of build/jiro-disk.img unless BOOT_DISK names a
+# Each boot gets a fresh copy of build/arcane-disk.img unless BOOT_DISK names a
 # disk image (kept between boots) or is "none". BOOT_WAIT is how long to wait
 # after the last key (seconds, default 1); BOOT_TIMEOUT how long QEMU may run
 # in all (seconds, default 90). BOOT_MENU: the keys for kumi, the boot menu,
-# typed once jiro-boot says on COM1 that it shows it (default "ret": jiro at
+# typed once arcane-boot says on COM1 that it shows it (default "ret": arcane at
 # once; "" lets the countdown run); the other keys start some seconds later,
-# once kiro says that jyu is ready.
+# once jinxed says that jyu is ready.
 set -u
 cd "$(dirname "$0")/.."
 ok=1
@@ -54,7 +54,7 @@ boot() {
     else drives+=(-device AC97,audiodev=snd); fi
   fi
   # BOOT_EFI: start with the UEFI firmware (OVMF) from "fat" (the folder
-  # build/esp as a disk), "cd" (build/jiro.iso as a CD) or "usb" (the same
+  # build/esp as a disk), "cd" (build/arcane.iso as a CD) or "usb" (the same
   # file as a USB stick). The files then come from there: no second disk.
   local start=2
   case "${BOOT_EFI:-}" in
@@ -65,14 +65,14 @@ boot() {
        start=5
        case $BOOT_EFI in
          fat) drives+=(-drive format=raw,file=fat:rw:build/esp) ;;
-         cd) drives+=(-cdrom build/jiro.iso) ;;
-         # disk: build/target.img, where the installer put jiro
+         cd) drives+=(-cdrom build/arcane.iso) ;;
+         # disk: build/target.img, where the installer put arcane
          disk) drives+=(-drive format=raw,file=build/target.img,if=ide,index=1) ;;
          # sata, nvme: build/target-sata.img behind an AHCI controller, or
          # build/target-nvme.img as an NVMe disk
          sata) drives+=($(sata_disk build/target-sata.img)) ;;
          nvme) drives+=($(nvme_disk build/target-nvme.img)) ;;
-         usb) drives+=(-device qemu-xhci -drive if=none,id=stick,format=raw,file=build/jiro.iso
+         usb) drives+=(-device qemu-xhci -drive if=none,id=stick,format=raw,file=build/arcane.iso
                        -device usb-storage,drive=stick) ;;
          # usbdisk: build/target-usb.img as a USB disk
          usbdisk) drives+=(-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/target-usb.img
@@ -81,11 +81,11 @@ boot() {
   esac
   [ -n "${BOOT_EFI:-}" ] || case "${BOOT_DISK:-fresh}" in
     none) ;;
-    fresh) cp build/jiro-disk.img build/test-disk.img
+    fresh) cp build/arcane-disk.img build/test-disk.img
            drives+=(-drive format=raw,file=build/test-disk.img,index=1) ;;
     *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
   esac
-  # BOOT_VGA: the display adapter. cirrus (the default) has no BGA, so jiro
+  # BOOT_VGA: the display adapter. cirrus (the default) has no BGA, so arcane
   # stays in text mode and build/NAME.vga holds the screen; std gives the
   # desktop, saved as build/NAME.ppm.
   local vga=${BOOT_VGA:-cirrus}
@@ -93,7 +93,7 @@ boot() {
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
     sleep "$start"
-    # On a busy machine kiro may need longer; the keys would be lost.
+    # On a busy machine jinxed may need longer; the keys would be lost.
     for _ in $(seq 200); do grep -aq "jyu: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
@@ -111,7 +111,7 @@ disk_files() { echo $(($(find build/root ! -type d | wc -l) + ${1:-0})); }
 # sata_disk FILE, nvme_disk FILE: QEMU options for FILE as a SATA disk
 # (behind an AHCI controller) or as an NVMe disk.
 sata_disk() { echo "-drive if=none,id=sd,format=raw,file=$1 -device ahci,id=ahci -device ide-hd,drive=sd,bus=ahci.0"; }
-nvme_disk() { echo "-drive if=none,id=nd,format=raw,file=$1 -device nvme,serial=jiro0,drive=nd"; }
+nvme_disk() { echo "-drive if=none,id=nd,format=raw,file=$1 -device nvme,serial=arcane0,drive=nd"; }
 
 # send KEYS...: QEMU monitor commands for boot's keys
 send() {
@@ -217,7 +217,7 @@ sys.exit(0 if all(abs(a - b) <= 24 for a, b in zip(p, w)) else 1)' "build/$1.ppm
 }
 
 # colours_in SHOT X Y W H RRGGBB...: every colour shows somewhere in that
-# part of build/SHOT.ppm (jiro's pictures in two colours)
+# part of build/SHOT.ppm (arcane's pictures in two colours)
 colours_in() {
   local shot=$1 x=$2 y=$3 w=$4 h=$5; shift 5
   if python3 -c '
@@ -250,9 +250,9 @@ off() {
 }
 
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
-boot build/jiro.img normal
-screen_starts normal "jiro"
-serial_has normal "jiro 0.1"
+boot build/arcane.img normal
+screen_starts normal "arcane"
+serial_has normal "arcane 0.1"
 serial_has normal "idt: on"
 serial_has normal "paging: on"
 serial_has normal "free frames"
@@ -263,17 +263,17 @@ serial_has normal "sound: no sound card"
 serial_has normal "tasks: on (255 at once, 10 ms turns)"
 serial_has normal "jyu: ready"
 serial_has normal "screen: text 80x25"
-if grep -q "kiro panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/normal.serial 2>/dev/null; then echo "FAIL [normal] unexpected panic"; ok=0; fi
 
-IMG=build/jiro-panic.img KIRO_FEATURES=panic-test tools/build.sh >/dev/null || { echo "FAIL: panic build"; exit 1; }
-boot build/jiro-panic.img panic
-screen_starts panic "kiro panic"
-serial_has panic "kiro panic"
+IMG=build/arcane-panic.img JINXED_FEATURES=panic-test tools/build.sh >/dev/null || { echo "FAIL: panic build"; exit 1; }
+boot build/arcane-panic.img panic
+screen_starts panic "jinxed panic"
+serial_has panic "jinxed panic"
 serial_has panic "exception: page fault"
 serial_has panic "cr2:       0x0"
 # A panic on the desktop: the same text, white on a red screen.
-BOOT_VGA=std boot build/jiro-panic.img panic-gfx
-serial_has panic-gfx "kiro panic"
+BOOT_VGA=std boot build/arcane-panic.img panic-gfx
+serial_has panic-gfx "jinxed panic"
 pixel panic-gfx 5 5 aa2020
 pixel panic-gfx 330 205 ffffff
 
@@ -282,12 +282,12 @@ pixel panic-gfx 330 205 ffffff
 # Then a program's window (winbad), and paint from the menu: its window
 # content is at 193,148 (320x240), its close button at 493..509,127..143.
 rm -rf build/graphics-root && cp -r build/root build/graphics-root
-build/jxrun build/jlc3.jx tests/graphics/winbad.jl build/graphics-root/jiro/system/programs/winbad.jx
-build/jxrun build/jlc3.jx tests/graphics/late.jl build/graphics-root/jiro/system/programs/late.jx
+build/jxrun build/jlc3.jx tests/graphics/winbad.jl build/graphics-root/arcane/system/programs/winbad.jx
+build/jxrun build/jlc3.jx tests/graphics/late.jl build/graphics-root/arcane/system/programs/late.jx
 rm -f build/graphics-disk.img
 jfs/target/release/mkjfs build/graphics-disk.img build/graphics-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/jiro.img graphics shot:g-start $(keys "ls") \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/arcane.img graphics shot:g-start $(keys "ls") \
   $(mouse 40,780 click shot:g-menu 900,300 click shot:g-closed-menu \
     500,70 down 350,170 up pause1 shot:g-moved \
     803,170 click shot:g-gone 40,780 click 100,462 click pause1 shot:g-back \
@@ -302,7 +302,7 @@ pixel g-start 640 790 181010
 pixel g-start 640 764 5c4848
 pixel g-start 40 763 d0778a
 pixel g-start 300 57 5c4848
-# The wallpaper: jiro's logo and cables in rose and sand on near-black.
+# The wallpaper: arcane's logo and cables in rose and sand on near-black.
 colours_in g-start 970 0 310 760 232323 d0778a c9b98f
 pixel g-start 100 600 232323
 pixel g-menu 200 319 181010
@@ -329,18 +329,18 @@ pixel g-paint-closed 400 200 ffffff not
 serial_has graphics "late window 0"
 pixel g-late 312 70 d0778a
 serial_has graphics "jsh> where"
-if grep -q "kiro panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
 # power: the menu's shut down turns the machine off by ACPI, with its
 # tables found by the BIOS way (two chipsets) and given by UEFI, and
 # restart restarts it (QEMU then stops).
 rm -f build/power-*.ppm
 # shellcheck disable=SC2046
-BOOT_VGA=std boot build/jiro.img power-pc $(mouse 40,780 click 326,738 click pause4 shot:power-pc-on)
+BOOT_VGA=std boot build/arcane.img power-pc $(mouse 40,780 click 326,738 click pause4 shot:power-pc-on)
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_EXTRA="-machine q35" BOOT_DISK=none boot build/jiro.img power-q35 $(mouse 40,780 click 326,738 click pause4 shot:power-q35-on)
+BOOT_VGA=std BOOT_EXTRA="-machine q35" BOOT_DISK=none boot build/arcane.img power-q35 $(mouse 40,780 click 326,738 click pause4 shot:power-q35-on)
 # shellcheck disable=SC2046
-BOOT_EFI=fat BOOT_VGA=std boot build/jiro.img power-uefi $(mouse 1008,163 click pause1 40,780 click 326,738 click pause4 shot:power-uefi-on)
+BOOT_EFI=fat BOOT_VGA=std boot build/arcane.img power-uefi $(mouse 1008,163 click pause1 40,780 click 326,738 click pause4 shot:power-uefi-on)
 for how in pc q35 uefi; do
   serial_has "power-$how" "power: off, by ACPI"
   if grep -q "by the emulators" "build/power-$how.serial"; then echo "FAIL [power-$how] ACPI did not turn it off"; ok=0
@@ -348,7 +348,7 @@ for how in pc q35 uefi; do
   off "power-$how-on"
 done
 # shellcheck disable=SC2046
-BOOT_VGA=std boot build/jiro.img power-restart $(mouse 40,780 click 210,738 click pause4 shot:power-restart-on)
+BOOT_VGA=std boot build/arcane.img power-restart $(mouse 40,780 click 210,738 click pause4 shot:power-restart-on)
 serial_has power-restart "power: restart"
 off power-restart-on
 
@@ -358,7 +358,7 @@ off power-restart-on
 # a pictures folder made again.
 long=$(python3 -c 'print("ab" * 60)')
 # shellcheck disable=SC2046
-boot build/jiro.img past $(keys "help" "help" "echo $long") vga:past-end pgup pgup pgup pgup pgup pgup vga:past-up pgdn pgdn pgdn pgdn pgdn pgdn vga:past-down \
+boot build/arcane.img past $(keys "help" "help" "echo $long") vga:past-end pgup pgup pgup pgup pgup pgup vga:past-up pgdn pgdn pgdn pgdn pgdn pgdn vga:past-down \
   pgup y vga:past-key
 serial_has past "jsh> echo $long"
 if tr -d '\r' <build/past.serial | grep -qx "$long"; then echo "PASS [past] a line of 125 characters was run whole"
@@ -367,9 +367,9 @@ screen_has past-up "jyu: ready - type help"
 if cmp -s build/past-end.vga build/past-down.vga; then echo "PASS [past] Page Down comes back to the end"
 else echo "FAIL [past] Page Down does not come back to the end"; ok=0; fi
 screen_has past-key "jsh> y"
-cp build/jiro-disk.img build/comfort-disk.img
+cp build/arcane-disk.img build/comfort-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/comfort-disk.img boot build/jiro.img comfort $(keys "rm -rf pictures" "help" "help") pause1 shot:c-end pgup pause0.5 shot:c-up \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/comfort-disk.img boot build/arcane.img comfort $(keys "rm -rf pictures" "help" "help") pause1 shot:c-end pgup pause0.5 shot:c-up \
   spc backspace pause0.5 shot:c-key $(mouse 640,300 mon:mouse_move:0:0:1 pause0.5 shot:c-wheel mon:mouse_move:0:0:-1 pause0.5 shot:c-wheel-back \
     302,782 click pause1 shot:c-settings alt-tab pause0.5 shot:c-tab alt-tab pause0.5 shot:c-tab2) \
   shot:c-screen print pause3 alt-tab $(keys "ls pictures")
@@ -383,7 +383,7 @@ pixel c-settings 310 69 d0778a not
 pixel c-tab 310 69 d0778a
 pixel c-tab 200 84 d0778a not
 pixel c-tab2 200 84 d0778a
-serial_has comfort "screenshot: /jiro/home/pictures/screen-2"
+serial_has comfort "screenshot: /arcane/home/pictures/screen-2"
 if python3 -c '
 import io, re, sys
 from PIL import Image
@@ -400,18 +400,18 @@ else echo "FAIL [comfort] the file is not the screen"; ok=0; fi
 if grep -A1 "^jsh> ls pictures" build/comfort.serial | grep -qE "screen-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}.bmp"; then echo "PASS [comfort] ls shows the picture"
 else echo "FAIL [comfort] ls does not show the picture"; ok=0; fi
 for f in past comfort; do
-  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
 # rust: rhello, a Rust program (apps/rhello on jrt), in a window: its
 # content is at 193,148 (320x200). Keys (a, Escape, Page Up, Page Down),
 # a move, a click and its release, a drag, the wheel both ways, then q.
-# Then 200 MiB taken and freed 1 MiB at a time (kiro's heap is 64 MiB), a
-# panic, what kiro must refuse, and a jiro-lang program still runs. The
-# jiro menu's tabi starts tabi.
+# Then 200 MiB taken and freed 1 MiB at a time (jinxed's heap is 64 MiB), a
+# panic, what jinxed must refuse, and an jinx-lang program still runs. The
+# arcane menu's tabi starts tabi.
 python3 tools/test-make-jx.py || ok=0
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img rust $(keys "run rhello") pause2 a esc pgup pgdn \
+BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img rust $(keys "run rhello") pause2 a esc pgup pgdn \
   $(mouse 203,168 pause1 click 208,170 down 213,178 up pause1 mon:mouse_move:0:0:1 pause1 mon:mouse_move:0:0:-1 pause1 \
     shot:rust-window q pause1 $(keys "run rhello alloc") pause5 $(keys "run rhello panic" "run rhello guard" "run count") \
     40,780 click 100,558 click pause10 shot:rust-menu)
@@ -425,19 +425,19 @@ done
 pixel rust-window 193 148 000040
 pixel rust-window 512 347 fefd40
 pixel rust-window 203 168 ffffff
-if grep -qE "^tabi: [0-9]+ blocker rules" build/rust.serial; then echo "PASS [rust] the jiro menu started tabi"
-else echo "FAIL [rust] the jiro menu did not start tabi"; ok=0; fi
-if grep -q "kiro panic" build/rust.serial 2>/dev/null; then echo "FAIL [rust] unexpected panic"; ok=0; fi
+if grep -qE "^tabi: [0-9]+ blocker rules" build/rust.serial; then echo "PASS [rust] the arcane menu started tabi"
+else echo "FAIL [rust] the arcane menu did not start tabi"; ok=0; fi
+if grep -q "jinxed panic" build/rust.serial 2>/dev/null; then echo "FAIL [rust] unexpected panic"; ok=0; fi
 
 # taskbar: unpin paint from its launcher's right-click menu, then the
 # taskbar's own menu, edit mode: rounded corners, the top edge, done. The
-# settings are in /jiro/system/taskbar.txt and stay after a restart.
+# settings are in /arcane/system/taskbar.txt and stay after a restart.
 cp build/graphics-disk.img build/taskbar-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img taskbar \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/arcane.img taskbar \
   $(mouse 188,782 rclick shot:tb-popup 250,745 click pause1 shot:tb-unpinned \
     600,782 rclick 650,718 click pause1 shot:tb-edit 574,690 click 574,504 click pause1 shot:tb-edit-top \
-    898,326 click pause1 shot:tb-top 700,400) $(keys "cat /jiro/system/taskbar.txt")
+    898,326 click pause1 shot:tb-top 700,400) $(keys "cat /arcane/system/taskbar.txt")
 pixel tb-popup 175 700 181010
 pixel tb-popup 170 700 5c4848
 pixel tb-unpinned 175 700 181010 not
@@ -452,7 +452,7 @@ for line in "edge top" "corners rounded" "pinned jyu files edit browser settings
   serial_has taskbar "$line"
 done
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/jiro.img taskbar2 shot:tb-again \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/arcane.img taskbar2 shot:tb-again \
   $(mouse 600,18 rclick 650,78 click 498,96 click pause1 898,740 click 112,782 pause1 rclick 200,709 pause1 shot:tb-round-popup)
 pixel tb-again 640 10 181010
 pixel tb-again 640 35 5c4848
@@ -464,28 +464,28 @@ pixel tb-round-popup 94 639 5c4848 not
 pixel tb-round-popup 300 709 2e2020
 
 # files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
-# Then files from the jiro menu: a folder made, a file copied into it and
-# renamed, one deleted, a sound opened, jiro's own folder refused. jsh sees
+# Then files from the arcane menu: a folder made, a file copied into it and
+# renamed, one deleted, a sound opened, arcane's own folder refused. jsh sees
 # it, and the path files copied is pasted in jyu.
-cp build/jiro-disk.img build/files-app-disk.img
+cp build/arcane-disk.img build/files-app-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/jiro.img files-app \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.img files-app \
   $(mouse 315,116 down 370,116 430,116 up pause1 shot:fa-select ctrl-shift-c e c h o spc x ctrl-shift-v ret \
     40,780 click 100,430 click pause3 shot:fa-open \
     ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
     backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
     c h ret pause2 w e ctrl-c pause1 shot:fa-work \
     259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
-  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /jiro/system" "ls")
-serial_has files-app "xjiro 0.1 - kiro"
+  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls")
+serial_has files-app "xarcane 0.1 - jinxed"
 pixel fa-select 340 110 b39a8e
-serial_has files-app "Welcome to jiro 0.1."
+serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
 serial_has files-app "play: no sound card"
 serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
-if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrote in /jiro/system"; ok=0
-else echo "PASS [files-app] files cannot write in /jiro/system"; fi
-if grep -q "kiro panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
+if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrote in /arcane/system"; ok=0
+else echo "PASS [files-app] files cannot write in /arcane/system"; fi
+if grep -q "jinxed panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
 
 # edit-view: the text editor from the taskbar: lines typed, one chosen with
 # Shift, cut and pasted twice, one undone, saved under a name; what is not
@@ -493,12 +493,12 @@ if grep -q "kiro panic" build/files-app.serial 2>/dev/null; then echo "FAIL [fil
 # next one, turned.
 cp build/graphics-disk.img build/edit-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/edit-disk.img boot build/jiro.img edit-view \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/edit-disk.img boot build/arcane.img edit-view \
   $(mouse 226,782 click pause3 shift-o n e ret t w o ret up shift-down ctrl-x ctrl-v ctrl-v ctrl-z ctrl-s pause1 \
     t ret pause1 t h r e e pause6 shot:ed-typed \
     150,782 click pause3 290,345 click pause1 d ret pause4 shot:vw-first right pause4 shot:vw-next r pause3 shot:vw-turned)
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/edit-disk.img boot build/jiro.img edit-kept \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/edit-disk.img boot build/arcane.img edit-kept \
   $(keys "cd documents" "cat t.txt" "ls" "go edit t.txt") pause3 shot:ed-kept
 pixel vw-first 648 314 e8331c
 pixel_near vw-next 914 474 ffc478
@@ -506,14 +506,14 @@ pixel_near vw-turned 710 502 ffc478
 serial_has edit-kept "One"
 serial_has edit-kept "t.txt.unsaved"
 for s in edit-view edit-kept; do
-  if grep -q "kiro panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
 # full: jyu fills the screen with two clicks on its title, more columns and
 # rows for jsh and for Linux programs; edit with its button; both come back.
 cp build/graphics-disk.img build/full-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/full-disk.img boot build/jiro.img full \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/full-disk.img boot build/arcane.img full \
   $(mouse 600,70 dclick l s ret pause1 shot:full-jyu 600,12 dclick shot:full-back \
     226,782 click pause3 1022,135 click pause1 h i pause1 shot:full-edit 1248,13 click pause1 shot:full-less)
 # The terminal's own corner, then the room its window had.
@@ -527,17 +527,17 @@ pixel full-edit 200 13 1a1313
 pixel full-less 100 700 232323
 pixel full-less 230 135 1a1313
 for s in full; do
-  if grep -q "kiro panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
 # settings: the launcher opens the window (content at 190,97, 900x594).
 # The accent goes blue, the wallpaper becomes a picture from
-# /jiro/home/pictures, the taskbar goes to the top and back; then the
+# /arcane/home/pictures, the taskbar goes to the top and back; then the
 # drivers, sound and about pages, and the clock from the network is turned
 # off. The look stays after a restart.
 cp build/graphics-disk.img build/settings-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/settings-disk.img boot build/arcane.img settings \
   $(mouse 302,782 click pause1 shot:set-appearance 736,207 click pause1 shot:set-blue \
     931,407 click pause3 shot:set-picture 290,185 click pause1 680,200 click pause1 shot:set-taskbar \
     596,200 click pause1 290,345 click pause1 shot:set-drivers 290,249 click pause1 shot:set-sound \
@@ -546,9 +546,9 @@ serial_has settings "settings: open"
 if grep -q "jsh> where" build/settings.serial; then echo "FAIL [settings] jsh ran a line typed at the settings window"; ok=0
 else echo "PASS [settings] what is typed at the settings window is not run"; fi
 serial_has settings "settings: clock from the network off"
-serial_has settings "settings: accent 3a7bd5, wallpaper jiro"
-serial_has settings "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
-serial_has settings "settings: accent 3a7bd5, wallpaper /jiro/home/pictures/dusk.jpg"
+serial_has settings "settings: accent 3a7bd5, wallpaper arcane"
+serial_has settings "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
+serial_has settings "settings: accent 3a7bd5, wallpaper /arcane/home/pictures/dusk.jpg"
 pixel set-appearance 190 97 181010
 pixel set-appearance 210 140 b39a8e
 pixel set-appearance 200 84 d0778a
@@ -561,45 +561,45 @@ pixel set-taskbar 640 35 5c4848
 pixel set-drivers 640 790 181010
 pixel set-drivers 210 333 b39a8e
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/settings-disk.img boot build/jiro.img settings2 shot:set-again
-serial_has settings2 "wallpaper: /jiro/home/pictures/dusk.jpg (1280x800)"
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/settings-disk.img boot build/arcane.img settings2 shot:set-again
+serial_has settings2 "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
 pixel_near set-again 100 560 de7a48
 pixel_near set-again 1200 100 271d35
 pixel set-again 310 69 3a7bd5
 # settings-huge: a picture far too big for memory (a 54-byte BMP header
 # saying 8192x4096) as the wallpaper at boot, with 128 MiB of memory: it is
-# refused and jiro starts. Then the two pictures, taken in turn many times,
+# refused and arcane starts. Then the two pictures, taken in turn many times,
 # do not use up the memory.
 rm -rf build/huge-root && cp -r build/graphics-root build/huge-root
-python3 - build/huge-root/jiro/home/pictures/huge.bmp <<'PY'
+python3 - build/huge-root/arcane/home/pictures/huge.bmp <<'PY'
 import struct, sys
 h = b"BM" + struct.pack("<IHHI", 54, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 8192, 4096, 1, 24, 0, 0, 0, 0, 0, 0)
 open(sys.argv[1], "wb").write(h)
 PY
-printf 'accent e8331c\nwallpaper /jiro/home/pictures/huge.bmp\n' > build/huge-root/jiro/system/appearance.txt
+printf 'accent e8331c\nwallpaper /arcane/home/pictures/huge.bmp\n' > build/huge-root/arcane/system/appearance.txt
 rm -f build/huge-disk.img
 jfs/target/release/mkjfs build/huge-disk.img build/huge-root >/dev/null
 turns=""
 for _ in 1 2 3 4 5 6 7 8; do turns="$turns 676,407 click pause1 931,407 click pause1"; done
 # shellcheck disable=SC2046,SC2086
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/huge-disk.img boot build/jiro.img settings-huge \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/huge-disk.img boot build/arcane.img settings-huge \
   $(mouse 302,782 click pause1 $turns)
-serial_has settings-huge "wallpaper: /jiro/home/pictures/huge.bmp: the picture is too big"
+serial_has settings-huge "wallpaper: /arcane/home/pictures/huge.bmp: the picture is too big"
 serial_has settings-huge "jyu: ready"
-serial_has settings-huge "wallpaper: /jiro/home/pictures/dots.png (320x200)"
-serial_has settings-huge "settings: accent e8331c, wallpaper /jiro/home/pictures/dusk.jpg"
+serial_has settings-huge "wallpaper: /arcane/home/pictures/dots.png (320x200)"
+serial_has settings-huge "settings: accent e8331c, wallpaper /arcane/home/pictures/dusk.jpg"
 for s in settings settings2 settings-huge; do
-  if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
-# uefi: jiro-boot for UEFI (OVMF) from the files of build/esp: the desktop
+# uefi: arcane-boot for UEFI (OVMF) from the files of build/esp: the desktop
 # on the firmware's screen, the files in memory, and a change that stays
 # until power off.
 # shellcheck disable=SC2046
-BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img uefi $(mouse 1008,163 click) \
+BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img uefi $(mouse 1008,163 click) \
   $(keys "ls" "write note.txt hi" "cat note.txt")
 serial_has uefi "installer: closed"
-serial_has uefi "jiro-boot (UEFI)"
+serial_has uefi "arcane-boot (UEFI)"
 serial_has uefi "boot: UEFI"
 serial_has uefi "screen: 1280x800"
 serial_has uefi "disk: in memory, $(disk_files) files (changes are lost at power off)"
@@ -608,14 +608,14 @@ serial_has uefi "jsh> cat note.txt"
 pixel uefi 640 764 5c4848
 pixel uefi 300 57 5c4848
 pixel uefi 40 763 d0778a
-if grep -q "kiro panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
-# iso-cd, iso-usb: build/jiro.iso as a CD and as a USB stick (xHCI), with
+# iso-cd, iso-usb: build/arcane.iso as a CD and as a USB stick (xHCI), with
 # the UEFI firmware.
 for how in cd usb; do
   # shellcheck disable=SC2046
-  BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
-  serial_has "iso-$how" "jiro-boot (UEFI)"
+  BOOT_EFI=$how BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img "iso-$how" $(mouse 1008,163 click) $(keys "ls")
+  serial_has "iso-$how" "arcane-boot (UEFI)"
   serial_has "iso-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
   pixel "iso-$how" 640 764 5c4848
@@ -624,7 +624,7 @@ done
 # usb: no PS/2 controller at all; keys and the mouse come through xHCI.
 # shellcheck disable=SC2046
 BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-mouse" BOOT_VGA=std \
-  boot build/jiro.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
+  boot build/arcane.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 0 hubs"
 serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-menu 200 319 181010
@@ -634,7 +634,7 @@ pixel usb-menu 200 319 181010
 # shellcheck disable=SC2046
 BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=2 \
   -device usb-kbd,bus=xhci.0,port=2.1 -device usb-hub,bus=xhci.0,port=2.3 -device usb-mouse,bus=xhci.0,port=2.3.4" \
-  BOOT_VGA=std boot build/jiro.img usb-hub $(keys "ls") $(mouse 40,780 click shot:usb-hub-menu)
+  BOOT_VGA=std boot build/arcane.img usb-hub $(keys "ls") $(mouse 40,780 click shot:usb-hub-menu)
 serial_has usb-hub "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 2 hubs"
 serial_has usb-hub ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 pixel usb-hub-menu 200 319 181010
@@ -645,19 +645,19 @@ pixel usb-hub-menu 200 319 181010
 # controller's port 5: ports 1 to 4 are its USB 3 ones.)
 # shellcheck disable=SC2046
 BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci" \
-  boot build/jiro.img usb-hotplug pause8 mon:device_add:usb-kbd,bus=xhci.0,port=1,id=k1 pause2 $(keys "ls") pause1 \
+  boot build/arcane.img usb-hotplug pause8 mon:device_add:usb-kbd,bus=xhci.0,port=1,id=k1 pause2 $(keys "ls") pause1 \
   mon:device_del:k1 pause2 mon:device_add:usb-kbd,bus=xhci.0,port=1,id=k2 pause2 $(keys "cat notes.txt") pause1 \
   mon:device_add:usb-mouse,bus=xhci.0,port=3,id=m1 pause2 $(mouse 40,780 click shot:usb-hotplug-menu)
 serial_has usb-hotplug "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs"
 serial_has usb-hotplug "usb: port 5: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-hotplug "usb: port 5 unplugged"
 serial_has usb-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-serial_has usb-hotplug "jiro is written from scratch: no Linux, Unix or BSD inside."
+serial_has usb-hotplug "arcane is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hotplug "usb: port 7: 0 keyboards, 1 mice, 0 hubs"
 pixel usb-hotplug-menu 200 319 181010
 if [ "$(grep -c "usb: port 5: 1 keyboards" build/usb-hotplug.serial)" = 2 ]; then echo "PASS [usb-hotplug] the keyboard was taken twice"
 else echo "FAIL [usb-hotplug] the keyboard was not taken twice"; ok=0; fi
-if grep -q "kiro panic" build/usb-hotplug.serial; then echo "FAIL [usb-hotplug] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/usb-hotplug.serial; then echo "FAIL [usb-hotplug] unexpected panic"; ok=0; fi
 
 # usb-hub-hotplug: only a hub at boot (QEMU's port 2, the controller's
 # port 6); then a keyboard plugged into its port 1 types, is taken out,
@@ -665,7 +665,7 @@ if grep -q "kiro panic" build/usb-hotplug.serial; then echo "FAIL [usb-hotplug] 
 # plugged into its ports 2 and 4 at once, and the mouse opens the menu.
 # shellcheck disable=SC2046
 BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-hub,bus=xhci.0,port=2" \
-  boot build/jiro.img usb-hub-hotplug pause8 mon:device_add:usb-kbd,bus=xhci.0,port=2.1,id=k1 pause2 $(keys "ls") pause1 \
+  boot build/arcane.img usb-hub-hotplug pause8 mon:device_add:usb-kbd,bus=xhci.0,port=2.1,id=k1 pause2 $(keys "ls") pause1 \
   mon:device_del:k1 pause2 mon:device_add:usb-kbd,bus=xhci.0,port=2.1,id=k2 pause2 $(keys "cat notes.txt") pause1 \
   mon:device_add:usb-kbd,bus=xhci.0,port=2.2,id=k3 mon:device_add:usb-mouse,bus=xhci.0,port=2.4,id=m1 pause3 \
   $(mouse 40,780 click shot:usb-hub-hotplug-menu)
@@ -673,17 +673,17 @@ serial_has usb-hub-hotplug "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 1 hubs"
 serial_has usb-hub-hotplug "usb: port 6.1: 1 keyboards, 0 mice, 0 hubs"
 serial_has usb-hub-hotplug "usb: port 6.1 unplugged"
 serial_has usb-hub-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-serial_has usb-hub-hotplug "jiro is written from scratch: no Linux, Unix or BSD inside."
+serial_has usb-hub-hotplug "arcane is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hub-hotplug "usb: port 6.4: 0 keyboards, 1 mice, 0 hubs"
 serial_has usb-hub-hotplug "usb: port 6.2: 1 keyboards, 0 mice, 0 hubs"
 pixel usb-hub-hotplug-menu 200 319 181010
 if [ "$(grep -c "usb: port 6.1: 1 keyboards" build/usb-hub-hotplug.serial)" = 2 ]; then echo "PASS [usb-hub-hotplug] the keyboard was taken twice"
 else echo "FAIL [usb-hub-hotplug] the keyboard was not taken twice"; ok=0; fi
-if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-hotplug] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-hotplug] unexpected panic"; ok=0; fi
 
 # usb-stick: a FAT32 stick (made by mkfs.fat and mtools, kept sparse in
-# kiro/src/fat/fixtures) plugged in after boot: its files are in
-# /jiro/usb/usb0, and jsh writes, adds to, makes, moves and deletes there
+# jinxed/src/fat/fixtures) plugged in after boot: its files are in
+# /arcane/usb/usb0, and jsh writes, adds to, makes, moves and deletes there
 # (dosfstools and mtools check the stick after); files and folders are
 # copied and moved between the stick and jfs, with Linux's and Windows'
 # command names; text goes through |, > and <, and * stands for names;
@@ -692,43 +692,43 @@ if grep -q "kiro panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-h
 # with its stick, hence a copy). (QEMU's stick is a USB 3
 # one: its port 1 is the controller's port 1.)
 # A Linux program changes only the case of a name there: the file stays.
-python3 tools/sparse.py unpack kiro/src/fat/fixtures/fat32.sparse build/stick.img
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse build/stick.img
 cp build/stick.img build/stick2.img
 rm -rf build/stick-root && cp -r build/root build/stick-root
-musl-gcc -static-pie -O2 -Wall -o build/stick-root/jiro/system/mv tests/linux/mv.c
+musl-gcc -static-pie -O2 -Wall -o build/stick-root/arcane/system/mv tests/linux/mv.c
 rm -f build/stick-disk.img
 jfs/target/release/mkjfs build/stick-disk.img build/stick-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/stick-disk.img BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
   -drive if=none,id=stick,format=raw,file=build/stick.img -drive if=none,id=stick2,format=raw,file=build/stick2.img" \
-  boot build/jiro.img usb-stick pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
-  $(keys "ls /jiro" "ls /jiro/usb/usb0" "cat /jiro/usb/usb0/hello.txt" "cd /jiro/usb/usb0/photos" "ls" "write x.txt hi" "add x.txt there" "make trip" "move x.txt trip/notes-of-my-trip.txt" "cat trip/notes-of-my-trip.txt" "ls trip" "delete /jiro/usb/usb0/big.bin" "move /jiro/usb/usb0 /jiro/home" "cd /jiro/home") \
+  boot build/arcane.img usb-stick pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
+  $(keys "ls /arcane" "ls /arcane/usb/usb0" "cat /arcane/usb/usb0/hello.txt" "cd /arcane/usb/usb0/photos" "ls" "write x.txt hi" "add x.txt there" "make trip" "move x.txt trip/notes-of-my-trip.txt" "cat trip/notes-of-my-trip.txt" "ls trip" "delete /arcane/usb/usb0/big.bin" "move /arcane/usb/usb0 /arcane/home" "cd /arcane/home") \
   pause1 vga:usb-stick-files \
-  $(keys "clear" "cp notes.txt /jiro/usb/usb0" "cp -r /jiro/usb/usb0/photos pics" "cat \"pics/summer 2026.txt\"" \
-    "dir pics\\trip" "echo Bye now > bye.txt" "mv bye.txt /jiro/usb/usb0" "type /jiro/usb/usb0/bye.txt" "ls" "rm -r pics" "ls") \
+  $(keys "clear" "cp notes.txt /arcane/usb/usb0" "cp -r /arcane/usb/usb0/photos pics" "cat \"pics/summer 2026.txt\"" \
+    "dir pics\\trip" "echo Bye now > bye.txt" "mv bye.txt /arcane/usb/usb0" "type /arcane/usb/usb0/bye.txt" "ls" "rm -r pics" "ls") \
   pause1 vga:usb-stick-copy \
-  $(keys "clear" "cat /jiro/usb/usb0/hello.txt | wc -w" "find /jiro/usb/usb0 -name \"*.txt\" | grep summer" \
+  $(keys "clear" "cat /arcane/usb/usb0/hello.txt | wc -w" "find /arcane/usb/usb0 -name \"*.txt\" | grep summer" \
     "ls *.txt && echo all good" "cat nothing || echo no file; echo then" "type notes.txt | findstr /i SCRATCH" \
-    "find /jiro/usb/usb0 -type d > dirs.txt" "sort -r < dirs.txt | head -n 1") \
+    "find /arcane/usb/usb0 -type d > dirs.txt" "sort -r < dirs.txt | head -n 1") \
   pause1 vga:usb-stick-pipes \
   $(keys "clear" "set CITY=Kyoto" "echo Hello from %CITY%, \$USER" "export DAY=\"a fine day\"" "echo \${DAY} in ~" \
-    "cd /jiro/usb/usb0" "cd -" "cat nothing" "echo \$?" "echo it is" "!!" "date" "whoami") \
+    "cd /arcane/usb/usb0" "cd -" "cat nothing" "echo \$?" "echo it is" "!!" "date" "whoami") \
   pause1 vga:usb-stick-vars \
-  $(keys "clear" "cp notes.txt /jiro/usb/usb0/tabi.jx" "cp /jiro/system/programs/tabi.jx /jiro/usb/usb0" \
-    "cp /jiro/usb/usb0/tabi.jx back.jx" "rm back.jx") pause3 \
-  $(keys "cp -r /jiro/system/blocker /jiro/usb/usb0/a && cp -r /jiro/usb/usb0/a /jiro/usb/usb0/b; echo not this") ctrl-c pause1 $(keys "echo still here") \
-  pause1 vga:usb-stick-stop mon:device_del:s1 pause2 $(keys "ls /jiro/usb" "ls /jiro/usb/usb0") \
-  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /jiro/usb" "cat /jiro/usb/usb1/hello.txt" \
-    "cd /jiro/usb/usb1" "run /jiro/system/mv hello.txt Hello.Txt" "cat Hello.Txt")
+  $(keys "clear" "cp notes.txt /arcane/usb/usb0/tabi.jx" "cp /arcane/system/programs/tabi.jx /arcane/usb/usb0" \
+    "cp /arcane/usb/usb0/tabi.jx back.jx" "rm back.jx") pause3 \
+  $(keys "cp -r /arcane/system/blocker /arcane/usb/usb0/a && cp -r /arcane/usb/usb0/a /arcane/usb/usb0/b; echo not this") ctrl-c pause1 $(keys "echo still here") \
+  pause1 vga:usb-stick-stop mon:device_del:s1 pause2 $(keys "ls /arcane/usb" "ls /arcane/usb/usb0") \
+  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick2,id=s2 pause3 $(keys "ls /arcane/usb" "cat /arcane/usb/usb1/hello.txt" \
+    "cd /arcane/usb/usb1" "run /arcane/system/mv hello.txt Hello.Txt" "cat Hello.Txt")
 serial_has usb-stick "usb: port 1: 0 keyboards, 0 mice, 0 hubs, 1 disks"
-serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb0"
+serial_has usb-stick "usb: usb0 is FAT32, in /arcane/usb/usb0"
 screen_has usb-stick-files "hello from a FAT stick"
 serial_has usb-stick "home/  linux/  system/  usb/"
 serial_has usb-stick "A long file name.txt"
 serial_has usb-stick "hello from a FAT stick"
 serial_has usb-stick "summer 2026.txt"
 serial_has usb-stick "notes-of-my-trip.txt"
-serial_has usb-stick "move: can't change /jiro/usb/usb0"
+serial_has usb-stick "move: can't change /arcane/usb/usb0"
 if tr -d '\r' <build/usb-stick.serial | grep -A1 -x "hi" | grep -qx "there"; then echo "PASS [usb-stick] written and read back"
 else echo "FAIL [usb-stick] not written"; ok=0; fi
 if command -v fsck.fat >/dev/null 2>&1 || [ -x /usr/sbin/fsck.fat ]; then
@@ -745,21 +745,21 @@ screen_has usb-stick-copy "Bye now"
 serial_has usb-stick "notes.txt  pics/  pictures/"
 screen_has usb-stick-copy ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 if command -v mtype >/dev/null 2>&1; then
-  if MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::notes.txt | cmp -s - root/jiro/home/notes.txt && [ "$(MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::bye.txt)" = "Bye now" ]; then echo "PASS [usb-stick] copied and moved onto the stick"
+  if MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::notes.txt | cmp -s - root/arcane/home/notes.txt && [ "$(MTOOLS_SKIP_CHECK=1 mtype -i build/stick.img ::bye.txt)" = "Bye now" ]; then echo "PASS [usb-stick] copied and moved onto the stick"
   else echo "FAIL [usb-stick] not copied or moved onto the stick"; ok=0; fi
 fi
 screen_has usb-stick-pipes "      5"
-screen_has usb-stick-pipes "/jiro/usb/usb0/Photos/summer 2026.txt"
+screen_has usb-stick-pipes "/arcane/usb/usb0/Photos/summer 2026.txt"
 screen_has usb-stick-pipes "notes.txt  welcome.txt"
 screen_has usb-stick-pipes "all good"
 screen_has usb-stick-pipes "cat: not found: nothing"
 screen_has usb-stick-pipes "no file"
 screen_has usb-stick-pipes "then"
-screen_has usb-stick-pipes "$(head -1 root/jiro/home/notes.txt)"
-screen_has usb-stick-pipes "/jiro/usb/usb0/Photos/trip"
-screen_has usb-stick-vars "Hello from Kyoto, jiro"
-screen_has usb-stick-vars "a fine day in /jiro/home"
-screen_has usb-stick-vars "/jiro/home"
+screen_has usb-stick-pipes "$(head -1 root/arcane/home/notes.txt)"
+screen_has usb-stick-pipes "/arcane/usb/usb0/Photos/trip"
+screen_has usb-stick-vars "Hello from Kyoto, arcane"
+screen_has usb-stick-vars "a fine day in /arcane/home"
+screen_has usb-stick-vars "/arcane/home"
 screen_has usb-stick-vars "1"
 screen_has usb-stick-vars "echo it is"
 if python3 -c 'import sys,re; d=open("build/usb-stick-vars.vga","rb").read(); rows=[bytes(d[r*160+i] for i in range(0,160,2)).decode("cp437").rstrip() for r in range(25)]; sys.exit(0 if any(re.fullmatch(r"20\d\d-\d\d-\d\d \d\d:\d\d", r) for r in rows) else 1)'; then echo "PASS [usb-stick] date shows the day and time"
@@ -768,7 +768,7 @@ else echo "FAIL [usb-stick] date"; ok=0; fi
 # Ctrl+C on the USB keyboard stops (with the rest of its line), leaving
 # the stick sound (fsck.fat above).
 if command -v mtype >/dev/null 2>&1; then
-  if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/stick.img ::tabi.jx - | cmp -s - build/root/jiro/system/programs/tabi.jx; then echo "PASS [usb-stick] a large file copied over a small one"
+  if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/stick.img ::tabi.jx - | cmp -s - build/root/arcane/system/programs/tabi.jx; then echo "PASS [usb-stick] a large file copied over a small one"
   else echo "FAIL [usb-stick] the large file is not the same"; ok=0; fi
 fi
 screen_has usb-stick-stop "jsh: stopped"
@@ -776,29 +776,29 @@ screen_has usb-stick-stop "still here"
 if grep -qx "not this" <(tr -d '\r' <build/usb-stick.serial); then echo "FAIL [usb-stick] the line went on after Ctrl+C"; ok=0; fi
 serial_has usb-stick "usb: port 1 unplugged"
 serial_has usb-stick "(empty)"
-serial_has usb-stick "ls: not found: /jiro/usb/usb0"
-serial_has usb-stick "usb: usb0 is FAT32, in /jiro/usb/usb1"
+serial_has usb-stick "ls: not found: /arcane/usb/usb0"
+serial_has usb-stick "usb: usb0 is FAT32, in /arcane/usb/usb1"
 serial_has usb-stick "mv: ok"
 if [ "$(grep -c "hello from a FAT stick" build/usb-stick.serial)" = 3 ]; then echo "PASS [usb-stick] read again as usb1, and after mv"
 else echo "FAIL [usb-stick] not read again as usb1, or gone after mv"; ok=0; fi
-if grep -q "kiro panic" build/usb-stick.serial; then echo "FAIL [usb-stick] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/usb-stick.serial; then echo "FAIL [usb-stick] unexpected panic"; ok=0; fi
 
 # usb-exfat: an exFAT stick (made by mkfs.exfat and exfat-fuse,
 # tools/make-exfat-fixtures.sh), as those over 32 GiB are: read, written,
 # and found sound by fsck.exfat after.
-python3 tools/sparse.py unpack kiro/src/fat/fixtures/exfat.sparse build/exfat.img
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/exfat.sparse build/exfat.img
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=240 BOOT_MENU="" BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
   -drive if=none,id=stick,format=raw,file=build/exfat.img" \
-  boot build/jiro.img usb-exfat pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
-  $(keys "cd /jiro/usb/usb0" "ls" "cat hello.txt" "ls photos" "cp /jiro/system/programs/tabi.jx browser.jx" "echo from jiro > note.txt" "add note.txt twice" \
-    "make trip" "mv note.txt trip/a-longer-name-than-before.txt" "cat trip/a-longer-name-than-before.txt" "rm big.bin" "cp -r trip /jiro/home" "ls /jiro/home/trip" "ls") \
-  pause3 shot:usb-exfat pause1 mon:device_del:s1 pause2 $(keys "ls /jiro/usb")
-serial_has usb-exfat "usb: usb0 is exFAT, in /jiro/usb/usb0"
+  boot build/arcane.img usb-exfat pause8 mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
+  $(keys "cd /arcane/usb/usb0" "ls" "cat hello.txt" "ls photos" "cp /arcane/system/programs/tabi.jx browser.jx" "echo from arcane > note.txt" "add note.txt twice" \
+    "make trip" "mv note.txt trip/a-longer-name-than-before.txt" "cat trip/a-longer-name-than-before.txt" "rm big.bin" "cp -r trip /arcane/home" "ls /arcane/home/trip" "ls") \
+  pause3 shot:usb-exfat pause1 mon:device_del:s1 pause2 $(keys "ls /arcane/usb")
+serial_has usb-exfat "usb: usb0 is exFAT, in /arcane/usb/usb0"
 serial_has usb-exfat "hello from an exFAT stick"
 serial_has usb-exfat "été à Paris.txt"
 serial_has usb-exfat "a-longer-name-than-before.txt"
-if tr -d '\r' <build/usb-exfat.serial | grep -A1 -x "from jiro" | grep -qx "twice"; then echo "PASS [usb-exfat] written and read back"
+if tr -d '\r' <build/usb-exfat.serial | grep -A1 -x "from arcane" | grep -qx "twice"; then echo "PASS [usb-exfat] written and read back"
 else echo "FAIL [usb-exfat] not written"; ok=0; fi
 if tr -d '\r' <build/usb-exfat.serial | grep browser.jx | grep trip/ | grep -vq big.bin; then echo "PASS [usb-exfat] copied, made and deleted"
 else echo "FAIL [usb-exfat] not copied, made or deleted"; ok=0; fi
@@ -807,22 +807,22 @@ if [ -x /usr/sbin/fsck.exfat ]; then
   if /usr/sbin/fsck.exfat -n build/exfat.img >build/usb-exfat.fsck 2>&1 && grep -q ": clean. directories 3, files 6" build/usb-exfat.fsck; then echo "PASS [usb-exfat] fsck.exfat finds it sound"
   else echo "FAIL [usb-exfat] fsck.exfat: $(cat build/usb-exfat.fsck)"; ok=0; fi
 fi
-if grep -q "kiro panic" build/usb-exfat.serial; then echo "FAIL [usb-exfat] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/usb-exfat.serial; then echo "FAIL [usb-exfat] unexpected panic"; ok=0; fi
 
 # accents: a French keyboard (the keys are QEMU's, US ones: 2 types é,
 # bracket_left then e types ê), names with accents, in the desktop, and in
 # the PC's own text mode.
 rm -rf build/accents-root && cp -r build/root build/accents-root
-printf 'region 1\nkeyboard fr\n' > build/accents-root/jiro/system/region.txt
+printf 'region 1\nkeyboard fr\n' > build/accents-root/arcane/system/region.txt
 rm -f build/accents.img
 jfs/target/release/mkjfs build/accents.img build/accents-root >/dev/null
 # "echo ça, fenêtre > été.txt", "ls", "cat ét" and Tab, "cat ete.txt" with
 # the first letter taken back.
 fr="e c h o spc 9 q m spc f e n bracket_left e t r e spc shift-less spc 2 t 2 shift-comma t x t ret l s ret c q t spc 2 t tab ret e c h o spc 2 2 backspace 0 ret"
 # shellcheck disable=SC2086
-BOOT_VGA=std BOOT_DISK=build/accents.img boot build/jiro.img accents $fr shot:accents
+BOOT_VGA=std BOOT_DISK=build/accents.img boot build/arcane.img accents $fr shot:accents
 # shellcheck disable=SC2086
-BOOT_MENU="down ret" BOOT_VGA=std BOOT_DISK=build/accents.img boot build/jiro.img accents-text $fr
+BOOT_MENU="down ret" BOOT_VGA=std BOOT_DISK=build/accents.img boot build/arcane.img accents-text $fr
 for run in accents accents-text; do
   serial_has $run "jsh> echo ça, fenêtre > été.txt"
   serial_has $run "jsh> cat été.txt"
@@ -834,54 +834,54 @@ screen_has accents-text "jsh> cat été.txt"
 screen_has accents-text "ça, fenêtre"
 screen_has accents-text "éà"
 
-# kumi, the boot menu of jiro-boot. BIOS: the menu in 80x25 text, Down to
-# "jiro (text mode)" on a machine that has the desktop: jyu stays in VGA
-# text. The countdown boots jiro with no key. Safe mode starts no service,
+# kumi, the boot menu of arcane-boot. BIOS: the menu in 80x25 text, Down to
+# "arcane (text mode)" on a machine that has the desktop: jyu stays in VGA
+# text. The countdown boots arcane with no key. Safe mode starts no service,
 # check the disk reads every file, reboot reboots (QEMU then stops).
-BOOT_MENU="vga:kumi-bios down pause0.3 vga:kumi-bios2 ret" BOOT_VGA=std boot build/jiro.img kumi-text $(keys "ls")
-screen_has kumi-bios "   kumi · jiro-boot 0.1"
-screen_has kumi-bios "      jiro boots in 5 s"
-screen_has kumi-bios2 "      jiro (text mode)"
+BOOT_MENU="vga:kumi-bios down pause0.3 vga:kumi-bios2 ret" BOOT_VGA=std boot build/arcane.img kumi-text $(keys "ls")
+screen_has kumi-bios "   kumi · arcane-boot 0.1"
+screen_has kumi-bios "      arcane boots in 5 s"
+screen_has kumi-bios2 "      arcane (text mode)"
 screen_has kumi-bios2 "      countdown stopped"
 screen_has kumi-bios2 " more To come"
 serial_has kumi-text "kumi: menu"
-serial_has kumi-text "kumi: jiro (text mode)"
+serial_has kumi-text "kumi: arcane (text mode)"
 serial_has kumi-text "kumi: text mode"
 serial_has kumi-text "screen: text 80x25"
 screen_has kumi-text "jsh> ls"
-BOOT_MENU="" boot build/jiro.img kumi-wait pause6 $(keys "ls")
-if tr -d '\r' < build/kumi-wait.serial 2>/dev/null | grep -qx "kumi: jiro"; then echo "PASS [kumi-wait] the countdown booted jiro"
-else echo "FAIL [kumi-wait] the countdown did not boot jiro"; ok=0; fi
+BOOT_MENU="" boot build/arcane.img kumi-wait pause6 $(keys "ls")
+if tr -d '\r' < build/kumi-wait.serial 2>/dev/null | grep -qx "kumi: arcane"; then echo "PASS [kumi-wait] the countdown booted arcane"
+else echo "FAIL [kumi-wait] the countdown did not boot arcane"; ok=0; fi
 serial_has kumi-wait "notes.txt  pictures/  welcome.txt"
 rm -rf build/kumi-root && cp -r build/root build/kumi-root
-printf 'run clock 30\nstart at boot\n' > build/kumi-root/jiro/system/services/ticker.txt
+printf 'run clock 30\nstart at boot\n' > build/kumi-root/arcane/system/services/ticker.txt
 rm -f build/kumi-disk.img
 jfs/target/release/mkjfs build/kumi-disk.img build/kumi-root >/dev/null
-BOOT_DISK=build/kumi-disk.img boot build/jiro.img kumi-normal
+BOOT_DISK=build/kumi-disk.img boot build/arcane.img kumi-normal
 serial_has kumi-normal "hajime: ticker started at boot"
-BOOT_MENU="down down ret" BOOT_DISK=build/kumi-disk.img boot build/jiro.img kumi-safe $(keys "tasks")
+BOOT_MENU="down down ret" BOOT_DISK=build/kumi-disk.img boot build/arcane.img kumi-safe $(keys "tasks")
 serial_has kumi-safe "kumi: safe mode"
 serial_has kumi-safe "hajime: safe mode: no service started at boot"
 if grep -q "started at boot (task" build/kumi-safe.serial 2>/dev/null || grep -q " clock" build/kumi-safe.serial 2>/dev/null
 then echo "FAIL [kumi-safe] a service started"; ok=0
 else echo "PASS [kumi-safe] no service started"; fi
-BOOT_MENU="down down down ret" boot build/jiro.img kumi-check
+BOOT_MENU="down down down ret" boot build/arcane.img kumi-check
 serial_has kumi-check "kumi: check the disk"
 serial_has kumi-check "folders, "
 serial_has kumi-check "KiB read: all readable"
 serial_has kumi-check "jyu: ready"
-BOOT_MENU="up ret" boot build/jiro.img kumi-reboot
+BOOT_MENU="up ret" boot build/arcane.img kumi-reboot
 serial_has kumi-reboot "kumi: reboot"
-if grep -q "jiro 0.1" build/kumi-reboot.serial 2>/dev/null; then echo "FAIL [kumi-reboot] kiro started"; ok=0
+if grep -q "arcane 0.1" build/kumi-reboot.serial 2>/dev/null; then echo "FAIL [kumi-reboot] jinxed started"; ok=0
 else echo "PASS [kumi-reboot] rebooted"; fi
 
 # kumi on UEFI: the menu on the firmware's screen (paper, the chosen entry
 # in dark red, the picture at the right), then text mode: jyu's
 # cells on the whole screen, twice their size, no desktop.
-BOOT_MENU="pause0.5 shot:kumi-menu down ret" BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img kumi-uefi \
+BOOT_MENU="pause0.5 shot:kumi-menu down ret" BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img kumi-uefi \
   $(keys "ls") shot:kumi-uefi-text
 serial_has kumi-uefi "kumi: menu"
-serial_has kumi-uefi "kumi: jiro (text mode)"
+serial_has kumi-uefi "kumi: arcane (text mode)"
 serial_has kumi-uefi "screen: text 80x25 on 1280x800"
 serial_has kumi-uefi "notes.txt  pictures/  welcome.txt"
 pixel kumi-menu 5 5 d4d4cb
@@ -890,10 +890,10 @@ pixel kumi-menu 900 180 7a1f1f
 pixel kumi-menu 940 180 161616
 pixel kumi-uefi-text 5 5 000000
 pixel kumi-uefi-text 640 764 000000
-if grep -q "kiro panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
 # "UEFI firmware settings": OsIndications asks the firmware for its
 # settings at the next start, and the machine restarts.
-BOOT_MENU="down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/jiro.img kumi-firmware
+BOOT_MENU="down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/arcane.img kumi-firmware
 serial_has kumi-firmware "kumi: UEFI firmware settings"
 if python3 -c 'import sys; sys.exit(0 if "OsIndications\0".encode("utf-16-le") in open("build/ovmf-vars.fd","rb").read() else 1)'
 then echo "PASS [kumi-firmware] OsIndications set"
@@ -902,7 +902,7 @@ else echo "FAIL [kumi-firmware] OsIndications not set"; ok=0; fi
 # jyu: "hel" Tab Enter -> help; "abc" Enter -> unknown; "h" Tab Tab -> list;
 # Ctrl+C; Up Up Enter -> help again (history: help, abc).
 tools/build.sh >/dev/null || { echo "FAIL: build"; exit 1; }
-boot build/jiro.img keys \
+boot build/arcane.img keys \
   h e l tab ret \
   a b c ret \
   h tab tab ctrl-c \
@@ -927,8 +927,8 @@ last=$(last_row keys)
 if [ "$last" = "jsh>" ]; then echo "PASS [keys] screen ends with an empty prompt"
 else echo "FAIL [keys] last screen row is '$last'"; ok=0; fi
 
-# jsh: "ls"; "cat wel"+Tab; "cd /jiro/sys"+Tab; "where"; "cat v"+Tab; "cd .."; "ls"
-boot build/jiro.img shell \
+# jsh: "ls"; "cat wel"+Tab; "cd /arcane/sys"+Tab; "where"; "cat v"+Tab; "cd .."; "ls"
+boot build/arcane.img shell \
   l s ret \
   c a t spc w e l tab ret \
   c d spc slash j i r o slash s y s tab ret \
@@ -938,9 +938,9 @@ boot build/jiro.img shell \
   l s ret
 serial_has shell "notes.txt  pictures/  welcome.txt"
 serial_has shell "jsh> cat welcome.txt"
-serial_has shell "Welcome to jiro 0.1."
-serial_has shell "jsh> cd /jiro/system/"
-serial_has shell "/jiro/system"
+serial_has shell "Welcome to arcane 0.1."
+serial_has shell "jsh> cd /arcane/system/"
+serial_has shell "/arcane/system"
 serial_has shell "jsh> cat version.txt"
 serial_has shell "home/  linux/  system/"
 last=$(last_row shell)
@@ -950,33 +950,33 @@ else echo "FAIL [shell] last screen row is '$last'"; ok=0; fi
 # programs: "run hel"+Tab x2; "run count"; "run crash"; "where"; "run notes.txt";
 # what a program shows through | and >
 # shellcheck disable=SC2046
-boot build/jiro.img programs \
+boot build/arcane.img programs \
   r u n spc h e l tab ret \
   r u n spc h e l l o ret \
   r u n spc c o u n t ret \
   r u n spc c r a s h ret \
   w h e r e ret \
   r u n spc n o t e s dot t x t ret \
-  $(keys "run count | wc -w" "run hello > h.txt" "cat h.txt | search -c jiro")
-n=$(grep -c "^Hello jiro$" build/programs.serial 2>/dev/null)
+  $(keys "run count | wc -w" "run hello > h.txt" "cat h.txt | search -c arcane")
+n=$(grep -c "^Hello arcane$" build/programs.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [programs] hello ran twice, and once into a file"
-else echo "FAIL [programs] 'Hello jiro' printed $n times, expected 2"; ok=0; fi
+else echo "FAIL [programs] 'Hello arcane' printed $n times, expected 2"; ok=0; fi
 serial_has programs "      5"
-if tr -d '\r' <build/programs.serial | grep -A1 -xF 'jsh> cat h.txt | search -c jiro' | grep -qx 1; then echo "PASS [programs] run's output went to a file"
+if tr -d '\r' <build/programs.serial | grep -A1 -xF 'jsh> cat h.txt | search -c arcane' | grep -qx 1; then echo "PASS [programs] run's output went to a file"
 else echo "FAIL [programs] run's output not in the file"; ok=0; fi
 serial_has programs "1 4 9 16 25"
 serial_has programs "about to crash"
 serial_has programs "program crashed: divide error at 0x4000"
-serial_has programs "/jiro/home"
+serial_has programs "/arcane/home"
 serial_has programs "run: not a program: notes.txt"
-if grep -q "kiro panic" build/programs.serial 2>/dev/null; then echo "FAIL [programs] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/programs.serial 2>/dev/null; then echo "FAIL [programs] unexpected panic"; ok=0; fi
 last=$(last_row programs)
 if [ "$last" = "jsh>" ]; then echo "PASS [programs] screen ends with an empty prompt"
 else echo "FAIL [programs] last screen row is '$last'"; ok=0; fi
 
 # programs with memory, files and arguments (M6 syscalls)
 # shellcheck disable=SC2046
-boot build/jiro.img syscalls $(keys "run bounds" "run same notes.txt /jiro/home/notes.txt" \
+boot build/arcane.img syscalls $(keys "run bounds" "run same notes.txt /arcane/home/notes.txt" \
   "run same notes.txt welcome.txt" "run same notes.txt nope" "where")
 serial_has syscalls "index out of bounds"
 serial_has syscalls "program exited with code 101"
@@ -985,13 +985,13 @@ if [ "$n" = 1 ]; then echo "PASS [syscalls] same reads two files given as argume
 else echo "FAIL [syscalls] 'same' printed $n times, expected 1"; ok=0; fi
 serial_has syscalls "different at byte 0"
 serial_has syscalls "same: cannot read nope"
-if grep -q "kiro panic" build/syscalls.serial 2>/dev/null; then echo "FAIL [syscalls] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/syscalls.serial 2>/dev/null; then echo "FAIL [syscalls] unexpected panic"; ok=0; fi
 
 # files: changes on the jfs disk, kept across a reboot (also a line added
 # at the very end, which jsh puts on the disk a second later).
-cp build/jiro-disk.img build/files-disk.img
+cp build/arcane-disk.img build/files-disk.img
 # shellcheck disable=SC2046
-BOOT_DISK=build/files-disk.img boot build/jiro.img files $(keys \
+BOOT_DISK=build/files-disk.img boot build/arcane.img files $(keys \
   "write note.txt hello disk" "add note.txt line two" "make box" "move note.txt box" \
   "cat box/note.txt" "ls" "disk" "add box/note.txt line three")
 serial_has files "jsh> cat box/note.txt"
@@ -1000,17 +1000,17 @@ serial_has files "line two"
 serial_has files ".tabi/  box/  chime.wav  documents/  downloads/  notes.txt  pictures/"
 serial_has files "disk: 16384 KiB"
 # shellcheck disable=SC2046
-BOOT_DISK=build/files-disk.img boot build/jiro.img persist $(keys "cat box/note.txt")
+BOOT_DISK=build/files-disk.img boot build/arcane.img persist $(keys "cat box/note.txt")
 serial_has persist "line three"
 n=$(grep -c "^hello disk$" build/persist.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [persist] the file is still there after a reboot"
 else echo "FAIL [persist] 'hello disk' printed $n times, expected 1"; ok=0; fi
-if grep -q "^folder /jiro/home/box$" <(tr -d '\0' < build/files-disk.img); then echo "PASS [persist] the table on disk is text"
-else echo "FAIL [persist] no 'folder /jiro/home/box' line in the table"; ok=0; fi
+if grep -q "^folder /arcane/home/box$" <(tr -d '\0' < build/files-disk.img); then echo "PASS [persist] the table on disk is text"
+else echo "FAIL [persist] no 'folder /arcane/home/box' line in the table"; ok=0; fi
 
 # nodisk: no data disk -> a RAM disk, and jsh still works.
 # shellcheck disable=SC2046
-BOOT_DISK=none boot build/jiro.img nodisk $(keys "ls /jiro" "write x.txt hi" "cat x.txt" "disk")
+BOOT_DISK=none boot build/arcane.img nodisk $(keys "ls /arcane" "write x.txt hi" "cat x.txt" "disk")
 serial_has nodisk "disk: none - files are kept in memory only"
 serial_has nodisk "home/  system/"
 serial_has nodisk "files are kept in memory only"
@@ -1018,7 +1018,7 @@ n=$(grep -c "^hi$" build/nodisk.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [nodisk] write and cat work in memory"
 else echo "FAIL [nodisk] 'hi' printed $n times, expected 1"; ok=0; fi
 for f in files persist nodisk; do
-  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
 # many: a disk of 6000 more files, in 60 folders, with names of 100 bytes
@@ -1026,7 +1026,7 @@ done
 # bytes long (reached with cd, as a jsh line holds 255 characters). A file
 # written there is still there after a reboot.
 rm -rf build/many-root && cp -r build/root build/many-root
-python3 - build/many-root/jiro/home <<'PY'
+python3 - build/many-root/arcane/home <<'PY'
 import os, sys
 home = sys.argv[1]
 for f in range(60):
@@ -1039,7 +1039,7 @@ parts = ["deep"] + [f"a-long-folder-name+{k}@one,two".ljust(60, "z") for k in (1
 d = os.path.join(home, *parts)
 os.makedirs(d)
 name = "the-file-at-the-end-of-a-path-of-255-bytes".ljust(56, "y")
-path = "/jiro/home/" + "/".join(parts) + "/" + name
+path = "/arcane/home/" + "/".join(parts) + "/" + name
 assert len(path) == 255, len(path)
 open(os.path.join(d, name), "w").write("deep: 255 bytes of path\n")
 print("\n".join(parts[1:] + [name]), file=open("build/many-names.txt", "w"))
@@ -1048,18 +1048,18 @@ rm -f build/many-disk.img
 jfs/target/release/mkjfs --sectors 65536 build/many-disk.img build/many-root >/dev/null
 mapfile -t deep < build/many-names.txt
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/jiro.img many pause5 $(keys "ls many/f42" "cd deep" \
-  "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /jiro/home" "write new.txt kept" "disk")
+BOOT_WAIT=3 BOOT_DISK=build/many-disk.img boot build/arcane.img many pause5 $(keys "ls many/f42" "cd deep" \
+  "cd ${deep[0]}" "cd ${deep[1]}" "cd ${deep[2]}" "where" "cat ${deep[3]}" "cd /arcane/home" "write new.txt kept" "disk")
 serial_has many "disk: 32 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
-serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
+serial_has many "/arcane/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
 serial_has many "$(disk_files 6002) files, 88 folders"
 # shellcheck disable=SC2046
-BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
+BOOT_DISK=build/many-disk.img boot build/arcane.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
 for f in many many2; do
-  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
 # huge-table: 120,000 files, as with a Flatpak runtime or two; files are
@@ -1069,7 +1069,7 @@ cp -r build/root build/most-root
 python3 - <<'PY'
 import os
 for f in range(400):
-    d = f"build/most-root/jiro/linux/flat/runtime/org.gnome.Platform/files/share/{f:03}"
+    d = f"build/most-root/arcane/linux/flat/runtime/org.gnome.Platform/files/share/{f:03}"
     os.makedirs(d)
     for i in range(300):
         open(f"{d}/{i:03}-symbolic.svg", "w").write(f"icon {f} {i}\n")
@@ -1077,15 +1077,15 @@ PY
 rm -f build/most-disk.img
 jfs/target/release/mkjfs build/most-disk.img build/most-root >/dev/null
 rm -rf build/most-root
-p=/jiro/linux/flat/runtime/org.gnome.Platform/files/share
+p=/arcane/linux/flat/runtime/org.gnome.Platform/files/share
 # shellcheck disable=SC2046
-BOOT_WAIT=6 BOOT_DISK=build/most-disk.img boot build/jiro.img huge-table pause8 $(keys "cd $p" "cat 399/299-symbolic.svg" \
+BOOT_WAIT=6 BOOT_DISK=build/most-disk.img boot build/arcane.img huge-table pause8 $(keys "cd $p" "cat 399/299-symbolic.svg" \
   "write new.txt kept" "move 123 moved" "delete 200/000-symbolic.svg" "cat moved/045-symbolic.svg" "disk")
 serial_has huge-table " $(disk_files 120000) files"
 serial_has huge-table "icon 399 299"
 serial_has huge-table "icon 123 45"
 # shellcheck disable=SC2046
-BOOT_WAIT=6 BOOT_DISK=build/most-disk.img boot build/jiro.img huge-table2 pause8 $(keys "cd $p" "cat new.txt" "cat moved/299-symbolic.svg" \
+BOOT_WAIT=6 BOOT_DISK=build/most-disk.img boot build/arcane.img huge-table2 pause8 $(keys "cd $p" "cat new.txt" "cat moved/299-symbolic.svg" \
   "cat 200/000-symbolic.svg" "cat 200/001-symbolic.svg")
 serial_has huge-table2 "kept"
 serial_has huge-table2 "icon 123 299"
@@ -1093,26 +1093,26 @@ serial_has huge-table2 "icon 200 1"
 if grep -q "icon 200 0" build/huge-table2.serial; then echo "FAIL [huge-table2] a deleted file is back"; ok=0; fi
 rm -f build/most-disk.img
 for f in huge-table huge-table2; do
-  if grep -q "kiro panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
 # selfhost: the compiler on the disk compiles hello, then itself; the copy it
-# makes in jiro is the same file as the one built on the host.
+# makes in arcane is the same file as the one built on the host.
 # shellcheck disable=SC2046
-BOOT_WAIT=20 boot build/jiro.img selfhost $(keys "run jlc /jiro/system/source/hello.jl hi.jx" "run hi" \
-  "run jlc /jiro/system/source/jlc.jl j2.jx" "run same j2.jx /jiro/system/programs/jlc.jx" "ls")
-serial_has selfhost "Hello jiro"
+BOOT_WAIT=20 boot build/arcane.img selfhost $(keys "run jlc /arcane/system/source/hello.jl hi.jx" "run hi" \
+  "run jlc /arcane/system/source/jlc.jl j2.jx" "run same j2.jx /arcane/system/programs/jlc.jx" "ls")
+serial_has selfhost "Hello arcane"
 n=$(grep -c "^same$" build/selfhost.serial 2>/dev/null)
-if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in jiro is the same as jlc built on the host"
+if [ "$n" = 1 ]; then echo "PASS [selfhost] jlc compiled in arcane is the same as jlc built on the host"
 else echo "FAIL [selfhost] 'same' printed $n times, expected 1"; ok=0; fi
 serial_has selfhost "downloads/  hi.jx  j2.jx  notes.txt  pictures/"
-if grep -q "kiro panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/selfhost.serial 2>/dev/null; then echo "FAIL [selfhost] unexpected panic"; ok=0; fi
 
 # tasks: several programs at once.
 # shellcheck disable=SC2046
-BOOT_WAIT=4 boot build/jiro.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 1" "stop 2" "tasks" \
+BOOT_WAIT=4 boot build/arcane.img tasks $(keys "go spin" "go spin" "run hello" "tasks" "stop 1" "stop 2" "tasks" \
   "run pair" "run spin") ctrl-c $(keys "go clock 2") w h
-serial_has tasks "Hello jiro"
+serial_has tasks "Hello arcane"
 n=$(grep -c "ready     spin$" build/tasks.serial 2>/dev/null)
 if [ "$n" = 2 ]; then echo "PASS [tasks] two spins listed while they run, none after stop"
 else echo "FAIL [tasks] 'ready spin' listed $n times, expected 2"; ok=0; fi
@@ -1123,39 +1123,39 @@ serial_has tasks "program stopped"
 serial_has tasks "clock: 2 s"
 serial_has tasks "clock done"
 screen_has tasks "jsh> wh"
-if grep -q "kiro panic" build/tasks.serial 2>/dev/null; then echo "FAIL [tasks] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/tasks.serial 2>/dev/null; then echo "FAIL [tasks] unexpected panic"; ok=0; fi
 
 # services: on their own disk.
 rm -rf build/services-root && cp -r build/root build/services-root
-sv=build/services-root/jiro/system/services
+sv=build/services-root/arcane/system/services
 printf 'run clock 30\nstart at boot\n' > "$sv/ticker.txt"
 printf '# crashes at once, again and again\nrun crash\nrestart on crash\n' > "$sv/crashy.txt"
 printf 'run clock\nfly away\n' > "$sv/broken.txt"
 printf 'run nothing\nstart at boot\n' > "$sv/missing.txt"
 printf 'run chatty\nstart at boot\n' > "$sv/chatty.txt"
-build/jxrun build/jlc3.jx tests/services/chatty.jl build/services-root/jiro/system/programs/chatty.jx
-build/jxrun build/jlc3.jx tests/services/spawner.jl build/services-root/jiro/system/programs/spawner.jx
+build/jxrun build/jlc3.jx tests/services/chatty.jl build/services-root/arcane/system/programs/chatty.jx
+build/jxrun build/jlc3.jx tests/services/spawner.jl build/services-root/arcane/system/programs/spawner.jx
 printf 'run spawner\nrestart on crash\n' > "$sv/spawner.txt"
 # A program dropped in the home folder must not take the place of a service's.
-cp build/services-root/jiro/system/programs/crash.jx build/services-root/jiro/home/clock.jx
+cp build/services-root/arcane/system/programs/crash.jx build/services-root/arcane/home/clock.jx
 rm -f build/services-disk.img
 jfs/target/release/mkjfs build/services-disk.img build/services-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=2 BOOT_DISK=build/services-disk.img boot build/jiro.img services $(keys "services" "start crashy" "start spawner") pause7 \
+BOOT_WAIT=2 BOOT_DISK=build/services-disk.img boot build/arcane.img services $(keys "services" "start crashy" "start spawner") pause7 \
   $(keys "services" "tasks" "stop ticker" "stop ticker" "start ticker" "start ticker" "start nope" \
-  "cat /jiro/system/logs/crashy.txt" "cat /jiro/system/logs/ticker.txt" "ls /jiro/system/logs" \
-  "cat /jiro/system/logs/chatty.txt" "where")
+  "cat /arcane/system/logs/crashy.txt" "cat /arcane/system/logs/ticker.txt" "ls /arcane/system/logs" \
+  "cat /arcane/system/logs/chatty.txt" "where")
 serial_has services "hajime: broken: bad file: line 2: not run, start at boot or restart on crash"
 serial_has services "hajime: can't start missing: run: program not found"
 serial_has services "hajime: ticker started at boot (task"
 serial_has services "hajime: chatty started at boot (task"
-serial_has services "spawner          failed (see /jiro/system/logs/spawner.txt)"
+serial_has services "spawner          failed (see /arcane/system/logs/spawner.txt)"
 if sed -n '/^jsh> tasks$/,/^jsh> stop ticker$/p' build/services.serial | grep -qE "^ +[0-9]+  [a-z]+ +spin$"
 then echo "FAIL [services] spin left behind by spawner"; ok=0
 else echo "PASS [services] what a service started ends with it"; fi
-serial_has services "missing          failed (see /jiro/system/logs/missing.txt), at boot"
+serial_has services "missing          failed (see /arcane/system/logs/missing.txt), at boot"
 serial_has services "chatty           done, at boot"
-logs=$(grep -A1 "^jsh> ls /jiro/system/logs$" build/services.serial | tail -1)
+logs=$(grep -A1 "^jsh> ls /arcane/system/logs$" build/services.serial | tail -1)
 if [[ " $logs " == *" chatty.old.txt "* && " $logs " == *" chatty.txt "* ]]
 then echo "PASS [services] a full log moves to chatty.old.txt"
 else echo "FAIL [services] logs: $logs"; ok=0; fi
@@ -1165,11 +1165,11 @@ if [ "$n" = 2 ]; then echo "PASS [services] ticker runs from boot"; else echo "F
 serial_has services "clock            stopped"
 n=$(grep -cE "^crashy started \(task [0-9]+\)$" build/services.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [services] start crashy"; else echo "FAIL [services] start crashy ($n)"; ok=0; fi
-serial_has services "crashy           failed (see /jiro/system/logs/crashy.txt)"
+serial_has services "crashy           failed (see /arcane/system/logs/crashy.txt)"
 serial_has services "ticker stopped"
 serial_has services "stop: ticker is not running"
 serial_has services "start: ticker is already running"
-serial_has services "start: nope: no file in /jiro/system/services"
+serial_has services "start: nope: no file in /arcane/system/services"
 n=$(grep -c "^about to crash$" build/services.serial 2>/dev/null)
 if [ "$n" = 5 ]; then echo "PASS [services] crashy ran 5 times, its output in its log"
 else echo "FAIL [services] 'about to crash' shown $n times, expected 5 (from the log)"; ok=0; fi
@@ -1183,7 +1183,7 @@ then echo "FAIL [services] a service wrote on the screen"; ok=0
 else echo "PASS [services] services write to their logs only"; fi
 serial_has services "jsh> where"
 screen_has services "jsh>"
-if grep -q "kiro panic" build/services.serial 2>/dev/null; then echo "FAIL [services] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/services.serial 2>/dev/null; then echo "FAIL [services] unexpected panic"; ok=0; fi
 
 # sound: an AC'97 card; what it plays is recorded and checked.
 rm -rf build/sound-root && cp -r build/root build/sound-root
@@ -1191,11 +1191,11 @@ python3 -c '
 import math, struct, wave, sys
 w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
 w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 523 * i / 44100)) for i in range(22050))))
-' build/sound-root/jiro/home/c5.wav
+' build/sound-root/arcane/home/c5.wav
 rm -f build/sound-disk.img
 jfs/target/release/mkjfs build/sound-disk.img build/sound-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_SOUND=build/sound.wav BOOT_DISK=build/sound-disk.img boot build/jiro.img sound \
+BOOT_WAIT=3 BOOT_SOUND=build/sound.wav BOOT_DISK=build/sound-disk.img boot build/arcane.img sound \
   $(keys "run beep 440 500") pause1 $(keys "go beep 660 4500" "run beep 880 1000") pause2 \
   $(keys "run beep 300 5000") pause1 ctrl-c pause1 $(keys "volume 0" "run beep 500 500" "volume 80") pause1 \
   pause2 $(keys "run tune c e g") pause1 $(keys "run play c5.wav") pause1 $(keys "run play chime.wav") pause1 \
@@ -1208,22 +1208,22 @@ serial_has sound "volume: 80%"
 if python3 tools/check-sound.py build/sound.wav 440:400-600 660+880:4000-5000 300:300-3000 \
      262+330+392:600-900 523:400-600 1319+988:500-1000 > build/sound.check; then cat build/sound.check
 else cat build/sound.check; ok=0; fi
-if grep -q "kiro panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
 
 # sound-hda: the same with an HD Audio card, as PCs have.
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_SOUND=build/sound-hda.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/jiro-disk.img boot build/jiro.img sound-hda \
+BOOT_WAIT=3 BOOT_SOUND=build/sound-hda.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/arcane-disk.img boot build/arcane.img sound-hda \
   $(keys "run beep 440 500") pause1 $(keys "go beep 660 4500" "run beep 880 1000") pause2 \
   $(keys "run beep 300 5000") pause1 ctrl-c pause1 $(keys "run tune c e g") pause1
 serial_has sound-hda "sound: HD Audio, 48000 Hz"
 if python3 tools/check-sound.py build/sound-hda.wav 440:400-600 660+880:4000-5000 300:300-3000 \
      262+330+392:600-900 > build/sound-hda.check; then cat build/sound-hda.check
 else cat build/sound-hda.check; ok=0; fi
-if grep -q "kiro panic" build/sound-hda.serial 2>/dev/null; then echo "FAIL [sound-hda] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/sound-hda.serial 2>/dev/null; then echo "FAIL [sound-hda] unexpected panic"; ok=0; fi
 
 # hostile: programs that attack the kernel, on their own disk.
 rm -rf build/hostile-root && cp -r build/root build/hostile-root
-hp=build/hostile-root/jiro/system/programs
+hp=build/hostile-root/arcane/system/programs
 build/jxrun build/jlc3.jx tests/hostile/bomb.jl "$hp/bomb.jx"
 build/jxrun build/jlc3.jx tests/hostile/swarm.jl "$hp/swarm.jx"
 for f in flags regs x87; do nasm -f bin -i tests/hostile/ -o "$hp/$f.jx" "tests/hostile/$f.asm"; done
@@ -1232,7 +1232,7 @@ build/jxrun build/jlc3.jx tests/hostile/plant.jl "$hp/plant.jx"
 rm -f build/hostile-disk.img
 jfs/target/release/mkjfs build/hostile-disk.img build/hostile-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/jiro.img hostile $(keys "go swarm" "tasks" "stop 1" "tasks" \
+BOOT_WAIT=3 BOOT_DISK=build/hostile-disk.img boot build/arcane.img hostile $(keys "go swarm" "tasks" "stop 1" "tasks" \
   "go x87" "run hello" "run flags" "ls" "run regs" "run bomb" "tasks" \
   "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run hog" "run plant" "where")
 n=$(grep -c "^flags ok$" build/hostile.serial 2>/dev/null)
@@ -1257,31 +1257,31 @@ else echo "FAIL [hostile] $n bomb tasks left"; ok=0; fi
 n=$(grep -c "^hog ok$" build/hostile.serial 2>/dev/null)
 if [ "$n" = 8 ]; then echo "PASS [hostile] memory comes back after each program"
 else echo "FAIL [hostile] 'hog ok' printed $n times, expected 8"; ok=0; fi
-serial_has hostile "/jiro/system/programs/hello.jx -1"
-serial_has hostile "/jiro/system/services/evil.txt -1"
-serial_has hostile "/jiro/system/x.txt -1"
-serial_has hostile "/jiro/home/planted.txt 0"
+serial_has hostile "/arcane/system/programs/hello.jx -1"
+serial_has hostile "/arcane/system/services/evil.txt -1"
+serial_has hostile "/arcane/system/x.txt -1"
+serial_has hostile "/arcane/home/planted.txt 0"
 serial_has hostile "jsh> where"
-if grep -q "kiro panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
 
 # linux: Linux programs (tests/linux, built with musl-gcc -static-pie and
 # Rust's musl target, and dynamically linked against musl's libc.so) on
 # their own disk, with 2 GiB of memory: arguments and exit code, memory
 # (lazy pages, a read-only page, address 0, a program that wants it all,
-# 1.5 GiB past kiro's first GiB), files, time, keyboard input, Ctrl+C, SSE
+# 1.5 GiB past jinxed's first GiB), files, time, keyboard input, Ctrl+C, SSE
 # and FS kept per program, calls of the wrong kind ended; threads, fork,
 # exec, wait, pipes, shared libraries and dlopen, a fork bomb.
 tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/linux-root && cp -r build/root build/linux-root
-lp=build/linux-root/jiro/home/linux
+lp=build/linux-root/arcane/home/linux
 mkdir -p "$lp" && cp build/linux-tests/* "$lp/"
 # glibc programs: ours, and Ubuntu's bash, ls and grep from the host.
 if [ -d build/glibc-root ]; then
-  cp -r build/glibc-root/. build/linux-root/jiro/linux/
+  cp -r build/glibc-root/. build/linux-root/arcane/linux/
   for b in /bin/bash /bin/ls /usr/bin/grep; do cp "$b" "$lp/"; done
   for l in libtinfo.so.6 libselinux.so.1 libpcre2-8.so.0; do
-    cp -L "/lib/x86_64-linux-gnu/$l" build/linux-root/jiro/linux/lib/x86_64-linux-gnu/
+    cp -L "/lib/x86_64-linux-gnu/$l" build/linux-root/arcane/linux/lib/x86_64-linux-gnu/
   done
   cp tests/linux/glibc/gnu.sh "$lp/"
 fi
@@ -1294,36 +1294,36 @@ open(sys.argv[2], "wb").write(b)' "$lp/dynamic" "$lp/noloader"
 rm -f build/linux-disk.img
 jfs/target/release/mkjfs build/linux-disk.img build/linux-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux $(keys "cd linux" "run ./hello a b" \
+BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux $(keys "cd linux" "run ./hello a b" \
   "run memory grow" "run memory ro" "run memory null" "run time" "run ./files" "run more" "run signals" "run kill" "run links" "run notify") pause5 $(keys "run rusty") pause2 \
-  $(keys "run upper" "abc" "jiro") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
+  $(keys "run upper" "abc" "arcane") ctrl-d pause1 $(keys "echo b then a | run upper | sort" "echo from a file > up.txt" "run upper < up.txt") pause1 $(keys "run upper" "xyz") pause1 ctrl-c pause1 \
   $(keys "go regs 1" "go regs 2" "go xmm" "run lxcall" "run int4a" "run fixed" "run dynamic d" "run noloader" "run dl") \
   pause3 $(keys "run memory hog") pause10 $(keys "run ./hello again" "run attack hole" "run attack tables") pause5 \
   $(keys "run attack huge") pause3 $(keys "go attack fszero" "run attack fsvictim") pause4 $(keys "tasks")
-for line in "hello from linux: argc=3 argv[1]=a HOME=/jiro/home" "in pieces: café 5 €" "program exited with code 3" \
+for line in "hello from linux: argc=3 argv[1]=a HOME=/arcane/home" "in pieces: café 5 €" "program exited with code 3" \
   "memory: grow ok" "memory: writing to a read-only page" "memory: reading address 0" \
-  "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-jiro on jiro" "files: ok" "rust: ok (1 args" \
+  "program crashed: page fault at" "(address 0x0)" "time: ok (Linux 6.1.0-arcane on arcane" "files: ok" "rust: ok (1 args" \
   "more: /lib kept" "more: ok" "signals: ok" "kill: ok" "links: ok" "notify: ok" \
-  "ABC" "JIRO" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
-  "program crashed: Linux system call from a jiro program" "program crashed: jiro system call from a Linux program" \
+  "ABC" "ARCANE" "upper: end" "B THEN A" "FROM A FILE" "XYZ" "program stopped" "regs: ok 1" "regs: ok 2" "xmm kept" \
+  "program crashed: Linux system call from an arcane program" "program crashed: arcane system call from a Linux program" \
   "run: fixed: this program wants a fixed address (build it with -static-pie)" \
-  "hello from linux: argc=2 argv[1]=d HOME=/jiro/home" "run: noloader: the loader this program needs is not on jiro" \
-  "greet: hello jiro, from a shared library" "dl: ok (7 14)" \
+  "hello from linux: argc=2 argv[1]=d HOME=/arcane/home" "run: noloader: the loader this program needs is not on arcane" \
+  "greet: hello arcane, from a shared library" "dl: ok (7 14)" \
   "memory: taking all I can" "run: not enough memory" \
   "hello from linux: argc=2 argv[1]=again" "attack: hole ok" "attack: tables ok" "attack: huge ok" "attack: fs ok"; do
   serial_has linux "$line"
 done
-for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: kiro answered" "int4a: kiro answered" "dl: wrong"; do
+for bad in "regs: lost" "xmm lost" "memory: the write went through" "lxcall: jinxed answered" "int4a: jinxed answered" "dl: wrong"; do
   if grep -qF "$bad" build/linux.serial 2>/dev/null; then echo "FAIL [linux] serial has '$bad'"; ok=0
   else echo "PASS [linux] serial lacks '$bad'"; fi
 done
-if grep -q "kiro panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/linux.serial 2>/dev/null; then echo "FAIL [linux] unexpected panic"; ok=0; fi
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-procs $(keys "cd linux" \
+BOOT_TIMEOUT=150 BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-procs $(keys "cd linux" \
   "run threads") pause4 $(keys "run threads exit") pause2 $(keys "run procs") pause6 \
   $(keys "run share") pause10 $(keys "run procs bomb") pause6 $(keys "run attack2 tls" "run attack2 killparent") pause1 \
   $(keys "run attack2 unmapwrite" "run attack2 threadcrash") pause2 $(keys "run attack2 pollmem") pause10 \
-  $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /jiro/home" "tasks")
+  $(keys "tasks" "run memory big") pause10 $(keys "run memory big") pause10 $(keys "ls /arcane/home" "tasks")
 for line in "threads: ok (8 threads, total 160000)" "threads: ending from a thread" "program exited with code 7" \
   "procs: exec ok (two three, env yes, kept 1, closed 1)" "hello from linux: argc=2 argv[1]=spawned" \
   "procs: ok (sum 1001000)" "share: ok" "procs: fork refused after 254 (errno 11)" "program killed by signal 9" \
@@ -1345,7 +1345,7 @@ n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/linux-procs.serial | grep -cE "^ +[0-
 if [ "$n" = 2 ]; then echo "PASS [linux-procs] no task left behind"
 else echo "FAIL [linux-procs] tasks listed $n lines, expected 2 (jsh twice)"; ok=0; fi
 serial_has linux-procs ".tabi/  chime.wav  documents/  downloads/  linux/  notes.txt  pictures/"
-if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [linux-procs] unexpected panic"; ok=0; fi
 
 # linux-gnu: programs built against glibc (the GNU C library) as most
 # Linux programs are, with the host's glibc loader and libc.so.6: our
@@ -1354,7 +1354,7 @@ if grep -q "kiro panic" build/linux-procs.serial 2>/dev/null; then echo "FAIL [l
 # the attacks 32-bit support opened.
 if [ -d build/glibc-root ]; then
   # shellcheck disable=SC2046
-  BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/jiro.img linux-gnu $(keys "cd linux" "run gnu") pause5 \
+  BOOT_EXTRA="-m 2G" BOOT_WAIT=5 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-gnu $(keys "cd linux" "run gnu") pause5 \
     $(keys "run bash gnu.sh") pause20 $(keys "run x32 a b") pause6 $(keys "run x32dyn") pause6 $(keys "run attack3") pause4 $(keys "tasks")
   for line in "gnu: glibc 2.39, argc=1" "gnu: ok" "bash: 5." "1 2 3" "grep counted 1" "ld-linux-x86-64.so.2" \
     "status 3" "trapped USR1" "subshell 4" "bash: ok" "i386: 32-bit, argc=3, env" "i386: 32-bit, argc=1, env" "attack3: ok"; do
@@ -1367,16 +1367,16 @@ if [ -d build/glibc-root ]; then
   else echo "PASS [linux-gnu] no missing call"; fi
 fi
 
-# wayland: Linux programs with windows on the desktop, through kiro's
+# wayland: Linux programs with windows on the desktop, through jinxed's
 # compositor and the real libwayland-client (tools/update-wayland.sh): a
 # test client (keymap, keys, pointer, frames, the close button), two of
 # weston's programs, then sockets, memfds and epoll.
 if [ -f build/linux-tests/wltest ]; then
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/jiro.img wayland \
+  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/arcane.img wayland \
     $(keys "cd linux" "run wltest") pause3 a shift-b pause1 $(mouse 300,250 click shot:wl-window 502,134 click pause2 640,400) \
-    $(keys "run /jiro/system/wayland/weston-simple-shm") pause3 shot:wl-shm esc pause2 \
-    $(keys "run /jiro/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
+    $(keys "run /arcane/system/wayland/weston-simple-shm") pause3 shot:wl-shm esc pause2 \
+    $(keys "run /arcane/system/wayland/weston-simple-damage") pause3 shot:wl-damage $(mouse 482,134 click pause2 640,400) \
     $(keys "run wltest stubborn") pause3 $(mouse 502,134 click pause1 502,134 click pause2) \
     $(keys "run sockets" "tasks")
   for line in "wl: close ignored" "wl: cut off" "wl: keymap ok (44385 bytes)" "wl: keymap write refused" "wl: configure 1200x720 activated" "wl: keys here" \
@@ -1394,18 +1394,18 @@ if [ -f build/linux-tests/wltest ]; then
   n=$(sed -n '/^jsh> tasks/,/^jsh> /p' build/wayland.serial | grep -cE "^ +[0-9]+  [a-z]+ +[a-z]+$")
   if [ "$n" = 1 ]; then echo "PASS [wayland] no client left behind"
   else echo "FAIL [wayland] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
-  if grep -q "kiro panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" build/wayland.serial 2>/dev/null; then echo "FAIL [wayland] unexpected panic"; ok=0; fi
   # The browser from the menu, where jifox is on the disk (the test client in
   # its place, its window 4 s late): it comes in front, jsh goes on working,
   # and a second click brings its window back instead of starting another.
-  mkdir -p build/linux-root/jiro/linux/usr/bin
-  cp build/linux-tests/wltest build/linux-root/jiro/linux/usr/bin/jifox
+  mkdir -p build/linux-root/arcane/linux/usr/bin
+  cp build/linux-tests/wltest build/linux-root/arcane/linux/usr/bin/jifox
   jfs/target/release/mkjfs build/jifox-test-disk.img build/linux-root >/dev/null
-  rm build/linux-root/jiro/linux/usr/bin/jifox
+  rm build/linux-root/arcane/linux/usr/bin/jifox
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/jifox-test-disk.img boot build/jiro.img wayland-jifox \
+  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/jifox-test-disk.img boot build/arcane.img wayland-jifox \
     $(mouse 40,780 click 100,558 click pause8 a 40,780 click 60,657 click pause1 40,780 click 100,558 click pause5 b q)
-  for line in "jsh> go /jiro/linux/usr/bin/jifox" "wl: key 30 down" "wl: keys gone" "wl: key 48 down"; do
+  for line in "jsh> go /arcane/linux/usr/bin/jifox" "wl: key 30 down" "wl: keys gone" "wl: key 48 down"; do
     serial_has wayland-jifox "$line"
   done
   n=$(grep -c "^wl: connected" build/wayland-jifox.serial)
@@ -1413,11 +1413,11 @@ if [ -f build/linux-tests/wltest ]; then
   else echo "FAIL [wayland-jifox] started $n times"; ok=0; fi
   # The French layout: its own keymap, with AltGr as its third level. (The
   # keys are QEMU's, US ones: z types w.)
-  printf 'region 1\nkeyboard fr\n' > build/linux-root/jiro/system/region.txt
+  printf 'region 1\nkeyboard fr\n' > build/linux-root/arcane/system/region.txt
   jfs/target/release/mkjfs build/wayland-fr-disk.img build/linux-root >/dev/null
-  rm build/linux-root/jiro/system/region.txt
+  rm build/linux-root/arcane/system/region.txt
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/wayland-fr-disk.img boot build/jiro.img wayland-fr \
+  BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_WAIT=2 BOOT_DISK=build/wayland-fr-disk.img boot build/arcane.img wayland-fr \
     $(keys "cd linux" "run zltest") pause3 alt_r-0 pause1 $(mouse 502,134 click)
   serial_has wayland-fr "wl: keymap ok (46536 bytes)"
   serial_has wayland-fr "wl: mods 128 0"
@@ -1427,16 +1427,16 @@ fi
 
 # vulkan: Vulkan on the CPU (Mesa's lavapipe, tools/make-vulkan.sh): the
 # Vulkan loader finds the device, then vkcube draws 100 frames in a window
-# through kiro's compositor and ends.
+# through jinxed's compositor and ends.
 if [ -d build/vulkan/root ]; then
   rm -rf build/vulkan-disk-root && cp -r build/linux-root build/vulkan-disk-root
-  cp -r build/vulkan/root/. build/vulkan-disk-root/jiro/linux/
+  cp -r build/vulkan/root/. build/vulkan-disk-root/arcane/linux/
   rm -f build/vulkan-disk.img
   jfs/target/release/mkjfs build/vulkan-disk.img build/vulkan-disk-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/jiro.img vulkan \
-    $(keys "run /jiro/linux/usr/bin/vulkaninfo --summary") pause8 \
-    $(keys "run /jiro/linux/usr/bin/vkcube --wsi wayland --c 100") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause45 \
+  BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/vulkan-disk.img boot build/arcane.img vulkan \
+    $(keys "run /arcane/linux/usr/bin/vulkaninfo --summary") pause8 \
+    $(keys "run /arcane/linux/usr/bin/vkcube --wsi wayland --c 100") until:Selected:GPU pause12 shot:vk-1 pause3 shot:vk-2 pause45 \
     $(keys "tasks")
   for line in "deviceName         = llvmpipe" "driverName         = llvmpipe" "VK_KHR_wayland_surface" \
     "Selected GPU 0: llvmpipe"; do
@@ -1456,7 +1456,7 @@ sys.exit(0 if ImageChops.difference(a, b).getbbox() and len(a.getcolors(1 << 20)
   else echo "FAIL [vulkan] tasks listed $n lines, expected 1 (jsh)"; ok=0; fi
   if grep -qF "not supported" build/vulkan.serial; then echo "FAIL [vulkan] a call is missing"; ok=0
   else echo "PASS [vulkan] no missing call"; fi
-  if grep -q "kiro panic" build/vulkan.serial 2>/dev/null; then echo "FAIL [vulkan] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" build/vulkan.serial 2>/dev/null; then echo "FAIL [vulkan] unexpected panic"; ok=0; fi
 else
   echo "FAIL [vulkan] no build/vulkan/root (run tools/make-vulkan.sh)"; ok=0
 fi
@@ -1469,22 +1469,22 @@ fi
 # typed once window.exe has closed.
 if [ -d build/wine/root ] && command -v x86_64-w64-mingw32-gcc >/dev/null; then
   rm -rf build/wine-root && cp -r build/root build/wine-root
-  cp -r build/wine/root/. build/wine-root/jiro/linux/
-  rm -rf build/wine-root/jiro/linux/root/.wine
-  cp -a build/wine/root/root/.wine build/wine-root/jiro/home/.wine
-  mkdir -p build/wine-root/jiro/home/win
-  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/hello.exe tests/windows/hello.c
-  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/window.exe tests/windows/window.c -lgdi32
-  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/jiro/home/win/d3d.exe tests/windows/d3d.c -ld3d11 -ldxgi -ld3dcompiler_47 -luuid
+  cp -r build/wine/root/. build/wine-root/arcane/linux/
+  rm -rf build/wine-root/arcane/linux/root/.wine
+  cp -a build/wine/root/root/.wine build/wine-root/arcane/home/.wine
+  mkdir -p build/wine-root/arcane/home/win
+  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/arcane/home/win/hello.exe tests/windows/hello.c
+  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/arcane/home/win/window.exe tests/windows/window.c -lgdi32
+  x86_64-w64-mingw32-gcc -O2 -o build/wine-root/arcane/home/win/d3d.exe tests/windows/d3d.c -ld3d11 -ldxgi -ld3dcompiler_47 -luuid
   rm -f build/wine-disk.img
   jfs/target/release/mkjfs --links build/wine-disk.img build/wine-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_VGA=std BOOT_TIMEOUT=900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/jiro.img wine \
-    $(keys "cd win" "run /jiro/linux/usr/bin/wine hello.exe a b") pause240 \
-    $(keys "go /jiro/linux/usr/bin/wine window.exe keep 600") pause150 \
-    $(keys "run /jiro/linux/usr/bin/wine window.exe 120") pause90 shot:wine-window pause60 \
-    $(keys "run /jiro/linux/usr/bin/wine d3d.exe 300") pause240 shot:wine-d3d
-  for line in "win: hello from Windows, argc=3, file 'kiro', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
+  BOOT_VGA=std BOOT_TIMEOUT=900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/wine-disk.img boot build/arcane.img wine \
+    $(keys "cd win" "run /arcane/linux/usr/bin/wine hello.exe a b") pause240 \
+    $(keys "go /arcane/linux/usr/bin/wine window.exe keep 600") pause150 \
+    $(keys "run /arcane/linux/usr/bin/wine window.exe 120") pause90 shot:wine-window pause60 \
+    $(keys "run /arcane/linux/usr/bin/wine d3d.exe 300") pause240 shot:wine-d3d
+  for line in "win: hello from Windows, argc=3, file 'jinxed', 1 cpu" "win: ok" "win: desktop kept" "win: window painted 412x166" \
       "win: d3d11 on llvmpipe" "win: d3d11 shaders compiled" "win: d3d11 presented 30 frames"; do
     serial_has wine "$line"
   done
@@ -1503,33 +1503,33 @@ from PIL import Image
 print(sum(1 for p in Image.open(sys.argv[1]).convert("RGB").getdata() if p == (0xc8, 0x3a, 0x3a)))' build/wine-window.ppm 2>/dev/null)
   if [ "${n:-0}" -ge 2000 ]; then echo "PASS [wine] the window is shown ($n red pixels)"
   else echo "FAIL [wine] the window is not shown (${n:-no} red pixels)"; ok=0; fi
-  if grep -q "kiro panic" build/wine.serial 2>/dev/null; then echo "FAIL [wine] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" build/wine.serial 2>/dev/null; then echo "FAIL [wine] unexpected panic"; ok=0; fi
 else
   echo "FAIL [wine] no build/wine/root or mingw (run tools/make-wine.sh)"; ok=0
 fi
 
-# login: a disk with an account (pao, password jiro-test). The desktop
+# login: a disk with an account (pao, password arcane-test). The desktop
 # waits behind the login; a wrong password turns the field red and keys
 # wait 2 s; programs and jsh cannot read the account file. Then the same in
 # text mode, where jyu asks for the password.
 rm -rf build/login-root && cp -r build/root build/login-root
-build/jxrun build/jlc3.jx tests/login/peek.jl build/login-root/jiro/system/programs/peek.jx
+build/jxrun build/jlc3.jx tests/login/peek.jl build/login-root/arcane/system/programs/peek.jx
 python3 -c '
 import hashlib, sys
 salt = bytes(range(16))
-h = hashlib.pbkdf2_hmac("sha256", b"jiro-test", salt, 200000).hex()
-open(sys.argv[1], "w").write(f"jiro account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
-  build/login-root/jiro/system/account.txt
+h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
+open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+  build/login-root/arcane/system/account.txt
 # The accent chosen in the settings: blue in place of red.
-printf 'accent 3a7bd5\n' > build/login-root/jiro/system/appearance.txt
+printf 'accent 3a7bd5\n' > build/login-root/arcane/system/appearance.txt
 rm -f build/login-disk.img
 jfs/target/release/mkjfs build/login-disk.img build/login-root >/dev/null
 cp build/login-disk.img build/login-text-disk.img
 cp build/login-disk.img build/login-session-disk.img
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img login shot:login-box \
-  $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "jiro-test") pause4 \
-  $(keys "run peek" "cat /jiro/system/account.txt" "jfetch") shot:login-jfetch $(mouse 40,780 click shot:login-menu)
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/arcane.img login shot:login-box \
+  $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "arcane-test") pause4 \
+  $(keys "run peek" "cat /arcane/system/account.txt" "jfetch") shot:login-jfetch $(mouse 40,780 click shot:login-menu)
 # The panel on the right; the picture in two colours (blue for rose).
 pixel login-box 830 230 2a1a1a
 pixel login-box 820 400 5c4848
@@ -1540,7 +1540,7 @@ pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
 serial_has login "cat: the account file is private"
-serial_has login "pao@jiro"
+serial_has login "pao@arcane"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
 else echo "PASS [login] jfetch shows only the name"; fi
@@ -1548,18 +1548,18 @@ pixel login-menu 200 319 181010
 if grep -q "wrongpass" build/login.serial; then echo "FAIL [login] the password reached jsh"; ok=0
 else echo "PASS [login] the password never reaches jsh"; fi
 # shellcheck disable=SC2046
-BOOT_WAIT=2 BOOT_DISK=build/login-text-disk.img boot build/jiro.img login-text $(keys "help") pause6 \
-  $(keys "jiro-test") pause4 $(keys "help")
+BOOT_WAIT=2 BOOT_DISK=build/login-text-disk.img boot build/arcane.img login-text $(keys "help") pause6 \
+  $(keys "arcane-test") pause4 $(keys "help")
 serial_has login-text "login: wrong password"
 serial_has login-text "login: ok"
 n=$(grep -c "^jsh> help" build/login-text.serial 2>/dev/null)
 if [ "$n" = 1 ]; then echo "PASS [login-text] jsh runs nothing before the password"
 else echo "FAIL [login-text] 'jsh> help' seen $n times, expected 1"; ok=0; fi
-serial_has login-text "jiro login: pao"
+serial_has login-text "arcane login: pao"
 # login-session: "Session: desktop >" turns to jyu alone, the password goes
 # in and the Log in button is clicked: jyu fills the screen, no desktop.
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-session-disk.img boot build/jiro.img login-session \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-session-disk.img boot build/arcane.img login-session \
   $(mouse 860,515 click shot:login-session-text j i r o minus t e s t 1000,450 click pause4) $(keys "help") shot:login-session
 serial_has login-session "login: ok"
 serial_has login-session "login: text session"
@@ -1574,11 +1574,11 @@ pixel login-session 5 5 000000
 if [ ! -f build/login-disk.img ]; then echo "FAIL [lock] run the login part too"; ok=0; else
 new="n e w minus o n e"
 # shellcheck disable=SC2046,SC2086
-BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/jiro.img lock $(keys "jiro-test") pause4 \
-  meta_l-l pause1 shot:lock-box $(keys "help") pause6 $(keys "jiro-test") pause4 shot:lock-open $(keys "where") \
-  $(mouse 302,782 click pause1 240,377 click pause1 640,400) $(keys "guess") pause6 shot:lock-wrong $(keys "jiro-test") pause4 \
+BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/arcane.img lock $(keys "arcane-test") pause4 \
+  meta_l-l pause1 shot:lock-box $(keys "help") pause6 $(keys "arcane-test") pause4 shot:lock-open $(keys "where") \
+  $(mouse 302,782 click pause1 240,377 click pause1 640,400) $(keys "guess") pause6 shot:lock-wrong $(keys "arcane-test") pause4 \
   $new ret $new ret pause4 shot:lock-changed $(mouse 240,377 40,780 click 32,738 click pause1 shot:lock-menu) \
-  $(keys "jiro-test") pause6 $new ret pause4 meta_l-l pause1
+  $(keys "arcane-test") pause6 $new ret pause4 meta_l-l pause1
 n=$(grep -c "^login: locked" build/lock.serial 2>/dev/null)
 if [ "$n" = 3 ]; then echo "PASS [lock] locked with the keys and the menu"
 else echo "FAIL [lock] locked $n times, expected 3"; ok=0; fi
@@ -1590,20 +1590,20 @@ if [ "$n" = 2 ]; then echo "PASS [lock] not by another, nor by the old one"
 else echo "FAIL [lock] $n wrong passwords, expected 2"; ok=0; fi
 serial_has lock "settings: password changed"
 serial_has lock "jsh> where"
-if grep -q "jsh> help\|jiro-test\|new-one\|guess" build/lock.serial; then echo "FAIL [lock] a password reached jsh"; ok=0
+if grep -q "jsh> help\|arcane-test\|new-one\|guess" build/lock.serial; then echo "FAIL [lock] a password reached jsh"; ok=0
 else echo "PASS [lock] nothing typed there reaches jsh"; fi
 pixel lock-box 830 230 2a1a1a
 pixel lock-open 640 790 181010
 pixel lock-menu 830 230 2a1a1a
 # shellcheck disable=SC2046,SC2086
-BOOT_VGA=std BOOT_DISK=build/login-disk.img boot build/jiro.img lock2 $new ret pause4 $(keys "whoami")
+BOOT_VGA=std BOOT_DISK=build/login-disk.img boot build/arcane.img lock2 $new ret pause4 $(keys "whoami")
 serial_has lock2 "login: ok"
 serial_has lock2 "jsh> whoami"
-if grep -q "kiro panic" build/lock.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/lock.serial 2>/dev/null; then echo "FAIL [lock] unexpected panic"; ok=0; fi
 fi
 
-# partition: the disk of an installed jiro, an MBR with the EFI partition
-# and jfs from sector 34816 (the login disk's files); kiro finds the jfs
+# partition: the disk of an installed arcane, an MBR with the EFI partition
+# and jfs from sector 34816 (the login disk's files); jinxed finds the jfs
 # partition (BIOS boot, text mode: jyu asks for the password). The same
 # disk without its account file lets no one in.
 part_disk() {
@@ -1619,31 +1619,31 @@ disk[34816 * 512:34816 * 512 + len(jfs)] = jfs
 open(sys.argv[2], "wb").write(disk)' "$1" "$2"
 }
 part_disk build/login-text-disk.img build/part-disk.img
-part_disk build/jiro-disk.img build/part-noaccount.img
+part_disk build/arcane-disk.img build/part-noaccount.img
 # shellcheck disable=SC2046
-BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition $(keys "jiro-test") pause4 \
-  $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
+BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/arcane.img partition $(keys "arcane-test") pause4 \
+  $(keys "ls /arcane/system/programs" "write /arcane/home/p.txt kept")
 # shellcheck disable=SC2046
-BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/jiro.img partition2 $(keys "jiro-test") pause4 \
-  $(keys "cat /jiro/home/p.txt")
+BOOT_WAIT=2 BOOT_DISK=build/part-disk.img boot build/arcane.img partition2 $(keys "arcane-test") pause4 \
+  $(keys "cat /arcane/home/p.txt")
 serial_has partition "disk: 16 MiB, $(disk_files 3) files (partition 2)"
 serial_has partition "paint.jx"
 serial_has partition2 "kept"
 # shellcheck disable=SC2046
-BOOT_DISK=build/part-noaccount.img boot build/jiro.img partition-noaccount $(keys "ls")
-serial_has partition-noaccount "jiro login: (damaged)"
-screen_has partition-noaccount "jiro login: the account file is damaged - no one can log in"
+BOOT_DISK=build/part-noaccount.img boot build/arcane.img partition-noaccount $(keys "ls")
+serial_has partition-noaccount "arcane login: (damaged)"
+screen_has partition-noaccount "arcane login: the account file is damaged - no one can log in"
 if grep -q "^jsh> ls" build/partition-noaccount.serial; then echo "FAIL [partition-noaccount] jsh ran"; ok=0
 else echo "PASS [partition-noaccount] jsh runs nothing"; fi
 
-# install: jiro.iso (UEFI, as a CD) installs itself on a blank 64 MiB IDE
-# disk: disk, account (pao, jiro-test), install, done. Then that disk
+# install: arcane.iso (UEFI, as a CD) installs itself on a blank 64 MiB IDE
+# disk: disk, account (pao, arcane-test), install, done. Then that disk
 # boots alone: the login, the files on the disk, and a change that stays.
 rm -f build/target.img && truncate -s 64M build/target.img
 password="j i r o minus t e s t"
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
-  boot build/jiro.img install tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
   shot:install-account ret pause3 shot:install-going pause30 shot:install-done
 serial_has install "installer: ata0, 64 MiB, QEMU HARDDISK"
 serial_has install "installer: starting"
@@ -1652,11 +1652,11 @@ serial_has install "installer: region saved"
 serial_has install "installer: done"
 pixel install-disk 912 478 d0778a
 pixel install-done 912 478 d0778a
-if grep -q "jiro-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
+if grep -q "arcane-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
 else echo "PASS [install] the password stays out of the log"; fi
 # shellcheck disable=SC2046
-BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed shot:installed-login \
-  $(keys "jiro-test") pause4 $(keys "ls /jiro/system/programs" "write /jiro/home/p.txt kept")
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed shot:installed-login \
+  $(keys "arcane-test") pause4 $(keys "ls /arcane/system/programs" "write /arcane/home/p.txt kept")
 serial_has installed "files: on the disk"
 serial_has installed "$(disk_files 2) files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
@@ -1665,34 +1665,34 @@ serial_has installed "login: ok"
 serial_has installed "paint.jx"
 pixel installed-login 830 230 2a1a1a
 # shellcheck disable=SC2046
-BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed2 $(keys "jiro-test") pause4 \
-  $(keys "cat /jiro/home/p.txt")
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed2 $(keys "arcane-test") pause4 \
+  $(keys "cat /arcane/home/p.txt")
 serial_has installed2 "kept"
 
-# install-update: that disk has a jiro now: the installer offers to update
+# install-update: that disk has an arcane now: the installer offers to update
 # it, with nothing to type. The account, the user's files and the region
 # stay, and a program that was missing is back.
 # shellcheck disable=SC2046
-BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img update-before $(keys "jiro-test") pause4 \
-  $(keys "rm /jiro/system/programs/paint.jx" "ls /jiro/system/programs")
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img update-before $(keys "arcane-test") pause4 \
+  $(keys "rm /arcane/system/programs/paint.jx" "ls /arcane/system/programs")
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
-  boot build/jiro.img install-update ret pause1 shot:install-update-disk ret pause30 shot:install-update-done
-serial_has install-update "installer: jiro is on ata0"
+  boot build/arcane.img install-update ret pause1 shot:install-update-disk ret pause30 shot:install-update-done
+serial_has install-update "installer: arcane is on ata0"
 serial_has install-update "installer: update"
 serial_has install-update "installer: done"
 if grep -q "installer: region saved" build/install-update.serial; then echo "FAIL [install-update] it installed anew"; ok=0; fi
 # shellcheck disable=SC2046
-BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img updated $(keys "jiro-test") pause4 \
-  $(keys "ls /jiro/system/programs" "cat /jiro/home/p.txt")
+BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img updated $(keys "arcane-test") pause4 \
+  $(keys "ls /arcane/system/programs" "cat /arcane/home/p.txt")
 serial_has updated "login: ok"
 serial_has updated "keyboard: on (UK (QWERTY))"
 serial_has updated "kept"
 serial_has updated "paint.jx"
 if grep -q "paint.jx  " build/update-before.serial; then echo "FAIL [install-update] paint was not deleted"; ok=0; fi
-if grep -q "kiro panic" build/update-before.serial build/install-update.serial build/updated.serial; then echo "FAIL [install-update] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/update-before.serial build/install-update.serial build/updated.serial; then echo "FAIL [install-update] unexpected panic"; ok=0; fi
 
-# install-sata, install-nvme: the same install from jiro.iso onto a SATA
+# install-sata, install-nvme: the same install from arcane.iso onto a SATA
 # disk (AHCI) and onto an NVMe disk, as most PCs have; then each starts
 # from its disk, and a file written there is still there at the next start.
 for kind in sata nvme; do
@@ -1700,39 +1700,39 @@ for kind in sata nvme; do
 done
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(sata_disk build/target-sata.img)" \
-  boot build/jiro.img install-sata tab right tab right right ret shot:install-sata-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install-sata tab right tab right right ret shot:install-sata-disk ret pause1 p a o tab $password tab $password \
   ret pause3 pause30
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/target-nvme.img)" \
-  boot build/jiro.img install-nvme tab right tab right right ret shot:install-nvme-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install-nvme tab right tab right right ret shot:install-nvme-disk ret pause1 p a o tab $password tab $password \
   ret pause3 pause30
 serial_has install-sata "installer: sata0, 64 MiB, QEMU HARDDISK"
 serial_has install-nvme "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
 for kind in sata nvme; do
   serial_has install-$kind "installer: done"
   # shellcheck disable=SC2046
-  BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind \
-    $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on $kind")
+  BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed-$kind \
+    $(keys "arcane-test") pause4 $(keys "write /arcane/home/p.txt kept on $kind")
   serial_has installed-$kind "files: on the disk"
   serial_has installed-$kind "$(disk_files 2) files (partition 2)"
   serial_has installed-$kind "login: ok"
   # shellcheck disable=SC2046
-  BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-$kind-2 \
-    $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt") pause1 shot:installed-$kind
+  BOOT_EFI=$kind BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed-$kind-2 \
+    $(keys "arcane-test") pause4 $(keys "cat /arcane/home/p.txt") pause1 shot:installed-$kind
   serial_has installed-$kind-2 "kept on $kind"
-  if grep -q "kiro panic\|^panic:" build/installed-$kind.serial build/installed-$kind-2.serial; then
+  if grep -q "jinxed panic\|^panic:" build/installed-$kind.serial build/installed-$kind-2.serial; then
     echo "FAIL [installed-$kind] unexpected panic"; ok=0
   fi
 done
 
-# files-sata, files-nvme: jiro's files on a SATA disk and on an NVMe disk,
+# files-sata, files-nvme: arcane's files on a SATA disk and on an NVMe disk,
 # with no install. jlc's source comes in and the compiler goes out in
-# transfers of many sectors: right in jiro, and on the disk itself.
+# transfers of many sectors: right in arcane, and on the disk itself.
 for kind in sata nvme; do
-  cp build/jiro-disk.img build/files-$kind.img
+  cp build/arcane-disk.img build/files-$kind.img
   # shellcheck disable=SC2046
-  BOOT_DISK=none BOOT_WAIT=20 BOOT_EXTRA="$(${kind}_disk build/files-$kind.img)" boot build/jiro.img files-$kind \
-    $(keys "run jlc /jiro/system/source/jlc.jl j2.jx" "run same j2.jx /jiro/system/programs/jlc.jx")
+  BOOT_DISK=none BOOT_WAIT=20 BOOT_EXTRA="$(${kind}_disk build/files-$kind.img)" boot build/arcane.img files-$kind \
+    $(keys "run jlc /arcane/system/source/jlc.jl j2.jx" "run same j2.jx /arcane/system/programs/jlc.jx")
   serial_has files-$kind "files, on ${kind}0"
   if grep -q "^same$" build/files-$kind.serial; then echo "PASS [files-$kind] jlc compiled itself"
   else echo "FAIL [files-$kind] jlc did not compile itself"; ok=0; fi
@@ -1740,33 +1740,33 @@ for kind in sata nvme; do
     build/files-$kind.img build/jlc3.jx
   then echo "PASS [files-$kind] the new file is on the disk as written"
   else echo "FAIL [files-$kind] the new file is not on the disk as written"; ok=0; fi
-  if grep -q "kiro panic" build/files-$kind.serial; then echo "FAIL [files-$kind] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" build/files-$kind.serial; then echo "FAIL [files-$kind] unexpected panic"; ok=0; fi
 done
 
-# usb-files: jiro's files on a USB disk, with no other disk. usb-damaged:
+# usb-files: arcane's files on a USB disk, with no other disk. usb-damaged:
 # the same USB disk, and a SATA disk whose jfs file table is damaged:
-# jiro does not take the USB disk in its place.
+# arcane does not take the USB disk in its place.
 usb_files="-device qemu-xhci -drive if=none,id=ud,format=raw,file=build/usb-files.img -device usb-storage,drive=ud"
-cp build/jiro-disk.img build/usb-files.img
+cp build/arcane-disk.img build/usb-files.img
 # shellcheck disable=SC2046,SC2086
-BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/jiro.img usb-files $(keys "ls")
+BOOT_DISK=none BOOT_EXTRA="$usb_files" boot build/arcane.img usb-files $(keys "ls")
 serial_has usb-files "disk: 16 MiB, $(disk_files) files, on usb0"
 serial_has usb-files ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-cp build/jiro-disk.img build/damaged.img
+cp build/arcane-disk.img build/damaged.img
 printf 'z' | dd of=build/damaged.img bs=1 seek=1023 conv=notrunc status=none
 # shellcheck disable=SC2046,SC2086
-BOOT_DISK=none BOOT_EXTRA="$(sata_disk build/damaged.img) $usb_files" boot build/jiro.img usb-damaged $(keys "ls")
+BOOT_DISK=none BOOT_EXTRA="$(sata_disk build/damaged.img) $usb_files" boot build/arcane.img usb-damaged $(keys "ls")
 serial_has usb-damaged "disk: damaged file table - files are kept in memory only"
 if grep -q "on usb0" build/usb-damaged.serial; then echo "FAIL [usb-damaged] the USB disk was taken"; ok=0
 else echo "PASS [usb-damaged] the USB disk was not taken"; fi
 
-# install-usb: jiro started from its USB stick puts itself on a USB disk.
-# The stick is not offered (it holds jiro's ISO); the USB disk is. Then
-# jiro starts from the USB disk, and a file written there stays.
+# install-usb: arcane started from its USB stick puts itself on a USB disk.
+# The stick is not offered (it holds arcane's ISO); the USB disk is. Then
+# arcane starts from the USB disk, and a file written there stays.
 rm -f build/target-usb.img && truncate -s 64M build/target-usb.img
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=usb BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive if=none,id=ud,format=raw,file=build/target-usb.img -device usb-storage,drive=ud" \
-  boot build/jiro.img install-usb tab right tab right right ret shot:install-usb-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install-usb tab right tab right right ret shot:install-usb-disk ret pause1 p a o tab $password tab $password \
   ret pause3 pause40
 serial_has install-usb "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 2 disks"
 serial_has install-usb "installer: usb1, 64 MiB, QEMU QEMU HARDDISK"
@@ -1774,65 +1774,65 @@ if grep -q "installer: usb0" build/install-usb.serial; then echo "FAIL [install-
 else echo "PASS [install-usb] the stick is not offered"; fi
 serial_has install-usb "installer: done"
 # shellcheck disable=SC2046
-BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb \
-  $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on usb")
+BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed-usb \
+  $(keys "arcane-test") pause4 $(keys "write /arcane/home/p.txt kept on usb")
 serial_has installed-usb "$(disk_files 2) files (partition 2), on usb0"
 serial_has installed-usb "login: ok"
 # shellcheck disable=SC2046
-BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/jiro.img installed-usb-2 \
-  $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt") pause1 shot:installed-usb
+BOOT_EFI=usbdisk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed-usb-2 \
+  $(keys "arcane-test") pause4 $(keys "cat /arcane/home/p.txt") pause1 shot:installed-usb
 serial_has installed-usb-2 "kept on usb"
-if grep -q "kiro panic\|^panic:" build/install-usb.serial build/installed-usb.serial build/installed-usb-2.serial; then
+if grep -q "jinxed panic\|^panic:" build/install-usb.serial build/installed-usb.serial build/installed-usb-2.serial; then
   echo "FAIL [installed-usb] unexpected panic"; ok=0
 fi
-# installed-mixed: jiro on the SATA disk, and a blank NVMe disk too, which
-# is looked at first: jiro starts from the disk that holds it.
+# installed-mixed: arcane on the SATA disk, and a blank NVMe disk too, which
+# is looked at first: arcane starts from the disk that holds it.
 rm -f build/blank-nvme.img && truncate -s 64M build/blank-nvme.img
-BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/jiro.img installed-mixed
+BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/arcane.img installed-mixed
 serial_has installed-mixed "(partition 2), on sata0"
 
 # install-choice: an NVMe disk and a SATA disk; the disk step lists both,
-# the NVMe one first, and Down chooses the SATA one. jiro goes there, the
-# NVMe disk is left as it was, and jiro starts from the SATA disk.
+# the NVMe one first, and Down chooses the SATA one. arcane goes there, the
+# NVMe disk is left as it was, and arcane starts from the SATA disk.
 rm -f build/target-sata.img build/blank-nvme.img
 truncate -s 64M build/target-sata.img build/blank-nvme.img
-printf 'not jiro' | dd of=build/blank-nvme.img conv=notrunc status=none
+printf 'not arcane' | dd of=build/blank-nvme.img conv=notrunc status=none
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img) $(sata_disk build/target-sata.img)" \
-  boot build/jiro.img install-choice tab right tab right right ret pause1 down shot:install-choice-disk ret pause1 \
+  boot build/arcane.img install-choice tab right tab right right ret pause1 down shot:install-choice-disk ret pause1 \
   p a o tab $password tab $password ret pause3 pause30
 serial_has install-choice "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
 serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
 pixel install-choice-disk 462 330 b39a8e
 pixel install-choice-disk 462 300 000000
-if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not jiro" and not any(d[8:]) else 1)'
+if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not arcane" and not any(d[8:]) else 1)'
 then echo "PASS [install-choice] the NVMe disk is left as it was"
 else echo "FAIL [install-choice] the NVMe disk was written to"; ok=0; fi
-BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/jiro.img installed-choice
+BOOT_EFI=sata BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.img)" boot build/arcane.img installed-choice
 serial_has installed-choice "(partition 2), on sata0"
 for s in install installed installed2; do
-  if grep -q "kiro panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
+  if grep -q "jinxed panic" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
 # install-small: a 32 MiB disk is too small; next stays off.
 rm -f build/small.img && truncate -s 32M build/small.img
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/small.img,if=ide,index=1" \
-  boot build/jiro.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 p a o ret
+  boot build/arcane.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 p a o ret
 serial_has install-small "installer: ata0, 32 MiB"
 serial_has install-small "region: fr UTC"
 pixel install-small 912 478 3d3030
 if grep -q "installer: starting" build/install-small.serial; then echo "FAIL [install-small] it started"; ok=0
 else echo "PASS [install-small] nothing starts"; fi
 
-# net: the e1000 card on QEMU's user network (jiro 10.0.2.15, the host
+# net: the e1000 card on QEMU's user network (arcane 10.0.2.15, the host
 # 10.0.2.2, its name server 10.0.2.3), and a web server on the host.
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
 web=$!
 sleep 1
 # shellcheck disable=SC2046
-BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img net $(keys "net" "run ping 10.0.2.2" \
+BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img net $(keys "net" "run ping 10.0.2.2" \
   "run get http://10.0.2.2:$port/hello.txt" "run get http://10.0.2.2:$port/hello.txt got.txt" "cat got.txt" \
   "run get http://10.0.2.2:$port/missing.txt" "run get http://nothing.invalid/" "run get https://10.0.2.2:$port/hello.txt" \
   "run get http://10.0.2.2:1/")
@@ -1849,9 +1849,9 @@ serial_has net "get: HTTP/1.0 404 File not found"
 serial_has net "get: name not found"
 serial_has net "get: secure connection failed"
 serial_has net "get: connection refused"
-if grep -q "kiro panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/net.serial; then echo "FAIL [net] unexpected panic"; ok=0; fi
 
-# net-e1000e, net-igb, net-virtio, net-rtl8139: the other cards kiro knows, on the same
+# net-e1000e, net-igb, net-virtio, net-rtl8139: the other cards jinxed knows, on the same
 # network: an address, a ping and a file from the host.
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
 python3 -m http.server "$port" --bind 127.0.0.1 --directory tests/net >/dev/null 2>&1 &
@@ -1860,7 +1860,7 @@ sleep 1
 for card in e1000e:e1000e igb:igb virtio-net-pci:virtio-net rtl8139:rtl8139; do
   model=${card%%:*} name=${card#*:} s=net-${name%%-*}
   # shellcheck disable=SC2046
-  BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/jiro.img "$s" $(keys "net" "run ping 10.0.2.2" \
+  BOOT_WAIT=4 BOOT_EXTRA="-nic user,model=$model" boot build/arcane.img "$s" $(keys "net" "run ping 10.0.2.2" \
     "run get http://10.0.2.2:$port/hello.txt")
   serial_has "$s" "network: $name, 52:54:00:12:34:56"
   serial_has "$s" "network: 10.0.2.15, gateway 10.0.2.2, dns 10.0.2.3"
@@ -1881,7 +1881,7 @@ web=$!
 sleep 1
 # shellcheck disable=SC2046
 BOOT_WAIT=4 BOOT_EXTRA="-netdev user,id=n1 -device e1000,netdev=n1 -netdev user,id=n2,net=10.0.3.0/24 -device qemu-xhci,id=xhci" \
-  boot build/jiro.img usb-net until:gateway $(keys "net") pause1 \
+  boot build/arcane.img usb-net until:gateway $(keys "net") pause1 \
   mon:device_add:usb-net,bus=xhci.0,port=1,netdev=n2,id=u1 pause6 $(keys "net" "run ping 10.0.3.2") pause4 shot:usb-net-jyu \
   $(keys "run get http://10.0.3.2:$port/hello.txt" "run get http://10.0.3.2:$port/big.txt big.txt") pause10 \
   mon:device_del:u1 pause4 $(keys "run get http://10.0.2.2:$port/hello.txt back.txt" "net")
@@ -1896,18 +1896,18 @@ serial_has usb-net "network: now e1000"
 serial_has usb-net "bytes saved in back.txt"
 if [ "$(grep -c "address: 10.0.2.15" build/usb-net.serial)" = 2 ]; then echo "PASS [usb-net] the first card is back"
 else echo "FAIL [usb-net] the first card is not back"; ok=0; fi
-if grep -q "kiro panic" build/usb-net.serial; then echo "FAIL [usb-net] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/usb-net.serial; then echo "FAIL [usb-net] unexpected panic"; ok=0; fi
 # The only card, there from the start, with a keyboard looked at after it.
 # shellcheck disable=SC2046
 BOOT_WAIT=4 BOOT_EXTRA="-netdev user,id=n1 -device qemu-xhci,id=xhci -device usb-net,bus=xhci.0,port=1,netdev=n1 -device usb-kbd,bus=xhci.0,port=2" \
-  boot build/jiro.img usb-net-only $(keys "net" "run ping 10.0.2.2") pause4
+  boot build/arcane.img usb-net-only $(keys "net" "run ping 10.0.2.2") pause4
 serial_has usb-net-only "network: none"
 serial_has usb-net-only "network: now USB (RNDIS)"
 serial_has usb-net-only "address: 10.0.2.15"
 serial_has usb-net-only "4 of 4 answered"
 
 # net-clock: a PC whose clock says 2020 takes the time from a server on the
-# host (clock.txt), once believed and once not (2019, before kiro was made).
+# host (clock.txt), once believed and once not (2019, before jinxed was made).
 rm -rf build/clock-root && cp -r build/root build/clock-root
 for t in "" 1546300800; do
   s=net-clock${t:+-old}
@@ -1915,11 +1915,11 @@ for t in "" 1546300800; do
   # shellcheck disable=SC2086
   python3 tests/net/sntp.py "$uport" $t &
   sntp=$!
-  printf 'clock 1\nserver 10.0.2.2 %s\n' "$uport" > build/clock-root/jiro/system/clock.txt
+  printf 'clock 1\nserver 10.0.2.2 %s\n' "$uport" > build/clock-root/arcane/system/clock.txt
   rm -f build/clock-disk.img
   jfs/target/release/mkjfs build/clock-disk.img build/clock-root >/dev/null
   # shellcheck disable=SC2046
-  BOOT_WAIT=2 BOOT_DISK=build/clock-disk.img BOOT_EXTRA="-nic user,model=e1000 -rtc base=2020-01-01" boot build/jiro.img "$s" \
+  BOOT_WAIT=2 BOOT_DISK=build/clock-disk.img BOOT_EXTRA="-nic user,model=e1000 -rtc base=2020-01-01" boot build/arcane.img "$s" \
     $(keys "net")
   kill "$sntp" 2>/dev/null
 done
@@ -1949,7 +1949,7 @@ while True:
 echo_server=$!
 sleep 1
 # shellcheck disable=SC2046
-BOOT_WAIT=8 BOOT_DISK=build/linux-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000" boot build/jiro.img inet \
+BOOT_WAIT=8 BOOT_DISK=build/linux-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000" boot build/arcane.img inet \
   $(keys "cd linux" "run inet $port $uport example.com")
 kill "$web" "$echo_server" 2>/dev/null
 serial_has inet "inet: nameserver 10.0.2.3"
@@ -1959,18 +1959,18 @@ serial_has inet "inet: ok (http 226 bytes, refused, udp echo, loopback udp and t
 # itself can look the name up.
 if getent hosts example.com >/dev/null 2>&1; then serial_has inet "inet: dns example.com is "
 else serial_has inet "inet: dns example.com"; fi
-if grep -q "kiro panic\|not supported" build/inet.serial; then echo "FAIL [inet] a panic or a missing call"; ok=0; fi
+if grep -q "jinxed panic\|not supported" build/inet.serial; then echo "FAIL [inet] a panic or a missing call"; ok=0; fi
 # tls: HTTPS to servers on the host (openssl s_server) with the test
-# chain of kiro/src/x509/testdata; its root is trusted through
-# /jiro/system/certs.pem. Servers: good (its leaf names 10.0.2.2), expired,
+# chain of jinxed/src/x509/testdata; its root is trusted through
+# /arcane/system/certs.pem. Servers: good (its leaf names 10.0.2.2), expired,
 # for another name, and one with a certificate nobody signed.
-t=kiro/src/x509/testdata
+t=jinxed/src/x509/testdata
 rm -rf build/tls && mkdir -p build/tls
 for c in leaf inter expired wrongname; do openssl x509 -inform der -in "$t/$c.der" -out "build/tls/$c.pem"; done
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=nobody \
   -addext subjectAltName=IP:10.0.2.2 -keyout build/tls/self.key -out build/tls/self.pem 2>/dev/null
 rm -rf build/tls-root && cp -r build/root build/tls-root
-cp "$t/root.pem" build/tls-root/jiro/system/certs.pem
+cp "$t/root.pem" build/tls-root/arcane/system/certs.pem
 rm -f build/tls-disk.img
 jfs/target/release/mkjfs build/tls-disk.img build/tls-root >/dev/null
 free_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
@@ -1993,7 +1993,7 @@ python3 tests/net/tls-cut.py "$p_cut" build/tls/leaf.pem "$t/leaf.key" build/tls
 servers+=($!)
 sleep 1
 # shellcheck disable=SC2046
-BOOT_WAIT=6 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tls $(keys \
+BOOT_WAIT=6 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img tls $(keys \
   "run get https://10.0.2.2:$p_good/" "run get https://10.0.2.2:$p_good/ page.html" "run get https://10.0.2.2:$p_aes/" \
   "run get https://10.0.2.2:$p_old/" "run get https://10.0.2.2:$p_name/" "run get https://10.0.2.2:$p_self/" \
   "run get https://10.0.2.2:$p_cut/" "run rhello https 10.0.2.2 $p_good" "run rhello https 10.0.2.2 $p_old")
@@ -2005,18 +2005,18 @@ serial_has tls "get: certificate expired"
 serial_has tls "get: certificate is for another name"
 serial_has tls "get: certificate not trusted"
 serial_has tls "get: the page was cut short"
-# The same from a Rust program (jrt::net, TLS through kiro).
+# The same from a Rust program (jrt::net, TLS through jinxed).
 if grep -qE "^rhello: https [0-9]+ bytes" build/tls.serial; then echo "PASS [tls] rhello read the page over HTTPS"
 else echo "FAIL [tls] rhello read no page over HTTPS"; ok=0; fi
 serial_has tls "rhello: HTTP/1.0 200 ok"
 serial_has tls "rhello: https error certificate expired"
-if grep -q "kiro panic" build/tls.serial; then echo "FAIL [tls] unexpected panic"; ok=0; fi
+if grep -q "jinxed panic" build/tls.serial; then echo "FAIL [tls] unexpected panic"; ok=0; fi
 # tls-weak: a CPU with no RDRAND (qemu64): no TLS keys from a guessable
 # clock; the first connection is refused, plain HTTP still works.
 p_good2=$(free_port); serve "$p_good2" build/tls/leaf.pem "$t/leaf.key" build/tls/inter.pem
 sleep 1
 # shellcheck disable=SC2046
-BOOT_CPU=qemu64 BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tls-weak \
+BOOT_CPU=qemu64 BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img tls-weak \
   $(keys "run get https://10.0.2.2:$p_good2/")
 kill "${servers[@]}" 2>/dev/null
 serial_has tls-weak "tls: random numbers too weak yet (no RDRAND)"
@@ -2041,22 +2041,22 @@ python3 tests/net/tabi/server.py "$p_bad" build/tabi-site.log build/tls/old-chai
 tabi_servers+=($!)
 sleep 1
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img tabi \
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/tls-disk.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img tabi \
   $(keys "run tabi 10.0.2.2:$p_site/") pause12 shot:tabi-page \
   ctrl-l $(keys "10.0.2.2:$p_site/moved") pause4 shot:tabi-moved \
-  ctrl-l $(keys "10.0.2.2:$p_site/search?q=jiro") pause4 shot:tabi-search \
+  ctrl-l $(keys "10.0.2.2:$p_site/search?q=arcane") pause4 shot:tabi-search \
   ctrl-l $(keys "http://10.0.2.2:$p_plain/") pause4 shot:tabi-plain \
   ctrl-l $(keys "10.0.2.2:$p_bad/") pause4 shot:tabi-bad \
-  ctrl-l $(keys "about:search?engine=jiro&q=welcome") pause4 shot:tabi-files
+  ctrl-l $(keys "about:search?engine=arcane&q=welcome") pause4 shot:tabi-files
 kill "${tabi_servers[@]}" 2>/dev/null
 if grep -qE "^tabi: [0-9]{6} blocker rules" build/tabi.serial; then echo "PASS [tabi] the blocker lists loaded"
 else echo "FAIL [tabi] no blocker rules"; ok=0; fi
 for line in "tabi: loaded https://10.0.2.2:$p_site/ 200" "tabi: blocked https://10.0.2.2:$p_site/css/ads-top.css" \
-  "tabi: loaded https://10.0.2.2:$p_site/second.html 200" "tabi: loaded https://10.0.2.2:$p_site/search?q=jiro 200" \
+  "tabi: loaded https://10.0.2.2:$p_site/second.html 200" "tabi: loaded https://10.0.2.2:$p_site/search?q=arcane 200" \
   "tabi: failed https://10.0.2.2:$p_plain/" "tabi: failed https://10.0.2.2:$p_bad/"; do
   serial_has tabi "$line"
 done
-for req in "GET /" "GET /style.css" "GET /moved" "GET /second.html" "GET /search?q=jiro"; do
+for req in "GET /" "GET /style.css" "GET /moved" "GET /second.html" "GET /search?q=arcane"; do
   if grep -qxF "$req" build/tabi-site.log; then echo "PASS [tabi] the site got '$req' over HTTPS"
   else echo "FAIL [tabi] the site never got '$req'"; ok=0; fi
 done
@@ -2074,48 +2074,48 @@ p = Image.open("build/tabi-page.ppm").convert("RGB")
 sys.exit(any(p.getpixel((x, y)) != (255, 255, 255) for y in range(230, 247) for x in range(87, 1260)))'
 then echo "PASS [tabi] the advert is hidden"; else echo "FAIL [tabi] the advert shows"; ok=0; fi
 pixel tabi-bad 373 175 e5321c
-# jiro search: the files in /jiro/home that hold the words (the list
+# arcane search: the files in /arcane/home that hold the words (the list
 # system call).
-if grep -qE '^tabi: [1-9][0-9]* files hold "welcome"' build/tabi.serial; then echo "PASS [tabi] jiro search found files"
-else echo "FAIL [tabi] jiro search found nothing"; ok=0; fi
-if grep -q "kiro panic\|^panic:" build/tabi.serial; then echo "FAIL [tabi] unexpected panic"; ok=0; fi
+if grep -qE '^tabi: [1-9][0-9]* files hold "welcome"' build/tabi.serial; then echo "PASS [tabi] arcane search found files"
+else echo "FAIL [tabi] arcane search found nothing"; ok=0; fi
+if grep -q "jinxed panic\|^panic:" build/tabi.serial; then echo "FAIL [tabi] unexpected panic"; ok=0; fi
 
-# early-keys: keys typed while kiro starts do not leave the keyboard dead
+# early-keys: keys typed while jinxed starts do not leave the keyboard dead
 # (text mode: the desktop's mouse start hides it). A large table, for a
 # long start.
 jfs/target/release/mkjfs --free 40 --table 65535 build/early-disk.img build/root >/dev/null
 # shellcheck disable=SC2046
-BOOT_MENU="ret $(printf 'x %.0s' $(seq 20))" BOOT_DISK=build/early-disk.img boot build/jiro.img early-keys pause5 ret $(keys "version")
+BOOT_MENU="ret $(printf 'x %.0s' $(seq 20))" BOOT_DISK=build/early-disk.img boot build/arcane.img early-keys pause5 ret $(keys "version")
 serial_has early-keys "jsh> version"
 
 # flat: Flatpak applications (apps/flat), from the small repository of
 # tests/net/flat over HTTPS: found, installed with the runtime (a delta,
 # and a large file by itself), there after a restart, removed. With
 # Flathub's keys, the same repository is refused.
-t=kiro/src/x509/testdata
+t=jinxed/src/x509/testdata
 for c in leaf inter; do openssl x509 -inform der -in "$t/$c.der"; done > build/flat-chain.pem
 p_flat=$(free_port)
 python3 tests/net/flat/server.py "$p_flat" build/flat-chain.pem "$t/leaf.key" >/dev/null 2>&1 &
 flat_server=$!
 for keys_of in test flathub; do
   rm -rf build/flat-root && cp -r build/root build/flat-root
-  cp "$t/root.pem" build/flat-root/jiro/system/certs.pem
+  cp "$t/root.pem" build/flat-root/arcane/system/certs.pem
   if [ "$keys_of" = test ]; then sed "s/PORT/$p_flat/" tests/net/flat/test.flatpakrepo
-  else sed "s|^Url=.*|Url=https://10.0.2.2:$p_flat/|" root/jiro/system/flathub.flatpakrepo; fi \
-    > build/flat-root/jiro/system/flathub.flatpakrepo
+  else sed "s|^Url=.*|Url=https://10.0.2.2:$p_flat/|" root/arcane/system/flathub.flatpakrepo; fi \
+    > build/flat-root/arcane/system/flathub.flatpakrepo
   jfs/target/release/mkjfs --free 24 "build/flat-$keys_of.img" build/flat-root >/dev/null
 done
-hello=/jiro/flat/app/org.jiro.Hello
+hello=/arcane/flat/app/org.jiro.Hello
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat $(keys \
+BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img flat $(keys \
   "run flat find hello" "run flat install org.jiro.Hello") pause10 $(keys "run flat install org.jiro.Hello") pause3
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat-after $(keys \
+BOOT_WAIT=3 BOOT_DISK=build/flat-test.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img flat-after $(keys \
   "run flat list" "find $hello" "go flat install org.jiro.Hello; run flat remove org.jiro.Hello") pause4 \
-  $(keys "run flat remove org.jiro.Hello" "find /jiro/flat")
+  $(keys "run flat remove org.jiro.Hello" "find /arcane/flat")
 # shellcheck disable=SC2046
-BOOT_WAIT=3 BOOT_DISK=build/flat-flathub.img BOOT_EXTRA="-nic user,model=e1000" boot build/jiro.img flat-keys $(keys \
-  "run flat install org.jiro.Hello" "ls /jiro") pause3
+BOOT_WAIT=3 BOOT_DISK=build/flat-flathub.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img flat-keys $(keys \
+  "run flat install org.jiro.Hello" "ls /arcane") pause3
 kill "$flat_server" 2>/dev/null
 serial_has flat "app/org.jiro.Hello/x86_64/stable: installed"
 serial_has flat "app/org.jiro.Hello/x86_64/stable: up to date"
@@ -2124,9 +2124,9 @@ serial_has flat-after "files/bin/hi"
 serial_has flat-after "flat: flat is already at work"
 serial_has flat-after "org.jiro.Hello: removed"
 serial_has flat-after "org.jiro.Platform 25.08: removed, nothing needs it"
-if grep -qx "/jiro/flat/runtime/.*" build/flat-after.serial; then echo "FAIL [flat-after] the runtime left something"; ok=0; fi
+if grep -qx "/arcane/flat/runtime/.*" build/flat-after.serial; then echo "FAIL [flat-after] the runtime left something"; ok=0; fi
 serial_has flat-keys "flat: the repository's signature is not good: nothing was installed"
-if grep -q "kiro panic\|^panic:" build/flat.serial build/flat-after.serial build/flat-keys.serial; then
+if grep -q "jinxed panic\|^panic:" build/flat.serial build/flat-after.serial build/flat-keys.serial; then
   echo "FAIL [flat] unexpected panic"; ok=0; fi
 
 # apart: a Flatpak application (tests/linux/portal.c) run by flat: it sees
@@ -2136,7 +2136,7 @@ if grep -q "kiro panic\|^panic:" build/flat.serial build/flat-after.serial build
 # each program jsh waits for). A script as the command (org.jiro.Hello).
 tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/apart-root && cp -r build/root build/apart-root
-apart=build/apart-root/jiro/flat
+apart=build/apart-root/arcane/flat
 c=$(printf '%064d' 0); v=${c:0:12}
 for at in app/org.jiro.Portal app/org.jiro.Hello runtime/org.jiro.Platform/25.08; do
   mkdir -p "$apart/$at/$v/files/bin" "$apart/$at/$v/files/lib" && printf '%s 1' "$c" > "$apart/$at/active"
@@ -2150,33 +2150,33 @@ echo small > "$apart/runtime/org.jiro.Platform/25.08/$v/files/lib/small"
 cp build/linux-tests/upper "$apart/runtime/org.jiro.Platform/25.08/$v/files/bin/upper"
 cp build/linux-tests/portal "$apart/app/org.jiro.Portal/$v/files/bin/portal"
 printf '#!/usr/bin/upper\n' > "$apart/app/org.jiro.Hello/$v/files/bin/hello"
-for f in secret other zz; do echo "$f text" > "build/apart-root/jiro/home/$f.txt"; done
-echo given > build/apart-root/jiro/home/documents/given.txt
+for f in secret other zz; do echo "$f text" > "build/apart-root/arcane/home/$f.txt"; done
+echo given > build/apart-root/arcane/home/documents/given.txt
 # Put there by an application that may write in the user's folder: they do
-# not pass for jiro's.
-for f in choose choose.jx flat flat.jx; do cp build/root/jiro/system/programs/hello.jx "build/apart-root/jiro/home/$f"; done
+# not pass for arcane's.
+for f in choose choose.jx flat flat.jx; do cp build/root/arcane/system/programs/hello.jx "build/apart-root/arcane/home/$f"; done
 jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart $(keys "run flat run portal documents/given.txt") pause4 \
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart $(keys "run flat run portal documents/given.txt") pause4 \
   pgdn pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t pause1 shot:apart-save ret pause3 \
   $(keys "cat documents/given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
-  esc pause2 $(keys "ls /jiro/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link ret pause4 shot:apart-tabi
+  esc pause2 $(keys "ls /arcane/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link ret pause4 shot:apart-tabi
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/jiro.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
-  $(keys "ls /jiro/flat" "tasks") pause1
-for line in "portal: apart" "portal: chosen file:///jiro/home/zz.txt" "portal: read zz text" "portal: chosen file:///jiro/home/new.txt" \
+BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
+  $(keys "ls /arcane/flat" "tasks") pause1
+for line in "portal: apart" "portal: chosen file:///arcane/home/zz.txt" "portal: read zz text" "portal: chosen file:///arcane/home/new.txt" \
   "portal: ok" "saved beside" "saved apart" "portal: left behind 2" "THROUGH A SCRIPT" "portal: failed: chosen" "portal: link 0" "app/  data/  runtime/"; do
   serial_has apart "$line"
 done
 serial_has apart-int "portal: caught ctrl+c"
-if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
+if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
 # nonet: no card at all.
-BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
+BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"
 serial_has nonet "network: no card"
 serial_has nonet "ping: no network"
 
-# Leave the normal kiro build in place for tools/run-qemu.sh.
+# Leave the normal jinxed build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null
 [ "$ok" = 1 ]

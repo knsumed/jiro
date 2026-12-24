@@ -1,4 +1,4 @@
-//! jui: what jiro's own apps share, over jrt's window and tabi's canvas:
+//! jui: what arcane's own apps share, over jrt's window and tabi's canvas:
 //! the window loop (`App`, `run`), the look (`look`, `accent`), a list, a
 //! text field, buttons and small pictures.
 //!
@@ -34,7 +34,7 @@ mod list;
 pub use field::Field;
 pub use list::{List, SCROLLBAR};
 
-/// The desktop's colours (kiro/src/desktop/draw.rs).
+/// The desktop's colours (jinxed/src/desktop/draw.rs).
 pub mod look {
     pub const BLACK: u32 = 0x000000;
     /// Behind lists and text.
@@ -58,7 +58,7 @@ pub mod look {
 /// The accent chosen in the settings (`accent rrggbb` in appearance.txt).
 pub fn accent() -> u32 {
     let mut b = Vec::new();
-    jrt::sys::read_file("/jiro/system/appearance.txt", &mut b);
+    jrt::sys::read_file("/arcane/system/appearance.txt", &mut b);
     accent_in(&b)
 }
 
@@ -187,7 +187,7 @@ mod tests {
     #[test]
     fn the_accent_is_the_settings() {
         assert_eq!(accent_in(b""), look::ROSE);
-        assert_eq!(accent_in(b"wallpaper jiro\naccent 3a7bd5\n"), 0x3a7bd5);
+        assert_eq!(accent_in(b"wallpaper arcane\naccent 3a7bd5\n"), 0x3a7bd5);
         assert_eq!(accent_in(b"accent 12\naccent red\n"), look::ROSE);
     }
 }
