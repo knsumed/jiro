@@ -173,10 +173,14 @@ pub fn program_write(s: &str) {
     if s.is_empty() {
         return;
     }
+    serial::write_str(s);
+    // Not over what a full-screen program shows (an editor's text).
+    if vt().alternate() {
+        return;
+    }
     let screen = screen();
     over_prompt(screen);
     screen.write_str(s);
-    serial::write_str(s);
     ui::cells_written();
 }
 

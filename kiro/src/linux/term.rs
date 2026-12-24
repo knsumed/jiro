@@ -83,7 +83,7 @@ impl Term {
                     Out::Nothing
                 }
                 b'0'..=b'9' | b'?' | b'<'..=b'>' | 0x20..=0x2F => Out::Nothing,
-                b';' => {
+                b';' | b':' => {
                     self.state = State::Csi { first, more: true };
                     Out::Nothing
                 }

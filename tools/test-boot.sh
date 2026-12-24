@@ -2167,6 +2167,79 @@ done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
+# terminal: jyu as an xterm for Linux programs, and pseudo-terminals. Our own
+# tests first (ptys, jobs, timers; colours, letters and answers), then, with
+# Alpine's packages (tools/make-term.sh), unmodified bash, vim, nano, less,
+# htop, Python and tmux, by the text on the PC's text screen, and by the mouse
+# on the desktop.
+tools/build-linux-tests.sh build/linux-tests >/dev/null
+rm -rf build/terminal-root && cp -r build/root build/terminal-root
+tp=build/terminal-root/jiro/home/linux
+mkdir -p "$tp" && cp build/linux-tests/pty build/linux-tests/ptimer tests/linux/term.sh "$tp/"
+for i in $(seq 60); do echo "line $i of sixty"; done > "$tp/sixty.txt"
+echo "set mouse=a" > "$tp/mouse.vim"
+term=
+if [ -d build/term/root/usr/bin ] || tools/make-term.sh >/dev/null 2>&1; then term=1; cp -a build/term/root/. build/terminal-root/jiro/linux/; fi
+rm -f build/terminal.img
+jfs/target/release/mkjfs --links --free 32 build/terminal.img build/terminal-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_DISK=build/terminal.img BOOT_WAIT=3 boot build/jiro.img terminal $(keys "cd linux" "run ptimer") pause5 $(keys "run pty") pause25
+for line in "ptimer: ok" "pty: ok"; do serial_has terminal "$line"; done
+if [ -n "$term" ]; then
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=300 BOOT_EXTRA="-m 1G" BOOT_DISK=build/terminal.img boot build/jiro.img terminal-text $(keys "cd linux" "run /jiro/linux/bin/bash") pause4 \
+    $(keys "echo \$TERM \$((6*7))" "sleep 100") pause1 ctrl-z pause1 $(keys "jobs" "fg") pause1 ctrl-c pause1 $(keys "echo ended \$?" "stty size" "exit") pause2 vga:term-bash \
+    $(keys "run /jiro/linux/usr/bin/vim new.txt") pause8 i $(keys "hello from vim") esc pause1 vga:term-vim $(keys ":wq") pause2 vga:term-after $(keys "cat new.txt") \
+    $(keys "run /jiro/linux/usr/bin/nano new.txt") pause4 a b c pause1 vga:term-nano ctrl-x pause1 n pause1 \
+    $(keys "run /jiro/linux/usr/bin/less sixty.txt") pause3 spc pause1 vga:term-less up pause1 vga:term-less2 q pause1 \
+    $(keys "run /jiro/linux/usr/bin/htop") pause5 vga:term-htop q pause1 \
+    $(keys "run /jiro/linux/usr/bin/python3") pause12 $(keys "6*7") up pause1 backspace 8 ret pause1 vga:term-python ctrl-d pause2 \
+    $(keys "run /jiro/linux/usr/bin/tmux") pause8 $(keys "tty") ctrl-b shift-5 pause2 $(keys "tty") pause1 vga:term-tmux ctrl-b d pause2 vga:term-end
+  screen_has term-bash "xterm-256color 42"
+  screen_has term-bash "[1]+  Stopped                    sleep 100"
+  screen_has term-bash "ended 130"
+  screen_has term-bash "25 80"
+  screen_has term-vim "hello from vim"
+  screen_has term-vim "~"
+  # The screen it covered is there again.
+  screen_has term-after "ended 130"
+  serial_has terminal-text "hello from vim"
+  screen_has term-nano "  GNU nano 9.4                         new.txt                        Modified"
+  screen_has term-nano "abchello from vim"
+  screen_has term-less "line 48 of sixty"
+  screen_has term-less2 "line 24 of sixty"
+  screen_has term-htop "F1Help  F2Setup F3SearchF4FilterF5Tree  F6SortByF7Nice -F8Nice +F9Kill  F10Quit"
+  screen_has term-python "42"
+  screen_has term-python ">>> 6*8"
+  screen_has term-python "48"
+  screen_has term-tmux "/dev/pts/0                              │/dev/pts/1"
+  screen_has term-end "[detached (from session 0)]"
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_DISK=build/terminal.img boot build/jiro.img terminal-desktop $(keys "cd linux" "run /jiro/linux/bin/bash term.sh colours") pause3 \
+    shot:term-colours spc pause1 shot:term-plain $(keys "run /jiro/linux/bin/bash term.sh ask") pause6 \
+    $(keys "run /jiro/linux/usr/bin/vim -S mouse.vim sixty.txt") pause8 $(mouse 400,200 click) $(keys ":.w! clicked.txt" ":q") pause1 $(keys "cat clicked.txt" "run /jiro/linux/usr/bin/less sixty.txt") pause3 \
+    shot:term-top mon:mouse_move:0:0:-1 pause1 shot:term-wheel q pause1
+  # The row of blocks: true colour in two spellings, one of the 256, a green
+  # of the 16; the letters over it are on their own rows.
+  for spot in "340 123456" "404 abcdef" "468 ff8700" "532 20aa40"; do pixel term-colours ${spot% *} 118 "${spot#* }"; done
+  # A frame, a red block in it; inverse; the bar that is the cursor.
+  pixel term-colours 340 134 e6e6e6
+  pixel term-colours 324 150 aa2020
+  pixel term-colours 397 215 e6e6e6
+  pixel term-colours 346 246 ffffff
+  # Greek and Cyrillic are drawn, each its own way (no box for all).
+  same_box term-colours term-plain 313 188 240 16 not
+  # The wheel moves less, that never asked for the mouse.
+  same_box term-top term-wheel 313 93 300 160 not
+  for line in "device $'\\E[?62;22c'" "place $'\\E[3;7R'" "size $'\\E[8;25;80t'" "paste $'\\E[?2004;2\$y'" "sync $'\\E[?2026;2\$y'" "clipboard ''"; do serial_has terminal-desktop "$line"; done
+  if tr -d '\r' < build/terminal-desktop.serial | grep -A1 "^jsh> cat clicked.txt" | grep -qx "line 7 of sixty"; then echo "PASS [terminal-desktop] a click moved vim's cursor"
+  else echo "FAIL [terminal-desktop] a click did not move vim's cursor"; ok=0; fi
+else
+  echo "SKIP [terminal] no Alpine packages (offline?): vim, nano, less, htop, Python and tmux not tried"
+fi
+if grep -q "kiro panic" build/terminal*.serial; then echo "FAIL [terminal] a panic"; ok=0; fi
+rm -rf build/terminal-root build/terminal.img
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

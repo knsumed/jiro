@@ -623,6 +623,8 @@ fn moves_right_become_spaces() {
         out
     };
     // What Wine's console writes for "win: ok".
+    // Titles, questions and the like go whole, whatever is in them.
+    assert_eq!(show(b"a\x1b]2;title\x07b\x1b]52;c;?\x1b\\c\x1bP+q43\x1b\\d\x1b[48:2::1:2:3me\x08\x07"), b"abcde");
     assert_eq!(show(b"\x1b[?25lw\x1b[?25hin:\x1b[?25l\x1b[K\x1b[1C\x1b[?25hok"), b"win: ok");
     assert_eq!(show(b"a\x1b[Cb\x1b[3Cc"), b"a b   c", "no number: one");
     assert_eq!(show(b"\x1b[2;5Cx"), b"  x", "the first number counts");
