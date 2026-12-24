@@ -205,7 +205,7 @@ static mut SAID: [bool; 2] = [false; 2];
 
 /// The clock from the network: what clock.txt says, the client, and what
 /// came of it, for the settings.
-static mut CLOCK: (ntp::Choice, ntp::Client, &str) = (ntp::Choice::new(), ntp::Client::new(), "no answer yet");
+static mut CLOCK: (ntp::Choice, ntp::Client, &str) = (ntp::Choice::new(), ntp::Client::new(), lang::key!("no answer yet"));
 
 /// TLS on top of a socket: its client, and whether the socket uses it.
 static mut CLIENTS: MaybeUninit<[Client; SOCKETS]> = MaybeUninit::uninit();
@@ -254,7 +254,7 @@ fn clock() -> &'static mut (ntp::Choice, ntp::Client, &'static str) {
 /// Whether the clock is set from the network, and what came of it.
 pub fn clock_state() -> (bool, &'static str) {
     let (c, _, said) = clock();
-    (c.on, if !c.on { "" } else if present() { said } else { "no network card" })
+    (c.on, if !c.on { "" } else if present() { said } else { lang::key!("no network card") })
 }
 
 /// Turns the clock from the network on or off, and keeps that in clock.txt.
@@ -262,7 +262,7 @@ pub fn clock_state() -> (bool, &'static str) {
 pub fn set_clock(on: bool) -> bool {
     let (c, client, said) = clock();
     c.on = on;
-    *said = "no answer yet";
+    *said = lang::key!("no answer yet");
     if let Some(st) = stack() {
         client.restart(st);
     }
@@ -286,19 +286,19 @@ fn clock_answer(time: i64) {
         Some(s) => {
             let before = crate::rtc::utc().unix();
             crate::rtc::set_shift(s);
-            *said = "set from the network";
+            *said = lang::key!("set from the network");
             let wrote = writeln!(log, "{} s from this PC's clock: set", s);
             // Not for the seconds every PC's clock loses.
             if (time - before).abs() >= 60 {
                 let d = crate::rtc::now();
                 let mut now = jinxed::settings::draw::Buf::<64>::new();
-                let _ = write!(now, "{} {}, from {}", text(&d.date()), text(&d.time()), c.server());
-                crate::ui::notes::own("the clock was set", now.as_str(), "");
+                let _ = lang::say!(now, "{} {}, from {}", text(&lang::date(d.date())), text(&d.time()), c.server());
+                crate::ui::notes::own(lang::key!("the clock was set"), now.as_str(), "");
             }
             wrote
         }
         None => {
-            *said = "the answer was too far back: not used";
+            *said = lang::key!("the answer was too far back: not used");
             writeln!(log, "too far back: not used")
         }
     };

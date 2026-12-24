@@ -7,7 +7,7 @@ use crate::glass::{self, mac};
 const WHITE: u32 = 0xffffff;
 
 fn right(cv: &mut Canvas, x: i32, y: i32, s: &str, colour: u32) {
-    glass::text(cv, x - glass::width(s), y, s, colour);
+    glass::words(cv, x - glass::width(s), y, s, colour);
 }
 
 /// Of the pop-ups: a sheet over the page.
@@ -61,7 +61,7 @@ fn address(b: &Browser, cv: &mut Canvas, l: &Layout) {
         let end = glass::text(cv, x, a.y + 6, &glass::fit_left(&b.typed, room - 4), mac::TEXT);
         cv.fill(Rect::new(end + 1, a.y + 6, 1, 16), mac::TEXT);
     } else if text.is_empty() {
-        glass::text(cv, x, a.y + 6, &glass::fit("Search, or type an address", room), mac::GREY);
+        glass::text(cv, x, a.y + 6, &glass::fit(t!("Search, or type an address"), room), mac::GREY);
     } else {
         glass::text(cv, x, a.y + 6, &glass::fit(&text, room), if start { mac::GREY } else { mac::DIM });
     }
@@ -69,7 +69,7 @@ fn address(b: &Browser, cv: &mut Canvas, l: &Layout) {
 
 fn menu(cv: &mut Canvas, r: Rect) {
     sheet(cv, r);
-    for (k, item) in MENU.iter().enumerate() {
+    for (k, item) in menu_items().into_iter().enumerate() {
         glass::words(cv, r.x + 16, r.y + POPUP_PAD + k as i32 * MENU_ROW + 6, item, mac::TEXT);
     }
 }
@@ -78,26 +78,26 @@ fn shield(b: &Browser, cv: &mut Canvas, r: Rect, off: bool) {
     let doc = b.doc();
     sheet(cv, r);
     shield_icon(cv, r.x + 14, r.y + 12, b.accent);
-    glass::strong(cv, r.x + 36, r.y + 12, "Blocker", mac::TEXT);
+    glass::letters(cv, mac::STRONG.capital(), r.x + 36, r.y + 12, t!("blocker"), mac::TEXT);
     rule(cv, r, 38);
     let blocked = doc.map_or(0, |d| d.stats.blocked());
-    let this = if blocked == 0 { String::from("Nothing blocked") } else { format!("{blocked} blocked") };
+    let this = if blocked == 0 { String::from(t!("nothing blocked")) } else { text!("{} blocked", blocked) };
     let all = b.today.ads + b.today.trackers + b.today.popups;
-    let so_far = format!("{all} on {} pages", b.today.pages);
-    for (y, name, value) in [(48, "This page", &this), (68, "So far", &so_far)] {
-        glass::text(cv, r.x + 14, r.y + y, name, mac::GREY);
+    let so_far = text!("{} on {} page{|s}", all, b.today.pages);
+    for (y, name, value) in [(48, t!("this page"), &this), (68, t!("so far"), &so_far)] {
+        glass::words(cv, r.x + 14, r.y + y, name, mac::GREY);
         right(cv, r.right() - 14, r.y + y, value, mac::TEXT);
     }
     rule(cv, r, 88);
     let site = doc.is_some_and(|d| d.url.is_some());
-    glass::text(cv, r.x + 14, r.y + 100, "Block on this site", if site { mac::TEXT } else { mac::OFF });
+    glass::words(cv, r.x + 14, r.y + 100, t!("block on this site"), if site { mac::TEXT } else { mac::OFF });
     // At the right end of what takes the click.
     let s = shield_switch().offset(r.x, r.y);
     let s = Rect::new(s.right() - 40, s.y + 1, 38, 22);
     glass::round(cv, s, 11, if off { mac::BUTTON } else { b.accent }, if site { 255 } else { 120 });
     glass::round(cv, Rect::new(if off { s.x + 2 } else { s.right() - 20 }, s.y + 2, 18, 18), 9, WHITE, if site { 255 } else { 120 });
     rule(cv, r, 132);
-    let rules = format!("{} rules · EasyList, EasyPrivacy", b.blocker.rules());
+    let rules = text!("{} rule{|s} · EasyList, EasyPrivacy", b.blocker.rules());
     glass::text(cv, r.x + 14, r.y + 146, &glass::fit(&rules, r.w - 28), mac::GREY);
 }
 
@@ -116,8 +116,8 @@ pub fn draw(b: &Browser, cv: &mut Canvas) {
     let off = site_off(b);
     let blocked = doc.map_or(0, |d| d.stats.blocked());
     shield_icon(cv, l.shield.x + 10, l.shield.y + 7, if blocked > 0 { b.accent } else { mac::TEXT });
-    let label = if off { String::from("Off") } else { format!("{blocked} blocked") };
-    glass::text(cv, l.shield.x + 30, l.shield.y + 6, &glass::fit(&label, l.shield.w - 36), if off { mac::GREY } else { mac::TEXT });
+    let label = if off { String::from(pick(&web::OFF)) } else { text!("{} blocked", blocked) };
+    glass::words(cv, l.shield.x + 30, l.shield.y + 6, &glass::fit(&label, l.shield.w - 36), if off { mac::GREY } else { mac::TEXT });
     for k in 0..3 {
         cv.line_h(l.menu.x + 8, l.menu.y + 9 + k * 5, 12, mac::TEXT);
     }
@@ -130,7 +130,7 @@ pub fn draw(b: &Browser, cv: &mut Canvas) {
             glass::round(cv, Rect::new(bar.x + 1, y, SCROLLBAR - 3, h), 2, WHITE, 90);
         }
     }
-    status(cv, &l, doc.map_or("ready", |d| d.status.as_str()), doc.is_some_and(|d| d.secure), b.accent);
+    status(cv, &l, doc.map_or(t!("ready"), |d| d.status.as_str()), doc.is_some_and(|d| d.secure), b.accent);
     match b.popup {
         Some(Popup::Menu) => menu(cv, l.popup(Popup::Menu)),
         Some(Popup::Shield) => shield(b, cv, l.popup(Popup::Shield), off),
@@ -144,7 +144,7 @@ pub fn status(cv: &mut Canvas, l: &Layout, text: &str, secure: bool, accent: u32
     cv.fill(r, glass::CLEAR);
     glass::side(cv, r);
     glass::rule(cv, Rect::new(r.x, r.y, r.w, 1));
-    let words = if secure { "Secure connection · https" } else { "" };
+    let words = if secure { t!("secure connection · https") } else { "" };
     let w = glass::width(words);
     glass::words(cv, r.x + 14, r.y + 3, &glass::fit(text, r.w - w - 48), mac::DIM);
     if secure {

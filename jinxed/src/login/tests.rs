@@ -187,3 +187,24 @@ fn the_wallpaper_can_be_the_login_picture() {
     crate::appearance::set_front(Front::Arcane);
     set_size(W, H);
 }
+
+#[test]
+fn it_fits_in_every_language() {
+    let a = Assets::load();
+    let mut px = vec![0; (w() * h()) as usize];
+    let mut show = |l: &Login| {
+        crate::gfx::tests::texts::fit("the login", &[panel().inset(8), note()], || {
+            front_of(&mut Canvas::new(&mut px, w() as usize, h() as usize), &a, l)
+        });
+    };
+    let mut l = Login::new(Some("pao"));
+    show(&l);
+    l.toggle_session();
+    l.wrong(0);
+    show(&l);
+    l.wrong = false;
+    l.say("this machine cannot turn itself off");
+    show(&l);
+    show(&Login::new(None));
+    crate::gfx::tests::texts::all_fit();
+}

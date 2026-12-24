@@ -12,7 +12,11 @@ path = "src/main.rs"
 test = false
 
 [dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its calendar.
 jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

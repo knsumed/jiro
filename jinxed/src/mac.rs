@@ -118,7 +118,7 @@ impl Letters {
     pub fn each(&self, x: i32, s: &str, mut put: impl FnMut(i32, &Letter)) -> i32 {
         let mut at = 0i64;
         for (i, c) in s.chars().enumerate() {
-            let l = self.letter(if i == 0 && self.capital { c.to_ascii_uppercase() } else { c });
+            let l = self.letter(if i == 0 && self.capital { c.to_uppercase().next().unwrap_or(c) } else { c });
             put(x.saturating_add(((at + 32) / 64) as i32), &l);
             at += l.step as i64;
         }

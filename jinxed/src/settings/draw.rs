@@ -11,8 +11,8 @@ use crate::desktop::draw::{
 use crate::desktop::draw::controls;
 use crate::gfx::{Canvas, Font, CELL_H, CELL_W};
 use crate::mac;
-use crate::region::LANGUAGES;
 use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
+use lang::{say, t, tr};
 
 const SEP: Color = 0x281f3a;
 const OFF: Color = 0x524a66;
@@ -79,8 +79,14 @@ impl Page<'_, '_> {
         self.c.frame(r, col);
     }
 
-    /// Words of arcane's own.
+    /// One of arcane's texts, in the language in use. What is not (a name,
+    /// a number) is `raw`.
     fn text(&mut self, x: i32, y: i32, s: &str, col: Color) -> i32 {
+        self.said(x, y, tr(s), col)
+    }
+
+    /// Words already in the language in use.
+    fn said(&mut self, x: i32, y: i32, s: &str, col: Color) -> i32 {
         self.write(x, y, s, col, &self.a.label())
     }
 
@@ -104,8 +110,11 @@ impl Page<'_, '_> {
 
     /// Text centred in `r`.
     fn label(&mut self, r: Rect, s: &str, col: Color) {
+        let s = tr(s);
         let w = self.a.label().width(s);
-        self.text(r.x + (r.w - w) / 2, r.y + (r.h - CELL_H) / 2, s, col);
+        #[cfg(test)]
+        assert!(w <= r.w - 4, "{s:?} does not fit in {} pixels", r.w);
+        self.said(r.x + (r.w - w) / 2, r.y + (r.h - CELL_H) / 2, s, col);
     }
 
     fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, col: Color) {
@@ -215,7 +224,7 @@ impl Page<'_, '_> {
         }
         self.fill(r, BLACK);
         self.frame(r, if enabled { LINE } else { DARK_LINE });
-        self.text(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { TEXT_BRIGHT } else { OFF });
+        self.raw(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { TEXT_BRIGHT } else { OFF });
     }
 
     /// "< value >".
@@ -234,10 +243,12 @@ impl Page<'_, '_> {
         self.line(l, mid, l + 4, mid + 4, TEXT_BRIGHT);
         self.line(rr - 4, mid - 4, rr, mid, TEXT_BRIGHT);
         self.line(rr, mid, rr - 4, mid + 4, TEXT_BRIGHT);
-        self.label(r, value, WHITE);
+        let w = self.a.name().width(value);
+        self.raw(r.x + (r.w - w) / 2, r.y + (r.h - CELL_H) / 2, value, WHITE);
     }
 
-    /// A framed note: `lead` bright, then `rest`.
+    /// A framed note: `lead` bright, then `rest`, already in the language in
+    /// use.
     fn note(&mut self, r: Rect, lead: &str, rest: &str) {
         if self.mac {
             self.group(r.y, r.bottom());
@@ -246,7 +257,7 @@ impl Page<'_, '_> {
         }
         self.fill(Rect::new(r.x + 12, r.y + 13, 2, 6), accent());
         let x = self.text(r.x + 22, r.y + 8, lead, TEXT_BRIGHT);
-        self.text(x, r.y + 8, rest, DIM);
+        self.said(x, r.y + 8, rest, DIM);
     }
 
     /// A table's frame and header; the columns start at `cols`.
@@ -281,16 +292,17 @@ impl Page<'_, '_> {
         }
     }
 
+    /// `left` is one of arcane's texts, `right` as it is.
     fn foot(&mut self, left: &str, right: &str) {
         if !self.mac {
             self.fill(Rect::new(PX, FOOT_Y, PR - PX, 1), DARK_LINE);
         }
         self.text(PX, FOOT_Y + 18, left, GREY);
         let w = self.a.label().width(right);
-        self.text(PR - w, FOOT_Y + 18, right, GREY);
+        self.said(PR - w, FOOT_Y + 18, right, GREY);
     }
 
-    /// "name   value" rows from `y`, 28 apart.
+    /// "name   value" rows from `y`, 28 apart; the values as they are.
     fn pairs(&mut self, y: i32, rows: &[(&str, &str)]) {
         self.group(y - 2, y + rows.len() as i32 * 28 + 2);
         for (i, (k, val)) in rows.iter().enumerate() {
@@ -313,13 +325,13 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
     let mut p = Page { c, a, o, mac };
     side(&mut p, s.section);
     let (_, name, sub) = SECTIONS.iter().find(|x| x.0 == s.section).copied().unwrap_or(SECTIONS[0]);
-    let mut title = Buf::<24>::new();
-    let _ = write!(title, ">{}", name);
+    let mut title = Buf::<40>::new();
+    let _ = write!(title, ">{}", tr(name));
     let (tx, ty) = (o.x + PX, o.y + PY);
     if mac {
         let i = SECTIONS.iter().position(|x| x.0 == s.section).unwrap_or(0);
         tile(&mut p, i, PX - 14, PY + 2, 48);
-        p.c.text(tx + 46, ty, name, WHITE, &Font::of(mac::TITLE.capital()));
+        p.c.text(tx + 46, ty, tr(name), WHITE, &Font::of(mac::TITLE.capital()));
     } else {
         p.c.text_2x(tx, ty, title.as_str(), WHITE, &a.font);
     }
@@ -345,7 +357,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
     // The status line.
     p.fill(Rect::new(0, MAIN_H, W, 1), DARK_LINE);
     p.text(8, MAIN_H + 2, "jinxed · settings", DIM);
-    let w = name.chars().count() as i32 * CELL_W;
+    let w = tr(name).chars().count() as i32 * CELL_W;
     p.text(W - 8 - w, MAIN_H + 2, name, DIM);
 }
 
@@ -555,7 +567,7 @@ fn appearance(p: &mut Page, v: &View) {
             }
         }
         // The name under the middle of the tile, a dot before the chosen one.
-        let x = r.x + (r.w - p.a.label().width(name)) / 2;
+        let x = r.x + (r.w - p.a.label().width(tr(name))) / 2;
         if lit && !p.mac {
             p.fill(Rect::new(x - 10, r.bottom() + 11, 6, 6), accent());
         }
@@ -585,7 +597,7 @@ fn appearance(p: &mut Page, v: &View) {
             }
             p.fill(r, if lit { HOVER } else { BLACK });
             p.frame(r, if lit { HOVER } else { DARK_LINE });
-            p.text(r.x + 10, r.y + 4, name.as_str(), if lit { BLACK } else { TEXT_BRIGHT });
+            p.raw(r.x + 10, r.y + 4, name.as_str(), if lit { BLACK } else { TEXT_BRIGHT });
         }
     }
 
@@ -594,11 +606,11 @@ fn appearance(p: &mut Page, v: &View) {
     p.text(CX + 170, y(4) + 17, "liquid glass, or flat and dark", DIM);
     match v.note {
         Some(why) => {
-            p.foot("", "fonts and scale come later");
+            p.foot("", "");
             p.fill(Rect::new(PX, FOOT_Y + 23, 6, 6), accent());
             p.text(PX + 12, FOOT_Y + 18, why, accent());
         }
-        None => p.foot("changes apply at once", "fonts and scale come later"),
+        None => p.foot("changes apply at once", t!("fonts and scale come later")),
     }
 }
 
@@ -615,7 +627,7 @@ fn taskbar_page(p: &mut Page, v: &View) {
     p.slider(t, bar.size - MIN_SIZE, MAX_SIZE - MIN_SIZE);
     let mut px = Buf::<8>::new();
     let _ = write!(px, "{} px", bar.size);
-    let x = p.text(t.right() + 14, t.y - 2, px.as_str(), TEXT_BRIGHT);
+    let x = p.raw(t.right() + 14, t.y - 2, px.as_str(), TEXT_BRIGHT);
     p.text(x + 10, t.y - 2, "32-64", GREY);
 
     p.row(y(2), "visibility", false);
@@ -709,12 +721,12 @@ fn display(p: &mut Page, v: &View) {
     }
     let mut size = Buf::<16>::new();
     let _ = write!(size, "{}x{}", w, h);
-    p.text(pre.right() + 20, pre.y + 30, size.as_str(), WHITE);
+    p.raw(pre.right() + 20, pre.y + 30, size.as_str(), WHITE);
     let g = gcd(w, h).max(1);
     let mut kind = Buf::<32>::new();
-    let _ = write!(kind, "{}:{} · 32-bit colour", w / g, h / g);
-    p.text(pre.right() + 20, pre.y + 50, kind.as_str(), DIM);
-    p.text(pre.right() + 20, pre.y + 66, f.display, DIM);
+    let _ = say!(kind, "{}:{} · 32-bit colour", w / g, h / g);
+    p.raw(pre.right() + 20, pre.y + 50, kind.as_str(), DIM);
+    p.raw(pre.right() + 20, pre.y + 66, f.display, DIM);
     p.text(PX, ROWS_Y + 4, "screen 0", DIM);
 
     let ry = ROWS_Y + 124;
@@ -736,8 +748,8 @@ fn gcd(a: i32, b: i32) -> i32 {
 
 fn sound(p: &mut Page, v: &View) {
     let Some(card) = v.facts.sound else {
-        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", " - jinxed knows HD Audio and the AC'97 so far.");
-        p.foot("", "output 0 of 0");
+        p.note(Rect::new(PX, ROWS_Y + 4, PR - PX, 32), "no sound card found", t!(" - jinxed knows HD Audio and the AC'97 so far."));
+        p.foot("", t!("output 0 of 0"));
         return;
     };
     p.group(ROWS_Y - 2, ROWS_Y + 222);
@@ -747,25 +759,23 @@ fn sound(p: &mut Page, v: &View) {
     let t = volume_track();
     p.slider(t, if v.muted { 0 } else { v.volume as i32 }, 100);
     let mut pc = Buf::<8>::new();
-    let _ = write!(pc, "{}%", v.volume);
-    p.text(t.right() + 14, t.y - 2, if v.muted { "muted" } else { pc.as_str() }, TEXT_BRIGHT);
+    let _ = say!(pc, "{}%", v.volume);
+    p.said(t.right() + 14, t.y - 2, if v.muted { t!("muted") } else { pc.as_str() }, TEXT_BRIGHT);
     p.row(ROWS_Y + 80, "mute", false);
     p.toggle(mute_toggle(), v.muted, true);
     p.row(ROWS_Y + 120, "test", false);
     p.button(test_button(), if p.mac { "play test sound" } else { "> play test sound" }, false);
     p.row(ROWS_Y + 160, "input", false);
-    p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), "none", false);
+    p.field(Rect::new(CX, ROWS_Y + 166, 260, 26), lang::pick(&lang::desk::NO_INPUT), false);
     p.text(CX, ROWS_Y + 198, "no microphone driver yet", GREY);
-    p.foot("48 kHz · 16-bit stereo", "output 1 of 1");
+    p.foot("48 kHz · 16-bit stereo", t!("output 1 of 1"));
 }
 
 fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {
     p.group(ROWS_Y - 2, ROWS_Y + 40);
     p.row(ROWS_Y, name, true);
     p.toggle(Rect::new(CX, ROWS_Y + 10, 36, 18), false, false);
-    let mut rest = Buf::<80>::new();
-    let _ = write!(rest, " jinxed does not talk to {} hardware so far.", name);
-    p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), "no adapter driver yet - coming later.", rest.as_str());
+    p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), "no adapter driver yet - coming later.", t!(" jinxed cannot use it so far."));
     let t = Rect::new(PX, ROWS_Y + 96, PR - PX, 150);
     let cols: &[(i32, &str)] = if name == "wi-fi" {
         &[(12, "network"), (220, "security"), (380, "signal")]
@@ -797,7 +807,7 @@ fn drivers(p: &mut Page, v: &View) {
         let planned = driver.is_empty();
         let col = if planned { GREY } else { TEXT_BRIGHT };
         p.text(t.x + 12, ry + 7, device, col);
-        p.text(t.x + 180, ry + 7, if planned { "-" } else { driver }, col);
+        p.raw(t.x + 180, ry + 7, if planned { "-" } else { driver }, col);
         p.dot(t.x + 380, ry + 12, *on);
         let state = match (on, planned) {
             (true, _) => "in use",
@@ -811,14 +821,14 @@ fn drivers(p: &mut Page, v: &View) {
         p.note(Rect::new(PX, t.bottom() + 12, PR - PX, 32), "disk health:  ", v.facts.health);
     }
     let planned = v.facts.drivers.iter().filter(|d| d.1.is_empty()).count();
-    let mut right = Buf::<32>::new();
-    let _ = write!(right, "{} in use · {} planned", used, planned);
+    let mut right = Buf::<48>::new();
+    let _ = say!(right, "{} in use · {} planned", used, planned);
     p.foot("drivers are built into jinxed", right.as_str());
 }
 
 fn account(p: &mut Page, s: &Settings, v: &View) {
-    let user = if v.facts.user.is_empty() { "none (live arcane)" } else { v.facts.user };
-    p.pairs(ROWS_Y, &[("name", user), ("accounts", "one")]);
+    let user = if v.facts.user.is_empty() { t!("none (live arcane)") } else { v.facts.user };
+    p.pairs(ROWS_Y, &[("name", user), ("accounts", t!("one"))]);
     if !v.facts.user.is_empty() {
         let f = password_field();
         p.group(f.y - 6, f.bottom() + 50);
@@ -834,19 +844,18 @@ fn account(p: &mut Page, s: &Settings, v: &View) {
         p.text(f.x, f.bottom() + 8, s.password.asks(), GREY);
         p.text(f.x, f.bottom() + 28, s.password.note, accent());
     }
-    p.note(Rect::new(PX, ROWS_Y + 160, PR - PX, 32), "coming later:", " changing the name.");
+    p.note(Rect::new(PX, ROWS_Y + 160, PR - PX, 32), "coming later:", t!(" changing the name."));
     p.foot("the account lives in /arcane/system/account.txt", "");
 }
 
 fn keyboard(p: &mut Page, v: &View) {
     p.group(ROWS_Y - 2, ROWS_Y + 130);
     p.row(ROWS_Y, "layout", true);
-    p.selector(selector(0), layout_label(v.region.keyboard));
+    p.selector(selector(0), tr(layout_label(v.region.keyboard)));
     p.text(selector(0).right() + 12, selector(0).y + 6, "applies at once", GREY);
     p.row(ROWS_Y + 44, "language", false);
-    let lang = LANGUAGES.get(v.region.language).map_or("English", |l| l.1);
-    p.text(CX, ROWS_Y + 54, lang, TEXT_BRIGHT);
-    p.text(CX + 100, ROWS_Y + 54, "chosen in the installer; arcane speaks English for now", GREY);
+    p.selector(selector(1), v.region.language_name());
+    p.text(selector(1).right() + 12, selector(1).y + 6, "applies at once", GREY);
     p.row(ROWS_Y + 88, "pointer speed", false);
     let seg = |i| Rect::new(CX + i * 76, ROWS_Y + 94, 76, SEG_H);
     p.segments(&[seg(0), seg(1), seg(2)], &["slow", "normal", "fast"], 1, false);
@@ -866,9 +875,7 @@ fn date_time(p: &mut Page, v: &View) {
     } else {
         p.c.text_2x(p.o.x + CX, p.o.y + ROWS_Y + 50, time.as_str(), WHITE, &p.a.font);
     }
-    let mut date = Buf::<16>::new();
-    let _ = write!(date, "{}-{:02}-{:02}", t.year, t.month, t.day);
-    p.text(CX + 100, ROWS_Y + 58, date.as_str(), DIM);
+    p.raw(CX + 100, ROWS_Y + 58, core::str::from_utf8(&lang::date(t.date())).unwrap_or(""), DIM);
     p.row(ROWS_Y + 88, "network time", false);
     p.toggle(clock_toggle(), v.clock.0, true);
     p.text(CX + 100, ROWS_Y + 99, v.clock.1, DIM);
@@ -946,15 +953,15 @@ fn about(p: &mut Page, v: &View) {
     if !p.mac {
         p.fill(Rect::new(PX, ROWS_Y + 56, PR - PX, 1), DARK_LINE);
     }
-    let mut mem = Buf::<32>::new();
-    let _ = write!(mem, "{} MiB · {} MiB used", f.memory_total >> 20, f.memory_used >> 20);
+    let mut mem = Buf::<48>::new();
+    let _ = say!(mem, "{} MiB · {} MiB used", f.memory_total >> 20, f.memory_used >> 20);
     let mut screen = Buf::<32>::new();
     let _ = write!(screen, "{}x{} · {}", f.screen.0, f.screen.1, f.display);
-    let mut disk = Buf::<48>::new();
-    let _ = write!(disk, "{} · {} of {} MiB used", f.disk, f.disk_used >> 20, f.disk_total >> 20);
-    let mut up = Buf::<16>::new();
+    let mut disk = Buf::<64>::new();
+    let _ = say!(disk, "{} · {} of {} MiB used", if f.disk == "in memory" { t!("in memory") } else { f.disk }, f.disk_used >> 20, f.disk_total >> 20);
+    let mut up = Buf::<24>::new();
     let mins = f.uptime_ms / 60_000;
-    let _ = if mins < 60 { write!(up, "{} min", mins) } else { write!(up, "{} h {} min", mins / 60, mins % 60) };
+    let _ = if mins < 60 { say!(up, "{} min", mins) } else { say!(up, "{} h {} min", mins / 60, mins % 60) };
     p.pairs(
         ROWS_Y + 64,
         &[

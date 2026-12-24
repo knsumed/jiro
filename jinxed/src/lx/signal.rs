@@ -941,11 +941,11 @@ pub fn tick(now: u64) {
 pub fn sigreturn(s: &mut Space, lx: &mut Lx, r: &mut Regs) {
     let restored = user(lx, s.root, r.rsp, sig::UC_READ, false).and_then(|uc| sig::restore(uc, &from_regs(r)));
     let Some((c, mask, fp)) = restored else {
-        sched::crashed("bad signal frame", r.rip, 0);
+        sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     };
     if fp != 0 {
         let Some(b) = user(lx, s.root, fp, sig::FP_SIZE, false) else {
-            sched::crashed("bad signal frame", r.rip, 0);
+            sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
         };
         let mut fx = Fx([0; 512]);
         fx.0.copy_from_slice(b);
@@ -963,11 +963,11 @@ pub fn sigreturn32(s: &mut Space, lx: &mut Lx, r: &mut Regs, rt: bool) {
     let frame = (r.rsp & 0xffff_ffff).checked_sub(if rt { 4 } else { 8 });
     let restored = frame.and_then(|f| user(lx, s.root, f, i386::frame_size(rt), false)).map(|b| i386::restore(b, &from_regs(r), rt));
     let Some((c, mask, fp)) = restored else {
-        sched::crashed("bad signal frame", r.rip, 0);
+        sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     };
     if fp != 0 {
         let Some(b) = user(lx, s.root, fp, i386::FP32_SIZE, false) else {
-            sched::crashed("bad signal frame", r.rip, 0);
+            sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
         };
         let mut fx = Fx([0; 512]);
         fx.0.copy_from_slice(&b[i386::FP32_FXSAVE as usize..]);

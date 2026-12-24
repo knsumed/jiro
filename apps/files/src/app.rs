@@ -1,9 +1,9 @@
 //! What the window does: the open folder, the keys, the clicks, the
 //! questions.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jui::{key, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
 
@@ -196,7 +196,9 @@ impl<O: Os> Files<O> {
 
     pub fn field_area(&self) -> Rect {
         let s = self.strip();
-        Rect::new(116, s.y + 9, (s.w - 116 - 212).min(480), 26)
+        let x = (jui::text_width(&self.strip_text(), 1) + 24).max(116);
+        let end = self.buttons().iter().find(|b| b.1 == Act::Yes).map_or(s.w, |b| b.0.x);
+        Rect::new(x, s.y + 9, (end - 8 - x).min(480), 26)
     }
 
     /// The folders of the path on the top row, each with where it goes.
@@ -222,7 +224,12 @@ impl<O: Os> Files<O> {
     }
 
     pub fn path_bar(&self) -> Rect {
-        Rect::new(80, 6, self.w - 80 - 116, 28)
+        Rect::new(80, 6, self.new_folder().x - 8 - 80, 28)
+    }
+
+    fn new_folder(&self) -> Rect {
+        let w = jui::text_width(t!("new folder"), 1) + 20;
+        Rect::new(self.w - 8 - w, 6, w, 28)
     }
 
     /// All the buttons there are now.
@@ -231,37 +238,37 @@ impl<O: Os> Files<O> {
         let mut b = Vec::from([
             (Rect::new(8, 6, 30, 28), Act::Back, "<", on(!self.back.is_empty())),
             (Rect::new(42, 6, 30, 28), Act::Up, "^", on(self.folder != "/")),
-            (Rect::new(self.w - 108, 6, 100, 28), Act::NewFolder, "new folder", Button::Plain),
+            (self.new_folder(), Act::NewFolder, t!("new folder"), Button::Plain),
         ]);
         let d = self.details_area();
         if d.w > 0 {
             let chosen = !self.entries.is_empty();
             let at = |col: i32, row: i32| Rect::new(d.x + 16 + col * 116, d.bottom() - 108 + row * 32, 108, 26);
-            b.push((at(0, 0), Act::Open, "open", if chosen { Button::Main } else { Button::Off }));
-            b.push((at(1, 0), Act::Rename, "rename", on(chosen)));
-            b.push((at(0, 1), Act::Copy, "copy", on(chosen)));
-            b.push((at(1, 1), Act::Cut, "cut", on(chosen)));
-            b.push((at(0, 2), Act::Paste, "paste", Button::Plain));
-            b.push((at(1, 2), Act::Delete, "delete", on(chosen)));
+            b.push((at(0, 0), Act::Open, t!("open"), if chosen { Button::Main } else { Button::Off }));
+            b.push((at(1, 0), Act::Rename, t!("rename"), on(chosen)));
+            b.push((at(0, 1), Act::Copy, t!("copy"), on(chosen)));
+            b.push((at(1, 1), Act::Cut, t!("cut"), on(chosen)));
+            b.push((at(0, 2), Act::Paste, t!("paste"), Button::Plain));
+            b.push((at(1, 2), Act::Delete, t!("delete"), on(chosen)));
             if !self.with().is_empty() {
-                b.push((Rect::new(d.x + 16, d.bottom() - 140, 224, 26), Act::OpenWith, "open with...", Button::Plain));
+                b.push((Rect::new(d.x + 16, d.bottom() - 140, 224, 26), Act::OpenWith, t!("open with..."), Button::Plain));
             }
         }
         let s = self.strip();
-        let (first, second) = (Rect::new(s.right() - 204, s.y + 9, 94, 26), Rect::new(s.right() - 104, s.y + 9, 94, 26));
         let main = |yes: bool| if yes { Button::Main } else { Button::Plain };
         if self.job.is_some() {
-            b.push((second, Act::No, "stop", Button::Plain));
+            b.push((jui::answers(s, "", t!("stop")).1, Act::No, t!("stop"), Button::Plain));
             return b;
         }
         let (yes, no, on_yes) = match self.ask {
             None => return b,
-            Some(Ask::NewFolder(_)) => ("make", "cancel", true),
-            Some(Ask::Rename(..)) => ("rename", "cancel", true),
-            Some(Ask::Delete(_, _, yes)) => ("delete", "keep", yes),
-            Some(Ask::Run(_, yes)) => ("run", "not now", yes),
-            Some(Ask::With(_, ref apps, _)) => ("open", if apps.len() > 1 { "another" } else { "cancel" }, true),
+            Some(Ask::NewFolder(_)) => (t!("make"), t!("cancel"), true),
+            Some(Ask::Rename(..)) => (t!("rename"), t!("cancel"), true),
+            Some(Ask::Delete(_, _, yes)) => (t!("delete"), t!("keep"), yes),
+            Some(Ask::Run(_, yes)) => (t!("run"), t!("not now"), yes),
+            Some(Ask::With(_, ref apps, _)) => (t!("open"), if apps.len() > 1 { t!("another") } else { t!("cancel") }, true),
         };
+        let (first, second) = jui::answers(s, yes, no);
         b.push((first, Act::Yes, yes, main(on_yes)));
         b.push((second, Act::No, no, main(!on_yes)));
         b
@@ -295,7 +302,7 @@ impl<O: Os> Files<O> {
     /// Opens `folder`; `back` if the back button should come back here.
     fn go(&mut self, folder: &str, back: bool) {
         let Some(entries) = read(&mut self.os, folder) else {
-            self.fail(format!("{folder} could not be opened"));
+            self.fail(text!("{} could not be opened", folder));
             return;
         };
         let old = core::mem::replace(&mut self.folder, String::from(folder));
@@ -321,16 +328,16 @@ impl<O: Os> Files<O> {
 
     fn read_places(&mut self) {
         let place = |name: &str, path: &str| (String::from(name), String::from(path));
-        let mut p = Vec::from([place(">places", ""), place("home", HOME)]);
-        for name in ["downloads", "documents", "pictures"] {
+        let mut p = Vec::from([place(t!(">places"), ""), place(t!("home"), HOME)]);
+        for (name, shown) in [("downloads", t!("downloads")), ("documents", t!("documents")), ("pictures", t!("pictures"))] {
             let path = join(HOME, name);
             if self.os.list(&path).is_some() {
-                p.push(place(name, &path));
+                p.push(place(shown, &path));
             }
         }
         let sticks = self.os.list(STICKS).unwrap_or_default();
         if !sticks.is_empty() {
-            p.push(place(">sticks", ""));
+            p.push(place(t!(">sticks"), ""));
             p.extend(sticks.iter().map(|s| s.trim_end_matches('/')).map(|s| place(s, &join(STICKS, s))));
         }
         let menu = mime::entries(&mut self.os);
@@ -338,7 +345,7 @@ impl<O: Os> Files<O> {
             self.apps = mime::read(&mut self.os, &menu);
             self.menu = menu;
         }
-        p.extend([place(">arcane", ""), place("system", "/arcane/system"), place("all files", "/")]);
+        p.extend([place(">arcane", ""), place(t!("system"), "/arcane/system"), place(t!("all files"), "/")]);
         self.places = p;
     }
 
@@ -349,7 +356,7 @@ impl<O: Os> Files<O> {
         self.read_places();
         let Some(entries) = read(&mut self.os, &self.folder.clone()) else {
             // A stick taken out, or a folder deleted by another program.
-            let gone = format!("{} is no longer there", self.folder);
+            let gone = text!("{} is no longer there", self.folder);
             self.back.clear();
             self.go(HOME, false);
             self.fail(gone);
@@ -437,7 +444,7 @@ impl<O: Os> Files<O> {
             (Act::OpenWith, Some(p)) => {
                 let apps = self.with();
                 if apps.is_empty() {
-                    return self.fail(format!("no installed application says it opens {}", split(&p).1));
+                    return self.fail(text!("no installed application says it opens {}", split(&p).1));
                 }
                 self.ask = Some(Ask::With(p, apps, 0));
             }
@@ -445,16 +452,16 @@ impl<O: Os> Files<O> {
                 let field = Field::renaming(split(&p).1, self.entries[self.list.at].folder);
                 self.ask = Some(Ask::Rename(field, p));
             }
-            (Act::Cut, Some(p)) if kinds::is_arcanes(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
+            (Act::Cut, Some(p)) if kinds::is_arcanes(&p) => self.fail(text!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
             (Act::Copy | Act::Cut, Some(p)) => {
                 let name = String::from(split(&p).1);
                 if !self.os.clip_set(&p) {
-                    return self.fail(format!("{name} could not be copied"));
+                    return self.fail(text!("{} could not be copied", name));
                 }
-                self.say(format!("{name}: open a folder and paste"));
+                self.say(text!("{}: open a folder and paste", name));
                 self.cut = (a == Act::Cut).then_some(p);
             }
-            (Act::Delete, Some(p)) if kinds::is_arcanes(&p) => self.fail(format!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
+            (Act::Delete, Some(p)) if kinds::is_arcanes(&p) => self.fail(text!("{}: {}", split(&p).1, jrt::sys::error_text(-9))),
             (Act::Delete, Some(p)) => self.ask = Some(Ask::Delete(p, self.entries[self.list.at].folder, false)),
             _ => {}
         }
@@ -469,7 +476,7 @@ impl<O: Os> Files<O> {
         if kind == Kind::Program {
             // A stick may come from anyone.
             if !same_disk(&path, "/") {
-                return self.fail(String::from("a program does not run from a stick: copy it to arcane first"));
+                return self.fail(String::from(t!("a program does not run from a stick: copy it to arcane first")));
             }
             self.ask = Some(Ask::Run(path, false));
             return;
@@ -481,24 +488,24 @@ impl<O: Os> Files<O> {
             kind = Kind::Text;
         }
         let Some(opener) = kind.opener() else {
-            return self.fail(format!("arcane has nothing that opens {name} yet"));
+            return self.fail(text!("arcane has nothing that opens {} yet", name));
         };
         let program = kinds::program_path(opener);
         if self.os.size(&program).is_none() {
-            self.fail(format!("{opener} opens this, and it is not on this arcane yet"));
+            self.fail(text!("{} opens this, and it is not on this arcane yet", opener));
         } else if self.os.launch(&program, &kinds::argument(kind, &path)) {
-            self.say(format!("{name}: opened in {opener}"));
+            self.say(text!("{}: opened in {}", name, opener));
         } else {
-            self.fail(format!("{opener} could not start"));
+            self.fail(text!("{} could not start", opener));
         }
     }
 
     /// Opens a file with an installed application.
     fn open_with(&mut self, path: &str, app: &App) {
-        if self.os.launch(&kinds::program_path("flat"), &format!("open {} {path}", app.entry)) {
-            self.say(format!("{}: opened in {}", split(path).1, app.name));
+        if self.os.launch(&kinds::program_path("flat"), &["open ", &app.entry, " ", path].concat()) {
+            self.say(text!("{}: opened in {}", split(path).1, app.name));
         } else {
-            self.fail(format!("{} could not start", app.name));
+            self.fail(text!("{} could not start", app.name));
         }
     }
 
@@ -508,26 +515,26 @@ impl<O: Os> Files<O> {
         let clip = self.os.clip_get().unwrap_or_default();
         let from = clip.trim_end_matches(['\n', '/']);
         if !from.starts_with('/') || from[1..].split('/').any(|n| ["", ".", ".."].contains(&n)) {
-            return self.fail(String::from("no file to paste: copy one first"));
+            return self.fail(String::from(t!("no file to paste: copy one first")));
         }
         let name = String::from(split(from).1);
         let move_it = self.cut.as_deref() == Some(from);
         if move_it && split(from).0 == self.folder {
-            return self.fail(format!("{name} is already here"));
+            return self.fail(text!("{} is already here", name));
         }
         if move_it && same_disk(from, &self.folder) {
             let taken: Vec<String> = self.entries.iter().map(|e| e.name.clone()).collect();
             let new = free_name(&name, &taken);
             let done = self.os.rename(from, &join(&self.folder, &new));
             self.cut = None;
-            return self.changed(done, &new, format!("moved {name}"));
+            return self.changed(done, &new, text!("moved {}", name));
         }
         match Job::copy(&mut self.os, from, &self.folder, move_it) {
             Ok(job) => {
                 self.cut = None;
                 self.job = Some(job);
             }
-            Err(e) => self.fail(format!("{name}: {e}")),
+            Err(e) => self.fail(text!("{}: {}", name, e)),
         }
     }
 
@@ -539,7 +546,7 @@ impl<O: Os> Files<O> {
                 self.choose(name);
                 self.say(what);
             }
-            Err(e) => self.fail(format!("{name}: {}", jrt::sys::error_text(e))),
+            Err(e) => self.fail(text!("{}: {}", name, jrt::sys::error_text(e))),
         }
     }
 
@@ -553,7 +560,7 @@ impl<O: Os> Files<O> {
                     return;
                 }
                 let done = self.os.make_folder(&join(&self.folder, &f.text));
-                self.changed(done, &f.text, format!("made {}", f.text));
+                self.changed(done, &f.text, text!("made {}", f.text));
             }
             Some(Ask::Rename(f, path)) => {
                 let (folder, old) = split(&path);
@@ -566,16 +573,16 @@ impl<O: Os> Files<O> {
                     return;
                 }
                 let done = self.os.rename(&path, &join(folder, &f.text));
-                self.changed(done, &f.text, format!("{old} is now {}", f.text));
+                self.changed(done, &f.text, text!("{} is now {}", old, f.text));
             }
             Some(Ask::With(path, apps, i)) => self.open_with(&path, &apps[i]),
             Some(Ask::Delete(path, ..)) => self.job = Some(Job::delete(&path)),
             Some(Ask::Run(path, _)) => {
                 let name = String::from(split(&path).1);
                 if self.os.launch(&path, "") {
-                    self.say(format!("{name}: started"));
+                    self.say(text!("{}: started", name));
                 } else {
-                    self.fail(format!("{name} could not start"));
+                    self.fail(text!("{} could not start", name));
                 }
             }
             None => {}
@@ -682,14 +689,13 @@ impl<O: Os> Files<O> {
         if job.verb != Verb::Delete {
             self.choose(&job.name);
         }
-        let done_word = match job.verb {
-            Verb::Copy => "copied",
-            Verb::Move => "moved",
-            Verb::Delete => "deleted",
-        };
         match done {
-            Ok(()) if job.left => self.fail(format!("{} is copied; what changed meanwhile, or cannot go, is still in its old place too", job.name)),
-            Ok(()) => self.say(format!("{done_word} {}", job.name)),
+            Ok(()) if job.left => self.fail(text!("{} is copied; what changed meanwhile, or cannot go, is still in its old place too", job.name)),
+            Ok(()) => self.say(match job.verb {
+                Verb::Copy => text!("copied {}", job.name),
+                Verb::Move => text!("moved {}", job.name),
+                Verb::Delete => text!("deleted {}", job.name),
+            }),
             Err(e) => {
                 job.stop(&mut self.os);
                 self.refresh();
@@ -701,20 +707,20 @@ impl<O: Os> Files<O> {
     /// The question or the work in the bottom row.
     pub fn strip_text(&self) -> String {
         if let Some(j) = &self.job {
-            let verb = match j.verb {
-                Verb::Copy => "copying",
-                Verb::Move => "moving",
-                Verb::Delete => return format!("deleting {}", j.name),
+            let done = size_text(j.bytes.min(u32::MAX as u64) as u32);
+            return match j.verb {
+                Verb::Copy => text!("copying {}: {}", j.name, done),
+                Verb::Move => text!("moving {}: {}", j.name, done),
+                Verb::Delete => text!("deleting {}", j.name),
             };
-            return format!("{verb} {}: {}", j.name, size_text(j.bytes.min(u32::MAX as u64) as u32));
         }
         match &self.ask {
-            Some(Ask::NewFolder(_)) => String::from("new folder"),
-            Some(Ask::Rename(..)) => String::from("new name"),
-            Some(Ask::Delete(p, true, _)) => format!("delete the folder {} and all that is in it?", split(p).1),
-            Some(Ask::Delete(p, false, _)) => format!("delete {}? it does not come back", split(p).1),
-            Some(Ask::Run(p, _)) => format!("run the program {}?", split(p).1),
-            Some(Ask::With(p, apps, i)) => format!("open {} with {}?", split(p).1, apps[*i].name),
+            Some(Ask::NewFolder(_)) => String::from(t!("new folder")),
+            Some(Ask::Rename(..)) => String::from(t!("new name")),
+            Some(Ask::Delete(p, true, _)) => text!("delete the folder {} and all that is in it?", split(p).1),
+            Some(Ask::Delete(p, false, _)) => text!("delete {}? it does not come back", split(p).1),
+            Some(Ask::Run(p, _)) => text!("run the program {}?", split(p).1),
+            Some(Ask::With(p, apps, i)) => text!("open {} with {}?", split(p).1, apps[*i].name),
             None => String::new(),
         }
     }
@@ -766,6 +772,10 @@ impl<O: Os> jui::App for Files<O> {
 
     fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
+        // In the language there is now.
+        self.read_places();
+        self.details = Details::default();
+        self.read_details();
     }
 
     fn draw(&mut self, c: &mut Canvas) {
@@ -781,6 +791,7 @@ impl<O: Os> jui::App for Files<O> {
 mod tests {
     use super::*;
     use crate::fake::Fake;
+    use alloc::format;
     use jui::App;
 
     const W: i32 = 960;
@@ -795,6 +806,45 @@ mod tests {
         ]);
         os.now = 10_000;
         Files::new(os, HOME, W, H, 0x48b4dc)
+    }
+
+    #[test]
+    fn the_words_fit_in_every_language() {
+        for l in 0..4 {
+            lang::set(l);
+            let mut f = files();
+            f.choose("b.txt");
+            let p = || String::from("/arcane/home/b.txt");
+            for ask in [None, Some(Ask::NewFolder(Field::new(""))), Some(Ask::Rename(Field::new("a"), p())), Some(Ask::Delete(p(), true, false)), Some(Ask::Run(p(), true))] {
+                f.ask = ask;
+                let all = f.buttons();
+                for (i, (r, a, label, _)) in all.iter().enumerate() {
+                    assert!(jui::text_width(label, 1) + 8 <= r.w, "{label:?}");
+                    assert!(all[..i].iter().all(|b| b.0.intersect(*r).is_empty()), "{a:?}");
+                }
+                if let Some(yes) = all.iter().find(|b| b.1 == Act::Yes) {
+                    assert!(16 + jui::text_width(&f.strip_text(), 1) < yes.0.x, "{}", f.strip_text());
+                }
+                if matches!(f.ask, Some(Ask::NewFolder(_) | Ask::Rename(..))) {
+                    assert!(f.field_area().w > 300, "{l}");
+                }
+            }
+            for (name, _) in &f.places {
+                assert!(jui::text_width(name, 1) <= f.place_row(0).right() - 48, "{name:?}");
+            }
+            for k in [Kind::Folder, Kind::Page, Kind::Picture, Kind::Sound, Kind::Text, Kind::Program, Kind::Other] {
+                assert!(jui::text_width(k.name(), 1) <= 84, "{:?}", k.name());
+            }
+            for label in [t!("size"), t!("kind"), t!("where")] {
+                assert!(jui::text_width(label, 1) < 56, "{label:?}");
+            }
+        }
+        // A window told of the new language says it at once.
+        let mut f = files();
+        lang::set(1);
+        f.resize(W, H);
+        assert!(f.places.iter().any(|p| p.0 == "mes fichiers"));
+        assert_eq!(f.buttons()[2].2, "nouveau dossier");
     }
 
     fn names(f: &Files<Fake>) -> Vec<&str> {

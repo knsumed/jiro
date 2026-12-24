@@ -9,6 +9,7 @@ dependencies = [
  "jinxed",
  "jrt",
  "jui",
+ "lang",
 ]
 
 [[package]]
@@ -18,6 +19,7 @@ dependencies = [
  "jinxed",
  "jrt",
  "jui",
+ "lang",
 ]
 
 [[package]]
@@ -26,6 +28,7 @@ version = "0.1.0"
 dependencies = [
  "jrt",
  "jui",
+ "lang",
 ]
 
 [[package]]
@@ -34,6 +37,7 @@ version = "0.1.0"
 dependencies = [
  "jrt",
  "jui",
+ "lang",
 ]
 
 [[package]]
@@ -43,6 +47,7 @@ dependencies = [
  "desk",
  "jinxed",
  "jrt",
+ "lang",
 ]
 
 [[package]]
@@ -55,17 +60,22 @@ version = "0.1.0"
 dependencies = [
  "jfs",
  "jx",
+ "lang",
 ]
 
 [[package]]
 name = "jrt"
 version = "0.1.0"
+dependencies = [
+ "lang",
+]
 
 [[package]]
 name = "jui"
 version = "0.1.0"
 dependencies = [
  "jrt",
+ "lang",
  "tabi",
 ]
 
@@ -74,11 +84,16 @@ name = "jx"
 version = "0.1.0"
 
 [[package]]
+name = "lang"
+version = "0.1.0"
+
+[[package]]
 name = "paint"
 version = "0.1.0"
 dependencies = [
  "jrt",
  "jui",
+ "lang",
 ]
 
 [[package]]
@@ -96,6 +111,7 @@ dependencies = [
  "jinxed",
  "jrt",
  "jui",
+ "lang",
 ]
 
 [[package]]
@@ -103,6 +119,7 @@ name = "tabi"
 version = "0.1.0"
 dependencies = [
  "jinxed",
+ "lang",
 ]
 
 [[package]]
@@ -110,6 +127,7 @@ name = "tabi-app"
 version = "0.1.0"
 dependencies = [
  "jrt",
+ "lang",
  "tabi",
 ]
 
@@ -120,4 +138,5 @@ dependencies = [
  "jinxed",
  "jrt",
  "jui",
+ "lang",
 ]

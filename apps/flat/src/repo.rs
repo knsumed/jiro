@@ -15,6 +15,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jrt::sys::error_text;
 use jinxed::image::inflate;
@@ -29,6 +30,7 @@ use crate::xz;
 
 pub const FLAT: &str = "/arcane/flat";
 pub const DAMAGED: &str = "the repository sent something damaged";
+pub const UNSIGNED: &str = "the repository has no signed summary";
 /// The most one download may take, or give once unpacked.
 /// shortcut: a file is held in memory whole, packed and unpacked; past
 /// this, unpack it straight to the disk.
@@ -133,11 +135,10 @@ pub fn runtime_of(metadata: &str) -> Option<String> {
 
 /// The summary of what the repository has for x86_64, its signature checked.
 pub fn summary(host: &mut dyn Host, keys: &[Key]) -> Done<Vec<u8>> {
-    const NONE: &str = "the repository has no signed summary";
     // Changed between the two downloads, they do not match.
     for _ in 0..3 {
-        let index = host.get("summary.idx", MAX)?.ok_or(NONE)?;
-        let sigs = host.get("summary.idx.sig", MAX)?.ok_or(NONE)?;
+        let index = host.get("summary.idx", MAX)?.ok_or(UNSIGNED)?;
+        let sigs = host.get("summary.idx.sig", MAX)?.ok_or(UNSIGNED)?;
         let sigs = Value::new("a{sv}", &sigs).get("ostree.gpgsigs", "aay");
         if !sigs.is_some_and(|s| s.iter().any(|s| pgp::signed(&index, s.bytes, keys))) {
             continue;
@@ -150,7 +151,7 @@ pub fn summary(host: &mut dyn Host, keys: &[Key]) -> Done<Vec<u8>> {
         let packed = host.get(&format!("summaries/{}.gz", hex(&want)), MAX)?.ok_or(DAMAGED)?;
         return gunzip(&packed).filter(|s| digest(s) == want).ok_or(DAMAGED.into());
     }
-    Err("the repository's signature is not good: nothing was installed".into())
+    Err(t!("the repository's signature is not good: nothing was installed").into())
 }
 
 /// Unpacks a gzip file with a plain header.
@@ -209,7 +210,7 @@ pub fn find(host: &mut dyn Host, keys: &[Key], text: &str) -> Done<()> {
         host.say(id);
         none = false;
     }
-    if none { Err(format!("no application has '{text}' in its name")) } else { Ok(()) }
+    if none { Err(text!("no application has '{}' in its name", text)) } else { Ok(()) }
 }
 
 /// `install`: an application and its runtime, or their newer versions.
@@ -219,7 +220,7 @@ pub fn install(host: &mut dyn Host, keys: &[Key], id: &str, shown: Option<&str>)
     let s = summary(host, keys)?;
     if let (Some(shown), Some(e)) = (shown, entry(&s, &format!("app/{id}/x86_64/stable"))) {
         if wants::mark(e.metadata) != shown {
-            return Err(format!("{id} has a new version, which may ask for something else: look at it again"));
+            return Err(text!("{} has a new version, which may ask for something else: look at it again", id));
         }
     }
     put(host, &s, id).and(prune(host))
@@ -236,7 +237,7 @@ pub fn update(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
         let done = if more.is_empty() {
             put(host, &s, &id)
         } else {
-            Err(format!("its new version also wants to {}: install it again to agree", more.join(", ")))
+            Err(text!("its new version also wants to {}: install it again to agree", more.join(", ")))
         };
         if let Err(e) = done {
             host.say(&format!("{id}: {e}"));
@@ -246,17 +247,17 @@ pub fn update(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
     prune(host)?;
     match failed {
         0 => Ok(()),
-        1 => Err("one application was not updated".into()),
-        n => Err(format!("{n} applications were not updated")),
+        1 => Err(t!("one application was not updated").into()),
+        n => Err(text!("{} applications were not updated", n)),
     }
 }
 
 /// Puts in place what the summary has of `id` and all it needs.
 pub(crate) fn put(host: &mut dyn Host, s: &[u8], id: &str) -> Done<()> {
     let name = format!("app/{id}/x86_64/stable");
-    let app = entry(s, &name).ok_or_else(|| format!("no application is named {id}: try 'run flat find TEXT'"))?;
+    let app = entry(s, &name).ok_or_else(|| text!("no application is named {}: try 'run flat find TEXT'", id))?;
     let runtime = runtime_of(app.metadata).ok_or(DAMAGED)?;
-    let its = entry(s, &runtime).ok_or_else(|| format!("{id} needs {runtime}, which is not there"))?;
+    let its = entry(s, &runtime).ok_or_else(|| text!("{} needs {}, which is not there", id, runtime))?;
     let both = [(&runtime, its), (&name, app)];
     for (name, e) in &both {
         bring(host, name, &folder(name).ok_or(DAMAGED)?, e, None)?;
@@ -284,24 +285,24 @@ fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry, language: Opt
     if let Some((now, date)) = in_use(host, folder) {
         let whole = |l| host.list(&format!("{folder}/{}/files/{l}", &commit[..12])).is_some();
         if now == commit && language.is_none_or(whole) {
-            host.say(&format!("{name}: up to date"));
+            host.say(&text!("{}: up to date", name));
             return clear_old(host, folder, &commit);
         }
         // An old summary has a good signature too.
         if date > e.date {
-            return Err(format!("the repository only has a version of {name} older than yours: nothing was changed"));
+            return Err(text!("the repository only has a version of {} older than yours: nothing was changed", name));
         }
     }
     // Its size is that of all the languages.
     let size = if language.is_some() { 0 } else { e.size };
     host.say(&match language {
-        Some(l) => format!("{name}: only '{l}'"),
-        None => format!("{name}: {} MB to download", size.div_ceil(1_000_000)),
+        Some(l) => text!("{}: only '{}'", name, l),
+        None => text!("{}: {} MB to download", name, size.div_ceil(1_000_000)),
     });
     let new = format!("{folder}/{}", &commit[..12]);
     // The same translations, for another language.
     if !host.unused(&new) {
-        return Err("an application that runs uses it: close it, then update".into());
+        return Err(t!("an application that runs uses it: close it, then update").into());
     }
     // What a try that was cut left.
     clear(host, &new)?;
@@ -310,15 +311,15 @@ fn bring(host: &mut dyn Host, name: &str, folder: &str, e: &Entry, language: Opt
         // What the user was shown comes from the summary, what it gets from
         // this file.
         if host.read(&format!("{new}/metadata")).as_deref() != Some(e.metadata.as_bytes()) {
-            return Err(format!("{name} asks for something else than the repository says: it was not installed"));
+            return Err(text!("{} asks for something else than the repository says: it was not installed", name));
         }
-        if host.write(&active, format!("{commit} {}", e.date).as_bytes()) { Ok(()) } else { Err("the disk is full".into()) }
+        if host.write(&active, format!("{commit} {}", e.date).as_bytes()) { Ok(()) } else { Err(t!("the disk is full").into()) }
     });
     if let Err(e) = done {
         let _ = clear(host, &new);
         return Err(e);
     }
-    host.say(&format!("{name}: installed"));
+    host.say(&text!("{}: installed", name));
     clear_old(host, folder, &commit)
 }
 
@@ -355,7 +356,7 @@ fn clear(host: &mut dyn Host, path: &str) -> Done<()> {
     }
     match host.delete(path) {
         Ok(()) | Err(-2) => Ok(()),
-        Err(code) => Err(format!("{path}: {}", error_text(code))),
+        Err(code) => Err(text!("{}: {}", path, error_text(code))),
     }
 }
 
@@ -393,7 +394,7 @@ pub fn list(host: &mut dyn Host) {
         }
     }
     if none {
-        host.say("nothing is installed");
+        host.say(t!("nothing is installed"));
     }
 }
 
@@ -401,14 +402,14 @@ pub fn list(host: &mut dyn Host) {
 pub fn remove(host: &mut dyn Host, id: &str) -> Done<()> {
     let at = format!("{FLAT}/app/{id}");
     if !valid(id) || host.list(&at).is_none() {
-        return Err(format!("{id} is not installed"));
+        return Err(text!("{} is not installed", id));
     }
     if !host.unused(&at) {
-        return Err(format!("{id} is running: close it first"));
+        return Err(text!("{} is running: close it first", id));
     }
     menu::forget(host, id, &[]);
     forget(host, &at)?;
-    host.say(&format!("{id}: removed"));
+    host.say(&text!("{}: removed", id));
     prune(host)
 }
 
@@ -423,7 +424,7 @@ fn prune(host: &mut dyn Host) -> Done<()> {
             let at = format!("{runtimes}/{name}/{branch}");
             if !used.contains(&at) && host.unused(&at) {
                 forget(host, &at)?;
-                host.say(&format!("{name} {branch}: removed, nothing needs it"));
+                host.say(&text!("{} {}: removed, nothing needs it", name, branch));
             }
         }
         // Refused while a branch is in it.
@@ -553,7 +554,7 @@ impl<'a> Bring<'a> {
             let (inside, below) = (tree.at(0).ok_or(DAMAGED)?, tree.at(1).ok_or(DAMAGED)?);
             things += inside.len() + below.len();
             if things > MAX_THINGS {
-                return Err("it has too many files".into());
+                return Err(t!("it has too many files").into());
             }
             let start = self.folder.len() + 1;
             let language = self.language;
@@ -590,7 +591,7 @@ impl<'a> Bring<'a> {
     fn folder_at(&mut self, path: &str) -> Done<()> {
         match self.host.make_folder(path) {
             Ok(()) | Err(-3) => Ok(()),
-            Err(code) => Err(format!("{path}: {}", error_text(code))),
+            Err(code) => Err(text!("{}: {}", path, error_text(code))),
         }
     }
 
@@ -654,7 +655,7 @@ impl<'a> Bring<'a> {
         };
         let size = size.swap_bytes();
         if size > MAX as u64 {
-            return Err(format!("it has a file of {} MB: too large for flat", size / 1_000_000));
+            return Err(text!("it has a file of {} MB: too large for flat", size / 1_000_000));
         }
         let content = if to.is_empty() { inflated(rest, size as usize).ok_or(DAMAGED)? } else { to.as_bytes().to_vec() };
         Ok(Loose { link: checked(hash, &head[8..20], xattrs.bytes, &content)?, content })
@@ -679,7 +680,7 @@ impl<'a> Bring<'a> {
                 let (first, rest) = content.split_at(content.len().min(CHUNK));
                 self.host.append(&path, first).and_then(|()| rest.chunks(CHUNK).try_for_each(|c| self.host.append(&path, c)))
             };
-            done.map_err(|code| format!("{path}: {}", error_text(code)))?;
+            done.map_err(|code| text!("{}: {}", path, error_text(code)))?;
         }
         Ok(())
     }

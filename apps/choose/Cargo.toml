@@ -6,7 +6,11 @@ description = "choose: the window where a file is chosen for another program"
 license = "MIT"
 
 [dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
 jrt = { path = "../../jrt" }
 jui = { path = "../../jui" }
 # Its file name patterns.
 jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

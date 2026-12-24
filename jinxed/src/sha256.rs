@@ -80,9 +80,8 @@ impl Sha256 {
     pub fn finish(mut self) -> [u8; 32] {
         let bits = self.total.wrapping_mul(8);
         self.update(&[0x80]);
-        while self.used != 56 {
-            self.update(&[0]);
-        }
+        // Zeros up to 56 in one go: a password is 800,000 of these.
+        self.update(&[0; 64][..(120 - self.used) % 64]);
         self.update(&bits.to_be_bytes());
         let mut out = [0u8; 32];
         for (o, v) in out.chunks_exact_mut(4).zip(self.h) {

@@ -337,7 +337,7 @@ impl Notes {
     /// The window `open` names, `title`, has a question of a program's, and
     /// waits behind the others: told of whatever, until it goes.
     pub fn question(&mut self, title: &str, open: &str, time: [u8; 5], now: u64) {
-        let id = self.own("a program asks", title, "look", open, time, now);
+        let id = self.own(lang::t!("a program asks"), title, lang::t!("look"), open, time, now);
         if let Some(i) = self.at(id) {
             (self.list[i].urgent, self.list[i].ms) = (true, 0);
         }

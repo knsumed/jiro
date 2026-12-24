@@ -512,7 +512,7 @@ fn translations_come_with_it() {
         let line = plan.lines().find(|l| l.starts_with(&format!("see\t{place}/share/runtime/locale/fr\t"))).unwrap();
         assert!(line.contains(what) && line.ends_with("/files/fr"), "{line}");
     }
-    assert!(plan.contains("env\tLANG=fr_FR.UTF-8\n"));
+    assert!(plan.contains("env\tLANG=fr_FR.UTF-8\n") && plan.contains("env\tLANGUAGE=fr\n"));
     // Again: up to date. In German since: that one instead.
     let asked = h.asked.len();
     repo::install(&mut h, &keys, HELLO, None).unwrap();

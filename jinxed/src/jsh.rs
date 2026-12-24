@@ -4,6 +4,9 @@
 use core::fmt::Write;
 
 use jfs::{Disk, Error, Kind, Volume};
+use lang::{sayln, t};
+
+use crate::bad;
 
 use crate::account;
 use crate::fs::{self, FsError, Path};
@@ -253,66 +256,6 @@ pub struct Shell {
     status: bool,
 }
 
-const HELP: &str = "commands:
-  help                 this list
-  ls [path]            names in a folder (folders end with /)
-  cat <file>           show a file
-  cd [path]            change folder (no path: /arcane/home)
-  where                show the current folder
-  run <program>        run a program and wait (Ctrl+C or Ctrl+Alt+C stops it)
-  go <program>         start a program and keep typing while it runs
-  tasks                programs running now
-  stop <task|service>  stop a program (its number in tasks) or a service
-  services             services and what they are doing
-  start <service>      start a service (files in /arcane/system/services)
-  write <file> <text>  make the file hold this line
-  add <file> <text>    add a line at the end of the file
-  make <folder>        make a folder
-  delete <path>        delete a file or an empty folder
-  move <from> <to>     move or rename (into <to> if it is a folder; between
-                       a stick and the disk, copied, then deleted)
-  copy <from> <to>     copy a file, or a folder and all it holds
-  rename <path> <name> give a new name, in the same folder
-  echo <text>          show text; echo <text> > <file> writes it (>> adds)
-  touch <file>         make an empty file, if there is none
-  search <text> [file] the lines holding the text (-i any case, -v the others,
-                       -n numbered, -c how many)
-  first [-n N] [file]  the first lines (10 when not said)
-  last [-n N] [file]   the last lines
-  count [file]         lines, words and bytes (-l -w -c)
-  sort [file]          the lines in order (-r last first, -n by number,
-                       -u each once, -f any case)
-  unique [file]        the lines, each once where it follows itself (-c)
-  find [folder] [-name pattern] [-type f|d]  names in a folder and below
-  set [NAME=value]     the variables, or set one ($NAME, ${NAME} and %NAME% put
-                       it in a line; also export, env, NAME=value)
-  unset NAME           take a variable away
-  whoami               who is using arcane
-  hostname             this computer's name
-  date                 the day and the time (time: the time only)
-  disk                 disk size and use
-  smart                the disks, and what they say of their health
-  volume [0-100]       show or set the sound volume
-  net                  the network card and addresses (run ping, run get)
-  battery              the battery, the mains and the temperature
-  notify <title> [text]  show a notification (-u: it stays until clicked)
-  clear                clear the screen
-  about                about arcane
-  jfetch               this arcane at a glance (also neofetch, fastfetch)
-  history              commands typed so far
-Linux and Windows names work too, with their options:
-  pwd cp mv rm mkdir rmdir ps kill df uname    (cp -r, rm -r, rm -f, mkdir -p)
-  grep head tail wc uniq more less              (grep -i, head -n 5, wc -l)
-  dir type copy xcopy del erase md rd ren cls tasklist taskkill ver findstr
-  find sort  (rd /s, findstr /i, find \"text\" file, sort /r)
-a | b: what a shows goes to b    a > file, a >> file: written, added    a < file
-$? is 0 if the last line went well; ~ is /arcane/home; !! the line before;
-cd - goes back
-a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the other
-* and ? stand for names: ls *.txt, rm pics/?.jpg, del pics\\*.tmp
-\"quotes\" keep spaces in a name; \\ works as / in paths
-";
-
 /// Most names offered by one completion.
 const MAX_MATCHES: usize = 32;
 
@@ -364,7 +307,7 @@ impl Row {
 }
 
 fn private(out: &mut (impl Write + ?Sized), cmd: &str) -> core::fmt::Result {
-    writeln!(out, "\u{1}{}: the account file is private", cmd)
+    bad!(out, "{}: the account file is private", cmd)
 }
 
 impl Default for Shell {
@@ -423,7 +366,7 @@ impl Shell {
     /// takes it away, as on Windows.
     fn assign(&mut self, typed: &str, text: &str, out: &mut impl Write) -> core::fmt::Result {
         let Some((name, value)) = text.split_once('=') else {
-            return writeln!(out, "\u{1}usage: {} NAME=value", typed);
+            return bad!(out, "usage: {} NAME=value", typed);
         };
         let value = value.trim();
         let (value, quoted) = match value.as_bytes() {
@@ -433,7 +376,7 @@ impl Shell {
         // `LANG=C ls` on Linux runs ls: never keep "C ls" without a word.
         // Windows' `set` keeps the spaces, as cmd does.
         if !quoted && !typed.eq_ignore_ascii_case("set") && value.contains(char::is_whitespace) {
-            return writeln!(out, "\u{1}{}: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet", typed);
+            return bad!(out, "{}: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet", typed);
         }
         if value.is_empty() && vars::valid_name(name) {
             self.vars.unset(name);
@@ -441,9 +384,9 @@ impl Shell {
         }
         match self.vars.set(name, value) {
             Ok(()) => Ok(()),
-            Err(vars::Refused::BadName) => writeln!(out, "\u{1}{}: bad name: {}", typed, name),
-            Err(vars::Refused::BadValue) => writeln!(out, "\u{1}{}: a value holds at most 127 characters, none of | & ; < > \\ or quotes", typed),
-            Err(vars::Refused::Full) => writeln!(out, "\u{1}{}: too many variables (unset one)", typed),
+            Err(vars::Refused::BadName) => bad!(out, "{}: bad name: {}", typed, name),
+            Err(vars::Refused::BadValue) => bad!(out, "{}: a value holds at most 127 characters, none of | & ; < > \\ or quotes", typed),
+            Err(vars::Refused::Full) => bad!(out, "{}: too many variables (unset one)", typed),
         }
     }
 
@@ -482,8 +425,8 @@ impl Shell {
             Ok(r) => r,
             Err(e) => {
                 let _ = match e {
-                    vars::Wrong::TooLong => writeln!(out, "jsh: the line is too long"),
-                    vars::Wrong::NotPlain(v) => writeln!(out, "jsh: {} holds a sign the line would read as its own: type it instead", v),
+                    vars::Wrong::TooLong => sayln!(out, "jsh: the line is too long"),
+                    vars::Wrong::NotPlain(v) => sayln!(out, "jsh: {} holds a sign the line would read as its own: type it instead", v),
                 };
                 self.status = false;
                 return;
@@ -493,9 +436,9 @@ impl Shell {
         if let Err(w) = line::check(line) {
             self.status = false;
             let _ = match w {
-                Wrong::Missing(s) => writeln!(out, "jsh: a command is missing next to {}", s),
-                Wrong::NoFile(s) => writeln!(out, "jsh: no file after {}", s),
-                Wrong::Unclear => writeln!(out, "jsh: one > (or >>) and one <, each with one file, after the command"),
+                Wrong::Missing(s) => sayln!(out, "jsh: a command is missing next to {}", s),
+                Wrong::NoFile(s) => sayln!(out, "jsh: no file after {}", s),
+                Wrong::Unclear => sayln!(out, "jsh: one > (or >>) and one <, each with one file, after the command"),
             };
             return;
         }
@@ -511,7 +454,7 @@ impl Shell {
                 ok = self.stage(words, redirect, join, &mut piped, pipes, history, vol, out, effects);
                 // Ctrl+C stops the whole line.
                 if fs::pause(vol) {
-                    let _ = writeln!(out, "jsh: stopped");
+                    let _ = sayln!(out, "jsh: stopped");
                     self.status = false;
                     return;
                 }
@@ -571,12 +514,12 @@ impl Shell {
                 // own read neither. `go` keeps nothing of what they show.
                 Effect::Run(p) | Effect::Go(p) if input.is_some() && p.linux.is_none() => {
                     let first = words.split_whitespace().next().unwrap_or("");
-                    let _ = writeln!(w, "{}{}: an arcane program can't read from | or <", ERR, first);
+                    let _ = bad!(w, "{}: an arcane program can't read from | or <", first);
                     false
                 }
                 Effect::Go(_) if capture => {
                     let first = words.split_whitespace().next().unwrap_or("");
-                    let _ = writeln!(w, "{}{}: use run: go keeps nothing of what a program shows", ERR, first);
+                    let _ = bad!(w, "{}: use run: go keeps nothing of what a program shows", first);
                     false
                 }
                 Effect::ClearScreen if capture => true,
@@ -586,8 +529,8 @@ impl Shell {
         };
         let len = cap.len;
         if cap.over {
-            let to = if redirect.to.is_some() { "to the file" } else { "through |" };
-            let _ = writeln!(said, "jsh: more than {} KiB went {}; the rest was left out", PIPE / 1024, to);
+            let to = if redirect.to.is_some() { t!("to the file") } else { t!("through \u{7c}") };
+            let _ = sayln!(said, "jsh: more than {} KiB went {}; the rest was left out", PIPE / 1024, to);
         }
         if let Some((file, add)) = redirect.to {
             let data = &b[..len];
@@ -615,7 +558,7 @@ impl Shell {
             Err(e) => return said(fail(out, "jsh", e, file)),
         };
         if size > into.len() {
-            return said(writeln!(out, "{}jsh: {} is more than {} KiB", ERR, file, PIPE / 1024));
+            return said(bad!(out, "jsh: {} is more than {} KiB", file, PIPE / 1024));
         }
         let mut n = 0;
         while n < size {
@@ -626,7 +569,7 @@ impl Shell {
             }
         }
         if into[..n].contains(&0) {
-            return said(writeln!(out, "{}jsh: {} is not text", ERR, file));
+            return said(bad!(out, "jsh: {} is not text", file));
         }
         Some(n)
     }
@@ -739,11 +682,11 @@ impl Shell {
         // count.
         let raw = matches!(cmd, "write" | "add" | "run" | "go");
         if over && !raw {
-            let _ = writeln!(out, "\u{1}{}: too many words", typed);
+            let _ = bad!(out, "{}: too many words", typed);
             return Effect::None;
         }
         if all[..if raw { n.min(2) } else { n }].iter().any(|w| w.glued) {
-            let _ = writeln!(out, "\u{1}{}: quotes go around a whole name", typed);
+            let _ = bad!(out, "{}: quotes go around a whole name", typed);
             return Effect::None;
         }
         // `*` and `?` stand for the names that fit, as in Linux's shells
@@ -773,7 +716,7 @@ impl Shell {
             }
             let from = nf;
             if self.expand(w.text, vol, names, &mut used, &mut found, &mut nf).is_err() {
-                let _ = writeln!(out, "\u{1}{}: too many names fit {}", typed, w.text);
+                let _ = bad!(out, "{}: too many names fit {}", typed, w.text);
                 return Effect::None;
             }
             stands[i] = (from, nf);
@@ -832,12 +775,12 @@ impl Shell {
         // The line after the `skip`-th argument, as typed.
         let rest = |skip: usize| if skip == 0 { line[all[0].end..].trim_start() } else { line[ends[skip - 1]..].trim_start() };
         let _ = match (cmd, arg, arg2) {
-            ("help", ..) => out.write_str(HELP),
+            ("help", ..) => out.write_str(lang::pick(&lang::shell::HELP)),
             ("ls", ..) if args.len() > 1 => self.ls_many(args, vol, out),
             ("ls", ..) => self.ls(arg.unwrap_or("."), vol, out),
             ("cat", None, _) => match input {
                 Some(text) => text::lines(text::Src::Pipe(text), vol, &mut |l| text::put(out, l).is_ok()).map_or(Ok(()), |_| Ok(())),
-                None => out.write_str("\u{1}usage: cat <file>\n"),
+                None => bad!(out, "usage: cat <file>"),
             },
             ("cat", ..) => {
                 args.iter().try_for_each(|p| self.cat(p, vol, out))
@@ -847,21 +790,21 @@ impl Shell {
             }
             ("cd", ..) => self.cd(arg.unwrap_or(fs::HOME), vol, out),
             ("where", ..) => writeln!(out, "{}", self.cwd()),
-            ("run" | "go", None, _) => writeln!(out, "\u{1}usage: {} <program>", cmd),
+            ("run" | "go", None, _) => bad!(out, "usage: {} <program>", cmd),
             ("run" | "go", Some(p), _) => match find_program(&self.cwd, p, vol) {
                 Ok(mut program) => {
                     if !program.set_args(rest(1)) {
-                        let _ = writeln!(out, "\u{1}{}: arguments too long ({} characters at most)", cmd, MAX_ARGS);
+                        let _ = bad!(out, "{}: arguments too long ({} characters at most)", cmd, MAX_ARGS);
                         return Effect::None;
                     }
                     return if cmd == "run" { Effect::Run(program) } else { Effect::Go(program) };
                 }
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),
-                Err(RunError::NotAProgram) => writeln!(out, "\u{1}{}: not a program: {}", cmd, p),
-                Err(RunError::Linux(e)) => writeln!(out, "\u{1}{}: {}: {}", cmd, p, e.message()),
+                Err(RunError::NotAProgram) => bad!(out, "{}: not a program: {}", cmd, p),
+                Err(RunError::Linux(e)) => bad!(out, "{}: {}: {}", cmd, p, e.message()),
             },
             ("tasks", ..) => return Effect::Tasks,
-            ("stop", None, _) => out.write_str("\u{1}usage: stop <task|service>\n"),
+            ("stop", None, _) => bad!(out, "usage: stop <task|service>"),
             // taskkill /pid 3, kill -9 3: the number.
             ("stop", Some(_), _) if args.iter().any(|a| a.parse::<u32>().is_ok()) => {
                 return Effect::Stop(args.iter().find_map(|a| a.parse::<u32>().ok()).unwrap_or(0))
@@ -869,25 +812,25 @@ impl Shell {
             ("stop", Some(n), _) => match (n.parse::<u32>(), Name::new(n)) {
                 (Ok(id), _) => return Effect::Stop(id),
                 (_, Some(name)) => return Effect::StopService(name),
-                _ => writeln!(out, "\u{1}stop: no such task or service: {}", n),
+                _ => bad!(out, "stop: no such task or service: {}", n),
             },
             ("services", ..) => return Effect::Services,
-            ("start", None, _) => out.write_str("\u{1}usage: start <service>\n"),
+            ("start", None, _) => bad!(out, "usage: start <service>"),
             ("start", Some(n), _) => match Name::new(n) {
                 Some(name) => return Effect::Start(name),
-                None => writeln!(out, "\u{1}start: no such service: {}", n),
+                None => bad!(out, "start: no such service: {}", n),
             },
             ("write" | "add", Some(p), Some(_)) => self.write(cmd, p, rest(1), vol, out),
-            ("write", ..) => out.write_str("\u{1}usage: write <file> <text>\n"),
-            ("add", ..) => out.write_str("\u{1}usage: add <file> <text>\n"),
-            ("make", None, _) => writeln!(out, "\u{1}usage: {} <folder>", typed),
+            ("write", ..) => bad!(out, "usage: write <file> <text>"),
+            ("add", ..) => bad!(out, "usage: add <file> <text>"),
+            ("make", None, _) => bad!(out, "usage: {} <folder>", typed),
             ("make", ..) => {
                 for p in args {
                     self.make(typed, p, opts, vol, out);
                 }
                 Ok(())
             }
-            ("delete" | "rmdir", None, _) => writeln!(out, "\u{1}usage: {} <path>", typed),
+            ("delete" | "rmdir", None, _) => bad!(out, "usage: {} <path>", typed),
             ("delete" | "rmdir", ..) => {
                 for p in args {
                     if fs::pause(vol) {
@@ -917,11 +860,11 @@ impl Shell {
                     Ok(())
                 }
             }
-            ("move" | "copy", ..) => writeln!(out, "\u{1}usage: {} <from> <to>", typed),
+            ("move" | "copy", ..) => bad!(out, "usage: {} <from> <to>", typed),
             ("rename", Some(p), Some(name)) => self.rename(typed, p, name, vol, out),
-            ("rename", ..) => writeln!(out, "\u{1}usage: {} <path> <new name>", typed),
+            ("rename", ..) => bad!(out, "usage: {} <path> <new name>", typed),
             ("echo", ..) => self.echo(argv, out),
-            ("touch", None, _) => out.write_str("\u{1}usage: touch <file>\n"),
+            ("touch", None, _) => bad!(out, "usage: touch <file>"),
             ("touch", ..) => {
                 for p in args {
                     self.touch(p, vol, out);
@@ -934,13 +877,13 @@ impl Shell {
             ("volume", None, _) => return Effect::Volume(None),
             ("volume", Some(v), None) => match v.parse::<u8>() {
                 Ok(v) if v <= 100 => return Effect::Volume(Some(v)),
-                _ => out.write_str("\u{1}usage: volume [0-100]\n"),
+                _ => bad!(out, "usage: volume [0-100]"),
             },
-            ("volume", ..) => out.write_str("\u{1}usage: volume [0-100]\n"),
+            ("volume", ..) => bad!(out, "usage: volume [0-100]"),
             ("net", None, _) => return Effect::Net,
-            ("net", ..) => out.write_str("\u{1}usage: net\n"),
+            ("net", ..) => bad!(out, "usage: net"),
             ("battery", None, _) => return Effect::Battery,
-            ("battery", ..) => out.write_str("\u{1}usage: battery\n"),
+            ("battery", ..) => bad!(out, "usage: battery"),
             ("notify", ..) => {
                 let urgent = arg == Some("-u");
                 let mut words = args.iter().skip(urgent as usize);
@@ -953,7 +896,7 @@ impl Shell {
                 if !title.is_empty() {
                     return Effect::Notify { title, text, urgent };
                 }
-                out.write_str("\u{1}usage: notify [-u] <title> [text]\n")
+                bad!(out, "usage: notify [-u] <title> [text]")
             }
             ("clear", ..) => return Effect::ClearScreen,
             ("jfetch", ..) => return Effect::Jfetch(self.jfetch(vol)),
@@ -970,12 +913,12 @@ impl Shell {
                         r.map_err(|_| ())
                     });
                     if !said {
-                        let _ = writeln!(out, "\u{1}{}: no variable {}", typed, a);
+                        let _ = bad!(out, "{}: no variable {}", typed, a);
                     }
                 }
                 Ok(())
             }
-            ("unset", None, _) => writeln!(out, "\u{1}usage: {} NAME", typed),
+            ("unset", None, _) => bad!(out, "usage: {} NAME", typed),
             ("unset", ..) => {
                 for a in args {
                     self.vars.unset(a);
@@ -989,14 +932,14 @@ impl Shell {
                 let only = args.iter().any(|a| a.eq_ignore_ascii_case("/t"));
                 return Effect::Clock { date: low != "time", time: low == "time" || !only };
             }
-            ("about", ..) => out.write_str("arcane 0.1 - jinxed micro-kernel, jyu terminal, jsh shell, jfs disk\n"),
+            ("about", ..) => out.write_str(t!("arcane 0.1 - jinxed micro-kernel, jyu terminal, jsh shell, jfs disk\n")),
             ("history", ..) => {
                 for i in 0..history.len() {
                     let _ = writeln!(out, "{:>4}  {}", i + 1, history.get(i).unwrap_or(""));
                 }
                 Ok(())
             }
-            _ => writeln!(out, "\u{1}unknown command: {} - type help", typed),
+            _ => bad!(out, "unknown command: {} - type help", typed),
         };
         Effect::None
     }
@@ -1055,7 +998,7 @@ impl Shell {
                         }
                     }
                 }
-                out.write_str(if row.used == 0 { "(empty)\n" } else { "\n" })
+                out.write_str(if row.used == 0 { t!("(empty)\n") } else { "\n" })
             }
         }
     }
@@ -1113,10 +1056,10 @@ impl Shell {
                 Err(e) => return fail(out, "cat", e, p),
             };
             if offset == 0 && chunk[..n].starts_with(b"JX\x01") {
-                return writeln!(out, "\u{1}cat: {} is a program", p);
+                return bad!(out, "{}: {} is a program", "cat", p);
             }
             if offset == 0 && chunk[..n].contains(&0) {
-                return writeln!(out, "\u{1}cat: {} is not text", p);
+                return bad!(out, "{}: {} is not text", "cat", p);
             }
             if n == 0 {
                 break;
@@ -1169,7 +1112,7 @@ impl Shell {
     ) -> core::fmt::Result {
         let mut line = Text::new();
         if writeln!(line, "{}", text).is_err() {
-            return writeln!(out, "\u{1}{}: line too long", cmd);
+            return bad!(out, "{}: line too long", cmd);
         }
         let bytes = line.as_str().as_bytes();
         self.change(cmd, p, out, |path| {
@@ -1273,7 +1216,7 @@ impl Shell {
                 // Never arcane's own folders (/, /arcane, /arcane/home, ...),
                 // nor where sticks are, with all they hold.
                 if fs::is_arcane_folder(path.as_str()) || fs::is_mount(path.as_str()) {
-                    let _ = writeln!(out, "\u{1}{}: won't delete {} and all it holds", typed, p);
+                    let _ = bad!(out, "{}: won't delete {} and all it holds", typed, p);
                     return;
                 }
                 match files::delete_tree(&path, None, vol) {
@@ -1285,7 +1228,7 @@ impl Shell {
                 }
             }
             Kind::Folder if typed.eq_ignore_ascii_case("rm") => {
-                let _ = writeln!(out, "\u{1}{}: {} is a folder (rm -r deletes it and all it holds)", typed, p);
+                let _ = bad!(out, "{}: {} is a folder (rm -r deletes it and all it holds)", typed, p);
                 return;
             }
             Kind::Folder => files::delete(path.as_str(), vol),
@@ -1339,8 +1282,8 @@ impl Shell {
             return said(fail(out, typed, Error::Protected, to));
         }
         if info.kind == Kind::Folder && fs::is_within(dst.as_str(), src.as_str()) && !fs::same_path(dst.as_str(), src.as_str()) {
-            let verb = if typed.eq_ignore_ascii_case("mv") || typed.eq_ignore_ascii_case("move") { "move" } else { "copy" };
-            return said(writeln!(out, "\u{1}{}: can't {} a folder into itself", typed, verb));
+            let verb = if typed.eq_ignore_ascii_case("mv") || typed.eq_ignore_ascii_case("move") { t!("move") } else { t!("copy") };
+            return said(bad!(out, "{}: can't {} a folder into itself", typed, verb));
         }
         Some((src, dst, info))
     }
@@ -1350,12 +1293,12 @@ impl Shell {
     fn copy<D: Disk>(&self, typed: &str, from: &str, to: &str, folders: bool, buf: &mut [u8], vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
         if fs::same_path(src.as_str(), dst.as_str()) {
-            let _ = writeln!(out, "\u{1}{}: {} and {} are the same file", typed, from, to);
+            let _ = bad!(out, "{}: {} and {} are the same file", typed, from, to);
             return;
         }
         let r = if info.kind == Kind::Folder {
             if !folders {
-                let _ = writeln!(out, "\u{1}{}: {} is a folder (cp -r copies it and all it holds)", typed, from);
+                let _ = bad!(out, "{}: {} is a folder (cp -r copies it and all it holds)", typed, from);
                 return;
             }
             if files::info(dst.as_str(), vol).is_ok() {
@@ -1380,7 +1323,7 @@ impl Shell {
     fn move_<D: Disk>(&self, typed: &str, from: &str, to: &str, buf: &mut [u8], vol: &mut Volume<'_, D>, out: &mut impl Write) {
         let Some((src, dst, info)) = self.target(typed, from, to, vol, out) else { return };
         if info.kind == Kind::Folder && fs::is_arcane_folder(src.as_str()) {
-            let _ = writeln!(out, "\u{1}{}: won't move {}", typed, from);
+            let _ = bad!(out, "{}: won't move {}", typed, from);
             return;
         }
         if fs::same_disk(src.as_str(), dst.as_str()) {
@@ -1424,7 +1367,7 @@ impl Shell {
             return private(out, typed);
         }
         if fs::is_arcane_folder(src.as_str()) && matches!(files::info(src.as_str(), vol), Ok(i) if i.kind == Kind::Folder) {
-            return writeln!(out, "\u{1}{}: won't move {}", typed, p);
+            return bad!(out, "{}: won't move {}", typed, p);
         }
         if fs::is_mount(src.as_str()) || fs::is_mount(dst.as_str()) {
             return fail(out, typed, Error::Protected, p);
@@ -1450,16 +1393,16 @@ impl Shell {
 
     fn disk<D: Disk>(&self, vol: &mut Volume<'_, D>, out: &mut impl Write) -> core::fmt::Result {
         let u = vol.usage();
-        writeln!(
+        sayln!(
             out,
-            "disk: {} KiB, {} KiB used, {} files, {} folders",
+            "disk: {} KiB, {} KiB used, {} file{|s}, {} folder{|s}",
             u.sectors / 2,
             u.used.div_ceil(2),
             u.files,
             u.folders
         )?;
         if self.memory_only {
-            out.write_str("files are kept in memory only\n")?;
+            out.write_str(t!("files are kept in memory only\n"))?;
         }
         Ok(())
     }
@@ -1633,27 +1576,27 @@ pub enum RunError {
 
 fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> core::fmt::Result {
     let what = match e {
-        Error::NotFound => "not found",
-        Error::NotAFolder => "not a folder",
-        Error::IsAFolder => return writeln!(out, "\u{1}{}: {} is a folder", cmd, path),
-        Error::Exists => "already exists",
-        Error::BadName => "bad name",
-        Error::TooLong => "path too long",
-        Error::NotEmpty => "folder not empty",
-        Error::Protected => return writeln!(out, "\u{1}{}: can't change {}", cmd, path),
-        Error::DiskFull => return writeln!(out, "\u{1}{}: disk full", cmd),
-        Error::TableFull => return writeln!(out, "\u{1}{}: too many files", cmd),
-        Error::IntoItself => return writeln!(out, "\u{1}{}: can't move a folder into itself", cmd),
-        Error::Io | Error::NotJfs | Error::BadTable | Error::OldRoot => return writeln!(out, "\u{1}{}: disk error", cmd),
+        Error::NotFound => t!("not found"),
+        Error::NotAFolder => t!("not a folder"),
+        Error::IsAFolder => return bad!(out, "{}: {} is a folder", cmd, path),
+        Error::Exists => t!("already exists"),
+        Error::BadName => t!("bad name"),
+        Error::TooLong => t!("path too long"),
+        Error::NotEmpty => t!("folder not empty"),
+        Error::Protected => return bad!(out, "{}: can't change {}", cmd, path),
+        Error::DiskFull => return bad!(out, "{}: disk full", cmd),
+        Error::TableFull => return bad!(out, "{}: too many files", cmd),
+        Error::IntoItself => return bad!(out, "{}: can't move a folder into itself", cmd),
+        Error::Io | Error::NotJfs | Error::BadTable | Error::OldRoot => return bad!(out, "{}: disk error", cmd),
     };
-    writeln!(out, "\u{1}{}: {}: {}", cmd, what, path)
+    bad!(out, "{}: {}: {}", cmd, what, path)
 }
 
 /// Says what went wrong; after Ctrl+C the end of the line does.
 fn failed(out: &mut (impl Write + ?Sized), cmd: &str, f: files::Failed) {
     let _ = match f {
         files::Failed::At(e, path) => fail(out, cmd, e, path.as_str()),
-        files::Failed::Changed(path) => writeln!(out, "\u{1}{}: {} was changed meanwhile: it is still there", cmd, path.as_str()),
+        files::Failed::Changed(path) => bad!(out, "{}: {} was changed meanwhile: it is still there", cmd, path.as_str()),
         files::Failed::Stopped => Ok(()),
     };
 }

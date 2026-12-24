@@ -6,8 +6,12 @@ description = "flat: installs Flatpak applications from Flathub"
 license = "MIT"
 
 [dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
 jrt = { path = "../../jrt" }
 # The bus of the application it runs.
 desk = { path = "../desk" }
 # Its hashes, RSA, inflate and base64.
 jinxed = { path = "../../jinxed" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

@@ -278,7 +278,7 @@ fn done(app: &App, what: &What, answer: &str) -> Option<Vec<(&'static str, Val)>
             // and take its place: how many programs save.
             let _ = make_folders(&format!("{root}{}", p.rsplit_once('/').map_or("", |(up, _)| up)), sys::make_folder);
             if !p.starts_with('/') || !sys::show(p) {
-                jrt::println!("flat: {p} could not be opened to {}: start it again (it may have too many files open)", app.id);
+                jrt::println!("{}", lang::text!("flat: {} could not be opened to {}: start it again (it may have too many files open)", p, app.id));
                 return None;
             }
         }

@@ -194,8 +194,8 @@ impl jui::App for Paint {
                         // The largest are shown smaller than they are.
                         ring(c, 4 + b * 14 / BRUSHES[3], ui::mac::TEXT, 255);
                     }
-                    Act::Eraser => button(c, r, "eraser", if self.colour == PAPER { Button::Main } else { Button::Plain }, self.accent),
-                    Act::Clear => button(c, r, "clear", Button::Plain, self.accent),
+                    Act::Eraser => button(c, r, lang::t!("eraser"), if self.colour == PAPER { Button::Main } else { Button::Plain }, self.accent),
+                    Act::Clear => button(c, r, lang::t!("clear"), Button::Plain, self.accent),
                 }
             }
         }

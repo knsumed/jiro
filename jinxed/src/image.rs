@@ -78,11 +78,11 @@ impl Error {
     /// A short sentence for the user.
     pub fn message(&self) -> &'static str {
         match self {
-            Error::NotAnImage => "not a picture arcane knows",
+            Error::NotAnImage => lang::key!("not a picture arcane knows"),
             Error::Unsupported(what) => what,
-            Error::Damaged => "the picture file is damaged",
-            Error::TooBig => "the picture is too big",
-            Error::NoRoom => "not enough memory for the picture",
+            Error::Damaged => lang::key!("the picture file is damaged"),
+            Error::TooBig => lang::key!("the picture is too big"),
+            Error::NoRoom => lang::key!("not enough memory for the picture"),
         }
     }
 }

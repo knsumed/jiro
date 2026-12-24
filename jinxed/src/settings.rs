@@ -7,7 +7,7 @@ use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
 use crate::keymap::{Layout, LAYOUTS};
-use crate::region::{Region, ZONES};
+use crate::region::{Region, LANGUAGES, ZONES};
 use crate::taskbar::{self, Config, Edge, Visibility, EDGES, MAX_SIZE, MIN_SIZE, VISIBILITIES};
 
 pub mod draw;
@@ -200,6 +200,7 @@ pub enum Hit {
     Mute,
     Test,
     Layout(i32),
+    Language(i32),
     Zone(i32),
     Clock,
     Restart,
@@ -329,6 +330,12 @@ impl Settings {
             Hit::Layout(by) => {
                 let i = LAYOUTS.iter().position(|l| l.0 == region.keyboard).unwrap_or(0) as i32;
                 region.keyboard = LAYOUTS[(i + by).rem_euclid(LAYOUTS.len() as i32) as usize].0;
+                Effect::Region(region)
+            }
+            Hit::Language(by) => {
+                // Only those arcane speaks.
+                let spoken = LANGUAGES.iter().filter(|l| l.3).count() as i32;
+                region.language = (region.language as i32 + by).rem_euclid(spoken) as usize;
                 Effect::Region(region)
             }
             Hit::Zone(by) => {
@@ -528,7 +535,7 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
                 test_button().contains(x, y).then_some(Hit::Test)
             }
         }
-        Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout),
+        Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout).or_else(|| arrows(selector(1), x, y).map(Hit::Language)),
         Section::DateTime => {
             arrows(selector(0), x, y).map(Hit::Zone).or_else(|| clock_toggle().contains(x, y).then_some(Hit::Clock))
         }

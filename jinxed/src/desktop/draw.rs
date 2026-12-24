@@ -11,6 +11,7 @@ use super::dither::{self, Grey};
 use super::*;
 use crate::appearance::Wall;
 use crate::gfx::{Canvas, Color, Font, Mask, CELL_H, CELL_W};
+use lang::{t, tr};
 use round::{Under, ALL};
 
 /// How round windows and the arcane menu are, with rounded corners.
@@ -292,6 +293,11 @@ fn border(focused: bool) -> Color {
     if focused { LINE } else { DARK_LINE }
 }
 
+/// A window's title: arcane's own programs have a name in each language.
+pub(super) fn title(w: &Window) -> &str {
+    if w.kind == Kind::App { w.title.as_str() } else { tr(w.title.as_str()) }
+}
+
 /// A thin border, the title bar with its dot, title, minimize and close.
 fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     let f = w.frame;
@@ -302,7 +308,7 @@ fn window(c: &mut Canvas, a: &Assets, w: &Window, focused: bool) {
     c.fill(Rect::new(t.x + 9, t.y + 9, 7, 7), if focused { accent() } else { LINE });
     let clip = c.clip();
     c.set_clip(clip.intersect(w.title_text()));
-    c.text(t.x + 22, t.y + 4, w.title.as_str(), if focused { TEXT } else { DIM }, &a.font);
+    c.text(t.x + 22, t.y + 4, title(w), if focused { TEXT } else { DIM }, &a.font);
     c.set_clip(clip);
     for (i, (b, m)) in w.buttons().into_iter().zip(&a.buttons).enumerate() {
         if i == 1 && !w.sizable {
@@ -365,7 +371,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     c.text(x0 + 70, hy + 32, "jinxed 0.1", dim, &font);
     line(c, hy + MENU_HEADER_H);
     // Applications: name, and what it is on the right.
-    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", grey, &font);
+    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, t!("applications"), grey, &font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
         let r = menu.app_row(i);
         let on = hover == Some(Row::App(i));
@@ -377,7 +383,8 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
             Some(k) => k.icons[i].draw(c, x0 + 14, r.y + 4, 24),
             None => c.mask(x0 + 16, r.y + 7, &a.menu[i], dim, 255),
         }
-        c.text(x0 + 46, r.y + 8, name, fg, &font);
+        let note = tr(note);
+        c.text(x0 + 46, r.y + 8, tr(name), fg, &font);
         c.text(r.right() - 40 - font.width(note), r.y + 8, note, dim, &font);
         if d.bar.is_pinned(*item) {
             pin_mark(c, r.right() - 24, r.y + 10, grey);
@@ -414,7 +421,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     // Places.
     let py = menu.place_row(0).y - LABEL_H - 8 - 1;
     line(c, py);
-    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", grey, &font);
+    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, t!("places"), grey, &font);
     for (i, (_, name)) in PLACES.iter().enumerate() {
         let r = menu.place_row(i);
         let on = hover == Some(Row::Place(i));
@@ -427,7 +434,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
                 c.text(x0 + 20, r.y + 7, "/", dim, &font);
             }
         }
-        c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &font);
+        c.text(x0 + 46, r.y + 7, tr(name), if on { TEXT_BRIGHT } else { TEXT }, &font);
     }
     // Footer: lock, restart and shut down, as plain links.
     let f = menu.footer();
@@ -437,9 +444,9 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     if on {
         lit(c, lock);
     }
-    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { grey } else if on { TEXT_BRIGHT } else { TEXT }, &font);
+    c.text(lock.x + 12, lock.y + 6, t!("lock"), if !d.can_lock { grey } else if on { TEXT_BRIGHT } else { TEXT }, &font);
     let [restart, shut] = menu.footer_buttons();
-    for (r, label, icon, row) in [(restart, "restart", &a.restart, Row::Restart), (shut, "shut down", &a.shutdown, Row::ShutDown)] {
+    for (r, label, icon, row) in [(restart, t!("restart"), &a.restart, Row::Restart), (shut, t!("shut down"), &a.shutdown, Row::ShutDown)] {
         let on = hover == Some(row);
         if on {
             lit(c, r);

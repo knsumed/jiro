@@ -140,6 +140,12 @@ impl<'a> Mask<'a> {
 pub const CELL_W: i32 = 8;
 pub const CELL_H: i32 = 16;
 
+/// How wide `s` is drawn, in pixels.
+pub fn width(s: &str) -> i32 {
+    s.chars().count() as i32 * CELL_W
+}
+
+/// The 8x16 font from tools/make-font.py.
 /// The 8x16 font from tools/make-font.py: the letters of `latin` (a mask
 /// each), and the other characters of terminals, 4 bits a pixel. Or the
 /// glass look's letters.
@@ -444,6 +450,8 @@ impl<'a> Canvas<'a> {
     /// `s` with the top-left of its first cell at `x, y`. Returns the x
     /// after the last character.
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        #[cfg(test)]
+        tests::texts::drawn(Rect::new(x, y, font.width(s), CELL_H), s);
         if let Some(l) = font.letters {
             let h = l.height() as usize;
             return l.each(x, s, |x, m| self.mask(x + m.left, y, &Mask { w: m.w as usize, h, a: m.a }, c, 255));
@@ -458,6 +466,8 @@ impl<'a> Canvas<'a> {
 
     /// `s` twice as large, with scanlines. Returns the x after it.
     pub fn text_2x(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        #[cfg(test)]
+        tests::texts::drawn(Rect::new(x, y, 2 * width(s), 2 * CELL_H), s);
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch, &mut [0; GLYPH]), c, 255, 2, true);
@@ -468,6 +478,8 @@ impl<'a> Canvas<'a> {
 
     /// `s` twice as large, solid. Returns the x after it.
     pub fn text_big(&mut self, x: i32, y: i32, s: &str, c: Color, font: &Font) -> i32 {
+        #[cfg(test)]
+        tests::texts::drawn(Rect::new(x, y, 2 * width(s), 2 * CELL_H), s);
         let mut x = x;
         for ch in s.chars() {
             self.mask_scaled(x, y, &font.glyph(ch, &mut [0; GLYPH]), c, 255, 2, false);
@@ -569,4 +581,4 @@ pub fn isqrt(n: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

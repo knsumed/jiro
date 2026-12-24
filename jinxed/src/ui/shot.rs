@@ -2,6 +2,8 @@
 
 use core::fmt::Write;
 
+use lang::{sayln, t};
+
 use jinxed::appearance::PICTURES;
 use jinxed::image::png;
 use jinxed::settings::draw::Buf;
@@ -38,13 +40,13 @@ pub fn take() -> Option<Buf<64>> {
     );
     match save(path.as_str()) {
         Ok(()) => {
-            let _ = writeln!(ProgramOut, "screenshot: {}", path.as_str());
-            super::notes::own("screenshot saved", jfs::name(path.as_str()), path.as_str());
+            let _ = sayln!(ProgramOut, "screenshot: {}", path.as_str());
+            super::notes::own(lang::key!("screenshot saved"), jfs::name(path.as_str()), path.as_str());
             Some(path)
         }
         Err(why) => {
-            let _ = writeln!(ProgramOut, "screenshot: not saved: {}", why);
-            super::notes::own("no screenshot", why, "");
+            let _ = sayln!(ProgramOut, "screenshot: not saved: {}", why);
+            super::notes::own(lang::key!("no screenshot"), why, "");
             None
         }
     }
@@ -55,7 +57,7 @@ fn save(path: &str) -> Result<(), &'static str> {
     let back = fb::back();
     let (w, h) = (back.w as usize, back.h as usize);
     let (n, work) = (png::size_max(w, h), png::write_scratch(w, h));
-    let no_room = "not enough memory";
+    let no_room = t!("not enough memory");
     let file = Frames::take(n as u64).ok_or(no_room)?;
     let scratch = Frames::take(work as u64).ok_or(no_room)?;
     let out = file.bytes(n);
@@ -63,7 +65,7 @@ fn save(path: &str) -> Result<(), &'static str> {
     // The user may have deleted it; if it is there, this does nothing.
     let _ = process::files().make_folder(PICTURES);
     process::files().create(path, &out[..n]).map_err(|e| match e {
-        jfs::Error::DiskFull => "the disk is full",
-        _ => "the disk said no",
+        jfs::Error::DiskFull => t!("the disk is full"),
+        _ => t!("the disk said no"),
     })
 }

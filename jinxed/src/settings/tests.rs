@@ -270,3 +270,111 @@ fn every_section_has_its_icon() {
     let all: Vec<&[u8]> = icons[..SECTIONS.len() * small].chunks(small).collect();
     assert!((1..all.len()).all(|i| !all[..i].contains(&all[i])));
 }
+
+#[test]
+fn every_page_fits_in_every_language() {
+    let a = Assets::load();
+    let mut px = vec![0; (W * H) as usize];
+    let o = Rect::new(0, 0, W, H);
+    let mut page = |w: &World, s: &Settings, change: &dyn Fn(&mut View)| {
+        // The list, the page and the status line.
+        let within = [Rect::new(0, 0, SIDE_W, MAIN_H), Rect::new(PX, 0, PR - PX, MAIN_H), Rect::new(0, MAIN_H, W, STATUS_H)];
+        crate::gfx::tests::texts::fit(&format!("{:?}", s.section), &within, || {
+            let mut v = w.view();
+            v.region.language = lang::current();
+            change(&mut v);
+            draw::draw(&mut Canvas::new(&mut px, W as usize, H as usize), &a, s, &v, o);
+        });
+    };
+    let mut w = World::new();
+    let mut s = Settings::new();
+    for (sec, _, _) in SECTIONS {
+        s.open(sec);
+        page(&w, &s, &|_| {});
+    }
+    // What the pages say when things are otherwise.
+    const ROWS: [Driver; 10] = [
+        ("display", "Bochs display", true),
+        ("keyboard", "PS/2 · USB HID", true),
+        ("mouse", "USB HID", true),
+        ("usb", "xHCI", true),
+        ("disk", "NVMe", true),
+        ("sound", "HD Audio", false),
+        ("network", "e1000", false),
+        ("nvidia gpu", "", false),
+        ("wi-fi", "", false),
+        ("bluetooth", "", false),
+    ];
+    w.facts = Facts { sound: None, user: "", drivers: &ROWS, uptime_ms: 100 * 3_600_000, disk: "nvme0, partition 2", ..facts() };
+    w.pictures.clear();
+    for (k, state) in ["broken file", "stopped", "ended", "done", "restarting", "failed", "running"].iter().enumerate() {
+        w.services.push(Service { name: Name::new("a"), running: k > 3, at_boot: true, state });
+    }
+    for item in *World::new().bar.pinned().first_chunk::<6>().unwrap() {
+        w.bar.unpin(item);
+    }
+    for (sec, _, _) in SECTIONS {
+        s.open(sec);
+        page(&w, &s, &|v| v.muted = true);
+    }
+    w.services.clear();
+    s.open(Section::Services);
+    page(&w, &s, &|_| {});
+    s.open(Section::DateTime);
+    for said in ["no answer yet", "no network card", "the answer was too far back: not used", ""] {
+        page(&w, &s, &|v| v.clock = (true, said));
+    }
+    s.open(Section::Keyboard);
+    for l in LAYOUTS {
+        page(&w, &s, &|v| v.region.keyboard = l.0);
+    }
+    s.open(Section::Appearance);
+    for (c, _) in ACCENTS {
+        w.look.accent = c;
+        page(&w, &s, &|_| {});
+    }
+    w.look.accent = 0x123456;
+    for note in [
+        "that name is too long for a wallpaper",
+        "not saved: the disk said no",
+        "no such picture",
+        "the picture file is too big (24 MiB at most)",
+        "not enough memory for the picture",
+        "the picture could not be read",
+        "not a PNG, BMP or JPEG file",
+        "the picture file is damaged",
+        "the picture is too big",
+        "JPEG with one scan per component is not supported yet",
+        "arithmetic-coded JPEG is not supported",
+    ] {
+        page(&w, &s, &|v| v.note = Some(note));
+    }
+    // The password page's three questions and its notes.
+    let w = World::new();
+    s.open(Section::Account);
+    page(&w, &s, &|_| {});
+    for keys in ["a\n", "b\n", "c\n"] {
+        for k in keys.chars() {
+            let k = if k == '\n' { crate::keyboard::Key::Enter } else { crate::keyboard::Key::Char(k) };
+            s.password.key(k, 0);
+        }
+        page(&w, &s, &|_| {});
+    }
+    for note in ["wrong password, try again", "changed", "not changed: the disk said no"] {
+        s.password.note = note;
+        page(&w, &s, &|_| {});
+    }
+    crate::gfx::tests::texts::all_fit();
+}
+
+#[test]
+fn the_language_changes_at_once() {
+    let w = World::new();
+    let mut s = Settings::new();
+    s.open(Section::Keyboard);
+    let r = selector(1);
+    let Effect::Region(next) = s.click(&w.view(), r.right() - 5, r.y + 5) else { panic!() };
+    assert_eq!(next.language_name(), "Français");
+    let Effect::Region(before) = s.click(&w.view(), r.x + 5, r.y + 5) else { panic!() };
+    assert_eq!(before.language_name(), "Deutsch", "round, past those arcane does not speak");
+}

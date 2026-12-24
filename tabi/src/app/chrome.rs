@@ -4,6 +4,7 @@
 
 use alloc::format;
 use alloc::string::String;
+use lang::{pick, t, text, web};
 
 use super::{Browser, Focus, Popup};
 
@@ -45,7 +46,7 @@ const TAB_MAX_W: i32 = 200;
 const BUTTON: i32 = 28;
 pub const POPUP_PAD: i32 = 6;
 pub const MENU_ROW: i32 = 28;
-const MENU: [&str; 5] = ["new tab", "reload", "downloads", "about tabi", "close tabi"];
+const MENU: usize = 5;
 const SHIELD_W: i32 = 330;
 const SHIELD_H: i32 = 176;
 
@@ -80,7 +81,9 @@ impl Layout {
         let y = TABS_H + (BAR_H - BUTTON) / 2;
         let b = |k: i32| Rect::new(8 + k * (BUTTON + 4), y, BUTTON, BUTTON);
         let menu = Rect::new(w - 8 - BUTTON, y, BUTTON, BUTTON);
-        let shield = Rect::new(menu.x - 8 - 116, y, 116, BUTTON);
+        // Two digits and the word, after the icon.
+        let sw = 36 + text_width(&text!("{} blocked", 99), 1);
+        let shield = Rect::new(menu.x - 8 - sw, y, sw, BUTTON);
         let ax = b(4).x;
         Layout {
             tabs: t,
@@ -101,15 +104,20 @@ impl Layout {
     /// Where a pop-up opens.
     pub fn popup(&self, p: Popup) -> Rect {
         match p {
-            Popup::Menu => Rect::new(self.w - 8 - 180, self.menu.bottom() + 4, 180, POPUP_PAD * 2 + MENU_ROW * MENU.len() as i32),
+            Popup::Menu => Rect::new(self.w - 8 - 180, self.menu.bottom() + 4, 180, POPUP_PAD * 2 + MENU_ROW * MENU as i32),
             Popup::Shield => Rect::new(self.shield.right() - SHIELD_W, self.shield.bottom() + 4, SHIELD_W, SHIELD_H),
         }
     }
 }
 
+fn menu_items() -> [&'static str; MENU] {
+    [t!("new tab"), t!("reload"), t!("downloads"), t!("about tabi"), t!("close tabi")]
+}
+
 /// The on/off switch inside the shield pop-up.
 pub fn shield_switch() -> Rect {
-    Rect::new(SHIELD_W - 12 - 72, 96, 72, 24)
+    let w = 2 * (text_width(pick(&web::ON), 1).max(text_width(pick(&web::OFF), 1)) + 12);
+    Rect::new(SHIELD_W - 12 - w, 96, w, 24)
 }
 
 /// The tabi logo (arcane's mark, 40x40), drawn on the start page.
@@ -231,10 +239,10 @@ fn address_text(b: &Browser) -> (String, String) {
     let focused = b.focus == Focus::Address;
     match (focused, b.doc()) {
         (true, _) => (String::new(), format!("{}_", b.typed)),
-        (false, None) => (String::from("start"), String::new()),
+        (false, None) => (String::from(pick(&web::START)), String::new()),
         (false, Some(d)) => match &d.url {
-            _ if d.address == "about:start" => (String::from("start"), String::new()),
-            _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { "arcane search" }), d.title.clone()),
+            _ if d.address == "about:start" => (String::from(pick(&web::START)), String::new()),
+            _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { t!("arcane search") }), d.title.clone()),
             Some(u) => web_address(u, &d.address),
             None => (String::from("arcane"), d.address.clone()),
         },
@@ -329,7 +337,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
         cv.text(x + 5, l.address.y + 6, &chip, DIM, 1, false);
         x += cw + 8;
     }
-    let shown = if text.is_empty() && !focused { String::from("Search, or type an address") } else { text };
+    let shown = if text.is_empty() && !focused { String::from(t!("Search, or type an address")) } else { text };
     let colour = if doc.is_none_or(|d| d.address == "about:start") && !focused { FAINT } else { TEXT };
     let room = l.address.right() - 8 - x;
     let shown = if focused && text_width(&shown, 1) > room {
@@ -346,7 +354,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
     button(&mut cv, l.shield, b.popup == Some(Popup::Shield));
     let off = site_off(b);
     shield_icon(&mut cv, l.shield.x + 10, l.shield.y + 7, if blocked > 0 { accent } else { TEXT });
-    let label = if off { String::from("off") } else { format!("{} blocked", blocked) };
+    let label = if off { String::from(pick(&web::OFF)) } else { text!("{} blocked", blocked) };
     cv.text(l.shield.x + 30, l.shield.y + 6, &label, if off { DIM } else { TEXT }, 1, false);
     button(&mut cv, l.menu, b.popup == Some(Popup::Menu));
     for k in 0..3 {
@@ -369,7 +377,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
     }
 
     // the status row
-    let s = doc.map_or("ready", |d| d.status.as_str());
+    let s = doc.map_or(t!("ready"), |d| d.status.as_str());
     draw_status_into(&mut cv, &l, s, doc.is_some_and(|d| d.secure), accent);
 
     // pop-ups
@@ -378,7 +386,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
             let r = l.popup(Popup::Menu);
             cv.fill(r, PANEL);
             cv.frame(r, LINE_HI);
-            for (k, item) in MENU.iter().enumerate() {
+            for (k, item) in menu_items().into_iter().enumerate() {
                 cv.text(r.x + 14, r.y + POPUP_PAD + k as i32 * MENU_ROW + 6, item, TEXT, 1, false);
             }
         }
@@ -387,28 +395,28 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
             cv.fill(r, PANEL);
             cv.frame(r, LINE_HI);
             shield_icon(&mut cv, r.x + 12, r.y + 12, accent);
-            cv.text(r.x + 34, r.y + 12, "blocker", TEXT, 1, false);
+            cv.text(r.x + 34, r.y + 12, t!("blocker"), TEXT, 1, false);
             cv.line_h(r.x, r.y + 38, r.w, LINE);
             let st = doc.map(|d| d.stats).unwrap_or_default();
-            let this = if st.blocked() == 0 { String::from("nothing blocked") } else { format!("{} blocked", st.blocked()) };
-            cv.text(r.x + 12, r.y + 48, "this page", DIM, 1, false);
+            let this = if st.blocked() == 0 { String::from(t!("nothing blocked")) } else { text!("{} blocked", st.blocked()) };
+            cv.text(r.x + 12, r.y + 48, t!("this page"), DIM, 1, false);
             cv.text(r.right() - 12 - text_width(&this, 1), r.y + 48, &this, TEXT, 1, false);
             let all = b.today.ads + b.today.trackers + b.today.popups;
-            let so_far = format!("{} on {} pages", all, b.today.pages);
-            cv.text(r.x + 12, r.y + 68, "so far", DIM, 1, false);
+            let so_far = text!("{} on {} page{|s}", all, b.today.pages);
+            cv.text(r.x + 12, r.y + 68, t!("so far"), DIM, 1, false);
             cv.text(r.right() - 12 - text_width(&so_far, 1), r.y + 68, &so_far, TEXT, 1, false);
             cv.line_h(r.x, r.y + 88, r.w, LINE);
             let site = doc.and_then(|d| d.url.as_ref()).map(|u| u.host.clone());
-            cv.text(r.x + 12, r.y + 100, "block on this site", if site.is_some() { TEXT } else { FAINT }, 1, false);
+            cv.text(r.x + 12, r.y + 100, t!("block on this site"), if site.is_some() { TEXT } else { FAINT }, 1, false);
             let sw = shield_switch().offset(r.x, r.y);
             let on = !off;
             let half = sw.w / 2;
             cv.frame(sw, LINE_HI);
             cv.fill(Rect::new(sw.x + if on { 0 } else { half }, sw.y, half, sw.h), if on { TEXT } else { LINE });
-            cv.text(sw.x + 8, sw.y + 4, "on", if on { BG } else { DIM }, 1, false);
-            cv.text(sw.x + half + 4, sw.y + 4, "off", if on { DIM } else { TEXT }, 1, false);
+            cv.text(sw.x + 8, sw.y + 4, pick(&web::ON), if on { BG } else { DIM }, 1, false);
+            cv.text(sw.x + half + 4, sw.y + 4, pick(&web::OFF), if on { DIM } else { TEXT }, 1, false);
             cv.line_h(r.x, r.y + 132, r.w, LINE);
-            let rules = format!("{} rules · EasyList, EasyPrivacy", b.blocker.rules());
+            let rules = text!("{} rule{|s} · EasyList, EasyPrivacy", b.blocker.rules());
             cv.text(r.x + 12, r.y + 146, &fit(&rules, r.w - 24), DIM, 1, false);
         }
         None => {}
@@ -419,7 +427,7 @@ fn draw_status_into(cv: &mut Canvas, l: &Layout, text: &str, secure: bool, accen
     let r = l.status;
     cv.fill(r, PANEL);
     cv.line_h(r.x, r.y, r.w, LINE);
-    let right = if secure { "secure connection · https" } else { "" };
+    let right = if secure { t!("secure connection · https") } else { "" };
     let rw = text_width(right, 1);
     cv.text(r.x + 8, r.y + 4, &fit(text, r.w - rw - 32), DIM, 1, false);
     if secure {

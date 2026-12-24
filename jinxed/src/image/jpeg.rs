@@ -129,8 +129,8 @@ impl Jpeg {
                     j.frame(seg)?;
                     j.progressive = marker == 0xC2;
                 }
-                0xC9..=0xCB | 0xCD..=0xCF => return Err(Error::Unsupported("arithmetic-coded JPEG is not supported")),
-                0xC3 | 0xC5..=0xC7 => return Err(Error::Unsupported("lossless JPEG is not supported")),
+                0xC9..=0xCB | 0xCD..=0xCF => return Err(Error::Unsupported(lang::key!("arithmetic-coded JPEG is not supported"))),
+                0xC3 | 0xC5..=0xC7 => return Err(Error::Unsupported(lang::key!("lossless JPEG is not supported"))),
                 0xC4 => j.huffman(seg)?,
                 0xDB => j.quant(seg)?,
                 0xDD => j.restart = be16(seg, 0)? as usize,
@@ -147,11 +147,11 @@ impl Jpeg {
     /// SOF: size, components and their sampling.
     fn frame(&mut self, s: &[u8]) -> Result<(), Error> {
         if s.first() != Some(&8) {
-            return Err(Error::Unsupported("only 8-bit JPEG is supported"));
+            return Err(Error::Unsupported(lang::key!("only 8-bit JPEG is supported")));
         }
         let (h, w, n) = (be16(s, 1)? as usize, be16(s, 3)? as usize, *s.get(5).ok_or(Error::Damaged)? as usize);
         if !matches!(n, 1 | 3 | 4) {
-            return Err(Error::Unsupported("this kind of JPEG is not supported"));
+            return Err(Error::Unsupported(lang::key!("this kind of JPEG is not supported")));
         }
         if self.n != 0 {
             return Err(Error::Damaged);

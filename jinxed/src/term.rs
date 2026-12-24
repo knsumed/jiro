@@ -5,9 +5,12 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicPtr, Ordering};
 
+use lang::{say, sayln, t, tr};
+
 use jinxed::fs::{self, Path, Pause};
 use jinxed::jfetch::{self, Facts, Local, Paint, Style};
-use jinxed::jsh::{Effect, Pipes, Program, Shell, ERR, PIPE};
+use jinxed::bad;
+use jinxed::jsh::{Effect, Pipes, Program, Shell, PIPE};
 use jinxed::jyu::complete::Completion;
 use jinxed::jyu::history::{History, MAX_LINE};
 use jinxed::jyu::line::{Action, LineEditor};
@@ -160,11 +163,11 @@ impl Jyu {
         let screen = console::screen();
         let line = match name {
             Some(n) => {
-                let _ = write!(screen, "arcane login: {}\npassword: ", n);
+                let _ = say!(screen, "arcane login: {}\npassword: ", n);
                 n
             }
             None => {
-                screen.write_str("arcane login: the account file is damaged - no one can log in\n");
+                screen.write_str(t!("arcane login: the account file is damaged - no one can log in\n"));
                 "(damaged)"
             }
         };
@@ -189,7 +192,7 @@ impl Jyu {
             self.prompt();
         } else {
             login.wrong(sched::now_ms());
-            screen.write_str("\nwrong password - try again\npassword: ");
+            screen.write_str(t!("\nwrong password - try again\npassword: "));
             serial::write_str("login: wrong password\n");
         }
     }
@@ -376,15 +379,15 @@ impl Fg {
                 if let Some(v) = v {
                     sound::set_volume(v);
                 }
-                let card = if sound::name().is_some() { "" } else { " (no sound card)" };
-                let _ = writeln!(out, "volume: {}%{}", sound::volume(), card);
+                let card = if sound::name().is_some() { "" } else { t!(" (no sound card)") };
+                let _ = sayln!(out, "volume: {}%{}", sound::volume(), card);
             }
             Effect::Net => return net_out(out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
             Effect::Smart => return smart_out(out),
             Effect::Notify { title, text, urgent } => {
                 if !ui::notes::from_jsh(title.as_str(), text.as_str(), urgent) {
-                    let _ = writeln!(out, "{}notify: too many: wait a little", ERR);
+                    let _ = bad!(out, "notify: too many: wait a little");
                     return false;
                 }
             }
@@ -405,8 +408,8 @@ impl Fg {
             Effect::Stop(id) => {
                 let _ = match sched::stop(id) {
                     Ok(()) => return true,
-                    Err(StopError::NoSuchTask) => writeln!(out, "{}stop: no task {}", ERR, id),
-                    Err(StopError::Jsh) => writeln!(out, "{}stop: jsh can't be stopped", ERR),
+                    Err(StopError::NoSuchTask) => bad!(out, "stop: no task {}", id),
+                    Err(StopError::Jsh) => bad!(out, "stop: jsh can't be stopped"),
                 };
                 return false;
             }
@@ -424,7 +427,7 @@ impl Fg {
         let given = match input.map(crate::lx::files::text).transpose() {
             Ok(given) => given,
             Err(_) => {
-                let _ = writeln!(Out, "{}: not enough memory", cmd);
+                let _ = sayln!(Out, "{}: not enough memory", cmd);
                 return false;
             }
         };
@@ -433,9 +436,9 @@ impl Fg {
             crate::lx::files::set_input(*id, given);
         }
         let _ = match spawned {
-            Err(SpawnError::TooMany) => writeln!(Out, "{}: too many programs running", cmd),
-            Err(SpawnError::OutOfMemory) => writeln!(Out, "{}: not enough memory", cmd),
-            Err(SpawnError::ReadError) => writeln!(Out, "{}: disk error", cmd),
+            Err(SpawnError::TooMany) => sayln!(Out, "{}: too many programs running", cmd),
+            Err(SpawnError::OutOfMemory) => sayln!(Out, "{}: not enough memory", cmd),
+            Err(SpawnError::ReadError) => sayln!(Out, "{}: disk error", cmd),
             Ok(id) if background => {
                 ui::started(id, program.path.as_str());
                 return writeln!(Out, "[{}] {}", id, program.name()).is_ok();
@@ -452,7 +455,7 @@ impl Fg {
                 if let Some(into) = into {
                     let _ = into.write_str(core::str::from_utf8(&self.kept[..len]).unwrap_or(""));
                     if over {
-                        let _ = writeln!(Out, "run: more than {} KiB shown; the rest was left out", PIPE / 1024);
+                        let _ = sayln!(Out, "run: more than {} KiB shown; the rest was left out", PIPE / 1024);
                     }
                 }
                 crate::lx::tty::take_unread(|k| {
@@ -516,15 +519,15 @@ impl Fg {
         }
         let _ = match outcome {
             Outcome::Exited(0) => Ok(()),
-            Outcome::Exited(code) => writeln!(out, "program exited with code {}", code),
+            Outcome::Exited(code) => sayln!(out, "program exited with code {}", code),
             Outcome::Crashed { name, rip, cr2 } if name == "page fault" => {
-                writeln!(out, "program crashed: page fault at {:#x} (address {:#x})", rip, cr2)
+                sayln!(out, "program crashed: page fault at {} (address {})", format_args!("{:#x}", rip), format_args!("{:#x}", cr2))
             }
-            Outcome::Crashed { name, rip, .. } => writeln!(out, "program crashed: {} at {:#x}", name, rip),
-            Outcome::OutOfMemory => writeln!(out, "run: not enough memory"),
+            Outcome::Crashed { name, rip, .. } => sayln!(out, "program crashed: {} at {}", tr(name), format_args!("{:#x}", rip)),
+            Outcome::OutOfMemory => sayln!(out, "{}: not enough memory", "run"),
             // 2: SIGINT, from Ctrl+C.
-            Outcome::Stopped | Outcome::Killed(2) => writeln!(out, "program stopped"),
-            Outcome::Killed(sig) => writeln!(out, "program killed by signal {}", sig),
+            Outcome::Stopped | Outcome::Killed(2) => sayln!(out, "program stopped"),
+            Outcome::Killed(sig) => sayln!(out, "program killed by signal {}", sig),
         };
         outcome == Outcome::Exited(0)
     }
@@ -597,16 +600,16 @@ fn smart_out(out: &mut dyn Write) -> bool {
     let mut good = None;
     for d in crate::block::disks() {
         let _ = write!(out, "{}: {}, {}, {} MiB", d.name(), d.driver(), d.model(), d.sectors() / 2048);
-        let _ = if d.shift() > 0 { writeln!(out, " in blocks of {}", 512 << d.shift()) } else { writeln!(out) };
+        let _ = if d.shift() > 0 { sayln!(out, " in blocks of {}", 512 << d.shift()) } else { writeln!(out) };
         let health = d.health();
         good = Some(good.unwrap_or(true) && health.is_none_or(|h| h.good));
         let _ = match health {
             Some(h) => h.write(out),
-            None => writeln!(out, "  says nothing of its health"),
+            None => sayln!(out, "  says nothing of its health"),
         };
     }
     if good.is_none() {
-        let _ = writeln!(out, "{}smart: no disk", ERR);
+        let _ = bad!(out, "smart: no disk");
     }
     good.unwrap_or(false)
 }
@@ -616,15 +619,11 @@ fn smart_out(out: &mut dyn Write) -> bool {
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {
-        let _ = writeln!(
-            out,
-            "{}network: no card (jinxed knows most of Intel's and Realtek's, virtio-net, vmxnet3, pcnet, tulip, NE2000 on PCI, and phones and adapters on USB)",
-            ERR
-        );
+        let _ = bad!(out, "network: no card (jinxed knows most of Intel's and Realtek's, virtio-net, vmxnet3, pcnet, tulip, NE2000 on PCI, and phones and adapters on USB)");
         return false;
     }
     let _ = match netdev::config() {
-        Some(c) => writeln!(
+        Some(c) => sayln!(
             out,
             "network: {}\naddress: {}\nmask:    {}\ngateway: {}\ndns:     {}",
             netdev::driver(),
@@ -633,8 +632,8 @@ fn net_out(out: &mut dyn Write) -> bool {
             IpText(c.gateway),
             IpText(c.dns)
         ),
-        None if netdev::cards().any(|(n, used)| used && !n.up()) => writeln!(out, "network: {}, no cable", netdev::driver()),
-        None => writeln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
+        None if netdev::cards().any(|(n, used)| used && !n.up()) => sayln!(out, "network: {}, no cable", netdev::driver()),
+        None => sayln!(out, "network: {}, waiting for an address (DHCP)", netdev::driver()),
     };
     for (n, used) in netdev::cards() {
         if !used {

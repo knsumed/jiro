@@ -5,6 +5,7 @@
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
+use lang::{key, say, t, tr};
 use jinxed::notify::draw::{self, Hit};
 use jinxed::notify::{Button, Line, Notes, SHOWN};
 use jinxed::settings::draw::Buf;
@@ -87,10 +88,10 @@ pub fn from_jsh(title: &str, text: &str, urgent: bool) -> bool {
 }
 
 /// One of jinxed's own, on the desktop only; its button opens `path` ("": it
-/// has none).
+/// has none). `title` and `text` in English, if they are arcane's words.
 pub fn own(title: &str, text: &str, path: &str) {
     if active() {
-        notes().own(title, text, if path.is_empty() { "" } else { "open" }, path, rtc::now().time(), sched::now_ms());
+        notes().own(tr(title), tr(text), if path.is_empty() { "" } else { t!("open") }, path, rtc::now().time(), sched::now_ms());
         let _ = writeln!(crate::serial::Serial, "notification: arcane: {}", title);
         changed();
     }
@@ -293,7 +294,7 @@ fn look(now: u64) {
         if had.is_some_and(|had| had & bit == 0) {
             let mut size = Buf::<80>::new();
             let _ = write!(size, "{}, {} MiB", d.model(), d.sectors() / 2048);
-            own(if matches!(d, crate::block::Blk::Usb(_)) { "USB stick plugged in" } else { "card put in" }, size.as_str(), jinxed::fs::MEDIA);
+            own(if matches!(d, crate::block::Blk::Usb(_)) { key!("USB stick plugged in") } else { key!("card put in") }, size.as_str(), jinxed::fs::MEDIA);
         }
     }
     v.sticks = Some(mask);
@@ -304,8 +305,8 @@ fn look(now: u64) {
         // Once, until there is room again.
         if !v.full && free * 20 < u.sectors as u64 {
             let mut left = Buf::<64>::new();
-            let _ = write!(left, "{} MiB of {} left", free / 2048, u.sectors / 2048);
-            own("the disk is nearly full", left.as_str(), jinxed::fs::HOME);
+            let _ = say!(left, "{} MiB of {} left", free / 2048, u.sectors / 2048);
+            own(key!("the disk is nearly full"), left.as_str(), jinxed::fs::HOME);
         }
         v.full = free * if v.full { 10 } else { 20 } < u.sectors as u64;
     }

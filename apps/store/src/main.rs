@@ -17,6 +17,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use flat::catalogue::{self, Offer};
 use flat::repo::{self, Host};
@@ -219,29 +220,29 @@ impl<O: Os> Store<O> {
                 }
             }
             match wants::cannot_run(e.metadata) {
-                Some(why) if mine.is_none() => say(format!("It would not start here: {why}."), look::JINX),
+                Some(why) if mine.is_none() => say(text!("It would not start here: {}.", why), look::JINX),
                 _ => mark = Some(wants::mark(e.metadata)),
             }
         } else if self.offers.is_empty() {
-            say("The list of applications is not here yet.".into(), look::DIM);
+            say(t!("The list of applications is not here yet.").into(), look::DIM);
         } else {
-            say("It is no longer offered.".into(), look::DIM);
+            say(t!("It is no longer offered.").into(), look::DIM);
         }
         if let Some(metadata) = metadata {
             let given = wants::given(metadata);
-            say(if mine.is_some() { "It can:" } else { "Once installed, it can:" }.into(), look::TEXT);
+            say(if mine.is_some() { t!("It can:") } else { t!("Once installed, it can:") }.into(), look::TEXT);
             if given.is_empty() {
-                say("- nothing but show its window and keep its own files".into(), look::DIM);
+                say(t!("- nothing but show its window and keep its own files").into(), look::DIM);
             }
             given.iter().for_each(|g| say(format!("- {g}"), look::DIM));
             let more = mine.zip(entry.as_ref()).map_or(Vec::new(), |(m, e)| wants::more(&m.metadata, e.metadata));
             if !more.is_empty() {
-                say("Its new version also wants to:".into(), look::JINX);
+                say(t!("Its new version also wants to:").into(), look::JINX);
                 more.iter().for_each(|g| say(format!("- {g}"), look::JINX));
             }
             let missing = wants::missing(metadata);
             if !missing.is_empty() {
-                say(format!("It also asks for what arcane does not give: {}.", missing.join(", ")), look::DIM);
+                say(text!("It also asks for what arcane does not give: {}.", missing.join(", ")), look::DIM);
             }
             say(String::new(), look::DIM);
         }
@@ -266,7 +267,7 @@ impl<O: Os> Store<O> {
         self.note.clear();
         match self.os.start(&format!("job {args}"), !refresh) {
             Some(task) => self.job = Some(Job { task, doing: String::new(), part: 0, refresh }),
-            None => self.note = "flat could not start".into(),
+            None => self.note = t!("flat could not start").into(),
         }
     }
 
@@ -293,7 +294,7 @@ impl<O: Os> Store<O> {
         self.note = match said.strip_prefix("failed ") {
             Some(why) => plain(why),
             None if said == "done" => String::new(),
-            None => "flat was stopped, or is at work for another program: try again".into(),
+            None => t!("flat was stopped, or is at work for another program: try again").into(),
         };
         self.job = None;
         if refresh {
@@ -361,7 +362,7 @@ impl<O: Os> Store<O> {
 
     /// Search (or Back), what is installed, Update all.
     fn bar(&self) -> [Rect; 3] {
-        let (all, mine) = (Rect::new(self.w - PAD - 120, PAD, 120, BUTTON_H), Rect::new(self.w - 2 * PAD - 240, PAD, 120, BUTTON_H));
+        let (all, mine) = (Rect::new(self.w - PAD - 136, PAD, 136, BUTTON_H), Rect::new(self.w - 2 * PAD - 272, PAD, 136, BUTTON_H));
         [Rect::new(PAD, PAD, mine.x - 2 * PAD, BUTTON_H), mine, all]
     }
 
@@ -393,7 +394,7 @@ impl<O: Os> Store<O> {
                 // As the menu does, if it is there: the taskbar knows it.
                 let how = if menu::owner(self.os.files(), id).is_some() { "open" } else { "run" };
                 if self.os.start(&format!("{how} {id}"), true).is_none() {
-                    self.note = "it could not start".into();
+                    self.note = t!("it could not start").into();
                 }
             }
             Action::Install | Action::Update => self.start(format!("install {id} {}", mark.unwrap_or_default())),
@@ -499,8 +500,8 @@ impl<O: Os> Store<O> {
             self.icon(c, r.x + PAD, r.y + 6, o);
             let x = r.x + 2 * PAD + ICON;
             let state = match self.mine.get(o.id) {
-                Some(m) if m.newer => "new version",
-                Some(_) => "installed",
+                Some(m) if m.newer => t!("new version"),
+                Some(_) => t!("installed"),
                 None => "",
             };
             let end = r.right() - PAD - ui::width(state);
@@ -511,13 +512,13 @@ impl<O: Os> Store<O> {
         c.clip = old;
         if self.rows.is_empty() {
             let why = if self.only_mine && self.mine.is_empty() {
-                "nothing is installed yet"
+                t!("nothing is installed yet")
             } else if self.offers.is_empty() && self.job.is_some() {
-                "one moment: the list of applications is on its way"
+                t!("one moment: the list of applications is on its way")
             } else if self.offers.is_empty() {
-                "the list of applications is not here yet: it needs the network"
+                t!("the list of applications is not here yet: it needs the network")
             } else {
-                "no application has these words"
+                t!("no application has these words")
             };
             ui::words(c, area.x + PAD, area.y + PAD, &ui::fit(why, area.w - 2 * PAD), look::DIM);
         }
@@ -536,15 +537,15 @@ impl<O: Os> Store<O> {
         let end = actions.last().map_or(area.right(), |a| a.1.x) - PAD;
         ui::strong(c, x, area.y + PAD, &ui::fit(p.offer.name, end - x), look::TEXT);
         ui::text(c, x, area.y + PAD + CELL_H, &ui::fit(p.offer.id, end - x), look::GREY);
-        let size = if p.mark.is_none() || p.size == 0 { String::new() } else { format!("{} MB to download", p.size.div_ceil(1_000_000)) };
+        let size = if p.mark.is_none() || p.size == 0 { String::new() } else { text!("{} MB to download", p.size.div_ceil(1_000_000)) };
         ui::words(c, x, area.y + PAD + 2 * CELL_H, &size, look::DIM);
         for (a, r) in actions {
             let label = match a {
-                Action::Install => "Install",
-                Action::Update => "Update",
-                Action::Open => "Open",
-                Action::Remove if self.sure => "Really?",
-                Action::Remove => "Remove",
+                Action::Install => t!("Install"),
+                Action::Update => t!("Update"),
+                Action::Open => t!("Open"),
+                Action::Remove if self.sure => t!("Really?"),
+                Action::Remove => t!("Remove"),
             };
             let kind = match a {
                 a if !self.can(a) => Button::Off,
@@ -635,26 +636,26 @@ impl<O: Os> jui::App for Store<O> {
         let [find, mine, all] = self.bar();
         match &self.page {
             Some(p) => {
-                button(c, find, "Back", Button::Plain, self.accent);
+                button(c, find, t!("Back"), Button::Plain, self.accent);
                 self.draw_page(c, p);
             }
             None => {
                 self.find.draw(c, find, true, self.accent);
                 if self.find.text.is_empty() {
-                    ui::words(c, find.x + 14, find.y + 7, &ui::fit("search for an application", find.w - 20), look::GREY);
+                    ui::words(c, find.x + 14, find.y + 7, &ui::fit(t!("search for an application"), find.w - 20), look::GREY);
                 }
                 self.draw_rows(c);
             }
         }
-        button(c, mine, if self.only_mine { "All" } else { "Installed" }, Button::Plain, self.accent);
+        button(c, mine, if self.only_mine { t!("All") } else { t!("Installed") }, Button::Plain, self.accent);
         let kind = if self.updates() == 0 || self.busy() { Button::Off } else { Button::Main };
-        button(c, all, "Update all", kind, self.accent);
+        button(c, all, t!("Update all"), kind, self.accent);
         let line = Rect::new(PAD, self.h - PAD - LINE, self.w - 2 * PAD, LINE);
         match &self.job {
             Some(j) => {
                 c.fill(Rect::new(line.x, line.y, line.w, 2), look::DARK_LINE);
                 c.fill(Rect::new(line.x, line.y, line.w * j.part / 100, 2), self.accent);
-                let what = if j.doing.is_empty() { "starting" } else { &j.doing };
+                let what = if j.doing.is_empty() { t!("starting") } else { &j.doing };
                 ui::words(c, line.x, line.y + 5, &ui::fit(&format!("{what}  {}%", j.part), line.w), look::DIM);
             }
             None => {
@@ -663,7 +664,7 @@ impl<O: Os> jui::App for Store<O> {
                 } else if self.rows.is_empty() && self.offers.is_empty() {
                     String::new()
                 } else {
-                    format!("{} applications, {} installed", self.offers.len(), self.mine.len())
+                    text!("{} application{|s}, {} installed", self.offers.len(), self.mine.len())
                 };
                 ui::words(c, line.x, line.y + 5, &ui::fit(&note, line.w), look::DIM);
             }
@@ -745,5 +746,5 @@ impl Os for Jinxed {
 
 #[cfg_attr(test, allow(dead_code))]
 fn main(_: &str) -> i64 {
-    jui::run("applications", 760, 520, |w, h, accent| Store::new(Jinxed(flat::Arcane::new()), (w, h), accent))
+    jui::run(t!("applications"), 760, 520, |w, h, accent| Store::new(Jinxed(flat::Arcane::new()), (w, h), accent))
 }

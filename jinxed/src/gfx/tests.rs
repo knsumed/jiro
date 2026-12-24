@@ -1,5 +1,7 @@
 use super::*;
 
+pub mod texts;
+
 const BG: Color = 0x101010;
 const FG: Color = 0xF0F0F0;
 

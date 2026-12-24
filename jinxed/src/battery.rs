@@ -3,6 +3,8 @@
 
 use core::fmt::{Result, Write};
 
+use lang::{say, sayln, t};
+
 use crate::acpi::devices::{Battery, State};
 use crate::desktop::draw::{accent, Assets, TEXT, TEXT_BRIGHT};
 use crate::gfx::{Canvas, Rect, CELL_H};
@@ -117,24 +119,24 @@ fn percent(p: u8, sign: bool, out: &mut [u8; 4]) -> &str {
 /// "85%, charging, full in 1 h 05 min".
 pub fn describe(b: &Battery, out: &mut impl Write) -> Result {
     match b.percent() {
-        Some(p) => write!(out, "{p}%")?,
-        None => out.write_str("there, but it does not say how full it is")?,
+        Some(p) => say!(out, "{}%", p)?,
+        None => out.write_str(t!("there, but it does not say how full it is"))?,
     }
     let what = match (b.charging, b.discharging, b.percent()) {
-        (true, ..) => ", charging",
-        (_, true, _) => ", in use",
-        (.., Some(100)) => ", full",
-        (.., Some(_)) => ", not charging",
+        (true, ..) => t!(", charging"),
+        (_, true, _) => t!(", in use"),
+        (.., Some(100)) => t!(", full"),
+        (.., Some(_)) => t!(", not charging"),
         _ => "",
     };
     out.write_str(what)?;
     let Some(m) = b.minutes().filter(|&m| m > 0) else { return Ok(()) };
-    out.write_str(if b.charging { ", full in " } else { ", " })?;
+    out.write_str(if b.charging { t!(", full in ") } else { ", " })?;
     match (m / 60, m % 60) {
-        (0, m) => write!(out, "{m} min")?,
-        (h, m) => write!(out, "{h} h {m:02} min")?,
+        (0, m) => say!(out, "{} min", m)?,
+        (h, m) => say!(out, "{} h {} min", h, format_args!("{m:02}"))?,
     }
-    out.write_str(if b.charging { "" } else { " left" })
+    out.write_str(if b.charging { "" } else { t!(" left") })
 }
 
 /// "4000 of 5000 mAh, 5200 when new, 77 cycles", of these what is known.
@@ -142,15 +144,15 @@ pub fn amounts(b: &Battery, out: &mut impl Write) -> Result {
     let unit = if b.amps { "mAh" } else { "mWh" };
     match (b.percent(), b.full, b.design) {
         (Some(_), 0, _) => write!(out, "{} {unit}", b.left)?,
-        (Some(_), full, _) => write!(out, "{} of {full} {unit}", b.left)?,
+        (Some(_), full, _) => say!(out, "{} of {} {}", b.left, full, unit)?,
         (None, _, 0) => return Ok(()),
-        (None, _, design) => return write!(out, "{design} {unit} when new"),
+        (None, _, design) => return say!(out, "{} {} when new", design, unit),
     }
     if b.design != 0 {
-        write!(out, ", {} when new", b.design)?;
+        say!(out, ", {} when new", b.design)?;
     }
     if b.cycles != 0 {
-        write!(out, ", {} cycles", b.cycles)?;
+        say!(out, ", {} cycle{|s}", b.cycles)?;
     }
     Ok(())
 }
@@ -165,8 +167,8 @@ pub fn report(s: &State, out: &mut dyn Write) -> bool {
     let mut out = out;
     let all = s.battery();
     let _ = match &all {
-        Some(b) => out.write_str("battery: ").and_then(|()| describe(b, &mut out)).and_then(|()| out.write_str("\n")),
-        None => out.write_str("battery: none\n"),
+        Some(b) => out.write_str(t!("battery: ")).and_then(|()| describe(b, &mut out)).and_then(|()| out.write_str("\n")),
+        None => out.write_str(t!("battery: none\n")),
     };
     for b in s.batteries.iter().filter(|b| b.here) {
         let _ = out.write_str("         ");
@@ -180,13 +182,13 @@ pub fn report(s: &State, out: &mut dyn Write) -> bool {
         let _ = out.write_str("\n");
     }
     if let Some(on) = s.mains {
-        let _ = writeln!(out, "mains:   {}", if on { "plugged in" } else { "not plugged in" });
+        let _ = sayln!(out, "mains:   {}", if on { t!("plugged in") } else { t!("not plugged in") });
     }
     if let Some(t) = s.temperature {
-        let _ = out.write_str("heat:    ").and_then(|()| degrees(t, &mut out)).and_then(|()| out.write_str("\n"));
+        let _ = out.write_str(t!("heat:    ")).and_then(|()| degrees(t, &mut out)).and_then(|()| out.write_str("\n"));
     }
     if let Some(open) = s.lid_open {
-        let _ = writeln!(out, "lid:     {}", if open { "open" } else { "closed" });
+        let _ = if open { sayln!(out, "lid:     open") } else { sayln!(out, "lid:     closed") };
     }
     all.is_some()
 }

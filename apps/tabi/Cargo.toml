@@ -14,5 +14,9 @@ path = "src/main.rs"
 stack = 1048576
 
 [dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
 jrt = { path = "../../jrt" }
 tabi = { path = "../../tabi" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

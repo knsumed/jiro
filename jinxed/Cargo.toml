@@ -10,9 +10,11 @@ path = "src/lib.rs"
 [dependencies]
 jx = { path = "../jx" }
 jfs = { path = "../jfs" }
+lang = { path = "../lang" }
 
 [dev-dependencies]
 jfs = { path = "../jfs", features = ["std"] }
+lang = { path = "../lang", features = ["std"] }
 
 [[bin]]
 name = "jinxed"

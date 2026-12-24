@@ -20,10 +20,10 @@ use crate::sched;
 #[no_mangle]
 extern "C" fn jinxed_linux_syscall32(r: &mut Regs) {
     let Some((s, lx)) = super::current() else {
-        sched::crashed("i386 system call from an arcane program", r.rip, 0);
+        sched::crashed(lang::key!("i386 system call from an arcane program"), r.rip, 0);
     };
     if !lx.compat {
-        sched::crashed("int 0x80 from a 64-bit program", r.rip, 0);
+        sched::crashed(lang::key!("int 0x80 from a 64-bit program"), r.rip, 0);
     }
     let _jinxed = crate::cputime::enter();
     super::first_call(lx);

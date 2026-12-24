@@ -128,7 +128,7 @@ pub fn int80_stub() -> u64 {
 
 #[no_mangle]
 extern "C" fn jinxed_linux_compat_syscall(r: &mut Regs) -> ! {
-    crate::sched::crashed("syscall from 32-bit code", r.rip, 0)
+    crate::sched::crashed(lang::key!("syscall from 32-bit code"), r.rip, 0)
 }
 
 pub fn set_stack(top: u64) {

@@ -17,6 +17,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::t;
 
 use crate::menu;
 use crate::pgp::Key;
@@ -51,7 +52,7 @@ pub fn offers(catalogue: &str) -> impl Iterator<Item = Offer<'_>> {
 
 /// Brings the catalogue and the summary up to date.
 pub fn refresh(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
-    host.say("looking for what is new");
+    host.say(t!("looking for what is new"));
     let s = repo::summary(host, keys)?;
     let full = || String::from("the disk is full");
     let _ = host.make_folder(FLAT);
@@ -64,7 +65,7 @@ pub fn refresh(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
     if host.read(FILE).is_some_and(|c| c.starts_with(first.as_bytes())) {
         return Ok(());
     }
-    host.say("downloading the list of applications");
+    host.say(t!("downloading the list of applications"));
     let mut b = Bring::new(host, "", 0);
     let root = b.root(&commit)?;
     let list = b.child(&root, 0, "appstream.xml")?.ok_or(DAMAGED)?;
@@ -74,7 +75,7 @@ pub fn refresh(host: &mut dyn Host, keys: &[Key]) -> Done<()> {
     };
     let icons = icons.map_or(Ok(BTreeMap::new()), |i| b.names(&i, 0))?;
     let xml = String::from_utf8(b.loose(&list)?.content).map_err(|_| DAMAGED)?;
-    host.say("reading it");
+    host.say(t!("reading it"));
     let has: BTreeSet<_> = repo::applications(&s).collect();
     let lines = read(&xml, language, &has, &icons);
     drop(xml);

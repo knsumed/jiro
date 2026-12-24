@@ -146,10 +146,11 @@ pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Unde
     let t = w.title_text();
     let clip = c.clip();
     c.set_clip(clip.intersect(t));
-    let font = title_font(w.title.as_str());
-    let len = font.width(w.title.as_str());
+    let title = title(w);
+    let font = title_font(title);
+    let len = font.width(title);
     let x = (f.x + (f.w - len) / 2).max(t.x);
-    c.text(x, t.y + (t.h - CELL_H) / 2 + 1, w.title.as_str(), if focused { WHITE } else { 0xb4bed6 }, &font);
+    c.text(x, t.y + (t.h - CELL_H) / 2 + 1, title, if focused { WHITE } else { 0xb4bed6 }, &font);
     c.set_clip(clip);
     low
 }
@@ -201,7 +202,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
             c.text(l.arcane.x + 38, y, "arcane", WHITE, &Font::of(STRONG.capital()));
         }
         if let Some(w) = d.focused().and_then(|id| d.get(id)) {
-            c.text(l.arcane.right() + 10, y, w.title.as_str(), 0xd5e2f5, &title_font(w.title.as_str()));
+            c.text(l.arcane.right() + 10, y, title(w), 0xd5e2f5, &title_font(title(w)));
         }
         if let Some(v) = l.volume {
             let icon = if s.volume == 0 { &a.volume_off } else { &a.volume };

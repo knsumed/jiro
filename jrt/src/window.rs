@@ -60,6 +60,9 @@ pub fn shift() -> bool {
 }
 
 static SHIFT_DOWN: AtomicBool = AtomicBool::new(false);
+/// The user chose another language: the program gets it as `Event::Size`
+/// with the size it has, and draws again.
+const WORDS: u64 = 32;
 /// jinxed's mark in the event for it.
 const SHIFT: u64 = 1 << 63;
 
@@ -124,6 +127,11 @@ pub fn event() -> Event {
         let e = unsafe { call(EVENT, 0, 0, 0) };
         if e == 0 || e == crate::sys::FAIL {
             return Event::None;
+        }
+        if e >> 32 == WORDS {
+            crate::speak();
+            let (w, h) = size();
+            return Event::Size { w, h };
         }
         // An event of a kind jinxed added later: skip it.
         match decode(e) {

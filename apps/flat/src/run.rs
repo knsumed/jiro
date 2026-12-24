@@ -9,6 +9,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use desk::make_folders;
 use desk::serve::{serve, App};
@@ -147,22 +148,22 @@ pub fn plan(host: &mut dyn Host, id: &str, args: &[&str], full: &dyn Fn(&str) ->
 /// its `.desktop` file says nothing else is shown to it, though it may name
 /// a file: its author wrote that, not the user.
 pub fn plan_open(host: &mut dyn Host, entry: &str, file: Option<&str>, full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
-    let (id, command, args) = menu::how(host, entry, file).ok_or_else(|| format!("{entry} is not in the arcane menu"))?;
+    let (id, command, args) = menu::how(host, entry, file).ok_or_else(|| text!("{} is not in the arcane menu", entry))?;
     let args: Vec<_> = args.iter().map(String::as_str).collect();
     plan_of(host, &id, command.as_deref(), &args, &|a| full(a).filter(|_| file == Some(a)))
 }
 
 /// `command`: another of its programs than the one its metadata names.
 fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], full: &dyn Fn(&str) -> Option<String>) -> Done<String> {
-    let id = called(host, id).ok_or_else(|| format!("{id} is not installed: try 'run flat list'"))?;
-    let damaged = || format!("{id} is damaged: remove it, then install it again");
+    let id = called(host, id).ok_or_else(|| text!("{} is not installed: try 'run flat list'", id))?;
+    let damaged = || text!("{} is damaged: remove it, then install it again", id);
     let (app, its) = version(host, &format!("{FLAT}/app/{id}")).ok_or_else(damaged)?;
     let name = repo::runtime_of(&its).ok_or_else(damaged)?;
     let (runtime, base) = repo::folder(&name).and_then(|f| version(host, &f)).ok_or_else(damaged)?;
     let context = |key| value(&its, "Context", key).unwrap_or("");
     let sockets = context("sockets");
     if let Some(why) = wants::cannot_run(&its) {
-        return Err(format!("{id} does not start: {why}"));
+        return Err(text!("{} does not start: {}", id, why));
     }
 
     // Its folder, and what programs look for in it.
@@ -195,7 +196,7 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
     ];
     for (name, text) in files {
         if !host.write(&format!("{root}/{name}"), text.as_bytes()) {
-            return Err("the disk is full".into());
+            return Err(t!("the disk is full").into());
         }
     }
 
@@ -307,6 +308,10 @@ fn plan_of(host: &mut dyn Host, id: &str, command: Option<&str>, args: &[&str], 
         ("FLATPAK_ID", id.as_str()),
     ];
     let mut all: Vec<(&str, &str)> = env.into();
+    if language != "en" {
+        // The name alone still serves GLib, KDE and others.
+        all.push(("LANGUAGE", language));
+    }
     for (k, v) in pairs(&base, "Environment").chain(pairs(&its, "Environment")) {
         all.retain(|(name, _)| *name != k);
         all.push((k, v));

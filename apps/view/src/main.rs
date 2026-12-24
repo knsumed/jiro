@@ -15,6 +15,7 @@ extern crate alloc;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jui::{button, key, look, ui, Button, Canvas, Event, Next, Rect};
 use jinxed::image;
@@ -179,11 +180,22 @@ impl View {
         let on = if matches!(self.shown, Some(Ok(_))) { Button::Plain } else { Button::Off };
         let mut b = Vec::from([(Rect::new(8, y, 30, 28), Act::Back, "<", many), (Rect::new(42, y, 30, 28), Act::Next, ">", many)]);
         let mut x = self.w - 8;
-        for (a, label, w) in [(Act::Turn, "turn", 56), (Act::Fit, "fit", 48), (Act::More, "+", 30), (Act::Less, "-", 30)] {
+        for (a, label) in [(Act::Turn, t!("turn")), (Act::Fit, t!("fit")), (Act::More, "+"), (Act::Less, "-")] {
+            let w = if label.len() == 1 { 30 } else { ui::width(label) + 24 };
             b.push((Rect::new(x - w, y, w, 28), a, label, on));
             x -= w + 4;
         }
         b
+    }
+
+    /// What stands where no picture is shown.
+    fn words(&self) -> String {
+        match &self.shown {
+            _ if self.names.is_empty() => text!("no picture in {}", self.folder),
+            None => String::from(t!("opening...")),
+            Some(Err(e)) => text!("{}: {}", self.names[self.at], lang::tr(e)),
+            Some(Ok(_)) => String::new(),
+        }
     }
 
     /// The percent that shows all of the picture, never bigger than it is.
@@ -300,7 +312,7 @@ impl jui::App for View {
             return Next::Same;
         }
         let path = format!("{}/{}", self.folder, self.names[self.at]);
-        let read = (self.read)(&path).ok_or("the file could not be read");
+        let read = (self.read)(&path).ok_or(lang::key!("the file could not be read"));
         let a = self.area();
         self.shown = Some(read.and_then(|b| Picture::decode(b, a.w, a.h, (self.now)())));
         Next::Redraw
@@ -315,17 +327,16 @@ impl jui::App for View {
         c.fill(c.bounds(), if glass { ui::CLEAR } else { look::BLACK });
         let a = self.area();
         let name = self.names.get(self.at).map_or("", |n| n.as_str());
-        let (middle, right) = match &self.shown {
-            _ if self.names.is_empty() => (format!("no picture in {}", self.folder), String::new()),
-            None => (String::from("opening..."), String::new()),
-            Some(Err(e)) => (format!("{name}: {e}"), String::new()),
+        let right = match &self.shown {
             Some(Ok(p)) => {
                 let r = self.place(p);
                 p.draw(c, a, r);
                 let (w, h) = p.size();
-                (String::new(), format!("{w} x {h} · {}%", (r.w as i64 * 100 + w as i64 / 2) / w as i64))
+                format!("{w} x {h} · {}%", (r.w as i64 * 100 + w as i64 / 2) / w as i64)
             }
+            _ => String::new(),
         };
+        let middle = self.words();
         ui::words(c, (a.w - ui::width(&middle)).max(0) / 2, a.h / 2 - 8, &middle, look::DIM);
         let bar = Rect::new(0, a.h, self.w, 40);
         if glass {
@@ -335,11 +346,12 @@ impl jui::App for View {
             c.fill(bar, look::PANEL);
             c.line_h(0, a.h, self.w, look::DARK_LINE);
         }
-        let edge = self.w - 200 - ui::width(&right);
+        let buttons = self.buttons();
+        let edge = buttons.last().map_or(self.w, |b| b.0.x) - 16 - ui::width(&right);
         ui::text(c, edge, a.h + 13, &right, if glass { ui::mac::DIM } else { look::GREY });
-        let count = if self.names.len() > 1 { format!("  {} of {}", self.at + 1, self.names.len()) } else { String::new() };
+        let count = if self.names.len() > 1 { format!("  {}", text!("{} of {}", self.at + 1, self.names.len())) } else { String::new() };
         ui::text(c, 86, a.h + 13, &ui::fit(&format!("{name}{count}"), edge - 100), look::TEXT);
-        for (r, _, label, kind) in self.buttons() {
+        for (r, _, label, kind) in buttons {
             button(c, r, label, kind, self.accent);
         }
     }
@@ -449,6 +461,23 @@ mod tests {
         let (w, h) = (v.w, v.h);
         v.draw(&mut Canvas::new(&mut px, w, h));
         px
+    }
+
+    #[test]
+    fn the_words_fit_in_every_language() {
+        for l in 0..4 {
+            lang::set(l);
+            for (r, _, label, _) in view("/p/big.bmp").buttons() {
+                assert!(ui::width(label) + 8 <= r.w, "{label:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_picture_is_in_the_language_in_use() {
+        lang::set(1);
+        assert_eq!(view("/p/a.PNG").words(), "a.PNG : ce n’est pas une image qu’arcane connaît");
+        assert_eq!(view("/p/gone").words(), "gone : impossible de lire le fichier");
     }
 
     #[test]

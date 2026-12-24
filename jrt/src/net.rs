@@ -5,6 +5,8 @@
 //! Errors are jinxed's negative codes (`jinxed/src/net.rs`); `error_text`
 //! names them.
 
+use lang::t;
+
 use crate::sys::{call, Value, CLOSE, CONNECT, CONNECT_TLS, NET_STATUS, PING, RECEIVE, SEND};
 
 pub const NO_NETWORK: i64 = -1;
@@ -22,18 +24,18 @@ pub const SECURE_FAILED: i64 = -11;
 /// An error code in plain words.
 pub fn error_text(code: i64) -> &'static str {
     match code {
-        NO_NETWORK => "no network",
-        NOT_FOUND => "name not found",
-        REFUSED => "connection refused",
-        TIMED_OUT => "timed out",
-        CLOSED => "connection closed",
-        BAD_ARGUMENT => "bad argument",
-        BUSY => "too many connections",
-        UNTRUSTED => "certificate not trusted",
-        EXPIRED => "certificate expired",
-        WRONG_HOST => "certificate is for another name",
-        SECURE_FAILED => "secure connection failed",
-        _ => "network error",
+        NO_NETWORK => t!("no network"),
+        NOT_FOUND => t!("name not found"),
+        REFUSED => t!("connection refused"),
+        TIMED_OUT => t!("timed out"),
+        CLOSED => t!("connection closed"),
+        BAD_ARGUMENT => t!("bad argument"),
+        BUSY => t!("too many connections"),
+        UNTRUSTED => t!("certificate not trusted"),
+        EXPIRED => t!("certificate expired"),
+        WRONG_HOST => t!("certificate is for another name"),
+        SECURE_FAILED => t!("secure connection failed"),
+        _ => t!("network error"),
     }
 }
 

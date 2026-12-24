@@ -17,6 +17,8 @@ struct Clock {
     /// All tasks' together, ended ones too, and nobody's.
     total: [u64; 2],
     idle: u64,
+    /// Nobody runs now: the time is nobody's, also for who asks meanwhile.
+    asleep: bool,
     /// The counter when jinxed's clock started, and when time was last given
     /// to someone.
     start: u64,
@@ -28,7 +30,7 @@ struct Clock {
 }
 
 static mut CLOCK: Clock =
-    Clock { spent: [[0; 2]; MAX_TASKS], total: [0; 2], idle: 0, start: 0, last: 0, rate: 0, switches: 0, load: Load([0; 3]) };
+    Clock { spent: [[0; 2]; MAX_TASKS], total: [0; 2], idle: 0, asleep: false, start: 0, last: 0, rate: 0, switches: 0, load: Load([0; 3]) };
 
 fn clock() -> &'static mut Clock {
     // SAFETY: jinxed runs one thing at a time, with interrupts off.
@@ -48,6 +50,10 @@ impl Clock {
     /// The time since the last call was `slot`'s: spent in jinxed, or not.
     fn charge(&mut self, slot: usize, jinxed: bool) {
         let ns = self.lap();
+        if self.asleep {
+            self.idle += ns;
+            return;
+        }
         self.spent[slot][jinxed as usize] += ns;
         self.total[jinxed as usize] += ns;
     }
@@ -92,8 +98,10 @@ pub fn switched(from: usize) {
 /// Nothing to run: `sleep` waits for an interrupt, on nobody's time.
 pub fn idle(sleep: impl FnOnce()) {
     clock().charge(sched::current_slot(), true);
+    clock().asleep = true;
     sleep();
-    clock().idle += clock().lap();
+    clock().charge(sched::current_slot(), true);
+    clock().asleep = false;
 }
 
 /// A new task in `slot`.

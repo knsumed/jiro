@@ -9,10 +9,12 @@ use crate::region::{self, Region, LANGUAGES, ZONES};
 use crate::desktop::draw::{
     self, accent, Assets, BLACK, DARK_LINE, DIM, GREY, HOVER, LINE, PANEL, TEXT, TEXT_BRIGHT, TITLE_BG, WHITE,
 };
-use crate::gfx::{Canvas, Rect, CELL_H, CELL_W};
+use crate::gfx::{self, Canvas, Rect, CELL_H, CELL_W};
 use crate::install::Phase;
 use crate::keyboard::Key;
 use crate::mbr;
+use crate::settings::draw::Buf;
+use lang::{key, say, t, tr};
 
 #[cfg(test)]
 mod tests;
@@ -32,12 +34,12 @@ const DOT_STEP: i32 = 8;
 /// The arrows at both ends of a region row.
 const ARROW_W: i32 = 30;
 
-pub const NO_DISK: &str = "no disk arcane can install on (SATA and NVMe come later)";
-pub const TOO_SMALL: &str = "the disk is too small (64 MiB or more)";
-pub const BAD_NAME: &str = "name: a-z 0-9 _ -, 16 at most, starting with a letter";
-pub const BAD_PASSWORD: &str = "password: 1 to 64 characters";
-pub const DIFFERENT: &str = "passwords differ";
-pub const NOT_ASCII: &str = "letters a-z, digits and symbols only: that key was not typed";
+pub const NO_DISK: &str = key!("no disk arcane can install on (SATA and NVMe come later)");
+pub const TOO_SMALL: &str = key!("the disk is too small (64 MiB or more)");
+pub const BAD_NAME: &str = key!("name: a-z 0-9 _ -, 16 at most, starting with a letter");
+pub const BAD_PASSWORD: &str = key!("password: 1 to 64 characters");
+pub const DIFFERENT: &str = key!("passwords differ");
+pub const NOT_ASCII: &str = key!("letters a-z, digits and symbols only: that key was not typed");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -579,7 +581,10 @@ fn foot_y() -> i32 {
 
 pub fn next_button() -> Rect {
     let p = pane();
-    Rect::new(p.right() - 80, foot_y() + 14, 80, 28)
+    // "next", "update" or "restart", and the arrow.
+    let words = [t!("next"), t!("update"), t!("restart")].map(gfx::width);
+    let w = words.into_iter().max().unwrap_or(0) + 24;
+    Rect::new(p.right() - w, foot_y() + 14, w, 28)
 }
 
 pub fn back_button() -> Rect {
@@ -623,7 +628,7 @@ pub fn field(n: i32) -> Rect {
 
 fn size_text(sectors: u32, out: &mut [u8; 16]) -> usize {
     let mib = sectors as u64 / 2048;
-    let (n, unit) = if mib >= 10 * 1024 { (mib / 1024, b" GiB") } else { (mib, b" MiB") };
+    let (n, unit) = if mib >= 10 * 1024 { (mib / 1024, t!("GiB")) } else { (mib, t!("MiB")) };
     let mut digits = [0u8; 10];
     let mut k = 0;
     let mut v = n;
@@ -638,7 +643,8 @@ fn size_text(sectors: u32, out: &mut [u8; 16]) -> usize {
     for i in 0..k {
         out[i] = digits[k - 1 - i];
     }
-    out[k..k + 4].copy_from_slice(unit);
+    out[k] = b' ';
+    out[k + 1..k + 4].copy_from_slice(unit.as_bytes());
     k + 4
 }
 
@@ -662,6 +668,8 @@ fn number(n: u64, out: &mut [u8]) -> usize {
 }
 
 fn button(c: &mut Canvas, a: &Assets, r: Rect, label: &str, go: bool, on: bool) {
+    #[cfg(test)]
+    assert!(gfx::width(label) + if go { 22 } else { 4 } <= r.w, "{label:?} does not fit");
     c.fill(r, BLACK);
     let (border, color) = match (go, on) {
         (_, false) => (DARK_LINE, 0x4a4a4a),
@@ -669,7 +677,7 @@ fn button(c: &mut Canvas, a: &Assets, r: Rect, label: &str, go: bool, on: bool) 
         (false, true) => (LINE, TEXT_BRIGHT),
     };
     c.frame(r, border);
-    let x = r.x + (r.w - label.len() as i32 * CELL_W - if go { 14 } else { 0 }) / 2;
+    let x = r.x + (r.w - gfx::width(label) - if go { 14 } else { 0 }) / 2;
     let end = c.text(x, r.y + (r.h - CELL_H) / 2, label, color, &a.font);
     if go && on {
         // The arrow.
@@ -680,7 +688,7 @@ fn button(c: &mut Canvas, a: &Assets, r: Rect, label: &str, go: bool, on: bool) 
     }
 }
 
-const STEPS: [&str; 5] = ["region", "disk", "account", "install", "done"];
+const STEPS: [&str; 5] = [key!("region"), key!("disk"), key!("account"), key!("install"), key!("done")];
 
 fn str_of(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("")
@@ -700,7 +708,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     c.fill(t, TITLE_BG);
     c.fill(Rect::new(w.x, w.y + TITLE_H, w.w, 1), LINE);
     c.fill(Rect::new(w.x + 8, w.y + 10, 6, 6), accent());
-    c.text(w.x + 22, w.y + (TITLE_H - CELL_H) / 2 + 1, "install arcane", TEXT, &a.font);
+    c.text(w.x + 22, w.y + (TITLE_H - CELL_H) / 2 + 1, t!("install arcane"), TEXT, &a.font);
     let x = close_button();
     c.fill(x, BLACK);
     c.frame(x, if i.can_close() { LINE } else { DARK_LINE });
@@ -713,7 +721,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     let s = Rect::new(w.x + 1, top, STEPS_W - 1, MAIN_H - 1);
     c.fill(s, PANEL);
     c.fill(Rect::new(w.x + STEPS_W, top, 1, MAIN_H - 1), DARK_LINE);
-    c.text(w.x + 16, top + 16, ">install", DIM, &a.font);
+    c.text(w.x + 16, top + 16, t!(">install"), DIM, &a.font);
     for (n, name) in STEPS.iter().enumerate() {
         let r = Rect::new(w.x + 1, top + 42 + n as i32 * 32, STEPS_W - 1, 32);
         let me = match n {
@@ -730,33 +738,33 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
             c.fill(Rect::new(r.right() - 16 - 6, r.y + 13, 6, 6), accent());
             (BLACK, BLACK)
         } else if me < i.step {
-            c.text(r.right() - 16 - 2 * CELL_W, ty, "ok", DIM, &a.font);
+            c.text(r.right() - 8 - 2 * CELL_W, ty, t!("ok"), DIM, &a.font);
             (DIM, TEXT_BRIGHT)
         } else {
             (GREY, GREY)
         };
         c.text(r.x + 15, ty, str_of(&digit), num, &a.font);
-        c.text(r.x + 37, ty, name, label, &a.font);
+        c.text(r.x + 37, ty, tr(name), label, &a.font);
     }
 
     // The pane.
     let p = pane();
     let (title, sub) = match i.step {
-        Step::Region => (">region", "language, keyboard and time"),
-        Step::Disk => (">disk", "where arcane goes"),
-        Step::Account => (">account", "who uses this computer"),
-        Step::Install => (">install", "do not turn the computer off"),
-        Step::Done if i.updates() => (">done", "arcane is updated, your files are as they were"),
-        Step::Done => (">done", "arcane is installed"),
+        Step::Region => (t!(">region"), t!("language, keyboard and time")),
+        Step::Disk => (t!(">disk"), t!("where arcane goes")),
+        Step::Account => (t!(">account"), t!("who uses this computer")),
+        Step::Install => (t!(">install"), t!("do not turn the computer off")),
+        Step::Done if i.updates() => (t!(">done"), t!("arcane is updated, your files are as they were")),
+        Step::Done => (t!(">done"), t!("arcane is installed")),
     };
     c.text_2x(p.x, p.y, title, WHITE, &a.font);
     let sub_y = p.y + 2 * CELL_H + 2;
     match i.failed {
         Some(why) => {
             c.fill(Rect::new(p.x, sub_y + 5, 6, 6), accent());
-            let what = if i.updates() { "update failed: " } else { "install failed: " };
+            let what = if i.updates() { t!("update failed: ") } else { t!("install failed: ") };
             let x = c.text(p.x + 14, sub_y, what, accent(), &a.font);
-            c.text(x, sub_y, why, accent(), &a.font);
+            c.text(x, sub_y, tr(why), accent(), &a.font);
         }
         None => {
             c.text(p.x, sub_y, sub, DIM, &a.font);
@@ -771,7 +779,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
         Step::Done => {
             let note = Rect::new(p.x, body + 10, p.w, 40);
             c.frame(note, DARK_LINE);
-            c.text(note.x + 12, note.y + 12, "remove the USB stick, then restart", TEXT_BRIGHT, &a.font);
+            c.text(note.x + 12, note.y + 12, t!("remove the USB stick, then restart"), TEXT_BRIGHT, &a.font);
         }
     }
 
@@ -779,36 +787,35 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     let fy = foot_y();
     c.fill(Rect::new(p.x, fy, p.w, 1), DARK_LINE);
     if i.step != Step::Done {
-        button(c, a, back_button(), "back", false, i.can_go_back());
+        button(c, a, back_button(), t!("back"), false, i.can_go_back());
     }
     let label = match i.step {
-        Step::Done => "restart",
-        Step::Disk if i.updates() => "update",
-        _ => "next",
+        Step::Done => t!("restart"),
+        Step::Disk if i.updates() => t!("update"),
+        _ => t!("next"),
     };
     button(c, a, next_button(), label, true, i.can_go_on());
     let sy = w.y + TITLE_H + MAIN_H;
     c.fill(Rect::new(w.x + 1, sy, w.w - 2, 1), DARK_LINE);
     let ty = sy + 1 + (WIN_H - TITLE_H - MAIN_H - 2 - CELL_H) / 2;
-    c.text(w.x + 8, ty, "jinxed · installer", DIM, &a.font);
-    let step = [b'1' + i.step as u8];
-    let x = c.text(w.right() - 8 - 8 * CELL_W, ty, "step ", DIM, &a.font);
-    let x = c.text(x, ty, str_of(&step), DIM, &a.font);
-    c.text(x, ty, "/5", DIM, &a.font);
+    c.text(w.x + 8, ty, t!("jinxed · installer"), DIM, &a.font);
+    let mut step = Buf::<24>::new();
+    let _ = say!(step, "step {}/5", i.step as u8 + 1);
+    c.text(w.right() - 8 - gfx::width(step.as_str()), ty, step.as_str(), DIM, &a.font);
 }
 
 fn error_line(c: &mut Canvas, a: &Assets, x: i32, y: i32, e: &str) {
     c.text(x, y, "!", accent(), &a.font);
-    c.text(x + 2 * CELL_W, y, e, accent(), &a.font);
+    c.text(x + 2 * CELL_W, y, tr(e), accent(), &a.font);
 }
 
 fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
     let shown = i.shown();
     let list = disk_list(shown.len());
     c.frame(list, LINE);
-    c.text(list.x + 12, list.y + 5, "disk", DIM, &a.font);
-    c.text(list.x + 12 + 84, list.y + 5, "size", DIM, &a.font);
-    c.text(list.x + 12 + 180, list.y + 5, "model", DIM, &a.font);
+    c.text(list.x + 12, list.y + 5, t!("disk"), DIM, &a.font);
+    c.text(list.x + 12 + 84, list.y + 5, t!("size"), DIM, &a.font);
+    c.text(list.x + 12 + 180, list.y + 5, t!("model"), DIM, &a.font);
     c.fill(Rect::new(list.x + 1, list.y + 26, list.w - 2, 1), DARK_LINE);
     if i.n_targets > DISK_ROWS {
         // "5-8 of 9 >"
@@ -825,7 +832,7 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
     }
     if i.n_targets == 0 {
         let row = disk_row(0);
-        c.text(row.x + 11, row.y + (DISK_ROW_H - CELL_H) / 2, "none", GREY, &a.font);
+        c.text(row.x + 11, row.y + (DISK_ROW_H - CELL_H) / 2, t!("none"), GREY, &a.font);
     }
     for k in shown.clone() {
         let Some(t) = &i.targets[k] else { continue };
@@ -855,23 +862,23 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
         if i.keep {
             c.fill(Rect::new(b.x + 3, b.y + 3, 7, 7), accent());
         }
-        let x = c.text(b.right() + 10, wy, "arcane is on this disk: update it, keep my files", TEXT_BRIGHT, &a.font);
-        c.text(x, wy, " (space)", DIM, &a.font);
+        let x = c.text(b.right() + 10, wy, t!("arcane is on this disk: update it, keep my files"), TEXT_BRIGHT, &a.font);
+        c.text(x, wy, t!(" (space)"), DIM, &a.font);
         wy = r.bottom() + 4;
     }
     match i.error {
         _ if i.updates() => {}
         Some(e) => error_line(c, a, p.x, wy, e),
-        None => error_line(c, a, p.x, wy, "everything on this disk will be erased"),
+        None => error_line(c, a, p.x, wy, key!("everything on this disk will be erased")),
     }
 }
 
 fn draw_region(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
     let r = &i.region;
     let rows: [(&str, Pick, &str); 3] = [
-        ("language", Pick::Language, r.language_name()),
-        ("keyboard", Pick::Keyboard, LAYOUTS.iter().find(|l| l.0 == r.keyboard).map_or("", |l| l.2)),
-        ("time zone", Pick::Zone, r.zone_name()),
+        (t!("language"), Pick::Language, r.language_name()),
+        (t!("keyboard"), Pick::Keyboard, LAYOUTS.iter().find(|l| l.0 == r.keyboard).map_or("", |l| tr(l.2))),
+        (t!("time zone"), Pick::Zone, r.zone_name()),
     ];
     for (n, (label, pick, value)) in rows.iter().enumerate() {
         let f = field(n as i32);
@@ -899,7 +906,7 @@ fn draw_region(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
     }
     // A box to try the keys in.
     let f = field(3);
-    c.text(p.x, f.y + (FIELD_H - CELL_H) / 2, "try the keys", DIM, &a.font);
+    c.text(p.x, f.y + (FIELD_H - CELL_H) / 2, t!("try the keys"), DIM, &a.font);
     c.fill(f, BLACK);
     let on = i.pick == Pick::Try;
     c.frame(f, if on { TEXT } else { LINE });
@@ -909,21 +916,21 @@ fn draw_region(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
         c.fill(Rect::new(x + 1, mid - 8, 9, 16), WHITE);
     }
     let y = f.bottom() + 18;
-    let (_, name, spoken) = LANGUAGES[r.language.min(LANGUAGES.len() - 1)];
+    let (_, name, _, spoken) = LANGUAGES[r.language.min(LANGUAGES.len() - 1)];
     if spoken {
-        c.text(p.x, y, "arrows or clicks change a row; tab goes to the next", DIM, &a.font);
+        c.text(p.x, y, t!("arrows or clicks change a row; tab goes to the next"), DIM, &a.font);
     } else {
-        let x = c.text(p.x, y, "arcane speaks English for now: ", DIM, &a.font);
+        let x = c.text(p.x, y, t!("arcane speaks English for now: "), DIM, &a.font);
         let x = c.text(x, y, name, TEXT_BRIGHT, &a.font);
-        c.text(x, y, " comes later", DIM, &a.font);
+        c.text(x, y, t!(" comes later"), DIM, &a.font);
     }
 }
 
 fn draw_account(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
     let rows: [(&str, Field, &[u8]); 3] = [
-        ("name", Field::Name, i.name.get()),
-        ("password", Field::Password, i.password.get()),
-        ("password again", Field::Again, i.again.get()),
+        (t!("name"), Field::Name, i.name.get()),
+        (t!("password"), Field::Password, i.password.get()),
+        (t!("password again"), Field::Again, i.again.get()),
     ];
     for (n, (label, f, text)) in rows.iter().enumerate() {
         let r = field(n as i32);
@@ -952,7 +959,7 @@ fn draw_account(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
         None => {
             let note = Rect::new(p.x, y, p.w, 40);
             c.frame(note, DARK_LINE);
-            let x = c.text(note.x + 12, note.y + 12, "arcane has one account. your files live in ", DIM, &a.font);
+            let x = c.text(note.x + 12, note.y + 12, t!("arcane has one account. your files live in "), DIM, &a.font);
             let x = c.text(x, note.y + 12, "/arcane/home", TEXT_BRIGHT, &a.font);
             c.text(x, note.y + 12, ".", DIM, &a.font);
         }
@@ -967,34 +974,26 @@ fn draw_install(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
     let pct = i.percent();
     c.fill(Rect::new(bar.x + 2, bar.y + 2, inner * pct as i32 / 100, bar.h - 4), accent());
     let ty = bar.bottom() + 8;
-    let mut buf = [0u8; 24];
-    let n = number(pct, &mut buf);
-    buf[n] = b'%';
-    c.text(p.x, ty, str_of(&buf[..n + 1]), DIM, &a.font);
+    let mut buf = Buf::<8>::new();
+    let _ = say!(buf, "{}%", pct);
+    c.text(p.x, ty, buf.as_str(), DIM, &a.font);
     if let Some(m) = i.left {
-        let mut t = [0u8; 32];
-        let mut k = 0;
-        for part in [&b"about "[..]] {
-            t[k..k + part.len()].copy_from_slice(part);
-            k += part.len();
-        }
-        k += number(m, &mut t[k..k + 8]);
-        t[k..k + 9].copy_from_slice(b" min left");
-        k += 9;
-        c.text(p.right() - k as i32 * CELL_W, ty, str_of(&t[..k]), DIM, &a.font);
+        let mut t = Buf::<40>::new();
+        let _ = say!(t, "about {} min left", m);
+        c.text(p.right() - gfx::width(t.as_str()), ty, t.as_str(), DIM, &a.font);
     }
 
     // One line per phase, up to the current one.
     let log = Rect::new(p.x, ty + CELL_H + 14, p.w, 4 * 19 + 16);
     c.frame(log, DARK_LINE);
     let lines: &[(Phase, &str)] = if i.updates() {
-        &[(Phase::Copy, "arcane's files"), (Phase::Boot, "efi partition")]
+        &[(Phase::Copy, t!("arcane's files")), (Phase::Boot, t!("efi partition"))]
     } else {
         &[
-            (Phase::Esp, "efi partition"),
-            (Phase::Jfs, "jfs and the account"),
-            (Phase::Copy, "copying files"),
-            (Phase::Table, "partition table"),
+            (Phase::Esp, t!("efi partition")),
+            (Phase::Jfs, t!("jfs and the account")),
+            (Phase::Copy, t!("copying files")),
+            (Phase::Table, t!("partition table")),
         ]
     };
     let mut ly = log.y + 8;
@@ -1007,9 +1006,9 @@ fn draw_install(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
         c.text(log.x + 12, ly, label, color, &a.font);
         let rx = log.x + 12 + 28 * CELL_W;
         if !now {
-            c.text(rx, ly, "ok", DIM, &a.font);
+            c.text(rx, ly, t!("ok"), DIM, &a.font);
         } else if i.failed.is_some() {
-            c.text(rx, ly, "failed", accent(), &a.font);
+            c.text(rx, ly, t!("failed"), accent(), &a.font);
         } else if phase == Phase::Copy {
             let mut t = [0u8; 24];
             let mut k = number(i.files.0 as u64, &mut t);

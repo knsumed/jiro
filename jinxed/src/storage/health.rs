@@ -1,6 +1,7 @@
 //! What a disk says of its own health: SMART on SATA and IDE disks, the
 //! health log on NVMe ones.
 
+use lang::{say, sayln, t};
 use core::fmt::{self, Write};
 
 /// What jinxed tells of it; None: the disk does not say.
@@ -74,36 +75,36 @@ pub fn nvme(b: &[u8; 512]) -> Health {
 impl Health {
     /// One line: "good · 35 °C · 1200 hours".
     pub fn line(&self, out: &mut impl Write) -> fmt::Result {
-        out.write_str(if self.good { "good" } else { "failing: copy your files now" })?;
+        out.write_str(if self.good { t!("good") } else { t!("failing: copy your files now") })?;
         if let Some(c) = self.celsius {
-            write!(out, " · {} °C", c)?;
+            say!(out, " · {} °C", c)?;
         }
         if let Some(h) = self.hours {
-            write!(out, " · {} hours", h)?;
+            say!(out, " · {} hours", h)?;
         }
         if let Some(l) = self.left {
-            write!(out, " · {}% life left", l)?;
+            say!(out, " · {}% life left", l)?;
         }
         Ok(())
     }
 
     /// What `smart` shows under the disk's name, a fact a line.
     pub fn write(&self, out: &mut dyn Write) -> fmt::Result {
-        writeln!(out, "  health:       {}", if self.good { "good" } else { "failing: copy your files now" })?;
+        sayln!(out, "  health:       {}", if self.good { t!("good") } else { t!("failing: copy your files now") })?;
         if let Some(c) = self.celsius {
-            writeln!(out, "  temperature:  {} °C", c)?;
+            sayln!(out, "  temperature:  {} °C", c)?;
         }
         if let Some(h) = self.hours {
-            writeln!(out, "  on for:       {} hours", h)?;
+            sayln!(out, "  on for:       {} hours", h)?;
         }
         if let Some(l) = self.left {
-            writeln!(out, "  life left:    {}%", l)?;
+            sayln!(out, "  life left:    {}%", l)?;
         }
         if let Some(b) = self.bad {
-            writeln!(out, "  bad sectors:  {}", b)?;
+            sayln!(out, "  bad sectors:  {}", b)?;
         }
         if let Some(m) = self.mib {
-            writeln!(out, "  written:      {} MiB", m)?;
+            sayln!(out, "  written:      {} MiB", m)?;
         }
         Ok(())
     }

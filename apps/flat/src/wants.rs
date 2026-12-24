@@ -4,6 +4,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{key, t, text, tr};
 
 use jinxed::sha256::digest;
 
@@ -11,13 +12,13 @@ use crate::run::{asked, has, value, HOME, STICKS};
 
 /// What Flatpak calls things that are not on arcane, and what they are.
 const NOT_HERE: [(&str, &str, &str); 7] = [
-    ("sockets", "pulseaudio", "PulseAudio (it may be silent)"),
-    ("sockets", "cups", "printers"),
-    ("sockets", "system-bus", "the system's services"),
-    ("sockets", "session-bus", "the other programs' messages"),
-    ("sockets", "ssh-auth", "your SSH keys"),
-    ("devices", "all", "the machine's devices"),
-    ("devices", "dri", "the graphics card"),
+    ("sockets", "pulseaudio", key!("PulseAudio (it may be silent)")),
+    ("sockets", "cups", key!("printers")),
+    ("sockets", "system-bus", key!("the system's services")),
+    ("sockets", "session-bus", key!("the other programs' messages")),
+    ("sockets", "ssh-auth", key!("your SSH keys")),
+    ("devices", "all", key!("the machine's devices")),
+    ("devices", "dri", key!("the graphics card")),
 ];
 
 fn context<'a>(metadata: &'a str, key: &str) -> &'a str {
@@ -41,14 +42,12 @@ fn pads(metadata: &str) -> bool {
     has(context(metadata, "devices"), "all") || has(context(metadata, "devices"), "input")
 }
 
-const NETWORK: &str = "use the network and the internet";
-
 fn line(folder: &str, write: bool) -> String {
-    let how = if write { "read, change and delete" } else { "read" };
+    let how = if write { t!("read, change and delete") } else { t!("read") };
     match folder {
-        HOME => format!("{how} all your files"),
-        STICKS => format!("{how} the files on USB sticks"),
-        f => format!("{how} your files in {}", f.strip_prefix(HOME).unwrap_or(f).trim_start_matches('/')),
+        HOME => text!("{} all your files", how),
+        STICKS => text!("{} the files on USB sticks", how),
+        f => text!("{} your files in {}", how, f.strip_prefix(HOME).unwrap_or(f).trim_start_matches('/')),
     }
 }
 
@@ -61,7 +60,7 @@ pub fn given(metadata: &str) -> Vec<String> {
 pub fn more(old: &str, new: &str) -> Vec<String> {
     let had = files(old);
     let mut out = Vec::new();
-    for (has, what) in [(network as fn(&str) -> bool, NETWORK), (sound, "play sounds and listen to the microphone"), (pads, "use the game controllers")] {
+    for (has, what) in [(network as fn(&str) -> bool, t!("use the network and the internet")), (sound, t!("play sounds and listen to the microphone")), (pads, t!("use the game controllers"))] {
         if has(new) && !has(old) {
             out.push(what.into());
         }
@@ -78,13 +77,13 @@ pub fn more(old: &str, new: &str) -> Vec<String> {
 
 /// What it asks for that it will not have.
 pub fn missing(metadata: &str) -> Vec<&'static str> {
-    NOT_HERE.iter().filter(|(key, what, _)| has(context(metadata, key), what)).map(|n| n.2).collect()
+    NOT_HERE.iter().filter(|(key, what, _)| has(context(metadata, key), what)).map(|n| tr(n.2)).collect()
 }
 
 /// Why it cannot run on arcane, if so.
 pub fn cannot_run(metadata: &str) -> Option<&'static str> {
     let sockets = context(metadata, "sockets");
-    (!has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11"))).then_some("it needs X11, which arcane does not have")
+    (!has(sockets, "wayland") && (has(sockets, "x11") || has(sockets, "fallback-x11"))).then_some(t!("it needs X11, which arcane does not have"))
 }
 
 /// Says in a few letters what the metadata is: the store shows one, `install`

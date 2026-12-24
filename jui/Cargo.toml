@@ -7,4 +7,8 @@ license = "MIT"
 
 [dependencies]
 jrt = { path = "../jrt" }
+lang = { path = "../lang", features = ["alloc"] }
 tabi = { path = "../tabi" }
+
+[dev-dependencies]
+lang = { path = "../lang", features = ["alloc", "std"] }

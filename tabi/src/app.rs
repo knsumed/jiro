@@ -18,6 +18,7 @@ use alloc::borrow::ToOwned;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use lang::{pick, t, text, told, web};
 
 use crate::blocker::{Blocker, Category, Kind, ListKind, PageStats, Request, Verdict};
 use crate::css;
@@ -125,7 +126,7 @@ impl Tab {
     }
 
     pub fn title(&self) -> &str {
-        self.doc.as_ref().map_or("new tab", |d| d.title.as_str())
+        self.doc.as_ref().map_or(t!("new tab"), |d| d.title.as_str())
     }
 }
 
@@ -217,7 +218,7 @@ impl Browser {
 
     /// Reads the blocker lists and tabi's own files.
     pub fn load_state(&mut self, host: &mut dyn Host) {
-        host.status("loading the blocker rules…");
+        host.status(t!("loading the blocker rules…"));
         for (path, kind) in [
             ("/arcane/system/blocker/easylist.txt", ListKind::Ads),
             ("/arcane/system/blocker/easyprivacy.txt", ListKind::Privacy),
@@ -359,7 +360,7 @@ impl Browser {
             return self.file_doc(host, address, width);
         }
         let Some(mut u) = Url::parse(address) else {
-            return self.own_doc(address, &pages::error(self.accent, "bad address", "tabi cannot read this address.", address), width);
+            return self.own_doc(address, &pages::error(self.accent, t!("bad address"), t!("tabi cannot read this address."), address), width);
         };
         if u.scheme == "file" {
             return self.file_doc(host, &url::percent_decode(&u.path), width);
@@ -368,12 +369,12 @@ impl Browser {
             u = u.upgraded();
         }
         if !u.is_secure() {
-            return self.own_doc(address, &pages::error(self.accent, "not opened", "tabi only opens secure (https) sites and arcane files.", address), width);
+            return self.own_doc(address, &pages::error(self.accent, t!("not opened"), t!("tabi only opens secure (https) sites and arcane files."), address), width);
         }
         let mut stats = PageStats::default();
         if let Verdict::Block { rule } = self.blocker.check(&Request { url: &u.without_fragment().to_string(), page_host: "", kind: Kind::Document }) {
             host.log(&format!("tabi: blocked page {} ({})", u, rule));
-            return self.own_doc(&u.to_string(), &pages::error(self.accent, "blocked", &format!("The blocker stopped this page (rule {}).", rule), &u.to_string()), width);
+            return self.own_doc(&u.to_string(), &pages::error(self.accent, pick(&web::BLOCKED), &text!("The blocker stopped this page (rule {}).", rule), &u.to_string()), width);
         }
         let (u, resp) = match self.get(host, u, method, body, Kind::Document, "") {
             Ok(x) => x,
@@ -458,7 +459,7 @@ impl Browser {
         let title = dom.title().filter(|t| !t.is_empty()).unwrap_or_else(|| u.host.clone());
         let blocked = stats.blocked();
         host.log(&format!("tabi: loaded {} {} {} blocked={}", u, resp.status, resp.body.len(), blocked));
-        let status = format!("done · {} blocked{}", blocked, if page.truncated { " · the page was too long, its end is not shown" } else { "" });
+        let status = format!("{}{}", told!("done · {} blocked", blocked), if page.truncated { t!(" · the page was too long, its end is not shown") } else { "" });
         Doc { address: u.to_string(), url: Some(u), dom, page, pictures, stats, secure: true, title, status, styles }
     }
 
@@ -482,30 +483,30 @@ impl Browser {
             // never sent (on links and on redirects).
             u = u.without_tracking();
             if !u.is_secure() {
-                return Err((u.to_string(), "not secure".into(), "tabi only opens secure (https) sites.".into()));
+                return Err((u.to_string(), t!("not secure").into(), t!("tabi only opens secure (https) sites.").into()));
             }
             if hop > 0 {
                 let to = u.without_fragment().to_string();
                 if let Verdict::Block { rule } = self.blocker.check(&Request { url: &to, page_host, kind }) {
                     host.log(&format!("tabi: blocked {} ({})", u, rule));
-                    return Err((u.to_string(), "blocked".into(), format!("The blocker stopped this page (rule {}).", rule)));
+                    return Err((u.to_string(), pick(&web::BLOCKED).into(), text!("The blocker stopped this page (rule {}).", rule)));
                 }
             }
-            host.status(&format!("loading {}…", u.host));
+            host.status(&text!("loading {}…", u.host));
             let ctype = body.as_ref().map(|_| "application/x-www-form-urlencoded");
             let req = http::request(&method, &u.without_fragment(), body.as_deref(), ctype);
             let raw = host.fetch(&u, &req).map_err(|e| (u.to_string(), String::from(title_of(e.code)), e.text))?;
             let resp = http::parse(&raw).map_err(|e| {
                 let what = match e {
-                    HttpError::Incomplete => "The page was cut short: the connection ended before all of it came.",
-                    HttpError::Bad => "The site sent an answer tabi cannot read.",
-                    HttpError::TooBig => "The page is too big (over 8 MiB).",
+                    HttpError::Incomplete => t!("The page was cut short: the connection ended before all of it came."),
+                    HttpError::Bad => t!("The site sent an answer tabi cannot read."),
+                    HttpError::TooBig => t!("The page is too big (over 8 MiB)."),
                 };
-                (u.to_string(), String::from("cannot open the page"), String::from(what))
+                (u.to_string(), String::from(t!("cannot open the page")), String::from(what))
             })?;
             let Some(loc) = resp.location() else { return Ok((u, resp)) };
             let Some(mut next) = u.join(loc) else {
-                return Err((u.to_string(), "bad redirect".into(), "The site sent tabi to an address it cannot read.".into()));
+                return Err((u.to_string(), t!("bad redirect").into(), t!("The site sent tabi to an address it cannot read.").into()));
             };
             if next.scheme != "https" {
                 host.log(&format!("tabi: refused redirect to {}", next));
@@ -513,8 +514,8 @@ impl Browser {
                 // must not open where the site wanted to send tabi.
                 return Err((
                     u.to_string(),
-                    "not secure".into(),
-                    "The site sent tabi to an address that is not secure (http). tabi only opens secure sites.".into(),
+                    t!("not secure").into(),
+                    t!("The site sent tabi to an address that is not secure (http). tabi only opens secure sites.").into(),
                 ));
             }
             if next.fragment.is_none() {
@@ -526,7 +527,7 @@ impl Browser {
             }
             u = next;
         }
-        Err((u.to_string(), "too many redirects".into(), "The site sent tabi from address to address too many times.".into()))
+        Err((u.to_string(), t!("too many redirects").into(), t!("The site sent tabi from address to address too many times.").into()))
     }
 
     /// Saves a file that is not a page in /arcane/home/downloads.
@@ -545,7 +546,7 @@ impl Browser {
         while host.exists(&path) {
             if k == 100 {
                 // Never write over a file that is there.
-                let html = pages::error(self.accent, "not saved", &format!("There are too many files named {} in {}.", name, DOWNLOADS), &u.to_string());
+                let html = pages::error(self.accent, t!("not saved"), &text!("There are too many files named {} in {}.", name, DOWNLOADS), &u.to_string());
                 return self.own_doc(&u.to_string(), &html, width);
             }
             let (stem, ext) = match name.find('.') {
@@ -559,7 +560,7 @@ impl Browser {
             host.log(&format!("tabi: saved {} {}", path, resp.body.len()));
             pages::saved(self.accent, &path, &u.to_string(), resp.body.len())
         } else {
-            pages::error(self.accent, "not saved", &format!("tabi could not save the file in {}.", DOWNLOADS), &u.to_string())
+            pages::error(self.accent, t!("not saved"), &text!("tabi could not save the file in {}.", DOWNLOADS), &u.to_string())
         };
         // tabi's own page (no url): its link to the file stays local.
         let mut d = self.own_doc(&u.to_string(), &html, width);
@@ -585,7 +586,7 @@ impl Browser {
             stats: PageStats::default(),
             secure: false,
             title,
-            status: String::from("ready"),
+            status: String::from(t!("ready")),
             styles,
         };
         d.relayout(width);
@@ -614,7 +615,7 @@ impl Browser {
                 let found = self.search_files(host, &q);
                 host.log(&format!("tabi: {} files hold \"{}\"", found.len(), q));
                 let mut d = self.own_doc(&format!("about:search?engine=arcane&q={}", url::encode_query(&q)), &pages::results(self.accent, &q, &found), width);
-                d.status = format!("done · {} results", found.len());
+                d.status = text!("done · {} result{|s}", found.len());
                 d
             }
             "tabi" => self.own_doc("about:tabi", &pages::about(self.accent, self.blocker.rules(), self.blocker.memory(), &self.allowed), width),
@@ -626,8 +627,8 @@ impl Browser {
                 }
                 let html = pages::start(self.accent, self.ddg, self.today, self.blocker.rules(), &self.recent);
                 let mut d = self.own_doc("about:start", &html, width);
-                d.title = String::from("start");
-                d.status = String::from("ready · start page, nothing loaded from the internet");
+                d.title = String::from(pick(&web::START));
+                d.status = String::from(t!("ready · start page, nothing loaded from the internet"));
                 d
             }
         }
@@ -642,7 +643,7 @@ impl Browser {
                 files.sort();
                 return self.own_doc(path, &pages::folder(self.accent, path, &files), width);
             }
-            return self.own_doc(path, &pages::error(self.accent, "no such file", "There is no file at this address.", path), width);
+            return self.own_doc(path, &pages::error(self.accent, t!("no such file"), t!("There is no file at this address."), path), width);
         };
         let html_text = if path.ends_with(".html") || path.ends_with(".htm") {
             String::from_utf8_lossy(&bytes).into_owned()
@@ -653,7 +654,7 @@ impl Browser {
         if d.title.is_empty() || !path.ends_with("html") {
             d.title = path.rsplit('/').next().unwrap_or(path).to_string();
         }
-        d.status = String::from("done · an arcane file");
+        d.status = String::from(t!("done · an arcane file"));
         // A page of arcane's own disk shows pictures of the disk only.
         let base = Url::parse(&format!("file://{}", url::encode_path(path)));
         d.pictures = Pictures::of(&d.dom, |_, src| base.as_ref()?.join(src).filter(|u| u.scheme == "file").map(|u| Source::File(url::percent_decode(&u.path))));
@@ -1251,9 +1252,9 @@ fn remove_attr(dom: &mut Dom, node: NodeId, name: &str) {
 /// The title of an error page for jinxed's network error `code`.
 fn title_of(code: i64) -> &'static str {
     match code {
-        -8 | -9 | -10 | -11 => "not a secure connection",
-        -2 => "site not found",
-        -1 => "no network",
-        _ => "cannot open the page",
+        -8 | -9 | -10 | -11 => t!("not a secure connection"),
+        -2 => t!("site not found"),
+        -1 => t!("no network"),
+        _ => t!("cannot open the page"),
     }
 }

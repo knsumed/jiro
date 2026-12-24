@@ -32,10 +32,7 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
     ui::side(c, s);
     ui::rule(c, Rect::new(0, s.y, s.w, 1));
     let (text, wrong) = &f.message;
-    let count = match f.entries.len() {
-        1 => String::from("1 item"),
-        n => format!("{n} items"),
-    };
+    let count = text!("{} item{|s}", f.entries.len());
     let line = ui::fit(if text.is_empty() { &count } else { text }, s.w - 40);
     let x = (s.w - ui::width(&line)) / 2;
     ui::words(c, x, s.y + 4, &line, if *wrong { 0xff8d85 } else { mac::DIM });
@@ -97,13 +94,13 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
     // The columns end here, bar or not.
     let edge = area.right() - jui::SCROLLBAR;
     let (kind_x, size_x) = (edge - 84, edge - 100);
-    ui::words(c, area.x + 42, head.y + 5, "name", mac::GREY);
-    right(c, size_x, head.y + 5, "Size", mac::GREY);
-    ui::words(c, kind_x, head.y + 5, "kind", mac::GREY);
+    ui::words(c, area.x + 42, head.y + 5, t!("name"), mac::GREY);
+    ui::words(c, size_x - ui::width(t!("size")), head.y + 5, t!("size"), mac::GREY);
+    ui::words(c, kind_x, head.y + 5, t!("kind"), mac::GREY);
     c.fill_alpha(Rect::new(area.x + 10, head.bottom() - 1, area.w - 20, 1), WHITE, 30);
     c.set_clip(area);
     if f.entries.is_empty() {
-        ui::words(c, area.x + 42, area.y + 12, "nothing in this folder", mac::GREY);
+        ui::words(c, area.x + 42, area.y + 12, t!("nothing in this folder"), mac::GREY);
     }
     for (i, r) in f.list.rows(f.entries.len(), area) {
         let e = &f.entries[i];
@@ -124,7 +121,7 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
         if let Some(Some(n)) = e.size {
             right(c, size_x, y, &size_text(n), dim);
         }
-        ui::words(c, kind_x, y, e.kind().name(), dim);
+        ui::words(c, kind_x, y, &ui::fit(e.kind().name(), 80), dim);
     }
     f.list.scrollbar(c, f.entries.len(), area);
     c.set_clip(c.bounds());
@@ -151,19 +148,18 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     y += 28;
     let d = &f.details;
     let size = match (e.size, d.items) {
-        (_, Some(1)) => String::from("1 item"),
-        (_, Some(n)) => format!("{n} items"),
+        (_, Some(n)) => text!("{} item{|s}", n),
         (Some(Some(n)), _) => size_text(n),
-        _ => String::from("not known"),
+        _ => String::from(t!("not known")),
     };
     let opens = e.kind().opener().unwrap_or("");
-    let rows = [("size", size.as_str()), ("kind", d.kind), ("opens in", opens), ("where", split(&d.path).0)];
+    let rows = [(t!("size"), size.as_str()), (t!("kind"), d.kind), (t!("opens in"), opens), (t!("where"), split(&d.path).0)];
     for (i, (label, value)) in rows.into_iter().filter(|r| !r.1.is_empty()).enumerate() {
         if i > 0 {
             c.fill_alpha(Rect::new(x, y - 4, w, 1), WHITE, 30);
         }
         ui::words(c, x, y, label, mac::GREY);
-        right(c, x + w, y, &ui::fit_left(value, w - 66), mac::TEXT);
+        right(c, x + w, y, &ui::fit_left(value, w - ui::width(label) - 12), mac::TEXT);
         y += 24;
     }
     if !d.lines.is_empty() {

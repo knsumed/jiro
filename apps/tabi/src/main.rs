@@ -146,7 +146,7 @@ fn glass() -> bool {
 
 fn main(args: &str) -> i64 {
     if !window::open(1200, 720, "tabi") {
-        println!("tabi: needs the desktop");
+        println!("{}", lang::t!("tabi: needs the desktop"));
         return 1;
     }
     window::sizable();
@@ -167,6 +167,7 @@ fn main(args: &str) -> i64 {
     }
     chrome::draw(&b, host.px.px());
     window::draw(&host.px);
+    let mut spoken = lang::current();
     loop {
         let mut redraw = false;
         loop {
@@ -187,6 +188,13 @@ fn main(args: &str) -> i64 {
                 Action::Quit => return 0,
                 Action::Redraw => redraw = true,
                 Action::Nothing => {}
+            }
+        }
+        // tabi's own pages are said in the language there was.
+        if spoken != lang::current() {
+            spoken = lang::current();
+            if b.doc().is_some_and(|d| d.address.starts_with("about:")) {
+                b.reload(&mut host);
             }
         }
         let more = b.tick(&mut host) == Action::Redraw;

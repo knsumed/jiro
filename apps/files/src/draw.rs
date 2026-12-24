@@ -1,8 +1,8 @@
 //! How the window looks: docs/mockups/files.html, in the desktop's colours.
 
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use lang::{t, text};
 
 use jui::ui::{self, mac, Picture};
 use jui::{button, fit, icon, look, text_width, Canvas, Rect, CELL_H};
@@ -183,13 +183,11 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let y = s.y + 5;
     let count = f.entries.len();
     let (text, wrong) = &f.message;
-    let hint = "enter opens · backspace goes up";
+    let hint = t!("enter opens · backspace goes up");
     let left = if !text.is_empty() {
         text.clone()
-    } else if count == 1 {
-        String::from("1 item")
     } else {
-        format!("{count} items")
+        text!("{} item{|s}", count)
     };
     c.text(10, y, &fit(&left, s.w - text_width(hint, 1) - 40), if *wrong { f.accent } else { look::DIM }, 1, false);
     right(c, s.w - 10, y, hint, look::GREY);
@@ -240,13 +238,13 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
     // The columns end here, bar or not.
     let edge = area.right() - jui::SCROLLBAR;
     let (kind_x, size_x) = (edge - 84, edge - 100);
-    c.text(area.x + 38, head.y + 5, "name", look::GREY, 1, false);
-    right(c, size_x, head.y + 5, "size", look::GREY);
-    c.text(kind_x, head.y + 5, "kind", look::GREY, 1, false);
+    c.text(area.x + 38, head.y + 5, t!("name"), look::GREY, 1, false);
+    right(c, size_x, head.y + 5, t!("size"), look::GREY);
+    c.text(kind_x, head.y + 5, t!("kind"), look::GREY, 1, false);
     c.line_h(area.x, head.bottom() - 1, area.w, look::DARK_LINE);
     c.set_clip(area);
     if f.entries.is_empty() {
-        c.text(area.x + 38, area.y + 12, "nothing in this folder", look::GREY, 1, false);
+        c.text(area.x + 38, area.y + 12, t!("nothing in this folder"), look::GREY, 1, false);
     }
     for (i, r) in f.list.rows(f.entries.len(), area) {
         let e = &f.entries[i];
@@ -276,7 +274,7 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let x = area.x + 16;
     let w = area.w - 32;
     c.set_clip(Rect::new(area.x, area.y, area.w, area.h - 148));
-    c.text(x, area.y + 15, ">details", look::GREY, 1, false);
+    c.text(x, area.y + 15, t!(">details"), look::GREY, 1, false);
     let mut y = area.y + 41;
     if let Some(e) = f.chosen() {
         let d = &f.details;
@@ -292,16 +290,15 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
         c.text(x, y, &fit(&e.name, w), look::TEXT, 1, true);
         y += 26;
         let size = match (e.size, d.items) {
-            (_, Some(1)) => String::from("1 item"),
-            (_, Some(n)) => format!("{n} items"),
+            (_, Some(n)) => text!("{} item{|s}", n),
             (Some(Some(n)), _) => size_text(n),
-            _ => String::from("not known"),
+            _ => String::from(t!("not known")),
         };
         let opens = match e.kind().opener() {
-            Some(o) => format!("opens in {o}"),
+            Some(o) => text!("opens in {}", o),
             None => String::new(),
         };
-        for (label, value) in [("size", size.as_str()), ("kind", d.kind), ("", opens.as_str()), ("where", split(&d.path).0)] {
+        for (label, value) in [(t!("size"), size.as_str()), (t!("kind"), d.kind), ("", opens.as_str()), (t!("where"), split(&d.path).0)] {
             if value.is_empty() {
                 continue;
             }

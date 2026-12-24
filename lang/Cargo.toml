@@ -1,0 +1,13 @@
+[package]
+name = "lang"
+version = "0.1.0"
+edition = "2021"
+description = "lang: arcane's texts in the languages it speaks, looked up when a program is built"
+license = "MIT"
+
+[features]
+# `text!`, for programs that have a heap.
+alloc = []
+# For tests on the host: each thread has its language, and remembers the
+# texts it looked for in vain (`missed`).
+std = []

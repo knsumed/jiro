@@ -1,5 +1,6 @@
 //! Where the toasts, the list and the bell are, and how they look.
 
+use lang::t;
 use super::{wrap, Note, Notes, BODY, KEPT};
 use crate::desktop::draw::bar::{check, panel, segment, POPUP_R};
 use crate::desktop::draw::{controls, liquid, Assets, BLACK, DARK_LINE, GREY, LINE, ROW_HOVER, TEXT, TEXT_BRIGHT};
@@ -227,10 +228,10 @@ pub fn draw_list(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, top: us
         true => liquid::line(c, Rect::new(r.x + 14, y, r.w - 28, 1)),
         false => c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE),
     };
-    c.text(r.x + PAD, r.y + (HEAD - CELL_H) / 2, if glass { "Notifications" } else { ">notifications" }, TEXT_BRIGHT, &a.name());
+    c.text(r.x + PAD, r.y + (HEAD - CELL_H) / 2, if glass { t!("Notifications") } else { t!(">notifications") }, TEXT_BRIGHT, &a.name());
     line(c, r.y + HEAD - 1);
     if notes.all().is_empty() {
-        c.text(r.x + PAD, r.y + HEAD + 12, "nothing yet", liquid::greys(a).1, &a.label());
+        c.text(r.x + PAD, r.y + HEAD + 12, t!("nothing yet"), liquid::greys(a).1, &a.label());
     }
     for (n, row) in rows(notes, r, top) {
         if hover == Some(Hit::Press(n.id, BODY)) {
@@ -246,10 +247,10 @@ pub fn draw_list(c: &mut Canvas, a: &Assets, notes: &Notes, d: &Desktop, top: us
     }
     let (quiet, clear) = (quiet_box(r), clear_box(r));
     line(c, r.bottom() - HEAD);
-    check(c, a, quiet, "do not disturb", d.bar.quiet);
+    check(c, a, quiet, t!("do not disturb"), d.bar.quiet);
     match glass {
-        true => controls::button(c, &a.label(), clear, "Clear", false, true),
-        false => segment(c, a, clear, "clear", false),
+        true => controls::button(c, &a.label(), clear, t!("Clear"), false, true),
+        false => segment(c, a, clear, t!("clear"), false),
     }
     if let Some(u) = under {
         u.restore(c, [LINE; 4], shade);

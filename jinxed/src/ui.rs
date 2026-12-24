@@ -31,6 +31,8 @@ use jinxed::memory::PAGE;
 use jinxed::powerbox::{self, Answer, PowerBox};
 use jinxed::screen::{Cell, Cells, Colour, Screen, HEIGHT, MAX_COLS, MAX_ROWS, STRIKE, UNDERLINE, WIDTH};
 
+use lang::key;
+
 use crate::arch::{irq, ps2mouse};
 use crate::block::Blk;
 use crate::disk::{self, Drive};
@@ -725,9 +727,10 @@ fn render(ui: &mut Ui, r: Rect) {
 
 fn render_below(ui: &mut Ui, back: &mut Canvas) {
     let (news, list) = notes::news();
+    let date = lang::date(ui.date);
     let status = Status {
         time: core::str::from_utf8(&ui.time).unwrap_or("--:--"),
-        date: core::str::from_utf8(&ui.date).unwrap_or(""),
+        date: core::str::from_utf8(&date).unwrap_or(""),
         volume: ui.volume,
         news,
         list,
@@ -1305,6 +1308,10 @@ pub fn resize_window(task: u32, w: u64, h: u64) -> bool {
         ui.desktop.set_clear(win);
         return true;
     }
+    // The size it has: only to draw again (`event::WORDS`).
+    if app_of_task(ui, task).is_some_and(|a| (a.w as u64, a.h as u64) == (w, h)) {
+        return true;
+    }
     let Some((w, h)) = ui.desktop.asked(win).filter(|&(aw, ah)| (aw as u64, ah as u64) == (w, h)) else { return false };
     let Some((pixels, pages)) = pixels_for(w, h) else { return false };
     ui.desktop.resize(win, w, h);
@@ -1613,7 +1620,7 @@ fn gate_click(ui: &mut Ui, x: i32, y: i32) {
                 Some(Click::Restart) => restart(),
                 Some(Click::ShutDown) => {
                     shut_down();
-                    l.say("this machine cannot turn itself off");
+                    l.say(key!("this machine cannot turn itself off"));
                     ui.desktop.damage(login::area());
                 }
                 None => {}
@@ -1646,7 +1653,8 @@ fn installer_action(ui: &mut Ui, a: installer::Action) {
         installer::Action::Region => {
             if let Some(Gate::Installer(i, _)) = &ui.gate {
                 let r = i.region();
-                jinxed::region::apply(&r);
+                // An install writes the file again, and stops if it cannot.
+                let _ = apply_region(ui, &r);
                 use core::fmt::Write as _;
                 let mut log = crate::serial::Serial;
                 let _ = writeln!(log, "region: {} {}", jinxed::keymap::name(r.keyboard), r.zone_name());
@@ -1656,16 +1664,35 @@ fn installer_action(ui: &mut Ui, a: installer::Action) {
     ui.desktop.damage(installer::area());
 }
 
+/// Keeps `r` in its file and applies it; another language is seen at once,
+/// everywhere. False if the disk said no: it lasts until the power goes.
+fn apply_region(ui: &mut Ui, r: &jinxed::region::Region) -> bool {
+    let mut out = [0u8; jinxed::region::FILE_MAX];
+    let n = r.write(&mut out);
+    // First the file: the programs told of a new language read it.
+    let kept = disk::files().write(jinxed::region::PATH, &out[..n]).is_ok();
+    let before = lang::current();
+    jinxed::region::apply(r);
+    if lang::current() == before {
+        return kept;
+    }
+    ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
+    for app in ui.apps.iter_mut().flatten().filter(|a| !a.wl) {
+        app.events.push_sure(event::WORDS << 32);
+    }
+    kept
+}
+
 fn refused(r: Refused) -> &'static str {
     match r {
-        Refused::TooSmall => "the disk is too small",
-        Refused::NoBootFiles => "the boot files are missing",
-        Refused::BootFilesTooBig => "the boot files are too big",
-        Refused::SmallBoot => "its boot partition is too small for this arcane",
-        Refused::NoArcane => "the arcane on the disk is damaged",
-        Refused::Jiro => "it was installed by jiro: arcane cannot update it",
-        Refused::OldJfs => "this arcane's file system is too old to update",
-        Refused::NoRoom => "the disk is too full: free some room in arcane first",
+        Refused::TooSmall => key!("the disk is too small"),
+        Refused::NoBootFiles => key!("the boot files are missing"),
+        Refused::BootFilesTooBig => key!("the boot files are too big"),
+        Refused::SmallBoot => key!("its boot partition is too small for this arcane"),
+        Refused::NoArcane => key!("the arcane on the disk is damaged"),
+        Refused::Jiro => key!("it was installed by jiro: arcane cannot update it"),
+        Refused::OldJfs => key!("this arcane's file system is too old to update"),
+        Refused::NoRoom => key!("the disk is too full: free some room in arcane first"),
     }
 }
 
@@ -1690,7 +1717,7 @@ fn install_step(ui: &mut Ui) {
             if !updates && disk::files().write(jinxed::region::PATH, &out[..n]).is_err() {
                 i.clear_passwords();
                 log_failure("the keyboard layout was not saved");
-                i.fail("the keyboard layout was not saved");
+                i.fail(key!("the keyboard layout was not saved"));
                 return;
             }
             let made = if updates {
@@ -1722,10 +1749,10 @@ fn install_step(ui: &mut Ui) {
                         }
                         .map_err(refused)
                     }
-                    None => Err("no memory for the new disk"),
+                    None => Err(key!("no memory for the new disk")),
                 },
-                (Err(_), _) => Err("the account is not valid"),
-                (Ok(_), None) => Err("no disk"),
+                (Err(_), _) => Err(key!("the account is not valid")),
+                (Ok(_), None) => Err(key!("no disk")),
             };
             match started {
                 Ok(job) => *run = Run::Going(job, sched::now_ms()),

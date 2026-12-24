@@ -9,9 +9,10 @@ use crate::appearance::{front, Front};
 use crate::desktop::dither::{BG, SAND};
 use crate::desktop::draw::{self, accent, Assets, DIM, LINE, TEXT, TEXT_BRIGHT};
 use crate::desktop::{h, w};
-use crate::gfx::{blend, Canvas, Color, Font, Rect, CELL_H, CELL_W};
+use crate::gfx::{self, blend, Canvas, Color, Font, Rect, CELL_H, CELL_W};
 use crate::mac;
 use crate::keyboard::Key;
+use lang::{t, tr};
 
 #[cfg(test)]
 mod tests;
@@ -195,13 +196,14 @@ pub fn log_in() -> Rect {
 /// "Session: desktop >": a click takes the other one.
 pub fn session() -> Rect {
     let r = row(SESSION_Y, 22);
-    Rect::new(r.x, r.y, 22 * CELL_W, r.h)
+    Rect::new(r.x, r.y, 24 * CELL_W, r.h)
 }
 
 /// Reboot and shut down.
 pub fn buttons() -> [Rect; 2] {
     let r = row(POWER_Y, 22);
-    [Rect::new(r.x, r.y, 6 * CELL_W + 4, r.h), Rect::new(r.x + 9 * CELL_W, r.y, 9 * CELL_W + 4, r.h)]
+    let (restart, shut) = (gfx::width(t!("Reboot")), gfx::width(t!("Shut down")));
+    [Rect::new(r.x, r.y, restart + 4, r.h), Rect::new(r.x + restart + 3 * CELL_W, r.y, shut + 4, r.h)]
 }
 
 /// The note at the bottom left: where the picture comes from.
@@ -275,15 +277,20 @@ fn centred(c: &mut Canvas, r: Rect, s: &str, colour: Color, a: &Assets) {
 /// Draws the screen inside the canvas's clip.
 pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     backdrop(c, a);
+    front_of(c, a, l);
+}
+
+/// The note and the panel, over the picture.
+fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
     let n = note();
     match a.glass() {
         Some(_) => c.fill_alpha(n, draw::BLACK, 110),
         None => c.fill(n, 0x140e0e),
     }
-    let x = c.text(n.x + 8, n.y + 3, "picture: ", 0xb9aaa1, &a.label());
+    let x = c.text(n.x + 8, n.y + 3, t!("picture: "), 0xb9aaa1, &a.label());
     let (which, rest) = match front() {
-        Front::Arcane => ("arcane", " - yours to change in settings > appearance"),
-        Front::Wall => ("the wallpaper", " - see settings > appearance"),
+        Front::Arcane => ("arcane", t!(" - yours to change in settings > appearance")),
+        Front::Wall => (t!("the wallpaper"), t!(" - see settings > appearance")),
     };
     let x = c.text(x, n.y + 3, which, SAND, &a.name());
     c.text(x, n.y + 3, rest, 0xb9aaa1, &a.name());
@@ -303,7 +310,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     } else {
         c.text_big(p.x + PAD, p.y + PAD, "arcane", TEXT_BRIGHT, &a.font);
     }
-    c.text(p.x + PAD, p.y + 72, "written from the first byte", dim, &a.label());
+    c.text(p.x + PAD, p.y + 72, t!("written from the first byte"), dim, &a.label());
 
     let u = user_field();
     if glass {
@@ -332,7 +339,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
         x += DOT_STEP;
     }
     if l.len == 0 && !l.damaged {
-        c.text(f.x + 22, mid - CELL_H / 2, "Password", hint, &a.label());
+        c.text(f.x + 22, mid - CELL_H / 2, t!("Password"), hint, &a.label());
     }
     if !l.damaged {
         c.fill(Rect::new(x + 1, mid - 8, 2, 16), TEXT);
@@ -344,21 +351,21 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     } else {
         c.fill(b, BUTTON);
     }
-    centred(c, b, "Log in", if glass { draw::WHITE } else { BUTTON_TEXT }, a);
+    centred(c, b, t!("Log in"), if glass { draw::WHITE } else { BUTTON_TEXT }, a);
 
     let message = if l.damaged {
-        "account file damaged"
+        t!("account file damaged")
     } else if l.wrong {
-        "wrong password, try again"
+        t!("wrong password, try again")
     } else {
-        l.note
+        tr(l.note)
     };
     c.text(p.x + PAD, p.y + MESSAGE_Y, message, if glass { 0xffa39c } else { accent() }, &a.label());
 
     let s = session();
-    let label = if l.text { "Session: jyu (text) >" } else { "Session: desktop >" };
+    let label = if l.text { t!("Session: jyu (text) >") } else { t!("Session: desktop >") };
     c.text(s.x, s.y + 3, label, link, &a.label());
     let [restart, shut] = buttons();
-    c.text(restart.x, restart.y + 3, "Reboot", link, &a.label());
-    c.text(shut.x, shut.y + 3, "Shut down", link, &a.label());
+    c.text(restart.x, restart.y + 3, t!("Reboot"), link, &a.label());
+    c.text(shut.x, shut.y + 3, t!("Shut down"), link, &a.label());
 }

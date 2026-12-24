@@ -404,3 +404,29 @@ fn the_hatch_draws_what_the_long_lines_drew() {
     bar::hatch(&mut Canvas::new(&mut a, 4, 4), Rect::EMPTY);
     assert!(a.iter().all(|&p| p == 0));
 }
+
+#[test]
+fn the_menus_fit_in_every_language() {
+    use crate::gfx::tests::texts::fit;
+    let a = Assets::load();
+    let mut px = screen();
+    let mut d = desk();
+    d.menu_open = true;
+    fit("the menu", &[menu_rect()], || menu(&mut Canvas::new(&mut px, w() as usize, h() as usize), &a, &d));
+    let e = d.edit_box().0;
+    fit("the edit box", &[e], || bar::edit_box(&mut Canvas::new(&mut px, w() as usize, h() as usize), &d, &a));
+    for (i, choices) in [
+        [Choice::Open, Choice::Unpin, Choice::Close].as_slice(),
+        &[Choice::OpenNew, Choice::Pin],
+        &[Choice::Edit, Choice::ShowDesktop],
+    ]
+    .iter()
+    .enumerate()
+    {
+        for target in [Target::Slot(Slot::App(Item::Files)), Target::Bar, Target::MenuApp(Item::Settings), Target::Slot(Slot::Window(99))] {
+            let p = Popup::new(target, choices, (i == 0).then_some(2));
+            fit("a right-click menu", &[p.rect], || bar::popup(&mut Canvas::new(&mut px, w() as usize, h() as usize), &d, &a, &p));
+        }
+    }
+    crate::gfx::tests::texts::all_fit();
+}
