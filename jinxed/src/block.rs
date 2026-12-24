@@ -3,6 +3,7 @@
 //! ones by `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
@@ -10,8 +11,23 @@ use jinxed::storage::SECTOR;
 
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
+use crate::arch::outb;
 use crate::nvme::Nvme;
 use crate::xhci::UsbDisk;
+
+/// Microseconds, about, jinxed waited for the disks inside the PC so far:
+/// what reading them cost, as jinxed has no clock running then
+/// (`xhci::polls` for the USB ones).
+pub static WAITED: AtomicU64 = AtomicU64::new(0);
+
+/// Waits about `us` µs for one of them.
+pub fn delay_us(us: u32) {
+    for _ in 0..us {
+        // SAFETY: a port nothing listens to.
+        unsafe { outb(0x80, 0) };
+    }
+    WAITED.fetch_add(us as u64, Relaxed);
+}
 
 #[derive(Clone, Copy)]
 pub enum Blk {

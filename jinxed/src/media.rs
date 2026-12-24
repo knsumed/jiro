@@ -6,10 +6,12 @@
 //! disks inside the PC are there under the disk's name and their number:
 //! `sata0p2`. A stick is looked at when something under `/arcane/usb` is
 //! (never from the timer), and forgotten when it is taken out; the disks
-//! inside, the first time only.
+//! inside, the first time only. What other systems keep closed to others on
+//! those, programs do not get (`closed`); jsh does.
 
 use core::fmt::Write;
 use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use jinxed::ext4::{self, Ext4};
 use jinxed::fat::{self, Exfat, Fat};
@@ -17,14 +19,20 @@ use jinxed::fs::{self, Mounted, MEDIA};
 use jinxed::memory::PAGE;
 use jinxed::parts;
 
-use crate::block::Blk;
+use crate::block::{self, Blk};
 use crate::process::frames;
 use crate::xhci::{self, UsbDisk, MAX_DISKS};
 
-/// What one look at a stick may cost (polls of about 0.1 ms, about 5 s):
-/// a stick that answers slowly, or a file system made to be walked for
-/// long, cannot stop arcane for more. Past it, the look fails.
-const BUDGET: u64 = 50_000;
+/// How long one look may wait for a disk (µs, 5 s): one that answers
+/// slowly, or a file system made to be walked for long, cannot stop arcane
+/// for more (but for the read then going on, which has its own limit).
+/// Past it, the look fails.
+const BUDGET: u64 = 5_000_000;
+
+/// What jinxed waited for disks so far, in µs.
+fn waited() -> u64 {
+    xhci::polls() * 100 + block::WAITED.load(Relaxed)
+}
 
 /// A disk, or a partition of it, as file systems see it, and when the look
 /// at it began.
@@ -41,7 +49,7 @@ impl Part {
     /// this look cost too much.
     fn at(&self, lba: u32, len: usize) -> Result<u32, ()> {
         let inside = lba as u64 + (len / fat::SECTOR) as u64 <= self.sectors as u64;
-        if !inside || xhci::polls().wrapping_sub(self.since) > BUDGET { Err(()) } else { Ok(self.start + lba) }
+        if !inside || waited() - self.since > BUDGET { Err(()) } else { Ok(self.start + lba) }
     }
 }
 
@@ -63,7 +71,7 @@ impl fat::Sectors for Part {
     }
 
     fn renew(&mut self) {
-        self.since = xhci::polls();
+        self.since = waited();
     }
 
     fn count(&self) -> u32 {
@@ -77,9 +85,18 @@ struct Memory {
     bytes: usize,
 }
 
+/// Bytes all volumes may keep, and those they do: disks made with large
+/// journals cannot take arcane's memory.
+const MEMORY: usize = 64 << 20;
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
 impl Memory {
     fn take(bytes: usize) -> Option<Memory> {
+        if bytes > MEMORY - HELD.load(Relaxed) {
+            return None;
+        }
         let at = frames().alloc_contiguous((bytes as u64).div_ceil(PAGE))?;
+        HELD.fetch_add(bytes, Relaxed);
         // SAFETY: fresh, identity-mapped frames, used only through this.
         unsafe { core::ptr::write_bytes(at as *mut u8, 0, bytes) };
         Some(Memory { at, bytes })
@@ -88,6 +105,7 @@ impl Memory {
 
 impl Drop for Memory {
     fn drop(&mut self) {
+        HELD.fetch_sub(self.bytes, Relaxed);
         frames().free_contiguous(self.at, (self.bytes as u64).div_ceil(PAGE));
     }
 }
@@ -151,42 +169,48 @@ impl Volume {
         }
     }
 
+    fn part(&self) -> &Part {
+        on!(self, f => f.disk())
+    }
+
     fn disk(&self) -> &Blk {
-        &on!(self, f => f.disk()).disk
+        &self.part().disk
     }
 }
 
-/// Tries to mount a stick that failed to read: it may still be waking up.
+/// Looks at a disk that failed to read: it may still be waking up.
 const TRIES: u8 = 3;
 
 /// What is known of a USB disk's place.
 enum Look {
     Empty,
     /// Looked at: what jinxed knows on it is mounted (nothing, for the disk
-    /// arcane's files are on, or one arcane was put on), or it is still
-    /// unreadable after `TRIES`.
+    /// arcane's files are on, or one arcane was put on), but for what is
+    /// still unreadable after `TRIES`.
     Done(UsbDisk),
-    /// Unreadable so far: tried that many times.
+    /// Some of it is unreadable so far: tried that many times.
     Again(UsbDisk, u8),
 }
 
-/// Volumes mounted at once; more are not looked at.
-const MAX: usize = 16;
+/// Volumes of other systems mounted from one disk; more are not looked at.
+const PER_DISK: usize = 16;
+/// Volumes mounted at once: for each USB disk what it comes with, at its
+/// index, then the others: no disk takes another's place.
+const MAX: usize = MAX_DISKS + PER_DISK * block::MAX;
 
 static mut LOOKS: [Look; MAX_DISKS] = [const { Look::Empty }; MAX_DISKS];
-/// Empty from `init` on (a `None` is not all zeros, and would take room in
-/// jinxed's file).
-static mut VOLUMES: [MaybeUninit<Option<(Volume, Name)>>; MAX] = [const { MaybeUninit::uninit() }; MAX];
+/// `MAX` of them from `init` on, in frames of their own: there is little room
+/// for them in jinxed.
+static mut VOLUMES: &mut [Option<(Volume, Name)>] = &mut [];
 /// The number of the next stick mounted: a name is never given again, so
 /// a file opened on a stick taken out is never found on the next one.
 static mut NEXT: u32 = 0;
-/// The disks inside the PC were looked at.
-static mut INSIDE: bool = false;
+/// Times each disk of `block::targets` inside the PC may still be looked at.
+static mut INSIDE: [u8; block::MAX] = [TRIES; block::MAX];
 
-fn volumes() -> &'static mut [Option<(Volume, Name)>; MAX] {
-    // SAFETY: jinxed runs one thing at a time, and the timer never comes here;
-    // `init` ran before what calls this could be called.
-    unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES).cast() }
+fn volumes() -> &'static mut [Option<(Volume, Name)>] {
+    // SAFETY: jinxed runs one thing at a time, and the timer never comes here.
+    unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) }
 }
 
 /// `usb<n>`, or `sata0p<n>`.
@@ -224,9 +248,8 @@ impl core::fmt::Display for Place {
     }
 }
 
-/// Gives `v`, found at `place`, its name.
-fn add(v: Volume, place: Place) {
-    let Some(free) = volumes().iter_mut().find(|v| v.is_none()) else { return };
+/// Keeps `v`, found at `place`, in `free`, under its name.
+fn add(free: &mut Option<(Volume, Name)>, v: Volume, place: Place) {
     let name = match (&place.0, place.1) {
         (Blk::Usb(d), _) => {
             d.keep();
@@ -243,49 +266,89 @@ fn add(v: Volume, place: Place) {
     *free = Some((v, name));
 }
 
-/// Mounts what jinxed knows on `disk`; Err when some of it could not be read.
-fn open(disk: Blk) -> Result<(), ()> {
-    let whole = Part { disk, start: 0, sectors: disk.sectors(), since: xhci::polls() };
-    let mut failed = false;
-    if disk.removable() {
-        match Volume::stick(whole) {
-            Ok(v) => add(v, Place(disk, 0)),
-            Err(e) => failed = e == fat::Error::Io,
+/// Mounts what jinxed knows on `disk` and is not mounted yet; Err when some
+/// of it could not be read. That was tried `tried` times before: each time
+/// goes past one more place that cannot be read, no further, as a broken
+/// disk may take long for each.
+fn open(disk: Blk, tried: u8) -> Result<(), ()> {
+    let (sticks, others) = volumes().split_at_mut(MAX_DISKS);
+    let whole = Part { disk, start: 0, sectors: disk.sectors(), since: waited() };
+    let mut failed = 0;
+    let mut unread = |n: u32| {
+        if tried + 1 == TRIES {
+            let _ = writeln!(crate::serial::Serial, "{} could not be read", Place(disk, n));
         }
-    }
-    let mut look = |part: Part, n: u32| {
-        match Volume::read_only(part) {
-            Ok(v) => {
-                add(v, Place(disk, n));
-                return true;
-            }
-            Err(ext4::Why::Io) => failed = true,
-            Err(ext4::Why::Refused(why)) => {
-                let _ = writeln!(crate::serial::Serial, "{} is ext4, not opened: {}", Place(disk, n), why);
-            }
-            Err(ext4::Why::NotExt4) => {}
-        }
-        false
+        failed += 1;
+        if failed > tried { Err(()) } else { Ok(()) }
     };
-    if !look(whole, 0) {
-        let r = parts::each(&mut { whole }, &mut |p| {
-            look(Part { start: p.start, sectors: p.sectors, ..whole }, p.number);
-            true
-        });
-        failed |= r.is_err();
+    if let Blk::Usb(d) = &disk {
+        let own = &mut sticks[d.index()];
+        if own.is_none() {
+            match Volume::stick(whole) {
+                Ok(v) => add(own, v, Place(disk, 0)),
+                Err(fat::Error::Io) => unread(0)?,
+                Err(_) => {}
+            }
+        }
     }
-    if failed { Err(()) } else { Ok(()) }
+    // Mounts `part`; whether there is something of another system in it.
+    let mut look = |part: Part, n: u32| {
+        let place = Place(disk, n);
+        let mut mounted = 0;
+        for (v, _) in others.iter().flatten().filter(|(v, _)| v.disk().same(&disk)) {
+            let there = v.part();
+            if there.start == part.start {
+                return Ok(true);
+            }
+            // Only a table made to mislead has these.
+            if part.start < there.start + there.sectors && there.start < part.start + part.sectors {
+                return Ok(false);
+            }
+            mounted += 1;
+        }
+        match Volume::read_only(Part { since: waited(), ..part }) {
+            Ok(v) => match others.iter_mut().find(|v| v.is_none()) {
+                Some(free) if mounted < PER_DISK => add(free, v, place),
+                _ => {
+                    let _ = writeln!(crate::serial::Serial, "{place} is {}, not opened: {PER_DISK} of its disk are", v.kind());
+                }
+            },
+            Err(ext4::Why::Io) => {
+                unread(n)?;
+                return Ok(false);
+            }
+            Err(ext4::Why::Refused(why)) => {
+                let _ = writeln!(crate::serial::Serial, "{place} is ext4, not opened: {why}");
+            }
+            Err(ext4::Why::NotExt4) => return Ok(false),
+        }
+        Ok(true)
+    };
+    if !look(whole, 0)? {
+        // All of the table first: mounting takes its own time.
+        let (mut found, mut n) = ([(0, 0, 0); parts::MOST], 0);
+        let table = Part { since: waited(), ..whole };
+        let read = parts::each(&mut { table }, &mut |p| {
+            found[n] = (p.number, p.start, p.sectors);
+            n += 1;
+            n < found.len()
+        });
+        for &(n, start, sectors) in &found[..n] {
+            look(Part { start, sectors, ..whole }, n)?;
+        }
+        if read.is_err() {
+            unread(0)?;
+        }
+    }
+    if failed > 0 { Err(()) } else { Ok(()) }
 }
 
 /// Matches what is mounted to the USB disks plugged in now.
 fn refresh() {
     // SAFETY: as `volumes`.
     let (looks, inside) = unsafe { (&mut *core::ptr::addr_of_mut!(LOOKS), &mut *core::ptr::addr_of_mut!(INSIDE)) };
-    if !*inside {
-        *inside = true;
-        for disk in crate::block::targets().iter().flatten().filter(|d| !d.removable()) {
-            let _ = open(*disk);
-        }
+    for (disk, left) in block::targets().iter().flatten().zip(inside).filter(|(d, left)| !d.removable() && **left > 0) {
+        *left = if open(*disk, TRIES - *left).is_ok() { 0 } else { *left - 1 };
     }
     let arcane = crate::disk::usb_disk();
     for (i, look) in looks.iter_mut().enumerate() {
@@ -301,20 +364,19 @@ fn refresh() {
         }
         let tried = match &*look {
             Look::Again(old, n) if now.is_some_and(|d| old.same(&d)) => *n,
-            _ => 0,
+            _ => {
+                let on = |v: &Volume| matches!(v.disk(), Blk::Usb(d) if d.index() == i);
+                for v in volumes().iter_mut().filter(|v| v.as_ref().is_some_and(|(v, _)| on(v))) {
+                    *v = None;
+                }
+                0
+            }
         };
-        let on = |v: &Volume| matches!(v.disk(), Blk::Usb(d) if d.index() == i);
-        for v in volumes().iter_mut().filter(|v| v.as_ref().is_some_and(|(v, _)| on(v))) {
-            *v = None;
-        }
         *look = match now {
             None => Look::Empty,
             Some(d) if arcane.is_some_and(|j| j.same(&d)) => Look::Done(d),
             Some(d) => {
-                let r = open(Blk::Usb(d));
-                // Not again what is already there.
-                let nothing = !volumes().iter().flatten().any(|(v, _)| on(v));
-                if r.is_err() && nothing && tried + 1 < TRIES { Look::Again(d, tried + 1) } else { Look::Done(d) }
+                if open(Blk::Usb(d), tried).is_err() && tried + 1 < TRIES { Look::Again(d, tried + 1) } else { Look::Done(d) }
             }
         };
     }
@@ -333,7 +395,7 @@ fn volume(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
     let (name, inner) = rest.split_once('/').unwrap_or((rest, ""));
     refresh();
     let (v, _) = volumes().iter_mut().flatten().find(|(_, n)| n.as_str() == name).ok_or(jfs::Error::NotFound)?;
-    on!(&mut *v, f => f.disk_mut().since = xhci::polls());
+    on!(&mut *v, f => f.disk_mut().since = waited());
     Ok((v, inner))
 }
 
@@ -359,6 +421,17 @@ fn error(e: fat::Error) -> jfs::Error {
         fat::Error::IntoItself => jfs::Error::IntoItself,
         fat::Error::ReadOnly => jfs::Error::Protected,
         _ => jfs::Error::Io,
+    }
+}
+
+/// Whether programs may not have `path`: on a disk inside the PC, where it
+/// is another system's, and that system does not let everyone read it.
+pub fn closed(path: &str) -> bool {
+    match under(path).filter(|rest| !rest.is_empty()).map(volume) {
+        Some(Ok((Volume::Ext4(f), inner))) if !f.disk().disk.removable() => {
+            !matches!(f.open_to_all(inner), Ok(true) | Err(fat::Error::NotFound | fat::Error::NotAFolder))
+        }
+        _ => false,
     }
 }
 
@@ -460,9 +533,15 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
 static MOUNTED: Mounted = Mounted { info, list, read, more, change };
 
 pub fn init() {
-    // SAFETY: at boot, before anything else here.
-    for v in unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) } {
+    let bytes = size_of::<[Option<(Volume, Name)>; MAX]>() as u64;
+    let Some(at) = frames().alloc_contiguous(bytes.div_ceil(PAGE)) else { return };
+    // SAFETY: at boot, before anything else here; fresh, identity-mapped
+    // frames, never given back.
+    let all = unsafe { core::slice::from_raw_parts_mut(at as *mut MaybeUninit<Option<(Volume, Name)>>, MAX) };
+    for v in all.iter_mut() {
         v.write(None);
     }
+    // SAFETY: as above; each was just written.
+    unsafe { VOLUMES = &mut *(all as *mut [_] as *mut _) };
     fs::set_mounted(&MOUNTED);
 }

@@ -10,6 +10,8 @@ use crate::fat::{Sectors, SECTOR};
 
 /// GPT entries looked at.
 const GPT_ENTRIES: u32 = 128;
+/// Partitions `each` finds at most.
+pub const MOST: usize = GPT_ENTRIES as usize;
 /// Logical partitions looked at: a chain that loops ends there.
 const LOGICAL: u32 = 60;
 

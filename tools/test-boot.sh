@@ -2175,8 +2175,9 @@ if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.seri
 # in after boot; and a SATA disk with an MBR: an ext4 that Linux did not
 # unmount (its last changes are only in the journal: jinxed/src/ext4/fixtures),
 # an ext2 in a logical partition, and one jinxed refuses; and an NVMe disk
-# that is an ext2, with no table. Read by jsh, by a program and by a Linux
-# one, copied to arcane's disk, never written.
+# that is an ext2, with no table, whose superblock cannot be read the first
+# time. Read by jsh, by a program and by a Linux one, copied to arcane's
+# disk, never written.
 if [ -x /usr/sbin/mkfs.ext4 ]; then
 rm -rf build/ext4-files build/ext4-root && mkdir -p build/ext4-files/photos/2026 build/ext4-files/programs build/ext4-files/many
 printf 'hello from ext4\n' >build/ext4-files/hello.txt
@@ -2185,6 +2186,10 @@ printf 'a name of many words\n' >"build/ext4-files/$(printf 'long-%.0s' $(seq 40
 python3 -c 'import random, sys; random.seed(4); sys.stdout.buffer.write(random.randbytes(1500001))' >build/ext4-files/big.bin
 cp build/root/arcane/system/programs/tabi.jx build/ext4-files/programs/
 for i in $(seq 600); do echo "$i" >"build/ext4-files/many/note-$i.txt"; done
+mkdir -p build/ext4-files/mine/shut
+echo 'only jsh reads this' >build/ext4-files/mine/key
+echo 'nor this' >build/ext4-files/mine/shut/inside
+chmod 600 build/ext4-files/mine/key && chmod 700 build/ext4-files/mine/shut
 ln -s ../photos/2026 build/ext4-files/programs/pictures
 ln -s /hello.txt build/ext4-files/photos/link.txt
 ln -s ../photos build/ext4-files/photos/round
@@ -2227,6 +2232,8 @@ entry(d, 0, 0, 0x83, 2048, 8192)
 entry(d, 0, 1, 0x05, 10240, 30720)
 entry(d, 0, 2, 0x83, 43008, 32768)
 entry(d, 10240, 0, 0x83, 2048, 24576)
+# The first one again: not mounted twice.
+entry(d, 0, 3, 0x83, 2048, 8192)
 open("build/ext4-sata.img", "wb").write(d)
 PY
 sha256sum build/ext4-stick.img build/ext4-sata.img build/ext2-part.img >build/ext4.sums
@@ -2236,9 +2243,9 @@ rm -f build/ext4-disk.img
 jfs/target/release/mkjfs build/ext4-disk.img build/ext4-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/ext4-disk.img BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
-  -drive if=none,id=stick,format=raw,file=build/ext4-stick.img $(sata_disk build/ext4-sata.img) $(nvme_disk build/ext2-part.img)" \
+  -drive if=none,id=stick,format=raw,file=build/ext4-stick.img $(sata_disk build/ext4-sata.img) $(nvme_disk build/ext2-part.img,file.driver=blkdebug,file.inject-error.0.event=read_aio,file.inject-error.0.sector=2,file.inject-error.0.once=on | sed 's/file=/file.image.filename=/')" \
   boot build/arcane.img ext4 pause8 $(keys "ls /arcane/usb" "cd /arcane/usb/sata0p1" "ls" "cat changed.txt" "cat old/link" "ls new | wc -w" "ls old" \
-    "cd /arcane/usb/sata0p5" "cat hello.txt" "cat photos/2026/*") \
+    "cd /arcane/usb/sata0p5" "cat hello.txt" "cat photos/2026/*" "run /arcane/system/tree /arcane/usb/sata0p5/mine" "cat mine/key") \
   mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
   $(keys "cd /arcane/usb/usb1" "ls" "cat programs/pictures/*" "cat photos/link.txt" "ls photos" "ls many | wc -w" "cat many/note-599.txt" \
     "run same programs/tabi.jx /arcane/system/programs/tabi.jx" "cp big.bin /arcane/home" "cp -r photos /arcane/home/ph" "find /arcane/home/ph" \
@@ -2250,7 +2257,13 @@ serial_has ext4 "disk: nvme0 is ext2, in /arcane/usb/nvme0 (read only)"
 serial_has ext4 "disk: sata0 partition 3 is ext4, not opened: its blocks are larger than 4 KiB"
 serial_has ext4 "usb: usb0 is FAT32, in /arcane/usb/usb0"
 serial_has ext4 "usb: usb0 partition 2 is ext4, in /arcane/usb/usb1 (read only)"
-serial_has ext4 "nvme0/  sata0p1/  sata0p5/"
+# The one read at the second try is mounted after.
+serial_has ext4 "sata0p1/  sata0p5/  nvme0/"
+# What is closed to others on a disk inside is closed to programs, not to jsh.
+serial_has ext4 "tree: /arcane/usb/sata0p5/mine/key: Operation not permitted"
+serial_has ext4 "tree: /arcane/usb/sata0p5/mine/shut: Operation not permitted"
+if grep -q "mine/shut/inside" build/ext4.serial; then echo "FAIL [ext4] a program saw into a closed folder"; ok=0; fi
+serial_has ext4 "only jsh reads this"
 # The journal's changes, and what they took away.
 serial_has ext4 "lost+found/  changed.txt  new/  old/"
 serial_has ext4 "the new words, longer"
