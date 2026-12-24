@@ -187,8 +187,8 @@ pub fn kernel_root() -> u64 {
     kernel().root
 }
 
-/// arcane's files, as programs see them: jfs, and the USB sticks under
-/// `/arcane/usb`.
+/// arcane's files, as programs see them: jfs, and what `media` has under
+/// `/arcane/usb` and is not closed to them.
 pub(crate) fn files() -> &'static mut dyn Files {
     static mut TREE: Tree = Tree;
     // SAFETY: nothing in it; jinxed runs one thing at a time.
@@ -226,6 +226,9 @@ impl Files for Tree {
     }
 
     fn read(&mut self, path: &str, offset: u32, buf: &mut [u8]) -> Option<usize> {
+        if crate::media::closed(path) {
+            return None;
+        }
         let n = match jinxed::fs::mounted().and_then(|m| (m.read)(path, offset, buf)) {
             Some(r) => r.ok(),
             None => Files::read(disk::files(), path, offset, buf),
@@ -239,6 +242,9 @@ impl Files for Tree {
     }
 
     fn list(&mut self, folder: &str, f: &mut dyn FnMut(&str, bool)) -> bool {
+        if crate::media::closed(folder) {
+            return false;
+        }
         let Some(m) = jinxed::fs::mounted() else { return Files::list(disk::files(), folder, f) };
         match (m.list)(folder, f) {
             Some(r) => r.is_ok(),
@@ -253,6 +259,9 @@ impl Files for Tree {
     }
 
     fn info(&mut self, path: &str) -> Result<jfs::Info, jfs::Error> {
+        if crate::media::closed(path) {
+            return Err(jfs::Error::Protected);
+        }
         match jinxed::fs::mounted().and_then(|m| (m.info)(path)) {
             Some(r) => r,
             None => Files::info(disk::files(), path),

@@ -8,7 +8,6 @@
 //! MB/s: add them when a card reader this slow bothers someone.
 
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{MemRegion, PAGE};
@@ -79,9 +78,6 @@ struct Slot {
     /// Soldered in: there is no switch to say it is there.
     fixed: bool,
 }
-
-/// Microseconds waited for cards, for `polls`.
-static WAITED: AtomicU64 = AtomicU64::new(0);
 
 static mut SLOTS: [Option<Slot>; MAX_SLOTS] = [const { None }; MAX_SLOTS];
 
@@ -241,7 +237,7 @@ impl Slot {
     /// Waits for `what`; Err on an error, or once the card is gone.
     fn done(&self, what: u32, us: u32) -> Result<(), ()> {
         let mut polls = 0u32;
-        let r = wait(us, || {
+        wait(us, || {
             let s = self.regs.r32(STATUS);
             polls += 1;
             if s & ERROR != 0 || (polls.is_multiple_of(1024) && !self.there()) {
@@ -254,9 +250,7 @@ impl Slot {
             }
             (s & what != 0).then_some(Ok(()))
         })
-        .unwrap_or(Err(()));
-        WAITED.fetch_add(polls as u64, Relaxed);
-        r
+        .unwrap_or(Err(()))
     }
 
     /// Runs `c` on the card, and waits until it can take the next command.
@@ -274,7 +268,6 @@ impl Slot {
                 break;
             }
             delay_us(100);
-            WAITED.fetch_add(100, Relaxed);
         }
         r?;
         if last == Ok(true) { Ok(()) } else { Err(()) }
@@ -336,11 +329,6 @@ pub struct Disk {
     slot: u8,
     gen: u32,
     card: Card,
-}
-
-/// What waiting for cards cost so far, in units of 0.1 ms (`xhci::polls`).
-pub fn polls() -> u64 {
-    WAITED.load(Relaxed) / 100
 }
 
 /// The cards there now.

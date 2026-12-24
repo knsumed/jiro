@@ -12,7 +12,7 @@ use jinxed::storage::health::{self, Health};
 use jinxed::storage::nvme::*;
 use jinxed::storage::{model_str, runs, wide, MAX_RUN, SECTOR};
 
-use crate::arch::outb;
+use crate::regs::delay_us;
 use crate::{mmio, pci};
 
 /// Polls of 1 µs before a command is given up, per queue: 5 s, and 30 s
@@ -56,12 +56,6 @@ pub struct Nvme {
 
 #[derive(Debug)]
 pub struct IoError;
-
-fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
 
 impl Nvme {
     fn rd(&self, r: u64) -> u32 {

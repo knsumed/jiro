@@ -1,74 +1,144 @@
-//! USB sticks' and SD cards' files, under `/arcane/usb`: each one jinxed does
-//! not keep arcane's own files on, with a FAT16, FAT32 or exFAT file system, is
-//! `/arcane/usb/usb0`, then `usb1`, ... in the order they are mounted (a name
-//! is never given twice). A stick is looked at when something under
+//! The files that are not on jfs, under `/arcane/usb`: each USB stick and SD
+//! card jinxed does not keep arcane's own files on, with a FAT16, FAT32 or
+//! exFAT file system, is `/arcane/usb/usb0`, then `usb1`, ... in the order
+//! they are mounted (a name is never given twice), and so is each of its
+//! partitions with a file system jinxed only reads (`Volume::read_only`).
+//! Those of the disks inside the PC are there under the disk's name and
+//! their number: `sata0p2`. A stick is looked at when something under
 //! `/arcane/usb` is (never from the timer), and forgotten when it is taken
-//! out.
+//! out; the disks inside, the first time only. What other systems keep closed
+//! to others on those, programs do not get (`closed`); jsh does.
 
+use core::fmt::Write;
+use core::mem::MaybeUninit;
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+use jinxed::ext4::{self, Ext4};
 use jinxed::fat::{self, Exfat, Fat};
 use jinxed::fs::{self, Mounted, MEDIA};
+use jinxed::memory::PAGE;
+use jinxed::parts;
 
-use crate::block::Blk;
+use crate::block::{self, Blk};
+use crate::process::frames;
 use crate::{sdhci, usbdisk};
 
 /// Sticks and cards there may be at once.
 const MAX_DISKS: usize = usbdisk::MAX_DISKS + sdhci::MAX_SLOTS;
+/// Most bytes read or written at once.
+const MANY: usize = usbdisk::MANY;
 
-/// What one look at a stick may cost (polls of about 0.1 ms, about 5 s):
-/// a stick that answers slowly, or a file system made to be walked for
-/// long, cannot stop arcane for more. Past it, the look fails.
-const BUDGET: u64 = 50_000;
+/// How long one look may wait for a disk (µs, 5 s): one that answers
+/// slowly, or a file system made to be walked for long, cannot stop arcane
+/// for more (but for the read then going on, which has its own limit).
+/// Past it, the look fails.
+const BUDGET: u64 = 5_000_000;
 
-/// What waiting for sticks and cards cost so far, in polls as above.
-fn polls() -> u64 {
-    usbdisk::polls().wrapping_add(sdhci::polls())
+/// What jinxed waited for disks so far, in µs.
+fn waited() -> u64 {
+    usbdisk::polls() * 100 + block::WAITED.load(Relaxed)
 }
 
-/// A stick or card, as FAT sees it, and when the look at it began.
-struct Stick(Blk, u64);
+/// A disk, or a partition of it, as file systems see it, and when the look
+/// at it began.
+#[derive(Clone, Copy)]
+struct Part {
+    disk: Blk,
+    start: u32,
+    sectors: u32,
+    since: u64,
+}
 
-impl Stick {
-    /// Err once this look cost too much.
-    fn spend(&self) -> Result<(), ()> {
-        if polls().wrapping_sub(self.1) > BUDGET { Err(()) } else { Ok(()) }
+impl Part {
+    /// Where on the disk the `len` bytes from sector `lba` on are; Err once
+    /// this look cost too much.
+    fn at(&self, lba: u32, len: usize) -> Result<u32, ()> {
+        let inside = lba as u64 + (len / fat::SECTOR) as u64 <= self.sectors as u64;
+        if !inside || waited() - self.since > BUDGET { Err(()) } else { Ok(self.start + lba) }
     }
 }
 
-impl fat::Sectors for Stick {
+impl fat::Sectors for Part {
     fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
-        for (i, part) in buf.chunks_mut(usbdisk::MANY).enumerate() {
-            self.spend()?;
-            self.0.read(lba + (i * (usbdisk::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+        for (i, part) in buf.chunks_mut(MANY).enumerate() {
+            let lba = self.at(lba + (i * (MANY / fat::SECTOR)) as u32, part.len())?;
+            self.disk.read(lba, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
-        for (i, part) in buf.chunks(usbdisk::MANY).enumerate() {
-            self.spend()?;
-            self.0.write(lba + (i * (usbdisk::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+        for (i, part) in buf.chunks(MANY).enumerate() {
+            let lba = self.at(lba + (i * (MANY / fat::SECTOR)) as u32, part.len())?;
+            self.disk.write(lba, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
     fn renew(&mut self) {
-        self.1 = polls();
+        self.since = waited();
     }
 
     fn count(&self) -> u32 {
-        self.0.sectors()
+        self.sectors
     }
 
     fn shift(&self) -> u8 {
-        self.0.shift()
+        self.disk.shift()
     }
 }
 
-/// A stick's file system.
+/// Frames a volume keeps while it is mounted.
+struct Memory {
+    at: u64,
+    bytes: usize,
+}
+
+/// Bytes all volumes may keep, and those they do: disks made with large
+/// journals cannot take arcane's memory.
+const MEMORY: usize = 64 << 20;
+static HELD: AtomicUsize = AtomicUsize::new(0);
+
+impl Memory {
+    fn take(bytes: usize) -> Option<Memory> {
+        if bytes > MEMORY - HELD.load(Relaxed) {
+            return None;
+        }
+        let at = frames().alloc_contiguous((bytes as u64).div_ceil(PAGE))?;
+        HELD.fetch_add(bytes, Relaxed);
+        // SAFETY: fresh, identity-mapped frames, used only through this.
+        unsafe { core::ptr::write_bytes(at as *mut u8, 0, bytes) };
+        Some(Memory { at, bytes })
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        HELD.fetch_sub(self.bytes, Relaxed);
+        frames().free_contiguous(self.at, (self.bytes as u64).div_ceil(PAGE));
+    }
+}
+
+impl AsRef<[u8]> for Memory {
+    fn as_ref(&self) -> &[u8] {
+        // SAFETY: as in `take`.
+        unsafe { core::slice::from_raw_parts(self.at as *const u8, self.bytes) }
+    }
+}
+
+impl AsMut<[u8]> for Memory {
+    fn as_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as in `take`.
+        unsafe { core::slice::from_raw_parts_mut(self.at as *mut u8, self.bytes) }
+    }
+}
+
+/// A file system jinxed knows.
 #[allow(clippy::large_enum_variant)]
 enum Volume {
-    Fat(Fat<Stick>),
-    Exfat(Exfat<Stick>),
+    Fat(Fat<Part>),
+    Exfat(Exfat<Part>),
+    Ext4(Ext4<Part, Memory>),
 }
 
 /// `$do` on the file system in `$v`, whichever it is.
@@ -77,12 +147,15 @@ macro_rules! on {
         match $v {
             Volume::Fat($f) => $do,
             Volume::Exfat($f) => $do,
+            Volume::Ext4($f) => $do,
         }
     };
 }
 
 impl Volume {
-    fn mount(disk: Stick) -> Result<Volume, fat::Error> {
+    /// What sticks come with, on the whole of `disk` or in the first
+    /// partition that has it.
+    fn stick(disk: Part) -> Result<Volume, fat::Error> {
         match Fat::mount(disk) {
             Ok(f) => Ok(Volume::Fat(f)),
             Err((disk, fat::Error::NotFat)) => Exfat::mount(disk).map(Volume::Exfat).map_err(|(_, e)| e),
@@ -90,64 +163,74 @@ impl Volume {
         }
     }
 
+    /// What other systems keep on their disks, in `part` itself; jinxed only
+    /// reads it.
+    fn read_only(part: Part) -> Result<Volume, ext4::Why> {
+        Ext4::mount(part, Memory::take).map(Volume::Ext4)
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Volume::Fat(f) if f.kind() == fat::Kind::Fat32 => "FAT32",
             Volume::Fat(_) => "FAT16",
             Volume::Exfat(_) => "exFAT",
+            Volume::Ext4(f) => f.kind(),
         }
     }
 
-    fn disk(&self) -> &Stick {
+    fn part(&self) -> &Part {
         on!(self, f => f.disk())
+    }
+
+    fn disk(&self) -> &Blk {
+        &self.part().disk
     }
 }
 
-/// Tries to mount a stick that failed to read: it may still be waking up.
+/// Looks at a disk that failed to read: it may still be waking up.
 const TRIES: u8 = 3;
 
-#[allow(clippy::large_enum_variant)]
-enum Place {
+/// What is known of the place of a stick or card.
+enum Look {
     Empty,
-    /// Mounted as `usb<n>`.
-    Mounted(Volume, u32),
-    /// Looked at, and not FAT nor exFAT (or the disk arcane's files are on, or one
-    /// arcane was put on), or still unreadable after `TRIES`.
-    Not(Blk),
-    /// Unreadable so far: tried that many times.
+    /// Looked at: what jinxed knows on it is mounted (nothing, for the disk
+    /// arcane's files are on, or one arcane was put on), but for what is
+    /// still unreadable after `TRIES`.
+    Done(Blk),
+    /// Some of it is unreadable so far: tried that many times.
     Again(Blk, u8),
 }
 
-static mut PLACES: [Place; MAX_DISKS] = [const { Place::Empty }; MAX_DISKS];
+/// Volumes of other systems mounted from one disk; more are not looked at.
+const PER_DISK: usize = 16;
+/// Volumes mounted at once: for each stick or card what it comes with, at its
+/// index, then the others: no disk takes another's place.
+const MAX: usize = MAX_DISKS + PER_DISK * block::MAX;
+
+static mut LOOKS: [Look; MAX_DISKS] = [const { Look::Empty }; MAX_DISKS];
+/// `MAX` of them from `init` on, in frames of their own: there is little room
+/// for them in jinxed.
+static mut VOLUMES: &mut [Option<(Volume, Name)>] = &mut [];
 /// The number of the next stick mounted: a name is never given again, so
 /// a file opened on a stick taken out is never found on the next one.
 static mut NEXT: u32 = 0;
+/// Times each disk of `block::targets` inside the PC may still be looked at.
+static mut INSIDE: [u8; block::MAX] = [TRIES; block::MAX];
 
-fn places() -> &'static mut [Place; MAX_DISKS] {
+fn volumes() -> &'static mut [Option<(Volume, Name)>] {
     // SAFETY: jinxed runs one thing at a time, and the timer never comes here.
-    unsafe { &mut *core::ptr::addr_of_mut!(PLACES) }
+    unsafe { &mut *core::ptr::addr_of_mut!(VOLUMES) }
 }
 
-/// `usb<n>`.
+/// `usb<n>`, or `sata0p<n>`.
+#[derive(Clone, Copy)]
 struct Name([u8; 16], usize);
 
 impl Name {
-    fn new(n: u32) -> Name {
-        let mut b = [0u8; 16];
-        b[..3].copy_from_slice(b"usb");
-        let mut d = [0u8; 10];
-        let (mut n, mut k) = (n, d.len());
-        loop {
-            k -= 1;
-            d[k] = b'0' + (n % 10) as u8;
-            n /= 10;
-            if n == 0 {
-                break;
-            }
-        }
-        let len = d.len() - k;
-        b[3..3 + len].copy_from_slice(&d[k..]);
-        Name(b, 3 + len)
+    fn new(text: core::fmt::Arguments) -> Name {
+        let mut n = Name([0; 16], 0);
+        let _ = n.write_fmt(text);
+        n
     }
 
     fn as_str(&self) -> &str {
@@ -155,94 +238,207 @@ impl Name {
     }
 }
 
-/// The stick or card in place `i` now.
-fn now(i: usize) -> Option<Blk> {
-    match i.checked_sub(usbdisk::MAX_DISKS) {
-        None => usbdisk::disks().find(|d| d.index() == i).map(Blk::Usb),
-        Some(slot) => sdhci::disks().find(|d| d.index() == slot && !d.emmc()).map(Blk::Sd),
+/// The place of a stick or card.
+fn place(disk: &Blk) -> usize {
+    match disk {
+        Blk::Usb(d) => d.index(),
+        Blk::Sd(d) => usbdisk::MAX_DISKS + d.index(),
+        _ => 0,
     }
 }
 
-/// Matches the places to the sticks and cards there now.
+/// The stick or card in place `i` now.
+fn now(i: usize) -> Option<Blk> {
+    let cards = sdhci::disks().filter(|d| !d.emmc()).map(Blk::Sd);
+    usbdisk::disks().map(Blk::Usb).chain(cards).find(|d| place(d) == i)
+}
+
+impl Write for Name {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let to = self.0.get_mut(self.1..self.1 + s.len()).ok_or(core::fmt::Error)?;
+        to.copy_from_slice(s.as_bytes());
+        self.1 += s.len();
+        Ok(())
+    }
+}
+
+/// Partition `.1` of a disk, or (0) the whole of it, for the log.
+struct Place(Blk, u32);
+
+impl core::fmt::Display for Place {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let kind = match self.0 {
+            Blk::Usb(_) => "usb",
+            d if d.removable() => "card",
+            _ => "disk",
+        };
+        write!(f, "{kind}: {}", self.0.name())?;
+        if self.1 > 0 { write!(f, " partition {}", self.1) } else { Ok(()) }
+    }
+}
+
+/// Keeps `v`, found at `place`, in `free`, under its name.
+fn add(free: &mut Option<(Volume, Name)>, v: Volume, place: Place) {
+    let name = match (&place.0, place.1) {
+        (d, _) if d.removable() => {
+            d.keep();
+            // SAFETY: as `volumes`.
+            let n = unsafe { NEXT };
+            unsafe { NEXT = n.wrapping_add(1) };
+            Name::new(format_args!("usb{n}"))
+        }
+        (d, 0) => Name::new(format_args!("{}", d.name())),
+        (d, n) => Name::new(format_args!("{}p{n}", d.name())),
+    };
+    let how = if matches!(v, Volume::Fat(_) | Volume::Exfat(_)) { "" } else { " (read only)" };
+    let _ = writeln!(crate::serial::Serial, "{place} is {}, in {}/{}{}", v.kind(), MEDIA, name.as_str(), how);
+    *free = Some((v, name));
+}
+
+/// Mounts what jinxed knows on `disk` and is not mounted yet; Err when some
+/// of it could not be read. That was tried `tried` times before: each time
+/// goes past one more place that cannot be read, no further, as a broken
+/// disk may take long for each.
+fn open(disk: Blk, tried: u8) -> Result<(), ()> {
+    let (sticks, others) = volumes().split_at_mut(MAX_DISKS);
+    let whole = Part { disk, start: 0, sectors: disk.sectors(), since: waited() };
+    let mut failed = 0;
+    let mut unread = |n: u32| {
+        let next = if tried + 1 < TRIES { ", tried again at the next look" } else { "" };
+        let _ = writeln!(crate::serial::Serial, "{} could not be read{next}", Place(disk, n));
+        failed += 1;
+        if failed > tried { Err(()) } else { Ok(()) }
+    };
+    if disk.removable() {
+        let own = &mut sticks[place(&disk)];
+        if own.is_none() {
+            match Volume::stick(whole) {
+                Ok(v) => add(own, v, Place(disk, 0)),
+                Err(fat::Error::Io) => unread(0)?,
+                Err(_) => {}
+            }
+        }
+    }
+    // Mounts `part`; whether there is something of another system in it.
+    let mut look = |part: Part, n: u32| {
+        let place = Place(disk, n);
+        let mut mounted = 0;
+        for (v, _) in others.iter().flatten().filter(|(v, _)| v.disk().same(&disk)) {
+            let there = v.part();
+            if there.start == part.start {
+                return Ok(true);
+            }
+            // Only a table made to mislead has these.
+            if part.start < there.start + there.sectors && there.start < part.start + part.sectors {
+                return Ok(false);
+            }
+            mounted += 1;
+        }
+        match Volume::read_only(Part { since: waited(), ..part }) {
+            Ok(v) => match others.iter_mut().find(|v| v.is_none()) {
+                Some(free) if mounted < PER_DISK => add(free, v, place),
+                _ => {
+                    let _ = writeln!(crate::serial::Serial, "{place} is {}, not opened: {PER_DISK} of its disk are", v.kind());
+                }
+            },
+            Err(ext4::Why::Io) => {
+                unread(n)?;
+                return Ok(false);
+            }
+            Err(ext4::Why::Refused(why)) => {
+                let _ = writeln!(crate::serial::Serial, "{place} is ext4, not opened: {why}");
+            }
+            Err(ext4::Why::NotExt4) => return Ok(false),
+        }
+        Ok(true)
+    };
+    if !look(whole, 0)? {
+        // All of the table first: mounting takes its own time.
+        let (mut found, mut n) = ([(0, 0, 0); parts::MOST], 0);
+        let table = Part { since: waited(), ..whole };
+        let read = parts::each(&mut { table }, &mut |p| {
+            found[n] = (p.number, p.start, p.sectors);
+            n += 1;
+            n < found.len()
+        });
+        for &(n, start, sectors) in &found[..n] {
+            look(Part { start, sectors, ..whole }, n)?;
+        }
+        if read.is_err() {
+            unread(0)?;
+        }
+    }
+    if failed > 0 { Err(()) } else { Ok(()) }
+}
+
+/// Matches what is mounted to the sticks and cards there now.
 fn refresh() {
     sdhci::refresh();
+    // SAFETY: as `volumes`.
+    let (looks, inside) = unsafe { (&mut *core::ptr::addr_of_mut!(LOOKS), &mut *core::ptr::addr_of_mut!(INSIDE)) };
+    for (disk, left) in block::targets().iter().flatten().zip(inside).filter(|(d, left)| !d.removable() && **left > 0) {
+        *left = if open(*disk, TRIES - *left).is_ok() { 0 } else { *left - 1 };
+    }
     let arcane = crate::disk::arcane_disk();
-    for (i, place) in places().iter_mut().enumerate() {
+    for (i, look) in looks.iter_mut().enumerate() {
         let now = now(i);
-        let same = match (&*place, &now) {
-            (Place::Mounted(f, _), Some(d)) => f.disk().0.same(d),
-            (Place::Not(old), Some(d)) => old.same(d),
-            (Place::Again(old, n), Some(d)) => old.same(d) && *n >= TRIES,
-            (Place::Empty, None) => true,
+        let same = match (&*look, &now) {
+            (Look::Done(old), Some(d)) => old.same(d),
+            (Look::Again(old, n), Some(d)) => old.same(d) && *n >= TRIES,
+            (Look::Empty, None) => true,
             _ => false,
         };
         if same {
             continue;
         }
-        let tried = match &*place {
-            Place::Again(old, n) if now.is_some_and(|d| old.same(&d)) => *n,
-            _ => 0,
-        };
-        *place = match now {
-            None => Place::Empty,
-            Some(d) if arcane.is_some_and(|j| j.same(&d)) => Place::Not(d),
-            Some(d) => match Volume::mount(Stick(d, polls())) {
-                Ok(f) => {
-                    d.keep();
-                    // SAFETY: as `places`.
-                    let n = unsafe { NEXT };
-                    unsafe { NEXT = n.wrapping_add(1) };
-                    let mut log = crate::serial::Serial;
-                    let _ = core::fmt::Write::write_fmt(
-                        &mut log,
-                        format_args!("{}: {} is {}, in {}/{}\n", if matches!(d, Blk::Usb(_)) { "usb" } else { "card" }, d.name(), f.kind(), MEDIA, Name::new(n).as_str()),
-                    );
-                    Place::Mounted(f, n)
+        let tried = match &*look {
+            Look::Again(old, n) if now.is_some_and(|d| old.same(&d)) => *n,
+            _ => {
+                let on = |v: &Volume| v.disk().removable() && place(v.disk()) == i;
+                for v in volumes().iter_mut().filter(|v| v.as_ref().is_some_and(|(v, _)| on(v))) {
+                    *v = None;
                 }
-                Err(fat::Error::Io) if tried + 1 < TRIES => Place::Again(d, tried + 1),
-                Err(_) => Place::Not(d),
-            },
+                0
+            }
+        };
+        *look = match now {
+            None => Look::Empty,
+            Some(d) if arcane.is_some_and(|j| j.same(&d)) => Look::Done(d),
+            Some(d) => {
+                if open(d, tried).is_err() && tried + 1 < TRIES { Look::Again(d, tried + 1) } else { Look::Done(d) }
+            }
         };
     }
 }
 
-/// Calls `f` with the name in `/arcane/usb` of each stick mounted now, and
+/// Calls `f` with the name in `/arcane/usb` of each volume mounted now, and
 /// its file system (it does not look for new ones).
 pub fn mounted(mut f: impl FnMut(&str, &'static str)) {
-    for p in places() {
-        if let Place::Mounted(v, n) = p {
-            f(Name::new(*n).as_str(), if matches!(v, Volume::Exfat(_)) { "exfat" } else { "vfat" });
-        }
+    for (v, name) in volumes().iter().flatten() {
+        let kind = match v {
+            Volume::Fat(_) => "vfat",
+            Volume::Exfat(_) => "exfat",
+            Volume::Ext4(_) => "ext4",
+        };
+        f(name.as_str(), kind);
     }
 }
 
 /// Forgets what was on `disk`: arcane is being put on it.
 pub fn forget(disk: &Blk) {
-    for place in places().iter_mut() {
-        if let Place::Mounted(f, _) = place {
-            if f.disk().0.same(disk) {
-                *place = Place::Not(*disk);
-            }
-        }
+    for v in volumes().iter_mut().filter(|v| v.as_ref().is_some_and(|(v, _)| v.disk().same(disk))) {
+        *v = None;
     }
 }
 
-/// The stick named at the start of `rest` ("usb0/..."), and what follows;
+/// The volume named at the start of `rest` ("usb0/..."), and what follows;
 /// its look begins now.
-fn stick(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
+fn volume(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
     let (name, inner) = rest.split_once('/').unwrap_or((rest, ""));
     refresh();
-    places()
-        .iter_mut()
-        .find_map(|p| match p {
-            Place::Mounted(f, n) if Name::new(*n).as_str() == name => Some(f),
-            _ => None,
-        })
-        .map(|f| {
-            on!(&mut *f, f => f.disk_mut().1 = polls());
-            (f, inner)
-        })
-        .ok_or(jfs::Error::NotFound)
+    let (v, _) = volumes().iter_mut().flatten().find(|(_, n)| n.as_str() == name).ok_or(jfs::Error::NotFound)?;
+    on!(&mut *v, f => f.disk_mut().since = waited());
+    Ok((v, inner))
 }
 
 /// What is under `/arcane/usb` in `path`: None if it is not there, "" for
@@ -265,7 +461,19 @@ fn error(e: fat::Error) -> jfs::Error {
         fat::Error::Full => jfs::Error::DiskFull,
         fat::Error::BadName => jfs::Error::BadName,
         fat::Error::IntoItself => jfs::Error::IntoItself,
+        fat::Error::ReadOnly => jfs::Error::Protected,
         _ => jfs::Error::Io,
+    }
+}
+
+/// Whether programs may not have `path`: on a disk inside the PC, where it
+/// is another system's, and that system does not let everyone read it.
+pub fn closed(path: &str) -> bool {
+    match under(path).filter(|rest| !rest.is_empty()).map(volume) {
+        Some(Ok((Volume::Ext4(f), inner))) if !f.disk().disk.removable() => {
+            !matches!(f.open_to_all(inner), Ok(true) | Err(fat::Error::NotFound | fat::Error::NotAFolder))
+        }
+        _ => false,
     }
 }
 
@@ -279,10 +487,10 @@ fn info(path: &str) -> Option<Result<jfs::Info, jfs::Error>> {
     if rest.is_empty() {
         return Some(Ok(jfs::Info { kind: jfs::Kind::Folder, size: 0 }));
     }
-    Some(stick(rest).and_then(|(f, inner)| {
-        let e = on!(f, f => f.find(inner)).map_err(error)?;
-        let kind = if e.folder { jfs::Kind::Folder } else { jfs::Kind::File };
-        Ok(jfs::Info { kind, size: e.size })
+    Some(volume(rest).and_then(|(f, inner)| {
+        let (folder, size) = on!(f, f => f.find(inner).map(|e| (e.folder, e.size))).map_err(error)?;
+        let kind = if folder { jfs::Kind::Folder } else { jfs::Kind::File };
+        Ok(jfs::Info { kind, size })
     }))
 }
 
@@ -290,14 +498,12 @@ fn list(path: &str, out: &mut dyn FnMut(&str, bool)) -> Option<Result<(), jfs::E
     let rest = under(path)?;
     if rest.is_empty() {
         refresh();
-        for p in places().iter() {
-            if let Place::Mounted(_, n) = p {
-                out(Name::new(*n).as_str(), true);
-            }
+        for (_, name) in volumes().iter().flatten() {
+            out(name.as_str(), true);
         }
         return Some(Ok(()));
     }
-    Some(stick(rest).and_then(|(f, inner)| on!(f, f => f.list(inner, out)).map_err(error)))
+    Some(volume(rest).and_then(|(f, inner)| on!(f, f => f.list(inner, out)).map_err(error)))
 }
 
 fn read(path: &str, offset: u32, buf: &mut [u8]) -> Option<Result<usize, jfs::Error>> {
@@ -305,16 +511,16 @@ fn read(path: &str, offset: u32, buf: &mut [u8]) -> Option<Result<usize, jfs::Er
     if rest.is_empty() {
         return Some(Err(jfs::Error::IsAFolder));
     }
-    Some(stick(rest).and_then(|(f, inner)| on!(f, f => f.read(inner, offset, buf)).map_err(error)))
+    Some(volume(rest).and_then(|(f, inner)| on!(f, f => f.read(inner, offset, buf)).map_err(error)))
 }
 
-/// `usb` in `/arcane`, while a stick is there.
+/// `usb` in `/arcane`, while there is something in it.
 fn more(folder: &str, out: &mut dyn FnMut(&str)) {
     if folder != jfs::parent(MEDIA) {
         return;
     }
     refresh();
-    if places().iter().any(|p| matches!(p, Place::Mounted(..))) {
+    if volumes().iter().any(|v| v.is_some()) {
         out(jfs::name(MEDIA));
     }
 }
@@ -353,7 +559,7 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
             Rename(inner, to)
         }
     };
-    let (f, _) = stick(name)?;
+    let (f, _) = volume(name)?;
     let t = crate::rtc::now();
     let now = fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32);
     let r = on!(&mut *f, f => {
@@ -363,11 +569,21 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
     .map_err(error);
     // Out of the stick's cache, so that it can be taken out after. Err if
     // it is gone or stuck: `move` must not delete the first one then.
-    r.and(f.disk().0.flush().map_err(|_| jfs::Error::Io))
+    r.and(f.disk().flush().map_err(|_| jfs::Error::Io))
 }
 
 static MOUNTED: Mounted = Mounted { info, list, read, more, change };
 
 pub fn init() {
+    let bytes = size_of::<[Option<(Volume, Name)>; MAX]>() as u64;
+    let Some(at) = frames().alloc_contiguous(bytes.div_ceil(PAGE)) else { return };
+    // SAFETY: at boot, before anything else here; fresh, identity-mapped
+    // frames, never given back.
+    let all = unsafe { core::slice::from_raw_parts_mut(at as *mut MaybeUninit<Option<(Volume, Name)>>, MAX) };
+    for v in all.iter_mut() {
+        v.write(None);
+    }
+    // SAFETY: as above; each was just written.
+    unsafe { VOLUMES = &mut *(all as *mut [_] as *mut _) };
     fs::set_mounted(&MOUNTED);
 }

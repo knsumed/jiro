@@ -4,7 +4,7 @@
 //! `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
@@ -16,6 +16,11 @@ use crate::arch::ata::Ata;
 use crate::nvme::Nvme;
 use crate::usbdisk::UsbDisk;
 use crate::{scsi, sdhci, virtio_disk};
+
+/// Microseconds, about, jinxed waited for the disks inside the PC and the
+/// cards so far: what reading them cost, as jinxed has no clock running then
+/// (`usbdisk::polls` for the USB ones).
+pub static WAITED: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy)]
 pub enum Blk {
@@ -108,12 +113,12 @@ impl Blk {
         }
     }
 
-    /// Whether `other` is this very stick or card (not one put in its place).
+    /// Whether `other` is this very disk (not a stick or card put in its place).
     pub fn same(&self, other: &Blk) -> bool {
         match (self, other) {
             (Blk::Usb(a), Blk::Usb(b)) => a.same(b),
             (Blk::Sd(a), Blk::Sd(b)) => a.same(b),
-            _ => false,
+            _ => self.name() == other.name(),
         }
     }
 

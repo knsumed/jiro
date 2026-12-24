@@ -68,6 +68,8 @@ fn wait_ready(limit: u32) -> Result<u8, IoError> {
         if s & BSY == 0 {
             return Ok(s);
         }
+        // Such a read takes about 1 µs.
+        crate::block::WAITED.fetch_add(1, Relaxed);
     }
     Err(IoError)
 }

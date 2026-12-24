@@ -3272,6 +3272,129 @@ BOOT_MENU=pause5 BOOT_VGA=std BOOT_EXTRA="-machine pc,i8042=off -device virtio-k
 serial_has virtio-mouse "input: virtio, 1 keyboards, 1 mice"
 pixel virtio-mouse-menu 200 319 161020
 
+# ext4: a stick with a GPT, FAT and then ext4 (made by mkfs.ext4), plugged
+# in after boot; and a SATA disk with an MBR: an ext4 that Linux did not
+# unmount (its last changes are only in the journal: jinxed/src/ext4/fixtures),
+# an ext2 in a logical partition, and one jinxed refuses; and an NVMe disk
+# that is an ext2, with no table, whose superblock cannot be read the first
+# time. Read by jsh, by a program and by a Linux one, copied to arcane's
+# disk, never written.
+if [ -x /usr/sbin/mkfs.ext4 ]; then
+rm -rf build/ext4-files build/ext4-root && mkdir -p build/ext4-files/photos/2026 build/ext4-files/programs build/ext4-files/many
+printf 'hello from ext4\n' >build/ext4-files/hello.txt
+printf 'summer\n' >"build/ext4-files/photos/2026/été à Paris.txt"
+printf 'a name of many words\n' >"build/ext4-files/$(printf 'long-%.0s' $(seq 40)).txt"
+python3 -c 'import random, sys; random.seed(4); sys.stdout.buffer.write(random.randbytes(1500001))' >build/ext4-files/big.bin
+cp build/root/arcane/system/programs/tabi.jx build/ext4-files/programs/
+for i in $(seq 600); do echo "$i" >"build/ext4-files/many/note-$i.txt"; done
+mkdir -p build/ext4-files/mine/shut
+echo 'only jsh reads this' >build/ext4-files/mine/key
+echo 'nor this' >build/ext4-files/mine/shut/inside
+chmod 600 build/ext4-files/mine/key && chmod 700 build/ext4-files/mine/shut
+ln -s ../photos/2026 build/ext4-files/programs/pictures
+ln -s /hello.txt build/ext4-files/photos/link.txt
+ln -s ../photos build/ext4-files/photos/round
+rm -f build/ext4-part.img build/ext2-part.img build/ext4-large.img build/ext4-stick.img build/ext4-sata.img
+/usr/sbin/mkfs.ext4 -q -F -d build/ext4-files build/ext4-part.img 24M
+/usr/sbin/mkfs.ext2 -q -F -b 1024 -d build/ext4-files build/ext2-part.img 12M
+/usr/sbin/mkfs.ext4 -q -F -b 65536 build/ext4-large.img 16M 2>/dev/null
+python3 tools/sparse.py unpack jinxed/src/ext4/fixtures/dirty-ordered.sparse build/ext4-dirty.img
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse build/ext4-fat.img
+python3 - <<'PY'
+import struct, uuid, zlib
+S = 512
+def disk(mib, parts):
+    d = bytearray(mib << 20)
+    for start, _, file in parts:
+        data = open(f"build/{file}.img", "rb").read()
+        d[start * S:start * S + len(data)] = data
+    return d
+def entry(d, sector, i, kind, start, n):
+    struct.pack_into("<B3sB3sII", d, sector * S + 446 + 16 * i, 0, b"\xfe\xff\xff", kind, b"\xfe\xff\xff", start, n)
+    d[sector * S + 510:sector * S + 512] = b"\x55\xaa"
+# The stick: a GPT with FAT32 and a Linux file system.
+kinds = {"ext4-fat": "EBD0A0A2-B9E5-4433-87C0-68B6B72699C7", "ext4-part": "0FC63DAF-8483-4772-8E79-3D69D8477DE4"}
+parts = [(2048, 81920, "ext4-fat"), (83968, 49152, "ext4-part")]
+d = disk(68, parts)
+last = len(d) // S - 1
+entry(d, 0, 0, 0xEE, 1, last)
+table = b"".join(uuid.UUID(kinds[f]).bytes_le + uuid.UUID(int=s).bytes_le + struct.pack("<QQQ", s, s + n - 1, 0) + bytes(72) for s, n, f in parts).ljust(128 * 128, b"\0")
+def header(at, other, entries):
+    h = bytearray(struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, at, other, 34, last - 33, uuid.UUID(int=9).bytes_le, entries, 128, 128, zlib.crc32(table)))
+    struct.pack_into("<I", h, 16, zlib.crc32(h))
+    d[at * S:at * S + 92] = h
+    d[entries * S:entries * S + len(table)] = table
+header(1, last, 2)
+header(last, 1, last - 32)
+open("build/ext4-stick.img", "wb").write(d)
+# The disk: an MBR, its second partition holding a logical one.
+d = disk(40, [(2048, 8192, "ext4-dirty"), (12288, 24576, "ext2-part"), (43008, 32768, "ext4-large")])
+entry(d, 0, 0, 0x83, 2048, 8192)
+entry(d, 0, 1, 0x05, 10240, 30720)
+entry(d, 0, 2, 0x83, 43008, 32768)
+entry(d, 10240, 0, 0x83, 2048, 24576)
+# The first one again: not mounted twice.
+entry(d, 0, 3, 0x83, 2048, 8192)
+open("build/ext4-sata.img", "wb").write(d)
+PY
+sha256sum build/ext4-stick.img build/ext4-sata.img build/ext2-part.img >build/ext4.sums
+cp -r build/root build/ext4-root
+musl-gcc -static-pie -O2 -Wall -o build/ext4-root/arcane/system/tree tests/linux/tree.c
+rm -f build/ext4-disk.img
+jfs/target/release/mkjfs build/ext4-disk.img build/ext4-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=360 BOOT_MENU="" BOOT_DISK=build/ext4-disk.img BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 \
+  -drive if=none,id=stick,format=raw,file=build/ext4-stick.img $(sata_disk build/ext4-sata.img) $(nvme_disk build/ext2-part.img,file.driver=blkdebug,file.inject-error.0.event=read_aio,file.inject-error.0.sector=2,file.inject-error.0.once=on | sed 's/file=/file.image.filename=/')" \
+  boot build/arcane.img ext4 pause8 $(keys "ls /arcane/usb" "cd /arcane/usb/sata0p1" "ls" "cat changed.txt" "cat old/link" "ls new | wc -w" "ls old" \
+    "cd /arcane/usb/sata0p5" "cat hello.txt" "cat photos/2026/*" "run /arcane/system/tree /arcane/usb/sata0p5/mine" "cat mine/key") \
+  mon:device_add:usb-storage,bus=xhci.0,port=1,drive=stick,id=s1 pause3 \
+  $(keys "cd /arcane/usb/usb1" "ls" "cat programs/pictures/*" "cat photos/link.txt" "ls photos" "ls many | wc -w" "cat many/note-599.txt" \
+    "run same programs/tabi.jx /arcane/system/programs/tabi.jx" "cp big.bin /arcane/home" "cp -r photos /arcane/home/ph" "find /arcane/home/ph" \
+    "write hello.txt no" "rm hello.txt" "make here" "mv photos ph" "cp /arcane/home/notes.txt ." "run /arcane/system/tree /arcane/usb/usb1/photos" "cat hello.txt") \
+  pause3 mon:device_del:s1 pause2 $(keys "ls /arcane/usb" "cat /arcane/usb/nvme0/hello.txt" "cat hello.txt")
+serial_has ext4 "disk: sata0 partition 1 is ext4, in /arcane/usb/sata0p1 (read only)"
+serial_has ext4 "disk: sata0 partition 5 is ext2, in /arcane/usb/sata0p5 (read only)"
+serial_has ext4 "disk: nvme0 is ext2, in /arcane/usb/nvme0 (read only)"
+serial_has ext4 "disk: nvme0 could not be read, tried again at the next look"
+serial_has ext4 "disk: sata0 partition 3 is ext4, not opened: its blocks are larger than 4 KiB"
+serial_has ext4 "usb: usb0 is FAT32, in /arcane/usb/usb0"
+serial_has ext4 "usb: usb0 partition 2 is ext4, in /arcane/usb/usb1 (read only)"
+# The one read at the second try is mounted after.
+serial_has ext4 "sata0p1/  sata0p5/  nvme0/"
+# What is closed to others on a disk inside is closed to programs, not to jsh.
+serial_has ext4 "tree: /arcane/usb/sata0p5/mine/key: Operation not permitted"
+serial_has ext4 "tree: /arcane/usb/sata0p5/mine/shut: Operation not permitted"
+if grep -q "mine/shut/inside" build/ext4.serial; then echo "FAIL [ext4] a program saw into a closed folder"; ok=0; fi
+serial_has ext4 "only jsh reads this"
+# The journal's changes, and what they took away.
+serial_has ext4 "lost+found/  changed.txt  new/  old/"
+serial_has ext4 "the new words, longer"
+serial_has ext4 "moves"
+serial_has ext4 "$(printf 'long-%.0s' $(seq 40)).txt"
+serial_has ext4 "2026/  link.txt"
+# What was copied is on arcane's disk as it was.
+if python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(0 if d.count(f) == 1 else 1)' build/ext4-disk.img build/ext4-files/big.bin
+then echo "PASS [ext4] a large file copied to arcane's disk"
+else echo "FAIL [ext4] the large file is not on arcane's disk"; ok=0; fi
+serial_has ext4 "/arcane/home/ph/2026/été à Paris.txt"
+sum=$(python3 -c 'import functools; print(functools.reduce(lambda s, b: (s * 31 + b) & 0xffffffff, open("build/ext4-files/hello.txt", "rb").read(), 0))')
+serial_has ext4 "tree: /arcane/usb/usb1/photos/link.txt 16 $sum whole"
+serial_has ext4 "tree: /arcane/usb/usb1/photos/2026/été à Paris.txt 7"
+serial_has ext4 "tree: a new file: refused"
+for line in same 600 599; do
+  if tr -d '\r' <build/ext4.serial | tr -d ' ' | grep -qx "$line"; then echo "PASS [ext4] serial has the line '$line'"
+  else echo "FAIL [ext4] serial lacks the line '$line'"; ok=0; fi
+done
+for what in "write: can't change hello.txt" "rm: can't change hello.txt"; do serial_has ext4 "$what"; done
+# Three files of it before the stick was out, one after (the NVMe disk's).
+if [ "$(grep -c "hello from ext4" build/ext4.serial)" = 4 ]; then echo "PASS [ext4] read, and gone with the stick"
+else echo "FAIL [ext4] not read, or not gone with the stick"; ok=0; fi
+if sha256sum -c build/ext4.sums >/dev/null 2>&1; then echo "PASS [ext4] nothing was written"
+else echo "FAIL [ext4] the disks were written to"; ok=0; fi
+if grep -q "jinxed panic" build/ext4.serial; then echo "FAIL [ext4] unexpected panic"; ok=0; fi
+else echo "SKIP [ext4] no mkfs.ext4 (e2fsprogs)"
+fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

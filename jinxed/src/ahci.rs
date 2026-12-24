@@ -12,7 +12,7 @@ use jinxed::storage::ahci::*;
 use jinxed::storage::health::{self, Health};
 use jinxed::storage::{ata_extras, ata_identity, ata_shift, model_str, runs, trim_list, wide, MAX_RUN, SECTOR, TRIM_MAX};
 
-use crate::arch::outb;
+use crate::regs::delay_us;
 use crate::{mmio, pci};
 
 /// Polls of 1 µs before giving up: IDENTIFY, or a port stop (1 s).
@@ -53,12 +53,6 @@ pub struct Ahci {
 
 #[derive(Debug)]
 pub struct IoError;
-
-fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
 
 fn rd(at: u64) -> u32 {
     unsafe { read_volatile(at as *const u32) }

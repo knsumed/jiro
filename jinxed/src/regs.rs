@@ -2,6 +2,7 @@
 //! share: device registers (or memory shared with a device) read and
 //! written by offset, and waiting with a limit.
 
+use core::sync::atomic::Ordering::Relaxed;
 use core::ptr::{read_volatile, write_volatile};
 
 use jinxed::memory::frames::FrameAllocator;
@@ -73,11 +74,12 @@ impl Regs {
     }
 }
 
-/// About `us` microseconds.
+/// About `us` microseconds, for a disk (`block::WAITED`).
 pub fn delay_us(us: u32) {
     for _ in 0..us {
         unsafe { outb(0x80, 0) };
     }
+    crate::block::WAITED.fetch_add(us as u64, Relaxed);
 }
 
 /// Asks `f` every microsecond, `us` times at most; its answer, or None.
