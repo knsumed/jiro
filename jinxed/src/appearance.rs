@@ -1,6 +1,6 @@
 //! How arcane looks, from `/arcane/system/appearance.txt`: the accent (the blue
 //! of the pictures, the login, the window dots, the menu and every coloured
-//! line, one colour for all of them), the wallpaper, one of arcane's own or a
+//! line, one colour for all of them), the wallpaper, arcane's own or a
 //! picture of the user's, and the login's picture.
 //!
 //! ```text
@@ -76,27 +76,14 @@ pub const ACCENTS: [(Color, &str); 7] = [
 /// The desktop's background.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Wall {
-    /// arcane's logo and cables, dithered in two colours.
+    /// arcane's logo and cables, the only one that comes with it.
     Arcane,
-    /// The sun, the wires and the pylon.
-    Pylon,
-    Sun,
-    Wires,
-    Grid,
-    Gradient,
-    Solid,
     /// A picture file: `Look::picture`.
     Picture,
 }
 
-pub const WALLS: [(Wall, &str); 8] = [
+pub const WALLS: [(Wall, &str); 2] = [
     (Wall::Arcane, "arcane"),
-    (Wall::Pylon, "pylon"),
-    (Wall::Sun, "sun"),
-    (Wall::Wires, "wires"),
-    (Wall::Grid, "grid"),
-    (Wall::Gradient, "gradient"),
-    (Wall::Solid, "solid"),
     (Wall::Picture, "picture"),
 ];
 

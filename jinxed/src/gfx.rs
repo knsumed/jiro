@@ -289,30 +289,6 @@ impl<'a> Canvas<'a> {
         self.fill(Rect::new(r.right() - 1, r.y, 1, r.h), c);
     }
 
-    /// A top-to-bottom gradient through `stops` (percent of the height,
-    /// colour), in order.
-    pub fn gradient_v(&mut self, r: Rect, stops: &[(u8, Color)]) {
-        if stops.is_empty() || r.is_empty() {
-            return;
-        }
-        let span = (r.h - 1).max(1);
-        for y in r.y..r.bottom() {
-            let t = (y - r.y) * 100;
-            let c = match stops.iter().position(|s| s.0 as i32 * span >= t) {
-                Some(0) => stops[0].1,
-                None => stops[stops.len() - 1].1,
-                Some(i) => {
-                    let (p0, c0) = stops[i - 1];
-                    let (p1, c1) = stops[i];
-                    let range = ((p1 as i32 - p0 as i32) * span).max(1);
-                    let a = ((t - p0 as i32 * span) * 255 / range).clamp(0, 255);
-                    blend(c0, c1, a as u8)
-                }
-            };
-            self.fill(Rect::new(r.x, y, r.w, 1), c);
-        }
-    }
-
     /// An antialiased line between two points in 1/256 pixel units.
     pub fn line_fx(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: Color) {
         let (dx, dy) = (x1 - x0, y1 - y0);
@@ -340,25 +316,6 @@ impl<'a> Canvas<'a> {
     pub fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: Color) {
         let f = |v: i32| (v << 8) + 128;
         self.line_fx(f(x0), f(y0), f(x1), f(y1), c);
-    }
-
-    /// A quadratic curve from `p0` to `p2` pulled towards `p1` (pixels),
-    /// drawn as 32 straight pieces.
-    pub fn quad(&mut self, p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), c: Color) {
-        const N: i64 = 32;
-        let point = |i: i64| {
-            let (u, t) = (N - i, i);
-            let v = |a: i32, b: i32, d: i32| {
-                ((u * u * a as i64 + 2 * u * t * b as i64 + t * t * d as i64) * 256 / (N * N)) as i32 + 128
-            };
-            (v(p0.0, p1.0, p2.0), v(p0.1, p1.1, p2.1))
-        };
-        let mut prev = point(0);
-        for i in 1..=N {
-            let next = point(i);
-            self.line_fx(prev.0, prev.1, next.0, next.1, c);
-            prev = next;
-        }
     }
 
     /// A filled circle with a soft edge.

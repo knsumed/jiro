@@ -64,6 +64,14 @@ name = "jx"
 version = "0.1.0"
 
 [[package]]
+name = "paint"
+version = "0.1.0"
+dependencies = [
+ "jrt",
+ "jui",
+]
+
+[[package]]
 name = "rhello"
 version = "0.1.0"
 dependencies = [

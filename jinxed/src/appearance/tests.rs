@@ -25,8 +25,8 @@ fn rose_until_changed() {
 
 #[test]
 fn the_look_from_the_file() {
-    let l = Look::parse(b"accent 3a7bd5\nwallpaper grid\n");
-    assert_eq!((l.accent, l.wall), (0x3a7bd5, Wall::Grid));
+    let l = Look::parse(b"accent 3a7bd5\nwallpaper arcane\n");
+    assert_eq!((l.accent, l.wall), (0x3a7bd5, Wall::Arcane));
     let l = Look::parse(b"wallpaper /arcane/home/pictures/sea.png\n");
     assert_eq!((l.accent, l.wall, l.picture()), (JINX, Wall::Picture, "/arcane/home/pictures/sea.png"));
     assert_eq!(Look::parse(b"wallpaper picture\n").wall, Wall::Arcane, "a picture needs a path");
@@ -35,7 +35,7 @@ fn the_look_from_the_file() {
     let long = format!("wallpaper /{}\n", "a".repeat(PICTURE_MAX));
     assert_eq!(Look::parse(long.as_bytes()).wall, Wall::Arcane);
     assert_eq!(Look::parse("wallpaper /a été.png \n".as_bytes()).picture(), "/a été.png");
-    assert_eq!(Look::parse(b"wallpaper pylon\n").wall, Wall::Pylon);
+    assert_eq!(Look::parse(b"wallpaper pylon\n").wall, Wall::Arcane, "one of those arcane had before");
 }
 
 #[test]
@@ -54,10 +54,9 @@ fn the_login_picture() {
 fn the_look_goes_back_to_the_file() {
     let mut l = Look::new();
     l.accent = 0x2aa6ad;
-    l.wall = Wall::Solid;
     let mut out = [0u8; FILE_MAX];
     let n = l.write(&mut out);
-    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper solid\nlogin arcane\nstyle glass\n");
+    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper arcane\nlogin arcane\nstyle glass\n");
     assert_eq!(Look::parse(&out[..n]), l);
     l.login = Front::Wall;
     let n = l.write(&mut out);

@@ -583,3 +583,25 @@ fn a_larger_window_lays_the_page_out_again() {
     b.resize(w, high);
     assert_eq!(b.doc().unwrap().page.height, tall);
 }
+
+#[test]
+fn the_glass_look() {
+    let (mut b, mut h) = (browser(), Fake::default());
+    let (w, high) = (b.w, b.h);
+    let mut px = vec![0u32; (w * high) as usize];
+    crate::glass::set_glass(true);
+    b.open(&mut h, "about:start", false);
+    chrome::draw(&b, &mut px);
+    let html = pages::start(0x48b4dc, true, pages::Today::default(), 5, &[(String::from("label>&gt;x"), String::from("https://a.example/"))]);
+    // A web page of the very colour of tabi's own is not glass.
+    h.page("https://dark.example/", "<style>html{background:#0d0d0d}</style>hi");
+    b.go(&mut h, "dark.example");
+    let mut web = vec![0u32; px.len()];
+    chrome::draw(&b, &mut web);
+    b.popup = Some(Popup::Shield);
+    chrome::draw(&b, &mut px.clone());
+    crate::glass::set_glass(false);
+    let at = ((high - 40) * w + 10) as usize;
+    assert_eq!((px[at], web[at]), (crate::glass::CLEAR, 0x0d0d0d));
+    assert!(html.contains("label>Places<") && html.contains("label&gt;&amp;gt;x"));
+}

@@ -553,7 +553,7 @@ mod tests {
             include_str!("../../programs/beep.jl"),
             include_str!("../../programs/tune.jl"),
             include_str!("../../programs/play.jl"),
-            include_str!("../../programs/paint.jl"),
+            include_str!("../../programs/scribble.jl"),
             include_str!("../../tests/hostile/bomb.jl"),
         ] {
             jx::parse(&compile(src).unwrap()).unwrap();

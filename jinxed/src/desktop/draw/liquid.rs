@@ -148,7 +148,7 @@ pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Unde
 
 /// An app's name starts with a capital; anything else is as it is.
 fn title_font(title: &str) -> Font<'static> {
-    let app = APPS.iter().any(|p| title.strip_prefix(p.1).is_some_and(|r| r.is_empty() || r.starts_with(" — ")));
+    let app = title == "view" || APPS.iter().any(|p| title.strip_prefix(p.1).is_some_and(|r| r.is_empty() || r.starts_with(" — ")));
     Font::of(if app { STRONG.capital() } else { STRONG })
 }
 

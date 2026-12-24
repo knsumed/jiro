@@ -6,6 +6,8 @@ use alloc::format;
 use alloc::string::String;
 
 use super::{Browser, Focus, Popup};
+
+mod glass;
 use crate::paint::{text_width, Canvas, Rect};
 
 /// Key codes from the window (jinxed's, as jrt passes them on).
@@ -224,9 +226,63 @@ fn shield_icon(cv: &mut Canvas, x: i32, y: i32, c: u32) {
     line(cv, x + 12, y + 8, x + 6, y + 14, c);
 }
 
+/// What the address row says: the chip, and the words after it.
+fn address_text(b: &Browser) -> (String, String) {
+    let focused = b.focus == Focus::Address;
+    match (focused, b.doc()) {
+        (true, _) => (String::new(), format!("{}_", b.typed)),
+        (false, None) => (String::from("start"), String::new()),
+        (false, Some(d)) => match &d.url {
+            _ if d.address == "about:start" => (String::from("start"), String::new()),
+            _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { "arcane search" }), d.title.clone()),
+            Some(u) => web_address(u, &d.address),
+            None => (String::from("arcane"), d.address.clone()),
+        },
+    }
+}
+
+/// Has the user turned the blocker off for the page's site?
+fn site_off(b: &Browser) -> bool {
+    b.doc().and_then(|d| d.url.as_ref()).is_some_and(|u| b.blocker.site_allowed(&u.host))
+}
+
+/// The page itself, at its scroll.
+fn page(cv: &mut Canvas, l: &Layout, d: &super::Doc, scroll: i32) {
+    let view = Rect::new(l.page.x, l.page.y, l.page.w - SCROLLBAR, l.page.h);
+    cv.set_clip(view);
+    d.page.paint(cv, scroll, (view.x, view.y));
+    if d.address == "about:start" {
+        if let Some(y) = d.page.anchor("logo") {
+            let lx = view.x + (view.w - 40 - 8 - 5 * 16) / 2;
+            let ly = view.y + y - scroll + 12;
+            mask(cv, lx, ly, LOGO, TEXT);
+            if crate::glass::glass() {
+                crate::glass::letters(cv, crate::glass::mac::TITLE, lx + 52, ly + 4, "Tabi", 0xffffff);
+            } else {
+                cv.text(lx + 52, ly + 4, ">tabi", TEXT, 2, false);
+            }
+        }
+    }
+    cv.set_clip(cv.bounds());
+}
+
+/// Where the scroll bar's thumb is (its y and height), if the page is
+/// longer than the window.
+fn thumb(l: &Layout, d: &super::Doc, scroll: i32) -> Option<(i32, i32)> {
+    if d.page.height <= l.page.h || l.page.h <= 0 {
+        return None;
+    }
+    let h = (l.page.h as i64 * l.page.h as i64 / d.page.height as i64).max(20) as i32;
+    let range = (d.page.height - l.page.h).max(1);
+    Some((l.page.y + ((l.page.h - h) as i64 * scroll as i64 / range as i64) as i32, h))
+}
+
 /// Draws the whole window into `px` (`w * h`, 0x00RRGGBB).
 pub fn draw(b: &Browser, px: &mut [u32]) {
     let mut cv = Canvas::new(px, b.w, b.h);
+    if crate::glass::glass() {
+        return glass::draw(b, &mut cv);
+    }
     let l = b.layout();
     let accent = b.accent;
     cv.fill(Rect::new(0, 0, b.w, b.h), BG);
@@ -262,16 +318,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
     if focused {
         cv.frame(l.address, accent);
     }
-    let (chip, text) = match (focused, doc) {
-        (true, _) => (String::new(), format!("{}_", b.typed)),
-        (false, None) => (String::from("start"), String::new()),
-        (false, Some(d)) => match &d.url {
-            _ if d.address == "about:start" => (String::from("start"), String::new()),
-            _ if d.address.starts_with("about:search") => (String::from(if b.ddg { "DuckDuckGo" } else { "arcane search" }), d.title.clone()),
-            Some(u) => web_address(u, &d.address),
-            None => (String::from("arcane"), d.address.clone()),
-        },
-    };
+    let (chip, text) = address_text(b);
     let mut x = l.address.x + 8;
     if !chip.is_empty() {
         // A long host keeps its end (the part that says whose it is).
@@ -297,7 +344,7 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
     // the shield
     let blocked = doc.map_or(0, |d| d.stats.blocked());
     button(&mut cv, l.shield, b.popup == Some(Popup::Shield));
-    let off = doc.and_then(|d| d.url.as_ref()).is_some_and(|u| b.blocker.site_allowed(&u.host));
+    let off = site_off(b);
     shield_icon(&mut cv, l.shield.x + 10, l.shield.y + 7, if blocked > 0 { accent } else { TEXT });
     let label = if off { String::from("off") } else { format!("{} blocked", blocked) };
     cv.text(l.shield.x + 30, l.shield.y + 6, &label, if off { DIM } else { TEXT }, 1, false);
@@ -310,26 +357,12 @@ pub fn draw(b: &Browser, px: &mut [u32]) {
     // the page
     match doc {
         Some(d) => {
-            let view = Rect::new(l.page.x, l.page.y, l.page.w - SCROLLBAR, l.page.h);
-            cv.set_clip(view);
-            d.page.paint(&mut cv, t.scroll, (view.x, view.y));
-            if d.address == "about:start" {
-                if let Some(y) = d.page.anchor("logo") {
-                    let lx = view.x + (view.w - 40 - 8 - 5 * 16) / 2;
-                    let ly = view.y + y - t.scroll + 12;
-                    mask(&mut cv, lx, ly, LOGO, TEXT);
-                    cv.text(lx + 52, ly + 4, ">tabi", TEXT, 2, false);
-                }
-            }
-            cv.set_clip(cv.bounds());
+            page(&mut cv, &l, d, t.scroll);
             // the scroll bar
             let bar = Rect::new(l.page.right() - SCROLLBAR, l.page.y, SCROLLBAR, l.page.h);
             cv.fill(bar, PANEL);
-            if d.page.height > l.page.h && l.page.h > 0 {
-                let thumb_h = (l.page.h as i64 * l.page.h as i64 / d.page.height as i64).max(20) as i32;
-                let range = (d.page.height - l.page.h).max(1);
-                let ty = l.page.y + ((l.page.h - thumb_h) as i64 * t.scroll as i64 / range as i64) as i32;
-                cv.fill(Rect::new(bar.x + 2, ty, SCROLLBAR - 4, thumb_h), LINE_HI);
+            if let Some((y, h)) = thumb(&l, d, t.scroll) {
+                cv.fill(Rect::new(bar.x + 2, y, SCROLLBAR - 4, h), LINE_HI);
             }
         }
         None => {}
@@ -399,5 +432,8 @@ fn draw_status_into(cv: &mut Canvas, l: &Layout, text: &str, secure: bool, accen
 pub fn draw_status(px: &mut [u32], w: i32, h: i32, text: &str, accent: u32) {
     let mut cv = Canvas::new(px, w, h);
     let l = Layout::new(w, h, 1);
+    if crate::glass::glass() {
+        return glass::status(&mut cv, &l, text, false, accent);
+    }
     draw_status_into(&mut cv, &l, text, false, accent);
 }

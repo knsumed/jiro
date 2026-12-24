@@ -176,10 +176,13 @@ fn the_colour_follows_the_chosen_accent() {
 #[test]
 fn the_wallpaper_can_be_the_login_picture() {
     crate::appearance::set_front(Front::Wall);
-    crate::appearance::set_wall(crate::appearance::Wall::Solid);
-    let l = Login::new(Some("pao"));
-    let px = screen(1280, 800, &l);
-    assert_eq!(px[400 * 1280 + 200], draw::BG_MID);
+    crate::appearance::set_wall(crate::appearance::Wall::Picture);
+    set_size(1280, 800);
+    let mut a = Assets::load();
+    a.picture = Some(vec![0x274a61; 1280 * 800].leak());
+    let mut px = vec![0; 1280 * 800];
+    draw(&mut Canvas::new(&mut px, 1280, 800), &a, &Login::new(Some("pao")));
+    assert_eq!(px[400 * 1280 + 200], 0x274a61);
     crate::appearance::set_wall(crate::appearance::Wall::Arcane);
     crate::appearance::set_front(Front::Arcane);
     set_size(W, H);

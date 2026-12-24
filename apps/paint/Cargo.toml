@@ -1,0 +1,10 @@
+[package]
+name = "paint"
+version = "0.1.0"
+edition = "2021"
+description = "paint: draw with the mouse"
+license = "MIT"
+
+[dependencies]
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }

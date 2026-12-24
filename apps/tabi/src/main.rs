@@ -21,8 +21,8 @@ use tabi::url::Url;
 
 jrt::entry!(main);
 
-/// The accent when appearance.txt names none (arcane's red).
-const RED: u32 = 0xe8331c;
+/// The accent when appearance.txt names none (jinxed's own).
+const JINX: u32 = 0x48b4dc;
 
 /// arcane as tabi's engine sees it.
 struct Arcane {
@@ -119,7 +119,7 @@ impl Host for Arcane {
 fn accent() -> u32 {
     let mut b = Vec::new();
     if !jrt::sys::read_file("/arcane/system/appearance.txt", &mut b) {
-        return RED;
+        return JINX;
     }
     let text = String::from_utf8_lossy(&b);
     text.lines()
@@ -129,7 +129,15 @@ fn accent() -> u32 {
             if v.len() == 6 { u32::from_str_radix(v, 16).ok() } else { None }
         })
         .last()
-        .unwrap_or(RED)
+        .unwrap_or(JINX)
+}
+
+/// Does the desktop have the glass look? Then tabi has it too.
+fn glass() -> bool {
+    let mut b = Vec::new();
+    jrt::sys::read_file("/arcane/system/appearance.txt", &mut b);
+    tabi::glass::set_glass(tabi::glass::glass_in(&b));
+    tabi::glass::glass()
 }
 
 fn main(args: &str) -> i64 {
@@ -138,6 +146,9 @@ fn main(args: &str) -> i64 {
         return 1;
     }
     window::sizable();
+    if glass() {
+        window::clear();
+    }
     let mut host = Arcane { px: Pixels::for_window(), accent: accent() };
     let (w, h) = (host.px.width() as i32, host.px.height() as i32);
     let mut b = Browser::new(w, h, host.accent);

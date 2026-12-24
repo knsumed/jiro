@@ -16,6 +16,7 @@ pub mod css;
 pub mod dom;
 pub mod entities;
 pub mod font;
+pub mod glass;
 pub mod html;
 pub mod http;
 pub mod layout;

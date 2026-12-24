@@ -189,17 +189,6 @@ fn a_flat_line_and_a_half_pixel_line() {
 }
 
 #[test]
-fn a_quad_ends_at_its_points() {
-    let mut px = Vec::new();
-    let mut c = canvas(&mut px, 20, 20);
-    c.quad((0, 0), (10, 19), (19, 0), FG);
-    assert_eq!(c.get(0, 0), FG);
-    assert_eq!(c.get(19, 0), FG);
-    assert_eq!(c.get(10, 0), BG);
-    assert!((0..20).any(|y| c.get(10, y) != BG));
-}
-
-#[test]
 fn a_disc_is_round_and_solid() {
     let mut px = Vec::new();
     let mut c = canvas(&mut px, 21, 21);
@@ -210,17 +199,6 @@ fn a_disc_is_round_and_solid() {
     assert_eq!(c.get(14, 14), BG, "corner of the box is outside");
     let solid = count(&c, FG) as i32;
     assert!((60..=90).contains(&solid), "about pi*25 solid pixels, got {solid}");
-}
-
-#[test]
-fn gradient_ends_at_its_stops() {
-    let mut px = Vec::new();
-    let mut c = canvas(&mut px, 2, 11);
-    c.gradient_v(c.bounds(), &[(0, 0x000000), (50, 0x646464), (100, 0xC8C8C8)]);
-    assert_eq!(c.get(0, 0), 0x000000);
-    assert_eq!(c.get(1, 5), 0x646464);
-    assert_eq!(c.get(0, 10), 0xC8C8C8);
-    assert_eq!(c.get(0, 3), blend(0, 0x646464, 153));
 }
 
 #[test]

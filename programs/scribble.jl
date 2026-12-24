@@ -1,4 +1,4 @@
-// paint: a window to draw in with the mouse. 1 black, 2 red, 3 white
+// scribble: a window to draw in with the mouse. 1 black, 2 red, 3 white
 // (eraser), c clears, q or the close button ends it. Needs the desktop.
 
 const W: int = 320;
@@ -74,8 +74,8 @@ fn line(px: bytes, x: int, y: int) {
 }
 
 fn main() {
-    if window(W, H, "paint") < 0 {
-        print("paint: needs the desktop\n");
+    if window(W, H, "scribble") < 0 {
+        print("scribble: needs the desktop\n");
         exit(1);
     }
     let px: bytes = alloc(W * H * 4);

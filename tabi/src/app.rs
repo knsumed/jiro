@@ -186,7 +186,7 @@ impl Browser {
         for tab in &mut self.tabs {
             let Some(doc) = &mut tab.doc else { continue };
             let before = doc.page.height.max(1);
-            doc.page = layout::layout(&doc.dom, &doc.styles, area.w - chrome::SCROLLBAR);
+            doc.page = laid(&doc.dom, &doc.styles, area.w - chrome::SCROLLBAR, doc.url.is_none());
             // About the same place in the text.
             let at = tab.scroll as i64 * doc.page.height as i64 / before as i64;
             tab.scroll = (at as i32).clamp(0, (doc.page.height - area.h).max(0));
@@ -545,7 +545,7 @@ impl Browser {
             sheets.push(css::parse_sheet(&b));
         }
         let styles = css::compute(&dom, &sheets, &[]);
-        let page = layout::layout(&dom, &styles, width);
+        let page = laid(&dom, &styles, width, true);
         let title = dom.title().unwrap_or_default();
         Doc {
             address: address.to_string(),
@@ -965,7 +965,7 @@ impl Browser {
             if doc.styles.len() < doc.dom.len() {
                 doc.styles.resize(doc.dom.len(), crate::style::Style::INITIAL);
             }
-            doc.page = layout::layout(&doc.dom, &doc.styles, width);
+            doc.page = laid(&doc.dom, &doc.styles, width, doc.url.is_none());
         }
     }
 
@@ -1145,6 +1145,16 @@ impl Browser {
             }
         }
     }
+}
+
+/// The page of a document, `width` wide. One of tabi's `own`, in the glass
+/// look, has the window's glass behind it.
+fn laid(dom: &Dom, styles: &[crate::style::Style], width: i32, own: bool) -> layout::Page {
+    let mut page = layout::layout(dom, styles, width);
+    if own && crate::glass::glass() && page.background == pages::BACK {
+        page.background = crate::glass::CLEAR;
+    }
+    page
 }
 
 fn remove_attr(dom: &mut Dom, node: NodeId, name: &str) {

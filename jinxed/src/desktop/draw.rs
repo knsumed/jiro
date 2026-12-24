@@ -17,9 +17,6 @@ use round::{Under, ALL};
 pub const WINDOW_R: i32 = 8;
 
 /// arcane's other wallpapers' greys.
-pub const BG_TOP: Color = 0x1b1b1b;
-pub const BG_MID: Color = 0x111111;
-pub const BG_BOTTOM: Color = 0x0a0a0a;
 /// Warm darks and lights, as in the mockups.
 pub const LINE: Color = 0x54486a;
 pub const TEXT: Color = 0xecdfd4;
@@ -260,79 +257,14 @@ pub fn wallpaper(c: &mut Canvas, a: &Assets) {
 }
 
 /// Wallpaper `wall` drawn to fill `r` (the screen, or a thumbnail in the
-/// settings). A picture with none loaded draws the gradient.
+/// settings). A picture with none loaded draws arcane's.
 pub fn paint_wall(c: &mut Canvas, a: &Assets, wall: Wall, r: Rect) {
-    let x = |v: i32| r.x + v * r.w / 1440;
-    let y = |v: i32| r.y + v * r.h / 900;
-    let k = |v: i32| v * r.w.min(r.h * 1440 / 900) / 1440;
-    let gradient = |c: &mut Canvas| c.gradient_v(r, &[(0, BG_TOP), (55, BG_MID), (100, BG_BOTTOM)]);
-    let wires = |c: &mut Canvas| {
-        let q = |c: &mut Canvas, p: [i32; 6], col: Color| c.quad((x(p[0]), y(p[1])), (x(p[2]), y(p[3])), (x(p[4]), y(p[5])), col);
-        let wire = 0x6a6a6a;
-        q(c, [0, 118, 700, 300, 1440, 560], wire);
-        c.line(r.x, y(640), x(1440), y(60), 0x3a3a3a);
-        q(c, [1192, 262, 650, 360, 0, 330], wire);
-        q(c, [1206, 296, 650, 420, 0, 470], wire);
-        q(c, [1328, 262, 1390, 272, 1440, 262], wire);
-        q(c, [1314, 296, 1380, 306, 1440, 300], wire);
-    };
-    match wall {
-        Wall::Arcane => match a.backdrop.filter(|b| b.smooth && r != Rect::new(0, 0, w(), h())) {
+    match a.picture.filter(|_| wall == Wall::Picture) {
+        Some(p) if r.w == w() && r.h == h() => c.image(r.x, r.y, r.w, r.h, p),
+        Some(p) => thumb(c, p, r),
+        None => match a.backdrop.filter(|b| b.smooth && r != Rect::new(0, 0, w(), h())) {
             Some(b) => thumb(c, b.px, r),
             None => paint_dithered(c, a.wall_grey, a.backdrop(false), r),
-        },
-        Wall::Pylon => {
-            gradient(c);
-            c.disc(x(1176), y(140), k(56).max(2), accent());
-            wires(c);
-            let steel = |c: &mut Canvas, sx: i32, sy: i32, sw: i32, sh: i32| {
-                let least = if r.w < 400 { 1 } else { 3 };
-                let s = Rect::new(x(sx), y(sy), k(sw).max(least), (sh * r.h / 900).max(least));
-                c.fill(s, 0x262626);
-                c.frame(s, 0x7a7a7a);
-            };
-            steel(c, 1255, 214, 9, 700);
-            steel(c, 1188, 258, 144, 7);
-            steel(c, 1202, 292, 116, 6);
-            if r.w >= 400 {
-                for (sx, sy) in [(1192, 250), (1324, 250)] {
-                    steel(c, sx, sy, 5, 9);
-                }
-                for (sx, sy) in [(1206, 285), (1310, 285)] {
-                    steel(c, sx, sy, 5, 8);
-                }
-                c.line(x(1230), y(265), x(1259), y(300), 0x7a7a7a);
-                c.line(x(1290), y(265), x(1260), y(300), 0x7a7a7a);
-            }
-        }
-        Wall::Sun => {
-            gradient(c);
-            c.disc(x(720), y(400), k(110).max(3), accent());
-        }
-        Wall::Wires => {
-            gradient(c);
-            wires(c);
-        }
-        Wall::Grid => {
-            c.fill(r, 0x0d0d0d);
-            let step = (r.w / 45).max(4);
-            let mut gx = r.x + step;
-            while gx < r.right() {
-                c.fill(Rect::new(gx, r.y, 1, r.h), 0x1f1f1f);
-                gx += step;
-            }
-            let mut gy = r.y + step;
-            while gy < r.bottom() {
-                c.fill(Rect::new(r.x, gy, r.w, 1), 0x1f1f1f);
-                gy += step;
-            }
-        }
-        Wall::Gradient => gradient(c),
-        Wall::Solid => c.fill(r, BG_MID),
-        Wall::Picture => match a.picture {
-            Some(p) if r.w == w() && r.h == h() => c.image(r.x, r.y, r.w, r.h, p),
-            Some(p) => thumb(c, p, r),
-            None => gradient(c),
         },
     }
 }

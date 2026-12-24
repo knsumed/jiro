@@ -20,7 +20,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jui::{button, fit, fit_left, key, look, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
+use jui::{button, key, look, ui, Button, Canvas, Event, Field, List, Next, Rect, CELL_H, CELL_W};
 
 #[cfg(not(test))]
 jrt::entry!(main);
@@ -262,10 +262,15 @@ impl<O: Os> jui::App for Choose<O> {
     }
 
     fn draw(&mut self, c: &mut Canvas) {
-        c.fill(c.bounds(), look::PANEL);
-        c.text(PAD, PAD, &fit(&self.who, self.w - 2 * PAD), look::TEXT, 1, false);
+        let glass = ui::glass();
+        c.fill(c.bounds(), if glass { ui::CLEAR } else { look::PANEL });
+        ui::text(c, PAD, PAD, &ui::fit(&self.who, self.w - 2 * PAD), look::TEXT);
         let area = self.area();
-        c.fill(area, look::BG);
+        if glass {
+            ui::round(c, area, 9, ui::mac::FIELD, 150);
+        } else {
+            c.fill(area, look::BG);
+        }
         if self.want == Want::Link {
             // All of it: its end may matter.
             let wide = ((area.w - 2 * PAD) / CELL_W).max(1) as usize;
@@ -274,23 +279,27 @@ impl<O: Os> jui::App for Choose<O> {
                 c.text(area.x + PAD, area.y + PAD + i as i32 * ROW, line, look::TEXT, 1, false);
             }
         } else {
-            c.text(PAD, PAD + ROW, &fit_left(&self.folder, self.w - 2 * PAD), look::DIM, 1, false);
+            ui::text(c, PAD, PAD + ROW, &ui::fit_left(&self.folder, self.w - 2 * PAD), look::DIM);
         }
         for (i, r) in self.list.rows(self.names.len(), area) {
             if r.bottom() > area.bottom() {
                 break;
             }
             let on = i == self.list.at;
-            if on {
+            if on && glass {
+                ui::round(c, Rect::new(r.x + 4, r.y, r.w - 8, r.h), 6, ui::mac::deep(self.accent), 255);
+            } else if on {
                 c.fill(r, look::BUTTON);
                 c.fill(Rect::new(r.x, r.y, 3, r.h), self.accent);
             }
             let name = &self.names[i];
-            let colour = if name.ends_with('/') { self.accent } else { look::TEXT };
-            c.text(r.x + PAD, r.y + 4, &fit(name, r.w - 2 * PAD), colour, 1, false);
+            let colour = if name.ends_with('/') && !(on && glass) { self.accent } else { look::TEXT };
+            ui::text(c, r.x + PAD, r.y + 4, &ui::fit(name, r.w - 2 * PAD), colour);
         }
         self.list.scrollbar(c, self.names.len(), area);
-        c.frame(area, look::DARK_LINE);
+        if !glass {
+            c.frame(area, look::DARK_LINE);
+        }
         let field = self.field();
         if self.want == Want::Save {
             self.name.draw(c, field, true, self.accent);
@@ -303,7 +312,7 @@ impl<O: Os> jui::App for Choose<O> {
         };
         button(c, main, label, Button::Main, self.accent);
         button(c, cancel, "Cancel", Button::Plain, self.accent);
-        c.text(PAD, main.y + 7, &fit(&self.note, cancel.x - 2 * PAD), look::DIM, 1, false);
+        ui::words(c, PAD, main.y + 7, &ui::fit(&self.note, cancel.x - 2 * PAD), look::DIM);
     }
 }
 

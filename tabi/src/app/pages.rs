@@ -7,33 +7,58 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Behind our pages (in the glass look the window's glass takes its place).
+pub const BACK: u32 = 0x0d0d0d;
+
 /// What any of our pages starts with: the arcane look.
 fn head(title: &str, accent: u32) -> String {
+    let title = escape(title);
+    let back = format!("#{BACK:06x}");
+    let [text, dim, card, edge, field, line] = if crate::glass::glass() {
+        ["#f3f4f8", "#c3c6d4", "#272831", "#363845", "#17181e", "#4a4c5a"]
+    } else {
+        ["#d8d8d8", "#8a8a8a", "#111111", "#2a2a2a", "#0d0d0d", "#3a3a3a"]
+    };
     format!(
-        "<!DOCTYPE html><html><head><title>{}</title><style>\
-html, body {{ background: #0d0d0d; color: #d8d8d8; margin: 0; }}\
+        "<!DOCTYPE html><html><head><title>{title}</title><style>\
+html {{ background: {back}; }}\
+html, body {{ color: {text}; margin: 0; }}\
 body {{ padding: 24px 0; }}\
 .page {{ max-width: 640px; margin: 0 auto; }}\
-a {{ color: #d8d8d8; text-decoration: underline; }}\
-.dim {{ color: #8a8a8a; }}\
-.accent {{ color: #{:06x}; }}\
-.box {{ border: 1px solid #2a2a2a; background: #111111; padding: 8px 12px; margin: 12px 0; }}\
-.label {{ color: #8a8a8a; }}\
+a {{ color: {text}; text-decoration: underline; }}\
+.dim {{ color: {dim}; }}\
+.accent {{ color: #{accent:06x}; }}\
+.box {{ border: 1px solid {edge}; background: {card}; padding: 8px 12px; margin: 12px 0; }}\
+.label {{ color: {dim}; }}\
 h1 {{ font-size: 32px; font-weight: normal; margin: 8px 0; }}\
 h2 {{ font-size: 16px; font-weight: bold; margin: 4px 0; }}\
-input {{ background: #0d0d0d; color: #d8d8d8; border: 1px solid #3a3a3a; padding: 4px; }}\
-.tag {{ color: #{:06x}; border: 1px solid #{:06x}; padding: 0 4px; }}\
-.result {{ border-top: 1px solid #2a2a2a; padding: 8px 0; }}\
+input {{ background: {field}; color: {text}; border: 1px solid {line}; padding: 4px; }}\
+.tag {{ color: #{accent:06x}; border: 1px solid #{accent:06x}; padding: 0 4px; }}\
+.result {{ border-top: 1px solid {edge}; padding: 8px 0; }}\
 p {{ margin: 6px 0; }}\
 </style></head><body><div class=page>",
-        escape(title),
-        accent,
-        accent,
-        accent
     )
 }
 
 const FOOT: &str = "</div></body></html>";
+
+/// The end of a page: its labels are `>places`, or `Places` in the glass
+/// look. (What comes from outside is escaped: no `>` of its own.)
+fn finish(mut s: String) -> String {
+    s.push_str(FOOT);
+    if !crate::glass::glass() {
+        return s;
+    }
+    let mut parts = s.split("label>&gt;");
+    let mut o = String::from(parts.next().unwrap_or(""));
+    for p in parts {
+        let mut c = p.chars();
+        o.push_str("label>");
+        o.extend(c.next().map(|c| c.to_ascii_uppercase()));
+        o.push_str(c.as_str());
+    }
+    o
+}
 
 /// Text made safe to put in HTML.
 pub fn escape(s: &str) -> String {
@@ -111,8 +136,7 @@ Only secure (https) sites are opened.</div>",
         }
         s.push_str("</div>");
     }
-    s.push_str(FOOT);
-    s
+    finish(s)
 }
 
 /// One hit of arcane search.
@@ -147,8 +171,7 @@ pub fn results(accent: u32, query: &str, found: &[Found]) -> String {
         escape(&crate::url::encode_query(query)),
         escape(query)
     ));
-    s.push_str(FOOT);
-    s
+    finish(s)
 }
 
 /// A page saying what went wrong, in plain words, and what can be done.
@@ -157,8 +180,7 @@ pub fn error(accent: u32, title: &str, what: &str, address: &str) -> String {
     s.push_str(&format!("<h1 class=accent>{}</h1>", escape(title)));
     s.push_str(&format!("<p>{}</p>", escape(what)));
     s.push_str(&format!("<p class=dim>{}</p>", escape(address)));
-    s.push_str(FOOT);
-    s
+    finish(s)
 }
 
 /// The page shown after a file was saved instead of shown.
@@ -172,8 +194,7 @@ pub fn saved(accent: u32, path: &str, from: &str, bytes: usize) -> String {
         escape(path),
         escape(from)
     ));
-    s.push_str(FOOT);
-    s
+    finish(s)
 }
 
 /// The files below `folder` (full paths, in `files`).
@@ -187,8 +208,7 @@ pub fn folder(accent: u32, folder: &str, files: &[String]) -> String {
         let name = f.strip_prefix(folder).map_or(f.as_str(), |n| n.trim_start_matches('/'));
         s.push_str(&format!("<p><a href=\"{}\">{}</a></p>", escape(&crate::url::encode_path(f)), escape(name)));
     }
-    s.push_str(FOOT);
-    s
+    finish(s)
 }
 
 /// A text file, shown as it is.
@@ -197,8 +217,7 @@ pub fn text(accent: u32, path: &str, body: &str) -> String {
     s.push_str("<pre>");
     s.push_str(&escape(body));
     s.push_str("</pre>");
-    s.push_str(FOOT);
-    s
+    finish(s)
 }
 
 /// "about tabi".
@@ -225,6 +244,5 @@ and uBlock Origin ({} KiB in memory). Lists: /arcane/system/blocker.</div>",
         "<div class=box><span class=label>&gt;sites with the blocker off</span><br>{}</div>",
         if list.is_empty() { String::from("none") } else { list.join("<br>") }
     ));
-    s.push_str(FOOT);
-    s
+    finish(s)
 }

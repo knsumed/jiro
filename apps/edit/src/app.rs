@@ -5,7 +5,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jui::{button, fit, fit_left, key, look, text_width, Button, Canvas, Event, Field, Next, Rect, CELL_H, CELL_W};
+use jui::{button, key, look, text_width, ui, Button, Canvas, Event, Field, Next, Rect, CELL_H, CELL_W};
 
 use crate::text::Text;
 use crate::Os;
@@ -562,7 +562,15 @@ impl<O: Os> Edit<O> {
 
     fn draw_text(&self, c: &mut Canvas) {
         let a = self.area();
-        c.fill(Rect::new(0, a.y, self.w, a.h), look::BG);
+        let glass = ui::glass();
+        let back = Rect::new(0, a.y, self.w, a.h);
+        if glass {
+            // Dark enough to read on, whatever is behind.
+            c.fill_alpha(back, ui::mac::FIELD, 120);
+        } else {
+            c.fill(back, look::BG);
+        }
+        let (on, ink) = if glass { (ui::mac::deep(self.accent), ui::mac::TEXT) } else { (look::CHOSEN, look::PANEL) };
         c.set_clip(a);
         let sel = self.text.selected().unwrap_or((0, 0));
         let at = self.text.row_of(self.text.cursor);
@@ -572,11 +580,11 @@ impl<O: Os> Edit<O> {
             for (k, ch, col, w) in self.text.cells(i) {
                 let chosen = k >= sel.0 && k < sel.1;
                 if chosen {
-                    c.fill(Rect::new(x(col), y, w as i32 * CELL_W, CELL_H), look::CHOSEN);
+                    c.fill(Rect::new(x(col), y, w as i32 * CELL_W, CELL_H), on);
                 }
                 let (ch, colour) = if ch.is_control() && ch != '\t' { ('?', look::GREY) } else { (ch, look::TEXT) };
                 if !ch.is_whitespace() {
-                    c.text(x(col), y, ch.encode_utf8(&mut [0; 4]), if chosen { look::PANEL } else { colour }, 1, false);
+                    c.text(x(col), y, ch.encode_utf8(&mut [0; 4]), if chosen { ink } else { colour }, 1, false);
                 }
             }
             if i == at {
@@ -588,7 +596,12 @@ impl<O: Os> Edit<O> {
         if all > fits {
             let h = (a.h * fits / all).max(24);
             let y = a.y + ((a.h - h) as i64 * self.top as i64 / (all - fits) as i64) as i32;
-            c.fill(Rect::new(a.right() + 2, y.min(a.bottom() - h), jui::SCROLLBAR - 4, h), look::LINE);
+            let bar = Rect::new(a.right() + 2, y.min(a.bottom() - h), jui::SCROLLBAR - 4, h);
+            if glass {
+                ui::round(c, bar, 2, 0xffffff, 90);
+            } else {
+                c.fill(bar, look::LINE);
+            }
         }
     }
 }
@@ -624,21 +637,36 @@ impl<O: Os> jui::App for Edit<O> {
     }
 
     fn draw(&mut self, c: &mut Canvas) {
-        c.fill(c.bounds(), look::PANEL);
+        let glass = ui::glass();
+        c.fill(c.bounds(), if glass { ui::CLEAR } else { look::PANEL });
+        let line = |c: &mut Canvas, y: i32| {
+            let r = Rect::new(0, y, self.w, 1);
+            if glass { ui::rule(c, r) } else { c.fill(r, look::DARK_LINE) }
+        };
+        if glass {
+            ui::side(c, Rect::new(0, 0, self.w, 40));
+            ui::side(c, Rect::new(0, self.h - 24, self.w, 24));
+        }
         self.draw_text(c);
-        c.line_h(0, 39, self.w, look::DARK_LINE);
+        line(c, 39);
         let buttons = self.buttons();
         let name = if self.path.is_empty() { "new text" } else { &self.path };
         let room = buttons.iter().filter(|b| b.0.y == 6).map(|b| b.0.x).min().unwrap_or(self.w) - 60;
-        let end = c.text(14, 12, &fit_left(name, room), look::TEXT, 1, false);
+        let name = ui::fit_left(name, room);
+        let end = ui::text(c, 14, 12, &name, look::TEXT);
         if self.changed() {
-            c.fill(Rect::new(14 + end.max(text_width(&fit_left(name, room), 1)).min(room) + 10, 17, 7, 7), self.accent);
+            let dot = Rect::new(14 + end.max(ui::width(&name)).min(room) + 10, 17, 7, 7);
+            if glass {
+                ui::round(c, dot, 4, self.accent, 255);
+            } else {
+                c.fill(dot, self.accent);
+            }
         }
         let s = self.strip();
         if s.h > 0 {
-            c.fill(s, look::BLACK);
-            c.fill(Rect::new(0, s.y, s.w, 1), self.accent);
-            c.text(16, s.y + 14, &fit(&self.strip_text(), s.w - 236), look::TEXT, 1, false);
+            c.fill(s, if glass { ui::mac::CARD } else { look::BLACK });
+            c.fill(Rect::new(0, s.y, s.w, 1), if glass { ui::mac::CARD_EDGE } else { self.accent });
+            ui::words(c, 16, s.y + 14, &ui::fit(&self.strip_text(), s.w - 236), look::TEXT);
             if self.typing_in_field() {
                 self.field.draw(c, self.field_area(), true, self.accent);
             }
@@ -647,9 +675,9 @@ impl<O: Os> jui::App for Edit<O> {
             button(c, r, label, kind, self.accent);
         }
         let y = self.h - 24;
-        c.line_h(0, y, self.w, look::DARK_LINE);
-        let (line, col) = self.text.line_col();
-        let place = format!("line {line} · column {col}");
+        line(c, y);
+        let (row, col) = self.text.line_col();
+        let place = format!("line {row} · column {col}");
         let (text, wrong) = &self.message;
         let left = if !text.is_empty() {
             text.as_str()
@@ -658,8 +686,9 @@ impl<O: Os> jui::App for Edit<O> {
         } else {
             "ctrl+s saves · ctrl+z undoes · ctrl+f finds"
         };
-        c.text(14, y + 5, &fit(left, self.w - text_width(&place, 1) - 40), if *wrong { self.accent } else { look::DIM }, 1, false);
-        c.text(self.w - 14 - text_width(&place, 1), y + 5, &place, look::GREY, 1, false);
+        let (dim, grey, red) = if glass { (ui::mac::DIM, ui::mac::GREY, 0xff8d85) } else { (look::DIM, look::GREY, self.accent) };
+        ui::words(c, 14, y + 4, &ui::fit(left, self.w - ui::width(&place) - 40), if *wrong { red } else { dim });
+        ui::words(c, self.w - 16 - ui::width(&place), y + 4, &place, grey);
     }
 }
 

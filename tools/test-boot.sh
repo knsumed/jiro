@@ -284,6 +284,7 @@ pixel panic-gfx 330 205 ffffff
 # Then a program's window (winbad), and paint from the menu: its window
 # content is at 193,148 (320x240), its close button at 493..509,127..143.
 rm -rf build/graphics-root && cp -r build/root build/graphics-root
+cp tests/pictures/* build/graphics-root/arcane/home/pictures/
 build/jxrun build/jlc3.jx tests/graphics/winbad.jl build/graphics-root/arcane/system/programs/winbad.jx
 build/jxrun build/jlc3.jx tests/graphics/late.jl build/graphics-root/arcane/system/programs/late.jx
 rm -f build/graphics-disk.img
@@ -2101,7 +2102,7 @@ from PIL import Image
 p = Image.open("build/tabi-page.ppm").convert("RGB")
 sys.exit(any(p.getpixel((x, y)) != (255, 255, 255) for y in range(230, 247) for x in range(87, 1260)))'
 then echo "PASS [tabi] the advert is hidden"; else echo "FAIL [tabi] the advert shows"; ok=0; fi
-pixel tabi-bad 373 175 e5321c
+pixel tabi-bad 373 175 47b1d9
 # arcane search: the files in /arcane/home that hold the words (the list
 # system call).
 if grep -qE '^tabi: [1-9][0-9]* files hold "welcome"' build/tabi.serial; then echo "PASS [tabi] arcane search found files"

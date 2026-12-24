@@ -15,7 +15,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use jui::{button, fit, key, look, text_width, Button, Canvas, Event, Next, Rect};
+use jui::{button, key, look, ui, Button, Canvas, Event, Next, Rect};
 use jinxed::image;
 
 mod exif;
@@ -270,7 +270,8 @@ impl jui::App for View {
     }
 
     fn draw(&mut self, c: &mut Canvas) {
-        c.fill(c.bounds(), look::BLACK);
+        let glass = ui::glass();
+        c.fill(c.bounds(), if glass { ui::CLEAR } else { look::BLACK });
         let a = self.area();
         let name = self.names.get(self.at).map_or("", |n| n.as_str());
         let (middle, right) = match &self.shown {
@@ -284,13 +285,19 @@ impl jui::App for View {
                 (String::new(), format!("{w} x {h} · {}%", (r.w as i64 * 100 + w as i64 / 2) / w as i64))
             }
         };
-        c.text((a.w - text_width(&middle, 1)).max(0) / 2, a.h / 2 - 8, &middle, look::DIM, 1, false);
-        c.fill(Rect::new(0, a.h, self.w, 40), look::PANEL);
-        c.line_h(0, a.h, self.w, look::DARK_LINE);
-        let edge = self.w - 200 - text_width(&right, 1);
-        c.text(edge, a.h + 13, &right, look::GREY, 1, false);
+        ui::words(c, (a.w - ui::width(&middle)).max(0) / 2, a.h / 2 - 8, &middle, look::DIM);
+        let bar = Rect::new(0, a.h, self.w, 40);
+        if glass {
+            ui::side(c, bar);
+            ui::rule(c, Rect::new(0, a.h, self.w, 1));
+        } else {
+            c.fill(bar, look::PANEL);
+            c.line_h(0, a.h, self.w, look::DARK_LINE);
+        }
+        let edge = self.w - 200 - ui::width(&right);
+        ui::text(c, edge, a.h + 13, &right, if glass { ui::mac::DIM } else { look::GREY });
         let count = if self.names.len() > 1 { format!("  {} of {}", self.at + 1, self.names.len()) } else { String::new() };
-        c.text(86, a.h + 13, &fit(&format!("{name}{count}"), edge - 100), look::TEXT, 1, false);
+        ui::text(c, 86, a.h + 13, &ui::fit(&format!("{name}{count}"), edge - 100), look::TEXT);
         for (r, _, label, kind) in self.buttons() {
             button(c, r, label, kind, self.accent);
         }

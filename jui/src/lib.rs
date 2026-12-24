@@ -62,6 +62,12 @@ fn appearance() -> Vec<u8> {
     b
 }
 
+/// Is it the glass look? For an app whose window depends on it; `run` sets
+/// `ui::glass`.
+pub fn styled() -> bool {
+    ui::glass_in(&appearance())
+}
+
 /// The accent chosen in the settings (`accent rrggbb` in appearance.txt).
 pub fn accent() -> u32 {
     accent_in(&appearance())

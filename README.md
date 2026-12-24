@@ -47,7 +47,7 @@ tools/test-jl.sh      # the jinx-lang compiler: stage 1 against stage 0, the fix
 
 - **M12** done: the login screen and the installer. arcane started from its USB stick opens the installer (`docs/mockups/installer.html`): it puts arcane on a disk and makes the one account. An installed arcane asks for the password on the login screen (`docs/mockups/login.html`), or in jyu in text mode, before anything else runs. The red of arcane can be another colour: `accent 3a7bd5` in `/arcane/system/appearance.txt`. `jfetch` (also `neofetch` and `fastfetch`) shows the logo and the system in jyu.
 
-- **M13** done: the settings window (`docs/mockups/settings.html`), from the arcane menu, the taskbar's "more" button or a taskbar launcher. Thirteen pages: appearance (accent colour and wallpaper), taskbar, display, sound, bluetooth, wi-fi, drivers, account, keyboard & mouse, date & time, power, services and about. Your own pictures can be the wallpaper: put a PNG, JPEG (baseline) or BMP in `/arcane/home/pictures` and pick it on the appearance page; the choice is kept in `/arcane/system/appearance.txt` (`wallpaper /arcane/home/pictures/dusk.jpg`). The light theme, fonts, other resolutions, wi-fi and bluetooth are shown but come later.
+- **M13** done: the settings window (`docs/mockups/settings.html`), from the arcane menu, the taskbar's "more" button or a taskbar launcher. Thirteen pages: appearance (accent colour and wallpaper: arcane's one, or a picture of yours), taskbar, display, sound, bluetooth, wi-fi, drivers, account, keyboard & mouse, date & time, power, services and about. Your own pictures can be the wallpaper: put a PNG, JPEG (baseline) or BMP in `/arcane/home/pictures` and pick it on the appearance page; the choice is kept in `/arcane/system/appearance.txt` (`wallpaper /arcane/home/pictures/sea.png`). The light theme, fonts, other resolutions, wi-fi and bluetooth are shown but come later.
 
   jinxed now lives at 1 MiB (it was at 64 KiB, below the 640 KiB of the PC's first memory): arcane-boot loads up to 3 MiB of it, room for the network and tabi.
 
@@ -320,7 +320,11 @@ Programs can also be written in Rust, on `jrt` (`jrt/`, no dependencies): `jrt::
 
 ![settings in the glass look](docs/glass-settings.png)
 
-**Liquid glass** is the look arcane starts with: a bar along the top, a dock, jyu in a glass window, glass title bars, menus and login (`jinxed/src/glass.rs` bends and blurs what is behind, on the CPU; `jinxed/src/desktop/draw/liquid.rs`), and settings and files with round groups, switches and a proportional font (`jinxed/src/mac.rs`, shared with the apps through `jui::ui`). Settings > appearance > style goes back to the flat look described below (`style classic` in `/arcane/system/appearance.txt`; `ARCANE_STYLE=classic tools/build.sh` makes such a disk). A disk without the icons gets the flat look too. edit, view, paint and tabi keep their own colours for now, and the installer is flat.
+![tabi in the glass look](docs/glass-tabi.png)
+
+![paint in the glass look](docs/glass-paint.png)
+
+**Liquid glass** is the look arcane starts with: a bar along the top, a dock, jyu in a glass window, glass title bars, menus and login (`jinxed/src/glass.rs` bends and blurs what is behind, on the CPU; `jinxed/src/desktop/draw/liquid.rs`), and settings and files with round groups, switches and a proportional font (`jinxed/src/mac.rs`, shared with the apps through `tabi::glass` and `jui::ui`). Settings > appearance > style goes back to the flat look described below (`style classic` in `/arcane/system/appearance.txt`; `ARCANE_STYLE=classic tools/build.sh` makes such a disk). A disk without the icons gets the flat look too. A window can be clear (`resize(0, 1)`, `jrt::window::clear()`): the top byte of its pixels says how much of the glass behind them shows. Every app of arcane has one; web pages stay solid, and the installer is flat.
 
 Not arcane's own work, and under their own licences, kept beside them: the icons are from [WhiteSur](https://github.com/vinceliuice/WhiteSur-icon-theme) by Vince Liuice (GPL-3.0, `root/arcane/system/icons`), the font is [Inter](https://rsms.me/inter) (SIL Open Font License 1.1, `jinxed/assets/ui-font-LICENSE.txt`).
 

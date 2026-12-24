@@ -90,26 +90,24 @@ fn accents_and_wallpapers() {
     assert_eq!(l.accent, 0x3a7bd5);
     let Effect::Look(l) = click(&mut s, &w, accent_swatch(1)) else { panic!() };
     assert_eq!(l.accent, RED, "arcane's first red is still there");
-    let Effect::Look(l) = click(&mut s, &w, wall_thumb(4)) else { panic!() };
-    assert_eq!((l.wall, l.accent), (Wall::Grid, JINX));
     assert_eq!(click(&mut s, &w, wall_thumb(0)), Effect::None, "arcane's picture is already the wallpaper");
     // The login's picture.
     assert_eq!(click(&mut s, &w, front_seg(0)), Effect::None);
     let Effect::Look(l) = click(&mut s, &w, front_seg(1)) else { panic!() };
     assert_eq!((l.login, l.wall), (crate::appearance::Front::Wall, Wall::Arcane));
     // The picture tile: the first picture, as none was chosen before.
-    assert_eq!(click(&mut s, &w, wall_thumb(7)), Effect::Picture(0));
+    assert_eq!(click(&mut s, &w, wall_thumb(1)), Effect::Picture(0));
     assert_eq!(click(&mut s, &w, picture_row(1)), Effect::Picture(1));
     // Without pictures the tile does nothing.
     let mut empty = World::new();
     empty.pictures.clear();
-    assert_eq!(click(&mut s, &empty, wall_thumb(7)), Effect::None);
+    assert_eq!(click(&mut s, &empty, wall_thumb(1)), Effect::None);
     assert_eq!(click(&mut s, &empty, picture_row(0)), Effect::None);
     // A picture chosen before comes back.
     let mut back = World::new();
     back.look.set_picture("/arcane/home/pictures/sea.png");
-    back.look.wall = Wall::Sun;
-    let Effect::Look(l) = click(&mut s, &back, wall_thumb(7)) else { panic!() };
+    back.look.wall = Wall::Arcane;
+    let Effect::Look(l) = click(&mut s, &back, wall_thumb(1)) else { panic!() };
     assert_eq!((l.wall, l.picture()), (Wall::Picture, "/arcane/home/pictures/sea.png"));
 }
 
