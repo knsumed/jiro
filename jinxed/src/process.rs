@@ -193,9 +193,10 @@ use jinxed::linux::notify::Did;
 struct Tree;
 
 impl Tree {
-    /// What `path` is, if some program wants to hear of changes.
+    /// What `path` is before a change. On a stick, only if some program wants
+    /// to hear of changes: it may have to be read.
     fn watched(&mut self, path: &str) -> Option<jfs::Kind> {
-        if fs::someone_watches() { self.info(path).ok().map(|i| i.kind) } else { None }
+        if fs::someone_watches() || !jinxed::fs::is_media(path) { self.info(path).ok().map(|i| i.kind) } else { None }
     }
 
     /// Change `c`, on a stick or on jfs.

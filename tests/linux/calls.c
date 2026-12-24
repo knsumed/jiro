@@ -170,6 +170,14 @@ static void names(void) {
     NO(renameat2_(AT_FDCWD, "a", AT_FDCWD, "b", NOREPLACE), EEXIST);
     NO(renameat2_(AT_FDCWD, "a", AT_FDCWD, "none", EXCHANGE), ENOENT);
     NO(renameat2_(AT_FDCWD, "a", AT_FDCWD, "b", EXCHANGE | NOREPLACE), EINVAL);
+    // A file keeps its number under another name; the next one of its name,
+    // made while it is still open, has another.
+    int f1 = file("i", "i", 1), f2;
+    ino_t i1 = fstat(f1, &st) == 0 ? st.st_ino : 0;
+    OK(rename("i", "j") == 0 && stat("j", &st) == 0 && st.st_ino == i1);
+    OK((f2 = file("i", "i", 1)) >= 0 && fstat(f2, &st) == 0 && st.st_ino != i1);
+    OK(unlink("j") == 0 && unlink("i") == 0 && fstat(f1, &st) == 0 && st.st_ino == i1);
+    close(f1), close(f2);
     // Times and modes
     struct timespec t[2] = {{0, UTIME_OMIT}, {1000000000, 5000000}};
     OK(utimensat(AT_FDCWD, "a", t, 0) == 0 && stat("a", &st) == 0 && st.st_mtim.tv_sec == 1000000000 && st.st_mtim.tv_nsec == 5000000);
@@ -354,7 +362,7 @@ static void jobs(void) {
     }
     OK(n == 300 && epoll_wait(two, all, 200, 0) == 1);
     close(two), close(p[0]), close(p[1]), close(q[0]), close(q[1]);
-    while (n-- > 0) close(evs[n]);
+    for (n = 0; n < 100; n++) close(evs[n]);
     close(ep);
     // Limits, turns, time used
     rl.rlim_cur = 20;

@@ -123,16 +123,6 @@ fn writable(lx: &Lx, t: Target) -> Result<Path, i64> {
     }
 }
 
-/// A file's inode number: a hash of its path, in 32 bits (i386 programs'
-/// `stat` refuses larger ones with EOVERFLOW).
-fn ino(name: &[u8]) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in name {
-        h = (h ^ *b as u64).wrapping_mul(0x100_0000_01b3);
-    }
-    (h ^ h >> 32) as u32 as u64 | 1
-}
-
 fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
     let dev = |rdev| Ok(Meta { kind: Kind::Char, size: 0, ino: rdev, writable: true, rdev, mtime: super::misc::boot_unix() });
     match t {
@@ -149,7 +139,7 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
                 Ok(i) => i,
                 Err(e) => {
                     if super::fifo::named(ps) {
-                        return Ok(Meta { kind: Kind::Fifo, size: 0, ino: ino(ps.as_bytes()), writable: true, rdev: 0, mtime: super::misc::boot_unix() });
+                        return Ok(Meta { kind: Kind::Fifo, size: 0, ino: super::attrs::ino(ps), writable: true, rdev: 0, mtime: super::misc::boot_unix() });
                     }
                     // A socket's name lives with the socket, not on the disk.
                     let ino = super::sock::named(ps).ok_or(errno(e))?;
@@ -163,7 +153,7 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
                     jfs::Kind::Link => Kind::Link,
                 },
                 size: i.size as u64,
-                ino: ino(ps.as_bytes()),
+                ino: super::attrs::ino(ps),
                 writable: fs::program_may_write(ps) && lx.view.is_none_or(|v| v.open(ps)),
                 rdev: 0,
                 mtime: super::misc::boot_unix(),
@@ -711,8 +701,8 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         index += 1;
     };
     let dir = folder.as_str();
-    add(b".", ino(dir.as_bytes()), Kind::Dir);
-    add(b"..", ino(jfs::parent(dir).as_bytes()), Kind::Dir);
+    add(b".", super::attrs::ino(dir), Kind::Dir);
+    add(b"..", super::attrs::ino(jfs::parent(dir)), Kind::Dir);
     files().list(dir, &mut |name, is_folder| {
         let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
         let parts = [dir.as_bytes(), b"/", name.as_bytes()];
@@ -726,7 +716,7 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         let whole = if dir == "/" { &whole[1..] } else { whole };
         if !fs::is_private(whole) && !is_gone(whole) {
             let link = !is_folder && files().info(whole).is_ok_and(|i| i.kind == jfs::Kind::Link);
-            add(name.as_bytes(), ino(whole.as_bytes()), if is_folder { Kind::Dir } else if link { Kind::Link } else { Kind::File });
+            add(name.as_bytes(), super::attrs::ino(whole), if is_folder { Kind::Dir } else if link { Kind::Link } else { Kind::File });
         }
     });
     super::fifo::list(dir, |name| add(name.as_bytes(), 1, Kind::Fifo));

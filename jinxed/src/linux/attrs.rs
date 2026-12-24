@@ -1,5 +1,6 @@
 //! What Linux programs were told or asked about files that jfs does not
-//! keep: when they were read, written and changed, and their mode. jinxed
+//! keep: when they were read, written and changed, their mode and their
+//! inode number. jinxed
 //! keeps it in memory, by path, until it stops.
 //!
 //! shortcut: a file whose entry is not here (made before this start, or
@@ -22,6 +23,8 @@ pub struct Attr {
     pub ctime: u64,
     /// The mode's low 12 bits, if a program gave it.
     pub mode: Option<u16>,
+    /// Its inode number: goes with it to another name.
+    pub ino: u32,
 }
 
 struct Entry {
@@ -39,11 +42,24 @@ pub struct Attrs {
     all: [Entry; MAX],
     /// Where the next new entry goes: the oldest, once all are taken.
     hand: usize,
+    /// How many files `fresh` gave a number.
+    made: u32,
+}
+
+fn hash(path: &str) -> u32 {
+    let h = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    (h ^ h >> 32) as u32
 }
 
 fn bucket(path: &str) -> usize {
-    let h = path.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-    (h ^ h >> 32) as usize % MAX
+    hash(path) as usize % MAX
+}
+
+/// The inode number of a file no program made or moved since the start, in
+/// 32 bits (i386 programs' `stat` refuses larger ones with EOVERFLOW).
+/// Always odd: `fresh` gives even ones.
+pub fn ino(path: &str) -> u32 {
+    hash(path) | 1
 }
 
 impl Attrs {
@@ -97,10 +113,23 @@ impl Attrs {
                 self.unlink(i);
             }
             self.link(i, path);
-            self.all[i].attr = Attr { atime: new, mtime: new, ctime: new, mode: None };
+            self.all[i].attr = Attr { atime: new, mtime: new, ctime: new, mode: None, ino: ino(path.as_str()) };
             i
         });
         &mut self.all[i].attr
+    }
+
+    /// The entry of `path`, a file just made: if new, with a number no file
+    /// had, for the one of this name before may still be open (musl knows
+    /// semaphores by it).
+    pub fn fresh(&mut self, path: &Path, new: u64) -> &mut Attr {
+        if self.find(path.as_str()).is_none() {
+            self.made = self.made.wrapping_add(1);
+            // Above what pipes, sockets and the like have.
+            let ino = (0x10000 + (self.made as u64 * 2) % 0xfffe_0000) as u32;
+            self.entry(path, new).ino = ino;
+        }
+        self.entry(path, new)
     }
 
     pub fn remove(&mut self, path: &str) {
@@ -231,6 +260,20 @@ mod tests {
     }
 
     #[test]
+    fn numbers_go_with_the_file() {
+        let mut t = table();
+        let (a, b) = (p("/shm/tmp"), p("/shm/a"));
+        let first = t.fresh(&a, 1).ino;
+        assert_eq!((t.fresh(&a, 2).ino, first % 2), (first, 0));
+        t.rename(&a, &b, false);
+        assert_eq!(t.get("/shm/a").unwrap().ino, first);
+        assert!(![first, ino("/shm/tmp")].contains(&t.fresh(&a, 3).ino), "the same name, another file");
+        assert_eq!(t.entry(&p("/old"), 4).ino, ino("/old"));
+        t.made = u32::MAX;
+        assert!(t.fresh(&p("/last"), 5).ino >= 0x10000);
+    }
+
+    #[test]
     fn times_as_utimensat_takes_them() {
         let spec = |v: [i64; 4]| -> [u8; 32] { core::array::from_fn(|i| v[i / 8].to_le_bytes()[i % 8]) };
         assert_eq!(times(None, 9), Some([Some(9), Some(9)]));
@@ -243,7 +286,7 @@ mod tests {
 
     #[test]
     fn stat_shows_them() {
-        let a = Attr { atime: 1_000_000_002, mtime: 3_000_000_004, ctime: 5_000_000_006, mode: Some(0o4750) };
+        let a = Attr { atime: 1_000_000_002, mtime: 3_000_000_004, ctime: 5_000_000_006, mode: Some(0o4750), ino: 1 };
         let mut b = [0u8; 144];
         b[24..28].copy_from_slice(&0o100700u32.to_le_bytes());
         in_stat(&mut b, &a);

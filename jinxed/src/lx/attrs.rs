@@ -3,7 +3,7 @@
 
 use jinxed::fs::{self, Path};
 use jinxed::linux::abi::*;
-use jinxed::linux::attrs::{in_stat, in_statx, times, Attr, Attrs};
+use jinxed::linux::attrs::{self, in_stat, in_statx, times, Attr, Attrs};
 use jinxed::linux::fds::Fd;
 use jinxed::linux::notify::Did;
 use jinxed::linux::PAGE;
@@ -53,12 +53,12 @@ pub fn changed(path: &str, what: Did) {
     match what {
         Did::Closed => {}
         Did::Wrote | Did::Made { .. } => {
-            // Told of every write while nobody watches (`Tree::watched`).
+            // On a stick, told of every write while nobody watches (`Tree::watched`).
             if matches!(what, Did::Made { .. }) && t.get(path).is_none() {
                 folder_of(t, path);
             }
             let now = real_ns();
-            let e = t.entry(&p, now);
+            let e = if what == Did::Wrote { t.entry(&p, now) } else { t.fresh(&p, now) };
             (e.mtime, e.ctime) = (now, now);
         }
         Did::Deleted { .. } => {
@@ -68,6 +68,8 @@ pub fn changed(path: &str, what: Did) {
         Did::Renamed { to, .. } => {
             if let Some(q) = Path::from_str(to) {
                 let folder = process::files().info(to).is_ok_and(|i| i.kind == jfs::Kind::Folder);
+                // Even one never asked about keeps its number.
+                t.entry(&p, boot_ns());
                 t.rename(&p, &q, folder);
                 folder_of(t, to);
             }
@@ -104,6 +106,11 @@ pub fn tell(p: &Path, b: &mut [u8]) {
     } else if let Ok(b) = <&mut [u8; 256]>::try_from(b) {
         in_statx(b, a);
     }
+}
+
+/// The inode number of what is at `path`.
+pub fn ino(path: &str) -> u64 {
+    table(false).and_then(|t| t.get(path)).map_or_else(|| attrs::ino(path), |a| a.ino) as u64
 }
 
 /// `umask`.
