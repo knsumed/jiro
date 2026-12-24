@@ -30,7 +30,7 @@ pub struct Job {
     pub name: [u8; 16],
     pub limits: [[u64; 2]; LIMITS],
     /// CPU time of its threads that ended, and of the children it waited
-    /// for (and theirs), in cycles.
+    /// for (and theirs), in ns.
     pub used: u64,
     pub children: u64,
     /// The most memory it held, and any of those children, in pages.

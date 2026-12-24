@@ -29,6 +29,7 @@
 #include <sys/time.h>
 #include <sys/times.h>
 #include <sys/uio.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -215,6 +216,10 @@ static void names(void) {
         OK(chmod("d", 0700) == 0);
     }
     NO(mkdir("/dev", 0700), EEXIST);
+    NO(open("b/", O_RDONLY), ENOTDIR);
+    NO(stat("b/", &st), ENOTDIR);
+    NO(open("none/", O_WRONLY | O_CREAT, 0600), EISDIR);
+    OK(symlink("d", "dl") == 0 && lstat("dl/", &st) == 0 && S_ISDIR(st.st_mode) && lstat("dl", &st) == 0 && S_ISLNK(st.st_mode) && unlink("dl") == 0);
     // openat2
     symlink("d", "l"), symlink("/", "root");
     struct open_how h = {.flags = O_RDONLY, .resolve = RESOLVE_NO_SYMLINKS};
@@ -517,6 +522,111 @@ static void packets(void) {
     close(s[0]), close(s[1]);
 }
 
+// `..` is the parent of where a name leads.
+static void up_again(void) {
+    struct stat a, b;
+    OK(mkdir("deep", 0755) == 0 && mkdir("deep/er", 0755) == 0 && symlink("deep/er", "short") == 0);
+    OK(stat("short/..", &a) == 0 && stat("deep", &b) == 0 && a.st_ino == b.st_ino);
+    OK(stat("short/../../deep/er/../er", &a) == 0 && stat("deep/er", &b) == 0 && a.st_ino == b.st_ino);
+    int f = file("deep/plain", "", 0);
+    OK(access("short/../plain", F_OK) == 0);
+    NO(stat("deep/plain/..", &a), ENOTDIR);
+    NO(ioctl(f, 0x40049409, f), EOPNOTSUPP); // FICLONE
+    close(f), unlink("deep/plain"), unlink("short"), rmdir("deep/er"), rmdir("deep");
+}
+
+// Unix sockets with names, and messages looked at before they are taken.
+static int named(int type, struct sockaddr_un *a, const char *name) {
+    int s = socket(AF_UNIX, type, 0);
+    a->sun_family = AF_UNIX;
+    snprintf(a->sun_path, sizeof a->sun_path, "%s", name);
+    OK(bind(s, (void *)a, sizeof *a) == 0);
+    return s;
+}
+
+static void unix_sockets(void) {
+    struct sockaddr_un a, b, from;
+    char cwd[60], one[80], two[80];
+    OK(getcwd(cwd, sizeof cwd) != 0);
+    snprintf(one, sizeof one, "%s/one", cwd), snprintf(two, sizeof two, "%s/two", cwd);
+    int s = named(SOCK_DGRAM, &a, one), t = named(SOCK_DGRAM, &b, two);
+    socklen_t len = sizeof from;
+    OK(getsockname(s, (void *)&from, &len) == 0 && !strcmp(from.sun_path, one));
+    NO(send(t, "x", 1, 0), ENOTCONN);
+    OK(sendto(t, "hello", 5, 0, (void *)&a, sizeof a) == 5 && sendto(t, "", 0, 0, (void *)&a, sizeof a) == 0);
+    len = sizeof from;
+    OK(recvfrom(s, got, 9, MSG_PEEK, (void *)&from, &len) == 5 && !strcmp(from.sun_path, two));
+    memset(&from, 0, sizeof from), len = sizeof from;
+    OK(recvfrom(s, got, 2, MSG_TRUNC, (void *)&from, &len) == 5 && !memcmp(got, "he", 2) && !strcmp(from.sun_path, two));
+    OK(recv(s, got, 9, 0) == 0);
+    NO(recv(s, got, 9, MSG_DONTWAIT), EAGAIN);
+    int u = socket(AF_UNIX, SOCK_DGRAM, 0), n = 0;
+    OK(connect(u, (void *)&a, sizeof a) == 0 && send(u, "nobody", 6, 0) == 6);
+    len = sizeof from;
+    OK(recvfrom(s, got, 9, 0, (void *)&from, &len) == 6 && len == 0);
+    // One connected hears only its peer.
+    OK(connect(s, (void *)&b, sizeof b) == 0);
+    NO(send(u, "x", 1, 0), EPERM);
+    while (n < 1000 && send(s, buf, 1000, MSG_DONTWAIT) == 1000) n++;
+    int full = errno;
+    OK(full == EAGAIN && n > 1 && n < 1000);
+    close(s);
+    NO(send(u, "x", 1, 0), ECONNREFUSED);
+    // (In arcane its name goes with it: ENOENT.)
+    OK(connect(u, (void *)&a, sizeof a) == -1 && (errno == ECONNREFUSED || errno == ENOENT));
+    close(file("plain", "", 0)), snprintf(b.sun_path, sizeof b.sun_path, "plain");
+    NO(bind(u, (void *)&b, sizeof b), EADDRINUSE);
+    unlink("plain");
+    unlink(one), unlink(two), close(t), close(u);
+    snprintf(b.sun_path, sizeof b.sun_path, "%s", two);
+    NO(connect(s = socket(AF_UNIX, SOCK_DGRAM, 0), (void *)&b, sizeof b), ENOENT);
+    // An abstract name of the system's choice
+    OK(bind(s, (void *)&a, 2) == 0);
+    len = sizeof from;
+    OK(getsockname(s, (void *)&from, &len) == 0 && len == 8 && from.sun_path[0] == 0);
+    close(s);
+    // Records and streams, whose accepted end has the name of the listener
+    int types[] = {SOCK_SEQPACKET, SOCK_STREAM};
+    for (int i = 0; i < 2; i++) {
+        int l = named(types[i], &a, one), p[2], c = socket(AF_UNIX, types[i], 0);
+        OK(listen(l, 2) == 0 && connect(c, (void *)&a, sizeof a) == 0 && (s = accept(l, 0, 0)) >= 0);
+        NO(connect(u = socket(AF_UNIX, types[!i], 0), (void *)&a, sizeof a), EPROTOTYPE);
+        len = sizeof from;
+        OK(getpeername(c, (void *)&from, &len) == 0 && !strcmp(from.sun_path, one));
+        OK(send(c, "ab", 2, 0) == 2 && send(c, "cd", 2, 0) == 2);
+        struct iovec v[2] = {{got, 1}, {got + 1, 9}};
+        struct msghdr m = {.msg_iov = v, .msg_iovlen = 2};
+        OK(recvmsg(s, &m, MSG_PEEK) == (i ? 4 : 2) && !memcmp(got, i ? "abcd" : "ab", i ? 4 : 2));
+        OK(recv(s, got, 9, 0) == (i ? 4 : 2));
+        if (i) {
+            pid_t k = fork();
+            if (k == 0) {
+                for (int j = 0; j < 3; j++) send(c, "xyz", 3, 0), usleep(20000);
+                _exit(0);
+            }
+            OK(recv(s, got, 9, MSG_WAITALL) == 9 && waitpid(k, 0, 0) == k);
+            // A file looked at is there twice.
+            OK(pipe(p) == 0);
+            char ctl[CMSG_SPACE(4)] = {0};
+            struct msghdr f = {.msg_iov = v, .msg_iovlen = 1, .msg_control = ctl, .msg_controllen = sizeof ctl};
+            struct cmsghdr *h = CMSG_FIRSTHDR(&f);
+            h->cmsg_level = SOL_SOCKET, h->cmsg_type = SCM_RIGHTS, h->cmsg_len = CMSG_LEN(4);
+            memcpy(CMSG_DATA(h), &p[1], 4);
+            OK(sendmsg(c, &f, 0) == 1 && close(p[1]) == 0);
+            for (int j = 0; j < 2; j++) {
+                f.msg_controllen = sizeof ctl;
+                int fd = -1;
+                OK(recvmsg(s, &f, j ? 0 : MSG_PEEK) == 1 && (h = CMSG_FIRSTHDR(&f)));
+                if (h) memcpy(&fd, CMSG_DATA(h), 4);
+                OK(write(fd, "x", 1) == 1 && close(fd) == 0);
+            }
+            OK(read(p[0], got, 9) == 2 && read(p[0], got, 9) == 0 && close(p[0]) == 0);
+        }
+        close(l), close(c), close(s), close(u), unlink(one);
+    }
+    NO(sethostname("x", 1), EPERM);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) {
         printf("calls: run by its descriptor: %s\n", argv[1]);
@@ -526,7 +636,7 @@ int main(int argc, char **argv) {
     int self = open(argv[0], O_RDONLY | O_CLOEXEC);
     if (!mkdtemp(dir) || chdir(dir)) return printf("calls: no folder (errno %d)\n", errno), 1;
     for (size_t i = 0; i < sizeof buf; i++) buf[i] = 'a' + i * 7 % 26 + (i >> 9) % 4;
-    copies(), places(), names(), locks(), jobs(), memory(), packets();
+    copies(), places(), names(), locks(), jobs(), memory(), packets(), up_again(), unix_sockets();
     unlink("a");
     chdir("/"), rmdir(dir);
     if (bad) return printf("calls: %d wrong\n", bad), 1;

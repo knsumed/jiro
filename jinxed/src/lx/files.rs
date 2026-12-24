@@ -84,7 +84,11 @@ pub fn target_link(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Targe
 fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result<Target, i64> {
     let p = cstr(lx, s.root, ptr, 4096)?;
     let from = base(s, lx, dirfd, p)?;
-    match linux_path(lx.view, &from, p, last)? {
+    // A name that ends in a slash is a folder's, also through a link.
+    let slash = p.len() > 1 && p.ends_with(b"/");
+    match linux_path(lx.view, &from, p, last || slash)? {
+        Target::Arcane(t) if slash && files().info(t.as_str()).is_ok_and(|i| i.kind != jfs::Kind::Folder) => Err(-ENOTDIR),
+        t if slash && !matches!(t, Target::Arcane(_)) => Err(-ENOTDIR),
         // A deleted file has no name; what a descriptor names it still has.
         Target::Arcane(t) if is_gone(t.as_str()) && !p.is_empty() && !p.starts_with(b"/proc/") && !p.starts_with(b"/dev/") => Err(-ENOENT),
         t => Ok(t),
@@ -94,7 +98,18 @@ fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result
 /// A Linux path (from `cwd`) in arcane's tree, links followed (`last`: the
 /// last name too).
 pub fn linux_path(view: Option<&View>, cwd: &Path, p: &[u8], last: bool) -> Result<Target, i64> {
-    follow(view, cwd, p, last, &mut |at, buf| link_of(at, buf))
+    let mut link = |at: &str, buf: &mut [u8]| link_of(at, buf);
+    // `..` after a name leaves the folder that name leads to, which a link
+    // may have elsewhere.
+    let (mut from, mut p) = (*cwd, jinxed::linux::abi::text(p)?.as_bytes());
+    while let Some(k) = up(p) {
+        let Target::Arcane(at) = follow(view, &from, &p[..k], true, &mut link)? else { return Err(-ENOTDIR) };
+        if files().info(at.as_str()).is_ok_and(|i| i.kind != jfs::Kind::Folder) {
+            return Err(-ENOTDIR);
+        }
+        (from, p) = (at, &p[k + 1..]);
+    }
+    follow(view, &from, p, last, &mut link)
 }
 
 /// What the link `at` names, if it is one.
@@ -275,6 +290,9 @@ pub fn open(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: 
                     return if excl { Err(-EEXIST) } else if flags & O_DIRECTORY != 0 { Err(-ENOTDIR) } else { super::fifo::open(lx, ps, flags) };
                 }
                 Err(jfs::Error::NotFound) if flags & O_CREAT != 0 => {
+                    if cstr(lx, s.root, ptr, 4096)?.ends_with(b"/") {
+                        return Err(-EISDIR);
+                    }
                     placed(lx, t)?;
                     files().create(ps, &[]).map_err(errno)?;
                     super::attrs::made(lx, &p, mode);
@@ -1311,6 +1329,8 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
             user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&n.to_le_bytes());
             return Ok(0);
         }
+        // FICLONE, FICLONERANGE: jfs shares no blocks (the caller then copies).
+        Fd::File { .. } if req == 0x4004_9409 || req == 0x4020_940d => return Err(-EOPNOTSUPP),
         Fd::File { .. } | Fd::Mem { .. } if req == FIONREAD => {
             let at = lseek(lx, fd, 0, 1)?;
             let left = lseek(lx, fd, 0, 2)? - at;

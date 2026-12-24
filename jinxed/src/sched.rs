@@ -55,8 +55,8 @@ struct Slot {
     /// any selector there (another one's must not reach it).
     ds_sel: u16,
     es_sel: u16,
-    /// What it used of the CPU, in cycles (`charge`).
-    cycles: u64,
+    /// What it used of the CPU, in ns (`charge`).
+    cpu: u64,
 }
 
 #[repr(C, align(16))]
@@ -77,7 +77,7 @@ const FPU_CLEAN: Fx = {
 static mut TABLE: Table = Table::new();
 // `fpu` is made clean when a task starts; all zeros here keeps the table out
 // of jinxed's image.
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, cycles: 0 }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, cpu: 0 }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 /// The last program that ran: the turns go on from it after jsh's.
 static mut LAST: usize = JSH;
@@ -144,7 +144,7 @@ fn spawn_under(parent: usize, name: &str, background: bool, load: impl FnOnce() 
         Ok(space) => {
             s.fpu = FPU_CLEAN;
             (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
-            (s.ds_sel, s.es_sel, s.cycles) = (gdt::USER_DATA, gdt::USER_DATA, 0);
+            (s.ds_sel, s.es_sel, s.cpu) = (gdt::USER_DATA, gdt::USER_DATA, 0);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
             s.rsp = unsafe { switch::first_stack(s.kstack + KSTACK_SIZE, space.entry, space.start_rsp, space.compat) };
             s.space = Some(space);
@@ -185,7 +185,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
     s.fs_base = fs_base;
     s.gs_base = gs_base;
-    s.cycles = 0;
+    s.cpu = 0;
     // SAFETY: the slot's own kernel stack, unused while the slot was free.
     s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
     s.space = Some(space);
@@ -276,6 +276,8 @@ pub fn name_of(slot: usize) -> &'static str {
 /// when the clock did, in cycles.
 static mut SINCE: u64 = 0;
 static mut FIRST: u64 = 0;
+/// Nobody runs: the clock may still ask for the time of the task that slept last.
+static mut IDLE: bool = false;
 
 fn tsc() -> u64 {
     // SAFETY: RDTSC is in every x86_64 CPU.
@@ -287,28 +289,30 @@ fn charge() {
     let now = tsc();
     // SAFETY: jinxed runs one task at a time.
     unsafe {
-        slots()[current()].cycles += now.saturating_sub(SINCE);
+        if !IDLE {
+            slots()[current()].cpu += ns_of(now.saturating_sub(SINCE));
+        }
         SINCE = now;
     }
 }
 
-/// The cycles the task in `slot` ran.
-pub fn cycles(slot: usize) -> u64 {
+/// The ns the task in `slot` ran.
+pub fn cpu(slot: usize) -> u64 {
     if slot == current() {
         charge();
     }
-    slots()[slot].cycles
+    slots()[slot].cpu
 }
 
 /// The same, and none are left (it is ending).
-pub fn take_cycles(slot: usize) -> u64 {
-    let c = cycles(slot);
-    slots()[slot].cycles = 0;
+pub fn take_cpu(slot: usize) -> u64 {
+    let c = cpu(slot);
+    slots()[slot].cpu = 0;
     c
 }
 
-/// Cycles as ns, by what the clock of the ticks says of all of them.
-pub fn cycles_ns(c: u64) -> u64 {
+/// Cycles as ns, by what the clock of the ticks says of all of them so far.
+fn ns_of(c: u64) -> u64 {
     // SAFETY: as above.
     let all = tsc().saturating_sub(unsafe { FIRST }).max(1);
     (c as u128 * now_ms() as u128 * 1_000_000 / all as u128) as u64
@@ -401,10 +405,11 @@ fn schedule() {
             }
             return;
         }
-        irq::wait();
-        // Nobody's time.
         // SAFETY: jinxed runs one task at a time.
-        unsafe { SINCE = tsc() };
+        unsafe { IDLE = true };
+        irq::wait();
+        charge();
+        unsafe { IDLE = false };
     }
 }
 

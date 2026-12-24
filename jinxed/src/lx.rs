@@ -656,9 +656,9 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::CONNECT => result(sock::connect(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),
         nr::ACCEPT => result(sock::accept(lx, root, a[0] as i64, a[1], a[2], 0)),
         nr::ACCEPT4 => result(sock::accept(lx, root, a[0] as i64, a[1], a[2], a[3])),
-        nr::SENDTO => result(sock::sendto(lx, root, a)),
+        nr::SENDTO => result(sock::sendto(lx, root, &s.cwd, a)),
         nr::RECVFROM => result(sock::recvfrom(lx, root, a)),
-        nr::SENDMSG => result(sock::sendmsg(lx, root, a[0] as i64, a[1], a[2])),
+        nr::SENDMSG => result(sock::sendmsg(lx, root, &s.cwd, a[0] as i64, a[1], a[2])),
         nr::RECVMSG => {
             let r = result(sock::recvmsg(lx, root, a[0] as i64, a[1], a[2]));
             io::collect_if_needed();

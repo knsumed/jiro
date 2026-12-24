@@ -369,6 +369,21 @@ pub fn climbs(p: &[u8]) -> bool {
     })
 }
 
+/// Where the slash is before the first `..` that comes after a name.
+pub fn up(p: &[u8]) -> Option<usize> {
+    let (mut at, mut named) = (0, false);
+    for name in p.split(|b| *b == b'/') {
+        match name {
+            b"" | b"." => {}
+            b".." if named => return Some(at - 1),
+            b".." => {}
+            _ => named = true,
+        }
+        at += name.len() + 1;
+    }
+    None
+}
+
 /// Turns a Linux path into what it names: arcane's own tree (`/arcane/home/a`),
 /// the Linux tree (`/etc/fonts` is `/arcane/linux/etc/fonts`), or a device.
 pub fn path(cwd: &Path, p: &[u8]) -> Result<Target, i64> {

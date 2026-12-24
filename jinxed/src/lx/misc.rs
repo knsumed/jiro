@@ -250,6 +250,10 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 None => -EFAULT,
             }
         })(),
+        // What only root may do, which nobody is here: syslog, vhangup,
+        // pivot_root, chroot, acct to setdomainname, iopl, ioperm, modules,
+        // kexec, open_by_handle_at, setns, bpf.
+        103 | 153 | 155 | 161 | 163..=173 | 175 | 176 | 246 | 304 | 308 | 313 | 320 | 321 => -EPERM,
         // PER_LINUX, or only asked for.
         nr::PERSONALITY => if a[0] == 0 || a[0] as u32 == u32::MAX { 0 } else { -EINVAL },
         // No extended attributes on jfs (Wine asks for DOS ones).

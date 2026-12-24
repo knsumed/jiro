@@ -158,6 +158,13 @@ fn links_are_followed() {
 }
 
 #[test]
+fn where_a_path_goes_up_again() {
+    for (p, k) in [("a/..", Some(1)), ("/a/b/../c", Some(4)), ("../a//../b", Some(5)), ("../../a", None), ("/..", None), ("a/..b/...", None), ("", None), ("./..", None)] {
+        assert_eq!(abi::up(p.as_bytes()), k, "{p}");
+    }
+}
+
+#[test]
 fn linux_paths_are_in_arcane_linux() {
     let cwd = Path::from_str("/arcane/home").unwrap();
     let at = |p: &str| match abi::path(&cwd, p.as_bytes()) {

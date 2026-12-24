@@ -63,7 +63,7 @@ pub fn ending(slot: usize, lx: &Lx) {
     let id = sched::id_of(slot);
     let leader = if lx.leader == 0 { slot } else { sched::any_slot(lx.leader).unwrap_or(slot) };
     let j = at(leader);
-    j.used += sched::take_cycles(slot);
+    j.used += sched::take_cpu(slot);
     j.peak = j.peak.max(lx.peak);
     if leader != slot {
         return;
@@ -168,7 +168,7 @@ pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         user(lx, root, a[1], 4, true).ok_or(-EFAULT)?.copy_from_slice(&status.to_le_bytes());
     }
     if a[3] != 0 {
-        let r = rusage(sched::cycles_ns(job.used + job.children), job.peak.max(job.children_peak));
+        let r = rusage(job.used + job.children, job.peak.max(job.children_peak));
         user(lx, root, a[3], 144, true).ok_or(-EFAULT)?.copy_from_slice(&r);
     }
     Ok(id as i64)
@@ -217,7 +217,7 @@ pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.copy_from_slice(&info);
     }
     if a[4] != 0 {
-        let r = got.map_or([0; 144], |(_, _, j)| rusage(sched::cycles_ns(j.used + j.children), j.peak.max(j.children_peak)));
+        let r = got.map_or([0; 144], |(_, _, j)| rusage(j.used + j.children, j.peak.max(j.children_peak)));
         user(lx, root, a[4], 144, true).ok_or(-EFAULT)?.copy_from_slice(&r);
     }
     Ok(0)
@@ -232,17 +232,17 @@ pub fn process(lx: &Lx, pid: u64) -> Result<usize, i64> {
     if slot == jinxed::tasks::JSH || sched::group_in(slot) != sched::current_group() { Err(-ESRCH) } else { Ok(slot) }
 }
 
-/// The CPU time of the program whose main thread is in `leader`.
-fn cycles(leader: usize) -> u64 {
+/// The CPU time, in ns, of the program whose main thread is in `leader`.
+fn cpu(leader: usize) -> u64 {
     let mut sum = at(leader).used;
-    sched::each_thread(sched::linux_of(leader), |s| sum += sched::cycles(s));
+    sched::each_thread(sched::linux_of(leader), |s| sum += sched::cpu(s));
     sum
 }
 
 /// CPU time in ns: of the calling program, or only its thread.
 pub fn cpu_ns(lx: &Lx, thread: bool) -> u64 {
     let me = sched::current_slot();
-    sched::cycles_ns(if thread { sched::cycles(me) } else { cycles(sched::slot_of(lx.leader).unwrap_or(me)) })
+    if thread { sched::cpu(me) } else { cpu(sched::slot_of(lx.leader).unwrap_or(me)) }
 }
 
 /// The time a clock with a number of its own tells: how long a program ran,
@@ -253,7 +253,7 @@ pub fn clock_of(lx: &Lx, clock: u64) -> Option<u64> {
         return None;
     }
     let slot = process(lx, !(c >> 3) as u64).ok()?;
-    Some(sched::cycles_ns(if c & 4 != 0 { sched::cycles(slot) } else if sched::is_thread(slot) { return None } else { cycles(slot) }))
+    Some(if c & 4 != 0 { sched::cpu(slot) } else if sched::is_thread(slot) { return None } else { cpu(slot) })
 }
 
 fn put(lx: &mut Lx, root: u64, at: u64, bytes: &[u8]) -> Result<i64, i64> {
@@ -412,7 +412,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             let (c, pages) = match a[0] as i32 {
                 0 => (cpu_ns(lx, false), j.peak.max(lx.peak)),
                 1 => (cpu_ns(lx, true), j.peak.max(lx.peak)),
-                -1 => (sched::cycles_ns(j.children), j.children_peak),
+                -1 => (j.children, j.children_peak),
                 _ => return Some(-EINVAL),
             };
             put(lx, root, a[1], &rusage(c, pages))
@@ -421,7 +421,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::TIMES => {
             let mut b = [0u8; 32];
             b[..8].copy_from_slice(&(cpu_ns(lx, false) / 10_000_000).to_le_bytes());
-            b[16..24].copy_from_slice(&(sched::cycles_ns(of(lx).children) / 10_000_000).to_le_bytes());
+            b[16..24].copy_from_slice(&(of(lx).children / 10_000_000).to_le_bytes());
             let r = if a[0] == 0 { Ok(0) } else { put(lx, root, a[0], &b) };
             r.map(|_| (sched::now_ms() / 10) as i64)
         }
