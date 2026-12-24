@@ -1,8 +1,8 @@
-//! jfs — the jiro file system, version 2 (version 1 disks still mount).
+//! jfs — the arcane file system, version 2 (version 1 disks still mount).
 //!
 //! 512-byte sectors. Sector 0 is a text superblock; the file table follows
 //! it (the superblock says how many sectors it has), then file data: each
-//! file takes whole sectors, one after another. `/` is implicit; `/jiro`
+//! file takes whole sectors, one after another. `/` is implicit; `/arcane`
 //! always exists.
 //!
 //! The table is text, one line per entry, readable in jyu. In version 2 no
@@ -52,7 +52,7 @@ pub const MAX_ENTRIES: usize = 262_144;
 pub const MAX_PATH: usize = 255;
 pub const MAX_NAME: usize = 255;
 pub const DEFAULT_SECTORS: u32 = 32768;
-pub const ROOT: &str = "/jiro";
+pub const ROOT: &str = "/arcane";
 
 /// Version 1: a table of 80 sectors, at most 256 entries, paths of 128
 /// bytes and names of 40, with no space.
@@ -159,8 +159,8 @@ pub enum Kind {
     File = 0,
     Folder = 1,
     /// A symbolic link (version 2): its content is the path it names, as
-    /// the Linux programs that made it wrote it. jiro's own tools see a
-    /// small file; kiro's Linux layer follows it.
+    /// the Linux programs that made it wrote it. arcane's own tools see a
+    /// small file; jinxed's Linux layer follows it.
     Link = 2,
 }
 
@@ -248,7 +248,7 @@ fn under(p: &[u8], f: &[u8]) -> bool {
     p.len() > f.len() && p.starts_with(f) && p[f.len()] == b'/'
 }
 
-/// The parent of a normalized absolute path (`/jiro/home` -> `/jiro`, `/jiro` -> `/`).
+/// The parent of a normalized absolute path (`/arcane/home` -> `/arcane`, `/arcane` -> `/`).
 pub fn parent(path: &str) -> &str {
     match path.rfind('/') {
         Some(0) | None => "/",
@@ -289,7 +289,7 @@ pub fn table_sectors(disk: &mut impl Disk) -> Result<u32, Error> {
     parse_super(&buf).map(|(_, _, table)| table).ok_or(Error::NotJfs)
 }
 
-/// The entries of a volume, in memory of `Table::bytes`: big, so kiro
+/// The entries of a volume, in memory of `Table::bytes`: big, so jinxed
 /// allocates it, never on a stack.
 pub struct Table {
     entries: &'static mut [Entry],
@@ -738,7 +738,7 @@ pub struct Volume<'t, D: Disk> {
 }
 
 impl<'t, D: Disk> Volume<'t, D> {
-    /// Makes an empty jfs on `disk` (only `/jiro`), with a table of
+    /// Makes an empty jfs on `disk` (only `/arcane`), with a table of
     /// `default_table` sectors, or as many as `t` can hold.
     pub fn format(disk: D, t: &'t mut Table) -> Result<Self, Error> {
         let table = default_table(disk.sectors()).min(t.used.len() as u32);
@@ -774,7 +774,7 @@ impl<'t, D: Disk> Volume<'t, D> {
     }
 
     /// Makes the table larger, to `table` sectors (version 2): what is in
-    /// its way moves to free sectors. An older jiro cannot read a disk with
+    /// its way moves to free sectors. An older arcane cannot read a disk with
     /// more than 8192. At any power cut, and on any error, the disk has its
     /// old table or the new one, both good.
     pub fn grow(&mut self, table: u32) -> Result<(), Error> {
@@ -1004,7 +1004,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         Ok(())
     }
 
-    /// `/jiro`, or a path of valid names under it.
+    /// `/arcane`, or a path of valid names under it.
     fn well_formed(&self, p: &str) -> bool {
         let v1 = self.version == 1;
         p.len() <= self.max_path()
@@ -1639,7 +1639,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         }
     }
 
-    /// A new path must be under /jiro, have a valid name and room in the table.
+    /// A new path must be under /arcane, have a valid name and room in the table.
     fn check_new(&self, path: &str) -> Result<(), Error> {
         self.check_new_name(path)?;
         if self.t.count >= self.max_entries() {
@@ -1653,7 +1653,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         if !(if self.version == 1 { valid_name_v1(n) } else { valid_name(n) }) {
             return Err(Error::BadName);
         }
-        if !path.starts_with("/jiro/") {
+        if !path.starts_with("/arcane/") {
             return Err(Error::Protected);
         }
         if path.len() > self.max_path() {

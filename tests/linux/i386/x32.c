@@ -1,5 +1,5 @@
 // An i386 program (built with gcc -m32, static PIE or against glibc's
-// libc.so.6): what kiro translates for 32-bit programs. Prints
+// libc.so.6): what jinxed translates for 32-bit programs. Prints
 // "i386: ok" when everything worked.
 #define _GNU_SOURCE
 #include <errno.h>
@@ -72,10 +72,10 @@ int main(int argc, char **argv) {
     CHECK(munmap(m, 1 << 20) == 0);
 
     // Files: open, write with writev, seek, read with readv, stat64.
-    const char *path = "/jiro/home/i386.txt";
+    const char *path = "/arcane/home/i386.txt";
     int fd = open(path, O_CREAT | O_RDWR | O_TRUNC, 0644);
     CHECK(fd >= 0);
-    struct iovec out[2] = {{"hello ", 6}, {"jiro", 4}};
+    struct iovec out[2] = {{"hello ", 6}, {"arcane", 4}};
     CHECK(writev(fd, out, 2) == 10);
     CHECK(lseek(fd, 0, SEEK_CUR) == 10);
     CHECK(lseek64(fd, 6, SEEK_SET) == 6);
@@ -168,7 +168,7 @@ int main(int argc, char **argv) {
     CHECK(read(pf[0], buf, sizeof buf) == 4 && strcmp(buf, "pipe") == 0);
     wait(NULL);
 
-    // The attacks: jiro (and this program) go on.
+    // The attacks: arcane (and this program) go on.
     pid_t k = fork();
     if (k == 0) {
         signal(SIGSEGV, SIG_DFL);

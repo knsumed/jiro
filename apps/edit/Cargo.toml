@@ -2,7 +2,7 @@
 name = "edit"
 version = "0.1.0"
 edition = "2021"
-description = "edit: jiro's text editor"
+description = "edit: arcane's text editor"
 license = "MIT"
 
 [dependencies]

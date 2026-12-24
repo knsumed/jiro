@@ -1,6 +1,6 @@
 // Starts spin (which never ends), then crashes. As a service with
 // "restart on crash", every restart would leave one more spin behind,
-// unless kiro stops what a service started when it ends.
+// unless jinxed stops what a service started when it ends.
 fn main() {
     let child: int = spawn("spin", "");
     sleep(100);

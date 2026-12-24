@@ -2,7 +2,7 @@
 //! [`crate::layout`] uses. Lengths are resolved to pixels where they can be;
 //! percentages and `auto` stay until layout knows the containing width.
 //!
-//! tabi 1 draws every page in jiro's monospace font (8x16 cells): `font_size`
+//! tabi 1 draws every page in arcane's monospace font (8x16 cells): `font_size`
 //! picks the scale (1 below 24 px, 2 from 24 px up, as for `h1`), `bold` is
 //! drawn twice one pixel apart.
 

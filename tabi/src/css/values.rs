@@ -556,7 +556,7 @@ pub(crate) fn unit_lin(v: f32, unit: &str) -> Option<Lin> {
         "px" => Lin::px(v),
         "em" => Lin { em: v, ..Lin::ZERO },
         "rem" => Lin { rem: v, ..Lin::ZERO },
-        // jiro's font is 8x16: an "x" and a "0" are both half an em wide.
+        // arcane's font is 8x16: an "x" and a "0" are both half an em wide.
         "ex" | "ch" => Lin { em: v * 0.5, ..Lin::ZERO },
         "cap" | "ic" => Lin { em: v, ..Lin::ZERO },
         "lh" => Lin { em: v * 1.2, ..Lin::ZERO },

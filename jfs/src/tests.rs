@@ -40,9 +40,9 @@ fn names(v: &Volume<MemDisk>, folder: &str) -> Vec<(String, Kind)> {
 #[test]
 fn format_then_mount() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/home").unwrap();
+    v.make_folder("/arcane/home").unwrap();
     let v = remount(v);
-    assert_eq!(v.info("/jiro/home").unwrap().kind, Kind::Folder);
+    assert_eq!(v.info("/arcane/home").unwrap().kind, Kind::Folder);
     assert_eq!(v.info("/").unwrap().kind, Kind::Folder);
 }
 
@@ -58,34 +58,34 @@ fn superblock_is_text() {
 #[test]
 fn table_is_text() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/home").unwrap();
-    v.write("/jiro/home/a.txt", b"hi").unwrap();
-    assert_eq!(table_text(&v), "folder /jiro\nfolder /jiro/home\nfile 257 2 /jiro/home/a.txt\n");
+    v.make_folder("/arcane/home").unwrap();
+    v.write("/arcane/home/a.txt", b"hi").unwrap();
+    assert_eq!(table_text(&v), "folder /arcane\nfolder /arcane/home\nfile 257 2 /arcane/home/a.txt\n");
 }
 
 #[test]
 fn list_in_order() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/b.txt", b"").unwrap();
-    v.make_folder("/jiro/a").unwrap();
-    v.write("/jiro/a/x", b"x").unwrap();
+    v.write("/arcane/b.txt", b"").unwrap();
+    v.make_folder("/arcane/a").unwrap();
+    v.write("/arcane/a/x", b"x").unwrap();
     let v = remount(v);
-    assert_eq!(names(&v, "/jiro"), [("a".into(), Kind::Folder), ("b.txt".into(), Kind::File)]);
-    assert_eq!(names(&v, "/"), [("jiro".into(), Kind::Folder)]);
-    assert_eq!(v.list("/jiro/b.txt", |_, _| {}), Err(Error::NotAFolder));
+    assert_eq!(names(&v, "/arcane"), [("a".into(), Kind::Folder), ("b.txt".into(), Kind::File)]);
+    assert_eq!(names(&v, "/"), [("arcane".into(), Kind::Folder)]);
+    assert_eq!(v.list("/arcane/b.txt", |_, _| {}), Err(Error::NotAFolder));
 }
 
 #[test]
 fn read_at_offset() {
     let mut v = fresh(DEFAULT_SECTORS);
     let data: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
-    v.write("/jiro/d", &data).unwrap();
+    v.write("/arcane/d", &data).unwrap();
     let mut buf = [0u8; 100];
-    assert_eq!(v.read("/jiro/d", 510, &mut buf).unwrap(), 100);
+    assert_eq!(v.read("/arcane/d", 510, &mut buf).unwrap(), 100);
     assert_eq!(&buf[..], &data[510..610]);
-    assert_eq!(v.read("/jiro/d", 950, &mut buf).unwrap(), 50);
-    assert_eq!(v.read("/jiro/d", 1000, &mut buf).unwrap(), 0);
-    assert_eq!(v.read("/jiro", 0, &mut buf), Err(Error::IsAFolder));
+    assert_eq!(v.read("/arcane/d", 950, &mut buf).unwrap(), 50);
+    assert_eq!(v.read("/arcane/d", 1000, &mut buf).unwrap(), 0);
+    assert_eq!(v.read("/arcane", 0, &mut buf), Err(Error::IsAFolder));
 }
 
 #[test]
@@ -96,17 +96,17 @@ fn not_jfs_refused() {
 #[test]
 fn bad_table_refused() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/a", b"1").unwrap();
+    v.write("/arcane/a", b"1").unwrap();
     let mut bytes = v.disk.bytes.clone();
-    let line = b"file 257 1 /jiro/a\n";
+    let line = b"file 257 1 /arcane/a\n";
     let at = bytes.windows(line.len()).position(|w| w == line).unwrap();
-    bytes[at..at + line.len()].copy_from_slice(b"file xyz 1 /jiro/a\n");
+    bytes[at..at + line.len()].copy_from_slice(b"file xyz 1 /arcane/a\n");
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
     // A file whose parent is missing.
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/f").unwrap();
+    v.make_folder("/arcane/f").unwrap();
     let mut bytes = v.disk.bytes.clone();
-    let at = bytes.windows(13).position(|w| w == b"folder /jiro\n").unwrap();
+    let at = bytes.windows(13).position(|w| w == b"folder /arcane\n").unwrap();
     bytes[at..at + 13].copy_from_slice(b"folder /jirx\n");
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
 }
@@ -114,28 +114,28 @@ fn bad_table_refused() {
 #[test]
 fn missing_parent() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/a.txt", b"a").unwrap();
-    assert_eq!(v.info("/jiro/nope/x"), Err(Error::NotFound));
-    assert_eq!(v.info("/jiro/a.txt/x"), Err(Error::NotAFolder));
-    assert_eq!(v.info("/jiro/a.txt/x/y"), Err(Error::NotAFolder));
-    assert_eq!(v.write("/jiro/nope/x", b""), Err(Error::NotFound));
+    v.write("/arcane/a.txt", b"a").unwrap();
+    assert_eq!(v.info("/arcane/nope/x"), Err(Error::NotFound));
+    assert_eq!(v.info("/arcane/a.txt/x"), Err(Error::NotAFolder));
+    assert_eq!(v.info("/arcane/a.txt/x/y"), Err(Error::NotAFolder));
+    assert_eq!(v.write("/arcane/nope/x", b""), Err(Error::NotFound));
 }
 
 #[test]
 fn write_replace_read() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/f", b"one").unwrap();
-    v.write("/jiro/f", b"two!").unwrap();
+    v.write("/arcane/f", b"one").unwrap();
+    v.write("/arcane/f", b"two!").unwrap();
     let mut v = remount(v);
-    assert_eq!(read_all(&mut v, "/jiro/f"), b"two!");
-    assert_eq!(v.info("/jiro/f").unwrap().size, 4);
+    assert_eq!(read_all(&mut v, "/arcane/f"), b"two!");
+    assert_eq!(v.info("/arcane/f").unwrap().size, 4);
 }
 
 #[test]
 fn write_never_overwrites_live_data() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/f", b"one").unwrap();
-    v.write("/jiro/f", b"two").unwrap();
+    v.write("/arcane/f", b"one").unwrap();
+    v.write("/arcane/f", b"two").unwrap();
     assert!(!v.disk.sector(v.data_start()).starts_with(b"two"));
     assert!(v.disk.sector(v.data_start() + 1).starts_with(b"two"));
 }
@@ -143,25 +143,25 @@ fn write_never_overwrites_live_data() {
 #[test]
 fn append_in_place_and_moving() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/a", b"abc").unwrap();
+    v.write("/arcane/a", b"abc").unwrap();
     let big = vec![b'x'; 600];
-    v.append("/jiro/a", &big).unwrap();
+    v.append("/arcane/a", &big).unwrap();
     v.sync().unwrap();
-    assert!(table_text(&v).contains("file 257 603 /jiro/a\n"), "in place: {}", table_text(&v));
-    v.write("/jiro/b", b"b").unwrap();
-    v.append("/jiro/a", &big).unwrap();
+    assert!(table_text(&v).contains("file 257 603 /arcane/a\n"), "in place: {}", table_text(&v));
+    v.write("/arcane/b", b"b").unwrap();
+    v.append("/arcane/a", &big).unwrap();
     let mut v = remount(v);
     let mut want = b"abc".to_vec();
     want.extend(&big);
     want.extend(&big);
-    assert_eq!(read_all(&mut v, "/jiro/a"), want);
-    assert!(table_text(&v).contains("file 260 1203 /jiro/a\n"), "moved: {}", table_text(&v));
-    assert_eq!(read_all(&mut v, "/jiro/b"), b"b");
-    v.append("/jiro/new", b"n").unwrap();
-    assert_eq!(read_all(&mut v, "/jiro/new"), b"n");
-    v.write("/jiro/empty", b"").unwrap();
-    v.append("/jiro/empty", b"e").unwrap();
-    assert_eq!(read_all(&mut v, "/jiro/empty"), b"e");
+    assert_eq!(read_all(&mut v, "/arcane/a"), want);
+    assert!(table_text(&v).contains("file 260 1203 /arcane/a\n"), "moved: {}", table_text(&v));
+    assert_eq!(read_all(&mut v, "/arcane/b"), b"b");
+    v.append("/arcane/new", b"n").unwrap();
+    assert_eq!(read_all(&mut v, "/arcane/new"), b"n");
+    v.write("/arcane/empty", b"").unwrap();
+    v.append("/arcane/empty", b"e").unwrap();
+    assert_eq!(read_all(&mut v, "/arcane/empty"), b"e");
 }
 
 #[test]
@@ -169,11 +169,11 @@ fn full_disk_keeps_old_content() {
     let mut v = fresh(100);
     assert_eq!(v.data_start(), 81);
     let small = vec![7u8; 9 * 1024];
-    v.write("/jiro/f", &small).unwrap();
-    assert_eq!(v.write("/jiro/f", &vec![1u8; 20 * 1024]), Err(Error::DiskFull));
-    assert_eq!(v.append("/jiro/f", &vec![1u8; 20 * 1024]), Err(Error::DiskFull));
+    v.write("/arcane/f", &small).unwrap();
+    assert_eq!(v.write("/arcane/f", &vec![1u8; 20 * 1024]), Err(Error::DiskFull));
+    assert_eq!(v.append("/arcane/f", &vec![1u8; 20 * 1024]), Err(Error::DiskFull));
     let mut v = remount(v);
-    assert_eq!(read_all(&mut v, "/jiro/f"), small);
+    assert_eq!(read_all(&mut v, "/arcane/f"), small);
 }
 
 #[test]
@@ -181,10 +181,10 @@ fn too_many_files() {
     let mut v = Volume::format_with(MemDisk::new(DEFAULT_SECTORS), table(), 1024).unwrap();
     assert_eq!(v.max_entries(), 8192);
     for i in 1..8192 {
-        v.write(&format!("/jiro/{i:0>32}"), b"").unwrap();
+        v.write(&format!("/arcane/{i:0>32}"), b"").unwrap();
     }
-    assert_eq!(v.write("/jiro/one-more", b""), Err(Error::TableFull));
-    assert_eq!(v.make_folder("/jiro/one-more"), Err(Error::TableFull));
+    assert_eq!(v.write("/arcane/one-more", b""), Err(Error::TableFull));
+    assert_eq!(v.make_folder("/arcane/one-more"), Err(Error::TableFull));
     let v = remount(v);
     assert_eq!(v.usage().files, 8191);
 }
@@ -192,69 +192,69 @@ fn too_many_files() {
 #[test]
 fn names_checked() {
     let mut v = fresh(DEFAULT_SECTORS);
-    assert_eq!(v.write("/jiro/a\tb", b""), Err(Error::BadName));
-    assert_eq!(v.write("/jiro/a\u{85}b", b""), Err(Error::BadName));
-    v.write("/jiro/caf\u{e9}", b"").unwrap();
-    assert_eq!(v.write("/jiro/..", b""), Err(Error::BadName));
+    assert_eq!(v.write("/arcane/a\tb", b""), Err(Error::BadName));
+    assert_eq!(v.write("/arcane/a\u{85}b", b""), Err(Error::BadName));
+    v.write("/arcane/caf\u{e9}", b"").unwrap();
+    assert_eq!(v.write("/arcane/..", b""), Err(Error::BadName));
     assert!(valid_name("lib+gtk@3,0 x.so") && !valid_name(&"n".repeat(256)) && valid_name(&"n".repeat(255)));
-    assert_eq!(v.write(&format!("/jiro/{}", "n".repeat(250)), b""), Err(Error::TooLong));
-    v.write(&format!("/jiro/{}", "n".repeat(249)), b"").unwrap();
-    v.make_folder("/jiro/d").unwrap();
-    assert_eq!(v.make_folder("/jiro/d"), Err(Error::Exists));
-    assert_eq!(v.make_folder("/jiro"), Err(Error::Exists));
-    assert_eq!(v.write("/jiro/d", b""), Err(Error::IsAFolder));
+    assert_eq!(v.write(&format!("/arcane/{}", "n".repeat(250)), b""), Err(Error::TooLong));
+    v.write(&format!("/arcane/{}", "n".repeat(249)), b"").unwrap();
+    v.make_folder("/arcane/d").unwrap();
+    assert_eq!(v.make_folder("/arcane/d"), Err(Error::Exists));
+    assert_eq!(v.make_folder("/arcane"), Err(Error::Exists));
+    assert_eq!(v.write("/arcane/d", b""), Err(Error::IsAFolder));
     assert_eq!(v.write("/other", b""), Err(Error::Protected));
-    let long = format!("/jiro/d/{}/{}/x", "a".repeat(125), "b".repeat(125));
+    let long = format!("/arcane/d/{}/{}/x", "a".repeat(125), "b".repeat(125));
     assert_eq!(v.write(&long, b""), Err(Error::TooLong));
 }
 
 #[test]
 fn delete_rules() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/d").unwrap();
-    v.write("/jiro/d/f", b"data").unwrap();
-    assert_eq!(v.delete("/jiro/d"), Err(Error::NotEmpty));
-    assert_eq!(v.delete("/jiro"), Err(Error::Protected));
+    v.make_folder("/arcane/d").unwrap();
+    v.write("/arcane/d/f", b"data").unwrap();
+    assert_eq!(v.delete("/arcane/d"), Err(Error::NotEmpty));
+    assert_eq!(v.delete("/arcane"), Err(Error::Protected));
     assert_eq!(v.delete("/"), Err(Error::Protected));
-    assert_eq!(v.delete("/jiro/nope"), Err(Error::NotFound));
-    v.delete("/jiro/d/f").unwrap();
-    v.delete("/jiro/d").unwrap();
-    v.write("/jiro/g", b"g").unwrap();
-    assert!(table_text(&v).ends_with("file 257 1 /jiro/g\n"), "{}", table_text(&v));
+    assert_eq!(v.delete("/arcane/nope"), Err(Error::NotFound));
+    v.delete("/arcane/d/f").unwrap();
+    v.delete("/arcane/d").unwrap();
+    v.write("/arcane/g", b"g").unwrap();
+    assert!(table_text(&v).ends_with("file 257 1 /arcane/g\n"), "{}", table_text(&v));
     assert_eq!(remount(v).usage(), Usage { sectors: DEFAULT_SECTORS, used: 258, files: 1, folders: 1 });
 }
 
 #[test]
 fn move_file_and_folder() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/a", b"a").unwrap();
-    v.rename("/jiro/a", "/jiro/b").unwrap();
-    assert_eq!(v.info("/jiro/a"), Err(Error::NotFound));
-    v.make_folder("/jiro/d").unwrap();
-    v.make_folder("/jiro/d/e").unwrap();
-    v.write("/jiro/d/e/f", b"f").unwrap();
-    v.rename("/jiro/d", "/jiro/z").unwrap();
+    v.write("/arcane/a", b"a").unwrap();
+    v.rename("/arcane/a", "/arcane/b").unwrap();
+    assert_eq!(v.info("/arcane/a"), Err(Error::NotFound));
+    v.make_folder("/arcane/d").unwrap();
+    v.make_folder("/arcane/d/e").unwrap();
+    v.write("/arcane/d/e/f", b"f").unwrap();
+    v.rename("/arcane/d", "/arcane/z").unwrap();
     let mut v = remount(v);
-    assert_eq!(read_all(&mut v, "/jiro/z/e/f"), b"f");
-    assert_eq!(v.info("/jiro/d"), Err(Error::NotFound));
-    assert_eq!(v.rename("/jiro/b", "/jiro/z"), Err(Error::Exists));
-    v.rename("/jiro/b", "/jiro/z/e/b").unwrap();
-    assert_eq!(read_all(&mut v, "/jiro/z/e/b"), b"a");
+    assert_eq!(read_all(&mut v, "/arcane/z/e/f"), b"f");
+    assert_eq!(v.info("/arcane/d"), Err(Error::NotFound));
+    assert_eq!(v.rename("/arcane/b", "/arcane/z"), Err(Error::Exists));
+    v.rename("/arcane/b", "/arcane/z/e/b").unwrap();
+    assert_eq!(read_all(&mut v, "/arcane/z/e/b"), b"a");
     // A name that only starts like the folder does not move with it.
-    v.write("/jiro/zz", b"").unwrap();
-    v.rename("/jiro/z", "/jiro/y").unwrap();
-    assert!(v.info("/jiro/zz").is_ok());
+    v.write("/arcane/zz", b"").unwrap();
+    v.rename("/arcane/z", "/arcane/y").unwrap();
+    assert!(v.info("/arcane/zz").is_ok());
 }
 
 #[test]
 fn move_into_itself_refused() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/home").unwrap();
-    assert_eq!(v.rename("/jiro/home", "/jiro/home/x"), Err(Error::IntoItself));
-    assert_eq!(v.rename("/jiro", "/jiro/x"), Err(Error::Protected));
-    assert_eq!(v.rename("/", "/jiro/x"), Err(Error::Protected));
-    assert_eq!(v.rename("/jiro/home", "/"), Err(Error::Exists));
-    assert!(v.info("/jiro/home").is_ok());
+    v.make_folder("/arcane/home").unwrap();
+    assert_eq!(v.rename("/arcane/home", "/arcane/home/x"), Err(Error::IntoItself));
+    assert_eq!(v.rename("/arcane", "/arcane/x"), Err(Error::Protected));
+    assert_eq!(v.rename("/", "/arcane/x"), Err(Error::Protected));
+    assert_eq!(v.rename("/arcane/home", "/"), Err(Error::Exists));
+    assert!(v.info("/arcane/home").is_ok());
 }
 
 /// Replaces `from` with `to` (same length) in the table of a fresh volume.
@@ -268,42 +268,42 @@ fn patched(v: &Volume<'_, MemDisk>, from: &[u8], to: &[u8]) -> MemDisk {
 #[test]
 fn empty_file_with_a_start_refused() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/x", b"").unwrap();
+    v.write("/arcane/x", b"").unwrap();
     // An empty file pointing into the table: appending would write there.
-    let disk = patched(&v, b"file 0 0 /jiro/x\n", b"file 1 0 /jiro/x\n");
+    let disk = patched(&v, b"file 0 0 /arcane/x\n", b"file 1 0 /arcane/x\n");
     assert_eq!(Volume::mount(disk, table()).err(), Some(Error::BadTable));
 }
 
 #[test]
 fn shared_sectors_refused() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/a", b"1").unwrap();
-    v.write("/jiro/b", b"2").unwrap();
-    let disk = patched(&v, b"file 258 1 /jiro/b\n", b"file 257 2 /jiro/b\n");
+    v.write("/arcane/a", b"1").unwrap();
+    v.write("/arcane/b", b"2").unwrap();
+    let disk = patched(&v, b"file 258 1 /arcane/b\n", b"file 257 2 /arcane/b\n");
     assert_eq!(Volume::mount(disk, table()).err(), Some(Error::BadTable), "same start, other size");
-    v.write("/jiro/c", &[1; 1000]).unwrap();
-    v.write("/jiro/d", b"4").unwrap();
-    let disk = patched(&v, b"file 261 1 /jiro/d\n", b"file 260 1 /jiro/d\n");
+    v.write("/arcane/c", &[1; 1000]).unwrap();
+    v.write("/arcane/d", b"4").unwrap();
+    let disk = patched(&v, b"file 261 1 /arcane/d\n", b"file 260 1 /arcane/d\n");
     assert_eq!(Volume::mount(disk, table()).err(), Some(Error::BadTable), "inside another file");
 }
 
 #[test]
 fn reserve_then_put() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.reserve("/jiro/big", 1000).unwrap();
-    assert!(table_text(&v).contains("file 257 1000 /jiro/big\n"), "{}", table_text(&v));
-    v.put("/jiro/big", 0, &[b'a'; 600]).unwrap();
-    v.put("/jiro/big", 600, &[b'b'; 400]).unwrap();
-    assert_eq!(v.put("/jiro/big", 999, b"xy"), Err(Error::TooLong), "past the end");
-    assert_eq!(v.reserve("/jiro/big", 5), Err(Error::Exists));
-    assert_eq!(v.put("/jiro/none", 0, b"x"), Err(Error::NotFound));
-    assert_eq!(v.put("/jiro", 0, b""), Err(Error::IsAFolder));
-    v.reserve("/jiro/empty", 0).unwrap();
+    v.reserve("/arcane/big", 1000).unwrap();
+    assert!(table_text(&v).contains("file 257 1000 /arcane/big\n"), "{}", table_text(&v));
+    v.put("/arcane/big", 0, &[b'a'; 600]).unwrap();
+    v.put("/arcane/big", 600, &[b'b'; 400]).unwrap();
+    assert_eq!(v.put("/arcane/big", 999, b"xy"), Err(Error::TooLong), "past the end");
+    assert_eq!(v.reserve("/arcane/big", 5), Err(Error::Exists));
+    assert_eq!(v.put("/arcane/none", 0, b"x"), Err(Error::NotFound));
+    assert_eq!(v.put("/arcane", 0, b""), Err(Error::IsAFolder));
+    v.reserve("/arcane/empty", 0).unwrap();
     let mut v = remount(v);
     let mut want = vec![b'a'; 600];
     want.extend([b'b'; 400]);
-    assert_eq!(read_all(&mut v, "/jiro/big"), want);
-    assert_eq!(read_all(&mut v, "/jiro/empty"), b"");
+    assert_eq!(read_all(&mut v, "/arcane/big"), want);
+    assert_eq!(read_all(&mut v, "/arcane/empty"), b"");
 }
 
 // ---- version 2 ----
@@ -342,9 +342,9 @@ fn sectors_hold_whole_lines(v: &Volume<MemDisk>) {
 /// `n` files in folders of 100, with long names.
 fn many(v: &mut Volume<MemDisk>, n: usize) -> Vec<String> {
     let mut paths = Vec::new();
-    v.make_folder("/jiro/many").unwrap();
+    v.make_folder("/arcane/many").unwrap();
     for i in 0..n {
-        let folder = format!("/jiro/many/folder-{:03}", i / 100);
+        let folder = format!("/arcane/many/folder-{:03}", i / 100);
         if i % 100 == 0 {
             v.make_folder(&folder).unwrap();
         }
@@ -368,17 +368,17 @@ fn eight_thousand_entries() {
         assert_eq!(read_all(&mut v, p), p.as_bytes());
     }
     let mut names = Vec::new();
-    v.list("/jiro/many/folder-042", |n, _| names.push(String::from(n))).unwrap();
+    v.list("/arcane/many/folder-042", |n, _| names.push(String::from(n))).unwrap();
     assert_eq!(names.len(), 100);
     assert!(names.windows(2).all(|w| w[0] < w[1]), "in name order");
     let mut n = 0;
-    while v.write(&format!("/jiro/{n}"), b"").is_ok() {
+    while v.write(&format!("/arcane/{n}"), b"").is_ok() {
         n += 1;
     }
-    assert_eq!(v.write("/jiro/one-more", b""), Err(Error::TableFull));
+    assert_eq!(v.write("/arcane/one-more", b""), Err(Error::TableFull));
     assert_eq!(n + 8000 + 82, 16384);
     // A folder of 100 files moves: more than a few table sectors change.
-    v.rename("/jiro/many/folder-042", "/jiro/many/a-new-and-much-longer-name").unwrap();
+    v.rename("/arcane/many/folder-042", "/arcane/many/a-new-and-much-longer-name").unwrap();
     sectors_hold_whole_lines(&v);
     let mut v = remount(v);
     let moved = paths[4200].replace("folder-042", "a-new-and-much-longer-name");
@@ -397,18 +397,18 @@ fn a_small_write_writes_one_table_sector() {
     v.delete(&paths[0]).unwrap();
     v.disk.writes = 0;
     let at = std::time::Instant::now();
-    v.write("/jiro/many/folder-079/a.txt", &[b'a'; 100]).unwrap();
+    v.write("/arcane/many/folder-079/a.txt", &[b'a'; 100]).unwrap();
     let took = at.elapsed();
     std::eprintln!("100-byte file on a table of 8000 entries: {} sectors written, {took:?}", v.disk.writes);
     assert_eq!(v.disk.writes, 2, "the data and one table sector");
     v.disk.writes = 0;
-    v.write("/jiro/many/folder-079/a.txt", &[b'b'; 100]).unwrap();
-    v.append("/jiro/many/folder-079/a.txt", b"more").unwrap();
-    v.delete("/jiro/many/folder-079/a.txt").unwrap();
+    v.write("/arcane/many/folder-079/a.txt", &[b'b'; 100]).unwrap();
+    v.append("/arcane/many/folder-079/a.txt", b"more").unwrap();
+    v.delete("/arcane/many/folder-079/a.txt").unwrap();
     assert!(v.disk.writes <= 2 + 3 + 2 + 2, "{}", v.disk.writes);
     // A folder of 100 moves: its lines' sectors are written in sector order.
     v.disk.writes = 0;
-    v.rename("/jiro/many/folder-050", "/jiro/many/folder-050-with-a-longer-name").unwrap();
+    v.rename("/arcane/many/folder-050", "/arcane/many/folder-050-with-a-longer-name").unwrap();
     assert!(v.disk.writes > 8, "{}", v.disk.writes);
     let mut v = Volume::mount(MemDisk { bytes: std::mem::take(&mut v.disk.disk.bytes) }, table()).unwrap();
     let p = paths[5000].replace("folder-050", "folder-050-with-a-longer-name");
@@ -428,7 +428,7 @@ fn random_changes_survive_a_remount() {
     let mut v = Volume::format_with(MemDisk::new(6000), table(), 10).unwrap();
     // path -> Some(content) for a file, None for a folder
     let mut model: BTreeMap<String, Option<Vec<u8>>> = BTreeMap::new();
-    model.insert("/jiro".into(), None);
+    model.insert("/arcane".into(), None);
     for step in 0..3000 {
         let folders: Vec<String> = model.iter().filter(|(_, c)| c.is_none()).map(|(p, _)| p.clone()).collect();
         let files: Vec<String> = model.iter().filter(|(_, c)| c.is_some()).map(|(p, _)| p.clone()).collect();
@@ -459,7 +459,7 @@ fn random_changes_survive_a_remount() {
                     model.get_mut(f).unwrap().as_mut().unwrap()[at..at + k].copy_from_slice(&data[..k]);
                 })
             }
-            (5 | 8, _) if folder != "/jiro" => {
+            (5 | 8, _) if folder != "/arcane" => {
                 let new = format!("{}/{}", parent(folder), &new[folder.len() + 1..]);
                 v.rename(folder, &new).map(|_| {
                 let moved: Vec<String> =
@@ -501,11 +501,11 @@ fn a_line_that_grows_moves_to_a_sector_with_room() {
     let mut v = Volume::format_with(MemDisk::new(4000), table(), 80).unwrap();
     // Lines of 100 and 99 bytes: five in the first sector, 3 bytes left.
     for i in 0..5 {
-        v.write(&format!("/jiro/{i}{}", "n".repeat(if i == 0 { 83 } else { 82 })), b"").unwrap();
+        v.write(&format!("/arcane/{i}{}", "n".repeat(if i == 0 { 83 } else { 82 })), b"").unwrap();
     }
     assert_eq!(v.disk.sector(1).iter().position(|&b| b == 0), Some(509));
     // Its line grows by 4 bytes ("81 5000" for "0 0").
-    let p = format!("/jiro/0{}", "n".repeat(83));
+    let p = format!("/arcane/0{}", "n".repeat(83));
     v.write(&p, &[1; 5000]).unwrap();
     sectors_hold_whole_lines(&v);
     assert!(!String::from_utf8_lossy(v.disk.sector(1)).contains(&p));
@@ -517,31 +517,31 @@ fn a_line_that_grows_moves_to_a_sector_with_room() {
 #[test]
 fn a_full_table_says_so_and_changes_nothing() {
     let mut v = Volume::format_with(MemDisk::new(4000), table(), 2).unwrap();
-    v.make_folder("/jiro/d").unwrap();
+    v.make_folder("/arcane/d").unwrap();
     // Lines of 64 bytes: 7 in the first sector, 8 fill the second.
     let mut n = 0;
-    while v.write(&format!("/jiro/d/{n:0>46}"), b"").is_ok() {
+    while v.write(&format!("/arcane/d/{n:0>46}"), b"").is_ok() {
         n += 1;
     }
     assert_eq!(n, 15);
-    assert_eq!(v.write(&format!("/jiro/d/{:x>46}", 0), b""), Err(Error::TableFull));
+    assert_eq!(v.write(&format!("/arcane/d/{:x>46}", 0), b""), Err(Error::TableFull));
     // Renaming to a longer name needs more room than there is.
-    assert_eq!(v.rename("/jiro/d", &format!("/jiro/{}", "e".repeat(100))), Err(Error::TableFull));
-    assert!(v.info("/jiro/d").is_ok());
+    assert_eq!(v.rename("/arcane/d", &format!("/arcane/{}", "e".repeat(100))), Err(Error::TableFull));
+    assert!(v.info("/arcane/d").is_ok());
     // A file that grows past its sector's room, with no room elsewhere.
-    let p = format!("/jiro/d/{:0>46}", 14);
+    let p = format!("/arcane/d/{:0>46}", 14);
     assert_eq!(v.write(&p, &[1; 1 << 20]), Err(Error::TableFull));
     let mut v = remount(v);
     assert_eq!(v.info(&p).unwrap().size, 0);
     assert_eq!(v.usage().files, 15);
-    v.rename("/jiro/d", "/jiro/e").unwrap();
+    v.rename("/arcane/d", "/arcane/e").unwrap();
     assert_eq!(remount(v).usage().files, 15);
 }
 
 #[test]
 fn long_names_and_odd_characters() {
     let mut v = fresh(DEFAULT_SECTORS);
-    let mut p = String::from("/jiro");
+    let mut p = String::from("/arcane");
     for part in ["usr", "share", "icons", "Adwaita", "symbolic", "legacy"] {
         p = format!("{p}/{part}");
         v.make_folder(&p).unwrap();
@@ -570,13 +570,13 @@ fn a_bad_table_sector_is_refused() {
     let mut bytes = v.disk.bytes.clone();
     bytes.copy_within(SECTOR..SECTOR + 13, 2 * SECTOR);
     let w = Volume::mount(MemDisk { bytes }, table()).unwrap();
-    assert_eq!(table_text(&w), "folder /jiro\n");
+    assert_eq!(table_text(&w), "folder /arcane\n");
     // But not a folder and a file.
     let mut w = remount(v);
-    w.make_folder("/jiro/x").unwrap();
+    w.make_folder("/arcane/x").unwrap();
     let v = Volume { t: table(), ..w };
     let mut bytes = v.disk.bytes.clone();
-    bytes[2 * SECTOR..2 * SECTOR + 17].copy_from_slice(b"file 0 0 /jiro/x\n");
+    bytes[2 * SECTOR..2 * SECTOR + 17].copy_from_slice(b"file 0 0 /arcane/x\n");
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
     // A table bigger than the disk, or than jfs allows.
     let mut bytes = v.disk.bytes.clone();
@@ -587,29 +587,29 @@ fn a_bad_table_sector_is_refused() {
 #[test]
 fn shared_sectors() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.write("/jiro/libfoo.so.1.2.3", &[7; 3000]).unwrap();
-    v.share("/jiro/libfoo.so.1", "/jiro/libfoo.so.1.2.3").unwrap();
-    v.share("/jiro/libfoo.so", "/jiro/libfoo.so.1.2.3").unwrap();
-    assert_eq!(v.share("/jiro/libfoo.so", "/jiro/libfoo.so.1"), Err(Error::Exists));
-    assert_eq!(v.share("/jiro/x", "/jiro"), Err(Error::IsAFolder));
+    v.write("/arcane/libfoo.so.1.2.3", &[7; 3000]).unwrap();
+    v.share("/arcane/libfoo.so.1", "/arcane/libfoo.so.1.2.3").unwrap();
+    v.share("/arcane/libfoo.so", "/arcane/libfoo.so.1.2.3").unwrap();
+    assert_eq!(v.share("/arcane/libfoo.so", "/arcane/libfoo.so.1"), Err(Error::Exists));
+    assert_eq!(v.share("/arcane/x", "/arcane"), Err(Error::IsAFolder));
     let used = v.usage().used;
     assert_eq!(used, v.data_start() + 6, "counted once");
     let mut v = remount(v);
-    assert_eq!(read_all(&mut v, "/jiro/libfoo.so"), [7; 3000]);
+    assert_eq!(read_all(&mut v, "/arcane/libfoo.so"), [7; 3000]);
     // Deleting one keeps the sectors of the others.
-    v.delete("/jiro/libfoo.so.1.2.3").unwrap();
-    v.write("/jiro/other", &[9; 3000]).unwrap();
-    assert_eq!(read_all(&mut v, "/jiro/libfoo.so.1"), [7; 3000]);
+    v.delete("/arcane/libfoo.so.1.2.3").unwrap();
+    v.write("/arcane/other", &[9; 3000]).unwrap();
+    assert_eq!(read_all(&mut v, "/arcane/libfoo.so.1"), [7; 3000]);
     // Writing into one gives it sectors of its own first.
-    v.put("/jiro/libfoo.so.1", 0, b"changed").unwrap();
-    assert_eq!(&read_all(&mut v, "/jiro/libfoo.so.1")[..7], b"changed");
-    assert_eq!(read_all(&mut v, "/jiro/libfoo.so"), [7; 3000]);
-    v.share("/jiro/again", "/jiro/libfoo.so").unwrap();
-    v.append("/jiro/again", b"!").unwrap();
-    assert_eq!(read_all(&mut v, "/jiro/libfoo.so"), [7; 3000]);
+    v.put("/arcane/libfoo.so.1", 0, b"changed").unwrap();
+    assert_eq!(&read_all(&mut v, "/arcane/libfoo.so.1")[..7], b"changed");
+    assert_eq!(read_all(&mut v, "/arcane/libfoo.so"), [7; 3000]);
+    v.share("/arcane/again", "/arcane/libfoo.so").unwrap();
+    v.append("/arcane/again", b"!").unwrap();
+    assert_eq!(read_all(&mut v, "/arcane/libfoo.so"), [7; 3000]);
     let mut v = remount(v);
-    assert_eq!(read_all(&mut v, "/jiro/again").len(), 3001);
-    assert_eq!(read_all(&mut v, "/jiro/other"), [9; 3000]);
+    assert_eq!(read_all(&mut v, "/arcane/again").len(), 3001);
+    assert_eq!(read_all(&mut v, "/arcane/other"), [9; 3000]);
 }
 
 // ---- version 1 ----
@@ -625,9 +625,9 @@ fn v1_disk(sectors: u32, lines: &str) -> MemDisk {
 
 #[test]
 fn version_1_still_mounts() {
-    let mut lines = String::from("folder /jiro\nfolder /jiro/home\n");
+    let mut lines = String::from("folder /arcane\nfolder /arcane/home\n");
     for i in 0..30 {
-        lines += &format!("file {} 5 /jiro/home/file-number-{i:0>20}.txt\n", 81 + i);
+        lines += &format!("file {} 5 /arcane/home/file-number-{i:0>20}.txt\n", 81 + i);
     }
     assert!(lines.len() > SECTOR, "lines cross sectors");
     let mut d = v1_disk(4096, &lines);
@@ -638,21 +638,21 @@ fn version_1_still_mounts() {
     let mut v = Volume::mount(d, table()).unwrap();
     assert_eq!(v.version(), 1);
     assert_eq!(v.data_start(), 81);
-    assert_eq!(read_all(&mut v, "/jiro/home/file-number-00000000000000000007.txt"), b"hi007");
-    v.write("/jiro/home/new.txt", b"new").unwrap();
-    v.rename("/jiro/home/file-number-00000000000000000003.txt", "/jiro/three").unwrap();
+    assert_eq!(read_all(&mut v, "/arcane/home/file-number-00000000000000000007.txt"), b"hi007");
+    v.write("/arcane/home/new.txt", b"new").unwrap();
+    v.rename("/arcane/home/file-number-00000000000000000003.txt", "/arcane/three").unwrap();
     // It stays version 1, with version 1 limits.
-    assert_eq!(v.write("/jiro/a b", b""), Err(Error::BadName));
-    assert_eq!(v.write(&format!("/jiro/{}", "n".repeat(41)), b""), Err(Error::BadName));
-    assert_eq!(v.share("/jiro/x", "/jiro/three"), Err(Error::Protected));
+    assert_eq!(v.write("/arcane/a b", b""), Err(Error::BadName));
+    assert_eq!(v.write(&format!("/arcane/{}", "n".repeat(41)), b""), Err(Error::BadName));
+    assert_eq!(v.share("/arcane/x", "/arcane/three"), Err(Error::Protected));
     let mut v = remount(v);
     assert_eq!(v.version(), 1);
     assert!(v.disk.sector(0).starts_with(b"jfs 1\nsectors 4096\ntable 1 80\n"));
-    assert_eq!(read_all(&mut v, "/jiro/three"), b"hi003");
-    assert_eq!(read_all(&mut v, "/jiro/home/new.txt"), b"new");
-    assert!(table_text(&v).starts_with("folder /jiro\nfolder /jiro/home\nfile 81 5 "));
+    assert_eq!(read_all(&mut v, "/arcane/three"), b"hi003");
+    assert_eq!(read_all(&mut v, "/arcane/home/new.txt"), b"new");
+    assert!(table_text(&v).starts_with("folder /arcane\nfolder /arcane/home\nfile 81 5 "));
     for i in 0..V1_MAX_ENTRIES {
-        if v.write(&format!("/jiro/f{i}"), b"").is_err() {
+        if v.write(&format!("/arcane/f{i}"), b"").is_err() {
             assert_eq!(v.usage().files + v.usage().folders, V1_MAX_ENTRIES as u32);
             return;
         }
@@ -662,32 +662,32 @@ fn version_1_still_mounts() {
 
 #[test]
 fn version_1_shared_sectors_refused() {
-    let d = v1_disk(4096, "folder /jiro\nfile 81 5 /jiro/a\nfile 81 5 /jiro/b\n");
+    let d = v1_disk(4096, "folder /arcane\nfile 81 5 /arcane/a\nfile 81 5 /arcane/b\n");
     assert_eq!(Volume::mount(d, table()).err(), Some(Error::BadTable));
 }
 
 #[test]
 fn links_are_kept() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/linux").unwrap();
-    v.make_folder("/jiro/linux/drive_c").unwrap();
-    v.make_link("/jiro/linux/c:", b"drive_c").unwrap();
-    v.make_link("/jiro/linux/z:", b"/").unwrap();
+    v.make_folder("/arcane/linux").unwrap();
+    v.make_folder("/arcane/linux/drive_c").unwrap();
+    v.make_link("/arcane/linux/c:", b"drive_c").unwrap();
+    v.make_link("/arcane/linux/z:", b"/").unwrap();
     assert!(table_text(&v).contains("link "));
     let mut v = remount(v);
-    assert_eq!(v.info("/jiro/linux/c:").unwrap(), Info { kind: Kind::Link, size: 7 });
-    assert_eq!(read_all(&mut v, "/jiro/linux/c:"), b"drive_c");
-    assert_eq!(read_all(&mut v, "/jiro/linux/z:"), b"/");
-    assert_eq!(names(&v, "/jiro/linux")[0], ("c:".into(), Kind::Link));
-    assert_eq!(v.make_link("/jiro/linux/c:", b"x"), Err(Error::Exists));
-    assert_eq!(v.make_link("/jiro/linux/e:", b""), Err(Error::BadName));
-    assert_eq!(v.make_link("/jiro/nowhere/e:", b"x"), Err(Error::NotFound));
+    assert_eq!(v.info("/arcane/linux/c:").unwrap(), Info { kind: Kind::Link, size: 7 });
+    assert_eq!(read_all(&mut v, "/arcane/linux/c:"), b"drive_c");
+    assert_eq!(read_all(&mut v, "/arcane/linux/z:"), b"/");
+    assert_eq!(names(&v, "/arcane/linux")[0], ("c:".into(), Kind::Link));
+    assert_eq!(v.make_link("/arcane/linux/c:", b"x"), Err(Error::Exists));
+    assert_eq!(v.make_link("/arcane/linux/e:", b""), Err(Error::BadName));
+    assert_eq!(v.make_link("/arcane/nowhere/e:", b"x"), Err(Error::NotFound));
     // Written over, a link becomes a file; deleted, its sectors are free.
-    v.write("/jiro/linux/c:", b"data").unwrap();
+    v.write("/arcane/linux/c:", b"data").unwrap();
     let mut v = remount(v);
-    assert_eq!(v.info("/jiro/linux/c:").unwrap(), Info { kind: Kind::File, size: 4 });
-    v.delete("/jiro/linux/z:").unwrap();
-    assert_eq!(v.info("/jiro/linux/z:"), Err(Error::NotFound));
+    assert_eq!(v.info("/arcane/linux/c:").unwrap(), Info { kind: Kind::File, size: 4 });
+    v.delete("/arcane/linux/z:").unwrap();
+    assert_eq!(v.info("/arcane/linux/z:"), Err(Error::NotFound));
     assert_eq!(v.usage().files, 1);
 }
 
@@ -716,21 +716,21 @@ impl Disk for Flaky {
 fn scan_reads_every_file() {
     let mut v = fresh(DEFAULT_SECTORS);
     let data = v.data_start();
-    v.make_folder("/jiro/home").unwrap();
-    v.write("/jiro/home/a", &[1; 1000]).unwrap();
-    v.write("/jiro/home/b", b"bee").unwrap();
-    v.write("/jiro/empty", b"").unwrap();
+    v.make_folder("/arcane/home").unwrap();
+    v.write("/arcane/home/a", &[1; 1000]).unwrap();
+    v.write("/arcane/home/b", b"bee").unwrap();
+    v.write("/arcane/empty", b"").unwrap();
     let mut bad = Vec::new();
     let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
     assert_eq!(scan, Scan { files: 3, folders: 2, sectors: data + 3, unreadable: 0 });
     assert!(bad.is_empty());
     let mut v = Volume::mount(Flaky { inner: MemDisk { bytes: v.disk.bytes }, bad: u32::MAX }, table()).unwrap();
-    // The second sector of /jiro/home/a cannot be read.
+    // The second sector of /arcane/home/a cannot be read.
     v.disk().bad = data + 1;
     let mut bad = Vec::new();
     let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
     assert_eq!(scan.unreadable, 1);
-    assert_eq!(bad, ["/jiro/home/a"]);
+    assert_eq!(bad, ["/arcane/home/a"]);
     // A table sector that cannot be read is an error.
     v.disk().bad = data - 1;
     assert_eq!(v.scan(|_| {}), Err(Error::Io));
@@ -845,7 +845,7 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
     let mut base = Volume::format_with(MemDisk::new(600), t, 7).unwrap().disk.bytes;
     let live = table();
     let mut v = Volume::mount(Recorder::new(base.clone()), live).unwrap();
-    let mut model = Model::from([("/jiro".into(), None)]);
+    let mut model = Model::from([("/arcane".into(), None)]);
     // What each path may hold (None: not there), since the last flush.
     let mut may: std::collections::BTreeMap<String, Vec<Option<Vec<u8>>>> = Default::default();
     let mut put: Vec<String> = Vec::new();
@@ -856,8 +856,8 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
             (!all.is_empty()).then(|| all[rnd.below(all.len())].clone())
         };
         let folder = pick(&mut rnd, true).unwrap();
-        let file = pick(&mut rnd, false).unwrap_or("/jiro/none".into());
-        let other = pick(&mut rnd, false).unwrap_or("/jiro/none".into());
+        let file = pick(&mut rnd, false).unwrap_or("/arcane/none".into());
+        let other = pick(&mut rnd, false).unwrap_or("/arcane/none".into());
         let new = format!("{folder}/{}{}", ["a", "b c", "z"][rnd.below(3)], "n".repeat(rnd.below(50)));
         let data: Vec<u8> = (0..rnd.below(1800)).map(|i| (i * 7 + step) as u8).collect();
         let mut after = model.clone();
@@ -873,7 +873,7 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
                 put.push(file.clone());
                 v.put(&file, 0, &data[..k]).map(|_| old[..k].copy_from_slice(&data[..k]))
             }
-            7 | 8 if folder != "/jiro" => {
+            7 | 8 if folder != "/arcane" => {
                 // A folder, or the file last added to.
                 let folder = if rnd.below(3) == 0 && model.contains_key(&added) { added.clone() } else { folder };
                 let to = format!("{}/{}", parent(&folder), name(&new));
@@ -951,7 +951,7 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
 fn lines_that_change_places() {
     let mut v = Volume::mount(Recorder::new(Volume::format_with(MemDisk::new(100), table(), 2).unwrap().disk.bytes), table()).unwrap();
     // A path that makes the line of an empty file `n` bytes long.
-    let path = |c: &str, n: usize| format!("/jiro/{}", c.repeat(n - 16));
+    let path = |c: &str, n: usize| format!("/arcane/{}", c.repeat(n - 16));
     let (a, b) = (path("a", 99), path("b", 98));
     // The first sector is full; the second has room for a's line, longer.
     v.write(&a, &[1; 90]).unwrap();
@@ -982,19 +982,19 @@ fn lines_that_change_places() {
 #[test]
 fn a_half_renamed_folder_still_mounts() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/photos").unwrap();
-    v.make_folder("/jiro/photos/2026").unwrap();
+    v.make_folder("/arcane/photos").unwrap();
+    v.make_folder("/arcane/photos/2026").unwrap();
     for i in 0..40 {
-        v.write(&format!("/jiro/photos/2026/{i:0>20}"), &[i; 700]).unwrap();
+        v.write(&format!("/arcane/photos/2026/{i:0>20}"), &[i; 700]).unwrap();
     }
     let mut disk = v.disk.bytes.clone();
-    v.rename("/jiro/photos", "/jiro/images").unwrap();
+    v.rename("/arcane/photos", "/arcane/images").unwrap();
     disk[SECTOR..2 * SECTOR].copy_from_slice(v.disk.sector(1));
     let mut v = remount(Volume::mount(MemDisk { bytes: disk }, table()).unwrap());
-    assert_eq!(names(&v, "/jiro"), [("images".into(), Kind::Folder), ("photos".into(), Kind::Folder)]);
+    assert_eq!(names(&v, "/arcane"), [("images".into(), Kind::Folder), ("photos".into(), Kind::Folder)]);
     for i in 0..40 {
         let name = format!("2026/{i:0>20}");
-        let at = ["/jiro/photos/", "/jiro/images/"].map(|f| format!("{f}{name}")).into_iter().find(|p| v.info(p).is_ok());
+        let at = ["/arcane/photos/", "/arcane/images/"].map(|f| format!("{f}{name}")).into_iter().find(|p| v.info(p).is_ok());
         assert_eq!(read_all(&mut v, &at.unwrap()), [i; 700]);
     }
 }
@@ -1004,48 +1004,48 @@ fn a_half_renamed_folder_still_mounts() {
 #[test]
 fn a_folder_made_again_on_a_full_table() {
     let mut v = Volume::format_with(MemDisk::new(4000), table(), 1).unwrap();
-    v.make_folder("/jiro/d").unwrap();
+    v.make_folder("/arcane/d").unwrap();
     let mut n = 0;
-    while v.write(&format!("/jiro/d/{n:0>46}"), b"").is_ok() {
+    while v.write(&format!("/arcane/d/{n:0>46}"), b"").is_ok() {
         n += 1;
     }
-    let fill = SECTOR - v.t.used[0] as usize - b"folder /jiro/\n".len();
-    v.make_folder(&format!("/jiro/{}", "f".repeat(fill))).unwrap();
+    let fill = SECTOR - v.t.used[0] as usize - b"folder /arcane/\n".len();
+    v.make_folder(&format!("/arcane/{}", "f".repeat(fill))).unwrap();
     // The folder's line has another name (as a rename cut short leaves it).
-    let disk = patched(&v, b"folder /jiro/d\n", b"folder /jiro/e\n");
+    let disk = patched(&v, b"folder /arcane/d\n", b"folder /arcane/e\n");
     let mut v = Volume::mount(disk, table()).unwrap();
-    assert_eq!(v.info("/jiro/d").unwrap().kind, Kind::Folder);
-    assert_eq!(v.rename("/jiro/d", "/jiro/longer"), Err(Error::TableFull));
-    v.delete("/jiro/e").unwrap();
-    v.rename("/jiro/d", "/jiro/g").unwrap();
+    assert_eq!(v.info("/arcane/d").unwrap().kind, Kind::Folder);
+    assert_eq!(v.rename("/arcane/d", "/arcane/longer"), Err(Error::TableFull));
+    v.delete("/arcane/e").unwrap();
+    v.rename("/arcane/d", "/arcane/g").unwrap();
     let v = remount(v);
     assert_eq!(v.usage().files, n);
-    assert_eq!(v.info("/jiro/g").unwrap().kind, Kind::Folder);
+    assert_eq!(v.info("/arcane/g").unwrap().kind, Kind::Folder);
 }
 
 #[test]
 fn replace_a_file() {
     let mut v = fresh(DEFAULT_SECTORS);
-    v.make_folder("/jiro/d").unwrap();
-    v.write("/jiro/doc", &[1; 3000]).unwrap();
-    v.write("/jiro/tmp", b"new").unwrap();
-    v.append("/jiro/tmp", b"er").unwrap();
-    v.replace("/jiro/tmp", "/jiro/doc").unwrap();
-    assert_eq!(v.info("/jiro/tmp"), Err(Error::NotFound));
-    assert_eq!(v.replace("/jiro/doc", "/jiro/doc"), Ok(()));
-    assert_eq!(v.replace("/jiro/doc", "/jiro/none"), Err(Error::NotFound));
-    v.make_folder("/jiro/d/in").unwrap();
-    assert_eq!(v.replace("/jiro/d", "/jiro/d/in"), Err(Error::IntoItself));
-    assert_eq!(v.replace("/jiro/doc", "/jiro/d"), Err(Error::NotEmpty));
-    v.make_folder("/jiro/e").unwrap();
-    v.replace("/jiro/d", "/jiro/e").unwrap();
-    v.make_link("/jiro/l", b"doc").unwrap();
-    v.write("/jiro/f", &[2; 2000]).unwrap();
-    v.replace("/jiro/l", "/jiro/f").unwrap();
+    v.make_folder("/arcane/d").unwrap();
+    v.write("/arcane/doc", &[1; 3000]).unwrap();
+    v.write("/arcane/tmp", b"new").unwrap();
+    v.append("/arcane/tmp", b"er").unwrap();
+    v.replace("/arcane/tmp", "/arcane/doc").unwrap();
+    assert_eq!(v.info("/arcane/tmp"), Err(Error::NotFound));
+    assert_eq!(v.replace("/arcane/doc", "/arcane/doc"), Ok(()));
+    assert_eq!(v.replace("/arcane/doc", "/arcane/none"), Err(Error::NotFound));
+    v.make_folder("/arcane/d/in").unwrap();
+    assert_eq!(v.replace("/arcane/d", "/arcane/d/in"), Err(Error::IntoItself));
+    assert_eq!(v.replace("/arcane/doc", "/arcane/d"), Err(Error::NotEmpty));
+    v.make_folder("/arcane/e").unwrap();
+    v.replace("/arcane/d", "/arcane/e").unwrap();
+    v.make_link("/arcane/l", b"doc").unwrap();
+    v.write("/arcane/f", &[2; 2000]).unwrap();
+    v.replace("/arcane/l", "/arcane/f").unwrap();
     let mut v = remount(v);
-    assert_eq!(read_all(&mut v, "/jiro/doc"), b"newer");
-    assert_eq!(v.info("/jiro/e/in").unwrap().kind, Kind::Folder);
-    assert_eq!(v.info("/jiro/f").unwrap(), Info { kind: Kind::Link, size: 3 });
+    assert_eq!(read_all(&mut v, "/arcane/doc"), b"newer");
+    assert_eq!(v.info("/arcane/e/in").unwrap().kind, Kind::Folder);
+    assert_eq!(v.info("/arcane/f").unwrap(), Info { kind: Kind::Link, size: 3 });
     assert_eq!(v.usage().used, v.data_start() + 2);
 }
 
@@ -1055,10 +1055,10 @@ fn replace_a_file() {
 fn appends_wait_for_sync() {
     let bytes = fresh(DEFAULT_SECTORS).disk.bytes;
     let mut v = Volume::mount(Recorder::new(bytes), table()).unwrap();
-    v.write("/jiro/log", &[0; 100]).unwrap();
+    v.write("/arcane/log", &[0; 100]).unwrap();
     v.disk.log.clear();
     for _ in 0..256 {
-        v.append("/jiro/log", &[1; 4096]).unwrap();
+        v.append("/arcane/log", &[1; 4096]).unwrap();
     }
     assert_eq!(v.disk.flushes(), 0);
     assert!(v.unsynced());
@@ -1069,20 +1069,20 @@ fn appends_wait_for_sync() {
     v.sync().unwrap();
     assert_eq!(v.disk.log.len(), n, "nothing more to do");
     // A write inside the file waits too, and changes no table.
-    v.put("/jiro/log", 5000, &[2; 5000]).unwrap();
+    v.put("/arcane/log", 5000, &[2; 5000]).unwrap();
     assert!(v.unsynced() && v.disk.log[n..].iter().all(|o| o.is_some()));
     v.disk.log.clear();
     v.sync().unwrap();
     assert!(matches!(v.disk.log[..], [None]));
     // A file that has to move leaves sectors that may be written over: the
     // table goes to the disk at once.
-    v.write("/jiro/next", b"next").unwrap();
+    v.write("/arcane/next", b"next").unwrap();
     v.disk.log.clear();
-    v.append("/jiro/log", &[3; 4096]).unwrap();
+    v.append("/arcane/log", &[3; 4096]).unwrap();
     assert!(!v.unsynced());
     assert_eq!(v.disk.flushes(), 2);
     v.disk.log.clear();
-    v.delete("/jiro/next").unwrap();
+    v.delete("/arcane/next").unwrap();
     assert!(matches!(v.disk.log[..], [Some((1, _)), None]));
 }
 
@@ -1093,16 +1093,16 @@ fn appends_wait_for_sync() {
 fn a_save_the_disk_refused_is_not_forgotten() {
     type Change = fn(&mut Volume<Recorder>) -> Result<(), Error>;
     let saves: [Change; 3] = [
-        |v| v.write("/jiro/doc", &[2; 2000]),
-        |v| v.append("/jiro/doc", &[1; 2000]),
-        |v| v.write("/jiro/new", b"").and(v.replace("/jiro/new", "/jiro/doc")),
+        |v| v.write("/arcane/doc", &[2; 2000]),
+        |v| v.append("/arcane/doc", &[1; 2000]),
+        |v| v.write("/arcane/new", b"").and(v.replace("/arcane/new", "/arcane/doc")),
     ];
     // What takes the sectors `doc` had: a new file, or `log`, growing.
-    let next: [Change; 2] = [|v| v.write("/jiro/other", &[8; 900]), |v| v.append("/jiro/log", &[8; 900])];
+    let next: [Change; 2] = [|v| v.write("/arcane/other", &[8; 900]), |v| v.append("/arcane/log", &[8; 900])];
     let mut v = Volume::mount(Recorder::new(fresh(1000).disk.bytes), table()).unwrap();
-    v.write("/jiro/log", &[8; 100]).unwrap();
-    v.write("/jiro/doc", &[1; 1000]).unwrap();
-    v.write("/jiro/end", b"end").unwrap();
+    v.write("/arcane/log", &[8; 100]).unwrap();
+    v.write("/arcane/doc", &[1; 1000]).unwrap();
+    v.write("/arcane/end", b"end").unwrap();
     let base = v.disk.disk.bytes;
     let (t, scratch) = (table(), table());
     let mut failed = 0;
@@ -1115,18 +1115,18 @@ fn a_save_the_disk_refused_is_not_forgotten() {
                     continue;
                 }
                 failed += 1;
-                let size = v.info("/jiro/doc").unwrap().size;
+                let size = v.info("/arcane/doc").unwrap().size;
                 assert!(size == 1000 || v.unsynced(), "forgotten");
                 assert!(size == 1000 || v.sync().is_err());
                 v.disk.left = usize::MAX;
                 change(&mut v).unwrap();
                 power_cuts(&base, &v.disk.log, &mut Rnd(1), &mut |bytes| {
                     let mut w = Volume::mount(MemDisk { bytes }, &mut *scratch).unwrap();
-                    let doc = read_all(&mut w, "/jiro/doc");
+                    let doc = read_all(&mut w, "/arcane/doc");
                     assert!([0, 1000, 2000, 3000].contains(&doc.len()) && !doc.contains(&8), "after {left} writes");
                 });
                 v.sync().unwrap();
-                assert_eq!(Volume::mount(MemDisk { bytes: v.disk.disk.bytes }, &mut *scratch).unwrap().info("/jiro/doc").unwrap().size, size);
+                assert_eq!(Volume::mount(MemDisk { bytes: v.disk.disk.bytes }, &mut *scratch).unwrap().info("/arcane/doc").unwrap().size, size);
             }
         }
     }
@@ -1141,8 +1141,8 @@ fn big_files_that_grow_are_seldom_copied() {
     let mut v = Volume::mount(Recorder::new(bytes), table()).unwrap();
     v.disk.reads = 0;
     for _ in 0..10 << 8 {
-        v.append("/jiro/a", &[1; 4096]).unwrap();
-        v.append("/jiro/b", &[2; 4096]).unwrap();
+        v.append("/arcane/a", &[1; 4096]).unwrap();
+        v.append("/arcane/b", &[2; 4096]).unwrap();
         v.disk.log.clear();
     }
     std::eprintln!("two files of 10 MiB: {} sectors copied", v.disk.reads);
@@ -1187,20 +1187,20 @@ fn whole_sectors_go_together() {
     assert_eq!(v.disk.calls, [1, 128, 128], "the superblock, and a table of 256 sectors");
     let data: Vec<u8> = (0..5000u32).map(|i| (i % 251) as u8).collect();
     v.disk.calls.clear();
-    v.write("/jiro/a", &data).unwrap();
+    v.write("/arcane/a", &data).unwrap();
     assert_eq!(v.disk.calls, [9, 1, 1], "9 whole sectors, the rest, the table");
     v.disk.calls.clear();
     let mut buf = [0; 3000];
-    assert_eq!(v.read("/jiro/a", 100, &mut buf), Ok(3000));
+    assert_eq!(v.read("/arcane/a", 100, &mut buf), Ok(3000));
     assert_eq!(buf, data[100..3100]);
     assert_eq!(v.disk.calls, [1, 5, 1]);
     // It moves: 10 sectors read and written, 8 at a time.
-    v.write("/jiro/b", b"b").unwrap();
+    v.write("/arcane/b", b"b").unwrap();
     v.disk.calls.clear();
-    v.append("/jiro/a", &data).unwrap();
+    v.append("/arcane/a", &data).unwrap();
     assert_eq!(v.disk.calls[..4], [8, 8, 2, 2]);
     let mut all = vec![0; 10_000];
-    assert_eq!(v.read("/jiro/a", 0, &mut all), Ok(10_000));
+    assert_eq!(v.read("/arcane/a", 0, &mut all), Ok(10_000));
     assert_eq!(all, [&data[..], &data[..]].concat());
 }
 
@@ -1244,11 +1244,11 @@ fn files_go_to_the_first_room() {
     let mut n = 0;
     for step in 0..4000 {
         let size = [200, 900, 3000, 16_000, 40_000][rnd.below(5)];
-        let p = format!("/jiro/{}", rnd.below(80));
+        let p = format!("/arcane/{}", rnd.below(80));
         let r = match rnd.below(5) {
             0 | 1 => v.delete(&p),
             2 => v.append(&p, &vec![1; size]),
-            3 => v.rename(&p, &format!("/jiro/{}", rnd.below(80))),
+            3 => v.rename(&p, &format!("/arcane/{}", rnd.below(80))),
             _ => {
                 let want = {
                     let (mut at, secs) = (v.data_start(), sectors_for(size as u32));
@@ -1283,19 +1283,19 @@ fn files_go_to_the_first_room() {
 fn a_table_grows() {
     let mut v = Volume::format_with(MemDisk::new(4000), table(), 9).unwrap();
     let content = |i: usize| vec![i as u8; 1 + i * 37 % 2000];
-    v.make_folder("/jiro/f").unwrap();
+    v.make_folder("/arcane/f").unwrap();
     for i in 0..60 {
-        v.write(&format!("/jiro/f/{i:0>40}"), &content(i)).unwrap();
+        v.write(&format!("/arcane/f/{i:0>40}"), &content(i)).unwrap();
     }
-    v.share("/jiro/f/same", &format!("/jiro/f/{:0>40}", 7)).unwrap();
-    v.make_link("/jiro/f/link", b"same").unwrap();
+    v.share("/arcane/f/same", &format!("/arcane/f/{:0>40}", 7)).unwrap();
+    v.make_link("/arcane/f/link", b"same").unwrap();
     let base = v.disk.bytes;
     let whole = |v: &mut Volume<MemDisk>| {
         for i in 0..60 {
-            assert_eq!(read_all(v, &format!("/jiro/f/{i:0>40}")), content(i));
+            assert_eq!(read_all(v, &format!("/arcane/f/{i:0>40}")), content(i));
         }
-        assert_eq!(read_all(v, "/jiro/f/same"), content(7));
-        assert_eq!(read_all(v, "/jiro/f/link"), b"same");
+        assert_eq!(read_all(v, "/arcane/f/same"), content(7));
+        assert_eq!(read_all(v, "/arcane/f/link"), b"same");
     };
     let mut v = Volume::mount(Recorder::new(base.clone()), table()).unwrap();
     v.grow(150).unwrap();
@@ -1313,16 +1313,16 @@ fn a_table_grows() {
     assert_eq!((v.table, v.max_entries()), (150, 150 * SECTOR / 15));
     whole(&mut v);
     for i in 0..600 {
-        v.write(&format!("/jiro/f/more-{i:0>60}"), b"x").unwrap();
+        v.write(&format!("/arcane/f/more-{i:0>60}"), b"x").unwrap();
     }
     whole(&mut remount(v));
     // No room to move them, or for the table: it stays as it is.
     let mut v = Volume::format_with(MemDisk::new(200), table(), 9).unwrap();
-    v.write("/jiro/a", &[1; 60_000]).unwrap();
+    v.write("/arcane/a", &[1; 60_000]).unwrap();
     assert_eq!(v.grow(300), Err(Error::DiskFull));
     assert_eq!(v.grow(100), Err(Error::DiskFull));
     let mut v = remount(v);
-    assert_eq!((v.table, read_all(&mut v, "/jiro/a").len()), (9, 60_000));
+    assert_eq!((v.table, read_all(&mut v, "/arcane/a").len()), (9, 60_000));
 }
 
 /// A disk that fails while the table grows keeps all its files.
@@ -1330,7 +1330,7 @@ fn a_table_grows() {
 fn a_table_grows_on_a_bad_disk() {
     let mut v = Volume::format_with(MemDisk::new(2000), table(), 5).unwrap();
     for i in 0..20u8 {
-        v.write(&format!("/jiro/{i}"), &[i; 1500]).unwrap();
+        v.write(&format!("/arcane/{i}"), &[i; 1500]).unwrap();
     }
     let base = v.disk.bytes;
     let (t, u) = (table(), table());
@@ -1340,10 +1340,10 @@ fn a_table_grows_on_a_bad_disk() {
         grown = v.grow(60).is_ok();
         v.disk.left = usize::MAX;
         // What comes next harms nothing, whether it works or not.
-        let more = (0..100).filter(|i| v.write(&format!("/jiro/new-{i}"), &[9; 1000]).is_ok()).count();
+        let more = (0..100).filter(|i| v.write(&format!("/arcane/new-{i}"), &[9; 1000]).is_ok()).count();
         let mut w = Volume::mount(MemDisk { bytes: std::mem::take(&mut v.disk.disk.bytes) }, &mut *u).unwrap();
         for i in 0..20u8 {
-            assert_eq!(read_all(&mut w, &format!("/jiro/{i}")), [i; 1500], "after {writes} writes");
+            assert_eq!(read_all(&mut w, &format!("/arcane/{i}")), [i; 1500], "after {writes} writes");
         }
         assert_eq!(w.usage().files as usize, 20 + more);
         if grown {
@@ -1378,13 +1378,13 @@ impl Disk for Fails {
 #[test]
 fn paths_are_packed() {
     let mut v = Volume::format_with(MemDisk::new(4000), Table::leaked(80), 80).unwrap();
-    v.make_folder("/jiro/a").unwrap();
+    v.make_folder("/arcane/a").unwrap();
     for i in 0..60 {
-        v.write(&format!("/jiro/a/{i:0>150}"), &[i]).unwrap();
+        v.write(&format!("/arcane/a/{i:0>150}"), &[i]).unwrap();
     }
-    let (mut from, mut packed) = (String::from("/jiro/a"), 0);
+    let (mut from, mut packed) = (String::from("/arcane/a"), 0);
     for i in 0..100 {
-        let to = format!("/jiro/{}", "b".repeat(1 + i % 50));
+        let to = format!("/arcane/{}", "b".repeat(1 + i % 50));
         let end = v.t.paths_end;
         if from != to {
             v.rename(&from, &to).unwrap();
@@ -1399,7 +1399,7 @@ fn paths_are_packed() {
     }
 }
 
-/// As many files as a jiro with several Flatpak runtimes. Slow without
+/// As many files as an arcane with several Flatpak runtimes. Slow without
 /// `--release`: `cargo test --release --features std -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -1409,10 +1409,10 @@ fn a_quarter_of_a_million_files() {
     let table = default_table(sectors);
     std::eprintln!("table of {table} sectors, {} MiB of memory", Table::bytes(table) >> 20);
     let mut v = Volume::format(MemDisk::new(sectors), Table::leaked(table)).unwrap();
-    let path = |i: usize| format!("/jiro/linux/flat/runtime/org.gnome.Platform/files/share/{:0>3}/{i:0>30}.svg", i / 1000);
+    let path = |i: usize| format!("/arcane/linux/flat/runtime/org.gnome.Platform/files/share/{:0>3}/{i:0>30}.svg", i / 1000);
     let at = Instant::now();
     for f in ["", "/linux", "/linux/flat", "/linux/flat/runtime", "/linux/flat/runtime/org.gnome.Platform", "/linux/flat/runtime/org.gnome.Platform/files", "/linux/flat/runtime/org.gnome.Platform/files/share"].iter().skip(1) {
-        v.make_folder(&format!("/jiro{f}")).unwrap();
+        v.make_folder(&format!("/arcane{f}")).unwrap();
     }
     for i in 0..250_000 {
         if i % 1000 == 0 {
@@ -1435,8 +1435,8 @@ fn a_quarter_of_a_million_files() {
     time("write", 1000, &mut |i| v.write(&path(i * 77), &[2; 700]).unwrap());
     time("delete", 1000, &mut |i| v.delete(&path(i * 77)).unwrap());
     time("rename a file", 1000, &mut |i| v.rename(&path(i * 77 + 1), &path(i * 77)).unwrap());
-    time("rename 1000 files", 10, &mut |i| v.rename(parent(&path(i * 1000)), &format!("/jiro/linux/{i}")).unwrap());
-    time("rename all", 1, &mut |_| v.rename("/jiro/linux", "/jiro/a-longer-name").unwrap());
+    time("rename 1000 files", 10, &mut |i| v.rename(parent(&path(i * 1000)), &format!("/arcane/linux/{i}")).unwrap());
+    time("rename all", 1, &mut |_| v.rename("/arcane/linux", "/arcane/a-longer-name").unwrap());
     assert_eq!(v.usage().files, 249_000);
 }
 
@@ -1445,9 +1445,9 @@ fn a_quarter_of_a_million_files() {
 fn a_small_table_full_of_short_names_mounts() {
     let mut bytes = Volume::format_with(MemDisk::new(2000), table(), 256).unwrap().disk.bytes;
     let letters: Vec<char> = (33u8..127).map(char::from).filter(|&c| c != '/' && c != '.').collect();
-    let mut lines = vec![String::from("folder /jiro\n")];
+    let mut lines = vec![String::from("folder /arcane\n")];
     for i in 0..8191 {
-        lines.push(format!("folder /jiro/{}{}\n", letters[i / letters.len()], letters[i % letters.len()]));
+        lines.push(format!("folder /arcane/{}{}\n", letters[i / letters.len()], letters[i % letters.len()]));
     }
     let (mut s, mut at) = (1, 0);
     for l in &lines {
@@ -1467,9 +1467,9 @@ fn a_small_table_full_of_short_names_mounts() {
 #[test]
 fn a_big_rename_cut_anywhere_still_mounts() {
     let (mut done, mut refused) = (0, 0);
-    for (table, folders, to) in [(300, 250, "/jiro/top-longer"), (4096, 3000, "/jiro/top-longer"), (4096, 4500, "/jiro/pot"), (4096, 6000, "/jiro/pot")] {
+    for (table, folders, to) in [(300, 250, "/arcane/top-longer"), (4096, 3000, "/arcane/top-longer"), (4096, 4500, "/arcane/pot"), (4096, 6000, "/arcane/pot")] {
         let mut v = Volume::format_with(MemDisk::new(6000), Table::leaked(table), table).unwrap();
-        let mut top = String::from("/jiro/top");
+        let mut top = String::from("/arcane/top");
         v.make_folder(&top).unwrap();
         for n in 0..5 {
             top = format!("{top}/{}", format!("{n}").repeat(20));
@@ -1481,7 +1481,7 @@ fn a_big_rename_cut_anywhere_still_mounts() {
         }
         let base = v.disk.bytes;
         let mut v = Volume::mount(Recorder::new(base.clone()), Table::leaked(table)).unwrap();
-        match v.rename("/jiro/top", to) {
+        match v.rename("/arcane/top", to) {
             Ok(()) => done += 1,
             Err(e) => {
                 assert_eq!(e, Error::TableFull);
@@ -1514,11 +1514,11 @@ fn a_table_grows_past_thousands_of_files() {
     let mut v = Volume::format_with(MemDisk::new(130_000), Table::leaked(2000), 2000).unwrap();
     let files = v.max_entries() - 1;
     for i in 1..files {
-        v.write(&format!("/jiro/{i:0>31}"), b"x").unwrap();
+        v.write(&format!("/arcane/{i:0>31}"), b"x").unwrap();
     }
     // They go after sector 100,000: with the longer number, a line of each
     // full table sector must leave it.
-    v.reserve("/jiro/big", 42 << 20).unwrap();
+    v.reserve("/arcane/big", 42 << 20).unwrap();
     let base = v.disk.bytes;
     let mut v = Volume::mount(Recorder::new(base.clone()), Table::leaked(17_000)).unwrap();
     v.grow(17_000).unwrap();
@@ -1542,10 +1542,10 @@ fn a_table_grows_past_thousands_of_files() {
 #[test]
 fn a_big_file_stays_out_of_a_table_that_may_have_grown() {
     let mut v = Volume::format_with(MemDisk::new(30_000), table(), 100).unwrap();
-    v.write("/jiro/big", &vec![1; 1200 * 1024]).unwrap();
-    v.write("/jiro/next", b"next").unwrap();
+    v.write("/arcane/big", &vec![1; 1200 * 1024]).unwrap();
+    v.write("/arcane/next", b"next").unwrap();
     v.sectors = 0;
-    assert_eq!(v.append("/jiro/big", &[2; 5000]), Err(Error::DiskFull));
+    assert_eq!(v.append("/arcane/big", &[2; 5000]), Err(Error::DiskFull));
 }
 
 #[test]
@@ -1553,21 +1553,21 @@ fn sectors_no_file_has_any_more_are_discarded_and_no_others() {
     let mut v = fresh(4096);
     let data = |b: u8, n: usize| vec![b; n * SECTOR];
     for (name, b) in [("a", 1), ("b", 2), ("c", 3)] {
-        v.write(&format!("/jiro/{name}"), &data(b, 8)).unwrap();
+        v.write(&format!("/arcane/{name}"), &data(b, 8)).unwrap();
     }
-    v.share("/jiro/also", "/jiro/b").unwrap();
+    v.share("/arcane/also", "/arcane/b").unwrap();
     let at = v.data_start() as usize * SECTOR;
     let held = |v: &Volume<MemDisk>| [0, 8, 16].map(|k| v.disk.bytes[at + k * SECTOR]);
     assert_eq!(held(&v), [1, 2, 3]);
-    v.delete("/jiro/b").unwrap();
+    v.delete("/arcane/b").unwrap();
     assert_eq!(held(&v), [1, 2, 3], "another name has it");
-    v.delete("/jiro/a").unwrap();
-    v.delete("/jiro/also").unwrap();
+    v.delete("/arcane/a").unwrap();
+    v.delete("/arcane/also").unwrap();
     assert_eq!(held(&v), [0, 0, 3]);
     // Replaced: the old sectors go, the new ones stay.
-    v.write("/jiro/c", &data(4, 9)).unwrap();
+    v.write("/arcane/c", &data(4, 9)).unwrap();
     assert_eq!(v.disk.bytes[at + 16 * SECTOR..at + 24 * SECTOR].iter().filter(|&&b| b == 3).count(), 0);
-    assert_eq!(read_all(&mut v, "/jiro/c"), data(4, 9));
+    assert_eq!(read_all(&mut v, "/arcane/c"), data(4, 9));
 }
 
 #[test]
@@ -1575,12 +1575,12 @@ fn a_save_tells_the_disk_of_no_more_than_so_many_runs() {
     let mut v = fresh(8192);
     let n = DISCARDS + 50;
     for i in 0..2 * n {
-        v.write(&format!("/jiro/{i}"), &[7; SECTOR]).unwrap();
+        v.write(&format!("/arcane/{i}"), &[7; SECTOR]).unwrap();
     }
     // Every second file goes, all in one save: as many runs as files.
     v.t.left = (0, 0);
     for i in (0..2 * n).step_by(2) {
-        let k = v.lookup(&format!("/jiro/{i}")).unwrap();
+        let k = v.lookup(&format!("/arcane/{i}")).unwrap();
         v.t.unlink_extent(k);
     }
     v.discard_left();
