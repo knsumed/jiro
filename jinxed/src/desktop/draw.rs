@@ -3,6 +3,7 @@
 //! their pixel sizes).
 
 pub mod bar;
+pub mod liquid;
 pub mod round;
 
 use super::dither::{self, Grey};
@@ -66,13 +67,17 @@ pub struct Assets {
     /// One of them dithered at the screen's size, and the accent it was
     /// drawn in: drawn once, copied when the screen is redrawn.
     pub backdrop: Option<Backdrop>,
+    /// What the glass look is drawn with, once loaded.
+    pub kit: Option<liquid::Kit>,
 }
 
-/// A screen-sized copy of a dithered picture.
+/// A screen-sized copy of a dithered picture, or of the glass look's.
 #[derive(Clone, Copy)]
 pub struct Backdrop {
     pub login: bool,
     pub accent: Color,
+    /// Not dithered: the glass look's, the same whatever the accent.
+    pub smooth: bool,
     pub px: &'static [Color],
 }
 
@@ -101,13 +106,19 @@ impl Assets {
             login_grey: test_grey(dither::LOGIN),
             wall_grey: test_grey(dither::WALL),
             backdrop: None,
+            kit: None,
         }
+    }
+
+    /// The kit, when the desktop is drawn in glass.
+    pub fn glass(&self) -> Option<&liquid::Kit> {
+        self.kit.as_ref().filter(|_| crate::appearance::glass())
     }
 
     /// The copy of the login's picture (`login`) or the wallpaper's, if it
     /// is there and in the accent now.
     pub fn backdrop(&self, login: bool) -> Option<&'static [Color]> {
-        self.backdrop.filter(|b| b.login == login && b.accent == accent()).map(|b| b.px)
+        self.backdrop.filter(|b| b.smooth || b.login == login && b.accent == accent()).map(|b| b.px)
     }
 }
 
@@ -151,11 +162,21 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     if clip.is_empty() {
         return;
     }
-    let rounded = d.bar.rounded;
+    let glass = a.glass();
+    let rounded = d.bar.rounded && glass.is_none();
     let shown = || d.windows().filter(|w| !w.minimized);
     // A window's content hides all that is under it (but not at its round
     // corners): when it holds the clip, the drawing starts there.
     let hides = |w: &Window| {
+        if let Some(k) = glass {
+            // jyu's shows what is under it, unless that is kept.
+            let lower = Rect::new(clip.x, w.frame.bottom() - liquid::APP_R, clip.w, liquid::APP_R);
+            return if w.kind == Kind::Jyu {
+                k.keeps(w.frame) && w.frame.intersect(clip) == clip
+            } else {
+                w.content().intersect(clip) == clip && lower.intersect(clip).is_empty()
+            };
+        }
         let r = w.content();
         (if rounded { r.inset(WINDOW_R) } else { r }).intersect(clip) == clip
     };
@@ -170,7 +191,13 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         let f = w.frame;
         let focused = d.focused() == Some(w.id);
         let under = rounded.then(|| Under::save(c, f, WINDOW_R, ALL));
-        window(c, a, w, focused);
+        let low = match glass {
+            Some(k) => liquid::window(c, a, k, w, focused),
+            None => {
+                window(c, a, w, focused);
+                None
+            }
+        };
         let inner = w.content().intersect(clip);
         if !inner.is_empty() {
             c.set_clip(inner);
@@ -180,12 +207,17 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         if let Some(u) = under {
             u.restore(c, [border(focused); 4], None);
         }
+        if let Some(u) = low {
+            liquid::round(c, u, focused);
+        }
     }
     if d.menu_open {
         menu(c, a, d);
     }
     let l = d.layout();
-    if !l.bar.intersect(clip).is_empty() {
+    if let Some(k) = glass {
+        liquid::bars(c, d, a, k, s, &l);
+    } else if !l.bar.intersect(clip).is_empty() {
         bar::bar(c, d, a, s, &l);
     }
     if d.editing {
@@ -233,7 +265,10 @@ pub fn paint_wall(c: &mut Canvas, a: &Assets, wall: Wall, r: Rect) {
         q(c, [1314, 296, 1380, 306, 1440, 300], wire);
     };
     match wall {
-        Wall::Arcane => paint_dithered(c, a.wall_grey, a.backdrop(false), r),
+        Wall::Arcane => match a.backdrop.filter(|b| b.smooth && r != Rect::new(0, 0, w(), h())) {
+            Some(b) => thumb(c, b.px, r),
+            None => paint_dithered(c, a.wall_grey, a.backdrop(false), r),
+        },
         Wall::Pylon => {
             gradient(c);
             c.disc(x(1176), y(140), k(56).max(2), accent());
@@ -284,20 +319,22 @@ pub fn paint_wall(c: &mut Canvas, a: &Assets, wall: Wall, r: Rect) {
         Wall::Solid => c.fill(r, BG_MID),
         Wall::Picture => match a.picture {
             Some(p) if r.w == w() && r.h == h() => c.image(r.x, r.y, r.w, r.h, p),
-            Some(p) => {
-                // A thumbnail: every n-th pixel.
-                let clip = r.intersect(c.clip());
-                for ty in clip.y..clip.bottom() {
-                    let sy = ((ty - r.y) * h() / r.h.max(1)) as usize;
-                    for tx in clip.x..clip.right() {
-                        let sx = ((tx - r.x) * w() / r.w.max(1)) as usize;
-                        let col = p.get(sy * w() as usize + sx).copied().unwrap_or(0);
-                        c.fill(Rect::new(tx, ty, 1, 1), col);
-                    }
-                }
-            }
+            Some(p) => thumb(c, p, r),
             None => gradient(c),
         },
+    }
+}
+
+/// A thumbnail of the screen-sized `p` in `r`: every n-th pixel.
+fn thumb(c: &mut Canvas, p: &[Color], r: Rect) {
+    let clip = r.intersect(c.clip());
+    for ty in clip.y..clip.bottom() {
+        let sy = ((ty - r.y) * h() / r.h.max(1)) as usize;
+        for tx in clip.x..clip.right() {
+            let sx = ((tx - r.x) * w() / r.w.max(1)) as usize;
+            let col = p.get(sy * w() as usize + sx).copied().unwrap_or(0);
+            c.fill(Rect::new(tx, ty, 1, 1), col);
+        }
     }
 }
 
@@ -333,60 +370,82 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     let m = menu.0;
     let x0 = m.x;
     let outline = Rect::new(m.x - 1, m.y, m.w + 1, m.h + 1);
-    let under = d.bar.rounded.then(|| Under::save(c, outline, WINDOW_R, ALL));
-    c.fill(m, PANEL);
-    c.frame(outline, LINE);
+    let glass = a.glass();
+    let (dim, grey) = liquid::greys(a);
+    let under = (d.bar.rounded && glass.is_none()).then(|| Under::save(c, outline, WINDOW_R, ALL));
+    if let Some(k) = glass {
+        liquid::sheet(c, k, m, liquid::SHEET_R);
+    } else {
+        c.fill(m, PANEL);
+        c.frame(outline, LINE);
+    }
+    let line = |c: &mut Canvas, y: i32| match glass {
+        Some(_) => liquid::line(c, Rect::new(m.x + 14, y, m.w - 28, 1)),
+        None => c.fill(Rect::new(m.x, y, m.w - 1, 1), DARK_LINE),
+    };
+    let lit = |c: &mut Canvas, r: Rect| match glass {
+        Some(_) => liquid::row(c, r.intersect(m.inset(8))),
+        None => c.fill(r, ROW_HOVER),
+    };
     // Header: the logo, the name, the version.
     let hy = m.y + 1;
     c.mask(x0 + 16, hy + 12, &a.logo_40, accent(), 255);
     c.text(x0 + 70, hy + 14, "arcane", TEXT_BRIGHT, &a.font);
-    c.text(x0 + 70, hy + 32, "jinxed 0.1", DIM, &a.font);
-    c.fill(Rect::new(m.x, hy + MENU_HEADER_H, m.w - 1, 1), DARK_LINE);
+    c.text(x0 + 70, hy + 32, "jinxed 0.1", dim, &a.font);
+    line(c, hy + MENU_HEADER_H);
     // Applications: name, and what it is on the right.
-    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", GREY, &a.font);
+    c.text(x0 + 16, menu.app_row(0).y - LABEL_H + 2, "applications", grey, &a.font);
     for (i, (item, name, note)) in APPS.iter().enumerate() {
         let r = menu.app_row(i);
         let on = hover == Some(Row::App(i));
         if on {
-            c.fill(r, ROW_HOVER);
+            lit(c, r);
         }
         let fg = if on { TEXT_BRIGHT } else { TEXT };
-        c.mask(x0 + 16, r.y + 7, &a.menu[i], DIM, 255);
+        match glass {
+            Some(k) => k.icons[i].draw(c, x0 + 14, r.y + 4, 24),
+            None => c.mask(x0 + 16, r.y + 7, &a.menu[i], dim, 255),
+        }
         c.text(x0 + 46, r.y + 8, name, fg, &a.font);
-        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, DIM, &a.font);
+        c.text(r.right() - 40 - note.len() as i32 * CELL_W, r.y + 8, note, dim, &a.font);
         if d.bar.is_pinned(*item) {
-            pin_mark(c, r.right() - 24, r.y + 10, GREY);
+            pin_mark(c, r.right() - 24, r.y + 10, grey);
         }
     }
     // Places.
     let py = menu.place_row(0).y - LABEL_H - 8 - 1;
-    c.fill(Rect::new(m.x, py, m.w - 1, 1), DARK_LINE);
-    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", GREY, &a.font);
+    line(c, py);
+    c.text(x0 + 16, menu.place_row(0).y - LABEL_H + 2, "places", grey, &a.font);
     for (i, (_, name)) in PLACES.iter().enumerate() {
         let r = menu.place_row(i);
         let on = hover == Some(Row::Place(i));
         if on {
-            c.fill(r, ROW_HOVER);
+            lit(c, r);
         }
-        c.text(x0 + 20, r.y + 7, "/", DIM, &a.font);
+        match glass {
+            Some(k) => k.icons[APPS.len() + 1 + i].draw(c, x0 + 14, r.y + 3, 24),
+            None => {
+                c.text(x0 + 20, r.y + 7, "/", dim, &a.font);
+            }
+        }
         c.text(x0 + 46, r.y + 7, name, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     }
     // Footer: lock, restart and shut down, as plain links.
     let f = menu.footer();
-    c.fill(Rect::new(m.x, f.y, m.w - 1, 1), DARK_LINE);
+    line(c, f.y);
     let lock = menu.lock_button();
     let on = hover == Some(Row::Lock) && d.can_lock;
     if on {
-        c.fill(lock, ROW_HOVER);
+        lit(c, lock);
     }
-    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { GREY } else if on { TEXT_BRIGHT } else { TEXT }, &a.font);
+    c.text(lock.x + 12, lock.y + 6, "lock", if !d.can_lock { grey } else if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     let [restart, shut] = menu.footer_buttons();
     for (r, label, icon, row) in [(restart, "restart", &a.restart, Row::Restart), (shut, "shut down", &a.shutdown, Row::ShutDown)] {
         let on = hover == Some(row);
         if on {
-            c.fill(r, ROW_HOVER);
+            lit(c, r);
         }
-        let icon_colour = if row == Row::ShutDown { accent() } else { DIM };
+        let icon_colour = if row == Row::ShutDown { accent() } else { dim };
         c.mask(r.x + 12, r.y + 8, icon, icon_colour, 255);
         c.text(r.x + 32, r.y + 6, label, if on { TEXT_BRIGHT } else { TEXT }, &a.font);
     }

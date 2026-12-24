@@ -191,6 +191,16 @@ impl<'a> Canvas<'a> {
         self.px[(y * self.stride + x) as usize]
     }
 
+    /// Line `y`, from its first pixel to its last.
+    pub fn row(&self, y: i32) -> &[Color] {
+        &self.px[(y * self.stride) as usize..(y * self.stride + self.w) as usize]
+    }
+
+    /// The same to write on: whoever does keeps to the clip.
+    pub fn row_mut(&mut self, y: i32) -> &mut [Color] {
+        &mut self.px[(y * self.stride) as usize..(y * self.stride + self.w) as usize]
+    }
+
     fn at(&mut self, x: i32, y: i32) -> &mut Color {
         &mut self.px[(y * self.stride + x) as usize]
     }

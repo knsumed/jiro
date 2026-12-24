@@ -419,9 +419,17 @@ pub fn poll() {
     compositor::focus(if ui.gate.is_some() { None } else { ui.desktop.focused() });
     cells_changed(ui);
     let damage = ui.desktop.take_damage();
-    ui.pending = ui.pending.union(damage);
+    let cells = ui.desktop.take_cells();
+    if let Some(k) = &ui.assets.kit {
+        k.touched(damage);
+    }
+    ui.pending = ui.pending.union(damage).union(cells);
     let mut copy = Rect::EMPTY;
     if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
+        if let Some(k) = ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
+            let jyu = ui.jyu.and_then(|id| ui.desktop.get(id)).is_some_and(|w| k.keeps(w.frame));
+            ui.pending = ui.desktop.grow(ui.pending, jyu);
+        }
         render(ui, ui.pending);
         copy = ui.pending;
         ui.pending = Rect::EMPTY;
@@ -610,7 +618,10 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
             if chosen.is_some_and(|s| s.has(row, col)) {
                 (bg, fg) = (draw::HOVER, draw::BLACK);
             }
-            c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
+            // On glass, black is what is behind.
+            if bg != 0 || a.glass().is_none() {
+                c.fill(Rect::new(x, y, CELL_W, CELL_H), bg);
+            }
             if ch > b' ' {
                 c.text(x, y, latin::letter(ch).encode_utf8(&mut [0u8; 4]), fg, &a.font);
             }
@@ -624,12 +635,18 @@ fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Op
     }
     // The status line.
     let sy = origin.bottom() - STATUS_H;
-    c.fill(Rect::new(origin.x, sy, origin.w, 1), 0x333333);
-    c.text(origin.x + 8, sy + 3, "jinxed · jsh", 0x8a8a8a, &a.font);
+    let grey = if a.glass().is_some() {
+        draw::liquid::line(c, Rect::new(origin.x, sy, origin.w, 1));
+        0xb4bed6
+    } else {
+        c.fill(Rect::new(origin.x, sy, origin.w, 1), 0x333333);
+        0x8a8a8a
+    };
+    c.text(origin.x + 8, sy + 3, "jinxed · jsh", grey, &a.font);
     use core::fmt::Write;
     let mut size = jinxed::settings::draw::Buf::<12>::new();
     let _ = write!(size, "{cols}x{rows}");
-    c.text(origin.right() - 8 - size.as_str().len() as i32 * CELL_W, sy + 3, size.as_str(), 0x8a8a8a, &a.font);
+    c.text(origin.right() - 8 - size.as_str().len() as i32 * CELL_W, sy + 3, size.as_str(), grey, &a.font);
 }
 
 /// What is chosen in jyu's window is now `s`.

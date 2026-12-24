@@ -6,7 +6,7 @@ use crate::gfx::{blend, isqrt, Canvas, Color, Rect};
 
 const BLACK_SHADOW: Color = 0x000000;
 
-pub const MAX_R: i32 = 10;
+pub const MAX_R: i32 = 14;
 const SQ: usize = (MAX_R * MAX_R) as usize;
 
 /// Which corners: top left, top right, bottom left, bottom right.

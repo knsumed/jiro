@@ -53,6 +53,10 @@ else
   echo "build: no Wayland packages (tools/update-wayland.sh failed)" >&2
 fi
 
+# ARCANE_STYLE=classic: a disk whose desktop has the flat look (the boot
+# tests know where everything is in it).
+if [ -n "${ARCANE_STYLE:-}" ]; then echo "style $ARCANE_STYLE" > build/root/arcane/system/appearance.txt; fi
+
 IMG=${IMG:-build/arcane.img}
 features=()
 if [ -n "${JINXED_FEATURES:-}" ]; then features=(--features "$JINXED_FEATURES"); fi

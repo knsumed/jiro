@@ -426,17 +426,16 @@ fn appearance(p: &mut Page, v: &View) {
         }
     }
 
-    p.row(y(4), "theme & text", false);
-    let seg = |i| Rect::new(CX + i * 76, y(4) + 12, 76, SEG_H);
-    p.segments(&[seg(0), seg(1)], &["dark", "light"], 0, false);
-    p.text(CX + 170, y(4) + 17, "arcane mono 8x16 · 100%", DIM);
+    p.row(y(4), "style", false);
+    p.segments(&[style_seg(0), style_seg(1)], &["glass", "classic"], if look.glass { 0 } else { 1 }, true);
+    p.text(CX + 170, y(4) + 17, "liquid glass, or flat and dark", DIM);
     match v.note {
         Some(why) => {
-            p.foot("", "light theme, fonts and scale come later");
+            p.foot("", "fonts and scale come later");
             p.fill(Rect::new(PX, FOOT_Y + 23, 6, 6), accent());
             p.text(PX + 12, FOOT_Y + 18, why, accent());
         }
-        None => p.foot("changes apply at once", "light theme, fonts and scale come later"),
+        None => p.foot("changes apply at once", "fonts and scale come later"),
     }
 }
 

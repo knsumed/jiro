@@ -178,6 +178,8 @@ pub enum Hit {
     Section(usize),
     Accent(usize),
     Wall(usize),
+    /// Glass (0) or classic (1).
+    Style(usize),
     /// The login's picture: `FRONTS[i]`.
     Front(usize),
     Picture(usize),
@@ -276,6 +278,10 @@ impl Settings {
                     Effect::Picture(0)
                 }
             }
+            Hit::Style(i) => {
+                look.glass = i == 0;
+                if look == *v.look { Effect::None } else { Effect::Look(look) }
+            }
             Hit::Wall(i) => {
                 look.wall = WALLS[i].0;
                 if look == *v.look { Effect::None } else { Effect::Look(look) }
@@ -365,6 +371,11 @@ pub fn wall_thumb(i: usize) -> Rect {
 /// The login picture's choices.
 pub fn front_seg(i: usize) -> Rect {
     Rect::new(CX + i as i32 * 104, row_y(&APPEARANCE_ROWS, 2) + 8, 104, SEG_H)
+}
+
+/// Glass, classic.
+pub fn style_seg(i: usize) -> Rect {
+    Rect::new(CX + i as i32 * 76, row_y(&APPEARANCE_ROWS, 4) + 12, 76, SEG_H)
 }
 
 /// The user's picture `i`, in two columns.
@@ -487,6 +498,7 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
         Section::Appearance => first(ACCENTS.len(), &accent_swatch, &Hit::Accent)
             .or_else(|| first(WALLS.len(), &wall_thumb, &Hit::Wall))
             .or_else(|| first(FRONTS.len(), &front_seg, &Hit::Front))
+            .or_else(|| first(2, &style_seg, &Hit::Style))
             .or_else(|| first(v.pictures.len().min(MAX_PICTURES), &picture_row, &Hit::Picture)),
         Section::Taskbar => {
             let n = v.bar.pinned().len();

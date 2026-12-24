@@ -246,7 +246,11 @@ fn target_name(d: &Desktop, t: Target) -> &str {
 }
 
 /// A box drawn over the rest: shadow, border, corners.
-fn panel(c: &mut Canvas, d: &Desktop, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
+fn panel(c: &mut Canvas, d: &Desktop, a: &Assets, r: Rect, radius: i32) -> (Option<Under>, Option<(Rect, u8)>) {
+    if let Some(k) = a.glass() {
+        liquid::sheet(c, k, r, radius + 6);
+        return (None, None);
+    }
     let shade = shadow(c, r, d.bar.edge);
     let under = d.bar.rounded.then(|| Under::save(c, r, radius, ALL));
     c.fill(r, PANEL);
@@ -255,8 +259,9 @@ fn panel(c: &mut Canvas, d: &Desktop, r: Rect, radius: i32) -> (Option<Under>, O
 }
 
 pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
+    let (dim, grey) = liquid::greys(a);
     let r = p.rect;
-    let (under, shade) = panel(c, d, r, POPUP_R);
+    let (under, shade) = panel(c, d, a, r, POPUP_R);
     let clip = c.clip();
     c.set_clip(clip.intersect(Rect::new(r.x + 1, r.y, r.w - 2, r.h)));
     let mut head = [0u8; 40];
@@ -265,20 +270,26 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
     head[0] = b'>';
     head[1..1 + n].copy_from_slice(&name.as_bytes()[..n]);
     let head = core::str::from_utf8(&head[..1 + n]).unwrap_or(">");
-    c.text(r.x + 12, r.y + POPUP_PAD + 4, head, DIM, &a.font);
+    c.text(r.x + 12, r.y + POPUP_PAD + 4, head, dim, &a.font);
     c.set_clip(clip);
     if let Some(s) = p.sep {
         let y = p.row(s).y - POPUP_SEP + 4;
-        c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE);
+        match a.glass() {
+            Some(_) => liquid::line(c, Rect::new(r.x + 10, y, r.w - 20, 1)),
+            None => c.fill(Rect::new(r.x + 1, y, r.w - 2, 1), DARK_LINE),
+        }
     }
     for (i, &ch) in p.choices().iter().enumerate() {
         let row = p.row(i);
         let on = p.hover == Some(i);
         if on {
-            c.fill(row, ROW_HOVER);
+            match a.glass() {
+                Some(_) => liquid::row(c, row.inset(1).intersect(r.inset(5))),
+                None => c.fill(row, ROW_HOVER),
+            }
         }
         let fg = if on { TEXT_BRIGHT } else { TEXT };
-        glyph(c, row.x + 11, row.y + 8, ch, DIM);
+        glyph(c, row.x + 11, row.y + 8, ch, dim);
         c.text(row.x + 33, row.y + 6, label(ch), fg, &a.font);
         if let (Choice::Close, Target::Slot(s)) = (ch, p.target) {
             let n = d.slot_windows(s).count();
@@ -292,7 +303,7 @@ pub fn popup(c: &mut Canvas, d: &Desktop, a: &Assets, p: &Popup) {
                 note
             };
             let x = row.right() - 12 - note.len() as i32 * CELL_W;
-            c.text(x, row.y + 6, note, GREY, &a.font);
+            c.text(x, row.y + 6, note, grey, &a.font);
         }
     }
     if let Some(u) = under {
@@ -331,19 +342,22 @@ fn check(c: &mut Canvas, a: &Assets, r: Rect, text: &str, on: bool) {
 pub const EDIT_ROWS: [&str; 6] = ["position", "height", "visibility", "launchers", "widgets", "corners"];
 
 pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
+    let (dim, grey) = liquid::greys(a);
     let e: EditBox = d.edit_box();
     let r = e.0;
     let cfg = &d.bar;
-    let (under, shade) = panel(c, d, r, BAR_R);
-    c.fill(Rect::new(r.x, r.y, r.w, 2), accent());
+    let (under, shade) = panel(c, d, a, r, BAR_R);
+    if a.glass().is_none() {
+        c.fill(Rect::new(r.x, r.y, r.w, 2), accent());
+    }
     let hy = r.y + 2 + (EDIT_HEADER - CELL_H) / 2;
     c.text(r.x + 16, hy, ">edit taskbar", TEXT_BRIGHT, &a.font);
     let hint = "drag a launcher to move it";
-    c.text(r.right() - 16 - hint.len() as i32 * CELL_W, hy, hint, DIM, &a.font);
+    c.text(r.right() - 16 - hint.len() as i32 * CELL_W, hy, hint, dim, &a.font);
     c.fill(Rect::new(r.x + 1, r.y + 2 + EDIT_HEADER - 1, r.w - 2, 1), DARK_LINE);
     for (i, name) in EDIT_ROWS.iter().enumerate() {
         let row = e.row(i as i32);
-        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, name, DIM, &a.font);
+        c.text(r.x + 16, row.y + (row.h - CELL_H) / 2, name, dim, &a.font);
     }
     for (i, (edge, name)) in EDGES.iter().enumerate() {
         segment(c, a, e.edge(i), name, cfg.edge == *edge);
@@ -359,7 +373,7 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     px[0] = b'0' + (cfg.size / 10) as u8;
     px[1] = b'0' + (cfg.size % 10) as u8;
     c.text(t.right() + 14, t.y - 1, core::str::from_utf8(&px).unwrap_or(""), TEXT, &a.font);
-    c.text(t.x - 32, t.y - 1, "32", GREY, &a.font);
+    c.text(t.x - 32, t.y - 1, "32", grey, &a.font);
     for (i, (v, _)) in VISIBILITIES.iter().enumerate() {
         radio(c, a, e.visibility(i), VISIBILITY_NAMES[i], cfg.visibility == *v);
     }
@@ -374,11 +388,11 @@ pub fn edit_box(c: &mut Canvas, d: &Desktop, a: &Assets) {
     // Footer.
     let fy = r.bottom() - EDIT_FOOTER;
     c.fill(Rect::new(r.x + 1, fy, r.w - 2, 1), DARK_LINE);
-    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, "right-click a launcher to unpin it", DIM, &a.font);
+    c.text(r.x + 16, fy + (EDIT_FOOTER - CELL_H) / 2, "right-click a launcher to unpin it", dim, &a.font);
     let more = e.more();
     c.fill(more, BLACK);
     c.frame(more, DARK_LINE);
-    c.text(more.x + 6, more.y + 6, "more settings…", GREY, &a.font);
+    c.text(more.x + 6, more.y + 6, "more settings…", grey, &a.font);
     let done = e.done();
     c.fill(done, BLACK);
     c.frame(done, accent());

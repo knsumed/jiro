@@ -275,7 +275,10 @@ fn centred(c: &mut Canvas, r: Rect, s: &str, colour: Color, a: &Assets) {
 pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     backdrop(c, a);
     let n = note();
-    c.fill(n, 0x140e0e);
+    match a.glass() {
+        Some(_) => c.fill_alpha(n, draw::BLACK, 110),
+        None => c.fill(n, 0x140e0e),
+    }
     let x = c.text(n.x + 8, n.y + 3, "picture: ", 0xb9aaa1, &a.font);
     let (which, rest) = match front() {
         Front::Arcane => ("arcane", " - yours to change in settings > appearance"),
@@ -285,8 +288,13 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
     c.text(x, n.y + 3, rest, 0xb9aaa1, &a.font);
 
     let p = panel();
-    c.fill(p, PANEL);
-    c.frame(p, LINE);
+    match a.glass() {
+        Some(k) => draw::liquid::sheet(c, k, p, draw::liquid::SHEET_R),
+        None => {
+            c.fill(p, PANEL);
+            c.frame(p, LINE);
+        }
+    }
     c.text_big(p.x + PAD, p.y + PAD, "arcane", TEXT_BRIGHT, &a.font);
     c.text(p.x + PAD, p.y + 72, "written from the first byte", DIM, &a.font);
 

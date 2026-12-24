@@ -13,7 +13,8 @@
 //! corners square
 //! ```
 
-use crate::desktop::{Item, APPS};
+use crate::appearance::glass;
+use crate::desktop::{Item, APPS, TITLE_MAX};
 use crate::gfx::Rect;
 
 #[cfg(test)]
@@ -309,14 +310,81 @@ pub struct Layout {
     pub volume: Option<Rect>,
     pub clock: Option<Rect>,
     pub show_desktop: Option<Rect>,
+    /// Glass: the bar along the top, with the menu and the widgets (`bar` is
+    /// the dock then). Empty in the classic look.
+    pub top: Rect,
     /// Where windows go: the screen, less a taskbar that always shows.
     pub work: Rect,
     first: i32,
     /// Launchers stop before this (the first widget).
     end: i32,
+    /// A launcher's length along the taskbar.
+    side: i32,
+}
+
+/// Glass: the top bar, and the dock's room round its icons, between two of
+/// them, and to the screen's edge.
+pub const TOP_H: i32 = 28;
+pub const DOCK_PAD: i32 = 11;
+pub const DOCK_GAP: i32 = 10;
+pub const DOCK_EDGE: i32 = 8;
+pub const TOP_CLOCK_W: i32 = 17 * 8 + 20;
+/// How much an icon grows under the pointer.
+pub const GROW: i32 = 10;
+/// The name over an icon: its height, and the room for the longest.
+pub const TIP_H: i32 = 26;
+
+fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
+    let n = launchers.max(1) as i32;
+    let long = if c.edge.vertical() { h - TOP_H } else { w };
+    let side = (c.size.clamp(MIN_SIZE, MAX_SIZE) + 12).min((long - 2 * DOCK_EDGE - 2 * DOCK_PAD) / n - DOCK_GAP).max(16);
+    let (len, deep) = (n * (side + DOCK_GAP) - DOCK_GAP + 2 * DOCK_PAD, side + 2 * DOCK_PAD);
+    let bar = match c.edge {
+        Edge::Bottom => Rect::new((w - len) / 2, h - DOCK_EDGE - deep, len, deep),
+        Edge::Top => Rect::new((w - len) / 2, TOP_H + DOCK_EDGE, len, deep),
+        Edge::Left => Rect::new(DOCK_EDGE, TOP_H + (h - TOP_H - len) / 2, deep, len),
+        Edge::Right => Rect::new(w - DOCK_EDGE - deep, TOP_H + (h - TOP_H - len) / 2, deep, len),
+    };
+    let mut x = w - 6;
+    let mut take = |on: bool, len: i32| {
+        on.then(|| {
+            x -= len;
+            Rect::new(x, 0, len, TOP_H)
+        })
+    };
+    let show_desktop = take(c.show_desktop, 2 * SHOW_DESKTOP);
+    let clock = take(c.clock, TOP_CLOCK_W);
+    let volume = take(c.volume, VOLUME_W);
+    let shown = shown || c.visibility == Visibility::Always;
+    let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
+    let work = match c.edge {
+        Edge::Bottom => Rect::new(0, TOP_H, w, h - TOP_H - taken),
+        Edge::Top => Rect::new(0, TOP_H + taken, w, h - TOP_H - taken),
+        Edge::Left => Rect::new(taken, TOP_H, w - taken, h - TOP_H),
+        Edge::Right => Rect::new(0, TOP_H, w - taken, h - TOP_H),
+    };
+    let first = if c.edge.vertical() { bar.y } else { bar.x } + DOCK_PAD;
+    Layout {
+        edge: c.edge,
+        screen: (w, h),
+        bar,
+        shown,
+        arcane: Rect::new(6, 0, if c.label { ARCANE_W } else { ARCANE_W_SHORT }, TOP_H),
+        volume,
+        clock,
+        show_desktop,
+        top: Rect::new(0, 0, w, TOP_H),
+        work,
+        first,
+        end: 0,
+        side,
+    }
 }
 
 pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
+    if glass() {
+        return dock(c, w, h, shown, launchers);
+    }
     let s = c.size.clamp(MIN_SIZE, MAX_SIZE);
     let bar = match c.edge {
         Edge::Bottom => Rect::new(0, h - s, w, s),
@@ -333,9 +401,11 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         volume: None,
         clock: None,
         show_desktop: None,
+        top: Rect::EMPTY,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
+        side: LAUNCHER,
     };
     let inner = l.inner();
     let n = launchers as i32;
@@ -391,6 +461,27 @@ impl Layout {
         self.edge.vertical()
     }
 
+    /// Is the pointer at `x, y` on the taskbar (or the top bar)?
+    pub fn takes(&self, x: i32, y: i32) -> bool {
+        self.top.contains(x, y) || self.shown && self.bar.contains(x, y)
+    }
+
+    /// Glass: where the name `letters` long goes, by launcher `i`.
+    pub fn tip(&self, i: usize, letters: usize) -> Rect {
+        let l = self.launcher(i);
+        let w = letters as i32 * 8 + 24;
+        self.beside(Rect::new(l.x + (l.w - w) / 2, l.y + (l.h - TIP_H) / 2, 0, 0), w, TIP_H)
+    }
+
+    /// What changes when the pointer comes to launcher `i` or leaves it.
+    pub fn hover_area(&self, i: usize) -> Rect {
+        let l = self.launcher(i);
+        if self.top.is_empty() {
+            return l;
+        }
+        l.inset(-GROW).union(self.tip(i, TITLE_MAX))
+    }
+
     /// The 1-pixel line on the side of the screen's middle.
     pub fn line(&self) -> Rect {
         let b = self.bar;
@@ -435,6 +526,11 @@ impl Layout {
 
     /// Launcher `i`; empty when it does not fit before the widgets.
     pub fn launcher(&self, i: usize) -> Rect {
+        if !self.top.is_empty() {
+            let at = self.first + i as i32 * (self.side + DOCK_GAP);
+            let (x, y) = if self.vertical() { (self.bar.x + DOCK_PAD, at) } else { (at, self.bar.y + DOCK_PAD) };
+            return Rect::new(x, y, self.side, self.side);
+        }
         let at = self.first + i as i32 * (LAUNCHER + LAUNCHER_GAP);
         if at + LAUNCHER > self.end - 4 {
             return Rect::EMPTY;
@@ -449,6 +545,15 @@ impl Layout {
 
     /// The running mark of a launcher: `long` for the window with the keys.
     pub fn mark(&self, launcher: Rect, long: bool) -> Rect {
+        if !self.top.is_empty() {
+            let (cx, cy) = (launcher.x + launcher.w / 2, launcher.y + launcher.h / 2);
+            let len = if long { 12 } else { 4 };
+            return match self.edge {
+                Edge::Bottom | Edge::Top => Rect::new(cx - len / 2, launcher.bottom() + 3, len, 4),
+                Edge::Left => Rect::new(launcher.x - 7, cy - len / 2, 4, len),
+                Edge::Right => Rect::new(launcher.right() + 3, cy - len / 2, 4, len),
+            };
+        }
         let len = if long { 20 } else { 12 };
         let (w, h) = self.screen;
         match self.edge {
@@ -463,6 +568,17 @@ impl Layout {
     /// a button, or the pointer), kept on the screen.
     pub fn beside(&self, anchor: Rect, w: i32, h: i32) -> Rect {
         let (sw, sh) = self.screen;
+        if !self.top.is_empty() {
+            let b = self.bar.inset(-DOCK_EDGE);
+            let (x, y) = match self.edge {
+                _ if anchor.y < self.top.bottom() => (anchor.x.max(DOCK_EDGE), self.top.bottom() + 6),
+                Edge::Bottom => (anchor.x, b.y - h),
+                Edge::Top => (anchor.x, b.bottom()),
+                Edge::Left => (b.right(), anchor.y),
+                Edge::Right => (b.x - w, anchor.y),
+            };
+            return Rect::new(x.clamp(0, (sw - w).max(0)), y.clamp(0, (sh - h).max(0)), w, h);
+        }
         let b = self.bar;
         let (x, y) = match self.edge {
             Edge::Bottom => (anchor.x, b.y - h),
@@ -481,6 +597,10 @@ impl Layout {
     /// The edit box, in the middle of the screen's side of the taskbar.
     pub fn edit_box(&self) -> Rect {
         let (sw, sh) = self.screen;
+        if !self.top.is_empty() {
+            let mid = Rect::new((sw - EDIT_W) / 2, (sh - EDIT_H) / 2, EDIT_W, EDIT_H);
+            return if self.vertical() { mid } else { self.beside(Rect::new(mid.x, sh, 0, 0), EDIT_W, EDIT_H) };
+        }
         let b = self.bar;
         let (x, y) = match self.edge {
             Edge::Bottom => ((sw - EDIT_W) / 2, b.y - EDIT_H),

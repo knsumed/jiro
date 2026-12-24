@@ -38,7 +38,7 @@ pub use list::{List, SCROLLBAR};
 pub mod look {
     pub const BLACK: u32 = 0x000000;
     /// Behind lists and text.
-    pub const BG: u32 = 0x100b0b;
+    pub const BG: u32 = 0x100b18;
     pub const PANEL: u32 = 0x161020;
     pub const BUTTON: u32 = 0x2c2140;
     /// Between parts of a window.

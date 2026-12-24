@@ -37,6 +37,8 @@
 set -u
 cd "$(dirname "$0")/.."
 ok=1
+# Most parts click on the flat desktop; "glass" has the other.
+export ARCANE_STYLE=classic
 
 # boot IMG NAME [KEYS...]: boots IMG, types KEYS (QEMU key names, one
 # "sendkey" each; "pauseN" waits N seconds), writes build/NAME.serial and
@@ -352,6 +354,32 @@ BOOT_VGA=std boot build/arcane.img power-restart $(mouse 40,780 click 210,738 cl
 serial_has power-restart "power: restart"
 off power-restart-on
 
+# glass: the desktop as it comes, in liquid glass: the bar along the top, the
+# dock, jyu's window over the wallpaper. The rose opens the menu, the dock
+# starts settings, a window is dragged by its title and closed by its red
+# button; the settings go to the flat look and back.
+rm -rf build/glass-root && cp -r build/root build/glass-root && rm build/glass-root/arcane/system/appearance.txt
+rm -f build/glass-disk.img
+jfs/target/release/mkjfs build/glass-disk.img build/glass-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass shot:gl-start $(keys "ls") pause1 \
+  $(mouse 40,14 click pause1 shot:gl-menu 900,400 click pause1 785,755 pause1 shot:gl-tip click pause2 shot:gl-settings \
+    668,495 click pause3 shot:gl-flat 668,508 pause1 580,475 click pause3 shot:gl-again 640,72 down 700,142 up pause1 shot:gl-moved 271,143 click pause1 shot:gl-closed)
+serial_has glass "wallpaper: /arcane/system/wallpaper.jpg (1920x1200)"
+serial_has glass "settings: open"
+# The terminal's black square in the dock, and the wallpaper round jyu.
+pixel_near gl-start 495 765 232323
+pixel gl-start 640 790 161020 not
+same_box gl-start gl-menu 20 60 370 400 not
+same_box gl-start gl-closed 20 200 100 400
+same_box gl-settings gl-moved 200 100 40 40 not
+pixel gl-settings 210 73 ff5f57
+pixel gl-flat 640 790 161020
+pixel gl-again 640 790 161020 not
+pixel gl-moved 270 143 ff5f57
+pixel gl-closed 270 143 ff5f57 not
+if grep -q "jinxed panic\|^glass: " build/glass.serial 2>/dev/null; then echo "FAIL [glass] a panic or no glass"; ok=0; fi
+
 # comfort: a command line longer than its row; jyu's past with Page Up and
 # the wheel, on VGA text and in its window; Alt+Tab between jyu and the
 # settings; Print Screen, whose file on the disk is the screen as it was, in
@@ -576,7 +604,7 @@ import struct, sys
 h = b"BM" + struct.pack("<IHHI", 54, 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 8192, 4096, 1, 24, 0, 0, 0, 0, 0, 0)
 open(sys.argv[1], "wb").write(h)
 PY
-printf 'accent e8331c\nwallpaper /arcane/home/pictures/huge.bmp\n' > build/huge-root/arcane/system/appearance.txt
+printf 'accent e8331c\nwallpaper /arcane/home/pictures/huge.bmp\nstyle classic\n' > build/huge-root/arcane/system/appearance.txt
 rm -f build/huge-disk.img
 jfs/target/release/mkjfs build/huge-disk.img build/huge-root >/dev/null
 turns=""
@@ -1521,7 +1549,7 @@ h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
 open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
   build/login-root/arcane/system/account.txt
 # The accent chosen in the settings: blue in place of red.
-printf 'accent 3a7bd5\n' > build/login-root/arcane/system/appearance.txt
+printf 'accent 3a7bd5\nstyle classic\n' > build/login-root/arcane/system/appearance.txt
 rm -f build/login-disk.img
 jfs/target/release/mkjfs build/login-disk.img build/login-root >/dev/null
 cp build/login-disk.img build/login-text-disk.img

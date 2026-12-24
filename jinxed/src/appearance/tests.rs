@@ -57,7 +57,7 @@ fn the_look_goes_back_to_the_file() {
     l.wall = Wall::Solid;
     let mut out = [0u8; FILE_MAX];
     let n = l.write(&mut out);
-    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper solid\nlogin arcane\n");
+    assert_eq!(&out[..n], b"accent 2aa6ad\nwallpaper solid\nlogin arcane\nstyle glass\n");
     assert_eq!(Look::parse(&out[..n]), l);
     l.login = Front::Wall;
     let n = l.write(&mut out);

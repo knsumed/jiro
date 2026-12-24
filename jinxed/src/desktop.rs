@@ -10,6 +10,7 @@ pub mod dither;
 pub mod draw;
 pub mod event;
 
+use crate::appearance::glass;
 use crate::gfx::Rect;
 use crate::taskbar::{self, Config, Control, EditBox, Layout, Visibility};
 
@@ -70,6 +71,17 @@ pub const MAX_WINDOWS: usize = 8;
 pub const TITLE_MAX: usize = 24;
 /// Title bar height, inside the 1-pixel border, and its bottom line.
 pub const TITLE_H: i32 = 24;
+/// The same on glass.
+pub const GLASS_TITLE_H: i32 = 32;
+
+pub fn title_h() -> i32 {
+    if glass() { GLASS_TITLE_H } else { TITLE_H }
+}
+
+/// How far a box's shadow goes on glass; `classic` in the classic look.
+fn halo(classic: i32) -> i32 {
+    if glass() { crate::glass::SHADOW + 6 } else { classic }
+}
 pub const BUTTON: i32 = 16;
 /// How much of a title bar always stays on screen.
 pub const KEEP_VISIBLE: i32 = 24;
@@ -205,29 +217,39 @@ const DOUBLE_MS: u64 = 500;
 
 /// What a frame leaves inside.
 fn inside(frame: Rect) -> (i32, i32) {
-    (frame.w - 2, frame.h - TITLE_H - 3)
+    (frame.w - 2, frame.h - title_h() - 3)
 }
 
 impl Window {
     /// Where the owner draws.
     pub fn content(&self) -> Rect {
         let f = self.frame;
-        Rect::new(f.x + 1, f.y + TITLE_H + 2, f.w - 2, f.h - TITLE_H - 3)
+        Rect::new(f.x + 1, f.y + title_h() + 2, f.w - 2, f.h - title_h() - 3)
     }
 
     pub fn title_bar(&self) -> Rect {
-        Rect::new(self.frame.x + 1, self.frame.y + 1, self.frame.w - 2, TITLE_H)
+        Rect::new(self.frame.x + 1, self.frame.y + 1, self.frame.w - 2, title_h())
     }
 
     /// Where the title text may go: after the dot, before the buttons.
     pub fn title_text(&self) -> Rect {
         let t = self.title_bar();
+        if glass() {
+            let from = self.buttons()[1].right() + 8;
+            return Rect::new(from, t.y, (t.right() - 16 - from).max(0), t.h);
+        }
         let end = self.buttons()[0].x - 6;
         Rect::new(t.x + 22, t.y, (end - t.x - 22).max(0), TITLE_H)
     }
 
-    /// Minimize, maximize, close, left to right.
+    /// Minimize, maximize, close: left to right at the right end, or, on
+    /// glass, close first at the left end.
     pub fn buttons(&self) -> [Rect; 3] {
+        if glass() {
+            let f = self.frame;
+            let at = |i: i32| Rect::new(f.x + 13 + i * 20, f.y + 1 + (GLASS_TITLE_H - BUTTON) / 2, BUTTON, BUTTON);
+            return [at(1), at(2), at(0)];
+        }
         let close = Rect::new(self.frame.right() - 1 - 4 - BUTTON, self.frame.y + 1 + 4, BUTTON, BUTTON);
         let max = close.offset(-(BUTTON + 3), 0);
         let min = max.offset(-(BUTTON + 3), 0);
@@ -237,7 +259,16 @@ impl Window {
     /// The window with its shadow.
     pub fn area(&self) -> Rect {
         let f = self.frame;
+        if glass() {
+            return f.inset(-halo(6));
+        }
         Rect::new(f.x, f.y, f.w + 6, f.h + 6)
+    }
+
+    /// What of it is glass: all of jyu's window, the title bar of others.
+    pub fn pane(&self) -> Rect {
+        let f = self.frame;
+        if self.kind == Kind::Jyu { f } else { Rect::new(f.x, f.y, f.w, title_h() + 2) }
     }
 }
 
@@ -443,7 +474,7 @@ impl Popup {
     }
 
     fn area(&self) -> Rect {
-        self.rect.inset(-6)
+        self.rect.inset(-halo(6))
     }
 }
 
@@ -512,6 +543,8 @@ pub struct Desktop {
     right: bool,
     pub pointer: (i32, i32),
     damage: Rect,
+    /// Glass: what changed only in jyu's text.
+    cells: Rect,
     /// The taskbar's settings.
     pub bar: Config,
     /// A hiding taskbar the pointer brought out.
@@ -552,6 +585,7 @@ impl Desktop {
             right: false,
             pointer: (w() / 2, h() / 2),
             damage: Rect::EMPTY,
+            cells: Rect::EMPTY,
             bar: Config::new(),
             revealed: false,
             popup: None,
@@ -574,8 +608,82 @@ impl Desktop {
                     self.damage(area);
                 }
             }
+            // The top bar has its name.
+            self.damage(self.layout().top);
         }
         core::mem::replace(&mut self.damage, Rect::EMPTY)
+    }
+
+    /// Glass: the text of jyu that changed since the last call, and nothing
+    /// under it or over it.
+    pub fn take_cells(&mut self) -> Rect {
+        core::mem::replace(&mut self.cells, Rect::EMPTY)
+    }
+
+    /// Glass: `r`, larger until each pane it touches is whole in it: a pane
+    /// is drawn from all that is under it. Not jyu's if its own is kept
+    /// (`jyu_kept`).
+    pub fn grow(&self, r: Rect, jyu_kept: bool) -> Rect {
+        let l = self.layout();
+        let mut panes = [Rect::EMPTY; MAX_WINDOWS + 6];
+        panes[0] = l.top;
+        if l.shown {
+            panes[1] = l.bar;
+        }
+        panes[2] = self.tip().map_or(Rect::EMPTY, |t| t.1);
+        if self.menu_open {
+            panes[3] = self.menu().0;
+        }
+        panes[4] = self.popup.map_or(Rect::EMPTY, |p| p.rect);
+        if self.editing {
+            panes[5] = self.edit_box().0;
+        }
+        for (p, w) in panes[6..].iter_mut().zip(self.windows()) {
+            if !w.minimized && !(jyu_kept && w.kind == Kind::Jyu) {
+                *p = w.pane();
+            }
+        }
+        let screen = Rect::new(0, 0, w(), h());
+        let mut r = r;
+        loop {
+            let next = panes.iter().map(|p| p.intersect(screen)).filter(|p| !p.intersect(r).is_empty()).fold(r, |r, p| r.union(p));
+            if next == r {
+                return r;
+            }
+            r = next;
+        }
+    }
+
+    /// Glass: the name shown by the launcher under the pointer, and where.
+    pub fn tip(&self) -> Option<(&str, Rect)> {
+        let i = self.hover_launcher.filter(|_| glass() && !self.menu_open && self.popup.is_none() && !self.editing)?;
+        let slots = self.slots();
+        let name = match *slots.as_slice().get(i)? {
+            Slot::App(item) => task_name(item),
+            Slot::Window(id) => self.get(id)?.title.as_str(),
+        };
+        let l = self.layout();
+        l.shown.then(|| (name, l.tip(i, name.chars().count())))
+    }
+
+    /// Glass or not from now on: the frames change, what is in them not.
+    pub fn restyle(&mut self, on: bool) {
+        let old = title_h();
+        crate::appearance::set_glass(on);
+        let more = title_h() - old;
+        for slot in 0..MAX_WINDOWS {
+            if let Some(mut w) = self.windows[slot] {
+                w.frame.h += more;
+                w.frame = self.clamped(w.frame);
+                if let Some(b) = &mut w.before {
+                    b.h += more;
+                }
+                w.asked = None;
+                self.windows[slot] = Some(w);
+            }
+        }
+        self.hover_launcher = None;
+        self.damage(Rect::new(0, 0, w(), h()));
     }
 
     pub fn damage(&mut self, r: Rect) {
@@ -584,6 +692,12 @@ impl Desktop {
 
     /// The whole taskbar, shown or not.
     fn damage_bar(&mut self) {
+        if glass() {
+            // With room for the shadow, and one launcher more than now.
+            let r = taskbar::layout(&self.bar, w(), h(), true, self.slots().n).bar.inset(-halo(0) - 48);
+            self.damage(r);
+            return;
+        }
         let b = taskbar::layout(&self.bar, w(), h(), true, 0).bar;
         // The corners of a rounded arcane button's accent line go past it.
         self.damage(Rect::new(b.x - 1, b.y - 1, b.w + 2, b.h + 2));
@@ -627,7 +741,7 @@ impl Desktop {
 
     /// A window covers where the taskbar goes.
     fn covered(&self) -> bool {
-        let b = taskbar::layout(&self.bar, w(), h(), true, 0).bar;
+        let b = taskbar::layout(&self.bar, w(), h(), true, self.slots().n).bar;
         self.windows().any(|w| !w.minimized && !w.frame.intersect(b).is_empty())
     }
 
@@ -672,7 +786,7 @@ impl Desktop {
     /// Opens a window whose content is `w` x `h`. `None` if 8 are open.
     pub fn add(&mut self, owner: Owner, kind: Kind, title: &str, w: i32, h: i32) -> Option<u32> {
         let slot = self.windows.iter().position(|w| w.is_none())?;
-        let (fw, fh) = (w + 2, h + TITLE_H + 3);
+        let (fw, fh) = (w + 2, h + title_h() + 3);
         let k = self.count as i32;
         let work = taskbar::layout(&self.bar, self::w(), self::h(), true, 0).work;
         let (x, y) = match (owner, kind) {
@@ -749,7 +863,7 @@ impl Desktop {
             return Action::None;
         }
         let l = self.layout();
-        if l.shown && l.bar.contains(x, y) {
+        if l.takes(x, y) {
             return Action::None;
         }
         match self.content_at(x, y) {
@@ -869,7 +983,12 @@ impl Desktop {
         if let Some(w) = self.get(id) {
             if !w.minimized {
                 let c = w.content();
-                self.damage(r.offset(c.x, c.y).intersect(c));
+                let r = r.offset(c.x, c.y).intersect(c).intersect(Rect::new(0, 0, self::w(), self::h()));
+                if glass() && w.kind == Kind::Jyu {
+                    self.cells = self.cells.union(r);
+                } else {
+                    self.damage(r);
+                }
             }
         }
     }
@@ -881,6 +1000,7 @@ impl Desktop {
         w.title = Title::new(title);
         let r = w.title_bar();
         self.damage(r);
+        self.damage(self.layout().top);
         self.damage_bar();
     }
 
@@ -893,7 +1013,7 @@ impl Desktop {
         // As asked: there, too, also if it took a slightly other size.
         let asked = old.asked;
         let at = asked.unwrap_or(old.frame);
-        let frame = self.clamped(Rect::new(at.x, at.y, w + 2, h + TITLE_H + 3));
+        let frame = self.clamped(Rect::new(at.x, at.y, w + 2, h + title_h() + 3));
         if frame != old.frame {
             self.damage(old.area());
             let new = self.windows[slot].as_mut().unwrap();
@@ -910,21 +1030,33 @@ impl Desktop {
     fn clamped(&self, frame: Rect) -> Rect {
         let work = taskbar::layout(&self.bar, w(), h(), true, 0).work;
         let x = frame.x.clamp(work.x + KEEP_VISIBLE - frame.w, work.right() - KEEP_VISIBLE);
-        let y = frame.y.clamp(work.y, (work.bottom() - TITLE_H - 2).max(work.y));
+        let y = frame.y.clamp(work.y, (work.bottom() - title_h() - 2).max(work.y));
         Rect::new(x, y, frame.w, frame.h)
     }
 
     fn set_menu(&mut self, open: bool) {
         if self.menu_open != open {
+            self.damage_tip();
             self.menu_open = open;
             self.hover = None;
             let m = self.menu().0;
-            self.damage(m.inset(-7));
+            self.damage(m.inset(-halo(7)));
+            // The rose is lit while its menu is open.
+            self.damage(self.layout().top);
             self.damage_bar();
         }
     }
 
+    /// The name by the launcher under the pointer comes or goes.
+    fn damage_tip(&mut self) {
+        if let Some(i) = self.hover_launcher.filter(|_| glass()) {
+            let r = self.layout().hover_area(i);
+            self.damage(r);
+        }
+    }
+
     fn set_popup(&mut self, p: Option<Popup>) {
+        self.damage_tip();
         if let Some(old) = self.popup {
             self.damage(old.area());
         }
@@ -936,13 +1068,14 @@ impl Desktop {
 
     pub fn set_editing(&mut self, on: bool) {
         if self.editing != on {
+            self.damage_tip();
             self.editing = on;
             self.moving = None;
             self.sliding = false;
             self.set_menu(false);
             self.set_popup(None);
             let e = self.edit_box().0;
-            self.damage(e.inset(-6));
+            self.damage(e.inset(-halo(6)));
             self.damage_bar();
         }
     }
@@ -956,10 +1089,10 @@ impl Desktop {
         let action = self.pointer_at(x, y, left, right, now);
         // A hiding taskbar comes out at its edge and goes when left.
         if self.bar.visibility != Visibility::Always {
-            let l = taskbar::layout(&self.bar, w(), h(), true, 0);
+            let l = taskbar::layout(&self.bar, w(), h(), true, launchers);
             if l.hidden_line().contains(x, y) {
                 self.revealed = true;
-            } else if !l.bar.contains(x, y) {
+            } else if !(if glass() { l.bar.inset(-taskbar::DOCK_EDGE) } else { l.bar }).contains(x, y) {
                 self.revealed = false;
             }
         }
@@ -975,7 +1108,7 @@ impl Desktop {
         let at = self.launcher_at(&l, x, y);
         if at != self.hover_launcher {
             for i in [self.hover_launcher, at].into_iter().flatten() {
-                self.damage(l.launcher(i));
+                self.damage(l.hover_area(i));
             }
             self.hover_launcher = at;
         }
@@ -1040,7 +1173,7 @@ impl Desktop {
         }
         if !pressed && !left && !right && !self.menu_open && self.popup.is_none() {
             let l = self.layout();
-            if !(l.shown && l.bar.contains(x, y)) {
+            if !l.takes(x, y) {
                 if let Some(w) = self.content_at(x, y) {
                     let c = w.content();
                     return Action::Move { id: w.id, x: x - c.x, y: y - c.y };
@@ -1072,7 +1205,7 @@ impl Desktop {
         let l = self.layout();
         if self.menu_open {
             let m = self.menu();
-            if l.shown && l.arcane.contains(x, y) {
+            if l.takes(x, y) && l.arcane.contains(x, y) {
                 self.set_menu(false);
                 return Action::None;
             }
@@ -1091,7 +1224,7 @@ impl Desktop {
             self.set_menu(false);
             return Action::None;
         }
-        if l.shown && l.bar.contains(x, y) {
+        if l.takes(x, y) {
             return self.press_taskbar(&l, x, y);
         }
         let hit = self.windows().filter(|w| !w.minimized && w.frame.contains(x, y)).last().copied();
@@ -1178,7 +1311,7 @@ impl Desktop {
             return Action::None;
         }
         let l = self.layout();
-        if !l.shown || !l.bar.contains(x, y) {
+        if !l.takes(x, y) {
             return Action::None;
         }
         let mut p = match self.launcher_at(&l, x, y) {

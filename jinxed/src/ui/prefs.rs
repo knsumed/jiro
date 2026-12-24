@@ -8,10 +8,12 @@ use core::fmt::Write;
 use jinxed::account;
 use jinxed::appearance::{self, Front, Look, Wall, PICTURES};
 use jinxed::desktop::dither;
+use jinxed::desktop::draw::liquid::{Kit, ICONS, ICON_NAMES, PICTURE};
 use jinxed::desktop::draw::Backdrop;
 use jinxed::desktop::{Kind, Owner};
 use jinxed::fs::Path;
 use jinxed::gfx::{Canvas, Color, Rect};
+use jinxed::glass::{self, Icon, ICON, ICON_FILE};
 use jinxed::image;
 use jinxed::keyboard::Key;
 use jinxed::memory::PAGE;
@@ -96,6 +98,14 @@ pub fn init(ui: &mut Ui) {
     appearance::set_accent(look.accent);
     appearance::set_wall(look.wall);
     appearance::set_front(look.login);
+    if look.glass {
+        match load_kit(ui) {
+            Ok(()) => ui.desktop.restyle(true),
+            Err(why) => {
+                let _ = writeln!(crate::serial::Serial, "glass: {}", why);
+            }
+        }
+    }
     unpack_pictures(ui);
     if look.wall == Wall::Picture {
         let mut path = [0u8; appearance::PICTURE_MAX];
@@ -108,6 +118,38 @@ pub fn init(ui: &mut Ui) {
         }
     }
     backdrop(ui);
+}
+
+/// The icons and the room the glass look needs, kept for good.
+fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
+    if ui.assets.kit.is_some() {
+        return Ok(());
+    }
+    let no_room = "not enough memory for the glass look";
+    let (w, h) = (jinxed::desktop::w(), jinxed::desktop::h());
+    let (scratch, kept, one) = (glass::scratch_len(w, h), (w * h) as usize, ICON * ICON);
+    let all = scratch + kept + ICON_NAMES.len() * one;
+    let frames = Frames::take(all as u64 * 4).ok_or(no_room)?;
+    let file = Frames::take(ICON_FILE as u64 + 1).ok_or(no_room)?;
+    let mut rest = frames.colours(all);
+    let mut icons = [None; ICON_NAMES.len()];
+    for (icon, name) in icons.iter_mut().zip(ICON_NAMES) {
+        let mut path = [0u8; 64];
+        let mut p = PathBuf { b: &mut path, n: 0 };
+        let _ = write!(p, "{}{}.icon", ICONS, name);
+        let n = p.n;
+        // One byte more than an icon has: a longer file is not one.
+        let bytes = file.bytes(ICON_FILE + 1);
+        let got = disk::files().read(core::str::from_utf8(&path[..n]).unwrap_or(""), 0, bytes).unwrap_or(0);
+        let (px, after) = rest.split_at_mut(one);
+        rest = after;
+        *icon = Some(Icon::read(&bytes[..got], px).ok_or("an icon in /arcane/system/icons is missing or damaged")?);
+    }
+    let icons = icons.map(|i| i.unwrap_or_else(|| unreachable!()));
+    let (scratch, kept) = rest.split_at_mut(scratch);
+    ui.assets.kit = Some(Kit::new(icons, scratch, kept));
+    core::mem::forget(frames);
+    Ok(())
 }
 
 /// arcane's own pictures, unpacked into frames kept for good.
@@ -123,6 +165,10 @@ fn unpack_pictures(ui: &mut Ui) {
 /// Dithers the picture the screen shows (the login's, or the arcane
 /// wallpaper) once into its screen-sized copy, in the accent now.
 pub fn backdrop(ui: &mut Ui) {
+    let glass = appearance::glass();
+    if glass && ui.assets.backdrop.is_some_and(|b| b.smooth) {
+        return;
+    }
     ui.assets.backdrop = None;
     let login = matches!(ui.gate, Some(super::Gate::Login(..)));
     let shown = if login { appearance::front() == Front::Arcane } else { appearance::wall() == Wall::Arcane };
@@ -142,13 +188,22 @@ pub fn backdrop(ui: &mut Ui) {
         },
     };
     let f = core::mem::ManuallyDrop::new(f);
+    if glass {
+        match decode(PICTURE, f.colours(n)) {
+            Ok(()) => {
+                ui.assets.backdrop = Some(Backdrop { login, accent: appearance::accent(), smooth: true, px: f.colours(n) });
+                return;
+            }
+            Err(why) => log_picture(PICTURE, why),
+        }
+    }
     let mut c = Canvas::new(f.colours(n), sw as usize, sh as usize);
     if login {
         jinxed::login::backdrop(&mut c, &ui.assets);
     } else {
         jinxed::desktop::draw::paint_wall(&mut c, &ui.assets, Wall::Arcane, Rect::new(0, 0, sw, sh));
     }
-    ui.assets.backdrop = Some(Backdrop { login, accent: appearance::accent(), px: f.colours(n) });
+    ui.assets.backdrop = Some(Backdrop { login, accent: appearance::accent(), smooth: false, px: f.colours(n) });
 }
 
 fn log_picture(path: &str, why: &str) {
@@ -452,6 +507,15 @@ fn set_look(ui: &mut Ui, look: Look) {
             return;
         }
     }
+    if look.glass != appearance::glass() {
+        if look.glass {
+            if let Err(why) = load_kit(ui) {
+                ui.prefs.note = Some(why);
+                return;
+            }
+        }
+        ui.desktop.restyle(look.glass);
+    }
     ui.prefs.look = look;
     appearance::set_accent(look.accent);
     appearance::set_wall(look.wall);
@@ -504,25 +568,33 @@ impl Drop for Frames {
 
 /// Reads, decodes and scales the picture at `path` to the screen.
 fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
+    let no_room = "not enough memory for the picture";
+    let n = jinxed::desktop::w() as usize * jinxed::desktop::h() as usize;
+    // The screen-sized copy, kept while it is the wallpaper: taken first, as
+    // it stays, so what `decode` gives back is the last taken.
+    let screen = match ui.prefs.picture {
+        Some((at, pages)) => Frames { at, pages },
+        None => {
+            let s = Frames::take(n as u64 * 4).ok_or(no_room)?;
+            ui.prefs.picture = Some((s.at, s.pages));
+            s
+        }
+    };
+    let screen = core::mem::ManuallyDrop::new(screen);
+    decode(path, screen.colours(n))?;
+    ui.assets.picture = Some(screen.colours(n));
+    Ok(())
+}
+
+/// The picture at `path`, scaled to the screen, in `screen`.
+fn decode(path: &str, screen: &mut [Color]) -> Result<(), &'static str> {
     let files = disk::files();
     let size = files.info(path).map_err(|_| "no such picture")?.size;
     if size == 0 || size > PICTURE_FILE_MAX {
         return Err("the picture file is too big (24 MiB at most)");
     }
     let no_room = "not enough memory for the picture";
-    // The screen-sized copy, kept while it is the wallpaper: taken first, as
-    // it stays, so what is given back below is the last taken.
     let (sw, sh) = (jinxed::desktop::w() as u32, jinxed::desktop::h() as u32);
-    let n = sw as u64 * sh as u64;
-    let screen = match ui.prefs.picture {
-        Some((at, pages)) => Frames { at, pages },
-        None => {
-            let s = Frames::take(n * 4).ok_or(no_room)?;
-            ui.prefs.picture = Some((s.at, s.pages));
-            s
-        }
-    };
-    let screen = core::mem::ManuallyDrop::new(screen);
     if size as u64 > process::frames().free_count() * PAGE / 2 {
         return Err(no_room);
     }
@@ -539,8 +611,7 @@ fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
     let full = Frames::take(px * 4).ok_or(no_room)?;
     let out = full.colours(px as usize);
     image::decode(bytes, scratch.bytes(info.scratch), out).map_err(|e| e.message())?;
-    image::cover(out, info.w, info.h, screen.colours(n as usize), sw, sh);
-    ui.assets.picture = Some(screen.colours(n as usize));
+    image::cover(out, info.w, info.h, screen, sw, sh);
     let mut log = crate::serial::Serial;
     let _ = writeln!(log, "wallpaper: {} ({}x{})", path, info.w, info.h);
     Ok(())

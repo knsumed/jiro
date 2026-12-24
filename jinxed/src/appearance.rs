@@ -7,6 +7,7 @@
 //! accent 48b4dc
 //! wallpaper arcane
 //! login arcane
+//! style glass
 //! ```
 //!
 //! or `wallpaper /arcane/home/pictures/sea.png`, `login wallpaper`.
@@ -119,6 +120,8 @@ pub struct Look {
     pub accent: Color,
     pub wall: Wall,
     pub login: Front,
+    /// Liquid glass, rather than arcane's first flat look.
+    pub glass: bool,
     picture: [u8; PICTURE_MAX],
     picture_len: usize,
 }
@@ -131,7 +134,7 @@ impl Default for Look {
 
 impl Look {
     pub const fn new() -> Look {
-        Look { accent: JINX, wall: Wall::Arcane, login: Front::Arcane, picture: [0; PICTURE_MAX], picture_len: 0 }
+        Look { accent: JINX, wall: Wall::Arcane, login: Front::Arcane, glass: true, picture: [0; PICTURE_MAX], picture_len: 0 }
     }
 
     /// The picture's path ("" if none).
@@ -176,6 +179,13 @@ impl Look {
                 look.login = f.0;
             }
         }
+        for v in text.lines().filter_map(|l| l.trim().strip_prefix("style ")) {
+            match v.trim() {
+                "glass" => look.glass = true,
+                "classic" => look.glass = false,
+                _ => {}
+            }
+        }
         look
     }
 
@@ -200,7 +210,7 @@ impl Look {
         }
         put("\nlogin ");
         put(FRONTS.iter().find(|x| x.0 == self.login).map_or("arcane", |x| x.1));
-        put("\n");
+        put(if self.glass { "\nstyle glass\n" } else { "\nstyle classic\n" });
         n
     }
 }
@@ -252,4 +262,28 @@ pub fn set_front(f: Front) {
     FRONT.store(f == Front::Wall, core::sync::atomic::Ordering::Relaxed);
     #[cfg(test)]
     FRONT.with(|x| x.set(f == Front::Wall));
+}
+
+#[cfg(not(test))]
+static GLASS: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+#[cfg(test)]
+std::thread_local! {
+    static GLASS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// The desktop is drawn in glass now: the look asks for it, and what it
+/// needs (icons, room) is there.
+pub fn glass() -> bool {
+    #[cfg(not(test))]
+    return GLASS.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    GLASS.with(|g| g.get())
+}
+
+pub fn set_glass(on: bool) {
+    #[cfg(not(test))]
+    GLASS.store(on, core::sync::atomic::Ordering::Relaxed);
+    #[cfg(test)]
+    GLASS.with(|g| g.set(on));
 }
