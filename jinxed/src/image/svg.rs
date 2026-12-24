@@ -7,7 +7,7 @@ mod path;
 mod raster;
 mod xml;
 
-use super::{carve, check_size, room, Error, Format, Info, MAX_PIXELS, MAX_SIDE, OPAQUE};
+use super::{carve, check_size, cover, room, Error, Format, Info, MAX_PIXELS, MAX_SIDE, OPAQUE};
 use crate::gfx::Color;
 use path::{length, Matrix, Outline, Point};
 use raster::{Brush, Cap, Join, Pen, Raster, Rule, Spread};
@@ -58,7 +58,7 @@ pub fn info(b: &[u8]) -> Result<Info, Error> {
 /// `info` for a drawing made `w` x `h` big, or as big as may be in that shape.
 pub fn info_at(w: u32, h: u32) -> Result<Info, Error> {
     let (mut w, mut h) = (w as u64, h as u64);
-    while w > MAX_SIDE as u64 || h > MAX_SIDE as u64 || w * h > MAX_PIXELS / 2 {
+    while w > MAX_SIDE as u64 || h > MAX_SIDE as u64 || w * h > MAX_PIXELS * 3 / 8 {
         (w, h) = ((w * 3 / 4).max(1), (h * 3 / 4).max(1));
     }
     check_size(w as u32, h as u32)?;
@@ -66,11 +66,33 @@ pub fn info_at(w: u32, h: u32) -> Result<Info, Error> {
     Ok(Info { format: Format::Svg, w: w as u32, h: h as u32, scratch, moving: false })
 }
 
-pub fn decode<'a>(b: &[u8], info: &Info, mut scratch: &'a mut [u8], out: &'a mut [Color]) -> Result<(), Error> {
+pub fn decode(b: &[u8], info: &Info, mut scratch: &mut [u8], out: &mut [Color]) -> Result<(), Error> {
+    let (w, h) = (info.w as usize, info.h as usize);
+    let mut work = raster::WORK;
+    // Clips and masks need whole layers. When there is no room for them all,
+    // it is drawn smaller, where there is room for more, and made bigger.
+    for less in 0..5 {
+        let (sw, sh) = (w.div_ceil(1 << less), h.div_ceil(1 << less));
+        if !draw(b, (sw, sh), raster::layers(w, h), &mut work, &mut *scratch, &mut out[..sw * sh])? {
+            continue;
+        }
+        if less > 0 {
+            let small: &mut [Color] = carve(&mut scratch, sw * sh)?;
+            small.copy_from_slice(&out[..sw * sh]);
+            cover(small, sw as u32, sh as u32, out, info.w, info.h);
+        }
+        return Ok(());
+    }
+    Err(Error::TooBig)
+}
+
+/// Draws it `pw` x `ph` pixels big, with `pool` pixels for layers; false if
+/// they are not enough. Takes what it does from `work`.
+fn draw<'a>(b: &[u8], (pw, ph): (usize, usize), pool: usize, work: &mut u64, mut scratch: &'a mut [u8], out: &'a mut [Color]) -> Result<bool, Error> {
     let t = root(b).ok_or(Error::Damaged)?;
     let (w, h) = size(&t);
     let outline = Outline::new(carve(&mut scratch, MAX_POINTS)?);
-    let raster = Raster::new(out, info.w as usize, info.h as usize, &mut scratch)?;
+    let raster = Raster::new(out, pw, ph, pool, *work, &mut scratch)?;
     let mut sheets = [&[] as &[u8]; 4];
     let (mut at, mut n) = (t.end, 0);
     while let Some(s) = xml::tag(b, at).filter(|_| n < sheets.len()) {
@@ -80,12 +102,14 @@ pub fn decode<'a>(b: &[u8], info: &Info, mut scratch: &'a mut [u8], out: &'a mut
             n += 1;
         }
     }
-    let mut d = Drawing { b, sheets, outline, raster, clipping: false };
+    let mut d = Drawing { b, sheets, outline, raster, clipping: false, short: false };
     let (mut s, own) = d.style(&t, &Style { view: [w, h], ..Style::FIRST })?;
     s.alpha = own.alpha;
-    let place = Matrix::scale(info.w as f64 / w, info.h as f64 / h);
+    let place = Matrix::scale(pw as f64 / w, ph as f64 / h);
     s.m = place.of(s.m).of(fit(&t, w, h, &mut s.view));
-    d.children(&t, &s, 0).map(|_| ())
+    let drawn = d.children(&t, &s, 0);
+    *work = d.raster.work;
+    if d.short { Ok(false) } else { drawn.map(|_| true) }
 }
 
 /// How the `viewBox` of `t` lies in a place `w` x `h` big; `view` becomes
@@ -156,6 +180,8 @@ struct Style<'a> {
     dash: &'a [u8],
     dash_start: f64,
     hidden: bool,
+    /// What is in it may be outside of its box; not for those in it.
+    spill: bool,
     /// Neither it nor what is in it is drawn.
     gone: bool,
 }
@@ -189,6 +215,7 @@ impl<'a> Style<'a> {
         dash: b"",
         dash_start: 0.0,
         hidden: false,
+        spill: false,
         gone: false,
     };
 
@@ -251,6 +278,7 @@ impl<'a> Style<'a> {
                 b"hidden" | b"collapse" => Some(true),
                 _ => None,
             }),
+            b"overflow" => self.spill = matches!(v, b"visible" | b"auto"),
             b"display" => self.gone |= v == b"none",
             _ => {}
         }
@@ -265,16 +293,22 @@ struct Drawing<'a, 'r> {
     raster: Raster<'r>,
     /// What is drawn is a clip: only where it is counts.
     clipping: bool,
+    /// There was no layer left for a clip or mask: all is to be drawn again.
+    short: bool,
 }
 
 impl<'a> Drawing<'a, '_> {
     /// Calls `f` with everything said about the style of `t`: what comes
     /// later counts more.
     fn said(&mut self, t: &Tag<'a>, mut f: impl FnMut(&'a [u8], &'a [u8])) -> Result<(), Error> {
+        // They are gone through again for each length of a shape.
+        self.raster.spend(t.attrs.len() * 32)?;
         t.each(&mut f);
-        for sheet in self.sheets {
-            // Its text is gone through three times, slowly.
-            self.raster.spend(sheet.len() * 16)?;
+        for sheet in self.sheets.into_iter().filter(|s| !s.is_empty()) {
+            // Its text is gone through three times, slowly, and each class it
+            // names is looked for among those of `t`.
+            let names = t.attr(b"class").map_or(0, |c| c.len());
+            self.raster.spend(sheet.len().saturating_mul(16 + names * 2))?;
             xml::rules(sheet, t, &mut f);
         }
         if let Some(own) = t.attr(b"style") {
@@ -284,10 +318,11 @@ impl<'a> Drawing<'a, '_> {
     }
 
     fn style(&mut self, t: &Tag<'a>, over: &Style<'a>) -> Result<(Style<'a>, Own<'a>), Error> {
-        let mut s = *over;
+        let mut s = Style { spill: false, ..*over };
         let mut own = Own { alpha: 1.0, turn: None, clip: None, mask: None, by_alpha: false };
         self.said(t, |name, v| s.set(name, v, &mut own))?;
         if let Some(turn) = own.turn {
+            self.raster.spend(turn.len() * 128)?;
             s.m = s.m.of(Matrix::read(turn));
         }
         Ok((s, own))
@@ -296,7 +331,7 @@ impl<'a> Drawing<'a, '_> {
     /// The next tag from `at` on, which is paid for.
     fn tag(&mut self, at: usize) -> Result<Option<Tag<'a>>, Error> {
         let t = xml::tag(self.b, at);
-        self.raster.spend(256 + (t.map_or(self.b.len(), |t| t.end) - at) * 4)?;
+        self.raster.spend(512 + (t.map_or(self.b.len(), |t| t.end) - at) * 4)?;
         Ok(t)
     }
 
@@ -341,9 +376,13 @@ impl<'a> Drawing<'a, '_> {
             return self.skip(t);
         }
         s.alpha *= own.alpha;
-        let apart = own.clip.is_some() || own.mask.is_some() || own.alpha < 1.0 && !(shape && matches!(s.stroke, Paint::None));
-        if !apart || self.clipping || !self.raster.push() {
+        let cut = own.clip.is_some() || own.mask.is_some();
+        let apart = cut || own.alpha < 1.0 && !(shape && matches!(s.stroke, Paint::None));
+        if !apart || self.clipping {
             return self.inside(t, s, depth);
+        } else if !self.raster.push() {
+            // An opacity can do without.
+            return if cut { self.no_layer() } else { self.inside(t, s, depth) };
         }
         let alpha = core::mem::replace(&mut s.alpha, 1.0);
         let end = self.inside(t, s, depth)?;
@@ -356,16 +395,34 @@ impl<'a> Drawing<'a, '_> {
                 let Some(place) = place else { continue };
                 m = m.of(place);
             }
-            if self.raster.push() {
-                self.clipping = !bright;
-                let (mut inner, own) = self.style(&mark, &Style { m, view: s.view, ..Style::FIRST })?;
-                inner.alpha = own.alpha;
-                self.children(&mark, &inner, depth)?;
-                self.clipping = false;
-                self.raster.mask(bright && !own.by_alpha)?;
+            if !self.raster.push() {
+                return self.no_layer();
             }
+            self.clipping = !bright;
+            let (mut inner, own) = self.style(&mark, &Style { m, view: s.view, ..Style::FIRST })?;
+            inner.alpha = own.alpha;
+            self.children(&mark, &inner, depth)?;
+            self.clipping = false;
+            self.raster.mask(bright && !own.by_alpha)?;
         }
         self.raster.over(alpha)?;
+        Ok(end)
+    }
+
+    fn no_layer(&mut self) -> Result<usize, Error> {
+        self.short = true;
+        Err(Error::TooBig)
+    }
+
+    /// Draws what is in `t`, an `svg` or `symbol`, in a box `w` x `h` big.
+    fn boxed(&mut self, t: &Tag<'a>, mut s: Style<'a>, w: f64, h: f64, depth: usize) -> Result<usize, Error> {
+        let window = self.raster.window;
+        if !s.spill {
+            self.raster.narrow(&s.m, w, h);
+        }
+        s.m = s.m.of(fit(t, w, h, &mut s.view));
+        let end = self.children(t, &s, depth)?;
+        self.raster.window = window;
         Ok(end)
     }
 
@@ -377,7 +434,7 @@ impl<'a> Drawing<'a, '_> {
             if t.name == b"svg" {
                 let (w, h) = (place(b"width", vw).unwrap_or(vw), place(b"height", vh).unwrap_or(vh));
                 s.m = s.m.of(Matrix::at(place(b"x", vw).unwrap_or(0.0), place(b"y", vh).unwrap_or(0.0)));
-                s.m = s.m.of(fit(t, w, h, &mut s.view));
+                return self.boxed(t, s, w, h, depth);
             }
             return self.children(t, &s, depth);
         }
@@ -388,10 +445,9 @@ impl<'a> Drawing<'a, '_> {
         if let Some(t) = t.href().map_or(Ok(None), |id| self.named(id))? {
             s.m = s.m.of(Matrix::at(place(b"x", vw).unwrap_or(0.0), place(b"y", vh).unwrap_or(0.0)));
             if t.name == b"symbol" {
-                let (mut s, _) = self.style(&t, &s)?;
+                let (s, _) = self.style(&t, &s)?;
                 let (w, h) = (place(b"width", vw).unwrap_or(vw), place(b"height", vh).unwrap_or(vh));
-                s.m = s.m.of(fit(&t, w, h, &mut s.view));
-                self.children(&t, &s, depth)?;
+                self.boxed(&t, s, w, h, depth)?;
             } else {
                 self.element(&t, &s, depth + 1)?;
             }
@@ -521,6 +577,7 @@ impl<'a> Drawing<'a, '_> {
         for t in &mut from {
             let Some(id) = next else { break };
             *t = self.named(id)?.filter(|t| matches!(t.name, b"linearGradient" | b"radialGradient"));
+            self.raster.spend(t.map_or(0, |t| t.attrs.len() * 32))?;
             next = t.and_then(|t| t.href());
         }
         let Some(first) = from[0] else { return Ok(None) };

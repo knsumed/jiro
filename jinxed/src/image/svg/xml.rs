@@ -6,7 +6,7 @@
 pub struct Tag<'a> {
     /// Without the part before a colon.
     pub name: &'a [u8],
-    attrs: &'a [u8],
+    pub attrs: &'a [u8],
     /// It ends an element.
     pub closes: bool,
     /// The element has nothing in it.
@@ -32,8 +32,11 @@ pub fn tag(b: &[u8], mut at: usize) -> Option<Tag<'_>> {
             at = find(b, at, b"?>")? + 2;
         } else if rest.starts_with(b"<!") {
             // A DOCTYPE, maybe with declarations in brackets.
-            let end = find(b, at, b">")?;
-            at = if b[at..end].contains(&b'[') { find(b, at, b"]")? } else { end };
+            let mut inside = false;
+            at += rest.iter().position(|&c| {
+                inside = if inside { c != b']' } else { c == b'[' };
+                c == b'>' && !inside
+            })? + 1;
         } else {
             break;
         }
@@ -97,22 +100,18 @@ impl<'a> Tag<'a> {
 
 /// Where the tag with this id starts.
 pub fn by_id(b: &[u8], id: &[u8]) -> Option<usize> {
-    if id.is_empty() {
+    // A long one could nearly be there at each quote of a big file.
+    if id.is_empty() || id.len() > 256 {
         return None;
     }
-    let mut at = 0;
-    loop {
-        at = find(b, at, id)?;
-        let end = at + id.len();
-        let quoted = matches!(b[..at].last(), Some(b'"' | b'\'')) && b.get(end) == b[..at].last();
-        let before = b[..at.saturating_sub(1)].trim_ascii_end().strip_suffix(b"=").map(|b| b.trim_ascii_end());
-        if let Some(b) = before.filter(|_| quoted).and_then(|b| b.strip_suffix(b"id")) {
-            if b.last().is_some_and(|c| c.is_ascii_whitespace()) {
-                return b.iter().rposition(|&c| c == b'<');
-            }
+    b.windows(id.len() + 2).enumerate().find_map(|(at, w)| {
+        if !matches!(w[0], b'"' | b'\'') || w[id.len() + 1] != w[0] || &w[1..=id.len()] != id {
+            return None;
         }
-        at = end;
-    }
+        let before = b[..at].trim_ascii_end().strip_suffix(b"=")?.trim_ascii_end().strip_suffix(b"id")?;
+        before.last().filter(|c| c.is_ascii_whitespace())?;
+        before.iter().rposition(|&c| c == b'<')
+    })
 }
 
 /// Calls `f` with each `name: value` of a list of them.
@@ -284,9 +283,11 @@ pub fn colour(s: &[u8]) -> Option<u32> {
         let a = part(255.0, 255.0).unwrap_or(255.0);
         return Some([a, c[0], c[1], c[2]].iter().fold(0, |all, v| all << 8 | (v + 0.5) as u8 as u32));
     }
-    NAMES.iter().find(|n| n.0.as_bytes().eq_ignore_ascii_case(s)).map(|n| n.1 | 0xFF << 24)
+    let at = NAMES.binary_search_by(|n| n.0.bytes().cmp(s.iter().map(|c| c.to_ascii_lowercase()))).ok()?;
+    Some(NAMES[at].1 | 0xFF << 24)
 }
 
+/// In the order of the alphabet.
 const NAMES: [(&str, u32); 147] = [
     ("aliceblue", 0xF0F8FF), ("antiquewhite", 0xFAEBD7), ("aqua", 0x00FFFF), ("aquamarine", 0x7FFFD4),
     ("azure", 0xF0FFFF), ("beige", 0xF5F5DC), ("bisque", 0xFFE4C4), ("black", 0x000000), ("blanchedalmond", 0xFFEBCD),
@@ -325,3 +326,9 @@ const NAMES: [(&str, u32); 147] = [
     ("turquoise", 0x40E0D0), ("violet", 0xEE82EE), ("wheat", 0xF5DEB3), ("white", 0xFFFFFF), ("whitesmoke", 0xF5F5F5),
     ("yellow", 0xFFFF00), ("yellowgreen", 0x9ACD32),
 ];
+
+#[test]
+fn colour_names_are_found() {
+    assert!(NAMES.is_sorted_by_key(|n| n.0));
+    assert_eq!([colour(b"AliceBlue"), colour(b"yellowgreen"), colour(b"yello")], [Some(0xFFF0F8FF), Some(0xFF9ACD32), None]);
+}

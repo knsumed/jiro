@@ -73,6 +73,16 @@ pub enum Brush<'a> {
 }
 
 impl Brush<'_> {
+    /// What one pixel costs.
+    fn cost(&self) -> usize {
+        match self {
+            Brush::Plain(c) if c >> 24 == 255 => 2,
+            Brush::Plain(_) => 8,
+            Brush::Gradient { focus: None, .. } => 16,
+            Brush::Gradient { .. } => 32,
+        }
+    }
+
     /// Lays the colours of row `y` from `x` on over `out`, as far as they
     /// cover each pixel.
     fn row(&self, x: usize, y: usize, out: &mut [Color], cover: &[i32]) {
@@ -137,6 +147,10 @@ pub struct Raster<'a> {
     /// How much of each pixel is covered, by itself and with all after it.
     cover: &'a mut [i32],
     after: &'a mut [i32],
+    /// Nothing is drawn outside of it (from x, y to x, y).
+    pub window: [usize; 4],
+    /// How far from its line a stroke may be, in pixels.
+    reach: f64,
     /// Steps left: what is not a drawing but a way to keep arcane busy ends.
     pub work: u64,
 }
@@ -144,15 +158,16 @@ pub struct Raster<'a> {
 /// All of a pixel, as coverage.
 const FULL: i32 = 256 * LINES;
 
-/// What the kernel or a program may do for one picture.
-const WORK: u64 = 1 << 29;
+/// What the kernel or a program may do for one picture. What is done costs
+/// about its nanoseconds without SSE.
+pub const WORK: u64 = 1 << 31;
 
-/// Layers there may be, less for big pictures.
-const MAX_LAYERS: usize = 4;
+/// Layers there may be: more than elements can be inside each other.
+const MAX_LAYERS: usize = 48;
 
-/// The pixels in all layers.
-fn layers(w: usize, h: usize) -> usize {
-    ((6 << 20) / (w * h)).min(MAX_LAYERS) * w * h
+/// The pixels in all layers: 6 as big as the picture, or two of 2560 x 1440.
+pub fn layers(w: usize, h: usize) -> usize {
+    (6 * w * h).min(8 << 20)
 }
 
 pub fn scratch(w: usize, h: usize) -> usize {
@@ -160,13 +175,13 @@ pub fn scratch(w: usize, h: usize) -> usize {
 }
 
 impl<'a> Raster<'a> {
-    pub fn new(out: &'a mut [Color], w: usize, h: usize, scratch: &mut &'a mut [u8]) -> Result<Raster<'a>, Error> {
+    pub fn new(out: &'a mut [Color], w: usize, h: usize, pool: usize, work: u64, scratch: &mut &'a mut [u8]) -> Result<Raster<'a>, Error> {
         out.fill(0);
         let r = Raster {
             out,
             w,
             h,
-            layers: carve(scratch, layers(w, h))?,
+            layers: carve(scratch, pool)?,
             level: 0,
             used: [NOTHING; MAX_LAYERS],
             edges: carve(scratch, MAX_EDGES)?,
@@ -175,7 +190,9 @@ impl<'a> Raster<'a> {
             cross: carve(scratch, MAX_EDGES + 1)?,
             cover: carve(scratch, w + 2)?,
             after: carve(scratch, w + 2)?,
-            work: WORK,
+            window: [0, 0, w, h],
+            reach: 0.0,
+            work,
         };
         // Scratch holds anything.
         r.cover.fill(0);
@@ -186,26 +203,28 @@ impl<'a> Raster<'a> {
 
     /// Draws into a new layer from now on; false if there is none left.
     pub fn push(&mut self) -> bool {
-        let room = (self.level + 1) * self.w * self.h <= self.layers.len();
+        let room = self.level < MAX_LAYERS && (self.level + 1) * self.w * self.h <= self.layers.len();
         self.level += room as usize;
         room
     }
 
     /// Gives the last layer's rows that have something in them to `f`, each
     /// with the same part of what is under it, clears them and goes on there.
-    fn pop(&mut self, f: impl Fn(&mut Color, Color)) -> Result<(), Error> {
+    /// `each` is what `f` costs.
+    fn pop(&mut self, each: usize, f: impl Fn(&mut Color, Color)) -> Result<(), Error> {
         self.level -= 1;
         let (k, size) = (self.level, self.w * self.h);
         let [x0, y0, x1, y1] = core::mem::replace(&mut self.used[k], NOTHING);
         if x0 >= x1 {
             return Ok(());
         }
-        self.spend((x1 - x0) * (y1 - y0) * 4)?;
         let (under, top) = self.layers.split_at_mut(k * size);
         let under = if k == 0 { &mut *self.out } else { &mut under[(k - 1) * size..] };
+        let mut cost = (x1 - x0) * (y1 - y0);
         for y in y0..y1 {
             let row = y * self.w + x0..y * self.w + x1;
             for (to, from) in under[row.clone()].iter_mut().zip(&mut top[row]) {
+                cost += if *from != 0 { each } else { 0 };
                 f(to, *from);
                 *from = 0;
             }
@@ -213,13 +232,13 @@ impl<'a> Raster<'a> {
         if k > 0 {
             grow(&mut self.used[k - 1], [x0, y0, x1, y1]);
         }
-        Ok(())
+        self.spend(cost)
     }
 
     /// Lays the last layer over what is under it.
     pub fn over(&mut self, alpha: f64) -> Result<(), Error> {
-        let alpha = (alpha * 256.0) as u32;
-        self.pop(|to, c| *to = blend(((c >> 24) * alpha >> 8) << 24 | c & !OPAQUE, *to))
+        let alpha = (alpha * 256.0 + 0.5) as u32;
+        self.pop(8, |to, c| *to = blend(((c >> 24) * alpha + 128 >> 8) << 24 | c & !OPAQUE, *to))
     }
 
     /// Keeps what is under the last layer only as far as that is there, or
@@ -233,12 +252,31 @@ impl<'a> Raster<'a> {
                 grow(&mut self.used[k], [x0, y0, x1, y1]);
             }
         }
-        self.pop(|to, c| {
+        self.pop(2, |to, c| {
             let mut a = c >> 24;
             if bright {
                 a = a * ((c >> 16 & 0xFF) * 54 + (c >> 8 & 0xFF) * 183 + (c & 0xFF) * 19) / (255 * 256 - 1);
             }
             *to = ((*to >> 24) * a.min(255) / 255) << 24 | *to & !OPAQUE;
+        })
+    }
+
+    /// Makes the window no bigger than the box from 0, 0 to `w`, `h`; of one
+    /// that is turned, than what is around it.
+    pub fn narrow(&mut self, m: &Matrix, w: f64, h: f64) {
+        let corners = [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]].map(|p| m.point(p));
+        for k in 0..2 {
+            let at = |v: f64| (v + 0.5) as usize;
+            self.window[k] = self.window[k].max(at(corners.iter().fold(f64::MAX, |v, p| v.min(p[k]))));
+            self.window[k + 2] = self.window[k + 2].min(at(corners.iter().fold(f64::MIN, |v, p| v.max(p[k]))));
+        }
+    }
+
+    /// Whether a stroke from `a` to `b`, in pixels, is all outside.
+    fn misses(&self, a: Point, b: Point) -> bool {
+        (0..2).any(|k| {
+            let (from, to) = (self.window[k] as f64 - self.reach, self.window[k + 2] as f64 + self.reach);
+            a[k] < from && b[k] < from || a[k] > to && b[k] > to
         })
     }
 
@@ -282,20 +320,22 @@ impl<'a> Raster<'a> {
         self.paint(rule, brush)
     }
 
-    /// Adds a convex shape: `middle`, and points on one side around it.
-    fn piece(&mut self, m: &Matrix, middle: Point, around: &[Point]) -> Result<(), Error> {
+    /// Adds a convex shape: `middle`, and points on one side around it, which
+    /// become pixels.
+    fn piece(&mut self, m: &Matrix, middle: Point, around: &mut [Point]) -> Result<(), Error> {
+        self.spend(around.len() * 512)?;
         let mut area = 0.0;
         let first = m.point(middle);
         let mut before = first;
-        for &p in around {
-            let p = m.point(p);
+        for to in &mut *around {
+            let p = m.point(*to);
+            *to = p;
             area += (before[0] - first[0]) * (p[1] - first[1]) - (before[1] - first[1]) * (p[0] - first[0]);
             before = p;
         }
         // All go the same way round, so that none takes away from another.
         before = first;
-        for &p in around.iter().chain([&middle]) {
-            let p = m.point(p);
+        for &p in around.iter().chain([&first]) {
             if area < 0.0 { self.edge(p, before)? } else { self.edge(before, p)? };
             before = p;
         }
@@ -305,6 +345,10 @@ impl<'a> Raster<'a> {
     /// Strokes the outlines `points`, in user space.
     pub fn stroke(&mut self, points: &[Point], m: &Matrix, pen: &Pen, brush: &Brush) -> Result<(), Error> {
         self.n = 0;
+        // Square caps and miters go further than the pen is wide; and a
+        // matrix may stretch more between the axes than along them.
+        let tip = if pen.join == Join::Miter { pen.miter.max(1.5) } else { 1.5 };
+        self.reach = pen.width / 2.0 * m.stretch() * tip * 1.5;
         let whole: f64 = pen.dash.iter().sum();
         for (line, closed) in outlines(points) {
             if !(whole > 0.0) {
@@ -332,7 +376,7 @@ impl<'a> Raster<'a> {
                 }
                 let mut far = length([b[0] - a[0], b[1] - a[1]]);
                 while far > left {
-                    self.spend(256)?;
+                    self.spend(512)?;
                     let part = left / far;
                     a = [a[0] + (b[0] - a[0]) * part, a[1] + (b[1] - a[1]) * part];
                     far -= left;
@@ -370,8 +414,11 @@ impl<'a> Raster<'a> {
         let mut before: Option<(Point, Point)> = None;
         let mut first = None;
         let n = line.len();
+        self.spend((n + 1) * 1024)?;
+        let mut to = m.point(line[0]);
         for i in 1..n + closed as usize {
             let (a, b) = (line[i - 1], line[i % n]);
+            let from = core::mem::replace(&mut to, m.point(b));
             let d = [b[0] - a[0], b[1] - a[1]];
             let l = length(d);
             if !(l > 1e-9) {
@@ -379,7 +426,9 @@ impl<'a> Raster<'a> {
             }
             let d = [d[0] / l, d[1] / l];
             let side = [-d[1] * r, d[0] * r];
-            self.piece(m, add(a, side, 1.0), &[add(b, side, 1.0), add(b, side, -1.0), add(a, side, -1.0)])?;
+            if !self.misses(from, to) {
+                self.piece(m, add(a, side, 1.0), &mut [add(b, side, 1.0), add(b, side, -1.0), add(a, side, -1.0)])?;
+            }
             match before {
                 Some((_, was)) => self.join(m, a, was, d, pen, step)?,
                 None => first = Some((a, d)),
@@ -404,7 +453,8 @@ impl<'a> Raster<'a> {
     /// one that goes in direction `b`.
     fn join(&mut self, m: &Matrix, p: Point, a: Point, b: Point, pen: &Pen, step: f64) -> Result<(), Error> {
         let (cross, dot) = (a[0] * b[1] - a[1] * b[0], a[0] * b[0] + a[1] * b[1]);
-        if cross.abs() < 1e-6 && dot > 0.0 {
+        let at = m.point(p);
+        if cross.abs() < 1e-6 && dot > 0.0 || self.misses(at, at) {
             return Ok(());
         }
         // The gap is on the outside of the turn.
@@ -414,9 +464,9 @@ impl<'a> Raster<'a> {
             Join::Round => self.fan(m, p, from, angle(cross, dot), step),
             Join::Miter if pen.miter * pen.miter * (1.0 + dot) >= 2.0 && dot > -0.9999 => {
                 let tip = [(from[0] + to[0]) / (1.0 + dot), (from[1] + to[1]) / (1.0 + dot)];
-                self.piece(m, p, &[add(p, from, 1.0), add(p, tip, 1.0), add(p, to, 1.0)])
+                self.piece(m, p, &mut [add(p, from, 1.0), add(p, tip, 1.0), add(p, to, 1.0)])
             }
-            _ => self.piece(m, p, &[add(p, from, 1.0), add(p, to, 1.0)]),
+            _ => self.piece(m, p, &mut [add(p, from, 1.0), add(p, to, 1.0)]),
         }
     }
 
@@ -424,12 +474,14 @@ impl<'a> Raster<'a> {
     fn cap(&mut self, m: &Matrix, p: Point, d: Point, pen: &Pen, step: f64) -> Result<(), Error> {
         let r = pen.width / 2.0;
         let side = [d[1] * r, -d[0] * r];
+        let at = m.point(p);
         match pen.cap {
+            _ if self.misses(at, at) => Ok(()),
             Cap::Butt => Ok(()),
             Cap::Round => self.fan(m, p, side, core::f64::consts::PI, step),
             Cap::Square => {
                 let end = add(p, d, r);
-                self.piece(m, add(p, side, 1.0), &[add(end, side, 1.0), add(end, side, -1.0), add(p, side, -1.0)])
+                self.piece(m, add(p, side, 1.0), &mut [add(end, side, 1.0), add(end, side, -1.0), add(p, side, -1.0)])
             }
         }
     }
@@ -438,21 +490,23 @@ impl<'a> Raster<'a> {
     fn fan(&mut self, m: &Matrix, p: Point, side: Point, by: f64, step: f64) -> Result<(), Error> {
         let mut around = [[0.0; 2]; 66];
         let n = (by.abs() / step).min(64.0) as usize + 1;
+        self.spend(n * 256)?;
         for (i, to) in around.iter_mut().enumerate().take(n + 1) {
             let (s, c) = sin_cos(by * i as f64 / n as f64);
             *to = add(p, [side[0] * c - side[1] * s, side[0] * s + side[1] * c], 1.0);
         }
-        self.piece(m, p, &around[..n + 1])
+        self.piece(m, p, &mut around[..n + 1])
     }
 
     /// Paints what is inside the edges.
     fn paint(&mut self, rule: Rule, brush: &Brush) -> Result<(), Error> {
         let n = self.n;
-        self.spend(n * 16)?;
+        self.spend(n * 128)?;
+        let [x0, y0, x1, y1] = self.window;
         self.edges[..n].sort_unstable_by_key(|e| e.y0);
         let (mut next, mut in_row) = (0, 0);
         let mut y = self.edges[..n].first().map_or(self.h, |e| (e.y0 / LINES) as usize);
-        while y < self.h && (in_row > 0 || next < n) {
+        while y < y1 && (in_row > 0 || next < n) {
             let top = y as i32 * LINES;
             while next < n && self.edges[next].y0 < top + LINES {
                 self.active[in_row] = next as u32;
@@ -490,7 +544,11 @@ impl<'a> Raster<'a> {
                     self.cover[q] += b % 256;
                 }
             }
-            self.spend((in_row + 1) * LINES as usize + right.saturating_sub(left) * 4)?;
+            // Many that cross take long to sort.
+            let each = 4 + in_row.checked_ilog2().unwrap_or(0) as usize;
+            let (from, end) = (left.max(x0), (right + 1).min(x1));
+            let shown = y >= y0 && from < end;
+            self.spend((in_row + 1) * LINES as usize * each + if shown { (end - from) * brush.cost() } else { 0 })?;
             if left <= right {
                 let mut all = 0;
                 for (c, a) in self.cover[left..=right].iter_mut().zip(&mut self.after[left..=right]) {
@@ -498,16 +556,17 @@ impl<'a> Raster<'a> {
                     *c += all;
                     *a = 0;
                 }
-                let end = (right + 1).min(self.w);
-                let at = y * self.w;
-                let row = match self.level {
-                    0 => &mut self.out[at..at + self.w],
-                    k => {
-                        grow(&mut self.used[k - 1], [left.min(end), y, end, y + 1]);
-                        &mut self.layers[(k - 1) * self.w * self.h + at..][..self.w]
-                    }
-                };
-                brush.row(left, y, &mut row[left.min(end)..end], &self.cover[left.min(end)..end]);
+                if shown {
+                    let at = y * self.w;
+                    let row = match self.level {
+                        0 => &mut self.out[at..at + self.w],
+                        k => {
+                            grow(&mut self.used[k - 1], [from, y, end, y + 1]);
+                            &mut self.layers[(k - 1) * self.w * self.h + at..][..self.w]
+                        }
+                    };
+                    brush.row(from, y, &mut row[from..end], &self.cover[from..end]);
+                }
                 self.cover[left..=right].fill(0);
             }
             y += 1;

@@ -99,10 +99,21 @@ pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Err
         }
     }
     let (strip, table) = scratch.split_at_mut_checked(hd.row * hd.rows).ok_or(Error::NoRoom)?;
+    // Packed bytes may be many for nothing: strips that share them all would
+    // take for ever. Some room, as not all writers count well.
+    let mut left = b.len() * 2;
     for (n, lines) in out.chunks_mut(hd.w * hd.rows).enumerate() {
         let (at, len) = (f.tag(273, n)?.ok_or(Error::Damaged)?, f.tag(279, n)?);
         let src = b.get(at..).ok_or(Error::Damaged)?;
-        let src = &src[..len.unwrap_or(src.len()).min(src.len())];
+        // Without a length it ends where the next one starts.
+        let len = match len {
+            Some(len) => len,
+            None => f.tag(273, n + 1)?.and_then(|next| next.checked_sub(at)).unwrap_or(src.len()),
+        };
+        let src = &src[..len.min(src.len())];
+        if hd.packing != 1 {
+            left = left.checked_sub(src.len()).ok_or(Error::Damaged)?;
+        }
         let strip = &mut strip[..lines.len() / hd.w * hd.row];
         let got = match hd.packing {
             1 => {

@@ -71,8 +71,11 @@ struct Jpeg {
     adobe: Option<u8>,
 }
 
-/// Scans a file may have: more only make it slow.
+/// Scans a file may have, and coefficients they may go through for each one
+/// there is: more only make it slow. Real files have a dozen scans, which
+/// go through each about three times.
 const MAX_SCANS: usize = 256;
+const MAX_VISITS: usize = 32;
 
 impl Jpeg {
     /// Reads the headers up to the first scan; gives where its data starts.
@@ -431,12 +434,12 @@ pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Err
     let coefs: &mut [i16] = if once { &mut [] } else { carve(&mut rest, blocks * 64)? };
     if !once {
         coefs.fill(0);
-        let mut next = Some(at);
+        let (mut next, mut left) = (Some(at), blocks * 64 * MAX_VISITS);
         for n in 0.. {
             let Some(at) = next else { break };
-            if n == MAX_SCANS {
-                return Err(Error::Damaged);
-            }
+            let c = j.comps[j.scan[0]];
+            let visits = if j.ns == 1 { c.bw * c.bh } else { blocks } * (j.band.to - j.band.from + 8);
+            left = left.checked_sub(visits).filter(|_| n < MAX_SCANS).ok_or(Error::Damaged)?;
             let end = j.scan(b, at, coefs)?;
             next = match j.headers(b, end) {
                 // Cut short after whole scans: what came is shown.

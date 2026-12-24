@@ -103,7 +103,7 @@ fn drawings_have_the_size_that_is_asked_for() {
     assert_eq!(size("height='18' viewBox='0,0,16,9'"), Ok((32, 18)));
     assert_eq!(size("viewBox='0 0 0 9'"), Ok((300, 150)));
     let (w, h) = size("width='1e9' height='5e8'").unwrap();
-    assert!(w <= MAX_SIDE && w.abs_diff(2 * h) <= 2, "{w}x{h}: as big as may be, in its shape");
+    assert!(w <= MAX_SIDE && w.abs_diff(2 * h) <= 4, "{w}x{h}: as big as may be, in its shape");
     let small = b"<svg width='16' height='9'><path d='M0 0H8V9H0z' fill='#123'/></svg>";
     let i = info_filling(small, 100, 100).unwrap();
     assert_eq!((i.w, i.h), (178, 100));
@@ -135,6 +135,116 @@ fn drawings_that_are_traps_end() {
         for m in ["scale(1e9)", "matrix(0 0 0 0 0 0)", "rotate(1e30)", "skewX(90)", "scale(1e-30) translate(1e9)", "((((", ")"] {
             let _ = draw(&format!("<path d='{d}' transform='{m}' stroke='url(#a)' stroke-width='1e9' stroke-linecap='round'/>"));
         }
+    }
+}
+
+/// The pixels of a drawing made to fill `w` x `h`.
+fn filling(text: &str, w: u32, h: u32) -> Result<Vec<Color>, Error> {
+    let i = info_filling(text.as_bytes(), w, h)?;
+    assert_eq!((i.w, i.h), (w, h));
+    memory(&i, 0, 200 << 20)?;
+    let mut out = vec![7; w as usize * h as usize];
+    decode(text.as_bytes(), &i, &mut vec![0xA5; i.scratch], &mut out).map(|_| out)
+}
+
+#[test]
+fn clips_and_masks_cut_at_any_size() {
+    for cut in ["<clipPath id='c'><circle cx='80' cy='45' r='20'/></clipPath><g clip-path='url(#c)'>",
+        "<mask id='c'><circle cx='80' cy='45' r='20' fill='#fff'/></mask><g mask='url(#c)'>"] {
+        let text = format!("<svg width='160' height='90'><path d='M0 0H160V90H0z' fill='#00f'/>{cut}<path d='M0 0H160V90H0z' fill='red'/></g></svg>");
+        for (w, h) in [(160, 90), (2560, 1440), (3840, 2160)] {
+            let px = filling(&text, w, h).unwrap();
+            let at = |x: u32, y: u32| px[(y * h / 90 * w + x * w / 160) as usize];
+            assert_eq!([at(3, 3), at(80, 45), at(63, 45), at(57, 45), at(157, 87)],
+                [0xFF00_00FF, 0xFFFF_0000, 0xFFFF_0000, 0xFF00_00FF, 0xFF00_00FF], "{w}x{h}");
+        }
+    }
+    // More of them inside each other than there are layers at full size.
+    let deep = "<svg width='160' height='90'><clipPath id='c'><path d='M0 0H80V90H0z'/></clipPath>".to_string()
+        + &"<g clip-path='url(#c)' opacity='.99'>".repeat(20) + "<path d='M0 0H160V90H0z'/>" + &"</g>".repeat(20) + "</svg>";
+    let px = filling(&deep, 1280, 720).unwrap();
+    assert!(px[300 * 1280 + 400] >> 24 > 200 && px[300 * 1280 + 900] == 0);
+}
+
+#[test]
+fn boxes_inside_a_drawing_cut_off_what_is_outside() {
+    let big = "<path d='M-90-90H90V90H-90z' fill='red'/>";
+    let symbol = |more: &str| format!("<symbol id='s' viewBox='0 0 10 10' {more}>{big}</symbol><use href='#s' x='10' width='50' height='50'/>");
+    for (inside, cut) in [
+        (symbol(""), true), (symbol("overflow='visible'"), false), (symbol("style='overflow:visible'"), false),
+        (format!("<svg x='10' width='50' height='50'>{big}</svg>"), true),
+        (format!("<svg x='10' width='50' height='50' overflow='visible'>{big}</svg>"), false),
+        // Of the box around it, and only that, what is inside keeps the edge.
+        (format!("<svg x='10' width='50' height='50'><svg width='90' height='90' overflow='visible'>{big}</svg></svg>"), true),
+    ] {
+        let px = filling(&format!("<svg width='100' height='100'>{inside}<path d='M95 95h5v5h-5z'/></svg>"), 100, 100).unwrap();
+        let out = if cut { 0 } else { 0xFFFF_0000 };
+        assert_eq!([px[25 * 100 + 30], px[49 * 100 + 59], px[25 * 100 + 60], px[50 * 100 + 30], px[25 * 100 + 9]],
+            [0xFFFF_0000, 0xFFFF_0000, out, out, out], "{inside}");
+        assert_eq!(px[97 * 100 + 97], OPAQUE, "what comes after is not cut");
+    }
+}
+
+/// Small files that would take minutes: each is refused, or read once.
+#[test]
+fn files_made_to_be_slow_end_soon() {
+    let soon = |name: &str, file: &[u8], want: Result<(), Error>| {
+        let start = std::time::Instant::now();
+        assert_eq!(decoded(file).map(|_| ()), want, "{name}");
+        // It is a small part of that, even in a build for tests.
+        assert!(start.elapsed().as_secs() < 20, "{name}: {:?}", start.elapsed());
+    };
+    let svg = |s: String| format!("<svg width='64' height='64'>{s}</svg>").into_bytes();
+    soon("a prolog without end", ("<!a]".repeat(1 << 18) + "[>").as_bytes(), Err(Error::NotAnImage));
+    let classes = format!("<style>{}b{{fill:red}}</style><g class='{}'/>", ".b,".repeat(16_000), "a ".repeat(16_000));
+    soon("classes and rules", &svg(classes), Err(Error::TooBig));
+    let ids = format!("<g x='{}'/>{}", "a".repeat(1 << 20), format!("<use href='#{}b'/>", "a".repeat(20_000)).repeat(20));
+    soon("names nearly there", &svg(ids), Ok(()));
+    let quotes = format!("<g x=\"{}\"/>{}", "'".repeat(1 << 18), format!("<use href=\"#{}b\"/>", "'".repeat(20_000)).repeat(20));
+    soon("quotes nearly there", &svg(quotes), Ok(()));
+    let dash = "<path stroke='red' stroke-linecap='round' stroke-width='9999' stroke-dasharray='1 0' d='M0-99999H1000000'/>";
+    soon("round caps outside", &svg(dash.into()), Err(Error::TooBig));
+    let turns = format!("<g id='q' transform='{}'/>{}", "rotate(1)".repeat(20_000), "<use href='#q'/>".repeat(2_000));
+    soon("turns", &svg(turns), Err(Error::TooBig));
+
+    // 2000 strips of one row that are all the same bytes, which say nothing.
+    let rows = 2000u32;
+    let data = 126 + 8 * rows;
+    let mut tiff = b"II*\0\x08\0\0\0\x09\0".to_vec();
+    for (tag, count, value) in [(256u16, 1, 1), (257, 1, rows), (258, 1, 8), (259, 1, 32773), (262, 1, 1), (273, rows, 126),
+        (277, 1, 1), (278, 1, 1), (279, rows, 126 + 4 * rows)] {
+        tiff.extend(tag.to_le_bytes().iter().chain(&[4, 0]));
+        tiff.extend([count, value].iter().flat_map(|v: &u32| v.to_le_bytes()));
+    }
+    tiff.resize(126, 0);
+    let alone = |empty: u32| [data, empty + 2].into_iter().flat_map(move |v| std::iter::repeat_n(v.to_le_bytes(), rows as usize).flatten());
+    let whole = |empty: u32| [tiff.clone(), alone(empty).collect(), vec![0x80; empty as usize], vec![0, 0x55]].concat();
+    soon("strips that share many bytes", &whole(1 << 20), Err(Error::Damaged));
+    soon("strips that share a few", &whole(4), Ok(()));
+
+    // Scans that only say that each block has nothing more.
+    let scans = |n: usize| {
+        let mut b = [&[0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0][..], &[1; 64], &[0xFF, 0xC2, 0, 11, 8, 4, 0, 4, 0, 1, 1, 0x11, 0],
+            &[0xFF, 0xC4, 0, 20, 0x10, 1], &[0; 15], &[0xE0]].concat();
+        for _ in 0..n {
+            // 128 x 128 blocks: the code for 2^14 of them, and no more.
+            b.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 1, 63, 0x10, 0, 1]);
+        }
+        b.extend([0xFF, 0xD9]);
+        b
+    };
+    soon("many scans", &scans(250), Err(Error::Damaged));
+    soon("some scans", &scans(20), Ok(()));
+}
+
+#[test]
+fn a_tiff_need_not_say_how_long_strips_are() {
+    for (name, bytes) in OTHERS.iter().filter(|f| f.0.ends_with(".tif")) {
+        let mut b = bytes.to_vec();
+        let dir = le32(&b, 4).unwrap() as usize;
+        let at = (0..).map(|e| dir + 2 + 12 * e).find(|&at| le16(&b, at) == Ok(279)).unwrap();
+        b[at..at + 2].copy_from_slice(&[0xE7, 0xFF]);
+        assert!(on_black(&decoded(&b).unwrap().1) == expected(name), "{name}");
     }
 }
 

@@ -2216,6 +2216,14 @@ done
 pixel pics-tabi 128 470 00c000
 serial_has pictures "tabi: picture /arcane/home/pictures/c.webp 200x100"
 if grep -q "jinxed panic\|^panic:" build/pictures.serial; then echo "FAIL [pictures] unexpected panic"; ok=0; fi
+# A wallpaper of 140 bytes that would take minutes: it is refused at start.
+echo "<svg width='64' height='64'><path stroke='red' stroke-linecap='round' stroke-width='9999' stroke-dasharray='1 0' d='M0-99999H1000000'/></svg>" > build/pics-root/arcane/home/pictures/trap.svg
+printf 'accent 48b4dc\nwallpaper /arcane/home/pictures/trap.svg\n' > build/pics-root/arcane/system/appearance.txt
+jfs/target/release/mkjfs build/pics.img build/pics-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=8 BOOT_DISK=build/pics.img boot build/arcane.img pictures-trap $(keys "run view pictures/draw.svg") pause4 shot:pics-trap
+serial_has pictures-trap "wallpaper: /arcane/home/pictures/trap.svg: the picture is too big"
+pixel pics-trap 400 400 00c000
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
