@@ -8,11 +8,13 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <pty.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -358,39 +360,33 @@ static void jobs(void) {
     close(m);
 }
 
-// Tabs typed and rubbed out, 1 MiB in one call: the others still run.
+// Tabs typed and rubbed out, 1 MiB of them: the others run during one call
+// (counted, not timed: a clock may stand still meanwhile).
 static void flood(void) {
     int m, s, st;
     if (openpty(&m, &s, 0, 0, 0)) return fail("openpty");
-    got = 0;
-    catch(SIGTERM);
-    static char b[1 << 20];
+    volatile long *turns = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (turns == MAP_FAILED) return fail("mmap");
+    static char b[1 << 20], echo[65536];
     memset(b, '\t', sizeof b);
     for (size_t i = 4095; i < sizeof b; i += 4096) b[i] = 025;
     pid_t p = fork();
-    if (!p) {
-        long worst = 0, at = ms_now();
-        while (!got) {
-            usleep(1000);
-            long now = ms_now();
-            if (now - at > worst) worst = now - at;
-            at = now;
-        }
-        _exit(worst > 250);
-    }
-    usleep(20000);
+    if (!p) for (;; sched_yield()) ++*turns;
+    while (!*turns) usleep(1000);
     fcntl(m, F_SETFL, O_NONBLOCK);
-    static char echo[65536];
     long end = ms_now() + 20000;
     for (size_t n = 0; n < sizeof b && ms_now() < end;) {
+        long before = *turns;
         ssize_t r = write(m, b + n, sizeof b - n);
+        if (r >= 65536 && *turns - before < r / 65536) fail("the others during a flood");
         // Linux takes it in pieces, and wants what it echoed read.
         if (r > 0) n += r;
         while (read(m, echo, sizeof echo) > 0) {}
     }
     if (ms_now() >= end) fail("a flood");
-    kill(p, SIGTERM);
-    if (waitpid(p, &st, 0) != p || st) fail("the others during a flood");
+    kill(p, SIGKILL);
+    waitpid(p, &st, 0);
+    munmap((void *)turns, 4096);
     close(m);
     close(s);
 }
