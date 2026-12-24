@@ -1637,30 +1637,32 @@ if grep -q "^jsh> ls" build/partition-noaccount.serial; then echo "FAIL [partiti
 else echo "PASS [partition-noaccount] jsh runs nothing"; fi
 
 # install: arcane.iso (UEFI, as a CD) installs itself on a blank 64 MiB IDE
-# disk: disk, account (pao, arcane-test), install, done. Then that disk
+# disk: French, disk, account (pao, arcane-test), install, done. Then that disk
 # boots alone: the login, the files on the disk, and a change that stays.
 rm -f build/target.img && truncate -s 64M build/target.img
 password="a r c a n e minus t e s t"
 # shellcheck disable=SC2046,SC2086
 BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/target.img,if=ide,index=1" \
-  boot build/arcane.img install tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
+  boot build/arcane.img install right tab right tab right right shot:install-region ret shot:install-disk ret pause1 p a o tab $password tab $password \
   shot:install-account ret pause3 shot:install-going pause30 shot:install-done
 serial_has install "installer: ata0, 64 MiB, QEMU HARDDISK"
 serial_has install "installer: starting"
 serial_has install "region: uk Europe/Paris"
 serial_has install "installer: region saved"
 serial_has install "installer: done"
-pixel install-disk 912 478 48b4dc
-pixel install-done 912 478 48b4dc
+pixel install-disk 991 478 48b4dc
+pixel install-done 991 478 48b4dc
 if grep -q "arcane-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
 else echo "PASS [install] the password stays out of the log"; fi
 # shellcheck disable=SC2046
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed shot:installed-login \
-  $(keys "arcane-test") pause4 $(keys "ls /arcane/system/programs" "write /arcane/home/p.txt kept")
+  $(keys "arcane-test") pause4 $(keys "ls /arcane/system/programs" "write /arcane/home/p.txt kept" "cat /arcane/system/region.txt" "cat nothing")
 serial_has installed "files: on the disk"
 serial_has installed "$(disk_files 2) files (partition 2)"
 serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
+serial_has installed "language french"
+serial_has installed "cat : introuvable : nothing"
 serial_has installed "login: ok"
 serial_has installed "paint.jx"
 pixel installed-login 830 230 261c38
@@ -2177,11 +2179,16 @@ if grep -q "jinxed panic\|^panic:\|ask-" build/apart.serial build/apart-int.seri
 rm -rf build/lang-root && cp -r build/root build/lang-root
 musl-gcc -O2 -o build/lang-root/arcane/system/programs/lang-musl tests/linux/lang.c
 musl-gcc -O2 -static-pie -o build/lang-root/arcane/system/programs/lang-static tests/linux/lang.c
+# The one file glibc's localedef keeps its locales in: its head and the names.
+python3 -c '
+import struct, sys
+names = b"de_DE.utf8\0fr_FR.utf8\0"
+sys.stdout.buffer.write(struct.pack("<14I", 0xde020109, 0, 56, 2, 1, 68, len(names), 100, *[0] * 6) + bytes(12) + names)' > build/lang-root/arcane/home/locales
 rm -f build/lang-disk.img
 jfs/target/release/mkjfs build/lang-disk.img build/lang-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lang-disk.img boot build/arcane.img languages \
-  $(keys "cat nothing" "run lang-musl") pause1 $(mouse 40,780 click 100,430 click pause4 640,200 shot:l-files \
+  $(keys "cat nothing" "run lang-musl") pause1 $(mouse 40,780 click pause1 shot:l-menu-en 100,430 click pause4 640,200 shot:l-files \
     302,782 click pause1 240,409 click pause1 shot:l-english 844,245 click pause4 shot:l-french \
     40,780 click pause1 shot:l-menu 40,780 click pause1 1078,82 click pause1 shot:l-files-fr)
 serial_has languages "cat: not found: nothing"
@@ -2189,16 +2196,31 @@ serial_has languages "LANG=C.UTF-8 LANGUAGE=-"
 serial_has languages "settings: region"
 same_box l-english l-french 200 240 190 400 not
 same_box l-english l-french 1150 775 120 20 not
+same_box l-menu-en l-menu 200 420 160 180 not
+same_box l-files l-files-fr 200 200 160 240 not
+same_box l-files l-files-fr 1006 155 138 26 not
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/lang-disk.img boot build/arcane.img languages2 \
-  $(keys "cat nothing" "help" "run lang-musl" "run lang-static" "cat /arcane/system/region.txt")
+  $(keys "cat nothing" "help" "run lang-musl" "run lang-static" "cat /arcane/system/region.txt" \
+    "mkdir -p /arcane/linux/usr/lib/locale" "cp locales /arcane/linux/usr/lib/locale/locale-archive" "run lang-static")
 serial_has languages2 "cat : introuvable : nothing"
 serial_has languages2 "commandes :"
 serial_has languages2 "LANG=fr_FR.UTF-8 LANGUAGE=fr"
 serial_has languages2 "LANG=C.UTF-8 LANGUAGE=fr"
+if [ "$(grep -c "LANG=fr_FR.UTF-8 LANGUAGE=fr" build/languages2.serial)" = 2 ]; then echo "PASS [languages2] a locale in locale-archive is seen"
+else echo "FAIL [languages2] a locale in locale-archive is not seen"; ok=0; fi
 serial_has languages2 "language french"
 serial_has languages2 "jyu: ready - type help"
-for s in languages languages2; do
+# French chosen in the installer, which is then closed: the live desktop's
+# programs speak it too.
+# shellcheck disable=SC2046
+BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img languages-live right pause1 shot:l-installer $(mouse 1008,163 click pause1 150,782 click pause3 shot:l-live 112,782 click) \
+  pause1 $(keys "cat /arcane/system/region.txt" "run flat")
+serial_has languages-live "installer: closed"
+serial_has languages-live "language french"
+serial_has languages-live "usage : run flat find TEXTE"
+same_box l-live l-files-fr 200 200 160 240
+for s in languages languages2 languages-live; do
   if grep -q "jinxed panic\|panic:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
