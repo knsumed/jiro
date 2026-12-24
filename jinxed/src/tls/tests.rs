@@ -548,7 +548,7 @@ fn random_bytes_never_panic() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     for i in 0..300 {
         let mut c = new_client();
-        c.start("test.arcane", &[i as u8; 64], 0);
+        c.start("test.jiro", &[i as u8; 64], 0);
         let mut data = rng.bytes(64 * 1024);
         // Some start like a handshake record.
         if i % 3 == 0 {
@@ -623,7 +623,7 @@ fn server(leaf: &str, chain: bool, extra: &[&str], stdin: bool) -> Server {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
     let n = N.fetch_add(1, Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("arcane-tls-{}-{n}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("jiro-tls-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let st = Command::new("openssl")
         .args(["x509", "-inform", "DER", "-in", &format!("{FIXTURES}/inter.der"), "-out"])
@@ -732,7 +732,7 @@ fn https_get(leaf: &str, chain: bool, suite: &str) {
         return;
     }
     let srv = server(leaf, chain, &["-tls1_3", "-ciphersuites", suite, "-WWW"], false);
-    let (mut c, mut s, t) = handshake(&srv, "test.arcane", Y2030, &[ROOT]);
+    let (mut c, mut s, t) = handshake(&srv, "test.jiro", Y2030, &[ROOT]);
     assert_eq!(c.state(), State::Open, "{leaf} {suite}");
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     eprintln!("handshake {leaf} {suite} ({profile}): {} ms", t.as_millis());
@@ -777,7 +777,7 @@ fn openssl_default_suites() {
         return;
     }
     let srv = server("leaf", true, &["-tls1_3", "-www"], false);
-    let (mut c, mut s, _) = handshake(&srv, "test.arcane", Y2030, &[ROOT]);
+    let (mut c, mut s, _) = handshake(&srv, "test.jiro", Y2030, &[ROOT]);
     assert_eq!(c.state(), State::Open);
     assert!([AES_128_GCM, CHACHA20_POLY1305].contains(&c.c.write.suite));
     c.write(b"GET / HTTP/1.0\r\n\r\n").unwrap();
@@ -792,7 +792,7 @@ fn openssl_echo() {
         return;
     }
     let srv = server("leaf", true, &["-tls1_3", "-rev"], false);
-    let (mut c, mut s, _) = handshake(&srv, "test.arcane", Y2030, &[ROOT]);
+    let (mut c, mut s, _) = handshake(&srv, "test.jiro", Y2030, &[ROOT]);
     assert_eq!(c.state(), State::Open);
     let mut sent = vec![];
     let mut want = vec![];
@@ -833,7 +833,7 @@ fn openssl_key_update() {
         return;
     }
     let mut srv = server("leaf", true, &["-tls1_3"], true);
-    let (mut c, mut s, _) = handshake(&srv, "test.arcane", Y2030, &[ROOT]);
+    let (mut c, mut s, _) = handshake(&srv, "test.jiro", Y2030, &[ROOT]);
     assert_eq!(c.state(), State::Open);
     let mut stdin = srv.child.stdin.take().unwrap();
     let stdout = srv.child.stdout.take().unwrap();
@@ -864,14 +864,14 @@ fn openssl_key_update() {
     });
     assert!(got.ends_with(b"after the update\n"), "{:?}", String::from_utf8_lossy(&got));
     // Our data under our new keys: the server prints it.
-    c.write(b"ping from arcane\n").unwrap();
+    c.write(b"ping from jiro\n").unwrap();
     s.write_all(c.output()).unwrap();
     let n = c.output().len();
     c.sent(n);
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let line = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())).expect("server printed nothing");
-        if line.contains("ping from arcane") {
+        if line.contains("ping from jiro") {
             break;
         }
     }
@@ -889,17 +889,17 @@ fn expect_failure(leaf: &str, chain: bool, extra: &[&str], host: &str, now: i64,
 
 #[test]
 fn openssl_untrusted() {
-    expect_failure("leaf", true, &["-tls1_3", "-www"], "test.arcane", Y2030, &[], Error::Untrusted);
+    expect_failure("leaf", true, &["-tls1_3", "-www"], "test.jiro", Y2030, &[], Error::Untrusted);
 }
 
 #[test]
 fn openssl_expired() {
-    expect_failure("leaf", true, &["-tls1_3", "-www"], "test.arcane", Y2060, &[ROOT], Error::Expired);
+    expect_failure("leaf", true, &["-tls1_3", "-www"], "test.jiro", Y2060, &[ROOT], Error::Expired);
 }
 
 #[test]
 fn openssl_wrong_host() {
-    expect_failure("leaf", true, &["-tls1_3", "-www"], "other.arcane", Y2030, &[ROOT], Error::WrongHost);
+    expect_failure("leaf", true, &["-tls1_3", "-www"], "other.jiro", Y2030, &[ROOT], Error::WrongHost);
 }
 
 #[test]
@@ -910,7 +910,7 @@ fn openssl_ip_host() {
 
 #[test]
 fn openssl_tls12_only() {
-    expect_failure("leaf", true, &["-tls1_2", "-www"], "test.arcane", Y2030, &[ROOT], Error::Failed);
+    expect_failure("leaf", true, &["-tls1_2", "-www"], "test.jiro", Y2030, &[ROOT], Error::Failed);
 }
 
 #[test]
@@ -919,7 +919,7 @@ fn openssl_corrupted_record() {
         return;
     }
     let srv = server("leaf", true, &["-tls1_3", "-WWW"], false);
-    let (mut c, mut s, _) = handshake(&srv, "test.arcane", Y2030, &[ROOT]);
+    let (mut c, mut s, _) = handshake(&srv, "test.jiro", Y2030, &[ROOT]);
     assert_eq!(c.state(), State::Open);
     c.write(b"GET /big.txt HTTP/1.0\r\n\r\n").unwrap();
     s.write_all(c.output()).unwrap();
@@ -960,7 +960,7 @@ fn idle_and_closed_clients() {
     c.close();
     assert!(c.output().is_empty());
     // Closed during the handshake: close_notify in the clear.
-    c.start("test.arcane", &[1; 64], 0);
+    c.start("test.jiro", &[1; 64], 0);
     assert_eq!(c.state(), State::Handshake);
     drain(&mut c);
     c.close();
@@ -974,13 +974,13 @@ fn idle_and_closed_clients() {
 #[test]
 fn our_client_hello() {
     let mut c = new_client();
-    c.start("test.arcane.", &[5; 64], 0);
+    c.start("test.jiro.", &[5; 64], 0);
     let hello = c.output().to_vec();
     assert_eq!(&hello[..3], &[22, 3, 1]);
     // The suites, ChaCha20 first; SNI without the trailing dot.
     assert!(hello.windows(6).any(|w| w == [0, 4, 0x13, 0x03, 0x13, 0x01]));
-    assert!(hello.windows(9).any(|w| w == *b"test.arcane"));
-    assert!(!hello.windows(10).any(|w| w == *b"test.arcane."));
+    assert!(hello.windows(9).any(|w| w == *b"test.jiro"));
+    assert!(!hello.windows(10).any(|w| w == *b"test.jiro."));
     // A 32-byte session id that is not the random bytes.
     assert_eq!(hello[5 + 38], 32);
     assert_ne!(&hello[5 + 39..5 + 71], &[5; 32]);

@@ -1077,7 +1077,7 @@ fn udp_and_tcp_checksums_of_known_packets() {
     // Checksums worked out independently (Python) for these segments.
     let r = Route { src_mac: MAC, dst_mac: GW_MAC, src: [192, 168, 0, 1], dst: [192, 168, 0, 199] };
     let mut f = [0u8; FRAME];
-    f[wire::UDP_DATA..wire::UDP_DATA + 5].copy_from_slice(b"arcane!");
+    f[wire::UDP_DATA..wire::UDP_DATA + 5].copy_from_slice(b"jiro!");
     wire::put_udp(&mut f, &r, 1024, 53, 5);
     assert_eq!(&f[40..42], &[0x7b, 0xad]);
     let h = TcpHead { sport: 49152, dport: 80, seq: 0x0102_0304, ack: 0, flags: SYN, window: 65535, mss: 1460, scale: 0 };
