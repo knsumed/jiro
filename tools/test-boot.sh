@@ -1050,7 +1050,7 @@ serial_has many "disk: 32 MiB, $(disk_files 6001) files"
 serial_has many "099-lib+gtk@3,0 icon-theme$(printf -- '-x%.0s' $(seq 49)).svg"
 serial_has many "/jiro/home/deep/${deep[0]}/${deep[1]}/${deep[2]}"
 serial_has many "deep: 255 bytes of path"
-serial_has many "$(disk_files 6002) files, 88 folders"
+serial_has many "$(disk_files 6002) files, $(($(find build/root -mindepth 1 -type d | wc -l) + 66)) folders"
 # shellcheck disable=SC2046
 BOOT_DISK=build/many-disk.img boot build/jiro.img many2 pause5 $(keys "cat new.txt")
 serial_has many2 "kept"
