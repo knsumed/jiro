@@ -504,6 +504,8 @@ impl<O: Os> Store<O> {
         if self.rows.is_empty() {
             let why = if self.only_mine && self.mine.is_empty() {
                 "nothing is installed yet"
+            } else if self.offers.is_empty() && self.job.is_some() {
+                "one moment: the list of applications is on its way"
             } else if self.offers.is_empty() {
                 "the list of applications is not here yet: it needs the network"
             } else {
