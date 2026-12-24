@@ -9,12 +9,12 @@ pub mod kumi;
 pub const BOOT_INFO: u64 = 0x5000;
 pub const BOOT_MAGIC: u32 = 0x4A49_524F; // "ARCANE"
 pub const MAX_REGIONS: usize = 64;
-/// jinxed, loaded and entered here (as by the BIOS stage 2). Its code, data
-/// and zeroed data take [JINXED, JINXED_END) (jinxed/linker.ld).
-pub const JINXED: u64 = 0x10_0000;
-pub const JINXED_END: u64 = 0x50_0000;
+/// jinxed, loaded and entered here (as by the BIOS stage 2; jinxed/linker.ld).
+pub const JINXED: u64 = 0x200_0000;
 /// The largest JINXED.BIN.
-pub const JINXED_MAX: u64 = 3 * 1024 * 1024;
+pub const JINXED_MAX: u64 = 16 << 20;
+/// The most zeroed data jinxed has past what is in JINXED.BIN.
+pub const JINXED_BSS_MAX: u64 = 8 << 20;
 /// Page tables jinxed starts with: PML4, PDPT, PD.
 pub const TABLES: u64 = 0x80000;
 /// jinxed's first stack: down from here.
@@ -113,11 +113,22 @@ fn merge(map: &[Descriptor], out: &mut [Region; MAX_REGIONS], mut n: usize, keep
     (n, false)
 }
 
-/// True if [LOW_START, LOW_END) and [JINXED, JINXED_END) are all memory jinxed
-/// may use, and none of it is in `taken` (start, length): the loader's own
+/// Where the memory of a jinxed of `len` bytes (at most `JINXED_MAX`) ends.
+pub fn jinxed_end(len: u64) -> u64 {
+    JINXED + len.next_multiple_of(4096) + JINXED_BSS_MAX
+}
+
+/// Whether `jinxed`, a JINXED.BIN, starts with the header of jinxed/linker.ld
+/// and was made to run at `JINXED`: an installed disk may have another.
+pub fn jinxed_head(jinxed: &[u8]) -> bool {
+    jinxed.get(2..8) == Some(b"JINXED") && jinxed.get(8..16) == Some(&JINXED.to_le_bytes())
+}
+
+/// True if [LOW_START, LOW_END) and [JINXED, `end`) are all memory jinxed may
+/// use, and none of it is in `taken` (start, length): the loader's own
 /// code, stack and buffers.
-pub fn jinxed_memory_free(map: &[Descriptor], taken: &[(u64, u64)]) -> bool {
-    free(map, taken, LOW_START, LOW_END) && free(map, taken, JINXED, JINXED_END)
+pub fn jinxed_memory_free(map: &[Descriptor], taken: &[(u64, u64)], end: u64) -> bool {
+    free(map, taken, LOW_START, LOW_END) && free(map, taken, JINXED, end)
 }
 
 fn free(map: &[Descriptor], taken: &[(u64, u64)], start: u64, end: u64) -> bool {

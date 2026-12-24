@@ -4,14 +4,19 @@
 //! | sector | what                                   |
 //! |--------|----------------------------------------|
 //! | 0      | this table                             |
-//! | 2048   | EFI partition, FAT16, 16 MiB (`esp`)   |
-//! | 34816  | jfs, to the end of the disk            |
+//! | 2048   | EFI partition, FAT16, 24 MiB (`esp`)   |
+//! | 51200  | jfs, to the end of the disk            |
+//!
+//! Before jinxed could be 16 MiB, the EFI partition was of 16 MiB and jfs
+//! started at sector 34816: such a disk is used, and updated, as it is.
 
 #[cfg(test)]
 mod tests;
 
 pub const ESP_START: u32 = 2048;
-pub const ESP_SECTORS: u32 = 32768;
+pub const ESP_SECTORS: u32 = 49152;
+/// The EFI partition of disks installed before.
+pub const OLD_ESP_SECTORS: u32 = 32768;
 pub const JFS_START: u32 = ESP_START + ESP_SECTORS;
 /// The smallest disk arcane is installed on: 64 MiB.
 pub const MIN_SECTORS: u32 = 131072;
@@ -38,6 +43,18 @@ pub fn table(disk_sectors: u32) -> [u8; 512] {
     t[510] = 0x55;
     t[511] = 0xAA;
     t
+}
+
+/// The size of the EFI partition, if `sector0` is the table of a disk of
+/// `disk_sectors` arcane was installed on: that partition, of today's size or
+/// the older one, and jfs right after it.
+pub fn esp_sectors(sector0: &[u8; 512], disk_sectors: u32) -> Option<u32> {
+    let (start, _) = find_jfs(sector0, disk_sectors)?;
+    [ESP_SECTORS, OLD_ESP_SECTORS].into_iter().find(|&n| {
+        let mut t = [0u8; 512];
+        put(&mut t, 0, ESP_TYPE, ESP_START, n);
+        start == ESP_START + n && sector0[ENTRIES..ENTRIES + 16] == t[ENTRIES..ENTRIES + 16]
+    })
 }
 
 /// The jfs partition (start, sectors) of a disk of `disk_sectors` whose

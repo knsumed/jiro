@@ -49,6 +49,18 @@ fn a_short_map_is_not_cut() {
     assert_eq!(regions(&map, &mut out), 64);
 }
 
+#[test]
+fn a_jinxed_made_for_another_place_is_refused() {
+    let mut head = *b"\xEB\x0EJINXED\0\0\0\x02\0\0\0\0code";
+    assert!(jinxed_head(&head));
+    assert!(!jinxed_head(&head[..15]));
+    head[11] = 0; // 1 MiB, as before
+    head[10] = 0x10;
+    assert!(!jinxed_head(&head));
+    assert!(!jinxed_head(&[0x55; 4096]), "code, no header");
+    assert!(!jinxed_head(&[]));
+}
+
 /// Free memory below 636 KiB and from 1 MiB to 64 MiB.
 fn free_map() -> [Descriptor; 3] {
     [d(7, 0, 0x9F), d(6, 0x9F000, 0x61), d(7, 0x100000, 0x3F00)]
@@ -57,20 +69,34 @@ fn free_map() -> [Descriptor; 3] {
 #[test]
 fn jinxed_memory_must_be_free() {
     let map = free_map();
-    assert!(jinxed_memory_free(&map, &[(0x7000_0000, 0x10000)]));
-    assert!(!jinxed_memory_free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
-    assert!(!jinxed_memory_free(&map, &[(0x400000, 0x1000)]), "a buffer where jinxed goes");
-    assert!(jinxed_memory_free(&map, &[(JINXED_END, 0x1000)]), "just past jinxed");
-    assert!(!jinxed_memory_free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), d(7, 0x100000, 0x3F00)], &[]), "firmware memory");
-    assert!(!jinxed_memory_free(&[d(7, 0, 0x50), d(7, 0x100000, 0x3F00)], &[]), "a hole");
-    assert!(!jinxed_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x100), d(0, 0x200000, 0x10), d(7, 0x210000, 0x3000)], &[]), "firmware memory at 2 MiB");
-    assert!(!jinxed_memory_free(&[d(7, 0, 0xA0), d(7, 0x100000, 0x300)], &[]), "not enough above 1 MiB");
-    assert!(jinxed_memory_free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, 0x100000, 0x400)], &[]));
+    let end = jinxed_end(3 << 20);
+    assert_eq!(end, 0x2B0_0000);
+    let free = |map: &[Descriptor], taken: &[(u64, u64)]| jinxed_memory_free(map, taken, end);
+    assert!(free(&map, &[(0x7000_0000, 0x10000)]));
+    assert!(!free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
+    assert!(!free(&map, &[(0x240_0000, 0x1000)]), "a buffer where jinxed goes");
+    assert!(free(&map, &[(end, 0x1000), (JINXED - 0x1000, 0x1000)]), "just around jinxed");
+    let low = d(7, 0, 0xA0);
+    assert!(!free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), map[2]], &[]), "firmware memory");
+    assert!(!free(&[d(7, 0, 0x50), map[2]], &[]), "a hole");
+    assert!(!free(&[low, d(7, 0x100000, 0x2000), d(0, 0x210_0000, 0x10), d(7, 0x211_0000, 0x3000)], &[]), "firmware memory at 33 MiB");
+    assert!(!free(&[low, d(7, 0x100000, 0x2900)], &[]), "not enough above 32 MiB");
+    assert!(free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, JINXED, 0xB00)], &[]));
+}
+
+/// The map of QEMU's firmware for Secure Boot, as arcane-boot reads it: its
+/// own memory reaches 26 MiB, below jinxed. A bigger jinxed needs more.
+#[test]
+fn firmware_memory_below_jinxed_does_not_matter() {
+    let map = [d(7, 0, 0xA0), d(7, 0x100000, 0x700), d(10, 0x80_0000, 0x1210), d(7, 0x1A1_0000, 0x1DF0), d(0, 0x380_0000, 1)];
+    assert!(jinxed_memory_free(&map, &[], jinxed_end(JINXED_MAX)));
+    assert!(!jinxed_memory_free(&map, &[], jinxed_end(JINXED_MAX) + 1));
 }
 
 #[test]
 fn jinxed_fits_its_space() {
-    assert!(JINXED_MAX <= JINXED_END - JINXED);
+    assert_eq!(jinxed_end(1), JINXED + 4096 + JINXED_BSS_MAX);
+    assert!(jinxed_end(JINXED_MAX) <= MAP_LIMIT);
     assert!(LOW_END <= 0x9F000 && STACK_TOP <= TABLES);
 }
 

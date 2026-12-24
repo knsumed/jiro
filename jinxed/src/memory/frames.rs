@@ -149,6 +149,14 @@ impl FrameAllocator {
         fa
     }
 
+    /// Keeps the memory of jinxed itself, [start, end), out. Called before any
+    /// frame is given.
+    pub fn set_aside(&mut self, start: u64, end: u64) {
+        self.subtract(align_down(start), align_up(end));
+        self.next = if self.count > 0 { self.ranges[0].0 } else { 0 };
+        self.total = self.free_count();
+    }
+
     fn subtract(&mut self, rs: u64, re: u64) {
         let mut out = [(0u64, 0u64); MAX_RANGES];
         let mut n = 0;
@@ -556,6 +564,18 @@ mod tests {
         assert_eq!(fa.free_count(), 3);
         assert_eq!(fa.alloc(), Some(a));
         assert_eq!(fa.free_count(), 2);
+    }
+
+    #[test]
+    fn jinxeds_own_memory_is_set_aside() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 8 * PAGE, USABLE)], 0, u64::MAX);
+        fa.set_aside(MIB + 2 * PAGE, MIB + 4 * PAGE + 1);
+        assert_eq!((fa.free_count(), fa.total_count()), (5, 5));
+        let got: Vec<u64> = core::iter::from_fn(|| fa.alloc()).map(|f| (f - MIB) / PAGE).collect();
+        assert_eq!(got, [0, 1, 5, 6, 7]);
+        let mut fa = FrameAllocator::new(&[r(MIB, 8 * PAGE, USABLE)], 0, u64::MAX);
+        fa.set_aside(0, 2 * MIB);
+        assert_eq!((fa.alloc(), fa.total_count()), (None, 0));
     }
 
     #[test]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds an arcane boot image: stage 1 (512 B) + stage 2 (2 KiB) + jinxed (3 MiB max),
+# Builds an arcane boot image: stage 1 (512 B) + stage 2 (2 KiB) + jinxed (16 MiB max),
 # and the jfs data disk build/arcane-disk.img (root/ + the compiled programs).
 #   IMG=build/arcane.img (default)   JINXED_FEATURES=panic-test (optional)
 set -euo pipefail
@@ -66,7 +66,7 @@ export ARCANE_BUILT
 (cd jinxed && cargo build --release --target x86_64-unknown-none --quiet "${features[@]}")
 objcopy -O binary jinxed/target/x86_64-unknown-none/release/jinxed build/jinxed.bin
 
-JINXED_MAX=3145728
+JINXED_MAX=16777216
 size=$(stat -c %s build/jinxed.bin)
 if [ "$size" -gt "$JINXED_MAX" ]; then
   echo "error: jinxed is $size bytes, arcane-boot loads at most $JINXED_MAX" >&2

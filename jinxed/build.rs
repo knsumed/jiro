@@ -10,6 +10,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "src/big/numbers.rs"]
+mod big;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=protocols");
@@ -36,6 +39,12 @@ fn main() {
     let out = generate(&ifaces);
     let path = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR")).join("wl_proto.rs");
     fs::write(&path, out).unwrap_or_else(|e| panic!("wl: cannot write {}: {e}", path.display()));
+
+    // What src/big.rs checks: numbers that do not compress.
+    if std::env::var_os("CARGO_FEATURE_BIG_JINXED").is_some() {
+        let big: Vec<u8> = big::numbers().flat_map(u64::to_le_bytes).collect();
+        fs::write(path.with_file_name("big.bin"), big).expect("cannot write big.bin");
+    }
 }
 
 // ---- a small XML reader -------------------------------------------------

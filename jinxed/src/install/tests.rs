@@ -133,7 +133,7 @@ fn installs_arcane_on_a_disk() {
 
     // The EFI partition is what `esp` makes, up to its last used sector.
     let (efi, jinxed) = (data(3000, 1), data(20000, 2));
-    let files = esp::Files { efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32 };
+    let files = esp::Files { sectors: mbr::ESP_SECTORS, efi_len: efi.len() as u32, jinxed_len: jinxed.len() as u32 };
     let mut read = |which: esp::File, offset: u32, out: &mut [u8; SECTOR]| {
         let f = if which == esp::File::Efi { &efi } else { &jinxed };
         let at = offset as usize;
@@ -366,4 +366,107 @@ fn an_update_needs_a_arcane_and_room() {
     assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoRoom));
     v.delete(account::PATH).unwrap();
     assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoArcane));
+}
+
+/// The disk of `before_an_update` as it was when the EFI partition was of
+/// 16 MiB, and where its jfs starts.
+fn as_installed_before(disk: &Shared) -> (Shared, u32) {
+    let start = mbr::ESP_START + mbr::OLD_ESP_SECTORS;
+    let old = Shared::disk(mbr::MIN_SECTORS);
+    {
+        let (from, mut to) = (disk.bytes.borrow(), old.bytes.borrow_mut());
+        to[..SECTOR].copy_from_slice(&from[..SECTOR]);
+        for (at, v) in [(458, mbr::OLD_ESP_SECTORS), (470, start), (474, mbr::MIN_SECTORS - start)] {
+            to[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        let jfs = &from[mbr::JFS_START as usize * SECTOR..];
+        to[start as usize * SECTOR..][..jfs.len()].copy_from_slice(jfs);
+    }
+    (old, start)
+}
+
+#[test]
+fn a_disk_with_the_older_efi_partition_is_updated_in_place() {
+    let (disk, mut src) = before_an_update();
+    let (old, start) = as_installed_before(&disk);
+    let table0 = old.bytes.borrow()[..SECTOR].to_vec();
+    let mut job = Job::update(old.clone(), old.part(start), leak_table(), &src).unwrap();
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    let mut v = Volume::mount(old.part(start), leak_table()).unwrap();
+    all_is_kept(&mut v);
+    assert_eq!(read_all(&mut v, JINXED_PATH), data(24000, 20));
+    let bytes = old.bytes.borrow();
+    assert_eq!(bytes[..SECTOR], table0[..], "the table stays");
+    // Its FAT still says 16 MiB, and has the new jinxed.
+    let esp = &bytes[mbr::ESP_START as usize * SECTOR..start as usize * SECTOR];
+    assert_eq!(esp[19..21], (mbr::OLD_ESP_SECTORS as u16).to_le_bytes());
+    assert!(esp.windows(SECTOR).step_by(SECTOR).any(|w| w == &data(24000, 20)[..SECTOR]));
+}
+
+#[test]
+fn an_install_stopped_over_the_older_layout_leaves_no_arcane() {
+    let (disk, mut src) = before_an_update();
+    let (old, _) = as_installed_before(&disk);
+    let first = || {
+        let mut s = [0u8; SECTOR];
+        old.clone().read(0, &mut s).unwrap();
+        mbr::esp_sectors(&s, mbr::MIN_SECTORS)
+    };
+    let mut job = Job::new(old.clone(), old.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
+    assert_eq!(first(), Some(mbr::OLD_ESP_SECTORS));
+    // From the first step to the last but one.
+    while job.phase() != Phase::Table {
+        assert_eq!(job.step(&mut src), State::Working);
+        assert_eq!(first(), None);
+    }
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    assert_eq!(first(), Some(mbr::ESP_SECTORS));
+}
+
+/// A disk of jiro: the same table, with every path under /jiro.
+#[test]
+fn a_disk_of_jiro_is_named_and_left_alone() {
+    let (disk, src) = before_an_update();
+    let (old, start) = as_installed_before(&disk);
+    for s in (start + 1..).take(jfs::default_table(mbr::MIN_SECTORS - mbr::JFS_START) as usize) {
+        let mut bytes = old.bytes.borrow_mut();
+        let sector = &mut bytes[s as usize * SECTOR..][..SECTOR];
+        let text = std::str::from_utf8(sector).unwrap().trim_end_matches('\0').replace(" /arcane", " /jiro");
+        sector.fill(0);
+        sector[..text.len()].copy_from_slice(text.as_bytes());
+    }
+    let before = old.bytes.borrow().clone();
+    assert_eq!(Job::update(old.clone(), old.part(start), leak_table(), &src).err(), Some(Refused::Jiro));
+    assert!(*old.bytes.borrow() == before, "nothing is written");
+}
+
+#[test]
+fn a_jinxed_too_big_for_the_older_efi_partition_is_refused() {
+    let (disk, _) = before_an_update();
+    let (old, start) = as_installed_before(&disk);
+    let mut src = Volume::format(MemDisk::new(40000), leak_table()).unwrap();
+    for f in ["/arcane/home", "/arcane/system", "/arcane/system/boot"] {
+        src.make_folder(f).unwrap();
+    }
+    src.write(EFI_PATH, &data(250_000, 1)).unwrap();
+    src.reserve(JINXED_PATH, 16 << 20).unwrap();
+    let before = old.bytes.borrow().clone();
+    assert_eq!(Job::update(old.clone(), old.part(start), leak_table(), &src).err(), Some(Refused::SmallBoot));
+    assert!(*old.bytes.borrow() == before, "nothing is written");
+    assert!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).is_ok());
+}
+
+#[test]
+fn files_the_disk_cannot_hold_are_refused_before_it_is_erased() {
+    let mut src = Volume::format(MemDisk::new(100_000), leak_table()).unwrap();
+    for f in ["/arcane/home", "/arcane/system", "/arcane/system/boot"] {
+        src.make_folder(f).unwrap();
+    }
+    src.write(EFI_PATH, &data(3000, 1)).unwrap();
+    src.write(JINXED_PATH, &data(20000, 2)).unwrap();
+    src.reserve("/arcane/home/big", 40 << 20).unwrap();
+    let disk = Shared::disk(mbr::MIN_SECTORS);
+    let job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src);
+    assert_eq!(job.err(), Some(Refused::TooSmall));
+    assert!(disk.bytes.borrow().iter().all(|&b| b == 0xAB));
 }

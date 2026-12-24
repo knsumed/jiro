@@ -6,12 +6,12 @@ fn the_table_has_both_partitions() {
     assert_eq!(&t[510..], &[0x55, 0xAA]);
     assert_eq!(t[446 + 4], 0xEF);
     assert_eq!(u32::from_le_bytes(t[446 + 8..446 + 12].try_into().unwrap()), 2048);
-    assert_eq!(u32::from_le_bytes(t[446 + 12..446 + 16].try_into().unwrap()), 32768);
+    assert_eq!(u32::from_le_bytes(t[446 + 12..446 + 16].try_into().unwrap()), 49152);
     assert_eq!(t[462 + 4], 0x4A);
-    assert_eq!(u32::from_le_bytes(t[462 + 8..462 + 12].try_into().unwrap()), 34816);
-    assert_eq!(u32::from_le_bytes(t[462 + 12..462 + 16].try_into().unwrap()), 96256);
+    assert_eq!(u32::from_le_bytes(t[462 + 8..462 + 12].try_into().unwrap()), 51200);
+    assert_eq!(u32::from_le_bytes(t[462 + 12..462 + 16].try_into().unwrap()), 79872);
     assert!(t[..446].iter().all(|&b| b == 0), "no boot code");
-    assert_eq!(find_jfs(&t, 131072), Some((34816, 96256)));
+    assert_eq!(find_jfs(&t, 131072), Some((51200, 79872)));
 }
 
 #[test]
@@ -31,4 +31,23 @@ fn a_table_that_lies_is_not_believed() {
     let mut empty = t;
     empty[462 + 12..462 + 16].copy_from_slice(&0u32.to_le_bytes());
     assert_eq!(find_jfs(&empty, 131072), None);
+}
+
+#[test]
+fn both_sizes_of_the_efi_partition_are_known() {
+    let t = table(131072);
+    assert_eq!(esp_sectors(&t, 131072), Some(49152));
+    let mut old = t;
+    put(&mut old, 0, ESP_TYPE, 2048, 32768);
+    assert_eq!(esp_sectors(&old, 131072), None, "jfs is not right after it");
+    put(&mut old, 1, JFS_TYPE, 34816, 131072 - 34816);
+    assert_eq!(esp_sectors(&old, 131072), Some(32768));
+    assert_eq!(esp_sectors(&old, 131071), None, "past the end of the disk");
+    for (kind, start, len) in [(ESP_TYPE, 2048, 40960), (ESP_TYPE, 2049, 32768), (0x0C, 2048, 32768)] {
+        let mut other = old;
+        put(&mut other, 0, kind, start, len);
+        assert_eq!(esp_sectors(&other, 131072), None);
+    }
+    assert_eq!(esp_sectors(&[0; 512], 131072), None);
+    assert_eq!(esp_sectors(&[0xFF; 512], u32::MAX), None);
 }

@@ -1,6 +1,6 @@
 ; arcane-boot stage 2 — loaded at 0x8000 by stage 1, with dl = the boot drive.
-; Shows kumi, the boot menu (80x25 text), then enables A20, loads jinxed (JINXED_SECTORS sectors from LBA 5) to 1 MiB, reads
-; the memory map, builds page tables (identity map of the first 1 GiB with
+; Shows kumi, the boot menu (80x25 text), then enables A20, reads the memory
+; map, loads jinxed (JINXED_SECTORS sectors from LBA 5) to 32 MiB, builds page tables (identity map of the first 1 GiB with
 ; 2 MiB pages), switches to 64-bit long mode and jumps to jinxed.
 ;
 ; The BIOS reads only below 1 MiB, so jinxed comes 32 KiB at a time into a
@@ -12,14 +12,15 @@ org 0x8000
 PML4 equ 0x80000
 PDPT equ 0x81000
 PD   equ 0x82000
-JINXED equ 0x100000
+JINXED equ 0x2000000              ; jinxed/linker.ld
 STACK_TOP equ 0x80000
 BOOT_INFO equ 0x5000
 BUFFER_SEG equ 0x1000
 CHUNK equ 64                    ; sectors per read: 32 KiB
 %ifndef JINXED_SECTORS            ; given by tools/build.sh, a multiple of CHUNK
-%define JINXED_SECTORS 6144
+%define JINXED_SECTORS 32768       ; 16 MiB, the most (the count is 16 bits)
 %endif
+JINXED_END equ JINXED + JINXED_SECTORS * 512 + 0x800000 ; its zeros: 8 MiB at most
 ; kumi: the countdown (1 to 9 s) and the entry it boots. A settings page
 ; will change them; constants for now.
 WAIT_SECONDS equ 5
@@ -33,14 +34,7 @@ stage2:
     mov [boot_drive], dl
     call kumi
     mov si, msg
-.print:
-    lodsb
-    test al, al
-    jz .printed
-    mov ah, 0x0E
-    int 0x10
-    jmp .print
-.printed:
+    call print
     ; A20 before any use of high memory: first by asking the BIOS, which
     ; knows its own machine, then through the fast gate (port 0x92) for
     ; the BIOSes that do not answer.
@@ -50,31 +44,6 @@ stage2:
     or al, 2
     and al, 0xFE
     out 0x92, al
-
-    ; jinxed, CHUNK sectors at a time, copied from the buffer to 1 MiB up.
-    mov edi, JINXED
-    mov word [left], JINXED_SECTORS
-.load:
-    mov si, dap_jinxed
-    mov ah, 0x42
-    mov dl, [boot_drive]
-    push edi
-    int 0x13
-    pop edi
-    jc disk_error
-    call unreal
-    mov esi, BUFFER_SEG * 16
-    mov ecx, CHUNK * 512 / 4
-.copy:
-    mov eax, [fs:esi]
-    mov [fs:edi], eax
-    add esi, 4
-    add edi, 4
-    dec ecx
-    jnz .copy
-    add dword [dap_jinxed + 8], CHUNK
-    sub word [left], CHUNK
-    ja .load
 
     ; BIOS memory map (E820) -> boot info at 0x5000 for jinxed:
     ; [0] magic "ARCANE", [4] entry count, [8] entries of 24 bytes (max 64).
@@ -102,6 +71,63 @@ stage2:
     test ebx, ebx
     jnz .e820
 .e820_done:
+
+    ; What is copied where there is no RAM is lost, and the jump to it with no
+    ; word: one usable piece of the map must hold jinxed and its zeros.
+    mov si, BOOT_INFO + 8
+    mov cx, [BOOT_INFO + 4]
+    jcxz .no_ram
+.piece:
+    cmp dword [si + 16], 1
+    jne .next_piece
+    cmp dword [si + 4], 0
+    jne .next_piece
+    mov eax, [si]
+    cmp eax, JINXED
+    ja .next_piece
+    mov edx, [si + 12]
+    add eax, [si + 8]
+    adc edx, 0                  ; edx:eax, its end
+    jc .next_piece
+    jnz .load_jinxed
+    cmp eax, JINXED_END
+    jae .load_jinxed
+.next_piece:
+    add si, 24
+    loop .piece
+.no_ram:
+    mov si, s_no_ram
+    call print
+    mov si, s_no_ram
+    call serial
+    jmp halt
+
+.load_jinxed:
+    ; jinxed, CHUNK sectors at a time, copied from the buffer to 32 MiB up.
+    mov edi, JINXED
+    mov word [left], JINXED_SECTORS
+.load:
+    mov si, dap_jinxed
+    mov ah, 0x42
+    mov dl, [boot_drive]
+    push edi
+    int 0x13
+    pop edi
+    jc disk_error
+    call unreal
+    mov esi, BUFFER_SEG * 16
+    mov ecx, CHUNK * 512 / 4
+.copy:
+    mov eax, [fs:esi]
+    mov [fs:edi], eax
+    add esi, 4
+    add edi, 4
+    dec ecx
+    jnz .copy
+    add dword [dap_jinxed + 8], CHUNK
+    sub word [left], CHUNK
+    ja .load
+
     cli
 
     ; Zero 3 pages of page tables at 0x80000 (segment 0x8000).
@@ -185,10 +211,21 @@ disk_error:
     mov ah, 0x0E
     mov al, 'E'
     int 0x10
-.halt:
+halt:
     cli
     hlt
-    jmp .halt
+    jmp halt
+
+; Writes si (ending in 0) on the screen.
+print:
+    lodsb
+    test al, al
+    jz .done
+    mov ah, 0x0E
+    int 0x10
+    jmp print
+.done:
+    ret
 
 ; kumi, the boot menu (docs/mockups/kumi.html in 80x25 text): the entries,
 ; the chosen one in light red, a countdown that any key stops, Up, Down and
@@ -409,6 +446,7 @@ last_tick: dw 0
 cursor: dw 0
 
 msg: db "arcane-boot", 13, 10, 0
+s_no_ram: db "not enough memory: arcane needs 64 MiB", 13, 10, 0
 boot_drive: db 0
 left: dw 0
 

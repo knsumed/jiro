@@ -289,7 +289,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 }
 
 /// Where the files' table lives, and its table sectors: frames taken at
-/// mount, for the disk's size, not jinxed's image (which must end below 5 MiB).
+/// mount, for the disk's size, not jinxed's image (8 MiB of zeroed data at most).
 static mut TABLE: Option<(u64, u32)> = None;
 static mut VOLUME: core::mem::MaybeUninit<Files> = core::mem::MaybeUninit::uninit();
 
@@ -446,10 +446,15 @@ fn partition(blk: Blk) -> Option<Drive> {
 /// (an update writes both), and a jfs in the second.
 pub fn has_arcane(blk: Blk) -> bool {
     let mut s = [0u8; SECTOR];
-    let Some(Drive::Part { start, .. }) = partition(blk) else { return false };
-    let first = 446..462;
-    let ours = blk.read(0, &mut s).is_ok() && s[first.clone()] == jinxed::mbr::table(blk.sectors())[first];
-    ours && start == jinxed::mbr::JFS_START && blk.read(start, &mut s).is_ok() && s.starts_with(b"jfs ")
+    arcane_start(blk).is_some_and(|start| blk.read(start, &mut s).is_ok() && s.starts_with(b"jfs "))
+}
+
+/// Where the jfs partition of the arcane on `blk` starts (its EFI partition
+/// may be of the older size).
+pub fn arcane_start(blk: Blk) -> Option<u32> {
+    let mut sector0 = [0u8; SECTOR];
+    blk.read(0, &mut sector0).ok()?;
+    jinxed::mbr::esp_sectors(&sector0, blk.sectors()).map(|n| jinxed::mbr::ESP_START + n)
 }
 
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);

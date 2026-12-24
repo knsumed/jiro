@@ -8,6 +8,8 @@ mod console;
 mod cursor;
 mod disk;
 mod block;
+#[cfg(feature = "big-jinxed")]
+mod big;
 mod ahci;
 mod nvme;
 mod fb;
@@ -47,9 +49,8 @@ use jinxed::screen::{Screen, HEIGHT, WIDTH};
 const VGA: *mut u16 = 0xB8000 as *mut u16;
 const BOOT_MAGIC: u32 = 0x4A49524F; // "ARCANE"
 const MAX_REGIONS: usize = 64;
-/// Frames below 5 MiB hold jinxed (at 1 MiB, see linker.ld), its first
-/// stack, the boot tables and VGA.
-const FRAME_FLOOR: u64 = 0x50_0000;
+/// Frames below 1 MiB hold jinxed's first stack, the boot tables and VGA.
+const FRAME_FLOOR: u64 = MIB;
 /// jinxed maps at most the first 944 MiB of physical memory; above are the
 /// device registers (`mmio`, 16 MiB) and the framebuffer (`fb`, 64 MiB).
 const MAP_LIMIT: u64 = mmio::MMIO_VIRT;
@@ -99,6 +100,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     log.0.clear();
     let _ = write!(log, "arcane\narcane 0.1 - jinxed\n");
     let _ = writeln!(log, "idt: on");
+    #[cfg(feature = "big-jinxed")]
+    big::check(&mut log);
     if extra.flags & jinxed::bootinfo::UEFI != 0 {
         let _ = writeln!(log, "boot: UEFI");
     }
@@ -112,6 +115,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let regions = memory_map(boot_info);
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
     let mut frames = FrameAllocator::new(regions, FRAME_FLOOR, MAP_LIMIT);
+    // jinxed starts with `_start` and ends with its zeroed data (linker.ld).
+    frames.set_aside(_start as *const () as u64, core::ptr::addr_of!(__bss_end) as u64);
 
     let mut mem = process::Identity;
     let mut tables = PageTables::new(&mut mem, &mut frames).expect("no frame for page tables");

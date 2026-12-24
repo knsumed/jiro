@@ -2,7 +2,7 @@
 //! volume it was started from (or any volume that has them, as when Ventoy
 //! starts it), keeps the firmware's screen, shows kumi, the boot menu, on
 //! it (src/kumi.rs), leaves the firmware, and enters
-//! jinxed the way the BIOS arcane-boot does: jinxed at 1 MiB, the boot info at
+//! jinxed the way the BIOS arcane-boot does: jinxed at 32 MiB, the boot info at
 //! 0x5000 (plus the blocks of jinxed/src/bootinfo.rs at 0x5800 and 0x5840), the first
 //! 1 GiB identity-mapped, the stack top at 0x80000.
 #![no_std]
@@ -377,9 +377,13 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     let (fb, w, h, stride, format) = screen;
     let jinxed = match l.read(fs, JINXED_PATH, 2, MAP_LIMIT) {
         Ok(k) if k.1 <= JINXED_MAX => k,
-        Ok(_) => return l.fail("JINXED.BIN is larger than 3 MiB"),
+        Ok(_) => return l.fail("JINXED.BIN is larger than 16 MiB"),
         Err(e) => return l.fail(e),
     };
+    // SAFETY: `read` filled these bytes.
+    if !jinxed_head(unsafe { core::slice::from_raw_parts(jinxed.0 as *const u8, jinxed.1 as usize) }) {
+        return l.fail("JINXED.BIN is of another version than this arcane-boot");
+    }
     // No DISK.IMG: an installed arcane, whose files are on the disk itself.
     let files = match l.read(fs, FILES_PATH, ARCANE_MEMORY, MAP_LIMIT) {
         Ok(f) => f,
@@ -421,8 +425,8 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         if unsafe { ((*l.bs).get_memory_map)(&mut size, buf, &mut key, &mut desc_size, &mut version) } != SUCCESS {
             return l.fail("cannot read the memory map");
         }
-        if tries == 0 && !jinxed_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken) {
-            return l.fail("the memory jinxed needs (below 524 KiB, and 1 to 5 MiB) is in use by the firmware");
+        if tries == 0 && !jinxed_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken, jinxed_end(jinxed.1)) {
+            return l.fail("the memory jinxed needs (below 524 KiB, and from 32 MiB) is in use by the firmware");
         }
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
             break size;
@@ -437,7 +441,7 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     unsafe { core::arch::asm!("cli") };
     let mut list = [EMPTY; 512];
     let map = descriptors(buf, map_len, desc_size, &mut list);
-    if !jinxed_memory_free(&map, &taken) {
+    if !jinxed_memory_free(&map, &taken, jinxed_end(jinxed.1)) {
         serial("arcane-boot: jinxed's memory taken after leaving the firmware\n");
         loop {
             unsafe { core::arch::asm!("hlt") };
@@ -494,7 +498,7 @@ unsafe fn enter(map: &[Descriptor], jinxed: (u64, u64), files: (u64, u64), fb: (
     core::ptr::copy_nonoverlapping(tables.as_ptr(), TABLES as *mut u64, tables.len());
     core::ptr::copy_nonoverlapping(GDT_ENTRIES.as_ptr(), GDT as *mut u64, GDT_ENTRIES.len());
     // jinxed.
-    write_bytes(JINXED as *mut u8, 0, (JINXED_END - JINXED) as usize);
+    write_bytes(JINXED as *mut u8, 0, (jinxed_end(jinxed.1) - JINXED) as usize);
     core::ptr::copy_nonoverlapping(jinxed.0 as *const u8, JINXED as *mut u8, jinxed.1 as usize);
     // The trampoline, in low memory: jinxed's tables map only the first GiB.
     let start = core::ptr::addr_of!(trampoline_start) as *const u8;

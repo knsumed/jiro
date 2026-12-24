@@ -33,6 +33,8 @@ codegen-units = 1
 panic-test = []
 # Every RTL8139 is driven as the ones before the 8139C+, to try that in QEMU.
 old-8139 = []
+# jinxed with 8 MiB more, checked at boot (src/big.rs): a test of the loaders.
+big-jinxed = []
 # Every Linux system call on the serial line, as strace would (slow).
 lx-trace = ["lx-sample"]
 # Only the samples of where the running task is (cheap).

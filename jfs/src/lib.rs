@@ -129,6 +129,8 @@ pub enum Error {
     Io,
     NotJfs,
     BadTable,
+    /// A disk of jiro, arcane's name before: all its files are under `/jiro`.
+    OldRoot,
     NotFound,
     NotAFolder,
     IsAFolder,
@@ -1003,6 +1005,7 @@ impl<'t, D: Disk> Volume<'t, D> {
         let t = &*self.t;
         match t.find(ROOT) {
             Some(i) if t.entries[i].kind == Kind::Folder => {}
+            None if t.find("/jiro").is_some_and(|i| t.entries[i].kind == Kind::Folder) => return Err(Error::OldRoot),
             _ => return Err(Error::BadTable),
         }
         // The last folder found: most have it as parent too.
