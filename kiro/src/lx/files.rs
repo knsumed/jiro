@@ -1194,7 +1194,7 @@ pub fn let_go(lx: &mut Lx, fd: i64) -> bool {
     super::locks::closed(lx, &f);
     let collected = opens::to_collect(&f);
     lx.fds.close(fd);
-    super::epoll::forget(lx, fd);
+    super::epoll::forget(lx, fd, &f);
     collected
 }
 

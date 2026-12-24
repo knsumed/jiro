@@ -347,6 +347,12 @@ static void jobs(void) {
     close(kept);
     OK(epoll_wait(two, all, 200, 0) == 0);
     OK(write(q[1], "x", 1) == 1 && epoll_wait(two, all, 200, 0) == 1 && all[0].data.fd == 2);
+    for (n = 0; n < 300; n++) {
+        int r[2];
+        if (pipe(r) || epoll_ctl(two, EPOLL_CTL_ADD, r[0], &e)) break;
+        close(r[0]), close(r[1]);
+    }
+    OK(n == 300 && epoll_wait(two, all, 200, 0) == 1);
     close(two), close(p[0]), close(p[1]), close(q[0]), close(q[1]);
     while (n-- > 0) close(evs[n]);
     close(ep);

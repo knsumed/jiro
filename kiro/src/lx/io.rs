@@ -175,7 +175,8 @@ pub fn collect() {
     inet::wake_all();
 }
 
-/// Does a program have `f` open, or a socket carry it?
+/// Does a program have `f` open, or a socket carry it? (A look at every
+/// file of every program: once a call, not once a file.)
 pub fn held(f: &Fd) -> bool {
     super::all().any(|lx| lx.fds.all().any(|(o, _)| o.same(f))) || sock::carries(|o| o.same(f))
 }

@@ -13,6 +13,7 @@ use kiro::tasks::Slots;
 
 use super::io::{self, Seen};
 use super::mem::user;
+use super::pipe::Pass;
 use super::Lx;
 use crate::{process, sched};
 
@@ -135,7 +136,15 @@ pub fn ctl(lx: &mut Lx, root: u64, epfd: i64, op: u64, fd: i64, ev: u64) -> Resu
     match (op, at) {
         (ADD, Some(_)) => Err(-EEXIST),
         (ADD, None) => {
-            let free = list.iter().position(|x| x.fd < 0).ok_or(-ENOSPC)?;
+            let mut free = list.iter().position(|x| x.fd < 0);
+            if free.is_none() {
+                let _pass = Pass::begin();
+                for x in list.iter_mut().filter(|x| file(lx, x).is_none()) {
+                    *x = FREE;
+                }
+                free = list.iter().position(|x| x.fd < 0);
+            }
+            let free = free.ok_or(-ENOSPC)?;
             list[free] = Entry { fd: fd as i32, file: target, events, data, last: 0, stamp: 0 };
             wake(e);
             Ok(0)
@@ -171,17 +180,23 @@ pub fn ended(slot: usize) {
 }
 
 /// What entry `x` watches, as `lx` has it now if it does. `None`: nobody
-/// has it open any more.
+/// has it open any more. In a `Pass`: it may ask for the ends of pipes.
 fn file(lx: &mut Lx, x: &Entry) -> Option<Fd> {
-    match lx.fds.get(x.fd as i64) {
-        Some(f) if f.same(&x.file) => Some(*f),
-        _ => io::held(&x.file).then_some(x.file),
-    }
+    let open = match (lx.fds.get(x.fd as i64), x.file) {
+        (Some(f), _) if f.same(&x.file) => return Some(*f),
+        (_, Fd::Pipe { id, gen, write, .. }) => super::pipe::held(id, gen, write),
+        _ => io::alive(&x.file),
+    };
+    open.then_some(x.file)
 }
 
-/// `lx` closed its file `fd`: its lists forget it if nobody else has it
-/// (a later file with the same number is not the one they watched).
-pub fn forget(lx: &mut Lx, fd: i64) {
+/// `lx` closed its file `fd`, `f`: its lists forget it if nobody else has
+/// it. Only for files kiro keeps nothing of: `file` tells of the others.
+pub fn forget(lx: &mut Lx, fd: i64, f: &Fd) {
+    if f.collected() || matches!(f, Fd::File { .. } | Fd::Dir { .. }) {
+        return;
+    }
+    let mut held = None;
     // Each list once (a program may hold many copies of one: dup), and
     // only live ones: at most MAX.
     let mut lists = [(0u8, 0u16); MAX];
@@ -196,8 +211,10 @@ pub fn forget(lx: &mut Lx, fd: i64) {
     }
     for &(id, gen) in &lists[..n] {
         if let Some(e) = get(id, gen) {
-            for x in e.list().iter_mut().filter(|x| x.fd == fd as i32 && !io::held(&x.file)) {
-                *x = FREE;
+            for x in e.list().iter_mut().filter(|x| x.fd == fd as i32 && x.file.same(f)) {
+                if !*held.get_or_insert_with(|| io::held(f)) {
+                    *x = FREE;
+                }
             }
         }
     }
@@ -209,6 +226,7 @@ pub fn forget(lx: &mut Lx, fd: i64) {
 fn ready(lx: &mut Lx, id: u8, gen: u16, depth: u32, look: bool, mut f: impl FnMut(usize, u32) -> bool) {
     let Some(e) = get(id, gen) else { return };
     let list = e.list();
+    let _pass = Pass::begin();
     for i in 0..ENTRIES {
         let x = list[i];
         if x.fd < 0 || x.events & !(ONESHOT | EDGE) == 0 {
@@ -254,6 +272,7 @@ pub fn watch(lx: &mut Lx, id: u8, gen: u16, depth: u32) {
     let Some(e) = get(id, gen) else { return };
     e.waiters.add(sched::current_slot());
     let list = e.list();
+    let _pass = Pass::begin();
     for x in list.iter().filter(|x| x.fd >= 0) {
         if let Some(f) = file(lx, x) {
             io::watch(lx, &f, depth + 1);
@@ -266,6 +285,7 @@ pub fn deadline(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> Option<u64> {
         return None;
     }
     let list = get(id, gen)?.list();
+    let _pass = Pass::begin();
     let mut at = None;
     for x in list.iter().filter(|x| x.fd >= 0) {
         if let Some(f) = file(lx, x) {
@@ -289,13 +309,11 @@ pub fn wait(lx: &mut Lx, root: u64, epfd: i64, out: u64, max: u64, timeout: Opti
     loop {
         let mut got = [(0usize, 0u32); ENTRIES];
         let mut n = 0;
-        let pass = super::pipe::Pass::begin();
         ready(lx, id, gen, 0, true, |i, r| {
             got[n] = (i, r);
             n += 1;
             (n as u64) < max
         });
-        drop(pass);
         if n > 0 {
             let bytes = user(lx, root, out, n as u64 * 12, true).ok_or(-EFAULT)?;
             let list = get(id, gen).ok_or(-EBADF)?.list();

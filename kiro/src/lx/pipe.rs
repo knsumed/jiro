@@ -140,6 +140,14 @@ impl Drop for Pass {
     }
 }
 
+/// Does a program (or a message) hold this end of pipe `id`?
+pub fn held(id: u8, gen: u16, write: bool) -> bool {
+    gen_of(id) == Some(gen) && {
+        let (r, w) = ends(id as usize);
+        if write { w } else { r }
+    }
+}
+
 /// Whether pipe `id` has a reading end and a writing end open.
 fn ends(id: usize) -> (bool, bool) {
     let s = ends_cache();
