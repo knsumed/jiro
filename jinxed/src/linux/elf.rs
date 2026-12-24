@@ -149,6 +149,8 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
 
     let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0, interp: None, bits32 };
     let mut phdr_vaddr = None;
+    // The loads are apart in the file too, but for a page: it is read once.
+    let mut room = file_size.saturating_add((MAX_LOADS * 4096) as u64);
     // A program header's type, flags, offset, address, sizes in the file
     // and in memory.
     let field = |p: &[u8], f: usize| -> u64 {
@@ -189,9 +191,10 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
         }
         let file_end = l.offset.checked_add(l.filesz).ok_or(ElfError::Bad)?;
         let mem_end = l.vaddr.checked_add(l.memsz).ok_or(ElfError::Bad)?;
-        if l.filesz > l.memsz || file_end > file_size || mem_end > most {
+        if l.filesz > l.memsz || file_end > file_size || mem_end > most || l.filesz > room {
             return Err(ElfError::Bad);
         }
+        room -= l.filesz;
         // In order, and apart.
         if img.nloads > 0 && l.vaddr < img.end {
             return Err(ElfError::Bad);

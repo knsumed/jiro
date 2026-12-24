@@ -565,6 +565,13 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
         return local_connect(id, gen, to);
     }
     configured(to.0)?;
+    // It may have waited: another thread closed it, or was faster?
+    match get(id, gen)?.state {
+        State::Fresh | State::Over => {}
+        State::Net(_) => return Err(-EALREADY),
+        State::Local(_) => return Err(-EISCONN),
+        State::Listening(_) | State::Free => return Err(-EINVAL),
+    }
     let sock = netdev::tcp_connect(to.0, to.1).map_err(errno)?;
     let s = get(id, gen)?;
     s.state = State::Net(sock);
@@ -581,6 +588,10 @@ pub fn connect(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i
         return Err(-EINPROGRESS);
     }
     loop {
+        // Still this connection's: its number may be another's by now.
+        if !matches!(get(id, gen)?.state, State::Net(k) if k == sock) {
+            return Err(take_err(id, gen).unwrap_or(-ECONNREFUSED));
+        }
         match settle(id, gen, sock) {
             Poll::Pending => wait(id, None)?,
             Poll::Ready(()) => {

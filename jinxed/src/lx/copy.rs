@@ -221,8 +221,11 @@ fn piece(s: &mut Space, lx: &mut Lx, buf: u64, len: u64, (from, inp, at): End, (
         return files::write(lx, s.root, to, buf, n, None).map(|n| n as u64);
     };
     let n = pipe::take(lx, s.root, id, gen, nonblock || no_wait, buf, len)? as u64;
+    // shortcut: two that splice from one pipe may both send the same bytes;
+    // hold the pipe meanwhile if a program does that.
+    let gone = pipe::gone(id, gen);
     let n = files::write(lx, s.root, to, buf, room(n)?, to_at)?;
-    pipe::consume(id, gen, n as usize);
+    pipe::consume(id, gen, n as usize, gone);
     Ok(n as u64)
 }
 

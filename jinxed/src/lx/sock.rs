@@ -1168,6 +1168,10 @@ pub fn sendmsg(lx: &mut Lx, root: u64, cwd: &jinxed::fs::Path, fd: i64, msg: u64
     let mut fds = [0i32; 28];
     let mut nfds = 0;
     let mut at = 0;
+    // What is of use takes a few hundred bytes.
+    if ctllen > 4096 {
+        return Err(-ENOBUFS);
+    }
     while at + 16 <= ctllen {
         let c: [u8; 16] = user(lx, root, ctl + at, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
         let clen = u64_at(&c, 0);

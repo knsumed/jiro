@@ -278,7 +278,17 @@ pub fn empty(id: u8, gen: u16) {
 /// map it), so it is cleared: zeros are there if it grows again. That is
 /// done `CLEAR` bytes at a time, and others run in between.
 pub fn resize(id: u8, gen: u16, to: u64) -> Result<(), i64> {
-    const CLEAR: u64 = 4 << 20;
+    resize_by(id, gen, to, 4 << 20)
+}
+
+/// The same, all at once: for who holds what may be gone after a turn of
+/// the others.
+pub fn resize_now(id: u8, gen: u16, to: u64) -> Result<(), i64> {
+    resize_by(id, gen, to, u64::MAX)
+}
+
+/// Clears `step` bytes at once at most, the others going on between.
+fn resize_by(id: u8, gen: u16, to: u64, step: u64) -> Result<(), i64> {
     if to > SIZE_MAX {
         return Err(-jinxed::linux::abi::EFBIG);
     }
@@ -289,7 +299,7 @@ pub fn resize(id: u8, gen: u16, to: u64) -> Result<(), i64> {
         if (to < m.size && m.seals & SEAL_SHRINK != 0) || (to > m.size && m.seals & SEAL_GROW != 0) {
             return Err(-EPERM);
         }
-        let next = from.saturating_sub(CLEAR).max(to);
+        let next = from.saturating_sub(step).max(to);
         m.size = next;
         if next >= from {
             return Ok(());

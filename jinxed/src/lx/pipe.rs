@@ -33,6 +33,8 @@ struct Pipe {
     bufs: [u64; SIZE_MAX / FRAME],
     start: usize,
     len: usize,
+    /// Bytes ever taken out of it.
+    gone: u64,
     /// Bytes it takes (`F_SETPIPE_SZ`): whole frames.
     size: usize,
     /// How many times a reading and a writing end were opened by name.
@@ -44,7 +46,7 @@ struct Pipe {
     gen: u16,
 }
 
-const FREE: Pipe = Pipe { bufs: [0; SIZE_MAX / FRAME], start: 0, len: 0, size: 0, opened: [0; 2], waiters: Slots::EMPTY, gen: 0 };
+const FREE: Pipe = Pipe { bufs: [0; SIZE_MAX / FRAME], start: 0, len: 0, gone: 0, size: 0, opened: [0; 2], waiters: Slots::EMPTY, gen: 0 };
 static mut PIPES: [Pipe; MAX] = [FREE; MAX];
 
 fn pipes() -> &'static mut [Pipe; MAX] {
@@ -69,6 +71,7 @@ impl Pipe {
     fn took(&mut self, n: usize) {
         self.start = (self.start + n) % self.size;
         self.len -= n;
+        self.gone += n as u64;
         if self.len == 0 {
             self.start = 0;
             for f in self.bufs[1..].iter_mut().filter(|f| **f != 0) {
@@ -103,12 +106,14 @@ impl Pipe {
 /// found once for a whole `Pass`.
 struct Ends {
     depth: u32,
+    /// Which pass it is.
+    n: u32,
     done: bool,
     read: [u64; MAX / 64],
     write: [u64; MAX / 64],
 }
 
-static mut ENDS: Ends = Ends { depth: 0, done: false, read: [0; MAX / 64], write: [0; MAX / 64] };
+static mut ENDS: Ends = Ends { depth: 0, n: 0, done: false, read: [0; MAX / 64], write: [0; MAX / 64] };
 
 fn ends_cache() -> &'static mut Ends {
     // SAFETY: one CPU, and jinxed is not preempted.
@@ -125,8 +130,18 @@ pub struct Pass(());
 
 impl Pass {
     pub fn begin() -> Pass {
-        ends_cache().depth += 1;
+        let s = ends_cache();
+        s.depth += 1;
+        if s.depth == 1 {
+            s.n = s.n.wrapping_add(1).max(1);
+        }
         Pass(())
+    }
+
+    /// The number of the pass going on (0: none).
+    pub fn number() -> u32 {
+        let s = ends_cache();
+        if s.depth > 0 { s.n } else { 0 }
     }
 }
 
@@ -362,8 +377,16 @@ pub fn room(id: u8, gen: u16, nonblock: bool) -> Result<usize, i64> {
 }
 
 /// The first `n` bytes, looked at with `take`, went.
-pub fn consume(id: u8, gen: u16, n: usize) {
+/// Bytes ever taken out of it.
+pub fn gone(id: u8, gen: u16) -> u64 {
+    same(id as usize, gen).map_or(0, |p| p.gone)
+}
+
+/// Lets go of the `n` bytes `take` gave when `gone` was `at`, but for those
+/// another took since.
+pub fn consume(id: u8, gen: u16, n: usize, at: u64) {
     if let Ok(p) = same(id as usize, gen) {
+        let n = n.saturating_sub((p.gone - at) as usize);
         p.took(n.min(p.len));
         wake(p);
     }
@@ -371,7 +394,7 @@ pub fn consume(id: u8, gen: u16, n: usize) {
 
 pub fn read(lx: &mut Lx, root: u64, id: u8, gen: u16, nonblock: bool, buf: u64, len: u64) -> Result<i64, i64> {
     let n = take(lx, root, id, gen, nonblock, buf, len)?;
-    consume(id, gen, n as usize);
+    consume(id, gen, n as usize, gone(id, gen));
     Ok(n)
 }
 

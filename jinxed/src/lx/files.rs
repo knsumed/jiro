@@ -17,7 +17,7 @@ use super::mem::{cstr, user};
 use super::opens::{self, Open};
 use super::{procfs as made, shm, Lx, IO_MAX};
 use crate::process::{self, Space};
-use crate::{rng, sched};
+use crate::sched;
 
 /// Most bytes a hole made by writing past the end may span: jfs has none,
 /// zeros are written.
@@ -480,13 +480,10 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
             user(lx, root, buf, len, true).ok_or(-EFAULT)?.fill(0);
             Ok(len as i64)
         }
-        Fd::Random => {
-            rng::bytes(user(lx, root, buf, len, true).ok_or(-EFAULT)?);
-            Ok(len as i64)
-        }
+        Fd::Random => super::misc::random(lx, root, buf, len),
         Fd::Dir { .. } => Err(-EISDIR),
         Fd::File { open } => {
-            let Open { path, pos, flags } = *opens::get(open);
+            let Open { path, pos, flags, .. } = *opens::get(open);
             if flags & O_ACCMODE == O_WRONLY {
                 return Err(-EBADF);
             }
@@ -587,9 +584,14 @@ fn may_reach(lx: &Lx, path: &Path, to: u64) -> Result<(), i64> {
     if to > size { allowed(lx, to - 1, 1).map(|_| ()) } else { Ok(()) }
 }
 
-/// `grow`, for the file open as `fd`.
-fn grow_fd(lx: &mut Lx, fd: i64, open: u16, to: u64) -> Result<(), i64> {
-    grow(to, || matches!(lx.fds.get(fd), Some(Fd::File { open: o }) if *o == open).then(|| opens::get(open).path))
+/// Is `fd` still that open file? Another may have its index since.
+fn is_open(lx: &mut Lx, fd: i64, open: u16, gen: u32) -> bool {
+    matches!(lx.fds.get(fd), Some(Fd::File { open: o }) if *o == open) && opens::get(open).gen == gen
+}
+
+/// `grow`, for the file open as `fd` (`opens`: `open`, of `gen`).
+fn grow_fd(lx: &mut Lx, fd: i64, open: u16, gen: u32, to: u64) -> Result<(), i64> {
+    grow(to, || is_open(lx, fd, open, gen).then(|| opens::get(open).path))
 }
 
 pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64>) -> Result<i64, i64> {
@@ -624,7 +626,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Tty | Fd::Pty { .. } | Fd::Dir { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } => Err(-EBADF),
         Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Input { .. } => Err(-EBADF),
         Fd::File { open } => {
-            let Open { path, pos, flags } = *opens::get(open);
+            let Open { path, pos, flags, .. } = *opens::get(open);
             if flags & O_ACCMODE == O_RDONLY {
                 return Err(-EBADF);
             }
@@ -641,7 +643,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             data = &mut data[..len as usize];
             let mut path = path;
             if to > files().info(p).map_err(errno)?.size as u64 && len > 0 {
-                grow_fd(lx, fd, open, to)?;
+                grow_fd(lx, fd, open, opens::get(open).gen, to)?;
                 path = opens::get(open).path;
                 data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
             }
@@ -664,8 +666,13 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
     if count > 1024 {
         return Err(-EINVAL);
     }
-    let mut total: i64 = 0;
+    let (mut total, mut turn) = (0i64, 0);
     for i in 0..count {
+        // The others go on between: it may be a GiB in all.
+        if turn >= IO_MAX {
+            turn = 0;
+            sched::yield_now();
+        }
         let at = iov.checked_add(i * 16).ok_or(-EFAULT)?;
         let entry = user(lx, s.root, at, 16, false).ok_or(-EFAULT)?;
         let base = u64::from_le_bytes(entry[0..8].try_into().unwrap());
@@ -677,7 +684,7 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
         let r = if out { write(lx, s.root, fd, base, len, off) } else { read(s, lx, fd, base, len, off) };
         match r {
             Ok(n) => {
-                total += n;
+                (total, turn) = (total + n, turn + n as u64);
                 if (n as u64) < len {
                     break;
                 }
@@ -1285,7 +1292,7 @@ pub fn ftruncate(lx: &mut Lx, fd: i64, len: u64) -> Result<i64, i64> {
             }
             may_reach(lx, &path, len)?;
             shorten(&path, len)?;
-            grow_fd(lx, fd, open, len).map(|_| 0)
+            grow_fd(lx, fd, open, opens::get(open).gen, len).map(|_| 0)
         }
         Fd::Mem { ro: true, .. } => Err(-EINVAL),
         Fd::Mem { id, gen, .. } => super::memfd::resize(id, gen, len).map(|_| 0),
@@ -1334,10 +1341,11 @@ pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<
                 let path = opens::get(open).path;
                 may_reach(lx, &path, end)?;
             }
+            let gen = opens::get(open).gen;
             let (mut at, mut turn) = (off, 0);
             while zeros {
                 // Asked again each time, as in `grow`.
-                if !matches!(lx.fds.get(fd), Some(Fd::File { open: o }) if *o == open) {
+                if !is_open(lx, fd, open, gen) {
                     return Err(-EBADF);
                 }
                 let path = opens::get(open).path;
@@ -1355,7 +1363,7 @@ pub fn fallocate(lx: &mut Lx, fd: i64, mode: u64, off: u64, len: u64) -> Result<
                     sched::yield_now();
                 }
             }
-            if grows { grow_fd(lx, fd, open, end).map(|_| 0) } else { Ok(0) }
+            if grows { grow_fd(lx, fd, open, gen, end).map(|_| 0) } else { Ok(0) }
         }
         Fd::Pipe { .. } | Fd::Fifo { .. } => Err(-ESPIPE),
         _ => Err(-ENODEV),

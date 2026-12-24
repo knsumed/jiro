@@ -184,13 +184,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         },
         // GRND_NONBLOCK, GRND_RANDOM, GRND_INSECURE (not the last two at once).
         nr::GETRANDOM if a[2] & !7 != 0 || a[2] & 6 == 6 => -EINVAL,
-        nr::GETRANDOM => match user(lx, root, a[0], a[1].min(IO_MAX), true) {
-            Some(d) => {
-                rng::bytes(d);
-                d.len() as i64
-            }
-            None => -EFAULT,
-        },
+        nr::GETRANDOM => random(lx, root, a[0], a[1].min(IO_MAX)).unwrap_or_else(|e| e),
         nr::SCHED_YIELD => {
             sched::yield_now();
             0
@@ -275,4 +269,24 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::CLOCK_SETTIME => -EPERM,
         _ => return None,
     })
+}
+
+/// Random bytes at `buf`, in pieces: they take long to make, and the others
+/// go on between.
+pub fn random(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
+    const PIECE: u64 = 64 << 10;
+    let mut done = 0;
+    loop {
+        let n = (len - done).min(PIECE);
+        match user(lx, root, buf.checked_add(done).ok_or(-EFAULT)?, n, true) {
+            Some(d) => rng::bytes(d),
+            None if done > 0 => return Ok(done as i64),
+            None => return Err(-EFAULT),
+        }
+        done += n;
+        if done == len {
+            return Ok(done as i64);
+        }
+        sched::yield_now();
+    }
 }

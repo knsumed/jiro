@@ -75,8 +75,6 @@ const BIG: u32 = 2048;
 const DISCARDS: usize = 256;
 /// And the most sectors it is told of then: 4 GiB, as much as one file has.
 const DISCARD_MOST: u32 = 1 << 23;
-/// Sectors copied or read at once.
-const RUN: usize = 8;
 /// Bytes of the table read, or cleared, at once.
 const BIG_RUN: usize = 128 * SECTOR;
 /// How many run lengths `Table::free_from` knows.
@@ -1648,9 +1646,11 @@ impl<'t, D: Disk> Volume<'t, D> {
 
     fn copy_sectors(&mut self, from: u32, to: u32, n: u32) -> Result<(), Error> {
         self.data_dirty |= n > 0;
-        let mut s = [0u8; RUN * SECTOR];
-        for k in (0..n).step_by(RUN) {
-            let s = &mut s[..(n - k).min(RUN as u32) as usize * SECTOR];
+        // shortcut: all of a file in one go, nothing else runs meanwhile;
+        // in parts between the calls once files of GiB are common.
+        const STEP: usize = BIG_RUN / SECTOR;
+        for k in (0..n).step_by(STEP) {
+            let s = &mut self.t.run[..(n - k).min(STEP as u32) as usize * SECTOR];
             self.disk.read_many(from + k, s)?;
             self.disk.write_many(to + k, s)?;
         }

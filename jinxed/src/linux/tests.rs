@@ -284,7 +284,9 @@ fn open_files_go_with_their_last_descriptor() {
     assert_eq!(o.free_unseen(&seen).map(|o| (o.0, o.1.path)), Some((66, p(66))));
     assert!(o.free_unseen(&seen).is_none());
     assert_eq!(o.used().count(), opens::MAX - 2);
+    let old = o.get(64).gen;
     assert_eq!(o.add(&p(7), 0), Some(64));
+    assert_ne!(o.get(64).gen, old, "who waited with the old one sees it is gone");
 }
 
 #[test]
@@ -325,10 +327,10 @@ fn the_same_open_file() {
     assert!(Fd::File { open: 4 }.same(&Fd::File { open: 4 }) && !Fd::File { open: 4 }.same(&Fd::Dir { open: 4 }));
     assert!(!read.same(&Fd::Free));
     // What was read of it since changes nothing (an epoll list kept it).
-    let pad = Fd::Input { id: 1, gen: 2, seen: 0, nonblock: true, mono: false };
-    assert!(pad.same(&Fd::Input { id: 1, gen: 2, seen: 9, nonblock: false, mono: true }));
-    assert!(!pad.same(&Fd::Input { id: 1, gen: 3, seen: 0, nonblock: true, mono: false }));
-    assert!(Fd::Ctl { seen: None, nonblock: false }.same(&Fd::Ctl { seen: Some(3), nonblock: true }));
+    let pad = Fd::Input { open: 1, id: 1, gen: 2, seen: 0, nonblock: true, mono: false };
+    assert!(pad.same(&Fd::Input { open: 1, id: 1, gen: 2, seen: 9, nonblock: false, mono: true }));
+    assert!(!pad.same(&Fd::Input { open: 2, id: 1, gen: 2, seen: 0, nonblock: true, mono: false }), "opened twice");
+    assert!(Fd::Ctl { open: 1, seen: None, nonblock: false }.same(&Fd::Ctl { open: 1, seen: Some(3), nonblock: true }));
     assert!(Fd::Pcm { id: 1, gen: 2, nonblock: false }.same(&Fd::Pcm { id: 1, gen: 2, nonblock: true }));
     let end = |id, master, nonblock| Fd::Pty { id, gen: 2, master, nonblock };
     assert!(end(1, true, false).same(&end(1, true, true)) && !end(1, true, false).same(&end(1, false, false)));
@@ -348,7 +350,7 @@ fn which_files_may_travel() {
 #[test]
 fn fds_whose_close_others_may_hear() {
     let none = [Fd::Free, Fd::Tty, Fd::Null, Fd::Zero, Fd::Random, Fd::Dir { open: 0 }, Fd::File { open: 0 },
-        Fd::Input { id: 0, gen: 1, seen: 0, nonblock: false, mono: false }];
+        Fd::Input { open: 0, id: 0, gen: 1, seen: 0, nonblock: false, mono: false }];
     assert!(none.iter().all(|f| !f.collected()));
     let (id, gen, nonblock) = (0, 1, false);
     let some = [
@@ -450,6 +452,17 @@ fn elf_refusals() {
     let mut over = header(3, None);
     over[64 + 56 + 16..64 + 56 + 24].copy_from_slice(&0x400u64.to_le_bytes());
     assert_eq!(elf::parse(&over, SIZE), Err(ElfError::Bad));
+    // Loads that are all the same large part of the file.
+    let mut same = header(3, None);
+    let big = 0x100_0000u64;
+    for (i, at) in [(0usize, 0u64), (1, 0x100_0000), (2, 0x200_0000), (3, 0x300_0000)] {
+        let p = &mut same[64 + i * 56..][..56];
+        p[8..16].copy_from_slice(&0u64.to_le_bytes());
+        p[16..24].copy_from_slice(&at.to_le_bytes());
+        p[32..40].copy_from_slice(&big.to_le_bytes());
+        p[40..48].copy_from_slice(&big.to_le_bytes());
+    }
+    assert_eq!(elf::parse(&same, big), Err(ElfError::Bad), "read four times");
     // Too many headers.
     let mut many = header(3, None);
     many[56..58].copy_from_slice(&33u16.to_le_bytes());

@@ -97,6 +97,8 @@ pub fn tsc() -> u64 {
 
 pub fn bytes(out: &mut [u8]) {
     let cpu_random = rdrand_works();
+    // Once: that clock is slow to read.
+    let t = rtc::now();
     for (i, chunk) in out.chunks_mut(32).enumerate() {
         let mut h = Sha256::new();
         // SAFETY: syscalls and jinxed run with interrupts off; the pool is
@@ -109,7 +111,6 @@ pub fn bytes(out: &mut [u8]) {
         h.update(&(i as u64).to_le_bytes());
         h.update(&tsc().to_le_bytes());
         h.update(&sched::now_ms().to_le_bytes());
-        let t = rtc::now();
         h.update(&t.time());
         h.update(&t.date());
         if cpu_random {

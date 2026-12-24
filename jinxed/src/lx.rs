@@ -70,6 +70,8 @@ pub struct Lx {
     pub brk: u64,
     /// Memory pages it holds, and the most it ever did.
     pub pages: u64,
+    /// Pages of memfds in its tables: not its own, but each takes time.
+    pub shown: u64,
     pub peak: u64,
     pub exe: Path,
     /// What it sees as `/`; None: arcane's Linux tree, and `/arcane`.
@@ -301,7 +303,8 @@ pub fn show(path: &Path) -> bool {
     let me = sched::current_id();
     let Some(v) = all().find_map(|l| l.view.filter(|v| v.bus == me)) else { return false };
     let folder = process::files().info(path.as_str()).is_ok_and(|i| i.kind == jfs::Kind::Folder);
-    v.show(path, folder)
+    // It could not open one of those: said now.
+    !crate::media::windows(path.as_str()) && v.show(path, folder)
 }
 
 /// Is anything left of what task `id` runs apart?
@@ -372,8 +375,10 @@ fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image, lib: bool) -> Resu
         let start = page_down(l.vaddr);
         lx.loads[i + if lib { elf::MAX_LOADS } else { 0 }] = (start, l.offset.saturating_sub(l.vaddr - start));
         let end = page_up(l.vaddr + l.memsz).ok_or(LoadError::ReadError)?;
+        // Where only zeros follow: they appear when touched.
+        let full = page_up(l.vaddr + l.filesz).map_or(end, |f| f.min(end));
         let mut page = start;
-        while page < end {
+        while page < full {
             if !mem::mapped(root, page) {
                 mem::map_page(lx, root, page, mem::flags(PROT_READ | PROT_WRITE)).map_err(oom)?;
             }
@@ -395,8 +400,10 @@ fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image, lib: bool) -> Resu
             lx.vmas.protect(from, PAGE, prev_prot | l.prot).map_err(|_| LoadError::ReadError)?;
             from = prev_end;
         }
-        if from < end {
-            lx.vmas.add(from, end - from, l.prot, Kind::Image).map_err(|_| LoadError::ReadError)?;
+        for (from, to, kind) in [(from, full, Kind::Image), (from.max(full), end, Kind::Anon)] {
+            if from < to {
+                lx.vmas.add(from, to - from, l.prot, kind).map_err(|_| LoadError::ReadError)?;
+            }
         }
         (prev_end, prev_prot) = (end, l.prot);
     }

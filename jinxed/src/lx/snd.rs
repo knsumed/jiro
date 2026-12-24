@@ -74,7 +74,7 @@ pub fn open(what: Snd, nonblock: bool) -> Result<Fd, i64> {
         return Err(-ENOENT);
     }
     if what == Snd::Control {
-        return Ok(Fd::Ctl { seen: None, nonblock });
+        return Ok(Fd::Ctl { open: jinxed::linux::fds::fresh(), seen: None, nonblock });
     }
     let capture = what == Snd::Record;
     let range = if capture { PLAYS..ALL } else { 0..PLAYS };
@@ -318,7 +318,7 @@ pub fn read_events(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Resul
         return Err(-EINVAL);
     }
     loop {
-        let Some(Fd::Ctl { seen, nonblock }) = lx.fds.get(fd) else { return Err(-EBADFD) };
+        let Some(Fd::Ctl { seen, nonblock, .. }) = lx.fds.get(fd) else { return Err(-EBADFD) };
         let nonblock = *nonblock;
         if seen.is_none() {
             return Err(-EBADFD);

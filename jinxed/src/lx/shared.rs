@@ -140,7 +140,7 @@ pub fn changed(path: &str, added: Option<&[u8]>) {
 pub fn resized(path: &str) {
     if let (Some((id, gen)), Ok(i)) = (of(path), process::files().info(path)) {
         // One past what a memfd holds: the pages after that can't be had.
-        let _ = memfd::resize(id, gen, (i.size as u64).min(memfd::SIZE_MAX));
+        let _ = memfd::resize_now(id, gen, (i.size as u64).min(memfd::SIZE_MAX));
     }
 }
 

@@ -55,10 +55,22 @@ struct Ep {
     /// Tasks waiting on the list: an entry added or armed again while
     /// they wait must wake them (they watch only the files it had).
     waiters: Slots,
+    /// What `events`, `watch` and `deadline` found in it, by depth, and in
+    /// which `Pass`: a `poll` may ask of one list a thousand times.
+    told: [Told; DEPTH as usize],
 }
 
+#[derive(Clone, Copy)]
+struct Told {
+    events: (u32, i16),
+    watched: u32,
+    deadline: (u32, Option<u64>),
+}
+
+const UNTOLD: [Told; DEPTH as usize] = [Told { events: (0, 0), watched: 0, deadline: (0, None) }; DEPTH as usize];
+
 const FREE: Entry = Entry { fd: -1, file: Fd::Free, events: 0, data: 0, last: 0, stamp: 0 };
-static mut EPS: [Ep; MAX] = [Ep { list: 0, gen: 0, waiters: Slots::EMPTY }; MAX];
+static mut EPS: [Ep; MAX] = [Ep { list: 0, gen: 0, waiters: Slots::EMPTY, told: UNTOLD }; MAX];
 
 impl Ep {
     fn list(&mut self) -> &'static mut [Entry; ENTRIES] {
@@ -87,7 +99,7 @@ pub fn create(lx: &mut Lx, flags: u64) -> Result<i64, i64> {
     let id = eps().iter().position(|e| e.list == 0).ok_or(-EMFILE)?;
     let e = &mut eps()[id];
     let gen = e.gen.wrapping_add(1);
-    *e = Ep { list: process::frames().alloc_contiguous(FRAMES).ok_or(-ENOMEM)?, gen, waiters: Slots::EMPTY };
+    *e = Ep { list: process::frames().alloc_contiguous(FRAMES).ok_or(-ENOMEM)?, gen, waiters: Slots::EMPTY, told: UNTOLD };
     // SAFETY: its frames, just taken: nothing in it is read before.
     unsafe { (e.list as *mut Entry).cast::<[Entry; ENTRIES]>().write([FREE; ENTRIES]) };
     lx.fds.open(Fd::Epoll { id: id as u8, gen }, flags & CLOEXEC != 0).ok_or_else(|| {
@@ -257,12 +269,20 @@ pub fn events(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> i16 {
     if depth >= DEPTH {
         return 0;
     }
+    let pass = Pass::number();
+    if let Some((_, r)) = get(id, gen).map(|e| e.told[depth as usize].events).filter(|t| pass != 0 && t.0 == pass) {
+        return r;
+    }
     let mut any = false;
     ready(lx, id, gen, depth, false, |_, _| {
         any = true;
         false
     });
-    if any { io::POLLIN } else { 0 }
+    let r = if any { io::POLLIN } else { 0 };
+    if let Some(e) = get(id, gen) {
+        e.told[depth as usize].events = (pass, r);
+    }
+    r
 }
 
 pub fn watch(lx: &mut Lx, id: u8, gen: u16, depth: u32) {
@@ -270,6 +290,10 @@ pub fn watch(lx: &mut Lx, id: u8, gen: u16, depth: u32) {
         return;
     }
     let Some(e) = get(id, gen) else { return };
+    let (pass, told) = (Pass::number(), &mut e.told[depth as usize].watched);
+    if pass != 0 && core::mem::replace(told, pass) == pass {
+        return;
+    }
     e.waiters.add(sched::current_slot());
     let list = e.list();
     let _pass = Pass::begin();
@@ -284,7 +308,12 @@ pub fn deadline(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> Option<u64> {
     if depth >= DEPTH {
         return None;
     }
-    let list = get(id, gen)?.list();
+    let pass = Pass::number();
+    let e = get(id, gen)?;
+    if pass != 0 && e.told[depth as usize].deadline.0 == pass {
+        return e.told[depth as usize].deadline.1;
+    }
+    let list = e.list();
     let _pass = Pass::begin();
     let mut at = None;
     for x in list.iter().filter(|x| x.fd >= 0) {
@@ -292,6 +321,7 @@ pub fn deadline(lx: &mut Lx, id: u8, gen: u16, depth: u32) -> Option<u64> {
             at = io::earlier(at, io::deadline(lx, &f, depth + 1));
         }
     }
+    get(id, gen)?.told[depth as usize].deadline = (pass, at);
     at
 }
 

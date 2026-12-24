@@ -24,11 +24,14 @@ pub struct Open {
     pub pos: u64,
     /// The Linux open flags (`O_WRONLY`, `O_APPEND`...).
     pub flags: u32,
+    /// No other open has this number: its index is used again.
+    pub gen: u32,
 }
 
 /// All-zeros is an empty table.
 pub struct Opens {
     used: Set,
+    last: u32,
     all: [Open; MAX],
 }
 
@@ -37,7 +40,8 @@ impl Opens {
         let w = self.used.iter().position(|w| *w != !0)?;
         let i = w * 64 + self.used[w].trailing_ones() as usize;
         self.used[w] |= 1 << (i % 64);
-        self.all[i] = Open { path: *path, pos: 0, flags };
+        self.last = self.last.wrapping_add(1);
+        self.all[i] = Open { path: *path, pos: 0, flags, gen: self.last };
         Some(i as u16)
     }
 

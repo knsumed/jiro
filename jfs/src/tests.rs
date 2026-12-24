@@ -1230,11 +1230,11 @@ fn whole_sectors_go_together() {
     assert_eq!(v.read("/arcane/a", 100, &mut buf), Ok(3000));
     assert_eq!(buf, data[100..3100]);
     assert_eq!(v.disk.calls, [1, 5, 1]);
-    // It moves: 10 sectors read and written, 8 at a time.
+    // It moves: 10 sectors read and written, up to 128 at a time.
     v.write("/arcane/b", b"b").unwrap();
     v.disk.calls.clear();
     v.append("/arcane/a", &data).unwrap();
-    assert_eq!(v.disk.calls[..4], [8, 8, 2, 2]);
+    assert_eq!(v.disk.calls[..2], [10, 10]);
     let mut all = vec![0; 10_000];
     assert_eq!(v.read("/arcane/a", 0, &mut all), Ok(10_000));
     assert_eq!(all, [&data[..], &data[..]].concat());

@@ -59,7 +59,7 @@ pub fn there(id: u8) -> bool {
 pub fn open(id: u8, flags: u32) -> Result<Fd, i64> {
     let p = input::pad(id as usize).ok_or(-ENOENT)?;
     // Only what comes from now on.
-    Ok(Fd::Input { id, gen: p.gen, seen: p.count, nonblock: flags & NONBLOCK != 0, mono: false })
+    Ok(Fd::Input { open: jinxed::linux::fds::fresh(), id, gen: p.gen, seen: p.count, nonblock: flags & NONBLOCK != 0, mono: false })
 }
 
 /// The events of `file` not seen yet, as many as fit.
@@ -70,7 +70,7 @@ pub fn read(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i64, 
         return Err(-EINVAL);
     }
     loop {
-        let Some(&mut Fd::Input { id, gen, mut seen, nonblock, mono }) = lx.fds.get(fd) else { return Err(-EINVAL) };
+        let Some(&mut Fd::Input { id, gen, mut seen, nonblock, mono, .. }) = lx.fds.get(fd) else { return Err(-EINVAL) };
         let p = get(id, gen).ok_or(-ENODEV)?;
         let (now, clock) = (sched::now_ms(), if mono { mono_ns() } else { real_ns() });
         let mut done = 0;

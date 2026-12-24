@@ -540,11 +540,14 @@ pub fn closed(path: &str) -> bool {
         Some(Ok((Volume::Ext4(f), inner))) if !f.disk().disk.removable() => {
             !matches!(f.open_to_all(inner), Ok(true) | Err(fat::Error::NotFound | fat::Error::NotAFolder))
         }
-        // What Windows keeps to one user is not read here: only what comes with
-        // arcane has these.
-        Some(Ok((Volume::Ntfs { v, .. }, _))) => !v.disk().disk.removable() && !crate::sched::ours(),
-        _ => false,
+        _ => windows(path) && !crate::sched::trusted(),
     }
+}
+
+/// Is `path` in Windows' own partition, on a disk inside the PC? What it
+/// keeps to one user is not read here: only arcane's own programs have it.
+pub fn windows(path: &str) -> bool {
+    matches!(under(path).filter(|rest| !rest.is_empty()).map(named), Some(Ok((Volume::Ntfs { v, .. }, _))) if !v.disk().disk.removable())
 }
 
 fn info(path: &str) -> Option<Result<jfs::Info, jfs::Error>> {

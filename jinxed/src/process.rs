@@ -576,6 +576,25 @@ fn user_text(s: &Space, addr: u64) -> Option<&'static str> {
     core::str::from_utf8(user_bytes(s, addr)?).ok()
 }
 
+/// Reads the file at `path` from `at` on, a MiB at a time, the others going
+/// on between: how many bytes, or `FAIL`. (The program's memory stays: it
+/// has no threads.)
+fn read_all(path: &str, at: u32, buf: &mut [u8]) -> u64 {
+    const PART: usize = 1 << 20;
+    let mut done = 0;
+    loop {
+        let end = buf.len().min(done + PART);
+        let Some(n) = at.checked_add(done as u32).and_then(|at| files().read(path, at, &mut buf[done..end])) else {
+            return if done > 0 { done as u64 } else { FAIL };
+        };
+        done += n;
+        if done < end || done == buf.len() {
+            return done as u64;
+        }
+        sched::yield_now();
+    }
+}
+
 /// A path given by the program (text), resolved against its folder.
 fn user_path(s: &Space, addr: u64) -> Option<Path> {
     let text = user_text(s, addr)?;
@@ -744,12 +763,14 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         },
         SYS_READ_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
             (Some(p), Some(buf)) if !fs::is_private(p.as_str()) => {
-                files().read(p.as_str(), 0, buf).map_or(FAIL, |n| n as u64)
+                read_all(p.as_str(), 0, buf)
             }
             _ => FAIL,
         },
         SYS_WRITE_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
             (Some(p), Some(buf)) if a3 <= buf.len() as u64 && fs::program_may_write(p.as_str()) => {
+                // shortcut: in one go, nothing else runs meanwhile; into a
+                // file beside it, a MiB at a time, once programs write large ones.
                 if files().write(p.as_str(), &buf[..a3 as usize]) { 0 } else { FAIL }
             }
             _ => FAIL,
@@ -817,7 +838,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         },
         SYS_READ_AT => match (user_path(s, a1), user_bytes(s, a2), u32::try_from(a3)) {
             (Some(p), Some(buf), Ok(at)) if !fs::is_private(p.as_str()) => {
-                files().read(p.as_str(), at, buf).map_or(FAIL, |n| n as u64)
+                read_all(p.as_str(), at, buf)
             }
             _ => FAIL,
         },

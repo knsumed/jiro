@@ -87,8 +87,12 @@ fn map_unfilled(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
 /// Maps page `n` of a memfd (taken now if new) at `page`: the frame stays
 /// the memfd's. Only the tables count as the program's memory. `Err` if
 /// the memfd has no such page (past its end) or memory ran out.
+/// Most pages of memfds a program has in its tables: what goes through them
+/// all (`munmap`, `mprotect`, `fork`) stays short.
+const SHOWN_MAX: u64 = 4 * MAX_PAGES;
+
 fn map_borrowed(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, f: u64) -> Result<(), Missing> {
-    if super::group_pages(lx) + 3 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
+    if lx.shown >= SHOWN_MAX || super::group_pages(lx) + 3 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
         return Err(Missing::Memory);
     }
     let frame = super::memfd::frame(mem, gen, n, true).ok_or_else(|| if super::memfd::room(2) { Missing::Page } else { Missing::Memory })?;
@@ -96,6 +100,7 @@ fn map_borrowed(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, f:
     let before = fa.free_count();
     PageTables::from_root(root).map(&mut Identity, fa, page, frame, f | BORROWED).map_err(|_| Missing::Memory)?;
     lx.pages += before.saturating_sub(fa.free_count());
+    lx.shown += 1;
     Ok(())
 }
 
@@ -134,6 +139,7 @@ fn copy_on_write(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<bool, Miss
     } else {
         let Some((mem, gen, n)) = v.kind.private_page(page) else { return Ok(false) };
         t.unmap_entry(&mut Identity, page);
+        lx.shown = lx.shown.saturating_sub(1);
         own_copy(lx, root, page, mem, gen, n, v.prot)?;
     }
     arch::invlpg(page);
@@ -229,15 +235,20 @@ fn read_room() -> Option<&'static mut [u8]> {
 fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
     let mut t = PageTables::from_root(root);
     let end = start.saturating_add(len);
-    let mut at = start;
-    while let Some(page) = t.next_mapped(&mut Identity, at, end) {
+    let mut next = t.next_mapped(&mut Identity, start, end);
+    while let Some(page) = next {
         if let Some(frame) = t.unmap(&mut Identity, page) {
             process::frames().free(frame);
             lx.pages = lx.pages.saturating_sub(1);
+        } else {
+            lx.shown = lx.shown.saturating_sub(1);
         }
-        let tables = t.prune(&mut Identity, process::frames(), page);
-        lx.pages = lx.pages.saturating_sub(tables);
-        at = page + PAGE;
+        next = t.next_mapped(&mut Identity, page + PAGE, end);
+        // Its table, once nothing more of it goes.
+        if next.is_none_or(|n| n >> 21 != page >> 21) {
+            let tables = t.prune(&mut Identity, process::frames(), page);
+            lx.pages = lx.pages.saturating_sub(tables);
+        }
     }
 }
 
@@ -791,13 +802,16 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
     }
     lx.vmas.protect(addr, len, prot).map_err(vma_err)?;
     let t = PageTables::from_root(root);
-    let mut at = addr;
+    let (mut at, mut area) = (addr, None);
     while let Some(page) = t.next_mapped(&mut Identity, at, addr + len) {
+        if area.is_none_or(|v: Vma| page >= v.end) {
+            area = lx.vmas.find(page);
+        }
         // A private area's page that still shows the memfd, or one shared
         // by a fork, stays read-only: writing it makes the copy. So does a
         // file's: writing it is told.
         let shown = if t.entry_flags(&mut Identity, page)[3] & BORROWED != 0 {
-            lx.vmas.find(page).is_some_and(|v| v.kind.private_page(page).is_some() || v.kind.shared_page(page).is_some_and(|p| super::memfd::tracked(p.0, p.1)))
+            area.is_some_and(|v| v.kind.private_page(page).is_some() || v.kind.shared_page(page).is_some_and(|p| super::memfd::tracked(p.0, p.1)))
         } else {
             t.translate(&mut Identity, page).is_some_and(|f| process::frames().is_shared(f))
         };
@@ -832,6 +846,7 @@ pub fn copy_page(to: &mut Lx, from_root: u64, to_root: u64, page: u64, prot: u8)
         // Writable only if it was (a private area's memfd page is not).
         let f = flags(prot) & (e | !WRITABLE);
         to_t.map(&mut Identity, fa, page, frame, f | BORROWED).map_err(|_| ())?;
+        to.shown += 1;
     } else {
         if !t.share_page(&mut to_t, &mut Identity, fa, page, flags(prot)).map_err(|_| ())? {
             // Its holders can't be counted: a copy.

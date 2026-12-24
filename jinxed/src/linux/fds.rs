@@ -48,15 +48,22 @@ pub enum Fd {
     Signals { mask: u64, nonblock: bool },
     /// A stream of sound, played or recorded (`/dev/snd/pcmC0D0p`).
     Pcm { id: u8, gen: u16, nonblock: bool },
-    /// The sound card's controls (`/dev/snd/controlC0`): the volume the
+    /// The sound card's controls (`/dev/snd/controlC0`), opened as the
+    /// `open`th file of its kind (`fresh`): the volume the
     /// program was last told, if it wants to hear of it.
-    Ctl { seen: Option<u8>, nonblock: bool },
+    Ctl { open: u32, seen: Option<u8>, nonblock: bool },
     /// The process with this id (`pidfd_open`), for as long as one likes:
     /// ids are never used again.
     Pid { id: u32, nonblock: bool },
     /// Gamepad `id`, whose first `seen` events were read; told in the time
     /// since boot if `mono`.
-    Input { id: u8, gen: u16, seen: u32, nonblock: bool, mono: bool },
+    Input { open: u32, id: u8, gen: u16, seen: u32, nonblock: bool, mono: bool },
+}
+
+/// A number for a new open file of what is not counted elsewhere.
+pub fn fresh() -> u32 {
+    static LAST: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    LAST.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
 impl Fd {
@@ -72,14 +79,15 @@ impl Fd {
             | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
             | (Timer { id, gen, .. }, Timer { id: i, gen: g, .. })
             | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. })
-            | (Pcm { id, gen, .. }, Pcm { id: i, gen: g, .. })
-            | (Input { id, gen, .. }, Input { id: i, gen: g, .. }) => (id, gen) == (i, g),
+            | (Pcm { id, gen, .. }, Pcm { id: i, gen: g, .. }) => (id, gen) == (i, g),
             (Pty { id, gen, master, .. }, Pty { id: i, gen: g, master: m, .. }) => (id, gen, master) == (i, g, m),
             // `F_SETFL` turns jyu's into one with a mark of its own.
             (Tty, Pty { id: 0, .. }) | (Pty { id: 0, .. }, Tty) => true,
             (Pid { id, .. }, Pid { id: i, .. }) => id == i,
+            // One gamepad, or the sound card, opened twice is two files.
+            (Input { open, .. }, Input { open: o, .. }) | (Ctl { open, .. }, Ctl { open: o, .. }) => open == o,
             // One is told from another by nothing here.
-            (Signals { .. }, Signals { .. }) | (Ctl { .. }, Ctl { .. }) => true,
+            (Signals { .. }, Signals { .. }) => true,
             _ => self == other,
         }
     }

@@ -59,8 +59,10 @@ struct Slot {
     /// any selector there (another one's must not reach it).
     ds_sel: u16,
     es_sel: u16,
-    /// Its program came with arcane.
+    /// Its program came with arcane; and so did all that started it, up to
+    /// the user (jsh, the desktop): it does not act for another.
     ours: bool,
+    trusted: bool,
 }
 
 #[repr(C, align(16))]
@@ -81,7 +83,7 @@ const FPU_CLEAN: Fx = {
 static mut TABLE: Table = Table::new();
 // `fpu` is made clean when a task starts; all zeros here keeps the table out
 // of jinxed's image.
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, ours: false }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, ours: false, trusted: false }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -148,14 +150,20 @@ pub fn ours() -> bool {
     slots()[current()].ours
 }
 
+/// And did what started it, up to the user?
+pub fn trusted() -> bool {
+    current() == JSH || slots()[current()].trusted
+}
+
 fn spawn_under(parent: usize, name: &str, background: bool, ours: bool, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
     let (slot, id) = table().spawn(parent, name, background).ok_or(SpawnError::TooMany)?;
     table().set_started(slot, now_ms());
     cputime::fresh(slot);
+    let by_user = trusted();
     let s = &mut slots()[slot];
     match load() {
         Ok(space) => {
-            (s.fpu, s.ours) = (FPU_CLEAN, ours);
+            (s.fpu, s.ours, s.trusted) = (FPU_CLEAN, ours, ours && by_user);
             (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
             (s.ds_sel, s.es_sel) = (gdt::USER_DATA, gdt::USER_DATA);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
@@ -199,7 +207,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
     s.fs_base = fs_base;
     s.gs_base = gs_base;
-    s.ours = false;
+    (s.ours, s.trusted) = (false, false);
     // SAFETY: the slot's own kernel stack, unused while the slot was free.
     s.rsp = unsafe { switch::fork_stack(s.kstack + KSTACK_SIZE, regs) };
     s.space = Some(space);

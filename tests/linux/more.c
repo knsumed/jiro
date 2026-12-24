@@ -5,6 +5,7 @@
 // /usr write is allowed there and reported).
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <sched.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -13,6 +14,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -87,6 +89,15 @@ int main(void) {
     for (int i = 0; i < 200; i++) { many[i] = (char)i; iv200[i].iov_base = &many[i]; iv200[i].iov_len = 1; }
     struct msghdr mh = { .msg_iov = iv200, .msg_iovlen = 200 };
     if (sendmsg(sp[0], &mh, 0) != 200) return fail("sendmsg 200 iovecs");
+    // More words with it than any use has: refused at once.
+    static char words[1 << 20];
+    struct msghdr big = { .msg_iov = iv200, .msg_iovlen = 1, .msg_control = words, .msg_controllen = sizeof words };
+    if (sendmsg(sp[0], &big, 0) != -1 || errno != ENOBUFS) return fail("sendmsg control too long");
+    // Random bytes come in pieces, all of them.
+    if (getrandom(words, sizeof words, 0) != (ssize_t)sizeof words) return fail("getrandom 1 MiB");
+    int zeros = 0;
+    for (int i = 0; i < 4096; i++) zeros += !words[sizeof words - 4096 + i];
+    if (zeros > 100) return fail("getrandom end");
     int waiting = 0;
     if (ioctl(sp[1], FIONREAD, &waiting) != 0 || waiting != 200) return fail("FIONREAD socket");
     char back200[200];
@@ -137,6 +148,17 @@ int main(void) {
     int ep = epoll_create1(0);
     if (ep < 0 || epoll_wait(ep, evs, 1024, 0) != 0) return fail("epoll_wait 1024");
     if (epoll_wait(ep, evs, 0, 0) != -1 || errno != EINVAL) return fail("epoll_wait 0");
+    // One list asked about many times in a poll: each gets its answer, and
+    // the next poll a new one.
+    int lp[2];
+    struct epoll_event le = { .events = EPOLLIN };
+    struct pollfd same[60];
+    if (pipe(lp) != 0 || epoll_ctl(ep, EPOLL_CTL_ADD, lp[0], &le) != 0) return fail("list pipe");
+    for (int i = 0; i < 60; i++) same[i] = (struct pollfd){ ep, POLLIN, 0 };
+    if (poll(same, 60, 0) != 0 || write(lp[1], "x", 1) != 1 || poll(same, 60, 0) != 60) return fail("poll of one list");
+    char lc;
+    if (read(lp[0], &lc, 1) != 1 || poll(same, 60, 0) != 0) return fail("poll of one list again");
+    close(lp[0]), close(lp[1]);
     close(ep);
     long q = syscall(SYS_membarrier, 0, 0, 0);
     if (q < 0) return fail("membarrier query");
