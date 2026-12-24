@@ -2215,7 +2215,8 @@ else cat build/usb-audio.check; ok=0; fi
 if grep -q "kiro panic" build/usb-audio.serial build/usb-audio-only.serial; then echo "FAIL [usb-audio] unexpected panic"; ok=0; fi
 
 # alsa: /dev/snd: a program that maps its ring, the volume, calls with
-# nonsense (tests/linux/snd.c); then Alpine's own aplay and amixer
+# nonsense, a sound that does not break while other programs never rest
+# (tests/linux/snd.c); then Alpine's own aplay and amixer
 # (tools/alsa.lock): other rates and formats through alsa-lib, the card
 # itself mapped, two at once.
 tools/build-linux-tests.sh build/linux-tests >/dev/null
@@ -2233,15 +2234,15 @@ if python3 tools/linux-root.py tools/alsa.lock build/alsa-tools --flat >/dev/nul
 else alsa=0; echo "SKIP [alsa] aplay, arecord: no packages (offline?)"; fi
 jfs/target/release/mkjfs build/alsa.img build/alsa-root >/dev/null
 bin=/jiro/linux/usr/bin
-line=(); sounds="440:950-1050 440+660:950-1100"
+line=(); sounds="440:950-1050 440+660:950-1100 440:1950-2100"
 if [ $alsa = 1 ]; then
   line=($(keys "run $bin/aplay -l" "run $bin/aplay a.wav") pause2 $(keys "run $bin/aplay c.wav") pause2 $(keys "run $bin/aplay -M -D hw:0 b.wav") pause2
     $(keys "run $bin/amixer sset Master 35%" "volume"))
   sounds+=" 523:950-1050 900:950-1050 700:950-1050"
 fi
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_SOUND=build/alsa.wav BOOT_DISK=build/alsa.img boot build/jiro.img alsa $(keys "run ./snd play") pause2 $(keys "run ./snd two") pause2 "${line[@]}" $(keys "run ./snd") pause6
-for l in "snd: mapped ok" "snd: volume ok" "snd: hostile ok"; do serial_has alsa "$l"; done
+BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_SOUND=build/alsa.wav BOOT_DISK=build/alsa.img boot build/jiro.img alsa $(keys "run ./snd play") pause2 $(keys "run ./snd two") pause2 $(keys "run ./snd busy") pause5 "${line[@]}" $(keys "run ./snd") pause6
+for l in "snd: mapped ok" "snd: busy: late 0 times" "snd: volume ok" "snd: hostile ok"; do serial_has alsa "$l"; done
 if [ $alsa = 1 ]; then
   for l in "card 0: jiro [AC'97], device 0: AC'97 [AC'97]" "Mono: Playback 35 [35%]" "volume: 35%"; do serial_has alsa "$l"; done
 fi

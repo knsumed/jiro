@@ -1,10 +1,12 @@
 /* /dev/snd without alsa-lib: a stream mapped and polled, the volume and who
  * is told of it, and calls with nonsense in them. "snd play": only a tone of
  * 440 Hz for 1 s, through the mapped ring; "snd two": 660 Hz with it, from a
- * child. MIT. */
+ * child; "snd busy": 440 Hz while three programs never rest, each period asked
+ * of a chain of four processes as Firefox does, with 40 ms in the ring. MIT. */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,18 +49,18 @@ static void any(struct hw *h) {
     for (int i = 0; i < 21; i++) h->iv[i].max = -1;
 }
 
-/* A stream with a ring of 4 periods of 960 frames. */
-static int stream(int mapped) {
+/* A stream with a ring of 4 periods of `period` frames. */
+static int stream(int mapped, int period) {
     struct hw h;
     int fd = open("/dev/snd/pcmC0D0p", O_RDWR);
     if (fd < 0) return -1;
     any(&h);
     memset(h.masks[0], 0, 32);
     h.masks[0][0] = mapped ? 1 : 8;
-    h.iv[5].min = h.iv[5].max = 960;
+    h.iv[5].min = h.iv[5].max = period;
     h.iv[7].min = h.iv[7].max = 4;
     if (ioctl(fd, HW_PARAMS, &h) || ioctl(fd, PREPARE)) return -1;
-    return h.iv[9].min == 3840 && h.iv[9].max == 3840 ? fd : -1;
+    return h.iv[9].min == 4 * period && h.iv[9].max == 4 * period ? fd : -1;
 }
 
 /* A tone without a table of sines: a parabola each half turn. */
@@ -69,7 +71,7 @@ static int16_t tone(int i, int hz) {
 }
 
 static int play(int hz) {
-    int fd = stream(1), n = 0;
+    int fd = stream(1, 960), n = 0;
     CHECK(fd >= 0, "stream");
     int16_t *ring = mmap(0, 3840 * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(ring != MAP_FAILED, "mmap");
@@ -92,6 +94,53 @@ static int play(int hz) {
     s.flags = 2 | 4;
     CHECK(!ioctl(fd, SYNC, &s) && s.state == 1 && s.hw == 48000, "all of it played");
     printf("snd: mapped ok\n");
+    return 0;
+}
+
+static int16_t period[480 * 2];
+
+/* A process that makes the period it is asked for, behind `n` more that pass
+ * it on. */
+static pid_t chain(int n, int *ask, int *get) {
+    int up[2], down[2], i, a, g;
+    if (pipe(up) || pipe(down)) return -1;
+    pid_t pid = fork();
+    if (pid) {
+        close(up[0]);
+        close(down[1]);
+        *ask = up[1];
+        *get = down[0];
+        return pid;
+    }
+    close(up[1]);
+    close(down[0]);
+    if (n && chain(n - 1, &a, &g) < 0) _exit(1);
+    while (read(up[0], &i, 4) == 4) {
+        if (n && (write(a, &i, 4) != 4 || read(g, period, sizeof period) != sizeof period)) break;
+        if (!n) for (int k = 0; k < 480; k++) period[2 * k] = period[2 * k + 1] = tone(i + k, 440);
+        if (write(down[1], period, sizeof period) != sizeof period) break;
+    }
+    _exit(0);
+}
+
+static int busy(void) {
+    pid_t hogs[3];
+    int ask, get, late = 0;
+    for (int i = 0; i < 3; i++) if (!(hogs[i] = fork())) for (;;) __asm__ volatile("");
+    CHECK(chain(3, &ask, &get) > 0, "chain");
+    int fd = stream(0, 480);
+    CHECK(fd >= 0, "stream");
+    for (int i = 0; i < 96000; i += 480) {
+        CHECK(write(ask, &i, 4) == 4 && read(get, period, sizeof period) == sizeof period, "the chain");
+        struct xfer x = { 0, period, 480 };
+        if (ioctl(fd, WRITEI, &x)) {
+            CHECK(errno == EPIPE && !ioctl(fd, PREPARE) && !ioctl(fd, WRITEI, &x), "write");
+            late++;
+        }
+    }
+    CHECK(!ioctl(fd, DRAIN) || errno == EPIPE, "drain");
+    for (int i = 0; i < 3; i++) kill(hogs[i], SIGKILL);
+    printf("snd: busy: late %d times\n", late);
     return 0;
 }
 
@@ -128,7 +177,7 @@ static int hostile(void) {
 
     /* Every call, with places that are not the program's. */
     static char page[8192];
-    int fd = stream(1), c = open("/dev/snd/controlC0", O_RDWR);
+    int fd = stream(1, 960), c = open("/dev/snd/controlC0", O_RDWR);
     CHECK(fd >= 0, "stream");
     uint64_t places[] = { 0, 1, 0xffff800000000000, 0xffffffffffffff00, 0x7fffffffff00, 1 << 20 };
     static const int sizes[] = { 0, 4, 8, 24, 64, 72, 80, 136, 152, 272, 288, 376, 608, 1224 };
@@ -166,7 +215,7 @@ static int hostile(void) {
     close(fd);
 
     /* A program that says it is anywhere, while it plays. */
-    CHECK((fd = stream(1)) >= 0, "stream");
+    CHECK((fd = stream(1, 960)) >= 0, "stream");
     char *ring = mmap(0, 3840 * 4, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     CHECK(ring != MAP_FAILED, "mmap");
     CHECK(mmap(0, 1 << 20, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 1 << 20) == MAP_FAILED, "mmap past the ring");
@@ -188,7 +237,7 @@ static int hostile(void) {
     munmap(ring, 3840 * 4);
 
     /* A stream shared with a child, that ends in the middle of a sound. */
-    CHECK((fd = stream(0)) >= 0, "stream");
+    CHECK((fd = stream(0, 960)) >= 0, "stream");
     pid_t pid = fork();
     if (!pid) {
         struct xfer x = { 0, page, 2048 };
@@ -204,6 +253,7 @@ static int hostile(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "busy")) return busy();
     if (argc > 1) return play(!strcmp(argv[1], "two") && !fork() ? 660 : 440);
     return volume() || hostile();
 }

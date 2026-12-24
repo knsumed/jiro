@@ -161,6 +161,15 @@ pub enum WaitNow {
 pub struct Table {
     tasks: [Task; MAX_TASKS],
     next_id: u32,
+    /// Tasks that waited and can go on, and did not run since.
+    woken: Slots,
+    /// The last program that ran because it was its turn: the turns go on
+    /// from it.
+    last: usize,
+    /// The program that runs goes before its turn, as it was woken; the
+    /// next is one whose turn it is.
+    early: bool,
+    owed: bool,
 }
 
 impl Default for Table {
@@ -177,7 +186,7 @@ impl Table {
         tasks[JSH].name[1] = b's';
         tasks[JSH].name[2] = b'h';
         tasks[JSH].name_len = 3;
-        Table { tasks, next_id: 1 }
+        Table { tasks, next_id: 1, woken: Slots::EMPTY, last: JSH, early: false, owed: false }
     }
 
     pub fn get(&self, slot: usize) -> &Task {
@@ -252,14 +261,33 @@ impl Table {
 
     /// The task to run after `cur`: jsh first (it draws the desktop and
     /// reads the mouse and keys, and sleeps when it has nothing to do),
-    /// never twice in a row while others wait. The programs keep their
-    /// turns: `last` is the one that ran before jsh.
-    pub fn next_task(&self, cur: usize, last: usize) -> Option<usize> {
-        if cur != JSH {
-            return if self.tasks[JSH].state == State::Ready { Some(JSH) } else { self.next_ready(cur) };
+    /// never twice in a row while others wait. Then the programs that were
+    /// woken: a sound, or an answer another one waits for, does not stand
+    /// in line behind those that never rest. The others in turn.
+    pub fn next_task(&mut self, cur: usize) -> Option<usize> {
+        if cur != JSH && self.tasks[JSH].state == State::Ready {
+            return Some(JSH);
         }
-        // Past the last slot comes jsh's own: the first programs then.
-        self.next_ready(last).filter(|&s| s != JSH).or_else(|| self.next_ready(JSH))
+        let woken = (1..MAX_TASKS).map(|k| (cur + k) % MAX_TASKS).find(|&s| s != JSH && self.woken.has(s) && self.tasks[s].state == State::Ready);
+        self.early = !self.owed && woken.is_some();
+        let next = if self.early {
+            woken
+        } else {
+            // Past the last slot comes jsh's own: the first programs then.
+            self.next_ready(self.last).filter(|&s| s != JSH).or_else(|| self.next_ready(JSH))
+        }?;
+        self.woken.remove(next);
+        if !self.early && next != JSH {
+            self.owed = false;
+            self.last = next;
+        }
+        Some(next)
+    }
+
+    /// The running program used its slice up. One that went before its turn
+    /// owes the others one, or two that wake each other would keep them out.
+    pub fn slice_over(&mut self) {
+        self.owed |= self.early;
     }
 
     pub fn block(&mut self, slot: usize, wake: Wake) {
@@ -268,10 +296,10 @@ impl Table {
     }
 
     fn wake_if(&mut self, f: impl Fn(&Wake) -> bool) {
-        for t in self.tasks.iter_mut() {
-            if let State::Blocked(w) = t.state {
+        for slot in 0..MAX_TASKS {
+            if let State::Blocked(w) = self.tasks[slot].state {
                 if f(&w) {
-                    t.state = State::Ready;
+                    self.wake(slot);
                 }
             }
         }
@@ -281,6 +309,7 @@ impl Table {
     pub fn wake(&mut self, slot: usize) {
         if let State::Blocked(_) = self.tasks[slot].state {
             self.tasks[slot].state = State::Ready;
+            self.woken.add(slot);
         }
     }
 
@@ -305,17 +334,13 @@ impl Table {
         let thread = self.tasks[slot].thread;
         self.tasks[slot].state = State::Ended(outcome);
         if !thread {
-            for t in self.tasks.iter_mut() {
-                if matches!(t.state, State::Blocked(w) if w.child == Some(parent)) {
-                    t.state = State::Ready;
-                }
-            }
+            self.wake_if(|w| w.child == Some(parent));
         }
         let mut collected = false;
-        for t in self.tasks.iter_mut() {
-            if matches!(t.state, State::Blocked(w) if w.task == Some(id)) {
-                t.state = State::Ready;
-                t.result = Some(outcome);
+        for s in 0..MAX_TASKS {
+            if matches!(self.tasks[s].state, State::Blocked(w) if w.task == Some(id)) {
+                self.wake(s);
+                self.tasks[s].result = Some(outcome);
                 collected = true;
             }
         }
@@ -493,6 +518,51 @@ mod tests {
     }
 
     #[test]
+    fn who_was_woken_goes_first() {
+        let mut t = Table::new();
+        for n in ["a", "b", "c", "d", "e"] {
+            ready(&mut t, JSH, n, true);
+        }
+        t.block(JSH, Wake { key: true, ..Wake::default() });
+        // 1, 2 and 3 never rest; 4 and 5 wake each other, and only wait.
+        t.block(4, Wake::default());
+        t.block(5, Wake::default());
+        assert_eq!(t.next_task(3), Some(1));
+        t.wake(4);
+        t.slice_over();
+        assert_eq!(t.next_task(1), Some(4));
+        t.wake(5);
+        t.block(4, Wake::default());
+        assert_eq!(t.next_task(4), Some(5));
+        t.block(5, Wake::default());
+        assert_eq!(t.next_task(5), Some(2), "the turns go on where they were");
+        // Now 4 and 5 are at it all the time: they have their part of the
+        // slices, and the others share the rest.
+        t.wake(4);
+        let (mut cur, mut turns) = (2, [0u32; 6]);
+        for k in 0..600 {
+            t.slice_over();
+            cur = t.next_task(cur).unwrap();
+            turns[cur] += 1;
+            for _ in 0..k % 3 {
+                if cur > 3 {
+                    t.wake(9 - cur);
+                    t.block(cur, Wake::default());
+                    cur = t.next_task(cur).unwrap();
+                }
+            }
+        }
+        assert!(turns[1] >= 100 && turns[1].abs_diff(turns[2]) <= 1 && turns[2].abs_diff(turns[3]) <= 1, "{turns:?}");
+        assert!((150..=300).contains(&(turns[4] + turns[5])), "{turns:?}");
+        // One that ended after it was woken does not run.
+        t.wake(4);
+        t.wake(5);
+        t.end(4, Outcome::Stopped);
+        t.end(5, Outcome::Stopped);
+        assert!((0..6).all(|_| t.next_task(1).unwrap() < 4));
+    }
+
+    #[test]
     fn jsh_goes_first_and_programs_share_the_rest() {
         let mut t = Table::new();
         for n in ["a", "b", "c"] {
@@ -500,20 +570,18 @@ mod tests {
         }
         // jsh is woken all the time: every other turn is its own, and the
         // programs still get as many turns as one another.
-        let (mut cur, mut last, mut turns) = (JSH, JSH, [0; 4]);
+        let (mut cur, mut turns) = (JSH, [0; 4]);
         for _ in 0..600 {
-            if cur != JSH {
-                last = cur;
-            }
-            cur = t.next_task(cur, last).unwrap();
+            cur = t.next_task(cur).unwrap();
             turns[cur] += 1;
         }
         assert_eq!(turns, [300, 100, 100, 100]);
         // Asleep, it takes none; woken, it is next whoever runs.
         t.block(JSH, Wake { key: true, ..Wake::default() });
-        assert_eq!(t.next_task(1, 1), Some(2));
+        assert_eq!(t.next_task(3), Some(1));
+        assert_eq!(t.next_task(1), Some(2));
         t.wake_key();
-        assert_eq!(t.next_task(1, 1), Some(JSH));
+        assert_eq!(t.next_task(2), Some(JSH));
     }
 
     #[test]
