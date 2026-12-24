@@ -462,6 +462,29 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// `image`, over glass already drawn: each pixel's top byte says how
+    /// much of the glass shows, and its colours are what is added to that.
+    pub fn image_over(&mut self, x: i32, y: i32, w: i32, h: i32, px: &[Color]) {
+        if w <= 0 || h <= 0 || px.len() < (w as i64 * h as i64) as usize {
+            return;
+        }
+        let r = Rect::new(x, y, w, h).intersect(self.clip);
+        for py in r.y..r.bottom() {
+            let from = ((py - y) * w + (r.x - x)) as usize;
+            let at = (py * self.stride + r.x) as usize;
+            for (out, &p) in self.px[at..at + r.w as usize].iter_mut().zip(&px[from..from + r.w as usize]) {
+                let through = p >> 24;
+                *out = match through {
+                    0 => p,
+                    _ => {
+                        let ch = |k: u32| ((p >> k & 0xFF) + ((*out >> k & 0xFF) * through + 127) / 255).min(255) << k;
+                        ch(16) | ch(8) | ch(0)
+                    }
+                };
+            }
+        }
+    }
+
     /// Copies `r` of `src` (same size as this canvas) to the same place.
     pub fn copy_from(&mut self, src: &Canvas, r: Rect) {
         let r = r.intersect(self.clip).intersect(src.bounds());
@@ -485,12 +508,14 @@ impl<'a> Canvas<'a> {
     }
 }
 
-/// Copies `data` (rows of `w` pixels, 4 bytes each: blue, green, red,
-/// unused) to `px`, and returns the smallest rectangle that changed.
-pub fn update(px: &mut [Color], w: usize, data: &[u8]) -> Rect {
+/// Copies `data` (rows of `w` pixels, 4 bytes each: blue, green, red, and
+/// how much of the glass behind shows, if `clear`) to `px`, and returns the
+/// smallest rectangle that changed.
+pub fn update(px: &mut [Color], w: usize, data: &[u8], clear: bool) -> Rect {
+    let mask = if clear { u32::MAX } else { 0x00FF_FFFF };
     let mut changed = Rect::EMPTY;
     for (y, (row, new)) in px.chunks_exact_mut(w).zip(data.chunks_exact(4 * w)).enumerate() {
-        let at = |x: usize| u32::from_le_bytes([new[4 * x], new[4 * x + 1], new[4 * x + 2], 0]);
+        let at = |x: usize| u32::from_le_bytes([new[4 * x], new[4 * x + 1], new[4 * x + 2], new[4 * x + 3]]) & mask;
         let Some(first) = (0..w).find(|&x| row[x] != at(x)) else { continue };
         let end = (first..w).rfind(|&x| row[x] != at(x)).map_or(w, |x| x + 1);
         for (x, p) in row[first..end].iter_mut().enumerate() {

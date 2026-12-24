@@ -156,20 +156,25 @@ fn frost<'a>(c: &Canvas, area: Rect, p: &Pane, s: &'a mut Scratch) -> Option<Fro
     let n = (w as i64 * h as i64) as usize;
     let small = s.small.get_mut(..n)?;
     let tmp = s.tmp.get_mut(..n)?;
+    // The last cells are not whole: nothing past `area` is read.
+    let seen = area.intersect(c.bounds());
+    if seen.is_empty() {
+        return None;
+    }
     for cy in 0..h {
         let row = &mut small[(cy * w) as usize..((cy + 1) * w) as usize];
         for (cx, out) in row.iter_mut().enumerate() {
             let (mut rb, mut g) = (0u32, 0u32);
             for y in 0..CELL {
-                let line = c.row((area.y + cy * CELL + y).clamp(0, c.h - 1));
+                let line = c.row((area.y + cy * CELL + y).clamp(seen.y, seen.bottom() - 1));
                 let x = area.x + cx as i32 * CELL;
                 let mut add = |p: Color| {
                     rb += p & 0xFF00FF;
                     g += p >> 8 & 0xFF;
                 };
                 match line.get(x.max(0) as usize..(x + CELL).max(0) as usize) {
-                    Some(px) if x >= 0 => px.iter().for_each(|&p| add(p)),
-                    _ => (0..CELL).for_each(|k| add(line[(x + k).clamp(0, c.w - 1) as usize])),
+                    Some(px) if x >= seen.x && x + CELL <= seen.right() => px.iter().for_each(|&p| add(p)),
+                    _ => (0..CELL).for_each(|k| add(line[(x + k).clamp(seen.x, seen.right() - 1) as usize])),
                 }
             }
             let n = (CELL * CELL) as u32;

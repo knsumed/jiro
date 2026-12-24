@@ -47,10 +47,11 @@ impl Under {
 
     /// Puts back what was under the corners, outside the arcs, with each
     /// corner's arc drawn in `border`. A pixel put back inside `shadow`
-    /// gets the shadow's darkness.
-    pub fn restore(&self, c: &mut Canvas, border: [Color; 4], shadow: Option<(Rect, u8)>) {
+    /// gets the shadow's darkness. With no `border` the arc too is as it was.
+    pub fn restore(&self, c: &mut Canvas, border: impl Into<Option<[Color; 4]>>, shadow: Option<(Rect, u8)>) {
         let r16 = self.radius * 16;
         let screen = c.bounds();
+        let border = border.into();
         for k in (0..4).filter(|&k| self.which[k]) {
             let (x, y, cx, cy) = square(self.r, self.radius, k);
             for j in 0..self.radius {
@@ -74,7 +75,7 @@ impl Under {
                         }
                     }
                     let mut p = c.get(px, py);
-                    p = blend(p, border[k], (edge * 255 / 16) as u8);
+                    p = blend(p, border.map_or(under, |b| b[k]), (edge * 255 / 16) as u8);
                     p = blend(p, under, (out * 255 / 16) as u8);
                     c.fill(Rect::new(px, py, 1, 1), p);
                 }

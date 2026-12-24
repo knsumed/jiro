@@ -1,6 +1,6 @@
 //! The desktop in liquid glass: the bar
-//! along the top, the dock, windows with glass title bars (jyu's is glass
-//! all over), and the sheets the menus are on.
+//! along the top, the dock, windows with glass title bars (clear ones are
+//! glass all over), and the sheets the menus are on.
 
 use core::cell::RefCell;
 
@@ -36,33 +36,44 @@ pub struct Kit {
 
 struct Room {
     scratch: Scratch,
-    /// jyu's window without its text, and the frame it was drawn for.
-    kept: &'static mut [Color],
-    frame: Option<Rect>,
+    kept: [Kept; KEPT],
 }
 
+/// A clear window without its content, as drawn for this id and frame.
+struct Kept {
+    px: &'static mut [Color],
+    of: Option<(u32, Rect)>,
+}
+
+/// How many clear windows are kept: more than that are drawn from what is
+/// under them each time.
+pub const KEPT: usize = 4;
+
 impl Kit {
-    /// `scratch`: `glass::scratch_len` of the screen; `kept`: the screen's
-    /// pixels.
+    /// `scratch`: `glass::scratch_len` of the screen; `kept`: `KEPT` times
+    /// the screen's pixels.
     pub fn new(icons: [Icon; ICON_NAMES.len()], scratch: &'static mut [Color], kept: &'static mut [Color]) -> Kit {
-        Kit { icons, room: RefCell::new(Room { scratch: Scratch::new(scratch), kept, frame: None }) }
+        let one = kept.len() / KEPT;
+        let mut parts = kept.chunks_mut(one.max(1));
+        let kept = core::array::from_fn(|_| Kept { px: parts.next().unwrap_or(&mut []), of: None });
+        Kit { icons, room: RefCell::new(Room { scratch: Scratch::new(scratch), kept }) }
     }
 
     fn pane(&self, c: &mut Canvas, area: Rect, p: &Pane) {
         glass::pane(c, area, p, &mut self.room.borrow_mut().scratch);
     }
 
-    /// `damage` is to be drawn: jyu's glass is not to be kept if it is there.
-    pub fn touched(&self, damage: Rect) {
-        let mut room = self.room.borrow_mut();
-        if room.frame.is_some_and(|f| !f.intersect(damage).is_empty()) {
-            room.frame = None;
+    /// Forgets the panes that are no longer right.
+    pub fn follow(&self, d: &mut Desktop) {
+        for k in &mut self.room.borrow_mut().kept {
+            k.of = k.of.filter(|&(id, frame)| d.holds(id, frame));
         }
+        d.fresh();
     }
 
-    /// Is jyu's glass, drawn before, still right for a window at `frame`?
-    pub fn keeps(&self, frame: Rect) -> bool {
-        self.room.borrow().frame == Some(frame)
+    /// Is `w`'s glass, drawn before, still right?
+    pub fn keeps(&self, w: &Window) -> bool {
+        self.room.borrow().kept.iter().any(|k| k.of == Some((w.id, w.frame)))
     }
 }
 
@@ -92,15 +103,21 @@ pub fn window(c: &mut Canvas, k: &Kit, w: &Window, focused: bool) -> Option<Unde
     let f = w.frame;
     let mut low = None;
     let dark = if focused { 130 } else { 80 };
-    if w.kind == Kind::Jyu {
-        let kept = k.keeps(f);
-        glass::shadow(c, f, JYU_R, dark);
-        if kept {
-            c.image(f.x, f.y, f.w, f.h, k.room.borrow().kept);
-        } else {
+    if w.clear {
+        let jyu = w.kind == Kind::Jyu;
+        let radius = if jyu { JYU_R } else { APP_R };
+        glass::shadow(c, f, radius, dark);
+        if let Some(kept) = k.room.borrow().kept.iter().find(|k| k.of == Some((w.id, f))) {
+            c.image(f.x, f.y, f.w, f.h, kept.px);
+        }
+        if !k.keeps(w) {
             let light = if focused { 230 } else { 130 };
-            k.pane(c, f, &Pane { r: f, radius: JYU_R, bezel: 20, depth: 26, soft: 2, tint: 0x050d26, opacity: 132, light });
-            keep(c, k, f);
+            let p = Pane { r: f, radius, bezel: 20, depth: 26, soft: 2, tint: 0x050d26, opacity: 132, light };
+            k.pane(c, f, &if jyu { p } else { Pane { soft: 4, tint: 0x0b1530, opacity: 128, ..p } });
+            keep(c, k, w);
+        }
+        if !jyu {
+            low = Some(Under::save(c, f, APP_R, [false, false, true, true]));
         }
     } else {
         glass::shadow(c, f, APP_R, dark);
@@ -140,23 +157,26 @@ fn edge(focused: bool) -> Color {
 }
 
 /// The lower corners of a window, once its content is drawn.
-pub fn round(c: &mut Canvas, u: Under, focused: bool) {
-    u.restore(c, [edge(focused); 4], None);
+pub fn round(c: &mut Canvas, u: Under, w: &Window, focused: bool) {
+    u.restore(c, (!w.clear).then_some([edge(focused); 4]), None);
 }
 
-/// jyu's window as it is now is right until something near it changes, if
-/// all of it was drawn.
-fn keep(c: &Canvas, k: &Kit, f: Rect) {
+/// `w` as it is now is right until something under it changes, if all of it
+/// was drawn. Never in the place of another that is kept: that one may be
+/// about to be used.
+fn keep(c: &Canvas, k: &Kit, w: &Window) {
+    let f = w.frame;
     let seen = f.intersect(c.bounds());
     let mut room = k.room.borrow_mut();
-    if seen.intersect(c.clip()) != seen || room.kept.len() < (f.w as i64 * f.h as i64) as usize {
+    let Some(kept) = room.kept.iter_mut().find(|k| k.of.is_none()) else { return };
+    if seen.intersect(c.clip()) != seen || kept.px.len() < (f.w as i64 * f.h as i64) as usize {
         return;
     }
     for y in seen.y..seen.bottom() {
         let at = ((y - f.y) * f.w + seen.x - f.x) as usize;
-        room.kept[at..at + seen.w as usize].copy_from_slice(&c.row(y)[seen.x as usize..seen.right() as usize]);
+        kept.px[at..at + seen.w as usize].copy_from_slice(&c.row(y)[seen.x as usize..seen.right() as usize]);
     }
-    room.frame = Some(f);
+    kept.of = Some((w.id, f));
 }
 
 /// The bar along the top, then the dock.

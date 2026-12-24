@@ -181,10 +181,10 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
     // corners): when it holds the clip, the drawing starts there.
     let hides = |w: &Window| {
         if let Some(k) = glass {
-            // jyu's shows what is under it, unless that is kept.
+            // A clear one shows what is under it, unless that is kept.
             let lower = Rect::new(clip.x, w.frame.bottom() - liquid::APP_R, clip.w, liquid::APP_R);
-            return if w.kind == Kind::Jyu {
-                k.keeps(w.frame) && w.frame.intersect(clip) == clip
+            return if w.clear {
+                k.keeps(w) && w.frame.intersect(clip) == clip
             } else {
                 w.content().intersect(clip) == clip && lower.intersect(clip).is_empty()
             };
@@ -220,7 +220,7 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
             u.restore(c, [border(focused); 4], None);
         }
         if let Some(u) = low {
-            liquid::round(c, u, focused);
+            liquid::round(c, u, w, focused);
         }
     }
     if d.menu_open {

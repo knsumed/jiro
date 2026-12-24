@@ -292,17 +292,32 @@ fn a_red_first_screen_gets_its_bytes_swapped() {
 fn update_finds_what_changed() {
     let mut px = vec![0u32; 5 * 4];
     let mut data = vec![0u8; 5 * 4 * 4];
-    assert_eq!(update(&mut px, 5, &data), Rect::EMPTY);
+    assert_eq!(update(&mut px, 5, &data, false), Rect::EMPTY);
     // The unused byte is not a change.
     data[3] = 255;
-    assert_eq!(update(&mut px, 5, &data), Rect::EMPTY);
+    assert_eq!(update(&mut px, 5, &data, false), Rect::EMPTY);
     data[4 * (5 + 3)] = 1;
     data[4 * (2 * 5 + 1) + 2] = 2;
-    assert_eq!(update(&mut px, 5, &data), Rect::new(1, 1, 3, 2));
+    assert_eq!(update(&mut px, 5, &data, false), Rect::new(1, 1, 3, 2));
     assert_eq!((px[5 + 3], px[2 * 5 + 1]), (1, 0x020000));
     assert_eq!(px.iter().filter(|&&p| p != 0).count(), 2);
-    assert_eq!(update(&mut px, 5, &data), Rect::EMPTY);
+    assert_eq!(update(&mut px, 5, &data, false), Rect::EMPTY);
     data.fill(255);
-    assert_eq!(update(&mut px, 5, &data), Rect::new(0, 0, 5, 4));
+    assert_eq!(update(&mut px, 5, &data, false), Rect::new(0, 0, 5, 4));
     assert!(px.iter().all(|&p| p == 0xFFFFFF));
+}
+
+#[test]
+fn an_image_over_glass() {
+    let mut px = [0x808080; 4];
+    let mut c = Canvas::new(&mut px, 4, 1);
+    // Solid; all glass; half; more light than there can be.
+    c.image_over(0, 0, 4, 1, &[0x112233, 0xFF00_0000, 0x8010_2030, 0xFFFF_FFFF]);
+    assert_eq!(px, [0x112233, 0x808080, 0x506070, 0xffffff]);
+    let data = [1, 2, 3, 4];
+    let mut one = [0];
+    update(&mut one, 1, &data, false);
+    assert_eq!(one, [0x030201]);
+    update(&mut one, 1, &data, true);
+    assert_eq!(one, [0x04030201]);
 }

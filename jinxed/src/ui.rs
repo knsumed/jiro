@@ -421,14 +421,13 @@ pub fn poll() {
     let damage = ui.desktop.take_damage();
     let cells = ui.desktop.take_cells();
     if let Some(k) = &ui.assets.kit {
-        k.touched(damage);
+        k.follow(&mut ui.desktop);
     }
     ui.pending = ui.pending.union(damage).union(cells);
     let mut copy = Rect::EMPTY;
     if !ui.pending.is_empty() && now >= ui.last_frame + FRAME_MS {
         if let Some(k) = ui.assets.glass().filter(|_| ui.gate.is_none() && !ui.text) {
-            let jyu = ui.jyu.and_then(|id| ui.desktop.get(id)).is_some_and(|w| k.keeps(w.frame));
-            ui.pending = ui.desktop.grow(ui.pending, jyu);
+            ui.pending = ui.desktop.grow(ui.pending, |w| k.keeps(w));
         }
         render(ui, ui.pending);
         copy = ui.pending;
@@ -589,7 +588,11 @@ fn render(ui: &mut Ui, r: Rect) {
             prefs::draw(me, c, w.content());
         } else if let Some(app) = apps.iter().flatten().find(|a| a.win == Some(w.id)) {
             let r = w.content();
-            c.image(r.x, r.y, app.w, app.h, app.pixels());
+            if w.clear {
+                c.image_over(r.x, r.y, app.w, app.h, app.pixels());
+            } else {
+                c.image(r.x, r.y, app.w, app.h, app.pixels());
+            }
         }
     });
 }
@@ -1050,16 +1053,19 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
 }
 
 /// Syscall `draw(pixels)`: the window's new content, w * h pixels of 4
-/// bytes (blue, green, red, unused), row after row.
+/// bytes (blue, green, red, and how much of the glass shows if the window
+/// is clear), row after row.
 pub fn draw_window(task: u32, data: &[u8]) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(app) = app_of_task(ui, task) else { return false };
     let Some(win) = app.win else { return false };
+    let clear = ui.desktop.get(win).is_some_and(|w| w.clear);
+    let Some(app) = app_of_task(ui, task) else { return false };
     let px = app.pixels();
     if data.len() < px.len() * 4 {
         return false;
     }
-    let r = jinxed::gfx::update(px, app.w as usize, data);
+    let r = jinxed::gfx::update(px, app.w as usize, data, clear);
     if !r.is_empty() {
         ui.desktop.content_changed(win, r);
         sched::wake_jsh();
@@ -1068,12 +1074,17 @@ pub fn draw_window(task: u32, data: &[u8]) -> bool {
 }
 
 /// Syscall `resize(w, h)`: the size `task` was asked to draw its window
-/// at; or 0, 0: it wants to be asked (the maximize button shows).
+/// at; or 0, 0: it wants to be asked (the maximize button shows); or 0, 1:
+/// its window is clear, glass where its pixels say so.
 pub fn resize_window(task: u32, w: u64, h: u64) -> bool {
     let Some(ui) = ui() else { return false };
     let Some(win) = app_of_task(ui, task).and_then(|a| a.win) else { return false };
     if (w, h) == (0, 0) {
         ui.desktop.set_sizable(win);
+        return true;
+    }
+    if (w, h) == (0, 1) {
+        ui.desktop.set_clear(win);
         return true;
     }
     let Some((w, h)) = ui.desktop.asked(win).filter(|&(aw, ah)| (aw as u64, ah as u64) == (w, h)) else { return false };

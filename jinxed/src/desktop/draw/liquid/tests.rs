@@ -18,7 +18,7 @@ fn assets() -> Assets {
     let px = leak(n);
     crate::image::cover(&full, i.w, i.h, px, w() as u32, h() as u32);
     let mut a = Assets::load();
-    a.kit = Some(Kit::new(icons, leak(glass::scratch_len(w(), h())), leak(n)));
+    a.kit = Some(Kit::new(icons, leak(glass::scratch_len(w(), h())), leak(KEPT * n)));
     a.backdrop = Some(Backdrop { login: false, accent: 0, smooth: true, px });
     a
 }
@@ -27,8 +27,9 @@ fn assets() -> Assets {
 /// `n` changes, others stripes.
 fn content(a: &Assets, n: u32, win: &Window, c: &mut Canvas) {
     let r = win.content();
-    if win.kind == Kind::Jyu {
+    if win.clear {
         c.text(r.x + 10, r.y + 10, if n % 2 == 0 { "jsh> ls" } else { "jsh> cat" }, WHITE, &a.font);
+        c.fill_alpha(Rect::new(r.x, r.y + 60, 90, r.h - 60), WHITE, 30);
     } else {
         for k in 0..r.h / 20 + 1 {
             c.fill(Rect::new(r.x, r.y + k * 20, r.w, 20).intersect(r), if k % 2 == 0 { 0xf4efe6 } else { 0xe2d6c4 });
@@ -49,24 +50,25 @@ impl Screen {
     fn follow(&mut self, d: &mut Desktop) {
         let (damage, cells) = (d.take_damage(), d.take_cells());
         let k = self.a.kit.as_ref().unwrap();
-        k.touched(damage);
-        let kept = d.windows().find(|w| w.kind == Kind::Jyu).is_some_and(|w| k.keeps(w.frame));
-        let clip = d.grow(damage.union(cells), kept);
+        k.follow(d);
+        let clip = d.grow(damage.union(cells), |w| k.keeps(w));
         let mut c = Canvas::new(&mut self.px, w() as usize, h() as usize);
         c.set_clip(clip);
         draw(&mut c, d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
     }
 
     /// The same drawn at once, from nothing.
-    fn whole(&self, d: &Desktop) -> Vec<Color> {
+    fn whole(&self, d: &mut Desktop) -> Vec<Color> {
         let mut px = vec![0x123456; (w() * h()) as usize];
         let all = Rect::new(0, 0, w(), h());
-        self.a.kit.as_ref().unwrap().touched(all);
+        d.damage(all);
+        d.take_damage();
+        self.a.kit.as_ref().unwrap().follow(d);
         draw(&mut Canvas::new(&mut px, w() as usize, h() as usize), d, &self.a, &STATUS, &mut |w, c| content(&self.a, self.n, w, c));
         px
     }
 
-    fn same(&self, d: &Desktop, when: &str) {
+    fn same(&self, d: &mut Desktop, when: &str) {
         let whole = self.whole(d);
         if let Some(i) = (0..whole.len()).find(|&i| whole[i] != self.px[i]) {
             let (x, y) = (i as i32 % w(), i as i32 / w());
@@ -89,9 +91,16 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
     let (mut d, mut s) = start();
     d.damage(Rect::new(0, 0, w(), h()));
     s.follow(&mut d);
-    s.same(&d, "the start");
+    s.same(&mut d, "the start");
     let jyu = d.focused().unwrap();
     let app = d.add(Owner::Task(1), Kind::App, "a program", 320, 240).unwrap();
+    // Clear ones, one more than are kept.
+    let mut all = vec![jyu, app];
+    for k in 0..KEPT as i32 {
+        let id = d.add(Owner::Task(2), Kind::App, "clear", 300 + 60 * k, 200).unwrap();
+        d.set_clear(id);
+        all.push(id);
+    }
     let mut seed = 0x2545_F491u32;
     let mut next = |n: i32| {
         seed ^= seed << 13;
@@ -104,14 +113,14 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
         match what {
             0 => {
                 s.n += 1;
-                d.content_changed(jyu, Rect::new(10, 10, 80, 16));
+                all.iter().filter(|&&id| id != app).for_each(|&id| d.content_changed(id, Rect::new(10, 10, 80, 16)));
             }
             1 => d.content_changed(app, Rect::new(next(200), next(200), 50, 30)),
             2 => {
                 let r = d.clock_rect();
                 d.damage(r);
             }
-            3 => d.raise(if next(2) == 0 { jyu } else { app }),
+            3 => d.raise(all[next(all.len() as i32) as usize]),
             4 => {
                 let l = d.layout();
                 let r = l.launcher(next(6) as usize);
@@ -126,7 +135,7 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
             }
             _ => {
                 // A window by its title, anywhere, then off to somewhere.
-                let id = if next(2) == 0 { jyu } else { app };
+                let id = all[next(all.len() as i32) as usize];
                 let t = d.get(id).unwrap().title_text();
                 d.pointer(t.x + t.w / 2, t.y + 9, false, false, step);
                 d.pointer(t.x + t.w / 2, t.y + 9, true, false, step);
@@ -137,7 +146,7 @@ fn what_changed_is_drawn_as_the_whole_would_be() {
         }
         s.follow(&mut d);
         if step % 4 == 0 {
-            s.same(&d, &format!("step {step}, {what}"));
+            s.same(&mut d, &format!("step {step}, {what}"));
             // `whole` keeps jyu's glass of its own drawing, the same one.
         }
     }
@@ -151,10 +160,12 @@ fn typing_in_jyu_draws_only_the_text() {
     d.content_changed(jyu, Rect::new(10, 10, 80, 16));
     let cells = d.take_cells();
     assert_eq!((cells.w, cells.h), (80, 16));
-    let frame = d.get(jyu).unwrap().frame;
-    assert!(s.a.kit.as_ref().unwrap().keeps(frame));
-    assert_eq!(d.grow(cells, true), cells);
-    assert_eq!(d.grow(cells, false), frame);
+    let w = *d.get(jyu).unwrap();
+    let k = s.a.kit.as_ref().unwrap();
+    k.follow(&mut d);
+    assert!(k.keeps(&w));
+    assert_eq!(d.grow(cells, |w| k.keeps(w)), cells);
+    assert_eq!(d.grow(cells, |_| false), w.frame);
     set_glass(false);
 }
 
@@ -216,12 +227,13 @@ fn the_dock_fits_and_answers() {
 fn a_picture() {
     let Ok(to) = std::env::var("ARCANE_SHOT") else { return };
     let (mut d, s) = start();
-    d.add(Owner::Task(1), Kind::App, "a program", 320, 240).unwrap();
+    let id = d.add(Owner::Task(1), Kind::App, "a program", 320, 240).unwrap();
+    d.set_clear(id);
     let r = d.layout().arcane;
     d.pointer(r.x + 9, r.y + 9, true, false, 1);
     d.pointer(r.x + 60, r.y + 170, false, false, 2);
     let t = std::time::Instant::now();
-    let px = s.whole(&d);
+    let px = s.whole(&mut d);
     println!("all of it: {:?}", t.elapsed());
     let mut out = format!("P6 {} {} 255\n", w(), h()).into_bytes();
     out.extend(px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));

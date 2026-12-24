@@ -95,6 +95,13 @@ pub fn sizable() {
     unsafe { call(RESIZE, 0, 0, 0) };
 }
 
+/// On a desktop of glass, the window is glass all over from now on: the top
+/// byte of a pixel says how much of the glass shows, and its colours are
+/// added to that. `0xFF00_0000` is glass alone, 0 in the top byte none.
+pub fn clear() {
+    unsafe { call(RESIZE, 0, 1, 0) };
+}
+
 /// Takes the size of the last `Event::Size`: `Pixels` of that size are for
 /// `draw` now. False if jinxed has no memory for it.
 pub fn resize(w: u32, h: u32) -> bool {

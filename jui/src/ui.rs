@@ -32,6 +32,19 @@ pub(crate) fn glass_in(file: &[u8]) -> bool {
     last != Some(true)
 }
 
+/// The window's glass, with nothing on it (`jrt::window::clear`).
+pub const CLEAR: u32 = 0xFF00_0000;
+
+/// A list on the left, a bar: a little lighter than the glass it is on.
+pub fn side(c: &mut Canvas, r: Rect) {
+    c.fill_alpha(r, 0xffffff, mac::SIDE_A);
+}
+
+/// A line between parts of the window.
+pub fn rule(c: &mut Canvas, r: Rect) {
+    c.fill_alpha(r, 0, 90);
+}
+
 fn blend(c: &mut Canvas, x: i32, y: i32, col: u32, a: u8) {
     if a > 0 {
         c.fill_alpha(Rect::new(x, y, 1, 1), col, a);
@@ -174,7 +187,7 @@ impl Picture {
                 let out = &mut c.px[(py * c.w + px) as usize];
                 let bare = 255 - (p >> 24);
                 let ch = |k: u32| ((p >> k & 0xFF) + ((*out >> k & 0xFF) * bare + 127) / 255).min(255) << k;
-                *out = ch(16) | ch(8) | ch(0);
+                *out = ((*out >> 24) * bare + 127) / 255 << 24 | ch(16) | ch(8) | ch(0);
             }
         }
     }
@@ -205,5 +218,9 @@ mod tests {
         p.draw(&mut Canvas::new(&mut px, 10, 10), -15, 5);
         assert_eq!((px[0], px[99]), (0xffffff, 0xffffff));
         assert_eq!(px[50], 0x9d9389);
+        // On glass, half of it still shows.
+        px[50] = CLEAR;
+        p.draw(&mut Canvas::new(&mut px, 10, 10), -15, 5);
+        assert_eq!(px[50], 0x7f1e140a);
     }
 }

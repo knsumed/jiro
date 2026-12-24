@@ -8,7 +8,7 @@ use core::fmt::Write;
 use jinxed::account;
 use jinxed::appearance::{self, Front, Look, Wall, PICTURES};
 use jinxed::desktop::dither;
-use jinxed::desktop::draw::liquid::{Kit, ICONS, ICON_NAMES, PICTURE};
+use jinxed::desktop::draw::liquid::{Kit, ICONS, ICON_NAMES, KEPT, PICTURE};
 use jinxed::desktop::draw::Backdrop;
 use jinxed::desktop::{Kind, Owner};
 use jinxed::fs::Path;
@@ -127,7 +127,7 @@ fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
     }
     let no_room = "not enough memory for the glass look";
     let (w, h) = (jinxed::desktop::w(), jinxed::desktop::h());
-    let (scratch, kept, one) = (glass::scratch_len(w, h), (w * h) as usize, ICON * ICON);
+    let (scratch, kept, one) = (glass::scratch_len(w, h), KEPT * (w * h) as usize, ICON * ICON);
     let all = scratch + kept + ICON_NAMES.len() * one;
     let frames = Frames::take(all as u64 * 4).ok_or(no_room)?;
     let file = Frames::take(ICON_FILE as u64 + 1).ok_or(no_room)?;

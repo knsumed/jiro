@@ -2,9 +2,9 @@
 //! corners, and the colours. No pixels are touched here, so jinxed's canvas
 //! and the apps' (jui, which takes this very file) both draw with it.
 
-/// Behind a page, and behind the list on the left.
-pub const BASE: u32 = 0x1c1d24;
-pub const SIDE: u32 = 0x282a35;
+/// The list on the left is a little lighter than the glass it is on: white
+/// at so much of 255.
+pub const SIDE_A: u8 = 20;
 /// A group of settings on a page, its edge, and the lines in it.
 pub const CARD: u32 = 0x272831;
 pub const CARD_EDGE: u32 = 0x363845;
@@ -16,7 +16,7 @@ pub const RAISED: u32 = 0x666979;
 pub const TEXT: u32 = 0xf3f4f8;
 pub const DIM: u32 = 0xb0b3c2;
 /// Hints and heads; `OFF` cannot be used now.
-pub const GREY: u32 = 0x9396a6;
+pub const GREY: u32 = 0xaab0c4;
 pub const OFF: u32 = 0x686b7a;
 
 /// `accent`, dark enough for white text on it.

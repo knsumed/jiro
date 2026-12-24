@@ -15,7 +15,7 @@ fn inset(r: Rect, x: i32, y: i32) -> Rect {
 }
 
 pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
-    c.fill(c.bounds(), mac::BASE);
+    c.fill(c.bounds(), ui::CLEAR);
     toolbar(f, c);
     places(f, c);
     list(f, c);
@@ -29,8 +29,8 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
         }
     }
     let s = f.status();
-    c.fill(s, mac::SIDE);
-    c.line_h(0, s.y, s.w, mac::FIELD);
+    ui::side(c, s);
+    ui::rule(c, Rect::new(0, s.y, s.w, 1));
     let (text, wrong) = &f.message;
     let count = match f.entries.len() {
         1 => String::from("1 item"),
@@ -53,9 +53,9 @@ fn arrow(c: &mut Canvas, r: Rect, up: bool, on: bool) {
 
 fn toolbar<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let r = f.toolbar();
-    c.fill(r, mac::SIDE);
-    c.line_h(0, r.bottom() - 1, r.w, mac::FIELD);
-    ui::round(c, f.path_bar(), 7, mac::FIELD, 255);
+    ui::side(c, r);
+    ui::rule(c, Rect::new(0, r.bottom() - 1, r.w, 1));
+    ui::round(c, f.path_bar(), 7, mac::FIELD, 170);
     let crumbs = f.crumbs();
     let last = crumbs.len() - 1;
     for (i, (r, name, _)) in crumbs.iter().enumerate() {
@@ -68,7 +68,7 @@ fn toolbar<O: Os>(f: &Files<O>, c: &mut Canvas) {
 
 fn places<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let area = f.places_area();
-    c.fill(area, mac::SIDE);
+    ui::side(c, area);
     c.set_clip(area);
     for (i, (name, path)) in f.places.iter().enumerate() {
         let r = f.place_row(i);
@@ -88,7 +88,7 @@ fn places<O: Os>(f: &Files<O>, c: &mut Canvas) {
         ui::words(c, 43, y, &ui::fit(name, r.right() - 56), mac::TEXT);
     }
     c.set_clip(c.bounds());
-    c.fill(Rect::new(area.right() - 1, area.y, 1, area.h), mac::FIELD);
+    ui::rule(c, Rect::new(area.right() - 1, area.y, 1, area.h));
 }
 
 fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
@@ -100,7 +100,7 @@ fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
     ui::words(c, area.x + 42, head.y + 5, "name", mac::GREY);
     right(c, size_x, head.y + 5, "Size", mac::GREY);
     ui::words(c, kind_x, head.y + 5, "kind", mac::GREY);
-    c.line_h(area.x + 10, head.bottom() - 1, area.w - 20, mac::RULE);
+    c.fill_alpha(Rect::new(area.x + 10, head.bottom() - 1, area.w - 20, 1), WHITE, 30);
     c.set_clip(area);
     if f.entries.is_empty() {
         ui::words(c, area.x + 42, area.y + 12, "nothing in this folder", mac::GREY);
@@ -135,8 +135,8 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     if area.w == 0 {
         return;
     }
-    c.fill(Rect::new(area.x, area.y, 1, area.h), mac::FIELD);
-    c.fill(Rect::new(area.x + 1, area.y, area.w - 1, area.h), 0x21222a);
+    ui::rule(c, Rect::new(area.x, area.y, 1, area.h));
+    ui::side(c, Rect::new(area.x + 1, area.y, area.w - 1, area.h));
     let Some(e) = f.chosen() else { return };
     let (x, w) = (area.x + 16, area.w - 32);
     c.set_clip(Rect::new(area.x, area.y, area.w, area.h - 116));
@@ -160,7 +160,7 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let rows = [("size", size.as_str()), ("kind", d.kind), ("opens in", opens), ("where", split(&d.path).0)];
     for (i, (label, value)) in rows.into_iter().filter(|r| !r.1.is_empty()).enumerate() {
         if i > 0 {
-            c.line_h(x, y - 4, w, mac::RULE);
+            c.fill_alpha(Rect::new(x, y - 4, w, 1), WHITE, 30);
         }
         ui::words(c, x, y, label, mac::GREY);
         right(c, x + w, y, &ui::fit_left(value, w - 66), mac::TEXT);

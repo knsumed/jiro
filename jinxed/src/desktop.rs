@@ -204,6 +204,8 @@ pub struct Window {
     /// Border included.
     pub frame: Rect,
     pub minimized: bool,
+    /// All of it is glass: its owner draws only what is on the glass.
+    pub clear: bool,
     /// Its owner can draw it at another size: it may fill the screen.
     pub sizable: bool,
     /// It fills the screen: its frame before.
@@ -265,10 +267,10 @@ impl Window {
         Rect::new(f.x, f.y, f.w + 6, f.h + 6)
     }
 
-    /// What of it is glass: all of jyu's window, the title bar of others.
+    /// What of it is glass: all of a clear window, the title bar of others.
     pub fn pane(&self) -> Rect {
         let f = self.frame;
-        if self.kind == Kind::Jyu { f } else { Rect::new(f.x, f.y, f.w, title_h() + 2) }
+        if self.clear { f } else { Rect::new(f.x, f.y, f.w, title_h() + 2) }
     }
 }
 
@@ -545,6 +547,9 @@ pub struct Desktop {
     damage: Rect,
     /// Glass: what changed only in jyu's text.
     cells: Rect,
+    /// Glass: the windows (a bit for each slot) with something new under
+    /// their pane.
+    stale: u32,
     /// The taskbar's settings.
     pub bar: Config,
     /// A hiding taskbar the pointer brought out.
@@ -586,6 +591,7 @@ impl Desktop {
             pointer: (w() / 2, h() / 2),
             damage: Rect::EMPTY,
             cells: Rect::EMPTY,
+            stale: 0,
             bar: Config::new(),
             revealed: false,
             popup: None,
@@ -611,19 +617,45 @@ impl Desktop {
             // The top bar has its name.
             self.damage(self.layout().top);
         }
+        if glass() {
+            self.spread(0, self.damage);
+        }
         core::mem::replace(&mut self.damage, Rect::EMPTY)
     }
 
-    /// Glass: the text of jyu that changed since the last call, and nothing
-    /// under it or over it.
+    /// Glass: `r` changed under the windows from `from` up (in the order
+    /// they are drawn). A pane shows more than what is right behind it, so
+    /// all of one over a change changes, and then the panes over that one.
+    fn spread(&mut self, from: usize, mut r: Rect) {
+        for &slot in &self.order[..self.count][from.min(self.count)..] {
+            let Some(w) = &self.windows[slot] else { continue };
+            if !w.minimized && !w.pane().intersect(r).is_empty() {
+                r = r.union(w.pane());
+                self.stale |= 1 << slot;
+            }
+        }
+    }
+
+    /// Glass: may what was kept of window `id`'s pane at `frame` still be
+    /// used? To ask of each after `take_damage`, before `fresh`.
+    pub fn holds(&self, id: u32, frame: Rect) -> bool {
+        self.slot(id).is_some_and(|s| self.stale >> s & 1 == 0 && self.windows[s].is_some_and(|w| w.frame == frame && w.clear && !w.minimized))
+    }
+
+    /// Glass: whoever keeps panes knows which are no longer right.
+    pub fn fresh(&mut self) {
+        self.stale = 0;
+    }
+
+    /// Glass: what changed on windows since the last call, and nothing
+    /// under it.
     pub fn take_cells(&mut self) -> Rect {
         core::mem::replace(&mut self.cells, Rect::EMPTY)
     }
 
     /// Glass: `r`, larger until each pane it touches is whole in it: a pane
-    /// is drawn from all that is under it. Not jyu's if its own is kept
-    /// (`jyu_kept`).
-    pub fn grow(&self, r: Rect, jyu_kept: bool) -> Rect {
+    /// is drawn from all that is under it. Not a window's that is `kept`.
+    pub fn grow(&self, r: Rect, kept: impl Fn(&Window) -> bool) -> Rect {
         let l = self.layout();
         let mut panes = [Rect::EMPTY; MAX_WINDOWS + 6];
         panes[0] = l.top;
@@ -639,7 +671,7 @@ impl Desktop {
             panes[5] = self.edit_box().0;
         }
         for (p, w) in panes[6..].iter_mut().zip(self.windows()) {
-            if !w.minimized && !(jyu_kept && w.kind == Kind::Jyu) {
+            if !w.minimized && !kept(w) {
                 *p = w.pane();
             }
         }
@@ -799,7 +831,7 @@ impl Desktop {
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
-        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, sizable: false, before: None, asked: None });
+        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, asked: None });
         self.order[self.count] = slot;
         self.count += 1;
         let frame = self.clamped(frame);
@@ -836,6 +868,15 @@ impl Desktop {
         w.sizable = true;
         let bar = w.title_bar();
         self.damage(bar);
+    }
+
+    /// `id` is glass all over from now on.
+    pub fn set_clear(&mut self, id: u32) {
+        let Some(slot) = self.slot(id) else { return };
+        let w = self.windows[slot].as_mut().unwrap();
+        w.clear = true;
+        let area = w.area();
+        self.damage(area);
     }
 
     /// The size `id`'s owner was asked to draw it at.
@@ -984,8 +1025,10 @@ impl Desktop {
             if !w.minimized {
                 let c = w.content();
                 let r = r.offset(c.x, c.y).intersect(c).intersect(Rect::new(0, 0, self::w(), self::h()));
-                if glass() && w.kind == Kind::Jyu {
+                if glass() {
                     self.cells = self.cells.union(r);
+                    let at = self.order[..self.count].iter().position(|&s| self.windows[s].is_some_and(|w| w.id == id));
+                    self.spread(at.map_or(0, |at| at + 1), r);
                 } else {
                     self.damage(r);
                 }

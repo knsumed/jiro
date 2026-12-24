@@ -53,7 +53,8 @@ impl Rect {
     }
 }
 
-/// `bg` covered by `fg` at `a`/255.
+/// `bg` covered by `fg` at `a`/255. The top byte, how much of the glass
+/// under a clear window shows (`jrt::window::clear`), is covered as well.
 pub fn blend(bg: u32, fg: u32, a: u8) -> u32 {
     let a = a as u32;
     let mix = |shift: u32| {
@@ -61,7 +62,7 @@ pub fn blend(bg: u32, fg: u32, a: u8) -> u32 {
         let f = (fg >> shift) & 0xFF;
         ((b * (255 - a) + f * a + 127) / 255) << shift
     };
-    mix(16) | mix(8) | mix(0)
+    mix(24) | mix(16) | mix(8) | mix(0)
 }
 
 /// The width of `s` drawn at `scale`: every character is one cell.

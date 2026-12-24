@@ -306,7 +306,9 @@ impl Page<'_, '_> {
 /// The window's content at `o` (screen coordinates).
 pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
     let mac = a.glass().is_some();
-    c.fill(o, if mac { mac::BASE } else { BLACK });
+    if !mac {
+        c.fill(o, BLACK);
+    }
     let mut p = Page { c, a, o, mac };
     side(&mut p, s.section);
     let (_, name, sub) = SECTIONS.iter().find(|x| x.0 == s.section).copied().unwrap_or(SECTIONS[0]);
@@ -360,8 +362,10 @@ fn tile(p: &mut Page, i: usize, x: i32, y: i32, size: i32) {
 
 fn side(p: &mut Page, on: Section) {
     if p.mac {
-        p.fill(Rect::new(0, 0, SIDE_W, H), mac::SIDE);
-        p.fill(Rect::new(SIDE_W - 1, 0, 1, H), 0x101116);
+        // The window is glass: the list is on a lighter part of it.
+        let all = p.at(Rect::new(0, 0, SIDE_W, H));
+        p.c.fill_alpha(all, WHITE, mac::SIDE_A);
+        p.c.fill_alpha(Rect::new(all.right() - 1, all.y, 1, all.h), 0, 90);
         for (i, (sec, name, _)) in SECTIONS.iter().enumerate() {
             let r = side_row(i);
             if *sec == on {

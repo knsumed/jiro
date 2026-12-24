@@ -112,6 +112,9 @@ pub fn run<A: App>(title: &str, w: u32, h: u32, make: impl FnOnce(i32, i32, u32)
     let (mut w, mut h) = (px.width() as i32, px.height() as i32);
     let look = appearance();
     ui::set_glass(ui::glass_in(&look));
+    if ui::glass() {
+        jrt::window::clear();
+    }
     let mut app = make(w, h, accent_in(&look));
     let mut next = Next::Redraw;
     loop {
