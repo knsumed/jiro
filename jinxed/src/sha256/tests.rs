@@ -30,6 +30,9 @@ fn padding_edges_match_one_shot_and_pieces() {
         assert_eq!(s.finish(), digest(&data), "length {}", n);
     }
     assert_eq!(hex(&digest(&[b'a'; 64])), "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb");
+    // Every length up to two blocks: the digest of their digests.
+    let all: Vec<u8> = (0..130).flat_map(|n| digest(&[b'a'; 130][..n])).collect();
+    assert_eq!(hex(&digest(&all)), "39a48225ae6069c68f7c9f867bf47f4a2e188c3903dd919926b8259a73ecada5");
 }
 
 #[test]
