@@ -3547,7 +3547,7 @@ pixel pics-tabi 128 470 00c000
 serial_has pictures "tabi: picture /arcane/home/pictures/c.webp 200x100"
 if grep -q "jinxed panic\|^panic:" build/pictures.serial; then echo "FAIL [pictures] unexpected panic"; ok=0; fi
 # A wallpaper of 140 bytes that would take minutes: it is refused at start.
-echo "<svg width='64' height='64'><path stroke='red' stroke-linecap='round' stroke-width='9999' stroke-dasharray='1 0' d='M0-99999H1000000'/></svg>" > build/pics-root/arcane/home/pictures/trap.svg
+echo "<svg width='64' height='40'><path stroke='red' stroke-linecap='round' stroke-width='9999' stroke-dasharray='1 0' d='M0-99999H1000000'/></svg>" > build/pics-root/arcane/home/pictures/trap.svg
 printf 'accent 48b4dc\nwallpaper /arcane/home/pictures/trap.svg\n' > build/pics-root/arcane/system/appearance.txt
 jfs/target/release/mkjfs build/pics.img build/pics-root >/dev/null
 # shellcheck disable=SC2046
