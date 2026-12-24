@@ -12,7 +12,7 @@ Made on 2026-12-17 with:
 
 `tools/make-roots.py [bundle.pem] [out.der]` takes any PEM bundle. Do not
 make it from /etc/ssl/certs: a system store can hold local CAs (a proxy's,
-say) that must never ship in arcane.
+say) that must never ship in jiro.
 
 jinxed reads 113 of the 117: three roots signed with SHA-1 and one with a P-521
 key use algorithms jinxed does not know, and are skipped.
