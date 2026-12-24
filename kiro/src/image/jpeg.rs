@@ -1,10 +1,10 @@
-//! Baseline JPEG: Huffman-coded, 8-bit samples, one scan holding every
-//! component; greyscale or YCbCr with sampling factors of 1 or 2. Scratch
-//! holds one row of MCUs, a plane per component; chroma is stretched to
-//! the full size by repeating samples.
+//! JPEG: Huffman-coded, 8-bit samples, baseline or progressive; greyscale,
+//! YCbCr or RGB, CMYK or YCCK, with any sampling factors. Scratch holds one
+//! row of MCUs, a plane per component. When one scan does not hold all of
+//! the picture, it also holds every coefficient until the last scan.
 
 use super::inflate::Huffman;
-use super::{be16, check_size, Error, Format, Info};
+use super::{be16, carve, check_size, room, Error, Format, Info};
 use crate::gfx::{rgb, Color};
 
 /// Where each coefficient, in the order the file gives them, goes in the block.
@@ -28,13 +28,30 @@ struct Comp {
     /// Where its plane starts in scratch, and how wide it is.
     off: usize,
     pw: usize,
+    /// Its blocks: those its own pixels fill, across and down, then those
+    /// of whole MCUs, across, and where they start among the coefficients.
+    bw: usize,
+    bh: usize,
+    across: usize,
+    first: usize,
+}
+
+/// A scan's part of the coefficients: the band `from..=to` in zigzag order,
+/// their bits above `low`, or bit `low` alone when bits above it (`high`,
+/// not 0) came before.
+#[derive(Clone, Copy, Default)]
+struct Band {
+    from: usize,
+    to: usize,
+    high: u32,
+    low: u32,
 }
 
 struct Jpeg {
     w: usize,
     h: usize,
     n: usize,
-    comps: [Comp; 3],
+    comps: [Comp; 4],
     hmax: usize,
     vmax: usize,
     /// Quantisation tables, in zigzag order.
@@ -43,27 +60,49 @@ struct Jpeg {
     ac: [Huffman; 4],
     /// MCUs between restart markers, 0 for none.
     restart: usize,
-    /// Components in the order the scan gives them.
-    scan: [usize; 3],
+    /// The components in the scan, in the order it gives them.
+    scan: [usize; 4],
+    ns: usize,
+    band: Band,
+    progressive: bool,
+    /// Blocks after this one that the band has nothing for.
+    empty: u32,
+    /// The colours Adobe's marker names: 0 as they are, 1 YCbCr, 2 YCCK.
+    adobe: Option<u8>,
 }
 
+/// Scans a file may have: more only make it slow.
+const MAX_SCANS: usize = 256;
+
 impl Jpeg {
-    /// Reads the headers up to the scan; gives where its data starts.
+    /// Reads the headers up to the first scan; gives where its data starts.
     fn read(b: &[u8]) -> Result<(Jpeg, usize), Error> {
         let mut j = Jpeg {
             w: 0,
             h: 0,
             n: 0,
-            comps: [Comp::default(); 3],
+            comps: [Comp::default(); 4],
             hmax: 1,
             vmax: 1,
             qt: [[0; 64]; 4],
             dc: [Huffman::EMPTY; 4],
             ac: [Huffman::EMPTY; 4],
             restart: 0,
-            scan: [0, 1, 2],
+            scan: [0; 4],
+            ns: 0,
+            band: Band::default(),
+            progressive: false,
+            empty: 0,
+            adobe: None,
         };
-        let mut at = 2;
+        let at = j.headers(b, 2)?.ok_or(Error::Damaged)?;
+        Ok((j, at))
+    }
+
+    /// Reads the markers from `at` on; gives where the next scan's data
+    /// starts, None at the end of the picture.
+    fn headers(&mut self, b: &[u8], mut at: usize) -> Result<Option<usize>, Error> {
+        let j = self;
         loop {
             if b.get(at) != Some(&0xFF) {
                 return Err(Error::Damaged);
@@ -76,22 +115,27 @@ impl Jpeg {
             if matches!(marker, 0x01 | 0xD0..=0xD7) {
                 continue;
             }
+            if marker == 0xD9 {
+                return Ok(None);
+            }
             let len = be16(b, at)? as usize;
             let seg = b.get(at + 2..at + len.max(2)).ok_or(Error::Damaged)?;
             at += len.max(2);
             match marker {
-                0xC0 | 0xC1 => j.frame(seg)?,
-                0xC2 | 0xC6 => return Err(Error::Unsupported("progressive JPEG is not supported yet")),
+                0xC0..=0xC2 => {
+                    j.frame(seg)?;
+                    j.progressive = marker == 0xC2;
+                }
                 0xC9..=0xCB | 0xCD..=0xCF => return Err(Error::Unsupported("arithmetic-coded JPEG is not supported")),
-                0xC3 | 0xC5 | 0xC7 => return Err(Error::Unsupported("lossless JPEG is not supported")),
+                0xC3 | 0xC5..=0xC7 => return Err(Error::Unsupported("lossless JPEG is not supported")),
                 0xC4 => j.huffman(seg)?,
                 0xDB => j.quant(seg)?,
                 0xDD => j.restart = be16(seg, 0)? as usize,
                 0xDA => {
                     j.start(seg)?;
-                    return Ok((j, at));
+                    return Ok(Some(at));
                 }
-                0xD9 => return Err(Error::Damaged),
+                0xEE if seg.starts_with(b"Adobe") => j.adobe = seg.get(11).copied(),
                 _ => {}
             }
         }
@@ -103,8 +147,8 @@ impl Jpeg {
             return Err(Error::Unsupported("only 8-bit JPEG is supported"));
         }
         let (h, w, n) = (be16(s, 1)? as usize, be16(s, 3)? as usize, *s.get(5).ok_or(Error::Damaged)? as usize);
-        if n != 1 && n != 3 {
-            return Err(Error::Unsupported("only greyscale and YCbCr JPEG are supported"));
+        if !matches!(n, 1 | 3 | 4) {
+            return Err(Error::Unsupported("this kind of JPEG is not supported"));
         }
         if self.n != 0 {
             return Err(Error::Damaged);
@@ -117,8 +161,8 @@ impl Jpeg {
             }
             let c = &mut self.comps[i];
             let (h, v) = (d[1] as usize >> 4, d[1] as usize & 15);
-            if !(1..=2).contains(&h) || !(1..=2).contains(&v) {
-                return Err(Error::Unsupported("this JPEG sampling is not supported"));
+            if !(1..=4).contains(&h) || !(1..=4).contains(&v) {
+                return Err(Error::Damaged);
             }
             let one = n == 1;
             *c = Comp { id: d[0], h: if one { 1 } else { h }, v: if one { 1 } else { v }, tq: d[2] as usize & 3, ..*c };
@@ -160,40 +204,64 @@ impl Jpeg {
         Ok(())
     }
 
-    /// SOS: the scan's components and their Huffman tables.
+    /// SOS: the scan's components, their Huffman tables and its band.
     fn start(&mut self, s: &[u8]) -> Result<(), Error> {
-        if self.n == 0 {
+        let ns = *s.first().ok_or(Error::Damaged)? as usize;
+        if !(1..=self.n).contains(&ns) {
             return Err(Error::Damaged);
         }
-        if s.first() != Some(&(self.n as u8)) {
-            return Err(Error::Unsupported("JPEG with one scan per component is not supported yet"));
-        }
-        for i in 0..self.n {
+        for i in 0..ns {
             let d = s.get(1 + 2 * i..3 + 2 * i).ok_or(Error::Damaged)?;
             let k = self.comps[..self.n].iter().position(|c| c.id == d[0]).ok_or(Error::Damaged)?;
             if self.scan[..i].contains(&k) {
                 return Err(Error::Damaged);
             }
             let c = &mut self.comps[k];
-            (c.td, c.ta) = (d[1] as usize >> 4, d[1] as usize & 15);
+            (c.td, c.ta, c.pred) = (d[1] as usize >> 4, d[1] as usize & 15, 0);
             if c.td > 3 || c.ta > 3 {
                 return Err(Error::Damaged);
             }
             self.scan[i] = k;
         }
+        self.ns = ns;
+        self.empty = 0;
+        self.band = Band { from: 0, to: 63, high: 0, low: 0 };
+        if self.progressive {
+            let d = s.get(1 + 2 * ns..4 + 2 * ns).ok_or(Error::Damaged)?;
+            self.band = Band { from: d[0] as usize, to: d[1] as usize, high: d[2] as u32 >> 4, low: d[2] as u32 & 15 };
+            let b = self.band;
+            // The DC values come by themselves, the others one component at a time.
+            let good = if b.from == 0 { b.to == 0 } else { b.from <= b.to && b.to < 64 && ns == 1 };
+            if !good || b.low > 13 || b.high != 0 && b.high != b.low + 1 {
+                return Err(Error::Damaged);
+            }
+        }
         Ok(())
     }
 
-    /// Lays the planes out in scratch; gives the bytes they take.
-    fn layout(&mut self) -> usize {
-        let mcus = self.w.div_ceil(8 * self.hmax);
-        let mut total = 0;
+    /// True when the first scan is all of the picture, a block at a time.
+    fn at_once(&self) -> bool {
+        !self.progressive && self.ns == self.n
+    }
+
+    fn mcus(&self) -> (usize, usize) {
+        (self.w.div_ceil(8 * self.hmax), self.h.div_ceil(8 * self.vmax))
+    }
+
+    /// Lays out the planes, and the blocks of coefficients; gives the bytes
+    /// the first take and how many the second are.
+    fn layout(&mut self) -> (usize, usize) {
+        let (across, down) = self.mcus();
+        let (mut planes, mut blocks) = (0, 0);
         for c in &mut self.comps[..self.n] {
-            c.off = total;
-            c.pw = mcus * c.h * 8;
-            total += c.pw * c.v * 8;
+            (c.off, c.pw) = (planes, across * c.h * 8);
+            planes += c.pw * c.v * 8;
+            c.bw = (self.w * c.h).div_ceil(8 * self.hmax);
+            c.bh = (self.h * c.v).div_ceil(8 * self.vmax);
+            (c.first, c.across) = (blocks, across * c.h);
+            blocks += c.across * c.v * down;
         }
-        total
+        (planes, if self.at_once() { 0 } else { blocks })
     }
 
     /// Decodes block `k`'s next 8x8 block, dequantised, in natural order.
@@ -221,6 +289,125 @@ impl Jpeg {
         }
         Ok(())
     }
+
+    /// Reads the scan's part of block `k`'s next block into `blk`, in
+    /// zigzag order, not yet dequantised.
+    fn part(&mut self, bits: &mut Bits, k: usize, blk: &mut [i16; 64]) -> Result<(), Error> {
+        let (c, band) = (&mut self.comps[k], self.band);
+        let bit = 1i32 << band.low;
+        if band.from == 0 {
+            if band.high != 0 {
+                blk[0] |= (bits.bit()? as i16) << band.low;
+                return Ok(());
+            }
+            let t = self.dc[c.td].decode(|| bits.bit())?;
+            c.pred = c.pred.wrapping_add(bits.receive(t as u32)?);
+            blk[0] = c.pred.wrapping_mul(bit) as i16;
+            if self.progressive {
+                return Ok(());
+            }
+        }
+        let table = &self.ac[c.ta];
+        let mut i = band.from.max(1);
+        if self.empty == 0 {
+            while i <= band.to {
+                let rs = table.decode(|| bits.bit())?;
+                let (mut run, size) = (rs as usize >> 4, rs as u32 & 15);
+                let mut new = 0;
+                if size != 0 {
+                    // When only one more bit is coming, the size is always 1.
+                    new = if band.high == 0 { bits.receive(size)? * bit } else if bits.bit()? == 1 { bit } else { -bit };
+                } else if run != 15 {
+                    self.empty = 1 << run;
+                    for b in (0..run).rev() {
+                        self.empty |= bits.bit()? << b;
+                    }
+                    break;
+                }
+                // Steps over `run` places that have nothing yet; the others
+                // get their next bit on the way.
+                loop {
+                    let v = blk.get_mut(i).filter(|_| i <= band.to).ok_or(Error::Damaged)?;
+                    i += 1;
+                    if band.high != 0 && *v != 0 {
+                        more(v, bit, bits)?;
+                    } else if run > 0 {
+                        run -= 1;
+                    } else {
+                        *v = new as i16;
+                        break;
+                    }
+                    // Zeros at the very end are only for the bits.
+                    if i > band.to && size == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        if self.empty > 0 {
+            self.empty -= 1;
+            if band.high != 0 {
+                for v in blk[i..=band.to].iter_mut().filter(|v| **v != 0) {
+                    more(v, bit, bits)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads a whole scan, whose data starts at `at`, into the coefficients;
+    /// gives where it ends.
+    fn scan(&mut self, b: &[u8], at: usize, blocks: &mut [i16]) -> Result<usize, Error> {
+        let mut bits = Bits { data: b, at, buf: 0, cnt: 0, padded: 0 };
+        let one = self.comps[self.scan[0]];
+        // A scan of one component has only the blocks its pixels need.
+        let (across, down) = if self.ns == 1 { (one.bw, one.bh) } else { self.mcus() };
+        let mut todo = self.restart;
+        for my in 0..down {
+            for mx in 0..across {
+                self.maybe_restart(&mut bits, &mut todo);
+                for s in 0..self.ns {
+                    let k = self.scan[s];
+                    let c = self.comps[k];
+                    let (h, v) = if self.ns == 1 { (1, 1) } else { (c.h, c.v) };
+                    for n in 0..h * v {
+                        let at = c.first + (my * v + n / h) * c.across + mx * h + n % h;
+                        let blk = blocks.get_mut(at * 64..).and_then(|b| b.first_chunk_mut()).ok_or(Error::NoRoom)?;
+                        self.part(&mut bits, k, blk)?;
+                    }
+                }
+            }
+        }
+        // To the marker after the data.
+        let mut at = bits.at;
+        while b.get(at) != Some(&0xFF) || matches!(b.get(at + 1), Some(0 | 0xD0..=0xD7)) {
+            if at >= b.len() {
+                return Err(Error::Damaged);
+            }
+            at += 1;
+        }
+        Ok(at)
+    }
+
+    fn maybe_restart(&mut self, bits: &mut Bits, todo: &mut usize) {
+        if self.restart > 0 {
+            if *todo == 0 {
+                bits.restart();
+                self.comps.iter_mut().for_each(|c| c.pred = 0);
+                self.empty = 0;
+                *todo = self.restart;
+            }
+            *todo -= 1;
+        }
+    }
+}
+
+/// The next bit of a coefficient that has some already.
+fn more(v: &mut i16, bit: i32, bits: &mut Bits) -> Result<(), Error> {
+    if bits.bit()? == 1 && *v as i32 & bit == 0 {
+        *v = v.wrapping_add(if *v > 0 { bit } else { -bit } as i16);
+    }
+    Ok(())
 }
 
 /// A coefficient times its quantiser, kept in a range no real file leaves.
@@ -230,71 +417,112 @@ fn dequant(v: i32, q: u16) -> i32 {
 
 pub fn info(b: &[u8]) -> Result<Info, Error> {
     let (mut j, _) = Jpeg::read(b)?;
-    Ok(Info { format: Format::Jpeg, w: j.w as u32, h: j.h as u32, scratch: j.layout() })
+    let (planes, blocks) = j.layout();
+    let scratch = planes + if blocks > 0 { room::<i16>(blocks * 64) } else { 0 };
+    Ok(Info { format: Format::Jpeg, w: j.w as u32, h: j.h as u32, scratch, moving: false })
 }
 
 /// Decodes into `out` (exactly w*h pixels) with `scratch` of info's size.
 pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Error> {
     let (mut j, at) = Jpeg::read(b)?;
-    j.layout();
+    let (planes, blocks) = j.layout();
+    let (planes, mut rest) = scratch.split_at_mut_checked(planes).ok_or(Error::NoRoom)?;
+    let once = j.at_once();
+    let coefs: &mut [i16] = if once { &mut [] } else { carve(&mut rest, blocks * 64)? };
+    if !once {
+        coefs.fill(0);
+        let mut next = Some(at);
+        for n in 0.. {
+            let Some(at) = next else { break };
+            if n == MAX_SCANS {
+                return Err(Error::Damaged);
+            }
+            let end = j.scan(b, at, coefs)?;
+            next = match j.headers(b, end) {
+                // Cut short after whole scans: what came is shown.
+                Err(Error::Damaged) if end + 2 > b.len() => None,
+                n => n?,
+            };
+        }
+    }
     let mut bits = Bits { data: b, at, buf: 0, cnt: 0, padded: 0 };
-    let (mw, mh) = (8 * j.hmax, 8 * j.vmax);
     let mut todo = j.restart;
-    for rows in out.chunks_mut(j.w * mh) {
-        for mx in 0..j.w.div_ceil(mw) {
-            if j.restart > 0 {
-                if todo == 0 {
-                    bits.restart();
-                    j.comps.iter_mut().for_each(|c| c.pred = 0);
-                    todo = j.restart;
-                }
-                todo -= 1;
+    for (my, rows) in out.chunks_mut(j.w * 8 * j.vmax).enumerate() {
+        for mx in 0..j.mcus().0 {
+            if once {
+                j.maybe_restart(&mut bits, &mut todo);
             }
             for s in 0..j.n {
-                let k = j.scan[s];
+                let k = if once { j.scan[s] } else { s };
                 let c = j.comps[k];
                 for by in 0..c.v {
                     for bx in 0..c.h {
                         let mut blk = [0; 64];
-                        j.block(&mut bits, k, &mut blk)?;
+                        if once {
+                            j.block(&mut bits, k, &mut blk)?;
+                        } else {
+                            let at = c.first + (my * c.v + by) * c.across + mx * c.h + bx;
+                            for (i, &v) in coefs.get(at * 64..at * 64 + 64).ok_or(Error::NoRoom)?.iter().enumerate() {
+                                blk[ZIGZAG[i] as usize] = dequant(v as i32, j.qt[c.tq][i]);
+                            }
+                        }
                         let at = c.off + by * 8 * c.pw + (mx * c.h + bx) * 8;
-                        idct(&blk, scratch.get_mut(at..).ok_or(Error::NoRoom)?, c.pw);
+                        idct(&blk, planes.get_mut(at..).ok_or(Error::NoRoom)?, c.pw);
                     }
                 }
             }
         }
-        colour(&j, scratch, rows);
+        colour(&j, planes, rows);
     }
     Ok(())
 }
 
 /// Turns the planes of a row of MCUs into pixels. Chroma at half size is
-/// stretched between neighbouring samples, as libjpeg does, within the row.
+/// stretched between neighbouring samples, as libjpeg does, within the row;
+/// other sizes repeat theirs.
 fn colour(j: &Jpeg, planes: &[u8], rows: &mut [Color]) {
+    // Without Adobe's word, three components named R, G and B are that.
+    let rgb_already = j.n == 3 && j.adobe.map_or(j.comps[..3].iter().map(|c| c.id).eq(*b"RGB"), |a| a == 0);
     for (y, line) in rows.chunks_exact_mut(j.w).enumerate() {
         for (x, px) in line.iter_mut().enumerate() {
-            let s = |c: &Comp| {
-                let (x0, x1) = near(x, c.h < j.hmax, c.pw);
-                let (y0, y1) = near(y, c.v < j.vmax, c.v * 8);
+            let s = |k: usize| {
+                let c = &j.comps[k];
+                let (x0, x1) = near(x, c.h, j.hmax, c.pw);
+                let (y0, y1) = near(y, c.v, j.vmax, c.v * 8);
                 let at = |x, y| planes.get(c.off + y * c.pw + x).copied().unwrap_or(0) as i32;
                 (9 * at(x0, y0) + 3 * (at(x1, y0) + at(x0, y1)) + at(x1, y1) + 8) >> 4
             };
-            *px = if j.n == 1 {
-                let g = s(&j.comps[0]) as u8;
-                rgb(g, g, g)
-            } else {
-                ycc(s(&j.comps[0]), s(&j.comps[1]), s(&j.comps[2]))
+            *px = match j.n {
+                1 => {
+                    let g = s(0) as u8;
+                    rgb(g, g, g)
+                }
+                3 if rgb_already => rgb(s(0) as u8, s(1) as u8, s(2) as u8),
+                3 => ycc(s(0), s(1), s(2)),
+                // Four inks, which Adobe writes the other way round: how
+                // much light is left.
+                _ => {
+                    let light = |v: i32| if j.adobe.is_some() { v } else { 255 - v } as u32;
+                    let [_, r, g, b] = if j.adobe == Some(2) {
+                        ycc(s(0), s(1), s(2)).to_be_bytes().map(|v| v as u32)
+                    } else {
+                        [0, light(s(0)), light(s(1)), light(s(2))]
+                    };
+                    let on = |v: u32| ((v * light(s(3)) + 127) / 255) as u8;
+                    rgb(on(r), on(g), on(b))
+                }
             };
         }
     }
 }
 
 /// The sample nearest to full-size position `i` and the next nearest, of
-/// `len` samples; both are `i` when the samples are not halved.
-fn near(i: usize, half: bool, len: usize) -> (usize, usize) {
-    let s = i / 2;
-    match (half, i % 2) {
-        (false, _) => (i, i),
+/// `len` samples, when there are `f` for every `max` pixels; the same one
+/// twice unless they are halved.
+fn near(i: usize, f: usize, max: usize, len: usize) -> (usize, usize) {
+    let s = i * f / max;
+    match (f * 2 == max, i % 2) {
+        (false, _) => (s, s),
         (true, 0) => (s, s.saturating_sub(1)),
         _ => (s, (s + 1).min(len - 1)),
     }

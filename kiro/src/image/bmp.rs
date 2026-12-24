@@ -1,5 +1,5 @@
 //! BMP: Windows bitmaps with a BITMAPINFOHEADER or later, uncompressed at
-//! 8 bits (palette), 24 or 32 bits, or 32 bits with colour masks. Rows go
+//! 1, 4 or 8 bits (palette), 24 or 32 bits, or 32 bits with colour masks. Rows go
 //! bottom up, or top down when the height is negative.
 
 use super::{check_size, le16, le32, Error, Format, Info};
@@ -30,7 +30,7 @@ fn header(b: &[u8]) -> Result<Header<'_>, Error> {
     check_size(w as u32, h.unsigned_abs())?;
     let bits = le16(b, 28)? as usize;
     let masks = match (le32(b, 30)?, bits) {
-        (0, 8 | 24 | 32) => [0xFF0000, 0xFF00, 0xFF],
+        (0, 1 | 4 | 8 | 24 | 32) => [0xFF0000, 0xFF00, 0xFF],
         (3, 32) => [le32(b, 54)?, le32(b, 58)?, le32(b, 62)?],
         (0 | 3, _) => return Err(Error::Unsupported("this kind of BMP is not supported")),
         _ => return Err(Error::Unsupported("compressed BMP is not supported")),
@@ -47,21 +47,28 @@ fn header(b: &[u8]) -> Result<Header<'_>, Error> {
 
 pub fn info(b: &[u8]) -> Result<Info, Error> {
     let hd = header(b)?;
-    Ok(Info { format: Format::Bmp, w: hd.w as u32, h: hd.h as u32, scratch: 0 })
+    Ok(Info { format: Format::Bmp, w: hd.w as u32, h: hd.h as u32, scratch: 0, moving: false })
 }
 
 /// Decodes into `out`, exactly w*h pixels.
 pub fn decode(b: &[u8], out: &mut [Color]) -> Result<(), Error> {
     let hd = header(b)?;
     let stride = (hd.w * hd.bits).div_ceil(32) * 4;
-    let bytes = hd.bits / 8;
     for (y, px) in out.chunks_exact_mut(hd.w).enumerate() {
         let src_y = if hd.top_down { y } else { hd.h - 1 - y };
         let start = hd.offset.checked_add(src_y * stride).ok_or(Error::Damaged)?;
-        let row = b.get(start..).and_then(|r| r.get(..hd.w * bytes)).ok_or(Error::Damaged)?;
-        for (p, s) in px.iter_mut().zip(row.chunks_exact(bytes)) {
+        let row = b.get(start..).and_then(|r| r.get(..(hd.w * hd.bits).div_ceil(8))).ok_or(Error::Damaged)?;
+        let colour = |i: usize| hd.palette.get(i * 4..i * 4 + 3).map_or(0, |c| rgb(c[2], c[1], c[0]));
+        if hd.bits < 8 {
+            for (x, p) in px.iter_mut().enumerate() {
+                let at = x * hd.bits;
+                *p = colour(row[at / 8] as usize >> (8 - hd.bits - at % 8) & ((1 << hd.bits) - 1));
+            }
+            continue;
+        }
+        for (p, s) in px.iter_mut().zip(row.chunks_exact(hd.bits / 8)) {
             *p = match *s {
-                [i] => hd.palette.get(i as usize * 4..i as usize * 4 + 3).map_or(0, |c| rgb(c[2], c[1], c[0])),
+                [i] => colour(i as usize),
                 [b, g, r] => rgb(r, g, b),
                 [b0, b1, b2, b3] => {
                     let v = u32::from_le_bytes([b0, b1, b2, b3]);
@@ -86,32 +93,5 @@ fn channel(v: u32, mask: u32) -> u8 {
         (v >> (width - 8)) as u8
     } else {
         (v * 255 / ((1 << width) - 1)) as u8
-    }
-}
-
-fn stride24(w: usize) -> usize {
-    (w * 3).div_ceil(4) * 4
-}
-
-/// The bytes `write` makes for a `w` x `h` picture.
-pub fn size(w: usize, h: usize) -> usize {
-    54 + stride24(w) * h
-}
-
-/// `px` (`w` a row) as a 24-bit BMP file in `out`, exactly `size` bytes.
-pub fn write(px: &[Color], w: usize, out: &mut [u8]) {
-    let h = px.len() / w;
-    let (head, rows) = out.split_at_mut(54);
-    head.fill(0);
-    head[..2].copy_from_slice(b"BM");
-    for (at, v) in [(2, 54 + rows.len()), (10, 54), (14, 40), (18, w), (22, h), (26, 1 | 24 << 16), (34, rows.len())] {
-        head[at..at + 4].copy_from_slice(&(v as u32).to_le_bytes());
-    }
-    for (row, line) in rows.chunks_exact_mut(stride24(w)).rev().zip(px.chunks_exact(w)) {
-        let (bytes, pad) = row.split_at_mut(w * 3);
-        for (b, p) in bytes.chunks_exact_mut(3).zip(line) {
-            b.copy_from_slice(&p.to_le_bytes()[..3]);
-        }
-        pad.fill(0);
     }
 }
