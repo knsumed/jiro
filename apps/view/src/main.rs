@@ -342,7 +342,7 @@ mod tests {
 
     fn view(path: &str) -> View {
         let names = ["small.bmp", "notes.txt", "a.PNG", "big.bmp", "docs/"].map(String::from).to_vec();
-        let mut v = View::new(read, path, names, 1000, 680, look::ROSE);
+        let mut v = View::new(read, path, names, 1000, 680, look::JINX);
         v.tick();
         v
     }

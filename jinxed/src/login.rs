@@ -30,14 +30,14 @@ const POWER_Y: i32 = 324;
 const DOT_STEP: i32 = 8;
 
 /// The panel's colours.
-pub const PANEL: Color = 0x2a1a1a;
-pub const FIELD: Color = 0x392928;
+pub const PANEL: Color = 0x261c38;
+pub const FIELD: Color = 0x342a4a;
 /// The password field's border: it always has the keys.
-pub const FOCUS: Color = 0x8f7b76;
-pub const BUTTON: Color = 0xb39a8e;
-pub const BUTTON_TEXT: Color = 0x2a1b1b;
+pub const FOCUS: Color = 0x857799;
+pub const BUTTON: Color = 0xa99ac4;
+pub const BUTTON_TEXT: Color = 0x1f1730;
 const LINK: Color = 0xcdbfb5;
-const PLACEHOLDER: Color = 0x8c7d77;
+const PLACEHOLDER: Color = 0x857c99;
 
 /// What a click on the screen asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

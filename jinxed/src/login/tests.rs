@@ -168,8 +168,8 @@ fn the_colour_follows_the_chosen_accent() {
     let f = field();
     assert_eq!(px[((f.y + 1) * 1280 + f.x) as usize], 0x3a7bd5, "wrong field");
     assert!(px.contains(&0x3a7bd5));
-    assert!(!px.contains(&crate::appearance::ROSE), "no rose left anywhere, the picture included");
-    crate::appearance::set_accent(crate::appearance::ROSE);
+    assert!(!px.contains(&crate::appearance::JINX), "no rose left anywhere, the picture included");
+    crate::appearance::set_accent(crate::appearance::JINX);
     set_size(W, H);
 }
 

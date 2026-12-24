@@ -19,21 +19,21 @@ pub const BG_TOP: Color = 0x1b1b1b;
 pub const BG_MID: Color = 0x111111;
 pub const BG_BOTTOM: Color = 0x0a0a0a;
 /// Warm darks and lights, as in the mockups.
-pub const LINE: Color = 0x5c4848;
+pub const LINE: Color = 0x54486a;
 pub const TEXT: Color = 0xecdfd4;
 pub const TEXT_BRIGHT: Color = 0xf1e6dc;
 pub const WHITE: Color = 0xffffff;
-pub const DIM: Color = 0xa3938b;
-pub const GREY: Color = 0x6e5f5a;
+pub const DIM: Color = 0x9c93ad;
+pub const GREY: Color = 0x655f7a;
 pub use crate::appearance::accent;
-pub const PANEL: Color = 0x181010;
-pub const TITLE_BG: Color = 0x1a1313;
-pub const BUTTON_BG: Color = 0x2e2020;
-pub const DARK_LINE: Color = 0x3d3030;
+pub const PANEL: Color = 0x161020;
+pub const TITLE_BG: Color = 0x1a1426;
+pub const BUTTON_BG: Color = 0x2c2140;
+pub const DARK_LINE: Color = 0x3a3050;
 /// Something chosen (a segment, a page): light, with dark text.
-pub const HOVER: Color = 0xb39a8e;
+pub const HOVER: Color = 0xa99ac4;
 /// A menu row under the pointer.
-pub const ROW_HOVER: Color = 0x2e2020;
+pub const ROW_HOVER: Color = 0x2c2140;
 pub const BLACK: Color = 0x000000;
 
 macro_rules! asset {

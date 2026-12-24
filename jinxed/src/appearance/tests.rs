@@ -15,12 +15,12 @@ fn the_accent_comes_from_the_file() {
 
 #[test]
 fn rose_until_changed() {
-    assert_eq!(accent(), ROSE);
+    assert_eq!(accent(), JINX);
     set_accent(0x3a7bd5);
     assert_eq!(accent(), 0x3a7bd5);
     set_accent(0xff00_0000 | 0x123456);
     assert_eq!(accent(), 0x123456, "no stray alpha byte");
-    set_accent(ROSE);
+    set_accent(JINX);
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn the_look_from_the_file() {
     let l = Look::parse(b"accent 3a7bd5\nwallpaper grid\n");
     assert_eq!((l.accent, l.wall), (0x3a7bd5, Wall::Grid));
     let l = Look::parse(b"wallpaper /arcane/home/pictures/sea.png\n");
-    assert_eq!((l.accent, l.wall, l.picture()), (ROSE, Wall::Picture, "/arcane/home/pictures/sea.png"));
+    assert_eq!((l.accent, l.wall, l.picture()), (JINX, Wall::Picture, "/arcane/home/pictures/sea.png"));
     assert_eq!(Look::parse(b"wallpaper picture\n").wall, Wall::Arcane, "a picture needs a path");
     assert_eq!(Look::parse(b"wallpaper sea.png\n").wall, Wall::Arcane, "absolute paths only");
     assert_eq!(Look::parse(b"").wall, Wall::Arcane);

@@ -298,21 +298,21 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/graphics-disk.img boot build/arcane.img
 serial_has graphics "screen: 1280x800"
 serial_has graphics "mouse: PS/2"
 serial_has graphics ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel g-start 640 790 181010
-pixel g-start 640 764 5c4848
-pixel g-start 40 763 d0778a
-pixel g-start 300 57 5c4848
+pixel g-start 640 790 161020
+pixel g-start 640 764 54486a
+pixel g-start 40 763 48b4dc
+pixel g-start 300 57 54486a
 # The wallpaper: arcane's logo and cables in rose and sand on near-black.
-colours_in g-start 970 0 310 760 232323 d0778a c9b98f
+colours_in g-start 970 0 310 760 232323 48b4dc c9b98f
 pixel g-start 100 600 232323
-pixel g-menu 200 319 181010
-pixel g-menu 399 500 5c4848
-pixel g-closed-menu 200 319 181010 not
-pixel g-moved 150 157 5c4848
-pixel g-moved 300 57 5c4848 not
+pixel g-menu 200 319 161020
+pixel g-menu 399 500 54486a
+pixel g-closed-menu 200 319 161020 not
+pixel g-moved 150 157 54486a
+pixel g-moved 300 57 54486a not
 pixel g-gone 400 300 000000 not
-pixel g-gone 150 157 5c4848 not
-pixel g-back 300 57 5c4848
+pixel g-gone 150 157 54486a not
+pixel g-back 300 57 54486a
 pixel g-back 400 300 000000
 for line in "draw-before -1" "too-small -1" "too-wide -1" "too-high -1" "negative -1" "narrow -1" "jyu-title -1" "ok 0" "second -1" \
   "short -1" "full 0" "event 0" "winbad done"; do
@@ -322,12 +322,12 @@ serial_has graphics "jsh> go paint"
 pixel g-paint 353 268 000000
 pixel g-paint 370 274 000000
 pixel g-paint 400 200 ffffff
-pixel g-paint 192 122 5c4848
+pixel g-paint 192 122 54486a
 serial_has graphics "paint done"
 pixel g-paint-closed 400 200 ffffff not
 # A window opened 3.5 s after its program started goes behind jyu.
 serial_has graphics "late window 0"
-pixel g-late 312 70 d0778a
+pixel g-late 312 70 48b4dc
 serial_has graphics "jsh> where"
 if grep -q "jinxed panic" build/graphics.serial 2>/dev/null; then echo "FAIL [graphics] unexpected panic"; ok=0; fi
 
@@ -378,11 +378,11 @@ same_box c-end c-up 700 100 240 300 not
 same_box c-end c-key 700 100 240 380
 same_box c-end c-wheel 700 100 240 300 not
 same_box c-end c-wheel-back 700 100 240 380
-pixel c-settings 200 84 d0778a
-pixel c-settings 310 69 d0778a not
-pixel c-tab 310 69 d0778a
-pixel c-tab 200 84 d0778a not
-pixel c-tab2 200 84 d0778a
+pixel c-settings 200 84 48b4dc
+pixel c-settings 310 69 48b4dc not
+pixel c-tab 310 69 48b4dc
+pixel c-tab 200 84 48b4dc not
+pixel c-tab2 200 84 48b4dc
 serial_has comfort "screenshot: /arcane/home/pictures/screen-2"
 if python3 -c '
 import io, re, sys
@@ -438,30 +438,30 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/arcane.img 
   $(mouse 188,782 rclick shot:tb-popup 250,745 click pause1 shot:tb-unpinned \
     600,782 rclick 650,718 click pause1 shot:tb-edit 574,690 click 574,504 click pause1 shot:tb-edit-top \
     898,326 click pause1 shot:tb-top 700,400) $(keys "cat /arcane/system/taskbar.txt")
-pixel tb-popup 175 700 181010
-pixel tb-popup 170 700 5c4848
-pixel tb-unpinned 175 700 181010 not
-pixel tb-edit 640 764 d0778a
-pixel tb-edit 600 450 d0778a
-pixel tb-edit-top 640 35 d0778a
-pixel tb-top 640 10 181010
-pixel tb-top 640 35 5c4848
-pixel tb-top 640 790 181010 not
-pixel tb-top 1279 35 5c4848 not
+pixel tb-popup 175 700 161020
+pixel tb-popup 170 700 54486a
+pixel tb-unpinned 175 700 161020 not
+pixel tb-edit 640 764 48b4dc
+pixel tb-edit 600 450 48b4dc
+pixel tb-edit-top 640 35 48b4dc
+pixel tb-top 640 10 161020
+pixel tb-top 640 35 54486a
+pixel tb-top 640 790 161020 not
+pixel tb-top 1279 35 54486a not
 for line in "edge top" "corners rounded" "pinned jyu files edit browser settings"; do
   serial_has taskbar "$line"
 done
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/taskbar-disk.img boot build/arcane.img taskbar2 shot:tb-again \
   $(mouse 600,18 rclick 650,78 click 498,96 click pause1 898,740 click 112,782 pause1 rclick 200,709 pause1 shot:tb-round-popup)
-pixel tb-again 640 10 181010
-pixel tb-again 640 35 5c4848
-pixel tb-again 320 93 5c4848
-pixel tb-again 300 93 5c4848 not
-pixel tb-round-popup 640 764 5c4848
-pixel tb-round-popup 150 639 5c4848
-pixel tb-round-popup 94 639 5c4848 not
-pixel tb-round-popup 300 709 2e2020
+pixel tb-again 640 10 161020
+pixel tb-again 640 35 54486a
+pixel tb-again 320 93 54486a
+pixel tb-again 300 93 54486a not
+pixel tb-round-popup 640 764 54486a
+pixel tb-round-popup 150 639 54486a
+pixel tb-round-popup 94 639 54486a not
+pixel tb-round-popup 300 709 2c2140
 
 # files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
 # Then files from the arcane menu: a folder made, a file copied into it and
@@ -478,7 +478,7 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.im
     259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
   c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls")
 serial_has files-app "xarcane 0.1 - jinxed"
-pixel fa-select 340 110 b39a8e
+pixel fa-select 340 110 a99ac4
 serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
 serial_has files-app "play: no sound card"
@@ -518,14 +518,14 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/full-disk.img boot build/arcane.img ful
     226,782 click pause3 1022,135 click pause1 h i pause1 shot:full-edit 1248,13 click pause1 shot:full-less)
 # The terminal's own corner, then the room its window had.
 pixel full-jyu 40 700 000000
-pixel full-jyu 200 13 1a1313
+pixel full-jyu 200 13 1a1426
 pixel full-back 40 700 232323
 pixel full-back 340 205 000000
 # The editor from one side of the screen to the other, then as it was.
-pixel full-edit 1100 10 1a1313
-pixel full-edit 200 13 1a1313
+pixel full-edit 1100 10 1a1426
+pixel full-edit 200 13 1a1426
 pixel full-less 100 700 232323
-pixel full-less 230 135 1a1313
+pixel full-less 230 135 1a1426
 for s in full; do
   if grep -q "jinxed panic\|crashed" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
@@ -549,17 +549,17 @@ serial_has settings "settings: clock from the network off"
 serial_has settings "settings: accent 3a7bd5, wallpaper arcane"
 serial_has settings "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
 serial_has settings "settings: accent 3a7bd5, wallpaper /arcane/home/pictures/dusk.jpg"
-pixel set-appearance 190 97 181010
-pixel set-appearance 210 140 b39a8e
-pixel set-appearance 200 84 d0778a
+pixel set-appearance 190 97 161020
+pixel set-appearance 210 140 a99ac4
+pixel set-appearance 200 84 48b4dc
 pixel set-blue 200 84 3a7bd5
 # The wallpaper follows the accent: blue in place of rose.
 colours_in set-blue 1150 0 130 700 232323 3a7bd5 c9b98f
 pixel_near set-picture 100 560 de7a48
-pixel set-taskbar 640 10 181010
-pixel set-taskbar 640 35 5c4848
-pixel set-drivers 640 790 181010
-pixel set-drivers 210 333 b39a8e
+pixel set-taskbar 640 10 161020
+pixel set-taskbar 640 35 54486a
+pixel set-drivers 640 790 161020
+pixel set-drivers 210 333 a99ac4
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/settings-disk.img boot build/arcane.img settings2 shot:set-again
 serial_has settings2 "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
@@ -605,9 +605,9 @@ serial_has uefi "screen: 1280x800"
 serial_has uefi "disk: in memory, $(disk_files) files (changes are lost at power off)"
 serial_has uefi ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has uefi "jsh> cat note.txt"
-pixel uefi 640 764 5c4848
-pixel uefi 300 57 5c4848
-pixel uefi 40 763 d0778a
+pixel uefi 640 764 54486a
+pixel uefi 300 57 54486a
+pixel uefi 40 763 48b4dc
 if grep -q "jinxed panic" build/uefi.serial 2>/dev/null; then echo "FAIL [uefi] unexpected panic"; ok=0; fi
 
 # iso-cd, iso-usb: build/arcane.iso as a CD and as a USB stick (xHCI), with
@@ -618,7 +618,7 @@ for how in cd usb; do
   serial_has "iso-$how" "arcane-boot (UEFI)"
   serial_has "iso-$how" "disk: in memory, $(disk_files) files (changes are lost at power off)"
   serial_has "iso-$how" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-  pixel "iso-$how" 640 764 5c4848
+  pixel "iso-$how" 640 764 54486a
 done
 
 # usb: no PS/2 controller at all; keys and the mouse come through xHCI.
@@ -627,7 +627,7 @@ BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci -device usb-kbd -device usb-
   boot build/arcane.img usb $(keys "ls") $(mouse 40,780 click shot:usb-menu)
 serial_has usb "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 0 hubs"
 serial_has usb ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel usb-menu 200 319 181010
+pixel usb-menu 200 319 161020
 
 # usb-hub: the keyboard and the mouse behind a hub, and the mouse behind a
 # second hub on that one.
@@ -637,7 +637,7 @@ BOOT_EXTRA="-machine pc,i8042=off -device qemu-xhci,id=xhci -device usb-hub,bus=
   BOOT_VGA=std boot build/arcane.img usb-hub $(keys "ls") $(mouse 40,780 click shot:usb-hub-menu)
 serial_has usb-hub "usb: xHCI, 8 ports, 1 keyboards, 1 mice, 2 hubs"
 serial_has usb-hub ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
-pixel usb-hub-menu 200 319 181010
+pixel usb-hub-menu 200 319 161020
 
 # usb-hotplug: nothing plugged in at boot; then a keyboard types, is taken
 # out, another is plugged into the same port and types, and a mouse
@@ -654,7 +654,7 @@ serial_has usb-hotplug "usb: port 5 unplugged"
 serial_has usb-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
 serial_has usb-hotplug "arcane is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hotplug "usb: port 7: 0 keyboards, 1 mice, 0 hubs"
-pixel usb-hotplug-menu 200 319 181010
+pixel usb-hotplug-menu 200 319 161020
 if [ "$(grep -c "usb: port 5: 1 keyboards" build/usb-hotplug.serial)" = 2 ]; then echo "PASS [usb-hotplug] the keyboard was taken twice"
 else echo "FAIL [usb-hotplug] the keyboard was not taken twice"; ok=0; fi
 if grep -q "jinxed panic" build/usb-hotplug.serial; then echo "FAIL [usb-hotplug] unexpected panic"; ok=0; fi
@@ -676,7 +676,7 @@ serial_has usb-hub-hotplug ".tabi/  chime.wav  documents/  downloads/  notes.txt
 serial_has usb-hub-hotplug "arcane is written from scratch: no Linux, Unix or BSD inside."
 serial_has usb-hub-hotplug "usb: port 6.4: 0 keyboards, 1 mice, 0 hubs"
 serial_has usb-hub-hotplug "usb: port 6.2: 1 keyboards, 0 mice, 0 hubs"
-pixel usb-hub-hotplug-menu 200 319 181010
+pixel usb-hub-hotplug-menu 200 319 161020
 if [ "$(grep -c "usb: port 6.1: 1 keyboards" build/usb-hub-hotplug.serial)" = 2 ]; then echo "PASS [usb-hub-hotplug] the keyboard was taken twice"
 else echo "FAIL [usb-hub-hotplug] the keyboard was not taken twice"; ok=0; fi
 if grep -q "jinxed panic" build/usb-hub-hotplug.serial; then echo "FAIL [usb-hub-hotplug] unexpected panic"; ok=0; fi
@@ -1531,10 +1531,10 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-disk.img boot build/arcane.img lo
   $(keys "wrongpass") pause3 shot:login-wrong pause3 $(keys "arcane-test") pause4 \
   $(keys "run peek" "cat /arcane/system/account.txt" "jfetch") shot:login-jfetch $(mouse 40,780 click shot:login-menu)
 # The panel on the right; the picture in two colours (blue for rose).
-pixel login-box 830 230 2a1a1a
-pixel login-box 820 400 5c4848
-pixel login-box 850 380 8f7b76
-pixel login-box 860 440 b39a8e
+pixel login-box 830 230 261c38
+pixel login-box 820 400 54486a
+pixel login-box 850 380 857799
+pixel login-box 860 440 a99ac4
 colours_in login-box 0 0 800 700 232323 3a7bd5 c9b98f
 pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
@@ -1544,7 +1544,7 @@ serial_has login "pao@arcane"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
 else echo "PASS [login] jfetch shows only the name"; fi
-pixel login-menu 200 319 181010
+pixel login-menu 200 319 161020
 if grep -q "wrongpass" build/login.serial; then echo "FAIL [login] the password reached jsh"; ok=0
 else echo "PASS [login] the password never reaches jsh"; fi
 # shellcheck disable=SC2046
@@ -1564,7 +1564,7 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/login-session-disk.img boot build/arcan
 serial_has login-session "login: ok"
 serial_has login-session "login: text session"
 serial_has login-session "jsh> help"
-pixel login-session 640 790 181010 not
+pixel login-session 640 790 161020 not
 pixel login-session 5 5 000000
 
 # lock: Super+L, and lock in the menu, put the login back, where only the
@@ -1592,9 +1592,9 @@ serial_has lock "settings: password changed"
 serial_has lock "jsh> where"
 if grep -q "jsh> help\|arcane-test\|new-one\|guess" build/lock.serial; then echo "FAIL [lock] a password reached jsh"; ok=0
 else echo "PASS [lock] nothing typed there reaches jsh"; fi
-pixel lock-box 830 230 2a1a1a
-pixel lock-open 640 790 181010
-pixel lock-menu 830 230 2a1a1a
+pixel lock-box 830 230 261c38
+pixel lock-open 640 790 161020
+pixel lock-menu 830 230 261c38
 # shellcheck disable=SC2046,SC2086
 BOOT_VGA=std BOOT_DISK=build/login-disk.img boot build/arcane.img lock2 $new ret pause4 $(keys "whoami")
 serial_has lock2 "login: ok"
@@ -1650,8 +1650,8 @@ serial_has install "installer: starting"
 serial_has install "region: uk Europe/Paris"
 serial_has install "installer: region saved"
 serial_has install "installer: done"
-pixel install-disk 912 478 d0778a
-pixel install-done 912 478 d0778a
+pixel install-disk 912 478 48b4dc
+pixel install-done 912 478 48b4dc
 if grep -q "arcane-test" build/install.serial; then echo "FAIL [install] the password reached the serial port"; ok=0
 else echo "PASS [install] the password stays out of the log"; fi
 # shellcheck disable=SC2046
@@ -1663,7 +1663,7 @@ serial_has installed "keyboard: on (UK (QWERTY))"
 serial_has installed "time zone: Europe/Paris"
 serial_has installed "login: ok"
 serial_has installed "paint.jx"
-pixel installed-login 830 230 2a1a1a
+pixel installed-login 830 230 261c38
 # shellcheck disable=SC2046
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed2 $(keys "arcane-test") pause4 \
   $(keys "cat /arcane/home/p.txt")
@@ -1804,7 +1804,7 @@ BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(nvme_disk build/blank-nvme.im
 serial_has install-choice "installer: nvme0, 64 MiB, QEMU NVMe Ctrl"
 serial_has install-choice "installer: sata0, 64 MiB, QEMU HARDDISK"
 serial_has install-choice "installer: done"
-pixel install-choice-disk 462 330 b39a8e
+pixel install-choice-disk 462 330 a99ac4
 pixel install-choice-disk 462 300 000000
 if python3 -c 'import sys; d = open("build/blank-nvme.img", "rb").read(); sys.exit(0 if d[:8] == b"not arcane" and not any(d[8:]) else 1)'
 then echo "PASS [install-choice] the NVMe disk is left as it was"
@@ -1821,7 +1821,7 @@ BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-drive format=raw,file=build/sm
   boot build/arcane.img install-small down right right tab tab q w shift-1 shot:region-fr ret pause1 p a o ret
 serial_has install-small "installer: ata0, 32 MiB"
 serial_has install-small "region: fr UTC"
-pixel install-small 912 478 3d3030
+pixel install-small 912 478 3a3050
 if grep -q "installer: starting" build/install-small.serial; then echo "FAIL [install-small] it started"; ok=0
 else echo "PASS [install-small] nothing starts"; fi
 

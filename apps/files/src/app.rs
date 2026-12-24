@@ -739,7 +739,7 @@ mod tests {
             "/arcane/system/programs/", "/arcane/system/programs/tabi.jx=", "/arcane/system/programs/play.jx=", "/arcane/system/programs/edit.jx=",
         ]);
         os.now = 10_000;
-        Files::new(os, HOME, W, H, 0xd0778a)
+        Files::new(os, HOME, W, H, 0x48b4dc)
     }
 
     fn names(f: &Files<Fake>) -> Vec<&str> {

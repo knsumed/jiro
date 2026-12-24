@@ -1,10 +1,10 @@
-//! How arcane looks, from `/arcane/system/appearance.txt`: the accent (the rose
+//! How arcane looks, from `/arcane/system/appearance.txt`: the accent (the blue
 //! of the pictures, the login, the window dots, the menu and every coloured
 //! line, one colour for all of them), the wallpaper, one of arcane's own or a
 //! picture of the user's, and the login's picture.
 //!
 //! ```text
-//! accent d0778a
+//! accent 48b4dc
 //! wallpaper arcane
 //! login arcane
 //! ```
@@ -17,17 +17,17 @@ use crate::gfx::Color;
 mod tests;
 
 pub const PATH: &str = "/arcane/system/appearance.txt";
-/// arcane's rose, the accent by default.
-pub const ROSE: Color = 0xd0778a;
+/// The blue of Jinx's hair, the accent by default.
+pub const JINX: Color = 0x48b4dc;
 /// The red of arcane's first desktop.
 pub const RED: Color = 0xe8331c;
 
 #[cfg(not(test))]
-static ACCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(ROSE);
+static ACCENT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(JINX);
 
 #[cfg(test)]
 std::thread_local! {
-    static ACCENT: core::cell::Cell<Color> = const { core::cell::Cell::new(ROSE) };
+    static ACCENT: core::cell::Cell<Color> = const { core::cell::Cell::new(JINX) };
 }
 
 /// The accent colour now.
@@ -63,11 +63,11 @@ pub fn parse(text: &[u8]) -> Option<Color> {
 
 /// The accents the settings offer: (colour, name).
 pub const ACCENTS: [(Color, &str); 7] = [
-    (ROSE, "rose"),
+    (JINX, "jinx"),
     (RED, "red"),
     (0xd99a2b, "amber"),
     (0x5aa85a, "green"),
-    (0x2aa6ad, "teal"),
+    (0xd0778a, "rose"),
     (0x3a7bd5, "blue"),
     (0x9a5ad8, "violet"),
 ];
@@ -131,7 +131,7 @@ impl Default for Look {
 
 impl Look {
     pub const fn new() -> Look {
-        Look { accent: ROSE, wall: Wall::Arcane, login: Front::Arcane, picture: [0; PICTURE_MAX], picture_len: 0 }
+        Look { accent: JINX, wall: Wall::Arcane, login: Front::Arcane, picture: [0; PICTURE_MAX], picture_len: 0 }
     }
 
     /// The picture's path ("" if none).
@@ -192,7 +192,7 @@ impl Look {
         for (i, d) in digits.iter_mut().enumerate() {
             *d = hex[(self.accent >> (20 - 4 * i) & 0xF) as usize];
         }
-        put(core::str::from_utf8(&digits).unwrap_or("d0778a"));
+        put(core::str::from_utf8(&digits).unwrap_or("48b4dc"));
         put("\nwallpaper ");
         match self.wall {
             Wall::Picture => put(self.picture()),

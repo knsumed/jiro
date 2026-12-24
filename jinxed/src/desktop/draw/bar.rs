@@ -10,10 +10,10 @@ use crate::taskbar::{
 pub const BAR_R: i32 = 8;
 pub const POPUP_R: i32 = 6;
 /// A launcher's icon: an app that is not running, running, with the keys.
-pub const IDLE: Color = 0x8c7d77;
+pub const IDLE: Color = 0x857c99;
 pub const RUNNING: Color = TEXT;
-pub const LAUNCHER_HOVER: Color = 0x2a1d1d;
-pub(super) const HATCH: Color = 0x2a1c1c;
+pub const LAUNCHER_HOVER: Color = 0x281f3a;
+pub(super) const HATCH: Color = 0x251c36;
 
 /// The corners of the taskbar that face the screen's middle, and the one
 /// by the arcane button.
@@ -94,8 +94,8 @@ fn arcane_button(c: &mut Canvas, d: &Desktop, a: &Assets, l: &Layout, rounded: b
     let y = if l.edge == Edge::Bottom { line.y - out } else { line.y - 1 + out };
     c.fill(Rect::new(j.x, y, j.w - 1, 2), accent());
     if d.bar.label {
-        c.mask(j.x + 10, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
-        c.text(j.x + 42, j.y + (j.h - CELL_H) / 2, "arcane", TEXT_BRIGHT, &a.font);
+        c.mask(j.x + 6, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
+        c.text(j.x + 34, j.y + (j.h - CELL_H) / 2, "arcane", TEXT_BRIGHT, &a.font);
     } else {
         c.mask(j.x + (j.w - 1 - 24) / 2, j.y + (j.h - 24) / 2, &a.logo_24, TEXT, 255);
     }

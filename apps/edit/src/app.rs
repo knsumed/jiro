@@ -714,7 +714,7 @@ mod tests {
 
     fn open(files: &[(&str, &str)], path: &str) -> Edit<Fake> {
         let files = files.iter().map(|(p, t)| (String::from(*p), t.as_bytes().to_vec())).collect();
-        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::ROSE)
+        Edit::new(Fake { files, now: 1, ..Fake::default() }, path, 860, 600, look::JINX)
     }
 
     impl Edit<Fake> {

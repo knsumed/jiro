@@ -178,7 +178,7 @@ mod tests {
         f.click(500, r);
         assert_eq!(f.cursor, 16);
         let mut px = [0u32; 100 * 24];
-        f.draw(&mut Canvas::new(&mut px, 100, 24), r, true, 0xd0778a);
-        assert_eq!(px[0], 0xd0778a);
+        f.draw(&mut Canvas::new(&mut px, 100, 24), r, true, 0x48b4dc);
+        assert_eq!(px[0], 0x48b4dc);
     }
 }

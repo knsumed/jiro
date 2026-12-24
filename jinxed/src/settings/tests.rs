@@ -1,5 +1,5 @@
 use super::*;
-use crate::appearance::{RED, ROSE};
+use crate::appearance::{RED, JINX};
 use crate::desktop::draw::Assets;
 use crate::gfx::Canvas;
 
@@ -91,7 +91,7 @@ fn accents_and_wallpapers() {
     let Effect::Look(l) = click(&mut s, &w, accent_swatch(1)) else { panic!() };
     assert_eq!(l.accent, RED, "arcane's first red is still there");
     let Effect::Look(l) = click(&mut s, &w, wall_thumb(4)) else { panic!() };
-    assert_eq!((l.wall, l.accent), (Wall::Grid, ROSE));
+    assert_eq!((l.wall, l.accent), (Wall::Grid, JINX));
     assert_eq!(click(&mut s, &w, wall_thumb(0)), Effect::None, "arcane's picture is already the wallpaper");
     // The login's picture.
     assert_eq!(click(&mut s, &w, front_seg(0)), Effect::None);
@@ -256,6 +256,6 @@ fn the_accent_is_on_the_chosen_section() {
     let mut c = Canvas::new(&mut px, W as usize, H as usize);
     draw::draw(&mut c, &a, &s, &w.view(), Rect::new(0, 0, W, H));
     let row = side_row(SECTIONS.len() - 1);
-    assert_eq!(c.get(row.right() - 20, row.y + 15), ROSE);
+    assert_eq!(c.get(row.right() - 20, row.y + 15), JINX);
     assert_eq!(c.get(row.x + 2, row.y + 2), crate::desktop::draw::HOVER);
 }

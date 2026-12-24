@@ -11,8 +11,8 @@ use crate::gfx::{Canvas, CELL_H, CELL_W};
 use crate::region::LANGUAGES;
 use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
 
-const SEP: Color = 0x2a1d1d;
-const OFF: Color = 0x5a4a46;
+const SEP: Color = 0x281f3a;
+const OFF: Color = 0x524a66;
 const KNOB: Color = HOVER;
 
 /// Text made with `write!`, up to N bytes (the rest is cut).
