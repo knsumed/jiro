@@ -379,7 +379,7 @@ rm -rf build/glass-root && cp -r build/root build/glass-root && rm build/glass-r
 rm -f build/glass-disk.img
 jfs/target/release/mkjfs build/glass-disk.img build/glass-root >/dev/null
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass shot:gl-start $(keys "ls") pause1 \
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass pause2 shot:gl-start $(keys "ls") pause1 \
   $(mouse 40,14 click pause1 shot:gl-menu 900,400 click pause1 785,755 pause1 shot:gl-tip click pause2 shot:gl-settings \
     668,495 click pause3 shot:gl-flat 668,508 pause1 580,475 click pause3 shot:gl-again 640,72 down 700,142 up pause1 shot:gl-moved 271,143 click pause1 shot:gl-closed)
 serial_has glass "wallpaper: /arcane/system/wallpaper.jpg (1920x1200)"

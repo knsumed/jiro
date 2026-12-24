@@ -645,7 +645,10 @@ fn decode(path: &str, screen: &mut [Color]) -> Result<(), &'static str> {
     let bytes = &bytes[..got];
     let info = image::info_filling(bytes, sw, sh).map_err(|e| e.message())?;
     let free = process::frames().free_count() * PAGE;
-    image::memory(&info, size as u64, free).map_err(|e| e.message())?;
+    // Not for arcane's own: small enough, and all given back at the end.
+    if path != PICTURE {
+        image::memory(&info, size as u64, free).map_err(|e| e.message())?;
+    }
     let px = info.w as u64 * info.h as u64;
     let scratch = Frames::take(info.scratch as u64).ok_or(no_room)?;
     let full = Frames::take(px * 4).ok_or(no_room)?;
