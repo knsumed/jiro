@@ -7,8 +7,9 @@
 //! on it, and narrows what it wrote back into the program's structure.
 
 use jinxed::linux::abi::{nr, EFAULT, EINVAL, ENOSYS, EOPNOTSUPP, EOVERFLOW};
+use jinxed::linux::fds::Fd;
 use jinxed::linux::i386::{self, Call, UserDesc};
-use jinxed::linux::{PAGE, SCRATCH32};
+use jinxed::linux::{alsa, PAGE, SCRATCH32};
 
 use super::mem::user;
 use super::{result, signal, Lx};
@@ -67,6 +68,7 @@ fn like(n: u32) -> u64 {
         i386::FUTEX => nr::FUTEX,
         i386::SENDMSG => nr::SENDMSG,
         i386::RECVMSG => nr::RECVMSG,
+        i386::IOCTL => nr::IOCTL,
         _ => u64::MAX,
     }
 }
@@ -353,6 +355,7 @@ fn own_call(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u32, a: [u64; 6]) -> Re
             }
             Ok(id)
         }
+        i386::IOCTL => ioctl(s, lx, r, a),
         i386::SOCKETCALL => socketcall(s, lx, r, a[0], a[1]),
         i386::SENDMSG | i386::RECVMSG => msg(s, lx, r, n == i386::SENDMSG, [a[0], a[1], a[2]]),
         // glibc goes on with `clone`; `select` waits for the program to need it.
@@ -360,6 +363,26 @@ fn own_call(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u32, a: [u64; 6]) -> Re
         i386::ARCH_PRCTL => Err(-EINVAL),
         _ => Err(-ENOSYS),
     }
+}
+
+/// `ioctl`: only what `/dev/snd` is asked has another shape on i386.
+fn ioctl(s: &mut Space, lx: &mut Lx, r: &mut Regs, a: [u64; 6]) -> Result<i64, i64> {
+    let sound = matches!(lx.fds.get(a[0] as i64), Some(Fd::Pcm { .. } | Fd::Ctl { .. }));
+    let Some(shape) = alsa::i386::shape(a[1]).filter(|_| sound) else {
+        let v = super::syscall(s, lx, r, nr::IOCTL, a);
+        return if v < 0 { Err(v) } else { Ok(v) };
+    };
+    let (small, big) = shape.sizes();
+    let (mut p, mut wide) = ([0; alsa::i386::BIGGEST], [0; alsa::i386::BIGGEST]);
+    p[..small].copy_from_slice(get(lx, s.root, a[2], small as u64)?);
+    shape.widen(&p, &mut wide);
+    put(lx, s.root, scratch(), &wide[..big])?;
+    let v = super::syscall(s, lx, r, nr::IOCTL, [a[0], shape.call, scratch(), 0, 0, 0]);
+    // One that failed gives something too: how far a write went.
+    wide[..big].copy_from_slice(get(lx, s.root, scratch(), big as u64)?);
+    shape.narrow(&wide, &mut p);
+    put(lx, s.root, a[2], &p[..small])?;
+    if v < 0 { Err(v) } else { Ok(v) }
 }
 
 /// `mmap` with the offset in bytes: memory below 4 GiB only.

@@ -2220,12 +2220,14 @@ if grep -q "jinxed panic" build/usb-audio.serial build/usb-audio-only.serial; th
 
 # alsa: /dev/snd: a program that maps its ring, the volume, calls with
 # nonsense, a sound that does not break while other programs never rest
-# (tests/linux/snd.c); then Alpine's own aplay and amixer
+# (tests/linux/snd.c, and for i386); then Alpine's own aplay and amixer
 # (tools/alsa.lock): other rates and formats through alsa-lib, the card
 # itself mapped, two at once.
 tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/alsa-root && cp -r build/root build/alsa-root
 cp build/linux-tests/snd build/alsa-root/arcane/home/
+if [ -f build/linux-tests/snd32 ]; then i386=1; cp build/linux-tests/snd32 build/alsa-root/arcane/home/
+else i386=0; echo "SKIP [alsa] i386: no 32-bit libc (gcc-multilib)"; fi
 python3 - build/alsa-root/arcane/home <<'PY'
 import math, sys, wave
 for name, hz, rate, channels, size in [("a", 523, 44100, 2, 2), ("b", 700, 48000, 2, 2), ("c", 900, 16000, 1, 3)]:
@@ -2244,9 +2246,17 @@ if [ $alsa = 1 ]; then
     $(keys "run $bin/amixer sset Master 35%" "volume"))
   sounds+=" 523:950-1050 900:950-1050 700:950-1050"
 fi
+if [ $i386 = 1 ]; then
+  line=($(keys "run ./snd32 two") pause2 "${line[@]}" $(keys "run ./snd32") pause8)
+  sounds="${sounds/2100/2100 440+660:950-1100}"
+fi
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_SOUND=build/alsa.wav BOOT_DISK=build/alsa.img boot build/arcane.img alsa $(keys "run ./snd play") pause2 $(keys "run ./snd two") pause2 $(keys "run ./snd busy") pause5 "${line[@]}" $(keys "run ./snd") pause6
 for l in "snd: mapped ok" "snd: busy: late 0 times" "snd: volume ok" "snd: hostile ok"; do serial_has alsa "$l"; done
+if [ $i386 = 1 ]; then
+  if [ "$(grep -c "^snd: \(volume\|hostile\|mapped\) ok" build/alsa.serial)" = 9 ]; then echo "PASS [alsa] i386 too"
+  else echo "FAIL [alsa] i386: some checks are missing"; ok=0; fi
+fi
 if [ $alsa = 1 ]; then
   for l in "card 0: arcane [AC'97], device 0: AC'97 [AC'97]" "Mono: Playback 35 [35%]" "volume: 35%"; do serial_has alsa "$l"; done
 fi
@@ -2308,18 +2318,20 @@ if [ -x build/alsa-tools/usr/bin/arecord ]; then
   done
   # A webcam's microphone comes first, which refuses to be started once, with
   # a keyboard in it: both work, and a sound card plugged in after it plays, at
-  # once each of the four times; then a newer one does, until it is out.
+  # once each of the six times; then a newer one does, until it is out.
   n=headset-mic; rm -f build/headset.sock build/$n-a.wav build/$n-b.wav
   cp build/alsa.img build/headset.img
   PYTHONUNBUFFERED=1 python3 tests/usb/headset.py mic build/headset.sock build/headset-mic.wav > build/$n.log & headset=$!
-  again=(); for _ in 1 2 3; do again+=(mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 mon:device_del:u1 pause1); done
+  again=(); for _ in 1 2 3 4 5; do again+=(mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 mon:device_del:u1 pause1); done
   # shellcheck disable=SC2046
   BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -audiodev wav,id=snd2,path=build/$n-a.wav -audiodev wav,id=snd3,path=build/$n-b.wav" \
     boot build/arcane.img "$n" mon:device_add:usb-redir,bus=xhci.0,port=1,chardev=c,id=hs pause4 "${again[@]}" \
     mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 $(keys "run $bin/aplay b.wav") pause2 $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 $(keys "run $bin/aplay 1.wav") pause3 \
     mon:device_add:usb-audio,bus=xhci.0,port=3,audiodev=snd3,id=u2 pause2 $(keys "run beep 880 500") pause1 mon:device_del:u2 pause2 $(keys "run beep 300 500") pause1
   kill $headset 2>/dev/null; wait $headset 2>/dev/null
-  serial_has "$n" "usb: port 1: 1 keyboards"
+  serial_has "$n" ": 1 keyboards, 0 mice, 0 hubs"
+  if [ "$(grep -c "sound: now USB audio" build/$n.serial)" = 6 ]; then echo "PASS [$n] a card plugged in six times plays each time"
+  else echo "FAIL [$n] a card plugged in six times did not play each time"; ok=0; fi
   serial_has "$n" "volume: 35%"
   if grep -qx refused build/$n.log; then echo "PASS [$n] its microphone was started again"; else echo "FAIL [$n] its microphone was not refused"; ok=0; fi
   for check in "a.wav 700:950-1050 500:1900-2100 300:400-600" "b.wav 880:400-600"; do

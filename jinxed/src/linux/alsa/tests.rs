@@ -220,7 +220,7 @@ fn both_sides_say_where_they_are() {
     put64(&mut p, 72, u64::MAX);
     assert_eq!(s.sync(&mut p, |ns| ns), Err(-EINVAL));
     // One far from the card's: nothing breaks.
-    for appl in [480, 479, 1 << 40, 0, s.boundary - 1] {
+    for appl in [480, 479, 1 << 29, 0, s.boundary - 1] {
         put32(&mut p, 0, 0);
         put64(&mut p, 72, appl);
         s.sync(&mut p, |ns| ns).unwrap();

@@ -43,6 +43,7 @@ fi
 # host's i386 glibc (its loader in /lib, libc.so.6 in /lib32).
 if [ -f /lib32/libc.so.6 ] && gcc -m32 -static-pie -O2 -Wall -pthread -o "$out/x32" tests/linux/i386/x32.c 2>/dev/null; then
   gcc -m32 -O2 -Wall -pthread -o "$out/x32dyn" tests/linux/i386/x32.c
+  gcc -m32 -static-pie -O2 -Wall -o "$out/snd32" tests/linux/snd.c
   mkdir -p "$glibc/lib" "$glibc/lib32"
   cp -L /lib/ld-linux.so.2 "$glibc/lib/"
   cp -L /lib32/libc.so.6 "$glibc/lib32/"

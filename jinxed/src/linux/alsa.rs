@@ -4,6 +4,8 @@
 //! that want another go through alsa-lib's own conversions. The calls and
 //! the memory are `lx::snd`'s.
 
+pub mod i386;
+
 use super::abi::{EBADFD, EBUSY, EINVAL, EPIPE};
 
 /// Frames a second, and bytes of one.
@@ -306,7 +308,8 @@ impl Stream {
         }
         let (period, buffer) = (period as u64, buffer as u64);
         let mut boundary = buffer;
-        while boundary * 2 <= i64::MAX as u64 - buffer {
+        // Half a day of sound: an i386 program counts no further.
+        while boundary * 2 <= i32::MAX as u64 - buffer {
             boundary *= 2;
         }
         *self = Stream { state: State::Setup, period, buffer, boundary, start: 1, stop: buffer, avail_min: period, clock: self.clock, ..Stream::new(self.capture) };

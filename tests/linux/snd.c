@@ -2,7 +2,8 @@
  * is told of it, and calls with nonsense in them. "snd play": only a tone of
  * 440 Hz for 1 s, through the mapped ring; "snd two": 660 Hz with it, from a
  * child; "snd busy": 440 Hz while three programs never rest, each period asked
- * of a chain of four processes as Firefox does, with 40 ms in the ring. MIT. */
+ * of a chain of four processes as Firefox does, with 40 ms in the ring. Built
+ * for i386 too (snd32), whose shapes are smaller. MIT. */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -20,16 +21,21 @@
 
 /* The kernel's shapes (sound/asound.h), as bytes with names for what is
  * used here. */
-struct hw { uint32_t flags, masks[8][8]; struct { uint32_t min, max, flags; } iv[21]; uint32_t rest[24]; };
-struct sync { uint32_t flags, pad; int32_t state, pad1; uint64_t hw; int64_t t[2]; int32_t susp, pad2; int64_t a[2]; uint64_t pad3; uint64_t appl, avail_min; uint64_t pad4[6]; };
-struct xfer { int64_t result; void *buf; uint64_t frames; };
-struct value { uint32_t id[16], indirect, pad; int64_t v[128]; uint8_t rest[128]; };
-_Static_assert(sizeof(struct hw) == 608 && sizeof(struct sync) == 136 && sizeof(struct value) == 1224, "sizes");
+struct hw { uint32_t flags, masks[8][8]; struct { uint32_t min, max, flags; } iv[21]; uint32_t rest[22]; unsigned long fifo; };
+struct sync {
+    uint32_t flags;
+    union { struct { int32_t state, pad1; unsigned long hw; long t[2]; int32_t susp; long a[2]; }; long pad2[64 / sizeof(long)]; };
+    union { struct { unsigned long appl, avail_min; }; long pad3[64 / sizeof(long)]; };
+};
+struct xfer { long result; void *buf; unsigned long frames; };
+struct value { uint32_t id[16], indirect; long v[128]; uint8_t rest[128]; };
+#define SIZE(x86_64, i386) (sizeof(long) == 8 ? x86_64 : i386)
+_Static_assert(sizeof(struct hw) == SIZE(608, 604) && sizeof(struct sync) == SIZE(136, 132) && sizeof(struct value) == SIZE(1224, 708), "sizes");
 
 #define HW_REFINE _IOWR('A', 0x10, struct hw)
 #define HW_PARAMS _IOWR('A', 0x11, struct hw)
 #define HW_FREE _IO('A', 0x12)
-#define STATUS _IOR('A', 0x20, char[152])
+#define STATUS _IOR('A', 0x20, char[SIZE(152, 108)])
 #define SYNC _IOWR('A', 0x23, struct sync)
 #define PREPARE _IO('A', 0x40)
 #define START _IO('A', 0x42)
@@ -153,7 +159,7 @@ static int volume(void) {
     CHECK(!ioctl(d, SUBSCRIBE, &on), "subscribe");
     CHECK(read(d, e, 200) == -1 && errno == EAGAIN, "no event yet");
     CHECK(!ioctl(c, ELEM_READ, &v), "read the volume");
-    int64_t was = v.v[0];
+    long was = v.v[0];
     v.v[0] = 101;
     CHECK(ioctl(c, ELEM_WRITE, &v) == -1 && errno == EINVAL, "too loud");
     v.v[0] = 37;
@@ -179,8 +185,8 @@ static int hostile(void) {
     static char page[8192];
     int fd = stream(1, 960), c = open("/dev/snd/controlC0", O_RDWR);
     CHECK(fd >= 0, "stream");
-    uint64_t places[] = { 0, 1, 0xffff800000000000, 0xffffffffffffff00, 0x7fffffffff00, 1 << 20 };
-    static const int sizes[] = { 0, 4, 8, 24, 64, 72, 80, 136, 152, 272, 288, 376, 608, 1224 };
+    unsigned long places[] = { 0, 1, (unsigned long)0xffff800000000000, -256, (unsigned long)0x7fffffffff00, 1 << 20 };
+    static const int sizes[] = { 0, 4, 8, 12, 16, 24, 64, 72, 80, 104, 108, 128, 132, 136, 152, 272, 288, 376, 604, 608, 708, 1224 };
     for (int k = 0; k < 2; k++)
         for (int nr = 0; nr < 256; nr++)
             for (unsigned s = 0; s < sizeof sizes / 4; s++)
