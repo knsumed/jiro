@@ -2162,7 +2162,7 @@ jfs/target/release/mkjfs build/apart.img build/apart-root >/dev/null
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart $(keys "run flat run portal documents/given.txt") pause4 \
   pgdn pgdn shot:apart-open ret pause3 $(mouse 230,555 click) n e w dot t x t pause1 shot:apart-save ret pause3 \
   $(keys "cat documents/given.txt" "cat new.txt" "run flat run hello" "through a script") ctrl-d pause2 $(keys "echo given > two.txt" "run flat run portal two.txt") pause4 \
-  esc pause2 $(keys "ls /arcane/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link ret pause4 shot:apart-tabi
+  esc pause2 $(keys "ls /arcane/flat" "echo given > two.txt" "run flat run portal two.txt link") pause4 shot:apart-link tab ret pause4 shot:apart-tabi
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/apart.img boot build/arcane.img apart-int $(keys "echo given > two.txt" "run flat run portal two.txt wait") pause3 ctrl-c pause2 \
   $(keys "ls /arcane/flat" "tasks") pause1
@@ -2184,6 +2184,7 @@ tools/build-linux-tests.sh build/linux-tests >/dev/null
 rm -rf build/notify-root && cp -r build/root build/notify-root
 nr=build/notify-root/arcane
 cp build/linux-tests/desktop "$nr/home/desktop.elf"
+nasm -f bin -i tests/hostile/ -o "$nr/system/programs/shot.jx" tests/hostile/shot.asm
 c=$(printf '%064d' 0); v=${c:0:12}
 for at in app/org.jiro.Desktop runtime/org.jiro.Platform/25.08; do
   mkdir -p "$nr/flat/$at/$v/files/bin" && printf '%s 1' "$c" > "$nr/flat/$at/active"
@@ -2214,8 +2215,8 @@ screen_has notify-text "jsh: hello"
 # toast's button brings.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/notify-disk.img boot build/arcane.img notify-ask \
-  $(keys "run desktop.elf ask") pause9 shot:n-first esc pause3 shot:n-behind $(mouse 1100,733 click) pause2 shot:n-look esc pause2
-for line in "desktop: bad ones ended" "desktop: no 1" "notification: arcane: a program asks: open a file" "desktop: no 2"; do
+  $(keys "run desktop.elf ask") pause9 shot:n-first esc pause3 shot:n-behind $(mouse 1100,733 click) pause2 shot:n-look esc pause2 $(keys "run shot")
+for line in "desktop: bad ones ended" "desktop: no 1" "notification: arcane: a program asks: open a file" "desktop: no 2" "no picture for it"; do
   serial_has notify-ask "$line"
 done
 # A stick, and a disk with no room.
