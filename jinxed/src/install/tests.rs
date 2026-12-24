@@ -404,6 +404,43 @@ fn a_disk_with_the_older_efi_partition_is_updated_in_place() {
 }
 
 #[test]
+fn an_install_stopped_over_the_older_layout_leaves_no_arcane() {
+    let (disk, mut src) = before_an_update();
+    let (old, _) = as_installed_before(&disk);
+    let first = || {
+        let mut s = [0u8; SECTOR];
+        old.clone().read(0, &mut s).unwrap();
+        mbr::esp_sectors(&s, mbr::MIN_SECTORS)
+    };
+    let mut job = Job::new(old.clone(), old.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
+    assert_eq!(first(), Some(mbr::OLD_ESP_SECTORS));
+    // From the first step to the last but one.
+    while job.phase() != Phase::Table {
+        assert_eq!(job.step(&mut src), State::Working);
+        assert_eq!(first(), None);
+    }
+    assert_eq!(run(&mut job, &mut src), State::Done);
+    assert_eq!(first(), Some(mbr::ESP_SECTORS));
+}
+
+/// A disk of jiro: the same table, with every path under /jiro.
+#[test]
+fn a_disk_of_jiro_is_named_and_left_alone() {
+    let (disk, src) = before_an_update();
+    let (old, start) = as_installed_before(&disk);
+    for s in (start + 1..).take(jfs::default_table(mbr::MIN_SECTORS - mbr::JFS_START) as usize) {
+        let mut bytes = old.bytes.borrow_mut();
+        let sector = &mut bytes[s as usize * SECTOR..][..SECTOR];
+        let text = std::str::from_utf8(sector).unwrap().trim_end_matches('\0').replace(" /arcane", " /jiro");
+        sector.fill(0);
+        sector[..text.len()].copy_from_slice(text.as_bytes());
+    }
+    let before = old.bytes.borrow().clone();
+    assert_eq!(Job::update(old.clone(), old.part(start), leak_table(), &src).err(), Some(Refused::Jiro));
+    assert!(*old.bytes.borrow() == before, "nothing is written");
+}
+
+#[test]
 fn a_jinxed_too_big_for_the_older_efi_partition_is_refused() {
     let (disk, _) = before_an_update();
     let (old, start) = as_installed_before(&disk);

@@ -1321,6 +1321,7 @@ fn refused(r: Refused) -> &'static str {
         Refused::BootFilesTooBig => "the boot files are too big",
         Refused::SmallBoot => "its boot partition is too small for this arcane",
         Refused::NoArcane => "the arcane on the disk is damaged",
+        Refused::Jiro => "it was installed by jiro: arcane cannot update it",
         Refused::OldJfs => "this arcane's file system is too old to update",
         Refused::NoRoom => "the disk is too full: free some room in arcane first",
     }

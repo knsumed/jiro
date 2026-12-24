@@ -1614,7 +1614,7 @@ fn fail(out: &mut (impl Write + ?Sized), cmd: &str, e: Error, path: &str) -> cor
         Error::DiskFull => return writeln!(out, "\u{1}{}: disk full", cmd),
         Error::TableFull => return writeln!(out, "\u{1}{}: too many files", cmd),
         Error::IntoItself => return writeln!(out, "\u{1}{}: can't move a folder into itself", cmd),
-        Error::Io | Error::NotJfs | Error::BadTable => return writeln!(out, "\u{1}{}: disk error", cmd),
+        Error::Io | Error::NotJfs | Error::BadTable | Error::OldRoot => return writeln!(out, "\u{1}{}: disk error", cmd),
     };
     writeln!(out, "\u{1}{}: {}: {}", cmd, what, path)
 }

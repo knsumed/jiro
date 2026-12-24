@@ -118,6 +118,12 @@ pub fn jinxed_end(len: u64) -> u64 {
     JINXED + len.next_multiple_of(4096) + JINXED_BSS_MAX
 }
 
+/// Whether `jinxed`, a JINXED.BIN, starts with the header of jinxed/linker.ld
+/// and was made to run at `JINXED`: an installed disk may have another.
+pub fn jinxed_head(jinxed: &[u8]) -> bool {
+    jinxed.get(2..8) == Some(b"JINXED") && jinxed.get(8..16) == Some(&JINXED.to_le_bytes())
+}
+
 /// True if [LOW_START, LOW_END) and [JINXED, `end`) are all memory jinxed may
 /// use, and none of it is in `taken` (start, length): the loader's own
 /// code, stack and buffers.

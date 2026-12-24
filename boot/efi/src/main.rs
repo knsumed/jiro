@@ -380,6 +380,10 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
         Ok(_) => return l.fail("JINXED.BIN is larger than 16 MiB"),
         Err(e) => return l.fail(e),
     };
+    // SAFETY: `read` filled these bytes.
+    if !jinxed_head(unsafe { core::slice::from_raw_parts(jinxed.0 as *const u8, jinxed.1 as usize) }) {
+        return l.fail("JINXED.BIN is of another version than this arcane-boot");
+    }
     // No DISK.IMG: an installed arcane, whose files are on the disk itself.
     let files = match l.read(fs, FILES_PATH, ARCANE_MEMORY, MAP_LIMIT) {
         Ok(f) => f,

@@ -119,12 +119,10 @@ send() {
   for k in "$@"; do
     case $k in
       pause*) sleep "${k#pause}" ;;
-      # until:TEXT: wait (30 s at most) for TEXT on COM1, ':' for spaces
-      until:*) for _ in $(seq 300); do grep -aqF "$(echo "${k#until:}" | tr ':' ' ')" "build/$name.serial" && break; sleep 0.1; done ;;
+      # until:TEXT: wait (60 s at most) for TEXT on COM1, ':' for spaces
+      until:*) for _ in $(seq 600); do grep -aqF "$(echo "${k#until:}" | tr ':' ' ')" "build/$name.serial" && break; sleep 0.1; done ;;
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
-      # until:NAME:TEXT: waits for TEXT ('.' for spaces) on the serial line
-      until:*) k=${k#until:}; for _ in $(seq 600); do grep -q "${k#*:}" "build/${k%%:*}.serial" 2>/dev/null && break; sleep 0.1; done ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
@@ -2186,19 +2184,19 @@ cp build/esp/EFI/BOOT/BOOTX64.EFI build/big-root/arcane/system/boot/bootx64.efi
 jfs/target/release/mkjfs build/big-disk.img build/big-root >/dev/null
 python3 tools/make-iso.py build/big.iso build/esp/EFI/BOOT/BOOTX64.EFI build/jinxed.bin build/big-disk.img
 rm -rf build/big-root build/target-big.img && truncate -s 64M build/target-big.img
-BOOT_VGA=std boot build/arcane-big.img big-jinxed until:big-jinxed:jyu:.ready
-BOOT_MENU="down ret" boot build/arcane-big.img big-jinxed-text until:big-jinxed-text:jyu:.ready pause1 h e l p ret
+BOOT_VGA=std boot build/arcane-big.img big-jinxed until:ready
+BOOT_MENU="down ret" boot build/arcane-big.img big-jinxed-text until:ready pause1 h e l p ret
 big_disk() { echo "-drive format=raw,file=build/$1.img,if=ide,index=1"; }
-password="j i r o minus t e s t"
+password="a r c a n e minus t e s t"
 # BOOT_EFI=other: UEFI, with the disks of BOOT_EXTRA alone.
 # shellcheck disable=SC2046,SC2086
 BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-cdrom build/big.iso $(big_disk target-big)" \
-  boot build/arcane.img big-jinxed-install until:big-jinxed-install:jyu:.ready pause3 \
+  boot build/arcane.img big-jinxed-install until:ready pause3 \
   tab right tab right right ret ret pause1 p a o tab $password tab $password ret \
-  until:big-jinxed-install:installer:.done
+  until:done
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(big_disk target-big)" boot build/arcane.img big-jinxed-installed \
-  until:big-jinxed-installed:jyu:.ready pause3 $(keys "arcane-test") pause4 $(keys "write /arcane/home/p.txt kept" "rm /arcane/system/programs/paint.jx")
+  until:ready pause3 $(keys "arcane-test") pause4 $(keys "write /arcane/home/p.txt kept" "rm /arcane/system/programs/paint.jx")
 # The same jfs behind an EFI partition of 16 MiB with nothing in it.
 python3 -c '
 import struct
@@ -2213,11 +2211,11 @@ old[34816 * 512:34816 * 512 + len(d) - jfs * 512] = d[jfs * 512:]
 open("build/target-old.img", "wb").write(old)'
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-cdrom build/big.iso $(big_disk target-old)" \
-  boot build/arcane.img big-jinxed-update until:big-jinxed-update:jyu:.ready pause3 ret pause1 ret \
-  until:big-jinxed-update:installer:.done
+  boot build/arcane.img big-jinxed-update until:ready pause3 ret pause1 ret \
+  until:done
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$(big_disk target-old)" boot build/arcane.img big-jinxed-updated \
-  until:big-jinxed-updated:jyu:.ready pause3 $(keys "arcane-test") pause4 $(keys "cat /arcane/home/p.txt" "ls /arcane/system/programs")
+  until:ready pause3 $(keys "arcane-test") pause4 $(keys "cat /arcane/home/p.txt" "ls /arcane/system/programs")
 for s in big-jinxed big-jinxed-text big-jinxed-install big-jinxed-installed big-jinxed-update big-jinxed-updated; do
   serial_has $s "big-jinxed: 8 MiB as built"
   serial_has $s "jyu: ready"
@@ -2236,6 +2234,41 @@ serial_has big-jinxed-updated "files: on the disk"
 serial_has big-jinxed-updated "login: ok"
 serial_has big-jinxed-updated "kept"
 serial_has big-jinxed-updated "paint.jx"
+# That disk as jiro left it, every path under /jiro: refused by its name, and
+# not a byte of it changes.
+python3 -c '
+import struct
+d = bytearray(open("build/target-old.img", "rb").read())
+jfs = struct.unpack_from("<I", d, 470)[0] * 512
+table = int(d[jfs:jfs + 512].split(b"table 1 ")[1].split(b"\n")[0])
+for at in range(jfs + 512, jfs + 512 * (1 + table), 512):
+    s = bytes(d[at:at + 512]).rstrip(b"\0").replace(b" /arcane", b" /jiro")
+    d[at:at + 512] = s.ljust(512, b"\0")
+open("build/target-jiro.img", "wb").write(d)'
+cp build/target-jiro.img build/target-jiro2.img
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_EFI=other BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="-cdrom build/big.iso $(big_disk target-jiro)" \
+  boot build/arcane.img big-jinxed-jiro until:ready pause3 ret pause1 ret until:failed
+serial_has big-jinxed-jiro "installer: failed: it was installed by jiro: arcane cannot update it"
+if cmp build/target-jiro.img build/target-jiro2.img; then echo "PASS [big-jinxed-jiro] the disk did not change"
+else echo "FAIL [big-jinxed-jiro] the disk changed"; ok=0; fi
+# arcane-boot says why it does not start: no RAM where jinxed goes (BIOS), a
+# jinxed linked for 1 MiB as before (UEFI).
+BOOT_EXTRA="-m 40" boot build/arcane.img big-jinxed-ram
+serial_has big-jinxed-ram "not enough memory: arcane needs 64 MiB"
+screen_has big-jinxed-ram "not enough memory: arcane needs 64 MiB"
+BOOT_EXTRA="-m 64" boot build/arcane-big.img big-jinxed-64
+serial_has big-jinxed-64 "big-jinxed: 8 MiB as built"
+rm -rf build/other-esp && mkdir -p build/other-esp/EFI/BOOT build/other-esp/ARCANE
+cp build/esp/EFI/BOOT/BOOTX64.EFI build/other-esp/EFI/BOOT/
+python3 -c '
+d = bytearray(open("build/esp/ARCANE/JINXED.BIN", "rb").read())
+assert d[2:16] == b"JINXED" + (0x2000000).to_bytes(8, "little")
+d[8:16] = (0x100000).to_bytes(8, "little")
+open("build/other-esp/ARCANE/JINXED.BIN", "wb").write(d)'
+BOOT_EFI=other BOOT_VGA=std BOOT_EXTRA="-drive format=raw,file=fat:rw:build/other-esp" boot build/arcane.img big-jinxed-other
+serial_has big-jinxed-other "JINXED.BIN is of another version than this arcane-boot"
+rm -rf build/other-esp build/target-jiro.img build/target-jiro2.img
 rm -f build/big.iso build/big-disk.img build/arcane-big.img build/target-big.img build/target-old.img
 
 # nonet: no card at all.

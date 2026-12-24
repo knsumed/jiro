@@ -8,7 +8,9 @@ SECTIONS {
        the first page tables at 0x80000, and the first stack runs down from
        0x80000. */
     . = 0x2000000;
-    .text : { KEEP(*(.text.start)) *(.text .text.*) }
+    /* First a jump over the header (jmp +14), "JINXED" and where it is linked:
+       arcane-boot for UEFI (jinxed_head) starts no jinxed made for elsewhere. */
+    .text : { SHORT(0x0EEB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x2000000) KEEP(*(.text.start)) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }
     .data : { *(.data .data.*) }
     __image_end = .;

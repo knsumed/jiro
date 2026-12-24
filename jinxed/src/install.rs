@@ -3,7 +3,8 @@
 //! table (`mbr`). One small piece per `step`, so the installer's screen
 //! keeps moving.
 //!
-//! The order matters: until the table is written the disk does not start
+//! The order matters: the old table is erased first, and until the new one
+//! is written the disk does not start
 //! as an installed arcane, and its jfs never lacks the account (a jfs with no
 //! account would start with no password). Files are filled after they are
 //! reserved, so a stopped install can leave old sectors of the disk in one;
@@ -68,6 +69,8 @@ pub enum Refused {
     SmallBoot,
     /// An update of a disk with no arcane jinxed can read.
     NoArcane,
+    /// An update of a disk installed before arcane had its name.
+    Jiro,
     /// An update of a jfs 1: it writes its whole table in place, where a
     /// power cut could lose every file.
     OldJfs,
@@ -299,7 +302,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         whole.read(0, &mut table0).map_err(|_| Refused::NoArcane)?;
         let esp_sectors = mbr::esp_sectors(&table0, whole.sectors()).ok_or(Refused::NoArcane)?;
         let files = boot_files(src, esp_sectors)?;
-        let mut v = Volume::mount(target, table).map_err(|_| Refused::NoArcane)?;
+        let mut v = Volume::mount(target, table).map_err(|e| if e == Error::OldRoot { Refused::Jiro } else { Refused::NoArcane })?;
         if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
             return Err(Refused::NoArcane);
         }
@@ -395,6 +398,12 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     fn next<S: Disk>(&mut self, src: &mut Volume<S>) -> Result<(), &'static str> {
         match self.phase {
             Phase::Esp | Phase::Boot => {
+                // The table of an arcane that was here, first: its files may
+                // be where the new ones go.
+                if self.phase == Phase::Esp && self.esp_next == 0 {
+                    self.whole.write(0, &[0; SECTOR]).map_err(why)?;
+                    self.whole.flush().map_err(why)?;
+                }
                 let end = (self.esp_next + ESP_BATCH).min(self.esp_end);
                 for lba in self.esp_next..end {
                     let mut failed = None;

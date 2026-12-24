@@ -49,6 +49,18 @@ fn a_short_map_is_not_cut() {
     assert_eq!(regions(&map, &mut out), 64);
 }
 
+#[test]
+fn a_jinxed_made_for_another_place_is_refused() {
+    let mut head = *b"\xEB\x0EJINXED\0\0\0\x02\0\0\0\0code";
+    assert!(jinxed_head(&head));
+    assert!(!jinxed_head(&head[..15]));
+    head[11] = 0; // 1 MiB, as before
+    head[10] = 0x10;
+    assert!(!jinxed_head(&head));
+    assert!(!jinxed_head(&[0x55; 4096]), "code, no header");
+    assert!(!jinxed_head(&[]));
+}
+
 /// Free memory below 636 KiB and from 1 MiB to 64 MiB.
 fn free_map() -> [Descriptor; 3] {
     [d(7, 0, 0x9F), d(6, 0x9F000, 0x61), d(7, 0x100000, 0x3F00)]
