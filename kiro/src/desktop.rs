@@ -741,21 +741,26 @@ impl Desktop {
     }
 
     /// The wheel turned `dz` clicks (positive down) with the pointer where
-    /// it is: for the window whose content is under it, unless a menu is
-    /// open or the taskbar is under it.
+    /// it is.
     pub fn wheel(&self, dz: i32) -> Action {
+        match self.under() {
+            Some((id, ..)) if dz != 0 => Action::Wheel { id, dz },
+            _ => Action::None,
+        }
+    }
+
+    /// The window whose content is under the pointer, and where in it: none
+    /// if a menu is open or the taskbar is under it.
+    pub fn under(&self) -> Option<(u32, i32, i32)> {
         let (x, y) = self.pointer;
-        if dz == 0 || self.menu_open || self.popup.is_some() || self.editing || self.drag.is_some() {
-            return Action::None;
+        if self.menu_open || self.popup.is_some() || self.editing || self.drag.is_some() {
+            return None;
         }
         let l = self.layout();
         if l.shown && l.bar.contains(x, y) {
-            return Action::None;
+            return None;
         }
-        match self.content_at(x, y) {
-            Some(w) => Action::Wheel { id: w.id, dz },
-            None => Action::None,
-        }
+        self.content_at(x, y).map(|w| (w.id, x - w.content().x, y - w.content().y))
     }
 
     /// The window on top at `x, y`, if that point is in its content.

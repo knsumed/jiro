@@ -1,10 +1,11 @@
 //! PS/2 keyboard: scancode set 1 to keys, in the layout chosen
 //! (`keymap::current`).
 
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::keymap::{self, Level};
 use crate::latin;
+use crate::usb::hid::{CAPS_LOCK, NUM_LOCK};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -37,6 +38,10 @@ pub enum Key {
     /// stops a program.
     Copy,
     Paste,
+    /// The volume keys, and the one that turns the sound off and on.
+    VolumeUp,
+    VolumeDown,
+    Mute,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -45,6 +50,7 @@ const LSHIFT: u8 = 0x2A;
 const RSHIFT: u8 = 0x36;
 const CTRL: u8 = 0x1D;
 const CAPS: u8 = 0x3A;
+const NUM: u8 = 0x45;
 /// After the E0 prefix the right one: AltGr.
 const ALT: u8 = 0x38;
 /// Left and right Super, after the E0 prefix.
@@ -52,6 +58,14 @@ const LSUPER: u8 = 0x5B;
 const RSUPER: u8 = 0x5C;
 const TAB: u8 = 0x0F;
 const PRINT: u8 = 0x37;
+/// After the E0 prefix too.
+const MUTE: u8 = 0x20;
+const LOUDER: u8 = 0x30;
+const SOFTER: u8 = 0x2E;
+/// The keypad's first and last keys that Num Lock changes: digits, or
+/// what the keys with arrows do.
+const PAD: u8 = 0x47;
+const PAD_END: u8 = 0x53;
 
 /// Shift is down, as the last scancode left it.
 pub fn shift() -> bool {
@@ -59,6 +73,13 @@ pub fn shift() -> bool {
 }
 
 static SHIFT: AtomicBool = AtomicBool::new(false);
+
+/// The lights a keyboard should show (`usb::hid::CAPS_LOCK`...).
+pub fn lights() -> u8 {
+    LIGHTS.load(Ordering::Relaxed)
+}
+
+static LIGHTS: AtomicU8 = AtomicU8::new(0);
 
 /// For a password, `^` and `` ` `` are characters like the others: what is
 /// typed does not show, and a password has no accents.
@@ -75,10 +96,12 @@ pub struct Decoder {
     ctrl: bool,
     altgr: bool,
     caps: bool,
+    num: bool,
     alt: bool,
     /// Tabs since the left Alt went down.
     tabs: u8,
     logo: bool,
+    /// Print Screen, or the key that turns the sound off, is down.
     print: bool,
     /// An accent typed before its letter.
     accent: Option<char>,
@@ -93,6 +116,7 @@ impl Decoder {
             ctrl: false,
             altgr: false,
             caps: false,
+            num: false,
             alt: false,
             tabs: 0,
             logo: false,
@@ -121,10 +145,12 @@ impl Decoder {
             (true, ALT) => self.altgr = !released,
             (false, ALT) => (self.alt, self.tabs) = (!released, 0),
             (true, LSUPER | RSUPER) => self.logo = !released,
-            (true, PRINT) => self.print = !released,
+            (true, PRINT | MUTE) => self.print = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
+            (false, NUM) if !released => self.num = !self.num,
             _ => {}
         }
+        LIGHTS.store(self.caps as u8 * CAPS_LOCK | self.num as u8 * NUM_LOCK, Ordering::Relaxed);
         SHIFT.store(self.shift_left || self.shift_right, Ordering::Relaxed);
         if released {
             return None;
@@ -133,7 +159,7 @@ impl Decoder {
     }
 
     fn pressed(&mut self, extended: bool, code: u8, repeat: bool) -> Option<Key> {
-        let modifier = if extended { matches!(code, CTRL | ALT) } else { matches!(code, LSHIFT | RSHIFT | CTRL | CAPS | ALT) };
+        let modifier = if extended { matches!(code, CTRL | ALT) } else { matches!(code, LSHIFT | RSHIFT | CTRL | CAPS | ALT | NUM) };
         if modifier {
             return None;
         }
@@ -141,8 +167,15 @@ impl Decoder {
         let plainly = PLAIN.load(Ordering::Relaxed);
         let accent = self.accent.take().filter(|_| !plainly);
 
-        if extended {
+        let digit = !extended && (PAD..=PAD_END).contains(&code) && self.num != (self.shift_left || self.shift_right);
+        if let (true, Some(&c)) = (digit, b"789-456+1230.".get((code - PAD.min(code)) as usize)) {
+            return Some(Key::Char(c as char));
+        }
+        // Without Num Lock its keys are those with arrows.
+        if extended || (PAD..=PAD_END).contains(&code) {
             return match code {
+                0x4A if !extended => Some(Key::Char('-')),
+                0x4E if !extended => Some(Key::Char('+')),
                 0x48 => Some(Key::Up),
                 0x50 => Some(Key::Down),
                 0x4B => Some(Key::Left),
@@ -154,6 +187,9 @@ impl Decoder {
                 0x53 => Some(Key::Delete),
                 0x1C => Some(Key::Enter), // keypad Enter
                 PRINT if !repeat => Some(Key::PrintScreen),
+                MUTE if !repeat => Some(Key::Mute),
+                LOUDER => Some(Key::VolumeUp),
+                SOFTER => Some(Key::VolumeDown),
                 _ => None,
             };
         }
@@ -280,6 +316,25 @@ mod tests {
         assert_eq!(press(&mut d, &[0xE0, 0x49, 0xE0, 0xC9, 0xE0, 0x51, 0xE0, 0xD1, 0x01, 0x81]), vec![PageUp, PageDown, Escape]);
         // The byte after a prefix is not read as a plain key.
         assert_eq!(press(&mut d, &[0xE0, 0x1C]), vec![Key::Enter]);
+    }
+
+    #[test]
+    fn the_keypad() {
+        let mut d = Decoder::new();
+        use Key::*;
+        assert_eq!(press(&mut d, &[0x48, 0x47, 0x4C, 0x4A, 0x4E, 0x53]), vec![Up, Home, Char('-'), Char('+'), Delete]);
+        assert_eq!(lights(), 0);
+        let keys = press(&mut d, &[NUM, NUM | 0x80, 0x47, 0x4C, 0x52, 0x53, 0x4A, LSHIFT, 0x48, LSHIFT | 0x80, 0xE0, 0x48]);
+        assert_eq!(keys, vec![Char('7'), Char('5'), Char('0'), Char('.'), Char('-'), Up, Up]);
+        assert_eq!(lights(), NUM_LOCK);
+        press(&mut d, &[CAPS, CAPS | 0x80, NUM]);
+        assert_eq!(lights(), CAPS_LOCK);
+    }
+
+    #[test]
+    fn volume_keys() {
+        let keys = press(&mut Decoder::new(), &[0xE0, 0x30, 0xE0, 0x30, 0xE0, 0xB0, 0xE0, 0x2E, 0xE0, 0xAE, 0xE0, 0x20, 0xE0, 0x20, 0xE0, 0xA0, 0xE0, 0x20]);
+        assert_eq!(keys, vec![Key::VolumeUp, Key::VolumeUp, Key::VolumeDown, Key::Mute, Key::Mute], "held, Mute is one press");
     }
 
     #[test]

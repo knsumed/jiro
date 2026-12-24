@@ -507,7 +507,7 @@ pub fn check(out: &mut impl core::fmt::Write) {
 }
 
 /// The USB disk jiro's files are on, if they are on one.
-pub fn usb_disk() -> Option<crate::xhci::UsbDisk> {
+pub fn usb_disk() -> Option<crate::usbdisk::UsbDisk> {
     match files().disk() {
         Drive::Whole(Blk::Usb(d)) | Drive::Part { blk: Blk::Usb(d), .. } => Some(*d),
         _ => None,

@@ -8,7 +8,7 @@
 use kiro::fat::{self, Exfat, Fat};
 use kiro::fs::{self, Mounted, MEDIA};
 
-use crate::xhci::{self, UsbDisk, MAX_DISKS};
+use crate::usbdisk::{self, UsbDisk, MAX_DISKS};
 
 /// What one look at a stick may cost (polls of about 0.1 ms, about 5 s):
 /// a stick that answers slowly, or a file system made to be walked for
@@ -21,29 +21,29 @@ struct Stick(UsbDisk, u64);
 impl Stick {
     /// Err once this look cost too much.
     fn spend(&self) -> Result<(), ()> {
-        if xhci::polls().wrapping_sub(self.1) > BUDGET { Err(()) } else { Ok(()) }
+        if usbdisk::polls().wrapping_sub(self.1) > BUDGET { Err(()) } else { Ok(()) }
     }
 }
 
 impl fat::Sectors for Stick {
     fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
-        for (i, part) in buf.chunks_mut(xhci::MANY).enumerate() {
+        for (i, part) in buf.chunks_mut(usbdisk::MANY).enumerate() {
             self.spend()?;
-            self.0.read_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.read_many(lba + (i * (usbdisk::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
     fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
-        for (i, part) in buf.chunks(xhci::MANY).enumerate() {
+        for (i, part) in buf.chunks(usbdisk::MANY).enumerate() {
             self.spend()?;
-            self.0.write_many(lba + (i * (xhci::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
+            self.0.write_many(lba + (i * (usbdisk::MANY / fat::SECTOR)) as u32, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
     fn renew(&mut self) {
-        self.1 = xhci::polls();
+        self.1 = usbdisk::polls();
     }
 
     fn count(&self) -> u32 {
@@ -146,7 +146,7 @@ impl Name {
 fn refresh() {
     let jiro = crate::disk::usb_disk();
     for (i, place) in places().iter_mut().enumerate() {
-        let now = xhci::disks().find(|d| d.index() == i);
+        let now = usbdisk::disks().find(|d| d.index() == i);
         let same = match (&*place, &now) {
             (Place::Mounted(f, _), Some(d)) => f.disk().0.same(d),
             (Place::Not(old), Some(d)) => old.same(d),
@@ -164,7 +164,7 @@ fn refresh() {
         *place = match now {
             None => Place::Empty,
             Some(d) if jiro.is_some_and(|j| j.same(&d)) => Place::Not(d),
-            Some(d) => match Volume::mount(Stick(d, xhci::polls())) {
+            Some(d) => match Volume::mount(Stick(d, usbdisk::polls())) {
                 Ok(f) => {
                     d.keep();
                     // SAFETY: as `places`.
@@ -207,7 +207,7 @@ fn stick(rest: &str) -> Result<(&'static mut Volume, &str), jfs::Error> {
             _ => None,
         })
         .map(|f| {
-            on!(&mut *f, f => f.disk_mut().1 = xhci::polls());
+            on!(&mut *f, f => f.disk_mut().1 = usbdisk::polls());
             (f, inner)
         })
         .ok_or(jfs::Error::NotFound)

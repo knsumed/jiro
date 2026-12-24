@@ -2167,6 +2167,35 @@ done
 serial_has apart-int "portal: caught ctrl+c"
 if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial; then echo "FAIL [apart] a panic, or a question left"; ok=0; fi
 
+# old_usb NAME LABEL PORT DEVICE...: the same on each older USB controller,
+# whose bus is u.0 and whose first port is PORT in the log: at boot a
+# keyboard on the first port, and a hub on the second with a mouse on its
+# third; then a FAT32 stick is plugged into the hub, read and written, the
+# keyboard is taken out and another types.
+old_usb() {
+  local name=$1 label=$2; shift 2
+  python3 kiro/src/fat/fixtures/make.py build/test-old.img >/dev/null 2>&1 || true
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_TIMEOUT=150 BOOT_EXTRA="-machine pc,i8042=off $* -device usb-kbd,bus=u.0,port=1,id=k1 \
+    -device usb-hub,bus=u.0,port=2 -device usb-mouse,bus=u.0,port=2.3" \
+    boot build/jiro.img "$name" $(keys "ls") $(mouse 40,780 click "shot:$name-menu") esc pause1 \
+    mon:device_del:k1 pause2 mon:device_add:usb-kbd,bus=u.0,port=1,id=k2 pause2 $(keys "cat notes.txt") pause1
+  serial_has "$name" ".tabi/  chime.wav  documents/  downloads/  notes.txt  pictures/  welcome.txt"
+  serial_has "$name" "jiro is written from scratch: no Linux, Unix or BSD inside."
+  serial_has "$name" "usb: $label port 1 unplugged"
+  serial_has "$name" "usb: $label port 1: 1 keyboards, 0 mice, 0 hubs"
+  pixel "$name-menu" 200 319 181010
+  if grep -q "kiro panic" "build/$name.serial"; then echo "FAIL [$name] unexpected panic"; ok=0; fi
+}
+
+# usb-uhci: a UHCI controller (Intel's and VIA's USB 1), nothing else.
+old_usb usb-uhci UHCI -device piix3-usb-uhci,id=u
+serial_has usb-uhci "usb: UHCI, 2 ports, 1 keyboards, 1 mice, 1 hubs"
+
+# usb-ohci: an OHCI one (the other makers').
+old_usb usb-ohci OHCI -device pci-ohci,id=u
+serial_has usb-ohci "usb: OHCI, 3 ports, 1 keyboards, 1 mice, 1 hubs"
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

@@ -327,3 +327,43 @@ mod hub_hotplug {
         assert_eq!(hub_acks(0x1F).count(), 5);
     }
 }
+
+/// A disk for `msc::transact`: what each bulk transfer comes to, in turn.
+struct Script(Vec<Result<u32, msc::Fault>>, Vec<&'static str>);
+
+impl msc::Transport for Script {
+    fn bulk(&mut self, part: msc::Part, into: bool, _: u32) -> Result<u32, msc::Fault> {
+        self.1.push(match (part, into) {
+            (msc::Part::Command, false) => "cbw",
+            (msc::Part::Data, true) => "in",
+            (msc::Part::Data, false) => "out",
+            (msc::Part::Status, true) => "csw",
+            _ => "?",
+        });
+        self.0.remove(0)
+    }
+
+    fn unstall(&mut self, into: bool) -> bool {
+        self.1.push(if into { "clear in" } else { "clear out" });
+        true
+    }
+}
+
+#[test]
+fn commands_of_a_disk() {
+    use msc::{Fault, Status};
+    let run = |script: &[Result<u32, Fault>], into, len, says: Status| {
+        let mut t = Script(script.to_vec(), vec![]);
+        (msc::transact(&mut t, into, len, |_| says), t.1.join(" "))
+    };
+    let (stall, lost) = (Err(Fault::Stall), Err(Fault::Lost));
+    assert_eq!(run(&[Ok(31), Ok(512), Ok(13)], true, 512, Status::Passed), (Status::Passed, "cbw in csw".into()));
+    assert_eq!(run(&[Ok(31), Ok(13)], false, 0, Status::Failed), (Status::Failed, "cbw csw".into()));
+    assert_eq!(run(&[Ok(31), Ok(100), Ok(13)], true, 512, Status::Passed).0, Status::Failed, "short");
+    assert_eq!(run(&[Ok(31), stall, Ok(13)], false, 512, Status::Passed), (Status::Failed, "cbw out clear out csw".into()));
+    assert_eq!(run(&[Ok(31), stall, stall, Ok(13)], true, 512, Status::Lost), (Status::Lost, "cbw in clear in csw clear in csw".into()));
+    assert_eq!(run(&[Ok(31), Ok(512), stall, stall], true, 512, Status::Passed).0, Status::Lost, "twice");
+    assert_eq!(run(&[Ok(31), lost], true, 512, Status::Passed), (Status::Lost, "cbw in".into()));
+    assert_eq!(run(&[stall], true, 512, Status::Passed).0, Status::Lost);
+    assert_eq!(run(&[Ok(31), Ok(512), Ok(12)], true, 512, Status::Passed).0, Status::Lost, "a short status");
+}

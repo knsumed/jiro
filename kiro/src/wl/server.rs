@@ -1574,17 +1574,18 @@ impl Client {
         });
     }
 
-    /// The wheel turned `clicks` (+ is down).
-    pub fn pointer_wheel(&mut self, win: u32, clicks: i32, time: u32) {
+    /// The wheel turned `clicks` (+ is down; sideways: right).
+    pub fn pointer_wheel(&mut self, win: u32, clicks: i32, sideways: bool, time: u32) {
         if self.of_window(win).is_none() || self.pointer_on == 0 {
             return;
         }
         let value = wire::fixed_from_int(clicks.saturating_mul(10));
+        let axis = if sideways { wl_pointer::AXIS_HORIZONTAL_SCROLL } else { wl_pointer::AXIS_VERTICAL_SCROLL };
         self.each_pointer(|c, p, v| {
             if v >= 5 {
                 c.send(p, wl_pointer::EV_AXIS_SOURCE, &[Arg::Uint(wl_pointer::AXIS_SOURCE_WHEEL)]);
             }
-            c.send(p, wl_pointer::EV_AXIS, &[Arg::Uint(time), Arg::Uint(wl_pointer::AXIS_VERTICAL_SCROLL), Arg::Fixed(value)]);
+            c.send(p, wl_pointer::EV_AXIS, &[Arg::Uint(time), Arg::Uint(axis), Arg::Fixed(value)]);
             if v >= 5 {
                 c.send(p, wl_pointer::EV_FRAME, &[]);
             }

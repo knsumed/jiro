@@ -4,6 +4,8 @@
 
 use core::ptr::addr_of_mut;
 
+use kiro::mouse::Packet;
+
 use super::{inb, pic};
 
 const QUEUE_SIZE: usize = 64;
@@ -14,6 +16,9 @@ static mut TAIL: usize = 0; // next free slot
 static mut MOUSE: [u8; QUEUE_SIZE] = [0; QUEUE_SIZE];
 static mut MOUSE_HEAD: usize = 0;
 static mut MOUSE_TAIL: usize = 0;
+static mut PACKETS: [Packet; QUEUE_SIZE] = [Packet::NOTHING; QUEUE_SIZE];
+static mut PACKETS_HEAD: usize = 0;
+static mut PACKETS_TAIL: usize = 0;
 
 // Saves the caller-saved registers, calls the Rust handler, returns with iretq.
 // At entry rsp is 8 mod 16; nine pushes make it 16-byte aligned for the call.
@@ -132,6 +137,22 @@ pub fn push_scancode(b: u8) {
     }
 }
 
+/// Queues what a USB or virtio pointer did, likewise. In a full queue the
+/// last one takes it in: a button let go of is never lost.
+pub fn push_packet(p: Packet) {
+    crate::rng::stir(p.dx as u64 ^ (p.dy as u64) << 16 ^ p.at.map_or(0, |a| (a.0 as u64) << 32 ^ a.1 as u64), true);
+    unsafe {
+        let next = (PACKETS_TAIL + 1) % QUEUE_SIZE;
+        let all = &mut *addr_of_mut!(PACKETS);
+        if next != PACKETS_HEAD {
+            all[PACKETS_TAIL] = p;
+            PACKETS_TAIL = next;
+        } else {
+            all[(PACKETS_TAIL + QUEUE_SIZE - 1) % QUEUE_SIZE] = p;
+        }
+    }
+}
+
 /// Queues a mouse byte (PS/2 packets), likewise.
 pub fn push_mouse_byte(b: u8) {
     crate::rng::stir(b as u64, true);
@@ -180,9 +201,26 @@ extern "C" fn kiro_irq_keyboard() {
 
 #[no_mangle]
 extern "C" fn kiro_irq_mouse() {
-    push_mouse_byte(unsafe { inb(0x60) });
+    // Nothing if its byte was taken while a keyboard's answer was waited
+    // for.
+    if unsafe { inb(0x64) } & 0x21 == 0x21 {
+        push_mouse_byte(unsafe { inb(0x60) });
+    }
     pic::eoi_slave();
     crate::sched::wake_key();
+}
+
+/// What a USB or virtio pointer did next, if anything. Call with
+/// interrupts off.
+pub fn next_packet() -> Option<Packet> {
+    unsafe {
+        if PACKETS_HEAD == PACKETS_TAIL {
+            return None;
+        }
+        let p = (*addr_of_mut!(PACKETS))[PACKETS_HEAD];
+        PACKETS_HEAD = (PACKETS_HEAD + 1) % QUEUE_SIZE;
+        Some(p)
+    }
 }
 
 /// Next byte from the mouse, if any. Call with interrupts off.
@@ -197,9 +235,9 @@ pub fn next_mouse_byte() -> Option<u8> {
     }
 }
 
-/// True when a key or mouse byte is waiting. Call with interrupts off.
+/// True when a key or something of a mouse is waiting. Call with interrupts off.
 pub fn has_input() -> bool {
-    unsafe { HEAD != TAIL || MOUSE_HEAD != MOUSE_TAIL }
+    unsafe { HEAD != TAIL || MOUSE_HEAD != MOUSE_TAIL || PACKETS_HEAD != PACKETS_TAIL }
 }
 
 /// Next scancode, if any. Call with interrupts off.

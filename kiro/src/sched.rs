@@ -452,7 +452,7 @@ pub fn on_tick(from_program: bool) {
     unsafe { TICKS += 1 };
     crate::sound::tick();
     crate::serial::drain();
-    crate::xhci::tick(now_ms());
+    crate::input::tick(now_ms());
     crate::netdev::poll();
     table().tick(now_ms());
     crate::lx::signal::tick(now_ms());

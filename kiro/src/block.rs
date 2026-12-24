@@ -11,7 +11,7 @@ use kiro::storage::SECTOR;
 use crate::ahci::Ahci;
 use crate::arch::ata::Ata;
 use crate::nvme::Nvme;
-use crate::xhci::UsbDisk;
+use crate::usbdisk::UsbDisk;
 
 #[derive(Clone, Copy)]
 pub enum Blk {
@@ -89,7 +89,7 @@ impl Blk {
 }
 
 /// Disks kiro keeps: one NVMe, the SATA ones, one ATA, the USB ones.
-pub const MAX: usize = 2 + crate::ahci::MAX_DISKS + crate::xhci::MAX_DISKS;
+pub const MAX: usize = 2 + crate::ahci::MAX_DISKS + crate::usbdisk::MAX_DISKS;
 
 struct Found {
     looked: bool,
@@ -139,7 +139,7 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
         if let Some(d) = Ata::detect() {
             add(Blk::Ata(d));
         }
-        for d in crate::xhci::disks() {
+        for d in crate::usbdisk::disks() {
             add(Blk::Usb(d));
         }
         for b in f.disks[..f.n].iter().flatten() {

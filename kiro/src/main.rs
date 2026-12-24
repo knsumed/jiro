@@ -27,7 +27,11 @@ mod rtc;
 mod ui;
 mod mmio;
 mod power;
+mod usbbus;
+mod usbdisk;
 mod xhci;
+mod hcd;
+mod input;
 mod media;
 mod r8169;
 mod rng;
@@ -173,7 +177,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
     // USB first: its disks are disks too.
-    let usb = xhci::init(process::frames(), regions);
+    let mut usb = [None; 1 + hcd::MAX_BUSES];
+    usb[0] = xhci::init(process::frames(), regions).map(|f| ("xHCI", f));
+    hcd::init(process::frames(), regions, |i, name, f| usb[1 + i] = Some((name, f)));
     let disks = block::detect(process::frames(), regions);
     let first = disks.iter().flatten().next().copied();
     let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
@@ -269,7 +275,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let in_cells = extra.fb.is_some();
     // Text mode: VGA text, or on a framebuffer jyu's cells alone (no desktop).
     let graphics = if text && !in_cells {
-        (false, false)
+        (false, "none")
     } else {
         ui::init(process::frames(), regions, extra.fb, (!in_cells).then_some(&log.0), gate, text)
     };
@@ -279,24 +285,20 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let (w, h) = kiro::desktop::size();
     let _ = match graphics {
         (true, _) if text => writeln!(log, "screen: text 80x25 on {}x{}", w, h),
-        (true, true) if arch::ps2mouse::four_bytes() => writeln!(log, "screen: {}x{}\nmouse: PS/2 with a wheel", w, h),
-        (true, true) => writeln!(log, "screen: {}x{}\nmouse: PS/2", w, h),
-        (true, false) => writeln!(log, "screen: {}x{}\nmouse: none", w, h),
+        (true, mouse) => writeln!(log, "screen: {}x{}\nmouse: {}", w, h, mouse),
         _ if in_cells => writeln!(log, "screen: none"),
         _ => writeln!(log, "screen: text 80x25"),
     };
-    if usb.as_ref().is_some_and(|f| f.mice > 0) {
+    let usb_mice = usb.iter().flatten().map(|(_, f)| f.mice).sum();
+    if usb_mice > 0 {
         ui::mouse_plugged();
     }
-    let _ = match &usb {
-        Some(f) if f.disks > 0 => writeln!(
-            log,
-            "usb: xHCI, {} ports, {} keyboards, {} mice, {} hubs, {} disks",
-            f.ports, f.keyboards, f.mice, f.hubs, f.disks
-        ),
-        Some(f) => writeln!(log, "usb: xHCI, {} ports, {} keyboards, {} mice, {} hubs", f.ports, f.keyboards, f.mice, f.hubs),
-        None => writeln!(log, "usb: none"),
-    };
+    for (name, f) in usb.iter().flatten() {
+        let _ = writeln!(log, "usb: {}, {} ports, {}", name, f.ports, f);
+    }
+    if usb.iter().all(|u| u.is_none()) {
+        let _ = writeln!(log, "usb: none");
+    }
     let net = netdev::init(process::frames(), regions);
     let _ = match net {
         Some((name, [a, b, c, d, e, f])) => {
@@ -311,9 +313,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     ui::set_hardware(ui::Hardware {
         uefi: extra.flags & kiro::bootinfo::UEFI != 0,
         gop: in_cells,
-        ps2_mouse: graphics.1,
-        usb: usb.is_some(),
-        usb_mice: usb.as_ref().map_or(0, |f| f.mice as u32),
+        ps2_mouse: graphics.1 != "none",
+        usb: usb.iter().any(|u| u.is_some()),
+        usb_mice,
         disk_driver: match on.or(first) {
             Some(block::Blk::Ata(_)) => "ATA",
             Some(block::Blk::Sata(_)) => "AHCI",

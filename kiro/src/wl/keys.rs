@@ -16,8 +16,17 @@ pub const LEVEL3: u32 = 128;
 /// The Linux code of an extended (E0) scancode; 0 if there is none.
 fn extended(sc: u8) -> u32 {
     match sc {
+        0x10 => 165, // previous song
+        0x19 => 163, // next song
         0x1C => 96,  // keypad enter
         0x1D => 97,  // right control
+        0x20 => 113, // mute
+        0x21 => 140, // calculator
+        0x22 => 164, // play, pause
+        0x24 => 166, // stop
+        0x2E => 114, // volume down
+        0x30 => 115, // volume up
+        0x32 => 172, // home page
         0x35 => 98,  // keypad /
         0x37 => 99,  // print screen
         0x38 => 100, // right alt
@@ -34,6 +43,11 @@ fn extended(sc: u8) -> u32 {
         0x5B => 125, // left super
         0x5C => 126, // right super
         0x5D => 127, // menu
+        0x65 => 217, // search
+        0x67 => 173, // reload
+        0x69 => 159, // forward
+        0x6A => 158, // back
+        0x6C => 155, // mail
         _ => 0,
     }
 }

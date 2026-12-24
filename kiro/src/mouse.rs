@@ -5,40 +5,60 @@
 //! moves (9-bit two's complement with the sign bits). y grows upwards on the
 //! wire; `Packet::dy` grows downwards, like the screen. A wheel mouse
 //! (IntelliMouse, ID 3) sends a fourth byte: the wheel's turn, a signed
-//! byte, positive towards the user (scrolling down), as `Packet::dz`.
+//! byte, positive towards the user (scrolling down), as `Packet::dz`. One
+//! with buttons at the side (ID 4) has the turn in that byte's low 4 bits,
+//! and the two buttons in bits 4 and 5.
+
+pub mod touchpad;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Packet {
     pub dx: i16,
     pub dy: i16,
+    /// Where the pointer is, of the whole screen (0 to 0xFFFF), from a
+    /// tablet or a touch screen: no move then.
+    pub at: Option<(u16, u16)>,
     /// Wheel clicks, positive down (towards the user).
     pub dz: i8,
+    /// The same sideways, positive to the right.
+    pub dh: i8,
     pub left: bool,
     pub right: bool,
     pub middle: bool,
+    /// The buttons at the side.
+    pub back: bool,
+    pub forward: bool,
+}
+
+impl Packet {
+    pub const NOTHING: Packet =
+        Packet { dx: 0, dy: 0, at: None, dz: 0, dh: 0, left: false, right: false, middle: false, back: false, forward: false };
+
+    /// The buttons down, one bit each, in the order of the fields.
+    pub fn buttons(&self) -> u8 {
+        self.left as u8 | (self.right as u8) << 1 | (self.middle as u8) << 2 | (self.back as u8) << 3 | (self.forward as u8) << 4
+    }
+
+    pub fn set_buttons(&mut self, b: u8) {
+        [self.left, self.right, self.middle, self.back, self.forward] = core::array::from_fn(|i| b & 1 << i != 0);
+    }
 }
 
 #[derive(Default)]
 pub struct Decoder {
     bytes: [u8; 4],
     n: usize,
-    /// Packets are 4 bytes long (the mouse said ID 3).
-    wheel: bool,
+    /// What the mouse says it is: with a wheel (3, 4), packets are 4 bytes.
+    id: u8,
 }
 
 impl Decoder {
-    /// Three-byte packets.
-    pub const fn new() -> Decoder {
-        Decoder { bytes: [0; 4], n: 0, wheel: false }
-    }
-
-    /// Four-byte packets if `wheel`.
-    pub const fn with_wheel(wheel: bool) -> Decoder {
-        Decoder { bytes: [0; 4], n: 0, wheel }
+    pub const fn new(id: u8) -> Decoder {
+        Decoder { bytes: [0; 4], n: 0, id }
     }
 
     pub fn has_wheel(&self) -> bool {
-        self.wheel
+        self.id >= 3
     }
 
     /// One byte from the mouse; a packet once three (or four) have come.
@@ -52,7 +72,7 @@ impl Decoder {
         }
         self.bytes[self.n] = b;
         self.n += 1;
-        if self.n < if self.wheel { 4 } else { 3 } {
+        if self.n < if self.has_wheel() { 4 } else { 3 } {
             return None;
         }
         self.n = 0;
@@ -64,8 +84,10 @@ impl Decoder {
         let dy = y as i16 - if flags & 0x20 != 0 { 256 } else { 0 };
         // Some mice put buttons 4 and 5 in the high nibble: the wheel is
         // the low 4 bits, sign-extended.
-        let dz = if self.wheel { ((z << 4) as i8) >> 4 } else { 0 };
-        Some(Packet { dx, dy: -dy, dz, left: flags & 1 != 0, right: flags & 2 != 0, middle: flags & 4 != 0 })
+        let dz = if self.has_wheel() { ((z << 4) as i8) >> 4 } else { 0 };
+        let mut p = Packet { dx, dy: -dy, dz, ..Packet::default() };
+        p.set_buttons(flags & 7 | if self.id == 4 { (z & 0x30) >> 1 } else { 0 });
+        Some(p)
     }
 }
 

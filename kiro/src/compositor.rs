@@ -375,11 +375,14 @@ pub fn next_due() -> Option<u64> {
 /// What the pointer did in a client's window.
 pub enum Pointer {
     Move,
-    Down,
-    Up,
-    Wheel(i32),
+    /// Which button (0: left, then right, middle, back, forward), and
+    /// whether it went down.
+    Button(u8, bool),
+    /// Clicks, and whether it is the wheel for sideways.
+    Wheel(i32, bool),
 }
 
+/// Linux's numbers of the buttons go on from the left one's.
 const BTN_LEFT: u32 = 0x110;
 
 /// The pointer in window `win`, at `x, y` in its content.
@@ -395,9 +398,8 @@ pub fn pointer(win: u32, what: Pointer, x: i32, y: i32) {
     let cl = client(&st.conns[c as usize]);
     match what {
         Pointer::Move => cl.pointer_motion(win, x, y, time()),
-        Pointer::Down => cl.pointer_button(win, x, y, BTN_LEFT, true, time()),
-        Pointer::Up => cl.pointer_button(win, x, y, BTN_LEFT, false, time()),
-        Pointer::Wheel(dz) => cl.pointer_wheel(win, dz, time()),
+        Pointer::Button(n, down) => cl.pointer_button(win, x, y, BTN_LEFT + n as u32, down, time()),
+        Pointer::Wheel(d, sideways) => cl.pointer_wheel(win, d, sideways, time()),
     }
     flush(c);
 }
