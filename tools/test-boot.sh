@@ -302,7 +302,7 @@ pixel g-start 300 57 5c4848
 colours_in g-start 970 0 310 760 232323 d0778a c9b98f
 pixel g-start 100 600 232323
 pixel g-menu 200 319 181010
-pixel g-menu 399 500 5c4848
+pixel g-menu 599 500 5c4848
 pixel g-closed-menu 200 319 181010 not
 pixel g-moved 150 157 5c4848
 pixel g-moved 300 57 5c4848 not
