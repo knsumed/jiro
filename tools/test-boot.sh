@@ -2356,15 +2356,15 @@ install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it" ""
 
 # flush: a USB disk that cannot write out what it holds says so, and arcane
 # does too (UAS, and the way of sticks); what it has can still be read.
-printf '[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n' > build/flush.bad
+printf '[inject-error]\nevent = "flush_to_disk"\niotype = "flush"\nerrno = "5"\nonce = "off"\n' > build/flush.bad
 for kind in uas bot; do
   cp build/arcane-disk.img build/flush.img
   # shellcheck disable=SC2046
   BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="-drive if=none,id=dk,format=raw,file=blkdebug:build/flush.bad:build/flush.img -device qemu-xhci -device usb-$kind,id=u -device scsi-hd,bus=u.0,lun=0,drive=dk" \
-    boot build/arcane.img "flush-$kind" $(keys "write /arcane/home/x.txt no") pause3 $(keys "run same /arcane/system/source/jlc.jl /arcane/system/source/jlc.jl") pause1
+    boot build/arcane.img "flush-$kind" $(keys "write /arcane/home/x.txt no") pause3 $(keys "cat /arcane/system/source/pair.jl") pause1
   serial_has "flush-$kind" "files, on usb0"
   serial_has "flush-$kind" "write: disk error"
-  serial_has "flush-$kind" "same"
+  serial_has "flush-$kind" "$(head -c 30 programs/pair.jl | head -1)"
 done
 rm -f build/flush.img build/flush.bad
 
