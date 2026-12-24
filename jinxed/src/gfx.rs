@@ -488,8 +488,9 @@ pub fn isqrt(n: u64) -> u64 {
     if n < 2 {
         return n;
     }
-    let mut x = n;
-    let mut y = (x + 1) / 2;
+    // A power of two that is not below the root.
+    let mut x = 1 << (64 - n.leading_zeros()).div_ceil(2);
+    let mut y = (x + n / x) / 2;
     while y < x {
         x = y;
         y = (x + n / x) / 2;

@@ -329,6 +329,11 @@ pub fn encode_query(s: &str) -> String {
 
 /// Undoes `%XX` escapes (and nothing else); invalid UTF-8 becomes U+FFFD.
 pub fn percent_decode(s: &str) -> String {
+    String::from_utf8_lossy(&decoded(s)).into_owned()
+}
+
+/// The bytes `s` stands for.
+pub(crate) fn decoded(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
@@ -343,7 +348,7 @@ pub fn percent_decode(s: &str) -> String {
         out.push(b[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn hex(b: u8) -> Option<u8> {

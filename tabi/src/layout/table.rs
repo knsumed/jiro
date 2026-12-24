@@ -281,7 +281,7 @@ impl<'a> Engine<'a> {
                             line = 0;
                             continue;
                         }
-                        "img" => Some(self.image_box(e, &st, None).map(|b| b.0).unwrap_or(0)),
+                        "img" => Some(self.image_box(c, e, &st, None).map(|b| b.0).unwrap_or(0)),
                         "input" | "button" | "select" | "textarea" => {
                             Some(self.control_box(c, e, &st, None).map(|b| b.w + 2).unwrap_or(0))
                         }

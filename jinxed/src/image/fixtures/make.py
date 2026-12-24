@@ -2,15 +2,19 @@
 """Makes the picture fixtures for jinxed/src/image/tests.rs (needs PIL).
 
 Each picture comes with the pixels a decoder must give, as raw RGB bytes in
-a .rgb file: exact for PNG and BMP (alpha laid over black), and PIL's own
-decode for JPEG, which the tests compare with a tolerance.
+a .rgb file: exact (alpha laid over black), and PIL's own decode for JPEG,
+which the tests compare with a tolerance. Of moving pictures it has all the
+frames, one after the other. The JPEGs of the more unusual kinds come from
+cjpeg (libjpeg-turbo-progs), and what the drawings (v*.svg, written by
+hand) look like from rsvg-convert (librsvg2-bin).
 """
 import os
 import random
 import struct
+import subprocess
 import zlib
 
-from PIL import Image
+from PIL import Image, ImageSequence
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 rnd = random.Random(7)
@@ -85,10 +89,12 @@ def filtered(rows, step):
 
 
 def raw_png(name, w, h, depth, color, rows, step, plte=b"", trns=b"", interlace=0, level=9):
-    data = filtered(rows, step)
+    # An interlaced one has a list of rows for each pass.
+    data = b"".join(filtered(r, step) for r in rows if r) if interlace else filtered(rows, step)
     ihdr = struct.pack(">IIBBBBB", w, h, depth, color, 0, 0, interlace)
     z = zlib.compress(data, level)
-    body = chunk(b"IHDR", ihdr)
+    # What a decoder must step over: a gamma and a colour profile.
+    body = chunk(b"IHDR", ihdr) + chunk(b"gAMA", struct.pack(">I", 45455)) + chunk(b"iCCP", b"x\0\0" + zlib.compress(bytes(99)))
     if plte:
         body += chunk(b"PLTE", plte)
     if trns:
@@ -176,8 +182,33 @@ def pngs():
     with open(path("palette4.rgb"), "wb") as f:
         f.write(out)
 
+    # Interlaced: every pixel as a list of samples, taken a pass at a time.
+    passes = [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
+
+    def adam7(name, w, h, depth, color, at, **kw):
+        rows = []
+        for x0, y0, dx, dy in passes:
+            xs = range(x0, w, dx)
+            rows.append([row(sum((at(x, y) for x in xs), []), depth) for y in range(y0, h, dy)] if xs else [])
+        raw_png(name, w, h, depth, color, rows, max(1, len(at(0, 0)) * depth // 8), interlace=1, **kw)
+        expect_alpha(name[:-4] + ".rgb", Image.open(path(name)))
+
+    def row(samples, depth):
+        return b"".join(struct.pack(">H", s) for s in samples) if depth == 16 else pack(samples, depth)
+
     im = picture(8, 8)
-    raw_png("interlaced.png", 8, 8, 8, 2, [im.tobytes()[y * 24 : y * 24 + 24] for y in range(8)], 3, interlace=1)
+    adam7("interlaced.png", 8, 8, 8, 2, lambda x, y: list(im.getpixel((x, y))))
+    im2 = picture(21, 13)
+    adam7("i7rgba.png", 21, 13, 8, 6, lambda x, y: list(im2.getpixel((x, y))) + [(x * 13 + y * 7) % 256])
+    adam7("i7grey1.png", 11, 7, 1, 0, lambda x, y: [(x * y + x) % 2])
+    adam7("i7pal.png", 13, 9, 4, 3, lambda x, y: [(x * y + x) % 16], plte=plte, trns=trns)
+    adam7("i7small.png", 3, 2, 8, 0, lambda x, y: [x * 90 + y * 30])
+    # Two samples of 16 bits: PIL keeps their top bytes, as arcane does.
+    adam7("i7grey16a.png", 9, 10, 16, 4, lambda x, y: [(x * 7000 + y) % 65536, (y * 6000 + x * 255) % 65536])
+    # The one clear colour of an RGB picture.
+    key = im2.getpixel((10, 6))
+    raw_png("key.png", 21, 13, 8, 2, [im2.tobytes()[y * 63 : y * 63 + 63] for y in range(13)], 3, trns=struct.pack(">3H", *key))
+    expect_alpha("key.rgb", Image.open(path("key.png")))
 
 
 def bmps():
@@ -218,6 +249,10 @@ def bmps():
         f.write(b"BM" + struct.pack("<IHHI", 14 + 124 + len(pixels), 0, 0, 14 + 124) + head + pixels)
     expect("fields.rgb", im)
 
+    im = picture(35, 9).convert("1")
+    im.save(path("mono.bmp"))
+    expect("mono.rgb", im)
+
 
 def jpegs():
     def save(name, im, **kw):
@@ -231,8 +266,84 @@ def jpegs():
     save("jgrey", im.convert("L"))
     save("jrestart", im, subsampling=2, restart_marker_blocks=2)
     save("jprog", im, progressive=True)
+    save("jcmyk", im.convert("CMYK"))
+    im.save(path("tmp.ppm"))
+
+    def cjpeg(name, *args):
+        subprocess.run(["cjpeg", "-quality", "90", *args, "-outfile", path(name + ".jpg"), path("tmp.ppm")], check=True)
+        expect(name + ".rgb", Image.open(path(name + ".jpg")))
+
+    cjpeg("j440", "-sample", "1x2")
+    cjpeg("j411", "-sample", "4x1", "-progressive")
+    cjpeg("j410", "-sample", "4x2")
+    cjpeg("jmixed", "-sample", "2x2,2x1,1x2")
+    cjpeg("jrgb", "-rgb")
+    cjpeg("jprst", "-progressive", "-restart", "1")
+    with open(path("tmp.txt"), "w") as f:
+        f.write("0;1;2;")
+    cjpeg("jscans", "-scans", path("tmp.txt"))
+    os.remove(path("tmp.txt"))
+    os.remove(path("tmp.ppm"))
+
+
+def others():
+    """GIF, WebP, ICO, QOI and TIFF."""
+
+    def save(name, im, **kw):
+        im.save(path(name), **kw)
+        back = Image.open(path(name))
+        frames = [f.convert("RGBA") for f in ImageSequence.Iterator(back)]
+        all_ = Image.new("RGBA", (back.width, back.height * len(frames)))
+        for i, f in enumerate(frames):
+            all_.paste(f, (0, i * back.height))
+        expect_alpha(name.rsplit(".", 1)[0] + ".rgb", all_)
+
+    im = picture(45, 29, noise=4)
+    clear = im.convert("RGBA")
+    clear.putalpha(Image.linear_gradient("L").resize(im.size))
+    # A square that goes over it, and is gone again at the end.
+    moves = []
+    for i in range(4):
+        f = im.copy()
+        f.paste((255, 40 * i, 0), (5 * i, 4 * i, 5 * i + 9, 4 * i + 12))
+        moves.append(f)
+    moves.append(im)
+    save("gstill.gif", im.quantize(60), interlace=1)
+    save("gmove.gif", moves[0], save_all=True, append_images=moves[1:], duration=[50, 0, 70, 80, 90], loop=2)
+    hole = Image.new("P", (20, 12), 0)
+    hole.putpalette([255, 0, 0, 0, 255, 0, 0, 0, 255])
+    spots = []
+    for i in range(3):
+        f = hole.copy()
+        f.paste(1 + i % 2, (i * 5, i * 2, i * 5 + 8, i * 2 + 6))
+        spots.append(f)
+    save("gclear.gif", spots[0], save_all=True, append_images=spots[1:], duration=40, disposal=2, transparency=0)
+    save("wlossy.webp", im, quality=60)
+    save("wrough.webp", im, quality=5)
+    save("walpha.webp", clear, quality=70, alpha_quality=60)
+    save("wless.webp", clear, lossless=True, exact=True)
+    save("wless16.webp", im.quantize(16).convert("RGB"), lossless=True)
+    save("wmove.webp", moves[0], save_all=True, append_images=moves[1:], duration=60, loop=1, quality=50)
+    save("wmoveless.webp", clear, save_all=True, append_images=moves[1:], duration=30, loop=1, lossless=True)
+    square = clear.resize((24, 24))
+    save("ibmp.ico", square, bitmap_format="bmp", sizes=[(16, 16), (24, 24)])
+    save("ipng.ico", square, sizes=[(16, 16), (24, 24)])
+    save("q.qoi", clear)
+    save("tlzw.tif", im, compression="tiff_lzw")
+    save("tzip.tif", clear, compression="tiff_adobe_deflate")
+    save("tbits.tif", im.convert("L").quantize(16), compression="packbits")
+    save("tplain.tif", im.convert("1"))
+
+
+def drawings():
+    for name in ("vshapes", "vpaints", "vplaced"):
+        subprocess.run(["rsvg-convert", path(name + ".svg"), "-o", path("tmp.png")], check=True)
+        expect_alpha(name + ".rgb", Image.open(path("tmp.png")))
+    os.remove(path("tmp.png"))
 
 
 pngs()
 bmps()
 jpegs()
+others()
+drawings()

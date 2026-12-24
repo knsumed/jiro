@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1in" height="60" viewBox="0 0 100 60" preserveAspectRatio="xMinYMax meet">
+  <defs><g id="s"><path d="M0-10L3-3 10 0 3 3 0 10-3 3-10 0-3-3z"/></g><symbol id="y" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></symbol></defs>
+  <use xlink:href="#s" x="15" y="15" fill="red"/>
+  <use href="#s" transform="translate(45 15) rotate(30) scale(1.2)" fill="blue"/>
+  <use href="#y" x="60" y="5" width="30" height="20" fill="green"/>
+  <svg x="10" y="30" width="40" height="25" viewBox="0 0 80 25"><rect width="80" height="25" fill="silver"/><use href="#s" x="40" y="12"/></svg>
+  <g transform="skewX(20) translate(45,30)"><rect width="12" height="20" fill="olive"/></g>
+  <rect transform="matrix(1 .3 -.2 1 82 28)" width="12" height="16" fill="none" stroke="purple" stroke-width="4"/>
+</svg>

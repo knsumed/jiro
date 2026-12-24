@@ -1,8 +1,9 @@
-//! PNG: every colour type at every depth, not interlaced. Alpha is laid
-//! over black; a palette's alpha comes from tRNS. CRCs are not checked.
+//! PNG: every colour type at every depth, interlaced or not, with the
+//! alpha of tRNS. Other chunks (colour profiles, text) are stepped over;
+//! CRCs are not checked. Also written, in 8-bit RGB.
 
-use super::{be32, check_size, inflate, take, Error, Format, Info};
-use crate::gfx::{rgb, Color};
+use super::{argb, be16, be32, check_size, deflate, inflate, take, Error, Format, Info};
+use crate::gfx::Color;
 
 struct Header {
     w: usize,
@@ -10,11 +11,27 @@ struct Header {
     depth: usize,
     color: u8,
     channels: usize,
-    /// Bytes in a row of samples, without its filter byte.
-    row: usize,
+    interlaced: bool,
 }
 
+/// The pictures an interlaced file holds one after the other: the first
+/// column and row, and the steps between them.
+const ADAM7: [[usize; 4]; 7] =
+    [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+
 impl Header {
+    fn passes(&self) -> &'static [[usize; 4]] {
+        if self.interlaced { &ADAM7 } else { &[[0, 0, 1, 1]] }
+    }
+
+    /// The width and height of a pass, and the bytes in its rows, without
+    /// their filter byte.
+    fn pass(&self, [x, y, dx, dy]: [usize; 4]) -> (usize, usize, usize) {
+        let (w, h) = (self.w.saturating_sub(x).div_ceil(dx), self.h.saturating_sub(y).div_ceil(dy));
+        // An empty pass has no rows, not even filter bytes.
+        (w, if w == 0 { 0 } else { h }, (w * self.channels * self.depth).div_ceil(8))
+    }
+
     /// Bytes a row has from its start to the same sample of the next pixel.
     fn step(&self) -> usize {
         (self.channels * self.depth / 8).max(1)
@@ -48,16 +65,13 @@ fn header(b: &[u8]) -> Result<Header, Error> {
     if d[10] != 0 || d[11] != 0 || d[12] > 1 {
         return Err(Error::Damaged);
     }
-    if d[12] == 1 {
-        return Err(Error::Unsupported("interlaced PNG is not supported yet"));
-    }
-    let row = (w as usize * channels * depth as usize).div_ceil(8);
-    Ok(Header { w: w as usize, h: h as usize, depth: depth as usize, color, channels, row })
+    Ok(Header { w: w as usize, h: h as usize, depth: depth as usize, color, channels, interlaced: d[12] == 1 })
 }
 
 pub fn info(b: &[u8]) -> Result<Info, Error> {
     let hd = header(b)?;
-    Ok(Info { format: Format::Png, w: hd.w as u32, h: hd.h as u32, scratch: hd.h * (hd.row + 1) })
+    let scratch = hd.passes().iter().map(|&p| hd.pass(p)).map(|(_, h, row)| h * (row + 1)).sum();
+    Ok(Info { format: Format::Png, w: hd.w as u32, h: hd.h as u32, scratch, moving: false })
 }
 
 /// The bytes of the IDAT chunks from the one at `next` on, as one stream.
@@ -107,10 +121,17 @@ pub fn decode(b: &[u8], scratch: &mut [u8], out: &mut [Color]) -> Result<(), Err
     if inflate::zlib(Idat { file: b, data: [].iter(), next: at }, scratch)? != scratch.len() {
         return Err(Error::Damaged);
     }
-    unfilter(scratch, hd.row, hd.step())?;
-    for (line, px) in scratch.chunks_exact(hd.row + 1).zip(out.chunks_exact_mut(hd.w)) {
-        for (x, p) in px.iter_mut().enumerate() {
-            *p = pixel(&hd, &line[1..], x, palette, alpha);
+    let mut rest = scratch;
+    for &pass in hd.passes() {
+        let (w, h, row) = hd.pass(pass);
+        let (data, after) = rest.split_at_mut_checked(h * (row + 1)).ok_or(Error::NoRoom)?;
+        rest = after;
+        unfilter(data, row, hd.step())?;
+        let [x0, y0, dx, dy] = pass;
+        for (line, px) in data.chunks_exact(row + 1).zip(out.chunks_exact_mut(hd.w).skip(y0).step_by(dy)) {
+            for (x, p) in px.iter_mut().skip(x0).step_by(dx).take(w).enumerate() {
+                *p = pixel(&hd, &line[1..], x, palette, alpha);
+            }
         }
     }
     Ok(())
@@ -161,35 +182,119 @@ fn sample(row: &[u8], i: usize, depth: usize) -> u32 {
     }
 }
 
-/// `c` at alpha `a`, over black.
-fn over(c: u32, a: u32) -> u8 {
-    ((c * a + 127) / 255) as u8
-}
-
 fn pixel(hd: &Header, row: &[u8], x: usize, palette: &[u8], alpha: &[u8]) -> Color {
-    let s = |c: usize| sample(row, x * hd.channels + c, hd.depth);
-    let grey = |v: u32| if hd.depth < 8 { (v * 255 / ((1 << hd.depth) - 1)) as u8 } else { v as u8 };
+    let s = |c: usize| sample(row, x * hd.channels + c, hd.depth) as u8;
+    let grey = |v: u8| if hd.depth < 8 { (v as u32 * 255 / ((1 << hd.depth) - 1)) as u8 } else { v };
+    // tRNS names the one colour that is clear, with all of its bits.
+    let clear = || {
+        !alpha.is_empty() && (0..hd.channels).all(|c| {
+            let v = if hd.depth == 16 { be16(row, (x * hd.channels + c) * 2) } else { Ok(s(c) as u16) };
+            v.is_ok() && v == be16(alpha, c * 2)
+        })
+    };
+    let shown = || if clear() { 0 } else { 255 };
     match hd.color {
-        0 => {
-            let g = grey(s(0));
-            rgb(g, g, g)
-        }
-        2 => rgb(s(0) as u8, s(1) as u8, s(2) as u8),
+        0 => argb(shown(), grey(s(0)), grey(s(0)), grey(s(0))),
+        2 => argb(shown(), s(0), s(1), s(2)),
         3 => {
             let i = s(0) as usize;
-            let a = alpha.get(i).copied().unwrap_or(255) as u32;
             match palette.get(i * 3..i * 3 + 3) {
-                Some(p) => rgb(over(p[0] as u32, a), over(p[1] as u32, a), over(p[2] as u32, a)),
+                Some(p) => argb(alpha.get(i).copied().unwrap_or(255), p[0], p[1], p[2]),
                 None => 0,
             }
         }
-        4 => {
-            let g = over(s(0), s(1));
-            rgb(g, g, g)
-        }
-        _ => {
-            let a = s(3);
-            rgb(over(s(0), a), over(s(1), a), over(s(2), a))
-        }
+        4 => argb(s(1), s(0), s(0), s(0)),
+        _ => argb(s(3), s(0), s(1), s(2)),
     }
+}
+
+/// The most bytes `write` makes for a `w` x `h` picture.
+pub fn size_max(w: usize, h: usize) -> usize {
+    8 + 25 + 12 + deflate::size_max(h * (w * 3 + 1)) + 12
+}
+
+/// The scratch `write` needs.
+pub fn write_scratch(w: usize, h: usize) -> usize {
+    h * (w * 3 + 1) + deflate::SCRATCH
+}
+
+/// `px` (`w` a row) as an RGB PNG file in `out`; gives its length.
+pub fn write(px: &[Color], w: usize, scratch: &mut [u8], out: &mut [u8]) -> Result<usize, Error> {
+    let (h, row) = (px.len() / w.max(1), w * 3 + 1);
+    let (raw, work) = scratch.split_at_mut_checked(h * row).ok_or(Error::NoRoom)?;
+    let bytes = |p: Color| p.to_be_bytes();
+    for (y, line) in raw.chunks_exact_mut(row).enumerate() {
+        let cur = &px[y * w..][..w];
+        let up = if y > 0 { &px[(y - 1) * w..][..w] } else { &[] };
+        // The bytes left when filter `f` guesses from the pixels around.
+        let filtered = |f: u8, each: &mut dyn FnMut([u8; 3])| {
+            let (mut a, mut c) = ([0; 4], [0; 4]);
+            for (x, &p) in cur.iter().enumerate() {
+                let (p, b) = (bytes(p), up.get(x).map_or([0; 4], |&p| bytes(p)));
+                each([1, 2, 3].map(|i| p[i].wrapping_sub(match f {
+                    0 => 0,
+                    1 => a[i],
+                    2 => b[i],
+                    _ => paeth(a[i], b[i], c[i]),
+                })));
+                (a, c) = (p, b);
+            }
+        };
+        // The one whose bytes are nearest to zero packs best, mostly.
+        let cost = |f: &u8| {
+            let mut sum = 0;
+            filtered(*f, &mut |b| sum += b.iter().map(|&b| (b as i8).unsigned_abs() as u64).sum::<u64>());
+            sum
+        };
+        let best = [0, 1, 2, 4].into_iter().min_by_key(cost).unwrap_or(0);
+        line[0] = best;
+        let mut to = line[1..].chunks_exact_mut(3);
+        filtered(best, &mut |b| to.next().into_iter().for_each(|t| t.copy_from_slice(&b)));
+    }
+    let mut n = 0;
+    let mut put = |b: &[u8]| {
+        out.get_mut(n..n + b.len()).ok_or(Error::NoRoom)?.copy_from_slice(b);
+        n += b.len();
+        Ok(())
+    };
+    put(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR")?;
+    put(&(w as u32).to_be_bytes())?;
+    put(&(h as u32).to_be_bytes())?;
+    put(&[8, 2, 0, 0, 0])?;
+    let head = n;
+    let packed = deflate::zlib(raw, work, out.get_mut(head + 12..).ok_or(Error::NoRoom)?)?;
+    end_chunk(out, 12, 13)?;
+    out[head + 4..head + 8].copy_from_slice(&(packed as u32).to_be_bytes());
+    out[head + 8..head + 12].copy_from_slice(b"IDAT");
+    end_chunk(out, head + 8, packed)?;
+    let end = head + 16 + packed;
+    out.get_mut(end..end + 8).ok_or(Error::NoRoom)?.copy_from_slice(b"\0\0\0\0IEND");
+    end_chunk(out, end + 4, 0)?;
+    Ok(end + 12)
+}
+
+/// Writes the CRC of the chunk whose type is at `at`, after its `len` bytes.
+fn end_chunk(out: &mut [u8], at: usize, len: usize) -> Result<(), Error> {
+    let end = at + 4 + len;
+    let sum = crc32(out.get(at..end).ok_or(Error::NoRoom)?);
+    out.get_mut(end..end + 4).ok_or(Error::NoRoom)?.copy_from_slice(&sum.to_be_bytes());
+    Ok(())
+}
+
+fn crc32(b: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut t = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let (mut c, mut k) = (i as u32, 0);
+            while k < 8 {
+                c = if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+                k += 1;
+            }
+            t[i] = c;
+            i += 1;
+        }
+        t
+    };
+    !b.iter().fold(!0, |c, &v| c >> 8 ^ TABLE[(c as u8 ^ v) as usize])
 }

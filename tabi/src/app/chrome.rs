@@ -250,7 +250,7 @@ fn site_off(b: &Browser) -> bool {
 fn page(cv: &mut Canvas, l: &Layout, d: &super::Doc, scroll: i32) {
     let view = Rect::new(l.page.x, l.page.y, l.page.w - SCROLLBAR, l.page.h);
     cv.set_clip(view);
-    d.page.paint(cv, scroll, (view.x, view.y));
+    d.page.paint_with(cv, &d.pictures, scroll, (view.x, view.y));
     if d.address == "about:start" {
         if let Some(y) = d.page.anchor("logo") {
             let lx = view.x + (view.w - 40 - 8 - 5 * 16) / 2;

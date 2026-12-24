@@ -337,9 +337,7 @@ fn find_pictures(ui: &mut Ui) {
     let n = disk::files().names(PICTURES, &mut names).unwrap_or(0);
     let mut k = 0;
     for (name, kind) in &names[..n] {
-        let lower = |ext: &str| name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext);
-        let picture = [".png", ".jpg", ".jpeg", ".bmp"].iter().any(|e| lower(e));
-        if *kind == jfs::Kind::File && picture && k < MAX_PICTURES && name.len() <= settings::NAME_MAX {
+        if *kind == jfs::Kind::File && image::is_picture(name) && k < MAX_PICTURES && name.len() <= settings::NAME_MAX {
             ui.prefs.pictures[k] = Name::new(name);
             k += 1;
         }
@@ -647,14 +645,16 @@ fn decode(path: &str, screen: &mut [Color]) -> Result<(), &'static str> {
     let bytes = file.bytes(size as usize);
     let got = files.read(path, 0, bytes).map_err(|_| "the picture could not be read")?;
     let bytes = &bytes[..got];
-    let info = image::info(bytes).map_err(|e| e.message())?;
+    let info = image::info_filling(bytes, sw, sh).map_err(|e| e.message())?;
     let free = process::frames().free_count() * PAGE;
     image::memory(&info, size as u64, free).map_err(|e| e.message())?;
     let px = info.w as u64 * info.h as u64;
     let scratch = Frames::take(info.scratch as u64).ok_or(no_room)?;
     let full = Frames::take(px * 4).ok_or(no_room)?;
     let out = full.colours(px as usize);
-    image::decode(bytes, scratch.bytes(info.scratch), out).map_err(|e| e.message())?;
+    image::decode(bytes, &info, scratch.bytes(info.scratch), out).map_err(|e| e.message())?;
+    // What is see-through lies on black.
+    out.iter_mut().for_each(|p| *p = image::over(*p, 0));
     image::cover(out, info.w, info.h, screen, sw, sh);
     let mut log = crate::serial::Serial;
     let _ = writeln!(log, "wallpaper: {} ({}x{})", path, info.w, info.h);

@@ -14,7 +14,7 @@ fn assets() -> Assets {
     let file = std::fs::read(format!("../root{PICTURE}")).unwrap();
     let i = crate::image::info(&file).unwrap();
     let mut full = vec![0; (i.w * i.h) as usize];
-    crate::image::decode(&file, &mut vec![0; i.scratch], &mut full).unwrap();
+    crate::image::decode(&file, &i, &mut vec![0; i.scratch], &mut full).unwrap();
     let px = leak(n);
     crate::image::cover(&full, i.w, i.h, px, w() as u32, h() as u32);
     let mut a = Assets::load();

@@ -3,5 +3,24 @@
 version = 4
 
 [[package]]
+name = "jfs"
+version = "0.1.0"
+
+[[package]]
+name = "jinxed"
+version = "0.1.0"
+dependencies = [
+ "jfs",
+ "jx",
+]
+
+[[package]]
+name = "jx"
+version = "0.1.0"
+
+[[package]]
 name = "tabi"
 version = "0.1.0"
+dependencies = [
+ "jinxed",
+]

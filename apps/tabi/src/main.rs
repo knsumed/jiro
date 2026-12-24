@@ -108,6 +108,10 @@ impl Host for Arcane {
         println!("{}", line);
     }
 
+    fn now(&mut self) -> u64 {
+        jrt::sys::time_ms()
+    }
+
     fn status(&mut self, text: &str) {
         let (w, h) = (self.px.width() as i32, self.px.height() as i32);
         chrome::draw_status(self.px.px(), w, h, text, self.accent);
@@ -185,10 +189,13 @@ fn main(args: &str) -> i64 {
                 Action::Nothing => {}
             }
         }
-        if redraw {
+        let more = b.tick(&mut host) == Action::Redraw;
+        if redraw || more {
             chrome::draw(&b, host.px.px());
             window::draw(&host.px);
         }
-        jrt::sys::sleep(10);
+        if !more {
+            jrt::sys::sleep(10);
+        }
     }
 }

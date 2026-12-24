@@ -3,8 +3,12 @@
 //! its clip rectangle: a shape partly or wholly outside draws only what is
 //! inside, and no coordinate can index out of the buffer.
 
+use alloc::vec::Vec;
+
 use crate::font::{self, CELL_H, CELL_W};
 use crate::layout::{ControlKind, Item, Page};
+use crate::pictures::Pictures;
+use jinxed::image;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -92,6 +96,19 @@ impl<'a> Canvas<'a> {
 
     pub fn bounds(&self) -> Rect {
         Rect::new(0, 0, self.w, self.h)
+    }
+
+    /// `px` (straight alpha, `w` x `h`) over what is there, as big as `r`.
+    pub fn picture(&mut self, r: Rect, (px, w, h): (&[u32], usize, usize)) {
+        let seen = self.area().intersect(r);
+        let xs: Vec<_> = (seen.x..seen.right()).map(|x| image::span((x - r.x) as usize, r.w as usize, w, 0)).collect();
+        for y in seen.y..seen.bottom() {
+            let ys = image::span((y - r.y) as usize, r.h as usize, h, 0);
+            let at = (y * self.w + seen.x) as usize;
+            for (to, &xs) in self.px[at..].iter_mut().zip(&xs) {
+                *to = image::average_over(px, w, xs, ys, *to);
+            }
+        }
     }
 
     pub fn set_clip(&mut self, r: Rect) {
@@ -223,6 +240,11 @@ impl Page {
     /// The page background fills that area first. Only the items that meet
     /// the visible area are looked at.
     pub fn paint(&self, canvas: &mut Canvas, scroll_y: i32, origin: (i32, i32)) {
+        self.paint_with(canvas, &Pictures::default(), scroll_y, origin)
+    }
+
+    /// The same, with the pictures that came.
+    pub fn paint_with(&self, canvas: &mut Canvas, pictures: &Pictures, scroll_y: i32, origin: (i32, i32)) {
         let old = canvas.clip;
         let view = canvas.area().intersect(Rect::new(origin.0, origin.1, i32::MAX / 2, i32::MAX / 2));
         if view.is_empty() {
@@ -234,14 +256,14 @@ impl Page {
         let top = view.y.saturating_sub(dy);
         for k in self.visible(top, top.saturating_add(view.h)) {
             if let Some(item) = self.items.get(k) {
-                paint_item(canvas, item, dx, dy, view);
+                paint_item(canvas, item, pictures, dx, dy, view);
             }
         }
         canvas.clip = old;
     }
 }
 
-fn paint_item(cv: &mut Canvas, item: &Item, dx: i32, dy: i32, view: Rect) {
+fn paint_item(cv: &mut Canvas, item: &Item, pictures: &Pictures, dx: i32, dy: i32, view: Rect) {
     let at = |x: &i32, y: &i32| (x.saturating_add(dx), y.saturating_add(dy));
     match item {
         Item::Rect { x, y, w, h, color } => {
@@ -266,9 +288,12 @@ fn paint_item(cv: &mut Canvas, item: &Item, dx: i32, dy: i32, view: Rect) {
                 cv.fill(Rect::new(x, y + 8 * scale, end - x, *scale), *color);
             }
         }
-        Item::Image { x, y, w, h, alt } => {
+        Item::Image { x, y, w, h, alt, node } => {
             let (x, y) = at(x, y);
             let r = Rect::new(x, y, *w, *h);
+            if let Some(p) = pictures.pixels(*node) {
+                return cv.picture(r, p);
+            }
             cv.fill(r, 0xf2f2f2);
             cv.frame(r, 0xb0b0b0);
             if !alt.is_empty() && r.w > 8 && r.h > 8 {

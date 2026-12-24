@@ -4,7 +4,8 @@
 //! `no_std` with `alloc`: the same code runs in the tabi program on arcane
 //! and in the unit tests on the host. Pipeline: [`url`] and [`http`] fetch
 //! bytes, [`html`] builds a [`dom::Dom`], [`css`] gives each node a
-//! [`style::Style`], [`layout`] places boxes, [`paint`] draws them; the
+//! [`style::Style`], [`layout`] places boxes, [`paint`] draws them with
+//! the [`pictures`]; the
 //! [`blocker`] decides which requests go out and which elements are hidden.
 #![cfg_attr(not(any(test, feature = "std")), no_std)]
 
@@ -21,5 +22,6 @@ pub mod html;
 pub mod http;
 pub mod layout;
 pub mod paint;
+pub mod pictures;
 pub mod style;
 pub mod url;
