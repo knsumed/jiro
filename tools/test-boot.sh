@@ -2202,7 +2202,7 @@ kill "$web" 2>/dev/null
 # net-cable: the cable pulled and put back while a file comes slowly: it is
 # seen, the address is asked for again and the file goes on. Then two cards:
 # the network goes to the one that has a cable, and stays there; one that
-# cannot tell; and one that UEFI left off.
+# cannot tell; and one that the firmware left off.
 for model in e1000 igb virtio-net-pci rtl8139 pcnet vmxnet3; do
   s=net-cable-$model
   port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
@@ -2246,12 +2246,12 @@ serial_has net-unsure "answer from 10.0.3.2 in "
 serial_has net-unsure "network: now ne2000"
 serial_has net-unsure "also:    e1000, 52:54:00:12:34:57, no cable"
 serial_has net-unsure "answer from 10.0.2.2 in "
-# UEFI leaves the I/O ports of a card it has no driver for off: a PCnet
-# without its ROM.
-BOOT_EFI=fat BOOT_VGA=std BOOT_WAIT=4 BOOT_EXTRA="-nic none -netdev user,id=n1 -device pcnet,netdev=n1,romfile=" boot build/arcane.img net-uefi
-serial_has net-uefi "network: pcnet, 52:54:00:12:34:56"
-serial_has net-uefi "network: 10.0.2.15, gateway 10.0.2.2"
-if grep -q "jinxed panic" build/net-two.serial build/net-unsure.serial build/net-uefi.serial build/net-cable-*.serial; then echo "FAIL [net-cable] unexpected panic"; ok=0; fi
+# A card whose I/O ports the firmware left off, as UEFI may: the monitor
+# clears its PCI command register while the menu waits.
+BOOT_WAIT=3 BOOT_EXTRA="-netdev user,id=n1 -device pcnet,netdev=n1,addr=0x10" BOOT_MENU="mon:o:/w:0xcf8:0x80008004 mon:o:/w:0xcfc:0 ret" boot build/arcane.img net-off
+serial_has net-off "network: pcnet, 52:54:00:12:34:56"
+serial_has net-off "network: 10.0.2.15, gateway 10.0.2.2"
+if grep -q "jinxed panic" build/net-two.serial build/net-unsure.serial build/net-off.serial build/net-cable-*.serial; then echo "FAIL [net-cable] unexpected panic"; ok=0; fi
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
