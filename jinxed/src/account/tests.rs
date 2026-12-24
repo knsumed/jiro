@@ -14,14 +14,14 @@ fn fast(name: &str, pw: &[u8]) -> Account {
 
 #[test]
 fn an_account_survives_its_file() {
-    let a = fast("pao", b"arcane-test");
+    let a = fast("pao", b"jiro-test");
     let text = file(&a);
     assert!(text.starts_with("arcane account 1\nname pao\nrounds 1000\nsalt 000102030405060708090a0b0c0d0e0f\nhash "));
-    assert_eq!(text.len(), 15 + 9 + 12 + 38 + 70);
+    assert_eq!(text.len(), 17 + 9 + 12 + 38 + 70);
     let b = parse(text.as_bytes()).unwrap();
     assert_eq!(a, b);
     assert_eq!(b.name(), "pao");
-    assert!(check(&b, b"arcane-test"));
+    assert!(check(&b, b"jiro-test"));
     assert!(!check(&b, b"arcane-tes"));
     assert!(!check(&b, b"arcane-test "));
     assert!(!check(&b, b""));
