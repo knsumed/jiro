@@ -239,3 +239,37 @@ fn a_picture() {
     out.extend(px.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
     std::fs::write(to, out).unwrap();
 }
+
+/// How long drawing takes: `cargo test --release glass_speed -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore]
+fn glass_speed() {
+    let (mut d, mut s) = start();
+    let mut time = |what: &str, n: i32, s: &mut Screen, act: &mut dyn FnMut(&mut Desktop, i32)| {
+        let mut worst = 0;
+        let mut all = 0;
+        for i in 0..n {
+            act(&mut d, i);
+            let t = std::time::Instant::now();
+            s.follow(&mut d);
+            let us = t.elapsed().as_micros();
+            (all, worst) = (all + us, worst.max(us));
+        }
+        println!("glass: {what}: {} us, {worst} at worst", all / n as u128);
+    };
+    time("the whole screen", 20, &mut s, &mut |d, _| d.damage(Rect::new(0, 0, w(), h())));
+    time("a line typed in jyu", 50, &mut s, &mut |d, _| {
+        let id = d.focused().unwrap();
+        d.content_changed(id, Rect::new(10, 10, 400, 16));
+    });
+    let mut at = (0, 0);
+    time("a window dragged", 60, &mut s, &mut |d, i| {
+        if i == 0 {
+            let t = d.get(d.focused().unwrap()).unwrap().title_text();
+            at = (t.x + t.w / 2, t.y + 9);
+            d.pointer(at.0, at.1, false, false, 0);
+        }
+        d.pointer(at.0 + i * 3, at.1 + i * 2, true, false, i as u64);
+    });
+}
