@@ -307,5 +307,5 @@ fn the_volume_is_a_control() {
     assert!(!elem_read(&mut v, 1));
     let mut c = [1; 376];
     card_info(&mut c, "USB audio");
-    assert_eq!((&c[24..29], &c[40..50]), (&b"arcane\0"[..], &b"USB audio\0"[..]));
+    assert_eq!((&c[24..31], &c[40..50]), (&b"arcane\0"[..], &b"USB audio\0"[..]));
 }
