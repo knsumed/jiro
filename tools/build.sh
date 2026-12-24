@@ -93,7 +93,12 @@ if [ -z "${JINXED_FEATURES:-}" ]; then
   cp boot/efi/target/x86_64-unknown-uefi/release/arcane-boot-efi.efi build/root/arcane/system/boot/bootx64.efi
   cp build/jinxed.bin build/root/arcane/system/boot/jinxed.bin
   jfs/target/release/mkjfs build/arcane-disk.img build/root
-elif [ ! -f build/arcane-disk.img ]; then
+elif [ -f build/arcane-disk.img ]; then
+  # The folder as the disk was made from it.
+  mkdir -p build/root/arcane/system/boot
+  cp build/esp/EFI/BOOT/BOOTX64.EFI build/root/arcane/system/boot/bootx64.efi
+  cp build/esp/ARCANE/JINXED.BIN build/root/arcane/system/boot/jinxed.bin
+else
   jfs/target/release/mkjfs build/arcane-disk.img build/root
 fi
 
