@@ -1,6 +1,6 @@
 //! A command on a disk that speaks USB Attached SCSI (`jinxed::usb::uas`).
 
-use jinxed::storage::scsi::{Outcome, TRIES};
+use jinxed::storage::scsi::{self, Outcome, TRIES};
 use jinxed::usb::msc;
 use jinxed::usb::ring::{self, Ring, Trb};
 use jinxed::usb::uas::{self, Said, Uas, COMMAND_LEN, STATUS_LEN, TAG};
@@ -54,19 +54,19 @@ impl Wire {
 impl Xhci {
     /// SCSI command `cdb` on disk `d`, as `scsi`, asked again if the disk
     /// was not ready for it: the bytes moved.
-    pub(super) fn uas(&mut self, d: &mut Disk, cdb: &[u8], data: Option<(bool, u32)>) -> Result<u32, ()> {
+    pub(super) fn uas(&mut self, d: &mut Disk, cdb: &[u8], data: Option<(bool, u32)>) -> Result<u32, Outcome> {
         for _ in 0..TRIES {
             if d.failed {
-                break;
+                return Err(Outcome::Failed);
             }
             match self.uas_once(d, cdb, data) {
                 Some((Outcome::Good, n)) => return Ok(n),
                 Some((Outcome::Again, _)) => delay(100),
-                Some((Outcome::Failed, _)) => return Err(()),
+                Some((o, _)) => return Err(o),
                 None => d.failed = true,
             }
         }
-        Err(())
+        Err(if d.failed { Outcome::Failed } else { Outcome::Again })
     }
 
     /// One try. None: the disk is lost.
@@ -148,7 +148,7 @@ impl Xhci {
     pub(super) fn how_long(&self, d: &Disk, cdb: &[u8]) -> u32 {
         match d.kept {
             false => self.patience(),
-            true if cdb[0] == msc::SYNC_CACHE[0] => super::WAIT_SYNC_MS,
+            true if [msc::SYNC_CACHE[0], scsi::UNMAP].contains(&cdb[0]) => super::WAIT_SYNC_MS,
             true => super::WAIT_KEPT_MS,
         }
     }

@@ -17,7 +17,7 @@ use core::ptr::{addr_of_mut, read_volatile, write_volatile};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
-use jinxed::storage::scsi;
+use jinxed::storage::scsi::{self, Outcome};
 use jinxed::usb::hotplug::{self, Action, Slots};
 use jinxed::usb::hub::{self, Class};
 use jinxed::usb::{self, hid, msc, uas::Uas};
@@ -66,6 +66,10 @@ const WAIT_HOT_MS: u32 = 100;
 /// up, and to write out what they hold.
 const WAIT_KEPT_MS: u32 = 10_000;
 const WAIT_SYNC_MS: u32 = 30_000;
+/// How often, in ms, and how many times a disk that was plugged in and is
+/// still starting is asked again.
+const START_EVERY: u64 = 1000;
+const START_TRIES: u32 = 30;
 /// Pages kept because the controller did not say it was done with a
 /// slot: past this, nothing more is plugged in until reboot.
 const LEAK_MAX: u32 = 64;
@@ -153,6 +157,9 @@ struct Disk {
     slow: u32,
     /// Files on it are in use: it may take its time.
     kept: bool,
+    /// It is starting, and no disk yet: how many more times it is asked,
+    /// and when next.
+    starting: Option<(u32, u64)>,
     /// A transfer did not end, or the disk was too slow: it is not used
     /// again.
     failed: bool,
@@ -526,7 +533,7 @@ struct Probe<'a> {
 }
 
 impl scsi::Unit for Probe<'_> {
-    fn ask(&mut self, cdb: &[u8], out: &mut [u8]) -> Result<(), ()> {
+    fn ask(&mut self, cdb: &[u8], out: &mut [u8]) -> Result<(), Outcome> {
         let data = (!out.is_empty()).then_some((true, out.len() as u32));
         if self.d.uas.is_some() {
             let n = (self.x.uas(self.d, cdb, data)? as usize).min(out.len());
@@ -538,10 +545,14 @@ impl scsi::Unit for Probe<'_> {
         let r = self.x.scsi(self.d, cdb, data);
         // SAFETY: the disk's first data page; answers are far shorter.
         unsafe { core::ptr::copy_nonoverlapping(self.d.data[0] as *const u8, out.as_mut_ptr(), out.len()) };
-        r
+        r.map_err(|_| Outcome::Failed)
     }
 
-    fn pause(&mut self) -> bool {
+    fn pause(&mut self, starting: bool) -> bool {
+        // From the timer, `start_disks` asks again later.
+        if starting && self.x.hot {
+            return false;
+        }
         delay(100);
         !self.d.failed
     }
@@ -704,18 +715,79 @@ impl Xhci {
             uas: wire,
             slow: 0,
             kept: false,
+            starting: None,
             failed: false,
         };
-        let Some(is) = scsi::identify(&mut Probe { x: self, d: &mut d }, fast.is_none()) else {
-            *ep0 = Some(d.ep0);
-            return None;
-        };
-        d.is = is;
+        match scsi::identify(&mut Probe { x: self, d: &mut d }, fast.is_none()) {
+            Ok(is) => {
+                d.is = is;
+                found.disks += 1;
+            }
+            Err(Outcome::NotReady) if !d.failed => d.starting = Some((START_TRIES, 0)),
+            Err(_) => {
+                *ep0 = Some(d.ep0);
+                return None;
+            }
+        }
         d.gen = self.next_gen;
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
         self.disks[free] = Some(d);
-        found.disks += 1;
         Some(())
+    }
+
+    /// Asks a disk that was starting whether it is ready, one a tick.
+    fn start_disks(&mut self, frames: &mut FrameAllocator, now: u64) {
+        let due = |d: &Option<Disk>| d.as_ref().and_then(|d| d.starting).filter(|&(_, at)| now >= at);
+        let Some((i, (left, _))) = self.disks.iter().enumerate().find_map(|(i, d)| Some((i, due(d)?))) else { return };
+        let Some(mut d) = self.disks[i].take() else { return };
+        let (slot, simple) = (d.slot, d.uas.is_none());
+        self.hot = true;
+        let r = scsi::identify(&mut Probe { x: self, d: &mut d }, simple);
+        self.hot = false;
+        let gone = match r {
+            Ok(is) => {
+                (d.is, d.starting) = (is, None);
+                let _ = writeln!(crate::serial::Serial, "usb: {} has started", NAMES[i]);
+                false
+            }
+            Err(Outcome::NotReady) if left > 0 && !d.failed => {
+                d.starting = Some((left - 1, now + START_EVERY));
+                false
+            }
+            Err(_) => true,
+        };
+        self.disks[i] = Some(d);
+        if gone {
+            self.drop_slot(frames, slot);
+        }
+    }
+
+    /// Has disk `d` write out what it holds.
+    fn flush(&mut self, d: &mut Disk) -> Result<(), ()> {
+        if d.uas.is_some() {
+            return match self.uas(d, &msc::SYNC_CACHE, None) {
+                Ok(_) | Err(Outcome::Refused) => Ok(()),
+                Err(_) => Err(()),
+            };
+        }
+        for _ in 0..scsi::TRIES {
+            if self.scsi(d, &msc::SYNC_CACHE, None).is_ok() {
+                return Ok(());
+            }
+            // SAFETY: the disk's first data page; what it does not send is
+            // zeros.
+            unsafe { core::ptr::write_bytes(d.data[0] as *mut u8, 0, 18) };
+            let _ = self.scsi(d, &msc::REQUEST_SENSE, Some((true, 18)));
+            if d.failed {
+                break;
+            }
+            match scsi::unflushed(unsafe { core::slice::from_raw_parts(d.data[0] as *const u8, 18) }) {
+                Outcome::Good | Outcome::Refused => return Ok(()),
+                Outcome::Again => delay(100),
+                _ => break,
+            }
+        }
+        Err(())
     }
 
     /// One bulk transfer of `len` bytes on disk `d`, over `bufs` (pages, but
@@ -768,7 +840,7 @@ impl Xhci {
             return Err(());
         }
         if d.uas.is_some() {
-            let n = self.uas(d, cdb, data)?;
+            let n = self.uas(d, cdb, data).map_err(|_| ())?;
             return if n == data.map_or(0, |d| d.1) { Ok(()) } else { Err(()) };
         }
         d.tag = d.tag.wrapping_add(1);
@@ -1454,6 +1526,9 @@ pub fn tick(now: u64) {
             }
         }
     }
+    if !attached {
+        x.start_disks(crate::process::frames(), now);
+    }
     if x.hub_event && !attached {
         x.hub_event = false;
         let frames = crate::process::frames();
@@ -1528,7 +1603,7 @@ pub fn polls() -> u64 {
 pub fn disks() -> impl Iterator<Item = UsbDisk> {
     let x = unsafe { (*addr_of_mut!(XHCI)).as_ref() };
     x.into_iter().flat_map(|x| x.disks.iter().enumerate()).filter_map(|(index, d)| {
-        let d = d.as_ref()?;
+        let d = d.as_ref().filter(|d| d.starting.is_none())?;
         Some(UsbDisk { index, gen: d.gen, is: d.is, uas: d.uas.is_some() })
     })
 }
@@ -1644,14 +1719,6 @@ impl UsbDisk {
     }
 
     pub fn flush(&self) -> Result<(), IoError> {
-        // A stick that does not know SYNCHRONIZE CACHE has nothing to flush.
-        self.with(|x, d| {
-            let _ = x.scsi(d, &msc::SYNC_CACHE, None);
-            if d.failed {
-                Err(())
-            } else {
-                Ok(())
-            }
-        })
+        self.with(|x, d| x.flush(d))
     }
 }

@@ -77,6 +77,12 @@ impl Host {
     }
 }
 
+impl From<Outcome> for IoError {
+    fn from(_: Outcome) -> IoError {
+        IoError
+    }
+}
+
 #[derive(Clone, Copy)]
 struct At {
     host: Host,
@@ -86,29 +92,30 @@ struct At {
 
 impl At {
     /// `cdb`, again when the disk was not ready for it: the bytes moved.
-    fn run(&self, cdb: &[u8], len: u32, write: bool) -> Result<u32, IoError> {
+    fn run(&self, cdb: &[u8], len: u32, write: bool) -> Result<u32, Outcome> {
         for i in 0..TRIES {
-            match self.host.command(self.target, self.lun, cdb, len, write)? {
-                (Some(Outcome::Good), n) => return Ok(n),
-                (Some(Outcome::Again), _) => delay_us(10_000 << i),
-                _ => break,
+            match self.host.command(self.target, self.lun, cdb, len, write) {
+                Ok((Some(Outcome::Good), n)) => return Ok(n),
+                Ok((Some(Outcome::Again), _)) => delay_us(10_000 << i),
+                Ok((Some(o), _)) => return Err(o),
+                _ => return Err(Outcome::Failed),
             }
         }
-        Err(IoError)
+        Err(Outcome::Again)
     }
 }
 
 impl Unit for At {
-    fn ask(&mut self, cdb: &[u8], out: &mut [u8]) -> Result<(), ()> {
+    fn ask(&mut self, cdb: &[u8], out: &mut [u8]) -> Result<(), Outcome> {
         self.host.buf().zero(0, out.len() as u64);
         let r = self.run(cdb, out.len() as u32, false);
         for (i, b) in out.iter_mut().enumerate() {
             *b = self.host.buf().r8(i as u64);
         }
-        r.map(|_| ()).map_err(|_| ())
+        r.map(|_| ())
     }
 
-    fn pause(&mut self) -> bool {
+    fn pause(&mut self, _: bool) -> bool {
         delay_us(100_000);
         true
     }
@@ -154,7 +161,7 @@ impl Disk {
                 let k = if units { scsi::luns(&mut at, &mut luns) } else { 1 };
                 for &lun in &luns[..k] {
                     at.lun = lun;
-                    if let Some(is) = scsi::identify(&mut at, false).filter(|_| n < MAX_DISKS) {
+                    if let Some(is) = scsi::identify(&mut at, false).ok().filter(|_| n < MAX_DISKS) {
                         out[n] = Some(Disk { at, index: n as u8, is });
                         n += 1;
                     }
@@ -212,7 +219,11 @@ impl Disk {
     }
 
     pub fn flush(&self) -> Result<(), IoError> {
-        self.at.run(&scsi::SYNC_CACHE, 0, false).map(|_| ())
+        match self.at.run(&scsi::SYNC_CACHE, 0, false) {
+            // One that does not know the command holds nothing back.
+            Ok(_) | Err(Outcome::Refused) => Ok(()),
+            Err(_) => Err(IoError),
+        }
     }
 
     /// Most sectors one `discard` takes; 0: it frees none.
@@ -223,6 +234,7 @@ impl Disk {
     pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
         let (cdb, list) = scsi::unmap(lba >> self.is.shift, n >> self.is.shift);
         self.at.host.buf().put_bytes(0, &list);
-        self.at.run(&cdb, list.len() as u32, true).map(|_| ())
+        self.at.run(&cdb, list.len() as u32, true)?;
+        Ok(())
     }
 }

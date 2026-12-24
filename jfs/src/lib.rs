@@ -73,6 +73,8 @@ const SPARE: usize = 1024;
 const BIG: u32 = 2048;
 /// Runs of free sectors one save tells the disk of.
 const DISCARDS: usize = 256;
+/// And the most sectors it is told of then: 4 GiB, as much as one file has.
+const DISCARD_MOST: u32 = 1 << 23;
 /// Sectors copied or read at once.
 const RUN: usize = 8;
 /// Bytes of the table read, or cleared, at once.
@@ -301,9 +303,10 @@ pub struct Table {
     extents: usize,
     /// No run of `run_len(j)` free sectors starts before `free_from[j]`.
     free_from: [u32; FITS],
-    /// Files left sectors from the first of these to the second since the
-    /// last save (and maybe not all of those).
-    left: (u32, u32),
+    /// The sectors files left since the last save, from the first of each
+    /// pair to before the second; how many pairs.
+    left: [(u32, u32); DISCARDS],
+    lefts: usize,
     /// The paths, in any order; those of entries that are gone or renamed
     /// stay until the room is needed (`pack`).
     paths: &'static mut [u8],
@@ -386,7 +389,8 @@ impl Table {
                 count: 0,
                 extents: 0,
                 free_from: [0; FITS],
-                left: (0, 0),
+                left: [(0, 0); DISCARDS],
+                lefts: 0,
                 paths_end: 0,
                 dirty_list: [0; DIRTY_LIST],
                 dirty_count: 0,
@@ -414,7 +418,7 @@ impl Table {
         self.count = 0;
         self.extents = 0;
         self.free_from.fill(0);
-        self.left = (0, 0);
+        self.lefts = 0;
         self.paths_end = 0;
         self.first.fill(0);
         self.used.fill(0);
@@ -583,8 +587,6 @@ impl Table {
 
     fn unlink_extent(&mut self, i: usize) {
         if let Some(k) = self.extent_pos(i) {
-            let (start, end) = (self.entries[i].start, self.end_of(k));
-            self.left = if self.left.1 == 0 { (start, end) } else { (self.left.0.min(start), self.left.1.max(end)) };
             self.by_start.copy_within(k + 1..self.extents, k);
             self.extents -= 1;
             // The free run starts where the file before it ends.
@@ -592,6 +594,22 @@ impl Table {
             for f in &mut self.free_from {
                 *f = (*f).min(from);
             }
+        }
+    }
+
+    /// A file left the sectors from `from` to before `to`, for `discard_left`.
+    fn leave(&mut self, from: u32, to: u32) {
+        if from >= to {
+            return;
+        }
+        match self.left[..self.lefts].last_mut() {
+            Some(l) if l.1 == from => l.1 = to,
+            Some(l) if l.0 == to => l.0 = from,
+            _ if self.lefts < DISCARDS => {
+                self.left[self.lefts] = (from, to);
+                self.lefts += 1;
+            }
+            _ => {}
         }
     }
 
@@ -1545,6 +1563,8 @@ impl<'t, D: Disk> Volume<'t, D> {
         let t = &mut *self.t;
         t.unplace(i);
         t.unlink_extent(i);
+        let e = t.entries[i];
+        t.leave(e.start, e.start + e.sectors());
         t.by_path.copy_within(pos + 1..t.count, pos);
         t.count -= 1;
         // The last entry takes its number.
@@ -1576,6 +1596,10 @@ impl<'t, D: Disk> Volume<'t, D> {
             // Back as it was: its old line fits where it was.
             self.t.entries[i] = old;
             self.t.place(i, self.table)?;
+        } else {
+            // One that grew where it is left none.
+            let kept = if start == old.start { self.t.entries[i].sectors() } else { 0 };
+            self.t.leave(old.start + kept, old.start + old.sectors());
         }
         self.t.link_extent(i);
         placed
@@ -1786,28 +1810,30 @@ impl<'t, D: Disk> Volume<'t, D> {
     /// Tells the disk which sectors files left, now that its table names
     /// them no more: those no file has.
     ///
-    /// shortcut: `DISCARDS` runs a save, so that files left far apart on a
-    /// full disk hold nothing up; the disk is never told of the others: tell
-    /// it of all free sectors now and then when SSDs get slow from it.
+    /// shortcut: `DISCARDS` runs and `DISCARD_MOST` sectors a save, so that
+    /// deleting a lot holds nothing up; the disk is never told of the others:
+    /// tell it of all free sectors now and then when SSDs get slow from it.
     fn discard_left(&mut self) {
-        let (lo, hi) = core::mem::take(&mut self.t.left);
-        let mut runs = 0;
-        let (mut at, hi) = (lo.max(self.data_start()), hi.min(self.sectors));
+        let (first, sectors) = (self.data_start(), self.sectors);
+        let lefts = core::mem::take(&mut self.t.lefts);
+        let mut room = DISCARD_MOST;
         let t = &*self.t;
-        let from = t.by_start[..t.extents].partition_point(|&k| t.entries[k as usize].start < at);
-        for k in from.saturating_sub(1)..t.extents {
-            let start = t.entries[t.by_start[k] as usize].start.min(hi);
-            if start > at {
-                self.disk.discard(at, start - at);
-                runs += 1;
+        for &(lo, hi) in &t.left[..lefts] {
+            let (mut at, hi) = (lo.max(first), hi.min(sectors));
+            // Another name may have them still.
+            let from = t.by_start[..t.extents].partition_point(|&k| t.entries[k as usize].start < at);
+            let mut k = from.saturating_sub(1);
+            while at < hi && room > 0 {
+                let held = k < t.extents;
+                let start = if held { t.entries[t.by_start[k] as usize].start.min(hi) } else { hi };
+                if start > at {
+                    let n = (start - at).min(room);
+                    self.disk.discard(at, n);
+                    room -= n;
+                }
+                at = at.max(if held { t.end_of(k) } else { hi });
+                k += 1;
             }
-            at = at.max(t.end_of(k));
-            if at >= hi || runs == DISCARDS {
-                return;
-            }
-        }
-        if at < hi {
-            self.disk.discard(at, hi - at);
         }
     }
 

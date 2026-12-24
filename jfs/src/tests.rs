@@ -1571,20 +1571,74 @@ fn sectors_no_file_has_any_more_are_discarded_and_no_others() {
 }
 
 #[test]
-fn a_save_tells_the_disk_of_no_more_than_so_many_runs() {
+fn a_file_that_grows_where_it_is_leaves_nothing() {
+    let mut v = fresh(20000);
+    v.write("/arcane/log", b"x").unwrap();
+    v.write("/arcane/big", &vec![1; BIG as usize * SECTOR]).unwrap();
+    // The first append may move it to the middle of the disk.
+    v.append("/arcane/big", b"x").unwrap();
+    v.sync().unwrap();
+    let (at, free) = (v.data_start() as usize * SECTOR, 0xEE);
+    v.disk.bytes[at..].iter_mut().filter(|b| **b == 0).for_each(|b| *b = free);
+    let marked = |v: &Volume<MemDisk>| v.disk.bytes.chunks(SECTOR).filter(|s| s.iter().all(|&b| b == free)).count();
+    let before = marked(&v);
+    for _ in 0..3 {
+        v.append("/arcane/log", b"x").unwrap();
+        v.append("/arcane/big", b"x").unwrap();
+        v.sync().unwrap();
+    }
+    assert_eq!(marked(&v), before);
+    // Nor does it take the place of what is freed next.
+    v.append("/arcane/log", b"x").unwrap();
+    v.delete("/arcane/big").unwrap();
+    assert_eq!(marked(&v), before);
+    assert!(!v.disk.bytes[at..].chunks(SECTOR).any(|s| s.iter().all(|&b| b == 1)), "the file's sectors are free");
+}
+
+#[test]
+fn a_save_tells_the_disk_of_no_more_than_so_much() {
     let mut v = fresh(8192);
     let n = DISCARDS + 50;
     for i in 0..2 * n {
         v.write(&format!("/arcane/{i}"), &[7; SECTOR]).unwrap();
     }
     // Every second file goes, all in one save: as many runs as files.
-    v.t.left = (0, 0);
     for i in (0..2 * n).step_by(2) {
-        let k = v.lookup(&format!("/arcane/{i}")).unwrap();
-        v.t.unlink_extent(k);
+        let path = format!("/arcane/{i}");
+        let (k, pos) = (v.lookup(&path).unwrap(), v.t.rank(path.as_bytes()).unwrap());
+        v.remove(k, pos);
     }
-    v.discard_left();
+    v.save().unwrap();
     let at = v.data_start() as usize * SECTOR;
     let told = (0..2 * n).filter(|i| v.disk.bytes[at + i * SECTOR] == 0).count();
     assert_eq!(told, DISCARDS);
+}
+
+/// A disk of zeros that counts the sectors it is told are free.
+struct Sparse(u32, u64);
+
+impl Disk for Sparse {
+    fn sectors(&self) -> u32 {
+        self.0
+    }
+    fn read(&mut self, _: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        buf.fill(0);
+        Ok(())
+    }
+    fn write(&mut self, _: u32, _: &[u8; SECTOR]) -> Result<(), Error> {
+        Ok(())
+    }
+    fn discard(&mut self, _: u32, n: u32) {
+        self.1 += n as u64;
+    }
+}
+
+#[test]
+fn a_save_frees_no_more_than_so_many_sectors() {
+    let mut v = Volume::format_with(Sparse(u32::MAX, 0), Table::leaked(16), 16).unwrap();
+    v.t.leave(1000, u32::MAX - 5);
+    v.save().unwrap();
+    assert_eq!(v.disk.1, DISCARD_MOST as u64);
+    v.save().unwrap();
+    assert_eq!(v.disk.1, DISCARD_MOST as u64, "once");
 }

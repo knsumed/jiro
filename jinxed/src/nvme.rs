@@ -15,9 +15,9 @@ use jinxed::storage::{model_str, runs, wide, MAX_RUN, SECTOR};
 use crate::arch::outb;
 use crate::{mmio, pci};
 
-/// Polls of 1 µs before a command is given up, per queue: 1 s, and 30 s
+/// Polls of 1 µs before a command is given up, per queue: 5 s, and 30 s
 /// for reads, writes and flushes, which a disk may try again on its own.
-const TIMEOUT_US: [u32; 2] = [1_000_000, 30_000_000];
+const TIMEOUT_US: [u32; 2] = [5_000_000, 30_000_000];
 const NSID: u32 = 1;
 
 /// Where each queue is in turn: the next submission slot, the next
@@ -162,17 +162,27 @@ impl Nvme {
         self.wr64(ACQ, self.cq[0]);
         self.wr(CC, CC_ENABLE);
         self.wait_ready(true)
-            && self.submit(0, create_cq(3, 1, QUEUE, self.cq[1])).is_ok()
-            && self.submit(0, create_sq(4, 1, QUEUE, self.sq[1], 1)).is_ok()
+            && self.command(0, create_cq(3, 1, QUEUE, self.cq[1])) == Some(true)
+            && self.command(0, create_sq(4, 1, QUEUE, self.sq[1], 1)) == Some(true)
     }
 
-    /// Puts `e` in queue `q` with a command id of its own, rings its
-    /// doorbell, and waits for its completion. A read, write or flush past
-    /// its time limit resets the controller.
-    fn submit(&self, q: usize, mut e: Sqe) -> Result<(), IoError> {
+    /// Runs `e` on queue `q`. A command past its time limit resets the
+    /// controller.
+    fn submit(&self, q: usize, e: Sqe) -> Result<(), IoError> {
         if FAILED.load(Relaxed) {
             return Err(IoError);
         }
+        let done = self.command(q, e);
+        if done.is_none() && !self.start() {
+            FAILED.store(true, Relaxed);
+        }
+        if done == Some(true) { Ok(()) } else { Err(IoError) }
+    }
+
+    /// Puts `e` in queue `q` with a command id of its own, rings its
+    /// doorbell, and waits for its completion: whether it went well; None
+    /// past its time limit.
+    fn command(&self, q: usize, mut e: Sqe) -> Option<bool> {
         let cid = CID.fetch_add(1, Relaxed);
         e[0] = (e[0] & 0xFFFF) | (cid as u32) << 16;
         let tail = TAIL[q].load(Relaxed);
@@ -198,16 +208,13 @@ impl Nvme {
                     }
                     self.wr(doorbell(self.stride, q as u16, true), next as u32);
                     if id == cid {
-                        return if status == 0 { Ok(()) } else { Err(IoError) };
+                        return Some(status == 0);
                     }
                 }
                 None => delay_us(1),
             }
         }
-        if q == 0 || !self.start() {
-            FAILED.store(true, Relaxed);
-        }
-        Err(IoError)
+        None
     }
 
     pub fn sectors(&self) -> u32 {
@@ -220,8 +227,7 @@ impl Nvme {
 
     /// Most sectors one `discard` takes; 0: it frees none.
     pub fn frees(&self) -> u32 {
-        // 1 GiB, so that each takes a bounded time.
-        if self.frees { 1 << 21 } else { 0 }
+        if self.frees { u32::MAX } else { 0 }
     }
 
     pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {

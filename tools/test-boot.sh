@@ -2354,6 +2354,29 @@ install_on 4k nvme0 "-device nvme,serial=arcane0,drive=it,logical_block_size=409
 install_on usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=it,logical_block_size=4096,physical_block_size=4096"
 install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it" ""
 
+# flush: a USB disk that cannot write out what it holds says so, and arcane
+# does too (UAS, and the way of sticks); what it has can still be read.
+printf '[inject-error]\nevent = "flush_to_disk"\nerrno = "5"\nonce = "off"\n' > build/flush.bad
+for kind in uas bot; do
+  cp build/arcane-disk.img build/flush.img
+  # shellcheck disable=SC2046
+  BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="-drive if=none,id=dk,format=raw,file=blkdebug:build/flush.bad:build/flush.img -device qemu-xhci -device usb-$kind,id=u -device scsi-hd,bus=u.0,lun=0,drive=dk" \
+    boot build/arcane.img "flush-$kind" $(keys "write /arcane/home/x.txt no") pause3 $(keys "run same /arcane/system/source/jlc.jl /arcane/system/source/jlc.jl") pause1
+  serial_has "flush-$kind" "files, on usb0"
+  serial_has "flush-$kind" "write: disk error"
+  serial_has "flush-$kind" "same"
+done
+rm -f build/flush.img build/flush.bad
+
+# install-many: more disks than the installer shows at a time: the sixth is on
+# the next page.
+many="-device virtio-scsi-pci"
+for i in 1 2 3 4 5 6; do many+=" -drive if=none,id=m$i,driver=null-co,size=64M,read-zeroes=on -device scsi-hd,drive=m$i,scsi-id=$i"; done
+# shellcheck disable=SC2046
+BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$many" boot build/arcane.img install-many tab right tab right right ret pause1 \
+  down down down down down pause1 shot:install-many
+for i in 0 5; do serial_has install-many "installer: scsi$i, 64 MiB"; done
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

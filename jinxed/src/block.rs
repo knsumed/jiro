@@ -4,6 +4,7 @@
 //! `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
@@ -44,6 +45,10 @@ macro_rules! on {
         }
     };
 }
+
+/// Most sectors a disk is told of at once (1 GiB), so that each command
+/// takes a bounded time, whatever the disk says it takes.
+const DISCARD_MOST: u32 = 1 << 21;
 
 /// The names of the disks, as the settings show the one arcane is on.
 const PARTS: [&str; 24] = [
@@ -174,8 +179,14 @@ impl Blk {
 
     /// Tells the disk that nothing in the `n` sectors from `lba` on is used
     /// any more (TRIM), if it wants to know: an SSD that does writes faster
-    /// and lasts longer. Only a hint: what fails is left.
+    /// and lasts longer. Only a hint: what fails is left, and a disk that
+    /// failed one is told no more.
     pub fn discard(&self, lba: u32, n: u32) {
+        static REFUSED: AtomicU32 = AtomicU32::new(0);
+        let bit = 1 << PARTS.iter().position(|&p| p == self.part_name()).unwrap_or(0);
+        if REFUSED.load(Relaxed) & bit != 0 {
+            return;
+        }
         let most = match self {
             Blk::Ata(_) => 0,
             Blk::Usb(d) => d.frees(),
@@ -186,7 +197,7 @@ impl Blk {
             Blk::Sd(d) => d.frees(),
         };
         let shift = self.shift();
-        let most = most >> shift << shift;
+        let most = most.min(DISCARD_MOST) >> shift << shift;
         let end = lba.saturating_add(n).min(self.sectors());
         let Some((mut lba, mut n)) = wide::inside(shift, lba, end.saturating_sub(lba)).filter(|_| most > 0) else { return };
         while n > 0 {
@@ -201,6 +212,7 @@ impl Blk {
                 Blk::Sd(d) => d.discard(lba, now).is_ok(),
             };
             if !done {
+                REFUSED.fetch_or(bit, Relaxed);
                 return;
             }
             (lba, n) = (lba + now, n - now);
@@ -220,6 +232,8 @@ impl Blk {
 
 /// Disks jinxed keeps: one NVMe and one ATA, and the most of each other kind.
 pub const MAX: usize = PARTS.len();
+// The installer offers them all.
+const _: () = assert!(MAX == jinxed::installer::MAX_TARGETS);
 
 struct Found {
     looked: bool,

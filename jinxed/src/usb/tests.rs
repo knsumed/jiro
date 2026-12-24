@@ -161,11 +161,6 @@ mod sticks {
     }
 
     #[test]
-    fn capacities() {
-        // 64 MiB of 512-byte sectors: the last is 131071.
-    }
-
-    #[test]
     fn inquiry_names() {
         let mut b = [b' '; 36];
         b[0] = 0;

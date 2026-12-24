@@ -137,8 +137,10 @@ impl<const N: usize> Text<N> {
     }
 }
 
-/// Disks the disk step lists at most.
-pub const MAX_TARGETS: usize = 4;
+/// Disks the disk step offers at most: all that jinxed keeps.
+pub const MAX_TARGETS: usize = 24;
+/// Disks it shows at a time.
+const DISK_ROWS: usize = 4;
 
 pub struct Installer {
     step: Step,
@@ -223,6 +225,12 @@ impl Installer {
     /// The disks listed.
     pub fn targets(&self) -> &[Option<Target>] {
         &self.targets[..self.n_targets]
+    }
+
+    /// The disks shown: the page of the one chosen.
+    fn shown(&self) -> core::ops::Range<usize> {
+        let first = self.chosen / DISK_ROWS * DISK_ROWS;
+        first..(first + DISK_ROWS).min(self.n_targets)
     }
 
     /// Which of `targets` is chosen.
@@ -503,10 +511,12 @@ impl Installer {
             }
         }
         if self.step == Step::Disk {
-            if let Some(k) = (0..self.n_targets).find(|&k| disk_row(k).contains(x, y)) {
+            let shown = self.shown();
+            if let Some(k) = shown.clone().find(|&k| disk_row(k - shown.start).contains(x, y)) {
                 self.choose(k);
-            }
-            if self.target().is_some_and(|t| t.arcane) && keep_box(self.n_targets).contains(x, y) {
+            } else if disk_head().contains(x, y) && self.n_targets > DISK_ROWS {
+                self.choose(if shown.end < self.n_targets { shown.end } else { 0 });
+            } else if self.target().is_some_and(|t| t.arcane) && keep_box(shown.len()).contains(x, y) {
                 self.keep = !self.keep;
             }
         }
@@ -586,7 +596,13 @@ fn disk_list(rows: usize) -> Rect {
 
 const DISK_ROW_H: i32 = 34;
 
-/// The disk step's row `k`.
+/// The head of the disk step's list: a click shows the next disks.
+fn disk_head() -> Rect {
+    let list = disk_list(1);
+    Rect::new(list.x, list.y, list.w, 26)
+}
+
+/// The disk step's row `k` of those shown.
 pub fn disk_row(k: usize) -> Rect {
     let list = disk_list(1);
     Rect::new(list.x + 1, list.y + 27 + k as i32 * DISK_ROW_H, list.w - 2, DISK_ROW_H)
@@ -787,19 +803,33 @@ fn error_line(c: &mut Canvas, a: &Assets, x: i32, y: i32, e: &str) {
 }
 
 fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
-    let list = disk_list(i.n_targets);
+    let shown = i.shown();
+    let list = disk_list(shown.len());
     c.frame(list, LINE);
     c.text(list.x + 12, list.y + 5, "disk", DIM, &a.font);
     c.text(list.x + 12 + 84, list.y + 5, "size", DIM, &a.font);
     c.text(list.x + 12 + 180, list.y + 5, "model", DIM, &a.font);
     c.fill(Rect::new(list.x + 1, list.y + 26, list.w - 2, 1), DARK_LINE);
+    if i.n_targets > DISK_ROWS {
+        // "5-8 of 9 >"
+        let mut b = [0u8; 16];
+        let mut n = number(shown.start as u64 + 1, &mut b);
+        for (sep, v) in [(&b"-"[..], shown.end), (b" of ", i.n_targets)] {
+            b[n..n + sep.len()].copy_from_slice(sep);
+            n += sep.len();
+            n += number(v as u64, &mut b[n..]);
+        }
+        b[n..n + 2].copy_from_slice(b" >");
+        n += 2;
+        c.text(list.right() - 12 - n as i32 * CELL_W, list.y + 5, str_of(&b[..n]), TEXT, &a.font);
+    }
     if i.n_targets == 0 {
         let row = disk_row(0);
         c.text(row.x + 11, row.y + (DISK_ROW_H - CELL_H) / 2, "none", GREY, &a.font);
     }
-    for (k, t) in i.targets().iter().enumerate() {
-        let Some(t) = t else { continue };
-        let row = disk_row(k);
+    for k in shown.clone() {
+        let Some(t) = &i.targets[k] else { continue };
+        let row = disk_row(k - shown.start);
         let ty = row.y + (DISK_ROW_H - CELL_H) / 2;
         let chosen = k == i.chosen;
         let fg = if chosen { BLACK } else { TEXT };
@@ -819,7 +849,7 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
     }
     let mut wy = list.bottom() + 16;
     if i.error.is_none() && i.target().is_some_and(|t| t.arcane) {
-        let r = keep_box(i.n_targets);
+        let r = keep_box(shown.len());
         let b = Rect::new(r.x + 1, r.y + 7, 13, 13);
         c.frame(b, TEXT);
         if i.keep {

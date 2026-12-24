@@ -305,7 +305,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let frames = process::frames();
     let usage = disk::files().usage();
     let mut said = settings::draw::Buf::<96>::new();
-    if let Some(h) = health().filter(|_| ui.prefs.s.section == Section::Drivers) {
+    if let Some(h) = (ui.prefs.s.section == Section::Drivers).then(health).flatten() {
         let _ = h.line(&mut said);
     }
     let facts = Facts {
