@@ -621,6 +621,9 @@ fn drivers(p: &mut Page, v: &View) {
         used += *on as usize;
         p.text(t.x + 394, ry + 7, state, if *on { TEXT_BRIGHT } else { GREY });
     }
+    if !v.facts.health.is_empty() {
+        p.note(Rect::new(PX, t.bottom() + 12, PR - PX, 32), "disk health:  ", v.facts.health);
+    }
     let planned = v.facts.drivers.iter().filter(|d| d.1.is_empty()).count();
     let mut right = Buf::<32>::new();
     let _ = write!(right, "{} in use · {} planned", used, planned);

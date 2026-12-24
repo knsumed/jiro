@@ -1510,6 +1510,7 @@ pub struct UsbDisk {
     index: usize,
     gen: u32,
     is: scsi::Disk,
+    pub uas: bool,
 }
 
 #[derive(Debug)]
@@ -1528,7 +1529,7 @@ pub fn disks() -> impl Iterator<Item = UsbDisk> {
     let x = unsafe { (*addr_of_mut!(XHCI)).as_ref() };
     x.into_iter().flat_map(|x| x.disks.iter().enumerate()).filter_map(|(index, d)| {
         let d = d.as_ref()?;
-        Some(UsbDisk { index, gen: d.gen, is: d.is })
+        Some(UsbDisk { index, gen: d.gen, is: d.is, uas: d.uas.is_some() })
     })
 }
 

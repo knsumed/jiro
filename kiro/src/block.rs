@@ -146,7 +146,7 @@ impl Blk {
             Blk::Virtio(_) => "virtio-blk",
             Blk::Scsi(d) => d.driver(),
             Blk::Sd(d) => if d.emmc() { "eMMC" } else { "SD card" },
-            Blk::Usb(_) => "USB storage",
+            Blk::Usb(d) => if d.uas { "USB (UAS)" } else { "USB storage" },
         }
     }
 
@@ -244,6 +244,13 @@ pub fn targets() -> &'static [Option<Blk>] {
     // SAFETY: filled once by `detect`, at boot, then only read.
     let f = unsafe { &*addr_of_mut!(FOUND) };
     &f.targets[..f.n_targets]
+}
+
+/// Every disk found at boot.
+pub fn disks() -> &'static [Option<Blk>] {
+    // SAFETY: as `targets`.
+    let f = unsafe { &*addr_of_mut!(FOUND) };
+    &f.disks[..f.n]
 }
 
 /// The disks, the first time looked for, in the order of `PARTS`.

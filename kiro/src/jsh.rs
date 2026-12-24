@@ -15,10 +15,10 @@ use crate::services::Name;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 39] = [
+pub const COMMANDS: [&str; 40] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "set", "unset", "whoami", "hostname", "date", "disk", "volume", "net", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "clear", "about", "jfetch", "history",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
@@ -223,6 +223,8 @@ pub enum Effect {
     Volume(Option<u8>),
     /// Show the network: the card and the addresses.
     Net,
+    /// Show what the disks say of their health.
+    Smart,
     /// Show jfetch: what jsh found, and what kiro knows.
     Jfetch(jfetch::Local),
     /// Show the day, the time, or both (`date`, `time`).
@@ -282,6 +284,7 @@ const HELP: &str = "commands:
   hostname             this computer's name
   date                 the day and the time (time: the time only)
   disk                 disk size and use
+  smart                the disks, and what they say of their health
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
   clear                clear the screen
@@ -917,6 +920,8 @@ impl Shell {
                 Ok(())
             }
             ("disk", ..) => self.disk(vol, out),
+            ("smart", None, _) => return Effect::Smart,
+            ("smart", ..) => out.write_str("\u{1}usage: smart\n"),
             ("volume", None, _) => return Effect::Volume(None),
             ("volume", Some(v), None) => match v.parse::<u8>() {
                 Ok(v) if v <= 100 => return Effect::Volume(Some(v)),

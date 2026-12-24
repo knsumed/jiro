@@ -2172,7 +2172,7 @@ if grep -q "kiro panic\|^panic:\|ask-" build/apart.serial build/apart-int.serial
 # one boot, and is the same in the next and on the disk itself; then the
 # disk is taken away (every command fails) and jiro goes on without it.
 disk_kind() {
-  local name=$1 on=$2 opts=$3 boots=("" "-again" "-gone")
+  local name=$1 on=$2 opts=$3 errors=${4:-2} boots=("" "-again" "-gone")
   cp build/jiro-disk.img "build/disk-$name.img"
   opts="-drive if=none,id=dk,format=raw,file=build/disk-$name.img $opts"
   # shellcheck disable=SC2046
@@ -2200,9 +2200,9 @@ once = "off" """)' "build/disk-$name.img" programs/pair.jl > "build/disk-$name.b
   then echo "PASS [disk-$name] the copy is on the disk as written"
   else echo "FAIL [disk-$name] the copy is not on the disk as written"; ok=0; fi
   serial_has "disk-$name-gone" "kept on $name"
-  if [ "$(grep -c "cat: disk error" "build/disk-$name-gone.serial")" = 2 ]
-  then echo "PASS [disk-$name-gone] a bad sector is an error, and so is a disk that is gone"
-  else echo "FAIL [disk-$name-gone] not two files that cannot be read"; ok=0; fi
+  if [ "$(grep -c "cat: disk error" "build/disk-$name-gone.serial")" = "$errors" ]
+  then echo "PASS [disk-$name-gone] a bad sector is an error, and so is a disk that is gone ($errors)"
+  else echo "FAIL [disk-$name-gone] not $errors files that cannot be read"; ok=0; fi
   serial_has "disk-$name-gone" "write: disk error"
   serial_has "disk-$name-gone" "tasks"
   for b in "${boots[@]}"; do
@@ -2214,14 +2214,12 @@ disk_kind virtio-legacy virtio0 "-device virtio-blk-pci,drive=dk,disable-modern=
 disk_kind virtio-scsi scsi0 "-device virtio-scsi-pci -device scsi-hd,drive=dk,scsi-id=5,lun=3"
 disk_kind virtio-scsi-legacy scsi0 "-device virtio-scsi-pci,disable-modern=on,disable-legacy=off -device scsi-hd,drive=dk"
 
-# sd, emmc: SD cards and eMMC behind a standard controller, for jiro's own
-# files (a card of 16 MiB counts in bytes, and has 4 data lines); then a
-# card with FAT32 seen under /jiro/usb, and an exFAT one of 4 GiB put in its
-# place, which counts in blocks.
-disk_kind sd sd0 "-device sdhci-pci -device sd-card,drive=dk"
-if qemu-system-x86_64 -device help 2>&1 | grep -q '^name "emmc"'
-then disk_kind emmc sd0 "-device sdhci-pci -device emmc,drive=dk"
-else echo "SKIP [disk-emmc] this QEMU has no eMMC (it came with 9.1)"; fi
+# sd: SD cards behind a standard controller, for jiro's own files (a card
+# of 16 MiB counts in bytes); then a card with FAT32 seen under /jiro/usb,
+# and an exFAT one of 4 GiB put in its place, which counts in blocks.
+# (QEMU's cards never say that a sector is bad: only the card that is gone
+# is an error. Its eMMC cannot be plugged into a PC: not tested here.)
+disk_kind sd sd0 "-device sdhci-pci -device sd-card,drive=dk" 1
 rm -f build/card.img build/card2.img
 if ! PATH="$PATH:/usr/sbin" command -v mkfs.exfat mkfs.fat mcopy >/dev/null; then echo "SKIP [card] no mkfs.fat, mkfs.exfat or mcopy here"; else
 PATH="$PATH:/usr/sbin"
@@ -2255,6 +2253,97 @@ disk_kind mptsas scsi0 "-device mptsas1068 -device scsi-hd,drive=dk,scsi-id=2"
 disk_kind megasas scsi0 "-device megasas -device scsi-hd,drive=dk"
 disk_kind megasas2 scsi0 "-device megasas-gen2 -device scsi-hd,drive=dk,scsi-id=3"
 disk_kind ufs scsi0 "-device ufs,id=u -device ufs-lu,bus=u,drive=dk"
+
+# uas, usb-4k, nvme-4k: jiro's files on a USB disk that speaks UAS, in a USB
+# 3 port and in a USB 2 one; and on a USB disk and an NVMe one of 4096-byte
+# blocks.
+disk_kind uas usb0 "-device qemu-xhci -device usb-uas,id=uas -device scsi-hd,bus=uas.0,drive=dk"
+disk_kind uas-usb2 usb0 "-device qemu-xhci,p3=0 -device usb-uas,id=uas -device scsi-hd,bus=uas.0,drive=dk"
+disk_kind usb-4k usb0 "-device qemu-xhci -device usb-storage,drive=dk,logical_block_size=4096,physical_block_size=4096"
+disk_kind nvme-4k nvme0 "-device nvme,serial=jiro0,drive=dk,logical_block_size=4096,physical_block_size=4096"
+
+# stick-4k: a USB stick of 4096-byte blocks, whose partition table and FAT
+# count in them.
+if ! PATH="$PATH:/usr/sbin" command -v mkfs.fat mcopy >/dev/null; then echo "SKIP [stick-4k] no mkfs.fat or mcopy here"; else
+PATH="$PATH:/usr/sbin"
+rm -f build/part-4k.img build/stick-4k.img
+truncate -s 40M build/part-4k.img; mkfs.fat -F 16 -S 4096 -s 1 build/part-4k.img >/dev/null
+mcopy -i build/part-4k.img programs/pair.jl ::pair.jl
+python3 -c 'import struct; p = open("build/part-4k.img", "rb").read(); d = bytearray(1 << 20)
+d[446:462] = struct.pack("<B3xB3xII", 0, 6, 256, len(p) // 4096); d[510:512] = b"\x55\xaa"; open("build/stick-4k.img", "wb").write(d + p)'
+# shellcheck disable=SC2046
+BOOT_EXTRA="-device qemu-xhci -drive if=none,id=st,format=raw,file=build/stick-4k.img -device usb-storage,drive=st,logical_block_size=4096,physical_block_size=4096" \
+  boot build/jiro.img stick-4k $(keys "ls /jiro/usb/usb0" "run same /jiro/usb/usb0/pair.jl /jiro/system/source/pair.jl" "cat /jiro/system/source/jlc.jl > /jiro/usb/usb0/jlc.jl") pause1
+serial_has stick-4k "usb: usb0 is FAT16, in /jiro/usb/usb0"
+serial_has stick-4k "same"
+dd if=build/stick-4k.img of=build/part-4k.img bs=1M skip=1 status=none
+if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/part-4k.img ::jlc.jl - | cmp -s - programs/jlc.jl && fsck.fat -n build/part-4k.img >/dev/null
+then echo "PASS [stick-4k] it has what was copied, and is sound"
+else echo "FAIL [stick-4k] it is not as it should be"; ok=0; fi
+rm -f build/part-4k.img build/stick-4k.img
+fi
+
+# trim, smart: a deleted file's sectors are given back to the disk (QEMU
+# makes a hole there in the image, which reads as zeros), and what each disk
+# says of itself.
+trim() {
+  local name=$1 opts=$2
+  cp build/jiro-disk.img "build/trim-$name.img"
+  # shellcheck disable=SC2046
+  BOOT_DISK=none BOOT_EXTRA="-drive if=none,id=dk,format=raw,discard=unmap,file=build/trim-$name.img $opts" \
+    boot build/jiro.img "trim-$name" $(keys "smart" "delete /jiro/system/source/jlc.jl") pause1
+  if python3 -c 'import sys; d, f = (open(p, "rb").read() for p in sys.argv[1:]); sys.exit(any(f[i:i + 512] in d for i in range(0, len(f) - 511, 4096)))' \
+    "build/trim-$name.img" programs/jlc.jl
+  then echo "PASS [trim-$name] the deleted file is no longer on the disk"
+  else echo "FAIL [trim-$name] the deleted file is still on the disk"; ok=0; fi
+  rm -f "build/trim-$name.img"
+}
+trim sata "-device ahci,id=ahci -device ide-hd,drive=dk,bus=ahci.0"
+trim nvme "-device nvme,serial=jiro0,drive=dk"
+trim virtio "-device virtio-blk-pci,drive=dk"
+trim scsi "-device virtio-scsi-pci -device scsi-hd,drive=dk"
+trim uas "-device qemu-xhci -device usb-uas,id=uas -device scsi-hd,bus=uas.0,drive=dk"
+serial_has trim-sata "sata0: AHCI, QEMU HARDDISK, 16 MiB"
+serial_has trim-sata "temperature:  31 °C"
+serial_has trim-nvme "nvme0: NVMe, QEMU NVMe Ctrl, 16 MiB"
+serial_has trim-nvme "life left:    100%"
+serial_has trim-virtio "says nothing of its health"
+serial_has trim-uas "usb0: USB (UAS), QEMU QEMU HARDDISK, 16 MiB"
+# shellcheck disable=SC2046
+boot build/jiro.img smart-ata $(keys "smart")
+serial_has smart-ata "ata0: ATA, QEMU HARDDISK, 16 MiB"
+serial_has smart-ata "health:       good"
+
+# install-virtio, install-4k, install-usb-4k, install-sd: jiro.iso puts jiro
+# on a virtual machine's disk, on an NVMe and a USB disk of 4096-byte blocks
+# (the firmware counts in them), and on an SD card; then each starts by
+# itself, twice.
+install_on() {
+  local name=$1 on=$2 opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
+  rm -f "build/target-$name.img" && truncate -s 64M "build/target-$name.img"
+  # shellcheck disable=SC2046
+  BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
+    boot build/jiro.img "install-$name" tab right tab right right ret ret pause1 p a o tab j i r o minus t e s t tab j i r o minus t e s t \
+    ret pause3 pause30
+  serial_has "install-$name" "installer: $on, 64 MiB"
+  serial_has "install-$name" "installer: done"
+  # shellcheck disable=SC2046
+  BOOT_EFI=extra BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/jiro.img "installed-$name" \
+    $(keys "jiro-test") pause4 $(keys "write /jiro/home/p.txt kept on $name")
+  # shellcheck disable=SC2046
+  BOOT_EFI=extra BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/jiro.img "installed-$name-2" \
+    $(keys "jiro-test") pause4 $(keys "cat /jiro/home/p.txt")
+  serial_has "installed-$name" "$(disk_files 2) files (partition 2), on $on"
+  serial_has "installed-$name-2" "kept on $name"
+  if grep -q "kiro panic\|^panic:" "build/install-$name.serial" "build/installed-$name.serial" "build/installed-$name-2.serial"; then
+    echo "FAIL [install-$name] unexpected panic"; ok=0
+  fi
+  rm -f "build/target-$name.img"
+}
+install_on virtio virtio0 "-device virtio-blk-pci,drive=it"
+install_on 4k nvme0 "-device nvme,serial=jiro0,drive=it,logical_block_size=4096,physical_block_size=4096"
+install_on usb-4k usb0 "-device qemu-xhci -device usb-storage,drive=it,logical_block_size=4096,physical_block_size=4096"
+install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it"
 
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/jiro.img nonet $(keys "net" "run ping 10.0.2.2")

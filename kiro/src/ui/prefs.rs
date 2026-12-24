@@ -4,6 +4,7 @@
 //! jiro's own pictures, unpacked and dithered once at the screen's size.
 
 use core::fmt::Write;
+use core::ptr::addr_of_mut;
 
 use kiro::account;
 use kiro::appearance::{self, Front, Look, Wall, PICTURES};
@@ -16,6 +17,7 @@ use kiro::image;
 use kiro::keyboard::Key;
 use kiro::memory::PAGE;
 use kiro::settings::password::Ask;
+use kiro::storage::health::Health;
 use kiro::settings::{self, Driver, Effect, Facts, Name, Section, Service, Settings, View, MAX_PICTURES, MAX_SERVICES};
 
 use super::{act, Ui};
@@ -281,6 +283,19 @@ fn services(out: &mut [Service; MAX_SERVICES]) -> usize {
     hajime::rows(out)
 }
 
+/// What jiro's disk says of its health, asked again after a minute: the page
+/// is drawn often.
+fn health() -> Option<Health> {
+    static mut KEPT: Option<(u64, Option<Health>)> = None;
+    // SAFETY: only the desktop's task draws the settings.
+    let kept = unsafe { &mut *addr_of_mut!(KEPT) };
+    let now = sched::now_ms();
+    match kept {
+        Some((at, h)) if now - *at < 60_000 => *h,
+        _ => kept.insert((now, disk::jiro_disk().and_then(|d| d.health()))).1,
+    }
+}
+
 /// Builds the page's view of things and hands it to `f`.
 fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let h = hardware();
@@ -289,6 +304,10 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let cpu = arch::cpu_brand(&mut cpu);
     let frames = process::frames();
     let usage = disk::files().usage();
+    let mut said = settings::draw::Buf::<96>::new();
+    if let Some(h) = health().filter(|_| ui.prefs.s.section == Section::Drivers) {
+        let _ = h.line(&mut said);
+    }
     let facts = Facts {
         screen: (kiro::desktop::w(), kiro::desktop::h()),
         display: if h.gop { "uefi gop framebuffer" } else { "bochs display" },
@@ -300,6 +319,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         memory_used: (frames.total_count() - frames.free_count()) * PAGE,
         memory_total: frames.total_count() * PAGE,
         disk: h.disk,
+        health: said.as_str(),
         disk_used: usage.used as u64 * 512,
         disk_total: usage.sectors as u64 * 512,
         uptime_ms: sched::now_ms(),

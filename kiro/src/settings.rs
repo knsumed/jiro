@@ -126,6 +126,8 @@ pub struct Facts<'a> {
     pub memory_used: u64,
     pub memory_total: u64,
     pub disk: &'a str,
+    /// What the disk says of its health; "" if it does not.
+    pub health: &'a str,
     pub disk_used: u64,
     pub disk_total: u64,
     pub uptime_ms: u64,

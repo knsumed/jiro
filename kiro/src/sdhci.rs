@@ -155,7 +155,11 @@ impl Slot {
             return;
         }
         self.looked = true;
-        // A card just put in: its contacts settle, and the power comes.
+        if plugged != 0 {
+            // Its contacts settle: the switch may say it again meanwhile.
+            delay_us(100_000);
+            self.regs.w32(STATUS, PLUGGED);
+        }
         if !Self::reset(self.regs, 1) {
             return;
         }
