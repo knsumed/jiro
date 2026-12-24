@@ -3,7 +3,7 @@
 //! address field's guess between "go to this site" and "search for this".
 //!
 //! tabi knows four schemes: `https` (the only one it fetches), `http` (parsed
-//! so links can be upgraded with [`Url::upgraded`]), `file` (jiro's own
+//! so links can be upgraded with [`Url::upgraded`]), `file` (arcane's own
 //! files) and `about` (tabi's internal pages).
 
 use alloc::string::String;
@@ -232,7 +232,7 @@ impl fmt::Display for Url {
 
 /// Reads the address field: a URL to open or words to search.
 /// "wikipedia.org", "example.com/a?b" and "localhost:8443" are sites (always
-/// https: tabi never guesses plain http), "/jiro/home/notes.html" is a jiro
+/// https: tabi never guesses plain http), "/arcane/home/notes.html" is an arcane
 /// file, "how to x" and "rust" are searches.
 pub fn from_input(text: &str) -> Input {
     let t = text.trim();
@@ -713,11 +713,11 @@ mod tests {
 
     #[test]
     fn file_and_about() {
-        let f = u("file:///jiro/home/a.html#x");
+        let f = u("file:///arcane/home/a.html#x");
         assert_eq!((f.scheme.as_str(), f.host.as_str(), f.port), ("file", "", 0));
-        assert_eq!(f.path, "/jiro/home/a.html");
-        assert_eq!(f.to_string(), "file:///jiro/home/a.html#x");
-        assert_eq!(u("file:/jiro/x").path, "/jiro/x");
+        assert_eq!(f.path, "/arcane/home/a.html");
+        assert_eq!(f.to_string(), "file:///arcane/home/a.html#x");
+        assert_eq!(u("file:/arcane/x").path, "/arcane/x");
         let a = u("about:blank");
         assert_eq!((a.scheme.as_str(), a.path.as_str()), ("about", "blank"));
         assert_eq!(a.to_string(), "about:blank");
@@ -798,9 +798,9 @@ mod tests {
         assert_eq!(base.join("javascript:void(0)"), None);
         assert_eq!(base.join("\\x").unwrap().to_string(), "https://html.duckduckgo.com/x");
         assert_eq!(base.join("  /a b  ").unwrap().path, "/a%20b");
-        let f = u("file:///jiro/home/docs/a.html");
-        assert_eq!(f.join("b.html").unwrap().to_string(), "file:///jiro/home/docs/b.html");
-        assert_eq!(f.join("../x.txt").unwrap().path, "/jiro/home/x.txt");
+        let f = u("file:///arcane/home/docs/a.html");
+        assert_eq!(f.join("b.html").unwrap().to_string(), "file:///arcane/home/docs/b.html");
+        assert_eq!(f.join("../x.txt").unwrap().path, "/arcane/home/x.txt");
         let a = u("about:start");
         assert_eq!(a.join("#top").unwrap().to_string(), "about:start#top");
         assert_eq!(a.join("x"), None);
@@ -847,7 +847,7 @@ mod tests {
         assert_eq!(url("10.0.2.2"), "https://10.0.2.2/");
         assert_eq!(url("http://example.com/"), "http://example.com/");
         assert_eq!(url("https://example.com/a"), "https://example.com/a");
-        assert_eq!(url("/jiro/home/a.html"), "file:///jiro/home/a.html");
+        assert_eq!(url("/arcane/home/a.html"), "file:///arcane/home/a.html");
         assert_eq!(url("about:blank"), "about:blank");
         assert_eq!(url("how to x"), "search:how to x");
         assert_eq!(url("rust"), "search:rust");

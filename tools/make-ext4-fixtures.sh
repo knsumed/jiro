@@ -1,14 +1,14 @@
 #!/bin/sh
-# Makes the ext4 images kiro's ext4 tests cannot make by themselves
-# (kiro/src/ext4/fixtures): volumes a real Linux wrote to and that were
+# Makes the ext4 images jinxed's ext4 tests cannot make by themselves
+# (jinxed/src/ext4/fixtures): volumes a real Linux wrote to and that were
 # copied while still mounted, as when a disk is taken out, so that their
 # last changes are only in the journal. Each is kept sparse by
-# tools/sparse.py. What must be found on them is in kiro/src/ext4/tests.rs.
+# tools/sparse.py. What must be found on them is in jinxed/src/ext4/tests.rs.
 # Needs root (mount -o loop), mkfs.ext4 and e2fsck. The committed files are
 # what tests use; run this only to change them.
 set -eu
 cd "$(dirname "$0")/.."
-out=kiro/src/ext4/fixtures
+out=jinxed/src/ext4/fixtures
 mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'umount "$tmp/on" 2>/dev/null || :; rm -rf "$tmp"' EXIT

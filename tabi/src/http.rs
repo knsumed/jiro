@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 
 /// The name tabi gives sites: Firefox's (its ESR release, as Tor Browser
 /// does), so sites send tabi the pages they send Firefox, plus tabi's own.
-pub const USER_AGENT: &str = "Mozilla/5.0 (X11; jiro x86_64; rv:153.0) Gecko/20100101 Firefox/153.0 tabi/0.1";
+pub const USER_AGENT: &str = "Mozilla/5.0 (X11; arcane x86_64; rv:153.0) Gecko/20100101 Firefox/153.0 tabi/0.1";
 
 /// The largest body tabi takes: 8 MiB.
 pub const MAX_BODY: usize = 8 << 20;
@@ -424,7 +424,7 @@ mod tests {
     fn get_request() {
         let r = req_text("get", "https://Example.com/a?b=c#frag", None, None);
         assert!(r.starts_with("GET /a?b=c HTTP/1.1\r\nHost: example.com\r\n"), "{r}");
-        assert!(r.contains("\r\nUser-Agent: Mozilla/5.0 (X11; jiro x86_64; rv:153.0) Gecko/20100101 Firefox/153.0 tabi/0.1\r\n"));
+        assert!(r.contains("\r\nUser-Agent: Mozilla/5.0 (X11; arcane x86_64; rv:153.0) Gecko/20100101 Firefox/153.0 tabi/0.1\r\n"));
         // Global Privacy Control, as Firefox sends it: do not sell or share.
         assert!(r.contains("\r\nSec-GPC: 1\r\n"));
         assert!(!r.contains("Referer") && !r.contains("Cookie"));
