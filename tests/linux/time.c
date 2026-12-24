@@ -1,4 +1,4 @@
-/* Time, randomness and the system's name for a Linux program on jiro. MIT. */
+/* Time, randomness and the system's name for a Linux program on arcane. MIT. */
 #include <stdio.h>
 #include <string.h>
 #include <sys/random.h>

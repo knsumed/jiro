@@ -1,0 +1,160 @@
+//! The panic screen: white on red, same text on the serial port. On the
+//! desktop, the same 80x25 text is drawn in the middle of a red screen.
+
+use core::fmt::{self, Write};
+use core::ptr::addr_of_mut;
+
+use jinxed::desktop::draw::Assets;
+use jinxed::desktop::{h, w};
+use jinxed::gfx::{Rect, CELL_H, CELL_W};
+use jinxed::screen::{Screen, HEIGHT, WIDTH};
+
+use crate::arch::{self, idt::{ExceptionFrame, NAMES}};
+use crate::{cursor, screen, serial::{self, Serial}};
+
+const PANIC_COLOR: u8 = 0x4F;
+const RED: u32 = 0xaa2020;
+/// The panic text when the screen is graphical.
+static mut CELLS: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
+
+/// Writes to the screen and the serial port at once.
+struct Both<'a>(jinxed::screen::Screen<'a>);
+
+impl Write for Both<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        self.0.write_str(s);
+        Serial.write_str(s)
+    }
+}
+
+fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
+    let graphics = crate::fb::active();
+    // SAFETY: the panic stops everything else; CELLS is used only here.
+    let mut s = if graphics { Screen::new(unsafe { &mut *addr_of_mut!(CELLS) }) } else { screen() };
+    s.set_color(PANIC_COLOR);
+    s.clear();
+    // Room for the panic's text, whatever a slow port still had to send.
+    serial::flush();
+    let mut out = Both(s);
+    let _ = out.write_str("jinxed panic\n\n");
+    let _ = body(&mut out);
+    let _ = out.write_str("\nThe system is halted. It restarts in 30 seconds.\n");
+    serial::flush();
+    if graphics {
+        draw_cells();
+    } else {
+        let (row, col) = out.0.position();
+        cursor::move_to(row, col);
+    }
+    crate::power::restart_after(30)
+}
+
+#[no_mangle]
+extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
+    let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
+    // A Linux program touching memory it may use, for the first time.
+    if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
+        return;
+    }
+    if frame.cs & 3 == 3 {
+        // A Linux program that catches the fault's signal goes on in its
+        // handler.
+        if crate::lx::signal::fault(frame) {
+            return;
+        }
+        // A program faulted: end it, keep arcane running.
+        log_crash(name, frame);
+        crate::sched::crashed(name, frame.rip, arch::cr2());
+    }
+    show(|o| {
+        writeln!(o, "exception: {}", name)?;
+        writeln!(o, "vector:    {}", frame.vector)?;
+        writeln!(o, "error:     {:#x}", frame.error)?;
+        writeln!(o, "rip:       {:#x}", frame.rip)?;
+        writeln!(o, "rsp:       {:#x}", frame.rsp)?;
+        writeln!(o, "cr2:       {:#x}", arch::cr2())
+    })
+}
+
+/// Tells the serial line where a program faulted: background programs
+/// (a browser's helpers) have no other place to say it.
+fn log_crash(name: &str, frame: &ExceptionFrame) {
+    let mut out = crate::serial::Serial;
+    let _ = write!(out, "[{}] crash: {} at {:#x} rsp {:#x} cr2 {:#x}", crate::sched::current_id(), name, frame.rip, frame.rsp, arch::cr2());
+    // An invalid opcode was fetched, so its page is mapped: the bytes from
+    // 48 before it (in the same page) to 4 after (to the page end).
+    if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 {
+        let from = frame.rip - (frame.rip & 4095).min(if cfg!(feature = "lx-sample") { 4095 } else { 48 });
+        let to = frame.rip + (4096 - (frame.rip & 4095)).min(4);
+        let _ = write!(out, " bytes from {:#x}:", from);
+        for a in from..to {
+            // SAFETY: the faulting program's tables are still loaded and the
+            // instruction's page is mapped; jinxed does not use SMAP.
+            let b = unsafe { core::ptr::read_volatile(a as *const u8) };
+            let _ = write!(out, " {:02x}", b);
+        }
+    }
+    // Registers, r15 first.
+    let _ = out.write_str("\n  regs");
+    for r in frame.regs {
+        let _ = write!(out, " {:x}", r);
+    }
+    match crate::lx::mem::area_at(frame.rip) {
+        Some((v, Some(path))) => {
+            let base = match v.kind {
+                jinxed::linux::vma::Kind::File { base, .. } => base,
+                _ => 0,
+            };
+            let _ = write!(out, " in {} +{:#x}", path.as_str(), frame.rip.wrapping_sub(base));
+        }
+        Some((v, None)) => {
+            let _ = write!(out, " in {:?} {:#x}-{:#x} prot {}", v.kind, v.start, v.end, v.prot);
+        }
+        None => {}
+    }
+    // The words at the top of the stack (return addresses among them), to
+    // the end of its page, if the program has that page (rsp may be
+    // anything: read only through `peek`).
+    let n = ((4096 - (frame.rsp & 4095)) / 8).min(24) as usize;
+    let mut words = [0u8; 24 * 8];
+    if crate::lx::mem::peek(frame.rsp, &mut words[..n * 8]) {
+        let _ = out.write_str("\n  stack");
+        for i in 0..n {
+            let w = u64::from_le_bytes(words[i * 8..i * 8 + 8].try_into().unwrap());
+            let _ = write!(out, " {:x}", w);
+            if let Some((jinxed::linux::vma::Vma { kind: jinxed::linux::vma::Kind::File { base, .. }, .. }, Some(path))) = crate::lx::mem::area_at(w) {
+                let name = path.as_str().rsplit('/').next().unwrap_or("");
+                let _ = write!(out, "={}+{:x}", name, w.wrapping_sub(base));
+            }
+        }
+    }
+    let _ = out.write_str("\n");
+}
+
+pub fn panic_message(info: &core::panic::PanicInfo) -> ! {
+    show(|o| {
+        writeln!(o, "{}", info.message())?;
+        if let Some(loc) = info.location() {
+            writeln!(o, "at {}:{}", loc.file(), loc.line())?;
+        }
+        Ok(())
+    })
+}
+
+/// Draws CELLS, white on red, on the graphics screen.
+fn draw_cells() {
+    let font = Assets::load().font;
+    let mut c = crate::fb::back();
+    c.fill(Rect::new(0, 0, w(), h()), RED);
+    let (x0, y0) = ((w() - WIDTH as i32 * CELL_W) / 2, (h() - HEIGHT as i32 * CELL_H) / 2);
+    let cells = unsafe { &*addr_of_mut!(CELLS) };
+    for (i, &v) in cells.iter().enumerate() {
+        let ch = v as u8;
+        if ch > b' ' {
+            let (row, col) = ((i / WIDTH) as i32, (i % WIDTH) as i32);
+            let mut buf = [0u8; 4];
+            c.text(x0 + col * CELL_W, y0 + row * CELL_H, jinxed::latin::letter(ch).encode_utf8(&mut buf), 0xffffff, &font);
+        }
+    }
+    crate::fb::present(Rect::new(0, 0, w(), h()));
+}

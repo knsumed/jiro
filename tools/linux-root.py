@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Builds a Linux tree for jiro out of Alpine Linux packages.
+"""Builds a Linux tree for arcane out of Alpine Linux packages.
 
     tools/linux-root.py LOCK OUT          fetch the packages pinned in LOCK
                                          (checked against their sha256) and
@@ -179,7 +179,7 @@ def stub(root, soname, head):
     want = sorted(s for s in want if s.replace("_", "a").isalnum() and not s.startswith("_"))
     src = os.path.join(root, ".stub.c")
     with open(src, "w") as f:
-        f.write(f"/* jiro's stand-in for {soname}: nothing here works. */\n")
+        f.write(f"/* arcane's stand-in for {soname}: nothing here works. */\n")
         for s in want:
             f.write(f"long {s}(void) {{ return 0; }}\n")
     dest = os.path.join(root, "usr/lib", soname)

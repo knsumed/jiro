@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refreshes the seed bootstrap/jlc.jx, the compiled jiro-lang compiler that
+# Refreshes the seed bootstrap/jlc.jx, the compiled jinx-lang compiler that
 # tools/build.sh starts from. Run it after changing programs/jlc.jl:
 #   tools/bootstrap.sh          the current seed compiles the new jlc.jl
 #   tools/bootstrap.sh stage0   the Rust compiler (jlc/) does, for a first seed

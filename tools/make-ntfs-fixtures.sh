@@ -1,15 +1,15 @@
 #!/bin/sh
-# Makes the NTFS images kiro's tests read, with the real mkntfs and ntfs-3g
+# Makes the NTFS images jinxed's tests read, with the real mkntfs and ntfs-3g
 # (package ntfs-3g). Needs root, for FUSE.
 #   tools/make-ntfs-fixtures.sh           the committed ones, in
-#     kiro/src/ntfs/fixtures: a whole stick, and a GPT partition with the
+#     jinxed/src/ntfs/fixtures: a whole stick, and a GPT partition with the
 #     smallest clusters. Run this only to change them.
 #   tools/make-ntfs-fixtures.sh big OUT   a disk of 67 MiB (sparse): an MBR
 #     with a logical NTFS partition, full: 2300 files in one folder, which is
 #     itself in many pieces, as is a file. Not committed: the tests use it when it is there.
 set -eu
 cd "$(dirname "$0")/.."
-out=kiro/src/ntfs/fixtures
+out=jinxed/src/ntfs/fixtures
 tmp=$(mktemp -d)
 trap 'fusermount3 -u "$tmp/m" 2>/dev/null || true; rm -rf "$tmp"' EXIT
 mkdir "$tmp/m"
@@ -110,7 +110,7 @@ PY
 
 if [ "${1:-}" = big ]; then
   truncate -s 64M "$tmp/big.img"
-  mkntfs -F -Q -q -c 512 -L JIROBIG "$tmp/big.img" >/dev/null
+  mkntfs -F -Q -q -c 512 -L ARCANEBIG "$tmp/big.img" >/dev/null
   on "$tmp/big.img"
   python3 - "$tmp/m" <<'PY'
 import os, sys
@@ -150,10 +150,10 @@ fi
 
 mkdir -p "$out"
 truncate -s 16M "$tmp/whole.img"
-mkntfs -F -Q -q -c 4096 -L JIRONT "$tmp/whole.img" >/dev/null
+mkntfs -F -Q -q -c 4096 -L ARCANENT "$tmp/whole.img" >/dev/null
 fill "$tmp/whole.img"
 python3 tools/sparse.py pack "$tmp/whole.img" "$out/ntfs.sparse"
 truncate -s 8M "$tmp/part.img"
-mkntfs -F -Q -q -c 512 -p 2048 -L JIROPART "$tmp/part.img" >/dev/null
+mkntfs -F -Q -q -c 512 -p 2048 -L ARCANEPART "$tmp/part.img" >/dev/null
 fill "$tmp/part.img"
 python3 tools/sparse.py disk gpt "$tmp/part.img" "$out/ntfs-gpt.sparse"

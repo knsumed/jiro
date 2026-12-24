@@ -1,7 +1,7 @@
-//! tabi, the jiro web browser's engine, written for jiro from scratch (no
+//! tabi, the arcane web browser's engine, written for arcane from scratch (no
 //! code from Firefox, Chromium, WebKit or any other browser).
 //!
-//! `no_std` with `alloc`: the same code runs in the tabi program on jiro
+//! `no_std` with `alloc`: the same code runs in the tabi program on arcane
 //! and in the unit tests on the host. Pipeline: [`url`] and [`http`] fetch
 //! bytes, [`html`] builds a [`dom::Dom`], [`css`] gives each node a
 //! [`style::Style`], [`layout`] places boxes, [`paint`] draws them; the
