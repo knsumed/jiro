@@ -2306,7 +2306,29 @@ if [ -x build/alsa-tools/usr/bin/arecord ]; then
     if [ "$(tail -c 200 "build/$n.serial" | grep -c "/arcane/home")" -ge 1 ]; then echo "PASS [$n] jsh goes on after the headset is out"
     else echo "FAIL [$n] jsh did not come back after the headset is out"; ok=0; fi
   done
-  rm -f build/headset.sock build/headset.img
+  # A webcam's microphone comes first, which refuses to be started once, with
+  # a keyboard in it: both work, and a sound card plugged in after it plays, at
+  # once each of the four times; then a newer one does, until it is out.
+  n=headset-mic; rm -f build/headset.sock build/$n-a.wav build/$n-b.wav
+  cp build/alsa.img build/headset.img
+  PYTHONUNBUFFERED=1 python3 tests/usb/headset.py mic build/headset.sock build/headset-mic.wav > build/$n.log & headset=$!
+  again=(); for _ in 1 2 3; do again+=(mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 mon:device_del:u1 pause1); done
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=150 BOOT_WAIT=3 BOOT_DISK=build/headset.img BOOT_EXTRA="-device qemu-xhci,id=xhci -chardev socket,id=c,path=build/headset.sock,server=on,wait=off -audiodev wav,id=snd2,path=build/$n-a.wav -audiodev wav,id=snd3,path=build/$n-b.wav" \
+    boot build/arcane.img "$n" mon:device_add:usb-redir,bus=xhci.0,port=1,chardev=c,id=hs pause4 "${again[@]}" \
+    mon:device_add:usb-audio,bus=xhci.0,port=2,audiodev=snd2,id=u1 pause2 $(keys "run $bin/aplay b.wav") pause2 $(keys "run $bin/arecord -d 2 -f S16_LE -r 48000 -c 2 1.wav") pause3 $(keys "run $bin/aplay 1.wav") pause3 \
+    mon:device_add:usb-audio,bus=xhci.0,port=3,audiodev=snd3,id=u2 pause2 $(keys "run beep 880 500") pause1 mon:device_del:u2 pause2 $(keys "run beep 300 500") pause1
+  kill $headset 2>/dev/null; wait $headset 2>/dev/null
+  serial_has "$n" "usb: port 1: 1 keyboards"
+  serial_has "$n" "volume: 35%"
+  if grep -qx refused build/$n.log; then echo "PASS [$n] its microphone was started again"; else echo "FAIL [$n] its microphone was not refused"; ok=0; fi
+  for check in "a.wav 700:950-1050 500:1900-2100 300:400-600" "b.wav 880:400-600"; do
+    # shellcheck disable=SC2086
+    if python3 tools/check-sound.py build/$n-$check > build/headset.check; then sed "s/\[sound\]/[$n]/" build/headset.check
+    else sed "s/\[sound\]/[$n]/" build/headset.check; ok=0; fi
+  done
+  if grep -q "jinxed panic" build/$n.serial; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+  rm -f build/headset.sock build/headset.img build/$n-?.wav
 else echo "SKIP [headset] needs aplay (the part alsa)"; fi
 
 # nonet: no card at all.

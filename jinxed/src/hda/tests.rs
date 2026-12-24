@@ -220,9 +220,14 @@ fn a_laptop_hears_by_its_best_microphone() {
     assert_eq!(ins.now(), Some(24));
     assert!(f.did(35, SET_AMP | 0x7100) && f.did(35, SET_AMP | 0x7080) && f.did(35, SET_AMP | 0x7280) && !f.did(35, SET_AMP | 0x7180));
     assert!(f.did(9, CONVERTER | 0x20) && f.did(24, PIN_CONTROL | 0x24));
+    let at = |f: &Fake, v| f.said.iter().position(|s| *s == v);
+    assert!(at(&f, (8, CONVERTER)) < at(&f, (9, CONVERTER | 0x20)) && f.did(8, CONVERTER), "the first ADC let go of the stream before");
+    assert!(f.did(18, PIN_CONTROL));
     f.sense.clear();
+    f.said.clear();
     ins.follow(&mut f).unwrap();
     assert_eq!(ins.now(), Some(18));
+    assert!(at(&f, (9, CONVERTER)) < at(&f, (8, CONVERTER | 0x20)) && f.did(9, CONVERTER) && f.did(24, PIN_CONTROL));
     // What plays was left alone.
     assert!(!f.said.iter().any(|v| [2, 3, 13, 20, 33].contains(&v.0)));
 }

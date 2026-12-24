@@ -1,9 +1,9 @@
 //! USB through an xHCI controller: keyboards and mice in the boot protocol,
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks (mass
 //! storage, `jinxed::usb::msc`), up to 64 KiB at a time through pages of
-//! their own; one network device (`net`) and one sound card (`audio`). Keyboards, mice and hubs plugged in after boot, into the
-//! PC's own ports or a hub's, are taken when the timer sees the port
-//! change (a hub says so on its status change endpoint), and let go of
+//! their own; one network device (`net`), and sound cards (`audio`).
+//! Keyboards, mice and hubs plugged in after boot, into the PC's own ports
+//! or a hub's, are taken when the timer sees the port change (a hub says so on its status change endpoint), and let go of
 //! when unplugged (their slot and pages given back); so are USB disks
 //! (each with its own number, never taken for one plugged in before in
 //! its place).
@@ -123,7 +123,7 @@ struct Hub {
 struct Look {
     attached: bool,
     dead: bool,
-    /// An attach was tried: whether it took a keyboard or a mouse.
+    /// An attach was tried: whether it took something `light`.
     tried: Option<bool>,
     /// Nothing to do: no change the hub could clear, nothing unplugged.
     noise: bool,
@@ -172,7 +172,8 @@ struct Xhci {
     disks: [Option<Disk>; MAX_DISKS],
     hubs: [Option<Hub>; MAX_HUBS],
     net: Option<net::Net>,
-    audio: Option<audio::Audio>,
+    /// Sound cards, the last one plugged in first.
+    audio: [Option<audio::Audio>; audio::MAX],
     /// `total` when the network device was first asked something.
     net_from: u64,
     /// A hub said some of its ports changed.
@@ -250,6 +251,7 @@ pub struct Found {
     pub mice: u32,
     pub hubs: u32,
     pub disks: u32,
+    pub sounds: u32,
 }
 
 /// What a root port change came to.
@@ -383,7 +385,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
         net: None,
-        audio: None,
+        audio: [const { None }; audio::MAX],
         net_from: 0,
         hub_event: false,
         running: false,
@@ -399,7 +401,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         quiet_until: [0; MAX_PORTS],
         leaked: 0,
     };
-    let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
+    let mut found = Found { ports, keyboards: 0, mice: 0, hubs: 0, disks: 0, sounds: 0 };
     for port in 1..=ports {
         if let Some(speed) = x.reset_root(port) {
             x.attach(frames, At { root: port, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
@@ -855,8 +857,10 @@ impl Xhci {
         if self.net.as_ref().is_some_and(|n| n.slot == slot) {
             self.net = None;
         }
-        if self.audio.as_ref().is_some_and(|a| a.slot == slot) {
-            self.audio = None;
+        for a in self.audio.iter_mut() {
+            if a.as_ref().is_some_and(|a| a.slot == slot) {
+                *a = None;
+            }
         }
         let done = self.command(Trb::new(TYPE_DISABLE_SLOT, 0, 0, slot << 24)).is_some();
         // A slot the controller still has keeps its context where it was.
@@ -906,7 +910,7 @@ impl Xhci {
         }
         if matches!(action, Action::Attach | Action::Again) {
             let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
-            let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
+            let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0, sounds: 0 };
             self.hot = true;
             if let Some(speed) = self.reset_root(n) {
                 let _ = self.attach(frames, At { root: n, route: 0, depth: 0, speed, tt: (0, 0) }, &mut found);
@@ -915,8 +919,7 @@ impl Xhci {
             if k < MAX_PORTS {
                 // A hub with nothing on it is not a success: a device
                 // that says it is one again and again still backs off.
-                let input = found.keyboards + found.mice > 0;
-                self.fails[k] = hotplug::count(self.fails[k], self.quiet_until[k], now, input);
+                self.fails[k] = hotplug::count(self.fails[k], self.quiet_until[k], now, found.light());
                 self.quiet_until[k] = now + hotplug::backoff(self.fails[k]);
             }
             self.start_new(&before);
@@ -940,16 +943,12 @@ impl Xhci {
             hub::HIGH => 64,
             _ => 8,
         };
-        // The slot context's first three words, with `entries` contexts.
-        let slot_ctx = |entries: u32| {
-            [at.route | speed << 20 | entries << 27, at.root << 16, at.tt.0 as u32 | (at.tt.1 as u32) << 8]
-        };
         unsafe {
             let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
             w(4, 0b11); // add the slot and endpoint 0
-            for (i, v) in slot_ctx(1).into_iter().enumerate() {
-                w(c + 4 * i as u64, v);
-            }
+            w(c, at.route | speed << 20 | 1 << 27);
+            w(c + 4, at.root << 16);
+            w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
             let ep = 2 * c;
             w(ep + 4, 3 << 1 | 4 << 3 | mps0 << 16);
             w(ep + 8, ep0.phys() as u32 | 1);
@@ -985,11 +984,24 @@ impl Xhci {
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
         let mut lan = usb::net::find(desc);
         let known = hub::interface(desc);
-        if lan.is_none() && known.is_none() {
+        if lan.is_none() {
             if let Some(f) = self.find_audio(&mut ep0, slot, buf, speed) {
-                return self.audio(frames, at, slot, f, input, ep0, buf);
+                if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
+                    return None;
+                }
+                // The keys of a headset, or a keyboard with a sound card in
+                // it: both, each with its own buffer.
+                let keys = known.filter(|k| matches!(k.1.class, Class::Keyboard | Class::Mouse)).and_then(|(_, iface)| {
+                    let buf = self.page_for(frames, slot)?;
+                    self.hid(frames, at, slot, iface, input, &mut ep0, buf, found)
+                });
+                let sound = self.audio(frames, at, slot, f, keys.unwrap_or(1), input, ep0, buf);
+                found.sounds += sound.is_some() as u32;
+                return sound.or(keys.map(|_| ()));
             }
-            lan = self.find_net(&mut ep0, slot, buf);
+            if known.is_none() {
+                lan = self.find_net(&mut ep0, slot, buf);
+            }
         }
         // One that is also something else is that if there is a network
         // device already.
@@ -1017,11 +1029,19 @@ impl Xhci {
             }
             return kept;
         }
+        self.hid(frames, at, slot, iface, input, &mut ep0, buf, found).map(|_| ())
+    }
+
+    /// Boot keyboard or mouse `iface` of a configured device; its reports go
+    /// to `buf`. The context index of its endpoint.
+    #[allow(clippy::too_many_arguments)]
+    fn hid(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, iface: hub::Interface, input: u64, ep0: &mut Ring, buf: u64, found: &mut Found) -> Option<u32> {
+        let (speed, c) = (at.speed, self.ctx);
         let (num, mps, interval) = iface.endpoint?;
         // Boot protocol, and reports only when something changes.
         let number = iface.number as u16;
-        self.control(&mut ep0, slot, setup(0x21, 0x0B, 0, number, 0), None);
-        self.control(&mut ep0, slot, setup(0x21, 0x0A, 0, number, 0), None);
+        self.control(ep0, slot, setup(0x21, 0x0B, 0, number, 0), None);
+        self.control(ep0, slot, setup(0x21, 0x0A, 0, number, 0), None);
 
         let dci = num as u32 * 2 + 1;
         let ring_mem = self.page_for(frames, slot)?;
@@ -1032,9 +1052,9 @@ impl Xhci {
             core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
             let w = |o: u64, v: u32| write_volatile((input + o) as *mut u32, v);
             w(4, 1 | 1 << dci);
-            for (i, v) in slot_ctx(dci).into_iter().enumerate() {
-                w(c + 4 * i as u64, v);
-            }
+            w(c, at.route | speed << 20 | dci << 27);
+            w(c + 4, at.root << 16);
+            w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
             let e = c * (dci as u64 + 1);
             w(e, xi << 16);
             w(e + 4, 3 << 1 | 7 << 3 | mps << 16);
@@ -1055,7 +1075,7 @@ impl Xhci {
             }
             _ => found.keyboards += 1,
         }
-        Some(())
+        Some(dci)
     }
 
     /// A hub in `slot`, configured: tells the controller it is one, powers
@@ -1270,9 +1290,9 @@ impl Xhci {
             return look;
         }
         let before: [bool; MAX_DEVICES] = core::array::from_fn(|i| self.devices[i].is_some());
-        let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0 };
+        let mut found = Found { ports: 0, keyboards: 0, mice: 0, hubs: 0, disks: 0, sounds: 0 };
         look.dead = self.hub_port(frames, at, slot, ep0, buf, port, &mut found).is_err();
-        look.tried = Some(found.keyboards + found.mice > 0);
+        look.tried = Some(found.light());
         look.attached = true;
         self.start_new(&before);
         let _ = write!(log, "usb: port {}: {} keyboards, {} mice, {} hubs", place, found.keyboards, found.mice, found.hubs);
@@ -1289,6 +1309,13 @@ fn release(d: &mut Device) {
     }
     d.prev = [0; 8];
     d.held = None;
+}
+
+impl Found {
+    /// Something that costs nothing to plug in again and again.
+    fn light(&self) -> bool {
+        self.keyboards + self.mice + self.sounds > 0
+    }
 }
 
 impl Xhci {
@@ -1327,11 +1354,10 @@ impl Xhci {
             n.handle(t);
             return false;
         }
-        if let Some(a) = self.audio.as_mut().filter(|a| a.slot == t.slot()) {
-            a.handle(self.db, t, now);
-            return false;
-        }
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {
+            if let Some(a) = self.audio.iter_mut().flatten().find(|a| a.slot == t.slot()) {
+                a.handle(self.db, t, now);
+            }
             return false;
         };
         if !d.in_flight.ends(t.param) {

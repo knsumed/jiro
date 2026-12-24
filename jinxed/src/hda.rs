@@ -320,7 +320,8 @@ pub struct In {
 pub struct Ins {
     group: u8,
     all: [Option<In>; MAX_PINS],
-    now: Option<u8>,
+    /// The pin that is listened to, and its ADC.
+    now: Option<(u8, u8)>,
 }
 
 impl Ins {
@@ -366,7 +367,7 @@ impl Ins {
 
     /// The pin that is listened to.
     pub fn now(&self) -> Option<u8> {
-        self.now
+        self.now.map(|n| n.0)
     }
 
     /// Listens to the best pin there is now: one with something in it, or
@@ -383,15 +384,14 @@ impl Ins {
         }
         order.sort_unstable_by_key(|i| core::cmp::Reverse(i.map(|p| p.liked)));
         for p in order.into_iter().flatten() {
-            if self.now == Some(p.pin) || self.open(c, p)? {
-                self.now = Some(p.pin);
+            if self.now() == Some(p.pin) || self.open(c, p)? {
                 return Some(());
             }
         }
         None
     }
 
-    fn open(&self, c: &mut impl Codec, p: In) -> Option<bool> {
+    fn open(&mut self, c: &mut impl Codec, p: In) -> Option<bool> {
         let mut left = 2000;
         let (from, to) = under(c, self.group)?;
         c.ask(self.group, POWER)?;
@@ -402,8 +402,14 @@ impl Ins {
             }
             let mut way = Way { steps: [(0, 0); DEPTH], n: 0 };
             if s.way(adc, Some(p.pin), &mut way)? {
+                // Two ADCs must never record the same stream.
+                if let Some((pin, adc)) = self.now {
+                    s.c.ask(adc, CONVERTER)?;
+                    s.c.ask(pin, PIN_CONTROL)?;
+                }
                 s.open(&way, self.group)?;
                 s.c.ask(p.pin, PIN_CONTROL | IN_ON | p.volts)?;
+                self.now = Some((p.pin, adc));
                 return Some(true);
             }
         }

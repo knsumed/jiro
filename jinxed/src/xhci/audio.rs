@@ -1,6 +1,7 @@
-//! A sound card or a headset on USB, one at a time (`jinxed::usb::audio` reads
-//! its descriptors). It plays all the time, as the PC's own card does, and
-//! records only while a program listens. Its packets are queued from the
+//! Sound cards, headsets and microphones on USB (`jinxed::usb::audio` reads
+//! their descriptors). The last one plugged in that can play does, all the
+//! time, as the PC's own card does, and the others wait for it to leave; one
+//! records, only while a program listens. Its packets are queued from the
 //! timer, 40 ms ahead; one that says how fast it plays (feedback) is
 //! followed.
 
@@ -28,6 +29,9 @@ const VOLUME_MS: u64 = 50;
 /// times in a row.
 const STUCK_MS: u64 = 500;
 const RESTARTS: u32 = 3;
+/// Sound cards at once: with a webcam's microphone, a screen's speakers and a
+/// headset, one more.
+pub const MAX: usize = 4;
 /// "As soon as possible", in the TRB of a packet.
 const SOON: u32 = 1 << 31;
 
@@ -78,6 +82,9 @@ struct Way {
     say: usize,
     /// Its setting is chosen and its packets go.
     on: bool,
+    /// When a packet last went well, and how often it was started since.
+    moved: u64,
+    starts: u32,
     resample: Resample,
 }
 
@@ -106,9 +113,6 @@ struct Out {
     set: Option<u8>,
     rest: u8,
     sent: u64,
-    /// When it last played something, and how often it was started since.
-    moved: u64,
-    starts: u32,
 }
 
 struct In {
@@ -117,8 +121,6 @@ struct In {
     got: [u16; iso::ROOM],
     /// Packets given to who listens.
     read: usize,
-    /// When the last one came.
-    moved: u64,
 }
 
 /// A feature unit whose volume can change, and between what.
@@ -146,6 +148,10 @@ fn bits(v: u16) -> impl Iterator<Item = u16> {
 }
 
 impl Audio {
+    fn way(&mut self, out: bool) -> Option<&mut Way> {
+        if out { self.out.as_mut().map(|o| &mut o.way) } else { self.input.as_mut().map(|i| &mut i.way) }
+    }
+
     /// Event `t` of its slot.
     pub fn handle(&mut self, db: u64, t: Trb, now: u64) {
         let ok = t.code() == 1 || t.code() == 13;
@@ -154,7 +160,7 @@ impl Audio {
             if t.endpoint() == o.way.dci {
                 // Nothing to do when the ring ran out: its last packet said so.
                 if o.way.ring.ends(t.param).is_some() && ok {
-                    (o.moved, o.starts) = (now, 0);
+                    (o.way.moved, o.way.starts) = (now, 0);
                 }
                 return;
             }
@@ -175,7 +181,9 @@ impl Audio {
         }
         if let Some(i) = self.input.as_mut().filter(|i| i.way.dci == t.endpoint()) {
             if let Some(n) = i.way.ring.ends(t.param) {
-                i.moved = now;
+                if ok {
+                    (i.way.moved, i.way.starts) = (now, 0);
+                }
                 i.got[n % i.way.packets] = if ok { i.way.room.saturating_sub(left) as u16 } else { 0 };
             }
         }
@@ -190,30 +198,35 @@ impl Ear {
 }
 
 impl Xhci {
+    /// Room for a sound card: a free place, or that of one that stopped for
+    /// good.
+    fn audio_place(&self) -> Option<usize> {
+        self.audio.iter().position(|a| a.as_ref().is_none_or(|a| a.out.is_none() && a.input.is_none()))
+    }
+
     /// A sound card in the first configuration, whose descriptors are read
-    /// again whole: a headset has more than what `attach_slot` reads.
+    /// again whole if it has more than what `attach_slot` read, as a headset.
     pub(super) fn find_audio(&mut self, ep0: &mut Ring, slot: u32, buf: u64, speed: u32) -> Option<Found> {
-        if self.audio.is_some() {
-            return None;
-        }
-        self.net_from = self.total;
+        self.audio_place()?;
         let total = unsafe { read_volatile((buf + 2) as *const u16) }.clamp(9, PAGE as u16);
-        clear(buf, PAGE as usize);
-        if !self.ask(ep0, slot, setup(0x80, 6, 0x0200, 0, total), Some((buf, total))) {
-            return None;
+        if total > 255 {
+            self.net_from = self.total;
+            clear(buf, PAGE as usize);
+            if !self.ask(ep0, slot, setup(0x80, 6, 0x0200, 0, total), Some((buf, total))) {
+                return None;
+            }
         }
         audio::find(unsafe { core::slice::from_raw_parts(buf as *const u8, total as usize) }, speed >= hub::HIGH)
     }
 
-    /// Sound card `f` in `slot`: configured, its clock and its volume asked.
-    /// Its endpoints are ready, and silent until `play` and `record`.
+    /// Sound card `f` in `slot`, configured, which has endpoints up to `keys`
+    /// already: its clock and its volume asked. Its own endpoints are ready,
+    /// and silent until `play` and `record`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn audio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: Found, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
+    pub(super) fn audio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, f: Found, keys: u32, input: u64, mut ep0: Ring, buf: u64) -> Option<()> {
+        let place = self.audio_place()?;
         self.net_from = self.total;
         let high = at.speed >= hub::HIGH;
-        if !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
-            return None;
-        }
         let mut ears = None;
         let mut way = |x: &mut Xhci, s: Option<Stream>, out: bool| {
             let mut s = s?;
@@ -244,6 +257,8 @@ impl Xhci {
                 each,
                 say: (SAY_US / us).max(1),
                 on: false,
+                moved: 0,
+                starts: 0,
                 resample: if out { Resample::new(RATE, s.rate) } else { Resample::new(s.rate, RATE) },
             })
         };
@@ -261,7 +276,7 @@ impl Xhci {
         if all[0].is_none() && all[1].is_none() {
             return None;
         }
-        self.isochronous(at, slot, input, &all)?;
+        self.isochronous(at, slot, keys, input, &all)?;
         let level = f.output.filter(|_| out.is_some()).and_then(|s| self.level(&mut ep0, slot, buf, f, s.unit?));
         // What a microphone gives is not made louder than it is.
         if let Some(l) = f.input.filter(|_| mic.is_some()).and_then(|s| self.level(&mut ep0, slot, buf, f, s.unit?)) {
@@ -280,22 +295,20 @@ impl Xhci {
             set: None,
             rest: 0,
             sent: 0,
-            moved: 0,
-            starts: 0,
         });
-        let input = mic.map(|way| In { way, got: [0; iso::ROOM], read: 0, moved: 0 });
-        self.audio = Some(Audio { slot, ep0: Some(ep0), buf, control: f.control, out, input, level });
-        let now = mixed();
-        (now.from, now.n) = (0, 0);
+        let input = mic.map(|way| In { way, got: [0; iso::ROOM], read: 0 });
+        // First: before those plugged in earlier.
+        self.audio[..=place].rotate_right(1);
+        self.audio[0] = Some(Audio { slot, ep0: Some(ep0), buf, control: f.control, out, input, level });
         Some(())
     }
 
     /// Tells the controller of the isochronous endpoints of the device at
     /// `at`: their context index, their packets, and where their ring is
-    /// (with its cycle bit).
-    fn isochronous(&mut self, at: At, slot: u32, input: u64, all: &[Option<(u32, Endpoint, u64)>]) -> Option<()> {
+    /// (with its cycle bit). `keys`: the last one it has already.
+    fn isochronous(&mut self, at: At, slot: u32, keys: u32, input: u64, all: &[Option<(u32, Endpoint, u64)>]) -> Option<()> {
         let c = self.ctx;
-        let last = all.iter().flatten().map(|e| e.0).max()?;
+        let last = all.iter().flatten().fold(keys, |v, e| v.max(e.0));
         // SAFETY: the slot's input context, a page.
         unsafe {
             core::ptr::write_bytes(input as *mut u8, 0, PAGE as usize);
@@ -392,22 +405,22 @@ impl Xhci {
         ok.then_some(rest)
     }
 
-    /// Asks the sound card something, its packets still going.
-    fn talk<R>(&mut self, f: impl FnOnce(&mut Xhci, &mut Ring, u32, u64) -> R) -> Option<R> {
-        let a = self.audio.as_mut()?;
+    /// Asks sound card `i` something, its packets still going.
+    fn talk<R>(&mut self, i: usize, f: impl FnOnce(&mut Xhci, &mut Ring, u32, u64) -> R) -> Option<R> {
+        let a = self.audio[i].as_mut()?;
         let (slot, buf) = (a.slot, a.buf);
         let mut ep0 = a.ep0.take()?;
         self.net_from = self.total;
         let r = f(self, &mut ep0, slot, buf);
-        if let Some(a) = self.audio.as_mut() {
+        if let Some(a) = self.audio[i].as_mut() {
             a.ep0 = Some(ep0);
         }
         Some(r)
     }
 
     /// Chooses the setting of stream `s` that has sound, and its rate.
-    fn open(&mut self, s: Stream, into: bool) -> bool {
-        self.talk(|x, ep0, slot, buf| {
+    fn open(&mut self, i: usize, s: Stream, into: bool) -> bool {
+        self.talk(i, |x, ep0, slot, buf| {
             if !x.ask(ep0, slot, setup(1, 11, s.setting as u16, s.interface as u16, 0), None) {
                 return false;
             }
@@ -420,10 +433,13 @@ impl Xhci {
         }) == Some(true)
     }
 
-    /// Stops endpoint `dci` and lets go of what it had queued: it starts
-    /// again at `next`. The stream's setting without sound is chosen.
-    fn close(&mut self, s: Stream, dci: u32, next: u64) {
-        self.talk(|x, ep0, slot, _| {
+    /// Stops one way of card `i`, if it goes: its endpoint lets go of what it
+    /// had queued, and the setting without sound is chosen.
+    fn stop(&mut self, i: usize, out: bool) {
+        let Some(w) = self.audio[i].as_mut().and_then(|a| a.way(out)).filter(|w| w.on) else { return };
+        w.on = false;
+        let (s, dci, next) = (w.s, w.dci, w.ring.next());
+        self.talk(i, |x, ep0, slot, _| {
             let target = slot << 24 | dci << 16;
             let _ = x.command(Trb::new(ring::TYPE_STOP_ENDPOINT, 0, 0, target));
             let _ = x.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, next, 0, target));
@@ -431,50 +447,73 @@ impl Xhci {
         });
     }
 
-    fn play(&mut self, volume: u8, now: u64, mut mix: impl FnMut(&mut [i16], u8)) -> Option<()> {
-        let o = self.audio.as_mut()?.out.as_mut()?;
-        if o.way.on && now - o.moved > STUCK_MS {
-            // It does not go on: from the start.
-            o.way.on = false;
-            let (s, dci, next) = (o.way.s, o.way.dci, o.way.ring.next());
-            self.close(s, dci, next);
+    /// Keeps one way of card `i` going: it is started if it does not, and
+    /// again if nothing went for a while, a few times in a row; after that
+    /// the card has it no more. True if it goes; false: at the next tick
+    /// maybe.
+    fn keep(&mut self, i: usize, out: bool, now: u64) -> Option<bool> {
+        let w = self.audio[i].as_mut()?.way(out)?;
+        if w.on && now - w.moved > STUCK_MS {
+            self.stop(i, out);
         }
-        let a = self.audio.as_mut()?;
-        let o = a.out.as_mut()?;
-        if !o.way.on {
-            o.starts += 1;
-            if o.starts > RESTARTS {
+        let a = self.audio[i].as_mut()?;
+        let w = a.way(out)?;
+        if w.on {
+            return Some(true);
+        }
+        w.starts += 1;
+        if w.starts > RESTARTS {
+            if out {
                 a.out = None;
-                return None;
+            } else {
+                a.input = None;
             }
-            (o.way.on, o.moved) = (true, now);
-            o.way.ring.drop_all();
-            let s = o.way.s;
-            // Asked again at the next tick, up to a few times.
-            if !self.open(s, false) {
-                self.audio.as_mut()?.out.as_mut()?.way.on = false;
-                return Some(());
-            }
-            let (a, db) = (self.audio.as_mut()?, self.db);
-            let (slot, o) = (a.slot, a.out.as_mut()?);
-            if let Some(e) = o.ear.as_mut() {
-                let mps = o.way.s.feedback.map_or(0, |f| f.mps.min(HEAR_ROOM as u32));
-                for i in 0..HEAR {
-                    if e.at[i] == 0 {
-                        e.listen(db, slot, i, mps);
-                    }
+            return None;
+        }
+        w.ring.drop_all();
+        let s = w.s;
+        if let Some(i) = a.input.as_mut().filter(|_| !out) {
+            i.read = i.way.ring.queued();
+        }
+        if out {
+            // What is left may be at another card's rate.
+            let left = mixed();
+            (left.from, left.n) = (0, 0);
+        }
+        let on = self.open(i, s, !out);
+        let w = self.audio[i].as_mut()?.way(out)?;
+        (w.on, w.moved) = (on, now);
+        Some(on)
+    }
+
+    fn play(&mut self, volume: u8, now: u64, mut mix: impl FnMut(&mut [i16], u8)) -> Option<()> {
+        let at = self.audio.iter().position(|a| a.as_ref().is_some_and(|a| a.out.is_some()));
+        for i in (0..MAX).filter(|i| Some(*i) != at) {
+            self.stop(i, true);
+        }
+        let i = at?;
+        if !self.keep(i, true, now)? {
+            return Some(());
+        }
+        let (a, db) = (self.audio[i].as_mut()?, self.db);
+        let (slot, o) = (a.slot, a.out.as_mut()?);
+        if let Some(e) = o.ear.as_mut() {
+            let mps = o.way.s.feedback.map_or(0, |f| f.mps.min(HEAR_ROOM as u32));
+            for i in 0..HEAR {
+                if e.at[i] == 0 {
+                    e.listen(db, slot, i, mps);
                 }
             }
         }
-        let a = self.audio.as_mut()?;
+        let a = self.audio[i].as_mut()?;
         let (level, control) = (a.level, a.control);
         let o = a.out.as_mut()?;
         if o.set != Some(volume) && (o.set.is_none() || now - o.sent > VOLUME_MS) {
             (o.set, o.sent) = (Some(volume), now);
-            let rest = level.and_then(|l| self.talk(|x, ep0, slot, buf| x.set_level(ep0, slot, buf, control, l, volume)).flatten());
-            self.audio.as_mut()?.out.as_mut()?.rest = rest.unwrap_or(volume);
+            let rest = level.and_then(|l| self.talk(i, |x, ep0, slot, buf| x.set_level(ep0, slot, buf, control, l, volume)).flatten());
+            self.audio[i].as_mut()?.out.as_mut()?.rest = rest.unwrap_or(volume);
         }
-        let (a, db) = (self.audio.as_mut()?, self.db);
+        let (a, db) = (self.audio[i].as_mut()?, self.db);
         let (slot, o) = (a.slot, a.out.as_mut()?);
         let w = &mut o.way;
         let (frame, bytes) = (w.s.frame() as usize, w.s.bytes as usize);
@@ -502,28 +541,29 @@ impl Xhci {
         Some(())
     }
 
+    /// The card that records: the one that plays, as one talks in the headset
+    /// one hears, else the last one plugged in.
+    fn microphone(&self) -> Option<usize> {
+        let has = |i: &usize| self.audio[*i].as_ref().is_some_and(|a| a.input.is_some());
+        let plays = self.audio.iter().position(|a| a.as_ref().is_some_and(|a| a.out.is_some()));
+        plays.filter(has).or((0..MAX).find(has))
+    }
+
     fn record(&mut self, listen: bool, now: u64, mut hear: impl FnMut(&[i16])) -> Option<()> {
-        let i = self.audio.as_mut()?.input.as_mut()?;
-        if listen && i.way.on && now - i.moved > STUCK_MS {
-            self.audio.as_mut()?.input = None;
-            return None;
+        let at = self.microphone();
+        for i in (0..MAX).filter(|i| !listen || Some(*i) != at) {
+            self.stop(i, false);
         }
-        if listen != i.way.on {
-            let (s, dci, next) = (i.way.s, i.way.dci, i.way.ring.next());
-            (i.way.on, i.moved) = (listen, now);
-            i.way.ring.drop_all();
-            i.read = i.way.ring.queued();
-            if !listen {
-                self.close(s, dci, next);
-            } else if !self.open(s, true) {
-                self.audio.as_mut()?.input = None;
-                return None;
-            }
-        }
+        let k = at?;
         if !listen {
+            // The next program that listens gets as many tries.
+            self.audio[k].as_mut()?.input.as_mut()?.way.starts = 0;
             return Some(());
         }
-        let (a, db) = (self.audio.as_mut()?, self.db);
+        if !self.keep(k, false, now)? {
+            return Some(());
+        }
+        let (a, db) = (self.audio[k].as_mut()?, self.db);
         let (slot, i) = (a.slot, a.input.as_mut()?);
         let w = &mut i.way;
         let (frame, bytes) = (w.s.frame() as usize, w.s.bytes as usize);
@@ -563,7 +603,7 @@ fn controller() -> Option<&'static mut Xhci> {
 
 /// Is there a microphone on USB?
 pub fn hears() -> bool {
-    controller().is_some_and(|x| x.audio.as_ref().is_some_and(|a| a.input.is_some()))
+    controller().is_some_and(|x| x.microphone().is_some())
 }
 
 /// Every timer tick: keeps the sound card playing what `mix` gives, 48 000

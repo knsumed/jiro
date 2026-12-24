@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""headset.py one|two SOCKET WAV: a USB headset for QEMU's usb-redir device
+"""headset.py one|two|mic SOCKET WAV: a USB headset for QEMU's usb-redir device
 (-chardev socket,id=c,path=SOCKET,server=on,wait=off -device usb-redir,chardev=c).
 QEMU's own usb-audio is class 1, only plays, and has no clock of its own;
 these two have what real headsets have:
@@ -8,7 +8,9 @@ these two have what real headsets have:
   two: audio class 2, high speed, a packet each 125 us, 32 bits, a clock
        with three rates behind a selector, a volume of each side, a stereo
        24-bit microphone (700 Hz), a clock a little fast
-Both say how fast they play (feedback). What they play goes to WAV, what
+  mic: the microphone of the first one alone, as a webcam's, that refuses to
+       be started the first time, and a boot keyboard that types "volume 35"
+The first two say how fast they play (feedback). What they play goes to WAV, what
 they are asked and how fast they were fed is printed.
 The protocol is usbredir's (docs/usb-redirection-protocol.md there)."""
 import math, socket, struct, sys, time, wave
@@ -16,7 +18,9 @@ import math, socket, struct, sys, time, wave
 HELLO, CONNECT, INTERFACES, ENDPOINTS = 0, 1, 4, 5
 SET_CONFIG, CONFIG_STATUS, SET_ALT, ALT_STATUS = 6, 8, 9, 11
 START_ISO, STOP_ISO, ISO_STATUS = 12, 13, 14
-CONTROL, ISO = 100, 102
+START_KEYS, KEYS_STATUS = 15, 17
+STALL = 4
+CONTROL, ISO, INTERRUPT = 100, 102, 103
 # What QEMU's xHCI wants of us: the size of packets, 64-bit ids, 32-bit bulk
 # lengths (there is no bulk here).
 CAPS = 1 << 4 | 1 << 5 | 1 << 6
@@ -70,11 +74,24 @@ TWO = [
     [8, 37, 1, 0, 0, 0, 0, 0],
 ]
 
+MIC = [
+    [9, 4, 0, 0, 0, 1, 1, 0, 0],
+    [9, 36, 1, 0, 1, 0, 0, 1, 2],
+    *ONE[5:8],
+    *ONE[15:],
+    [9, 4, 3, 0, 1, 3, 1, 1, 0],
+    [9, 33, 0x11, 1, 0, 1, 34, 63, 0],
+    [7, 5, 0x83, 3, 8, 0, 10],
+]
+
 
 class Headset:
-    def __init__(self, two, sock, wav):
+    def __init__(self, kind, sock, wav):
+        two = kind == "two"
         self.two, self.sock, self.buf = two, sock, b""
-        parts = b"".join(bytes(p) for p in (TWO if two else ONE))
+        self.refuse = self.mic_only = kind == "mic"
+        self.keys = []  # reports to send, and when
+        parts = b"".join(bytes(p) for p in {"one": ONE, "two": TWO, "mic": MIC}[kind])
         self.config = struct.pack("<BBHBBBBB", 9, 2, 9 + len(parts), 3, 1, 0, 0x80, 50) + parts
         self.device = struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0xEF if two else 0, 2 if two else 0, 1 if two else 0, 64, 0x6A69, 0x0001 + two, 0x100, 0, 0, 0, 1)
         self.rate = 96000 if two else 44100
@@ -94,7 +111,10 @@ class Headset:
         kinds[0] = kinds[16] = 0
         size[0] = size[16] = 64
         for ep, iface, n in [(1, 1, 104 if self.two else 288), (17, 1, 4 if self.two else 3), (18, 2, 300 if self.two else 34)]:
-            kinds[ep], every[ep], where[ep], size[ep] = 1, 1, iface, n
+            if not self.mic_only or ep == 18:
+                kinds[ep], every[ep], where[ep], size[ep] = 1, 1, iface, n
+        if self.mic_only:
+            kinds[19], every[19], where[19], size[19] = 3, 10, 3, 8
         return bytes(kinds + every + where) + struct.pack("<32H", *size)
 
     def control(self, kind, request, value, index, length, data):
@@ -147,6 +167,8 @@ class Headset:
 
     def tick(self):
         """Each ms: what the microphone hears, and how fast it plays."""
+        while self.keys and self.keys[0][0] < self.next:
+            self.send(INTERRUPT, struct.pack("<BBH", 0x83, 0, 8) + bytes([0, 0, self.keys.pop(0)[1], 0, 0, 0, 0, 0]))
         if 0x82 in self.streams:
             rate, hz = (48000, 700) if self.two else (16000, 500)
             out = b""
@@ -165,11 +187,24 @@ class Headset:
             speed = 2 if self.two else 1
             self.send(ENDPOINTS, self.endpoints())
             table = lambda v: bytes(v + [0] * 29)
-            self.send(INTERFACES, struct.pack("<I", 3) + table([0, 1, 2]) + table([1] * 3) + table([1, 2, 2]) + table([0x20 * self.two] * 3))
+            if self.mic_only:
+                self.send(INTERFACES, struct.pack("<I", 3) + table([0, 2, 3]) + table([1, 1, 3]) + table([1, 2, 1]) + table([0, 0, 1]))
+            else:
+                self.send(INTERFACES, struct.pack("<I", 3) + table([0, 1, 2]) + table([1] * 3) + table([1, 2, 2]) + table([0x20 * self.two] * 3))
             self.send(CONNECT, struct.pack("<BBBBHH", speed, 0xEF if self.two else 0, 2 * self.two, 1 * self.two, 0x6A69, 1))
         elif kind == SET_CONFIG:
             self.send(ENDPOINTS, self.endpoints())
             self.send(CONFIG_STATUS, bytes([0, d[0]]), id)
+        elif kind == SET_ALT and d[1] and self.refuse:
+            self.refuse = False
+            print("refused")
+            self.send(ALT_STATUS, bytes([STALL, d[0], 0]), id)
+        elif kind == START_KEYS:
+            self.send(KEYS_STATUS, bytes([0, d[0]]), id)
+            if not self.keys:
+                codes = [40 if c == "\n" else 44 if c == " " else 29 + (int(c) or 10) if c.isdigit() else ord(c) - 93 for c in "volume 35\n"]
+                at = self.next + 1
+                self.keys = [(at + 0.05 * i, k) for i, k in enumerate(x for c in codes for x in (c, 0))]
         elif kind == SET_ALT:
             print(f"interface {d[0]} setting {d[1]}")
             self.send(ENDPOINTS, self.endpoints())
@@ -219,7 +254,7 @@ class Headset:
 
 
 def main():
-    two, path = sys.argv[1] == "two", sys.argv[2]
+    kind, path = sys.argv[1:3]
     s = socket.socket(socket.AF_UNIX)
     for _ in range(600):
         try:
@@ -230,8 +265,8 @@ def main():
     wav = wave.open(sys.argv[3], "wb")
     wav.setnchannels(2)
     wav.setsampwidth(2)
-    wav.setframerate(48000 if two else 44100)
-    h = Headset(two, s, wav)
+    wav.setframerate(48000 if kind == "two" else 44100)
+    h = Headset(kind, s, wav)
     try:
         h.run()
     except (BrokenPipeError, ConnectionResetError):
