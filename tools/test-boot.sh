@@ -2277,6 +2277,33 @@ else echo "FAIL [usb-pads] a program did not end"; ok=0; fi
 if grep "jinxed panic\|pad: events before\|pad: half\|pad: a \|pad: answers\|pad: not an\|pad: nothing" build/usb-pads.serial; then echo "FAIL [usb-pads] a panic, or a wrong answer"; ok=0; fi
 rm -rf build/pad-root build/pad-disk.img
 
+# usb-sdl: the SDL 2 library itself (the host's, from Ubuntu, with what it
+# needs) finds the Xbox pad when it is plugged in, knows its buttons by its
+# ids, and hears it go: as games do (tests/usb/sdl.c).
+[ -d build/glibc-root ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
+sdl=/usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0
+if [ -d build/glibc-root ] && [ -e "$sdl" ]; then
+  rm -rf build/sdl-root && cp -r build/root build/sdl-root
+  cp -r build/glibc-root/. build/sdl-root/arcane/linux/
+  ldd "$sdl" | awk '$2 == "=>" && $3 ~ /^\// {print $3}' | xargs -I{} cp -Ln {} build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
+  cp -L "$sdl" build/sdl-root/arcane/linux/lib/x86_64-linux-gnu/
+  gcc -O2 -Wall -Wl,--allow-shlib-undefined -o build/sdl-root/arcane/home/sdl tests/usb/sdl.c "$sdl"
+  rm -f build/sdl-disk.img
+  jfs/target/release/mkjfs build/sdl-disk.img build/sdl-root >/dev/null
+  usb_devices xbox
+  zero=0000000000000000
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=150 BOOT_DISK=build/sdl-disk.img BOOT_EXTRA="-m 1G -device qemu-xhci,id=x $(usb_redir xbox)" \
+    boot build/arcane.img usb-sdl $(keys "run sdl") pause8 mon:device_add:usb-redir,chardev=c-xbox,bus=x.0,port=1,id=xb pause3 \
+    usb:xbox=001400100000$zero$zero usb:xbox=00140000ff00ff7f0080ff7f$zero usb:xbox=001400000000$zero$zero pause1 mon:device_del:xb pause2 $(keys "echo still here")
+  kill "$usb_pid"
+  for line in "sdl: 0 at first" "sdl: Xbox 360 Controller" "sdl: A down" "sdl: A up" "sdl: left stick at 32767" "sdl: left stick at 0" "sdl: taken out" "still here"; do
+    serial_has usb-sdl "$line"
+  done
+  if grep -q "jinxed panic" build/usb-sdl.serial; then echo "FAIL [usb-sdl] unexpected panic"; ok=0; fi
+  rm -rf build/sdl-root build/sdl-disk.img
+else echo "SKIP [usb-sdl] no SDL 2 or 32-bit glibc on the host (libsdl2-2.0-0, tools/bootstrap.sh)"; fi
+
 # usb-inputs: what the report descriptors tell: a keyboard that sends a bit a
 # key (three at once), its lights, its volume keys; a mouse's side button and
 # sideways wheel, in a Linux window; a touch screen opens the menu. Then the
