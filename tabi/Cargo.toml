@@ -2,7 +2,7 @@
 name = "tabi"
 version = "0.1.0"
 edition = "2021"
-description = "tabi: the jiro web browser's engine (HTML, CSS, layout, paint, ad blocker), written from scratch"
+description = "tabi: the arcane web browser's engine (HTML, CSS, layout, paint, ad blocker), written from scratch"
 license = "MIT"
 
 [features]

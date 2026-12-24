@@ -1,8 +1,8 @@
-//! TCP connections, plain or TLS 1.3 (kiro does the TLS: certificates are
-//! checked against its roots and `/jiro/system/certs.pem`). Every wait has
-//! kiro's time limit, so nothing here hangs for ever.
+//! TCP connections, plain or TLS 1.3 (jinxed does the TLS: certificates are
+//! checked against its roots and `/arcane/system/certs.pem`). Every wait has
+//! jinxed's time limit, so nothing here hangs for ever.
 //!
-//! Errors are kiro's negative codes (`kiro/src/net.rs`); `error_text`
+//! Errors are jinxed's negative codes (`jinxed/src/net.rs`); `error_text`
 //! names them.
 
 use crate::sys::{call, Value, CLOSE, CONNECT, CONNECT_TLS, NET_STATUS, PING, RECEIVE, SEND};
@@ -37,7 +37,7 @@ pub fn error_text(code: i64) -> &'static str {
     }
 }
 
-/// kiro's answer: the value, or the error's code.
+/// jinxed's answer: the value, or the error's code.
 fn result(v: u64) -> Result<u64, i64> {
     if (v as i64) < 0 {
         Err(v as i64)
@@ -52,7 +52,7 @@ pub struct Conn {
 }
 
 /// Connects to `host` (a name or a.b.c.d) on `port`; with `tls`, a TLS 1.3
-/// connection whose certificate kiro checked for `host`.
+/// connection whose certificate jinxed checked for `host`.
 pub fn connect(host: &str, port: u16, tls: bool) -> Result<Conn, i64> {
     let h = Value::of(host.as_bytes());
     let n = if tls { CONNECT_TLS } else { CONNECT };

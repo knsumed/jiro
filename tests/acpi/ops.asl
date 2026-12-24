@@ -1,11 +1,11 @@
 // What AML's operations give, checked by the table itself: `MAIN` returns
 // the number of the first check that is wrong, or 0. ACPICA's own
 // interpreter says 0 too (tools/make-aml-fixtures.sh asks it).
-DefinitionBlock ("", "DSDT", 2, "JIRO", "OPS", 1)
+DefinitionBlock ("", "DSDT", 2, "ARCANE", "OPS", 1)
 {
     Name (BAD, Zero)
     Name (NUMB, 0x1234)
-    Name (TEXT, "jiro")
+    Name (TEXT, "arcane")
     Name (BUFF, Buffer (8) { 1, 2, 3, 4 })
     Name (PACK, Package () { 5, "six", Package () { 7, 8 }, NUMB, LATE, FUNC, DEVA, 0xFFFFFFFFFFFFFFFF })
     Name (LATE, "defined after")
@@ -71,7 +71,7 @@ DefinitionBlock ("", "DSDT", 2, "JIRO", "OPS", 1)
         IS (LEqual (NUMB, 0x1234), Ones, 33)
         IS (LGreater ("b", "abc"), Ones, 34)
         IS (LLess ("ab", "abc"), Ones, 35)
-        IS (LEqual ("jiro", TEXT), Ones, 36)
+        IS (LEqual ("arcane", TEXT), Ones, 36)
         IS (LGreaterEqual (3, 3), Ones, 37)
         IS (LEqual (Buffer () { 1, 2 }, Buffer () { 1, 2 }), Ones, 38)
         IS (LEqual (Buffer () { 1, 2 }, Buffer () { 1, 2, 0 }), Zero, 39)

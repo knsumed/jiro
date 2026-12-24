@@ -12,7 +12,7 @@ echo "working in $work (yours to delete)"
 cd "$work"
 mkdir -p app/files/bin app/files/share app/export run/files/lib
 mkdir -m 700 gpg
-gpg --homedir gpg --batch --quiet --passphrase '' --quick-gen-key 'jiro flat test' rsa2048 sign never
+gpg --homedir gpg --batch --quiet --passphrase '' --quick-gen-key 'arcane flat test' rsa2048 sign never
 key=$(gpg --homedir gpg --list-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
 
 printf '[Application]\nname=org.jiro.Hello\nruntime=org.jiro.Platform/x86_64/25.08\ncommand=hello\n' > app/metadata
@@ -37,7 +37,7 @@ done
 flatpak build-update-repo repo --generate-static-deltas --no-update-appstream --gpg-homedir=gpg --gpg-sign="$key" > /dev/null
 mkdir "$out/repo"
 cp -r repo/summary.idx repo/summary.idx.sig repo/summaries repo/deltas repo/objects "$out/repo/"
-printf '[Flatpak Repo]\nTitle=jiro test\nUrl=https://10.0.2.2:PORT/\nGPGKey=%s\n' \
+printf '[Flatpak Repo]\nTitle=arcane test\nUrl=https://10.0.2.2:PORT/\nGPGKey=%s\n' \
   "$(gpg --homedir gpg --export "$key" | base64 -w0)" > "$out/test.flatpakrepo"
 gpgconf --homedir gpg --kill all
 du -sh "$out"

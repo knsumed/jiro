@@ -3,7 +3,7 @@
 // is chosen from QEMU's monitor, in two places that only hold what is put
 // there: port 0xB3 (the percent, and 0x80 for the mains; 0 at the start:
 // 85 percent, on mains) and byte 0x51 of the CMOS memory (1: lid closed).
-DefinitionBlock ("", "SSDT", 2, "JIRO", "FAKEBAT", 1)
+DefinitionBlock ("", "SSDT", 2, "ARCANE", "FAKEBAT", 1)
 {
     Scope (\_SB)
     {
@@ -22,7 +22,7 @@ DefinitionBlock ("", "SSDT", 2, "JIRO", "FAKEBAT", 1)
             Name (_HID, EisaId ("PNP0C0A"))
             Name (_PCL, Package () { \_SB })
             Method (_STA) { Return (0x1F) }
-            Method (_BIF) { Return (Package () { 1, 5200, 5000, 1, 11400, 250, 100, 1, 1, "JX-20", "0001", "LION", "Jiro Works" }) }
+            Method (_BIF) { Return (Package () { 1, 5200, 5000, 1, 11400, 250, 100, 1, 1, "JX-20", "0001", "LION", "Arcane Works" }) }
             Method (_BST, 0, Serialized)
             {
                 // Seen to here too: nothing else runs now and then.

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Linux test programs of tests/linux into OUT (default
 # build/linux-tests): C with musl-gcc -static-pie, and a Rust one with std.
-# "fixed" is a build jiro refuses; "dynamic", "dl" and libgreet.so are
-# linked against musl's libc.so (jiro has it in /jiro/linux/lib).
+# "fixed" is a build arcane refuses; "dynamic", "dl" and libgreet.so are
+# linked against musl's libc.so (arcane has it in /arcane/linux/lib).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:-build/linux-tests}

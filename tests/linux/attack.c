@@ -1,5 +1,5 @@
 /* What the M17 security review found, played again: each attack must now
-   fail quickly and leave jiro as it was. MIT. */
+   fail quickly and leave arcane as it was. MIT. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -30,7 +30,7 @@ static unsigned long free_mib(void) {
 
 /* Writing far past the end of a file. */
 static int hole(void) {
-    int fd = open("/jiro/home/hole.bin", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    int fd = open("/arcane/home/hole.bin", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     unsigned long long t = __rdtsc();
     errno = 0;
     long r = pwrite(fd, "x", 1, 64 << 20);
@@ -41,8 +41,8 @@ static int hole(void) {
     s = since(t);
     close(fd);
     struct stat st;
-    stat("/jiro/home/hole.bin", &st);
-    unlink("/jiro/home/hole.bin");
+    stat("/arcane/home/hole.bin", &st);
+    unlink("/arcane/home/hole.bin");
     if (r != 1 || st.st_size != (512 << 10) + 1 || s > 2) { printf("attack: small hole failed (%.1f s)\n", s); return 1; }
     printf("attack: hole ok\n");
     return 0;

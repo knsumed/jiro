@@ -1,4 +1,4 @@
-//! Type checking and the other rules of jiro-lang stage 0.
+//! Type checking and the other rules of jinx-lang stage 0.
 
 use std::collections::HashMap;
 

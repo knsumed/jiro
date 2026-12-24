@@ -1,5 +1,5 @@
-; A jiro program that uses Linux's `syscall` instruction (write to fd 1,
-; then exit 0). kiro must end it: Linux calls are for Linux programs.
+; An arcane program that uses Linux's `syscall` instruction (write to fd 1,
+; then exit 0). jinxed must end it: Linux calls are for Linux programs.
 %include "jx.inc"
 start:
     mov eax, 1
@@ -13,7 +13,7 @@ start:
     print after
     xor edi, edi
     sys 2
-said: db "lxcall: kiro answered a Linux call", 10
+said: db "lxcall: jinxed answered a Linux call", 10
 said_len equ $ - said
 after: db "lxcall: still running", 10
 after_len equ $ - after

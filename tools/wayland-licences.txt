@@ -1,5 +1,5 @@
-Wayland on jiro: what /jiro/system/lib and /jiro/system/wayland hold from
-Alpine Linux packages (see tools/wayland.lock in jiro's sources).
+Wayland on arcane: what /arcane/system/lib and /arcane/system/wayland hold from
+Alpine Linux packages (see tools/wayland.lock in arcane's sources).
 
 - libwayland-client.so.0 (wayland): Copyright (c) 2008-2012 Kristian
   Hoegsberg, Copyright (c) 2010-2012 Intel Corporation, Copyright (c)
@@ -9,7 +9,7 @@ Alpine Linux packages (see tools/wayland.lock in jiro's sources).
 - weston-simple-shm, weston-simple-damage (weston's clients): Copyright (c)
   2008-2012 Kristian Hoegsberg, Copyright (c) 2010-2012 Intel Corporation,
   and others.
-- the keymap in /jiro/system/xkb (xkeyboard-config): see licence.txt there.
+- the keymap in /arcane/system/xkb (xkeyboard-config): see licence.txt there.
 
 All three are under the MIT licence (libffi's text is the same, in its
 own words):

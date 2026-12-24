@@ -1,4 +1,4 @@
-// Every part of jiro-lang once: the output is checked by tools/test-jl.sh.
+// Every part of jinx-lang once: the output is checked by tools/test-jl.sh.
 const TEN: int = 10;
 const MINUS: int = -3;
 var counter: int;
@@ -61,7 +61,7 @@ fn main() {
     if true || fact(0) / 0 == 1 {
         print("short ok\n");
     }
-    name = "jiro";
+    name = "arcane";
     show("len", len(name));
     show("char", name[1]);
     show("chars", 'a' + '\n' + '\t' + '\0' + '\\' + '\'' + '"');

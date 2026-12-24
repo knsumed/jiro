@@ -1,0 +1,653 @@
+//! What the machine's ACPI code knows of the battery, the power supply, the
+//! lid, the buttons and the temperature, and the events that say something
+//! changed.
+//!
+//! Everything is looked at now and then (`poll`), a slice at a time: a
+//! method that reads a slow controller, or sleeps, holds no one up.
+
+use core::fmt::Write;
+
+use super::aml::mem::Val;
+use super::aml::names::ROOT;
+use super::aml::{Host, Machine, Run};
+use super::ec::Ec;
+use super::Events;
+
+/// Steps of a method run in one `poll`.
+const SLICE: u32 = 2000;
+/// Looks at the events, ms apart; at the battery and the temperature, for
+/// machines that do not say when they change.
+const LOOK_MS: u64 = 200;
+const READ_MS: u64 = 15_000;
+/// Time the devices may take at boot in all, in units of 100 ns: 4 s.
+const BOOT_TIME: u64 = 40_000_000;
+/// The same event again and again, with no pause: it is broken.
+const STORM: u32 = 50;
+
+pub const BATTERIES: usize = 3;
+const ZONES: usize = 6;
+
+/// The percent at which jinxed warns, and where a new warning is possible.
+const LOW: u8 = 10;
+const LOW_OVER: u8 = 15;
+
+/// Bits of `Devices::due`, one for each thing to read: the batteries'
+/// presence, what they are and how they are, the supply, the lid, the
+/// zones.
+const HERE: usize = 0;
+const INFO: usize = HERE + BATTERIES;
+const STATE: usize = INFO + BATTERIES;
+const SUPPLY: usize = STATE + BATTERIES;
+const LID: usize = SUPPLY + 1;
+const ZONE: usize = LID + 1;
+const READS: usize = ZONE + ZONES;
+const REGULAR: u32 = bits(STATE, BATTERIES) | 1 << SUPPLY | bits(ZONE, ZONES);
+
+const fn bits(from: usize, n: usize) -> u32 {
+    ((1 << n) - 1) << from
+}
+
+/// PM1 status and enable: the power button.
+const BUTTON: u32 = 1 << 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Text {
+    buf: [u8; 24],
+    len: u8,
+}
+
+impl Text {
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.buf[..self.len as usize]).unwrap_or("")
+    }
+}
+
+impl Write for Text {
+    /// What does not fit is left out, and what is not plain text.
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        for b in s.bytes().filter(|b| (0x20..0x7F).contains(b)) {
+            if let Some(to) = self.buf.get_mut(self.len as usize) {
+                *to = b;
+                self.len += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One battery, or all of them as one (`State::battery`). Amounts are in
+/// mWh, or mAh if `amps`; 0 is "not known".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Battery {
+    pub here: bool,
+    pub amps: bool,
+    pub design: u32,
+    pub full: u32,
+    pub left: u32,
+    /// What it gives or takes now, in mW or mA.
+    pub rate: u32,
+    pub mv: u32,
+    pub cycles: u32,
+    pub charging: bool,
+    pub discharging: bool,
+    pub model: Text,
+}
+
+impl Battery {
+    /// `None` when the machine does not say enough.
+    pub fn percent(&self) -> Option<u8> {
+        let full = if self.full != 0 { self.full } else { self.design };
+        (self.here && full != 0 && self.left != UNKNOWN).then(|| (self.left as u64 * 100 / full as u64).min(100) as u8)
+    }
+
+    /// Minutes until it is empty, or full while it charges.
+    pub fn minutes(&self) -> Option<u32> {
+        let much = match (self.discharging, self.charging) {
+            (true, _) => self.left,
+            (_, true) => self.full.saturating_sub(self.left),
+            _ => return None,
+        };
+        let m = (much as u64 * 60).checked_div(self.rate as u64)?;
+        (self.left != UNKNOWN && m < 100 * 60).then_some(m as u32)
+    }
+}
+
+const UNKNOWN: u32 = u32::MAX;
+
+/// Everything jinxed shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct State {
+    pub batteries: [Battery; BATTERIES],
+    /// Is the machine on mains? `None`: it does not say.
+    pub mains: Option<bool>,
+    pub lid_open: Option<bool>,
+    /// The hottest zone, in tenths of a degree Celsius.
+    pub temperature: Option<i32>,
+}
+
+impl State {
+    /// All the batteries as one; `None` if there is none.
+    pub fn battery(&self) -> Option<Battery> {
+        // One that says enough, if there is one.
+        let here = || self.batteries.iter().enumerate().filter(|(_, b)| b.here);
+        let (first, mut sum) = here().find(|(_, b)| b.percent().is_some()).or(here().next()).map(|(i, b)| (i, *b))?;
+        for (_, b) in here().filter(|(i, b)| *i != first && b.amps == sum.amps && b.percent().is_some()) {
+            sum.design = sum.design.saturating_add(b.design);
+            sum.full = sum.full.saturating_add(b.full);
+            sum.left = sum.left.saturating_add(b.left).min(UNKNOWN - 1);
+            sum.rate = sum.rate.saturating_add(b.rate);
+            sum.charging |= b.charging;
+            sum.discharging |= b.discharging;
+        }
+        Some(sum)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    PowerButton,
+    Lid { open: bool },
+    /// The battery is nearly empty: its percent.
+    Low(u8),
+}
+
+/// The method being run, and what its value is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Job {
+    Idle,
+    /// Bit `n` of `due`.
+    Read(u8),
+    /// A general event, its number, and whether its status stays up until
+    /// what it is about was seen to.
+    Gpe(u8, bool),
+    /// The embedded controller's.
+    Query,
+}
+
+pub struct Devices<'a> {
+    pub machine: Machine<'a>,
+    events: Events,
+    /// The nodes (`ROOT`: none).
+    batteries: [u32; BATTERIES],
+    supply: u32,
+    lid: u32,
+    zones: [u32; ZONES],
+    heat: [Option<i32>; ZONES],
+    /// A button may be there twice (`PNP0C0C`).
+    buttons: [u32; 2],
+    controller: u32,
+    /// General events that have a method.
+    known: [u8; 32],
+    storm: u32,
+    job: Job,
+    /// When the method that sleeps goes on; when to look at the events, and
+    /// to read everything again.
+    wake: u64,
+    look: u64,
+    regular: u64,
+    due: u32,
+    /// An event was seen to: what is due comes before the next one, or a
+    /// controller that always has one more would keep it from being read.
+    turn: bool,
+    state: State,
+    pressed: bool,
+    lid_told: Option<bool>,
+    warned: bool,
+}
+
+impl<'a> Devices<'a> {
+    /// Around a machine whose tables are loaded.
+    pub fn new(machine: Machine<'a>, events: Events) -> Self {
+        Devices {
+            machine,
+            events,
+            batteries: [ROOT; BATTERIES],
+            supply: ROOT,
+            lid: ROOT,
+            zones: [ROOT; ZONES],
+            heat: [None; ZONES],
+            buttons: [ROOT; 2],
+            controller: ROOT,
+            known: [0; 32],
+            storm: 0,
+            job: Job::Idle,
+            wake: 0,
+            look: 0,
+            regular: 0,
+            turn: false,
+            due: bits(HERE, BATTERIES) | 1 << LID,
+            state: State::default(),
+            pressed: false,
+            lid_told: None,
+            warned: false,
+        }
+    }
+
+    pub fn state(&self) -> &State {
+        &self.state
+    }
+
+    /// Wakes the devices, as the specification asks: the root's `_INI`, the
+    /// regions' `_REG`, then every device there is, its `_INI` before those
+    /// under it. Finds the ones jinxed knows, and starts the events.
+    pub fn init(&mut self, h: &mut impl Host) {
+        let end = h.ticks() + BOOT_TIME;
+        let m = &mut self.machine;
+        if let Some(n) = self.events.ec {
+            m.ec = Some(Ec::new(n.0, n.1));
+        }
+        for at in [Some(ROOT), m.find("_SB")].into_iter().flatten() {
+            if let Some(ini) = m.child(at, b"_INI") {
+                let _ = m.call(ini, &[], h);
+            }
+        }
+        self.find_controller(end, h);
+        self.regions(end, h);
+        let mut into = true;
+        let mut at = ROOT;
+        while let Some(id) = self.machine.walk(at, into) {
+            at = id;
+            into = true;
+            match self.machine.node(id).val {
+                Val::Zone => put(&mut self.zones, id),
+                Val::Device if h.ticks() < end => {
+                    let there = self.machine.child_int(id, b"_STA", h).unwrap_or(0xF);
+                    if there & 1 != 0 && self.machine.find("_SB") != Some(id) {
+                        if let Some(ini) = self.machine.child(id, b"_INI") {
+                            let _ = self.machine.call(ini, &[], h);
+                        }
+                    }
+                    // What is not there may still work for those under it.
+                    into = there & 9 != 0;
+                    self.classify(id, into, h);
+                }
+                _ => {}
+            }
+        }
+        self.start_events(h);
+    }
+
+    /// Remembers a device jinxed knows. A battery may come later: it is known
+    /// even when it is not `there`.
+    fn classify(&mut self, id: u32, there: bool, h: &mut impl Host) {
+        if self.machine.is(id, &["PNP0C0A"], h) {
+            put(&mut self.batteries, id);
+        } else if there && self.machine.is(id, &["ACPI0003"], h) && self.supply == ROOT {
+            self.supply = id;
+        } else if there && self.machine.is(id, &["PNP0C0D"], h) && self.lid == ROOT {
+            self.lid = id;
+        } else if there && self.machine.is(id, &["PNP0C0C"], h) {
+            put(&mut self.buttons, id);
+        }
+    }
+
+    /// The embedded controller, and its ports if no table told them.
+    fn find_controller(&mut self, end: u64, h: &mut impl Host) {
+        let mut at = ROOT;
+        while let Some(id) = self.machine.walk(at, true) {
+            at = id;
+            if h.ticks() > end {
+                return;
+            }
+            if self.machine.node(id).val != Val::Device || !self.machine.is(id, &["PNP0C09"], h) || self.machine.child_int(id, b"_STA", h) == Some(0) {
+                continue;
+            }
+            self.controller = id;
+            if self.machine.ec.is_none() {
+                let ports = self.machine.child(id, b"_CRS").and_then(|n| self.machine.call(n, &[], h).ok()).map(|v| two_ports(self.machine.bytes(v)));
+                self.machine.ec = ports.flatten().map(|(data, command)| Ec::new(data, command));
+            }
+            return;
+        }
+    }
+
+    /// Tells every device with a region behind the PCI bus, the embedded
+    /// controller or the CMOS memory that jinxed reaches it.
+    fn regions(&mut self, end: u64, h: &mut impl Host) {
+        let mut at = ROOT;
+        while let Some(id) = self.machine.walk(at, true) {
+            at = id;
+            let Some(reg) = self.machine.child(id, b"_REG").filter(|_| h.ticks() < end) else { continue };
+            let mut seen = [false; 6];
+            seen[3] = id == self.controller;
+            let mut of = self.machine.node(id).child;
+            while of != u32::MAX {
+                if let Some(space) = self.machine.space(of) {
+                    if let Some(s) = seen.get_mut(space as usize) {
+                        *s = true;
+                    }
+                }
+                of = self.machine.node(of).next;
+            }
+            for space in [2, 3, 5] {
+                if seen[space as usize] && (space != 3 || self.machine.ec.is_some()) {
+                    let _ = self.machine.call(reg, &[space, 1], h);
+                }
+            }
+        }
+    }
+
+    /// Only the power button is asked for: jinxed looks at the others itself,
+    /// and none may start the machine again once it is off.
+    fn start_events(&mut self, h: &mut impl Host) {
+        let gpe = self.machine.find("_GPE").unwrap_or(ROOT);
+        for n in 0..256 {
+            if self.gpe_method(gpe, n as u8).is_some() {
+                self.known[n / 8] |= 1 << (n % 8);
+            }
+        }
+        self.quiet(h);
+        if self.events.button {
+            for b in self.events.pm1.into_iter().filter(|b| b.len >= 2) {
+                h.port(b.port + b.len, 2, Some(BUTTON));
+            }
+        }
+    }
+
+    /// No event is asked for, and none waits.
+    fn quiet(&mut self, h: &mut impl Host) {
+        for b in self.events.pm1.into_iter().filter(|b| b.len >= 2) {
+            h.port(b.port + b.len, 2, Some(0));
+            h.port(b.port, 2, Some(0xFFFF));
+        }
+        for b in self.events.gpe {
+            for i in 0..b.len {
+                h.port(b.port + b.len + i, 1, Some(0));
+                h.port(b.port + i, 1, Some(0xFF));
+            }
+        }
+    }
+
+    fn gpe_method(&self, gpe: u32, n: u8) -> Option<(u32, bool)> {
+        let hex = |d: u8| b"0123456789ABCDEF"[d as usize & 15];
+        [(b'L', true), (b'E', false)].into_iter().find_map(|(kind, level)| Some((self.machine.child(gpe, &[b'_', kind, hex(n >> 4), hex(n)])?, level)))
+    }
+
+    /// The registers of general event `n`: its status port, and its bit.
+    fn gpe_port(&self, n: u8) -> Option<(u16, u8)> {
+        let n = n as u16;
+        [(self.events.gpe[0], 0), (self.events.gpe[1], self.events.gpe1_base)].into_iter().find_map(|(b, base)| {
+            let at = n.checked_sub(base)?;
+            (at / 8 < b.len).then(|| (b.port + at / 8, 1 << (at % 8)))
+        })
+    }
+
+    fn clear_gpe(&self, n: u8, h: &mut impl Host) {
+        if let Some((port, bit)) = self.gpe_port(n) {
+            h.port(port, 1, Some(bit as u32));
+        }
+    }
+
+    /// A general event that has a method and waits.
+    fn waiting_gpe(&self, h: &mut impl Host) -> Option<u8> {
+        for i in (0..=255).step_by(8) {
+            let known = self.known[i / 8];
+            let Some((port, _)) = self.gpe_port(i as u8).filter(|_| known != 0) else { continue };
+            // All ones: there is nothing at that port.
+            let up = h.port(port, 1, None).filter(|&v| v != 0xFF).unwrap_or(0) as u8 & known;
+            if up != 0 {
+                return Some(i as u8 + up.trailing_zeros() as u8);
+            }
+        }
+        None
+    }
+
+    /// Goes on with what is being read, or looks for something to do. `now`
+    /// is in ms.
+    pub fn poll(&mut self, now: u64, h: &mut impl Host) -> Option<Event> {
+        if now >= self.look && self.events.button {
+            for b in self.events.pm1 {
+                if b.len >= 2 && h.port(b.port, 2, None).is_some_and(|v| v & BUTTON != 0 && v != 0xFFFF) {
+                    h.port(b.port, 2, Some(BUTTON));
+                    self.pressed = true;
+                }
+            }
+        }
+        if self.job == Job::Idle {
+            self.next_job(now, h);
+        } else if now >= self.wake {
+            match self.machine.run(SLICE, h) {
+                Run::More => {}
+                Run::Sleep(ms) => self.wake = now + ms as u64,
+                Run::Done(v) => self.done(v, h),
+                Run::Failed(_) => self.done(Val::None, h),
+            }
+            self.notes();
+        }
+        self.tell()
+    }
+
+    /// When `poll` has something to do again.
+    pub fn next(&self) -> u64 {
+        match self.job {
+            Job::Idle if self.due == 0 => self.look,
+            Job::Idle => 0,
+            _ => self.wake,
+        }
+    }
+
+    fn next_job(&mut self, now: u64, h: &mut impl Host) {
+        self.turn &= self.due != 0;
+        if now >= self.look && !self.turn {
+            self.look = now + LOOK_MS;
+            if self.controller != ROOT {
+                let query = self.machine.ec.as_mut().and_then(|ec| ec.event(h));
+                let hex = |d: u8| b"0123456789ABCDEF"[d as usize & 15];
+                if let Some(node) = query.and_then(|q| self.machine.child(self.controller, &[b'_', b'Q', hex(q >> 4), hex(q)])) {
+                    return self.start(Job::Query, node, now, h);
+                }
+            }
+            if let Some(n) = self.waiting_gpe(h) {
+                self.storm += 1;
+                let method = self.gpe_method(self.machine.find("_GPE").unwrap_or(ROOT), n);
+                match method.filter(|_| self.storm < STORM) {
+                    Some((node, level)) => {
+                        if !level {
+                            self.clear_gpe(n, h);
+                        }
+                        return self.start(Job::Gpe(n, level), node, now, h);
+                    }
+                    None => self.known[n as usize / 8] &= !(1 << (n % 8)),
+                }
+            }
+            self.storm = 0;
+        }
+        if now >= self.regular {
+            self.regular = now + READ_MS;
+            self.due |= REGULAR;
+        }
+        while self.due != 0 {
+            let bit = self.due.trailing_zeros() as usize;
+            self.due &= self.due - 1;
+            if let Some(node) = self.source(bit) {
+                return self.start(Job::Read(bit as u8), node, now, h);
+            }
+            self.took(bit, Val::None, h);
+        }
+    }
+
+    fn start(&mut self, job: Job, node: u32, now: u64, h: &mut impl Host) {
+        self.machine.start(node, &[], h);
+        (self.job, self.wake) = (job, now);
+        self.turn |= !matches!(job, Job::Read(_));
+    }
+
+    /// The name that answers what bit `bit` of `due` asks.
+    fn source(&self, bit: usize) -> Option<u32> {
+        let (at, names): (u32, &[&[u8; 4]]) = match bit {
+            LID => (self.lid, &[b"_LID"]),
+            SUPPLY => (self.supply, &[b"_PSR"]),
+            ZONE..READS => (self.zones[bit - ZONE], &[b"_TMP"]),
+            STATE..SUPPLY if self.state.batteries[bit - STATE].here => (self.batteries[bit - STATE], &[b"_BST"]),
+            INFO..STATE if self.state.batteries[bit - INFO].here => (self.batteries[bit - INFO], &[b"_BIX", b"_BIF"]),
+            HERE..INFO => (self.batteries[bit], &[b"_STA"]),
+            _ => (ROOT, &[]),
+        };
+        names.iter().find_map(|n| self.machine.child(at, n)).filter(|_| at != ROOT)
+    }
+
+    fn done(&mut self, v: Val, h: &mut impl Host) {
+        match core::mem::replace(&mut self.job, Job::Idle) {
+            Job::Read(bit) => self.took(bit as usize, v, h),
+            Job::Gpe(n, true) => self.clear_gpe(n, h),
+            _ => {}
+        }
+        // An event may be followed by others.
+        self.look = self.look.min(self.wake);
+    }
+
+    /// The answer to what bit `bit` of `due` asked (`None`: there is none).
+    fn took(&mut self, bit: usize, v: Val, h: &mut impl Host) {
+        let m = &mut self.machine;
+        match bit {
+            LID => self.state.lid_open = m.as_int(v, h).map(|v| v != 0),
+            SUPPLY => self.state.mains = m.as_int(v, h).map(|v| v & 1 != 0),
+            ZONE..READS => {
+                // Tenths of a kelvin; no machine is colder than ice or
+                // hotter than a flame.
+                let c = m.as_int(v, h).map(|v| v.min(1 << 20) as i32 - 2732);
+                self.heat[bit - ZONE] = c.filter(|c| (1..2000).contains(c));
+                self.state.temperature = self.heat.iter().flatten().max().copied();
+            }
+            STATE..SUPPLY => {
+                let b = &mut self.state.batteries[bit - STATE];
+                let mut n = [0; 4];
+                for (i, n) in n.iter_mut().enumerate() {
+                    *n = m.int_at(v, i, h).map_or(UNKNOWN, |v| v.min(UNKNOWN as u64) as u32);
+                }
+                let known = |v: u32| if v == UNKNOWN { 0 } else { v };
+                if n[0] != UNKNOWN {
+                    (b.discharging, b.charging) = (n[0] & 1 != 0, n[0] & 3 == 2);
+                }
+                // Some give what flows out as a number under zero, of 16
+                // bits or of 32.
+                b.rate = match known(n[1]) {
+                    r @ 0x8000_0000.. => r.wrapping_neg(),
+                    r @ 0x8000..=0xFFFF if b.amps => 0x1_0000 - r,
+                    r => r,
+                };
+                (b.left, b.mv) = (n[2], known(n[3]));
+                self.warn();
+            }
+            INFO..STATE => {
+                let i = bit - INFO;
+                // `_BIX` has its version first, and more in the middle.
+                let long = m.count(v) > 16;
+                let first = long as usize;
+                let mut at = |i: usize| m.int_at(v, i, h).filter(|&v| v < UNKNOWN as u64).unwrap_or(0) as u32;
+                let (amps, design, full, cycles) = (at(first) == 1, at(first + 1), at(first + 2), if long { at(8) } else { 0 });
+                let mut model = Text::default();
+                let _ = model.write_str(m.text_at(v, if long { 16 } else { 9 }, h));
+                let b = &mut self.state.batteries[i];
+                *b = Battery { amps, design, full, cycles, model, ..*b };
+                self.due |= 1 << (STATE + i);
+            }
+            _ => {
+                // With no `_STA`, it is always there.
+                let node = self.batteries[bit];
+                let other = if node != ROOT && m.child(node, b"_STA").is_none() { 0x10 } else { 0 };
+                let there = m.as_int(v, h).unwrap_or(other) & 0x10 != 0;
+                let b = &mut self.state.batteries[bit];
+                if there != b.here {
+                    *b = Battery { here: there, left: UNKNOWN, ..Battery::default() };
+                }
+                if there {
+                    self.due |= 1 << (INFO + bit);
+                }
+            }
+        }
+    }
+
+    /// What the machine said while a method ran.
+    fn notes(&mut self) {
+        while let Some((node, value)) = self.machine.note() {
+            if value == 0x80 && self.buttons.contains(&node) {
+                self.pressed = true;
+            } else if node == self.lid {
+                self.due |= 1 << LID;
+            } else if node == self.supply {
+                self.due |= REGULAR;
+            } else if let Some(i) = self.batteries.iter().position(|&b| b == node) {
+                self.due |= if value == 0x80 { 1 << (STATE + i) | 1 << SUPPLY } else { 1 << (HERE + i) };
+            } else if let Some(i) = self.zones.iter().position(|&z| z == node) {
+                self.due |= 1 << (ZONE + i);
+            }
+        }
+    }
+
+    fn warn(&mut self) {
+        let Some((b, percent)) = self.state.battery().and_then(|b| Some((b, b.percent()?))) else { return };
+        if !b.discharging || percent > LOW_OVER {
+            self.warned = false;
+        }
+    }
+
+    /// The next thing to tell, once.
+    fn tell(&mut self) -> Option<Event> {
+        if core::mem::take(&mut self.pressed) {
+            return Some(Event::PowerButton);
+        }
+        // How it is at first is no event, unless something waits for it.
+        let lid = self.state.lid_open;
+        if lid != self.lid_told {
+            let known = self.lid_told.is_some();
+            self.lid_told = lid;
+            if let (true, Some(open)) = (known, lid) {
+                return Some(Event::Lid { open });
+            }
+        }
+        // Every battery was read before the sum is worth something.
+        if self.due & (bits(STATE, BATTERIES) | bits(INFO, BATTERIES)) != 0 || self.job != Job::Idle {
+            return None;
+        }
+        let b = self.state.battery()?;
+        let percent = b.percent().filter(|&p| p <= LOW && b.discharging && !self.warned)?;
+        self.warned = true;
+        Some(Event::Low(percent))
+    }
+
+    /// Before the machine is turned off: its methods for that, all events
+    /// off. The sleep types `\_S5_` gives, if it is good.
+    pub fn prepare_off(&mut self, h: &mut impl Host) -> Option<(u8, u8)> {
+        let v = self.machine.call(self.machine.find("_S5_")?, &[], h).ok()?;
+        let a = self.machine.int_at(v, 0, h)?;
+        let b = self.machine.int_at(v, 1, h).unwrap_or(a);
+        for name in ["_TTS", "_PTS"] {
+            if let Some(node) = self.machine.find(name) {
+                let _ = self.machine.call(node, &[5], h);
+            }
+        }
+        self.job = Job::Idle;
+        self.quiet(h);
+        Some((a as u8 & 7, b as u8 & 7))
+    }
+}
+
+/// Puts `id` in the first free place, if there is one.
+fn put(list: &mut [u32], id: u32) {
+    if let Some(p) = list.iter_mut().find(|p| **p == ROOT) {
+        *p = id;
+    }
+}
+
+/// The first two I/O ports of a resource template.
+fn two_ports(t: &[u8]) -> Option<(u16, u16)> {
+    let mut ports = [0; 2];
+    let (mut n, mut at) = (0, 0);
+    while let Some(&tag) = t.get(at).filter(|_| n < 2) {
+        // Long ones have their length after the tag, short ones in it.
+        let (head, len) = if tag & 0x80 != 0 { (3, super::bytes::<3>(t, at)) } else { (1, [0, tag & 7, 0]) };
+        let word = |i: usize| u16::from_le_bytes(super::bytes(t, at + i));
+        match tag >> 3 {
+            8 => (ports[n], n) = (word(2), n + 1),
+            9 => (ports[n], n) = (word(1), n + 1),
+            15 => break,
+            _ => {}
+        }
+        at += head + u16::from_le_bytes([len[1], len[2]]) as usize;
+    }
+    (n == 2).then_some((ports[0], ports[1]))
+}
+
+#[cfg(test)]
+mod tests;

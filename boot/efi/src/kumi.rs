@@ -1,18 +1,18 @@
-//! kumi, the boot menu of jiro-boot (docs/mockups/kumi.html): the entries,
-//! the countdown, the keys, the optional \JIRO\KUMI.TXT, where things go on
+//! kumi, the boot menu of arcane-boot (docs/mockups/kumi.html): the entries,
+//! the countdown, the keys, the optional \ARCANE\KUMI.TXT, where things go on
 //! a screen of any size, and the drawing itself, on the framebuffer.
 
-/// The kumi block kiro reads at boot info + `OFFSET`: `MAGIC`, then the
-/// start option (kiro/src/bootinfo.rs).
+/// The kumi block jinxed reads at boot info + `OFFSET`: `MAGIC`, then the
+/// start option (jinxed/src/bootinfo.rs).
 pub const OFFSET: u64 = 0x840;
 pub const MAGIC: u32 = 0x494D_554B; // "KUMI"
 
-/// The menu's file, next to KIRO.BIN; it may be missing.
-pub const CONFIG_PATH: &str = "\\JIRO\\KUMI.TXT";
+/// The menu's file, next to JINXED.BIN; it may be missing.
+pub const CONFIG_PATH: &str = "\\ARCANE\\KUMI.TXT";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    Jiro,
+    Arcane,
     Text,
     Safe,
     Check,
@@ -24,9 +24,9 @@ pub enum Entry {
 impl Entry {
     pub fn label(self) -> &'static str {
         match self {
-            Entry::Jiro => "jiro",
-            Entry::Text => "jiro (text mode)",
-            Entry::Safe => "jiro (safe mode)",
+            Entry::Arcane => "arcane",
+            Entry::Text => "arcane (text mode)",
+            Entry::Safe => "arcane (safe mode)",
             Entry::Check => "check the disk",
             Entry::Firmware => "UEFI firmware settings",
             Entry::Reboot => "reboot",
@@ -34,10 +34,10 @@ impl Entry {
         }
     }
 
-    /// kiro's start option, for the entries that start kiro.
+    /// jinxed's start option, for the entries that start jinxed.
     pub fn option(self) -> Option<u32> {
         match self {
-            Entry::Jiro => Some(0),
+            Entry::Arcane => Some(0),
             Entry::Text => Some(1),
             Entry::Safe => Some(2),
             Entry::Check => Some(3),
@@ -56,9 +56,9 @@ pub struct Config {
 }
 
 impl Config {
-    pub const DEFAULT: Config = Config { default: Entry::Jiro, wait: 5 };
+    pub const DEFAULT: Config = Config { default: Entry::Arcane, wait: 5 };
 
-    /// Lines `default jiro|text|safe|check` and `wait 0..60`; blank lines,
+    /// Lines `default arcane|text|safe|check` and `wait 0..60`; blank lines,
     /// `#` notes and anything else are skipped.
     pub fn parse(text: &[u8]) -> Config {
         let mut c = Config::DEFAULT;
@@ -68,7 +68,7 @@ impl Config {
             match key {
                 "default" => {
                     c.default = match value {
-                        "jiro" => Entry::Jiro,
+                        "arcane" => Entry::Arcane,
                         "text" => Entry::Text,
                         "safe" => Entry::Safe,
                         "check" => Entry::Check,
@@ -109,9 +109,9 @@ pub struct Menu {
 impl Menu {
     /// "UEFI firmware settings" only if the firmware can start them.
     pub fn new(firmware: bool, c: &Config) -> Menu {
-        let mut entries = [Entry::Jiro; MAX_ENTRIES];
+        let mut entries = [Entry::Arcane; MAX_ENTRIES];
         let mut n = 0;
-        for e in [Entry::Jiro, Entry::Text, Entry::Safe, Entry::Check, Entry::Firmware, Entry::Reboot, Entry::PowerOff] {
+        for e in [Entry::Arcane, Entry::Text, Entry::Safe, Entry::Check, Entry::Firmware, Entry::Reboot, Entry::PowerOff] {
             if e != Entry::Firmware || firmware {
                 entries[n] = e;
                 n += 1;
@@ -149,7 +149,7 @@ impl Menu {
         None
     }
 
-    /// "jiro boots in 5 s", or "countdown stopped".
+    /// "arcane boots in 5 s", or "countdown stopped".
     pub fn countdown<'a>(&self, buf: &'a mut [u8; 64]) -> &'a str {
         let Some(left) = self.left else { return "countdown stopped" };
         let mut n = 0;
@@ -171,17 +171,17 @@ impl Menu {
 
 // ---- where things go ----
 
-/// The font's cells (kiro/assets/font.a8).
+/// The font's cells (jinxed/assets/font.a8).
 pub const CELL_W: i32 = 8;
 pub const CELL_H: i32 = 16;
-/// The picture: the jiro logo in cables, PIC_W x PIC_H, drawn `scale`
+/// The picture: the arcane logo in cables, PIC_W x PIC_H, drawn `scale`
 /// times as large, with its row PIC_MID (the logo's middle) at the
 /// screen's. At least PIC_ROWS rows show: the whole logo.
 pub const PIC_W: i32 = 420;
 pub const PIC_H: i32 = 900;
 const PIC_MID: i32 = 470;
 const PIC_ROWS: i32 = 400;
-/// The longest line at the left: "jiro (text mode) boots in 5 s" and room.
+/// The longest line at the left: "arcane (text mode) boots in 5 s" and room.
 const MENU_CHARS: i32 = 30;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,7 +242,7 @@ const SIG_WHITE: u32 = 0xfbfbf6;
 const SIG_BLUE: u32 = 0x1f2c8f;
 const SIG_RED: u32 = 0xa4161a;
 
-static FONT: &[u8] = include_bytes!("../../../kiro/assets/font.a8");
+static FONT: &[u8] = include_bytes!("../../../jinxed/assets/font.a8");
 static PICTURE: &[u8] = include_bytes!("../assets/kumi-picture.bin");
 static SIG: &[u8] = include_bytes!("../assets/kumi-sig.bin");
 
@@ -360,7 +360,7 @@ pub fn draw(s: &mut Screen, m: &Menu, l: &Layout) {
         s.picture(p);
     }
     let x = s.text(l.x, l.y, l.k, "kumi", INK, PAPER);
-    s.text(x, l.y, l.k, " · jiro-boot 0.1", DIM, PAPER);
+    s.text(x, l.y, l.k, " · arcane-boot 0.1", DIM, PAPER);
     draw_list(s, m, l);
     draw_status(s, l, m.countdown(&mut [0; 64]));
     s.signature(l.sig.0, l.sig.1, l.k);

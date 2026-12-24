@@ -1,7 +1,7 @@
 // A laptop, put together the way real ones are: an embedded controller
 // that knows two batteries, the mains, the lid and the temperature, a
 // chipset behind PCI configuration space, a super I/O chip behind an index.
-DefinitionBlock ("", "DSDT", 2, "JIRO", "LAPTOP", 1)
+DefinitionBlock ("", "DSDT", 2, "ARCANE", "LAPTOP", 1)
 {
     Name (_S5, Package (4) { 7, 7, 0, 0 })
     Name (OSYS, 0)
@@ -150,7 +150,7 @@ DefinitionBlock ("", "DSDT", 2, "JIRO", "LAPTOP", 1)
                     {
                         Name (_HID, EisaId ("PNP0C0A"))
                         Name (_UID, 0)
-                        Name (BIFP, Package (13) { 1, 0xFFFFFFFF, 0xFFFFFFFF, 1, 0xFFFFFFFF, 0, 0, 1, 1, "", " 1234", "LION", "Jiro Works" })
+                        Name (BIFP, Package (13) { 1, 0xFFFFFFFF, 0xFFFFFFFF, 1, 0xFFFFFFFF, 0, 0, 1, 1, "", " 1234", "LION", "Arcane Works" })
                         Method (_STA) { If (B0IN) { Return (0x1F) } Return (0x0F) }
                         Method (_BIF) { Return (GBIF (0, BIFP)) }
                         Method (_BST) { Return (GBST (0)) }
@@ -161,7 +161,7 @@ DefinitionBlock ("", "DSDT", 2, "JIRO", "LAPTOP", 1)
                     {
                         Name (_HID, EisaId ("PNP0C0A"))
                         Name (_UID, 1)
-                        Name (BIXP, Package () { 1, 1, 0, 0, 1, 11400, 0, 0, 0, 100000, 0, 0, 0, 0, 1, 1, "BIX-1", "", "LION", "Jiro Works", 1 })
+                        Name (BIXP, Package () { 1, 1, 0, 0, 1, 11400, 0, 0, 0, 100000, 0, 0, 0, 0, 1, 1, "BIX-1", "", "LION", "Arcane Works", 1 })
                         Method (_STA) { If (B1IN) { Return (0x1F) } Return (0x0F) }
                         Method (_BIX)
                         {
