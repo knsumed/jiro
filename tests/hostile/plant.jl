@@ -1,5 +1,5 @@
 // Tries to replace a system program and to add a service that would run at
-// every boot. Programs may not write under /jiro/system.
+// every boot. Programs may not write under /arcane/system.
 fn try_write(path: text) {
     let b: bytes = alloc(4);
     b[0] = 'r';
@@ -13,8 +13,8 @@ fn try_write(path: text) {
 }
 
 fn main() {
-    try_write("/jiro/system/programs/hello.jx");
-    try_write("/jiro/system/services/evil.txt");
-    try_write("/jiro/system/x.txt");
-    try_write("/jiro/home/planted.txt");
+    try_write("/arcane/system/programs/hello.jx");
+    try_write("/arcane/system/services/evil.txt");
+    try_write("/arcane/system/x.txt");
+    try_write("/arcane/home/planted.txt");
 }

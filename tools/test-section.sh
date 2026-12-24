@@ -43,7 +43,7 @@ out += ['[ "$ok" = 1 ]']
 print("\n".join(out))
 PY
 while :; do
-  for n in "" 2 3 4; do exec 9>"/tmp/jiro-qemu$n.lock"; flock -n 9 && break 2; done
+  for n in "" 2 3 4; do exec 9>"/tmp/arcane-qemu$n.lock"; flock -n 9 && break 2; done
   sleep 2
 done
 exec bash build/tb-section.sh

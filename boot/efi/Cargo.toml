@@ -1,15 +1,15 @@
 [package]
-name = "jiro-boot-efi"
+name = "arcane-boot-efi"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "jiro-boot for UEFI: loads kiro and the jfs image, then starts kiro"
+description = "arcane-boot for UEFI: loads jinxed and the jfs image, then starts jinxed"
 
 [lib]
 path = "src/lib.rs"
 
 [[bin]]
-name = "jiro-boot-efi"
+name = "arcane-boot-efi"
 path = "src/main.rs"
 test = false
 

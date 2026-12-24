@@ -1,6 +1,6 @@
 use super::*;
 
-/// kiro's heap, in a host buffer: chunks one after another, each after an
+/// jinxed's heap, in a host buffer: chunks one after another, each after an
 /// 8-byte length word, up to `limit` bytes.
 struct Fake {
     mem: Vec<u64>,
@@ -80,7 +80,7 @@ fn freed_memory_is_used_again() {
         assert!(!p.is_null());
         unsafe { h.dealloc(p, layout(1 << 20)) };
     }
-    assert!(h.stats().from_kiro <= 3 << 20, "{:?}", h.stats());
+    assert!(h.stats().from_jinxed <= 3 << 20, "{:?}", h.stats());
     // Small blocks too.
     for _ in 0..10_000 {
         let ps: Vec<_> = (0..64).map(|i| unsafe { h.alloc(layout(16 + i * 30)) }).collect();
@@ -88,21 +88,21 @@ fn freed_memory_is_used_again() {
             unsafe { h.dealloc(p, layout(16 + i * 30)) };
         }
     }
-    assert!(h.stats().from_kiro <= 3 << 20);
+    assert!(h.stats().from_jinxed <= 3 << 20);
 }
 
 #[test]
 fn freed_neighbours_merge() {
     let mut h = heap(4 << 20);
     let ps: Vec<_> = (0..8).map(|_| unsafe { h.alloc(layout(300_000)) }).collect();
-    let taken = h.stats().from_kiro;
+    let taken = h.stats().from_jinxed;
     // Free them in an odd order; then one block of all of it fits.
     for i in [1, 3, 0, 2, 7, 5, 6, 4] {
         unsafe { h.dealloc(ps[i], layout(300_000)) };
     }
     let p = unsafe { h.alloc(layout(2_300_000)) };
     assert!(!p.is_null());
-    assert_eq!(h.stats().from_kiro, taken, "no new memory");
+    assert_eq!(h.stats().from_jinxed, taken, "no new memory");
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn chunks_that_follow_each_other_join() {
     unsafe { h.dealloc(c, layout(1_900_000)) };
     let d = unsafe { h.alloc(layout(2_000_000)) };
     assert!(!d.is_null());
-    assert!(h.stats().from_kiro <= 3 << 20, "{:?}", h.stats());
+    assert!(h.stats().from_jinxed <= 3 << 20, "{:?}", h.stats());
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_growing_vec_grows_in_place() {
         n *= 2;
     }
     assert_eq!(p, first, "never moved");
-    assert!(h.stats().from_kiro <= 10 << 20, "{:?}", h.stats());
+    assert!(h.stats().from_jinxed <= 10 << 20, "{:?}", h.stats());
     // Shrinking keeps it, and frees the rest.
     let q = unsafe { h.realloc(p, layout(n), 3000) };
     assert_eq!(q, p);

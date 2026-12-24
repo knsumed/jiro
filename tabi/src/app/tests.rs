@@ -86,7 +86,7 @@ fn starts_on_the_start_page_with_no_network() {
     let mut h = Fake::default();
     b.open(&mut h, "about:start", true);
     let d = b.doc().unwrap();
-    assert!(texts(d).contains("the jiro web browser"));
+    assert!(texts(d).contains("the arcane web browser"));
     assert!(d.page.anchor("logo").is_some());
     assert!(h.asked.is_empty());
     let mut px = vec![0u32; 1000 * 700];
@@ -184,7 +184,7 @@ fn the_shield_turns_the_blocker_off_for_a_site() {
     b.click(&mut h, r.x + sw.x + sw.w - 5, r.y + sw.y + 5);
     assert!(texts(b.doc().unwrap()).contains("BUY NOW"));
     assert_eq!(b.allowed, ["s.test"]);
-    assert_eq!(h.files.get("/jiro/home/.tabi/allowed.txt").unwrap(), b"s.test\n");
+    assert_eq!(h.files.get("/arcane/home/.tabi/allowed.txt").unwrap(), b"s.test\n");
 }
 
 #[test]
@@ -262,7 +262,7 @@ fn searches_go_to_duckduckgo_or_to_your_files() {
     h.page("https://html.duckduckgo.com/html/", "<title>DuckDuckGo</title>");
     b.go(&mut h, "virtio net driver");
     assert_eq!(h.asked.last().unwrap(), "https://html.duckduckgo.com/html/?q=virtio+net+driver");
-    h.files.insert("/jiro/home/notes.txt".into(), b"read the virtio chapter first\nthen the queue".to_vec());
+    h.files.insert("/arcane/home/notes.txt".into(), b"read the virtio chapter first\nthen the queue".to_vec());
     b.ddg = false;
     b.go(&mut h, "virtio queue");
     let t = texts(b.doc().unwrap());
@@ -277,23 +277,23 @@ fn files_that_are_not_pages_go_to_downloads() {
     let mut h = Fake::default();
     h.reply("https://d.test/a%20b.zip", "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: 3\r\n\r\nPK!");
     b.go(&mut h, "https://d.test/a%20b.zip");
-    assert_eq!(h.files.get("/jiro/home/downloads/a_b.zip").unwrap(), b"PK!");
+    assert_eq!(h.files.get("/arcane/home/downloads/a_b.zip").unwrap(), b"PK!");
     b.go(&mut h, "https://d.test/a%20b.zip");
-    assert_eq!(h.files.get("/jiro/home/downloads/a_b-1.zip").unwrap(), b"PK!");
+    assert_eq!(h.files.get("/arcane/home/downloads/a_b-1.zip").unwrap(), b"PK!");
     assert!(texts(b.doc().unwrap()).contains("downloaded"));
 }
 
 #[test]
-fn web_pages_cannot_open_jiro_files() {
+fn web_pages_cannot_open_arcane_files() {
     let mut b = browser();
     let mut h = Fake::default();
-    h.files.insert("/jiro/home/notes.txt".into(), b"secret".to_vec());
-    h.page("https://evil.test/", "<a href=\"file:///jiro/home/notes.txt\">x</a>");
+    h.files.insert("/arcane/home/notes.txt".into(), b"secret".to_vec());
+    h.page("https://evil.test/", "<a href=\"file:///arcane/home/notes.txt\">x</a>");
     b.go(&mut h, "evil.test");
-    b.follow(&mut h, "file:///jiro/home/notes.txt");
+    b.follow(&mut h, "file:///arcane/home/notes.txt");
     assert!(b.doc().unwrap().url.as_ref().is_some_and(|u| u.host == "evil.test"));
-    // but the user can type a jiro path
-    b.go(&mut h, "/jiro/home/notes.txt");
+    // but the user can type an arcane path
+    b.go(&mut h, "/arcane/home/notes.txt");
     assert!(texts(b.doc().unwrap()).contains("secret"));
 }
 
@@ -367,7 +367,7 @@ fn tracking_parameters_are_never_sent() {
     assert_eq!(b.doc().unwrap().title, "A");
 }
 
-/// tabi has a 1 MiB stack on jiro: the deepest page (html::MAX_DEPTH)
+/// tabi has a 1 MiB stack on arcane: the deepest page (html::MAX_DEPTH)
 /// must load and draw in half of that.
 #[test]
 fn the_deepest_page_fits_the_stack() {
@@ -397,9 +397,9 @@ fn the_address_row_shows_the_real_site() {
     // A look-alike of DuckDuckGo gets its own host, and never its title.
     let u = Url::parse("https://myduckduckgo.com/?q=x").unwrap();
     assert_eq!(web_address(&u, "https://myduckduckgo.com/?q=x"), ("myduckduckgo.com".into(), "https://myduckduckgo.com/?q=x".into()));
-    let u = Url::parse("https://html.duckduckgo.com/html/?q=jiro+os%21").unwrap();
+    let u = Url::parse("https://html.duckduckgo.com/html/?q=arcane+os%21").unwrap();
     assert_eq!(web_address(&u, "x").0, "DuckDuckGo");
-    assert_eq!(web_address(&u, "x").1, "jiro os!");
+    assert_eq!(web_address(&u, "x").1, "arcane os!");
     // A long host keeps its end.
     let host = "www.paypal.com.account-verification-0123456789-0123456789-0123456789.evil.example";
     let shown = fit_left(host, 200);
@@ -411,12 +411,12 @@ fn the_address_row_shows_the_real_site() {
 fn web_pages_cannot_reach_files_or_about_pages() {
     let mut b = browser();
     let mut h = Fake::default();
-    h.files.insert("/jiro/home/.tabi/recent.txt".into(), b"https://bank.test/ secret".to_vec());
-    h.files.insert("/jiro/home/notes.txt".into(), b"password 1234".to_vec());
+    h.files.insert("/arcane/home/.tabi/recent.txt".into(), b"https://bank.test/ secret".to_vec());
+    h.files.insert("/arcane/home/notes.txt".into(), b"password 1234".to_vec());
     h.page(
         "https://evil.test/",
-        "<title>evil</title><form action=\"file:///jiro/home/.tabi/recent.txt\"><button id=a>go</button></form>\
-         <form><button formaction=\"about:search?engine=jiro&q=password\" id=b>go</button></form>\
+        "<title>evil</title><form action=\"file:///arcane/home/.tabi/recent.txt\"><button id=a>go</button></form>\
+         <form><button formaction=\"about:search?engine=arcane&q=password\" id=b>go</button></form>\
          <form method=post action=\"about:tabi\"><button id=c>go</button></form>",
     );
     b.go(&mut h, "evil.test");
@@ -425,7 +425,7 @@ fn web_pages_cannot_reach_files_or_about_pages() {
         b.submit(&mut h, n, Some(n));
         assert_eq!(b.doc().unwrap().title, "evil", "a form left the web");
     }
-    for href in ["about:search?engine=jiro&q=password", "ABOUT:tabi", "file:///jiro/home/notes.txt", "/jiro/home/notes.txt"] {
+    for href in ["about:search?engine=arcane&q=password", "ABOUT:tabi", "file:///arcane/home/notes.txt", "/arcane/home/notes.txt"] {
         b.follow(&mut h, href);
         let d = b.doc().unwrap();
         assert!(d.address.starts_with("https://") && !texts(d).contains("1234"), "{href} opened {}", d.address);
@@ -438,8 +438,8 @@ fn web_pages_cannot_reach_files_or_about_pages() {
 fn a_refused_redirect_keeps_the_address_that_sent_it() {
     let mut b = browser();
     let mut h = Fake::default();
-    h.reply("https://r.test/x", "HTTP/1.1 302 Found\r\nLocation: file:///jiro/home/notes.txt\r\nContent-Length: 0\r\n\r\n");
-    h.files.insert("/jiro/home/notes.txt".into(), b"password 1234".to_vec());
+    h.reply("https://r.test/x", "HTTP/1.1 302 Found\r\nLocation: file:///arcane/home/notes.txt\r\nContent-Length: 0\r\n\r\n");
+    h.files.insert("/arcane/home/notes.txt".into(), b"password 1234".to_vec());
     b.go(&mut h, "https://r.test/x");
     assert_eq!(b.tab().history.last().unwrap(), "https://r.test/x");
     b.reload(&mut h);
@@ -471,10 +471,10 @@ fn long_titles_are_cut_and_recent_stays_small() {
     h.page("https://t.test/", &format!("<title>{title}\u{7}</title>"));
     b.go(&mut h, "t.test");
     assert_eq!(b.doc().unwrap().title.chars().count(), crate::dom::MAX_TITLE);
-    let saved = h.files.get("/jiro/home/.tabi/recent.txt").unwrap().len();
+    let saved = h.files.get("/arcane/home/.tabi/recent.txt").unwrap().len();
     assert!(saved < 1000, "recent.txt is {saved} bytes");
     // A huge recent.txt (from an older tabi, or written by hand) is cut.
-    h.files.insert("/jiro/home/.tabi/recent.txt".into(), format!("https://a.test/ {}\n", "y".repeat(5 << 20)).into_bytes());
+    h.files.insert("/arcane/home/.tabi/recent.txt".into(), format!("https://a.test/ {}\n", "y".repeat(5 << 20)).into_bytes());
     let mut b = browser();
     b.load_state(&mut h);
     assert!(b.recent.iter().all(|(t, _)| t.chars().count() <= crate::dom::MAX_TITLE));
@@ -486,11 +486,11 @@ fn downloads_never_overwrite_and_pages_stay_text() {
     let mut h = Fake::default();
     h.reply("https://d.test/page.html", "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\n\r\nabc");
     b.go(&mut h, "https://d.test/page.html");
-    assert!(h.files.contains_key("/jiro/home/downloads/page.html.txt"), "{:?}", h.files.keys());
+    assert!(h.files.contains_key("/arcane/home/downloads/page.html.txt"), "{:?}", h.files.keys());
     h.reply("https://d.test/a.bin", "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 3\r\n\r\nnew");
-    h.files.insert("/jiro/home/downloads/a.bin".into(), b"old".to_vec());
+    h.files.insert("/arcane/home/downloads/a.bin".into(), b"old".to_vec());
     for k in 1..100 {
-        h.files.insert(format!("/jiro/home/downloads/a-{k}.bin"), b"old".to_vec());
+        h.files.insert(format!("/arcane/home/downloads/a-{k}.bin"), b"old".to_vec());
     }
     b.go(&mut h, "https://d.test/a.bin");
     assert!(h.files.iter().filter(|(p, _)| p.contains("/downloads/a")).all(|(_, d)| d == b"old"));
@@ -532,7 +532,7 @@ fn the_menu_shows_the_downloads() {
         assert!(texts(b.doc().unwrap()).contains("more/c.txt"), "back to the folder");
     }
     // A folder that is not there is still an error.
-    b.go(&mut h, "/jiro/home/nothing");
+    b.go(&mut h, "/arcane/home/nothing");
     assert!(texts(b.doc().unwrap()).contains("no such file"));
 }
 

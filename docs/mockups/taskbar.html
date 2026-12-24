@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>jiro 0.1 — taskbar mockup</title>
+<title>arcane 0.1 — taskbar mockup</title>
 <style>
 :root{--accent:#e8331c}
 body{margin:0;background:#0a0a0a}
@@ -22,14 +22,14 @@ button{cursor:pointer}
 .tb.bottom{left:0;right:0;bottom:0;height:36px;border-top-width:1px}
 .tb.top{left:0;right:0;top:0;height:36px;border-bottom-width:1px}
 .tb.left{left:0;top:0;bottom:0;width:36px;border-right-width:1px;flex-direction:column}
-/* jiro menu button: 88 wide with the label, 44 without */
+/* arcane menu button: 88 wide with the label, 44 without */
 .jb{position:relative;flex:none;box-sizing:border-box;padding:0 0 0 10px;border:0;border-right:1px solid #8a8a8a;background:transparent;display:flex;align-items:center;gap:8px;color:#ffffff}
 .jb span{font-size:13px}
 .jb.nolabel{padding:0;justify-content:center}
 .jb.open{background:#1e1e1e}
 .jb .jl{position:absolute;left:0;right:0;top:-1px;height:2px;background:var(--accent)}
 .left .jb{height:40px;padding:0;justify-content:center;border-right:0;border-bottom:1px solid #8a8a8a}
-/* pinned launchers, icon only: 36 x 35, 2 apart, 6 from the jiro button */
+/* pinned launchers, icon only: 36 x 35, 2 apart, 6 from the arcane button */
 .lg{display:flex;gap:2px;padding:0 6px}
 .lg.mid{position:absolute;left:50%;top:0;bottom:0;transform:translateX(-50%)}
 .left .lg{flex-direction:column;padding:6px 0}
@@ -113,7 +113,7 @@ button{cursor:pointer}
 @keyframes blink{50%{opacity:0}}
 .cur{animation:blink 1s steps(1) infinite}
 
-/* jiro menu (as desktop.html) */
+/* arcane menu (as desktop.html) */
 .jm{position:absolute;z-index:6;left:0;bottom:35px;width:400px;border:1px solid #8a8a8a;border-left:0;background:#0d0d0d;box-shadow:6px -6px 0 rgba(0,0,0,0.5)}
 .it{width:100%;height:32px;border:0;padding:0 16px;display:flex;align-items:center;gap:12px;background:transparent;color:#e6e6e6;text-align:left}
 .it .a{width:80px}
@@ -191,7 +191,7 @@ var APP = {
   settings: '<path d="M3 6h8M15 6h2M3 14h2M9 14h8"/><rect x="11" y="4" width="4" height="4"/><rect x="5" y="12" width="4" height="4"/>',
   app: '<rect x="2" y="3.5" width="16" height="13"/><path d="M2 7.5h16"/>'
 };
-var DESC = {files: 'browse /jiro', jyu: 'jsh sessions', paint: 'draw', edit: 'text editor', browser: 'web', settings: 'system settings'};
+var DESC = {files: 'browse /arcane', jyu: 'jsh sessions', paint: 'draw', edit: 'text editor', browser: 'web', settings: 'system settings'};
 var MENU_APPS = ['files', 'jyu', 'paint', 'edit', 'browser', 'settings'];
 var PINNED = ['jyu', 'files', 'paint', 'edit', 'browser', 'settings'];
 function app(n, size, sw){
@@ -244,7 +244,7 @@ function wall(verBottom){
   '<g fill="#262626" stroke="#7a7a7a" stroke-width="1"><rect x="1255" y="214" width="9" height="700"></rect><rect x="1188" y="258" width="144" height="7"></rect><rect x="1202" y="292" width="116" height="6"></rect><rect x="1192" y="250" width="5" height="9"></rect><rect x="1324" y="250" width="5" height="9"></rect><rect x="1206" y="285" width="5" height="8"></rect><rect x="1310" y="285" width="5" height="8"></rect></g>' +
   '<path d="M1230 265 L1259 300 M1290 265 L1260 300" stroke="#7a7a7a" stroke-width="1.2" fill="none"></path></svg>' +
   logo(300, 'position: absolute; left: 600px; top: 500px; opacity: 0.06') +
-  '<div class="ver dm" style="bottom: ' + verBottom + 'px">&gt;jiro 0.1<br>&gt;kiro</div>';
+  '<div class="ver dm" style="bottom: ' + verBottom + 'px">&gt;arcane 0.1<br>&gt;jinxed</div>';
 }
 function overlays(){
   var id = 'grain' + (++N);
@@ -259,8 +259,8 @@ function taskbar(o){
   var v = o.pos === 'left' || o.pos === 'right';
   var lab = o.label && !v;
   var h = '<nav aria-label="Taskbar" class="tb ' + o.pos + (o.edit ? ' edit' : '') + '">';
-  h += '<button type="button" aria-label="jiro menu" class="jb' + (lab ? '' : ' nolabel') + (o.open ? ' open' : ' ln') + '"' + (v ? '' : ' style="width: ' + (lab ? 88 : 44) + 'px"') + '>' +
-    (o.open ? '<span aria-hidden="true" class="jl"></span>' : '') + logo(24) + (lab ? '<span>jiro</span>' : '') + '</button>';
+  h += '<button type="button" aria-label="arcane menu" class="jb' + (lab ? '' : ' nolabel') + (o.open ? ' open' : ' ln') + '"' + (v ? '' : ' style="width: ' + (lab ? 88 : 44) + 'px"') + '>' +
+    (o.open ? '<span aria-hidden="true" class="jl"></span>' : '') + logo(24) + (lab ? '<span>arcane</span>' : '') + '</button>';
   h += '<div class="lg' + (o.align === 'centre' && !v ? ' mid' : '') + '" role="toolbar" aria-label="launchers">';
   o.pinned.concat(o.extra).forEach(function(n){
     var st = o.run[n] || (o.extra.indexOf(n) >= 0 ? 'run' : '');
@@ -284,11 +284,11 @@ function cmenu(style, head, rows){
   });
   return h + '</div>';
 }
-function jiroMenu(pinned, rowOn, extra){
-  var h = '<div role="dialog" aria-label="jiro menu" class="jm">' +
+function arcaneMenu(pinned, rowOn, extra){
+  var h = '<div role="dialog" aria-label="arcane menu" class="jm">' +
   '<div style="height: 64px; padding: 0 16px; display: flex; align-items: center; gap: 14px; border-bottom: 1px solid #8a8a8a">' + logo(40) +
-  '<span class="dm" style="font-size: 28px; line-height: 32px; color: #ffffff; letter-spacing: 0.04em">jiro</span>' +
-  '<span style="margin-left: auto; font-size: 11px; color: #8a8a8a; text-align: right; line-height: 15px">0.1<br>kiro</span></div>' +
+  '<span class="dm" style="font-size: 28px; line-height: 32px; color: #ffffff; letter-spacing: 0.04em">arcane</span>' +
+  '<span style="margin-left: auto; font-size: 11px; color: #8a8a8a; text-align: right; line-height: 15px">0.1<br>jinxed</span></div>' +
   '<div style="position: relative; padding: 10px 0 6px"><div class="lab" style="padding: 0 16px 6px">&gt;applications</div>';
   MENU_APPS.forEach(function(n){
     h += '<button type="button" class="it' + (n === rowOn ? ' on' : ' ln') + '">' + app(n) + '<span class="a">' + n + '</span><span class="b">' + DESC[n] + '</span>' +
@@ -312,17 +312,17 @@ function jyuWin(left, top, idle){
   '<div class="dm" style="font-size: 18px; line-height: 26px; color: #ffffff">&gt;present day</div>' +
   '<div class="dm" style="font-size: 18px; line-height: 26px; color: #ffffff">&gt;present time</div><div> </div>' +
   '<div><span style="color: #8f8f8f">jsh&gt; </span>run clock</div>' +
-  '<div><span style="color: #8f8f8f">jsh&gt; </span>ls /jiro</div><div>home/  system/</div>' +
-  '<div><span style="color: #8f8f8f">jsh&gt; </span>cat version.txt</div><div>jiro 0.1</div>' +
+  '<div><span style="color: #8f8f8f">jsh&gt; </span>ls /arcane</div><div>home/  system/</div>' +
+  '<div><span style="color: #8f8f8f">jsh&gt; </span>cat version.txt</div><div>arcane 0.1</div>' +
   '<div><span style="color: #8f8f8f">jsh&gt; </span><span class="cur" style="display: inline-block; width: 9px; height: 2px; vertical-align: -2px; background: #ffffff; box-shadow: 0 -1px 0 #ffffff"></span></div></div>' +
-  '<div class="status"><span>kiro · jsh</span><span>80x24</span></div></section>';
+  '<div class="status"><span>jinxed · jsh</span><span>80x24</span></div></section>';
 }
 function clockWin(left, top){
   return '<section aria-label="clock window" class="win idle" style="left: ' + left + 'px; top: ' + top + 'px; width: 260px">' +
   '<div class="title"><div class="n"><i aria-hidden="true"></i>clock</div>' + WB + '</div>' +
   '<div style="padding: 18px 20px 20px"><div class="dm" style="font-size: 34px; line-height: 40px; color: #ffffff">14:32</div>' +
   '<div style="margin-top: 4px; font-size: 12px; color: #8a8a8a">wednesday 2026-12-16</div></div>' +
-  '<div class="status"><span>kiro · clock</span><span>not pinned</span></div></section>';
+  '<div class="status"><span>jinxed · clock</span><span>not pinned</span></div></section>';
 }
 
 // ---- edit box -------------------------------------------------------------
@@ -343,7 +343,7 @@ function editBox(style){
     '<span class="rd on" role="radio" aria-checked="true"><i></i>always visible</span><span class="rd" role="radio"><i></i>auto-hide</span><span class="rd" role="radio"><i></i>dodge windows</span></div></div>' +
   '<div class="er"><span class="l">launchers</span>' + seg([['left', 'aleft'], ['centre', 'acentre']], 'left', true) + '</div>' +
   '<div class="er"><span class="l">widgets</span><div class="row" style="gap: 20px">' +
-    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>"jiro" label</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>"arcane" label</span>' +
     '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>volume</span>' +
     '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>clock</span>' +
     '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>show desktop</span></div></div>' +
@@ -404,16 +404,16 @@ function settingsWin(left, top, run){
     '<span class="rd" role="radio"><i></i><span style="width: 150px">dodge windows</span><span class="hint">hides only while a window covers it</span></span></div></div>' +
   '<div class="sec"><span class="l">launchers</span><div class="c">' + seg([['left', 'aleft'], ['centre', 'acentre']], 'left') + '</div></div>' +
   '<div class="sec"><span class="l">widgets</span><div class="c row" style="gap: 22px; height: 26px">' +
-    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>"jiro" label</span>' +
+    '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>"arcane" label</span>' +
     '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>volume</span>' +
     '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>clock</span>' +
     '<span class="cb on" role="checkbox" aria-checked="true"><i>' + CHECK + '</i>show desktop</span></div></div>' +
   '<div class="sec"><span class="l">pinned</span><div class="c">' +
     '<div class="tbl" role="list" aria-label="pinned launchers"><div class="hd"><span style="width: 124px">app</span><span style="width: 162px">what</span><span>state</span><span style="margin-left: auto; padding-right: 6px">order</span></div>' + rows + '</div>' +
-    '<div class="hint" style="margin-top: 8px">pin more from the jiro menu: right-click an app, pin to taskbar</div></div></div>' +
+    '<div class="hint" style="margin-top: 8px">pin more from the arcane menu: right-click an app, pin to taskbar</div></div></div>' +
   '</div>' +
   '<div class="foot"><span>changes apply at once</span><button type="button" class="btn ln">reset to default</button></div>' +
-  '</div></div><div class="status"><span>kiro · settings</span><span>taskbar</span></div></section>';
+  '</div></div><div class="status"><span>jinxed · settings</span><span>taskbar</span></div></section>';
 }
 
 // ---- screens ----------------------------------------------------------------
@@ -442,11 +442,11 @@ function frame(caption, note, x, y, w, h, cropX, cropY, scr){
 frame('&gt;e. on the left', 'width = height setting', 40, 84, 440, 900, 0, 0,
   screen('taskbar on the left', jyuWin(120, 64) + taskbar({pos: 'left', run: MAIN_RUN, extra: ['clock']}), 28));
 
-// (a) jiro menu, right-click on an app row
+// (a) arcane menu, right-click on an app row
 var ROW_BROWSER = 10 + 23 + 4 * 32; // top of the browser row in the apps block
-frame('&gt;a. jiro menu · right-click an app', 'browser not pinned here', 520, 84, 880, 520, 0, 380,
-  screen('jiro menu with a context menu', taskbar({open: true, pinned: ['jyu', 'files', 'paint', 'edit', 'settings'], run: {jyu: 'run'}}) +
-    jiroMenu(['jyu', 'files', 'paint', 'edit', 'settings'], 'browser',
+frame('&gt;a. arcane menu · right-click an app', 'browser not pinned here', 520, 84, 880, 520, 0, 380,
+  screen('arcane menu with a context menu', taskbar({open: true, pinned: ['jyu', 'files', 'paint', 'edit', 'settings'], run: {jyu: 'run'}}) +
+    arcaneMenu(['jyu', 'files', 'paint', 'edit', 'settings'], 'browser',
       cmenu('left: 300px; top: ' + (ROW_BROWSER + 16) + 'px; box-shadow: 6px 6px 0 rgba(0,0,0,0.6)', 'browser', [['open', 'open'], ['pin', 'pin to taskbar', true]]))));
 
 // (b) right-click on empty taskbar
@@ -463,8 +463,8 @@ frame('&gt;c. edit mode', 'box 600 wide, centred, on the taskbar · esc or done 
 frame('&gt;d. auto-hide', '2-px line on the edge; the pointer on it slides the taskbar in · dodge windows: the same, only while a window covers it', 0, 1572, 1438, 140, 0, 760,
   screen('taskbar hidden', '<div class="ah" aria-label="hidden taskbar"></div>', 28));
 
-// (g) launchers centred, "jiro" label off
-frame('&gt;g. launchers centred · "jiro" label off', 'the jiro button is 44 wide without its label', 0, 1776, 1438, 100, 0, 800,
+// (g) launchers centred, "arcane" label off
+frame('&gt;g. launchers centred · "arcane" label off', 'the arcane button is 44 wide without its label', 0, 1776, 1438, 100, 0, 800,
   screen('centred launchers', taskbar({align: 'centre', label: false, run: MAIN_RUN, extra: ['clock']})));
 
 // (f) settings app, taskbar page (full screen)
