@@ -392,7 +392,7 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
     }
     // What is installed, beside them.
     let first = menu.listed_row(0);
-    c.text(first.x + 16, first.y - LABEL_H + 2, "installed", grey, &font);
+    c.text(first.x + 16, first.y - LABEL_H + 2, if a.glass().is_some() { t!("Installed") } else { t!("installed") }, grey, &font);
     for x in (first.x..m.right()).step_by(LIST_W as usize) {
         let r = Rect::new(x - 1, hy + MENU_HEADER_H, 1, menu.footer().y - hy - MENU_HEADER_H);
         match glass {
