@@ -23,6 +23,7 @@ pub mod notify;
 pub mod opens;
 mod pipe;
 mod proc;
+mod ptimer;
 pub mod pty;
 pub mod signal;
 pub mod sock;
@@ -89,6 +90,8 @@ pub struct Lx {
     /// off), and again every `alarm_every` ms after (0: once).
     pub alarm_at: u64,
     pub alarm_every: u64,
+    /// Those of `timer_create`.
+    timers: [ptimer::Timer; ptimer::MAX],
     /// An i386 program: its memory stays below 4 GiB, it calls kiro with
     /// `int 0x80` (`compat`).
     pub compat: bool,
@@ -498,6 +501,11 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
         nr::SETITIMER => signal::itimer(lx, s.root, a[0], a[1], a[2]),
         nr::GETITIMER => signal::itimer(lx, s.root, a[0], 0, a[1]),
         nr::ALARM => signal::alarm(lx, a[0]),
+        nr::TIMER_CREATE => result(ptimer::create(lx, s.root, a[0], a[1], a[2])),
+        nr::TIMER_SETTIME => result(ptimer::settime(lx, s.root, a[0], a[1], a[2], a[3])),
+        nr::TIMER_GETTIME => result(ptimer::gettime(lx, s.root, a[0], a[1])),
+        nr::TIMER_GETOVERRUN => result(ptimer::overrun(lx, a[0])),
+        nr::TIMER_DELETE => result(ptimer::delete(lx, a[0])),
         _ => {
             let v = call(s, lx, n, a);
             lx.cwd = s.cwd;

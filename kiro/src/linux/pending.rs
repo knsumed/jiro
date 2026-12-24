@@ -97,6 +97,8 @@ pub struct Info {
     pub uid: u32,
     /// SIGCHLD: the child's exit code or the signal that ended it.
     pub status: i32,
+    /// A timer's: the other half of the value that starts at `status`.
+    pub high: u32,
 }
 
 impl Info {
@@ -108,7 +110,7 @@ impl Info {
     /// As a signal frame holds it (`si_pid` and `si_uid` where a fault's
     /// address goes).
     pub fn to_fault(&self) -> Fault {
-        Fault { sig: self.sig, code: self.code, addr: self.pid as u64 | (self.uid as u64) << 32, trapno: 0, error: 0, cr2: 0, status: self.status }
+        Fault { sig: self.sig, code: self.code, addr: self.pid as u64 | (self.uid as u64) << 32, trapno: 0, error: 0, cr2: 0, status: self.status, high: self.high }
     }
 
     /// `siginfo_t` as `rt_sigtimedwait` and `waitid` write it.
@@ -119,6 +121,7 @@ impl Info {
         b[16..20].copy_from_slice(&self.pid.to_le_bytes());
         b[20..24].copy_from_slice(&self.uid.to_le_bytes());
         b[24..28].copy_from_slice(&self.status.to_le_bytes());
+        b[28..32].copy_from_slice(&self.high.to_le_bytes());
         b
     }
 
@@ -149,7 +152,7 @@ pub struct Pending {
 }
 
 impl Pending {
-    pub const NONE: Pending = Pending { set: 0, info: [Info { sig: 0, code: 0, pid: 0, uid: 0, status: 0 }; KEPT] };
+    pub const NONE: Pending = Pending { set: 0, info: [Info { sig: 0, code: 0, pid: 0, uid: 0, status: 0, high: 0 }; KEPT] };
 
     /// The signals waiting, as a signal set.
     pub fn set(&self) -> u64 {
@@ -165,6 +168,14 @@ impl Pending {
         if let Some(e) = self.info.iter_mut().find(|e| e.sig == 0) {
             *e = i;
         }
+    }
+
+    /// The timer whose signal is `i` rings again: if the last one still
+    /// waits, that one counts it (`si_overrun`), and tells how many.
+    pub fn again(&mut self, i: &Info) -> Option<u32> {
+        let e = self.info.iter_mut().find(|e| (e.sig, e.code, e.pid) == (i.sig, i.code, i.pid))?;
+        e.uid = e.uid.saturating_add(1).min(i32::MAX as u32);
+        Some(e.uid)
     }
 
     /// Takes the lowest signal waiting among `from` (a signal set).
@@ -212,7 +223,7 @@ mod tests {
     use crate::linux::signal::SA_RESTORER;
 
     fn from(pid: u32, sig: u32) -> Info {
-        Info { sig, code: SI_USER, pid, uid: 1000, status: 0 }
+        Info { sig, code: SI_USER, pid, uid: 1000, ..Info::default() }
     }
 
     #[test]
@@ -280,13 +291,20 @@ mod tests {
 
     #[test]
     fn info_reads_as_linux_siginfo() {
-        let i = Info { sig: SIGCHLD, code: CLD_EXITED, pid: 42, uid: 1000, status: 3 };
+        let i = Info { sig: SIGCHLD, code: CLD_EXITED, pid: 42, uid: 1000, status: 3, high: 0 };
         let b = i.to_bytes();
         assert_eq!(&b[0..4], &17i32.to_le_bytes());
         assert_eq!(&b[8..12], &1i32.to_le_bytes());
         assert_eq!(&b[16..20], &42u32.to_le_bytes());
         assert_eq!(&b[20..24], &1000u32.to_le_bytes());
         assert_eq!(&b[24..28], &3i32.to_le_bytes());
+        // A timer's, that rang three times before it was heard.
+        let t = Info { code: -2, pid: 1, uid: 0, ..Info::kernel(40) };
+        let mut p = Pending::NONE;
+        assert_eq!(p.again(&t), None);
+        p.add(t);
+        assert_eq!((p.again(&t), p.again(&t), p.again(&Info { pid: 2, ..t })), (Some(1), Some(2), None));
+        assert_eq!(p.take(u64::MAX).map(|i| i.uid), Some(2));
         let f = i.to_fault();
         assert_eq!((f.addr, f.status), (42 | 1000 << 32, 3));
     }

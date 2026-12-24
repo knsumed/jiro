@@ -296,6 +296,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
     child.pending = kiro::linux::pending::Pending::NONE;
     (child.stopped, child.told) = (false, 0);
     (child.alarm_at, child.alarm_every) = (0, 0);
+    super::ptimer::none(child);
     let Some(root) = process::new_root() else {
         super::destroy(at);
         return Err(-ENOMEM);

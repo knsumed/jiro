@@ -339,7 +339,7 @@ fn tell_parent(lx: &Lx, code: i32, status: i32) {
     sched::wake_parent(parent);
     let at = sched::linux_of(parent);
     if at != 0 && lx_at(at).actions[(pend::SIGCHLD - 1) as usize].flags & sig::SA_NOCLDSTOP == 0 {
-        send(at, None, Info { sig: pend::SIGCHLD, code, pid: lx.leader, uid: abi::UID, status }, false);
+        send(at, None, Info { sig: pend::SIGCHLD, code, pid: lx.leader, uid: abi::UID, status, high: 0 }, false);
     }
 }
 
@@ -371,6 +371,11 @@ pub fn to_group(pgid: u32, sig: u32, now: bool) {
     }
 }
 
+/// `Pending::again` for the program, or its thread in `slot`.
+pub fn again(lx: &mut Lx, slot: Option<usize>, info: &Info) -> Option<u32> {
+    slot.map_or(&mut lx.pending, |s| &mut threads()[s].pending).again(info)
+}
+
 /// Does the running thread ignore `sig`, or block it?
 pub fn refuses(lx: &Lx, sig: u32) -> bool {
     threads()[sched::current_slot()].mask & sig::bit(sig) != 0 || pend::effect(&lx.actions[(sig - 1) as usize], sig) == Effect::Ignore
@@ -391,7 +396,7 @@ pub fn park(lx: &Lx) {
 /// `slot`. `now`: a signal that ends the program (default action) ends it
 /// here, unless it is the running one (it ends on its way back to user
 /// mode, as when `now` is false).
-fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
+pub fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
     let lx = lx_at(at);
     let n = info.sig;
     stop_or_cont(at, lx, n);
@@ -470,7 +475,7 @@ pub fn kill(lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     let signal = signal as u32;
     let group = sched::current_group();
     let thread = n != abi::nr::KILL;
-    let info = Info { sig: signal, code: if thread { pend::SI_TKILL } else { pend::SI_USER }, pid: lx.leader, uid: abi::UID, status: 0 };
+    let info = Info { sig: signal, code: if thread { pend::SI_TKILL } else { pend::SI_USER }, pid: lx.leader, uid: abi::UID, ..Info::default() };
     if thread || pid > 0 {
         if pid <= 0 || tgid.is_some_and(|g| g <= 0) {
             return -EINVAL;
@@ -567,7 +572,7 @@ pub fn child_ended(slot: usize, child: u32, outcome: Outcome) {
         Outcome::Crashed { .. } => (pend::CLD_KILLED, 11),
         Outcome::OutOfMemory | Outcome::Stopped => (pend::CLD_KILLED, 9),
     };
-    send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status }, false);
+    send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status, high: 0 }, false);
 }
 
 /// Is the task in `slot` a Linux program that lets its children go
@@ -828,12 +833,15 @@ pub fn alarm(lx: &mut Lx, secs: u64) -> i64 {
     left as i64
 }
 
-/// The clock is at `now` (ms): programs whose timer rings get SIGALRM.
+/// The clock is at `now` (ms): programs whose timers ring get their signals.
 pub fn tick(now: u64) {
     for (at, lx) in super::all_mut() {
         if lx.alarm_at != 0 && lx.alarm_at <= now && lx.leader != 0 {
             lx.alarm_at = if lx.alarm_every == 0 { 0 } else { now + lx.alarm_every };
             send(at, None, Info::kernel(pend::SIGALRM), false);
+        }
+        if lx.leader != 0 {
+            super::ptimer::tick(at, lx, now);
         }
     }
 }

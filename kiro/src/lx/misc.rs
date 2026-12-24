@@ -237,6 +237,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::SETUID | nr::SETGID | nr::SETRESUID | nr::SETRESGID => {
             if [a[0], a[1], a[2]].iter().all(|&v| v as u32 == abi::UID || v as i32 == -1) { 0 } else { -EPERM }
         }
+        // The one it had.
+        nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
         nr::GETGROUPS => 0,
         nr::CAPGET => {
             if a[1] != 0 { put(lx, root, a[1], &[0u8; 24]) } else { 0 }

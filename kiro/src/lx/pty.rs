@@ -504,6 +504,8 @@ fn resize(t: &mut Term, size: [u16; 4]) {
 
 pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, f: &Fd, req: u64, arg: u64) -> Result<i64, i64> {
     let e = end(f).ok_or(-ENOTTY)?;
+    // An `int` to programs: musl's comes with its sign spread.
+    let req = req & 0xFFFF_FFFF;
     let int = |v: u32| v.to_le_bytes();
     let give = |lx: &mut Lx, bytes: &[u8]| -> Result<i64, i64> {
         user(lx, root, arg, bytes.len() as u64, true).ok_or(-EFAULT)?.copy_from_slice(bytes);

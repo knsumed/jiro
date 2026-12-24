@@ -183,6 +183,8 @@ pub struct Fault {
     pub cr2: u64,
     /// `si_status` (a child's exit code or signal, for SIGCHLD).
     pub status: i32,
+    /// See `pending::Info`.
+    pub high: u32,
 }
 
 const SI_KERNEL: i32 = 0x80;
@@ -208,7 +210,7 @@ pub fn fault(vector: u64, error: u64, rip: u64, cr2: u64, area: bool) -> Option<
         17 => (SIGBUS, BUS_ADRALN, cr2),
         _ => return None,
     };
-    Some(Fault { sig, code, addr, trapno: vector, error, cr2: if vector == 14 { cr2 } else { 0 }, status: 0 })
+    Some(Fault { sig, code, addr, trapno: vector, error, cr2: if vector == 14 { cr2 } else { 0 }, status: 0, high: 0 })
 }
 
 /// Where the frame goes: `frame` (its first byte, the return address),
@@ -282,6 +284,7 @@ pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: 
     out[INFO + 8..INFO + 12].copy_from_slice(&f.code.to_le_bytes());
     put(out, INFO + 16, f.addr);
     out[INFO + 24..INFO + 28].copy_from_slice(&f.status.to_le_bytes());
+    out[INFO + 28..INFO + 32].copy_from_slice(&f.high.to_le_bytes());
     let at = (p.fp - p.frame) as usize;
     out[at..at + FP_SIZE as usize].copy_from_slice(fx);
 }

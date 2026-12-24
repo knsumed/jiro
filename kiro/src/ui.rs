@@ -235,18 +235,21 @@ pub fn init(
     gate: Option<Gate>,
     text_only: bool,
 ) -> (bool, bool) {
-    if !fb::init(frames, ram, given) {
-        return (false, false);
-    }
-    // SAFETY: fresh, identity-mapped frames nobody else has; a cell of
-    // zeros is an empty one.
+    let pages = (core::mem::size_of::<Cells>() as u64).div_ceil(PAGE);
+    let (Some(cells), Some(shown)) = (frames.alloc_contiguous(pages), frames.alloc_contiguous(pages)) else { return (false, false) };
+    // SAFETY: fresh, identity-mapped frames nobody else has; a cell of zeros
+    // is an empty one. The log is read before the adapter leaves text mode:
+    // its memory is not the text any more then.
     unsafe {
-        let pages = (core::mem::size_of::<Cells>() as u64).div_ceil(PAGE);
-        for at in [addr_of_mut!(CELLS), addr_of_mut!(SHOWN)] {
-            *at = frames.alloc_contiguous(pages).expect("no memory for the screen") as *mut Cells;
-            core::ptr::write_bytes(*at, 0, 1);
-        }
+        CELLS = cells as *mut Cells;
+        SHOWN = shown as *mut Cells;
+        core::ptr::write_bytes(SHOWN, 0, 1);
         text.copy_to(&mut *CELLS);
+    }
+    if !fb::init(frames, ram, given) {
+        frames.free_contiguous(cells, pages);
+        frames.free_contiguous(shown, pages);
+        return (false, false);
     }
     let has_mouse = ps2mouse::init();
     if has_mouse {

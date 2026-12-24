@@ -683,7 +683,7 @@ mod tests {
     #[test]
     fn frames_give_back_what_they_saved() {
         let a = Action { handler: 0x5655_2000, flags: SA_SIGINFO | SA_RESTORER, restorer: 0xf7f0_0010, mask: 0 };
-        let f = Fault { sig: 10, code: 0, addr: 77 | 1000 << 32, trapno: 0, error: 0, cr2: 0, status: 0 };
+        let f = Fault { sig: 10, code: 0, addr: 77 | 1000 << 32, trapno: 0, error: 0, cr2: 0, status: 0, high: 0 };
         let fx = [0x5a; 512];
         for rt in [true, false] {
             let c = ctx();
