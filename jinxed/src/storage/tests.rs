@@ -248,7 +248,7 @@ mod nvme_ {
 fn arcanes_own_stick() {
     let mut s = [0u8; 512];
     s[..7].copy_from_slice(b"\x01CD001\x01");
-    s[40..72].copy_from_slice(b"ARCANE                            ");
+    s[40..72].copy_from_slice(b"ARCANE                          ");
     assert!(arcane_iso(&s));
     s[40..72].copy_from_slice(b"UBUNTU                          ");
     assert!(!arcane_iso(&s), "another system's stick");

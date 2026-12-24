@@ -106,8 +106,8 @@ fn bad_table_refused() {
     let mut v = fresh(DEFAULT_SECTORS);
     v.make_folder("/arcane/f").unwrap();
     let mut bytes = v.disk.bytes.clone();
-    let at = bytes.windows(13).position(|w| w == b"folder /arcane\n").unwrap();
-    bytes[at..at + 13].copy_from_slice(b"folder /jirx\n");
+    let at = bytes.windows(15).position(|w| w == b"folder /arcane\n").unwrap();
+    bytes[at..at + 15].copy_from_slice(b"folder /arcanx\n");
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
 }
 
@@ -197,8 +197,8 @@ fn names_checked() {
     v.write("/arcane/caf\u{e9}", b"").unwrap();
     assert_eq!(v.write("/arcane/..", b""), Err(Error::BadName));
     assert!(valid_name("lib+gtk@3,0 x.so") && !valid_name(&"n".repeat(256)) && valid_name(&"n".repeat(255)));
-    assert_eq!(v.write(&format!("/arcane/{}", "n".repeat(250)), b""), Err(Error::TooLong));
-    v.write(&format!("/arcane/{}", "n".repeat(249)), b"").unwrap();
+    assert_eq!(v.write(&format!("/arcane/{}", "n".repeat(248)), b""), Err(Error::TooLong));
+    v.write(&format!("/arcane/{}", "n".repeat(247)), b"").unwrap();
     v.make_folder("/arcane/d").unwrap();
     assert_eq!(v.make_folder("/arcane/d"), Err(Error::Exists));
     assert_eq!(v.make_folder("/arcane"), Err(Error::Exists));
@@ -499,13 +499,13 @@ fn random_changes_survive_a_remount() {
 #[test]
 fn a_line_that_grows_moves_to_a_sector_with_room() {
     let mut v = Volume::format_with(MemDisk::new(4000), table(), 80).unwrap();
-    // Lines of 100 and 99 bytes: five in the first sector, 3 bytes left.
+    // Lines of 100 and 99 bytes: five in the first sector, 1 byte left.
     for i in 0..5 {
-        v.write(&format!("/arcane/{i}{}", "n".repeat(if i == 0 { 83 } else { 82 })), b"").unwrap();
+        v.write(&format!("/arcane/{i}{}", "n".repeat(if i == 0 { 81 } else { 80 })), b"").unwrap();
     }
-    assert_eq!(v.disk.sector(1).iter().position(|&b| b == 0), Some(509));
+    assert_eq!(v.disk.sector(1).iter().position(|&b| b == 0), Some(511));
     // Its line grows by 4 bytes ("81 5000" for "0 0").
-    let p = format!("/arcane/0{}", "n".repeat(83));
+    let p = format!("/arcane/0{}", "n".repeat(81));
     v.write(&p, &[1; 5000]).unwrap();
     sectors_hold_whole_lines(&v);
     assert!(!String::from_utf8_lossy(v.disk.sector(1)).contains(&p));
@@ -520,16 +520,16 @@ fn a_full_table_says_so_and_changes_nothing() {
     v.make_folder("/arcane/d").unwrap();
     // Lines of 64 bytes: 7 in the first sector, 8 fill the second.
     let mut n = 0;
-    while v.write(&format!("/arcane/d/{n:0>46}"), b"").is_ok() {
+    while v.write(&format!("/arcane/d/{n:0>44}"), b"").is_ok() {
         n += 1;
     }
     assert_eq!(n, 15);
-    assert_eq!(v.write(&format!("/arcane/d/{:x>46}", 0), b""), Err(Error::TableFull));
+    assert_eq!(v.write(&format!("/arcane/d/{:x>44}", 0), b""), Err(Error::TableFull));
     // Renaming to a longer name needs more room than there is.
     assert_eq!(v.rename("/arcane/d", &format!("/arcane/{}", "e".repeat(100))), Err(Error::TableFull));
     assert!(v.info("/arcane/d").is_ok());
     // A file that grows past its sector's room, with no room elsewhere.
-    let p = format!("/arcane/d/{:0>46}", 14);
+    let p = format!("/arcane/d/{:0>44}", 14);
     assert_eq!(v.write(&p, &[1; 1 << 20]), Err(Error::TableFull));
     let mut v = remount(v);
     assert_eq!(v.info(&p).unwrap().size, 0);
@@ -564,11 +564,11 @@ fn a_bad_table_sector_is_refused() {
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
     // A line that does not end in its sector.
     let mut bytes = v.disk.bytes.clone();
-    bytes[SECTOR + 12] = b'x';
+    bytes[SECTOR + 14] = b'x';
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
     // Twice the same path, in two sectors: a power cut can leave that.
     let mut bytes = v.disk.bytes.clone();
-    bytes.copy_within(SECTOR..SECTOR + 13, 2 * SECTOR);
+    bytes.copy_within(SECTOR..SECTOR + 15, 2 * SECTOR);
     let w = Volume::mount(MemDisk { bytes }, table()).unwrap();
     assert_eq!(table_text(&w), "folder /arcane\n");
     // But not a folder and a file.
@@ -576,7 +576,7 @@ fn a_bad_table_sector_is_refused() {
     w.make_folder("/arcane/x").unwrap();
     let v = Volume { t: table(), ..w };
     let mut bytes = v.disk.bytes.clone();
-    bytes[2 * SECTOR..2 * SECTOR + 17].copy_from_slice(b"file 0 0 /arcane/x\n");
+    bytes[2 * SECTOR..2 * SECTOR + 19].copy_from_slice(b"file 0 0 /arcane/x\n");
     assert_eq!(Volume::mount(MemDisk { bytes }, table()).err(), Some(Error::BadTable));
     // A table bigger than the disk, or than jfs allows.
     let mut bytes = v.disk.bytes.clone();
@@ -951,12 +951,12 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
 fn lines_that_change_places() {
     let mut v = Volume::mount(Recorder::new(Volume::format_with(MemDisk::new(100), table(), 2).unwrap().disk.bytes), table()).unwrap();
     // A path that makes the line of an empty file `n` bytes long.
-    let path = |c: &str, n: usize| format!("/arcane/{}", c.repeat(n - 16));
+    let path = |c: &str, n: usize| format!("/arcane/{}", c.repeat(n - 18));
     let (a, b) = (path("a", 99), path("b", 98));
     // The first sector is full; the second has room for a's line, longer.
     v.write(&a, &[1; 90]).unwrap();
     v.write(&path("c", 200), b"").unwrap();
-    v.write(&path("d", 199), b"").unwrap();
+    v.write(&path("d", 197), b"").unwrap();
     v.write(&b, &[2; 90]).unwrap();
     v.write(&path("e", 156), b"").unwrap();
     v.write(&path("f", 156), b"").unwrap();
@@ -1006,7 +1006,7 @@ fn a_folder_made_again_on_a_full_table() {
     let mut v = Volume::format_with(MemDisk::new(4000), table(), 1).unwrap();
     v.make_folder("/arcane/d").unwrap();
     let mut n = 0;
-    while v.write(&format!("/arcane/d/{n:0>46}"), b"").is_ok() {
+    while v.write(&format!("/arcane/d/{n:0>44}"), b"").is_ok() {
         n += 1;
     }
     let fill = SECTOR - v.t.used[0] as usize - b"folder /arcane/\n".len();
@@ -1399,7 +1399,7 @@ fn paths_are_packed() {
     }
 }
 
-/// As many files as an arcane with several Flatpak runtimes. Slow without
+/// As many files as a arcane with several Flatpak runtimes. Slow without
 /// `--release`: `cargo test --release --features std -- --ignored --nocapture`.
 #[test]
 #[ignore]
@@ -1446,7 +1446,7 @@ fn a_small_table_full_of_short_names_mounts() {
     let mut bytes = Volume::format_with(MemDisk::new(2000), table(), 256).unwrap().disk.bytes;
     let letters: Vec<char> = (33u8..127).map(char::from).filter(|&c| c != '/' && c != '.').collect();
     let mut lines = vec![String::from("folder /arcane\n")];
-    for i in 0..8191 {
+    for i in 0..7167 {
         lines.push(format!("folder /arcane/{}{}\n", letters[i / letters.len()], letters[i % letters.len()]));
     }
     let (mut s, mut at) = (1, 0);
@@ -1458,7 +1458,7 @@ fn a_small_table_full_of_short_names_mounts() {
         at += l.len();
     }
     let v = Volume::mount(MemDisk { bytes }, Table::leaked(256)).unwrap();
-    assert_eq!(v.usage().folders, 8192);
+    assert_eq!(v.usage().folders, 7168);
     assert_eq!(max_entries(256), 8192);
 }
 
