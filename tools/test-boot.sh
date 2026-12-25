@@ -3591,16 +3591,17 @@ rm -f build/bluetooth-disk.img
 # own, and the card comes back when they go; they call and ask for the sound
 # themselves; with a slow radio they get fewer bits, and no gap. Then after a
 # suspend; then those from before all that, whose buttons reach a program,
-# after two that nobody can play to and with junk on every channel.
+# after two that nobody can play to and junk on every channel, so much that
+# an answer is lost and the stream has to be agreed on anew.
 usb_devices dongle
 bus="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)"
 radio buffers,1021,8 show,phones | sed 's/^usb://' >> build/usbdev/say
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_VGA=std BOOT_SOUND=build/bluetooth-audio.wav BOOT_EXTRA="$bus" \
-  boot build/arcane.img bluetooth-audio until:bluetooth:on $(keys "run beep 440 500" "bluetooth scan") pause2 $(keys "bluetooth pair 9") until:sound:now:Bluetooth pause2 \
-  $(keys "run beep 660 2000") pause1 $(keys "volume") $(keys "volume 30") pause1 $(radio volume,phones,100) pause1 $(keys "volume" "bluetooth") \
+  boot build/arcane.img bluetooth-audio until:bluetooth:on $(keys "run beep 440 500" "bluetooth scan") pause2 $(keys "bluetooth" "bluetooth pair 9") until:sound:now:Bluetooth pause2 \
+  $(keys "run beep 660 2000") pause3 $(keys "volume") $(keys "volume 30") pause1 $(radio volume,phones,100) pause1 $(keys "volume" "bluetooth") \
   $(radio lose,phones) until:sound:now:AC pause1 $(keys "volume" "run beep 300 500") pause1 $(radio call,phones) until:sound:now:Bluetooth pause4 \
-  $(keys "run beep 880 4000") pause1 $(radio slow,30000) $(keys "run beep 550 8000") pause1 $(radio wav,phones,build/phones.wav) pause3
+  $(keys "run beep 880 4000") pause5 $(radio slow,30000) $(keys "run beep 550 8000") pause9 $(radio wav,phones,build/phones.wav) pause3
 kill "$usb_pid"
 for line in "  9  audio, not paired: Phones" "bluetooth: paired with 0C:11:22:33:44:10 (P-256, no code, its keys are ignored)" "bluetooth: audio connected (48000 Hz, Joint, 16 blocks, 51 bits)" \
   "volume: 50%" "volume: 79%" "9  audio, connected: Phones" "volume: 80%" "notification: arcane: sound output"; do
@@ -3622,7 +3623,7 @@ radio buffers,1021,8 show,phones | sed 's/^usb://' >> build/usbdev/say
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_EXTRA="$bus" \
   boot build/arcane.img bluetooth-audio-sleep until:bluetooth:on $(keys "bluetooth scan") pause2 $(keys "bluetooth pair 9") until:audio:connected pause1 $(keys "suspend") $(wake) until:awake:after pause6 \
-  $(keys "bluetooth" "run beep 700 1000") pause1 $(radio wav,phones,build/phones.wav) pause2
+  $(keys "bluetooth" "run beep 700 1000") pause2 $(radio wav,phones,build/phones.wav) pause2
 kill "$usb_pid"
 serial_has bluetooth-audio-sleep "suspend: awake after"
 count bluetooth-audio-sleep -eq "$(grep -ac "bluetooth: audio connected" build/bluetooth-audio-sleep.serial)" 2 "times the headphones connected"
@@ -3639,7 +3640,7 @@ radio buffers,1021,8 show,caps,mute,old | sed 's/^usb://' >> build/usbdev/say
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_VGA=std BOOT_DISK=build/phones-disk.img BOOT_EXTRA="$bus" \
   boot build/arcane.img bluetooth-audio-old until:bluetooth:on $(keys "bluetooth scan") pause2 $(keys "bluetooth" "bluetooth pair 9") until:cannot:play pause1 $(keys "bluetooth") \
-  $(keys "bluetooth pair 10") pause8 $(keys "bluetooth" "bluetooth pair 11") until:audio:connected pause3 $(radio junk) pause2 $(keys "run beep 440 2000") pause1 \
+  $(keys "bluetooth pair 10") pause8 $(keys "bluetooth" "bluetooth pair 11") until:audio:connected pause3 $(radio junk) pause20 $(keys "bluetooth" "run beep 440 2000") pause3 \
   $(radio pause,old press,old,41) pause1 $(keys "volume" "run wltest") pause4 $(radio press,old,4B press,old,46) pause1 q pause1 $(radio wav,old,build/phones.wav) pause2
 kill "$usb_pid"
 for line in "Caps: arcane cannot play to it" "Mute: arcane cannot play to it" "bluetooth: audio connected (44100 Hz, Joint, 16 blocks, 53 bits)" "volume: 85%"; do

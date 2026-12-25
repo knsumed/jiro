@@ -141,7 +141,16 @@ impl Host {
             }
             Did::Started => a.mode = Mode::Fresh,
             Did::Stopped(true) if a.mode != Mode::Rest => a.mode = Mode::Theirs,
-            Did::Stopped(_) | Did::Closed => a.mode = Mode::Rest,
+            Did::Stopped(_) => a.mode = Mode::Rest,
+            Did::Closed => {
+                a.mode = Mode::Rest;
+                // Its channel goes too: if it closed later, it would take the
+                // next stream with it.
+                if let Some(c) = a.media.take() {
+                    let (out, room, handle) = (&mut self.out, &mut self.room.out, l.handle);
+                    l.channels.close(c, &mut |cid, p| out.send(room, handle, false, cid, p));
+                }
+            }
             Did::Failed => self.no_use(i),
         }
     }

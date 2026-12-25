@@ -157,7 +157,8 @@ class Dongle(Device):
     """Commands on endpoint 0, events on 81, data on 82 and 02."""
     def __init__(self, folder, name):
         super().__init__(folder, name)
-        self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(text + "\n"))
+        born = time.monotonic()
+        self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(f"{time.monotonic() - born:7.2f} {text}\n"))
         self.asked, self.ready, self.turn, self.wire = [], [], threading.RLock(), threading.RLock()
         # Its USB side answers at once, however long the devices think.
         self.told, self.events = queue.Queue(), queue.Queue()

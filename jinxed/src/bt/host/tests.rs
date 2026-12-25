@@ -725,3 +725,50 @@ fn nonsense_from_headphones() {
         assert!(b.h.out.pools[0].free <= 4 && b.w.attached.is_empty());
     }
 }
+
+/// After junk in each of their channels the stream is agreed on anew.
+#[test]
+fn headphones_that_send_junk() {
+    let mut b = bench("");
+    b.phones();
+    b.agreed();
+    b.plays(60, 80, 0);
+    b.open(0x43);
+    for cid in [0x41, 0x42, 0x43] {
+        for n in 0..40u8 {
+            b.plays(1, 80, 0);
+            b.say(cid, &vec![0xFF; n as usize]);
+            b.say(cid, &[&[n << 4, n][..], &vec![4; n as usize]].concat());
+            b.say(cid, &[&[n << 4, 0x11, 0x0E, 1, 0x48, 0, 0, 0x19, 0x58, 0x10 + n, 0, 0xFF, 0xFF][..], &vec![3; n as usize]].concat());
+            b.run(1);
+        }
+    }
+    assert_eq!(b.device("Kbd").status, Status::Connected, "{}", b.note());
+    b.run(100);
+    b.accept(1, &[8, 8]);
+    b.accept(12, &[1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53, 8, 0]);
+    b.accept(3, &[]);
+    b.accept(6, &[]);
+    b.run(1);
+    assert!(b.told(hci::DISCONNECT).is_none(), "{}", b.note());
+}
+
+/// They close the stream and agree on one at once: the channel of the first,
+/// closed after that, does not take the second with it.
+#[test]
+fn headphones_change_their_mind() {
+    let mut b = bench("");
+    b.phones();
+    b.agreed();
+    b.say(0x41, &[0x10, 8, 4]);
+    b.say(0x41, &[0x20, 3, 4, 8, 1, 0, 7, 6, 0, 0, 0x11, 0x15, 2, 51]);
+    b.run(1);
+    let all = b.heard();
+    // The PC closes it as well.
+    let (_, close) = all.iter().find(|(cid, p)| *cid == 1 && p[0] == 6).expect("left open");
+    assert!(all.contains(&(0x71, vec![0x12, 8])) && all.contains(&(0x71, vec![0x22, 3])), "{all:?}");
+    b.say(1, &[&[7, close[1], 4, 0][..], &close[4..8]].concat());
+    b.say(0x41, &[0x30, 6, 4]);
+    b.run(1);
+    assert!(b.heard().contains(&(0x71, vec![0x32, 6])));
+}

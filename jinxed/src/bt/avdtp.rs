@@ -239,7 +239,19 @@ impl Session {
             if self.media {
                 self.alone = None;
             }
-            return (!self.media && now.saturating_sub(alone) > CHANNEL_MS).then_some(Did::Failed);
+            if self.media || now.saturating_sub(alone) <= CHANNEL_MS {
+                return None;
+            }
+            // An answer was lost, or they are lost: given up on both sides,
+            // and begun anew.
+            self.tries += 1;
+            if self.tries > TRIES {
+                return Some(Did::Failed);
+            }
+            self.label = (self.label + 1) & 0xF;
+            say(send, self.label, COMMAND, ABORT, &[&[self.theirs << 2]]);
+            self.closed(now);
+            return Some(Did::Closed);
         }
         if now < self.begin {
             return None;
@@ -535,7 +547,18 @@ mod tests {
         // It agrees, and opens nothing.
         let mut s = Session::new(0, true);
         tell(&mut s, 1, &[&[0x30, 3, 4, 12][..], &CONFIG].concat());
-        assert_eq!((tick(&mut s, 1).1, tick(&mut s, 10_001).1, tick(&mut s, 10_002).1), (None, None, Some(Did::Failed)));
+        assert_eq!((tick(&mut s, 1).1, tick(&mut s, 10_001).1), (None, None));
+        // Given up, and arcane begins; but not for ever.
+        assert_eq!(tick(&mut s, 10_002), (vec![vec![0x10, 10, 12]], Some(Did::Closed)));
+        assert_eq!(tick(&mut s, 12_002).0, [[0x20, 1]]);
+        let mut now = 12_002;
+        let ends = (0..TRIES).map(|_| {
+            tell(&mut s, now, &[&[0x30, 3, 4, 12][..], &CONFIG].concat());
+            tick(&mut s, now);
+            now += 10_001;
+            tick(&mut s, now).1
+        });
+        assert_eq!(ends.collect::<Vec<_>>(), [Some(Did::Closed), Some(Did::Closed), Some(Did::Failed), Some(Did::Failed)]);
         // It says no each time: not for ever.
         let mut s = Session::new(0, false);
         let mut now = 0;
