@@ -6,6 +6,7 @@ pub mod acpi;
 pub mod appearance;
 pub mod battery;
 pub mod bootinfo;
+pub mod bt;
 pub mod clip;
 pub mod clock;
 pub mod crypto;

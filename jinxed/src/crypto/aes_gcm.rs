@@ -73,7 +73,7 @@ impl Aes128Gcm {
     }
 
     /// AES-128 on one block.
-    fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+    pub(crate) fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
         let mut s = u128::from_le_bytes(*block) ^ self.rk[0];
         for rk in &self.rk[1..10] {
             s = mix_columns(shift_rows(sub_bytes(s))) ^ rk;

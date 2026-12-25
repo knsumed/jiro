@@ -79,6 +79,12 @@ pub struct Name {
     len: usize,
 }
 
+impl Default for Name {
+    fn default() -> Name {
+        Name::EMPTY
+    }
+}
+
 impl Name {
     pub const EMPTY: Name = Name { bytes: [0; NAME_MAX], len: 0 };
 
