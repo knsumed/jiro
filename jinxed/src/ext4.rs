@@ -144,7 +144,7 @@ struct Layout {
 
 impl Layout {
     /// The layout superblock `s` describes, on `count` sectors.
-    fn new(s: &[u8; SUPER], count: u32) -> Result<Layout, Why> {
+    fn new(s: &[u8; SUPER], count: u64) -> Result<Layout, Why> {
         let log = u32_at(s, 0x18);
         if u16_at(s, 0x38) != 0xEF53 || log > 6 {
             return Err(Why::NotExt4);
@@ -167,12 +167,13 @@ impl Layout {
         }
         let wide = incompat & BITS64 != 0;
         let blocks = u32_at(s, 0x4) as u64 | if wide { (u32_at(s, 0x150) as u64) << 32 } else { 0 };
-        if blocks * (bs as u64 / SECTOR as u64) > count as u64 {
+        if blocks > count / (bs as u64 / SECTOR as u64) {
             return Err(Why::Refused("it is larger than its partition"));
         }
+        let blocks = u32::try_from(blocks).map_err(|_| Why::Refused("it has more than 2^32 blocks"))?;
         let l = Layout {
             bs,
-            blocks: blocks as u32,
+            blocks,
             first: u32_at(s, 0x14),
             per_group: u32_at(s, 0x20),
             inodes_per_group: u32_at(s, 0x28),
@@ -429,7 +430,7 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
     /// Mounts the volume `disk` holds from its first sector on. `take`
     /// gives that many bytes, all zeros, or None.
     pub fn mount(mut disk: S, take: fn(usize) -> Option<M>) -> Result<Ext4<S, M>, Why> {
-        const FIRST: u32 = (SUPER / SECTOR) as u32;
+        const FIRST: u64 = (SUPER / SECTOR) as u64;
         let mut s = [0; SUPER];
         if disk.count() < 2 * FIRST {
             return Err(Why::NotExt4);
@@ -519,7 +520,7 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
         let at = copy.map_or(b, |c| c.place);
         let bs = self.l.bs as usize;
         let buf = &mut self.cache.as_mut()[i * bs..][..bs];
-        self.disk.read(at * (self.l.bs / SECTOR as u32), buf).map_err(|_| Error::Io)?;
+        self.disk.read(at as u64 * (self.l.bs / SECTOR as u32) as u64, buf).map_err(|_| Error::Io)?;
         if copy.is_some_and(|c| !c.sound(buf)) {
             return Err(Error::Broken);
         }
@@ -713,7 +714,7 @@ impl<S: Sectors, M: AsRef<[u8]> + AsMut<[u8]>> Ext4<S, M> {
                 None => n as usize,
             };
             let to = &mut to[..run.min(plain * bs - o)];
-            let lba = b * (bs / SECTOR) as u32 + (o / SECTOR) as u32;
+            let lba = b as u64 * (bs / SECTOR) as u64 + (o / SECTOR) as u64;
             let o = o % SECTOR;
             done += if o == 0 && to.len() >= SECTOR {
                 let n = to.len() / SECTOR * SECTOR;

@@ -87,7 +87,7 @@ pub enum Action {
 pub struct Target {
     /// jinxed's name for it: "ata0", "sata0", "nvme0".
     pub name: &'static str,
-    pub sectors: u32,
+    pub sectors: u64,
     pub model: [u8; 40],
     pub model_len: usize,
     /// It has an arcane, that can be updated.
@@ -95,7 +95,7 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn new(name: &'static str, sectors: u32, model: &str) -> Target {
+    pub fn new(name: &'static str, sectors: u64, model: &str) -> Target {
         let mut t = Target { name, sectors, model: [0; 40], model_len: 0, arcane: false };
         let m: &[u8] = model.as_bytes();
         let n = m.len().min(40);
@@ -109,7 +109,7 @@ impl Target {
     }
 
     pub fn big_enough(&self) -> bool {
-        self.sectors >= mbr::MIN_SECTORS
+        self.sectors >= mbr::MIN_SECTORS as u64
     }
 }
 
@@ -639,10 +639,11 @@ pub fn field(n: i32) -> Rect {
     Rect::new(p.x + LABEL_W, p.y + 58 + n * (FIELD_H + 12), FIELD_W, FIELD_H)
 }
 
-fn size_text(sectors: u32, out: &mut [u8; 16]) -> usize {
-    let mib = sectors as u64 / 2048;
+fn size_text(sectors: u64, out: &mut [u8; 16]) -> usize {
+    let mib = sectors / 2048;
     let (n, unit) = if mib >= 10 * 1024 { (mib / 1024, t!("GiB")) } else { (mib, t!("MiB")) };
-    let mut digits = [0u8; 10];
+    // The most sectors a disk can say it has are 2^34 GiB.
+    let mut digits = [0u8; 11];
     let mut k = 0;
     let mut v = n;
     loop {

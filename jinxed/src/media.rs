@@ -47,32 +47,32 @@ fn waited() -> u64 {
 #[derive(Clone, Copy)]
 struct Part {
     disk: Blk,
-    start: u32,
-    sectors: u32,
+    start: u64,
+    sectors: u64,
     since: u64,
 }
 
 impl Part {
     /// Where on the disk the `len` bytes from sector `lba` on are; Err once
     /// this look cost too much.
-    fn at(&self, lba: u32, len: usize) -> Result<u32, ()> {
-        let inside = lba as u64 + (len / fat::SECTOR) as u64 <= self.sectors as u64;
+    fn at(&self, lba: u64, len: usize) -> Result<u64, ()> {
+        let inside = lba.checked_add((len / fat::SECTOR) as u64).is_some_and(|end| end <= self.sectors);
         if !inside || waited() - self.since > BUDGET { Err(()) } else { Ok(self.start + lba) }
     }
 }
 
 impl fat::Sectors for Part {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()> {
         for (i, part) in buf.chunks_mut(MANY).enumerate() {
-            let lba = self.at(lba + (i * (MANY / fat::SECTOR)) as u32, part.len())?;
+            let lba = self.at(lba + (i * (MANY / fat::SECTOR)) as u64, part.len())?;
             self.disk.read(lba, part).map_err(|_| ())?;
         }
         Ok(())
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), ()> {
         for (i, part) in buf.chunks(MANY).enumerate() {
-            let lba = self.at(lba + (i * (MANY / fat::SECTOR)) as u32, part.len())?;
+            let lba = self.at(lba + (i * (MANY / fat::SECTOR)) as u64, part.len())?;
             self.disk.write(lba, part).map_err(|_| ())?;
         }
         Ok(())
@@ -82,7 +82,7 @@ impl fat::Sectors for Part {
         self.since = waited();
     }
 
-    fn count(&self) -> u32 {
+    fn count(&self) -> u64 {
         self.sectors
     }
 

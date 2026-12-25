@@ -17,7 +17,7 @@ pub enum Kind {
 }
 
 /// What is on `count` sectors that start with `s`.
-pub fn kind(s: &[u8; SECTOR], count: u32) -> Option<Kind> {
+pub fn kind(s: &[u8; SECTOR], count: u64) -> Option<Kind> {
     if ntfs::is_bitlocker(s) {
         // Asked first: BitLocker To Go starts as a FAT32 volume would, and
         // writing to that one would damage what is locked behind it.

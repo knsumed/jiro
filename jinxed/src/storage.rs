@@ -24,10 +24,10 @@ pub const MAX_RUN: usize = 128;
 /// The commands that move `len` bytes (whole sectors) from sector `lba` on:
 /// for each, its first sector and which of the bytes, `most` sectors at
 /// most. None when they do not all lie on a disk of `sectors`.
-pub fn runs(sectors: u32, lba: u32, len: usize, most: usize) -> Option<impl Iterator<Item = (u64, core::ops::Range<usize>)>> {
-    let inside = len.is_multiple_of(SECTOR) && lba as u64 + (len / SECTOR) as u64 <= sectors as u64;
+pub fn runs(sectors: u64, lba: u64, len: usize, most: usize) -> Option<impl Iterator<Item = (u64, core::ops::Range<usize>)>> {
+    let inside = len.is_multiple_of(SECTOR) && lba.checked_add((len / SECTOR) as u64).is_some_and(|end| end <= sectors);
     let step = most * SECTOR;
-    inside.then(|| (0..len).step_by(step).map(move |at| (lba as u64 + (at / SECTOR) as u64, at..len.min(at + step))))
+    inside.then(|| (0..len).step_by(step).map(move |at| (lba + (at / SECTOR) as u64, at..len.min(at + step))))
 }
 
 /// A model name: printable ASCII, the rest as spaces (trim it to show it).
@@ -98,7 +98,7 @@ pub fn model_str(model: &[u8; 40]) -> &str {
 }
 
 /// The 512-byte sector where an ISO 9660 volume says what it is.
-pub const ISO_PVD_SECTOR: u32 = 64;
+pub const ISO_PVD_SECTOR: u64 = 64;
 
 /// Whether `sector` (sector `ISO_PVD_SECTOR` of a disk) is the start of
 /// arcane's own ISO: then the disk is the stick arcane was started from, not

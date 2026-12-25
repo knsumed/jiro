@@ -12,9 +12,11 @@
 //!
 //! On a disk of larger blocks (`wide::shift` above 0) the table counts in
 //! those, and the EFI partition has 32 MiB (`esp` says why).
+//!
+//! A disk of more than 2 TiB gets a `gpt` in its place.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub const ESP_START: u32 = 2048;
 pub const ESP_SECTORS: u32 = 49152;
@@ -48,41 +50,22 @@ pub fn jfs_start(shift: u8) -> u32 {
 
 /// The table for a disk of `disk_sectors` (at least `MIN_SECTORS`) in blocks
 /// of `512 << shift` bytes.
-pub fn table(disk_sectors: u32, shift: u8) -> [u8; 512] {
+pub fn table(disk_sectors: u64, shift: u8) -> [u8; 512] {
     let jfs = jfs_start(shift);
     let mut t = [0u8; 512];
     put(&mut t, 0, ESP_TYPE, ESP_START >> shift, (jfs - ESP_START) >> shift);
-    put(&mut t, 1, JFS_TYPE, jfs >> shift, disk_sectors.saturating_sub(jfs) >> shift);
+    put(&mut t, 1, JFS_TYPE, jfs >> shift, (disk_sectors.saturating_sub(jfs as u64) >> shift).min(u32::MAX as u64) as u32);
     t[510] = 0x55;
     t[511] = 0xAA;
     t
 }
 
-/// The size of the EFI partition, if `sector0` is the table of a disk of
-/// `disk_sectors` (in blocks of `512 << shift` bytes) arcane was installed on:
-/// that partition, of today's size or the older one, and jfs right after it.
-pub fn esp_sectors(sector0: &[u8; 512], disk_sectors: u32, shift: u8) -> Option<u32> {
-    let (start, _) = find_jfs(sector0, disk_sectors, shift)?;
-    let sizes = if shift == 0 { [ESP_SECTORS, OLD_ESP_SECTORS] } else { [WIDE_ESP_SECTORS; 2] };
-    sizes.into_iter().find(|&n| {
-        let mut t = [0u8; 512];
-        put(&mut t, 0, ESP_TYPE, ESP_START >> shift, n >> shift);
-        start == ESP_START + n && sector0[ENTRIES..ENTRIES + 16] == t[ENTRIES..ENTRIES + 16]
-    })
-}
-
-/// The jfs partition (start, sectors) of a disk of `disk_sectors`, in blocks
-/// of `512 << shift` bytes, whose first sector is `sector0`, if its table has
-/// one that fits on the disk.
-pub fn find_jfs(sector0: &[u8; 512], disk_sectors: u32, shift: u8) -> Option<(u32, u32)> {
-    if sector0[510..] != [0x55, 0xAA] {
-        return None;
-    }
-    (0..4).find_map(|n| {
-        let e = &sector0[ENTRIES + 16 * n..ENTRIES + 16 * (n + 1)];
-        let start = u32::from_le_bytes([e[8], e[9], e[10], e[11]]);
-        let len = u32::from_le_bytes([e[12], e[13], e[14], e[15]]);
-        let fits = start >= 1 && len > 0 && start.checked_add(len).is_some_and(|end| end <= disk_sectors >> shift);
-        (e[4] == JFS_TYPE && fits).then_some((start << shift, len << shift))
-    })
+/// The table that says the disk, of `blocks`, has a GPT: one partition over
+/// all of it.
+pub fn protective(blocks: u64) -> [u8; 512] {
+    let mut t = [0u8; 512];
+    put(&mut t, 0, 0xEE, 1, (blocks - 1).min(u32::MAX as u64) as u32);
+    t[510] = 0x55;
+    t[511] = 0xAA;
+    t
 }

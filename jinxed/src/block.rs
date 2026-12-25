@@ -84,7 +84,7 @@ const PARTS: [&str; 24] = [
 ];
 
 impl Blk {
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         on!(self, d => d.sectors())
     }
 
@@ -161,17 +161,17 @@ impl Blk {
     }
 
     /// Reads whole blocks.
-    fn read_blocks(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    fn read_blocks(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         on!(self, d => d.read(lba, buf).map_err(|_| IoError))
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         wide::read(self.shift(), lba, buf, |lba, buf| self.read_blocks(lba, buf))
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         wide::write(self.shift(), lba, buf, |lba, io| match io {
             wide::Io::Read(buf) => self.read_blocks(lba, buf),
             wide::Io::Write(buf) => on!(self, d => d.write(lba, buf).map_err(|_| IoError)),
@@ -186,7 +186,7 @@ impl Blk {
     /// any more (TRIM), if it wants to know: an SSD that does writes faster
     /// and lasts longer. Only a hint: what fails is left, and a disk that
     /// failed one is told no more.
-    pub fn discard(&self, lba: u32, n: u32) {
+    pub fn discard(&self, lba: u64, n: u32) {
         static REFUSED: AtomicU32 = AtomicU32::new(0);
         let bit = 1 << PARTS.iter().position(|&p| p == self.part_name()).unwrap_or(0);
         if REFUSED.load(Relaxed) & bit != 0 {
@@ -203,8 +203,8 @@ impl Blk {
         };
         let shift = self.shift();
         let most = most.min(DISCARD_MOST) >> shift << shift;
-        let end = lba.saturating_add(n).min(self.sectors());
-        let Some((mut lba, mut n)) = wide::inside(shift, lba, end.saturating_sub(lba)).filter(|_| most > 0) else { return };
+        let end = lba.saturating_add(n as u64).min(self.sectors());
+        let Some((mut lba, mut n)) = wide::inside(shift, lba, end.saturating_sub(lba) as u32).filter(|_| most > 0) else { return };
         while n > 0 {
             let now = n.min(most);
             let done = match self {
@@ -220,7 +220,7 @@ impl Blk {
                 REFUSED.fetch_or(bit, Relaxed);
                 return;
             }
-            (lba, n) = (lba + now, n - now);
+            (lba, n) = (lba + now as u64, n - now);
         }
     }
 

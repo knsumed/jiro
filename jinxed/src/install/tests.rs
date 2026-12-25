@@ -11,27 +11,27 @@ use super::*;
 #[derive(Clone)]
 struct Shared {
     bytes: Rc<RefCell<Vec<u8>>>,
-    start: u32,
-    sectors: u32,
-    fail_at: Option<u32>,
+    start: u64,
+    sectors: u64,
+    fail_at: Option<u64>,
 }
 
 impl Shared {
     fn disk(sectors: u32) -> Shared {
-        Shared { bytes: Rc::new(RefCell::new(vec![0xAB; sectors as usize * SECTOR])), start: 0, sectors, fail_at: None }
+        Shared { bytes: Rc::new(RefCell::new(vec![0xAB; sectors as usize * SECTOR])), start: 0, sectors: sectors as u64, fail_at: None }
     }
 
     fn part(&self, start: u32) -> Shared {
-        Shared { start, sectors: self.sectors - start, ..self.clone() }
+        Shared { start: start as u64, sectors: self.sectors - start as u64, ..self.clone() }
     }
 }
 
 impl Disk for Shared {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.sectors
     }
 
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         if lba >= self.sectors {
             return Err(Error::Io);
         }
@@ -40,7 +40,7 @@ impl Disk for Shared {
         Ok(())
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         if lba >= self.sectors || self.fail_at == Some(self.start + lba) {
             return Err(Error::Io);
         }
@@ -119,7 +119,7 @@ fn installs_arcane_on_a_disk() {
     let mut first = [0u8; SECTOR];
     disk.clone().read(0, &mut first).unwrap();
     let n = mbr::MIN_SECTORS;
-    assert_eq!(mbr::find_jfs(&first, n, 0), Some((mbr::JFS_START, n - mbr::JFS_START)));
+    assert_eq!(mbr::tests::find_jfs(&first, n, 0), Some((mbr::JFS_START as u64, (n - mbr::JFS_START) as u64)));
     let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
     for (path, len, seed) in FILES {
         assert_eq!(read_all(&mut v, path), data(len, seed), "{path}");
@@ -166,10 +166,10 @@ fn no_boot_files_no_install() {
 
 #[test]
 fn a_failing_disk_stops_the_job() {
-    for bad in [0, mbr::ESP_START + 70, mbr::JFS_START, mbr::JFS_START + 1 + jfs::default_table(mbr::MIN_SECTORS - mbr::JFS_START) + 3] {
+    for bad in [0, mbr::ESP_START + 70, mbr::JFS_START, mbr::JFS_START + 1 + jfs::default_table((mbr::MIN_SECTORS - mbr::JFS_START) as u64) + 3] {
         let mut src = source();
         let mut disk = Shared::disk(mbr::MIN_SECTORS);
-        disk.fail_at = Some(bad);
+        disk.fail_at = Some(bad as u64);
         let mut job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
         assert_eq!(run(&mut job, &mut src), State::Failed("cannot write the disk"), "sector {bad}");
         assert_ne!(job.phase(), Phase::Done);
@@ -205,7 +205,7 @@ fn a_stopped_install_never_starts_without_the_account() {
     // an installed arcane, and its jfs already has the account.
     let mut first = [0u8; SECTOR];
     disk.clone().read(0, &mut first).unwrap();
-    assert_eq!(mbr::find_jfs(&first, mbr::MIN_SECTORS, 0), None);
+    assert_eq!(mbr::tests::find_jfs(&first, mbr::MIN_SECTORS, 0), None);
     let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
     let a = account::parse(&read_all(&mut v, account::PATH)).unwrap();
     assert!(account::check(&a, b"arcane-test"));
@@ -296,7 +296,7 @@ fn an_update_makes_the_table_larger() {
     let mut job = Job::update(disk.clone(), part(), leak_table(), &src).unwrap();
     assert_eq!(run(&mut job, &mut src), State::Done);
     let mut v = Volume::mount(part(), leak_table()).unwrap();
-    assert_eq!(v.data_start(), 1 + jfs::default_table(size));
+    assert_eq!(v.data_start(), 1 + jfs::default_table(size) as u64);
     all_is_kept(&mut v);
     assert_eq!(read_all(&mut v, JINXED_PATH), data(24000, 20));
     assert_eq!(read_all(&mut v, "/arcane/linux/bin"), b"usr/bin");
@@ -362,7 +362,7 @@ fn an_update_needs_a_arcane_and_room() {
     assert_eq!(Job::update(blank.clone(), blank.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoArcane));
     let mut v = Volume::mount(disk.part(mbr::JFS_START), leak_table()).unwrap();
     let u = v.usage();
-    v.reserve("/arcane/home/big", (u.sectors - u.used - 20) * SECTOR as u32).unwrap();
+    v.reserve("/arcane/home/big", (u.sectors - u.used - 20) as u32 * SECTOR as u32).unwrap();
     assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoRoom));
     v.delete(account::PATH).unwrap();
     assert_eq!(Job::update(disk.clone(), disk.part(mbr::JFS_START), leak_table(), &src).err(), Some(Refused::NoArcane));
@@ -410,7 +410,7 @@ fn an_install_stopped_over_the_older_layout_leaves_no_arcane() {
     let first = || {
         let mut s = [0u8; SECTOR];
         old.clone().read(0, &mut s).unwrap();
-        mbr::esp_sectors(&s, mbr::MIN_SECTORS, 0)
+        mbr::tests::esp_sectors(&s, mbr::MIN_SECTORS, 0)
     };
     let mut job = Job::new(old.clone(), old.part(mbr::JFS_START), leak_table(), account(), &src).unwrap();
     assert_eq!(first(), Some(mbr::OLD_ESP_SECTORS));
@@ -428,7 +428,7 @@ fn an_install_stopped_over_the_older_layout_leaves_no_arcane() {
 fn a_disk_of_jiro_is_named_and_left_alone() {
     let (disk, src) = before_an_update();
     let (old, start) = as_installed_before(&disk);
-    for s in (start + 1..).take(jfs::default_table(mbr::MIN_SECTORS - mbr::JFS_START) as usize) {
+    for s in (start + 1..).take(jfs::default_table((mbr::MIN_SECTORS - mbr::JFS_START) as u64) as usize) {
         let mut bytes = old.bytes.borrow_mut();
         let sector = &mut bytes[s as usize * SECTOR..][..SECTOR];
         let text = std::str::from_utf8(sector).unwrap().trim_end_matches('\0').replace(" /arcane", " /jiro");
@@ -469,4 +469,47 @@ fn files_the_disk_cannot_hold_are_refused_before_it_is_erased() {
     let job = Job::new(disk.clone(), disk.part(mbr::JFS_START), leak_table(), account(), &src);
     assert_eq!(job.err(), Some(Refused::TooSmall));
     assert!(disk.bytes.borrow().iter().all(|&b| b == 0xAB));
+}
+
+/// Part of a disk of any size.
+#[derive(Clone)]
+struct Far(Rc<RefCell<crate::gpt::tests::Big>>, u64, u64);
+
+impl Disk for Far {
+    fn sectors(&self) -> u64 {
+        self.2
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        assert!(lba < self.2);
+        self.0.borrow_mut().read(self.1 + lba, buf)
+    }
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        assert!(lba < self.2);
+        self.0.borrow_mut().write(self.1 + lba, buf)
+    }
+    fn block_shift(&self) -> u8 {
+        self.0.borrow().block_shift()
+    }
+}
+
+#[test]
+fn a_disk_past_2_tib_is_installed_on_and_updated() {
+    for (sectors, shift) in [((6u64 << 31) + 5, 0), (9 << 31, 3)] {
+        let mut src = source();
+        let whole = Far(Rc::new(RefCell::new(crate::gpt::tests::Big::new(sectors, shift))), 0, sectors);
+        let start = mbr::jfs_start(shift) as u64;
+        let part = Far(whole.0.clone(), start, gpt::jfs_end(sectors, shift) - start);
+        let mut job = Job::new(whole.clone(), part.clone(), Table::leaked(1024), account(), &src).unwrap();
+        assert_eq!(run(&mut job, &mut src), State::Done);
+        assert_eq!(gpt::find_jfs(&mut whole.clone()), Some((start, part.2)));
+        let mut v = Volume::mount(part.clone(), Table::leaked(1 << 15)).unwrap();
+        assert!(v.usage().sectors > sectors - 100_000);
+        v.write("/arcane/home/mine", &data(5000, 9)).unwrap();
+        v.sync().unwrap();
+        let mut job = Job::update(whole.clone(), part.clone(), Table::leaked(1 << 15), &src).unwrap();
+        assert_eq!(run(&mut job, &mut src), State::Done);
+        let mut v = Volume::mount(part.clone(), Table::leaked(1 << 15)).unwrap();
+        assert_eq!(read_all(&mut v, "/arcane/home/mine"), data(5000, 9));
+        assert_eq!(read_all(&mut v, "/arcane/system/programs/hello.jx"), data(700, 4));
+    }
 }

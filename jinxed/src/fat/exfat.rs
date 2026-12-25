@@ -145,10 +145,10 @@ impl Set {
 }
 
 /// A sector kept: which, and what it holds.
-struct Kept(Option<u32>, [u8; SECTOR]);
+struct Kept(Option<u64>, [u8; SECTOR]);
 
 impl Kept {
-    fn load<S: Sectors>(&mut self, disk: &mut S, lba: u32) -> Result<(), Error> {
+    fn load<S: Sectors>(&mut self, disk: &mut S, lba: u64) -> Result<(), Error> {
         if self.0 != Some(lba) {
             self.0 = None;
             disk.read(lba, &mut self.1).map_err(|_| Error::Io)?;
@@ -169,9 +169,9 @@ impl Kept {
 pub struct Exfat<S> {
     disk: S,
     /// Its boot sector, the FAT, and cluster 2.
-    start: u32,
-    fat: u32,
-    heap: u32,
+    start: u64,
+    fat: u64,
+    heap: u64,
     /// Sectors a cluster.
     spc: u32,
     /// Clusters 2 to `clusters + 1` exist.
@@ -223,7 +223,7 @@ impl<S: Sectors> Exfat<S> {
         let (fat, fat_size, heap, clusters, root) = (u32_at(&s, 80), u32_at(&s, 84), u32_at(&s, 88), u32_at(&s, 92), u32_at(&s, 96));
         let good = fat >= 24
             && fat as u64 + fat_size as u64 <= heap as u64
-            && u64_at(&s, 72) <= count as u64
+            && u64_at(&s, 72) <= count
             && heap as u64 + clusters as u64 * spc as u64 <= u64_at(&s, 72)
             && clusters as u64 + 2 <= (fat_size as u64 * LINKS as u64) << k;
         if !good {
@@ -233,8 +233,8 @@ impl<S: Sectors> Exfat<S> {
         let mut v = Exfat {
             disk,
             start,
-            fat: start + (fat << k),
-            heap: start + (heap << k),
+            fat: start + ((fat as u64) << k),
+            heap: start + ((heap as u64) << k),
             spc: spc << k,
             clusters,
             root,
@@ -289,8 +289,8 @@ impl<S: Sectors> Exfat<S> {
     }
 
     /// The first sector of cluster `c`, which must be on the volume.
-    fn at(&self, c: u32) -> Result<u32, Error> {
-        if self.valid(c) { Ok(self.heap + (c - 2) * self.spc) } else { Err(Error::Broken) }
+    fn at(&self, c: u32) -> Result<u64, Error> {
+        if self.valid(c) { Ok(self.heap + (c as u64 - 2) * self.spc as u64) } else { Err(Error::Broken) }
     }
 
     fn bytes(&self) -> u32 {
@@ -311,7 +311,7 @@ impl<S: Sectors> Exfat<S> {
 
     /// Where the stream entry of `path`, which says where its bytes are, is.
     #[cfg(test)]
-    pub(super) fn stream(&mut self, path: &str) -> (u32, usize) {
+    pub(super) fn stream(&mut self, path: &str) -> (u64, usize) {
         let s = self.thing(path).unwrap().slots[1];
         (s.lba, s.off as usize)
     }
@@ -369,7 +369,7 @@ impl<S: Sectors> Exfat<S> {
     /// The cluster after `c` in its chain; None at its end.
     fn next(&mut self, c: u32) -> Result<Option<u32>, Error> {
         self.at(c)?;
-        self.link.load(&mut self.disk, self.fat + c / LINKS)?;
+        self.link.load(&mut self.disk, self.fat + (c / LINKS) as u64)?;
         match u32_at(&self.link.1, (c % LINKS) as usize * 4) {
             0xFFFF_FFF8.. => Ok(None),
             v if self.valid(v) && v != c => Ok(Some(v)),
@@ -391,7 +391,7 @@ impl<S: Sectors> Exfat<S> {
         for i in 0..n {
             let k = c + i;
             self.at(k)?;
-            self.link.load(&mut self.disk, self.fat + k / LINKS)?;
+            self.link.load(&mut self.disk, self.fat + (k / LINKS) as u64)?;
             put32(&mut self.link.1, (k % LINKS) as usize * 4, if i + 1 == n { then } else { k + 1 });
             if i + 1 == n || (k + 1).is_multiple_of(LINKS) {
                 self.link.store(&mut self.disk)?;
@@ -410,7 +410,7 @@ impl<S: Sectors> Exfat<S> {
             c = self.next(c)?.ok_or(Error::Broken)?;
         }
         self.bits_at = (want, c);
-        let lba = self.at(c)? + k % self.spc;
+        let lba = self.at(c)? + (k % self.spc) as u64;
         self.bits.load(&mut self.disk, lba)
     }
 
@@ -516,7 +516,7 @@ impl<S: Sectors> Exfat<S> {
         let mut s = [0u8; SECTOR];
         for _ in 0..self.count(chain.size.min(FOLDER_MAX)).min(self.clusters) {
             let first = self.at(c)?;
-            for lba in first..first + self.spc {
+            for lba in first..first + self.spc as u64 {
                 self.disk.read(lba, &mut s).map_err(|_| Error::Io)?;
                 for (i, raw) in s.as_chunks::<32>().0.iter().enumerate() {
                     if !f(Slot { lba, off: (i * 32) as u16 }, raw) {
@@ -588,7 +588,7 @@ impl<S: Sectors> Exfat<S> {
                 if i > 0 && k.is_multiple_of(self.spc) {
                     c = self.next(c)?.ok_or(Error::Broken)?;
                 }
-                let lba = self.at(c)? + k % self.spc;
+                let lba = self.at(c)? + (k % self.spc) as u64;
                 self.disk.read(lba, &mut s).map_err(|_| Error::Io)?;
             }
             let v = u16_at(&s, i * 2 % SECTOR) as u16;
@@ -734,7 +734,7 @@ impl<S: Sectors> Exfat<S> {
     /// Bytes `offset..offset + len` of `chain` in pieces, each whole sectors
     /// or part of one: `f(disk, sector, offset in it, bytes before, bytes)`.
     #[allow(clippy::type_complexity)]
-    fn pieces(&mut self, chain: Chain, offset: u32, len: usize, f: &mut dyn FnMut(&mut S, u32, usize, usize, usize) -> Result<(), Error>) -> Result<(), Error> {
+    fn pieces(&mut self, chain: Chain, offset: u32, len: usize, f: &mut dyn FnMut(&mut S, u64, usize, usize, usize) -> Result<(), Error>) -> Result<(), Error> {
         let bytes = self.bytes();
         let index = offset / bytes;
         // From where the last read of this file ended, if not past it.
@@ -749,7 +749,7 @@ impl<S: Sectors> Exfat<S> {
         }
         let (mut pos, mut done) = (offset, 0);
         while done < len {
-            let lba = self.at(c)? + pos % bytes / SECTOR as u32;
+            let lba = self.at(c)? + (pos % bytes / SECTOR as u32) as u64;
             let o = pos as usize % SECTOR;
             let left = len - done;
             let n = if o == 0 && left >= SECTOR {
@@ -871,7 +871,7 @@ impl<S: Sectors> Exfat<S> {
         let lba = self.at(c)?;
         let zeros = [0; 16 * SECTOR];
         for k in (0..self.spc).step_by(16) {
-            self.disk.write(lba + k, &zeros[..(self.spc - k).min(16) as usize * SECTOR]).map_err(|_| Error::Io)?;
+            self.disk.write(lba + k as u64, &zeros[..(self.spc - k).min(16) as usize * SECTOR]).map_err(|_| Error::Io)?;
         }
         Ok(())
     }

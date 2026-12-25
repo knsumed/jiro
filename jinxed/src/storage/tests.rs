@@ -38,14 +38,15 @@ fn a_model_keeps_printable_ascii_only() {
 
 #[test]
 fn a_transfer_in_commands() {
-    let all = |sectors, lba, n: usize, most| Some(runs(sectors, lba, n * SECTOR, most)?.collect::<Vec<_>>());
+    let all = |sectors: u64, lba, n: usize, most| Some(runs(sectors, lba, n * SECTOR, most)?.collect::<Vec<_>>());
     assert_eq!(all(1000, 7, 1, 128), Some(vec![(7, 0..512)]));
     assert_eq!(all(1000, 10, 128, 128), Some(vec![(10, 0..65536)]));
     assert_eq!(all(1000, 10, 130, 128), Some(vec![(10, 0..65536), (138, 65536..66560)]));
     assert_eq!(all(1000, 992, 8, 128).unwrap().len(), 1, "up to the last sector");
     assert_eq!(all(1000, 993, 8, 128), None, "the last one is past the end");
     assert_eq!(all(1000, 1000, 1, 128), None);
-    assert_eq!(all(u32::MAX, u32::MAX - 1, 2, 128), None, "the end does not wrap");
+    assert_eq!(all(u64::MAX, u64::MAX - 1, 2, 128), None, "the end does not wrap");
+    assert_eq!(all(6 << 31, 5 << 31, 2, 1), Some(vec![(5 << 31, 0..512), ((5 << 31) + 1, 512..1024)]));
     assert!(runs(1000, 0, 100, 128).is_none(), "not whole sectors");
 }
 

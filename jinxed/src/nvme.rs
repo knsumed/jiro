@@ -47,7 +47,7 @@ pub struct Nvme {
     max_run: usize,
     /// How long the controller may take to stop or to be ready, in µs.
     limit: u64,
-    sectors: u32,
+    sectors: u64,
     /// The size of its blocks (`wide::shift`), and whether it frees them.
     shift: u8,
     frees: bool,
@@ -212,7 +212,7 @@ impl Nvme {
         None
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.sectors
     }
 
@@ -225,7 +225,7 @@ impl Nvme {
         if self.frees { u32::MAX } else { 0 }
     }
 
-    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+    pub fn discard(&self, lba: u64, n: u32) -> Result<(), IoError> {
         unsafe { write_volatile(self.buf as *mut [u8; 16], range(lba as u64 >> self.shift, n >> self.shift)) };
         self.submit(1, deallocate(4, NSID, self.buf))
     }
@@ -240,7 +240,7 @@ impl Nvme {
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), self.max_run).ok_or(IoError)? {
             let part = &mut buf[part];
             self.submit(1, rw(1, false, NSID, at, part.len() / SECTOR, self.shift, self.buf, self.list))?;
@@ -250,7 +250,7 @@ impl Nvme {
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), self.max_run).ok_or(IoError)? {
             let part = &buf[part];
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buf as *mut u8, part.len()) };

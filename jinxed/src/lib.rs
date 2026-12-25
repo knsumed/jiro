@@ -18,6 +18,7 @@ pub mod fat;
 pub mod fs;
 pub mod gfx;
 pub mod glass;
+pub mod gpt;
 pub mod mac;
 pub mod hda;
 pub mod image;

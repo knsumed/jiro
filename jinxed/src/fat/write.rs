@@ -249,7 +249,7 @@ impl<S: Sectors> Fat<S> {
     }
 
     /// Changes sector `lba` with `f`.
-    fn edit(&mut self, lba: u32, f: impl FnOnce(&mut [u8; SECTOR])) -> Result<(), Error> {
+    fn edit(&mut self, lba: u64, f: impl FnOnce(&mut [u8; SECTOR])) -> Result<(), Error> {
         let mut s = [0; SECTOR];
         self.disk.read(lba, &mut s).map_err(|_| Error::Io)?;
         f(&mut s);
@@ -264,7 +264,7 @@ impl<S: Sectors> Fat<S> {
         let per = if self.l.kind == Kind::Fat16 { 2 } else { 4 };
         let at = c as u64 * per;
         let rel = (at / SECTOR as u64) as u32;
-        let lba = self.l.fat + rel;
+        let lba = self.l.fat + rel as u64;
         if self.cached != Some(lba) {
             self.cached = None;
             self.disk.read(lba, &mut self.cache).map_err(|_| Error::Io)?;
@@ -310,7 +310,7 @@ impl<S: Sectors> Fat<S> {
     /// Writes `cache`, sector `rel` of a FAT, to every FAT.
     fn store(&mut self, rel: u32) -> Result<(), Error> {
         for i in 0..self.l.fats {
-            let lba = self.l.fat + i * self.l.fat_size + rel;
+            let lba = self.l.fat + i as u64 * self.l.fat_size as u64 + rel as u64;
             if self.disk.write(lba, &self.cache).is_err() {
                 self.cached = None;
                 return Err(Error::Io);
@@ -390,7 +390,7 @@ impl<S: Sectors> Fat<S> {
     }
 
     /// The first sector of cluster `c`, which must be on the volume.
-    fn at(&self, c: u32) -> Result<u32, Error> {
+    fn at(&self, c: u32) -> Result<u64, Error> {
         if !self.l.valid(c) {
             return Err(Error::Broken);
         }
@@ -490,7 +490,7 @@ impl<S: Sectors> Fat<S> {
             if !part.is_empty() {
                 let mut s = [0; SECTOR];
                 s[..part.len()].copy_from_slice(part);
-                self.disk.write(lba + (whole.len() / SECTOR) as u32, &s).map_err(|_| Error::Io)?;
+                self.disk.write(lba + (whole.len() / SECTOR) as u64, &s).map_err(|_| Error::Io)?;
             }
             rest = after;
         }
@@ -500,7 +500,7 @@ impl<S: Sectors> Fat<S> {
     fn zero_cluster(&mut self, c: u32) -> Result<(), Error> {
         let lba = self.at(c)?;
         for k in 0..self.l.spc {
-            self.disk.write(lba + k, &[0; SECTOR]).map_err(|_| Error::Io)?;
+            self.disk.write(lba + k as u64, &[0; SECTOR]).map_err(|_| Error::Io)?;
         }
         Ok(())
     }
@@ -622,7 +622,7 @@ impl<S: Sectors> Fat<S> {
                 return Err(e);
             }
             let first = self.at(c)?;
-            'fill: for lba in first..first + self.l.spc {
+            'fill: for lba in first..first + self.l.spc as u64 {
                 for i in 0..SECTOR / 32 {
                     run[k] = Slot { lba, off: (i * 32) as u16 };
                     k += 1;
@@ -801,7 +801,7 @@ impl<S: Sectors> Fat<S> {
         let mut pos = at;
         let mut done = 0;
         while done < data.len() {
-            let lba = self.at(c)? + pos / SECTOR as u32;
+            let lba = self.at(c)? + (pos / SECTOR as u32) as u64;
             let o = (pos % SECTOR as u32) as usize;
             let left = data.len() - done;
             let n = if o == 0 && left >= SECTOR { left / SECTOR * SECTOR } else { (SECTOR - o).min(left) };

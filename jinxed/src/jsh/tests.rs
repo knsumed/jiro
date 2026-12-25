@@ -1183,7 +1183,7 @@ fn a_file_moved_from_a_stick_is_on_the_disk_before_the_stick_loses_it() {
     // Power is cut: only what the disk has counts.
     let mut sector = [0; jfs::SECTOR];
     let count = s.vol.disk().sectors();
-    let mut raw = MemDisk::new(count);
+    let mut raw = MemDisk::new(count as u32);
     for lba in 0..count {
         s.vol.disk().read(lba, &mut sector).unwrap();
         raw.write(lba, &sector).unwrap();
