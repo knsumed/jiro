@@ -81,7 +81,7 @@ static void no_exec(void) {
     unsigned char *jit = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     memcpy(jit, answer, sizeof answer);
     check(run(jit) == no, "a mapping was run");
-    check(run(jit + 4096) == (has_nx ? no : -SEGV_ACCERR) || !has_nx, "a page never touched was run");
+    check(!has_nx || run(jit + 4096) == no, "a page never touched was run");
     mprotect(jit, 4096, PROT_READ | PROT_EXEC);
     check(run(jit) == 42, "code it made does not run");
     if (sigsetjmp(back, 1) == 0) {

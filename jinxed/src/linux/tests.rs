@@ -869,3 +869,52 @@ fn a_view_shows_only_its_places() {
         assert!(parse(bad).is_none(), "{bad:?}");
     }
 }
+
+#[test]
+fn elf_says_what_is_run() {
+    const GNU_STACK: u32 = 0x6474_E551;
+    let of = |b: &[u8]| elf::parse(b, SIZE).map(|i| (i.exec_stack, i.exec_all)).unwrap();
+    let flags64 = 64 + 5 * 56 + 4;
+    let mut b = header(3, Some(GNU_STACK));
+    assert_eq!(of(&b), (false, false));
+    b[flags64] = 7;
+    assert_eq!(of(&b), (true, false));
+    assert_eq!(of(&header(3, None)), (false, false), "an x86_64 program that says nothing");
+    // An i386 one that says nothing is from before anyone asked.
+    let mut b = header32(3, 3);
+    assert_eq!(of(&b), (false, true));
+    b[52..56].copy_from_slice(&GNU_STACK.to_le_bytes());
+    assert_eq!(of(&b), (false, false));
+    b[52 + 24] = 7;
+    assert_eq!(of(&b), (true, false));
+
+    // Not present; read; written; run.
+    assert!(elf::may_fault(PROT_READ, 4) && !elf::may_fault(PROT_READ, 7) && !elf::may_fault(PROT_READ | PROT_WRITE, 0x15));
+    assert!(elf::may_fault(PROT_READ | PROT_EXEC, 0x14) && !elf::may_fault(0, 4));
+}
+
+#[test]
+fn places_are_random_and_apart() {
+    for bits32 in [false, true] {
+        assert_eq!(Layout::new(&[0; 24], bits32), Layout::default());
+        let l = Layout::new(&[0xFF; 24], bits32);
+        for v in [l.image, l.mmap, l.interp, l.stack, l.brk] {
+            assert!(v > 0 && v % PAGE == 0);
+        }
+        assert!(l.start < PAGE && l.start % 16 == 0);
+        assert!(!bits32 || l.image < 1 << 20 && l.stack < 1 << 20);
+    }
+    let img = elf::parse(&header(3, None), SIZE).unwrap();
+    let up = img.moved(5 * PAGE);
+    assert_eq!((up.entry, up.phdr, up.end), (img.entry + 5 * PAGE, img.phdr + 5 * PAGE, img.end + 5 * PAGE));
+    assert_eq!(up.loads()[3].vaddr, img.loads()[3].vaddr + 5 * PAGE);
+
+    let mut v = Vmas::new();
+    let from = MMAP_BASE + 77 * PAGE;
+    v.look_from(from);
+    assert_eq!(v.free_range(PAGE), Some(from));
+    // What only fits before it goes there.
+    assert_eq!(v.free_range(MMAP_END - MMAP_BASE), Some(MMAP_BASE));
+    v.look_from(MMAP_END);
+    assert_eq!(v.free_range(PAGE), Some(MMAP_BASE));
+}
