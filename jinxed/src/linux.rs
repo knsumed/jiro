@@ -17,6 +17,7 @@ pub mod drm;
 pub mod elf;
 pub mod fds;
 pub mod i386;
+pub mod ipc;
 pub mod jobs;
 pub mod locale;
 pub mod locks;

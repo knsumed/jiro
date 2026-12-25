@@ -362,6 +362,7 @@ fn fds_whose_close_others_may_hear() {
         Fd::Event { id, gen, nonblock },
         Fd::Timer { id, gen, nonblock },
         Fd::Notify { id, gen, nonblock },
+        Fd::Queue { id, gen, read: true, write: true, nonblock },
         Fd::Pcm { id, gen, nonblock },
         Fd::Drm { id, gen, nonblock },
     ];

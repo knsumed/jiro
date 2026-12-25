@@ -125,13 +125,12 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     Some(match n {
         nr::UNAME => put(lx, root, a[0], &abi::uname()),
         nr::GETUID | nr::GETGID | nr::GETEUID | nr::GETEGID => abi::UID as i64,
-        nr::SET_ROBUST_LIST => 0,
+        nr::SET_ROBUST_LIST if a[1] != 24 => -EINVAL,
+        nr::SET_ROBUST_LIST => super::proc::set_robust_list(a[0]),
+        nr::GET_ROBUST_LIST => super::result(super::proc::robust_list(lx, root, a)),
         // Not here: C libraries do without the first, libuv without io_uring
         // (its three calls).
         nr::RSEQ | 425..=427 => -abi::ENOSYS,
-        // No list is walked when a thread ends without its locks: the C
-        // library asks only for its own.
-        nr::GET_ROBUST_LIST => -EPERM,
         nr::ARCH_PRCTL => match a[0] {
             // ARCH_SET_FS: only user addresses (a bad one would fault in jinxed).
             0x1002 if a[1] < 0x8000_0000_0000 => {
@@ -220,8 +219,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             sched::yield_now();
             0
         }
-        // No sandbox here: a program that wants one goes on without.
-        nr::SECCOMP => -EINVAL,
         // One processor: every barrier is already there.
         nr::MEMBARRIER => {
             // GLOBAL, GLOBAL_EXPEDITED, PRIVATE_EXPEDITED, its SYNC_CORE, and
@@ -281,6 +278,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
         })(),
         // What only root may do, which nobody is here: syslog, vhangup,
+        // (setns: no namespaces, `clone` says the same),
         // pivot_root, chroot, acct to setdomainname, iopl, ioperm, modules,
         // kexec, open_by_handle_at, setns, bpf.
         103 | 153 | 155 | 161 | 163..=173 | 175 | 176 | 246 | 304 | 308 | 313 | 320 | 321 => -EPERM,

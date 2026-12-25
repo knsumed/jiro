@@ -24,6 +24,7 @@ mod mapped;
 pub mod mem;
 pub mod memfd;
 pub mod misc;
+mod mq;
 mod netconf;
 pub mod notify;
 pub mod opens;
@@ -31,7 +32,7 @@ pub mod pad;
 mod pipe;
 mod proc;
 mod procfs;
-pub mod ptrace;
+mod ptrace;
 mod seccomp;
 mod shm;
 pub mod shared;
@@ -39,6 +40,7 @@ pub mod pty;
 pub mod signal;
 pub mod snd;
 pub mod sock;
+mod sysv;
 mod timers;
 pub mod tty;
 
@@ -192,12 +194,23 @@ pub fn release(at: u64) -> bool {
     lx.users == 0
 }
 
+/// The Linux thread in `slot` ends, `last`: with its process; its memory (page
+/// tables `root`) is still there.
+pub fn ending(slot: usize, root: u64, last: bool, outcome: jinxed::tasks::Outcome) {
+    ptrace::ending(slot, outcome);
+    proc::leave_locks(slot, root);
+    if last {
+        sysv::ending(sched::id_of(slot));
+    }
+}
+
 /// The task in `slot` ended or was stopped: it waits for nothing anymore.
 pub fn ended(slot: usize) {
     proc::ended(slot);
     signal::ended(slot);
     io::unwatch(slot);
     locks::unwatch(slot);
+    sysv::ended(slot);
 }
 
 /// Most bytes one read or write moves (a program asking more gets less).
@@ -374,6 +387,8 @@ pub fn destroy(at: u64) {
     }
     if let Some(v) = view.filter(|v| !all().any(|l| l.view.is_some_and(|o| core::ptr::eq(o, *v)))) {
         shm::forget(v);
+        sysv::forget(v);
+        mq::forget(v);
     }
     io::collect();
 }
@@ -900,6 +915,25 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::SET_TID_ADDRESS => proc::set_tid_address(a[0]),
         nr::PTRACE => result(ptrace::call(lx, root, a)),
         nr::PROCESS_VM_READV | nr::PROCESS_VM_WRITEV => result(ptrace::copy(s, lx, n == nr::PROCESS_VM_WRITEV, a)),
+        nr::SHMGET => result(sysv::shmget(lx, a)),
+        nr::SHMAT => result(sysv::shmat(lx, root, a)),
+        nr::SHMDT => result(sysv::shmdt(lx, root, a[0])),
+        nr::SHMCTL => result(sysv::shmctl(lx, root, a)),
+        nr::SEMGET => result(sysv::semget(lx, a)),
+        nr::SEMOP => result(sysv::semop(lx, root, a, 0)),
+        nr::SEMTIMEDOP => result(sysv::semop(lx, root, a, a[3])),
+        nr::SEMCTL => result(sysv::semctl(lx, root, a)),
+        nr::MSGGET => result(sysv::msgget(lx, a)),
+        nr::MSGSND => result(sysv::msgsnd(lx, root, a)),
+        nr::MSGRCV => result(sysv::msgrcv(lx, root, a)),
+        nr::MSGCTL => result(sysv::msgctl(lx, root, a)),
+        nr::MQ_OPEN => result(mq::open(lx, root, a)),
+        nr::MQ_UNLINK => result(mq::unlink(lx, root, a[0])),
+        nr::MQ_TIMEDSEND => result(mq::send(lx, root, a)),
+        nr::MQ_TIMEDRECEIVE => result(mq::receive(lx, root, a)),
+        nr::MQ_NOTIFY => result(mq::notify(lx, root, a)),
+        nr::MQ_GETSETATTR => result(mq::attr(lx, root, a)),
+        nr::UNSHARE => result(proc::unshare(lx, a[0])),
         nr::KCMP => result(ptrace::kcmp(lx, a)),
         nr::SECCOMP => result(seccomp::call(lx, root, a)),
         nr::GETPID => lx.leader as i64,

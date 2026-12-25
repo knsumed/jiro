@@ -270,7 +270,7 @@ pub fn meta_fd(f: Fd) -> Result<Meta, i64> {
         Fd::Sock { id, .. } => made(Kind::Socket, super::sock::ino(id)),
         Fd::Inet { id, .. } => made(Kind::Socket, super::inet::ino(id)),
         Fd::Mem { id, gen, .. } => Ok(memory(id, gen)),
-        Fd::Epoll { id, .. } | Fd::Event { id, .. } | Fd::Timer { id, .. } | Fd::Notify { id, .. } => made(Kind::File, 0x4000 + id as u64),
+        Fd::Epoll { id, .. } | Fd::Event { id, .. } | Fd::Timer { id, .. } | Fd::Notify { id, .. } | Fd::Queue { id, .. } => made(Kind::File, 0x4000 + id as u64),
         Fd::Signals { .. } | Fd::Pid { .. } => made(Kind::File, 0x5000),
         _ => Err(-EBADF),
     }
@@ -349,7 +349,7 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
             // It holds numbers that are its program's own.
             Fd::Epoll { .. } => return Err(-ENXIO),
             // As Linux: what has no file behind it is not opened again.
-            Fd::Sock { .. } | Fd::Inet { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } => return Err(-ENXIO),
+            Fd::Sock { .. } | Fd::Inet { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Signals { .. } | Fd::Pid { .. } => return Err(-ENXIO),
             // Another stream, if there is room for one.
             Fd::Pcm { id, .. } => super::snd::open(super::snd::what(id), flags & 0o4000 != 0)?,
             Fd::Ctl { .. } => super::snd::open(Snd::Control, flags & 0o4000 != 0)?,
@@ -477,6 +477,8 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Event { id, gen, nonblock } => super::event::read_event(lx, root, id, gen, nonblock, buf, len),
         Fd::Timer { id, gen, nonblock } => super::event::read_timer(lx, root, id, gen, nonblock, buf, len),
         Fd::Notify { id, gen, nonblock } => super::notify::read(lx, root, id, gen, nonblock, buf, len),
+        // (Not a text of its state, as on Linux: `mq_getattr` tells it.)
+        Fd::Queue { .. } => Err(-EINVAL),
         Fd::Signals { mask, nonblock } => super::notify::read_signals(lx, root, mask, nonblock, buf, len),
         Fd::Ctl { .. } => super::snd::read_events(lx, root, fd, buf, len),
         Fd::Input { .. } => super::pad::read(lx, root, fd, buf, len),
@@ -622,7 +624,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             return Ok(n);
         }
         Fd::Event { id, gen, nonblock } => return super::event::write_event(lx, root, id, gen, nonblock, buf, len),
-        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => return Err(-EINVAL),
+        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => return Err(-EINVAL),
         _ => {}
     }
     let mut data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -630,7 +632,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Full => Err(-ENOSPC),
         Fd::Tty | Fd::Pty { .. } | Fd::Dir { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } => Err(-EBADF),
-        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Queue { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => Err(-EBADF),
         Fd::File { open } => {
             let Open { path, pos, flags, .. } = *opens::get(open);
             if flags & O_ACCMODE == O_RDONLY {
@@ -1488,7 +1490,7 @@ pub fn open_flags(f: Fd) -> u32 {
         Fd::File { open } => opens::get(open).flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH),
         Fd::Mem { ro: true, .. } => O_RDONLY,
         Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY }) | if nonblock { 0o4000 } else { 0 },
-        Fd::Pty { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. } => O_RDWR | if nonblock { 0o4000 } else { 0 },
+        Fd::Pty { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Queue { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. } => O_RDWR | if nonblock { 0o4000 } else { 0 },
         Fd::Dir { open } => O_RDONLY | O_DIRECTORY | opens::get(open).flags & O_PATH,
         _ => O_RDWR,
     }
@@ -1514,7 +1516,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
                     let flags = &mut opens::get(*open).flags;
                     *flags = (*flags & !(O_APPEND | O_NONBLOCK)) | (arg as u32 & (O_APPEND | O_NONBLOCK));
                 }
-                Some(Fd::Pipe { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. }) => {
+                Some(Fd::Pipe { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Queue { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
                 Some(t @ (Fd::Tty | Fd::Pty { .. })) => *t = super::pty::unblocked(*t, arg & 0o4000 != 0),

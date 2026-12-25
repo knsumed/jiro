@@ -710,7 +710,8 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     let flat = crate::lx::answered_by(slot);
     if linux_of(slot) != 0 {
-        crate::lx::ptrace::ending(slot, outcome);
+        let root = slots()[slot].space.as_ref().map_or(0, |s| s.root);
+        crate::lx::ending(slot, root, !table().get(slot).thread, outcome);
         crate::lx::jobs::ending(slot, crate::lx::signal::lx_at(linux_of(slot)));
     }
     if let Some(space) = slots()[slot].space.take() {

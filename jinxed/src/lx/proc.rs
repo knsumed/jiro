@@ -8,12 +8,12 @@
 use core::ptr::addr_of_mut;
 
 use jinxed::fs::{self, Path};
-use jinxed::linux::abi::{self, E2BIG, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, EMFILE, ENOEXEC, ENOMEM, ENOSYS, ETIMEDOUT};
+use jinxed::linux::abi::{self, E2BIG, EACCES, EAGAIN, EFAULT, EINTR, EINVAL, EDEADLK, EMFILE, ENOEXEC, ENOMEM, ENOSYS, EPERM, ESRCH, ETIMEDOUT};
 use jinxed::linux::elf;
 use jinxed::linux::fds::Fd;
 use jinxed::linux::jobs::RLIMIT_NPROC;
 use jinxed::linux::view::View;
-use jinxed::linux::{MAX_PAGES, PAGE};
+use jinxed::linux::{page_down, MAX_PAGES, PAGE};
 use jinxed::memory::paging::PageTables;
 use jinxed::tasks::{Outcome, MAX_TASKS};
 
@@ -33,6 +33,10 @@ const CLONE_SETTLS: u64 = 0x8_0000;
 const CLONE_PARENT_SETTID: u64 = 0x10_0000;
 const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
 const CLONE_CHILD_SETTID: u64 = 0x100_0000;
+/// CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID, NEWNET: worlds of
+/// its own. There are none, and a sandbox must hear so: arcane keeps programs
+/// apart itself (`View`, seccomp).
+const CLONE_NEW: u64 = 0x7e02_0000;
 
 /// A thread waiting in `futex`: the key of its word (`NO_KEY`: none), and
 /// its bit set.
@@ -40,16 +44,123 @@ const CLONE_CHILD_SETTID: u64 = 0x100_0000;
 struct Waiter {
     key: (u64, u64),
     bits: u32,
+    /// It waits to have the lock at `key` (FUTEX_LOCK_PI): who gives it up
+    /// hands it over.
+    lock: bool,
 }
 
 const NO_KEY: (u64, u64) = (0, 0);
-const NOBODY: Waiter = Waiter { key: NO_KEY, bits: 0 };
+const NOBODY: Waiter = Waiter { key: NO_KEY, bits: 0, lock: false };
 
 /// By task slot.
 static mut WAITERS: [Waiter; MAX_TASKS] = [NOBODY; MAX_TASKS];
 /// Where each thread wants 0 written when it ends (`CLONE_CHILD_CLEARTID`,
 /// `set_tid_address`), by slot.
 static mut CLEAR_TID: [u64; MAX_TASKS] = [0; MAX_TASKS];
+/// Where each thread keeps the list of the locks it has that others must get
+/// when it dies (`set_robust_list`), by slot.
+static mut ROBUST: [u64; MAX_TASKS] = [0; MAX_TASKS];
+/// Most locks looked at in one list (as Linux: it may be a ring).
+const ROBUST_MAX: usize = 2048;
+
+/// In the word of such a lock, and of one with FUTEX_LOCK_PI: someone waits;
+/// its owner died; and the owner's id.
+const WAITERS_BIT: u32 = 1 << 31;
+const OWNER_DIED: u32 = 1 << 30;
+const TID: u32 = OWNER_DIED - 1;
+
+fn robust() -> &'static mut [u64; MAX_TASKS] {
+    // SAFETY: jinxed runs one task at a time.
+    unsafe { &mut *addr_of_mut!(ROBUST) }
+}
+
+pub fn set_robust_list(at: u64) -> i64 {
+    robust()[sched::current_slot()] = at;
+    0
+}
+
+/// `get_robust_list(id, *head, *len)`: of its own threads.
+pub fn robust_list(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    let slot = if a[0] as i32 == 0 { sched::current_slot() } else { sched::slot_of(a[0] as u32).ok_or(-ESRCH)? };
+    if sched::linux_of(slot) != sched::linux_of(sched::current_slot()) {
+        return Err(-EPERM);
+    }
+    for (at, v) in [(a[1], robust()[slot]), (a[2], 24)] {
+        user(lx, root, at, 8, true).ok_or(-EFAULT)?.copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(0)
+}
+
+/// The thread in `slot` ends (its memory is still there, but maybe not the
+/// one the CPU has now): the locks in its list are marked, and who waits for
+/// one is woken.
+pub fn leave_locks(slot: usize, root: u64) {
+    let head = core::mem::take(&mut robust()[slot]);
+    if head == 0 {
+        return;
+    }
+    let lx = super::signal::lx_at(sched::linux_of(slot));
+    // Only what is in memory now: a lock it has, it wrote.
+    let copy = |lx: &mut Lx, at: u64, b: &mut [u8], write: bool| {
+        let last = at.checked_add(b.len() as u64 - 1);
+        last.is_some_and(|l| super::mem::mapped(root, page_down(at)) && super::mem::mapped(root, page_down(l))) && super::mem::other(lx, root, at, b, write, false) == b.len()
+    };
+    let word = |lx: &mut Lx, at: u64| {
+        let mut b = [0; 8];
+        copy(lx, at, &mut b, false).then(|| u64::from_le_bytes(b))
+    };
+    let (Some(first), Some(offset), Some(pending)) = (word(lx, head), word(lx, head.wrapping_add(8)), word(lx, head.wrapping_add(16))) else { return };
+    let id = sched::id_of(slot);
+    let leave = |lx: &mut Lx, entry: u64, waiting: bool| {
+        // (Bit 0 of an entry: a lock of FUTEX_LOCK_PI.)
+        let at = (entry & !1).wrapping_add(offset);
+        let mut b = [0; 4];
+        if at % 4 != 0 || !copy(lx, at, &mut b, false) {
+            return;
+        }
+        let v = u32::from_le_bytes(b);
+        let key = key(lx, root, at, false);
+        if v & TID != id {
+            // It died between giving it up and waking the next.
+            if waiting && v == 0 && entry & 1 == 0 {
+                wake(key, 1, !0);
+            }
+            return;
+        }
+        let new = if entry & 1 != 0 { next_owner(key, OWNER_DIED) } else { v & WAITERS_BIT | OWNER_DIED };
+        copy(lx, at, &mut new.to_le_bytes(), true);
+        if entry & 1 == 0 && v & WAITERS_BIT != 0 {
+            wake(key, 1, !0);
+        }
+    };
+    let mut entry = first;
+    for _ in 0..ROBUST_MAX {
+        if entry & !1 == head || entry & !1 == 0 {
+            break;
+        }
+        // Read before: who is woken may take it out.
+        let next = word(lx, entry & !1);
+        if entry & !1 != pending & !1 {
+            leave(lx, entry, false);
+        }
+        let Some(next) = next else { break };
+        entry = next;
+    }
+    if pending & !1 != 0 {
+        leave(lx, pending, true);
+    }
+}
+
+/// The lock at `key` goes to the first who waits for it, if one does: the
+/// word it has then.
+fn next_owner(key: (u64, u64), marks: u32) -> u32 {
+    let mut all = waiters().iter_mut().enumerate().filter(|(_, w)| w.key == key && w.lock);
+    let Some((slot, w)) = all.next() else { return marks };
+    let more = all.next().is_some();
+    *w = NOBODY;
+    sched::wake_slot(slot);
+    sched::id_of(slot) | marks | if more { WAITERS_BIT } else { 0 }
+}
 
 fn waiters() -> &'static mut [Waiter; MAX_TASKS] {
     unsafe { &mut *addr_of_mut!(WAITERS) }
@@ -62,6 +173,7 @@ fn clear_tid() -> &'static mut [u64; MAX_TASKS] {
 pub fn ended(slot: usize) {
     waiters()[slot] = NOBODY;
     clear_tid()[slot] = 0;
+    robust()[slot] = 0;
 }
 
 pub fn set_tid_address(at: u64) -> i64 {
@@ -90,7 +202,7 @@ fn wake(key: (u64, u64), n: u32, bits: u32) -> i64 {
         if woken >= n {
             break;
         }
-        if w.key == key && w.bits & bits != 0 {
+        if w.key == key && w.bits & bits != 0 && !w.lock {
             *w = NOBODY;
             sched::wake_slot(slot);
             woken += 1;
@@ -137,7 +249,7 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
                 return Err(-EAGAIN);
             }
             let me = sched::current_slot();
-            waiters()[me] = Waiter { key: key(lx, root, addr, private), bits };
+            waiters()[me] = Waiter { key: key(lx, root, addr, private), bits, lock: false };
             sched::block(until);
             if waiters()[me].key != NO_KEY {
                 waiters()[me] = NOBODY;
@@ -162,14 +274,79 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
                 if moved >= a[3] as u32 {
                     break;
                 }
-                if w.key == from {
+                if w.key == from && !w.lock {
                     w.key = to;
                     moved += 1;
                 }
             }
             Ok(woken + if op == 4 { moved as i64 } else { 0 })
         }
+        // LOCK_PI (until a clock time), TRYLOCK_PI, LOCK_PI2 (until a time of
+        // the one that always goes on). Nobody has a priority here: the lock
+        // goes to who waits in turn.
+        6 | 8 | 13 => {
+            let until = match a[3] {
+                at if at != 0 && op != 8 => {
+                    let b: [u8; 16] = user(lx, root, at, 16, false).ok_or(-EFAULT)?.try_into().unwrap();
+                    let clock = if op == 6 || a[1] & 256 != 0 { super::misc::real_ns() } else { sched::now_ms() * 1_000_000 };
+                    let ns = abi::read_timespec(&b).ok_or(-EINVAL)?.saturating_sub(clock);
+                    Some(sched::now_ms().saturating_add(ns.div_ceil(1_000_000)))
+                }
+                _ => None,
+            };
+            let id = sched::current_id();
+            let (was, key) = (word(lx)?, key(lx, root, addr, private));
+            if was & TID == 0 {
+                let more = waiters().iter().any(|w| w.key == key && w.lock);
+                put_u32(lx, root, addr, id | was & OWNER_DIED | if more { WAITERS_BIT } else { 0 })?;
+                return Ok(0);
+            }
+            if was & TID == id {
+                return Err(-EDEADLK);
+            }
+            if op == 8 {
+                return Err(-EAGAIN);
+            }
+            if sched::slot_of(was & TID).is_none() {
+                return Err(-ESRCH);
+            }
+            put_u32(lx, root, addr, was | WAITERS_BIT)?;
+            let me = sched::current_slot();
+            waiters()[me] = Waiter { key, bits: 0, lock: true };
+            sched::block(until);
+            if waiters()[me].key != NO_KEY {
+                waiters()[me] = NOBODY;
+                // (EINTR: the C library asks again.)
+                return Err(if until.is_some_and(|u| u <= sched::now_ms()) { -ETIMEDOUT } else { -EINTR });
+            }
+            Ok(0)
+        }
+        // UNLOCK_PI
+        7 => {
+            if word(lx)? & TID != sched::current_id() {
+                return Err(-EPERM);
+            }
+            user(lx, root, addr, 4, true).ok_or(-EFAULT)?;
+            let new = next_owner(key(lx, root, addr, private), 0);
+            put_u32(lx, root, addr, new)?;
+            Ok(0)
+        }
+        // shortcut: no FUTEX_WAIT_REQUEUE_PI, which glibc's conditions
+        // stopped using; add it for a program that calls it itself.
         _ => Err(-ENOSYS),
+    }
+}
+
+/// `unshare`: a program's tables of files and its folder are its threads'
+/// only, never another program's.
+pub fn unshare(lx: &Lx, flags: u64) -> Result<i64, i64> {
+    const FS: u64 = 0x200;
+    const FILES: u64 = 0x400;
+    const SYSVSEM: u64 = 0x4_0000;
+    match flags {
+        f if f & CLONE_NEW != 0 => Err(-EPERM),
+        f if f & !(FS | FILES | SYSVSEM) != 0 || f != 0 && lx.users > 1 => Err(-EINVAL),
+        _ => Ok(0),
     }
 }
 
@@ -204,6 +381,9 @@ fn crowded(lx: &Lx) -> bool {
 /// `clone`; with CLONE_PIDFD, a file for the new process goes to `pidfd`.
 pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> Result<i64, i64> {
     let (flags, stack, ptid, ctid, tls) = (a[0], a[1], a[2], a[3], a[4]);
+    if flags & CLONE_NEW != 0 {
+        return Err(-EPERM);
+    }
     // FS must hold a user address: jinxed loads it at every switch.
     if flags & CLONE_SETTLS != 0 && tls >= 0x8000_0000_0000 {
         return Err(-EINVAL);

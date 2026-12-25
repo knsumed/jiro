@@ -148,6 +148,7 @@ fn a_program_kept_apart_has_the_trees_too() {
 
 fn some_task() -> Task<'static> {
     Task {
+        kept: [0; 4],
         id: 12,
         leader: 12,
         parent: 3,
