@@ -310,7 +310,7 @@ impl Row {
 }
 
 fn private(out: &mut (impl Write + ?Sized), cmd: &str) -> core::fmt::Result {
-    bad!(out, "{}: the account file is private", cmd)
+    bad!(out, "{}: this file is private", cmd)
 }
 
 /// What `bluetooth` is told to do: nothing, but for a word it knows, with a

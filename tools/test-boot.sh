@@ -1587,7 +1587,7 @@ colours_in login-box 0 0 800 700 232323 3a7bd5 c9b98f
 pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
-serial_has login "cat: the account file is private"
+serial_has login "cat: this file is private"
 serial_has login "pao@arcane"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0
@@ -3168,6 +3168,69 @@ count usb-mute -eq "$(grep -c "UHCI port 1: 1 keyboards" build/usb-mute.serial)"
 if grep -m1 -A1 "data 0xed" build/ps2.trace | grep -q "data 0x00"; then echo "PASS [usb-mute] the PS/2 lights are set at the start"
 else echo "FAIL [usb-mute] the PS/2 lights are left as they were"; ok=0; fi
 if grep -q "jinxed panic" build/usb-refused.serial build/usb-mute.serial; then echo "FAIL [usb-refused] unexpected panic"; ok=0; fi
+
+# bluetooth: an adapter and devices played by tests/usb/bluetooth.py: a
+# keyboard over LE, paired with the six digits it types (which it reads on
+# COM1 as a person would on the screen), and a classic mouse, that opens the
+# menu; junk harms nothing. After a restart the keyboard comes back, with
+# another address; what has the mouse's address and not its key does not get
+# in, the mouse does. No command shows their keys. One that is forgotten
+# stays away.
+radio() { local k; for k in "$@"; do echo "usb:dongle=$k"; done; }
+usb_devices dongle
+cp build/arcane-disk.img build/bluetooth-disk.img
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_VGA=std BOOT_DISK=build/bluetooth-disk.img BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
+  boot build/arcane.img bluetooth until:bluetooth:on $(radio show,keys,mouse) $(keys "bluetooth scan") pause2 $(keys "bluetooth" "bluetooth pair 9") \
+  pause2 $(keys "bluetooth") pause1 $(radio code,build/bluetooth.serial) until:keyboard:connected pause1 $(radio type,keys,echo_by_radio) pause1 \
+  $(keys "bluetooth scan") pause2 $(keys "bluetooth pair 11") until:mouse:connected pause1 $(radio junk) pause1 \
+  $(radio move,mouse,-127,127,0{,,,,,,,,,,} move,mouse,40,-20,0 move,mouse,0,0,1 move,mouse,0,0,0) pause1 shot:bluetooth-menu \
+  $(radio move,mouse,0,0,1 move,mouse,0,0,0) pause1 $(keys "cat /arcane/system/bluetooth.txt") $(radio lose,keys) pause3 \
+  $(radio type,keys,echo_back_again) pause1 $(radio key,mouse) pause1 $(keys "bluetooth")
+for line in "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 1 bluetooth" "bluetooth: on, classic and LE, 0 paired" "  9  keyboard, not paired: Keys" \
+  " 10  mouse, not paired: Mouse" "bluetooth: paired with C1:A0:B0:C0:D0:01 (P-256, code checked)" "jsh> echo by radio" "9  keyboard, connected, 87%: Keys" \
+  "bluetooth: paired with 0C:11:22:33:44:01 (P-256, no code, its keys are ignored)" "bluetooth: mouse connected (keys: false, pointer: true, gamepad: false)" \
+  "cat: this file is private" "jsh> echo back again" "11  mouse, paired: Mouse"; do
+  serial_has bluetooth "$line"
+done
+pixel bluetooth-menu 200 319 161020
+radio_has() { if grep -qF -- "$2" build/usbdev/dongle.log; then echo "PASS [$1] the adapter saw '$2'"; else echo "FAIL [$1] the adapter did not see '$2'"; ok=0; fi; }
+radio_has bluetooth "Mouse: ended by the PC: 5"
+echo dongle=show,keys,thief >> build/usbdev/say
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_DISK=build/bluetooth-disk.img BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
+  boot build/arcane.img bluetooth-again until:keyboard:connected pause1 $(radio type,keys,echo_still_here) pause2 $(keys "bluetooth") $(radio show,keys,mouse) \
+  $(keys "bluetooth connect 2") until:mouse:connected $(keys "bluetooth forget 1") pause2 $(keys "bluetooth" "bluetooth scan") pause2 $(keys "bluetooth" "bluetooth off") pause1
+for line in "bluetooth: on, classic and LE, 2 paired" "jsh> echo still here" "Mouse: it lost the key of this PC: forget it and pair again" \
+  "bluetooth: mouse connected" "  9  keyboard, not paired: Keys" "bluetooth: off"; do
+  serial_has bluetooth-again "$line"
+done
+serial_lacks bluetooth-again "1  keyboard, paired"
+radio_has bluetooth-again "Thief: ended by the PC: 5"
+kill "$usb_pid"
+
+# bluetooth-hostile: on a UHCI controller, those that must not be paired
+# with: they use the debug key, send ours back, have short keys (over LE and
+# by the radio), show no code (the user says no) or want an old PIN. One
+# nobody knows calls. An honest keyboard is paired after all of them.
+usb_devices dongle
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_EXTRA="-device piix3-usb-uhci,id=u $(usb_redir dongle bus=u.0,port=1)" \
+  boot build/arcane.img bluetooth-hostile until:bluetooth:on $(radio show,debug,echo,short,plain,knob,pin call,knob) $(keys "bluetooth scan") pause4 $(keys "bluetooth") \
+  $(for n in 9 10 11; do keys "bluetooth pair $n"; echo pause3; keys "bluetooth"; done) \
+  $(keys "bluetooth pair 12") pause3 $(keys "bluetooth" "bluetooth no") pause1 $(keys "bluetooth pair 13") pause2 $(keys "bluetooth" "bluetooth yes") pause2 \
+  $(keys "bluetooth" "bluetooth pair 14") pause3 $(keys "bluetooth") $(radio show,keys) $(keys "bluetooth scan") pause3 $(keys "bluetooth" "bluetooth pair 15") pause3 \
+  $(keys "bluetooth") pause1 $(radio code,build/bluetooth-hostile.serial) until:keyboard:connected pause1 $(radio type,keys,echo_by_radio) pause1
+kill "$usb_pid"
+for line in "usb: UHCI, 2 ports, 0 keyboards, 0 mice, 0 hubs, 1 bluetooth" "Debug: not paired: it does not pair safely" "Echo: not paired: it does not pair safely" \
+  "Short: not paired: its keys are too short to be safe" "Plain shows no code: anyone near could be it. Pair?" "Knob shows no code: anyone near could be it. Pair?" \
+  "Knob: its keys are too short to be safe" "Pin: not paired: it does not pair safely" "jsh> echo by radio"; do
+  serial_has bluetooth-hostile "$line"
+done
+count bluetooth-hostile -eq "$(grep -ac "bluetooth: paired with" build/bluetooth-hostile.serial)" 1 "devices paired"
+radio_has bluetooth-hostile "a call refused: 15"
+if grep -aq "jinxed panic" build/bluetooth.serial build/bluetooth-again.serial build/bluetooth-hostile.serial; then echo "FAIL [bluetooth-hostile] unexpected panic"; ok=0; fi
+rm -f build/bluetooth-disk.img
 
 # usb-pads: gamepads, which Linux programs read in /dev/input (tests/usb/pad.c):
 # a wired Xbox 360 one on xHCI; then, for an i386 program that waits for one

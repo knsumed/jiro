@@ -252,7 +252,7 @@ a && b: b, wenn a gut ging    a || b: b, wenn nicht    a ; b, a & b: beide
 ];
 
 pub const ROWS: &[Row] = &[
-    ["{}: the account file is private", "{} : le fichier du compte est privé", "{}: el archivo de la cuenta es privado", "{}: die Kontodatei ist privat"],
+    ["{}: this file is private", "{} : ce fichier est privé", "{}: este archivo es privado", "{}: diese Datei ist privat"],
     ["usage: {} NAME=value", "usage : {} NOM=valeur", "uso: {} NOMBRE=valor", "Aufruf: {} NAME=Wert"],
     ["{}: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet", "{} : une valeur avec des espaces se met entre guillemets (NOM=\"a b\") ; une commande après NOM=valeur n’est pas encore exécutée", "{}: un valor con espacios va entre comillas (NOMBRE=\"a b\"); una orden tras NOMBRE=valor aún no se ejecuta", "{}: ein Wert mit Leerzeichen gehört in Anführungszeichen (NAME=\"a b\"); ein Befehl nach NAME=Wert wird noch nicht ausgeführt"],
     ["{}: bad name: {}", "{} : nom incorrect : {}", "{}: nombre incorrecto: {}", "{}: ungültiger Name: {}"],
