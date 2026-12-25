@@ -8,7 +8,7 @@
 use core::ptr::addr_of_mut;
 
 use jinxed::bootinfo::Framebuffer;
-use jinxed::desktop::{self, fit, H, W};
+use jinxed::desktop::{self, fit_in, H, W};
 use jinxed::gfx::{Canvas, Rect};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::paging::{PageTables, WRITABLE, WRITE_COMBINE};
@@ -26,6 +26,7 @@ const DATA: u16 = 0x1CF;
 
 #[derive(Clone, Copy)]
 struct Fb {
+    front: *mut u32,
     back: *mut u32,
     w: usize,
     h: usize,
@@ -76,7 +77,9 @@ fn bga(ram: &[MemRegion]) -> Option<(Device, u64)> {
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Framebuffer>) -> bool {
     let (phys, w, h, stride, rgb, adapter) = match given {
         Some(f) => {
-            let Some((w, h)) = fit(f.w, f.h) else { return false };
+            // At most a quarter of the memory for a copy of the screen.
+            let back = frames.free_count() / 4 * PAGE;
+            let Some((w, h)) = fit_in(f.w, f.h, f.stride, FB_SPAN - PAGE, back) else { return false };
             (f.phys, w as usize, h as usize, f.stride as usize, f.rgb, None)
         }
         None => {
@@ -84,8 +87,10 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
             (phys, W as usize, H as usize, W as usize, false, Some(dev))
         }
     };
-    let front = (stride * h * 4) as u64;
-    if phys == 0 || front > FB_SPAN || phys % PAGE != 0 || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
+    // Where it starts in its first page: Apple's firmware leaves a border.
+    let into = phys % PAGE;
+    let front = into + (stride * h * 4) as u64;
+    if phys == 0 || phys % 4 != 0 || front > FB_SPAN || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
         return false;
     }
     let pages = ((w * h * 4) as u64).div_ceil(PAGE);
@@ -95,7 +100,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
     // full screen takes tens of milliseconds.
     let flags = if crate::arch::write_combining() { WRITABLE | WRITE_COMBINE } else { WRITABLE };
     for k in 0..front.div_ceil(PAGE) {
-        if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys + k * PAGE, flags).is_err() {
+        if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys - into + k * PAGE, flags).is_err() {
             // The pages mapped so far stay (kernel only, never used).
             for j in 0..pages {
                 frames.free(back + j * PAGE);
@@ -115,7 +120,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
         reg(4, 0x41); // enabled, linear framebuffer
     }
     desktop::set_size(w as i32, h as i32);
-    unsafe { *addr_of_mut!(FB) = Some(Fb { back: back as *mut u32, w, h, stride, rgb }) };
+    unsafe { *addr_of_mut!(FB) = Some(Fb { front: (FB_VIRT + into) as *mut u32, back: back as *mut u32, w, h, stride, rgb }) };
     true
 }
 
@@ -206,7 +211,7 @@ pub fn back() -> Canvas<'static> {
 pub fn front() -> Canvas<'static> {
     let f = fb();
     // SAFETY: mapped in `init`, in every address space.
-    let px = unsafe { core::slice::from_raw_parts_mut(FB_VIRT as *mut u32, f.stride * f.h) };
+    let px = unsafe { core::slice::from_raw_parts_mut(f.front, f.stride * f.h) };
     Canvas::with_stride(px, f.w, f.h, f.stride)
 }
 

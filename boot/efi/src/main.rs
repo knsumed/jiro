@@ -2,9 +2,9 @@
 //! volume it was started from (or any volume that has them, as when Ventoy
 //! starts it), keeps the firmware's screen, shows kumi, the boot menu, on
 //! it (src/kumi.rs), leaves the firmware, and enters
-//! jinxed the way the BIOS arcane-boot does: jinxed at 64 MiB, the boot info at
-//! 0x5000 (plus the blocks of jinxed/src/bootinfo.rs at 0x5800 and 0x5840), the first
-//! 1 GiB identity-mapped, the stack top at 0x80000.
+//! jinxed the way the BIOS arcane-boot does: jinxed at 64 MiB, rdi = the boot info
+//! (plus the blocks of jinxed/src/bootinfo.rs in the same page), the first
+//! 1 GiB identity-mapped.
 #![no_std]
 #![no_main]
 
@@ -12,6 +12,7 @@ mod uefi;
 
 use core::ffi::c_void;
 use core::ptr::{null_mut, write_bytes};
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 use arcane_boot_efi::kumi::{self, Config, Entry, Key, Menu};
 use arcane_boot_efi::*;
@@ -65,12 +66,16 @@ fn serial_num(mut v: u64) {
 }
 
 fn serial(s: &str) {
+    static STUCK: AtomicBool = AtomicBool::new(false);
     for b in s.bytes() {
+        // SAFETY: COM1's ports. All ones: there is none.
         unsafe {
-            for _ in 0..10000 {
-                if inb(0x3FD) & 0x20 != 0 {
-                    break;
-                }
+            if STUCK.load(Relaxed) || inb(0x3FD) == 0xFF {
+                return;
+            }
+            if !(0..10000).any(|_| inb(0x3FD) & 0x20 != 0) {
+                STUCK.store(true, Relaxed);
+                return;
             }
             outb(0x3F8, b);
         }
@@ -199,39 +204,57 @@ impl Loader {
         Ok((at, size))
     }
 
+    /// The screens the firmware draws on: that of its own text first (a PC
+    /// with two graphics cards has two), then the others.
+    fn screens(&self) -> impl Iterator<Item = *mut GraphicsOutput> + '_ {
+        let own = self.protocol::<GraphicsOutput>(unsafe { (*self.st).console_out_handle }, &GRAPHICS_OUTPUT);
+        let mut count = 0usize;
+        let mut handles: *mut Handle = null_mut();
+        let s = unsafe { ((*self.bs).locate_handle_buffer)(2, &GRAPHICS_OUTPUT, null_mut(), &mut count, &mut handles) };
+        let count = if s == SUCCESS { count } else { 0 };
+        own.into_iter().chain((0..count).filter_map(move |i| self.protocol(unsafe { *handles.add(i) }, &GRAPHICS_OUTPUT)))
+    }
+
     /// Sets the screen mode and gives the framebuffer: (address, width,
     /// height, pixels a line, jinxed's format).
-    fn screen(&self) -> Option<(u64, u32, u32, u32, u32)> {
-        let mut p: *mut c_void = null_mut();
-        if unsafe { ((*self.bs).locate_protocol)(&GRAPHICS_OUTPUT, null_mut(), &mut p) } != SUCCESS || p.is_null() {
+    fn screen(&self, most: u64) -> Option<(u64, u32, u32, u32, u32)> {
+        self.screens().find_map(|gop| self.screen_on(gop, most))
+    }
+
+    fn screen_on(&self, gop: *mut GraphicsOutput, most: u64) -> Option<(u64, u32, u32, u32, u32)> {
+        let mode = unsafe { (*gop).mode };
+        if mode.is_null() {
             return None;
         }
-        let gop = p as *mut GraphicsOutput;
-        let mode = unsafe { (*gop).mode };
-        let max = unsafe { (*mode).max_mode as usize }.min(64);
-        let mut modes = [Mode { w: 0, h: 0, format: 9 }; 64];
+        const MOST: usize = 128;
+        let read = |info: *mut ModeInfo| unsafe { info.as_ref() }.map_or(Mode::NONE, |i| Mode::new(i.width, i.height, i.pixel_format, i.pixel_bitmask));
+        let max = unsafe { (*mode).max_mode as usize }.min(MOST);
+        let mut modes = [Mode::NONE; MOST + 1];
         for (i, m) in modes.iter_mut().enumerate().take(max) {
             let mut size = 0usize;
             let mut info: *mut ModeInfo = null_mut();
-            if unsafe { ((*gop).query_mode)(gop, i as u32, &mut size, &mut info) } == SUCCESS && !info.is_null() {
-                let info = unsafe { &*info };
-                // UEFI: 0 = red first, 1 = blue first; jinxed: 0 = blue first.
-                let format = match info.pixel_format {
-                    0 => 0,
-                    1 => 1,
-                    _ => 9,
-                };
-                *m = Mode { w: info.width, h: info.height, format };
+            if unsafe { ((*gop).query_mode)(gop, i as u32, &mut size, &mut info) } == SUCCESS {
+                *m = read(info);
             }
         }
-        let current = unsafe { (*mode).mode as usize };
-        let pick = pick_mode(&modes[..max], current)?;
+        // The one it is in, which may be none of the list (or past what is
+        // read of it): last, and never set again.
+        let current = match unsafe { (*mode).mode as usize } {
+            i if i < max => i,
+            _ => max,
+        };
+        modes[current] = read(unsafe { (*mode).info });
+        let pick = pick_mode(&modes[..=max], current, most)?;
         if pick != current && unsafe { ((*gop).set_mode)(gop, pick as u32) } != SUCCESS {
             return None;
         }
-        let info = unsafe { &*(*mode).info };
-        let format = if info.pixel_format == 0 { 1 } else { 0 };
-        Some(unsafe { ((*mode).frame_buffer_base, info.width, info.height, info.pixels_per_scan_line, format) })
+        let info = unsafe { (*mode).info.as_ref() }?;
+        let now = read(unsafe { (*mode).info });
+        let base = unsafe { (*mode).frame_buffer_base };
+        let room = unsafe { (*mode).frame_buffer_size } as u64;
+        let whole = info.pixels_per_scan_line >= now.w && info.pixels_per_scan_line as u64 * now.h as u64 * 4 <= room;
+        // jinxed's format is the other way round: 0 is blue first.
+        (now.format <= 1 && base != 0 && whole).then_some((base, now.w, now.h, info.pixels_per_scan_line, 1 - now.format))
     }
 
     /// \ARCANE\KUMI.TXT, if it is there.
@@ -344,13 +367,48 @@ impl Loader {
     }
 
     fn rsdp(&self) -> u64 {
+        self.table(&ACPI_20, &ACPI_10)
+    }
+
+    /// Where the firmware has the table `new`, or else `old`; 0: neither.
+    fn table(&self, new: &Guid, old: &Guid) -> u64 {
         let st = unsafe { &*self.st };
+        if st.configuration_table.is_null() {
+            return 0;
+        }
         let tables = unsafe { core::slice::from_raw_parts(st.configuration_table, st.number_of_table_entries) };
         let find = |g: &Guid| tables.iter().find(|t| t.guid == *g).map_or(0, |t| t.table as u64);
-        match find(&ACPI_20) {
-            0 => find(&ACPI_10),
+        match find(new) {
+            0 => find(old),
             a => a,
         }
+    }
+
+    /// `pages` of memory of `kind` below `LOW_LIMIT`.
+    fn low(&self, kind: u32, pages: usize) -> Option<u64> {
+        let mut at = LOW_LIMIT - 1;
+        (unsafe { ((*self.bs).allocate_pages)(1, kind, pages, &mut at) } == SUCCESS).then_some(at)
+    }
+
+    /// The memory map, in a buffer large enough for one a little longer.
+    /// (Buffer, its size, the map's, the key, a descriptor's size.)
+    fn map(&self) -> Option<(*mut u8, usize, usize, usize, usize)> {
+        let (mut size, mut key, mut each, mut version) = (0usize, 0usize, 0usize, 0u32);
+        // Too small on purpose: says how much it takes.
+        unsafe { ((*self.bs).get_memory_map)(&mut size, null_mut(), &mut key, &mut each, &mut version) };
+        if !(40..=256).contains(&each) || size > MAP_MOST {
+            return None;
+        }
+        let room = size + 32 * each;
+        let mut buf: *mut u8 = null_mut();
+        if unsafe { ((*self.bs).allocate_pool)(2, room, &mut buf) } != SUCCESS {
+            return None;
+        }
+        size = room;
+        if unsafe { ((*self.bs).get_memory_map)(&mut size, buf, &mut key, &mut each, &mut version) } != SUCCESS {
+            return None;
+        }
+        Some((buf, room, size, key, each))
     }
 }
 
@@ -358,8 +416,11 @@ const JINXED_PATH: &str = "\\ARCANE\\JINXED.BIN";
 const FILES_PATH: &str = "\\ARCANE\\DISK.IMG";
 const MISSING: &str = "a file is missing";
 
-/// Room for the memory map: descriptors of up to 64 bytes.
-const MAP_BYTES: usize = 64 * 512;
+/// The longest memory map read, in bytes, and in pieces: PCs have a few
+/// hundred.
+const MAP_MOST: usize = 256 << 10;
+const PIECES: usize = 2048;
+static mut MAP: [Descriptor; PIECES] = [EMPTY; PIECES];
 
 #[no_mangle]
 pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
@@ -369,8 +430,13 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
 
     let Some(fs) = l.volume() else { return l.fail("cannot find \\ARCANE\\JINXED.BIN on any volume") };
     let config = l.config(fs);
-    let Some(screen) = l.screen() else {
-        return l.fail("no graphics screen jinxed can use (GOP, 800x600 or more)");
+    let memory = l.map().map_or(0, |(buf, _, size, _, each)| {
+        let all = usable_memory(descriptors(buf, size, each));
+        unsafe { ((*l.bs).free_pool)(buf) };
+        all
+    });
+    let Some(screen) = l.screen(pixels_for(memory)) else {
+        return l.fail("no graphics screen jinxed can use (GOP, 800x600 or more). On a PC with\ntwo graphics cards, choose the other one in the firmware's settings");
     };
     let chosen = l.menu(&config, screen);
     let Some(option) = chosen.option() else { return l.leave(chosen) };
@@ -406,57 +472,62 @@ pub extern "efiapi" fn efi_main(image: Handle, st: *mut SystemTable) -> Status {
     }
     let rsdp = l.rsdp();
 
-    // The map, in a buffer taken now: nothing may be allocated between
+    let smbios = l.table(&SMBIOS_3, &SMBIOS);
+    // The way to jinxed is code: some firmware runs none that is not said to be.
+    let (Some(low), Some(way)) = (l.low(ARCANE_LOW, LOW_PAGES), l.low(1, 1)) else {
+        return l.fail("no free memory below 4 MiB");
+    };
+
+    // The map's buffer is taken first: nothing may be allocated between
     // reading the map and leaving the firmware.
-    let mut buf: *mut u8 = null_mut();
-    if unsafe { ((*l.bs).allocate_pool)(2, MAP_BYTES, &mut buf) } != SUCCESS {
-        return l.fail("no memory for the memory map");
-    }
+    let Some((buf, room, ..)) = l.map() else { return l.fail("cannot read the memory map") };
     let image_range = l
         .protocol::<LoadedImage>(image, &LOADED_IMAGE)
         .map_or((0, 0), |li| unsafe { ((*li).image_base as u64, (*li).image_size) });
     let rsp: u64;
     unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp) };
-    let taken = [image_range, (jinxed.0, jinxed.1), files, (buf as u64, MAP_BYTES as u64), (rsp - 0x10000, 0x20000)];
+    let taken = [image_range, (jinxed.0, jinxed.1), files, (buf as u64, room as u64), (rsp - 0x10000, 0x20000)];
 
-    let mut key = 0usize;
-    let mut desc_size = 0usize;
     let mut tries = 0;
-    let map_len = loop {
-        let mut size = MAP_BYTES;
-        let mut version = 0u32;
-        if unsafe { ((*l.bs).get_memory_map)(&mut size, buf, &mut key, &mut desc_size, &mut version) } != SUCCESS {
+    let map = loop {
+        let (mut size, mut key, mut each, mut version) = (room, 0usize, 0usize, 0u32);
+        if unsafe { ((*l.bs).get_memory_map)(&mut size, buf, &mut key, &mut each, &mut version) } != SUCCESS {
             return l.fail("cannot read the memory map");
         }
-        if tries == 0 && !jinxed_memory_free(&descriptors(buf, size, desc_size, &mut [EMPTY; 512]), &taken, jinxed_end(jinxed.1)) {
-            return l.fail("the memory jinxed needs (below 524 KiB, and from 64 MiB) is in use by the firmware");
+        let map = descriptors(buf, size, each);
+        if tries == 0 && !jinxed_memory_free(map, &taken, jinxed_end(jinxed.1)) {
+            return l.fail("the memory jinxed needs (from 64 MiB) is in use by the firmware");
         }
+        // The firmware may do some work of its own in the first call, which
+        // changes the map: then it says no, and wants the new key.
         if unsafe { ((*l.bs).exit_boot_services)(image, key) } == SUCCESS {
-            break size;
+            break map;
         }
         tries += 1;
-        if tries > 3 {
+        if tries > 8 {
             return l.fail("cannot leave the firmware");
         }
     };
 
     // From here on, no firmware service; the memory is jinxed's.
     unsafe { core::arch::asm!("cli") };
-    let mut list = [EMPTY; 512];
-    let map = descriptors(buf, map_len, desc_size, &mut list);
-    if !jinxed_memory_free(&map, &taken, jinxed_end(jinxed.1)) {
+    if !jinxed_memory_free(map, &taken, jinxed_end(jinxed.1)) {
         serial("arcane-boot: jinxed's memory taken after leaving the firmware\n");
         loop {
             unsafe { core::arch::asm!("hlt") };
         }
     }
-    unsafe { enter(&map, jinxed, files, (fb, w, h, stride, format), rsdp, option) }
+    unsafe { enter(map, (low, way), jinxed, files, (fb, w, h, stride, format), (rsdp, smbios), option) }
 }
 
 const EMPTY: Descriptor = Descriptor { kind: 0, start: 0, pages: 0 };
 
-fn descriptors<'a>(buf: *mut u8, size: usize, desc_size: usize, out: &'a mut [Descriptor; 512]) -> &'a [Descriptor] {
-    let n = if desc_size == 0 { 0 } else { (size / desc_size).min(out.len()) };
+/// The map in `buf`, in order: firmware need not sort it.
+fn descriptors(buf: *mut u8, size: usize, desc_size: usize) -> &'static [Descriptor] {
+    // SAFETY: arcane-boot runs one thing at a time, and is done with one map
+    // before it reads the next.
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(MAP) };
+    let n = if desc_size < 40 { 0 } else { (size / desc_size).min(out.len()) };
     for (i, d) in out.iter_mut().enumerate().take(n) {
         let p = unsafe { buf.add(i * desc_size) };
         unsafe {
@@ -467,16 +538,18 @@ fn descriptors<'a>(buf: *mut u8, size: usize, desc_size: usize, out: &'a mut [De
             };
         }
     }
+    out[..n].sort_unstable_by_key(|d| d.start);
     &out[..n]
 }
 
-/// Writes what jinxed reads, copies jinxed, and jumps to it.
-unsafe fn enter(map: &[Descriptor], jinxed: (u64, u64), files: (u64, u64), fb: (u64, u32, u32, u32, u32), rsdp: u64, option: u32) -> ! {
+/// Writes what jinxed reads in the pages at `low`, copies jinxed, and jumps to
+/// it by way of the page at `way`.
+unsafe fn enter(map: &[Descriptor], (low, way): (u64, u64), jinxed: (u64, u64), files: (u64, u64), fb: (u64, u32, u32, u32, u32), (rsdp, smbios): (u64, u64), option: u32) -> ! {
     // The boot info.
     let mut regions = [Region::default(); MAX_REGIONS];
     let n = arcane_boot_efi::regions(map, &mut regions);
-    let info = BOOT_INFO as *mut u8;
-    write_bytes(info, 0, kumi::OFFSET as usize + 8);
+    let info = low as *mut u8;
+    write_bytes(info, 0, LOW_PAGES * 4096);
     (info as *mut u32).write(BOOT_MAGIC);
     (info.add(4) as *mut u32).write(n as u32);
     core::ptr::copy_nonoverlapping(regions.as_ptr(), info.add(8) as *mut Region, n);
@@ -492,30 +565,32 @@ unsafe fn enter(map: &[Descriptor], jinxed: (u64, u64), files: (u64, u64), fb: (
     (x.add(32) as *mut u64).write(files.0);
     (x.add(40) as *mut u64).write(files.1);
     (x.add(48) as *mut u64).write(rsdp);
+    (x.add(56) as *mut u64).write(smbios);
     let k = info.add(kumi::OFFSET as usize);
     (k as *mut u32).write(kumi::MAGIC);
     (k.add(4) as *mut u32).write(option);
-    // Page tables, GDT.
-    let mut tables = [0u64; 3 * 512];
-    page_tables(&mut tables);
-    core::ptr::copy_nonoverlapping(tables.as_ptr(), TABLES as *mut u64, tables.len());
-    core::ptr::copy_nonoverlapping(GDT_ENTRIES.as_ptr(), GDT as *mut u64, GDT_ENTRIES.len());
+    // Page tables.
+    let tables = low + 4096;
+    page_tables(&mut *(tables as *mut [u64; 3 * 512]), tables);
     // jinxed.
     write_bytes(JINXED as *mut u8, 0, (jinxed_end(jinxed.1) - JINXED) as usize);
     core::ptr::copy_nonoverlapping(jinxed.0 as *const u8, JINXED as *mut u8, jinxed.1 as usize);
-    // The trampoline, in low memory: jinxed's tables map only the first GiB.
+    // The way there, below 4 GiB whatever the place of arcane-boot itself, and
+    // its GDT and stack in the end of the same page.
     let start = core::ptr::addr_of!(trampoline_start) as *const u8;
     let end = core::ptr::addr_of!(trampoline_end) as *const u8;
-    core::ptr::copy_nonoverlapping(start, TRAMPOLINE as *mut u8, end as usize - start as usize);
-    let gdtr: [u16; 5] = [23, GDT as u16, (GDT >> 16) as u16, 0, 0];
+    core::ptr::copy_nonoverlapping(start, way as *mut u8, end as usize - start as usize);
+    let gdt = way + 0xF00;
+    core::ptr::copy_nonoverlapping(GDT_ENTRIES.as_ptr(), gdt as *mut u64, GDT_ENTRIES.len());
+    let gdtr: [u16; 5] = [size_of_val(&GDT_ENTRIES) as u16 - 1, gdt as u16, (gdt >> 16) as u16, 0, 0];
     core::arch::asm!(
         "lgdt [{gdtr}]",
-        "push 0x08",
-        "push {tramp}",
-        "retfq",
+        "jmp {way}",
         gdtr = in(reg) gdtr.as_ptr(),
-        tramp = in(reg) TRAMPOLINE,
-        in("rdi") TABLES,
+        way = in(reg) way,
+        in("rdi") low,
+        in("rsi") tables,
+        in("rdx") way,
         options(noreturn)
     )
 }
@@ -525,34 +600,54 @@ extern "C" {
     static trampoline_end: u8;
 }
 
-// Runs at TRAMPOLINE with jinxed's GDT, rdi = jinxed's page tables. Leaves the
-// CPU as the BIOS stage 2 does: no write protection in ring 0, and no
-// SMEP/SMAP, which some firmware turns on.
+// Runs in the page at rdx, with jinxed's GDT, the boot info in rdi and jinxed's
+// page tables at rsi (all below 4 MiB). It goes through 32-bit code without
+// paging: the only way out of the firmware's page tables if they have five
+// levels, as new CPUs can; and jinxed finds the CPU in one known state (cr0,
+// cr4), without what new firmware turns on (SMEP, SMAP, CET, XSAVE...).
 core::arch::global_asm!(
     ".global trampoline_start",
     ".global trampoline_end",
     "trampoline_start:",
-    "mov ax, 0x10",
+    "cli",
+    // CET first: it would follow the jumps.
+    "mov rax, cr4",
+    "and rax, ~0x800000",
+    "mov cr4, rax",
+    "lea rsp, [rdx + 0xE00]",
+    "lea rbx, [rip + 3f]",
+    "push 0x18",
+    "lea rax, [rip + 2f]",
+    "push rax",
+    "retfq",
+    ".code32",
+    "2:",
+    "mov eax, 0x10",
     "mov ds, ax",
     "mov es, ax",
     "mov ss, ax",
     "mov fs, ax",
     "mov gs, ax",
-    "mov cr3, rdi",
-    "mov rax, cr0",
-    "and rax, ~0x10000",
-    "mov cr0, rax",
-    "mov rax, cr4",
-    "and rax, ~0x300000",
-    "mov cr4, rax",
-    "mov rsp, {stack}",
-    "mov rdi, {info}",
+    "mov eax, 0x11", // protection, no paging
+    "mov cr0, eax",
+    "mov eax, 0x20", // PAE
+    "mov cr4, eax",
+    "mov cr3, esi",
+    "mov ecx, 0xC0000080",
+    "rdmsr",
+    "or eax, 0x100", // long mode
+    "wrmsr",
+    "mov eax, 0x80000011",
+    "mov cr0, eax",
+    "push 0x08",
+    "push ebx",
+    "retf",
+    ".code64",
+    "3:",
     "xor ebp, ebp",
-    "mov rax, {jinxed}",
+    "mov eax, {jinxed}",
     "jmp rax",
     "trampoline_end:",
-    stack = const STACK_TOP,
-    info = const BOOT_INFO,
     jinxed = const JINXED,
 );
 

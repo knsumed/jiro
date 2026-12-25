@@ -67,6 +67,18 @@ pub fn fit(w: u32, h: u32) -> Option<(i32, i32)> {
     }
     Some((w.min(MAX_W) as i32, h.min(MAX_H) as i32))
 }
+
+/// The same where the screen is `stride` pixels a line and jinxed may see
+/// `front` bytes of it, and has `back` bytes to draw it in: the best that
+/// fits.
+pub fn fit_in(w: u32, h: u32, stride: u32, front: u64, back: u64) -> Option<(i32, i32)> {
+    let lines = front / (stride.max(1) as u64 * 4);
+    let (w, h) = fit(w, h.min(lines.min(MAX_H as u64) as u32))?;
+    [(w, h), (w.min(1920), h.min(1080)), (w.min(1280), h.min(800)), (w.min(MIN_W as i32), h.min(MIN_H as i32))]
+        .into_iter()
+        .find(|&(w, h)| w as u64 * h as u64 * 4 <= back)
+}
+
 /// The taskbar's height when nothing else is chosen.
 pub const TASKBAR_H: i32 = taskbar::DEFAULT_SIZE;
 pub const MAX_WINDOWS: usize = 8;

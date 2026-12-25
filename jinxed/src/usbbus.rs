@@ -97,6 +97,17 @@ impl Found {
         self.pads += w.pad as u32;
     }
 
+    /// What another controller found, too.
+    pub fn add(&mut self, f: Found) {
+        self.ports += f.ports;
+        self.keyboards += f.keyboards;
+        self.mice += f.mice;
+        self.hubs += f.hubs;
+        self.disks += f.disks;
+        self.pads += f.pads;
+        self.sounds += f.sounds;
+    }
+
     /// Something that costs nothing to plug in again and again.
     fn any_input(&self) -> bool {
         self.keyboards + self.mice + self.pads + self.sounds > 0 && !self.slow

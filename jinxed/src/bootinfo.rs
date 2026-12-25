@@ -1,5 +1,5 @@
 //! The extra block arcane-boot leaves at boot info + 0x800: the screen the
-//! firmware set up, the files image it loaded, and the ACPI table. The
+//! firmware set up, the files image it loaded, the ACPI and SMBIOS tables. The
 //! BIOS stage 2 writes no block (a zero magic); the UEFI one does.
 //!
 //! Both write the kumi block at boot info + 0x840: the entry chosen in
@@ -7,7 +7,7 @@
 
 pub const OFFSET: u64 = 0x800;
 pub const MAGIC: u32 = 0x3258_494A; // "JIX2"
-pub const SIZE: usize = 56;
+pub const SIZE: usize = 64;
 
 const HAS_SCREEN: u32 = 1;
 const HAS_FILES: u32 = 2;
@@ -32,6 +32,8 @@ pub struct Extra {
     /// The jfs image in memory: physical address and length.
     pub files: Option<(u64, u64)>,
     pub rsdp: u64,
+    /// Where the SMBIOS tables start (0: not told).
+    pub smbios: u64,
 }
 
 fn u32_at(b: &[u8; SIZE], at: usize) -> u32 {
@@ -54,7 +56,7 @@ pub fn parse(b: &[u8; SIZE]) -> Extra {
         .then(|| Framebuffer { phys: u64_at(b, 8), w, h, stride, rgb: format == 1 });
     let len = u64_at(b, 40);
     let files = (flags & HAS_FILES != 0 && len > 0).then(|| (u64_at(b, 32), len));
-    Extra { flags, fb, files, rsdp: u64_at(b, 48) }
+    Extra { flags, fb, files, rsdp: u64_at(b, 48), smbios: u64_at(b, 56) }
 }
 
 pub const KUMI_OFFSET: u64 = 0x840;

@@ -599,25 +599,32 @@ impl Xhci {
     }
 }
 
-fn controller() -> Option<&'static mut Xhci> {
-    // SAFETY: as in `UsbDisk::with`.
-    unsafe { (*addr_of_mut!(XHCI)).as_mut() }
-}
-
 /// Is there a microphone on USB?
 pub fn hears() -> bool {
-    controller().is_some_and(|x| x.microphone().is_some())
+    all().any(|x| x.microphone().is_some())
 }
 
 /// Every timer tick: keeps the sound card playing what `mix` gives, 48 000
 /// frames a second at the volume it is told. False if there is none.
-pub fn play(volume: u8, mix: impl FnMut(&mut [i16], u8)) -> bool {
-    controller().is_some_and(|x| x.play(volume, sched::now_ms(), mix).is_some())
+pub fn play(volume: u8, mut mix: impl FnMut(&mut [i16], u8)) -> bool {
+    let mut plays = false;
+    for x in all() {
+        if plays {
+            (0..MAX).for_each(|i| x.stop(i, true));
+        } else {
+            plays = x.play(volume, sched::now_ms(), &mut mix).is_some();
+        }
+    }
+    plays
 }
 
 /// Every timer tick: `hear` gets what the microphone heard since the last
 /// one if a program listens (`listen`), and it is off if not. False if there
 /// is none.
-pub fn record(listen: bool, hear: impl FnMut(&[i16])) -> bool {
-    controller().is_some_and(|x| x.record(listen, sched::now_ms(), hear).is_some())
+pub fn record(listen: bool, mut hear: impl FnMut(&[i16])) -> bool {
+    let mut hears = false;
+    for x in all() {
+        hears |= x.record(listen && !hears, sched::now_ms(), &mut hear).is_some();
+    }
+    hears
 }

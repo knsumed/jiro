@@ -75,7 +75,21 @@ pub(crate) fn screen() -> Screen<'static> {
 extern "C" {
     static mut __bss_start: u8;
     static mut __bss_end: u8;
+    static __stack_guard: u8;
+    static __stack_top: u8;
 }
+
+// Where arcane-boot jumps. The stack it gives, if any, is not used: below 1 MiB
+// the firmware of many PCs keeps pages in the middle of everything.
+core::arch::global_asm!(
+    ".pushsection .text.start, \"ax\"",
+    ".global _start",
+    "_start:",
+    "  lea rsp, [rip + __stack_top]",
+    "  xor ebp, ebp",
+    "  call jinxed_main",
+    ".popsection",
+);
 
 /// The boot log where there is no VGA text buffer (UEFI), until jyu has it.
 static mut EARLY: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
@@ -92,14 +106,13 @@ impl Write for Log<'_> {
 }
 
 #[no_mangle]
-#[link_section = ".text.start"]
-pub extern "C" fn _start(boot_info: u64) -> ! {
+extern "C" fn jinxed_main(boot_info: u64) -> ! {
     unsafe {
         let start = core::ptr::addr_of_mut!(__bss_start);
         let end = core::ptr::addr_of_mut!(__bss_end);
         core::ptr::write_bytes(start, 0, end as usize - start as usize);
         // Without memory there, nothing below works.
-        if !memory_map(boot_info).iter().any(|r| r.kind == USABLE && r.base.saturating_add(r.len) > end as u64) {
+        if !memory_map(boot_info).iter().any(|r| r.kind == USABLE && r.base.saturating_add(r.len) > &raw const __stack_top as u64) {
             let _ = screen().write_str("arcane needs 96 MiB of memory");
             loop {
                 core::arch::asm!("cli", "hlt");
@@ -135,9 +148,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
 
     let regions = memory_map(boot_info);
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
-    // Below the end of jinxed (linker.ld) are its first stack, the boot
-    // tables, VGA and the programs' `WINDOW`.
-    let floor = (&raw const __bss_end as u64).next_multiple_of(PAGE);
+    // Below the end of jinxed (linker.ld) are the boot tables, VGA and the
+    // programs' `WINDOW`.
+    let floor = (&raw const __stack_top as u64).next_multiple_of(PAGE);
     let mut frames = FrameAllocator::new(regions, floor, MAP_LIMIT);
 
     let mut mem = process::Identity;
@@ -148,6 +161,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     while page < limit {
         if page == WINDOW.start {
             page = WINDOW.end;
+        }
+        if page == &raw const __stack_guard as u64 {
+            page += PAGE;
         }
         tables
             .map(&mut mem, &mut frames, page, page, WRITABLE)

@@ -235,13 +235,12 @@ impl Xhci {
     }
 }
 
-/// The controller and its network device.
+/// The first controller with a network device, and that.
 fn both() -> Option<(&'static mut Xhci, u32)> {
-    // SAFETY: as in `UsbDisk::with`.
-    let x = unsafe { (*addr_of_mut!(XHCI)).as_mut() }?;
-    let n = x.net.as_ref().filter(|n| !n.dead)?;
-    let gen = n.gen;
-    Some((x, gen))
+    all().find_map(|x| {
+        let gen = x.net.as_ref().filter(|n| !n.dead)?.gen;
+        Some((x, gen))
+    })
 }
 
 /// The network device plugged in now: which one of all since boot, its
