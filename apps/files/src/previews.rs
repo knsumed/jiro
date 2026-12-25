@@ -14,11 +14,13 @@ mod exif;
 
 use crate::Os;
 
-/// The largest file read, and the most memory its pixels may take.
-// shortcut: photos of more than about 7 million pixels keep the icon, until
+/// The largest file read, and the most memory its pixels may take: jinxed
+/// stops a program that asks for more memory than there is, and a machine of
+/// 96 MiB has little left.
+// shortcut: photos of more than about 3 million pixels keep the icon, until
 // the JPEG decoder can make a small picture without all of the large one.
-const FILE_MAX: u32 = 6 << 20;
-const MEMORY_MAX: u64 = 32 << 20;
+const FILE_MAX: u32 = 3 << 20;
+const MEMORY_MAX: u64 = 16 << 20;
 /// How many are kept: about 50 KiB each.
 const KEPT: usize = 64;
 /// Behind what one sees through.
