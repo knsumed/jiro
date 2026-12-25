@@ -13,6 +13,8 @@ struct FakeHost {
     dirty: Vec<Rect>,
     kept: Vec<FdRef>,
     released: Vec<FdRef>,
+    /// (0, 0): 1280x800.
+    size: (i32, i32),
 }
 
 impl Host for FakeHost {
@@ -47,7 +49,7 @@ impl Host for FakeHost {
         Some((FdRef::mem(9, 1), 1234))
     }
     fn screen(&self) -> (i32, i32) {
-        (1280, 800)
+        if self.size.0 == 0 { (1280, 800) } else { self.size }
     }
 }
 
@@ -790,4 +792,22 @@ fn damage_is_moved_to_where_the_surface_is() {
     s.host.dirty.clear();
     s.req(32, wl_subsurface::REQ_DESTROY, &[], &[]);
     assert_eq!(s.host.dirty, [all]);
+}
+
+#[test]
+fn another_screen_size_reaches_the_outputs() {
+    let mut s = Session::new();
+    s.start();
+    let name = s.globals.iter().find(|g| g.1 == b"wl_output").unwrap().0;
+    s.bind(name, wl_output::ID, 2, 40);
+    s.bind(name, wl_output::ID, 1, 41);
+    s.events.clear();
+    s.host.size = (1024, 768);
+    s.c.new_screen(&s.host);
+    s.read();
+    let of = |op: u16| s.events.iter().filter(|e| e.iface == wl_output::ID && e.opcode == op).count();
+    // Only the second version has "done".
+    assert_eq!((of(wl_output::EV_GEOMETRY), of(wl_output::EV_MODE), of(wl_output::EV_DONE)), (2, 2, 1));
+    let m = s.has(wl_output::ID, wl_output::EV_MODE).unwrap();
+    assert_eq!(m.uints[1..3], [1024, 768]);
 }

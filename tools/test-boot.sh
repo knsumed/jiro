@@ -93,8 +93,8 @@ boot() {
     *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
   esac
   # BOOT_VGA: the display adapter. cirrus (the default) has no BGA, so arcane
-  # stays in text mode and build/NAME.vga holds the screen; std gives the
-  # desktop, saved as build/NAME.ppm.
+  # stays in text mode and build/NAME.vga holds the screen; std and virtio
+  # give the desktop, saved as build/NAME.ppm.
   local vga=${BOOT_VGA:-cirrus}
   { for _ in $(seq 300); do grep -q "kumi: menu" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     # shellcheck disable=SC2086
@@ -104,7 +104,7 @@ boot() {
     for _ in $(seq 200); do grep -aq "jyu: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
-    [ "$vga" = std ] && echo "screendump build/$name.ppm"
+    [ "$vga" = cirrus ] || echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
@@ -136,6 +136,8 @@ send() {
       # usb:NAME=HEX: device NAME of tests/usb/devices.py sends this;
       # qmp:EVENT: tests/usb/qmp.py's
       usb:*) echo "${k#usb:}" >> build/usbdev/say; sleep 0.15 ;;
+      # vnc:ARGS: tests/graphics/vnc.py's, ':' for spaces; build/NAME.vnc has what it says
+      vnc:*) python3 tests/graphics/vnc.py build/vnc.sock $(echo "${k#vnc:}" | tr ':' ' ') >> "build/$name.vnc" 2>&1 ;;
       qmp:*) python3 tests/usb/qmp.py build/qmp.sock "${k#qmp:}" >&2 ;;
       *) echo "sendkey $k"; sleep 0.15 ;;
     esac
@@ -220,6 +222,12 @@ want = sys.argv[4]
 sys.exit(0 if (got == want) != (sys.argv[5:] == ["not"]) else 1)' "build/$1.ppm" "$2" "$3" "$4" "${5:-}" 2>/dev/null
   then echo "PASS [$1] pixel $2,$3 ${5:+not }$4"
   else echo "FAIL [$1] pixel $2,$3 should ${5:+not }be $4"; ok=0; fi
+}
+
+# shot_size SHOT W H: build/SHOT.ppm is that large
+shot_size() {
+  if [ "$(sed -n 2p "build/$1.ppm" 2>/dev/null)" = "$2 $3" ]; then echo "PASS [$1] $2x$3"
+  else echo "FAIL [$1] should be $2x$3"; ok=0; fi
 }
 
 # pixel_near NAME X Y RRGGBB: within 24 of each channel (pictures, JPEG)
@@ -610,6 +618,65 @@ serial_has settings2 "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
 pixel_near set-again 100 560 de7a48
 pixel_near set-again 1200 100 271d35
 pixel set-again 310 69 3a7bd5
+# resolution: the display page of the settings, on virtio-gpu, then on
+# Bochs's adapter: a smaller screen that nobody keeps goes back by itself,
+# one that is kept is there at the next start. (The settings moved left to be
+# on the smaller screen, and stay there.) The host makes its window
+# larger, on the desktop, on the lock screen and in a text session. Nothing
+# is lost on the way: as much memory is in use as before. With too little of
+# it, nothing changes.
+res_page="302,782 click pause1 250,217 click pause1"
+cp build/arcane-disk.img build/resolution-disk.img
+rm -f build/resolution*.vnc
+# shellcheck disable=SC2046,SC2086
+BOOT_TIMEOUT=170 BOOT_VGA=virtio BOOT_EXTRA="-vnc unix:build/vnc.sock" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution \
+  $(keys "jfetch") $(mouse $res_page 568,324 click 568,324 click 819,324 click 640,400) until:1024x768:now pause2 shot:res-asks until:1280x800:now pause2 shot:res-back \
+  $(mouse 500,324 click 500,324 click 751,324 click) pause3 left ret pause2 shot:res-kept vnc:pointer vnc:size:1600:900 until:1600x900:now pause3 shot:res-window \
+  vnc:size:1280:800 pause3 alt-tab pause1 $(keys "jfetch" "cat /arcane/system/appearance.txt")
+serial_has resolution "screen: 1024x768 now"
+serial_has resolution "screen: 1280x800 now"
+serial_has resolution "screen: 1600x900 now"
+serial_has resolution "screen 1024x768"
+shot_size res-asks 1024 768
+shot_size res-back 1280 800
+shot_size res-kept 1024 768
+shot_size res-window 1600 900
+# The taskbar at the new bottom, and its line.
+pixel res-asks 600 767 161020
+pixel res-kept 600 732 54486a
+pixel res-window 700 899 161020
+if grep -q "^64x64, [0-9]* pixels, at 0,0: 000000 -" build/resolution.vnc; then echo "PASS [resolution] the screen has its own pointer"
+else echo "FAIL [resolution] no pointer: $(cat build/resolution.vnc)"; ok=0; fi
+if [ "$(grep -o "memory: [0-9]* MiB / " build/resolution.serial | sort | uniq -c | awk '{print $1}')" = 2 ]; then echo "PASS [resolution] as much memory in use as before"
+else echo "FAIL [resolution] memory: $(grep -o "memory: [0-9]* MiB / " build/resolution.serial | tr '\n' ' ')"; ok=0; fi
+# Bochs's adapter: 1024x768 from the start; then smaller, and back at once.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-std shot:res-again \
+  $(mouse 302,750 click pause1 122,201 click pause1 440,308 click click 691,308 click) until:800x600:now pause2 shot:res-small ret pause3 shot:res-again2
+serial_has resolution-std "screen: 1024x768 now"
+serial_has resolution-std "screen: 800x600 now"
+shot_size res-again 1024 768
+shot_size res-small 800 600
+shot_size res-again2 1024 768
+pixel res-again 600 732 54486a
+pixel res-again2 600 732 54486a
+# The glass look has more that is as large as the screen; 96 MiB are enough
+# for arcane, not for four times that.
+rm -rf build/res-root && cp -r build/root build/res-root && rm build/res-root/arcane/system/appearance.txt
+jfs/target/release/mkjfs build/resolution-disk.img build/res-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=virtio BOOT_EXTRA="-m 96" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-low \
+  $(mouse 785,755 click pause1 250,218 click pause1 568,317 click click click click click 820,317 click 640,400) pause2 shot:res-no \
+  $(mouse 740,317 click click 820,317 click) until:1440x900:now pause3 shot:res-glass
+serial_has resolution-low "screen: not 2560x1440: not enough memory for that size"
+serial_has resolution-low "screen: 1440x900 now"
+shot_size res-no 1280 800
+shot_size res-glass 1440 900
+rm -rf build/res-root
+for f in resolution resolution-std resolution-low; do
+  if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
+
 # settings-huge: a picture far too big for memory (a 54-byte BMP header
 # saying 8192x4096) as the wallpaper at boot, with 128 MiB of memory: it is
 # refused and arcane starts. Then the two pictures, taken in turn many times,
@@ -1614,6 +1681,24 @@ serial_has login-session "login: text session"
 serial_has login-session "jsh> help"
 pixel login-session 640 790 161020 not
 pixel login-session 5 5 000000
+
+# login-size: the window of the host changes at the login, then in a text
+# session: both are in the middle of the new screen.
+cp build/login-disk.img build/login-size-disk.img
+rm -f build/login-size.vnc
+# shellcheck disable=SC2046
+BOOT_VGA=virtio BOOT_EXTRA="-vnc unix:build/vnc.sock" BOOT_WAIT=2 BOOT_DISK=build/login-size-disk.img boot build/arcane.img login-size \
+  vnc:size:1024:768 pause2 shot:login-small $(mouse 732,499 click) a r c a n e minus t e s t ret pause4 \
+  vnc:size:1920:1080 pause2 $(keys "help") shot:login-large
+serial_has login-size "login: text session"
+serial_has login-size "jsh> help"
+shot_size login-small 1024 768
+shot_size login-large 1920 1080
+colours_in login-small 0 0 640 700 232323 3a7bd5 c9b98f
+# 80x25 cells, twice as large: 1280x800 in the middle.
+colours_in login-large 320 140 1280 800 000000 dddddd
+pixel login-large 300 500 000000
+if grep -q "jinxed panic" build/login-size.serial 2>/dev/null; then echo "FAIL [login-size] unexpected panic"; ok=0; fi
 
 # lock: Super+L, and lock in the menu, put the login back, where only the
 # password opens the desktop again and nothing typed reaches jsh; the
