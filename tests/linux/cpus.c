@@ -123,7 +123,10 @@ static int speed(void) {
     threads(CPUS);
     clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
     used = t.tv_sec + t.tv_nsec / 1e9 - used;
-    if (n >= CPUS && used < 1.5 * (now() - from)) bad("CPU time of the threads");
+    used /= now() - from;
+    /* How much faster it is depends on what else the host does; this not. */
+    printf("cpus: %.2f CPUs used at once\n", used);
+    if (n >= CPUS && used < 3) bad("the threads did not run at the same time");
     puts("cpus: speed ok");
     return 0;
 }
@@ -158,7 +161,8 @@ static void *maps(void *arg) {
         size_t len = PAGE * (1 + turns % 40);
         char *p = mmap(0, len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (p == MAP_FAILED) bad("mmap");
-        for (size_t i = 0; i < len; i += PAGE)
+        /* (At the end of each: a late `looks` may write the start.) */
+        for (size_t i = PAGE - 1; i < len; i += PAGE)
             if (p[i]) bad("a new page has something of another");
         shown = p;
         for (int i = 0; i < 3; i++) {

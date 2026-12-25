@@ -114,8 +114,8 @@ fn log_crash(name: &str, frame: &ExceptionFrame) {
     // The rest names the program's files: it is not kept.
     let mut rest = crate::serial::Echo;
     // An invalid opcode was fetched, so its page is mapped, unless another
-    // thread took it away since: the bytes from
-    // 48 before it (in the same page) to 4 after (to the page end).
+    // thread took it away since: the bytes from 48 before it (in the same
+    // page) to 4 after (to the page end).
     if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 && crate::lx::mem::mapped(arch::cr3(), frame.rip & !4095) {
         let from = frame.rip - (frame.rip & 4095).min(if cfg!(feature = "lx-sample") { 4095 } else { 48 });
         let to = frame.rip + (4096 - (frame.rip & 4095)).min(4);
