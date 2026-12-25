@@ -3247,6 +3247,9 @@ disk_kind() {
   cp build/arcane-disk.img "build/disk-$name.img"
   # The size of a card is a power of 2, for QEMU.
   case $name in sd*) truncate -s 32M "build/disk-$name.img" ;; esac
+  # The metadata of an NVMe disk's blocks comes after them all in its image;
+  # all ones is what is not checked.
+  case $name in nvme-meta*) head -c $(($(stat -c %s build/arcane-disk.img) / 64 + (1 << 20))) /dev/zero | tr '\0' '\377' >> "build/disk-$name.img" ;; esac
   opts="-drive if=none,id=dk,format=raw,file=build/disk-$name.img $opts"
   # shellcheck disable=SC2046
   BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="$opts" boot build/arcane.img "disk-$name" \
@@ -3338,6 +3341,38 @@ disk_kind uas-usb2 usb0 "-device qemu-xhci,p3=0 -device usb-uas,id=uas -device s
 disk_kind usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=dk,logical_block_size=4096,physical_block_size=4096"
 disk_kind nvme-4k nvme0 "-device nvme,serial=arcane0,drive=dk,logical_block_size=4096,physical_block_size=4096"
 
+# nvme-meta: arcane's files on NVMe disks whose blocks have metadata: 8
+# bytes in a buffer of their own, 64 at the end of each block, and the
+# checksums of "protection information", which the disk checks as it writes.
+disk_kind nvme-meta nvme0 "-device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=dk,ms=8"
+disk_kind nvme-meta-in nvme0 "-device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=dk,ms=64,mset=1,logical_block_size=4096,physical_block_size=4096"
+disk_kind nvme-meta-pi nvme0 "-device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=dk,ms=8,pi=1"
+
+# nvme-many, disk-failing: two NVMe disks, one of several namespaces, with
+# arcane's files on its third; and one that says it is failing, which a
+# notification tells of, once.
+rm -f build/nvme-empty.img && truncate -s 16M build/nvme-empty.img
+cp build/arcane-disk.img build/nvme-files.img
+rm -rf build/nvme-ext2 build/nvme-ext2.img && mkdir build/nvme-ext2 && echo 'over there' > build/nvme-ext2/hello.txt
+/usr/sbin/mkfs.ext2 -q -F -d build/nvme-ext2 build/nvme-ext2.img 8M
+# shellcheck disable=SC2046
+BOOT_DISK=none BOOT_VGA=std BOOT_WAIT=3 BOOT_MENU="mon:qom-set:/machine/peripheral/n1:smart_critical_warning:4 ret" \
+  BOOT_EXTRA="-drive if=none,id=e,format=raw,file=build/nvme-empty.img -drive if=none,id=f,format=raw,file=build/nvme-files.img -drive if=none,id=u,format=raw,file=build/nvme-ext2.img \
+  -device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=e,nsid=1 -device nvme-ns,bus=n0,drive=f,nsid=3 -device nvme,id=n1,serial=arcane1,drive=u" \
+  boot build/arcane.img nvme-many pause3 $(keys "smart" "ls /arcane/usb" "cat /arcane/usb/nvme2/hello.txt" "write /arcane/home/k.txt kept") pause2 shot:nvme-failing
+serial_has nvme-many "files, on nvme1"
+serial_has nvme-many "nvme0: NVMe, QEMU NVMe Ctrl, 16 MiB"
+serial_has nvme-many "failing: copy your files now"
+serial_has nvme-many "over there"
+serial_has nvme-many "notification: arcane: a disk is failing"
+if [ "$(grep -c "a disk is failing" build/nvme-many.serial)" = 1 ]; then echo "PASS [nvme-many] it is told of once"
+else echo "FAIL [nvme-many] it is not told of once"; ok=0; fi
+if grep -aq "kept" build/nvme-files.img && ! tr -d '\0' < build/nvme-empty.img | grep -q .
+then echo "PASS [nvme-many] the file is on the namespace it should be"
+else echo "FAIL [nvme-many] the disks are not as they should be"; ok=0; fi
+if grep -q "jinxed panic" build/nvme-many.serial; then echo "FAIL [nvme-many] unexpected panic"; ok=0; fi
+rm -rf build/nvme-empty.img build/nvme-files.img build/nvme-ext2.img build/nvme-ext2
+
 # stick-4k: a USB stick of 4096-byte blocks, whose partition table and FAT
 # count in them. (QEMU's usb-storage always says 512: usb-bot does not.)
 if ! PATH="$PATH:/usr/sbin" command -v mkfs.fat mcopy >/dev/null; then echo "SKIP [stick-4k] no mkfs.fat or mcopy here"; else
@@ -3396,13 +3431,13 @@ serial_has smart-ata "health:       good"
 # itself, twice. (The test machine's firmware does not start from SD cards:
 # jinxed comes from arcane.img there, and finds the card's files.)
 install_on() {
-  local name=$1 on=$2 from=${4-extra} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
-  rm -f "build/target-$name.img" && truncate -s 64M "build/target-$name.img"
+  local name=$1 on=$2 from=${4-extra} size=${5:-64} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
+  rm -f "build/target-$name.img" && truncate -s "${size}M" "build/target-$name.img"
   # shellcheck disable=SC2046
   BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
     boot build/arcane.img "install-$name" tab right tab right right ret ret pause1 p a o tab $pw tab $pw \
     ret pause3 pause30
-  serial_has "install-$name" "installer: $on, 64 MiB"
+  serial_has "install-$name" "installer: $on, $size MiB"
   serial_has "install-$name" "installer: done"
   # shellcheck disable=SC2046
   BOOT_EFI=$from BOOT_DISK=none BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/arcane.img "installed-$name" \
@@ -3416,12 +3451,93 @@ install_on() {
   if grep -q "jinxed panic\|^panic:" "build/install-$name.serial" "build/installed-$name.serial" "build/installed-$name-2.serial"; then
     echo "FAIL [install-$name] unexpected panic"; ok=0
   fi
+  case $name in big*) gpt_is_right "$name" ;; esac
   rm -f "build/target-$name.img"
 }
 install_on virtio virtio0 "-device virtio-blk-pci,drive=it"
 install_on 4k nvme0 "-device nvme,serial=arcane0,drive=it,logical_block_size=4096,physical_block_size=4096"
 install_on usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=it,logical_block_size=4096,physical_block_size=4096"
 install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it" ""
+
+# install-big-nvme, install-big-sata, install-big-scsi: the same on disks of
+# 3 TiB (their images are holes), past what an MBR and 32 bits can count: a
+# GPT goes on them, and both its copies are right.
+big=$((3 << 20))
+gpt_is_right() {
+  if python3 - "build/target-$1.img" <<'PY'
+import os, struct, sys, zlib
+f = open(sys.argv[1], "rb")
+size = os.path.getsize(sys.argv[1])
+def at(o, n):
+    f.seek(o)
+    return f.read(n)
+mbr = at(0, 512)
+assert mbr[450] == 0xEE and mbr[510:] == b"\x55\xaa"
+b = 512 if at(512, 8) == b"EFI PART" else 4096
+tables = []
+for here, other in ((1, size // b - 1), (size // b - 1, 1)):
+    h = bytearray(at(here * b, 92))
+    _, _, n, crc, _, me, twin, first, last, _, where, count, each, table = struct.unpack("<8sIIIIQQQQ16sQIII", h)
+    h[16:20] = bytes(4)
+    t = at(where * b, count * each)
+    assert (n, me, twin, crc, table) == (92, here, other, zlib.crc32(h), zlib.crc32(t))
+    parts = sorted(struct.unpack_from("<QQ", t, i + 32) for i in range(0, len(t), each) if any(t[i:i + 16]))
+    assert len(parts) == 2 and first <= parts[0][0] and parts[0][1] < parts[1][0] and parts[1][1] <= last
+    assert (parts[1][1] - parts[1][0]) * b > 2 << 40, "arcane has the whole disk"
+    tables.append(t)
+assert tables[0] == tables[1]
+PY
+  then echo "PASS [install-$1] the GPT is right"
+  else echo "FAIL [install-$1] the GPT is wrong"; ok=0; fi
+}
+install_on big-nvme nvme0 "-device nvme,serial=arcane0,drive=it" extra $big
+install_on big-nvme-4k nvme0 "-device nvme,serial=arcane0,drive=it,logical_block_size=4096,physical_block_size=4096" extra $big
+install_on big-sata sata0 "-device ahci,id=ahci -device ide-hd,drive=it,bus=ahci.0" extra $big
+install_on big-scsi scsi0 "-device virtio-scsi-pci -device scsi-hd,drive=it,logical_block_size=4096,physical_block_size=4096" extra $big
+
+# big-far: partitions 2.5 TiB from the start of a disk, found by its GPT: a
+# FAT32 on a USB disk, read and written, an ext4 on a SATA disk and an NTFS on
+# an NVMe disk, read.
+far=$((5 << 30))
+rm -rf build/far-files build/far-ext4 && mkdir build/far-files && cp programs/jlc.jl build/far-files/
+/usr/sbin/mkfs.ext4 -q -F -d build/far-files build/far-ext4 24M
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse build/far-fat
+python3 tools/sparse.py unpack jinxed/src/ntfs/fixtures/ntfs.sparse build/far-ntfs
+for kind in fat ext4 ntfs; do
+  python3 - build/far-$kind.img $far build/far-$kind <<'PY'
+import struct, sys, uuid, zlib
+to, at, fat = sys.argv[1], int(sys.argv[2]), open(sys.argv[3], "rb").read()
+n = 6 << 30
+u = lambda i: uuid.UUID(int=i).bytes_le
+entry = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7").bytes_le + u(7) + struct.pack("<QQQ", at, at + len(fat) // 512 - 1, 0) + "far".encode("utf-16-le").ljust(72, b"\0")
+table = entry.ljust(128 * 128, b"\0")
+def head(here, other, where):
+    h = bytearray(struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, here, other, 34, n - 34, u(9), where, 128, 128, zlib.crc32(table)))
+    h[16:20] = struct.pack("<I", zlib.crc32(h))
+    return bytes(h)
+mbr = bytearray(512)
+mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\0\2\0", 0xEE, b"\xff" * 3, 1, 0xFFFFFFFF)
+mbr[510:] = b"\x55\xaa"
+with open(to, "wb") as f:
+    f.truncate(n * 512)
+    for lba, b in ((0, mbr), (1, head(1, n - 1, 2)), (2, table), (at, fat), (n - 33, table), (n - 1, head(n - 1, 1, n - 33))):
+        f.seek(lba * 512)
+        f.write(b)
+PY
+done
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_EXTRA="$(sata_disk build/far-ext4.img) $(nvme_disk build/far-ntfs.img) -device qemu-xhci -device usb-bot,id=bot -drive if=none,id=sc,format=raw,file=build/far-fat.img -device scsi-hd,bus=bot.0,lun=0,drive=sc" \
+  boot build/arcane.img big-far $(keys "ls /arcane/usb" "cat /arcane/usb/usb0/hello.txt" "cat /arcane/usb/nvme0p1/hello.txt" "cp /arcane/usb/sata0p1/jlc.jl /arcane/usb/usb0/far.jl" "run same /arcane/usb/usb0/far.jl /arcane/system/source/jlc.jl") pause2
+serial_has big-far "disk: sata0 partition 1 is ext4, in /arcane/usb/sata0p1 (read only)"
+serial_has big-far "hello from an NTFS disk"
+if grep -q "^same$" build/big-far.serial; then echo "PASS [big-far] what was copied is read back"
+else echo "FAIL [big-far] what was copied is not read back"; ok=0; fi
+dd if=build/far-fat.img of=build/far-fat bs=1M skip=$((far >> 11)) count=$(($(stat -c %s build/far-fat) >> 20)) conv=notrunc status=none
+if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/far-fat ::far.jl - 2>/dev/null | cmp -s - programs/jlc.jl && /usr/sbin/fsck.fat -n build/far-fat >/dev/null
+then echo "PASS [big-far] the FAT partition has what was copied, and is sound"
+else echo "FAIL [big-far] the FAT partition is not as it should be"; ok=0; fi
+if grep -q "jinxed panic" build/big-far.serial; then echo "FAIL [big-far] unexpected panic"; ok=0; fi
+rm -rf build/far-*
 
 # flush: a USB disk that cannot write out what it holds says so, and arcane
 # does too (UAS, and the way of sticks); what it has can still be read.

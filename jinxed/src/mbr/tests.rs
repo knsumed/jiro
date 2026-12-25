@@ -1,4 +1,33 @@
+use jfs::{Disk, Error};
+
 use super::*;
+
+/// A disk of which only the first sector matters.
+struct First<'a>(&'a [u8; 512], u32, u8);
+
+impl Disk for First<'_> {
+    fn sectors(&self) -> u64 {
+        self.1 as u64
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8; 512]) -> Result<(), Error> {
+        *buf = if lba == 0 { *self.0 } else { [0; 512] };
+        Ok(())
+    }
+    fn write(&mut self, _: u64, _: &[u8; 512]) -> Result<(), Error> {
+        Err(Error::Io)
+    }
+    fn block_shift(&self) -> u8 {
+        self.2
+    }
+}
+
+pub(crate) fn find_jfs(sector0: &[u8; 512], sectors: u32, shift: u8) -> Option<(u64, u64)> {
+    crate::gpt::find_jfs(&mut First(sector0, sectors, shift))
+}
+
+pub(crate) fn esp_sectors(sector0: &[u8; 512], sectors: u32, shift: u8) -> Option<u32> {
+    crate::gpt::esp_sectors(&mut First(sector0, sectors, shift))
+}
 
 #[test]
 fn the_table_has_both_partitions() {
@@ -38,7 +67,7 @@ fn a_disk_of_4096_byte_blocks_counts_in_them() {
     let t = table(131072, 3);
     let at = |n: usize| u32::from_le_bytes(t[n..n + 4].try_into().unwrap());
     assert_eq!([at(446 + 8), at(446 + 12), at(462 + 8), at(462 + 12)], [256, 8192, 8448, 7936]);
-    assert_eq!(find_jfs(&t, 131072, 3), Some((jfs_start(3), 131072 - 67584)));
+    assert_eq!(find_jfs(&t, 131072, 3), Some((jfs_start(3) as u64, 131072 - 67584)));
     assert_eq!(find_jfs(&t, 131071, 3), None);
 }
 

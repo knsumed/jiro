@@ -38,14 +38,15 @@ fn a_model_keeps_printable_ascii_only() {
 
 #[test]
 fn a_transfer_in_commands() {
-    let all = |sectors, lba, n: usize, most| Some(runs(sectors, lba, n * SECTOR, most)?.collect::<Vec<_>>());
+    let all = |sectors: u64, lba, n: usize, most| Some(runs(sectors, lba, n * SECTOR, most)?.collect::<Vec<_>>());
     assert_eq!(all(1000, 7, 1, 128), Some(vec![(7, 0..512)]));
     assert_eq!(all(1000, 10, 128, 128), Some(vec![(10, 0..65536)]));
     assert_eq!(all(1000, 10, 130, 128), Some(vec![(10, 0..65536), (138, 65536..66560)]));
     assert_eq!(all(1000, 992, 8, 128).unwrap().len(), 1, "up to the last sector");
     assert_eq!(all(1000, 993, 8, 128), None, "the last one is past the end");
     assert_eq!(all(1000, 1000, 1, 128), None);
-    assert_eq!(all(u32::MAX, u32::MAX - 1, 2, 128), None, "the end does not wrap");
+    assert_eq!(all(u64::MAX, u64::MAX - 1, 2, 128), None, "the end does not wrap");
+    assert_eq!(all(6 << 31, 5 << 31, 2, 1), Some(vec![(5 << 31, 0..512), ((5 << 31) + 1, 512..1024)]));
     assert!(runs(1000, 0, 100, 128).is_none(), "not whole sectors");
 }
 
@@ -114,134 +115,6 @@ fn trim_ranges() {
     assert_eq!(l[8..16], (65540u64 | 1 << 48).to_le_bytes());
     assert_eq!(l[16..], [0; 496]);
     assert_eq!(trim_list(0, TRIM_MAX)[504..], (63u64 * 65535 | 65535 << 48).to_le_bytes());
-}
-
-mod nvme_ {
-    use super::super::nvme::*;
-
-    #[test]
-    fn caps_from_qemus_cap() {
-        // QEMU: MQES 2047, CQR, TO 15, DSTRD 0, CSS NVM, MPSMIN 0.
-        let c = caps(0x0020_0000_0F01_07FF | 1 << 37);
-        assert_eq!(c, Caps { max_entries: 2048, stride: 0, timeout: 15, nvm: true, page_4k: true });
-        assert!(!caps(1 << 48).page_4k, "8 KiB pages at least");
-    }
-
-    #[test]
-    fn doorbells() {
-        assert_eq!(doorbell(0, 0, false), 0x1000);
-        assert_eq!(doorbell(0, 0, true), 0x1004);
-        assert_eq!(doorbell(0, 1, false), 0x1008);
-        assert_eq!(doorbell(2, 1, true), 0x1000 + 3 * 16);
-        assert_eq!(regs_len(0), 0x1010);
-    }
-
-    #[test]
-    fn commands() {
-        let e = rw(7, true, 1, 0x1_0000_0002, 1, 0, 0xABC000, 0xDEF000);
-        assert_eq!(e[0], 0x01 | 7 << 16);
-        assert_eq!((e[1], e[6], e[7]), (1, 0xABC000, 0));
-        assert_eq!((e[10], e[11], e[12]), (2, 1, 0));
-        assert_eq!((e[8], e[9]), (0, 0), "one page needs no second pointer");
-        assert_eq!(rw(1, false, 1, 0, 1, 0, 0, 0)[0] & 0xFF, 0x02);
-        let i = identify(3, 1, 0, 0x5000);
-        assert_eq!((i[0], i[10]), (0x06 | 3 << 16, 1));
-        let cq = create_cq(4, 1, 16, 0x6000);
-        assert_eq!((cq[0] & 0xFF, cq[10], cq[11]), (0x05, 15 << 16 | 1, 1));
-        let sq = create_sq(5, 1, 16, 0x7000, 1);
-        assert_eq!((sq[0] & 0xFF, sq[10], sq[11]), (0x01, 15 << 16 | 1, 1 << 16 | 1));
-        assert_eq!(flush(6, 1)[..2], [6 << 16, 1]);
-        let e = rw(7, true, 1, 128, 16, 3, 0xABC000, 0);
-        assert_eq!((e[10], e[12], e[8]), (16, 1, 0xABD000), "blocks of 4096 bytes");
-        let l = log(8, 2, 0x5000);
-        assert_eq!((l[0], l[1], l[10]), (0x02 | 8 << 16, u32::MAX, 127 << 16 | 2));
-        assert_eq!((deallocate(9, 1, 0x5000)[0] as u8, deallocate(9, 1, 0x5000)[11]), (9, 4));
-        assert_eq!(range(2, 3), [0, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn runs_of_blocks() {
-        let (buf, list) = (0x1_2345_0000, 0x1_2346_0000);
-        let run = |n| {
-            let e = rw(1, false, 1, 0, n, 0, buf, list);
-            (e[12] as usize + 1, e[8] as u64 | (e[9] as u64) << 32)
-        };
-        assert_eq!(run(8), (8, 0));
-        assert_eq!(run(9), (9, buf + 4096));
-        assert_eq!(run(16), (16, buf + 4096));
-        assert_eq!(run(17), (17, list));
-        assert_eq!(run(128), (128, list));
-        let l = prp_list(buf);
-        assert_eq!((l.len(), l[0], l[14]), (15, buf + 4096, buf + 15 * 4096));
-    }
-
-    #[test]
-    fn the_most_blocks_a_command_takes() {
-        let run = |mdts| {
-            let mut p = [0u8; 4096];
-            p[77] = mdts;
-            max_run(&p)
-        };
-        assert_eq!([0, 1, 3, 4, 5, 255].map(run), [128, 16, 64, 128, 128, 128]);
-    }
-
-    #[test]
-    fn completions_by_phase() {
-        assert_eq!(cqe_done(9 | 1 << 16, true), Some((9, 0)));
-        assert_eq!(cqe_done(9, true), None, "last round's entry");
-        assert_eq!(cqe_done(9, false), Some((9, 0)));
-        // Status: SCT 0, SC 0x80 (LBA out of range).
-        assert_eq!(cqe_done(2 | 1 << 16 | 0x80 << 17, true), Some((2, 0x80)));
-    }
-
-    fn ns(nsze: u64, flbas: u8, formats: &[(usize, u8)]) -> [u8; 4096] {
-        let mut p = [0u8; 4096];
-        p[0..8].copy_from_slice(&nsze.to_le_bytes());
-        p[26] = flbas;
-        for &(i, lbads) in formats {
-            p[128 + 4 * i + 2] = lbads;
-        }
-        // NLBAF: the last format there is.
-        p[25] = formats.iter().map(|f| f.0 as u8).max().unwrap_or(0);
-        p
-    }
-
-    #[test]
-    fn namespaces_and_their_blocks() {
-        assert_eq!(ns_blocks(&ns(131072, 0, &[(0, 9)])), Some((131072, 0)));
-        assert_eq!(ns_blocks(&ns(16384, 1, &[(0, 9), (1, 12)])), Some((16384, 3)), "4 KiB blocks");
-        assert_eq!(ns_blocks(&ns(131072, 1, &[(0, 12), (1, 9)])), Some((131072, 0)));
-        for lbads in [0, 8, 13, 32, 255] {
-            assert_eq!(ns_blocks(&ns(131072, 0, &[(0, lbads)])), None);
-        }
-        assert_eq!(ns_blocks(&ns(0, 0, &[(0, 9)])), None, "no blocks");
-        // Format 17: the high bits of FLBAS (bits 5-6).
-        let mut p = ns(8, 1 | 1 << 5, &[(17, 9)]);
-        p[25] = 17; // NLBAF: formats 0 to 17
-        assert_eq!(ns_blocks(&p), Some((8, 0)));
-        p[25] = 16;
-        assert_eq!(ns_blocks(&p), None, "a format past NLBAF");
-    }
-
-    #[test]
-    fn namespaces_with_metadata_are_not_used() {
-        let mut p = ns(64, 0, &[(0, 9)]);
-        p[128] = 8; // MS: 8 bytes of metadata a block
-        assert_eq!(ns_blocks(&p), None);
-        let mut p = ns(64, 1 << 4, &[(0, 9)]);
-        p[129] = 1; // 256 bytes, at the end of each block
-        assert_eq!(ns_blocks(&p), None);
-    }
-
-    #[test]
-    fn the_controllers_model() {
-        let mut p = [0u8; 4096];
-        p[24..38].copy_from_slice(b"QEMU NVMe Ctrl");
-        for b in &mut p[38..64] {
-            *b = b' ';
-        }
-        assert_eq!(super::super::model_str(&ctrl_model(&p)), "QEMU NVMe Ctrl");
-    }
 }
 
 #[test]

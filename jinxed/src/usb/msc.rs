@@ -107,18 +107,42 @@ pub const REQUEST_SENSE: [u8; 6] = [0x03, 0, 0, 0, 18, 0];
 pub const READ_CAPACITY: [u8; 10] = [0x25, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 pub const SYNC_CACHE: [u8; 10] = [0x35, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 
-fn rw10(op: u8, lba: u32, n: u16) -> [u8; 10] {
-    let [a, b, c, d] = lba.to_be_bytes();
-    let [e, f] = n.to_be_bytes();
-    [op, 0, a, b, c, d, 0, e, f, 0]
+/// A command that reads or writes, of 10 bytes, or of 16 when the block is
+/// past what 10 can say (only a disk that large must know those).
+pub struct Cdb([u8; 16], usize);
+
+impl core::ops::Deref for Cdb {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.0[..self.1]
+    }
 }
 
-pub fn read10(lba: u32, n: u16) -> [u8; 10] {
-    rw10(0x28, lba, n)
+fn rw(op: u8, lba: u64, n: u16) -> Cdb {
+    let mut c = [0; 16];
+    let len = if let Ok(lba) = u32::try_from(lba) {
+        c[0] = op;
+        c[2..6].copy_from_slice(&lba.to_be_bytes());
+        c[7..9].copy_from_slice(&n.to_be_bytes());
+        10
+    } else {
+        c[0] = op + 0x60; // READ(16), WRITE(16)
+        c[2..10].copy_from_slice(&lba.to_be_bytes());
+        c[12..14].copy_from_slice(&n.to_be_bytes());
+        16
+    };
+    Cdb(c, len)
 }
 
-pub fn write10(lba: u32, n: u16) -> [u8; 10] {
-    rw10(0x2A, lba, n)
+/// Reads `n` blocks from block `lba` on.
+pub fn read(lba: u64, n: u16) -> Cdb {
+    rw(0x28, lba, n)
+}
+
+/// Writes them.
+pub fn write(lba: u64, n: u16) -> Cdb {
+    rw(0x2A, lba, n)
 }
 
 /// Whether INQUIRY says it is a disk (not a CD drive or a card reader's

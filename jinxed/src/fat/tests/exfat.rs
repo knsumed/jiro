@@ -348,7 +348,7 @@ fn damaged_volumes_do_not_panic() {
         seed ^= seed << 5;
         seed
     };
-    let lbas: Vec<u32> = base.sectors.keys().copied().collect();
+    let lbas: Vec<u64> = base.sectors.keys().copied().collect();
     let root = open(base.clone_sparse()).stream("hello.txt").0;
     for _ in 0..3000 {
         let mut d = base.clone_sparse();
@@ -382,7 +382,7 @@ fn large(gib: u32) -> Sparse {
     let map = clusters.div_ceil(8);
     let map_clusters = map.div_ceil(spc * 512);
     let up = 2 + map_clusters;
-    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
+    let mut d = Sparse { count: count as u64, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
     d.put(0, 3, b"EXFAT   ");
     d.put(0, 72, &(count as u64).to_le_bytes());
     for (at, v) in [(80, fat), (84, fat_size), (88, heap), (92, clusters), (96, up + 1)] {
@@ -479,5 +479,19 @@ fn a_volume_that_counts_in_4096_byte_sectors() {
     for lie in [[8, 0], [13, 0], [12, 14], [255, 255], [9, 3]] {
         d.put(0, 108, &lie);
         assert!(Exfat::mount(d.clone_sparse()).is_err(), "{lie:?}");
+    }
+}
+
+#[test]
+fn a_partition_past_2_tib() {
+    for (name, start) in ALL {
+        let mut f = open(far(&image(name), start as u64));
+        let mut old = open(image(name));
+        assert_eq!(names(&mut f, ""), names(&mut old, ""), "{name}");
+        for f in [&mut f, &mut old] {
+            f.change(Change::Write("Photos/new.bin", &big())).unwrap();
+            assert!(whole(f, "photos/new.bin") == big());
+        }
+        assert!(far(old.disk(), start as u64).sectors == f.disk().sectors, "{name}: the same, further on");
     }
 }

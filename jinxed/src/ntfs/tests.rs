@@ -12,7 +12,7 @@ struct Disk {
 }
 
 impl Sectors for Disk {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()> {
         assert!(!buf.is_empty() && buf.len() % SECTOR == 0);
         self.reads += 1;
         let at = lba as usize * SECTOR;
@@ -20,25 +20,25 @@ impl Sectors for Disk {
         Ok(())
     }
 
-    fn write(&mut self, _: u32, _: &[u8]) -> Result<(), ()> {
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), ()> {
         panic!("written");
     }
 
-    fn count(&self) -> u32 {
-        (self.data.len() / SECTOR) as u32
+    fn count(&self) -> u64 {
+        (self.data.len() / SECTOR) as u64
     }
 }
 
 impl Sectors for &mut Disk {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()> {
         Disk::read(self, lba, buf)
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), ()> {
         Disk::write(self, lba, buf)
     }
 
-    fn count(&self) -> u32 {
+    fn count(&self) -> u64 {
         Disk::count(self)
     }
 }
@@ -366,7 +366,7 @@ fn what_is_not_ntfs() {
     s[13] = 244;
     assert_eq!(layout(&s, good.count()).unwrap().cluster, 2 << 20);
     s[12] = 4;
-    assert!(layout(&s, u32::MAX).is_none());
+    assert!(layout(&s, u64::MAX).is_none());
     s[3..11].copy_from_slice(b"-FVE-FS-");
     assert!(is_bitlocker(&s) && layout(&s, good.count()).is_none());
     let mut d = Disk { data: vec![0; 1 << 20], reads: 0 };

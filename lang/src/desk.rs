@@ -408,6 +408,8 @@ pub const ROWS: &[Row] = &[
     ["USB stick plugged in", "clé USB branchée", "memoria USB conectada", "USB-Stick eingesteckt"],
     ["card put in", "carte insérée", "tarjeta insertada", "Karte eingelegt"],
     ["the disk is nearly full", "le disque est presque plein", "el disco está casi lleno", "das Laufwerk ist fast voll"],
+    ["a disk is failing", "un disque est en train de lâcher", "un disco está fallando", "ein Laufwerk fällt aus"],
+    ["{}, {}: copy your files now", "{}, {} : copiez vos fichiers maintenant", "{}, {}: copie sus archivos ahora", "{}, {}: Dateien jetzt sichern"],
     ["{} MiB of {} left", "il reste {} Mio sur {}", "quedan {} MiB de {}", "noch {} MiB von {} frei"],
     ["the clock was set", "l’horloge a été mise à l’heure", "se puso el reloj en hora", "die Uhr wurde gestellt"],
     ["{} {}, from {}", "{} {}, d’après {}", "{} {}, según {}", "{} {}, nach {}"],

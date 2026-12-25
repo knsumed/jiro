@@ -86,7 +86,7 @@ pub fn modern(read: impl Fn(u8) -> u32) -> Option<Modern> {
 /// What jinxed needs of a virtio-blk device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Blk {
-    pub sectors: u32,
+    pub sectors: u64,
     pub shift: u8,
     /// Most sectors in one request.
     pub most: usize,
@@ -219,7 +219,7 @@ mod tests {
         let c = [(0, 0x20000), (8, 4096), (20, 4096), (36, 1000)];
         assert_eq!(blk(0, config(&c)), Some(Blk { sectors: 0x20000, shift: 0, most: 128, discard: 0 }));
         assert_eq!(blk(BLK_FEATURES, config(&c)), Some(Blk { sectors: 0x20000, shift: 3, most: 8, discard: 1000 }));
-        assert_eq!(blk(0, config(&[(4, 1)])).unwrap().sectors, u32::MAX);
+        assert_eq!(blk(0, config(&[(4, 1)])).unwrap().sectors, 1 << 32);
         // Nothing on it; blocks jinxed does not take; requests too small.
         assert_eq!(blk(0, config(&[])), None);
         assert_eq!(blk(BLK_SIZE, config(&[(0, 8), (20, 520)])), None);

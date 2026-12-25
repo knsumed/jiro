@@ -3,10 +3,12 @@
 //! the virtqueues of virtio-net; the other cards each have a file. And of
 //! several cards, the one to use.
 
+pub mod e1000;
 pub mod i8255x;
 pub mod ne2k;
 pub mod pcnet;
 pub mod r8139;
+pub mod r8169;
 pub mod tulip;
 pub mod vmxnet3;
 pub mod wires;
@@ -183,7 +185,7 @@ pub mod realtek {
 
         /// The register that tells the card there are frames to send, and
         /// what to write in it.
-        pub fn poll(self) -> (u16, u8) {
+        pub fn poll(self) -> (u64, u8) {
             match self {
                 Chip::R8139 => (0xD9, 1 << 6),
                 Chip::R8125 => (0x90, 1),
@@ -218,12 +220,27 @@ pub mod realtek {
         matches!(v, 0x608 | V8125A | V8125B | 0x649 | 0x64A | 0x681 | 0x688 | 0x689)
     }
 
+    /// Whether `v` is an RTL8126, of these.
+    pub fn newest(v: u32) -> bool {
+        matches!(v, 0x649 | 0x64A)
+    }
+
     /// What such a chip has to have in its registers behind `MAC_OCP`
     /// before it starts: the register, the bits cleared, those set. One
     /// queue each way, old descriptors, and how its buffers fill, as
     /// OpenBSD's rge(4) documents them.
-    pub fn fast_setup(v: u32) -> [(u16, u16, u16); 15] {
+    pub fn fast_setup(v: u32) -> [(u16, u16, u16); 22] {
+        let d = matches!(v, 0x688 | 0x689);
         [
+            // No waking on its own, nor sleep when the cable is out; and no
+            // saving power between frames, as in `fast_phy`.
+            (0xC0BC, 0xFFFF, 0x00FF),
+            (0xD40A, 0x0010, 0),
+            (0xD434, 0, if d { 0x0002 } else { 0 }),
+            (0xEB62, if v <= V8125A { 0x0006 } else { 0 }, 0),
+            (0xE0C0, 0xFFFF, if newest(v) { 0x4000 } else if d { 0x4403 } else { 0x4400 }),
+            (0xC0AC, 0, 0x1F80),
+            (0xE032, 0x0003, 0),
             (0xC140, 0xFFFF, 0xFFFF),
             (0xC142, 0xFFFF, 0xFFFF),
             (0xEB58, 0x0001, 0),
@@ -233,12 +250,28 @@ pub mod realtek {
             (0xEB6A, 0x00FF, 0x0033),
             (0xEB50, 0x03E0, 0x0040),
             (0xE056, 0x00F0, 0),
-            (0xE040, 0x1000, 0),
-            (0xEA1C, 0x0007, 0x0001),
-            (0xE052, 0x0088, 0x0060),
+            (0xE040, 0x1003, 0),
+            (0xEA1C, if newest(v) { 0x0307 } else { 0x0007 }, 0x0001),
+            (0xE052, 0x0089, 0x0060),
             (0xD430, 0x0FFF, 0x045F),
             (0xE080, 0x0002, 0),
             (0xE098, 0xFFFF, 0xC302),
+        ]
+    }
+
+    /// And in its PHY's: every speed offered (10 and 100 megabit with
+    /// pauses, 1, 2.5 and on an RTL8126 5 gigabit), and no sleep between
+    /// frames.
+    pub fn fast_phy(v: u32) -> [(u16, u16, u16); 7] {
+        let five = if newest(v) { 1 << 8 } else { 0 };
+        [
+            (0xA408, 0, 0x0DE0),
+            (0xA412, 0, 0x0200),
+            (0xA5D4, 0, 1 << 7 | five),
+            (0xA5D0, 0x0006, 0),
+            (0xA6D4, if newest(v) { 0x0003 } else { 0x0001 }, 0),
+            (0xA428, 0x0080, 0),
+            (0xA4A2, 0x0200, 0),
         ]
     }
 

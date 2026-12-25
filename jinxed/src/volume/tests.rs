@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn what_each_kind_starts_with() {
-    let first = |raw: &[u8]| -> ([u8; SECTOR], u32) { (raw[8..8 + SECTOR].try_into().unwrap(), u32::from_le_bytes(raw[..4].try_into().unwrap())) };
+    let first = |raw: &[u8]| -> ([u8; SECTOR], u64) { (raw[8..8 + SECTOR].try_into().unwrap(), u32::from_le_bytes(raw[..4].try_into().unwrap()) as u64) };
     let (fat, n) = first(include_bytes!("../fat/fixtures/fat32.sparse"));
     assert_eq!(kind(&fat, n), Some(Kind::Fat));
     let (exfat, n) = first(include_bytes!("../fat/fixtures/exfat.sparse"));

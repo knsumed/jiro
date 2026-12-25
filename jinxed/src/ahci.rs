@@ -47,7 +47,7 @@ pub struct Ahci {
     buf: u64,
     /// Which of jinxed's SATA disks (0 to MAX_DISKS - 1).
     index: u8,
-    sectors: u32,
+    sectors: u64,
     /// The size of its blocks (`wide::shift`), and whether it frees them and
     /// watches its health.
     shift: u8,
@@ -336,7 +336,7 @@ impl Ahci {
         ["sata0", "sata1", "sata2", "sata3"][self.index as usize]
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.sectors
     }
 
@@ -345,7 +345,7 @@ impl Ahci {
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &mut buf[part];
             self.command(READ_DMA_EXT, 0, at >> self.shift, ((part.len() / SECTOR) >> self.shift) as u16, part.len(), false)?;
@@ -355,7 +355,7 @@ impl Ahci {
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &buf[part];
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.buf as *mut u8, part.len()) };
@@ -377,7 +377,7 @@ impl Ahci {
         if self.frees { TRIM_MAX } else { 0 }
     }
 
-    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+    pub fn discard(&self, lba: u64, n: u32) -> Result<(), IoError> {
         let list = trim_list(lba as u64 >> self.shift, n >> self.shift);
         unsafe { write_volatile(self.buf as *mut [u8; SECTOR], list) };
         self.command(TRIM, 1, 0, 1, SECTOR, true)

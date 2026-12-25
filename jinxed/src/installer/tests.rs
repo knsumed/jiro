@@ -1,8 +1,10 @@
 use super::*;
 use crate::desktop::{set_size, H, W};
 
+const MIN: u64 = mbr::MIN_SECTORS as u64;
+
 fn disk() -> Option<Target> {
-    Some(Target::new("ata0", mbr::MIN_SECTORS * 4, "QEMU HARDDISK"))
+    Some(Target::new("ata0", MIN * 4, "QEMU HARDDISK"))
 }
 
 /// An installer past its first step (the region).
@@ -79,16 +81,16 @@ fn no_disk_or_a_small_one_goes_nowhere() {
     assert_eq!(i.error(), Some(NO_DISK));
     typed(&mut i, "\n");
     assert_eq!(i.step(), Step::Disk);
-    let mut i = installer(Some(Target::new("ata0", mbr::MIN_SECTORS - 1, "SMALL")));
+    let mut i = installer(Some(Target::new("ata0", MIN - 1, "SMALL")));
     assert_eq!(i.error(), Some(TOO_SMALL));
     typed(&mut i, "\n");
     assert_eq!(i.step(), Step::Disk);
-    assert!(installer(Some(Target::new("ata0", mbr::MIN_SECTORS, "JUST"))).error().is_none());
+    assert!(installer(Some(Target::new("ata0", MIN, "JUST"))).error().is_none());
 }
 
 #[test]
 fn the_disk_keeps_its_name() {
-    let t = Target::new("nvme0", mbr::MIN_SECTORS - 1, "QEMU NVMe Ctrl");
+    let t = Target::new("nvme0", MIN - 1, "QEMU NVMe Ctrl");
     assert_eq!(t.name, "nvme0");
     assert_eq!(t.model(), "QEMU NVMe Ctrl");
     let i = installer(Some(t));
@@ -98,10 +100,10 @@ fn the_disk_keeps_its_name() {
 
 #[test]
 fn several_disks_and_the_one_chosen() {
-    let big = mbr::MIN_SECTORS * 4;
+    let big = MIN * 4;
     let disks = [
         Target::new("nvme0", big, "WINDOWS SSD"),
-        Target::new("sata0", mbr::MIN_SECTORS - 1, "SMALL"),
+        Target::new("sata0", MIN - 1, "SMALL"),
         Target::new("sata1", big, "SPARE"),
     ];
     let mut i = Installer::new(&disks);
@@ -138,10 +140,10 @@ fn several_disks_and_the_one_chosen() {
 
 #[test]
 fn many_disks_are_shown_four_at_a_time() {
-    let t = Target::new("sata0", mbr::MIN_SECTORS, "X");
+    let t = Target::new("sata0", MIN, "X");
     assert_eq!(Installer::new(&[t; MAX_TARGETS + 6]).targets().len(), MAX_TARGETS);
     let mut disks = [t; 9];
-    disks[8] = Target::new("usb0", mbr::MIN_SECTORS, "Y");
+    disks[8] = Target::new("usb0", MIN, "Y");
     disks[8].arcane = true;
     let mut i = Installer::new(&disks);
     typed(&mut i, "\n");
@@ -320,10 +322,14 @@ fn the_bar_follows_the_job() {
 #[test]
 fn sizes_read_well() {
     let mut out = [0u8; 16];
-    let n = size_text(mbr::MIN_SECTORS, &mut out);
+    let n = size_text(MIN, &mut out);
     assert_eq!(&out[..n], b"64 MiB");
     let n = size_text(64 * 1024 * 1024 * 2, &mut out);
     assert_eq!(&out[..n], b"64 GiB");
+    let n = size_text(6 << 31, &mut out);
+    assert_eq!(&out[..n], b"6144 GiB");
+    let n = size_text(u64::MAX >> 9, &mut out);
+    assert_eq!(&out[..n], b"17179869183 GiB");
 }
 
 #[test]
@@ -448,7 +454,7 @@ fn every_step_fits(a: Assets) {
     let mut up = installer(Some(old));
     show(&up);
     // A page of the most disks, with long names.
-    let many = Target::new("nvme12", u32::MAX, "Samsung SSD 990 PRO with Heatsink 4TB 42");
+    let many = Target::new("nvme12", 200 << 31, "Samsung SSD 990 PRO with Heatsink 4TB 42");
     show(&Installer { step: Step::Disk, chosen: 20, ..Installer::new(&[many; 24]) });
     up.keep = false;
     show(&up);

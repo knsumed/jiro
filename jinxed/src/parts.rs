@@ -26,8 +26,8 @@ pub enum Kind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Part {
     pub number: u32,
-    pub start: u32,
-    pub sectors: u32,
+    pub start: u64,
+    pub sectors: u64,
     pub kind: Kind,
 }
 
@@ -41,13 +41,13 @@ fn u64_at(b: &[u8], at: usize) -> u64 {
 
 /// A disk's sectors, and those in one of its blocks as a power of two: what
 /// tables count in.
-type Size = (u32, u8);
+type Size = (u64, u8);
 
 /// Partition `number` of `n` blocks from block `start`, if there is one and
 /// it fits on a disk of `size`.
 fn part(number: u32, start: u64, n: u64, kind: Kind, (count, k): Size) -> Option<Part> {
-    let fits = start > 0 && n > 0 && start.checked_add(n).is_some_and(|end| end <= count as u64 >> k);
-    fits.then(|| Part { number, start: (start << k) as u32, sectors: (n << k) as u32, kind })
+    let fits = start > 0 && n > 0 && start.checked_add(n).is_some_and(|end| end <= count >> k);
+    fits.then(|| Part { number, start: start << k, sectors: n << k, kind })
 }
 
 fn extended(kind: u8) -> bool {
@@ -89,8 +89,8 @@ fn chain<S: Sectors>(disk: &mut S, first: u32, number: &mut u32, f: &mut dyn FnM
     let size = (disk.count(), disk.shift());
     let mut at = first;
     let mut s = [0; SECTOR];
-    while *number < 5 + LOGICAL && at > 0 && at < size.0 >> size.1 {
-        disk.read(at << size.1, &mut s)?;
+    while *number < 5 + LOGICAL && at > 0 && (at as u64) < size.0 >> size.1 {
+        disk.read((at as u64) << size.1, &mut s)?;
         if s[510..] != [0x55, 0xAA] {
             break;
         }
@@ -122,9 +122,9 @@ fn gpt<S: Sectors>(disk: &mut S, f: &mut dyn FnMut(Part) -> bool) -> Result<(), 
     let per = SECTOR as u32 / size;
     for i in 0..n.min(GPT_ENTRIES) {
         if i % per == 0 {
-            let lba = if at < count as u64 { Some((at << k) + (i / per) as u64) } else { None };
+            let lba = if at < count { Some((at << k) + (i / per) as u64) } else { None };
             match lba {
-                Some(lba) if lba < count as u64 => disk.read(lba as u32, &mut s)?,
+                Some(lba) if lba < count => disk.read(lba, &mut s)?,
                 _ => break,
             }
         }

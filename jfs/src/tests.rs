@@ -221,7 +221,7 @@ fn delete_rules() {
     v.delete("/arcane/d").unwrap();
     v.write("/arcane/g", b"g").unwrap();
     assert!(table_text(&v).ends_with("file 257 1 /arcane/g\n"), "{}", table_text(&v));
-    assert_eq!(remount(v).usage(), Usage { sectors: DEFAULT_SECTORS, used: 258, files: 1, folders: 1 });
+    assert_eq!(remount(v).usage(), Usage { sectors: DEFAULT_SECTORS as u64, used: 258, files: 1, folders: 1 });
 }
 
 #[test]
@@ -315,15 +315,15 @@ struct Counting {
 }
 
 impl Disk for Counting {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.disk.sectors()
     }
 
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         self.disk.read(lba, buf)
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         self.writes += 1;
         self.disk.write(lba, buf)
     }
@@ -694,20 +694,20 @@ fn links_are_kept() {
 /// A disk with one sector that cannot be read.
 struct Flaky {
     inner: MemDisk,
-    bad: u32,
+    bad: u64,
 }
 
 impl Disk for Flaky {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.inner.sectors()
     }
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         if lba == self.bad {
             return Err(Error::Io);
         }
         self.inner.read(lba, buf)
     }
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         self.inner.write(lba, buf)
     }
 }
@@ -724,7 +724,7 @@ fn scan_reads_every_file() {
     let scan = v.scan(|p| bad.push(String::from(p))).unwrap();
     assert_eq!(scan, Scan { files: 3, folders: 2, sectors: data + 3, unreadable: 0 });
     assert!(bad.is_empty());
-    let mut v = Volume::mount(Flaky { inner: MemDisk { bytes: v.disk.bytes }, bad: u32::MAX }, table()).unwrap();
+    let mut v = Volume::mount(Flaky { inner: MemDisk { bytes: v.disk.bytes }, bad: u64::MAX }, table()).unwrap();
     // The second sector of /arcane/home/a cannot be read.
     v.disk().bad = data + 1;
     let mut bad = Vec::new();
@@ -743,7 +743,7 @@ fn scan_reads_every_file() {
 /// is 0.
 struct Recorder {
     disk: MemDisk,
-    log: Vec<Option<(u32, [u8; SECTOR])>>,
+    log: Vec<Option<(u64, [u8; SECTOR])>>,
     reads: u32,
     left: usize,
 }
@@ -764,14 +764,14 @@ impl Recorder {
 }
 
 impl Disk for Recorder {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.disk.sectors()
     }
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         self.reads += 1;
         self.disk.read(lba, buf)
     }
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         self.work()?;
         self.log.push(Some((lba, *buf)));
         self.disk.write(lba, buf)
@@ -797,7 +797,7 @@ impl Rnd {
 /// being what it held before: all that was written before the last flush,
 /// and some of what came after it, in any order (all the choices for a few
 /// writes; for more, each prefix, all but one, only one, and some others).
-fn power_cuts(base: &[u8], log: &[Option<(u32, [u8; SECTOR])>], rnd: &mut Rnd, f: &mut dyn FnMut(Vec<u8>)) {
+fn power_cuts(base: &[u8], log: &[Option<(u64, [u8; SECTOR])>], rnd: &mut Rnd, f: &mut dyn FnMut(Vec<u8>)) {
     let mut durable = base.to_vec();
     for writes in log.split(|o| o.is_none()) {
         let n = writes.len();
@@ -839,10 +839,18 @@ type Model = std::collections::BTreeMap<String, Option<Vec<u8>>>;
 /// full that lines often move.
 #[test]
 fn a_power_cut_at_any_time_loses_nothing_else() {
+    let (repaired, renames, replaced) = cut_at_any_time(1, 600, 600);
+    assert!(repaired > 50 && renames > 20 && replaced > 5, "{repaired} {renames} {replaced}");
+    // With units of 8 sectors, as on a disk past 2 TiB.
+    let (repaired, ..) = cut_at_any_time(8, 1200, 150);
+    assert!(repaired > 20, "{repaired}");
+}
+
+fn cut_at_any_time(unit: u32, sectors: u32, steps: usize) -> (i32, i32, i32) {
     let mut rnd = Rnd(7);
     let (mut cuts, mut repaired, mut renames, mut replaced) = (0, 0, 0, 0);
     let t = table();
-    let mut base = Volume::format_with(MemDisk::new(600), t, 7).unwrap().disk.bytes;
+    let mut base = Volume::format_units(MemDisk::new(sectors), t, 7, unit).unwrap().disk.bytes;
     let live = table();
     let mut v = Volume::mount(Recorder::new(base.clone()), live).unwrap();
     let mut model = Model::from([("/arcane".into(), None)]);
@@ -850,7 +858,7 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
     let mut may: std::collections::BTreeMap<String, Vec<Option<Vec<u8>>>> = Default::default();
     let mut put: Vec<String> = Vec::new();
     let mut added = String::new();
-    for step in 0..600usize {
+    for step in 0..steps {
         let pick = |rnd: &mut Rnd, folders: bool| {
             let all: Vec<&String> = model.iter().filter(|(_, c)| c.is_none() == folders).map(|(p, _)| p).collect();
             (!all.is_empty()).then(|| all[rnd.below(all.len())].clone())
@@ -947,7 +955,7 @@ fn a_power_cut_at_any_time_loses_nothing_else() {
         }
     }
     std::eprintln!("{cuts} power cuts, {repaired} repaired, {renames} folders renamed, {replaced} files replaced");
-    assert!(repaired > 50 && renames > 20 && replaced > 5, "{repaired} {renames} {replaced}");
+    (repaired, renames, replaced)
 }
 
 #[test]
@@ -1193,23 +1201,23 @@ struct Runs {
 }
 
 impl Disk for Runs {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.disk.sectors()
     }
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         self.calls.push(1);
         self.disk.read(lba, buf)
     }
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         self.calls.push(1);
         self.disk.write(lba, buf)
     }
-    fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+    fn read_many(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         assert!(!buf.is_empty() && buf.len().is_multiple_of(SECTOR));
         self.calls.push(buf.len() / SECTOR);
         self.disk.read_many(lba, buf)
     }
-    fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
+    fn write_many(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         assert!(!buf.is_empty() && buf.len().is_multiple_of(SECTOR));
         self.calls.push(buf.len() / SECTOR);
         self.disk.write_many(lba, buf)
@@ -1257,7 +1265,7 @@ fn the_table_agrees<D: Disk>(v: &Volume<D>) {
     assert_eq!(lines, t.count);
     for n in [1, 2, 3, 7, 31, 32, 33, 40, 64, 100, 129] {
         let mut runs = Vec::new();
-        let mut at = v.data_start();
+        let mut at = v.first();
         for k in 0..t.extents {
             let e = &t.entries[t.by_start[k] as usize];
             if e.start >= at + n {
@@ -1265,7 +1273,7 @@ fn the_table_agrees<D: Disk>(v: &Volume<D>) {
             }
             at = at.max(t.end_of(k));
         }
-        let first = runs.first().copied().or((at + n <= v.sectors).then_some(at));
+        let first = runs.first().copied().or((at + n <= v.units).then_some(at));
         for j in (0..FITS).filter(|&j| run_len(j) == n) {
             assert!(first.is_none_or(|f| f >= t.free_from[j]), "a run of {n} at {first:?}, before {}", t.free_from[j]);
         }
@@ -1287,7 +1295,7 @@ fn files_go_to_the_first_room() {
             3 => v.rename(&p, &format!("/arcane/{}", rnd.below(80))),
             _ => {
                 let want = {
-                    let (mut at, secs) = (v.data_start(), sectors_for(size as u32));
+                    let (mut at, secs) = (v.first(), units_for(size as u32, 1));
                     for k in 0..v.t.extents {
                         if v.t.entries[v.t.by_start[k] as usize].start >= at + secs {
                             break;
@@ -1396,15 +1404,15 @@ struct Fails {
 }
 
 impl Disk for Fails {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.disk.sectors()
     }
 
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         self.disk.read(lba, buf)
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         self.left = self.left.checked_sub(1).ok_or(Error::Io)?;
         self.disk.write(lba, buf)
     }
@@ -1444,7 +1452,7 @@ fn a_quarter_of_a_million_files() {
     let sectors = 1 << 23;
     let table = default_table(sectors);
     std::eprintln!("table of {table} sectors, {} MiB of memory", Table::bytes(table) >> 20);
-    let mut v = Volume::format(MemDisk::new(sectors), Table::leaked(table)).unwrap();
+    let mut v = Volume::format(MemDisk::new(sectors as u32), Table::leaked(table)).unwrap();
     let path = |i: usize| format!("/arcane/linux/flat/runtime/org.gnome.Platform/files/share/{:0>3}/{i:0>30}.svg", i / 1000);
     let at = Instant::now();
     for f in ["", "/linux", "/linux/flat", "/linux/flat/runtime", "/linux/flat/runtime/org.gnome.Platform", "/linux/flat/runtime/org.gnome.Platform/files", "/linux/flat/runtime/org.gnome.Platform/files/share"].iter().skip(1) {
@@ -1580,7 +1588,7 @@ fn a_big_file_stays_out_of_a_table_that_may_have_grown() {
     let mut v = Volume::format_with(MemDisk::new(30_000), table(), 100).unwrap();
     v.write("/arcane/big", &vec![1; 1200 * 1024]).unwrap();
     v.write("/arcane/next", b"next").unwrap();
-    v.sectors = 0;
+    v.units = 0;
     assert_eq!(v.append("/arcane/big", &[2; 5000]), Err(Error::DiskFull));
 }
 
@@ -1652,30 +1660,114 @@ fn a_save_tells_the_disk_of_no_more_than_so_much() {
 }
 
 /// A disk of zeros that counts the sectors it is told are free.
-struct Sparse(u32, u64);
+struct Sparse(u64, u64);
 
 impl Disk for Sparse {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         self.0
     }
-    fn read(&mut self, _: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, _: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         buf.fill(0);
         Ok(())
     }
-    fn write(&mut self, _: u32, _: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, _: u64, _: &[u8; SECTOR]) -> Result<(), Error> {
         Ok(())
     }
-    fn discard(&mut self, _: u32, n: u32) {
+    fn discard(&mut self, _: u64, n: u32) {
         self.1 += n as u64;
     }
 }
 
 #[test]
 fn a_save_frees_no_more_than_so_many_sectors() {
-    let mut v = Volume::format_with(Sparse(u32::MAX, 0), Table::leaked(16), 16).unwrap();
+    let mut v = Volume::format_with(Sparse(u32::MAX as u64, 0), Table::leaked(16), 16).unwrap();
     v.t.leave(1000, u32::MAX - 5);
     v.save().unwrap();
     assert_eq!(v.disk.1, DISCARD_MOST as u64);
     v.save().unwrap();
     assert_eq!(v.disk.1, DISCARD_MOST as u64, "once");
+}
+
+/// A disk of any size: only the sectors written take memory.
+struct Big {
+    sectors: u64,
+    kept: std::collections::HashMap<u64, [u8; SECTOR]>,
+    told: Vec<(u64, u32)>,
+}
+
+impl Disk for Big {
+    fn sectors(&self) -> u64 {
+        self.sectors
+    }
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+        assert!(lba < self.sectors);
+        *buf = self.kept.get(&lba).copied().unwrap_or([0; SECTOR]);
+        Ok(())
+    }
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
+        assert!(lba < self.sectors);
+        self.kept.insert(lba, *buf);
+        Ok(())
+    }
+    fn discard(&mut self, lba: u64, n: u32) {
+        self.told.push((lba, n));
+    }
+}
+
+#[test]
+fn a_disk_past_2_tib() {
+    const TIB: u64 = 1 << 31;
+    let sectors = 5 * TIB + 3;
+    let disk = Big { sectors, kept: Default::default(), told: vec![] };
+    let mut v = Volume::format_with(disk, table(), 100).unwrap();
+    assert!(v.disk.kept[&0].starts_with(b"jfs 3\nunits 1342177280\ntable 1 100\nunit 8\n"));
+    assert_eq!((v.data_start(), v.usage().sectors, v.usage().used), (104, 5 * TIB, 104));
+    // Most of it full: what is new goes past 2 TiB, and comes back.
+    for i in 0..600 {
+        v.reserve(&format!("/arcane/{i}"), u32::MAX).unwrap();
+    }
+    v.write("/arcane/far", &[7; 5000]).unwrap();
+    v.append("/arcane/far", &[8; 5000]).unwrap();
+    v.put("/arcane/far", 4999, &[9; 2]).unwrap();
+    let start = v.sector(v.t.entries[v.lookup("/arcane/far").unwrap()].start);
+    assert_eq!(start, 104 + 600 * (1 << 23));
+    assert_eq!(v.disk.kept[&(start + 1)], [7; SECTOR]);
+    v.sync().unwrap();
+    let Volume { disk, .. } = v;
+    let mut v = Volume::mount(disk, table()).unwrap();
+    let mut b = [0; 10_000];
+    assert_eq!(v.read("/arcane/far", 0, &mut b), Ok(10_000));
+    assert!(b[..4999] == [7; 4999] && b[4999..5001] == [9; 2] && b[5001..] == [8; 4999]);
+    assert_eq!(v.usage().used, 104 + 600 * (1 << 23) + 24);
+    v.disk.told.clear();
+    v.delete("/arcane/far").unwrap();
+    assert_eq!(v.disk.told, [(start, 24)]);
+    // To the last unit, and no further.
+    let mut n = 600;
+    while v.reserve(&format!("/arcane/{n}"), u32::MAX).is_ok() {
+        n += 1;
+    }
+    assert_eq!(n as u64, (5 * TIB - 104) >> 23);
+    let left = ((5 * TIB - 104) % (1 << 23)) as u32;
+    assert_eq!(v.reserve("/arcane/last", (left + 1) * SECTOR as u32), Err(Error::DiskFull));
+    v.reserve("/arcane/last", left * SECTOR as u32).unwrap();
+    assert_eq!(v.usage().used, 5 * TIB);
+    // A larger table: what is in its way goes elsewhere.
+    v.delete("/arcane/last").unwrap();
+    v.delete("/arcane/0").unwrap();
+    v.write("/arcane/first", &[1; 9000]).unwrap();
+    v.grow(300).unwrap();
+    assert_eq!((v.data_start(), v.read("/arcane/first", 0, &mut b), b[8999]), (304, Ok(9000), 1));
+}
+
+#[test]
+fn units_are_checked() {
+    assert_eq!([1, u32::MAX as u64, 1 << 32, 1 << 35, 1 << 36, u64::MAX].map(unit_for), [1, 1, 8, 16, 32, MAX_UNIT]);
+    let mut disk = Volume::format_units(MemDisk::new(400), table(), 7, 8).unwrap().disk;
+    assert!(Volume::mount(MemDisk { bytes: disk.bytes.clone() }, table()).is_ok());
+    for bad in ["unit 7\n", "unit 4\n", "unit 0\n", "unit 9\n", "unit x\n", "Unit 8\n"] {
+        let at = disk.bytes.windows(5).rposition(|w| w.eq_ignore_ascii_case(b"unit ")).unwrap();
+        disk.bytes[at..at + bad.len()].copy_from_slice(bad.as_bytes());
+        assert_eq!(Volume::mount(MemDisk { bytes: disk.bytes.clone() }, table()).err(), Some(Error::NotJfs), "{bad}");
+    }
 }

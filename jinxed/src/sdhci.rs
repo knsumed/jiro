@@ -354,7 +354,7 @@ impl Disk {
         self.card.emmc
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.card.sectors
     }
 
@@ -375,7 +375,7 @@ impl Disk {
         Ok(s)
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         let s = self.slot()?;
         for (at, part) in runs(self.card.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &mut buf[part];
@@ -385,7 +385,7 @@ impl Disk {
         Ok(())
     }
 
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         let s = self.slot()?;
         if !self.card.emmc && s.regs.r32(PRESENT) & WRITABLE == 0 {
             return Err(IoError);
@@ -410,8 +410,8 @@ impl Disk {
         if self.card.emmc && self.card.frees() { 1 << 16 } else { 0 }
     }
 
-    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+    pub fn discard(&self, lba: u64, n: u32) -> Result<(), IoError> {
         let s = self.slot()?;
-        self.card.discard(lba, n).into_iter().try_for_each(|c| s.io(c, 0, false)).map_err(|_| IoError)
+        self.card.discard(lba as u32, n).into_iter().try_for_each(|c| s.io(c, 0, false)).map_err(|_| IoError)
     }
 }

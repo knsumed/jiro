@@ -817,9 +817,10 @@ pub fn statfs(s: &mut Space, lx: &mut Lx, path: Option<u64>, fd: i64, buf: u64) 
         Target::Fd(Fd::Mem { .. }) => memory(),
         Target::Made(p) => (procfs::place(p.as_str()).1, 0, 0),
         Target::Arcane(p) if fs::same_disk(p.as_str(), "/arcane") => {
-            let u = crate::disk::files().usage();
-            (most, names) = (jfs::max_entries(u.sectors) as u64, (u.files + u.folders) as u64);
-            (0xEF53, u.sectors as u64 / 8, (u.sectors - u.used) as u64 / 8)
+            let files = crate::disk::files();
+            let u = files.usage();
+            (most, names) = (files.max_entries() as u64, (u.files + u.folders) as u64);
+            (0xEF53, u.sectors / 8, (u.sectors - u.used) / 8)
         }
         _ => (0xEF53, 1 << 20, 1 << 19),
     };

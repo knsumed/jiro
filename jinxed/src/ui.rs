@@ -1864,16 +1864,16 @@ fn install_step(ui: &mut Ui) {
             // The disk chosen: the installer lists them in the order found.
             let chosen = blk.iter().flatten().nth(i.chosen()).copied();
             // An arcane to update stays where it is.
-            let start = chosen.filter(|_| updates).and_then(disk::arcane_start).unwrap_or(jinxed::mbr::jfs_start(chosen.map_or(0, |b| b.shift())));
+            let start = chosen.filter(|_| updates).and_then(disk::arcane_start).unwrap_or(jinxed::mbr::jfs_start(chosen.map_or(0, |b| b.shift())) as u64);
+            let sectors = chosen.map_or(0, |b| jinxed::gpt::jfs_end(b.sectors(), b.shift())).saturating_sub(start);
             let started = match (made, chosen) {
                 // The table's memory is taken only for an install that goes.
-                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(start)) {
+                (Ok(account), Some(blk)) => match disk::target_table(sectors) {
                     Some(table) => {
                         // What a stick or card held is no longer there to read.
                         crate::media::forget(&blk);
                         blk.keep();
-                        let n = blk.sectors();
-                        let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };
+                        let target = Drive::Part { blk, start, sectors };
                         match account {
                             Some(account) => install::Job::new(Drive::Whole(blk), target, table, account, disk::files()),
                             None => install::Job::update(Drive::Whole(blk), target, table, disk::files()),

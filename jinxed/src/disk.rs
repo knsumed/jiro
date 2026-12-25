@@ -13,7 +13,7 @@ use crate::block::Blk;
 use jinxed::sectors::{slots_for, Cache, Set, MIN_SLOTS};
 
 const RAM_FRAMES: usize = 128;
-const SECTORS_PER_FRAME: u32 = (PAGE as usize / SECTOR) as u32;
+const SECTORS_PER_FRAME: u64 = PAGE / SECTOR as u64;
 
 /// Sectors kept in frames (identity-mapped, so used through their address).
 pub struct RamDisk {
@@ -30,13 +30,13 @@ impl RamDisk {
         Some(d)
     }
 
-    fn sectors(&self) -> u32 {
-        RAM_FRAMES as u32 * SECTORS_PER_FRAME
+    fn sectors(&self) -> u64 {
+        RAM_FRAMES as u64 * SECTORS_PER_FRAME
     }
 
-    fn at(&self, lba: u32) -> Result<*mut u8, Error> {
+    fn at(&self, lba: u64) -> Result<*mut u8, Error> {
         let frame = self.frames.get((lba / SECTORS_PER_FRAME) as usize).ok_or(Error::Io)?;
-        Ok((frame + (lba % SECTORS_PER_FRAME) as u64 * SECTOR as u64) as *mut u8)
+        Ok((frame + lba % SECTORS_PER_FRAME * SECTOR as u64) as *mut u8)
     }
 }
 
@@ -44,14 +44,14 @@ impl RamDisk {
 /// (identity-mapped, outside the frames jinxed hands out).
 pub struct Image {
     base: u64,
-    sectors: u32,
+    sectors: u64,
 }
 
 impl Image {
     /// Where the `bytes` from sector `lba` on are, if inside.
-    fn at(&self, lba: u32, bytes: usize) -> Result<*mut u8, Error> {
+    fn at(&self, lba: u64, bytes: usize) -> Result<*mut u8, Error> {
         let lba = in_part(0, self.sectors, lba, bytes)?;
-        Ok((self.base + lba as u64 * SECTOR as u64) as *mut u8)
+        Ok((self.base + lba * SECTOR as u64) as *mut u8)
     }
 }
 
@@ -59,12 +59,12 @@ pub enum Drive {
     Whole(Blk),
     /// Part of the disk: `sectors` sectors from `start` (the jfs
     /// partition of an installed arcane).
-    Part { blk: Blk, start: u32, sectors: u32 },
+    Part { blk: Blk, start: u64, sectors: u64 },
     Ram(RamDisk),
     Image(Image),
     /// Of so many sectors, before a sleep: after it the disk was not there,
     /// or not as it was. Nothing is read or written.
-    Gone(u32),
+    Gone(u64),
 }
 
 impl Drive {
@@ -79,15 +79,15 @@ impl Drive {
 
 /// The disk sector of partition sector `lba`, if the `bytes` from there on
 /// are all inside.
-fn in_part(start: u32, sectors: u32, lba: u32, bytes: usize) -> Result<u32, Error> {
-    if lba as u64 + (bytes / SECTOR) as u64 > sectors as u64 {
+fn in_part(start: u64, sectors: u64, lba: u64, bytes: usize) -> Result<u64, Error> {
+    if lba.checked_add((bytes / SECTOR) as u64).is_none_or(|end| end > sectors) {
         return Err(Error::Io);
     }
     start.checked_add(lba).ok_or(Error::Io)
 }
 
 impl Disk for Drive {
-    fn sectors(&self) -> u32 {
+    fn sectors(&self) -> u64 {
         match self {
             Drive::Whole(d) => d.sectors(),
             Drive::Part { sectors, .. } => *sectors,
@@ -97,21 +97,21 @@ impl Disk for Drive {
         }
     }
 
-    fn read(&mut self, lba: u32, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
+    fn read(&mut self, lba: u64, buf: &mut [u8; SECTOR]) -> Result<(), Error> {
         self.read_many(lba, buf)
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8; SECTOR]) -> Result<(), Error> {
+    fn write(&mut self, lba: u64, buf: &[u8; SECTOR]) -> Result<(), Error> {
         self.write_many(lba, buf)
     }
 
-    fn read_many(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+    fn read_many(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
         match self {
             Drive::Whole(d) => cached_read(d, lba, buf),
             Drive::Part { blk, start, sectors } => cached_read(blk, in_part(*start, *sectors, lba, buf.len())?, buf),
             Drive::Ram(r) => {
                 for (k, s) in buf.chunks_exact_mut(SECTOR).enumerate() {
-                    let p = r.at(lba + k as u32)?;
+                    let p = r.at(lba + k as u64)?;
                     unsafe { core::ptr::copy_nonoverlapping(p, s.as_mut_ptr(), SECTOR) };
                 }
                 Ok(())
@@ -125,13 +125,13 @@ impl Disk for Drive {
         }
     }
 
-    fn write_many(&mut self, lba: u32, buf: &[u8]) -> Result<(), Error> {
+    fn write_many(&mut self, lba: u64, buf: &[u8]) -> Result<(), Error> {
         match self {
             Drive::Whole(d) => cached_write(d, lba, buf),
             Drive::Part { blk, start, sectors } => cached_write(blk, in_part(*start, *sectors, lba, buf.len())?, buf),
             Drive::Ram(r) => {
                 for (k, s) in buf.chunks_exact(SECTOR).enumerate() {
-                    let p = r.at(lba + k as u32)?;
+                    let p = r.at(lba + k as u64)?;
                     unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), p, SECTOR) };
                 }
                 Ok(())
@@ -160,7 +160,7 @@ impl Disk for Drive {
         }
     }
 
-    fn discard(&mut self, lba: u32, n: u32) {
+    fn discard(&mut self, lba: u64, n: u32) {
         match self {
             Drive::Whole(d) => d.discard(lba, n),
             Drive::Part { blk, start, sectors } => {
@@ -210,11 +210,11 @@ fn cache() -> &'static mut Cache<'static> {
     unsafe { &mut *addr_of_mut!(CACHE) }
 }
 
-fn cached_read(disk: &Blk, lba: u32, buf: &mut [u8]) -> Result<(), Error> {
+fn cached_read(disk: &Blk, lba: u64, buf: &mut [u8]) -> Result<(), Error> {
     cache().read(lba, buf, |lba, buf| disk.read(lba, buf).map_err(|_| Error::Io))
 }
 
-fn cached_write(disk: &Blk, lba: u32, buf: &[u8]) -> Result<(), Error> {
+fn cached_write(disk: &Blk, lba: u64, buf: &[u8]) -> Result<(), Error> {
     cache().write(lba, buf, |lba, buf| disk.write(lba, buf).map_err(|_| Error::Io))
 }
 
@@ -402,7 +402,7 @@ pub fn mount(
             && base % SECTOR as u64 == 0
             && base.checked_add(len).is_some_and(|end| end <= limit)
             && inside(map, IMAGE, base, len);
-        let sectors = (len / SECTOR as u64).min(u32::MAX as u64) as u32;
+        let sectors = len / SECTOR as u64;
         let (volume, how) = match fits {
             true => match mount_drive(Drive::Image(Image { base, sectors }), frames) {
                 Ok(v) => (v, Mounted::Image),
@@ -475,9 +475,7 @@ fn mount_drive(mut drive: Drive, frames: &mut FrameAllocator) -> Result<Files, M
 
 /// The jfs partition the disk's table names, if it has one.
 fn partition(blk: Blk) -> Option<Drive> {
-    let mut sector0 = [0u8; SECTOR];
-    blk.read(0, &mut sector0).ok()?;
-    let (start, sectors) = jinxed::mbr::find_jfs(&sector0, blk.sectors(), blk.shift())?;
+    let (start, sectors) = jinxed::gpt::find_jfs(&mut Drive::Whole(blk))?;
     Some(Drive::Part { blk, start, sectors })
 }
 
@@ -490,10 +488,8 @@ pub fn has_arcane(blk: Blk) -> bool {
 
 /// Where the jfs partition of the arcane on `blk` starts (its EFI partition
 /// may be of the older size).
-pub fn arcane_start(blk: Blk) -> Option<u32> {
-    let mut sector0 = [0u8; SECTOR];
-    blk.read(0, &mut sector0).ok()?;
-    jinxed::mbr::esp_sectors(&sector0, blk.sectors(), blk.shift()).map(|n| jinxed::mbr::ESP_START + n)
+pub fn arcane_start(blk: Blk) -> Option<u64> {
+    jinxed::gpt::esp_sectors(&mut Drive::Whole(blk)).map(|n| (jinxed::mbr::ESP_START + n) as u64)
 }
 
 static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -501,7 +497,7 @@ static TARGET_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 /// The table of the jfs the installer makes or updates on `sectors`
 /// sectors, in memory taken for it. Once per boot: None after
 /// that, or when there is no memory for it (and then it can be tried again).
-pub fn target_table(sectors: u32) -> Option<&'static mut Table> {
+pub fn target_table(sectors: u64) -> Option<&'static mut Table> {
     use core::sync::atomic::Ordering::Relaxed;
     // Only jsh's task installs, so load then store races with no one.
     if TARGET_TAKEN.load(Relaxed) {
@@ -567,7 +563,7 @@ pub struct Mark {
 /// SHA-256 of the first `sectors` of `blk` from `start` on, as they are on
 /// the disk: the jfs superblock and its table. Each change to the files but
 /// one in place, which keeps them where they are, changes it.
-fn table_sum(blk: &Blk, start: u32, sectors: u32) -> Option<[u8; 32]> {
+fn table_sum(blk: &Blk, start: u64, sectors: u64) -> Option<[u8; 32]> {
     let mut sum = jinxed::sha256::Sha256::new();
     let mut buf = [0u8; 8 * SECTOR];
     let mut at = 0;
@@ -581,7 +577,7 @@ fn table_sum(blk: &Blk, start: u32, sectors: u32) -> Option<[u8; 32]> {
     Some(sum.finish())
 }
 
-fn on_disk() -> Option<(Blk, u32)> {
+fn on_disk() -> Option<(Blk, u64)> {
     match files().disk() {
         Drive::Whole(b) => Some((*b, 0)),
         Drive::Part { blk, start, .. } => Some((*blk, *start)),
