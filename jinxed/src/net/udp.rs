@@ -2,6 +2,9 @@
 //! ports (the kernel takes them with `udp_take` after each frame), and
 //! datagrams waiting for their next hop to go out. One datagram fits one
 //! frame: jinxed neither fragments nor reassembles.
+//!
+//! Only those a port sent to in the last minutes may send to it, unless
+//! others are let in (`wall`): the stack remembers whom (`Talk`).
 
 use super::ip::Hop;
 use super::wire;
@@ -17,6 +20,11 @@ pub const INBOX: usize = 16;
 pub const OUTBOX: usize = 8;
 /// How long a datagram may wait for ARP before it is dropped.
 const OUT_MS: u64 = 3000;
+/// Peers remembered, of all the ports.
+pub const TALKS: usize = 256;
+/// How long the answers of one may take (RFC 4787, REQ-5, asks for as much
+/// of routers that translate addresses).
+const TALK_MS: u64 = 5 * 60_000;
 /// The DHCP client's port, never given to a program.
 const DHCP_CLIENT: u16 = 68;
 
@@ -33,7 +41,21 @@ pub struct Datagram {
     at: u64,
     seq: u64,
     len: u16,
+    /// What came was asked for.
+    asked: bool,
     data: [u8; MAX],
+}
+
+/// A port sent to a machine: that one may answer until then.
+#[derive(Clone, Copy)]
+pub struct Talk {
+    /// The port's place in `udp_ports`, plus 1; 0: free.
+    from: u8,
+    ip: Addr,
+    rport: u16,
+    until: u64,
+    /// Among all that was sent.
+    seq: u64,
 }
 
 /// A datagram taken from the inbox.
@@ -45,6 +67,8 @@ pub struct Received {
     pub src: Addr,
     pub sport: u16,
     pub len: usize,
+    /// Our port sent to that one a short while ago.
+    pub asked: bool,
 }
 
 impl Stack {
@@ -58,8 +82,40 @@ impl Stack {
             p if self.udp_ports.contains(&p) || self.lookups.iter().any(|l| l.uses(p)) => return Err(Error::Busy),
             p => p,
         };
-        self.udp_ports[slot] = port;
+        (self.udp_ports[slot], self.udp_let_in[slot]) = (port, false);
         Ok(port)
+    }
+
+    /// Whether others may send to our port `port` unasked.
+    pub fn udp_let_in(&mut self, port: u16, yes: bool) {
+        if let Some(i) = self.udp_slot(port) {
+            self.udp_let_in[i] = yes;
+        }
+    }
+
+    fn udp_slot(&self, port: u16) -> Option<usize> {
+        self.udp_ports.iter().position(|&p| p == port && port != 0)
+    }
+
+    /// Port `slot` sends to `to`, which may answer from now on.
+    fn talk(&mut self, slot: usize, to: (Addr, u16), now: u64) {
+        let from = slot as u8 + 1;
+        let known = self.talks.iter().position(|t| t.from == from && (t.ip, t.rport) == to);
+        let free = || self.talks.iter().position(|t| t.from == 0 || t.until <= now);
+        let i = known.or_else(free).unwrap_or_else(|| {
+            // The oldest of the port that has the most: one that sends to
+            // the whole world does not cut the others off.
+            let mut has = [0u16; PORTS + 1];
+            self.talks.iter().for_each(|t| has[t.from as usize] += 1);
+            let most = |t: &Talk| u16::MAX - has[t.from as usize];
+            (0..TALKS).min_by_key(|&i| (most(&self.talks[i]), self.talks[i].seq)).unwrap_or(0)
+        });
+        self.talks[i] = Talk { from, ip: to.0, rport: to.1, until: now.saturating_add(TALK_MS), seq: self.udp_seq };
+    }
+
+    /// Did port `slot` send to `peer` lately?
+    pub(super) fn talks_to(&self, slot: usize, peer: (Addr, u16), now: u64) -> bool {
+        self.talks.iter().any(|t| t.from as usize == slot + 1 && (t.ip, t.rport) == peer && now < t.until)
     }
 
     /// Gives port `port` back; what came for it and was not taken is dropped.
@@ -67,8 +123,11 @@ impl Stack {
         if port == 0 {
             return;
         }
-        for p in self.udp_ports.iter_mut().filter(|p| **p == port) {
-            *p = 0;
+        if let Some(i) = self.udp_slot(port) {
+            self.udp_ports[i] = 0;
+            for t in self.talks.iter_mut().filter(|t| t.from as usize == i + 1) {
+                t.from = 0;
+            }
         }
         for d in self.inbox.iter_mut().chain(self.outbox.iter_mut()).filter(|d| d.lport == port) {
             d.live = false;
@@ -94,15 +153,17 @@ impl Stack {
         let ((own, lport), (ip, rport)) = (own, to);
         let best = self.from(ip, now_ms).ok_or(Error::NoNetwork)?;
         let own = if own.unspecified() { best } else { own };
-        if data.len() > self.udp_max(ip, now_ms) || rport == 0 || lport == 0 || !self.udp_uses(lport) || !self.unicast(ip) || self.ours(ip) || !self.ours(own) {
+        if data.len() > self.udp_max(ip, now_ms) || rport == 0 || !self.unicast(ip) || self.ours(ip) || !self.ours(own) {
             return Err(Error::BadArgument);
         }
+        let slot = self.udp_slot(lport).ok_or(Error::BadArgument)?;
         let seq = self.udp_seq;
         // The oldest place: the others still say what went (`udp_went`).
         let d = self.outbox.iter_mut().filter(|d| !d.live).min_by_key(|d| d.seq).ok_or(Error::Busy)?;
         (d.live, d.ip, d.own, d.rport, d.lport, d.at, d.seq, d.len) = (true, ip, own, rport, lport, now_ms, seq, data.len() as u16);
         d.data[..data.len()].copy_from_slice(data);
         self.udp_seq += 1;
+        self.talk(slot, (ip, rport), now_ms);
         Ok(())
     }
 
@@ -125,19 +186,22 @@ impl Stack {
         let len = d.len as usize;
         let n = len.min(out.len());
         out[..n].copy_from_slice(&d.data[..n]);
-        Some(Received { lport: d.lport, dst: d.own, src: d.ip, sport: d.rport, len })
+        Some(Received { lport: d.lport, dst: d.own, src: d.ip, sport: d.rport, len, asked: d.asked })
     }
 
-    /// A datagram to us: kept if a program holds its port (true then).
-    pub(super) fn udp_in(&mut self, src: Addr, sport: u16, dst: Addr, dport: u16, data: &[u8]) -> bool {
-        if dport == 0 || !self.udp_uses(dport) {
-            return false;
+    /// A datagram `from` a machine `to` us: true if a program holds its
+    /// port. It is kept if that one asked for it, or lets others in.
+    pub(super) fn udp_in(&mut self, from: (Addr, u16), to: (Addr, u16), data: &[u8], now: u64) -> bool {
+        let Some(slot) = self.udp_slot(to.1) else { return false };
+        let asked = self.talks_to(slot, from, now);
+        if !asked && !self.open && !self.udp_let_in[slot] {
+            return true;
         }
         let seq = self.udp_seq;
         // A full inbox drops it, as a full socket would.
         if let Some(d) = self.inbox.iter_mut().find(|d| !d.live) {
             let n = data.len().min(MAX);
-            (d.live, d.ip, d.own, d.rport, d.lport, d.seq, d.len) = (true, src, dst, sport, dport, seq, n as u16);
+            (d.live, d.ip, d.own, d.rport, d.lport, d.seq, d.len, d.asked) = (true, from.0, to.0, from.1, to.1, seq, n as u16, asked);
             d.data[..n].copy_from_slice(&data[..n]);
             self.udp_seq += 1;
         }

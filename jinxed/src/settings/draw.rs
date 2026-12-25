@@ -357,6 +357,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Power => power(&mut p, v),
         Section::Services => services(&mut p, v),
         Section::About => about(&mut p, v),
+        Section::Network => network(&mut p, v),
     }
     if mac {
         return;
@@ -498,6 +499,16 @@ fn icon(p: &mut Page, s: Section, x: i32, y: i32, col: Color, bg: Color) {
             p.c.disc(ox + x + 7, oy + y + 7, 6, bg);
             p.fill(r(7, 3, 1, 1), col);
             p.fill(r(7, 6, 1, 5), col);
+        }
+        // A machine over two.
+        Section::Network => {
+            p.frame(r(4, 0, 6, 5), col);
+            p.fill(r(7, 5, 1, 2), col);
+            p.fill(r(2, 7, 10, 1), col);
+            for k in [0, 9] {
+                p.fill(r(k + 2, 7, 1, 2), col);
+                p.frame(r(k, 9, 5, 5), col);
+            }
         }
     }
 }
@@ -978,6 +989,39 @@ fn services(p: &mut Page, v: &View) {
         p.text(t.x + 12, t.y + 32, "no services", GREY);
     }
     p.foot("services live in /arcane/system/services", "");
+}
+
+fn network(p: &mut Page, v: &View) {
+    p.group(ROWS_Y - 2, ROWS_Y + 42);
+    p.row(ROWS_Y, "firewall", true);
+    p.toggle(wall_toggle(), v.wall, true);
+    p.text(CX + 100, ROWS_Y + 11, if v.wall { "others reach only what is listed here" } else { "others reach every program that listens" }, DIM);
+    let n = v.open.len().min(MAX_OPEN);
+    let r = open_row(0);
+    p.table(Rect::new(r.x, r.y - 26, r.w, 26 + n.max(1) as i32 * 30), &[(12, "port"), (100, "program")]);
+    for (i, o) in v.open.iter().take(n).enumerate() {
+        let r = open_row(i);
+        if p.mac && i > 0 {
+            p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), mac::RULE);
+        }
+        let mut port = Buf::<8>::new();
+        let _ = write!(port, "{}", o.port);
+        p.raw(r.x + 12, r.y + 7, port.as_str(), TEXT_BRIGHT);
+        if o.to == Name::EMPTY {
+            p.text(r.x + 100, r.y + 7, "any program", TEXT_BRIGHT);
+        } else {
+            p.raw(r.x + 100, r.y + 7, o.to.as_str(), TEXT_BRIGHT);
+        }
+        p.button(open_button(i), "close", false);
+    }
+    if n == 0 {
+        p.text(r.x + 12, r.y + 6, "nothing: a program that listens makes arcane ask you", GREY);
+    }
+    let mut more = Buf::<64>::new();
+    if v.n_open > n {
+        let _ = say!(more, "and {} more", v.n_open - n);
+    }
+    p.foot("to open a port: firewall allow <port>, in jsh", more.as_str());
 }
 
 fn about(p: &mut Page, v: &View) {

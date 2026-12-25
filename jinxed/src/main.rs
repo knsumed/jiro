@@ -7,6 +7,7 @@ mod arch;
 mod console;
 mod cputime;
 mod cursor;
+mod firewall;
 mod disk;
 mod block;
 #[cfg(feature = "big-jinxed")]
@@ -375,6 +376,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         let _ = writeln!(log, "input: virtio, {} keyboards, {} mice", f.keyboards, f.mice);
     }
     let net = netdev::init(process::frames(), regions);
+    firewall::init();
     let _ = match net {
         Some((name, [a, b, c, d, e, f])) => {
             writeln!(log, "network: {}, {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", name, a, b, c, d, e, f)

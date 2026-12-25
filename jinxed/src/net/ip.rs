@@ -89,7 +89,7 @@ impl Stack {
                 if let Some(u) = wire::udp(&ip) {
                     if u.sport == 67 && u.dport == 68 && ip.dst.is_v4() {
                         self.dhcp_in(u.data, now);
-                    } else if to_us && self.udp_in(ip.src, u.sport, ip.dst, u.dport, u.data) {
+                    } else if to_us && self.udp_in((ip.src, u.sport), (ip.dst, u.dport), u.data, now) {
                         // A program's port.
                     } else if u.sport == 53 && to_us {
                         self.dns_in(ip.src, u.dport, u.data, now);
@@ -98,7 +98,7 @@ impl Stack {
             }
             wire::TCP if to_us => {
                 if let Some(t) = wire::tcp(&ip) {
-                    self.tcp_in(&ip, &t, now);
+                    self.tcp_in(&ip, &t, own, now);
                 }
             }
             _ => {}

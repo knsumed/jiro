@@ -49,10 +49,11 @@ pub enum Section {
     Power,
     Services,
     About,
+    Network,
 }
 
 /// (section, name, what it is about).
-pub const SECTIONS: [(Section, &str, &str); 13] = [
+pub const SECTIONS: [(Section, &str, &str); 14] = [
     (Section::Appearance, "appearance", "how arcane looks"),
     (Section::Taskbar, "taskbar", "where it sits and what it shows"),
     (Section::Display, "display", "the screen"),
@@ -66,6 +67,7 @@ pub const SECTIONS: [(Section, &str, &str); 13] = [
     (Section::Power, "power", "restart, turn off, the battery"),
     (Section::Services, "services", "what hajime runs"),
     (Section::About, "about", "this arcane"),
+    (Section::Network, "network", "who can reach this arcane"),
 ];
 
 pub const MAX_PICTURES: usize = 6;
@@ -108,6 +110,15 @@ pub struct Service {
     pub at_boot: bool,
     /// "running", "stopped", "failed"…
     pub state: &'static str,
+}
+
+pub const MAX_OPEN: usize = 8;
+
+/// A port the firewall lets others in to, and the program ("": any).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Open {
+    pub port: u16,
+    pub to: Name,
 }
 
 /// A row of the drivers page: device, driver, in use.
@@ -156,6 +167,11 @@ pub struct View<'a> {
     pub now: DateTime,
     /// The clock from the network: on, and what came of it.
     pub clock: (bool, &'static str),
+    /// The firewall: on, the first of what it lets in (`MAX_OPEN`), and how
+    /// much it lets in.
+    pub wall: bool,
+    pub open: &'a [Open],
+    pub n_open: usize,
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub facts: &'a Facts<'a>,
@@ -184,6 +200,10 @@ pub enum Effect {
     Clock(bool),
     Sleep(Sleep),
     Suspend,
+    /// The firewall, on or off.
+    Wall(bool),
+    /// It lets nobody in by `View::open[i]` any more.
+    Forbid(usize),
     Restart,
     ShutDown,
     Start(Name),
@@ -223,6 +243,8 @@ pub enum Hit {
     /// The lid, the power button, idle on battery, idle on mains.
     Sleep(usize, i32),
     Suspend,
+    Firewall,
+    Forbid(usize),
     Restart,
     ShutDown,
     Service(usize),
@@ -394,6 +416,8 @@ impl Settings {
                 Effect::Sleep(s)
             }
             Hit::Suspend => Effect::Suspend,
+            Hit::Firewall => Effect::Wall(!v.wall),
+            Hit::Forbid(i) => Effect::Forbid(i),
             Hit::Restart => Effect::Restart,
             Hit::ShutDown => Effect::ShutDown,
             Hit::Service(i) => match v.services[i] {
@@ -561,6 +585,22 @@ pub fn service_button(i: usize) -> Rect {
     Rect::new(r.right() - 76, r.y + 3, 68, 24)
 }
 
+pub fn wall_toggle() -> Rect {
+    Rect::new(CX, ROWS_Y + 10, 36, 18)
+}
+
+/// The firewall's list is under its switch.
+const OPEN_Y: i32 = 52;
+
+pub fn open_row(i: usize) -> Rect {
+    service_row(i).offset(0, OPEN_Y)
+}
+
+pub fn open_button(i: usize) -> Rect {
+    let r = open_row(i);
+    Rect::new(r.right() - 96, r.y + 3, 88, 24)
+}
+
 /// What is at `(x, y)` on section `s`'s page, or in the list.
 pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
     if x < SIDE_W {
@@ -605,6 +645,8 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
         Section::Power => first(3, &|i| power_button(i as i32), &|i| [Hit::Restart, Hit::ShutDown, Hit::Suspend][i])
             .or_else(|| (0..4).find_map(|i| arrows(selector(i as i32 + 1), x, y).map(|by| Hit::Sleep(i, by)))),
         Section::Services => first(v.services.len().min(MAX_SERVICES), &service_button, &Hit::Service),
+        Section::Network if wall_toggle().contains(x, y) => Some(Hit::Firewall),
+        Section::Network => first(v.open.len().min(MAX_OPEN), &open_button, &Hit::Forbid),
         _ => None,
     }
 }

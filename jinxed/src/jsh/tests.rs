@@ -524,6 +524,19 @@ fn services_start_and_stop() {
 }
 
 #[test]
+fn firewall_command() {
+    let mut s = Sh::new();
+    for (line, ask) in [("firewall", Ask::Show), ("firewall off", Ask::On(false)), ("firewall on", Ask::On(true)), ("firewall allow 22", Ask::Allow(22)), ("firewall close 65535", Ask::Close(65535))] {
+        assert_eq!(s.run(line).0, Effect::Firewall(ask));
+    }
+    for bad in ["allow", "allow 0", "allow 65536", "allow 80 81", "allow web", "close", "80", "on 80"] {
+        let (e, said) = s.run(&["firewall ", bad].concat());
+        assert_eq!(e, Effect::None);
+        assert!(said.starts_with("usage: firewall"), "{said}");
+    }
+}
+
+#[test]
 fn net_command() {
     let mut s = Sh::new();
     assert_eq!(s.run("net").0, Effect::Net);

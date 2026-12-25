@@ -5,7 +5,7 @@
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
-use lang::{key, say, t, tr};
+use lang::{key, say, sayln, t, tr};
 use jinxed::notify::draw::{self, Hit};
 use jinxed::notify::{Button, Line, Notes, SHOWN};
 use jinxed::settings::draw::Buf;
@@ -16,6 +16,8 @@ use super::*;
 const VIEW: &str = "/arcane/system/programs/view.jx";
 /// What opens a window, its number after it.
 const WINDOW: &str = "window ";
+/// What answers a question of the firewall's, its number after it.
+const WALL: &str = "firewall ";
 /// How often the USB sticks, and the room on the disk, are looked at.
 const LOOK_MS: u64 = 1000;
 const ROOM_MS: u64 = 10_000;
@@ -104,6 +106,32 @@ pub(super) fn waits(win: u32, title: &str) {
     notes().question(title, open.as_str(), rtc::now().time(), sched::now_ms());
     let _ = writeln!(crate::serial::Echo, "notification: arcane: a program asks: {}", title);
     changed();
+}
+
+fn wall(id: u32) -> Buf<24> {
+    let mut open = Buf::new();
+    let _ = write!(open, "{WALL}{id}");
+    open
+}
+
+/// The program at `path` listens on `port`, which the firewall closes to
+/// others: question `id` to the user.
+pub fn firewall_asks(id: u32, path: &str, port: u16) {
+    let _ = writeln!(crate::serial::Serial, "firewall: port {} is closed to others: {}", port, path);
+    if !active() || ui().is_some_and(|ui| ui.text) {
+        let _ = sayln!(crate::console::ProgramOut, "the firewall keeps others from port {}, where {} listens: firewall allow {}", port, path, port);
+        return;
+    }
+    // The port first: a long path is cut at its end.
+    let mut text = Buf::<{ jinxed::fs::MAX_PATH + 64 }>::new();
+    let _ = say!(text, "port {}, for {}", port, path);
+    notes().own(t!("let others on the network in?"), text.as_str(), t!("allow"), wall(id).as_str(), rtc::now().time(), sched::now_ms());
+    changed();
+}
+
+/// Can question `id` still be answered?
+pub fn firewall_waits(id: u32) -> bool {
+    notes().of_own(wall(id).as_str()).is_some()
 }
 
 /// Window `win` came in front, or is gone: nothing tells of it any more.
@@ -221,6 +249,11 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
     match hit {
         Hit::Close(id) => notes().dismiss(id),
         Hit::Press(id, which) => {
+            // A toast that slides under the pointer opens no port.
+            let asks = notes().all().iter().any(|n| n.id == id && n.opens().starts_with(WALL));
+            if asks && notes().just_came(id, sched::now_ms()) {
+                return true;
+            }
             if let Some(path) = notes().press(id, which) {
                 if v.open {
                     set_open(ui, false);
@@ -248,6 +281,12 @@ pub(super) fn pointer(ui: &mut Ui, x: i32, y: i32, left: bool, dz: i32) -> bool 
 fn open(ui: &mut Ui, path: &Line<96>) {
     if let Some(win) = path.as_str().strip_prefix(WINDOW) {
         return ui.desktop.raise(win.parse().unwrap_or(0));
+    }
+    if let Some(id) = path.as_str().strip_prefix(WALL) {
+        if let Err(why) = crate::firewall::allowed(id.parse().unwrap_or(0)) {
+            own(key!("firewall"), why, "");
+        }
+        return;
     }
     let folder = disk::files().info(path.as_str()).is_ok_and(|i| i.kind == jfs::Kind::File);
     launch(if folder { VIEW } else { FILES }, path.as_str());

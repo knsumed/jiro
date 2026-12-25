@@ -6,7 +6,8 @@
 //!
 //! A SYN for a port somebody listens on takes a free socket slot at once,
 //! up to `WAITING` for one listener: these connections wait for `accept`.
-//! What is for no connection and no listener gets a RST.
+//! What is for no connection and no listener gets a RST, but from outside
+//! only where others are let in (`wall`): the rest is dropped.
 //!
 //! The rings of a socket are not in the stack: the kernel gives each socket
 //! slot its buffer (`give_buffer`) the first time it is needed, and the
@@ -158,6 +159,8 @@ pub struct Listening {
     /// As for `hears`.
     at: Addr,
     only6: bool,
+    /// Others may connect, and not only this machine.
+    let_in: bool,
 }
 
 /// A RST for a connection that is already gone.
@@ -600,14 +603,22 @@ impl Stack {
     }
 
     /// Takes the connections that come to `port` at `at` (`::` or
-    /// `0.0.0.0`: any address, as `hears` says).
+    /// `0.0.0.0`: any address, as `hears` says), from this machine only
+    /// until `let_in`.
     pub fn listen(&mut self, at: Addr, only6: bool, port: u16) -> Result<Listener, Error> {
         if port == 0 || self.listeners.iter().any(|l| l.port == port && super::clash((l.at, l.only6), (at, only6))) {
             return Err(Error::BadArgument);
         }
         let i = self.listeners.iter().position(|l| l.port == 0).ok_or(Error::Busy)?;
-        self.listeners[i] = Listening { port, at, only6 };
+        self.listeners[i] = Listening { port, at, only6, let_in: false };
         Ok(Listener(i as u8))
+    }
+
+    /// Whether others may connect to `l`. The connections that are up stay.
+    pub fn let_in(&mut self, l: Listener, yes: bool) {
+        if let Some(l) = self.listeners.get_mut(l.0 as usize) {
+            l.let_in = yes;
+        }
     }
 
     /// Ends listening; the connections nobody accepted are reset.
@@ -829,7 +840,7 @@ impl Stack {
         }
     }
 
-    pub(super) fn tcp_in(&mut self, ip: &wire::Packet, s: &wire::Tcp, now: u64) {
+    pub(super) fn tcp_in(&mut self, ip: &wire::Packet, s: &wire::Tcp, own: bool, now: u64) {
         let h = &s.h;
         let hit = self.socks.iter_mut().find(|t| {
             matches!(t.c.state, State::SynSent | State::SynRcvd | State::Open)
@@ -838,7 +849,7 @@ impl Stack {
                 && t.c.rport == h.sport
                 && t.c.lport == h.dport
         });
-        let Some(t) = hit else { return self.stranger_in(ip, s, now) };
+        let Some(t) = hit else { return self.stranger_in(ip, s, own, now) };
         (t.c.heard, t.c.asks) = (now, 0);
         match t.c.state {
             State::SynSent => t.syn_sent_in(s),
@@ -848,13 +859,17 @@ impl Stack {
     }
 
     /// A segment of no connection: a SYN for a listener begins one, else it
-    /// is told that there is none.
-    fn stranger_in(&mut self, ip: &wire::Packet, s: &wire::Tcp, now: u64) {
+    /// is told that there is none. One from outside (not `own`) hears nothing
+    /// where nobody is let in.
+    fn stranger_in(&mut self, ip: &wire::Packet, s: &wire::Tcp, own: bool, now: u64) {
         let h = &s.h;
         if h.flags & RST != 0 || !self.unicast(ip.src) || h.sport == 0 {
             return;
         }
         let door = self.listeners.iter().position(|l| l.port == h.dport && hears(l.at, l.only6, ip.dst));
+        if !own && !self.open && !door.is_some_and(|i| self.listeners[i].let_in) {
+            return;
+        }
         if let (Some(i), SYN) = (door, h.flags & (SYN | ACK)) {
             let door = i as u8 + 1;
             // With no room it is dropped: the peer asks again.

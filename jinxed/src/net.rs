@@ -26,6 +26,7 @@ pub mod ntp;
 mod six;
 mod tcp;
 mod udp;
+pub mod wall;
 pub mod wire;
 
 pub use addr::{clash, hears, Addr};
@@ -121,6 +122,8 @@ pub struct Stack {
     counter: u64,
     /// True once DHCP has given us `cfg`.
     bound: bool,
+    /// The firewall is off: whoever calls is let in (`wall`).
+    open: bool,
     /// The card takes nothing: only what is for this machine moves.
     shut: bool,
     cfg: Config,
@@ -141,6 +144,9 @@ pub struct Stack {
     turn: usize,
     /// UDP ports programs hold (0: free), and datagrams in and out.
     udp_ports: [u16; udp::PORTS],
+    /// Whether others may send to them unasked, and whom they sent to.
+    udp_let_in: [bool; udp::PORTS],
+    talks: [udp::Talk; udp::TALKS],
     inbox: [udp::Datagram; udp::INBOX],
     outbox: [udp::Datagram; udp::OUTBOX],
     /// Counts datagrams, to keep them in order.
@@ -195,6 +201,11 @@ impl Stack {
         self.reply_len = 0;
         self.dhcp_again();
         self.six.cable_in(now);
+    }
+
+    /// Turns the firewall off, or on: it is on from the start.
+    pub fn set_wall(&mut self, on: bool) {
+        self.open = !on;
     }
 
     /// The address DHCP gave us, once it has.

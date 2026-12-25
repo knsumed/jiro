@@ -100,7 +100,9 @@ defended = None
 def icmp6(src, dst, hops, m):
     global defended
     kind = m[0]
-    if kind == 143 and hops == 1:
+    if kind == 1:
+        say("BAD: arcane says that something is unreachable")
+    elif kind == 143 and hops == 1:
         once("mld: groups are reported")
     elif kind == 128 and dst in OURS:
         once("echo asked over ipv6")
@@ -163,7 +165,7 @@ class Conn:
         self.own, self.peer, self.client = own, peer, client
         self.una = self.next = 1000
         self.rcv, self.out, self.fin, self.window, self.mss = 0, b"", False, 0, 536
-        self.got, self.open, self.at, self.gone = b"", False, 0.0, False
+        self.got, self.open, self.at, self.gone, self.calls = b"", False, 0.0, False, 0
         if client is not None:
             self.segment(SYN, b"")
 
@@ -272,6 +274,8 @@ def ip_in(src, dst, proto, hops, data, whole):
         icmp6(src, dst, hops, data)
     elif proto == 1 and data[0] == 8 and dst in OURS:
         send(dst, src, 1, b"\0" + data[1:])
+    elif proto == 1 and data[0] == 3:
+        say("BAD: arcane says that something is unreachable")
     elif proto == 6:
         tcp(src, dst, data)
     elif proto == 17:
@@ -325,6 +329,9 @@ while True:
                 c.push()
             else:
                 c.segment(SYN, b"")
+                c.calls += 1
+                if c.calls == 5:
+                    say("not a word from arcane over ipv%d" % c.own[0].version)
     if now >= next_advert:
         next_advert = now + 30
         advertise()

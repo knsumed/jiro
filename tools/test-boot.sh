@@ -2584,8 +2584,11 @@ rm -f build/ipv6-disk.img
 jfs/target/release/mkjfs build/ipv6-disk.img build/ipv6-root >/dev/null
 any_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 port=$(any_port)
-rm -f build/ipv6-host.txt build/ipv6-udp.txt
-( for _ in $(seq 90); do
+rm -f build/ipv6-host.txt build/ipv6-udp.txt build/ipv6.serial
+# (not before the server is there: arcane says nothing to a call too early,
+# and QEMU would go on calling for a curl that has left)
+( until grep -qs "serving on 8080" build/ipv6.serial; do sleep 1; done
+  for _ in $(seq 90); do
     curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/" >> build/ipv6-host.txt && [ -s build/ipv6-host.txt ] && break
     sleep 1
   done ) &
@@ -2604,7 +2607,7 @@ for _ in range(90):
 host="$host $!"
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_DISK=build/ipv6-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000,hostfwd=tcp:127.0.0.1:$port-:8080,hostfwd=udp:127.0.0.1:$port-:8080" \
-  boot build/arcane.img ipv6 pause2 $(keys "net" "run ping fec0::2") pause4 $(keys "run ping ::1") pause3 $(keys "run ping 2001:db8::1") pause4 \
+  boot build/arcane.img ipv6 pause2 $(keys "firewall allow 8080" "net" "run ping fec0::2") pause4 $(keys "run ping ::1") pause3 $(keys "run ping 2001:db8::1") pause4 \
   $(keys "run inet6 local") pause2 $(keys "go inet6 serve 8080 4") pause6 $(keys "run get http://[::1]:8080/" "run get http://localhost:8080/" \
   "run get http://127.0.0.1:8080/" "run get http://[::1]:8081/" "run get http://[::1/")
 # shellcheck disable=SC2086
@@ -2638,7 +2641,7 @@ for kind in net only; do
   # shellcheck disable=SC2046
   BOOT_WAIT=3 BOOT_TIMEOUT=150 BOOT_DISK=build/ipv6-disk.img \
     BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
-    boot build/arcane.img "$s" pause3 $(keys "net" "run ping v6.test") pause4 $(keys "run get http://both.test/" "run get http://v6.test/" \
+    boot build/arcane.img "$s" pause3 $(keys "firewall allow 8080" "net" "run ping v6.test") pause4 $(keys "run get http://both.test/" "run get http://v6.test/" \
     "run get http://[2001:db8:77::80]/big big.txt" "${more[@]}") pause12 \
     mon:set_link:box:off pause8 mon:set_link:box:on pause5 $(keys "run get http://v6.test/ after.txt") pause2
   kill "$box" 2>/dev/null
@@ -2663,6 +2666,95 @@ serial_has ipv6-net "inet6: net ok"
 box_has ipv6-only "dns over ipv6"
 serial_has ipv6-only "get: name not found"
 serial_has ipv6-only "get: connection refused"
+
+# firewall: what others may reach (IPv6, then IPv4). A server started on a
+# port that is closed: tests/net/six.py calls and hears nothing, a toast
+# asks, its button (in the list behind the bell) lets it in; a program cannot write the rules. firewall2,
+# after a restart: the rule is kept; the host calls another port through
+# QEMU and hears nothing until jsh lets it in; then the switch, and the
+# settings' page (the switch, and the rule taken away).
+mkdir -p build/firewall-root && rm -rf build/firewall-root && cp -r build/root build/firewall-root
+musl-gcc -static-pie -O2 -o build/firewall-root/arcane/home/inet6 tests/linux/inet6.c
+rm -f build/firewall-disk.img
+jfs/target/release/mkjfs build/firewall-disk.img build/firewall-root >/dev/null
+qport=$(any_port) bport=$(any_port)
+python3 tests/net/six.py "$qport" "$bport" build/firewall-box.txt &
+box=$!
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=4 BOOT_TIMEOUT=150 BOOT_DISK=build/firewall-disk.img \
+  BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
+  boot build/arcane.img firewall pause4 $(keys "go inet6 net") until:port:8080:is:closed:to:others pause5 $(mouse 1159,781 click pause2 shot:fw-ask 995,418 click) pause8 shot:fw-in \
+  $(keys "firewall" "run inet6 wall" "cat /arcane/system/firewall.txt") pause1
+kill "$box" 2>/dev/null
+serial_has firewall "firewall: port 8080 is closed to others: /arcane/home/inet6"
+serial_has firewall "firewall: port 8080 open to /arcane/home/inet6"
+serial_has firewall "inet6: net ok"
+serial_has firewall "inet6: the wall stands"
+serial_has firewall "allow 8080 /arcane/home/inet6"
+if [ "$(grep -c "is closed to others" build/firewall.serial)" = 1 ]; then echo "PASS [firewall] the user is asked once"
+else echo "FAIL [firewall] the user is not asked once"; ok=0; fi
+for line in "not a word from arcane over ipv6" "called arcane over ipv6: served to 2001:db8:77::80" "called arcane over ipv4: served to ::ffff:203.0.113.80"; do
+  box_has firewall "$line"
+done
+if grep "BAD\|reset by arcane" build/firewall-box.txt; then echo "FAIL [firewall] more than silence"; ok=0; fi
+port=$(any_port)
+python3 -c '
+import socket, sys, time
+at, page, echo = ("127.0.0.1", int(sys.argv[1])), False, False
+log = open("build/firewall-host.txt", "w", buffering=1)
+for _ in range(60):
+    if not page:
+        try: s = socket.create_connection(at, 2)
+        except OSError: time.sleep(1); continue  # no QEMU yet
+        s.settimeout(2)
+        try:
+            s.send(b"GET / HTTP/1.0\r\n\r\n")
+            said = s.recv(200)
+            page = b"served by arcane" in said
+            let_in = "firewall: on, 2 let in" in open("build/firewall2.serial", errors="replace").read()
+            print("tcp: a page" + (", once let in" if let_in else ", too early") if page else "tcp: refused", file=log)
+        except TimeoutError: print("tcp: silence", file=log)
+        except OSError: print("tcp: refused", file=log)
+        s.close()
+    if not echo:
+        u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        u.settimeout(1)
+        u.connect(at)
+        try:
+            u.send(b"knock")
+            echo = u.recv(99) == b"knock"
+            print("udp: an echo", file=log)
+        except OSError: print("udp: silence", file=log)' "$port" &
+host=$!
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=4 BOOT_DISK=build/firewall-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000,hostfwd=tcp:127.0.0.1:$port-:8081,hostfwd=udp:127.0.0.1:$port-:8081" \
+  boot build/arcane.img firewall2 pause3 $(keys "firewall" "go inet6 serve 8081 30") pause9 $(keys "firewall" "firewall allow 8081") pause8 \
+  $(keys "firewall close 8081" "firewall close 8081" "firewall off" "firewall on") \
+  $(mouse 302,782 click pause1 250,569 click pause1 shot:fw-page 572,200 click pause1 shot:fw-off 572,200 click pause1 1010,274 click pause1 shot:fw-none)
+kill "$host" 2>/dev/null
+serial_has firewall2 "open:     port 8080, to /arcane/home/inet6"
+serial_has firewall2 "closed:   port 8081, where /arcane/home/inet6 listens"
+serial_has firewall2 "open:     port 8081, to any program"
+serial_has firewall2 "port 8081 was not open"
+serial_has firewall2 "firewall: off: others can reach every program that listens"
+if tr -d '\r' <build/firewall2.serial | grep "^firewall: .* let in$" | tr '\n' ' ' |
+  grep -qx "firewall: on, 2 let in firewall: on, 1 let in firewall: off, 1 let in firewall: on, 1 let in firewall: off, 1 let in firewall: on, 1 let in firewall: on, 0 let in "; then
+  echo "PASS [firewall2] jsh and the settings change it"
+else echo "FAIL [firewall2] jsh and the settings do not change it"; ok=0; fi
+if [ "$(grep -c "^tcp: silence" build/firewall-host.txt)" -ge 2 ] && ! grep -q "tcp: refused" build/firewall-host.txt &&
+  grep -q "tcp: a page, once let in" build/firewall-host.txt && grep -q "udp: silence" build/firewall-host.txt && grep -q "udp: an echo" build/firewall-host.txt; then
+  echo "PASS [firewall2] the host hears nothing, then a page and an echo"
+else echo "FAIL [firewall2] what the host hears"; sort build/firewall-host.txt | uniq -c; ok=0; fi
+# On a text screen, a line, once for TCP and UDP.
+# shellcheck disable=SC2046
+BOOT_WAIT=4 BOOT_DISK=build/firewall-disk.img BOOT_EXTRA="-m 1G" boot build/arcane.img firewall-text $(keys "go inet6 serve 8082 1") pause3
+serial_has firewall-text "the firewall keeps others from port 8082, where /arcane/home/inet6 listens: firewall allow 8082"
+if [ "$(grep -c "is closed to others" build/firewall-text.serial)" = 1 ]; then echo "PASS [firewall-text] one question"
+else echo "FAIL [firewall-text] not one question"; ok=0; fi
+for f in firewall firewall2 firewall-text; do
+  if grep -q "jinxed panic\|not supported" "build/$f.serial"; then echo "FAIL [$f] a panic or a missing call"; ok=0; fi
+done
+rm -rf build/firewall-root build/firewall-disk.img
 
 # battery: the machine's ACPI code, with a table more that has a battery,
 # mains, a lid and a temperature (tests/acpi/qemu.asl): in jsh, in the

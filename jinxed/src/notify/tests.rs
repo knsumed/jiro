@@ -262,3 +262,16 @@ fn where_they_are() {
         assert_eq!(c.get(r.x + 5, r.y + 5), desktop::draw::PANEL);
     }
 }
+
+#[test]
+fn a_question_takes_no_click_at_once() {
+    let mut n = Notes::new();
+    let id = n.own("let others in?", "port 80", "allow", "firewall 1", T, 5000);
+    assert!(n.just_came(id, 5999) && !n.just_came(id, 6000), "in the list already");
+    n.tick(9000, false, None);
+    assert!(n.just_came(id, 9999) && !n.just_came(id, 10_000), "it shows now");
+    assert!(n.of_own("firewall 1").is_some() && n.of_own("firewall 2").is_none());
+    // A program's own words are never one of jinxed's.
+    n.send(3, "x", false, "title\ta\nopen\tfirewall 3\nbutton\tallow", T, 9000).unwrap();
+    assert!(n.of_own("firewall 3").is_none() && n.all().iter().filter(|n| !n.opens().is_empty()).count() == 1);
+}

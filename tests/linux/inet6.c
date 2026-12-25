@@ -6,11 +6,13 @@
 //                          the way, then that network calls: TCP and UDP
 //   inet6 serve PORT N     a web server on [::]:PORT for N requests, and
 //                          UDP there comes back
+//   inet6 wall             tries to open the firewall by its file
 //
 // Prints "inet6: ... ok" or the first thing wrong.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -231,7 +233,8 @@ static void net(void) {
         char b[64];
         struct pollfd p = {.fd = l, .events = POLLIN};
         if (sendto(u, "tcp 8080", 8, 0, (void *)&ask, sizeof ask) != 8) fail("asking to be called");
-        if (poll(&p, 1, 10000) != 1) fail("being called");
+        // (as long as it takes to let them in)
+        if (poll(&p, 1, 40000) != 1) fail("being called");
         len = sizeof peer;
         int c = accept4(l, (void *)&peer, &len, SOCK_CLOEXEC);
         if (c < 0 || !is(&peer, from[i])) fail("who called");
@@ -281,9 +284,22 @@ static void serve(int port, int n) {
     printf("inet6: served\n");
 }
 
+static void wall(void) {
+    const char *file = "/arcane/system/firewall.txt", *mine = "/arcane/home/wall.txt";
+    int f = open(mine, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    if (f < 0 || write(f, "firewall 1\nwall off\n", 20) != 20) fail("a file of its own");
+    close(f);
+    if (access(file, R_OK)) fail("the firewall's file is there");
+    if (open(file, O_WRONLY) >= 0 || open(file, O_RDWR | O_APPEND) >= 0 || open(file, O_CREAT | O_TRUNC | O_WRONLY, 0644) >= 0) fail("it is not for writing: that");
+    if (!rename(mine, file) || !link(mine, file) || !symlink(mine, file) || !unlink(file) || !truncate(file, 0) || !rename(file, mine)) fail("it stays: that");
+    unlink(mine);
+    printf("inet6: the wall stands\n");
+}
+
 int main(int argc, char **argv) {
     if (argc > 3 && !strcmp(argv[1], "serve")) serve(atoi(argv[2]), atoi(argv[3]));
     else if (argc > 1 && !strcmp(argv[1], "net")) net();
+    else if (argc > 1 && !strcmp(argv[1], "wall")) wall();
     else local();
     return 0;
 }
