@@ -547,9 +547,6 @@ pub fn poll() {
         ui.pending = Rect::EMPTY;
         ui.last_frame = now;
     }
-    if ui.pending.is_empty() {
-        control::drawn();
-    }
     let (px, py) = ui.desktop.pointer;
     let pointer = Rect::new(px, py, POINTER_W, POINTER_H);
     if moved || !copy.is_empty() || ui.pointer_drawn.is_empty() {
@@ -563,6 +560,9 @@ pub fn poll() {
             draw::pointer(&mut fb::front(), px, py);
             ui.pointer_drawn = pointer;
         }
+    }
+    if ui.pending.is_empty() {
+        control::drawn();
     }
 }
 

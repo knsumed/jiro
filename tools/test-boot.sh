@@ -419,7 +419,7 @@ pixel gf-back 434 199 e62828 not
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass-control \
   $(mouse 1067,14 click pause1 shot:gc-open 1050,91 click 980,151 click pause1 shot:gc-set) esc pause1 shot:gc-closed \
-  meta_l-a pause1 down down ret pause4 shot:gc-shot $(keys "ls /arcane/home/pictures" "go settings") pause3
+  meta_l-a pause1 down down ret until:screen-20 pause2 shot:gc-shot $(keys "ls /arcane/home/pictures" "go settings") pause3
 pixel gc-open 720 60 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((720, 60)))')" not
 same_box gc-open gc-set 750 70 300 40 not
 same_box gc-open gc-set 895 130 170 45 not
@@ -1769,7 +1769,7 @@ python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/
 # shellcheck disable=SC2046,SC2086
 BOOT_ISO=build/ig.iso BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="-drive format=raw,file=build/target-glass.img,if=ide,index=1" \
   boot build/arcane.img install-glass right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click p a o tab $password tab a b c \
-    shot:ig-account ret pause1 shot:ig-wrong $password ret pause3 shot:ig-going until:done pause3 shot:ig-done 284,171 click pause3)
+    shot:ig-account ret pause1 shot:ig-wrong $password ret until:region:saved pause1 shot:ig-going until:done pause3 shot:ig-done 284,171 click pause3)
 serial_has install-glass "installer: done"
 serial_has install-glass "installer: closed"
 # The step chosen, in the list at the left; the light, the red word.
