@@ -107,8 +107,9 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
         return Err(-EINVAL);
     }
     let word = |lx: &mut Lx| -> Result<u32, i64> {
-        let b = user(lx, root, addr, 4, false).ok_or(-EFAULT)?;
-        Ok(u32::from_le_bytes(b.try_into().unwrap()))
+        let at = user(lx, root, addr, 4, false).ok_or(-EFAULT)?.as_ptr() as *const u32;
+        // SAFETY: just checked, and aligned. In one go: others write it.
+        Ok(unsafe { at.read_volatile() })
     };
     match op {
         // WAIT, WAIT_BITSET
