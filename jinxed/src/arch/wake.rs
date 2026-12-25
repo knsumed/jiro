@@ -2,25 +2,16 @@
 //! way back, from real mode, where the firmware leaves it, to where jinxed
 //! was.
 
-use core::arch::x86_64::__cpuid;
 use core::ptr::{addr_of, copy_nonoverlapping};
 
 use jinxed::memory::{MemRegion, PAGE, USABLE};
 
-use super::{cr3, gdt, idt, rdmsr, syscall64, user, wrmsr};
-use crate::{mmio, process};
+use super::{apic, cr3, gdt, idt, rdmsr, syscall64, user, wrmsr};
 
 const EFER: u32 = 0xC000_0080;
 /// EFER: long mode is on. The CPU says it, nobody writes it.
 const LMA: u64 = 1 << 10;
 const TSC: u32 = 0x10;
-/// Where the local APIC is; and that it is on, in its newer way (x2APIC).
-const APIC_BASE: u32 = 0x1B;
-const APIC_ON: u64 = 1 << 11;
-const X2APIC: u64 = 1 << 10;
-/// Its registers that let the old interrupt controllers' line through: the
-/// task priority, the spurious vector (with "on"), LINT0 and LINT1.
-const APIC_REGS: [u64; 4] = [0x80, 0xF0, 0x350, 0x360];
 
 // The code the firmware jumps to, copied to a page below 1 MiB: cs is that
 // page, ip 0. It takes the CPU to 64-bit mode in one go, with jinxed's page
@@ -145,60 +136,6 @@ pub fn page(ram: &[MemRegion]) -> Option<u64> {
     })
 }
 
-struct Apic {
-    base: u64,
-    /// Its registers, mapped (0 in the newer way).
-    at: u64,
-    regs: [u32; APIC_REGS.len()],
-}
-
-impl Apic {
-    /// None on a CPU without one, or with it off.
-    fn save() -> Option<Apic> {
-        if __cpuid(1).edx & 1 << 9 == 0 {
-            return None;
-        }
-        // SAFETY: every CPU with a local APIC has this register.
-        let base = unsafe { rdmsr(APIC_BASE) };
-        if base & APIC_ON == 0 {
-            return None;
-        }
-        let new = base & X2APIC != 0;
-        let at = if new { 0 } else { mmio::map(process::frames(), base & 0xF_FFFF_F000, PAGE)? };
-        let mut a = Apic { base, at, regs: [0; APIC_REGS.len()] };
-        a.regs = APIC_REGS.map(|r| a.reg(r, None));
-        Some(a)
-    }
-
-    fn reg(&self, r: u64, write: Option<u32>) -> u32 {
-        // SAFETY: its registers, in the way it is used now.
-        unsafe {
-            match (self.at, write) {
-                (0, None) => rdmsr(0x800 + r as u32 / 16) as u32,
-                (0, Some(v)) => {
-                    wrmsr(0x800 + r as u32 / 16, v as u64);
-                    0
-                }
-                (at, None) => ((at + r) as *const u32).read_volatile(),
-                (at, Some(v)) => {
-                    ((at + r) as *mut u32).write_volatile(v);
-                    0
-                }
-            }
-        }
-    }
-
-    // shortcut: the I/O APIC is left as the firmware leaves it, when a PC's
-    // timer is found not to come back through the old controllers.
-    fn restore(&self) {
-        // SAFETY: the value it had.
-        unsafe { wrmsr(APIC_BASE, self.base) };
-        for (&r, v) in APIC_REGS.iter().zip(self.regs) {
-            self.reg(r, Some(v));
-        }
-    }
-}
-
 /// Runs `go`, which puts the machine to sleep, with `page` (`page`) ready for
 /// the firmware to jump to. True once the machine woke, the CPU as it was;
 /// false if `go` came back: it does not sleep.
@@ -210,7 +147,7 @@ pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
     unsafe { core::arch::asm!("mov {}, cr0", "mov {}, cr4", out(reg) cr0, out(reg) cr4, options(nomem, nostack)) };
     let has_pat = super::write_combining();
     let (efer, tsc) = unsafe { (rdmsr(EFER), rdmsr(TSC)) };
-    let apic = Apic::save();
+    let apic = apic::save();
     // SAFETY: `page` is a page of memory of its own, identity-mapped; the
     // code above fits (asserted), and what is written is inside it.
     let woke = unsafe {

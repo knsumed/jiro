@@ -13,7 +13,7 @@ use jinxed::usb::hotplug::{self, Action, Slots};
 use jinxed::usb::hub::{self, HubInfo};
 use jinxed::usb::setup;
 
-use crate::arch::outb;
+use crate::arch::clock::until_us;
 use crate::input::What;
 
 /// Hubs of a controller whose ports are watched after boot.
@@ -42,12 +42,7 @@ pub fn wr(a: u64, v: u32) {
     unsafe { write_volatile(a as *mut u32, v) }
 }
 
-/// About `us` microseconds, without the timer (interrupts are off at boot).
-pub fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
+pub use crate::arch::clock::delay_us;
 
 pub fn delay(ms: u32) {
     delay_us(ms * 1000);
@@ -55,13 +50,10 @@ pub fn delay(ms: u32) {
 
 /// Waits until `f` holds, for up to about `ms`.
 pub fn until(ms: u32, mut f: impl FnMut() -> bool) -> bool {
-    for _ in 0..ms * 10 {
-        if f() {
-            return true;
-        }
+    until_us(ms as u64 * 1000, || f() || {
         delay_us(100);
-    }
-    f()
+        false
+    })
 }
 
 pub fn page(frames: &mut FrameAllocator) -> Option<u64> {

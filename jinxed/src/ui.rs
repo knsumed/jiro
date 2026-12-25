@@ -266,7 +266,7 @@ pub fn init(
     let mouse = ps2mouse::init();
     let (has_mouse, name) = (!matches!(mouse, ps2mouse::Pointer::None), mouse.name());
     if has_mouse {
-        crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
+        crate::arch::intr::unmask(crate::arch::pic::MOUSE_IRQ);
     }
     let mut desktop = Desktop::new();
     read_launchers();
@@ -1489,7 +1489,7 @@ pub fn woken() {
     let Some(ui) = ui() else { return };
     if ui.has_mouse || !matches!(ui.mouse, ps2mouse::Pointer::None) {
         ui.mouse = ps2mouse::init();
-        crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
+        crate::arch::intr::unmask(crate::arch::pic::MOUSE_IRQ);
     }
     ui.button = false;
     ui.next_clock = 0;

@@ -21,7 +21,7 @@ use jinxed::jsh::Program;
 use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake, INIT, JSH, MAX_TASKS};
 
 use crate::arch::syscall64::Regs;
-use crate::arch::{self, gdt, irq, pit, switch};
+use crate::arch::{self, gdt, intr, irq, pit, switch};
 use crate::console::ProgramOut;
 use crate::cputime;
 use crate::process::{self, LoadError, Space};
@@ -534,8 +534,11 @@ pub fn on_tick(from_program: bool) {
     unsafe { TICKS += 1 };
     cputime::tick(now_ms());
     // Going to sleep, or waking: the devices are not there.
-    if crate::suspend::busy() {
+    if crate::suspend::busy() || intr::trying() {
         return;
+    }
+    if irq::look() {
+        table().wake_key();
     }
     crate::sound::tick();
     crate::serial::drain();
@@ -834,7 +837,7 @@ pub fn most() -> usize {
 }
 
 /// Takes every task's kernel stack, then starts the clock. Call once,
-/// after `process::init`, the IDT and the PIC.
+/// after `process::init` and the IDT.
 pub fn init() {
     // All now: later the never-used memory they need may all be handed out.
     // An eighth of the memory at most, or a PC with little has none left.
@@ -848,6 +851,5 @@ pub fn init() {
     }
     // SAFETY: drops the old translations of the guard pages.
     unsafe { arch::load_cr3(arch::cr3()) };
-    pit::init();
     cputime::start();
 }

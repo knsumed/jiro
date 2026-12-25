@@ -51,6 +51,7 @@ pub mod sleep;
 pub mod taskbar;
 pub mod tls;
 pub mod tasks;
+pub mod ticks;
 pub mod uart;
 pub mod usb;
 pub mod virtio_input;

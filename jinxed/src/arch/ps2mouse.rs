@@ -1,16 +1,31 @@
-//! The PS/2 mouse or touchpad, on the keyboard controller's second port.
+//! The PS/2 controller, its keyboard's settings, and the mouse or touchpad on
+//! its second port.
 //! Its bytes come with IRQ 12 (see `irq`). A touchpad speaks as a mouse
 //! does until told otherwise: Synaptics ones are, for two fingers to
 //! scroll; the others (ALPS, Elantech...) stay mice.
 
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use jinxed::mouse::{touchpad, touchpad::Touchpad, Decoder, Packet};
 
-use super::{inb, outb};
+use super::clock::until_us;
+use super::{inb, irq, outb};
 
 const DATA: u16 = 0x60;
 const STATUS: u16 = 0x64;
-/// Polls of the status port before giving up (well over 50 ms).
-const TRIES: u32 = 200_000;
+/// How long the controller, or what is on it, may take (µs). In time, not in
+/// looks: where the firmware plays the controller, for USB keyboards, one look
+/// takes it up to 100 µs.
+const ANSWER_US: u64 = 50_000;
+/// All ones: nothing answers at the ports.
+const NOTHING: u8 = 0xFF;
+
+/// There is a controller. PCs of today may have none.
+static THERE: AtomicBool = AtomicBool::new(false);
+
+pub fn there() -> bool {
+    THERE.load(Relaxed)
+}
 
 /// What is on the port, and how its bytes read.
 pub enum Pointer {
@@ -40,17 +55,18 @@ impl Pointer {
     }
 }
 
+fn status() -> u8 {
+    // SAFETY: the controller's status; reading it changes nothing.
+    unsafe { inb(STATUS) }
+}
+
 fn can_write() -> bool {
-    (0..TRIES).any(|_| unsafe { inb(STATUS) } & 2 == 0)
+    status() != NOTHING && until_us(ANSWER_US, || status() & 2 == 0)
 }
 
 fn read() -> Option<u8> {
-    for _ in 0..TRIES {
-        if unsafe { inb(STATUS) } & 1 != 0 {
-            return Some(unsafe { inb(DATA) });
-        }
-    }
-    None
+    let full = status() != NOTHING && until_us(ANSWER_US, || status() & 1 != 0);
+    full.then(|| unsafe { inb(DATA) })
 }
 
 fn command(c: u8) -> bool {
@@ -124,12 +140,10 @@ fn touchpad_on() -> bool {
 /// Turns the mouse on (defaults, what more it can do, then reporting).
 /// Call with interrupts off, before IRQ 12 is unmasked.
 pub fn init() -> Pointer {
-    for _ in 0..32 {
-        if unsafe { inb(STATUS) } & 1 == 0 {
-            break;
-        }
-        unsafe { inb(DATA) };
+    if !there() {
+        return Pointer::None;
     }
+    drain();
     if !command(0xA8) || !command(0x20) {
         return Pointer::None;
     }
@@ -155,8 +169,41 @@ pub fn init() -> Pointer {
     if on { found } else { Pointer::None }
 }
 
+/// At boot: is there a controller, and is its keyboard on? Firmware that
+/// started fast, or read the keyboard without interrupts, leaves it otherwise.
+/// Keys typed so far are kept. Call with interrupts off.
+pub fn keyboard_first() {
+    if status() == NOTHING {
+        return;
+    }
+    THERE.store(true, Relaxed);
+    irq::keys_before();
+    // Both ports still, so that the next byte is the controller's.
+    let still = command(0xAD) && command(0xA7);
+    irq::keys_before();
+    let was = if still && command(0x20) { read() } else { None };
+    if let Some(was) = was {
+        // Its interrupt, its clock, and the scancodes translated to set 1.
+        if command(0x60) && can_write() {
+            unsafe { outb(DATA, (was | 0x41) & !0x10) };
+        }
+        let translates = command(0x20) && read().is_some_and(|c| c & 0x40 != 0);
+        command(0xAE);
+        if !translates {
+            let _ = to_keyboard(0xF0) && to_keyboard(1);
+        } else if was & 0x40 == 0 {
+            let _ = to_keyboard(0xF0) && to_keyboard(2);
+        }
+    }
+    command(0xAE);
+    to_keyboard(0xF4);
+}
+
 /// How the controller is set, for `keyboard_on` after a sleep.
 pub fn config() -> Option<u8> {
+    if !there() {
+        return None;
+    }
     drain();
     if command(0x20) { read() } else { None }
 }
@@ -166,56 +213,54 @@ pub fn config() -> Option<u8> {
 pub fn keyboard_on(config: u8) {
     drain();
     if command(0xAE) && command(0x60) && can_write() {
-        // SAFETY: the keyboard controller's own ports.
-        unsafe {
-            outb(DATA, config);
-            for b in [0xF6, 0xF4] {
-                if can_write() {
-                    outb(DATA, b);
-                    // Its answer, or nothing without a keyboard.
-                    (0..20_000).any(|_| inb(STATUS) & 1 != 0);
-                    if inb(STATUS) & 1 != 0 {
-                        inb(DATA);
-                    }
-                }
-            }
-        }
+        // SAFETY: the keyboard controller's own port.
+        unsafe { outb(DATA, config) };
+        to_keyboard(0xF6);
+        to_keyboard(0xF4);
     }
 }
 
 /// Anything left (a late acknowledgement) is not a packet.
 fn drain() {
-    for _ in 0..1000 {
-        if unsafe { inb(STATUS) } & 1 != 0 {
+    until_us(1000, || {
+        if status() & 1 != 0 && status() != NOTHING {
             unsafe { inb(DATA) };
         }
+        false
+    });
+}
+
+/// A byte for the keyboard; whether it took it. A key pressed meanwhile is
+/// not lost.
+fn to_keyboard(b: u8) -> bool {
+    if status() == NOTHING || !until_us(5000, || status() & 2 == 0) {
+        return false;
     }
+    // SAFETY: the keyboard controller's own ports.
+    unsafe { outb(DATA, b) };
+    let mut took = false;
+    // An answer takes a keyboard up to 10 ms at worst.
+    until_us(20_000, || {
+        let status = status();
+        if status & 1 == 0 {
+            return false;
+        }
+        match unsafe { inb(DATA) } {
+            b if status & 0x20 != 0 => irq::push_mouse_byte(b),
+            0xFA => {
+                took = true;
+                return true;
+            }
+            0xFE => return true,
+            b => irq::push_scancode(b),
+        }
+        false
+    });
+    took
 }
 
 /// The lights of the PS/2 keyboard, one command at a time from the timer:
-/// `ED`, then which are on. False if it does not take them. A key pressed
-/// meanwhile is not lost.
+/// `ED`, then which are on. False if it does not take them.
 pub fn lights(on: u8) -> bool {
-    let to_keyboard = |b: u8| {
-        // SAFETY: the keyboard controller's own ports.
-        if !(0..2000).any(|_| unsafe { inb(STATUS) } & 2 == 0) {
-            return false;
-        }
-        unsafe { outb(DATA, b) };
-        // An answer takes a keyboard up to 10 ms at worst.
-        for _ in 0..20_000 {
-            let status = unsafe { inb(STATUS) };
-            if status & 1 == 0 {
-                continue;
-            }
-            match unsafe { inb(DATA) } {
-                b if status & 0x20 != 0 => super::irq::push_mouse_byte(b),
-                0xFA => return true,
-                0xFE => return false,
-                b => super::irq::push_scancode(b),
-            }
-        }
-        false
-    };
-    to_keyboard(0xED) && to_keyboard(on)
+    there() && to_keyboard(0xED) && to_keyboard(on)
 }

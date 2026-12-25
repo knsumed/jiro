@@ -11,7 +11,7 @@ use jinxed::sleep::{self, Sleep};
 use lang::key;
 use jinxed::memory::PAGE;
 
-use crate::arch::{irq, pic, pit, ps2mouse};
+use crate::arch::{intr, irq, ps2mouse};
 use crate::{block, disk, fb, hcd, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
 
 /// Why the machine did not sleep.
@@ -201,24 +201,13 @@ pub fn now() -> Result<u64, Why> {
         serial::init();
     }
     restore_pci();
-    pic::init();
-    pit::init();
     if let Some(c) = keys {
         ps2mouse::keyboard_on(c);
     }
     irq::keys_before();
     // Without the timer nothing would wait or end: a reset is better, with
     // everything on the disks.
-    let ticks = sched::now_ms();
-    for _ in 0..1_000_000 {
-        // SAFETY: port 0x80, about 1 µs.
-        unsafe { crate::arch::outb(0x80, 0) };
-        irq::window();
-        if sched::now_ms() > ticks + 20 {
-            break;
-        }
-    }
-    if sched::now_ms() == ticks {
+    if intr::start().is_none() {
         serial::write_str("suspend: the timer did not come back\n");
         serial::flush();
         power::reset();

@@ -201,7 +201,11 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
     }
     process::init(frames, tables);
-    if !power::init(process::frames(), extra.rsdp) {
+    let (platform, turns_off) = power::init(process::frames(), regions, extra.rsdp);
+    let by = arch::clock::init(process::frames(), regions, &platform);
+    let _ = writeln!(log, "cpu: {} MHz, by {}", arch::clock::khz() / 1000, by);
+    arch::intr::init(platform);
+    if !turns_off {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
     suspend::drivers_first();
@@ -251,9 +255,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let (spurious_master, spurious_slave) = arch::irq::spurious_stubs();
     arch::idt::set_handler(IRQ_BASE + 7, spurious_master);
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
-    arch::pic::init();
-    arch::irq::keys_before();
+    arch::ps2mouse::keyboard_first();
     sched::init();
+    let ticks = arch::intr::start().expect("no timer: neither the PIT nor the local APIC's ticks");
+    let _ = writeln!(log, "timer: {ticks}, keyboard controller: {}", if arch::ps2mouse::there() { "yes" } else { "none" });
     let sound_card = sound::init(process::frames());
     let has_sound = sound_card.is_some();
     if let Some(name) = sound_card {
@@ -377,7 +382,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     }
     // Safe mode runs none of the machine's own code.
     if start != Start::Safe {
-        power::start(&mut log, regions, extra.rsdp);
+        power::start(&mut log);
     }
     suspend::read_settings();
     hajime::boot(&mut log, start == Start::Safe);

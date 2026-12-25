@@ -1,6 +1,6 @@
 //! Interrupt descriptor table: CPU exceptions 0-31 go to one Rust handler;
 //! vectors 32-47 are hardware IRQs, set with `set_handler`; `0x4A` is the
-//! syscall gate that programs may call.
+//! syscall gate that programs may call, 0x80 that of i386 Linux programs.
 
 use core::ptr::addr_of;
 
@@ -43,8 +43,8 @@ const INTERRUPT_GATE: u8 = 0x8E;
 /// Interrupt gate that ring 3 may call with `int`.
 const USER_GATE: u8 = 0xEE;
 
-/// Up to 0x80, the gate of i386 Linux programs.
-const VECTORS: usize = 0x81;
+/// All: a device the firmware left on may send any of them.
+const VECTORS: usize = 256;
 
 static mut IDT: [Entry; VECTORS] =
     [Entry { off_lo: 0, selector: 0, ist: 0, attr: 0, off_mid: 0, off_hi: 0, zero: 0 }; VECTORS];
@@ -132,6 +132,28 @@ pub fn set_handler(vector: u8, handler: u64) {
     unsafe { (*core::ptr::addr_of_mut!(IDT))[vector as usize] = gate(handler) };
 }
 
+// Any other interrupt: nobody asked for it.
+core::arch::global_asm!(
+    ".global jinxed_isr_stray",
+    "jinxed_isr_stray:",
+    "  push rax", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
+    "  push r8", "  push r9", "  push r10", "  push r11",
+    "  cld",
+    "  call jinxed_stray",
+    "  pop r11", "  pop r10", "  pop r9", "  pop r8",
+    "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
+    "  iretq",
+);
+
+extern "C" {
+    fn jinxed_isr_stray();
+}
+
+#[no_mangle]
+extern "C" fn jinxed_stray() {
+    super::apic::stray();
+}
+
 /// Resets the CPU: an exception, with no table to look its gate up in.
 pub unsafe fn triple_fault() -> ! {
     let none = Pointer { limit: 0, base: 0 };
@@ -145,6 +167,9 @@ pub fn load() {
         let table = &*addr_of!(jinxed_isr_table);
         for (entry, &handler) in idt.iter_mut().zip(table.iter()) {
             *entry = gate(handler);
+        }
+        for entry in idt[32..].iter_mut().filter(|e| e.attr == 0) {
+            *entry = gate(jinxed_isr_stray as *const () as u64);
         }
         // NMI, double fault, machine check: on the IST 1 stack (see gdt.rs).
         for v in [2, 8, 18] {

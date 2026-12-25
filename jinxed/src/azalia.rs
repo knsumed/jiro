@@ -13,7 +13,7 @@ use core::ptr::{read_volatile, write_volatile};
 use jinxed::hda::{self, Codec, Ins, Outs, FORMAT, STREAM, STREAM_IN};
 use jinxed::memory::frames::FrameAllocator;
 
-use crate::arch::outb;
+use crate::arch::clock::{delay_us, until_us};
 use crate::{mmio, pci};
 
 const BUFFERS: u32 = 32;
@@ -39,17 +39,8 @@ const LIST_AT: u64 = 0;
 const CORB_AT: u64 = 1024;
 const RIRB_AT: u64 = 2048;
 
-fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
-
-fn until(us: u32, mut f: impl FnMut() -> bool) -> bool {
-    (0..us).any(|_| f() || {
-        delay_us(1);
-        false
-    })
+fn until(us: u32, f: impl FnMut() -> bool) -> bool {
+    until_us(us as u64, f)
 }
 
 /// Sends what is at `at` out of the CPU's cache: some controllers read and

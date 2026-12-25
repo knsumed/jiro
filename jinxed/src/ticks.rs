@@ -1,0 +1,83 @@
+//! How fast the CPU's cycle counter runs, from what else counts: computed
+//! here, measured in `arch::clock`.
+
+/// What a counter gives and a PC's CPU can have, in kHz.
+const SLOWEST: u64 = 100_000;
+const FASTEST: u64 = 20_000_000;
+
+/// The CPU counted `cycles` while a counter of `hz` went `ticks` further.
+/// None if no CPU is like that: the other counter stood still, or jumped.
+pub fn khz(cycles: u64, ticks: u64, hz: u64) -> Option<u64> {
+    if ticks == 0 {
+        return None;
+    }
+    let khz = u64::try_from(cycles as u128 * hz as u128 / (ticks as u128 * 1000)).ok()?;
+    (SLOWEST..=FASTEST).contains(&khz).then_some(khz)
+}
+
+/// How far a counter of `bits` bits went from `from` to `to`, over its end
+/// once at most.
+pub fn since(from: u64, to: u64, bits: u32) -> u64 {
+    to.wrapping_sub(from) & (u64::MAX >> (64 - bits.clamp(1, 64)))
+}
+
+/// What CPUID says by itself: leaf 15h (`[eax, ebx, ecx]`: the counter runs
+/// at `ecx * ebx / eax` Hz) and leaf 16h's `eax` (MHz when it has no turbo),
+/// zeros where a CPU has no such leaf. Many give no `ecx`: then the MHz do,
+/// which are rounded, so a clock beside the CPU is better if there is one.
+pub fn khz_told([den, num, crystal]: [u32; 3], mhz: u32) -> Option<u64> {
+    let told = if den != 0 && num != 0 && crystal != 0 {
+        crystal as u64 * num as u64 / den as u64 / 1000
+    } else {
+        (mhz & 0xFFFF) as u64 * 1000
+    };
+    (SLOWEST..=FASTEST).contains(&told).then_some(told)
+}
+
+/// The middle one of three measures: the firmware may stop the CPU in the
+/// middle of one (SMM). None if fewer than two are good.
+pub fn middle(mut m: [Option<u64>; 3]) -> Option<u64> {
+    m.sort_unstable();
+    // None comes first.
+    m[1]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn measures_against_another_clock() {
+        // 10 ms of the PM timer on a 2.4 GHz CPU.
+        assert_eq!(khz(24_000_000, 35_795, 3_579_545), Some(2_400_030));
+        // An HPET that stands still, one that jumps, and numbers past 64 bits.
+        assert_eq!(khz(24_000_000, 0, 14_318_180), None);
+        assert_eq!(khz(24_000_000, u64::MAX, 14_318_180), None);
+        assert_eq!(khz(u64::MAX, 1, u64::MAX), None);
+    }
+
+    #[test]
+    fn counters_go_round() {
+        assert_eq!(since(0xFF_FFF0, 0x10, 24), 0x20);
+        assert_eq!(since(0xFFFF_FFFF, 0, 32), 1);
+        assert_eq!(since(u64::MAX, 1, 64), 2);
+    }
+
+    #[test]
+    fn what_cpuid_says() {
+        // Skylake: 24 MHz x 216 / 2, no crystal given, 2600 MHz.
+        assert_eq!(khz_told([2, 216, 0], 2600), Some(2_600_000));
+        // Tiger Lake: 38.4 MHz given.
+        assert_eq!(khz_told([2, 146, 38_400_000], 2800), Some(2_803_200));
+        // None of it, and nonsense.
+        assert_eq!(khz_told([0, 0, 0], 0), None);
+        assert_eq!(khz_told([1, u32::MAX, u32::MAX], 0), None);
+    }
+
+    #[test]
+    fn one_bad_measure_of_three_changes_nothing() {
+        assert_eq!(middle([Some(5), None, Some(7)]), Some(5));
+        assert_eq!(middle([Some(9), Some(2), Some(3)]), Some(3));
+        assert_eq!(middle([None, None, Some(3)]), None);
+    }
+}

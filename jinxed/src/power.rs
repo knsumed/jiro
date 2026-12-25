@@ -8,11 +8,12 @@ use core::ptr::addr_of_mut;
 
 use jinxed::acpi::aml::{self, Machine};
 use jinxed::acpi::devices::{self, Devices, Event, State};
+use jinxed::acpi::platform::{self, Platform};
 use jinxed::acpi::{self, Power, Reset};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
-use crate::arch::{self, wake, inb, inl, inw, irq, outb, outl, outw};
+use crate::arch::{self, clock, wake, inb, inl, inw, irq, outb, outl, outw};
 use crate::{disk, mmio, process, rtc, sched, serial, ui};
 
 /// In the PM1 control register: the chipset is in ACPI mode; the sleep
@@ -32,24 +33,24 @@ impl acpi::Phys for Memory<'_> {
 }
 
 /// At boot: reads the ACPI tables from the RSDP the UEFI firmware gave
-/// (0: a BIOS, where it is looked for). False if they say nothing.
-pub fn init(frames: &mut FrameAllocator, rsdp: u64) -> bool {
+/// (0: a BIOS, where it is looked for): the interrupt controllers and timers
+/// they tell of, and whether they say how to turn the machine off.
+pub fn init(frames: &mut FrameAllocator, ram: &'static [MemRegion], rsdp: u64) -> (Platform, bool) {
     let mut mem = Memory(frames);
     let rsdp = if rsdp != 0 { Some(rsdp) } else { acpi::find_rsdp(&mut mem) };
-    let Some(mut p) = rsdp.and_then(|at| acpi::read(&mut mem, at)) else { return false };
+    unsafe { (*addr_of_mut!(RAM), *addr_of_mut!(RSDP)) = (ram, rsdp.unwrap_or(0)) };
+    let platform = rsdp.map_or(Platform::OLD, |at| platform::read(&mut mem, at));
+    let Some(mut p) = rsdp.and_then(|at| acpi::read(&mut mem, at)) else { return (platform, false) };
     // Its register stays mapped: a restart may come with no memory left.
     if let Some((Reset::Memory(at), v)) = p.reset {
         p.reset = mmio::map(mem.0, at, 1).map(|virt| (Reset::Memory(virt), v));
     }
     unsafe { *addr_of_mut!(POWER) = p };
-    p.pm1a != 0 && p.off.is_some()
+    (platform, p.pm1a != 0 && p.off.is_some())
 }
 
 fn delay_ms(ms: u32) {
-    for _ in 0..ms * 1000 {
-        // SAFETY: a write to port 0x80 does nothing but take about 1 µs.
-        unsafe { outb(0x80, 0) };
-    }
+    clock::delay_us(ms * 1000);
 }
 
 /// The machine as its ACPI code reaches it.
@@ -58,6 +59,8 @@ struct Hardware;
 /// Its RAM, where that code may not write; and the word shared with the
 /// firmware that says who has the hardware (0: none).
 static mut RAM: &[MemRegion] = &[];
+/// Where its tables start (0: it has none).
+static mut RSDP: u64 = 0;
 static mut GLOBAL_LOCK: u64 = 0;
 /// The firmware's table (FACS, mapped for good; 0: none), and in it: where
 /// it jumps to when the machine wakes, the word above, and the newer place
@@ -134,9 +137,9 @@ impl aml::Host for Hardware {
         // Of all calls together: a wait for the controller is many short ones.
         static mut CLOSED: u32 = 0;
         for _ in 0..us {
-            // SAFETY: as in `delay_ms`; jinxed runs one thing at a time.
+            clock::delay_us(1);
+            // SAFETY: jinxed runs one thing at a time.
             unsafe {
-                outb(0x80, 0);
                 CLOSED += 1;
                 if CLOSED < 1000 {
                     continue;
@@ -198,12 +201,14 @@ fn devices() -> Option<&'static mut Devices<'static>> {
 
 /// Late at boot: loads the machine's ACPI code, and finds the devices it
 /// knows.
-pub fn start(log: &mut dyn Write, ram: &'static [MemRegion], rsdp: u64) {
-    unsafe { *addr_of_mut!(RAM) = ram };
+pub fn start(log: &mut dyn Write) {
+    let (ram, rsdp) = unsafe { (*addr_of_mut!(RAM), *addr_of_mut!(RSDP)) };
+    if rsdp == 0 {
+        return;
+    }
     let mut mem = Memory(process::frames());
-    let rsdp = if rsdp != 0 { Some(rsdp) } else { acpi::find_rsdp(&mut mem) };
     let mut tables = [0; acpi::CODE_TABLES];
-    let Some((n, events)) = rsdp.and_then(|at| acpi::find_code(&mut mem, at, &mut tables)) else { return };
+    let Some((n, events)) = acpi::find_code(&mut mem, rsdp, &mut tables) else { return };
     let len = |mem: &mut Memory, at| acpi::code_table(mem, at, |t| t.len()).unwrap_or(0);
     let code: usize = tables[..n].iter().map(|&at| len(&mut mem, at)).sum();
     if code == 0 || code > aml::CODE_MAX {

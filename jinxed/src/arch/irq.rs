@@ -3,10 +3,11 @@
 //! are ignored.
 
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use jinxed::mouse::Packet;
 
-use super::{inb, pic};
+use super::{inb, intr, pic, ps2mouse};
 
 const QUEUE_SIZE: usize = 64;
 
@@ -101,7 +102,7 @@ pub fn spurious_stubs() -> (u64, u64) {
 
 #[no_mangle]
 extern "C" fn jinxed_irq_timer(regs: &mut crate::arch::syscall64::Regs) {
-    pic::eoi();
+    intr::eoi(pic::TIMER_IRQ);
     let cs = regs.cs;
     crate::rng::stir(0, false);
     #[cfg(feature = "lx-sample")]
@@ -170,7 +171,7 @@ pub fn push_mouse_byte(b: u8) {
 fn take_scancode() -> bool {
     // SAFETY: the PS/2 controller's status, then its data.
     let status = unsafe { inb(0x64) };
-    if status & 1 == 0 {
+    if status & 1 == 0 || status == 0xFF {
         return false;
     }
     let b = unsafe { inb(0x60) };
@@ -180,9 +181,37 @@ fn take_scancode() -> bool {
     true
 }
 
+/// A tick: takes what the PS/2 controller holds, if its interrupt did not
+/// come (an I/O APIC that the firmware keeps, or an edge that was missed, and
+/// then no other comes). Whether there was something.
+pub fn look() -> bool {
+    /// More than a mouse sends in a tick.
+    const MOST: u32 = 16;
+    /// Ticks in a row that found a controller full, past which it is a wire
+    /// that says so and no controller.
+    const NOISE_MAX: u32 = 200;
+    static NOISE: AtomicU32 = AtomicU32::new(0);
+    if !ps2mouse::there() || NOISE.load(Relaxed) > NOISE_MAX {
+        return false;
+    }
+    let mut n = 0;
+    while n < MOST {
+        // SAFETY: as in `take_scancode`.
+        let status = unsafe { inb(0x64) };
+        if status & 1 == 0 || status == 0xFF {
+            break;
+        }
+        let b = unsafe { inb(0x60) };
+        if status & 0x20 == 0 { push_scancode(b) } else { push_mouse_byte(b) }
+        n += 1;
+    }
+    NOISE.store(if n == MOST { NOISE.load(Relaxed) + 1 } else { 0 }, Relaxed);
+    n > 0
+}
+
 /// Takes what was typed before the interrupts were set up: a byte left in
 /// the controller keeps its line up, and no key would come any more. Call
-/// with interrupts off, after `pic::init`.
+/// with interrupts off.
 pub fn keys_before() {
     for _ in 0..QUEUE_SIZE {
         if !take_scancode() {
@@ -195,7 +224,7 @@ pub fn keys_before() {
 extern "C" fn jinxed_irq_keyboard() {
     // Runs with interrupts off (interrupt gate).
     take_scancode();
-    pic::eoi();
+    intr::eoi(pic::KEYBOARD_IRQ);
     crate::sched::wake_key();
 }
 
@@ -206,7 +235,7 @@ extern "C" fn jinxed_irq_mouse() {
     if unsafe { inb(0x64) } & 0x21 == 0x21 {
         push_mouse_byte(unsafe { inb(0x60) });
     }
-    pic::eoi_slave();
+    intr::eoi(pic::MOUSE_IRQ);
     crate::sched::wake_key();
 }
 

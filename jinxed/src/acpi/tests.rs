@@ -160,3 +160,81 @@ fn the_code_and_the_events() {
     list(&mut m, &[0x14_0000]);
     assert_eq!(find_code(&mut m, 0xF_5AD0, &mut code), None);
 }
+
+mod platforms {
+    use super::*;
+    use crate::acpi::platform::{names, read, IoApic, Platform, Route};
+
+    fn madt(flags: u32, entries: &[&[u8]]) -> Vec<u8> {
+        let mut b = 0xFEE0_0000u32.to_le_bytes().to_vec();
+        b.extend_from_slice(&flags.to_le_bytes());
+        entries.iter().for_each(|e| b.extend_from_slice(e));
+        sealed(b"APIC", &b)
+    }
+
+    /// The machine above with these tables too.
+    fn with(tables: &[Vec<u8>]) -> Mem {
+        let mut m = machine(244, DSDT);
+        let mut list = 0x11_0000u64.to_le_bytes().to_vec();
+        for (i, t) in tables.iter().enumerate() {
+            let at = 0x13_0000 + i * 0x1000;
+            put(&mut m, at, t);
+            list.extend_from_slice(&(at as u64).to_le_bytes());
+        }
+        put(&mut m, 0x10_0000, &sealed(b"XSDT", &list));
+        m
+    }
+
+    const CPU: &[u8] = &[0, 8, 0, 0, 1, 0, 0, 0];
+    const IO: &[u8] = &[1, 12, 0, 0, 0, 0, 0xC0, 0xFE, 0, 0, 0, 0];
+    const IO2: &[u8] = &[1, 12, 9, 0, 0, 0x10, 0xC0, 0xFE, 24, 0, 0, 0];
+    /// IRQ 0 comes in at 2; IRQ 9 is level, active low.
+    const TIMER: &[u8] = &[2, 10, 0, 0, 2, 0, 0, 0, 0, 0];
+    const SCI: &[u8] = &[2, 10, 0, 9, 9, 0, 0, 0, 0x0F, 0];
+    const NMI: &[u8] = &[4, 6, 0xFF, 0, 0, 1];
+
+    #[test]
+    fn a_pc_of_today() {
+        let hpet = sealed(b"HPET", &[1, 0xA2, 0x86, 0x80, 0, 64, 0, 0, 0, 0, 0xD0, 0xFE, 0, 0, 0, 0, 0, 0, 0, 0]);
+        let mut m = with(&[madt(1, &[CPU, IO, IO2, TIMER, SCI, NMI]), hpet]);
+        let p = read(&mut m, 0xF_5AD0);
+        assert_eq!(p.lapic, 0xFEE0_0000);
+        assert_eq!(p.io_apics[..3], [IoApic { at: 0xFEC0_0000, base: 0 }, IoApic { at: 0xFEC0_1000, base: 24 }, IoApic::default()]);
+        assert_eq!(p.irqs[0], Route { gsi: 2, low: false, level: false });
+        assert_eq!(p.irqs[1], Route { gsi: 1, low: false, level: false });
+        assert_eq!(p.irqs[9], Route { gsi: 9, low: true, level: true });
+        assert_eq!(p.nmi, Some((1, false)));
+        assert_eq!(p.hpet, 0xFED0_0000);
+        assert!(p.old_pics && !p.reduced);
+        let mut n = Vec::new();
+        names(&mut m, 0xF_5AD0, |name, _, len, _| n.push((*name, len)));
+        assert_eq!(n[0].0, *b"FACP");
+        assert_eq!((n[1].0, n[2]), (*b"APIC", (*b"HPET", 56)));
+    }
+
+    #[test]
+    fn a_new_one_without_the_old_parts() {
+        // A 64-bit address for the local APIC, and an NMI entry of x2APIC.
+        let at: &[u8] = &[5, 12, 0, 0, 0, 0, 0xE0, 0xFE, 1, 0, 0, 0];
+        let nmi: &[u8] = &[10, 12, 0x0F, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0];
+        let p = read(&mut with(&[madt(0, &[at, nmi])]), 0xF_5AD0);
+        assert_eq!(p.lapic, 0x1_FEE0_0000);
+        assert_eq!(p.nmi, Some((0, true)));
+        assert!(!p.old_pics);
+    }
+
+    #[test]
+    fn a_madt_that_lies_ends_where_it_does() {
+        // An entry of length 0 would never end; one longer than the table;
+        // an old interrupt that is none; short entries.
+        for bad in [&[1u8, 0, 0, 0][..], &[1, 200, 0, 0], &[2, 10, 0, 77, 2, 0, 0, 0, 0, 0], &[1, 4, 0, 0], &[2, 2], &[4, 6, 0, 0, 0, 9], &[1]] {
+            let p = read(&mut with(&[madt(1, &[bad])]), 0xF_5AD0);
+            assert_eq!(p, Platform { lapic: 0xFEE0_0000, ..Platform::OLD });
+        }
+        // More I/O APICs than there is room for.
+        let many: Vec<&[u8]> = std::iter::repeat_n(IO, 40).collect();
+        assert_eq!(read(&mut with(&[madt(1, &many)]), 0xF_5AD0).io_apics[7].at, 0xFEC0_0000);
+        // No table at all.
+        assert_eq!(read(&mut Mem(vec![0; SIZE]), 0xF_5AD0), Platform::OLD);
+    }
+}

@@ -1,8 +1,11 @@
 //! x86_64 primitives used by jinxed.
 
+pub mod apic;
 pub mod ata;
+pub mod clock;
 pub mod gdt;
 pub mod idt;
+pub mod intr;
 pub mod irq;
 pub mod pic;
 pub mod pit;
