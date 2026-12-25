@@ -104,8 +104,11 @@ int main(int argc, char **argv) {
         count[r]++;
         if (r)
             why(args[0]);
+        if (r == 5)
+            printf("  %s: signal %d\n", args[0], WTERMSIG(st));
         printf("ltp: %s %s %.1f\n", words[r], args[0], now() - start);
     }
     printf("ltp: all: %d passed, %d not for arcane, %d failed, %d broke, %d too long, %d died\n", count[0], count[1], count[2], count[3], count[4], count[5]);
+    puts("ltp all done");
     return 0;
 }

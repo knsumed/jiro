@@ -1564,7 +1564,7 @@ fi
 # their owner; each with arguments meant to hurt.
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=200 BOOT_UNTIL=60 BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-calls $(keys "cd linux" "run sandbox") until:no:namespaces \
-  $(keys "run trace") until:trace:\ seize $(keys "run ipc") until:signals:in:order $(keys "tasks")
+  $(keys "run trace") until:seize:ok $(keys "run ipc") until:signals:in:order $(keys "tasks")
 for line in "sandbox: rejects ok" "sandbox: answers ok" "sandbox: traps ok" "sandbox: kills ok" "sandbox: strict ok" "sandbox: threads ok" "sandbox: many ok" \
   "sandbox: again ok" "sandbox: no namespaces ok" "trace: calls ok" "trace: memory ok" "trace: breakpoint ok" "trace: signals ok" "trace: events ok" \
   "trace: hostile ok" "trace: attach ok" "trace: seize ok" "ipc: shared memory ok" "ipc: semaphores ok" "ipc: messages ok" "ipc: queues ok" "ipc: locks ok" \
@@ -1590,7 +1590,7 @@ if [ -x build/ltp/root/bin/getpid01 ]; then
   jfs/target/release/mkjfs --links --free 400 build/ltp-disk.img build/ltp-disk >/dev/null
   # shellcheck disable=SC2046
   BOOT_TIMEOUT=${LTP_TIMEOUT:-7200} BOOT_UNTIL=${LTP_TIMEOUT:-7200} BOOT_EXTRA="-m 2G" BOOT_WAIT=2 BOOT_DISK=build/ltp-disk.img boot build/arcane.img ltp \
-    $(keys "run linux/ltprun /ltp/tests 60 ${LTP_LINES:-}") until:ltp:all: $(keys "tasks")
+    $(keys "run linux/ltprun /ltp/tests 60 ${LTP_LINES:-}") until:ltp:all:done $(keys "tasks")
   rm -rf build/ltp-disk build/ltp-disk.img
   grep -a "^ltp: all:" build/ltp.serial
   if grep -aq "jinxed panic" build/ltp.serial; then echo "FAIL [ltp] panic"; ok=0; fi
