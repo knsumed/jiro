@@ -31,6 +31,8 @@ pub mod pad;
 mod pipe;
 mod proc;
 mod procfs;
+pub mod ptrace;
+mod seccomp;
 mod shm;
 pub mod shared;
 pub mod pty;
@@ -550,8 +552,13 @@ extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
     };
     let _jinxed = crate::cputime::enter();
     first_call(lx);
-    let a = [r.rdi, r.rsi, r.rdx, r.r10, r.r8, r.r9];
-    let n = r.rax;
+    let (n, a) = match before(lx, r, r.rax) {
+        Ok(call) => call,
+        Err((n, a, v)) => {
+            r.rax = v as u64;
+            return finish(r, n, n, a);
+        }
+    };
     #[cfg(feature = "lx-trace")]
     trace_call(s, lx, n, a);
     // Every register comes from the signal frame.
@@ -563,6 +570,27 @@ extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
     }
     r.rax = syscall(s, lx, r, n, a) as u64;
     finish(r, n, n, a);
+}
+
+type Args = [u64; 6];
+
+/// The running thread is about to make call `n` (its own number, an i386
+/// program's too): its tracer sees it, and its seccomp filters say if it may.
+/// Err: it is not made, and what it answers.
+fn before(lx: &mut Lx, r: &mut Regs, n: u64) -> Result<(u64, Args), (u64, Args, i64)> {
+    let made = ptrace::enter(r, n);
+    let a = ptrace::args(r, lx.compat);
+    let Some(n) = made else { return Err((n, a, r.rax as i64)) };
+    seccomp::ask(lx, r, n, &a).map(|_| (n, a)).map_err(|v| (n, a, v))
+}
+
+/// A thread or a process just started, on its way to user mode for the first
+/// time (from `arch::switch`).
+#[no_mangle]
+extern "C" fn jinxed_linux_born(r: &mut Regs) {
+    if ptrace::traced(sched::current_slot()) {
+        signal::deliver(r, None);
+    }
 }
 
 impl Lx {
@@ -597,7 +625,7 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
     match n {
         nr::CLONE => result(proc::clone(s, lx, r, a, a[2])),
         nr::CLONE3 => result(proc::clone3(s, lx, r, a)),
-        nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None)),
+        nr::FORK | nr::VFORK => result(proc::fork(s, lx, r, 0, 0, None, 0)),
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, abi::AT_FDCWD, [a[0], a[1], a[2], 0, 0, 0])),
         nr::EXECVEAT => result(proc::execve(s, lx, r, a[0] as i32 as i64, [a[1], a[2], a[3], a[4], 0, 0])),
@@ -633,6 +661,7 @@ fn finish(r: &mut Regs, again: u64, n: u64, a: [u64; 6]) {
     if r.rax as i64 == -abi::EPIPE && broken_pipe_signals(n, a) {
         signal::raise(jinxed::linux::pending::SIGPIPE);
     }
+    ptrace::leave(r);
     signal::deliver(r, Some((again, n)));
 }
 
@@ -869,6 +898,10 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
             -abi::EINTR
         }
         nr::SET_TID_ADDRESS => proc::set_tid_address(a[0]),
+        nr::PTRACE => result(ptrace::call(lx, root, a)),
+        nr::PROCESS_VM_READV | nr::PROCESS_VM_WRITEV => result(ptrace::copy(s, lx, n == nr::PROCESS_VM_WRITEV, a)),
+        nr::KCMP => result(ptrace::kcmp(lx, a)),
+        nr::SECCOMP => result(seccomp::call(lx, root, a)),
         nr::GETPID => lx.leader as i64,
         nr::GETTID => sched::current_id() as i64,
         nr::GETPPID => proc::getppid(lx),

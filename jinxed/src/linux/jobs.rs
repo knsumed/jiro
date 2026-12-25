@@ -35,6 +35,8 @@ pub struct Job {
     /// The signal it asked for when its parent ends (0: none).
     pub parent_death: u32,
     pub no_new_privs: bool,
+    /// Its seccomp filters (`lx::seccomp`; 0: none), a thread's own.
+    pub seccomp: u16,
     /// `PR_SET_NAME` (a thread's own; empty: its program's).
     pub name: [u8; 16],
     pub limits: [[u64; 2]; LIMITS],
@@ -61,7 +63,7 @@ impl Job {
         limits[13] = [0; 2]; // RLIMIT_NICE, RLIMIT_RTPRIO: no priorities to have
         limits[14] = [0; 2];
         Job {
-            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, parent_death: 0, no_new_privs: false,
+            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, parent_death: 0, no_new_privs: false, seccomp: 0,
             name: [0; 16], limits, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0,
         }
     }

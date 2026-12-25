@@ -3,8 +3,9 @@
 //! wait for their thread or process, what each does by default, and which
 //! interrupted calls start again after a handler.
 //!
-//! As on Linux, a signal already waiting is not queued twice (real-time
-//! signals included: jinxed keeps one of each).
+//! As on Linux, a signal already waiting is not queued twice, but for the
+//! real-time ones: each of those arrives, in the order they were sent (while
+//! there is room to remember them, `KEPT`).
 
 use super::signal::{bit, Action, Fault, SA_RESTART, SIG_DFL, SIG_IGN, SIGKILL, SIGSTOP};
 
@@ -103,6 +104,8 @@ pub struct Info {
     /// `si_value`, what `sigqueue` gives with a signal (as 64 bits: the
     /// 32 after a `si_status` are padding).
     pub status: i64,
+    /// `si_errno` (`Fault::errno`).
+    pub errno: i32,
 }
 
 impl Info {
@@ -114,13 +117,14 @@ impl Info {
     /// As a signal frame holds it (`si_pid` and `si_uid` where a fault's
     /// address goes).
     pub fn to_fault(&self) -> Fault {
-        Fault { sig: self.sig, code: self.code, addr: self.pid as u64 | (self.uid as u64) << 32, trapno: 0, error: 0, cr2: 0, status: self.status }
+        Fault { sig: self.sig, code: self.code, addr: self.pid as u64 | (self.uid as u64) << 32, trapno: 0, error: 0, cr2: 0, status: self.status, errno: self.errno }
     }
 
     /// `siginfo_t` as `rt_sigtimedwait` and `waitid` write it.
     pub fn to_bytes(&self) -> [u8; 128] {
         let mut b = [0; 128];
         b[0..4].copy_from_slice(&(self.sig as i32).to_le_bytes());
+        b[4..8].copy_from_slice(&self.errno.to_le_bytes());
         b[8..12].copy_from_slice(&self.code.to_le_bytes());
         b[16..20].copy_from_slice(&self.pid.to_le_bytes());
         b[20..24].copy_from_slice(&self.uid.to_le_bytes());
@@ -148,7 +152,7 @@ impl Info {
 
 /// How many senders a thread or process remembers at once (more signals
 /// still wait, without who sent them).
-const KEPT: usize = 8;
+const KEPT: usize = 16;
 
 /// Signals waiting for a thread, or for any thread of a process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -158,16 +162,17 @@ pub struct Pending {
 }
 
 impl Pending {
-    pub const NONE: Pending = Pending { set: 0, info: [Info { sig: 0, code: 0, pid: 0, uid: 0, status: 0 }; KEPT] };
+    pub const NONE: Pending = Pending { set: 0, info: [Info { sig: 0, code: 0, pid: 0, uid: 0, status: 0, errno: 0 }; KEPT] };
 
     /// The signals waiting, as a signal set.
     pub fn set(&self) -> u64 {
         self.set
     }
 
-    /// `i` waits now (a signal already waiting stays as it was).
+    /// `i` waits now (a signal already waiting stays as it was; a real-time
+    /// one waits behind it).
     pub fn add(&mut self, i: Info) {
-        if i.sig == 0 || i.sig > 64 || self.set & bit(i.sig) != 0 {
+        if i.sig == 0 || i.sig > 64 || (self.set & bit(i.sig) != 0 && i.sig < RTMIN) {
             return;
         }
         self.set |= bit(i.sig);
@@ -191,11 +196,17 @@ impl Pending {
             return None;
         }
         let sig = ready.trailing_zeros() + 1;
-        self.set &= !bit(sig);
-        Some(match self.info.iter_mut().find(|e| e.sig == sig) {
-            Some(e) => core::mem::take(e),
-            None => Info::kernel(sig),
-        })
+        let Some(k) = self.info.iter().position(|e| e.sig == sig) else {
+            self.set &= !bit(sig);
+            return Some(Info::kernel(sig));
+        };
+        let i = core::mem::take(&mut self.info[k]);
+        // The rest keep their order.
+        self.info[k..].rotate_left(1);
+        if !self.info.iter().any(|e| e.sig == sig) {
+            self.set &= !bit(sig);
+        }
+        Some(i)
     }
 
     /// Forgets the signals of `set` (now ignored, or SIGCONT and the stop
@@ -207,8 +218,19 @@ impl Pending {
                 *e = Info::default();
             }
         }
+        // No holes: what comes next goes behind what waits.
+        let mut n = 0;
+        for k in 0..KEPT {
+            if self.info[k].sig != 0 {
+                self.info.swap(n, k);
+                n += 1;
+            }
+        }
     }
 }
+
+/// The first real-time signal (C libraries keep two for themselves).
+pub const RTMIN: u32 = 32;
 
 /// The stop signals.
 pub const STOPS: u64 = bit(SIGSTOP) | bit(SIGTSTP) | bit(SIGTTIN) | bit(SIGTTOU);
@@ -270,6 +292,25 @@ mod tests {
     }
 
     #[test]
+    fn real_time_signals_queue_in_order() {
+        let mut p = Pending::NONE;
+        for pid in 1..=3 {
+            p.add(from(pid, 40));
+            p.add(from(pid, SIGUSR1));
+        }
+        p.add(from(9, 36));
+        p.remove(bit(SIGUSR1));
+        let got: std::vec::Vec<_> = core::iter::from_fn(|| p.take(!0)).map(|i| (i.sig, i.pid)).collect();
+        assert_eq!(got, [(36, 9), (40, 1), (40, 2), (40, 3)]);
+        assert_eq!(p, Pending::NONE);
+        // Too many: those with no room are not told, nothing breaks.
+        for pid in 0..100 {
+            p.add(from(pid, 50));
+        }
+        assert_eq!(core::iter::from_fn(|| p.take(!0)).count(), KEPT);
+    }
+
+    #[test]
     fn senders_beyond_what_is_kept_still_arrive() {
         let mut p = Pending::NONE;
         for s in 34..34 + KEPT as u32 + 2 {
@@ -297,7 +338,7 @@ mod tests {
 
     #[test]
     fn info_reads_as_linux_siginfo() {
-        let i = Info { sig: SIGCHLD, code: CLD_EXITED, pid: 42, uid: 1000, status: 3 };
+        let i = Info { sig: SIGCHLD, code: CLD_EXITED, pid: 42, uid: 1000, status: 3, errno: 0 };
         let b = i.to_bytes();
         assert_eq!(&b[0..4], &17i32.to_le_bytes());
         assert_eq!(&b[8..12], &1i32.to_le_bytes());

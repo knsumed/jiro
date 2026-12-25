@@ -601,6 +601,21 @@ pub fn gs_base() -> u64 {
     slots()[current()].gs_base
 }
 
+/// Where the FS and GS segments of the task in `slot` start (not the running
+/// one: a tracer asks).
+pub fn bases(slot: usize) -> (u64, u64) {
+    (slots()[slot].fs_base, slots()[slot].gs_base)
+}
+
+pub fn set_bases(slot: usize, (fs, gs): (u64, u64)) {
+    (slots()[slot].fs_base, slots()[slot].gs_base) = (fs, gs);
+}
+
+/// The x87 and SSE registers of the task in `slot`, which does not run.
+pub fn fpu(slot: usize) -> &'static mut [u8; 512] {
+    &mut slots()[slot].fpu.0
+}
+
 pub fn wake_key() {
     table().wake_key();
 }
@@ -695,6 +710,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     let flat = crate::lx::answered_by(slot);
     if linux_of(slot) != 0 {
+        crate::lx::ptrace::ending(slot, outcome);
         crate::lx::jobs::ending(slot, crate::lx::signal::lx_at(linux_of(slot)));
     }
     if let Some(space) = slots()[slot].space.take() {

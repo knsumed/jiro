@@ -248,6 +248,10 @@ pub mod nr {
     pub const TIMER_GETOVERRUN: u64 = 225;
     pub const TIMER_DELETE: u64 = 226;
     pub const CLOCK_SETTIME: u64 = 227;
+    pub const PTRACE: u64 = 101;
+    pub const PROCESS_VM_READV: u64 = 310;
+    pub const PROCESS_VM_WRITEV: u64 = 311;
+    pub const KCMP: u64 = 312;
 }
 
 pub const EPERM: i64 = 1;

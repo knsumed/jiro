@@ -534,6 +534,7 @@ pub fn write_frame(out: &mut [u8], p: &Place, rt: bool, ctx: &Context, f: &Fault
         put32(out, 12, (p.frame + RT_UC as u64) as u32);
         // compat siginfo: signo, errno, code, then the union at 12.
         put32(out, RT_INFO, f.sig);
+        put32(out, RT_INFO + 4, f.errno as u32);
         put32(out, RT_INFO + 8, f.code as u32);
         put64(out, RT_INFO + 12, f.addr);
         put32(out, RT_INFO + 20, f.status as u32);
@@ -723,7 +724,7 @@ mod tests {
     #[test]
     fn frames_give_back_what_they_saved() {
         let a = Action { handler: 0x5655_2000, flags: SA_SIGINFO | SA_RESTORER, restorer: 0xf7f0_0010, mask: 0 };
-        let f = Fault { sig: 10, code: 0, addr: 77 | 1000 << 32, trapno: 0, error: 0, cr2: 0, status: 0 };
+        let f = Fault { sig: 10, code: 0, addr: 77 | 1000 << 32, trapno: 0, error: 0, cr2: 0, status: 0, errno: 0 };
         let fx = [0x5a; 512];
         for rt in [true, false] {
             let c = ctx();

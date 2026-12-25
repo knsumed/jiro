@@ -13,7 +13,7 @@ use jinxed::linux::signal::NSIG;
 use jinxed::tasks::{Slots, WaitChild, MAX_TASKS};
 
 use super::mem::user;
-use super::{proc, signal, Lx};
+use super::{proc, ptrace, signal, Lx};
 use crate::process::Space;
 use crate::{cputime, sched};
 
@@ -88,11 +88,15 @@ pub fn unwatch(slot: usize) {
 /// may wait for that, and gets SIGCHLD.
 pub fn told(linux: u64, sig: u32) {
     let Some(slot) = sched::slot_of(signal::lx_at(linux).leader) else { return };
+    // Its tracer hears it from the thread itself.
+    if ptrace::traced(slot) && ptrace::tracer(slot) == sched::id_of(sched::parent_slot(slot)) {
+        return;
+    }
     at(slot).event = if sig == 0 { CONTINUED } else { stopped(sig) };
     let parent = sched::parent_slot(slot);
     sched::wake_parent(parent);
     let (code, status) = if sig == 0 { (pend::CLD_CONTINUED, pend::SIGCONT) } else { (pend::CLD_STOPPED, sig) };
-    signal::child_stopped(parent, Info { sig: pend::SIGCHLD, code, pid: sched::id_of(slot), uid: UID, status: status as i64 });
+    signal::child_stopped(parent, Info { sig: pend::SIGCHLD, code, pid: sched::id_of(slot), uid: UID, status: status as i64, errno: 0 });
 }
 
 const WNOHANG: u64 = 1;
@@ -108,6 +112,10 @@ fn wait(lx: &Lx, who: Who, options: u64) -> Result<Option<(u32, u32, Job)>, i64>
     loop {
         let mut pick = |slot: usize, id: u32| who.is(id, at(slot).pgid);
         let keep = options & WNOWAIT != 0 || options & WEXITED == 0;
+        let is = |id: u32, pgid: u32| who.is(id, pgid);
+        if let Some((id, status)) = ptrace::waited(lx.leader, options & WNOWAIT != 0, is) {
+            return Ok(Some((id, status, sched::any_slot(id).map_or(Job::new(id, id), |s| *at(s)))));
+        }
         match sched::wait_child(lx.leader, keep, &mut pick) {
             WaitChild::Done(slot, id, o) if options & WEXITED != 0 => {
                 let c = *at_id(slot, id);
@@ -116,7 +124,7 @@ fn wait(lx: &Lx, who: Who, options: u64) -> Result<Option<(u32, u32, Job)>, i64>
                 }
                 return Ok(Some((id, proc::status(o), c)));
             }
-            WaitChild::NoChild => return Err(-ECHILD),
+            WaitChild::NoChild if !ptrace::traces(lx.leader, is) => return Err(-ECHILD),
             _ => {}
         }
         let me = sched::slot_of(lx.leader).unwrap_or(0);
@@ -208,11 +216,12 @@ pub fn waitid(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         let info = got.map_or([0; 128], |(id, st, _)| {
             let (code, status) = match st {
                 CONTINUED => (pend::CLD_CONTINUED, pend::SIGCONT),
+                _ if st & 0xff == 0x7f && ptrace::traces(lx.leader, |t, _| t == id) => (4, st >> 8), // CLD_TRAPPED
                 _ if st & 0xff == 0x7f => (pend::CLD_STOPPED, st >> 8),
                 _ if st & 0x7f == 0 => (pend::CLD_EXITED, st >> 8),
                 _ => (pend::CLD_KILLED, st & 0x7f),
             };
-            Info { sig: pend::SIGCHLD, code, pid: id, uid: UID, status: status as i64 }.to_bytes()
+            Info { sig: pend::SIGCHLD, code, pid: id, uid: UID, status: status as i64, errno: 0 }.to_bytes()
         });
         user(lx, root, a[2], 128, true).ok_or(-EFAULT)?.copy_from_slice(&info);
     }
@@ -343,7 +352,9 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         2 => put(lx, root, a[1], &of(lx).parent_death.to_le_bytes()),
         3 => Ok(1), // GET_DUMPABLE
         4 | 8 if a[1] <= 1 => Ok(0), // SET_DUMPABLE, SET_KEEPCAPS: nothing to dump or keep
-        7 | 21 => Ok(0), // GET_KEEPCAPS, GET_SECCOMP
+        7 => Ok(0), // GET_KEEPCAPS
+        21 => Ok(super::seccomp::mode(me).0 as i64),
+        22 => super::seccomp::set(lx, root, a),
         15 => {
             let mut name = [0u8; 15];
             // As far as it can be read: a short name may end a page.
@@ -369,7 +380,7 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             Ok(0)
         }
         39 => Ok(at(me).no_new_privs as i64),
-        _ => Err(-EINVAL), // SET_VMA, SET_SECCOMP, SET_CHILD_SUBREAPER...
+        _ => Err(-EINVAL), // SET_VMA...
     }
 }
 

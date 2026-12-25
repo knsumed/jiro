@@ -372,6 +372,42 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
 }
 
+/// Copies between `buf` and the memory of program `lx` (not the running one,
+/// maybe) at `addr`: how many bytes could be. `force`: a tracer's, which also
+/// writes what the program may only read, in a copy of the page that is the
+/// program's own (a breakpoint in its code).
+pub fn other(lx: &mut Lx, root: u64, addr: u64, buf: &mut [u8], write: bool, force: bool) -> usize {
+    let mut done = 0;
+    while done < buf.len() {
+        let Some(at) = addr.checked_add(done as u64) else { break };
+        let Some(v) = lx.vmas.find(at) else { break };
+        let page = page_down(at);
+        let shared = v.kind.shared_page(page).is_some();
+        if !jinxed::linux::elf::may_touch(v.prot, write) && !(force && v.prot != 0 && !(write && shared)) {
+            break;
+        }
+        let own = Vma { prot: v.prot | if write { PROT_WRITE } else { 0 }, ..v };
+        if !mapped(root, page) && fill(lx, root, page, own, write).is_err() || write && copy_on_write(lx, root, page, own).is_err() {
+            break;
+        }
+        if own.prot != v.prot {
+            set_flags(root, page, flags(v.prot));
+        }
+        let Some(frame) = PageTables::from_root(root).translate(&mut Identity, page) else { break };
+        let from = (at - page) as usize;
+        let n = (PAGE as usize - from).min(buf.len() - done);
+        let bytes = &mut frame_bytes(page_down(frame))[from..from + n];
+        let part = &mut buf[done..done + n];
+        if write { bytes.copy_from_slice(part) } else { part.copy_from_slice(bytes) }
+        done += n;
+    }
+    // It may be the running program itself.
+    if write {
+        flush();
+    }
+    done
+}
+
 /// A NUL-ended string of the program (without the NUL), at most `max`
 /// bytes.
 pub fn cstr(lx: &mut Lx, root: u64, addr: u64, max: u64) -> Result<&'static [u8], i64> {

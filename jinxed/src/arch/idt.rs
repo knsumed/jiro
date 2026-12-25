@@ -171,6 +171,8 @@ pub fn load() {
         for entry in idt[32..].iter_mut().filter(|e| e.attr == 0) {
             *entry = gate(jinxed_isr_stray as *const () as u64);
         }
+        // `int3`, which debuggers put in programs.
+        idt[3].attr = USER_GATE;
         // NMI, double fault, machine check: on the IST 1 stack (see gdt.rs).
         for v in [2, 8, 18] {
             idt[v].ist = 1;

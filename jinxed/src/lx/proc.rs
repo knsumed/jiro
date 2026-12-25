@@ -226,7 +226,7 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
     if flags & CLONE_THREAD == 0 {
         // A new process, even with CLONE_VM (vfork, posix_spawn): a copy.
         let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
-        let id = fork(s, lx, r, stack, if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 }, tls)?;
+        let id = fork(s, lx, r, stack, if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 }, tls, flags)?;
         if flags & CLONE_PARENT_SETTID != 0 {
             put_u32(lx, s.root, ptid, id as u32)?;
         }
@@ -273,6 +273,7 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
     }
     super::signal::started(slot, sched::current_slot(), true);
     super::jobs::started(slot, sched::current_slot());
+    super::ptrace::born(slot, true, flags);
     Ok(id as i64)
 }
 
@@ -299,8 +300,8 @@ pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, 
 }
 
 /// A new process: a copy of the calling one.
-/// The copy goes on with stack `stack` (0: the caller's).
-pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>) -> Result<i64, i64> {
+/// The copy goes on with stack `stack` (0: the caller's). `flags`: `clone`'s.
+pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Option<u64>, flags: u64) -> Result<i64, i64> {
     if crowded(lx) {
         return Err(-EAGAIN);
     }
@@ -336,6 +337,7 @@ pub fn fork(s: &mut Space, lx: &mut Lx, r: &Regs, stack: u64, ctid: u64, tls: Op
             clear_tid()[slot] = ctid;
             super::signal::started(slot, sched::current_slot(), false);
             super::jobs::started(slot, leader);
+            super::ptrace::born(slot, false, flags);
             Ok(id as i64)
         }
         Err(e) => {
@@ -566,6 +568,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6])
     }
     // An i386 program runs in compatibility mode, any other in 64-bit mode.
     let cs = if new.compat { crate::arch::gdt::USER_CODE32 } else { crate::arch::gdt::USER_CODE } as u64;
+    super::ptrace::execed();
     *r = Regs { rip: new.entry, cs, rflags: 0x202, rsp: new.start_rsp, ss: crate::arch::gdt::USER_DATA as u64, ..ZERO };
     Ok(0)
 }

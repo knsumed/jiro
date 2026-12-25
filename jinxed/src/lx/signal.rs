@@ -202,7 +202,7 @@ fn to_frame(c: &Context, f: &mut ExceptionFrame) {
     (f.cs, f.ss) = (c.cs, c.ss);
 }
 
-fn from_regs(r: &Regs) -> Context {
+pub fn from_regs(r: &Regs) -> Context {
     Context {
         gregs: [r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15, r.rdi, r.rsi, r.rbp, r.rbx, r.rdx, r.rax, r.rcx, r.rsp, r.rip, r.rflags],
         cs: r.cs,
@@ -210,7 +210,7 @@ fn from_regs(r: &Regs) -> Context {
     }
 }
 
-fn to_regs(c: &Context, r: &mut Regs) {
+pub fn to_regs(c: &Context, r: &mut Regs) {
     let g = &c.gregs;
     (r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15) = (g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
     (r.rdi, r.rsi, r.rbp, r.rbx, r.rdx, r.rax, r.rcx, r.rsp) = (g[8], g[9], g[10], g[11], g[12], g[13], g[14], g[15]);
@@ -230,10 +230,17 @@ fn fxsave() -> Fx {
     fx
 }
 
+/// The bits of MXCSR the CPU has.
+pub fn mxcsr_mask() -> u32 {
+    match u32::from_le_bytes(fxsave().0[28..32].try_into().unwrap()) {
+        0 => 0xffbf,
+        mask => mask,
+    }
+}
+
 /// Loads `fx` (its MXCSR made valid) as the program's FPU state.
 fn fxrstor(mut fx: Fx) {
-    let mask = u32::from_le_bytes(fxsave().0[28..32].try_into().unwrap());
-    sig::clean_fx(&mut fx.0, if mask == 0 { 0xffbf } else { mask });
+    sig::clean_fx(&mut fx.0, mxcsr_mask());
     // SAFETY: as above; MXCSR holds only bits the CPU allows.
     unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
 }
@@ -285,7 +292,26 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
     let Some((s, lx)) = super::current() else { return false };
     let cr2 = arch::cr2();
     let area = f.vector == 14 && lx.vmas.find(cr2).is_some();
-    let Some(fault) = sig::fault(f.vector, f.error, f.rip, cr2, area) else { return false };
+    let Some(mut fault) = sig::fault(f.vector, f.error, f.rip, cr2, area) else { return false };
+    let traced = super::ptrace::traced(sched::current_slot());
+    if traced {
+        // Its tracer sees it first, with the registers as it can change them.
+        let mut r = regs_of(f);
+        let info = Info { sig: fault.sig, code: fault.code, pid: fault.addr as u32, uid: (fault.addr >> 32) as u32, status: fault.status, errno: 0 };
+        let left = super::ptrace::signal(&mut r, info);
+        super::ptrace::arm(&mut r);
+        to_frame(&from_regs(&r), f);
+        match left {
+            None => return true,
+            Some(i) if i.sig != fault.sig => {
+                // Another signal in its place: as one sent to it.
+                raise(i.sig);
+                return true;
+            }
+            Some(_) => {}
+        }
+        fault.trapno = f.vector;
+    }
     let me = threads()[sched::current_slot()];
     let action = lx.actions[(fault.sig - 1) as usize];
     // Blocked or not caught: Linux ends the program too.
@@ -295,6 +321,40 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
     let Some(start) = enter_handler(lx, s.root, &from_frame(f), &fault, &action, me.mask) else { return false };
     to_frame(&start, f);
     true
+}
+
+/// The registers in an exception's frame, as at a call.
+fn regs_of(f: &ExceptionFrame) -> Regs {
+    let r = &f.regs;
+    Regs {
+        r15: r[0], r14: r[1], r13: r[2], r12: r[3], r11: r[4], r10: r[5], r9: r[6], r8: r[7], rbp: r[8], rdi: r[9], rsi: r[10], rdx: r[11],
+        rcx: r[12], rbx: r[13], rax: r[14], rip: f.rip, cs: f.cs, rflags: f.rflags, rsp: f.rsp, ss: f.ss,
+    }
+}
+
+/// Signal `info` for what the running thread just did (a call its seccomp
+/// filter traps), as a fault sends it: blocked or not caught, it ends the
+/// program.
+pub fn force(lx: &mut Lx, info: Info) {
+    let slot = sched::current_slot();
+    let t = &mut threads()[slot];
+    let caught = lx.actions[(info.sig - 1) as usize].catches() && t.mask & sig::bit(info.sig) == 0;
+    if !caught && !super::ptrace::traced(slot) {
+        sched::end_process(Outcome::Killed(info.sig));
+    }
+    t.pending.add(info);
+}
+
+/// Was the task in `slot` sent SIGKILL?
+pub fn killed(slot: usize) -> bool {
+    let kill = sig::bit(sig::SIGKILL);
+    let at = sched::linux_of(slot);
+    threads()[slot].pending.set() & kill != 0 || at != 0 && lx_at(at).pending.set() & kill != 0
+}
+
+/// The signals the thread in `slot` blocks are those of `mask` now.
+pub fn set_mask(slot: usize, mask: u64) {
+    threads()[slot].mask = mask & !sig::UNBLOCKABLE;
 }
 
 /// The Linux program at `at` (an `Lx`).
@@ -420,7 +480,14 @@ pub fn send(at: u64, slot: Option<usize>, info: Info, now: bool) {
         Some(t) => blocked_everywhere = !open(t),
         None => sched::each_thread(at, |t| blocked_everywhere &= !open(t)),
     }
+    // A tracer sees all but SIGKILL before they do anything.
+    let mut traced = false;
+    match slot {
+        Some(t) => traced = super::ptrace::traced(t),
+        None => sched::each_thread(at, |t| traced |= super::ptrace::traced(t)),
+    }
     match effect {
+        _ if traced && n != sig::SIGKILL => {}
         // Dropped, unless a thread blocks it (it may take it later).
         Effect::Ignore | Effect::Cont if !blocked_everywhere => return,
         Effect::Term if (n == sig::SIGKILL || !blocked_everywhere) && now && sched::linux_of(me) != at => {
@@ -515,7 +582,7 @@ pub fn kill_one(lx: &Lx, id: u32, thread: Option<Option<u32>>, n: u64, info: Opt
         return Err(-EINVAL);
     }
     let n = n as u32;
-    let info = info.unwrap_or(Info { sig: n, code: pend::SI_USER, pid: lx.leader, uid: abi::UID, status: 0 });
+    let info = info.unwrap_or(Info { sig: n, code: pend::SI_USER, pid: lx.leader, uid: abi::UID, status: 0, errno: 0 });
     let slot = super::jobs::process(lx, id as u64)?;
     let at = sched::linux_of(slot);
     if at == 0 {
@@ -557,12 +624,17 @@ pub fn send_to(slot: usize, info: Info) {
     send(sched::linux_of(slot), None, info, false);
 }
 
+/// The `siginfo_t` at `ptr`.
+pub fn read_info(lx: &mut Lx, root: u64, ptr: u64) -> Result<Info, i64> {
+    let b = user(lx, root, ptr, 128, false).ok_or(-EFAULT)?;
+    let w = |k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap());
+    Ok(Info { sig: w(0) as u32, errno: w(4), code: w(8), pid: w(16) as u32, uid: w(20) as u32, status: i64::from_le_bytes(b[24..32].try_into().unwrap()) })
+}
+
 /// The `siginfo_t` at `ptr` a program gives with signal `n` (`sigqueue`)
 /// to process `id`: another one may not be told `kill` or jinxed sent it.
 pub fn given(lx: &mut Lx, root: u64, ptr: u64, n: u64, id: u32) -> Result<Info, i64> {
-    let b = user(lx, root, ptr, 128, false).ok_or(-EFAULT)?;
-    let w = |k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap());
-    let info = Info { sig: n as u32, code: w(8), pid: w(16) as u32, uid: w(20) as u32, status: i64::from_le_bytes(b[24..32].try_into().unwrap()) };
+    let info = Info { sig: n as u32, ..read_info(lx, root, ptr)? };
     if id != lx.leader && (info.code >= 0 || info.code == pend::SI_TKILL) { Err(-EPERM) } else { Ok(info) }
 }
 
@@ -622,7 +694,7 @@ pub fn child_ended(slot: usize, child: u32, outcome: Outcome) {
         Outcome::Crashed { .. } => (pend::CLD_KILLED, 11),
         Outcome::OutOfMemory | Outcome::Stopped => (pend::CLD_KILLED, 9),
     };
-    send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status }, false);
+    send(at, None, Info { sig: pend::SIGCHLD, code, pid: child, uid: abi::UID, status, errno: 0 }, false);
 }
 
 /// A child of the program in `parent` stopped, or goes on (`info`): told
@@ -703,8 +775,9 @@ pub fn unwatch(slot: usize) {
 /// can take is waiting.
 pub fn interrupted() -> bool {
     let Some((_, lx)) = super::current() else { return false };
-    let t = &threads()[sched::current_slot()];
-    deliverable(lx) != 0 || (t.pending.set() | lx.pending.set()) & t.waiting != 0
+    let slot = sched::current_slot();
+    let t = &threads()[slot];
+    super::ptrace::wanted(slot) || deliverable(lx) != 0 || (t.pending.set() | lx.pending.set()) & t.waiting != 0
 }
 
 /// Blocks the running thread until it is woken or the time `until`, then
@@ -725,10 +798,23 @@ pub fn block(until: Option<u64>) -> Result<(), i64> {
 pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
     let Some((s, lx)) = super::current() else { return };
     let slot = sched::current_slot();
+    // Its tracer stopped it, or took a signal away: the call that ended for
+    // that alone starts again.
+    let mut again_after_stop = false;
     loop {
-        park(lx);
+        if super::ptrace::pause(r, lx) {
+            again_after_stop = true;
+            continue;
+        }
+        if !super::ptrace::traced(slot) {
+            park(lx);
+        }
         let t = &mut threads()[slot];
         let Some(info) = t.pending.take(!t.mask).or_else(|| lx.pending.take(!t.mask)) else { break };
+        let Some(info) = super::ptrace::signal(r, info) else {
+            again_after_stop = true;
+            continue;
+        };
         let n = info.sig;
         let action = lx.actions[(n - 1) as usize];
         match pend::effect(&action, n) {
@@ -755,8 +841,16 @@ pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
             // As Linux: a frame it cannot take ends it with SIGSEGV.
             None => sched::end_process(Outcome::Killed(sig::SIGSEGV)),
         }
+        super::ptrace::arm(r);
         return;
     }
+    if let Some((again, _)) = nr.filter(|_| again_after_stop && r.rax as i64 == -EINTR) {
+        // shortcut: a sleep starts over whole; keep what was left of it, as
+        // Linux does, if a program under a tracer must keep time.
+        r.rax = again;
+        r.rip -= 2;
+    }
+    super::ptrace::arm(r);
     if let Some(m) = threads()[slot].saved.take() {
         threads()[slot].mask = m;
     }
