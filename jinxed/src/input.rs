@@ -7,6 +7,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::keyboard;
 use jinxed::linux::notify::Did;
+use jinxed::mouse::gestures::{self, Taste};
 use jinxed::usb::hid::{self, Input, Interface, Kind, Out};
 use jinxed::usb::pad::{Id, Pad};
 use jinxed::usb::setup;
@@ -160,6 +161,13 @@ pub fn describe(i: &Interface, who: Who, buf: u64, ask: Ask) -> Option<(u8, What
         }
     }
     let got = attach(i.kind, desc, id);
+    // A touchpad is a mouse until it is asked for its fingers; if it does
+    // not take that, it stays one.
+    for k in 0..MODES {
+        let Some((id, b, len)) = got.and_then(|(n, _)| modes(n, k)) else { break };
+        unsafe { (buf as *mut [u8; 8]).write(b) };
+        ask(setup(0x21, 9, 0x0300 | id as u16, n, len as u16), Some((buf, len as u16)));
+    }
     if let Some((n, What { pad: true, .. })) = got {
         // What it calls itself, in English.
         const TEXT: u16 = 126;
@@ -234,6 +242,15 @@ pub fn lights(n: u8) -> Option<(u8, [u8; 8], usize)> {
     slot.input.lights(on)
 }
 
+/// Feature reports a touchpad is told at most.
+pub const MODES: usize = 4;
+
+/// The `k`-th feature report input `n` is to be told before it says where
+/// its fingers are, as `lights`.
+pub fn modes(n: u8, k: usize) -> Option<(u8, [u8; 8], usize)> {
+    state().slots[n as usize % MAX].input.modes(k)
+}
+
 /// From the timer, every tick: what came on every controller, the keys held
 /// down again, and the PS/2 keyboard's lights.
 pub fn tick(now: u64) {
@@ -260,6 +277,24 @@ pub fn tick(now: u64) {
 pub fn woken() {
     let s = state();
     (s.ps2_lights, s.ps2_fails) = (None, 0);
+}
+
+pub fn has_touchpad() -> bool {
+    state().slots.iter().any(|s| s.used && s.input.touchpad)
+}
+
+/// How the owner wants touchpads, at boot once the files are there.
+pub fn read_taste() {
+    let mut text = [0u8; 128];
+    if let Ok(n) = crate::disk::files().read(gestures::FILE, 0, &mut text) {
+        Taste::parse(&text[..n]).set();
+    }
+}
+
+/// From now on, and kept in their file. False if the disk said no.
+pub fn set_taste(t: Taste) -> bool {
+    t.set();
+    crate::disk::files().write(gestures::FILE, &t.write()).is_ok()
 }
 
 /// Gamepad `n`, if one is there.

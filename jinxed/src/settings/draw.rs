@@ -1077,17 +1077,22 @@ fn account(p: &mut Page, s: &Settings, v: &View) {
 }
 
 fn keyboard(p: &mut Page, v: &View) {
-    p.group(ROWS_Y - 2, ROWS_Y + 130);
+    p.group(ROWS_Y - 2, ROWS_Y + if v.touchpad.is_some() { 218 } else { 86 });
     p.row(ROWS_Y, "layout", true);
     p.selector(selector(0), tr(layout_label(v.region.keyboard)));
     p.text(selector(0).right() + 12, selector(0).y + 6, "applies at once", GREY);
     p.row(ROWS_Y + 44, "language", false);
     p.selector(selector(1), v.region.language_name());
     p.text(selector(1).right() + 12, selector(1).y + 6, "applies at once", GREY);
-    p.row(ROWS_Y + 88, "pointer speed", false);
-    let seg = |i| Rect::new(CX + i * 76, ROWS_Y + 94, 76, SEG_H);
-    p.segments(&[seg(0), seg(1), seg(2)], &["slow", "normal", "fast"], 1, false);
-    p.foot("keyboards and mice: PS/2 and USB", "");
+    if let Some(t) = v.touchpad {
+        p.row(ROWS_Y + 88, "touchpad", false);
+        p.segments(&[0, 1, 2].map(speed_seg), &["slow", "normal", "fast"], t.speed as usize, true);
+        for (i, (name, on)) in [("tap to click", t.tap), ("natural scrolling", t.natural)].into_iter().enumerate() {
+            p.row(ROWS_Y + 132 + 44 * i as i32, name, false);
+            p.toggle(touch_toggle(i), on, true);
+        }
+    }
+    p.foot("keyboards and mice: PS/2, USB, I2C, Bluetooth", "");
 }
 
 fn date_time(p: &mut Page, v: &View) {

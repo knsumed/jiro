@@ -482,6 +482,13 @@ pub fn poll() {
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
         act(ui, action);
         other_buttons(ui, p.buttons() & !1);
+        // A Linux program is told how far the fingers went, not of clicks.
+        if let (Some((dx, dy)), Some((id, ..))) = (p.glide, ui.desktop.under()) {
+            if is_wl(ui, id) {
+                compositor::pointer(id, Pointer::Glide(dx as i32, dy as i32), 0, 0);
+                continue;
+            }
+        }
         if p.dz != 0 {
             let action = ui.desktop.wheel(p.dz as i32);
             act(ui, action);

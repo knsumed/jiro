@@ -44,6 +44,10 @@ impl Pointer {
         }
     }
 
+    pub fn is_touchpad(&self) -> bool {
+        matches!(self, Pointer::Touchpad(_))
+    }
+
     /// For the boot log.
     pub fn name(&self) -> &'static str {
         match self {

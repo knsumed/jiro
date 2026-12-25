@@ -487,6 +487,8 @@ pub enum Pointer {
     Button(u8, bool),
     /// Clicks, and whether it is the wheel for sideways.
     Wheel(i32, bool),
+    /// Fingers scrolled so many pixels right and down; none: they stopped.
+    Glide(i32, i32),
 }
 
 /// Linux's numbers of the buttons go on from the left one's.
@@ -507,6 +509,7 @@ pub fn pointer(win: u32, what: Pointer, x: i32, y: i32) {
         Pointer::Move => cl.pointer_motion(win, x, y, time()),
         Pointer::Button(n, down) => cl.pointer_button(win, x, y, BTN_LEFT + n as u32, down, time()),
         Pointer::Wheel(d, sideways) => cl.pointer_wheel(win, d, sideways, time()),
+        Pointer::Glide(dx, dy) => cl.pointer_glide(win, dx, dy, time()),
     }
     flush(c);
 }

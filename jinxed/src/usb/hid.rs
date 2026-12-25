@@ -7,7 +7,7 @@
 
 use super::pad::{self, Id, Pad};
 use super::report::{Field, Layout, MAX_IDS};
-use crate::mouse::gestures::{Contact, Touch, MAX as FINGERS};
+use crate::mouse::gestures::{Contact, Taste, Touch, MAX as FINGERS};
 use crate::mouse::Packet;
 
 /// The report descriptors of the boot protocol (HID 1.11, appendix B), for
@@ -545,7 +545,7 @@ impl Input {
         let out = &mut |p| out(Out::Pointer(p));
         if app == PAD {
             let buttons = (0..3).fold(0, |b, n| b | (find(0x9_0001 + n).is_some_and(|v| v != 0) as u8) << n);
-            self.touch.pad(fingers, buttons, size, now, dt, out);
+            self.touch.pad((fingers, size), buttons, now, dt, Taste::now(), out);
         } else {
             self.touch.screen(fingers, size, now, out);
         }

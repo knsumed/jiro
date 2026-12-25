@@ -388,8 +388,19 @@ fn seat_keyboard_and_pointer() {
     ]);
     let enter = s.has(wl_pointer::ID, wl_pointer::EV_ENTER).unwrap();
     assert_eq!(enter.uints[1..], [SURF, 2 * 256, 256]);
+    // Fingers scroll: how far, then that they stopped, on both axes.
+    s.take();
+    s.c.pointer_glide(100, 0, 12, 8);
+    s.c.pointer_glide(100, 0, 0, 9);
+    s.read();
+    let seq: Vec<_> = s.events.iter().map(|e| (e.opcode, e.uints.clone())).collect();
+    let source = (wl_pointer::EV_AXIS_SOURCE, vec![wl_pointer::AXIS_SOURCE_FINGER]);
+    let frame = (wl_pointer::EV_FRAME, vec![]);
+    let stop = |axis| (wl_pointer::EV_AXIS_STOP, vec![9, axis]);
+    assert_eq!(seq, vec![source.clone(), (wl_pointer::EV_AXIS, vec![8, 0, 12 * 256]), frame.clone(), source, stop(1), stop(0), frame]);
     // Events for a window that is not this client's go nowhere.
     s.take();
+    s.c.pointer_glide(999, 1, 1, 8);
     s.c.pointer_motion(999, 1, 1, 8);
     s.read();
     assert!(s.events.is_empty());

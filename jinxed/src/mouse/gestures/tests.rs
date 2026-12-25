@@ -8,11 +8,12 @@ struct Hand {
     t: Touch,
     now: u64,
     screen: bool,
+    taste: Taste,
 }
 
 impl Hand {
     fn new() -> Hand {
-        Hand { t: Touch::new(), now: 1000, screen: false }
+        Hand { t: Touch::new(), now: 1000, screen: false, taste: TASTE }
     }
 
     fn put(&mut self, fingers: &[(u32, i32, i32)], buttons: u8) -> Vec<Packet> {
@@ -22,7 +23,7 @@ impl Hand {
         if self.screen {
             self.t.screen(&c, SIZE, self.now, &mut |p| v.push(p));
         } else {
-            self.t.pad(&c, buttons, SIZE, self.now, 80, &mut |p| v.push(p));
+            self.t.pad((&c, SIZE), buttons, self.now, 80, self.taste, &mut |p| v.push(p));
         }
         v
     }
@@ -154,10 +155,25 @@ fn a_palm_does_nothing() {
     let c = |palm, x| Contact { id: 7, x, y: 0, palm };
     let mut v = vec![];
     for (i, palm) in [false, true, false, false, false].into_iter().enumerate() {
-        h.t.pad(&[c(palm, 1000 * i as i32)], 0, SIZE, h.now + i as u64, 80, &mut |p| v.push(p));
+        h.t.pad((&[c(palm, 1000 * i as i32)], SIZE), 0, h.now + i as u64, 80, TASTE, &mut |p| v.push(p));
     }
-    h.t.pad(&[], 0, SIZE, h.now + 9, 80, &mut |p| v.push(p));
+    h.t.pad((&[], SIZE), 0, h.now + 9, 80, TASTE, &mut |p| v.push(p));
     assert_eq!(v, []);
+}
+
+#[test]
+fn as_its_owner_likes_it() {
+    let mut h = Hand { taste: Taste { speed: 2, tap: false, natural: false }, ..Hand::new() };
+    h.put(&[(1, 5000, 3000)], 0);
+    assert_eq!(h.put(&[], 0), [], "no tapping");
+    let fast = way(&h.drag(&[(1, 2000, 2000)], (10, 0), 200, 0));
+    h.put(&[], 0);
+    let v = h.drag(&[(1, 3000, 5000), (2, 5000, 5000)], (0, -50), 40, 0);
+    assert_eq!(v.iter().map(|p| p.dz as i32).sum::<i32>(), -8, "the other way");
+    h.put(&[], 0);
+    h.taste.speed = 0;
+    let slow = way(&h.drag(&[(1, 2000, 2000)], (10, 0), 200, 0));
+    assert!(fast.0 > 2 * slow.0 && slow.0 > 40, "{fast:?} {slow:?}");
 }
 
 #[test]
@@ -210,7 +226,7 @@ fn any_fingers() {
             if screen {
                 t.screen(&c, size, now, out);
             } else {
-                t.pad(&c, next() as u8 & 7, size, now, next(), out);
+                t.pad((&c, size), next() as u8 & 7, now, next(), TASTE, out);
             }
             t.tick(now, out);
         }

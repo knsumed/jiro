@@ -289,8 +289,7 @@ impl Touch {
     /// The fingers on a pad of `size` and its buttons (1: the pad itself,
     /// 2 and 4: left and right beside it), at `now` ms, `dt` tenths of a ms
     /// after the last ones.
-    pub fn pad(&mut self, contacts: &[Contact], buttons: u8, size: (i32, i32), now: u64, dt: u32, out: &mut impl FnMut(Packet)) {
-        let taste = Taste::now();
+    pub fn pad(&mut self, (contacts, size): (&[Contact], (i32, i32)), buttons: u8, now: u64, dt: u32, taste: Taste, out: &mut impl FnMut(Packet)) {
         let far = self.follow(contacts);
         if self.count(now) {
             // It comes back after a tap: the button stays down for one

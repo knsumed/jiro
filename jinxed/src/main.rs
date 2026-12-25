@@ -424,6 +424,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         power::start(&mut log);
     }
     suspend::read_settings();
+    input::read_taste();
     hajime::boot(&mut log, safe);
     report::begin(&mut log, start == Start::Report);
     let _ = writeln!(log, "jyu: ready - type help\n");
