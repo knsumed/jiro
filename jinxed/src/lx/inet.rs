@@ -11,6 +11,10 @@
 //! datagrams for it wait in its ring, 8 at most, each in one frame (1472
 //! bytes).
 //!
+//! The firewall (`crate::firewall`) goes by the program that listens, or
+//! that bound the UDP port: each socket keeps whose it is, and whether the
+//! rules let others in to it.
+//!
 //! An IPv4 address is `::ffff:a.b.c.d` inside (`jinxed::net::Addr`), as an
 //! IPv6 socket for both sees it (RFC 3493, 3.7).
 //!
@@ -25,13 +29,14 @@ use core::ptr::addr_of_mut;
 
 use jinxed::linux::abi::*;
 use jinxed::linux::fds::Fd;
+use jinxed::net::wall::who;
 use jinxed::net::{clash, hears, Addr as Ip, Error, Listener, Poll, Socket};
 use jinxed::linux::procfs;
 
 use super::io::{self, Seen, POLLHUP, POLLIN, POLLOUT, POLLRDHUP};
 use super::mem::user;
 use super::{Lx, IO_MAX};
-use crate::{netdev, process, sched};
+use crate::{firewall, netdev, process, sched};
 
 pub const MAX: usize = 96;
 const TCP_MAX: usize = 64;
@@ -126,6 +131,10 @@ struct Inet {
     opened: bool,
     /// Its UDP port is held in the stack.
     in_stack: bool,
+    /// The program that listens with it, or chose its port (`wall::who`;
+    /// 0: none did), and whether the firewall lets others in to it.
+    who: u64,
+    let_in: bool,
     opts: u32,
     /// `TCP_KEEPIDLE`, `TCP_KEEPINTVL` (seconds) and `TCP_KEEPCNT`.
     keep: [u32; 3],
@@ -161,6 +170,8 @@ const EMPTY: Inet = Inet {
     eof: false,
     opened: false,
     in_stack: false,
+    who: 0,
+    let_in: false,
     opts: 0,
     keep: [7200, 75, 9],
     tos: 0,
@@ -452,7 +463,9 @@ fn take_port(id: usize, ip: Ip, port: u16) -> Result<(), i64> {
             if port == 0 || !shared(id, port) {
                 port = st.udp_open(port).map_err(|_| -EADDRINUSE)?;
             }
-            all()[id].in_stack = true;
+            let s = &mut all()[id];
+            (s.in_stack, s.local, s.let_in) = (true, (ip, port), firewall::rules().lets_in(s.who, port));
+            st.udp_let_in(port, all().iter().any(|s| s.in_stack && s.local.1 == port && s.let_in));
         }
     }
     if port == 0 {
@@ -460,6 +473,40 @@ fn take_port(id: usize, ip: Ip, port: u16) -> Result<(), i64> {
     }
     all()[id].local = (ip, port);
     Ok(())
+}
+
+/// The firewall's rules changed: what they say of each socket.
+pub fn let_in() {
+    let Some((st, _)) = netdev::stack_now() else { return };
+    for s in all().iter_mut() {
+        s.let_in = firewall::rules().lets_in(s.who, s.local.1);
+        match s.state {
+            State::Listening(door) => st.let_in(door, s.let_in),
+            _ if s.in_stack => st.udp_let_in(s.local.1, false),
+            _ => {}
+        }
+    }
+    // A port of two sockets is open if one of them is; `datagram` tells
+    // them apart.
+    for s in all().iter().filter(|s| s.in_stack && s.let_in) {
+        st.udp_let_in(s.local.1, true);
+    }
+}
+
+/// The ports programs listen on and that the firewall keeps from others,
+/// with the program that holds each.
+pub fn kept_from(mut f: impl FnMut(u16, &str)) {
+    let mut said = [false; MAX];
+    for lx in super::all() {
+        for (fd, _) in lx.fds.all() {
+            let Fd::Inet { id, gen, .. } = fd else { continue };
+            let Ok(s) = get(id, gen) else { continue };
+            let waits = matches!(s.state, State::Listening(_)) || s.in_stack && s.who != 0 && s.peer.1 == 0;
+            if waits && !s.let_in && !s.local.0.loopback() && !core::mem::replace(&mut said[id as usize], true) {
+                f(s.local.1, lx.exe.as_str());
+            }
+        }
+    }
 }
 
 /// `bind`.
@@ -476,7 +523,15 @@ pub fn bind(lx: &mut Lx, root: u64, fd: i64, addr: u64, len: u64) -> Result<i64,
     if s.local.1 != 0 || s.state != State::Fresh {
         return Err(-EINVAL);
     }
+    if a.1 != 0 {
+        s.who = who(lx.exe.as_str());
+    }
     take_port(id as usize, a.0, a.1)?;
+    // One with a port of its own waits for others; TCP's do by `listen`.
+    let s = get(id, gen)?;
+    if !s.tcp && a.1 != 0 && !s.let_in && !a.0.loopback() {
+        firewall::asks(&lx.exe, a.1);
+    }
     Ok(0)
 }
 
@@ -495,7 +550,14 @@ pub fn listen(lx: &mut Lx, fd: i64) -> Result<i64, i64> {
             }
             let s = get(id, gen)?;
             let (st, _) = netdev::stack_now().ok_or(-ENETUNREACH)?;
-            s.state = State::Listening(st.listen(s.local.0, s.only6, s.local.1).map_err(|_| -EADDRINUSE)?);
+            let door = st.listen(s.local.0, s.only6, s.local.1).map_err(|_| -EADDRINUSE)?;
+            s.state = State::Listening(door);
+            s.who = who(lx.exe.as_str());
+            s.let_in = firewall::rules().lets_in(s.who, s.local.1);
+            st.let_in(door, s.let_in);
+            if !s.let_in && !s.local.0.loopback() {
+                firewall::asks(&lx.exe, s.local.1);
+            }
             Ok(0)
         }
         _ => Err(-EINVAL),
@@ -927,10 +989,11 @@ fn first(s: &Inet) -> Option<(Addr, &'static [u8])> {
 }
 
 /// A datagram came to `to` from `from`: for the socket connected there,
-/// else one bound to that address, else one for any.
-pub fn datagram(to: Addr, from: Addr, data: &[u8]) {
+/// else one bound to that address, else one for any. One that was not
+/// `asked` for is only for those the firewall lets others in to.
+pub fn datagram(to: Addr, from: Addr, data: &[u8], asked: bool) {
     let fits = |s: &&mut Inet| {
-        s.state == State::Fresh && !s.tcp && s.local.1 == to.1 && hears(s.local.0, s.only6, to.0) && (s.peer.1 == 0 || s.peer == from)
+        (asked || s.let_in) && s.state == State::Fresh && !s.tcp && s.local.1 == to.1 && hears(s.local.0, s.only6, to.0) && (s.peer.1 == 0 || s.peer == from)
     };
     if let Some(s) = all().iter_mut().filter(fits).max_by_key(|s| (s.peer.1 != 0, !s.local.0.unspecified())) {
         queue(s, from, data);
@@ -961,7 +1024,7 @@ fn udp_send(id: u8, gen: u16, nonblock: bool, to: Option<Addr>, data: &[u8]) -> 
     }
     let own = get(id, gen)?.local;
     if is_local(to.0) {
-        datagram(to, (if own.0.unspecified() { to.0 } else { own.0 }, own.1), data);
+        datagram(to, (if own.0.unspecified() { to.0 } else { own.0 }, own.1), data, true);
         return Ok(data.len() as i64);
     }
     if own.0.loopback() {

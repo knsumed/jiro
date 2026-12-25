@@ -490,7 +490,7 @@ pub fn poll() {
         match client.answer(choice, stack, &r, data, now) {
             (_, Some(time)) => clock_answer(time),
             (true, None) => {}
-            (false, None) => crate::lx::inet::datagram((r.dst, r.lport), (r.src, r.sport), data),
+            (false, None) => crate::lx::inet::datagram((r.dst, r.lport), (r.src, r.sport), data, r.asked),
         }
     }
     // Whatever the card takes: what waits too long must end.

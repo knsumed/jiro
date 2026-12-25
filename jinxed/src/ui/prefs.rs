@@ -21,7 +21,7 @@ use jinxed::memory::PAGE;
 use jinxed::settings::password::Ask;
 use jinxed::storage::health::Health;
 use lang::key;
-use jinxed::settings::{self, Driver, Effect, Facts, Name, Section, Service, Settings, View, MAX_PICTURES, MAX_SERVICES};
+use jinxed::settings::{self, Driver, Effect, Facts, Name, Open, Section, Service, Settings, View, MAX_OPEN, MAX_PICTURES, MAX_SERVICES, NAME_MAX};
 
 use super::{act, Ui};
 use crate::{arch, disk, hajime, process, rtc, sched, sound};
@@ -368,6 +368,23 @@ fn services(out: &mut [Service; MAX_SERVICES]) -> usize {
     hajime::rows(out)
 }
 
+/// What the firewall lets in: the first of it, and how much there is.
+fn let_in(out: &mut [Open; MAX_OPEN]) -> usize {
+    let mut n = 0;
+    for (port, path) in crate::firewall::rules().each() {
+        if let Some(o) = out.get_mut(n) {
+            // The end of a long path says more than its start.
+            let more = path.chars().count().saturating_sub(NAME_MAX - 3);
+            let end = path.char_indices().nth(more).map_or("", |c| &path[c.0..]);
+            let mut to = settings::draw::Buf::<{ 4 * NAME_MAX }>::new();
+            let _ = write!(to, "{}{}", if more > 0 { "…" } else { "" }, end);
+            *o = Open { port, to: Name::new(to.as_str()) };
+        }
+        n += 1;
+    }
+    n
+}
+
 /// What arcane's disk says of its health, asked again after a minute: the page
 /// is drawn often.
 fn health() -> Option<Health> {
@@ -412,6 +429,8 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     };
     let mut svc = [Service { name: Name::EMPTY, running: false, at_boot: false, state: "" }; MAX_SERVICES];
     let n = services(&mut svc);
+    let mut ports = [Open { port: 0, to: Name::EMPTY }; MAX_OPEN];
+    let n_open = let_in(&mut ports);
     let p = &ui.prefs;
     let view = View {
         look: &p.look,
@@ -421,6 +440,9 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         muted: p.muted,
         now: rtc::now(),
         clock: crate::netdev::clock_state(),
+        wall: crate::firewall::rules().on,
+        open: &ports[..n_open.min(MAX_OPEN)],
+        n_open,
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
         facts: &facts,
@@ -496,6 +518,15 @@ fn apply(ui: &mut Ui, e: Effect) {
             let mut log = crate::serial::Serial;
             let _ = writeln!(log, "settings: clock from the network {}", if on { "on" } else { "off" });
             ui.next_clock = 0;
+        }
+        Effect::Wall(_) | Effect::Forbid(_) => {
+            let kept = match e {
+                Effect::Forbid(i) => crate::firewall::remove(i),
+                _ => crate::firewall::set_on(matches!(e, Effect::Wall(true))),
+            };
+            if !kept {
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
+            }
         }
         Effect::Restart => act(ui, jinxed::desktop::Action::Restart),
         Effect::ShutDown => act(ui, jinxed::desktop::Action::ShutDown),

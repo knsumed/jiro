@@ -30,6 +30,7 @@ struct World {
     bar: Config,
     pictures: Vec<Name>,
     services: Vec<Service>,
+    open: Vec<Open>,
     facts: Facts<'static>,
 }
 
@@ -41,6 +42,7 @@ impl World {
             bar: Config::new(),
             pictures: vec![Name::new("sea.png"), Name::new("hills.jpg")],
             services: vec![svc("clock", true), svc("logger", false)],
+            open: vec![Open { port: 22, to: Name::EMPTY }, Open { port: 8000, to: Name::new("/arcane/linux/usr/bin/python3.12") }],
             facts: facts(),
         }
     }
@@ -54,6 +56,9 @@ impl World {
             muted: false,
             now: DateTime { year: 2026, month: 12, day: 16, hour: 14, minute: 32, second: 0 },
             clock: (true, "set from the network"),
+            wall: true,
+            open: &self.open,
+            n_open: self.open.len(),
             pictures: &self.pictures,
             services: &self.services,
             facts: &self.facts,
@@ -251,13 +256,22 @@ fn the_accent_is_on_the_chosen_section() {
     let a = Assets::load();
     let w = World::new();
     let mut s = Settings::new();
-    s.open(Section::About);
+    s.open(SECTIONS[SECTIONS.len() - 1].0);
     let mut px = vec![0u32; (W * H) as usize];
     let mut c = Canvas::new(&mut px, W as usize, H as usize);
     draw::draw(&mut c, &a, &s, &w.view(), Rect::new(0, 0, W, H));
     let row = side_row(SECTIONS.len() - 1);
     assert_eq!(c.get(row.right() - 20, row.y + 15), JINX);
     assert_eq!(c.get(row.x + 2, row.y + 2), crate::desktop::draw::HOVER);
+}
+
+#[test]
+fn the_firewall_is_turned_off_and_ports_are_closed() {
+    let (mut s, w) = (Settings::new(), World::new());
+    s.open(Section::Network);
+    assert_eq!(click(&mut s, &w, wall_toggle()), Effect::Wall(false));
+    assert_eq!(click(&mut s, &w, open_button(1)), Effect::Forbid(1));
+    assert_eq!(click(&mut s, &w, open_button(2)), Effect::None);
 }
 
 #[test]
@@ -317,6 +331,12 @@ fn every_page_fits_in_every_language() {
         s.open(sec);
         page(&w, &s, &|v| v.muted = true);
     }
+    w.open = vec![Open { port: 65535, to: Name::new(&"W".repeat(NAME_MAX)) }; MAX_OPEN];
+    s.open(Section::Network);
+    page(&w, &s, &|v| (v.wall, v.n_open) = (false, 150));
+    assert!(open_row(MAX_OPEN - 1).bottom() < FOOT_Y);
+    w.open.clear();
+    page(&w, &s, &|_| {});
     w.services.clear();
     s.open(Section::Services);
     page(&w, &s, &|_| {});

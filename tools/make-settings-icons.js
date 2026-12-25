@@ -40,6 +40,7 @@ const icons = {
   power: ['#ff8078', '#dc1f17', `<path d="M36 30a26 26 0 1 0 28 0M50 19v28" ${L(8.5)}/>`],
   services: ['#d08bff', '#7a24d4', `<path fill-rule="evenodd" d="${gear}" ${W} stroke="#fff" stroke-width="4" stroke-linejoin="round"/>`],
   about: ['#8fa3c4', '#3f5480', `<circle cx="50" cy="50" r="30" ${W}/><g fill="B"><circle cx="50" cy="36" r="4.600"/><rect x="45.800" y="45" width="8.400" height="22" rx="4"/></g>`],
+  network: ['#4fd8c4', '#0b8f86', `<circle cx="50" cy="50" r="29" ${L(6.5)}/><ellipse cx="50" cy="50" rx="12.500" ry="29" ${L(5)}/><path d="M22 41H78M22 59H78" ${L(5)}/>`],
 };
 
 const svg = ([top, bottom, art]) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><defs>

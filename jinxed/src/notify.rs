@@ -59,6 +59,9 @@ pub const FORGOTTEN: u8 = 4;
 pub const PRESSED: u8 = 16;
 pub const BODY: u8 = 2;
 
+/// How long a question must be in sight before its button lets anything in.
+const SETTLE_MS: u64 = 1000;
+
 /// Text of jinxed's font, N bytes at most; all zeros is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Line<const N: usize> {
@@ -141,7 +144,7 @@ pub struct Note {
     pub text: Line<256>,
     buttons: [Line<24>; 2],
     /// jinxed's own, and the file or folder its button opens (a path as it
-    /// is), or `window N`.
+    /// is), or `window N`, or `firewall N`.
     own: bool,
     open: Line<96>,
     /// "14:32"
@@ -182,6 +185,11 @@ impl Note {
     /// Whose it is: each has its share of the screen and of the list.
     fn sender(&self) -> (u32, bool) {
         (self.from, self.own)
+    }
+
+    /// What its button opens, if it is jinxed's own.
+    pub fn opens(&self) -> &str {
+        self.open.as_str()
     }
 
     /// It comes before the others.
@@ -369,7 +377,7 @@ impl Notes {
             });
             self.over(i.unwrap_or(0), FORGOTTEN);
         }
-        note.state = State::Waiting;
+        (note.state, note.since) = (State::Waiting, now);
         self.list[self.n] = note;
         self.n += 1;
         self.unread = self.unread.saturating_add(1);
@@ -425,6 +433,17 @@ impl Notes {
     pub fn close_own(&mut self, open: &str) -> bool {
         let i = self.all().iter().position(|n| n.own && n.open.as_str() == open);
         i.map(|i| self.forget(i)).is_some()
+    }
+
+    /// The one that opens `open`, if it is still there.
+    pub fn of_own(&self, open: &str) -> Option<&Note> {
+        self.all().iter().find(|n| n.own && n.open.as_str() == open)
+    }
+
+    /// Did `id` just come, or come in sight? A click on it then may have been
+    /// for what was there before.
+    pub fn just_came(&self, id: u32, now: u64) -> bool {
+        self.at(id).is_some_and(|i| now < self.list[i].since + SETTLE_MS)
     }
 
     /// The user is done with one.

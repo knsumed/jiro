@@ -383,6 +383,7 @@ impl Fg {
                 let _ = sayln!(out, "volume: {}%{}", sound::volume(), card);
             }
             Effect::Net => return net_out(out),
+            Effect::Firewall(ask) => return crate::firewall::command(ask, out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
             Effect::Smart => return smart_out(out),
             Effect::Notify { title, text, urgent } => {

@@ -45,6 +45,7 @@ pub const HELP: Row = [
   smart                the disks, and what they say of their health
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
+  firewall [what]      who can reach us: allow <port>, close <port>, on, off
   battery              the battery, the mains and the temperature
   notify <title> [text]  show a notification (-u: it stays until clicked)
   clear                clear the screen
@@ -105,6 +106,7 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   smart                les disques, et ce qu’ils disent de leur santé
   volume [0-100]       afficher ou régler le volume
   net                  la carte réseau et ses adresses (run ping, run get)
+  firewall [quoi]      qui nous joint : allow <port>, close <port>, on, off
   battery              la batterie, le secteur et la température
   notify <titre> [texte]  montrer une notification (-u : jusqu’à un clic)
   clear                effacer l’écran
@@ -165,6 +167,7 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   smart                los discos, y lo que dicen de su salud
   volume [0-100]       mostrar o ajustar el volumen
   net                  la tarjeta de red y sus direcciones (run ping, run get)
+  firewall [qué]       quién entra: allow <puerto>, close <puerto>, on, off
   battery              la batería, la corriente y la temperatura
   notify <título> [texto]  mostrar una notificación (-u: hasta un clic)
   clear                borrar la pantalla
@@ -226,6 +229,7 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   smart                die Laufwerke, und was sie über ihren Zustand sagen
   volume [0-100]       die Lautstärke anzeigen oder einstellen
   net                  die Netzwerkkarte und Adressen (run ping, run get)
+  firewall [was]       wer uns erreicht: allow <Port>, close <Port>, on, off
   battery              Akku, Netzstrom und Temperatur
   notify <Titel> [Text]  eine Mitteilung zeigen (-u: bis zum Klick)
   clear                den Bildschirm leeren
@@ -315,6 +319,13 @@ pub const ROWS: &[Row] = &[
     ["usage: write <file> <text>", "usage : write <fichier> <texte>", "uso: write <archivo> <texto>", "Aufruf: write <Datei> <Text>"],
     ["usage: add <file> <text>", "usage : add <fichier> <texte>", "uso: add <archivo> <texto>", "Aufruf: add <Datei> <Text>"],
     ["usage: touch <file>", "usage : touch <fichier>", "uso: touch <archivo>", "Aufruf: touch <Datei>"],
+    ["usage: firewall [on | off | allow <port> | close <port>]", "usage : firewall [on | off | allow <port> | close <port>]", "uso: firewall [on | off | allow <puerto> | close <puerto>]", "Aufruf: firewall [on | off | allow <Port> | close <Port>]"],
+    ["firewall: on", "pare-feu : en marche", "cortafuegos: activo", "Firewall: an"],
+    ["firewall: off: others can reach every program that listens", "pare-feu : arrêté : tout programme à l’écoute est joignable", "cortafuegos: inactivo: se llega a todo programa que escucha", "Firewall: aus: jedes lauschende Programm ist erreichbar"],
+    ["open:     port {}, to any program", "ouvert :  port {}, à tout programme", "abierto:  puerto {}, a cualquier programa", "offen:    Port {}, für jedes Programm"],
+    ["open:     port {}, to {}", "ouvert :  port {}, à {}", "abierto:  puerto {}, a {}", "offen:    Port {}, für {}"],
+    ["closed:   port {}, where {} listens", "fermé :   port {}, où {} écoute", "cerrado:  puerto {}, donde escucha {}", "zu:       Port {}, wo {} lauscht"],
+    ["port {} was not open", "le port {} n’était pas ouvert", "el puerto {} no estaba abierto", "Port {} war nicht offen"],
     ["usage: volume [0-100]", "usage : volume [0-100]", "uso: volume [0-100]", "Aufruf: volume [0-100]"],
     ["usage: net", "usage : net", "uso: net", "Aufruf: net"],
     ["arcane 0.1 - jinxed micro-kernel, jyu terminal, jsh shell, jfs disk\n", "arcane 0.1 - micro-noyau jinxed, terminal jyu, shell jsh, disque jfs\n", "arcane 0.1 - micronúcleo jinxed, terminal jyu, shell jsh, disco jfs\n", "arcane 0.1 - Mikrokern jinxed, Terminal jyu, Shell jsh, Laufwerk jfs\n"],

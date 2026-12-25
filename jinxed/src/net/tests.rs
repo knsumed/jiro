@@ -1384,10 +1384,10 @@ fn udp_ports_send_and_receive() {
     st.receive(&udp_frame(GW_MAC, GW, 7, IP, p, b"echo back"), 31);
     st.receive(&udp_frame(GW_MAC, GW, 7, IP, 4444, b"nobody"), 32);
     let mut b = [0u8; 4];
-    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, dst: IP.into(), src: DNS.into(), sport: 53, len: 6 }));
+    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, dst: IP.into(), src: DNS.into(), sport: 53, len: 6, asked: true }));
     assert_eq!(&b, b"answ", "cut to the buffer");
     let mut b = [0u8; 64];
-    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, dst: IP.into(), src: GW.into(), sport: 7, len: 9 }));
+    assert_eq!(st.udp_take(&mut b), Some(Received { lport: p, dst: IP.into(), src: GW.into(), sport: 7, len: 9, asked: true }));
     assert_eq!(st.udp_take(&mut b), None);
     // Closed: nothing more is kept for it, and the port is free again.
     st.receive(&udp_frame(GW_MAC, GW, 7, IP, p, b"late"), 33);
@@ -1421,7 +1421,7 @@ fn udp_waits_for_arp_and_refuses_what_it_cannot_send() {
 
 #[test]
 fn the_stack_is_small_now_that_rings_are_outside() {
-    assert!(std::mem::size_of::<Stack>() < 64 << 10, "{} bytes", std::mem::size_of::<Stack>());
+    assert!(std::mem::size_of::<Stack>() < 72 << 10, "{} bytes", std::mem::size_of::<Stack>());
 }
 
 #[test]
@@ -1459,6 +1459,7 @@ fn the_time_comes_from_the_server_asked_only() {
     let mut st = stack();
     c.step(&choice, &mut st, 0); // no address yet: nothing is asked
     let mut st = bound();
+    st.set_wall(false); // its own look at what comes
     st.receive(&arp_frame(2, HOST_MAC, HOST, IP), 10);
     c.step(&choice, &mut st, 20);
     c.step(&choice, &mut st, 20);
@@ -1605,4 +1606,83 @@ fn the_cable_comes_back_elsewhere() {
     st.receive(&dhcp_msg_with(xid, 5, other, GW, DNS), 0);
     assert_eq!(st.config().map(|c| c.ip), Some(other));
     assert_eq!(st.recv(c.s, &mut [0; 8], 0), Poll::Ready(Err(Error::Closed)));
+}
+
+#[test]
+fn the_wall_hears_only_whom_we_sent_to() {
+    let mut st = bound();
+    let p = st.udp_open(5000).unwrap();
+    let mut b = [0u8; 64];
+    let mut comes = |st: &mut Stack, src: Ip, sport: u16, now: u64| {
+        st.receive(&udp_frame(GW_MAC, src, sport, IP, 5000, b"hi"), now);
+        let r = st.udp_take(&mut b);
+        // Never a word to who is kept out.
+        assert!(drain(st, now).is_empty() || r.is_some());
+        r.map(|r| r.asked)
+    };
+    assert_eq!(comes(&mut st, GW, 7, 10), None);
+    st.udp_send(p, GW, 7, b"x", 20).unwrap();
+    drain(&mut st, 20);
+    assert_eq!(comes(&mut st, GW, 7, 30), Some(true));
+    assert_eq!((comes(&mut st, GW, 8, 30), comes(&mut st, DNS, 7, 30)), (None, None));
+    assert_eq!(comes(&mut st, GW, 7, 20 + 300_000), None, "its time is over");
+    st.udp_let_in(p, true);
+    assert_eq!(comes(&mut st, DNS, 9, 30), Some(false));
+    // The port's next holder starts closed, and nobody it knows of.
+    st.udp_send(p, GW, 7, b"x", 40).unwrap();
+    st.udp_close(p);
+    st.udp_open(5000).unwrap();
+    assert_eq!((comes(&mut st, GW, 7, 50), comes(&mut st, DNS, 9, 50)), (None, None));
+    st.set_wall(false);
+    assert_eq!(comes(&mut st, DNS, 9, 60), Some(false));
+}
+
+#[test]
+fn a_port_that_sends_everywhere_does_not_cut_the_others_off() {
+    let mut st = bound();
+    let (few, many) = (st.udp_open(0).unwrap(), st.udp_open(0).unwrap());
+    st.udp_send(few, GW, 7, b"x", 0).unwrap();
+    for i in 0..2 * udp::TALKS as u16 {
+        st.udp_send(many, GW, 1000 + i, b"x", 1).unwrap();
+        drain(&mut st, 1);
+    }
+    let slot = |st: &Stack, p| st.udp_ports.iter().position(|&q| q == p).unwrap();
+    assert!(st.talks_to(slot(&st, few), (GW.into(), 7), 2));
+    assert!(st.talks_to(slot(&st, many), (GW.into(), 1000 + 2 * udp::TALKS as u16 - 1), 2));
+    assert!(!st.talks_to(slot(&st, many), (GW.into(), 1000), 2), "the oldest are forgotten");
+}
+
+#[test]
+fn the_wall_drops_calls_without_a_word() {
+    let syn = |to: Ip, dport| {
+        let mut f = vec![0u8; FRAME];
+        let h = TcpHead { sport: 2000, dport, seq: 100, ack: 0, flags: SYN, window: 1000, mss: 1460, scale: 0 };
+        let n = wire::put_tcp(&mut f, &Route { src_mac: GW_MAC, dst_mac: MAC, src: GW.into(), dst: to.into() }, &h, 0);
+        f.truncate(n);
+        f
+    };
+    let mut st = bound();
+    let door = st.listen(Addr::ANY, false, 80).unwrap();
+    // A closed port that somebody listens on, and one of nobody's.
+    for port in [80, 81] {
+        st.receive(&syn(IP, port), 10);
+        assert!(drain(&mut st, 10).is_empty());
+    }
+    st.let_in(door, true);
+    st.receive(&syn(IP, 81), 20);
+    assert!(drain(&mut st, 20).is_empty());
+    st.receive(&syn(IP, 80), 20);
+    assert_eq!(tcp_out(&mut st, 20)[0].0.flags, SYN | ACK);
+    st.let_in(door, false);
+    // This machine reaches its own, let in or not, and hears of a port that
+    // is nobody's.
+    let mine = st.connect(IP, 80, 30).unwrap();
+    let none = st.connect(IP, 81, 30).unwrap();
+    drain(&mut st, 30);
+    assert_eq!(st.connected(mine, 31), Poll::Ready(Ok(())));
+    assert_eq!(st.connected(none, 31), Poll::Ready(Err(Error::Refused)));
+    // The wall down: as any machine, a RST for a port that is nobody's.
+    st.set_wall(false);
+    st.receive(&syn(IP, 81), 40);
+    assert!(tcp_out(&mut st, 40).iter().any(|(h, _)| h.dport == 2000 && h.flags & RST != 0));
 }

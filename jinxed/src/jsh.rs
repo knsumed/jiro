@@ -15,16 +15,17 @@ use crate::jyu::complete::{complete, Completion};
 use crate::jyu::history::History;
 use crate::latin;
 use crate::notify::Line;
+use crate::net::wall::Ask;
 use crate::services::Name;
 use crate::settings::draw::Buf;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 42] = [
+pub const COMMANDS: [&str; 43] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
     "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "clear", "about", "jfetch", "history",
-    "notify",
+    "notify", "firewall",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
@@ -229,6 +230,8 @@ pub enum Effect {
     Volume(Option<u8>),
     /// Show the network: the card and the addresses.
     Net,
+    /// The firewall: show it, or change it.
+    Firewall(Ask),
     /// Show the battery, the mains, the temperature and the lid.
     Battery,
     /// Show what the disks say of their health.
@@ -882,6 +885,21 @@ impl Shell {
             ("volume", ..) => bad!(out, "usage: volume [0-100]"),
             ("net", None, _) => return Effect::Net,
             ("net", ..) => bad!(out, "usage: net"),
+            ("firewall", ..) => {
+                let port = |p: &str| p.parse().ok().filter(|&p: &u16| p != 0);
+                let ask = match args {
+                    [] => Some(Ask::Show),
+                    ["on"] => Some(Ask::On(true)),
+                    ["off"] => Some(Ask::On(false)),
+                    ["allow", p] => port(p).map(Ask::Allow),
+                    ["close", p] => port(p).map(Ask::Close),
+                    _ => None,
+                };
+                if let Some(ask) = ask {
+                    return Effect::Firewall(ask);
+                }
+                bad!(out, "usage: firewall [on | off | allow <port> | close <port>]")
+            }
             ("battery", None, _) => return Effect::Battery,
             ("battery", ..) => bad!(out, "usage: battery"),
             ("notify", ..) => {

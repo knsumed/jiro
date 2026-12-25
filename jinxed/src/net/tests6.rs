@@ -31,6 +31,8 @@ fn stack(mac: Mac, seed: u8) -> Box<Stack> {
         let p = alloc_zeroed(Layout::new::<Stack>()) as *mut Stack;
         Stack::init_in_place(p, mac, [seed; 32]);
         let mut s = Box::from_raw(p);
+        // These are about what the wall lets through.
+        s.set_wall(false);
         for _ in 0..12 {
             let b: Box<Buffer> = vec![0u8; TCP_BUF].into_boxed_slice().try_into().unwrap();
             s.give_buffer(Box::leak(b));
@@ -852,7 +854,7 @@ fn datagrams() {
     l.a.udp_send(p, to, 7, &[1; 1452], T).unwrap();
     l.run();
     let mut b = [0; 1500];
-    assert_eq!(l.b.udp_take(&mut b), Some(Received { lport: 7, dst: to, src: me, sport: p, len: 1452 }));
+    assert_eq!(l.b.udp_take(&mut b), Some(Received { lport: 7, dst: to, src: me, sport: p, len: 1452, asked: false }));
     // From the link's own address, to the other's.
     let ll = l.b.addrs6().next().unwrap();
     l.a.udp_send(p, ll, 7, b"near", T).unwrap();
@@ -1156,4 +1158,38 @@ fn hostile_frames_never_panic() {
         drain(&mut s, now + t);
     }
     assert!(s.first6(far(), now + T));
+}
+
+#[test]
+fn the_wall_is_the_same_over_ipv6() {
+    let mut l = Link::new();
+    l.b.set_wall(true);
+    let (me, to) = (global(&l.a).unwrap(), global(&l.b).unwrap());
+    let door = l.b.listen(Addr::ANY, false, 80).unwrap();
+    let (p, q) = (l.a.udp_open(0).unwrap(), l.b.udp_open(7).unwrap());
+    let mut b = [0; 16];
+    let near = l.b.addrs6().next().unwrap();
+    for near in [to, near] {
+        let (s, none) = (l.a.connect(near, 80, l.now).unwrap(), l.a.connect(near, 81, l.now).unwrap());
+        l.a.udp_send(p, near, 7, b"x", l.now).unwrap();
+        l.run();
+        // Its neighbour is found and answers pings, and says nothing else.
+        assert_eq!((l.a.connected(s, l.now), l.a.connected(none, l.now)), (Poll::Pending, Poll::Pending));
+        assert!(!l.b.can_accept(door) && l.b.udp_take(&mut b).is_none());
+        l.a.abort(s);
+        l.a.abort(none);
+    }
+    let ping = l.a.ping(to, l.now).unwrap();
+    l.run();
+    assert!(matches!(l.a.ping_poll(ping, l.now), Poll::Ready(Ok(_))));
+    // An answer comes in; and what is let in.
+    l.b.udp_send(q, me, p, b"hello", l.now).unwrap();
+    l.run();
+    l.a.udp_send(p, to, 7, b"hi", l.now).unwrap();
+    l.run();
+    assert!(l.b.udp_take(&mut b).unwrap().asked);
+    l.b.let_in(door, true);
+    let s = l.a.connect(to, 80, l.now).unwrap();
+    l.run();
+    assert_eq!(l.a.connected(s, l.now), Poll::Ready(Ok(())));
 }
