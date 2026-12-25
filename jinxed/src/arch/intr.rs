@@ -35,11 +35,15 @@ pub fn init(p: Platform) {
     apic::close_inputs(&p, false);
 }
 
+pub fn platform() -> &'static Platform {
+    // SAFETY: written once, by `init`.
+    unsafe { &*core::ptr::addr_of!(PLATFORM) }
+}
+
 /// Starts the timer, and the keyboard's interrupt: the old way if it works.
 /// Again after a sleep. What gives the ticks; None if nothing does.
 pub fn start() -> Option<&'static str> {
-    // SAFETY: written once, by `init`.
-    let p = unsafe { &*core::ptr::addr_of!(PLATFORM) };
+    let p = platform();
     TRYING.store(true, Relaxed);
     let mut name = None;
     pic::init();
@@ -82,9 +86,7 @@ pub fn unmask(irq: u8) {
     if !APIC.load(Relaxed) {
         return pic::unmask(irq);
     }
-    // SAFETY: as in `start`.
-    let route = unsafe { (*core::ptr::addr_of!(PLATFORM)).irqs[irq as usize & 15] };
-    apic::open_input(route, pic::IRQ_BASE + irq);
+    apic::open_input(platform().irqs[irq as usize & 15], pic::IRQ_BASE + irq);
 }
 
 /// End of interrupt `irq`.

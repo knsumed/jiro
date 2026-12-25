@@ -151,6 +151,7 @@ extern "C" {
 
 #[no_mangle]
 extern "C" fn jinxed_stray() {
+    // This CPU's own APIC: no lock.
     super::apic::stray();
 }
 
@@ -175,6 +176,14 @@ pub fn load() {
         for v in [2, 8, 18] {
             idt[v].ist = 1;
         }
+    }
+    here();
+}
+
+/// This CPU uses the table (`load`), which is the same for all.
+pub fn here() {
+    // SAFETY: the table stays where it is, with every gate set.
+    unsafe {
         let ptr = Pointer {
             limit: (core::mem::size_of::<[Entry; VECTORS]>() - 1) as u16,
             base: addr_of!(IDT) as u64,

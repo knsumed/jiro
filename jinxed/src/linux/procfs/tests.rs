@@ -153,6 +153,7 @@ fn some_task() -> Task<'static> {
         parent: 3,
         name: b"a) R (b",
         state: b'S',
+        cpus: 0b1011,
         group: 7,
         session: 6,
         tty: Some((TTY, 7)),
@@ -185,7 +186,7 @@ fn stat_has_every_field() {
 #[test]
 fn status_and_statm() {
     let s = text(|w| status(w, &Task { name: b"a\nb\\", ..some_task() }));
-    for line in ["Name:\ta\\nb\\\\", "State:\tS (sleeping)", "Tgid:\t12", "PPid:\t3", "Uid:\t1000\t1000\t1000\t1000", "VmRSS:\t    1024 kB", "Threads:\t2", "SigBlk:\t0000010000000000"] {
+    for line in ["Name:\ta\\nb\\\\", "State:\tS (sleeping)", "Tgid:\t12", "PPid:\t3", "Uid:\t1000\t1000\t1000\t1000", "VmRSS:\t    1024 kB", "Threads:\t2", "SigBlk:\t0000010000000000", "Cpus_allowed:\tb", "Cpus_allowed_list:\t0-1,3"] {
         assert!(s.lines().any(|l| l == line), "{line}\n{s}");
     }
     assert!(!text(|w| status(w, &Task::default())).contains("Vm"));
@@ -289,12 +290,32 @@ fn cpus() {
 }
 
 #[test]
+fn sets_of_cpus() {
+    for (cpus, mask, list) in [
+        (1, "1", "0"),
+        (0b1111, "f", "0-3"),
+        (0b1101_0110, "d6", "1-2,4,6-7"),
+        (1 << 63 | 1 << 32, "80000001,00000000", "32,63"),
+        (u64::MAX, "ffffffff,ffffffff", "0-63"),
+        (0, "0", ""),
+    ] {
+        assert_eq!(text(|w| cpu_mask(w, cpus)), format!("{mask}\n"));
+        assert_eq!(text(|w| cpu_list(w, cpus)), format!("{list}\n"));
+    }
+    let n = find("/sys/devices/system/cpu/cpu3/topology/core_id").unwrap();
+    assert!(matches!(n.what, What::File(File::CpuNumber)) && n.fd == 3);
+    assert!(find("/sys/devices/system/cpu/cpu64").is_none() && find("/sys/devices/system/cpu/cpu03").is_none());
+    let s = text(|w| cpu(w, &Cpu { number: 2, count: 4, ..Cpu::default() }));
+    assert!(s.starts_with("processor\t: 2\n") && s.contains("siblings\t: 4\ncore id\t\t: 2\ncpu cores\t: 4\n"), "{s}");
+}
+
+#[test]
 fn machines() {
     let s = text(|w| memory(w, 1 << 30, 1 << 29, 4096, 8192));
     assert!(s.starts_with("MemTotal:        1048576 kB\nMemFree:          524288 kB\n") && s.contains("Shmem:                 8 kB\n"), "{s}");
-    let m = Machine { user: 1_000_000_000, system: 20_000_000, idle: 5_000_000_000, interrupts: 9, switches: 8, boot: 7, started: 6, running: 1 };
-    let s = text(|w| machine(w, &m));
-    assert!(s.starts_with("cpu  100 0 2 500 0 0 0 0 0 0\ncpu0 100 0 2 500 ") && s.contains("\nbtime 7\nprocesses 6\nprocs_running 1\n"), "{s}");
+    let m = Machine { interrupts: 9, switches: 8, boot: 7, started: 6, running: 1 };
+    let s = text(|w| machine(w, &m, [(0, [1_000_000_000, 20_000_000, 5_000_000_000]), (2, [500_000_000, 0, 0])].into_iter()));
+    assert!(s.starts_with("cpu  150 0 2 500 0 0 0 0 0 0\ncpu0 100 0 2 500 0 0 0 0 0 0\ncpu2 50 0 0 0 ") && s.contains("\nbtime 7\nprocesses 6\nprocs_running 1\n"), "{s}");
     assert_eq!(text(|w| uptime(w, 61_239, 5_120_000_000)), "61.23 5.12\n");
 }
 

@@ -7,6 +7,8 @@ use core::ptr::addr_of_mut;
 use jinxed::linux::procfs::Load;
 use jinxed::tasks::MAX_TASKS;
 
+use crate::cpus::{self, MAX_CPUS};
+use crate::rng::tsc;
 use crate::sched;
 
 /// CPU time in ns: a task's own code, and jinxed for it.
@@ -14,23 +16,29 @@ pub type Spent = [u64; 2];
 
 struct Clock {
     spent: [Spent; MAX_TASKS],
-    /// All tasks' together, ended ones too, and nobody's.
-    total: [u64; 2],
-    idle: u64,
-    /// Nobody runs now: the time is nobody's, also for who asks meanwhile.
-    asleep: bool,
-    /// The counter when jinxed's clock started, and when time was last given
-    /// to someone.
+    /// On each CPU: all tasks' together, ended ones too, and nobody's.
+    total: [Spent; MAX_CPUS],
+    idle: [u64; MAX_CPUS],
+    /// Each CPU's counter when its time was last given to someone; and the
+    /// first one's when jinxed's clock started.
+    last: [u64; MAX_CPUS],
     start: u64,
-    last: u64,
     /// Cycles in a ms (0: not known yet).
     rate: u64,
     switches: u64,
     load: Load,
 }
 
-static mut CLOCK: Clock =
-    Clock { spent: [[0; 2]; MAX_TASKS], total: [0; 2], idle: 0, asleep: false, start: 0, last: 0, rate: 0, switches: 0, load: Load([0; 3]) };
+static mut CLOCK: Clock = Clock {
+    spent: [[0; 2]; MAX_TASKS],
+    total: [[0; 2]; MAX_CPUS],
+    idle: [0; MAX_CPUS],
+    last: [0; MAX_CPUS],
+    start: 0,
+    rate: 0,
+    switches: 0,
+    load: Load([0; 3]),
+};
 
 fn clock() -> &'static mut Clock {
     // SAFETY: jinxed runs one thing at a time, with interrupts off.
@@ -38,37 +46,39 @@ fn clock() -> &'static mut Clock {
 }
 
 impl Clock {
-    /// The ns since the last call.
-    fn lap(&mut self) -> u64 {
-        let now = crate::rng::tsc();
+    /// The time on this CPU since the last call, until its counter was at
+    /// `now`, was that of the task it runs: spent in jinxed, or not.
+    fn charge(&mut self, jinxed: bool, now: u64) {
+        let cpu = cpus::me();
         // Never past what the multiplication holds (an hour and more).
-        let cycles = now.saturating_sub(self.last).min(1 << 44);
-        self.last = now;
-        (cycles * 1_000_000).checked_div(self.rate).unwrap_or(0)
-    }
-
-    /// The time since the last call was `slot`'s: spent in jinxed, or not.
-    fn charge(&mut self, slot: usize, jinxed: bool) {
-        let ns = self.lap();
-        if self.asleep {
-            self.idle += ns;
-            return;
+        let cycles = now.saturating_sub(self.last[cpu]).min(1 << 44);
+        self.last[cpu] = now;
+        let ns = (cycles * 1_000_000).checked_div(self.rate).unwrap_or(0);
+        match sched::running_here() {
+            None => self.idle[cpu] += ns,
+            Some(slot) => {
+                self.spent[slot][jinxed as usize] += ns;
+                self.total[cpu][jinxed as usize] += ns;
+            }
         }
-        self.spent[slot][jinxed as usize] += ns;
-        self.total[jinxed as usize] += ns;
     }
 }
 
 /// jinxed's clock starts ticking.
 pub fn start() {
-    let now = crate::rng::tsc();
-    (clock().start, clock().last) = (now, now);
+    let now = tsc();
+    (clock().start, clock().last[0]) = (now, now);
+}
+
+/// This CPU runs from now on.
+pub fn joined() {
+    clock().last[cpus::me()] = tsc();
 }
 
 /// A tick of the clock, at `ms`.
 pub fn tick(ms: u64) {
     let c = clock();
-    c.rate = crate::rng::tsc().saturating_sub(c.start) / ms.max(1);
+    c.rate = tsc().saturating_sub(c.start) / ms.max(1);
     if ms % Load::EVERY_MS == 0 {
         c.load.look(sched::running() as u64);
     }
@@ -77,31 +87,23 @@ pub fn tick(ms: u64) {
 /// jinxed works for the running task while this is held.
 pub struct Jinxed;
 
-/// The running program called jinxed, or was interrupted.
+/// The running program called jinxed, or was interrupted. (What it waited
+/// for the other CPUs then is jinxed's time.)
 pub fn enter() -> Jinxed {
-    clock().charge(sched::current_slot(), false);
+    clock().charge(false, cpus::came());
     Jinxed
 }
 
 impl Drop for Jinxed {
     fn drop(&mut self) {
-        clock().charge(sched::current_slot(), true);
+        clock().charge(true, tsc());
     }
 }
 
-/// Another task runs from now on.
-pub fn switched(from: usize) {
-    clock().charge(from, true);
+/// Another task runs on this CPU from now on, or none.
+pub fn switch() {
+    clock().charge(true, tsc());
     clock().switches += 1;
-}
-
-/// Nothing to run: `sleep` waits for an interrupt, on nobody's time.
-pub fn idle(sleep: impl FnOnce()) {
-    clock().charge(sched::current_slot(), true);
-    clock().asleep = true;
-    sleep();
-    clock().charge(sched::current_slot(), true);
-    clock().asleep = false;
 }
 
 /// A new task in `slot`.
@@ -109,19 +111,23 @@ pub fn fresh(slot: usize) {
     clock().spent[slot] = [0; 2];
 }
 
-/// What the task in `slot` has used.
+/// What the task in `slot` has used (one that runs on another CPU: until its
+/// last call or turn).
 pub fn of(slot: usize) -> Spent {
-    if slot == sched::current_slot() {
-        clock().charge(slot, true);
+    if sched::running_here() == Some(slot) {
+        clock().charge(true, tsc());
     }
     clock().spent[slot]
 }
 
-/// CPU time in ns of all programs, of jinxed for them, and of nobody; and
-/// the changes of task.
-pub fn machine() -> ([u64; 2], u64, u64) {
-    let c = clock();
-    (c.total, c.idle, c.switches)
+/// CPU time in ns on `cpu` of all programs, of jinxed for them, and of nobody.
+pub fn machine(cpu: usize) -> (Spent, u64) {
+    (clock().total[cpu], clock().idle[cpu])
+}
+
+/// The changes of task.
+pub fn switches() -> u64 {
+    clock().switches
 }
 
 pub fn load() -> &'static Load {

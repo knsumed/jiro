@@ -545,6 +545,7 @@ fn current() -> Option<(&'static mut Space, &'static mut Lx)> {
 
 #[no_mangle]
 extern "C" fn jinxed_linux_syscall(r: &mut Regs) {
+    let _kernel = crate::cpus::enter();
     let Some((s, lx)) = current() else {
         sched::crashed(lang::key!("Linux system call from an arcane program"), r.rip, 0);
     };

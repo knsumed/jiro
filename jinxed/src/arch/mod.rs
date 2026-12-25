@@ -72,10 +72,12 @@ pub fn cr3() -> u64 {
 
 /// Switches to the page tables whose top level is at physical `root`.
 pub unsafe fn load_cr3(root: u64) {
+    // Before: a CPU that is asked to forget them must be found.
+    crate::cpus::loaded(root);
     core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack));
 }
 
-/// Drops the translation of the page at `page` in the loaded tables.
+/// Drops this CPU's translation of the page at `page` in the loaded tables.
 pub fn invlpg(page: u64) {
     // SAFETY: the next use reads the tables again.
     unsafe { core::arch::asm!("invlpg [{}]", in(reg) page, options(nostack)) };
@@ -139,3 +141,5 @@ pub fn write_combining() -> bool {
 /// Where FS points (programs keep their thread data there).
 pub const FS_BASE: u32 = 0xC000_0100;
 pub const GS_BASE: u32 = 0xC000_0101;
+/// The cycle counter.
+pub const TSC: u32 = 0x10;

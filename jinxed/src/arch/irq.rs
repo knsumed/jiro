@@ -7,7 +7,8 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 use jinxed::mouse::Packet;
 
-use super::{inb, intr, pic, ps2mouse};
+use super::{clock, inb, intr, pic, pit, ps2mouse};
+use crate::cpus;
 
 const QUEUE_SIZE: usize = 64;
 
@@ -47,21 +48,23 @@ core::arch::global_asm!(
     "  iretq",
 );
 
-// The timer stub saves every register, in `Regs` order (r15 lowest), and
+// The timer stubs (and the one for calls of other CPUs) save every register, in `Regs` order (r15 lowest), and
 // gives the handler them and the interrupted frame: a Linux thread it
 // interrupted in user mode may get a signal on its way back. Fifteen
 // pushes leave rsp 16-byte aligned for the call.
 core::arch::global_asm!(
-    ".global jinxed_irq_timer_stub",
-    "jinxed_irq_timer_stub:",
+    ".irp what, timer, turn, call",
+    ".global jinxed_irq_\\what\\()_stub",
+    "jinxed_irq_\\what\\()_stub:",
     "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
     "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
     "  cld",
     "  mov rdi, rsp",
-    "  call jinxed_irq_timer",
+    "  call jinxed_irq_\\what",
     "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
     "  iretq",
+    ".endr",
     "",
     // Spurious IRQ 7: no end of interrupt. Spurious IRQ 15: only the master's.
     ".global jinxed_irq_spurious_master",
@@ -79,6 +82,8 @@ core::arch::global_asm!(
 extern "C" {
     fn jinxed_irq_keyboard_stub();
     fn jinxed_irq_timer_stub();
+    fn jinxed_irq_turn_stub();
+    fn jinxed_irq_call_stub();
     fn jinxed_irq_mouse_stub();
     fn jinxed_irq_spurious_master();
     fn jinxed_irq_spurious_slave();
@@ -96,6 +101,16 @@ pub fn timer_stub() -> u64 {
     jinxed_irq_timer_stub as *const () as u64
 }
 
+/// The end of a turn, on the CPUs that are not the first.
+pub fn turn_stub() -> u64 {
+    jinxed_irq_turn_stub as *const () as u64
+}
+
+/// Another CPU wants something.
+pub fn call_stub() -> u64 {
+    jinxed_irq_call_stub as *const () as u64
+}
+
 pub fn spurious_stubs() -> (u64, u64) {
     (jinxed_irq_spurious_master as *const () as u64, jinxed_irq_spurious_slave as *const () as u64)
 }
@@ -103,11 +118,15 @@ pub fn spurious_stubs() -> (u64, u64) {
 #[no_mangle]
 extern "C" fn jinxed_irq_timer(regs: &mut crate::arch::syscall64::Regs) {
     intr::eoi(pic::TIMER_IRQ);
+    let _kernel = cpus::enter();
+    // The ticks that did not come while this one waited for the lock; the
+    // first of them did, and waits.
+    let missed = (clock::us_since(cpus::came()) * pit::HZ / 1_000_000).saturating_sub(1);
     let cs = regs.cs;
     crate::rng::stir(0, false);
     #[cfg(feature = "lx-sample")]
     sample(regs.rip, cs);
-    crate::sched::on_tick(cs & 3 == 3);
+    crate::sched::on_tick(cs & 3 == 3, missed);
     if cs & 3 == 3 {
         crate::lx::signal::deliver(regs, None);
     }
@@ -223,6 +242,7 @@ pub fn keys_before() {
 #[no_mangle]
 extern "C" fn jinxed_irq_keyboard() {
     // Runs with interrupts off (interrupt gate).
+    let _kernel = cpus::enter();
     take_scancode();
     intr::eoi(pic::KEYBOARD_IRQ);
     crate::sched::wake_key();
@@ -230,6 +250,7 @@ extern "C" fn jinxed_irq_keyboard() {
 
 #[no_mangle]
 extern "C" fn jinxed_irq_mouse() {
+    let _kernel = cpus::enter();
     // Nothing if its byte was taken while a keyboard's answer was waited
     // for.
     if unsafe { inb(0x64) } & 0x21 == 0x21 {
@@ -281,7 +302,9 @@ pub fn next_scancode() -> Option<u8> {
     }
 }
 
-/// Lets the interrupts that wait run, and returns with them off again.
+/// Lets the interrupts that wait run, and returns with them off again. jinxed
+/// keeps the lock: the clock goes on only if this is the first CPU (`breathe`
+/// is for all).
 pub fn window() {
     // `sti` takes effect after the `nop`. Not `nomem`: as in `wait`.
     unsafe { core::arch::asm!("sti; nop; cli", options(nostack)) };

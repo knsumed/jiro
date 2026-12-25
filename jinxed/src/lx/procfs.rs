@@ -23,7 +23,7 @@ use jinxed::memory::paging::{PageTables, BORROWED};
 use jinxed::tasks::{self, State, JSH};
 
 use super::{drm, files, jobs, memfd, misc, opens, shm, signal, snd, Lx};
-use crate::cputime;
+use crate::{cpus, cputime};
 use crate::process::{self, Identity};
 use crate::{block, media, netdev, rng, sched};
 
@@ -101,6 +101,7 @@ fn found<'a>(view: Option<&View>, path: &'a str) -> Result<Found<'a>, i64> {
     let known = match path.strip_prefix("/sys/").map(|p| (p.starts_with("block/"), p.starts_with("class/net/"))) {
         Some((true, _)) => disk(view, node.name).is_some(),
         Some((_, true)) => node.name == "lo" || card(view) && node.name == CARD,
+        _ if path.starts_with("/sys/devices/system/cpu/cpu") => cpus::online() >> node.fd & 1 != 0,
         _ => match node.what {
             What::Shm => shm::get(view, node.name).is_some(),
             What::Terminal => super::pty::exists(view, node.fd as u8),
@@ -257,6 +258,17 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
                 }
             }
         }
+        More::Cpus => {
+            let mut b = [0u8; 8];
+            for n in (from as u32..cpus::MAX_CPUS as u32).filter(|n| cpus::online() >> n & 1 != 0) {
+                let mut w = Window::new(0, &mut b);
+                let _ = write!(w, "cpu{n}");
+                let len = w.count();
+                if !add(core::str::from_utf8(&b[..len]).unwrap_or(""), Kind::Dir, MORE + n as u64) {
+                    break;
+                }
+            }
+        }
         More::Pads => {
             let shown = view.is_none_or(|v| v.pads());
             for n in (from as u8..10).filter(|n| shown && super::pad::there(*n)) {
@@ -396,7 +408,7 @@ pub fn read(path: &str, from: u64, out: &mut [u8]) -> Result<usize, i64> {
         }
         What::File(file) => match f.task {
             Some((slot, t)) => of_task(&mut w, view, file, slot, t, &f),
-            None => of_machine(&mut w, view, file, f.node.name),
+            None => of_machine(&mut w, view, file, &f.node),
         },
         _ => return Err(-EINVAL),
     }
@@ -481,6 +493,7 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
         leader,
         parent,
         name,
+        cpus: sched::allowed(slot),
         state: match t.state {
             State::Ended(_) => b'Z',
             _ if its.is_some_and(|l| l.stopped) => b'T',
@@ -764,7 +777,8 @@ fn network(w: &mut Window, view: Option<&View>, what: File) {
     }
 }
 
-fn of_machine(w: &mut Window, view: Option<&View>, what: File, name: &str) {
+fn of_machine(w: &mut Window, view: Option<&View>, what: File, node: &Node) {
+    let name = node.name;
     let running = sched::running() as u32;
     match what {
         File::CpuInfo => cpu_told(w),
@@ -779,11 +793,17 @@ fn of_machine(w: &mut Window, view: Option<&View>, what: File, name: &str) {
             memory(w, (f.total_count() + high) * PAGE, (f.free_count() + high_free) * PAGE, programs * PAGE, memfd::pages() * PAGE);
         }
         File::MachineStat => {
-            let ([user, system], idle, switches) = cputime::machine();
             let interrupts = sched::now_ms() * HZ / 1000;
-            machine(w, &Machine { user, system, idle, interrupts, switches, boot: misc::boot_unix(), started: sched::started(), running });
+            machine(w, &Machine { interrupts, switches: cputime::switches(), boot: misc::boot_unix(), started: sched::started(), running }, spent());
         }
-        File::Uptime => uptime(w, sched::boot_ms(), cputime::machine().1),
+        File::Uptime => uptime(w, sched::boot_ms(), spent().map(|(_, t)| t[2]).sum()),
+        File::CpuNumber => {
+            let _ = writeln!(w, "{}", node.fd);
+        }
+        File::CpuMask => procfs::cpu_mask(w, 1 << node.fd),
+        File::CpuList => procfs::cpu_list(w, 1 << node.fd),
+        File::AllCpusMask => procfs::cpu_mask(w, cpus::online()),
+        File::AllCpusList => procfs::cpu_list(w, cpus::online()),
         File::BootId => {
             static mut ID: [u8; 16] = [0; 16];
             // SAFETY: jinxed runs one task at a time.
@@ -868,5 +888,19 @@ fn cpu_told(w: &mut Window) {
     let seven = if zero.eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
     let (edx, ecx) = more(0x8000_0001).map_or((0, 0), |r| (r.edx, r.ecx));
     c.features = [one.edx, one.ecx, seven, edx, ecx];
-    procfs::cpu(w, &c);
+    // shortcut: what CPUID says of the CPU that reads this, for all of them;
+    // ask each if a PC with two kinds of cores is to show both.
+    c.count = cpus::count() as u32;
+    for n in (0..cpus::MAX_CPUS as u32).filter(|n| cpus::online() >> n & 1 != 0) {
+        c.number = n;
+        procfs::cpu(w, &c);
+    }
+}
+
+/// The CPUs and the time each spent, for `procfs::machine`.
+fn spent() -> impl Iterator<Item = (usize, [u64; 3])> + Clone {
+    (0..cpus::MAX_CPUS).filter(|n| cpus::online() >> n & 1 != 0).map(|n| {
+        let ([user, system], idle) = cputime::machine(n);
+        (n, [user, system, idle])
+    })
 }

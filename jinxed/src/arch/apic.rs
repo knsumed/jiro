@@ -1,10 +1,12 @@
 //! The CPU's own interrupt controller and timer (local APIC, by its memory
 //! or its newer registers, x2APIC), and the I/O APICs, where the interrupts
 //! of the chipset come in. PCs of today have them beside the 8259 and the
-//! 8254, or instead: `intr` chooses. Written from Intel's manual (volume 3,
+//! 8254, or instead: `intr` chooses. With several CPUs each has one, by which
+//! they call each other (`cpus`). Written from Intel's manual (volume 3,
 //! chapter 11) and the 82093AA's datasheet.
 
 use core::ptr::addr_of_mut;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use jinxed::acpi::platform::{Platform, Route};
 use jinxed::memory::PAGE;
@@ -24,6 +26,10 @@ const EOI: u64 = 0xB0;
 const SPURIOUS: u64 = 0xF0;
 const ISR: u64 = 0x100;
 const CMCI: u64 = 0x2F0;
+/// Calls to other CPUs: what, and (in its older way) to whom.
+const ICR: u64 = 0x300;
+const ICR_TO: u64 = 0x310;
+const PENDING: u32 = 1 << 12;
 const TIMER: u64 = 0x320;
 const THERMAL: u64 = 0x330;
 const PERF: u64 = 0x340;
@@ -51,9 +57,12 @@ const NOTHING: u32 = 0xFF;
 struct Regs(u64);
 
 static mut REGS: Option<Regs> = None;
+/// `APIC_BASE` of the first CPU.
+static FIRST_BASE: AtomicU64 = AtomicU64::new(0);
 
 fn regs() -> Option<Regs> {
-    // SAFETY: jinxed runs one thing at a time; written with interrupts off.
+    // SAFETY: jinxed runs one thing at a time; written with interrupts off,
+    // before the other CPUs run, which have theirs at the same place.
     unsafe { REGS }
 }
 
@@ -90,6 +99,7 @@ fn find(on: bool) -> Option<Regs> {
     let r = if base & X2APIC != 0 { Regs(0) } else { Regs(mmio::map(process::frames(), base & BASE, PAGE)?) };
     // SAFETY: as `regs`.
     unsafe { REGS = Some(r) };
+    FIRST_BASE.store(base, Relaxed);
     Some(r)
 }
 
@@ -97,7 +107,12 @@ fn find(on: bool) -> Option<Regs> {
 /// for (its own timer, mostly) comes no more, and nothing is left half done.
 /// The lines of the old controllers stay as they are.
 pub fn quiet() {
-    let Some(r) = find(false) else { return };
+    if let Some(r) = find(false) {
+        calm(r);
+    }
+}
+
+fn calm(r: Regs) {
     // The version says how many entries it has; CMCI is the seventh.
     let last = r.rd(0x30) >> 16 & 0xFF;
     for (lvt, there) in [(TIMER, true), (ERROR, last >= 3), (PERF, last >= 4), (THERMAL, last >= 5), (CMCI, last >= 6)] {
@@ -141,18 +156,90 @@ pub fn start(vector: u8, hz: u32, p: &Platform) -> bool {
         r.wr(if pin == 0 { LINT0 } else { LINT1 }, NMI | if low { ACTIVE_LOW } else { 0 });
     }
     r.wr(DIVIDE, SLOWER);
-    r.wr(TIMER, MASKED | vector as u32);
-    // How far it counts in 10 ms.
-    r.wr(INITIAL, u32::MAX);
-    clock::delay_us(10_000);
-    let gone = u32::MAX - r.rd(COUNT);
-    let turn = (gone as u64 * 100 / hz as u64) as u32;
+    let turn = (in_10_ms(r) as u64 * 100 / hz as u64) as u32;
     if turn == 0 {
         return false;
     }
     r.wr(TIMER, PERIODIC | vector as u32);
     r.wr(INITIAL, turn);
     true
+}
+
+/// How far its timer counts in 10 ms, which is a turn too.
+fn in_10_ms(r: Regs) -> u32 {
+    r.wr(TIMER, MASKED | NOTHING);
+    r.wr(INITIAL, u32::MAX);
+    clock::delay_us(10_000);
+    u32::MAX - r.rd(COUNT)
+}
+
+/// Makes the first CPU one that can be called, whichever controllers give it
+/// its interrupts. Its number; None without an APIC.
+pub fn callable() -> Option<u32> {
+    let r = find(true)?;
+    if r.rd(SPURIOUS) & 0x100 == 0 {
+        // The old controllers' line comes in through it, and NMIs.
+        r.wr(SPURIOUS, 0x100 | NOTHING);
+        r.wr(LINT0, EXT_INT);
+        r.wr(LINT1, NMI);
+    }
+    r.wr(TPR, 0);
+    Some(if r.0 == 0 { r.rd(ID) } else { r.rd(ID) >> 24 })
+}
+
+/// Whether the CPU `id` can be called: the older way has 8 bits for it, all
+/// of them set for "everyone".
+pub fn reaches(id: u32) -> bool {
+    regs().is_some_and(|r| r.0 == 0 || id < 0xFF)
+}
+
+/// `what` for the CPU `id`: a vector, or a delivery mode of the manual's.
+pub fn send(id: u32, what: u32) {
+    let Some(r) = regs() else { return };
+    if r.0 == 0 {
+        // SAFETY: its register; what was written to memory goes first, which
+        // this write alone does not promise.
+        unsafe {
+            core::arch::asm!("mfence", "lfence", options(nostack, preserves_flags));
+            wrmsr(0x800 + ICR as u32 / 16, (id as u64) << 32 | what as u64);
+        }
+    } else {
+        clock::until_us(1000, || r.rd(ICR) & PENDING == 0);
+        r.wr(ICR_TO, id << 24);
+        r.wr(ICR, what);
+    }
+}
+
+/// How far a turn is on the timers of the other CPUs, which run at one speed.
+static TURN: AtomicU32 = AtomicU32::new(0);
+
+/// On a CPU that starts: its APIC in the way the first CPU's is used, with
+/// nothing coming in but calls and, while `turns`, its timer as `vector`.
+pub fn join(vector: u8) {
+    // SAFETY: as `use_as`; the bit that says "the first CPU" is read only.
+    unsafe { use_as(FIRST_BASE.load(Relaxed) & !(1 << 8) | rdmsr(APIC_BASE) & 1 << 8) };
+    let Some(r) = regs() else { return };
+    calm(r);
+    r.wr(SPURIOUS, 0x100 | NOTHING);
+    r.wr(TPR, 0);
+    r.wr(LINT0, MASKED);
+    r.wr(LINT1, MASKED);
+    r.wr(DIVIDE, SLOWER);
+    if TURN.load(Relaxed) == 0 {
+        // One that does not count would leave a program the CPU for good: as
+        // slow as can be is better than never.
+        TURN.store(in_10_ms(r).max(1), Relaxed);
+    }
+    r.wr(INITIAL, 0);
+    r.wr(TIMER, PERIODIC | vector as u32);
+    turns(true);
+}
+
+/// The timer of this CPU, not the first: on while it runs tasks.
+pub fn turns(on: bool) {
+    if let Some(r) = regs() {
+        r.wr(INITIAL, if on { TURN.load(Relaxed) } else { 0 });
+    }
 }
 
 /// An I/O APIC, mapped.
@@ -243,16 +330,26 @@ pub fn save() -> Option<Saved> {
     Some(Saved { base: unsafe { rdmsr(APIC_BASE) }, regs: KEPT.map(|k| r.rd(k)) })
 }
 
+/// Uses it as `base` says. From the newer way to the older one goes only
+/// through "off", and from "off" to the newer one through the older.
+///
+/// # Safety
+/// `base` must be what a firmware set, at its usual place.
+unsafe fn use_as(base: u64) {
+    let now = rdmsr(APIC_BASE);
+    if now & X2APIC != 0 && base & X2APIC == 0 {
+        wrmsr(APIC_BASE, base & !APIC_ON);
+    }
+    if now & X2APIC == 0 && base & X2APIC != 0 {
+        wrmsr(APIC_BASE, base & !X2APIC);
+    }
+    wrmsr(APIC_BASE, base);
+}
+
 impl Saved {
     pub fn restore(&self) {
-        // SAFETY: the value it had. From the newer way to the older one goes
-        // only through "off".
-        unsafe {
-            if rdmsr(APIC_BASE) & X2APIC != 0 && self.base & X2APIC == 0 {
-                wrmsr(APIC_BASE, self.base & !APIC_ON);
-            }
-            wrmsr(APIC_BASE, self.base);
-        }
+        // SAFETY: the value it had.
+        unsafe { use_as(self.base) };
         if let Some(r) = find(false) {
             KEPT.iter().zip(self.regs).for_each(|(&k, v)| r.wr(k, v));
         }

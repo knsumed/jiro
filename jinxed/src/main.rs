@@ -5,6 +5,7 @@
 
 mod arch;
 mod console;
+mod cpus;
 mod cputime;
 mod cursor;
 mod firewall;
@@ -133,7 +134,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         }
     }
     serial::init();
-    arch::gdt::init();
+    arch::gdt::init(0);
     arch::syscall64::init();
     arch::user::init();
     arch::idt::load();
@@ -422,6 +423,11 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     let safe = matches!(start, Start::Safe | Start::Report);
     if !safe {
         power::start(&mut log);
+    }
+    // Safe mode: one CPU, as the others may be what stops the boot.
+    if !safe {
+        let (all, on) = cpus::begin();
+        let _ = writeln!(log, "cpu: {on} of {all} run");
     }
     suspend::read_settings();
     hajime::boot(&mut log, safe);

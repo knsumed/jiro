@@ -3,13 +3,16 @@
 //! The CPU jumps to `jinxed_linux_entry` in ring 0 with the program's stack
 //! still loaded, interrupts off (FMASK) and the return address in rcx. The
 //! stub moves to the task's kernel stack, builds the frame an interrupt
-//! would have pushed, saves every register in a `Regs` and calls
+//! would have pushed (each CPU has its own first steps, as it has its own
+//! stack), saves every register in a `Regs` and calls
 //! `jinxed_linux_syscall`. It goes back with `iretq` (never `sysret`), so
 //! the frame decides where the program goes on.
 
 use core::ptr::addr_of_mut;
 
-use super::gdt::{KERNEL_CODE, USER_CODE, USER_CODE32, USER_DATA};
+use jinxed::acpi::platform::MAX_CPUS;
+
+use super::gdt::{self, KERNEL_CODE, USER_CODE, USER_CODE32, USER_DATA};
 use super::{rdmsr, wrmsr};
 
 const EFER: u32 = 0xC000_0080;
@@ -46,20 +49,29 @@ pub struct Regs {
     pub ss: u64,
 }
 
-/// The running task's kernel stack top (as TSS.rsp0), and a place for the
-/// program's rsp while the stub changes stacks. Interrupts are off then.
+/// For each CPU: a place for the program's rsp while the stub changes stacks,
+/// and the running task's kernel stack top (as TSS.rsp0). Interrupts are off
+/// then.
 #[no_mangle]
-static mut jinxed_linux_kstack: u64 = 0;
-#[no_mangle]
-static mut jinxed_linux_user_rsp: u64 = 0;
+static mut jinxed_linux_stacks: [[u64; 2]; MAX_CPUS] = [[0; 2]; MAX_CPUS];
+/// The size of a CPU's first steps.
+const STEPS: u64 = 64;
 
 core::arch::global_asm!(
+    ".balign {steps}",
     ".global jinxed_linux_entry",
     "jinxed_linux_entry:",
-    "  mov qword ptr [rip + jinxed_linux_user_rsp], rsp",
-    "  mov rsp, qword ptr [rip + jinxed_linux_kstack]",
+    ".set jinxed_n, 0",
+    ".rept {cpus}",
+    "  mov qword ptr [rip + jinxed_linux_stacks + 16 * jinxed_n], rsp",
+    "  mov rsp, qword ptr [rip + jinxed_linux_stacks + 16 * jinxed_n + 8]",
     "  push {ss}",
-    "  push qword ptr [rip + jinxed_linux_user_rsp]",
+    "  push qword ptr [rip + jinxed_linux_stacks + 16 * jinxed_n]",
+    "  jmp 1f",
+    "  .balign {steps}",
+    "  .set jinxed_n, jinxed_n + 1",
+    ".endr",
+    "1:",
     "  push r11",
     "  push {cs}",
     "  push rcx",
@@ -73,18 +85,28 @@ core::arch::global_asm!(
     "  iretq",
     ss = const USER_DATA as u64,
     cs = const USER_CODE as u64,
+    cpus = const MAX_CPUS,
+    steps = const STEPS,
 );
 
 // `syscall` from compatibility mode (AMD CPUs come here, Intel ones fault):
 // i386 programs call jinxed with `int 0x80`, so this one only ends the
 // program, with its registers saved as above.
 core::arch::global_asm!(
+    ".balign {steps}",
     ".global jinxed_linux_compat_entry",
     "jinxed_linux_compat_entry:",
-    "  mov qword ptr [rip + jinxed_linux_user_rsp], rsp",
-    "  mov rsp, qword ptr [rip + jinxed_linux_kstack]",
+    ".set jinxed_n, 0",
+    ".rept {cpus}",
+    "  mov qword ptr [rip + jinxed_linux_stacks + 16 * jinxed_n], rsp",
+    "  mov rsp, qword ptr [rip + jinxed_linux_stacks + 16 * jinxed_n + 8]",
     "  push {ss}",
-    "  push qword ptr [rip + jinxed_linux_user_rsp]",
+    "  push qword ptr [rip + jinxed_linux_stacks + 16 * jinxed_n]",
+    "  jmp 1f",
+    "  .balign {steps}",
+    "  .set jinxed_n, jinxed_n + 1",
+    ".endr",
+    "1:",
     "  push r11",
     "  push {cs}",
     "  push rcx",
@@ -96,6 +118,8 @@ core::arch::global_asm!(
     "  ud2",
     ss = const USER_DATA as u64,
     cs = const USER_CODE32 as u64,
+    cpus = const MAX_CPUS,
+    steps = const STEPS,
 );
 
 // `int 0x80`: how i386 programs call jinxed. The CPU pushed the interrupt
@@ -128,22 +152,24 @@ pub fn int80_stub() -> u64 {
 
 #[no_mangle]
 extern "C" fn jinxed_linux_compat_syscall(r: &mut Regs) -> ! {
+    let _kernel = crate::cpus::enter();
     crate::sched::crashed(lang::key!("syscall from 32-bit code"), r.rip, 0)
 }
 
-pub fn set_stack(top: u64) {
-    // SAFETY: read by the stub only, with interrupts off.
-    unsafe { *addr_of_mut!(jinxed_linux_kstack) = top };
+pub fn set_stack(cpu: usize, top: u64) {
+    // SAFETY: read by that CPU's stub only, with interrupts off.
+    unsafe { (*addr_of_mut!(jinxed_linux_stacks))[cpu][1] = top };
 }
 
-/// Turns `syscall` on. Call once, after the GDT.
+/// Turns `syscall` on, for this CPU. Call after the GDT.
 pub fn init() {
     unsafe {
         wrmsr(EFER, rdmsr(EFER) | 1);
         // sysret would load CS = base + 16 and SS = base + 8: 0x23 and 0x1b.
         wrmsr(STAR, (0x10u64 << 48) | ((KERNEL_CODE as u64) << 32));
-        wrmsr(LSTAR, jinxed_linux_entry as *const () as u64);
-        wrmsr(CSTAR, jinxed_linux_compat_entry as *const () as u64);
+        let steps = STEPS * gdt::cpu() as u64;
+        wrmsr(LSTAR, jinxed_linux_entry as *const () as u64 + steps);
+        wrmsr(CSTAR, jinxed_linux_compat_entry as *const () as u64 + steps);
         // No sysenter: with a null code selector it faults in the program.
         wrmsr(SYSENTER_CS, 0);
         // Off on entry: TF, IF, DF, IOPL, NT, AC.

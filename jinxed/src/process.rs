@@ -730,6 +730,7 @@ fn net_result(r: Result<u64, NetError>) -> u64 {
 
 #[no_mangle]
 extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    let _kernel = crate::cpus::enter();
     let _jinxed = crate::cputime::enter();
     let Some(s) = sched::current_space() else { return FAIL };
     if s.linux != 0 {

@@ -20,9 +20,13 @@ core::arch::global_asm!(
     "  ret",
     "",
     // A new task's first switch lands here, with rsp on the iretq frame
-    // that starts the program. No kernel value may reach it.
+    // that starts the program. No kernel value may reach it. jinxed's lock is
+    // given back, as at every way out.
     ".global jinxed_task_start",
     "jinxed_task_start:",
+    "  sub rsp, 8",
+    "  call jinxed_unlock",
+    "  add rsp, 8",
     "  fninit",
     "  xor eax, eax", "  xor ebx, ebx", "  xor ecx, ecx", "  xor edx, edx",
     "  xor esi, esi", "  xor edi, edi", "  xor ebp, ebp",
@@ -34,6 +38,7 @@ core::arch::global_asm!(
     // the `Regs` it starts with.
     ".global jinxed_fork_return",
     "jinxed_fork_return:",
+    "  call jinxed_unlock",
     "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
     "  iretq",
@@ -72,6 +77,19 @@ pub unsafe fn first_stack(top: u64, entry: u64, user_stack: u64, compat: bool) -
         user_stack,                    //        rsp
         USER_DATA as u64,              //        ss
     ];
+    let rsp = top - 8 * words.len() as u64;
+    core::ptr::copy_nonoverlapping(words.as_ptr(), rsp as *mut u64, words.len());
+    rsp
+}
+
+/// Prepares a stack (top at `top`, 16-aligned) on which `f` starts. Returns
+/// the stack pointer to switch to.
+///
+/// # Safety
+/// `top` must be the end of at least 128 writable bytes.
+pub unsafe fn stack_for(top: u64, f: fn() -> !) -> u64 {
+    // The last word is where `f` would go back to: it never does.
+    let words: [u64; 9] = [0, 0, 0, 0, 0, 0, 0x2, f as usize as u64, 0];
     let rsp = top - 8 * words.len() as u64;
     core::ptr::copy_nonoverlapping(words.as_ptr(), rsp as *mut u64, words.len());
     rsp

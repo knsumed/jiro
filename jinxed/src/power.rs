@@ -15,7 +15,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
 use crate::arch::{self, clock, wake, inb, inl, inw, irq, outb, outl, outw};
-use crate::{disk, mmio, process, rtc, sched, serial, ui};
+use crate::{cpus, disk, mmio, process, rtc, sched, serial, ui};
 
 /// In the PM1 control register: the chipset is in ACPI mode; the sleep
 /// type's place; sleep now.
@@ -436,6 +436,7 @@ pub fn restart() -> ! {
 }
 
 pub fn reset() -> ! {
+    cpus::stop_others();
     // SAFETY: the reset register the tables name, then the ways of older
     // machines: the keyboard controller, the chipset's port 0xCF9, and an
     // exception no gate can take.

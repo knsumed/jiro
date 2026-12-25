@@ -29,6 +29,7 @@ impl Write for Both<'_> {
 }
 
 fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
+    crate::cpus::stop_others();
     let graphics = crate::fb::active();
     // SAFETY: the panic stops everything else; CELLS is used only here.
     let mut s = if graphics { Screen::new(unsafe { &mut *addr_of_mut!(CELLS) }) } else { screen() };
@@ -77,6 +78,8 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
     if frame.vector == 2 {
         return arch::mce::nmi();
     }
+    // A fault in jinxed itself ends in the panic screen, whoever has the lock.
+    let _kernel = (frame.cs & 3 == 3 && frame.vector != 18).then(crate::cpus::enter);
     // A Linux program touching memory it may use, for the first time.
     if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
         return;
@@ -93,7 +96,7 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
         crate::sched::crashed(name, frame.rip, arch::cr2());
     }
     show(|o| {
-        writeln!(o, "exception: {}", name)?;
+        writeln!(o, "exception: {}, CPU {}", name, crate::cpus::me())?;
         writeln!(o, "vector:    {}", frame.vector)?;
         writeln!(o, "error:     {:#x}", frame.error)?;
         writeln!(o, "rip:       {:#x}", frame.rip)?;
