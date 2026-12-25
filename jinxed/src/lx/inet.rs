@@ -496,14 +496,17 @@ pub fn let_in() {
 /// The ports programs listen on and that the firewall keeps from others,
 /// with the program that holds each.
 pub fn kept_from(mut f: impl FnMut(u16, &str)) {
-    let mut said = [false; MAX];
+    let (mut said, mut last) = ([false; MAX], (0, 0));
     for lx in super::all() {
         for (fd, _) in lx.fds.all() {
             let Fd::Inet { id, gen, .. } = fd else { continue };
             let Ok(s) = get(id, gen) else { continue };
             let waits = matches!(s.state, State::Listening(_)) || s.in_stack && s.who != 0 && s.peer.1 == 0;
             if waits && !s.let_in && !s.local.0.loopback() && !core::mem::replace(&mut said[id as usize], true) {
-                f(s.local.1, lx.exe.as_str());
+                // Once for TCP and UDP.
+                if core::mem::replace(&mut last, (s.local.1, s.who)) != (s.local.1, s.who) {
+                    f(s.local.1, lx.exe.as_str());
+                }
             }
         }
     }
@@ -552,10 +555,13 @@ pub fn listen(lx: &mut Lx, fd: i64) -> Result<i64, i64> {
             let (st, _) = netdev::stack_now().ok_or(-ENETUNREACH)?;
             let door = st.listen(s.local.0, s.only6, s.local.1).map_err(|_| -EADDRINUSE)?;
             s.state = State::Listening(door);
+            // A port jinxed chose is another at the next start: a rule for it
+            // would be of no use, so the user is not asked.
+            let chosen = s.who != 0;
             s.who = who(lx.exe.as_str());
             s.let_in = firewall::rules().lets_in(s.who, s.local.1);
             st.let_in(door, s.let_in);
-            if !s.let_in && !s.local.0.loopback() {
+            if chosen && !s.let_in && !s.local.0.loopback() {
                 firewall::asks(&lx.exe, s.local.1);
             }
             Ok(0)

@@ -2515,7 +2515,7 @@ serial_has ipv6-only "get: connection refused"
 
 # firewall: what others may reach (IPv6, then IPv4). A server started on a
 # port that is closed: tests/net/six.py calls and hears nothing, a toast
-# asks, its button lets it in; a program cannot write the rules. firewall2,
+# asks, its button (in the list behind the bell) lets it in; a program cannot write the rules. firewall2,
 # after a restart: the rule is kept; the host calls another port through
 # QEMU and hears nothing until jsh lets it in; then the switch, and the
 # settings' page (the switch, and the rule taken away).
@@ -2529,7 +2529,7 @@ box=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=4 BOOT_TIMEOUT=150 BOOT_DISK=build/firewall-disk.img \
   BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
-  boot build/arcane.img firewall pause4 $(keys "go inet6 net") pause20 shot:fw-ask $(mouse 1190,733 click) pause8 shot:fw-in \
+  boot build/arcane.img firewall pause4 $(keys "go inet6 net") pause8 shot:fw-toast pause12 $(mouse 1159,781 click pause2 shot:fw-ask 995,418 click) pause8 shot:fw-in \
   $(keys "firewall" "run inet6 wall" "cat /arcane/system/firewall.txt") pause1
 kill "$box" 2>/dev/null
 serial_has firewall "firewall: port 8080 is closed to others: /arcane/home/inet6"
@@ -2550,15 +2550,16 @@ at, page, echo = ("127.0.0.1", int(sys.argv[1])), False, False
 log = open("build/firewall-host.txt", "w", buffering=1)
 for _ in range(60):
     if not page:
+        try: s = socket.create_connection(at, 2)
+        except OSError: time.sleep(1); continue  # no QEMU yet
+        s.settimeout(2)
         try:
-            s = socket.create_connection(at, 2)
-            s.settimeout(2)
             s.send(b"GET / HTTP/1.0\r\n\r\n")
             said = s.recv(200)
             page = b"served by arcane" in said
             print("tcp: a page" if page else "tcp: refused", file=log)
         except TimeoutError: print("tcp: silence", file=log)
-        except OSError: print("tcp: refused", file=log); time.sleep(1)
+        except OSError: print("tcp: refused", file=log)
         s.close()
     if not echo:
         u = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -2592,7 +2593,14 @@ if [ "$(grep -c "^tcp: silence" build/firewall-host.txt)" -ge 2 ] && ! grep -q "
   grep -q "tcp: a page" build/firewall-host.txt && grep -q "udp: silence" build/firewall-host.txt && grep -q "udp: an echo" build/firewall-host.txt; then
   echo "PASS [firewall2] the host hears nothing, then a page and an echo"
 else echo "FAIL [firewall2] what the host hears"; sort build/firewall-host.txt | uniq -c; ok=0; fi
-for f in firewall firewall2; do
+# On a text screen, a line; none for a port nobody chose (inet6 local).
+# shellcheck disable=SC2046
+BOOT_WAIT=4 BOOT_DISK=build/firewall-disk.img BOOT_EXTRA="-m 1G" boot build/arcane.img firewall-text $(keys "run inet6 local" "go inet6 serve 8082 1") pause3
+serial_has firewall-text "inet6: local ok"
+serial_has firewall-text "the firewall keeps others from port 8082, where /arcane/home/inet6 listens: firewall allow 8082"
+if [ "$(grep -c "is closed to others" build/firewall-text.serial)" = 1 ]; then echo "PASS [firewall-text] one question"
+else echo "FAIL [firewall-text] not one question"; ok=0; fi
+for f in firewall firewall2 firewall-text; do
   if grep -q "jinxed panic\|not supported" "build/$f.serial"; then echo "FAIL [$f] a panic or a missing call"; ok=0; fi
 done
 rm -rf build/firewall-root build/firewall-disk.img
