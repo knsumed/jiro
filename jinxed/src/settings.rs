@@ -3,6 +3,7 @@
 //! hands it the clicks; what a click changes comes back as an `Effect` for
 //! jinxed to apply and save.
 
+use crate::bt::host::{self, Order, Question, Status};
 use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
@@ -80,6 +81,12 @@ pub const MAX_DRIVERS: usize = 10;
 pub struct Name {
     bytes: [u8; NAME_MAX],
     len: usize,
+}
+
+impl Default for Name {
+    fn default() -> Name {
+        Name::EMPTY
+    }
 }
 
 impl Name {
@@ -176,6 +183,8 @@ pub struct View<'a> {
     pub services: &'a [Service],
     pub facts: &'a Facts<'a>,
     pub sleep: Sleep,
+    /// None with no adapter.
+    pub bluetooth: Option<&'a host::View>,
     /// Why the last change did not happen ("not a picture arcane can read").
     pub note: Option<&'static str>,
 }
@@ -208,6 +217,7 @@ pub enum Effect {
     ShutDown,
     Start(Name),
     Stop(Name),
+    Bluetooth(Order),
 }
 
 /// Something on a page that can be clicked.
@@ -248,6 +258,7 @@ pub enum Hit {
     Restart,
     ShutDown,
     Service(usize),
+    Bluetooth(Order),
 }
 
 pub struct Settings {
@@ -418,6 +429,7 @@ impl Settings {
             Hit::Suspend => Effect::Suspend,
             Hit::Firewall => Effect::Wall(!v.wall),
             Hit::Forbid(i) => Effect::Forbid(i),
+            Hit::Bluetooth(o) => Effect::Bluetooth(o),
             Hit::Restart => Effect::Restart,
             Hit::ShutDown => Effect::ShutDown,
             Hit::Service(i) => match v.services[i] {
@@ -601,6 +613,65 @@ pub fn open_button(i: usize) -> Rect {
     Rect::new(r.right() - 96, r.y + 3, 88, 24)
 }
 
+pub fn bluetooth_toggle() -> Rect {
+    Rect::new(CX, ROWS_Y + 10, 36, 18)
+}
+
+/// Yes (0) and no (1), below a question.
+pub fn bluetooth_answer(i: usize) -> Rect {
+    Rect::new(PX + i as i32 * 92, ROWS_Y + 86, 84, 26)
+}
+
+/// shortcut: the nearest devices past the first ones are paired from jsh
+/// only, until the page scrolls.
+pub const BLUETOOTH_ROWS: usize = 11;
+
+pub fn bluetooth_row(i: usize) -> Rect {
+    Rect::new(PX, ROWS_Y + 145 + i as i32 * 26, PR - PX, 26)
+}
+
+/// Its buttons: pair, connect or disconnect (0), and forget (1).
+pub fn bluetooth_button(i: usize, k: usize) -> Rect {
+    let r = bluetooth_row(i);
+    if k == 0 { Rect::new(r.right() - 192, r.y + 2, 96, 22) } else { Rect::new(r.right() - 90, r.y + 2, 84, 22) }
+}
+
+pub const SEARCH_W: i32 = 96;
+
+/// What a device's first button does: its name, and the order.
+pub fn bluetooth_order(d: &host::Device) -> (&'static str, Order) {
+    match d.status {
+        Status::Found => (lang::key!("pair"), Order::Pair(d.id)),
+        Status::Pairing => (lang::key!("cancel"), Order::Answer(false)),
+        Status::Paired => (lang::key!("connect"), Order::Connect(d.id)),
+        Status::Connecting | Status::Connected => (lang::key!("disconnect"), Order::Disconnect(d.id)),
+    }
+}
+
+fn bluetooth_hit(b: &host::View, x: i32, y: i32) -> Option<Order> {
+    let on = matches!(b.state, host::State::On | host::State::Starting);
+    if bluetooth_toggle().contains(x, y) {
+        return Some(Order::On(!on));
+    }
+    if b.state != host::State::On {
+        return None;
+    }
+    match b.question {
+        Some((_, q)) if bluetooth_answer(1).contains(x, y) => return Some(Order::Answer(false)).filter(|_| !matches!(q, Question::Type(_))),
+        Some((_, q)) if bluetooth_answer(0).contains(x, y) => return Some(Order::Answer(!matches!(q, Question::Type(_)))),
+        _ => {}
+    }
+    if foot_button(SEARCH_W).contains(x, y) {
+        return Some(Order::Search);
+    }
+    b.devices.iter().flatten().take(BLUETOOTH_ROWS).enumerate().find_map(|(i, d)| {
+        if bluetooth_button(i, 0).contains(x, y) {
+            return Some(bluetooth_order(d).1);
+        }
+        (!matches!(d.status, Status::Found | Status::Pairing) && bluetooth_button(i, 1).contains(x, y)).then_some(Order::Forget(d.id))
+    })
+}
+
 /// What is at `(x, y)` on section `s`'s page, or in the list.
 pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
     if x < SIDE_W {
@@ -638,6 +709,7 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
                 test_button().contains(x, y).then_some(Hit::Test)
             }
         }
+        Section::Bluetooth => bluetooth_hit(v.bluetooth?, x, y).map(Hit::Bluetooth),
         Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout).or_else(|| arrows(selector(1), x, y).map(Hit::Language)),
         Section::DateTime => {
             arrows(selector(0), x, y).map(Hit::Zone).or_else(|| clock_toggle().contains(x, y).then_some(Hit::Clock))

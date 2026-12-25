@@ -1,4 +1,4 @@
-//! Cryptography for TLS, written for arcane (no crates): hashes, HKDF,
+//! Cryptography for TLS and Bluetooth, written for arcane (no crates): hashes, HKDF,
 //! authenticated encryption, X25519 and signature checks. Everything that
 //! touches a secret runs in constant time; signature checks only see public
 //! data.
@@ -6,8 +6,10 @@
 pub mod aes_gcm;
 pub mod bigint;
 pub mod chacha20poly1305;
+pub mod cmac;
 pub mod ecdsa;
 pub mod hkdf;
+pub mod p256;
 pub mod rsa;
 pub mod sha512;
 pub mod x25519;

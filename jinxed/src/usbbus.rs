@@ -85,6 +85,7 @@ pub struct Found {
     pub disks: u32,
     pub pads: u32,
     pub sounds: u32,
+    pub radios: u32,
     /// One of the inputs was `State::tired` of: no success for the back-off.
     pub slow: bool,
 }
@@ -110,7 +111,7 @@ impl Found {
 
     /// Something that costs nothing to plug in again and again.
     fn any_input(&self) -> bool {
-        self.keyboards + self.mice + self.pads + self.sounds > 0 && !self.slow
+        self.keyboards + self.mice + self.pads + self.sounds + self.radios > 0 && !self.slow
     }
 }
 
@@ -119,7 +120,7 @@ impl Found {
 impl core::fmt::Display for Found {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
         write!(f, "{} keyboards, {} mice, {} hubs", self.keyboards, self.mice, self.hubs)?;
-        for (n, what) in [(self.disks, "disks"), (self.pads, "gamepads")] {
+        for (n, what) in [(self.disks, "disks"), (self.pads, "gamepads"), (self.radios, "bluetooth")] {
             if n > 0 {
                 write!(f, ", {} {}", n, what)?;
             }

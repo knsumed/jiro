@@ -308,6 +308,7 @@ pub fn changed() {
 /// Syncs the files when it is time. Called by jsh's task.
 pub fn poll() {
     crate::lx::shared::poll();
+    crate::bluetooth::poll();
     // SAFETY: as in `changed`.
     let at = unsafe { &mut *addr_of_mut!(SYNC_AT) };
     if at.is_some_and(|t| t <= crate::sched::now_ms()) {

@@ -19,6 +19,7 @@ pub use alloc::string::String;
 use core::fmt::{self, Display, Write};
 
 mod apps;
+pub mod bluetooth;
 pub mod desk;
 pub mod shell;
 pub mod web;
@@ -26,7 +27,7 @@ pub mod web;
 /// A text in English, French, Spanish and German.
 pub type Row = [&'static str; 4];
 
-const TABLES: [&[Row]; 4] = [desk::ROWS, shell::ROWS, apps::ROWS, web::ROWS];
+const TABLES: [&[Row]; 5] = [bluetooth::ROWS, desk::ROWS, shell::ROWS, apps::ROWS, web::ROWS];
 
 /// Languages: the name in region.txt, its own name for itself, what Linux
 /// programs call it, and whether arcane speaks it yet. In the order of `Row`.

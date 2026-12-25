@@ -88,6 +88,27 @@ fn attach(kind: Kind, desc: &[u8], id: Id) -> Option<(u8, What)> {
     Some((n as u8, what))
 }
 
+/// A device over Bluetooth with report descriptor `desc`, that calls itself
+/// `name`: as `attach`. What it types is not taken without `keys`.
+pub fn wireless(desc: &[u8], keys: bool, name: &str) -> Option<(u8, What)> {
+    let (n, mut what) = attach(Kind::Other, desc, Id::default())?;
+    let s = state();
+    if !keys {
+        (s.slots[n as usize].input.keys, what.keys) = (false, false);
+        if !what.pointer && !what.pad {
+            detach(n, sched::now_ms());
+            return None;
+        }
+    }
+    if let Some(p) = s.slots[n as usize].pad {
+        if !name.is_empty() {
+            s.pads[p as usize].rename(name.as_bytes());
+        }
+        crate::lx::pad::plugged(p, Did::Made { folder: false });
+    }
+    Some((n, what))
+}
+
 /// A control transfer to the device being set up: the setup packet, and
 /// where its data is. False if it failed.
 pub type Ask<'a> = &'a mut dyn FnMut(u64, Option<(u64, u16)>) -> bool;

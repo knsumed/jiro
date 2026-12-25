@@ -396,7 +396,6 @@ pub const ROWS: &[Row] = &[
     ["no card", "aucune carte", "sin tarjeta", "keine Karte"],
     ["no cable", "câble débranché", "sin cable", "kein Kabel"],
     ["connecting…", "connexion…", "conectando…", "verbindet…"],
-    ["connected", "connecté", "conectado", "verbunden"],
     ["do not disturb", "ne pas déranger", "no molestar", "nicht stören"],
     ["Clear", "Effacer", "Borrar", "Leeren"],
     ["clear", "effacer", "borrar", "leeren"],

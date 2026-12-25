@@ -46,6 +46,7 @@ pub const HELP: Row = [
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
   firewall [what]      who can reach us: allow <port>, close <port>, on, off
+  bluetooth            the wireless keyboards and mice (scan, pair, forget...)
   battery              the battery, the mains and the temperature
   report               write what this PC is made of, and arcane's messages,
                        on a USB stick, for whoever works on arcane
@@ -110,6 +111,7 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   volume [0-100]       afficher ou régler le volume
   net                  la carte réseau et ses adresses (run ping, run get)
   firewall [quoi]      qui nous joint : allow <port>, close <port>, on, off
+  bluetooth            claviers et souris sans fil (scan, pair, forget...)
   battery              la batterie, le secteur et la température
   report               écrire de quoi ce PC est fait et les messages d’arcane
                        sur une clé USB, pour qui travaille sur arcane
@@ -174,6 +176,7 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   volume [0-100]       mostrar o ajustar el volumen
   net                  la tarjeta de red y sus direcciones (run ping, run get)
   firewall [qué]       quién entra: allow <puerto>, close <puerto>, on, off
+  bluetooth            teclados y ratones sin cable (scan, pair, forget...)
   battery              la batería, la corriente y la temperatura
   report               escribir de qué está hecho este PC y los mensajes de
                        arcane en una memoria USB, para quien trabaja en arcane
@@ -239,6 +242,7 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   volume [0-100]       die Lautstärke anzeigen oder einstellen
   net                  die Netzwerkkarte und Adressen (run ping, run get)
   firewall [was]       wer uns erreicht: allow <Port>, close <Port>, on, off
+  bluetooth            Tastaturen und Mäuse ohne Kabel (scan, pair, forget...)
   battery              Akku, Netzstrom und Temperatur
   report               schreibt, woraus dieser PC besteht, und arcanes
                        Meldungen auf einen USB-Stick, für arcanes Entwickler
@@ -264,7 +268,7 @@ a && b: b, wenn a gut ging    a || b: b, wenn nicht    a ; b, a & b: beide
 ];
 
 pub const ROWS: &[Row] = &[
-    ["{}: the account file is private", "{} : le fichier du compte est privé", "{}: el archivo de la cuenta es privado", "{}: die Kontodatei ist privat"],
+    ["{}: this file is private", "{} : ce fichier est privé", "{}: este archivo es privado", "{}: diese Datei ist privat"],
     ["usage: {} NAME=value", "usage : {} NOM=valeur", "uso: {} NOMBRE=valor", "Aufruf: {} NAME=Wert"],
     ["{}: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet", "{} : une valeur avec des espaces se met entre guillemets (NOM=\"a b\") ; une commande après NOM=valeur n’est pas encore exécutée", "{}: un valor con espacios va entre comillas (NOMBRE=\"a b\"); una orden tras NOMBRE=valor aún no se ejecuta", "{}: ein Wert mit Leerzeichen gehört in Anführungszeichen (NAME=\"a b\"); ein Befehl nach NAME=Wert wird noch nicht ausgeführt"],
     ["{}: bad name: {}", "{} : nom incorrect : {}", "{}: nombre incorrecto: {}", "{}: ungültiger Name: {}"],

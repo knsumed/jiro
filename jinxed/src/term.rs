@@ -18,6 +18,7 @@ use jinxed::account::{self, Account};
 use jinxed::keyboard::{self, Decoder, Key};
 use jinxed::login::Login;
 use jinxed::memory::PAGE;
+use jinxed::settings;
 use jinxed::screen::{nearest, ACCENT_INDEX, PALETTE};
 use jinxed::tasks::Outcome;
 
@@ -404,6 +405,7 @@ impl Fg {
             Effect::Net => return net_out(out),
             Effect::Firewall(ask) => return crate::firewall::command(ask, out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
+            Effect::Bluetooth(o) => return bluetooth_out(o, out),
             Effect::Smart => return smart_out(out),
             Effect::Report => return crate::report::command(out),
             Effect::Suspend => return suspend_out(out),
@@ -628,6 +630,36 @@ fn suspend_out(out: &mut dyn Write) -> bool {
             false
         }
     }
+}
+
+/// `bluetooth`: does `order` first, then shows the devices, a line each:
+/// number, kind, state, name. False if it could not be done.
+fn bluetooth_out(order: Option<jinxed::bt::host::Order>, out: &mut dyn Write) -> bool {
+    if let Some(Err(why)) = order.map(crate::bluetooth::order) {
+        let _ = bad!(out, "bluetooth: {}", lang::tr(why));
+        return false;
+    }
+    let Some(b) = crate::bluetooth::view() else {
+        let _ = bad!(out, "bluetooth: {}", lang::t!("no bluetooth adapter"));
+        return false;
+    };
+    let _ = sayln!(out, "bluetooth: {}", lang::tr(settings::draw::bluetooth_state(&b)));
+    for d in b.devices.iter().flatten() {
+        let _ = write!(out, "{:>3}  {}, {}", d.id, lang::tr(d.class.name()), lang::tr(d.status.name()));
+        if let Some(full) = d.percent {
+            let _ = out.write_str(", ").and_then(|()| lang::say!(out, "{}%", full));
+        }
+        let _ = writeln!(out, ": {}", d.name.as_str());
+    }
+    if let Some((name, q)) = b.question {
+        let _ = settings::draw::question(name.as_str(), q, out).and_then(|()| out.write_str("\n"));
+        if !matches!(q, jinxed::bt::host::Question::Type(_)) {
+            let _ = sayln!(out, "(answer with: bluetooth yes, or bluetooth no)");
+        }
+    } else if let Some((name, what)) = b.note {
+        let _ = writeln!(out, "{}{}{}", name.as_str(), if name.as_str().is_empty() { "" } else { ": " }, lang::tr(what));
+    }
+    true
 }
 
 /// `smart`: each disk, and what it says of its health. Whether there is a

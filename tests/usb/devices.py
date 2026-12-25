@@ -3,7 +3,8 @@
 keyboard that sends one bit a key, media keys, a mouse with five buttons and
 two wheels, a touch screen, and two keyboards that do not answer. Each is behind a socket that QEMU's `usb-redir`
 connects to (the usbredir protocol, 0.7, with the extensions it
-wants on xHCI: packet sizes, ids of 64 bits, long transfers).
+wants on xHCI: packet sizes, ids of 64 bits, long transfers). "dongle" is a
+Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
 
   devices.py FOLDER NAME...   listens on FOLDER/NAME.sock for each device;
       a line "NAME=HEX" added to FOLDER/say makes it send that report (from
@@ -13,7 +14,8 @@ wants on xHCI: packet sizes, ids of 64 bits, long transfers).
   devices.py type TEXT        prints the reports of "keys" that type TEXT and
       Enter, as words for test-boot.sh's send.
 """
-import os, socket, struct, sys, threading, time
+import os, queue, socket, struct, sys, threading, time
+import bluetooth
 
 def h(s): return bytes.fromhex(s)
 
@@ -45,6 +47,7 @@ FACES = {
     # at all once configured.
     "deaf": (0x1209, 0x0004, "Deaf", [(3, 1, 1, NKRO, 32)]),
     "mute": (0x1209, 0x0005, "Mute", [(3, 1, 1, NKRO, 32)] * 4),
+    "dongle": (0x1209, 0x0006, "Radio", [(0xE0, 1, 1, None, 16)]),
 }
 
 class Device(threading.Thread):
@@ -123,8 +126,12 @@ class Device(threading.Thread):
                         self.configured = True
                         self.put(8, bytes([0, body[0]]), id)
                     elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
-                    elif kind in (15, 16): self.put(17, bytes([0, body[0]]), id)
+                    elif kind in (15, 16):
+                        if kind == 16: self.log.write("QEMU listens no more, for now\n")
+                        self.put(17, bytes([0, body[0]]), id)
                     elif kind == 100: self.control(id, body)
+                    elif kind == 101: self.bulk(id, body)
+                    elif kind == 21 and self.name == "dongle": self.cancel(id)
                     elif kind == 103:
                         self.log.write(f"out {body[4:].hex()}\n")
                         self.put(103, body[:4], id)
@@ -146,6 +153,93 @@ class Device(threading.Thread):
             data = h(what)
             self.put(103, struct.pack("<BBH", 0x81 + face, 0, len(data)) + data)
 
+class Dongle(Device):
+    """Commands on endpoint 0, events on 81, data on 82 and 02."""
+    def __init__(self, folder, name):
+        super().__init__(folder, name)
+        self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(text + "\n"))
+        self.asked, self.ready, self.turn, self.wire = [], [], threading.RLock(), threading.RLock()
+        # Its USB side answers at once, however long the devices think.
+        self.told, self.events = queue.Queue(), queue.Queue()
+        for work in (self.time, self.work, self.pump): threading.Thread(target=work, daemon=True).start()
+
+    def work(self):
+        while True:
+            do, b = self.told.get()
+            with self.turn: do(b)
+
+    def pump(self):
+        """Events, no faster than a slow controller takes them: QEMU throws
+        away what waits too long, which no wire does."""
+        while True:
+            self.put(103, self.events.get())
+            time.sleep(0.012)
+
+    def time(self):
+        while True:
+            time.sleep(0.5)
+            with self.turn: self.radio.tick()
+
+    def descriptor(self, kind, index):
+        if kind != 2: return super().descriptor(kind, index)
+        ends = b"".join(struct.pack("<BBBBHB", 7, 5, *e) for e in ((0x81, 3, 16, 1), (0x82, 2, 64, 0), (0x02, 2, 64, 0)))
+        calls = struct.pack("<BBBBBBBBB", 9, 4, 1, 0, 0, 0xE0, 1, 1, 0)
+        out = struct.pack("<BBBBBBBBB", 9, 4, 0, 0, 3, 0xE0, 1, 1, 0) + ends + calls
+        return struct.pack("<BBHBBBBB", 9, 2, 9 + len(out), 2, 1, 0, 0x80, 50) + out
+
+    def plug(self):
+        with self.wire: self.asked, self.ready = [], []
+        with self.turn:
+            for q in (self.told, self.events):
+                while not q.empty(): q.get()
+            self.radio.reset()
+        pad = lambda b: bytes(b) + bytes(32 - len(b))
+        self.put(4, struct.pack("<I", 1) + pad([0]) + pad([0xE0]) + pad([1]) + pad([1]))
+        types, every, mps = [255] * 32, [0] * 32, [0] * 32
+        types[0] = types[16] = 0
+        types[17], every[17], mps[17] = 3, 1, 16
+        for i in (2, 18): types[i], mps[i] = 2, 64
+        self.put(5, bytes(types + every + [0] * 32) + struct.pack("<32H", *mps))
+        self.put(1, struct.pack("<BBBBHH", 1, 0xE0, 1, 1, self.vendor, self.product))
+
+    def event(self, b):
+        # In packets of the endpoint, as an adapter does.
+        for i in range(0, len(b), 16): self.events.put(struct.pack("<BBH", 0x81, 0, len(b[i:i + 16])) + b[i:i + 16])
+
+    def data(self, b):
+        with self.wire:
+            self.ready += [b[i:i + 64] for i in range(0, len(b), 64)]
+            self.flow()
+
+    def flow(self):
+        while self.asked and self.ready:
+            (id, head), b = self.asked.pop(0), self.ready.pop(0)
+            self.put(101, struct.pack("<BBHIH", head[0], 0, len(b), head[3], 0) + b, id)
+
+    def bulk(self, id, body):
+        head = struct.unpack("<BBHIH", body[:10])
+        if head[0] & 0x80:
+            with self.wire:
+                self.asked.append((id, head))
+                return self.flow()
+        self.put(101, body[:10], id)
+        self.told.put((self.radio.acl, body[10:]))
+
+    def cancel(self, id):
+        with self.wire:
+            for a in [a for a in self.asked if a[0] == id]:
+                self.asked.remove(a)
+                self.put(101, struct.pack("<BBHIH", a[1][0], 1, 0, a[1][3], 0), id)
+
+    def control(self, id, body):
+        if body[2] != 0x20: return super().control(id, body)
+        self.put(100, body[:3] + b"\0" + body[4:10], id)
+        self.told.put((self.radio.command, body[10:]))
+
+    def say(self, face, what):
+        if what in ("gone", "back"): return super().say(face, what)
+        with self.turn: self.radio.say(what)
+
 if sys.argv[1] == "type":
     usages = {" ": 0x2C, ".": 0x37, "/": 0x38, "\n": 0x28, "0": 0x27, "^": 0x39}
     for c in sys.argv[2] + "\n":
@@ -155,7 +249,7 @@ if sys.argv[1] == "type":
 folder, names = sys.argv[1], sys.argv[2:]
 os.makedirs(folder, exist_ok=True)
 open(f"{folder}/say", "w").close()
-devices = {n: Device(folder, n) for n in names}
+devices = {n: (Dongle if n == "dongle" else Device)(folder, n) for n in names}
 for d in devices.values(): d.start()
 with open(f"{folder}/say") as f:
     while True:

@@ -416,6 +416,12 @@ pub fn power_changed(ui: &mut Ui) {
     }
 }
 
+pub fn bluetooth_changed(ui: &mut Ui) {
+    if ui.prefs.s.section == Section::Bluetooth {
+        redraw(ui);
+    }
+}
+
 /// The user's pictures, by name.
 fn find_pictures(ui: &mut Ui) {
     let mut names = [("", jfs::Kind::File); 64];
@@ -443,7 +449,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
         (key!("nvidia gpu"), "", false),
         (key!("wi-fi"), "", false),
-        (key!("bluetooth"), "", false),
+        (key!("bluetooth"), "USB (HCI)", crate::bluetooth::there()),
     ]
 }
 
@@ -521,6 +527,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let n = services(&mut svc);
     let mut ports = [Open { port: 0, to: Name::EMPTY }; MAX_OPEN];
     let n_open = let_in(&mut ports);
+    let bluetooth = crate::bluetooth::view();
     let p = &ui.prefs;
     let view = View {
         look: &p.look,
@@ -537,6 +544,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         services: &svc[..n],
         facts: &facts,
         sleep: crate::suspend::settings(),
+        bluetooth: bluetooth.as_ref(),
         note: p.note,
     };
     f(&p.s, &view)
@@ -627,6 +635,7 @@ fn apply(ui: &mut Ui, e: Effect) {
                 ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
         }
+        Effect::Bluetooth(o) => ui.prefs.note = crate::bluetooth::order(o).err(),
         Effect::Restart => act(ui, jinxed::desktop::Action::Restart),
         Effect::ShutDown => act(ui, jinxed::desktop::Action::ShutDown),
         Effect::Start(name) | Effect::Stop(name) => {

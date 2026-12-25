@@ -10,6 +10,7 @@ mod cursor;
 mod firewall;
 mod disk;
 mod block;
+mod bluetooth;
 #[cfg(feature = "big-jinxed")]
 mod big;
 mod ahci;

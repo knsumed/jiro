@@ -246,15 +246,15 @@ fn the_account_file_is_private() {
     let mut sh = Sh::new();
     sh.run("write /arcane/system/x.txt hi");
     let p = "/arcane/system/account.txt";
-    assert_eq!(sh.out(&[&format!("write {} hi", p)]), "write: the account file is private\n");
-    assert_eq!(sh.out(&[&format!("add {} hi", p)]), "add: the account file is private\n");
-    assert_eq!(sh.out(&[&format!("cat {}", p)]), "cat: the account file is private\n");
-    assert_eq!(sh.out(&["cd /arcane/system", "cat ../system/./account.txt"]), "cat: the account file is private\n");
-    assert_eq!(sh.out(&[&format!("delete {}", p)]), "delete: the account file is private\n");
-    assert_eq!(sh.out(&[&format!("move {} /arcane/home/a.txt", p)]), "move: the account file is private\n");
-    assert_eq!(sh.out(&[&format!("move /arcane/system/x.txt {}", p)]), "move: the account file is private\n");
-    assert_eq!(sh.out(&["move /arcane/system /arcane/home/s"]), "move: the account file is private\n");
-    assert_eq!(sh.out(&["delete /arcane/system"]), "delete: the account file is private\n");
+    assert_eq!(sh.out(&[&format!("write {} hi", p)]), "write: this file is private\n");
+    assert_eq!(sh.out(&[&format!("add {} hi", p)]), "add: this file is private\n");
+    assert_eq!(sh.out(&[&format!("cat {}", p)]), "cat: this file is private\n");
+    assert_eq!(sh.out(&["cd /arcane/system", "cat ../system/./account.txt"]), "cat: this file is private\n");
+    assert_eq!(sh.out(&[&format!("delete {}", p)]), "delete: this file is private\n");
+    assert_eq!(sh.out(&[&format!("move {} /arcane/home/a.txt", p)]), "move: this file is private\n");
+    assert_eq!(sh.out(&[&format!("move /arcane/system/x.txt {}", p)]), "move: this file is private\n");
+    assert_eq!(sh.out(&["move /arcane/system /arcane/home/s"]), "move: this file is private\n");
+    assert_eq!(sh.out(&["delete /arcane/system"]), "delete: this file is private\n");
     assert_eq!(sh.out(&["cat /arcane/system/x.txt"]), "hi\n");
 }
 
@@ -262,7 +262,7 @@ fn the_account_file_is_private() {
 fn no_account_file_moved_into_place() {
     let mut sh = Sh::new();
     sh.run("write /arcane/home/account.txt arcane account 1");
-    assert_eq!(sh.out(&["move /arcane/home/account.txt /arcane/system"]), "move: the account file is private\n");
+    assert_eq!(sh.out(&["move /arcane/home/account.txt /arcane/system"]), "move: this file is private\n");
     assert_eq!(sh.out(&["cat /arcane/home/account.txt"]), "arcane account 1\n");
     assert_eq!(sh.out(&["ls /arcane/system"]).contains("account.txt"), false);
 }
@@ -297,7 +297,7 @@ fn jfetch_takes_only_the_name_from_the_account_file() {
     // Its salt and hash are in no field of what jsh hands on.
     let shown = format!("{local:?}");
     assert!(!shown.contains("hash") && !shown.contains("salt"), "{shown}");
-    assert_eq!(sh.run("cat /arcane/system/account.txt").1, "cat: the account file is private\n");
+    assert_eq!(sh.run("cat /arcane/system/account.txt").1, "cat: this file is private\n");
     // A damaged file: no name.
     sh.vol.write(crate::account::PATH, b"arcane account 1\nname pao\n").unwrap();
     let (Effect::Jfetch(local), _) = sh.run("fastfetch") else { panic!() };
@@ -308,7 +308,7 @@ fn jfetch_takes_only_the_name_from_the_account_file() {
 fn protected_paths() {
     assert_eq!(sh(&["delete /arcane"]), "delete: can't change /arcane\n");
     assert_eq!(sh(&["delete /"]), "delete: can't change /\n");
-    assert_eq!(sh(&["move / x"]), "move: the account file is private\n");
+    assert_eq!(sh(&["move / x"]), "move: this file is private\n");
     assert_eq!(sh(&["write /x.txt hi"]), "write: can't change /x.txt\n");
 }
 
@@ -544,6 +544,13 @@ fn net_command() {
     let mut s = Sh::new();
     assert_eq!(s.run("net").0, Effect::Net);
     assert_eq!(s.run("net now"), (Effect::None, "usage: net\n".into()));
+    use crate::bt::host::Order;
+    assert_eq!(s.run("bluetooth").0, Effect::Bluetooth(None));
+    assert_eq!(s.run("bluetooth scan").0, Effect::Bluetooth(Some(Order::Search)));
+    assert_eq!(s.run("bluetooth pair 12").0, Effect::Bluetooth(Some(Order::Pair(12))));
+    for bad in ["bluetooth what", "bluetooth pair", "bluetooth pair 1 2", "bluetooth pair -1", "bluetooth on 1", "bluetooth forget 65536"] {
+        assert!(s.run(bad).1.starts_with("usage: bluetooth"), "{bad}");
+    }
     assert_eq!(s.run("battery").0, Effect::Battery);
     assert_eq!(s.run("report").0, Effect::Report);
     assert_eq!(s.run("suspend").0, Effect::Suspend);
@@ -717,7 +724,7 @@ fn copies_are_whole_and_private_files_stay() {
         "rm -r /arcane/system",
         "mv /arcane/system/account.txt x",
     ]);
-    assert_eq!(out, "cp: the account file is private\n".repeat(3) + "rm: the account file is private\nmv: the account file is private\n");
+    assert_eq!(out, "cp: this file is private\n".repeat(3) + "rm: this file is private\nmv: this file is private\n");
 }
 
 #[test]
@@ -744,8 +751,8 @@ fn nothing_holding_the_account_file_is_copied_or_moved() {
     ]);
     assert_eq!(
         out,
-        "cp: the account file is private\n".repeat(3)
-            + "mv: the account file is private\nmv: won't move /arcane/home\nren: won't move /arcane/home\n\
+        "cp: this file is private\n".repeat(3)
+            + "mv: this file is private\nmv: won't move /arcane/home\nren: won't move /arcane/home\n\
                rm: won't delete /arcane/system/programs and all it holds\nmv: won't move /arcane/system/programs\n"
     );
     assert!(sh.vol.info("/arcane/x").is_err() && sh.vol.info("/arcane/home/x").is_err());
@@ -818,9 +825,9 @@ fn output_goes_to_files() {
     assert_eq!(sh.out(&["cat nothing | search x"]), "cat: not found: nothing\n");
     // Never the account file, and a line that is not clear does nothing.
     sh.vol.write(crate::account::PATH, b"secret").unwrap();
-    assert_eq!(sh.out(&["echo x > /arcane/system/account.txt"]), "jsh: the account file is private\n");
-    assert_eq!(sh.out(&["sort < /arcane/system/account.txt"]), "jsh: the account file is private\n");
-    assert_eq!(sh.out(&["search s /arcane/system/account.txt"]), "search: the account file is private\n");
+    assert_eq!(sh.out(&["echo x > /arcane/system/account.txt"]), "jsh: this file is private\n");
+    assert_eq!(sh.out(&["sort < /arcane/system/account.txt"]), "jsh: this file is private\n");
+    assert_eq!(sh.out(&["search s /arcane/system/account.txt"]), "search: this file is private\n");
     assert_eq!(sh.out(&["ls |"]), "jsh: a command is missing next to |\n");
     assert_eq!(sh.out(&["echo a > b > c"]), "jsh: one > (or >>) and one <, each with one file, after the command\n");
     assert_eq!(sh.out(&["echo a >"]), "jsh: no file after >\n");
@@ -860,7 +867,7 @@ fn stars_stand_for_names() {
     sh.vol.write(crate::account::PATH, b"secret").unwrap();
     assert!(!sh.out(&["ls /arcane/system/*"]).contains("account"));
     assert_eq!(sh.out(&["cat /arcane/system/acc*"]), "cat: not found: /arcane/system/acc*\n");
-    assert_eq!(sh.out(&["ls /arcane/system/account.txt", "ls /arcane/system/account.txt notes.txt"]), "ls: the account file is private\n".repeat(2) + "notes.txt\n");
+    assert_eq!(sh.out(&["ls /arcane/system/account.txt", "ls /arcane/system/account.txt notes.txt"]), "ls: this file is private\n".repeat(2) + "notes.txt\n");
     // A name holding `\` is never a path out of its folder.
     sh.vol.make_folder("/arcane/home/d").unwrap();
     sh.vol.write("/arcane/home/d/x\\..\\..\\notes.txt", b"x").unwrap();

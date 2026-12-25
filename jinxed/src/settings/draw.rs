@@ -12,7 +12,7 @@ use crate::desktop::draw::controls;
 use crate::gfx::{Canvas, Font, CELL_H, CELL_W};
 use crate::mac;
 use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
-use lang::{say, t, tr};
+use lang::{key, say, t, tr};
 
 const SEP: Color = 0x281f3a;
 const OFF: Color = 0x524a66;
@@ -348,8 +348,8 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Taskbar => taskbar_page(&mut p, v),
         Section::Display => display(&mut p, s, v),
         Section::Sound => sound(&mut p, v),
-        Section::Bluetooth => wireless(&mut p, "bluetooth", "paired devices will appear here", "search"),
-        Section::WiFi => wireless(&mut p, "wi-fi", "networks will appear here", "scan"),
+        Section::Bluetooth => bluetooth(&mut p, v),
+        Section::WiFi => wifi(&mut p),
         Section::Drivers => drivers(&mut p, v),
         Section::Account => account(&mut p, s, v),
         Section::Keyboard => keyboard(&mut p, v),
@@ -803,27 +803,130 @@ fn sound(p: &mut Page, v: &View) {
     p.foot("48 kHz · 16-bit stereo", t!("output 1 of 1"));
 }
 
-fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {
+/// Up to `n` characters of a device's name.
+fn short(name: &Name, n: usize) -> &str {
+    let s = name.as_str();
+    s.char_indices().nth(n).map_or(s, |(at, _)| &s[..at])
+}
+
+/// A question of Bluetooth's, for the settings and jsh.
+pub fn question(name: &str, q: Question, out: &mut dyn Write) -> core::fmt::Result {
+    /// As the device shows them, or as they are typed.
+    struct Digits(u32);
+    impl core::fmt::Display for Digits {
+        fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+            write!(f, "{:06}", self.0)
+        }
+    }
+    match q {
+        Question::Type(n) => say!(out, "type {} on {}, then enter", Digits(n), name),
+        Question::Compare(n) => say!(out, "does {1} show {0}?", Digits(n), name),
+        Question::NoCode => say!(out, "{} shows no code: anyone near could be it. Pair?", name),
+    }
+}
+
+/// The state of the adapter, in words.
+pub fn bluetooth_state(b: &host::View) -> &'static str {
+    match b.state {
+        host::State::Off => key!("off"),
+        host::State::Starting => key!("starting"),
+        host::State::Dead => key!("does not work"),
+        host::State::On if b.searching => key!("looking for devices"),
+        host::State::On => key!("on"),
+    }
+}
+
+fn bluetooth(p: &mut Page, v: &View) {
+    const NAME: usize = 20;
     p.group(ROWS_Y - 2, ROWS_Y + 40);
-    p.row(ROWS_Y, name, true);
+    p.row(ROWS_Y, "bluetooth", true);
+    let Some(b) = v.bluetooth else {
+        p.toggle(bluetooth_toggle(), false, false);
+        p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), "no bluetooth adapter", t!(" - plug one into a USB port."));
+        p.foot("paired devices will appear here", "");
+        return;
+    };
+    let on = b.state == host::State::On;
+    let toggle = bluetooth_toggle();
+    p.toggle(toggle, on || b.state == host::State::Starting, true);
+    p.text(toggle.right() + 60, toggle.y + 1, bluetooth_state(b), DIM);
+
+    // One line: a question, why something did not work, or what happened.
+    let mut said = Buf::<200>::new();
+    let _ = match (b.question, v.note, b.note) {
+        (Some((name, q)), ..) => question(short(&name, NAME), q, &mut said),
+        (_, Some(why), _) => said.write_str(tr(why)),
+        (_, _, Some((name, what))) if name.as_str().is_empty() => said.write_str(tr(what)),
+        (_, _, Some((name, what))) => write!(said, "{}: {}", short(&name, NAME), tr(what)),
+        _ => Ok(()),
+    };
+    if !said.as_str().is_empty() {
+        let r = Rect::new(PX, ROWS_Y + 48, PR - PX, 32);
+        #[cfg(test)]
+        assert!(p.a.name().width(said.as_str()) <= r.w - 24, "{:?} does not fit", said.as_str());
+        p.note(r, "", "");
+        p.raw(r.x + 22, r.y + 8, said.as_str(), TEXT_BRIGHT);
+    }
+    match b.question {
+        Some((_, Question::Type(_))) => p.button(bluetooth_answer(0), "cancel", false),
+        Some(_) => {
+            p.button(bluetooth_answer(0), "yes", true);
+            p.button(bluetooth_answer(1), "no", false);
+        }
+        None => {}
+    }
+
+    let n = b.devices.iter().flatten().count().min(BLUETOOTH_ROWS);
+    let first = bluetooth_row(0);
+    let cols = [12, 212, 304];
+    p.table(Rect::new(first.x, first.y - 25, first.w, 26 + n.max(1) as i32 * 26), &[(cols[0], "device"), (cols[1], "kind"), (cols[2], "state")]);
+    if n == 0 {
+        p.label(first, "nothing to show", GREY);
+    }
+    for (i, d) in b.devices.iter().flatten().take(n).enumerate() {
+        let r = bluetooth_row(i);
+        if i > 0 {
+            p.fill(Rect::new(r.x + 1, r.y, r.w - 2, 1), if p.mac { mac::RULE } else { 0x1a1a1a });
+        }
+        let lit = d.status == Status::Connected;
+        p.raw(r.x + cols[0], r.y + 5, short(&d.name, 24), if lit { WHITE } else { TEXT_BRIGHT });
+        p.text(r.x + cols[1], r.y + 5, d.class.name(), DIM);
+        let x = p.text(r.x + cols[2], r.y + 5, d.status.name(), if lit { TEXT_BRIGHT } else { GREY });
+        if let Some(full) = d.percent {
+            let mut t = Buf::<16>::new();
+            let _ = t.write_str(" · ").and_then(|()| say!(t, "{}%", full));
+            p.said(x, r.y + 5, t.as_str(), DIM);
+        }
+        if !on {
+            continue;
+        }
+        p.button(bluetooth_button(i, 0), bluetooth_order(d).0, false);
+        if !matches!(d.status, Status::Found | Status::Pairing) {
+            p.button(bluetooth_button(i, 1), "forget", false);
+        }
+    }
+    p.foot("press the pairing button of a device, then search", "");
+    if on {
+        p.button(foot_button(SEARCH_W), "search", true);
+    }
+}
+
+fn wifi(p: &mut Page) {
+    p.group(ROWS_Y - 2, ROWS_Y + 40);
+    p.row(ROWS_Y, "wi-fi", true);
     p.toggle(Rect::new(CX, ROWS_Y + 10, 36, 18), false, false);
     p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), "no adapter driver yet - coming later.", t!(" jinxed cannot use it so far."));
     let t = Rect::new(PX, ROWS_Y + 96, PR - PX, 150);
-    let cols: &[(i32, &str)] = if name == "wi-fi" {
-        &[(12, "network"), (220, "security"), (380, "signal")]
-    } else {
-        &[(12, "device"), (220, "state")]
-    };
-    p.table(t, cols);
+    p.table(t, &[(12, "network"), (220, "security"), (380, "signal")]);
     p.label(Rect::new(t.x, t.y + 24, t.w, t.h - 24), "nothing to show", GREY);
-    p.foot(empty, "");
+    p.foot("networks will appear here", "");
     if p.mac {
         let r = p.at(foot_button(76));
-        controls::button(p.c, &p.a.label(), r, button, false, false);
+        controls::button(p.c, &p.a.label(), r, "scan", false, false);
     } else {
         p.fill(foot_button(76), BLACK);
         p.frame(foot_button(76), DARK_LINE);
-        p.label(foot_button(76), button, OFF);
+        p.label(foot_button(76), "scan", OFF);
     }
 }
 

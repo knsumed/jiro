@@ -3,7 +3,8 @@
 //! all: devices are given their address, asked what they are, and kept if
 //! they are inputs (`input`), hubs (`usbbus`) or disks (`usbdisk`). As with
 //! `xhci`, the timer looks at what came, every tick; and at the ports, as
-//! nothing says that one changed, a few times a second.
+//! nothing says that one changed, a few times a second. A Bluetooth adapter
+//! (`bluetooth`) too.
 //! shortcut: no network device here, when someone shares a phone's
 //! connection with a PC that has no xHCI controller.
 
@@ -15,12 +16,13 @@ use jinxed::usb::hid::{self, MAX_INTERFACES};
 use jinxed::usb::hub::{self, Class};
 use jinxed::usb::msc::Fault;
 use jinxed::usb::pipe::{self, End, Pipe, Transfer, EARS};
-use jinxed::usb::{hotplug, setup};
+use jinxed::bt::host::ACL_MAX;
+use jinxed::usb::{self, hotplug, setup};
 
 use crate::input::{self, What};
 use crate::usbbus::{self, clear, delay, delay_us, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS};
 use crate::usbdisk::{Bulk, Unit, UsbDisk, MAX_DISKS};
-use crate::{mmio, pci, sched};
+use crate::{bluetooth, mmio, pci, sched};
 
 mod ehci;
 mod ohci;
@@ -79,6 +81,23 @@ enum For {
     /// lights: none once it did not take them.
     Input(u8, u8, Option<Pipe>),
     Hub,
+    /// A Bluetooth adapter's events, or its data (true): a bulk endpoint,
+    /// which is asked just as often.
+    /// shortcut: a packet every 8 ms at most, 16 bytes of events: late where
+    /// hundreds of devices are heard, and too few for sound; to be listened
+    /// to in longer transfers when either matters without xHCI.
+    Radio(bool),
+}
+
+/// A Bluetooth adapter: where it takes commands, and data.
+struct Radio {
+    slot: u32,
+    root: u32,
+    ep0: Pipe,
+    out: (Pipe, bool),
+    /// Its page for what is sent.
+    page: u64,
+    dead: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -105,6 +124,7 @@ struct Old {
     state: State,
     ears: [Option<Ear>; EARS],
     hubs: [Option<Hub<Old>>; MAX_HUBS],
+    radio: Option<Radio>,
     polls: u32,
     bad_probes: u32,
     /// The slot taken last.
@@ -162,6 +182,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut
                 state: State::new(),
                 ears: [None; EARS],
                 hubs: [const { None }; MAX_HUBS],
+                radio: None,
                 polls: 0,
                 bad_probes: 0,
                 last: 0,
@@ -265,6 +286,8 @@ impl Old {
                     if let For::Input(n, ..) = whose {
                         input::report(n, report, now);
                         any = true;
+                    } else if let For::Radio(data) = whose {
+                        bluetooth::said(data, report);
                     } else if let Some(h) = self.hubs.iter_mut().flatten().find(|h| h.slot == e.slot) {
                         self.state.hub_event |= h.said(report);
                     }
@@ -281,6 +304,10 @@ impl Old {
                     input::release(n, now);
                     e.dead = true;
                     any = true;
+                }
+                (_, For::Radio(_)) => {
+                    e.dead = true;
+                    bluetooth::broken();
                 }
                 (_, For::Hub) => {
                     // Stalled or gone: its ports are not looked at again.
@@ -384,6 +411,11 @@ impl Old {
             return None;
         }
         usbbus::met(&self.state, at, Some(desc));
+        if let Some(f) = usb::bt::find(desc) {
+            self.radio(frames, at, slot, ep0, buf, f)?;
+            found.radios += 1;
+            return Some(());
+        }
         let known = hub::interface(desc).map(|(_, i)| i).filter(|i| matches!(i.class, Class::Hub | Class::Storage));
         let inputs = hid::interfaces(desc);
         if known.is_none() && inputs[0].is_none() || !self.control(&mut ep0, slot, setup(0, 9, desc[5] as u16, 0, 0), None) {
@@ -411,6 +443,66 @@ impl Old {
                 kept
             }
         }
+    }
+
+    /// Bluetooth adapter `f` in `slot`: configured, and listened to.
+    fn radio(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, mut ep0: Pipe, buf: u64, f: usb::bt::Found) -> Option<()> {
+        // Each packet in goes to its own half of the page.
+        const PART: u64 = PAGE / 2;
+        let ends = [f.events, f.data_in, f.data_out];
+        let mut free = (0..EARS).filter(|&i| self.ears[i].is_none());
+        let (events, data) = (free.next()?, free.next()?);
+        if bluetooth::there() || !ends.iter().all(|e| sound(at.speed, e.1)) {
+            return None;
+        }
+        let page = self.state.page_for(frames, slot)?;
+        clear(page, 18);
+        if !self.control(&mut ep0, slot, setup(0x80, 6, 0x0100, 0, 18), Some((page, 18))) || !self.control(&mut ep0, slot, setup(0, 9, f.config as u16, 0, 0), None) {
+            return None;
+        }
+        // SAFETY: the device's page.
+        if !bluetooth::plugged(unsafe { ((page + 8) as *const [u8; 4]).read_volatile() }) {
+            return None;
+        }
+        let pipe = |(endpoint, mps, _): usb::bt::Endpoint, into| Pipe { endpoint, into, mps, ..ep0 };
+        for (i, e, k) in [(events, f.events, 0), (data, f.data_in, 1)] {
+            self.ears[i] = Some(Ear { whose: For::Radio(k == 1), slot, pipe: pipe(e, true), buf: buf + k * PART, len: e.1, toggle: false, on: false, errors: 0, dead: false });
+        }
+        self.radio = Some(Radio { slot, root: at.root, ep0, out: (pipe(f.data_out, false), false), page, dead: false });
+        Some(())
+    }
+
+    /// From the timer: what the Bluetooth adapter is to be told, a command
+    /// and a packet at most.
+    /// shortcut: the tick waits until it took them, and gives up one that
+    /// needs more than 100 ms, until these controllers have a transfer that
+    /// is started in one tick and looked at in another.
+    fn radio_tick(&mut self, now: u64) {
+        match &self.radio {
+            None => return,
+            // Also when the user turns it on again.
+            Some(r) if r.dead => return bluetooth::broken(),
+            Some(_) => {}
+        }
+        bluetooth::tick(now);
+        // Taken out: a wait may hear of the ears meanwhile.
+        let Some(mut r) = self.radio.take() else { return };
+        self.state.hot = true;
+        if let Some(c) = bluetooth::next_command() {
+            // SAFETY: the device's page.
+            unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), r.page as *mut u8, c.len()) };
+            r.dead = !self.control(&mut r.ep0, r.slot, setup(0x20, 0, 0, 0, c.len() as u16), Some((r.page, c.len() as u16)));
+        }
+        // SAFETY: as above; nothing is being sent from it.
+        if let Some(n) = bluetooth::next_data(unsafe { &mut *(r.page as *mut [u8; ACL_MAX]) }) {
+            let t = Transfer { pipe: r.out.0, setup: None, bufs: &[r.page], len: n as u32, toggle: r.out.1 };
+            match self.transfer(&t, self.state.patience(), Some(r.root)) {
+                End::Done(_, toggle) => r.out.1 = toggle,
+                _ => r.dead = true,
+            }
+        }
+        self.state.hot = false;
+        self.radio = Some(r);
     }
 
     /// Asks a disk that was starting whether it is ready, one a tick.
@@ -536,8 +628,13 @@ impl Bus for Old {
                 if e.on {
                     self.c.deafen(i);
                 }
-                if let For::Input(n, ..) = e.whose {
-                    input::detach(n, sched::now_ms());
+                match e.whose {
+                    For::Input(n, ..) => input::detach(n, sched::now_ms()),
+                    For::Radio(false) => {
+                        self.radio = None;
+                        bluetooth::unplugged();
+                    }
+                    _ => {}
                 }
             }
         }
@@ -576,6 +673,7 @@ pub fn tick(now: u64) {
         b.look(crate::process::frames(), now);
         b.start_disks(crate::process::frames(), now);
         b.show_lights();
+        b.radio_tick(now);
         b.c.rest();
         if any {
             sched::wake_key();
