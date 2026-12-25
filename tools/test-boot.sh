@@ -139,6 +139,9 @@ disk_mib() { echo $(($(stat -c %s build/arcane-disk.img) >> 20)); }
 sata_disk() { echo "-drive if=none,id=sd,format=raw,file=$1 -device ahci,id=ahci -device ide-hd,drive=sd,bus=ahci.0"; }
 nvme_disk() { echo "-drive if=none,id=nd,format=raw,file=$1 -device nvme,serial=arcane0,drive=nd"; }
 
+# wake: after "suspend", the monitor wakes it, some times over, for a busy machine.
+wake() { echo "until:asleep pause4 mon:system_wakeup pause2 mon:system_wakeup pause4 mon:system_wakeup"; }
+
 # send KEYS...: QEMU monitor commands for boot's keys
 send() {
   for k in "$@"; do
@@ -710,6 +713,17 @@ if grep -q "^64x64, [0-9]* pixels, at 0,0: 000000 -" build/resolution.vnc; then 
 else echo "FAIL [resolution] no pointer: $(cat build/resolution.vnc)"; ok=0; fi
 if [ "$(grep -o "memory: [0-9]* MiB / " build/resolution.serial | sort | uniq -c | awk '{print $1}')" = 2 ]; then echo "PASS [resolution] as much memory in use as before"
 else echo "FAIL [resolution] memory: $(grep -o "memory: [0-9]* MiB / " build/resolution.serial | tr '\n' ' ')"; ok=0; fi
+# After a suspend the size is the same, and can change again.
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=120 BOOT_VGA=virtio BOOT_EXTRA="-vnc unix:build/vnc.sock" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-sleep \
+  pause2 shot:res-sleep-1 $(keys "suspend") $(wake) until:awake:after pause3 $(keys "clear") pause1 shot:res-sleep-2 vnc:size:1600:900 until:1600x900:now pause3 shot:res-sleep-3
+serial_has resolution-sleep "suspend: awake after"
+serial_has resolution-sleep "screen: 1600x900 now"
+shot_size res-sleep-1 1024 768
+shot_size res-sleep-2 1024 768
+shot_size res-sleep-3 1600 900
+pixel res-sleep-2 600 732 54486a
+same_box res-sleep-1 res-sleep-2 280 733 300 34
 # Bochs's adapter: 1024x768 from the start; then smaller, and back at once.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-std shot:res-again \
@@ -734,7 +748,7 @@ serial_has resolution-low "screen: 1440x900 now"
 shot_size res-no 1280 800
 shot_size res-glass 1440 900
 rm -rf build/res-root
-for f in resolution resolution-std resolution-low; do
+for f in resolution resolution-sleep resolution-std resolution-low; do
   if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
 done
 
@@ -3520,6 +3534,17 @@ serial_lacks bluetooth-again "1  keyboard, paired"
 radio_has bluetooth-again "Thief: ended by the PC: 5"
 kill "$usb_pid"
 
+# After a suspend the adapter starts again and the mouse comes back.
+usb_devices dongle
+echo dongle=show,mouse >> build/usbdev/say
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_DISK=build/bluetooth-disk.img BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
+  boot build/arcane.img bluetooth-sleep until:bluetooth:on $(keys "bluetooth on" "bluetooth connect 1") until:mouse:connected pause1 $(keys "suspend") $(wake) until:awake:after pause4 \
+  $(keys "bluetooth connect 1") pause6 $(keys "bluetooth")
+kill "$usb_pid"
+serial_has bluetooth-sleep "suspend: awake after"
+count bluetooth-sleep -eq "$(grep -ac "bluetooth: mouse connected" build/bluetooth-sleep.serial)" 2 "times the mouse connected"
+
 # From the settings: search, and pair the mouse, the one device near. It is
 # taken out with its adapter, and comes back with it.
 usb_devices dongle
@@ -4243,8 +4268,6 @@ done
 # suspend: suspend to RAM and back, for real: QEMU powers all but the memory
 # off, and its monitor wakes it. A pc: IDE, e1000, PS/2, the text screen, a
 # Linux program that runs through it.
-# wake: the monitor wakes it, some times over, for a busy machine.
-wake() { echo "until:asleep pause4 mon:system_wakeup pause2 mon:system_wakeup pause4 mon:system_wakeup"; }
 rm -rf build/suspend-root && cp -r build/root build/suspend-root
 musl-gcc -static-pie -O2 -Wall -o build/suspend-root/arcane/home/sleeper tests/linux/sleeper.c
 rm -f build/suspend-disk.img
@@ -4433,6 +4456,15 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
     mon:set_link:box:off until:gateway:10.9.0.1 $(keys "run ping 10.9.0.1") mon:set_link:box:on pause8 $(keys "net")
   air_end wifi-known
   for line in "wifi: on home (" "network: 10.0.2.15" "network: now ath9k_htc (wi-fi)" "answer from 10.9.0.1 in " "network: now e1000"; do serial_has wifi-known "$line"; done
+  # After a suspend it joins again by itself.
+  wifi_start
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_DISK=build/wifi-disk.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-sleep until:gateway:10.9.0.1 pause2 $(keys "suspend") $(wake) \
+    until:awake:after pause15 $(keys "wifi" "run ping 10.9.0.1") pause6
+  air_end wifi-sleep
+  serial_has wifi-sleep "suspend: awake after"
+  serial_has wifi-sleep "answer from 10.9.0.1 in "
+  count wifi-sleep -ge "$(grep -c "wifi: on home (" build/wifi-sleep.serial)" 2 "times it joined"
   # The settings, in both looks: "old house" is chosen, its password typed.
   cp -r build/root build/wifi-root && rm -f build/wifi-root/arcane/system/appearance.txt
   jfs/target/release/mkjfs build/wifi-glass.img build/wifi-root >/dev/null
