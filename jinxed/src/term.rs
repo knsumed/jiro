@@ -574,6 +574,7 @@ fn jfetch_out(local: &Local, out: &mut dyn Write, on_screen: bool) {
         screen,
         accent: jinxed::appearance::accent(),
         cpu: arch::cpu_brand(&mut cpu),
+        cpus: crate::cpus::count(),
         memory_used: (frames.total_count() - frames.free_count()) * PAGE,
         memory_total: frames.total_count() * PAGE,
         disk_used: local.disk_used,

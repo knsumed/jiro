@@ -402,6 +402,7 @@ pub fn woken() {
 
 /// Turns the machine off. Returns if it is still on.
 pub fn shut_down() {
+    let cpus = cpus::alone();
     flush();
     let p = unsafe { *addr_of_mut!(POWER) };
     crate::kept::end(End::Clean);
@@ -424,6 +425,7 @@ pub fn shut_down() {
         outw(0xB004, 0x2000);
     }
     delay_ms(100);
+    cpus::again(cpus.unwrap_or(0));
 }
 
 /// Starts the machine again, once the files are safe.

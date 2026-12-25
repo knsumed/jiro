@@ -8,7 +8,7 @@ use jinxed::linux::fds::Fd;
 use jinxed::linux::notify::Did;
 use jinxed::linux::PAGE;
 
-use super::mem::{cstr, user};
+use super::mem::user;
 use super::misc::{boot_unix, real_ns};
 use super::{files, jobs, opens, Lx};
 use crate::process::{self, Space};
@@ -125,7 +125,7 @@ fn named(s: &Space, lx: &mut Lx, dirfd: i64, path: u64, flags: u64) -> Result<Op
     if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
         return Err(-EINVAL);
     }
-    if path == 0 || flags & AT_EMPTY_PATH != 0 && cstr(lx, s.root, path, 4096)?.is_empty() {
+    if path == 0 || flags & AT_EMPTY_PATH != 0 && user(lx, s.root, path, 1, false).ok_or(-EFAULT)?[0] == 0 {
         return match *lx.fds.get(dirfd).ok_or(-EBADF)? {
             Fd::File { open } | Fd::Dir { open } => Ok(Some(opens::get(open).path)),
             _ => Ok(None),

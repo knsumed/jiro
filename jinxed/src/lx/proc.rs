@@ -17,7 +17,7 @@ use jinxed::linux::{MAX_PAGES, PAGE};
 use jinxed::memory::paging::PageTables;
 use jinxed::tasks::{Outcome, MAX_TASKS};
 
-use super::mem::{self, cstr, user};
+use super::mem::{self, bytes, cstr, user};
 use super::Lx;
 use crate::arch::syscall64::Regs;
 use crate::process::{self, Identity, LoadError, Space};
@@ -283,12 +283,13 @@ pub fn clone3(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6]) -> Result<i64, 
     if a[1] < 64 || a[1] > 4096 {
         return Err(-EINVAL);
     }
-    let b = user(lx, s.root, a[0], a[1], false).ok_or(-EFAULT)?;
+    let more = user(lx, s.root, a[0], a[1], false).ok_or(-EFAULT)?[64..].iter().any(|&x| x != 0);
+    let b: [u8; 64] = bytes(lx, s.root, a[0]).ok_or(-EFAULT)?;
     let w = |k: usize| u64::from_le_bytes(b[k * 8..k * 8 + 8].try_into().unwrap());
     let (flags, child_tid, parent_tid, exit_signal, stack, stack_size, tls) = (w(0), w(2), w(3), w(4), w(5), w(6), w(7));
     // What it asks past what jinxed keeps must be zero.
     let pidfd = w(1);
-    if b[64..].iter().any(|&x| x != 0) || exit_signal > 64 || flags & 0xff != 0 {
+    if more || exit_signal > 64 || flags & 0xff != 0 {
         return Err(-EINVAL);
     }
     if (stack == 0) != (stack_size == 0) {
@@ -366,7 +367,7 @@ fn copy_pages(from: &mut Lx, from_root: u64, to: &mut Lx, to_root: u64) -> Resul
         }
     }
     // Pages the parent could write are read-only now.
-    mem::flush();
+    crate::cpus::flush(from_root);
     done
 }
 
@@ -395,13 +396,9 @@ fn strings(lx: &mut Lx, root: u64, list: u64, buf: &mut [u8], used: &mut usize, 
         if p == 0 {
             return Ok(i);
         }
-        let s = cstr(lx, root, p, (ARGS_MAX - *used) as u64).map_err(|_| -E2BIG)?;
-        if *used + s.len() > buf.len() {
-            return Err(-E2BIG);
-        }
-        buf[*used..*used + s.len()].copy_from_slice(s);
-        *slot = (*used, s.len());
-        *used += s.len();
+        let n = cstr(lx, root, p, &mut buf[*used..]).map_err(|_| -E2BIG)?.len();
+        *slot = (*used, n);
+        *used += n;
     }
     Err(-E2BIG)
 }
@@ -498,12 +495,8 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6])
         return Err(-EINVAL);
     }
     let root = s.root;
-    let p = cstr(lx, root, a[0], fs::MAX_PATH as u64 + 1)?;
-    // Its memory is not there any more when the new program is filled.
     let mut called = [0u8; fs::MAX_PATH + 1];
-    let called = &mut called[..p.len()];
-    called.copy_from_slice(p);
-    let mut p: &[u8] = called;
+    let mut p = cstr(lx, root, a[0], &mut called)?;
     let (mut from, open) = (s.cwd, if a[3] & abi::AT_EMPTY_PATH != 0 && p.is_empty() { lx.fds.get(dirfd).copied() } else { None });
     let its = if let Some(Fd::File { open }) = open { Some(jinxed::linux::view::shown(lx.view, super::opens::get(open).path.as_str())) } else { None };
     if let Some(its) = &its {

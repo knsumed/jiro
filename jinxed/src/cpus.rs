@@ -211,7 +211,18 @@ pub fn flush(root: u64) {
         // SAFETY: the same tables again.
         unsafe { arch::load_cr3(root) };
     }
-    ask(each(online()).filter(|&c| ROOTS[c].load(Relaxed) == root).fold(0, |m, c| m | 1 << c), FLUSH);
+    ask(with(root), FLUSH);
+}
+
+/// The same when only the page at `page` changed.
+pub fn flush_page(root: u64, page: u64) {
+    arch::invlpg(page);
+    ask(with(root), FLUSH);
+}
+
+/// The CPUs that have the page tables at `root` loaded.
+fn with(root: u64) -> u64 {
+    each(online()).filter(|&c| ROOTS[c].load(Relaxed) == root).fold(0, |m, c| m | 1 << c)
 }
 
 /// The same for all page tables: jinxed's part is in each of them.

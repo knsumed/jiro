@@ -13,7 +13,7 @@ use jinxed::tasks::Outcome;
 
 use super::Lx;
 use crate::process::{self, Identity};
-use crate::{arch, sched};
+use crate::{arch, cpus, sched};
 
 /// Free frames jinxed keeps for itself: a Linux program never takes them.
 const RESERVE: u64 = 1024;
@@ -39,16 +39,6 @@ pub fn mapped(root: u64, page: u64) -> bool {
 
 pub fn set_flags(root: u64, page: u64, f: u64) {
     PageTables::from_root(root).set_flags(&mut Identity, page, f);
-}
-
-/// Drops the translations of `[start, start + len)`: one, or all.
-fn flush_range(start: u64, len: u64) {
-    if len <= PAGE { arch::invlpg(start) } else { flush() }
-}
-
-pub fn flush() {
-    // SAFETY: reloading the same tables drops stale translations.
-    unsafe { arch::load_cr3(arch::cr3()) };
 }
 
 /// Maps a zeroed page; `Err` when the program may not have more memory.
@@ -127,7 +117,7 @@ fn copy_on_write(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<bool, Miss
     if let Some((mem, gen, n)) = v.kind.shared_page(page).filter(|p| super::memfd::tracked(p.0, p.1)) {
         super::memfd::mark(mem, gen, n, true);
         set_flags(root, page, flags(v.prot));
-        arch::invlpg(page);
+        cpus::flush_page(root, page);
         return Ok(true);
     }
     if e & BORROWED == 0 {
@@ -142,7 +132,8 @@ fn copy_on_write(lx: &mut Lx, root: u64, page: u64, v: Vma) -> Result<bool, Miss
         lx.shown = lx.shown.saturating_sub(1);
         own_copy(lx, root, page, mem, gen, n, v.prot)?;
     }
-    arch::invlpg(page);
+    // Another thread may read what was there on another CPU.
+    cpus::flush_page(root, page);
     Ok(true)
 }
 
@@ -231,14 +222,31 @@ fn read_room() -> Option<&'static mut [u8]> {
 }
 
 /// Unmaps and frees the pages of `[start, start + len)` that exist, and
-/// the tables left empty. Only mapped pages cost time.
+/// the tables left empty. Only mapped pages cost time. No CPU knows them any
+/// more once this returns.
 fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
     let mut t = PageTables::from_root(root);
     let end = start.saturating_add(len);
+    // Another thread may still write a page until all CPUs forgot it, and a
+    // free frame holds the way to the next one: not free before that.
+    let mut gone = [0u64; 128];
+    let mut n = 0;
+    let forget = |gone: &[u64]| {
+        cpus::flush(root);
+        gone.iter().for_each(|f| process::frames().free(*f));
+    };
     let mut next = t.next_mapped(&mut Identity, start, end);
+    if next.is_none() {
+        return;
+    }
     while let Some(page) = next {
         if let Some(frame) = t.unmap(&mut Identity, page) {
-            process::frames().free(frame);
+            if n == gone.len() {
+                forget(&gone);
+                n = 0;
+            }
+            gone[n] = frame;
+            n += 1;
             lx.pages = lx.pages.saturating_sub(1);
         } else {
             lx.shown = lx.shown.saturating_sub(1);
@@ -250,6 +258,7 @@ fn free_pages(lx: &mut Lx, root: u64, start: u64, len: u64) {
             lx.pages = lx.pages.saturating_sub(tables);
         }
     }
+    forget(&gone[..n]);
 }
 
 /// The areas that show memfd `id`, of every program, with its tables.
@@ -269,8 +278,8 @@ pub fn protect_shared(id: u8, gen: u16, pages: &[u64]) {
         for page in pages.iter().map(|n| base.wrapping_add(n * PAGE)).filter(|p| (v.start..v.end).contains(p)) {
             set_flags(root, page, flags(v.prot) & !WRITABLE);
         }
+        cpus::flush(root);
     }
-    flush();
 }
 
 /// No program has a page of memfd `id` any more, till it touches it again.
@@ -278,7 +287,6 @@ pub fn unmap_shared(id: u8, gen: u16) {
     for (lx, root, v, _) in areas_of(id, gen) {
         free_pages(lx, root, v.start, v.end - v.start);
     }
-    flush();
 }
 
 /// A page fault in a Linux program: true if it touched memory it may use
@@ -291,17 +299,26 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     if !jinxed::linux::elf::may_touch(v.prot, write) {
         return false;
     }
-    if error & 1 != 0 {
-        // The page is there: a write to one that is shared gets a copy;
-        // anything else broke the page's rights.
-        return match (write, copy_on_write(lx, s.root, page_down(addr), v)) {
-            (true, Ok(done)) => done,
-            (_, Err(Missing::Memory)) => sched::end_process(Outcome::OutOfMemory),
-            _ => false,
-        };
-    }
-    match fill(lx, s.root, page_down(addr), v, write) {
-        Ok(()) => true,
+    let page = page_down(addr);
+    let done = if mapped(s.root, page) {
+        let e = PageTables::from_root(s.root).entry_flags(&mut Identity, page)[3];
+        if e & USER != 0 && (!write || e & WRITABLE != 0) {
+            // Another thread did what it takes, on another CPU, since this
+            // one looked: it is to look again.
+            arch::invlpg(page);
+            Ok(true)
+        } else if write {
+            // A write to a page that is shared gets a copy; anything else
+            // broke the page's rights.
+            copy_on_write(lx, s.root, page, v)
+        } else {
+            Ok(false)
+        }
+    } else {
+        fill(lx, s.root, page, v, write).map(|_| true)
+    };
+    match done {
+        Ok(done) => done,
         Err(Missing::Page) => false,
         Err(Missing::Memory) => sched::end_process(Outcome::OutOfMemory),
     }
@@ -341,7 +358,10 @@ pub fn peek(addr: u64, out: &mut [u8]) -> bool {
 }
 
 /// `len` bytes of the program's memory at `addr`, if it may read them (or
-/// write them). Missing pages are made now.
+/// write them). Missing pages are made now. They stay there until others run
+/// (`sched::yield_now`, a wait), but its other threads may write them all the
+/// time: nothing in them is what it was a moment ago. What is checked and
+/// then used is read once, with `bytes` or `cstr`.
 pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<&'static mut [u8]> {
     if len == 0 {
         return Some(&mut []);
@@ -372,24 +392,41 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
 }
 
-/// A NUL-ended string of the program (without the NUL), at most `max`
-/// bytes.
-pub fn cstr(lx: &mut Lx, root: u64, addr: u64, max: u64) -> Result<&'static [u8], i64> {
+/// Copies the bytes of the program at `addr` into `out`; false if it may not
+/// read them all.
+pub fn read_into(lx: &mut Lx, root: u64, addr: u64, out: &mut [u8]) -> bool {
+    let Some(from) = user(lx, root, addr, out.len() as u64, false) else { return false };
+    out.copy_from_slice(from);
+    // SAFETY: does nothing. The compiler must take it that memory changed, so
+    // it can't look at the program's again in place of the copy.
+    unsafe { core::arch::asm!("", options(nostack, preserves_flags)) };
+    true
+}
+
+/// `N` bytes of the program at `addr` as they are now.
+pub fn bytes<const N: usize>(lx: &mut Lx, root: u64, addr: u64) -> Option<[u8; N]> {
+    let mut b = [0; N];
+    read_into(lx, root, addr, &mut b).then_some(b)
+}
+
+/// A NUL-ended string of the program, copied into `buf` with its NUL and
+/// given without.
+pub fn cstr<'a>(lx: &mut Lx, root: u64, addr: u64, buf: &'a mut [u8]) -> Result<&'a [u8], i64> {
     let efault = -jinxed::linux::abi::EFAULT;
     let mut len = 0;
-    loop {
-        let at = addr.checked_add(len).ok_or(efault)?;
-        let chunk = (page_down(at) + PAGE - at).min(max + 1 - len);
-        let bytes = user(lx, root, at, chunk, false).ok_or(efault)?;
-        if let Some(i) = bytes.iter().position(|c| *c == 0) {
-            let all = user(lx, root, addr, len + i as u64, false).ok_or(efault)?;
-            return Ok(all);
+    while len < buf.len() {
+        let at = addr.checked_add(len as u64).ok_or(efault)?;
+        let part = &mut buf[len..];
+        let n = part.len().min((page_down(at) + PAGE - at) as usize);
+        if !read_into(lx, root, at, &mut part[..n]) {
+            return Err(efault);
         }
-        len += chunk;
-        if len > max {
-            return Err(-jinxed::linux::abi::ENAMETOOLONG);
+        if let Some(i) = part[..n].iter().position(|c| *c == 0) {
+            return Ok(&buf[..len + i]);
         }
+        len += n;
     }
+    Err(-jinxed::linux::abi::ENAMETOOLONG)
 }
 
 /// `brk`: the end of the heap after the image.
@@ -409,7 +446,6 @@ pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
             return lx.brk;
         }
         free_pages(lx, root, new_end, old_end - new_end);
-        flush();
     }
     lx.brk = want;
     want
@@ -446,7 +482,6 @@ fn unmap(lx: &mut Lx, root: u64, addr: u64, len: u64) -> Result<(), i64> {
             free_pages(lx, root, s, l);
         }
     }
-    flush();
     // This may have been the last hold on shared memory or a deleted file.
     if held {
         super::io::collect();
@@ -653,7 +688,6 @@ pub fn mremap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     if moved.is_err() || gone.is_err() {
         sched::end_process(Outcome::OutOfMemory);
     }
-    flush();
     Ok(to as i64)
 }
 
@@ -669,9 +703,15 @@ fn move_pages(lx: &mut Lx, root: u64, from: u64, to: u64, len: u64) -> Result<()
         t.map(&mut Identity, fa, page - from + to, frame, f).map_err(|_| ())?;
         t.unmap_entry(&mut Identity, page);
         let taken = before.saturating_sub(fa.free_count());
-        lx.pages = (lx.pages + taken).saturating_sub(t.prune(&mut Identity, fa, page));
+        let pruned = t.prune(&mut Identity, fa, page);
+        lx.pages = (lx.pages + taken).saturating_sub(pruned);
+        if pruned > 0 {
+            // The next page may take the frame of that table.
+            cpus::flush(root);
+        }
         at = page + PAGE;
     }
+    cpus::flush(root);
     Ok(())
 }
 
@@ -736,7 +776,6 @@ pub fn madvise(lx: &mut Lx, root: u64, addr: u64, len: u64, advice: u64) -> Resu
             }
             at = to;
         }
-        flush();
     }
     if advice == POPULATE_READ || advice == POPULATE_WRITE {
         populate(lx, root, addr, len, advice == POPULATE_WRITE)?;
@@ -823,7 +862,7 @@ pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Resul
         set_flags(root, page, if shown { flags(prot) & !WRITABLE } else { flags(prot) });
         at = page + PAGE;
     }
-    flush_range(addr, len);
+    if len == PAGE { cpus::flush_page(root, addr) } else { cpus::flush(root) }
     Ok(0)
 }
 
@@ -836,7 +875,7 @@ pub fn mapped_writable(id: u8, gen: u16) -> bool {
 
 /// Puts the page at `page` of one space in another (`fork`): a page of the
 /// program's own is shared until one of them writes it, and only read by
-/// both till then (the caller flushes the TLB).
+/// both till then (the caller makes all CPUs forget how it was).
 pub fn copy_page(to: &mut Lx, from_root: u64, to_root: u64, page: u64, prot: u8) -> Result<(), ()> {
     let fa = process::frames();
     if fa.free_count() < RESERVE + 4 {

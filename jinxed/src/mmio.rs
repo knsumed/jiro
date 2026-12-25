@@ -7,7 +7,7 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::paging::{PageTables, NO_CACHE, WRITABLE};
 use jinxed::memory::PAGE;
 
-use crate::{arch, process};
+use crate::{arch, cpus, process};
 
 pub const MMIO_VIRT: u64 = 0x3B00_0000;
 const SPAN: u64 = 0x100_0000;
@@ -30,6 +30,8 @@ pub fn map(frames: &mut FrameAllocator, phys: u64, len: u64) -> Option<u64> {
         return Some(m.2 + (phys - start));
     }
     let virt = map_as(frames, phys, len, WRITABLE | NO_CACHE)?;
+    // Another CPU may have seen what `briefly` had there for a moment.
+    cpus::flush_all();
     if let Some(m) = mapped.iter_mut().find(|m| m.1 == 0) {
         *m = (start, pages, virt - (phys - start));
     }

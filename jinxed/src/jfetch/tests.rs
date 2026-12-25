@@ -37,6 +37,7 @@ fn facts() -> Facts<'static> {
         screen: Some((1920, 1080)),
         accent: RED,
         cpu: "qemu virtual cpu @ 2.40 GHz",
+        cpus: 1,
         memory_used: 42 * MIB,
         memory_total: 512 * MIB,
         disk_used: 3 * MIB + 100_000,
@@ -210,6 +211,8 @@ fn no_cpu_name() {
     let mut f = facts();
     f.cpu = "";
     assert_eq!(value(&text(&f), "cpu"), "unknown");
+    (f.cpu, f.cpus) = ("Some CPU", 4);
+    assert_eq!(value(&text(&f), "cpu"), "4 x Some CPU");
 }
 
 /// Keeps the text and, for each character, the style it was written in.

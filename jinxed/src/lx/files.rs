@@ -13,7 +13,7 @@ use jinxed::linux::jobs::RLIMIT_FSIZE;
 use jinxed::linux::pending::SIGXFSZ;
 use jinxed::linux::view::{shown, View};
 
-use super::mem::{cstr, user};
+use super::mem::{cstr, bytes, read_into, user};
 use super::opens::{self, Open};
 use super::{procfs as made, shm, Lx, IO_MAX};
 use crate::process::{self, Space};
@@ -72,12 +72,16 @@ pub fn target_link(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64) -> Result<Targe
 }
 
 fn target_at(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool) -> Result<Target, i64> {
-    target_as(s, lx, dirfd, ptr, last, 0)
+    let mut b = [0; PATH_MAX];
+    let p = cstr(lx, s.root, ptr, &mut b)?;
+    target_as(s, lx, dirfd, p, last, 0)
 }
 
-/// The same, found as `resolve` (`openat2`) says.
-fn target_as(s: &Space, lx: &mut Lx, dirfd: i64, ptr: u64, last: bool, resolve: u64) -> Result<Target, i64> {
-    let p = cstr(lx, s.root, ptr, 4096)?;
+/// Most bytes of a path a call takes, with its NUL (as Linux).
+const PATH_MAX: usize = 4096;
+
+/// What path `p` names, found as `resolve` (`openat2`) says.
+fn target_as(s: &Space, lx: &mut Lx, dirfd: i64, p: &[u8], last: bool, resolve: u64) -> Result<Target, i64> {
     let from = base(s, lx, dirfd, p)?;
     // A name that ends in a slash is a folder's, also through a link.
     let slash = p.len() > 1 && p.ends_with(b"/");
@@ -298,7 +302,8 @@ const WITH_PATH: u32 = O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC;
 /// `open`, the path found as `resolve` (`openat2`) says.
 fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u64, resolve: u64) -> Result<i64, i64> {
     let flags = if flags & O_PATH != 0 { flags & WITH_PATH } else { flags };
-    let name = cstr(lx, s.root, ptr, 4096)?;
+    let mut b = [0; PATH_MAX];
+    let name = cstr(lx, s.root, ptr, &mut b)?;
     if resolve & BENEATH != 0 && name.first() == Some(&b'/') {
         return Err(-EXDEV);
     }
@@ -306,7 +311,7 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
         return r;
     }
     let excl_new = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
-    let t = target_as(s, lx, dirfd, ptr, flags & O_NOFOLLOW == 0 && !excl_new, resolve)?;
+    let t = target_as(s, lx, dirfd, name, flags & O_NOFOLLOW == 0 && !excl_new, resolve)?;
     if let Target::Arcane(p) = t {
         if let Ok(i) = files().info(p.as_str()) {
             if i.kind == jfs::Kind::Link {
@@ -405,7 +410,7 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
                     return if excl { Err(-EEXIST) } else if flags & O_DIRECTORY != 0 { Err(-ENOTDIR) } else { super::fifo::open(lx, ps, if flags & O_PATH != 0 { flags | O_NONBLOCK } else { flags }) };
                 }
                 Err(jfs::Error::NotFound) if flags & O_CREAT != 0 => {
-                    if cstr(lx, s.root, ptr, 4096)?.ends_with(b"/") {
+                    if name.ends_with(b"/") {
                         return Err(-EISDIR);
                     }
                     placed(lx, t)?;
@@ -638,7 +643,13 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             }
             let p = path.as_str();
             if is_made(p) {
-                return made::write(p, data).map(|_| len as i64);
+                // They take a few letters.
+                let mut b = [0; 64];
+                let b = b.get_mut(..data.len()).ok_or(-EINVAL)?;
+                if !read_into(lx, root, buf, b) {
+                    return Err(-EFAULT);
+                }
+                return made::write(p, b).map(|_| len as i64);
             }
             let to = match at {
                 Some(a) => a,
@@ -767,7 +778,8 @@ pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u
         return Err(-EINVAL);
     }
     let x = x.is_some();
-    let name = if ptr == 0 { &b""[..] } else { cstr(lx, s.root, ptr, 4096)? };
+    let mut b = [0; PATH_MAX];
+    let name = if ptr == 0 { &b""[..] } else { cstr(lx, s.root, ptr, &mut b)? };
     let empty = name.is_empty();
     let (m, at) = if empty && flags & AT_EMPTY_PATH != 0 {
         let at = match lx.fds.get(dirfd) {
@@ -779,7 +791,7 @@ pub fn stat(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, flags: u
     } else {
         // A folder named through a link is no link itself.
         let last = flags & AT_SYMLINK_NOFOLLOW == 0 || [&b"/."[..], b"/.."].iter().any(|e| name.ends_with(e));
-        let t = target_at(s, lx, dirfd, ptr, last)?;
+        let t = target_as(s, lx, dirfd, name, last, 0)?;
         let at = match t {
             Target::Arcane(p) => Some(p),
             Target::Fd(Fd::File { open } | Fd::Dir { open }) => Some(opens::get(open).path),
@@ -1249,16 +1261,14 @@ pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size
 
 /// `symlink`/`symlinkat`: the link at `ptr` (from `dirfd`) naming `to`.
 pub fn symlink(s: &mut Space, lx: &mut Lx, to: u64, dirfd: i64, ptr: u64) -> Result<i64, i64> {
-    let mut name = [0u8; fs::MAX_PATH];
-    let t = cstr(lx, s.root, to, 4096)?;
-    if t.is_empty() {
+    let mut b = [0; fs::MAX_PATH + 1];
+    let name = cstr(lx, s.root, to, &mut b)?;
+    if name.is_empty() {
         return Err(-ENOENT);
     }
-    let n = t.len();
-    name.get_mut(..n).ok_or(-ENAMETOOLONG)?.copy_from_slice(t);
     let p = target_link(s, lx, dirfd, ptr)?;
     let p = placed(lx, p)?;
-    files().make_link(p.as_str(), &name[..n]).map_err(errno)?;
+    files().make_link(p.as_str(), name).map_err(errno)?;
     Ok(0)
 }
 
@@ -1414,10 +1424,10 @@ pub fn openat2(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
     if a[3] > jinxed::linux::PAGE {
         return Err(-E2BIG);
     }
-    let b = user(lx, s.root, a[2], a[3], false).ok_or(-EFAULT)?;
-    if b[SIZE as usize..].iter().any(|b| *b != 0) {
+    if user(lx, s.root, a[2], a[3], false).ok_or(-EFAULT)?[SIZE as usize..].iter().any(|b| *b != 0) {
         return Err(-E2BIG);
     }
+    let b = bytes::<{ SIZE as usize }>(lx, s.root, a[2]).ok_or(-EFAULT)?;
     let w = |k: usize| u64::from_le_bytes(b[k..k + 8].try_into().unwrap());
     let (flags, mode, resolve) = (w(0), w(8), w(16));
     // The O_* flags there are.
@@ -1609,7 +1619,7 @@ fn poll_inner(lx: &mut Lx, root: u64, fds: u64, n: u64, timeout: Option<u64>) ->
         let mut deadline = None;
         let pass = super::pipe::Pass::begin();
         for i in 0..n {
-            let e = user(lx, root, fds + i * 8, 8, true).ok_or(-EFAULT)?;
+            let e: [u8; 8] = bytes(lx, root, fds + i * 8).ok_or(-EFAULT)?;
             let fd = i32::from_le_bytes(e[0..4].try_into().unwrap()) as i64;
             let events = i16::from_le_bytes(e[4..6].try_into().unwrap());
             let revents: i16 = match lx.fds.get(fd).copied() {

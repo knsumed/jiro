@@ -7,7 +7,7 @@ use jinxed::linux::abi::{nr, read_timespec, timespec, EAGAIN, EFAULT, EINVAL, EO
 use jinxed::linux::pending::{Info, SIGALRM};
 use jinxed::linux::signal::NSIG;
 
-use super::mem::user;
+use super::mem::{bytes, user};
 use super::misc::{clock_ns, counts_sleep};
 use super::{signal, Lx};
 use crate::sched;
@@ -142,7 +142,7 @@ fn create(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let id = all().iter().position(|t| t.leader == 0).ok_or(-EAGAIN)?;
     let mut t = Timer { leader: lx.leader, clock, sig: SIGALRM, value: id as i64, ..FREE };
     if a[1] != 0 {
-        let b = user(lx, root, a[1], 64, false).ok_or(-EFAULT)?;
+        let b: [u8; 64] = bytes(lx, root, a[1]).ok_or(-EFAULT)?;
         let w = |k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap());
         t.value = i64::from_le_bytes(b[..8].try_into().unwrap());
         t.sig = w(8) as u32;

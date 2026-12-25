@@ -222,7 +222,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         // No sandbox here: a program that wants one goes on without.
         nr::SECCOMP => -EINVAL,
-        // One processor: every barrier is already there.
+        // The other CPUs have barriers in what they answer. The first two
+        // are for all programs, the others for this one.
         nr::MEMBARRIER => {
             // GLOBAL, GLOBAL_EXPEDITED, PRIVATE_EXPEDITED, its SYNC_CORE, and
             // the calls that register for them.
@@ -230,7 +231,14 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             match a[0] {
                 _ if a[1] != 0 => -EINVAL,
                 0 => ALL as i64,
-                c if c & ALL == c && c.is_power_of_two() => 0,
+                1 | 2 => {
+                    crate::cpus::flush_all();
+                    0
+                }
+                c if c & ALL == c && c.is_power_of_two() => {
+                    crate::cpus::flush(root);
+                    0
+                }
                 _ => -EINVAL,
             }
         }

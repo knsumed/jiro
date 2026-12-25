@@ -285,8 +285,11 @@ pub fn has_ended(id: u32) -> bool {
     table().find(id).is_none_or(|s| matches!(table().get(s).state, State::Ended(_)))
 }
 
+/// It goes on if it waits; and if it runs on another CPU, it looks at its
+/// signals soon.
 pub fn wake_slot(slot: usize) {
     table().wake(slot);
+    poke(slot);
 }
 
 /// A child that ended of the program whose main thread is task `leader`
@@ -639,7 +642,7 @@ pub fn allow(slot: usize, cpus: u64) -> bool {
     done
 }
 
-/// The task in `slot` looks at its signals soon, if it runs on another CPU.
+/// The task in `slot` looks at its signals, and at where it may run, soon.
 pub fn poke(slot: usize) {
     if let Some(cpu) = table().cpu_of(slot) {
         cpus::poke(cpu);

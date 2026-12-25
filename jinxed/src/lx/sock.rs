@@ -18,7 +18,7 @@ use jinxed::linux::view::{self, View};
 use jinxed::tasks::Slots;
 
 use super::io::{Seen, POLLHUP, POLLIN, POLLNVAL, POLLOUT, POLLRDHUP};
-use super::mem::user;
+use super::mem::{read_into, user};
 use super::inet::{deadline, time_opt};
 use super::{bus, Lx, IO_MAX};
 use crate::{compositor, process, sched};
@@ -367,7 +367,11 @@ fn name_of(lx: &mut Lx, root: u64, cwd: &jinxed::fs::Path, addr: u64, len: u64) 
     if len < 3 || len > 2 + NAME_MAX as u64 {
         return Err(-EINVAL);
     }
-    let a = user(lx, root, addr, len, false).ok_or(-EFAULT)?;
+    let mut a = [0; 2 + NAME_MAX];
+    let a = &mut a[..len as usize];
+    if !read_into(lx, root, addr, a) {
+        return Err(-EFAULT);
+    }
     if u16::from_le_bytes([a[0], a[1]]) as u64 != AF_UNIX {
         return Err(-EAFNOSUPPORT);
     }

@@ -20,7 +20,7 @@ use jinxed::linux::jobs::RLIMIT_CPU;
 use jinxed::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_SIZE};
 use jinxed::tasks::{Outcome, MAX_TASKS};
 
-use super::mem::user;
+use super::mem::{bytes, user};
 use super::Lx;
 use crate::arch::idt::ExceptionFrame;
 use crate::arch::syscall64::Regs;
@@ -334,6 +334,7 @@ fn stop(at: u64, lx: &mut Lx, n: u32) {
     }
     if !lx.stopped {
         lx.stopped = true;
+        sched::each_thread(at, sched::poke);
         super::jobs::told(at, n);
     }
 }
@@ -560,7 +561,7 @@ pub fn send_to(slot: usize, info: Info) {
 /// The `siginfo_t` at `ptr` a program gives with signal `n` (`sigqueue`)
 /// to process `id`: another one may not be told `kill` or jinxed sent it.
 pub fn given(lx: &mut Lx, root: u64, ptr: u64, n: u64, id: u32) -> Result<Info, i64> {
-    let b = user(lx, root, ptr, 128, false).ok_or(-EFAULT)?;
+    let b: [u8; 128] = bytes(lx, root, ptr).ok_or(-EFAULT)?;
     let w = |k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap());
     let info = Info { sig: n as u32, code: w(8), pid: w(16) as u32, uid: w(20) as u32, status: i64::from_le_bytes(b[24..32].try_into().unwrap()) };
     if id != lx.leader && (info.code >= 0 || info.code == pend::SI_TKILL) { Err(-EPERM) } else { Ok(info) }
@@ -944,7 +945,7 @@ pub fn tick(now: u64) {
 /// handler returned). A frame it could not go on with ends the program.
 #[inline(never)]
 pub fn sigreturn(s: &mut Space, lx: &mut Lx, r: &mut Regs) {
-    let restored = user(lx, s.root, r.rsp, sig::UC_READ, false).and_then(|uc| sig::restore(uc, &from_regs(r)));
+    let restored = bytes::<{ sig::UC_READ as usize }>(lx, s.root, r.rsp).and_then(|uc| sig::restore(&uc, &from_regs(r)));
     let Some((c, mask, fp)) = restored else {
         sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     };

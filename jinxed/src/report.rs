@@ -198,7 +198,7 @@ fn cpu(o: &mut Text) -> fmt::Result {
     let mut brand = [0; 48];
     writeln!(o, "{} ({})", arch::cpu_brand(&mut brand), Plain(&maker))?;
     // The family, model and stepping are in EAX, as every CPU list has them.
-    writeln!(o, "signature {:#x}, {} logical CPUs in it, of which arcane uses one", one.eax, (one.ebx >> 16 & 0xFF).max(1))?;
+    writeln!(o, "signature {:#x}, {} logical CPUs in it, of which arcane uses {}", one.eax, (one.ebx >> 16 & 0xFF).max(1), crate::cpus::count())?;
     let (b, c) = if zero.eax >= 7 { (__cpuid_count(7, 0).ebx, __cpuid_count(7, 0).ecx) } else { (0, 0) };
     write!(o, "has:")?;
     for (has, name) in [

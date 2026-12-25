@@ -12,7 +12,7 @@ use jinxed::linux::pending::{self as pend, Info};
 use jinxed::linux::signal::NSIG;
 use jinxed::tasks::{Slots, WaitChild, MAX_TASKS};
 
-use super::mem::user;
+use super::mem::{bytes, user};
 use super::{proc, signal, Lx};
 use crate::process::Space;
 use crate::{cputime, sched};
@@ -498,7 +498,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         })(),
         nr::SCHED_SETATTR => (|| {
             let slot = process(lx, a[0])?;
-            let b = user(lx, root, a[1], ATTR, false).ok_or(-EFAULT)?;
+            let b: [u8; ATTR as usize] = bytes(lx, root, a[1]).ok_or(-EFAULT)?;
             let w = |k: usize| u32::from_le_bytes(b[k..k + 4].try_into().unwrap());
             let (p, nice) = (policy(w(4) as u64, w(20))?, w(16) as i32);
             let j = at(slot);
