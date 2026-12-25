@@ -19,6 +19,7 @@ use crate::gfx::{Canvas, Color, Rect, CELL_H};
 use crate::keyboard::Key;
 use crate::mac;
 use crate::settings::draw::Buf;
+use crate::wifi::Name;
 
 #[cfg(test)]
 mod tests;
@@ -36,15 +37,19 @@ const STEP: u8 = 5;
 pub enum Id {
     Volume,
     Network,
+    Wifi,
+    Bluetooth,
     Quiet,
     Output,
     Battery,
     Shot,
     Lock,
+    Suspend,
 }
 
 /// The volume first: it has a row of its own.
-pub const ALL: [Id; 7] = [Id::Volume, Id::Network, Id::Quiet, Id::Output, Id::Battery, Id::Shot, Id::Lock];
+pub const ALL: [Id; 10] =
+    [Id::Volume, Id::Network, Id::Wifi, Id::Bluetooth, Id::Quiet, Id::Output, Id::Battery, Id::Shot, Id::Lock, Id::Suspend];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Network {
@@ -61,11 +66,16 @@ pub enum Network {
 pub struct Now {
     pub volume: u8,
     pub network: Network,
+    /// On or off, and the network it is on. None without an adapter.
+    pub wifi: Option<(bool, Option<Name>)>,
+    /// On or off. None without an adapter.
+    pub bluetooth: Option<bool>,
     pub quiet: bool,
     pub battery: Option<Shown>,
     /// The output that plays, when there are several to choose from.
     pub output: Option<&'static str>,
     pub can_lock: bool,
+    pub can_suspend: bool,
 }
 
 /// What a key or a click asks for.
@@ -83,6 +93,9 @@ impl Now {
         match id {
             Id::Battery => self.battery.is_some(),
             Id::Output => self.output.is_some(),
+            Id::Wifi => self.wifi.is_some(),
+            Id::Bluetooth => self.bluetooth.is_some(),
+            Id::Suspend => self.can_suspend,
             _ => true,
         }
     }
@@ -104,6 +117,8 @@ impl Now {
         match id {
             Id::Network => matches!(self.network, Network::On(_)),
             Id::Quiet => self.quiet,
+            Id::Wifi => self.wifi.is_some_and(|w| w.0),
+            Id::Bluetooth => self.bluetooth == Some(true),
             Id::Output => true,
             Id::Battery => self.battery.is_some_and(|b| b.charging),
             _ => false,
@@ -111,6 +126,7 @@ impl Now {
     }
 
     fn note(&self, id: Id, out: &mut Buf<32>) -> core::fmt::Result {
+        let switch = |on| if on { t!("on") } else { t!("off") };
         let words = match id {
             Id::Network => match self.network {
                 Network::NoCard => t!("no card"),
@@ -119,14 +135,19 @@ impl Now {
                 Network::On(None) => t!("connected"),
                 Network::On(Some([a, b, c, d])) => return write!(out, "{a}.{b}.{c}.{d}"),
             },
-            Id::Quiet => if self.quiet { t!("on") } else { t!("off") },
+            Id::Quiet => switch(self.quiet),
+            Id::Wifi => match self.wifi {
+                Some((true, Some(net))) => return write!(out, "{net}"),
+                w => switch(w.is_some_and(|w| w.0)),
+            },
+            Id::Bluetooth => switch(self.bluetooth == Some(true)),
             Id::Output => self.output.unwrap_or(""),
             Id::Battery => {
                 let Some(b) = self.battery else { return Ok(()) };
                 return write!(out, "{}%{}", b.percent, if b.charging { t!(", charging") } else { "" });
             }
             Id::Volume => return write!(out, "{}%", self.volume),
-            Id::Shot | Id::Lock => "",
+            Id::Shot | Id::Lock | Id::Suspend => "",
         };
         out.write_str(words)
     }
@@ -136,11 +157,14 @@ fn name(id: Id) -> &'static str {
     match id {
         Id::Volume => t!("sound"),
         Id::Network => t!("network"),
+        Id::Wifi => t!("wi-fi"),
+        Id::Bluetooth => t!("bluetooth"),
         Id::Quiet => t!("do not disturb"),
         Id::Output => t!("sound output"),
         Id::Battery => t!("battery"),
         Id::Shot => t!("screenshot"),
         Id::Lock => t!("lock"),
+        Id::Suspend => t!("suspend"),
     }
 }
 
@@ -268,7 +292,11 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
             c.text(x, t.y + (t.h - CELL_H) / 2, name(id), bright, &font);
         } else {
             c.text(x, t.y + 10, name(id), bright, &font);
+            // A network's name can be long.
+            let clip = c.clip();
+            c.set_clip(clip.intersect(Rect::new(x, t.y, t.right() - 8 - x, t.h)));
             c.text(x, t.y + 28, note.as_str(), dim, &font);
+            c.set_clip(clip);
         }
     }
     if let Some(u) = under {
@@ -304,6 +332,26 @@ fn icon(c: &mut Canvas, a: &Assets, id: Id, now: &Now, r: Rect, back: Color, ink
             part(5, 0, 2, 3, 0, ink);
             part(-9, 3, 6, 6, 1, ink);
             part(3, 3, 6, 6, 1, ink);
+        }
+        // The strength of a signal.
+        Id::Wifi => (0..4).for_each(|i| part(-8 + 4 * i, 4 - 4 * i, 3, 4 + 4 * i, 1, ink)),
+        // The rune: a line, and the two points that cross behind it.
+        Id::Bluetooth => {
+            part(-1, -9, 2, 18, 0, ink);
+            for i in 0..5 {
+                part(i - 1, i - 9, 2, 2, 0, ink);
+                part(i - 1, 7 - i, 2, 2, 0, ink);
+            }
+            for i in 0..9 {
+                part(i - 5, 3 - i, 2, 2, 0, ink);
+                part(i - 5, i - 5, 2, 2, 0, ink);
+            }
+        }
+        // Asleep: a "z".
+        Id::Suspend => {
+            part(-6, -7, 12, 3, 1, ink);
+            part(-6, 5, 12, 3, 1, ink);
+            (0..10).for_each(|i| part(2 - i * 8 / 9, i - 5, 4, 2, 0, ink));
         }
         // The moon: a disc, less another.
         Id::Quiet => {

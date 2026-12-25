@@ -220,6 +220,11 @@ pub fn there() -> bool {
     state().adapter.is_some()
 }
 
+/// Whether it is on. None with no adapter.
+pub fn is_on() -> Option<bool> {
+    host().map(|(h, _)| h.on)
+}
+
 /// All there is to show: None with no adapter.
 pub fn view() -> Option<View> {
     host().map(|(h, _)| h.view())

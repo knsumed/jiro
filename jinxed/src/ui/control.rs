@@ -46,10 +46,13 @@ fn now(ui: &Ui) -> Now {
     Now {
         volume: sound::volume(),
         network,
+        wifi: crate::xhci::wifi::brief(),
+        bluetooth: crate::bluetooth::is_on(),
         quiet: ui.desktop.bar.quiet,
         battery: jinxed::battery::shown(),
         output: sound::choice(),
         can_lock: ui.desktop.can_lock,
+        can_suspend: crate::power::can_suspend(),
     }
 }
 
@@ -174,6 +177,15 @@ fn press(ui: &mut Ui, id: Id) {
         Id::Quiet => {
             ui.desktop.bar.quiet = !ui.desktop.bar.quiet;
             act(ui, Action::TaskbarChanged);
+        }
+        Id::Wifi => crate::xhci::wifi::turn(!view().open.is_some_and(|n| n.wifi.is_some_and(|w| w.0))),
+        Id::Bluetooth => {
+            let on = view().open.is_some_and(|n| n.bluetooth == Some(true));
+            let _ = crate::bluetooth::order(jinxed::bt::host::Order::On(!on));
+        }
+        Id::Suspend => {
+            close(ui);
+            return crate::suspend::ask();
         }
         Id::Output => sound::next_output(),
         // More of them is in the settings.

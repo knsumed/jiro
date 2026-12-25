@@ -625,6 +625,13 @@ pub fn send(frame: &[u8]) -> bool {
     with(|s, air| s.send(frame, sched::now_ms(), air)).unwrap_or(false)
 }
 
+/// Whether it is on, and the network it is on. None without an adapter that
+/// works.
+pub fn brief() -> Option<(bool, Option<Name>)> {
+    let on = known().on;
+    with(|s, _| (on, s.with().filter(|_| s.online()).map(|w| w.0)))
+}
+
 /// What the settings and `wifi` show. Asking keeps the list fresh.
 pub fn with_air<R>(f: impl FnOnce(&Air) -> R) -> R {
     const NONE: Near = Near { name: Name::EMPTY, signal: NOT_NEAR, channel: 0, security: Security::Open, known: false, used: false };

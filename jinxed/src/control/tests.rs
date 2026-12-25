@@ -4,14 +4,17 @@ use crate::desktop;
 const NOW: Now = Now {
     volume: 60,
     network: Network::On(Some([192, 168, 100, 100])),
+    wifi: Some((true, None)),
+    bluetooth: Some(true),
     quiet: false,
     battery: Some(Shown { percent: 100, charging: true }),
     output: Some("USB audio"),
     can_lock: true,
+    can_suspend: true,
 };
 
 fn none() -> Now {
-    Now { battery: None, output: None, can_lock: false, network: Network::NoCard, ..NOW }
+    Now { battery: None, output: None, can_lock: false, can_suspend: false, wifi: None, bluetooth: None, network: Network::NoCard, ..NOW }
 }
 
 #[test]
@@ -36,7 +39,7 @@ fn every_tile_is_reached_with_the_keys() {
         }
     }
     let press = |now: &Now, at| key(now, &mut Some(at), Key::Enter);
-    assert_eq!((press(&NOW, 0), press(&NOW, 6)), (Ask::Press(Id::Volume), Ask::Press(Id::Lock)));
+    assert_eq!((press(&NOW, 0), press(&NOW, 8)), (Ask::Press(Id::Volume), Ask::Press(Id::Lock)));
     assert_eq!((press(&none(), 3), press(&none(), 4)), (Ask::Press(Id::Shot), Ask::Nothing));
     // A tile that went while it was chosen.
     assert_eq!(press(&none(), 6), Ask::Nothing);
