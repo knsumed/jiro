@@ -41,7 +41,7 @@ impl Kind {
         match end.to_ascii_lowercase().as_str() {
             "html" | "htm" => Kind::Page,
             "png" | "jpg" | "jpeg" | "bmp" | "gif" | "webp" | "svg" | "ico" | "cur" | "qoi" | "tif" | "tiff" => Kind::Picture,
-            "wav" => Kind::Sound,
+            "wav" | "flac" | "mp3" | "ogg" | "oga" => Kind::Sound,
             "jx" => Kind::Program,
             "txt" | "md" | "jl" | "rs" | "c" | "h" | "py" | "js" | "css" | "json" | "toml" | "csv" | "log" | "conf" | "ini"
             | "sh" | "xml" => Kind::Text,
@@ -66,7 +66,7 @@ impl Kind {
         match self {
             Kind::Page => Some("tabi"),
             Kind::Picture => Some("view"),
-            Kind::Sound => Some("play"),
+            Kind::Sound => Some("music"),
             Kind::Text => Some("edit"),
             Kind::Folder | Kind::Program | Kind::Other => None,
         }
@@ -191,7 +191,8 @@ mod tests {
             ("a.HTML", Kind::Page, Some("tabi")),
             ("a.b.jpeg", Kind::Picture, Some("view")),
             ("a.WebP", Kind::Picture, Some("view")),
-            ("chime.wav", Kind::Sound, Some("play")),
+            ("chime.wav", Kind::Sound, Some("music")),
+            ("a.Mp3", Kind::Sound, Some("music")),
             ("notes.txt", Kind::Text, Some("edit")),
             ("snake.jx", Kind::Program, None),
             ("txt", Kind::Other, None),

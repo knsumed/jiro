@@ -72,6 +72,10 @@ const FILES: &str = "/arcane/system/programs/files.jx";
 const EDIT: &str = "/arcane/system/programs/edit.jx";
 /// Finds and installs applications.
 const STORE: &str = "/arcane/system/programs/store.jx";
+/// The music player, the monitor and the calculator.
+const MUSIC: &str = "/arcane/system/programs/music.jx";
+const MONITOR: &str = "/arcane/system/programs/monitor.jx";
+const CALC: &str = "/arcane/system/programs/calc.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -1011,6 +1015,9 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(Item::Edit) => launch(EDIT, ""),
         Action::Open(Item::Store) => launch(STORE, ""),
+        Action::Open(Item::Music) => launch(MUSIC, ""),
+        Action::Open(Item::Monitor) => launch(MONITOR, ""),
+        Action::Open(Item::Calc) => launch(CALC, ""),
         Action::Open(Item::Listed(i)) => {
             if let Some((program, args)) = launchers::run(i) {
                 launch(program, args);
@@ -1276,6 +1283,9 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
         Some("store") => Kind::Store,
+        Some("music") => Kind::Music,
+        Some("monitor") => Kind::Monitor,
+        Some("calc") => Kind::Calc,
         Some("view") => Kind::View,
         Some("choose") => Kind::Choose,
         _ => listed_kind(task),

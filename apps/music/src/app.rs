@@ -620,7 +620,7 @@ fn cover(b: &[u8]) -> Option<Cover> {
     let mut small = Vec::with_capacity(w * h);
     for y in 0..h {
         for x in 0..w {
-            small.push(image::average_over(&px, iw, image::span(x, w, iw, 0), image::span(y, h, ih, 0), look::BLACK));
+            small.push(image::average_over(&px, iw, image::span(x, w, iw, 0), image::span(y, h, ih, 0), look::BLACK) | 0xFF00_0000);
         }
     }
     Some(Cover { px: small, w, h })

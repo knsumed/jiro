@@ -337,7 +337,10 @@ impl jui::App for Calc {
             if digit && glass {
                 ui::round(c, r, 7, 0xffffff, 26);
             }
-            button(c, r, &self.label(p), kind, self.accent);
+            // As they are typed: no capital on glass either.
+            button(c, r, "", kind, self.accent);
+            let label = self.label(p);
+            ui::text(c, r.x + (r.w - ui::width(&label)) / 2, r.y + (r.h - CELL_H) / 2, &label, text);
         }
     }
 }

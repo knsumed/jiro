@@ -187,7 +187,7 @@ fn titles_are_told_if_asked_for_and_covers_are_shown() {
     let mut m = music("/m/live/c.mp3");
     assert!(m.os.told.is_empty());
     let c = m.cover.as_ref().unwrap();
-    assert_eq!((c.w, c.h), (200, 200));
+    assert_eq!((c.w, c.h, c.px[0]), (200, 200, 0xff3065c9));
     m.act(Act::Tell);
     m.start(0);
     assert_eq!(m.os.told, ["Été à Genève/The Oscillators"]);

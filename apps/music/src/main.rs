@@ -93,6 +93,10 @@ fn main(args: &str) -> i64 {
         "" => None,
         a => jrt::sys::full_path(a),
     };
+    if start.is_none() {
+        // Refused when it is there already.
+        let _ = jrt::sys::make_folder(app::MUSIC);
+    }
     let start = start.as_deref().unwrap_or(app::MUSIC);
     jui::run("music", 900, 600, |w, h, accent| app::Music::new(Jinxed { told: None }, start, w, h, accent))
 }

@@ -3,6 +3,9 @@
 use crate::Row;
 
 pub const ROWS: &[Row] = &[
+    ["music", "musique", "música", "Musik"],
+    ["monitor", "moniteur", "monitor", "Monitor"],
+    ["calc", "calculatrice", "calculadora", "Rechner"],
     // music
     ["title", "titre", "título", "Titel"],
     ["artist", "artiste", "artista", "Interpret"],

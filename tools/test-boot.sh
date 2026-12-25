@@ -1396,6 +1396,60 @@ if python3 tools/check-sound.py build/sound.wav 440:400-600 660+880:4000-5000 30
 else cat build/sound.check; ok=0; fi
 if grep -q "jinxed panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
 
+# music, monitor, calc: the player plays a folder without a gap from file to
+# file (WAV at 44100 Hz, MP3, Ogg, FLAC), is held and stopped by the media
+# keys from behind another window, and shows a cover; the monitor finds a
+# program by its name and ends it after a question; the calculator's result
+# goes through the clipboard.
+rm -rf build/music-root && cp -r build/root build/music-root
+mkdir -p build/music-root/arcane/home/music/more
+python3 -c '
+import math, struct, wave, sys
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 523 * i / 44100)) for i in range(88200))))
+' build/music-root/arcane/home/music/a.wav
+for e in mp3 ogg flac; do cp "jaudio/tests/fixtures/tagged.$e" "build/music-root/arcane/home/music/more/$e.$e"; done
+head -c 3000 /dev/urandom > build/music-root/arcane/home/music/more/bad.mp3
+for look in glass classic; do
+  echo "style $look" > build/music-root/arcane/system/appearance.txt
+  rm -f "build/music-$look.img"
+  jfs/target/release/mkjfs "build/music-$look.img" build/music-root >/dev/null
+done
+for look in "" classic; do
+  n=music${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go music") pause4 "shot:$n-list" home ret pause8 \
+    home ret pause1 audioplay pause1 audioplay pause0.5 alt-tab pause0.5 audiostop pause1 "shot:$n-behind" \
+    alt-tab pause1 end ret pause0.2 spc pause1 "shot:$n-held"
+  serial_has "$n" "sound: AC'97, 48000 Hz"
+  if python3 tools/check-sound.py "build/$n.wav" 523+300+6300:3650-3950 523:300-1900 523:300-2500 300+6300:50-650 > "build/$n.check"; then cat "build/$n.check"
+  else cat "build/$n.check"; ok=0; fi
+  same_box "$n-list" "$n-held" 200 200 180 180 not
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+for look in "" classic; do
+  n=monitor${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go spin" "go monitor") pause8 "shot:$n-all" s p i n down delete pause1 "shot:$n-ask" ret pause2 "shot:$n-ended" \
+    alt-tab pause1 $(keys "tasks" "echo only these") pause1
+  same_box "$n-all" "$n-ask" 220 400 800 60 not
+  if grep -q "only these" "build/$n.serial" && ! grep -q "ready *spin\|running *spin" "build/$n.serial"; then echo "PASS [$n] spin ended"
+  else echo "FAIL [$n] spin still runs"; ok=0; fi
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+for look in "" classic; do
+  n=calc${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go calc") pause4 $(keys "0.1+0.2" "*7/3" "sqrt(2)") 2 shift-equal 2 pause1 "shot:$n" shift-slash ret pause1 "shot:$n-wrong" \
+    esc $(keys "19.99*3") ctrl-c alt-tab pause1 e c h o spc ctrl-shift-v ret pause1
+  serial_has "$n" "echo 59.97"
+  same_box "$n" "$n-wrong" 500 200 300 100 not
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
 # sound-hda: the same with an HD Audio card, as PCs have.
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_SOUND=build/sound-hda.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/arcane-disk.img boot build/arcane.img sound-hda \
