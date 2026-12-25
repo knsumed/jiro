@@ -321,7 +321,11 @@ fn pair(a: (u8, u16), b: (u8, u16)) {
 
 /// `socketpair`.
 pub fn socketpair(lx: &mut Lx, root: u64, domain: u64, ty: u64, proto: u64, out: u64) -> Result<i64, i64> {
-    check_type(domain, ty)?;
+    match check_type(domain, ty) {
+        // Those of the network come one at a time.
+        Err(_) if (domain == 2 || domain == 10) && ty & 0xf <= SOCK_SEQPACKET => return Err(-EOPNOTSUPP),
+        r => r?,
+    }
     if proto != 0 {
         return Err(-EPROTONOSUPPORT);
     }
@@ -458,7 +462,9 @@ pub fn bind(lx: &mut Lx, root: u64, cwd: &jinxed::fs::Path, fd: i64, addr: u64, 
         if process::files().info(p).is_ok() {
             return Err(-EADDRINUSE);
         }
-        process::files().info(jfs::parent(p)).map_err(super::files::errno)?;
+        if process::files().info(jfs::parent(p)).map_err(super::files::errno)?.kind != jfs::Kind::Folder {
+            return Err(-ENOTDIR);
+        }
     }
     // A name on disk is put where the program may write.
     if name.bytes[0] != 0 && !core::str::from_utf8(name.as_bytes()).is_ok_and(|p| super::files::may_change(lx.view, p)) {
@@ -600,6 +606,9 @@ fn tell(lx: &mut Lx, root: u64, name: &Name, addr: u64, alen: u64) -> Result<(),
     };
     let l = user(lx, root, alen, 4, true).ok_or(-EFAULT)?;
     let have = u32::from_le_bytes(l[..4].try_into().unwrap()) as usize;
+    if (have as i32) < 0 {
+        return Err(-EINVAL);
+    }
     l.copy_from_slice(&(size as u32).to_le_bytes());
     let n = have.min(size);
     user(lx, root, addr, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&full[..n]);
@@ -1150,6 +1159,7 @@ fn tell_from(lx: &mut Lx, root: u64, from: &Name, addr: u64, alen: u64) -> Resul
 
 /// `recvfrom`.
 pub fn recvfrom(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    super::inet::unheard(a[3])?;
     let mut from = Name::EMPTY;
     let n = if is_msgs(lx, a[0] as i64)? {
         recv_msg(lx, root, a[0] as i64, Bufs::One(a[1], a[2].min(IO_MAX)), a[3], None, &mut from)?.0

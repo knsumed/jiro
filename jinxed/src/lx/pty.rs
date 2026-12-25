@@ -17,7 +17,7 @@ use jinxed::linux::view::View;
 use jinxed::memory::PAGE;
 use jinxed::tasks::Slots;
 
-use super::io::{self, Seen, POLLHUP, POLLIN, POLLOUT};
+use super::io::{self, Seen, POLLHUP, POLLIN, POLLOUT, POLLPRI};
 use super::mem::user;
 use super::{signal, tty, Lx};
 use crate::{console, process, sched};
@@ -45,9 +45,30 @@ pub struct Term {
     opened: bool,
     /// Its other end cannot be opened yet (`TIOCSPTLCK`).
     locked: bool,
+    /// The master is told with each read what changed (`TIOCPKT`): what it
+    /// was not told yet.
+    packet: Option<u8>,
     /// The view of the program that made it (`Lx::view`): it is not there
     /// for programs that see another tree.
     view: usize,
+}
+
+/// What a master in packet mode is told: the other end flushed its input or
+/// its output; Ctrl+S and Ctrl+Q hold the output no more, or do again.
+const PKT_FLUSHREAD: u8 = 1;
+const PKT_FLUSHWRITE: u8 = 2;
+const PKT_NOSTOP: u8 = 16;
+const PKT_DOSTOP: u8 = 32;
+
+impl Term {
+    fn tell(&mut self, what: u8) {
+        if let Some(p) = &mut self.packet {
+            *p |= what;
+            if what & (PKT_NOSTOP | PKT_DOSTOP) != 0 {
+                *p &= !(PKT_NOSTOP | PKT_DOSTOP) | what;
+            }
+        }
+    }
 }
 
 struct Ring {
@@ -103,6 +124,7 @@ fn make(id: u8) -> Option<&'static mut Term> {
     unsafe {
         core::ptr::write_bytes(at as *mut u8, 0, (PAGES * PAGE) as usize);
         addr_of_mut!((*(at as *mut Term)).tty).write(Tty::new());
+        addr_of_mut!((*(at as *mut Term)).packet).write(None);
     }
     terms()[id as usize].0 = at;
     renew(id);
@@ -312,7 +334,7 @@ pub fn sweep(seen: &Seen) {
 fn in_front(lx: &mut Lx, e: End, sig: u32) -> Result<(), i64> {
     loop {
         // Stopped while it waited: what is typed now is for others.
-        signal::park(lx);
+        signal::park(lx, || !super::ptrace::traced(sched::current_slot()));
         let Some(t) = live(e) else { return Ok(()) };
         if e.master || lx.tty != (e.id, e.gen) || t.tty.session != lx.sid() || t.tty.group == lx.pgid() || t.tty.group == 0 {
             return Ok(());
@@ -357,6 +379,15 @@ pub fn read(lx: &mut Lx, root: u64, f: &Fd, buf: u64, len: u64) -> Result<i64, i
         let Some(t) = live(e) else { return if e.id == JYU { Ok(0) } else { Err(-EIO) } };
         let mut until = None;
         if e.master {
+            if let Some(news) = t.packet.filter(|&p| p != 0 || t.out.len > 0) {
+                let n = if news == 0 { t.out.len.min(len as usize - 1) } else { 0 };
+                let to = user(lx, root, buf, n as u64 + 1, true).ok_or(-EFAULT)?;
+                to[0] = news;
+                t.out.take(&mut to[1..]);
+                t.packet = Some(0);
+                wake(t);
+                return Ok(n as i64 + 1);
+            }
             if t.out.len > 0 {
                 let n = t.out.len.min(len as usize);
                 t.out.take(user(lx, root, buf, n as u64, true).ok_or(-EFAULT)?);
@@ -503,7 +534,8 @@ pub fn events(f: &Fd) -> i16 {
     };
     let on = |cond: bool, event| if cond { event } else { 0 };
     if e.master {
-        return on(t.out.len > 0, POLLIN) | on(t.opened && !t.slave, POLLHUP) | on(t.tty.room(), POLLOUT);
+        let news = t.packet.is_some_and(|p| p != 0);
+        return on(t.out.len > 0 || news, POLLIN) | on(news, POLLPRI) | on(t.opened && !t.slave, POLLHUP) | on(t.tty.room(), POLLOUT);
     }
     if e.id != JYU && !t.master {
         return POLLIN | POLLOUT | POLLHUP;
@@ -561,7 +593,12 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, f: &Fd, req: u64, arg: u64) -> Res
             if matches!(req, 0x5404 | 0x402C_542D) {
                 t.tty.flush();
             }
+            let was = t.tty.termios().stops();
             t.tty.set_termios(new);
+            let stops = t.tty.termios().stops();
+            if stops != was {
+                t.tell(if stops { PKT_DOSTOP } else { PKT_NOSTOP });
+            }
             wake(t);
             if e.id == JYU {
                 tty::listens();
@@ -589,9 +626,11 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, f: &Fd, req: u64, arg: u64) -> Res
             // The master's input is the other end's output.
             if (arg != 1) != e.master || arg == 2 {
                 t.tty.flush();
+                t.tell(PKT_FLUSHREAD);
             }
             if (arg != 1) == e.master || arg == 2 {
                 t.out.len = 0;
+                t.tell(PKT_FLUSHWRITE);
             }
             wake(t);
             Ok(0)
@@ -661,8 +700,13 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, f: &Fd, req: u64, arg: u64) -> Res
             let f = open_slave(lx, e.id - 1, arg)?;
             lx.fds.open(f, arg & O_CLOEXEC as u64 != 0).ok_or(-EMFILE)
         }
-        // TIOCPKT: this one does not say with each read what changed.
-        0x5420 if e.master => Err(-EINVAL),
+        // TIOCPKT, TIOCGPKT
+        0x5420 if e.master => {
+            let on = user(lx, root, arg, 4, false).ok_or(-EFAULT)?.iter().any(|b| *b != 0);
+            t.packet = on.then_some(t.packet.unwrap_or(0));
+            Ok(0)
+        }
+        0x8004_5438 if e.master => give(lx, &int(t.packet.is_some() as u32)),
         _ => Err(-ENOTTY),
     }
 }

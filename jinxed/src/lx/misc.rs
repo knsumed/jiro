@@ -126,13 +126,12 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     Some(match n {
         nr::UNAME => put(lx, root, a[0], &abi::uname()),
         nr::GETUID | nr::GETGID | nr::GETEUID | nr::GETEGID => abi::UID as i64,
-        nr::SET_ROBUST_LIST => 0,
+        nr::SET_ROBUST_LIST if a[1] != 24 => -EINVAL,
+        nr::SET_ROBUST_LIST => super::proc::set_robust_list(a[0]),
+        nr::GET_ROBUST_LIST => super::result(super::proc::robust_list(lx, root, a)),
         // Not here: C libraries do without the first, libuv without io_uring
         // (its three calls).
         nr::RSEQ | 425..=427 => -abi::ENOSYS,
-        // No list is walked when a thread ends without its locks: the C
-        // library asks only for its own.
-        nr::GET_ROBUST_LIST => -EPERM,
         nr::ARCH_PRCTL => match a[0] {
             // ARCH_SET_FS: only user addresses (a bad one would fault in jinxed).
             0x1002 if a[1] < 0x8000_0000_0000 => {
@@ -149,6 +148,9 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             0x1001 => -EPERM,
             0x1004 => put(lx, root, a[1], &sched::gs_base().to_le_bytes()),
             0x1021..=0x1023 => xcomp(lx, root, a[0], a[1]),
+            // ARCH_GET_CPUID, ARCH_SET_CPUID: `cpuid` always answers.
+            0x1011 => 1,
+            0x1012 => -abi::ENODEV,
             _ => -EINVAL,
         },
         nr::SYSINFO => {
@@ -180,7 +182,10 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
         }
         nr::GETTIMEOFDAY => {
-            if a[0] == 0 {
+            // (The time zone is the C library's.)
+            if a[1] != 0 && put(lx, root, a[1], &[0; 8]) != 0 {
+                -EFAULT
+            } else if a[0] == 0 {
                 0
             } else {
                 let ns = real_ns();
@@ -222,8 +227,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             sched::yield_now();
             0
         }
-        // No sandbox here: a program that wants one goes on without.
-        nr::SECCOMP => -EINVAL,
         // One processor: every barrier is already there.
         nr::MEMBARRIER => {
             // GLOBAL, GLOBAL_EXPEDITED, PRIVATE_EXPEDITED, its SYNC_CORE, and
@@ -236,9 +239,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 _ => -EINVAL,
             }
         }
-        // No I/O priorities: the default (best effort, level 4), as Linux.
-        nr::IOPRIO_GET => 0x4004,
-        nr::IOPRIO_SET => 0,
         nr::GETRESUID | nr::GETRESGID => {
             let id = abi::UID.to_le_bytes();
             for at in [a[0], a[1], a[2]] {
@@ -257,7 +257,12 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         // They return what it was, whether it changed or not.
         nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
-        nr::GETGROUPS => 0,
+        // The one of all: `id` and others look for their own there.
+        nr::GETGROUPS => match a[0] as i32 {
+            0 => 1,
+            1.. => if put(lx, root, a[1], &abi::UID.to_le_bytes()) == 0 { 1 } else { -EFAULT },
+            _ => -EINVAL,
+        },
         nr::SETGROUPS => -EPERM,
         nr::CAPGET | nr::CAPSET => (|| {
             // The version tells how long the sets are: 32 bits, or 64.
@@ -267,6 +272,17 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             if !VERSIONS.contains(&version) {
                 b[..4].copy_from_slice(&VERSIONS[2].to_le_bytes());
                 return if n == nr::CAPGET && a[1] == 0 { 0 } else { -EINVAL };
+            }
+            let pid = i32::from_le_bytes(b[4..].try_into().unwrap());
+            if n == nr::CAPGET {
+                if pid < 0 {
+                    return -EINVAL;
+                }
+                if let Err(e) = super::jobs::process(lx, pid as u64) {
+                    return e;
+                }
+            } else if pid != 0 && pid as u32 != sched::current_id() {
+                return -EPERM;
             }
             if a[1] == 0 {
                 return if n == nr::CAPGET { 0 } else { -EFAULT };
@@ -283,6 +299,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
         })(),
         // What only root may do, which nobody is here: syslog, vhangup,
+        // (setns: no namespaces, `clone` says the same),
         // pivot_root, chroot, acct to setdomainname, iopl, ioperm, modules,
         // kexec, open_by_handle_at, setns, bpf.
         103 | 153 | 155 | 161 | 163..=173 | 175 | 176 | 246 | 304 | 308 | 313 | 320 | 321 => -EPERM,
@@ -298,9 +315,9 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         // No extended attributes on jfs (Wine asks for DOS ones).
         nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
-        nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, root, a[0], a[1], n == nr::MLOCK)),
         nr::MLOCK2 if a[2] > 1 => -EINVAL,
-        nr::MLOCK2 => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCK2 => super::result(super::mem::mlock(lx, root, a[0], a[1], a[2] == 0)),
         nr::MLOCKALL if a[0] == 0 || a[0] > 7 => -EINVAL,
         nr::MLOCKALL | nr::MUNLOCKALL => 0,
         nr::MSYNC => super::result(super::shared::msync(lx, a[0], a[1], a[2])),
@@ -308,8 +325,42 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::SYNC => super::files::sync(lx, None).map_or(0, |_| 0),
         // Only an account that may: nobody.
         nr::CLOCK_SETTIME => -EPERM,
+        nr::ADJTIMEX => timex(lx, root, a[0]),
+        nr::CLOCK_ADJTIME if a[0] != 0 => -abi::EOPNOTSUPP,
+        nr::CLOCK_ADJTIME => timex(lx, root, a[1]),
         _ => return None,
     })
+}
+
+/// `adjtimex`: how the clock is kept in step, only to read.
+fn timex(lx: &mut Lx, root: u64, at: u64) -> i64 {
+    const SINGLESHOT: u32 = 0x8000;
+    const READONLY: u32 = 0x2000;
+    const UNSYNC: u32 = 0x40;
+    const TIME_ERROR: i64 = 5;
+    let Some(b) = user(lx, root, at, 208, true) else { return -EFAULT };
+    let modes = u32::from_le_bytes(b[..4].try_into().unwrap());
+    if modes & SINGLESHOT != 0 {
+        // ADJ_OFFSET_SS_READ alone asks for nothing to change.
+        if modes & 1 == 0 {
+            return -EINVAL;
+        }
+        if modes & READONLY == 0 {
+            return -EPERM;
+        }
+    } else if modes != 0 {
+        return -EPERM;
+    }
+    b.fill(0);
+    let ns = real_ns();
+    // maxerror and esterror (as Linux when nothing keeps its clock in step),
+    // constant, precision, tolerance, the time, tick.
+    for (k, v) in [(24, 16_000_000), (32, 16_000_000), (48, 2), (56, 1), (64, 32_768_000), (72, ns / 1_000_000_000), (80, ns % 1_000_000_000 / 1000), (88, 10_000)] {
+        b[k..k + 8].copy_from_slice(&u64::to_le_bytes(v));
+    }
+    b[..4].copy_from_slice(&modes.to_le_bytes());
+    b[40..44].copy_from_slice(&UNSYNC.to_le_bytes());
+    TIME_ERROR
 }
 
 /// Random bytes at `buf`, in pieces: they take long to make, and the others

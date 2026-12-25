@@ -37,7 +37,8 @@ fn names() -> &'static mut [Name; MAX] {
     unsafe { &mut *addr_of_mut!(NAMES) }
 }
 
-fn scope(view: Option<&View>) -> usize {
+/// Which programs share names: those with this view.
+pub fn scope(view: Option<&View>) -> usize {
     view.map_or(0, |v| v as *const View as usize)
 }
 

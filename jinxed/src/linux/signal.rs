@@ -187,6 +187,8 @@ pub struct Fault {
     /// `si_status` (a child's exit code or signal, for SIGCHLD).
     /// Or `si_value` (a `sigqueue`).
     pub status: i64,
+    /// `si_errno`: the number a seccomp filter gives.
+    pub errno: i32,
 }
 
 const SI_KERNEL: i32 = 0x80;
@@ -196,7 +198,7 @@ const FPE_FLTINV: i32 = 7;
 const SEGV_MAPERR: i32 = 1;
 const SEGV_ACCERR: i32 = 2;
 const BUS_ADRALN: i32 = 1;
-const TRAP_BRKPT: i32 = 1;
+const TRAP_TRACE: i32 = 2;
 
 /// The signal a CPU exception (`vector`, `error` code) sends the program,
 /// as Linux sends it; `None`: it only ends it. `area`: a page fault's
@@ -204,7 +206,7 @@ const TRAP_BRKPT: i32 = 1;
 pub fn fault(vector: u64, error: u64, rip: u64, cr2: u64, area: bool) -> Option<Fault> {
     let (sig, code, addr) = match vector {
         0 => (SIGFPE, FPE_INTDIV, rip),
-        1 | 3 => (SIGTRAP, if vector == 3 { SI_KERNEL } else { TRAP_BRKPT }, 0),
+        1 | 3 => (SIGTRAP, if vector == 3 { SI_KERNEL } else { TRAP_TRACE }, 0),
         4 | 5 | 12 | 13 => (SIGSEGV, SI_KERNEL, 0),
         6 => (SIGILL, ILL_ILLOPN, rip),
         14 => (SIGSEGV, if area { SEGV_ACCERR } else { SEGV_MAPERR }, cr2),
@@ -212,7 +214,7 @@ pub fn fault(vector: u64, error: u64, rip: u64, cr2: u64, area: bool) -> Option<
         17 => (SIGBUS, BUS_ADRALN, cr2),
         _ => return None,
     };
-    Some(Fault { sig, code, addr, trapno: vector, error, cr2: if vector == 14 { cr2 } else { 0 }, status: 0 })
+    Some(Fault { sig, code, addr, trapno: vector, error, cr2: if vector == 14 { cr2 } else { 0 }, status: 0, errno: 0 })
 }
 
 /// Where the frame goes: `frame` (its first byte, the return address),
@@ -298,6 +300,7 @@ pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: 
     put(out, FPSTATE, p.fp);
     put(out, SIGMASK, mask);
     out[INFO..INFO + 4].copy_from_slice(&(f.sig as i32).to_le_bytes());
+    out[INFO + 4..INFO + 8].copy_from_slice(&f.errno.to_le_bytes());
     out[INFO + 8..INFO + 12].copy_from_slice(&f.code.to_le_bytes());
     put(out, INFO + 16, f.addr);
     out[INFO + 24..INFO + 32].copy_from_slice(&f.status.to_le_bytes());
@@ -338,7 +341,7 @@ pub fn handler_mask(mask: u64, action: &Action, sig: u32) -> u64 {
 
 /// The flags a program may set through `rt_sigreturn` (Linux's
 /// FIX_EFLAGS: AC, OF, DF, TF, SF, ZF, AF, PF, CF, RF).
-const USER_FLAGS: u64 = 0x5_0DD5;
+pub const USER_FLAGS: u64 = 0x5_0DD5;
 /// Interrupts on.
 const IF: u64 = 0x200;
 

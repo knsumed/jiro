@@ -91,6 +91,11 @@ impl Termios {
         b
     }
 
+    /// Ctrl+S holds the output, Ctrl+Q lets it go on.
+    pub fn stops(&self) -> bool {
+        self.iflag & IXON != 0
+    }
+
     /// Lines, not bytes, are read.
     pub fn canonical(&self) -> bool {
         self.lflag & ICANON != 0

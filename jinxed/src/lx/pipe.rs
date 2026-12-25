@@ -20,7 +20,7 @@ use crate::{process, sched};
 /// Pipes in all (Wine keeps two for each thread of each program).
 const MAX: usize = 256;
 /// Most bytes one holds, and the bytes `write` never splits (PIPE_BUF).
-const SIZE_MAX: usize = 16 * FRAME;
+const SIZE_MAX: usize = jinxed::linux::PIPE_MAX as usize;
 const FRAME: usize = 4096;
 const O_NONBLOCK: u64 = 0o4000;
 /// Free frames jinxed keeps for itself.
@@ -338,10 +338,10 @@ pub fn meet(id: u8, gen: u16, write: bool, nonblock: bool) -> Result<(), i64> {
 pub fn size(id: u8, gen: u16, to: Option<u64>) -> Result<i64, i64> {
     let p = same(id as usize, gen)?;
     if let Some(to) = to {
-        if to == 0 || to > 1 << 31 {
+        if to > 1 << 31 {
             return Err(-EINVAL);
         }
-        let to = to.next_multiple_of(FRAME as u64).next_power_of_two() as usize;
+        let to = to.max(1).next_multiple_of(FRAME as u64).next_power_of_two() as usize;
         if to > SIZE_MAX {
             return Err(-EPERM);
         }

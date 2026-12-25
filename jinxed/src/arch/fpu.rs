@@ -107,12 +107,20 @@ pub fn now() -> Area {
     a
 }
 
+/// The bits of MXCSR the CPU has, as it says in an area it wrote.
+pub fn mxcsr(area: &[u8]) -> u32 {
+    match u32::from_le_bytes([area[28], area[29], area[30], area[31]]) {
+        0 => 0xffbf,
+        mask => mask,
+    }
+}
+
 /// The running program goes on with those a signal frame has (`frame`, as many
 /// bytes as `xstate::told` said).
 pub fn put(frame: &[u8]) {
     let mut a = now();
-    let mask = u32::from_le_bytes([a.0[28], a.0[29], a.0[30], a.0[31]]);
-    xstate::read(&mut a.0[..size()], frame, features(), if mask == 0 { 0xffbf } else { mask });
+    let mxcsr = mxcsr(&a.0);
+    xstate::read(&mut a.0[..size()], frame, features(), mxcsr);
     // SAFETY: `read` leaves nothing the CPU refuses.
     unsafe { load(a.0.as_ptr()) };
 }

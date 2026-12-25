@@ -241,6 +241,8 @@ pub mod nr {
     pub const SENDMMSG: u64 = 307;
     pub const RECVMMSG: u64 = 299;
     pub const EXECVEAT: u64 = 322;
+    pub const ADJTIMEX: u64 = 159;
+    pub const CLOCK_ADJTIME: u64 = 305;
     pub const FCHMODAT2: u64 = 452;
     pub const TIMER_CREATE: u64 = 222;
     pub const TIMER_SETTIME: u64 = 223;
@@ -248,6 +250,29 @@ pub mod nr {
     pub const TIMER_GETOVERRUN: u64 = 225;
     pub const TIMER_DELETE: u64 = 226;
     pub const CLOCK_SETTIME: u64 = 227;
+    pub const PTRACE: u64 = 101;
+    pub const UNSHARE: u64 = 272;
+    pub const SHMGET: u64 = 29;
+    pub const SHMAT: u64 = 30;
+    pub const SHMCTL: u64 = 31;
+    pub const SEMGET: u64 = 64;
+    pub const SEMOP: u64 = 65;
+    pub const SEMCTL: u64 = 66;
+    pub const SHMDT: u64 = 67;
+    pub const MSGGET: u64 = 68;
+    pub const MSGSND: u64 = 69;
+    pub const MSGRCV: u64 = 70;
+    pub const MSGCTL: u64 = 71;
+    pub const SEMTIMEDOP: u64 = 220;
+    pub const MQ_OPEN: u64 = 240;
+    pub const MQ_UNLINK: u64 = 241;
+    pub const MQ_TIMEDSEND: u64 = 242;
+    pub const MQ_TIMEDRECEIVE: u64 = 243;
+    pub const MQ_NOTIFY: u64 = 244;
+    pub const MQ_GETSETATTR: u64 = 245;
+    pub const PROCESS_VM_READV: u64 = 310;
+    pub const PROCESS_VM_WRITEV: u64 = 311;
+    pub const KCMP: u64 = 312;
 }
 
 pub const EPERM: i64 = 1;
@@ -280,6 +305,8 @@ pub const ENOSPC: i64 = 28;
 pub const ESPIPE: i64 = 29;
 pub const EPIPE: i64 = 32;
 pub const ERANGE: i64 = 34;
+pub const ENOMSG: i64 = 42;
+pub const EIDRM: i64 = 43;
 pub const EDEADLK: i64 = 35;
 pub const ENAMETOOLONG: i64 = 36;
 pub const ENOLCK: i64 = 37;

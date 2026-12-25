@@ -179,7 +179,8 @@ fn posix(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64, wide: bool) -> Res
     };
     let mut b = [0u8; 32];
     let b = &mut b[..size as usize];
-    b.copy_from_slice(user(lx, root, arg, size, true).ok_or(-EFAULT)?);
+    // (Only GETLK writes it: some keep it in memory that can't be written.)
+    b.copy_from_slice(user(lx, root, arg, size, false).ok_or(-EFAULT)?);
     let word = |b: &[u8], at: usize| {
         if wide { i64::from_le_bytes(b[at..at + 8].try_into().unwrap()) } else { i32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as i64 }
     };

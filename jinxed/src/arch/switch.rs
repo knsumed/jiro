@@ -34,6 +34,9 @@ core::arch::global_asm!(
     // the `Regs` it starts with.
     ".global jinxed_fork_return",
     "jinxed_fork_return:",
+    // Its tracer may want it before its first instruction.
+    "  mov rdi, rsp",
+    "  call jinxed_linux_born",
     "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rbp", "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx", "  pop rax",
     "  iretq",

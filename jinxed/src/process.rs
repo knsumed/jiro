@@ -22,7 +22,7 @@ use jinxed::watch;
 use crate::console;
 use crate::{netdev, sound, ui};
 use crate::hajime;
-use crate::lx::{opens, shared};
+use crate::lx::{files as lx_files, opens, shared};
 use crate::{arch, cputime, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
@@ -348,7 +348,9 @@ impl Files for Tree {
 
     fn delete(&mut self, path: &str) -> Result<(), jfs::Error> {
         let folder = self.watched(path) == Some(jfs::Kind::Folder);
+        let place = lx_files::place(path);
         Tree::change(Change::Delete(path), path, |f| Files::delete(f, path))?;
+        opens::shift(path, place, false);
         fs::did(path, Did::Deleted { folder });
         Ok(())
     }
@@ -356,7 +358,10 @@ impl Files for Tree {
     fn rename(&mut self, from: &str, to: &str) -> Result<(), jfs::Error> {
         fs::touched(to);
         let folder = self.watched(from) == Some(jfs::Kind::Folder);
+        let place = lx_files::place(from);
         Tree::change(Change::Rename(from, to), from, |f| Files::rename(f, from, to))?;
+        opens::shift(from, place, false);
+        opens::shift(to, lx_files::place(to), true);
         fs::did(from, Did::Renamed { to, folder });
         Ok(())
     }
@@ -371,7 +376,9 @@ impl Files for Tree {
         fs::touched(from);
         fs::touched(to);
         let folder = self.watched(from) == Some(jfs::Kind::Folder);
+        let place = lx_files::place(from);
         Files::replace(disk::files(), from, to)?;
+        opens::shift(from, place, false);
         fs::did(from, Did::Renamed { to, folder });
         Ok(())
     }

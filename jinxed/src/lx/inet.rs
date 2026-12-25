@@ -67,10 +67,12 @@ const IPPROTO_UDP: u64 = 17;
 const IPPROTO_IPV6: u64 = 41;
 const IPV6_V6ONLY: u64 = 26;
 const SOL_SOCKET: u64 = 1;
+const MSG_OOB: u64 = 0x1;
 const MSG_PEEK: u64 = 0x2;
 const MSG_TRUNC: u64 = 0x20;
 const MSG_DONTWAIT: u64 = 0x40;
 const MSG_WAITALL: u64 = 0x100;
+const MSG_ERRQUEUE: u64 = 0x2000;
 const POLLERR: i16 = 0x8;
 const FIONREAD: u64 = 0x541B;
 
@@ -734,6 +736,9 @@ pub fn accept(lx: &mut Lx, root: u64, fd: i64, addr: u64, alen: u64, flags: u64)
     let until = deadline(get(id, gen)?.rcv_ms);
     loop {
         let s = get(id, gen)?;
+        if !s.tcp {
+            return Err(-EOPNOTSUPP);
+        }
         let State::Listening(door) = s.state else { return Err(-EINVAL) };
         if s.nback > 0 {
             let (n, ng) = s.backlog[0];
@@ -1141,8 +1146,19 @@ pub fn sendto(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     send(lx, root, a[0] as i64, a[1], a[2], a[3], to)
 }
 
+/// What `recv` can't be asked: there are no urgent bytes, and no queue of
+/// errors (it is always empty).
+pub fn unheard(flags: u64) -> Result<(), i64> {
+    match flags {
+        f if f & MSG_ERRQUEUE != 0 => Err(-EAGAIN),
+        f if f & MSG_OOB != 0 => Err(-EINVAL),
+        _ => Ok(()),
+    }
+}
+
 /// `recvfrom`.
 pub fn recvfrom(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    unheard(a[3])?;
     recv(lx, root, a[0] as i64, a[1], a[2], a[3], a[4], a[5]).map(|(n, _)| n)
 }
 
@@ -1413,6 +1429,8 @@ pub fn setsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             get(id, gen)?.snd_ms = time_opt(lx, root, val, len)?;
             Ok(0)
         }
+        // SO_ATTACH_FILTER, SO_ATTACH_BPF: who asks counts on them.
+        (SOL_SOCKET, 26 | 50 | 51 | 52) => Err(-ENOPROTOOPT),
         // SO_SNDBUF, SO_RCVBUF, SO_PRIORITY, SO_LINGER, SO_OOBINLINE,
         // SO_TIMESTAMP...: taken.
         (SOL_SOCKET, _) => Ok(0),
@@ -1470,7 +1488,9 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         v[8..].copy_from_slice(&((ms % 1000) * 1000).to_le_bytes());
         16
     };
+    user(lx, root, a[4], 4, false).ok_or(-EFAULT)?;
     let size = match (a[1], a[2]) {
+        (SOL_SOCKET, 10) => 4, // SO_OOBINLINE: no
         (SOL_SOCKET, 3) => int(&mut v, if s.tcp { 1 } else { 2 }),
         (SOL_SOCKET, 4) => {
             let e = core::mem::take(&mut s.err);
@@ -1495,7 +1515,8 @@ pub fn getsockopt(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         (IPPROTO_IP, 2) => int(&mut v, 64),
         (IPPROTO_IPV6, IPV6_V6ONLY) if s.v6 => int(&mut v, s.only6 as u32),
         (IPPROTO_IPV6, 16) if s.v6 => int(&mut v, 64),
-        _ => return Err(-ENOPROTOOPT),
+        (SOL_SOCKET | IPPROTO_IP | IPPROTO_TCP | IPPROTO_IPV6, _) => return Err(-ENOPROTOOPT),
+        _ => return Err(-EOPNOTSUPP),
     };
     let l = user(lx, root, a[4], 4, true).ok_or(-EFAULT)?;
     let want = u32::from_le_bytes(l[..4].try_into().unwrap());
@@ -1562,7 +1583,7 @@ pub fn events(id: u8, gen: u16) -> i16 {
             if s.len > 0 || eof || s.shut_rd {
                 e |= POLLIN;
             }
-            if eof {
+            if eof || s.shut_rd {
                 e |= POLLRDHUP;
             }
             match other(s) {
@@ -1579,7 +1600,7 @@ pub fn events(id: u8, gen: u16) -> i16 {
             if i.unread > 0 || i.peer_done || s.shut_rd {
                 e |= POLLIN;
             }
-            if i.peer_done {
+            if i.peer_done || s.shut_rd {
                 e |= POLLRDHUP;
             }
             if i.room > 0 && !s.shut_wr {

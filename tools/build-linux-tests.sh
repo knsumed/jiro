@@ -7,8 +7,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 out=${1:-build/linux-tests}
 mkdir -p "$out"
-for src in tests/linux/*.c; do
-  musl-gcc -static-pie -O2 -Wall -o "$out/$(basename "$src" .c)" "$src"
+# (The kernel's headers, seccomp's for one, are the host's.)
+for src in tests/linux/*.c tests/linux/ltp/ltprun.c; do
+  musl-gcc -static-pie -O2 -Wall -idirafter /usr/include -idirafter /usr/include/x86_64-linux-gnu -o "$out/$(basename "$src" .c)" "$src"
 done
 musl-gcc -static -no-pie -O2 -o "$out/fixed" tests/linux/hello.c
 musl-gcc -static -no-pie -O2 -Wl,-Ttext-segment=0x100000 -o "$out/low" tests/linux/hello.c

@@ -63,7 +63,7 @@ impl Locks {
     pub fn conflict(&self, want: &Lock, same: impl Fn(u16) -> bool) -> Option<Lock> {
         self.all()
             .iter()
-            .find(|l| {
+            .filter(|l| {
                 l.owner != want.owner
                     && l.owner.is_flock() == want.owner.is_flock()
                     && (l.write || want.write)
@@ -71,6 +71,7 @@ impl Locks {
                     && want.start <= l.last
                     && same(l.file)
             })
+            .min_by_key(|l| l.start)
             .copied()
     }
 
@@ -218,6 +219,8 @@ mod tests {
         t.set(&lock(A, true, 50, END), false, same).unwrap();
         assert_eq!(held(&t, A), [(true, 0, 49)]);
         assert!(t.conflict(&lock(B, false, 49, 60), same).is_some());
+        t.set(&lock(A, false, 20, 29), true, same).unwrap();
+        assert_eq!(t.conflict(&lock(B, true, 0, END), same).unwrap().start, t.all().iter().map(|l| l.start).min().unwrap(), "the first in the file");
         assert!(t.conflict(&lock(B, false, 50, 60), same).is_none());
         assert!(t.conflict(&lock(A, true, 0, 60), same).is_none(), "its own");
         assert!(t.conflict(&lock(B, true, 0, 60), |_| false).is_none(), "another file");

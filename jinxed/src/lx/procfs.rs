@@ -347,6 +347,7 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
         Fd::Event { .. } => write!(w, "anon_inode:[eventfd]"),
         Fd::Timer { .. } => write!(w, "anon_inode:[timerfd]"),
         Fd::Notify { .. } => write!(w, "anon_inode:inotify"),
+        Fd::Queue { .. } => write!(w, "/dev/mqueue"),
         Fd::Pid { .. } => write!(w, "anon_inode:[pidfd]"),
         Fd::Signals { .. } => write!(w, "anon_inode:[signalfd]"),
         Fd::Free => Ok(()),
@@ -406,6 +407,11 @@ pub fn read(path: &str, from: u64, out: &mut [u8]) -> Result<usize, i64> {
 fn of_task(w: &mut Window, view: Option<&View>, what: File, slot: usize, t: Row, f: &Found) {
     let its = linux(slot);
     match what {
+        File::Auxv => {
+            if let Some(l) = its {
+                memory_of(w, slot, l.aux);
+            }
+        }
         File::Cgroup => w.raw(b"0::/\n"),
         File::Cmdline => cmdline(w, slot, its),
         File::Comm => {
@@ -505,6 +511,10 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
         mem: memory_told(slot, its),
         signals: sets,
         files: if its.is_some() { MAX_FDS as u32 } else { 0 },
+        kept: {
+            let (mode, filters) = super::seccomp::mode(slot);
+            [super::ptrace::tracer(slot), jobs::at(slot).no_new_privs as u32, mode, filters as u32]
+        },
         exit: if let State::Ended(o) = t.state { super::proc::status(o) } else { 0 },
     }
 }

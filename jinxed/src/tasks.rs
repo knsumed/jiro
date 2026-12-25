@@ -335,7 +335,9 @@ impl Table {
 
     /// `slot` ended with `outcome`. Its waiters get the outcome; its ended
     /// children are freed and its running ones become background tasks.
-    pub fn end(&mut self, slot: usize, outcome: Outcome) -> Ended {
+    /// What it started goes to `heir` (JSH, or who takes them in: `lx::heir`),
+    /// also those that ended and nobody waited for.
+    pub fn end_to(&mut self, slot: usize, outcome: Outcome, heir: usize) -> Ended {
         let id = self.tasks[slot].id;
         let parent = self.tasks[slot].parent;
         let thread = self.tasks[slot].thread;
@@ -353,7 +355,10 @@ impl Table {
         }
         for s in 1..MAX_TASKS {
             if s != slot && self.tasks[s].parent == slot && self.tasks[s].state != State::Free {
-                if matches!(self.tasks[s].state, State::Ended(_)) {
+                if heir != JSH {
+                    self.tasks[s].parent = heir;
+                    self.wake_parent(heir);
+                } else if matches!(self.tasks[s].state, State::Ended(_)) {
                     self.tasks[s] = Task::FREE;
                 } else {
                     self.tasks[s].parent = JSH;
@@ -370,6 +375,12 @@ impl Table {
         } else {
             Ended::Kept
         }
+    }
+
+    /// The same, all going to jsh.
+    #[cfg(test)]
+    fn end(&mut self, slot: usize, outcome: Outcome) -> Ended {
+        self.end_to(slot, outcome, JSH)
     }
 
     /// `slot` waits for the task `id`, one of its own children.
@@ -709,6 +720,20 @@ mod tests {
         assert!(t.get(live).background);
         assert_eq!(t.end(live, Outcome::Exited(1)), Ended::Report, "jsh reports it");
         assert_eq!(t.used().count(), 1);
+    }
+
+    #[test]
+    fn some_take_in_what_others_leave() {
+        let mut t = Table::new();
+        let (init, _) = ready(&mut t, JSH, "init", false);
+        let (p, _) = ready(&mut t, init, "p", false);
+        let (live, _) = ready(&mut t, p, "live", false);
+        let (dead, _) = ready(&mut t, p, "dead", false);
+        t.end(dead, Outcome::Exited(3));
+        assert_eq!(t.end_to(p, Outcome::Exited(0), init), Ended::Kept);
+        assert_eq!((t.get(live).parent, t.get(live).background), (init, false));
+        assert_eq!((t.get(dead).parent, t.get(dead).state), (init, State::Ended(Outcome::Exited(3))));
+        assert_eq!(t.end(live, Outcome::Exited(0)), Ended::Kept);
     }
 
     #[test]

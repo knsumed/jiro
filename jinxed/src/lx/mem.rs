@@ -183,7 +183,7 @@ fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma, write: bool) -> Result<(), Mi
     }
 }
 
-/// A page of a mapped file, read now (zeros past the file's end), and a
+/// A page of a mapped file, read now (zeros past the file's end in its last one), and a
 /// few after it while memory is plenty: programs mostly read on.
 fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u64) -> Result<(), Missing> {
     let path = super::mapped::path(file).filter(|p| !jinxed::fs::is_private(p.as_str()));
@@ -206,7 +206,11 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u6
     let bytes = &room[..read.unwrap_or(0)];
     for k in 0..pages {
         let part = bytes.get((k * PAGE) as usize..).unwrap_or(&[]);
-        if k > 0 && part.is_empty() {
+        if part.is_empty() {
+            // Past the file's end: nothing is there (SIGBUS).
+            if k == 0 {
+                return Err(Missing::Page);
+            }
             break;
         }
         match map_unfilled(lx, root, page + k * PAGE, flags(v.prot)) {
@@ -313,6 +317,12 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     }
 }
 
+/// Did the running program fault where it may touch, but past the end of the
+/// file that is mapped there (SIGBUS)?
+pub fn past_end(lx: &Lx, addr: u64, error: u64) -> bool {
+    error & 1 == 0 && lx.vmas.find(addr).is_some_and(|v| jinxed::linux::elf::may_touch(v.prot, error & 2 != 0))
+}
+
 /// The area behind `addr` in the running Linux program and, for a mapped
 /// file, the file (for crash reports).
 pub fn area_at(addr: u64) -> Option<(Vma, Option<jinxed::fs::Path>)> {
@@ -378,6 +388,42 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
     arch::open_user();
     // SAFETY: inside the program's areas, mapped, in the loaded space.
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
+}
+
+/// Copies between `buf` and the memory of program `lx` (not the running one,
+/// maybe) at `addr`: how many bytes could be. `force`: a tracer's, which also
+/// writes what the program may only read, in a copy of the page that is the
+/// program's own (a breakpoint in its code).
+pub fn other(lx: &mut Lx, root: u64, addr: u64, buf: &mut [u8], write: bool, force: bool) -> usize {
+    let mut done = 0;
+    while done < buf.len() {
+        let Some(at) = addr.checked_add(done as u64) else { break };
+        let Some(v) = lx.vmas.find(at) else { break };
+        let page = page_down(at);
+        let shared = v.kind.shared_page(page).is_some();
+        if !jinxed::linux::elf::may_touch(v.prot, write) && !(force && v.prot != 0 && !(write && shared)) {
+            break;
+        }
+        let own = Vma { prot: v.prot | if write { PROT_WRITE } else { 0 }, ..v };
+        if !mapped(root, page) && fill(lx, root, page, own, write).is_err() || write && copy_on_write(lx, root, page, own).is_err() {
+            break;
+        }
+        if own.prot != v.prot {
+            set_flags(root, page, flags(v.prot));
+        }
+        let Some(frame) = PageTables::from_root(root).translate(&mut Identity, page) else { break };
+        let from = (at - page) as usize;
+        let n = (PAGE as usize - from).min(buf.len() - done);
+        let bytes = &mut frame_bytes(page_down(frame))[from..from + n];
+        let part = &mut buf[done..done + n];
+        if write { bytes.copy_from_slice(part) } else { part.copy_from_slice(bytes) }
+        done += n;
+    }
+    // It may be the running program itself.
+    if write {
+        flush();
+    }
+    done
 }
 
 /// A NUL-ended string of the program (without the NUL), at most `max`
@@ -481,6 +527,11 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let (addr, len, prot, fl, fd, mut off) = (a[0], a[1], with_exec(lx, (a[2] & 7) as u8), a[3], a[4] as i32 as i64, a[5]);
     if len == 0 || off % PAGE != 0 {
         return Err(-EINVAL);
+    }
+    // MAP_SHARED_VALIDATE: it wants to hear of a flag that is not known.
+    const KNOWN: u64 = 0x17_f973;
+    if fl & 0xf == 3 && fl & !KNOWN != 0 {
+        return Err(-jinxed::linux::abi::EOPNOTSUPP);
     }
     let len = page_up(len).filter(|l| *l <= MMAP_END).ok_or(-ENOMEM)?;
     if fl & (MAP_SHARED | MAP_ANONYMOUS) == MAP_SHARED {
@@ -774,12 +825,18 @@ fn populate(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Result<
     Ok(())
 }
 
-/// `mlock` and `mlock2`, `munlock`: nothing is ever put on disk to make
-/// room, so everything is locked.
-pub fn mlock(lx: &Lx, addr: u64, len: u64) -> Result<i64, i64> {
+/// `mlock` and `mlock2` (`now`: with its pages there), `munlock`: nothing is
+/// ever put on disk to make room, so everything is locked.
+pub fn mlock(lx: &mut Lx, root: u64, addr: u64, len: u64, now: bool) -> Result<i64, i64> {
     let start = page_down(addr);
     let end = addr.checked_add(len).and_then(page_up).ok_or(-EINVAL)?;
-    if start < end && !in_areas(lx, start, end - start) { Err(-ENOMEM) } else { Ok(0) }
+    if start < end && !in_areas(lx, start, end - start) {
+        return Err(-ENOMEM);
+    }
+    if now && populate(lx, root, start, end - start, false).is_err() {
+        return Err(-ENOMEM);
+    }
+    Ok(0)
 }
 
 /// Is every page of `addr..addr+len` in some area (whatever it allows)?
@@ -848,6 +905,25 @@ pub fn mapped_writable(id: u8, gen: u16) -> bool {
     super::all().any(|lx| {
         lx.vmas.all().iter().any(|v| v.prot & PROT_WRITE != 0 && matches!(v.kind, Kind::Shared { mem, gen: g, .. } if mem == id && g == gen))
     })
+}
+
+/// The program `from` had a copy of the memory of `to`: the pages of its own
+/// that it wrote are copied back, where that one still has them.
+pub fn written(from: &Lx, from_root: u64, to: &mut Lx, to_root: u64) {
+    let (f, t) = (PageTables::from_root(from_root), PageTables::from_root(to_root));
+    for v in from.vmas.all() {
+        let mut at = v.start;
+        while let Some(page) = f.next_mapped(&mut Identity, at, v.end) {
+            at = page + PAGE;
+            let frame = f.translate(&mut Identity, page);
+            if v.prot & PROT_WRITE == 0 || v.kind.shared_page(page).is_some() || frame == t.translate(&mut Identity, page) {
+                continue;
+            }
+            if let Some(frame) = frame {
+                other(to, to_root, page, frame_bytes(page_down(frame)), true, false);
+            }
+        }
+    }
 }
 
 /// Puts the page at `page` of one space in another (`fork`): a page of the
