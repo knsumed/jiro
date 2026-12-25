@@ -33,7 +33,7 @@ pub fn usb(vendor: u16, product: u16) -> Option<&'static str> {
         0x148F if matches!(product, 0x2000..=0x9FFF) => Some("Ralink"),
         0x0E8D if matches!(product, 0x7610 | 0x7612 | 0x7630 | 0x7650 | 0x7663 | 0x7668 | 0x7921 | 0x7922 | 0x7925 | 0x7961) => Some("MediaTek"),
         0x0BDA if REALTEK.contains(&product) => Some("Realtek"),
-        0x0CF3 if matches!(product, 0x9170 | 0x9374 | 0x9377 | 0x9378) => Some("Atheros"),
+        0x0CF3 if matches!(product, 0x7010 | 0x7015 | 0x9170 | 0x9374 | 0x9377 | 0x9378) => Some("Atheros"),
         _ => None,
     }
 }
@@ -48,6 +48,7 @@ mod tests {
         assert_eq!(pci(2, 0, 0x8086), None, "with a cable");
         assert_eq!(usb(0x0BDA, 0xC811), Some("Realtek"));
         assert_eq!(usb(0x0BDA, 0x8153), None, "with a cable");
+        assert_eq!(usb(0x0CF3, 0x7010), Some("Atheros"), "AR7010: not driven yet");
         assert_eq!(usb(0x0CF3, 0x9271), None, "that one has a driver");
     }
 }

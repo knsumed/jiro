@@ -188,7 +188,7 @@ const TEXT: &[u8] = b"\xAA\xAA\x03\0\0\0\x08\0hello";
 #[test]
 fn wpa2_from_the_scan_to_frames() {
     let mut w = World::online(RSN_WPA2);
-    assert_eq!((w.st.state(&w.known), w.st.protection()), (State::Online, "wpa2"));
+    assert_eq!((w.st.state(&w.known), w.st.protection()), (State::Online, "WPA2"));
     let mut near = [Near { name: Name::EMPTY, signal: 0, channel: 0, security: Security::Open, known: false, used: false }; 4];
     assert_eq!(w.st.list(&w.known, w.now, &mut near), 1);
     assert!(near[0].known && near[0].used && near[0].security == Security::Wpa2);
@@ -285,7 +285,7 @@ fn injected_frames_are_dropped() {
 #[test]
 fn wpa3_with_protected_goodbyes() {
     let mut w = World::wpa3();
-    assert_eq!(w.st.protection(), "wpa3");
+    assert_eq!(w.st.protection(), "WPA3");
     assert!(w.known.iter().any(|n| *n == net("password")), "it worked, so it is known");
     // Goodbyes nobody signed: the access point is asked if it is true.
     w.air.sent.clear();

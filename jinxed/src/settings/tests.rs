@@ -22,7 +22,7 @@ const NEAR: [Near; 5] = [
     near(b"office", -88, Security::Other, false, false),
     near(b"parents", wifi::NOT_NEAR, Security::Wpa2, true, false),
 ];
-const AIR: wifi::Air = wifi::Air { lack: None, state: State::Online, with: Some((NEAR[0].name, -52)), protection: "wpa3", near: &NEAR, ..wifi::Air::NONE };
+const AIR: wifi::Air = wifi::Air { lack: None, state: State::Online, with: Some((NEAR[0].name, -52)), protection: "WPA3", near: &NEAR, ..wifi::Air::NONE };
 
 fn facts() -> Facts<'static> {
     Facts {

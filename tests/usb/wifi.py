@@ -20,6 +20,7 @@ against the standard's own examples ("wifi.py check").
         mute:N, loud:N   access point N (1, 2...) falls silent, or speaks again
         faint:N          it is heard at -88 dBm from then on
         gone, back       unplugged, plugged in
+        ids:VVVVPPPP     plugged in next, it has these USB numbers
       What happens is in FOLDER/wifi.log; a line with "WRONG" is a mistake of
       the driver's.
 """
@@ -624,7 +625,7 @@ class Adapter:
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(path)
         self.server.listen(1)
-        self.sock, self.lock, self.eeprom = None, threading.RLock(), eeprom()
+        self.sock, self.lock, self.eeprom, self.ids = None, threading.RLock(), eeprom(), (0x0CF3, 0x9271)
         self.fresh()
         self.air = Air(self, self.log)
         threading.Thread(target=self.air.beacons, daemon=True).start()
@@ -725,7 +726,7 @@ class Adapter:
             except OSError: self.sock = None
     ENDS = ((1, 2, 512, 0), (0x82, 2, 512, 0), (0x83, 3, 64, 1), (4, 3, 64, 1))
     def descriptor(self, kind, index):
-        if kind == 1: return struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0xFF, 0xFF, 0xFF, 64, 0x0CF3, 0x9271, 0x0108, 1, 2, 3, 1)
+        if kind == 1: return struct.pack("<BBHBBBBHHHBBBB", 18, 1, 0x200, 0xFF, 0xFF, 0xFF, 64, *self.ids, 0x0108, 1, 2, 3, 1)
         if kind == 2:
             out = bytes([9, 4, 0, 0, 4, 255, 0, 0, 0]) + b"".join(struct.pack("<BBBBHB", 7, 5, a, t, s, e) for a, t, s, e in self.ENDS)
             return struct.pack("<BBHBBBBB", 9, 2, 9 + len(out), 1, 1, 0, 0x80, 250) + out
@@ -756,7 +757,7 @@ class Adapter:
             i = (a & 15) + (a >> 3 & 16)
             types[i], every[i], mps[i] = t, e, s
         self.put(5, bytes(types + every) + bytes(32) + struct.pack("<32H", *mps))
-        self.put(1, struct.pack("<BBBBHH", 2, 255, 255, 255, 0x0CF3, 0x9271))
+        self.put(1, struct.pack("<BBBBHH", 2, 255, 255, 255, *self.ids))
     def run(self):
         while True:
             self.sock, _ = self.server.accept()
@@ -802,6 +803,9 @@ class Adapter:
         return out
     def say(self, what):
         what, _, n = what.partition(":")
+        if what == "ids":
+            self.ids = struct.unpack(">HH", h(n))
+            return
         ap = self.air.aps[int(n) - 1] if n else self.air.with_us()
         if what == "attack": threading.Thread(target=self.air.attack, daemon=True).start()
         elif what == "gone": self.put(2, b"")

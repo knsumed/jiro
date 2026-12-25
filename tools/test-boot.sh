@@ -3884,9 +3884,9 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
     $(keys 'wifi join both "battery staple"') until:on:both pause3 $(keys "wifi join station") until:on:station pause3 \
     $(keys "run get http://10.9.0.1/ open.txt" "wifi forget station" "cat /arcane/system/wifi.txt" "history") pause1 usb:wifi=gone pause2 $(keys "wifi") usb:wifi=back pause12 $(keys "wifi")
   air_end wifi
-  for line in "wifi: 0cf3:9271 works, 02:15:6d:01:02:03" "office" "wifi: home: the password is wrong" "wifi: on home (02:00:00:00:09:01, wpa3)" "network: ath9k_htc (wi-fi)" \
-    "address: 10.9.0.77" "answer from 10.9.0.1 in " "320000 bytes saved in big.txt" "wifi: on home (02:00:00:00:09:02, wpa3)" "wifi: home: the connection was lost" \
-    "wifi: on old house (02:00:00:00:09:03, wpa2)" "wifi: on cellar (" "wifi: on both (" "wifi: on station (02:00:00:00:09:06, unprotected)" "19 bytes saved in open.txt" \
+  for line in "wifi: 0cf3:9271 works, 02:15:6d:01:02:03" "office" "wifi: home: the password is wrong" "wifi: on home (02:00:00:00:09:01, WPA3)" "network: ath9k_htc (wi-fi)" \
+    "address: 10.9.0.77" "answer from 10.9.0.1 in " "320000 bytes saved in big.txt" "wifi: on home (02:00:00:00:09:02, WPA3)" "wifi: home: the connection was lost" \
+    "wifi: on old house (02:00:00:00:09:03, WPA2)" "wifi: on cellar (" "wifi: on both (" "wifi: on station (02:00:00:00:09:06, unprotected)" "19 bytes saved in open.txt" \
     "forgotten: station" "cat: this file is private"; do
     serial_has wifi "$line"
   done
@@ -3901,7 +3901,36 @@ if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
     mon:set_link:box:off until:gateway:10.9.0.1 $(keys "run ping 10.9.0.1") mon:set_link:box:on pause8 $(keys "net")
   air_end wifi-known
   for line in "wifi: on home (" "network: 10.0.2.15" "network: now ath9k_htc (wi-fi)" "answer from 10.9.0.1 in " "network: now e1000"; do serial_has wifi-known "$line"; done
-  rm -f build/wifi-disk.img
+  # The settings, in both looks: "old house" is chosen, its password typed.
+  cp -r build/root build/wifi-root && rm -f build/wifi-root/arcane/system/appearance.txt
+  jfs/target/release/mkjfs build/wifi-glass.img build/wifi-root >/dev/null
+  cp build/arcane-disk.img build/wifi-classic.img
+  for look in classic glass; do
+    [ $look = glass ] && dock=785,755 || dock=302,782
+    wifi_start
+    # shellcheck disable=SC2046
+    BOOT_VGA=std BOOT_TIMEOUT=200 BOOT_DISK=build/wifi-$look.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img "wifi-$look" until:now:ath9k_htc pause3 \
+      $(mouse $dock click pause2 260,313 click pause6 shot:"wifi-$look-list" 700,293 click pause1) $(for k in $(keys "correct horse"); do [ "$k" = ret ] || echo "$k"; done) \
+      pause1 shot:"wifi-$look-form" ret until:gateway:10.9.0.1 pause6 shot:"wifi-$look-on"
+    air_end "wifi-$look"
+    serial_has "wifi-$look" "wifi: on old house (02:00:00:00:09:03, WPA2)"
+    serial_lacks "wifi-$look" "correct horse"
+    same_box "wifi-$look-list" "wifi-$look-form" 560 460 400 120 not
+    same_box "wifi-$look-form" "wifi-$look-on" 560 180 400 40 not
+  done
+  # Without its program, the adapter says which file is missing; a card
+  # jinxed has no driver for is named, with its numbers.
+  rm build/wifi-root/arcane/system/firmware/htc_9271.fw
+  jfs/target/release/mkjfs build/wifi-glass.img build/wifi-root >/dev/null
+  wifi_start
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_DISK=build/wifi-glass.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi-none until:make-wifi.sh $(mouse 785,755 click pause2 260,313 click pause2 shot:wifi-none-1) \
+    usb:wifi=gone pause2 usb:wifi=ids:0bda8176 usb:wifi=back pause4 shot:wifi-none-2
+  air_end wifi-none
+  serial_has wifi-none "wifi: 0cf3:9271 needs /arcane/system/firmware/htc_9271.fw, which is not on the disk (tools/make-wifi.sh gets it)"
+  serial_has wifi-none "0bda:8176"
+  same_box wifi-none-1 wifi-none-2 560 180 500 200 not
+  rm -rf build/wifi-root build/wifi-disk.img build/wifi-glass.img build/wifi-classic.img
 else
   echo "SKIP [wifi] no program for the adapter (tools/make-wifi.sh), or no Python with cryptography"
 fi

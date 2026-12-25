@@ -282,12 +282,12 @@ impl Station {
         self.target.map(|t| (t.net.name, t.bss.bssid, (self.signal / 16) as i8))
     }
 
-    /// How the connection is protected: "wpa3"…
+    /// How the connection is protected: "WPA3"…
     pub fn protection(&self) -> &'static str {
         match self.target.map(|t| t.akm) {
-            Some(frame::SAE) => "wpa3",
+            Some(frame::SAE) => "WPA3",
             Some(0) => "unprotected",
-            Some(_) => "wpa2",
+            Some(_) => "WPA2",
             None => "",
         }
     }

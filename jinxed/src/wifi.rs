@@ -104,9 +104,9 @@ impl Security {
     pub fn name(self) -> &'static str {
         match self {
             Security::Open => lang::t!("unprotected"),
-            Security::Wpa2 => "wpa2",
-            Security::Wpa2Wpa3 => "wpa2/wpa3",
-            Security::Wpa3 => "wpa3",
+            Security::Wpa2 => "WPA2",
+            Security::Wpa2Wpa3 => "WPA2/WPA3",
+            Security::Wpa3 => "WPA3",
             Security::Other => lang::t!("not supported"),
         }
     }

@@ -560,6 +560,10 @@ impl Xhci {
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
         if let Some(id) = self.maker(&mut ep0, slot, buf, desc) {
             if let Some(maker) = jinxed::wifi::unknown::usb(id.0, id.1) {
+                let _ = core::fmt::Write::write_fmt(
+                    &mut crate::serial::Serial,
+                    format_args!("wifi: {maker} {:04x}:{:04x} is not supported yet\n", id.0, id.1),
+                );
                 // Its slot is kept, so that the settings can name it.
                 self.stranger = Some((slot, id, maker));
                 return Some(());
