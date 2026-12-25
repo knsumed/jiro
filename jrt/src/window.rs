@@ -51,7 +51,7 @@ pub enum Event {
     /// The maximize button: `resize` the window to this, then draw it. Only
     /// after `sizable`.
     Size { w: u32, h: u32 },
-    /// A key of players, for the program that played last (`sound::Player`),
+    /// A key of players, for the program that played last (`sound`),
     /// whichever window has the keys.
     Media(Media),
 }

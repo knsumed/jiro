@@ -413,7 +413,9 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         app_icon(c, a, item, Rect::new(r.x + 12, r.y, 26, r.h), dim, 24);
         let clip = c.clip();
         c.set_clip(clip.intersect(Rect::new(r.x, r.y, r.w - 28, r.h)));
-        c.text(r.x + 46, r.y + 8, task_name(item), if on { TEXT_BRIGHT } else { TEXT }, &font);
+        // Another's name stays as it gave it.
+        let name = if matches!(item, Item::Listed(_)) { task_name(item) } else { tr(task_name(item)) };
+        c.text(r.x + 46, r.y + 8, name, if on { TEXT_BRIGHT } else { TEXT }, &font);
         c.set_clip(clip);
         if d.bar.is_pinned(item) {
             pin_mark(c, r.right() - 20, r.y + 10, grey);
