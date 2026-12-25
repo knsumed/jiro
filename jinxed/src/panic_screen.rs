@@ -52,11 +52,15 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
 #[no_mangle]
 extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
     let name = NAMES.get(frame.vector as usize).copied().unwrap_or("unknown");
+    if frame.vector == 2 {
+        return arch::mce::nmi();
+    }
     // A Linux program touching memory it may use, for the first time.
     if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
         return;
     }
-    if frame.cs & 3 == 3 {
+    // A machine check is no program's fault.
+    if frame.cs & 3 == 3 && frame.vector != 18 {
         // A Linux program that catches the fault's signal goes on in its
         // handler.
         if crate::lx::signal::fault(frame) {
@@ -72,7 +76,8 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
         writeln!(o, "error:     {:#x}", frame.error)?;
         writeln!(o, "rip:       {:#x}", frame.rip)?;
         writeln!(o, "rsp:       {:#x}", frame.rsp)?;
-        writeln!(o, "cr2:       {:#x}", arch::cr2())
+        writeln!(o, "cr2:       {:#x}", arch::cr2())?;
+        arch::mce::say(o)
     })
 }
 

@@ -134,6 +134,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     log.0.clear();
     let _ = write!(log, "arcane\narcane 0.1 - jinxed\n");
     let _ = writeln!(log, "idt: on");
+    arch::mce::init(&mut log);
     #[cfg(feature = "big-jinxed")]
     big::check(&mut log);
     if extra.flags & jinxed::bootinfo::UEFI != 0 {
@@ -224,6 +225,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     if !turns_off {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
+    pci::init();
     suspend::drivers_first();
     // USB first: its disks are disks too.
     let mut usb = [None; 1 + hcd::MAX_BUSES];

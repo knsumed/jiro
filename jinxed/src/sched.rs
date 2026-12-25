@@ -537,6 +537,7 @@ pub fn on_tick(from_program: bool) {
     if crate::suspend::busy() || intr::trying() {
         return;
     }
+    arch::mce::tell(&mut crate::serial::Serial);
     if irq::look() {
         table().wake_key();
     }

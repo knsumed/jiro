@@ -7,6 +7,7 @@ pub mod gdt;
 pub mod idt;
 pub mod intr;
 pub mod irq;
+pub mod mce;
 pub mod pic;
 pub mod pit;
 pub mod ps2mouse;

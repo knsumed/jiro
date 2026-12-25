@@ -6,7 +6,7 @@ const ADDRESS: u16 = 0xCF8;
 const DATA: u16 = 0xCFC;
 
 /// A device function.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Device {
     bus: u8,
     slot: u8,
@@ -60,6 +60,71 @@ impl Device {
         (lo_mask != 0 && size != 0).then_some((base, size))
     }
 
+    /// Bus, device and function.
+    pub fn place(&self) -> (u8, u8, u8) {
+        (self.bus, self.slot, self.func)
+    }
+
+    /// 0: a device, 1: a bridge to another bus, 2: a CardBus one.
+    pub fn kind(&self) -> u32 {
+        self.read(0x0C) >> 16 & 0x7F
+    }
+
+    /// Whether a driver of jinxed has it: only they let a device reach the
+    /// memory (`init`).
+    pub fn driven(&self) -> bool {
+        self.read(4) & 0b100 != 0
+    }
+
+    /// Where its capability `id` is.
+    fn capability(&self, id: u8) -> Option<u8> {
+        if self.read(4) >> 16 & 1 << 4 == 0 {
+            return None;
+        }
+        let mut at = self.read(0x34) as u8 & 0xFC;
+        for _ in 0..48 {
+            if at < 0x40 {
+                return None;
+            }
+            let v = self.read(at);
+            if v as u8 == id {
+                return Some(at);
+            }
+            at = (v >> 8) as u8 & 0xFC;
+        }
+        None
+    }
+
+    /// Full power (D0), with the addresses it had: some lose them.
+    fn wake(&self) {
+        let Some(at) = self.capability(1).map(|at| at + 4) else { return };
+        let state = self.read(at);
+        if state & 0b11 == 0 {
+            return;
+        }
+        let kept: [u32; 6] = core::array::from_fn(|i| self.read(0x10 + 4 * i as u8));
+        let command = self.read(4) & 0xFFFF;
+        self.write(at, state & !0b11);
+        crate::arch::clock::delay_us(10_000);
+        for (i, v) in kept.into_iter().enumerate() {
+            self.write(0x10 + 4 * i as u8, v);
+        }
+        self.write(4, command);
+    }
+
+    /// No interrupts by messages (MSI, MSI-X): they would come at vectors the
+    /// firmware chose.
+    fn quiet_messages(&self) {
+        for (id, on) in [(0x05, 1 << 16), (0x11, 1 << 31)] {
+            if let Some(at) = self.capability(id) {
+                let v = self.read(at);
+                if v & on != 0 {
+                    self.write(at, v & !on);
+                }
+            }
+        }
+    }
+
     /// Lets the device answer memory and read and write memory itself.
     pub fn enable_memory_and_dma(&self) {
         let command = self.read(4) & 0xFFFF;
@@ -100,8 +165,46 @@ impl Device {
     }
 }
 
-/// Every device function, on every bus.
+/// The most functions jinxed knows: a large workstation has about 200.
+const MOST: usize = 256;
+static mut ALL: ([Device; MOST], usize) = ([Device { bus: 0, slot: 0, func: 0 }; MOST], 0);
+
+/// Every device function, on every bus, as `init` found them.
 pub fn devices() -> impl Iterator<Item = Device> {
+    // SAFETY: written once, at boot.
+    let all = unsafe { &*core::ptr::addr_of!(ALL) };
+    all.0[..all.1].iter().copied()
+}
+
+/// Finds all there is, once: 256 buses take some 20 ms. And makes the devices
+/// as jinxed's drivers want them, for firmware leaves them otherwise: awake,
+/// reached through their bridges, and none of them writing to the memory or
+/// sending interrupts by itself. Call before any driver.
+pub fn init() {
+    // SAFETY: at boot, before anything else asks.
+    let all = unsafe { &mut *core::ptr::addr_of_mut!(ALL) };
+    for d in search().take(MOST) {
+        all.0[all.1] = d;
+        all.1 += 1;
+    }
+    for d in devices() {
+        let command = d.read(4) & 0xFFFF;
+        if d.kind() == 1 {
+            d.write(4, command | 0b111);
+            continue;
+        }
+        d.wake();
+        d.quiet_messages();
+        // The USB controllers are taken from the firmware first, which plays a
+        // keyboard with them; the screen is the firmware's; and host bridges
+        // are no device.
+        if !matches!(d.class(), (0x0C, 0x03, _) | (0x03 | 0x06, ..)) {
+            d.write(4, command & !0b100);
+        }
+    }
+}
+
+fn search() -> impl Iterator<Item = Device> {
     (0..=255u8).flat_map(|bus| (0..32u8).map(move |slot| (bus, slot))).filter(|&(bus, slot)| {
         Device { bus, slot, func: 0 }.vendor_device().0 != 0xFFFF
     }).flat_map(|(bus, slot)| (0..8u8).map(move |func| Device { bus, slot, func })).filter(|d| {
