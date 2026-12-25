@@ -54,5 +54,6 @@ pub mod uart;
 pub mod usb;
 pub mod virtio_input;
 pub mod volume;
+pub mod wifi;
 pub mod wl;
 pub mod x509;
