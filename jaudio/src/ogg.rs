@@ -91,7 +91,9 @@ pub fn find(input: &mut Input, mut at: u64, end: u64, serial: Option<u32>) -> Op
         match p {
             Some(p) if p.at < end && serial.is_none_or(|s| s == p.serial) => return Some(p),
             Some(p) => (at, lost) = (at + p.len as u64, lost + p.len as u64),
-            None => (at, lost) = (at + 4, lost + near as u64 + 4),
+            // Perhaps only its end is out of view: looked at again from here.
+            None if near > 0 => lost += near as u64,
+            None => (at, lost) = (at + 4, lost + 4),
         }
     }
     None

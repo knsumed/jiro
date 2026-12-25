@@ -228,3 +228,16 @@ fn checksums(b: &mut [u8]) {
         at += 4;
     }
 }
+
+#[test]
+fn a_page_cut_by_the_end_of_the_view_is_found() {
+    let mut p = b"OggS\0".to_vec();
+    p.resize(26, 0);
+    p.push(255);
+    p.resize(27 + 255 + 255 * 255, 255);
+    crate::ogg::sign(&mut p);
+    let b = [vec![0; 1000], p, vec![0; 100_000]].concat();
+    let mut input = crate::Input::new(Box::new(b));
+    let end = input.size;
+    assert_eq!(crate::ogg::find(&mut input, 0, end, None).map(|p| p.at), Some(1000));
+}
