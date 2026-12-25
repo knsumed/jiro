@@ -46,14 +46,14 @@ use core::ptr::addr_of_mut;
 use jinxed::fs::Path;
 use jinxed::jsh::Program;
 use jinxed::linux::abi::{self, nr};
-use jinxed::linux::elf::{self, Image, PROT_READ, PROT_WRITE};
+use jinxed::linux::elf::{self, Image, PROT_EXEC, PROT_READ, PROT_WRITE};
 use jinxed::linux::fds::Fds;
 use jinxed::linux::locale;
 use jinxed::linux::stack::*;
 use jinxed::linux::view::View;
 use jinxed::linux::vma::{Kind, Vmas};
 use jinxed::settings::draw::Buf;
-use jinxed::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP, USER_LOW};
+use jinxed::linux::{page_down, page_up, Layout, ADDR_NO_RANDOMIZE, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, MMAP_BASE, PAGE, READ_IMPLIES_EXEC, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP, USER_LOW};
 use jinxed::tasks::MAX_TASKS;
 
 /// The machine slept for `ms`: the programs' timers that count that ring
@@ -110,6 +110,9 @@ pub struct Lx {
     /// An i386 program: its memory stays below 4 GiB, it calls jinxed with
     /// `int 0x80` (`compat`).
     pub compat: bool,
+    /// `ADDR_NO_RANDOMIZE` and `READ_IMPLIES_EXEC` (`personality`), as it has
+    /// them; what it starts has the first too.
+    pub persona: u32,
     /// Its loader, if it has one.
     loader: Path,
     /// Where each load of its image starts, and in the file; then the same
@@ -253,7 +256,7 @@ pub fn load(program: &Program, img: &Image, cwd: &Path) -> Result<Space, LoadErr
         bus::SESSION_ENV,
         short.as_str().as_bytes(),
     ];
-    load_args(&program.path, img, cwd, &args[..argc], &env[..if english { 9 } else { 10 }], None)
+    load_args(&program.path, img, cwd, &args[..argc], &env[..if english { 9 } else { 10 }], None, 0)
 }
 
 /// The views in use: each is a program's (and its children's) that no
@@ -305,7 +308,7 @@ pub fn load_apart(text: &str) -> Result<Space, LoadError> {
     let mut script = proc::Script::NONE;
     let (path, img) = proc::program(Some(view), &cwd, name, &mut script).map_err(|_| LoadError::ReadError)?;
     let argc = script.args(name, &mut args, argc).map_err(|_| LoadError::OutOfMemory)?;
-    load_args(&path, &img, &cwd, &args[..argc], &env[..envc], Some(view))
+    load_args(&path, &img, &cwd, &args[..argc], &env[..envc], Some(view), 0)
 }
 
 /// Shows `path` too to what the running program runs apart, and answers for.
@@ -335,19 +338,20 @@ pub fn answered_by(slot: usize) -> u32 {
 }
 
 /// Loads the program at `path` (its headers in `img`) in a new address
-/// space, with `args` and `env` on its stack.
-pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]], view: Option<&'static View>) -> Result<Space, LoadError> {
+/// space, with `args` and `env` on its stack. `persona`: of who starts it.
+pub fn load_args(path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]], view: Option<&'static View>, persona: u32) -> Result<Space, LoadError> {
     let at = new_lx(path, cwd).ok_or(LoadError::OutOfMemory)?;
     // SAFETY: just made.
     let lx = unsafe { &mut *(at as *mut Lx) };
     lx.view = view;
+    lx.persona = persona & ADDR_NO_RANDOMIZE | if img.exec_all { READ_IMPLIES_EXEC } else { 0 };
     let Some(root) = process::new_root() else {
         destroy(at);
         return Err(LoadError::OutOfMemory);
     };
     let saved = arch::cr3();
     unsafe { arch::load_cr3(root) };
-    let filled = fill(lx, root, path, img, cwd, args, env);
+    let filled = arch::with_user(|| fill(lx, root, path, img, cwd, args, env));
     unsafe { arch::load_cr3(saved) };
     match filled {
         Ok((entry, rsp)) => Ok(process::linux_space(root, entry, rsp, at, cwd, img.bits32)),
@@ -380,7 +384,7 @@ pub fn destroy(at: u64) {
 /// and records them.
 fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image, lib: bool) -> Result<(), LoadError> {
     let oom = |_| LoadError::OutOfMemory;
-    let (mut prev_end, mut prev_prot) = (0, 0);
+    let mut prev_end = 0;
     for (i, l) in img.loads().iter().enumerate() {
         let start = page_down(l.vaddr);
         lx.loads[i + if lib { elf::MAX_LOADS } else { 0 }] = (start, l.offset.saturating_sub(l.vaddr - start));
@@ -404,18 +408,20 @@ fn map_image(lx: &mut Lx, root: u64, path: &str, img: &Image, lib: bool) -> Resu
             }
             page += PAGE;
         }
-        // A page two loads share gets both rights.
+        // A page two loads share gets the second's rights, as on Linux:
+        // both could make it written and run.
+        let prot = mem::with_exec(lx, l.prot);
         let mut from = start;
         if from < prev_end {
-            lx.vmas.protect(from, PAGE, prev_prot | l.prot).map_err(|_| LoadError::ReadError)?;
+            lx.vmas.protect(from, PAGE, prot).map_err(|_| LoadError::ReadError)?;
             from = prev_end;
         }
         for (from, to, kind) in [(from, full, Kind::Image), (from.max(full), end, Kind::Anon)] {
             if from < to {
-                lx.vmas.add(from, to - from, l.prot, kind).map_err(|_| LoadError::ReadError)?;
+                lx.vmas.add(from, to - from, prot, kind).map_err(|_| LoadError::ReadError)?;
             }
         }
-        (prev_end, prev_prot) = (end, l.prot);
+        prev_end = end;
     }
     Ok(())
 }
@@ -449,7 +455,7 @@ pub fn loader(path: &str, img: &Image, cwd: &Path, view: Option<&View>) -> Optio
     let lib = elf::parse_at(&head[..n], size as u64, base).ok()?;
     // The same kind as the program, one that can be moved, and (i386) below
     // its stack.
-    let fits = lib.entry >= base && lib.bits32 == img.bits32 && (!img.bits32 || lib.end <= INTERP32_END);
+    let fits = lib.moves && lib.bits32 == img.bits32 && (!img.bits32 || lib.end <= INTERP32_END);
     (lib.interp.is_none() && fits).then_some((p, lib))
 }
 
@@ -457,20 +463,27 @@ pub fn loader(path: &str, img: &Image, cwd: &Path, view: Option<&View>) -> Optio
 /// starts and its stack pointer.
 fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[u8]], env: &[&[u8]]) -> Result<(u64, u64), LoadError> {
     lx.compat = img.bits32;
+    let mut random = [0u8; 40];
+    crate::rng::bytes(&mut random);
+    let far = if lx.persona & ADDR_NO_RANDOMIZE != 0 { Layout::default() } else { Layout::new(random[16..].try_into().unwrap(), lx.compat) };
+    let img = &if img.moves { img.moved(far.image) } else { *img };
     // An i386 program's memory: all below 4 GiB.
     let (stack_top, word) = if lx.compat {
         lx.vmas.set_window(MMAP32_BASE, MMAP32_END);
+        lx.vmas.look_from(MMAP32_BASE + far.mmap);
         lx.vmas.add(SCRATCH32, SCRATCH32_END - SCRATCH32, PROT_READ | PROT_WRITE, Kind::Anon).map_err(|_| LoadError::OutOfMemory)?;
-        (STACK32_TOP, 4)
+        (STACK32_TOP - far.stack, 4)
     } else {
-        (STACK_TOP, 8)
+        lx.vmas.look_from(MMAP_BASE + far.mmap);
+        (STACK_TOP - far.stack, 8)
     };
     map_image(lx, root, path.as_str(), img, false)?;
     let (entry, base) = if img.interp.is_some() {
         let (lp, lib) = loader(path.as_str(), img, cwd, lx.view).ok_or(LoadError::ReadError)?;
+        let lib = lib.moved(far.interp);
         map_image(lx, root, lp.as_str(), &lib, true)?;
         lx.loader = lp;
-        (lib.entry, if lx.compat { INTERP32_BASE } else { INTERP_BASE })
+        (lib.entry, far.interp + if lx.compat { INTERP32_BASE } else { INTERP_BASE })
     } else {
         (img.entry, 0)
     };
@@ -482,17 +495,18 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
         }
     }
     // `brk` has little room in the window: programs there have it above.
-    lx.brk_start = page_up(img.end).ok_or(LoadError::ReadError)?.max(USER_LOW);
+    lx.brk_start = page_up(img.end).ok_or(LoadError::ReadError)?.max(USER_LOW) + if lx.compat { 0 } else { far.brk };
     lx.brk = lx.brk_start;
 
     // The stack: its top pages now, for the start stack; the rest when used.
     let oom = |_| LoadError::OutOfMemory;
     let bottom = stack_top - STACK_SIZE;
-    lx.vmas.add(bottom, STACK_SIZE, PROT_READ | PROT_WRITE, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
+    let prot = mem::with_exec(lx, PROT_READ | PROT_WRITE | if img.exec_stack { PROT_EXEC } else { 0 });
+    lx.vmas.add(bottom, STACK_SIZE, prot, Kind::Stack).map_err(|_| LoadError::OutOfMemory)?;
     const START: u64 = 16 * PAGE;
     let mut page = stack_top - START;
     while page < stack_top {
-        mem::map_page(lx, root, page, mem::flags(PROT_READ | PROT_WRITE)).map_err(oom)?;
+        mem::map_page(lx, root, page, mem::flags(prot)).map_err(oom)?;
         page += PAGE;
     }
     // SAFETY: just mapped, writable, in the loaded space.
@@ -514,10 +528,12 @@ fn fill(lx: &mut Lx, root: u64, path: &Path, img: &Image, cwd: &Path, args: &[&[
         (AT_SECURE, 0),
         (AT_HWCAP, hwcap),
         (AT_CLKTCK, 100),
+        // Of its features, only that FS and GS can be set without a call: not here.
+        (AT_HWCAP2, 0),
+        (AT_MINSIGSTKSZ, jinxed::linux::signal::frame_max(jinxed::xstate::frame_size(arch::fpu::size()) as u64)),
     ];
-    let mut random = [0u8; 16];
-    crate::rng::bytes(&mut random);
-    let rsp = build_sized(stack_top, args, env, &aux, &random, out, word).ok_or(LoadError::OutOfMemory)?;
+    let used = START as usize - far.start as usize;
+    let rsp = build_sized(stack_top - far.start, args, env, &aux, random[..16].try_into().unwrap(), &mut out[..used], word).ok_or(LoadError::OutOfMemory)?;
     // The first word is how many arguments there are, the next where the
     // first one is.
     if !args.is_empty() {

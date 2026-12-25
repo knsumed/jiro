@@ -7,6 +7,8 @@
 //! Most calls take the same arguments as on x86_64 under another number:
 //! `call` gives that number. The others jinxed translates itself (`Own`).
 
+use crate::xstate;
+
 use super::signal::{Action, AltStack, Context, Fault, Place, EFLAGS, RAX, RBP, RBX, RCX, RDI, RDX, RIP, RSI, RSP, SS_DISABLE, UNBLOCKABLE};
 
 /// What an i386 call is to jinxed.
@@ -483,22 +485,27 @@ const PLAIN_SC: usize = 8;
 const PLAIN_EXTRAMASK: usize = PLAIN_SC + SC_SIZE + 624;
 const PLAIN_RETCODE: usize = PLAIN_EXTRAMASK + 4;
 const PLAIN_SIZE: usize = PLAIN_RETCODE + 8;
-/// The FPU state: `struct _fpstate_32`, its `fxsave` image from byte 112.
-pub const FP32_SIZE: u64 = 624;
+/// The FPU state: `struct _fpstate_32`'s own bytes, then what `xstate::write`
+/// writes, 64-aligned.
 pub const FP32_FXSAVE: u64 = 112;
+/// The most a frame takes without the latter.
+pub const FRAME_MAX: u64 = PLAIN_SIZE as u64 + FP32_FXSAVE;
 
 /// Where a frame goes for a thread at `esp` (or on its alternate stack
-/// `alt`): with SA_SIGINFO (`rt`) or not. `None` if that wraps.
-pub fn place(esp: u64, alt: Option<&AltStack>, rt: bool) -> Option<Place> {
+/// `alt`): with SA_SIGINFO (`rt`) or not, and `fp_size` bytes of FPU state after
+/// byte 112 (`xstate::frame_size`). `None` if that wraps, or is more than `alt`
+/// has.
+pub fn place(esp: u64, alt: Option<&AltStack>, rt: bool, fp_size: u64) -> Option<Place> {
     let top = match alt {
         Some(a) => a.sp.checked_add(a.size)?,
         None => esp,
     };
-    let fp = top.checked_sub(FP32_SIZE)? & !63;
+    let end = (top.checked_sub(fp_size)? & !63) + fp_size;
+    let fp = (end - fp_size).checked_sub(FP32_FXSAVE)?;
     let size = if rt { RT_SIZE } else { PLAIN_SIZE } as u64;
     // As after a call: esp + 4 is a multiple of 16 when the handler starts.
     let frame = ((fp.checked_sub(size)? + 4) & !15).checked_sub(4)?;
-    (fp + FP32_SIZE <= 1 << 32).then_some(Place { frame, fp, len: fp + FP32_SIZE - frame })
+    (end <= 1 << 32 && alt.is_none_or(|a| frame >= a.sp)).then_some(Place { frame, fp, len: end - frame })
 }
 
 /// The registers, segments and fault details as a sigcontext.
@@ -524,7 +531,7 @@ fn write_sc(o: &mut [u8], ctx: &Context, f: &Fault, segs: [u16; 4], fp: u64, mas
 /// Writes the frame (the `p.len` bytes from `p.frame`) into `out`. `segs`:
 /// gs, fs, es, ds as the thread has them.
 #[allow(clippy::too_many_arguments)]
-pub fn write_frame(out: &mut [u8], p: &Place, rt: bool, ctx: &Context, f: &Fault, action: &Action, mask: u64, alt: &AltStack, fx: &[u8; 512], segs: [u16; 4]) {
+pub fn write_frame(out: &mut [u8], p: &Place, rt: bool, ctx: &Context, f: &Fault, action: &Action, mask: u64, alt: &AltStack, fx: &[u8], features: u64, segs: [u16; 4]) {
     out.fill(0);
     put32(out, 0, action.restorer as u32);
     put32(out, 4, f.sig);
@@ -550,10 +557,10 @@ pub fn write_frame(out: &mut [u8], p: &Place, rt: bool, ctx: &Context, f: &Fault
         out[PLAIN_RETCODE..PLAIN_RETCODE + 8].copy_from_slice(&[0x58, 0xb8, 119, 0, 0, 0, 0xcd, 0x80]);
     }
     // `struct _fpstate_32`: control and status words, the FXSR magic (0),
-    // then the `fxsave` image.
+    // then what the CPU saved.
     out[fp..fp + 2].copy_from_slice(&fx[0..2]);
     out[fp + 4..fp + 6].copy_from_slice(&fx[2..4]);
-    out[fp + FP32_FXSAVE as usize..fp + FP32_FXSAVE as usize + 512].copy_from_slice(fx);
+    xstate::write(&mut out[fp + FP32_FXSAVE as usize..], fx, features, FP32_FXSAVE as usize);
 }
 
 /// The registers the handler starts with (`None` if it is above 4 GiB).
@@ -727,13 +734,13 @@ mod tests {
         let fx = [0x5a; 512];
         for rt in [true, false] {
             let c = ctx();
-            let p = place(c.gregs[RSP], None, rt).unwrap();
+            let p = place(c.gregs[RSP], None, rt, 512).unwrap();
             assert_eq!((p.frame + 4) % 16, 0, "aligned as after a call");
-            assert!(p.fp + FP32_SIZE <= c.gregs[RSP]);
-            assert_eq!(p.fp % 64, 0);
+            assert!(p.frame + p.len <= c.gregs[RSP]);
+            assert_eq!((p.fp + FP32_FXSAVE) % 64, 0);
             let mut out = vec![0u8; p.len as usize];
             let mask = bit(12) | bit(40);
-            write_frame(&mut out, &p, rt, &c, &f, &a, mask, &AltStack::OFF, &fx, [0x43, 0, 0x1b, 0x1b]);
+            write_frame(&mut out, &p, rt, &c, &f, &a, mask, &AltStack::OFF, &fx, 0, [0x43, 0, 0x1b, 0x1b]);
             assert_eq!(u32_at(&out, 0), 0xf7f0_0010, "returns to the restorer");
             assert_eq!(u32_at(&out, 4), 10);
             let fpo = (p.fp - p.frame) as usize;
@@ -765,11 +772,11 @@ mod tests {
     fn a_frame_that_would_cross_4_gib_is_refused() {
         let alt = AltStack { sp: 0xffff_f000, size: 0x2000, flags: 0 };
         assert!(!alt_fits(&alt));
-        assert_eq!(place(0x1000, Some(&alt), true), None);
+        assert_eq!(place(0x1000, Some(&alt), true, 512), None);
         assert!(alt_fits(&AltStack::OFF));
-        assert_eq!(place(0x100, None, true), None, "no room below");
+        assert_eq!(place(0x100, None, true, 512), None, "no room below");
         let h = Action { handler: 0x1_0000_0000, flags: SA_RESTORER, restorer: 1, mask: 0 };
-        let p = place(0x7000_0000, None, false).unwrap();
+        let p = place(0x7000_0000, None, false, 512).unwrap();
         assert_eq!(enter(&ctx(), &p, 10, &h, false), None);
     }
 

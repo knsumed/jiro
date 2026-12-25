@@ -21,7 +21,7 @@ use jinxed::jsh::Program;
 use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake, INIT, JSH, MAX_TASKS};
 
 use crate::arch::syscall64::Regs;
-use crate::arch::{self, gdt, intr, irq, pit, switch};
+use crate::arch::{self, fpu, gdt, intr, irq, pit, switch};
 use crate::console::ProgramOut;
 use crate::cputime;
 use crate::process::{self, LoadError, Space};
@@ -42,9 +42,9 @@ struct Slot {
     /// Bottom of its kernel stack, taken at boot and kept for the slot.
     kstack: u64,
     space: Option<Space>,
-    /// Its x87 and SSE registers (`fxsave` format) while it is not
-    /// running, so no program can read or upset another's.
-    fpu: Fx,
+    /// A frame for its x87, SSE and AVX registers (`arch::fpu`) while it is not
+    /// running, so no program can read or upset another's. Kept for the slot.
+    fpu: u64,
     /// Where its FS segment starts (a Linux program's thread data).
     fs_base: u64,
     /// Where its GS segment starts (jinxed does not use GS; Firefox's wasm
@@ -65,25 +65,8 @@ struct Slot {
     trusted: bool,
 }
 
-#[repr(C, align(16))]
-#[derive(Clone, Copy)]
-struct Fx([u8; 512]);
-
-/// The registers right after reset: x87 exceptions masked and its
-/// registers empty, SSE exceptions masked, everything else zero.
-const FPU_CLEAN: Fx = {
-    let mut a = [0u8; 512];
-    a[0] = 0x7F; // control word 0x037F
-    a[1] = 0x03;
-    a[24] = 0x80; // MXCSR 0x1F80
-    a[25] = 0x1F;
-    Fx(a)
-};
-
 static mut TABLE: Table = Table::new();
-// `fpu` is made clean when a task starts; all zeros here keeps the table out
-// of jinxed's image.
-static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: Fx([0; 512]), fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, ours: false, trusted: false }; MAX_TASKS];
+static mut SLOTS: [Slot; MAX_TASKS] = [Slot { rsp: 0, kstack: 0, space: None, fpu: 0, fs_base: 0, gs_base: 0, fs_sel: 0, gs_sel: 0, tls: 0, ds_sel: 0, es_sel: 0, ours: false, trusted: false }; MAX_TASKS];
 static mut CURRENT: usize = JSH;
 static mut TICKS: u64 = 0;
 
@@ -178,7 +161,9 @@ fn spawn_under(parent: usize, name: &str, background: bool, ours: bool, load: im
     let s = &mut slots()[slot];
     match load() {
         Ok(space) => {
-            (s.fpu, s.ours, s.trusted) = (FPU_CLEAN, ours, ours && by_user);
+            (s.ours, s.trusted) = (ours, ours && by_user);
+            // SAFETY: the slot's own frame, unused while the slot was free.
+            unsafe { fpu::reset(s.fpu as *mut u8) };
             (s.fs_base, s.gs_base, s.fs_sel, s.gs_sel, s.tls) = (0, 0, 0, 0, 0);
             (s.ds_sel, s.es_sel) = (gdt::USER_DATA, gdt::USER_DATA);
             // SAFETY: the slot's own kernel stack, unused while the slot was free.
@@ -218,8 +203,8 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     unsafe { core::arch::asm!("mov {0:x}, ds", "mov {1:x}, es", out(reg) ds, out(reg) es, options(nostack, nomem)) };
     let s = &mut slots()[slot];
     (s.fs_sel, s.gs_sel, s.tls, s.ds_sel, s.es_sel) = (fs_sel, gs_sel, tls, ds, es);
-    // SAFETY: the slot's own buffer; fxsave only stores.
-    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) s.fpu.0.as_mut_ptr(), options(nostack)) };
+    // SAFETY: the slot's own frame.
+    unsafe { fpu::save(s.fpu as *mut u8) };
     s.fs_base = fs_base;
     s.gs_base = gs_base;
     (s.ours, s.trusted) = (false, false);
@@ -396,9 +381,8 @@ pub fn replace_space(new: Space, name: &str) -> Space {
         core::arch::asm!("mov ds, {0:x}", "mov es, {0:x}", in(reg) gdt::USER_DATA as u64, options(nostack));
         arch::wrmsr(arch::FS_BASE, 0);
         arch::wrmsr(arch::GS_BASE, 0);
-        let clean = FPU_CLEAN;
-        core::arch::asm!("fxrstor64 [{}]", in(reg) clean.0.as_ptr(), options(nostack));
     }
+    fpu::clean();
     table().set_name(current(), name);
     old
 }
@@ -429,9 +413,8 @@ fn switch_to(cur: usize, next: usize) {
         gdt::set_rsp0(s[next].kstack + KSTACK_SIZE);
     }
     unsafe {
-        // `fxsave` never waits, so a pending x87 error stays with its task.
-        core::arch::asm!("fxsave64 [{}]", in(reg) s[cur].fpu.0.as_mut_ptr(), options(nostack));
-        core::arch::asm!("fxrstor64 [{}]", in(reg) s[next].fpu.0.as_ptr(), options(nostack));
+        fpu::keep(s[cur].fpu as *mut u8);
+        fpu::load(s[next].fpu as *const u8);
         // Always: a program can change its FS base without jinxed (loading
         // a segment into FS), and the next one must get its own back. The
         // selectors it loaded (an i386 program's thread data in GS) are
@@ -844,11 +827,16 @@ pub fn init() {
     // An eighth of the memory at most, or a PC with little has none left.
     let most = (process::frames().total_count() / (8 * KSTACK_PAGES)).clamp(64, MAX_TASKS as u64) as usize;
     table().most = most;
+    for s in slots()[..most].iter_mut() {
+        s.fpu = process::zeroed_frame().expect("no memory for tasks' registers");
+    }
     for s in slots()[1..most].iter_mut() {
         s.kstack = process::frames().alloc_contiguous(KSTACK_PAGES).expect("no memory for task stacks");
-        // The identity map is every space's (PDPT[0]): one change for all.
-        let mut tables = jinxed::memory::paging::PageTables::from_root(arch::cr3());
-        tables.unmap(&mut process::Identity, s.kstack);
+    }
+    // The identity map is every space's (PDPT[0]): one change for all.
+    let mut tables = jinxed::memory::paging::PageTables::from_root(arch::cr3());
+    for guard in slots()[1..most].iter().map(|s| s.kstack).chain(gdt::guards()) {
+        tables.unmap(&mut process::Identity, guard);
     }
     // SAFETY: drops the old translations of the guard pages.
     unsafe { arch::load_cr3(arch::cr3()) };

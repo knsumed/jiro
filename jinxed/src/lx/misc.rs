@@ -4,6 +4,7 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use jinxed::clock;
 use jinxed::linux::abi::{self, nr, EFAULT, EINVAL, EPERM};
+use jinxed::linux::{ADDR_NO_RANDOMIZE, READ_IMPLIES_EXEC};
 
 use super::mem::user;
 use super::{Lx, IO_MAX};
@@ -147,6 +148,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
             0x1001 => -EPERM,
             0x1004 => put(lx, root, a[1], &sched::gs_base().to_le_bytes()),
+            0x1021..=0x1023 => xcomp(lx, root, a[0], a[1]),
             _ => -EINVAL,
         },
         nr::SYSINFO => {
@@ -284,8 +286,16 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         // pivot_root, chroot, acct to setdomainname, iopl, ioperm, modules,
         // kexec, open_by_handle_at, setns, bpf.
         103 | 153 | 155 | 161 | 163..=173 | 175 | 176 | 246 | 304 | 308 | 313 | 320 | 321 => -EPERM,
-        // PER_LINUX, or only asked for.
-        nr::PERSONALITY => if a[0] == 0 || a[0] as u32 == u32::MAX { 0 } else { -EINVAL },
+        // PER_LINUX with these two or not, or (-1) only asked for.
+        nr::PERSONALITY => {
+            let was = lx.persona as i64;
+            match a[0] as u32 {
+                u32::MAX => {}
+                p if p & !(ADDR_NO_RANDOMIZE | READ_IMPLIES_EXEC) == 0 => lx.persona = p,
+                _ => return Some(-EINVAL),
+            }
+            was
+        }
         // No extended attributes on jfs (Wine asks for DOS ones).
         nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
         nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, a[0], a[1])),
@@ -319,5 +329,17 @@ pub fn random(lx: &mut Lx, root: u64, buf: u64, len: u64) -> Result<i64, i64> {
             return Ok(done as i64);
         }
         sched::yield_now();
+    }
+}
+
+/// `arch_prctl` about the registers the CPU can save: those there are
+/// (ARCH_GET_XCOMP_SUPP), those the program may use (ARCH_GET_XCOMP_PERM), and
+/// asking for one more (ARCH_REQ_XCOMP_PERM: AMX's, which are not offered).
+pub fn xcomp(lx: &mut Lx, root: u64, code: u64, a: u64) -> i64 {
+    const MOST: u64 = 18;
+    match code {
+        0x1023 if a > MOST => -EINVAL,
+        0x1023 => -abi::EOPNOTSUPP,
+        _ => put(lx, root, a, &crate::arch::fpu::features().to_le_bytes()),
     }
 }

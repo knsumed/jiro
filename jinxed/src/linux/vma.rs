@@ -106,6 +106,9 @@ pub struct Vmas {
     /// for an i386 program.
     lo: u64,
     hi: u64,
+    /// Where it looks first: nobody can tell where in there a program has
+    /// its memory (0: from `lo`).
+    from: u64,
 }
 
 fn range(start: u64, len: u64) -> Result<u64, VmaError> {
@@ -123,7 +126,7 @@ impl Default for Vmas {
 
 impl Vmas {
     pub const fn new() -> Vmas {
-        Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0, lo: MMAP_BASE, hi: MMAP_END }
+        Vmas { areas: [Vma { start: 0, end: 0, prot: 0, kind: Kind::Anon }; MAX_AREAS], n: 0, lo: MMAP_BASE, hi: MMAP_END, from: 0 }
     }
 
     /// `new`, in place: 80 KiB are too much for the kernel stack.
@@ -137,6 +140,7 @@ impl Vmas {
         core::ptr::addr_of_mut!((*at).n).write(0);
         core::ptr::addr_of_mut!((*at).lo).write(MMAP_BASE);
         core::ptr::addr_of_mut!((*at).hi).write(MMAP_END);
+        core::ptr::addr_of_mut!((*at).from).write(0);
     }
 
     /// `mmap` puts things in `[lo, hi)` from now on.
@@ -196,17 +200,24 @@ impl Vmas {
         if len == 0 || len % PAGE != 0 {
             return None;
         }
-        let mut at = self.lo;
-        for a in self.all() {
-            if a.end <= at {
-                continue;
+        let after = |mut at: u64| {
+            for a in self.all() {
+                if a.end <= at {
+                    continue;
+                }
+                if a.start >= at && a.start - at >= len {
+                    break;
+                }
+                at = at.max(a.end);
             }
-            if a.start >= at && a.start - at >= len {
-                break;
-            }
-            at = at.max(a.end);
-        }
-        (at.checked_add(len)? <= self.hi).then_some(at)
+            (at.checked_add(len)? <= self.hi).then_some(at)
+        };
+        after(self.lo.max(self.from)).or_else(|| after(self.lo))
+    }
+
+    /// `free_range` looks from `from` on first.
+    pub fn look_from(&mut self, from: u64) {
+        self.from = from;
     }
 
     /// Splits the area holding `a` (strictly inside) in two.

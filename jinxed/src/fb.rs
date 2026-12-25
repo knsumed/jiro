@@ -17,7 +17,7 @@ use jinxed::desktop::draw;
 use jinxed::desktop::{self, fit_in, H, W};
 use jinxed::gfx::{Canvas, Rect};
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::paging::{PageTables, WRITABLE, WRITE_COMBINE};
+use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE, WRITE_COMBINE};
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
 use jinxed::virtio_gpu::{self, nearest, Modes};
 use lang::key;
@@ -114,7 +114,7 @@ fn map(frames: &mut FrameAllocator, phys: u64, len: u64) -> bool {
     let mut tables = PageTables::from_root(process::kernel_root());
     // PC firmware leaves the screen's memory uncached: written that way, a
     // full screen takes tens of milliseconds.
-    let flags = if crate::arch::write_combining() { WRITABLE | WRITE_COMBINE } else { WRITABLE };
+    let flags = WRITABLE | NO_EXEC | if crate::arch::write_combining() { WRITE_COMBINE } else { 0 };
     // SAFETY: only used here, by one task at a time.
     let mapped = unsafe { &mut *addr_of_mut!(MAPPED) };
     while *mapped < len.div_ceil(PAGE) {

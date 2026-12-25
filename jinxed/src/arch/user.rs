@@ -3,23 +3,30 @@
 
 use core::arch::x86_64::{__cpuid, __cpuid_count};
 
+use super::syscall64::EFER;
+use super::{fpu, rdmsr, wrmsr};
+
 core::arch::global_asm!(
     // int 0x4A: rax = number, rdi, rsi, rdx = arguments; result in rax.
     // Every other register comes back as the program left it, so no kernel
-    // value leaks out. From ring 3 the CPU leaves rsp at 8 mod 16; the nine
-    // pushes align it for the call. The program's direction flag must not
-    // reach kernel code (memcpy uses rep movs), hence cld; iretq restores
-    // the program's flags.
+    // value leaks out. From ring 3 the CPU leaves rsp at 8 mod 16; the
+    // pushes and the 8 bytes align it for the call. The program's direction flag must not
+    // reach kernel code (memcpy uses rep movs), hence `clean_flags`; iretq
+    // restores the program's flags.
     ".global jinxed_syscall_stub",
     "jinxed_syscall_stub:",
-    "  cld",
+    clean_flags!(),
     "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
     "  push r8", "  push r9", "  push r10", "  push r11",
+    "  push rbp", "  push r12", "  push r13", "  push r14", "  push r15", "  sub rsp, 8",
     "  mov rcx, rdx",
     "  mov rdx, rsi",
     "  mov rsi, rdi",
     "  mov rdi, rax",
+    "  xor eax, eax", "  xor ebx, ebx", "  xor ebp, ebp",
+    clean_high!(),
     "  call jinxed_syscall",
+    "  add rsp, 8", "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop rbp",
     "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rbx",
     "  iretq",
@@ -36,18 +43,29 @@ extern "C" {
 /// Turns SSE on for programs (Linux programs use it everywhere): CR0.MP
 /// on, CR0.EM off, CR4.OSFXSR and OSXMMEXCPT on. jinxed itself is built
 /// without SSE, so it never touches a program's XMM registers; the
-/// scheduler keeps each task's with `fxsave`.
-/// CR4 has nothing else on but machine checks and SMEP (jinxed runs no page of
-/// a program), where the CPU has them: a firmware that left AVX on would have
-/// programs use registers the scheduler does not keep. (No SMAP: jinxed reads
-/// programs' memory at their addresses. No UMIP: Windows programs ask where
-/// the descriptor tables are, and would end.)
+/// scheduler keeps each task's (`fpu`, which has AVX too).
+/// CR4 has nothing else on but, where the CPU has them, machine checks, SMEP
+/// (jinxed runs no page of a program), SMAP (it reads and writes one only
+/// between `open_user` and the end of the call) and UMIP (a program is not told
+/// where the descriptor tables are: `lx::umip`). What a firmware left on is off.
+/// And EFER.NXE: pages can be not to be run.
 pub fn init() {
     // PAE, OSFXSR and OSXMMEXCPT.
     let mut on = 0x620u64;
     on |= ((__cpuid(1).edx >> 7 & 1) as u64) << 6;
     if __cpuid(0).eax >= 7 {
-        on |= ((__cpuid_count(7, 0).ebx >> 7 & 1) as u64) << 20;
+        let seven = __cpuid_count(7, 0);
+        on |= ((seven.ebx >> 7 & 1) as u64) << 20;
+        on |= ((seven.ebx >> 20 & 1) as u64) << 21;
+        on |= ((seven.ecx >> 2 & 1) as u64) << 11;
+    }
+    on |= fpu::cr4();
+    // Before any page table that has the bit is loaded.
+    if __cpuid(0x8000_0000).eax >= 0x8000_0001 && __cpuid(0x8000_0001).edx & 1 << 20 != 0 {
+        // SAFETY: the CPU has it.
+        unsafe { wrmsr(EFER, rdmsr(EFER) | 1 << 11) };
+    } else {
+        jinxed::memory::paging::without_nx();
     }
     unsafe {
         core::arch::asm!(
@@ -64,6 +82,7 @@ pub fn init() {
             options(nostack),
         );
     }
+    fpu::init();
     jinxed::crypto::aes_gcm::use_cpu();
 }
 

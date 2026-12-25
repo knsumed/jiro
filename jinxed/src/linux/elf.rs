@@ -20,6 +20,7 @@ const EM_386: u16 = 3;
 const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
 const PT_PHDR: u32 = 6;
+const PT_GNU_STACK: u32 = 0x6474_E551;
 
 /// Linux `PROT_*` bits.
 pub const PROT_READ: u8 = 1;
@@ -31,6 +32,12 @@ pub const PROT_EXEC: u8 = 4;
 /// with PROT_WRITE alone and reads it back.
 pub fn may_touch(prot: u8, write: bool) -> bool {
     if write { prot & PROT_WRITE != 0 } else { prot & (PROT_READ | PROT_WRITE | PROT_EXEC) != 0 }
+}
+
+/// The same for a page fault with the CPU's `error` bits: 2, it wrote, 16, it
+/// wanted to run what is there.
+pub fn may_fault(prot: u8, error: u64) -> bool {
+    may_touch(prot, error & 2 != 0) && (error & 16 == 0 || prot & PROT_EXEC != 0)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,11 +87,29 @@ pub struct Image {
     pub interp: Option<(u64, u64)>,
     /// An i386 program (32-bit), which runs in compatibility mode.
     pub bits32: bool,
+    /// Linked at no address (ET_DYN): it can go anywhere.
+    pub moves: bool,
+    /// Its stack is run too: `PT_GNU_STACK` says so.
+    pub exec_stack: bool,
+    /// All it can read, it can run: an i386 program from before
+    /// `PT_GNU_STACK` (as Linux; an x86_64 one never needed it).
+    pub exec_all: bool,
 }
 
 impl Image {
     pub fn loads(&self) -> &[Load] {
         &self.loads[..self.nloads]
+    }
+
+    /// The image `by` bytes (whole pages) higher.
+    pub fn moved(mut self, by: u64) -> Image {
+        for l in self.loads[..self.nloads].iter_mut() {
+            l.vaddr += by;
+        }
+        self.entry += by;
+        self.phdr += by;
+        self.end += by;
+        self
     }
 }
 
@@ -147,7 +172,7 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
         return Err(ElfError::Bad);
     }
 
-    let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0, interp: None, bits32 };
+    let mut img = Image { entry: 0, phdr: 0, phnum: phnum as u64, loads: [Load::default(); MAX_LOADS], nloads: 0, end: 0, interp: None, bits32, moves: base != 0, exec_stack: false, exec_all: bits32 };
     let mut phdr_vaddr = None;
     // The loads are apart in the file too, but for a page: it is read once.
     let mut room = file_size.saturating_add((MAX_LOADS * 4096) as u64);
@@ -172,6 +197,9 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
         }
         if kind == PT_PHDR {
             phdr_vaddr = Some(field(p, 3));
+        }
+        if kind == PT_GNU_STACK {
+            (img.exec_stack, img.exec_all) = (field(p, 1) & 1 != 0, false);
         }
         if kind != PT_LOAD {
             continue;
@@ -232,11 +260,6 @@ pub fn parse_at(head: &[u8], file_size: u64, base: u64) -> Result<Image, ElfErro
     if phdr >= img.end {
         return Err(ElfError::Bad);
     }
-    for l in img.loads[..img.nloads].iter_mut() {
-        l.vaddr += base;
-    }
-    img.entry = entry + base;
-    img.phdr = phdr + base;
-    img.end += base;
-    Ok(img)
+    (img.entry, img.phdr) = (entry, phdr);
+    Ok(img.moved(base))
 }

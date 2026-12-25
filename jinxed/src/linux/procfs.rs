@@ -11,6 +11,7 @@ use super::{fds::MAX_FDS, opens, vma::{Kind, Vma, MAX_AREAS}, PAGE, USER_LOW};
 use crate::memory::paging::{PageTables, PhysMem};
 use crate::net::Addr;
 use crate::tasks::MAX_TASKS;
+use crate::xstate;
 
 #[cfg(test)]
 mod tests;
@@ -836,12 +837,14 @@ pub struct Cpu<'a> {
     /// Bits of physical and virtual addresses.
     pub bits: (u32, u32),
     /// Leaf 1's EDX and ECX, leaf 7's EBX, leaf 0x80000001's EDX and ECX.
-    pub features: [u32; 5],
+    pub features: [u32; 6],
+    /// The registers the kernel saves, as XCR0 has them (0: no `xsave`).
+    pub saved: u64,
 }
 
 /// The names Linux gives the bits of `Cpu::features`; "" for those with
 /// none, or that say nothing to a program.
-const FEATURES: [[&str; 32]; 5] = [
+const FEATURES: [[&str; 32]; 6] = [
     [
         "fpu", "vme", "de", "pse", "tsc", "msr", "pae", "mce", "cx8", "apic", "", "sep", "mtrr", "pge", "mca", "cmov", "pat", "pse36", "pn", "clflush",
         "", "dts", "acpi", "mmx", "fxsr", "sse", "sse2", "ss", "ht", "tm", "ia64", "pbe",
@@ -862,12 +865,22 @@ const FEATURES: [[&str; 32]; 5] = [
         "lahf_lm", "cmp_legacy", "svm", "extapic", "cr8_legacy", "abm", "sse4a", "misalignsse", "3dnowprefetch", "osvw", "ibs", "xop", "skinit", "wdt", "",
         "lwp", "fma4", "tce", "", "nodeid_msr", "", "tbm", "topoext", "perfctr_core", "perfctr_nb", "", "bpext", "ptsc", "perfctr_llc", "mwaitx", "", "",
     ],
+    [
+        "", "avx512vbmi", "umip", "", "", "waitpkg", "avx512_vbmi2", "", "gfni", "vaes", "vpclmulqdq", "avx512_vnni", "avx512_bitalg", "",
+        "avx512_vpopcntdq", "", "la57", "", "", "", "", "", "rdpid", "", "", "cldemote", "", "movdiri", "movdir64b", "", "sgx_lc", "",
+    ],
 ];
 
-/// Features whose registers the kernel must save (`xsave`): without that, a
-/// program that believes the CPU alone gets an invalid opcode.
-fn needs_xsave(name: &str) -> bool {
-    matches!(name, "xsave" | "avx" | "avx2" | "f16c" | "fma" | "fma4" | "xop" | "mpx") || name.starts_with("avx512")
+/// The registers (bits of XCR0) the kernel must save for a feature: without
+/// that, a program that uses it gets an invalid opcode.
+fn needs(name: &str) -> u64 {
+    match name {
+        "xsave" => 1,
+        "avx" | "avx2" | "f16c" | "fma" | "fma4" | "xop" | "vaes" | "vpclmulqdq" => xstate::AVX,
+        "mpx" => 3 << 3,
+        n if n.starts_with("avx512") => xstate::AVX512,
+        _ => 0,
+    }
 }
 
 pub fn cpu(w: &mut Window, c: &Cpu) {
@@ -886,10 +899,8 @@ pub fn cpu(w: &mut Window, c: &Cpu) {
         let _ = writeln!(w, "cache size\t: {} KB", c.cache);
     }
     let _ = write!(w, "physical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\napicid\t\t: 0\ninitial apicid\t: 0\nfpu\t\t: yes\nfpu_exception\t: yes\ncpuid level\t: {}\nwp\t\t: yes\nflags\t\t:", c.level);
-    const OSXSAVE: u32 = 1 << 27;
-    let saved = c.features[1] & OSXSAVE != 0;
     for (names, bits) in FEATURES.iter().zip(c.features) {
-        for (_, name) in names.iter().enumerate().filter(|(i, n)| bits >> i & 1 != 0 && !n.is_empty() && (saved || !needs_xsave(n))) {
+        for (_, name) in names.iter().enumerate().filter(|(i, n)| bits >> i & 1 != 0 && !n.is_empty() && needs(n) & !c.saved == 0) {
             let _ = write!(w, " {name}");
         }
     }

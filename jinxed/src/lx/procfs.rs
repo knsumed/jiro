@@ -870,8 +870,9 @@ fn cpu_told(w: &mut Window) {
             c.cache = (size / 1024) as u32;
         }
     }
-    let seven = if zero.eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+    let (seven, more7) = if zero.eax >= 7 { let r = __cpuid_count(7, 0); (r.ebx, r.ecx) } else { (0, 0) };
     let (edx, ecx) = more(0x8000_0001).map_or((0, 0), |r| (r.edx, r.ecx));
-    c.features = [one.edx, one.ecx, seven, edx, ecx];
+    c.features = [one.edx, one.ecx, seven, edx, ecx, more7];
+    c.saved = crate::arch::fpu::features();
     procfs::cpu(w, &c);
 }

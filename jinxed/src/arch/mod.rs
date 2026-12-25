@@ -3,6 +3,9 @@
 pub mod apic;
 pub mod ata;
 pub mod clock;
+#[macro_use]
+pub mod entry;
+pub mod fpu;
 pub mod gdt;
 pub mod idt;
 pub mod intr;
@@ -73,6 +76,47 @@ pub fn cr3() -> u64 {
 /// Switches to the page tables whose top level is at physical `root`.
 pub unsafe fn load_cr3(root: u64) {
     core::arch::asm!("mov cr3, {}", in(reg) root, options(nostack));
+}
+
+/// RFLAGS.AC: with SMAP, jinxed may use programs' pages while it is on. (Its
+/// other use, faults on unaligned accesses, is off: CR0.AM.)
+const AC: u64 = 0x4_0000;
+
+/// Programs' memory may be used from here on, till the end of the call: every
+/// way into jinxed starts with it closed, and each task has its own flag.
+// By the flags, not `stac`: older CPUs have it too, where it does nothing.
+pub fn open_user() {
+    // SAFETY: only AC changes.
+    unsafe { core::arch::asm!("pushfq", "or dword ptr [rsp], {}", "popfq", const AC) };
+}
+
+/// Runs `f`, which uses a program's memory, for a task that may be jinxed's
+/// own: closed again after, if it was.
+pub fn with_user<R>(f: impl FnOnce() -> R) -> R {
+    let before: u64;
+    // SAFETY: only reads the flags.
+    unsafe { core::arch::asm!("pushfq", "pop {}", out(reg) before) };
+    open_user();
+    let r = f();
+    if before & AC == 0 {
+        // SAFETY: only AC changes.
+        unsafe { core::arch::asm!("pushfq", "and dword ptr [rsp], {}", "popfq", const !(AC as i32)) };
+    }
+    r
+}
+
+/// Turns SMAP off. False: it was.
+pub fn without_smap() -> bool {
+    const SMAP: u64 = 1 << 21;
+    let cr4: u64;
+    // SAFETY: only takes a check away.
+    unsafe {
+        core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        if cr4 & SMAP != 0 {
+            core::arch::asm!("mov cr4, {}", in(reg) cr4 & !SMAP, options(nostack));
+        }
+    }
+    cr4 & SMAP != 0
 }
 
 /// Drops the translation of the page at `page` in the loaded tables.

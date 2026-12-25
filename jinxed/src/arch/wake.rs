@@ -4,11 +4,12 @@
 
 use core::ptr::{addr_of, copy_nonoverlapping};
 
+use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE};
 use jinxed::memory::{MemRegion, PAGE, USABLE};
 
-use super::{apic, cr3, gdt, idt, rdmsr, syscall64, user, wrmsr};
+use super::syscall64::EFER;
+use super::{apic, cr3, fpu, gdt, idt, rdmsr, syscall64, user, wrmsr};
 
-const EFER: u32 = 0xC000_0080;
 /// EFER: long mode is on. The CPU says it, nobody writes it.
 const LMA: u64 = 1 << 10;
 const TSC: u32 = 0x10;
@@ -136,11 +137,17 @@ pub fn page(ram: &[MemRegion]) -> Option<u64> {
     })
 }
 
+/// Can the page of the code above be run (`flags`: 0) or not (NO_EXEC)?
+fn run_page(page: u64, flags: u64) {
+    PageTables::from_root(cr3()).set_flags(&mut crate::process::Identity, page, WRITABLE | flags);
+    super::invlpg(page);
+}
+
 /// Runs `go`, which puts the machine to sleep, with `page` (`page`) ready for
 /// the firmware to jump to. True once the machine woke, the CPU as it was;
 /// false if `go` came back: it does not sleep.
 // The memory types (MTRR) are the firmware's to put back, as at boot; the
-// x87 and SSE registers are kept by the scheduler, for each task.
+// scheduler has every other task's x87, SSE and AVX registers.
 pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
     let (cr0, cr4): (u64, u64);
     // SAFETY: only reads them.
@@ -148,6 +155,7 @@ pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
     let has_pat = super::write_combining();
     let (efer, tsc) = unsafe { (rdmsr(EFER), rdmsr(TSC)) };
     let apic = apic::save();
+    let registers = fpu::now();
     // SAFETY: `page` is a page of memory of its own, identity-mapped; the
     // code above fits (asserted), and what is written is inside it.
     let woke = unsafe {
@@ -166,12 +174,18 @@ pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
         put(addr_of!(jinxed_wake_cr4), cr4 as u32);
         put(addr_of!(jinxed_wake_efer), (efer & !LMA) as u32);
         (to(addr_of!(jinxed_wake_to)) as *mut u64).write(jinxed_awake as *const () as u64);
-        jinxed_sleep(go, to(addr_of!(jinxed_wake_rsp)) as *mut u64) != 0
+        // The one page of jinxed's that is written and run, till it is back.
+        run_page(page, 0);
+        let woke = jinxed_sleep(go, to(addr_of!(jinxed_wake_rsp)) as *mut u64) != 0;
+        run_page(page, NO_EXEC);
+        woke
     };
     if woke {
         gdt::init();
         syscall64::init();
         user::init();
+        // SAFETY: what `now` wrote, with the same ones turned on again.
+        unsafe { fpu::load(registers.0.as_ptr()) };
         idt::load();
         if has_pat {
             super::write_combining();

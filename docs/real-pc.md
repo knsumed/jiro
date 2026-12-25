@@ -34,7 +34,7 @@ It holds: the PC's maker, model and firmware version, the CPU and what it can do
 | Devices left running by the firmware | left as they were | bus mastering and MSI off before use, BIOS handoff for xHCI, EHCI and AHCI, devices woken to D0 | yes |
 | Several USB 3 controllers, ports without power, slow ports | the first controller only | four, ports powered, warm reset | two |
 | PCI | a scan for each driver | one scan of all 256 buses, bridges opened, 64-bit addresses | bridges; a BAR at 0xC000000000 |
-| CPU | some bits set blindly | CPUID before SMEP, MCE, RDRAND; control registers set to known values | `max`, `qemu64` |
+| CPU | some bits set blindly | CPUID before NX, SMEP, SMAP, UMIP, XSAVE (AVX, AVX-512), MCE, RDRAND; control registers set to known values | `max`, `Haswell`, `EPYC`, `qemu64`, `qemu64` without NX |
 | Machine checks and NMI | a panic without a word | the banks are said, those the firmware left too; an NMI is counted | injected |
 | A panic at boot on UEFI | black screen | the red screen from the moment memory is mapped | yes |
 
@@ -60,7 +60,7 @@ Written from the specifications, with nothing to try them on:
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
 - PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it).
-- One CPU is used, however many there are. AVX is not given to programs.
-- No NX, SMAP or UMIP: SMEP is on where the CPU has it.
+- One CPU is used, however many there are.
+- What the CPU can do against hostile programs and arcane does not ask of it (Meltdown, Spectre): [security.md](security.md).
 - A panic before the memory is mapped (the first milliseconds) shows on the serial port only, on UEFI.
 - Thunderbolt and USB4 docks that need a driver; Fn keys that are the firmware's own.

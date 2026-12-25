@@ -17,7 +17,7 @@ fn volume() -> Volume<'static, MemDisk> {
     v.make_folder("/arcane/system").unwrap();
     v.write("/arcane/system/about.txt", include_bytes!("../../../root/arcane/system/about.txt")).unwrap();
     v.make_folder("/arcane/system/programs").unwrap();
-    let h = jx::Header { entry: 0, image_size: 4, zero_size: 0, stack_size: 0 };
+    let h = jx::Header { entry: 0, image_size: 4, zero_size: 0, stack_size: 0, code_size: 0 };
     let mut hello = h.to_bytes().to_vec();
     hello.extend_from_slice(&[0x0F, 0x0B, 0x90, 0x90]);
     v.write("/arcane/system/programs/hello.jx", &hello).unwrap();

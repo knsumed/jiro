@@ -539,7 +539,7 @@ pub fn execve(s: &mut Space, lx: &mut Lx, r: &mut Regs, dirfd: i64, a: [u64; 6])
         env[i] = &buf[envp[i].0..envp[i].0 + envp[i].1];
     }
     let argc = script.args(p, &mut args, argc)?;
-    let new = super::load_args(&path, &img, &s.cwd, &args[..argc], &env[..envc], lx.view).map_err(|e| match e {
+    let new = super::load_args(&path, &img, &s.cwd, &args[..argc], &env[..envc], lx.view, lx.persona).map_err(|e| match e {
         LoadError::OutOfMemory => -ENOMEM,
         LoadError::ReadError => -ENOEXEC,
     })?;

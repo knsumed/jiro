@@ -13,7 +13,7 @@ use core::sync::atomic::Ordering::Relaxed;
 use jinxed::fs::{self, Path};
 use jinxed::jsh::{self, Program};
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::paging::{PageTables, PhysMem, HUGE_PAGE, PRESENT, USER, WRITABLE};
+use jinxed::memory::paging::{PageTables, PhysMem, HUGE_PAGE, NO_EXEC, PRESENT, USER, WRITABLE};
 use jinxed::memory::PAGE;
 use jinxed::net::Error as NetError;
 use jinxed::tasks::Outcome;
@@ -149,9 +149,13 @@ pub struct Space {
     pub linux: u64,
     /// An i386 program: it runs in compatibility mode.
     pub compat: bool,
+    /// The end of its code, from `jx::BASE`: only read and run.
+    code_end: u64,
     image_end: u64,
     stack_bottom: u64,
-    /// Next free heap byte, and the end of the mapped heap pages.
+    stack_top: u64,
+    /// Its heap, the next free byte of it, and the end of its mapped pages.
+    heap: u64,
     heap_next: u64,
     heap_end: u64,
     args: u64,
@@ -162,7 +166,7 @@ impl Space {
     /// Where the memory of a `.jx` program is: its image, its stack, its
     /// heap.
     pub fn areas(&self) -> [(u64, u64); 3] {
-        [(jx::BASE, self.image_end), (self.stack_bottom, jx::STACK_TOP), (HEAP, self.heap_end)]
+        [(jx::BASE, self.image_end), (self.stack_bottom, self.stack_top), (self.heap, self.heap_end)]
     }
 }
 
@@ -407,11 +411,12 @@ pub(crate) fn zeroed_frame() -> Option<u64> {
     Some(frame)
 }
 
-/// Maps one fresh zeroed user page at `virt` in the space at `root`.
+/// Maps one fresh zeroed user page at `virt` in the space at `root`: data,
+/// until `set_flags`.
 fn map_zeroed(root: u64, virt: u64) -> bool {
     let Some(frame) = user_frame() else { return false };
     let fa = frames();
-    if PageTables::from_root(root).map(&mut Identity, fa, virt, frame, USER | WRITABLE).is_err() {
+    if PageTables::from_root(root).map(&mut Identity, fa, virt, frame, USER | WRITABLE | NO_EXEC).is_err() {
         fa.free(frame);
         return false;
     }
@@ -423,7 +428,7 @@ fn map_zeroed(root: u64, virt: u64) -> bool {
 fn heap_alloc(s: &mut Space, n: u64) -> Option<u64> {
     let size = n.checked_add(8 + 7)? & !7;
     let end = s.heap_next.checked_add(size)?;
-    if end > HEAP + HEAP_MAX {
+    if end > s.heap + HEAP_MAX {
         return None;
     }
     while s.heap_end < end {
@@ -434,6 +439,7 @@ fn heap_alloc(s: &mut Space, n: u64) -> Option<u64> {
     }
     let at = s.heap_next;
     s.heap_next = end;
+    arch::open_user();
     // SAFETY: just mapped, inside the program's heap, in the loaded space.
     unsafe { *(at as *mut u64) = n };
     Some(at)
@@ -450,23 +456,33 @@ pub fn load(program: &Program, cwd: &Path) -> Result<Space, LoadError> {
     let header = program.header;
     let image_pages = pages(header.image_size as u64 + header.zero_size as u64).max(1);
     let stack_pages = pages(header.stack_size as u64);
+    // Its image is where it was linked; its stack and its heap are where no
+    // one can tell: 4 MiB and 16 MiB to choose from.
+    let mut random = [0u8; 4];
+    crate::rng::bytes(&mut random);
+    let random = u32::from_le_bytes(random) as u64;
+    let stack_top = jx::STACK_TOP - random % 1024 * PAGE;
+    let heap = HEAP + (random >> 16) % 4096 * PAGE;
     let mut s = Space {
         root,
         entry: jx::BASE + header.entry as u64,
-        start_rsp: jx::STACK_TOP,
+        start_rsp: stack_top,
         linux: 0,
         compat: false,
+        code_end: jx::BASE + header.code_size as u64,
         image_end: jx::BASE + image_pages * PAGE,
-        stack_bottom: jx::STACK_TOP - stack_pages * PAGE,
-        heap_next: HEAP,
-        heap_end: HEAP,
+        stack_bottom: stack_top - stack_pages * PAGE,
+        stack_top,
+        heap,
+        heap_next: heap,
+        heap_end: heap,
         args: 0,
         cwd: *cwd,
     };
     // Fill it through its own addresses.
     let saved = arch::cr3();
     unsafe { arch::load_cr3(root) };
-    let filled = fill(&mut s, program);
+    let filled = arch::with_user(|| fill(&mut s, program));
     unsafe { arch::load_cr3(saved) };
     match filled {
         Ok(()) => Ok(s),
@@ -505,8 +521,11 @@ pub fn linux_space(root: u64, entry: u64, start_rsp: u64, linux: u64, cwd: &Path
         start_rsp,
         linux,
         compat,
+        code_end: jx::BASE,
         image_end: jx::BASE,
         stack_bottom: jx::STACK_TOP,
+        stack_top: jx::STACK_TOP,
+        heap: HEAP,
         heap_next: HEAP,
         heap_end: HEAP,
         args: 0,
@@ -531,10 +550,23 @@ fn fill(s: &mut Space, program: &Program) -> Result<(), LoadError> {
                 return Err(LoadError::ReadError);
             }
         }
+        // Its code is run, not written; a file that does not say what is
+        // code can have both anywhere in it.
+        let rights = if virt < s.code_end {
+            USER
+        } else if program.header.code_size == 0 && from < body_len {
+            USER | WRITABLE
+        } else {
+            USER | WRITABLE | NO_EXEC
+        };
+        PageTables::from_root(s.root).set_flags(&mut Identity, virt, rights);
         virt += PAGE;
     }
+    // What was written through the pages that are now read-only.
+    // SAFETY: the space being filled, loaded again.
+    unsafe { arch::load_cr3(s.root) };
     let mut virt = s.stack_bottom;
-    while virt < jx::STACK_TOP {
+    while virt < s.stack_top {
         if !map_zeroed(s.root, virt) {
             return Err(LoadError::OutOfMemory);
         }
@@ -561,21 +593,31 @@ pub fn destroy(s: &Space) {
 fn in_program(s: &Space, addr: u64, len: u64) -> bool {
     let Some(end) = addr.checked_add(len) else { return false };
     (addr >= jx::BASE && end <= s.image_end)
-        || (addr >= s.stack_bottom && end <= jx::STACK_TOP)
-        || (addr >= HEAP && end <= s.heap_end)
+        || (addr >= s.stack_bottom && end <= s.stack_top)
+        || (addr >= s.heap && end <= s.heap_end)
 }
 
 /// The bytes of a text or bytes value (`[len][bytes]`) in program memory.
-fn user_bytes(s: &Space, addr: u64) -> Option<&'static mut [u8]> {
+fn user_bytes(s: &Space, addr: u64) -> Option<&'static [u8]> {
     if !in_program(s, addr, 8) {
         return None;
     }
+    arch::open_user();
     // SAFETY: checked to lie in program memory (the loaded space).
     let len = unsafe { *(addr as *const u64) };
     if !in_program(s, addr + 8, len) {
         return None;
     }
-    Some(unsafe { core::slice::from_raw_parts_mut((addr + 8) as *mut u8, len as usize) })
+    Some(unsafe { core::slice::from_raw_parts((addr + 8) as *const u8, len as usize) })
+}
+
+/// The same, for jinxed to write in: not in the program's code, where a
+/// write would be jinxed's own fault.
+fn user_room(s: &Space, addr: u64) -> Option<&'static mut [u8]> {
+    let bytes = user_bytes(s, addr).filter(|b| !(jx::BASE..s.code_end).contains(&(b.as_ptr() as u64)))?;
+    // SAFETY: `user_bytes` checked it; one task at a time runs, and no
+    // program has two of these at once over the same bytes.
+    Some(unsafe { core::slice::from_raw_parts_mut(bytes.as_ptr() as *mut u8, bytes.len()) })
 }
 
 fn user_text(s: &Space, addr: u64) -> Option<&'static str> {
@@ -775,6 +817,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             if a2 > MAX_PRINT || !in_program(s, a1, a2) {
                 return FAIL;
             }
+            arch::open_user();
             // SAFETY: checked to lie in the program's mapped pages.
             let bytes = unsafe { core::slice::from_raw_parts(a1 as *const u8, a2 as usize) };
             let mut buf = [0u8; 128];
@@ -805,7 +848,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             Some(p) if !fs::is_private(p.as_str()) => files().size(p.as_str()).map_or(FAIL, |n| n as u64),
             _ => FAIL,
         },
-        SYS_READ_FILE => match (user_path(s, a1), user_bytes(s, a2)) {
+        SYS_READ_FILE => match (user_path(s, a1), user_room(s, a2)) {
             (Some(p), Some(buf)) if !fs::is_private(p.as_str()) => {
                 read_all(p.as_str(), 0, buf)
             }
@@ -834,7 +877,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         },
         SYS_EVENT => ui::next_event(sched::current_id()),
         SYS_WINDOW_SIZE => ui::window_size(sched::current_id()),
-        SYS_LIST => match (user_path(s, a1), user_bytes(s, a2)) {
+        SYS_LIST => match (user_path(s, a1), user_room(s, a2)) {
             (Some(p), Some(buf)) => {
                 let folder = p.as_str();
                 fs::list_lines(folder, buf, |f| files().list(folder, f)).map_or(FAIL, |n| n as u64)
@@ -845,7 +888,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             Some(text) if ui::has_keys(sched::current_id()) && ui::clip().set(text) => 0,
             _ => FAIL,
         },
-        SYS_CLIP_GET => match user_bytes(s, a1) {
+        SYS_CLIP_GET => match user_room(s, a1) {
             Some(buf) if ui::has_keys(sched::current_id()) => ui::clip().read(buf) as u64,
             _ => FAIL,
         },
@@ -880,7 +923,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             }
             _ => FAIL,
         },
-        SYS_READ_AT => match (user_path(s, a1), user_bytes(s, a2), u32::try_from(a3)) {
+        SYS_READ_AT => match (user_path(s, a1), user_room(s, a2), u32::try_from(a3)) {
             (Some(p), Some(buf), Ok(at)) if !fs::is_private(p.as_str()) => {
                 read_all(p.as_str(), at, buf)
             }
@@ -894,7 +937,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             .map_or(FAIL, |id| id as u64),
         // `files << 40 | connection << 32 | bytes`, -1 when nothing came in `a2` ms,
         // -2 when nothing is left of what it runs apart.
-        SYS_BUS_NEXT => match user_bytes(s, a1) {
+        SYS_BUS_NEXT => match user_room(s, a1) {
             Some(buf) if !buf.is_empty() => match crate::lx::bus::next(buf, sched::now_ms() + a2) {
                 crate::lx::bus::Next::Bytes(i, files, n) => (files as u64) << 40 | (i as u64) << 32 | n as u64,
                 crate::lx::bus::Next::Late => FAIL,
@@ -911,7 +954,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         SYS_NOTIFY_NEXT => ui::notes::next_event(sched::current_id()).unwrap_or(FAIL),
         // 1 while the screen is locked.
         SYS_KEEP_SCREEN => ui::idle::keep(sched::current_id(), a1 != 0) as u64,
-        SYS_SCREENSHOT => match user_bytes(s, a1).filter(|b| b.len() >= 64).and_then(|b| Some((b, ui::shot::take_for(sched::current_id())?))) {
+        SYS_SCREENSHOT => match user_room(s, a1).filter(|b| b.len() >= 64).and_then(|b| Some((b, ui::shot::take_for(sched::current_id())?))) {
             Some((buf, path)) => {
                 let path = path.as_str().as_bytes();
                 buf[..path.len()].copy_from_slice(path);
@@ -920,8 +963,8 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             None => FAIL,
         },
         // The files that came with a connection's bytes (`lx::bus`).
-        SYS_BUS_FILE => user_bytes(s, a2).and_then(|b| crate::lx::bus::file(a1 as u32 as usize, (a1 >> 32) as u32, b)).map_or(FAIL, |n| n as u64),
-        SYS_RANDOM => match user_bytes(s, a1).filter(|b| b.len() <= 4096) {
+        SYS_BUS_FILE => user_room(s, a2).and_then(|b| crate::lx::bus::file(a1 as u32 as usize, (a1 >> 32) as u32, b)).map_or(FAIL, |n| n as u64),
+        SYS_RANDOM => match user_room(s, a1).filter(|b| b.len() <= 4096) {
             Some(b) => {
                 crate::rng::bytes(b);
                 0
@@ -949,7 +992,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         SYS_ALONE if a1 != 0 => user_path(s, a1).is_some_and(|p| !crate::lx::in_use(p.as_str())) as u64,
         SYS_ALONE => sched::alone() as u64,
         SYS_RESIZE => if ui::resize_window(sched::current_id(), a1, a2) { 0 } else { FAIL },
-        SYS_FULL_PATH => match (user_path(s, a1), user_bytes(s, a2)) {
+        SYS_FULL_PATH => match (user_path(s, a1), user_room(s, a2)) {
             (Some(p), Some(buf)) if buf.len() >= p.as_str().len() => {
                 buf[..p.as_str().len()].copy_from_slice(p.as_str().as_bytes());
                 p.as_str().len() as u64
@@ -981,7 +1024,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             Some(buf) if a3 <= buf.len() as u64 => netdev::send(sched::current_id(), a1, &buf[..a3 as usize]),
             _ => Err(NetError::BadArgument),
         }),
-        SYS_RECEIVE => net_result(match user_bytes(s, a2) {
+        SYS_RECEIVE => net_result(match user_room(s, a2) {
             Some(buf) => netdev::receive(sched::current_id(), a1, buf),
             None => Err(NetError::BadArgument),
         }),

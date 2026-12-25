@@ -17,14 +17,17 @@ use jinxed::linux::abi::{self, EAGAIN, EFAULT, EINTR, EINVAL, EPERM, ESRCH};
 use jinxed::linux::pending::{self as pend, Effect, Info, Pending};
 use jinxed::linux::i386;
 use jinxed::linux::jobs::RLIMIT_CPU;
+use jinxed::linux::umip::{self, To};
 use jinxed::linux::signal::{self as sig, Action, AltStack, Context, Fault, SET_SIZE};
 use jinxed::tasks::{Outcome, MAX_TASKS};
+use jinxed::xstate;
 
 use super::mem::user;
 use super::Lx;
 use crate::arch::idt::ExceptionFrame;
 use crate::arch::syscall64::Regs;
 use crate::process::Space;
+use crate::arch::fpu;
 use crate::{arch, sched};
 
 /// What each thread (task slot) has of its own: its signal mask, its
@@ -218,24 +221,14 @@ fn to_regs(c: &Context, r: &mut Regs) {
     (r.cs, r.ss) = (c.cs, c.ss);
 }
 
-#[repr(C, align(64))]
-struct Fx([u8; 512]);
-
-/// The program's FPU and SSE state, as it is now (jinxed itself does not use
-/// them, so they are the program's).
-fn fxsave() -> Fx {
-    let mut fx = Fx([0; 512]);
-    // SAFETY: a 512-byte, 64-aligned buffer.
-    unsafe { core::arch::asm!("fxsave64 [{}]", in(reg) fx.0.as_mut_ptr(), options(nostack)) };
-    fx
-}
-
-/// Loads `fx` (its MXCSR made valid) as the program's FPU state.
-fn fxrstor(mut fx: Fx) {
-    let mask = u32::from_le_bytes(fxsave().0[28..32].try_into().unwrap());
-    sig::clean_fx(&mut fx.0, if mask == 0 { 0xffbf } else { mask });
-    // SAFETY: as above; MXCSR holds only bits the CPU allows.
-    unsafe { core::arch::asm!("fxrstor64 [{}]", in(reg) fx.0.as_ptr(), options(nostack)) };
+/// What a signal frame gives back of the running program's x87, SSE and AVX
+/// registers, at `at` in its memory. False: it can't be read.
+fn put_registers(lx: &mut Lx, root: u64, at: u64) -> bool {
+    let Some(legacy) = user(lx, root, at, xstate::LEGACY as u64, false) else { return false };
+    let len = xstate::told(legacy, fpu::size()) as u64;
+    let Some(all) = user(lx, root, at, len, false) else { return false };
+    fpu::put(all);
+    true
 }
 
 /// Writes the frame of `f` for the running thread (registers `ctx`, mask
@@ -246,23 +239,23 @@ fn enter_handler(lx: &mut Lx, root: u64, ctx: &Context, f: &Fault, action: &Acti
     if !sig::user_addr(action.handler) || action.flags & sig::SA_RESTORER == 0 {
         return None;
     }
+    let fx = &fpu::now().0[..fpu::size()];
+    let fp_size = xstate::frame_size(fx.len()) as u64;
     let start = if lx.compat {
         // An i386 frame, below 4 GiB.
         let rt = action.flags & sig::SA_SIGINFO != 0;
         let esp = ctx.gregs[sig::RSP] & 0xffff_ffff;
-        let p = i386::place(esp, sig::use_alt(action, &me.alt, esp), rt)?;
-        let fx = fxsave();
+        let p = i386::place(esp, sig::use_alt(action, &me.alt, esp), rt, fp_size)?;
         let out = user(lx, root, p.frame, p.len, true)?;
         let (gs, fs) = sched::selectors();
         let data = crate::arch::gdt::USER_DATA;
-        i386::write_frame(out, &p, rt, ctx, f, action, mask, &me.alt, &fx.0, [gs, fs, data, data]);
+        i386::write_frame(out, &p, rt, ctx, f, action, mask, &me.alt, fx, fpu::features(), [gs, fs, data, data]);
         i386::enter(ctx, &p, f.sig, action, rt)?
     } else {
-        let p = sig::place(ctx.gregs[sig::RSP], sig::use_alt(action, &me.alt, ctx.gregs[sig::RSP]))?;
-        let fx = fxsave();
+        let p = sig::place(ctx.gregs[sig::RSP], sig::use_alt(action, &me.alt, ctx.gregs[sig::RSP]), fp_size)?;
         // A stack it cannot write: nowhere to run the handler.
         let out = user(lx, root, p.frame, p.len, true)?;
-        sig::write_frame(out, &p, ctx, f, action, mask, &me.alt, &fx.0);
+        sig::write_frame(out, &p, ctx, f, action, mask, &me.alt, fx, fpu::features());
         sig::enter(ctx, &p, f.sig, action)?
     };
     // The handler runs in the program's own mode, whatever mode the thread
@@ -294,6 +287,30 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
     }
     let Some(start) = enter_handler(lx, s.root, &from_frame(f), &fault, &action, me.mask) else { return false };
     to_frame(&start, f);
+    true
+}
+
+/// The running Linux program used one of the instructions UMIP forbids: it
+/// gets the answer they have (`umip`), and goes on after it. False: it is
+/// another one, or it can't have it.
+pub fn umip(f: &mut ExceptionFrame) -> bool {
+    let Some((s, lx)) = super::current() else { return false };
+    let mut code = [0u8; 15];
+    // What is there of it: it may end just before a page that is not.
+    let left = (4096 - (f.rip & 4095)).min(15) as usize;
+    let n = if super::mem::peek(f.rip, &mut code) { 15 } else if super::mem::peek(f.rip, &mut code[..left]) { left } else { return false };
+    let mut c = from_frame(f);
+    let bits32 = f.cs as u16 == crate::arch::gdt::USER_CODE32;
+    let Some(told) = umip::read(&code[..n], &c, bits32, sched::fs_base(), sched::gs_base()) else { return false };
+    match told.to {
+        To::Register(r, v) => c.gregs[r] = v,
+        To::Memory(at) => match user(lx, s.root, at, told.len as u64, true) {
+            Some(b) => b.copy_from_slice(&told.what[..told.len]),
+            None => return false,
+        },
+    }
+    c.gregs[sig::RIP] = f.rip + told.size;
+    to_frame(&c, f);
     true
 }
 
@@ -948,13 +965,8 @@ pub fn sigreturn(s: &mut Space, lx: &mut Lx, r: &mut Regs) {
     let Some((c, mask, fp)) = restored else {
         sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     };
-    if fp != 0 {
-        let Some(b) = user(lx, s.root, fp, sig::FP_SIZE, false) else {
-            sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
-        };
-        let mut fx = Fx([0; 512]);
-        fx.0.copy_from_slice(b);
-        fxrstor(fx);
+    if fp != 0 && !put_registers(lx, s.root, fp) {
+        sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     }
     to_regs(&c, r);
     threads()[sched::current_slot()].mask = mask;
@@ -970,13 +982,8 @@ pub fn sigreturn32(s: &mut Space, lx: &mut Lx, r: &mut Regs, rt: bool) {
     let Some((c, mask, fp)) = restored else {
         sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     };
-    if fp != 0 {
-        let Some(b) = user(lx, s.root, fp, i386::FP32_SIZE, false) else {
-            sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
-        };
-        let mut fx = Fx([0; 512]);
-        fx.0.copy_from_slice(&b[i386::FP32_FXSAVE as usize..]);
-        fxrstor(fx);
+    if fp != 0 && !put_registers(lx, s.root, fp.wrapping_add(i386::FP32_FXSAVE)) {
+        sched::crashed(lang::key!("bad signal frame"), r.rip, 0);
     }
     to_regs(&c, r);
     // Back in compatibility mode, whatever the frame says.

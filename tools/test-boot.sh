@@ -19,6 +19,7 @@
 # 10. services: start at boot, start, stop, restart on crash, logs, bad files
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
+# 18. protections: memory that is not code, AVX, on several CPUs
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
@@ -1507,6 +1508,38 @@ serial_has hostile "/arcane/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "jinxed panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
+
+# protections: what the CPU offers to keep programs (and jinxed) to what is
+# theirs, tried by tests/linux/protect.c and tests/hostile/protect.asm: with
+# all of it, with a CPU of each kind, and with one that has none.
+mkdir -p build/linux-tests
+musl-gcc -static-pie -O2 -Wall -o build/linux-tests/protect tests/linux/protect.c
+gcc -m32 -static-pie -O2 -Wall -pthread -o build/linux-tests/x32 tests/linux/i386/x32.c 2>/dev/null
+rm -rf build/protect-root && cp -r build/root build/protect-root
+pp=build/protect-root/arcane/home
+cp build/linux-tests/protect "$pp/"
+[ ! -e build/linux-tests/x32 ] || cp build/linux-tests/x32 "$pp/"
+for n in 1 2 3 4 5; do nasm -DTRY=$n -f bin -i tests/hostile/ -o "$pp/try$n.jx" tests/hostile/protect.asm; done
+rm -f build/protect-disk.img
+jfs/target/release/mkjfs build/protect-disk.img build/protect-root >/dev/null
+for cpu in max:yes:yes:yes Haswell:yes:yes:no EPYC:yes:yes:no qemu64:yes:no:no qemu64,-nx:no:no:no; do
+  IFS=: read -r model nx avx umip <<<"$cpu"
+  name=protections-${model//,/}
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=150 BOOT_CPU=$model BOOT_DISK=build/protect-disk.img boot build/arcane.img "$name" $(keys "run ./protect") until:umip pause1 \
+    $(keys "run ./protect data") pause1 $(keys "run try1" "run try2" "run try3" "run try4" "run try5") pause1 $(keys "run ./x32") pause3 $(keys "where")
+  serial_has "$name" "protect: ok (nx $nx, avx $avx, umip $umip)"
+  [ ! -e "$pp/x32" ] || serial_has "$name" "i386: ok"
+  for n in 1 2 3 4 5; do serial_has "$name" "protect: tries $n"; done
+  # What is written and run at once, on a CPU that can't tell: 1, 2 and 4.
+  through=$(grep -c "^protect: went through" "build/$name.serial")
+  jumps=$(grep -c "program crashed: jump to memory that is not code" "build/$name.serial")
+  want="0 5"; [ $nx = yes ] || want="3 0"
+  if [ "$through $jumps" = "$want" ]; then echo "PASS [$name] stopped where it can be"
+  else echo "FAIL [$name] $through went through, $jumps jumps stopped, expected $want"; ok=0; fi
+  serial_has "$name" "jsh> where"
+  if grep -q "jinxed panic" "build/$name.serial"; then echo "FAIL [$name] unexpected panic"; ok=0; fi
+done
 
 # linux: Linux programs (tests/linux, built with musl-gcc -static-pie and
 # Rust's musl target, and dynamically linked against musl's libc.so) on

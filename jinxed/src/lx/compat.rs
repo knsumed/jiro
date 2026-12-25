@@ -12,7 +12,7 @@ use jinxed::linux::i386::{self, Call, UserDesc};
 use jinxed::linux::{alsa, PAGE, SCRATCH32};
 
 use super::mem::user;
-use super::{result, signal, Lx};
+use super::{misc, result, signal, Lx};
 use crate::arch::syscall64::Regs;
 use crate::process::Space;
 use crate::sched;
@@ -361,6 +361,10 @@ fn own_call(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u32, a: [u64; 6]) -> Re
         i386::SENDMSG | i386::RECVMSG => msg(s, lx, r, n == i386::SENDMSG, [a[0], a[1], a[2]]),
         // glibc goes on with `clone`; `select` waits for the program to need it.
         i386::CLONE3 | i386::NEWSELECT => Err(-ENOSYS),
+        i386::ARCH_PRCTL if (0x1021..=0x1023).contains(&a[0]) => match misc::xcomp(lx, s.root, a[0], a[1]) {
+            0 => Ok(0),
+            e => Err(e),
+        },
         i386::ARCH_PRCTL => Err(-EINVAL),
         _ => Err(-ENOSYS),
     }
