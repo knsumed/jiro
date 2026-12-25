@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <!-- Drawn for arcane, MIT. -->
+  <defs>
+    <filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="1.8" flood-opacity=".3"/></filter>
+    <linearGradient id="t" x2="0" y2="1"><stop offset="0" stop-color="#4b5164"/><stop offset="1" stop-color="#262a37"/></linearGradient>
+    <linearGradient id="d" x2="0" y2="1"><stop offset="0" stop-color="#e9f6e4"/><stop offset="1" stop-color="#c4dcc0"/></linearGradient>
+    <linearGradient id="o" x2="0" y2="1"><stop offset="0" stop-color="#ffb14a"/><stop offset="1" stop-color="#f58216"/></linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="27" fill="url(#t)" filter="url(#s)"/>
+  <rect x="25" y="23" width="78" height="23" rx="7" fill="url(#d)"/>
+  <path d="M85 40V29L79.500 33" fill="none" stroke="#33513a" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="25" y="54" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="46" y="54" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="67" y="54" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="88" y="54" width="15" height="13" rx="5" fill="url(#o)"/>
+  <rect x="25" y="72" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="46" y="72" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="67" y="72" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="88" y="72" width="15" height="13" rx="5" fill="url(#o)"/>
+  <rect x="25" y="90" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="46" y="90" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="67" y="90" width="15" height="13" rx="5" fill="#eef0f5"/>
+  <rect x="88" y="90" width="15" height="13" rx="5" fill="url(#o)"/>
+</svg>

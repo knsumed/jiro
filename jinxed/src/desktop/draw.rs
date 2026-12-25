@@ -47,7 +47,8 @@ pub struct Assets {
     pub font: Font<'static>,
     /// files, jyu, paint, edit, browser, settings (the order of `APPS`).
     pub menu: [Mask<'static>; 6],
-    pub store: Mask<'static>,
+    /// Of those in `MORE`.
+    pub more: [Mask<'static>; MORE.len()],
     /// jyu, paint, app (the order of `Kind`).
     pub bar: [Mask<'static>; 3],
     pub logo_24: Mask<'static>,
@@ -93,7 +94,7 @@ impl Assets {
                 asset!("menu-browser"),
                 asset!("menu-settings"),
             ],
-            store: asset!("menu-store"),
+            more: [asset!("menu-store"), asset!("menu-music"), asset!("menu-monitor"), asset!("menu-calc")],
             bar: [asset!("bar-jyu"), asset!("bar-paint"), asset!("bar-app")],
             logo_24: asset!("logo-24"),
             logo_40: asset!("logo-40"),
@@ -335,10 +336,8 @@ fn app_icon(c: &mut Canvas, a: &Assets, item: Item, r: Rect, colour: Color, size
         k.icons[liquid::icon_of(item)].draw(c, r.x, r.y, size);
         return;
     }
-    let m = match item {
-        Item::Store => &a.store,
-        _ => APPS.iter().position(|p| p.0 == item).map_or(&a.bar[2], |i| &a.menu[i]),
-    };
+    let more = MORE.iter().position(|m| m.0 == item).map(|i| &a.more[i]);
+    let m = more.or_else(|| APPS.iter().position(|p| p.0 == item).map(|i| &a.menu[i])).unwrap_or(&a.bar[2]);
     c.mask(r.x + (r.w - m.w as i32) / 2, r.y + (r.h - m.h as i32) / 2, m, colour, 255);
 }
 
@@ -414,7 +413,9 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         app_icon(c, a, item, Rect::new(r.x + 12, r.y, 26, r.h), dim, 24);
         let clip = c.clip();
         c.set_clip(clip.intersect(Rect::new(r.x, r.y, r.w - 28, r.h)));
-        c.text(r.x + 46, r.y + 8, task_name(item), if on { TEXT_BRIGHT } else { TEXT }, &font);
+        // Another's name stays as it gave it.
+        let name = if matches!(item, Item::Listed(_)) { task_name(item) } else { tr(task_name(item)) };
+        c.text(r.x + 46, r.y + 8, name, if on { TEXT_BRIGHT } else { TEXT }, &font);
         c.set_clip(clip);
         if d.bar.is_pinned(item) {
             pin_mark(c, r.right() - 20, r.y + 10, grey);

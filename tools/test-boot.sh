@@ -574,7 +574,7 @@ pixel tb-round-popup 300 709 2c2140
 
 # files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
 # Then files from the arcane menu: a folder made, a file copied into it and
-# renamed, one deleted, a sound opened, arcane's own folder refused. jsh sees
+# renamed, one deleted, a sound opened with music, arcane's own folder refused. jsh sees
 # it, and the path files copied is pasted in jyu.
 cp build/arcane-disk.img build/files-app-disk.img
 # shellcheck disable=SC2046
@@ -583,14 +583,15 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.im
     40,780 click 100,430 click pause3 shot:fa-open \
     ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
     backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
-    c h ret pause2 w e ctrl-c pause1 shot:fa-work \
-    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
-  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls")
+    c h ret pause3 shot:fa-music alt-tab pause1 w e ctrl-c pause1 shot:fa-work \
+    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) alt-tab pause1 \
+  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls" "tasks")
 serial_has files-app "xarcane 0.1 - jinxed"
 pixel fa-select 340 110 a99ac4
 serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
-serial_has files-app "play: no sound card"
+if grep -qE "^ *[0-9]+ .* music$" build/files-app.serial; then echo "PASS [files-app] music opened the sound"
+else echo "FAIL [files-app] music did not open"; ok=0; fi
 serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
 # The grid of icons and the control centre in the flat look.
 # shellcheck disable=SC2046
@@ -1395,6 +1396,60 @@ if python3 tools/check-sound.py build/sound.wav 440:400-600 660+880:4000-5000 30
      262+330+392:600-900 523:400-600 1319+988:500-1000 > build/sound.check; then cat build/sound.check
 else cat build/sound.check; ok=0; fi
 if grep -q "jinxed panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
+
+# music, monitor, calc: the player plays a folder without a gap from file to
+# file (WAV at 44100 Hz, MP3, Ogg, FLAC), is held and stopped by the media
+# keys from behind another window, and shows a cover; the monitor finds a
+# program by its name and ends it after a question; the calculator's result
+# goes through the clipboard.
+rm -rf build/music-root && cp -r build/root build/music-root
+mkdir -p build/music-root/arcane/home/music/more
+python3 -c '
+import math, struct, wave, sys
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 523 * i / 44100)) for i in range(88200))))
+' build/music-root/arcane/home/music/a.wav
+for e in mp3 ogg flac; do cp "jaudio/tests/fixtures/tagged.$e" "build/music-root/arcane/home/music/more/$e.$e"; done
+head -c 3000 /dev/urandom > build/music-root/arcane/home/music/more/bad.mp3
+for look in glass classic; do
+  echo "style $look" > build/music-root/arcane/system/appearance.txt
+  rm -f "build/music-$look.img"
+  jfs/target/release/mkjfs "build/music-$look.img" build/music-root >/dev/null
+done
+for look in "" classic; do
+  n=music${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go music") pause4 "shot:$n-list" home ret pause8 \
+    home ret pause1 audioplay pause1 audioplay pause0.5 alt-tab pause0.5 audiostop pause1 "shot:$n-behind" \
+    alt-tab pause1 r r end up ret pause1 spc pause1 "shot:$n-held"
+  serial_has "$n" "sound: AC'97, 48000 Hz"
+  if python3 tools/check-sound.py "build/$n.wav" 523+300+6300:3650-3950 523:300-1900 523:300-2500 300+6300:500-2800 > "build/$n.check"; then cat "build/$n.check"
+  else cat "build/$n.check"; ok=0; fi
+  same_box "$n-list" "$n-held" 200 200 180 180 not
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+for look in "" classic; do
+  n=monitor${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go spin" "go monitor") pause8 "shot:$n-all" s p i n down delete pause1 "shot:$n-ask" ret pause2 "shot:$n-ended" \
+    alt-tab pause1 $(keys "tasks" "echo only these") pause1
+  same_box "$n-all" "$n-ask" 220 525 300 70 not
+  if grep -q "only these" "build/$n.serial" && ! grep -q "ready *spin\|running *spin" "build/$n.serial"; then echo "PASS [$n] spin ended"
+  else echo "FAIL [$n] spin still runs"; ok=0; fi
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+for look in "" classic; do
+  n=calc${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go calc") pause4 $(keys "0.1+0.2" "*7/3" "sqrt(2)") 2 shift-equal 2 pause1 "shot:$n" shift-slash ret pause1 "shot:$n-wrong" \
+    esc $(keys "19.99*3") ctrl-c alt-tab pause1 e c h o spc ctrl-shift-v ret pause1
+  serial_has "$n" "echo 59.97"
+  same_box "$n" "$n-wrong" 500 200 300 100 not
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
 
 # sound-hda: the same with an HD Audio card, as PCs have.
 # shellcheck disable=SC2046
@@ -4199,7 +4254,7 @@ store_server=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store $(mouse \
   40,780 click 450,430 click pause6 shot:store-list 300,285 click pause1 880,225 click pause15 shot:store-in \
-  40,780 click pause1 shot:store-menu 450,462 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
+  40,780 click pause1 shot:store-menu 450,558 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
   880,400 click 880,225 click 880,225 click pause4 340,782 click pause1 453,167 click pause1 \
   150,782 click pause4 m y ret pause5 150,782 click p l a ctrl-o ret pause5 112,782 click) \
   $(keys "cat /arcane/system/taskbar.txt" "run flat install org.jiro.Greedy") pause8
@@ -4220,11 +4275,11 @@ for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "w
 for line in "org.jiro.Greedy: sa nouvelle version veut aussi lire, modifier et supprimer tous vos fichiers : installez-la à nouveau pour accepter" \
   "app/org.jiro.Hello/x86_64/stable : à jour" "window: shown"; do serial_has store-next "$line"; done
 # The picture: in the list, in the menu, on the taskbar; its window.
-for at in "store-list 237 288" "store-menu 425 462" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
+for at in "store-list 237 288" "store-menu 425 558" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0
 done
-for at in "store-end 425 462" "store-end 340 782"; do
+for at in "store-end 425 558" "store-end 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0 not
 done

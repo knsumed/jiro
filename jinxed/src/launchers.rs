@@ -131,8 +131,8 @@ fn low(s: &str) -> impl Iterator<Item = char> + '_ {
 /// Names the menu's own rows and windows have: another's launcher shows its
 /// id instead, not to pass for them.
 fn is_ours(name: &str) -> bool {
-    use crate::desktop::{APPS, PLACES};
-    let own = APPS.iter().map(|a| a.1).chain(PLACES.iter().map(|p| p.1)).chain(["store", "jyu", "arcane", "lock", "restart", "shut down"]);
+    use crate::desktop::{APPS, MORE, PLACES};
+    let own = APPS.iter().map(|a| a.1).chain(MORE.map(|m| m.1)).chain(PLACES.iter().map(|p| p.1)).chain(["jyu", "arcane", "lock", "restart", "shut down"]);
     // As the menu shows them, in English and in the language in use.
     own.into_iter().any(|o| low(name).eq(low(o)) || low(name).eq(low(lang::tr(o))))
 }

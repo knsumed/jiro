@@ -72,6 +72,10 @@ const FILES: &str = "/arcane/system/programs/files.jx";
 const EDIT: &str = "/arcane/system/programs/edit.jx";
 /// Finds and installs applications.
 const STORE: &str = "/arcane/system/programs/store.jx";
+/// The music player, the monitor and the calculator.
+const MUSIC: &str = "/arcane/system/programs/music.jx";
+const MONITOR: &str = "/arcane/system/programs/monitor.jx";
+const CALC: &str = "/arcane/system/programs/calc.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -1019,6 +1023,9 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(Item::Edit) => launch(EDIT, ""),
         Action::Open(Item::Store) => launch(STORE, ""),
+        Action::Open(Item::Music) => launch(MUSIC, ""),
+        Action::Open(Item::Monitor) => launch(MONITOR, ""),
+        Action::Open(Item::Calc) => launch(CALC, ""),
         Action::Open(Item::Listed(i)) => {
             if let Some((program, args)) = launchers::run(i) {
                 launch(program, args);
@@ -1284,6 +1291,9 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
         Some("store") => Kind::Store,
+        Some("music") => Kind::Music,
+        Some("monitor") => Kind::Monitor,
+        Some("calc") => Kind::Calc,
         Some("view") => Kind::View,
         Some("choose") => Kind::Choose,
         _ => listed_kind(task),
@@ -1409,7 +1419,7 @@ pub fn secret() -> bool {
 }
 
 /// The keys that no program gets, whichever window has the focus: the
-/// volume's (there and gone even when the screen is locked), all of
+/// volume's and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
 /// Print Screen, Alt+Tab, Super+L, Super+A and the control centre's, and the pages of jyu's past. True if `k`
 /// was one.
@@ -1419,6 +1429,13 @@ pub fn shortcut(k: Key) -> bool {
     if matches!(k, Key::VolumeUp | Key::VolumeDown | Key::Mute) {
         if let Some(ui) = ui {
             prefs::volume_key(ui, k);
+        }
+        return true;
+    }
+    // Those of players too, for the one that played last.
+    if let Some(e) = event::media(k) {
+        if let Some(a) = ui.and_then(|ui| app_of_task(ui, sound::player())) {
+            a.events.push(e);
         }
         return true;
     }

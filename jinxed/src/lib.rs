@@ -62,6 +62,7 @@ pub mod usb;
 pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod volume;
+pub mod watch;
 pub mod wifi;
 pub mod wl;
 pub mod x509;

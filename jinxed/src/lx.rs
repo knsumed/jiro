@@ -30,7 +30,7 @@ pub mod opens;
 pub mod pad;
 mod pipe;
 mod proc;
-mod procfs;
+pub mod procfs;
 mod shm;
 pub mod shared;
 pub mod pty;

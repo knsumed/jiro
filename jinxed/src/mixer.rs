@@ -125,9 +125,91 @@ impl<'a> Streams<'a> {
     }
 }
 
+/// Frames a `Player` holds: a third of a second.
+pub const PLAYER_FRAMES: usize = 16_384;
+
+/// A program that plays as the card does: 48 000 frames a second, 16-bit,
+/// left and right.
+pub struct Player<'a> {
+    pub task: u32,
+    ring: &'a mut [[i16; 2]],
+    head: usize,
+    len: usize,
+    /// What is queued waits.
+    pub held: bool,
+}
+
+impl<'a> Player<'a> {
+    pub fn new(task: u32, ring: &'a mut [[i16; 2]]) -> Player<'a> {
+        Player { task, ring, head: 0, len: 0, held: false }
+    }
+
+    /// Queues what fits of `data` (left and right, little-endian): how many
+    /// bytes.
+    pub fn push(&mut self, data: &[u8]) -> usize {
+        let cap = self.ring.len();
+        let n = (data.len() / 4).min(cap - self.len);
+        for (k, b) in data.chunks_exact(4).take(n).enumerate() {
+            self.ring[(self.head + self.len + k) % cap] = [i16::from_le_bytes([b[0], b[1]]), i16::from_le_bytes([b[2], b[3]])];
+        }
+        self.len += n;
+        n * 4
+    }
+
+    /// Frames still to play.
+    pub fn queued(&self) -> usize {
+        self.len
+    }
+
+    /// Forgets what is queued.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Adds what it plays to `out`, at `volume` percent.
+    pub fn mix(&mut self, out: &mut [i16], volume: u8) {
+        if self.held {
+            return;
+        }
+        let n = self.len.min(out.len() / 2);
+        for frame in out.chunks_exact_mut(2).take(n) {
+            for (o, s) in frame.iter_mut().zip(self.ring[self.head]) {
+                *o = (*o as i32 + s as i32 * volume.min(100) as i32 / 100).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            }
+            self.head = (self.head + 1) % self.ring.len();
+        }
+        self.len -= n;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_player_adds_what_it_queued() {
+        let mut ring = [[0i16; 2]; 3];
+        let mut p = Player::new(7, &mut ring);
+        let bytes = |v: &[i16]| v.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        assert_eq!(p.push(&bytes(&[100, -100, 200, -200])), 8);
+        assert_eq!(p.push(&bytes(&[300, -300, 1, 1])), 4, "only what fits");
+        assert_eq!(p.push(&[1, 2, 3]), 0, "no half frames");
+        let mut out = [1000, 1000, i16::MAX, i16::MIN];
+        p.held = true;
+        p.mix(&mut out, 100);
+        assert_eq!((out[0], p.queued()), (1000, 3));
+        p.held = false;
+        p.mix(&mut out, 100);
+        assert_eq!(out, [1100, 900, i16::MAX, i16::MIN]);
+        // Around the end of the ring, at half the volume, then nothing.
+        assert_eq!(p.push(&bytes(&[40, 40])), 4);
+        let mut out = [0; 8];
+        p.mix(&mut out, 50);
+        assert_eq!((out, p.queued()), ([150, -150, 20, 20, 0, 0, 0, 0], 0));
+        p.push(&bytes(&[40, 40]));
+        p.clear();
+        assert_eq!(p.queued(), 0);
+    }
 
     fn streams(size: usize) -> Streams<'static> {
         Streams::new(core::array::from_fn(|_| Box::leak(vec![0u8; size].into_boxed_slice()) as &mut [u8]))

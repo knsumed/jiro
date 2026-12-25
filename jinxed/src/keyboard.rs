@@ -47,6 +47,11 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Those of players: start or hold, the next title, the one before, end.
+    Play,
+    Next,
+    Previous,
+    Stop,
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -67,6 +72,10 @@ const PRINT: u8 = 0x37;
 const MUTE: u8 = 0x20;
 const LOUDER: u8 = 0x30;
 const SOFTER: u8 = 0x2E;
+const PLAY: u8 = 0x22;
+const NEXT: u8 = 0x19;
+const PREVIOUS: u8 = 0x10;
+const STOP: u8 = 0x24;
 /// The keypad's first and last keys that Num Lock changes: digits, or
 /// what the keys with arrows do.
 const PAD: u8 = 0x47;
@@ -117,7 +126,8 @@ pub struct Decoder {
     /// Tabs since the left Alt went down.
     tabs: u8,
     logo: bool,
-    /// Print Screen, or the key that turns the sound off, is down.
+    /// Print Screen, or the key that turns the sound off, or one of a
+    /// player, is down.
     print: bool,
     /// An accent typed before its letter.
     accent: Option<char>,
@@ -161,7 +171,7 @@ impl Decoder {
             (true, ALT) => self.altgr = !released,
             (false, ALT) => (self.alt, self.tabs) = (!released, 0),
             (true, LSUPER | RSUPER) => self.logo = !released,
-            (true, PRINT | MUTE) => self.print = !released,
+            (true, PRINT | MUTE | PLAY | NEXT | PREVIOUS | STOP) => self.print = !released,
             (false, CAPS) if !released => self.caps = !self.caps,
             (false, NUM) if !released => self.num = !self.num,
             _ => {}
@@ -209,6 +219,10 @@ impl Decoder {
                 MUTE if !repeat => Some(Key::Mute),
                 LOUDER => Some(Key::VolumeUp),
                 SOFTER => Some(Key::VolumeDown),
+                PLAY if !repeat => Some(Key::Play),
+                NEXT if !repeat => Some(Key::Next),
+                PREVIOUS if !repeat => Some(Key::Previous),
+                STOP if !repeat => Some(Key::Stop),
                 _ => None,
             };
         }
@@ -365,6 +379,12 @@ mod tests {
     fn volume_keys() {
         let keys = press(&mut Decoder::new(), &[0xE0, 0x30, 0xE0, 0x30, 0xE0, 0xB0, 0xE0, 0x2E, 0xE0, 0xAE, 0xE0, 0x20, 0xE0, 0x20, 0xE0, 0xA0, 0xE0, 0x20]);
         assert_eq!(keys, vec![Key::VolumeUp, Key::VolumeUp, Key::VolumeDown, Key::Mute, Key::Mute], "held, Mute is one press");
+    }
+
+    #[test]
+    fn the_keys_of_players() {
+        let keys = press(&mut Decoder::new(), &[0xE0, 0x22, 0xE0, 0x22, 0xE0, 0xA2, 0xE0, 0x19, 0xE0, 0x99, 0xE0, 0x10, 0xE0, 0x90, 0xE0, 0x24, 0xE0, 0xA4, 0x22]);
+        assert_eq!(keys, vec![Key::Play, Key::Next, Key::Previous, Key::Stop, Key::Char('g')], "held, one press");
     }
 
     #[test]

@@ -16,7 +16,7 @@
 //! ```
 
 use crate::appearance::glass;
-use crate::desktop::{Item, APPS, TITLE_MAX};
+use crate::desktop::{Item, APPS, MORE, TITLE_MAX};
 use crate::gfx::{self, Rect};
 use crate::launchers;
 use lang::tr;
@@ -113,9 +113,8 @@ impl Default for Config {
 /// The name of an app in the file and in the menu, if it is one.
 pub fn app_name(item: Item) -> Option<&'static str> {
     match item {
-        Item::Store => Some("store"),
         Item::Listed(l) => launchers::name(l),
-        _ => APPS.iter().find(|a| a.0 == item).map(|a| a.1),
+        _ => APPS.iter().map(|a| (a.0, a.1)).chain(MORE).find(|a| a.0 == item).map(|a| a.1),
     }
 }
 
@@ -130,7 +129,7 @@ fn file_name(item: Item) -> &'static str {
 }
 
 fn app_named(name: &str) -> Option<Item> {
-    let own = APPS.iter().map(|a| a.0).chain([Item::Store]);
+    let own = APPS.iter().map(|a| a.0).chain(MORE.map(|m| m.0));
     own.into_iter().find(|&item| file_name(item) == name || app_name(item) == Some(name)).or_else(|| launchers::find(name).map(Item::Listed))
 }
 
