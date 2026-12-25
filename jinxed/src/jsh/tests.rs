@@ -414,6 +414,9 @@ fn go_tasks_and_stop() {
     assert_eq!(s.run("go"), (Effect::None, "usage: go <program>\n".into()));
     assert_eq!(s.run("go nope"), (Effect::None, "go: not found: nope\n".into()));
     assert_eq!(s.tab("go hel"), (Completion::Unique(3), "lo ".into()));
+    // The settings are no program, but open like one.
+    assert_eq!([s.run("go settings").0, s.run("run settings").0], [Effect::Settings; 2]);
+    assert_eq!(s.tab("go sett"), (Completion::Unique(5), "ings ".into()));
 }
 
 #[test]

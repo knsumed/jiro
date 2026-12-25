@@ -40,6 +40,7 @@ use crate::compositor::{self, Pointer};
 use crate::power::{restart, shut_down};
 use crate::{fb, process, rtc, sched, sound};
 
+mod control;
 pub mod idle;
 pub mod notes;
 mod prefs;
@@ -333,6 +334,12 @@ pub fn active() -> bool {
     ui().is_some() && fb::active()
 }
 
+/// `go settings` in jsh: false where there is no desktop.
+pub fn open_settings() -> bool {
+    let ui = ui().filter(|ui| fb::active() && ui.gate.is_none() && !ui.text);
+    ui.map(|ui| prefs::open(ui, None)).is_some()
+}
+
 /// jyu's screen in graphics mode: the RAM cells, with the next character
 /// at `row, col`. Call once.
 pub fn screen((row, col): (usize, usize)) -> Screen<'static> {
@@ -407,7 +414,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if NEW.load(core::sync::atomic::Ordering::Relaxed) {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
-    for t in [compositor::next_due(), notes::next_due(ui)].into_iter().flatten() {
+    for t in [compositor::next_due(), notes::next_due(ui), control::next_due()].into_iter().flatten() {
         due = due.min(t);
     }
     Some(other.map_or(due, |o| o.min(due)))
@@ -460,7 +467,7 @@ pub fn poll() {
             ui.late_front.busy();
         }
         ui.button = p.left;
-        if notes::pointer(ui, x, y, p.left, p.dz as i32) {
+        if control::pointer(ui, x, y, p.left) || notes::pointer(ui, x, y, p.left, p.dz as i32) {
             continue;
         }
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
@@ -510,6 +517,7 @@ pub fn poll() {
     }
     install_step(ui);
     notes::poll(ui, now);
+    control::poll(ui, now);
     idle::poll(ui, now);
     compositor::poll(now);
     let shown = ui.gate.is_none() && ui.power.is_none();
@@ -538,6 +546,9 @@ pub fn poll() {
         copy = ui.pending;
         ui.pending = Rect::EMPTY;
         ui.last_frame = now;
+    }
+    if ui.pending.is_empty() {
+        control::drawn();
     }
     let (px, py) = ui.desktop.pointer;
     let pointer = Rect::new(px, py, POINTER_W, POINTER_H);
@@ -734,6 +745,7 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
         volume: ui.volume,
         news,
         list,
+        control: control::is_open(),
     };
     if ui.text {
         text_screen(back, &ui.assets);
@@ -770,6 +782,7 @@ fn render_below(ui: &mut Ui, back: &mut Canvas) {
         }
     });
     notes::draw(back, assets, &ui.desktop);
+    control::draw(back, assets, &ui.desktop);
 }
 
 fn jyu_content(c: &mut Canvas, w: &Window, a: &Assets, focused: bool, chosen: Option<Selection>) {
@@ -1249,6 +1262,8 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
         Some("store") => Kind::Store,
+        Some("view") => Kind::View,
+        Some("choose") => Kind::Choose,
         _ => listed_kind(task),
     };
     let added = if comes_in_front(ui, task) {
@@ -1374,7 +1389,7 @@ pub fn secret() -> bool {
 /// The keys that no program gets, whichever window has the focus: the
 /// volume's (there and gone even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
-/// Print Screen, Alt+Tab, Super+L, and the pages of jyu's past. True if `k`
+/// Print Screen, Alt+Tab, Super+L, Super+A and the control centre's, and the pages of jyu's past. True if `k`
 /// was one.
 pub fn shortcut(k: Key) -> bool {
     idle::touched();
@@ -1405,7 +1420,9 @@ pub fn shortcut(k: Key) -> bool {
             compositor::focus(ui.desktop.focused());
         }
         (Key::Lock, Some(ui)) => lock(ui),
-        (Key::PrintScreen | Key::AltTab(_) | Key::Lock, _) => {}
+        (Key::Control, Some(ui)) if !ui.text => control::toggle(ui, true),
+        (Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control, _) => {}
+        (_, Some(ui)) if control::is_open() => control::key(ui, k),
         (_, Some(ui)) if !ui.text => {
             return prefs::key(ui, k) || (ui.jyu.is_some() && ui.jyu == ui.desktop.focused() && page_key(k));
         }

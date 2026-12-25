@@ -43,7 +43,7 @@ struct Screen {
     n: u32,
 }
 
-const STATUS: Status = Status { time: "14:32", date: "2026-12-24", volume: 70, news: false, list: false };
+const STATUS: Status = Status { time: "14:32", date: "2026-12-24", volume: 70, news: false, list: false, control: false };
 
 impl Screen {
     /// What ui.rs does when something changed.

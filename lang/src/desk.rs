@@ -367,6 +367,13 @@ pub const ROWS: &[Row] = &[
     ["Notifications", "Notifications", "Notificaciones", "Mitteilungen"],
     [">notifications", ">notifications", ">notificaciones", ">Mitteilungen"],
     ["nothing yet", "rien pour l’instant", "nada todavía", "noch nichts"],
+    // The control centre.
+    ["sound output", "sortie son", "salida", "Tonausgabe"],
+    ["screenshot", "capture", "captura", "Bildschirmfoto"],
+    ["no card", "aucune carte", "sin tarjeta", "keine Karte"],
+    ["no cable", "câble débranché", "sin cable", "kein Kabel"],
+    ["connecting…", "connexion…", "conectando…", "verbindet…"],
+    ["connected", "connecté", "conectado", "verbunden"],
     ["do not disturb", "ne pas déranger", "no molestar", "nicht stören"],
     ["Clear", "Effacer", "Borrar", "Leeren"],
     ["clear", "effacer", "borrar", "leeren"],

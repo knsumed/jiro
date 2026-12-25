@@ -59,7 +59,7 @@ pub fn key_code(k: Key) -> u64 {
         Key::PageDown => 0x107,
         // Programs in windows have no use for these yet; then the desktop's own.
         Key::F(_) | Key::Insert => 0,
-        Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::VolumeUp | Key::VolumeDown | Key::Mute => 0,
+        Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::VolumeUp | Key::VolumeDown | Key::Mute => 0,
     }
 }
 

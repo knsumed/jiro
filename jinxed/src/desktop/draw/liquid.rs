@@ -22,17 +22,27 @@ const LINE_A: u8 = 34;
 const ROW_A: u8 = 40;
 
 /// The files of the icons in `ICONS`: the apps in the order of `APPS`, any
-/// other program, the menu's places, then the store.
+/// other program, the menu's places, then those that are not in the menu.
 pub const ICONS: &str = "/arcane/system/icons/";
-pub const ICON_NAMES: [&str; 10] = ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store"];
+pub const ICON_NAMES: [&str; 12] = ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store", "view", "choose"];
+const STORE: usize = APPS.len() + 1 + PLACES.len();
 /// Behind the glass, until the user has another wallpaper.
 pub const PICTURE: &str = "/arcane/system/wallpaper.jpg";
 
 /// Which of them is `item`'s.
 pub fn icon_of(item: Item) -> usize {
     match item {
-        Item::Store => ICON_NAMES.len() - 1,
+        Item::Store => STORE,
         _ => APPS.iter().position(|p| p.0 == item).unwrap_or(APPS.len()),
+    }
+}
+
+/// And of a window that is of no app in the menu.
+fn icon_of_window(kind: Kind) -> usize {
+    match kind {
+        Kind::View => STORE + 1,
+        Kind::Choose => STORE + 2,
+        _ => APPS.len(),
     }
 }
 
@@ -213,6 +223,7 @@ pub fn bars(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, s: &Status, l: &La
         if s.list {
             row(c, l.bell);
         }
+        crate::control::button(c, l.control, s.control, true);
         if let (Some(r), Some(s)) = (l.battery, crate::battery::shown()) {
             crate::battery::draw(c, a, r, false, s);
         }
@@ -259,7 +270,7 @@ fn dock(c: &mut Canvas, d: &Desktop, a: &Assets, k: &Kit, l: &Layout) {
         }
         match s {
             Slot::App(item) => app_icon(c, a, item, Rect::new(x, y, size, size), WHITE, size),
-            Slot::Window(_) => k.icons[APPS.len()].draw(c, x, y, size),
+            Slot::Window(id) => k.icons[icon_of_window(d.get(id).map_or(Kind::App, |w| w.kind))].draw(c, x, y, size),
         }
         if d.slot_windows(s).count() > 0 {
             let active = focused.is_some() && d.slot_windows(s).any(|w| Some(w.id) == focused);

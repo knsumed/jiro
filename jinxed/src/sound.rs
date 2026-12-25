@@ -32,6 +32,9 @@ static mut STREAMS: Option<Streams<'static>> = None;
 static mut VOLUME: u8 = 80;
 /// The sound goes to the card on USB.
 static mut ON_USB: bool = false;
+/// One is there; and the user has the PC's own card play all the same.
+static mut USB_THERE: bool = false;
+static mut OWN: bool = false;
 
 fn card() -> Option<&'static mut Card> {
     unsafe { (*addr_of_mut!(CARD)).as_mut() }
@@ -71,6 +74,18 @@ pub fn name() -> Option<&'static str> {
     })
 }
 
+/// The output that plays, if there are two to choose from.
+pub fn choice() -> Option<&'static str> {
+    (unsafe { USB_THERE } && card().is_some()).then(name)?
+}
+
+/// The other one plays, until what is on USB is taken out.
+pub fn next_output() {
+    if choice().is_some() {
+        unsafe { OWN = !OWN };
+    }
+}
+
 /// Is there a microphone: one on USB, or the PC's?
 pub fn hears() -> bool {
     usb::hears()
@@ -95,8 +110,12 @@ pub fn tick() {
         streams.mix(buf, volume);
         snd::play(buf, volume);
     };
-    let on_usb = usb::play(volume, &mut mix);
-    // The PC's own card goes on, silent, to be ready when the other leaves.
+    // The one that does not play goes on, silent, to be ready when the other
+    // leaves.
+    let own = unsafe { OWN } && card().is_some();
+    let there = usb::play(volume, |buf: &mut [i16], volume| if own { buf.fill(0) } else { mix(buf, volume) });
+    unsafe { (USB_THERE, OWN) = (there, own && there) };
+    let on_usb = there && !own;
     let own = |buf: &mut [i16]| if on_usb { buf.fill(0) } else { mix(buf, volume) };
     match card() {
         Some(Card::Hda(c)) => c.tick(own),

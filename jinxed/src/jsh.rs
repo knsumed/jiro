@@ -206,6 +206,9 @@ impl Program {
     }
 }
 
+/// What `run` and `go` open beside the programs.
+const SETTINGS: &str = "settings";
+
 /// What the screen side must do after a command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
@@ -215,6 +218,8 @@ pub enum Effect {
     Run(Program),
     /// Start a program and come back to the prompt at once.
     Go(Program),
+    /// Open the settings: jinxed's own window, and no program.
+    Settings,
     /// List the tasks.
     Tasks,
     /// Stop the task with this id.
@@ -799,6 +804,7 @@ impl Shell {
                     }
                     return if cmd == "run" { Effect::Run(program) } else { Effect::Go(program) };
                 }
+                Err(RunError::Fs(Error::NotFound)) if p == SETTINGS => return Effect::Settings,
                 Err(RunError::Fs(e)) => fail(out, cmd, e, p),
                 Err(RunError::NotAProgram) => bad!(out, "{}: not a program: {}", cmd, p),
                 Err(RunError::Linux(e)) => bad!(out, "{}: {}: {}", cmd, p, e.message()),
@@ -1562,6 +1568,10 @@ impl Shell {
                     found[n] = (name, false);
                     n += 1;
                 }
+            }
+            if suffix == ".jx" && n < MAX_MATCHES {
+                found[n] = (SETTINGS, false);
+                n += 1;
             }
         }
         Some((prefix, n))

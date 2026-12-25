@@ -373,6 +373,12 @@ impl Fg {
             }
             Effect::Run(program) => return self.start(program, false, cwd, input, (!screen).then_some(out)),
             Effect::Go(program) => return self.start(program, true, cwd, input, None),
+            Effect::Settings => {
+                if !ui::open_settings() {
+                    let _ = bad!(out, "settings: they need the desktop");
+                    return false;
+                }
+            }
             Effect::Tasks => sched::list(&mut &mut *out),
             Effect::Services => hajime::list(&mut &mut *out),
             Effect::Volume(v) => {

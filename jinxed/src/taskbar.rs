@@ -48,6 +48,8 @@ pub const VOLUME_H_VERTICAL: i32 = 36;
 pub const SHOW_DESKTOP: i32 = 10;
 /// The bell of the notifications, along the taskbar.
 pub const BELL: i32 = 34;
+/// The control centre's button beside it.
+pub const CONTROL: i32 = 34;
 /// What is left of a hidden taskbar: a line on the screen's edge.
 pub const HIDDEN: i32 = 2;
 pub const EDIT_W: i32 = 600;
@@ -337,6 +339,7 @@ pub struct Layout {
     pub clock: Option<Rect>,
     pub show_desktop: Option<Rect>,
     pub bell: Rect,
+    pub control: Rect,
     /// Glass: the bar along the top, with the menu and the widgets (`bar` is
     /// the dock then). Empty in the classic look.
     pub top: Rect,
@@ -384,6 +387,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
     let battery = take(crate::battery::shown().is_some(), crate::battery::WIDGET_W);
     let volume = take(c.volume, VOLUME_W);
     let bell = take(true, BELL).unwrap_or(Rect::EMPTY);
+    let control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
     let shown = shown || c.visibility == Visibility::Always;
     let taken = if c.visibility == Visibility::Always { deep + 2 * DOCK_EDGE } else { 0 };
     let work = match c.edge {
@@ -404,6 +408,7 @@ fn dock(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layout {
         clock,
         show_desktop,
         bell,
+        control,
         top: Rect::new(0, 0, w, TOP_H),
         work,
         first,
@@ -435,6 +440,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         show_desktop: None,
         top: Rect::EMPTY,
         bell: Rect::EMPTY,
+        control: Rect::EMPTY,
         work: Rect::new(0, 0, w, h),
         first: 0,
         end: 0,
@@ -458,6 +464,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.battery = take(battery, crate::battery::WIDGET_H_VERTICAL);
         l.volume = take(c.volume, VOLUME_H_VERTICAL);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
+        l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
         l.end = y;
         l.first = l.arcane.bottom() + FIRST_GAP;
         if c.centred {
@@ -477,6 +484,7 @@ pub fn layout(c: &Config, w: i32, h: i32, shown: bool, launchers: usize) -> Layo
         l.battery = take(battery, crate::battery::WIDGET_W);
         l.volume = take(c.volume, VOLUME_W);
         l.bell = take(true, BELL).unwrap_or(Rect::EMPTY);
+        l.control = take(true, CONTROL).unwrap_or(Rect::EMPTY);
         l.end = x;
         l.first = l.arcane.right() + FIRST_GAP;
         if c.centred {
