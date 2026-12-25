@@ -152,6 +152,8 @@ pub fn class(c: [u8; 3]) -> Option<Class> {
         (5, 1 | 3) => Some(Class::Keyboard),
         (5, 2) => Some(Class::Mouse),
         (5, _) => Some(Class::Input),
+        // Headsets, speakers, headphones, cars: not what only films or records.
+        (4, _) if matches!(c[0] >> 2, 0..=2 | 5..=8 | 10) => Some(Class::Audio),
         _ => None,
     }
 }

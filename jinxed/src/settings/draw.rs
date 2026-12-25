@@ -807,7 +807,9 @@ fn sound(p: &mut Page, v: &View) {
     };
     p.group(ROWS_Y - 2, ROWS_Y + 222);
     p.row(ROWS_Y, "output device", true);
-    p.field(Rect::new(CX, ROWS_Y + 6, 260, 26), card, true);
+    // Headphones by their name.
+    let phones = v.bluetooth.and_then(|b| b.plays).filter(|_| card == "Bluetooth");
+    p.field(Rect::new(CX, ROWS_Y + 6, 260, 26), phones.as_ref().map_or(card, |n| short(n, 28)), true);
     p.row(ROWS_Y + 40, "volume", false);
     let t = volume_track();
     p.slider(t, if v.muted { 0 } else { v.volume as i32 }, 100);

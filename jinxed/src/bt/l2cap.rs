@@ -62,6 +62,8 @@ pub mod psm {
     pub const SDP: u16 = 0x01;
     pub const HID_CONTROL: u16 = 0x11;
     pub const HID_INTERRUPT: u16 = 0x13;
+    pub const AVCTP: u16 = 0x17;
+    pub const AVDTP: u16 = 0x19;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -93,9 +95,9 @@ pub struct Channel {
     pub by_them: bool,
 }
 
-/// Channels a classic link has at once: control, interrupt and what it is,
-/// and one more.
-pub const CHANNELS: usize = 4;
+/// Channels a classic link has at once: the signals, the sound and the
+/// buttons of headphones, what each side is, and one more.
+pub const CHANNELS: usize = 6;
 /// The first channel's number here.
 const FIRST: u16 = 0x40;
 

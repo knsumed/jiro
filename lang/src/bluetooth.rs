@@ -4,6 +4,7 @@ use crate::Row;
 
 pub const ROWS: &[Row] = &[
     ["controller", "manette", "mando", "Controller"],
+    ["audio", "audio", "audio", "Audio"],
     // The state of a device.
     ["not paired", "non associé", "no vinculado", "nicht gekoppelt"],
     ["pairing", "association", "vinculando", "wird gekoppelt"],
@@ -30,6 +31,7 @@ pub const ROWS: &[Row] = &[
     ["press one of its keys or buttons, to wake it up", "appuyez sur une de ses touches pour le réveiller", "pulse una de sus teclas para despertarlo", "eine seiner Tasten drücken, um es zu wecken"],
     ["it lost the key of this PC: forget it and pair again", "il a perdu la clé de ce PC : oubliez-le et associez-le", "perdió la clave de este PC: olvídelo y vincúlelo", "kennt diesen PC nicht mehr: vergessen und neu koppeln"],
     ["arcane cannot read what it sends", "arcane ne sait pas lire ce qu’il envoie", "arcane no sabe leer lo que envía", "arcane kann nicht lesen, was es sendet"],
+    ["arcane cannot play to it", "arcane ne sait pas y jouer de son", "arcane no puede reproducir en él", "arcane kann darauf nichts abspielen"],
     ["its keys are too short to be safe", "ses clés sont trop courtes pour être sûres", "sus claves son demasiado cortas", "seine Schlüssel sind zu kurz"],
     ["not paired: the code was wrong", "non associé : le code était faux", "no vinculado: el código era erróneo", "nicht gekoppelt: der Code war falsch"],
     ["not paired: it does not pair safely", "non associé : sa méthode n’est pas sûre", "no vinculado: su método no es seguro", "nicht gekoppelt: es koppelt nicht sicher"],

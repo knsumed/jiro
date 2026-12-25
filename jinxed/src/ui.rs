@@ -1615,6 +1615,7 @@ pub fn lid_closed() {
     }
 }
 
+/// Something about Bluetooth changed, or where the sound goes.
 pub fn bluetooth_changed() {
     if let Some(ui) = ui() {
         prefs::bluetooth_changed(ui);
