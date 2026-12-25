@@ -403,13 +403,20 @@ impl Bus {
         }
     }
 
+    /// Where a frame can go: the chip listens there, with that access point,
+    /// though it may not know yet that this one took us.
+    fn there(&self) -> Option<Goal> {
+        let place = |g: Goal| (g.channel, g.peer.map(|p| p.bssid));
+        self.want.get().filter(|&g| self.have.get().map(place) == Some(place(g)))
+    }
+
     pub fn has_room(&self) -> bool {
-        self.ready() && self.flying.borrow().iter().any(|&t| t == 0 || self.now.get() > t + FORGET)
+        self.there().is_some() && self.flying.borrow().iter().any(|&t| t == 0 || self.now.get() > t + FORGET)
     }
 
     /// What to send to the pipe of the frames for `f`. None: no room.
     pub fn wrap(&self, f: &[u8], data: bool, to: &mut [u8]) -> Option<usize> {
-        let goal = self.want.get().filter(|_| self.ready())?;
+        let goal = self.there()?;
         let now = self.now.get();
         let mut flying = self.flying.borrow_mut();
         let slot = flying.iter().position(|&t| t == 0 || now > t + FORGET)?;
@@ -696,11 +703,11 @@ async fn work(b: &Bus, mut chip: Chip) {
             rest().await;
             continue;
         }
-        b.have.set(None);
         let known = have.and_then(|h| h.peer);
         let new = goal.peer.filter(|p| broken || known.map(|k| (k.bssid, k.short_slot)) != Some((p.bssid, p.short_slot)));
         let slot = goal.peer.is_none_or(|p| p.short_slot);
         if new.is_some() || broken || have.map(|h| h.channel) != Some(goal.channel) {
+            b.have.set(None);
             b.on.set(0);
             b.command(cmd::NO_INTERRUPTS, &[]).await;
             b.command(cmd::DROP_ALL, &[]).await;

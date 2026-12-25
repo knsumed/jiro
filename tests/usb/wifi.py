@@ -532,9 +532,11 @@ class Air:
         fake = snap + h("0800") + bytes(6) + inner
         f = seal(s["tk"], ap.frame(to, fake), number())
         ap.tell(f[:24] + bytes([f[24] | 0x80]) + f[25:]); quiet(0x1005, "a frame turned into several")
-        both = b"".join(x + bytes(-len(x) % 4) for x in (to + GATE + be16(len(text(n))) + text(n) for n in (0x2005, 0x2006)))
-        ap.tell(seal(s["tk"], ap.frame(to, both, qos=0x80), number()))
-        answered(0x2005, "the first of two in one"); answered(0x2006, "the second")
+        # An echo with a frame of no known kind before or after it.
+        one = lambda t: to + GATE + be16(len(t)) + t + bytes(-(14 + len(t)) % 4)
+        for n, two in ((0x2005, one(text(0x2005)) + one(snap + h("88b5") + b"none")), (0x2006, one(snap + h("88b5") + b"none") + one(text(0x2006)))):
+            ap.tell(seal(s["tk"], ap.frame(to, two, qos=0x80), number()))
+            answered(n, f"one of two in one, {n:x}")
         # KRACK: message 3 again, with the next counter and with the old one.
         lan.pongs.clear()
         old, fourths = s["counter"], s["fourths"]

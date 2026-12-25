@@ -515,6 +515,7 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
         let _ = writeln!(crate::serial::Serial, "wifi: {} works, {}", w.name(), Hex(mac));
         Station::new(mac)
     });
+    let before = (st.state(known()), st.error);
     // What came through the air.
     for _ in 0..RX {
         let i = w.rx_head;
@@ -526,7 +527,6 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
         w.listen_air(db, i);
         w.rx_head = (i + 1) % RX;
     }
-    let before = (st.state(known()), st.error);
     let changed = st.step(known(), now, &mut Way { chip, w, db });
     said(st, before);
     if let Some((name, ..)) = st.with().filter(|_| st.online() && k.joined != st.with().map(|n| n.0)) {
