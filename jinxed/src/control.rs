@@ -15,7 +15,7 @@ use crate::battery::Shown;
 use crate::desktop::draw::bar::{panel, POPUP_R};
 use crate::desktop::draw::{accent, controls, liquid, Assets, BLACK, BUTTON_BG, DARK_LINE, DIM, HOVER, LINE, TEXT, TEXT_BRIGHT, WHITE};
 use crate::desktop::Desktop;
-use crate::gfx::{Canvas, Color, Rect, CELL_H};
+use crate::gfx::{Canvas, Color, Font, Rect, CELL_H};
 use crate::keyboard::Key;
 use crate::mac;
 use crate::settings::draw::Buf;
@@ -295,7 +295,9 @@ pub fn draw(c: &mut Canvas, a: &Assets, d: &Desktop, now: &Now, chosen: Option<u
             // A network's name can be long.
             let clip = c.clip();
             c.set_clip(clip.intersect(Rect::new(x, t.y, t.right() - 8 - x, t.h)));
-            c.text(x, t.y + 28, note.as_str(), dim, &font);
+            // No capital that the network's name does not have.
+            let own = id == Id::Wifi && glass && now.wifi.is_some_and(|w| w.1.is_some());
+            c.text(x, t.y + 28, note.as_str(), dim, &if own { Font::of(mac::PLAIN) } else { font });
             c.set_clip(clip);
         }
     }
