@@ -281,7 +281,7 @@ fn enter_handler(lx: &mut Lx, root: u64, ctx: &Context, f: &Fault, action: &Acti
     start.ss = USER_DATA as u64;
     threads()[sched::current_slot()].mask = sig::handler_mask(mask, action, f.sig);
     if action.flags & sig::SA_RESETHAND != 0 {
-        lx.actions[(f.sig - 1) as usize] = Action::default();
+        lx.actions[(f.sig - 1) as usize].handler = 0;
     }
     Some(start)
 }
@@ -293,6 +293,10 @@ pub fn fault(f: &mut ExceptionFrame) -> bool {
     let cr2 = arch::cr2();
     let area = f.vector == 14 && lx.vmas.find(cr2).is_some();
     let Some(mut fault) = sig::fault(f.vector, f.error, f.rip, cr2, area) else { return false };
+    if f.vector == 14 && super::mem::past_end(lx, cr2, f.error) {
+        const BUS_ADRERR: i32 = 2;
+        (fault.sig, fault.code) = (sig::SIGBUS, BUS_ADRERR);
+    }
     let traced = super::ptrace::traced(sched::current_slot());
     if traced {
         // Its tracer sees it first, with the registers as it can change them.

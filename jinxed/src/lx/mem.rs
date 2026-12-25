@@ -307,6 +307,12 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     }
 }
 
+/// Did the running program fault where it may touch, but past the end of the
+/// file that is mapped there (SIGBUS)?
+pub fn past_end(lx: &Lx, addr: u64, error: u64) -> bool {
+    error & 1 == 0 && lx.vmas.find(addr).is_some_and(|v| jinxed::linux::elf::may_touch(v.prot, error & 2 != 0))
+}
+
 /// The area behind `addr` in the running Linux program and, for a mapped
 /// file, the file (for crash reports).
 pub fn area_at(addr: u64) -> Option<(Vma, Option<jinxed::fs::Path>)> {
@@ -509,6 +515,11 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     let (addr, len, prot, fl, fd, mut off) = (a[0], a[1], (a[2] & 7) as u8, a[3], a[4] as i32 as i64, a[5]);
     if len == 0 || off % PAGE != 0 {
         return Err(-EINVAL);
+    }
+    // MAP_SHARED_VALIDATE: it wants to hear of a flag that is not known.
+    const KNOWN: u64 = 0x17_f973;
+    if fl & 0xf == 3 && fl & !KNOWN != 0 {
+        return Err(-jinxed::linux::abi::EOPNOTSUPP);
     }
     let len = page_up(len).filter(|l| *l <= MMAP_END).ok_or(-ENOMEM)?;
     if fl & (MAP_SHARED | MAP_ANONYMOUS) == MAP_SHARED {
@@ -802,12 +813,18 @@ fn populate(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Result<
     Ok(())
 }
 
-/// `mlock` and `mlock2`, `munlock`: nothing is ever put on disk to make
-/// room, so everything is locked.
-pub fn mlock(lx: &Lx, addr: u64, len: u64) -> Result<i64, i64> {
+/// `mlock` and `mlock2` (`now`: with its pages there), `munlock`: nothing is
+/// ever put on disk to make room, so everything is locked.
+pub fn mlock(lx: &mut Lx, root: u64, addr: u64, len: u64, now: bool) -> Result<i64, i64> {
     let start = page_down(addr);
     let end = addr.checked_add(len).and_then(page_up).ok_or(-EINVAL)?;
-    if start < end && !in_areas(lx, start, end - start) { Err(-ENOMEM) } else { Ok(0) }
+    if start < end && !in_areas(lx, start, end - start) {
+        return Err(-ENOMEM);
+    }
+    if now && populate(lx, root, start, end - start, false).is_err() {
+        return Err(-ENOMEM);
+    }
+    Ok(0)
 }
 
 /// Is every page of `addr..addr+len` in some area (whatever it allows)?

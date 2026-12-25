@@ -274,12 +274,14 @@ const SYSCTL: &[Entry] = &[
                 ]),
             ),
             ("nr_open", What::Number(MAX_FDS as u64)),
+            ("pipe-max-size", What::Number(super::PIPE_MAX)),
         ]),
     ),
     (
         "kernel",
         dir(&[
             ("cap_last_cap", What::Number(40)),
+            ("core_pattern", What::Text("core\n")),
             ("domainname", What::Text("(none)\n")),
             ("hostname", What::Text("arcane\n")),
             ("msgmax", What::Number(ipc::LETTER_MAX)),

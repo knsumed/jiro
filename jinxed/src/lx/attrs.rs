@@ -51,7 +51,7 @@ fn boot_ns() -> u64 {
 pub fn changed(path: &str, what: Did) {
     let (Some(t), Some(p)) = (table(true), Path::from_str(path)) else { return };
     match what {
-        Did::Closed => {}
+        Did::Closed | Did::Attributes => {}
         Did::Wrote | Did::Made { .. } => {
             // On a stick, told of every write while nobody watches (`Tree::watched`).
             if matches!(what, Did::Made { .. }) && t.get(path).is_none() {
@@ -152,7 +152,9 @@ pub fn chmod(s: &Space, lx: &mut Lx, dirfd: i64, path: u64, mode: u64, flags: u6
     if !files::may_change(lx.view, p.as_str()) {
         return Err(-EPERM);
     }
-    change(&p, |a| a.mode = Some(mode as u16 & 0o7777))
+    change(&p, |a| a.mode = Some(mode as u16 & 0o7777))?;
+    fs::did(p.as_str(), Did::Attributes);
+    Ok(0)
 }
 
 /// `chown` and the like: everything is the one user's, and stays so.
@@ -199,5 +201,7 @@ fn set_times(s: &Space, lx: &mut Lx, dirfd: i64, path: u64, t: [Option<u64>; 2],
     change(&p, |a| {
         a.atime = t[0].unwrap_or(a.atime);
         a.mtime = t[1].unwrap_or(a.mtime);
-    })
+    })?;
+    fs::did(p.as_str(), Did::Attributes);
+    Ok(0)
 }

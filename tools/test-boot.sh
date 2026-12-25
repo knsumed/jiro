@@ -1584,11 +1584,13 @@ if [ -x build/ltp/root/bin/getpid01 ]; then
   mkdir -p build/ltp-disk/arcane/home/linux
   cp -al build/ltp/root build/ltp-disk/arcane/linux/ltp
   cp -r build/ltp/root/lib build/ltp/root/lib64 build/ltp-disk/arcane/linux/
+  # (`system` looks for the shell there.)
+  mkdir -p build/ltp-disk/arcane/linux/bin && cp build/ltp/root/bin/{sh,cp} build/ltp-disk/arcane/linux/bin/
   cp build/linux-tests/ltprun build/ltp-disk/arcane/home/linux/
   jfs/target/release/mkjfs --links --free 400 build/ltp-disk.img build/ltp-disk >/dev/null
   # shellcheck disable=SC2046
   BOOT_TIMEOUT=${LTP_TIMEOUT:-7200} BOOT_UNTIL=${LTP_TIMEOUT:-7200} BOOT_EXTRA="-m 2G" BOOT_WAIT=2 BOOT_DISK=build/ltp-disk.img boot build/arcane.img ltp \
-    $(keys "run linux/ltprun /ltp/tests 20 ${LTP_LINES:-}") until:ltp:all: $(keys "tasks")
+    $(keys "run linux/ltprun /ltp/tests 60 ${LTP_LINES:-}") until:ltp:all: $(keys "tasks")
   rm -rf build/ltp-disk build/ltp-disk.img
   grep -a "^ltp: all:" build/ltp.serial
   if grep -aq "jinxed panic" build/ltp.serial; then echo "FAIL [ltp] panic"; ok=0; fi

@@ -237,7 +237,7 @@ pub const STOPS: u64 = bit(SIGSTOP) | bit(SIGTSTP) | bit(SIGTTIN) | bit(SIGTTOU)
 
 /// Calls Linux never starts again after a handler, SA_RESTART or not
 /// (they wait for a time, or for signals themselves).
-const NO_RESTART: [u64; 13] = [7, 23, 34, 35, 128, 130, 230, 232, 270, 271, 281, 441, 0xffff];
+const NO_RESTART: [u64; 17] = [7, 23, 34, 35, 65, 69, 70, 220, 128, 130, 230, 232, 270, 271, 281, 441, 0xffff];
 
 /// A call `nr` a signal interrupted (it returned EINTR): should it start
 /// again once `action`'s handler returns?

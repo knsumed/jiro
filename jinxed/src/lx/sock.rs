@@ -321,7 +321,11 @@ fn pair(a: (u8, u16), b: (u8, u16)) {
 
 /// `socketpair`.
 pub fn socketpair(lx: &mut Lx, root: u64, domain: u64, ty: u64, proto: u64, out: u64) -> Result<i64, i64> {
-    check_type(domain, ty)?;
+    match check_type(domain, ty) {
+        // Those of the network come one at a time.
+        Err(_) if (domain == 2 || domain == 10) && ty & 0xf <= SOCK_SEQPACKET => return Err(-EOPNOTSUPP),
+        r => r?,
+    }
     if proto != 0 {
         return Err(-EPROTONOSUPPORT);
     }
@@ -1152,6 +1156,7 @@ fn tell_from(lx: &mut Lx, root: u64, from: &Name, addr: u64, alen: u64) -> Resul
 
 /// `recvfrom`.
 pub fn recvfrom(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
+    super::inet::unheard(a[3])?;
     let mut from = Name::EMPTY;
     let n = if is_msgs(lx, a[0] as i64)? {
         recv_msg(lx, root, a[0] as i64, Bufs::One(a[1], a[2].min(IO_MAX)), a[3], None, &mut from)?.0

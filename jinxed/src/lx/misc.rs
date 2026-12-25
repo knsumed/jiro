@@ -180,7 +180,10 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             }
         }
         nr::GETTIMEOFDAY => {
-            if a[0] == 0 {
+            // (The time zone is the C library's.)
+            if a[1] != 0 && put(lx, root, a[1], &[0; 8]) != 0 {
+                -EFAULT
+            } else if a[0] == 0 {
                 0
             } else {
                 let ns = real_ns();
@@ -234,9 +237,6 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
                 _ => -EINVAL,
             }
         }
-        // No I/O priorities: the default (best effort, level 4), as Linux.
-        nr::IOPRIO_GET => 0x4004,
-        nr::IOPRIO_SET => 0,
         nr::GETRESUID | nr::GETRESGID => {
             let id = abi::UID.to_le_bytes();
             for at in [a[0], a[1], a[2]] {
@@ -255,7 +255,12 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         }
         // They return what it was, whether it changed or not.
         nr::SETFSUID | nr::SETFSGID => abi::UID as i64,
-        nr::GETGROUPS => 0,
+        // The one of all: `id` and others look for their own there.
+        nr::GETGROUPS => match a[0] as i32 {
+            0 => 1,
+            1.. => if put(lx, root, a[1], &abi::UID.to_le_bytes()) == 0 { 1 } else { -EFAULT },
+            _ => -EINVAL,
+        },
         nr::SETGROUPS => -EPERM,
         nr::CAPGET | nr::CAPSET => (|| {
             // The version tells how long the sets are: 32 bits, or 64.
@@ -296,13 +301,21 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         // pivot_root, chroot, acct to setdomainname, iopl, ioperm, modules,
         // kexec, open_by_handle_at, setns, bpf.
         103 | 153 | 155 | 161 | 163..=173 | 175 | 176 | 246 | 304 | 308 | 313 | 320 | 321 => -EPERM,
-        // PER_LINUX, or only asked for.
-        nr::PERSONALITY => if a[0] == 0 || a[0] as u32 == u32::MAX { 0 } else { -EINVAL },
+        // PER_LINUX, with ADDR_NO_RANDOMIZE (debuggers ask; no program's
+        // memory is moved around here) or not, or only asked for.
+        nr::PERSONALITY => {
+            let kept = &mut super::jobs::of(lx).persona;
+            match a[0] as u32 {
+                u32::MAX => *kept as i64,
+                p if p & !0x4_0000 == 0 => core::mem::replace(kept, p) as i64,
+                _ => -EINVAL,
+            }
+        }
         // No extended attributes on jfs (Wine asks for DOS ones).
         nr::XATTR_FIRST..=nr::XATTR_LAST => -abi::EOPNOTSUPP,
-        nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCK | nr::MUNLOCK => super::result(super::mem::mlock(lx, root, a[0], a[1], n == nr::MLOCK)),
         nr::MLOCK2 if a[2] > 1 => -EINVAL,
-        nr::MLOCK2 => super::result(super::mem::mlock(lx, a[0], a[1])),
+        nr::MLOCK2 => super::result(super::mem::mlock(lx, root, a[0], a[1], a[2] == 0)),
         nr::MLOCKALL if a[0] == 0 || a[0] > 7 => -EINVAL,
         nr::MLOCKALL | nr::MUNLOCKALL => 0,
         nr::MSYNC => super::result(super::shared::msync(lx, a[0], a[1], a[2])),

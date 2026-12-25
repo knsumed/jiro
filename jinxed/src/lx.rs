@@ -739,6 +739,7 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
     match n {
         nr::READ => result(files::read(s, lx, a[0] as i64, a[1], a[2], None)),
         nr::WRITE => result(files::write(lx, root, a[0] as i64, a[1], a[2], None)),
+        nr::PREAD64 | nr::PWRITE64 if (a[3] as i64) < 0 => -abi::EINVAL,
         nr::PREAD64 => result(files::read(s, lx, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::PWRITE64 => result(files::write(lx, root, a[0] as i64, a[1], a[2], Some(a[3]))),
         nr::READV => result(files::vector(s, lx, a[0] as i64, a[1], a[2], false, None, false)),

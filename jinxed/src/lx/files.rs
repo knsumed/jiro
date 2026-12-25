@@ -643,8 +643,9 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
                 return made::write(p, data).map(|_| len as i64);
             }
             let to = match at {
+                // (As Linux: also a write that says where.)
+                _ if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
                 Some(a) => a,
-                None if flags & O_APPEND != 0 => files().info(p).map_err(errno)?.size as u64,
                 None => pos,
             };
             let len = allowed(lx, to, len)?;
@@ -679,7 +680,9 @@ pub fn vector(s: &mut Space, lx: &mut Lx, fd: i64, iov: u64, count: u64, out: bo
     // part had to wait or the program's other threads ran.
     let which = |lx: &mut Lx| lx.fds.get(fd).map(|f| (*f, if let Fd::File { open } = *f { opens::get(open).gen } else { 0 }));
     let first = which(lx).ok_or(-EBADF)?;
-    user(lx, s.root, iov, count * 16, false).ok_or(-EFAULT)?;
+    if user(lx, s.root, iov, count * 16, false).ok_or(-EFAULT)?.chunks_exact(16).any(|e| e[15] & 0x80 != 0) {
+        return Err(-EINVAL);
+    }
     // Sockets that keep messages apart: all of it is one.
     let whole = match first.0 {
         Fd::Sock { .. } if pos.is_none() => super::sock::vector(lx, s.root, fd, iov, count, out)?,
@@ -1225,6 +1228,9 @@ pub fn sync(lx: &mut Lx, fd: Option<i64>) -> Result<i64, i64> {
 }
 
 pub fn readlink(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, buf: u64, size: u64) -> Result<i64, i64> {
+    if size as i32 <= 0 {
+        return Err(-EINVAL);
+    }
     let mut to = [0u8; fs::MAX_PATH];
     let at = match target_link(s, lx, dirfd, ptr)? {
         Target::Arcane(p) => p,
@@ -1577,6 +1583,11 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
         Fd::Notify { id, gen, .. } if req == FIONREAD => {
             let n = super::notify::waiting(id, gen) as i32;
             user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&n.to_le_bytes());
+            return Ok(0);
+        }
+        // RNDGETENTCNT: always enough.
+        Fd::Random if req == 0x8004_5200 => {
+            user(lx, root, arg, 4, true).ok_or(-EFAULT)?.copy_from_slice(&256u32.to_le_bytes());
             return Ok(0);
         }
         // FICLONE, FICLONERANGE: jfs shares no blocks (the caller then copies).

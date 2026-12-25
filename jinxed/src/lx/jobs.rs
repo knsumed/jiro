@@ -7,7 +7,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::linux::abi::*;
 use jinxed::linux::fds::Fd;
-use jinxed::linux::jobs::{may_join, plus, rusage, stopped, Job, Who, CONTINUED, LIMITS, RLIMIT_NOFILE};
+use jinxed::linux::jobs::{may_join, plus, rusage, stopped, Job, Who, CONTINUED, LIMITS, RLIMIT_NOFILE, SLACK};
 use jinxed::linux::pending::{self as pend, Info};
 use jinxed::linux::signal::NSIG;
 use jinxed::tasks::{Slots, WaitChild, JSH, MAX_TASKS};
@@ -372,8 +372,13 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             put(lx, root, a[1], &name)
         }
         23 if a[1] <= 40 => Ok(0), // CAPBSET_READ: no capabilities
-        29 => Ok(0),               // SET_TIMERSLACK
-        30 => Ok(50_000),
+        25 => put(lx, root, a[1], &1u32.to_le_bytes()), // GET_TSC: it can be read
+        26 if a[1] == 1 => Ok(0),
+        29 => {
+            at(me).slack = if a[1] == 0 { SLACK } else { a[1].min(i32::MAX as u64) as u32 };
+            Ok(0)
+        }
+        30 => Ok(at(me).slack as i64),
         36 => {
             of(lx).takes_in = a[1] != 0;
             Ok(0)
@@ -383,7 +388,7 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             at(me).no_new_privs = true;
             Ok(0)
         }
-        39 => Ok(at(me).no_new_privs as i64),
+        39 if a[1..5] == [0; 4] => Ok(at(me).no_new_privs as i64),
         _ => Err(-EINVAL), // SET_VMA...
     }
 }
@@ -444,6 +449,28 @@ const ATTR: u64 = 48;
 pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     let root = s.root;
     Some(super::result(match n {
+        // (All but SCHED_YIELD and the priorities, by number.)
+        nr::SCHED_SETPARAM | nr::SCHED_GETPARAM | nr::SCHED_SETSCHEDULER | nr::SCHED_GETSCHEDULER | nr::SCHED_RR_GET_INTERVAL if (a[0] as i32) < 0 => Err(-EINVAL),
+        nr::SCHED_SETPARAM | nr::SCHED_GETPARAM if a[1] == 0 => Err(-EINVAL),
+        nr::IOPRIO_GET => match a[0].checked_sub(1).map(|w| priorities(lx, w, a[1])).ok_or(-EINVAL) {
+            // The highest: the lowest number.
+            Ok(Ok(all)) => all.map(|j| j.ioprio as i64).min().ok_or(-ESRCH),
+            Ok(Err(e)) | Err(e) => Err(e),
+        },
+        nr::IOPRIO_SET => (|| {
+            // Its class (none, real time, best effort, idle) and level.
+            match (a[2] >> 13, a[2] & 0x1fff) {
+                (0, 0) | (2, 0..=7) | (3, _) => {}
+                (1, 0..=7) => return Err(-EPERM),
+                _ => return Err(-EINVAL),
+            }
+            let mut r = Err(-ESRCH);
+            for j in priorities(lx, a[0].checked_sub(1).ok_or(-EINVAL)?, a[1])? {
+                j.ioprio = a[2] as u16;
+                r = Ok(0);
+            }
+            r
+        })(),
         nr::GETPGRP => Ok(of(lx).pgid as i64),
         nr::GETPGID => process(lx, a[0]).map(|s| at(s).pgid as i64),
         nr::GETSID => process(lx, a[0]).map(|s| at(s).sid as i64),
@@ -599,6 +626,8 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
 fn pid_of(lx: &mut Lx, fd: u64) -> Result<u32, i64> {
     match lx.fds.get(fd as i32 as i64) {
         Some(Fd::Pid { id, .. }) => Ok(*id),
+        // Its folder in /proc, as before there was `pidfd_open`.
+        Some(Fd::Dir { open }) => super::opens::get(*open).path.as_str().strip_prefix("/proc/").and_then(|p| p.parse().ok()).ok_or(-EBADF),
         _ => Err(-EBADF),
     }
 }

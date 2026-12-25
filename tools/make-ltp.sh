@@ -22,6 +22,9 @@ find "$out/root/bin" -type f -exec strip {} + 2>/dev/null || true
 grep -v '^#' runtest/syscalls | while read -r name cmd args; do
   if [ -f "$out/root/bin/$cmd" ]; then echo "$name $cmd $args"; fi
 done > "$out/root/tests"
+# Some tests copy files with the shell.
+cp -L "$(command -v dash)" "$out/root/bin/sh"
+cp -L "$(command -v cp)" "$out/root/bin/cp"
 cp -L /lib64/ld-linux-x86-64.so.2 "$out/root/lib64/"
 for p in "$out"/root/bin/*; do ldd "$p" 2>/dev/null || true; done | awk '$3 ~ "^/" {print $3}' | sort -u |
   while read -r l; do cp -L "$l" "$out/root/lib/x86_64-linux-gnu/"; done

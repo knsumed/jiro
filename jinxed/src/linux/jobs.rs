@@ -32,6 +32,11 @@ pub struct Job {
     pub nice: i32,
     /// SCHED_OTHER, SCHED_BATCH or SCHED_IDLE.
     pub policy: u32,
+    /// `ioprio_set`, PR_SET_TIMERSLACK and `personality`: only kept and told
+    /// (all disk requests wait in one line, and timers are never early).
+    pub ioprio: u16,
+    pub slack: u32,
+    pub persona: u32,
     /// The signal it asked for when its parent ends (0: none).
     pub parent_death: u32,
     pub no_new_privs: bool,
@@ -53,6 +58,10 @@ pub struct Job {
     pub event: u32,
 }
 
+/// As long as nobody said: best effort, level 4; 50 us.
+const IOPRIO: u16 = 0x4004;
+pub const SLACK: u32 = 50_000;
+
 impl Job {
     /// Task `id`, that no Linux program started: alone in `group`.
     pub const fn new(id: u32, group: u32) -> Job {
@@ -65,7 +74,7 @@ impl Job {
         limits[13] = [0; 2]; // RLIMIT_NICE, RLIMIT_RTPRIO: no priorities to have
         limits[14] = [0; 2];
         Job {
-            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, parent_death: 0, no_new_privs: false, takes_in: false, seccomp: 0,
+            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, ioprio: IOPRIO, slack: SLACK, persona: 0, parent_death: 0, no_new_privs: false, takes_in: false, seccomp: 0,
             name: [0; 16], limits, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0,
         }
     }

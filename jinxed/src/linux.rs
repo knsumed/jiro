@@ -73,6 +73,9 @@ pub const STACK32_TOP: u64 = 0xFFE0_0000;
 /// The lowest an i386 program's loader may end (its stack is below).
 pub const INTERP32_END: u64 = STACK32_TOP - STACK_SIZE;
 
+/// Most bytes in a pipe.
+pub const PIPE_MAX: u64 = 64 << 10;
+
 /// Most pages of memory one Linux program may hold (2 GiB).
 pub const MAX_PAGES: u64 = 512 * 1024;
 
