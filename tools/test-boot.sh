@@ -663,7 +663,7 @@ else echo "FAIL [resolution] memory: $(grep -o "memory: [0-9]* MiB / " build/res
 # Bochs's adapter: 1024x768 from the start; then smaller, and back at once.
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-std shot:res-again \
-  $(mouse 302,750 click pause1 122,201 click pause1 440,308 click click 691,308 click) until:800x600:now pause2 shot:res-small ret pause3 shot:res-again2
+  $(mouse 302,750 click pause1 122,201 click pause1 440,308 click 691,308 click) until:800x600:now pause2 shot:res-small ret pause3 shot:res-again2
 serial_has resolution-std "screen: 1024x768 now"
 serial_has resolution-std "screen: 800x600 now"
 shot_size res-again 1024 768
