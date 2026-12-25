@@ -20,7 +20,7 @@ use jinxed::usb::{self, hid, setup, uas::Uas};
 use jinxed::usb::ring::{self, Events, Ring, Trb};
 
 use crate::input::{self, What};
-use crate::usbbus::{clear, delay, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS, WAIT_MS};
+use crate::usbbus::{self, clear, delay, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS, WAIT_MS};
 use crate::usbdisk::{Bulk, Unit, UsbDisk, DATA_PAGES, MAX_DISKS};
 use crate::{mmio, pci, sched};
 
@@ -592,12 +592,14 @@ impl Xhci {
             }
         }
 
+        usbbus::meet(self, &mut ep0, at, slot, buf);
         // The configuration descriptor, with its interfaces and endpoints.
         clear(buf, 255);
         if !self.control(&mut ep0, slot, setup(0x80, 6, 0x0200, 0, 255), Some((buf, 255))) {
             return None;
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
+        usbbus::met(&self.state, at, Some(desc));
         let mut lan = usb::net::find(desc);
         let fast = usb::uas::find(desc, speed, self.streams);
         let known = hub::interface(desc).or(fast.map(|_| (desc[5], hub::Interface::DISK)));
@@ -808,8 +810,9 @@ impl Bus for Xhci {
             return None;
         }
         let kept = self.attach_slot(frames, at, slot, found);
-        if kept.is_none() {
-            self.drop_slot(frames, slot);
+        match kept {
+            Some(()) => usbbus::met(&self.state, at, None),
+            None => self.drop_slot(frames, slot),
         }
         kept
     }

@@ -145,6 +145,8 @@ pub struct State {
     pub lid_open: Option<bool>,
     /// The hottest zone, in tenths of a degree Celsius.
     pub temperature: Option<i32>,
+    /// Keyboards, touchpads and touch screens on an I2C bus.
+    pub i2c_inputs: u32,
 }
 
 impl State {
@@ -312,6 +314,8 @@ impl<'a> Devices<'a> {
             self.lid = id;
         } else if there && self.machine.is(id, &["PNP0C0C"], h) {
             put(&mut self.buttons, id);
+        } else if there && self.machine.is(id, &["PNP0C50", "ACPI0C50"], h) {
+            self.state.i2c_inputs += 1;
         }
     }
 

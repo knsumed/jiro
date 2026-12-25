@@ -38,8 +38,9 @@ def entry(name11, attr, cluster, size):
 
 class Fat:
     def __init__(self, sizes):
-        """An empty image, with room for files of `sizes` and 3 folders."""
-        need = 3 + sum(max(1, -(-n // (CLUSTER * SECTOR))) for n in sizes)
+        """An empty image, with room for files of `sizes`, 3 folders, and
+        1 MiB more for what arcane writes there (its hardware report)."""
+        need = 3 + (1 << 20) // (CLUSTER * SECTOR) + sum(max(1, -(-n // (CLUSTER * SECTOR))) for n in sizes)
         if need > 65524:
             sys.exit("make-iso: the files are too big for FAT16")
         # Sectors per FAT (64: 16384 entries), even: the clusters start at a

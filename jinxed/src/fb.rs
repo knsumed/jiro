@@ -35,6 +35,13 @@ struct Fb {
 }
 
 static mut FB: Option<Fb> = None;
+/// As arcane-boot gave it.
+static mut GIVEN: Option<Framebuffer> = None;
+
+pub fn given() -> Option<Framebuffer> {
+    // SAFETY: written at boot.
+    unsafe { GIVEN }
+}
 
 fn reg(index: u16, v: u16) {
     unsafe {
@@ -120,6 +127,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
         reg(4, 0x41); // enabled, linear framebuffer
     }
     desktop::set_size(w as i32, h as i32);
+    unsafe { *addr_of_mut!(GIVEN) = given };
     unsafe { *addr_of_mut!(FB) = Some(Fb { front: (FB_VIRT + into) as *mut u32, back: back as *mut u32, w, h, stride, rgb }) };
     true
 }

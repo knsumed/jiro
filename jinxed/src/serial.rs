@@ -65,7 +65,14 @@ pub fn flush() {
     }
 }
 
+/// One of jinxed's own messages: kept for the next start, too (`kept`).
 pub fn write_str(s: &str) {
+    crate::kept::write(s);
+    echo(s);
+}
+
+/// What programs and jsh show, and what somebody types: not kept.
+pub fn echo(s: &str) {
     if !there() {
         return;
     }
@@ -81,7 +88,17 @@ pub fn write_str(s: &str) {
     drain();
 }
 
-/// `core::fmt` sink for the serial port.
+/// `echo`, for `core::fmt`.
+pub struct Echo;
+
+impl core::fmt::Write for Echo {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        echo(s);
+        Ok(())
+    }
+}
+
+/// `write_str`, for `core::fmt`.
 pub struct Serial;
 
 impl core::fmt::Write for Serial {

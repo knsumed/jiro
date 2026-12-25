@@ -148,7 +148,7 @@ pub struct Out;
 impl fmt::Write for Out {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         screen().write_str(s);
-        serial::write_str(s);
+        serial::echo(s);
         Ok(())
     }
 }
@@ -173,7 +173,7 @@ pub fn program_write(s: &str) {
     if s.is_empty() {
         return;
     }
-    serial::write_str(s);
+    serial::echo(s);
     // Not over what a full-screen program shows (an editor's text).
     if vt().alternate() {
         return;

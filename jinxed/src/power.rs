@@ -10,6 +10,7 @@ use jinxed::acpi::aml::{self, Machine};
 use jinxed::acpi::devices::{self, Devices, Event, State};
 use jinxed::acpi::platform::{self, Platform};
 use jinxed::acpi::{self, Power, Reset};
+use jinxed::klog::End;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
@@ -24,7 +25,7 @@ const SLP_EN: u16 = 1 << 13;
 
 static mut POWER: Power = Power { pm1a: 0, pm1b: 0, off: None, smi_cmd: 0, enable: 0, reset: None };
 
-struct Memory<'a>(&'a mut FrameAllocator);
+pub struct Memory<'a>(&'a mut FrameAllocator);
 
 impl acpi::Phys for Memory<'_> {
     fn peek<R>(&mut self, at: u64, len: u64, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
@@ -256,6 +257,16 @@ pub fn can_suspend() -> bool {
     unsafe { WAKE_PAGE != 0 }
 }
 
+/// `f` with a way to read what the firmware left in memory.
+pub fn firmware(f: impl FnOnce(&mut Memory)) {
+    f(&mut Memory(process::frames()));
+}
+
+/// Where its ACPI tables start (0: it has none).
+pub fn rsdp() -> u64 {
+    unsafe { RSDP }
+}
+
 /// Its memory, as the firmware gave it.
 pub fn ram() -> &'static [MemRegion] {
     unsafe { *addr_of_mut!(RAM) }
@@ -393,6 +404,7 @@ pub fn woken() {
 pub fn shut_down() {
     flush();
     let p = unsafe { *addr_of_mut!(POWER) };
+    crate::kept::end(End::Clean);
     // As its code says, after its methods for that; or as the bytes of its
     // tables do.
     let told = devices().and_then(|d| d.prepare(devices::OFF, &mut Hardware));
@@ -418,6 +430,7 @@ pub fn shut_down() {
 pub fn restart() -> ! {
     flush();
     serial::write_str("power: restart\n");
+    crate::kept::end(End::Clean);
     serial::flush();
     reset()
 }

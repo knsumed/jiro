@@ -184,9 +184,9 @@ impl Jyu {
                 "(damaged)"
             }
         };
-        serial::write_str("arcane login: ");
-        serial::write_str(line);
-        serial::write_str("\n");
+        serial::echo("arcane login: ");
+        serial::echo(line);
+        serial::echo("\n");
     }
 
     /// A key while locked: no echo; Enter checks the password.
@@ -264,9 +264,9 @@ impl Jyu {
                 buf[..n].copy_from_slice(text.as_bytes());
                 let line = core::str::from_utf8(&buf[..n]).unwrap_or("");
                 self.end_input_row();
-                serial::write_str(PROMPT);
-                serial::write_str(line);
-                serial::write_str("\n");
+                serial::echo(PROMPT);
+                serial::echo(line);
+                serial::echo("\n");
                 self.history.push(line);
                 self.editor.clear();
                 self.run(line);
@@ -274,7 +274,7 @@ impl Jyu {
             }
             Action::Cancel => {
                 self.end_input_row();
-                serial::write_str("^C\n");
+                serial::echo("^C\n");
                 let screen = console::screen();
                 screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.chars().count());
                 screen.write_str("^C\n");
@@ -398,6 +398,7 @@ impl Fg {
             Effect::Net => return net_out(out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
             Effect::Smart => return smart_out(out),
+            Effect::Report => return crate::report::command(out),
             Effect::Suspend => return suspend_out(out),
             Effect::Notify { title, text, urgent } => {
                 if !ui::notes::from_jsh(title.as_str(), text.as_str(), urgent) {

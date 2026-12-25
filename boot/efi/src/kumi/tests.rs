@@ -9,19 +9,19 @@ fn the_entries() {
     let m = Menu::new(true, &Config::DEFAULT);
     assert_eq!(
         labels(&m),
-        ["arcane", "arcane (text mode)", "arcane (safe mode)", "check the disk", "UEFI firmware settings", "reboot", "power off"]
+        ["arcane", "arcane (text mode)", "arcane (safe mode)", "check the disk", "hardware report", "UEFI firmware settings", "reboot", "power off"]
     );
     assert_eq!(m.sel, 0);
     let m = Menu::new(false, &Config::DEFAULT);
     assert!(!labels(&m).contains(&"UEFI firmware settings"), "hidden when the firmware cannot");
-    assert_eq!(m.entries().len(), 6);
+    assert_eq!(m.entries().len(), 7);
 }
 
 #[test]
 fn keys_move_round_and_stop_the_countdown() {
     let mut m = Menu::new(true, &Config::DEFAULT);
     assert_eq!(m.key(Key::Up), None);
-    assert_eq!(m.sel, 6, "up from the first is the last");
+    assert_eq!(m.sel, 7, "up from the first is the last");
     assert_eq!(m.left, None);
     assert_eq!(m.key(Key::Down), None);
     assert_eq!(m.sel, 0);
@@ -58,11 +58,11 @@ fn the_countdown_boots_the_default() {
 #[test]
 fn options_for_jinxed() {
     assert_eq!(&MAGIC.to_le_bytes(), b"KUMI");
-    let o: Vec<_> = [Entry::Arcane, Entry::Text, Entry::Safe, Entry::Check, Entry::Firmware, Entry::Reboot, Entry::PowerOff]
+    let o: Vec<_> = [Entry::Arcane, Entry::Text, Entry::Safe, Entry::Check, Entry::Report, Entry::Firmware, Entry::Reboot, Entry::PowerOff]
         .iter()
         .map(|e| e.option())
         .collect();
-    assert_eq!(o, [Some(0), Some(1), Some(2), Some(3), None, None, None]);
+    assert_eq!(o, [Some(0), Some(1), Some(2), Some(3), Some(4), None, None, None]);
 }
 
 #[test]
@@ -77,7 +77,7 @@ fn the_config_file() {
 #[test]
 fn the_layout_fits_every_screen() {
     for (w, h) in [(800, 600), (1024, 768), (1280, 800), (1440, 900), (1920, 1080), (1920, 1200), (2560, 1600), (3840, 2160), (3840, 2400)] {
-        let l = layout(w, h, 7, sig_h());
+        let l = layout(w, h, MAX_ENTRIES, sig_h());
         let menu_right = l.list_x + 30 * CELL_W * l.k;
         assert!(l.count_y + CELL_H * l.k < l.sig.1, "{}x{}: the countdown above the signature", w, h);
         assert!(l.sig.0 >= 0 && l.sig.1 + sig_h() * l.k <= h, "{}x{}: the signature on the screen", w, h);

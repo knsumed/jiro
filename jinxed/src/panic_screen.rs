@@ -7,10 +7,11 @@ use core::ptr::addr_of_mut;
 use jinxed::desktop::draw::Assets;
 use jinxed::desktop::{h, w};
 use jinxed::gfx::{Rect, CELL_H, CELL_W};
+use jinxed::klog::End;
 use jinxed::screen::{Screen, HEIGHT, WIDTH};
 
 use crate::arch::{self, idt::{ExceptionFrame, NAMES}};
-use crate::{cursor, screen, serial::{self, Serial}};
+use crate::{cursor, kept, screen, serial::{self, Serial}};
 
 const PANIC_COLOR: u8 = 0x4F;
 const RED: u32 = 0xaa2020;
@@ -40,13 +41,34 @@ fn show(body: impl FnOnce(&mut Both) -> fmt::Result) -> ! {
     let _ = body(&mut out);
     let _ = out.write_str("\nThe system is halted. It restarts in 30 seconds.\n");
     serial::flush();
+    crate::kept::end(End::Panic);
+    last_messages(&mut out.0);
     if graphics {
-        draw_cells();
+        draw_cells(unsafe { &*addr_of_mut!(CELLS) }, RED);
     } else {
         let (row, col) = out.0.position();
         cursor::move_to(row, col);
     }
     crate::power::restart_after(30)
+}
+
+/// What jinxed said before, in the room left: a photo of the screen may be
+/// all there is.
+fn last_messages(s: &mut Screen) {
+    let mut all = 0;
+    kept::lines(false, |_| all += 1);
+    // The panic's own lines are the last ones: as many as the screen has.
+    let (row, _) = s.position();
+    let (to, room) = (all - row.min(all), HEIGHT.saturating_sub(row + 2));
+    let mut i = 0;
+    kept::lines(false, |l| {
+        if i < to && i + room >= to {
+            s.write_str(if i + room == to || i == 0 { "\n" } else { "" });
+            s.write_str(&l[..l.len().min(WIDTH - 1)]);
+            s.write_str("\n");
+        }
+        i += 1;
+    });
 }
 
 #[no_mangle]
@@ -86,23 +108,25 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
 fn log_crash(name: &str, frame: &ExceptionFrame) {
     let mut out = crate::serial::Serial;
     let _ = write!(out, "[{}] crash: {} at {:#x} rsp {:#x} cr2 {:#x}", crate::sched::current_id(), name, frame.rip, frame.rsp, arch::cr2());
+    // The rest names the program's files: it is not kept.
+    let mut rest = crate::serial::Echo;
     // An invalid opcode was fetched, so its page is mapped: the bytes from
     // 48 before it (in the same page) to 4 after (to the page end).
     if frame.vector == 6 && frame.rip < 0x0000_8000_0000_0000 {
         let from = frame.rip - (frame.rip & 4095).min(if cfg!(feature = "lx-sample") { 4095 } else { 48 });
         let to = frame.rip + (4096 - (frame.rip & 4095)).min(4);
-        let _ = write!(out, " bytes from {:#x}:", from);
+        let _ = write!(rest, " bytes from {:#x}:", from);
         for a in from..to {
             // SAFETY: the faulting program's tables are still loaded and the
             // instruction's page is mapped; jinxed does not use SMAP.
             let b = unsafe { core::ptr::read_volatile(a as *const u8) };
-            let _ = write!(out, " {:02x}", b);
+            let _ = write!(rest, " {:02x}", b);
         }
     }
     // Registers, r15 first.
-    let _ = out.write_str("\n  regs");
+    let _ = rest.write_str("\n  regs");
     for r in frame.regs {
-        let _ = write!(out, " {:x}", r);
+        let _ = write!(rest, " {:x}", r);
     }
     match crate::lx::mem::area_at(frame.rip) {
         Some((v, Some(path))) => {
@@ -110,10 +134,10 @@ fn log_crash(name: &str, frame: &ExceptionFrame) {
                 jinxed::linux::vma::Kind::File { base, .. } => base,
                 _ => 0,
             };
-            let _ = write!(out, " in {} +{:#x}", path.as_str(), frame.rip.wrapping_sub(base));
+            let _ = write!(rest, " in {} +{:#x}", path.as_str(), frame.rip.wrapping_sub(base));
         }
         Some((v, None)) => {
-            let _ = write!(out, " in {:?} {:#x}-{:#x} prot {}", v.kind, v.start, v.end, v.prot);
+            let _ = write!(rest, " in {:?} {:#x}-{:#x} prot {}", v.kind, v.start, v.end, v.prot);
         }
         None => {}
     }
@@ -123,13 +147,13 @@ fn log_crash(name: &str, frame: &ExceptionFrame) {
     let n = ((4096 - (frame.rsp & 4095)) / 8).min(24) as usize;
     let mut words = [0u8; 24 * 8];
     if crate::lx::mem::peek(frame.rsp, &mut words[..n * 8]) {
-        let _ = out.write_str("\n  stack");
+        let _ = rest.write_str("\n  stack");
         for i in 0..n {
             let w = u64::from_le_bytes(words[i * 8..i * 8 + 8].try_into().unwrap());
-            let _ = write!(out, " {:x}", w);
+            let _ = write!(rest, " {:x}", w);
             if let Some((jinxed::linux::vma::Vma { kind: jinxed::linux::vma::Kind::File { base, .. }, .. }, Some(path))) = crate::lx::mem::area_at(w) {
                 let name = path.as_str().rsplit('/').next().unwrap_or("");
-                let _ = write!(out, "={}+{:x}", name, w.wrapping_sub(base));
+                let _ = write!(rest, "={}+{:x}", name, w.wrapping_sub(base));
             }
         }
     }
@@ -146,13 +170,12 @@ pub fn panic_message(info: &core::panic::PanicInfo) -> ! {
     })
 }
 
-/// Draws CELLS, white on red, on the graphics screen.
-fn draw_cells() {
+/// Draws `cells`, white on `paper`, on the graphics screen.
+pub fn draw_cells(cells: &[u16; WIDTH * HEIGHT], paper: u32) {
     let font = Assets::load().font;
     let mut c = crate::fb::back();
-    c.fill(Rect::new(0, 0, w(), h()), RED);
+    c.fill(Rect::new(0, 0, w(), h()), paper);
     let (x0, y0) = ((w() - WIDTH as i32 * CELL_W) / 2, (h() - HEIGHT as i32 * CELL_H) / 2);
-    let cells = unsafe { &*addr_of_mut!(CELLS) };
     for (i, &v) in cells.iter().enumerate() {
         let ch = v as u8;
         if ch > b' ' {

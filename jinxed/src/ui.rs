@@ -258,7 +258,8 @@ pub fn init(
         core::ptr::write_bytes(SHOWN, 0, 1);
         text.copy_to(&mut *CELLS);
     }
-    if !fb::init(frames, ram, given) {
+    // UEFI's screen is there since the start of the boot.
+    if !fb::active() && !fb::init(frames, ram, given) {
         frames.free_contiguous(cells, pages);
         frames.free_contiguous(shown, pages);
         return (false, "none");
@@ -331,6 +332,11 @@ pub fn mouse_plugged() {
 
 pub fn active() -> bool {
     ui().is_some() && fb::active()
+}
+
+/// Is there a desktop, not jyu alone?
+pub fn desktop() -> bool {
+    ui().is_some_and(|ui| !ui.text)
 }
 
 /// jyu's screen in graphics mode: the RAM cells, with the next character
@@ -1498,7 +1504,7 @@ pub fn woken() {
 
 /// Tells the user, on the desktop or in jyu.
 pub fn warn(text: &'static str) {
-    if ui().is_some_and(|ui| !ui.text) {
+    if desktop() {
         notes::own("arcane", text, "");
     } else {
         crate::console::program_write(lang::tr(text));

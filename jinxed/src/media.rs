@@ -492,6 +492,41 @@ pub fn mounted(mut f: impl FnMut(&str, &'static str)) {
     }
 }
 
+/// Now, as FAT writes it.
+fn now_stamp() -> (u16, u16) {
+    let t = crate::rtc::now();
+    fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32)
+}
+
+/// Writes `data` as file `name` on the stick arcane started from, if that is
+/// not a volume like others (`refresh` opens none that starts a system): a FAT
+/// partition with jinxed on it. None if there is none.
+pub fn write_on_start_stick(name: &str, data: &[u8]) -> Option<Result<(), jfs::Error>> {
+    let arcane = crate::disk::arcane_disk();
+    for (_, disk) in plugged().filter(|(_, d)| !arcane.is_some_and(|a| a.same(d))) {
+        let whole = Part { disk, start: 0, sectors: disk.sectors(), since: waited() };
+        let (mut found, mut n) = ([(0, 0); parts::MOST], 0);
+        let _ = parts::each(&mut { whole }, &mut |p| {
+            if !volume::holds_files(p.kind) {
+                found[n] = (p.start, p.sectors);
+                n += 1;
+            }
+            n < found.len()
+        });
+        for &(start, sectors) in &found[..n] {
+            let Ok(mut fat) = Fat::mount(Part { start, sectors, ..whole }) else { continue };
+            if fat.find("ARCANE/JINXED.BIN").is_ok() {
+                fat.disk_mut().since = waited();
+                fat.set_time(now_stamp());
+                let r = fat.change(fat::Change::Write(name, data)).map_err(error);
+                // Out of the stick's cache: it is taken out next.
+                return Some(r.and(disk.flush().map_err(|_| jfs::Error::Io)));
+            }
+        }
+    }
+    None
+}
+
 /// Before a sleep: what sticks and cards hold back is written out. False if
 /// one did not.
 pub fn flush() -> bool {
@@ -651,8 +686,7 @@ fn apply(c: fat::Change) -> Result<(), jfs::Error> {
         }
     };
     let (f, _) = named(name)?;
-    let t = crate::rtc::now();
-    let now = fat::date_time(t.year as u32, t.month as u32, t.day as u32, t.hour as u32, t.minute as u32, t.second as u32);
+    let now = now_stamp();
     let r = match f {
         Volume::Fat(f) => {
             f.set_time(now);

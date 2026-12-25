@@ -73,6 +73,9 @@ pub enum Start {
     Safe,
     /// The disk is checked, then arcane starts.
     Check,
+    /// Text, no service, none of the machine's own code; then the hardware
+    /// report is written on a USB stick.
+    Report,
 }
 
 /// Reads the kumi block (magic, option). No block, or an option jinxed does
@@ -85,6 +88,7 @@ pub fn start(b: &[u8; 8]) -> Start {
         1 => Start::Text,
         2 => Start::Safe,
         3 => Start::Check,
+        4 => Start::Report,
         _ => Start::Normal,
     }
 }

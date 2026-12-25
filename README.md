@@ -279,6 +279,7 @@ arcane-boot shows kumi before it loads jinxed: on UEFI on the firmware's screen 
 - **arcane (text mode)**: no desktop, jyu in 80x25 text (on UEFI, its cells fill the screen).
 - **arcane (safe mode)**: hajime starts no service at boot.
 - **check the disk**: every file of jfs is read back (`check: 61 files, 22 folders, 11812 KiB read: all readable`), then arcane starts.
+- **hardware report**: text mode, no service, none of the machine's own ACPI code; the report `report` makes in jsh is written on the USB stick arcane started from, or the first one plugged in (docs/real-pc.md).
 - **UEFI firmware settings** (UEFI only, when the firmware can): sets `OsIndications` and restarts into them.
 - **reboot**, and **power off** (UEFI only).
 

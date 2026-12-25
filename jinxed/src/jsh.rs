@@ -20,10 +20,10 @@ use crate::settings::draw::Buf;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 43] = [
+pub const COMMANDS: [&str; 44] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "suspend", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "report", "suspend", "clear", "about", "jfetch", "history",
     "notify",
 ];
 
@@ -231,6 +231,8 @@ pub enum Effect {
     Net,
     /// Show the battery, the mains, the temperature and the lid.
     Battery,
+    /// Write the hardware report on a USB stick.
+    Report,
     /// Suspend the machine to its memory.
     Suspend,
     /// Show what the disks say of their health.
@@ -886,6 +888,8 @@ impl Shell {
             ("net", ..) => bad!(out, "usage: net"),
             ("battery", None, _) => return Effect::Battery,
             ("battery", ..) => bad!(out, "usage: battery"),
+            ("report", None, _) => return Effect::Report,
+            ("report", ..) => bad!(out, "usage: report"),
             ("suspend", None, _) => return Effect::Suspend,
             ("suspend", ..) => bad!(out, "usage: suspend"),
             ("notify", ..) => {

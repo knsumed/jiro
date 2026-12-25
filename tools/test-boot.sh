@@ -67,6 +67,15 @@ boot() {
   case "${BOOT_EFI:-}" in
     "") ;;
     *) cp /usr/share/OVMF/OVMF_VARS_4M.fd build/ovmf-vars.fd
+       # BOOT_MODE=WxH: the screen the firmware's settings ask for.
+       [ -n "${BOOT_MODE:-}" ] && python3 -c '
+import struct, sys, uuid
+w, h = map(int, sys.argv[1].split("x"))
+name, data = "PlatformConfig\0".encode("utf-16-le"), struct.pack("<II", w, h)
+guid = uuid.UUID("7235c51c-0c80-4cab-87ac-3b084a6304b1").bytes_le
+# A variable at the start of the empty store, as edk2 writes them.
+v = struct.pack("<HBBIQ16xIII", 0x55AA, 0x3F, 0, 3, 0, 0, len(name), len(data)) + guid + name + data
+with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MODE"
        drives=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
                -drive if=pflash,format=raw,file=build/ovmf-vars.fd -m 512)
        start=5
@@ -107,9 +116,10 @@ boot() {
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
+    # BOOT_REBOOT="": the machine starts again when it is reset.
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
     timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
-      -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
+      -display none -serial "file:build/$name.serial" -monitor stdio ${BOOT_REBOOT--no-reboot} >/dev/null 2>&1
 }
 
 # The files on the disk tools/build.sh made, and $1 more.
@@ -938,7 +948,7 @@ pixel kumi-uefi-text 640 764 000000
 if grep -q "jinxed panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
 # "UEFI firmware settings": OsIndications asks the firmware for its
 # settings at the next start, and the machine restarts.
-BOOT_MENU="down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/arcane.img kumi-firmware
+BOOT_MENU="down down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/arcane.img kumi-firmware
 serial_has kumi-firmware "kumi: UEFI firmware settings"
 if python3 -c 'import sys; sys.exit(0 if "OsIndications\0".encode("utf-16-le") in open("build/ovmf-vars.fd","rb").read() else 1)'
 then echo "PASS [kumi-firmware] OsIndications set"
@@ -3997,6 +4007,87 @@ BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2
 serial_has nonet "network: none"
 serial_has nonet "network: no card"
 serial_has nonet "ping: no network"
+
+# real-pc: what PCs have and QEMU leaves out: no 8254, no 8259, no HPET, no
+# serial port, two USB 3 controllers, a screen of 3840x2160 with 512 MiB of
+# memory (x2APIC left on by the firmware is not here: QEMU has it with KVM only).
+apic() { serial_has "$1" "timer: $2"; serial_has "$1" "jsh> count welcome.txt"; serial_has "$1" "welcome.txt"; }
+typed=$(keys "count welcome.txt")
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_EXTRA="-machine q35,pit=off" boot build/arcane.img real-pit $typed
+apic real-pit "local APIC timer"
+serial_has real-pit "MHz, by HPET"
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_EXTRA="-machine q35,pit=off,pic=off,hpet=off" boot build/arcane.img real-apic $typed
+apic real-apic "local APIC timer"
+serial_has real-apic "MHz, by ACPI timer"
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_VGA=std BOOT_EXTRA="-machine q35,i8042=off -device pcie-root-port,id=rp,chassis=3,slot=3 -device qemu-xhci,id=x1 -device qemu-xhci,id=x2,bus=rp -device usb-kbd,bus=x2.0 -device usb-tablet,bus=x1.0" \
+  boot build/arcane.img real-usb $typed
+serial_has real-usb "keyboard controller: none"
+serial_has real-usb "1 keyboards, 1 mice"
+serial_has real-usb "jsh> count welcome.txt"
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_MODE=3840x2160 BOOT_VGA=none BOOT_EXTRA="-machine q35 -device VGA,vgamem_mb=64" boot build/arcane.img real-4k $typed shot:real-4k
+serial_has real-4k "screen: text 80x25 on 3840x2160"
+serial_has real-4k "jsh> count welcome.txt"
+# No COM1: the desktop is what tells. The boot menu waits for no key.
+cp /usr/share/OVMF/OVMF_VARS_4M.fd build/ovmf-vars.fd
+{ sleep 60; echo "screendump build/real-noserial.ppm"; sleep 1; echo quit; } | timeout 90 qemu-system-x86_64 -cpu max -m 512 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=build/ovmf-vars.fd \
+  -cdrom build/arcane.iso -vga std -display none -serial none -monitor stdio -no-reboot >/dev/null 2>&1
+pixel real-noserial 5 5 000000 not
+if python3 -c 'import sys; d=open("build/real-noserial.ppm","rb").read()[15:]; sys.exit(len({d[i:i+3] for i in range(0,len(d)-2,3)}) < 30)'
+then echo "PASS [real-noserial] the desktop is there"; else echo "FAIL [real-noserial] no desktop"; ok=0; fi
+
+# report: what this PC is made of in a text file on a FAT stick, by jsh and by
+# kumi's entry (there on the stick arcane started from), with no network
+# address nor file name in it.
+rm -f build/report-stick.img; truncate -s 40M build/report-stick.img; PATH="$PATH:/usr/sbin" mkfs.fat -F 32 build/report-stick.img >/dev/null
+echo hidden > build/my-secret.txt; mcopy -i build/report-stick.img build/my-secret.txt ::; rm build/my-secret.txt
+report_has() { if grep -aqF -- "$2" "build/$1.txt"; then echo "PASS [$1] $2"; else echo "FAIL [$1] not in the report: $2"; ok=0; fi; }
+report_clean() {
+  if grep -aiqE '([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9]{1,3}\.){3}[0-9]{1,3}|secret|SERIAL77' "build/$1.txt"; then
+    echo "FAIL [$1] something personal is in the report"; grep -aiE '([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9]{1,3}\.){3}[0-9]{1,3}|secret|SERIAL77' "build/$1.txt" | head -5; ok=0
+  else echo "PASS [$1] nothing personal in it"; fi
+}
+BOOT_VGA=std BOOT_EXTRA="-smbios type=1,manufacturer=Maker,product=Laptop,serial=SERIAL77 -device qemu-xhci -drive if=none,id=s,format=raw,file=build/report-stick.img -device usb-storage,drive=s,serial=SERIAL77 -device usb-ccid -device ich9-intel-hda" \
+  boot build/arcane.img report-jsh $(keys "ls /arcane/usb/usb0/my-secret.txt" "write my-secret.txt words" "report") pause3
+serial_has report-jsh "written: /arcane/usb/usb0/ARCANE-REPORT.TXT"
+mtype -i build/report-stick.img ::ARCANE-REPORT.TXT > build/report-jsh.txt
+report_has report-jsh "model: Laptop"
+report_has report-jsh "FACP revision"
+report_has report-jsh "timer: PIT"
+report_has report-jsh "ata0: ATA, QEMU HARDDISK"
+report_has report-jsh "== Not driven =="
+report_has report-jsh "08e6:4433"
+report_has report-jsh "jyu: ready - type help"
+report_clean report-jsh
+BOOT_VGA=std boot build/arcane.img report-none $(keys "report")
+serial_has report-none "report: no USB stick with a FAT file system"
+cp build/arcane.iso build/arcane-kept.iso
+BOOT_MENU="down down down down ret" BOOT_EFI=usb BOOT_VGA=std BOOT_WAIT=5 boot build/arcane.img report-kumi pause3 shot:report-kumi
+serial_has report-kumi "kumi: hardware report"
+serial_has report-kumi "report: written to a USB stick"
+python3 -c 'import struct; d=open("build/arcane.iso","rb").read(); open("build/report-esp.img","wb").write(d[struct.unpack_from("<I",d,454)[0]*512:])'
+mv build/arcane-kept.iso build/arcane.iso
+mtype -i build/report-esp.img ::ARCANE-REPORT.TXT > build/report-kumi.txt
+report_has report-kumi "started by: UEFI"
+report_has report-kumi "blue first"
+report_clean report-kumi
+rm -f build/report-stick.img build/report-esp.img
+
+# crash-log: a machine check stops jinxed, which says it on the screen with
+# the last messages; the machine is reset, and what jinxed said before is in
+# a report on the disk, once.
+cp build/arcane-disk.img build/crash-disk.img
+BOOT_TIMEOUT=150 BOOT_DISK=build/crash-disk.img BOOT_VGA=std BOOT_REBOOT="" boot build/arcane.img crash-log \
+  "mon:mce:0:1:0xb200000000000005:0x5:0:0" pause2 shot:crash-panic mon:system_reset pause15 $(keys "cat /arcane/system/logs/report.txt")
+serial_has crash-log "machine check"
+pixel crash-panic 5 5 aa2020
+serial_has crash-log "log: the last start ended by a panic"
+serial_has crash-log "notification: arcane: arcane did not end well last time"
+serial_has crash-log "== Messages of the start before (it ended by a panic) =="
+BOOT_DISK=build/crash-disk.img boot build/arcane.img crash-after
+if grep -aq "the last start ended" build/crash-after.serial; then echo "FAIL [crash-after] a start with no messages in memory tells of a panic"; ok=0
+else echo "PASS [crash-after] nothing to tell"; fi
+rm -f build/crash-disk.img
 
 # Leave the normal jinxed build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

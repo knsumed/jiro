@@ -46,7 +46,7 @@ pub fn start() -> Option<&'static str> {
     if !APIC.load(Relaxed) && p.old_pics && !p.reduced {
         pit::init();
         if ticks() {
-            name = Some("PIT");
+            name = Some(source());
         }
     }
     if name.is_none() {
@@ -54,12 +54,17 @@ pub fn start() -> Option<&'static str> {
         APIC.store(true, Relaxed);
         apic::close_inputs(p, true);
         if apic::start(pic::IRQ_BASE + pic::TIMER_IRQ, pit::HZ as u32, p) && ticks() {
-            name = Some("local APIC timer");
+            name = Some(source());
         }
         unmask(pic::KEYBOARD_IRQ);
     }
     TRYING.store(false, Relaxed);
     name
+}
+
+/// What gives the ticks now.
+pub fn source() -> &'static str {
+    if APIC.load(Relaxed) { "local APIC timer" } else { "PIT" }
 }
 
 /// Whether the timer's interrupt comes.

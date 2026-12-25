@@ -14,6 +14,7 @@ mod big;
 mod ahci;
 mod nvme;
 mod regs;
+mod report;
 mod scsi;
 mod sdhci;
 mod virtio_disk;
@@ -42,6 +43,7 @@ mod vinput;
 mod xhci;
 mod hcd;
 mod input;
+mod kept;
 mod media;
 mod r8169;
 mod rng;
@@ -97,10 +99,18 @@ static mut EARLY: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
 /// Both outputs at once, for the boot log.
 struct Log<'a>(Screen<'a>);
 
+/// The boot log shows on UEFI's screen as it comes, line by line: for text and
+/// safe mode, where somebody may be looking for what stops the boot.
+static SHOWN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 impl Write for Log<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.0.write_str(s);
         serial::write_str(s);
+        if s.contains('\n') && SHOWN.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: this log's cells, and nobody writes them now.
+            panic_screen::draw_cells(unsafe { &*core::ptr::addr_of!(EARLY) }, 0);
+        }
         Ok(())
     }
 }
@@ -125,7 +135,9 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     arch::user::init();
     arch::idt::load();
 
+    kept::init(memory_map(boot_info), boot_info);
     let extra = boot_extra(boot_info);
+    report::started(&extra);
     let start = boot_start(boot_info);
     // On UEFI there is no VGA text buffer: the log waits in RAM until the
     // desktop shows it.
@@ -145,6 +157,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         Start::Text => writeln!(log, "kumi: text mode"),
         Start::Safe => writeln!(log, "kumi: safe mode"),
         Start::Check => writeln!(log, "kumi: check the disk"),
+        Start::Report => writeln!(log, "kumi: hardware report"),
     };
 
     let regions = memory_map(boot_info);
@@ -222,6 +235,9 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     let by = arch::clock::init(process::frames(), regions, &platform);
     let _ = writeln!(log, "cpu: {} MHz, by {}", arch::clock::khz() / 1000, by);
     arch::intr::init(platform);
+    // A panic from here on shows on UEFI's screen too.
+    let shown = extra.fb.is_some() && fb::init(process::frames(), regions, extra.fb);
+    SHOWN.store(shown && matches!(start, Start::Text | Start::Safe | Start::Report), core::sync::atomic::Ordering::Relaxed);
     if !turns_off {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
@@ -297,7 +313,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     // The account, if this arcane has one: then no one gets past the login
     // without its password.
     let account = read_account(installed);
-    let text = start == Start::Text;
+    let text = matches!(start, Start::Text | Start::Report);
     let gate = match &account {
         // In text mode jyu asks for the password, and there is no installer.
         _ if text => None,
@@ -327,6 +343,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         None => None,
     };
     let in_cells = extra.fb.is_some();
+    SHOWN.store(false, core::sync::atomic::Ordering::Relaxed);
     // Text mode: VGA text, or on a framebuffer jyu's cells alone (no desktop).
     let graphics = if text && !in_cells {
         (false, "none")
@@ -399,11 +416,13 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         let _ = writeln!(log, "linux: emptied /tmp ({} files)", gone);
     }
     // Safe mode runs none of the machine's own code.
-    if start != Start::Safe {
+    let safe = matches!(start, Start::Safe | Start::Report);
+    if !safe {
         power::start(&mut log);
     }
     suspend::read_settings();
-    hajime::boot(&mut log, start == Start::Safe);
+    hajime::boot(&mut log, safe);
+    report::begin(&mut log, start == Start::Report);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);
     let mut jyu = term::Jyu::new();
@@ -418,7 +437,8 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         jyu.poll();
         hajime::poll();
         disk::poll();
-        sched::wait_input(ui::next_due(disk::next_due(hajime::next_due())));
+        report::poll();
+        sched::wait_input(ui::next_due(disk::next_due(report::next_due(hajime::next_due()))));
     }
 }
 
