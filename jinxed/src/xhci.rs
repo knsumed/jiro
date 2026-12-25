@@ -1,7 +1,8 @@
 //! USB through an xHCI controller: keyboards, mice and gamepads (`input`),
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks
 //! (`usbdisk`), up to 64 KiB at a time through pages of their own;
-//! one network device (`net`), and sound cards (`audio`). What is plugged in after boot is taken when the
+//! one network device (`net`), one Wi-Fi adapter (`wifi`), and sound cards
+//! (`audio`). What is plugged in after boot is taken when the
 //! timer sees the port change, and let go of when unplugged (`usbbus`):
 //! its slot and pages are given back.
 //! The controller is set up at boot; then the timer reads its event ring
@@ -28,6 +29,7 @@ pub mod audio;
 mod inputs;
 pub mod net;
 mod uas;
+pub mod wifi;
 
 const MAX_DEVICES: usize = input::MAX;
 /// Where a hub's status change report goes in its page.
@@ -98,11 +100,13 @@ struct Pipe {
     burst: u32,
     start: u64,
     streams: bool,
+    /// An interrupt endpoint, and its interval (`interval`).
+    every: Option<u32>,
 }
 
 impl Pipe {
     fn plain(dci: u32, mps: u32, ring: &Ring) -> Pipe {
-        Pipe { dci, mps, burst: 0, start: ring.phys() | 1, streams: false }
+        Pipe { dci, mps, burst: 0, start: ring.phys() | 1, streams: false, every: None }
     }
 }
 
@@ -123,6 +127,9 @@ struct Xhci {
     disks: [Option<Disk>; MAX_DISKS],
     hubs: [Option<Hub<Xhci>>; MAX_HUBS],
     net: Option<net::Net>,
+    wifi: Option<wifi::Wifi>,
+    /// A Wi-Fi adapter without a driver: its slot, numbers and maker.
+    stranger: Option<(u32, (u16, u16), &'static str)>,
     /// Sound cards, the last one plugged in first.
     audio: [Option<audio::Audio>; audio::MAX],
     /// `total` when the network device was first asked something.
@@ -255,6 +262,8 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
         net: None,
+        wifi: None,
+        stranger: None,
         audio: [const { None }; audio::MAX],
         net_from: 0,
         polls: 0,
@@ -361,16 +370,16 @@ impl Xhci {
             w(c, at.route | at.speed << 20 | pipes.iter().map(|p| p.dci).max()? << 27);
             w(c + 4, at.root << 16);
             w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
-            // Bulk IN is type 6, bulk OUT type 2.
+            // Bulk IN is type 6, bulk OUT type 2; interrupt 7 and 3.
             for p in pipes {
                 let e = c * (p.dci as u64 + 1);
-                let kind = if p.dci & 1 == 1 { 6 } else { 2 };
+                let kind = if p.dci & 1 == 1 { 6 } else { 2 } + p.every.is_some() as u32;
                 // Streams: a plain list of 4.
-                w(e, if p.streams { 1 << 15 | 1 << 10 } else { 0 });
+                w(e, if p.streams { 1 << 15 | 1 << 10 } else { p.every.unwrap_or(0) << 16 });
                 w(e + 4, 3 << 1 | kind << 3 | p.burst << 8 | p.mps << 16);
                 w(e + 8, p.start as u32);
                 w(e + 12, (p.start >> 32) as u32);
-                w(e + 16, 512);
+                w(e + 16, if p.every.is_some() { p.mps | p.mps << 16 } else { 512 });
             }
         }
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24)).map(|_| ())
@@ -515,6 +524,16 @@ impl Xhci {
             return None;
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
+        if let Some(id) = self.maker(&mut ep0, slot, buf, desc) {
+            if let Some(maker) = jinxed::wifi::unknown::usb(id.0, id.1) {
+                // Its slot is kept, so that the settings can name it.
+                self.stranger = Some((slot, id, maker));
+                return Some(());
+            }
+            if jinxed::wifi::ath9k::is_it(id.0, id.1) && self.wifi.is_none() {
+                return self.wifi(frames, at, slot, id, input, ep0, buf, desc);
+            }
+        }
         let mut lan = usb::net::find(desc);
         let fast = usb::uas::find(desc, speed, self.streams);
         let known = hub::interface(desc).or(fast.map(|_| (desc[5], hub::Interface::DISK)));
@@ -744,6 +763,8 @@ impl Bus for Xhci {
         if self.net.as_ref().is_some_and(|n| n.slot == slot) {
             self.net = None;
         }
+        self.wifi.take_if(|w| w.slot == slot);
+        self.stranger.take_if(|s| s.0 == slot);
         for a in self.audio.iter_mut() {
             if a.as_ref().is_some_and(|a| a.slot == slot) {
                 *a = None;
@@ -806,6 +827,10 @@ impl Xhci {
         }
         if let Some(n) = self.net.as_mut().filter(|n| n.slot == t.slot()) {
             n.handle(t);
+            return false;
+        }
+        if let Some(w) = self.wifi.as_mut().filter(|w| w.slot == t.slot()) {
+            w.handle(&t);
             return false;
         }
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {

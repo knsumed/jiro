@@ -91,6 +91,12 @@ fn the_card_to_use() {
     assert_eq!(choose(&[down, up, none], Some(0)), Some(1));
     assert_eq!(choose(&[up, up, none], Some(1)), Some(1), "it stays while it has a link");
     assert_eq!(choose(&[up, up, up], Some(1)), Some(2), "USB comes first");
+    // Wi-Fi, in the last place: a cable comes first.
+    assert_eq!(choose_with_air(&[down, none, up], Some(0)), Some(2));
+    assert_eq!(choose_with_air(&[up, none, up], Some(2)), Some(0));
+    assert_eq!(choose_with_air(&[down, none, down], Some(2)), Some(0));
+    assert_eq!(choose_with_air(&[none, none, down], None), Some(2), "the only one");
+    assert_eq!(choose_with_air(&[none, up, up], Some(2)), Some(1), "one on USB too");
     assert_eq!(choose(&[down, down, none], Some(2)), Some(0), "it was taken out");
     assert_eq!(choose(&[none, up, none], Some(0)), Some(1));
     assert_eq!(choose(&[up, none, none], Some(9)), Some(0));

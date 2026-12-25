@@ -1,0 +1,6 @@
+# The program that Atheros' AR9271 USB Wi-Fi adapters run: Qualcomm Atheros'
+# open-ath9k-htc-firmware (BSD-like and GPL licences, see its copyright file,
+# which goes on the disk with it), as Debian builds it. Unmodified, and
+# not a part of jinxed: it runs in the adapter. Fetched by tools/make-wifi.sh.
+# url and sha256 of the package
+https://snapshot.debian.org/archive/debian/20261201T000000Z/pool/main/o/open-ath9k-htc-firmware/firmware-ath9k-htc_1.4.0-110-ge888634%2Bdfsg1-0.4_all.deb 9bcb9c3535753268a4ffe66a2b5e1004cc178b750e6d973d6316568fd245fe19

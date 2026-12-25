@@ -40,6 +40,16 @@ pub fn choose(links: &[Option<Link>], now: Option<usize>) -> Option<usize> {
     usb.or(now.filter(good)).or_else(|| (0..links.len()).find(good))
 }
 
+/// As `choose`, with a Wi-Fi card in the last place: used when it is on a
+/// network and no other card has a cable, or when it is the only one.
+pub fn choose_with_air(links: &[Option<Link>], now: Option<usize>) -> Option<usize> {
+    let (air, wired) = links.split_last()?;
+    let air = air.map(|l| (l, wired.len()));
+    let cable = wired.iter().flatten().any(|l| *l == Link::Up);
+    let alone = air.filter(|a| a.0 == Link::Up && !cable);
+    alone.map(|a| a.1).or_else(|| choose(wired, now.filter(|n| *n < wired.len()))).or(air.map(|a| a.1))
+}
+
 /// Intel gigabit cards: all take the same legacy descriptors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {

@@ -11,6 +11,8 @@ use crate::desktop::draw::{
 use crate::desktop::draw::controls;
 use crate::gfx::{Canvas, Font, CELL_H, CELL_W};
 use crate::mac;
+use crate::wifi::{bars, Security};
+use super::wifi::Chosen;
 use crate::taskbar::{VISIBILITY_NAMES, WIDGETS};
 use lang::{say, t, tr};
 
@@ -31,6 +33,12 @@ impl<const N: usize> Buf<N> {
 
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.b[..self.n]).unwrap_or("")
+    }
+
+    /// For what held a secret.
+    pub fn wipe(&mut self) {
+        crate::crypto::wipe(&mut self.b);
+        self.n = 0;
     }
 }
 
@@ -227,6 +235,19 @@ impl Page<'_, '_> {
         self.raw(r.x + 10, r.y + (r.h - CELL_H) / 2, value, if enabled { TEXT_BRIGHT } else { OFF });
     }
 
+    /// A password's dots, the last ones if they do not all fit, then the
+    /// cursor.
+    fn dots(&mut self, f: Rect, n: usize, cursor: bool) {
+        let mut x = f.x + 12;
+        for _ in 0..n.min(((f.w - 34) / 8) as usize) {
+            self.fill(Rect::new(x + 2, f.y + 12, 4, 4), TEXT_BRIGHT);
+            x += 8;
+        }
+        if cursor {
+            self.fill(Rect::new(x + 1, f.y + 6, 2, 16), TEXT);
+        }
+    }
+
     /// "< value >".
     fn selector(&mut self, r: Rect, value: &str) {
         if self.mac {
@@ -341,8 +362,8 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
         Section::Taskbar => taskbar_page(&mut p, v),
         Section::Display => display(&mut p, v),
         Section::Sound => sound(&mut p, v),
-        Section::Bluetooth => wireless(&mut p, "bluetooth", "paired devices will appear here", "search"),
-        Section::WiFi => wireless(&mut p, "wi-fi", "networks will appear here", "scan"),
+        Section::Bluetooth => bluetooth(&mut p),
+        Section::WiFi => wifi(&mut p, s, v),
         Section::Drivers => drivers(&mut p, v),
         Section::Account => account(&mut p, s, v),
         Section::Keyboard => keyboard(&mut p, v),
@@ -771,28 +792,120 @@ fn sound(p: &mut Page, v: &View) {
     p.foot("48 kHz · 16-bit stereo", t!("output 1 of 1"));
 }
 
-fn wireless(p: &mut Page, name: &str, empty: &str, button: &str) {
+fn bluetooth(p: &mut Page) {
     p.group(ROWS_Y - 2, ROWS_Y + 40);
-    p.row(ROWS_Y, name, true);
+    p.row(ROWS_Y, "bluetooth", true);
     p.toggle(Rect::new(CX, ROWS_Y + 10, 36, 18), false, false);
     p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), "no adapter driver yet - coming later.", t!(" jinxed cannot use it so far."));
     let t = Rect::new(PX, ROWS_Y + 96, PR - PX, 150);
-    let cols: &[(i32, &str)] = if name == "wi-fi" {
-        &[(12, "network"), (220, "security"), (380, "signal")]
-    } else {
-        &[(12, "device"), (220, "state")]
-    };
-    p.table(t, cols);
+    p.table(t, &[(12, "device"), (220, "state")]);
     p.label(Rect::new(t.x, t.y + 24, t.w, t.h - 24), "nothing to show", GREY);
-    p.foot(empty, "");
+    p.foot("paired devices will appear here", "");
     if p.mac {
         let r = p.at(foot_button(76));
-        controls::button(p.c, &p.a.label(), r, button, false, false);
+        controls::button(p.c, &p.a.label(), r, "search", false, false);
     } else {
         p.fill(foot_button(76), BLACK);
         p.frame(foot_button(76), DARK_LINE);
-        p.label(foot_button(76), button, OFF);
+        p.label(foot_button(76), "search", OFF);
     }
+}
+
+fn wifi(p: &mut Page, s: &Settings, v: &View) {
+    let (air, form) = (&v.air, &s.wifi);
+    p.group(ROWS_Y - 2, ROWS_Y + 40);
+    p.row(ROWS_Y, "wi-fi", true);
+    p.toggle(air_toggle(), air.on && air.lack.is_none(), air.lack.is_none());
+    if let Some((why, what)) = air.lack {
+        return p.note(Rect::new(PX, ROWS_Y + 48, PR - PX, 32), why, what);
+    }
+    let mut now = Buf::<128>::new();
+    let _ = air.say(&mut now);
+    // A name can be long: not past the page.
+    let clip = p.c.clip();
+    p.c.set_clip(clip.intersect(p.at(Rect::new(PX, ROWS_Y, PR - PX, 40))));
+    p.said(air_toggle().right() + 40, ROWS_Y + 11, now.as_str(), DIM);
+    p.c.set_clip(clip);
+
+    let t = near_table();
+    p.table(t, &[(12, "network"), (330, "security"), (470, "signal")]);
+    if air.near.is_empty() {
+        p.label(Rect::new(t.x, t.y + 24, t.w, t.h - 24), "nothing to show", GREY);
+    }
+    let chosen = form.now(air.near);
+    for (i, n) in air.near.iter().take(super::wifi::SHOWN).enumerate() {
+        let r = near_row(i);
+        let lit = chosen == Some(*n);
+        if lit {
+            p.fill(r, if p.mac { mac::deep(accent()) } else { HOVER });
+        }
+        let (col, dim) = if lit && !p.mac { (BLACK, BLACK) } else { (TEXT_BRIGHT, DIM) };
+        let mut name = Buf::<100>::new();
+        let _ = write!(name, "{}", n.name);
+        let x = p.raw(r.x + 12, r.y + 5, name.as_str(), col);
+        if n.used || n.known && n.signal != super::wifi::NOT_NEAR {
+            p.text(x + 12, r.y + 5, if n.used { "in use" } else { "known" }, dim);
+        }
+        if n.security != Security::Open {
+            lock(p, r.x + 332, r.y + 7, col);
+        }
+        p.said(r.x + 350, r.y + 5, n.security.name(), dim);
+        if n.signal == super::wifi::NOT_NEAR {
+            p.text(r.x + 470, r.y + 5, "not near", dim);
+            continue;
+        }
+        for k in 0..4 {
+            let h = 4 + 3 * k;
+            let on = k < bars(n.signal) as i32;
+            p.fill(Rect::new(r.x + 470 + k * 6, r.y + 19 - h, 4, h), if on { col } else { OFF });
+        }
+        let mut dbm = Buf::<12>::new();
+        let _ = write!(dbm, "{} dBm", n.signal);
+        p.raw(r.x + 504, r.y + 5, dbm.as_str(), dim);
+    }
+
+    if let Some(what) = form.chosen {
+        let (n, f, j) = (name_field(), secret_field(), join_button());
+        p.group(n.y - 6, j.bottom() + 6);
+        p.row(n.y - 6, "network", true);
+        let mut name = Buf::<100>::new();
+        let _ = match what {
+            Chosen::Near(n) => write!(name, "{}", n.name),
+            Chosen::Hidden => name.write_str(form.name.get()),
+        };
+        p.field(n, name.as_str(), form.asks_name());
+        if form.asks_name() && form.at_name {
+            let x = n.x + 11 + p.a.name().width(name.as_str());
+            p.fill(Rect::new(x, n.y + 6, 2, 16), TEXT);
+        }
+        if form.asks_secret() {
+            p.row(f.y - 6, "password", true);
+            p.field(f, "", true);
+            p.dots(f, form.secret.get().len(), !form.at_name);
+            let hint = match chosen {
+                Some(n) if n.known => "empty: the one known",
+                Some(_) => "then Enter",
+                None => "empty: no password",
+            };
+            p.text(f.right() + 12, f.y + 6, hint, GREY);
+        }
+        p.button(j, if chosen.is_some_and(|n| n.used) { "disconnect" } else { "connect" }, true);
+        if chosen.is_some_and(|n| n.known) {
+            p.button(forget_button(), "forget", false);
+        }
+        p.text(CX, j.bottom() + 12, form.note, accent());
+    }
+    p.foot("click a network to join it", "");
+    if air.on {
+        p.button(foot_button(HIDDEN_W), "a hidden network", false);
+    }
+}
+
+/// A padlock, 9 x 11.
+fn lock(p: &mut Page, x: i32, y: i32, col: Color) {
+    let col = if p.mac { light(col) } else { col };
+    p.frame(Rect::new(x + 2, y, 5, 6), col);
+    p.fill(Rect::new(x, y + 5, 9, 6), col);
 }
 
 fn drivers(p: &mut Page, v: &View) {
@@ -834,13 +947,7 @@ fn account(p: &mut Page, s: &Settings, v: &View) {
         p.group(f.y - 6, f.bottom() + 50);
         p.row(f.y - 6, "password", p.mac);
         p.field(f, "", true);
-        // The dots, the last ones if they do not all fit, then the cursor.
-        let mut x = f.x + 12;
-        for _ in 0..s.password.len().min(((f.w - 34) / 8) as usize) {
-            p.fill(Rect::new(x + 2, f.y + 12, 4, 4), TEXT_BRIGHT);
-            x += 8;
-        }
-        p.fill(Rect::new(x + 1, f.y + 6, 2, 16), TEXT);
+        p.dots(f, s.password.len(), true);
         p.text(f.x, f.bottom() + 8, s.password.asks(), GREY);
         p.text(f.x, f.bottom() + 28, s.password.note, accent());
     }

@@ -33,9 +33,12 @@ impl<const N: usize> Bytes<N> {
     pub const EMPTY: Self = Bytes { len: 0, b: [0; N] };
 
     /// None if it is too long.
-    pub fn new(s: &[u8]) -> Option<Self> {
+    pub const fn new(s: &[u8]) -> Option<Self> {
+        if s.len() > N {
+            return None;
+        }
         let mut n = Self::EMPTY;
-        n.b.get_mut(..s.len())?.copy_from_slice(s);
+        n.b.split_at_mut(s.len()).0.copy_from_slice(s);
         n.len = s.len() as u8;
         Some(n)
     }
@@ -97,13 +100,14 @@ pub enum Security {
 }
 
 impl Security {
+    /// In the language in use.
     pub fn name(self) -> &'static str {
         match self {
-            Security::Open => "open",
+            Security::Open => lang::t!("unprotected"),
             Security::Wpa2 => "wpa2",
             Security::Wpa2Wpa3 => "wpa2/wpa3",
             Security::Wpa3 => "wpa3",
-            Security::Other => "not supported",
+            Security::Other => lang::t!("not supported"),
         }
     }
 }

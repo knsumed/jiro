@@ -142,13 +142,13 @@ pub fn change_code(r: Result<(), jfs::Error>) -> i64 {
 /// or `name/` for a folder, as many whole lines as fit in `buf`; returns
 /// the length all the lines need (past `buf.len()`, the program asks again
 /// with more room). `list` calls its argument for each thing and is false
-/// for a missing folder (then None). The account file is never named.
+/// for a missing folder (then None). `PRIVATE` is never named.
 pub fn list_lines(folder: &str, buf: &mut [u8], list: impl FnOnce(&mut dyn FnMut(&str, bool)) -> bool) -> Option<usize> {
     let mut need = 0usize;
     let mut full = false;
     let ok = list(&mut |name, is_folder| {
-        let in_folder = crate::account::PATH.strip_prefix(folder.trim_end_matches('/')).and_then(|r| r.strip_prefix('/'));
-        if in_folder == Some(name) {
+        let private = |p: &&str| p.strip_prefix(folder.trim_end_matches('/')).and_then(|r| r.strip_prefix('/')) == Some(name);
+        if PRIVATE.iter().any(private) {
             return;
         }
         let n = name.len() + is_folder as usize + 1;
@@ -166,18 +166,21 @@ pub fn list_lines(folder: &str, buf: &mut [u8], list: impl FnOnce(&mut dyn FnMut
     if ok { Some(need) } else { None }
 }
 
-/// The account file: no program reads or writes it, and jsh does not
-/// show or change it (the installer writes it; settings will change it).
+/// The account file and the Wi-Fi's passwords: no program reads or writes
+/// them, and jsh does not show or change them (the installer and the
+/// settings write them).
+const PRIVATE: [&str; 2] = [crate::account::PATH, crate::wifi::known::PATH];
+
 pub fn is_private(path: &str) -> bool {
-    path == crate::account::PATH
+    PRIVATE.contains(&path)
 }
 
-/// True for the folders below /arcane that hold the account file: moving or
+/// True for the folders below /arcane that hold a private file: moving or
 /// deleting them would take it along. (/ and /arcane themselves can never be
 /// changed: jfs refuses.)
 pub fn holds_private(path: &str) -> bool {
     path.len() > jfs::ROOT.len()
-        && crate::account::PATH.strip_prefix(path).is_some_and(|rest| rest.starts_with('/'))
+        && PRIVATE.iter().any(|p| p.strip_prefix(path).is_some_and(|rest| rest.starts_with('/')))
 }
 
 #[cfg(test)]
@@ -190,7 +193,7 @@ mod tests {
 
     #[test]
     fn list_lines_names_things_and_hides_the_account() {
-        let things: &[(&str, bool)] = &[("account.txt", false), ("programs", true), ("certs.pem", false)];
+        let things: &[(&str, bool)] = &[("account.txt", false), ("wifi.txt", false), ("programs", true), ("certs.pem", false)];
         let each = |f: &mut dyn FnMut(&str, bool)| {
             for &(n, d) in things {
                 f(n, d);
@@ -202,19 +205,19 @@ mod tests {
         assert_eq!(&buf[..n], b"programs/\ncerts.pem\n");
         // In another folder, account.txt is an ordinary name.
         let n = list_lines("/arcane/home", &mut buf, each).unwrap();
-        assert_eq!(&buf[..n], b"account.txt\nprograms/\ncerts.pem\n");
+        assert_eq!(&buf[..n], b"account.txt\nwifi.txt\nprograms/\ncerts.pem\n");
         // Too small: whole lines only, and the length all of them need.
         let mut small = [b'x'; 12];
-        assert_eq!(list_lines("/arcane/home", &mut small, each), Some(32));
+        assert_eq!(list_lines("/arcane/home", &mut small, each), Some(41));
         assert_eq!(&small, b"account.txt\n");
         let mut none = [0u8; 0];
-        assert_eq!(list_lines("/", &mut none, each), Some(32));
+        assert_eq!(list_lines("/", &mut none, each), Some(41));
         assert_eq!(list_lines("/nothing", &mut buf, |_| false), None);
     }
 
     #[test]
     fn the_account_file_is_private() {
-        assert!(is_private("/arcane/system/account.txt"));
+        assert!(is_private("/arcane/system/account.txt") && is_private("/arcane/system/wifi.txt"));
         assert!(!is_private("/arcane/system/account.txt2"));
         assert!(!is_private("/arcane/home/account.txt"));
         assert!(holds_private("/arcane/system"));
@@ -459,10 +462,10 @@ pub fn is_media(path: &str) -> bool {
     path.strip_prefix(MEDIA).is_some_and(|r| r.is_empty() || r.starts_with('/'))
 }
 
-/// Whether `path` holds the account file or is it, `/` included: never
+/// Whether `path` holds a private file or is one, `/` included: never
 /// copied, moved or deleted with all it holds.
 pub fn has_private(path: &str) -> bool {
-    is_within(crate::account::PATH, path)
+    PRIVATE.iter().any(|p| is_within(p, path))
 }
 
 /// arcane's own folders: `/`, `/arcane`, the folders in it, and the system's

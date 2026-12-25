@@ -45,6 +45,8 @@ pub const HELP: Row = [
   smart                the disks, and what they say of their health
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
+  wifi                 the Wi-Fi networks; wifi join <name> [password], on, off,
+                       leave, forget <name>, hidden <name> [password]
   battery              the battery, the mains and the temperature
   notify <title> [text]  show a notification (-u: it stays until clicked)
   clear                clear the screen
@@ -105,6 +107,8 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   smart                les disques, et ce qu’ils disent de leur santé
   volume [0-100]       afficher ou régler le volume
   net                  la carte réseau et ses adresses (run ping, run get)
+  wifi                 le Wi-Fi ; wifi join <nom> [mot de passe], on, off,
+                       leave, forget <nom>, hidden <nom> [mot de passe]
   battery              la batterie, le secteur et la température
   notify <titre> [texte]  montrer une notification (-u : jusqu’à un clic)
   clear                effacer l’écran
@@ -165,6 +169,8 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   smart                los discos, y lo que dicen de su salud
   volume [0-100]       mostrar o ajustar el volumen
   net                  la tarjeta de red y sus direcciones (run ping, run get)
+  wifi                 el wifi; wifi join <nombre> [contraseña], on, off,
+                       leave, forget <nombre>, hidden <nombre> [contraseña]
   battery              la batería, la corriente y la temperatura
   notify <título> [texto]  mostrar una notificación (-u: hasta un clic)
   clear                borrar la pantalla
@@ -226,6 +232,8 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   smart                die Laufwerke, und was sie über ihren Zustand sagen
   volume [0-100]       die Lautstärke anzeigen oder einstellen
   net                  die Netzwerkkarte und Adressen (run ping, run get)
+  wifi                 die WLAN-Netze; wifi join <Name> [Passwort], on, off,
+                       leave, forget <Name>, hidden <Name> [Passwort]
   battery              Akku, Netzstrom und Temperatur
   notify <Titel> [Text]  eine Mitteilung zeigen (-u: bis zum Klick)
   clear                den Bildschirm leeren
@@ -248,7 +256,7 @@ a && b: b, wenn a gut ging    a || b: b, wenn nicht    a ; b, a & b: beide
 ];
 
 pub const ROWS: &[Row] = &[
-    ["{}: the account file is private", "{} : le fichier du compte est privé", "{}: el archivo de la cuenta es privado", "{}: die Kontodatei ist privat"],
+    ["{}: this file is private", "{} : ce fichier est privé", "{}: ese archivo es privado", "{}: diese Datei ist privat"],
     ["usage: {} NAME=value", "usage : {} NOM=valeur", "uso: {} NOMBRE=valor", "Aufruf: {} NAME=Wert"],
     ["{}: a value with spaces goes in quotes (NAME=\"a b\"); a command after NAME=value is not run yet", "{} : une valeur avec des espaces se met entre guillemets (NOM=\"a b\") ; une commande après NOM=valeur n’est pas encore exécutée", "{}: un valor con espacios va entre comillas (NOMBRE=\"a b\"); una orden tras NOMBRE=valor aún no se ejecuta", "{}: ein Wert mit Leerzeichen gehört in Anführungszeichen (NAME=\"a b\"); ein Befehl nach NAME=Wert wird noch nicht ausgeführt"],
     ["{}: bad name: {}", "{} : nom incorrect : {}", "{}: nombre incorrecto: {}", "{}: ungültiger Name: {}"],
@@ -317,6 +325,11 @@ pub const ROWS: &[Row] = &[
     ["usage: touch <file>", "usage : touch <fichier>", "uso: touch <archivo>", "Aufruf: touch <Datei>"],
     ["usage: volume [0-100]", "usage : volume [0-100]", "uso: volume [0-100]", "Aufruf: volume [0-100]"],
     ["usage: net", "usage : net", "uso: net", "Aufruf: net"],
+    ["usage: wifi [on|off|leave], wifi join|hidden <name> [password], wifi forget <name>", "usage : wifi [on|off|leave], wifi join|hidden <nom> [mot de passe], wifi forget <nom>", "uso: wifi [on|off|leave], wifi join|hidden <nombre> [contraseña], wifi forget <nombre>", "Aufruf: wifi [on|off|leave], wifi join|hidden <Name> [Passwort], wifi forget <Name>"],
+    ["wifi: {}", "wifi : {}", "wifi: {}", "wifi: {}"],
+    ["wifi: not known: {}", "wifi : inconnu : {}", "wifi: no conocida: {}", "wifi: nicht bekannt: {}"],
+    ["a name has 1 to 32 bytes", "un nom a de 1 à 32 octets", "un nombre tiene de 1 a 32 bytes", "ein Name hat 1 bis 32 Bytes"],
+    ["forgotten: {}", "oublié : {}", "olvidada: {}", "vergessen: {}"],
     ["arcane 0.1 - jinxed micro-kernel, jyu terminal, jsh shell, jfs disk\n", "arcane 0.1 - micro-noyau jinxed, terminal jyu, shell jsh, disque jfs\n", "arcane 0.1 - micronúcleo jinxed, terminal jyu, shell jsh, disco jfs\n", "arcane 0.1 - Mikrokern jinxed, Terminal jyu, Shell jsh, Laufwerk jfs\n"],
     ["files are kept in memory only\n", "les fichiers restent en mémoire seulement\n", "los archivos solo se guardan en memoria\n", "Dateien bleiben nur im Speicher\n"],
     ["disk: {} KiB, {} KiB used, {} file{|s}, {} folder{|s}", "disque : {} Kio, {} Kio utilisé{|s}, {} fichier{|s}, {} dossier{|s}", "disco: {} KiB, {} KiB usado{|s}, {} archivo{|s}, {} carpeta{|s}", "Laufwerk: {} KiB, {} KiB belegt, {} Datei{|en}, {} Ordner"],

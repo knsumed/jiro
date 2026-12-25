@@ -4,7 +4,7 @@
 use core::fmt::Write;
 
 use jfs::{Disk, Error, Kind, Volume};
-use lang::{sayln, t};
+use lang::{sayln, t, tr};
 
 use crate::bad;
 
@@ -17,13 +17,14 @@ use crate::latin;
 use crate::notify::Line;
 use crate::services::Name;
 use crate::settings::draw::Buf;
+use crate::wifi::{self, known::Network};
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 42] = [
+pub const COMMANDS: [&str; 43] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "wifi", "battery", "clear", "about", "jfetch", "history",
     "notify",
 ];
 
@@ -229,6 +230,8 @@ pub enum Effect {
     Volume(Option<u8>),
     /// Show the network: the card and the addresses.
     Net,
+    /// Show the Wi-Fi networks, or join one.
+    Wifi(Wifi),
     /// Show the battery, the mains, the temperature and the lid.
     Battery,
     /// Show what the disks say of their health.
@@ -239,6 +242,29 @@ pub enum Effect {
     Jfetch(jfetch::Local),
     /// Show the day, the time, or both (`date`, `time`).
     Clock { date: bool, time: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wifi {
+    Show,
+    On(bool),
+    /// Without a password: the one known, if there is one.
+    Join(Network),
+    Leave,
+    Forget(wifi::Name),
+}
+
+/// `line` as the history and the log keep it: without what follows `wifi
+/// join`, which may be a password.
+pub fn kept(line: &str) -> &str {
+    let mut before = "";
+    for w in line.split_ascii_whitespace() {
+        if before.eq_ignore_ascii_case("wifi") && matches!(w, "join" | "hidden") {
+            return &line[..w.as_ptr() as usize - line.as_ptr() as usize + w.len()];
+        }
+        before = w.rsplit(['&', '|', ';']).next().unwrap_or(w);
+    }
+    line
 }
 
 pub struct Shell {
@@ -254,6 +280,25 @@ pub struct Shell {
     old: Path,
     /// Whether the last line went well (`$?`).
     status: bool,
+}
+
+/// What `wifi` with `args` asks for, or what is wrong with it (None: all).
+fn wifi_command(args: &[&str]) -> Result<Wifi, Option<&'static str>> {
+    let name = |n: &str| wifi::Name::new(n.as_bytes()).filter(|n| !n.get().is_empty()).ok_or(Some(lang::key!("a name has 1 to 32 bytes")));
+    Ok(match args {
+        [] => Wifi::Show,
+        ["on"] => Wifi::On(true),
+        ["off"] => Wifi::On(false),
+        ["leave"] => Wifi::Leave,
+        ["forget", n] => Wifi::Forget(name(n)?),
+        [how @ ("join" | "hidden"), n, rest @ ..] if rest.len() < 2 => {
+            let typed = rest.first().map_or(&b""[..], |s| s.as_bytes());
+            let secret = wifi::Secret::new(typed).filter(|_| rest.is_empty() || wifi::good_secret(typed));
+            let secret = secret.ok_or(Some(lang::key!("a password has 8 to 63 characters")))?;
+            Wifi::Join(Network { name: name(n)?, secret, only_wpa3: false, hidden: *how == "hidden" })
+        }
+        _ => return Err(None),
+    })
 }
 
 /// Most names offered by one completion.
@@ -307,7 +352,7 @@ impl Row {
 }
 
 fn private(out: &mut (impl Write + ?Sized), cmd: &str) -> core::fmt::Result {
-    bad!(out, "{}: the account file is private", cmd)
+    bad!(out, "{}: this file is private", cmd)
 }
 
 impl Default for Shell {
@@ -882,6 +927,11 @@ impl Shell {
             ("volume", ..) => bad!(out, "usage: volume [0-100]"),
             ("net", None, _) => return Effect::Net,
             ("net", ..) => bad!(out, "usage: net"),
+            ("wifi", ..) => match wifi_command(args) {
+                Ok(what) => return Effect::Wifi(what),
+                Err(Some(why)) => bad!(out, "wifi: {}", tr(why)),
+                Err(None) => bad!(out, "usage: wifi [on|off|leave], wifi join|hidden <name> [password], wifi forget <name>"),
+            },
             ("battery", None, _) => return Effect::Battery,
             ("battery", ..) => bad!(out, "usage: battery"),
             ("notify", ..) => {

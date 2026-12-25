@@ -56,6 +56,19 @@ pub enum Why {
     NotFound,
 }
 
+impl Why {
+    pub fn text(self) -> &'static str {
+        match self {
+            Why::Password => lang::key!("the password is wrong"),
+            Why::NoAnswer => lang::key!("it does not answer"),
+            Why::Refused(_) => lang::key!("it refused"),
+            Why::Fake => lang::key!("it may not be the real one"),
+            Why::Lost => lang::key!("the connection was lost"),
+            Why::NotFound => lang::key!("it is not near"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Off,
@@ -273,7 +286,7 @@ impl Station {
     pub fn protection(&self) -> &'static str {
         match self.target.map(|t| t.akm) {
             Some(frame::SAE) => "wpa3",
-            Some(0) => "open",
+            Some(0) => "unprotected",
             Some(_) => "wpa2",
             None => "",
         }

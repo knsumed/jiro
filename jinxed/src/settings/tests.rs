@@ -2,8 +2,27 @@ use super::*;
 use crate::appearance::{RED, JINX};
 use crate::desktop::draw::Assets;
 use crate::gfx::Canvas;
+use crate::keyboard::Key;
+use crate::wifi::station::{Near, State, Why};
+use crate::wifi::Security;
 
 const DRIVERS: [Driver; 3] = [("display", "GOP framebuffer", true), ("sound", "AC'97", false), ("wi-fi", "", false)];
+
+const fn near(name: &[u8], signal: i8, security: Security, known: bool, used: bool) -> Near {
+    match crate::wifi::Name::new(name) {
+        Some(name) => Near { name, signal, channel: 6, security, known, used },
+        None => panic!(),
+    }
+}
+
+const NEAR: [Near; 5] = [
+    near(b"home", -52, Security::Wpa3, true, true),
+    near(b"caf\xC3\xA9 with a name of 32 bytes!!", -60, Security::Wpa2, false, false),
+    near(b"station", -70, Security::Open, false, false),
+    near(b"office", -88, Security::Other, false, false),
+    near(b"parents", wifi::NOT_NEAR, Security::Wpa2, true, false),
+];
+const AIR: wifi::Air = wifi::Air { lack: None, state: State::Online, with: Some((NEAR[0].name, -52)), protection: "wpa3", near: &NEAR, ..wifi::Air::NONE };
 
 fn facts() -> Facts<'static> {
     Facts {
@@ -56,6 +75,7 @@ impl World {
             clock: (true, "set from the network"),
             pictures: &self.pictures,
             services: &self.services,
+            air: AIR,
             facts: &self.facts,
             note: None,
         }
@@ -211,6 +231,36 @@ fn names_keep_whole_characters() {
 }
 
 #[test]
+fn the_wifi_page() {
+    let w = World::new();
+    let mut s = Settings::new();
+    s.open(Section::WiFi);
+    assert_eq!(click(&mut s, &w, air_toggle()), Effect::Air(false));
+    // The one in use is left, or forgotten.
+    click(&mut s, &w, near_row(0));
+    assert_eq!(click(&mut s, &w, join_button()), Effect::Leave);
+    assert_eq!(click(&mut s, &w, forget_button()), Effect::Forget(NEAR[0].name));
+    assert!(s.wifi.chosen.is_none());
+    // One with a password, then one without.
+    click(&mut s, &w, near_row(1));
+    assert_eq!(click(&mut s, &w, forget_button()), Effect::None, "not known");
+    "password".chars().for_each(|c| assert_eq!(s.wifi.key(Key::Char(c)), Some(Effect::Redraw)));
+    assert!(matches!(click(&mut s, &w, join_button()), Effect::Join(n) if n.name == NEAR[1].name && n.secret.get() == b"password"));
+    click(&mut s, &w, near_row(2));
+    assert!(matches!(click(&mut s, &w, join_button()), Effect::Join(n) if n.name == NEAR[2].name && n.secret.get().is_empty()));
+    assert_eq!(click(&mut s, &w, near_row(7)), Effect::None, "no such row");
+    // A hidden one; and nothing half typed stays.
+    click(&mut s, &w, foot_button(HIDDEN_W));
+    assert_eq!(s.wifi.chosen, Some(wifi::Chosen::Hidden));
+    s.open(Section::WiFi);
+    assert_eq!(s.wifi.chosen, None);
+    // Nothing to click without a card.
+    let v = View { air: wifi::Air::NONE, ..w.view() };
+    let (x, y) = centre(near_row(0));
+    assert_eq!(s.click(&v, x, y), Effect::None);
+}
+
+#[test]
 fn every_page_draws_inside_the_window() {
     let a = Assets::load();
     let w = World::new();
@@ -362,6 +412,32 @@ fn every_page_fits_in_every_language() {
     }
     for note in ["wrong password, try again", "changed", "not changed: the disk said no"] {
         s.password.note = note;
+        page(&w, &s, &|_| {});
+    }
+    // Wi-Fi: what is wrong with the card, what it does, and each network.
+    s.open(Section::WiFi);
+    for (why, what) in [
+        ("no Wi-Fi card found", ""),
+        ("the Wi-Fi adapter is starting", ""),
+        ("a file for the adapter is missing:", " /arcane/system/firmware/htc_9271.fw"),
+        ("the Wi-Fi adapter stopped working:", " it did not take its program"),
+        ("this Wi-Fi card is not supported yet:", " MediaTek 14c3:7961"),
+    ] {
+        page(&w, &s, &|v| v.air = wifi::Air { lack: Some((why, what)), ..wifi::Air::NONE });
+    }
+    for why in [Why::Password, Why::NoAnswer, Why::Refused(1), Why::Fake, Why::Lost, Why::NotFound] {
+        page(&w, &s, &|v| v.air = wifi::Air { state: State::Idle, error: Some((NEAR[0].name, why)), near: &[], ..AIR });
+    }
+    for state in [State::Off, State::Joining, State::Looking] {
+        page(&w, &s, &|v| v.air.state = state);
+    }
+    for i in 0..NEAR.len() {
+        s.wifi.choose(Some(wifi::Chosen::Near(NEAR[i])));
+        page(&w, &s, &|_| {});
+    }
+    s.wifi.choose(Some(wifi::Chosen::Hidden));
+    for note in ["this kind of protection is not supported", "the network's name first", "a password has 8 to 63 characters"] {
+        s.wifi.note = note;
         page(&w, &s, &|_| {});
     }
     crate::gfx::tests::texts::all_fit();

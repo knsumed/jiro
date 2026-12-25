@@ -242,3 +242,18 @@ fn frames_in_and_out() {
     assert!(b.has_room());
     assert!(b.wrap(&[0x88; 3000], true, &mut to).is_none());
 }
+
+#[test]
+fn its_pipes() {
+    let end = |a: u8, kind: u8, size: u16| [7, 5, a, kind, size as u8, (size >> 8) as u8, 1];
+    let mut d = vec![9, 2, 60, 0, 1, 1, 0, 0x80, 250, 9, 4, 0, 0, 6, 0xFF, 0, 0, 0];
+    for e in [end(1, 2, 512), end(0x82, 2, 512), end(0x83, 3, 64), end(4, 3, 64)] {
+        d.extend(e);
+    }
+    d.resize(255, 0);
+    let e = ends(&d).unwrap();
+    assert_eq!(e.map(|e| (e.dci, e.mps, e.every)), [(7, 64, Some(1)), (8, 64, Some(1)), (5, 512, None), (2, 512, None)]);
+    d[39] = 1;
+    assert_eq!(ends(&d), None, "one with a length of 1");
+    assert_eq!(ends(&[]), None);
+}

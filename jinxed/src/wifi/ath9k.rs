@@ -72,6 +72,40 @@ pub const PART: usize = 4096;
 pub const LOAD: u8 = 0x30;
 pub const START: u8 = 0x31;
 
+/// One of the adapter's pipes, as a USB controller wants it: its number and
+/// direction (2n, or 2n + 1 in), the size of its packets, and how often an
+/// interrupt pipe is looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct End {
+    pub dci: u32,
+    pub mps: u32,
+    pub every: Option<u8>,
+}
+
+/// Its pipes in configuration `desc`: answers in, commands out, frames in,
+/// frames out. None if one is not there.
+pub fn ends(desc: &[u8]) -> Option<[End; 4]> {
+    let find = |address: u8| {
+        let mut d = desc;
+        while let Some(&[len, kind]) = d.first_chunk() {
+            let one = d.get(..len as usize).filter(|o| o.len() >= 2)?;
+            if kind == 5 && one.len() >= 7 && one[2] == address {
+                let mps = u16::from_le_bytes([one[4], one[5]]) as u32 & 0x7FF;
+                let dci = (address as u32 & 15) * 2 + (address as u32 >> 7);
+                let every = match one[3] & 3 {
+                    2 => None,
+                    3 => Some(one[6]),
+                    _ => return None,
+                };
+                return (8..=1024).contains(&mps).then_some(End { dci, mps, every });
+            }
+            d = &d[len as usize..];
+        }
+        None
+    };
+    Some([find(0x83)?, find(4)?, find(0x82)?, find(1)?])
+}
+
 /// The longest message out, and what frames come in: a transfer of `AIR`
 /// bytes has several, and the last may go on in the next.
 pub const OUT_MAX: usize = 2048;

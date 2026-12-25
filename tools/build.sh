@@ -56,6 +56,14 @@ else
   echo "build: no Wayland packages (tools/update-wayland.sh failed)" >&2
 fi
 
+# The program of the USB Wi-Fi adapters jinxed knows (tools/wifi.lock).
+if tools/make-wifi.sh >/dev/null 2>&1; then
+  mkdir -p build/root/arcane/system/firmware
+  cp build/wifi/htc_9271.fw build/wifi/htc_9271.txt build/root/arcane/system/firmware/
+else
+  echo "build: no Wi-Fi firmware (tools/make-wifi.sh failed)" >&2
+fi
+
 # ARCANE_STYLE=classic: a disk whose desktop has the flat look (the boot
 # tests know where everything is in it).
 if [ -n "${ARCANE_STYLE:-}" ]; then echo "style $ARCANE_STYLE" > build/root/arcane/system/appearance.txt; fi

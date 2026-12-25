@@ -1587,7 +1587,7 @@ colours_in login-box 0 0 800 700 232323 3a7bd5 c9b98f
 pixel login-wrong 850 380 3a7bd5
 serial_has login "jsh> run peek"
 serial_has login "peek: refused"
-serial_has login "cat: the account file is private"
+serial_has login "cat: this file is private"
 serial_has login "pao@arcane"
 serial_has login "theme: dark / #3a7bd5"
 if grep -q "hash\|salt" build/login.serial; then echo "FAIL [login] jfetch shows the account file"; ok=0

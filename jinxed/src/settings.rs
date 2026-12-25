@@ -8,10 +8,12 @@ use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
 use crate::keymap::{Layout, LAYOUTS};
 use crate::region::{Region, LANGUAGES, ZONES};
+use crate::wifi::known::Network;
 use crate::taskbar::{self, Config, Edge, Visibility, EDGES, MAX_SIZE, MIN_SIZE, VISIBILITIES};
 
 pub mod draw;
 pub mod password;
+pub mod wifi;
 #[cfg(test)]
 mod tests;
 
@@ -148,6 +150,7 @@ pub struct View<'a> {
     pub clock: (bool, &'static str),
     pub pictures: &'a [Name],
     pub services: &'a [Service],
+    pub air: wifi::Air<'a>,
     pub facts: &'a Facts<'a>,
     /// Why the last change did not happen ("not a picture arcane can read").
     pub note: Option<&'static str>,
@@ -169,6 +172,11 @@ pub enum Effect {
     Region(Region),
     /// The clock from the network, on or off.
     Clock(bool),
+    /// Wi-Fi, on or off.
+    Air(bool),
+    Join(Network),
+    Leave,
+    Forget(crate::wifi::Name),
     Restart,
     ShutDown,
     Start(Name),
@@ -203,6 +211,14 @@ pub enum Hit {
     Language(i32),
     Zone(i32),
     Clock,
+    Air,
+    /// Row `i` of the networks.
+    Near(usize),
+    Hidden,
+    /// The network's name, or else its password.
+    Field(bool),
+    Join,
+    Forget,
     Restart,
     ShutDown,
     Service(usize),
@@ -213,6 +229,7 @@ pub struct Settings {
     /// A slider held down: `Hit::Size` or `Hit::Volume`.
     sliding: Option<Hit>,
     pub password: password::Password,
+    pub wifi: wifi::Form,
 }
 
 impl Default for Settings {
@@ -223,7 +240,7 @@ impl Default for Settings {
 
 impl Settings {
     pub const fn new() -> Settings {
-        Settings { section: Section::Appearance, sliding: None, password: password::Password::new() }
+        Settings { section: Section::Appearance, sliding: None, password: password::Password::new(), wifi: wifi::Form::new() }
     }
 
     pub fn open(&mut self, s: Section) {
@@ -231,12 +248,13 @@ impl Settings {
         self.sliding = None;
         // Nothing half typed stays.
         self.password.done("");
+        self.wifi.clear();
     }
 
     /// A left click at `(x, y)` in the window's content.
     pub fn click(&mut self, v: &View, x: i32, y: i32) -> Effect {
         self.sliding = None;
-        let Some(hit) = hit_at(self.section, v, x, y) else { return Effect::None };
+        let Some(hit) = hit_at(self.section, &self.wifi, v, x, y) else { return Effect::None };
         if matches!(hit, Hit::Size | Hit::Volume) {
             self.sliding = Some(hit);
         }
@@ -343,6 +361,28 @@ impl Settings {
                 Effect::Region(region)
             }
             Hit::Clock => Effect::Clock(!v.clock.0),
+            Hit::Air => Effect::Air(!v.air.on),
+            Hit::Near(i) => {
+                self.wifi.choose(v.air.near.get(i).map(|n| wifi::Chosen::Near(*n)));
+                Effect::Redraw
+            }
+            Hit::Hidden => {
+                self.wifi.choose(Some(wifi::Chosen::Hidden));
+                Effect::Redraw
+            }
+            Hit::Field(name) => {
+                self.wifi.at_name = name;
+                Effect::Redraw
+            }
+            Hit::Join if self.wifi.now(v.air.near).is_some_and(|n| n.used) => Effect::Leave,
+            Hit::Join => self.wifi.join(),
+            Hit::Forget => match self.wifi.now(v.air.near) {
+                Some(n) => {
+                    self.wifi.clear();
+                    Effect::Forget(n.name)
+                }
+                None => Effect::None,
+            },
             Hit::Restart => Effect::Restart,
             Hit::ShutDown => Effect::ShutDown,
             Hit::Service(i) => match v.services[i] {
@@ -501,8 +541,45 @@ pub fn service_button(i: usize) -> Rect {
     Rect::new(r.right() - 76, r.y + 3, 68, 24)
 }
 
+pub fn air_toggle() -> Rect {
+    Rect::new(CX, ROWS_Y + 10, 36, 18)
+}
+
+/// The networks' table, and its row `i`.
+pub fn near_table() -> Rect {
+    Rect::new(PX, ROWS_Y + 48, PR - PX, 25 + wifi::SHOWN as i32 * 26)
+}
+
+pub fn near_row(i: usize) -> Rect {
+    let t = near_table();
+    Rect::new(t.x + 1, t.y + 25 + i as i32 * 26, t.w - 2, 26)
+}
+
+/// Under it, the network chosen: name, password, buttons.
+fn form_row(i: i32) -> i32 {
+    near_table().bottom() + 16 + i * 36
+}
+
+pub fn name_field() -> Rect {
+    Rect::new(CX, form_row(0), 300, 28)
+}
+
+pub fn secret_field() -> Rect {
+    Rect::new(CX, form_row(1), 300, 28)
+}
+
+pub fn join_button() -> Rect {
+    Rect::new(CX, form_row(2), 146, 28)
+}
+
+pub fn forget_button() -> Rect {
+    Rect::new(CX + 154, form_row(2), 146, 28)
+}
+
+pub const HIDDEN_W: i32 = 176;
+
 /// What is at `(x, y)` on section `s`'s page, or in the list.
-pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
+pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option<Hit> {
     if x < SIDE_W {
         return (0..SECTIONS.len()).find(|&i| side_row(i).contains(x, y)).map(Hit::Section);
     }
@@ -533,6 +610,25 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
                 Some(Hit::Mute)
             } else {
                 test_button().contains(x, y).then_some(Hit::Test)
+            }
+        }
+        Section::WiFi if v.air.lack.is_none() => {
+            let n = v.air.near.len().min(wifi::SHOWN);
+            let on = |r: Rect, there: bool| there && r.contains(x, y);
+            if on(air_toggle(), true) {
+                Some(Hit::Air)
+            } else if on(foot_button(HIDDEN_W), v.air.on) {
+                Some(Hit::Hidden)
+            } else if on(name_field(), form.asks_name()) {
+                Some(Hit::Field(true))
+            } else if on(secret_field(), form.asks_secret()) {
+                Some(Hit::Field(false))
+            } else if on(join_button(), form.chosen.is_some()) {
+                Some(Hit::Join)
+            } else if on(forget_button(), form.now(v.air.near).is_some_and(|n| n.known)) {
+                Some(Hit::Forget)
+            } else {
+                first(n, &near_row, &Hit::Near)
             }
         }
         Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout).or_else(|| arrows(selector(1), x, y).map(Hit::Language)),

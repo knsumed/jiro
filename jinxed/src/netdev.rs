@@ -2,7 +2,7 @@
 //! `virtio_net.rs` in virtual machines, `nics/` for the others) and the
 //! protocol stack (`jinxed::net`), on one card at a time: one with a cable. A
 //! phone or an adapter on USB (`xhci::net`) takes its place while it is
-//! plugged in.
+//! plugged in. Wi-Fi (`xhci::wifi`) is used when no other has a cable.
 //!
 //! The timer moves frames between them every tick; the network syscalls
 //! start an operation, then sleep a tick at a time until it is done. Both
@@ -24,7 +24,7 @@ use jinxed::clock::DateTime;
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
 use jinxed::net::{ntp, Addr, Config, Error, Poll, Socket, Stack};
-use jinxed::nic::{choose, Link};
+use jinxed::nic::{choose_with_air as choose, Link};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
 
@@ -33,7 +33,7 @@ use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip:
 use crate::pci;
 use crate::r8169::R8169;
 use crate::virtio_net::VirtioNet;
-use crate::xhci::net as usb;
+use crate::xhci::{net as usb, wifi};
 use crate::{arch::irq, sched};
 
 /// Connections arcane programs may hold at once: who owns each, and its
@@ -60,11 +60,13 @@ pub enum Card {
     Ne2k(Ne2k),
     /// On USB: which one, its address and its driver's name.
     Usb(u32, [u8; 6], &'static str),
+    /// Wi-Fi: which one and on which network, and its address.
+    Air(u32, [u8; 6]),
 }
 
-/// `$do` with the driver of `$card` as `$c`, or `$usb`.
+/// `$do` with the driver of `$card` as `$c`, or `$usb`, or `$air`.
 macro_rules! driver {
-    ($card:expr, $c:ident => $do:expr, $usb:expr) => {
+    ($card:expr, $c:ident => $do:expr, $usb:expr, $air:expr) => {
         match $card {
             Card::Intel($c) => $do,
             Card::Realtek($c) => $do,
@@ -76,6 +78,7 @@ macro_rules! driver {
             Card::Dec($c) => $do,
             Card::Ne2k($c) => $do,
             Card::Usb(..) => $usb,
+            Card::Air(..) => $air,
         }
     };
 }
@@ -95,10 +98,10 @@ impl Card {
     }
 
     pub fn mac(&self) -> [u8; 6] {
-        if let Card::Usb(_, mac, _) = self {
+        if let Card::Usb(_, mac, _) | Card::Air(_, mac) = self {
             return *mac;
         }
-        driver!(self, c => c.mac(), [0; 6])
+        driver!(self, c => c.mac(), [0; 6], [0; 6])
     }
 
     /// Its driver's name.
@@ -114,24 +117,25 @@ impl Card {
             Card::Dec(_) => "tulip",
             Card::Ne2k(_) => "ne2000",
             Card::Usb(_, _, name) => name,
+            Card::Air(..) => "ath9k_htc (wi-fi)",
         }
     }
 
     /// What it says of its link; one on USB is taken to have one.
     fn link(&mut self) -> Link {
-        driver!(self, c => c.link().into(), Link::Up)
+        driver!(self, c => c.link().into(), Link::Up, wifi::online().into())
     }
 
     fn receive(&mut self, f: impl FnMut(&[u8])) {
-        driver!(self, c => c.receive(f), usb::receive(f))
+        driver!(self, c => c.receive(f), usb::receive(f), wifi::step(f))
     }
 
     fn has_room(&mut self) -> bool {
-        driver!(self, c => c.has_room(), usb::has_room())
+        driver!(self, c => c.has_room(), usb::has_room(), wifi::has_room())
     }
 
     fn send(&mut self, frame: &[u8]) -> bool {
-        driver!(self, c => c.send(frame), usb::send(frame))
+        driver!(self, c => c.send(frame), usb::send(frame), wifi::send(frame))
     }
 }
 
@@ -185,10 +189,11 @@ impl Nic {
     }
 }
 
-/// The PC's cards, then (in place `USB`) the one on USB; which is in use;
-/// and when their links are looked at next.
+/// The PC's cards, then (in place `USB`) the one on USB, and Wi-Fi (`AIR`);
+/// which is in use; and when their links are looked at next.
 const USB: usize = 4;
-static mut NICS: [Option<Nic>; USB + 1] = [const { None }; USB + 1];
+const AIR: usize = 5;
+static mut NICS: [Option<Nic>; AIR + 1] = [const { None }; AIR + 1];
 static mut NOW: Option<usize> = None;
 static mut LOOK_AT: u64 = 0;
 /// Between two looks at the links, in ms.
@@ -226,7 +231,7 @@ static mut HANDSHAKES: usize = 0;
 static mut PEM: [u8; 64 * 1024] = [0; 64 * 1024];
 static mut DER: [u8; 48 * 1024] = [0; 48 * 1024];
 
-fn nics() -> &'static mut [Option<Nic>; USB + 1] {
+fn nics() -> &'static mut [Option<Nic>; AIR + 1] {
     unsafe { &mut *addr_of_mut!(NICS) }
 }
 
@@ -357,7 +362,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
     said
 }
 
-fn links() -> [Option<Link>; USB + 1] {
+fn links() -> [Option<Link>; AIR + 1] {
     core::array::from_fn(|i| nics()[i].as_ref().map(|n| n.link))
 }
 
@@ -365,16 +370,20 @@ fn links() -> [Option<Link>; USB + 1] {
 /// the network goes through the card that has one (`nic::choose`), and
 /// starts again when it comes back.
 fn look(now: u64) {
-    let used = nics()[USB].as_ref().and_then(|n| if let Card::Usb(k, ..) = n.card { Some(k) } else { None });
-    let there = usb::card();
-    let moved = used != there.map(|c| c.0);
+    let which = |i: usize| nics()[i].as_ref().and_then(|n| if let Card::Usb(k, ..) | Card::Air(k, _) = n.card { Some(k) } else { None });
+    let (there, air) = (usb::card(), wifi::card());
+    let moved = which(USB) != there.map(|c| c.0);
+    let roamed = which(AIR) != air.map(|c| c.0);
     let next_look = unsafe { &mut *addr_of_mut!(LOOK_AT) };
-    if !moved && now < *next_look {
+    if !moved && !roamed && now < *next_look {
         return;
     }
     *next_look = now + LINK_MS;
     if moved {
         nics()[USB] = there.map(|(k, mac, name)| Nic::new(Card::Usb(k, mac, name)));
+    }
+    if roamed {
+        nics()[AIR] = air.map(|(k, mac)| Nic::new(Card::Air(k, mac)));
     }
     let was_up = card().is_some_and(|c| c.up());
     for n in nics().iter_mut().flatten() {
@@ -382,7 +391,7 @@ fn look(now: u64) {
     }
     let in_use = unsafe { &mut *addr_of_mut!(NOW) };
     let next = choose(&links(), *in_use);
-    let other = next != *in_use || moved && next == Some(USB);
+    let other = next != *in_use || moved && next == Some(USB) || roamed && next == Some(AIR);
     *in_use = next;
     let c = card();
     let up = c.as_ref().is_some_and(|c| c.up());
@@ -480,6 +489,10 @@ pub fn poll() {
     };
     if let Some(card) = card.as_mut() {
         card.receive(&mut arrived);
+    }
+    // Wi-Fi goes on when another card is in use too.
+    if unsafe { *addr_of_mut!(NOW) } != Some(AIR) {
+        wifi::step(|_| {});
     }
     // Datagrams: the time, or for Linux programs' ports.
     let (choice, client, _) = clock();

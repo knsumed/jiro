@@ -24,6 +24,7 @@ use lang::key;
 use jinxed::settings::{self, Driver, Effect, Facts, Name, Section, Service, Settings, View, MAX_PICTURES, MAX_SERVICES};
 
 use super::{act, Ui};
+use crate::xhci::wifi;
 use crate::{arch, disk, hajime, process, rtc, sched, sound};
 
 /// The largest picture file read (bytes).
@@ -240,7 +241,15 @@ pub fn closed(ui: &mut Ui, id: u32) -> bool {
     ui.desktop.remove(id);
     ui.prefs.win = None;
     ui.prefs.s.password.done("");
+    ui.prefs.s.wifi.clear();
     true
+}
+
+/// Each second: the networks near come and go.
+pub fn each_second(ui: &mut Ui) {
+    if ui.prefs.s.section == Section::WiFi {
+        redraw(ui);
+    }
 }
 
 fn redraw(ui: &mut Ui) {
@@ -249,12 +258,15 @@ fn redraw(ui: &mut Ui) {
     }
 }
 
-/// The keys go to the password field of the account page.
+/// The keys go to the password field of the account page, or of Wi-Fi.
 pub fn has_keys(ui: &Ui) -> bool {
     ui.prefs.win.is_some()
         && ui.prefs.win == ui.desktop.focused()
-        && ui.prefs.s.section == Section::Account
-        && !hardware().user.as_str().is_empty()
+        && match ui.prefs.s.section {
+            Section::Account => !hardware().user.as_str().is_empty(),
+            Section::WiFi => ui.prefs.s.wifi.asks_secret(),
+            _ => false,
+        }
 }
 
 /// A key for the password field of the account page, when the window has
@@ -262,6 +274,12 @@ pub fn has_keys(ui: &Ui) -> bool {
 pub fn key(ui: &mut Ui, k: Key) -> bool {
     if k == Key::CtrlC || !has_keys(ui) {
         return false;
+    }
+    if ui.prefs.s.section == Section::WiFi {
+        if let Some(e) = ui.prefs.s.wifi.key(k) {
+            apply(ui, e);
+        }
+        return true;
     }
     let p = &mut ui.prefs.s.password;
     match p.key(k, sched::now_ms()) {
@@ -358,7 +376,7 @@ fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
         (key!("sound"), sound::name().unwrap_or("HD Audio"), h.sound),
         (key!("network"), if network.is_empty() { "e1000" } else { network }, !network.is_empty()),
         (key!("nvidia gpu"), "", false),
-        (key!("wi-fi"), "", false),
+        (key!("wi-fi"), "ath9k_htc", wifi::card().is_some()),
         (key!("bluetooth"), "", false),
     ]
 }
@@ -413,6 +431,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     let mut svc = [Service { name: Name::EMPTY, running: false, at_boot: false, state: "" }; MAX_SERVICES];
     let n = services(&mut svc);
     let p = &ui.prefs;
+    wifi::with_air(|air| {
     let view = View {
         look: &p.look,
         bar: &ui.desktop.bar,
@@ -423,10 +442,12 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         clock: crate::netdev::clock_state(),
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
+        air: *air,
         facts: &facts,
         note: p.note,
     };
     f(&p.s, &view)
+    })
 }
 
 /// Draws the window's content at `o`.
@@ -496,6 +517,14 @@ fn apply(ui: &mut Ui, e: Effect) {
             let mut log = crate::serial::Serial;
             let _ = writeln!(log, "settings: clock from the network {}", if on { "on" } else { "off" });
             ui.next_clock = 0;
+        }
+        Effect::Air(on) => wifi::turn(on),
+        Effect::Join(net) => {
+            wifi::connect(net);
+        }
+        Effect::Leave => wifi::disconnect(),
+        Effect::Forget(name) => {
+            wifi::forget(&name);
         }
         Effect::Restart => act(ui, jinxed::desktop::Action::Restart),
         Effect::ShutDown => act(ui, jinxed::desktop::Action::ShutDown),
