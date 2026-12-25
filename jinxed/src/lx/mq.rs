@@ -79,7 +79,7 @@ fn wake(q: &Queue) {
 }
 
 fn name(lx: &mut Lx, root: u64, at: u64) -> Result<&'static [u8], i64> {
-    let name = cstr(lx, root, at, NAME_MAX as u64 + 1)?;
+    let name = cstr(lx, root, at, NAME_MAX as u64)?;
     match name {
         b"" => Err(-ENOENT),
         b"." | b".." => Err(-EACCES),

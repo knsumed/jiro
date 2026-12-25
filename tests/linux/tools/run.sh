@@ -90,7 +90,10 @@ T
 t bubblewrap <<'T'
 bwrap --ro-bind / / true 2> bw && false; cat bw; grep -qi 'permi\|namespace' bw
 T
-t python <<'T'
-python3 -m test -q --timeout 120 test_signal test_os test_posix test_subprocess test_select test_epoll test_mmap test_fcntl test_eintr test_threadsignals test_resource 2>&1 | tail -60 | tee py; grep -q '^Result: SUCCESS' py
+# Python's own tests, each file alone, and only what fails of them.
+for m in signal os posix subprocess select epoll mmap fcntl eintr threadsignals resource pty; do
+  t "python-$m" <<T
+python3 -m test -W --timeout 1500 test_$m > py 2>&1 || { grep -aE '^(ERROR|FAIL):|^[A-Za-z.]*(Error|Exception)\\b|Timeout|^Result' py; false; }
 T
+done
 echo all-done

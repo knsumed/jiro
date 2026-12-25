@@ -239,7 +239,9 @@ pub fn signal(r: &mut Regs, info: Info) -> Option<Info> {
     let by = t.by;
     match halt(r, stopped(info.sig, 0), info) {
         0 => None,
-        s if s == info.sig => Some(me().info),
+        // As its tracer wrote it (but for the number, which must be one), or
+        // as it was if that one let go of it.
+        s if s == info.sig => Some(Info { sig: s, ..if me().by != 0 { me().info } else { info } }),
         s => Some(Info { sig: s, code: pend::SI_USER, pid: by, uid: UID, ..Info::default() }),
     }
 }

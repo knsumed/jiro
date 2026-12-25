@@ -3248,7 +3248,7 @@ if [ -d build/tools/root ]; then
   BOOT_TIMEOUT=3000 BOOT_UNTIL=2900 BOOT_EXTRA="-m 2G" BOOT_WAIT=3 BOOT_DISK=build/tools.img boot build/arcane.img linux-tools \
     $(keys "run /arcane/linux/bin/bash tools/run.sh ${TOOLS:-}") until:all-done pause3 $(keys "tasks")
   rm -rf build/tools.img build/tools-root
-  for t in ${TOOLS:-$(sed -n 's/^t \([a-z]*\) .*/\1/p' tests/linux/tools/run.sh)}; do serial_has linux-tools "ok: $t"; done
+  for t in ${TOOLS:-$(sed -n 's/^t \([a-z]*\) .*/\1/p; s/^for m in \(.*\); do/\1/p' tests/linux/tools/run.sh | sed '/ /s/[a-z][a-z]*/python-&/g')}; do serial_has linux-tools "ok: $t"; done
   if grep -q "jinxed panic" build/linux-tools.serial 2>/dev/null; then echo "FAIL [linux-tools] panic"; ok=0; fi
 else
   echo "SKIP [linux-tools] the packages of tools/tools.lock could not be fetched"

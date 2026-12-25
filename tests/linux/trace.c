@@ -200,12 +200,12 @@ static int events(void) {
     pid_t p = started(family);
     ptrace(PTRACE_SETOPTIONS, p, 0, PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC | PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL);
     ptrace(PTRACE_CONT, p, 0, 0);
-    int st, clones = 0, forks = 0, execs = 0, ended = 0, stops = 0;
+    int st, clones = 0, forks = 0, execs = 0, ended = 0, stops = 0, exits = 0;
     pid_t q;
     while ((q = waitpid(-1, &st, __WALL)) > 0) {
         if (WIFEXITED(st)) {
             ended++;
-            if (q == p) return st || clones != 1 || forks != 1 || execs != 1 || stops != 2 || ended != 3 ? printf("trace: events: %x %d %d %d %d %d\n", st, clones, forks, execs, stops, ended), 1 : 0;
+            if (q == p) return st || clones != 1 || forks != 1 || execs != 1 || stops != 2 || ended != 3 || exits != (1 | 1 << 3 | 1 << 8) ? printf("trace: events: %x %d %d %d %d %d %x\n", st, clones, forks, execs, stops, ended, exits), 1 : 0;
             continue;
         }
         if (!WIFSTOPPED(st)) return 2;
@@ -214,6 +214,8 @@ static int events(void) {
         if (ev) ptrace(PTRACE_GETEVENTMSG, q, 0, &msg);
         if (ev == PTRACE_EVENT_CLONE) clones += msg > (unsigned long)p;
         else if (ev == PTRACE_EVENT_FORK || ev == PTRACE_EVENT_VFORK) forks += msg > (unsigned long)p;
+        // The thread and the last ended with 0, the child with 3.
+        else if (ev == PTRACE_EVENT_EXIT) exits |= 1 << (msg >> 8 ? msg >> 8 : q == p ? 8 : 0);
         else if (ev == PTRACE_EVENT_EXEC) execs += msg == (unsigned long)p;
         else if (WSTOPSIG(st) == SIGSTOP) stops++;
         else sig = WSTOPSIG(st);
@@ -275,6 +277,19 @@ static int hostile(void) {
     p = started(quiet);
     kill(p, SIGKILL);
     CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st));
+    // A signal with a number that is none, and let go of with one.
+    p = started(on_break);
+    kill(p, SIGUSR1);
+    ptrace(PTRACE_CONT, p, 0, 0);
+    CHECK(waitpid(p, &st, 0) == p && WIFSTOPPED(st) && WSTOPSIG(st) == SIGUSR1);
+    siginfo_t i = {.si_signo = 99999, .si_code = SI_USER};
+    CHECK(!ptrace(PTRACE_SETSIGINFO, p, 0, &i) && !ptrace(PTRACE_CONT, p, 0, SIGUSR1));
+    CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGUSR1);
+    p = started(on_break);
+    kill(p, SIGUSR1);
+    ptrace(PTRACE_CONT, p, 0, 0);
+    CHECK(waitpid(p, &st, 0) == p && WIFSTOPPED(st) && !ptrace(PTRACE_DETACH, p, 0, SIGUSR1));
+    CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGUSR1);
     // Its tracer ends: it goes on.
     int fd[2];
     if (pipe(fd)) return 1;
