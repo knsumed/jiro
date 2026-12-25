@@ -1433,8 +1433,8 @@ pub fn secret() -> bool {
 /// The keys that no program gets, whichever window has the focus: the
 /// volume's and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
-/// Print Screen, Alt+Tab, Super+L, those of the desktops, Super+A and the control centre's, and the pages of jyu's past. True if `k`
-/// was one.
+/// Print Screen, Alt+Tab, Super+L, those of the desktops, Super+A and the
+/// control centre's, and the pages of jyu's past. True if `k` was one.
 pub fn shortcut(k: Key) -> bool {
     idle::touched();
     let mut ui = ui();
@@ -1480,6 +1480,10 @@ pub fn shortcut(k: Key) -> bool {
             match what {
                 Desk::Show(n) => ui.desktop.show_desk(n),
                 Desk::Send(n) => ui.desktop.send_to_desk(n),
+                Desk::Snap(dx, dy) => {
+                    let action = ui.desktop.snap(dx, dy);
+                    act(ui, action);
+                }
                 Desk::Overview => {}
             }
             compositor::focus(ui.desktop.focused());

@@ -649,6 +649,25 @@ for look in "" classic; do
   if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
 done
 
+# snap: files in the left half by keys, then dragged by its title to the
+# upper right corner (a preview shows) and off it again.
+for look in "" classic; do
+  n=snap${look:+-$look}
+  if [ -z "$look" ]; then title=90; else title=135; fi
+  rm -rf build/desk-root && cp -r build/root build/desk-root
+  echo "style ${look:-glass}" > build/desk-root/arcane/system/appearance.txt
+  rm -f build/desk.img && jfs/target/release/mkjfs build/desk.img build/desk-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/desk.img boot build/arcane.img "$n" $(keys "go files") pause4 "shot:$n-before" \
+    $(mouse 500,$title down 700,300 1279,20 pause1 "shot:$n-preview" up pause2 "shot:$n-quarter") \
+    meta_l-left pause2 "shot:$n-left" meta_l-down pause2 meta_l-down pause2 "shot:$n-low" meta_l-down pause2 "shot:$n-back"
+  same_box "$n-before" "$n-preview" 700 200 300 100 not
+  same_box "$n-preview" "$n-quarter" 700 200 300 100 not
+  same_box "$n-quarter" "$n-low" 100 450 300 200 not
+  same_box "$n-before" "$n-back" 260 430 340 260
+  if grep -q "jinxed panic\|crashed" "build/$n.serial"; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
 # edit-view: the text editor from the taskbar: lines typed, one chosen with
 # Shift, cut and pasted twice, one undone, saved under a name; what is not
 # saved comes back after a restart. Then a picture opened from files, the

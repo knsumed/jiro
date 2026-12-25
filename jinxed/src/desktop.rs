@@ -261,12 +261,20 @@ pub struct Window {
     pub clear: bool,
     /// Its owner can draw it at another size: it may fill the screen.
     pub sizable: bool,
-    /// It fills the screen: its frame before.
+    /// It fills the screen or a part of it: its frame before, and which part.
     before: Option<Rect>,
-    /// The frame its owner was asked to fill, and whether that is all the
-    /// screen's.
-    asked: Option<(Rect, bool)>,
+    part: Part,
+    /// The frame its owner was asked to fill, and the part of the screen
+    /// that is, if it is one.
+    asked: Option<(Rect, Option<Part>)>,
 }
+
+/// A part of the screen for a window: -1, the left (or upper) half; 0, all;
+/// 1, the right (or lower) half.
+pub type Part = (i8, i8);
+
+/// A window dragged to within this of an edge takes a part of the screen.
+const SNAP: i32 = 8;
 
 /// Two clicks on a title bar within this many ms fill the screen.
 const DOUBLE_MS: u64 = 500;
@@ -641,6 +649,10 @@ struct Drag {
     id: u32,
     dx: i32,
     dy: i32,
+    /// Where the window was.
+    from: Rect,
+    /// The part of the screen it would take now.
+    part: Option<Part>,
 }
 
 pub struct Desktop {
@@ -985,7 +997,7 @@ impl Desktop {
         let frame = Rect::new(work.x + x, work.y + y, fw, fh);
         let id = self.next_id;
         self.next_id += 1;
-        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, desk: self.desk, away: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, asked: None });
+        self.windows[slot] = Some(Window { id, owner, kind, title: Title::new(title), frame, minimized: false, desk: self.desk, away: false, clear: matches!(kind, Kind::Jyu | Kind::Settings), sizable: false, before: None, part: (0, 0), asked: None });
         self.order[self.count] = slot;
         self.count += 1;
         let frame = self.clamped(frame);
@@ -1039,14 +1051,94 @@ impl Desktop {
     }
 
     fn toggle_full(&mut self, id: u32) -> Action {
-        let work = self.work();
+        match self.get(id).and_then(|w| w.before) {
+            Some(before) => self.ask(id, before, None),
+            None => self.ask(id, self.work(), Some((0, 0))),
+        }
+    }
+
+    /// `id`'s owner is to draw it for the frame `to`.
+    fn ask(&mut self, id: u32, to: Rect, part: Option<Part>) -> Action {
         let Some(slot) = self.slot(id) else { return Action::None };
-        let win = self.windows[slot].as_mut().unwrap();
-        let full = win.before.is_none();
-        let to = win.before.unwrap_or(work);
-        win.asked = Some((to, full));
+        self.windows[slot].as_mut().unwrap().asked = Some((to, part));
         let (w, h) = inside(to);
-        Action::Size { id, w, h, full }
+        if inside(self.windows[slot].unwrap().frame) == (w, h) {
+            // Only the place is another: nothing for its owner to draw.
+            self.resize(id, w, h);
+            return Action::None;
+        }
+        Action::Size { id, w, h, full: part.is_some() }
+    }
+
+    /// Where part `p` of the screen is.
+    fn part(&self, p: Part) -> Rect {
+        let half = |at: i32, len: i32, p: i8| match p {
+            0 => (at, len),
+            -1 => (at, len / 2),
+            _ => (at + len / 2, len - len / 2),
+        };
+        let r = self.work();
+        let ((x, w), (y, h)) = (half(r.x, r.w, p.0), half(r.y, r.h, p.1));
+        Rect::new(x, y, w, h)
+    }
+
+    /// Super and an arrow (`dx, dy`): the window with the keys goes to that
+    /// half of the screen, or from a half to that quarter; up again fills
+    /// the screen, down at the bottom or from there puts it back.
+    pub fn snap(&mut self, dx: i8, dy: i8) -> Action {
+        let Some(w) = self.focused().and_then(|id| self.get(id)).filter(|w| w.sizable).copied() else { return Action::None };
+        // Two keys may come before the owner has followed the first.
+        let now = w.asked.map_or(w.before.map(|_| w.part), |a| a.1);
+        let to = match (now, dx, dy) {
+            (None | Some((0, _)), 0, 1) => None,
+            (None | Some((0, _)), 0, _) => Some((0, 0)),
+            (Some((_, v)), 1 | -1, _) => Some((dx, v)),
+            (None, ..) => Some((dx, 0)),
+            (Some((h, v)), _, _) => match v + dy {
+                2 => None,
+                -2 => Some((0, 0)),
+                v => Some((h, v)),
+            },
+        };
+        match (to, w.before) {
+            (Some(p), _) => self.ask(w.id, self.part(p), Some(p)),
+            (None, Some(before)) => self.ask(w.id, before, None),
+            (None, None) => Action::None,
+        }
+    }
+
+    /// The part of the screen that a window dragged to `x, y` takes.
+    fn edge(x: i32, y: i32) -> Option<Part> {
+        let side = |at: i32, len: i32, room: i32| (at >= len - room) as i8 - (at < room) as i8;
+        match side(x, w(), SNAP) {
+            0 => (y < SNAP).then_some((0, 0)),
+            h => Some((h, side(y, self::h(), self::h() / 4))),
+        }
+    }
+
+    /// Where the window that is dragged goes if it is let go of now.
+    pub fn preview(&self) -> Option<Rect> {
+        self.drag.and_then(|d| d.part).map(|p| self.part(p))
+    }
+
+    /// The window dragged as `d` is let go of.
+    fn dropped(&mut self, d: Drag) -> Action {
+        let Some(w) = self.get(d.id).copied() else { return Action::None };
+        if let Some(p) = d.part {
+            self.damage_over(self.part(p));
+            // It comes back to where it was dragged from, not to the edge.
+            let slot = self.slot(d.id).unwrap();
+            self.windows[slot].as_mut().unwrap().before.get_or_insert(d.from);
+            return self.ask(d.id, self.part(p), Some(p));
+        }
+        match w.before {
+            // Taken off its place: its own size again, under the pointer.
+            Some(b) if (w.frame.x, w.frame.y) != (self.part(w.part).x, self.part(w.part).y) => {
+                let x = w.frame.x + d.dx - b.w * d.dx / w.frame.w;
+                self.ask(d.id, Rect::new(x, w.frame.y, b.w, b.h), None)
+            }
+            _ => Action::None,
+        }
     }
 
     /// The wheel turned `dz` clicks (positive down) with the pointer where
@@ -1260,8 +1352,10 @@ impl Desktop {
             let new = self.windows[slot].as_mut().unwrap();
             new.frame = frame;
             new.asked = None;
-            // One that fills the screen, and does so of another size.
-            new.before = asked.filter(|a| a.1).map(|_| old.before.unwrap_or(old.frame));
+            // One that fills the screen or a part, and does so of another size.
+            let part = asked.and_then(|a| a.1);
+            new.before = part.map(|_| old.before.unwrap_or(old.frame));
+            new.part = part.unwrap_or_default();
             self.damage(self.windows[slot].unwrap().area());
         }
         Some((w, h))
@@ -1306,14 +1400,15 @@ impl Desktop {
             let to = |at: i32, len: i32, from: i32, room: i32| at.min(from + room - len).max(from);
             Rect::new(to(f.x, f.w, work.x, work.w), to(f.y, f.h, work.y, work.h), f.w, f.h)
         };
+        let parts: [Rect; MAX_WINDOWS] = core::array::from_fn(|slot| self.windows[slot].map_or(work, |w| self.part(w.part)));
         let asks = core::array::from_fn(|slot| {
             let win = self.windows[slot].as_mut()?;
             win.frame = inner(win.frame);
             let full = win.before.is_some();
             win.before = win.before.map(inner);
             let smaller = Rect::new(win.frame.x, win.frame.y, win.frame.w.min(work.w), win.frame.h.min(work.h));
-            let to = if full { work } else { smaller };
-            win.asked = (win.sizable && to != win.frame).then_some((to, full));
+            let to = if full { parts[slot] } else { smaller };
+            win.asked = (win.sizable && to != win.frame).then_some((to, full.then_some(win.part)));
             win.asked?;
             let (w, h) = inside(to);
             Some(Action::Size { id: win.id, w, h, full })
@@ -1453,10 +1548,22 @@ impl Desktop {
         if let Some(d) = self.drag {
             if !left {
                 self.drag = None;
-                return Action::None;
+                return self.dropped(d);
             }
             let slot = self.slot(d.id).unwrap();
             let old = self.windows[slot].unwrap().frame;
+            // One that fills its place takes more than a click to move.
+            let far = (x - d.dx - old.x).abs().max((y - d.dy - old.y).abs());
+            if far == 0 || self.windows[slot].is_some_and(|w| w.before.is_some() && self.part(w.part) == old) && far < SNAP {
+                return Action::None;
+            }
+            let part = Self::edge(x, y).filter(|_| self.windows[slot].unwrap().sizable);
+            if part != d.part {
+                for p in [d.part, part].into_iter().flatten() {
+                    self.damage_over(self.part(p));
+                }
+                self.drag = Some(Drag { part, ..d });
+            }
             let new = self.clamped(Rect::new(x - d.dx, y - d.dy, old.w, old.h));
             if new != old {
                 let w = self.windows[slot].as_mut().unwrap();
@@ -1556,7 +1663,7 @@ impl Desktop {
                     self.title_click = (0, 0);
                     return self.toggle_full(w.id);
                 }
-                self.drag = Some(Drag { id: w.id, dx: x - w.frame.x, dy: y - w.frame.y });
+                self.drag = Some(Drag { id: w.id, dx: x - w.frame.x, dy: y - w.frame.y, from: w.frame, part: None });
                 return Action::None;
             }
             let c = w.content();

@@ -958,6 +958,68 @@ fn another_screen_size() {
 }
 
 #[test]
+fn windows_take_halves_and_quarters() {
+    let mut d = d0();
+    let id = d.add(Owner::Task(1), Kind::Files, "files", 500, 300).unwrap();
+    let before = d.get(id).unwrap().frame;
+    let work = d.work();
+    let (hw, hh) = (work.w / 2, work.h / 2);
+    assert_eq!(d.snap(-1, 0), Action::None, "it cannot be drawn at another size");
+    d.set_sizable(id);
+    // The owner follows, and it is there.
+    fn go(d: &mut Desktop, id: u32, a: Action) -> Rect {
+        if let Action::Size { w, h, .. } = a {
+            d.resize(id, w, h);
+        }
+        d.get(id).unwrap().frame
+    }
+    let left = Rect::new(work.x, work.y, hw, work.h);
+    let a = d.snap(-1, 0);
+    assert_eq!(go(&mut d, id, a), left);
+    let a = d.snap(0, 1);
+    assert_eq!(go(&mut d, id, a), Rect::new(work.x, work.y + hh, hw, work.h - hh));
+    // The same size elsewhere: it moves without its owner.
+    assert_eq!(d.snap(1, 0), Action::None);
+    assert_eq!(d.get(id).unwrap().frame, Rect::new(work.x + hw, work.y + hh, work.w - hw, work.h - hh));
+    let a = d.snap(0, -1);
+    assert_eq!(go(&mut d, id, a), Rect::new(work.x + hw, work.y, work.w - hw, work.h));
+    d.snap(0, -1);
+    let a = d.snap(0, -1);
+    assert_eq!(go(&mut d, id, a), work);
+    let a = d.snap(0, 1);
+    assert_eq!(go(&mut d, id, a), before);
+    assert_eq!(d.snap(0, 1), Action::None);
+
+    // Dragged by the title: the preview, then there; away from an edge none.
+    let (tx, ty) = (before.x + 100, before.y + 8);
+    d.pointer(tx, ty, true, false, 5000);
+    assert_eq!(d.preview(), None);
+    d.pointer(2, 400, true, false, 5010);
+    assert_eq!(d.preview(), Some(left));
+    d.pointer(2, 10, true, false, 5020);
+    assert_eq!(d.preview(), Some(Rect::new(work.x, work.y, hw, hh)));
+    d.pointer(300, 200, true, false, 5030);
+    assert_eq!(d.preview(), None);
+    d.pointer(2, 400, true, false, 5040);
+    let a = d.pointer(2, 400, false, false, 5050);
+    assert_eq!((go(&mut d, id, a), d.preview()), (left, None));
+    let a = d.toggle_full(id);
+    assert_eq!(go(&mut d, id, a), before, "back to where it was dragged from");
+    let a = d.snap(-1, 0);
+    go(&mut d, id, a);
+    // A click on its title leaves it there; dragged off, it has its size back.
+    d.pointer(200, left.y + 8, true, false, 9000);
+    d.pointer(203, left.y + 8, true, false, 9010);
+    assert_eq!(d.pointer(203, left.y + 8, false, false, 9020), Action::None);
+    assert_eq!(d.get(id).unwrap().frame, left);
+    d.pointer(200, left.y + 8, true, false, 12000);
+    d.pointer(400, 200, true, false, 12010);
+    let a = d.pointer(400, 200, false, false, 12020);
+    let f = go(&mut d, id, a);
+    assert!((f.w, f.h) == (before.w, before.h) && f.x < 400 && f.right() > 400 && f.y == 192, "{f:?}");
+}
+
+#[test]
 fn several_desktops() {
     let mut d = d0();
     let a = d.add(Owner::Task(1), Kind::Files, "files", 300, 200).unwrap();

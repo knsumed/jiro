@@ -208,6 +208,13 @@ pub fn draw(c: &mut Canvas, d: &Desktop, a: &Assets, s: &Status, content: &mut d
         }
         one(c, d, a, w, content);
     }
+    if let Some(r) = d.preview() {
+        let r = r.inset(6);
+        c.fill_alpha(r, accent(), 70);
+        for i in 0..2 {
+            c.frame(r.inset(i), accent());
+        }
+    }
     if d.menu_open {
         menu(c, a, d);
     }

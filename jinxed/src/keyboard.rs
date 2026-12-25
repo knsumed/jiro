@@ -64,6 +64,8 @@ pub enum Desk {
     Send(u8),
     /// Super+Tab: all windows.
     Overview,
+    /// Super and an arrow: the window with the keys takes that side.
+    Snap(i8, i8),
 }
 
 const EXTENDED: u8 = 0xE0;
@@ -209,6 +211,10 @@ impl Decoder {
         let shift = self.shift_left || self.shift_right;
         match (extended, code) {
             (false, ONE..=FOUR) if self.logo => return Some(Key::Desk(if shift { Desk::Send(code - ONE) } else { Desk::Show(code - ONE) })),
+            (true, 0x48) if self.logo => return Some(Key::Desk(Desk::Snap(0, -1))),
+            (true, 0x50) if self.logo => return Some(Key::Desk(Desk::Snap(0, 1))),
+            (true, 0x4B) if self.logo => return Some(Key::Desk(Desk::Snap(-1, 0))),
+            (true, 0x4D) if self.logo => return Some(Key::Desk(Desk::Snap(1, 0))),
             (false, TAB) if self.logo => return (!repeat).then_some(Key::Desk(Desk::Overview)),
             _ => {}
         }
@@ -440,6 +446,7 @@ mod tests {
         // Super + L, then l alone; the keypad's * is no Print Screen.
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x26, 0xE0, 0xDB, 0x26, 0x37]), vec![Key::Lock, Key::Char('l'), Key::Char('*')]);
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x1E, 0xE0, 0xDB, 0x1E]), vec![Key::Control, Key::Char('a')]);
+        assert_eq!(press(&mut d, &[0xE0, 0x5B, 0xE0, 0x4B, 0xE0, 0xDB, 0xE0, 0x4B]), vec![Key::Desk(Desk::Snap(-1, 0)), Key::Left]);
         // Super + 2, with Shift, Tab held down; then 2 and Tab alone.
         let desk = [Desk::Show(1), Desk::Send(1), Desk::Overview].map(Key::Desk);
         assert_eq!(press(&mut d, &[0x8F, 0xE0, 0x5B, 0x03, 0x83, 0x2A, 0x03, 0x83, 0xAA, 0x0F, 0x0F, 0x8F, 0xE0, 0xDB]), desk);
