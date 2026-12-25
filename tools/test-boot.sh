@@ -3593,6 +3593,7 @@ rm -f build/bluetooth-disk.img
 # suspend; then those from before all that, whose buttons reach a program,
 # after two that nobody can play to and junk on every channel, so much that
 # an answer is lost and the stream has to be agreed on anew.
+rm -f build/phones.wav
 usb_devices dongle
 bus="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)"
 radio buffers,1021,8 show,phones | sed 's/^usb://' >> build/usbdev/say
@@ -3615,9 +3616,10 @@ for check in "bluetooth-audio.wav 440:400-600 300:400-600" "phones.wav 660:1950-
 done
 pool=$(sed -n 's/.*bitpool \([0-9]*\) to 51.*/\1/p' build/usbdev/dongle.log | tail -1)
 count bluetooth-audio -lt "${pool:-99}" 40 "bits at least, with a slow radio"
-late=$(grep -o "latest packet -\?[0-9]*" build/usbdev/dongle.log | awk '{ print $3 }' | sort -n | tail -1)
+late=$(grep -ao "latest packet -\?[0-9]*" build/usbdev/dongle.log | awk '{ print $3 }' | sort -n | tail -1)
 count bluetooth-audio -lt "${late:-999}" 150 "ms that a packet came late at most"
 
+rm -f build/phones.wav
 usb_devices dongle
 radio buffers,1021,8 show,phones | sed 's/^usb://' >> build/usbdev/say
 # shellcheck disable=SC2046
@@ -3635,6 +3637,7 @@ rm -rf build/phones-root && cp -r build/root build/phones-root
 [ -f build/linux-tests/wltest ] && cp build/linux-tests/wltest build/phones-root/arcane/home/
 rm -f build/phones-disk.img
 jfs/target/release/mkjfs build/phones-disk.img build/phones-root >/dev/null
+rm -f build/phones.wav
 usb_devices dongle
 radio buffers,1021,8 show,caps,mute,old | sed 's/^usb://' >> build/usbdev/say
 # shellcheck disable=SC2046
