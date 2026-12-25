@@ -100,8 +100,9 @@ bwrap --ro-bind / / true 2> bw && false; cat bw; grep -qi 'permi\|namespace' bw
 T
 # Python's own tests, each file alone, and only what fails of them.
 # Not those for what jfs has not: paths longer than its limit, names that are
-# not UTF-8, hard links to links.
-skip='-i test_walk_above_recursion_limit -i test_walk_many_open_files -i *Pep383Tests* -i test_link_follow_symlinks'
+# not UTF-8, hard links to links; nor the one that wants a timer's time left
+# finer than jinxed counts it (10 ms).
+skip='-i test_walk_above_recursion_limit -i test_walk_many_open_files -i *Pep383Tests* -i test_link_follow_symlinks -i test_timerfd_TFD_TIMER_ABSTIME'
 set -f # (the names in `skip` are not files)
 for m in signal os posix subprocess select epoll mmap fcntl eintr threadsignals resource pty; do
   t "python-$m" <<T
