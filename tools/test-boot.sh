@@ -23,6 +23,8 @@
 # 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
+# 18. resolution: another size for the screen while arcane runs; gl: OpenGL with
+#     the host's GPU (virgl)
 # 17. procfs: /proc, /sys and /dev, by a test and by ps, top, lsof...
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
 # 14. net, inet, tls, tabi, ipv6: the network (arcane's programs, then Linux
@@ -95,7 +97,13 @@ boot() {
   # BOOT_VGA: the display adapter. cirrus (the default) has no BGA, so arcane
   # stays in text mode and build/NAME.vga holds the screen; std and virtio
   # give the desktop, saved as build/NAME.ppm.
-  local vga=${BOOT_VGA:-cirrus}
+  # gl: virtio-gpu that draws with the host's GPU (its OpenGL: Mesa's, on the
+  # CPU here), on an X screen of its own; xshot:NAME takes its picture.
+  local vga=${BOOT_VGA:-cirrus} run=() show=(-vga "${BOOT_VGA:-cirrus}" -display none)
+  if [ "$vga" = gl ]; then
+    run=(xvfb-run -a -f build/xauth -s "-screen 0 1280x800x24")
+    show=(-vga none -device virtio-vga-gl -display "sdl,gl=on")
+  fi
   { for _ in $(seq 300); do grep -q "kumi: menu" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
@@ -108,8 +116,8 @@ boot() {
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
-    timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
-      -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
+    timeout "${BOOT_TIMEOUT:-90}" "${run[@]}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} \
+      "${show[@]}" -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
 }
 
 # The files on the disk tools/build.sh made, and $1 more.
@@ -131,6 +139,9 @@ send() {
       # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
       mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
+      # xshot:NAME: the same with BOOT_VGA=gl, whose screen QEMU has not
+      xshot:*) XAUTHORITY=build/xauth DISPLAY=$(xauth -f build/xauth list 2>/dev/null | sed -n '1s/.*unix\(:[0-9]*\).*/\1/p') \
+        import -window root "ppm:build/${k#xshot:}.ppm" ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
       # usb:NAME=HEX: device NAME of tests/usb/devices.py sends this;
@@ -1574,6 +1585,50 @@ sys.exit(0 if ImageChops.difference(a, b).getbbox() and len(a.getcolors(1 << 20)
   if grep -q "jinxed panic" build/vulkan.serial 2>/dev/null; then echo "FAIL [vulkan] unexpected panic"; ok=0; fi
 else
   echo "FAIL [vulkan] no build/vulkan/root (run tools/make-vulkan.sh)"; ok=0
+fi
+
+# gl: OpenGL (Mesa, tools/make-gl.sh) with the host's GPU, through virtio-gpu
+# and the render node: calls with nonsense in them and what programs leave
+# (tests/linux/drm.c), a triangle drawn and read back, weston's client in a
+# window of the desktop while another program draws for ever and is killed.
+# Without such a GPU there is no node, and Mesa draws on the CPU.
+if [ -d build/gl/root ] && command -v xvfb-run import >/dev/null; then
+  mkdir -p build/linux-tests && musl-gcc -static-pie -O2 -Wall -o build/linux-tests/drm tests/linux/drm.c
+  rm -rf build/gl-disk-root && cp -r build/root build/gl-disk-root
+  cp -r build/gl/root/. build/gl-disk-root/arcane/linux/ && cp build/linux-tests/drm build/gl-disk-root/arcane/home/
+  jfs/target/release/mkjfs build/gl-disk.img build/gl-disk-root >/dev/null && rm -rf build/gl-disk-root
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 BOOT_VGA=gl BOOT_EXTRA="-m 1G" BOOT_WAIT=1 BOOT_DISK=build/gl-disk.img boot build/arcane.img gl \
+    $(keys "run drm") until:drm:ok $(keys "run /arcane/linux/usr/bin/gltest") until:triangle:ok \
+    $(keys "go /arcane/linux/usr/bin/gltest forever") pause4 $(keys "run /arcane/linux/usr/bin/weston-simple-egl") until:frames:in xshot:gl-window \
+    esc pause2 $(keys "tasks") pause1 $(keys "kill 17") pause3 $(keys "run /arcane/linux/usr/bin/gltest" "tasks") pause4
+  for line in "the host's GPU can draw for programs" "drm: a texture went to the GPU and back" "drm: shared between files" "drm: nonsense refused" "drm: ok" \
+    "gl: virgl (" "frames in 5 seconds"; do
+    serial_has gl "$line"
+  done
+  n=$(grep -c "gl: triangle ok" build/gl.serial)
+  if [ "$n" = 2 ]; then echo "PASS [gl] another program draws after one was killed"
+  else echo "FAIL [gl] $n triangles, expected 2"; ok=0; fi
+  # The three corners' colours are pure ones, nothing else on the desktop.
+  if python3 -c '
+import sys
+from PIL import Image
+px = list(Image.open("build/gl-window.ppm").convert("RGB").getdata())
+near = lambda c: sum(all(abs(a - b) < 40 for a, b in zip(p, c)) for p in px)
+sys.exit(0 if all(near(c) > 40 for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))) else 1)' 2>/dev/null
+  then echo "PASS [gl] the triangle is in its window"
+  else echo "FAIL [gl] no triangle in a window"; ok=0; fi
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=120 BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_DISK=build/gl-disk.img boot build/arcane.img gl-none \
+    $(keys "run drm none" "run /arcane/linux/usr/bin/gltest") until:triangle:ok
+  serial_has gl-none "drm: none here"
+  serial_has gl-none "gl: llvmpipe ("
+  serial_has gl-none "gl: triangle ok"
+  for f in gl gl-none; do
+    if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+  done
+else
+  echo "FAIL [gl] no build/gl/root (run tools/make-gl.sh) or no xvfb-run"; ok=0
 fi
 
 # wine: Windows programs through Wine (tools/make-wine.sh): a console

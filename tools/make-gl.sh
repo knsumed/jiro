@@ -23,4 +23,7 @@ mv "$out/$soname" "$out/usr/lib/$soname"
 rm -f "$out/usr/bin/spirv-"*
 mkdir -p "$out/usr/bin"
 cp build/wayland/root/weston-clients/usr/bin/weston-simple-egl "$out/usr/bin/"
+# Our own test, against that Mesa.
+ln -sf /usr/lib/x86_64-linux-musl/libc.so build/gl/libc.musl-x86_64.so.1
+musl-gcc -O2 -Wall -o "$out/usr/bin/gltest" tests/linux/gl/gltest.c -L"$out/usr/lib" -Wl,--unresolved-symbols=ignore-in-shared-libs -l:libEGL.so.1 -l:libGLESv2.so.2
 echo "make-gl: $out ($(du -sh "$out" | cut -f1))"

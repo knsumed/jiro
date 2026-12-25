@@ -777,6 +777,9 @@ fn a_view_shows_only_its_places() {
     assert_eq!(view::path(Some(&v), &home, b"/dev/snd/pcmC0D0c"), Err(-abi::ENOENT), "no microphone unless it is said");
     let heard = parse("root\t/arcane/flat/data/a\nsound\n").unwrap();
     assert_eq!(view::path(Some(&heard), &home, b"/dev/snd/pcmC0D0c"), Ok(Target::Snd(super::abi::Snd::Record)));
+    // The host's GPU is for programs that are not kept apart.
+    assert_eq!(view::path(Some(&heard), &home, b"/dev/dri/renderD128"), Err(-super::abi::ENOENT));
+    assert_eq!(view::path(None, &home, b"/dev/dri/renderD128"), Ok(Target::Gpu));
     assert!(v.net);
     for (folder, used) in [("/arcane/flat", true), ("/arcane/flat/app/a/1", true), ("/arcane/flat/app/a/10", false), ("/arcane/flat/app/a/1/f", false), ("/arcane/flat/data/a", true)] {
         assert_eq!(v.uses(folder), used, "{folder}");

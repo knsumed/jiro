@@ -179,12 +179,19 @@ pub fn open(lx: &Lx, nonblock: bool) -> Result<Fd, i64> {
     if !there(Some(lx)) {
         return Err(-ENOENT);
     }
-    if opens().iter().filter(|o| o.state != State::Free && o.leader == lx.leader).count() >= EACH {
-        return Err(-EMFILE);
-    }
+    let since = sched::now_ms();
     // Nothing waits after this.
-    room(1, 0)?;
-    let id = opens().iter().position(|o| o.state == State::Free).ok_or(-EBUSY)?;
+    let id = loop {
+        if opens().iter().filter(|o| o.state == State::Live && o.leader == lx.leader).count() >= EACH {
+            return Err(-EMFILE);
+        }
+        // What closed ones leave takes the host a moment.
+        poll();
+        if let Some(id) = opens().iter().position(|o| o.state == State::Free).filter(|_| gpu::room(1, 0)) {
+            break id;
+        }
+        pause(since, -EBUSY)?;
+    };
     let (mem, mgen) = memfd::new_or_collect(Pages::N as u64 * PAGE)?;
     let frames = process::frames().alloc_contiguous(CTX_PAGES).ok_or(-ENOMEM)?;
     // SAFETY: frames just taken; all zero is a `Ctx` with nothing in it.
