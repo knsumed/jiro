@@ -3,7 +3,7 @@
 //! CPU to programs meanwhile.
 
 use core::fmt::Write;
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use lang::{say, sayln, t, tr};
 
@@ -47,6 +47,15 @@ struct Fg {
     stopped: bool,
     /// When the desktop last had its turn during one (ms).
     paused_at: u64,
+}
+
+/// The machine was put to sleep in text mode: jyu asks for the password.
+// shortcut: a program in the foreground keeps the keys until it ends, look
+// at this in `wait_for` too if text mode is used where others pass by.
+static LOCK: AtomicBool = AtomicBool::new(false);
+
+pub fn lock_soon() {
+    LOCK.store(true, Ordering::Relaxed);
 }
 
 /// Jyu's `Fg` while a line runs, for `pause`; null otherwise.
@@ -116,6 +125,10 @@ impl Jyu {
     /// Handles what happened while jsh waited: keys, and programs' output
     /// over the prompt.
     pub fn poll(&mut self) {
+        if LOCK.swap(false, Ordering::Relaxed) && self.locked.is_none() {
+            self.end_input_row();
+            self.lock(crate::last_account());
+        }
         if console::take_redraw() && self.locked.is_none() {
             self.prompt();
         }
@@ -171,9 +184,9 @@ impl Jyu {
                 "(damaged)"
             }
         };
-        serial::write_str("arcane login: ");
-        serial::write_str(line);
-        serial::write_str("\n");
+        serial::echo("arcane login: ");
+        serial::echo(line);
+        serial::echo("\n");
     }
 
     /// A key while locked: no echo; Enter checks the password.
@@ -251,9 +264,9 @@ impl Jyu {
                 buf[..n].copy_from_slice(text.as_bytes());
                 let line = core::str::from_utf8(&buf[..n]).unwrap_or("");
                 self.end_input_row();
-                serial::write_str(PROMPT);
-                serial::write_str(line);
-                serial::write_str("\n");
+                serial::echo(PROMPT);
+                serial::echo(line);
+                serial::echo("\n");
                 self.history.push(line);
                 self.editor.clear();
                 self.run(line);
@@ -261,7 +274,7 @@ impl Jyu {
             }
             Action::Cancel => {
                 self.end_input_row();
-                serial::write_str("^C\n");
+                serial::echo("^C\n");
                 let screen = console::screen();
                 screen.set_position(self.prompt_row, PROMPT.len() + self.editor.shown(shown_max()).0.chars().count());
                 screen.write_str("^C\n");
@@ -385,6 +398,8 @@ impl Fg {
             Effect::Net => return net_out(out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
             Effect::Smart => return smart_out(out),
+            Effect::Report => return crate::report::command(out),
+            Effect::Suspend => return suspend_out(out),
             Effect::Notify { title, text, urgent } => {
                 if !ui::notes::from_jsh(title.as_str(), text.as_str(), urgent) {
                     let _ = bad!(out, "notify: too many: wait a little");
@@ -591,6 +606,20 @@ impl Paint for Painted<'_> {
             }
         };
         console::screen().set_color(attr);
+    }
+}
+
+/// `suspend`: whether the machine slept.
+fn suspend_out(out: &mut dyn Write) -> bool {
+    match crate::suspend::now() {
+        Ok(seconds) => {
+            let _ = sayln!(out, "awake again after {} s", seconds);
+            true
+        }
+        Err(why) => {
+            let _ = bad!(out, "suspend: {}", tr(why.text()));
+            false
+        }
     }
 }
 

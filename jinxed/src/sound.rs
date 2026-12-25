@@ -44,10 +44,7 @@ fn streams() -> Option<&'static mut Streams<'static>> {
 /// Looks for a sound card. Its name if there is one, ready to play. One on
 /// USB may come later.
 pub fn init(frames: &mut FrameAllocator) -> Option<&'static str> {
-    let card = match Azalia::init(frames) {
-        Some(c) => Some(Card::Hda(c)),
-        None => Ac97::init(frames).map(Card::Ac97),
-    };
+    let card = find(frames);
     let rings = frames.alloc_contiguous((MAX_STREAMS * RING / 4096) as u64)?;
     let rings: [&'static mut [u8]; MAX_STREAMS] = core::array::from_fn(|i| {
         // SAFETY: frames just taken for the rings, one slice each, for ever.
@@ -59,6 +56,21 @@ pub fn init(frames: &mut FrameAllocator) -> Option<&'static str> {
     }
     tick();
     name()
+}
+
+fn find(frames: &mut FrameAllocator) -> Option<Card> {
+    let kept = frames.keep(true);
+    let card = Azalia::init(frames).map(Card::Hda).or_else(|| Ac97::init(frames).map(Card::Ac97));
+    frames.keep(kept);
+    card
+}
+
+/// After a sleep: the card is started again, and plays on what programs have
+/// queued.
+pub fn woken(frames: &mut FrameAllocator) {
+    let card = find(frames);
+    // SAFETY: jsh's task, while the timer leaves the devices alone.
+    unsafe { *addr_of_mut!(CARD) = card };
 }
 
 pub fn name() -> Option<&'static str> {

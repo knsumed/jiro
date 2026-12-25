@@ -17,9 +17,19 @@ const ROOM: usize = 16 << 10;
 static mut WAITING: Queue<ROOM> = Queue::EMPTY;
 /// How many bytes the port takes at once (`FIFO`, or 1 without one).
 static mut BURST: usize = 1;
+/// There is a port. Most PCs of today have none, and then nothing is written.
+static mut THERE: bool = false;
 
 pub fn init() {
     unsafe {
+        // Its scratch register keeps what is written, if there is one.
+        THERE = inb(COM1 + 5) != 0xFF && [0x55, 0xAA].iter().all(|&v| {
+            outb(COM1 + 7, v);
+            inb(COM1 + 7) == v
+        });
+        if !THERE {
+            return;
+        }
         outb(COM1 + 1, 0x00); // no interrupts
         outb(COM1 + 3, 0x80); // DLAB on
         outb(COM1, 0x01); // 115200 baud
@@ -30,6 +40,11 @@ pub fn init() {
         // Both bits set: a 16550A, its FIFO on.
         BURST = if inb(COM1 + 2) & 0xC0 == 0xC0 { FIFO } else { 1 };
     }
+}
+
+pub fn there() -> bool {
+    // SAFETY: as in `drain`.
+    unsafe { THERE }
 }
 
 /// Sends what the port takes now.
@@ -50,7 +65,17 @@ pub fn flush() {
     }
 }
 
+/// One of jinxed's own messages: kept for the next start, too (`kept`).
 pub fn write_str(s: &str) {
+    crate::kept::write(s);
+    echo(s);
+}
+
+/// What programs and jsh show, and what somebody types: not kept.
+pub fn echo(s: &str) {
+    if !there() {
+        return;
+    }
     for b in s.bytes() {
         // SAFETY: as in `drain`.
         unsafe {
@@ -63,7 +88,17 @@ pub fn write_str(s: &str) {
     drain();
 }
 
-/// `core::fmt` sink for the serial port.
+/// `echo`, for `core::fmt`.
+pub struct Echo;
+
+impl core::fmt::Write for Echo {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        echo(s);
+        Ok(())
+    }
+}
+
+/// `write_str`, for `core::fmt`.
 pub struct Serial;
 
 impl core::fmt::Write for Serial {

@@ -20,7 +20,7 @@ use jinxed::usb::{self, hid, setup, uas::Uas};
 use jinxed::usb::ring::{self, Events, Ring, Trb};
 
 use crate::input::{self, What};
-use crate::usbbus::{clear, delay, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS, WAIT_MS};
+use crate::usbbus::{self, clear, delay, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS, WAIT_MS};
 use crate::usbdisk::{Bulk, Unit, UsbDisk, DATA_PAGES, MAX_DISKS};
 use crate::{mmio, pci, sched};
 
@@ -110,6 +110,8 @@ impl Pipe {
 type Pair = (u32, u32);
 
 struct Xhci {
+    /// Its place in `XHCI`.
+    index: usize,
     op: u64,
     db: u64,
     ir: u64,
@@ -136,139 +138,220 @@ struct Xhci {
     state: State,
 }
 
-static mut XHCI: Option<Xhci> = None;
+/// Most PCs have one or two: the chipset's, and the CPU's or a card's.
+const MAX_CONTROLLERS: usize = 4;
+static mut XHCI: [Option<Xhci>; MAX_CONTROLLERS] = [const { None }; MAX_CONTROLLERS];
+
+fn all() -> impl Iterator<Item = &'static mut Xhci> {
+    // SAFETY: jinxed runs one thing at a time with interrupts off, and the
+    // timer's tick does not run in the middle of this.
+    unsafe { (*addr_of_mut!(XHCI)).iter_mut().flatten() }
+}
 
 fn wr64(a: u64, v: u64) {
     wr(a, v as u32);
     wr(a + 4, (v >> 32) as u32);
 }
 
-/// Finds the first xHCI controller, sets it up and the keyboards and mice
-/// on its ports. None if there is none or it does not answer.
+/// Finds the xHCI controllers, sets them up and what is on their ports. None
+/// if there is none or none answers.
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
-    let dev = pci::devices().find(|d| d.class() == (0x0C, 0x03, 0x30))?;
-    let (phys, size) = dev.memory_bar_sized(0)?;
-    // The registers jinxed uses are in the first 64 KiB; a BAR that is not
-    // a page at least, or that says it is over RAM, is not believed.
-    if size < PAGE || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {
-        return None;
-    }
-    let mapped = size.min(0x10000);
-    dev.enable_memory_and_dma();
-    let cap = mmio::map(frames, phys, mapped)?;
-    let caplen = rd(cap) & 0xFF;
-    let hcs1 = rd(cap + 4);
-    let hcs2 = rd(cap + 8);
-    let hcc1 = rd(cap + 0x10);
-    let ports = hcs1 >> 24;
-    let slots = (hcs1 & 0xFF).min(hotplug::MAX_SLOTS as u32);
-    let scratch = (hcs2 >> 27) | ((hcs2 >> 21) & 0x1F) << 5;
-    let caps = usb::Caps {
-        caplen,
-        doorbells: (rd(cap + 0x14) & !3) as u64,
-        runtime: (rd(cap + 0x18) & !0x1F) as u64,
-        slots,
-        ports,
-        scratchpad: scratch,
-    };
-    if !usb::caps_fit(caps, mapped) {
-        return None;
-    }
-    let op = cap + caplen as u64;
-    let db = cap + caps.doorbells;
-    let ir = cap + caps.runtime + 0x20;
-    let ctx = if hcc1 & 4 != 0 { 64 } else { 32 };
-
-    // Take the controller from the firmware, if it says it has it.
-    let mut ext = ((hcc1 >> 16) << 2) as u64;
-    while ext != 0 && ext + 8 <= mapped {
-        let v = rd(cap + ext);
-        if v & 0xFF == 1 {
-            wr(cap + ext, v | 1 << 24);
-            until(1000, || rd(cap + ext) & 1 << 16 == 0);
-            wr(cap + ext + 4, 0xE000_0000);
-        }
-        let next = (v >> 8) & 0xFF;
-        if next == 0 {
+    let mut all: Option<Found> = None;
+    let mut index = 0;
+    for dev in pci::devices().filter(|d| d.class() == (0x0C, 0x03, 0x30)) {
+        if index == MAX_CONTROLLERS {
             break;
         }
-        ext += (next << 2) as u64;
-    }
-
-    // Stop, reset.
-    wr(op, rd(op) & !1);
-    if !until(100, || rd(op + 4) & 1 != 0) {
-        return None;
-    }
-    wr(op, 2);
-    if !until(1000, || rd(op) & 2 == 0 && rd(op + 4) & 1 << 11 == 0) {
-        return None;
-    }
-    wr(op + 0x38, slots);
-
-    // Device context array, with the scratchpad the controller wants.
-    let dcbaa = page(frames)?;
-    if scratch > 0 {
-        let array = page(frames)?;
-        for i in 0..scratch as u64 {
-            unsafe { write_volatile((array + 8 * i) as *mut u64, page(frames)?) };
+        if let Some((x, found)) = Xhci::new(dev, index, frames, ram) {
+            // SAFETY: as in `all`.
+            unsafe { (*addr_of_mut!(XHCI))[index] = Some(x) };
+            all.get_or_insert_default().add(found);
+            index += 1;
         }
-        unsafe { write_volatile(dcbaa as *mut u64, array) };
     }
-    wr64(op + 0x30, dcbaa);
+    all
+}
 
-    let cmd = page(frames)?;
-    let commands = unsafe { Ring::new(cmd as *mut Trb, cmd) };
-    wr64(op + 0x18, cmd | 1);
-
-    // 128 ms of a high-speed sound card's microphone. A segment is in one
-    // 64 KiB: pages for twice as much less one have it.
-    let ev = frames.alloc_contiguous(2 * EVENT_PAGES - 1)?.next_multiple_of(EVENT_PAGES * PAGE);
-    unsafe { core::ptr::write_bytes(ev as *mut u8, 0, (EVENT_PAGES * PAGE) as usize) };
-    let erst = page(frames)?;
-    unsafe {
-        write_volatile(erst as *mut u64, ev);
-        write_volatile((erst + 8) as *mut u32, EVENTS as u32);
+/// Before a sleep: lets go of all that is plugged in, and stops the
+/// controllers. `init` starts them again.
+pub fn stop(frames: &mut FrameAllocator) {
+    for x in all() {
+        for n in 1..=x.ports {
+            while let Some(slot) = x.state.slots.on_root(n) {
+                x.drop_slot(frames, slot);
+            }
+        }
+        wr(x.op, rd(x.op) & !1);
+        until(100, || rd(x.op + 4) & 1 != 0);
     }
-    let events = unsafe { Events::new(ev as *const Trb, ev, EVENTS) };
-    wr(ir + 8, 1);
-    wr64(ir + 0x18, events.dequeue());
-    wr64(ir + 0x10, erst);
-    wr(ir, 0); // no interrupts: the timer reads the ring
+    // SAFETY: as in `all`.
+    unsafe { *addr_of_mut!(XHCI) = [const { None }; MAX_CONTROLLERS] };
+}
 
-    wr(op, rd(op) | 1);
-    if !until(100, || rd(op + 4) & 1 == 0) {
-        return None;
-    }
-    delay(50);
+impl Xhci {
+    fn new(dev: pci::Device, index: usize, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(Xhci, Found)> {
+        let (phys, size) = dev.memory_bar_sized(0)?;
+        // The registers jinxed uses are in the first 64 KiB; a BAR that is not
+        // a page at least, or that says it is over RAM, is not believed.
+        if size < PAGE || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {
+            return None;
+        }
+        let mapped = size.min(0x10000);
+        dev.enable_memory_and_dma();
+        let cap = mmio::map(frames, phys, mapped)?;
+        let caplen = rd(cap) & 0xFF;
+        let hcs1 = rd(cap + 4);
+        let hcs2 = rd(cap + 8);
+        let hcc1 = rd(cap + 0x10);
+        let ports = hcs1 >> 24;
+        let slots = (hcs1 & 0xFF).min(hotplug::MAX_SLOTS as u32);
+        let scratch = (hcs2 >> 27) | ((hcs2 >> 21) & 0x1F) << 5;
+        let caps = usb::Caps {
+            caplen,
+            doorbells: (rd(cap + 0x14) & !3) as u64,
+            runtime: (rd(cap + 0x18) & !0x1F) as u64,
+            slots,
+            ports,
+            scratchpad: scratch,
+        };
+        if !usb::caps_fit(caps, mapped) {
+            return None;
+        }
+        let op = cap + caplen as u64;
+        let db = cap + caps.doorbells;
+        let ir = cap + caps.runtime + 0x20;
+        let ctx = if hcc1 & 4 != 0 { 64 } else { 32 };
 
-    let mut x = Xhci {
-        op,
-        db,
-        ir,
-        ctx,
-        streams: hcc1 >> 12 & 0xF != 0,
-        commands,
-        events,
-        dcbaa,
-        devices: [const { None }; MAX_DEVICES],
-        disks: [const { None }; MAX_DISKS],
-        hubs: [const { None }; MAX_HUBS],
-        net: None,
-        audio: [const { None }; audio::MAX],
-        net_from: 0,
-        polls: 0,
-        total: 0,
-        bad_probes: 0,
-        ports,
-        state: State::new(),
-    };
-    let found = x.first_look(frames);
-    if let Some(n) = x.net.as_mut() {
-        n.start(x.db);
+        // Take the controller from the firmware, if it says it has it.
+        let mut ext = ((hcc1 >> 16) << 2) as u64;
+        while ext != 0 && ext + 8 <= mapped {
+            let v = rd(cap + ext);
+            if v & 0xFF == 1 {
+                wr(cap + ext, v | 1 << 24);
+                if !until(1000, || rd(cap + ext) & 1 << 16 == 0) {
+                    // Firmware that never answers: it is told that it did.
+                    wr(cap + ext, rd(cap + ext) & !(1 << 16) | 1 << 24);
+                }
+                wr(cap + ext + 4, 0xE000_0000);
+            }
+            let next = (v >> 8) & 0xFF;
+            if next == 0 {
+                break;
+            }
+            ext += (next << 2) as u64;
+        }
+
+        // Stop, reset.
+        wr(op, rd(op) & !1);
+        if !until(100, || rd(op + 4) & 1 != 0) {
+            return None;
+        }
+        wr(op, 2);
+        // Some hang if they are read at once.
+        delay(1);
+        if !until(1000, || rd(op) & 2 == 0 && rd(op + 4) & 1 << 11 == 0) {
+            return None;
+        }
+        wr(op + 0x38, slots);
+
+        // Device context array, with the scratchpad the controller wants.
+        let dcbaa = page(frames)?;
+        if scratch > 0 {
+            let array = page(frames)?;
+            for i in 0..scratch as u64 {
+                unsafe { write_volatile((array + 8 * i) as *mut u64, page(frames)?) };
+            }
+            unsafe { write_volatile(dcbaa as *mut u64, array) };
+        }
+        wr64(op + 0x30, dcbaa);
+
+        let cmd = page(frames)?;
+        let commands = unsafe { Ring::new(cmd as *mut Trb, cmd) };
+        wr64(op + 0x18, cmd | 1);
+
+        // 128 ms of a high-speed sound card's microphone. A segment is in one
+        // 64 KiB: pages for twice as much less one have it.
+        let ev = frames.alloc_contiguous(2 * EVENT_PAGES - 1)?.next_multiple_of(EVENT_PAGES * PAGE);
+        unsafe { core::ptr::write_bytes(ev as *mut u8, 0, (EVENT_PAGES * PAGE) as usize) };
+        let erst = page(frames)?;
+        unsafe {
+            write_volatile(erst as *mut u64, ev);
+            write_volatile((erst + 8) as *mut u32, EVENTS as u32);
+        }
+        let events = unsafe { Events::new(ev as *const Trb, ev, EVENTS) };
+        wr(ir + 8, 1);
+        wr64(ir + 0x18, events.dequeue());
+        wr64(ir + 0x10, erst);
+        wr(ir, 0); // no interrupts: the timer reads the ring
+
+        wr(op, rd(op) | 1);
+        if !until(100, || rd(op + 4) & 1 == 0) {
+            return None;
+        }
+        // Ports whose power is off, then time for what is plugged in to show: up
+        // to 0.4 s, and 0.1 s since the last one did.
+        let port = |n: u32| op + 0x400 + 0x10 * (n as u64 - 1);
+        for n in 1..=ports {
+            if rd(port(n)) & 1 << 9 == 0 {
+                wr(port(n), 1 << 9);
+            }
+        }
+        let (mut last, mut quiet) = (0, 0);
+        for _ in 0..40 {
+            delay(10);
+            let there = (1..=ports).filter(|&n| rd(port(n)) & 1 != 0).count();
+            quiet = if there == last { quiet + 1 } else { 0 };
+            last = there;
+            if quiet >= 10 && there > 0 {
+                break;
+            }
+        }
+
+        let mut x = Xhci {
+            index,
+            op,
+            db,
+            ir,
+            ctx,
+            streams: hcc1 >> 12 & 0xF != 0,
+            commands,
+            events,
+            dcbaa,
+            devices: [const { None }; MAX_DEVICES],
+            disks: [const { None }; MAX_DISKS],
+            hubs: [const { None }; MAX_HUBS],
+            net: None,
+            audio: [const { None }; audio::MAX],
+            net_from: 0,
+            polls: 0,
+            total: 0,
+            bad_probes: 0,
+            ports,
+            state: State::new(),
+        };
+        // What is plugged in comes and goes: its pages are not the controller's.
+        let kept = frames.keep(false);
+        let found = x.first_look(frames);
+        frames.keep(kept);
+        if let Some(n) = x.net.as_mut() {
+            n.start(x.db);
+        }
+        Some((x, found))
     }
-    unsafe { *addr_of_mut!(XHCI) = Some(x) };
-    Some(found)
+
+    /// Whether the disk place `i` is free, of all the USB controllers.
+    fn free_place(&self, i: usize) -> bool {
+        self.disks[i].is_none()
+            && !all_but(self.index).any(|x| x.disks[i].is_some())
+            && !crate::hcd::has_disk(i)
+    }
+}
+
+/// The controllers other than `index`, which the caller holds.
+fn all_but(index: usize) -> impl Iterator<Item = &'static mut Xhci> {
+    let first = addr_of_mut!(XHCI) as *mut Option<Xhci>;
+    // SAFETY: as in `all`; each is in `XHCI`, and `index` is left alone.
+    (0..MAX_CONTROLLERS).filter(move |&i| i != index).filter_map(move |i| unsafe { (*first.add(i)).as_mut() })
 }
 
 fn queue_report(db: &u64, d: &mut Device) {
@@ -382,7 +465,7 @@ impl Xhci {
     /// endpoints an earlier try left.
     #[allow(clippy::too_many_arguments)]
     fn disk(&mut self, frames: &mut FrameAllocator, at: At, slot: u32, pipes: (Pair, Pair), fast: Option<Uas>, input: u64, gone: u32, ep0: &mut Option<Ring>, found: &mut Found) -> Option<()> {
-        let free = (0..MAX_DISKS).find(|&i| self.disks[i].is_none() && !crate::hcd::has_disk(i))?;
+        let free = (0..MAX_DISKS).find(|&i| self.free_place(i))?;
         let ((dci_in, mps_in), (dci_out, mps_out)) = pipes;
         let mut ring = |x: &mut Xhci| x.state.page_for(frames, slot).map(|m| unsafe { Ring::new(m as *mut Trb, m) });
         let (ring_in, ring_out) = (ring(self)?, ring(self)?);
@@ -509,12 +592,14 @@ impl Xhci {
             }
         }
 
+        usbbus::meet(self, &mut ep0, at, slot, buf);
         // The configuration descriptor, with its interfaces and endpoints.
         clear(buf, 255);
         if !self.control(&mut ep0, slot, setup(0x80, 6, 0x0200, 0, 255), Some((buf, 255))) {
             return None;
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
+        usbbus::met(&self.state, at, Some(desc));
         let mut lan = usb::net::find(desc);
         let fast = usb::uas::find(desc, speed, self.streams);
         let known = hub::interface(desc).or(fast.map(|_| (desc[5], hub::Interface::DISK)));
@@ -661,6 +746,14 @@ impl Bus for Xhci {
 
     fn reset_root(&mut self, n: u32) -> Reset {
         let p = self.port(n);
+        // A USB 3 link that gave up (inactive, compliance) shows nothing until
+        // it gets a warm reset.
+        if matches!(rd(p) >> 5 & 0xF, 6 | 10) {
+            wr(p, 1 << 9 | 1 << 31);
+            until(200, || rd(p) & 1 << 19 != 0);
+            wr(p, 1 << 9 | 1 << 19 | 1 << 21);
+            until(100, || rd(p) & 1 != 0);
+        }
         if rd(p) & 1 == 0 {
             return Reset::Nothing;
         }
@@ -717,8 +810,9 @@ impl Bus for Xhci {
             return None;
         }
         let kept = self.attach_slot(frames, at, slot, found);
-        if kept.is_none() {
-            self.drop_slot(frames, slot);
+        match kept {
+            Some(()) => usbbus::met(&self.state, at, None),
+            None => self.drop_slot(frames, slot),
         }
         kept
     }
@@ -832,43 +926,40 @@ impl Xhci {
 
 /// From the timer, every tick: the reports that came.
 pub fn tick(now: u64) {
-    let Some(x) = (unsafe { (*addr_of_mut!(XHCI)).as_mut() }) else { return };
     let mut any = false;
-    while let Some(t) = x.events.next() {
-        any |= x.handle(t, now);
+    for x in all() {
+        while let Some(t) = x.events.next() {
+            any |= x.handle(t, now);
+        }
+        wr64(x.ir + 0x18, x.events.dequeue());
+        x.look(crate::process::frames(), now);
+        x.start_disks(crate::process::frames(), now);
+        x.show_lights();
     }
-    wr64(x.ir + 0x18, x.events.dequeue());
-    x.look(crate::process::frames(), now);
-    x.start_disks(crate::process::frames(), now);
-    x.show_lights();
     if any {
         sched::wake_key();
     }
 }
 
-/// Polls (about 0.1 ms each) every wait on the controller took so far.
+/// Polls (about 0.1 ms each) every wait on the controllers took so far.
 pub fn polls() -> u64 {
-    unsafe { (*addr_of_mut!(XHCI)).as_ref() }.map_or(0, |x| x.total)
+    all().map(|x| x.total).sum()
 }
 
 /// The disk at place `i`, if there is one.
 pub fn disk_at(i: usize) -> Option<UsbDisk> {
-    let d = unsafe { (*addr_of_mut!(XHCI)).as_ref() }?.disks.get(i)?.as_ref()?;
-    UsbDisk::new(i, &d.unit)
+    all().find_map(|x| UsbDisk::new(i, &x.disks.get(i)?.as_ref()?.unit))
 }
 
 /// Whether place `i` for a disk is taken.
 pub fn has_disk(i: usize) -> bool {
-    unsafe { (*addr_of_mut!(XHCI)).as_ref() }.is_some_and(|x| x.disks[i].is_some())
+    all().any(|x| x.disks[i].is_some())
 }
 
 /// Runs `f` with disk `gen` at place `i`, taken out while it runs. None if
 /// it is not there: taken out, or another plugged in in its place.
 pub fn with_disk<R>(i: usize, gen: u32, f: impl FnOnce(&mut Unit, &mut dyn Bulk) -> R) -> Option<R> {
-    // SAFETY: jinxed runs one thing at a time with interrupts off, and the
-    // timer's tick does not run in the middle of this.
-    let x = unsafe { (*addr_of_mut!(XHCI)).as_mut() }?;
-    let mut d = x.disks.get_mut(i)?.take_if(|d| d.unit.gen == gen)?;
+    let (x, mut d) = all().find_map(|x| x.disks.get_mut(i)?.take_if(|d| d.unit.gen == gen).map(|d| (x, d)))?;
     let r = f(&mut d.unit, &mut Open(x, &mut d.wires));
     x.disks[i] = Some(d);
     wr64(x.ir + 0x18, x.events.dequeue());

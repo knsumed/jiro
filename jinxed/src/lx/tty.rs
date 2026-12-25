@@ -285,7 +285,7 @@ fn write_out(data: &[u8], answer: &mut dyn FnMut(&[u8])) {
     let full = console::vt().alternate();
     console::terminal_write(data, front().owner != 0, answer);
     if !full && !console::vt().alternate() {
-        text(data, serial::write_str);
+        text(data, serial::echo);
     }
 }
 

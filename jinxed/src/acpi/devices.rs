@@ -53,6 +53,19 @@ const fn bits(from: usize, n: usize) -> u32 {
 
 /// PM1 status and enable: the power button.
 const BUTTON: u32 = 1 << 8;
+/// PM1 status: the machine woke.
+const WOKE: u32 = 1 << 15;
+
+/// Suspend to RAM and soft off, as `\_S3_` and `\_S5_` are numbered.
+pub const SUSPEND: u8 = 3;
+pub const OFF: u8 = 5;
+const DEEP: u64 = SUSPEND as u64;
+
+/// What may wake the machine: the lid, the buttons, and the keyboards and
+/// mice that are not on USB.
+// shortcut: no USB keyboard, which needs its controller left able to wake,
+// when a PC has nothing else to wake it.
+const WAKERS: [&str; 10] = ["PNP0C0D", "PNP0C0C", "PNP0C0E", "PNP0303", "PNP030B", "PNP0320", "PNP0F13", "PNP0F03", "PNP0F0E", "PNP0F12"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Text {
@@ -132,6 +145,8 @@ pub struct State {
     pub lid_open: Option<bool>,
     /// The hottest zone, in tenths of a degree Celsius.
     pub temperature: Option<i32>,
+    /// Keyboards, touchpads and touch screens on an I2C bus.
+    pub i2c_inputs: u32,
 }
 
 impl State {
@@ -299,6 +314,8 @@ impl<'a> Devices<'a> {
             self.lid = id;
         } else if there && self.machine.is(id, &["PNP0C0C"], h) {
             put(&mut self.buttons, id);
+        } else if there && self.machine.is(id, &["PNP0C50", "ACPI0C50"], h) {
+            self.state.i2c_inputs += 1;
         }
     }
 
@@ -358,6 +375,10 @@ impl<'a> Devices<'a> {
             }
         }
         self.quiet(h);
+        self.button_on(h);
+    }
+
+    fn button_on(&self, h: &mut impl Host) {
         if self.events.button {
             for b in self.events.pm1.into_iter().filter(|b| b.len >= 2) {
                 h.port(b.port + b.len, 2, Some(BUTTON));
@@ -384,17 +405,18 @@ impl<'a> Devices<'a> {
         [(b'L', true), (b'E', false)].into_iter().find_map(|(kind, level)| Some((self.machine.child(gpe, &[b'_', kind, hex(n >> 4), hex(n)])?, level)))
     }
 
-    /// The registers of general event `n`: its status port, and its bit.
-    fn gpe_port(&self, n: u8) -> Option<(u16, u8)> {
+    /// The registers of general event `n`: its status port, its bit, and how
+    /// far its enable port is from there.
+    fn gpe_port(&self, n: u8) -> Option<(u16, u8, u16)> {
         let n = n as u16;
         [(self.events.gpe[0], 0), (self.events.gpe[1], self.events.gpe1_base)].into_iter().find_map(|(b, base)| {
             let at = n.checked_sub(base)?;
-            (at / 8 < b.len).then(|| (b.port + at / 8, 1 << (at % 8)))
+            (at / 8 < b.len).then(|| (b.port + at / 8, 1 << (at % 8), b.len))
         })
     }
 
     fn clear_gpe(&self, n: u8, h: &mut impl Host) {
-        if let Some((port, bit)) = self.gpe_port(n) {
+        if let Some((port, bit, _)) = self.gpe_port(n) {
             h.port(port, 1, Some(bit as u32));
         }
     }
@@ -403,7 +425,7 @@ impl<'a> Devices<'a> {
     fn waiting_gpe(&self, h: &mut impl Host) -> Option<u8> {
         for i in (0..=255).step_by(8) {
             let known = self.known[i / 8];
-            let Some((port, _)) = self.gpe_port(i as u8).filter(|_| known != 0) else { continue };
+            let Some((port, ..)) = self.gpe_port(i as u8).filter(|_| known != 0) else { continue };
             // All ones: there is nothing at that port.
             let up = h.port(port, 1, None).filter(|&v| v != 0xFF).unwrap_or(0) as u8 & known;
             if up != 0 {
@@ -658,20 +680,91 @@ impl<'a> Devices<'a> {
         Some(Event::Low(percent))
     }
 
-    /// Before the machine is turned off: its methods for that, all events
-    /// off. The sleep types `\_S5_` gives, if it is good.
-    pub fn prepare_off(&mut self, h: &mut impl Host) -> Option<(u8, u8)> {
-        let v = self.machine.call(self.machine.find("_S5_")?, &[], h).ok()?;
+    /// The sleep types `\_S3_` (`SUSPEND`) or `\_S5_` (`OFF`) gives, if the
+    /// machine has that state.
+    pub fn sleep_types(&mut self, state: u8, h: &mut impl Host) -> Option<(u8, u8)> {
+        let name = if state == SUSPEND { "_S3_" } else { "_S5_" };
+        let v = self.machine.call(self.machine.find(name)?, &[], h).ok()?;
         let a = self.machine.int_at(v, 0, h)?;
         let b = self.machine.int_at(v, 1, h).unwrap_or(a);
-        for name in ["_TTS", "_PTS"] {
-            if let Some(node) = self.machine.find(name) {
-                let _ = self.machine.call(node, &[5], h);
-            }
-        }
+        Some((a as u8 & 7, b as u8 & 7))
+    }
+
+    /// Before the machine sleeps or is turned off: its methods for that, all
+    /// events off but, for a sleep, what may wake it. Its sleep types.
+    pub fn prepare(&mut self, state: u8, h: &mut impl Host) -> Option<(u8, u8)> {
+        let types = self.sleep_types(state, h)?;
+        self.tell_state(&["_TTS", "_PTS"], state, h);
         self.job = Job::Idle;
         self.quiet(h);
-        Some((a as u8 & 7, b as u8 & 7))
+        if state == SUSPEND {
+            self.wakers(true, h);
+            self.button_on(h);
+        }
+        Some(types)
+    }
+
+    fn tell_state(&mut self, names: &[&str], state: u8, h: &mut impl Host) {
+        for name in names {
+            if let Some(node) = self.machine.find(name) {
+                let _ = self.machine.call(node, &[state as u64], h);
+            }
+        }
+    }
+
+    /// Lets the devices of `WAKERS` wake the machine from `SUSPEND`, those
+    /// that can (`_PRW`), or no more.
+    // shortcut: the power a waker needs (the rest of `_PRW`) is not turned
+    // on, when a PC's lid or keyboard is found not to wake it.
+    fn wakers(&mut self, on: bool, h: &mut impl Host) {
+        let end = h.ticks() + BOOT_TIME;
+        let mut at = ROOT;
+        while let Some(id) = self.machine.walk(at, true) {
+            at = id;
+            if self.machine.node(id).val != Val::Device || h.ticks() > end {
+                continue;
+            }
+            let Some(prw) = self.machine.child(id, b"_PRW").filter(|_| self.machine.is(id, &WAKERS, h)) else { continue };
+            let Ok(v) = self.machine.call(prw, &[], h) else { continue };
+            let (gpe, deepest) = (self.machine.int_at(v, 0, h), self.machine.int_at(v, 1, h));
+            let (Some(gpe), Some(DEEP..=5)) = (gpe.and_then(|n| u8::try_from(n).ok()), deepest) else { continue };
+            // The newer method, or the older.
+            if let Some(dsw) = self.machine.child(id, b"_DSW") {
+                let _ = self.machine.call(dsw, &[on as u64, if on { DEEP } else { 0 }, 0], h);
+            } else if let Some(psw) = self.machine.child(id, b"_PSW") {
+                let _ = self.machine.call(psw, &[on as u64], h);
+            }
+            if let (true, Some((port, bit, len))) = (on, self.gpe_port(gpe)) {
+                h.port(port, 1, Some(bit as u32));
+                let was = h.port(port + len, 1, None).unwrap_or(0);
+                h.port(port + len, 1, Some(was | bit as u32));
+            }
+        }
+    }
+
+    /// Whether the chipset says that the machine woke.
+    pub fn has_woken(&self, h: &mut impl Host) -> bool {
+        self.events.pm1.into_iter().any(|b| b.len >= 2 && h.port(b.port, 2, None).is_some_and(|v| v & WOKE != 0 && v != 0xFFFF))
+    }
+
+    /// The machine woke, or did not go to sleep after `prepare(SUSPEND)`:
+    /// its methods for that, the events on again, and everything read again.
+    /// The press of the button that woke it is none.
+    pub fn woken(&mut self, now: u64, h: &mut impl Host) {
+        self.quiet(h);
+        if let Some(ec) = &mut self.machine.ec {
+            ec.try_again();
+        }
+        self.tell_state(&["_WAK"], SUSPEND, h);
+        self.tell_state(&["_TTS"], 0, h);
+        self.wakers(false, h);
+        self.quiet(h);
+        self.button_on(h);
+        self.notes();
+        (self.pressed, self.same_press) = (false, now + 2 * PRESS_MS);
+        self.due = bits(0, READS);
+        (self.look, self.regular, self.wake) = (now, now, now);
+        (self.queries, self.storm) = (0, 0);
     }
 }
 

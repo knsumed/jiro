@@ -29,6 +29,13 @@ fn a_long_map_keeps_the_usable_memory() {
     assert_eq!(n, MAX_REGIONS);
     assert!(out[..n].iter().all(|r| r.kind == USABLE));
     assert_eq!(out[0].base, 0);
+    // What is past 4 GiB comes last, and is most of the memory.
+    let mut map = map;
+    map.push(d(7, 0x1_0000_0000, 0x40_0000));
+    let n = regions(&map, &mut out);
+    assert_eq!(n, MAX_REGIONS);
+    assert_eq!(out[..n].iter().map(|r| r.len).max(), Some(0x4_0000_0000));
+    assert_eq!(usable_memory(&map), 0x4_0000_0000 + 100 * 0x10000);
 }
 
 #[test]
@@ -51,9 +58,10 @@ fn a_short_map_is_not_cut() {
 
 #[test]
 fn a_jinxed_made_for_another_place_is_refused() {
-    let mut head = *b"\xEB\x0EJINXED\0\0\0\x04\0\0\0\0code";
+    let mut head = *b"\xEB\x16JINXED\0\0\0\x04\0\0\0\0OWNSTACKcode";
     assert!(jinxed_head(&head));
-    assert!(!jinxed_head(&head[..15]));
+    assert!(!jinxed_head(&head[..23]));
+    assert!(!jinxed_head(b"\xEB\x0EJINXED\0\0\0\x04\0\0\0\0code, but no stack"));
     head[11] = 0; // 1 MiB, as before
     head[10] = 0x10;
     assert!(!jinxed_head(&head));
@@ -69,16 +77,16 @@ fn free_map() -> [Descriptor; 3] {
 #[test]
 fn jinxed_memory_must_be_free() {
     let map = free_map();
+    let low = d(7, 0, 0xA0);
     let end = jinxed_end(3 << 20);
     assert_eq!(end, 0x4B0_0000);
     let free = |map: &[Descriptor], taken: &[(u64, u64)]| jinxed_memory_free(map, taken, end);
     assert!(free(&map, &[(0x7000_0000, 0x10000)]));
-    assert!(!free(&map, &[(0x20000, 0x1000)]), "the loader itself is there");
+    assert!(free(&map, &[(0x20000, 0x1000)]), "below 1 MiB, nothing has its place");
     assert!(!free(&map, &[(0x440_0000, 0x1000)]), "a buffer where jinxed goes");
     assert!(free(&map, &[(end, 0x1000), (JINXED - 0x1000, 0x1000)]), "just around jinxed");
-    let low = d(7, 0, 0xA0);
-    assert!(!free(&[d(7, 0, 0x50), d(0, 0x50000, 0x50), map[2]], &[]), "firmware memory");
-    assert!(!free(&[d(7, 0, 0x50), map[2]], &[]), "a hole");
+    assert!(free(&[d(7, 0, 0x58), d(0, 0x58000, 1), d(7, 0x59000, 0x44), map[2]], &[]), "a page many Intel PCs keep");
+    assert!(!free(&[low, d(7, 0x100000, 0x4000), d(7, 0x410_1000, 0x3000)], &[]), "a hole");
     assert!(!free(&[low, d(7, 0x100000, 0x4000), d(0, 0x410_0000, 0x10), d(7, 0x411_0000, 0x3000)], &[]), "firmware memory at 65 MiB");
     assert!(!free(&[low, d(7, 0x100000, 0x4900)], &[]), "not enough above 64 MiB");
     assert!(free(&[d(7, 0, 0x10), d(4, 0x10000, 0x90), d(2, JINXED, 0xB00)], &[]));
@@ -97,29 +105,57 @@ fn firmware_memory_below_jinxed_does_not_matter() {
 fn jinxed_fits_its_space() {
     assert_eq!(jinxed_end(1), JINXED + 4096 + JINXED_BSS_MAX);
     assert!(jinxed_end(JINXED_MAX) <= MAP_LIMIT);
-    assert!(LOW_END <= 0x9F000 && STACK_TOP <= TABLES);
+}
+
+const MANY: u64 = u64::MAX;
+
+const fn m(w: u32, h: u32, format: u32) -> Mode {
+    Mode { w, h, format }
 }
 
 #[test]
 fn the_firmware_mode_is_kept_when_it_can_be() {
-    let modes = [Mode { w: 640, h: 480, format: 1 }, Mode { w: 1920, h: 1080, format: 1 }, Mode { w: 1280, h: 800, format: 0 }];
-    assert_eq!(pick_mode(&modes, 1), Some(1));
-    assert_eq!(pick_mode(&modes, 2), Some(2));
-    assert_eq!(pick_mode(&modes, 0), Some(1));
+    let modes = [m(640, 480, 1), m(1920, 1080, 1), m(1280, 800, 0)];
+    assert_eq!(pick_mode(&modes, 1, MANY), Some(1));
+    assert_eq!(pick_mode(&modes, 2, MANY), Some(2));
+    assert_eq!(pick_mode(&modes, 0, MANY), Some(1));
 }
 
 #[test]
 fn huge_or_odd_modes_are_avoided() {
-    let modes = [Mode { w: 7680, h: 4320, format: 1 }, Mode { w: 2560, h: 1440, format: 1 }, Mode { w: 1024, h: 768, format: 2 }];
-    assert_eq!(pick_mode(&modes, 2), Some(1));
-    assert_eq!(pick_mode(&[Mode { w: 7680, h: 4320, format: 1 }], 5), Some(0));
-    assert_eq!(pick_mode(&[Mode { w: 640, h: 480, format: 1 }], 0), None);
+    let modes = [m(7680, 4320, 1), m(2560, 1440, 1), m(1024, 768, 2)];
+    assert_eq!(pick_mode(&modes, 2, MANY), Some(1));
+    assert_eq!(pick_mode(&modes, 0, MANY), Some(1), "larger than the desktop");
+    assert_eq!(pick_mode(&[m(7680, 4320, 1)], 5, MANY), Some(0));
+    assert_eq!(pick_mode(&[m(640, 480, 1)], 0, MANY), None);
+}
+
+#[test]
+fn a_pc_with_little_memory_gets_a_smaller_screen() {
+    let modes = [m(3840, 2160, 1), m(1920, 1080, 1), m(1280, 1024, 1), m(800, 600, 1)];
+    let mib = |n: u64| pixels_for(n << 20);
+    assert_eq!(pick_mode(&modes, 0, mib(512)), Some(0));
+    assert_eq!(pick_mode(&modes, 0, mib(200)), Some(1));
+    assert_eq!(pick_mode(&modes, 0, mib(60)), Some(2));
+    // The only one there is: jinxed takes a part of it.
+    assert_eq!(pick_mode(&modes[..1], 0, mib(96)), Some(0));
+}
+
+#[test]
+fn pixels_told_by_masks() {
+    let of = |format, masks| Mode::new(1, 1, format, masks).format;
+    assert_eq!(of(0, [0; 4]), 0);
+    assert_eq!(of(1, [0; 4]), 1);
+    assert_eq!(of(2, [0xFF_0000, 0xFF00, 0xFF, 0xFF00_0000]), 1);
+    assert_eq!(of(2, [0xFF, 0xFF00, 0xFF_0000, 0]), 0);
+    assert_eq!(of(2, [0xF800, 0x07E0, 0x1F, 0]), 9, "16 bits a pixel");
+    assert_eq!(of(3, [0; 4]), 9, "no framebuffer");
 }
 
 #[test]
 fn tables_map_the_first_gib() {
     let mut t = [0u64; 3 * 512];
-    page_tables(&mut t);
+    page_tables(&mut t, 0x80000);
     assert_eq!(t[0], 0x81003);
     assert_eq!(t[512], 0x82003);
     assert_eq!(t[1024], 0x83);

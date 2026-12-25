@@ -409,6 +409,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         disk_total: usage.sectors as u64 * 512,
         uptime_ms: sched::now_ms(),
         power: crate::power::state(),
+        suspend: (crate::power::can_suspend(), crate::fb::comes_back()),
     };
     let mut svc = [Service { name: Name::EMPTY, running: false, at_boot: false, state: "" }; MAX_SERVICES];
     let n = services(&mut svc);
@@ -424,6 +425,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         pictures: &p.pictures[..p.n_pictures],
         services: &svc[..n],
         facts: &facts,
+        sleep: crate::suspend::settings(),
         note: p.note,
     };
     f(&p.s, &view)
@@ -497,6 +499,12 @@ fn apply(ui: &mut Ui, e: Effect) {
             let _ = writeln!(log, "settings: clock from the network {}", if on { "on" } else { "off" });
             ui.next_clock = 0;
         }
+        Effect::Sleep(s) => {
+            if !crate::suspend::set(s) {
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
+            }
+        }
+        Effect::Suspend => crate::suspend::ask(),
         Effect::Restart => act(ui, jinxed::desktop::Action::Restart),
         Effect::ShutDown => act(ui, jinxed::desktop::Action::ShutDown),
         Effect::Start(name) | Effect::Stop(name) => {

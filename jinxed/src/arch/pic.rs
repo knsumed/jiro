@@ -28,6 +28,14 @@ pub fn init() {
     }
 }
 
+/// Masks them all: the APICs are used.
+pub fn close() {
+    unsafe {
+        outb(MASTER_DATA, 0xFF);
+        outb(SLAVE_DATA, 0xFF);
+    }
+}
+
 /// End of interrupt for an IRQ from the master controller.
 pub fn eoi() {
     unsafe { outb(MASTER_CMD, 0x20) };

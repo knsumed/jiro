@@ -45,6 +45,11 @@ impl<'a> Cache<'a> {
         Cache { sets, bytes }
     }
 
+    /// Forgets every sector: the disk may not be as it was.
+    pub fn clear(&mut self) {
+        self.sets.fill(Set::EMPTY);
+    }
+
     /// The set of `lba` (no set for the one sector that has no tag).
     fn set(&self, lba: u32) -> Option<usize> {
         (!self.sets.is_empty() && lba != u32::MAX).then(|| lba as usize % self.sets.len())

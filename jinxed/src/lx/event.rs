@@ -9,7 +9,7 @@ use jinxed::tasks::Slots;
 
 use super::io::{Seen, POLLIN, POLLNVAL, POLLOUT};
 use super::mem::user;
-use super::misc::{mono_ns, real_ns};
+use super::misc::{clock_ns, counts_sleep};
 use super::Lx;
 use crate::sched;
 
@@ -32,8 +32,9 @@ struct Counter {
 struct Timer {
     used: bool,
     gen: u16,
-    /// Real time (else the boot clock).
-    real: bool,
+    clock: u64,
+    /// `at` comes nearer while the machine sleeps.
+    sleeps: bool,
     /// When it rings next, in jinxed's ms (0: not armed).
     at: u64,
     /// Then every `every` ms (0: once).
@@ -45,7 +46,7 @@ struct Timer {
 }
 
 static mut COUNTERS: [Counter; MAX] = [Counter { used: false, gen: 0, count: 0, semaphore: false, waiters: Slots::EMPTY }; MAX];
-static mut TIMERS: [Timer; MAX] = [Timer { used: false, gen: 0, real: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY }; MAX];
+static mut TIMERS: [Timer; MAX] = [Timer { used: false, gen: 0, clock: 0, sleeps: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY }; MAX];
 
 fn counters() -> &'static mut [Counter; MAX] {
     unsafe { &mut *addr_of_mut!(COUNTERS) }
@@ -185,15 +186,13 @@ pub fn timerfd(lx: &mut Lx, clock: u64, flags: u64) -> Result<i64, i64> {
     if flags & !(NONBLOCK | CLOEXEC) != 0 {
         return Err(-EINVAL);
     }
-    let real = match clock {
-        0 | 8 => true,
-        1 | 7 | 9 => false,
-        _ => return Err(-EINVAL),
-    };
+    if !matches!(clock, 0 | 1 | 7..=9) {
+        return Err(-EINVAL);
+    }
     let id = timers().iter().position(|t| !t.used).ok_or(-ENOMEM)?;
     let t = &mut timers()[id];
     let gen = t.gen.wrapping_add(1);
-    *t = Timer { used: true, gen, real, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY };
+    *t = Timer { used: true, gen, clock, sleeps: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY };
     opened(lx, Fd::Timer { id: id as u8, gen, nonblock: flags & NONBLOCK != 0 }, flags)
 }
 
@@ -248,12 +247,12 @@ pub fn settime(lx: &mut Lx, root: u64, fd: i64, flags: u64, new: u64, old: u64) 
     let t = timer(id, gen).ok_or(-EINVAL)?;
     let now = sched::now_ms();
     t.rung = 0;
+    t.sleeps = counts_sleep(t.clock, flags & ABSTIME != 0);
     t.every = every.div_ceil(1_000_000);
     t.at = if value == 0 {
         0
     } else if flags & ABSTIME != 0 {
-        let clock = if t.real { real_ns() } else { mono_ns() };
-        now + value.saturating_sub(clock).div_ceil(1_000_000)
+        now + value.saturating_sub(clock_ns(t.clock)).div_ceil(1_000_000)
     } else {
         now + value.div_ceil(1_000_000)
     }
@@ -261,6 +260,14 @@ pub fn settime(lx: &mut Lx, root: u64, fd: i64, flags: u64, new: u64, old: u64) 
     // Whoever waits for it counts the time again.
     wake(&mut t.waiters);
     Ok(0)
+}
+
+/// The machine slept for `ms`: the timers that count that are nearer.
+pub fn slept(ms: u64) {
+    for t in timers().iter_mut().filter(|t| t.used && t.sleeps && t.at != 0) {
+        t.at = t.at.saturating_sub(ms).max(1);
+        wake(&mut t.waiters);
+    }
 }
 
 /// `timerfd_gettime`.
@@ -323,7 +330,7 @@ pub fn sweep(seen: &Seen) {
     for (id, t) in timers().iter_mut().enumerate() {
         if t.used && !seen.timer(id) {
             wake(&mut t.waiters);
-            *t = Timer { used: false, gen: t.gen, real: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY };
+            *t = Timer { used: false, gen: t.gen, clock: 0, sleeps: false, at: 0, every: 0, rung: 0, waiters: Slots::EMPTY };
         }
     }
 }

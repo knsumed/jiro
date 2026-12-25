@@ -12,6 +12,7 @@ use jinxed::storage::ahci::*;
 use jinxed::storage::health::{self, Health};
 use jinxed::storage::{ata_extras, ata_identity, ata_shift, model_str, runs, trim_list, wide, MAX_RUN, SECTOR, TRIM_MAX};
 
+use crate::block::WOKEN;
 use crate::regs::delay_us;
 use crate::{mmio, pci};
 
@@ -19,6 +20,10 @@ use crate::{mmio, pci};
 const TIMEOUT_US: u32 = 1_000_000;
 /// The same for a disk that starts turning after a reset (10 s).
 const SPIN_UP_US: u32 = 10_000_000;
+/// In a port's command register: its disk turns.
+const SPIN_UP: u32 = 1 << 1;
+/// How long a link takes to come up.
+const LINK_US: u32 = 100_000;
 /// The same for reads, writes and flushes (30 s): a hard disk tries a weak
 /// sector again for several seconds, and a cache flush may take that long.
 const IO_TIMEOUT_US: u32 = 30_000_000;
@@ -96,6 +101,7 @@ impl Ahci {
     /// The SATA disks of the AHCI controllers, into `out`; how many.
     pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion], out: &mut [Option<Ahci>; MAX_DISKS]) -> usize {
         let mut n = 0;
+        FAILED.iter().for_each(|f| f.store(false, Relaxed));
         for dev in pci::devices().filter(|d| d.class() == (0x01, 0x06, 0x01)) {
             if n == MAX_DISKS {
                 break;
@@ -114,6 +120,7 @@ impl Ahci {
         }
         dev.enable_memory_and_dma();
         let Some(hba) = mmio::map(frames, phys, len) else { return n };
+        Self::take(hba);
         wr(hba + GHC, rd(hba + GHC) | GHC_AE);
         let implemented = rd(hba + PI);
         for p in 0..32u64 {
@@ -124,12 +131,19 @@ impl Ahci {
             if n == MAX_DISKS {
                 break;
             }
-            if !port_is_disk(rd(port + P_SSTS), rd(port + P_SIG)) {
+            // After a sleep no firmware started the disk, and what it is
+            // only comes once it is ready. Firmware in a hurry starts only the
+            // disk it starts from.
+            let cold = WOKEN.load(Relaxed) || Self::left_off(port);
+            if cold {
+                Self::spin_up(port);
+            }
+            if !port_is_disk(rd(port + P_SSTS), if cold { SATA_SIG } else { rd(port + P_SIG) }) {
                 continue;
             }
             let Some(page) = frames.alloc() else { return n };
             unsafe { core::ptr::write_bytes(page as *mut u8, 0, PAGE as usize) };
-            match Self::identify(port, page, n as u8) {
+            match Self::identify(port, page, n as u8, cold) {
                 Ok(mut disk) => {
                     let Some(buf) = frames.alloc_contiguous(((MAX_RUN * SECTOR) as u64).div_ceil(PAGE)) else { return n };
                     disk.buf = buf;
@@ -150,11 +164,53 @@ impl Ahci {
         n
     }
 
+    /// Whether the firmware did not start this port, or let its link sleep.
+    fn left_off(p: u64) -> bool {
+        let link = rd(p + P_SSTS);
+        match link & 0xF {
+            3 => link >> 8 & 0xF != 1,
+            0 => rd(p + P_CMD) & SPIN_UP == 0 || rd(p + P_SCTL) & 0xF != 0,
+            _ => true,
+        }
+    }
+
+    /// Takes the controller from the firmware, if it says it has it.
+    fn take(hba: u64) {
+        const CAPS2: u64 = 0x24;
+        const HANDOFF: u64 = 0x28;
+        if rd(hba + CAPS2) & 1 != 0 && rd(hba + HANDOFF) & 1 != 0 {
+            wr(hba + HANDOFF, rd(hba + HANDOFF) | 1 << 1);
+            // 25 ms, or 2 s once it says that it is busy (bit 4).
+            if !wait(25_000, || rd(hba + HANDOFF) & 1 == 0) && rd(hba + HANDOFF) & 1 << 4 != 0 {
+                wait(2_000_000, || rd(hba + HANDOFF) & 1 == 0);
+            }
+        }
+    }
+
+    /// Gives the port's disk power and a link, if it has none yet.
+    fn spin_up(p: u64) {
+        const POWER: u32 = 1 << 2;
+        const ACTIVE: u32 = 1 << 28;
+        let linked = || rd(p + P_SSTS) & 0xF == 3;
+        wr(p + P_CMD, rd(p + P_CMD) | SPIN_UP | POWER | ACTIVE);
+        if wait(LINK_US, linked) {
+            return;
+        }
+        let c = rd(p + P_SCTL) & !0xF;
+        wr(p + P_SCTL, c | 1);
+        delay_us(1000);
+        wr(p + P_SCTL, c);
+        wait(LINK_US, linked);
+    }
+
     /// Starts the port on `page` and asks the disk who it is.
-    fn identify(port: u64, page: u64, index: u8) -> Result<Ahci, NoDisk> {
+    fn identify(port: u64, page: u64, index: u8, cold: bool) -> Result<Ahci, NoDisk> {
         let mut disk = Ahci { port, page, buf: page + PAGE_BUF, index, sectors: 0, shift: 0, frees: false, smart: false, model: [b' '; 40] };
-        if !disk.start(TIMEOUT_US) {
+        if !disk.start(if cold { SPIN_UP_US } else { TIMEOUT_US }) {
             return Err(NoDisk::Stuck);
+        }
+        if cold && !port_is_disk(rd(port + P_SSTS), rd(port + P_SIG)) {
+            return Err(NoDisk::Skip);
         }
         match disk.command(IDENTIFY, 0, 0, 0, SECTOR, false) {
             Ok(()) => {}

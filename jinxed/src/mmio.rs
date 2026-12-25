@@ -14,11 +14,26 @@ const SPAN: u64 = 0x100_0000;
 
 static mut NEXT: u64 = MMIO_VIRT;
 
+/// What `map` gave: the first page, how many, and where they are. A driver
+/// started again (after a sleep) gets the same.
+static mut MAPPED: [(u64, u64, u64); 96] = [(0, 0, 0); 96];
+
 /// Maps `len` bytes of device memory at `phys`; the kernel address of
 /// `phys`, or None if the CPU has no such address, the window is full or a
 /// table cannot be made.
 pub fn map(frames: &mut FrameAllocator, phys: u64, len: u64) -> Option<u64> {
-    map_as(frames, phys, len, WRITABLE | NO_CACHE)
+    let start = phys & !(PAGE - 1);
+    let pages = (phys - start).checked_add(len)?.div_ceil(PAGE);
+    // SAFETY: jinxed runs one thing at a time.
+    let mapped = unsafe { &mut *addr_of_mut!(MAPPED) };
+    if let Some(m) = mapped.iter().find(|m| (m.0, m.1) == (start, pages) && pages > 0) {
+        return Some(m.2 + (phys - start));
+    }
+    let virt = map_as(frames, phys, len, WRITABLE | NO_CACHE)?;
+    if let Some(m) = mapped.iter_mut().find(|m| m.1 == 0) {
+        *m = (start, pages, virt - (phys - start));
+    }
+    Some(virt)
 }
 
 fn map_as(frames: &mut FrameAllocator, phys: u64, len: u64, flags: u64) -> Option<u64> {
@@ -32,10 +47,12 @@ fn map_as(frames: &mut FrameAllocator, phys: u64, len: u64, flags: u64) -> Optio
         return None;
     }
     let mut tables = PageTables::from_root(process::kernel_root());
-    for k in 0..pages {
-        tables
-            .map(&mut process::Identity, frames, *next + k * PAGE, start + k * PAGE, flags)
-            .ok()?;
+    // The tables' own frames stay theirs: not the driver's that asks.
+    let kept = frames.keep(false);
+    let done = (0..pages).all(|k| tables.map(&mut process::Identity, frames, *next + k * PAGE, start + k * PAGE, flags).is_ok());
+    frames.keep(kept);
+    if !done {
+        return None;
     }
     let virt = *next + (phys - start);
     *next += pages * PAGE;

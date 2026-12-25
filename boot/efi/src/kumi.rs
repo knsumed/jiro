@@ -16,6 +16,7 @@ pub enum Entry {
     Text,
     Safe,
     Check,
+    Report,
     Firmware,
     Reboot,
     PowerOff,
@@ -28,6 +29,7 @@ impl Entry {
             Entry::Text => "arcane (text mode)",
             Entry::Safe => "arcane (safe mode)",
             Entry::Check => "check the disk",
+            Entry::Report => "hardware report",
             Entry::Firmware => "UEFI firmware settings",
             Entry::Reboot => "reboot",
             Entry::PowerOff => "power off",
@@ -41,6 +43,7 @@ impl Entry {
             Entry::Text => Some(1),
             Entry::Safe => Some(2),
             Entry::Check => Some(3),
+            Entry::Report => Some(4),
             _ => None,
         }
     }
@@ -95,7 +98,7 @@ pub enum Key {
     Other,
 }
 
-pub const MAX_ENTRIES: usize = 7;
+pub const MAX_ENTRIES: usize = 8;
 
 pub struct Menu {
     entries: [Entry; MAX_ENTRIES],
@@ -111,7 +114,7 @@ impl Menu {
     pub fn new(firmware: bool, c: &Config) -> Menu {
         let mut entries = [Entry::Arcane; MAX_ENTRIES];
         let mut n = 0;
-        for e in [Entry::Arcane, Entry::Text, Entry::Safe, Entry::Check, Entry::Firmware, Entry::Reboot, Entry::PowerOff] {
+        for e in [Entry::Arcane, Entry::Text, Entry::Safe, Entry::Check, Entry::Report, Entry::Firmware, Entry::Reboot, Entry::PowerOff] {
             if e != Entry::Firmware || firmware {
                 entries[n] = e;
                 n += 1;

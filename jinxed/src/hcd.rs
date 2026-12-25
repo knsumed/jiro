@@ -18,7 +18,7 @@ use jinxed::usb::pipe::{self, End, Pipe, Transfer, EARS};
 use jinxed::usb::{hotplug, setup};
 
 use crate::input::{self, What};
-use crate::usbbus::{clear, delay, delay_us, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS};
+use crate::usbbus::{self, clear, delay, delay_us, page, rd, until, wr, At, Bus, Found, Hub, Reset, State, MAX_HUBS};
 use crate::usbdisk::{Bulk, Unit, UsbDisk, MAX_DISKS};
 use crate::{mmio, pci, sched};
 
@@ -179,9 +179,27 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut
         if core::mem::take(&mut handed) && b.c.name() != "EHCI" {
             delay(100);
         }
+        // What is plugged in comes and goes: its pages are not the bus's.
+        let kept = frames.keep(false);
         let found = b.first_look(frames);
+        frames.keep(kept);
         handed |= b.c.name() == "EHCI";
         each(b.index, b.c.name(), found);
+    }
+}
+
+/// Before a sleep: lets go of all that is plugged in. `init` starts the
+/// controllers again; until then PCI keeps them from the memory.
+pub fn stop(frames: &mut FrameAllocator) {
+    // SAFETY: jsh's task, while the timer leaves the devices alone.
+    for bus in unsafe { (*addr_of_mut!(BUSES)).iter_mut() } {
+        let Some(b) = bus else { continue };
+        for n in 1..=b.c.ports() {
+            while let Some(slot) = b.state.slots.on_root(n) {
+                b.drop_slot(frames, slot);
+            }
+        }
+        *bus = None;
     }
 }
 
@@ -359,11 +377,13 @@ impl Old {
         }
         ep0.addr = slot as u8;
         delay(10);
+        usbbus::meet(self, &mut ep0, at, slot, buf);
         // The configuration descriptor, with its interfaces and endpoints.
         clear(buf, 255);
         if !self.control(&mut ep0, slot, setup(0x80, 6, 0x0200, 0, 255), Some((buf, 255))) {
             return None;
         }
+        usbbus::met(&self.state, at, Some(desc));
         let known = hub::interface(desc).map(|(_, i)| i).filter(|i| matches!(i.class, Class::Hub | Class::Storage));
         let inputs = hid::interfaces(desc);
         if known.is_none() && inputs[0].is_none() || !self.control(&mut ep0, slot, setup(0, 9, desc[5] as u16, 0, 0), None) {
@@ -503,8 +523,9 @@ impl Bus for Old {
         let slot = (0..MAX).map(|i| (self.last + i) % MAX + 1).find(|&s| self.state.slots.take(s, at.root, at.route, at.depth))?;
         self.last = slot;
         let kept = self.attach_slot(frames, at, slot, found);
-        if kept.is_none() {
-            self.drop_slot(frames, slot);
+        match kept {
+            Some(()) => usbbus::met(&self.state, at, None),
+            None => self.drop_slot(frames, slot),
         }
         kept
     }

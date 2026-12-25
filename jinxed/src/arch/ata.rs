@@ -102,10 +102,15 @@ impl Ata {
     /// Asks the second disk who it is. `None` when it is missing or is not
     /// an ATA disk (a CD drive, say).
     pub fn detect() -> Option<Ata> {
+        FAILED.store(false, Relaxed);
         unsafe {
             outb(CONTROL, 0x02); // no interrupts
             outb(DRIVE, SLAVE);
             delay();
+            // After a sleep it may still have to start turning.
+            if crate::block::WOKEN.load(Relaxed) && inb(STATUS) != 0xFF {
+                wait_ready(10 * TIMEOUT).ok()?;
+            }
             for port in [COUNT, LBA_LOW, LBA_MID, LBA_HIGH] {
                 outb(port, 0);
             }

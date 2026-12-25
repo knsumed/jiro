@@ -21,7 +21,7 @@ use jinxed::jsh::Program;
 use jinxed::tasks::{Ended, Outcome, State, Table, Task, WaitChild, WaitNow, Wake, INIT, JSH, MAX_TASKS};
 
 use crate::arch::syscall64::Regs;
-use crate::arch::{self, gdt, irq, pit, switch};
+use crate::arch::{self, gdt, intr, irq, pit, switch};
 use crate::console::ProgramOut;
 use crate::cputime;
 use crate::process::{self, LoadError, Space};
@@ -99,8 +99,23 @@ fn current() -> usize {
     unsafe { CURRENT }
 }
 
+/// Since boot, in ms, but for the time the machine slept.
 pub fn now_ms() -> u64 {
     unsafe { TICKS * MS_PER_TICK }
+}
+
+/// How long the machine slept in all, in ms.
+static mut SLEPT: u64 = 0;
+
+/// Since boot, in ms, the time the machine slept too.
+pub fn boot_ms() -> u64 {
+    now_ms() + unsafe { SLEPT }
+}
+
+/// It slept for `ms` just now.
+pub fn slept(ms: u64) {
+    // SAFETY: jinxed runs one thing at a time, and the timer only reads it.
+    unsafe { SLEPT += ms };
 }
 
 /// The id of the running task (0: jsh).
@@ -157,7 +172,7 @@ pub fn trusted() -> bool {
 
 fn spawn_under(parent: usize, name: &str, background: bool, ours: bool, load: impl FnOnce() -> Result<Space, LoadError>) -> Result<u32, SpawnError> {
     let (slot, id) = table().spawn(parent, name, background).ok_or(SpawnError::TooMany)?;
-    table().set_started(slot, now_ms());
+    table().set_started(slot, boot_ms());
     cputime::fresh(slot);
     let by_user = trusted();
     let s = &mut slots()[slot];
@@ -193,7 +208,7 @@ pub fn clone_task(regs: &Regs, space: Space, parent: usize, thread: bool, fs_bas
     let name = core::str::from_utf8(&n[..len]).unwrap_or("?");
     let t = table();
     let (slot, id) = if thread { t.spawn_thread(parent, name) } else { t.spawn(parent, name, false) }.ok_or(SpawnError::TooMany)?;
-    t.set_started(slot, now_ms());
+    t.set_started(slot, boot_ms());
     cputime::fresh(slot);
     let me = &slots()[current()];
     let (gs_base, tls) = (me.gs_base, me.tls);
@@ -518,6 +533,14 @@ pub fn on_tick(from_program: bool) {
     let _jinxed = from_program.then(cputime::enter);
     unsafe { TICKS += 1 };
     cputime::tick(now_ms());
+    // Going to sleep, or waking: the devices are not there.
+    if crate::suspend::busy() || intr::trying() {
+        return;
+    }
+    arch::mce::tell(&mut crate::serial::Serial);
+    if irq::look() {
+        table().wake_key();
+    }
     crate::sound::tick();
     crate::serial::drain();
     crate::input::tick(now_ms());
@@ -534,7 +557,7 @@ pub fn on_tick(from_program: bool) {
 /// the desktop) less than `ms` ago: a window it opens may take the keys.
 pub fn started_by_jsh_within(id: u32, ms: u64) -> bool {
     let t = table();
-    t.find_live(id).map(|s| t.get(s)).is_some_and(|t| t.parent == JSH && t.group == t.id && now_ms() - t.started < ms)
+    t.find_live(id).map(|s| t.get(s)).is_some_and(|t| t.parent == JSH && t.group == t.id && boot_ms() - t.started < ms)
 }
 
 /// The program jsh runs in the foreground, if task `id` is part of it.
@@ -815,7 +838,7 @@ pub fn most() -> usize {
 }
 
 /// Takes every task's kernel stack, then starts the clock. Call once,
-/// after `process::init`, the IDT and the PIC.
+/// after `process::init` and the IDT.
 pub fn init() {
     // All now: later the never-used memory they need may all be handed out.
     // An eighth of the memory at most, or a PC with little has none left.
@@ -829,6 +852,5 @@ pub fn init() {
     }
     // SAFETY: drops the old translations of the guard pages.
     unsafe { arch::load_cr3(arch::cr3()) };
-    pit::init();
     cputime::start();
 }

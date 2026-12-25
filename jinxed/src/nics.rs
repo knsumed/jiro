@@ -15,6 +15,7 @@ use core::ptr::{read_volatile, write_volatile};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
 
+use crate::arch::clock::until_us;
 use crate::arch::{inb, inl, inw, outb, outl, outw};
 use crate::{mmio, pci};
 
@@ -130,17 +131,13 @@ pub fn zeroed(frames: &mut FrameAllocator, pages: u64) -> Option<u64> {
     Some(at)
 }
 
-pub fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
+pub use crate::arch::clock::delay_us;
 
 /// Waits up to about 20 ms for `f`.
 pub fn until(mut f: impl FnMut() -> bool) -> bool {
-    (0..200).any(|_| {
+    until_us(20_000, || {
         f() || {
-            delay_us(100);
+            delay_us(10);
             false
         }
     })

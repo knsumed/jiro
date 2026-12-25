@@ -12,6 +12,7 @@ fn block(flags: u32, w: u32, h: u32, stride: u32, format: u32) -> [u8; SIZE] {
     b[32..40].copy_from_slice(&0x0200_0000u64.to_le_bytes());
     b[40..48].copy_from_slice(&(4u64 << 20).to_le_bytes());
     b[48..56].copy_from_slice(&0xF_0000u64.to_le_bytes());
+    b[56..64].copy_from_slice(&0xF_1000u64.to_le_bytes());
     b
 }
 
@@ -20,7 +21,7 @@ fn the_uefi_block_is_read() {
     let e = parse(&block(7, 1920, 1080, 1920, 0));
     assert_eq!(e.fb, Some(Framebuffer { phys: 0x8000_0000, w: 1920, h: 1080, stride: 1920, rgb: false }));
     assert_eq!(e.files, Some((0x0200_0000, 4 << 20)));
-    assert_eq!(e.rsdp, 0xF_0000);
+    assert_eq!((e.rsdp, e.smbios), (0xF_0000, 0xF_1000));
     assert_eq!(e.flags & UEFI, UEFI);
 }
 

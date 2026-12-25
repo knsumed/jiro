@@ -46,6 +46,9 @@ pub const HELP: Row = [
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
   battery              the battery, the mains and the temperature
+  report               write what this PC is made of, and arcane's messages,
+                       on a USB stick, for whoever works on arcane
+  suspend              sleep: all goes on when the machine wakes
   notify <title> [text]  show a notification (-u: it stays until clicked)
   clear                clear the screen
   about                about arcane
@@ -106,6 +109,9 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   volume [0-100]       afficher ou régler le volume
   net                  la carte réseau et ses adresses (run ping, run get)
   battery              la batterie, le secteur et la température
+  report               écrire de quoi ce PC est fait et les messages d’arcane
+                       sur une clé USB, pour qui travaille sur arcane
+  suspend              mettre en veille : tout reprend au réveil
   notify <titre> [texte]  montrer une notification (-u : jusqu’à un clic)
   clear                effacer l’écran
   about                à propos d’arcane
@@ -166,6 +172,9 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   volume [0-100]       mostrar o ajustar el volumen
   net                  la tarjeta de red y sus direcciones (run ping, run get)
   battery              la batería, la corriente y la temperatura
+  report               escribir de qué está hecho este PC y los mensajes de
+                       arcane en una memoria USB, para quien trabaja en arcane
+  suspend              suspender: todo sigue al despertar
   notify <título> [texto]  mostrar una notificación (-u: hasta un clic)
   clear                borrar la pantalla
   about                acerca de arcane
@@ -227,6 +236,9 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   volume [0-100]       die Lautstärke anzeigen oder einstellen
   net                  die Netzwerkkarte und Adressen (run ping, run get)
   battery              Akku, Netzstrom und Temperatur
+  report               schreibt, woraus dieser PC besteht, und arcanes
+                       Meldungen auf einen USB-Stick, für arcanes Entwickler
+  suspend              Standby: beim Aufwachen geht alles weiter
   notify <Titel> [Text]  eine Mitteilung zeigen (-u: bis zum Klick)
   clear                den Bildschirm leeren
   about                über arcane
@@ -444,6 +456,15 @@ pub const ROWS: &[Row] = &[
     [" in RAM", " en mémoire vive", " en RAM", " im RAM"],
     ["battery: none\n", "batterie : aucune\n", "batería: ninguna\n", "Akku: keiner\n"],
     ["usage: battery", "usage : battery", "uso: battery", "Aufruf: battery"],
+    ["usage: report", "usage : report", "uso: report", "Aufruf: report"],
+    ["report: no USB stick with a FAT file system: plug one in", "report : aucune clé USB en FAT : branchez-en une", "report: ninguna memoria USB con FAT: conecte una", "report: kein USB-Stick mit FAT: bitte einen einstecken"],
+    ["report: the USB stick cannot be written, or is full", "report : la clé USB est pleine ou ne s’écrit pas", "report: la memoria USB está llena o no se puede escribir", "report: der USB-Stick ist voll oder nicht beschreibbar"],
+    ["report: not enough memory", "report : pas assez de mémoire", "report: no hay memoria suficiente", "report: nicht genug Speicher"],
+    ["written: {} - you may now take the stick out", "écrit : {} - vous pouvez retirer la clé", "escrito: {} - ya puede retirar la memoria", "geschrieben: {} - der Stick kann jetzt heraus"],
+    ["report: it goes on the USB stick arcane started from, or the first one you plug in", "report : il va sur la clé USB de démarrage d’arcane, ou la première branchée", "report: va a la memoria USB de la que arrancó arcane, o a la primera que conecte", "report: er kommt auf den USB-Stick, von dem arcane startete, oder den ersten eingesteckten"],
+    ["usage: suspend", "usage : suspend", "uso: suspend", "Aufruf: suspend"],
+    ["suspend: {}", "suspend : {}", "suspend: {}", "suspend: {}"],
+    ["awake again after {} s", "réveillé après {} s", "despierto tras {} s", "nach {} s wieder wach"],
     ["usage: notify [-u] <title> [text]", "usage : notify [-u] <titre> [texte]", "uso: notify [-u] <título> [texto]", "Aufruf: notify [-u] <Titel> [Text]"],
     ["this program wants a fixed address arcane does not have (build it with -static-pie)", "ce programme veut une adresse fixe qu’arcane n’a pas (compilez-le avec -static-pie)", "este programa quiere una dirección fija que arcane no tiene (compílelo con -static-pie)", "dieses Programm will eine feste Adresse, die arcane nicht hat (mit -static-pie bauen)"],
     ["network: {}, no cable", "réseau : {}, pas de câble", "red: {}, sin cable", "Netzwerk: {}, kein Kabel"],

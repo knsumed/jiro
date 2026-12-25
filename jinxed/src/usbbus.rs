@@ -13,7 +13,7 @@ use jinxed::usb::hotplug::{self, Action, Slots};
 use jinxed::usb::hub::{self, HubInfo};
 use jinxed::usb::setup;
 
-use crate::arch::outb;
+use crate::arch::clock::until_us;
 use crate::input::What;
 
 /// Hubs of a controller whose ports are watched after boot.
@@ -42,12 +42,7 @@ pub fn wr(a: u64, v: u32) {
     unsafe { write_volatile(a as *mut u32, v) }
 }
 
-/// About `us` microseconds, without the timer (interrupts are off at boot).
-pub fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
-}
+pub use crate::arch::clock::delay_us;
 
 pub fn delay(ms: u32) {
     delay_us(ms * 1000);
@@ -55,13 +50,10 @@ pub fn delay(ms: u32) {
 
 /// Waits until `f` holds, for up to about `ms`.
 pub fn until(ms: u32, mut f: impl FnMut() -> bool) -> bool {
-    for _ in 0..ms * 10 {
-        if f() {
-            return true;
-        }
+    until_us(ms as u64 * 1000, || f() || {
         delay_us(100);
-    }
-    f()
+        false
+    })
 }
 
 pub fn page(frames: &mut FrameAllocator) -> Option<u64> {
@@ -103,6 +95,17 @@ impl Found {
         self.keyboards += w.keys as u32;
         self.mice += w.pointer as u32;
         self.pads += w.pad as u32;
+    }
+
+    /// What another controller found, too.
+    pub fn add(&mut self, f: Found) {
+        self.ports += f.ports;
+        self.keyboards += f.keyboards;
+        self.mice += f.mice;
+        self.hubs += f.hubs;
+        self.disks += f.disks;
+        self.pads += f.pads;
+        self.sounds += f.sounds;
     }
 
     /// Something that costs nothing to plug in again and again.
@@ -147,6 +150,98 @@ impl core::fmt::Display for Place {
             write!(f, ".{}", self.1 >> (4 * t) & 0xF)?;
         }
         Ok(())
+    }
+}
+
+/// A device that was plugged in, for the hardware report.
+#[derive(Clone, Copy)]
+pub struct Seen {
+    /// Which controller, and where on it.
+    bus: usize,
+    at: At,
+    vendor: u16,
+    product: u16,
+    /// The device's class, subclass and protocol, and its first interface's.
+    class: [u8; 3],
+    first: [u8; 3],
+    /// jinxed has a driver for it.
+    pub kept: bool,
+}
+
+impl core::fmt::Display for Seen {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let speed = match self.at.speed {
+            hub::FULL => "12 Mbit/s",
+            hub::LOW => "1.5 Mbit/s",
+            hub::HIGH => "480 Mbit/s",
+            _ => "5 Gbit/s or more",
+        };
+        let ([a, b, c], [d, e, g]) = (self.class, self.first);
+        write!(f, "port {} {:04x}:{:04x}  class {a:02x}{b:02x}{c:02x}, first interface {d:02x}{e:02x}{g:02x}, {speed}", Place(self.at.root, self.at.route, self.at.depth), self.vendor, self.product)?;
+        f.write_str(if self.kept { ", on" } else { "" })
+    }
+}
+
+const SEEN: usize = 32;
+/// The last ones, and how many there were.
+static mut SEEN_LAST: ([Option<Seen>; SEEN], usize) = ([None; SEEN], 0);
+
+fn seen_last() -> &'static mut ([Option<Seen>; SEEN], usize) {
+    // SAFETY: one CPU, and the timer does not interrupt kernel code.
+    unsafe { &mut *core::ptr::addr_of_mut!(SEEN_LAST) }
+}
+
+pub fn seen(f: impl FnMut(&Seen)) {
+    seen_last().0.iter().flatten().for_each(f);
+}
+
+/// Asks the device at `at`, which has its address, what it is: 18 bytes in
+/// `buf`.
+pub fn meet<B: Bus>(b: &mut B, ep0: &mut B::Ep0, at: At, slot: u32, buf: u64) {
+    clear(buf, 18);
+    if !b.ask(ep0, slot, setup(0x80, 6, 0x0100, 0, 18), Some((buf, 18))) {
+        return;
+    }
+    // SAFETY: the device's page.
+    let d = unsafe { core::ptr::read_volatile(buf as *const [u8; 18]) };
+    let half = |i: usize| u16::from_le_bytes([d[i], d[i + 1]]);
+    let new = Seen {
+        bus: b.state() as *mut State as usize,
+        at,
+        vendor: half(8),
+        product: half(10),
+        class: [d[4], d[5], d[6]],
+        first: [0; 3],
+        kept: false,
+    };
+    let (list, n) = seen_last();
+    // The same thing again in the same port takes its own place.
+    let same = |s: &Seen| s.place() == new.place() && (s.vendor, s.product) == (new.vendor, new.product);
+    let i = list.iter().position(|s| s.as_ref().is_some_and(same)).unwrap_or_else(|| {
+        *n += 1;
+        (*n - 1) % SEEN
+    });
+    list[i] = Some(new);
+}
+
+impl Seen {
+    fn place(&self) -> (usize, u32, u32) {
+        (self.bus, self.at.root, self.at.route)
+    }
+}
+
+/// More on the device last met at `at`: its configuration `desc`, or that it
+/// was kept.
+pub fn met(bus: &State, at: At, desc: Option<&[u8]>) {
+    let place = (bus as *const State as usize, at.root, at.route);
+    let (list, n) = seen_last();
+    // The latest first: another thing may have been there.
+    let Some(s) = (0..SEEN).map(|i| (*n + 2 * SEEN - 1 - i) % SEEN).find(|&i| list[i].is_some_and(|s| s.place() == place)) else { return };
+    let Some(s) = &mut list[s] else { return };
+    match desc {
+        Some(d) if d.len() > 16 && d[9 + 1] == 4 => s.first = [d[9 + 5], d[9 + 6], d[9 + 7]],
+        Some(_) => {}
+        None => s.kept = true,
     }
 }
 

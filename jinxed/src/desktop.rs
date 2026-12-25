@@ -67,6 +67,18 @@ pub fn fit(w: u32, h: u32) -> Option<(i32, i32)> {
     }
     Some((w.min(MAX_W) as i32, h.min(MAX_H) as i32))
 }
+
+/// The same where the screen is `stride` pixels a line and jinxed may see
+/// `front` bytes of it, and has `back` bytes to draw it in: the best that
+/// fits.
+pub fn fit_in(w: u32, h: u32, stride: u32, front: u64, back: u64) -> Option<(i32, i32)> {
+    let lines = front / (stride.max(1) as u64 * 4);
+    let (w, h) = fit(w, h.min(lines.min(MAX_H as u64) as u32))?;
+    [(w, h), (w.min(1920), h.min(1080)), (w.min(1280), h.min(800)), (w.min(MIN_W as i32), h.min(MIN_H as i32))]
+        .into_iter()
+        .find(|&(w, h)| w as u64 * h as u64 * 4 <= back)
+}
+
 /// The taskbar's height when nothing else is chosen.
 pub const TASKBAR_H: i32 = taskbar::DEFAULT_SIZE;
 pub const MAX_WINDOWS: usize = 8;
@@ -350,6 +362,7 @@ pub enum Row {
     /// The store, then `launchers::order()`.
     Listed(usize),
     Lock,
+    Suspend,
     Restart,
     ShutDown,
 }
@@ -383,21 +396,31 @@ impl Menu {
         Rect::new(m.x, m.bottom() - MENU_FOOTER_H, MENU_W, MENU_FOOTER_H)
     }
 
-    /// The two footer buttons: restart, shut down.
+    /// The room beside the footer's words, and for the pictures before two
+    /// of them: none where the language's words are too long for them.
+    pub fn footer_pads() -> (i32, i32) {
+        let words: i32 = [t!("lock"), t!("suspend"), t!("restart"), t!("shut down")].into_iter().map(gfx::width).sum();
+        if words + 4 * 24 + 2 * 20 + 28 <= MENU_W { (12, 20) } else { (8, 0) }
+    }
+
+    /// The footer's buttons on the right: restart, shut down.
     pub fn footer_buttons(&self) -> [Rect; 2] {
         let f = self.footer();
+        let (pad, icon) = Self::footer_pads();
         let y = f.y + 12;
-        let shut_w = 12 + 12 + 8 + gfx::width(t!("shut down")) + 12;
-        let restart_w = 12 + 12 + 8 + gfx::width(t!("restart")) + 12;
+        let shut_w = pad + icon + gfx::width(t!("shut down")) + pad;
+        let restart_w = pad + icon + gfx::width(t!("restart")) + pad;
         let shut = Rect::new(f.x + MENU_W - 16 - shut_w, y, shut_w, 28);
         let restart = Rect::new(shut.x - 8 - restart_w, y, restart_w, 28);
         [restart, shut]
     }
 
-    /// "lock", on the left of the footer.
-    pub fn lock_button(&self) -> Rect {
+    /// Those on its left: lock, suspend.
+    pub fn left_buttons(&self) -> [Rect; 2] {
         let f = self.footer();
-        Rect::new(f.x + 4, f.y + 12, 12 + gfx::width(t!("lock")) + 12, 28)
+        let pad = Self::footer_pads().0;
+        let lock = Rect::new(f.x + 4, f.y + 12, pad + gfx::width(t!("lock")) + pad, 28);
+        [lock, Rect::new(lock.right(), lock.y, pad + gfx::width(t!("suspend")) + pad, 28)]
     }
 
     pub fn row_rect(&self, row: Row) -> Rect {
@@ -405,7 +428,8 @@ impl Menu {
             Row::App(i) => self.app_row(i),
             Row::Place(i) => self.place_row(i),
             Row::Listed(i) => self.listed_row(i),
-            Row::Lock => self.lock_button(),
+            Row::Lock => self.left_buttons()[0],
+            Row::Suspend => self.left_buttons()[1],
             Row::Restart => self.footer_buttons()[0],
             Row::ShutDown => self.footer_buttons()[1],
         }
@@ -413,7 +437,7 @@ impl Menu {
 
     pub fn row_at(&self, x: i32, y: i32) -> Option<Row> {
         let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place)).chain((0..=launchers::order().len()).map(Row::Listed));
-        rows.chain([Row::Lock, Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
+        rows.chain([Row::Lock, Row::Suspend, Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
     }
 }
 
@@ -569,6 +593,7 @@ pub enum Action {
     Open(Item),
     /// The login screen, until the password is given.
     Lock,
+    Suspend,
     Restart,
     ShutDown,
     /// The taskbar's settings changed: save them.
@@ -1345,6 +1370,7 @@ impl Desktop {
                     Some(Row::Place(i)) => Action::Open(PLACES[i].0),
                     Some(Row::Listed(i)) => listed(i).map_or(Action::None, Action::Open),
                     Some(Row::Lock) if self.can_lock => Action::Lock,
+                    Some(Row::Suspend) => Action::Suspend,
                     Some(Row::Restart) => Action::Restart,
                     Some(Row::ShutDown) => Action::ShutDown,
                     _ => return Action::None,

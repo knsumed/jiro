@@ -774,7 +774,7 @@ fn of_machine(w: &mut Window, view: Option<&View>, what: File, name: &str) {
             let interrupts = sched::now_ms() * HZ / 1000;
             machine(w, &Machine { user, system, idle, interrupts, switches, boot: misc::boot_unix(), started: sched::started(), running });
         }
-        File::Uptime => uptime(w, sched::now_ms(), cputime::machine().1),
+        File::Uptime => uptime(w, sched::boot_ms(), cputime::machine().1),
         File::BootId => {
             static mut ID: [u8; 16] = [0; 16];
             // SAFETY: jinxed runs one task at a time.

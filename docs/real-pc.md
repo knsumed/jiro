@@ -1,0 +1,63 @@
+# arcane on a real PC
+
+arcane has been started in virtual machines only. This page says what was read again and changed for PCs from about 2012 on, what is a guess until somebody tries it, and what cannot work. **Nothing here was seen on a real PC.** If you try one, send the report (below): it is what is needed most.
+
+## Try it
+
+1. Write `build/arcane.iso` to a USB stick (with `dd`, or Rufus in "DD" mode), or put it on a Ventoy stick.
+2. In the firmware's settings turn **Secure Boot off** (arcane is not signed, and the firmware then refuses it with its own message, before any code of arcane runs), and the disks from "RAID", "RST" or "VMD" to **AHCI** if you want arcane to see them. Windows may then need a change of its own to start: put it back after.
+3. Start from the stick. arcane writes to no disk of the PC until you go through its installer.
+4. Use a **USB keyboard and mouse** if those of a laptop do not answer.
+
+## The report
+
+- `report` in jsh writes `ARCANE-REPORT.TXT`: on a FAT or exFAT stick that is plugged in, else on the stick arcane started from.
+- **hardware report** in kumi, the boot menu, does the same without a desktop, services, or the machine's own ACPI code: for a PC where arcane does not come up. It waits for a stick if there is none.
+- After a panic or a hang, reset the PC with its reset button or let the panic do it (30 s) and start arcane again: if the memory kept its power, what arcane said before is in `/arcane/system/logs/report.txt` on an installed arcane, else on the stick it started from, and a notification says so. Turned off, the messages are gone: take a photo of the panic screen, which has the last ones.
+
+The stick made with `dd` has its files in an EFI partition, which Linux and macOS show and Windows may hide: with Windows, plug in a second stick before you ask for the report.
+
+It holds: the PC's maker, model and firmware version, the CPU and what it can do, the memory map, the screen, the names of the ACPI tables, the PCI and USB devices with their numbers and which are driven, the disks' models and sizes, what arcane has no driver for, and jinxed's messages. It holds **no** MAC or IP address, serial number, UUID, account, file name or command: the first are never read for it, and in the messages they are replaced (`jinxed::klog::scrub`). It is plain text: read it before you send it.
+
+## What was looked at
+
+| | Before | Now | Tried in QEMU |
+|---|---|---|---|
+| 8254 timer whose clock the firmware stopped, no 8259 | no tick: arcane stood still | the tick is waited for at boot; without it, the local APIC's timer and the I/O APIC (MADT with its overrides and NMI) | `pit=off`, `pic=off` |
+| Delays | counted port 0x80 writes and CPU cycles | the CPU's cycle counter, measured by HPET, the ACPI timer or the 8254, or told by CPUID 15h/16h | with and without HPET |
+| x2APIC left on by the firmware | not handled | used as it is | **no**: QEMU has it with KVM only |
+| No PS/2 controller (reads 0xFF), slow one (SMM) | waits | looked for, every wait bounded by time | `i8042=off` |
+| No serial port | each letter waited | one test at boot, then nothing | `-serial none` |
+| UEFI: memory map | up to a fixed number of regions | 2048 descriptors, sorted, the 64 largest kept | OVMF; host tests |
+| UEFI: loader placed above 4 GiB, any page tables or CR4 | could stop | goes through 32-bit code with tables below 4 MiB | 4 GiB of memory |
+| UEFI: screens | up to a few modes | the firmware's own mode, any stride, RGB, BGR or bit masks, to 3840x2400; larger ones in part | 3840x2160 |
+| Devices left running by the firmware | left as they were | bus mastering and MSI off before use, BIOS handoff for xHCI, EHCI and AHCI, devices woken to D0 | yes |
+| Several USB 3 controllers, ports without power, slow ports | the first controller only | four, ports powered, warm reset | two |
+| PCI | a scan for each driver | one scan of all 256 buses, bridges opened, 64-bit addresses | bridges; a BAR at 0xC000000000 |
+| CPU | some bits set blindly | CPUID before SMEP, MCE, RDRAND; control registers set to known values | `max`, `qemu64` |
+| Machine checks and NMI | a panic without a word | the banks are said, those the firmware left too; an NMI is counted | injected |
+| A panic at boot on UEFI | black screen | the red screen from the moment memory is mapped | yes |
+
+## Guesses
+
+Written from the specifications, with nothing to try them on:
+
+- x2APIC; CPUs that tell their clock by CPUID only; firmware that takes long to give back USB or SATA.
+- Framebuffers of bit masks, or with an odd first address.
+- Firmware that leaves the CPU's MTRRs in a strange state: drawing may be slow. jinxed asks for write combining on the screen, which such a state can overrule.
+- The kept messages: some firmware clears or tests the memory at each reset, and then there are none.
+- Suspend to RAM: see the README.
+
+## What cannot work today
+
+- **Secure Boot**: arcane is not signed.
+- **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015 and some keyboards: no driver. The report counts them.
+- **Wi-Fi inside the PC, Bluetooth**, SoundWire and DSP sound of laptops since about 2019.
+- **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
+- **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
+- **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
+- PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it).
+- One CPU is used, however many there are. AVX is not given to programs.
+- No NX, SMAP or UMIP: SMEP is on where the CPU has it.
+- A panic before the memory is mapped (the first milliseconds) shows on the serial port only, on UEFI.
+- Thunderbolt and USB4 docks that need a driver; Fn keys that are the firmware's own.

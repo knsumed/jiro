@@ -8,7 +8,7 @@
 use core::ptr::addr_of_mut;
 
 use jinxed::bootinfo::Framebuffer;
-use jinxed::desktop::{self, fit, H, W};
+use jinxed::desktop::{self, fit_in, H, W};
 use jinxed::gfx::{Canvas, Rect};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::paging::{PageTables, WRITABLE, WRITE_COMBINE};
@@ -26,6 +26,7 @@ const DATA: u16 = 0x1CF;
 
 #[derive(Clone, Copy)]
 struct Fb {
+    front: *mut u32,
     back: *mut u32,
     w: usize,
     h: usize,
@@ -34,6 +35,13 @@ struct Fb {
 }
 
 static mut FB: Option<Fb> = None;
+/// As arcane-boot gave it.
+static mut GIVEN: Option<Framebuffer> = None;
+
+pub fn given() -> Option<Framebuffer> {
+    // SAFETY: written at boot.
+    unsafe { GIVEN }
+}
 
 fn reg(index: u16, v: u16) {
     unsafe {
@@ -76,7 +84,9 @@ fn bga(ram: &[MemRegion]) -> Option<(Device, u64)> {
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Framebuffer>) -> bool {
     let (phys, w, h, stride, rgb, adapter) = match given {
         Some(f) => {
-            let Some((w, h)) = fit(f.w, f.h) else { return false };
+            // At most a quarter of the memory for a copy of the screen.
+            let back = frames.free_count() / 4 * PAGE;
+            let Some((w, h)) = fit_in(f.w, f.h, f.stride, FB_SPAN - PAGE, back) else { return false };
             (f.phys, w as usize, h as usize, f.stride as usize, f.rgb, None)
         }
         None => {
@@ -84,8 +94,10 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
             (phys, W as usize, H as usize, W as usize, false, Some(dev))
         }
     };
-    let front = (stride * h * 4) as u64;
-    if phys == 0 || front > FB_SPAN || phys % PAGE != 0 || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
+    // Where it starts in its first page: Apple's firmware leaves a border.
+    let into = phys % PAGE;
+    let front = into + (stride * h * 4) as u64;
+    if phys == 0 || phys % 4 != 0 || front > FB_SPAN || !device_memory_ok(ram, phys, front, crate::arch::phys_bits()) {
         return false;
     }
     let pages = ((w * h * 4) as u64).div_ceil(PAGE);
@@ -95,7 +107,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
     // full screen takes tens of milliseconds.
     let flags = if crate::arch::write_combining() { WRITABLE | WRITE_COMBINE } else { WRITABLE };
     for k in 0..front.div_ceil(PAGE) {
-        if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys + k * PAGE, flags).is_err() {
+        if tables.map(&mut process::Identity, frames, FB_VIRT + k * PAGE, phys - into + k * PAGE, flags).is_err() {
             // The pages mapped so far stay (kernel only, never used).
             for j in 0..pages {
                 frames.free(back + j * PAGE);
@@ -115,8 +127,76 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
         reg(4, 0x41); // enabled, linear framebuffer
     }
     desktop::set_size(w as i32, h as i32);
-    unsafe { *addr_of_mut!(FB) = Some(Fb { back: back as *mut u32, w, h, stride, rgb }) };
+    unsafe { *addr_of_mut!(GIVEN) = given };
+    unsafe { *addr_of_mut!(FB) = Some(Fb { front: (FB_VIRT + into) as *mut u32, back: back as *mut u32, w, h, stride, rgb }) };
     true
+}
+
+/// Bochs's display adapter, or QEMU's: these ports set what it shows, which
+/// no firmware does again after a sleep.
+fn is_bga() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static KNOWN: AtomicU8 = AtomicU8::new(0);
+    if KNOWN.load(Relaxed) == 0 {
+        // SAFETY: the adapter's ports; nothing else is there on a PC.
+        let id = unsafe {
+            outw(INDEX, 0);
+            inw(DATA)
+        };
+        KNOWN.store(1 + (id & 0xFFF0 == 0xB0C0 && pci::find(0x1234, 0x1111).is_some()) as u8, Relaxed);
+    }
+    KNOWN.load(Relaxed) == 2
+}
+
+/// Whether the screen shows something again after a sleep.
+// shortcut: on other adapters the firmware must set the mode again, and most
+// do not: real PCs need a driver of their own for each kind of adapter.
+pub fn comes_back() -> bool {
+    !active() || is_bga()
+}
+
+/// The registers of the adapter that hold its mode; 4 turns it on.
+const MODE: [u16; 8] = [1, 2, 3, 5, 6, 7, 8, 9];
+static mut SAVED: Option<([u16; 8], u16)> = None;
+
+/// Before a sleep.
+pub fn save() {
+    let get = |i| unsafe {
+        outw(INDEX, i);
+        inw(DATA)
+    };
+    unsafe { SAVED = (active() && is_bga()).then(|| (MODE.map(get), get(4))) };
+}
+
+/// After it: the mode as it was. What it showed must be drawn again.
+pub fn restore() {
+    if let Some((regs, on)) = unsafe { SAVED } {
+        reg(4, 0);
+        MODE.iter().zip(regs).for_each(|(&i, v)| reg(i, v));
+        reg(4, on);
+        crate::vga::on();
+    }
+}
+
+static BLANK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Turns the screen black, or no more. True if that changed something: what
+/// it showed must be drawn again then.
+pub fn blank(on: bool) -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    if BLANK.swap(on, Relaxed) == on {
+        return false;
+    }
+    if !active() {
+        crate::vga::blank(on);
+    } else if on {
+        front().fill(Rect::new(0, 0, fb().w as i32, fb().h as i32), 0);
+    }
+    true
+}
+
+pub fn is_blank() -> bool {
+    BLANK.load(core::sync::atomic::Ordering::Relaxed)
 }
 
 fn fb() -> Fb {
@@ -139,12 +219,15 @@ pub fn back() -> Canvas<'static> {
 pub fn front() -> Canvas<'static> {
     let f = fb();
     // SAFETY: mapped in `init`, in every address space.
-    let px = unsafe { core::slice::from_raw_parts_mut(FB_VIRT as *mut u32, f.stride * f.h) };
+    let px = unsafe { core::slice::from_raw_parts_mut(f.front, f.stride * f.h) };
     Canvas::with_stride(px, f.w, f.h, f.stride)
 }
 
 /// Copies `r` of the back buffer to the screen.
 pub fn present(r: Rect) {
+    if is_blank() {
+        return;
+    }
     let back = back();
     if fb().rgb {
         front().copy_from_rgb(&back, r);

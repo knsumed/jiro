@@ -335,10 +335,49 @@ fn buttons_and_the_lid() {
 fn turning_off_by_the_tables_methods() {
     let mut l = Laptop::new();
     let mut d = started(&mut l);
-    assert_eq!(d.prepare_off(&mut l), Some((7, 7)));
+    assert_eq!(d.prepare(OFF, &mut l), Some((7, 7)));
     assert_eq!(int(&mut d, "SLPT", &mut l), 5);
     assert_eq!(l.bare.ports[0x80], 0xE5);
     assert_eq!(l.bare.ports[PM1 as usize + 2..][..2], [0, 0], "no event wakes it");
+}
+
+#[test]
+fn a_sleep_and_what_ends_it() {
+    let mut l = Laptop::new();
+    let mut d = started(&mut l);
+    l.poll(&mut d, 1000);
+    assert_eq!(d.sleep_types(SUSPEND, &mut l), Some((5, 5)));
+    assert_eq!(d.prepare(SUSPEND, &mut l), Some((5, 5)));
+    assert_eq!(int(&mut d, "SLPT", &mut l), 3);
+    // The power button and the lid wake it, not the button for light sleep.
+    assert_eq!(l.bare.ports[PM1 as usize + 2..][..2], [0, 1]);
+    assert_eq!(l.bare.ports[GPE as usize + 4..][..4], [0, 0, 0, 0x20]);
+    assert_eq!(int(&mut d, "LIDA", &mut l), 1);
+    assert!(!d.has_woken(&mut l));
+    // Woken by the button, with the lid closed meanwhile.
+    l.bare.ports[PM1 as usize + 1] = 0x81;
+    assert!(d.has_woken(&mut l));
+    l.ec.ram[0][0] &= !1;
+    let now = l.bare.us / 1000;
+    d.woken(now, &mut l);
+    assert_eq!((int(&mut d, "WOKE", &mut l), int(&mut d, "LIDA", &mut l)), (3, 0x81));
+    assert_eq!(l.bare.ports[PM1 as usize..][..4], [0, 0, 0, 1], "the button is seen to again, and wakes nothing");
+    assert_eq!(l.bare.ports[GPE as usize + 4..][..4], [0; 4]);
+    // The same press is told late, once more; the next one is another.
+    l.bare.ports[PM1 as usize + 1] = 1;
+    assert_eq!(l.poll(&mut d, 1000), [Event::Lid { open: false }]);
+    l.poll(&mut d, 1500);
+    l.bare.ports[PM1 as usize + 1] = 1;
+    assert_eq!(l.poll(&mut d, 500), [Event::PowerButton]);
+    assert!(d.state().battery().is_some());
+}
+
+#[test]
+fn a_machine_without_suspend() {
+    let mut h = Bare::new();
+    let m = loaded(&[include_bytes!("../fixtures/qemu.aml")], &mut h);
+    let mut d = Devices::new(m, Events::default());
+    assert_eq!(d.prepare(SUSPEND, &mut h), None);
 }
 
 #[test]

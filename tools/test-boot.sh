@@ -67,6 +67,15 @@ boot() {
   case "${BOOT_EFI:-}" in
     "") ;;
     *) cp /usr/share/OVMF/OVMF_VARS_4M.fd build/ovmf-vars.fd
+       # BOOT_MODE=WxH: the screen the firmware's settings ask for.
+       [ -n "${BOOT_MODE:-}" ] && python3 -c '
+import struct, sys, uuid
+w, h = map(int, sys.argv[1].split("x"))
+name, data = "PlatformConfig\0".encode("utf-16-le"), struct.pack("<II", w, h)
+guid = uuid.UUID("7235c51c-0c80-4cab-87ac-3b084a6304b1").bytes_le
+# A variable at the start of the empty store, as edk2 writes them.
+v = struct.pack("<HBBIQ16xIII", 0x55AA, 0x3F, 0, 3, 0, 0, len(name), len(data)) + guid + name + data
+with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MODE"
        drives=(-drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd
                -drive if=pflash,format=raw,file=build/ovmf-vars.fd -m 512)
        start=5
@@ -107,9 +116,10 @@ boot() {
     [ "$vga" = std ] && echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
+    # BOOT_REBOOT="": the machine starts again when it is reset.
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
     timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
-      -display none -serial "file:build/$name.serial" -monitor stdio -no-reboot >/dev/null 2>&1
+      -display none -serial "file:build/$name.serial" -monitor stdio ${BOOT_REBOOT--no-reboot} >/dev/null 2>&1
 }
 
 # The files on the disk tools/build.sh made, and $1 more.
@@ -128,8 +138,9 @@ send() {
       pause*) sleep "${k#pause}" ;;
       # until:TEXT: wait (BOOT_UNTIL seconds at most, or 60) for TEXT on COM1, ':' for spaces
       until:*) for _ in $(seq $((${BOOT_UNTIL:-60} * 10))); do grep -aqF -e "$(echo "${k#until:}" | tr ':' ' ')" -e "jinxed panic" "build/$name.serial" && break; sleep 0.1; done ;;
-      # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
-      mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
+      # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces, ';' between
+      # two that must be done at once
+      mon:*) echo "${k#mon:}" | tr ':;' ' \n'; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
@@ -937,7 +948,7 @@ pixel kumi-uefi-text 640 764 000000
 if grep -q "jinxed panic" build/kumi-uefi.serial 2>/dev/null; then echo "FAIL [kumi-uefi] unexpected panic"; ok=0; fi
 # "UEFI firmware settings": OsIndications asks the firmware for its
 # settings at the next start, and the machine restarts.
-BOOT_MENU="down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/arcane.img kumi-firmware
+BOOT_MENU="down down down down down ret" BOOT_EFI=fat BOOT_VGA=std boot build/arcane.img kumi-firmware
 serial_has kumi-firmware "kumi: UEFI firmware settings"
 if python3 -c 'import sys; sys.exit(0 if "OsIndications\0".encode("utf-16-le") in open("build/ovmf-vars.fd","rb").read() else 1)'
 then echo "PASS [kumi-firmware] OsIndications set"
@@ -2544,7 +2555,7 @@ same_box battery-mains battery-42 1093 770 84 24 not
 same_box battery-42 battery-low 1093 770 84 24 not
 colours_in battery-low 1093 770 83 24 48b4dc
 # The settings' page, with the time that is left.
-same_box battery-42 battery-low-gone 420 230 500 60 not
+same_box battery-42 battery-low-gone 420 406 500 60 not
 # The boxes: the button chosen, gone after the answer.
 pixel battery-low 726 425 a99ac4
 pixel battery-box 590 425 a99ac4
@@ -2583,13 +2594,14 @@ salt = bytes(range(16))
 h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
 open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
   build/battery-root/arcane/system/account.txt
+printf 'lid lock\n' > build/battery-root/arcane/system/power.txt
 rm -f build/battery-disk.img
 jfs/target/release/mkjfs build/battery-disk.img build/battery-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=120 BOOT_DISK=build/battery-disk.img BOOT_EXTRA="$fake" boot build/arcane.img battery-lid $(keys "arcane-test") pause4 \
-  mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:1 pause16 shot:battery-lid-box $(keys "help") pause6 \
+  "mon:o:/1b:0x70:0x51;o:/1b:0x71:1" pause16 shot:battery-lid-box $(keys "help") pause6 \
   mon:system_powerdown pause2 esc pause1 $(keys "arcane-test") pause4 $(keys "where") \
-  mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:0 pause16 mon:system_powerdown pause2 ret pause4 shot:battery-lid-on
+  "mon:o:/1b:0x70:0x51;o:/1b:0x71:0" pause16 mon:system_powerdown pause2 ret pause4 shot:battery-lid-on
 serial_has battery-lid "power: lid closed"
 serial_has battery-lid "login: locked"
 pixel battery-lid-box 830 230 261c38
@@ -3849,11 +3861,233 @@ for s in languages languages2 languages-live; do
   if grep -q "jinxed panic\|panic:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
+# suspend: suspend to RAM and back, for real: QEMU powers all but the memory
+# off, and its monitor wakes it. A pc: IDE, e1000, PS/2, the text screen, a
+# Linux program that runs through it.
+# wake: the monitor wakes it, some times over, for a busy machine.
+wake() { echo "until:asleep pause4 mon:system_wakeup pause2 mon:system_wakeup pause4 mon:system_wakeup"; }
+rm -rf build/suspend-root && cp -r build/root build/suspend-root
+musl-gcc -static-pie -O2 -Wall -o build/suspend-root/arcane/home/sleeper tests/linux/sleeper.c
+rm -f build/suspend-disk.img
+jfs/target/release/mkjfs build/suspend-disk.img build/suspend-root >/dev/null
+cp build/suspend-disk.img build/suspend-pc.img
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_DISK=build/suspend-pc.img boot build/arcane.img suspend-pc \
+  $(keys "write before.txt kept" "run ping 10.0.2.2" "go sleeper") until:sleeper:started $(keys "suspend") vga:suspend-pc-before $(wake) until:ok,:for pause2 \
+  $(keys "clear" "cat before.txt" "write after.txt new" "cat after.txt" "run ping 10.0.2.2") pause8
+serial_has suspend-pc "suspend: awake after"
+serial_has suspend-pc "sleeper: ok, for"
+screen_has suspend-pc "kept"
+screen_has suspend-pc "new"
+screen_has suspend-pc "4 of 4 answered"
+# q35, the desktop, an account: AHCI (the files), HD Audio, virtio-net, a USB
+# keyboard and stick (which has another name then); the menu's suspend, and
+# the login over the desktop once awake.
+rm -rf build/suspend-root2 && cp -r build/root build/suspend-root2
+python3 -c '
+import hashlib, sys
+salt = bytes(range(16))
+h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
+open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
+  build/suspend-root2/arcane/system/account.txt
+rm -f build/suspend-q35.img
+jfs/target/release/mkjfs build/suspend-q35.img build/suspend-root2 >/dev/null
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse build/suspend-stick.img
+rm -f build/suspend-*.ppm
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=240 BOOT_VGA=std BOOT_SOUND=build/suspend.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/suspend-q35.img \
+  BOOT_EXTRA="-machine q35 -nic user,model=virtio-net-pci -device qemu-xhci,id=xhci -device usb-kbd,bus=xhci.0,port=2 -drive if=none,id=stick,format=raw,file=build/suspend-stick.img -device usb-storage,bus=xhci.0,port=1,drive=stick,id=s1" \
+  boot build/arcane.img suspend-q35 $(keys "arcane-test") pause4 \
+  $(keys "run beep 440 500" "cat /arcane/usb/usb0/hello.txt" "write /arcane/usb/usb0/one.txt before" "write one.txt before" "run ping 10.0.2.2") until:4:of:4:answered pause2 \
+  $(mouse 40,780 click shot:suspend-q35-menu 100,738 click) $(wake) pause4 shot:suspend-q35-login $(keys "arcane-test") pause4 \
+  $(keys "run beep 660 500" "cat /arcane/usb/usb1/one.txt" "write two.txt after" "cat one.txt two.txt" "run ping 10.0.2.2") pause8 shot:suspend-q35-after
+serial_has suspend-q35 "suspend: awake after"
+serial_has suspend-q35 "login: locked"
+serial_has suspend-q35 "usb: usb0 is FAT32, in /arcane/usb/usb1"
+pixel suspend-q35-login 830 230 261c38
+if python3 tools/check-sound.py build/suspend.wav 440:400-600 660:400-600 > build/suspend.check; then cat build/suspend.check
+else cat build/suspend.check; ok=0; fi
+
+# In text mode jyu asks for the password.
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=120 BOOT_DISK=build/suspend-q35.img boot build/arcane.img suspend-text $(keys "arcane-test") pause3 $(keys "suspend") $(wake) $(keys "help") pause4 $(keys "arcane-test") pause4 $(keys "cat one.txt")
+serial_has suspend-text "awake again after"
+serial_has suspend-text "jsh> cat one.txt"
+if grep -q "jsh> help" build/suspend-text.serial; then echo "FAIL [suspend-text] jsh ran a line behind the lock"; ok=0; fi
+# NVMe, virtio's keyboard, e1000e: two sleeps, and in the second the power is
+# cut. The next start finds the files, all readable. The disk of a virtual
+# machine (virtio-blk) that is written to while arcane sleeps, as another PC
+# could: arcane does not write over that.
+cp build/suspend-disk.img build/suspend-nvme.img
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_DISK=none BOOT_EXTRA="-machine q35,i8042=off -device virtio-keyboard-pci -nic user,model=e1000e $(nvme_disk build/suspend-nvme.img)" \
+  boot build/arcane.img suspend-nvme $(keys "write one.txt before" "suspend") $(wake) $(keys "write two.txt after" "run ping 10.0.2.2") pause5 $(keys "write three.txt last" "suspend") pause6
+# shellcheck disable=SC2046
+BOOT_MENU="down down down ret" BOOT_DISK=none BOOT_EXTRA="-machine q35 $(nvme_disk build/suspend-nvme.img)" boot build/arcane.img suspend-cut $(keys "clear" "cat one.txt two.txt three.txt")
+serial_has suspend-nvme "awake again after"
+serial_has suspend-nvme "4 of 4 answered"
+if [ "$(grep -c "suspend: asleep" build/suspend-nvme.serial)" = 2 ] && [ "$(grep -c "suspend: awake" build/suspend-nvme.serial)" = 1 ]; then echo "PASS [suspend-nvme] the power was cut while it slept"
+else echo "FAIL [suspend-nvme] it was not asleep when the power was cut"; ok=0; fi
+serial_has suspend-cut "all readable"
+for t in before after last; do screen_has suspend-cut "$t"; done
+cp build/suspend-disk.img build/suspend-changed.img
+rm -f build/suspend-changed.serial
+{ for _ in $(seq 900); do grep -q "suspend: asleep" build/suspend-changed.serial 2>/dev/null && break; sleep 0.1; done
+  sleep 3; printf x | dd of=build/suspend-changed.img bs=1 seek=$((512 * 300 + 500)) conv=notrunc 2>/dev/null; cp build/suspend-changed.img build/suspend-changed2.img; } &
+# shellcheck disable=SC2046
+BOOT_DISK=none BOOT_EXTRA="-drive if=none,id=vd,format=raw,file=build/suspend-changed.img -device virtio-blk-pci,drive=vd" \
+  boot build/arcane.img suspend-changed $(keys "suspend") until:asleep pause5 $(wake) pause2 $(keys "write lost.txt x" "ls /arcane/home")
+wait
+serial_has suspend-changed "suspend: the disk of the files is not there, or not as it was"
+serial_has suspend-changed "disk error"
+if cmp -s build/suspend-changed.img build/suspend-changed2.img; then echo "PASS [suspend-changed] nothing written over it"
+else echo "FAIL [suspend-changed] arcane wrote to a disk that was changed"; ok=0; fi
+# The other disk controllers and network cards, two by two.
+while read -r name card opts; do
+  cp build/suspend-disk.img build/suspend-kind.img
+  # A card's size is a power of two.
+  [ "$name" = sd ] && truncate -s 64M build/suspend-kind.img
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=100 BOOT_DISK=none BOOT_EXTRA="-nic user,model=$card -drive if=none,id=dk,format=raw,file=build/suspend-kind.img $opts" \
+    boot build/arcane.img "suspend-kind-$name" $(keys "write one.txt before" "suspend") $(wake) \
+    $(keys "write two.txt after" "cat one.txt two.txt" "run ping 10.0.2.2") until:4:of:4:answered </dev/null
+  if [ "$(grep -c "^before\|^after\|^suspend: awake after\|^4 of 4" "build/suspend-kind-$name.serial")" = 4 ]; then echo "PASS [suspend-kind-$name] files and network, with $card"
+  else echo "FAIL [suspend-kind-$name] files or network missing, with $card"; ok=0; fi
+done <<'KINDS'
+virtio-scsi igb -device virtio-scsi-pci -device scsi-hd,drive=dk
+pvscsi vmxnet3 -device pvscsi -device scsi-hd,drive=dk
+mptsas rtl8139 -device mptsas1068 -device scsi-hd,drive=dk
+megasas pcnet -device megasas -device scsi-hd,drive=dk
+sd i82559er -device sdhci-pci -device sd-card,drive=dk
+xhci tulip -device qemu-xhci -device usb-storage,drive=dk
+ehci ne2k_pci -device usb-ehci,id=e -device usb-storage,bus=e.0,drive=dk
+KINDS
+# No UEFI here: OVMF's way back runs 16-bit code above 64 KiB, which QEMU's
+# own CPU (TCG) gets wrong before arcane is reached; with KVM it would do.
+# A machine without suspend to RAM: its screen goes off, until a key. One
+# whose chipset does nothing when told to sleep (tests/acpi/refuses.asl): it
+# says so, and all works.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_EXTRA="-global PIIX4_PM.disable_s3=1" boot build/arcane.img suspend-none $(keys "suspend") pause2 shot:suspend-none-off a pause2 shot:suspend-none-on \
+  $(mouse 302,782 click pause1 290,473 click pause1 shot:suspend-none-page 840,238 click pause1 shot:suspend-none-lid 112,782 click) backspace $(keys "clear" "cat /arcane/system/power.txt") pause1
+serial_has suspend-none "no S3: only the screen goes off"
+pixel suspend-none-off 312 70 000000
+pixel suspend-none-on 312 70 48b4dc
+# The settings' choice for the lid is kept in power.txt.
+same_box suspend-none-page suspend-none-lid 554 224 300 28 not
+serial_has suspend-none "lid lock"
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=120 BOOT_EXTRA="-global PIIX4_PM.disable_s3=1 -acpitable file=jinxed/src/acpi/fixtures/refuses.aml" \
+  boot build/arcane.img suspend-refused $(keys "suspend") until:did:not:go pause4 $(keys "clear" "write a.txt still-here" "cat a.txt" "run ping 10.0.2.2") pause5
+serial_has suspend-refused "suspend: the machine did not go to sleep"
+screen_has suspend-refused "still-here"
+screen_has suspend-refused "4 of 4 answered"
+# The lid (tests/acpi/qemu.asl), then nobody at the keys for a minute on
+# battery, then the power button, each as its line in power.txt says. The
+# first with a program in the foreground.
+rm -rf build/suspend-root2 && cp -r build/suspend-root build/suspend-root2
+printf 'lid suspend\nbutton suspend\nbattery 1\nmains never\n' > build/suspend-root2/arcane/system/power.txt
+rm -f build/suspend-own.img
+jfs/target/release/mkjfs build/suspend-own.img build/suspend-root2 >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_TIMEOUT=300 BOOT_DISK=build/suspend-own.img BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/qemu.aml" \
+  boot build/arcane.img suspend-own $(keys "run sleeper") until:sleeper:started "mon:o:/1b:0x70:0x51;o:/1b:0x71:1" $(wake) "mon:o:/1b:0x70:0x51;o:/1b:0x71:0" pause4 \
+  mon:o:/1b:0xb3:0x2a pause85 mon:system_wakeup pause5 mon:system_powerdown pause6 mon:system_wakeup pause5 $(keys "where")
+serial_has suspend-own "power: lid closed"
+serial_has suspend-own "sleeper: ok, for"
+serial_has suspend-own "power: the button"
+serial_has suspend-own "jsh> where"
+n=$(grep -c "^suspend: awake after" build/suspend-own.serial)
+if [ "$n" = 3 ]; then echo "PASS [suspend-own] slept three times"; else echo "FAIL [suspend-own] slept $n times, expected 3"; ok=0; fi
+if grep -q "jinxed panic" build/suspend*.serial; then echo "FAIL [suspend] unexpected panic"; ok=0; fi
+rm -f build/suspend*.img
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"
 serial_has nonet "network: no card"
 serial_has nonet "ping: no network"
+
+# real-pc: what PCs have and QEMU leaves out: no 8254, no 8259, no HPET, no
+# serial port, two USB 3 controllers, a screen of 3840x2160 with 512 MiB of
+# memory (x2APIC left on by the firmware is not here: QEMU has it with KVM only).
+apic() { serial_has "$1" "timer: $2"; serial_has "$1" "jsh> count welcome.txt"; serial_has "$1" "welcome.txt"; }
+typed=$(keys "count welcome.txt")
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_EXTRA="-machine q35,pit=off" boot build/arcane.img real-pit $typed
+apic real-pit "local APIC timer"
+serial_has real-pit "MHz, by HPET"
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_EXTRA="-machine q35,pit=off,pic=off,hpet=off" boot build/arcane.img real-apic $typed
+apic real-apic "local APIC timer"
+serial_has real-apic "MHz, by ACPI timer"
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_VGA=std BOOT_EXTRA="-machine q35,i8042=off -device pcie-root-port,id=rp,chassis=3,slot=3 -device qemu-xhci,id=x1 -device qemu-xhci,id=x2,bus=rp -device usb-kbd,bus=x2.0 -device usb-tablet,bus=x1.0" \
+  boot build/arcane.img real-usb $typed
+serial_has real-usb "keyboard controller: none"
+serial_has real-usb "1 keyboards, 1 mice"
+serial_has real-usb "jsh> count welcome.txt"
+BOOT_MENU="down ret" BOOT_EFI=cd BOOT_MODE=3840x2160 BOOT_VGA=none BOOT_EXTRA="-machine q35 -device VGA,vgamem_mb=64" boot build/arcane.img real-4k $typed shot:real-4k
+serial_has real-4k "screen: text 80x25 on 3840x2160"
+serial_has real-4k "jsh> count welcome.txt"
+# No COM1: the desktop is what tells. The boot menu waits for no key.
+cp /usr/share/OVMF/OVMF_VARS_4M.fd build/ovmf-vars.fd
+{ sleep 60; echo "screendump build/real-noserial.ppm"; sleep 1; echo quit; } | timeout 90 qemu-system-x86_64 -cpu max -m 512 \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd -drive if=pflash,format=raw,file=build/ovmf-vars.fd \
+  -cdrom build/arcane.iso -vga std -display none -serial none -monitor stdio -no-reboot >/dev/null 2>&1
+pixel real-noserial 5 5 000000 not
+if python3 -c 'import sys; d=open("build/real-noserial.ppm","rb").read()[15:]; sys.exit(len({d[i:i+3] for i in range(0,len(d)-2,3)}) < 30)'
+then echo "PASS [real-noserial] the desktop is there"; else echo "FAIL [real-noserial] no desktop"; ok=0; fi
+
+# report: what this PC is made of in a text file on a FAT stick, by jsh and by
+# kumi's entry (there on the stick arcane started from), with no network
+# address nor file name in it.
+rm -f build/report-stick.img; truncate -s 40M build/report-stick.img; PATH="$PATH:/usr/sbin" mkfs.fat -F 32 build/report-stick.img >/dev/null
+echo hidden > build/my-secret.txt; mcopy -i build/report-stick.img build/my-secret.txt ::; rm build/my-secret.txt
+report_has() { if grep -aqF -- "$2" "build/$1.txt"; then echo "PASS [$1] $2"; else echo "FAIL [$1] not in the report: $2"; ok=0; fi; }
+report_clean() {
+  if grep -aiqE '([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9]{1,3}\.){3}[0-9]{1,3}|secret|SERIAL77' "build/$1.txt"; then
+    echo "FAIL [$1] something personal is in the report"; grep -aiE '([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9]{1,3}\.){3}[0-9]{1,3}|secret|SERIAL77' "build/$1.txt" | head -5; ok=0
+  else echo "PASS [$1] nothing personal in it"; fi
+}
+BOOT_VGA=std BOOT_EXTRA="-smbios type=1,manufacturer=Maker,product=Laptop,serial=SERIAL77 -device qemu-xhci -drive if=none,id=s,format=raw,file=build/report-stick.img -device usb-storage,drive=s,serial=SERIAL77 -device usb-ccid -device ich9-intel-hda" \
+  boot build/arcane.img report-jsh $(keys "ls /arcane/usb/usb0/my-secret.txt" "write my-secret.txt words" "report") pause3
+serial_has report-jsh "written: /arcane/usb/usb0/ARCANE-REPORT.TXT"
+mtype -i build/report-stick.img ::ARCANE-REPORT.TXT > build/report-jsh.txt
+report_has report-jsh "model: Laptop"
+report_has report-jsh "FACP revision"
+report_has report-jsh "timer: PIT"
+report_has report-jsh "ata0: ATA, QEMU HARDDISK"
+report_has report-jsh "== Not driven =="
+report_has report-jsh "08e6:4433"
+report_has report-jsh "jyu: ready - type help"
+report_clean report-jsh
+BOOT_VGA=std boot build/arcane.img report-none $(keys "report")
+serial_has report-none "report: no USB stick with a FAT file system"
+cp build/arcane.iso build/arcane-kept.iso
+BOOT_MENU="down down down down ret" BOOT_EFI=usb BOOT_VGA=std BOOT_WAIT=5 boot build/arcane.img report-kumi pause3 shot:report-kumi
+serial_has report-kumi "kumi: hardware report"
+serial_has report-kumi "report: written to a USB stick"
+python3 -c 'import struct; d=open("build/arcane.iso","rb").read(); open("build/report-esp.img","wb").write(d[struct.unpack_from("<I",d,454)[0]*512:])'
+mv build/arcane-kept.iso build/arcane.iso
+mtype -i build/report-esp.img ::ARCANE-REPORT.TXT > build/report-kumi.txt
+report_has report-kumi "started by: UEFI"
+report_has report-kumi "blue first"
+report_clean report-kumi
+rm -f build/report-stick.img build/report-esp.img
+
+# crash-log: a machine check stops jinxed, which says it on the screen with
+# the last messages; the machine is reset, and what jinxed said before is in
+# a report on the disk, once.
+cp build/arcane-disk.img build/crash-disk.img
+BOOT_TIMEOUT=150 BOOT_DISK=build/crash-disk.img BOOT_VGA=std BOOT_REBOOT="" boot build/arcane.img crash-log \
+  "mon:mce:0:1:0xb200000000000005:0x5:0:0" pause2 shot:crash-panic mon:system_reset pause15 $(keys "cat /arcane/system/logs/report.txt")
+serial_has crash-log "machine check"
+pixel crash-panic 5 5 aa2020
+serial_has crash-log "log: the last start ended by a panic"
+serial_has crash-log "notification: arcane: arcane did not end well last time"
+serial_has crash-log "== Messages of the start before (it ended by a panic) =="
+BOOT_DISK=build/crash-disk.img boot build/arcane.img crash-after
+if grep -aq "the last start ended" build/crash-after.serial; then echo "FAIL [crash-after] a start with no messages in memory tells of a panic"; ok=0
+else echo "PASS [crash-after] nothing to tell"; fi
+rm -f build/crash-disk.img
 
 # Leave the normal jinxed build in place for tools/run-qemu.sh.
 tools/build.sh >/dev/null

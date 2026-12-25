@@ -330,12 +330,27 @@ fn menu_rows() {
     assert_eq!(click(&mut d, x, y, 0), Action::Restart);
     // Lock: only with an account, whose password opens it again.
     click(&mut d, bx, by, 0);
-    let lock = d0().menu().lock_button();
-    assert!(lock.intersect(footer_buttons()[0]).is_empty());
+    let [lock, suspend] = d0().menu().left_buttons();
+    assert!(lock.intersect(suspend).is_empty() && lock.intersect(footer_buttons()[0]).is_empty());
     let (x, y) = centre(lock);
     assert_eq!(click(&mut d, x, y, 0), Action::None);
     d.can_lock = true;
     assert_eq!(click(&mut d, x, y, 0), Action::Lock);
+    click(&mut d, bx, by, 0);
+    let (x, y) = centre(suspend);
+    assert_eq!(click(&mut d, x, y, 0), Action::Suspend);
+}
+
+#[test]
+fn the_footer_fits_in_every_language() {
+    let was = lang::current();
+    for l in 0..4 {
+        lang::set(l);
+        let m = d0().menu();
+        assert!(m.left_buttons()[1].right() <= m.footer_buttons()[0].x, "language {l}");
+        assert!(m.footer_buttons()[1].right() <= m.0.x + MENU_W);
+    }
+    lang::set(was);
 }
 
 #[test]
@@ -492,6 +507,13 @@ fn screens_are_used_whole_within_limits() {
     assert_eq!(fit(1920, 1080), Some((1920, 1080)));
     assert_eq!(fit(5120, 2880), Some((3840, 2400)));
     assert_eq!(fit(640, 480), None);
+    const M: u64 = 1 << 20;
+    assert_eq!(fit_in(3840, 2160, 3840, 64 * M, 100 * M), Some((3840, 2160)));
+    assert_eq!(fit_in(7680, 4320, 7680, 64 * M, 100 * M), Some((3840, 2184)), "as much as jinxed sees");
+    assert_eq!(fit_in(3840, 2160, 3840, 64 * M, 20 * M), Some((1920, 1080)), "little memory");
+    assert_eq!(fit_in(1366, 768, 1376, 64 * M, 4 * M), Some((1280, 768)));
+    assert_eq!(fit_in(1366, 768, 1376, 64 * M, M), None);
+    assert_eq!(fit_in(1366, 768, u32::MAX, 64 * M, 4 * M), None);
 }
 
 #[test]

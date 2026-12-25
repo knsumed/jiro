@@ -14,6 +14,7 @@ mod big;
 mod ahci;
 mod nvme;
 mod regs;
+mod report;
 mod scsi;
 mod sdhci;
 mod virtio_disk;
@@ -34,12 +35,15 @@ mod rtc;
 mod ui;
 mod mmio;
 mod power;
+mod suspend;
+mod vga;
 mod usbbus;
 mod usbdisk;
 mod vinput;
 mod xhci;
 mod hcd;
 mod input;
+mod kept;
 mod media;
 mod r8169;
 mod rng;
@@ -73,7 +77,21 @@ pub(crate) fn screen() -> Screen<'static> {
 extern "C" {
     static mut __bss_start: u8;
     static mut __bss_end: u8;
+    static __stack_guard: u8;
+    static __stack_top: u8;
 }
+
+// Where arcane-boot jumps. The stack it gives, if any, is not used: below 1 MiB
+// the firmware of many PCs keeps pages in the middle of everything.
+core::arch::global_asm!(
+    ".pushsection .text.start, \"ax\"",
+    ".global _start",
+    "_start:",
+    "  lea rsp, [rip + __stack_top]",
+    "  xor ebp, ebp",
+    "  call jinxed_main",
+    ".popsection",
+);
 
 /// The boot log where there is no VGA text buffer (UEFI), until jyu has it.
 static mut EARLY: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
@@ -81,23 +99,30 @@ static mut EARLY: [u16; WIDTH * HEIGHT] = [0; WIDTH * HEIGHT];
 /// Both outputs at once, for the boot log.
 struct Log<'a>(Screen<'a>);
 
+/// The boot log shows on UEFI's screen as it comes, line by line: for text and
+/// safe mode, where somebody may be looking for what stops the boot.
+static SHOWN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 impl Write for Log<'_> {
     fn write_str(&mut self, s: &str) -> core::fmt::Result {
         self.0.write_str(s);
         serial::write_str(s);
+        if s.contains('\n') && SHOWN.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: this log's cells, and nobody writes them now.
+            panic_screen::draw_cells(unsafe { &*core::ptr::addr_of!(EARLY) }, 0);
+        }
         Ok(())
     }
 }
 
 #[no_mangle]
-#[link_section = ".text.start"]
-pub extern "C" fn _start(boot_info: u64) -> ! {
+extern "C" fn jinxed_main(boot_info: u64) -> ! {
     unsafe {
         let start = core::ptr::addr_of_mut!(__bss_start);
         let end = core::ptr::addr_of_mut!(__bss_end);
         core::ptr::write_bytes(start, 0, end as usize - start as usize);
         // Without memory there, nothing below works.
-        if !memory_map(boot_info).iter().any(|r| r.kind == USABLE && r.base.saturating_add(r.len) > end as u64) {
+        if !memory_map(boot_info).iter().any(|r| r.kind == USABLE && r.base.saturating_add(r.len) > &raw const __stack_top as u64) {
             let _ = screen().write_str("arcane needs 96 MiB of memory");
             loop {
                 core::arch::asm!("cli", "hlt");
@@ -110,7 +135,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     arch::user::init();
     arch::idt::load();
 
+    kept::init(memory_map(boot_info), boot_info);
     let extra = boot_extra(boot_info);
+    report::started(&extra);
     let start = boot_start(boot_info);
     // On UEFI there is no VGA text buffer: the log waits in RAM until the
     // desktop shows it.
@@ -119,6 +146,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     log.0.clear();
     let _ = write!(log, "arcane\narcane 0.1 - jinxed\n");
     let _ = writeln!(log, "idt: on");
+    arch::mce::init(&mut log);
     #[cfg(feature = "big-jinxed")]
     big::check(&mut log);
     if extra.flags & jinxed::bootinfo::UEFI != 0 {
@@ -129,13 +157,14 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         Start::Text => writeln!(log, "kumi: text mode"),
         Start::Safe => writeln!(log, "kumi: safe mode"),
         Start::Check => writeln!(log, "kumi: check the disk"),
+        Start::Report => writeln!(log, "kumi: hardware report"),
     };
 
     let regions = memory_map(boot_info);
     let usable: u64 = regions.iter().filter(|r| r.kind == USABLE).map(|r| r.len).sum();
-    // Below the end of jinxed (linker.ld) are its first stack, the boot
-    // tables, VGA and the programs' `WINDOW`.
-    let floor = (&raw const __bss_end as u64).next_multiple_of(PAGE);
+    // Below the end of jinxed (linker.ld) are the boot tables, VGA and the
+    // programs' `WINDOW`.
+    let floor = (&raw const __stack_top as u64).next_multiple_of(PAGE);
     let mut frames = FrameAllocator::new(regions, floor, MAP_LIMIT);
 
     let mut mem = process::Identity;
@@ -146,6 +175,9 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     while page < limit {
         if page == WINDOW.start {
             page = WINDOW.end;
+        }
+        if page == &raw const __stack_guard as u64 {
+            page += PAGE;
         }
         tables
             .map(&mut mem, &mut frames, page, page, WRITABLE)
@@ -199,15 +231,25 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "memory: {} MiB more for programs", high_frames * PAGE / MIB);
     }
     process::init(frames, tables);
-    if !power::init(process::frames(), extra.rsdp) {
+    let (platform, turns_off) = power::init(process::frames(), regions, extra.rsdp);
+    let by = arch::clock::init(process::frames(), regions, &platform);
+    let _ = writeln!(log, "cpu: {} MHz, by {}", arch::clock::khz() / 1000, by);
+    arch::intr::init(platform);
+    // A panic from here on shows on UEFI's screen too.
+    let shown = extra.fb.is_some() && fb::init(process::frames(), regions, extra.fb);
+    SHOWN.store(shown && matches!(start, Start::Text | Start::Safe | Start::Report), core::sync::atomic::Ordering::Relaxed);
+    if !turns_off {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
+    pci::init();
+    suspend::drivers_first();
     // USB first: its disks are disks too.
     let mut usb = [None; 1 + hcd::MAX_BUSES];
     usb[0] = xhci::init(process::frames(), regions).map(|f| ("xHCI", f));
     hcd::init(process::frames(), regions, |i, name, f| usb[1 + i] = Some((name, f)));
     let virtual_inputs = vinput::init(process::frames(), regions);
     let disks = block::detect(process::frames(), regions);
+    process::frames().keep(false);
     let first = disks.iter().flatten().next().copied();
     let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
@@ -247,9 +289,10 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     let (spurious_master, spurious_slave) = arch::irq::spurious_stubs();
     arch::idt::set_handler(IRQ_BASE + 7, spurious_master);
     arch::idt::set_handler(IRQ_BASE + 15, spurious_slave);
-    arch::pic::init();
-    arch::irq::keys_before();
+    arch::ps2mouse::keyboard_first();
     sched::init();
+    let ticks = arch::intr::start().expect("no timer: neither the PIT nor the local APIC's ticks");
+    let _ = writeln!(log, "timer: {ticks}, keyboard controller: {}", if arch::ps2mouse::there() { "yes" } else { "none" });
     let sound_card = sound::init(process::frames());
     let has_sound = sound_card.is_some();
     if let Some(name) = sound_card {
@@ -270,7 +313,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     // The account, if this arcane has one: then no one gets past the login
     // without its password.
     let account = read_account(installed);
-    let text = start == Start::Text;
+    let text = matches!(start, Start::Text | Start::Report);
     let gate = match &account {
         // In text mode jyu asks for the password, and there is no installer.
         _ if text => None,
@@ -300,6 +343,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         None => None,
     };
     let in_cells = extra.fb.is_some();
+    SHOWN.store(false, core::sync::atomic::Ordering::Relaxed);
     // Text mode: VGA text, or on a framebuffer jyu's cells alone (no desktop).
     let graphics = if text && !in_cells {
         (false, "none")
@@ -372,10 +416,13 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         let _ = writeln!(log, "linux: emptied /tmp ({} files)", gone);
     }
     // Safe mode runs none of the machine's own code.
-    if start != Start::Safe {
-        power::start(&mut log, regions, extra.rsdp);
+    let safe = matches!(start, Start::Safe | Start::Report);
+    if !safe {
+        power::start(&mut log);
     }
-    hajime::boot(&mut log, start == Start::Safe);
+    suspend::read_settings();
+    hajime::boot(&mut log, safe);
+    report::begin(&mut log, start == Start::Report);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);
     let mut jyu = term::Jyu::new();
@@ -390,7 +437,8 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
         jyu.poll();
         hajime::poll();
         disk::poll();
-        sched::wait_input(ui::next_due(disk::next_due(hajime::next_due())));
+        report::poll();
+        sched::wait_input(ui::next_due(disk::next_due(report::next_due(hajime::next_due()))));
     }
 }
 

@@ -8,7 +8,7 @@ use core::ptr::{read_volatile, write_volatile};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{device_memory_ok, MemRegion, PAGE};
 
-use crate::arch::{outb, phys_bits};
+use crate::arch::{clock, phys_bits};
 use crate::{mmio, pci};
 
 /// Where a device's registers, or frames shared with it, start.
@@ -76,21 +76,23 @@ impl Regs {
 
 /// About `us` microseconds, for a disk (`block::WAITED`).
 pub fn delay_us(us: u32) {
-    for _ in 0..us {
-        unsafe { outb(0x80, 0) };
-    }
+    clock::delay_us(us);
     crate::block::WAITED.fetch_add(us as u64, Relaxed);
 }
 
-/// Asks `f` every microsecond, `us` times at most; its answer, or None.
+/// Asks `f` every microsecond, for `us` of them at most; its answer, or None.
 pub fn wait<T>(us: u32, mut f: impl FnMut() -> Option<T>) -> Option<T> {
-    for _ in 0..us {
-        if let Some(v) = f() {
-            return Some(v);
+    let start = crate::rng::tsc();
+    let mut got = None;
+    clock::until_us(us as u64, || {
+        got = f();
+        got.is_some() || {
+            clock::delay_us(1);
+            false
         }
-        delay_us(1);
-    }
-    None
+    });
+    crate::block::WAITED.fetch_add(clock::us_since(start), Relaxed);
+    got
 }
 
 /// `wait` for something to be so.

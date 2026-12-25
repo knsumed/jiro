@@ -1,15 +1,20 @@
 //! x86_64 primitives used by jinxed.
 
+pub mod apic;
 pub mod ata;
+pub mod clock;
 pub mod gdt;
 pub mod idt;
+pub mod intr;
 pub mod irq;
+pub mod mce;
 pub mod pic;
 pub mod pit;
 pub mod ps2mouse;
 pub mod switch;
 pub mod syscall64;
 pub mod user;
+pub mod wake;
 
 pub unsafe fn outb(port: u16, v: u8) {
     core::arch::asm!("out dx, al", in("dx") port, in("al") v, options(nostack));

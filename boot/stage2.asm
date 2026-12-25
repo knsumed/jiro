@@ -25,8 +25,8 @@ JINXED_END equ JINXED + JINXED_SECTORS * 512 + 0x800000 ; its zeros: 8 MiB at mo
 ; will change them; constants for now.
 WAIT_SECONDS equ 5
 DEFAULT_ENTRY equ 0
-ENTRIES equ 5
-REBOOT equ 4                    ; the last entry; the others are jinxed's options
+ENTRIES equ 6
+REBOOT equ 5                    ; the last entry; the others are jinxed's options
 KUMI equ BOOT_INFO + 0x840      ; "KUMI", option (jinxed/src/bootinfo.rs)
 TICKS equ 0x46C                 ; the BIOS timer count, 18.2 a second
 
@@ -422,11 +422,12 @@ serial:
 .done:
     ret
 
-entries: dw e_arcane, e_text, e_safe, e_check, e_reboot
+entries: dw e_arcane, e_text, e_safe, e_check, e_report, e_reboot
 e_arcane: db "arcane", 0
 e_text: db "arcane (text mode)", 0
 e_safe: db "arcane (safe mode)", 0
 e_check: db "check the disk", 0
+e_report: db "hardware report", 0
 e_reboot: db "reboot", 0
 s_kumi: db "kumi", 0
 s_version: db " ", 0xFA, " arcane-boot 0.1", 0

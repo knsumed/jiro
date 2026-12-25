@@ -5,13 +5,12 @@ SECTIONS {
        programs that can't be moved (WINDOW in src/memory/mod.rs), and UEFI
        firmware has memory it never gives back: QEMU's from 8 to 9 MiB,
        and to 26 MiB when it was built for Secure Boot. The frame
-       allocator starts above jinxed. The boot info is at 0x5000,
-       the first page tables at 0x80000, and the first stack runs down from
-       0x80000. */
+       allocator starts above jinxed. */
     . = 0x4000000;
-    /* First a jump over the header (jmp +14), "JINXED" and where it is linked:
-       arcane-boot for UEFI (jinxed_head) starts no jinxed made for elsewhere. */
-    .text : { SHORT(0x0EEB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x4000000) KEEP(*(.text.start)) *(.text .text.*) }
+    /* First a jump over the header (jmp +22), "JINXED", where it is linked, and
+       "OWNSTACK": arcane-boot for UEFI (jinxed_head) starts no jinxed made for
+       elsewhere, or that wants a stack from it. */
+    .text : { SHORT(0x16EB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x4000000) QUAD(0x4B434154534E574F) KEEP(*(.text.start)) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.*) }
     .data : { *(.data .data.*) }
     __image_end = .;
@@ -20,7 +19,13 @@ SECTIONS {
         *(.bss .bss.* COMMON)
         __bss_end = .;
     }
+    /* The boot stack, then jsh's, over a page left unmapped. */
+    .stack (NOLOAD) : ALIGN(0x1000) {
+        __stack_guard = .;
+        . += 0x1000 + 0x80000;
+        __stack_top = .;
+    }
     /* JINXED_BSS_MAX in boot/efi/src/lib.rs. */
-    ASSERT(__bss_end - __image_end <= 0x800000, "jinxed has more than 8 MiB of zeroed data")
+    ASSERT(__stack_top - __image_end <= 0x800000, "jinxed has more than 8 MiB of zeroed data")
     /DISCARD/ : { *(.eh_frame*) *(.comment) }
 }

@@ -8,7 +8,7 @@ use jinxed::linux::pending::{Info, SIGALRM};
 use jinxed::linux::signal::NSIG;
 
 use super::mem::user;
-use super::misc::{mono_ns, real_ns};
+use super::misc::{clock_ns, counts_sleep};
 use super::{signal, Lx};
 use crate::sched;
 
@@ -19,8 +19,9 @@ const SI_TIMER: i32 = -2;
 struct Timer {
     /// The program's id (0: free).
     leader: u32,
-    /// Its clock can be set (else the boot clock).
-    real: bool,
+    clock: u64,
+    /// `at` comes nearer while the machine sleeps.
+    sleeps: bool,
     /// The signal (0: none, it is only read), and to which thread (0: any).
     sig: u32,
     thread: u32,
@@ -33,7 +34,7 @@ struct Timer {
     over: u64,
 }
 
-const FREE: Timer = Timer { leader: 0, real: false, sig: 0, thread: 0, value: 0, at: 0, every: 0, over: 0 };
+const FREE: Timer = Timer { leader: 0, clock: 0, sleeps: false, sig: 0, thread: 0, value: 0, at: 0, every: 0, over: 0 };
 static mut ALL: [Timer; MAX] = [FREE; MAX];
 
 fn all() -> &'static mut [Timer; MAX] {
@@ -49,6 +50,13 @@ fn state(leader: u32) -> Option<(u64, &'static mut Lx)> {
 pub fn exec(leader: u32) {
     for t in all().iter_mut().filter(|t| t.leader == leader) {
         *t = FREE;
+    }
+}
+
+/// The machine slept for `ms`: the timers that count that are nearer.
+pub fn slept(ms: u64) {
+    for t in all().iter_mut().filter(|t| t.sleeps && t.at != 0) {
+        t.at = t.at.saturating_sub(ms).max(1);
     }
 }
 
@@ -101,9 +109,10 @@ pub fn call(lx: &mut Lx, root: u64, n: u64, a: [u64; 6]) -> Result<i64, i64> {
             let every = read_timespec(b[..16].try_into().unwrap()).ok_or(-EINVAL)?;
             let mut value = read_timespec(b[16..].try_into().unwrap()).ok_or(-EINVAL)?;
             t.at = 0;
+            t.sleeps = counts_sleep(t.clock, a[1] & ABSTIME != 0);
             if value != 0 {
                 if a[1] & ABSTIME != 0 {
-                    value = value.saturating_sub(if t.real { real_ns() } else { mono_ns() });
+                    value = value.saturating_sub(clock_ns(t.clock));
                 }
                 t.at = now + value.div_ceil(1_000_000);
             }
@@ -118,9 +127,8 @@ fn create(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
     const SIGNAL: i32 = 0;
     const NONE: i32 = 1;
     const THREAD_ID: i32 = 4;
-    let real = match a[0] {
-        0 | 8 | 11 => true,
-        1 | 7 | 9 => false,
+    let clock = match a[0] {
+        c @ (0 | 1 | 7..=9 | 11) => c,
         // CPU time is only counted.
         2 | 3 => return Err(-EOPNOTSUPP),
         _ => return Err(-EINVAL),
@@ -132,7 +140,7 @@ fn create(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         }
     }
     let id = all().iter().position(|t| t.leader == 0).ok_or(-EAGAIN)?;
-    let mut t = Timer { leader: lx.leader, real, sig: SIGALRM, value: id as i64, ..FREE };
+    let mut t = Timer { leader: lx.leader, clock, sig: SIGALRM, value: id as i64, ..FREE };
     if a[1] != 0 {
         let b = user(lx, root, a[1], 64, false).ok_or(-EFAULT)?;
         let w = |k: usize| i32::from_le_bytes(b[k..k + 4].try_into().unwrap());

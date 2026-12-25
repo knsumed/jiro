@@ -1,6 +1,8 @@
 //! Programs calling jinxed: the syscall entry (`int 0x4A`), and the CPU
 //! settings for programs' x87 and SSE registers. Entering ring 3 is in `switch.rs`.
 
+use core::arch::x86_64::{__cpuid, __cpuid_count};
+
 core::arch::global_asm!(
     // int 0x4A: rax = number, rdi, rsi, rdx = arguments; result in rax.
     // Every other register comes back as the program left it, so no kernel
@@ -35,16 +37,29 @@ extern "C" {
 /// on, CR0.EM off, CR4.OSFXSR and OSXMMEXCPT on. jinxed itself is built
 /// without SSE, so it never touches a program's XMM registers; the
 /// scheduler keeps each task's with `fxsave`.
+/// CR4 has nothing else on but machine checks and SMEP (jinxed runs no page of
+/// a program), where the CPU has them: a firmware that left AVX on would have
+/// programs use registers the scheduler does not keep. (No SMAP: jinxed reads
+/// programs' memory at their addresses. No UMIP: Windows programs ask where
+/// the descriptor tables are, and would end.)
 pub fn init() {
+    // PAE, OSFXSR and OSXMMEXCPT.
+    let mut on = 0x620u64;
+    on |= ((__cpuid(1).edx >> 7 & 1) as u64) << 6;
+    if __cpuid(0).eax >= 7 {
+        on |= ((__cpuid_count(7, 0).ebx >> 7 & 1) as u64) << 20;
+    }
     unsafe {
         core::arch::asm!(
             "mov rax, cr0",
             "or rax, 0x10022",
-            "and rax, ~4",
+            "and rax, ~0x6004000C", // no EM, TS, AM; the caches on,
             "mov cr0, rax",
             "mov rax, cr4",
-            "or rax, 0x600",
+            "and rax, 0x1000", // five levels of page tables: not to be changed here
+            "or rax, {on}",
             "mov cr4, rax",
+            on = in(reg) on,
             out("rax") _,
             options(nostack),
         );
