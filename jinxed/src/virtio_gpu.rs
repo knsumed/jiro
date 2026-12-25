@@ -11,7 +11,6 @@ mod tests;
 // Features.
 pub const VIRGL: u64 = 1 << 0;
 pub const EDID: u64 = 1 << 1;
-pub const CONTEXT_INIT: u64 = 1 << 4;
 
 // Commands.
 pub const GET_DISPLAY_INFO: u32 = 0x100;
@@ -40,6 +39,10 @@ const OK_NODATA: u32 = 0x1100;
 const OK_DISPLAY_INFO: u32 = 0x1101;
 const OK_CAPSET_INFO: u32 = 0x1102;
 const OK_EDID: u32 = 0x1104;
+
+/// The sets of capabilities virgl has: the first one, and the longer one
+/// that came later.
+pub const VIRGL_SETS: [u32; 2] = [1, 2];
 
 // Pixel formats: blue first, with and without what shows through.
 pub const BGRA: u32 = 1;

@@ -408,7 +408,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
     if NEW.load(core::sync::atomic::Ordering::Relaxed) {
         due = due.min(crate::console::held().unwrap_or(0).max(ui.last_frame + FRAME_MS));
     }
-    let behind = crate::gpu::behind().then(|| sched::now_ms() + 10);
+    let behind = (crate::gpu::behind() || crate::lx::drm::dying()).then(|| sched::now_ms() + 10);
     for t in [compositor::next_due(), notes::next_due(ui), behind].into_iter().flatten() {
         due = due.min(t);
     }

@@ -343,6 +343,8 @@ pub enum Target {
     /// `/dev/pts/N`.
     Pts(u8),
     Snd(Snd),
+    /// The host's GPU.
+    Gpu,
     /// Gamepad N.
     Pad(u8),
     /// A path in /proc, /sys or /dev, which jinxed makes up (`procfs`).
@@ -388,6 +390,7 @@ pub fn device(p: &str) -> Option<Target> {
         "/dev/tty" => Some(Target::Tty),
         "/dev/console" => Some(Target::Console),
         "/dev/ptmx" | "/dev/pts/ptmx" => Some(Target::Ptmx),
+        "/dev/dri/renderD128" => Some(Target::Gpu),
         "/dev/snd/controlC0" => Some(Target::Snd(Snd::Control)),
         "/dev/snd/pcmC0D0p" => Some(Target::Snd(Snd::Play)),
         "/dev/snd/pcmC0D0c" => Some(Target::Snd(Snd::Record)),

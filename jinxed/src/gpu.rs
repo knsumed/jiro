@@ -8,6 +8,10 @@
 //! what is drawn; what a new screen needs is waited for, `WAIT_US` at most.
 //! A device that does not answer in that time is left alone from then on,
 //! and the memory it was given is never given to anyone else.
+//!
+//! With virgl the device also draws for programs with the host's GPU
+//! (`lx::drm` has what they ask); their commands go the same way, in order
+//! with the screen's.
 
 use core::ptr::addr_of_mut;
 use core::sync::atomic::{fence, Ordering};
@@ -18,13 +22,15 @@ use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{MemRegion, PAGE};
 use jinxed::nic::virtq::{self, Layout, NEXT, WRITE};
 use jinxed::storage::virtio::{modern, ACCESS_PLATFORM, ACKNOWLEDGE, COMMON_LEN, DRIVER, DRIVER_OK, FEATURES_OK, VERSION_1};
-use jinxed::virtio_gpu::{self as wire, Monitor, Refused, Request, Ring, CURSOR, REQUEST};
+use jinxed::virtio_gpu::{self as wire, Capset, Monitor, Refused, Request, Ring, CURSOR, REQUEST};
 
 use crate::regs::{until, wait, Regs};
 use crate::pci;
 
 /// How long an answer that is waited for may take, in µs.
 const WAIT_US: u32 = 3_000_000;
+/// How long the programs' drawing may hold up a command that is waited for.
+const BUSY_US: u32 = 1_000_000;
 /// How often the host is asked if its window has another size.
 const LOOK_MS: u64 = 250;
 
@@ -47,6 +53,10 @@ const EVENT_DISPLAY: u32 = 1;
 
 /// Commands on their way, at most; each has three descriptors.
 const SLOTS: usize = 64;
+/// Of those, how many programs leave for the screen.
+const KEPT: usize = 8;
+/// What follows the programs' commands, on its way, at most.
+const RING_3D: u64 = 1 << 20;
 /// A slot's page part: the command, then its answer's header.
 const SLOT: u64 = 128;
 const ANSWER: u64 = REQUEST as u64;
@@ -71,6 +81,16 @@ struct Slot {
     busy: bool,
     /// Where what follows it starts in the ring.
     from: Option<u64>,
+    /// The number of a program's command; 0: jinxed's own.
+    ticket: u64,
+}
+
+/// What the host's GPU can do, for programs: the set's number, and as the
+/// host told it.
+#[derive(Clone, Copy)]
+struct Caps {
+    set: Capset,
+    page: Regs,
 }
 
 struct Gpu {
@@ -90,6 +110,12 @@ struct Gpu {
     ring: Ring,
     data: Regs,
     features: u64,
+    /// None: it does not draw for programs.
+    caps: [Option<Caps>; 2],
+    /// Programs' commands so far.
+    tickets: u64,
+    /// Where it is on the PCI bus.
+    slot: (u8, u8, u8),
     /// It did not answer, or not as it should.
     dead: bool,
     /// What did not go to the screen yet, and its resource (0: none) and
@@ -172,6 +198,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(u32, u32)
         g.dead = true;
         return None;
     }
+    g.start_3d(frames);
     Some(g.wants)
 }
 
@@ -192,7 +219,7 @@ fn start(dev: &pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> O
         common.w32(FEATURE_SELECT, n);
         common.r32(FEATURES) as u64
     };
-    let features = (half(0) | half(1) << 32) & (VERSION_1 | ACCESS_PLATFORM | wire::EDID);
+    let features = (half(0) | half(1) << 32) & (VERSION_1 | ACCESS_PLATFORM | wire::EDID | wire::VIRGL);
     for n in 0..2 {
         common.w32(GUEST_SELECT, n);
         common.w32(GUEST_FEATURES, (features >> (32 * n)) as u32);
@@ -214,7 +241,7 @@ fn start(dev: &pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> O
         config,
         control,
         cursors,
-        slots: [Slot { busy: false, from: None }; SLOTS],
+        slots: [Slot { busy: false, from: None, ticket: 0 }; SLOTS],
         n,
         page,
         cursor_page,
@@ -222,6 +249,9 @@ fn start(dev: &pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> O
         ring: Ring { size: PAGE, head: 0 },
         data,
         features,
+        caps: [None; 2],
+        tickets: 0,
+        slot: dev.place(),
         dead: false,
         behind: Rect::EMPTY,
         screen: 0,
@@ -251,6 +281,41 @@ impl Gpu {
         self.slots[..self.n].iter().filter(|s| !s.busy).count()
     }
 
+    /// The first place of the ring that is in use.
+    fn oldest(&self) -> u64 {
+        self.slots.iter().filter(|s| s.busy).filter_map(|s| s.from).min().unwrap_or(self.ring.head)
+    }
+
+    /// Asks what the host's GPU can do.
+    fn start_3d(&mut self, frames: &mut FrameAllocator) {
+        if self.features & wire::VIRGL == 0 {
+            return;
+        }
+        let Some(ring) = Regs::frames(frames, RING_3D / PAGE) else { return };
+        // Nothing that was in the small one is on its way: all was waited for.
+        (self.data, self.ring) = (ring, Ring { size: RING_3D, head: 0 });
+        let mut n = 0;
+        // More than two kinds are none a program here can use.
+        for i in 0..8 {
+            if n == self.caps.len() || self.ask(Request::new(wire::GET_CAPSET_INFO, 0, &[i, 0]), &[], wire::HEADER + 16).is_err() {
+                break;
+            }
+            let set = wire::capset(self.long(wire::HEADER + 16));
+            let Some(set) = set.filter(|s| wire::VIRGL_SETS.contains(&s.id) && s.len as usize <= PAGE as usize - wire::HEADER) else { continue };
+            let len = wire::HEADER + set.len as usize;
+            if self.ask(Request::new(wire::GET_CAPSET, 0, &[set.id, set.version]), &[], len).is_err() {
+                continue;
+            }
+            let Some(page) = Regs::frames(frames, 1) else { break };
+            // The page of long answers is this one's; the next have a new one.
+            self.caps[n] = Some(Caps { set, page: core::mem::replace(&mut self.long, page) });
+            n += 1;
+        }
+        if n > 0 {
+            crate::serial::write_str("virtio-gpu: the host's GPU can draw for programs\n");
+        }
+    }
+
     /// Sends a command: `len` bytes that `fill` writes follow it, and its
     /// answer goes to `long` (this many bytes) or is only its header. The
     /// slot it has, or None: no room now.
@@ -258,12 +323,12 @@ impl Gpu {
         self.reap();
         let i = self.slots[..self.n].iter().position(|s| !s.busy)?;
         let from = if len > 0 {
-            let oldest = self.slots.iter().filter(|s| s.busy).filter_map(|s| s.from).min().unwrap_or(self.ring.head);
+            let oldest = self.oldest();
             Some(self.ring.take(len as u64, oldest)?)
         } else {
             None
         };
-        self.slots[i] = Slot { busy: true, from };
+        self.slots[i] = Slot { busy: true, from, ticket: 0 };
         let (at, d) = (i as u64 * SLOT, 3 * i as u16);
         self.page.put(at, r.words());
         self.page.w32(at + ANSWER, 0);
@@ -289,6 +354,14 @@ impl Gpu {
     /// The same, waiting for the answer.
     fn ask(&mut self, r: Request, data: &[u8], long: usize) -> Result<(), Refused> {
         if self.dead {
+            return Err(Refused::Failed);
+        }
+        // A program's drawing can take the host any time: that is not a
+        // device that does not answer.
+        if !until(BUSY_US, || {
+            self.reap();
+            !self.slots.iter().any(|s| s.busy && s.ticket != 0)
+        }) {
             return Err(Refused::Failed);
         }
         let mut slot = None;
@@ -392,7 +465,7 @@ pub fn show(id: u32, w: usize, h: usize) -> Result<(), Refused> {
 }
 
 /// The picture `id` goes. True: the device does not use its memory any
-/// more.
+/// more. (False too when programs keep it busy: then the memory is lost.)
 pub fn forget(id: u32) -> bool {
     gpu().is_some_and(|g| g.ask(wire::unref(id), &[], 0).is_ok())
 }
@@ -443,7 +516,8 @@ pub fn poll(now: u64) -> Option<(u32, u32)> {
         return None;
     }
     let events = g.config.r32(EVENTS) & EVENT_DISPLAY;
-    if events == 0 {
+    // Later, if a program's drawing would hold the question up.
+    if events == 0 || g.slots.iter().any(|s| s.busy && s.ticket != 0) {
         return None;
     }
     g.config.w32(EVENTS_CLEAR, events);
@@ -460,4 +534,51 @@ pub fn alive() -> bool {
 
 pub fn monitor() -> Monitor {
     gpu().map(|g| g.monitor).unwrap_or_default()
+}
+
+/// Can programs draw with the host's GPU?
+pub fn draws() -> bool {
+    gpu().is_some_and(|g| g.caps[0].is_some())
+}
+
+/// Set `id` of what the host's GPU can do (its version, and what it says).
+pub fn caps(id: u32) -> Option<(u32, &'static [u8])> {
+    let c = gpu()?.caps.into_iter().flatten().find(|c| c.set.id == id)?;
+    // SAFETY: the page is kept for good and not written any more.
+    Some((c.set.version, unsafe { core::slice::from_raw_parts((c.page.0 + wire::HEADER as u64) as *const u8, c.set.len as usize) }))
+}
+
+/// Would `submit` take `n` commands now, `len` bytes following one of them?
+pub fn room(n: usize, len: usize) -> bool {
+    gpu().is_some_and(|g| {
+        g.reap();
+        let mut ring = g.ring;
+        g.free() >= KEPT + n && (len == 0 || ring.take(len as u64, g.oldest()).is_some())
+    })
+}
+
+/// Sends a program's command, `fill` writing the `len` bytes that follow
+/// it: its ticket, for `busy`. None: no `room` now, or no device.
+pub fn submit(r: Request, len: usize, fill: impl FnOnce(&mut [u8])) -> Option<u64> {
+    let g = gpu()?;
+    g.reap();
+    let ticket = g.tickets + 1;
+    let i = g.send(r.fenced(ticket), len, fill, 0)?;
+    g.slots[i].ticket = ticket;
+    g.tickets = ticket;
+    Some(ticket)
+}
+
+/// Is the command of this ticket not done yet? (For ever, if the device
+/// does not answer any more.)
+pub fn busy(ticket: u64) -> bool {
+    // SAFETY: as in `gpu`.
+    let Some(g) = (unsafe { (*addr_of_mut!(GPU)).as_mut() }) else { return false };
+    g.reap();
+    g.slots.iter().any(|s| s.busy && s.ticket == ticket)
+}
+
+/// Where the device is on the PCI bus.
+pub fn slot() -> (u8, u8, u8) {
+    gpu().map_or((0, 0, 0), |g| g.slot)
 }

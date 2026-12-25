@@ -14,6 +14,11 @@ pub struct Device {
 }
 
 impl Device {
+    /// Its bus, slot and function.
+    pub fn place(&self) -> (u8, u8, u8) {
+        (self.bus, self.slot, self.func)
+    }
+
     fn address(&self, offset: u8) -> u32 {
         0x8000_0000 | (self.bus as u32) << 16 | (self.slot as u32) << 11 | (self.func as u32) << 8 | (offset as u32 & 0xFC)
     }

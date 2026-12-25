@@ -363,6 +363,7 @@ fn fds_whose_close_others_may_hear() {
         Fd::Timer { id, gen, nonblock },
         Fd::Notify { id, gen, nonblock },
         Fd::Pcm { id, gen, nonblock },
+        Fd::Drm { id, gen, nonblock },
     ];
     assert!(some.iter().all(|f| f.collected()));
 }

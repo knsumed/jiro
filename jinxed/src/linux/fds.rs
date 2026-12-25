@@ -52,6 +52,8 @@ pub enum Fd {
     /// `open`th file of its kind (`fresh`): the volume the
     /// program was last told, if it wants to hear of it.
     Ctl { open: u32, seen: Option<u8>, nonblock: bool },
+    /// The host's GPU (`/dev/dri/renderD128`).
+    Drm { id: u8, gen: u16, nonblock: bool },
     /// The process with this id (`pidfd_open`), for as long as one likes:
     /// ids are never used again.
     Pid { id: u32, nonblock: bool },
@@ -79,6 +81,7 @@ impl Fd {
             | (Event { id, gen, .. }, Event { id: i, gen: g, .. })
             | (Timer { id, gen, .. }, Timer { id: i, gen: g, .. })
             | (Notify { id, gen, .. }, Notify { id: i, gen: g, .. })
+            | (Drm { id, gen, .. }, Drm { id: i, gen: g, .. })
             | (Pcm { id, gen, .. }, Pcm { id: i, gen: g, .. }) => (id, gen) == (i, g),
             (Pty { id, gen, master, .. }, Pty { id: i, gen: g, master: m, .. }) => (id, gen, master) == (i, g, m),
             // `F_SETFL` turns jyu's into one with a mark of its own.
@@ -110,7 +113,7 @@ impl Fd {
     pub fn collected(&self) -> bool {
         matches!(
             self,
-            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. }
+            Fd::Pty { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } | Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Epoll { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Notify { .. } | Fd::Pcm { .. } | Fd::Drm { .. }
         )
     }
 }

@@ -337,3 +337,14 @@ fn numbers_written() {
     }
     assert_eq!(text(|w| uuid(w, &[0xff; 16])), "ffffffff-ffff-4fff-bfff-ffffffffffff\n");
 }
+
+#[test]
+fn the_gpu_is_where_libdrm_looks() {
+    assert!(matches!(find("/dev/dri/renderD128").unwrap().what, What::Device));
+    // It follows the node's number to the device, and its links.
+    for p in ["/sys/dev/char/226:128/device/drm", "/sys/dev/char/226:128/device/vendor", "/sys/class/drm/renderD128"] {
+        assert!(find(p).is_some() && is_gpu(p), "{p}");
+    }
+    assert!(!is_gpu("/dev/shm/dri") && !is_gpu("/dev/drive") && !is_gpu("/sys/dev/char"));
+    assert!(is_gpu_in("/dev", "dri") && is_gpu_in("/sys/dev/char", "226:128") && !is_gpu_in("/dev", "shm") && !is_gpu_in("/dev/shm", "dri"));
+}

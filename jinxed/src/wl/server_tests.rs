@@ -15,6 +15,8 @@ struct FakeHost {
     released: Vec<FdRef>,
     /// (0, 0): 1280x800.
     size: (i32, i32),
+    /// The memfd that is a 64x48 picture of the GPU's; none: no GPU.
+    picture: FdRef,
 }
 
 impl Host for FakeHost {
@@ -50,6 +52,12 @@ impl Host for FakeHost {
     }
     fn screen(&self) -> (i32, i32) {
         if self.size.0 == 0 { (1280, 800) } else { self.size }
+    }
+    fn gpu(&mut self) -> Option<(FdRef, u32)> {
+        self.picture.is_mem().then_some((FdRef::mem(8, 1), 64))
+    }
+    fn picture(&self, f: FdRef, w: i32, h: i32, offset: u32, stride: u32) -> bool {
+        f == self.picture && (w, h, offset, stride) == (64, 48, 0, 256)
     }
 }
 
@@ -810,4 +818,95 @@ fn another_screen_size_reaches_the_outputs() {
     assert_eq!((of(wl_output::EV_GEOMETRY), of(wl_output::EV_MODE), of(wl_output::EV_DONE)), (2, 2, 1));
     let m = s.has(wl_output::ID, wl_output::EV_MODE).unwrap();
     assert_eq!(m.uints[1..3], [1024, 768]);
+}
+
+/// A client that found the GPU, its buffer's parameters as object 41.
+fn gpu_session() -> Session {
+    let mut s = Session::new();
+    s.host.picture = FdRef::mem(5, 2);
+    s.start();
+    let g = s.global(zwp_linux_dmabuf_v1::ID);
+    s.bind(g, zwp_linux_dmabuf_v1::ID, 4, 40);
+    s.take();
+    s.req(40, zwp_linux_dmabuf_v1::REQ_CREATE_PARAMS, &[Arg::NewId(41)], &[]);
+    s
+}
+
+const PLANE: [Arg; 6] = [Arg::Fd(0), Arg::Uint(0), Arg::Uint(0), Arg::Uint(256), Arg::Uint(0xFF_FFFF), Arg::Uint(u32::MAX)];
+
+#[test]
+fn the_gpu_is_offered_only_when_there_is_one() {
+    let mut s = Session::new();
+    s.start();
+    assert!(!s.globals.iter().any(|g| g.1 == b"zwp_linux_dmabuf_v1"));
+    // Nor by who guesses its name.
+    s.bind(GLOBALS.len() as u32, zwp_linux_dmabuf_v1::ID, 4, 40);
+    assert!(s.c.dead);
+
+    let mut s = gpu_session();
+    s.req(40, zwp_linux_dmabuf_v1::REQ_GET_DEFAULT_FEEDBACK, &[Arg::NewId(42)], &[]);
+    let f = zwp_linux_dmabuf_feedback_v1::ID;
+    assert_eq!(s.fds, vec![FdRef::mem(8, 1)]);
+    assert_eq!(s.has(f, zwp_linux_dmabuf_feedback_v1::EV_MAIN_DEVICE).unwrap().arrays, vec![vec![0x80, 0xE2, 0, 0, 0, 0, 0, 0]]);
+    assert_eq!(s.has(f, zwp_linux_dmabuf_feedback_v1::EV_TRANCHE_FORMATS).unwrap().arrays, vec![vec![0, 0, 1, 0, 2, 0, 3, 0]]);
+    assert_eq!(s.events.last().unwrap().opcode, zwp_linux_dmabuf_feedback_v1::EV_DONE);
+}
+
+#[test]
+fn a_picture_of_the_gpu_is_a_buffer() {
+    use zwp_linux_buffer_params_v1::*;
+    let size = [Arg::Int(64), Arg::Int(48), Arg::Uint(u32::from_le_bytes(*b"XR24")), Arg::Uint(0)];
+    let mut s = gpu_session();
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+    assert_eq!(s.c.held().collect::<Vec<_>>(), vec![FdRef::mem(5, 2)]);
+    s.req(41, REQ_CREATE_IMMED, &[&[Arg::NewId(43)], &size[..]].concat(), &[]);
+    s.req(41, REQ_DESTROY, &[], &[]);
+    assert!(!s.c.dead && s.host.released.is_empty(), "the buffer has it");
+    s.req(43, wl_buffer::REQ_DESTROY, &[], &[]);
+    assert_eq!(s.host.released, vec![FdRef::mem(5, 2)]);
+
+    // Asked for without a name: the client is told one, or that it failed.
+    let mut s = gpu_session();
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+    s.req(41, REQ_CREATE, &size, &[]);
+    assert_eq!(s.has(ID, EV_CREATED).unwrap().uints, vec![0xFF00_0000]);
+    s.c.end(&mut s.host);
+    assert_eq!(s.host.released.len(), 1);
+    let mut s = gpu_session();
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(6, 2)]);
+    s.req(41, REQ_CREATE, &size, &[]);
+    assert!(s.has(ID, EV_FAILED).is_some() && !s.c.dead);
+    s.c.end(&mut s.host);
+    assert_eq!(s.host.released, vec![FdRef::mem(6, 2)]);
+}
+
+#[test]
+fn bad_parameters_end_the_client() {
+    use zwp_linux_buffer_params_v1::*;
+    let make = |s: &mut Session, format: &[u8; 4], w: i32| {
+        s.req(41, REQ_CREATE_IMMED, &[Arg::NewId(43), Arg::Int(w), Arg::Int(48), Arg::Uint(u32::from_le_bytes(*format)), Arg::Uint(0)], &[]);
+    };
+    let error = |s: &Session| s.has(wl_display::ID, wl_display::EV_ERROR).unwrap().uints[1];
+    let mut s = gpu_session();
+    make(&mut s, b"XR24", 64);
+    assert_eq!(error(&s), ERROR_INCOMPLETE);
+    for (format, w) in [(b"NV12", 64), (b"XR24", 65), (b"XR24", -1)] {
+        let mut s = gpu_session();
+        s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+        make(&mut s, format, w);
+        assert_eq!(error(&s), ERROR_INVALID_WL_BUFFER);
+    }
+    // The second time, a second plane, one that is no memfd.
+    let mut s = gpu_session();
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+    make(&mut s, b"AR24", 64);
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+    assert_eq!(error(&s), ERROR_ALREADY_USED);
+    let mut s = gpu_session();
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::mem(5, 2)]);
+    assert_eq!(error(&s), ERROR_PLANE_SET);
+    let mut s = gpu_session();
+    s.req(41, REQ_ADD, &PLANE, &[FdRef::NONE]);
+    assert_eq!(error(&s), ERROR_INVALID_WL_BUFFER);
 }

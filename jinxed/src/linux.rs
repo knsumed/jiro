@@ -12,6 +12,7 @@ use crate::memory::WINDOW;
 pub mod abi;
 pub mod alsa;
 pub mod attrs;
+pub mod drm;
 pub mod elf;
 pub mod fds;
 pub mod i386;

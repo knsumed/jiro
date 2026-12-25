@@ -9,6 +9,7 @@ use crate::gpu;
 
 /// The host's window has another size: the screen follows it.
 pub(super) fn poll(ui: &mut Ui, now: u64) {
+    crate::lx::drm::poll();
     let Some((w, h)) = gpu::poll(now) else { return };
     let (w, h) = jinxed::virtio_gpu::nearest((w, h));
     if change(ui, w as i32, h as i32).is_ok() && ui.power.is_some_and(|b| b.before().is_some()) {

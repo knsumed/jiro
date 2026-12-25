@@ -430,6 +430,11 @@ pub fn keep(id: u8, gen: u16) -> bool {
     }
 }
 
+/// How many holds jinxed has on it.
+pub fn kept(id: u8, gen: u16) -> u16 {
+    get(id, gen).map_or(0, |m| m.kept)
+}
+
 pub fn drop(id: u8, gen: u16) {
     if let Some(m) = get(id, gen) {
         m.kept = m.kept.saturating_sub(1);

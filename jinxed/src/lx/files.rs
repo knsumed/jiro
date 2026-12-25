@@ -199,6 +199,8 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
             Snd::Play => 0x7410,
             Snd::Record => 0x7418,
         }),
+        Target::Gpu if !super::drm::there(Some(lx)) => Err(-ENOENT),
+        Target::Gpu => dev(jinxed::linux::drm::NODE),
         Target::Made(p) => made::meta(p.as_str()),
         Target::Fd(f) => match f {
             Fd::Pty { master: true, .. } => meta(lx, Target::Ptmx),
@@ -213,6 +215,7 @@ fn meta(lx: &Lx, t: Target) -> Result<Meta, i64> {
             Fd::Full => meta(lx, Target::Full),
             Fd::Pcm { id, .. } => meta(lx, Target::Snd(super::snd::what(id))),
             Fd::Ctl { .. } => meta(lx, Target::Snd(Snd::Control)),
+            Fd::Drm { .. } => dev(jinxed::linux::drm::NODE),
             Fd::Input { id, .. } => meta(lx, Target::Pad(id)),
             Fd::File { open } | Fd::Dir { open } => meta(lx, kept(opens::get(open).path)),
             // One with a name is what `stat` of the name tells.
@@ -313,7 +316,7 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
     }
     let acc = flags & O_ACCMODE;
     let fd = match t {
-        Target::Null | Target::Zero | Target::Random | Target::Full | Target::Tty | Target::Snd(_) if flags & O_DIRECTORY != 0 => return Err(-ENOTDIR),
+        Target::Null | Target::Zero | Target::Random | Target::Full | Target::Tty | Target::Snd(_) | Target::Gpu if flags & O_DIRECTORY != 0 => return Err(-ENOTDIR),
         Target::Null => Fd::Null,
         Target::Zero => Fd::Zero,
         Target::Random => Fd::Random,
@@ -324,6 +327,7 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
         Target::Pts(n) => super::pty::open_slave(lx, n, flags as u64)?,
         Target::Pad(n) => super::pad::open(n, flags)?,
         Target::Snd(what) => super::snd::open(what, flags & 0o4000 != 0)?,
+        Target::Gpu => super::drm::open(lx, flags & O_NONBLOCK != 0)?,
         // What another file is (a memfd shared again, often): that file
         // again, from its start.
         Target::Fd(f) => match f {
@@ -349,6 +353,8 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
             // Another stream, if there is room for one.
             Fd::Pcm { id, .. } => super::snd::open(super::snd::what(id), flags & 0o4000 != 0)?,
             Fd::Ctl { .. } => super::snd::open(Snd::Control, flags & 0o4000 != 0)?,
+            // Another context.
+            Fd::Drm { .. } => super::drm::open(lx, flags & O_NONBLOCK != 0)?,
             Fd::Input { id, .. } => super::pad::open(id, flags)?,
             // The end asked for.
             Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } => {
@@ -474,7 +480,7 @@ pub fn read(s: &mut Space, lx: &mut Lx, fd: i64, buf: u64, len: u64, at: Option<
         Fd::Signals { mask, nonblock } => super::notify::read_signals(lx, root, mask, nonblock, buf, len),
         Fd::Ctl { .. } => super::snd::read_events(lx, root, fd, buf, len),
         Fd::Input { .. } => super::pad::read(lx, root, fd, buf, len),
-        Fd::Epoll { .. } | Fd::Pcm { .. } | Fd::Pid { .. } => Err(-EINVAL),
+        Fd::Epoll { .. } | Fd::Pcm { .. } | Fd::Drm { .. } | Fd::Pid { .. } => Err(-EINVAL),
         Fd::Null => Ok(0),
         Fd::Zero | Fd::Full => {
             user(lx, root, buf, len, true).ok_or(-EFAULT)?.fill(0);
@@ -616,7 +622,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
             return Ok(n);
         }
         Fd::Event { id, gen, nonblock } => return super::event::write_event(lx, root, id, gen, nonblock, buf, len),
-        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Input { .. } => return Err(-EINVAL),
+        Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => return Err(-EINVAL),
         _ => {}
     }
     let mut data = user(lx, root, buf, len, false).ok_or(-EFAULT)?;
@@ -624,7 +630,7 @@ pub fn write(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64, at: Option<u64
         Fd::Null | Fd::Zero | Fd::Random => Ok(len as i64),
         Fd::Full => Err(-ENOSPC),
         Fd::Tty | Fd::Pty { .. } | Fd::Dir { .. } | Fd::Pipe { .. } | Fd::Fifo { .. } => Err(-EBADF),
-        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Input { .. } => Err(-EBADF),
+        Fd::Sock { .. } | Fd::Inet { .. } | Fd::Mem { .. } | Fd::Event { .. } | Fd::Timer { .. } | Fd::Epoll { .. } | Fd::Notify { .. } | Fd::Signals { .. } | Fd::Pid { .. } | Fd::Pcm { .. } | Fd::Ctl { .. } | Fd::Drm { .. } | Fd::Input { .. } => Err(-EBADF),
         Fd::File { open } => {
             let Open { path, pos, flags, .. } = *opens::get(open);
             if flags & O_ACCMODE == O_RDONLY {
@@ -1482,7 +1488,7 @@ pub fn open_flags(f: Fd) -> u32 {
         Fd::File { open } => opens::get(open).flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_PATH),
         Fd::Mem { ro: true, .. } => O_RDONLY,
         Fd::Pipe { write, nonblock, .. } => (if write { O_WRONLY } else { O_RDONLY }) | if nonblock { 0o4000 } else { 0 },
-        Fd::Pty { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Input { nonblock, .. } => O_RDWR | if nonblock { 0o4000 } else { 0 },
+        Fd::Pty { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. } => O_RDWR | if nonblock { 0o4000 } else { 0 },
         Fd::Dir { open } => O_RDONLY | O_DIRECTORY | opens::get(open).flags & O_PATH,
         _ => O_RDWR,
     }
@@ -1508,7 +1514,7 @@ pub fn fcntl(lx: &mut Lx, root: u64, fd: i64, cmd: u64, arg: u64) -> Result<i64,
                     let flags = &mut opens::get(*open).flags;
                     *flags = (*flags & !(O_APPEND | O_NONBLOCK)) | (arg as u32 & (O_APPEND | O_NONBLOCK));
                 }
-                Some(Fd::Pipe { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Input { nonblock, .. }) => {
+                Some(Fd::Pipe { nonblock, .. } | Fd::Fifo { nonblock, .. } | Fd::Sock { nonblock, .. } | Fd::Inet { nonblock, .. } | Fd::Event { nonblock, .. } | Fd::Timer { nonblock, .. } | Fd::Notify { nonblock, .. } | Fd::Signals { nonblock, .. } | Fd::Pid { nonblock, .. } | Fd::Pcm { nonblock, .. } | Fd::Ctl { nonblock, .. } | Fd::Drm { nonblock, .. } | Fd::Input { nonblock, .. }) => {
                     *nonblock = arg & 0o4000 != 0
                 }
                 Some(t @ (Fd::Tty | Fd::Pty { .. })) => *t = super::pty::unblocked(*t, arg & 0o4000 != 0),
@@ -1554,6 +1560,7 @@ pub fn ioctl(lx: &mut Lx, root: u64, fd: i64, req: u64, arg: u64) -> Result<i64,
         Fd::Inet { .. } => return super::inet::ioctl(lx, root, fd, req, arg),
         Fd::Input { .. } => return super::pad::ioctl(lx, root, fd, req, arg),
         Fd::Pcm { .. } => return super::snd::pcm(lx, root, fd, req, arg),
+        Fd::Drm { .. } => return super::drm::ioctl(lx, root, fd, req, arg),
         Fd::Ctl { .. } => return super::snd::control(lx, root, fd, req, arg),
         Fd::Pipe { id, gen, .. } | Fd::Fifo { id, gen, .. } | Fd::Sock { id, gen, .. } if req == FIONREAD => {
             let n = match f {

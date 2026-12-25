@@ -4,8 +4,8 @@ These are the official protocol descriptions from freedesktop.org, copied
 here unchanged:
 
 - `wayland.xml` — the core protocol, from wayland 1.26;
-- `xdg-shell.xml`, `xdg-decoration-unstable-v1.xml` and `viewporter.xml` — from
-  wayland-protocols.
+- `xdg-shell.xml`, `xdg-decoration-unstable-v1.xml`, `viewporter.xml` and
+  `linux-dmabuf-v1.xml` — from wayland-protocols.
 
 `kde-server-decoration.xml` is arcane's own description of KDE's older protocol
 (GTK knows no other to leave the window's frame to the desktop).
