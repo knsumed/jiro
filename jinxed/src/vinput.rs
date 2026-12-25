@@ -164,7 +164,7 @@ fn start(frames: &mut FrameAllocator, ram: &[MemRegion], dev: &pci::Device) -> O
     // Enter; X, moved or where it is.
     let keys = has(EV_KEY, 28);
     let place = has(EV_ABS, 0) && has(EV_ABS, 1);
-    let what = What { keys, pointer: place || has(EV_REL, 0), pad: false };
+    let what = What { keys, pointer: place || has(EV_REL, 0), pad: false, touchpad: false };
     if !what.keys && !what.pointer {
         return None;
     }

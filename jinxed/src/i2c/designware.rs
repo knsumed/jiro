@@ -270,6 +270,8 @@ impl Bus {
         if !there {
             return Err(Fault::Absent);
         }
+        // It is asked, and says nothing by itself.
+        r.set(INTR_MASK, 0);
         let p = r.get(PARAMETERS);
         // Those that do not say have 16 at least.
         let depth = |v: u32| if p == 0 { 16 } else { (v & 0xFF) as usize + 1 };
@@ -300,7 +302,6 @@ impl Bus {
         let t = self.timing[to.1 as usize];
         let counts = COUNTS + 8 * to.1 as u32;
         for (at, v) in [
-            (INTR_MASK, 0),
             (counts, t.high as u32),
             (counts + 4, t.low as u32),
             (RX_THRESHOLD, 0),

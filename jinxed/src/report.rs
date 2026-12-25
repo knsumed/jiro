@@ -21,7 +21,7 @@ use jinxed::smbios;
 
 use crate::arch::{self, clock, intr};
 use crate::process::frames;
-use crate::{block, disk, fb, kept, media, netdev, pci, power, sched, sound, ui, usbbus};
+use crate::{block, disk, fb, i2cbus, kept, media, netdev, pci, power, sched, sound, ui, usbbus};
 
 /// The file's name on a stick, and where it goes on a disk with arcane.
 pub const FILE: &str = "ARCANE-REPORT.TXT";
@@ -140,6 +140,11 @@ fn write(o: &mut Text) -> fmt::Result {
         let _ = writeln!(o, "{d}");
     });
 
+    writeln!(o, "\n== Keyboards, touchpads and touch screens on I2C ==")?;
+    i2cbus::seen(|d| {
+        let _ = writeln!(o, "{d}");
+    });
+
     writeln!(o, "\n== Disks ==")?;
     for d in block::disks() {
         writeln!(o, "{}: {}, {}, {} MiB in blocks of {}", d.name(), d.driver(), Plain(d.model().as_bytes()), d.sectors() / 2048, 512u32 << d.shift())?;
@@ -161,11 +166,10 @@ fn write(o: &mut Text) -> fmt::Result {
             let _ = writeln!(o, "{d}");
         }
     });
-    let hidden = power::state().i2c_inputs;
-    if hidden > 0 {
+    let more = i2cbus::missed();
+    if more > 0 {
         all = false;
-        writeln!(o, "{hidden} keyboards, touchpads or touch screens on I2C (I2C-HID): arcane")?;
-        writeln!(o, "has no driver for them: use a USB keyboard and mouse")?;
+        writeln!(o, "{more} keyboards, touchpads or touch screens on I2C: why is said above")?;
     }
     if all {
         writeln!(o, "nothing: arcane has a driver for all it saw")?;

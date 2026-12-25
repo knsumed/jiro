@@ -12,7 +12,7 @@ use lang::key;
 use jinxed::memory::PAGE;
 
 use crate::arch::{intr, irq, ps2mouse};
-use crate::{block, disk, fb, hcd, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
+use crate::{block, disk, fb, hcd, i2cbus, input, lx, media, netdev, pci, power, process, rtc, sched, serial, sound, ui, vga, vinput, xhci};
 
 /// Why the machine did not sleep.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -187,6 +187,7 @@ pub fn now() -> Result<u64, Why> {
     let mark = disk::mark();
     let ram = power::ram();
     let frames = process::frames();
+    i2cbus::stop();
     BUSY.store(true, Relaxed);
     let keys = ps2mouse::config();
     xhci::stop(frames);
@@ -237,6 +238,7 @@ pub fn now() -> Result<u64, Why> {
     media::forget_all();
     ui::woken();
     BUSY.store(false, Relaxed);
+    i2cbus::woken();
     if !disk::woken(mark) {
         serial::write_str("suspend: the disk of the files is not there, or not as it was: it is not written to\n");
         ui::disk_gone();

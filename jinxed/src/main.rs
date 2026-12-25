@@ -46,6 +46,7 @@ mod vinput;
 mod xhci;
 mod hcd;
 mod input;
+mod i2cbus;
 mod kept;
 mod media;
 mod r8169;
@@ -422,6 +423,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     let safe = matches!(start, Start::Safe | Start::Report);
     if !safe {
         power::start(&mut log);
+        i2cbus::start(&mut log);
     }
     suspend::read_settings();
     input::read_taste();

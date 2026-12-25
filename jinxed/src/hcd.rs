@@ -344,7 +344,7 @@ impl Old {
             let Some(free) = self.ears.iter().position(|e| e.is_none()) else { break };
             let Some((n, w)) = input::describe(i, who, buf, &mut |packet, data| self.ask(&mut ep0, slot, packet, data)) else { continue };
             let so_far = what.unwrap_or_default();
-            what = Some(What { keys: so_far.keys || w.keys, pointer: so_far.pointer || w.pointer, pad: so_far.pad || w.pad });
+            what = Some(so_far.or(w));
             self.ears[free] = Some(Ear {
                 whose: For::Input(n, i.number, Some(ep0)),
                 slot,

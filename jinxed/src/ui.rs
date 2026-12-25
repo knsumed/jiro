@@ -431,6 +431,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 /// Mouse, clock, jyu's cells, and drawing what changed.
 pub fn poll() {
     crate::power::poll();
+    crate::i2cbus::poll();
     let Some(ui) = ui() else {
         while irq::next_mouse_byte().is_some() || irq::next_packet().is_some() {}
         crate::suspend::poll();
