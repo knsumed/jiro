@@ -1499,7 +1499,9 @@ pub fn lock_now() {
     }
     match ui() {
         Some(ui) if ui.gate.is_none() => {
-            // The box over the rest is answered: by a sleep.
+            // The box over the rest is answered: by a sleep. Nobody said
+            // that a new size can be seen.
+            size::back(ui);
             ui.power = None;
             lock(ui);
         }

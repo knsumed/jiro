@@ -76,10 +76,6 @@ pub fn remove(i: usize) -> bool {
 /// The Linux program at `path` listens on `port` for others, who are kept
 /// out: the user is asked, once.
 pub fn asks(path: &Path, port: u16) {
-    // Nobody to keep out.
-    if !netdev::present() {
-        return;
-    }
     if let Some(id) = questions().ask(path, port, ui::notes::firewall_waits) {
         ui::notes::firewall_asks(id, path.as_str(), port);
     }

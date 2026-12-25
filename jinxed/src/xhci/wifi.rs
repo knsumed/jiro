@@ -22,6 +22,7 @@ use jinxed::wifi::{unknown, Name, Security};
 
 use super::*;
 use crate::disk;
+use crate::serial::Echo;
 use crate::usbbus::next_gen;
 
 /// The adapter's program (tools/make-wifi.sh gets it).
@@ -256,6 +257,10 @@ impl Radio for Way<'_> {
 
     fn has_room(&self) -> bool {
         self.chip.has_room() && self.w.tx.contains(&0)
+    }
+
+    fn strong(&self) -> bool {
+        crate::rng::strong()
     }
 
     fn random(&mut self, out: &mut [u8]) {
@@ -520,7 +525,10 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) ->
         // SAFETY: the transfer ended: nobody writes there.
         let b = unsafe { core::slice::from_raw_parts((w.air + (i * AIR) as u64) as *const u8, (len as usize).min(AIR)) };
         let mut air = Way { chip, w, db };
-        chip.heard(b, |f, signal, channel| st.receive(f, channel, signal, now, &mut air, deliver));
+        chip.heard(b, |f, signal, channel| {
+            crate::rng::stir(signal as u64 ^ (f.len() as u64) << 8, true);
+            st.receive(f, channel, signal, now, &mut air, deliver)
+        });
         w.listen_air(db, i);
         w.rx_head = (i + 1) % RX;
     }
@@ -557,17 +565,22 @@ fn broken(x: &mut Xhci, w: &mut Wifi, k: &mut Kept, now: u64) {
     x.again(w, now);
 }
 
-/// What changed since `before`, for the log.
+/// What changed since `before`, for the log; the networks' names are not
+/// kept there, for a report.
 fn said(st: &Station, before: (Doing, Option<(Name, Why)>)) {
     let mut log = crate::serial::Serial;
     if let Some((name, why)) = st.error.filter(|_| st.error != before.1) {
+        let _ = write!(log, "wifi: ");
+        let _ = write!(Echo, "{}", name);
         let _ = match why {
-            Why::Refused(n) => writeln!(log, "wifi: {} refused, reason {}", name, n),
-            _ => writeln!(log, "wifi: {}: {}", name, why.text()),
+            Why::Refused(n) => writeln!(log, " refused, reason {}", n),
+            _ => writeln!(log, ": {}", why.text()),
         };
     }
     if let Some((name, bssid, _)) = st.with().filter(|_| st.online() && before.0 != Doing::Online) {
-        let _ = writeln!(log, "wifi: on {} ({}, {})", name, Hex(bssid), st.protection());
+        let _ = write!(log, "wifi: on ");
+        let _ = write!(Echo, "{}", name);
+        let _ = writeln!(log, " ({}, {})", Hex(bssid), st.protection());
     }
 }
 
@@ -592,6 +605,12 @@ impl Xhci {
             ms > 0 && t.endpoint() == w.lanes[TELL].dci
         });
     }
+}
+
+/// Before a sleep: the adapter may have to start from nothing after it,
+/// however short ago it did.
+pub(super) fn slept() {
+    unsafe { *addr_of_mut!(AGAIN) = 0 };
 }
 
 /// The adapter and its station, for what the user asks.

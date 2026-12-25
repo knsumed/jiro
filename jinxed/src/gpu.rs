@@ -127,6 +127,10 @@ struct Gpu {
     screen: u32,
     width: usize,
     height: usize,
+    /// Whether the screen should show nothing, and whether the device was
+    /// last told to show the picture.
+    dark: bool,
+    lit: bool,
     /// The pointer: where it should be (None: hidden), and as last told.
     pointer: Option<(i32, i32)>,
     told: Option<(i32, i32)>,
@@ -264,6 +268,8 @@ fn start(dev: &pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> O
         screen: 0,
         width: 0,
         height: 0,
+        dark: false,
+        lit: false,
         pointer: None,
         told: None,
         wants: (0, 0),
@@ -460,9 +466,20 @@ impl Gpu {
             && self.ask(wire::to_host_2d(POINTER, all, CURSOR), &[], 0).is_ok()
     }
 
+    /// Whether the screen is still to be turned on or off.
+    fn turning(&self) -> bool {
+        self.screen != 0 && self.lit == self.dark
+    }
+
     /// Tells the device what changed on the screen, if there is room.
     fn push(&mut self) {
         self.reap();
+        if self.turning() {
+            let r = if self.dark { wire::set_scanout(0, Rect::EMPTY) } else { wire::set_scanout(self.screen, Rect::new(0, 0, self.width as i32, self.height as i32)) };
+            if self.send(r, 0, |_| {}, 0).is_some() {
+                self.lit = !self.dark;
+            }
+        }
         if !self.behind.is_empty() && self.screen != 0 && self.free() >= 2 {
             let r = core::mem::replace(&mut self.behind, Rect::EMPTY);
             self.send(wire::to_host_2d(self.screen, r, self.width), 0, |_| {}, 0);
@@ -497,19 +514,18 @@ pub fn show(id: u32, w: usize, h: usize) -> Result<(), Refused> {
     let g = gpu().ok_or(Refused::Failed)?;
     g.ask(wire::set_scanout(id, Rect::new(0, 0, w as i32, h as i32)), &[], 0)?;
     (g.screen, g.width, g.height, g.behind) = (id, w, h, Rect::EMPTY);
+    g.lit = true;
     Ok(())
 }
 
 /// The screen shows nothing, or its picture again.
 pub fn blank(on: bool) {
     if let Some(g) = gpu() {
-        let (w, h) = (g.width as i32, g.height as i32);
-        let r = if on { wire::set_scanout(0, Rect::new(0, 0, 0, 0)) } else { wire::set_scanout(g.screen, Rect::new(0, 0, w, h)) };
+        g.dark = on;
         if on {
             g.pointer = None;
-            g.push();
         }
-        let _ = g.ask(r, &[], 0);
+        g.push();
     }
 }
 
@@ -579,7 +595,7 @@ pub fn finish() {
 
 /// Something waits for the device to take more commands.
 pub fn behind() -> bool {
-    gpu().is_some_and(|g| !g.behind.is_empty() || g.told != g.pointer)
+    gpu().is_some_and(|g| !g.behind.is_empty() || g.turning() || g.told != g.pointer)
 }
 
 /// Goes on with what waits. The size the host's window has now, if it

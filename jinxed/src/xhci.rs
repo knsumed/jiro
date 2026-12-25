@@ -184,6 +184,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
 /// Before a sleep: lets go of all that is plugged in, and stops the
 /// controllers. `init` starts them again.
 pub fn stop(frames: &mut FrameAllocator) {
+    wifi::slept();
     for x in all() {
         for n in 1..=x.ports {
             while let Some(slot) = x.state.slots.on_root(n) {
@@ -851,6 +852,8 @@ impl Bus for Xhci {
         }
         let kept = self.attach_slot(frames, at, slot, found);
         match kept {
+            // Of no driver, but named in the settings.
+            Some(()) if self.stranger.is_some_and(|s| s.0 == slot) => {}
             Some(()) => usbbus::met(&self.state, at, None),
             None => self.drop_slot(frames, slot),
         }

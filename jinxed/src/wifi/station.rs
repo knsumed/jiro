@@ -26,7 +26,8 @@ pub trait Radio {
     /// False if there is no room: the frame is lost.
     fn send(&mut self, frame: &[u8], data: bool) -> bool;
     fn has_room(&self) -> bool;
-    /// Random bytes good enough for keys.
+    /// Whether `random` is good enough for keys yet.
+    fn strong(&self) -> bool;
     fn random(&mut self, out: &mut [u8]);
 }
 
@@ -503,7 +504,7 @@ impl Station {
                 }
             }
             Phase::Tune => {
-                if radio.ready() {
+                if radio.ready() && (radio.strong() || self.target.is_some_and(|t| t.akm == 0)) {
                     self.begin(now, radio);
                 }
             }
@@ -539,7 +540,9 @@ impl Station {
     /// Keeps a network that worked. True if it was not known like that.
     fn learn(&mut self, known: &mut Known) -> bool {
         let (true, Some(t)) = (self.online(), self.target.as_mut()) else { return false };
-        t.net.only_wpa3 |= self.shake.as_ref().is_some_and(|s| s.only_wpa3());
+        // Whoever has its name and offers WPA2 later is not it: that would let
+        // them guess the password.
+        t.net.only_wpa3 |= t.bss.security == Security::Wpa3 || self.shake.as_ref().is_some_and(|s| s.only_wpa3());
         if !t.trial && known.find(&t.net.name) == Some(&t.net) {
             return false;
         }

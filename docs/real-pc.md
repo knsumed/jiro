@@ -52,7 +52,7 @@ Written from the specifications, with nothing to try them on:
 
 - **Secure Boot**: arcane is not signed.
 - **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015 and some keyboards: no driver. The report counts them.
-- **Wi-Fi inside the PC, Bluetooth**, SoundWire and DSP sound of laptops since about 2019.
+- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), SoundWire and DSP sound of laptops since about 2019.
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.

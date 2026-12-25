@@ -107,6 +107,7 @@ impl Found {
         self.disks += f.disks;
         self.pads += f.pads;
         self.sounds += f.sounds;
+        self.radios += f.radios;
     }
 
     /// Something that costs nothing to plug in again and again.
@@ -167,6 +168,8 @@ pub struct Seen {
     first: [u8; 3],
     /// jinxed has a driver for it.
     pub kept: bool,
+    /// It is what is in its place now.
+    here: bool,
 }
 
 impl core::fmt::Display for Seen {
@@ -214,6 +217,7 @@ pub fn meet<B: Bus>(b: &mut B, ep0: &mut B::Ep0, at: At, slot: u32, buf: u64) {
         class: [d[4], d[5], d[6]],
         first: [0; 3],
         kept: false,
+        here: true,
     };
     let (list, n) = seen_last();
     // The same thing again in the same port takes its own place.
@@ -222,6 +226,7 @@ pub fn meet<B: Bus>(b: &mut B, ep0: &mut B::Ep0, at: At, slot: u32, buf: u64) {
         *n += 1;
         (*n - 1) % SEEN
     });
+    list.iter_mut().flatten().filter(|s| s.place() == new.place()).for_each(|s| s.here = false);
     list[i] = Some(new);
 }
 
@@ -235,10 +240,7 @@ impl Seen {
 /// was kept.
 pub fn met(bus: &State, at: At, desc: Option<&[u8]>) {
     let place = (bus as *const State as usize, at.root, at.route);
-    let (list, n) = seen_last();
-    // The latest first: another thing may have been there.
-    let Some(s) = (0..SEEN).map(|i| (*n + 2 * SEEN - 1 - i) % SEEN).find(|&i| list[i].is_some_and(|s| s.place() == place)) else { return };
-    let Some(s) = &mut list[s] else { return };
+    let Some(s) = seen_last().0.iter_mut().flatten().find(|s| s.here && s.place() == place) else { return };
     match desc {
         Some(d) if d.len() > 16 && d[9 + 1] == 4 => s.first = [d[9 + 5], d[9 + 6], d[9 + 7]],
         Some(_) => {}

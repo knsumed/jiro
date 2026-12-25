@@ -30,6 +30,10 @@ impl Radio for Air {
         true
     }
 
+    fn strong(&self) -> bool {
+        true
+    }
+
     fn random(&mut self, out: &mut [u8]) {
         out.iter_mut().enumerate().for_each(|(i, b)| *b = (7 * i + 3) as u8);
     }
@@ -290,7 +294,7 @@ fn injected_frames_are_dropped() {
 fn wpa3_with_protected_goodbyes() {
     let mut w = World::wpa3();
     assert_eq!(w.st.protection(), "WPA3");
-    assert!(w.known.iter().any(|n| *n == net("password")), "it worked, so it is known");
+    assert!(w.known.iter().any(|n| *n == Network { only_wpa3: true, ..net("password") }), "it worked, so it is known");
     // Goodbyes nobody signed: the access point is asked if it is true.
     w.air.sent.clear();
     w.manage(frame::DEAUTH, &[0xFF; 6], &[7, 0]);
