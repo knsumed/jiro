@@ -1665,7 +1665,7 @@ if [ -d build/gl/root ] && command -v xvfb-run import >/dev/null; then
   BOOT_TIMEOUT=240 BOOT_VGA=gl BOOT_EXTRA="-m 1G" BOOT_WAIT=1 BOOT_DISK=build/gl-disk.img boot build/arcane.img gl \
     $(keys "run drm") until:drm:ok $(keys "run /arcane/linux/usr/bin/gltest") until:triangle:ok \
     $(keys "go /arcane/linux/usr/bin/gltest forever") pause4 $(keys "run /arcane/linux/usr/bin/weston-simple-egl") until:frames:in xshot:gl-window \
-    esc pause2 $(keys "tasks") pause1 $(keys "kill 17") pause3 $(keys "run /arcane/linux/usr/bin/gltest" "tasks") pause4
+    esc pause2 $(keys "tasks") pause1 $(keys "kill 17") pause3 $(keys "run /arcane/linux/usr/bin/gltest" "tasks") pause12
   for line in "the host's GPU can draw for programs" "drm: a texture went to the GPU and back" "drm: shared between files" "drm: nonsense refused" "drm: ok" \
     "gl: virgl (" "frames in 5 seconds"; do
     serial_has gl "$line"
@@ -3538,9 +3538,9 @@ kill "$usb_pid"
 usb_devices dongle
 echo dongle=show,mouse >> build/usbdev/say
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_DISK=build/bluetooth-disk.img BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
-  boot build/arcane.img bluetooth-sleep until:bluetooth:on $(keys "bluetooth on" "bluetooth connect 1") until:mouse:connected pause1 $(keys "suspend") $(wake) until:awake:after pause4 \
-  $(keys "bluetooth connect 1") pause6 $(keys "bluetooth")
+BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)" \
+  boot build/arcane.img bluetooth-sleep until:bluetooth:on $(keys "bluetooth scan") pause2 $(keys "bluetooth pair 9") until:mouse:connected pause1 $(keys "suspend") $(wake) until:awake:after pause6 \
+  $(keys "bluetooth")
 kill "$usb_pid"
 serial_has bluetooth-sleep "suspend: awake after"
 count bluetooth-sleep -eq "$(grep -ac "bluetooth: mouse connected" build/bluetooth-sleep.serial)" 2 "times the mouse connected"
