@@ -82,10 +82,9 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
         return;
     }
     // QEMU before 9.1, without KVM, reads the stack of a program's own `iretq`
-    // (Wine's) as jinxed would, and SMAP stops it. Again with AC on, which the
-    // program's flags on that stack turn off.
-    if frame.cs & 3 == 3 && frame.vector == 14 && frame.error & 0x1d == 1 && frame.rflags & arch::AC == 0 {
-        frame.rflags |= arch::AC;
+    // (Wine's) as jinxed would, and SMAP stops it, whatever AC is. No CPU does.
+    if frame.cs & 3 == 3 && frame.vector == 14 && frame.error & 0x1d == 1 && arch::without_smap() {
+        crate::serial::write_str("cpu: this QEMU has SMAP stop a program's iretq: SMAP is off\n");
         return;
     }
     if frame.cs & 3 == 3 && frame.vector == 13 && frame.error == 0 && crate::lx::signal::umip(frame) {

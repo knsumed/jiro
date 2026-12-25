@@ -107,6 +107,8 @@ Do not run a program you do not trust beside secrets on such a PC.
   cycles each time, measured on a server's CPU.
 - A Linux program's pages are also in jinxed's map of all memory, where jinxed
   reads and writes many of them after its checks: SMAP does not watch that way.
+- QEMU before 9.1 without KVM wrongly has SMAP stop a program's own `iretq` (Wine
+  uses it). There, the first one turns SMAP off, until the next start or wake.
 - Linux programs all run as the same user: what keeps their files apart is where
   jinxed lets them go, not an owner. A program can stop another one.
 - There is no secure boot, and disks are not encrypted.

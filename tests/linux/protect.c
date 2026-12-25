@@ -275,6 +275,10 @@ static void registers(void) {
 // `iretq` in a program, as Wine does: SMAP is not for it.
 static void returns(void) {
     long ok = 0;
+    if (sigsetjmp(back, 1)) {
+        check(0, "iretq");
+        return;
+    }
     __asm__ volatile("mov %%rsp, %%rcx\n sub $256, %%rsp\n mov %%ss, %%edx\n push %%rdx\n push %%rcx\n pushfq\n mov %%cs, %%edx\n push %%rdx\n"
                      "lea 1f(%%rip), %%rdx\n push %%rdx\n iretq\n 1: mov $1, %0" : "=r"(ok) : : "rcx", "rdx", "memory", "cc");
     check(ok, "iretq");

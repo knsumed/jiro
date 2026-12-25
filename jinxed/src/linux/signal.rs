@@ -544,8 +544,4 @@ mod tests {
         odd[8] = 4;
         assert_eq!(AltStack::from_bytes(&odd), Err(-super::super::abi::EINVAL));
     }
-
-    #[test]
-    fn mxcsr_keeps_only_allowed_bits() {
-    }
 }

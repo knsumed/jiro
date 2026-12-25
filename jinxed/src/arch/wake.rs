@@ -8,7 +8,7 @@ use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE};
 use jinxed::memory::{MemRegion, PAGE, USABLE};
 
 use super::syscall64::EFER;
-use super::{apic, cr3, gdt, idt, rdmsr, syscall64, user, wrmsr};
+use super::{apic, cr3, fpu, gdt, idt, rdmsr, syscall64, user, wrmsr};
 
 /// EFER: long mode is on. The CPU says it, nobody writes it.
 const LMA: u64 = 1 << 10;
@@ -147,7 +147,7 @@ fn run_page(page: u64, flags: u64) {
 /// the firmware to jump to. True once the machine woke, the CPU as it was;
 /// false if `go` came back: it does not sleep.
 // The memory types (MTRR) are the firmware's to put back, as at boot; the
-// x87 and SSE registers are kept by the scheduler, for each task.
+// scheduler has every other task's x87, SSE and AVX registers.
 pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
     let (cr0, cr4): (u64, u64);
     // SAFETY: only reads them.
@@ -155,6 +155,7 @@ pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
     let has_pat = super::write_combining();
     let (efer, tsc) = unsafe { (rdmsr(EFER), rdmsr(TSC)) };
     let apic = apic::save();
+    let registers = fpu::now();
     // SAFETY: `page` is a page of memory of its own, identity-mapped; the
     // code above fits (asserted), and what is written is inside it.
     let woke = unsafe {
@@ -183,6 +184,8 @@ pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
         gdt::init();
         syscall64::init();
         user::init();
+        // SAFETY: what `now` wrote, with the same ones turned on again.
+        unsafe { fpu::load(registers.0.as_ptr()) };
         idt::load();
         if has_pat {
             super::write_combining();
