@@ -181,6 +181,8 @@ pub enum File {
     Model,
     Removable,
     Sectors,
+    /// Where the host's GPU is on the PCI bus.
+    GpuPlace,
 }
 
 const fn dir(entries: &'static [Entry]) -> What {
@@ -302,10 +304,42 @@ const SYSCTL: &[Entry] = &[
 const SYS: &[Entry] = &[
     ("block", What::Dir(&[], More::Disks)),
     // No battery driver: a PC on mains power, as far as jinxed knows.
-    ("class", dir(&[("net", What::Dir(&[], More::Nets)), ("power_supply", dir(&[]))])),
+    ("class", dir(&[("drm", dir(&[("renderD128", What::Link(Link::To(GPU)))])), ("net", What::Dir(&[], More::Nets)), ("power_supply", dir(&[]))])),
+    ("dev", dir(&[("char", dir(&[("226:128", dir(GPU_NODE))]))])),
     ("devices", dir(&[("system", dir(&[("cpu", dir(CPUS))]))])),
     ("kernel", dir(&[("mm", dir(&[("transparent_hugepage", dir(&[("enabled", What::Text("always madvise [never]\n"))]))]))])),
 ];
+
+/// The host's GPU (`drm`), as libdrm looks for it: a PCI device with a node
+/// to draw with, none to show with.
+const GPU: &str = "/sys/dev/char/226:128";
+const GPU_NODE: &[Entry] = &[
+    (
+        "device",
+        dir(&[
+            ("device", What::Text("0x1050\n")),
+            ("drm", dir(&[("renderD128", What::Link(Link::To(GPU)))])),
+            ("revision", What::Text("0x01\n")),
+            ("subsystem", What::Link(Link::To("/sys/bus/pci"))),
+            ("subsystem_device", What::Text("0x1100\n")),
+            ("subsystem_vendor", What::Text("0x1af4\n")),
+            ("uevent", What::File(File::GpuPlace)),
+            ("vendor", What::Text("0x1af4\n")),
+        ]),
+    ),
+    ("uevent", What::Text("MAJOR=226\nMINOR=128\nDEVNAME=dri/renderD128\nDEVTYPE=drm_minor\n")),
+];
+
+/// Is `path` one of the places the host's GPU is at (or in one)? They are
+/// there only when it is.
+pub fn is_gpu(path: &str) -> bool {
+    ["/dev/dri", "/sys/class/drm", GPU].iter().any(|g| path.strip_prefix(g).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+}
+
+/// The same of the entry `name` of folder `path`.
+pub fn is_gpu_in(path: &str, name: &str) -> bool {
+    ["/dev/dri", "/sys/class/drm", GPU].iter().any(|g| g.strip_prefix(path).and_then(|r| r.strip_prefix('/')) == Some(name))
+}
 
 const CPUS: &[Entry] = &[
     (
@@ -363,6 +397,7 @@ const DISK: &[Entry] = &[
 
 const DEV: &[Entry] = &[
     ("console", What::Device),
+    ("dri", dir(&[("renderD128", What::Device)])),
     ("fd", What::Link(Link::To("/proc/self/fd"))),
     ("full", What::Device),
     ("input", What::Dir(&[], More::Pads)),

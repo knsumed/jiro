@@ -117,8 +117,15 @@ pub type Driver = (&'static str, &'static str, bool);
 #[derive(Clone, Copy)]
 pub struct Facts<'a> {
     pub screen: (i32, i32),
-    /// "uefi gop framebuffer", "bochs display"…
+    /// The screen's driver: "GOP framebuffer", "Bochs display"…
     pub display: &'static str,
+    /// The sizes the screen can be given, smallest first; none if only the
+    /// firmware could choose.
+    pub modes: &'a [(u16, u16)],
+    /// The monitor's name, and how often it draws (Hz); "" and 0 if it does
+    /// not say.
+    pub monitor: &'a str,
+    pub hz: u32,
     pub uefi: bool,
     pub drivers: &'a [Driver],
     pub sound: Option<&'static str>,
@@ -169,6 +176,8 @@ pub enum Effect {
     Bar(Config),
     Volume(u8),
     Mute(bool),
+    /// The screen at this size.
+    Screen(i32, i32),
     TestSound,
     Region(Region),
     /// The clock from the network, on or off.
@@ -202,6 +211,8 @@ pub enum Hit {
     Down(usize),
     Unpin(usize),
     Reset,
+    Mode(i32),
+    Screen,
     Volume,
     Mute,
     Test,
@@ -221,6 +232,8 @@ pub struct Settings {
     pub section: Section,
     /// A slider held down: `Hit::Size` or `Hit::Volume`.
     sliding: Option<Hit>,
+    /// The resolution chosen on the page, until it is used.
+    mode: Option<(u16, u16)>,
     pub password: password::Password,
 }
 
@@ -232,14 +245,20 @@ impl Default for Settings {
 
 impl Settings {
     pub const fn new() -> Settings {
-        Settings { section: Section::Appearance, sliding: None, password: password::Password::new() }
+        Settings { section: Section::Appearance, sliding: None, mode: None, password: password::Password::new() }
     }
 
     pub fn open(&mut self, s: Section) {
         self.section = s;
         self.sliding = None;
+        self.mode = None;
         // Nothing half typed stays.
         self.password.done("");
+    }
+
+    /// The resolution the page shows: the one chosen, or the screen's.
+    pub fn mode(&self, f: &Facts) -> (u16, u16) {
+        self.mode.filter(|m| f.modes.contains(m)).unwrap_or((f.screen.0 as u16, f.screen.1 as u16))
     }
 
     /// A left click at `(x, y)` in the window's content.
@@ -328,6 +347,18 @@ impl Settings {
                 bar_if(bar.unpin(item), bar)
             }
             Hit::Reset => bar_if(Config::new() != *v.bar, Config::new()),
+            Hit::Mode(by) => {
+                let f = v.facts;
+                let now = self.mode(f);
+                let i = f.modes.iter().position(|m| *m == now).unwrap_or(0) as i32;
+                self.mode = f.modes.get((i + by).rem_euclid(f.modes.len().max(1) as i32) as usize).copied();
+                Effect::Redraw
+            }
+            Hit::Screen => {
+                let (w, h) = self.mode(v.facts);
+                self.mode = None;
+                if (w as i32, h as i32) == v.facts.screen { Effect::None } else { Effect::Screen(w as i32, h as i32) }
+            }
             Hit::Volume => {
                 let t = volume_track();
                 let k = (x - t.x).clamp(0, t.w);
@@ -502,6 +533,15 @@ pub fn selector(row: i32) -> Rect {
     Rect::new(CX, ROWS_Y + row * 44 + 6, 300, 28)
 }
 
+/// The display page's resolution, and the button that uses it.
+pub fn mode_selector() -> Rect {
+    Rect::new(CX, ROWS_Y + 130, 200, 26)
+}
+
+pub fn mode_button() -> Rect {
+    Rect::new(CX + 212, ROWS_Y + 129, 110, 28)
+}
+
 pub fn clock_toggle() -> Rect {
     Rect::new(CX, ROWS_Y + 88 + 10, 36, 18)
 }
@@ -545,6 +585,9 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
                 .or_else(|| first(n, &|i| pin_button(i, 1), &Hit::Down))
                 .or_else(|| first(n, &|i| pin_button(i, 2), &Hit::Unpin))
                 .or_else(|| foot_button(RESET_W).contains(x, y).then_some(Hit::Reset))
+        }
+        Section::Display if !v.facts.modes.is_empty() => {
+            arrows(mode_selector(), x, y).map(Hit::Mode).or_else(|| mode_button().contains(x, y).then_some(Hit::Screen))
         }
         Section::Sound if v.facts.sound.is_some() => {
             if volume_track().inset(-6).contains(x, y) {

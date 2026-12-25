@@ -1,8 +1,9 @@
 //! The box in the middle of the screen that the power button opens
 //! (restart, shut down, cancel), and the one that says the battery is
-//! nearly empty. jinxed's ui gives it every key and click while it is there.
+//! nearly empty, and the one that asks if a new resolution can be seen.
+//! jinxed's ui gives it every key and click while it is there.
 
-use core::fmt::Write;
+use lang::{key, say, t, tr};
 
 use crate::desktop::draw::{accent, controls, Assets, BLACK, BUTTON_BG, DIM, HOVER, LINE, PANEL, TEXT, TEXT_BRIGHT, WHITE};
 use crate::desktop::{h, w};
@@ -21,6 +22,8 @@ const BUTTON_W: i32 = 120;
 const BUTTON_H: i32 = 32;
 /// With no answer, the machine is turned off: someone pressed its button.
 const WAIT_MS: u64 = 60_000;
+/// With no answer, a new resolution goes: nobody may see the question.
+const KEEP_MS: u64 = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -30,6 +33,9 @@ pub enum Answer {
     Close,
     Restart,
     ShutDown,
+    /// The new resolution stays, or the one before comes back.
+    Keep,
+    Back,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +44,8 @@ enum Kind {
     Button { end: u64 },
     /// The battery's percent.
     Low(u8),
+    /// A new resolution: when to stop waiting, and the size before.
+    Screen { end: u64, before: (i32, i32) },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +60,7 @@ pub struct PowerBox {
 }
 
 const ASK: [(&str, Answer); 3] = [("restart", Answer::Restart), ("shut down", Answer::ShutDown), ("cancel", Answer::Close)];
+const KEEP: [(&str, Answer); 2] = [(key!("keep"), Answer::Keep), (key!("go back"), Answer::Back)];
 const SAY: [(&str, Answer); 1] = [("ok", Answer::Close)];
 
 /// Where it is on the screen.
@@ -68,13 +77,30 @@ impl PowerBox {
         PowerBox { kind: Kind::Low(percent), chosen: 0, down: None, held: true, left: 0 }
     }
 
+    /// The screen had the size `before` until now.
+    pub fn screen(now: u64, before: (i32, i32)) -> PowerBox {
+        PowerBox { kind: Kind::Screen { end: now + KEEP_MS, before }, chosen: 1, down: None, held: true, left: KEEP_MS / 1000 }
+    }
+
+    /// The size the screen goes back to, if this asks about a new one.
+    pub fn before(&self) -> Option<(i32, i32)> {
+        match self.kind {
+            Kind::Screen { before, .. } => Some(before),
+            _ => None,
+        }
+    }
+
     /// The one the power button opened: pressed again, it means it.
     pub fn asks(&self) -> bool {
         matches!(self.kind, Kind::Button { .. })
     }
 
     fn buttons(&self) -> &'static [(&'static str, Answer)] {
-        if self.asks() { &ASK } else { &SAY }
+        match self.kind {
+            Kind::Button { .. } => &ASK,
+            Kind::Low(_) => &SAY,
+            Kind::Screen { .. } => &KEEP,
+        }
     }
 
     /// From the right.
@@ -88,7 +114,7 @@ impl PowerBox {
         let n = self.buttons().len();
         match k {
             Key::Enter => return self.buttons()[self.chosen].1,
-            Key::Escape => return Answer::Close,
+            Key::Escape => return if self.before().is_some() { Answer::Back } else { Answer::Close },
             Key::Right | Key::Tab => self.chosen = (self.chosen + 1) % n,
             Key::Left => self.chosen = (self.chosen + n - 1) % n,
             _ => {}
@@ -115,10 +141,14 @@ impl PowerBox {
 
     /// Time goes by: true if it must be drawn again.
     pub fn tick(&mut self, now: u64) -> (bool, Answer) {
-        let Kind::Button { end } = self.kind else { return (false, Answer::Wait) };
+        let (end, or) = match self.kind {
+            Kind::Button { end } => (end, Answer::ShutDown),
+            Kind::Screen { end, .. } => (end, Answer::Back),
+            Kind::Low(_) => return (false, Answer::Wait),
+        };
         let left = end.saturating_sub(now).div_ceil(1000);
         let changed = left != core::mem::replace(&mut self.left, left);
-        (changed, if left == 0 { Answer::ShutDown } else { Answer::Wait })
+        (changed, if left == 0 { or } else { Answer::Wait })
     }
 
     pub fn draw(&self, c: &mut Canvas, a: &Assets) {
@@ -131,21 +161,25 @@ impl PowerBox {
             c.frame(r, LINE);
             c.fill(Rect::new(r.x, r.y, r.w, 2), accent());
         }
-        let mut line = Buf::<56>::new();
+        let mut line = Buf::<80>::new();
         let title = match self.kind {
             Kind::Button { .. } => {
-                let _ = write!(line, "with no answer, arcane shuts down in {} s", self.left);
-                "turn this computer off?"
+                let _ = say!(line, "with no answer, arcane shuts down in {} s", self.left);
+                t!("turn this computer off?")
             }
             Kind::Low(percent) => {
-                let _ = write!(line, "{percent}% left: plug it in, or save your work");
-                "the battery is nearly empty"
+                let _ = say!(line, "{}% left: plug it in, or save your work", percent);
+                t!("the battery is nearly empty")
+            }
+            Kind::Screen { .. } => {
+                let _ = say!(line, "with no answer, it goes back in {} s", self.left);
+                t!("keep this resolution?")
             }
         };
         c.text(r.x + PAD, r.y + 22, title, WHITE, &font);
         c.text(r.x + PAD, r.y + 46, line.as_str(), if mac { mac::DIM } else { DIM }, &font);
         for (i, (name, _)) in self.buttons().iter().enumerate() {
-            let b = self.place(i);
+            let (b, name) = (self.place(i), tr(name));
             let on = i == self.chosen;
             if mac {
                 controls::button(c, &font, b, name, on, true);
@@ -153,7 +187,7 @@ impl PowerBox {
             }
             c.fill(b, if on { HOVER } else { BUTTON_BG });
             c.frame(b, if on { TEXT } else { LINE });
-            let x = b.x + (b.w - name.len() as i32 * CELL_W) / 2;
+            let x = b.x + (b.w - name.chars().count() as i32 * CELL_W) / 2;
             c.text(x, b.y + (b.h - CELL_H) / 2, name, if on { BLACK } else { TEXT_BRIGHT }, &a.font);
         }
     }

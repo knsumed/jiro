@@ -1,0 +1,39 @@
+# OpenGL for Linux programs on arcane: Mesa's EGL and OpenGL ES with its
+# Gallium drivers (virgl: the host's GPU; llvmpipe: the CPU), from Alpine
+# Linux (tools/linux-root.py; see tools/make-gl.sh).
+root mesa-dri-gallium
+root mesa-egl
+root mesa-gles
+root wayland-libs-cursor
+root wayland-libs-egl
+# packages (written by tools/linux-root.py --latest)
+branch v3.25
+pkg main libbsd 0.12.2-r0 8a28201f388942e81159dd804cf5910a73adae4c3c7ad41a6aa60b2569b4f748
+pkg main libdrm 2.4.134-r0 7d5e04a5a80172aeb8324d2e040a878920ae50d91061c0bcf5a40b357d8824ce
+pkg main libelf 0.195-r0 3a4d6cc35d04d7bc671c0d95aff95d128849a2928fd437eff0d149a1ecaafe66
+pkg main libexpat 2.11.0-r0 1d397c489b4790fd35ff5d697882d5dfb3b91dc8d28b214812db36f7505760f6
+pkg main libffi 3.8.3-r0 85f6ea7727424c3f9102b5f5809c8b191e211471ff60c765877427c44f38ec36
+pkg main libgcc 15.2.0-r9 fa47fc50c5b1e8d99a4419203b64042d8c022e2d51d53c3770e3931a0ee68c16
+pkg main libmd 1.3.0-r0 a85a24f8be31a5d61426325864a884c5c9c2684a0557e8b4fb1375f06a3dcaf4
+pkg main libpciaccess 0.19-r0 e22528957d9a35f5c6d5126a1cefe6999e57fff22b6c19f054324d181a69fc6c
+pkg main libstdc++ 15.2.0-r9 f4929ec367086be137ccf13149faae1675e3a6d5affaa9ed3bb21d8202c3f37f
+pkg main libx11 1.8.14-r0 72b12f1a2b00d1741ee61de41abbb4e48bb890d72a3e41448c78eb530d84adb6
+pkg main libxau 1.0.12-r0 ddb80dec5642b0367352488e0e938a12709b48ba07c9c52be805c02e841140b1
+pkg main libxcb 1.17.0-r2 993fc68886a069c074e87ac3b8182b97af7635d21ccac6105f9ef0dc0fac96d9
+pkg main libxdmcp 1.1.5-r1 a47c6bf18785807495076f3295c0efc9c98b1dfdd0bec24590ffd2f4072db9c5
+pkg main libxml2 2.13.9-r5 2d12b169bf6ad8f21c3c380feaffd2e9fdec76dbe1bb4afb392e832e0342a25c
+pkg main libxshmfence 1.3.3-r0 225b301507c9637ee116cf1f6143f51f97f2adf5e24366f222f48cfe05e80500
+pkg main llvm23-libs 23.1.6-r0 7d0676f3bb0ffdca70b6361406451252f142a692ac9077c2e7943e5382a8fe36
+pkg main mesa 26.3.2-r0 2a9fcd34b68c0837ed291e49107323aa1e2d1ab12924bf8fc509ab8d4809f2d7
+pkg main mesa-dri-gallium 26.3.2-r0 303ae396534f33fef86214d6af1957d7eae17a3589dfe8dda0598319d4b51693
+pkg main mesa-egl 26.3.2-r0 e56feca389911a96f5ec848b2aa37f696e0f194d8190d5eba5b910e717811bd2
+pkg main mesa-gbm 26.3.2-r0 57e3a049d2efc298f42e820f97a4877f544c267c2edfb8600594284ac2b7e900
+pkg main mesa-gles 26.3.2-r0 7a57345f1b35474779cb52463ba181fad2e2063b2378703e2d958ca3c2aa2205
+pkg main musl 1.2.6-r7 0edad905e671af26699520066eef10cb49d07345fe4d9752c16aa1219f9cd664
+pkg main spirv-tools 1.4.357.0-r0 d907a6a2ffdb29b5cc145d6712e5e0a2f0a1b7ec0ec950a269ba245f158e6a58
+pkg main wayland-libs-client 1.26.0-r0 b9f240715e7f7cf14473cc3bc7e3de6c2089d607d8dad2ada4b8aaff6666a1e1
+pkg main wayland-libs-cursor 1.26.0-r0 086fca44dc4ef9c9b09e61d3feb2b8a52c58003a0bf106292f6f2df1c8dc1425
+pkg main wayland-libs-egl 1.26.0-r0 9ba33e404b0d8149338a42a7281b42641739f33f986a7c8a1bb5e2eaf3912536
+pkg main xz-libs 5.8.5-r0 b83186e63e847012ac95f2edd34e61ccf8a6e117079902d576df775846884d5b
+pkg main zlib 1.4-r0 c81f2e580754a6bebb9b3a17034082d35cfa275723d5a27c47e8bfdfab18aca7
+pkg main zstd-libs 1.6.0-r1 caf4a298cda1f30b9c538dc51cd6871993f4595d2e05c95d611dab305a713b7b

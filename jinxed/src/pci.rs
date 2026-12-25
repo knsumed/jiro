@@ -14,6 +14,11 @@ pub struct Device {
 }
 
 impl Device {
+    /// The one at that `place`.
+    pub fn at((bus, slot, func): (u8, u8, u8)) -> Device {
+        Device { bus, slot, func }
+    }
+
     fn address(&self, offset: u8) -> u32 {
         0x8000_0000 | (self.bus as u32) << 16 | (self.slot as u32) << 11 | (self.func as u32) << 8 | (offset as u32 & 0xFC)
     }

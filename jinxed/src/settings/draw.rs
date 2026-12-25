@@ -302,6 +302,13 @@ impl Page<'_, '_> {
         self.said(PR - w, FOOT_Y + 18, right, GREY);
     }
 
+    /// The foot, when something did not happen.
+    fn warn(&mut self, why: &str) {
+        self.foot("", "");
+        self.fill(Rect::new(PX, FOOT_Y + 23, 6, 6), accent());
+        self.text(PX + 12, FOOT_Y + 18, why, accent());
+    }
+
     /// "name   value" rows from `y`, 28 apart; the values as they are.
     fn pairs(&mut self, y: i32, rows: &[(&str, &str)]) {
         self.group(y - 2, y + rows.len() as i32 * 28 + 2);
@@ -339,7 +346,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, s: &Settings, v: &View, o: Rect) {
     match s.section {
         Section::Appearance => appearance(&mut p, v),
         Section::Taskbar => taskbar_page(&mut p, v),
-        Section::Display => display(&mut p, v),
+        Section::Display => display(&mut p, s, v),
         Section::Sound => sound(&mut p, v),
         Section::Bluetooth => wireless(&mut p, "bluetooth", "paired devices will appear here", "search"),
         Section::WiFi => wireless(&mut p, "wi-fi", "networks will appear here", "scan"),
@@ -605,11 +612,7 @@ fn appearance(p: &mut Page, v: &View) {
     p.segments(&[style_seg(0), style_seg(1)], &["glass", "classic"], if look.glass { 0 } else { 1 }, true);
     p.text(CX + 170, y(4) + 17, "liquid glass, or flat and dark", DIM);
     match v.note {
-        Some(why) => {
-            p.foot("", "");
-            p.fill(Rect::new(PX, FOOT_Y + 23, 6, 6), accent());
-            p.text(PX + 12, FOOT_Y + 18, why, accent());
-        }
+        Some(why) => p.warn(why),
         None => p.foot("changes apply at once", t!("fonts and scale come later")),
     }
 }
@@ -703,7 +706,7 @@ fn taskbar_page(p: &mut Page, v: &View) {
     p.button(foot_button(RESET_W), "reset to default", false);
 }
 
-fn display(p: &mut Page, v: &View) {
+fn display(p: &mut Page, s: &Settings, v: &View) {
     p.group(ROWS_Y - 6, ROWS_Y + 114);
     p.group(ROWS_Y + 124, ROWS_Y + 124 + 132);
     let f = v.facts;
@@ -731,15 +734,33 @@ fn display(p: &mut Page, v: &View) {
 
     let ry = ROWS_Y + 124;
     p.row(ry, "resolution", p.mac);
-    p.field(Rect::new(CX, ry + 6, 160, 26), size.as_str(), false);
-    p.text(CX + 176, ry + 11, "chosen at boot by the firmware", GREY);
+    if f.modes.is_empty() {
+        p.field(Rect::new(CX, ry + 6, 160, 26), size.as_str(), false);
+        p.text(CX + 176, ry + 11, "chosen at boot by the firmware", GREY);
+    } else {
+        let mode = s.mode(f);
+        let mut chosen = Buf::<16>::new();
+        let _ = write!(chosen, "{}x{}", mode.0, mode.1);
+        p.selector(mode_selector(), chosen.as_str());
+        p.button(mode_button(), "use", (mode.0 as i32, mode.1 as i32) != f.screen);
+    }
     p.row(ry + 44, "refresh rate", false);
-    p.field(Rect::new(CX, ry + 50, 160, 26), "60 Hz", false);
-    p.text(CX + 176, ry + 55, "needs a display driver", GREY);
+    let mut hz = Buf::<16>::new();
+    let _ = write!(hz, "{} Hz", if f.hz == 0 { 60 } else { f.hz });
+    p.field(Rect::new(CX, ry + 50, 160, 26), hz.as_str(), false);
+    if f.hz == 0 {
+        p.text(CX + 176, ry + 55, "the screen does not say", GREY);
+    } else {
+        p.raw(CX + 176, ry + 55, f.monitor, GREY);
+    }
     p.row(ry + 88, "scale", false);
     let seg = |i| Rect::new(CX + i * 70, ry + 94, 70, SEG_H);
     p.segments(&[seg(0), seg(1), seg(2), seg(3)], &["100%", "125%", "150%", "200%"], 0, false);
-    p.foot("resolution and scale come with display drivers", "");
+    match v.note {
+        Some(why) => p.warn(why),
+        None if f.modes.is_empty() => p.foot("another resolution needs a display driver", ""),
+        None => p.foot("a resolution you do not keep goes back by itself", ""),
+    }
 }
 
 fn gcd(a: i32, b: i32) -> i32 {

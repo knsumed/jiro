@@ -33,8 +33,6 @@ const PICTURE_FILE_MAX: u32 = 24 << 20;
 #[derive(Clone, Copy)]
 pub struct Hardware {
     pub uefi: bool,
-    /// The firmware's framebuffer (GOP) rather than the Bochs adapter.
-    pub gop: bool,
     pub ps2_mouse: bool,
     pub usb: bool,
     pub usb_mice: u32,
@@ -48,7 +46,7 @@ pub struct Hardware {
 }
 
 static mut HARDWARE: Hardware =
-    Hardware { uefi: false, gop: false, ps2_mouse: false, usb: false, usb_mice: 0, disk_driver: "", sound: false, disk: "in memory", user: Name::EMPTY };
+    Hardware { uefi: false, ps2_mouse: false, usb: false, usb_mice: 0, disk_driver: "", sound: false, disk: "in memory", user: Name::EMPTY };
 
 /// Called once at boot, when the devices are known.
 pub fn set_hardware(h: Hardware) {
@@ -69,10 +67,13 @@ pub struct Prefs {
     pictures: [Name; MAX_PICTURES],
     n_pictures: usize,
     note: Option<&'static str>,
-    /// The screen-sized picture: (address, pages).
+    /// The screen-sized picture: (address, pages), and its size.
     picture: Option<(u64, u64)>,
+    picture_size: (i32, i32),
     /// The screen-sized copy of arcane's dithered picture.
     backdrop: Option<(u64, u64)>,
+    /// What the glass look works in: a screen-sized place too.
+    glass: Option<(u64, u64)>,
 }
 
 impl Prefs {
@@ -87,7 +88,9 @@ impl Prefs {
             n_pictures: 0,
             note: None,
             picture: None,
+            picture_size: (0, 0),
             backdrop: None,
+            glass: None,
         }
     }
 }
@@ -101,6 +104,10 @@ pub fn init(ui: &mut Ui) {
     appearance::set_accent(look.accent);
     appearance::set_wall(look.wall);
     appearance::set_front(look.login);
+    // Before what is as large as the screen is taken.
+    if let Some((w, h)) = look.screen.filter(|s| crate::fb::modes().as_slice().contains(s)) {
+        let _ = super::size::change(ui, w as i32, h as i32);
+    }
     if look.glass {
         match load_kit(ui) {
             Ok(()) => ui.desktop.restyle(true),
@@ -130,8 +137,9 @@ fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
     }
     let no_room = "not enough memory for the glass look";
     let (w, h) = (jinxed::desktop::w(), jinxed::desktop::h());
-    let (scratch, kept, one) = (glass::scratch_len(w, h), KEPT * (w * h) as usize, ICON * ICON);
-    let all = scratch + kept + ICON_NAMES.len() * one;
+    let one = ICON * ICON;
+    let all = ICON_NAMES.len() * one;
+    let room = Frames::take(glass_len(w, h) as u64 * 4).ok_or(no_room)?;
     let frames = Frames::take(all as u64 * 4).ok_or(no_room)?;
     let file = Frames::take(ICON_FILE as u64 + 1).ok_or(no_room)?;
     let mut rest = frames.colours(all);
@@ -149,10 +157,81 @@ fn load_kit(ui: &mut Ui) -> Result<(), &'static str> {
         *icon = Some(Icon::read(&bytes[..got], px).ok_or("an icon in /arcane/system/icons is missing or damaged")?);
     }
     let icons = icons.map(|i| i.unwrap_or_else(|| unreachable!()));
-    let (scratch, kept) = rest.split_at_mut(scratch);
+    let (scratch, kept) = room.colours(glass_len(w, h)).split_at_mut(glass::scratch_len(w, h));
     ui.assets.kit = Some(Kit::new(icons, scratch, kept));
-    core::mem::forget(frames);
+    ui.prefs.glass = Some(room.keep());
+    frames.keep();
     Ok(())
+}
+
+/// The pixels the glass look works in, on a screen of `w` x `h`.
+fn glass_len(w: i32, h: i32) -> usize {
+    glass::scratch_len(w, h) + KEPT * (w * h) as usize
+}
+
+/// All that is as large as the screen, for one of another size: taken before
+/// anything changes. The places are empty where there was nothing.
+pub(super) struct Room {
+    glass: Option<Frames>,
+    picture: Option<Frames>,
+    backdrop: Option<Frames>,
+}
+
+impl Room {
+    pub fn take(ui: &Ui, w: i32, h: i32) -> Result<Room, &'static str> {
+        let p = &ui.prefs;
+        let like = |old: Option<(u64, u64)>, n: usize| match old {
+            Some(_) => Frames::take(n as u64 * 4).map(Some).ok_or(key!("not enough memory for that size")),
+            None => Ok(None),
+        };
+        let n = (w * h) as usize;
+        Ok(Room { glass: like(p.glass, glass_len(w, h))?, picture: like(p.picture, n)?, backdrop: like(p.backdrop, n)? })
+    }
+}
+
+/// The screen has another size: what was as large as the old one goes.
+pub(super) fn resized(ui: &mut Ui, room: Room) {
+    let (w, h) = jinxed::desktop::size();
+    let n = (w * h) as usize;
+    if let (Some(new), Some(kit)) = (room.glass, &mut ui.assets.kit) {
+        let (scratch, kept) = new.colours(glass_len(w, h)).split_at_mut(glass::scratch_len(w, h));
+        kit.set_room(scratch, kept);
+        drop(ui.prefs.glass.replace(new.keep()).map(Frames::of));
+    }
+    ui.assets.backdrop = None;
+    if let Some(new) = room.backdrop {
+        drop(ui.prefs.backdrop.replace(new.keep()).map(Frames::of));
+    }
+    if let Some(new) = room.picture {
+        let mut path = [0u8; appearance::PICTURE_MAX];
+        let p = ui.prefs.look.picture();
+        path[..p.len()].copy_from_slice(p.as_bytes());
+        let path = core::str::from_utf8(&path[..p.len()]).unwrap_or("");
+        // Its file may be gone, or memory short: what showed is stretched.
+        if let (Err(why), Some(old)) = (decode(path, new.colours(n)), ui.assets.picture) {
+            log_picture(path, why);
+            let (ow, oh) = ui.prefs.picture_size;
+            image::cover(old, ow as u32, oh as u32, new.colours(n), w as u32, h as u32);
+        }
+        ui.assets.picture = ui.assets.picture.map(|_| &*new.colours(n));
+        ui.prefs.picture_size = (w, h);
+        drop(ui.prefs.picture.replace(new.keep()).map(Frames::of));
+    }
+    backdrop(ui);
+}
+
+/// The size the user keeps: for the next start too.
+pub(super) fn keep_size(ui: &mut Ui, size: (u16, u16)) {
+    let mut look = ui.prefs.look;
+    look.screen = Some(size);
+    set_look(ui, look);
+    redraw(ui);
+}
+
+/// Says why something did not happen, in the settings' window.
+pub(super) fn note(ui: &mut Ui, why: &'static str) {
+    ui.prefs.note = Some(why);
+    redraw(ui);
 }
 
 /// arcane's own pictures, unpacked into frames kept for good.
@@ -350,7 +429,7 @@ fn find_pictures(ui: &mut Ui) {
 fn drivers(h: Hardware) -> [Driver; settings::MAX_DRIVERS] {
     let network = crate::netdev::driver();
     [
-        (key!("display"), if h.gop { "GOP framebuffer" } else { "Bochs display" }, true),
+        (key!("display"), crate::fb::driver(), true),
         (key!("keyboard"), if h.usb { "PS/2 · USB HID" } else { "PS/2" }, true),
         (key!("mouse"), if h.usb_mice > 0 { "USB HID" } else { "PS/2" }, h.ps2_mouse || h.usb_mice > 0),
         (key!("usb"), "xHCI", h.usb),
@@ -393,9 +472,14 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
     if let Some(h) = (ui.prefs.s.section == Section::Drivers).then(health).flatten() {
         let _ = h.line(&mut said);
     }
+    let modes = crate::fb::modes();
+    let monitor = crate::gpu::monitor();
     let facts = Facts {
         screen: (jinxed::desktop::w(), jinxed::desktop::h()),
-        display: if h.gop { "uefi gop framebuffer" } else { "bochs display" },
+        display: crate::fb::driver(),
+        modes: modes.as_slice(),
+        monitor: monitor.name(),
+        hz: monitor.hz,
         uefi: h.uefi,
         drivers: &rows,
         sound: sound::name(),
@@ -482,6 +566,11 @@ fn apply(ui: &mut Ui, e: Effect) {
             sound::set_volume(v);
         }
         Effect::Mute(on) => mute(ui, on),
+        Effect::Screen(w, h) => {
+            if let Err(why) = super::size::try_out(ui, w, h) {
+                ui.prefs.note = Some(why);
+            }
+        }
         Effect::TestSound => test_sound(),
         Effect::Region(r) => {
             if !super::apply_region(ui, &r) {
@@ -596,6 +685,17 @@ impl Frames {
         Some(Frames { at, pages })
     }
 
+    /// Those that were kept.
+    fn of((at, pages): (u64, u64)) -> Frames {
+        Frames { at, pages }
+    }
+
+    /// They stay: where, and how many.
+    fn keep(self) -> (u64, u64) {
+        let f = core::mem::ManuallyDrop::new(self);
+        (f.at, f.pages)
+    }
+
     fn start(&self) -> *mut u8 {
         (self.at + process::frames().user_offset(self.at)) as *mut u8
     }
@@ -636,6 +736,7 @@ fn load_picture(ui: &mut Ui, path: &str) -> Result<(), &'static str> {
     let screen = core::mem::ManuallyDrop::new(screen);
     decode(path, screen.colours(n))?;
     ui.assets.picture = Some(screen.colours(n));
+    ui.prefs.picture_size = jinxed::desktop::size();
     Ok(())
 }
 

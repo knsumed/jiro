@@ -47,6 +47,15 @@ struct Room {
     kept: [Kept; KEPT],
 }
 
+impl Room {
+    fn new(scratch: &'static mut [Color], kept: &'static mut [Color]) -> Room {
+        let one = kept.len() / KEPT;
+        let mut parts = kept.chunks_mut(one.max(1));
+        let kept = core::array::from_fn(|_| Kept { px: parts.next().unwrap_or(&mut []), of: None });
+        Room { scratch: Scratch::new(scratch), kept }
+    }
+}
+
 /// A clear window without its content, as drawn for this id and frame.
 struct Kept {
     px: &'static mut [Color],
@@ -61,10 +70,13 @@ impl Kit {
     /// `scratch`: `glass::scratch_len` of the screen; `kept`: `KEPT` times
     /// the screen's pixels.
     pub fn new(icons: [Icon; ICON_NAMES.len()], scratch: &'static mut [Color], kept: &'static mut [Color]) -> Kit {
-        let one = kept.len() / KEPT;
-        let mut parts = kept.chunks_mut(one.max(1));
-        let kept = core::array::from_fn(|_| Kept { px: parts.next().unwrap_or(&mut []), of: None });
-        Kit { icons, room: RefCell::new(Room { scratch: Scratch::new(scratch), kept }) }
+        Kit { icons, room: RefCell::new(Room::new(scratch, kept)) }
+    }
+
+    /// Room for a screen of another size (as for `new`): nothing kept is
+    /// right any more.
+    pub fn set_room(&mut self, scratch: &'static mut [Color], kept: &'static mut [Color]) {
+        self.room = RefCell::new(Room::new(scratch, kept));
     }
 
     fn pane(&self, c: &mut Canvas, area: Rect, p: &Pane) {

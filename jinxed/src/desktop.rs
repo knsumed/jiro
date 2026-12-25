@@ -51,7 +51,8 @@ pub fn h() -> i32 {
     size().1
 }
 
-/// Set once at boot, before the desktop is made.
+/// At boot, before the desktop is made; later, `Desktop::screen_changed`
+/// follows.
 pub fn set_size(w: i32, h: i32) {
     #[cfg(not(test))]
     SIZE.store((w as u64) << 32 | h as u32 as u64, core::sync::atomic::Ordering::Relaxed);
@@ -250,8 +251,9 @@ pub struct Window {
     pub sizable: bool,
     /// It fills the screen: its frame before.
     before: Option<Rect>,
-    /// The frame its owner was asked to fill.
-    asked: Option<Rect>,
+    /// The frame its owner was asked to fill, and whether that is all the
+    /// screen's.
+    asked: Option<(Rect, bool)>,
 }
 
 /// Two clicks on a title bar within this many ms fill the screen.
@@ -988,7 +990,7 @@ impl Desktop {
 
     /// The size `id`'s owner was asked to draw it at.
     pub fn asked(&self, id: u32) -> Option<(i32, i32)> {
-        self.get(id).and_then(|w| w.asked).map(inside)
+        self.get(id).and_then(|w| w.asked).map(|a| inside(a.0))
     }
 
     fn toggle_full(&mut self, id: u32) -> Action {
@@ -997,7 +999,7 @@ impl Desktop {
         let win = self.windows[slot].as_mut().unwrap();
         let full = win.before.is_none();
         let to = win.before.unwrap_or(work);
-        win.asked = Some(to);
+        win.asked = Some((to, full));
         let (w, h) = inside(to);
         Action::Size { id, w, h, full }
     }
@@ -1167,17 +1169,50 @@ impl Desktop {
         let old = self.windows[slot].unwrap();
         // As asked: there, too, also if it took a slightly other size.
         let asked = old.asked;
-        let at = asked.unwrap_or(old.frame);
+        let at = asked.map_or(old.frame, |a| a.0);
         let frame = self.clamped(Rect::new(at.x, at.y, w + 2, h + title_h() + 3));
         if frame != old.frame {
             self.damage(old.area());
             let new = self.windows[slot].as_mut().unwrap();
             new.frame = frame;
             new.asked = None;
-            new.before = asked.and(if old.before.is_some() { None } else { Some(old.frame) });
+            // One that fills the screen, and does so of another size.
+            new.before = asked.filter(|a| a.1).map(|_| old.before.unwrap_or(old.frame));
             self.damage(self.windows[slot].unwrap().area());
         }
         Some((w, h))
+    }
+
+    /// The screen has another size (`set_size`): what is open closes,
+    /// windows that filled it are asked to fill the new one, those too large
+    /// for it to be smaller, and all come back in sight.
+    pub fn screen_changed(&mut self) -> [Option<Action>; MAX_WINDOWS] {
+        self.set_editing(false);
+        (self.menu_open, self.popup, self.hover, self.hover_launcher) = (false, None, None, None);
+        (self.drag, self.moving, self.sliding) = (None, None, false);
+        self.pointer = (self.pointer.0.clamp(0, w() - 1), self.pointer.1.clamp(0, h() - 1));
+        let work = self.work();
+        let inner = |f: Rect| {
+            let to = |at: i32, len: i32, from: i32, room: i32| at.min(from + room - len).max(from);
+            Rect::new(to(f.x, f.w, work.x, work.w), to(f.y, f.h, work.y, work.h), f.w, f.h)
+        };
+        let asks = core::array::from_fn(|slot| {
+            let win = self.windows[slot].as_mut()?;
+            win.frame = inner(win.frame);
+            let full = win.before.is_some();
+            win.before = win.before.map(inner);
+            let smaller = Rect::new(win.frame.x, win.frame.y, win.frame.w.min(work.w), win.frame.h.min(work.h));
+            let to = if full { work } else { smaller };
+            win.asked = (win.sizable && to != win.frame).then_some((to, full));
+            win.asked?;
+            let (w, h) = inside(to);
+            Some(Action::Size { id: win.id, w, h, full })
+        });
+        self.damage = Rect::EMPTY;
+        self.cells = Rect::EMPTY;
+        self.stale = !0;
+        self.damage(Rect::new(0, 0, w(), h()));
+        asks
     }
 
     /// The window frame at `frame`, moved so that enough of its title bar

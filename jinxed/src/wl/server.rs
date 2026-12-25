@@ -15,6 +15,8 @@
 //! - wl_seat with a pointer and a keyboard (an XKB keymap from jinxed): the
 //!   pointer goes to the topmost layer under it that takes input (input
 //!   regions are whole or empty); a click outside an open menu closes it;
+//! - zwp_linux_dmabuf_v1, if programs can draw with the host's GPU: its
+//!   pictures (`lx::drm`) become buffers;
 //! - wl_output (the screen) and wl_data_device_manager (accepted, nothing
 //!   copied yet).
 //!
@@ -31,7 +33,7 @@ use crate::gfx::Rect;
 pub const IN_MAX: usize = 2 * MAX_MESSAGE;
 pub const OUT_MAX: usize = 16 << 10;
 pub const MAX_SURFACES: usize = 32;
-pub const MAX_POOLS: usize = 16;
+pub const MAX_POOLS: usize = 32;
 pub const MAX_BUFFERS: usize = 64;
 /// Files waiting in either direction.
 pub const MAX_FDS: usize = 32;
@@ -105,10 +107,23 @@ pub trait Host {
     fn keymap(&mut self) -> Option<(FdRef, u32)>;
     /// The screen, in pixels.
     fn screen(&self) -> (i32, i32);
+    /// The memfd holding the table of `PICTURES`, and its size, if this
+    /// client can draw with the host's GPU.
+    fn gpu(&mut self) -> Option<(FdRef, u32)>;
+    /// Is `f` memory of the GPU's that holds a picture of `w` x `h`, its
+    /// rows `stride` bytes apart from byte `offset` on?
+    fn picture(&self, f: FdRef, w: i32, h: i32, offset: u32, stride: u32) -> bool;
 }
 
+/// The pictures of the GPU's a window can show, as the table of
+/// `zwp_linux_dmabuf_v1` has them: DRM's name of the format, zero, and the
+/// modifier in two halves (rows one after the other; or not told).
+pub const PICTURES: [[u32; 4]; 4] = [[XR24, 0, 0, 0], [AR24, 0, 0, 0], [XR24, 0, u32::MAX, 0xFF_FFFF], [AR24, 0, u32::MAX, 0xFF_FFFF]];
+const XR24: u32 = u32::from_le_bytes(*b"XR24");
+const AR24: u32 = u32::from_le_bytes(*b"AR24");
+
 /// The globals: name (index + 1), interface, the version handled here.
-pub const GLOBALS: [(u16, u32); 10] = [
+pub const GLOBALS: [(u16, u32); 11] = [
     (wl_compositor::ID, 5),
     (wl_subcompositor::ID, 1),
     (wl_shm::ID, 1),
@@ -119,6 +134,8 @@ pub const GLOBALS: [(u16, u32); 10] = [
     (zxdg_decoration_manager_v1::ID, 1),
     (wp_viewporter::ID, 1),
     (org_kde_kwin_server_decoration_manager::ID, 1),
+    // Only with a GPU (`Host::gpu`).
+    (zwp_linux_dmabuf_v1::ID, 4),
 ];
 
 fn offered(i: usize) -> u32 {
@@ -258,6 +275,19 @@ struct Positioner {
 
 const MAX_POSITIONERS: usize = 8;
 
+/// What a buffer of the GPU's is made of (zwp_linux_buffer_params_v1).
+#[derive(Clone, Copy, Default)]
+struct Params {
+    id: u32,
+    /// Its one plane, until a buffer has it.
+    mem: FdRef,
+    offset: u32,
+    stride: u32,
+    used: bool,
+}
+
+const MAX_PARAMS: usize = 8;
+
 #[derive(Clone, Copy, Default)]
 struct Pool {
     /// Its wl_shm_pool id while the client has it (0: destroyed).
@@ -297,6 +327,7 @@ pub struct Client {
     outfds: [(FdRef, usize); MAX_FDS],
     noutfd: usize,
     positioners: [Positioner; MAX_POSITIONERS],
+    params: [Params; MAX_PARAMS],
     pointers: [u32; MAX_SEAT_OBJECTS],
     keyboards: [u32; MAX_SEAT_OBJECTS],
     /// Surfaces made so far (their `order`).
@@ -348,6 +379,7 @@ impl Client {
         self.outfds.fill((FdRef::NONE, 0));
         self.noutfd = 0;
         self.positioners.fill(Positioner::default());
+        self.params.fill(Params::default());
         self.pointers.fill(0);
         self.keyboards.fill(0);
         self.made = 0;
@@ -419,7 +451,8 @@ impl Client {
         let pools = self.pools.iter().filter(|p| p.used).map(|p| p.mem);
         let queued = self.infds[..self.ninfd].iter().copied();
         let going = self.outfds[..self.noutfd].iter().map(|f| f.0);
-        pools.chain(queued).chain(going).filter(|f| f.is_mem())
+        let planes = self.params.iter().map(|p| p.mem);
+        pools.chain(planes).chain(queued).chain(going).filter(|f| f.is_mem())
     }
 
     /// Bytes and files from the client. Returns how many bytes it took
@@ -557,7 +590,8 @@ impl Client {
             }
             (wl_display::ID, wl_display::REQ_GET_REGISTRY) => {
                 let reg = a.new_id(0).unwrap_or(0);
-                for (i, (g, _)) in GLOBALS.iter().enumerate() {
+                let gpu = host.gpu().is_some();
+                for (i, (g, _)) in GLOBALS.iter().enumerate().filter(|(_, g)| gpu || g.0 != zwp_linux_dmabuf_v1::ID) {
                     let name = proto::INTERFACES[*g as usize].name.as_bytes();
                     self.send(reg, wl_registry::EV_GLOBAL, &[Arg::Uint(i as u32 + 1), Arg::Str(Some(name)), Arg::Uint(offered(i))]);
                 }
@@ -777,9 +811,109 @@ impl Client {
                 self.objects.set_data(id, i as u32);
             }
             (wp_viewport::ID, _) => self.viewport_request(object, o, opcode, a),
+            (zwp_linux_dmabuf_v1::ID, zwp_linux_dmabuf_v1::REQ_CREATE_PARAMS) => {
+                let id = a.new_id(0).unwrap_or(0);
+                match self.params.iter().position(|p| p.id == 0) {
+                    Some(k) => {
+                        self.params[k] = Params { id, ..Params::default() };
+                        self.objects.set_data(id, k as u32);
+                    }
+                    None => self.error(1, wl_display::ERROR_NO_MEMORY, b"too many buffers to come"),
+                }
+            }
+            (zwp_linux_dmabuf_v1::ID, zwp_linux_dmabuf_v1::REQ_GET_DEFAULT_FEEDBACK | zwp_linux_dmabuf_v1::REQ_GET_SURFACE_FEEDBACK) => {
+                self.feedback(a.new_id(0).unwrap_or(0), host);
+            }
+            (zwp_linux_buffer_params_v1::ID, _) => self.params_request(host, object, o, opcode, a, fds),
             // Everything else is accepted and has nothing to show yet:
             // subsurface stacking, cursors, the data device, window
             // states, pongs, destructors.
+            _ => {}
+        }
+    }
+
+    /// Tells object `id` which GPU to draw with, and what a window can show.
+    fn feedback(&mut self, id: u32, host: &mut impl Host) {
+        use zwp_linux_dmabuf_feedback_v1::*;
+        let Some((table, size)) = host.gpu() else { return };
+        let device = crate::linux::drm::NODE.to_le_bytes();
+        // Every line of the table.
+        let mut lines = [0u8; PICTURES.len() * 2];
+        lines.chunks_exact_mut(2).enumerate().for_each(|(i, l)| l[0] = i as u8);
+        self.send_fd(id, EV_FORMAT_TABLE, &[Arg::Fd(0), Arg::Uint(size)], table);
+        self.send(id, EV_MAIN_DEVICE, &[Arg::Array(&device)]);
+        self.send(id, EV_TRANCHE_TARGET_DEVICE, &[Arg::Array(&device)]);
+        self.send(id, EV_TRANCHE_FORMATS, &[Arg::Array(&lines)]);
+        self.send(id, EV_TRANCHE_FLAGS, &[Arg::Uint(0)]);
+        self.send(id, EV_TRANCHE_DONE, &[]);
+        self.send(id, EV_DONE, &[]);
+    }
+
+    /// The plane of a buffer to come, then the buffer.
+    fn params_request(&mut self, host: &mut impl Host, object: u32, o: Object, opcode: u16, a: &Args, fds: &[FdRef; 4]) {
+        use zwp_linux_buffer_params_v1::*;
+        let k = o.data as usize;
+        let p = self.params[k];
+        match opcode {
+            REQ_DESTROY => {
+                if p.mem.is_mem() {
+                    host.release(p.mem);
+                }
+                self.params[k] = Params::default();
+            }
+            _ if p.used => self.error(object, ERROR_ALREADY_USED, b"these made a buffer"),
+            REQ_ADD => {
+                if a.uint(1) != Some(0) {
+                    self.error(object, ERROR_PLANE_IDX, b"one plane");
+                } else if p.mem.is_mem() {
+                    self.error(object, ERROR_PLANE_SET, b"plane set twice");
+                } else if !host.keep(fds[0]) {
+                    self.error(object, ERROR_INVALID_WL_BUFFER, b"not a picture of the GPU's");
+                } else {
+                    let plane = &mut self.params[k];
+                    (plane.mem, plane.offset, plane.stride) = (fds[0], a.uint(2).unwrap_or(0), a.uint(3).unwrap_or(0));
+                }
+            }
+            REQ_CREATE | REQ_CREATE_IMMED => {
+                if !p.mem.is_mem() {
+                    self.error(object, ERROR_INCOMPLETE, b"no plane");
+                    return;
+                }
+                self.params[k].used = true;
+                let now = opcode == REQ_CREATE_IMMED;
+                let n = now as usize;
+                let (w, h, flags) = (a.int(n).unwrap_or(0), a.int(n + 1).unwrap_or(0), a.uint(n + 3).unwrap_or(1));
+                let format = match a.uint(n + 2) {
+                    Some(XR24) => Some(wl_shm::FORMAT_XRGB8888),
+                    Some(AR24) => Some(wl_shm::FORMAT_ARGB8888),
+                    _ => None,
+                };
+                let format = format.filter(|_| flags == 0 && w <= BUFFER_MAX && h <= BUFFER_MAX && host.picture(p.mem, w, h, p.offset, p.stride));
+                let places = self.pools.iter().position(|p| !p.used).zip(self.buffers.iter().position(|b| b.id == 0));
+                let (Some(format), Some((pool, slot))) = (format, places) else {
+                    if now {
+                        self.error(object, ERROR_INVALID_WL_BUFFER, b"no buffer of that");
+                    } else {
+                        self.send(object, EV_FAILED, &[]);
+                    }
+                    return;
+                };
+                let id = if now { a.new_id(0) } else { self.objects.insert_server(Object { iface: wl_buffer::ID, version: 1, data: 0 }) };
+                let Some(id) = id else {
+                    self.send(object, EV_FAILED, &[]);
+                    return;
+                };
+                // A pool of one buffer, that its client has no name for: it
+                // keeps the memory from here on.
+                self.params[k].mem = FdRef::NONE;
+                let (stride, offset) = (p.stride as i32, p.offset as i32);
+                self.pools[pool] = Pool { id: 0, used: true, mem: p.mem, size: stride * h, buffers: 1 };
+                self.buffers[slot] = Buffer { id, pool: pool as u16, offset, w, h, stride, format };
+                self.objects.set_data(id, slot as u32);
+                if !now {
+                    self.send(object, EV_CREATED, &[Arg::NewId(id)]);
+                }
+            }
             _ => {}
         }
     }
@@ -831,6 +965,10 @@ impl Client {
             return;
         };
         let i = GLOBALS[g].0;
+        if i == zwp_linux_dmabuf_v1::ID && host.gpu().is_none() {
+            self.error(1, wl_display::ERROR_INVALID_OBJECT, b"no such global");
+            return;
+        }
         if proto::INTERFACES[i as usize].name.as_bytes() != iface {
             self.error(1, wl_display::ERROR_INVALID_OBJECT, b"wrong interface for this global");
             return;
@@ -847,6 +985,16 @@ impl Client {
                 self.send(id, wl_shm::EV_FORMAT, &[Arg::Uint(wl_shm::FORMAT_ARGB8888)]);
                 self.send(id, wl_shm::EV_FORMAT, &[Arg::Uint(wl_shm::FORMAT_XRGB8888)]);
             }
+            // From version 4 on it asks for more (`feedback`).
+            zwp_linux_dmabuf_v1::ID if version < 4 => {
+                for [format, _, low, high] in PICTURES {
+                    if version >= 3 {
+                        self.send(id, zwp_linux_dmabuf_v1::EV_MODIFIER, &[Arg::Uint(format), Arg::Uint(high), Arg::Uint(low)]);
+                    } else if low == 0 {
+                        self.send(id, zwp_linux_dmabuf_v1::EV_FORMAT, &[Arg::Uint(format)]);
+                    }
+                }
+            }
             org_kde_kwin_server_decoration_manager::ID => {
                 let server = org_kde_kwin_server_decoration_manager::MODE_SERVER;
                 self.send(id, org_kde_kwin_server_decoration_manager::EV_DEFAULT_MODE, &[Arg::Uint(server)]);
@@ -859,16 +1007,7 @@ impl Client {
                 }
             }
             wl_output::ID => {
-                let (w, h) = host.screen();
-                // About 96 dots per inch.
-                let (mw, mh) = (w * 254 / 960, h * 254 / 960);
-                self.send(id, wl_output::EV_GEOMETRY, &[
-                    Arg::Int(0), Arg::Int(0), Arg::Int(mw), Arg::Int(mh),
-                    Arg::Int(wl_output::SUBPIXEL_UNKNOWN as i32), Arg::Str(Some(b"arcane")), Arg::Str(Some(b"screen")),
-                    Arg::Int(wl_output::TRANSFORM_NORMAL as i32),
-                ]);
-                let flags = wl_output::MODE_CURRENT | wl_output::MODE_PREFERRED;
-                self.send(id, wl_output::EV_MODE, &[Arg::Uint(flags), Arg::Int(w), Arg::Int(h), Arg::Int(60_000)]);
+                self.output_size(id, host.screen());
                 if version >= 2 {
                     self.send(id, wl_output::EV_SCALE, &[Arg::Int(1)]);
                 }
@@ -881,6 +1020,35 @@ impl Client {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Tells output `id` how large the screen is.
+    fn output_size(&mut self, id: u32, (w, h): (i32, i32)) {
+        // About 96 dots per inch.
+        let (mw, mh) = (w * 254 / 960, h * 254 / 960);
+        self.send(id, wl_output::EV_GEOMETRY, &[
+            Arg::Int(0), Arg::Int(0), Arg::Int(mw), Arg::Int(mh),
+            Arg::Int(wl_output::SUBPIXEL_UNKNOWN as i32), Arg::Str(Some(b"arcane")), Arg::Str(Some(b"screen")),
+            Arg::Int(wl_output::TRANSFORM_NORMAL as i32),
+        ]);
+        let flags = wl_output::MODE_CURRENT | wl_output::MODE_PREFERRED;
+        self.send(id, wl_output::EV_MODE, &[Arg::Uint(flags), Arg::Int(w), Arg::Int(h), Arg::Int(60_000)]);
+    }
+
+    /// The screen has another size: every output the client has is told.
+    pub fn new_screen(&mut self, host: &impl Host) {
+        // Not a client that reads nothing: it would be cut off for that.
+        let mut from = if self.outlen < self.out.len() / 2 { 0 } else { u32::MAX };
+        // One at a time: sending needs the client whole.
+        loop {
+            let next = self.objects.iter().find(|(id, o)| *id >= from && o.iface == wl_output::ID).map(|(id, o)| (id, o.version));
+            let Some((id, version)) = next else { return };
+            self.output_size(id, host.screen());
+            if version >= 2 {
+                self.send(id, wl_output::EV_DONE, &[]);
+            }
+            from = id + 1;
         }
     }
 
@@ -1662,6 +1830,12 @@ impl Client {
                 host.release(p.mem);
                 *p = Pool::default();
             }
+        }
+        for p in self.params.iter_mut() {
+            if p.mem.is_mem() {
+                host.release(p.mem);
+            }
+            *p = Params::default();
         }
         self.ninfd = 0;
         self.noutfd = 0;

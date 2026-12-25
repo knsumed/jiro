@@ -470,7 +470,7 @@ fn may_grow(lx: &Lx, len: u64, own: bool, over: (u64, u64)) -> bool {
 }
 
 pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let (addr, len, prot, fl, fd, off) = (a[0], a[1], (a[2] & 7) as u8, a[3], a[4] as i32 as i64, a[5]);
+    let (addr, len, prot, fl, fd, mut off) = (a[0], a[1], (a[2] & 7) as u8, a[3], a[4] as i32 as i64, a[5]);
     if len == 0 || off % PAGE != 0 {
         return Err(-EINVAL);
     }
@@ -495,6 +495,11 @@ pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
                     return Err(-EINVAL);
                 }
                 shared = Some((mem, gen, false));
+                None
+            }
+            Some(Fd::Drm { id, gen, .. }) => {
+                let (mem, gen, at) = super::drm::mapping(*id, *gen, off, len).and_then(|m| if fl & MAP_SHARED != 0 { Ok(m) } else { Err(-EINVAL) })?;
+                (off, shared) = (at, Some((mem, gen, false)));
                 None
             }
             Some(Fd::Mem { id, gen, ro, .. }) => {

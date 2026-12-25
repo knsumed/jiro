@@ -185,4 +185,5 @@ pub fn draw_cells(cells: &[u16; WIDTH * HEIGHT], paper: u32) {
         }
     }
     crate::fb::present(Rect::new(0, 0, w(), h()));
+    crate::gpu::finish();
 }

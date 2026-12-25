@@ -8,9 +8,12 @@
 //! wallpaper arcane
 //! login arcane
 //! style glass
+//! screen 1280x800
 //! ```
 //!
 //! or `wallpaper /arcane/home/pictures/sea.png`, `login wallpaper`.
+
+use core::fmt::Write;
 
 use crate::gfx::Color;
 
@@ -109,6 +112,8 @@ pub struct Look {
     pub login: Front,
     /// Liquid glass, rather than arcane's first flat look.
     pub glass: bool,
+    /// The screen's size, if the user chose one.
+    pub screen: Option<(u16, u16)>,
     picture: [u8; PICTURE_MAX],
     picture_len: usize,
 }
@@ -121,7 +126,7 @@ impl Default for Look {
 
 impl Look {
     pub const fn new() -> Look {
-        Look { accent: JINX, wall: Wall::Arcane, login: Front::Arcane, glass: true, picture: [0; PICTURE_MAX], picture_len: 0 }
+        Look { accent: JINX, wall: Wall::Arcane, login: Front::Arcane, glass: true, screen: None, picture: [0; PICTURE_MAX], picture_len: 0 }
     }
 
     /// The picture's path ("" if none).
@@ -173,10 +178,19 @@ impl Look {
                 _ => {}
             }
         }
+        for v in text.lines().filter_map(|l| l.trim().strip_prefix("screen ")) {
+            if let Some((w, h)) = v.trim().split_once('x') {
+                look.screen = w.parse().ok().zip(h.parse().ok());
+            }
+        }
         look
     }
 
     pub fn write(&self, out: &mut [u8; FILE_MAX]) -> usize {
+        let mut screen = crate::settings::draw::Buf::<20>::new();
+        if let Some((w, h)) = self.screen {
+            let _ = writeln!(screen, "screen {w}x{h}");
+        }
         let mut n = 0;
         let mut put = |s: &str| {
             let k = s.len().min(FILE_MAX - n);
@@ -198,6 +212,7 @@ impl Look {
         put("\nlogin ");
         put(FRONTS.iter().find(|x| x.0 == self.login).map_or("arcane", |x| x.1));
         put(if self.glass { "\nstyle glass\n" } else { "\nstyle classic\n" });
+        put(screen.as_str());
         n
     }
 }

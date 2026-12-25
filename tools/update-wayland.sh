@@ -72,6 +72,7 @@ if [ "${1:-}" = --latest ]; then
   cp "$wp/stable/xdg-shell/xdg-shell.xml" jinxed/protocols/
   cp "$wp/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml" jinxed/protocols/
   cp "$wp/stable/viewporter/viewporter.xml" jinxed/protocols/
+  cp "$wp/stable/linux-dmabuf/linux-dmabuf-v1.xml" jinxed/protocols/
   (cd jinxed && cargo test --lib --quiet wl::)
   echo "update-wayland: protocols updated, jinxed's Wayland tests pass"
 fi

@@ -22,7 +22,7 @@ use jinxed::linux::{page_down, PAGE};
 use jinxed::memory::paging::{PageTables, BORROWED};
 use jinxed::tasks::{self, State, JSH};
 
-use super::{files, jobs, memfd, misc, opens, shm, signal, snd, Lx};
+use super::{drm, files, jobs, memfd, misc, opens, shm, signal, snd, Lx};
 use crate::cputime;
 use crate::process::{self, Identity};
 use crate::{block, media, netdev, rng, sched};
@@ -82,6 +82,9 @@ struct Found<'a> {
 /// What is at `path`, for a program with this view.
 fn found<'a>(view: Option<&View>, path: &'a str) -> Result<Found<'a>, i64> {
     let node = procfs::find(path).ok_or(-ENOENT)?;
+    if procfs::is_gpu(path) && !gpu(view) {
+        return Err(-ENOENT);
+    }
     let mut f = Found { node, task: None, whole: false };
     if node.pid != 0 {
         let (slot, t) = task(view, node.pid).ok_or(-ENOENT)?;
@@ -105,6 +108,11 @@ fn found<'a>(view: Option<&View>, path: &'a str) -> Result<Found<'a>, i64> {
         },
     };
     if known { Ok(f) } else { Err(-ENOENT) }
+}
+
+/// Is the host's GPU there, for a program with this view?
+fn gpu(view: Option<&View>) -> bool {
+    view.is_none() && drm::there(None)
 }
 
 /// Is the network card there, for a program with this view?
@@ -189,7 +197,7 @@ pub fn list(path: &str, from: u64, mut add: impl FnMut(&str, Kind, u64) -> bool)
             What::Device | What::Terminal => Kind::Char,
             _ => Kind::File,
         };
-        if !add(name, kind, i as u64) {
+        if (!procfs::is_gpu_in(path, name) || gpu(view)) && !add(name, kind, i as u64) {
             return Ok(());
         }
     }
@@ -315,6 +323,7 @@ fn open_file(w: &mut Window, view: Option<&View>, f: Fd) {
         Fd::Zero => write!(w, "/dev/zero"),
         Fd::Random => write!(w, "/dev/urandom"),
         Fd::Full => write!(w, "/dev/full"),
+        Fd::Drm { .. } => write!(w, "/dev/dri/renderD128"),
         Fd::Pcm { id, .. } => write!(w, "/dev/snd/pcmC0D0{}", if snd::what(id) == Snd::Record { "c" } else { "p" }),
         Fd::Ctl { .. } => write!(w, "/dev/snd/controlC0"),
         Fd::Input { id, .. } => write!(w, "/dev/input/event{id}"),
@@ -799,6 +808,10 @@ fn of_machine(w: &mut Window, view: Option<&View>, what: File, name: &str) {
                 File::Removable => writeln!(w, "{}", d.removable() as u8),
                 _ => writeln!(w, "{}", d.sectors()),
             };
+        }
+        File::GpuPlace => {
+            let (bus, slot, func) = crate::gpu::slot();
+            let _ = writeln!(w, "DRIVER=virtio-pci\nPCI_CLASS=30000\nPCI_ID=1AF4:1050\nPCI_SUBSYS_ID=1AF4:1100\nPCI_SLOT_NAME=0000:{bus:02x}:{slot:02x}.{func}");
         }
         _ => interface(w, what, name == "lo"),
     }

@@ -214,6 +214,7 @@ pub fn path(view: Option<&View>, cwd: &Path, p: &[u8]) -> Result<abi::Target, i6
     let full = fs::resolve(&v.shown(cwd.as_str()), s).map_err(|_| -ENAMETOOLONG)?;
     match abi::device(full.as_str()) {
         Some(abi::Target::Snd(_)) if !v.sound => Err(-abi::ENOENT),
+        Some(abi::Target::Gpu) => Err(-abi::ENOENT),
         // Gamepads, if it is shown their folder.
         Some(abi::Target::Pad(_)) if !v.pads() => Err(-abi::ENOENT),
         Some(t) => Ok(t),

@@ -15,12 +15,12 @@ use jinxed::keymap::{self, LAYOUTS};
 use jinxed::linux::fds::Fd;
 use jinxed::memory::PAGE;
 use jinxed::wl::keys::Keys;
-use jinxed::wl::server::{Client, FdRef, Host, Layer, View, MAX_LAYERS};
+use jinxed::wl::server::{Client, FdRef, Host, Layer, View, MAX_LAYERS, PICTURES};
 
 use crate::lx::io::Seen;
-use crate::lx::{memfd, sock};
+use crate::lx::{drm, memfd, signal, sock};
 use crate::process::{self, Files};
-use crate::{disk, sched, ui};
+use crate::{disk, gpu, sched, ui};
 
 pub const SOCKET: &str = jinxed::linux::abi::WAYLAND_SOCKET;
 pub const RUNTIME_DIR_ENV: &[u8] = b"XDG_RUNTIME_DIR=/arcane/run";
@@ -62,6 +62,8 @@ struct State {
     /// Each layout's keymap memfd and its size (NUL included), made when
     /// first asked for and kept for good.
     keymaps: [Option<(u8, u16, u32)>; LAYOUTS.len()],
+    /// The table of the pictures the host's GPU draws, the same.
+    pictures: Option<(u8, u16)>,
     /// The layout the clients have.
     layout: usize,
     last_tick: u64,
@@ -74,29 +76,91 @@ struct State {
     asked: [u32; MAX_SHOWS],
 }
 
+/// What a window shows: its size and its first `n` layers (0: nothing to
+/// draw), and what changed.
+#[derive(Clone, Copy)]
+struct Picture {
+    n: usize,
+    w: i32,
+    h: i32,
+    layers: [Layer; MAX_LAYERS],
+    dirty: Rect,
+}
+
 #[derive(Clone, Copy)]
 struct Show {
     win: u32,
     /// Copied since the last tick.
     copied: bool,
-    /// The newest picture, to draw at the next tick: the window's size
-    /// and its first `later` layers.
-    later: usize,
-    w: i32,
-    h: i32,
-    layers: [Layer; MAX_LAYERS],
-    /// What changed in all the pictures since the last copy.
-    dirty: Rect,
+    /// The newest picture, to draw at the next tick; what changed in all of
+    /// them since the last copy.
+    later: Picture,
+    /// One drawn by the host's GPU, which writes it in memory: drawn when
+    /// the command `ticket` is done, before `later`'s turn comes.
+    coming: Picture,
+    ticket: u64,
 }
 
 const MAX_SHOWS: usize = jinxed::desktop::MAX_WINDOWS;
 const NO_VIEW: View = View { mem: FdRef::NONE, offset: 0, w: 0, h: 0, stride: 0, format: 0 };
-const NO_SHOW: Show = Show { win: 0, copied: false, later: 0, w: 0, h: 0, layers: [Layer { view: NO_VIEW, x: 0, y: 0 }; MAX_LAYERS], dirty: Rect::EMPTY };
+const NO_PICTURE: Picture = Picture { n: 0, w: 0, h: 0, layers: [Layer { view: NO_VIEW, x: 0, y: 0 }; MAX_LAYERS], dirty: Rect::EMPTY };
+const NO_SHOW: Show = Show { win: 0, copied: false, later: NO_PICTURE, coming: NO_PICTURE, ticket: 0 };
+
+impl Picture {
+    /// The memory of its layers that the GPU drew.
+    fn drawn(&self) -> impl Iterator<Item = &View> {
+        self.layers[..self.n].iter().map(|l| &l.view).filter(|v| drm::is_picture((v.mem.id, v.mem.gen)))
+    }
+
+    /// Shows it in window `win`, once.
+    fn show(&mut self, win: u32) -> bool {
+        let n = core::mem::take(&mut self.n);
+        ui::wl_show(win, self.w, self.h, &self.layers[..n], core::mem::replace(&mut self.dirty, Rect::EMPTY))
+    }
+}
+
+impl Show {
+    /// `later`'s turn: it is drawn, or first fetched from the GPU.
+    /// shortcut: all of each buffer comes, changed or not; ask for less
+    /// when large windows are too slow.
+    fn go(&mut self) -> bool {
+        if self.coming.n > 0 || self.later.n == 0 {
+            return true;
+        }
+        let mut ticket = 0;
+        for v in self.later.drawn() {
+            // Its rows start at 0; a part of it (a viewport) is inside.
+            let rows = v.offset / v.stride as u64 + v.h as u64;
+            let width = v.offset % v.stride as u64 / 4 + v.w as u64;
+            match drm::fetch((v.mem.id, v.mem.gen), width as u32, rows as u32, v.stride as u32) {
+                Some(t) => ticket = t,
+                // The next tick asks again.
+                None => return true,
+            }
+        }
+        if ticket == 0 {
+            self.copied = true;
+            return self.later.show(self.win);
+        }
+        (self.coming, self.ticket) = (self.later, ticket);
+        (self.later.n, self.later.dirty) = (0, Rect::EMPTY);
+        true
+    }
+
+    /// Draws what came from the GPU.
+    fn arrived(&mut self) {
+        if self.coming.n > 0 && !gpu::busy(self.ticket) {
+            self.copied = true;
+            self.coming.show(self.win);
+        }
+    }
+}
 
 static mut STATE: State = State {
     conns: [NO_CONN; MAX_CLIENTS],
     keys: Keys::new(),
     keymaps: [None; LAYOUTS.len()],
+    pictures: None,
     layout: 0,
     last_tick: 0,
     focus: None,
@@ -165,15 +229,10 @@ impl Host for Jinxed {
         };
         let s = &mut shows[s];
         s.win = win;
-        if s.copied {
-            let n = layers.len().min(MAX_LAYERS);
-            s.layers[..n].copy_from_slice(&layers[..n]);
-            (s.later, s.w, s.h) = (n.max(1), w, h);
-            s.dirty = s.dirty.union(dirty);
-            return true;
-        }
-        s.copied = true;
-        ui::wl_show(win, w, h, layers, dirty)
+        let n = layers.len().min(MAX_LAYERS);
+        s.later.layers[..n].copy_from_slice(&layers[..n]);
+        (s.later.n, s.later.w, s.later.h, s.later.dirty) = (n, w, h, s.later.dirty.union(dirty));
+        s.copied || s.go()
     }
 
     fn keep(&mut self, f: FdRef) -> bool {
@@ -199,6 +258,41 @@ impl Host for Jinxed {
     fn screen(&self) -> (i32, i32) {
         (jinxed::desktop::w(), jinxed::desktop::h())
     }
+
+    fn gpu(&mut self) -> Option<(FdRef, u32)> {
+        let at = sched::slot_of(self.task).map_or(0, sched::linux_of);
+        if at == 0 || !drm::there(Some(&*signal::lx_at(at))) {
+            return None;
+        }
+        let st = state();
+        if st.pictures.is_none() {
+            st.pictures = table();
+        }
+        st.pictures.map(|(id, gen)| (FdRef::mem(id, gen), core::mem::size_of_val(&PICTURES) as u32))
+    }
+
+    fn picture(&self, f: FdRef, w: i32, h: i32, offset: u32, stride: u32) -> bool {
+        f.is_mem() && drm::picture((f.id, f.gen), w, h, offset, stride)
+    }
+}
+
+/// Jinxed's own memfd from here on: clients may only read it.
+fn seal(id: u8, gen: u16) -> Option<()> {
+    memfd::keep(id, gen);
+    let all = memfd::SEAL_SHRINK | memfd::SEAL_GROW | memfd::SEAL_WRITE | memfd::SEAL_SEAL;
+    memfd::add_seals(id, gen, all, false).ok().map(|_| ())
+}
+
+/// The table of the GPU's pictures.
+fn table() -> Option<(u8, u16)> {
+    let (id, gen) = memfd::new(core::mem::size_of_val(&PICTURES) as u64).ok()?;
+    for (i, w) in PICTURES.as_flattened().iter().enumerate() {
+        if memfd::copy(id, gen, 4 * i as u64, &mut w.to_le_bytes(), true) < 4 {
+            return None;
+        }
+    }
+    seal(id, gen)?;
+    Some((id, gen))
 }
 
 /// The layout the keyboard types with, in `LAYOUTS`.
@@ -233,9 +327,7 @@ fn load_keymap(symbols: &str) -> Option<(u8, u16, u32)> {
     }
     // The NUL at the end (the size counts it).
     memfd::copy(id, gen, size as u64, &mut [0], true);
-    memfd::keep(id, gen);
-    let all = memfd::SEAL_SHRINK | memfd::SEAL_GROW | memfd::SEAL_WRITE | memfd::SEAL_SEAL;
-    memfd::add_seals(id, gen, all, false).ok()?;
+    seal(id, gen)?;
     Some((id, gen, size + 1))
 }
 
@@ -347,17 +439,19 @@ pub fn poll(now: u64) {
             client(k).new_keymap(&mut Jinxed { task: k.task });
         }
     }
+    st.shows.iter_mut().for_each(Show::arrived);
     if now >= st.last_tick + FRAME_MS {
         st.last_tick = now;
         for s in st.shows.iter_mut().filter(|s| s.win != 0) {
-            s.copied = s.later > 0;
-            if s.later > 0 {
-                let n = core::mem::take(&mut s.later);
-                ui::wl_show(s.win, s.w, s.h, &s.layers[..n], core::mem::replace(&mut s.dirty, Rect::EMPTY));
-            }
+            s.copied = false;
+            s.go();
         }
         for k in st.conns.iter().filter(|c| c.used) {
-            client(k).tick(now as u32);
+            // Not one whose GPU is behind already.
+            let cl = client(k);
+            if !st.shows.iter().any(|s| s.coming.n > 0 && cl.has_window(s.win)) {
+                cl.tick(now as u32);
+            }
         }
     }
     for c in 0..MAX_CLIENTS as u8 {
@@ -365,10 +459,23 @@ pub fn poll(now: u64) {
     }
 }
 
+/// The screen has another size: the clients' outputs are told.
+pub fn screen_changed() {
+    for (c, k) in state().conns.iter().enumerate().filter(|(_, c)| c.used) {
+        let cl = client(k);
+        cl.first_size = ui::wl_first_size();
+        cl.new_screen(&Jinxed { task: k.task });
+        flush(c as u8);
+    }
+}
+
 /// When `poll` has frame callbacks to answer or pixels to copy.
 pub fn next_due() -> Option<u64> {
     let st = state();
-    let later = st.shows.iter().any(|s| s.later > 0);
+    if st.shows.iter().any(|s| s.coming.n > 0) {
+        return Some(sched::now_ms() + 2);
+    }
+    let later = st.shows.iter().any(|s| s.later.n > 0);
     (later || st.conns.iter().filter(|c| c.used).any(|k| client(k).waiting())).then_some(st.last_tick + FRAME_MS)
 }
 

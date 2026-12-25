@@ -11,6 +11,7 @@ mod attrs;
 pub mod bus;
 mod compat;
 mod copy;
+pub mod drm;
 mod epoll;
 mod event;
 mod fifo;

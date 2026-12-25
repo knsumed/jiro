@@ -23,6 +23,8 @@
 # 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
 # 14. vulkan: Vulkan on the CPU (lavapipe), vulkaninfo and vkcube
+# 18. resolution: another size for the screen while arcane runs; gl: OpenGL with
+#     the host's GPU (virgl)
 # 17. procfs: /proc, /sys and /dev, by a test and by ps, top, lsof...
 # 16. wine: Windows programs through Wine, a console one, a window and Direct3D 11
 # 14. net, inet, tls, tabi, ipv6: the network (arcane's programs, then Linux
@@ -102,9 +104,15 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
     *) drives+=(-drive "format=raw,file=$BOOT_DISK,index=1") ;;
   esac
   # BOOT_VGA: the display adapter. cirrus (the default) has no BGA, so arcane
-  # stays in text mode and build/NAME.vga holds the screen; std gives the
-  # desktop, saved as build/NAME.ppm.
-  local vga=${BOOT_VGA:-cirrus}
+  # stays in text mode and build/NAME.vga holds the screen; std and virtio
+  # give the desktop, saved as build/NAME.ppm.
+  # gl: virtio-gpu that draws with the host's GPU (its OpenGL: Mesa's, on the
+  # CPU here), on an X screen of its own; xshot:NAME takes its picture.
+  local vga=${BOOT_VGA:-cirrus} run=() show=(-vga "${BOOT_VGA:-cirrus}" -display none)
+  if [ "$vga" = gl ]; then
+    run=(xvfb-run -a -f build/xauth -s "-screen 0 1280x800x24")
+    show=(-vga none -device virtio-vga-gl -display "sdl,gl=on")
+  fi
   { for _ in $(seq 300); do grep -q "kumi: menu" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     # shellcheck disable=SC2086
     send ${BOOT_MENU-ret}
@@ -113,13 +121,13 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
     for _ in $(seq 200); do grep -aq "jyu: ready" "build/$name.serial" 2>/dev/null && break; sleep 0.1; done
     send "$@"
     sleep "${BOOT_WAIT:-1}"; echo "pmemsave 0xb8000 4000 build/$name.vga"
-    [ "$vga" = std ] && echo "screendump build/$name.ppm"
+    [ "$vga" = cirrus ] || echo "screendump build/$name.ppm"
     sleep 1; echo "quit"; } |
     # shellcheck disable=SC2086
     # BOOT_REBOOT="": the machine starts again when it is reset.
     # BOOT_CPU: the CPU model; "max" has RDRAND, as PCs since 2012-2015 do.
-    timeout "${BOOT_TIMEOUT:-90}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} -vga "$vga" \
-      -display none -serial "file:build/$name.serial" -monitor stdio ${BOOT_REBOOT--no-reboot} >/dev/null 2>&1
+    timeout "${BOOT_TIMEOUT:-90}" "${run[@]}" qemu-system-x86_64 -cpu "${BOOT_CPU:-max}" "${drives[@]}" ${BOOT_EXTRA:-} \
+      "${show[@]}" -serial "file:build/$name.serial" -monitor stdio ${BOOT_REBOOT--no-reboot} >/dev/null 2>&1
 }
 
 # The files on the disk tools/build.sh made, and $1 more.
@@ -142,11 +150,16 @@ send() {
       # two that must be done at once
       mon:*) echo "${k#mon:}" | tr ':;' ' \n'; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
+      # xshot:NAME: the same with BOOT_VGA=gl, whose screen QEMU has not
+      xshot:*) XAUTHORITY=build/xauth DISPLAY=$(xauth -f build/xauth list 2>/dev/null | sed -n '1s/.*unix\(:[0-9]*\).*/\1/p') \
+        import -window root "ppm:build/${k#xshot:}.ppm" ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
       # usb:NAME=HEX: device NAME of tests/usb/devices.py sends this;
       # qmp:EVENT: tests/usb/qmp.py's
       usb:*) echo "${k#usb:}" >> build/usbdev/say; sleep 0.15 ;;
+      # vnc:ARGS: tests/graphics/vnc.py's, ':' for spaces; build/NAME.vnc has what it says
+      vnc:*) python3 tests/graphics/vnc.py build/vnc.sock $(echo "${k#vnc:}" | tr ':' ' ') >> "build/$name.vnc" 2>&1 ;;
       qmp:*) python3 tests/usb/qmp.py build/qmp.sock "${k#qmp:}" >&2 ;;
       *) echo "sendkey $k"; sleep 0.15 ;;
     esac
@@ -231,6 +244,12 @@ want = sys.argv[4]
 sys.exit(0 if (got == want) != (sys.argv[5:] == ["not"]) else 1)' "build/$1.ppm" "$2" "$3" "$4" "${5:-}" 2>/dev/null
   then echo "PASS [$1] pixel $2,$3 ${5:+not }$4"
   else echo "FAIL [$1] pixel $2,$3 should ${5:+not }be $4"; ok=0; fi
+}
+
+# shot_size SHOT W H: build/SHOT.ppm is that large
+shot_size() {
+  if [ "$(sed -n 2p "build/$1.ppm" 2>/dev/null)" = "$2 $3" ]; then echo "PASS [$1] $2x$3"
+  else echo "FAIL [$1] should be $2x$3"; ok=0; fi
 }
 
 # pixel_near NAME X Y RRGGBB: within 24 of each channel (pictures, JPEG)
@@ -621,6 +640,65 @@ serial_has settings2 "wallpaper: /arcane/home/pictures/dusk.jpg (1280x800)"
 pixel_near set-again 100 560 de7a48
 pixel_near set-again 1200 100 271d35
 pixel set-again 310 69 3a7bd5
+# resolution: the display page of the settings, on virtio-gpu, then on
+# Bochs's adapter: a smaller screen that nobody keeps goes back by itself,
+# one that is kept is there at the next start. (The settings moved left to be
+# on the smaller screen, and stay there.) The host makes its window
+# larger, on the desktop, on the lock screen and in a text session. Nothing
+# is lost on the way: as much memory is in use as before. With too little of
+# it, nothing changes.
+res_page="302,782 click pause1 250,217 click pause1"
+cp build/arcane-disk.img build/resolution-disk.img
+rm -f build/resolution*.vnc
+# shellcheck disable=SC2046,SC2086
+BOOT_TIMEOUT=170 BOOT_VGA=virtio BOOT_EXTRA="-vnc unix:build/vnc.sock" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution \
+  $(keys "jfetch") $(mouse $res_page 568,324 click 568,324 click 819,324 click 640,400) until:1024x768:now pause2 shot:res-asks until:1280x800:now pause2 shot:res-back \
+  $(mouse 500,324 click 500,324 click 751,324 click) pause3 left ret pause2 shot:res-kept vnc:pointer vnc:size:1600:900 until:1600x900:now pause3 shot:res-window \
+  vnc:size:1280:800 pause3 alt-tab pause1 $(keys "jfetch" "cat /arcane/system/appearance.txt")
+serial_has resolution "screen: 1024x768 now"
+serial_has resolution "screen: 1280x800 now"
+serial_has resolution "screen: 1600x900 now"
+serial_has resolution "screen 1024x768"
+shot_size res-asks 1024 768
+shot_size res-back 1280 800
+shot_size res-kept 1024 768
+shot_size res-window 1600 900
+# The taskbar at the new bottom, and its line.
+pixel res-asks 600 767 161020
+pixel res-kept 600 732 54486a
+pixel res-window 700 899 161020
+if grep -q "^64x64, [0-9]* pixels, at 0,0: 000000 -" build/resolution.vnc; then echo "PASS [resolution] the screen has its own pointer"
+else echo "FAIL [resolution] no pointer: $(cat build/resolution.vnc)"; ok=0; fi
+if [ "$(grep -o "memory: [0-9]* MiB / " build/resolution.serial | sort | uniq -c | awk '{print $1}')" = 2 ]; then echo "PASS [resolution] as much memory in use as before"
+else echo "FAIL [resolution] memory: $(grep -o "memory: [0-9]* MiB / " build/resolution.serial | tr '\n' ' ')"; ok=0; fi
+# Bochs's adapter: 1024x768 from the start; then smaller, and back at once.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-std shot:res-again \
+  $(mouse 302,750 click pause1 122,201 click pause1 440,308 click 691,308 click) until:800x600:now pause2 shot:res-small ret pause3 shot:res-again2
+serial_has resolution-std "screen: 1024x768 now"
+serial_has resolution-std "screen: 800x600 now"
+shot_size res-again 1024 768
+shot_size res-small 800 600
+shot_size res-again2 1024 768
+pixel res-again 600 732 54486a
+pixel res-again2 600 732 54486a
+# The glass look has more that is as large as the screen; 96 MiB are enough
+# for arcane, not for four times that.
+rm -rf build/res-root && cp -r build/root build/res-root && rm build/res-root/arcane/system/appearance.txt
+jfs/target/release/mkjfs build/resolution-disk.img build/res-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=virtio BOOT_EXTRA="-m 96" BOOT_WAIT=2 BOOT_DISK=build/resolution-disk.img boot build/arcane.img resolution-low \
+  $(mouse 785,755 click pause1 250,218 click pause1 568,317 click click click click click 820,317 click 640,400) pause2 shot:res-no \
+  $(mouse 740,317 click click 820,317 click) until:1440x900:now pause3 shot:res-glass
+serial_has resolution-low "screen: not 2560x1440: not enough memory for that size"
+serial_has resolution-low "screen: 1440x900 now"
+shot_size res-no 1280 800
+shot_size res-glass 1440 900
+rm -rf build/res-root
+for f in resolution resolution-std resolution-low; do
+  if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+done
+
 # settings-huge: a picture far too big for memory (a 54-byte BMP header
 # saying 8192x4096) as the wallpaper at boot, with 128 MiB of memory: it is
 # refused and arcane starts. Then the two pictures, taken in turn many times,
@@ -1520,6 +1598,50 @@ else
   echo "FAIL [vulkan] no build/vulkan/root (run tools/make-vulkan.sh)"; ok=0
 fi
 
+# gl: OpenGL (Mesa, tools/make-gl.sh) with the host's GPU, through virtio-gpu
+# and the render node: calls with nonsense in them and what programs leave
+# (tests/linux/drm.c), a triangle drawn and read back, weston's client in a
+# window of the desktop while another program draws for ever and is killed.
+# Without such a GPU there is no node, and Mesa draws on the CPU.
+if [ -d build/gl/root ] && command -v xvfb-run import >/dev/null; then
+  mkdir -p build/linux-tests && musl-gcc -static-pie -O2 -Wall -o build/linux-tests/drm tests/linux/drm.c
+  rm -rf build/gl-disk-root && cp -r build/root build/gl-disk-root
+  cp -r build/gl/root/. build/gl-disk-root/arcane/linux/ && cp build/linux-tests/drm build/gl-disk-root/arcane/home/
+  jfs/target/release/mkjfs build/gl-disk.img build/gl-disk-root >/dev/null && rm -rf build/gl-disk-root
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=240 BOOT_VGA=gl BOOT_EXTRA="-m 1G" BOOT_WAIT=1 BOOT_DISK=build/gl-disk.img boot build/arcane.img gl \
+    $(keys "run drm") until:drm:ok $(keys "run /arcane/linux/usr/bin/gltest") until:triangle:ok \
+    $(keys "go /arcane/linux/usr/bin/gltest forever") pause4 $(keys "run /arcane/linux/usr/bin/weston-simple-egl") until:frames:in xshot:gl-window \
+    esc pause2 $(keys "tasks") pause1 $(keys "kill 17") pause3 $(keys "run /arcane/linux/usr/bin/gltest" "tasks") pause4
+  for line in "the host's GPU can draw for programs" "drm: a texture went to the GPU and back" "drm: shared between files" "drm: nonsense refused" "drm: ok" \
+    "gl: virgl (" "frames in 5 seconds"; do
+    serial_has gl "$line"
+  done
+  n=$(grep -c "gl: triangle ok" build/gl.serial)
+  if [ "$n" = 2 ]; then echo "PASS [gl] another program draws after one was killed"
+  else echo "FAIL [gl] $n triangles, expected 2"; ok=0; fi
+  # The three corners' colours are pure ones, nothing else on the desktop.
+  if python3 -c '
+import sys
+from PIL import Image
+px = list(Image.open("build/gl-window.ppm").convert("RGB").getdata())
+near = lambda c: sum(all(abs(a - b) < 40 for a, b in zip(p, c)) for p in px)
+sys.exit(0 if all(near(c) > 40 for c in ((255, 0, 0), (0, 255, 0), (0, 0, 255))) else 1)' 2>/dev/null
+  then echo "PASS [gl] the triangle is in its window"
+  else echo "FAIL [gl] no triangle in a window"; ok=0; fi
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=120 BOOT_VGA=std BOOT_EXTRA="-m 1G" BOOT_DISK=build/gl-disk.img boot build/arcane.img gl-none \
+    $(keys "run drm none" "run /arcane/linux/usr/bin/gltest") until:triangle:ok
+  serial_has gl-none "drm: none here"
+  serial_has gl-none "gl: llvmpipe ("
+  serial_has gl-none "gl: triangle ok"
+  for f in gl gl-none; do
+    if grep -q "jinxed panic" "build/$f.serial" 2>/dev/null; then echo "FAIL [$f] unexpected panic"; ok=0; fi
+  done
+else
+  echo "FAIL [gl] no build/gl/root (run tools/make-gl.sh) or no xvfb-run"; ok=0
+fi
+
 # wine: Windows programs through Wine (tools/make-wine.sh): a console
 # program, then one with a window on the desktop through Wine's Wayland
 # driver, then Direct3D 11 through DXVK. Wine waits only 10 s for its
@@ -1625,6 +1747,24 @@ serial_has login-session "login: text session"
 serial_has login-session "jsh> help"
 pixel login-session 640 790 161020 not
 pixel login-session 5 5 000000
+
+# login-size: the window of the host changes at the login, then in a text
+# session: both are in the middle of the new screen.
+cp build/login-disk.img build/login-size-disk.img
+rm -f build/login-size.vnc
+# shellcheck disable=SC2046
+BOOT_VGA=virtio BOOT_EXTRA="-vnc unix:build/vnc.sock" BOOT_WAIT=2 BOOT_DISK=build/login-size-disk.img boot build/arcane.img login-size \
+  vnc:size:1024:768 pause2 shot:login-small $(mouse 732,499 click) a r c a n e minus t e s t ret pause4 \
+  vnc:size:1920:1080 pause2 $(keys "help") shot:login-large
+serial_has login-size "login: text session"
+serial_has login-size "jsh> help"
+shot_size login-small 1024 768
+shot_size login-large 1920 1080
+colours_in login-small 0 0 640 700 232323 3a7bd5 c9b98f
+# 80x25 cells, twice as large: 1280x800 in the middle.
+colours_in login-large 320 140 1280 800 000000 dddddd
+pixel login-large 300 500 000000
+if grep -q "jinxed panic" build/login-size.serial 2>/dev/null; then echo "FAIL [login-size] unexpected panic"; ok=0; fi
 
 # lock: Super+L, and lock in the menu, put the login back, where only the
 # password opens the desktop again and nothing typed reaches jsh; the

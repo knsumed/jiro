@@ -56,6 +56,7 @@ pub mod tasks;
 pub mod ticks;
 pub mod uart;
 pub mod usb;
+pub mod virtio_gpu;
 pub mod virtio_input;
 pub mod volume;
 pub mod wl;
