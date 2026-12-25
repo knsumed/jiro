@@ -26,6 +26,19 @@ pub struct FrameAllocator {
     /// By frame number: how many programs hold the frame besides the first
     /// (`fork` shares pages until one writes). Empty: no frame is shared.
     shares: &'static mut [u8],
+    /// The runs the drivers took when they started, and whether what is
+    /// taken now is for them (`keep`).
+    kept: &'static mut [Run],
+    keeping: bool,
+}
+
+/// `n` frames in a row (0: an empty place) a driver has, or had before it is
+/// started again.
+#[derive(Clone, Copy, Default)]
+pub struct Run {
+    at: u64,
+    n: u32,
+    used: bool,
 }
 
 /// Frames jinxed reaches at `frame + offset` (its map of all memory), not
@@ -163,6 +176,8 @@ impl FrameAllocator {
             total: 0,
             high: None,
             shares: &mut [],
+            kept: &mut [],
+            keeping: false,
         };
 
         // 1. Usable entries, clipped to the floor and aligned inward.
@@ -227,8 +242,63 @@ impl FrameAllocator {
         self.count = n;
     }
 
+    /// Gives the list of what drivers take a place, all empty.
+    pub fn set_kept(&mut self, runs: &'static mut [Run]) {
+        self.kept = runs;
+    }
+
+    /// From now on what is taken is (or is not) a driver's, which takes the
+    /// same again when it is started again after a sleep: it gets the same
+    /// frames, not new ones each time. What it was before.
+    // shortcut: what does not fit in the list is lost at each sleep, make it
+    // longer if a PC has more devices than that.
+    pub fn keep(&mut self, on: bool) -> bool {
+        core::mem::replace(&mut self.keeping, on)
+    }
+
+    /// Nothing uses the drivers' frames any more: they are started again.
+    pub fn start_again(&mut self) {
+        self.kept.iter_mut().for_each(|r| r.used = false);
+    }
+
+    /// They are all started: what they did not take again (a card that is
+    /// gone) is free.
+    pub fn started_again(&mut self) {
+        for i in 0..self.kept.len() {
+            let r = self.kept[i];
+            if r.n > 0 && !r.used {
+                self.kept[i] = Run::default();
+                self.free_contiguous(r.at, r.n as u64);
+            }
+        }
+    }
+
+    /// `n` frames for a driver: those it had, or new ones.
+    fn take_kept(&mut self, n: u64) -> Option<u64> {
+        if let Some(r) = self.kept.iter_mut().find(|r| !r.used && r.n as u64 == n && n > 0) {
+            r.used = true;
+            return Some(r.at);
+        }
+        let at = if n == 1 { self.take() } else { self.take_run(n) }?;
+        if let Some(r) = self.kept.iter_mut().find(|r| r.n == 0) {
+            *r = Run { at, n: n as u32, used: true };
+        }
+        Some(at)
+    }
+
+    /// Whether the `n` frames at `at` are in the drivers' list: they stay
+    /// there, for the next one that wants as many.
+    fn back_to_kept(&mut self, at: u64, n: u64) -> bool {
+        let r = self.kept.iter_mut().find(|r| r.used && r.at == at && r.n as u64 == n);
+        r.map(|r| r.used = false).is_some()
+    }
+
     /// Next free frame (page-aligned physical address), or `None` when memory is exhausted.
     pub fn alloc(&mut self) -> Option<u64> {
+        if self.keeping { self.take_kept(1) } else { self.take() }
+    }
+
+    fn take(&mut self) -> Option<u64> {
         if self.freed != NONE {
             let f = self.freed;
             self.freed = link::take(f);
@@ -254,6 +324,10 @@ impl FrameAllocator {
     /// end of a range too short for them is given back frame by frame. When
     /// no range can hold them, nothing is taken.
     pub fn alloc_contiguous(&mut self, n: u64) -> Option<u64> {
+        if self.keeping { self.take_kept(n) } else { self.take_run(n) }
+    }
+
+    fn take_run(&mut self, n: u64) -> Option<u64> {
         let size = n.checked_mul(PAGE)?;
         if !self.fits(size) && !(n > 0 && n <= self.free_count() && gather::with_map(|map| self.gather(n, map))) {
             return None;
@@ -268,7 +342,7 @@ impl FrameAllocator {
             while self.next < end {
                 let f = self.next;
                 self.next += PAGE;
-                self.free(f);
+                self.put(f);
             }
             self.cur += 1;
             if self.cur < self.count {
@@ -287,12 +361,12 @@ impl FrameAllocator {
         if self.ranges[..self.count].iter().any(|r| r.1 / PAGE > bits) {
             return false;
         }
-        while let Some(f) = self.alloc() {
+        while let Some(f) = self.take() {
             map[(f / PAGE / 64) as usize] |= 1 << (f / PAGE % 64);
         }
         self.cur = 0;
         let (mut ranges, mut count) = (self.ranges, 0);
-        runs(map, n, &mut ranges, &mut count, |f| self.free(f));
+        runs(map, n, &mut ranges, &mut count, |f| self.put(f));
         (self.ranges, self.count) = (ranges, count);
         self.next = self.ranges[0].0;
         self.count > 0
@@ -309,6 +383,9 @@ impl FrameAllocator {
     /// last ones taken, the range gets them back whole for the next run;
     /// otherwise they go back one by one.
     pub fn free_contiguous(&mut self, at: u64, n: u64) {
+        if self.keeping && self.back_to_kept(at, n) {
+            return;
+        }
         if self.high.as_mut().is_some_and(|h| h.has(at) && h.free_run(at, n * PAGE)) {
             return;
         }
@@ -411,6 +488,12 @@ impl FrameAllocator {
             h.free(frame);
             return;
         }
+        if !self.keeping || !self.back_to_kept(frame, 1) {
+            self.put(frame);
+        }
+    }
+
+    fn put(&mut self, frame: u64) {
         link::set(frame, self.freed);
         self.freed = frame;
         self.freed_count += 1;
@@ -503,6 +586,51 @@ mod tests {
     }
 
     const MIB: u64 = 0x100000;
+
+    #[test]
+    fn drivers_get_their_frames_again() {
+        let mut fa = FrameAllocator::new(&[r(MIB, 100 * PAGE, USABLE)], 0, u64::MAX);
+        fa.set_kept(std::boxed::Box::leak(std::vec![Run::default(); 4].into_boxed_slice()));
+        assert!(!fa.keep(true));
+        let (a, b, c) = (fa.alloc().unwrap(), fa.alloc_contiguous(3).unwrap(), fa.alloc().unwrap());
+        // One it gave back is the next one's.
+        fa.free(c);
+        assert_eq!(fa.alloc(), Some(c));
+        assert!(fa.keep(false));
+        // What programs take and free is not theirs.
+        let d = fa.alloc().unwrap();
+        assert!(![a, b, b + PAGE, b + 2 * PAGE, c].contains(&d));
+        fa.free(d);
+        let before = fa.free_count();
+        for _ in 0..3 {
+            fa.start_again();
+            fa.keep(true);
+            // In another order, and one more frame than the last time.
+            assert_eq!(fa.alloc_contiguous(3), Some(b));
+            let mut one = [fa.alloc().unwrap(), fa.alloc().unwrap()];
+            one.sort();
+            assert_eq!(one, [a, c]);
+            fa.keep(false);
+            fa.started_again();
+            assert_eq!(fa.free_count(), before);
+        }
+        // A card that is gone: its frames are free, and not twice.
+        fa.start_again();
+        fa.started_again();
+        assert_eq!(fa.free_count(), before + 5);
+        let mut all: std::vec::Vec<u64> = core::iter::from_fn(|| fa.alloc()).collect();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), 100);
+        // A full list only loses what does not fit.
+        fa.free_contiguous(MIB, 100);
+        fa.keep(true);
+        assert!((0..6).all(|_| fa.alloc().is_some()));
+        fa.keep(false);
+        fa.start_again();
+        fa.started_again();
+        assert_eq!(fa.free_count(), 98);
+    }
 
     #[test]
     fn high_memory_is_for_programs() {

@@ -7,6 +7,7 @@ use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
 use crate::keymap::{Layout, LAYOUTS};
+use crate::sleep::{self, Sleep};
 use crate::region::{Region, LANGUAGES, ZONES};
 use crate::taskbar::{self, Config, Edge, Visibility, EDGES, MAX_SIZE, MIN_SIZE, VISIBILITIES};
 
@@ -132,6 +133,8 @@ pub struct Facts<'a> {
     pub disk_total: u64,
     pub uptime_ms: u64,
     pub power: crate::acpi::devices::State,
+    /// The machine has suspend to RAM; and its screen comes back after it.
+    pub suspend: (bool, bool),
 }
 
 /// The settings as they are now, which the pages show.
@@ -149,6 +152,7 @@ pub struct View<'a> {
     pub pictures: &'a [Name],
     pub services: &'a [Service],
     pub facts: &'a Facts<'a>,
+    pub sleep: Sleep,
     /// Why the last change did not happen ("not a picture arcane can read").
     pub note: Option<&'static str>,
 }
@@ -169,6 +173,8 @@ pub enum Effect {
     Region(Region),
     /// The clock from the network, on or off.
     Clock(bool),
+    Sleep(Sleep),
+    Suspend,
     Restart,
     ShutDown,
     Start(Name),
@@ -203,6 +209,9 @@ pub enum Hit {
     Language(i32),
     Zone(i32),
     Clock,
+    /// The lid, the power button, idle on battery, idle on mains.
+    Sleep(usize, i32),
+    Suspend,
     Restart,
     ShutDown,
     Service(usize),
@@ -343,6 +352,17 @@ impl Settings {
                 Effect::Region(region)
             }
             Hit::Clock => Effect::Clock(!v.clock.0),
+            Hit::Sleep(i, by) => {
+                let mut s = v.sleep;
+                match i {
+                    0 => s.lid = !s.lid,
+                    1 => s.button = !s.button,
+                    2 => s.battery = sleep::next(s.battery, by),
+                    _ => s.mains = sleep::next(s.mains, by),
+                }
+                Effect::Sleep(s)
+            }
+            Hit::Suspend => Effect::Suspend,
             Hit::Restart => Effect::Restart,
             Hit::ShutDown => Effect::ShutDown,
             Hit::Service(i) => match v.services[i] {
@@ -539,7 +559,8 @@ pub fn hit_at(s: Section, v: &View, x: i32, y: i32) -> Option<Hit> {
         Section::DateTime => {
             arrows(selector(0), x, y).map(Hit::Zone).or_else(|| clock_toggle().contains(x, y).then_some(Hit::Clock))
         }
-        Section::Power => first(2, &|i| power_button(i as i32), &|i| if i == 0 { Hit::Restart } else { Hit::ShutDown }),
+        Section::Power => first(3, &|i| power_button(i as i32), &|i| [Hit::Restart, Hit::ShutDown, Hit::Suspend][i])
+            .or_else(|| (0..4).find_map(|i| arrows(selector(i as i32 + 1), x, y).map(|by| Hit::Sleep(i, by)))),
         Section::Services => first(v.services.len().min(MAX_SERVICES), &service_button, &Hit::Service),
         _ => None,
     }

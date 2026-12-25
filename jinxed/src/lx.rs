@@ -55,6 +55,13 @@ use jinxed::settings::draw::Buf;
 use jinxed::linux::{page_down, page_up, INTERP32_BASE, INTERP32_END, INTERP_BASE, MMAP32_BASE, MMAP32_END, PAGE, SCRATCH32, SCRATCH32_END, STACK32_TOP, STACK_SIZE, STACK_TOP, USER_LOW};
 use jinxed::tasks::MAX_TASKS;
 
+/// The machine slept for `ms`: the programs' timers that count that ring
+/// sooner.
+pub fn slept(ms: u64) {
+    event::slept(ms);
+    timers::slept(ms);
+}
+
 use crate::arch::syscall64::Regs;
 use crate::process::{self, LoadError, Space};
 use crate::{arch, sched, serial};

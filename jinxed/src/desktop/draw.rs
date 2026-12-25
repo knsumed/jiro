@@ -436,15 +436,18 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
         }
         c.text(x0 + 46, r.y + 7, tr(name), if on { TEXT_BRIGHT } else { TEXT }, &font);
     }
-    // Footer: lock, restart and shut down, as plain links.
+    // Footer: lock, suspend, restart and shut down, as plain links.
     let f = menu.footer();
     line(c, f.y);
-    let lock = menu.lock_button();
-    let on = hover == Some(Row::Lock) && d.can_lock;
-    if on {
-        lit(c, lock);
+    let (pad, room) = super::Menu::footer_pads();
+    let [lock, suspend] = menu.left_buttons();
+    for (r, label, row, can) in [(lock, t!("lock"), Row::Lock, d.can_lock), (suspend, t!("suspend"), Row::Suspend, true)] {
+        let on = hover == Some(row) && can;
+        if on {
+            lit(c, r);
+        }
+        c.text(r.x + pad, r.y + 6, label, if !can { grey } else if on { TEXT_BRIGHT } else { TEXT }, &font);
     }
-    c.text(lock.x + 12, lock.y + 6, t!("lock"), if !d.can_lock { grey } else if on { TEXT_BRIGHT } else { TEXT }, &font);
     let [restart, shut] = menu.footer_buttons();
     for (r, label, icon, row) in [(restart, t!("restart"), &a.restart, Row::Restart), (shut, t!("shut down"), &a.shutdown, Row::ShutDown)] {
         let on = hover == Some(row);
@@ -452,8 +455,10 @@ fn menu(c: &mut Canvas, a: &Assets, d: &Desktop) {
             lit(c, r);
         }
         let icon_colour = if row == Row::ShutDown { accent() } else { dim };
-        c.mask(r.x + 12, r.y + 8, icon, icon_colour, 255);
-        c.text(r.x + 32, r.y + 6, label, if on { TEXT_BRIGHT } else { TEXT }, &font);
+        if room > 0 {
+            c.mask(r.x + pad, r.y + 8, icon, icon_colour, 255);
+        }
+        c.text(r.x + pad + room, r.y + 6, label, if on { TEXT_BRIGHT } else { TEXT }, &font);
     }
     if let Some(u) = under {
         u.restore(c, [LINE; 4], None);

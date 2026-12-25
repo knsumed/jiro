@@ -3,6 +3,7 @@
 // chipset behind PCI configuration space, a super I/O chip behind an index.
 DefinitionBlock ("", "DSDT", 2, "ARCANE", "LAPTOP", 1)
 {
+    Name (_S3, Package (4) { 5, 5, 0, 0 })
     Name (_S5, Package (4) { 7, 7, 0, 0 })
     Name (OSYS, 0)
     Name (PWRS, 0)
@@ -14,6 +15,10 @@ DefinitionBlock ("", "DSDT", 2, "ARCANE", "LAPTOP", 1)
     Field (DBGP, ByteAcc, NoLock, Preserve) { DBG8, 8 }
 
     Method (_PTS, 1) { Store (Arg0, SLPT) Store (0xE5, DBG8) Sleep (20) }
+    // Woken: how it was, and how often the lid could wake it.
+    Name (WOKE, 0)
+    Name (LIDA, 0)
+    Method (_WAK, 1) { Store (Arg0, WOKE) Notify (\_SB.PWRB, 0x02) Return (Package (2) { 0, 0 }) }
 
     Scope (\_GPE)
     {
@@ -40,7 +45,11 @@ DefinitionBlock ("", "DSDT", 2, "ARCANE", "LAPTOP", 1)
         {
             Name (_HID, EisaId ("PNP0C0D"))
             Method (_LID) { Return (\_SB.PCI0.LPCB.EC0.LIDO) }
+            Name (_PRW, Package (2) { 0x1D, 3 })
+            Method (_PSW, 1) { If (Arg0) { Increment (LIDA) } Else { Store (Or (LIDA, 0x80), LIDA) } }
         }
+        // It wakes the machine from a light sleep only.
+        Device (SLPB) { Name (_HID, EisaId ("PNP0C0E")) Name (_PRW, Package (2) { 0x0B, 1 }) }
 
         Device (PCI0)
         {

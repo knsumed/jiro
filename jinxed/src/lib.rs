@@ -47,6 +47,7 @@ pub mod services;
 pub mod settings;
 pub mod storage;
 pub mod sha256;
+pub mod sleep;
 pub mod taskbar;
 pub mod tls;
 pub mod tasks;

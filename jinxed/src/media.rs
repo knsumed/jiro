@@ -492,6 +492,24 @@ pub fn mounted(mut f: impl FnMut(&str, &'static str)) {
     }
 }
 
+/// Before a sleep: what sticks and cards hold back is written out. False if
+/// one did not.
+pub fn flush() -> bool {
+    plugged().all(|(_, d)| d.flush().is_ok())
+}
+
+/// After a sleep: what was mounted is not trusted any more, as a disk may
+/// have been in another PC meanwhile. A stick is mounted under a new name, as
+/// one plugged in now.
+pub fn forget_all() {
+    volumes().iter_mut().for_each(|v| *v = None);
+    // SAFETY: as `volumes`.
+    unsafe {
+        LOOKS = [const { Look::Empty }; MAX_DISKS];
+        INSIDE = [TRIES; block::MAX];
+    }
+}
+
 /// Forgets what was on `disk`: arcane is being put on it.
 pub fn forget(disk: &Blk) {
     for v in volumes().iter_mut().filter(|v| v.as_ref().is_some_and(|(v, _)| v.disk().same(disk))) {

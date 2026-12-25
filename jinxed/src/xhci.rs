@@ -263,12 +263,31 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         ports,
         state: State::new(),
     };
+    // What is plugged in comes and goes: its pages are not the controller's.
+    let kept = frames.keep(false);
     let found = x.first_look(frames);
+    frames.keep(kept);
     if let Some(n) = x.net.as_mut() {
         n.start(x.db);
     }
     unsafe { *addr_of_mut!(XHCI) = Some(x) };
     Some(found)
+}
+
+/// Before a sleep: lets go of all that is plugged in, and stops the
+/// controller. `init` starts it again.
+pub fn stop(frames: &mut FrameAllocator) {
+    // SAFETY: jsh's task, while the timer leaves the devices alone.
+    let xhci = unsafe { &mut *addr_of_mut!(XHCI) };
+    let Some(x) = xhci else { return };
+    for n in 1..=x.ports {
+        while let Some(slot) = x.state.slots.on_root(n) {
+            x.drop_slot(frames, slot);
+        }
+    }
+    wr(x.op, rd(x.op) & !1);
+    until(100, || rd(x.op + 4) & 1 != 0);
+    *xhci = None;
 }
 
 fn queue_report(db: &u64, d: &mut Device) {

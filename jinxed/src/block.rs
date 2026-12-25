@@ -4,7 +4,7 @@
 //! `xhci::init`, which runs first).
 
 use core::ptr::addr_of_mut;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::MemRegion;
@@ -251,6 +251,19 @@ struct Found {
 
 static mut FOUND: Found = Found { looked: false, disks: [None; MAX], n: 0, targets: [None; MAX], n_targets: 0 };
 
+/// Looked for again after a sleep: no firmware started the disks.
+pub static WOKEN: AtomicBool = AtomicBool::new(false);
+
+/// `detect` anew, after a sleep. Who kept a disk must look for it again
+/// (`disk::woken`, `media::forget_all`).
+pub fn detect_again(frames: &mut FrameAllocator, ram: &[MemRegion]) {
+    WOKEN.store(true, Relaxed);
+    // SAFETY: jsh's task, while nothing else runs.
+    unsafe { FOUND.looked = false };
+    detect(frames, ram);
+    WOKEN.store(false, Relaxed);
+}
+
 /// Whether `b` holds arcane's ISO, as the stick it was started from does.
 fn is_arcane_stick(b: &Blk) -> bool {
     let mut s = [0u8; SECTOR];
@@ -274,10 +287,10 @@ pub fn targets() -> &'static [Option<Blk>] {
 
 /// The disks, the first time looked for, in the order of `PARTS`.
 pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Option<Blk>] {
-    // SAFETY: at boot, before any task, and then only read.
+    // SAFETY: at boot, before any task, then only read but after a sleep.
     let f = unsafe { &mut *addr_of_mut!(FOUND) };
     if !f.looked {
-        f.looked = true;
+        *f = Found { looked: true, disks: [None; MAX], n: 0, targets: [None; MAX], n_targets: 0 };
         let mut add = |b: Blk| {
             if f.n < MAX {
                 f.disks[f.n] = Some(b);

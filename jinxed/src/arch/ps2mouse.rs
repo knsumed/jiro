@@ -155,6 +155,34 @@ pub fn init() -> Pointer {
     if on { found } else { Pointer::None }
 }
 
+/// How the controller is set, for `keyboard_on` after a sleep.
+pub fn config() -> Option<u8> {
+    drain();
+    if command(0x20) { read() } else { None }
+}
+
+/// After a sleep: the controller as it was, and its keyboard on, with the
+/// scancodes it had at the start.
+pub fn keyboard_on(config: u8) {
+    drain();
+    if command(0xAE) && command(0x60) && can_write() {
+        // SAFETY: the keyboard controller's own ports.
+        unsafe {
+            outb(DATA, config);
+            for b in [0xF6, 0xF4] {
+                if can_write() {
+                    outb(DATA, b);
+                    // Its answer, or nothing without a keyboard.
+                    (0..20_000).any(|_| inb(STATUS) & 1 != 0);
+                    if inb(STATUS) & 1 != 0 {
+                        inb(DATA);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Anything left (a late acknowledgement) is not a packet.
 fn drain() {
     for _ in 0..1000 {

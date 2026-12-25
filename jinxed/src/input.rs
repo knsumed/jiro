@@ -235,6 +235,12 @@ pub fn tick(now: u64) {
     }
 }
 
+/// After a sleep: the PS/2 keyboard's lights are off.
+pub fn woken() {
+    let s = state();
+    (s.ps2_lights, s.ps2_fails) = (None, 0);
+}
+
 /// Gamepad `n`, if one is there.
 pub fn pad(n: usize) -> Option<&'static Pad> {
     state().pads.get(n).filter(|p| p.used)

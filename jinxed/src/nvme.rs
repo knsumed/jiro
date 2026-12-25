@@ -93,6 +93,7 @@ impl Nvme {
 
     /// The first NVMe disk jinxed can use.
     pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Nvme> {
+        FAILED.store(false, Relaxed);
         let dev = pci::devices().find(|d| d.class() == (0x01, 0x08, 0x02))?;
         let (phys, size) = dev.memory_bar_sized(0)?;
         if size < 0x2000 || !device_memory_ok(ram, phys, size, crate::arch::phys_bits()) {

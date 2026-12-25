@@ -87,8 +87,9 @@ fn w32(a: u64, v: u32) {
 /// Finds the devices and starts them; how many there are of each kind.
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
     let mut found = Found::default();
-    // SAFETY: at boot, before the timer.
+    // SAFETY: at boot, before the timer, or after a sleep, without it.
     let places = unsafe { &mut *addr_of_mut!(DEVICES) };
+    *places = [None; MAX];
     let all = pci::devices().filter(|d| d.vendor_device() == (0x1AF4, 0x1052));
     for d in all.filter_map(|d| start(frames, ram, &d)).zip(places.iter_mut()).map(|((d, what), place)| {
         *place = Some(d);

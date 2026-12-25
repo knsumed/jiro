@@ -341,12 +341,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
     if let Ok(n) = crate::disk::files().read(ntp::PATH, 0, &mut text) {
         clock().0 = ntp::Choice::parse(&text[..n.min(text.len())]);
     }
-    let found = pci::devices().filter(|d| d.class().0 == 2).filter_map(|d| Card::take(d, frames, ram));
-    for (place, c) in nics()[..USB].iter_mut().zip(found) {
-        *place = Some(Nic::new(c));
-    }
-    let now = choose(&links(), None);
-    unsafe { *addr_of_mut!(NOW) = now };
+    start_cards(frames, ram);
     let said = card().map(|c| (c.card.name(), c.card.mac()));
     let mut seed = [0u8; 32];
     crate::rng::bytes(&mut seed);
@@ -355,6 +350,38 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<(&'static 
         *addr_of_mut!(READY) = true;
     }
     said
+}
+
+/// Starts the PC's cards, and chooses the one used.
+fn start_cards(frames: &mut FrameAllocator, ram: &[MemRegion]) {
+    let kept = frames.keep(true);
+    let found = pci::devices().filter(|d| d.class().0 == 2).filter_map(|d| Card::take(d, frames, ram));
+    for (place, c) in nics()[..USB].iter_mut().zip(found) {
+        *place = Some(Nic::new(c));
+    }
+    frames.keep(kept);
+    let now = choose(&links(), None);
+    unsafe { *addr_of_mut!(NOW) = now };
+}
+
+/// After a sleep: the cards are started again, and the network looks where it
+/// is, as with a new cable. Connections go on, if the other end kept them.
+pub fn woken(frames: &mut FrameAllocator, ram: &[MemRegion]) {
+    let old = core::mem::replace(nics(), [const { None }; USB + 1]);
+    let used = unsafe { *addr_of_mut!(NOW) }.and_then(|i| Some(old[i].as_ref()?.card.mac()));
+    start_cards(frames, ram);
+    for (n, o) in nics().iter_mut().flatten().zip(old.iter().flatten()).filter(|(n, o)| n.card.mac() == o.card.mac()) {
+        (n.received, n.sent) = (o.received, o.sent);
+    }
+    let Some(st) = stack() else { return };
+    let mac = card().map(|c| c.card.mac());
+    if mac == used && mac.is_some() {
+        st.new_link(sched::now_ms());
+    } else {
+        st.new_card(mac.unwrap_or([0; 6]));
+    }
+    clock().1.restart(st);
+    unsafe { *addr_of_mut!(SAID) = [false; 2] };
 }
 
 fn links() -> [Option<Link>; USB + 1] {

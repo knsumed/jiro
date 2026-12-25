@@ -883,14 +883,29 @@ fn date_time(p: &mut Page, v: &View) {
 }
 
 fn power(p: &mut Page, v: &View) {
-    p.group(ROWS_Y - 6, ROWS_Y + 228);
+    // The rows are as far apart as the selectors.
+    const ROW: i32 = 44;
+    p.group(ROWS_Y - 6, ROWS_Y + 8 * ROW);
     p.row(ROWS_Y, "now", true);
     p.button(power_button(0), "restart", false);
     p.button(power_button(1), "shut down", true);
-    p.row(ROWS_Y + 52, "sleep", false);
-    p.text(CX, ROWS_Y + 62, "coming later: needs ACPI sleep states", GREY);
+    p.button(power_button(2), "suspend", false);
+    let minutes = |m: u16| {
+        let mut b = Buf::<24>::new();
+        let _ = if m == 0 { b.write_str(t!("never")) } else { say!(b, "after {} min", m) };
+        b
+    };
+    p.row(ROWS_Y + ROW, "lid closed", false);
+    p.selector(selector(1), if v.sleep.lid { t!("suspend") } else { t!("lock the screen") });
+    p.row(ROWS_Y + 2 * ROW, "power button", false);
+    p.selector(selector(2), if v.sleep.button { t!("suspend") } else { t!("ask") });
+    p.row(ROWS_Y + 3 * ROW, "on battery", false);
+    p.selector(selector(3), minutes(v.sleep.battery).as_str());
+    p.row(ROWS_Y + 4 * ROW, "on mains", false);
+    p.selector(selector(4), minutes(v.sleep.mains).as_str());
     let s = &v.facts.power;
-    p.row(ROWS_Y + 92, "battery", false);
+    let y = ROWS_Y + 5 * ROW;
+    p.row(y, "battery", false);
     let mut text = Buf::<64>::new();
     let mut more = Buf::<64>::new();
     if let Some(b) = s.battery() {
@@ -899,24 +914,28 @@ fn power(p: &mut Page, v: &View) {
     } else {
         let _ = text.write_str("none");
     }
-    p.text(CX, ROWS_Y + 102, text.as_str(), if s.battery().is_some() { TEXT_BRIGHT } else { GREY });
-    p.text(CX, ROWS_Y + 122, more.as_str(), DIM);
-    p.row(ROWS_Y + 148, "mains", false);
+    p.text(CX, y + 4, text.as_str(), if s.battery().is_some() { TEXT_BRIGHT } else { GREY });
+    p.text(CX, y + 22, more.as_str(), DIM);
+    p.row(y + ROW, "mains", false);
     let (mains, colour) = match s.mains {
         Some(true) => ("plugged in", TEXT_BRIGHT),
         Some(false) => ("not plugged in", TEXT_BRIGHT),
         None => ("this machine does not say", GREY),
     };
-    p.text(CX, ROWS_Y + 158, mains, colour);
-    p.row(ROWS_Y + 188, "temperature", false);
+    p.text(CX, y + ROW + 10, mains, colour);
+    p.row(y + 2 * ROW, "temperature", false);
     let mut heat = Buf::<16>::new();
     let _ = match s.temperature {
         Some(t) => battery::degrees(t, &mut heat),
         None => Ok(()),
     };
     let known = s.temperature.is_some();
-    p.text(CX, ROWS_Y + 198, if known { heat.as_str() } else { "this machine does not say" }, if known { TEXT_BRIGHT } else { GREY });
-    p.foot("unsaved work in programs is lost", "");
+    p.text(CX, y + 2 * ROW + 10, if known { heat.as_str() } else { "this machine does not say" }, if known { TEXT_BRIGHT } else { GREY });
+    p.foot(match v.facts.suspend {
+        (false, _) => "no suspend to RAM on this machine: only the screen goes off",
+        (_, false) => "this screen may stay black after a suspend: arcane does none by itself",
+        _ => "unsaved work in programs is lost if you restart or shut down",
+    }, "");
 }
 
 fn services(p: &mut Page, v: &View) {

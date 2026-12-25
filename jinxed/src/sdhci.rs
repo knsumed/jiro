@@ -89,6 +89,7 @@ fn slots() -> &'static mut [Option<Slot>; MAX_SLOTS] {
 /// Finds the controllers, once, at boot.
 pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) {
     let mut n = 0;
+    *slots() = [const { None }; MAX_SLOTS];
     for dev in pci::devices().filter(|d| matches!(d.class(), (0x08, 0x05, _))) {
         // Slot information: how many, and the BAR of the first.
         let info = dev.read(0x40) as u8;
@@ -166,7 +167,7 @@ impl Slot {
         self.regs.w32(SIGNALS, 0);
         delay_us(20_000);
         self.card = sd::start(self);
-        self.gen = self.gen.wrapping_add(1);
+        self.gen = crate::usbbus::next_gen();
         // What starting it made happen is not a card put in.
         self.regs.w32(STATUS, !0);
     }

@@ -10,6 +10,7 @@ pub mod ps2mouse;
 pub mod switch;
 pub mod syscall64;
 pub mod user;
+pub mod wake;
 
 pub unsafe fn outb(port: u16, v: u8) {
     core::arch::asm!("out dx, al", in("dx") port, in("al") v, options(nostack));

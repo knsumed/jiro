@@ -119,6 +119,73 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], given: Option<Frameb
     true
 }
 
+/// Bochs's display adapter, or QEMU's: these ports set what it shows, which
+/// no firmware does again after a sleep.
+fn is_bga() -> bool {
+    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
+    static KNOWN: AtomicU8 = AtomicU8::new(0);
+    if KNOWN.load(Relaxed) == 0 {
+        // SAFETY: the adapter's ports; nothing else is there on a PC.
+        let id = unsafe {
+            outw(INDEX, 0);
+            inw(DATA)
+        };
+        KNOWN.store(1 + (id & 0xFFF0 == 0xB0C0 && pci::find(0x1234, 0x1111).is_some()) as u8, Relaxed);
+    }
+    KNOWN.load(Relaxed) == 2
+}
+
+/// Whether the screen shows something again after a sleep.
+// shortcut: on other adapters the firmware must set the mode again, and most
+// do not: real PCs need a driver of their own for each kind of adapter.
+pub fn comes_back() -> bool {
+    !active() || is_bga()
+}
+
+/// The registers of the adapter that hold its mode; 4 turns it on.
+const MODE: [u16; 8] = [1, 2, 3, 5, 6, 7, 8, 9];
+static mut SAVED: Option<([u16; 8], u16)> = None;
+
+/// Before a sleep.
+pub fn save() {
+    let get = |i| unsafe {
+        outw(INDEX, i);
+        inw(DATA)
+    };
+    unsafe { SAVED = (active() && is_bga()).then(|| (MODE.map(get), get(4))) };
+}
+
+/// After it: the mode as it was. What it showed must be drawn again.
+pub fn restore() {
+    if let Some((regs, on)) = unsafe { SAVED } {
+        reg(4, 0);
+        MODE.iter().zip(regs).for_each(|(&i, v)| reg(i, v));
+        reg(4, on);
+        crate::vga::on();
+    }
+}
+
+static BLANK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Turns the screen black, or no more. True if that changed something: what
+/// it showed must be drawn again then.
+pub fn blank(on: bool) -> bool {
+    use core::sync::atomic::Ordering::Relaxed;
+    if BLANK.swap(on, Relaxed) == on {
+        return false;
+    }
+    if !active() {
+        crate::vga::blank(on);
+    } else if on {
+        front().fill(Rect::new(0, 0, fb().w as i32, fb().h as i32), 0);
+    }
+    true
+}
+
+pub fn is_blank() -> bool {
+    BLANK.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 fn fb() -> Fb {
     // SAFETY: written once by `init`, before anything draws.
     unsafe { (*addr_of_mut!(FB)).expect("no graphics screen") }
@@ -145,6 +212,9 @@ pub fn front() -> Canvas<'static> {
 
 /// Copies `r` of the back buffer to the screen.
 pub fn present(r: Rect) {
+    if is_blank() {
+        return;
+    }
     let back = back();
     if fb().rgb {
         front().copy_from_rgb(&back, r);

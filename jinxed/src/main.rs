@@ -34,6 +34,8 @@ mod rtc;
 mod ui;
 mod mmio;
 mod power;
+mod suspend;
+mod vga;
 mod usbbus;
 mod usbdisk;
 mod vinput;
@@ -202,12 +204,14 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if !power::init(process::frames(), extra.rsdp) {
         let _ = writeln!(log, "power: no ACPI, it may not turn off");
     }
+    suspend::drivers_first();
     // USB first: its disks are disks too.
     let mut usb = [None; 1 + hcd::MAX_BUSES];
     usb[0] = xhci::init(process::frames(), regions).map(|f| ("xHCI", f));
     hcd::init(process::frames(), regions, |i, name, f| usb[1 + i] = Some((name, f)));
     let virtual_inputs = vinput::init(process::frames(), regions);
     let disks = block::detect(process::frames(), regions);
+    process::frames().keep(false);
     let first = disks.iter().flatten().next().copied();
     let (files, mounted, on) = disk::mount(process::frames(), extra.files, disks, regions, limit);
     let from_image = matches!(mounted, disk::Mounted::Image);
@@ -375,6 +379,7 @@ pub extern "C" fn _start(boot_info: u64) -> ! {
     if start != Start::Safe {
         power::start(&mut log, regions, extra.rsdp);
     }
+    suspend::read_settings();
     hajime::boot(&mut log, start == Start::Safe);
     let _ = writeln!(log, "jyu: ready - type help\n");
     console::init(log.0);

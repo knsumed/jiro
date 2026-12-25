@@ -418,6 +418,7 @@ pub fn poll() {
     crate::power::poll();
     let Some(ui) = ui() else {
         while irq::next_mouse_byte().is_some() || irq::next_packet().is_some() {}
+        crate::suspend::poll();
         return;
     };
     let now = sched::now_ms();
@@ -510,7 +511,7 @@ pub fn poll() {
     }
     install_step(ui);
     notes::poll(ui, now);
-    idle::poll(ui, now);
+    idle::poll(ui);
     compositor::poll(now);
     let shown = ui.gate.is_none() && ui.power.is_none();
     compositor::focus(if shown { ui.desktop.focused() } else { None });
@@ -548,11 +549,13 @@ pub fn poll() {
             fb::present(ui.pointer_drawn);
         }
         fb::present(copy);
-        if ui.has_mouse && !ui.text {
+        if ui.has_mouse && !ui.text && !fb::is_blank() {
             draw::pointer(&mut fb::front(), px, py);
             ui.pointer_drawn = pointer;
         }
     }
+    // Last: what it does to the desktop is seen at the next poll.
+    crate::suspend::poll();
 }
 
 /// A tablet's place (0 to 0xFFFF) on a screen of `size` pixels.
@@ -992,6 +995,7 @@ fn act(ui: &mut Ui, action: Action) {
         }
         Action::TaskbarChanged => save_taskbar(ui),
         Action::Lock => lock(ui),
+        Action::Suspend => crate::suspend::ask(),
         Action::Restart => restart(),
         Action::ShutDown => {
             shut_down();
@@ -1455,6 +1459,58 @@ fn lock(ui: &mut Ui) {
     crate::serial::write_str("login: locked\n");
 }
 
+/// An install is going on: half of one helps no one.
+pub fn installing() -> bool {
+    ui().is_some() && !matches!(run(), Run::None)
+}
+
+/// Before the machine sleeps: whoever wakes it gives the password, if there
+/// is one. In text mode jyu asks for it.
+pub fn lock_now() {
+    if crate::last_account().is_none() {
+        return;
+    }
+    match ui() {
+        Some(ui) if ui.gate.is_none() => {
+            // The box over the rest is answered: by a sleep.
+            ui.power = None;
+            lock(ui);
+        }
+        Some(_) => {}
+        None => crate::term::lock_soon(),
+    }
+}
+
+/// The machine woke: the mouse is set up again, and all is drawn again.
+pub fn woken() {
+    while irq::next_mouse_byte().is_some() || irq::next_packet().is_some() {}
+    fb::blank(false);
+    idle::touched();
+    let Some(ui) = ui() else { return };
+    if ui.has_mouse || !matches!(ui.mouse, ps2mouse::Pointer::None) {
+        ui.mouse = ps2mouse::init();
+        crate::arch::pic::unmask(crate::arch::pic::MOUSE_IRQ);
+    }
+    ui.button = false;
+    ui.next_clock = 0;
+    ui.desktop.damage(Rect::new(0, 0, desktop::w(), desktop::h()));
+}
+
+/// Tells the user, on the desktop or in jyu.
+pub fn warn(text: &'static str) {
+    if ui().is_some_and(|ui| !ui.text) {
+        notes::own("arcane", text, "");
+    } else {
+        crate::console::program_write(lang::tr(text));
+        crate::console::program_write("\n");
+    }
+}
+
+/// The disk of arcane's files did not come back from a sleep.
+pub fn disk_gone() {
+    warn(key!("the disk of arcane's files is gone or was changed: nothing more is saved, restart arcane"));
+}
+
 /// What the box over the rest was told.
 fn power_answer(ui: &mut Ui, answer: Answer) {
     match answer {
@@ -1489,7 +1545,8 @@ fn power_open(ui: &mut Ui, b: PowerBox) {
 pub fn power_button() {
     match ui() {
         // Half an install helps no one.
-        Some(_) if !matches!(run(), Run::None) => crate::serial::write_str("power: not while installing\n"),
+        Some(_) if installing() => crate::serial::write_str("power: not while installing\n"),
+        _ if crate::suspend::settings().button && crate::power::can_suspend() => crate::suspend::ask(),
         Some(ui) if !ui.text && !ui.power.is_some_and(|b| b.asks()) => power_open(ui, PowerBox::button(sched::now_ms())),
         _ => shut_down(),
     }
@@ -1511,8 +1568,13 @@ pub fn battery_low(percent: u8) {
     }
 }
 
-/// The lid was closed: whoever opens it gives the password, if there is one.
+/// The lid was closed: the machine sleeps, or whoever opens it gives the
+/// password, if there is one.
 pub fn lid_closed() {
+    if crate::suspend::settings().lid && crate::suspend::wise() {
+        crate::suspend::ask();
+        return;
+    }
     if let Some(ui) = ui() {
         if ui.gate.is_none() && !ui.text && ui.desktop.can_lock {
             lock(ui);

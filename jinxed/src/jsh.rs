@@ -20,10 +20,10 @@ use crate::settings::draw::Buf;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 42] = [
+pub const COMMANDS: [&str; 43] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "suspend", "clear", "about", "jfetch", "history",
     "notify",
 ];
 
@@ -231,6 +231,8 @@ pub enum Effect {
     Net,
     /// Show the battery, the mains, the temperature and the lid.
     Battery,
+    /// Suspend the machine to its memory.
+    Suspend,
     /// Show what the disks say of their health.
     Smart,
     /// Show a notification.
@@ -884,6 +886,8 @@ impl Shell {
             ("net", ..) => bad!(out, "usage: net"),
             ("battery", None, _) => return Effect::Battery,
             ("battery", ..) => bad!(out, "usage: battery"),
+            ("suspend", None, _) => return Effect::Suspend,
+            ("suspend", ..) => bad!(out, "usage: suspend"),
             ("notify", ..) => {
                 let urgent = arg == Some("-u");
                 let mut words = args.iter().skip(urgent as usize);

@@ -529,6 +529,8 @@ fn net_command() {
     assert_eq!(s.run("net").0, Effect::Net);
     assert_eq!(s.run("net now"), (Effect::None, "usage: net\n".into()));
     assert_eq!(s.run("battery").0, Effect::Battery);
+    assert_eq!(s.run("suspend").0, Effect::Suspend);
+    assert_eq!(s.run("suspend now"), (Effect::None, "usage: suspend\n".into()));
     assert_eq!(s.run("battery 5"), (Effect::None, "usage: battery\n".into()));
 }
 

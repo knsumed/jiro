@@ -3849,6 +3849,14 @@ for s in languages languages2 languages-live; do
   if grep -q "jinxed panic\|panic:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
+# suspend: suspend to RAM and back, for real: QEMU powers all but the memory
+# off (its monitor wakes it). A pc: IDE, e1000, PS/2, the text screen.
+asleep() { echo "until:suspend:$1 pause2 mon:info:status mon:system_wakeup until:$2"; }
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_EXTRA="-netdev user,id=n -device e1000,netdev=n" boot build/arcane.img suspend-pc \
+  $(keys "write /arcane/home/before.txt kept" "run ping 10.0.2.2" "suspend") pause4 mon:system_wakeup until:awake:after pause4 \
+  $(keys "cat /arcane/home/before.txt" "write /arcane/home/after.txt new" "cat /arcane/home/after.txt" "run ping 10.0.2.2") pause3
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"

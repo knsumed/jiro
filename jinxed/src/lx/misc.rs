@@ -17,7 +17,7 @@ pub fn boot_unix() -> u64 {
     let mut t = BOOT_UNIX.load(Relaxed);
     if t == 0 {
         let now = rtc::utc().unix().max(0) as u64;
-        t = now.saturating_sub(sched::now_ms() / 1000).max(1);
+        t = now.saturating_sub(sched::boot_ms() / 1000).max(1);
         BOOT_UNIX.store(t, Relaxed);
     }
     t
@@ -27,10 +27,30 @@ pub fn boot_unix() -> u64 {
 pub fn clock_moved() {
     BOOT_UNIX.store(0, Relaxed);
     AHEAD.store(0, Relaxed);
+    COMPARED.store(0, Relaxed);
 }
 
 pub fn mono_ns() -> u64 {
     sched::now_ms() * 1_000_000
+}
+
+/// What `clock` says (CLOCK_REALTIME, _MONOTONIC, _BOOTTIME and their like).
+pub fn clock_ns(clock: u64) -> u64 {
+    match clock {
+        0 | 5 | 8 | 11 => real_ns(),
+        7 | 9 => sched::boot_ms() * 1_000_000,
+        _ => mono_ns(),
+    }
+}
+
+/// Whether a wait for a time of `clock` goes on while the machine sleeps:
+/// one for the boot clock, and one for a moment (`absolute`) of the real time.
+pub fn counts_sleep(clock: u64, absolute: bool) -> bool {
+    match clock {
+        0 | 5 | 8 | 11 => absolute,
+        7 | 9 => true,
+        _ => false,
+    }
 }
 
 /// How far the clock of the ticks is behind the CMOS clock, in ms: ticks
@@ -45,7 +65,7 @@ const COMPARE_MS: u64 = 60_000;
 /// those ticks; to fix them, count time with a calibrated TSC.
 pub fn real_ns() -> u64 {
     let now = sched::now_ms();
-    let ticks = boot_unix() * 1000 + now;
+    let ticks = boot_unix() * 1000 + sched::boot_ms();
     if now >= COMPARED.load(Relaxed) + COMPARE_MS {
         COMPARED.store(now, Relaxed);
         let cmos = rtc::utc().unix().max(0) as u64 * 1000;
@@ -87,6 +107,19 @@ fn sleep_ns(lx: &mut Lx, root: u64, ns: u64, rem: u64) -> i64 {
     0
 }
 
+/// Sleeps until `clock` says `ns`: one that goes on while the machine sleeps
+/// is looked at again each second, as `now_ms` stops then.
+fn sleep_until(clock: u64, ns: u64) -> i64 {
+    while let Some(left) = ns.checked_sub(clock_ns(clock)).filter(|&l| l > 0) {
+        let ms = left.div_ceil(1_000_000);
+        let ms = if counts_sleep(clock, true) { ms.min(1000) } else { ms };
+        if super::signal::block(Some(sched::now_ms().saturating_add(ms))).is_err() {
+            return -abi::EINTR;
+        }
+    }
+    0
+}
+
 pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
     let root = s.root;
     Some(match n {
@@ -120,7 +153,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             let f = process::frames();
             let (high_free, high) = f.high_counts();
             let tasks = sched::tasks().count() as u16;
-            let mut info = abi::sysinfo(sched::now_ms() / 1000, (f.total_count() + high) * 4096, (f.free_count() + high_free) * 4096, tasks);
+            let mut info = abi::sysinfo(sched::boot_ms() / 1000, (f.total_count() + high) * 4096, (f.free_count() + high_free) * 4096, tasks);
             // The loads: in 1/65536 here.
             for (i, load) in crate::cputime::load().0.iter().enumerate() {
                 info[8 + i * 8..16 + i * 8].copy_from_slice(&(load << 5).to_le_bytes());
@@ -128,8 +161,7 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
             put(lx, root, a[0], &info)
         }
         nr::CLOCK_GETTIME => match a[0] {
-            0 | 5 | 8 | 11 => put(lx, root, a[1], &abi::timespec(real_ns())),
-            1 | 4 | 6 | 7 | 9 => put(lx, root, a[1], &abi::timespec(mono_ns())),
+            c @ (0 | 1 | 4..=9 | 11) => put(lx, root, a[1], &abi::timespec(clock_ns(c))),
             2 | 3 => put(lx, root, a[1], &abi::timespec(super::jobs::cpu_ns(lx, a[0] == 3))),
             c => match super::jobs::clock_of(lx, c) {
                 Some(ns) => put(lx, root, a[1], &abi::timespec(ns)),
@@ -171,16 +203,15 @@ pub fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> Option<i64> {
         nr::CLOCK_NANOSLEEP => match read16(lx, root, a[2]).map(|t| abi::read_timespec(&t)) {
             None => -EFAULT,
             Some(None) => -EINVAL,
-            Some(Some(ns)) => {
-                let ns = if a[1] & 1 != 0 {
-                    let now = if matches!(a[0], 0 | 5 | 8 | 11) { real_ns() } else { mono_ns() };
-                    ns.saturating_sub(now)
-                } else {
-                    ns
-                };
-                // An absolute time leaves nothing to tell.
-                sleep_ns(lx, root, ns, if a[1] & 1 != 0 { 0 } else { a[3] })
+            // An absolute time leaves nothing to tell.
+            Some(Some(ns)) if a[1] & 1 != 0 => sleep_until(a[0], ns),
+            Some(Some(ns)) if counts_sleep(a[0], false) => {
+                let until = clock_ns(a[0]).saturating_add(ns);
+                let r = sleep_until(a[0], until);
+                let left = until.saturating_sub(clock_ns(a[0]));
+                if r != 0 && a[3] != 0 && put(lx, root, a[3], &abi::timespec(left)) != 0 { -EFAULT } else { r }
             }
+            Some(Some(ns)) => sleep_ns(lx, root, ns, a[3]),
         },
         // GRND_NONBLOCK, GRND_RANDOM, GRND_INSECURE (not the last two at once).
         nr::GETRANDOM if a[2] & !7 != 0 || a[2] & 6 == 6 => -EINVAL,

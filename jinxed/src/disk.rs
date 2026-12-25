@@ -62,6 +62,9 @@ pub enum Drive {
     Part { blk: Blk, start: u32, sectors: u32 },
     Ram(RamDisk),
     Image(Image),
+    /// Of so many sectors, before a sleep: after it the disk was not there,
+    /// or not as it was. Nothing is read or written.
+    Gone(u32),
 }
 
 impl Drive {
@@ -90,6 +93,7 @@ impl Disk for Drive {
             Drive::Part { sectors, .. } => *sectors,
             Drive::Ram(r) => r.sectors(),
             Drive::Image(i) => i.sectors,
+            Drive::Gone(n) => *n,
         }
     }
 
@@ -117,6 +121,7 @@ impl Disk for Drive {
                 unsafe { core::ptr::copy_nonoverlapping(p, buf.as_mut_ptr(), buf.len()) };
                 Ok(())
             }
+            Drive::Gone(_) => Err(Error::Io),
         }
     }
 
@@ -136,6 +141,7 @@ impl Disk for Drive {
                 unsafe { core::ptr::copy_nonoverlapping(buf.as_ptr(), p, buf.len()) };
                 Ok(())
             }
+            Drive::Gone(_) => Err(Error::Io),
         }
     }
 
@@ -143,13 +149,14 @@ impl Disk for Drive {
         match self {
             Drive::Whole(d) | Drive::Part { blk: d, .. } => d.flush().map_err(|_| Error::Io),
             Drive::Ram(_) | Drive::Image(_) => Ok(()),
+            Drive::Gone(_) => Err(Error::Io),
         }
     }
 
     fn block_shift(&self) -> u8 {
         match self {
             Drive::Whole(d) | Drive::Part { blk: d, .. } => d.shift(),
-            Drive::Ram(_) | Drive::Image(_) => 0,
+            Drive::Ram(_) | Drive::Image(_) | Drive::Gone(_) => 0,
         }
     }
 
@@ -161,7 +168,7 @@ impl Disk for Drive {
                     blk.discard(lba, n);
                 }
             }
-            Drive::Ram(_) | Drive::Image(_) => {}
+            Drive::Ram(_) | Drive::Image(_) | Drive::Gone(_) => {}
         }
     }
 }
@@ -547,5 +554,82 @@ pub fn arcane_disk() -> Option<Blk> {
     match files().disk() {
         Drive::Whole(d) | Drive::Part { blk: d, .. } => Some(*d),
         _ => None,
+    }
+}
+
+/// The disk of the files before a sleep, and its file table then.
+pub struct Mark {
+    blk: Blk,
+    table: [u8; 32],
+}
+
+/// SHA-256 of the first `sectors` of `blk` from `start` on, as they are on
+/// the disk: the jfs superblock and its table. Each change to the files but
+/// one in place, which keeps them where they are, changes it.
+fn table_sum(blk: &Blk, start: u32, sectors: u32) -> Option<[u8; 32]> {
+    let mut sum = jinxed::sha256::Sha256::new();
+    let mut buf = [0u8; 8 * SECTOR];
+    let mut at = 0;
+    while at < sectors {
+        let n = (sectors - at).min(8);
+        let part = &mut buf[..n as usize * SECTOR];
+        blk.read(start.checked_add(at)?, part).ok()?;
+        sum.update(part);
+        at += n;
+    }
+    Some(sum.finish())
+}
+
+fn on_disk() -> Option<(Blk, u32)> {
+    match files().disk() {
+        Drive::Whole(b) => Some((*b, 0)),
+        Drive::Part { blk, start, .. } => Some((*blk, *start)),
+        _ => None,
+    }
+}
+
+/// Before a sleep, once the files are synced; None if they are on no disk,
+/// or it does not read.
+pub fn mark() -> Option<Mark> {
+    let (blk, start) = on_disk()?;
+    let sectors = files().data_start();
+    Some(Mark { blk, table: table_sum(&blk, start, sectors)? })
+}
+
+/// How long a USB disk may take to be there again.
+const BACK_MS: u64 = 10_000;
+
+/// After a sleep, once the disks were looked for again: goes on with the disk
+/// of the files if it is there, with the same files. False if not: another
+/// PC may have written to it meanwhile, and what is in memory would then
+/// destroy that.
+pub fn woken(mark: Option<Mark>) -> bool {
+    cache().clear();
+    let Some((_, start)) = on_disk() else { return true };
+    let sectors = files().data_start();
+    let end = crate::sched::now_ms() + BACK_MS;
+    let found = mark.and_then(|m| loop {
+        let like = |b: &Blk| (b.driver(), b.model(), b.sectors(), b.shift()) == (m.blk.driver(), m.blk.model(), m.blk.sectors(), m.blk.shift());
+        let usb = crate::usbdisk::disks().map(Blk::Usb);
+        let all = crate::block::disks().filter(|b| !matches!(b, Blk::Usb(_))).copied().chain(usb);
+        if let Some(b) = all.filter(like).find(|b| table_sum(b, start, sectors) == Some(m.table)) {
+            break Some(b);
+        }
+        if !matches!(m.blk, Blk::Usb(_)) || crate::sched::now_ms() >= end {
+            break None;
+        }
+        crate::arch::irq::wait();
+    });
+    let drive = files().disk();
+    match (found, &mut *drive) {
+        (Some(b), Drive::Whole(d) | Drive::Part { blk: d, .. }) => {
+            b.keep();
+            *d = b;
+            true
+        }
+        _ => {
+            *drive = Drive::Gone(drive.sectors());
+            false
+        }
     }
 }

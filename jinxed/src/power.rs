@@ -7,12 +7,12 @@ use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use jinxed::acpi::aml::{self, Machine};
-use jinxed::acpi::devices::{Devices, Event, State};
+use jinxed::acpi::devices::{self, Devices, Event, State};
 use jinxed::acpi::{self, Power, Reset};
 use jinxed::memory::frames::FrameAllocator;
 use jinxed::memory::{overlaps_ram, MemRegion, PAGE};
 
-use crate::arch::{self, inb, inl, inw, irq, outb, outl, outw};
+use crate::arch::{self, wake, inb, inl, inw, irq, outb, outl, outw};
 use crate::{disk, mmio, process, rtc, sched, serial, ui};
 
 /// In the PM1 control register: the chipset is in ACPI mode; the sleep
@@ -59,6 +59,18 @@ struct Hardware;
 /// firmware that says who has the hardware (0: none).
 static mut RAM: &[MemRegion] = &[];
 static mut GLOBAL_LOCK: u64 = 0;
+/// The firmware's table (FACS, mapped for good; 0: none), and in it: where
+/// it jumps to when the machine wakes, the word above, and the newer place
+/// for the first, which jinxed does not use.
+static mut FACS: u64 = 0;
+const FACS_LEN: u64 = 64;
+const VECTOR: u64 = 12;
+const LOCK: u64 = 16;
+const X_VECTOR: u64 = 24;
+/// The page the CPU wakes in, if the machine can suspend (0: it cannot).
+static mut WAKE_PAGE: u64 = 0;
+/// The sleep types of the state being entered.
+static mut TYPES: (u8, u8) = (0, 0);
 
 /// The interrupt controllers, the timer and the keyboard are jinxed's.
 fn is_ours(port: u16) -> bool {
@@ -209,8 +221,9 @@ pub fn start(log: &mut dyn Write, ram: &'static [MemRegion], rsdp: u64) {
         acpi::code_table(&mut mem, at, |t| m.add(t));
     }
     if events.facs != 0 && events.facs % 4 == 0 && acpi::Phys::peek(&mut mem, events.facs, 4, |b| b == b"FACS") == Some(true) {
-        let at = mmio::map(mem.0, events.facs + 16, 4).unwrap_or(0);
-        unsafe { *addr_of_mut!(GLOBAL_LOCK) = at };
+        if let Some(at) = mmio::map(mem.0, events.facs, FACS_LEN) {
+            unsafe { (FACS, GLOBAL_LOCK) = (at, at + LOCK) };
+        }
     }
     // Before any of its code: the firmware then leaves the hardware to it.
     enable();
@@ -221,13 +234,26 @@ pub fn start(log: &mut dyn Write, ram: &'static [MemRegion], rsdp: u64) {
         let d = (*addr_of_mut!(DEVICES)).write(Devices::new(m, events));
         d.init(&mut Hardware);
         STARTED = true;
+        if FACS != 0 && (*addr_of_mut!(POWER)).pm1a != 0 && d.sleep_types(devices::SUSPEND, &mut Hardware).is_some() {
+            WAKE_PAGE = wake::page(ram).unwrap_or(0);
+        }
         d
     };
     let _ = write!(log, "power: ACPI, {n} tables, {names} names");
     if wrong > 0 {
         let _ = write!(log, ", {wrong} wrong");
     }
-    let _ = writeln!(log, "{}", if d.machine.ec.is_some() { ", an embedded controller" } else { "" });
+    let _ = writeln!(log, "{}{}", if d.machine.ec.is_some() { ", an embedded controller" } else { "" }, if can_suspend() { "" } else { ", no suspend" });
+}
+
+/// Whether the machine has suspend to RAM, and jinxed can wake from it.
+pub fn can_suspend() -> bool {
+    unsafe { WAKE_PAGE != 0 }
+}
+
+/// Its memory, as the firmware gave it.
+pub fn ram() -> &'static [MemRegion] {
+    unsafe { *addr_of_mut!(RAM) }
 }
 
 pub fn state() -> State {
@@ -301,28 +327,76 @@ fn flush() {
     let _ = disk::files().sync();
 }
 
+/// Writes the sleep types (`TYPES`), then "now" too, as ACPI asks.
+fn enter() {
+    let p = unsafe { *addr_of_mut!(POWER) };
+    // SAFETY: the ports the machine's own tables name for this.
+    unsafe {
+        for go in [0, SLP_EN] {
+            for (port, typ) in [(p.pm1a, TYPES.0), (p.pm1b, TYPES.1)] {
+                if port != 0 {
+                    outw(port, inw(port) & !(7 << SLP_TYP | SLP_EN) | (typ as u16) << SLP_TYP | go);
+                }
+            }
+        }
+    }
+}
+
+/// The last thing before the memory alone is powered: what the CPU's caches
+/// hold is in it. Comes back if the machine does not sleep.
+extern "C" fn fall_asleep() {
+    // SAFETY: writes the caches out.
+    unsafe { core::arch::asm!("wbinvd", options(nostack)) };
+    enter();
+    // One that woke at once may say so without a reset.
+    for _ in 0..5000 {
+        delay_ms(1);
+        if devices().is_some_and(|d| d.has_woken(&mut Hardware)) {
+            return;
+        }
+    }
+}
+
+/// Suspends to RAM: true once the machine woke, false if it did not sleep.
+/// `woken` then, once the timer goes.
+pub fn sleep() -> bool {
+    let page = unsafe { WAKE_PAGE };
+    let Some(types) = devices().filter(|_| page != 0).and_then(|d| d.prepare(devices::SUSPEND, &mut Hardware)) else { return false };
+    enable();
+    // SAFETY: the FACS, mapped for good in `start`.
+    unsafe {
+        TYPES = types;
+        ((FACS + VECTOR) as *mut u32).write_volatile(page as u32);
+        ((FACS + X_VECTOR) as *mut u64).write_volatile(0);
+    }
+    let slept = wake::sleep(page, fall_asleep);
+    enable();
+    // SAFETY: as above. Not used for a restart.
+    unsafe { ((FACS + VECTOR) as *mut u32).write_volatile(0) };
+    slept
+}
+
+/// After `sleep`: tells the machine's own code, and reads its battery and
+/// the rest again.
+pub fn woken() {
+    if let Some(d) = devices() {
+        d.woken(sched::now_ms(), &mut Hardware);
+    }
+}
+
 /// Turns the machine off. Returns if it is still on.
 pub fn shut_down() {
     flush();
     let p = unsafe { *addr_of_mut!(POWER) };
     // As its code says, after its methods for that; or as the bytes of its
     // tables do.
-    let told = devices().and_then(|d| d.prepare_off(&mut Hardware));
-    if let (Some((a, b)), true) = (told.or(p.off), p.pm1a != 0) {
+    let told = devices().and_then(|d| d.prepare(devices::OFF, &mut Hardware));
+    if let (Some(types), true) = (told.or(p.off), p.pm1a != 0) {
         serial::write_str(if told.is_some() { "power: off, by ACPI's methods\n" } else { "power: off, by ACPI\n" });
         serial::flush();
         enable();
-        // SAFETY: the ports the machine's own tables name for this.
-        unsafe {
-            // The type first, then "now" too, as ACPI asks.
-            for go in [0, SLP_EN] {
-                for (port, typ) in [(p.pm1a, a), (p.pm1b, b)] {
-                    if port != 0 {
-                        outw(port, inw(port) & !(7 << SLP_TYP | SLP_EN) | (typ as u16) << SLP_TYP | go);
-                    }
-                }
-            }
-        }
+        unsafe { TYPES = types };
+        enter();
         delay_ms(2000);
     }
     serial::write_str("power: off, by the emulators' ports\n");
@@ -343,7 +417,7 @@ pub fn restart() -> ! {
     reset()
 }
 
-fn reset() -> ! {
+pub fn reset() -> ! {
     // SAFETY: the reset register the tables name, then the ways of older
     // machines: the keyboard controller, the chipset's port 0xCF9, and an
     // exception no gate can take.

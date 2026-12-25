@@ -22,6 +22,7 @@ fn facts() -> Facts<'static> {
         disk_total: 64 << 20,
         uptime_ms: 754_000,
         power: Default::default(),
+        suspend: (true, true),
     }
 }
 
@@ -57,6 +58,7 @@ impl World {
             pictures: &self.pictures,
             services: &self.services,
             facts: &self.facts,
+            sleep: Sleep::DEFAULT,
             note: None,
         }
     }
@@ -185,6 +187,14 @@ fn keyboard_time_power_services() {
     s.open(Section::Power);
     assert_eq!(click(&mut s, &w, power_button(0)), Effect::Restart);
     assert_eq!(click(&mut s, &w, power_button(1)), Effect::ShutDown);
+    assert_eq!(click(&mut s, &w, power_button(2)), Effect::Suspend);
+    let mut to = Vec::new();
+    for i in 1..5 {
+        let r = selector(i);
+        to.push(s.click(&w.view(), r.right() - 5, r.y + 5));
+    }
+    let d = Sleep::DEFAULT;
+    assert_eq!(to, [Sleep { lid: false, ..d }, Sleep { button: true, ..d }, Sleep { battery: 30, ..d }, Sleep { mains: 5, ..d }].map(Effect::Sleep));
     s.open(Section::Services);
     assert_eq!(click(&mut s, &w, service_button(0)), Effect::Stop(Name::new("clock")));
     assert_eq!(click(&mut s, &w, service_button(1)), Effect::Start(Name::new("logger")));

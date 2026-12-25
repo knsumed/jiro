@@ -179,9 +179,27 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion], mut each: impl FnMut
         if core::mem::take(&mut handed) && b.c.name() != "EHCI" {
             delay(100);
         }
+        // What is plugged in comes and goes: its pages are not the bus's.
+        let kept = frames.keep(false);
         let found = b.first_look(frames);
+        frames.keep(kept);
         handed |= b.c.name() == "EHCI";
         each(b.index, b.c.name(), found);
+    }
+}
+
+/// Before a sleep: lets go of all that is plugged in. `init` starts the
+/// controllers again; until then PCI keeps them from the memory.
+pub fn stop(frames: &mut FrameAllocator) {
+    // SAFETY: jsh's task, while the timer leaves the devices alone.
+    for bus in unsafe { (*addr_of_mut!(BUSES)).iter_mut() } {
+        let Some(b) = bus else { continue };
+        for n in 1..=b.c.ports() {
+            while let Some(slot) = b.state.slots.on_root(n) {
+                b.drop_slot(frames, slot);
+            }
+        }
+        *bus = None;
     }
 }
 
