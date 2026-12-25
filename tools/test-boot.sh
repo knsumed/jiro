@@ -128,8 +128,9 @@ send() {
       pause*) sleep "${k#pause}" ;;
       # until:TEXT: wait (BOOT_UNTIL seconds at most, or 60) for TEXT on COM1, ':' for spaces
       until:*) for _ in $(seq $((${BOOT_UNTIL:-60} * 10))); do grep -aqF -e "$(echo "${k#until:}" | tr ':' ' ')" -e "jinxed panic" "build/$name.serial" && break; sleep 0.1; done ;;
-      # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces
-      mon:*) echo "${k#mon:}" | tr ':' ' '; sleep 0.15 ;;
+      # mon:COMMAND:ARGS: a QEMU monitor command, ':' for spaces, ';' between
+      # two that must be done at once
+      mon:*) echo "${k#mon:}" | tr ':;' ' \n'; sleep 0.15 ;;
       shot:*) echo "screendump build/${k#shot:}.ppm"; sleep 0.5 ;;
       # vga:NAME: the VGA text screen now, in build/NAME.vga
       vga:*) echo "pmemsave 0xb8000 4000 build/${k#vga:}.vga"; sleep 0.3 ;;
@@ -2588,9 +2589,9 @@ rm -f build/battery-disk.img
 jfs/target/release/mkjfs build/battery-disk.img build/battery-root >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=120 BOOT_DISK=build/battery-disk.img BOOT_EXTRA="$fake" boot build/arcane.img battery-lid $(keys "arcane-test") pause4 \
-  mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:1 pause16 shot:battery-lid-box $(keys "help") pause6 \
+  "mon:o:/1b:0x70:0x51;o:/1b:0x71:1" pause16 shot:battery-lid-box $(keys "help") pause6 \
   mon:system_powerdown pause2 esc pause1 $(keys "arcane-test") pause4 $(keys "where") \
-  mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:0 pause16 mon:system_powerdown pause2 ret pause4 shot:battery-lid-on
+  "mon:o:/1b:0x70:0x51;o:/1b:0x71:0" pause16 mon:system_powerdown pause2 ret pause4 shot:battery-lid-on
 serial_has battery-lid "power: lid closed"
 serial_has battery-lid "login: locked"
 pixel battery-lid-box 830 230 261c38
@@ -3925,6 +3926,26 @@ serial_has suspend-changed "suspend: the disk of the files is not there, or not 
 serial_has suspend-changed "disk error"
 if cmp -s build/suspend-changed.img build/suspend-changed2.img; then echo "PASS [suspend-changed] nothing written over it"
 else echo "FAIL [suspend-changed] arcane wrote to a disk that was changed"; ok=0; fi
+# The other disk controllers and network cards, two by two.
+while read -r name card opts; do
+  cp build/suspend-disk.img build/suspend-kind.img
+  # A card's size is a power of two.
+  [ "$name" = sd ] && truncate -s 64M build/suspend-kind.img
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=100 BOOT_DISK=none BOOT_EXTRA="-nic user,model=$card -drive if=none,id=dk,format=raw,file=build/suspend-kind.img $opts" \
+    boot build/arcane.img "suspend-kind-$name" $(keys "write one.txt before" "suspend") $(wake) \
+    $(keys "write two.txt after" "cat one.txt two.txt" "run ping 10.0.2.2") until:4:of:4:answered </dev/null
+  if [ "$(grep -c "^before\|^after\|^suspend: awake after\|^4 of 4" "build/suspend-kind-$name.serial")" = 4 ]; then echo "PASS [suspend-kind-$name] files and network, with $card"
+  else echo "FAIL [suspend-kind-$name] files or network missing, with $card"; ok=0; fi
+done <<'KINDS'
+virtio-scsi igb -device virtio-scsi-pci -device scsi-hd,drive=dk
+pvscsi vmxnet3 -device pvscsi -device scsi-hd,drive=dk
+mptsas rtl8139 -device mptsas1068 -device scsi-hd,drive=dk
+megasas pcnet -device megasas -device scsi-hd,drive=dk
+sd i82559er -device sdhci-pci -device sd-card,drive=dk
+xhci tulip -device qemu-xhci -device usb-storage,drive=dk
+ehci ne2k_pci -device usb-ehci,id=e -device usb-storage,bus=e.0,drive=dk
+KINDS
 # No UEFI here: OVMF's way back runs 16-bit code above 64 KiB, which QEMU's
 # own CPU (TCG) gets wrong before arcane is reached; with KVM it would do.
 # A machine without suspend to RAM: its screen goes off, until a key. One
@@ -3946,16 +3967,18 @@ serial_has suspend-refused "suspend: the machine did not go to sleep"
 screen_has suspend-refused "still-here"
 screen_has suspend-refused "4 of 4 answered"
 # The lid (tests/acpi/qemu.asl), then nobody at the keys for a minute on
-# battery, then the power button, each as its line in power.txt says.
-rm -rf build/suspend-root2 && cp -r build/root build/suspend-root2
+# battery, then the power button, each as its line in power.txt says. The
+# first with a program in the foreground.
+rm -rf build/suspend-root2 && cp -r build/suspend-root build/suspend-root2
 printf 'lid suspend\nbutton suspend\nbattery 1\nmains never\n' > build/suspend-root2/arcane/system/power.txt
 rm -f build/suspend-own.img
 jfs/target/release/mkjfs build/suspend-own.img build/suspend-root2 >/dev/null
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=300 BOOT_DISK=build/suspend-own.img BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/qemu.aml" \
-  boot build/arcane.img suspend-own mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:1 $(wake) mon:o:/1b:0x70:0x51 mon:o:/1b:0x71:0 pause4 \
+  boot build/arcane.img suspend-own $(keys "run sleeper") until:sleeper:started "mon:o:/1b:0x70:0x51;o:/1b:0x71:1" $(wake) "mon:o:/1b:0x70:0x51;o:/1b:0x71:0" pause4 \
   mon:o:/1b:0xb3:0x2a pause85 mon:system_wakeup pause5 mon:system_powerdown pause6 mon:system_wakeup pause5 $(keys "where")
 serial_has suspend-own "power: lid closed"
+serial_has suspend-own "sleeper: ok, for"
 serial_has suspend-own "power: the button"
 serial_has suspend-own "jsh> where"
 n=$(grep -c "^suspend: awake after" build/suspend-own.serial)
