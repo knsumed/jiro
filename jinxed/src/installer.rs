@@ -16,6 +16,7 @@ use crate::mbr;
 use crate::settings::draw::Buf;
 use lang::{key, say, t, tr};
 
+mod glass;
 #[cfg(test)]
 mod tests;
 
@@ -34,7 +35,7 @@ const DOT_STEP: i32 = 8;
 /// The arrows at both ends of a region row.
 const ARROW_W: i32 = 30;
 
-pub const NO_DISK: &str = key!("no disk arcane can install on (SATA and NVMe come later)");
+pub const NO_DISK: &str = key!("no disk arcane can install on");
 pub const TOO_SMALL: &str = key!("the disk is too small (64 MiB or more)");
 pub const BAD_NAME: &str = key!("name: a-z 0-9 _ -, 16 at most, starting with a letter");
 pub const BAD_PASSWORD: &str = key!("password: 1 to 64 characters");
@@ -167,6 +168,8 @@ pub struct Installer {
     tried: Text<32>,
     /// The CMOS clock, for the time zone's time.
     utc: Option<DateTime>,
+    /// Drawn in glass: its close button is at the left, as the windows'.
+    glass: bool,
 }
 
 impl Installer {
@@ -196,6 +199,7 @@ impl Installer {
             pick: Pick::Language,
             tried: Text::new(),
             utc: None,
+            glass: false,
             error: None,
         };
         i.error = i.disk_error();
@@ -251,6 +255,10 @@ impl Installer {
     /// What was typed in the keyboard's try box.
     pub fn tried(&self) -> &str {
         core::str::from_utf8(self.tried.get()).unwrap_or("")
+    }
+
+    pub fn set_glass(&mut self, on: bool) {
+        self.glass = on;
     }
 
     pub fn set_time(&mut self, utc: DateTime) {
@@ -487,7 +495,7 @@ impl Installer {
     }
 
     pub fn click(&mut self, x: i32, y: i32) -> Action {
-        if close_button().contains(x, y) && self.can_close() {
+        if close_button(self.glass).contains(x, y) && self.can_close() {
             self.clear_passwords();
             return Action::Close;
         }
@@ -540,6 +548,11 @@ impl Installer {
         self.left = left;
     }
 
+    /// What of the job shows; the count of files goes with the percent.
+    pub fn at(&self) -> (Step, u64, Phase, Option<u64>, bool) {
+        (self.step, self.percent(), self.phase, self.left, self.failed.is_some())
+    }
+
     pub fn finished(&mut self) {
         self.step = Step::Done;
         self.left = None;
@@ -559,15 +572,15 @@ pub fn window() -> Rect {
     Rect::new(draw::sx(720) - WIN_W / 2, draw::sy(170), WIN_W, WIN_H)
 }
 
-/// The window with its shadow: what a key changes.
+/// The window with its shadow, that of glass being the larger: what a key
+/// changes.
 pub fn area() -> Rect {
-    let w = window();
-    Rect::new(w.x, w.y, w.w + 6, w.h + 6)
+    window().inset(-(crate::glass::SHADOW + 6))
 }
 
-pub fn close_button() -> Rect {
+pub fn close_button(glass: bool) -> Rect {
     let w = window();
-    Rect::new(w.right() - 4 - 16, w.y + 4, 16, 16)
+    Rect::new(if glass { w.x + 16 } else { w.right() - 4 - 16 }, w.y + if glass { 12 } else { 4 }, 16, 16)
 }
 
 fn pane() -> Rect {
@@ -688,7 +701,62 @@ fn button(c: &mut Canvas, a: &Assets, r: Rect, label: &str, go: bool, on: bool) 
     }
 }
 
+const ORDER: [Step; 5] = [Step::Region, Step::Disk, Step::Account, Step::Install, Step::Done];
 const STEPS: [&str; 5] = [key!("region"), key!("disk"), key!("account"), key!("install"), key!("done")];
+
+impl Installer {
+    /// The title of the step, and what it is about.
+    fn heading(&self) -> (&'static str, &'static str) {
+        match self.step {
+            Step::Region => (t!(">region"), t!("language, keyboard and time")),
+            Step::Disk => (t!(">disk"), t!("where arcane goes")),
+            Step::Account => (t!(">account"), t!("who uses this computer")),
+            Step::Install => (t!(">install"), t!("do not turn the computer off")),
+            Step::Done if self.updates() => (t!(">done"), t!("arcane is updated, your files are as they were")),
+            Step::Done => (t!(">done"), t!("arcane is installed")),
+        }
+    }
+
+    fn next_label(&self) -> &'static str {
+        match self.step {
+            Step::Done => t!("restart"),
+            Step::Disk if self.updates() => t!("update"),
+            _ => t!("next"),
+        }
+    }
+
+    /// The rows of the region step.
+    fn region_rows(&self) -> [(&'static str, Pick, &'static str); 3] {
+        let r = &self.region;
+        [
+            (t!("language"), Pick::Language, r.language_name()),
+            (t!("keyboard"), Pick::Keyboard, LAYOUTS.iter().find(|l| l.0 == r.keyboard).map_or("", |l| tr(l.2))),
+            (t!("time zone"), Pick::Zone, r.zone_name()),
+        ]
+    }
+
+    /// The disks shown, of how many: "5-8 / 9".
+    fn page(&self) -> Buf<16> {
+        let shown = self.shown();
+        let mut b = Buf::new();
+        let _ = core::fmt::write(&mut b, format_args!("{}-{} / {}", shown.start + 1, shown.end, self.n_targets));
+        b
+    }
+
+    /// What an install does, in order.
+    fn phases(&self) -> &'static [(Phase, &'static str)] {
+        if self.updates() {
+            &[(Phase::Copy, key!("arcane's files")), (Phase::Boot, key!("EFI partition"))]
+        } else {
+            &[
+                (Phase::Esp, key!("EFI partition")),
+                (Phase::Jfs, key!("JFS and the account")),
+                (Phase::Copy, key!("copying files")),
+                (Phase::Table, key!("partition table")),
+            ]
+        }
+    }
+}
 
 fn str_of(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("")
@@ -697,6 +765,9 @@ fn str_of(b: &[u8]) -> &str {
 /// Draws the screen inside the canvas's clip.
 pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     draw::wallpaper(c, a);
+    if let Some(k) = a.glass() {
+        return glass::draw(c, a, k, i);
+    }
     let w = window();
     c.fill_alpha(Rect::new(w.x + 6, w.bottom(), w.w, 6), BLACK, 153);
     c.fill_alpha(Rect::new(w.right(), w.y + 6, 6, w.h - 6), BLACK, 153);
@@ -709,7 +780,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     c.fill(Rect::new(w.x, w.y + TITLE_H, w.w, 1), LINE);
     c.fill(Rect::new(w.x + 8, w.y + 10, 6, 6), accent());
     c.text(w.x + 22, w.y + (TITLE_H - CELL_H) / 2 + 1, t!("install arcane"), TEXT, &a.font);
-    let x = close_button();
+    let x = close_button(false);
     c.fill(x, BLACK);
     c.frame(x, if i.can_close() { LINE } else { DARK_LINE });
     let cross = if i.can_close() { TEXT } else { DARK_LINE };
@@ -724,13 +795,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     c.text(w.x + 16, top + 16, t!(">install"), DIM, &a.font);
     for (n, name) in STEPS.iter().enumerate() {
         let r = Rect::new(w.x + 1, top + 42 + n as i32 * 32, STEPS_W - 1, 32);
-        let me = match n {
-            0 => Step::Region,
-            1 => Step::Disk,
-            2 => Step::Account,
-            3 => Step::Install,
-            _ => Step::Done,
-        };
+        let me = ORDER[n];
         let ty = r.y + (32 - CELL_H) / 2;
         let digit = [b'1' + n as u8];
         let (num, label) = if me == i.step {
@@ -749,14 +814,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
 
     // The pane.
     let p = pane();
-    let (title, sub) = match i.step {
-        Step::Region => (t!(">region"), t!("language, keyboard and time")),
-        Step::Disk => (t!(">disk"), t!("where arcane goes")),
-        Step::Account => (t!(">account"), t!("who uses this computer")),
-        Step::Install => (t!(">install"), t!("do not turn the computer off")),
-        Step::Done if i.updates() => (t!(">done"), t!("arcane is updated, your files are as they were")),
-        Step::Done => (t!(">done"), t!("arcane is installed")),
-    };
+    let (title, sub) = i.heading();
     c.text_2x(p.x, p.y, title, WHITE, &a.font);
     let sub_y = p.y + 2 * CELL_H + 2;
     match i.failed {
@@ -789,12 +847,7 @@ pub fn draw(c: &mut Canvas, a: &Assets, i: &Installer) {
     if i.step != Step::Done {
         button(c, a, back_button(), t!("back"), false, i.can_go_back());
     }
-    let label = match i.step {
-        Step::Done => t!("restart"),
-        Step::Disk if i.updates() => t!("update"),
-        _ => t!("next"),
-    };
-    button(c, a, next_button(), label, true, i.can_go_on());
+    button(c, a, next_button(), i.next_label(), true, i.can_go_on());
     let sy = w.y + TITLE_H + MAIN_H;
     c.fill(Rect::new(w.x + 1, sy, w.w - 2, 1), DARK_LINE);
     let ty = sy + 1 + (WIN_H - TITLE_H - MAIN_H - 2 - CELL_H) / 2;
@@ -818,17 +871,10 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
     c.text(list.x + 12 + 180, list.y + 5, t!("model"), DIM, &a.font);
     c.fill(Rect::new(list.x + 1, list.y + 26, list.w - 2, 1), DARK_LINE);
     if i.n_targets > DISK_ROWS {
-        // "5-8 of 9 >"
-        let mut b = [0u8; 16];
-        let mut n = number(shown.start as u64 + 1, &mut b);
-        for (sep, v) in [(&b"-"[..], shown.end), (b" of ", i.n_targets)] {
-            b[n..n + sep.len()].copy_from_slice(sep);
-            n += sep.len();
-            n += number(v as u64, &mut b[n..]);
-        }
-        b[n..n + 2].copy_from_slice(b" >");
-        n += 2;
-        c.text(list.right() - 12 - n as i32 * CELL_W, list.y + 5, str_of(&b[..n]), TEXT, &a.font);
+        let page = i.page();
+        let x = list.right() - 12 - 2 * CELL_W;
+        c.text(x, list.y + 5, " >", TEXT, &a.font);
+        c.text(x - gfx::width(page.as_str()), list.y + 5, page.as_str(), TEXT, &a.font);
     }
     if i.n_targets == 0 {
         let row = disk_row(0);
@@ -875,12 +921,7 @@ fn draw_disk(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, _y: i32) {
 
 fn draw_region(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
     let r = &i.region;
-    let rows: [(&str, Pick, &str); 3] = [
-        (t!("language"), Pick::Language, r.language_name()),
-        (t!("keyboard"), Pick::Keyboard, LAYOUTS.iter().find(|l| l.0 == r.keyboard).map_or("", |l| tr(l.2))),
-        (t!("time zone"), Pick::Zone, r.zone_name()),
-    ];
-    for (n, (label, pick, value)) in rows.iter().enumerate() {
+    for (n, (label, pick, value)) in i.region_rows().iter().enumerate() {
         let f = field(n as i32);
         c.text(p.x, f.y + (FIELD_H - CELL_H) / 2, label, DIM, &a.font);
         c.fill(f, BLACK);
@@ -959,7 +1000,7 @@ fn draw_account(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect) {
         None => {
             let note = Rect::new(p.x, y, p.w, 40);
             c.frame(note, DARK_LINE);
-            let x = c.text(note.x + 12, note.y + 12, t!("arcane has one account. your files live in "), DIM, &a.font);
+            let x = c.text(note.x + 12, note.y + 12, t!("arcane has one account; your files live in "), DIM, &a.font);
             let x = c.text(x, note.y + 12, "/arcane/home", TEXT_BRIGHT, &a.font);
             c.text(x, note.y + 12, ".", DIM, &a.font);
         }
@@ -986,24 +1027,14 @@ fn draw_install(c: &mut Canvas, a: &Assets, i: &Installer, p: Rect, y: i32) {
     // One line per phase, up to the current one.
     let log = Rect::new(p.x, ty + CELL_H + 14, p.w, 4 * 19 + 16);
     c.frame(log, DARK_LINE);
-    let lines: &[(Phase, &str)] = if i.updates() {
-        &[(Phase::Copy, t!("arcane's files")), (Phase::Boot, t!("efi partition"))]
-    } else {
-        &[
-            (Phase::Esp, t!("efi partition")),
-            (Phase::Jfs, t!("jfs and the account")),
-            (Phase::Copy, t!("copying files")),
-            (Phase::Table, t!("partition table")),
-        ]
-    };
     let mut ly = log.y + 8;
-    for &(phase, label) in lines {
+    for &(phase, label) in i.phases() {
         if phase > i.phase {
             break;
         }
         let now = phase == i.phase && i.step == Step::Install;
         let color = if now { TEXT_BRIGHT } else { DIM };
-        c.text(log.x + 12, ly, label, color, &a.font);
+        c.text(log.x + 12, ly, tr(label), color, &a.font);
         let rx = log.x + 12 + 28 * CELL_W;
         if !now {
             c.text(rx, ly, t!("ok"), DIM, &a.font);

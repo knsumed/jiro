@@ -1644,6 +1644,7 @@ fn gate_click(ui: &mut Ui, x: i32, y: i32) {
             }
         }
         Some(Gate::Installer(i, _)) => {
+            i.set_glass(ui.assets.glass().is_some());
             let a = i.click(x, y);
             installer_action(ui, a);
         }
@@ -1792,6 +1793,7 @@ fn install_step(ui: &mut Ui) {
             }
             let (done, total) = job.progress();
             let left = install::minutes_left(sched::now_ms().saturating_sub(*started), done, total);
+            let before = i.at();
             i.working(done, total, job.phase(), job.files(), left);
             match state {
                 State::Working => {}
@@ -1805,6 +1807,10 @@ fn install_step(ui: &mut Ui) {
                     i.fail(why);
                     *run = Run::None;
                 }
+            }
+            // Glass takes long to draw: not for each block written.
+            if i.at() == before {
+                return;
             }
         }
     }

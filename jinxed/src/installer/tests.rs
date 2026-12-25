@@ -225,7 +225,7 @@ fn back_forgets_the_passwords() {
 #[test]
 fn close_only_when_nothing_is_being_written() {
     set_size(1280, 800);
-    let x = close_button();
+    let x = close_button(false);
     let mut i = installer(disk());
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
     typed(&mut i, "\npao\tab\tab\n");
@@ -233,6 +233,10 @@ fn close_only_when_nothing_is_being_written() {
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::None, "not in the middle of the install");
     i.fail("cannot write the disk");
     assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close, "after a failure");
+    i.set_glass(true);
+    assert_eq!(i.click(x.x + 3, x.y + 3), Action::None, "glass has it at the other end");
+    let x = close_button(true);
+    assert_eq!(i.click(x.x + 3, x.y + 3), Action::Close);
     set_size(W, H);
 }
 
@@ -408,9 +412,20 @@ fn letters_beyond_ascii_are_refused_out_loud() {
 
 #[test]
 fn every_step_fits_in_every_language() {
-    let a = Assets::load();
-    let mut px = vec![0; (W * H) as usize];
     set_size(W, H);
+    every_step_fits(Assets::load());
+}
+
+#[test]
+fn every_step_fits_in_glass() {
+    set_size(W, H);
+    crate::appearance::set_glass(true);
+    every_step_fits(crate::desktop::draw::liquid::tests::assets());
+    crate::appearance::set_glass(false);
+}
+
+fn every_step_fits(a: Assets) {
+    let mut px = vec![0; (W * H) as usize];
     let mut show = |i: &Installer| {
         crate::gfx::tests::texts::fit(&format!("{:?}", i.step()), &[window()], || {
             draw(&mut Canvas::new(&mut px, W as usize, H as usize), &a, i)
@@ -432,6 +447,9 @@ fn every_step_fits_in_every_language() {
     old.arcane = true;
     let mut up = installer(Some(old));
     show(&up);
+    // A page of the most disks, with long names.
+    let many = Target::new("nvme12", u32::MAX, "Samsung SSD 990 PRO with Heatsink 4TB 42");
+    show(&Installer { step: Step::Disk, chosen: 20, ..Installer::new(&[many; 24]) });
     up.keep = false;
     show(&up);
     up.keep = true;

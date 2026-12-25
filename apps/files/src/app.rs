@@ -10,6 +10,7 @@ use jui::{key, Button, Canvas, Event, Field, List, Next, Rect, CELL_W};
 use crate::draw::Icons;
 use crate::kinds::{self, free_name, join, name_error, same_disk, size_text, split, Kind, HOME, STICKS};
 use crate::mime::{self, App};
+use crate::previews::{Previews, Small};
 use crate::work::{Job, Verb};
 use crate::{draw, Os};
 
@@ -21,6 +22,14 @@ const REFRESH_MAX: usize = 500;
 const TYPING_MS: u64 = 1000;
 /// The bytes shown of a chosen text.
 const PREVIEW: usize = 2048;
+/// How the folder was last shown: `view icons` or `view list`.
+const VIEW_FOLDER: &str = "/arcane/home/.files";
+const VIEW_FILE: &str = "/arcane/home/.files/view.txt";
+/// The icon in a cell of the grid and that of the details, and a cell: the
+/// icon over two lines of its name.
+pub const ICON: i32 = 64;
+pub const LARGE: i32 = 96;
+pub const CELL: (i32, i32) = (112, 118);
 pub const PREVIEW_COLS: usize = 26;
 const PREVIEW_ROWS: usize = 9;
 
@@ -66,6 +75,9 @@ pub enum Act {
     Back,
     Up,
     NewFolder,
+    /// Rows, or icons.
+    List,
+    Grid,
     Open,
     OpenWith,
     Rename,
@@ -88,6 +100,9 @@ pub struct Files<O: Os> {
     pub places: Vec<(String, String)>,
     pub entries: Vec<Entry>,
     pub list: List,
+    /// Icons side by side, and not rows.
+    pub grid: bool,
+    previews: Previews,
     pub details: Details,
     pub ask: Option<Ask>,
     pub job: Option<Job>,
@@ -141,6 +156,8 @@ impl<O: Os> Files<O> {
             places: Vec::new(),
             entries: Vec::new(),
             list: List::new(26),
+            grid: false,
+            previews: Previews::default(),
             details: Details::default(),
             ask: None,
             job: None,
@@ -152,6 +169,7 @@ impl<O: Os> Files<O> {
             read_at: 0,
             icons: Icons::load(),
         };
+        f.grid = f.os.read_at(VIEW_FILE, 0, 64).is_some_and(|b| b.starts_with(b"view icons"));
         let start = if start == "/" { start } else { start.trim_end_matches('/') };
         f.go(HOME, false);
         if start != HOME {
@@ -187,7 +205,9 @@ impl<O: Os> Files<O> {
     }
 
     pub fn list_area(&self) -> Rect {
-        Rect::new(176, 66, self.w - 176 - self.details_area().w, self.strip().y - 66)
+        // The rows are under the names of their columns.
+        let y = if self.grid { 48 } else { 66 };
+        Rect::new(176, y, self.w - 176 - self.details_area().w, self.strip().y - y)
     }
 
     pub fn place_row(&self, i: usize) -> Rect {
@@ -224,7 +244,12 @@ impl<O: Os> Files<O> {
     }
 
     pub fn path_bar(&self) -> Rect {
-        Rect::new(80, 6, self.new_folder().x - 8 - 80, 28)
+        Rect::new(80, 6, self.switch(0).x - 8 - 80, 28)
+    }
+
+    /// The switch between rows (0) and icons (1).
+    pub fn switch(&self, i: i32) -> Rect {
+        Rect::new(self.new_folder().x - 8 - 68 + i * 34, 6, 34, 28)
     }
 
     fn new_folder(&self) -> Rect {
@@ -239,6 +264,8 @@ impl<O: Os> Files<O> {
             (Rect::new(8, 6, 30, 28), Act::Back, "<", on(!self.back.is_empty())),
             (Rect::new(42, 6, 30, 28), Act::Up, "^", on(self.folder != "/")),
             (self.new_folder(), Act::NewFolder, t!("new folder"), Button::Plain),
+            (self.switch(0), Act::List, "", if self.grid { Button::Plain } else { Button::Main }),
+            (self.switch(1), Act::Grid, "", if self.grid { Button::Main } else { Button::Plain }),
         ]);
         let d = self.details_area();
         if d.w > 0 {
@@ -307,7 +334,7 @@ impl<O: Os> Files<O> {
         };
         let old = core::mem::replace(&mut self.folder, String::from(folder));
         self.entries = entries;
-        self.list = List::new(26);
+        self.new_list();
         // Going up: the folder one comes from is chosen.
         if split(&old).0 == folder {
             self.choose(split(&old).1);
@@ -318,6 +345,44 @@ impl<O: Os> Files<O> {
         self.read_places();
         self.typed.0.clear();
         self.read_at = self.os.time_ms();
+    }
+
+    fn new_list(&mut self) {
+        self.list = if self.grid { List::grid(CELL.0, CELL.1) } else { List::new(26) };
+    }
+
+    /// Rows or icons, now and the next time.
+    fn show_as(&mut self, grid: bool) {
+        if grid == self.grid {
+            return;
+        }
+        self.grid = grid;
+        let at = self.list.at;
+        self.new_list();
+        self.list.choose(at, self.entries.len(), self.list_area());
+        // If this cannot be kept, only the next window is as before.
+        let _ = self.os.make_folder(VIEW_FOLDER);
+        let _ = self.os.write(VIEW_FILE, if grid { b"view icons\n" } else { b"view list\n" });
+    }
+
+    /// The pictures that show, by path and size: `previews` makes them small.
+    fn pictures(&self) -> Vec<(String, u32)> {
+        let shown = self.list.rows(self.entries.len(), self.list_area()).map(|(i, _)| i).filter(|_| self.grid);
+        let mut all = Vec::new();
+        for e in core::iter::once(self.list.at).chain(shown).filter_map(|i| self.entries.get(i)) {
+            if let (Kind::Picture, Some(Some(size))) = (e.kind(), e.size) {
+                all.push((join(&self.folder, &e.name), size));
+            }
+        }
+        all
+    }
+
+    /// `e`'s small picture for a cell, or for the details if `large`.
+    pub fn preview(&self, e: &Entry, large: bool) -> Option<&Small> {
+        if e.kind() != Kind::Picture {
+            return None;
+        }
+        self.previews.get(&join(&self.folder, &e.name), e.size??)?.get(large as usize)
     }
 
     fn choose(&mut self, name: &str) {
@@ -434,6 +499,7 @@ impl<O: Os> Files<O> {
                 self.go(&up, true);
             }
             (Act::NewFolder, _) => self.ask = Some(Ask::NewFolder(Field::new(""))),
+            (Act::List | Act::Grid, _) => self.show_as(a == Act::Grid),
             (Act::Paste, _) => self.paste(),
             (Act::Yes, _) => self.answer(),
             (Act::No, _) => match &mut self.ask {
@@ -613,6 +679,7 @@ impl<O: Os> Files<O> {
         const CUT: u32 = key::ctrl('x');
         const PASTE: u32 = key::ctrl('v');
         const WITH: u32 = key::ctrl('o');
+        const GRID: u32 = key::ctrl('g');
         if self.list.key(k, self.entries.len(), self.list_area()) {
             return;
         }
@@ -626,6 +693,7 @@ impl<O: Os> Files<O> {
             CUT => self.act(Act::Cut),
             PASTE => self.act(Act::Paste),
             WITH => self.act(Act::OpenWith),
+            GRID => self.act(if self.grid { Act::List } else { Act::Grid }),
             _ => {
                 if let Some(c) = char::from_u32(k).filter(|c| !c.is_control()) {
                     self.find(c);
@@ -767,6 +835,10 @@ impl<O: Os> jui::App for Files<O> {
         if start - self.read_at > REFRESH_MS && self.entries.len() <= REFRESH_MAX && self.refresh() {
             return Next::Redraw;
         }
+        let wanted = self.pictures();
+        if self.previews.step(&mut self.os, &wanted, &[ICON, LARGE]) {
+            return Next::Redraw;
+        }
         Next::Same
     }
 
@@ -898,6 +970,38 @@ mod tests {
         assert_eq!((f.folder.as_str(), f.chosen().unwrap().name.as_str()), (HOME, "Zoo"));
         press(&mut f, Act::Back);
         assert_eq!(f.folder, "/arcane/home/Zoo");
+    }
+
+    #[test]
+    fn icons_or_rows_and_it_is_remembered() {
+        let mut f = files();
+        f.choose("Zoo");
+        press(&mut f, Act::Grid);
+        assert!(f.grid && f.chosen().unwrap().name == "Zoo", "what was chosen still is");
+        assert_eq!(f.os.text(VIEW_FILE), "view icons\n");
+        // Four side by side.
+        assert_eq!(f.list_area().w / CELL.0, 4);
+        for (k, name) in [(key::DOWN, "game.jx"), (key::RIGHT, "pic.png"), (key::UP, ".tabi"), (key::LEFT, "Zoo")] {
+            keys(&mut f, &[k]);
+            assert_eq!(f.chosen().unwrap().name, name);
+        }
+        // Two clicks on a cell open it.
+        let r = f.list.rows(f.entries.len(), f.list_area()).nth(1).unwrap().1;
+        for _ in 0..2 {
+            f.event(Event::Click { x: r.x + 50, y: r.y + 30 });
+        }
+        assert_eq!(f.folder, "/arcane/home/Zoo");
+        assert!(f.grid, "the next folder too");
+        for (w, h) in [(960, 600), (300, 160), (120, 16)] {
+            f.resize(w, h);
+            f.draw(&mut Canvas::new(&mut vec![0; (w * h) as usize], w, h));
+        }
+        // The next window: as this one was, until it is told otherwise.
+        let mut f = Files::new(f.os, HOME, W, H, 0);
+        assert!(f.grid);
+        keys(&mut f, &[key::ctrl('g')]);
+        assert!(!f.grid && f.os.text(VIEW_FILE) == "view list\n");
+        assert!(!Files::new(f.os, HOME, W, H, 0).grid);
     }
 
     #[test]

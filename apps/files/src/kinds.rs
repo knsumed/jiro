@@ -21,6 +21,17 @@ pub enum Kind {
     Other,
 }
 
+/// The system's icon of each.
+pub const ICONS: [(Kind, &str); 7] = [
+    (Kind::Folder, "files"),
+    (Kind::Page, "page"),
+    (Kind::Picture, "picture"),
+    (Kind::Sound, "sound"),
+    (Kind::Text, "text"),
+    (Kind::Program, "program"),
+    (Kind::Other, "other"),
+];
+
 impl Kind {
     pub fn of(name: &str, folder: bool) -> Kind {
         if folder {

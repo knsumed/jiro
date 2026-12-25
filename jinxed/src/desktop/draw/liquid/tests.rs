@@ -5,7 +5,7 @@ fn leak(n: usize) -> &'static mut [Color] {
     Box::leak(vec![0; n].into_boxed_slice())
 }
 
-fn assets() -> Assets {
+pub(crate) fn assets() -> Assets {
     let n = (w() * h()) as usize;
     let icons = ICON_NAMES.map(|name| {
         let file = std::fs::read(format!("../root{ICONS}{name}.icon")).unwrap();

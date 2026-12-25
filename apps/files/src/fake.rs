@@ -74,6 +74,15 @@ impl Os for Fake {
         if n < data.len() { Err(-6) } else { Ok(()) }
     }
 
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        let folder = path.rsplit_once('/').map_or("", |(f, _)| f);
+        let ok = self.things.get(folder) == Some(&None) && self.room >= data.len();
+        if ok {
+            self.things.insert(path.into(), Some(data.into()));
+        }
+        ok
+    }
+
     fn make_folder(&mut self, path: &str) -> Result<(), i64> {
         if path.starts_with("/arcane/system") {
             return Err(-9);
