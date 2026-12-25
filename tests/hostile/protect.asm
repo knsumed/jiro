@@ -8,7 +8,12 @@ start:
     lea rdi, [rel room]
     sys 57              ; random(bytes among the code)
     test rax, rax
+    jns bad
+    lea rdi, [rel room]
+    sys 60              ; machine(bytes among the code)
+    test rax, rax
     js kept
+bad:
     print through
     sys 2
 kept:
@@ -35,8 +40,8 @@ kept:
     sys 2
 tries: db "protect: tries ", '0' + TRY, 10
 tries_len equ $ - tries
-room: dq 16
-    times 16 db 0xCC
+room: dq 1024
+    times 1024 db 0xCC
 through: db "protect: went through", 10
 through_len equ $ - through
     times 4096 - ($ - image) db 0xCC

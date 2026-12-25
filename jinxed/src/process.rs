@@ -979,7 +979,7 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             .map_or(FAIL, |(n, queued)| (queued as u64) << 32 | n as u64),
         // Who runs, and what each uses, is only for the user: for arcane's
         // own programs, started by no other.
-        SYS_MACHINE => match user_bytes(s, a1) {
+        SYS_MACHINE => match user_room(s, a1) {
             Some(buf) if sched::trusted() => machine(buf).map_or(FAIL, |n| n as u64),
             _ => FAIL,
         },
