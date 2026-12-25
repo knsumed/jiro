@@ -169,10 +169,20 @@ pub struct Table {
     /// The last program that ran because it was its turn: the turns go on
     /// from it.
     last: usize,
-    /// The program that runs goes before its turn, as it was woken; the
-    /// next is one whose turn it is.
-    early: bool,
-    owed: bool,
+    /// Of each CPU: the program that runs goes before its turn, as it was
+    /// woken; the next is one whose turn it is.
+    early: u64,
+    owed: u64,
+    /// The CPUs that run tasks.
+    pub cpus: u64,
+    /// The CPU (from 1) whose registers or stack hold a task, 0 for none.
+    /// Also of one that ended elsewhere, until its CPU left it: its slot is
+    /// taken until then.
+    on: [u8; MAX_TASKS],
+    /// The CPUs each task may run on.
+    allowed: [u64; MAX_TASKS],
+    /// A task became ready to run, and no CPU was told since.
+    fresh: bool,
 }
 
 impl Default for Table {
@@ -189,7 +199,11 @@ impl Table {
         tasks[JSH].name[1] = b's';
         tasks[JSH].name[2] = b'h';
         tasks[JSH].name_len = 3;
-        Table { tasks, most: MAX_TASKS, next_id: INIT + 1, woken: Slots::EMPTY, last: JSH, early: false, owed: false }
+        // jsh stays on the first CPU: its stack is the one of the boot, and
+        // the devices' interrupts come there.
+        let (mut on, mut allowed) = ([0; MAX_TASKS], [u64::MAX; MAX_TASKS]);
+        (on[JSH], allowed[JSH]) = (1, 1);
+        Table { tasks, most: MAX_TASKS, next_id: INIT + 1, woken: Slots::EMPTY, last: JSH, early: 0, owed: 0, cpus: 1, on, allowed, fresh: false }
     }
 
     pub fn get(&self, slot: usize) -> &Task {
@@ -199,7 +213,7 @@ impl Table {
     /// Takes a free slot for a new task, not yet ready to run (see
     /// `set_ready` and `release`).
     pub fn spawn(&mut self, parent: usize, name: &str, background: bool) -> Option<(usize, u32)> {
-        let slot = (1..self.most).find(|&s| self.tasks[s].state == State::Free)?;
+        let slot = (1..self.most).find(|&s| self.tasks[s].state == State::Free && self.on[s] == 0)?;
         let id = self.next_id;
         self.next_id += 1;
         let n = name.len().min(NAME_MAX);
@@ -208,6 +222,8 @@ impl Table {
         t.name[..n].copy_from_slice(&name.as_bytes()[..n]);
         t.name_len = n;
         self.tasks[slot] = t;
+        // As the task that starts it.
+        self.allowed[slot] = if parent == JSH { u64::MAX } else { self.allowed[parent] };
         Some((slot, id))
     }
 
@@ -235,6 +251,7 @@ impl Table {
 
     pub fn set_ready(&mut self, slot: usize) {
         self.tasks[slot].state = State::Ready;
+        self.fresh = true;
     }
 
     /// Gives back a slot from `spawn` whose program could not be loaded.
@@ -261,40 +278,106 @@ impl Table {
         self.find_live(g).filter(|&l| self.tasks[l].parent == JSH && !self.tasks[l].background).map(|_| g)
     }
 
-    /// The next task to run after `after`, in turn; `after` itself last.
-    pub fn next_ready(&self, after: usize) -> Option<usize> {
-        (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| self.tasks[s].state == State::Ready)
+    /// `s` can run on `cpu`, where `cur` runs now: ready, and on no other.
+    fn can(&self, s: usize, cpu: usize, cur: Option<usize>) -> bool {
+        self.tasks[s].state == State::Ready && (self.on[s] == 0 || Some(s) == cur) && self.allowed(s) >> cpu & 1 != 0
     }
 
-    /// The task to run after `cur`: jsh first (it draws the desktop and
+    /// The next task `cpu` can run after `after`, in turn; `after` itself last.
+    fn next_ready(&self, after: usize, cpu: usize, cur: Option<usize>) -> Option<usize> {
+        (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| self.can(s, cpu, cur))
+    }
+
+    /// The task `cpu` runs after `cur`: jsh first (it draws the desktop and
     /// reads the mouse and keys, and sleeps when it has nothing to do),
     /// never twice in a row while others wait. Then the programs that were
     /// woken: a sound, or an answer another one waits for, does not stand
     /// in line behind those that never rest. The others in turn.
-    pub fn next_task(&mut self, cur: usize) -> Option<usize> {
-        if cur != JSH && self.tasks[JSH].state == State::Ready {
+    pub fn next_task(&mut self, cpu: usize, cur: Option<usize>) -> Option<usize> {
+        if self.cpus >> cpu & 1 == 0 {
+            return None;
+        }
+        if cur != Some(JSH) && self.can(JSH, cpu, cur) {
             return Some(JSH);
         }
-        let woken = (1..MAX_TASKS).map(|k| (cur + k) % MAX_TASKS).find(|&s| s != JSH && self.woken.has(s) && self.tasks[s].state == State::Ready);
-        self.early = !self.owed && woken.is_some();
-        let next = if self.early {
+        let after = cur.unwrap_or(self.last);
+        let woken = (1..=MAX_TASKS).map(|k| (after + k) % MAX_TASKS).find(|&s| s != JSH && Some(s) != cur && self.woken.has(s) && self.can(s, cpu, cur));
+        let early = self.owed >> cpu & 1 == 0 && woken.is_some();
+        self.early = self.early & !(1 << cpu) | (early as u64) << cpu;
+        let next = if early {
             woken
         } else {
             // Past the last slot comes jsh's own: the first programs then.
-            self.next_ready(self.last).filter(|&s| s != JSH).or_else(|| self.next_ready(JSH))
+            self.next_ready(self.last, cpu, cur).filter(|&s| s != JSH).or_else(|| self.next_ready(JSH, cpu, cur))
         }?;
         self.woken.remove(next);
-        if !self.early && next != JSH {
-            self.owed = false;
+        if !early && next != JSH {
+            self.owed &= !(1 << cpu);
             self.last = next;
         }
         Some(next)
     }
 
-    /// The running program used its slice up. One that went before its turn
-    /// owes the others one, or two that wake each other would keep them out.
-    pub fn slice_over(&mut self) {
-        self.owed |= self.early;
+    /// The program that runs on `cpu` used its slice up. One that went before
+    /// its turn owes the others one, or two that wake each other would keep
+    /// them out.
+    pub fn slice_over(&mut self, cpu: usize) {
+        self.owed |= self.early & 1 << cpu;
+    }
+
+    /// `cpu` leaves `from` for `to` (None: it has nothing to run).
+    pub fn switched(&mut self, cpu: usize, from: Option<usize>, to: Option<usize>) {
+        if let Some(s) = from {
+            self.on[s] = 0;
+            // Another CPU may go on with it.
+            self.fresh |= self.tasks[s].state == State::Ready;
+        }
+        if let Some(s) = to {
+            self.on[s] = cpu as u8 + 1;
+        }
+    }
+
+    /// The CPU that runs the task in `slot`, or has still to leave it.
+    pub fn cpu_of(&self, slot: usize) -> Option<usize> {
+        self.on[slot].checked_sub(1).map(usize::from)
+    }
+
+    /// The CPUs the task in `slot` may run on, of those there are. If all it
+    /// asked for are gone (a CPU that did not come back after a sleep), any.
+    pub fn allowed(&self, slot: usize) -> u64 {
+        match self.allowed[slot] & self.cpus {
+            0 => self.cpus,
+            m => m,
+        }
+    }
+
+    /// False if none of `cpus` is there: nothing changes then.
+    pub fn allow(&mut self, slot: usize, cpus: u64) -> bool {
+        let some = cpus & self.cpus != 0;
+        if some {
+            self.allowed[slot] = cpus;
+            self.fresh = true;
+        }
+        some
+    }
+
+    /// Which of the CPUs `idle` should look for work: one for each task that
+    /// waits, if tasks became ready since the last call.
+    pub fn to_wake(&mut self, idle: u64) -> u64 {
+        if !core::mem::take(&mut self.fresh) || idle == 0 {
+            return 0;
+        }
+        let mut left = idle;
+        for s in 0..MAX_TASKS {
+            if self.tasks[s].state == State::Ready && self.on[s] == 0 {
+                let can = left & self.allowed(s);
+                left &= !(can & can.wrapping_neg());
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        idle & !left
     }
 
     pub fn block(&mut self, slot: usize, wake: Wake) {
@@ -317,6 +400,7 @@ impl Table {
         if let State::Blocked(_) = self.tasks[slot].state {
             self.tasks[slot].state = State::Ready;
             self.woken.add(slot);
+            self.fresh = true;
         }
     }
 
@@ -515,21 +599,22 @@ mod tests {
     #[test]
     fn turns_go_round() {
         let mut t = Table::new();
+        t.switched(0, Some(JSH), None);
         let (a, _) = ready(&mut t, JSH, "a", true);
         let (b, _) = ready(&mut t, JSH, "b", true);
-        assert_eq!(t.next_ready(JSH), Some(a));
-        assert_eq!(t.next_ready(a), Some(b));
-        assert_eq!(t.next_ready(b), Some(JSH));
+        assert_eq!(t.next_ready(JSH, 0, None), Some(a));
+        assert_eq!(t.next_ready(a, 0, None), Some(b));
+        assert_eq!(t.next_ready(b, 0, None), Some(JSH));
         t.block(JSH, Wake { key: true, ..Wake::default() });
-        assert_eq!(t.next_ready(b), Some(a));
+        assert_eq!(t.next_ready(b, 0, None), Some(a));
         t.block(a, Wake { until: Some(50), ..Wake::default() });
-        assert_eq!(t.next_ready(b), Some(b), "the only ready task runs again");
+        assert_eq!(t.next_ready(b, 0, None), Some(b), "the only ready task runs again");
         t.block(b, Wake { until: Some(90), ..Wake::default() });
-        assert_eq!(t.next_ready(b), None);
+        assert_eq!(t.next_ready(b, 0, None), None);
         t.tick(60);
-        assert_eq!(t.next_ready(b), Some(a));
+        assert_eq!(t.next_ready(b, 0, None), Some(a));
         t.wake_key();
-        assert_eq!(t.next_ready(a), Some(JSH));
+        assert_eq!(t.next_ready(a, 0, None), Some(JSH));
     }
 
     #[test]
@@ -542,28 +627,28 @@ mod tests {
         // 1, 2 and 3 never rest; 4 and 5 wake each other, and only wait.
         t.block(4, Wake::default());
         t.block(5, Wake::default());
-        assert_eq!(t.next_task(3), Some(1));
+        assert_eq!(t.next_task(0, Some(3)), Some(1));
         t.wake(4);
-        t.slice_over();
-        assert_eq!(t.next_task(1), Some(4));
+        t.slice_over(0);
+        assert_eq!(t.next_task(0, Some(1)), Some(4));
         t.wake(5);
         t.block(4, Wake::default());
-        assert_eq!(t.next_task(4), Some(5));
+        assert_eq!(t.next_task(0, Some(4)), Some(5));
         t.block(5, Wake::default());
-        assert_eq!(t.next_task(5), Some(2), "the turns go on where they were");
+        assert_eq!(t.next_task(0, Some(5)), Some(2), "the turns go on where they were");
         // Now 4 and 5 are at it all the time: they have their part of the
         // slices, and the others share the rest.
         t.wake(4);
         let (mut cur, mut turns) = (2, [0u32; 6]);
         for k in 0..600 {
-            t.slice_over();
-            cur = t.next_task(cur).unwrap();
+            t.slice_over(0);
+            cur = t.next_task(0, Some(cur)).unwrap();
             turns[cur] += 1;
             for _ in 0..k % 3 {
                 if cur > 3 {
                     t.wake(9 - cur);
                     t.block(cur, Wake::default());
-                    cur = t.next_task(cur).unwrap();
+                    cur = t.next_task(0, Some(cur)).unwrap();
                 }
             }
         }
@@ -574,12 +659,13 @@ mod tests {
         t.wake(5);
         t.end(4, Outcome::Stopped);
         t.end(5, Outcome::Stopped);
-        assert!((0..6).all(|_| t.next_task(1).unwrap() < 4));
+        assert!((0..6).all(|_| t.next_task(0, Some(1)).unwrap() < 4));
     }
 
     #[test]
     fn jsh_goes_first_and_programs_share_the_rest() {
         let mut t = Table::new();
+        t.switched(0, Some(JSH), None);
         for n in ["a", "b", "c"] {
             ready(&mut t, JSH, n, true);
         }
@@ -587,23 +673,94 @@ mod tests {
         // programs still get as many turns as one another.
         let (mut cur, mut turns) = (JSH, [0; 4]);
         for _ in 0..600 {
-            cur = t.next_task(cur).unwrap();
+            cur = t.next_task(0, Some(cur)).unwrap();
             turns[cur] += 1;
         }
         assert_eq!(turns, [300, 100, 100, 100]);
         // Asleep, it takes none; woken, it is next whoever runs.
         t.block(JSH, Wake { key: true, ..Wake::default() });
-        assert_eq!(t.next_task(3), Some(1));
-        assert_eq!(t.next_task(1), Some(2));
+        assert_eq!(t.next_task(0, Some(3)), Some(1));
+        assert_eq!(t.next_task(0, Some(1)), Some(2));
         t.wake_key();
-        assert_eq!(t.next_task(2), Some(JSH));
+        assert_eq!(t.next_task(0, Some(2)), Some(JSH));
+    }
+
+    /// What a CPU does at the end of a slice, or when its task blocked.
+    fn turn(t: &mut Table, cpu: usize, cur: &mut Option<usize>) {
+        t.slice_over(cpu);
+        let next = t.next_task(cpu, *cur);
+        if next != *cur {
+            t.switched(cpu, *cur, next);
+        }
+        *cur = next;
+    }
+
+    #[test]
+    fn several_cpus_share_the_tasks() {
+        let mut t = Table::new();
+        t.cpus = 0b1111;
+        t.block(JSH, Wake { key: true, ..Wake::default() });
+        t.switched(0, Some(JSH), None);
+        for n in ["a", "b", "c", "d", "e", "f"] {
+            ready(&mut t, JSH, n, true);
+        }
+        assert_eq!(t.to_wake(0b1111), 0b1111, "six tasks: all CPUs");
+        assert_eq!(t.to_wake(0b1111), 0, "told once");
+        let (mut cur, mut turns) = ([None; 4], [0u32; 7]);
+        for k in 0..6000 {
+            turn(&mut t, k % 4, &mut cur[k % 4]);
+            let mut on: Vec<_> = cur.iter().flatten().collect();
+            on.iter().for_each(|&&s| turns[s] += 1);
+            on.sort();
+            on.dedup();
+            assert_eq!(on.len(), cur.iter().flatten().count(), "one task on two CPUs: {cur:?}");
+        }
+        assert!(turns[1..].iter().all(|n| n.abs_diff(turns[1]) < turns[1] / 20), "{turns:?}");
+        // jsh is woken: on the first CPU only.
+        t.wake_key();
+        turn(&mut t, 1, &mut cur[1]);
+        assert_ne!(cur[1], Some(JSH));
+        turn(&mut t, 0, &mut cur[0]);
+        assert_eq!(cur[0], Some(JSH));
+    }
+
+    #[test]
+    fn a_slot_is_free_once_its_cpu_left_it() {
+        let mut t = Table::new();
+        t.cpus = 0b11;
+        let (a, _) = ready(&mut t, JSH, "a", true);
+        t.switched(1, None, Some(a));
+        t.end(a, Outcome::Stopped);
+        assert_eq!(t.cpu_of(a), Some(1));
+        assert_ne!(t.spawn(JSH, "b", true).unwrap().0, a, "its stack is still used");
+        t.switched(1, Some(a), None);
+        assert_eq!(t.spawn(JSH, "c", true).unwrap().0, a);
+    }
+
+    #[test]
+    fn a_task_stays_on_the_cpus_it_asked_for() {
+        let mut t = Table::new();
+        t.cpus = 0b111;
+        let (a, _) = ready(&mut t, JSH, "a", true);
+        assert!(!t.allow(a, 0b1000), "none of them is there");
+        assert!(t.allow(a, 0b1100));
+        assert_eq!(t.allowed(a), 0b100);
+        assert_eq!((t.next_task(1, None), t.next_task(2, None)), (None, Some(a)));
+        assert_eq!(t.to_wake(0b011), 0);
+        assert_eq!(t.spawn(a, "child", false).map(|(s, _)| t.allowed(s)), Some(0b100));
+        // That CPU is gone: it runs on any.
+        t.cpus = 0b011;
+        assert_eq!(t.next_task(1, None), Some(a));
+        t.cpus = 0b001;
+        assert_eq!(t.next_task(1, None), None, "a CPU that is let go of runs nothing");
     }
 
     #[test]
     fn a_new_task_waits_until_it_is_loaded() {
         let mut t = Table::new();
+        t.switched(0, Some(JSH), None);
         let (s, _) = t.spawn(JSH, "x", false).unwrap();
-        assert_eq!(t.next_ready(JSH), Some(JSH));
+        assert_eq!(t.next_ready(JSH, 0, None), Some(JSH));
         t.release(s);
         assert_eq!(t.used().count(), 1);
     }
@@ -614,7 +771,7 @@ mod tests {
         let (p, _) = ready(&mut t, JSH, "parent", false);
         let (c, cid) = ready(&mut t, p, "child", false);
         assert_eq!(t.wait(p, cid), WaitNow::Blocked);
-        assert_eq!(t.next_ready(JSH), Some(c));
+        assert_eq!(t.next_ready(JSH, 0, None), Some(c));
         assert_eq!(t.end(c, Outcome::Exited(7)), Ended::Collected);
         assert_eq!(t.get(p).state, State::Ready);
         assert_eq!(t.take_result(p), Some(Outcome::Exited(7)));
