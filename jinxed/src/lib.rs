@@ -8,6 +8,7 @@ pub mod battery;
 pub mod bootinfo;
 pub mod clip;
 pub mod clock;
+pub mod control;
 pub mod crypto;
 pub mod desktop;
 pub mod esp;

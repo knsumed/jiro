@@ -32,6 +32,8 @@ pub enum Key {
     AltTab(u8),
     /// Super (the logo key) + L: lock the screen.
     Lock,
+    /// Super + A: the control centre.
+    Control,
     /// Ctrl and any other letter (`a` to `z`), or one of `[ \ ] _ /` and space.
     Ctrl(char),
     /// F1 to F12.
@@ -235,6 +237,9 @@ impl Decoder {
         if self.logo && plain == 'l' {
             return Some(Key::Lock);
         }
+        if self.logo && plain == 'a' {
+            return Some(Key::Control);
+        }
         // Ctrl first: Ctrl+C stops a program even with AltGr down.
         if self.ctrl {
             let shift = self.shift_left || self.shift_right;
@@ -393,6 +398,7 @@ mod tests {
         assert_eq!(press(&mut d, &[0x38, 0x0F, 0xB8]), vec![Key::AltTab(1)], "counted from Alt again");
         // Super + L, then l alone; the keypad's * is no Print Screen.
         assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x26, 0xE0, 0xDB, 0x26, 0x37]), vec![Key::Lock, Key::Char('l'), Key::Char('*')]);
+        assert_eq!(press(&mut d, &[0xE0, 0x5B, 0x1E, 0xE0, 0xDB, 0x1E]), vec![Key::Control, Key::Char('a')]);
     }
 
     #[test]

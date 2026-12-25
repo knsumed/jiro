@@ -65,11 +65,19 @@ fn index(c: char) -> Option<usize> {
     }
 }
 
+/// `s` starts with a name with a dot in it ("dl.flathub.org: ...",
+/// "notes.txt"), to be shown as it is.
+fn dotted(s: &str) -> bool {
+    let word = s.split(' ').next().unwrap_or("").as_bytes();
+    word.windows(2).any(|w| w[0] == b'.' && w[1].is_ascii_alphanumeric())
+}
+
 /// A file made by tools/make-ui-font.js.
 #[derive(Clone, Copy)]
 pub struct Letters {
     file: &'static [u8],
-    /// The first letter of a text is drawn as a capital.
+    /// The first letter of a text is drawn as a capital, unless it is the
+    /// name of a host or a file (`dotted`).
     capital: bool,
 }
 
@@ -117,8 +125,9 @@ impl Letters {
     /// Calls `put` with each letter of `s` and its x; returns the x after.
     pub fn each(&self, x: i32, s: &str, mut put: impl FnMut(i32, &Letter)) -> i32 {
         let mut at = 0i64;
+        let capital = self.capital && !dotted(s);
         for (i, c) in s.chars().enumerate() {
-            let l = self.letter(if i == 0 && self.capital { c.to_uppercase().next().unwrap_or(c) } else { c });
+            let l = self.letter(if i == 0 && capital { c.to_uppercase().next().unwrap_or(c) } else { c });
             put(x.saturating_add(((at + 32) / 64) as i32), &l);
             at += l.step as i64;
         }
@@ -145,6 +154,10 @@ mod tests {
             assert!(l.width("iiii") < l.width("WWWW"));
             assert_eq!(l.width(""), 0);
             assert_eq!(l.capital().width("wi-fi"), l.width("Wi-fi"));
+            for name in ["dl.flathub.org: timed out", "notes.txt"] {
+                assert_eq!(l.capital().width(name), l.width(name));
+            }
+            assert_eq!(l.capital().width("wi. fi..."), l.width("Wi. fi..."));
             // Every character has its pixels in the file.
             (0..0x3000).filter_map(char::from_u32).for_each(|c| assert!(l.letter(c).step > 0 || c > '~', "{c:?}"));
         }

@@ -7,8 +7,8 @@ use lang::{t, text};
 use jui::ui::{self, mac, Picture};
 use jui::{button, fit, icon, look, text_width, Canvas, Rect, CELL_H};
 
-use crate::app::{Act, Ask, Files};
-use crate::kinds::{size_text, split, Kind};
+use crate::app::{Act, Ask, Files, CELL, ICON, LARGE};
+use crate::kinds::{size_text, split, Kind, ICONS};
 use crate::Os;
 
 mod glass;
@@ -123,14 +123,42 @@ fn picture(kind: Kind) -> &'static [&'static str] {
     }
 }
 
-/// The system's icons, small for a row and large for the details.
+/// The two halves of the switch: rows, and icons.
+const ROWS: [&str; 10] = [
+    "XX.XXXXXXXXXX",
+    "XX.XXXXXXXXXX",
+    ".............",
+    ".............",
+    "XX.XXXXXXXXXX",
+    "XX.XXXXXXXXXX",
+    ".............",
+    ".............",
+    "XX.XXXXXXXXXX",
+    "XX.XXXXXXXXXX",
+];
+const CELLS: [&str; 12] = [
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "............",
+    "............",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+    "XXXXX..XXXXX",
+];
+
+/// The system's icons, small for a row, large for the details, and for a
+/// cell of the grid.
 pub struct Icons {
     of: Vec<(Kind, Vec<Picture>)>,
     home: Option<Vec<Picture>>,
 }
 
-const SMALL: usize = 20;
-const LARGE: usize = 96;
+const SIZES: [usize; 3] = [20, LARGE as usize, ICON as usize];
 
 impl Icons {
     /// None with the classic look.
@@ -138,17 +166,8 @@ impl Icons {
         if !ui::glass() {
             return Icons { of: Vec::new(), home: None };
         }
-        let files = [
-            (Kind::Folder, "files"),
-            (Kind::Page, "page"),
-            (Kind::Picture, "picture"),
-            (Kind::Sound, "sound"),
-            (Kind::Text, "text"),
-            (Kind::Program, "program"),
-            (Kind::Other, "other"),
-        ];
-        let of = files.into_iter().filter_map(|(k, name)| Some((k, Picture::load(name, &[SMALL, LARGE])?))).collect();
-        Icons { of, home: Picture::load("home", &[SMALL]) }
+        let of = ICONS.into_iter().filter_map(|(k, name)| Some((k, Picture::load(name, &SIZES)?))).collect();
+        Icons { of, home: Picture::load("home", &SIZES[..1]) }
     }
 
     fn get(&self, kind: Kind) -> Option<&Vec<Picture>> {
@@ -159,6 +178,69 @@ impl Icons {
 /// `rows` in the middle of the 16 x 16 at x, y.
 fn icon_at(c: &mut Canvas, x: i32, y: i32, rows: &[&str], colour: u32) {
     icon(c, x + (16 - rows[0].len() as i32) / 2, y + (16 - rows.len() as i32) / 2, rows, colour);
+}
+
+/// The same three times as large, in the middle of `r`.
+fn icon_large(c: &mut Canvas, r: Rect, rows: &[&str], colour: u32) {
+    let (x, y) = (r.x + (r.w - 3 * rows[0].len() as i32) / 2, r.y + (r.h - 3 * rows.len() as i32) / 2);
+    for (dy, row) in rows.iter().enumerate() {
+        for (dx, _) in row.bytes().enumerate().filter(|(_, b)| *b == b'X') {
+            c.fill(Rect::new(x + 3 * dx as i32, y + 3 * dy as i32, 3, 3), colour);
+        }
+    }
+}
+
+/// `name` in two lines `w` wide at most, cut at a space, a dash or a dot
+/// if there is one; "…" where it does not fit.
+fn name_lines(name: &str, w: i32) -> (String, String) {
+    if ui::width(name) <= w {
+        return (String::from(name), String::new());
+    }
+    let ends = name.char_indices().map(|(i, ch)| i + ch.len_utf8());
+    let end = ends.take_while(|&i| ui::width(&name[..i]) <= w).last().unwrap_or(0);
+    // The dot goes with what the name ends with.
+    let after = |i: usize| i + !name[i..].starts_with('.') as usize;
+    let cut = name[..end].rfind([' ', '-', '_', '.']).map(after).filter(|&i| i > end / 2).unwrap_or(end);
+    (String::from(name[..cut].trim_end()), ui::fit(name[cut..].trim_start(), w))
+}
+
+/// The folder as icons, its names under them: both looks.
+fn grid<O: Os>(f: &Files<O>, c: &mut Canvas) {
+    let (area, glass) = (f.list_area(), ui::glass());
+    c.set_clip(area);
+    if f.entries.is_empty() {
+        ui::words(c, area.x + 42, area.y + 12, t!("nothing in this folder"), if glass { mac::GREY } else { look::GREY });
+    }
+    for (i, r) in f.list.rows(f.entries.len(), area) {
+        let e = &f.entries[i];
+        let chosen = i == f.list.at;
+        let spot = Rect::new(r.x + (r.w - ICON - 8) / 2, r.y + 2, ICON + 8, ICON + 8);
+        if chosen && glass {
+            ui::round(c, spot, 9, 0xffffff, 44);
+        } else if chosen {
+            c.fill(spot, look::CHOSEN);
+        }
+        let inside = Rect::new(spot.x + 4, spot.y + 4, ICON, ICON);
+        match (f.preview(e, false), f.icons.get(e.kind())) {
+            (Some(p), _) => p.draw(c, inside.x + (ICON - p.w) / 2, inside.y + (ICON - p.h) / 2),
+            (None, Some(p)) => p[2].draw(c, inside.x, inside.y),
+            _ => icon_large(c, inside, picture(e.kind()), if chosen { look::PANEL } else { look::TEXT }),
+        }
+        let (first, second) = name_lines(&e.name, CELL.0 - 12);
+        for (k, line) in [first, second].iter().enumerate().filter(|l| !l.1.is_empty()) {
+            let w = ui::width(line);
+            let at = Rect::new(r.x + (r.w - w) / 2, spot.bottom() + 3 + k as i32 * (CELL_H + 1), w, CELL_H + 1);
+            let under = Rect::new(at.x - 5, at.y, w + 10, at.h);
+            if chosen && glass {
+                ui::round(c, under, 5, mac::deep(f.accent), 255);
+            } else if chosen {
+                c.fill(under, f.accent);
+            }
+            ui::text(c, at.x, at.y, line, if glass { mac::TEXT } else if chosen { look::PANEL } else { look::TEXT });
+        }
+    }
+    f.list.scrollbar(c, f.entries.len(), area);
+    c.set_clip(c.bounds());
 }
 
 fn right(c: &mut Canvas, x: i32, y: i32, s: &str, colour: u32) {
@@ -175,8 +257,12 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
     details(f, c);
     toolbar(f, c);
     strip(f, c);
-    for (r, _, label, kind) in f.buttons() {
+    for (r, act, label, kind) in f.buttons() {
         button(c, r, label, kind, f.accent);
+        if let Act::List | Act::Grid = act {
+            let rows: &[&str] = if act == Act::List { &ROWS } else { &CELLS };
+            icon_at(c, r.x + 9, r.y + 6, rows, look::TEXT);
+        }
     }
     let s = f.status();
     c.line_h(0, s.y, s.w, look::DARK_LINE);
@@ -233,6 +319,10 @@ fn places<O: Os>(f: &Files<O>, c: &mut Canvas) {
 
 fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let area = f.list_area();
+    if f.grid {
+        c.fill(Rect::new(area.x, 40, area.w, area.bottom() - 40), look::BG);
+        return grid(f, c);
+    }
     let head = Rect::new(area.x, area.y - 26, area.w, 26);
     c.fill(Rect::new(head.x, head.y, head.w, head.h + area.h), look::BG);
     // The columns end here, bar or not.
@@ -278,6 +368,10 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let mut y = area.y + 41;
     if let Some(e) = f.chosen() {
         let d = &f.details;
+        if let Some(p) = f.preview(e, true) {
+            p.draw(c, x + (w - p.w) / 2, y);
+            y += p.h + 12;
+        }
         if !d.lines.is_empty() {
             let r = Rect::new(x, y, w, d.lines.len() as i32 * CELL_H + 12);
             c.fill(r, look::BLACK);
@@ -320,5 +414,22 @@ fn strip<O: Os>(f: &Files<O>, c: &mut Canvas) {
     c.text(16, s.y + 14, &fit(&f.strip_text(), s.w - 236), look::TEXT, 1, false);
     if let Some(Ask::NewFolder(field) | Ask::Rename(field, _)) = &f.ask {
         field.draw(c, f.field_area(), true, f.accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_names_take_two_lines_and_are_cut() {
+        let two = |n: &str| name_lines(n, 100);
+        assert_eq!(two("notes.txt"), ("notes.txt".into(), "".into()));
+        assert_eq!(name_lines("a letter to my aunt", ui::width("a letter to m")), ("a letter to".into(), "my aunt".into()));
+        for name in ["screen-2026-12-25-023458.png", &"é".repeat(200), &"W".repeat(255), "漢字漢字漢字漢字漢字漢字漢字漢字漢字"] {
+            let (a, b) = two(name);
+            assert!(!a.is_empty() && !b.is_empty() && ui::width(&a) <= 100 && ui::width(&b) <= 100, "{a:?} {b:?}");
+            assert!(name.starts_with(&a) && (b.ends_with('…') || b.ends_with("..") || [a, b.clone()].concat() == name), "{b:?}");
+        }
     }
 }

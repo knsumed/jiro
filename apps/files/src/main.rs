@@ -4,6 +4,9 @@
 //! - `run files`: opens /arcane/home.
 //! - `run files FOLDER`: opens FOLDER.
 //!
+//! Its folder is a list or a grid of icons; which one is kept in
+//! `/arcane/home/.files/view.txt`.
+//!
 //! Every change goes through jinxed, which refuses /arcane/system and arcane's
 //! own folders; nothing here is trusted for that.
 //!
@@ -23,6 +26,7 @@ mod draw;
 mod fake;
 mod kinds;
 mod mime;
+mod previews;
 mod work;
 
 #[cfg(not(test))]
@@ -37,6 +41,8 @@ pub trait Os {
     fn read_at(&mut self, path: &str, at: u32, n: usize) -> Option<Vec<u8>>;
     /// Makes the file if needed.
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64>;
+    /// The file is `data`, and no more; false if it could not be written.
+    fn write(&mut self, path: &str, data: &[u8]) -> bool;
     fn make_folder(&mut self, path: &str) -> Result<(), i64>;
     fn delete(&mut self, path: &str) -> Result<(), i64>;
     fn rename(&mut self, from: &str, to: &str) -> Result<(), i64>;
@@ -62,6 +68,9 @@ impl Os for Jinxed {
     }
     fn append(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
         jrt::sys::append(path, data)
+    }
+    fn write(&mut self, path: &str, data: &[u8]) -> bool {
+        jrt::sys::write_file(path, data)
     }
     fn make_folder(&mut self, path: &str) -> Result<(), i64> {
         jrt::sys::make_folder(path)

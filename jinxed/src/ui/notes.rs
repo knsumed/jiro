@@ -173,12 +173,13 @@ pub(super) fn draw(c: &mut Canvas, a: &Assets, d: &Desktop) {
 }
 
 /// What shows, for `Desktop::grow`.
-pub(super) fn panes(d: &Desktop) -> [Rect; SHOWN] {
-    let mut out = [Rect::EMPTY; SHOWN];
+pub(super) fn panes(d: &Desktop) -> [Rect; SHOWN + 1] {
+    let mut out = [Rect::EMPTY; SHOWN + 1];
+    out[SHOWN] = control::pane(d);
     if view().open {
         out[0] = draw::list(d);
     } else {
-        out.iter_mut().zip(draw::toasts(notes(), d)).for_each(|(o, (_, r))| *o = r);
+        out[..SHOWN].iter_mut().zip(draw::toasts(notes(), d)).for_each(|(o, (_, r))| *o = r);
     }
     out
 }
@@ -210,6 +211,13 @@ fn set_open(ui: &mut Ui, open: bool) {
     notes().unread = 0;
     damage(ui);
     ui.desktop.damage(draw::list(&ui.desktop).inset(-draw::ROUND));
+}
+
+/// The list goes: the control centre takes its place.
+pub(super) fn close(ui: &mut Ui) {
+    if view().open {
+        set_open(ui, false);
+    }
 }
 
 /// The pointer moves to `x, y`. True: it is on a toast, the list or the

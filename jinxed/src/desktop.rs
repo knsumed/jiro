@@ -209,6 +209,10 @@ pub enum Kind {
     Edit,
     /// The window that finds and installs applications.
     Store,
+    /// The pictures' window, and the one where a file is chosen: they are
+    /// in no menu, but have icons.
+    View,
+    Choose,
     /// Of a program started from this launcher (`launchers`).
     Listed(u8),
 }
@@ -485,7 +489,7 @@ pub fn item_of(kind: Kind) -> Option<Item> {
     match kind {
         Kind::Jyu => Some(Item::Jyu),
         Kind::Paint => Some(Item::Paint),
-        Kind::App => None,
+        Kind::App | Kind::View | Kind::Choose => None,
         Kind::Settings => Some(Item::Settings),
         Kind::Browser => Some(Item::Browser),
         Kind::Files => Some(Item::Files),

@@ -168,6 +168,8 @@ pub struct Status<'a> {
     /// Notifications came; their list is open.
     pub news: bool,
     pub list: bool,
+    /// The control centre is open.
+    pub control: bool,
 }
 
 /// Draws everything inside the canvas's clip. `content` draws a window's
@@ -295,7 +297,7 @@ fn border(focused: bool) -> Color {
 
 /// A window's title: arcane's own programs have a name in each language.
 pub(super) fn title(w: &Window) -> &str {
-    if w.kind == Kind::App { w.title.as_str() } else { tr(w.title.as_str()) }
+    if matches!(w.kind, Kind::App | Kind::View | Kind::Choose) { w.title.as_str() } else { tr(w.title.as_str()) }
 }
 
 /// A thin border, the title bar with its dot, title, minimize and close.

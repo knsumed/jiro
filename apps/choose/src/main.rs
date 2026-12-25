@@ -109,6 +109,8 @@ struct Choose<O: Os> {
     ticks: u32,
     /// Enter is for the main button, and not for Cancel.
     main: bool,
+    /// The glass look's: a row's icon by its kind.
+    icons: Vec<(kinds::Kind, ui::Picture)>,
     w: i32,
     h: i32,
     accent: u32,
@@ -122,7 +124,7 @@ impl<O: Os> Choose<O> {
     fn new(os: O, Asked { want, who, title, at, name, filters }: Asked, (w, h): (i32, i32), accent: u32) -> Self {
         let (list, name) = (List::new(ROW), Field::renaming(name, false));
         let who = if title.is_empty() { who.into() } else { text!("{}: {}", who, title) };
-        let mut c = Choose { os, ticks: 0, main: !want.asks(), want, who, folder: at.into(), marked: Vec::new(), filters, filter: 0, names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), w, h, accent };
+        let mut c = Choose { os, ticks: 0, main: !want.asks(), want, who, folder: at.into(), marked: Vec::new(), filters, filter: 0, names: Vec::new(), all: Vec::new(), list, name, note: String::new(), warned: String::new(), icons: Vec::new(), w, h, accent };
         // A program cannot lead the user to what is hidden.
         if !want.asks() && (at.contains("/.") || !c.go(at)) {
             c.go(HOME);
@@ -391,6 +393,14 @@ impl<O: Os> jui::App for Choose<O> {
                 }
                 x = r.x + BOX;
             }
+            let kind = kinds::Kind::of(name.trim_end_matches('/'), name.ends_with('/'));
+            if let Some((_, p)) = self.icons.iter().find(|i| i.0 == kind) {
+                p.draw(c, x, r.y + 2);
+                // As in files: the icon says that it is a folder.
+                let name = if name == "../" { name } else { name.trim_end_matches('/') };
+                ui::text(c, x + 28, r.y + 4, &ui::fit(name, r.right() - PAD - x - 28), look::TEXT);
+                continue;
+            }
             ui::text(c, x, r.y + 4, &ui::fit(name, r.right() - PAD - x), colour);
         }
         self.list.scrollbar(c, self.names.len(), area);
@@ -501,7 +511,14 @@ fn main(file: &str) -> i64 {
         Want::Folder => t!("choose a folder"),
         Want::Link => t!("open a link"),
     };
-    jui::run(title, 640, 440, |w, h, accent| Choose::new(Jinxed { file }, asked, (w, h), accent))
+    jui::run(title, 640, 440, |w, h, accent| {
+        let mut c = Choose::new(Jinxed { file }, asked, (w, h), accent);
+        if ui::glass() && !c.want.asks() {
+            let load = |(kind, name)| Some((kind, ui::Picture::load(name, &[20])?.pop()?));
+            c.icons = kinds::ICONS.into_iter().filter_map(load).collect();
+        }
+        c
+    })
 }
 
 #[cfg(test)]

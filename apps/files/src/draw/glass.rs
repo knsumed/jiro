@@ -24,6 +24,15 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
     for (r, act, label, kind) in f.buttons() {
         if matches!(act, Act::Back | Act::Up) {
             arrow(c, r, act == Act::Up, kind != jui::Button::Off);
+        } else if act == Act::List {
+            // The two halves of the switch in one.
+            let both = Rect::new(r.x, r.y, 2 * r.w, r.h);
+            ui::round(c, both, 7, WHITE, 26);
+            ui::round(c, inset(f.switch(f.grid as i32), 2, 2), 5, mac::RAISED, 255);
+            icon_at(c, r.x + 9, r.y + 6, &ROWS, mac::TEXT);
+            icon_at(c, r.x + r.w + 9, r.y + 6, &CELLS, mac::TEXT);
+        } else if act == Act::Grid {
+            // Drawn with the other half.
         } else {
             button(c, r, label, kind, f.accent);
         }
@@ -89,6 +98,9 @@ fn places<O: Os>(f: &Files<O>, c: &mut Canvas) {
 }
 
 fn list<O: Os>(f: &Files<O>, c: &mut Canvas) {
+    if f.grid {
+        return grid(f, c);
+    }
     let area = f.list_area();
     let head = Rect::new(area.x, area.y - 26, area.w, 26);
     // The columns end here, bar or not.
@@ -138,9 +150,12 @@ fn details<O: Os>(f: &Files<O>, c: &mut Canvas) {
     let (x, w) = (area.x + 16, area.w - 32);
     c.set_clip(Rect::new(area.x, area.y, area.w, area.h - 116));
     let mut y = area.y + 14;
-    if let Some(p) = f.icons.get(e.kind()) {
-        p[1].draw(c, area.x + (area.w - LARGE as i32) / 2, y);
-        y += LARGE as i32 + 10;
+    if let Some(p) = f.preview(e, true) {
+        p.draw(c, area.x + (area.w - p.w) / 2, y + (LARGE - p.h) / 2);
+        y += LARGE + 10;
+    } else if let Some(p) = f.icons.get(e.kind()) {
+        p[1].draw(c, area.x + (area.w - LARGE) / 2, y);
+        y += LARGE + 10;
     }
     // Bold letters are a little wider than `fit` counts.
     let name = ui::fit(&e.name, w - 12);

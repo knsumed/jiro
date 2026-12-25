@@ -282,7 +282,11 @@ pub fn bell(c: &mut Canvas, r: Rect, news: bool, quiet: bool, on: bool) {
         c.fill(Rect::new(r.x + 1, r.y, r.w - 1, r.h), ROW_HOVER);
     }
     let (x, y) = (r.x + (r.w - 13) / 2, r.y + (r.h - 14) / 2);
-    let colour = if quiet { GREY } else { TEXT };
+    let colour = match (quiet, crate::appearance::glass()) {
+        (true, true) => crate::mac::GREY,
+        (true, false) => GREY,
+        _ => TEXT,
+    };
     for (j, row) in BELL.iter().enumerate() {
         let from = row.find('#').unwrap_or(row.len());
         let to = row.rfind('#').map_or(from, |i| i + 1);

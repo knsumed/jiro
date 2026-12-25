@@ -374,6 +374,7 @@ pub const ROWS: &[Row] = &[
     ["run: not a program", "run : pas un programme", "run: no es un programa", "run: kein Programm"],
     ["run: program not found", "run : programme introuvable", "run: no se encuentra el programa", "run: Programm nicht gefunden"],
     ["run: arguments too long", "run : arguments trop longs", "run: argumentos demasiado largos", "run: Argumente zu lang"],
+    ["settings: they need the desktop", "settings : il faut le bureau", "settings: hace falta el escritorio", "settings: nur mit dem Desktop"],
     ["too many programs running", "trop de programmes en marche", "demasiados programas en marcha", "zu viele Programme laufen"],
     ["too many services", "trop de services", "demasiados servicios", "zu viele Dienste"],
     ["no run line", "pas de ligne run", "falta la línea run", "keine run-Zeile"],

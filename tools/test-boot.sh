@@ -83,9 +83,9 @@ with open("build/ovmf-vars.fd", "r+b") as f: f.seek(0x64); f.write(v)' "$BOOT_MO
        start=5
        case $BOOT_EFI in
          fat) drives+=(-drive format=raw,file=fat:rw:build/esp) ;;
-         cd) drives+=(-cdrom build/arcane.iso) ;;
-         # disk: build/target.img, where the installer put arcane
-         disk) drives+=(-drive format=raw,file=build/target.img,if=ide,index=1) ;;
+         cd) drives+=(-cdrom "${BOOT_ISO:-build/arcane.iso}") ;;
+         # disk: build/target.img (or BOOT_TARGET), where the installer put arcane
+         disk) drives+=(-drive "format=raw,file=${BOOT_TARGET:-build/target.img},if=ide,index=1") ;;
          # sata, nvme: build/target-sata.img behind an AHCI controller, or
          # build/target-nvme.img as an NVMe disk
          sata) drives+=($(sata_disk build/target-sata.img)) ;;
@@ -425,7 +425,39 @@ pixel gl-flat 640 790 161020
 pixel gl-again 640 790 161020 not
 pixel gl-moved 270 143 ff5f57
 pixel gl-closed 270 143 ff5f57 not
-if grep -q "jinxed panic\|^glass: " build/glass.serial 2>/dev/null; then echo "FAIL [glass] a panic or no glass"; ok=0; fi
+# files as icons: small copies of the pictures, the switch in the toolbar and
+# Ctrl+G, and the next window is as this one was. "go settings" opens them.
+# Then the control centre: by its button (louder, notifications silent) and by
+# Super+A and the keys (the screenshot, taken without the panel).
+mkdir -p build/glass-root/arcane/home/pictures
+python3 - build/glass-root/arcane/home/pictures <<'PY'
+import sys
+from PIL import Image
+Image.new("RGB", (300, 200), (230, 40, 40)).save(sys.argv[1] + "/a red one with a very long name indeed, longer than two lines.png")
+Image.new("RGB", (5000, 3000), (40, 230, 40)).save(sys.argv[1] + "/b.png")
+PY
+rm -f build/glass-disk.img
+jfs/target/release/mkjfs build/glass-disk.img build/glass-root >/dev/null
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass-files \
+  $(keys "go files /arcane/home/pictures") pause4 shot:gf-list $(mouse 1019,133 click pause3 shot:gf-grid right pause1 shot:gf-next \
+    213,96 click pause1) $(keys "go files /arcane/home/pictures") pause4 shot:gf-again ctrl-g pause2 shot:gf-back
+pixel_near gf-grid 434 199 e62828
+same_box gf-grid gf-next 384 160 100 90 not
+pixel_near gf-again 434 199 e62828
+pixel gf-back 434 199 e62828 not
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/glass-disk.img boot build/arcane.img glass-control \
+  $(mouse 1067,14 click pause1 shot:gc-open 1050,91 click 980,151 click pause1 shot:gc-set) esc pause1 shot:gc-closed \
+  meta_l-a pause1 down down ret until:screen-20 pause2 shot:gc-shot $(keys "ls /arcane/home/pictures" "go settings") pause3
+pixel gc-open 720 60 "$(python3 -c 'from PIL import Image; print("%02x%02x%02x" % Image.open("build/gc-closed.ppm").convert("RGB").getpixel((720, 60)))')" not
+same_box gc-open gc-set 750 70 300 40 not
+same_box gc-open gc-set 895 130 170 45 not
+same_box gc-shot gc-closed 690 60 380 170
+serial_has glass-control "screen-20"
+serial_has glass-control "settings: open"
+if grep -q "jinxed panic\|crashed\|^glass: " build/glass.serial build/glass-files.serial build/glass-control.serial 2>/dev/null; then
+  echo "FAIL [glass] a panic or no glass"; ok=0; fi
 
 # comfort: a command line longer than its row; jyu's past with Page Up and
 # the wheel, on VGA text and in its window; Alt+Tab between jyu and the
@@ -557,6 +589,13 @@ serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
 serial_has files-app "play: no sound card"
 serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
+# The grid of icons and the control centre in the flat look.
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.img files-grid \
+  $(keys "go files") pause4 shot:fc-list ctrl-g pause2 right down pause1 shot:fc-grid meta_l-a pause1 shot:fc-control
+same_box fc-list fc-grid 400 150 300 200 not
+same_box fc-control fc-grid 800 500 300 200 not
+if grep -q "jinxed panic\|crashed" build/files-grid.serial; then echo "FAIL [files-grid] unexpected panic"; ok=0; fi
 if grep -q "evil" build/files-app.serial; then echo "FAIL [files-app] files wrote in /arcane/system"; ok=0
 else echo "PASS [files-app] files cannot write in /arcane/system"; fi
 if grep -q "jinxed panic" build/files-app.serial 2>/dev/null; then echo "FAIL [files-app] unexpected panic"; ok=0; fi
@@ -1869,6 +1908,34 @@ pixel installed-login 830 230 261c38
 BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img installed2 $(keys "arcane-test") pause4 \
   $(keys "cat /arcane/home/p.txt")
 serial_has installed2 "kept"
+
+# install-glass: the same install and login as they come, in liquid glass, by
+# the mouse where it can, then closed by the red light: its shots are to be
+# looked at too (build/ig-*.ppm).
+rm -rf build/ig-root && cp -r build/root build/ig-root && rm build/ig-root/arcane/system/appearance.txt
+password="a r c a n e minus t e s t"
+rm -f build/ig-disk.img build/target-glass.img && truncate -s 64M build/target-glass.img
+jfs/target/release/mkjfs build/ig-disk.img build/ig-root >/dev/null
+python3 tools/make-iso.py build/ig.iso build/esp/EFI/BOOT/BOOTX64.EFI build/esp/ARCANE/JINXED.BIN build/ig-disk.img
+# shellcheck disable=SC2046,SC2086
+BOOT_ISO=build/ig.iso BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_TIMEOUT=150 BOOT_EXTRA="-drive format=raw,file=build/target-glass.img,if=ide,index=1" \
+  boot build/arcane.img install-glass right pause1 shot:ig-region $(mouse 951,490 click pause1 shot:ig-disk 951,490 click p a o tab $password tab a b c \
+    shot:ig-account ret pause1 shot:ig-wrong $password ret until:region:saved pause1 shot:ig-going until:done pause3 shot:ig-done 284,171 click pause3)
+serial_has install-glass "installer: done"
+serial_has install-glass "installer: closed"
+# The step chosen, in the list at the left; the light, the red word.
+for n in region:0 disk:1 account:2 going:3 done:4; do pixel_near "ig-${n%:*}" 390 $((236 + 34 * ${n#*:})) 327d97; done
+pixel ig-done 284 171 ff5f57
+pixel ig-going 284 171 65708f
+# shellcheck disable=SC2046
+BOOT_TARGET=build/target-glass.img BOOT_EFI=disk BOOT_VGA=std BOOT_WAIT=2 boot build/arcane.img login-glass \
+  shot:ig-login x ret pause3 shot:ig-login-wrong $(keys "arcane-test") pause4 $(keys "cat /arcane/system/region.txt")
+serial_has login-glass "login: wrong password"
+serial_has login-glass "login: ok"
+serial_has login-glass "language french"
+if grep -q "jinxed panic\|^glass: \|installer: failed" build/install-glass.serial build/login-glass.serial; then
+  echo "FAIL [install-glass] a panic, no glass or a failed install"; ok=0; fi
+rm -rf build/ig-root build/ig-disk.img build/ig.iso build/target-glass.img
 
 # install-update: that disk has an arcane now: the installer offers to update
 # it, with nothing to type. The account, the user's files and the region

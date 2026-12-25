@@ -61,6 +61,7 @@ pub(super) fn change(ui: &mut Ui, w: i32, h: i32) -> Result<(), &'static str> {
             return Err(why);
         }
     };
+    control::close(ui);
     desktop::set_size(w, h);
     prefs::resized(ui, room);
     for action in ui.desktop.screen_changed().into_iter().flatten() {

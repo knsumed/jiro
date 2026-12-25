@@ -383,6 +383,11 @@ fn mute(ui: &mut Ui, on: bool) {
     ui.prefs.muted = on;
 }
 
+pub fn set_volume(ui: &mut Ui, v: u8) {
+    ui.prefs.muted = false;
+    sound::set_volume(v);
+}
+
 /// One of the keyboard's volume keys.
 pub fn volume_key(ui: &mut Ui, k: Key) {
     const STEP: u8 = 5;
@@ -583,10 +588,7 @@ fn apply(ui: &mut Ui, e: Effect) {
             ui.desktop.set_bar(c);
             act(ui, jinxed::desktop::Action::TaskbarChanged);
         }
-        Effect::Volume(v) => {
-            ui.prefs.muted = false;
-            sound::set_volume(v);
-        }
+        Effect::Volume(v) => set_volume(ui, v),
         Effect::Mute(on) => mute(ui, on),
         Effect::Screen(w, h) => {
             if let Err(why) = super::size::try_out(ui, w, h) {

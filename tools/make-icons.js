@@ -1,9 +1,9 @@
-// Draws root/arcane/system/icons/svg/*.svg (WhiteSur, GPL-3.0: see the
-// README.txt there) into the .icon files jinxed reads: "ICON", then 128x128
+// Draws root/arcane/system/icons/svg/*.svg (WhiteSur, GPL-3.0, and arcane's
+// own: see the README.txt there) into the .icon files jinxed reads: "ICON", then 128x128
 // pixels of blue, green, red (times the coverage) and coverage. Also the
 // glass desktop's wallpaper, root/arcane/system/wallpaper.jpg. Run with
 // node; needs Playwright's Chromium. The output is committed: the build does
-// not run this.
+// not run this. `node tools/make-icons.js view store`: only these icons.
 const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
@@ -38,7 +38,8 @@ function wallpaper([rose, box, w, h]) {
 (async () => {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 128, height: 128 } });
-  for (const f of fs.readdirSync(path.join(icons, 'svg'))) {
+  const only = process.argv.slice(2);
+  for (const f of fs.readdirSync(path.join(icons, 'svg')).filter(f => !only.length || only.includes(f.replace('.svg', '')))) {
     const svg = 'data:image/svg+xml;base64,' + fs.readFileSync(path.join(icons, 'svg', f)).toString('base64');
     const px = await page.evaluate(async src => {
       const i = new Image(); i.src = src; await i.decode();
@@ -53,7 +54,9 @@ function wallpaper([rose, box, w, h]) {
     }
     fs.writeFileSync(path.join(icons, f.replace('.svg', '.icon')), Buffer.concat([Buffer.from('ICON'), out]));
   }
-  const url = await page.evaluate(wallpaper, [rose, box, 1920, 1200]);
-  fs.writeFileSync(path.join(system, 'wallpaper.jpg'), Buffer.from(url.split(',')[1], 'base64'));
+  if (!only.length) {
+    const url = await page.evaluate(wallpaper, [rose, box, 1920, 1200]);
+    fs.writeFileSync(path.join(system, 'wallpaper.jpg'), Buffer.from(url.split(',')[1], 'base64'));
+  }
   await browser.close();
 })();
