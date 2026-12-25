@@ -266,6 +266,10 @@ fn injected_frames_are_dropped() {
     let f = w.sealed(0, 12, 0, 0x80, &OWN, &[sub(&OWN, 13), sub(&[4; 6], 13), sub(&OWN, 13), sub(&OWN, 60)].concat());
     w.hear(&f);
     assert_eq!(ok(&mut w), 2);
+    // What it said itself, repeated.
+    let f = w.sealed(0, 12, 0, 0x80, &OWN, &[&[0xFF; 6][..], &OWN, &[0, 13], TEXT].concat());
+    w.hear(&f);
+    assert_eq!(ok(&mut w), 0);
     // The bit flipped on a frame that is one.
     let f = w.sealed(0, 13, 0, 0x80, &OWN, &[TEXT, &[0; 40]].concat());
     w.hear(&f);

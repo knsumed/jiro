@@ -299,11 +299,11 @@ class Ap:
             self.seq += 1
             seq = self.seq << 4
         return bytes([0x88, 2 | more, 0, 0]) + to + self.bssid + GATE + le16(seq & 0xFFFF, qos) + text
-    def data(self, to, text, plain=False):
+    def data(self, to, text, plain=False, source=GATE):
         text = h("aaaa03000000") + text
         if to[0] & 1:
             f = self.frame(to, text)
-            f = bytes([8, f[1]]) + f[2:24] + f[26:]
+            f = bytes([8, f[1]]) + f[2:16] + source + f[22:24] + f[26:]
             if self.akms:
                 self.gtk_pn += 1
                 f = seal(self.gtk, f, self.gtk_pn, self.gtk_id)
@@ -374,7 +374,10 @@ class Ap:
             type = num(text[6:8])
             if type == 0x888E: self.eapol(text[8:])
             elif self.akms and not f[1] & 0x40: log("WRONG text without protection")
-            elif s.get("on"): self.air.lan.heard(frm, f[16:22], type, text[8:])
+            elif s.get("on"):
+                # What is for all is repeated, to who said it too.
+                if f[16] & 1: self.data(f[16:22], text[6:], source=frm)
+                self.air.lan.heard(frm, f[16:22], type, text[8:])
             else: log("WRONG text before the handshake's end")
     def sealed_manage(self, kind, body):
         f = self.manage(kind, body, self.sta["mac"])

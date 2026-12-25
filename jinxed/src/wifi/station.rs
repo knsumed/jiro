@@ -1109,7 +1109,9 @@ impl Station {
             return;
         }
         let start = at + 8 - ROOM;
-        if !self.online() || f.len() - start > crate::net::FRAME {
+        // An access point repeats what a station says to all, to itself too:
+        // the stack would take that for another machine with its address.
+        if !self.online() || *from == self.mac || f.len() - start > crate::net::FRAME {
             return;
         }
         f[start..start + 6].copy_from_slice(to);
