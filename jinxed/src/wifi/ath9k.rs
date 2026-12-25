@@ -189,6 +189,8 @@ pub struct Bus {
     flying: RefCell<[u64; FLYING]>,
     want: Cell<Option<Goal>>,
     have: Cell<Option<Goal>>,
+    /// The channel it listens on: 0 while the chip is reset.
+    on: Cell<u8>,
     mac: Cell<Mac>,
     fault: Cell<Option<&'static str>>,
     /// The chip asked to be reset.
@@ -230,6 +232,7 @@ impl Bus {
             flying: RefCell::new([0; FLYING]),
             want: Cell::new(None),
             have: Cell::new(None),
+            on: Cell::new(0),
             mac: Cell::new([0; 6]),
             fault: Cell::new(None),
             broken: Cell::new(false),
@@ -371,8 +374,8 @@ impl Bus {
     }
 
     fn one(&self, m: &mut [u8], f: &mut impl FnMut(&mut [u8], i8, u8)) {
-        let Some(have) = self.have.get() else { return };
-        if m.len() < 8 {
+        let on = self.on.get();
+        if m.len() < 8 || on == 0 {
             return;
         }
         let (len, cut) = (u16::from_be_bytes([m[2], m[3]]) as usize, if m[1] & 2 != 0 { m[4] as usize } else { 0 });
@@ -396,7 +399,7 @@ impl Bus {
             m
         };
         if !bad {
-            f(m, if rssi == -128 { -95 } else { (rssi as i32 - 95).clamp(-100, -1) as i8 }, have.channel);
+            f(m, if rssi == -128 { -95 } else { (rssi as i32 - 95).clamp(-100, -1) as i8 }, on);
         }
     }
 
@@ -698,6 +701,7 @@ async fn work(b: &Bus, mut chip: Chip) {
         let new = goal.peer.filter(|p| broken || known.map(|k| (k.bssid, k.short_slot)) != Some((p.bssid, p.short_slot)));
         let slot = goal.peer.is_none_or(|p| p.short_slot);
         if new.is_some() || broken || have.map(|h| h.channel) != Some(goal.channel) {
+            b.on.set(0);
             b.command(cmd::NO_INTERRUPTS, &[]).await;
             b.command(cmd::DROP_ALL, &[]).await;
             b.command(cmd::DEAF, &[]).await;
@@ -717,6 +721,7 @@ async fn work(b: &Bus, mut chip: Chip) {
             chip.listen(b, goal.peer.is_none()).await;
             b.command(cmd::MODE, &[0, 1]).await;
             b.command(cmd::INTERRUPTS, &[]).await;
+            b.on.set(goal.channel);
         }
         if let Some(p) = goal.peer {
             let i = p.bssid;

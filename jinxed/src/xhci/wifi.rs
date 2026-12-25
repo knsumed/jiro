@@ -63,7 +63,8 @@ pub struct Wifi {
     pub slot: u32,
     gen: u32,
     id: (u16, u16),
-    ep0: Ring,
+    /// Endpoint 0, but while it is in use.
+    ep0: Option<Ring>,
     /// A page: what goes through endpoint 0, then the command, then answers.
     buf: u64,
     stage: Stage,
@@ -306,7 +307,7 @@ impl Xhci {
             slot,
             gen: next_gen(),
             id,
-            ep0,
+            ep0: Some(ep0),
             buf,
             stage: Stage::File(0),
             lanes,
@@ -325,10 +326,15 @@ impl Xhci {
 
     /// Endpoint 0, for the adapter's program.
     fn vendor(&mut self, w: &mut Wifi, request: u8, value: u16, len: usize) -> bool {
-        self.state.hot = true;
+        let Some(mut ep0) = w.ep0.take() else { return false };
         let data = (len > 0).then_some((w.buf, len as u16));
-        let done = self.control(&mut w.ep0, w.slot, setup(0x40, request, value, 0, len as u16), data);
-        self.state.hot = false;
+        // Its program may say that it runs before the request has ended.
+        let done = self.control_and(&mut ep0, w.slot, setup(0x40, request, value, 0, len as u16), data, |t| {
+            if t.kind() == ring::TYPE_TRANSFER_EVENT && t.slot() == w.slot {
+                w.handle(t);
+            }
+        });
+        w.ep0 = Some(ep0);
         done
     }
 
@@ -356,15 +362,25 @@ fn parts() -> Option<(&'static mut Xhci, Wifi)> {
 /// The adapter at work: its driver's time, once a tick at least. `deliver`
 /// gets the Ethernet frames that came.
 pub fn step(mut deliver: impl FnMut(&[u8])) {
+    // The disk may be on this controller too, whose events for the adapter
+    // are only kept while it is in its place: read before, written after.
+    if unsafe { (*addr_of_mut!(XHCI)).as_ref() }.is_none_or(|x| x.wifi.is_none()) {
+        return;
+    }
+    known();
     let Some((x, mut w)) = parts() else { return };
     let now = sched::now_ms();
+    let mut changed = false;
     match w.stage {
         Stage::File(at) if now >= at => load(x, &mut w, 0, now),
         Stage::Load(n) => load(x, &mut w, n, now),
-        Stage::Run => work(x, &mut w, now, &mut deliver),
+        Stage::Run => changed = work(x, &mut w, now, &mut deliver),
         _ => {}
     }
     x.wifi = Some(w);
+    if changed {
+        save();
+    }
 }
 
 /// A part of the program to the adapter, from byte `n` on.
@@ -375,7 +391,8 @@ fn load(x: &mut Xhci, w: &mut Wifi, n: usize, now: u64) {
         trouble(Trouble::Broken("no memory"));
         return;
     };
-    // The disk may be on this controller too: `w` is out of it meanwhile.
+    // Nothing of the adapter's is on its way, should the disk be on this
+    // controller too.
     let got = disk::files().read(PROGRAM, n as u32, &mut k.part);
     let got = match got {
         Ok(got) if got.min(PART) + n > 0 && n + got.min(PART) <= PROGRAM_MAX => got.min(PART),
@@ -455,8 +472,9 @@ fn put<F: Future<Output = ()> + 'static>(at: u64, f: F) -> &'static mut dyn Futu
     }
 }
 
-fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) {
-    let Some(k) = kept() else { return };
+/// True if the known networks changed.
+fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) -> bool {
+    let Some(k) = kept() else { return false };
     let (db, chip) = (x.db, k.chip());
     chip.set_now(now);
     x.hear(w, 0);
@@ -464,14 +482,15 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) {
         if now > at + 1000 {
             broken(x, w, k, now);
         }
-        return;
+        return false;
     }
     let mut spent = 0;
     loop {
         tells(w, db, chip);
         let over = k.task.as_mut().is_none_or(|t| t.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_ready());
         if over || chip.fault().is_some() {
-            return broken(x, w, k, now);
+            broken(x, w, k, now);
+            return false;
         }
         let to = w.buf + 1024;
         // SAFETY: the adapter's own page; the command before was answered.
@@ -491,7 +510,7 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) {
             spent += x.polls.max(1);
         }
     }
-    let Some(mac) = chip.mac() else { return };
+    let Some(mac) = chip.mac() else { return false };
     let st = k.station.get_or_insert_with(|| {
         let _ = writeln!(crate::serial::Serial, "wifi: {} works, {}", w.name(), Hex(mac));
         Station::new(mac)
@@ -508,14 +527,13 @@ fn work(x: &mut Xhci, w: &mut Wifi, now: u64, deliver: &mut dyn FnMut(&[u8])) {
         w.rx_head = (i + 1) % RX;
     }
     let before = (st.state(known()), st.error);
-    if st.step(known(), now, &mut Way { chip, w, db }) {
-        save();
-    }
+    let changed = st.step(known(), now, &mut Way { chip, w, db });
     said(st, before);
     if let Some((name, ..)) = st.with().filter(|_| st.online() && k.joined != st.with().map(|n| n.0)) {
         k.joined = Some(name);
         k.gen = next_gen();
     }
+    changed
 }
 
 /// The adapter's answers, in their order.

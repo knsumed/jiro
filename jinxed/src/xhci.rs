@@ -337,6 +337,40 @@ impl Xhci {
         got
     }
 
+    /// As `control`; `other` gets the events that are not its own.
+    fn control_and(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>, mut other: impl FnMut(&Trb)) -> bool {
+        let into = packet & 0x80 != 0;
+        let trt = match data {
+            None => 0,
+            Some(_) if into => 3,
+            Some(_) => 2,
+        };
+        // Refused, it ends at any of its TRBs.
+        let mut early = [ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | trt << 16)); 2];
+        if let Some((buf, len)) = data {
+            early[1] = ep0.push(Trb::new(ring::TYPE_DATA, buf, len as u32, (into as u32) << 16));
+        }
+        let status_in = data.is_none() || !into;
+        let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
+        wr(self.db + 4 * slot as u64, 1);
+        let end = self.wait(self.state.patience(), None, |t| {
+            let good = t.code() == 1 || t.code() == 13;
+            let own = t.kind() == ring::TYPE_TRANSFER_EVENT && (t.param == at || early.contains(&t.param) && !good);
+            if !own {
+                other(t);
+            }
+            own
+        });
+        if end.is_some_and(|t| t.code() == STALL) {
+            // Refused: the device takes the next request, the controller
+            // once told to go on after this one.
+            let target = slot << 24 | 1 << 16;
+            let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
+                && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, ep0.next(), 0, target)).is_some();
+        }
+        end.is_some_and(|t| t.code() == 1 || t.code() == 13)
+    }
+
     fn command(&mut self, trb: Trb) -> Option<Trb> {
         let at = self.commands.push(trb);
         wr(self.db, 0);
@@ -700,32 +734,7 @@ impl Bus for Xhci {
     }
 
     fn control(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
-        let into = packet & 0x80 != 0;
-        let trt = match data {
-            None => 0,
-            Some(_) if into => 3,
-            Some(_) => 2,
-        };
-        // Refused, it ends at any of its TRBs.
-        let mut early = [ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | trt << 16)); 2];
-        if let Some((buf, len)) = data {
-            early[1] = ep0.push(Trb::new(ring::TYPE_DATA, buf, len as u32, (into as u32) << 16));
-        }
-        let status_in = data.is_none() || !into;
-        let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
-        wr(self.db + 4 * slot as u64, 1);
-        let end = self.wait(self.state.patience(), None, |t| {
-            let good = t.code() == 1 || t.code() == 13;
-            t.kind() == ring::TYPE_TRANSFER_EVENT && (t.param == at || early.contains(&t.param) && !good)
-        });
-        if end.is_some_and(|t| t.code() == STALL) {
-            // Refused: the device takes the next request, the controller
-            // once told to go on after this one.
-            let target = slot << 24 | 1 << 16;
-            let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
-                && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, ep0.next(), 0, target)).is_some();
-        }
-        end.is_some_and(|t| t.code() == 1 || t.code() == 13)
+        self.control_and(ep0, slot, packet, data, |_| {})
     }
 
     fn attach(&mut self, frames: &mut FrameAllocator, at: At, found: &mut Found) -> Option<()> {

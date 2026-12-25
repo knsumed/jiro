@@ -3849,6 +3849,63 @@ for s in languages languages2 languages-live; do
   if grep -q "jinxed panic\|panic:" "build/$s.serial" 2>/dev/null; then echo "FAIL [$s] unexpected panic"; ok=0; fi
 done
 
+# wifi: a USB Wi-Fi adapter and access points made of software
+# (tests/usb/wifi.py, which has crypto of its own): a wrong password, WPA3,
+# a hostile neighbour's frames, another access point of the same name, WPA2,
+# hidden and open networks, the adapter pulled out. Then the same disk again:
+# the network is joined by itself, after the cable. Then the settings, and an
+# adapter without its program.
+if [ -f build/wifi/htc_9271.fw ] && python3 tests/usb/wifi.py check; then
+  wifi_start() {
+    mkdir -p build/usbdev && rm -f build/usbdev/wifi.sock
+    python3 tests/usb/wifi.py build/usbdev build/wifi/htc_9271.fw &
+    usb_pid=$!
+    for _ in $(seq 50); do [ -e build/usbdev/wifi.sock ] && break; sleep 0.1; done
+    sleep 0.2
+  }
+  # air_has NAME TEXT: the software access points' log of boot NAME
+  air_has() { if grep -qF -- "$2" "build/$1.air"; then echo "PASS [$1] $2"; else echo "FAIL [$1] no '$2' in build/$1.air"; ok=0; fi; }
+  air_end() {
+    kill "$usb_pid"; mv build/usbdev/wifi.log "build/$1.air"
+    if grep WRONG "build/$1.air"; then echo "FAIL [$1] the adapter or an access point heard something wrong"; ok=0
+    else echo "PASS [$1] nothing wrong was heard"; fi
+    if grep -q "jinxed panic" "build/$1.serial"; then echo "FAIL [$1] unexpected panic"; ok=0; fi
+  }
+  wifi_card="-device qemu-xhci,id=x $(usb_redir wifi bus=x.0,port=1)"
+  wifi_start
+  cp build/arcane-disk.img build/wifi-disk.img
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=560 BOOT_DISK=build/wifi-disk.img BOOT_EXTRA="-nic none $wifi_card" boot build/arcane.img wifi until:now:ath9k_htc \
+    $(keys "wifi") pause5 $(keys "wifi" 'wifi join home "a wrong password"') until:the:password:is:wrong \
+    $(keys 'wifi join home "battery staple"') until:gateway:10.9.0.1 $(keys "wifi" "net" "run ping 10.9.0.1" "run get http://10.9.0.1/big big.txt") until:saved:in:big.txt \
+    usb:wifi=attack pause45 usb:wifi=faint:1 $(keys "wifi") pause12 $(keys "wifi") pause5 $(keys "run get http://10.9.0.1/ there.txt") pause1 \
+    usb:wifi=mute:2 until:connection:was:lost pause6 $(keys 'wifi join "old house" "correct horse"') until:on:old:house pause4 \
+    usb:wifi=attack pause45 usb:wifi=deauth pause6 $(keys "wifi hidden cellar \"correct horse\"") until:on:cellar pause3 \
+    $(keys 'wifi join both "battery staple"') until:on:both pause3 $(keys "wifi join station") until:on:station pause3 \
+    $(keys "run get http://10.9.0.1/ open.txt" "wifi forget station" "cat /arcane/system/wifi.txt" "history") pause1 usb:wifi=gone pause2 $(keys "wifi") usb:wifi=back pause12 $(keys "wifi")
+  air_end wifi
+  for line in "wifi: 0cf3:9271 works, 02:15:6d:01:02:03" "office" "wifi: home: the password is wrong" "wifi: on home (02:00:00:00:09:01, wpa3)" "network: ath9k_htc (wi-fi)" \
+    "address: 10.9.0.77" "answer from 10.9.0.1 in " "320000 bytes saved in big.txt" "wifi: on home (02:00:00:00:09:02, wpa3)" "wifi: home: the connection was lost" \
+    "wifi: on old house (02:00:00:00:09:03, wpa2)" "wifi: on cellar (" "wifi: on both (" "wifi: on station (02:00:00:00:09:06, unprotected)" "19 bytes saved in open.txt" \
+    "forgotten: station" "cat: this file is private"; do
+    serial_has wifi "$line"
+  done
+  serial_lacks wifi "battery staple\|correct horse\|wrong password"
+  for line in "sae: busy, a token first" "sae: hash to element, with the token" "sae: another password" "sae: hunting and pecking" "attack: message 3 again" "sent away without protection: 1" \
+    "after 6000 frames of nonsense: 1" "attack: done"; do
+    air_has wifi "$line"
+  done
+  wifi_start
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_DISK=build/wifi-disk.img BOOT_EXTRA="-nic user,id=box,model=e1000 $wifi_card" boot build/arcane.img wifi-known until:on:home pause3 $(keys "net") \
+    mon:set_link:box:off until:gateway:10.9.0.1 $(keys "run ping 10.9.0.1") mon:set_link:box:on pause8 $(keys "net")
+  air_end wifi-known
+  for line in "wifi: on home (" "network: 10.0.2.15" "network: now ath9k_htc (wi-fi)" "answer from 10.9.0.1 in " "network: now e1000"; do serial_has wifi-known "$line"; done
+  rm -f build/wifi-disk.img
+else
+  echo "SKIP [wifi] no program for the adapter (tools/make-wifi.sh), or no Python with cryptography"
+fi
+
 # nonet: no card at all.
 BOOT_EXTRA="-nic none" boot build/arcane.img nonet $(keys "net" "run ping 10.0.2.2")
 serial_has nonet "network: none"
