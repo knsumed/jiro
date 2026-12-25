@@ -45,6 +45,7 @@ pub const HELP: Row = [
   smart                the disks, and what they say of their health
   volume [0-100]       show or set the sound volume
   net                  the network card and addresses (run ping, run get)
+  bluetooth            the wireless keyboards and mice (scan, pair, forget...)
   battery              the battery, the mains and the temperature
   notify <title> [text]  show a notification (-u: it stays until clicked)
   clear                clear the screen
@@ -105,6 +106,7 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   smart                les disques, et ce qu’ils disent de leur santé
   volume [0-100]       afficher ou régler le volume
   net                  la carte réseau et ses adresses (run ping, run get)
+  bluetooth            claviers et souris sans fil (scan, pair, forget...)
   battery              la batterie, le secteur et la température
   notify <titre> [texte]  montrer une notification (-u : jusqu’à un clic)
   clear                effacer l’écran
@@ -165,6 +167,7 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   smart                los discos, y lo que dicen de su salud
   volume [0-100]       mostrar o ajustar el volumen
   net                  la tarjeta de red y sus direcciones (run ping, run get)
+  bluetooth            teclados y ratones sin cable (scan, pair, forget...)
   battery              la batería, la corriente y la temperatura
   notify <título> [texto]  mostrar una notificación (-u: hasta un clic)
   clear                borrar la pantalla
@@ -226,6 +229,7 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   smart                die Laufwerke, und was sie über ihren Zustand sagen
   volume [0-100]       die Lautstärke anzeigen oder einstellen
   net                  die Netzwerkkarte und Adressen (run ping, run get)
+  bluetooth            Tastaturen und Mäuse ohne Kabel (scan, pair, forget...)
   battery              Akku, Netzstrom und Temperatur
   notify <Titel> [Text]  eine Mitteilung zeigen (-u: bis zum Klick)
   clear                den Bildschirm leeren

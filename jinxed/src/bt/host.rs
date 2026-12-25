@@ -385,6 +385,17 @@ impl Host {
         bonds::write(self.on, &self.bonds, &self.room.descriptors, out)
     }
 
+    /// The file was not written: the user is told, and it is not lost until
+    /// the PC is turned off.
+    pub fn not_saved(&mut self) {
+        self.say(Name::EMPTY, key!("not saved: the disk said no"));
+    }
+
+    /// `unsaved` or `changed` has something to say.
+    pub fn wants_care(&self) -> bool {
+        self.unsaved || self.changed
+    }
+
     /// Something the user sees changed since the last call.
     pub fn changed(&mut self) -> bool {
         core::mem::take(&mut self.changed)
@@ -1278,7 +1289,7 @@ impl Host {
     /// A paired device does not have the key any more, or is another one
     /// with its address: arcane never pairs again on its own.
     fn lost_key(&mut self, i: usize, name: Name) {
-        self.say(name, key!("it does not know this PC any more: forget it, then pair it again"));
+        self.say(name, key!("it lost the key of this PC: forget it and pair again"));
         self.end(i, hci::AUTHENTICATION_FAILED);
     }
 

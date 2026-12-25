@@ -384,7 +384,7 @@ fn a_paired_le_device_is_heard_and_answered() {
     b.event(0x3E, &[&[1, 0, 0x41, 0, 0, 1][..], &from, &[6, 0, 0, 0, 200, 0, 0]].concat());
     b.event(0x08, &[6, 0x41, 0, 0]);
     b.run(1);
-    assert!(b.note().starts_with("it does not know this PC"));
+    assert!(b.note().starts_with("it lost the key"));
     assert!(b.told(hci::DISCONNECT).is_some());
 }
 

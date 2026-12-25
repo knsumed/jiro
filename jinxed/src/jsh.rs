@@ -9,6 +9,7 @@ use lang::{sayln, t};
 use crate::bad;
 
 use crate::account;
+use crate::bt::host::Order;
 use crate::fs::{self, FsError, Path};
 use crate::jfetch;
 use crate::jyu::complete::{complete, Completion};
@@ -20,10 +21,10 @@ use crate::settings::draw::Buf;
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 42] = [
+pub const COMMANDS: [&str; 43] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
-    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "clear", "about", "jfetch", "history",
+    "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "bluetooth", "battery", "clear", "about", "jfetch", "history",
     "notify",
 ];
 
@@ -229,6 +230,8 @@ pub enum Effect {
     Volume(Option<u8>),
     /// Show the network: the card and the addresses.
     Net,
+    /// Show the devices over Bluetooth, or do this first.
+    Bluetooth(Option<Order>),
     /// Show the battery, the mains, the temperature and the lid.
     Battery,
     /// Show what the disks say of their health.
@@ -308,6 +311,29 @@ impl Row {
 
 fn private(out: &mut (impl Write + ?Sized), cmd: &str) -> core::fmt::Result {
     bad!(out, "{}: the account file is private", cmd)
+}
+
+/// What `bluetooth` is told to do: nothing, but for a word it knows, with a
+/// device's number after some.
+fn bluetooth_order(word: Option<&str>, rest: &[&str]) -> Result<Option<Order>, ()> {
+    let number = match rest {
+        [] => None,
+        [n] => Some(n.parse().map_err(|_| ())?),
+        _ => return Err(()),
+    };
+    Ok(Some(match (word, number) {
+        (None, _) => return Ok(None),
+        (Some("on"), None) => Order::On(true),
+        (Some("off"), None) => Order::On(false),
+        (Some("scan"), None) => Order::Search,
+        (Some("yes"), None) => Order::Answer(true),
+        (Some("no"), None) => Order::Answer(false),
+        (Some("pair"), Some(n)) => Order::Pair(n),
+        (Some("connect"), Some(n)) => Order::Connect(n),
+        (Some("disconnect"), Some(n)) => Order::Disconnect(n),
+        (Some("forget"), Some(n)) => Order::Forget(n),
+        _ => return Err(()),
+    }))
 }
 
 impl Default for Shell {
@@ -882,6 +908,10 @@ impl Shell {
             ("volume", ..) => bad!(out, "usage: volume [0-100]"),
             ("net", None, _) => return Effect::Net,
             ("net", ..) => bad!(out, "usage: net"),
+            ("bluetooth", ..) => match bluetooth_order(arg, &args[1.min(args.len())..]) {
+                Ok(o) => return Effect::Bluetooth(o),
+                Err(()) => bad!(out, "usage: bluetooth [on|off|scan|yes|no | pair|connect|disconnect|forget <number>]"),
+            },
             ("battery", None, _) => return Effect::Battery,
             ("battery", ..) => bad!(out, "usage: battery"),
             ("notify", ..) => {

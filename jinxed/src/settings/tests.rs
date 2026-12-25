@@ -31,6 +31,7 @@ struct World {
     pictures: Vec<Name>,
     services: Vec<Service>,
     facts: Facts<'static>,
+    bluetooth: Option<crate::bt::host::View>,
 }
 
 impl World {
@@ -42,6 +43,7 @@ impl World {
             pictures: vec![Name::new("sea.png"), Name::new("hills.jpg")],
             services: vec![svc("clock", true), svc("logger", false)],
             facts: facts(),
+            bluetooth: None,
         }
     }
 
@@ -57,6 +59,7 @@ impl World {
             pictures: &self.pictures,
             services: &self.services,
             facts: &self.facts,
+            bluetooth: self.bluetooth.as_ref(),
             note: None,
         }
     }
@@ -349,6 +352,33 @@ fn every_page_fits_in_every_language() {
     ] {
         page(&w, &s, &|v| v.note = Some(note));
     }
+    // Bluetooth: every state of a device, question and note.
+    use crate::bt::Class;
+    s.open(Section::Bluetooth);
+    let who = Name::new("A keyboard of quite a long name, really");
+    let states = [Status::Found, Status::Pairing, Status::Paired, Status::Connecting, Status::Connected];
+    let mut w = World::new();
+    let b = w.bluetooth.insert(host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None });
+    for (i, (d, status)) in b.devices.iter_mut().zip(states.iter().cycle()).enumerate() {
+        let class = [Class::Keyboard, Class::Mouse, Class::Input][i % 3];
+        *d = Some(host::Device { id: i as u16, name: who, class, status: *status, percent: (*status == Status::Connected).then_some(100) });
+    }
+    for q in [Question::Type(999_999), Question::Compare(999_999), Question::NoCode] {
+        w.bluetooth.as_mut().unwrap().question = Some((who, q));
+        page(&w, &s, &|_| {});
+    }
+    w.bluetooth.as_mut().unwrap().question = None;
+    // The table's rows, but for those that are said otherwise.
+    for row in lang::bluetooth::ROWS.iter().filter(|r| r[0].len() > 12 && !r[0].contains(['{', '(']) && !r[0].starts_with([' ', 'u'])) {
+        // What is not about a device comes with no name.
+        w.bluetooth.as_mut().unwrap().note = Some((if ["adapter", "random"].iter().any(|w| row[0].contains(w)) { Name::EMPTY } else { who }, row[0]));
+        page(&w, &s, &|_| {});
+        page(&w, &s, &|v| v.note = Some(row[0]));
+    }
+    for (state, searching) in [(host::State::Off, false), (host::State::Starting, false), (host::State::Dead, false), (host::State::On, true)] {
+        w.bluetooth = Some(host::View { state, searching, devices: [None; host::DEVICES], question: None, note: None });
+        page(&w, &s, &|_| {});
+    }
     // The password page's three questions and its notes.
     let w = World::new();
     s.open(Section::Account);
@@ -377,4 +407,34 @@ fn the_language_changes_at_once() {
     assert_eq!(next.language_name(), "Français");
     let Effect::Region(before) = s.click(&w.view(), r.x + 5, r.y + 5) else { panic!() };
     assert_eq!(before.language_name(), "Deutsch", "round, past those arcane does not speak");
+}
+
+#[test]
+fn bluetooth_clicks() {
+    use crate::bt::{host, Class};
+    let w = World::new();
+    let mut s = Settings::new();
+    s.open(Section::Bluetooth);
+    let d = |id, status| Some(host::Device { id, name: Name::new("K"), class: Class::Keyboard, status, percent: None });
+    let mut b = host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None };
+    (b.devices[0], b.devices[1], b.devices[2]) = (d(7, Status::Connected), d(8, Status::Paired), d(9, Status::Found));
+    let mut at = |b: &host::View, r: Rect| {
+        let mut v = w.view();
+        v.bluetooth = Some(b);
+        s.click(&v, r.x + 3, r.y + 3)
+    };
+    use Effect::Bluetooth as Does;
+    assert_eq!(at(&b, bluetooth_button(0, 0)), Does(Order::Disconnect(7)));
+    assert_eq!(at(&b, bluetooth_button(1, 0)), Does(Order::Connect(8)));
+    assert_eq!(at(&b, bluetooth_button(1, 1)), Does(Order::Forget(8)));
+    assert_eq!(at(&b, bluetooth_button(2, 0)), Does(Order::Pair(9)));
+    assert_eq!(at(&b, bluetooth_button(2, 1)), Effect::None);
+    assert_eq!(at(&b, bluetooth_button(3, 0)), Effect::None);
+    assert_eq!((at(&b, bluetooth_answer(0)), at(&b, foot_button(SEARCH_W))), (Effect::None, Does(Order::Search)));
+    b.question = Some((Name::new("K"), Question::Compare(1)));
+    assert_eq!((at(&b, bluetooth_answer(0)), at(&b, bluetooth_answer(1))), (Does(Order::Answer(true)), Does(Order::Answer(false))));
+    b.question = Some((Name::new("K"), Question::Type(1)));
+    assert_eq!((at(&b, bluetooth_answer(0)), at(&b, bluetooth_answer(1))), (Does(Order::Answer(false)), Effect::None));
+    b.state = host::State::Off;
+    assert_eq!((at(&b, bluetooth_toggle()), at(&b, bluetooth_button(0, 0))), (Does(Order::On(true)), Effect::None));
 }

@@ -41,7 +41,7 @@ impl Wire {
                     start = at;
                     at += STREAMS_LEN;
                 }
-                Pipe { dci: p.dci, mps: p.mps, burst: p.burst, start, streams: many }
+                Pipe { dci: p.dci, mps: p.mps, burst: p.burst, start, streams: many, every: None }
             },
         )
     }

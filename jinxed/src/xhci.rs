@@ -1,7 +1,7 @@
 //! USB through an xHCI controller: keyboards, mice and gamepads (`input`),
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks
 //! (`usbdisk`), up to 64 KiB at a time through pages of their own;
-//! one network device (`net`), and sound cards (`audio`). What is plugged in after boot is taken when the
+//! one network device (`net`), one Bluetooth adapter (`bt`), and sound cards (`audio`). What is plugged in after boot is taken when the
 //! timer sees the port change, and let go of when unplugged (`usbbus`):
 //! its slot and pages are given back.
 //! The controller is set up at boot; then the timer reads its event ring
@@ -25,6 +25,7 @@ use crate::usbdisk::{Bulk, Unit, UsbDisk, DATA_PAGES, MAX_DISKS};
 use crate::{mmio, pci, sched};
 
 pub mod audio;
+mod bt;
 mod inputs;
 pub mod net;
 mod uas;
@@ -98,11 +99,13 @@ struct Pipe {
     burst: u32,
     start: u64,
     streams: bool,
+    /// For an interrupt endpoint: the controller's interval.
+    every: Option<u32>,
 }
 
 impl Pipe {
     fn plain(dci: u32, mps: u32, ring: &Ring) -> Pipe {
-        Pipe { dci, mps, burst: 0, start: ring.phys() | 1, streams: false }
+        Pipe { dci, mps, burst: 0, start: ring.phys() | 1, streams: false, every: None }
     }
 }
 
@@ -123,6 +126,7 @@ struct Xhci {
     disks: [Option<Disk>; MAX_DISKS],
     hubs: [Option<Hub<Xhci>>; MAX_HUBS],
     net: Option<net::Net>,
+    radio: Option<bt::Radio>,
     /// Sound cards, the last one plugged in first.
     audio: [Option<audio::Audio>; audio::MAX],
     /// `total` when the network device was first asked something.
@@ -255,6 +259,7 @@ pub fn init(frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Found> {
         disks: [const { None }; MAX_DISKS],
         hubs: [const { None }; MAX_HUBS],
         net: None,
+        radio: None,
         audio: [const { None }; audio::MAX],
         net_from: 0,
         polls: 0,
@@ -361,16 +366,16 @@ impl Xhci {
             w(c, at.route | at.speed << 20 | pipes.iter().map(|p| p.dci).max()? << 27);
             w(c + 4, at.root << 16);
             w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
-            // Bulk IN is type 6, bulk OUT type 2.
+            // Bulk IN is type 6, bulk OUT type 2, interrupt IN 7.
             for p in pipes {
                 let e = c * (p.dci as u64 + 1);
-                let kind = if p.dci & 1 == 1 { 6 } else { 2 };
+                let kind = if p.every.is_some() { 7 } else if p.dci & 1 == 1 { 6 } else { 2 };
                 // Streams: a plain list of 4.
-                w(e, if p.streams { 1 << 15 | 1 << 10 } else { 0 });
+                w(e, if p.streams { 1 << 15 | 1 << 10 } else { p.every.unwrap_or(0) << 16 });
                 w(e + 4, 3 << 1 | kind << 3 | p.burst << 8 | p.mps << 16);
                 w(e + 8, p.start as u32);
                 w(e + 12, (p.start >> 32) as u32);
-                w(e + 16, 512);
+                w(e + 16, if p.every.is_some() { p.mps | p.mps << 16 } else { 512 });
             }
         }
         self.command(Trb::new(ring::TYPE_CONFIGURE_ENDPOINT, input, 0, slot << 24)).map(|_| ())
@@ -515,6 +520,11 @@ impl Xhci {
             return None;
         }
         let desc = unsafe { core::slice::from_raw_parts(buf as *const u8, 255) };
+        if let Some(f) = usb::bt::find(desc) {
+            self.radio(frames, at, slot, f, input, ep0, buf)?;
+            found.radios += 1;
+            return Some(());
+        }
         let mut lan = usb::net::find(desc);
         let fast = usb::uas::find(desc, speed, self.streams);
         let known = hub::interface(desc).or(fast.map(|_| (desc[5], hub::Interface::DISK)));
@@ -744,6 +754,9 @@ impl Bus for Xhci {
         if self.net.as_ref().is_some_and(|n| n.slot == slot) {
             self.net = None;
         }
+        if self.radio.take_if(|r| r.slot == slot).is_some() {
+            crate::bluetooth::unplugged();
+        }
         for a in self.audio.iter_mut() {
             if a.as_ref().is_some_and(|a| a.slot == slot) {
                 *a = None;
@@ -808,6 +821,10 @@ impl Xhci {
             n.handle(t);
             return false;
         }
+        if let Some(r) = self.radio.as_mut().filter(|r| r.slot == t.slot()) {
+            r.handle(t);
+            return false;
+        }
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {
             if let Some(a) = self.audio.iter_mut().flatten().find(|a| a.slot == t.slot()) {
                 a.handle(self.db, t, now);
@@ -841,6 +858,7 @@ pub fn tick(now: u64) {
     x.look(crate::process::frames(), now);
     x.start_disks(crate::process::frames(), now);
     x.show_lights();
+    x.radio_tick(now);
     if any {
         sched::wake_key();
     }

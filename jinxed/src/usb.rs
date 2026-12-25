@@ -1,6 +1,7 @@
 //! USB: what does not touch the hardware (the xHCI driver is in the bin).
 
 pub mod audio;
+pub mod bt;
 pub mod ehci;
 pub mod hid;
 pub mod hotplug;

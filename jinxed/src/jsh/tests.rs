@@ -528,6 +528,13 @@ fn net_command() {
     let mut s = Sh::new();
     assert_eq!(s.run("net").0, Effect::Net);
     assert_eq!(s.run("net now"), (Effect::None, "usage: net\n".into()));
+    use crate::bt::host::Order;
+    assert_eq!(s.run("bluetooth").0, Effect::Bluetooth(None));
+    assert_eq!(s.run("bluetooth scan").0, Effect::Bluetooth(Some(Order::Search)));
+    assert_eq!(s.run("bluetooth pair 12").0, Effect::Bluetooth(Some(Order::Pair(12))));
+    for bad in ["bluetooth what", "bluetooth pair", "bluetooth pair 1 2", "bluetooth pair -1", "bluetooth on 1", "bluetooth forget 65536"] {
+        assert!(s.run(bad).1.starts_with("usage: bluetooth"), "{bad}");
+    }
     assert_eq!(s.run("battery").0, Effect::Battery);
     assert_eq!(s.run("battery 5"), (Effect::None, "usage: battery\n".into()));
 }

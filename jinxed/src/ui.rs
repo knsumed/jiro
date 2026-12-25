@@ -1520,6 +1520,12 @@ pub fn lid_closed() {
     }
 }
 
+pub fn bluetooth_changed() {
+    if let Some(ui) = ui() {
+        prefs::bluetooth_changed(ui);
+    }
+}
+
 /// The battery, the mains or the temperature changed; `bar`: also what the
 /// taskbar shows.
 pub fn power_changed(bar: bool) {

@@ -9,6 +9,7 @@ mod cputime;
 mod cursor;
 mod disk;
 mod block;
+mod bluetooth;
 #[cfg(feature = "big-jinxed")]
 mod big;
 mod ahci;

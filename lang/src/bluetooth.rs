@@ -11,7 +11,6 @@ pub const ROWS: &[Row] = &[
     ["connecting", "connexion", "conectando", "verbindet"],
     ["connected", "connecté", "conectado", "verbunden"],
     // The state of the adapter.
-    ["starting", "démarrage", "iniciando", "startet"],
     ["does not work", "ne marche pas", "no funciona", "geht nicht"],
     ["looking for devices", "recherche d’appareils", "buscando dispositivos", "sucht nach Geräten"],
     // What went wrong.
@@ -29,7 +28,7 @@ pub const ROWS: &[Row] = &[
     ["not enough random numbers yet: type or move the mouse a little", "pas encore assez de hasard : tapez ou bougez un peu la souris", "aún falta azar: escriba o mueva un poco el ratón", "noch zu wenig Zufall: etwas tippen oder die Maus bewegen"],
     ["it does not answer", "il ne répond pas", "no responde", "es antwortet nicht"],
     ["press one of its keys or buttons, to wake it up", "appuyez sur une de ses touches pour le réveiller", "pulse una de sus teclas para despertarlo", "eine seiner Tasten drücken, um es zu wecken"],
-    ["it does not know this PC any more: forget it, then pair it again", "il ne connaît plus ce PC : oubliez-le, puis associez-le", "ya no conoce este PC: olvídelo y vincúlelo otra vez", "es kennt diesen PC nicht mehr: vergessen, neu koppeln"],
+    ["it lost the key of this PC: forget it and pair again", "il a perdu la clé de ce PC : oubliez-le et associez-le", "perdió la clave de este PC: olvídelo y vincúlelo", "kennt diesen PC nicht mehr: vergessen und neu koppeln"],
     ["arcane cannot read what it sends", "arcane ne sait pas lire ce qu’il envoie", "arcane no sabe leer lo que envía", "arcane kann nicht lesen, was es sendet"],
     ["its keys are too short to be safe", "ses clés sont trop courtes pour être sûres", "sus claves son demasiado cortas", "seine Schlüssel sind zu kurz"],
     ["not paired: the code was wrong", "non associé : le code était faux", "no vinculado: el código era erróneo", "nicht gekoppelt: der Code war falsch"],
@@ -47,8 +46,6 @@ pub const ROWS: &[Row] = &[
     ["connect", "connecter", "conectar", "verbinden"],
     ["disconnect", "couper", "desconectar", "trennen"],
     ["forget", "oublier", "olvidar", "vergessen"],
-    ["cancel pairing", "abandonner", "cancelar", "abbrechen"],
-    ["battery", "batterie", "batería", "Akku"],
     ["press the pairing button of a device, then search", "mettez l’appareil en mode association, puis cherchez", "ponga el dispositivo en modo vinculación y busque", "das Gerät in den Kopplungsmodus setzen, dann suchen"],
     // The command.
     ["bluetooth: {}", "bluetooth : {}", "bluetooth: {}", "bluetooth: {}"],
