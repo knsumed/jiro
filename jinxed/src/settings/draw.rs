@@ -1087,7 +1087,7 @@ fn keyboard(p: &mut Page, v: &View) {
     if let Some(t) = v.touchpad {
         p.row(ROWS_Y + 88, "touchpad", false);
         p.segments(&[0, 1, 2].map(speed_seg), &["slow", "normal", "fast"], t.speed as usize, true);
-        for (i, (name, on)) in [("tap to click", t.tap), ("natural scrolling", t.natural)].into_iter().enumerate() {
+        for (i, (name, on)) in [("tap to click", t.tap), ("natural scroll", t.natural)].into_iter().enumerate() {
             p.row(ROWS_Y + 132 + 44 * i as i32, name, false);
             p.toggle(touch_toggle(i), on, true);
         }

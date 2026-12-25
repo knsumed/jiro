@@ -3713,7 +3713,7 @@ usb_devices ptp
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir ptp bus=x.0,port=1)" \
   boot build/arcane.img touchpad-settings $(mouse 302,782 click pause1 290,409 click pause1 shot:touchpad-settings-1 572,376 click pause1 shot:touchpad-settings-2 1077,84 click pause1) \
-  $(keys "read /arcane/system/touchpad.txt")
+  $(keys "cat /arcane/system/touchpad.txt")
 kill "$usb_pid"
 serial_has touchpad-settings "natural 0"
 same_box touchpad-settings-1 touchpad-settings-2 550 360 50 30 not
