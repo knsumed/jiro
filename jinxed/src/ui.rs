@@ -1432,14 +1432,15 @@ pub fn shortcut(k: Key) -> bool {
         }
         return true;
     }
-    // Those of players too, for the one that played last.
-    if let Some(e) = event::media(k) {
-        if let Some(a) = ui.and_then(|ui| app_of_task(ui, sound::player())) {
-            a.events.push(e);
-        }
-        return true;
-    }
     if let Some(ui) = &mut ui {
+        // Those of players too, for the one that played last. With none open
+        // they go on to the window with the keys: a Linux player's.
+        if let Some(e) = event::media(k) {
+            if let Some(a) = app_of_task(ui, sound::player()) {
+                a.events.push(e);
+                return true;
+            }
+        }
         if let Some(b) = &mut ui.power {
             let answer = b.key(k);
             ui.desktop.damage(powerbox::area());
