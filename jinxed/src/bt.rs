@@ -21,6 +21,7 @@ pub mod gatt;
 pub mod hci;
 pub mod host;
 pub mod l2cap;
+pub mod sbc;
 pub mod sdp;
 pub mod smp;
 pub mod toolbox;
