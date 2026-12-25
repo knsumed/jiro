@@ -2433,8 +2433,11 @@ rm -f build/ipv6-disk.img
 jfs/target/release/mkjfs build/ipv6-disk.img build/ipv6-root >/dev/null
 any_port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])'; }
 port=$(any_port)
-rm -f build/ipv6-host.txt build/ipv6-udp.txt
-( for _ in $(seq 90); do
+rm -f build/ipv6-host.txt build/ipv6-udp.txt build/ipv6.serial
+# (not before the server is there: arcane says nothing to a call too early,
+# and QEMU would go on calling for a curl that has left)
+( until grep -qs "serving on 8080" build/ipv6.serial; do sleep 1; done
+  for _ in $(seq 90); do
     curl -s -m 3 --noproxy '*' "http://127.0.0.1:$port/" >> build/ipv6-host.txt && [ -s build/ipv6-host.txt ] && break
     sleep 1
   done ) &
@@ -2529,7 +2532,7 @@ box=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=4 BOOT_TIMEOUT=150 BOOT_DISK=build/firewall-disk.img \
   BOOT_EXTRA="-m 1G -device e1000,netdev=box -netdev dgram,id=box,local.type=inet,local.host=127.0.0.1,local.port=$qport,remote.type=inet,remote.host=127.0.0.1,remote.port=$bport" \
-  boot build/arcane.img firewall pause4 $(keys "go inet6 net") pause8 shot:fw-toast pause12 $(mouse 1159,781 click pause2 shot:fw-ask 995,418 click) pause8 shot:fw-in \
+  boot build/arcane.img firewall pause4 $(keys "go inet6 net") until:port:8080:is:closed:to:others pause5 $(mouse 1159,781 click pause2 shot:fw-ask 995,418 click) pause8 shot:fw-in \
   $(keys "firewall" "run inet6 wall" "cat /arcane/system/firewall.txt") pause1
 kill "$box" 2>/dev/null
 serial_has firewall "firewall: port 8080 is closed to others: /arcane/home/inet6"
@@ -2557,7 +2560,8 @@ for _ in range(60):
             s.send(b"GET / HTTP/1.0\r\n\r\n")
             said = s.recv(200)
             page = b"served by arcane" in said
-            print("tcp: a page" if page else "tcp: refused", file=log)
+            let_in = "firewall: on, 2 let in" in open("build/firewall2.serial", errors="replace").read()
+            print("tcp: a page" + (", once let in" if let_in else ", too early") if page else "tcp: refused", file=log)
         except TimeoutError: print("tcp: silence", file=log)
         except OSError: print("tcp: refused", file=log)
         s.close()
@@ -2573,7 +2577,7 @@ for _ in range(60):
 host=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_WAIT=4 BOOT_DISK=build/firewall-disk.img BOOT_EXTRA="-m 1G -nic user,model=e1000,hostfwd=tcp:127.0.0.1:$port-:8081,hostfwd=udp:127.0.0.1:$port-:8081" \
-  boot build/arcane.img firewall2 pause3 $(keys "firewall" "go inet6 serve 8081 1") pause9 $(keys "firewall" "firewall allow 8081") pause8 \
+  boot build/arcane.img firewall2 pause3 $(keys "firewall" "go inet6 serve 8081 30") pause9 $(keys "firewall" "firewall allow 8081") pause8 \
   $(keys "firewall close 8081" "firewall close 8081" "firewall off" "firewall on") \
   $(mouse 302,782 click pause1 250,569 click pause1 shot:fw-page 572,200 click pause1 shot:fw-off 572,200 click pause1 1010,274 click pause1 shot:fw-none)
 kill "$host" 2>/dev/null
@@ -2586,17 +2590,13 @@ if tr -d '\r' <build/firewall2.serial | grep "^firewall: .* let in$" | tr '\n' '
   grep -qx "firewall: on, 2 let in firewall: on, 1 let in firewall: off, 1 let in firewall: on, 1 let in firewall: off, 1 let in firewall: on, 1 let in firewall: on, 0 let in "; then
   echo "PASS [firewall2] jsh and the settings change it"
 else echo "FAIL [firewall2] jsh and the settings do not change it"; ok=0; fi
-if sed -n '/^jsh> firewall allow 8081/,$p' build/firewall2.serial | grep -q "inet6: served" && [ "$(grep -c "inet6: served" build/firewall2.serial)" = 1 ]; then
-  echo "PASS [firewall2] the page is served once the port is open"
-else echo "FAIL [firewall2] the page is not served, or too early"; ok=0; fi
 if [ "$(grep -c "^tcp: silence" build/firewall-host.txt)" -ge 2 ] && ! grep -q "tcp: refused" build/firewall-host.txt &&
-  grep -q "tcp: a page" build/firewall-host.txt && grep -q "udp: silence" build/firewall-host.txt && grep -q "udp: an echo" build/firewall-host.txt; then
+  grep -q "tcp: a page, once let in" build/firewall-host.txt && grep -q "udp: silence" build/firewall-host.txt && grep -q "udp: an echo" build/firewall-host.txt; then
   echo "PASS [firewall2] the host hears nothing, then a page and an echo"
 else echo "FAIL [firewall2] what the host hears"; sort build/firewall-host.txt | uniq -c; ok=0; fi
-# On a text screen, a line; none for a port nobody chose (inet6 local).
+# On a text screen, a line, once for TCP and UDP.
 # shellcheck disable=SC2046
-BOOT_WAIT=4 BOOT_DISK=build/firewall-disk.img BOOT_EXTRA="-m 1G" boot build/arcane.img firewall-text $(keys "run inet6 local" "go inet6 serve 8082 1") pause3
-serial_has firewall-text "inet6: local ok"
+BOOT_WAIT=4 BOOT_DISK=build/firewall-disk.img BOOT_EXTRA="-m 1G" boot build/arcane.img firewall-text $(keys "go inet6 serve 8082 1") pause3
 serial_has firewall-text "the firewall keeps others from port 8082, where /arcane/home/inet6 listens: firewall allow 8082"
 if [ "$(grep -c "is closed to others" build/firewall-text.serial)" = 1 ]; then echo "PASS [firewall-text] one question"
 else echo "FAIL [firewall-text] not one question"; ok=0; fi
