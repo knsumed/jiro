@@ -14,7 +14,7 @@ Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
   devices.py type TEXT        prints the reports of "keys" that type TEXT and
       Enter, as words for test-boot.sh's send.
 """
-import os, socket, struct, sys, threading, time
+import os, queue, socket, struct, sys, threading, time
 import bluetooth
 
 def h(s): return bytes.fromhex(s)
@@ -126,10 +126,12 @@ class Device(threading.Thread):
                         self.configured = True
                         self.put(8, bytes([0, body[0]]), id)
                     elif kind == 9: self.put(11, bytes([0, body[0], body[1]]), id)
-                    elif kind in (15, 16): self.put(17, bytes([0, body[0]]), id)
+                    elif kind in (15, 16):
+                        if kind == 16: self.log.write("QEMU listens no more, for now\n")
+                        self.put(17, bytes([0, body[0]]), id)
                     elif kind == 100: self.control(id, body)
                     elif kind == 101: self.bulk(id, body)
-                    elif kind == 21: self.cancel(id)
+                    elif kind == 21 and self.name == "dongle": self.cancel(id)
                     elif kind == 103:
                         self.log.write(f"out {body[4:].hex()}\n")
                         self.put(103, body[:4], id)
@@ -156,8 +158,22 @@ class Dongle(Device):
     def __init__(self, folder, name):
         super().__init__(folder, name)
         self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(text + "\n"))
-        self.asked, self.ready, self.turn = [], [], threading.RLock()
-        threading.Thread(target=self.time, daemon=True).start()
+        self.asked, self.ready, self.turn, self.wire = [], [], threading.RLock(), threading.RLock()
+        # Its USB side answers at once, however long the devices think.
+        self.told, self.events = queue.Queue(), queue.Queue()
+        for work in (self.time, self.work, self.pump): threading.Thread(target=work, daemon=True).start()
+
+    def work(self):
+        while True:
+            do, b = self.told.get()
+            with self.turn: do(b)
+
+    def pump(self):
+        """Events, no faster than a slow controller takes them: QEMU throws
+        away what waits too long, which no wire does."""
+        while True:
+            self.put(103, self.events.get())
+            time.sleep(0.012)
 
     def time(self):
         while True:
@@ -172,8 +188,11 @@ class Dongle(Device):
         return struct.pack("<BBHBBBBB", 9, 2, 9 + len(out), 2, 1, 0, 0x80, 50) + out
 
     def plug(self):
-        self.asked, self.ready = [], []
-        self.radio.reset()
+        with self.wire: self.asked, self.ready = [], []
+        with self.turn:
+            for q in (self.told, self.events):
+                while not q.empty(): q.get()
+            self.radio.reset()
         pad = lambda b: bytes(b) + bytes(32 - len(b))
         self.put(4, struct.pack("<I", 1) + pad([0]) + pad([0xE0]) + pad([1]) + pad([1]))
         types, every, mps = [255] * 32, [0] * 32, [0] * 32
@@ -185,11 +204,12 @@ class Dongle(Device):
 
     def event(self, b):
         # In packets of the endpoint, as an adapter does.
-        for i in range(0, len(b), 16): self.put(103, struct.pack("<BBH", 0x81, 0, len(b[i:i + 16])) + b[i:i + 16])
+        for i in range(0, len(b), 16): self.events.put(struct.pack("<BBH", 0x81, 0, len(b[i:i + 16])) + b[i:i + 16])
 
     def data(self, b):
-        self.ready += [b[i:i + 64] for i in range(0, len(b), 64)]
-        self.flow()
+        with self.wire:
+            self.ready += [b[i:i + 64] for i in range(0, len(b), 64)]
+            self.flow()
 
     def flow(self):
         while self.asked and self.ready:
@@ -198,15 +218,15 @@ class Dongle(Device):
 
     def bulk(self, id, body):
         head = struct.unpack("<BBHIH", body[:10])
-        with self.turn:
-            if head[0] & 0x80:
+        if head[0] & 0x80:
+            with self.wire:
                 self.asked.append((id, head))
                 return self.flow()
-            self.put(101, body[:10], id)
-            self.radio.acl(body[10:])
+        self.put(101, body[:10], id)
+        self.told.put((self.radio.acl, body[10:]))
 
     def cancel(self, id):
-        with self.turn:
+        with self.wire:
             for a in [a for a in self.asked if a[0] == id]:
                 self.asked.remove(a)
                 self.put(101, struct.pack("<BBHIH", a[1][0], 1, 0, a[1][3], 0), id)
@@ -214,7 +234,7 @@ class Dongle(Device):
     def control(self, id, body):
         if body[2] != 0x20: return super().control(id, body)
         self.put(100, body[:3] + b"\0" + body[4:10], id)
-        with self.turn: self.radio.command(body[10:])
+        self.told.put((self.radio.command, body[10:]))
 
     def say(self, face, what):
         if what in ("gone", "back"): return super().say(face, what)

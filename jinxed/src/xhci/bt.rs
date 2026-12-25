@@ -30,8 +30,7 @@ struct In {
 
 pub struct Radio {
     pub slot: u32,
-    /// Endpoint 0: taken out while it is in use.
-    ep0: Option<Ring>,
+    ep0: Ring,
     events: In,
     data: In,
     dci_out: u32,
@@ -42,6 +41,8 @@ pub struct Radio {
     /// For the packets out; and in the page after, a command.
     out: u64,
     command: u64,
+    /// The last part of the command the adapter has not taken yet.
+    sent: Option<u64>,
     /// Since when it takes no packet.
     full: Option<u64>,
     started: bool,
@@ -65,10 +66,12 @@ impl Radio {
 
     /// Event `t` of its slot.
     pub fn handle(&mut self, t: Trb) {
-        if t.param == 0 || t.endpoint() == 1 {
+        if t.param == 0 {
             return;
         }
-        if t.endpoint() == self.dci_out {
+        if t.endpoint() == 1 {
+            self.sent.take_if(|at| *at == t.param);
+        } else if t.endpoint() == self.dci_out {
             let Some(at) = self.tx.iter_mut().find(|at| **at == t.param) else { return };
             *at = 0;
             self.full = None;
@@ -118,7 +121,7 @@ impl Xhci {
         }
         let radio = Radio {
             slot,
-            ep0: Some(ep0),
+            ep0,
             events,
             data,
             dci_out,
@@ -127,6 +130,7 @@ impl Xhci {
             pages,
             out,
             command: buf,
+            sent: None,
             full: None,
             started: false,
             dead: false,
@@ -178,19 +182,13 @@ impl Xhci {
         } else if now.saturating_sub(*r.full.get_or_insert(now)) > STUCK_MS {
             r.dead = true;
         }
-        let (slot, buf) = (r.slot, r.command);
-        let Some(mut ep0) = r.ep0.take() else { return };
-        let mut ok = true;
-        if let Some(c) = bluetooth::next_command() {
-            // SAFETY: a page of the device's.
-            unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), buf as *mut u8, c.len()) };
-            self.state.hot = true;
-            ok = self.control(&mut ep0, slot, setup(0x20, 0, 0, 0, c.len() as u16), Some((buf, c.len() as u16)));
-            self.state.hot = false;
-        }
-        if let Some(r) = self.radio.as_mut() {
-            r.ep0 = Some(ep0);
-            r.dead |= !ok;
-        }
+        // Nothing waits for it here: `handle` hears that it was taken.
+        let Some(c) = r.sent.is_none().then(bluetooth::next_command).flatten() else { return };
+        // SAFETY: a page of the device's, which it is not reading.
+        unsafe { core::ptr::copy_nonoverlapping(c.as_ptr(), r.command as *mut u8, c.len()) };
+        r.ep0.push(Trb::new(ring::TYPE_SETUP, setup(0x20, 0, 0, 0, c.len() as u16), 8, 1 << 6 | 2 << 16));
+        r.ep0.push(Trb::new(ring::TYPE_DATA, r.command, c.len() as u32, 0));
+        r.sent = Some(r.ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | 1 << 16)));
+        wr(db + 4 * r.slot as u64, 1);
     }
 }

@@ -3185,7 +3185,7 @@ BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_VGA=std BOOT_DISK=build/bluetooth-disk.img B
   pause2 $(keys "bluetooth") pause1 $(radio code,build/bluetooth.serial) until:keyboard:connected pause1 $(radio type,keys,echo_by_radio) pause1 \
   $(keys "bluetooth scan") pause2 $(keys "bluetooth pair 11") until:mouse:connected pause1 $(radio junk) pause1 \
   $(radio move,mouse,-127,127,0{,,,,,,,,,,} move,mouse,40,-20,0 move,mouse,0,0,1 move,mouse,0,0,0) pause1 shot:bluetooth-menu \
-  $(radio move,mouse,0,0,1 move,mouse,0,0,0) pause1 $(keys "cat /arcane/system/bluetooth.txt") $(radio lose,keys) pause3 \
+  $(radio move,mouse,0,0,1 move,mouse,0,0,0) pause1 $(keys "cat /arcane/system/bluetooth.txt") $(radio lose,keys) pause6 \
   $(radio type,keys,echo_back_again) pause1 $(radio key,mouse) pause1 $(keys "bluetooth")
 for line in "usb: xHCI, 8 ports, 0 keyboards, 0 mice, 0 hubs, 1 bluetooth" "bluetooth: on, classic and LE, 0 paired" "  9  keyboard, not paired: Keys" \
   " 10  mouse, not paired: Mouse" "bluetooth: paired with C1:A0:B0:C0:D0:01 (P-256, code checked)" "jsh> echo by radio" "9  keyboard, connected, 87%: Keys" \
@@ -3227,10 +3227,12 @@ count bluetooth-settings -eq "$(grep -ac "bluetooth: mouse connected" build/blue
 # bluetooth-hostile: on a UHCI controller, those that must not be paired
 # with: they use the debug key, send ours back, have short keys (over LE and
 # by the radio), show no code (the user says no) or want an old PIN. One
-# nobody knows calls. An honest keyboard is paired after all of them.
+# nobody knows calls. An honest keyboard is paired after all of them. On the
+# desktop: in text mode, scrolling holds the guest for 32 ms, and QEMU's UHCI
+# then drops the events that wait.
 usb_devices dongle
 # shellcheck disable=SC2046
-BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_EXTRA="-device piix3-usb-uhci,id=u $(usb_redir dongle bus=u.0,port=1)" \
+BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_VGA=std BOOT_EXTRA="-device piix3-usb-uhci,id=u $(usb_redir dongle bus=u.0,port=1)" \
   boot build/arcane.img bluetooth-hostile until:bluetooth:on $(radio show,debug,echo,short,plain,knob,pin call,knob) $(keys "bluetooth scan") pause4 $(keys "bluetooth") \
   $(for n in 9 10 11; do keys "bluetooth pair $n"; echo pause3; keys "bluetooth"; done) \
   $(keys "bluetooth pair 12") pause3 $(keys "bluetooth" "bluetooth no") pause1 $(keys "bluetooth pair 13") pause2 $(keys "bluetooth" "bluetooth yes") pause2 \

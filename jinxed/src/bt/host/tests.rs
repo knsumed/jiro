@@ -388,6 +388,30 @@ fn a_paired_le_device_is_heard_and_answered() {
     assert!(b.told(hci::DISCONNECT).is_some());
 }
 
+/// Events and data take different ways over USB: a question that overtakes
+/// the news of its link is answered, unless it came long before.
+#[test]
+fn data_may_come_before_its_link() {
+    for (late, answers) in [(10, 1), (100, 0)] {
+        let mut b = bench(LE_FILE);
+        b.run(3);
+        let from = [1, 0, 0, 0, 0, 0xC1];
+        b.event(0x3E, &[&[2, 1, 0, 1][..], &from, &[0, 0xC0]].concat());
+        b.run(2);
+        let question = [0x41, 0x20, 7, 0, 3, 0, 4, 0, 2, 100, 0];
+        b.h.data(&question, &mut b.w);
+        // More than there is room for, and longer.
+        b.h.data(&[&[0x42, 0x20, 200, 0][..], &[0; 200]].concat(), &mut b.w);
+        b.run(late);
+        b.event(0x3E, &[&[1, 0, 0x41, 0, 0, 1][..], &from, &[6, 0, 0, 0, 200, 0, 0]].concat());
+        b.run(1);
+        assert_eq!(b.heard(), vec![(4, vec![3, 247, 0]); answers]);
+        (0..20).for_each(|_| b.h.data(&[&[0x43, 0x20, 7, 0][..], &question[4..]].concat(), &mut b.w));
+        b.run(100);
+        assert!(b.heard().is_empty());
+    }
+}
+
 #[test]
 fn a_deaf_adapter_is_given_up() {
     for (vendor, why) in [(0, "the adapter does not answer"), (0x8087, "this adapter needs a firmware arcane does not have")] {

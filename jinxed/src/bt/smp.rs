@@ -213,6 +213,11 @@ impl Pairing {
         self.at == At::Asking
     }
 
+    /// The link is about to be encrypted, or is and nobody said it yet.
+    pub fn encrypting(&self) -> bool {
+        self.at == At::Encrypting
+    }
+
     /// From the timer: some more of the long sums, and the time out.
     pub fn step(&mut self, now: u64, port: &mut dyn Port) -> Act {
         if self.at == At::Over {

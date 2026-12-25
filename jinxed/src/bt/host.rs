@@ -39,6 +39,13 @@ const END_MS: u64 = 3_000;
 /// How long a device that called may take to open its channels itself.
 const THEIR_TURN_MS: u64 = 1_500;
 
+/// Data that comes before the event that explains it (they take different ways
+/// over USB): kept for so long, and no more than so many packets.
+const EARLY_MS: u64 = 500;
+const EARLY: usize = 6;
+/// Longer ones are not sent so early.
+const EARLY_MAX: usize = 64;
+
 /// The room it needs besides itself. All zeros is ready to use.
 pub struct Room {
     descriptors: Descriptors,
@@ -46,6 +53,7 @@ pub struct Room {
     /// The report map or the descriptor as it comes.
     answers: [[u8; sdp::ANSWER]; LINKS],
     out: [[u8; OUT]; OUTS],
+    early: [[u8; EARLY_MAX]; EARLY],
 }
 
 /// What it asks of the rest of jinxed.
@@ -302,11 +310,17 @@ pub struct Host {
     first: usize,
     count: usize,
     credits: u8,
-    waits: Option<u64>,
+    /// A command has no answer yet: since when, and since when nothing at
+    /// all was heard.
+    waits: Option<(u64, u64)>,
     /// The second half of the start is on its way.
     halfway: bool,
     out: Outbox,
     links: [Option<Link>; LINKS],
+    /// The packets in `Room::early`: how long, and since when; first come,
+    /// first.
+    early: [(usize, u64); EARLY],
+    earlies: usize,
     seen: [Option<Seen>; SEEN],
     pub bonds: [Option<Bond>; bonds::MAX],
     patience: [Patience; bonds::MAX],
@@ -346,6 +360,8 @@ impl Host {
             halfway: false,
             out: Outbox { all: [None; OUTS], pools: [Pool::default(); 2] },
             links: [const { None }; LINKS],
+            early: [(0, 0); EARLY],
+            earlies: 0,
             seen: [None; SEEN],
             bonds,
             vendor,
@@ -420,7 +436,7 @@ impl Host {
         self.commands[self.first] = Command::default();
         self.first = (self.first + 1) % self.commands.len();
         (self.count, self.credits) = (self.count - 1, self.credits - 1);
-        self.waits = Some(self.now);
+        self.waits = Some((self.now, self.now));
         Some(c)
     }
 
@@ -457,6 +473,7 @@ impl Host {
             self.gone(i, w);
         }
         self.out.all = [None; OUTS];
+        self.earlies = 0;
         (self.first, self.count, self.credits, self.waits) = (0, 0, 1, None);
         (self.call, self.question, self.search_until) = (None, None, 0);
         (self.inquiry, self.naming, self.scan) = (false, false, 0);
@@ -1016,12 +1033,31 @@ impl Host {
     /// One whole event.
     pub fn event(&mut self, b: &[u8], w: &mut dyn World) {
         let (Some(&code), Some(p)) = (b.first(), b.get(2..)) else { return };
+        // The answer may be behind many of these, but not for ever.
+        if let Some((_, heard)) = &mut self.waits {
+            *heard = self.now;
+        }
         // Whatever is cut short is left alone.
         let _ = match code {
             0x0E | 0x0F => self.answered(code == 0x0F, p, w),
             _ if self.state != State::On => None,
             _ => self.told(code, p, w),
         };
+        // It may explain what came before it.
+        if matches!(code, 0x03 | 0x08 | 0x3E) {
+            for k in 0..core::mem::take(&mut self.earlies) {
+                let ((n, since), packet) = (self.early[k], self.room.early[k]);
+                if self.now.saturating_sub(since) <= EARLY_MS {
+                    self.heard(&packet[..n], since, w);
+                }
+            }
+        }
+    }
+
+    /// Whether data for this link comes before the event that says that it
+    /// is there, or that it is encrypted now.
+    fn too_early(&self, handle: u16) -> bool {
+        self.link(handle).is_none_or(|i| self.links[i].as_ref().and_then(|l| l.smp.as_ref()).is_some_and(|p| p.encrypting()))
     }
 
     /// An answer to a command: `early` if it only says that it was begun.
@@ -1363,7 +1399,20 @@ impl Host {
 
     /// One whole packet of data.
     pub fn data(&mut self, b: &[u8], w: &mut dyn World) {
+        self.heard(b, self.now, w);
+    }
+
+    /// The same, that came at `since`.
+    fn heard(&mut self, b: &[u8], since: u64, w: &mut dyn World) {
         let (Some(first), Some(n)) = (le16(b, 0), le16(b, 2)) else { return };
+        if self.state == State::On && self.too_early(first & 0xFFF) {
+            if let Some(place) = self.room.early.get_mut(self.earlies).and_then(|p| p.get_mut(..b.len())) {
+                place.copy_from_slice(b);
+                self.early[self.earlies] = (b.len(), since);
+                self.earlies += 1;
+            }
+            return;
+        }
         let (Some(i), Some(data)) = (self.link(first & 0xFFF), b.get(4..4 + n as usize)) else { return };
         let Some(l) = self.links[i].as_mut().filter(|l| l.stage != Stage::Ending) else { return };
         let joined = &mut self.room.joined[i];
@@ -1507,12 +1556,15 @@ impl Host {
     /// From the timer.
     pub fn tick(&mut self, now: u64, w: &mut dyn World) {
         self.now = now;
-        let deaf = self.waits.is_some_and(|t| now.saturating_sub(t) > COMMAND_MS);
+        let deaf = self.waits.is_some_and(|(sent, heard)| now.saturating_sub(heard) > COMMAND_MS || now.saturating_sub(sent) > 6 * COMMAND_MS);
         if deaf && self.state != State::Dead {
             return self.die(self.no_answer(), w);
         }
         if self.state != State::On {
             return;
+        }
+        if self.earlies > 0 && now.saturating_sub(self.early[self.earlies - 1].1) > EARLY_MS {
+            self.earlies = 0;
         }
         for i in 0..LINKS {
             if let Some(mut p) = self.links[i].as_mut().and_then(|l| l.smp.take()) {

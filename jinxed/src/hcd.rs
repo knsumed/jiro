@@ -83,8 +83,9 @@ enum For {
     Hub,
     /// A Bluetooth adapter's events, or its data (true): a bulk endpoint,
     /// which is asked just as often.
-    /// shortcut: a packet of data every 8 ms at most, too few for sound,
-    /// when headphones are to play on a PC with no xHCI controller.
+    /// shortcut: a packet every 8 ms at most, 16 bytes of events: late where
+    /// hundreds of devices are heard, and too few for sound; to be listened
+    /// to in longer transfers when either matters without xHCI.
     Radio(bool),
 }
 
@@ -453,6 +454,9 @@ impl Old {
 
     /// From the timer: what the Bluetooth adapter is to be told, a command
     /// and a packet at most.
+    /// shortcut: the tick waits until it took them, and gives up one that
+    /// needs more than 100 ms, until these controllers have a transfer that
+    /// is started in one tick and looked at in another.
     fn radio_tick(&mut self, now: u64) {
         match &self.radio {
             None => return,
