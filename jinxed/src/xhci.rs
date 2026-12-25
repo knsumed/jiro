@@ -1,7 +1,8 @@
 //! USB through an xHCI controller: keyboards, mice and gamepads (`input`),
 //! on the root ports or behind USB 2 hubs, and USB disks and sticks
 //! (`usbdisk`), up to 64 KiB at a time through pages of their own;
-//! one network device (`net`), one Bluetooth adapter (`bt`), and sound cards (`audio`). What is plugged in after boot is taken when the
+//! one network device (`net`), one Bluetooth adapter (`bt`), one Wi-Fi adapter
+//! (`wifi`), and sound cards (`audio`). What is plugged in after boot is taken when the
 //! timer sees the port change, and let go of when unplugged (`usbbus`):
 //! its slot and pages are given back.
 //! The controller is set up at boot; then the timer reads its event ring
@@ -29,6 +30,7 @@ mod bt;
 mod inputs;
 pub mod net;
 mod uas;
+pub mod wifi;
 
 const MAX_DEVICES: usize = input::MAX;
 /// Where a hub's status change report goes in its page.
@@ -99,7 +101,7 @@ struct Pipe {
     burst: u32,
     start: u64,
     streams: bool,
-    /// For an interrupt endpoint: the controller's interval.
+    /// An interrupt endpoint, and its interval (`interval`).
     every: Option<u32>,
 }
 
@@ -129,6 +131,9 @@ struct Xhci {
     hubs: [Option<Hub<Xhci>>; MAX_HUBS],
     net: Option<net::Net>,
     radio: Option<bt::Radio>,
+    wifi: Option<wifi::Wifi>,
+    /// A Wi-Fi adapter without a driver: its slot, numbers and maker.
+    stranger: Option<(u32, (u16, u16), &'static str)>,
     /// Sound cards, the last one plugged in first.
     audio: [Option<audio::Audio>; audio::MAX],
     /// `total` when the network device was first asked something.
@@ -326,6 +331,8 @@ impl Xhci {
             hubs: [const { None }; MAX_HUBS],
             net: None,
             radio: None,
+            wifi: None,
+            stranger: None,
             audio: [const { None }; audio::MAX],
             net_from: 0,
             polls: 0,
@@ -416,6 +423,40 @@ impl Xhci {
         got
     }
 
+    /// As `control`; `other` gets the events that are not its own.
+    fn control_and(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>, mut other: impl FnMut(&Trb)) -> bool {
+        let into = packet & 0x80 != 0;
+        let trt = match data {
+            None => 0,
+            Some(_) if into => 3,
+            Some(_) => 2,
+        };
+        // Refused, it ends at any of its TRBs.
+        let mut early = [ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | trt << 16)); 2];
+        if let Some((buf, len)) = data {
+            early[1] = ep0.push(Trb::new(ring::TYPE_DATA, buf, len as u32, (into as u32) << 16));
+        }
+        let status_in = data.is_none() || !into;
+        let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
+        wr(self.db + 4 * slot as u64, 1);
+        let end = self.wait(self.state.patience(), None, |t| {
+            let good = t.code() == 1 || t.code() == 13;
+            let own = t.kind() == ring::TYPE_TRANSFER_EVENT && (t.param == at || early.contains(&t.param) && !good);
+            if !own {
+                other(t);
+            }
+            own
+        });
+        if end.is_some_and(|t| t.code() == STALL) {
+            // Refused: the device takes the next request, the controller
+            // once told to go on after this one.
+            let target = slot << 24 | 1 << 16;
+            let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
+                && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, ep0.next(), 0, target)).is_some();
+        }
+        end.is_some_and(|t| t.code() == 1 || t.code() == 13)
+    }
+
     fn command(&mut self, trb: Trb) -> Option<Trb> {
         let at = self.commands.push(trb);
         wr(self.db, 0);
@@ -449,10 +490,10 @@ impl Xhci {
             w(c, at.route | at.speed << 20 | pipes.iter().map(|p| p.dci).max()? << 27);
             w(c + 4, at.root << 16);
             w(c + 8, at.tt.0 as u32 | (at.tt.1 as u32) << 8);
-            // Bulk IN is type 6, bulk OUT type 2, interrupt IN 7.
+            // Bulk IN is type 6, bulk OUT type 2; interrupt 7 and 3.
             for p in pipes {
                 let e = c * (p.dci as u64 + 1);
-                let kind = if p.every.is_some() { 7 } else if p.dci & 1 == 1 { 6 } else { 2 };
+                let kind = if p.dci & 1 == 1 { 6 } else { 2 } + p.every.is_some() as u32;
                 // Streams: a plain list of 4.
                 w(e, if p.streams { 1 << 15 | 1 << 10 } else { p.every.unwrap_or(0) << 16 });
                 w(e + 4, 3 << 1 | kind << 3 | p.burst << 8 | p.mps << 16);
@@ -609,6 +650,20 @@ impl Xhci {
             self.radio(frames, at, slot, f, input, ep0, buf)?;
             found.radios += 1;
             return Some(());
+        }
+        if let Some(id) = self.maker(&mut ep0, slot, buf, desc) {
+            if let Some(maker) = jinxed::wifi::unknown::usb(id.0, id.1) {
+                let _ = core::fmt::Write::write_fmt(
+                    &mut crate::serial::Serial,
+                    format_args!("wifi: {maker} {:04x}:{:04x} is not supported yet\n", id.0, id.1),
+                );
+                // Its slot is kept, so that the settings can name it.
+                self.stranger = Some((slot, id, maker));
+                return Some(());
+            }
+            if jinxed::wifi::ath9k::is_it(id.0, id.1) && self.wifi.is_none() && !all_but(self.index).any(|x| x.wifi.is_some()) {
+                return self.wifi(frames, at, slot, id, input, ep0, buf, desc);
+            }
         }
         let mut lan = usb::net::find(desc);
         let fast = usb::uas::find(desc, speed, self.streams);
@@ -784,32 +839,7 @@ impl Bus for Xhci {
     }
 
     fn control(&mut self, ep0: &mut Ring, slot: u32, packet: u64, data: Option<(u64, u16)>) -> bool {
-        let into = packet & 0x80 != 0;
-        let trt = match data {
-            None => 0,
-            Some(_) if into => 3,
-            Some(_) => 2,
-        };
-        // Refused, it ends at any of its TRBs.
-        let mut early = [ep0.push(Trb::new(ring::TYPE_SETUP, packet, 8, 1 << 6 | trt << 16)); 2];
-        if let Some((buf, len)) = data {
-            early[1] = ep0.push(Trb::new(ring::TYPE_DATA, buf, len as u32, (into as u32) << 16));
-        }
-        let status_in = data.is_none() || !into;
-        let at = ep0.push(Trb::new(ring::TYPE_STATUS, 0, 0, 1 << 5 | (status_in as u32) << 16));
-        wr(self.db + 4 * slot as u64, 1);
-        let end = self.wait(self.state.patience(), None, |t| {
-            let good = t.code() == 1 || t.code() == 13;
-            t.kind() == ring::TYPE_TRANSFER_EVENT && (t.param == at || early.contains(&t.param) && !good)
-        });
-        if end.is_some_and(|t| t.code() == STALL) {
-            // Refused: the device takes the next request, the controller
-            // once told to go on after this one.
-            let target = slot << 24 | 1 << 16;
-            let _ = self.command(Trb::new(ring::TYPE_RESET_ENDPOINT, 0, 0, target)).is_some()
-                && self.command(Trb::new(ring::TYPE_SET_TR_DEQUEUE, ep0.next(), 0, target)).is_some();
-        }
-        end.is_some_and(|t| t.code() == 1 || t.code() == 13)
+        self.control_and(ep0, slot, packet, data, |_| {})
     }
 
     fn attach(&mut self, frames: &mut FrameAllocator, at: At, found: &mut Found) -> Option<()> {
@@ -851,6 +881,8 @@ impl Bus for Xhci {
         if self.radio.take_if(|r| r.slot == slot).is_some() {
             crate::bluetooth::unplugged();
         }
+        self.wifi.take_if(|w| w.slot == slot);
+        self.stranger.take_if(|s| s.0 == slot);
         for a in self.audio.iter_mut() {
             if a.as_ref().is_some_and(|a| a.slot == slot) {
                 *a = None;
@@ -917,6 +949,10 @@ impl Xhci {
         }
         if let Some(r) = self.radio.as_mut().filter(|r| r.slot == t.slot()) {
             r.handle(t);
+            return false;
+        }
+        if let Some(w) = self.wifi.as_mut().filter(|w| w.slot == t.slot()) {
+            w.handle(&t);
             return false;
         }
         let Some(d) = self.devices.iter_mut().flatten().find(|d| d.slot == t.slot() && d.dci == t.endpoint()) else {

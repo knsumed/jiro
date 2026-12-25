@@ -1,13 +1,17 @@
 //! The functions of LE pairing (Core specification, volume 3, part H, 2.2),
 //! with numbers high byte first as they are written there.
 
-use crate::crypto::aes_gcm::Aes128Gcm;
-use crate::crypto::cmac::cmac;
+use crate::crypto::aes_gcm::Aes128;
+use crate::crypto::aes_modes;
 
 pub type Key = [u8; 16];
 
 fn e(k: &Key, block: u128) -> u128 {
-    u128::from_be_bytes(Aes128Gcm::new(k).encrypt(&block.to_be_bytes()))
+    u128::from_be_bytes(Aes128::new(k).encrypt(&block.to_be_bytes()))
+}
+
+fn cmac(k: &Key, parts: &[&[u8]]) -> Key {
+    aes_modes::cmac(&Aes128::new(k), parts)
 }
 
 /// Whether the resolvable address `addr` (low byte first) is made from the

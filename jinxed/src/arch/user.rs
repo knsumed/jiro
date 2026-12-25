@@ -64,6 +64,7 @@ pub fn init() {
             options(nostack),
         );
     }
+    jinxed::crypto::aes_gcm::use_cpu();
 }
 
 pub fn syscall_stub() -> u64 {

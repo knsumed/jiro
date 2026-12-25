@@ -249,6 +249,7 @@ fn the_account_file_is_private() {
     assert_eq!(sh.out(&[&format!("write {} hi", p)]), "write: this file is private\n");
     assert_eq!(sh.out(&[&format!("add {} hi", p)]), "add: this file is private\n");
     assert_eq!(sh.out(&[&format!("cat {}", p)]), "cat: this file is private\n");
+    assert_eq!(sh.out(&["cat /arcane/system/wifi.txt"]), "cat: this file is private\n");
     assert_eq!(sh.out(&["cd /arcane/system", "cat ../system/./account.txt"]), "cat: this file is private\n");
     assert_eq!(sh.out(&[&format!("delete {}", p)]), "delete: this file is private\n");
     assert_eq!(sh.out(&[&format!("move {} /arcane/home/a.txt", p)]), "move: this file is private\n");
@@ -556,6 +557,30 @@ fn net_command() {
     assert_eq!(s.run("suspend").0, Effect::Suspend);
     assert_eq!(s.run("suspend now"), (Effect::None, "usage: suspend\n".into()));
     assert_eq!(s.run("battery 5"), (Effect::None, "usage: battery\n".into()));
+}
+
+#[test]
+fn wifi_command() {
+    let mut s = Sh::new();
+    let join = |n: &str, p: &str, hidden| {
+        let (name, secret) = (wifi::Name::new(n.as_bytes()).unwrap(), wifi::Secret::new(p.as_bytes()).unwrap());
+        Effect::Wifi(Wifi::Join(Network { name, secret, only_wpa3: false, hidden }))
+    };
+    assert_eq!(s.run("wifi").0, Effect::Wifi(Wifi::Show));
+    assert_eq!(s.run("wifi off").0, Effect::Wifi(Wifi::On(false)));
+    assert_eq!(s.run("wifi join home").0, join("home", "", false));
+    assert_eq!(s.run("wifi join \"my home\" \"pass word\"").0, join("my home", "pass word", false));
+    assert_eq!(s.run("wifi hidden x 12345678").0, join("x", "12345678", true));
+    assert_eq!(s.run("wifi join home short").1, "wifi: a password has 8 to 63 characters\n");
+    assert_eq!(s.run(&format!("wifi join {}", "x".repeat(33))).1, "wifi: a name has 1 to 32 bytes\n");
+    for bad in ["wifi join", "wifi forget", "wifi join a b c", "wifi x"] {
+        assert!(s.run(bad).1.starts_with("usage: wifi"));
+    }
+    assert_eq!(kept("net; wifi  join home password"), "net; wifi  join");
+    assert_eq!(kept("a&&WIFI hidden home password"), "a&&WIFI hidden");
+    for l in ["wifi forget home", "echo join wifi", "", "wifi"] {
+        assert_eq!(kept(l), l);
+    }
 }
 
 #[test]

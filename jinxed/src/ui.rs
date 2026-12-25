@@ -494,6 +494,7 @@ pub fn poll() {
     look_front(ui);
     if now >= ui.next_clock {
         ui.next_clock = now + CLOCK_MS;
+        prefs::each_second(ui);
         let utc = rtc::utc();
         let t = jinxed::region::local(jinxed::region::zone(), utc);
         if let Some(Gate::Installer(i, _)) = &mut ui.gate {

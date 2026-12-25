@@ -47,6 +47,8 @@ pub const HELP: Row = [
   net                  the network card and addresses (run ping, run get)
   firewall [what]      who can reach us: allow <port>, close <port>, on, off
   bluetooth            the wireless keyboards and mice (scan, pair, forget...)
+  wifi                 the Wi-Fi networks; wifi join <name> [password], on, off,
+                       leave, forget <name>, hidden <name> [password]
   battery              the battery, the mains and the temperature
   report               write what this PC is made of, and arcane's messages,
                        on a USB stick, for whoever works on arcane
@@ -112,6 +114,8 @@ a && b: b if a went well    a || b: b if not    a ; b, a & b: one, then the othe
   net                  la carte réseau et ses adresses (run ping, run get)
   firewall [quoi]      qui nous joint : allow <port>, close <port>, on, off
   bluetooth            claviers et souris sans fil (scan, pair, forget...)
+  wifi                 le Wi-Fi ; wifi join <nom> [mot de passe], on, off,
+                       leave, forget <nom>, hidden <nom> [mot de passe]
   battery              la batterie, le secteur et la température
   report               écrire de quoi ce PC est fait et les messages d’arcane
                        sur une clé USB, pour qui travaille sur arcane
@@ -177,6 +181,8 @@ les \"guillemets\" gardent les espaces d’un nom ; \\ vaut / dans les chemins
   net                  la tarjeta de red y sus direcciones (run ping, run get)
   firewall [qué]       quién entra: allow <puerto>, close <puerto>, on, off
   bluetooth            teclados y ratones sin cable (scan, pair, forget...)
+  wifi                 el wifi; wifi join <nombre> [contraseña], on, off,
+                       leave, forget <nombre>, hidden <nombre> [contraseña]
   battery              la batería, la corriente y la temperatura
   report               escribir de qué está hecho este PC y los mensajes de
                        arcane en una memoria USB, para quien trabaja en arcane
@@ -243,6 +249,8 @@ las \"comillas\" guardan los espacios de un nombre; \\ vale / en las rutas
   net                  die Netzwerkkarte und Adressen (run ping, run get)
   firewall [was]       wer uns erreicht: allow <Port>, close <Port>, on, off
   bluetooth            Tastaturen und Mäuse ohne Kabel (scan, pair, forget...)
+  wifi                 die WLAN-Netze; wifi join <Name> [Passwort], on, off,
+                       leave, forget <Name>, hidden <Name> [Passwort]
   battery              Akku, Netzstrom und Temperatur
   report               schreibt, woraus dieser PC besteht, und arcanes
                        Meldungen auf einen USB-Stick, für arcanes Entwickler
@@ -344,6 +352,11 @@ pub const ROWS: &[Row] = &[
     ["port {} was not open", "le port {} n’était pas ouvert", "el puerto {} no estaba abierto", "Port {} war nicht offen"],
     ["usage: volume [0-100]", "usage : volume [0-100]", "uso: volume [0-100]", "Aufruf: volume [0-100]"],
     ["usage: net", "usage : net", "uso: net", "Aufruf: net"],
+    ["usage: wifi [on|off|leave], wifi join|hidden <name> [password], wifi forget <name>", "usage : wifi [on|off|leave], wifi join|hidden <nom> [mot de passe], wifi forget <nom>", "uso: wifi [on|off|leave], wifi join|hidden <nombre> [contraseña], wifi forget <nombre>", "Aufruf: wifi [on|off|leave], wifi join|hidden <Name> [Passwort], wifi forget <Name>"],
+    ["wifi: {}", "wifi : {}", "wifi: {}", "wifi: {}"],
+    ["wifi: not known: {}", "wifi : inconnu : {}", "wifi: no conocida: {}", "wifi: nicht bekannt: {}"],
+    ["a name has 1 to 32 bytes", "un nom a de 1 à 32 octets", "un nombre tiene de 1 a 32 bytes", "ein Name hat 1 bis 32 Bytes"],
+    ["forgotten: {}", "oublié : {}", "olvidada: {}", "vergessen: {}"],
     ["arcane 0.1 - jinxed micro-kernel, jyu terminal, jsh shell, jfs disk\n", "arcane 0.1 - micro-noyau jinxed, terminal jyu, shell jsh, disque jfs\n", "arcane 0.1 - micronúcleo jinxed, terminal jyu, shell jsh, disco jfs\n", "arcane 0.1 - Mikrokern jinxed, Terminal jyu, Shell jsh, Laufwerk jfs\n"],
     ["files are kept in memory only\n", "les fichiers restent en mémoire seulement\n", "los archivos solo se guardan en memoria\n", "Dateien bleiben nur im Speicher\n"],
     ["disk: {} KiB, {} KiB used, {} file{|s}, {} folder{|s}", "disque : {} Kio, {} Kio utilisé{|s}, {} fichier{|s}, {} dossier{|s}", "disco: {} KiB, {} KiB usado{|s}, {} archivo{|s}, {} carpeta{|s}", "Laufwerk: {} KiB, {} KiB belegt, {} Datei{|en}, {} Ordner"],

@@ -10,7 +10,7 @@ use lang::{say, sayln, t, tr};
 use jinxed::fs::{self, Path, Pause};
 use jinxed::jfetch::{self, Facts, Local, Paint, Style};
 use jinxed::bad;
-use jinxed::jsh::{Effect, Pipes, Program, Shell, PIPE};
+use jinxed::jsh::{self, Effect, Pipes, Program, Shell, Wifi, PIPE};
 use jinxed::jyu::complete::Completion;
 use jinxed::jyu::history::{History, MAX_LINE};
 use jinxed::jyu::line::{Action, LineEditor};
@@ -266,9 +266,9 @@ impl Jyu {
                 let line = core::str::from_utf8(&buf[..n]).unwrap_or("");
                 self.end_input_row();
                 serial::echo(PROMPT);
-                serial::echo(line);
+                serial::echo(jsh::kept(line));
                 serial::echo("\n");
-                self.history.push(line);
+                self.history.push(jsh::kept(line));
                 self.editor.clear();
                 self.run(line);
                 self.prompt();
@@ -404,6 +404,7 @@ impl Fg {
             }
             Effect::Net => return net_out(out),
             Effect::Firewall(ask) => return crate::firewall::command(ask, out),
+            Effect::Wifi(what) => return wifi_out(what, out),
             Effect::Battery => return jinxed::battery::report(&crate::power::state(), out),
             Effect::Bluetooth(o) => return bluetooth_out(o, out),
             Effect::Smart => return smart_out(out),
@@ -684,6 +685,52 @@ fn smart_out(out: &mut dyn Write) -> bool {
 
 /// `net`: the card, then the addresses from DHCP (or that they are
 /// coming) and IPv6's. Whether there is a card.
+/// `wifi`: what it did is on the next `wifi`, as it takes a while.
+fn wifi_out(what: Wifi, out: &mut dyn Write) -> bool {
+    use crate::xhci::wifi;
+    let _ = match what {
+        Wifi::Show => return wifi::with_air(|air| {
+            if let Some((why, what)) = air.lack {
+                let _ = writeln!(out, "\u{1}wifi: {}{}", lang::tr(why), what);
+                return false;
+            }
+            let _ = write!(out, "wifi: ");
+            let _ = air.say(out);
+            let _ = writeln!(out);
+            for n in air.near {
+                let mark = if n.used { "*" } else if n.known { "+" } else { " " };
+                let _ = write!(out, "{} ", mark);
+                let _ = match n.signal {
+                    jinxed::settings::wifi::NOT_NEAR => write!(out, "    -    "),
+                    dbm => write!(out, "{:>4} dBm ", dbm),
+                };
+                let _ = writeln!(out, "{:<14} {}", n.security.name(), n.name);
+            }
+            true
+        }),
+        Wifi::On(on) => {
+            wifi::turn(on);
+            out.write_str(if on { t!("wi-fi is on") } else { t!("wi-fi is off") }).and_then(|_| writeln!(out))
+        }
+        Wifi::Join(net) => match wifi::connect(net) {
+            true => sayln!(out, "joining {}", net.name),
+            false => return wifi_out(Wifi::Show, out),
+        },
+        Wifi::Leave => {
+            wifi::disconnect();
+            return wifi_out(Wifi::Show, out);
+        }
+        Wifi::Forget(name) => match wifi::forget(&name) {
+            true => sayln!(out, "forgotten: {}", name),
+            false => {
+                let _ = bad!(out, "wifi: not known: {}", name);
+                return false;
+            }
+        },
+    };
+    true
+}
+
 fn net_out(out: &mut dyn Write) -> bool {
     use crate::netdev::{self, IpText};
     if !netdev::present() {

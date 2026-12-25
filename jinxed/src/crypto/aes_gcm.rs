@@ -8,11 +8,99 @@
 //! The AES state is a u128 holding the 16 bytes in little-endian order:
 //! byte `4c + r` (column c, row r) is bits `8(4c + r)` to `8(4c + r) + 7`.
 
+use core::sync::atomic::{AtomicBool, Ordering};
+
 use crate::crypto::ct_eq;
 
-/// AES-128 round keys and the GHASH key for one AES-128-GCM key.
-pub struct Aes128Gcm {
+/// Whether the processor's own AES instructions are used.
+static FAST: AtomicBool = AtomicBool::new(false);
+
+/// Uses them if there are. To be called once SSE works (CR0 and CR4).
+pub fn use_cpu() {
+    FAST.store(core::arch::x86_64::__cpuid(1).ecx & 1 << 25 != 0, Ordering::Relaxed);
+}
+
+/// The round keys of an AES-128 key.
+#[derive(Clone)]
+pub struct Aes128 {
     rk: [u128; 11],
+}
+
+impl Aes128 {
+    pub fn new(key: &[u8; 16]) -> Aes128 {
+        Aes128 { rk: expand(key) }
+    }
+
+    /// AES-128 on one block.
+    pub fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        if FAST.load(Ordering::Relaxed) {
+            return self.encrypt_fast(block);
+        }
+        let mut s = u128::from_le_bytes(*block) ^ self.rk[0];
+        for rk in &self.rk[1..10] {
+            s = mix_columns(shift_rows(sub_bytes(s))) ^ rk;
+        }
+        (shift_rows(sub_bytes(s)) ^ self.rk[10]).to_le_bytes()
+    }
+
+    /// The same with the processor's instructions. jinxed is built without
+    /// SSE, whose registers are the program's: the one used is put back.
+    fn encrypt_fast(&self, block: &[u8; 16]) -> [u8; 16] {
+        let mut out = [0u8; 16];
+        let mut kept = [0u8; 16];
+        // SAFETY: only with the instructions (`use_cpu`); the memory is the
+        // arrays'.
+        unsafe {
+            core::arch::asm!(
+                "movups [{kept}], xmm0",
+                "movups xmm0, [{block}]",
+                "pxor xmm0, [{rk}]",
+                "aesenc xmm0, [{rk} + 16]",
+                "aesenc xmm0, [{rk} + 32]",
+                "aesenc xmm0, [{rk} + 48]",
+                "aesenc xmm0, [{rk} + 64]",
+                "aesenc xmm0, [{rk} + 80]",
+                "aesenc xmm0, [{rk} + 96]",
+                "aesenc xmm0, [{rk} + 112]",
+                "aesenc xmm0, [{rk} + 128]",
+                "aesenc xmm0, [{rk} + 144]",
+                "aesenclast xmm0, [{rk} + 160]",
+                "movups [{out}], xmm0",
+                "movups xmm0, [{kept}]",
+                kept = in(reg) kept.as_mut_ptr(),
+                block = in(reg) block.as_ptr(),
+                rk = in(reg) self.rk.as_ptr(),
+                out = in(reg) out.as_mut_ptr(),
+                options(nostack, preserves_flags),
+            );
+        }
+        out
+    }
+
+    /// The way back, for key wrapping.
+    pub fn decrypt(&self, block: &[u8; 16]) -> [u8; 16] {
+        let mut s = u128::from_le_bytes(*block) ^ self.rk[10];
+        for rk in self.rk[1..10].iter().rev() {
+            let t = inv_sub_bytes(inv_shift_rows(s)) ^ rk;
+            // MixColumns three times over undoes it: its fourth power is 1.
+            s = mix_columns(mix_columns(mix_columns(t)));
+        }
+        (inv_sub_bytes(inv_shift_rows(s)) ^ self.rk[0]).to_le_bytes()
+    }
+}
+
+impl Drop for Aes128 {
+    fn drop(&mut self) {
+        for rk in &mut self.rk {
+            // SAFETY: a valid, aligned &mut u128.
+            unsafe { core::ptr::write_volatile(rk, 0) };
+        }
+    }
+}
+
+/// AES-128 and the GHASH key for one AES-128-GCM key.
+pub struct Aes128Gcm {
+    aes: Aes128,
     /// E(K, 0^128) as a big-endian number: bit 127 is GCM's bit 0.
     h: u128,
 }
@@ -20,10 +108,10 @@ pub struct Aes128Gcm {
 impl Aes128Gcm {
     pub fn new(key: &[u8; 16]) -> Aes128Gcm {
         let mut g = Aes128Gcm {
-            rk: expand(key),
+            aes: Aes128::new(key),
             h: 0,
         };
-        g.h = u128::from_be_bytes(g.encrypt(&[0; 16]));
+        g.h = u128::from_be_bytes(g.aes.encrypt(&[0; 16]));
         g
     }
 
@@ -56,7 +144,7 @@ impl Aes128Gcm {
         }
         let bits = |n: usize| (n as u64).wrapping_mul(8) as u128;
         y = gf_mul(y ^ (bits(aad.len()) << 64) ^ bits(cipher.len()), self.h);
-        let mask = u128::from_be_bytes(self.encrypt(&counter(nonce, 1)));
+        let mask = u128::from_be_bytes(self.aes.encrypt(&counter(nonce, 1)));
         (y ^ mask).to_be_bytes()
     }
 
@@ -64,21 +152,12 @@ impl Aes128Gcm {
     fn ctr(&self, nonce: &[u8; 12], buf: &mut [u8]) {
         let mut n = 2u32;
         for chunk in buf.chunks_mut(16) {
-            let ks = self.encrypt(&counter(nonce, n));
+            let ks = self.aes.encrypt(&counter(nonce, n));
             for (b, k) in chunk.iter_mut().zip(ks.iter()) {
                 *b ^= k;
             }
             n = n.wrapping_add(1);
         }
-    }
-
-    /// AES-128 on one block.
-    pub(crate) fn encrypt(&self, block: &[u8; 16]) -> [u8; 16] {
-        let mut s = u128::from_le_bytes(*block) ^ self.rk[0];
-        for rk in &self.rk[1..10] {
-            s = mix_columns(shift_rows(sub_bytes(s))) ^ rk;
-        }
-        (shift_rows(sub_bytes(s)) ^ self.rk[10]).to_le_bytes()
     }
 }
 
@@ -175,6 +254,16 @@ fn sub_bytes(x: u128) -> u128 {
     b ^ rotl(b, 1) ^ rotl(b, 2) ^ rotl(b, 3) ^ rotl(b, 4) ^ (LO * 0x63)
 }
 
+/// The S-box backwards: the affine map undone, then the inverse.
+fn inv_sub_bytes(x: u128) -> u128 {
+    invert(rotl(x, 1) ^ rotl(x, 3) ^ rotl(x, 6) ^ (LO * 0x05))
+}
+
+/// Row r moves r columns to the right: three times to the left.
+fn inv_shift_rows(s: u128) -> u128 {
+    shift_rows(shift_rows(shift_rows(s)))
+}
+
 /// Row r moves r columns to the left.
 fn shift_rows(s: u128) -> u128 {
     let a = s.to_le_bytes();
@@ -258,9 +347,22 @@ mod tests {
     }
 
     #[test]
+    fn the_cpu_and_the_way_back_agree() {
+        for i in 0..50u8 {
+            let aes = Aes128::new(&core::array::from_fn(|j| i.wrapping_mul(37).wrapping_add(j as u8 * 11)));
+            let b = core::array::from_fn(|j| (i ^ j as u8).wrapping_mul(91));
+            let c = aes.encrypt(&b);
+            assert_eq!(aes.decrypt(&c), b);
+            if std::arch::is_x86_feature_detected!("aes") {
+                assert_eq!(aes.encrypt_fast(&b), c);
+            }
+        }
+    }
+
+    #[test]
     fn fips197_c1() {
         let aes = Aes128Gcm::new(&arr("000102030405060708090a0b0c0d0e0f"));
-        let out = aes.encrypt(&arr("00112233445566778899aabbccddeeff"));
+        let out = aes.aes.encrypt(&arr("00112233445566778899aabbccddeeff"));
         assert_eq!(out, arr::<16>("69c4e0d86a7b0430d8cdb78070b4c55a"));
     }
 

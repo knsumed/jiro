@@ -161,7 +161,7 @@ impl Walk {
 }
 
 fn skipped(path: &str) -> bool {
-    path == account::PATH
+    crate::fs::is_private(path)
 }
 
 /// Whether an update puts `path` in `v`: arcane's own files, not the

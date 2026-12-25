@@ -10,7 +10,7 @@
 
 use super::toolbox::{c1, f4, f5, f6, g2, resolves, s1, Key};
 use super::{bytes, turned, Addr, Kind, Packet};
-use crate::crypto::p256::{is_private_key, Ladder, Point};
+use crate::crypto::p256::{is_private_key, Ladder, Affine};
 use crate::crypto::{ct_eq, wipe};
 
 const REQUEST: u8 = 1;
@@ -140,8 +140,8 @@ pub struct Pairing {
     response: [u8; 7],
     private: [u8; 32],
     ladder: Option<Ladder>,
-    own: Option<Point>,
-    peer: Option<Point>,
+    own: Option<Affine>,
+    peer: Option<Affine>,
     secret: [u8; 32],
     /// The random numbers of this round, ours and theirs, and their confirm.
     na: Key,
@@ -345,7 +345,7 @@ impl Pairing {
                 0x9F, 0x55, 0x90, 0x77, 0xB2, 0x2F, 0xAA, 0xA1, 0x90,
             ],
         ];
-        let Some(peer) = Point::new(x, y) else { return self.fail(Fault::Unsafe, port) };
+        let Some(peer) = Affine::new(x, y) else { return self.fail(Fault::Unsafe, port) };
         // Ours sent back, or its mirror, would let it answer with our words.
         if DEBUG.contains(x) || self.own.is_none_or(|own| own.x == *x) {
             return self.fail(Fault::Unsafe, port);
@@ -387,7 +387,7 @@ impl Pairing {
 
     /// Both public keys' x: ours, theirs.
     fn xs(&self) -> ([u8; 32], [u8; 32]) {
-        let x = |p: Option<Point>| p.map_or([0; 32], |p| p.x);
+        let x = |p: Option<Affine>| p.map_or([0; 32], |p| p.x);
         (x(self.own), x(self.peer))
     }
 

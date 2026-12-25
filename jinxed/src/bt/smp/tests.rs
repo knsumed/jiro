@@ -17,8 +17,8 @@ struct Device {
     private: [u8; 32],
     preq: [u8; 7],
     pres: [u8; 7],
-    ours: Option<Point>,
-    theirs: Option<Point>,
+    ours: Option<Affine>,
+    theirs: Option<Affine>,
     ca: Key,
     na: Key,
     nb: Key,
@@ -48,7 +48,7 @@ impl Port for Wire {
     }
 }
 
-fn whole(mut l: Ladder) -> Point {
+fn whole(mut l: Ladder) -> Affine {
     while !l.step(64) {}
     l.end().unwrap()
 }
@@ -112,7 +112,7 @@ impl Device {
                 vec![self.pres.to_vec()]
             }
             PUBLIC_KEY => {
-                self.theirs = Point::new(&turned(bytes(p, 1).unwrap()), &turned(bytes(p, 33).unwrap()));
+                self.theirs = Affine::new(&turned(bytes(p, 1).unwrap()), &turned(bytes(p, 33).unwrap()));
                 assert!(self.theirs.is_some());
                 let own = whole(Ladder::public(&self.private));
                 self.ours = Some(own);

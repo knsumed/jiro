@@ -4,7 +4,7 @@
 use core::fmt::Write;
 
 use jfs::{Disk, Error, Kind, Volume};
-use lang::{sayln, t};
+use lang::{sayln, t, tr};
 
 use crate::bad;
 
@@ -19,14 +19,15 @@ use crate::notify::Line;
 use crate::net::wall::Ask;
 use crate::services::Name;
 use crate::settings::draw::Buf;
+use crate::wifi::{self, known::Network};
 use line::{Capture, Join, Redirect, Watch, Wrong};
 use vars::Vars;
 
-pub const COMMANDS: [&str; 46] = [
+pub const COMMANDS: [&str; 47] = [
     "help", "ls", "cat", "cd", "where", "run", "go", "tasks", "stop", "services", "start", "write", "add", "make",
     "delete", "move", "copy", "rename", "echo", "touch", "search", "first", "last", "count", "sort", "unique", "find",
     "set", "unset", "whoami", "hostname", "date", "disk", "smart", "volume", "net", "battery", "report", "suspend", "clear", "about", "jfetch", "history",
-    "notify", "firewall", "bluetooth",
+    "notify", "firewall", "bluetooth", "wifi",
 ];
 
 /// The names Linux and Windows give jsh's commands, and the command each
@@ -240,6 +241,8 @@ pub enum Effect {
     Firewall(Ask),
     /// Show the devices over Bluetooth, or do this first.
     Bluetooth(Option<Order>),
+    /// Show the Wi-Fi networks, or join one.
+    Wifi(Wifi),
     /// Show the battery, the mains, the temperature and the lid.
     Battery,
     /// Write the hardware report on a USB stick.
@@ -256,6 +259,29 @@ pub enum Effect {
     Clock { date: bool, time: bool },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wifi {
+    Show,
+    On(bool),
+    /// Without a password: the one known, if there is one.
+    Join(Network),
+    Leave,
+    Forget(wifi::Name),
+}
+
+/// `line` as the history and the log keep it: without what follows `wifi
+/// join`, which may be a password.
+pub fn kept(line: &str) -> &str {
+    let mut before = "";
+    for w in line.split_ascii_whitespace() {
+        if before.eq_ignore_ascii_case("wifi") && matches!(w, "join" | "hidden") {
+            return &line[..w.as_ptr() as usize - line.as_ptr() as usize + w.len()];
+        }
+        before = w.rsplit(['&', '|', ';']).next().unwrap_or(w);
+    }
+    line
+}
+
 pub struct Shell {
     cwd: Path,
     memory_only: bool,
@@ -269,6 +295,25 @@ pub struct Shell {
     old: Path,
     /// Whether the last line went well (`$?`).
     status: bool,
+}
+
+/// What `wifi` with `args` asks for, or what is wrong with it (None: all).
+fn wifi_command(args: &[&str]) -> Result<Wifi, Option<&'static str>> {
+    let name = |n: &str| wifi::Name::new(n.as_bytes()).filter(|n| !n.get().is_empty()).ok_or(Some(lang::key!("a name has 1 to 32 bytes")));
+    Ok(match args {
+        [] => Wifi::Show,
+        ["on"] => Wifi::On(true),
+        ["off"] => Wifi::On(false),
+        ["leave"] => Wifi::Leave,
+        ["forget", n] => Wifi::Forget(name(n)?),
+        [how @ ("join" | "hidden"), n, rest @ ..] if rest.len() < 2 => {
+            let typed = rest.first().map_or(&b""[..], |s| s.as_bytes());
+            let secret = wifi::Secret::new(typed).filter(|_| rest.is_empty() || wifi::good_secret(typed));
+            let secret = secret.ok_or(Some(lang::key!("a password has 8 to 63 characters")))?;
+            Wifi::Join(Network { name: name(n)?, secret, only_wpa3: false, hidden: *how == "hidden" })
+        }
+        _ => return Err(None),
+    })
 }
 
 /// Most names offered by one completion.
@@ -939,6 +984,11 @@ impl Shell {
             ("bluetooth", ..) => match bluetooth_order(arg, &args[1.min(args.len())..]) {
                 Ok(o) => return Effect::Bluetooth(o),
                 Err(()) => bad!(out, "usage: bluetooth [on|off|scan|yes|no | pair|connect|disconnect|forget <number>]"),
+            },
+            ("wifi", ..) => match wifi_command(args) {
+                Ok(what) => return Effect::Wifi(what),
+                Err(Some(why)) => bad!(out, "wifi: {}", tr(why)),
+                Err(None) => bad!(out, "usage: wifi [on|off|leave], wifi join|hidden <name> [password], wifi forget <name>"),
             },
             ("battery", None, _) => return Effect::Battery,
             ("battery", ..) => bad!(out, "usage: battery"),
