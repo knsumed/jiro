@@ -345,6 +345,13 @@ pub fn force(lx: &mut Lx, info: Info) {
     t.pending.add(info);
 }
 
+/// The task in `slot` looks again why it is parked, if it is.
+pub fn look(slot: usize) {
+    if threads()[slot].parked {
+        sched::wake_slot(slot);
+    }
+}
+
 /// Was the task in `slot` sent SIGKILL?
 pub fn killed(slot: usize) -> bool {
     let kill = sig::bit(sig::SIGKILL);
@@ -437,11 +444,11 @@ pub fn refuses(lx: &Lx, sig: u32) -> bool {
     threads()[sched::current_slot()].mask & sig::bit(sig) != 0 || pend::effect(&lx.actions[(sig - 1) as usize], sig) == Effect::Ignore
 }
 
-/// The running thread waits while its program is stopped.
-pub fn park(lx: &Lx) {
+/// The running thread waits while its program is stopped (and `more`).
+pub fn park(lx: &Lx, more: impl Fn() -> bool) {
     let slot = sched::current_slot();
     // The flag changes while others run.
-    while unsafe { core::ptr::addr_of!(lx.stopped).read_volatile() } {
+    while unsafe { core::ptr::addr_of!(lx.stopped).read_volatile() } && more() && !killed(slot) {
         threads()[slot].parked = true;
         sched::block(None);
         threads()[slot].parked = false;
@@ -806,8 +813,10 @@ pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
             again_after_stop = true;
             continue;
         }
-        if !super::ptrace::traced(slot) {
-            park(lx);
+        // (One that traces it from now on hears that it is stopped.)
+        park(lx, || !super::ptrace::traced(slot));
+        if lx.stopped && super::ptrace::unheard(slot) {
+            continue;
         }
         let t = &mut threads()[slot];
         let Some(info) = t.pending.take(!t.mask).or_else(|| lx.pending.take(!t.mask)) else { break };

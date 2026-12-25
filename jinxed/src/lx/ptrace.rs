@@ -106,6 +106,11 @@ pub fn traced(slot: usize) -> bool {
     of(slot).by != 0
 }
 
+/// Is it stopped with its program, and its tracer not told yet?
+pub fn unheard(slot: usize) -> bool {
+    of(slot).by != 0 && !of(slot).group_told && !signal::killed(slot)
+}
+
 /// Who traces the task in `slot` (0: nobody).
 pub fn tracer(slot: usize) -> u32 {
     of(slot).by
@@ -234,7 +239,7 @@ pub fn signal(r: &mut Regs, info: Info) -> Option<Info> {
 /// more may wait for it now.
 pub fn pause(r: &mut Regs, lx: &Lx) -> bool {
     let t = me();
-    if t.by == 0 {
+    if t.by == 0 || signal::killed(sched::current_slot()) {
         return false;
     }
     if !lx.stopped {
@@ -251,7 +256,7 @@ pub fn pause(r: &mut Regs, lx: &Lx) -> bool {
         // Let go on by its tracer though its program is stopped, as on Linux
         // (or it listens: then it waits as the others do).
         if t.listening {
-            signal::park(lx);
+            signal::park(lx, || of(sched::current_slot()).listening);
             return true;
         }
         return false;
@@ -331,9 +336,9 @@ pub fn ending(slot: usize, outcome: Outcome) {
 /// The thread in `slot` is nobody's any more, and goes on with `signal`.
 fn free(slot: usize, signal: u32) {
     let t = of(slot);
-    let (regs, stepping, call) = (t.regs, t.stepping, t.call);
+    let (regs, stepping, call, halted) = (t.regs, t.stepping, t.call, t.stop != 0);
     *t = Tracee { signal, regs, stepping, call, ..NONE };
-    sched::wake_slot(slot);
+    if halted { sched::wake_slot(slot) } else { signal::look(slot) }
 }
 
 /// For `wait4` of the program `by`: one of those it traces that `is` (by id
@@ -386,10 +391,9 @@ fn attach(lx: &Lx, id: u64, seized: bool, options: u32) -> Result<i64, i64> {
     *of(slot) = Tracee { by: lx.leader, seized, options, call: of(slot).call, ..NONE };
     if !seized {
         signal::send(at, Some(slot), Info { sig: SIGSTOP, ..trap(0) }, false);
-    } else if signal::lx_at(at).stopped {
-        // It is stopped already: it says so.
-        sched::wake_slot(slot);
     }
+    // If it is stopped already, it says so.
+    signal::look(slot);
     Ok(0)
 }
 
@@ -439,6 +443,10 @@ pub fn call(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             return Err(-EIO);
         }
         t.wanted = true;
+        if core::mem::take(&mut t.listening) {
+            // It says again that its program is stopped.
+            t.group_told = false;
+        }
         if t.stop == 0 {
             sched::wake_slot(slot);
         }

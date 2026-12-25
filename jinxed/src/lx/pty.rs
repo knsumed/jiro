@@ -334,7 +334,7 @@ pub fn sweep(seen: &Seen) {
 fn in_front(lx: &mut Lx, e: End, sig: u32) -> Result<(), i64> {
     loop {
         // Stopped while it waited: what is typed now is for others.
-        signal::park(lx);
+        signal::park(lx, || !super::ptrace::traced(sched::current_slot()));
         let Some(t) = live(e) else { return Ok(()) };
         if e.master || lx.tty != (e.id, e.gen) || t.tty.session != lx.sid() || t.tty.group == lx.pgid() || t.tty.group == 0 {
             return Ok(());
