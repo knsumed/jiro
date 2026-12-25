@@ -11,8 +11,10 @@ SECTIONS {
        "OWNSTACK": arcane-boot for UEFI (jinxed_head) starts no jinxed made for
        elsewhere, or that wants a stack from it. */
     .text : { SHORT(0x16EB) SHORT(0x494A) LONG(0x4445584E) QUAD(0x4000000) QUAD(0x4B434154534E574F) KEEP(*(.text.start)) *(.text .text.*) }
-    .rodata : { *(.rodata .rodata.*) }
-    .data : { *(.data .data.*) }
+    /* Each on pages of its own: main.rs lets jinxed run the first, write only
+       the last. */
+    .rodata : ALIGN(0x1000) { __text_end = .; *(.rodata .rodata.*) }
+    .data : ALIGN(0x1000) { __rodata_end = .; *(.data .data.*) }
     __image_end = .;
     .bss : {
         __bss_start = .;

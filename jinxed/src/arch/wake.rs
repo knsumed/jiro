@@ -4,11 +4,12 @@
 
 use core::ptr::{addr_of, copy_nonoverlapping};
 
+use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE};
 use jinxed::memory::{MemRegion, PAGE, USABLE};
 
+use super::syscall64::EFER;
 use super::{apic, cr3, gdt, idt, rdmsr, syscall64, user, wrmsr};
 
-const EFER: u32 = 0xC000_0080;
 /// EFER: long mode is on. The CPU says it, nobody writes it.
 const LMA: u64 = 1 << 10;
 const TSC: u32 = 0x10;
@@ -136,6 +137,12 @@ pub fn page(ram: &[MemRegion]) -> Option<u64> {
     })
 }
 
+/// Can the page of the code above be run (`flags`: 0) or not (NO_EXEC)?
+fn run_page(page: u64, flags: u64) {
+    PageTables::from_root(cr3()).set_flags(&mut crate::process::Identity, page, WRITABLE | flags);
+    super::invlpg(page);
+}
+
 /// Runs `go`, which puts the machine to sleep, with `page` (`page`) ready for
 /// the firmware to jump to. True once the machine woke, the CPU as it was;
 /// false if `go` came back: it does not sleep.
@@ -166,7 +173,11 @@ pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
         put(addr_of!(jinxed_wake_cr4), cr4 as u32);
         put(addr_of!(jinxed_wake_efer), (efer & !LMA) as u32);
         (to(addr_of!(jinxed_wake_to)) as *mut u64).write(jinxed_awake as *const () as u64);
-        jinxed_sleep(go, to(addr_of!(jinxed_wake_rsp)) as *mut u64) != 0
+        // The one page of jinxed's that is written and run, till it is back.
+        run_page(page, 0);
+        let woke = jinxed_sleep(go, to(addr_of!(jinxed_wake_rsp)) as *mut u64) != 0;
+        run_page(page, NO_EXEC);
+        woke
     };
     if woke {
         gdt::init();

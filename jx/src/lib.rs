@@ -2,7 +2,10 @@
 //!
 //! A 32-byte header followed by the image. The image is loaded at [`BASE`],
 //! followed by `zero_size` zeroed bytes; execution starts at `BASE + entry`
-//! with the stack pointer at [`STACK_TOP`].
+//! with the stack pointer a little below [`STACK_TOP`]. The first `code_size`
+//! bytes of the image are its code: run and read, never written; nothing
+//! else is run. (0, in programs older than that field: the file does not say
+//! what is code, and all of the image may be run and written.)
 #![cfg_attr(not(test), no_std)]
 
 pub const MAGIC: [u8; 4] = *b"JX\x01\x00";
@@ -23,6 +26,8 @@ pub struct Header {
     pub image_size: u32,
     pub zero_size: u32,
     pub stack_size: u32,
+    /// Whole pages.
+    pub code_size: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +35,7 @@ pub enum JxError {
     BadMagic,
     Truncated,
     BadEntry,
+    BadCode,
     TooBig,
 }
 
@@ -56,6 +62,7 @@ pub fn parse_header(bytes: &[u8], file_len: usize) -> Result<Header, JxError> {
         image_size: u32_at(bytes, 8),
         zero_size: u32_at(bytes, 12),
         stack_size: u32_at(bytes, 16),
+        code_size: u32_at(bytes, 20),
     };
     let loaded = h.image_size as u64 + h.zero_size as u64;
     if loaded > MAX_IMAGE as u64 || h.stack_size > MAX_STACK {
@@ -66,6 +73,9 @@ pub fn parse_header(bytes: &[u8], file_len: usize) -> Result<Header, JxError> {
     }
     if h.entry >= h.image_size {
         return Err(JxError::BadEntry);
+    }
+    if h.code_size % 4096 != 0 || h.code_size > h.image_size || (h.code_size > 0 && h.entry >= h.code_size) {
+        return Err(JxError::BadCode);
     }
     if h.stack_size == 0 {
         h.stack_size = DEFAULT_STACK;
@@ -81,6 +91,7 @@ impl Header {
         b[8..12].copy_from_slice(&self.image_size.to_le_bytes());
         b[12..16].copy_from_slice(&self.zero_size.to_le_bytes());
         b[16..20].copy_from_slice(&self.stack_size.to_le_bytes());
+        b[20..24].copy_from_slice(&self.code_size.to_le_bytes());
         b
     }
 }
@@ -91,7 +102,7 @@ mod tests {
 
     #[test]
     fn header_checked_against_file_length() {
-        let h = Header { entry: 0, image_size: 100, zero_size: 0, stack_size: 0 };
+        let h = Header { entry: 0, image_size: 100, zero_size: 0, stack_size: 0, code_size: 0 };
         let b = h.to_bytes();
         assert!(parse_header(&b, HEADER_SIZE + 100).is_ok());
         assert_eq!(parse_header(&b, HEADER_SIZE + 99), Err(JxError::Truncated));
@@ -104,7 +115,7 @@ mod tests {
         v
     }
 
-    const H: Header = Header { entry: 2, image_size: 4, zero_size: 100, stack_size: 8192 };
+    const H: Header = Header { entry: 2, image_size: 4, zero_size: 100, stack_size: 8192, code_size: 0 };
 
     #[test]
     fn round_trip() {
@@ -135,6 +146,16 @@ mod tests {
     fn entry_outside_image() {
         let h = Header { entry: 4, ..H };
         assert_eq!(parse(&program(h, &[1, 2, 3, 4])), Err(JxError::BadEntry));
+    }
+
+    #[test]
+    fn code_is_whole_pages_with_the_entry_inside() {
+        let image = [0; 8192];
+        let of = |entry, code_size| parse(&program(Header { entry, image_size: 8192, code_size, ..H }, &image));
+        assert_eq!(of(4095, 4096).map(|h| h.code_size), Ok(4096));
+        assert_eq!(of(4096, 4096), Err(JxError::BadCode), "starts in its data");
+        assert_eq!(of(0, 100), Err(JxError::BadCode));
+        assert_eq!(of(0, 12288), Err(JxError::BadCode), "past the image");
     }
 
     #[test]

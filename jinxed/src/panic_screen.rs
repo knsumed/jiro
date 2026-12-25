@@ -81,6 +81,9 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
     if frame.cs & 3 == 3 && frame.vector == 14 && crate::lx::page_fault(arch::cr2(), frame.error) {
         return;
     }
+    if frame.cs & 3 == 3 && frame.vector == 13 && frame.error == 0 && crate::lx::signal::umip(frame) {
+        return;
+    }
     // A machine check is no program's fault.
     if frame.cs & 3 == 3 && frame.vector != 18 {
         // A Linux program that catches the fault's signal goes on in its
@@ -89,6 +92,7 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
             return;
         }
         // A program faulted: end it, keep arcane running.
+        let name = if frame.vector == 14 && frame.error & 17 == 17 { lang::key!("jump to memory that is not code") } else { name };
         log_crash(name, frame);
         crate::sched::crashed(name, frame.rip, arch::cr2());
     }
@@ -99,6 +103,9 @@ extern "C" fn jinxed_exception(frame: &mut ExceptionFrame) {
         writeln!(o, "rip:       {:#x}", frame.rip)?;
         writeln!(o, "rsp:       {:#x}", frame.rsp)?;
         writeln!(o, "cr2:       {:#x}", arch::cr2())?;
+        if frame.vector == 14 {
+            writeln!(o, "cause:     {}", jinxed::memory::paging::why(frame.error, arch::cr2()))?;
+        }
         arch::mce::say(o)
     })
 }
@@ -116,9 +123,10 @@ fn log_crash(name: &str, frame: &ExceptionFrame) {
         let from = frame.rip - (frame.rip & 4095).min(if cfg!(feature = "lx-sample") { 4095 } else { 48 });
         let to = frame.rip + (4096 - (frame.rip & 4095)).min(4);
         let _ = write!(rest, " bytes from {:#x}:", from);
+        arch::open_user();
         for a in from..to {
             // SAFETY: the faulting program's tables are still loaded and the
-            // instruction's page is mapped; jinxed does not use SMAP.
+            // instruction's page is mapped.
             let b = unsafe { core::ptr::read_volatile(a as *const u8) };
             let _ = write!(rest, " {:02x}", b);
         }

@@ -64,3 +64,4 @@ pub mod volume;
 pub mod wifi;
 pub mod wl;
 pub mod x509;
+pub mod xstate;

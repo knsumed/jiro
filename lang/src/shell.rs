@@ -436,6 +436,7 @@ pub const ROWS: &[Row] = &[
     ["sleeping", "endormi", "dormido", "schläft"],
     ["waiting", "en attente", "en espera", "wartet"],
     ["blocked", "bloqué", "bloqueado", "blockiert"],
+    ["jump to memory that is not code", "saut dans une mémoire qui n’est pas du code", "salto a memoria que no es código", "Sprung in Speicher, der kein Code ist"],
     ["page fault", "défaut de page", "fallo de página", "Seitenfehler"],
     ["debug", "exception de débogage", "excepción de depuración", "Debug-Ausnahme"],
     ["non-maskable interrupt", "interruption non masquable", "interrupción no enmascarable", "nicht maskierbarer Interrupt"],

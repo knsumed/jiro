@@ -1552,7 +1552,7 @@ pub fn find_program<D: Disk>(cwd: &Path, p: &str, vol: &mut Volume<'_, D>) -> Re
                     let n = vol.read(path.as_str(), 0, &mut head).map_err(RunError::Fs)?;
                     let program = |header, linux| Program { path, header, linux, args: [0; MAX_ARGS], args_len: 0 };
                     if crate::linux::elf::is_elf(&head[..n]) {
-                        let none = jx::Header { entry: 0, image_size: 0, zero_size: 0, stack_size: 0 };
+                        let none = jx::Header { entry: 0, image_size: 0, zero_size: 0, stack_size: 0, code_size: 0 };
                         let img = crate::linux::elf::parse(&head[..n], info.size as u64).map_err(RunError::Linux)?;
                         if let Some((off, len)) = img.interp {
                             // Its loader (ld.so) must be there.

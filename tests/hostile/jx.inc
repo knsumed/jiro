@@ -7,6 +7,9 @@ header:
     dd image_end - image    ; image size
     dd 0                    ; zero size
     dd 0                    ; stack size (default)
+%ifdef CODE
+    dd CODE                 ; code: whole pages, run and read only
+%endif
     times 32 - ($ - header) db 0
 image:
 %macro sys 1

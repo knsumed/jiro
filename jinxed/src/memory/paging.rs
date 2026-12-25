@@ -1,5 +1,7 @@
 //! 4-level x86_64 page tables with 4 KiB pages.
 
+use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
 use super::frames::FrameAllocator;
 use super::{PAGE, WINDOW};
 
@@ -18,10 +20,40 @@ pub const HUGE_PAGE: u64 = 2 << 20;
 /// The page's frame is not the program's own (shared memory): freeing
 /// the program leaves it. One of the bits the CPU leaves to the system.
 pub const BORROWED: u64 = 1 << 9;
+/// Nothing in the page is run (NX): everything but code.
+pub const NO_EXEC: u64 = 1 << 63;
+/// Flags this CPU does not have: the bit would be a reserved one, and any
+/// use of the page a fault.
+static MISSING: AtomicU64 = AtomicU64::new(0);
+
+/// This CPU has no NX: pages do without it.
+pub fn without_nx() {
+    MISSING.store(NO_EXEC, Relaxed);
+}
+
+fn known(flags: u64) -> u64 {
+    flags & !MISSING.load(Relaxed)
+}
+
 /// The first PML4 entry of the kernel half; programs' memory is below.
 pub const KERNEL_HALF: usize = 256;
 
 const ADDR_MASK: u64 = 0x000F_FFFF_FFFF_F000;
+
+/// Why the CPU stopped jinxed at a use of `addr`: a page fault's `error` bits,
+/// in words.
+pub fn why(error: u64, addr: u64) -> &'static str {
+    let program = crate::linux::in_user(addr, 1);
+    match error {
+        e if e & 8 != 0 => "a page table is damaged",
+        e if e & 1 == 0 => "no page there",
+        e if e & 16 != 0 && program => "jinxed ran a program's page (SMEP)",
+        e if e & 16 != 0 => "jinxed ran a page that is not its code (NX)",
+        _ if program => "jinxed used a program's page it had not asked for (SMAP), or one to be read only",
+        e if e & 2 != 0 => "jinxed wrote a page to be read only",
+        _ => "a page jinxed has no right to",
+    }
+}
 
 /// Access to physical memory as page tables. On bare metal this is the identity
 /// map; in host tests it is a fake.
@@ -129,7 +161,7 @@ impl PageTables {
         if pt[i] & PRESENT != 0 {
             return Err(MapError::AlreadyMapped);
         }
-        pt[i] = phys | flags | PRESENT;
+        pt[i] = phys | known(flags) | PRESENT;
         Ok(())
     }
 
@@ -157,7 +189,7 @@ impl PageTables {
         if pd[i] & PRESENT != 0 {
             return Err(MapError::AlreadyMapped);
         }
-        pd[i] = phys | flags | HUGE | PRESENT;
+        pd[i] = phys | known(flags) | HUGE | PRESENT;
         Ok(())
     }
 
@@ -254,7 +286,7 @@ impl PageTables {
         if pt[i] & PRESENT == 0 {
             return false;
         }
-        pt[i] = (pt[i] & (ADDR_MASK | BORROWED)) | flags | PRESENT;
+        pt[i] = (pt[i] & (ADDR_MASK | BORROWED)) | known(flags) | PRESENT;
         true
     }
 

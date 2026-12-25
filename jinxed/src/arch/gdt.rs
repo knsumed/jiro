@@ -29,8 +29,10 @@ struct Tss {
     iomap_base: u16,
 }
 
-#[repr(C, align(16))]
-struct Stack([u8; RING0_STACK_SIZE]);
+/// Its first page is taken away (`guard`): what goes past the end stops
+/// there, not in what is before.
+#[repr(C, align(4096))]
+struct Stack([u8; 4096 + RING0_STACK_SIZE]);
 
 static mut TSS: Tss = Tss {
     reserved0: 0,
@@ -44,11 +46,11 @@ static mut TSS: Tss = Tss {
     iomap_base: core::mem::size_of::<Tss>() as u16,
 };
 
-static mut RING0_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
+static mut RING0_STACK: Stack = Stack([0; 4096 + RING0_STACK_SIZE]);
 /// A stack of its own for NMI, double fault and machine check (IST 1): they
 /// can come at any instruction, even the first of the `syscall` entry, when
 /// rsp is still the program's.
-static mut FAULT_STACK: Stack = Stack([0; RING0_STACK_SIZE]);
+static mut FAULT_STACK: Stack = Stack([0; 4096 + RING0_STACK_SIZE]);
 
 static mut GDT: [u64; ENTRIES] = [
     0,
@@ -75,6 +77,11 @@ pub fn set_rsp0(top: u64) {
     super::syscall64::set_stack(top);
 }
 
+/// The pages before those two stacks, not to be mapped.
+pub fn guards() -> [u64; 2] {
+    [addr_of!(RING0_STACK) as u64, addr_of!(FAULT_STACK) as u64]
+}
+
 /// Sets the thread data segment (a ring 3 data descriptor, or 0) to the
 /// running task's. A selector already loaded keeps its old base until it
 /// is loaded again.
@@ -87,9 +94,9 @@ pub fn set_tls(descriptor: u64) {
 /// Loads the GDT, reloads the segment registers and the task register.
 pub fn init() {
     unsafe {
-        let stack_top = addr_of!(RING0_STACK) as u64 + RING0_STACK_SIZE as u64;
+        let stack_top = addr_of!(RING0_STACK) as u64 + size_of::<Stack>() as u64;
         (*addr_of_mut!(TSS)).rsp0 = stack_top;
-        (*addr_of_mut!(TSS)).ist[0] = addr_of!(FAULT_STACK) as u64 + RING0_STACK_SIZE as u64;
+        (*addr_of_mut!(TSS)).ist[0] = addr_of!(FAULT_STACK) as u64 + size_of::<Stack>() as u64;
         super::syscall64::set_stack(stack_top);
 
         let base = addr_of!(TSS) as u64;
