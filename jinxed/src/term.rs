@@ -50,6 +50,8 @@ struct Fg {
 }
 
 /// The machine was put to sleep in text mode: jyu asks for the password.
+// shortcut: a program in the foreground keeps the keys until it ends, look
+// at this in `wait_for` too if text mode is used where others pass by.
 static LOCK: AtomicBool = AtomicBool::new(false);
 
 pub fn lock_soon() {

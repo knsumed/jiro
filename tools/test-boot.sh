@@ -3898,6 +3898,12 @@ pixel suspend-q35-login 830 230 261c38
 if python3 tools/check-sound.py build/suspend.wav 440:400-600 660:400-600 > build/suspend.check; then cat build/suspend.check
 else cat build/suspend.check; ok=0; fi
 
+# In text mode jyu asks for the password.
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=120 BOOT_DISK=build/suspend-q35.img boot build/arcane.img suspend-text $(keys "arcane-test") pause3 $(keys "suspend") $(wake) $(keys "help") pause4 $(keys "arcane-test") pause4 $(keys "cat one.txt")
+serial_has suspend-text "awake again after"
+serial_has suspend-text "jsh> cat one.txt"
+if grep -q "jsh> help" build/suspend-text.serial; then echo "FAIL [suspend-text] jsh ran a line behind the lock"; ok=0; fi
 # NVMe, virtio's keyboard, e1000e: two sleeps, and in the second the power is
 # cut. The next start finds the files, all readable. The disk of a virtual
 # machine (virtio-blk) that is written to while arcane sleeps, as another PC
