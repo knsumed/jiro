@@ -36,20 +36,21 @@ pub const GET_SYSCALL_INFO: u64 = 0x420e;
 
 /// Options: a stop at a call is told from a SIGTRAP; children, threads and
 /// `execve` are told, seccomp filters ask; the traced die with the tracer.
-/// (VFORKDONE is taken, and never comes: `vfork` is a `fork` here. EXIT is
-/// not there.)
+/// (VFORKDONE is taken, and never comes: `vfork` is a `fork` here.)
 pub const O_SYSGOOD: u32 = 1;
 pub const O_FORK: u32 = 2;
 pub const O_VFORK: u32 = 4;
 pub const O_CLONE: u32 = 8;
 pub const O_EXEC: u32 = 0x10;
+pub const O_EXIT: u32 = 0x40;
 pub const O_SECCOMP: u32 = 0x80;
 pub const O_EXITKILL: u32 = 0x10_0000;
-pub const OPTIONS: u32 = O_SYSGOOD | O_FORK | O_VFORK | O_CLONE | O_EXEC | 0x20 | O_SECCOMP | O_EXITKILL;
+pub const OPTIONS: u32 = O_SYSGOOD | O_FORK | O_VFORK | O_CLONE | O_EXEC | 0x20 | O_EXIT | O_SECCOMP | O_EXITKILL;
 
 pub const EVENT_FORK: u32 = 1;
 pub const EVENT_CLONE: u32 = 3;
 pub const EVENT_EXEC: u32 = 4;
+pub const EVENT_EXIT: u32 = 6;
 pub const EVENT_SECCOMP: u32 = 7;
 pub const EVENT_STOP: u32 = 128;
 

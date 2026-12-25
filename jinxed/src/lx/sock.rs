@@ -606,6 +606,9 @@ fn tell(lx: &mut Lx, root: u64, name: &Name, addr: u64, alen: u64) -> Result<(),
     };
     let l = user(lx, root, alen, 4, true).ok_or(-EFAULT)?;
     let have = u32::from_le_bytes(l[..4].try_into().unwrap()) as usize;
+    if (have as i32) < 0 {
+        return Err(-EINVAL);
+    }
     l.copy_from_slice(&(size as u32).to_le_bytes());
     let n = have.min(size);
     user(lx, root, addr, n as u64, true).ok_or(-EFAULT)?.copy_from_slice(&full[..n]);

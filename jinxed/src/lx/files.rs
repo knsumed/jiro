@@ -332,6 +332,10 @@ fn open_as(s: &mut Space, lx: &mut Lx, dirfd: i64, ptr: u64, flags: u32, mode: u
         // again, from its start.
         Target::Fd(f) => match f {
             _ if excl_new => return Err(-EEXIST),
+            Fd::Mem { id, gen, ro, .. } if flags & O_TRUNC != 0 && !ro && acc != O_RDONLY => {
+                super::memfd::resize(id, gen, 0)?;
+                Fd::Mem { id, gen, pos: 0, ro }
+            }
             Fd::Mem { id, gen, ro, .. } => Fd::Mem { id, gen, pos: 0, ro: ro || acc == O_RDONLY },
             Fd::File { open } => {
                 let Open { path, flags: was, .. } = *opens::get(open);
@@ -956,25 +960,18 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
     let dir = folder.as_str();
     add(b".", super::attrs::ino(dir), Kind::Dir);
     add(b"..", super::attrs::ino(jfs::parent(dir)), Kind::Dir);
-    for name in ["proc", "sys", "dev"].iter().filter(|n| made(n)) {
-        add(name.as_bytes(), attrs::ino(name) as u64, Kind::Dir);
-    }
     files().list(dir, &mut |name, is_folder| {
         let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
-        let parts = [dir.as_bytes(), b"/", name.as_bytes()];
-        let mut n = 0;
-        for p in parts {
-            let k = p.len().min(whole.len() - n);
-            whole[n..n + k].copy_from_slice(&p[..k]);
-            n += k;
-        }
-        let whole = core::str::from_utf8(&whole[..n]).unwrap_or("");
-        let whole = if dir == "/" { &whole[1..] } else { whole };
-        if !fs::is_private(whole) && !is_gone(whole) && !made(name) {
+        let whole = joined(dir, name, &mut whole);
+        if !hidden(whole) && !made(name) {
             let link = !is_folder && files().info(whole).is_ok_and(|i| i.kind == jfs::Kind::Link);
             add(name.as_bytes(), super::attrs::ino(whole), if is_folder { Kind::Dir } else if link { Kind::Link } else { Kind::File });
         }
     });
+    // (After what is on the disk, where `place` counts.)
+    for name in ["proc", "sys", "dev"].iter().filter(|n| made(n)) {
+        add(name.as_bytes(), attrs::ino(name) as u64, Kind::Dir);
+    }
     super::fifo::list(dir, |name| add(name.as_bytes(), 1, Kind::Fifo));
     if used == 0 && full {
         return Err(-EINVAL);
@@ -983,6 +980,44 @@ pub fn getdents(lx: &mut Lx, root: u64, fd: i64, buf: u64, len: u64) -> Result<i
         opens::get(*open).pos = index as u64;
     }
     Ok(used as i64)
+}
+
+/// `name` in the folder `dir`, as a path.
+fn joined<'a>(dir: &str, name: &str, buf: &'a mut [u8; 2 * fs::MAX_PATH + 1]) -> &'a str {
+    let mut n = 0;
+    for p in [if dir == "/" { "" } else { dir }, "/", name] {
+        let k = p.len().min(buf.len() - n);
+        buf[n..n + k].copy_from_slice(&p.as_bytes()[..k]);
+        n += k;
+    }
+    core::str::from_utf8(&buf[..n]).unwrap_or("")
+}
+
+/// What `getdents` never tells of.
+fn hidden(path: &str) -> bool {
+    fs::is_private(path) || is_gone(path)
+}
+
+/// Which one `path` is of the names `getdents` tells of its folder, if a
+/// program is in the middle of reading that: whoever takes a name away or
+/// makes one moves its place (`opens::shift`), else it would miss a name
+/// that is still there (`rm -r` that deletes as it reads), or see one twice.
+pub fn place(path: &str) -> Option<u64> {
+    let dir = jfs::parent(path);
+    if !opens::reads(dir) {
+        return None;
+    }
+    // After "." and "..".
+    let (mut n, mut found) = (2, false);
+    files().list(dir, &mut |name, _| {
+        let mut whole = [0u8; 2 * fs::MAX_PATH + 1];
+        let whole = joined(dir, name, &mut whole);
+        found |= whole == path;
+        // shortcut: a real folder /proc, /sys or /dev is not told of, and
+        // counts here; look at `made` if one is ever there.
+        n += (!found && !hidden(whole)) as u64;
+    });
+    found.then_some(n)
 }
 
 pub fn getcwd(s: &mut Space, lx: &mut Lx, buf: u64, size: u64) -> Result<i64, i64> {

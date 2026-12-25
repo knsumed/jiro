@@ -1561,14 +1561,16 @@ fi
 
 # linux-calls: what sandboxes, debuggers and databases ask of Linux: seccomp
 # filters, ptrace, System V and POSIX things to share, locks that outlive
-# their owner; each with arguments meant to hurt.
+# their owner, and what the Linux Test Project found; each with arguments
+# meant to hurt.
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=200 BOOT_UNTIL=60 BOOT_EXTRA="-m 1G" BOOT_WAIT=3 BOOT_DISK=build/linux-disk.img boot build/arcane.img linux-calls $(keys "cd linux" "run sandbox") until:no:namespaces \
-  $(keys "run trace") until:seize:ok $(keys "run ipc") until:signals:in:order $(keys "tasks")
+  $(keys "run trace") until:seize:ok $(keys "run ipc") until:signals:in:order $(keys "run edges") until:edges:settings $(keys "tasks")
 for line in "sandbox: rejects ok" "sandbox: answers ok" "sandbox: traps ok" "sandbox: kills ok" "sandbox: strict ok" "sandbox: threads ok" "sandbox: many ok" \
   "sandbox: again ok" "sandbox: no namespaces ok" "trace: calls ok" "trace: memory ok" "trace: breakpoint ok" "trace: signals ok" "trace: events ok" \
   "trace: hostile ok" "trace: attach ok" "trace: seize ok" "ipc: shared memory ok" "ipc: semaphores ok" "ipc: messages ok" "ipc: queues ok" "ipc: locks ok" \
-  "ipc: signals in order ok" "ipc: left behind ok" "ipc: packets ok"; do
+  "ipc: signals in order ok" "ipc: left behind ok" "ipc: packets ok" "edges: past the end ok" "edges: emptied ok" "edges: arguments ok" "edges: family ok" \
+  "edges: files ok" "edges: settings ok"; do
   serial_has linux-calls "$line"
 done
 if grep -q "jinxed panic\|FAILED" build/linux-calls.serial 2>/dev/null; then echo "FAIL [linux-calls] a panic or a failure"; ok=0; fi

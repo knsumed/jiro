@@ -836,7 +836,10 @@ pub fn deliver(r: &mut Regs, nr: Option<(u64, u64)>) {
                 stop(sched::linux_of(slot), lx, n);
                 continue;
             }
-            Effect::Term => sched::end_process(Outcome::Killed(n)),
+            Effect::Term => {
+                super::ptrace::exiting(r, n);
+                sched::end_process(Outcome::Killed(n))
+            }
             Effect::Handle => {}
         }
         if let Some((again, call)) = nr {

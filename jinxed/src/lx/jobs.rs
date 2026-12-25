@@ -170,6 +170,9 @@ pub fn wait4(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
             user(lx, root, at, len, true).ok_or(-EFAULT)?;
         }
     }
+    if a[0] as i32 == i32::MIN {
+        return Err(-ESRCH);
+    }
     let who = Who::from_pid(a[0] as i32, of(lx).pgid);
     let Some((id, status, job)) = wait(lx, who, a[2] | WEXITED)? else { return Ok(0) };
     if a[1] != 0 {

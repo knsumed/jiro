@@ -113,6 +113,9 @@ fn wake(id: u8) {
 /// `path` changed (`fs::did`).
 pub fn did(path: &str, did: Did) {
     super::attrs::changed(path, did);
+    if let Did::Made { .. } = did {
+        super::opens::shift(path, super::files::place(path), true);
+    }
     if !fs::someone_watches() {
         return;
     }

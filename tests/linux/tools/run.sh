@@ -4,7 +4,7 @@
 # with its status. Then "all-done". Run in arcane by the "linux-tools" part of
 # tools/test-boot.sh; run.sh NAME... runs only those.
 export PATH=/usr/bin:/bin:/usr/sbin:/usr/libexec/postgresql17 HOME=/tmp/home LANG=C.UTF-8 TERM=screen
-mkdir -p "$HOME" /tmp/tools && cd /tmp/tools || exit 1
+mkdir -p "$HOME" /tmp/tools /var/tmp && cd /tmp/tools || exit 1
 only=" $* "
 
 # t NAME: runs the bash lines of its input
@@ -60,6 +60,25 @@ printf 'Port 8022\nListenAddress 127.0.0.1\nHostKey /tmp/tools/hk\nAuthorizedKey
 /usr/sbin/sshd -D -e -f sshd.conf 2> sshd.log & p=$!; sleep 2
 ssh -p 8022 -i "$HOME/.ssh/id" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null 127.0.0.1 'echo over ssh; exit 4' > so || [ $? = 4 ] || { cat sshd.log; false; }
 grep -q 'over ssh' so; kill $p; wait $p || true
+T
+t git <<'T'
+git init -q r; cd r; git config user.name a; git config user.email a@b
+for i in $(seq 50); do mkdir -p d$((i % 5)); seq $i 200 > d$((i % 5))/f$i; done
+git add . && git commit -qm one; git checkout -qb two; sed -i s/100/hundred/ d1/f1; rm d2/f2; git commit -qam two; git checkout -q -
+[ "$(git diff --stat HEAD two | tail -1)" = " 2 files changed, 1 insertion(+), 200 deletions(-)" ]
+git merge -q two; [ ! -e d2/f2 ]; git gc -q; git fsck; git clone -q . ../r2; [ "$(git -C ../r2 log --oneline | wc -l)" = 2 ]; git status --short
+T
+t node <<'T'
+cat > n.js <<'J'
+const http = require('http'), fs = require('fs'), { spawnSync } = require('child_process'), { Worker } = require('worker_threads');
+const w = new Worker('require("worker_threads").parentPort.postMessage(6 * 7)', { eval: true });
+w.on('message', m => {
+  const s = http.createServer((q, r) => fs.readFile('n.js', (e, d) => r.end(d))).listen(0, '127.0.0.1', () =>
+    http.get({ port: s.address().port, host: '127.0.0.1' }, r => { let n = 0; r.on('data', d => n += d.length).on('end', () => {
+      console.log('node', m, n === fs.statSync('n.js').size, spawnSync('echo', ['child']).stdout.toString().trim()); s.close(); }); }));
+});
+J
+node n.js | tee out; grep -q '^node 42 true child' out
 T
 t postgres <<'T'
 rm -rf pg; initdb -D pg --no-sync --no-locale -A trust > init.log 2>&1 || { tail init.log; false; }

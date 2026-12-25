@@ -269,6 +269,9 @@ pub fn futex(s: &mut Space, lx: &mut Lx, a: [u64; 6]) -> Result<i64, i64> {
         }
         // REQUEUE, CMP_REQUEUE: wake `val`, move up to a[3] to the word at a[4].
         3 | 4 => {
+            if (val as i32) < 0 || (a[3] as i32) < 0 {
+                return Err(-EINVAL);
+            }
             if op == 4 && word(lx)? != a[5] as u32 {
                 return Err(-EAGAIN);
             }
@@ -415,6 +418,16 @@ pub fn clone(s: &mut Space, lx: &mut Lx, r: &Regs, a: [u64; 6], pidfd: u64) -> R
         // A new process, even with CLONE_VM (vfork, posix_spawn): a copy.
         let tls = (flags & CLONE_SETTLS != 0).then_some(tls);
         let id = fork(s, lx, r, stack, if flags & CLONE_CHILD_CLEARTID != 0 { ctid } else { 0 }, tls, flags)?;
+        // Its id in its own memory (that of the parent, with CLONE_VM). It
+        // did not run yet; what can't be written is left, as on Linux.
+        let child = sched::slot_of(id as u32).map(sched::linux_of).unwrap_or(0);
+        if let Some(root) = sched::root_of(child) {
+            for (flag, at) in [(CLONE_CHILD_SETTID, ctid), (CLONE_PARENT_SETTID | CLONE_VM, ptid)] {
+                if flags & flag == flag {
+                    super::mem::other(super::signal::lx_at(child), root, at, &mut (id as u32).to_le_bytes(), true, false);
+                }
+            }
+        }
         if flags & CLONE_PARENT_SETTID != 0 {
             put_u32(lx, s.root, ptid, id as u32)?;
         }

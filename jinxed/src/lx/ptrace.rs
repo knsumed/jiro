@@ -219,6 +219,16 @@ pub fn leave(r: &mut Regs) {
     }
 }
 
+/// The running thread is about to end with the `wait4` status `status`, by
+/// its own call or a signal (not when another thread, or SIGKILL, ends it).
+pub fn exiting(r: &mut Regs, status: u32) {
+    let t = me();
+    if t.by != 0 && t.options & O_EXIT != 0 {
+        t.msg = status as u64;
+        halt(r, stopped(SIGTRAP, EVENT_EXIT), trap((EVENT_EXIT << 8 | SIGTRAP) as i32));
+    }
+}
+
 /// Signal `info` reaches the running thread: its tracer first, who may take
 /// it away or give another.
 pub fn signal(r: &mut Regs, info: Info) -> Option<Info> {

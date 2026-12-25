@@ -647,6 +647,11 @@ fn syscall(s: &mut Space, lx: &mut Lx, r: &mut Regs, n: u64, a: [u64; 6]) -> i64
         // On success, `s` and `lx` are gone and `r` starts the new program.
         nr::EXECVE => result(proc::execve(s, lx, r, abi::AT_FDCWD, [a[0], a[1], a[2], 0, 0, 0])),
         nr::EXECVEAT => result(proc::execve(s, lx, r, a[0] as i32 as i64, [a[1], a[2], a[3], a[4], 0, 0])),
+        nr::EXIT | nr::EXIT_GROUP => {
+            let code = a[0] & 0xff;
+            ptrace::exiting(r, (code as u32) << 8);
+            proc::exit(s, lx, code as i64, n == nr::EXIT_GROUP)
+        }
         nr::SIGALTSTACK => signal::altstack(lx, s.root, r.rsp, a) as i64,
         nr::RT_SIGACTION => signal::action(lx, s.root, a),
         nr::RT_SIGPROCMASK => signal::procmask(lx, s.root, a),
@@ -910,8 +915,6 @@ fn call(s: &mut Space, lx: &mut Lx, n: u64, a: [u64; 6]) -> i64 {
         nr::MINCORE => result(mem::mincore(lx, root, a[0], a[1], a[2])),
         nr::MREMAP => result(mem::mremap(lx, root, a)),
 
-        nr::EXIT => proc::exit(s, lx, (a[0] & 0xff) as i64, false),
-        nr::EXIT_GROUP => proc::exit(s, lx, (a[0] & 0xff) as i64, true),
         nr::FUTEX => result(proc::futex(s, lx, a)),
         nr::PAUSE => {
             while signal::block(None).is_ok() {}

@@ -198,7 +198,7 @@ static int family(void) {
 // Its threads, children and execve are told, and they are traced.
 static int events(void) {
     pid_t p = started(family);
-    ptrace(PTRACE_SETOPTIONS, p, 0, PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC | PTRACE_O_EXITKILL);
+    ptrace(PTRACE_SETOPTIONS, p, 0, PTRACE_O_TRACECLONE | PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACEEXEC | PTRACE_O_TRACEEXIT | PTRACE_O_EXITKILL);
     ptrace(PTRACE_CONT, p, 0, 0);
     int st, clones = 0, forks = 0, execs = 0, ended = 0, stops = 0;
     pid_t q;
