@@ -283,15 +283,19 @@ pub fn draw(c: &mut Canvas, a: &Assets, l: &Login) {
 /// The note and the panel, over the picture.
 fn front_of(c: &mut Canvas, a: &Assets, l: &Login) {
     let n = note();
-    match a.glass() {
-        Some(_) => c.fill_alpha(n, draw::BLACK, 110),
-        None => c.fill(n, 0x140e0e),
-    }
-    let x = c.text(n.x + 8, n.y + 3, t!("picture: "), 0xb9aaa1, &a.label());
     let (which, rest) = match front() {
         Front::Arcane => ("arcane", t!(" - yours to change in settings > appearance")),
         Front::Wall => (t!("the wallpaper"), t!(" - see settings > appearance")),
     };
+    match a.glass() {
+        Some(_) => {
+            let words = a.label().width(t!("picture: ")) + a.name().width(which) + a.name().width(rest);
+            c.round(Rect::new(n.x, n.y, words + 20, n.h), n.h / 2, draw::BLACK, 110);
+        }
+        None => c.fill(n, 0x140e0e),
+    }
+    let x = n.x + if a.glass().is_some() { 10 } else { 8 };
+    let x = c.text(x, n.y + 3, t!("picture: "), 0xb9aaa1, &a.label());
     let x = c.text(x, n.y + 3, which, SAND, &a.name());
     c.text(x, n.y + 3, rest, 0xb9aaa1, &a.name());
 

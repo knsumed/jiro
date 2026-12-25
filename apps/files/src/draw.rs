@@ -261,7 +261,7 @@ pub fn draw<O: Os>(f: &Files<O>, c: &mut Canvas) {
         button(c, r, label, kind, f.accent);
         if let Act::List | Act::Grid = act {
             let rows: &[&str] = if act == Act::List { &ROWS } else { &CELLS };
-            icon_at(c, r.x + 9, r.y + 6, rows, if kind == jui::Button::Main { look::PANEL } else { look::TEXT });
+            icon_at(c, r.x + 9, r.y + 6, rows, look::TEXT);
         }
     }
     let s = f.status();
