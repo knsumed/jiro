@@ -3019,6 +3019,7 @@ if grep -q "jinxed panic\|snd: failed" build/alsa.serial; then echo "FAIL [alsa]
 if [ -x build/alsa-tools/usr/bin/arecord ] && command -v pulseaudio >/dev/null; then
   bin=/arcane/linux/usr/bin
   tools/make-pulse.sh "$PWD/build/pulse" 600 2>/dev/null & pulse=$!
+  for _ in $(seq 100); do pactl -s "unix:$PWD/build/pulse/pulse" list short sinks 2>/dev/null | grep -qw out && break; sleep 0.1; done
   pa=server=unix:$PWD/build/pulse/pulse,in.name=tone.monitor,out.name=out,in.latency=10000,out.latency=10000
   for card in "ac97 -device AC97," "line -device intel-hda -device hda-duplex," "micro -device intel-hda -device hda-micro,"; do
     n=record-${card%% *}
