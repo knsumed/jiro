@@ -47,6 +47,8 @@ Written from the specifications, with nothing to try them on:
 - Firmware that leaves the CPU's MTRRs in a strange state: drawing may be slow. jinxed asks for write combining on the screen, which such a state can overrule.
 - The kept messages: some firmware clears or tests the memory at each reset, and then there are none.
 - Suspend to RAM: see the README.
+- Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
+- NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
 ## What cannot work today
 
