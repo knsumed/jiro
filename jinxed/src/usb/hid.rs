@@ -525,7 +525,7 @@ impl Input {
             if of(TIP).is_some_and(|(_, v)| v == 0) || frame.n == FINGERS {
                 continue;
             }
-            let wide = [WIDTH, HEIGHT].into_iter().filter_map(&of).map(|(f, v)| f.scaled(v) as i32 * f.size as i32 / 0xFFFF).max();
+            let wide = [WIDTH, HEIGHT].into_iter().filter_map(&of).map(|(f, v)| (f.scaled(v) as i64 * f.size as i64 / 0xFFFF) as i32).max();
             frame.fingers[frame.n] = Contact {
                 id: of(CONTACT).map_or(f.part as u32, |(_, v)| v as u32),
                 x: (fx.scaled(x) as i64 * size.0 as i64 / 0xFFFF) as i32,
