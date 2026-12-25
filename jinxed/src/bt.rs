@@ -16,6 +16,9 @@
 //! - `sdp`: what a classic device says it is
 //! - `bonds`: the paired devices' file
 
+pub mod a2dp;
+pub mod avdtp;
+pub mod avrcp;
 pub mod bonds;
 pub mod gatt;
 pub mod hci;
