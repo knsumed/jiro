@@ -209,6 +209,9 @@ pub enum Kind {
     Edit,
     /// The window that finds and installs applications.
     Store,
+    Music,
+    Monitor,
+    Calc,
     /// The pictures' window, and the one where a file is chosen: they are
     /// in no menu, but have icons.
     View,
@@ -332,6 +335,9 @@ pub enum Item {
     Home,
     System,
     Store,
+    Music,
+    Monitor,
+    Calc,
     /// A program listed in the menu besides these (`launchers`).
     Listed(u8),
 }
@@ -344,6 +350,8 @@ pub const APPS: [(Item, &str, &str); 6] = [
     (Item::Browser, "tabi", "web browser"),
     (Item::Settings, "settings", "system settings"),
 ];
+/// The first ones beside them, in the column of what is installed.
+pub const MORE: [(Item, &str); 4] = [(Item::Store, "store"), (Item::Music, "music"), (Item::Monitor, "monitor"), (Item::Calc, "calc")];
 pub const PLACES: [(Item, &str); 2] = [(Item::Home, "home"), (Item::System, "system")];
 
 /// The menu's parts, top to bottom.
@@ -354,7 +362,7 @@ pub const LABEL_H: i32 = 22;
 pub const MENU_FOOTER_H: i32 = 52;
 const APPS_H: i32 = 10 + LABEL_H + APPS.len() as i32 * APP_ROW_H + 6;
 const PLACES_H: i32 = 1 + 8 + LABEL_H + PLACES.len() as i32 * PLACE_ROW_H + 8;
-/// Beside them, columns of what is installed: the store, then the listed
+/// Beside them, columns of what is installed: `MORE`, then the listed
 /// programs.
 pub const LIST_W: i32 = 200;
 const LIST_ROWS: i32 = (APPS_H + PLACES_H - 10 - LABEL_H) / APP_ROW_H;
@@ -365,7 +373,7 @@ pub const MENU_H: i32 = 1 + MENU_HEADER_H + 1 + APPS_H + PLACES_H + 1 + MENU_FOO
 pub enum Row {
     App(usize),
     Place(usize),
-    /// The store, then `launchers::order()`.
+    /// `MORE`, then `launchers::order()`.
     Listed(usize),
     Lock,
     Suspend,
@@ -442,16 +450,16 @@ impl Menu {
     }
 
     pub fn row_at(&self, x: i32, y: i32) -> Option<Row> {
-        let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place)).chain((0..=launchers::order().len()).map(Row::Listed));
+        let rows = (0..APPS.len()).map(Row::App).chain((0..PLACES.len()).map(Row::Place)).chain((0..MORE.len() + launchers::order().len()).map(Row::Listed));
         rows.chain([Row::Lock, Row::Suspend, Row::Restart, Row::ShutDown]).find(|&r| self.row_rect(r).contains(x, y))
     }
 }
 
 /// What `Row::Listed(i)` opens.
 pub fn listed(i: usize) -> Option<Item> {
-    match i {
-        0 => Some(Item::Store),
-        _ => launchers::order().get(i - 1).map(|&l| Item::Listed(l)),
+    match MORE.get(i) {
+        Some(m) => Some(m.0),
+        None => launchers::order().get(i - MORE.len()).map(|&l| Item::Listed(l)),
     }
 }
 
@@ -495,6 +503,9 @@ pub fn item_of(kind: Kind) -> Option<Item> {
         Kind::Files => Some(Item::Files),
         Kind::Edit => Some(Item::Edit),
         Kind::Store => Some(Item::Store),
+        Kind::Music => Some(Item::Music),
+        Kind::Monitor => Some(Item::Monitor),
+        Kind::Calc => Some(Item::Calc),
         Kind::Listed(l) => Some(Item::Listed(l)),
     }
 }
@@ -904,7 +915,7 @@ impl Desktop {
     pub fn menu(&self) -> Menu {
         let l = self.layout();
         let fit = (w() - if l.vertical() { l.bar.w } else { 0 } - MENU_W) / LIST_W;
-        let columns = (1 + launchers::order().len() as i32 + LIST_ROWS - 1) / LIST_ROWS;
+        let columns = ((MORE.len() + launchers::order().len()) as i32 + LIST_ROWS - 1) / LIST_ROWS;
         Menu(l.menu(MENU_W + columns.min(fit) * LIST_W, MENU_H))
     }
 

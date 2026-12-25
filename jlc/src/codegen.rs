@@ -116,9 +116,8 @@ pub fn generate(program: &Program) -> Vec<u8> {
     }
 
     let mut image = g.asm.finish();
-    while image.len() % 8 != 0 {
-        image.push(0xCC);
-    }
+    // The code has pages of its own: they are run, the data's are written.
+    image.resize(image.len().next_multiple_of(4096), 0xCC);
     let data_at = image.len() as u64;
     let globals_at = data_at + g.data.len() as u64;
     for (at, r) in &g.relocs {
@@ -131,7 +130,7 @@ pub fn generate(program: &Program) -> Vec<u8> {
     image.extend_from_slice(&g.data);
 
     let zero_size = 8 * program.globals.len() as u32;
-    let header = jx::Header { entry: 0, image_size: image.len() as u32, zero_size, stack_size: 0 };
+    let header = jx::Header { entry: 0, image_size: image.len() as u32, zero_size, stack_size: 0, code_size: data_at as u32 };
     let mut out = header.to_bytes().to_vec();
     out.extend_from_slice(&image);
     out
@@ -513,6 +512,7 @@ mod tests {
         text.extend_from_slice(b"Hello arcane\n");
         let at = image.windows(text.len()).position(|w| w == text).expect("text in data");
         assert_eq!(at % 8, 0);
+        assert!(h.code_size > 0 && at >= h.code_size as usize, "no text among the code");
         // The code loads the text's absolute address.
         let addr = (jx::BASE + at as u64).to_le_bytes();
         assert!(image.windows(8).any(|w| w == addr));

@@ -21,6 +21,8 @@ const WALL: &str = "firewall ";
 /// How often the USB sticks, and the room on the disk, are looked at.
 const LOOK_MS: u64 = 1000;
 const ROOM_MS: u64 = 10_000;
+/// And how often the disks are asked for their health.
+const HEALTH_MS: u64 = 3_600_000;
 
 /// All zeros: nothing shows.
 struct View {
@@ -38,10 +40,13 @@ struct View {
     /// The USB disks seen, a bit for each; none yet.
     sticks: Option<u32>,
     full: bool,
+    health: u64,
+    /// The disks not to ask again: they said they are failing, or nothing.
+    asked: u32,
 }
 
 static mut NOTES: Notes = Notes::new();
-static mut VIEWED: View = View { open: false, top: 0, hover: None, button: Button::UP, drawn: Rect::EMPTY, changed: false, look: 0, room: 0, sticks: None, full: false };
+static mut VIEWED: View = View { open: false, top: 0, hover: None, button: Button::UP, drawn: Rect::EMPTY, changed: false, look: 0, room: 0, sticks: None, full: false, health: 0, asked: 0 };
 
 fn notes() -> &'static mut Notes {
     // SAFETY: jinxed code is never interrupted by another task, and no one
@@ -354,13 +359,30 @@ fn look(now: u64) {
     if now >= v.room && !disk::files().disk().in_memory() {
         v.room = now + ROOM_MS;
         let u = disk::files().usage();
-        let free = u.sectors.saturating_sub(u.used) as u64;
+        let free = u.sectors.saturating_sub(u.used);
         // Once, until there is room again.
-        if !v.full && free * 20 < u.sectors as u64 {
+        if !v.full && free * 20 < u.sectors {
             let mut left = Buf::<64>::new();
             let _ = say!(left, "{} MiB of {} left", free / 2048, u.sectors / 2048);
             own(key!("the disk is nearly full"), left.as_str(), jinxed::fs::HOME);
         }
-        v.full = free * if v.full { 10 } else { 20 } < u.sectors as u64;
+        v.full = free * if v.full { 10 } else { 20 } < u.sectors;
+    }
+    if now >= v.health {
+        v.health = now + HEALTH_MS;
+        for (i, d) in crate::block::disks().enumerate() {
+            if v.asked & 1 << i != 0 {
+                continue;
+            }
+            let health = d.health();
+            if health.is_none_or(|h| !h.good) {
+                v.asked |= 1 << i;
+            }
+            if health.is_some_and(|h| !h.good) {
+                let mut text = Buf::<128>::new();
+                let _ = say!(text, "{}, {}: copy your files now", d.name(), d.model());
+                own(key!("a disk is failing"), text.as_str(), jinxed::fs::HOME);
+            }
+        }
     }
 }

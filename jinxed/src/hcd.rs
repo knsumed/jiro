@@ -344,7 +344,7 @@ impl Old {
             let Some(free) = self.ears.iter().position(|e| e.is_none()) else { break };
             let Some((n, w)) = input::describe(i, who, buf, &mut |packet, data| self.ask(&mut ep0, slot, packet, data)) else { continue };
             let so_far = what.unwrap_or_default();
-            what = Some(What { keys: so_far.keys || w.keys, pointer: so_far.pointer || w.pointer, pad: so_far.pad || w.pad });
+            what = Some(so_far.or(w));
             self.ears[free] = Some(Ear {
                 whose: For::Input(n, i.number, Some(ep0)),
                 slot,
@@ -473,7 +473,7 @@ impl Old {
     }
 
     /// From the timer: what the Bluetooth adapter is to be told, a command
-    /// and a packet at most.
+    /// and three packets at most: what sound needs with small ones.
     /// shortcut: the tick waits until it took them, and gives up one that
     /// needs more than 100 ms, until these controllers have a transfer that
     /// is started in one tick and looked at in another.
@@ -494,7 +494,8 @@ impl Old {
             r.dead = !self.control(&mut r.ep0, r.slot, setup(0x20, 0, 0, 0, c.len() as u16), Some((r.page, c.len() as u16)));
         }
         // SAFETY: as above; nothing is being sent from it.
-        if let Some(n) = bluetooth::next_data(unsafe { &mut *(r.page as *mut [u8; ACL_MAX]) }) {
+        for _ in 0..3 {
+            let Some(n) = bluetooth::next_data(unsafe { &mut *(r.page as *mut [u8; ACL_MAX]) }).filter(|_| !r.dead) else { break };
             let t = Transfer { pipe: r.out.0, setup: None, bufs: &[r.page], len: n as u32, toggle: r.out.1 };
             match self.transfer(&t, self.state.patience(), Some(r.root)) {
                 End::Done(_, toggle) => r.out.1 = toggle,

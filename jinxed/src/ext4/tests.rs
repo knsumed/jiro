@@ -16,7 +16,7 @@ struct Image {
 }
 
 impl Sectors for Image {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()> {
         assert!(!buf.is_empty() && buf.len() % SECTOR == 0);
         if let Some(n) = &mut self.left {
             *n = n.checked_sub(1).ok_or(())?;
@@ -26,12 +26,12 @@ impl Sectors for Image {
         Ok(())
     }
 
-    fn write(&mut self, _: u32, _: &[u8]) -> Result<(), ()> {
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), ()> {
         panic!("a write");
     }
 
-    fn count(&self) -> u32 {
-        (self.bytes.len() / SECTOR) as u32
+    fn count(&self) -> u64 {
+        (self.bytes.len() / SECTOR) as u64
     }
 }
 

@@ -4,12 +4,13 @@
 
 use core::ptr::{addr_of, copy_nonoverlapping};
 
+use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE};
 use jinxed::memory::{MemRegion, PAGE, USABLE};
 
-use super::{apic, gdt, idt, rdmsr, syscall64, user, wrmsr, TSC};
+use super::syscall64::EFER;
+use super::{apic, fpu, gdt, idt, rdmsr, syscall64, user, wrmsr, TSC};
 use crate::process;
 
-const EFER: u32 = 0xC000_0080;
 /// EFER: long mode is on. The CPU says it, nobody writes it.
 const LMA: u64 = 1 << 10;
 
@@ -170,26 +171,39 @@ fn place(page: u64, label: *const u8) -> u64 {
     page + (label as u64 - addr_of!(jinxed_wake_code) as u64)
 }
 
+/// Can the page of the code above be run (`flags`: 0) or not (NO_EXEC)?
+/// It is the one page of jinxed's that is written and run.
+pub fn run_page(page: u64, flags: u64) {
+    PageTables::from_root(process::kernel_root()).set_flags(&mut process::Identity, page, WRITABLE | flags);
+    super::invlpg(page);
+}
+
 /// Runs `go`, which puts the machine to sleep, with `page` (`page`) ready for
 /// the firmware to jump to. True once the machine woke, the CPU as it was;
 /// false if `go` came back: it does not sleep.
 // The memory types (MTRR) are the firmware's to put back, as at boot; the
-// x87 and SSE registers are kept by the scheduler, for each task.
+// scheduler has every other task's x87, SSE and AVX registers.
 pub fn sleep(page: u64, go: extern "C" fn()) -> bool {
     let has_pat = super::write_combining();
     // SAFETY: every x86-64 CPU has it.
     let tsc = unsafe { rdmsr(TSC) };
     let apic = apic::save();
+    let registers = fpu::now();
     // SAFETY: `page` is a page of memory of its own, identity-mapped, and the
     // other CPUs are stopped.
     let woke = unsafe {
         prepare(page, jinxed_awake as *const () as u64, 0);
-        jinxed_sleep(go, place(page, addr_of!(jinxed_wake_rsp)) as *mut u64) != 0
+        run_page(page, 0);
+        let woke = jinxed_sleep(go, place(page, addr_of!(jinxed_wake_rsp)) as *mut u64) != 0;
+        run_page(page, NO_EXEC);
+        woke
     };
     if woke {
         gdt::init(0);
         syscall64::init();
         user::init();
+        // SAFETY: what `now` wrote, with the same ones turned on again.
+        unsafe { fpu::load(registers.0.as_ptr()) };
         idt::load();
         if has_pat {
             super::write_combining();

@@ -276,12 +276,13 @@ pub fn write(px: &[Color], w: usize, scratch: &mut [u8], out: &mut [u8]) -> Resu
 /// Writes the CRC of the chunk whose type is at `at`, after its `len` bytes.
 fn end_chunk(out: &mut [u8], at: usize, len: usize) -> Result<(), Error> {
     let end = at + 4 + len;
-    let sum = crc32(out.get(at..end).ok_or(Error::NoRoom)?);
+    let sum = crc32(0, out.get(at..end).ok_or(Error::NoRoom)?);
     out.get_mut(end..end + 4).ok_or(Error::NoRoom)?.copy_from_slice(&sum.to_be_bytes());
     Ok(())
 }
 
-fn crc32(b: &[u8]) -> u32 {
+/// The CRC-32 of what `before` is the CRC of (0: nothing) and `b` after it.
+pub fn crc32(before: u32, b: &[u8]) -> u32 {
     const TABLE: [u32; 256] = {
         let mut t = [0; 256];
         let mut i = 0;
@@ -296,5 +297,5 @@ fn crc32(b: &[u8]) -> u32 {
         }
         t
     };
-    !b.iter().fold(!0, |c, &v| c >> 8 ^ TABLE[(c as u8 ^ v) as usize])
+    !b.iter().fold(!before, |c, &v| c >> 8 ^ TABLE[(c as u8 ^ v) as usize])
 }

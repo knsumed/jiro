@@ -874,7 +874,7 @@ mod tests {
             "/arcane/", "/arcane/home/", "/arcane/home/.tabi/", "/arcane/home/documents/", "/arcane/home/Zoo/", "/arcane/home/b.txt=bee", "/arcane/home/a b.html=<p>",
             "/arcane/home/song.wav=RIFF", "/arcane/home/game.jx=JX", "/arcane/home/README=read me", "/arcane/home/x.bin=\u{1}", "/arcane/home/pic.png=P",
             "/arcane/usb/", "/arcane/usb/usb0/", "/arcane/usb/usb0/bad.jx=JX", "/arcane/system/", "/arcane/system/version.txt=1",
-            "/arcane/system/programs/", "/arcane/system/programs/tabi.jx=", "/arcane/system/programs/play.jx=", "/arcane/system/programs/edit.jx=",
+            "/arcane/system/programs/", "/arcane/system/programs/tabi.jx=", "/arcane/system/programs/music.jx=", "/arcane/system/programs/edit.jx=",
         ]);
         os.now = 10_000;
         Files::new(os, HOME, W, H, 0x48b4dc)
@@ -1014,7 +1014,7 @@ mod tests {
         let want = [
             (p("tabi"), "file:///arcane/home/a%20b.html"),
             (p("edit"), "/arcane/home/b.txt"),
-            (p("play"), "/arcane/home/song.wav"),
+            (p("music"), "/arcane/home/song.wav"),
             (p("edit"), "/arcane/home/README"),
         ];
         assert_eq!(f.os.started, want.map(|(a, b)| (a, String::from(b))));

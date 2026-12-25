@@ -34,8 +34,10 @@ struct Tss {
     iomap_base: u16,
 }
 
-#[repr(C, align(16))]
-struct Stack([u8; FAULT_STACK_SIZE]);
+/// Its first page is taken away (`guard`): what goes past the end stops
+/// there, not in what is before.
+#[repr(C, align(4096))]
+struct Stack([u8; 4096 + FAULT_STACK_SIZE]);
 
 #[repr(C, align(16))]
 struct Tables {
@@ -50,7 +52,7 @@ static mut FIRST: Tables = Tables {
 /// A stack of its own for NMI, double fault and machine check (IST 1): they
 /// can come at any instruction, even the first of the `syscall` entry, when
 /// rsp is still the program's.
-static mut FAULT_STACK: Stack = Stack([0; FAULT_STACK_SIZE]);
+static mut FAULT_STACK: Stack = Stack([0; 4096 + FAULT_STACK_SIZE]);
 
 /// Each CPU's.
 static mut TABLES: [*mut Tables; MAX_CPUS] = [null_mut(); MAX_CPUS];
@@ -108,6 +110,11 @@ pub fn set_rsp0(top: u64) {
     super::syscall64::set_stack(me, top);
 }
 
+/// The page before that stack, not to be mapped.
+pub fn guards() -> [u64; 1] {
+    [addr_of!(FAULT_STACK) as u64]
+}
+
 /// Sets the thread data segment (a ring 3 data descriptor, or 0) to the
 /// running task's. A selector already loaded keeps its old base until it
 /// is loaded again.
@@ -123,7 +130,7 @@ pub fn set_tls(descriptor: u64) {
 pub fn init(cpu: usize) {
     unsafe {
         if cpu == 0 {
-            (*addr_of_mut!(FIRST)).tss.ist[0] = addr_of!(FAULT_STACK) as u64 + FAULT_STACK_SIZE as u64;
+            (*addr_of_mut!(FIRST)).tss.ist[0] = addr_of!(FAULT_STACK) as u64 + size_of::<Stack>() as u64;
             (*addr_of_mut!(TABLES))[0] = addr_of_mut!(FIRST);
         }
         let t = tables(cpu);

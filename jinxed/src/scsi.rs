@@ -170,7 +170,7 @@ impl Disk {
         });
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.is.sectors
     }
 
@@ -191,11 +191,11 @@ impl Disk {
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole blocks).
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.is.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &mut buf[part];
             let blocks = (part.len() / SECTOR) >> self.is.shift;
-            let n = self.at.run(&scsi::read10((at >> self.is.shift) as u32, blocks as u16), part.len() as u32, false)?;
+            let n = self.at.run(&scsi::read(at >> self.is.shift, blocks as u16), part.len() as u32, false)?;
             if n != part.len() as u32 {
                 return Err(IoError);
             }
@@ -205,12 +205,12 @@ impl Disk {
     }
 
     /// Writes `buf` (whole blocks) from `lba` on.
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.is.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
             let part = &buf[part];
             let blocks = (part.len() / SECTOR) >> self.is.shift;
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.at.host.buf().0 as *mut u8, part.len()) };
-            let n = self.at.run(&scsi::write10((at >> self.is.shift) as u32, blocks as u16), part.len() as u32, true)?;
+            let n = self.at.run(&scsi::write(at >> self.is.shift, blocks as u16), part.len() as u32, true)?;
             if n != part.len() as u32 {
                 return Err(IoError);
             }
@@ -231,7 +231,7 @@ impl Disk {
         self.is.unmap.min(u32::MAX >> self.is.shift) << self.is.shift
     }
 
-    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+    pub fn discard(&self, lba: u64, n: u32) -> Result<(), IoError> {
         let (cdb, list) = scsi::unmap(lba >> self.is.shift, n >> self.is.shift);
         self.at.host.buf().put_bytes(0, &list);
         self.at.run(&cdb, list.len() as u32, true)?;

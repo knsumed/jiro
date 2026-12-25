@@ -11,6 +11,7 @@ use super::aml::mem::Val;
 use super::aml::names::ROOT;
 use super::aml::{Host, Machine, Run};
 use super::ec::Ec;
+use super::i2c;
 use super::Events;
 
 /// Steps of a method run in one `poll`.
@@ -200,6 +201,8 @@ pub struct Devices<'a> {
     /// A button may be there twice (`PNP0C0C`).
     buttons: [u32; 2],
     controller: u32,
+    /// Input devices on I2C.
+    inputs: [u32; i2c::MAX],
     /// General events that have a method.
     known: [u8; 32],
     storm: u32,
@@ -240,6 +243,7 @@ impl<'a> Devices<'a> {
             heat: [None; ZONES],
             buttons: [ROOT; 2],
             controller: ROOT,
+            inputs: [ROOT; i2c::MAX],
             known: [0; 32],
             storm: 0,
             queries: 0,
@@ -316,7 +320,14 @@ impl<'a> Devices<'a> {
             put(&mut self.buttons, id);
         } else if there && self.machine.is(id, &["PNP0C50", "ACPI0C50"], h) {
             self.state.i2c_inputs += 1;
+            put(&mut self.inputs, id);
         }
+    }
+
+    /// The input devices on I2C: where each is, or why jinxed has no use for
+    /// it.
+    pub fn i2c_inputs(&mut self, h: &mut impl Host) -> [Option<Result<i2c::Input, i2c::Why>>; i2c::MAX] {
+        self.inputs.map(|n| (n != ROOT).then(|| i2c::input(&mut self.machine, n, h)))
     }
 
     /// The embedded controller, and its ports if no table told them.
@@ -777,21 +788,30 @@ fn put(list: &mut [u32], id: u32) {
 
 /// The first two I/O ports of a resource template.
 fn two_ports(t: &[u8]) -> Option<(u16, u16)> {
-    let mut ports = [0; 2];
-    let (mut n, mut at) = (0, 0);
-    while let Some(&tag) = t.get(at).filter(|_| n < 2) {
+    let word = |d: &[u8], i: usize| u16::from_le_bytes(super::bytes(d, i));
+    let mut ports = resources(t).filter_map(|(tag, d)| match tag {
+        8 => Some(word(d, 1)),
+        9 => Some(word(d, 0)),
+        _ => None,
+    });
+    Some((ports.next()?, ports.next()?))
+}
+
+/// The resources in a `_CRS`: the kind of each (short ones by their number,
+/// long ones by their first byte) and what follows it.
+pub(super) fn resources(t: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    let mut at = 0;
+    core::iter::from_fn(move || {
+        let tag = *t.get(at)?;
         // Long ones have their length after the tag, short ones in it.
-        let (head, len) = if tag & 0x80 != 0 { (3, super::bytes::<3>(t, at)) } else { (1, [0, tag & 7, 0]) };
-        let word = |i: usize| u16::from_le_bytes(super::bytes(t, at + i));
-        match tag >> 3 {
-            8 => (ports[n], n) = (word(2), n + 1),
-            9 => (ports[n], n) = (word(1), n + 1),
-            15 => break,
-            _ => {}
-        }
-        at += head + u16::from_le_bytes([len[1], len[2]]) as usize;
-    }
-    (n == 2).then_some((ports[0], ports[1]))
+        let (tag, head, len) = match tag & 0x80 {
+            0 => (tag >> 3, 1, tag as usize & 7),
+            _ => (tag, 3, u16::from_le_bytes(super::bytes(t, at + 1)) as usize),
+        };
+        let data = t.get(at + head..at + head + len).filter(|_| tag != 15)?;
+        at += head + len;
+        Some((tag, data))
+    })
 }
 
 #[cfg(test)]

@@ -1782,10 +1782,8 @@ fn finish(out_path: text) {
         put(code, at, target - (at + 4), 4);
         i = i + 1;
     }
-    while code_len % 8 != 0 {
-        e(204);
-    }
-    let data_at: int = code_len;
+    // The code has pages of its own: they are run, the data's are written.
+    let data_at: int = (code_len + 4095) / 4096 * 4096;
     let globals_at: int = data_at + data_len;
     i = 0;
     while i < nrelocs {
@@ -1798,21 +1796,26 @@ fn finish(out_path: text) {
         }
         i = i + 1;
     }
-    let image: int = code_len + data_len;
+    let image: int = data_at + data_len;
     let out: bytes = alloc(32 + image);
     out[0] = 'J';
     out[1] = 'X';
     out[2] = 1;
     put(out, 8, image, 4);
     put(out, 12, 8 * nglobals, 4);
+    put(out, 20, data_at, 4);
     i = 0;
     while i < code_len {
         out[32 + i] = code[i];
         i = i + 1;
     }
+    while i < data_at {
+        out[32 + i] = 204;
+        i = i + 1;
+    }
     i = 0;
     while i < data_len {
-        out[32 + code_len + i] = data[i];
+        out[32 + data_at + i] = data[i];
         i = i + 1;
     }
     if write_file(out_path, out, len(out)) != 0 {

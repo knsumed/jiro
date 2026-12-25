@@ -5,7 +5,7 @@
 use super::wide;
 use crate::usb::msc;
 
-pub use msc::{read10, write10, SYNC_CACHE};
+pub use msc::{read, write, SYNC_CACHE};
 
 /// Bytes of sense data jinxed asks for.
 pub const SENSE_LEN: usize = 32;
@@ -86,11 +86,11 @@ pub fn unflushed(sense: &[u8]) -> Outcome {
 }
 
 /// UNMAP of the `n` blocks from `lba` on: the command, and its data.
-pub fn unmap(lba: u32, n: u32) -> ([u8; 10], [u8; 24]) {
+pub fn unmap(lba: u64, n: u32) -> ([u8; 10], [u8; 24]) {
     let mut d = [0u8; 24];
     d[1] = 22; // bytes after this field
     d[3] = 16; // one range
-    d[12..16].copy_from_slice(&lba.to_be_bytes());
+    d[8..16].copy_from_slice(&lba.to_be_bytes());
     d[16..20].copy_from_slice(&n.to_be_bytes());
     ([UNMAP, 0, 0, 0, 0, 0, 0, 0, 24, 0], d)
 }
@@ -109,7 +109,7 @@ pub trait Unit {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Disk {
     /// Of 512 bytes, whatever its blocks are.
-    pub sectors: u32,
+    pub sectors: u64,
     /// Sectors in one of its blocks, as a power of two.
     pub shift: u8,
     pub model: [u8; 25],
@@ -332,8 +332,8 @@ mod tests {
     fn large_disks_and_what_they_say_wrong() {
         let id = |c10, c16: Result<Vec<u8>, ()>| identify(&mut fake(vec![(vec![0x25], Ok(c10)), (vec![0x9E], c16)]), true).ok();
         let d = id(cap10(u32::MAX, 512), Ok(cap16(8 << 30, 512, 0))).unwrap();
-        assert_eq!(d.sectors, u32::MAX);
-        assert_eq!(id(cap10(u32::MAX, 512), Ok(cap16(u64::MAX, 512, 0))).unwrap().sectors, u32::MAX);
+        assert_eq!(d.sectors, (8 << 30) + 1);
+        assert_eq!(id(cap10(u32::MAX, 512), Ok(cap16(u64::MAX, 512, 0))).unwrap().sectors, u64::MAX >> 9);
         assert!(id(cap10(u32::MAX, 512), Err(())).is_none());
         assert!(id(cap10(u32::MAX, 512), Ok(cap16(3, 512, 0))).is_none(), "two sizes");
         assert!(id(cap10(u32::MAX, 512), Ok(cap16(8 << 30, 4096, 0))).is_none(), "two block sizes");
@@ -463,8 +463,8 @@ mod tests {
 
     #[test]
     fn unmap_names_one_range() {
-        let (c, d) = unmap(0x01020304, 0x1000);
+        let (c, d) = unmap(0x07_01020304, 0x1000);
         assert_eq!((c[0], c[8]), (0x42, 24));
-        assert_eq!(d, [0, 22, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0x10, 0, 0, 0, 0, 0]);
+        assert_eq!(d, [0, 22, 0, 16, 0, 0, 0, 0, 0, 0, 0, 7, 1, 2, 3, 4, 0, 0, 0x10, 0, 0, 0, 0, 0]);
     }
 }

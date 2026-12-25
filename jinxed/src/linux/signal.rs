@@ -7,8 +7,11 @@
 //! frame + 0     return address (the action's restorer)
 //! frame + 8     ucontext: flags, link, stack, sigcontext, signal mask
 //! frame + 312   siginfo (128 bytes)
-//! fp            FPU state as `fxsave` writes it (512 bytes, 64-aligned)
+//! fp            the x87, SSE and AVX registers, with Linux's marks (`xstate`;
+//!               64-aligned)
 //! ```
+
+use crate::xstate;
 
 pub const SIGTRAP: u32 = 5;
 pub const SIGILL: u32 = 4;
@@ -221,7 +224,6 @@ pub struct Place {
     pub len: u64,
 }
 
-pub const FP_SIZE: u64 = 512;
 /// The return address, the ucontext and the siginfo.
 pub const FRAME_SIZE: u64 = 8 + UC_SIZE + INFO_SIZE;
 const UC_SIZE: u64 = 304;
@@ -230,6 +232,11 @@ const INFO_SIZE: u64 = 128;
 const RED_ZONE: u64 = 128;
 
 const UC: usize = 8;
+/// `uc_flags`: more than `fxsave`'s bytes at `fp`; the stack segment is there,
+/// and is what it goes back to.
+const UC_FP_XSTATE: u64 = 1;
+const UC_SIGCONTEXT_SS: u64 = 2;
+const UC_STRICT_RESTORE_SS: u64 = 4;
 const UC_STACK: usize = UC + 16;
 const MCONTEXT: usize = UC + 40;
 const CSGSFS: usize = MCONTEXT + 18 * 8;
@@ -243,16 +250,24 @@ const INFO: usize = UC + UC_SIZE as usize;
 
 /// Where a frame goes for a thread at `rsp`: on its stack below the red
 /// zone, or at the top of `alt` (its alternate stack, when it is switching
-/// to it). `None` if that wraps.
-pub fn place(rsp: u64, alt: Option<&AltStack>) -> Option<Place> {
+/// to it), with `fp_size` bytes of FPU state (`xstate::frame_size`). `None` if
+/// that wraps, or is more than `alt` has.
+pub fn place(rsp: u64, alt: Option<&AltStack>, fp_size: u64) -> Option<Place> {
     let top = match alt {
         Some(a) => a.sp.checked_add(a.size)?,
         None => rsp.checked_sub(RED_ZONE)?,
     };
-    let fp = top.checked_sub(FP_SIZE)? & !63;
+    let fp = top.checked_sub(fp_size)? & !63;
     // As after a call: rsp + 8 is a multiple of 16 when the handler starts.
     let frame = (fp.checked_sub(FRAME_SIZE)? & !15).checked_sub(8)?;
-    Some(Place { frame, fp, len: fp + FP_SIZE - frame })
+    let fits = alt.is_none_or(|a| frame >= a.sp);
+    fits.then_some(Place { frame, fp, len: fp + fp_size - frame })
+}
+
+/// The most a frame of `fp_size` bytes of FPU state takes of an alternate stack
+/// (`AT_MINSIGSTKSZ`), an i386 one too.
+pub fn frame_max(fp_size: u64) -> u64 {
+    FRAME_SIZE.max(super::i386::FRAME_MAX) + fp_size + 64 + 16
 }
 
 /// Should a fault in a thread at `rsp`, caught by `action`, move to the
@@ -263,11 +278,14 @@ pub fn use_alt<'a>(action: &Action, alt: &'a AltStack, rsp: u64) -> Option<&'a A
 
 /// Writes the frame (the `p.len` bytes from `p.frame`) into `out`: the
 /// thread's `ctx`, its signal mask before the handler (`mask`), its
-/// alternate stack and FPU state (`fx`, as `fxsave` wrote it).
-pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: &Action, mask: u64, alt: &AltStack, fx: &[u8; 512]) {
+/// alternate stack and FPU state (`fx`, as `arch::fpu` saved it, with
+/// `features` in XCR0).
+#[allow(clippy::too_many_arguments)]
+pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: &Action, mask: u64, alt: &AltStack, fx: &[u8], features: u64) {
     out.fill(0);
     let put = |out: &mut [u8], at: usize, v: u64| out[at..at + 8].copy_from_slice(&v.to_le_bytes());
     put(out, 0, action.restorer);
+    put(out, UC, UC_SIGCONTEXT_SS | UC_STRICT_RESTORE_SS | if fx.len() > xstate::LEGACY { UC_FP_XSTATE } else { 0 });
     out[UC_STACK..UC_STACK + 24].copy_from_slice(&alt.to_bytes(ctx.gregs[RSP]));
     for (i, v) in ctx.gregs.iter().enumerate() {
         put(out, MCONTEXT + i * 8, *v);
@@ -284,7 +302,7 @@ pub fn write_frame(out: &mut [u8], p: &Place, ctx: &Context, f: &Fault, action: 
     put(out, INFO + 16, f.addr);
     out[INFO + 24..INFO + 32].copy_from_slice(&f.status.to_le_bytes());
     let at = (p.fp - p.frame) as usize;
-    out[at..at + FP_SIZE as usize].copy_from_slice(fx);
+    xstate::write(&mut out[at..], fx, features, 0);
 }
 
 /// An address the program may run or keep its stack at (below 2^47:
@@ -344,16 +362,11 @@ pub fn restore(uc: &[u8], now: &Context) -> Option<(Context, u64, u64)> {
 /// Bytes of the ucontext `restore` reads.
 pub const UC_READ: u64 = UC_SIZE;
 
-/// Clears the bits of MXCSR (bytes 24..28 of an `fxsave` area) the CPU
-/// does not allow, as `mask` (MXCSR_MASK) says: `fxrstor` would fault.
-pub fn clean_fx(fx: &mut [u8; 512], mask: u32) {
-    let m = u32::from_le_bytes(fx[24..28].try_into().unwrap()) & mask;
-    fx[24..28].copy_from_slice(&m.to_le_bytes());
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FP_SIZE: u64 = 512;
 
     fn ctx() -> Context {
         let mut c = Context { gregs: [0; 18], cs: 0x23, ss: 0x1b };
@@ -385,18 +398,27 @@ mod tests {
 
     #[test]
     fn the_frame_sits_below_the_red_zone_and_aligned() {
-        let p = place(0x7f_ffff_e123, None).unwrap();
+        let p = place(0x7f_ffff_e123, None, FP_SIZE).unwrap();
         assert_eq!(p.fp % 64, 0);
         assert!(p.fp + FP_SIZE <= 0x7f_ffff_e123 - 128);
         assert_eq!((p.frame + 8) % 16, 0);
         assert!(p.frame + FRAME_SIZE <= p.fp);
         assert_eq!(p.frame + p.len, p.fp + FP_SIZE);
-        assert_eq!(place(100, None), None);
+        assert_eq!(place(100, None, FP_SIZE), None);
         let alt = AltStack { sp: 0x20_0000, size: 0x4000, flags: 0 };
-        let p = place(0x7f_ffff_e123, Some(&alt)).unwrap();
+        let p = place(0x7f_ffff_e123, Some(&alt), FP_SIZE).unwrap();
         assert!(p.frame >= alt.sp && p.fp + FP_SIZE <= alt.sp + alt.size);
         let wraps = AltStack { sp: u64::MAX - 10, size: 0x4000, flags: 0 };
-        assert_eq!(place(0x7f_ffff_e123, Some(&wraps)), None);
+        assert_eq!(place(0x7f_ffff_e123, Some(&wraps), FP_SIZE), None);
+        // AVX-512's registers do not fit in the smallest one.
+        let least = AltStack { sp: 0x20_0000, size: MINSIGSTKSZ, flags: 0 };
+        assert!(place(0x7f_ffff_e123, Some(&least), FP_SIZE).is_some());
+        assert_eq!(place(0x7f_ffff_e123, Some(&least), 2692), None);
+        for size in [512, 836, 2692] {
+            for sp in [0x20_0000, 0x20_0008, 0x20_0039] {
+                assert!(place(0x7f_ffff_e123, Some(&AltStack { sp, size: frame_max(size), flags: 0 }), size).is_some());
+            }
+        }
     }
 
     #[test]
@@ -414,12 +436,12 @@ mod tests {
     fn a_frame_gives_back_what_it_saved() {
         let c = ctx();
         let f = fault(6, 0, c.gregs[RIP], 0, false).unwrap();
-        let p = place(c.gregs[RSP], None).unwrap();
+        let p = place(c.gregs[RSP], None, FP_SIZE).unwrap();
         let mut fx = [0u8; 512];
         fx[24] = 0x80;
         fx[300] = 7;
         let mut out = vec![0u8; p.len as usize];
-        write_frame(&mut out, &p, &c, &f, &ACTION, bit(3), &AltStack::OFF, &fx);
+        write_frame(&mut out, &p, &c, &f, &ACTION, bit(3), &AltStack::OFF, &fx, 0);
         assert_eq!(&out[0..8], &ACTION.restorer.to_le_bytes());
         // siginfo: signal, code, address.
         assert_eq!(&out[312..316], &4i32.to_le_bytes());
@@ -451,9 +473,9 @@ mod tests {
     #[test]
     fn sigreturn_keeps_the_kernel_safe() {
         let c = ctx();
-        let p = place(c.gregs[RSP], None).unwrap();
+        let p = place(c.gregs[RSP], None, FP_SIZE).unwrap();
         let mut out = vec![0u8; p.len as usize];
-        write_frame(&mut out, &p, &c, &fault(6, 0, 1, 0, false).unwrap(), &ACTION, 0, &AltStack::OFF, &[0; 512]);
+        write_frame(&mut out, &p, &c, &fault(6, 0, 1, 0, false).unwrap(), &ACTION, 0, &AltStack::OFF, &[0; 512], 0);
         let uc = |out: &[u8]| out[8..8 + 304].to_vec();
         let set = |out: &mut Vec<u8>, reg: usize, v: u64| out[48 + reg * 8..56 + reg * 8].copy_from_slice(&v.to_le_bytes());
         // Interrupts stay on, IOPL stays 0, the segments stay the program's.
@@ -484,7 +506,7 @@ mod tests {
     #[test]
     fn a_handler_outside_user_space_is_refused() {
         let c = ctx();
-        let p = place(c.gregs[RSP], None).unwrap();
+        let p = place(c.gregs[RSP], None, FP_SIZE).unwrap();
         for h in [0x0000_8000_0000_0000, 0xffff_8000_0000_1000, u64::MAX] {
             assert_eq!(enter(&c, &p, 4, &Action { handler: h, ..ACTION }), None);
         }
@@ -521,13 +543,5 @@ mod tests {
         let mut odd = alt.to_bytes(0);
         odd[8] = 4;
         assert_eq!(AltStack::from_bytes(&odd), Err(-super::super::abi::EINVAL));
-    }
-
-    #[test]
-    fn mxcsr_keeps_only_allowed_bits() {
-        let mut fx = [0u8; 512];
-        fx[24..28].copy_from_slice(&0xffff_ffffu32.to_le_bytes());
-        clean_fx(&mut fx, 0xffbf);
-        assert_eq!(&fx[24..28], &0xffbfu32.to_le_bytes());
     }
 }

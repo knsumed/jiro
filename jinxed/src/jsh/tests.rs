@@ -17,7 +17,7 @@ fn volume() -> Volume<'static, MemDisk> {
     v.make_folder("/arcane/system").unwrap();
     v.write("/arcane/system/about.txt", include_bytes!("../../../root/arcane/system/about.txt")).unwrap();
     v.make_folder("/arcane/system/programs").unwrap();
-    let h = jx::Header { entry: 0, image_size: 4, zero_size: 0, stack_size: 0 };
+    let h = jx::Header { entry: 0, image_size: 4, zero_size: 0, stack_size: 0, code_size: 0 };
     let mut hello = h.to_bytes().to_vec();
     hello.extend_from_slice(&[0x0F, 0x0B, 0x90, 0x90]);
     v.write("/arcane/system/programs/hello.jx", &hello).unwrap();
@@ -1183,7 +1183,7 @@ fn a_file_moved_from_a_stick_is_on_the_disk_before_the_stick_loses_it() {
     // Power is cut: only what the disk has counts.
     let mut sector = [0; jfs::SECTOR];
     let count = s.vol.disk().sectors();
-    let mut raw = MemDisk::new(count);
+    let mut raw = MemDisk::new(count as u32);
     for lba in 0..count {
         s.vol.disk().read(lba, &mut sector).unwrap();
         raw.write(lba, &sector).unwrap();

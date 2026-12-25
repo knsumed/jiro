@@ -276,7 +276,7 @@ impl Disk {
         }
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.blk.sectors
     }
 
@@ -300,7 +300,7 @@ impl Disk {
         if p.r8(ANSWER) == 0 { Ok(()) } else { Err(IoError) }
     }
 
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.blk.sectors, lba, buf.len(), self.blk.most).ok_or(IoError)? {
             let part = &mut buf[part];
             self.request(BLK_IN, at, part.len(), true)?;
@@ -309,7 +309,7 @@ impl Disk {
         Ok(())
     }
 
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.blk.sectors, lba, buf.len(), self.blk.most).ok_or(IoError)? {
             let part = &buf[part];
             unsafe { core::ptr::copy_nonoverlapping(part.as_ptr(), self.v.buf.0 as *mut u8, part.len()) };
@@ -328,7 +328,7 @@ impl Disk {
         self.blk.discard
     }
 
-    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+    pub fn discard(&self, lba: u64, n: u32) -> Result<(), IoError> {
         self.v.buf.put_bytes(0, &blk_discard(lba as u64, n));
         self.request(BLK_DISCARD, 0, 16, false)
     }

@@ -27,6 +27,7 @@ pub mod signal;
 pub mod stack;
 pub mod term;
 pub mod tty;
+pub mod umip;
 pub mod view;
 pub mod vma;
 
@@ -67,11 +68,60 @@ pub const INTERP32_BASE: u64 = 0xF000_0000;
 pub const SCRATCH32: u64 = 0xFFE0_0000;
 pub const SCRATCH32_END: u64 = 0xFFF0_0000;
 pub const STACK32_TOP: u64 = 0xFFE0_0000;
-/// The lowest an i386 program's loader may end (its stack is below).
-pub const INTERP32_END: u64 = STACK32_TOP - STACK_SIZE;
+/// The highest an i386 program's loader may end (its stack is above).
+pub const INTERP32_END: u64 = STACK32_TOP - STACK_SIZE - Layout::PLACES32 * PAGE;
 
 /// Most pages of memory one Linux program may hold (2 GiB).
 pub const MAX_PAGES: u64 = 512 * 1024;
+
+/// `personality`: the program's memory is always at the same places.
+pub const ADDR_NO_RANDOMIZE: u32 = 0x004_0000;
+/// `personality`: what it may read, it may run.
+pub const READ_IMPLIES_EXEC: u32 = 0x040_0000;
+
+/// How far a program's memory is from its usual places, in bytes: other for
+/// every program started, so that one that is tricked into a jump can't be told
+/// where to. (Linux has 28 bits for the image and for `mmap`, 22 for the
+/// stack; 8 for i386 programs.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Layout {
+    pub image: u64,
+    pub mmap: u64,
+    pub interp: u64,
+    pub stack: u64,
+    /// In the stack's top page.
+    pub start: u64,
+    pub brk: u64,
+}
+
+impl Layout {
+    const PLACES32: u64 = 1 << 8;
+
+    /// From 24 random bytes.
+    pub fn new(random: &[u8; 24], bits32: bool) -> Layout {
+        let mut words = random.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u64);
+        let mut within = |places: u64| words.next().unwrap_or(0) % places;
+        // `mmap`: 256 GiB of its 1.5 TiB, so that a program finds a TiB
+        // in a row, as those that keep room for a sandbox ask.
+        let (image, area, stack) = if bits32 { (Self::PLACES32, Self::PLACES32, Self::PLACES32) } else { (1 << 28, 1 << 26, 1 << 22) };
+        Layout {
+            image: within(image) * PAGE,
+            mmap: within(area) * PAGE,
+            interp: within(area) * PAGE,
+            stack: within(stack) * PAGE,
+            start: within(PAGE / 16) * 16,
+            // Up to 32 MiB, as Linux.
+            brk: within(1 << 13) * PAGE,
+        }
+    }
+}
+
+// What is moved the farthest still ends below what comes after it.
+const _: () = {
+    assert!(BASE + ((1 << 28) * PAGE) + IMAGE_MAX + (32 << 20) + BRK_MAX <= MMAP_BASE);
+    assert!(INTERP_BASE + ((1 << 26) * PAGE) + IMAGE_MAX <= STACK_TOP - ((1 << 22) * PAGE) - STACK_SIZE);
+    assert!(MMAP_BASE + ((1 << 26) * PAGE) + (1 << 40) <= MMAP_END);
+};
 
 /// Is `[addr, addr + len)` somewhere a program may put memory?
 pub fn in_user(addr: u64, len: u64) -> bool {

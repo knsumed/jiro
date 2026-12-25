@@ -47,6 +47,6 @@ int main(void) {
     if (slept >= 2 && !b) { printf("sleeper: the boot clock's timer did not ring\n"); return 1; }
     if (a) { printf("sleeper: the other timer rang\n"); return 1; }
     if (write(f, "after\n", 6) != 6 || fsync(f) || pread(f, text, 31, 0) != 13 || strcmp(text, "before\nafter\n")) { printf("sleeper: the file\n"); return 1; }
-    printf("sleeper: ok, for %.0f s\n", slept);
+    printf("sleeper: ok, for %.0f s (the real time is off by %.2f s)\n", slept, off);
     return 0;
 }

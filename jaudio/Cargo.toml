@@ -1,0 +1,6 @@
+[package]
+name = "jaudio"
+version = "0.1.0"
+edition = "2021"
+description = "jaudio: arcane's sound file decoders (WAV, FLAC, MP3, Ogg Vorbis), tags and resampler, without floats"
+license = "MIT"

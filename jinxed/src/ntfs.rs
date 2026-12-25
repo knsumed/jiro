@@ -84,7 +84,7 @@ pub struct Layout {
 
 /// The layout the boot sector `s` describes, for a volume of at most
 /// `count` sectors; None if it is not NTFS.
-pub fn layout(s: &[u8; SECTOR], count: u32) -> Option<Layout> {
+pub fn layout(s: &[u8; SECTOR], count: u64) -> Option<Layout> {
     if &s[3..11] != b"NTFS    " || s[510..] != [0x55, 0xAA] {
         return None;
     }
@@ -103,7 +103,7 @@ pub fn layout(s: &[u8; SECTOR], count: u32) -> Option<Layout> {
         return None;
     }
     let bytes = u64_at(s, 40).checked_mul(sector as u64)?;
-    if bytes > count as u64 * SECTOR as u64 {
+    if bytes.div_ceil(SECTOR as u64) > count {
         return None;
     }
     // A record: so many clusters, or a power of two (-10: 1024 bytes).
@@ -115,7 +115,7 @@ pub fn layout(s: &[u8; SECTOR], count: u32) -> Option<Layout> {
     if !(1024..=RECORD_MAX as u32).contains(&record) || !record.is_power_of_two() {
         return None;
     }
-    let clusters = (bytes / cluster as u64) as u32;
+    let clusters = u32::try_from(bytes / cluster as u64).ok()?;
     Some(Layout { cluster, clusters, record: record as usize, mft: [u64_at(s, 48), u64_at(s, 56)] })
 }
 
@@ -235,7 +235,7 @@ pub struct Ntfs<'a, S> {
 /// Reads the bytes from `pos` on, on any part of the disk's sectors.
 fn raw<S: Sectors>(disk: &mut S, mut pos: u64, mut buf: &mut [u8]) -> Result<(), Error> {
     while !buf.is_empty() {
-        let lba = u32::try_from(pos / SECTOR as u64).map_err(|_| Error::Broken)?;
+        let lba = pos / SECTOR as u64;
         let o = (pos % SECTOR as u64) as usize;
         let n = if o == 0 && buf.len() >= SECTOR {
             let n = buf.len() / SECTOR * SECTOR;

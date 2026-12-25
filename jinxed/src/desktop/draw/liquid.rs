@@ -24,24 +24,23 @@ const ROW_A: u8 = 40;
 /// The files of the icons in `ICONS`: the apps in the order of `APPS`, any
 /// other program, the menu's places, then those that are not in the menu.
 pub const ICONS: &str = "/arcane/system/icons/";
-pub const ICON_NAMES: [&str; 12] = ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store", "view", "choose"];
-const STORE: usize = APPS.len() + 1 + PLACES.len();
+pub const ICON_NAMES: [&str; 15] =
+    ["files", "jyu", "paint", "edit", "browser", "settings", "app", "home", "system", "store", "music", "monitor", "calc", "view", "choose"];
+const FIRST_MORE: usize = APPS.len() + 1 + PLACES.len();
 /// Behind the glass, until the user has another wallpaper.
 pub const PICTURE: &str = "/arcane/system/wallpaper.jpg";
 
 /// Which of them is `item`'s.
 pub fn icon_of(item: Item) -> usize {
-    match item {
-        Item::Store => STORE,
-        _ => APPS.iter().position(|p| p.0 == item).unwrap_or(APPS.len()),
-    }
+    let more = MORE.iter().position(|m| m.0 == item).map(|i| FIRST_MORE + i);
+    more.or_else(|| APPS.iter().position(|p| p.0 == item)).unwrap_or(APPS.len())
 }
 
 /// And of a window that is of no app in the menu.
 fn icon_of_window(kind: Kind) -> usize {
     match kind {
-        Kind::View => STORE + 1,
-        Kind::Choose => STORE + 2,
+        Kind::View => FIRST_MORE + MORE.len(),
+        Kind::Choose => FIRST_MORE + MORE.len() + 1,
         _ => APPS.len(),
     }
 }
@@ -185,7 +184,7 @@ fn font_of(w: &Window) -> Font<'static> {
 /// An app's name starts with a capital; anything else is as it is.
 fn title_font(title: &str) -> Font<'static> {
     let of = |name: &str| title.strip_prefix(name).is_some_and(|r| r.is_empty() || r.starts_with(" — "));
-    let app = ["view", "store", t!("applications")].into_iter().chain(APPS.iter().flat_map(|p| [p.1, tr(p.1)])).any(of);
+    let app = ["view", t!("applications")].into_iter().chain(MORE.iter().flat_map(|m| [m.1, tr(m.1)])).chain(APPS.iter().flat_map(|p| [p.1, tr(p.1)])).any(of);
     Font::of(if app { STRONG.capital() } else { STRONG })
 }
 

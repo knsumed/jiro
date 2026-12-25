@@ -141,7 +141,7 @@ fn sizes(items: &[Item], o: &Options) -> Result<(u32, u32), String> {
         None => {
             let mut n = (1 + table as u64 + data + free).max(DEFAULT_SECTORS as u64);
             if o.table.is_none() {
-                table = table.max(default_table(n.min(u32::MAX as u64) as u32)).min(MAX_TABLE_SECTORS);
+                table = table.max(default_table(n)).min(MAX_TABLE_SECTORS);
                 n = n.max(1 + table as u64 + data + free);
             }
             // A disk with blocks of 4 KiB has none for a part of one.
@@ -268,7 +268,7 @@ mod tests {
         build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options::default()).unwrap();
         let mut v = mount(&img);
         assert_eq!(read(&mut v, "/arcane/home/a.txt"), b"hello");
-        assert_eq!(v.usage().sectors, DEFAULT_SECTORS);
+        assert_eq!(v.usage().sectors, DEFAULT_SECTORS as u64);
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&img).ok();
     }
@@ -298,7 +298,7 @@ mod tests {
         assert!(v.info("/arcane/linux/usr/lib/broken").is_err());
         assert!(v.info("/arcane/linux/usr/lib/up").is_err());
         let data = 100_000u32.div_ceil(512);
-        assert_eq!(v.usage().used, v.data_start() + data, "6 names, one content");
+        assert_eq!(v.usage().used, v.data_start() + data as u64, "6 names, one content");
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_file(&img).ok();
     }
@@ -347,7 +347,7 @@ mod tests {
         let summary = build(img.to_str().unwrap(), dir.to_str().unwrap(), &Options::default()).unwrap();
         assert!(summary.contains("6001 files"), "{summary}");
         let mut v = mount(&img);
-        assert!(v.usage().sectors > DEFAULT_SECTORS);
+        assert!(v.usage().sectors > DEFAULT_SECTORS as u64);
         assert_eq!(v.usage().sectors % 2048, 0);
         for (p, content) in expect.iter().step_by(13) {
             assert_eq!(read(&mut v, p), content.as_bytes());

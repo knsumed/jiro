@@ -18,14 +18,15 @@
 //!
 //! jrt gives: the entry (`entry!`), the syscalls (`sys`), a global
 //! allocator that frees (`heap`), a panic handler (prints "panic: <message>
-//! at <file>:<line>" and exits with 101), the window (`window`) and the
-//! network (`net`).
+//! at <file>:<line>" and exits with 101), the window (`window`), the
+//! network (`net`) and the sound (`sound`).
 #![cfg_attr(not(test), no_std)]
 
 extern crate alloc;
 
 pub mod heap;
 pub mod net;
+pub mod sound;
 pub mod sys;
 pub mod window;
 

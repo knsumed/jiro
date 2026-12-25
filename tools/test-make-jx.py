@@ -15,12 +15,12 @@ ok = True
 
 
 def elf(segments, entry=BASE, e_type=2, machine=62):
-    """segments: (type, vaddr, data, memsz)"""
+    """segments: (type, vaddr, data, memsz[, flags]): code (5) if it is the first, else data (6)"""
     phoff = 64
     data_at = phoff + 56 * len(segments)
     ph, body = b"", b""
-    for t, vaddr, data, memsz in segments:
-        ph += struct.pack("<IIQQQQQQ", t, 7, data_at + len(body), vaddr, vaddr, len(data), memsz, 0x1000)
+    for n, (t, vaddr, data, memsz, *flags) in enumerate(segments):
+        ph += struct.pack("<IIQQQQQQ", t, flags[0] if flags else 6 if n else 5, data_at + len(body), vaddr, vaddr, len(data), memsz, 0x1000)
         body += data
     head = b"\x7fELF" + bytes([2, 1, 1]) + bytes(9)
     head += struct.pack("<HHIQQQIHHHHHH", e_type, machine, 1, entry, phoff, 0, 0, 64, 56, len(segments), 64, 0, 0)
@@ -46,16 +46,20 @@ def refused(name, e, why):
 
 
 # Code, a gap, data, then .bss: the gap is zeros, .bss only counted.
-e = elf([(1, BASE, b"\xcc" * 10, 10), (1, BASE + 0x20, b"DATA", 4), (1, BASE + 0x30, b"", 0x100)], entry=BASE + 2)
-entry, image, zero = mj.layout(e)
+e = elf([(1, BASE, b"\xcc" * 10, 10), (1, BASE + 0x1000, b"DATA", 4), (1, BASE + 0x1010, b"", 0x100)], entry=BASE + 2)
+entry, image, zero, code = mj.layout(e)
 check("entry", entry, 2)
-check("image", image, b"\xcc" * 10 + bytes(22) + b"DATA")
-check("zeroed after", zero, 0x30 + 0x100 - 0x24)
+check("image", image, b"\xcc" * 10 + bytes(0xff6) + b"DATA")
+check("zeroed after", zero, 0x1010 + 0x100 - 0x1004)
+check("code", code, 0x1000)
 # Segments out of order are laid out by address; zeroed bytes between.
-entry, image, zero = mj.layout(elf([(1, BASE + 16, b"B", 8), (1, BASE, b"A", 1)]))
-check("order", (image, zero), (b"A" + bytes(15) + b"B", 7))
-check("header", mj.header(2, 36, 300, 65536),
-      b"JX\x01\x00" + struct.pack("<IIII", 2, 36, 300, 65536) + bytes(12))
+entry, image, zero, code = mj.layout(elf([(1, BASE + 4096, b"B", 8, 6), (1, BASE, b"A", 1, 5)]))
+check("order", (image, zero, code), (b"A" + bytes(4095) + b"B", 7, 4096))
+# Code alone fills its page.
+entry, image, zero, code = mj.layout(elf([(1, BASE, b"A", 1), (1, BASE + 4096, b"", 8)]))
+check("code alone", (image, zero, code), (b"A" + bytes(4095), 8, 4096))
+check("header", mj.header(2, 36, 300, 65536, 4096),
+      b"JX\x01\x00" + struct.pack("<IIIII", 2, 36, 300, 65536, 4096) + bytes(8))
 refused("not ELF", b"hello" * 20, "not an ELF")
 refused("PIE", elf([(1, BASE, b"x", 1)], e_type=3), "fixed-address")
 refused("dynamic", elf([(1, BASE, b"x", 1), (2, BASE, b"", 0)]), "dynamic")
@@ -63,5 +67,7 @@ refused("TLS", elf([(1, BASE, b"x", 1), (7, BASE, b"", 8)]), "thread-local")
 refused("below BASE", elf([(1, BASE - 4096, b"x", 1)], entry=BASE - 4096), "below")
 refused("overlap", elf([(1, BASE, b"xxxx", 16), (1, BASE + 8, b"y", 1)]), "overlap")
 refused("entry outside", elf([(1, BASE, b"x", 1)], entry=BASE + 8), "entry")
+refused("written code", elf([(1, BASE, b"x", 1, 7)]), "written")
+refused("data beside code", elf([(1, BASE, b"x", 1), (1, BASE + 16, b"y", 1)]), "among")
 refused("too big", elf([(1, BASE, b"x", 9 << 20)]), "too big")
 sys.exit(0 if ok else 1)

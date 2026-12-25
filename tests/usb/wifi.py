@@ -291,7 +291,10 @@ class Ap:
     def tell(self, f):
         # A station that said it is away gets its frames when it is back.
         s = self.sta
-        if s and s.get("away") and f[4:10] == s["mac"] and f[0] & 8: s["kept"].append(f)
+        # So do those for all: they wait for the beacon that announces them.
+        if s and s.get("away") and (f[4:10] == s["mac"] or f[4] & 1) and f[0] & 8:
+            s["kept"].append(f)
+            if f[4] & 1: self.air.log("a frame for all waits for the station")
         else: self.air.send(self, f)
     # To the station: text of an Ethernet type, in a QoS frame.
     def frame(self, to, text, qos=0, seq=None, more=0):

@@ -28,10 +28,10 @@ const PATH_MAX: usize = 255;
 /// `lba` on.
 #[allow(clippy::result_unit_err)]
 pub trait Sectors {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()>;
-    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()>;
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()>;
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), ()>;
     /// How many there are.
-    fn count(&self) -> u32;
+    fn count(&self) -> u64;
     /// The size of the disk's own blocks (`wide::shift`), which its
     /// partition table counts in.
     fn shift(&self) -> u8 {
@@ -84,20 +84,20 @@ pub struct Layout {
     pub kind: Kind,
     /// Sectors a cluster.
     spc: u32,
-    fat: u32,
+    fat: u64,
     /// FAT16's root folder: its first sector and how many.
-    root: u32,
+    root: u64,
     root_sectors: u32,
     /// FAT32's root folder.
     root_cluster: u32,
-    data: u32,
+    data: u64,
     /// Clusters 2 to `clusters + 1` exist.
     clusters: u32,
     /// The FATs: how many, and the sectors of each.
     fats: u32,
     fat_size: u32,
     /// FAT32's FSInfo sector.
-    fsinfo: Option<u32>,
+    fsinfo: Option<u64>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> u32 {
@@ -110,7 +110,7 @@ fn u32_at(b: &[u8], at: usize) -> u32 {
 
 /// The layout the boot sector `s` describes, for a volume of `count`
 /// sectors from sector `start` of the disk.
-pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error> {
+pub fn layout(s: &[u8; SECTOR], start: u64, count: u64) -> Result<Layout, Error> {
     if s[510] != 0x55 || s[511] != 0xAA || !matches!(s[0], 0xEB | 0xE9) {
         return Err(Error::NotFat);
     }
@@ -129,16 +129,17 @@ pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error>
         0 => u32_at(s, 32),
         n => n,
     };
-    if fat_size == 0 || total > count >> k || fat_size > count >> k {
+    if fat_size == 0 || total as u64 > count >> k || fat_size as u64 > count >> k {
         return Err(Error::NotFat);
     }
-    let (reserved, fat_size, total) = (reserved << k, fat_size << k, total << k);
+    let fat_size = u32::try_from((fat_size as u64) << k).map_err(|_| Error::NotFat)?;
+    let (reserved, total) = (reserved << k, (total as u64) << k);
     let root_sectors = (root_entries * 32).div_ceil((SECTOR as u32) << k) << k;
     let data = reserved as u64 + fats as u64 * fat_size as u64 + root_sectors as u64;
-    if data >= total as u64 {
+    if data >= total {
         return Err(Error::NotFat);
     }
-    let clusters = (total - data as u32) / spc;
+    let clusters = u32::try_from((total - data) / spc as u64).map_err(|_| Error::NotFat)?;
     let kind = match clusters {
         // FAT12, on floppies: not kept.
         0..4085 => return Err(Error::NotFat),
@@ -156,16 +157,16 @@ pub fn layout(s: &[u8; SECTOR], start: u32, count: u32) -> Result<Layout, Error>
     let l = Layout {
         kind,
         spc,
-        fat: start + reserved,
-        root: start + reserved + fats * fat_size,
+        fat: start + reserved as u64,
+        root: start + data - root_sectors as u64,
         root_sectors,
         root_cluster: u32_at(s, 44),
-        data: start + data as u32,
+        data: start + data,
         clusters,
         fats,
         fat_size,
         fsinfo: match (kind, u16_at(s, 48)) {
-            (Kind::Fat32, n) if n > 0 && n << k < reserved => Some(start + (n << k)),
+            (Kind::Fat32, n) if n > 0 && n << k < reserved => Some(start + (n << k) as u64),
             _ => None,
         },
     };
@@ -180,8 +181,8 @@ impl Layout {
         c >= 2 && c - 2 < self.clusters
     }
 
-    fn sector(&self, c: u32) -> u32 {
-        self.data + (c - 2) * self.spc
+    fn sector(&self, c: u32) -> u64 {
+        self.data + (c as u64 - 2) * self.spc as u64
     }
 }
 
@@ -192,7 +193,7 @@ pub(crate) const BASIC_DATA: [u8; 16] = [0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x3
 
 /// Where the file system is on the disk: (first sector, sectors). `whole`:
 /// the first sector is its own; `types`: its MBR partition types.
-fn find<S: Sectors>(disk: &mut S, whole: bool, types: &[u8]) -> Result<(u32, u32), Error> {
+fn find<S: Sectors>(disk: &mut S, whole: bool, types: &[u8]) -> Result<(u64, u64), Error> {
     if whole {
         return Ok((0, disk.count()));
     }
@@ -326,7 +327,7 @@ fn short(e: &Raw, out: &mut [u8; NAME_MAX]) -> usize {
 /// Where an entry of a folder is: its sector and its offset in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slot {
-    lba: u32,
+    lba: u64,
     off: u16,
 }
 
@@ -338,7 +339,7 @@ pub struct Fat<S> {
     disk: S,
     l: Layout,
     /// The FAT sector last read.
-    cached: Option<u32>,
+    cached: Option<u64>,
     cache: [u8; SECTOR],
     /// The last path found, and what it is: a file read a piece at a time
     /// is not looked for again each time.
@@ -418,7 +419,7 @@ impl<S: Sectors> Fat<S> {
         }
         let per = if self.l.kind == Kind::Fat16 { 2 } else { 4 };
         let at = c as u64 * per;
-        let lba = self.l.fat + (at / SECTOR as u64) as u32;
+        let lba = self.l.fat + (at / SECTOR as u64);
         if self.cached != Some(lba) {
             self.cached = None;
             self.disk.read(lba, &mut self.cache).map_err(|_| Error::Io)?;
@@ -446,9 +447,9 @@ impl<S: Sectors> Fat<S> {
 
     /// Calls `f(sector)` for each sector of folder `dir` until it says to
     /// stop.
-    fn sectors(&mut self, dir: Entry, f: &mut dyn FnMut(&mut S, u32) -> Result<bool, Error>) -> Result<(), Error> {
+    fn sectors(&mut self, dir: Entry, f: &mut dyn FnMut(&mut S, u64) -> Result<bool, Error>) -> Result<(), Error> {
         if dir.cluster == 0 && self.l.kind == Kind::Fat16 {
-            for lba in self.l.root..self.l.root + self.l.root_sectors {
+            for lba in self.l.root..self.l.root + self.l.root_sectors as u64 {
                 if !f(&mut self.disk, lba)? {
                     break;
                 }
@@ -463,7 +464,7 @@ impl<S: Sectors> Fat<S> {
                 return Err(Error::Broken);
             }
             let first = self.l.sector(c);
-            for lba in first..first + self.l.spc {
+            for lba in first..first + self.l.spc as u64 {
                 if !f(&mut self.disk, lba)? {
                     return Ok(());
                 }
@@ -639,7 +640,7 @@ impl<S: Sectors> Fat<S> {
                 return Err(Error::Broken);
             }
             let in_cluster = pos % bytes;
-            let lba = self.l.sector(c) + in_cluster / SECTOR as u32;
+            let lba = self.l.sector(c) + (in_cluster / SECTOR as u32) as u64;
             let o = (pos % SECTOR as u32) as usize;
             let left = want - done;
             let n = if o == 0 && left >= SECTOR {

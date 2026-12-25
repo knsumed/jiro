@@ -34,7 +34,7 @@ It holds: the PC's maker, model and firmware version, the CPU and what it can do
 | Devices left running by the firmware | left as they were | bus mastering and MSI off before use, BIOS handoff for xHCI, EHCI and AHCI, devices woken to D0 | yes |
 | Several USB 3 controllers, ports without power, slow ports | the first controller only | four, ports powered, warm reset | two |
 | PCI | a scan for each driver | one scan of all 256 buses, bridges opened, 64-bit addresses | bridges; a BAR at 0xC000000000 |
-| CPU | some bits set blindly | CPUID before SMEP, MCE, RDRAND; control registers set to known values | `max`, `qemu64` |
+| CPU | some bits set blindly | CPUID before NX, SMEP, SMAP, UMIP, XSAVE (AVX, AVX-512), MCE, RDRAND; control registers set to known values | `max`, `Haswell`, `EPYC`, `qemu64`, `qemu64` without NX |
 | Machine checks and NMI | a panic without a word | the banks are said, those the firmware left too; an NMI is counted | injected |
 | A panic at boot on UEFI | black screen | the red screen from the moment memory is mapped | yes |
 
@@ -47,17 +47,20 @@ Written from the specifications, with nothing to try them on:
 - Firmware that leaves the CPU's MTRRs in a strange state: drawing may be slow. jinxed asks for write combining on the screen, which such a state can overrule.
 - The kept messages: some firmware clears or tests the memory at each reset, and then there are none.
 - Suspend to RAM: see the README.
+- **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015: the driver was only tried against a model of the controller on the host, and QEMU has none. Guesses are the reset of the controllers of Haswell and of the Atoms, the controllers newer than Meteor Lake, clocks where the firmware does not tell them, and power that only the chipset's driver for its pins would turn on. The report has a line for each device, with what it answered. If yours does not work, it is the most useful line of the report.
+- Realtek's RTL8125 and RTL8126 and Intel's I225 and I226 network cards: tried on software models only. Without Realtek's patches for the PHY, 2.5 and 5 gigabit may not hold on some boards.
+- NVMe controllers with pages past 4 KiB or spread doorbells, and SATA disks of 4 KiB blocks: tried on software models only.
 
 ## What cannot work today
 
 - **Secure Boot**: arcane is not signed.
-- **Keyboards, touchpads and touch screens on I2C** (I2C-HID), most laptops' touchpads since about 2015 and some keyboards: no driver. The report counts them.
-- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), SoundWire and DSP sound of laptops since about 2019.
+- **Devices on an I2C bus that the firmware uses too** (some Atom tablets, some AMD laptops), those on other controllers than DesignWare's, and touch screens and touchpads on SPI.
+- **Wi-Fi inside the PC, and Bluetooth that needs a firmware file** (adapters on USB that start by themselves work), the microphone of a Bluetooth headset, SoundWire and DSP sound of laptops since about 2019.
 - **Disks behind Intel RST, VMD or other RAID**: choose AHCI, or NVMe without VMD, in the firmware's settings.
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
 - PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it).
-- Programs run on all CPUs (up to 64), jinxed itself on one at a time: programs that call it all the time gain less. Only tried in QEMU. If a PC does not start, or stops now and then, the *safe mode* of the boot menu uses one CPU. AVX is not given to programs.
-- No NX, SMAP or UMIP: SMEP is on where the CPU has it.
+- Programs run on all CPUs (up to 64), jinxed itself on one at a time: programs that call it all the time gain less. Only tried in QEMU. If a PC does not start, or stops now and then, the *safe mode* of the boot menu uses one CPU.
+- What the CPU can do against hostile programs and arcane does not ask of it (Meltdown, Spectre): [security.md](security.md).
 - A panic before the memory is mapped (the first milliseconds) shows on the serial port only, on UEFI.
 - Thunderbolt and USB4 docks that need a driver; Fn keys that are the firmware's own.

@@ -21,7 +21,9 @@ pub const AT_HWCAP: u64 = 16;
 pub const AT_CLKTCK: u64 = 17;
 pub const AT_SECURE: u64 = 23;
 pub const AT_RANDOM: u64 = 25;
+pub const AT_HWCAP2: u64 = 26;
 pub const AT_EXECFN: u64 = 31;
+pub const AT_MINSIGSTKSZ: u64 = 51;
 
 /// Writes the start stack into `out`, which stands for the memory
 /// `[top - out.len(), top)`. `aux` gets `AT_RANDOM` (pointing at

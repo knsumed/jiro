@@ -1,0 +1,14 @@
+[package]
+name = "monitor"
+version = "0.1.0"
+edition = "2021"
+description = "monitor: what runs, and what it uses"
+license = "MIT"
+
+[dependencies]
+lang = { path = "../../lang", features = ["alloc"] }
+jrt = { path = "../../jrt" }
+jui = { path = "../../jui" }
+
+[dev-dependencies]
+lang = { path = "../../lang", features = ["alloc", "std"] }

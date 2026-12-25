@@ -4,7 +4,7 @@
 use core::ptr::addr_of_mut;
 
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::paging::{PageTables, NO_CACHE, WRITABLE};
+use jinxed::memory::paging::{PageTables, NO_CACHE, NO_EXEC, WRITABLE};
 use jinxed::memory::PAGE;
 
 use crate::{arch, cpus, process};
@@ -51,7 +51,7 @@ fn map_as(frames: &mut FrameAllocator, phys: u64, len: u64, flags: u64) -> Optio
     let mut tables = PageTables::from_root(process::kernel_root());
     // The tables' own frames stay theirs: not the driver's that asks.
     let kept = frames.keep(false);
-    let done = (0..pages).all(|k| tables.map(&mut process::Identity, frames, *next + k * PAGE, start + k * PAGE, flags).is_ok());
+    let done = (0..pages).all(|k| tables.map(&mut process::Identity, frames, *next + k * PAGE, start + k * PAGE, flags | NO_EXEC).is_ok());
     frames.keep(kept);
     if !done {
         return None;

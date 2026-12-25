@@ -1,4 +1,4 @@
-//! The disks: an NVMe disk, the SATA disks behind AHCI, the IDE (ATA)
+//! The disks: the NVMe disks, the SATA disks behind AHCI, the IDE (ATA)
 //! disk, those of virtual machines (virtio), SCSI ones, SD cards and eMMC,
 //! the USB disks, in that order. Looked for once, at boot (the USB ones by
 //! `xhci::init`, which runs first).
@@ -21,6 +21,9 @@ use crate::{scsi, sdhci, virtio_disk};
 /// cards so far: what reading them cost, as jinxed has no clock running then
 /// (`usbdisk::polls` for the USB ones).
 pub static WAITED: AtomicU64 = AtomicU64::new(0);
+
+/// Bytes read from the disks, and written to them.
+pub static MOVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 
 #[derive(Clone, Copy)]
 pub enum Blk {
@@ -56,8 +59,11 @@ macro_rules! on {
 const DISCARD_MOST: u32 = 1 << 21;
 
 /// The names of the disks, as the settings show the one arcane is on.
-const PARTS: [&str; 24] = [
+const PARTS: [&str; 27] = [
     "nvme0, partition 2",
+    "nvme1, partition 2",
+    "nvme2, partition 2",
+    "nvme3, partition 2",
     "sata0, partition 2",
     "sata1, partition 2",
     "sata2, partition 2",
@@ -84,7 +90,7 @@ const PARTS: [&str; 24] = [
 ];
 
 impl Blk {
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         on!(self, d => d.sectors())
     }
 
@@ -134,7 +140,7 @@ impl Blk {
         match self {
             Blk::Ata(_) => "ata0",
             Blk::Sata(d) => d.name(),
-            Blk::Nvme(_) => "nvme0",
+            Blk::Nvme(d) => d.name(),
             Blk::Virtio(d) => d.name(),
             Blk::Scsi(d) => d.name(),
             Blk::Sd(d) => d.name(),
@@ -161,17 +167,19 @@ impl Blk {
     }
 
     /// Reads whole blocks.
-    fn read_blocks(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    fn read_blocks(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         on!(self, d => d.read(lba, buf).map_err(|_| IoError))
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        MOVED[0].fetch_add(buf.len() as u64, Relaxed);
         wide::read(self.shift(), lba, buf, |lba, buf| self.read_blocks(lba, buf))
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
+        MOVED[1].fetch_add(buf.len() as u64, Relaxed);
         wide::write(self.shift(), lba, buf, |lba, io| match io {
             wide::Io::Read(buf) => self.read_blocks(lba, buf),
             wide::Io::Write(buf) => on!(self, d => d.write(lba, buf).map_err(|_| IoError)),
@@ -186,7 +194,7 @@ impl Blk {
     /// any more (TRIM), if it wants to know: an SSD that does writes faster
     /// and lasts longer. Only a hint: what fails is left, and a disk that
     /// failed one is told no more.
-    pub fn discard(&self, lba: u32, n: u32) {
+    pub fn discard(&self, lba: u64, n: u32) {
         static REFUSED: AtomicU32 = AtomicU32::new(0);
         let bit = 1 << PARTS.iter().position(|&p| p == self.part_name()).unwrap_or(0);
         if REFUSED.load(Relaxed) & bit != 0 {
@@ -203,8 +211,8 @@ impl Blk {
         };
         let shift = self.shift();
         let most = most.min(DISCARD_MOST) >> shift << shift;
-        let end = lba.saturating_add(n).min(self.sectors());
-        let Some((mut lba, mut n)) = wide::inside(shift, lba, end.saturating_sub(lba)).filter(|_| most > 0) else { return };
+        let end = lba.saturating_add(n as u64).min(self.sectors());
+        let Some((mut lba, mut n)) = wide::inside(shift, lba, end.saturating_sub(lba) as u32).filter(|_| most > 0) else { return };
         while n > 0 {
             let now = n.min(most);
             let done = match self {
@@ -220,7 +228,7 @@ impl Blk {
                 REFUSED.fetch_or(bit, Relaxed);
                 return;
             }
-            (lba, n) = (lba + now, n - now);
+            (lba, n) = (lba + now as u64, n - now);
         }
     }
 
@@ -235,7 +243,7 @@ impl Blk {
     }
 }
 
-/// Disks jinxed keeps: one NVMe and one ATA, and the most of each other kind.
+/// Disks jinxed keeps: one ATA, and the most of each other kind.
 pub const MAX: usize = PARTS.len();
 // The installer offers them all.
 const _: () = assert!(MAX == jinxed::installer::MAX_TARGETS);
@@ -297,7 +305,9 @@ pub fn detect(frames: &mut FrameAllocator, ram: &[MemRegion]) -> &'static [Optio
                 f.n += 1;
             }
         };
-        if let Some(d) = Nvme::detect(frames, ram) {
+        let mut nvme = [None; crate::nvme::MAX_DISKS];
+        Nvme::detect(frames, ram, &mut nvme);
+        for d in nvme.into_iter().flatten() {
             add(Blk::Nvme(d));
         }
         let mut sata = [None; crate::ahci::MAX_DISKS];

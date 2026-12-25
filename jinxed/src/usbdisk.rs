@@ -312,7 +312,7 @@ impl UsbDisk {
         self.index == other.index && self.gen == other.gen
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.is.sectors
     }
 
@@ -340,9 +340,9 @@ impl UsbDisk {
     }
 
     /// Whether `len` bytes from sector `lba` are whole sectors of the disk.
-    fn holds(&self, lba: u32, len: usize) -> Result<(), IoError> {
-        let end = lba as u64 + (len / msc::SECTOR as usize) as u64;
-        if !len.is_multiple_of(msc::SECTOR as usize) || lba >= self.is.sectors || end > self.is.sectors as u64 {
+    fn holds(&self, lba: u64, len: usize) -> Result<(), IoError> {
+        let end = lba.checked_add((len / msc::SECTOR as usize) as u64);
+        if !len.is_multiple_of(msc::SECTOR as usize) || lba >= self.is.sectors || end.is_none_or(|end| end > self.is.sectors) {
             return Err(IoError);
         }
         Ok(())
@@ -350,25 +350,25 @@ impl UsbDisk {
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors), `MANY`
     /// bytes a command.
-    pub fn read(&self, mut lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, mut lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         self.holds(lba, buf.len())?;
         for part in buf.chunks_mut(MANY) {
             let n = part.len() as u32 / msc::SECTOR;
             self.with(|u, b| {
-                u.scsi(b, &scsi::read10(lba >> self.is.shift, (n >> self.is.shift) as u16), Some((true, part.len() as u32)))?;
+                u.scsi(b, &scsi::read(lba >> self.is.shift, (n >> self.is.shift) as u16), Some((true, part.len() as u32)))?;
                 for (to, from) in part.chunks_mut(PAGE as usize).zip(u.data) {
                     // SAFETY: one of the disk's own pages, a page at most.
                     unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to.as_mut_ptr(), to.len()) };
                 }
                 Ok(())
             })?;
-            lba += n;
+            lba += n as u64;
         }
         Ok(())
     }
 
     /// Writes `buf` (whole sectors) from sector `lba` on, as `read`.
-    pub fn write(&self, mut lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, mut lba: u64, buf: &[u8]) -> Result<(), IoError> {
         self.holds(lba, buf.len())?;
         for part in buf.chunks(MANY) {
             let n = part.len() as u32 / msc::SECTOR;
@@ -377,9 +377,9 @@ impl UsbDisk {
                     // SAFETY: as in `read`.
                     unsafe { core::ptr::copy_nonoverlapping(from.as_ptr(), to as *mut u8, from.len()) };
                 }
-                u.scsi(b, &scsi::write10(lba >> self.is.shift, (n >> self.is.shift) as u16), Some((false, part.len() as u32)))
+                u.scsi(b, &scsi::write(lba >> self.is.shift, (n >> self.is.shift) as u16), Some((false, part.len() as u32)))
             })?;
-            lba += n;
+            lba += n as u64;
         }
         Ok(())
     }
@@ -393,7 +393,7 @@ impl UsbDisk {
         self.is.unmap.min(u32::MAX >> self.is.shift) << self.is.shift
     }
 
-    pub fn discard(&self, lba: u32, n: u32) -> Result<(), IoError> {
+    pub fn discard(&self, lba: u64, n: u32) -> Result<(), IoError> {
         let (cdb, list) = scsi::unmap(lba >> self.is.shift, n >> self.is.shift);
         self.with(|u, b| {
             // SAFETY: one of the disk's own pages.

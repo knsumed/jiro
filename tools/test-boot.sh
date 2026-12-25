@@ -19,6 +19,7 @@
 # 10. services: start at boot, start, stop, restart on crash, logs, bad files
 #  8. hostile: programs from tests/hostile that try to hurt the kernel (the
 #     direction flag, registers after a syscall, memory not given back)
+# 18. protections: memory that is not code, AVX, on several CPUs
 # 12. linux: Linux programs from tests/linux (musl and Rust builds)
 # 17. programs-linux: everyday Linux programs, as Alpine packages them
 # 13. wayland: Linux programs' windows through jinxed's Wayland compositor
@@ -577,7 +578,7 @@ pixel tb-round-popup 300 709 2c2140
 
 # files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
 # Then files from the arcane menu: a folder made, a file copied into it and
-# renamed, one deleted, a sound opened, arcane's own folder refused. jsh sees
+# renamed, one deleted, a sound opened with music, arcane's own folder refused. jsh sees
 # it, and the path files copied is pasted in jyu.
 cp build/arcane-disk.img build/files-app-disk.img
 # shellcheck disable=SC2046
@@ -586,14 +587,15 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.im
     40,780 click 100,430 click pause3 shot:fa-open \
     ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
     backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
-    c h ret pause2 w e ctrl-c pause1 shot:fa-work \
-    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
-  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls")
+    c h ret pause3 shot:fa-music alt-tab pause1 w e ctrl-c pause1 shot:fa-work \
+    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) alt-tab pause1 \
+  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls" "tasks")
 serial_has files-app "xarcane 0.1 - jinxed"
 pixel fa-select 340 110 a99ac4
 serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
-serial_has files-app "play: no sound card"
+if grep -qE "^ *[0-9]+ .* music$" build/files-app.serial; then echo "PASS [files-app] music opened the sound"
+else echo "FAIL [files-app] music did not open"; ok=0; fi
 serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
 # The grid of icons and the control centre in the flat look.
 # shellcheck disable=SC2046
@@ -1399,6 +1401,60 @@ if python3 tools/check-sound.py build/sound.wav 440:400-600 660+880:4000-5000 30
 else cat build/sound.check; ok=0; fi
 if grep -q "jinxed panic" build/sound.serial 2>/dev/null; then echo "FAIL [sound] unexpected panic"; ok=0; fi
 
+# music, monitor, calc: the player plays a folder without a gap from file to
+# file (WAV at 44100 Hz, MP3, Ogg, FLAC), is held and stopped by the media
+# keys from behind another window, and shows a cover; the monitor finds a
+# program by its name and ends it after a question; the calculator's result
+# goes through the clipboard.
+rm -rf build/music-root && cp -r build/root build/music-root
+mkdir -p build/music-root/arcane/home/music/more
+python3 -c '
+import math, struct, wave, sys
+w = wave.open(sys.argv[1], "wb"); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(12000 * math.sin(2 * math.pi * 523 * i / 44100)) for i in range(88200))))
+' build/music-root/arcane/home/music/a.wav
+for e in mp3 ogg flac; do cp "jaudio/tests/fixtures/tagged.$e" "build/music-root/arcane/home/music/more/$e.$e"; done
+head -c 3000 /dev/urandom > build/music-root/arcane/home/music/more/bad.mp3
+for look in glass classic; do
+  echo "style $look" > build/music-root/arcane/system/appearance.txt
+  rm -f "build/music-$look.img"
+  jfs/target/release/mkjfs "build/music-$look.img" build/music-root >/dev/null
+done
+for look in "" classic; do
+  n=music${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go music") pause4 "shot:$n-list" home ret pause8 \
+    home ret pause1 audioplay pause1 audioplay pause0.5 alt-tab pause0.5 audiostop pause1 "shot:$n-behind" \
+    alt-tab pause1 r r end up ret pause1 spc pause1 "shot:$n-held"
+  serial_has "$n" "sound: AC'97, 48000 Hz"
+  if python3 tools/check-sound.py "build/$n.wav" 523+300+6300:3650-3950 523:300-1900 523:300-2500 300+6300:500-2800 > "build/$n.check"; then cat "build/$n.check"
+  else cat "build/$n.check"; ok=0; fi
+  same_box "$n-list" "$n-held" 200 200 180 180 not
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+for look in "" classic; do
+  n=monitor${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go spin" "go monitor") pause8 "shot:$n-all" s p i n down delete pause1 "shot:$n-ask" ret pause2 "shot:$n-ended" \
+    alt-tab pause1 $(keys "tasks" "echo only these") pause1
+  same_box "$n-all" "$n-ask" 220 525 300 70 not
+  if grep -q "only these" "build/$n.serial" && ! grep -q "ready *spin\|running *spin" "build/$n.serial"; then echo "PASS [$n] spin ended"
+  else echo "FAIL [$n] spin still runs"; ok=0; fi
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+for look in "" classic; do
+  n=calc${look:+-$look}
+  # shellcheck disable=SC2046
+  BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
+    $(keys "go calc") pause4 $(keys "0.1+0.2" "*7/3" "sqrt(2)") 2 shift-equal 2 pause1 "shot:$n" shift-slash ret pause1 "shot:$n-wrong" \
+    esc $(keys "19.99*3") ctrl-c alt-tab pause1 e c h o spc ctrl-shift-v ret pause1
+  serial_has "$n" "echo 59.97"
+  same_box "$n" "$n-wrong" 500 200 300 100 not
+  if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
+done
+
 # sound-hda: the same with an HD Audio card, as PCs have.
 # shellcheck disable=SC2046
 BOOT_WAIT=3 BOOT_SOUND=build/sound-hda.wav BOOT_SOUND_CARD=hda BOOT_DISK=build/arcane-disk.img boot build/arcane.img sound-hda \
@@ -1455,6 +1511,38 @@ serial_has hostile "/arcane/home/planted.txt 0"
 serial_has hostile "jsh> where"
 if grep -q "jinxed panic" build/hostile.serial 2>/dev/null; then echo "FAIL [hostile] unexpected panic"; ok=0; fi
 
+
+# protections: what the CPU offers to keep programs (and jinxed) to what is
+# theirs, tried by tests/linux/protect.c and tests/hostile/protect.asm: with
+# all of it, with a CPU of each kind, and with one that has none.
+mkdir -p build/linux-tests
+musl-gcc -static-pie -O2 -Wall -o build/linux-tests/protect tests/linux/protect.c
+gcc -m32 -static-pie -O2 -Wall -pthread -o build/linux-tests/x32 tests/linux/i386/x32.c 2>/dev/null
+rm -rf build/protect-root && cp -r build/root build/protect-root
+pp=build/protect-root/arcane/home
+cp build/linux-tests/protect "$pp/"
+[ ! -e build/linux-tests/x32 ] || cp build/linux-tests/x32 "$pp/"
+for n in 1 2 3 4 5; do nasm -DTRY=$n -f bin -i tests/hostile/ -o "$pp/try$n.jx" tests/hostile/protect.asm; done
+rm -f build/protect-disk.img
+jfs/target/release/mkjfs build/protect-disk.img build/protect-root >/dev/null
+for cpu in max:yes:yes:yes Haswell:yes:yes:no EPYC:yes:yes:no qemu64:yes:no:no qemu64,-nx:no:no:no; do
+  IFS=: read -r model nx avx umip <<<"$cpu"
+  name=protections-${model//,/}
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=150 BOOT_CPU=$model BOOT_DISK=build/protect-disk.img boot build/arcane.img "$name" $(keys "run ./protect") until:umip pause1 \
+    $(keys "run ./protect data") pause1 $(keys "run try1" "run try2" "run try3" "run try4" "run try5") pause1 $(keys "run ./x32") pause3 $(keys "where")
+  serial_has "$name" "protect: ok (nx $nx, avx $avx, umip $umip)"
+  [ ! -e "$pp/x32" ] || serial_has "$name" "i386: ok"
+  for n in 1 2 3 4 5; do serial_has "$name" "protect: tries $n"; done
+  # What is written and run at once, on a CPU that can't tell: 1, 2 and 4.
+  through=$(grep -c "^protect: went through" "build/$name.serial")
+  jumps=$(grep -c "program crashed: jump to memory that is not code" "build/$name.serial")
+  want="0 5"; [ $nx = yes ] || want="3 0"
+  if [ "$through $jumps" = "$want" ]; then echo "PASS [$name] stopped where it can be"
+  else echo "FAIL [$name] $through went through, $jumps jumps stopped, expected $want"; ok=0; fi
+  serial_has "$name" "jsh> where"
+  if grep -q "jinxed panic" "build/$name.serial"; then echo "FAIL [$name] unexpected panic"; ok=0; fi
+done
 
 # linux: Linux programs (tests/linux, built with musl-gcc -static-pie and
 # Rust's musl target, and dynamically linked against musl's libc.so) on
@@ -3195,6 +3283,9 @@ disk_kind() {
   cp build/arcane-disk.img "build/disk-$name.img"
   # The size of a card is a power of 2, for QEMU.
   case $name in sd*) truncate -s 32M "build/disk-$name.img" ;; esac
+  # The metadata of an NVMe disk's blocks comes after them all in its image;
+  # all ones is what is not checked.
+  case $name in nvme-meta*) head -c $(($(stat -c %s build/arcane-disk.img) / 64 + (1 << 20))) /dev/zero | tr '\0' '\377' >> "build/disk-$name.img" ;; esac
   opts="-drive if=none,id=dk,format=raw,file=build/disk-$name.img $opts"
   # shellcheck disable=SC2046
   BOOT_DISK=none BOOT_WAIT=3 BOOT_EXTRA="$opts" boot build/arcane.img "disk-$name" \
@@ -3286,6 +3377,38 @@ disk_kind uas-usb2 usb0 "-device qemu-xhci,p3=0 -device usb-uas,id=uas -device s
 disk_kind usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=dk,logical_block_size=4096,physical_block_size=4096"
 disk_kind nvme-4k nvme0 "-device nvme,serial=arcane0,drive=dk,logical_block_size=4096,physical_block_size=4096"
 
+# nvme-meta: arcane's files on NVMe disks whose blocks have metadata: 8
+# bytes in a buffer of their own, 64 at the end of each block, and the
+# checksums of "protection information", which the disk checks as it writes.
+disk_kind nvme-meta nvme0 "-device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=dk,ms=8"
+disk_kind nvme-meta-in nvme0 "-device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=dk,ms=64,mset=1,logical_block_size=4096,physical_block_size=4096"
+disk_kind nvme-meta-pi nvme0 "-device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=dk,ms=8,pi=1"
+
+# nvme-many, disk-failing: two NVMe disks, one of several namespaces, with
+# arcane's files on its third; and one that says it is failing, which a
+# notification tells of, once.
+rm -f build/nvme-empty.img && truncate -s 16M build/nvme-empty.img
+cp build/arcane-disk.img build/nvme-files.img
+rm -rf build/nvme-ext2 build/nvme-ext2.img && mkdir build/nvme-ext2 && echo 'over there' > build/nvme-ext2/hello.txt
+/usr/sbin/mkfs.ext2 -q -F -d build/nvme-ext2 build/nvme-ext2.img 8M
+# shellcheck disable=SC2046
+BOOT_DISK=none BOOT_VGA=std BOOT_WAIT=3 BOOT_MENU="mon:qom-set:/machine/peripheral/n1:smart_critical_warning:4 ret" \
+  BOOT_EXTRA="-drive if=none,id=e,format=raw,file=build/nvme-empty.img -drive if=none,id=f,format=raw,file=build/nvme-files.img -drive if=none,id=u,format=raw,file=build/nvme-ext2.img \
+  -device nvme,id=n0,serial=arcane0 -device nvme-ns,bus=n0,drive=e,nsid=1 -device nvme-ns,bus=n0,drive=f,nsid=3 -device nvme,id=n1,serial=arcane1,drive=u" \
+  boot build/arcane.img nvme-many pause3 $(keys "smart" "ls /arcane/usb" "cat /arcane/usb/nvme2/hello.txt" "write /arcane/home/k.txt kept") pause2 shot:nvme-failing
+serial_has nvme-many "files, on nvme1"
+serial_has nvme-many "nvme0: NVMe, QEMU NVMe Ctrl, 16 MiB"
+serial_has nvme-many "failing: copy your files now"
+serial_has nvme-many "over there"
+serial_has nvme-many "notification: arcane: a disk is failing"
+if [ "$(grep -c "a disk is failing" build/nvme-many.serial)" = 1 ]; then echo "PASS [nvme-many] it is told of once"
+else echo "FAIL [nvme-many] it is not told of once"; ok=0; fi
+if grep -aq "kept" build/nvme-files.img && ! tr -d '\0' < build/nvme-empty.img | grep -q .
+then echo "PASS [nvme-many] the file is on the namespace it should be"
+else echo "FAIL [nvme-many] the disks are not as they should be"; ok=0; fi
+if grep -q "jinxed panic" build/nvme-many.serial; then echo "FAIL [nvme-many] unexpected panic"; ok=0; fi
+rm -rf build/nvme-empty.img build/nvme-files.img build/nvme-ext2.img build/nvme-ext2
+
 # stick-4k: a USB stick of 4096-byte blocks, whose partition table and FAT
 # count in them. (QEMU's usb-storage always says 512: usb-bot does not.)
 if ! PATH="$PATH:/usr/sbin" command -v mkfs.fat mcopy >/dev/null; then echo "SKIP [stick-4k] no mkfs.fat or mcopy here"; else
@@ -3344,13 +3467,13 @@ serial_has smart-ata "health:       good"
 # itself, twice. (The test machine's firmware does not start from SD cards:
 # jinxed comes from arcane.img there, and finds the card's files.)
 install_on() {
-  local name=$1 on=$2 from=${4-extra} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
-  rm -f "build/target-$name.img" && truncate -s 64M "build/target-$name.img"
+  local name=$1 on=$2 from=${4-extra} size=${5:-64} pw="a r c a n e minus t e s t" opts="-drive if=none,id=it,format=raw,file=build/target-$1.img $3"
+  rm -f "build/target-$name.img" && truncate -s "${size}M" "build/target-$name.img"
   # shellcheck disable=SC2046
   BOOT_EFI=cd BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" \
     boot build/arcane.img "install-$name" tab right tab right right ret ret pause1 p a o tab $pw tab $pw \
     ret pause3 pause30
-  serial_has "install-$name" "installer: $on, 64 MiB"
+  serial_has "install-$name" "installer: $on, $size MiB"
   serial_has "install-$name" "installer: done"
   # shellcheck disable=SC2046
   BOOT_EFI=$from BOOT_DISK=none BOOT_VGA=std BOOT_WAIT=2 BOOT_EXTRA="$opts" boot build/arcane.img "installed-$name" \
@@ -3364,12 +3487,93 @@ install_on() {
   if grep -q "jinxed panic\|^panic:" "build/install-$name.serial" "build/installed-$name.serial" "build/installed-$name-2.serial"; then
     echo "FAIL [install-$name] unexpected panic"; ok=0
   fi
+  case $name in big*) gpt_is_right "$name" ;; esac
   rm -f "build/target-$name.img"
 }
 install_on virtio virtio0 "-device virtio-blk-pci,drive=it"
 install_on 4k nvme0 "-device nvme,serial=arcane0,drive=it,logical_block_size=4096,physical_block_size=4096"
 install_on usb-4k usb0 "-device qemu-xhci -device usb-bot,id=bot -device scsi-hd,bus=bot.0,lun=0,drive=it,logical_block_size=4096,physical_block_size=4096"
 install_on sd sd0 "-device sdhci-pci -device sd-card,drive=it" ""
+
+# install-big-nvme, install-big-sata, install-big-scsi: the same on disks of
+# 3 TiB (their images are holes), past what an MBR and 32 bits can count: a
+# GPT goes on them, and both its copies are right.
+big=$((3 << 20))
+gpt_is_right() {
+  if python3 - "build/target-$1.img" <<'PY'
+import os, struct, sys, zlib
+f = open(sys.argv[1], "rb")
+size = os.path.getsize(sys.argv[1])
+def at(o, n):
+    f.seek(o)
+    return f.read(n)
+mbr = at(0, 512)
+assert mbr[450] == 0xEE and mbr[510:] == b"\x55\xaa"
+b = 512 if at(512, 8) == b"EFI PART" else 4096
+tables = []
+for here, other in ((1, size // b - 1), (size // b - 1, 1)):
+    h = bytearray(at(here * b, 92))
+    _, _, n, crc, _, me, twin, first, last, _, where, count, each, table = struct.unpack("<8sIIIIQQQQ16sQIII", h)
+    h[16:20] = bytes(4)
+    t = at(where * b, count * each)
+    assert (n, me, twin, crc, table) == (92, here, other, zlib.crc32(h), zlib.crc32(t))
+    parts = sorted(struct.unpack_from("<QQ", t, i + 32) for i in range(0, len(t), each) if any(t[i:i + 16]))
+    assert len(parts) == 2 and first <= parts[0][0] and parts[0][1] < parts[1][0] and parts[1][1] <= last
+    assert (parts[1][1] - parts[1][0]) * b > 2 << 40, "arcane has the whole disk"
+    tables.append(t)
+assert tables[0] == tables[1]
+PY
+  then echo "PASS [install-$1] the GPT is right"
+  else echo "FAIL [install-$1] the GPT is wrong"; ok=0; fi
+}
+install_on big-nvme nvme0 "-device nvme,serial=arcane0,drive=it" extra $big
+install_on big-nvme-4k nvme0 "-device nvme,serial=arcane0,drive=it,logical_block_size=4096,physical_block_size=4096" extra $big
+install_on big-sata sata0 "-device ahci,id=ahci -device ide-hd,drive=it,bus=ahci.0" extra $big
+install_on big-scsi scsi0 "-device virtio-scsi-pci -device scsi-hd,drive=it,logical_block_size=4096,physical_block_size=4096" extra $big
+
+# big-far: partitions 2.5 TiB from the start of a disk, found by its GPT: a
+# FAT32 on a USB disk, read and written, an ext4 on a SATA disk and an NTFS on
+# an NVMe disk, read.
+far=$((5 << 30))
+rm -rf build/far-files build/far-ext4 && mkdir build/far-files && cp programs/jlc.jl build/far-files/
+/usr/sbin/mkfs.ext4 -q -F -d build/far-files build/far-ext4 24M
+python3 tools/sparse.py unpack jinxed/src/fat/fixtures/fat32.sparse build/far-fat
+python3 tools/sparse.py unpack jinxed/src/ntfs/fixtures/ntfs.sparse build/far-ntfs
+for kind in fat ext4 ntfs; do
+  python3 - build/far-$kind.img $far build/far-$kind <<'PY'
+import struct, sys, uuid, zlib
+to, at, fat = sys.argv[1], int(sys.argv[2]), open(sys.argv[3], "rb").read()
+n = 6 << 30
+u = lambda i: uuid.UUID(int=i).bytes_le
+entry = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7").bytes_le + u(7) + struct.pack("<QQQ", at, at + len(fat) // 512 - 1, 0) + "far".encode("utf-16-le").ljust(72, b"\0")
+table = entry.ljust(128 * 128, b"\0")
+def head(here, other, where):
+    h = bytearray(struct.pack("<8sIIIIQQQQ16sQIII", b"EFI PART", 0x10000, 92, 0, 0, here, other, 34, n - 34, u(9), where, 128, 128, zlib.crc32(table)))
+    h[16:20] = struct.pack("<I", zlib.crc32(h))
+    return bytes(h)
+mbr = bytearray(512)
+mbr[446:462] = struct.pack("<B3sB3sII", 0, b"\0\2\0", 0xEE, b"\xff" * 3, 1, 0xFFFFFFFF)
+mbr[510:] = b"\x55\xaa"
+with open(to, "wb") as f:
+    f.truncate(n * 512)
+    for lba, b in ((0, mbr), (1, head(1, n - 1, 2)), (2, table), (at, fat), (n - 33, table), (n - 1, head(n - 1, 1, n - 33))):
+        f.seek(lba * 512)
+        f.write(b)
+PY
+done
+# shellcheck disable=SC2046
+BOOT_WAIT=3 BOOT_EXTRA="$(sata_disk build/far-ext4.img) $(nvme_disk build/far-ntfs.img) -device qemu-xhci -device usb-bot,id=bot -drive if=none,id=sc,format=raw,file=build/far-fat.img -device scsi-hd,bus=bot.0,lun=0,drive=sc" \
+  boot build/arcane.img big-far $(keys "ls /arcane/usb" "cat /arcane/usb/usb0/hello.txt" "cat /arcane/usb/nvme0p1/hello.txt" "cp /arcane/usb/sata0p1/jlc.jl /arcane/usb/usb0/far.jl" "run same /arcane/usb/usb0/far.jl /arcane/system/source/jlc.jl") pause2
+serial_has big-far "disk: sata0 partition 1 is ext4, in /arcane/usb/sata0p1 (read only)"
+serial_has big-far "hello from an NTFS disk"
+if grep -q "^same$" build/big-far.serial; then echo "PASS [big-far] what was copied is read back"
+else echo "FAIL [big-far] what was copied is not read back"; ok=0; fi
+dd if=build/far-fat.img of=build/far-fat bs=1M skip=$((far >> 11)) count=$(($(stat -c %s build/far-fat) >> 20)) conv=notrunc status=none
+if MTOOLS_SKIP_CHECK=1 mcopy -n -i build/far-fat ::far.jl - 2>/dev/null | cmp -s - programs/jlc.jl && /usr/sbin/fsck.fat -n build/far-fat >/dev/null
+then echo "PASS [big-far] the FAT partition has what was copied, and is sound"
+else echo "FAIL [big-far] the FAT partition is not as it should be"; ok=0; fi
+if grep -q "jinxed panic" build/big-far.serial; then echo "FAIL [big-far] unexpected panic"; ok=0; fi
+rm -rf build/far-*
 
 # flush: a USB disk that cannot write out what it holds says so, and arcane
 # does too (UAS, and the way of sticks); what it has can still be read.
@@ -3589,6 +3793,76 @@ radio_has bluetooth-hostile "a call refused: 15"
 if grep -aq "jinxed panic" build/bluetooth.serial build/bluetooth-again.serial build/bluetooth-hostile.serial; then echo "FAIL [bluetooth-hostile] unexpected panic"; ok=0; fi
 rm -f build/bluetooth-disk.img
 
+# bluetooth-audio: headphones played by tests/usb/headphones.py, that decode
+# what they are sent. They become the sound output, with a volume of their
+# own, and the card comes back when they go; they call and ask for the sound
+# themselves; with a slow radio they get fewer bits, and no gap. Then after a
+# suspend; then those from before all that, whose buttons reach a program,
+# after two that nobody can play to and junk on every channel, so much that
+# an answer is lost and the stream has to be agreed on anew.
+rm -f build/phones.wav
+usb_devices dongle
+bus="-device qemu-xhci,id=x $(usb_redir dongle bus=x.0,port=1)"
+radio buffers,1021,8 show,phones | sed 's/^usb://' >> build/usbdev/say
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_VGA=std BOOT_SOUND=build/bluetooth-audio.wav BOOT_EXTRA="$bus" \
+  boot build/arcane.img bluetooth-audio until:bluetooth:on $(keys "run beep 440 500" "bluetooth scan") pause2 $(keys "bluetooth" "bluetooth pair 9") until:sound:now:Bluetooth pause2 \
+  $(keys "run beep 660 2000") pause3 $(keys "volume") $(keys "volume 30") pause1 $(radio volume,phones,100) pause1 $(keys "volume" "bluetooth") \
+  $(radio lose,phones) until:sound:now:AC pause1 $(keys "volume" "run beep 300 500") pause1 $(radio call,phones) until:sound:now:Bluetooth pause4 \
+  $(keys "run beep 880 4000") pause5 $(radio slow,30000) $(keys "run beep 550 8000") pause9 $(radio wav,phones,build/phones.wav) pause3
+kill "$usb_pid"
+for line in "  9  audio, not paired: Phones" "bluetooth: paired with 0C:11:22:33:44:10 (P-256, no code, its keys are ignored)" "bluetooth: audio connected (48000 Hz, Joint, 16 blocks, 51 bits)" \
+  "volume: 50%" "volume: 79%" "9  audio, connected: Phones" "volume: 80%" "notification: arcane: sound output"; do
+  serial_has bluetooth-audio "$line"
+done
+for line in "Phones: volume 38" "Phones: the PC plays" "Phones: the PC gives sound" "Phones: written" " 0 times some were lost"; do radio_has bluetooth-audio "$line"; done
+for check in "bluetooth-audio.wav 440:400-600 300:400-600" "phones.wav 660:1950-2050 880:3950-4050 550:7950-8050"; do
+  # shellcheck disable=SC2086
+  if python3 tools/check-sound.py build/$check > build/phones.check; then sed 's/\[sound\]/[bluetooth-audio]/' build/phones.check
+  else sed 's/\[sound\]/[bluetooth-audio]/' build/phones.check; ok=0; fi
+done
+pool=$(sed -n 's/.*bitpool \([0-9]*\) to 51.*/\1/p' build/usbdev/dongle.log | tail -1)
+count bluetooth-audio -lt "${pool:-99}" 40 "bits at least, with a slow radio"
+late=$(grep -ao "latest packet -\?[0-9]*" build/usbdev/dongle.log | awk '{ print $3 }' | sort -n | tail -1)
+count bluetooth-audio -lt "${late:-999}" 150 "ms that a packet came late at most"
+
+rm -f build/phones.wav
+usb_devices dongle
+radio buffers,1021,8 show,phones | sed 's/^usb://' >> build/usbdev/say
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=150 BOOT_UNTIL=20 BOOT_EXTRA="$bus" \
+  boot build/arcane.img bluetooth-audio-sleep until:bluetooth:on $(keys "bluetooth scan") pause2 $(keys "bluetooth pair 9") until:audio:connected pause1 $(keys "suspend") $(wake) until:awake:after pause6 \
+  $(keys "bluetooth" "run beep 700 1000") pause2 $(radio wav,phones,build/phones.wav) pause2
+kill "$usb_pid"
+serial_has bluetooth-audio-sleep "suspend: awake after"
+count bluetooth-audio-sleep -eq "$(grep -ac "bluetooth: audio connected" build/bluetooth-audio-sleep.serial)" 2 "times the headphones connected"
+if python3 tools/check-sound.py build/phones.wav 700:950-1050 > build/phones.check; then sed 's/\[sound\]/[bluetooth-audio-sleep]/' build/phones.check
+else sed 's/\[sound\]/[bluetooth-audio-sleep]/' build/phones.check; ok=0; fi
+
+rm -rf build/phones-root && cp -r build/root build/phones-root
+[ -f build/linux-tests/wltest ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
+[ -f build/linux-tests/wltest ] && cp build/linux-tests/wltest build/phones-root/arcane/home/
+rm -f build/phones-disk.img
+jfs/target/release/mkjfs build/phones-disk.img build/phones-root >/dev/null
+rm -f build/phones.wav
+usb_devices dongle
+radio buffers,1021,8 show,caps,mute,old | sed 's/^usb://' >> build/usbdev/say
+# shellcheck disable=SC2046
+BOOT_TIMEOUT=200 BOOT_UNTIL=20 BOOT_VGA=std BOOT_DISK=build/phones-disk.img BOOT_EXTRA="$bus" \
+  boot build/arcane.img bluetooth-audio-old until:bluetooth:on $(keys "bluetooth scan") pause2 $(keys "bluetooth" "bluetooth pair 9") until:cannot:play pause1 $(keys "bluetooth") \
+  $(keys "bluetooth pair 10") pause8 $(keys "bluetooth" "bluetooth pair 11") until:audio:connected pause3 $(radio junk) pause20 $(keys "bluetooth" "run beep 440 2000") pause3 \
+  $(radio pause,old press,old,41) pause1 $(keys "volume" "run wltest") pause4 $(radio press,old,4B press,old,46) pause1 q pause1 $(radio wav,old,build/phones.wav) pause2
+kill "$usb_pid"
+for line in "Caps: arcane cannot play to it" "Mute: arcane cannot play to it" "bluetooth: audio connected (44100 Hz, Joint, 16 blocks, 53 bits)" "volume: 85%"; do
+  serial_has bluetooth-audio-old "$line"
+done
+if [ -f build/linux-tests/wltest ]; then for k in 163 164; do serial_has bluetooth-audio-old "wl: key $k down"; done
+else echo "SKIP [bluetooth-audio-old] its keys in a program: no wltest"; fi
+if python3 tools/check-sound.py build/phones.wav 440:1950-2050 > build/phones.check; then sed 's/\[sound\]/[bluetooth-audio-old]/' build/phones.check
+else sed 's/\[sound\]/[bluetooth-audio-old]/' build/phones.check; ok=0; fi
+if grep -aq "jinxed panic" build/bluetooth-audio*.serial; then echo "FAIL [bluetooth-audio] unexpected panic"; ok=0; fi
+rm -rf build/phones-root build/phones-disk.img
+
 # usb-pads: gamepads, which Linux programs read in /dev/input (tests/usb/pad.c):
 # a wired Xbox 360 one on xHCI; then, for an i386 program that waits for one
 # to come, a HID one on a UHCI controller, taken out at the end.
@@ -3687,6 +3961,40 @@ if [ -f build/linux-tests/wltest ]; then
   for line in "mouse: PS/2 with a wheel" "wl: button 0x113" "wl: button 0x114" "wl: axis 0 10"; do serial_has ps2-buttons "$line"; done
 fi
 rm -rf build/inputs-root build/inputs-disk.img build/usb-inputs.wav
+
+# touchpad: a Precision touchpad (on USB; those on I2C and Bluetooth go the
+# same way from their reports on) is told to say where its fingers are, and
+# moves the pointer, clicks, and scrolls a Linux window by the finger; again
+# after a suspend. Then its rows in the settings.
+usb_devices ptp
+rm -rf build/touchpad-root && cp -r build/root build/touchpad-root
+[ -f build/linux-tests/wltest ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
+if [ -f build/linux-tests/wltest ]; then
+  cp build/linux-tests/wltest build/touchpad-root/arcane/home/
+  rm -f build/touchpad-disk.img
+  jfs/target/release/mkjfs build/touchpad-disk.img build/touchpad-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_DISK=build/touchpad-disk.img BOOT_EXTRA="-m 1G -device qemu-xhci,id=x $(usb_redir ptp bus=x.0,port=1)" \
+    boot build/arcane.img touchpad $(keys "run wltest") pause4 usb:ptp=move:-35:-15 pause1 usb:ptp=tap:1 pause1 usb:ptp=tap:2 pause1 usb:ptp=press:1 pause1 \
+    usb:ptp=scroll:0:20 pause1 usb:ptp=scroll:30:0 pause1 q pause2 \
+    $(keys "suspend") $(wake) until:awake:after pause4 $(keys "run wltest") pause4 usb:ptp=tap:2 pause1 q
+  kill "$usb_pid"
+  serial_has touchpad "usb: xHCI, 8 ports, 0 keyboards, 1 mice, 0 hubs"
+  for line in "wl: button 0x110" "wl: button 0x111" "wl: axis source 1" "wl: axis 0 stop" "wl: axis 1 stop" "suspend: awake after"; do serial_has touchpad "$line"; done
+  count touchpad -eq "$(grep -c "wl: button 0x111" build/touchpad.serial)" 2 "right clicks, one before and one after the suspend"
+  count touchpad -eq "$(grep -c "wl: button 0x110" build/touchpad.serial)" 2 "left clicks: a tap and a press"
+  count touchpad -eq "$(grep -c "report 3: 0303" build/usbdev/ptp.log)" 2 "times it was asked for its fingers"
+  if grep -q "jinxed panic" build/touchpad.serial; then echo "FAIL [touchpad] unexpected panic"; ok=0; fi
+else kill "$usb_pid"; echo "SKIP [touchpad] no wltest"; fi
+usb_devices ptp
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir ptp bus=x.0,port=1)" \
+  boot build/arcane.img touchpad-settings $(mouse 302,782 click pause1 290,409 click pause1 shot:touchpad-settings-1 572,376 click pause1 shot:touchpad-settings-2 1077,84 click pause1) \
+  $(keys "cat /arcane/system/touchpad.txt")
+kill "$usb_pid"
+serial_has touchpad-settings "natural 0"
+same_box touchpad-settings-1 touchpad-settings-2 550 360 50 30 not
+rm -rf build/touchpad-root build/touchpad-disk.img
 
 # tablets: absolute pointers, as virtual machines give: a USB one on EHCI
 # and a virtio one; Wacom's, which is a mouse until told otherwise; a virtio
@@ -4098,7 +4406,7 @@ store_server=$!
 # shellcheck disable=SC2046
 BOOT_VGA=std BOOT_TIMEOUT=240 BOOT_DISK=build/store.img BOOT_EXTRA="-nic user,model=e1000" boot build/arcane.img store $(mouse \
   40,780 click 450,430 click pause6 shot:store-list 300,285 click pause1 880,225 click pause15 shot:store-in \
-  40,780 click pause1 shot:store-menu 450,462 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
+  40,780 click pause1 shot:store-menu 450,558 click pause5 378,782 rclick 440,708 click pause1 shot:store-window \
   880,400 click 880,225 click 880,225 click pause4 340,782 click pause1 453,167 click pause1 \
   150,782 click pause4 m y ret pause5 150,782 click p l a ctrl-o ret pause5 112,782 click) \
   $(keys "cat /arcane/system/taskbar.txt" "run flat install org.jiro.Greedy") pause8
@@ -4119,11 +4427,11 @@ for line in "window: LANG=fr_FR.UTF-8 [--menu] [two words]" "window: bonjour" "w
 for line in "org.jiro.Greedy: sa nouvelle version veut aussi lire, modifier et supprimer tous vos fichiers : installez-la à nouveau pour accepter" \
   "app/org.jiro.Hello/x86_64/stable : à jour" "window: shown"; do serial_has store-next "$line"; done
 # The picture: in the list, in the menu, on the taskbar; its window.
-for at in "store-list 237 288" "store-menu 425 462" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
+for at in "store-list 237 288" "store-menu 425 558" "store-window 340 782" "store-window 345 250" "store-pinned 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0
 done
-for at in "store-end 425 462" "store-end 340 782"; do
+for at in "store-end 425 558" "store-end 340 782"; do
   # shellcheck disable=SC2086
   pixel $at 2a6fb0 not
 done
@@ -4593,7 +4901,7 @@ report_clean() {
     echo "FAIL [$1] something personal is in the report"; grep -aiE '([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9]{1,3}\.){3}[0-9]{1,3}|secret|SERIAL77' "build/$1.txt" | head -5; ok=0
   else echo "PASS [$1] nothing personal in it"; fi
 }
-BOOT_VGA=std BOOT_EXTRA="-smbios type=1,manufacturer=Maker,product=Laptop,serial=SERIAL77 -device qemu-xhci -drive if=none,id=s,format=raw,file=build/report-stick.img -device usb-storage,drive=s,serial=SERIAL77 -device usb-ccid -device ich9-intel-hda" \
+BOOT_VGA=std BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/i2c.aml -smbios type=1,manufacturer=Maker,product=Laptop,serial=SERIAL77 -device qemu-xhci -drive if=none,id=s,format=raw,file=build/report-stick.img -device usb-storage,drive=s,serial=SERIAL77 -device usb-ccid -device ich9-intel-hda" \
   boot build/arcane.img report-jsh $(keys "ls /arcane/usb/usb0/my-secret.txt" "write my-secret.txt words" "report") pause3
 serial_has report-jsh "written: /arcane/usb/usb0/ARCANE-REPORT.TXT"
 mtype -i build/report-stick.img ::ARCANE-REPORT.TXT > build/report-jsh.txt
@@ -4603,6 +4911,11 @@ report_has report-jsh "timer: PIT"
 report_has report-jsh "ata0: ATA, QEMU HARDDISK"
 report_has report-jsh "== Not driven =="
 report_has report-jsh "08e6:4433"
+# Devices on I2C that the ACPI code tells of, on controllers QEMU has not.
+report_has report-jsh "address 0x2c, 400 kHz, a pin for its interrupt, controller 00:15.1: no controller answers"
+report_has report-jsh "address 0x3a, 100 kHz, interrupt 35 (level low), controller at 0xfedc4000 (Amd150): no controller answers"
+report_has report-jsh "not used: the firmware shares the bus"
+report_has report-jsh "4 keyboards, touchpads or touch screens on I2C: why is said above"
 report_has report-jsh "jyu: ready - type help"
 report_clean report-jsh
 BOOT_VGA=std boot build/arcane.img report-none $(keys "report")

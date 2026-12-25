@@ -335,6 +335,36 @@ static void pipe_program(void) {
     if (waitpid(p, &st, 0) != p || st) bad("the end of the pipe");
 }
 
+/* The AVX registers and the rounding mode go with a thread from CPU to CPU. */
+__attribute__((target("avx"))) static void *keeps(void *arg) {
+    long me = (long)arg, n = sysconf(_SC_NPROCESSORS_ONLN);
+    uint64_t v = me * 0x0101010101010101ull, is[4];
+    unsigned mode = 0x1f80 | (me & 3) << 13, is_mode, usual = 0x1f80;
+    for (long i = me; now() < until; i++) {
+        cpu_set_t set;
+        CPU_ZERO(&set);
+        CPU_SET(i % n, &set);
+        sched_setaffinity(0, sizeof set, &set);
+        for (int k = 0; k < 10; k++) {
+            __asm__ volatile("vbroadcastsd %2, %%ymm9\n ldmxcsr %3\n mov %5, %%eax\n syscall\n mov $100000, %%ecx\n"
+                             "1: dec %%ecx\n jnz 1b\n vmovups %%ymm9, %0\n stmxcsr %1\n ldmxcsr %4"
+                             : "=m"(is), "=m"(is_mode) : "m"(v), "m"(mode), "m"(usual), "i"(SYS_sched_yield) : "rax", "rcx", "r11", "xmm9", "memory");
+            for (int j = 0; j < 4; j++)
+                if (is[j] != v) bad("another thread's AVX registers");
+            if ((is_mode & ~0x3f) != mode) bad("another thread's rounding mode");
+        }
+    }
+    return arg;
+}
+
+static void register_program(void) {
+    pthread_t t[CPUS + 2];
+    if (!__builtin_cpu_supports("avx")) return;
+    for (long i = 0; i < CPUS + 2; i++)
+        if (pthread_create(&t[i], 0, keeps, (void *)(i + 1))) bad("pthread_create");
+    for (int i = 0; i < CPUS + 2; i++) pthread_join(t[i], 0);
+}
+
 static int all(void (*const what[])(void), int n) {
     for (int i = 0; i < n; i++) {
         pid_t p = fork();
@@ -489,10 +519,41 @@ static void takes(void) {
         for (int k = 0; k < 4; k++)
             for (int i = 0; i < 256; i++) {
                 if (p[i * 512] != (k ? 7u : 0u)) bad("another program wrote in this one");
-                p[i * 512] = 7;
+                p[i * 512] = p[i * 512 + 511] = 7;
             }
         munmap(p, 256 * PAGE);
     }
+}
+
+/* Two threads touch new pages at the same moment: neither may see what
+ * another program (`takes`) left in them. */
+static _Atomic long go, looked;
+static void look(void) {
+    for (int i = 0; i < 256; i++)
+        if (*(volatile uint64_t *)(fresh + i * PAGE + PAGE - 8)) bad("a new page with something in it");
+}
+static void *peeks(void *arg) {
+    for (long r = 1;; r++) {
+        while (go != r)
+            if (go < 0) return arg;
+        look();
+        looked = r;
+    }
+}
+
+static void new_pages(void) {
+    pthread_t t;
+    if (pthread_create(&t, 0, peeks, 0)) bad("pthread_create");
+    for (long r = 1; now() < until; r++) {
+        fresh = mmap(0, 256 * PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (fresh == MAP_FAILED) bad("mmap");
+        go = r;
+        look();
+        while (looked != r) ;
+        munmap(fresh, 256 * PAGE);
+    }
+    go = -1;
+    pthread_join(t, 0);
 }
 
 int main(int argc, char **argv) {
@@ -503,12 +564,12 @@ int main(int argc, char **argv) {
     self = argv[0];
     until = now() + seconds;
     if (!strcmp(what, "stress")) {
-        void (*const parts[])(void) = {memory_program, futex_program, process_program, pipe_program};
-        if (!all(parts, 4)) return 1;
+        void (*const parts[])(void) = {memory_program, futex_program, process_program, pipe_program, register_program};
+        if (!all(parts, 5)) return 1;
         puts("cpus: stress ok");
     } else if (!strcmp(what, "hostile")) {
-        void (*const parts[])(void) = {races, frames, stale, takes};
-        if (!all(parts, 4)) return 1;
+        void (*const parts[])(void) = {races, frames, stale, takes, new_pages};
+        if (!all(parts, 5)) return 1;
         puts("cpus: hostile ok");
     } else {
         return speed();

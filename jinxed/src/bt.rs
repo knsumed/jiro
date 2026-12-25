@@ -13,14 +13,20 @@
 //! - `l2cap`: the channels of a link, classic and LE
 //! - `smp`: pairing over LE; `toolbox`: its functions
 //! - `gatt`: the client for keyboards and mice over LE (HOGP), and batteries
-//! - `sdp`: what a classic device says it is
+//! - `sdp`: what a classic device says it is, and what arcane is
+//! - `avdtp`: a stream of sound agreed on; `a2dp` and `sbc`: what is in it
+//! - `avrcp`: the buttons and the volume of headphones
 //! - `bonds`: the paired devices' file
 
+pub mod a2dp;
+pub mod avdtp;
+pub mod avrcp;
 pub mod bonds;
 pub mod gatt;
 pub mod hci;
 pub mod host;
 pub mod l2cap;
+pub mod sbc;
 pub mod sdp;
 pub mod smp;
 pub mod toolbox;
@@ -85,6 +91,8 @@ pub enum Class {
     /// An input device that says no more: a gamepad, or a remote.
     #[default]
     Input,
+    /// Headphones, speakers.
+    Audio,
 }
 
 impl Class {
@@ -94,7 +102,14 @@ impl Class {
             Class::Keyboard => lang::key!("keyboard"),
             Class::Mouse => lang::key!("mouse"),
             Class::Input => lang::key!("controller"),
+            Class::Audio => lang::key!("audio"),
         }
+    }
+
+    /// Nothing it could type is taken: no one has to say that it is the right
+    /// one, when it shows no code.
+    pub fn is_harmless(self) -> bool {
+        matches!(self, Class::Mouse | Class::Audio)
     }
 }
 

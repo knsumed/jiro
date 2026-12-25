@@ -28,10 +28,10 @@ use jinxed::nic::{choose_with_air as choose, Link};
 use jinxed::tls::{self, Client};
 use jinxed::x509;
 
-use crate::e1000::E1000;
+use crate::e1000::{self, E1000};
 use crate::nics::{i8255x::I8255x, ne2k::Ne2k, pcnet::Pcnet, r8139::R8139, tulip::Tulip, vmxnet3::Vmxnet3};
 use crate::pci;
-use crate::r8169::R8169;
+use crate::r8169::{self, R8169};
 use crate::virtio_net::VirtioNet;
 use crate::xhci::{net as usb, wifi};
 use crate::sched;
@@ -86,9 +86,9 @@ macro_rules! driver {
 impl Card {
     /// The driver that takes `dev`, started, if jinxed has one.
     fn take(dev: pci::Device, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<Card> {
-        let c = E1000::init(dev, frames, ram).map(Card::Intel);
+        let c = e1000::init(dev, frames, ram).map(Card::Intel);
         let c = c.or_else(|| R8139::init(dev, frames).map(Card::Realtek100));
-        let c = c.or_else(|| R8169::init(dev, frames, ram).map(Card::Realtek));
+        let c = c.or_else(|| r8169::init(dev, frames, ram).map(Card::Realtek));
         let c = c.or_else(|| VirtioNet::init(dev, frames).map(Card::Virtio));
         let c = c.or_else(|| Vmxnet3::init(dev, frames, ram).map(Card::Vmware));
         let c = c.or_else(|| I8255x::init(dev, frames).map(Card::Intel100));

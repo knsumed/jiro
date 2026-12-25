@@ -46,14 +46,17 @@ fn clock() -> &'static mut Clock {
 }
 
 impl Clock {
+    fn ns(&self, cycles: u64) -> u64 {
+        // A CPU may sleep for days: more than 64 bits on the way.
+        (cycles as u128 * 1_000_000).checked_div(self.rate as u128).unwrap_or(0) as u64
+    }
+
     /// The time on this CPU since the last call, until its counter was at
     /// `now`, was that of the task it runs: spent in jinxed, or not.
     fn charge(&mut self, jinxed: bool, now: u64) {
         let cpu = cpus::me();
-        // Never past what the multiplication holds (an hour and more).
-        let cycles = now.saturating_sub(self.last[cpu]).min(1 << 44);
+        let ns = self.ns(now.saturating_sub(self.last[cpu]));
         self.last[cpu] = now;
-        let ns = (cycles * 1_000_000).checked_div(self.rate).unwrap_or(0);
         match sched::running_here() {
             None => self.idle[cpu] += ns,
             Some(slot) => {
@@ -120,9 +123,12 @@ pub fn of(slot: usize) -> Spent {
     clock().spent[slot]
 }
 
-/// CPU time in ns on `cpu` of all programs, of jinxed for them, and of nobody.
+/// CPU time in ns on `cpu` of all programs, of jinxed for them, and of nobody
+/// (one that has slept for long, too: it counts that once it wakes).
 pub fn machine(cpu: usize) -> (Spent, u64) {
-    (clock().total[cpu], clock().idle[cpu])
+    let c = clock();
+    let asleep = if sched::idle_on(cpu) { c.ns(tsc().saturating_sub(c.last[cpu])) } else { 0 };
+    (c.total[cpu], c.idle[cpu] + asleep)
 }
 
 /// The changes of task.

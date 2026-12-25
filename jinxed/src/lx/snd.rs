@@ -20,8 +20,6 @@ use crate::{process, sched, sound};
 const PLAYS: usize = 8;
 const RECORDS: usize = 4;
 const ALL: usize = PLAYS + RECORDS;
-/// Frames mixed and not heard yet, on any card: 40 ms.
-const LATE: u64 = 1920;
 const POLLERR: i16 = 0x8;
 const POLLRDNORM: i16 = 0x40;
 const POLLWRNORM: i16 = 0x100;
@@ -364,7 +362,7 @@ pub fn pcm(lx: &mut Lx, root: u64, fd: i64, r: u64, at: u64) -> Result<i64, i64>
     // Its times are the program's clock's: the day's, or since the start.
     let ahead = if s.s.clock == 0 { misc::real_ns() - now } else { 0 };
     let time = |ns| ns + ahead;
-    let late = if s.s.runs() && !s.s.capture { LATE } else { 0 };
+    let late = if s.s.runs() && !s.s.capture { sound::late() } else { 0 };
     match r {
         req::VERSION => return put(lx, root, at, &PCM_VERSION.to_le_bytes()),
         req::INFO => pcm_info(arg(lx, root, at)?, s.s.capture, if s.s.capture { id as u32 - PLAYS as u32 } else { id as u32 }),

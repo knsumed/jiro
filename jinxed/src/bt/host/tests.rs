@@ -9,6 +9,7 @@ struct Outside {
     attached: Vec<(Vec<u8>, bool)>,
     reports: Vec<Vec<u8>>,
     detached: usize,
+    pressed: Vec<avrcp::Said>,
     seed: u8,
 }
 
@@ -29,6 +30,9 @@ impl World for Outside {
     }
     fn detach(&mut self, _: u8) {
         self.detached += 1;
+    }
+    fn pressed(&mut self, what: avrcp::Said) {
+        self.pressed.push(what);
     }
     fn log(&mut self, _: core::fmt::Arguments) {}
 }
@@ -209,9 +213,12 @@ fn a_classic_keyboard_pairs_types_and_comes_back() {
     b.say(0x41, &[0xA1, 9]);
     b.say(0x43, &[0xA1, 9]);
     assert_eq!(b.w.reports, [[1, 2, 3]]);
-    b.h.lights(4, 0, &[2]);
+    b.h.tell(4, false, 0, &[2]);
     b.run(1);
     assert_eq!(b.heard().last(), Some(&(0x72, vec![0xA2, 2])));
+    b.h.tell(4, true, 3, &[3]);
+    b.run(1);
+    assert_eq!(b.heard().last(), Some(&(0x71, vec![0x53, 3, 3])), "a setting goes the other way");
 
     // It goes, and calls again: the key kept proves who it is.
     b.event(0x05, &[0, 0x40, 0, 8]);
@@ -466,4 +473,305 @@ fn nonsense_never_panics() {
             assert!(b.h.out.pools.iter().all(|p| p.free <= 300 || p.len != 0x153));
         }
     }
+}
+
+const PHONES: [u8; 3] = [0x18, 0x04, 0x24];
+
+impl Bench {
+    /// `n` ticks with a note, or silence, in the mixer: how many frames it
+    /// gave.
+    fn plays(&mut self, n: usize, volume: u8, sound: i16) -> usize {
+        let mut taken = 0;
+        for _ in 0..n {
+            self.run(1);
+            self.h.play(self.now * 1000, Some(volume), &mut |b, _| {
+                taken += b.len() / 2;
+                b.fill(sound);
+            });
+        }
+        self.run(1);
+        taken
+    }
+
+    /// Paired headphones, found out to be some, whose channel for signals is
+    /// open: 0x41 here, 0x71 there.
+    fn phones(&mut self) {
+        self.call(PHONES);
+        self.event(0x32, &[&KBD[..], &[3, 0, 0]].concat());
+        self.event(0x33, &[&KBD[..], &5u32.to_le_bytes()].concat());
+        self.run(1);
+        assert!(self.told(hci::CONFIRM).is_some() && self.h.view().question.is_none());
+        self.keyed(7, 2, 16);
+        self.open(0x40);
+        assert!(self.heard().iter().any(|(cid, q)| *cid == 0x70 && q[8..10] == [0x11, 0x0B]));
+        let record = [0x35, 23, 0x35, 21, 9, 0, 4, 0x35, 16, 0x35, 6, 0x19, 1, 0, 9, 0, 0x19, 0x35, 6, 0x19, 0, 0x19, 9, 1, 3];
+        self.say(0x40, &[&[7, 0, 1, 0, 28, 0, 25][..], &record, &[0]].concat());
+        self.run(1);
+        self.open(0x41);
+    }
+
+    /// The signal for the stream they were last sent is accepted, with `more`.
+    fn accept(&mut self, signal: u8, more: &[u8]) -> Vec<u8> {
+        self.run(1);
+        let all = self.heard();
+        let (_, p) = all.iter().rev().find(|(cid, p)| *cid == 0x71 && p[1] == signal).unwrap_or_else(|| panic!("no {signal} in {all:?}"));
+        self.say(0x41, &[&[p[0] | 2, signal], more].concat());
+        p.clone()
+    }
+
+    fn agreed(&mut self) {
+        self.accept(1, &[8, 8]);
+        self.accept(12, &[1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53, 8, 0]);
+        assert_eq!(self.accept(3, &[])[4..], [1, 0, 7, 6, 0, 0, 0x11, 0x15, 2, 51, 8, 0]);
+        self.accept(6, &[]);
+        self.run(1);
+        self.open(0x42);
+    }
+}
+
+#[test]
+fn headphones_play_and_come_back() {
+    let mut b = bench("");
+    b.phones();
+    assert_eq!(b.device("Kbd").status, Status::Connecting);
+    assert!(b.h.play(0, Some(80), &mut |_, _| {}).is_none());
+    b.agreed();
+    assert_eq!((b.device("Kbd").status, b.device("Kbd").class, b.h.plays()), (Status::Connected, Class::Audio, Some(Name::new("Kbd"))));
+    // Silence is not sent, but programs go on.
+    let taken = b.plays(100, 80, 0);
+    assert!((47_000..49_000).contains(&taken), "{taken}");
+    // The buttons' channel is asked for meanwhile: they refuse it.
+    let all = b.heard();
+    assert!(all.iter().all(|(cid, _)| *cid == 1), "{all:?}");
+    let asked = all.iter().find(|(_, p)| p[0] == 2 && p[4..6] == [0x17, 0]).unwrap();
+    b.say(1, &[3, asked.1[1], 8, 0, 0, 0, 0x43, 0, 2, 0, 0, 0]);
+    // The first sound waits for their yes; then it goes.
+    let taken = b.plays(10, 80, 1000);
+    assert!(taken < 1000, "{taken}");
+    b.accept(7, &[]);
+    b.plays(100, 80, 1000);
+    // In two pieces each.
+    let all = b.heard();
+    let n = all.iter().filter(|(cid, p)| *cid == 0x72 && p[..2] == [0x80, 0x60]).count();
+    assert!((75..82).contains(&n) && 2 * n == all.len(), "{n} of {}", all.len());
+    // A while of silence: they rest.
+    b.plays(505, 80, 0);
+    b.accept(9, &[]);
+    assert!(b.plays(10, 80, 0) > 0 && b.heard().is_empty());
+    // Again; they stop it, and it is not forced on them.
+    b.plays(2, 80, 1000);
+    b.accept(7, &[]);
+    b.plays(5, 80, 1000);
+    b.say(0x41, &[0x50, 9, 4]);
+    b.run(1);
+    b.heard();
+    b.plays(300, 80, 1000);
+    assert_eq!(b.heard(), []);
+    b.plays(110, 80, 0);
+    b.plays(5, 80, 1000);
+    assert!(b.heard().iter().any(|(cid, p)| *cid == 0x71 && p[1] == 7));
+
+    // Kept, and back: they open all themselves.
+    let mut file = String::new();
+    b.h.write(&mut file).unwrap();
+    assert!(file.contains("audio") && file.contains("report 0103"));
+    let mut b = bench(&file);
+    b.run(3);
+    b.event(0x03, &[&[4, 0, 0][..], &KBD, &[1, 0]].concat());
+    b.event(0x04, &[&KBD[..], &PHONES, &[1]].concat());
+    b.linked();
+    b.event(0x06, &[0, 0x40, 0]);
+    b.event(0x08, &[0, 0x40, 0, 2]);
+    b.run(1);
+    b.event(0x0E, &[1, 0x08, 0x14, 0, 0x40, 0, 16]);
+    b.heard();
+    let theirs = |b: &mut Bench, psm: u8, n: u8| {
+        b.say(1, &[2, 6, 4, 0, psm, 0, 0x70 + n, 0]);
+        b.run(1);
+        let id = b.heard()[1].1[1];
+        b.say(1, &[5, id, 6, 0, 0x40 + n, 0, 0, 0, 0, 0]);
+        b.say(1, &[4, 9, 4, 0, 0x40 + n, 0, 0, 0]);
+        b.run(1);
+        b.heard();
+    };
+    // It never types.
+    b.say(1, &[2, 6, 4, 0, 0x11, 0, 0x75, 0]);
+    b.run(1);
+    assert_eq!(b.heard()[0].1[8..10], [2, 0]);
+    theirs(&mut b, 0x19, 0);
+    b.say(0x40, &[0x10, 3, 4, 8, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53]);
+    b.say(0x40, &[0x20, 6, 4]);
+    b.run(1);
+    assert_eq!(b.heard().iter().map(|h| h.1.clone()).collect::<Vec<_>>(), [[0x12, 3], [0x22, 6]]);
+    theirs(&mut b, 0x19, 1);
+    assert_eq!(b.device("Kbd").status, Status::Connected);
+    b.say(0x40, &[0x30, 7, 4]);
+    b.plays(20, 80, 1000);
+    assert!(b.heard().iter().filter(|(cid, _)| *cid == 0x71).count() > 10);
+
+    // Their buttons, and one volume for both.
+    theirs(&mut b, 0x17, 2);
+    b.say(0x42, &[0x10, 0x11, 0x0E, 0, 0x48, 0x7C, 0x4B, 0]);
+    assert_eq!(b.w.pressed, [avrcp::Said::Key(0x19)]);
+    // `open` asked with label 1: they can, and are at half.
+    b.say(0x42, &[0x12, 0x11, 0x0E, 12, 0x48, 0, 0, 0x19, 0x58, 0x10, 0, 0, 3, 3, 1, 13]);
+    b.say(0x42, &[0x22, 0x11, 0x0E, 15, 0x48, 0, 0, 0x19, 0x58, 0x31, 0, 0, 2, 13, 64]);
+    assert_eq!(b.w.pressed[1..], [avrcp::Said::Volume(50)]);
+    let mut loud = 0;
+    let heard = b.h.play(b.now * 1000 + 100_000, Some(50), &mut |_, v| loud = v);
+    assert_eq!((heard, loud), (Some(Heard { volume: Some(50), late: 150 }), 100));
+    b.run(1);
+    b.heard();
+    b.plays(1, 30, 1000);
+    assert!(b.heard().iter().any(|(cid, p)| *cid == 0x72 && p[9] == 0x50 && p[13] == 38));
+    // They ask what arcane is.
+    theirs(&mut b, 1, 3);
+    b.say(0x43, &[6, 0, 9, 0, 15, 0x35, 3, 0x19, 0x11, 0x0A, 1, 0, 0x35, 5, 0x0A, 0, 0, 0xFF, 0xFF, 0]);
+    b.run(1);
+    assert_eq!(b.heard()[0].1[0], 7);
+
+    // The stream is closed for another: they are still there.
+    b.say(0x40, &[0x30, 8, 4]);
+    b.say(1, &[6, 9, 4, 0, 0x41, 0, 0x71, 0]);
+    b.plays(5, 30, 1000);
+    assert_eq!(b.device("Kbd").status, Status::Connected);
+    // The signals too: they leave.
+    b.say(1, &[6, 9, 4, 0, 0x40, 0, 0x70, 0]);
+    b.run(3);
+    assert!(b.told(hci::DISCONNECT).is_some());
+    assert_eq!((b.h.plays(), b.h.play(0, Some(1), &mut |_, _| {})), (None, None));
+}
+
+#[test]
+fn headphones_that_take_nothing() {
+    let mut b = bench("");
+    b.phones();
+    b.accept(1, &[8, 8]);
+    b.accept(12, &[1, 0, 7, 8, 0, 2, 0x80, 1, 0x8C, 4, 0xE2, 0]);
+    b.run(3);
+    assert_eq!((b.note(), b.device("Kbd").status), ("arcane cannot play to it", Status::Paired));
+    // Not even known as such by their record.
+    let mut b = bench("");
+    b.call(PHONES);
+    b.event(0x33, &[&KBD[..], &5u32.to_le_bytes()].concat());
+    b.keyed(7, 2, 16);
+    b.open(0x40);
+    b.say(0x40, &[7, 0, 1, 0, 5, 0, 2, 0x35, 0, 0]);
+    b.run(3);
+    assert_eq!(b.note(), "arcane cannot play to it");
+}
+
+/// The radio takes nothing more: what the sound leaves is not without end,
+/// signals go first, and the adapter's last buffer is theirs.
+#[test]
+fn a_radio_that_is_full() {
+    let mut b = bench("");
+    b.phones();
+    b.agreed();
+    b.plays(2, 80, 1000);
+    b.accept(7, &[]);
+    b.heard();
+    let mut d = [0; ACL_MAX];
+    let mut out = vec![];
+    for _ in 0..100 {
+        b.now += 10;
+        b.h.tick(b.now, &mut b.w);
+        b.h.play(b.now * 1000, Some(80), &mut |b, _| b.fill(1000));
+        while let Some(n) = b.h.next_data(&mut d) {
+            out.push(d[..n].to_vec());
+        }
+    }
+    assert_eq!((out.len(), b.h.out.pools[0].free), (3, 1));
+    assert!(b.h.out.all.iter().flatten().count() <= 9);
+    // The second packet is half there: its rest goes first, then the answer.
+    b.say(0x41, &[0x10, 1]);
+    assert!(b.h.next_data(&mut d).is_none());
+    b.event(0x13, &[1, 0x40, 0, 3, 0]);
+    b.h.next_data(&mut d).unwrap();
+    assert_eq!(d[1] >> 4, 1);
+    let next: [_; 2] = core::array::from_fn(|_| {
+        b.h.next_data(&mut d).unwrap();
+        (d[1] >> 4, le16(&d, 6).unwrap())
+    });
+    // (The channel for the buttons is asked for too.)
+    assert_eq!(next, [(0, 1), (0, 0x71)]);
+}
+
+#[test]
+fn nonsense_from_headphones() {
+    let mut x = 7u32;
+    let mut random = |n: u32| {
+        x = x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        (x >> 16) % n
+    };
+    for round in 0..40 {
+        let mut b = bench("");
+        b.phones();
+        if round % 4 != 0 {
+            b.agreed();
+        }
+        for _ in 0..1500 {
+            let n = random(30) as usize;
+            let mut p: Vec<u8> = (0..n).map(|_| [random(256), random(20), 4, 0x40 + random(6), 0x70 + random(6), 0][random(6) as usize] as u8).collect();
+            let cid = [1, 0x40, 0x41, 0x41, 0x42, 0x43][random(6) as usize];
+            // Signals of the right length, a channel for what they may have.
+            if cid == 1 && n > 8 {
+                p[2..4].copy_from_slice(&(n as u16 - 4).to_le_bytes());
+                (p[0], p[4], p[5]) = (random(12) as u8, [0x19, 0x17, 1, 0x41][random(4) as usize], 0);
+            }
+            b.say(cid, &p);
+            if random(3) == 0 {
+                let sound = random(2) as i16 * 900;
+                b.plays(1, random(101) as u8, sound);
+            }
+        }
+        assert!(b.h.out.pools[0].free <= 4 && b.w.attached.is_empty());
+    }
+}
+
+/// After junk in each of their channels the stream is agreed on anew.
+#[test]
+fn headphones_that_send_junk() {
+    let mut b = bench("");
+    b.phones();
+    b.agreed();
+    b.plays(60, 80, 0);
+    b.open(0x43);
+    for cid in [0x41, 0x42, 0x43] {
+        for n in 0..40u8 {
+            b.plays(1, 80, 0);
+            b.say(cid, &vec![0xFF; n as usize]);
+            b.say(cid, &[&[n << 4, n][..], &vec![4; n as usize]].concat());
+            b.say(cid, &[&[n << 4, 0x11, 0x0E, 1, 0x48, 0, 0, 0x19, 0x58, 0x10 + n, 0, 0xFF, 0xFF][..], &vec![3; n as usize]].concat());
+            b.run(1);
+        }
+    }
+    assert_eq!(b.device("Kbd").status, Status::Connected, "{}", b.note());
+    b.run(100);
+    b.accept(1, &[8, 8]);
+    b.accept(12, &[1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53, 8, 0]);
+    b.accept(3, &[]);
+    b.accept(6, &[]);
+    b.run(1);
+    assert!(b.told(hci::DISCONNECT).is_none(), "{}", b.note());
+}
+
+/// They close the stream and agree on one at once: the channel of the first,
+/// closed after that, does not take the second with it.
+#[test]
+fn headphones_change_their_mind() {
+    let mut b = bench("");
+    b.phones();
+    b.agreed();
+    b.say(0x41, &[0x10, 8, 4]);
+    b.say(0x41, &[0x20, 3, 4, 8, 1, 0, 7, 6, 0, 0, 0x11, 0x15, 2, 51]);
+    b.run(1);
+    let all = b.heard();
+    // The PC closes it as well.
+    let (_, close) = all.iter().find(|(cid, p)| *cid == 1 && p[0] == 6).expect("left open");
+    assert!(all.contains(&(0x71, vec![0x12, 8])) && all.contains(&(0x71, vec![0x22, 3])), "{all:?}");
+    b.say(1, &[&[7, close[1], 4, 0][..], &close[4..8]].concat());
+    b.say(0x41, &[0x30, 6, 4]);
+    b.run(1);
+    assert!(b.heard().contains(&(0x71, vec![0x32, 6])));
 }

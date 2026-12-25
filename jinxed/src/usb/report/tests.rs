@@ -39,7 +39,7 @@ fn report_ids_padding_and_values_across_bytes() {
     ]);
     assert!(l.has_ids());
     let (xy, media) = (l.fields()[0], l.fields()[1]);
-    assert_eq!((xy.id, xy.at, l.len_of(2, true), l.len_of(5, true), l.len_of(9, true)), (2, 4, 5, 3, 1));
+    assert_eq!((xy.id, xy.at, l.len_of(&xy), l.len_of(&media)), (2, 4, 5, 3));
     let (id, data) = l.split(&[2, 0x5F, 0x12, 0xFE, 0xFF]).unwrap();
     assert_eq!((id, xy.value(data, 0), xy.value(data, 1)), (2, Some(0x125), Some(-2)));
     assert_eq!((media.app, media.array, l.usage(&media, 0xE9)), (0xC_0001, true, Some(0xC_00E9)));
@@ -79,7 +79,8 @@ fn descriptors_that_lie() {
     // More of everything than there is room for.
     let many: Vec<u8> = (0..2000u32).flat_map(|i| [0x85, i as u8, 0x09, (i * 3) as u8, 0xA1, 1, 0x09, i as u8, 0x75, 1, 0x95, 1, 0x81, 2]).collect();
     assert!(l.read(&many));
-    assert_eq!(l.fields().len(), MAX_IDS, "one field for each id there is room for");
+    assert_eq!(l.fields().len(), MAX_FIELDS, "as many as there is room for");
+    assert_eq!((l.place(MAX_IDS as u8 - 1), l.place(MAX_IDS as u8)), (Some(MAX_IDS - 1), None));
 }
 
 /// Any bytes at all: read, then every field asked for in every way.
@@ -106,9 +107,28 @@ fn any_bytes() {
                 f.scaled(v);
                 l.usage(f, v.wrapping_sub(f.min) as u32);
                 l.index(f, i);
-                f.put(&mut data.clone(), i, true);
+                f.put(&mut data.clone(), i, u32::MAX);
             }
         }
         assert!(l.longest(true) <= 1025 && l.longest(false) <= 1025);
     }
+}
+
+/// The touchpad of Microsoft's sample (Windows hardware documentation,
+/// "Touchpad sample report descriptors"), with two of its fingers.
+#[test]
+fn features_fingers_and_sizes() {
+    use crate::usb::hid::tests::TOUCHPAD;
+    let l = layout(TOUCHPAD);
+    let find = |u: u32| l.fields().iter().filter(|f| l.index(f, u).is_some()).copied().collect::<Vec<_>>();
+    let x = find(0x1_0030);
+    assert_eq!(x.iter().map(|f| (f.part, f.size, f.app)).collect::<Vec<_>>(), [(1, 10160, 0xD_0005), (2, 10160, 0xD_0005), (0, 0, 0x1_0002)], "4 inches; the mouse");
+    assert_eq!(find(0x1_0031)[0].size, 6985);
+    let mode = find(0xD_0052)[0];
+    assert_eq!((mode.input, mode.feature, mode.id, mode.bits, l.len_of(&mode)), (false, true, 3, 8, 2));
+    assert_eq!((find(0xD_0054)[0].part, l.longest(false)), (0, 1), "no output report");
+    assert!(l.fields().iter().all(|f| l.usage(f, 0).unwrap() >> 16 < 0xFF00), "the maker's own is left out");
+    // Centimeters, and what is no length.
+    let size = |exponent: u8, unit: u8, max: u8| length(&Global { physical: (0, max as i32), unit: unit as u32, exponent, ..Global::default() });
+    assert_eq!([size(0, 0x11, 10), size(0xF, 0x11, 105), size(0xE, 0x13, 100), size(5, 0x11, 255), size(8, 0x13, 1), size(0, 0, 9)], [10000, 10500, 2540, 0xFFFF, 0, 0]);
 }

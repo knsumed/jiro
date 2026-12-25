@@ -8,6 +8,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::acpi::aml::{self, Machine};
 use jinxed::acpi::devices::{self, Devices, Event, State};
+use jinxed::acpi::i2c;
 use jinxed::acpi::platform::{self, Platform};
 use jinxed::acpi::{self, Power, Reset};
 use jinxed::klog::End;
@@ -152,9 +153,10 @@ impl aml::Host for Hardware {
     }
 
     fn ticks(&mut self) -> u64 {
-        // The clock goes on, in a loop that only waits for it.
+        // The clock goes on, in a loop that only waits for it. Not `now_ms`:
+        // the first CPU counts it, and may wait for the one that is here.
         irq::window();
-        sched::now_ms() * 10_000
+        clock::us_since(0) * 10
     }
 
     fn lock(&mut self, take: bool) -> bool {
@@ -274,6 +276,18 @@ pub fn ram() -> &'static [MemRegion] {
 
 pub fn state() -> State {
     devices().map_or(State::default(), |d| *d.state())
+}
+
+/// The input devices on I2C the ACPI code tells of, and why it is no use.
+pub fn i2c_inputs() -> [Option<Result<i2c::Input, i2c::Why>>; i2c::MAX] {
+    devices().map_or([None; i2c::MAX], |d| d.i2c_inputs(&mut Hardware))
+}
+
+/// Gives the device that is `node` in the ACPI code its power.
+pub fn power_up(node: u32) {
+    if let Some(d) = devices() {
+        i2c::power(&mut d.machine, node, &mut Hardware);
+    }
 }
 
 pub fn next_due(other: Option<u64>) -> Option<u64> {

@@ -14,9 +14,12 @@ use super::bonds::{self, Bond, Descriptors};
 use super::hci::{self, Command, Told};
 use super::l2cap::{self, psm, Channels, Event, State as Channel, Welcome};
 use super::smp::{Act, Fault, Keys, Pairing, Port};
-use super::{bytes, gatt, le16, sdp, toolbox, turned, Addr, Class, Kind, Packet, DESC_MAX};
+use super::{avdtp, avrcp, bytes, gatt, le16, sdp, toolbox, turned, Addr, Class, Kind, Packet, DESC_MAX};
 use crate::settings::Name;
 use lang::key;
+
+mod sound;
+pub use sound::Heard;
 
 /// Links at once.
 const LINKS: usize = 4;
@@ -64,6 +67,8 @@ pub trait World {
     fn attach(&mut self, desc: &[u8], class: Class, keys: bool, name: &str) -> Option<u8>;
     fn report(&mut self, input: u8, report: &[u8]);
     fn detach(&mut self, input: u8);
+    /// A button of headphones, or their volume.
+    fn pressed(&mut self, what: avrcp::Said);
     fn log(&mut self, line: core::fmt::Arguments);
 }
 
@@ -142,6 +147,8 @@ pub struct View {
     pub question: Option<(Name, Question)>,
     /// The last thing that happened, to which device.
     pub note: Option<(Name, &'static str)>,
+    /// The headphones the sound may go to.
+    pub plays: Option<Name>,
 }
 
 #[derive(Clone, Copy)]
@@ -205,12 +212,28 @@ struct Link {
     channels: Channels,
     sdp: sdp::Client,
     input: Option<u8>,
+    /// For headphones.
+    audio: Option<sound::Audio>,
 }
 
-/// The adapter's buffers for one kind of link: how long, how many are free.
+impl Link {
+    /// The channel a classic device's others follow.
+    fn main(&self) -> u16 {
+        if self.audio.is_some() { psm::AVDTP } else { psm::HID_CONTROL }
+    }
+
+    /// Nobody opened that one yet, and it is not being found out what it is.
+    fn asks_nothing(&self) -> bool {
+        self.channels.of(self.main()).is_none() && !self.channels.all.iter().any(|c| c.state != Channel::Free && c.psm == psm::SDP && !c.by_them)
+    }
+}
+
+/// The adapter's buffers for one kind of link: how long, how many there
+/// are, how many are free.
 #[derive(Clone, Copy, Default)]
 struct Pool {
     len: u16,
+    all: u16,
     free: u16,
 }
 
@@ -229,12 +252,18 @@ struct Out {
     place: usize,
     len: usize,
     sent: usize,
+    /// Sound: everything else goes first.
+    sound: bool,
 }
 
 impl Outbox {
     /// Queues `data` for channel `cid` of a link. What there is no room for
     /// is lost: the device asks again, or is given up.
     fn send(&mut self, room: &mut [[u8; OUT]; OUTS], handle: u16, le: bool, cid: u16, data: &[u8]) {
+        self.queue(room, handle, le, cid, data, false);
+    }
+
+    fn queue(&mut self, room: &mut [[u8; OUT]; OUTS], handle: u16, le: bool, cid: u16, data: &[u8], sound: bool) {
         let len = 4 + data.len();
         let Some(end) = self.all.iter().position(|o| o.is_none()).filter(|_| len <= OUT) else { return };
         let taken = |p: usize| self.all.iter().flatten().any(|o| o.place == p);
@@ -243,7 +272,18 @@ impl Outbox {
         b[..2].copy_from_slice(&(data.len() as u16).to_le_bytes());
         b[2..4].copy_from_slice(&cid.to_le_bytes());
         b[4..len].copy_from_slice(data);
-        self.all[end] = Some(Out { handle, le, place, len, sent: 0 });
+        self.all[end] = Some(Out { handle, le, place, len, sent: 0, sound });
+        // Before the sound that waits; a packet begun ends first.
+        let waits = |o: &Option<Out>| o.is_some_and(|o| o.sound && o.handle == handle && o.sent == 0);
+        if let Some(first) = self.all[..end].iter().position(waits).filter(|_| !sound) {
+            self.all[first..=end].rotate_right(1);
+        }
+    }
+
+    /// Packets of link `l` that have not left the PC or the adapter.
+    fn waiting(&self, l: &Link) -> usize {
+        let queued = self.all.iter().flatten().filter(|o| o.sound && o.handle == l.handle).count();
+        queued + (l.in_flight as usize * self.pools[0].len as usize).div_ceil(OUT)
     }
 
     fn drop_link(&mut self, handle: u16) {
@@ -445,7 +485,10 @@ impl Host {
         for i in 0..OUTS {
             let o = self.out.all[i]?;
             // In turn for each link.
-            if self.out.all[..i].iter().flatten().any(|p| p.handle == o.handle) || self.out.pool(o.le).free == 0 {
+            // The adapter's last buffer is not for sound.
+            let pool = self.out.pool(o.le);
+            let least = (o.sound && pool.all > 1) as u16;
+            if pool.free <= least || self.out.all[..i].iter().flatten().any(|p| p.handle == o.handle) {
                 continue;
             }
             let pool = self.out.pool(o.le);
@@ -501,8 +544,8 @@ impl Host {
             self.command(hci::SECURE_CONNECTIONS_HOST, &[&[1]]);
             // Answers with a name and a strength.
             self.command(hci::INQUIRY_MODE, &[&[2]]);
-            // A computer, on a desk.
-            self.command(hci::CLASS_OF_DEVICE, &[&[0x04, 0x01, 0x00]]);
+            // A computer, on a desk, with sound to give.
+            self.command(hci::CLASS_OF_DEVICE, &[&[0x04, 0x01, 0x28]]);
             // Links may rest, and change who leads.
             self.command(hci::DEFAULT_LINK_POLICY, &[&[5, 0]]);
             self.listen();
@@ -776,6 +819,7 @@ impl Host {
             channels: Channels::default(),
             sdp: sdp::Client::default(),
             input: None,
+            audio: (class == Class::Audio).then(Default::default),
         });
         self.changed = true;
         if !addr.is_le() {
@@ -810,7 +854,7 @@ impl Host {
                 Act::Show(n) => ask(Question::Type(n)),
                 Act::Compare(n) => ask(Question::Compare(n)),
                 // What it could type is not taken: nothing to be afraid of.
-                Act::NoCode if class == Class::Mouse => {
+                Act::NoCode if class.is_harmless() => {
                     act = self.wired(i, w, |port| p.answer(true, port));
                     continue;
                 }
@@ -884,7 +928,7 @@ impl Host {
             self.say(l.name, key!("not paired: the device went away"));
         }
         if let Some(b) = self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id)) {
-            if l.input.is_some() {
+            if l.input.is_some() || l.audio.is_some_and(|a| a.player.is_some()) {
                 self.patience[b].fails = 0;
             }
             self.failed(l.id);
@@ -895,9 +939,9 @@ impl Host {
     fn bond(&mut self, i: usize, keys: Keys, w: &mut dyn World) {
         let Some(l) = &self.links[i] else { return };
         let trusted = keys.authenticated || l.allowed;
-        // Only a mouse is let in with nothing said, and never types. And
-        // nobody takes the place of a device paired before.
-        if !trusted && l.class != Class::Mouse || self.bonds.iter().flatten().any(|b| b.addr == keys.identity) {
+        // Only a mouse or headphones are let in with nothing said, and never
+        // type. And nobody takes the place of a device paired before.
+        if !trusted && !l.class.is_harmless() || self.bonds.iter().flatten().any(|b| b.addr == keys.identity) {
             return self.not_paired(i, key!("not paired: it does not pair safely"));
         }
         let Some(place) = self.bonds.iter().position(|b| b.is_none()) else {
@@ -956,7 +1000,7 @@ impl Host {
         if !known {
             l.channels.connect(psm::SDP, &mut send);
         } else if !l.by_them {
-            l.channels.connect(psm::HID_CONTROL, &mut send);
+            l.channels.connect(l.main(), &mut send);
         }
         self.maybe_ready(i, w);
     }
@@ -977,39 +1021,47 @@ impl Host {
 
     /// Its reports are known: `input` is what takes them, if anything does.
     fn ready(&mut self, i: usize, input: Option<u8>) {
-        let now = self.now;
-        let Some(l) = self.links[i].as_mut() else { return };
-        self.changed = true;
         if input.is_none() {
             return self.no_use(i);
         }
-        (l.input, l.stage, l.since) = (input, Stage::Ready, now);
+        self.links[i].iter_mut().for_each(|l| l.input = input);
+        self.up(i);
+    }
+
+    /// The device on link `i` does what it is for.
+    fn up(&mut self, i: usize) {
+        let now = self.now;
+        let Some(l) = self.links[i].as_mut() else { return };
+        self.changed = true;
+        (l.stage, l.since) = (Stage::Ready, now);
         if let Some(b) = self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id)) {
             self.patience[b] = Patience::default();
         }
     }
 
-    /// The device has nothing jinxed can read: left alone from now on.
+    /// The device has nothing jinxed can read, or play to: left alone from
+    /// now on.
     fn no_use(&mut self, i: usize) {
         let Some(l) = &self.links[i] else { return };
         let (id, name) = (l.id, l.name);
-        self.say(name, key!("arcane cannot read what it sends"));
+        self.say(name, if l.audio.is_some() { key!("arcane cannot play to it") } else { key!("arcane cannot read what it sends") });
         if let Some(b) = self.bonds.iter().position(|b| b.is_some_and(|b| b.id == id)) {
             self.patience[b].away = true;
         }
         self.end(i, hci::USER_ENDED);
     }
 
-    /// A keyboard's lights changed: its report `id`.
-    pub fn lights(&mut self, input: u8, id: u8, report: &[u8]) {
+    /// Report `id` for an input: a keyboard's lights, or (`feature`) what a
+    /// touchpad is to do.
+    pub fn tell(&mut self, input: u8, feature: bool, id: u8, report: &[u8]) {
         let Some(l) = self.links.iter_mut().flatten().find(|l| l.input == Some(input) && l.stage == Stage::Ready) else { return };
         let (out, room, handle) = (&mut self.out, &mut self.room.out, l.handle);
         if l.le {
-            l.gatt.write(id, report, &mut |p| out.send(room, handle, true, l2cap::ATT, p));
-        } else if let Some(c) = l.channels.of(psm::HID_INTERRUPT).map(|c| l.channels.all[c]).filter(|c| c.state == Channel::Open) {
-            // An output report; its number only if it has one.
-            let number = [id];
-            let p = Packet::<16>::of(&[&[0xA2], if id != 0 { &number } else { &[] }, report]);
+            l.gatt.write(feature, id, report, &mut |p| out.send(room, handle, true, l2cap::ATT, p));
+        } else if let Some(c) = l.channels.of(if feature { psm::HID_CONTROL } else { psm::HID_INTERRUPT }).map(|c| l.channels.all[c]).filter(|c| c.state == Channel::Open) {
+            // An output report, or SET_REPORT; its number only if it has one.
+            let (number, kind) = ([id], [if feature { 0x53 } else { 0xA2 }]);
+            let p = Packet::<16>::of(&[&kind, if id != 0 { &number } else { &[] }, report]);
             out.send(room, handle, false, c.theirs, &p);
         }
     }
@@ -1088,8 +1140,8 @@ impl Host {
                 // Classic only with secure simple pairing (2.1, of 2007).
                 self.does = (f[4] & 0x20 == 0 && f[6] & 0x08 != 0, f[4] & 0x40 != 0);
             }
-            hci::BUFFER_SIZE if status == 0 => self.out.pools[0] = Pool { len: le16(p, 4)?, free: le16(p, 7)? },
-            hci::LE_BUFFER_SIZE if status == 0 => self.out.pools[1] = Pool { len: le16(p, 4)?, free: *p.get(6)? as u16 },
+            hci::BUFFER_SIZE if status == 0 => self.out.pools[0] = Pool { len: le16(p, 4)?, all: le16(p, 7)?, free: le16(p, 7)? },
+            hci::LE_BUFFER_SIZE if status == 0 => self.out.pools[1] = Pool { len: le16(p, 4)?, all: *p.get(6)? as u16, free: *p.get(6)? as u16 },
             hci::SIMPLE_PAIRING_MODE if status != 0 => self.does.0 = false,
             hci::CREATE_CONNECTION if status != 0 && self.call.is_some_and(|c| !c.addr.is_le()) => self.call_failed(),
             hci::LE_CREATE_CONNECTION if status != 0 && self.call.is_some_and(|c| c.addr.is_le()) => self.call_failed(),
@@ -1215,8 +1267,8 @@ impl Host {
                 };
                 let l = self.links[i].as_ref()?;
                 let (id, name, compare) = (l.id, l.name, l.peer_io == 1);
-                // What a mouse could type is not taken: nothing to ask.
-                if !compare && l.class == Class::Mouse {
+                // What it could type is not taken: nothing to ask.
+                if !compare && l.class.is_harmless() {
                     self.command(hci::CONFIRM, &[&a]);
                 } else {
                     self.question = Some((id, name, if compare { Question::Compare(n % 1_000_000) } else { Question::NoCode }));
@@ -1470,12 +1522,15 @@ impl Host {
 
     fn signals(&mut self, i: usize, packet: &[u8], w: &mut dyn World) {
         let Some(l) = self.links[i].as_mut() else { return };
-        let secured = l.secured;
+        let (secured, audio) = (l.secured, l.audio.is_some());
         // A device may open its own channels only, and nothing before the
         // link is safe.
         let welcome = |p| match p {
-            psm::HID_CONTROL | psm::HID_INTERRUPT if secured => Welcome::Yes,
-            psm::HID_CONTROL | psm::HID_INTERRUPT => Welcome::Later,
+            psm::HID_CONTROL | psm::HID_INTERRUPT if audio => Welcome::No,
+            psm::SDP | psm::AVDTP | psm::AVCTP if !audio => Welcome::No,
+            psm::HID_CONTROL | psm::HID_INTERRUPT | psm::SDP | psm::AVDTP | psm::AVCTP => {
+                if secured { Welcome::Yes } else { Welcome::Later }
+            }
             _ => Welcome::No,
         };
         let (out, room, handle) = (&mut self.out, &mut self.room.out, l.handle);
@@ -1497,22 +1552,37 @@ impl Host {
         let mut send = |cid, p: &[u8]| out.send(room, handle, false, cid, p);
         match e {
             Event::Open(c) => {
-                let (psm, theirs) = (l.channels.all[c].psm, l.channels.all[c].theirs);
+                let l2cap::Channel { psm, theirs, by_them, .. } = l.channels.all[c];
                 if psm == psm::SDP {
-                    l.sdp.start(&mut |p| send(theirs, p));
-                } else if psm == psm::HID_CONTROL && !l.channels.all[c].by_them && l.channels.of(psm::HID_INTERRUPT).is_none() {
+                    // One of theirs is for their questions.
+                    if !by_them {
+                        l.sdp.start(if l.audio.is_some() { sdp::Want::Sink } else { sdp::Want::Descriptor }, &mut |p| send(theirs, p));
+                    }
+                    return;
+                }
+                if l.audio.is_some() {
+                    return self.audio_open(i, c, w);
+                }
+                if psm == psm::HID_CONTROL && !l.channels.all[c].by_them && l.channels.of(psm::HID_INTERRUPT).is_none() {
                     l.channels.connect(psm::HID_INTERRUPT, &mut send);
                 }
                 self.maybe_ready(i, w);
             }
             Event::Closed(c) if l.channels.all[c].psm == psm::SDP => {
+                if l.channels.all[c].by_them {
+                    return;
+                }
                 let known = self.bonds.iter().flatten().any(|b| b.id == l.id && b.desc > 0);
                 if !known {
                     self.no_use(i);
                 }
             }
             // An input device that closes one of its channels leaves.
-            Event::Closed(_) => self.end(i, hci::USER_ENDED),
+            Event::Closed(c) => {
+                if !self.audio_closed(i, c) {
+                    self.end(i, hci::USER_ENDED);
+                }
+            }
         }
     }
 
@@ -1528,26 +1598,36 @@ impl Host {
                     w.report(n, report);
                 }
             }
-            (psm::SDP, _) => {
+            (psm::SDP, _) if !l.channels.all[c].by_them => {
                 let (out, room, handle, theirs) = (&mut self.out, &mut *self.room, l.handle, l.channels.all[c].theirs);
                 let got = l.sdp.receive(packet, &mut room.answers[i], &mut |p| out.send(&mut room.out, handle, false, theirs, p));
-                match (got, self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id))) {
-                    (sdp::Got::More, _) => {}
-                    (sdp::Got::Descriptor(r), Some(b)) => {
-                        room.descriptors[b][..r.len()].copy_from_slice(&room.answers[i][r.clone()]);
-                        self.bonds[b].iter_mut().for_each(|b| b.desc = r.len());
+                // What is kept of it: its descriptor, or its version.
+                let version;
+                let kept = match got {
+                    sdp::Got::More => return,
+                    sdp::Got::Descriptor(r) => Some(&room.answers[i][r]),
+                    sdp::Got::Sink(v) => {
+                        version = v.to_be_bytes();
+                        Some(&version[..])
+                    }
+                    sdp::Got::Nothing => None,
+                };
+                match (kept, self.bonds.iter().position(|b| b.is_some_and(|b| b.id == l.id))) {
+                    (Some(kept), Some(b)) => {
+                        room.descriptors[b][..kept.len()].copy_from_slice(kept);
+                        self.bonds[b].iter_mut().for_each(|b| b.desc = kept.len());
                         self.unsaved = true;
                         let mut send = |cid, p: &[u8]| out.send(&mut room.out, handle, false, cid, p);
                         l.channels.close(c, &mut send);
-                        if l.channels.of(psm::HID_CONTROL).is_none() {
-                            l.channels.connect(psm::HID_CONTROL, &mut send);
+                        if l.channels.of(l.main()).is_none() {
+                            l.channels.connect(l.main(), &mut send);
                         }
                         self.maybe_ready(i, w);
                     }
                     _ => self.no_use(i),
                 }
             }
-            _ => {}
+            _ => self.audio_data(i, c, packet, w),
         }
     }
 
@@ -1572,6 +1652,7 @@ impl Host {
                 self.act(i, p, act, w);
             }
             self.link_tick(i, w);
+            self.audio_tick(i);
         }
         if let Some(c) = self.call {
             let since = now.saturating_sub(c.since);
@@ -1607,9 +1688,9 @@ impl Host {
                 self.end(i, hci::USER_ENDED);
             }
             // It called, but leaves the rest to this PC.
-            Stage::Setup if !l.le && l.by_them && since > THEIR_TURN_MS && l.channels.of(psm::SDP).or(l.channels.of(psm::HID_CONTROL)).is_none() => {
+            Stage::Setup if !l.le && l.by_them && since > THEIR_TURN_MS && l.asks_nothing() => {
                 let (out, room, handle) = (&mut self.out, &mut self.room.out, l.handle);
-                l.channels.connect(psm::HID_CONTROL, &mut |cid, p| out.send(room, handle, false, cid, p));
+                l.channels.connect(l.main(), &mut |cid, p| out.send(room, handle, false, cid, p));
             }
             Stage::Ending if since > END_MS => self.gone(i, w),
             _ => {}
@@ -1704,6 +1785,7 @@ impl Host {
             devices,
             question: self.question.map(|q| (q.1, q.2)),
             note: self.note,
+            plays: self.plays(),
         }
     }
 }

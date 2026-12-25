@@ -51,6 +51,18 @@ pub enum Event {
     /// The maximize button: `resize` the window to this, then draw it. Only
     /// after `sizable`.
     Size { w: u32, h: u32 },
+    /// A key of players, for the program that played last (`sound`),
+    /// whichever window has the keys.
+    Media(Media),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Media {
+    /// Play, or hold what plays.
+    Play,
+    Next,
+    Previous,
+    Stop,
 }
 
 /// Shift was down with the last `Event::Key`, if that was an arrow, Home,
@@ -80,6 +92,13 @@ pub fn decode(e: u64) -> Event {
         6 => Event::Release { x, y },
         7 => Event::Move { x, y },
         8 => Event::Size { w: data >> 16, h: data & 0xFFFF },
+        9 => match data {
+            1 => Event::Media(Media::Play),
+            2 => Event::Media(Media::Next),
+            3 => Event::Media(Media::Previous),
+            4 => Event::Media(Media::Stop),
+            _ => Event::None,
+        },
         _ => Event::None,
     }
 }
@@ -228,6 +247,8 @@ mod tests {
         assert_eq!(decode(6 << 32 | 0xFFFF << 16 | 0xFFF0), Event::Release { x: -1, y: -16 });
         assert_eq!(decode(7 << 32 | 3 << 16 | 4), Event::Move { x: 3, y: 4 });
         assert_eq!(decode(8 << 32 | 1278 << 16 | 735), Event::Size { w: 1278, h: 735 });
+        assert_eq!(decode(9 << 32 | 2), Event::Media(Media::Next));
+        assert_eq!(decode(9 << 32 | 9), Event::None);
         assert_eq!(decode(99 << 32 | 3), Event::None);
     }
 

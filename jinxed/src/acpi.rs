@@ -10,6 +10,7 @@
 pub mod aml;
 pub mod devices;
 pub mod ec;
+pub mod i2c;
 pub mod platform;
 #[cfg(test)]
 mod tests;

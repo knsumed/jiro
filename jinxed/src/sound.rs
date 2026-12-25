@@ -1,22 +1,26 @@
-//! Sound: the PC's card (`azalia.rs`, `ac97.rs`) or the one plugged in on
-//! USB (`xhci/audio.rs`), which plays instead while it is there, and the
-//! streams of programs (`jinxed::mixer`).
+//! Sound: the PC's card (`azalia.rs`, `ac97.rs`), the one plugged in on USB
+//! (`xhci/audio.rs`) and Bluetooth headphones (`bluetooth.rs`), of which the
+//! last that came plays while it is there; and the streams of programs
+//! (`jinxed::mixer`).
 //!
-//! The timer fills the card from the mixer; the `sound` syscall fills the
-//! streams. Both run in jinxed with interrupts off, never in the middle of
+//! The timer fills the card from the mixer; the `sound` and `play` syscalls
+//! fill the streams. Both run in jinxed with interrupts off, never in the middle of
 //! each other: the timer only fires in ring 3 or while jinxed is idle.
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::mixer::{Streams, MAX_STREAMS, OUT_RATE};
+use jinxed::memory::PAGE;
+use jinxed::mixer::{Player, Streams, MAX_STREAMS, OUT_RATE, PLAYER_FRAMES};
 use jinxed::tasks::Outcome;
 
 use crate::ac97::Ac97;
 use crate::azalia::Azalia;
 use crate::lx::snd;
+use crate::process;
 use crate::serial::Serial;
+use crate::{bluetooth, sched};
 use crate::xhci::audio as usb;
 
 /// Samples a stream holds: half a second.
@@ -29,12 +33,59 @@ enum Card {
 
 static mut CARD: Option<Card> = None;
 static mut STREAMS: Option<Streams<'static>> = None;
+/// The programs that play as the card does, their rings taken when they
+/// start to.
+static mut PLAYERS: [Option<(Player<'static>, u64)>; 4] = [const { None }; 4];
+/// The one of them that played last; 0: none.
+static mut LAST: u32 = 0;
+const PLAYER_PAGES: u64 = (PLAYER_FRAMES * 4) as u64 / PAGE;
 static mut VOLUME: u8 = 80;
-/// The sound goes to the card on USB.
-static mut ON_USB: bool = false;
-/// One is there; and the user has the PC's own card play all the same.
-static mut USB_THERE: bool = false;
-static mut OWN: bool = false;
+
+/// Where the sound can go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Own,
+    Usb,
+    Bluetooth,
+}
+
+struct Outputs {
+    /// The first of these that is there plays.
+    order: [Output; 3],
+    /// Those there, a bit each.
+    there: u8,
+    playing: Option<Output>,
+    /// Another plays since jsh's task last asked.
+    news: bool,
+    /// The volume before the headphones, which have their own.
+    before: u8,
+    /// How late headphones are, in ms.
+    late: u32,
+}
+
+static mut OUTPUTS: Outputs = Outputs { order: [Output::Own, Output::Usb, Output::Bluetooth], there: 0, playing: None, news: false, before: 80, late: 0 };
+
+fn outputs() -> &'static mut Outputs {
+    // SAFETY: as for the streams.
+    unsafe { &mut *addr_of_mut!(OUTPUTS) }
+}
+
+impl Outputs {
+    fn first(&self) -> Option<Output> {
+        self.order.into_iter().find(|&o| self.there >> o as u8 & 1 != 0)
+    }
+
+    /// `there` are now: one that just came plays, but the PC's own card,
+    /// which was there all along.
+    fn now(&mut self, there: u8) {
+        let new = there & !self.there;
+        for o in [Output::Usb, Output::Bluetooth].into_iter().filter(|&o| new >> o as u8 & 1 != 0) {
+            let at = self.order.iter().position(|&k| k == o).unwrap_or(0);
+            self.order[..=at].rotate_right(1);
+        }
+        self.there = there;
+    }
+}
 
 fn card() -> Option<&'static mut Card> {
     unsafe { (*addr_of_mut!(CARD)).as_mut() }
@@ -42,6 +93,10 @@ fn card() -> Option<&'static mut Card> {
 
 fn streams() -> Option<&'static mut Streams<'static>> {
     unsafe { (*addr_of_mut!(STREAMS)).as_mut() }
+}
+
+fn players() -> &'static mut [Option<(Player<'static>, u64)>; 4] {
+    unsafe { &mut *addr_of_mut!(PLAYERS) }
 }
 
 /// Looks for a sound card. Its name if there is one, ready to play. One on
@@ -57,6 +112,8 @@ pub fn init(frames: &mut FrameAllocator) -> Option<&'static str> {
         *addr_of_mut!(STREAMS) = Some(Streams::new(rings));
         *addr_of_mut!(CARD) = card;
     }
+    let o = outputs();
+    (o.there, o.playing) = if unsafe { (*addr_of_mut!(CARD)).is_some() } { (1, Some(Output::Own)) } else { (0, None) };
     tick();
     name()
 }
@@ -77,8 +134,10 @@ pub fn woken(frames: &mut FrameAllocator) {
 }
 
 pub fn name() -> Option<&'static str> {
-    if unsafe { ON_USB } {
-        return Some("USB audio");
+    match outputs().playing {
+        Some(Output::Usb) => return Some("USB audio"),
+        Some(Output::Bluetooth) => return Some("Bluetooth"),
+        _ => {}
     }
     Some(match card()? {
         Card::Hda(_) => "HD Audio",
@@ -88,13 +147,35 @@ pub fn name() -> Option<&'static str> {
 
 /// The output that plays, if there are two to choose from.
 pub fn choice() -> Option<&'static str> {
-    (unsafe { USB_THERE } && card().is_some()).then(name)?
+    (outputs().there.count_ones() > 1).then(name)?
 }
 
-/// The other one plays, until what is on USB is taken out.
+/// The next one plays, until another comes.
 pub fn next_output() {
-    if choice().is_some() {
-        unsafe { OWN = !OWN };
+    let o = outputs();
+    if let Some(at) = o.first().and_then(|f| o.order.iter().position(|&k| k == f)) {
+        o.order[at..].rotate_left(1);
+    }
+}
+
+/// Whether another output plays since the last call; and that one is
+/// Bluetooth.
+pub fn news() -> Option<bool> {
+    let o = outputs();
+    core::mem::take(&mut o.news).then_some(o.playing == Some(Output::Bluetooth))
+}
+
+/// Frames mixed and not heard yet: 40 ms on any card, and what headphones
+/// need besides.
+pub fn late() -> u64 {
+    let o = outputs();
+    (40 + if o.playing == Some(Output::Bluetooth) { o.late as u64 } else { 0 }) * OUT_RATE as u64 / 1000
+}
+
+/// The headphones' own volume changed, or was told for the first time.
+pub fn their_volume(v: u8) {
+    if outputs().playing == Some(Output::Bluetooth) {
+        set_volume(v);
     }
 }
 
@@ -120,22 +201,27 @@ pub fn tick() {
     let volume = unsafe { VOLUME };
     let mut mix = |buf: &mut [i16], volume| {
         streams.mix(buf, volume);
+        players().iter_mut().flatten().for_each(|p| p.0.mix(buf, volume));
         snd::play(buf, volume);
     };
-    // The one that does not play goes on, silent, to be ready when the other
-    // leaves.
-    let own = unsafe { OWN } && card().is_some();
-    let there = usb::play(volume, |buf: &mut [i16], volume| if own { buf.fill(0) } else { mix(buf, volume) });
-    unsafe { (USB_THERE, OWN) = (there, own && there) };
-    let on_usb = there && !own;
-    let own = |buf: &mut [i16]| if on_usb { buf.fill(0) } else { mix(buf, volume) };
+    // Those that do not play go on, silent, to be ready when the one that
+    // does leaves.
+    let o = outputs();
+    let first = o.first();
+    let mut to = |out: Output, buf: &mut [i16], volume| if first == Some(out) { mix(buf, volume) } else { buf.fill(0) };
+    let on_usb = usb::play(volume, |buf: &mut [i16], volume| to(Output::Usb, buf, volume));
+    let phones = bluetooth::play((first == Some(Output::Bluetooth)).then_some(volume), &mut |buf, volume| to(Output::Bluetooth, buf, volume));
+    let own = |buf: &mut [i16]| to(Output::Own, buf, volume);
     match card() {
         Some(Card::Hda(c)) => c.tick(own),
         Some(Card::Ac97(c)) => c.tick(own),
-        // Nothing hears the programs, but they go on.
-        None if !on_usb => mix(&mut [0; 2 * OUT_RATE / 100], volume),
         None => {}
     }
+    // Nothing hears the programs, but they go on.
+    if first.is_none() {
+        mix(&mut [0; 2 * OUT_RATE / 100], volume);
+    }
+    o.now((card().is_some() as u8) << Output::Own as u8 | (on_usb as u8) << Output::Usb as u8 | (phones.is_some() as u8) << Output::Bluetooth as u8);
     let listen = snd::listening();
     // A headset's microphone comes before the PC's.
     let own = !usb::record(listen, snd::hear) && listen;
@@ -148,9 +234,21 @@ pub fn tick() {
     if listen && !hears() {
         snd::hear(&[0; 2 * OUT_RATE / 100]);
     }
-    if on_usb != unsafe { ON_USB } {
-        unsafe { ON_USB = on_usb };
+    o.late = phones.map_or(0, |p| p.late);
+    let was = o.playing;
+    o.playing = o.first();
+    if was != o.playing {
+        // Headphones that have a volume of their own keep it, and the one
+        // before comes back after them.
+        if o.playing == Some(Output::Bluetooth) {
+            o.before = volume;
+            phones.and_then(|p| p.volume).iter().for_each(|&v| set_volume(v));
+        } else if was == Some(Output::Bluetooth) {
+            set_volume(o.before);
+        }
         let _ = writeln!(Serial, "sound: now {}", name().unwrap_or("none"));
+        o.news = true;
+        sched::wake_jsh();
     }
 }
 
@@ -166,11 +264,55 @@ pub fn push(task: u32, data: &[u8]) -> Option<usize> {
     Some(streams.push(i, data))
 }
 
+/// The `play` syscall: queues what fits of `data`, 16-bit, left and right at
+/// 48 000 Hz, after forgetting what is queued if `anew`; `held`: it waits.
+/// How many bytes it took, and the frames still to play. `None` if there is
+/// no card, no memory or no place.
+pub fn play(task: u32, data: &[u8], held: bool, anew: bool) -> Option<(usize, usize)> {
+    name()?;
+    let all = players();
+    let i = match all.iter().position(|p| p.as_ref().is_some_and(|p| p.0.task == task)) {
+        Some(i) => i,
+        None => {
+            let i = all.iter().position(Option::is_none)?;
+            let at = process::frames().alloc_big(PLAYER_PAGES)?;
+            // SAFETY: frames just taken for the ring, given back only once
+            // the player is gone; any bytes are numbers.
+            let ring = unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(at) as *mut [i16; 2], PLAYER_FRAMES) };
+            all[i] = Some((Player::new(task, ring), at));
+            i
+        }
+    };
+    let p = &mut all[i].as_mut()?.0;
+    if anew {
+        p.clear();
+    }
+    p.held = held;
+    let n = p.push(data);
+    if n > 0 {
+        unsafe { LAST = task };
+    }
+    Some((n, p.queued()))
+}
+
+/// The program the keys of players are for: the last one that played.
+pub fn player() -> u32 {
+    unsafe { LAST }
+}
+
 /// Task `task` ended: what it queued plays to the end if it ended by
 /// itself, else it stops at once.
 pub fn ended(task: u32, outcome: Outcome) {
     if let Some(streams) = streams() {
         streams.close(task, matches!(outcome, Outcome::Exited(_)));
+    }
+    for slot in players() {
+        if let Some((_, at)) = slot.take_if(|p| p.0.task == task) {
+            process::frames().free_contiguous(at, PLAYER_PAGES);
+        }
+    }
+    if player() == task {
+        unsafe { LAST = 0 };
     }
 }
 

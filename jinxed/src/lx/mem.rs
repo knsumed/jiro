@@ -7,8 +7,8 @@ use jinxed::linux::elf::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use jinxed::linux::fds::Fd;
 use jinxed::linux::jobs::{RLIMIT_AS, RLIMIT_DATA};
 use jinxed::linux::vma::{Kind, Vma, VmaError};
-use jinxed::linux::{in_user, page_down, page_up, BRK_MAX, MAX_PAGES, MMAP_END, PAGE};
-use jinxed::memory::paging::{PageTables, BORROWED, USER, WRITABLE};
+use jinxed::linux::{in_user, page_down, page_up, BRK_MAX, MAX_PAGES, MMAP_END, PAGE, READ_IMPLIES_EXEC};
+use jinxed::memory::paging::{PageTables, BORROWED, NO_EXEC, USER, WRITABLE};
 use jinxed::tasks::Outcome;
 
 use super::Lx;
@@ -25,12 +25,18 @@ const MAP_FIXED: u64 = 0x10;
 const MAP_ANONYMOUS: u64 = 0x20;
 const MAP_FIXED_NOREPLACE: u64 = 0x10_0000;
 
-/// Page flags for Linux rights. Without NX, exec is read.
+/// The rights a program asked for: what it reads is run too if its
+/// `personality` says so.
+pub fn with_exec(lx: &Lx, prot: u8) -> u8 {
+    prot | if lx.persona & READ_IMPLIES_EXEC != 0 && prot & PROT_READ != 0 { PROT_EXEC } else { 0 }
+}
+
+/// Page flags for Linux rights. (On a CPU without NX, what is read is run.)
 pub fn flags(prot: u8) -> u64 {
     if prot & (PROT_READ | PROT_WRITE | PROT_EXEC) == 0 {
         return 0; // jinxed's only: any touch faults
     }
-    USER | if prot & PROT_WRITE != 0 { WRITABLE } else { 0 }
+    USER | if prot & PROT_WRITE != 0 { WRITABLE } else { 0 } | if prot & PROT_EXEC == 0 { NO_EXEC } else { 0 }
 }
 
 pub fn mapped(root: u64, page: u64) -> bool {
@@ -42,11 +48,9 @@ pub fn set_flags(root: u64, page: u64, f: u64) {
 }
 
 /// Maps a zeroed page; `Err` when the program may not have more memory.
-/// The tables the page needs count as its memory too. Returns its frame.
-pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
-    let frame = map_unfilled(lx, root, page, f)?;
-    frame_bytes(frame).fill(0);
-    Ok(frame)
+/// The tables the page needs count as its memory too.
+pub fn map_page(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<(), ()> {
+    map_filled(lx, root, page, f, |b| b.fill(0))
 }
 
 /// The bytes of a frame for a program's page.
@@ -56,14 +60,17 @@ fn frame_bytes(frame: u64) -> &'static mut [u8; PAGE as usize] {
     unsafe { &mut *(process::frame_ptr(frame) as *mut [u8; PAGE as usize]) }
 }
 
-/// `map_page` with whatever the frame held: the caller writes all of it.
-fn map_unfilled(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
+/// `map_page` with what `fill` writes in all of it. Before it is mapped: from
+/// then on another thread reads it, and could read what another program had
+/// there.
+fn map_filled(lx: &mut Lx, root: u64, page: u64, f: u64, fill: impl FnOnce(&mut [u8; PAGE as usize])) -> Result<(), ()> {
     // The page and at most three new tables.
     if super::group_pages(lx) + 4 > MAX_PAGES || process::frames().free_count() < RESERVE + 4 {
         return Err(());
     }
     let fa = process::frames();
     let frame = fa.alloc_user().ok_or(())?;
+    fill(frame_bytes(frame));
     let before = fa.free_count();
     if PageTables::from_root(root).map(&mut Identity, fa, page, frame, f).is_err() {
         fa.free(frame);
@@ -71,7 +78,7 @@ fn map_unfilled(lx: &mut Lx, root: u64, page: u64, f: u64) -> Result<u64, ()> {
     }
     lx.pages += 1 + before.saturating_sub(fa.free_count());
     lx.peak = lx.peak.max(lx.pages);
-    Ok(frame)
+    Ok(())
 }
 
 /// Maps page `n` of a memfd (taken now if new) at `page`: the frame stays
@@ -97,9 +104,11 @@ fn map_borrowed(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, f:
 /// Maps at `page` a page of the program's own holding page `n` of a memfd
 /// as it is now (zeros past its end): a private mapping written to.
 fn own_copy(lx: &mut Lx, root: u64, page: u64, mem: u8, gen: u16, n: u64, prot: u8) -> Result<(), Missing> {
-    let frame = map_page(lx, root, page, flags(prot)).map_err(|_| Missing::Memory)?;
-    super::memfd::copy(mem, gen, n * PAGE, frame_bytes(frame), false);
-    Ok(())
+    map_filled(lx, root, page, flags(prot), |b| {
+        b.fill(0);
+        super::memfd::copy(mem, gen, n * PAGE, b, false);
+    })
+    .map_err(|_| Missing::Memory)
 }
 
 /// The program writes page `page` of area `v`, mapped but read-only: a
@@ -164,7 +173,7 @@ fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma, write: bool) -> Result<(), Mi
             super::memfd::mark(mem, gen, n, super::memfd::tracked(mem, gen));
             Ok(())
         }
-        None => map_page(lx, root, page, flags(v.prot)).map(|_| ()).map_err(|_| Missing::Memory),
+        None => map_page(lx, root, page, flags(v.prot)).map_err(|_| Missing::Memory),
     }
 }
 
@@ -173,7 +182,7 @@ fn fill(lx: &mut Lx, root: u64, page: u64, v: Vma, write: bool) -> Result<(), Mi
 fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u64) -> Result<(), Missing> {
     let path = super::mapped::path(file).filter(|p| !jinxed::fs::is_private(p.as_str()));
     let (Some(path), Ok(from)) = (path, u32::try_from(page.wrapping_sub(base))) else {
-        return map_page(lx, root, page, flags(v.prot)).map(|_| ()).map_err(|_| Missing::Memory);
+        return map_page(lx, root, page, flags(v.prot)).map_err(|_| Missing::Memory);
     };
     let mut pages = 1;
     if process::frames().free_count() > 16 * RESERVE && super::group_pages(lx) < MAX_PAGES / 2 {
@@ -194,13 +203,13 @@ fn fill_from_file(lx: &mut Lx, root: u64, page: u64, v: Vma, file: u16, base: u6
         if k > 0 && part.is_empty() {
             break;
         }
-        match map_unfilled(lx, root, page + k * PAGE, flags(v.prot)) {
-            Ok(frame) => {
-                let dest = frame_bytes(frame);
-                let n = part.len().min(dest.len());
-                dest[..n].copy_from_slice(&part[..n]);
-                dest[n..].fill(0);
-            }
+        let filled = map_filled(lx, root, page + k * PAGE, flags(v.prot), |dest| {
+            let n = part.len().min(dest.len());
+            dest[..n].copy_from_slice(&part[..n]);
+            dest[n..].fill(0);
+        });
+        match filled {
+            Ok(()) => {}
             Err(()) if k == 0 => return Err(Missing::Memory),
             Err(()) => break,
         }
@@ -296,13 +305,14 @@ pub fn page_fault(addr: u64, error: u64) -> bool {
     let _jinxed = crate::cputime::enter();
     let write = error & 2 != 0;
     let Some(v) = lx.vmas.find(addr) else { return false };
-    if !jinxed::linux::elf::may_touch(v.prot, write) {
+    if !jinxed::linux::elf::may_fault(v.prot, error) {
         return false;
     }
     let page = page_down(addr);
     let done = if mapped(s.root, page) {
         let e = PageTables::from_root(s.root).entry_flags(&mut Identity, page)[3];
-        if e & USER != 0 && (!write || e & WRITABLE != 0) {
+        // By the program itself (4), not QEMU's SMAP at its `iretq`.
+        if error & 4 != 0 && e & USER != 0 && (!write || e & WRITABLE != 0) && (error & 16 == 0 || e & NO_EXEC == 0) {
             // Another thread did what it takes, on another CPU, since this
             // one looked: it is to look again.
             arch::invlpg(page);
@@ -352,6 +362,7 @@ pub fn peek(addr: u64, out: &mut [u8]) -> bool {
         }
         page += PAGE;
     }
+    arch::open_user();
     // SAFETY: user pages of the loaded tables, present (checked above).
     unsafe { core::ptr::copy_nonoverlapping(addr as *const u8, out.as_mut_ptr(), out.len()) };
     true
@@ -388,6 +399,7 @@ pub fn user(lx: &mut Lx, root: u64, addr: u64, len: u64, write: bool) -> Option<
         }
         page += PAGE;
     }
+    arch::open_user();
     // SAFETY: inside the program's areas, mapped, in the loaded space.
     Some(unsafe { core::slice::from_raw_parts_mut(addr as *mut u8, len as usize) })
 }
@@ -438,7 +450,7 @@ pub fn brk(lx: &mut Lx, root: u64, want: u64) -> u64 {
     }
     let (old_end, new_end) = (page_up(lx.brk).unwrap_or(lx.brk), page_up(want).unwrap_or(want));
     if new_end > old_end {
-        if !may_grow(lx, new_end - old_end, true, (0, 0)) || lx.vmas.add(old_end, new_end - old_end, PROT_READ | PROT_WRITE, Kind::Brk).is_err() {
+        if !may_grow(lx, new_end - old_end, true, (0, 0)) || lx.vmas.add(old_end, new_end - old_end, with_exec(lx, PROT_READ | PROT_WRITE), Kind::Brk).is_err() {
             return lx.brk;
         }
     } else if new_end < old_end {
@@ -505,7 +517,7 @@ fn may_grow(lx: &Lx, len: u64, own: bool, over: (u64, u64)) -> bool {
 }
 
 pub fn mmap(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
-    let (addr, len, prot, fl, fd, mut off) = (a[0], a[1], (a[2] & 7) as u8, a[3], a[4] as i32 as i64, a[5]);
+    let (addr, len, prot, fl, fd, mut off) = (a[0], a[1], with_exec(lx, (a[2] & 7) as u8), a[3], a[4] as i32 as i64, a[5]);
     if len == 0 || off % PAGE != 0 {
         return Err(-EINVAL);
     }
@@ -697,7 +709,7 @@ fn move_pages(lx: &mut Lx, root: u64, from: u64, to: u64, len: u64) -> Result<()
     let mut at = from;
     while let Some(page) = t.next_mapped(&mut Identity, at, from + len) {
         let fa = process::frames();
-        let f = t.entry_flags(&mut Identity, page)[3] & (USER | WRITABLE | BORROWED);
+        let f = t.entry_flags(&mut Identity, page)[3] & (USER | WRITABLE | BORROWED | NO_EXEC);
         let frame = page_down(t.translate(&mut Identity, page).ok_or(())?);
         let before = fa.free_count();
         t.map(&mut Identity, fa, page - from + to, frame, f).map_err(|_| ())?;
@@ -826,14 +838,22 @@ pub fn in_areas(lx: &Lx, addr: u64, len: u64) -> bool {
 }
 
 pub fn mprotect(lx: &mut Lx, root: u64, addr: u64, len: u64, prot: u64) -> Result<i64, i64> {
-    let len = page_up(len).ok_or(-ENOMEM)?;
-    if addr % PAGE != 0 || prot & !7 != 0 {
+    // From there down to where the stack starts: how glibc makes it one that
+    // is run, for a library that says it needs it.
+    const GROWSDOWN: u64 = 0x100_0000;
+    let mut len = page_up(len).ok_or(-ENOMEM)?;
+    if addr % PAGE != 0 || prot & !(7 | GROWSDOWN) != 0 {
         return Err(-EINVAL);
+    }
+    let mut addr = addr;
+    if prot & GROWSDOWN != 0 {
+        let v = lx.vmas.find(addr).filter(|v| v.kind == Kind::Stack).ok_or(-EINVAL)?;
+        (addr, len) = (v.start, len.saturating_add(addr - v.start));
     }
     if len == 0 {
         return Ok(0);
     }
-    let prot = prot as u8;
+    let prot = with_exec(lx, (prot & 7) as u8);
     // A memfd sealed against writes stays read-only, in every mapping.
     if prot & PROT_WRITE != 0 {
         let end = addr.saturating_add(len);

@@ -46,7 +46,7 @@ const DISCARD: u32 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card {
     pub emmc: bool,
-    pub sectors: u32,
+    pub sectors: u64,
     /// It counts in blocks, not in bytes.
     by_block: bool,
     /// Its address, in the top 16 bits.

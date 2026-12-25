@@ -58,7 +58,7 @@ impl Xhci {
                 input::detach(n, sched::now_ms());
                 continue;
             };
-            what = What { keys: what.keys || w.keys, pointer: what.pointer || w.pointer, pad: what.pad || w.pad };
+            what = what.or(w);
             let len = input::room(n, mps, LIGHTS_AT as u32);
             let buf = buf + k as u64 * PART;
             self.devices[free] = Some(Device { input: n, number: i.number, slot, dci, ring, buf, len, in_flight: usb::InFlight::default(), ep0: None });

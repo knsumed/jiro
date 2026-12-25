@@ -46,7 +46,7 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 pub struct Ata {
-    sectors: u32,
+    sectors: u64,
     /// The model, as the disk names itself (IDENTIFY words 27-46).
     model: [u8; 40],
     smart: bool,
@@ -129,7 +129,7 @@ impl Ata {
             for w in words.iter_mut() {
                 *w = inw(DATA);
             }
-            let sectors = (words[60] as u32 | (words[61] as u32) << 16).min(MAX_LBA28 - 1);
+            let sectors = (words[60] as u32 | (words[61] as u32) << 16).min(MAX_LBA28 - 1) as u64;
             if sectors == 0 || ata_shift(&words) != Some(0) {
                 return None;
             }
@@ -144,7 +144,7 @@ impl Ata {
         }
     }
 
-    pub fn sectors(&self) -> u32 {
+    pub fn sectors(&self) -> u64 {
         self.sectors
     }
 
@@ -155,7 +155,7 @@ impl Ata {
 
     /// Starts `cmd` on `n` sectors (1 to `MAX_RUN`) at `lba`, inside the
     /// disk.
-    fn command(&self, lba: u32, n: usize, cmd: u8) -> Result<(), IoError> {
+    fn command(&self, lba: u64, n: usize, cmd: u8) -> Result<(), IoError> {
         io_ready()?;
         unsafe {
             outb(DRIVE, SLAVE_LBA | ((lba >> 24) & 0x0F) as u8);
@@ -173,7 +173,7 @@ impl Ata {
     fn smart(&self, feature: u8, n: usize) -> Result<[u8; SECTOR], IoError> {
         io_ready()?;
         unsafe { outb(FEATURE, feature) };
-        self.command(SMART_LBA as u32, n, SMART)?;
+        self.command(SMART_LBA, n, SMART)?;
         delay();
         let s = io_ready()?;
         let mut out = [0u8; SECTOR];
@@ -195,9 +195,9 @@ impl Ata {
     }
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
-    pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+    pub fn read(&self, lba: u64, buf: &mut [u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
-            self.command(at as u32, part.len() / SECTOR, READ)?;
+            self.command(at, part.len() / SECTOR, READ)?;
             for s in buf[part].as_chunks_mut().0 {
                 delay();
                 wants_data(io_ready()?)?;
@@ -208,9 +208,9 @@ impl Ata {
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
-    pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+    pub fn write(&self, lba: u64, buf: &[u8]) -> Result<(), IoError> {
         for (at, part) in runs(self.sectors, lba, buf.len(), MAX_RUN).ok_or(IoError)? {
-            self.command(at as u32, part.len() / SECTOR, WRITE)?;
+            self.command(at, part.len() / SECTOR, WRITE)?;
             for s in buf[part].as_chunks().0 {
                 delay();
                 wants_data(io_ready()?)?;

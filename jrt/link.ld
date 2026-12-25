@@ -11,7 +11,8 @@ SECTIONS
         KEEP(*(.text._start))
         *(.text .text.*)
     }
-    .rodata : ALIGN(16) {
+    /* The code's pages are run and never written: nothing else is on them. */
+    .rodata : ALIGN(0x1000) {
         *(.rodata .rodata.*)
     }
     .data : ALIGN(16) {

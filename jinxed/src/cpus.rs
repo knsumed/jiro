@@ -18,7 +18,7 @@
 
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::*};
 
-use jinxed::memory::paging::PageTables;
+use jinxed::memory::paging::{PageTables, NO_EXEC};
 use jinxed::memory::PAGE;
 
 pub use jinxed::acpi::platform::MAX_CPUS;
@@ -325,6 +325,7 @@ fn start(cpu: usize, id: u32, page: u64) -> bool {
     // SAFETY: `page` is nobody else's, and no CPU is being started or woken.
     // Its stack is its own; 8 off, as after a call.
     unsafe { wake::prepare(page, first_steps as *const () as u64, top - 8) };
+    wake::run_page(page, 0);
     // As Intel's manual says: INIT, 10 ms, "start here" twice.
     apic::send(id, INIT);
     clock::delay_us(10_000);
@@ -336,6 +337,9 @@ fn start(cpu: usize, id: u32, page: u64) -> bool {
         // It may come late: not into what is in the page by then.
         apic::send(id, INIT);
         clock::delay_us(10_000);
+    }
+    wake::run_page(page, NO_EXEC);
+    if !up {
         return false;
     }
     ONLINE.fetch_or(1 << cpu, Relaxed);
@@ -391,6 +395,8 @@ pub fn begin() -> (usize, usize) {
 static ALONE: AtomicBool = AtomicBool::new(false);
 
 fn stop_here() -> ! {
+    // The time it slept is counted up to now.
+    crate::cputime::switch();
     ONLINE.fetch_and(!(1 << me()), Relaxed);
     release();
     // SAFETY: what this CPU's caches hold goes to the memory, before a sleep.
@@ -432,6 +438,8 @@ pub fn again(were: u64) {
         if !start(c, IDS[c].load(Relaxed), page) {
             crate::serial::write_str("cpu: one did not come back\n");
         }
+        // Each takes 10 ms: the clock goes on between.
+        breathe();
     }
 }
 

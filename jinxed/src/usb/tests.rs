@@ -129,14 +129,17 @@ mod sticks {
 
     #[test]
     fn command_wrappers() {
-        let b = cbw(7, 512, true, &read10(0x0102_0304, 1));
+        let b = cbw(7, 512, true, &read(0x0102_0304, 1));
         assert_eq!(&b[0..4], b"USBC");
         assert_eq!(&b[4..8], &[7, 0, 0, 0]);
         assert_eq!(&b[8..12], &[0, 2, 0, 0]);
         assert_eq!((b[12], b[13], b[14]), (0x80, 0, 10));
         assert_eq!(&b[15..25], &[0x28, 0, 1, 2, 3, 4, 0, 0, 1, 0]);
         assert_eq!(cbw(1, 0, false, &TEST_UNIT_READY)[12], 0);
-        assert_eq!(write10(9, 1)[0], 0x2A);
+        assert_eq!(write(9, 1)[0], 0x2A);
+        // Past 2^32 blocks: 16 bytes.
+        assert_eq!(*read(0x01_0203_0405, 6), [0x88, 0, 0, 0, 0, 1, 2, 3, 4, 5, 0, 0, 0, 6, 0, 0]);
+        assert_eq!((write(1 << 32, 1)[0], write(1 << 32, 1).len(), write((1 << 32) - 1, 1).len()), (0x8A, 16, 10));
     }
 
     fn status(tag: u32, residue: u32, s: u8) -> Vec<u8> {

@@ -3,18 +3,18 @@ use super::*;
 struct Disk(Vec<u8>, u32);
 
 impl Sectors for Disk {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()> {
         self.1 += 1;
         buf.copy_from_slice(self.0.get(lba as usize * SECTOR..(lba as usize + 1) * SECTOR).ok_or(())?);
         Ok(())
     }
 
-    fn write(&mut self, _: u32, _: &[u8]) -> Result<(), ()> {
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), ()> {
         Err(())
     }
 
-    fn count(&self) -> u32 {
-        (self.0.len() / SECTOR) as u32
+    fn count(&self) -> u64 {
+        (self.0.len() / SECTOR) as u64
     }
 }
 
@@ -32,7 +32,7 @@ impl Disk {
         s[510..].copy_from_slice(&[0x55, 0xAA]);
     }
 
-    fn all(&mut self) -> Vec<(u32, u32, u32)> {
+    fn all(&mut self) -> Vec<(u32, u64, u64)> {
         let mut v = Vec::new();
         each(self, &mut |p| {
             v.push((p.number, p.start, p.sectors));

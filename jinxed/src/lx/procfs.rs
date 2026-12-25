@@ -522,6 +522,11 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
     }
 }
 
+/// The bytes of memory the program in `slot` has.
+pub fn resident(slot: usize) -> u64 {
+    memory_told(slot, linux(slot)).resident
+}
+
 fn memory_told(slot: usize, its: Option<&Lx>) -> Memory {
     let mut m = Memory::default();
     let Some(s) = sched::space_of(slot) else { return m };
@@ -885,9 +890,10 @@ fn cpu_told(w: &mut Window) {
             c.cache = (size / 1024) as u32;
         }
     }
-    let seven = if zero.eax >= 7 { __cpuid_count(7, 0).ebx } else { 0 };
+    let (seven, more7) = if zero.eax >= 7 { let r = __cpuid_count(7, 0); (r.ebx, r.ecx) } else { (0, 0) };
     let (edx, ecx) = more(0x8000_0001).map_or((0, 0), |r| (r.edx, r.ecx));
-    c.features = [one.edx, one.ecx, seven, edx, ecx];
+    c.features = [one.edx, one.ecx, seven, edx, ecx, more7];
+    c.saved = crate::arch::fpu::features();
     // shortcut: what CPUID says of the CPU that reads this, for all of them;
     // ask each if a PC with two kinds of cores is to show both.
     c.count = cpus::count() as u32;
@@ -898,7 +904,7 @@ fn cpu_told(w: &mut Window) {
 }
 
 /// The CPUs and the time each spent, for `procfs::machine`.
-fn spent() -> impl Iterator<Item = (usize, [u64; 3])> + Clone {
+pub fn spent() -> impl Iterator<Item = (usize, [u64; 3])> + Clone {
     (0..cpus::MAX_CPUS).filter(|n| cpus::online() >> n & 1 != 0).map(|n| {
         let ([user, system], idle) = cputime::machine(n);
         (n, [user, system, idle])

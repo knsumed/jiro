@@ -29,7 +29,7 @@ core::arch::global_asm!(
     "jinxed_irq_keyboard_stub:",
     "  push rax", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
     "  push r8", "  push r9", "  push r10", "  push r11",
-    "  cld", // a program may have set the direction flag
+    clean_flags!(),
     "  call jinxed_irq_keyboard",
     "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
@@ -41,7 +41,7 @@ core::arch::global_asm!(
     "jinxed_irq_mouse_stub:",
     "  push rax", "  push rcx", "  push rdx", "  push rsi", "  push rdi",
     "  push r8", "  push r9", "  push r10", "  push r11",
-    "  cld",
+    clean_flags!(),
     "  call jinxed_irq_mouse",
     "  pop r11", "  pop r10", "  pop r9", "  pop r8",
     "  pop rdi", "  pop rsi", "  pop rdx", "  pop rcx", "  pop rax",
@@ -58,7 +58,9 @@ core::arch::global_asm!(
     "jinxed_irq_\\what\\()_stub:",
     "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
     "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
-    "  cld",
+    clean_flags!(),
+    clean_low!(),
+    clean_high!(),
     "  mov rdi, rsp",
     "  call jinxed_irq_\\what",
     "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
@@ -154,6 +156,15 @@ pub fn push_scancode(b: u8) {
             (*addr_of_mut!(QUEUE))[TAIL] = b;
             TAIL = next;
         }
+    }
+}
+
+/// The same for the bytes of one key, all or none: in a full queue, half a
+/// media key would be a letter.
+pub fn push_key(bytes: &[u8]) {
+    let used = unsafe { (TAIL + QUEUE_SIZE - HEAD) % QUEUE_SIZE };
+    if used + bytes.len() < QUEUE_SIZE {
+        bytes.iter().for_each(|&b| push_scancode(b));
     }
 }
 

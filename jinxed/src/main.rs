@@ -47,6 +47,7 @@ mod vinput;
 mod xhci;
 mod hcd;
 mod input;
+mod i2cbus;
 mod kept;
 mod media;
 mod r8169;
@@ -59,7 +60,7 @@ mod nics;
 use core::fmt::Write;
 
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::memory::paging::{PageTables, WRITABLE};
+use jinxed::memory::paging::{PageTables, NO_EXEC, WRITABLE};
 use jinxed::memory::{MemRegion, PAGE, USABLE, WINDOW};
 use jinxed::bootinfo::Start;
 use jinxed::screen::{Screen, HEIGHT, WIDTH};
@@ -82,6 +83,8 @@ extern "C" {
     static mut __bss_start: u8;
     static mut __bss_end: u8;
     static __stack_guard: u8;
+    static __text_end: u8;
+    static __rodata_end: u8;
     static __stack_top: u8;
 }
 
@@ -174,6 +177,17 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     let mut mem = process::Identity;
     let mut tables = PageTables::new(&mut mem, &mut frames).expect("no frame for page tables");
     let limit = jinxed::memory::map_limit(regions, MAP_LIMIT);
+    // Of jinxed only its code runs, and nothing writes it, nor the constants.
+    let (code, constants) = (WINDOW.end..&raw const __text_end as u64, &raw const __text_end as u64..&raw const __rodata_end as u64);
+    let rights = |page: u64| {
+        if code.contains(&page) {
+            0
+        } else if constants.contains(&page) {
+            NO_EXEC
+        } else {
+            WRITABLE | NO_EXEC
+        }
+    };
     // Page 0 stays unmapped so that null pointer accesses fault.
     let mut page = PAGE;
     while page < limit {
@@ -184,7 +198,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
             page += PAGE;
         }
         tables
-            .map(&mut mem, &mut frames, page, page, WRITABLE)
+            .map(&mut mem, &mut frames, page, page, rights(page))
             .expect("cannot map memory");
         page += PAGE;
     }
@@ -202,7 +216,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         }
         let mut at = start;
         while at < end {
-            if tables.map_huge(&mut mem, &mut frames, jinxed::memory::PHYS_BASE + at, at, WRITABLE).is_err() {
+            if tables.map_huge(&mut mem, &mut frames, jinxed::memory::PHYS_BASE + at, at, WRITABLE | NO_EXEC).is_err() {
                 break;
             }
             at += HUGE;
@@ -423,6 +437,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
     let safe = matches!(start, Start::Safe | Start::Report);
     if !safe {
         power::start(&mut log);
+        i2cbus::start(&mut log);
     }
     // Safe mode: one CPU, as the others may be what stops the boot.
     if !safe {
@@ -430,6 +445,7 @@ extern "C" fn jinxed_main(boot_info: u64) -> ! {
         let _ = writeln!(log, "cpu: {on} of {all} run");
     }
     suspend::read_settings();
+    input::read_taste();
     hajime::boot(&mut log, safe);
     report::begin(&mut log, start == Start::Report);
     let _ = writeln!(log, "jyu: ready - type help\n");

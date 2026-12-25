@@ -1,6 +1,6 @@
 //! Puts arcane on a disk: the EFI partition (`esp`), a new jfs with the
 //! account at once, the files of the running arcane, and last the partition
-//! table (`mbr`). One small piece per `step`, so the installer's screen
+//! table (`mbr`, or `gpt` past 2 TiB). One small piece per `step`, so the installer's screen
 //! keeps moving.
 //!
 //! The order matters: the old table is erased first, and until the new one
@@ -22,7 +22,7 @@
 use jfs::{Disk, Error, Kind, Table, Volume, MAX_PATH, SECTOR};
 
 use crate::account::{self, Account};
-use crate::{esp, mbr};
+use crate::{esp, gpt, mbr};
 
 #[cfg(test)]
 mod tests;
@@ -241,7 +241,7 @@ fn why(e: Error) -> &'static str {
 
 impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     /// A job writing `whole` (the disk) whose jfs partition is `target`
-    /// (from `mbr::jfs_start` to the end), with the files of `src`.
+    /// (from `mbr::jfs_start` to `gpt::jfs_end`), with the files of `src`.
     pub fn new<S: Disk>(
         whole: W,
         target: T,
@@ -249,7 +249,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         account: Account,
         src: &Volume<S>,
     ) -> Result<Self, Refused> {
-        if whole.sectors() < mbr::MIN_SECTORS {
+        if whole.sectors() < mbr::MIN_SECTORS as u64 {
             return Err(Refused::TooSmall);
         }
         let shift = whole.block_shift();
@@ -272,7 +272,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         }
         // Said now, not once the disk is erased.
         let jfs = target.sectors();
-        if total - esp_end as u64 + jfs::default_table(jfs) as u64 > jfs as u64 {
+        if total - esp_end as u64 + jfs::default_table(jfs) as u64 > jfs {
             return Err(Refused::TooSmall);
         }
         Ok(Job {
@@ -299,10 +299,8 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
     /// A job putting arcane's files of `src` on `whole`, whose jfs partition
     /// `target` has an arcane: what is the user's stays.
     pub fn update<S: Disk>(mut whole: W, target: T, table: &'t mut Table, src: &Volume<S>) -> Result<Self, Refused> {
-        let mut table0 = [0u8; SECTOR];
-        whole.read(0, &mut table0).map_err(|_| Refused::NoArcane)?;
         let shift = whole.block_shift();
-        let esp_sectors = mbr::esp_sectors(&table0, whole.sectors(), shift).ok_or(Refused::NoArcane)?;
+        let esp_sectors = gpt::esp_sectors(&mut whole).ok_or(Refused::NoArcane)?;
         let files = boot_files(src, esp_sectors, shift)?;
         let mut v = Volume::mount(target, table).map_err(|e| if e == Error::OldRoot { Refused::Jiro } else { Refused::NoArcane })?;
         if !v.info(account::PATH).is_ok_and(|i| i.kind == Kind::File) {
@@ -345,7 +343,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
         // (or that there are too many files, on a disk with a small table).
         let u = v.usage();
         let entries = (u.files + u.folders) as usize + new + 1;
-        if more + biggest > (u.sectors - u.used) as u64 || entries > v.max_entries() {
+        if more + biggest > u.sectors - u.used || entries > v.max_entries() {
             return Err(Refused::NoRoom);
         }
         Ok(Job {
@@ -422,7 +420,7 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
                     let at = (lba - self.esp_next) as usize % (CHUNK / SECTOR);
                     self.buf[at * SECTOR..][..SECTOR].copy_from_slice(&s);
                     if (at + 1) * SECTOR == CHUNK || lba + 1 == end {
-                        self.whole.write_many(mbr::ESP_START + lba - at as u32, &self.buf[..(at + 1) * SECTOR]).map_err(why)?;
+                        self.whole.write_many((mbr::ESP_START + lba) as u64 - at as u64, &self.buf[..(at + 1) * SECTOR]).map_err(why)?;
                     }
                 }
                 self.done += (end - self.esp_next) as u64;
@@ -455,9 +453,15 @@ impl<'t, W: Disk, T: Disk> Job<'t, W, T> {
             Phase::Table => {
                 let v = self.vol.as_mut().ok_or(lang::key!("cannot write jfs"))?;
                 v.disk().flush().map_err(why)?;
-                let t = mbr::table(self.whole.sectors(), self.whole.block_shift());
-                self.whole.write(0, &t).map_err(why)?;
-                self.whole.flush().map_err(why)?;
+                let sectors = self.whole.sectors();
+                if gpt::needed(sectors) {
+                    let account = self.account.as_ref().ok_or(lang::key!("cannot write jfs"))?;
+                    gpt::write(&mut self.whole, &account.salt).map_err(why)?;
+                } else {
+                    let t = mbr::table(sectors, self.whole.block_shift());
+                    self.whole.write(0, &t).map_err(why)?;
+                    self.whole.flush().map_err(why)?;
+                }
                 self.done += 1;
                 self.phase = Phase::Done;
                 self.state = State::Done;

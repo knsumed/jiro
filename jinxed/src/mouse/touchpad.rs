@@ -4,6 +4,7 @@
 //! the pointer, two turn the wheels, and a tap is a click (with two
 //! fingers, the right button's).
 
+use super::gestures::Taste;
 use super::{Decoder, Packet};
 
 /// What `E8`, four times 0, then `E9` gives in the second byte.
@@ -14,8 +15,9 @@ pub const MODE: u8 = 0xC1;
 /// A finger is on the pad from this pressure on, and off it below the other.
 const ON: u8 = 30;
 const OFF: u8 = 25;
-/// Units (about 85 a mm) for one pixel, and for one click of a wheel.
-const PIXEL: i32 = 4;
+/// Units (about 85 a mm) for one pixel (slow, normal, fast), and for one
+/// click of a wheel.
+const PIXEL: [i32; 3] = [6, 4, 3];
 const CLICK: i32 = 200;
 /// A tap: shorter than this many ms, and within this many units.
 const TAP_MS: u64 = 200;
@@ -102,10 +104,11 @@ impl Touchpad {
             _ => 1 + (w < 2) as u8,
         };
         let mut p = Packet::default();
+        let taste = Taste::now();
         if fingers != self.fingers {
             if self.fingers == 0 {
                 (self.since, self.far, self.most) = (now, 0, 0);
-            } else if fingers == 0 && now.saturating_sub(self.since) < TAP_MS && self.far < TAP_FAR {
+            } else if taste.tap && fingers == 0 && now.saturating_sub(self.since) < TAP_MS && self.far < TAP_FAR {
                 // Let go of by the next packet: they go on for a second.
                 buttons |= self.most;
             }
@@ -116,7 +119,7 @@ impl Touchpad {
         } else if fingers > 0 {
             let (dx, dy) = (x - self.at.0, self.at.1 - y);
             self.far += dx.abs() + dy.abs();
-            let unit = if fingers == 1 { PIXEL } else { CLICK };
+            let unit = if fingers == 1 { PIXEL[taste.speed.min(2) as usize] } else { CLICK };
             let take = |rest: &mut i32, d: i32| {
                 *rest += d;
                 let n = *rest / unit;
@@ -127,8 +130,9 @@ impl Touchpad {
             if fingers == 1 {
                 (p.dx, p.dy) = (mx as i16, my as i16);
             } else {
-                // What is under the fingers follows them.
-                (p.dh, p.dz) = (-mx as i8, -my as i8);
+                // What is under the fingers follows them, or the other way.
+                let sign = if taste.natural { -1 } else { 1 };
+                (p.dh, p.dz) = ((mx * sign) as i8, (my * sign) as i8);
             }
         }
         self.at = (x, y);

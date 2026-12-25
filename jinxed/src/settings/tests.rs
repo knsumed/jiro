@@ -3,6 +3,7 @@ use crate::appearance::{RED, JINX};
 use crate::desktop::draw::Assets;
 use crate::gfx::Canvas;
 use crate::keyboard::Key;
+use crate::mouse::gestures::TASTE;
 use crate::wifi::station::{Near, State, Why};
 use crate::wifi::Security;
 
@@ -89,6 +90,7 @@ impl World {
             air: AIR,
             facts: &self.facts,
             sleep: Sleep::DEFAULT,
+            touchpad: None,
             bluetooth: self.bluetooth.as_ref(),
             note: None,
         }
@@ -234,6 +236,16 @@ fn keyboard_time_power_services() {
     let Effect::Region(g) = s.click(&w.view(), r.x + 5, r.y + 5) else { panic!() };
     assert_eq!(g.keyboard, Layout::Es, "round");
     assert_eq!(s.click(&w.view(), r.x + r.w / 2, r.y + 5), Effect::None);
+    // The touchpad's rows, with one only.
+    for (r, t) in [
+        (speed_seg(2), Taste { speed: 2, ..TASTE }),
+        (touch_toggle(0), Taste { tap: false, ..TASTE }),
+        (touch_toggle(1), Taste { natural: false, ..TASTE }),
+    ] {
+        let (x, y) = centre(r);
+        assert_eq!(s.click(&w.view(), x, y), Effect::None);
+        assert_eq!(s.click(&View { touchpad: Some(TASTE), ..w.view() }, x, y), Effect::Touchpad(t));
+    }
     s.open(Section::DateTime);
     let Effect::Region(g) = s.click(&w.view(), r.x + 5, r.y + 5) else { panic!() };
     assert_eq!(g.zone_name(), ZONES[ZONES.len() - 1].0);
@@ -443,6 +455,7 @@ fn every_page_fits_in_every_language() {
     for l in LAYOUTS {
         page(&w, &s, &|v| v.region.keyboard = l.0);
     }
+    page(&w, &s, &|v| v.touchpad = Some(TASTE));
     s.open(Section::Appearance);
     for (c, _) in ACCENTS {
         w.look.accent = c;
@@ -470,9 +483,9 @@ fn every_page_fits_in_every_language() {
     let who = Name::new("A keyboard of quite a long name, really");
     let states = [Status::Found, Status::Pairing, Status::Paired, Status::Connecting, Status::Connected];
     let mut w = World::new();
-    let b = w.bluetooth.insert(host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None });
+    let b = w.bluetooth.insert(host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None, plays: None });
     for (i, (d, status)) in b.devices.iter_mut().zip(states.iter().cycle()).enumerate() {
-        let class = [Class::Keyboard, Class::Mouse, Class::Input][i % 3];
+        let class = [Class::Keyboard, Class::Mouse, Class::Input, Class::Audio][i % 4];
         *d = Some(host::Device { id: i as u16, name: who, class, status: *status, percent: (*status == Status::Connected).then_some(100) });
     }
     for q in [Question::Type(999_999), Question::Compare(999_999), Question::NoCode] {
@@ -488,7 +501,7 @@ fn every_page_fits_in_every_language() {
         page(&w, &s, &|v| v.note = Some(row[0]));
     }
     for (state, searching) in [(host::State::Off, false), (host::State::Starting, false), (host::State::Dead, false), (host::State::On, true)] {
-        w.bluetooth = Some(host::View { state, searching, devices: [None; host::DEVICES], question: None, note: None });
+        w.bluetooth = Some(host::View { state, searching, devices: [None; host::DEVICES], question: None, note: None, plays: None });
         page(&w, &s, &|_| {});
     }
     // The password page's three questions and its notes.
@@ -554,7 +567,7 @@ fn bluetooth_clicks() {
     let mut s = Settings::new();
     s.open(Section::Bluetooth);
     let d = |id, status| Some(host::Device { id, name: Name::new("K"), class: Class::Keyboard, status, percent: None });
-    let mut b = host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None };
+    let mut b = host::View { state: host::State::On, searching: false, devices: [None; host::DEVICES], question: None, note: None, plays: None };
     (b.devices[0], b.devices[1], b.devices[2]) = (d(7, Status::Connected), d(8, Status::Paired), d(9, Status::Found));
     let mut at = |b: &host::View, r: Rect| {
         let mut v = w.view();

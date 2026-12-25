@@ -8,6 +8,7 @@ use crate::appearance::{Look, Wall, ACCENTS, FRONTS, WALLS};
 use crate::clock::DateTime;
 use crate::gfx::{Color, Rect};
 use crate::keymap::{Layout, LAYOUTS};
+use crate::mouse::gestures::Taste;
 use crate::sleep::{self, Sleep};
 use crate::region::{Region, LANGUAGES, ZONES};
 use crate::wifi::known::Network;
@@ -186,6 +187,8 @@ pub struct View<'a> {
     pub air: wifi::Air<'a>,
     pub facts: &'a Facts<'a>,
     pub sleep: Sleep,
+    /// None with no touchpad.
+    pub touchpad: Option<Taste>,
     /// None with no adapter.
     pub bluetooth: Option<&'a host::View>,
     /// Why the last change did not happen ("not a picture arcane can read").
@@ -211,6 +214,7 @@ pub enum Effect {
     /// The clock from the network, on or off.
     Clock(bool),
     Sleep(Sleep),
+    Touchpad(Taste),
     Suspend,
     /// The firewall, on or off.
     Wall(bool),
@@ -260,6 +264,9 @@ pub enum Hit {
     Clock,
     /// The lid, the power button, idle on battery, idle on mains.
     Sleep(usize, i32),
+    /// The touchpad: how fast, tapping (0) and which way it scrolls (1).
+    Speed(u8),
+    Touch(usize),
     Suspend,
     Firewall,
     Forbid(usize),
@@ -444,6 +451,15 @@ impl Settings {
                 }
                 Effect::Sleep(s)
             }
+            Hit::Speed(_) | Hit::Touch(_) => {
+                let Some(mut t) = v.touchpad else { return Effect::None };
+                match hit {
+                    Hit::Speed(n) => t.speed = n,
+                    Hit::Touch(0) => t.tap = !t.tap,
+                    _ => t.natural = !t.natural,
+                }
+                Effect::Touchpad(t)
+            }
             Hit::Suspend => Effect::Suspend,
             Hit::Firewall => Effect::Wall(!v.wall),
             Hit::Forbid(i) => Effect::Forbid(i),
@@ -620,6 +636,15 @@ pub fn mode_button() -> Rect {
 
 pub fn clock_toggle() -> Rect {
     Rect::new(CX, ROWS_Y + 88 + 10, 36, 18)
+}
+
+/// The touchpad's rows, below the two selectors.
+pub fn speed_seg(i: usize) -> Rect {
+    Rect::new(CX + i as i32 * 76, ROWS_Y + 88 + 6, 76, SEG_H)
+}
+
+pub fn touch_toggle(i: usize) -> Rect {
+    Rect::new(CX, ROWS_Y + (i as i32 + 3) * 44 + 10, 36, 18)
 }
 
 pub const ARROW_W: i32 = 30;
@@ -805,7 +830,10 @@ pub fn hit_at(s: Section, form: &wifi::Form, v: &View, x: i32, y: i32) -> Option
                 first(n, &near_row, &Hit::Near)
             }
         }
-        Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout).or_else(|| arrows(selector(1), x, y).map(Hit::Language)),
+        Section::Keyboard => arrows(selector(0), x, y).map(Hit::Layout).or_else(|| arrows(selector(1), x, y).map(Hit::Language)).or_else(|| {
+            let touch = || first(3, &speed_seg, &|i| Hit::Speed(i as u8)).or_else(|| first(2, &touch_toggle, &Hit::Touch));
+            v.touchpad.and_then(|_| touch())
+        }),
         Section::DateTime => {
             arrows(selector(0), x, y).map(Hit::Zone).or_else(|| clock_toggle().contains(x, y).then_some(Hit::Clock))
         }

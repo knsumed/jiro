@@ -1,5 +1,6 @@
 use super::*;
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 
 mod exfat;
 
@@ -7,8 +8,8 @@ mod exfat;
 /// as zeros.
 #[derive(Clone)]
 struct Sparse {
-    count: u32,
-    sectors: BTreeMap<u32, [u8; SECTOR]>,
+    count: u64,
+    sectors: BTreeMap<u64, [u8; SECTOR]>,
     reads: u32,
     writes: u32,
     /// Writes fail once this many were made.
@@ -23,17 +24,17 @@ struct Sparse {
 
 impl Sparse {
     fn new(raw: &[u8]) -> Sparse {
-        let count = u32::from_le_bytes(raw[..4].try_into().unwrap());
+        let count = u32::from_le_bytes(raw[..4].try_into().unwrap()) as u64;
         let mut sectors = BTreeMap::new();
         for rec in raw[4..].chunks_exact(4 + SECTOR) {
-            let lba = u32::from_le_bytes(rec[..4].try_into().unwrap());
+            let lba = u32::from_le_bytes(rec[..4].try_into().unwrap()) as u64;
             sectors.insert(lba, rec[4..].try_into().unwrap());
         }
         Sparse { count, sectors, reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 }
     }
 
-    fn put(&mut self, lba: u32, at: usize, bytes: &[u8]) {
-        let s = self.sectors.entry(lba).or_insert([0; SECTOR]);
+    fn put(&mut self, lba: impl TryInto<u64, Error: Debug>, at: usize, bytes: &[u8]) {
+        let s = self.sectors.entry(lba.try_into().unwrap()).or_insert([0; SECTOR]);
         s[at..at + bytes.len()].copy_from_slice(bytes);
     }
 
@@ -41,8 +42,8 @@ impl Sparse {
         Sparse { count: self.count, sectors: self.sectors.clone(), reads: 0, writes: 0, broken: self.broken, asked: 0, budget: None, shift: self.shift }
     }
 
-    fn get(&self, lba: u32) -> [u8; SECTOR] {
-        self.sectors.get(&lba).copied().unwrap_or([0; SECTOR])
+    fn get(&self, lba: impl TryInto<u64, Error: Debug>) -> [u8; SECTOR] {
+        self.sectors.get(&lba.try_into().unwrap()).copied().unwrap_or([0; SECTOR])
     }
 
     fn ask(&mut self) -> Result<(), ()> {
@@ -52,7 +53,7 @@ impl Sparse {
 }
 
 impl Sectors for Sparse {
-    fn read(&mut self, lba: u32, buf: &mut [u8]) -> Result<(), ()> {
+    fn read(&mut self, lba: u64, buf: &mut [u8]) -> Result<(), ()> {
         assert!(!buf.is_empty() && buf.len() % SECTOR == 0);
         self.ask()?;
         for (lba, s) in (lba..).zip(buf.chunks_mut(SECTOR)) {
@@ -65,7 +66,7 @@ impl Sectors for Sparse {
         Ok(())
     }
 
-    fn write(&mut self, lba: u32, buf: &[u8]) -> Result<(), ()> {
+    fn write(&mut self, lba: u64, buf: &[u8]) -> Result<(), ()> {
         assert!(!buf.is_empty() && buf.len() % SECTOR == 0);
         self.ask()?;
         for (lba, s) in (lba..).zip(buf.chunks(SECTOR)) {
@@ -82,7 +83,7 @@ impl Sectors for Sparse {
         self.asked = 0;
     }
 
-    fn count(&self) -> u32 {
+    fn count(&self) -> u64 {
         self.count
     }
 
@@ -221,7 +222,7 @@ fn fat32_entry(d: &Sparse, c: u32) -> (u32, usize) {
     (reserved + c * 4 / 512, (c * 4 % 512) as usize)
 }
 
-fn dir_entry(d: &Sparse, name: &[u8; 11]) -> (u32, usize) {
+fn dir_entry(d: &Sparse, name: &[u8; 11]) -> (u64, usize) {
     for (&lba, s) in &d.sectors {
         for (i, e) in s.chunks_exact(32).enumerate() {
             if &e[..11] == name {
@@ -383,14 +384,15 @@ fn dump(f: &Fat<Sparse>, name: &str) -> std::path::PathBuf {
 
 /// As `dump`, of the volume from sector `first` of `d`.
 fn dump_from(d: &Sparse, first: u32, name: &str) -> std::path::PathBuf {
+    let first = first as u64;
     use std::io::{Seek, SeekFrom, Write};
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
     let path = std::env::temp_dir().join(format!("jinxed-fat-{}-{}-{name}.img", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     let mut out = std::fs::File::create(&path).unwrap();
-    out.set_len((d.count - first) as u64 * SECTOR as u64).unwrap();
+    out.set_len((d.count - first) * SECTOR as u64).unwrap();
     for (&lba, s) in d.sectors.range(first..) {
-        out.seek(SeekFrom::Start((lba - first) as u64 * SECTOR as u64)).unwrap();
+        out.seek(SeekFrom::Start((lba - first) * SECTOR as u64)).unwrap();
         out.write_all(s).unwrap();
     }
     path
@@ -663,7 +665,7 @@ fn dates_and_times() {
 }
 
 /// The sectors of the disk but FSInfo's (said unknown at the first change).
-fn all_but_fsinfo(f: &Fat<Sparse>) -> BTreeMap<u32, [u8; SECTOR]> {
+fn all_but_fsinfo(f: &Fat<Sparse>) -> BTreeMap<u64, [u8; SECTOR]> {
     let mut m = f.disk().sectors.clone();
     if let Some(lba) = f.l.fsinfo {
         m.remove(&lba);
@@ -840,7 +842,7 @@ fn folders_that_hold_the_root_or_a_folder_above_are_broken() {
 /// An empty FAT32 stick of `gib` GiB with 4 KiB clusters, and its layout.
 fn empty(gib: u32) -> (Sparse, Layout) {
     let count = gib * 2 * 1024 * 1024;
-    let mut d = Sparse { count, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
+    let mut d = Sparse { count: count as u64, sectors: BTreeMap::new(), reads: 0, writes: 0, broken: None, asked: 0, budget: None, shift: 0 };
     d.put(0, 0, &[0xEB, 0x58, 0x90]);
     d.put(0, 11, &512u16.to_le_bytes());
     d.put(0, 13, &[8, 32, 0, 2]);
@@ -852,9 +854,9 @@ fn empty(gib: u32) -> (Sparse, Layout) {
     d.put(1, 0, &0x4161_5252u32.to_le_bytes());
     d.put(1, 484, &0x6141_7272u32.to_le_bytes());
     d.put(1, 492, &u32::MAX.to_le_bytes());
-    let l = layout(&d.get(0), 0, count).unwrap();
+    let l = layout(&d.get(0), 0, count as u64).unwrap();
     for i in 0..2 {
-        d.put(l.fat + i * l.fat_size, 0, &[0x0FFF_FFF8u32, 0x0FFF_FFFF, 0x0FFF_FFFF].map(u32::to_le_bytes).concat());
+        d.put(l.fat + i * l.fat_size as u64, 0, &[0x0FFF_FFF8u32, 0x0FFF_FFFF, 0x0FFF_FFFF].map(u32::to_le_bytes).concat());
     }
     (d, l)
 }
@@ -879,7 +881,7 @@ fn a_big_file_takes_and_gives_back_its_clusters_in_few_steps() {
     assert_eq!(f.find("big.bin"), Err(Error::NotFound));
     assert_eq!(f.free_count(), f.l.clusters - 1, "all but the root free again");
     let (d, l) = (f.disk(), f.l);
-    assert!((l.fat..l.fat + l.fat_size).all(|s| d.get(s) == d.get(s + l.fat_size)), "both FATs the same");
+    assert!((l.fat..l.fat + l.fat_size as u64).all(|s| d.get(s) == d.get(s + l.fat_size as u64)), "both FATs the same");
 }
 
 #[test]
@@ -890,7 +892,7 @@ fn a_free_cluster_is_found_on_a_full_stick() {
     let used = [0x0FFF_FFFFu32.to_le_bytes(); 128].concat();
     for k in 1..313 {
         d.put(l.fat + k, 0, &used);
-        d.put(l.fat + l.fat_size + k, 0, &used);
+        d.put(l.fat + l.fat_size as u64 + k, 0, &used);
     }
     d.put(l.fat, 12, &used[12..]);
     d.budget = Some(200);
@@ -933,7 +935,7 @@ fn a_write_that_runs_out_of_time_gives_back_what_it_took() {
     let mixed = [[0; 4], 0x0FFF_FFFFu32.to_le_bytes()].concat().repeat(64);
     for k in 1..=4 {
         d.put(l.fat + k, 0, &mixed);
-        d.put(l.fat + l.fat_size + k, 0, &mixed);
+        d.put(l.fat + l.fat_size as u64 + k, 0, &mixed);
     }
     d.put(1, 492, &128u32.to_le_bytes());
     let mut f = Fat::mount(d).map_err(|e| e.1).unwrap();
@@ -1002,7 +1004,7 @@ fn a_change_cut_short_anywhere_gives_no_cluster_twice() {
 /// PC's own `mkfs` makes of `mib` MiB; None without that tool.
 fn wide_stick(mkfs: &str, args: &[&str], mib: u32, kind: u8) -> Option<Sparse> {
     let tool = tool(mkfs)?;
-    let mut d = Sparse { count: 2048 + mib * 2048, shift: 3, ..Sparse::new(&[0; 4]) };
+    let mut d = Sparse { count: (2048 + mib * 2048) as u64, shift: 3, ..Sparse::new(&[0; 4]) };
     let img = dump_from(&d, 2048, mkfs);
     let out = std::process::Command::new(tool).args(args).arg(&img).output().unwrap();
     assert!(out.status.success(), "{mkfs}: {}", String::from_utf8_lossy(&out.stderr));
@@ -1042,5 +1044,41 @@ fn sector_sizes_that_lie() {
         s[11..13].copy_from_slice(&size.to_le_bytes());
         // It ends, and a volume larger than the disk is not believed.
         assert_eq!(layout(&s, 0, d.count), Err(Error::NotFat), "{size}");
+    }
+}
+
+/// The volume from sector `first` of `d` on, in a GPT partition past 2 TiB.
+fn far(d: &Sparse, first: u64) -> Sparse {
+    const AT: u64 = 5 << 31;
+    let mut sectors: BTreeMap<u64, [u8; SECTOR]> = d.sectors.range(first..).map(|(&lba, s)| (lba - first + AT, *s)).collect();
+    let mut s = [0; SECTOR];
+    (s[450], s[510], s[511]) = (0xEE, 0x55, 0xAA);
+    sectors.insert(0, s);
+    let mut h = [0; SECTOR];
+    h[..8].copy_from_slice(b"EFI PART");
+    (h[72], h[80], h[84]) = (2, 128, 128);
+    sectors.insert(1, h);
+    let mut e = [0; SECTOR];
+    e[..16].copy_from_slice(&[0xA2, 0xA0, 0xD0, 0xEB, 0xE5, 0xB9, 0x33, 0x44, 0x87, 0xC0, 0x68, 0xB6, 0xB7, 0x26, 0x99, 0xC7]);
+    e[32..40].copy_from_slice(&AT.to_le_bytes());
+    e[40..48].copy_from_slice(&(AT + d.count - first - 1).to_le_bytes());
+    sectors.insert(2, e);
+    Sparse { count: AT + d.count - first + 100, sectors, ..d.clone_sparse() }
+}
+
+#[test]
+fn a_partition_past_2_tib() {
+    for (name, _) in ALL {
+        let near = fixture(name);
+        let mut f = Fat::mount(far(&near, start(name) as u64)).map_err(|(_, e)| e).unwrap();
+        let mut old = mount(name);
+        assert_eq!(names(&mut f, "/"), names(&mut old, "/"), "{name}");
+        for f in [&mut f, &mut old] {
+            change(f, Change::Write("/new.bin", &big())).unwrap();
+            assert!(whole(f, "/new.bin") == big());
+        }
+        // The same sectors written, that much further on.
+        let moved = far(old.disk(), start(name) as u64);
+        assert!(moved.sectors == f.disk().sectors, "{name}");
     }
 }

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """USB input devices QEMU has none of, for tools/test-boot.sh: gamepads, a
 keyboard that sends one bit a key, media keys, a mouse with five buttons and
-two wheels, a touch screen, and two keyboards that do not answer. Each is behind a socket that QEMU's `usb-redir`
+two wheels, a touch screen, a Precision touchpad, and two keyboards that do not
+answer. Each is behind a socket that QEMU's `usb-redir`
 connects to (the usbredir protocol, 0.7, with the extensions it
 wants on xHCI: packet sizes, ids of 64 bits, long transfers). "dongle" is a
 Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
@@ -9,7 +10,8 @@ Bluetooth adapter, with devices around it: bluetooth.py says what it is told.
   devices.py FOLDER NAME...   listens on FOLDER/NAME.sock for each device;
       a line "NAME=HEX" added to FOLDER/say makes it send that report (from
       its second interface with "NAME:2=HEX"), "NAME=gone" unplugs it and
-      "NAME=back" plugs it in again. What is written to it (a keyboard's
+      "NAME=back" plugs it in again. "ptp" does what fingers do instead:
+      "ptp=WHAT", WHAT as in Pad.say. What is written to it (a keyboard's
       lights), and the requests it does not answer, go to FOLDER/NAME.log.
   devices.py type TEXT        prints the reports of "keys" that type TEXT and
       Enter, as words for test-boot.sh's send.
@@ -36,6 +38,19 @@ MOUSE = h("05010902a1010901a100" "0509190129051500250195057501 8102 95017503 810
 TOUCH = h("050d0904a1010922a102" "0942 1500 2501 7501 9501 8102 95078103"
           "0501 0930 150026ff0f 7510 9501 8102 0931 8102 c0c0")
 
+# A Precision touchpad, 101 by 70 mm, as Microsoft's sample descriptor for
+# them has it ("Windows Precision Touchpad Collection"), with two fingers: a
+# mouse (report 5) until the host asks for the fingers (1) with feature 3.
+PTP = h("050d0905a10185010922a10215002501094709429502750181029501750225020951810275019504"
+        "81030501150026ff0f7510550e6513093035004690019501810246130109318102c0050d0922a102"
+        "1500250109470942950275018102950175022502095181027501950481030501150026ff0f751055"
+        "0e6513093035004690019501810246130109318102c0550c66011047ffff000027ffff0000751095"
+        "01050d095681020954257f9501750881020509090109020903250175019503810295058103050d85"
+        "020955095975049502250fb1020600ff850809c5150026ff007508960001b102c0050d090ea10185"
+        "030922a10209521500250a75089501b102c00922a100850609570958750195022501b1029506b103"
+        "c0c005010902a10185050901a1000509190129022501750195028102950681030501093009317510"
+        "9502250a8106c0c0")
+
 # Class, subclass, protocol, report descriptor (None: not HID), packet size.
 FACES = {
     "xbox": (0x045E, 0x028E, "Controller", [(0xFF, 0x5D, 0x01, None, 32)]),
@@ -43,6 +58,7 @@ FACES = {
     "keys": (0x1209, 0x0001, "Keyboard", [(3, 1, 1, NKRO, 32), (3, 0, 0, MEDIA, 8)]),
     "mouse": (0x1209, 0x0002, "Mouse", [(3, 1, 2, MOUSE, 8)]),
     "touch": (0x1209, 0x0003, "Screen", [(3, 0, 0, TOUCH, 64)]),
+    "ptp": (0x1209, 0x0007, "Touchpad", [(3, 0, 0, PTP, 64)]),
     # One that does not answer when told its lights; one that says nothing
     # at all once configured.
     "deaf": (0x1209, 0x0004, "Deaf", [(3, 1, 1, NKRO, 32)]),
@@ -153,11 +169,55 @@ class Device(threading.Thread):
             data = h(what)
             self.put(103, struct.pack("<BBH", 0x81 + face, 0, len(data)) + data)
 
+class Pad(Device):
+    """A touchpad: it counts what it is told of its settings, and moves."""
+    fingers = clock = 0
+
+    def control(self, id, body):
+        # Feature report 3, the input mode; 6, which of its parts are on.
+        typ, req, value = body[2], body[1], struct.unpack("<H", body[4:6])[0]
+        if (typ, req, value) == (0x21, 9, 0x303): self.fingers = body[11:12] == b"\3"
+        super().control(id, body)
+
+    def frame(self, at, button=0):
+        """The places of its fingers, in mm; those that are lifted have to be
+        told of once more."""
+        b = b"\1"
+        for i in range(2):
+            on = i < len(at)
+            x, y = at[i] if on else self.last[i] if i < len(self.last) else (0, 0)
+            b += struct.pack("<BHH", i << 2 | (3 if on else 1), int(x * 4095 / 101.6), int(y * 4095 / 69.85))
+        n = max(len(at), len(self.last))
+        self.last = at
+        self.clock = self.clock + 100 & 0xFFFF
+        if self.fingers: super().say(0, (b + struct.pack("<HBB", self.clock, n, button)).hex())
+        time.sleep(0.01)
+
+    last = []
+
+    def say(self, face, what):
+        """tap:N, press:N (N fingers), move:X:Y, scroll:X:Y and drag:X:Y (mm,
+        after a tap), all from the middle of the pad."""
+        if what in ("gone", "back"):
+            self.fingers = 0
+            return super().say(face, what)
+        what, *n = what.split(":")
+        n = [int(v) for v in n]
+        fingers = {"move": 1, "drag": 1, "scroll": 2}.get(what) or n[0]
+        at = lambda k=0: [(40 + 15 * i + n[0] * k / 40, 35 + n[1] * k / 40) for i in range(fingers)] if len(n) == 2 else [(40 + 15 * i, 35) for i in range(fingers)]
+        if what == "drag":
+            for _ in range(4): self.frame(at())
+            self.frame([])
+            time.sleep(0.05)
+        for k in range(41 if len(n) == 2 else 4): self.frame(at(k), what == "press")
+        self.frame([])
+
 class Dongle(Device):
     """Commands on endpoint 0, events on 81, data on 82 and 02."""
     def __init__(self, folder, name):
         super().__init__(folder, name)
-        self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(text + "\n"))
+        born = time.monotonic()
+        self.radio = bluetooth.Radio(self.event, self.data, lambda text: self.log.write(f"{time.monotonic() - born:7.2f} {text}\n"))
         self.asked, self.ready, self.turn, self.wire = [], [], threading.RLock(), threading.RLock()
         # Its USB side answers at once, however long the devices think.
         self.told, self.events = queue.Queue(), queue.Queue()
@@ -172,7 +232,11 @@ class Dongle(Device):
         """Events, no faster than a slow controller takes them: QEMU throws
         away what waits too long, which no wire does."""
         while True:
-            self.put(103, self.events.get())
+            b = self.events.get()
+            if callable(b):
+                b = b()
+                b = struct.pack("<BBH", 0x81, 0, len(b)) + b
+            self.put(103, b)
             time.sleep(0.012)
 
     def time(self):
@@ -204,6 +268,8 @@ class Dongle(Device):
 
     def event(self, b):
         # In packets of the endpoint, as an adapter does.
+        # One that is a function is made when its turn comes.
+        if callable(b): return self.events.put(b)
         for i in range(0, len(b), 16): self.events.put(struct.pack("<BBH", 0x81, 0, len(b[i:i + 16])) + b[i:i + 16])
 
     def data(self, b):
@@ -249,7 +315,7 @@ if sys.argv[1] == "type":
 folder, names = sys.argv[1], sys.argv[2:]
 os.makedirs(folder, exist_ok=True)
 open(f"{folder}/say", "w").close()
-devices = {n: (Dongle if n == "dongle" else Device)(folder, n) for n in names}
+devices = {n: {"dongle": Dongle, "ptp": Pad}.get(n, Device)(folder, n) for n in names}
 for d in devices.values(): d.start()
 with open(f"{folder}/say") as f:
     while True:

@@ -15,17 +15,16 @@ pub fn shift(bytes: u32) -> Option<u8> {
     fits.then(|| (bytes.trailing_zeros() - SECTOR.trailing_zeros()) as u8)
 }
 
-/// `blocks` of a disk, in sectors, as jinxed keeps them: whole blocks, and
-/// the first 2 TiB of a larger disk.
-pub fn sectors(blocks: u64, shift: u8) -> u32 {
-    (blocks.min(u32::MAX as u64 >> shift) << shift) as u32
+/// `blocks` of a disk, in sectors: no more than have a byte number.
+pub fn sectors(blocks: u64, shift: u8) -> u64 {
+    blocks.min(u64::MAX / SECTOR as u64 >> shift) << shift
 }
 
 /// The next piece of `left` sectors from `lba` on: where in its block it
 /// starts, its sectors, and whether it is whole blocks.
-fn piece(shift: u8, lba: u32, left: usize) -> (usize, usize, bool) {
+fn piece(shift: u8, lba: u64, left: usize) -> (usize, usize, bool) {
     let per = 1usize << shift;
-    let within = lba as usize % per;
+    let within = (lba % per as u64) as usize;
     match within {
         0 if left >= per => (0, left / per * per, true),
         _ => (within, left.min(per - within), false),
@@ -34,7 +33,7 @@ fn piece(shift: u8, lba: u32, left: usize) -> (usize, usize, bool) {
 
 /// Reads the sectors from `lba` on into `buf` (whole sectors) with
 /// `disk(lba, buf)`, which is only asked for whole blocks.
-pub fn read<E>(shift: u8, mut lba: u32, mut buf: &mut [u8], mut disk: impl FnMut(u32, &mut [u8]) -> Result<(), E>) -> Result<(), E> {
+pub fn read<E>(shift: u8, mut lba: u64, mut buf: &mut [u8], mut disk: impl FnMut(u64, &mut [u8]) -> Result<(), E>) -> Result<(), E> {
     while buf.len() >= SECTOR {
         let (within, n, whole) = piece(shift, lba, buf.len() / SECTOR);
         let (now, rest) = buf.split_at_mut(n * SECTOR);
@@ -42,10 +41,10 @@ pub fn read<E>(shift: u8, mut lba: u32, mut buf: &mut [u8], mut disk: impl FnMut
             disk(lba, now)?;
         } else {
             let mut block = [0u8; MAX_BLOCK];
-            disk(lba - within as u32, &mut block[..SECTOR << shift])?;
+            disk(lba - within as u64, &mut block[..SECTOR << shift])?;
             now.copy_from_slice(&block[within * SECTOR..(within + n) * SECTOR]);
         }
-        (lba, buf) = (lba.wrapping_add(n as u32), rest);
+        (lba, buf) = (lba.wrapping_add(n as u64), rest);
     }
     Ok(())
 }
@@ -57,7 +56,7 @@ pub enum Io<'a> {
 }
 
 /// Writes `buf` (whole sectors) from `lba` on, as `read`.
-pub fn write<E>(shift: u8, mut lba: u32, mut buf: &[u8], mut disk: impl FnMut(u32, Io) -> Result<(), E>) -> Result<(), E> {
+pub fn write<E>(shift: u8, mut lba: u64, mut buf: &[u8], mut disk: impl FnMut(u64, Io) -> Result<(), E>) -> Result<(), E> {
     while buf.len() >= SECTOR {
         let (within, n, whole) = piece(shift, lba, buf.len() / SECTOR);
         let (now, rest) = buf.split_at(n * SECTOR);
@@ -66,23 +65,23 @@ pub fn write<E>(shift: u8, mut lba: u32, mut buf: &[u8], mut disk: impl FnMut(u3
         } else {
             let mut block = [0u8; MAX_BLOCK];
             let block = &mut block[..SECTOR << shift];
-            let first = lba - within as u32;
+            let first = lba - within as u64;
             disk(first, Io::Read(block))?;
             block[within * SECTOR..(within + n) * SECTOR].copy_from_slice(now);
             disk(first, Io::Write(block))?;
         }
-        (lba, buf) = (lba.wrapping_add(n as u32), rest);
+        (lba, buf) = (lba.wrapping_add(n as u64), rest);
     }
     Ok(())
 }
 
 /// The whole blocks inside the `n` sectors from `lba` on (what a disk may
 /// be told to forget): the first sector and how many, if there are any.
-pub fn inside(shift: u8, lba: u32, n: u32) -> Option<(u32, u32)> {
+pub fn inside(shift: u8, lba: u64, n: u32) -> Option<(u64, u32)> {
     let per = 1u64 << shift;
-    let first = (lba as u64).next_multiple_of(per);
-    let end = (lba as u64 + n as u64).min(u32::MAX as u64) / per * per;
-    (end > first).then(|| (first as u32, (end - first) as u32))
+    let first = lba.checked_next_multiple_of(per)?;
+    let end = lba.checked_add(n as u64)? / per * per;
+    (end > first).then(|| (first, (end - first) as u32))
 }
 
 #[cfg(test)]
@@ -95,8 +94,9 @@ mod tests {
         assert_eq!([0, 1, 256, 520, 4224, 8192, 1 << 31, u32::MAX].map(shift), [None; 8]);
         assert_eq!(sectors(1000, 0), 1000);
         assert_eq!(sectors(1000, 3), 8000);
-        assert_eq!(sectors(u64::MAX, 0), u32::MAX);
-        assert_eq!(sectors(u64::MAX, 3), u32::MAX - 7, "whole blocks");
+        assert_eq!(sectors(1 << 40, 3), 1 << 43);
+        assert_eq!(sectors(u64::MAX, 0), u64::MAX >> 9);
+        assert_eq!(sectors(u64::MAX, 3), (u64::MAX >> 9) - 7, "whole blocks");
         assert_eq!(sectors(0, 3), 0);
     }
 
@@ -106,14 +106,14 @@ mod tests {
         (0..64 * SECTOR).map(|i| (i / SECTOR) as u8).collect()
     }
 
-    fn at(lba: u32, len: usize) -> core::ops::Range<usize> {
+    fn at(lba: u64, len: usize) -> core::ops::Range<usize> {
         assert!(lba.is_multiple_of(8) && len.is_multiple_of(4096) && len > 0, "{lba} {len}");
         lba as usize * SECTOR..lba as usize * SECTOR + len
     }
 
     #[test]
     fn every_run_is_read_and_written_as_on_a_disk_of_sectors() {
-        for lba in 0..24u32 {
+        for lba in 0..24u64 {
             for n in 0..30usize {
                 let mut d = disk();
                 let mut out = vec![0xEE; n * SECTOR];
@@ -156,8 +156,9 @@ mod tests {
         assert_eq!(inside(3, 5, 3), None);
         assert_eq!(inside(3, 5, 11), Some((8, 8)));
         assert_eq!(inside(3, 8, 8), Some((8, 8)));
-        assert_eq!(inside(3, u32::MAX - 1, u32::MAX), None);
-        assert_eq!(inside(3, 0, u32::MAX), Some((0, u32::MAX - 7)));
+        assert_eq!(inside(3, u64::MAX - 1, u32::MAX), None);
+        assert_eq!(inside(3, u64::MAX - 100, 50), Some((u64::MAX - 95, 40)));
+        assert_eq!(inside(3, 1 << 40, u32::MAX), Some((1 << 40, u32::MAX - 7)));
         assert_eq!(inside(3, 0, 0), None);
     }
 }

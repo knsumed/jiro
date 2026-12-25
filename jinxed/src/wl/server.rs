@@ -1760,6 +1760,30 @@ impl Client {
         });
     }
 
+    /// Fingers on a touchpad scrolled by so many pixels; by none: they are
+    /// lifted, and the client may go on by itself.
+    pub fn pointer_glide(&mut self, win: u32, dx: i32, dy: i32, time: u32) {
+        if self.of_window(win).is_none() || self.pointer_on == 0 {
+            return;
+        }
+        let stop = dx == 0 && dy == 0;
+        self.each_pointer(|c, p, v| {
+            if v >= 5 {
+                c.send(p, wl_pointer::EV_AXIS_SOURCE, &[Arg::Uint(wl_pointer::AXIS_SOURCE_FINGER)]);
+            }
+            for (d, axis) in [(dx, wl_pointer::AXIS_HORIZONTAL_SCROLL), (dy, wl_pointer::AXIS_VERTICAL_SCROLL)] {
+                if d != 0 {
+                    c.send(p, wl_pointer::EV_AXIS, &[Arg::Uint(time), Arg::Uint(axis), Arg::Fixed(wire::fixed_from_int(d))]);
+                } else if stop && v >= 5 {
+                    c.send(p, wl_pointer::EV_AXIS_STOP, &[Arg::Uint(time), Arg::Uint(axis)]);
+                }
+            }
+            if v >= 5 {
+                c.send(p, wl_pointer::EV_FRAME, &[]);
+            }
+        });
+    }
+
     fn send_keymap(&mut self, keyboard: u32, host: &mut impl Host) {
         if let Some((fd, size)) = host.keymap() {
             self.send_fd(keyboard, wl_keyboard::EV_KEYMAP, &[Arg::Uint(wl_keyboard::KEYMAP_FORMAT_XKB_V1), Arg::Fd(0), Arg::Uint(size)], fd);

@@ -275,18 +275,21 @@ fn mounts() {
 #[test]
 fn cpus() {
     let mut c = Cpu { vendor: *b"GenuineIntel", level: 13, signature: 0x000906ea, name: "Some CPU", khz: 2_394_456, cache: 512, line: 64, bits: (39, 48), ..Cpu::default() };
-    c.features = [1 << 25 | 1 << 26, 1 | 1 << 28 | 1 << 12, 1 << 5 | 1 << 3, 1 << 29, 1];
+    c.features = [1 << 25 | 1 << 26, 1 | 1 << 28 | 1 << 12, 1 << 5 | 1 << 3 | 1 << 16, 1 << 29, 1, 1 << 2 | 1 << 9 | 1 << 11];
     let s = text(|w| cpu(w, &c));
     assert!(s.contains("cpu family\t: 6\nmodel\t\t: 158\nmodel name\t: Some CPU\nstepping\t: 10\ncpu MHz\t\t: 2394.456\n"), "{s}");
-    assert!(s.contains("flags\t\t: sse sse2 pni bmi1 lm lahf_lm\n"), "{s}");
+    assert!(s.contains("flags\t\t: sse sse2 pni bmi1 lm lahf_lm umip\n"), "{s}");
     assert!(s.contains("bogomips\t: 4788.91\n") && s.ends_with("power management:\n\n"));
     // Once the kernel saves their registers, they are there.
-    c.features[1] |= 1 << 27;
-    assert!(text(|w| cpu(w, &c)).contains(" fma avx bmi1 avx2 "));
+    c.saved = 7;
+    let s = text(|w| cpu(w, &c));
+    assert!(s.contains(" fma avx bmi1 avx2 ") && s.contains(" vaes\n") && !s.contains("avx512"), "{s}");
+    c.saved = 0xE7;
+    assert!(text(|w| cpu(w, &c)).contains(" avx2 avx512f lm lahf_lm umip vaes avx512_vnni\n"));
     // An AMD one: the extended family counts.
     let s = text(|w| cpu(w, &Cpu { signature: 0x00a20f12, ..Cpu::default() }));
     assert!(s.contains("cpu family\t: 25\nmodel\t\t: 33\nmodel name\t: unknown\n"), "{s}");
-    text(|w| cpu(w, &Cpu { signature: u32::MAX, features: [u32::MAX; 5], khz: u64::MAX, ..Cpu::default() }));
+    text(|w| cpu(w, &Cpu { signature: u32::MAX, features: [u32::MAX; 6], saved: u64::MAX, khz: u64::MAX, ..Cpu::default() }));
 }
 
 #[test]

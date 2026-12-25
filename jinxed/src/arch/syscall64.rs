@@ -15,7 +15,7 @@ use jinxed::acpi::platform::MAX_CPUS;
 use super::gdt::{self, KERNEL_CODE, USER_CODE, USER_CODE32, USER_DATA};
 use super::{rdmsr, wrmsr};
 
-const EFER: u32 = 0xC000_0080;
+pub const EFER: u32 = 0xC000_0080;
 const STAR: u32 = 0xC000_0081;
 const LSTAR: u32 = 0xC000_0082;
 const CSTAR: u32 = 0xC000_0083;
@@ -77,7 +77,8 @@ core::arch::global_asm!(
     "  push rcx",
     "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
     "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
-    "  cld",
+    clean_low!(),
+    clean_high!(),
     "  mov rdi, rsp",
     "  call jinxed_linux_syscall",
     "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",
@@ -112,7 +113,8 @@ core::arch::global_asm!(
     "  push rcx",
     "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
     "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
-    "  cld",
+    clean_low!(),
+    clean_high!(),
     "  mov rdi, rsp",
     "  call jinxed_linux_compat_syscall",
     "  ud2",
@@ -131,7 +133,9 @@ core::arch::global_asm!(
     "jinxed_linux_int80:",
     "  push rax", "  push rbx", "  push rcx", "  push rdx", "  push rsi", "  push rdi", "  push rbp",
     "  push r8", "  push r9", "  push r10", "  push r11", "  push r12", "  push r13", "  push r14", "  push r15",
-    "  cld",
+    clean_flags!(),
+    clean_low!(),
+    clean_high!(),
     "  mov rdi, rsp",
     "  call jinxed_linux_syscall32",
     "  pop r15", "  pop r14", "  pop r13", "  pop r12", "  pop r11", "  pop r10", "  pop r9", "  pop r8",

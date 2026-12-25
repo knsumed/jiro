@@ -72,6 +72,10 @@ const FILES: &str = "/arcane/system/programs/files.jx";
 const EDIT: &str = "/arcane/system/programs/edit.jx";
 /// Finds and installs applications.
 const STORE: &str = "/arcane/system/programs/store.jx";
+/// The music player, the monitor and the calculator.
+const MUSIC: &str = "/arcane/system/programs/music.jx";
+const MONITOR: &str = "/arcane/system/programs/monitor.jx";
+const CALC: &str = "/arcane/system/programs/calc.jx";
 /// Firefox for arcane, when the disk has it: the browser opens it first.
 const JIFOX: &str = "/arcane/linux/usr/bin/jifox";
 
@@ -431,6 +435,7 @@ pub fn next_due(other: Option<u64>) -> Option<u64> {
 /// Mouse, clock, jyu's cells, and drawing what changed.
 pub fn poll() {
     crate::power::poll();
+    crate::i2cbus::poll();
     let Some(ui) = ui() else {
         while irq::next_mouse_byte().is_some() || irq::next_packet().is_some() {}
         crate::suspend::poll();
@@ -482,6 +487,13 @@ pub fn poll() {
         let action = ui.desktop.pointer(x, y, p.left, p.right, now);
         act(ui, action);
         other_buttons(ui, p.buttons() & !1);
+        // A Linux program is told how far the fingers went, not of clicks.
+        if let (Some((dx, dy)), Some((id, ..))) = (p.glide, ui.desktop.under()) {
+            if is_wl(ui, id) {
+                compositor::pointer(id, Pointer::Glide(dx as i32, dy as i32), 0, 0);
+                continue;
+            }
+        }
         if p.dz != 0 {
             let action = ui.desktop.wheel(p.dz as i32);
             act(ui, action);
@@ -1011,6 +1023,9 @@ fn act(ui: &mut Ui, action: Action) {
         Action::Settings(section) => prefs::open(ui, Some(section)),
         Action::Open(Item::Edit) => launch(EDIT, ""),
         Action::Open(Item::Store) => launch(STORE, ""),
+        Action::Open(Item::Music) => launch(MUSIC, ""),
+        Action::Open(Item::Monitor) => launch(MONITOR, ""),
+        Action::Open(Item::Calc) => launch(CALC, ""),
         Action::Open(Item::Listed(i)) => {
             if let Some((program, args)) = launchers::run(i) {
                 launch(program, args);
@@ -1276,6 +1291,9 @@ pub fn open_window(task: u32, w: i64, h: i64, title: &str) -> bool {
         Some("files") => Kind::Files,
         Some("edit") => Kind::Edit,
         Some("store") => Kind::Store,
+        Some("music") => Kind::Music,
+        Some("monitor") => Kind::Monitor,
+        Some("calc") => Kind::Calc,
         Some("view") => Kind::View,
         Some("choose") => Kind::Choose,
         _ => listed_kind(task),
@@ -1401,7 +1419,7 @@ pub fn secret() -> bool {
 }
 
 /// The keys that no program gets, whichever window has the focus: the
-/// volume's (there and gone even when the screen is locked), all of
+/// volume's and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
 /// Print Screen, Alt+Tab, Super+L, Super+A and the control centre's, and the pages of jyu's past. True if `k`
 /// was one.
@@ -1415,6 +1433,14 @@ pub fn shortcut(k: Key) -> bool {
         return true;
     }
     if let Some(ui) = &mut ui {
+        // Those of players too, for the one that played last. With none open
+        // they go on to the window with the keys: a Linux player's.
+        if let Some(e) = event::media(k) {
+            if let Some(a) = app_of_task(ui, sound::player()) {
+                a.events.push(e);
+                return true;
+            }
+        }
         if let Some(b) = &mut ui.power {
             let answer = b.key(k);
             ui.desktop.damage(powerbox::area());
@@ -1615,6 +1641,7 @@ pub fn lid_closed() {
     }
 }
 
+/// Something about Bluetooth changed, or where the sound goes.
 pub fn bluetooth_changed() {
     if let Some(ui) = ui() {
         prefs::bluetooth_changed(ui);
@@ -1837,16 +1864,16 @@ fn install_step(ui: &mut Ui) {
             // The disk chosen: the installer lists them in the order found.
             let chosen = blk.iter().flatten().nth(i.chosen()).copied();
             // An arcane to update stays where it is.
-            let start = chosen.filter(|_| updates).and_then(disk::arcane_start).unwrap_or(jinxed::mbr::jfs_start(chosen.map_or(0, |b| b.shift())));
+            let start = chosen.filter(|_| updates).and_then(disk::arcane_start).unwrap_or(jinxed::mbr::jfs_start(chosen.map_or(0, |b| b.shift())) as u64);
+            let sectors = chosen.map_or(0, |b| jinxed::gpt::jfs_end(b.sectors(), b.shift())).saturating_sub(start);
             let started = match (made, chosen) {
                 // The table's memory is taken only for an install that goes.
-                (Ok(account), Some(blk)) => match disk::target_table(blk.sectors().saturating_sub(start)) {
+                (Ok(account), Some(blk)) => match disk::target_table(sectors) {
                     Some(table) => {
                         // What a stick or card held is no longer there to read.
                         crate::media::forget(&blk);
                         blk.keep();
-                        let n = blk.sectors();
-                        let target = Drive::Part { blk, start, sectors: n.saturating_sub(start) };
+                        let target = Drive::Part { blk, start, sectors };
                         match account {
                             Some(account) => install::Job::new(Drive::Whole(blk), target, table, account, disk::files()),
                             None => install::Job::update(Drive::Whole(blk), target, table, disk::files()),

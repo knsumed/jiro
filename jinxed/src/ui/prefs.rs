@@ -18,6 +18,7 @@ use jinxed::glass::{self, Icon, ICON, ICON_FILE};
 use jinxed::image;
 use jinxed::keyboard::Key;
 use jinxed::memory::PAGE;
+use jinxed::mouse::gestures::Taste;
 use jinxed::settings::password::Ask;
 use jinxed::storage::health::Health;
 use lang::key;
@@ -435,7 +436,7 @@ pub fn power_changed(ui: &mut Ui) {
 }
 
 pub fn bluetooth_changed(ui: &mut Ui) {
-    if ui.prefs.s.section == Section::Bluetooth {
+    if matches!(ui.prefs.s.section, Section::Bluetooth | Section::Sound) {
         redraw(ui);
     }
 }
@@ -564,6 +565,7 @@ fn with_view<R>(ui: &Ui, f: impl FnOnce(&Settings, &View) -> R) -> R {
         air: *air,
         facts: &facts,
         sleep: crate::suspend::settings(),
+        touchpad: (crate::input::has_touchpad() || ui.mouse.is_touchpad()).then(Taste::now),
         bluetooth: bluetooth.as_ref(),
         note: p.note,
     };
@@ -643,6 +645,11 @@ fn apply(ui: &mut Ui, e: Effect) {
         }
         Effect::Sleep(s) => {
             if !crate::suspend::set(s) {
+                ui.prefs.note = Some(key!("not saved: the disk said no"));
+            }
+        }
+        Effect::Touchpad(t) => {
+            if !crate::input::set_taste(t) {
                 ui.prefs.note = Some(key!("not saved: the disk said no"));
             }
         }
