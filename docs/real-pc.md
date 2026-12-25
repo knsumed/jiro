@@ -57,7 +57,7 @@ Written from the specifications, with nothing to try them on:
 - **Graphics**: only the screen the firmware set up, in its size; no change of mode, no second screen, no brightness.
 - **32-bit UEFI** (some tablets), and CPUs older than x86-64 with SSE2.
 - PCI segments but the first, and a device's registers past 256 bytes (ECAM is not used; no driver needs it).
-- One CPU is used, however many there are. AVX is not given to programs.
+- Programs run on all CPUs (up to 64), jinxed itself on one at a time: programs that call it all the time gain less. Only tried in QEMU. If a PC does not start, or stops now and then, the *safe mode* of the boot menu uses one CPU. AVX is not given to programs.
 - No NX, SMAP or UMIP: SMEP is on where the CPU has it.
 - A panic before the memory is mapped (the first milliseconds) shows on the serial port only, on UEFI.
 - Thunderbolt and USB4 docks that need a driver; Fn keys that are the firmware's own.
