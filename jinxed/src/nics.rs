@@ -69,6 +69,27 @@ impl Regs {
     }
 }
 
+/// (Offsets of ports and of the cards' registers fit in 16 bits.)
+macro_rules! by_trait {
+    ($($r:ident $w:ident $t:ty),*) => {$(
+        fn $r(&self, at: u64) -> $t {
+            Regs::$r(*self, at as u16)
+        }
+
+        fn $w(&self, at: u64, v: $t) {
+            Regs::$w(*self, at as u16, v)
+        }
+    )*};
+}
+
+impl jinxed::device::Regs for Regs {
+    by_trait!(r8 w8 u8, r16 w16 u16, r32 w32 u32);
+
+    fn delay(&self, us: u32) {
+        delay_us(us);
+    }
+}
+
 /// Maps the first `len` bytes of memory BAR `bar`, if it has as many and is
 /// not laid over the PC's memory.
 pub fn map(dev: &pci::Device, bar: u8, len: u64, frames: &mut FrameAllocator, ram: &[MemRegion]) -> Option<u64> {
