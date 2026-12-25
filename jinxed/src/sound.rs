@@ -2,20 +2,22 @@
 //! USB (`xhci/audio.rs`), which plays instead while it is there, and the
 //! streams of programs (`jinxed::mixer`).
 //!
-//! The timer fills the card from the mixer; the `sound` syscall fills the
-//! streams. Both run in jinxed with interrupts off, never in the middle of
+//! The timer fills the card from the mixer; the `sound` and `play` syscalls
+//! fill the streams. Both run in jinxed with interrupts off, never in the middle of
 //! each other: the timer only fires in ring 3 or while jinxed is idle.
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
 
 use jinxed::memory::frames::FrameAllocator;
-use jinxed::mixer::{Streams, MAX_STREAMS, OUT_RATE};
+use jinxed::memory::PAGE;
+use jinxed::mixer::{Player, Streams, MAX_STREAMS, OUT_RATE, PLAYER_FRAMES};
 use jinxed::tasks::Outcome;
 
 use crate::ac97::Ac97;
 use crate::azalia::Azalia;
 use crate::lx::snd;
+use crate::process;
 use crate::serial::Serial;
 use crate::xhci::audio as usb;
 
@@ -29,6 +31,12 @@ enum Card {
 
 static mut CARD: Option<Card> = None;
 static mut STREAMS: Option<Streams<'static>> = None;
+/// The programs that play as the card does, their rings taken when they
+/// start to.
+static mut PLAYERS: [Option<(Player<'static>, u64)>; 4] = [const { None }; 4];
+/// The one of them that played last; 0: none.
+static mut LAST: u32 = 0;
+const PLAYER_PAGES: u64 = (PLAYER_FRAMES * 4) as u64 / PAGE;
 static mut VOLUME: u8 = 80;
 /// The sound goes to the card on USB.
 static mut ON_USB: bool = false;
@@ -42,6 +50,10 @@ fn card() -> Option<&'static mut Card> {
 
 fn streams() -> Option<&'static mut Streams<'static>> {
     unsafe { (*addr_of_mut!(STREAMS)).as_mut() }
+}
+
+fn players() -> &'static mut [Option<(Player<'static>, u64)>; 4] {
+    unsafe { &mut *addr_of_mut!(PLAYERS) }
 }
 
 /// Looks for a sound card. Its name if there is one, ready to play. One on
@@ -120,6 +132,7 @@ pub fn tick() {
     let volume = unsafe { VOLUME };
     let mut mix = |buf: &mut [i16], volume| {
         streams.mix(buf, volume);
+        players().iter_mut().flatten().for_each(|p| p.0.mix(buf, volume));
         snd::play(buf, volume);
     };
     // The one that does not play goes on, silent, to be ready when the other
@@ -166,11 +179,55 @@ pub fn push(task: u32, data: &[u8]) -> Option<usize> {
     Some(streams.push(i, data))
 }
 
+/// The `play` syscall: queues what fits of `data`, 16-bit, left and right at
+/// 48 000 Hz, after forgetting what is queued if `anew`; `held`: it waits.
+/// How many bytes it took, and the frames still to play. `None` if there is
+/// no card, no memory or no place.
+pub fn play(task: u32, data: &[u8], held: bool, anew: bool) -> Option<(usize, usize)> {
+    name()?;
+    let all = players();
+    let i = match all.iter().position(|p| p.as_ref().is_some_and(|p| p.0.task == task)) {
+        Some(i) => i,
+        None => {
+            let i = all.iter().position(Option::is_none)?;
+            let at = process::frames().alloc_big(PLAYER_PAGES)?;
+            // SAFETY: frames just taken for the ring, given back only once
+            // the player is gone; any bytes are numbers.
+            let ring = unsafe { core::slice::from_raw_parts_mut(process::frame_ptr(at) as *mut [i16; 2], PLAYER_FRAMES) };
+            all[i] = Some((Player::new(task, ring), at));
+            i
+        }
+    };
+    let p = &mut all[i].as_mut()?.0;
+    if anew {
+        p.clear();
+    }
+    p.held = held;
+    let n = p.push(data);
+    if n > 0 {
+        unsafe { LAST = task };
+    }
+    Some((n, p.queued()))
+}
+
+/// The program the keys of players are for: the last one that played.
+pub fn player() -> u32 {
+    unsafe { LAST }
+}
+
 /// Task `task` ended: what it queued plays to the end if it ended by
 /// itself, else it stops at once.
 pub fn ended(task: u32, outcome: Outcome) {
     if let Some(streams) = streams() {
         streams.close(task, matches!(outcome, Outcome::Exited(_)));
+    }
+    for slot in players() {
+        if let Some((_, at)) = slot.take_if(|p| p.0.task == task) {
+            process::frames().free_contiguous(at, PLAYER_PAGES);
+        }
+    }
+    if player() == task {
+        unsafe { LAST = 0 };
     }
 }
 

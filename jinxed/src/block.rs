@@ -22,6 +22,9 @@ use crate::{scsi, sdhci, virtio_disk};
 /// (`usbdisk::polls` for the USB ones).
 pub static WAITED: AtomicU64 = AtomicU64::new(0);
 
+/// Bytes read from the disks, and written to them.
+pub static MOVED: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+
 #[derive(Clone, Copy)]
 pub enum Blk {
     Ata(Ata),
@@ -167,11 +170,13 @@ impl Blk {
 
     /// Reads the sectors from `lba` on into `buf` (whole sectors).
     pub fn read(&self, lba: u32, buf: &mut [u8]) -> Result<(), IoError> {
+        MOVED[0].fetch_add(buf.len() as u64, Relaxed);
         wide::read(self.shift(), lba, buf, |lba, buf| self.read_blocks(lba, buf))
     }
 
     /// Writes `buf` (whole sectors) from `lba` on.
     pub fn write(&self, lba: u32, buf: &[u8]) -> Result<(), IoError> {
+        MOVED[1].fetch_add(buf.len() as u64, Relaxed);
         wide::write(self.shift(), lba, buf, |lba, io| match io {
             wide::Io::Read(buf) => self.read_blocks(lba, buf),
             wide::Io::Write(buf) => on!(self, d => d.write(lba, buf).map_err(|_| IoError)),

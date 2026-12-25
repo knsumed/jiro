@@ -57,6 +57,9 @@ pub const SCREENSHOT: u64 = 55;
 pub const BUS_FILE: u64 = 56;
 pub const RANDOM: u64 = 57;
 pub const DATE: u64 = 58;
+pub const PLAY: u64 = 59;
+pub const MACHINE: u64 = 60;
+pub const STOP: u64 = 61;
 
 /// jinxed's "no": -1.
 pub const FAIL: u64 = u64::MAX;
@@ -533,6 +536,22 @@ pub fn random<const N: usize>() -> Option<[u8; N]> {
 /// Seconds since 1970, by the clock on the wall.
 pub fn date() -> i64 {
     unsafe { call(DATE, 0, 0, 0) as i64 }
+}
+
+/// Who uses the machine, and how much: the lines `jinxed::watch` writes.
+/// `None` for a program that the user did not start from arcane.
+pub fn machine() -> Option<alloc::string::String> {
+    // 256 tasks, each a line of up to 80 bytes, take less.
+    let mut buf = Value::zeroed(32 << 10);
+    let n = unsafe { call(MACHINE, buf.addr(), 0, 0) };
+    let bytes = buf.bytes_mut().get(..usize::try_from(n).ok()?)?;
+    core::str::from_utf8(bytes).ok().map(alloc::string::String::from)
+}
+
+/// Ends the program of task `id` and what it started, as jsh's `stop` does.
+/// Only while this program's window has the keys.
+pub fn stop(id: u32) -> bool {
+    unsafe { call(STOP, id as u64, 0, 0) == 0 }
 }
 
 /// Lets the application this program runs apart, with a `bus`, see and change

@@ -8,6 +8,7 @@
 
 use core::fmt::Write;
 use core::ptr::addr_of_mut;
+use core::sync::atomic::Ordering::Relaxed;
 
 use jinxed::fs::{self, Path};
 use jinxed::jsh::{self, Program};
@@ -16,12 +17,13 @@ use jinxed::memory::paging::{PageTables, PhysMem, HUGE_PAGE, PRESENT, USER, WRIT
 use jinxed::memory::PAGE;
 use jinxed::net::Error as NetError;
 use jinxed::tasks::Outcome;
+use jinxed::watch;
 
 use crate::console;
 use crate::{netdev, sound, ui};
 use crate::hajime;
 use crate::lx::{opens, shared};
-use crate::{arch, disk, sched};
+use crate::{arch, cputime, disk, sched};
 
 pub const SYS_PRINT: u64 = 1;
 pub const SYS_EXIT: u64 = 2;
@@ -73,6 +75,9 @@ pub const SYS_SCREENSHOT: u64 = 55;
 pub const SYS_BUS_FILE: u64 = 56;
 pub const SYS_RANDOM: u64 = 57;
 pub const SYS_DATE: u64 = 58;
+pub const SYS_PLAY: u64 = 59;
+pub const SYS_MACHINE: u64 = 60;
+pub const SYS_STOP: u64 = 61;
 const MAX_PRINT: u64 = 64 << 10;
 const HEAP: u64 = 0x4200_0000;
 const HEAP_MAX: u64 = 256 << 20;
@@ -659,6 +664,36 @@ fn play(mut data: &[u8]) -> u64 {
     }
 }
 
+/// Who uses the machine, in `buf` (`jinxed::watch`).
+fn machine(buf: &mut [u8]) -> Option<usize> {
+    let f = frames();
+    let (high_free, high) = f.high_counts();
+    let (cpu, idle, _) = cputime::machine();
+    let [received, _, sent, _] = netdev::traffic();
+    let m = watch::Machine {
+        ms: sched::now_ms(),
+        cpu: [cpu[0], cpu[1], idle],
+        memory: [(f.total_count() + high) * PAGE, (f.free_count() + high_free) * PAGE],
+        net: [received, sent],
+        disk: [0, 1].map(|i| crate::block::MOVED[i].load(Relaxed)),
+    };
+    let me = sched::current_slot();
+    let live = |t: &jinxed::tasks::Task| !t.thread && !matches!(t.state, jinxed::tasks::State::Ended(_));
+    let programs = sched::tasks().filter(|(_, t)| live(t)).map(|(slot, t)| {
+        let linux = sched::linux_of(slot) != 0;
+        let spent = if linux { crate::lx::jobs::cpu(slot) } else { cputime::of(slot) };
+        let kind = match () {
+            _ if t.id == 0 => 'j',
+            _ if slot == me => 'm',
+            _ if hajime::is_service(t.id) => 's',
+            _ if linux => 'l',
+            _ => 'a',
+        };
+        (t.id, kind, spent.iter().sum(), crate::lx::procfs::resident(slot), t.name())
+    });
+    watch::tell(buf, &m, programs)
+}
+
 /// Where the output of the program jsh runs goes instead of the screen
 /// (`run prog | ...`, `run prog > file`): a buffer, what it holds, and
 /// whether more came than it holds.
@@ -895,6 +930,21 @@ extern "C" fn jinxed_syscall(number: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         },
         // Seconds since 1970, by the clock on the wall.
         SYS_DATE => crate::rtc::now().unix() as u64,
+        // `frames still to play << 32 | bytes taken`, never waiting.
+        SYS_PLAY => user_bytes(s, a1)
+            .and_then(|b| sound::play(sched::current_id(), b, a2 & 1 != 0, a2 & 2 != 0))
+            .map_or(FAIL, |(n, queued)| (queued as u64) << 32 | n as u64),
+        // Who runs, and what each uses, is only for the user: for arcane's
+        // own programs, started by no other.
+        SYS_MACHINE => match user_bytes(s, a1) {
+            Some(buf) if sched::trusted() => machine(buf).map_or(FAIL, |n| n as u64),
+            _ => FAIL,
+        },
+        // What jsh's `stop` does, for the window the user is in.
+        SYS_STOP => match u32::try_from(a1) {
+            Ok(id) if sched::trusted() && ui::has_keys(sched::current_id()) && sched::stop(id).is_ok() => 0,
+            _ => FAIL,
+        },
         SYS_ENDED => u32::try_from(a1).map_or(1, |id| sched::has_ended(id) as u64),
         SYS_ALONE if a1 != 0 => user_path(s, a1).is_some_and(|p| !crate::lx::in_use(p.as_str())) as u64,
         SYS_ALONE => sched::alone() as u64,

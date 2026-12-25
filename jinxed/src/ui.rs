@@ -1401,7 +1401,7 @@ pub fn secret() -> bool {
 }
 
 /// The keys that no program gets, whichever window has the focus: the
-/// volume's (there and gone even when the screen is locked), all of
+/// volume's and those of players (even when the screen is locked), all of
 /// them while the screen is locked, a password typed in the settings,
 /// Print Screen, Alt+Tab, Super+L, Super+A and the control centre's, and the pages of jyu's past. True if `k`
 /// was one.
@@ -1411,6 +1411,13 @@ pub fn shortcut(k: Key) -> bool {
     if matches!(k, Key::VolumeUp | Key::VolumeDown | Key::Mute) {
         if let Some(ui) = ui {
             prefs::volume_key(ui, k);
+        }
+        return true;
+    }
+    // Those of players too, for the one that played last.
+    if let Some(e) = event::media(k) {
+        if let Some(a) = ui.and_then(|ui| app_of_task(ui, sound::player())) {
+            a.events.push(e);
         }
         return true;
     }

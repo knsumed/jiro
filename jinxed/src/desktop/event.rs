@@ -11,6 +11,7 @@
 //! | 6    | release | `x << 16 \| y`: the left button went up           |
 //! | 7    | move    | `x << 16 \| y`: the pointer moved, no button down |
 //! | 8    | size    | `w << 16 \| h`: `resize` the window to that       |
+//! | 9    | media   | a player's key: 1 play or hold, 2 next, 3 previous, 4 stop |
 //! | 32   | words   | 0: the language changed (jrt reads the new one)   |
 //!
 //! x and y are in the window's content, 16 bits each; for release they
@@ -30,6 +31,7 @@ pub const WHEEL: u64 = 5;
 pub const RELEASE: u64 = 6;
 pub const MOVE: u64 = 7;
 pub const SIZE: u64 = 8;
+pub const MEDIA: u64 = 9;
 pub const WORDS: u64 = 32;
 
 /// The codes keys have for programs: characters as themselves, then
@@ -60,6 +62,8 @@ pub fn key_code(k: Key) -> u64 {
         // Programs in windows have no use for these yet; then the desktop's own.
         Key::F(_) | Key::Insert => 0,
         Key::PrintScreen | Key::AltTab(_) | Key::Lock | Key::Control | Key::VolumeUp | Key::VolumeDown | Key::Mute => 0,
+        // Those of players go to the one that plays (`media`).
+        Key::Play | Key::Next | Key::Previous | Key::Stop => 0,
     }
 }
 
@@ -68,6 +72,18 @@ pub const SHIFT: u64 = 1 << 63;
 pub fn key(k: Key, shift: bool) -> u64 {
     let code = key_code(k);
     KEY << 32 | code | if shift && (0x100..=0x107).contains(&code) { SHIFT } else { 0 }
+}
+
+/// One of a player's keys; `None` for any other.
+pub fn media(k: Key) -> Option<u64> {
+    let what = match k {
+        Key::Play => 1,
+        Key::Next => 2,
+        Key::Previous => 3,
+        Key::Stop => 4,
+        _ => return None,
+    };
+    Some(MEDIA << 32 | what)
 }
 
 /// A pointer event of `kind` at content `x, y`.

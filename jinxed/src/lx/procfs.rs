@@ -509,6 +509,11 @@ fn told<'a>(view: Option<&View>, slot: usize, t: Row, name: &'a [u8], whole: boo
     }
 }
 
+/// The bytes of memory the program in `slot` has.
+pub fn resident(slot: usize) -> u64 {
+    memory_told(slot, linux(slot)).resident
+}
+
 fn memory_told(slot: usize, its: Option<&Lx>) -> Memory {
     let mut m = Memory::default();
     let Some(s) = sched::space_of(slot) else { return m };
