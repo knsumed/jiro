@@ -3755,6 +3755,40 @@ if [ -f build/linux-tests/wltest ]; then
 fi
 rm -rf build/inputs-root build/inputs-disk.img build/usb-inputs.wav
 
+# touchpad: a Precision touchpad (on USB; those on I2C and Bluetooth go the
+# same way from their reports on) is told to say where its fingers are, and
+# moves the pointer, clicks, and scrolls a Linux window by the finger; again
+# after a suspend. Then its rows in the settings.
+usb_devices ptp
+rm -rf build/touchpad-root && cp -r build/root build/touchpad-root
+[ -f build/linux-tests/wltest ] || tools/build-linux-tests.sh build/linux-tests >/dev/null
+if [ -f build/linux-tests/wltest ]; then
+  cp build/linux-tests/wltest build/touchpad-root/arcane/home/
+  rm -f build/touchpad-disk.img
+  jfs/target/release/mkjfs build/touchpad-disk.img build/touchpad-root >/dev/null
+  # shellcheck disable=SC2046
+  BOOT_TIMEOUT=200 BOOT_VGA=std BOOT_DISK=build/touchpad-disk.img BOOT_EXTRA="-m 1G -device qemu-xhci,id=x $(usb_redir ptp bus=x.0,port=1)" \
+    boot build/arcane.img touchpad $(keys "run wltest") pause4 usb:ptp=move:-35:-15 pause1 usb:ptp=tap:1 pause1 usb:ptp=tap:2 pause1 usb:ptp=press:1 pause1 \
+    usb:ptp=scroll:0:20 pause1 usb:ptp=scroll:30:0 pause1 q pause2 \
+    $(keys "suspend") $(wake) until:awake:after pause4 $(keys "run wltest") pause4 usb:ptp=tap:2 pause1 q
+  kill "$usb_pid"
+  serial_has touchpad "usb: xHCI, 8 ports, 0 keyboards, 1 mice, 0 hubs"
+  for line in "wl: button 0x110" "wl: button 0x111" "wl: axis source 1" "wl: axis 0 stop" "wl: axis 1 stop" "suspend: awake after"; do serial_has touchpad "$line"; done
+  count touchpad -eq "$(grep -c "wl: button 0x111" build/touchpad.serial)" 2 "right clicks, one before and one after the suspend"
+  count touchpad -eq "$(grep -c "wl: button 0x110" build/touchpad.serial)" 2 "left clicks: a tap and a press"
+  count touchpad -eq "$(grep -c "report 3: 0303" build/usbdev/ptp.log)" 2 "times it was asked for its fingers"
+  if grep -q "jinxed panic" build/touchpad.serial; then echo "FAIL [touchpad] unexpected panic"; ok=0; fi
+else kill "$usb_pid"; echo "SKIP [touchpad] no wltest"; fi
+usb_devices ptp
+# shellcheck disable=SC2046
+BOOT_VGA=std BOOT_EXTRA="-device qemu-xhci,id=x $(usb_redir ptp bus=x.0,port=1)" \
+  boot build/arcane.img touchpad-settings $(mouse 302,782 click pause1 290,409 click pause1 shot:touchpad-settings-1 572,376 click pause1 shot:touchpad-settings-2 1077,84 click pause1) \
+  $(keys "cat /arcane/system/touchpad.txt")
+kill "$usb_pid"
+serial_has touchpad-settings "natural 0"
+same_box touchpad-settings-1 touchpad-settings-2 550 360 50 30 not
+rm -rf build/touchpad-root build/touchpad-disk.img
+
 # tablets: absolute pointers, as virtual machines give: a USB one on EHCI
 # and a virtio one; Wacom's, which is a mouse until told otherwise; a virtio
 # keyboard and mouse.
@@ -4615,7 +4649,7 @@ report_clean() {
     echo "FAIL [$1] something personal is in the report"; grep -aiE '([0-9a-f]{2}:){5}[0-9a-f]{2}|([0-9]{1,3}\.){3}[0-9]{1,3}|secret|SERIAL77' "build/$1.txt" | head -5; ok=0
   else echo "PASS [$1] nothing personal in it"; fi
 }
-BOOT_VGA=std BOOT_EXTRA="-smbios type=1,manufacturer=Maker,product=Laptop,serial=SERIAL77 -device qemu-xhci -drive if=none,id=s,format=raw,file=build/report-stick.img -device usb-storage,drive=s,serial=SERIAL77 -device usb-ccid -device ich9-intel-hda" \
+BOOT_VGA=std BOOT_EXTRA="-acpitable file=jinxed/src/acpi/fixtures/i2c.aml -smbios type=1,manufacturer=Maker,product=Laptop,serial=SERIAL77 -device qemu-xhci -drive if=none,id=s,format=raw,file=build/report-stick.img -device usb-storage,drive=s,serial=SERIAL77 -device usb-ccid -device ich9-intel-hda" \
   boot build/arcane.img report-jsh $(keys "ls /arcane/usb/usb0/my-secret.txt" "write my-secret.txt words" "report") pause3
 serial_has report-jsh "written: /arcane/usb/usb0/ARCANE-REPORT.TXT"
 mtype -i build/report-stick.img ::ARCANE-REPORT.TXT > build/report-jsh.txt
@@ -4625,6 +4659,11 @@ report_has report-jsh "timer: PIT"
 report_has report-jsh "ata0: ATA, QEMU HARDDISK"
 report_has report-jsh "== Not driven =="
 report_has report-jsh "08e6:4433"
+# Devices on I2C that the ACPI code tells of, on controllers QEMU has not.
+report_has report-jsh "address 0x2c, 400 kHz, a pin for its interrupt, controller 00:15.1: no controller answers"
+report_has report-jsh "address 0x3a, 100 kHz, interrupt 35 (level low), controller at 0xfedc4000 (Amd150): no controller answers"
+report_has report-jsh "not used: the firmware shares the bus"
+report_has report-jsh "4 keyboards, touchpads or touch screens on I2C: why is said above"
 report_has report-jsh "jyu: ready - type help"
 report_clean report-jsh
 BOOT_VGA=std boot build/arcane.img report-none $(keys "report")

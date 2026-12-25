@@ -126,8 +126,8 @@ static void p_button(void *data, struct wl_pointer *p, uint32_t serial, uint32_t
 }
 static void p_axis(void *data, struct wl_pointer *p, uint32_t time, uint32_t axis, wl_fixed_t v) { printf("wl: axis %u %d\n", axis, wl_fixed_to_int(v)); }
 static void p_frame(void *data, struct wl_pointer *p) {}
-static void p_source(void *data, struct wl_pointer *p, uint32_t s) {}
-static void p_stop(void *data, struct wl_pointer *p, uint32_t t, uint32_t a) {}
+static void p_source(void *data, struct wl_pointer *p, uint32_t s) { printf("wl: axis source %u\n", s); }
+static void p_stop(void *data, struct wl_pointer *p, uint32_t t, uint32_t a) { printf("wl: axis %u stop\n", a); }
 static void p_discrete(void *data, struct wl_pointer *p, uint32_t a, int32_t d) {}
 static const struct wl_pointer_listener p_listener = {p_enter, p_leave, p_motion, p_button, p_axis, p_frame, p_source, p_stop, p_discrete};
 

@@ -39,10 +39,11 @@ struct State {
     played: bool,
 }
 
-/// The inputs attached, a bit each.
-struct Outside(u32);
+/// The inputs attached, a bit each, and how many of the reports that set
+/// each up it was told.
+struct Outside(u32, [u8; input::MAX]);
 
-static mut STATE: State = State { adapter: None, on: false, memory: None, outside: Outside(0), played: false };
+static mut STATE: State = State { adapter: None, on: false, memory: None, outside: Outside(0, [0; input::MAX]), played: false };
 
 fn state() -> &'static mut State {
     // SAFETY: one CPU, kernel code is never preempted, and nothing called
@@ -58,6 +59,7 @@ impl World for Outside {
     fn attach(&mut self, desc: &[u8], class: Class, keys: bool, name: &str) -> Option<u8> {
         let (n, what) = input::wireless(desc, keys, name)?;
         self.0 |= 1 << n;
+        self.1[n as usize % input::MAX] = 0;
         self.log(format_args!("bluetooth: {} connected (keys: {}, pointer: {}, gamepad: {})", class.name(), what.keys, what.pointer, what.pad));
         Some(n)
     }
@@ -146,7 +148,14 @@ pub fn tick(now: u64) {
     for n in (0..input::MAX as u8).filter(|n| w.0 >> n & 1 == 1) {
         if let Some((id, bytes, len)) = input::lights(n) {
             // Its number goes apart.
-            h.lights(n, id, &bytes[(id != 0) as usize..len]);
+            h.tell(n, false, id, &bytes[(id != 0) as usize..len]);
+        }
+        let told = &mut w.1[n as usize];
+        if *told < input::MODES as u8 {
+            if let Some((id, bytes, len)) = input::modes(n, *told as usize) {
+                h.tell(n, true, id, &bytes[(id != 0) as usize..len]);
+            }
+            *told += 1;
         }
     }
     if h.wants_care() {

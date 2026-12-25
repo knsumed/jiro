@@ -309,10 +309,16 @@ impl Machine<'_> {
             return Ok(known as u32);
         }
         let node = self.node_of(self.mem.cells(region)[4])?;
+        let of = self.pci_function(self.names.device_of(node), h)?;
+        self.mem.cells_mut(region)[3] = Val::Int(of as u64);
+        Ok(of)
+    }
+
+    /// The same for the device `at`.
+    pub fn pci_function(&mut self, mut at: u32, h: &mut impl Host) -> Result<u32, Error> {
         // The devices above it, up to the one that starts a PCI bus.
         let mut above = [0; 16];
         let mut n = 0;
-        let mut at = self.names.device_of(node);
         let mut bus = 0;
         while at != ROOT {
             *above.get_mut(n).ok_or(Error::Deep)? = at;
@@ -333,7 +339,6 @@ impl Machine<'_> {
                 bus = pci(of, 0x19, 1, None, h)?;
             }
         }
-        self.mem.cells_mut(region)[3] = Val::Int(of as u64);
         Ok(of)
     }
 
@@ -376,6 +381,12 @@ impl Machine<'_> {
     pub fn item(&mut self, v: Val, i: usize, h: &mut impl Host) -> Val {
         let Val::Pkg(p) = v else { return Val::None };
         self.data(Val::Cell(p, i as u32), h).unwrap_or(Val::None)
+    }
+
+    /// The node element `i` of a package names.
+    pub fn node_at(&mut self, v: Val, i: usize) -> Option<u32> {
+        let Val::Pkg(p) = v else { return None };
+        self.node_of(Val::Cell(p, i as u32)).ok()
     }
 
     pub fn int_at(&mut self, v: Val, i: usize, h: &mut impl Host) -> Option<u64> {

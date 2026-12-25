@@ -1051,16 +1051,17 @@ impl Host {
         self.end(i, hci::USER_ENDED);
     }
 
-    /// A keyboard's lights changed: its report `id`.
-    pub fn lights(&mut self, input: u8, id: u8, report: &[u8]) {
+    /// Report `id` for an input: a keyboard's lights, or (`feature`) what a
+    /// touchpad is to do.
+    pub fn tell(&mut self, input: u8, feature: bool, id: u8, report: &[u8]) {
         let Some(l) = self.links.iter_mut().flatten().find(|l| l.input == Some(input) && l.stage == Stage::Ready) else { return };
         let (out, room, handle) = (&mut self.out, &mut self.room.out, l.handle);
         if l.le {
-            l.gatt.write(id, report, &mut |p| out.send(room, handle, true, l2cap::ATT, p));
-        } else if let Some(c) = l.channels.of(psm::HID_INTERRUPT).map(|c| l.channels.all[c]).filter(|c| c.state == Channel::Open) {
-            // An output report; its number only if it has one.
-            let number = [id];
-            let p = Packet::<16>::of(&[&[0xA2], if id != 0 { &number } else { &[] }, report]);
+            l.gatt.write(feature, id, report, &mut |p| out.send(room, handle, true, l2cap::ATT, p));
+        } else if let Some(c) = l.channels.of(if feature { psm::HID_CONTROL } else { psm::HID_INTERRUPT }).map(|c| l.channels.all[c]).filter(|c| c.state == Channel::Open) {
+            // An output report, or SET_REPORT; its number only if it has one.
+            let (number, kind) = ([id], [if feature { 0x53 } else { 0xA2 }]);
+            let p = Packet::<16>::of(&[&kind, if id != 0 { &number } else { &[] }, report]);
             out.send(room, handle, false, c.theirs, &p);
         }
     }

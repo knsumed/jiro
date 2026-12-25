@@ -9,6 +9,7 @@
 //! with buttons at the side (ID 4) has the turn in that byte's low 4 bits,
 //! and the two buttons in bits 4 and 5.
 
+pub mod gestures;
 pub mod touchpad;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,6 +23,9 @@ pub struct Packet {
     pub dz: i8,
     /// The same sideways, positive to the right.
     pub dh: i8,
+    /// Fingers scrolled: pixels right and down, of which `dz` and `dh` are
+    /// the whole clicks; none once they are lifted.
+    pub glide: Option<(i16, i16)>,
     pub left: bool,
     pub right: bool,
     pub middle: bool,
@@ -32,7 +36,7 @@ pub struct Packet {
 
 impl Packet {
     pub const NOTHING: Packet =
-        Packet { dx: 0, dy: 0, at: None, dz: 0, dh: 0, left: false, right: false, middle: false, back: false, forward: false };
+        Packet { dx: 0, dy: 0, at: None, dz: 0, dh: 0, glide: None, left: false, right: false, middle: false, back: false, forward: false };
 
     /// The buttons down, one bit each, in the order of the fields.
     pub fn buttons(&self) -> u8 {

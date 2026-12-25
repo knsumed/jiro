@@ -7,6 +7,7 @@ use core::ptr::addr_of_mut;
 
 use jinxed::keyboard;
 use jinxed::linux::notify::Did;
+use jinxed::mouse::gestures::{self, Taste};
 use jinxed::usb::hid::{self, Input, Interface, Kind, Out};
 use jinxed::usb::pad::{Id, Pad};
 use jinxed::usb::setup;
@@ -57,6 +58,15 @@ pub struct What {
     pub keys: bool,
     pub pointer: bool,
     pub pad: bool,
+    /// A pointer that says where each finger is.
+    pub touchpad: bool,
+}
+
+impl What {
+    /// A device with more than one interface is all that they are.
+    pub fn or(self, o: What) -> What {
+        What { keys: self.keys || o.keys, pointer: self.pointer || o.pointer, pad: self.pad || o.pad, touchpad: self.touchpad || o.touchpad }
+    }
 }
 
 /// Where a report goes. Interrupts are off.
@@ -81,7 +91,7 @@ fn attach(kind: Kind, desc: &[u8], id: Id) -> Option<(u8, What)> {
     slot.used = true;
     slot.pad = k.filter(|&k| s.pads[k].used).map(|k| k as u8);
     slot.lights = 0;
-    let what = What { keys: slot.input.keys, pointer: slot.input.pointer, pad: slot.pad.is_some() };
+    let what = What { keys: slot.input.keys, pointer: slot.input.pointer, pad: slot.pad.is_some(), touchpad: slot.input.touchpad };
     if what.pointer {
         crate::ui::mouse_plugged();
     }
@@ -107,6 +117,15 @@ pub fn wireless(desc: &[u8], keys: bool, name: &str) -> Option<(u8, What)> {
         crate::lx::pad::plugged(p, Did::Made { folder: false });
     }
     Some((n, what))
+}
+
+/// A device on I2C with report descriptor `desc`: as `attach`.
+pub fn wired(desc: &[u8], id: Id) -> Option<(u8, What)> {
+    let got = attach(Kind::Other, desc, id)?;
+    if let Some(p) = state().slots[got.0 as usize].pad {
+        crate::lx::pad::plugged(p, Did::Made { folder: false });
+    }
+    Some(got)
 }
 
 /// A control transfer to the device being set up: the setup packet, and
@@ -160,6 +179,13 @@ pub fn describe(i: &Interface, who: Who, buf: u64, ask: Ask) -> Option<(u8, What
         }
     }
     let got = attach(i.kind, desc, id);
+    // A touchpad is a mouse until it is asked for its fingers; if it does
+    // not take that, it stays one.
+    for k in 0..MODES {
+        let Some((id, b, len)) = got.and_then(|(n, _)| modes(n, k)) else { break };
+        unsafe { (buf as *mut [u8; 8]).write(b) };
+        ask(setup(0x21, 9, 0x0300 | id as u16, n, len as u16), Some((buf, len as u16)));
+    }
     if let Some((n, What { pad: true, .. })) = got {
         // What it calls itself, in English.
         const TEXT: u16 = 126;
@@ -184,6 +210,11 @@ pub fn describe(i: &Interface, who: Who, buf: u64, ask: Ask) -> Option<(u8, What
         }
     }
     got
+}
+
+/// Bytes of the longest report of input `n`.
+pub fn longest(n: u8) -> usize {
+    state().slots[n as usize % MAX].input.longest()
 }
 
 /// How many bytes to ask for at once from input `n`, whose endpoint sends
@@ -234,12 +265,22 @@ pub fn lights(n: u8) -> Option<(u8, [u8; 8], usize)> {
     slot.input.lights(on)
 }
 
+/// Feature reports a touchpad is told at most.
+pub const MODES: usize = 4;
+
+/// The `k`-th feature report input `n` is to be told before it says where
+/// its fingers are, as `lights`.
+pub fn modes(n: u8, k: usize) -> Option<(u8, [u8; 8], usize)> {
+    state().slots[n as usize % MAX].input.modes(k)
+}
+
 /// From the timer, every tick: what came on every controller, the keys held
 /// down again, and the PS/2 keyboard's lights.
 pub fn tick(now: u64) {
     crate::xhci::tick(now);
     crate::hcd::tick(now);
     crate::vinput::tick();
+    crate::i2cbus::tick(now);
     let s = state();
     let mut any = false;
     for slot in s.slots.iter_mut().filter(|s| s.used) {
@@ -260,6 +301,24 @@ pub fn tick(now: u64) {
 pub fn woken() {
     let s = state();
     (s.ps2_lights, s.ps2_fails) = (None, 0);
+}
+
+pub fn has_touchpad() -> bool {
+    state().slots.iter().any(|s| s.used && s.input.touchpad)
+}
+
+/// How the owner wants touchpads, at boot once the files are there.
+pub fn read_taste() {
+    let mut text = [0u8; 128];
+    if let Ok(n) = crate::disk::files().read(gestures::FILE, 0, &mut text) {
+        Taste::parse(&text[..n]).set();
+    }
+}
+
+/// From now on, and kept in their file. False if the disk said no.
+pub fn set_taste(t: Taste) -> bool {
+    t.set();
+    crate::disk::files().write(gestures::FILE, &t.write()).is_ok()
 }
 
 /// Gamepad `n`, if one is there.

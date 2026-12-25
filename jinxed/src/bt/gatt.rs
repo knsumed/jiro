@@ -42,6 +42,7 @@ const QUESTIONS: u16 = 600;
 /// The kind of a report, in its reference.
 const INPUT: u8 = 1;
 const OUTPUT: u8 = 2;
+const FEATURE: u8 = 3;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Report {
@@ -293,15 +294,15 @@ impl Client {
         true
     }
 
-    /// The handle of output report `id`: a keyboard's lights.
-    fn output(&self, id: u8) -> Option<u16> {
-        self.reports[..self.n].iter().find(|r| r.kind == OUTPUT && r.id == id).map(|r| r.value)
-    }
-
-    /// Sends output report `id`, if the device has it.
-    pub fn write(&self, id: u8, report: &[u8], send: Send) {
-        if let (At::Ready, Some(h)) = (self.at, self.output(id)) {
-            send(&Pdu::of(&[&[WRITE_COMMAND], &h.to_le_bytes(), report]));
+    /// Sends output report `id` (a keyboard's lights) or feature report
+    /// `id`, if the device has it.
+    pub fn write(&self, feature: bool, id: u8, report: &[u8], send: Send) {
+        // A setting is only taken when it is asked to answer; what it answers
+        // makes no difference.
+        let (kind, how) = if feature { (FEATURE, WRITE) } else { (OUTPUT, WRITE_COMMAND) };
+        let handle = self.reports[..self.n].iter().find(|r| r.kind == kind && r.id == id).map(|r| r.value);
+        if let (At::Ready, Some(h)) = (self.at, handle) {
+            send(&Pdu::of(&[&[how], &h.to_le_bytes(), report]));
         }
     }
 }
@@ -408,8 +409,8 @@ mod tests {
             }
             c.receive(&[NOTIFICATION, 22, 0, 200], &mut room, &mut send);
             assert_eq!(c.percent, Some(100));
-            c.write(1, &[2], &mut send);
-            c.write(3, &[2], &mut send);
+            c.write(false, 1, &[2], &mut send);
+            c.write(false, 3, &[2], &mut send);
             c.receive(&[READ, 1, 0], &mut room, &mut send);
             assert_eq!(out, [vec![WRITE_COMMAND, 12, 0, 2], vec![1, READ, 0, 0, 6]]);
         }

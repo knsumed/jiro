@@ -213,9 +213,12 @@ fn a_classic_keyboard_pairs_types_and_comes_back() {
     b.say(0x41, &[0xA1, 9]);
     b.say(0x43, &[0xA1, 9]);
     assert_eq!(b.w.reports, [[1, 2, 3]]);
-    b.h.lights(4, 0, &[2]);
+    b.h.tell(4, false, 0, &[2]);
     b.run(1);
     assert_eq!(b.heard().last(), Some(&(0x72, vec![0xA2, 2])));
+    b.h.tell(4, true, 3, &[3]);
+    b.run(1);
+    assert_eq!(b.heard().last(), Some(&(0x71, vec![0x53, 3, 3])), "a setting goes the other way");
 
     // It goes, and calls again: the key kept proves who it is.
     b.event(0x05, &[0, 0x40, 0, 8]);

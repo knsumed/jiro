@@ -346,7 +346,11 @@ impl<'a> Machine<'a> {
 
     /// The node of a path as people write it (`\_SB.PCI0.BAT0`).
     pub fn find(&self, path: &str) -> Option<u32> {
-        let mut at = ROOT;
+        self.find_from(ROOT, path)
+    }
+
+    /// The same, from node `at` on.
+    pub fn find_from(&self, mut at: u32, path: &str) -> Option<u32> {
         for part in path.trim_start_matches('\\').split('.').filter(|p| !p.is_empty()) {
             let mut name = [b'_'; 4];
             name.get_mut(..part.len())?.copy_from_slice(part.as_bytes());
@@ -438,6 +442,21 @@ impl<'a> Machine<'a> {
     /// The whole call at once, sleeps waited out.
     pub fn call(&mut self, node: u32, args: &[u64], h: &mut impl Host) -> Result<Val, Error> {
         self.start(node, args, h);
+        self.finish(h)
+    }
+
+    /// Function `function` of the device `at`'s `_DSM`, revision 1 of the
+    /// kind `id`: what a specification of its own adds to ACPI.
+    pub fn special(&mut self, at: u32, id: &[u8; 16], function: u64, h: &mut impl Host) -> Result<Val, Error> {
+        let node = self.child(at, b"_DSM").filter(|&n| self.takes(n) == 4).ok_or(Error::NotFound)?;
+        self.clear(h);
+        // Nothing is swept before the first step, so these stay.
+        let args = [self.mem.bytes_of(id).map(Val::Buf), Ok(Val::Int(1)), Ok(Val::Int(function)), self.mem.new_cells(0).map(Val::Pkg)];
+        self.fault = args.into_iter().try_for_each(|a| self.push(a?)).and_then(|_| self.enter(node, 0)).err();
+        self.finish(h)
+    }
+
+    fn finish(&mut self, h: &mut impl Host) -> Result<Val, Error> {
         loop {
             match self.run(STEPS, h) {
                 Run::Done(v) => return Ok(v),
