@@ -10,7 +10,7 @@ use jinxed::linux::fds::Fd;
 use jinxed::linux::jobs::{may_join, plus, rusage, stopped, Job, Who, CONTINUED, LIMITS, RLIMIT_NOFILE};
 use jinxed::linux::pending::{self as pend, Info};
 use jinxed::linux::signal::NSIG;
-use jinxed::tasks::{Slots, WaitChild, MAX_TASKS};
+use jinxed::tasks::{Slots, WaitChild, JSH, MAX_TASKS};
 
 use super::mem::user;
 use super::{proc, ptrace, signal, Lx};
@@ -374,7 +374,11 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         23 if a[1] <= 40 => Ok(0), // CAPBSET_READ: no capabilities
         29 => Ok(0),               // SET_TIMERSLACK
         30 => Ok(50_000),
-        37 => put(lx, root, a[1], &[0; 4]), // GET_CHILD_SUBREAPER
+        36 => {
+            of(lx).takes_in = a[1] != 0;
+            Ok(0)
+        }
+        37 => put(lx, root, a[1], &(of(lx).takes_in as u32).to_le_bytes()),
         38 if a[1..5] == [1, 0, 0, 0] => {
             at(me).no_new_privs = true;
             Ok(0)
@@ -382,6 +386,23 @@ fn prctl(lx: &mut Lx, root: u64, a: [u64; 6]) -> Result<i64, i64> {
         39 => Ok(at(me).no_new_privs as i64),
         _ => Err(-EINVAL), // SET_VMA...
     }
+}
+
+/// Who takes in the children of the task in `slot` when it ends: the nearest
+/// Linux program above it that asked to (PR_SET_CHILD_SUBREAPER), or jsh.
+pub fn heir(slot: usize) -> usize {
+    let mut s = slot;
+    // (No longer way up than there are tasks.)
+    for _ in 0..MAX_TASKS {
+        s = sched::parent_slot(s);
+        if s == JSH || sched::linux_of(s) == 0 || sched::linux_of(slot) == 0 {
+            break;
+        }
+        if at(s).takes_in && !sched::is_thread(s) {
+            return s;
+        }
+    }
+    JSH
 }
 
 /// The task in `slot` calls itself `to` (15 bytes at most, up to a 0).

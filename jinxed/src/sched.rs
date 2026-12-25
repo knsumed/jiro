@@ -709,6 +709,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
         crate::lx::signal::child_ended(slot, table().get(slot).id, outcome);
     }
     let flat = crate::lx::answered_by(slot);
+    let heir = crate::lx::jobs::heir(slot);
     if linux_of(slot) != 0 {
         let root = slots()[slot].space.as_ref().map_or(0, |s| s.root);
         crate::lx::ending(slot, root, !table().get(slot).thread, outcome);
@@ -741,7 +742,7 @@ fn finish(slot: usize, outcome: Outcome) -> bool {
     }
     crate::ui::task_ended(t.id);
     let service = hajime::ended(t.id, outcome);
-    let ended = table().end(slot, outcome);
+    let ended = table().end_to(slot, outcome, heir);
     if ended == Ended::Kept && crate::lx::signal::reaps_children(t.parent) {
         table().release(slot);
     }

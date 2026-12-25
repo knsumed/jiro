@@ -17,6 +17,7 @@ use super::{bus, drm, epoll, event, inet, mapped, memfd, mq, notify, pad, pipe, 
 use crate::{compositor, sched};
 
 pub const POLLIN: i16 = 0x1;
+pub const POLLPRI: i16 = 0x2;
 pub const POLLOUT: i16 = 0x4;
 pub const POLLHUP: i16 = 0x10;
 pub const POLLNVAL: i16 = 0x20;

@@ -11,13 +11,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
 #include <sys/msg.h>
+#include <sys/prctl.h>
 #include <sys/sem.h>
 #include <sys/shm.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -248,7 +251,39 @@ static int realtime(void) {
     return ok;
 }
 
+// A child's child whose parent ended comes to who asked for it.
+static int left(void) {
+    int ok = 1, on = 0, fd[2];
+    CHECK(!prctl(PR_SET_CHILD_SUBREAPER, 1) && !prctl(PR_GET_CHILD_SUBREAPER, &on) && on == 1 && !pipe(fd));
+    pid_t p = fork(), q = 0;
+    if (!p) {
+        if (!(q = fork())) { usleep(50000); _exit(getppid() == getpid() ? 1 : 42); }
+        _exit(write(fd[1], &q, sizeof q) != sizeof q);
+    }
+    CHECK(ended(p) == 0 && read(fd[0], &q, sizeof q) == sizeof q && ended(q) == 42);
+    CHECK(!prctl(PR_SET_CHILD_SUBREAPER, 0) && FAILS(waitpid(-1, 0, 0), ECHILD) && FAILS(prctl(PR_GET_CHILD_SUBREAPER, BAD), EFAULT));
+    return ok;
+}
+
+// A terminal's master in packet mode.
+static int packets(void) {
+    int ok = 1, m = posix_openpt(O_RDWR | O_NOCTTY), on = 1;
+    char b[64];
+    CHECK(m >= 0 && !grantpt(m) && !unlockpt(m) && !ioctl(m, TIOCPKT, &on));
+    int s = open(ptsname(m), O_RDWR | O_NOCTTY);
+    CHECK(s >= 0 && write(s, "hi", 2) == 2 && read(m, b, sizeof b) == 3 && b[0] == 0 && b[1] == 'h');
+    CHECK(!tcflush(s, TCIFLUSH) && read(m, b, sizeof b) == 1 && b[0] == TIOCPKT_FLUSHREAD);
+    CHECK(write(s, "abc", 3) == 3 && read(m, b, 2) == 2 && b[1] == 'a' && read(m, b, 1) == 1 && read(m, b, 9) == 3 && b[2] == 'c');
+    CHECK(FAILS(ioctl(m, TIOCPKT, BAD), EFAULT) && FAILS(ioctl(s, TIOCPKT, &on), ENOTTY));
+    on = 0;
+    CHECK(!ioctl(m, TIOCPKT, &on) && write(s, "x", 1) == 1 && read(m, b, 9) == 1 && b[0] == 'x');
+    close(m), close(s);
+    return ok;
+}
+
 int main(void) {
+    say("left behind", left());
+    say("packets", packets());
     say("shared memory", shm());
     say("semaphores", sems());
     say("messages", msgs());

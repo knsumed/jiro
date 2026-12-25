@@ -35,6 +35,8 @@ pub struct Job {
     /// The signal it asked for when its parent ends (0: none).
     pub parent_death: u32,
     pub no_new_privs: bool,
+    /// It takes in what its children leave behind (PR_SET_CHILD_SUBREAPER).
+    pub takes_in: bool,
     /// Its seccomp filters (`lx::seccomp`; 0: none), a thread's own.
     pub seccomp: u16,
     /// `PR_SET_NAME` (a thread's own; empty: its program's).
@@ -63,14 +65,14 @@ impl Job {
         limits[13] = [0; 2]; // RLIMIT_NICE, RLIMIT_RTPRIO: no priorities to have
         limits[14] = [0; 2];
         Job {
-            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, parent_death: 0, no_new_privs: false, seccomp: 0,
+            id, pgid: group, sid: group, execd: false, umask: 0o022, nice: 0, policy: 0, parent_death: 0, no_new_privs: false, takes_in: false, seccomp: 0,
             name: [0; 16], limits, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0,
         }
     }
 
     /// Its child (or thread) `id`, just started.
     pub fn child(&self, id: u32) -> Job {
-        Job { id, execd: false, parent_death: 0, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0, ..*self }
+        Job { id, execd: false, parent_death: 0, takes_in: false, used: [0; 2], children: [0; 2], peak: 0, children_peak: 0, event: 0, ..*self }
     }
 
     /// It waited for its child `c`.
