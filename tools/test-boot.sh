@@ -2544,7 +2544,7 @@ same_box battery-mains battery-42 1093 770 84 24 not
 same_box battery-42 battery-low 1093 770 84 24 not
 colours_in battery-low 1093 770 83 24 48b4dc
 # The settings' page, with the time that is left.
-same_box battery-42 battery-low-gone 420 230 500 60 not
+same_box battery-42 battery-low-gone 420 406 500 60 not
 # The boxes: the button chosen, gone after the answer.
 pixel battery-low 726 425 a99ac4
 pixel battery-box 590 425 a99ac4
@@ -2583,6 +2583,7 @@ salt = bytes(range(16))
 h = hashlib.pbkdf2_hmac("sha256", b"arcane-test", salt, 200000).hex()
 open(sys.argv[1], "w").write(f"arcane account 1\nname pao\nrounds 200000\nsalt {salt.hex()}\nhash {h}\n")' \
   build/battery-root/arcane/system/account.txt
+printf 'lid lock\n' > build/battery-root/arcane/system/power.txt
 rm -f build/battery-disk.img
 jfs/target/release/mkjfs build/battery-disk.img build/battery-root >/dev/null
 # shellcheck disable=SC2046
@@ -3913,6 +3914,7 @@ else echo "FAIL [suspend-nvme] it was not asleep when the power was cut"; ok=0; 
 serial_has suspend-cut "all readable"
 for t in before after last; do screen_has suspend-cut "$t"; done
 cp build/suspend-disk.img build/suspend-changed.img
+rm -f build/suspend-changed.serial
 { for _ in $(seq 900); do grep -q "suspend: asleep" build/suspend-changed.serial 2>/dev/null && break; sleep 0.1; done
   sleep 3; printf x | dd of=build/suspend-changed.img bs=1 seek=$((512 * 300 + 500)) conv=notrunc 2>/dev/null; cp build/suspend-changed.img build/suspend-changed2.img; } &
 # shellcheck disable=SC2046
@@ -3923,22 +3925,23 @@ serial_has suspend-changed "suspend: the disk of the files is not there, or not 
 serial_has suspend-changed "disk error"
 if cmp -s build/suspend-changed.img build/suspend-changed2.img; then echo "PASS [suspend-changed] nothing written over it"
 else echo "FAIL [suspend-changed] arcane wrote to a disk that was changed"; ok=0; fi
-# UEFI's firmware (OVMF) wakes the machine and the screen it gave is there.
-# shellcheck disable=SC2046
-BOOT_EFI=fat BOOT_VGA=std BOOT_TIMEOUT=150 boot build/arcane.img suspend-uefi $(mouse 1008,163 click) pause2 $(keys "suspend") shot:suspend-uefi-on $(wake) pause3 $(keys "clear" "where") pause2 shot:suspend-uefi-after
-serial_has suspend-uefi "suspend: awake after"
-pixel suspend-uefi-after 40 782 1a1224
+# No UEFI here: OVMF's way back runs 16-bit code above 64 KiB, which QEMU's
+# own CPU (TCG) gets wrong before arcane is reached; with KVM it would do.
 # A machine without suspend to RAM: its screen goes off, until a key. One
 # whose chipset does nothing when told to sleep (tests/acpi/refuses.asl): it
 # says so, and all works.
 # shellcheck disable=SC2046
-BOOT_VGA=std BOOT_EXTRA="-global PIIX4_PM.disable_s3=1" boot build/arcane.img suspend-none $(keys "suspend") pause2 shot:suspend-none-off a pause2 shot:suspend-none-on
+BOOT_VGA=std BOOT_EXTRA="-global PIIX4_PM.disable_s3=1" boot build/arcane.img suspend-none $(keys "suspend") pause2 shot:suspend-none-off a pause2 shot:suspend-none-on \
+  $(mouse 302,782 click pause1 290,473 click pause1 shot:suspend-none-page 840,238 click pause1 shot:suspend-none-lid 112,782 click) backspace $(keys "clear" "cat /arcane/system/power.txt") pause1
 serial_has suspend-none "no S3: only the screen goes off"
 pixel suspend-none-off 312 70 000000
 pixel suspend-none-on 312 70 48b4dc
+# The settings' choice for the lid is kept in power.txt.
+same_box suspend-none-page suspend-none-lid 554 224 300 28 not
+serial_has suspend-none "lid lock"
 # shellcheck disable=SC2046
 BOOT_TIMEOUT=120 BOOT_EXTRA="-global PIIX4_PM.disable_s3=1 -acpitable file=jinxed/src/acpi/fixtures/refuses.aml" \
-  boot build/arcane.img suspend-refused $(keys "suspend") pause9 $(keys "clear" "write a.txt still-here" "cat a.txt" "run ping 10.0.2.2") pause5
+  boot build/arcane.img suspend-refused $(keys "suspend") until:did:not:go pause4 $(keys "clear" "write a.txt still-here" "cat a.txt" "run ping 10.0.2.2") pause5
 serial_has suspend-refused "suspend: the machine did not go to sleep"
 screen_has suspend-refused "still-here"
 screen_has suspend-refused "4 of 4 answered"

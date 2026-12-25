@@ -54,6 +54,11 @@ jinxed_wake_code:
     movl %eax, %ds
     movl %eax, %es
     movl %eax, %ss
+    # The firmware's, which jinxed's GDT does not have: the next program to
+    # be given its own back would fault.
+    movl %eax, %fs
+    movl %eax, %gs
+    lldt %ax
     movq jinxed_wake_rsp(%rip), %rsp
     jmpq *jinxed_wake_to(%rip)
     .balign 8

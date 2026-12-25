@@ -207,7 +207,7 @@ impl Page<'_, '_> {
     fn button(&mut self, r: Rect, name: &str, go: bool) {
         if self.mac {
             let r = self.at(r);
-            return controls::button(self.c, &self.a.label(), r, name, go, true);
+            return controls::button(self.c, &self.a.label(), r, tr(name), go, true);
         }
         self.fill(r, BLACK);
         self.frame(r, if go { accent() } else { LINE });
