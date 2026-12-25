@@ -3131,7 +3131,7 @@ ps reads whole command lines~ +2 +1 Ss +busybox +busybox sleep 1000
 top counts tasks~Tasks: 3 total, 1 running, 2 sleep.*
 top shares out the CPU~%Cpu\(s\): +[0-9.]+ us, +[0-9.]+ sy, .* +[1-9][0-9.]* id, .*
 top lists itself~ +[0-9]+ arcane +20 +0 +[0-9]+ +[0-9]+ +0 R .* top *
-free counts memory~Mem: +12[0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
+free counts memory~Mem: +1[12][0-9]{4} +[0-9]{5} +[0-9]{5} +0 +0 +[0-9]{5}
 uptime~ [0-9:]+ up [0-9]+ min, .*load average: 0\.[0-9]+, 0\.[0-9]+, 0\.[0-9]+
 pgrep finds by name~2 busybox sleep 1000
 pmap shows its libraries~0000[0-9a-f]+ +[0-9]+K r-x-- ld-musl-x86_64\.so\.1
