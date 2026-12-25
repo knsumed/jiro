@@ -574,7 +574,7 @@ pixel tb-round-popup 300 709 2c2140
 
 # files-app: text selected in jyu is copied and pasted (Ctrl+Shift+C, V).
 # Then files from the arcane menu: a folder made, a file copied into it and
-# renamed, one deleted, a sound opened, arcane's own folder refused. jsh sees
+# renamed, one deleted, a sound opened with music, arcane's own folder refused. jsh sees
 # it, and the path files copied is pasted in jyu.
 cp build/arcane-disk.img build/files-app-disk.img
 # shellcheck disable=SC2046
@@ -583,14 +583,15 @@ BOOT_VGA=std BOOT_WAIT=2 BOOT_DISK=build/files-app-disk.img boot build/arcane.im
     40,780 click 100,430 click pause3 shot:fa-open \
     ctrl-n $(keys "m41") pause2 n o ctrl-c pause2 m ret pause1 ctrl-v pause2 ctrl-r $(keys "notes-41") pause1 shot:fa-copied \
     backspace pause2 w e ctrl-c ctrl-v pause2 delete pause1 shot:fa-delete tab ret pause2 \
-    c h ret pause2 w e ctrl-c pause1 shot:fa-work \
-    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) \
-  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls")
+    c h ret pause3 shot:fa-music alt-tab pause1 w e ctrl-c pause1 shot:fa-work \
+    259,390 click pause1 ctrl-n $(keys "evil") pause1 shot:fa-refused 1140,134 click pause1) alt-tab pause1 \
+  c a t spc ctrl-shift-v ret $(keys "ls m41" "ls /arcane/system" "ls" "tasks")
 serial_has files-app "xarcane 0.1 - jinxed"
 pixel fa-select 340 110 a99ac4
 serial_has files-app "Welcome to arcane 0.1."
 serial_has files-app "notes-41.txt"
-serial_has files-app "play: no sound card"
+if grep -qE "^ *[0-9]+ .* music$" build/files-app.serial; then echo "PASS [files-app] music opened the sound"
+else echo "FAIL [files-app] music did not open"; ok=0; fi
 serial_has files-app ".tabi/  chime.wav  documents/  downloads/  m41/  notes.txt  pictures/"
 # The grid of icons and the control centre in the flat look.
 # shellcheck disable=SC2046
@@ -1421,9 +1422,9 @@ for look in "" classic; do
   BOOT_VGA=std BOOT_WAIT=3 BOOT_SOUND=build/$n.wav BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
     $(keys "go music") pause4 "shot:$n-list" home ret pause8 \
     home ret pause1 audioplay pause1 audioplay pause0.5 alt-tab pause0.5 audiostop pause1 "shot:$n-behind" \
-    alt-tab pause1 end ret pause0.2 spc pause1 "shot:$n-held"
+    alt-tab pause1 r r end up ret pause1 spc pause1 "shot:$n-held"
   serial_has "$n" "sound: AC'97, 48000 Hz"
-  if python3 tools/check-sound.py "build/$n.wav" 523+300+6300:3650-3950 523:300-1900 523:300-2500 300+6300:50-650 > "build/$n.check"; then cat "build/$n.check"
+  if python3 tools/check-sound.py "build/$n.wav" 523+300+6300:3650-3950 523:300-1900 523:300-2500 300+6300:500-2800 > "build/$n.check"; then cat "build/$n.check"
   else cat "build/$n.check"; ok=0; fi
   same_box "$n-list" "$n-held" 200 200 180 180 not
   if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi
@@ -1434,7 +1435,7 @@ for look in "" classic; do
   BOOT_VGA=std BOOT_WAIT=3 BOOT_DISK=build/music-${look:-glass}.img boot build/arcane.img "$n" \
     $(keys "go spin" "go monitor") pause8 "shot:$n-all" s p i n down delete pause1 "shot:$n-ask" ret pause2 "shot:$n-ended" \
     alt-tab pause1 $(keys "tasks" "echo only these") pause1
-  same_box "$n-all" "$n-ask" 220 400 800 60 not
+  same_box "$n-all" "$n-ask" 220 525 300 70 not
   if grep -q "only these" "build/$n.serial" && ! grep -q "ready *spin\|running *spin" "build/$n.serial"; then echo "PASS [$n] spin ended"
   else echo "FAIL [$n] spin still runs"; ok=0; fi
   if grep -q "jinxed panic" "build/$n.serial" 2>/dev/null; then echo "FAIL [$n] unexpected panic"; ok=0; fi

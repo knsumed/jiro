@@ -197,7 +197,10 @@ fn side<O: Os>(m: &Music<O>, c: &mut Canvas) {
             line(&t.artist, dim, false);
             line(&t.album, grey, false);
         }
-        None => line(t!("nothing is playing"), grey, false),
+        None => {
+            let s = t!("nothing is playing");
+            ui::words(c, square.x + (COVER - ui::width(s)) / 2, y, s, grey);
+        }
     }
     c.set_clip(c.bounds());
 }
@@ -207,7 +210,9 @@ fn bar(c: &mut Canvas, r: Rect, part: i32, colour: u32, knob: bool) {
     let part = part.clamp(0, r.w);
     if ui::glass() {
         ui::round(c, r, 3, 0xffffff, 50);
-        ui::round(c, Rect::new(r.x, r.y, part.max(6), r.h), 3, colour, 255);
+        if part > 0 {
+            ui::round(c, Rect::new(r.x, r.y, part.max(6), r.h), 3, colour, 255);
+        }
         if knob {
             ui::round(c, Rect::new(r.x + part - 6, r.y - 3, 12, 12), 6, 0xffffff, 255);
         }
